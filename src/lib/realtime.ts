@@ -15,7 +15,7 @@ function getDbNameFromUrl(): string {
 }
 
 export const realtime = createRealtime({
-  secret: process.env.NEON_REALTIME_SECRET!,
+  secret: process.env.NEON_REALTIME_SECRET || "build-placeholder-realtime-secret-key",
   db: getDbNameFromUrl(),
   adapter: drizzleAdapter(),
 });

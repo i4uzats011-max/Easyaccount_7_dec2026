@@ -1,10 +1,15 @@
 import "server-only";
 import { createNeonAuth } from "@neon/auth/next/server";
 
+const authBaseUrl =
+  process.env.NEON_AUTH_BASE_URL || "https://placeholder-auth.neon.tech/neondb/auth";
+const authCookieSecret =
+  process.env.NEON_AUTH_COOKIE_SECRET || "build-placeholder-secret-min-32-chars-ok";
+
 export const auth = createNeonAuth({
-  baseUrl: process.env.NEON_AUTH_BASE_URL!,
+  baseUrl: authBaseUrl,
   cookies: {
-    secret: process.env.NEON_AUTH_COOKIE_SECRET!,
+    secret: authCookieSecret,
   },
 });
 
