@@ -10,15 +10,29 @@ jobs:
   deploy:
     runs-on: ubuntu-latest
     steps:
-      - name: Deploy via SSH to Hostinger VPS
-        uses: appleboy/ssh-action@v1.2.0
-        with:
-          host: ${{ secrets.SERVER_HOST }}
-          username: ${{ secrets.SERVER_USER || 'root' }}
-          key: ${{ secrets.SSH_PRIVATE_KEY }}
-          port: 22
-          script: |
-            set -e
+      - name: Deploy via Native OpenSSH to Hostinger VPS
+        env:
+          RAW_HOST: ${{ secrets.SERVER_HOST }}
+          RAW_USER: ${{ secrets.SERVER_USER }}
+          RAW_KEY: ${{ secrets.SSH_PRIVATE_KEY }}
+        run: |
+          set -euo pipefail
+          HOST="${RAW_HOST:-200.97.180.55}"
+          USER_NAME="${RAW_USER:-root}"
+
+          if [ -z "$RAW_KEY" ]; then
+            echo "::error::Missing Repository Secret SSH_PRIVATE_KEY. Check Settings -> Secrets and variables -> Actions -> Repository secrets."
+            exit 1
+          fi
+
+          echo "Deploying to ${USER_NAME}@${HOST} (key length: ${#RAW_KEY} chars)..."
+          mkdir -p ~/.ssh
+          printf '%s\n' "$RAW_KEY" | tr -d '\r' > ~/.ssh/deploy_key
+          chmod 600 ~/.ssh/deploy_key
+
+          ssh -o StrictHostKeyChecking=no -o ConnectTimeout=15 -i ~/.ssh/deploy_key "${USER_NAME}@${HOST}" 'bash -s' << 'REMOTE_EOF'
+            set -euo pipefail
+            export PATH="$HOME/.nvm/versions/node/$(ls -1 $HOME/.nvm/versions/node 2>/dev/null | tail -n 1)/bin:/usr/local/bin:/usr/bin:/bin:$PATH"
             cd ~/Easyaccount_7_dec2026
             git pull origin main
             npm install
@@ -29,3 +43,4 @@ jobs:
               pm2 start npm --name "easyaccount" -- start
             fi
             pm2 save
+          REMOTE_EOF

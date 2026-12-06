@@ -4,7 +4,11 @@ export default defineConfig({
   // Declare your Neon services here
   preview: {
     realtime: {
-      allowedOrigins: ["http://localhost:3000"],
+      allowedOrigins: [
+        "http://localhost:3000",
+        "http://200.97.180.55",
+        "http://200.97.180.55:3000",
+      ],
     },
   },
   auth: true,
