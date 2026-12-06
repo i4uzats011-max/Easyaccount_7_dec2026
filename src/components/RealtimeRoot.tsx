@@ -1,5 +1,6 @@
 "use client";
 
+import "@/lib/crypto-polyfill";
 import { createContext, useContext, useEffect, useState, type ReactNode } from "react";
 import { createRealtimeClient } from "@neon/realtime/client";
 import { drizzleParsers } from "@neon/realtime-drizzle/client";
