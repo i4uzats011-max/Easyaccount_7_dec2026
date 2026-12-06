@@ -1,0 +1,30 @@
+name: Deploy FinLedger ERP to Ubuntu VPS
+
+on:
+  push:
+    branches:
+      - main
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Deploy via SSH to Hostinger VPS
+        uses: appleboy/ssh-action@v1.2.0
+        with:
+          host: ${{ secrets.SERVER_HOST }}
+          username: ${{ secrets.SERVER_USER }}
+          key: ${{ secrets.SSH_PRIVATE_KEY }}
+          port: 22
+          script: |
+            set -e
+            cd ~/Easyaccount_7_dec2026
+            git pull origin main
+            npm install
+            npm run build
+            if pm2 describe easyaccount > /dev/null 2>&1; then
+              pm2 restart easyaccount --update-env
+            else
+              pm2 start npm --name "easyaccount" -- start
+            fi
+            pm2 save
