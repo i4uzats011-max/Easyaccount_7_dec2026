@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { authClient } from "@/lib/auth/client";
@@ -14,6 +14,18 @@ export function AuthForm({ mode }: { mode: string }) {
   const [password, setPassword] = useState("");
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
+  const [httpWarning, setHttpWarning] = useState(false);
+
+  useEffect(() => {
+    if (
+      typeof window !== "undefined" &&
+      window.location.protocol === "http:" &&
+      window.location.hostname !== "localhost" &&
+      window.location.hostname !== "127.0.0.1"
+    ) {
+      setHttpWarning(true);
+    }
+  }, []);
 
   async function handleGoogleSignIn() {
     setError(null);
@@ -80,6 +92,15 @@ export function AuthForm({ mode }: { mode: string }) {
               : "Access your multi-company ledgers, GST returns, and cloud vouchers."}
           </p>
         </div>
+
+        {httpWarning && (
+          <div className="mb-4 rounded-lg border border-amber-500/40 bg-amber-500/10 px-3 py-2.5 text-xs text-amber-200">
+            Browser Security Notice: Modern browsers block <code>__Secure-</code> session cookies on
+            plain HTTP IP URLs. Enable HTTPS (e.g. <code>certbot --nginx</code> on your domain or{" "}
+            <code>200-97-180-55.sslip.io</code>) or open via SSH tunnel at{" "}
+            <code>http://localhost:3000</code>.
+          </div>
+        )}
 
         <button
           type="button"

@@ -8,6 +8,7 @@ export default defineConfig({
         "http://localhost:3000",
         "http://200.97.180.55",
         "http://200.97.180.55:3000",
+        "https://200-97-180-55.sslip.io",
       ],
     },
   },
