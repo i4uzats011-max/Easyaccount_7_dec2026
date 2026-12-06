@@ -53,7 +53,12 @@ jobs:
             pm2 start npm --name "easyaccount" -- start
             pm2 save
 
-            sleep 3
+            for i in $(seq 1 15); do
+              if curl -fsS http://127.0.0.1:3000/api/health > /dev/null; then
+                break
+              fi
+              sleep 1
+            done
             curl -fsS http://127.0.0.1:3000/api/health > /dev/null
             curl -fsS http://127.0.0.1:3000/auth/sign-in | grep -q "globalThis.crypto"
             echo "LIVE_BUILD_VERIFIED_ON_PORT_3000"

@@ -731,9 +731,11 @@ export async function computeFinancialStatements(tenantId: string, entityId?: st
         .toFixed(2)
     );
 
-  const rawMaterialConsumed = Math.max(0, netByPrefix(["5301"], "DEBIT"));
-  const jobWorkAndConversion = Math.max(0, netByPrefix(["5302"], "DEBIT"));
-  const costOfProduction = Number((rawMaterialConsumed + jobWorkAndConversion).toFixed(2));
+  const rawMaterialConsumed = Number(Math.abs(netByPrefix(["5301"], "DEBIT")).toFixed(2));
+  const jobWorkAndConversion = Number(Math.abs(netByPrefix(["5302"], "DEBIT")).toFixed(2));
+  const costOfProduction = Number(
+    Math.max(rawMaterialConsumed + jobWorkAndConversion, netByPrefix(["1302"], "DEBIT")).toFixed(2)
+  );
   const salesRevenue = totals.revenue;
   const directPurchases = Math.max(0, netByPrefix(["5001"], "DEBIT"));
   const closingStock = totalInventoryValue;
