@@ -1,0 +1,136 @@
+import { NextResponse, connection } from "next/server";
+import { z } from "zod";
+import { db, entities, tenantMembers, tenants } from "@/db";
+import {
+  computeFinancialStatements,
+  ensureTenantAccess,
+  getTenantWorkspaceData,
+  getUserTenants,
+  seedEntityDefaults,
+} from "@/lib/accounting";
+import { requireSessionUser } from "@/lib/auth/server";
+import { DEFAULT_ENTITY_FEATURE_FLAGS } from "@/lib/features";
+
+const createTenantSchema = z.object({
+  name: z.string().min(2).max(120),
+  code: z.string().min(2).max(16).default("1000"),
+  pan: z.string().max(16).optional().default(""),
+  fiscalYear: z.string().min(4).max(20).optional().default("FY 2026-27"),
+  initialEntityName: z.string().min(2).max(120).optional(),
+  initialBranchName: z.string().min(2).max(120).optional(),
+  isGstRegistered: z.boolean().optional().default(false),
+  enableTds: z.boolean().optional().default(false),
+  enableTcs: z.boolean().optional().default(false),
+  gstin: z.string().max(20).optional().default(""),
+});
+
+export async function GET(request: Request) {
+  await connection();
+  const user = await requireSessionUser();
+  if (!user) {
+    return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+  }
+
+  const url = new URL(request.url);
+  const requestedTenantId = url.searchParams.get("tenantId");
+  const requestedEntityId = url.searchParams.get("entityId");
+
+  const tenantList = await getUserTenants(user.id, user.email);
+  const activeTenant =
+    (requestedTenantId && tenantList.find((t) => t.id === requestedTenantId)) ?? tenantList[0] ?? null;
+
+  if (!activeTenant) {
+    return NextResponse.json({
+      user: { id: user.id, email: user.email, name: user.name },
+      tenants: [],
+      activeTenant: null,
+      workspace: null,
+      financials: null,
+    });
+  }
+
+  const access = await ensureTenantAccess(activeTenant.id, user.id, user.email);
+  if (!access) {
+    return NextResponse.json({ error: "Forbidden" }, { status: 403 });
+  }
+
+  const [workspace, financials] = await Promise.all([
+    getTenantWorkspaceData(activeTenant.id),
+    computeFinancialStatements(activeTenant.id, requestedEntityId || null),
+  ]);
+
+  return NextResponse.json({
+    user: { id: user.id, email: user.email, name: user.name },
+    tenants: tenantList,
+    activeTenant,
+    access,
+    workspace,
+    financials,
+  });
+}
+
+export async function POST(request: Request) {
+  const user = await requireSessionUser();
+  if (!user) {
+    return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+  }
+
+  const body = await request.json().catch(() => null);
+  const parsed = createTenantSchema.safeParse(body);
+  if (!parsed.success) {
+    return NextResponse.json({ error: parsed.error.flatten() }, { status: 400 });
+  }
+
+  const data = parsed.data;
+  const [createdTenant] = await db
+    .insert(tenants)
+    .values({
+      owner_user_id: user.id,
+      name: data.name,
+      code: data.code.toUpperCase(),
+      pan: data.pan.toUpperCase(),
+      fiscal_year: data.fiscalYear,
+    })
+    .returning();
+
+  await db.insert(tenantMembers).values({
+    tenant_id: createdTenant.id,
+    user_id: user.id,
+    user_email: (user.email ?? "").toLowerCase(),
+    role: "MASTER_ADMIN",
+    can_create_voucher: true,
+    can_post_voucher: true,
+    can_delete_voucher: true,
+    can_view_consolidated: true,
+  });
+
+  const [primaryEntity] = await db
+    .insert(entities)
+    .values({
+      tenant_id: createdTenant.id,
+      company_code: "IN01",
+      name: data.initialEntityName ?? `${data.name} (HQ)`,
+      branch_name: data.initialBranchName ?? "Mumbai HQ",
+      is_gst_registered: data.isGstRegistered,
+      gstin: data.isGstRegistered ? data.gstin.toUpperCase() : "",
+      state_code: data.gstin ? data.gstin.slice(0, 2) : "27",
+      feature_flags: JSON.stringify({
+        ...DEFAULT_ENTITY_FEATURE_FLAGS,
+        gst: data.isGstRegistered,
+        tds: data.enableTds,
+        tcs: data.enableTcs,
+      }),
+    })
+    .returning();
+
+  await seedEntityDefaults(createdTenant.id, primaryEntity.id, "IN01", {
+    isGstRegistered: data.isGstRegistered,
+    enableTds: data.enableTds,
+    enableTcs: data.enableTcs,
+  });
+
+  return NextResponse.json(
+    { tenant: createdTenant, primaryEntity },
+    { status: 201 }
+  );
+}

@@ -1,0 +1,182 @@
+import "server-only";
+
+export type ByosProvider = "GOOGLE_DRIVE" | "ONEDRIVE" | "DROPBOX";
+
+export interface ProviderOAuthConfig {
+  provider: ByosProvider;
+  label: string;
+  configured: boolean;
+  authorizeUrl: string;
+  tokenUrl: string;
+  scopes: string[];
+  clientId?: string;
+  clientSecret?: string;
+}
+
+export function getProviderOAuthConfig(provider: ByosProvider): ProviderOAuthConfig {
+  if (provider === "GOOGLE_DRIVE") {
+    const clientId = process.env.GOOGLE_CLIENT_ID;
+    const clientSecret = process.env.GOOGLE_CLIENT_SECRET;
+    return {
+      provider,
+      label: "Google Drive",
+      configured: Boolean(clientId && clientSecret),
+      authorizeUrl: "https://accounts.google.com/o/oauth2/v2/auth",
+      tokenUrl: "https://oauth2.googleapis.com/token",
+      scopes: ["https://www.googleapis.com/auth/drive.file", "email"],
+      clientId,
+      clientSecret,
+    };
+  }
+  if (provider === "ONEDRIVE") {
+    const clientId = process.env.MICROSOFT_CLIENT_ID;
+    const clientSecret = process.env.MICROSOFT_CLIENT_SECRET;
+    return {
+      provider,
+      label: "Microsoft OneDrive",
+      configured: Boolean(clientId && clientSecret),
+      authorizeUrl: "https://login.microsoftonline.com/common/oauth2/v2.0/authorize",
+      tokenUrl: "https://login.microsoftonline.com/common/oauth2/v2.0/token",
+      scopes: ["Files.ReadWrite", "offline_access", "User.Read"],
+      clientId,
+      clientSecret,
+    };
+  }
+  const clientId = process.env.DROPBOX_APP_KEY;
+  const clientSecret = process.env.DROPBOX_APP_SECRET;
+  return {
+    provider: "DROPBOX",
+    label: "Dropbox",
+    configured: Boolean(clientId && clientSecret),
+    authorizeUrl: "https://www.dropbox.com/oauth2/authorize",
+    tokenUrl: "https://api.dropboxapi.com/oauth2/token",
+    scopes: ["files.content.write", "files.content.read", "account_info.read"],
+    clientId,
+    clientSecret,
+  };
+}
+
+export function buildOAuthAuthorizeUrl(
+  provider: ByosProvider,
+  redirectUri: string,
+  state: string
+): string | null {
+  const cfg = getProviderOAuthConfig(provider);
+  if (!cfg.configured || !cfg.clientId) return null;
+
+  const url = new URL(cfg.authorizeUrl);
+  url.searchParams.set("client_id", cfg.clientId);
+  url.searchParams.set("redirect_uri", redirectUri);
+  url.searchParams.set("response_type", "code");
+  url.searchParams.set("state", state);
+
+  if (provider === "GOOGLE_DRIVE") {
+    url.searchParams.set("scope", cfg.scopes.join(" "));
+    url.searchParams.set("access_type", "offline");
+    url.searchParams.set("prompt", "consent");
+  } else if (provider === "ONEDRIVE") {
+    url.searchParams.set("scope", cfg.scopes.join(" "));
+  } else if (provider === "DROPBOX") {
+    url.searchParams.set("token_access_type", "offline");
+    url.searchParams.set("scope", cfg.scopes.join(" "));
+  }
+  return url.toString();
+}
+
+export async function uploadFileToCustomerCloud(params: {
+  provider: ByosProvider;
+  accessToken: string;
+  folderPath: string;
+  fileName: string;
+  mimeType: string;
+  bytes: Uint8Array;
+}): Promise<{ fileId: string; webViewLink: string; verified: boolean }> {
+  const { provider, accessToken, folderPath, fileName, mimeType, bytes } = params;
+
+  if (provider === "GOOGLE_DRIVE") {
+    // Multipart upload to Google Drive v3 API
+    const boundary = `sap_byos_${Date.now()}`;
+    const metadata = JSON.stringify({
+      name: fileName,
+      description: `Accounting folder: ${folderPath}`,
+    });
+    const prefix = Buffer.from(
+      `--${boundary}\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n${metadata}\r\n--${boundary}\r\nContent-Type: ${mimeType}\r\n\r\n`
+    );
+    const suffix = Buffer.from(`\r\n--${boundary}--`);
+    const body = Buffer.concat([prefix, Buffer.from(bytes), suffix]);
+
+    const res = await fetch(
+      "https://www.googleapis.com/upload/drive/v3/files?uploadType=multipart&fields=id,name,webViewLink",
+      {
+        method: "POST",
+        headers: {
+          Authorization: `Bearer ${accessToken}`,
+          "Content-Type": `multipart/related; boundary=${boundary}`,
+        },
+        body,
+      }
+    );
+    if (!res.ok) {
+      throw new Error(`Google Drive upload failed (${res.status}): ${await res.text()}`);
+    }
+    const data = (await res.json()) as { id: string; webViewLink?: string };
+    return {
+      fileId: data.id,
+      webViewLink: data.webViewLink ?? `https://drive.google.com/file/d/${data.id}/view`,
+      verified: true,
+    };
+  }
+
+  if (provider === "ONEDRIVE") {
+    const cleanPath = `${folderPath}/${fileName}`.replace(/^\/+/, "");
+    const res = await fetch(
+      `https://graph.microsoft.com/v1.0/me/drive/root:/${encodeURI(cleanPath)}:/content`,
+      {
+        method: "PUT",
+        headers: {
+          Authorization: `Bearer ${accessToken}`,
+          "Content-Type": mimeType,
+        },
+        body: Buffer.from(bytes),
+      }
+    );
+    if (!res.ok) {
+      throw new Error(`OneDrive upload failed (${res.status}): ${await res.text()}`);
+    }
+    const data = (await res.json()) as { id: string; webUrl?: string };
+    return {
+      fileId: data.id,
+      webViewLink: data.webUrl ?? `https://onedrive.live.com/?id=${data.id}`,
+      verified: true,
+    };
+  }
+
+  // DROPBOX
+  const dropboxPath = `${folderPath.startsWith("/") ? "" : "/"}${folderPath}/${fileName}`.replace(
+    /\/+/g,
+    "/"
+  );
+  const res = await fetch("https://content.dropboxapi.com/2/files/upload", {
+    method: "POST",
+    headers: {
+      Authorization: `Bearer ${accessToken}`,
+      "Content-Type": "application/octet-stream",
+      "Dropbox-API-Arg": JSON.stringify({
+        path: dropboxPath,
+        mode: "add",
+        autorename: true,
+      }),
+    },
+    body: Buffer.from(bytes),
+  });
+  if (!res.ok) {
+    throw new Error(`Dropbox upload failed (${res.status}): ${await res.text()}`);
+  }
+  const data = (await res.json()) as { id: string; path_display?: string };
+  return {
+    fileId: data.id,
+    webViewLink: `https://www.dropbox.com/home${data.path_display ?? dropboxPath}`,
+    verified: true,
+  };
+}

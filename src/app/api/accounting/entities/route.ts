@@ -1,0 +1,200 @@
+import { NextResponse } from "next/server";
+import { and, eq } from "drizzle-orm";
+import { z } from "zod";
+import { db, entities, tenantMembers } from "@/db";
+import { ensureFeatureLedgers, ensureTenantAccess, seedEntityDefaults } from "@/lib/accounting";
+import { requireSessionUser } from "@/lib/auth/server";
+import { decryptSecret, encryptSecret, maskSecret } from "@/lib/crypto";
+import { DEFAULT_ENTITY_FEATURE_FLAGS, parseEntityFeatures } from "@/lib/features";
+
+const featureFlagsPatchSchema = z.object({
+  gst: z.boolean().optional(),
+  ewayBill: z.boolean().optional(),
+  tds: z.boolean().optional(),
+  tcs: z.boolean().optional(),
+  incomeTax: z.boolean().optional(),
+  manufacturing: z.boolean().optional(),
+  bom: z.boolean().optional(),
+  jobWork: z.boolean().optional(),
+  batchTracking: z.boolean().optional(),
+  payroll: z.boolean().optional(),
+});
+
+const createEntitySchema = z.object({
+  tenantId: z.string().uuid(),
+  companyCode: z.string().min(2).max(16),
+  name: z.string().min(2).max(120),
+  branchName: z.string().min(2).max(120).default("Branch Office"),
+  isGstRegistered: z.boolean().default(false),
+  enableTds: z.boolean().optional().default(false),
+  enableTcs: z.boolean().optional().default(false),
+  gstin: z.string().max(20).optional().default(""),
+  stateCode: z.string().max(4).optional().default("27"),
+  ewayUsername: z.string().max(80).optional().default(""),
+  tanNumber: z.string().max(20).optional().default(""),
+});
+
+const updateEntitySchema = z.object({
+  tenantId: z.string().uuid(),
+  entityId: z.string().uuid(),
+  isGstRegistered: z.boolean().optional(),
+  gstin: z.string().max(20).optional(),
+  tanNumber: z.string().max(20).optional(),
+  ewayUsername: z.string().max(80).optional(),
+  ewayApiKey: z.string().max(160).optional(),
+  ewayPassword: z.string().max(160).optional(),
+  featureFlags: featureFlagsPatchSchema.optional(),
+});
+
+const assignMemberSchema = z.object({
+  tenantId: z.string().uuid(),
+  entityId: z.string().uuid().nullable().optional(),
+  userEmail: z.string().email(),
+  role: z.enum(["MASTER_ADMIN", "BRANCH_MANAGER", "DATA_ENTRY", "AUDITOR"]),
+  canCreateVoucher: z.boolean().default(true),
+  canPostVoucher: z.boolean().default(true),
+  canDeleteVoucher: z.boolean().default(false),
+  canViewConsolidated: z.boolean().default(false),
+});
+
+export async function POST(request: Request) {
+  const user = await requireSessionUser();
+  if (!user) return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+
+  const body = await request.json().catch(() => null);
+  if (body?.action === "assign_member") {
+    const parsed = assignMemberSchema.safeParse(body);
+    if (!parsed.success) return NextResponse.json({ error: parsed.error.flatten() }, { status: 400 });
+    const access = await ensureTenantAccess(parsed.data.tenantId, user.id, user.email);
+    if (!access || access.role !== "MASTER_ADMIN") {
+      return NextResponse.json({ error: "Only Master Admin can manage RBAC" }, { status: 403 });
+    }
+    const [member] = await db
+      .insert(tenantMembers)
+      .values({
+        tenant_id: parsed.data.tenantId,
+        entity_id: parsed.data.entityId ?? null,
+        user_email: parsed.data.userEmail.toLowerCase(),
+        role: parsed.data.role,
+        can_create_voucher: parsed.data.canCreateVoucher,
+        can_post_voucher: parsed.data.canPostVoucher,
+        can_delete_voucher: parsed.data.canDeleteVoucher,
+        can_view_consolidated: parsed.data.canViewConsolidated,
+      })
+      .returning();
+    return NextResponse.json({ member }, { status: 201 });
+  }
+
+  const parsed = createEntitySchema.safeParse(body);
+  if (!parsed.success) return NextResponse.json({ error: parsed.error.flatten() }, { status: 400 });
+
+  const d = parsed.data;
+  const access = await ensureTenantAccess(d.tenantId, user.id, user.email);
+  if (!access || access.role !== "MASTER_ADMIN") {
+    return NextResponse.json({ error: "Only Master Admin can add companies/branches" }, { status: 403 });
+  }
+
+  const [entity] = await db
+    .insert(entities)
+    .values({
+      tenant_id: d.tenantId,
+      company_code: d.companyCode.toUpperCase(),
+      name: d.name,
+      branch_name: d.branchName,
+      is_gst_registered: d.isGstRegistered,
+      gstin: d.isGstRegistered ? d.gstin.toUpperCase() : "",
+      state_code: d.gstin ? d.gstin.slice(0, 2) : d.stateCode,
+      eway_username: d.ewayUsername,
+      tan_number: d.tanNumber.toUpperCase(),
+      feature_flags: JSON.stringify({
+        ...DEFAULT_ENTITY_FEATURE_FLAGS,
+        gst: d.isGstRegistered,
+        tds: d.enableTds,
+        tcs: d.enableTcs,
+      }),
+    })
+    .returning();
+
+  await seedEntityDefaults(d.tenantId, entity.id, d.companyCode.toUpperCase(), {
+    isGstRegistered: d.isGstRegistered,
+    enableTds: d.enableTds,
+    enableTcs: d.enableTcs,
+  });
+
+  return NextResponse.json({ entity }, { status: 201 });
+}
+
+export async function PATCH(request: Request) {
+  const user = await requireSessionUser();
+  if (!user) return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+
+  const body = await request.json().catch(() => null);
+  const parsed = updateEntitySchema.safeParse(body);
+  if (!parsed.success) return NextResponse.json({ error: parsed.error.flatten() }, { status: 400 });
+
+  const d = parsed.data;
+  const access = await ensureTenantAccess(d.tenantId, user.id, user.email);
+  if (!access || access.role !== "MASTER_ADMIN") {
+    return NextResponse.json({ error: "Forbidden" }, { status: 403 });
+  }
+
+  const [existing] = await db
+    .select()
+    .from(entities)
+    .where(and(eq(entities.id, d.entityId), eq(entities.tenant_id, d.tenantId)))
+    .limit(1);
+  if (!existing) return NextResponse.json({ error: "Entity not found" }, { status: 404 });
+
+  const currentFlags = parseEntityFeatures(existing.feature_flags, existing.is_gst_registered);
+  const nextFlags = {
+    ...currentFlags,
+    ...(d.featureFlags ?? {}),
+    ...(d.isGstRegistered !== undefined ? { gst: d.isGstRegistered } : {}),
+  };
+
+  const nextIsGst =
+    d.isGstRegistered !== undefined ? d.isGstRegistered : nextFlags.gst;
+
+  const updateSet: Partial<typeof entities.$inferInsert> = {
+    is_gst_registered: nextIsGst,
+    feature_flags: JSON.stringify(nextFlags),
+  };
+
+  if (d.gstin !== undefined) {
+    updateSet.gstin = nextIsGst ? d.gstin.trim().toUpperCase() : "";
+    if (d.gstin.trim().length >= 2) {
+      updateSet.state_code = d.gstin.trim().slice(0, 2);
+    }
+  }
+  if (d.tanNumber !== undefined) {
+    updateSet.tan_number = d.tanNumber.trim().toUpperCase();
+  }
+  if (d.ewayUsername !== undefined) {
+    updateSet.eway_username = d.ewayUsername.trim();
+  }
+  if (d.ewayApiKey && d.ewayApiKey.trim()) {
+    updateSet.eway_api_key_enc = encryptSecret(d.ewayApiKey.trim());
+  }
+  if (d.ewayPassword && d.ewayPassword.trim()) {
+    updateSet.eway_password_enc = encryptSecret(d.ewayPassword.trim());
+  }
+
+  const [updated] = await db
+    .update(entities)
+    .set(updateSet)
+    .where(and(eq(entities.id, d.entityId), eq(entities.tenant_id, d.tenantId)))
+    .returning();
+
+  await ensureFeatureLedgers(d.tenantId, d.entityId, nextFlags);
+
+  return NextResponse.json({
+    entity: {
+      ...updated,
+      eway_api_key_enc: updated.eway_api_key_enc
+        ? maskSecret(decryptSecret(updated.eway_api_key_enc))
+        : "",
+      eway_password_enc: updated.eway_password_enc ? "SAVED" : "",
+    },
+    featureFlags: nextFlags,
+  });
+}

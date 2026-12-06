@@ -1,0 +1,47 @@
+import { NextResponse, connection } from "next/server";
+import { ensureTenantAccess } from "@/lib/accounting";
+import { requireSessionUser } from "@/lib/auth/server";
+import { listBucketKeys, uploadSystemAsset } from "@/lib/storage";
+
+export async function GET(request: Request) {
+  await connection();
+  const user = await requireSessionUser();
+  if (!user) return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+
+  const url = new URL(request.url);
+  const tenantId = url.searchParams.get("tenantId");
+  if (!tenantId) return NextResponse.json({ error: "tenantId required" }, { status: 400 });
+
+  const access = await ensureTenantAccess(tenantId, user.id, user.email);
+  if (!access) return NextResponse.json({ error: "Forbidden" }, { status: 403 });
+
+  const objects = await listBucketKeys(`reports/${tenantId}/`, "assets");
+  return NextResponse.json({ bucket: "assets", objects });
+}
+
+export async function POST(request: Request) {
+  const user = await requireSessionUser();
+  if (!user) return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+
+  const body = (await request.json().catch(() => ({}))) as {
+    tenantId?: string;
+    fileName?: string;
+    content?: string;
+    bucket?: "assets" | "uploads";
+  };
+  if (!body.tenantId) return NextResponse.json({ error: "tenantId required" }, { status: 400 });
+
+  const access = await ensureTenantAccess(body.tenantId, user.id, user.email);
+  if (!access) return NextResponse.json({ error: "Forbidden" }, { status: 403 });
+
+  const safeName = (body.fileName ?? `system-export-${Date.now()}.json`).replace(/[^a-zA-Z0-9._-]/g, "_");
+  const key = `reports/${body.tenantId}/${safeName}`;
+  const uploaded = await uploadSystemAsset(
+    key,
+    body.content ?? JSON.stringify({ exportedAt: new Date().toISOString(), tenantId: body.tenantId }),
+    safeName.endsWith(".json") ? "application/json" : "text/plain",
+    body.bucket === "uploads" ? "uploads" : "assets"
+  );
+
+  return NextResponse.json({ ok: true, ...uploaded }, { status: 201 });
+}

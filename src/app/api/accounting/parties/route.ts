@@ -1,0 +1,230 @@
+import { NextResponse, connection } from "next/server";
+import { and, eq } from "drizzle-orm";
+import { z } from "zod";
+import { chartOfAccounts, db, entities, journalLines, partyProfiles, vouchers } from "@/db";
+import { ensureTenantAccess } from "@/lib/accounting";
+import { requireSessionUser } from "@/lib/auth/server";
+
+const createPartySchema = z.object({
+  tenantId: z.string().uuid(),
+  entityId: z.string().uuid().nullable().optional(),
+  partyType: z
+    .enum([
+      "CUSTOMER",
+      "VENDOR",
+      "BOTH",
+      "LOAN_LENDER",
+      "LOAN_BORROWER",
+      "FIXED_ASSET",
+      "BANK_ACCOUNT",
+      "EXPENSE_HEAD",
+    ])
+    .default("CUSTOMER"),
+  name: z.string().min(2).max(160),
+  pan: z.string().max(12).optional().default(""),
+  gstin: z.string().max(20).optional().default(""),
+  email: z.string().optional().default(""),
+  phone: z.string().optional().default(""),
+  bankName: z.string().optional().default(""),
+  bankAccountNo: z.string().optional().default(""),
+  bankIfsc: z.string().optional().default(""),
+  creditLimit: z.number().min(0).default(500000),
+  paymentTermsDays: z.number().int().min(0).max(3650).default(30),
+  creditStatus: z.enum(["ACTIVE", "HOLD", "BLOCKED"]).default("ACTIVE"),
+  tdsApplicable: z.boolean().default(false),
+  tcsApplicable: z.boolean().default(false),
+  interestRatePct: z.number().min(0).max(60).optional().default(0),
+  chargeInterest: z.boolean().optional().default(false),
+  loanPrincipal: z.number().min(0).optional().default(0),
+  nextDueDate: z.string().max(20).optional().default(""),
+  createGlAccount: z.boolean().optional().default(true),
+});
+
+const postInterestSchema = z.object({
+  action: z.literal("post_interest"),
+  tenantId: z.string().uuid(),
+  entityId: z.string().uuid(),
+  partyId: z.string().uuid(),
+  principal: z.number().positive(),
+  daysOverdue: z.number().int().positive().default(30),
+  postingDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).default("2026-12-06"),
+});
+
+export async function GET(request: Request) {
+  await connection();
+  const user = await requireSessionUser();
+  if (!user) return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+
+  const url = new URL(request.url);
+  const tenantId = url.searchParams.get("tenantId");
+  if (!tenantId) return NextResponse.json({ error: "tenantId required" }, { status: 400 });
+
+  const access = await ensureTenantAccess(tenantId, user.id, user.email);
+  if (!access) return NextResponse.json({ error: "Forbidden" }, { status: 403 });
+
+  const rows = await db
+    .select()
+    .from(partyProfiles)
+    .where(eq(partyProfiles.tenant_id, tenantId));
+  return NextResponse.json({ parties: rows });
+}
+
+export async function POST(request: Request) {
+  const user = await requireSessionUser();
+  if (!user) return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+
+  const body = await request.json().catch(() => null);
+
+  if (body?.action === "post_interest") {
+    const parsedInt = postInterestSchema.safeParse(body);
+    if (!parsedInt.success) {
+      return NextResponse.json({ error: parsedInt.error.flatten() }, { status: 400 });
+    }
+    const d = parsedInt.data;
+    const access = await ensureTenantAccess(d.tenantId, user.id, user.email);
+    if (!access || !access.permissions.canPost) {
+      return NextResponse.json({ error: "Forbidden" }, { status: 403 });
+    }
+
+    const [party] = await db
+      .select()
+      .from(partyProfiles)
+      .where(and(eq(partyProfiles.id, d.partyId), eq(partyProfiles.tenant_id, d.tenantId)))
+      .limit(1);
+    if (!party) return NextResponse.json({ error: "Party / Loan master not found" }, { status: 404 });
+
+    const rate = Number(party.interest_rate_pct);
+    if (!party.charge_interest || rate <= 0) {
+      return NextResponse.json(
+        { error: "Overdue/Loan interest is disabled or rate is 0% for this master." },
+        { status: 400 }
+      );
+    }
+
+    const interestAmount = Number(((d.principal * rate * d.daysOverdue) / 36500).toFixed(2));
+    const isReceivable = party.party_type === "CUSTOMER" || party.party_type === "LOAN_BORROWER";
+
+    const coa = await db
+      .select()
+      .from(chartOfAccounts)
+      .where(and(eq(chartOfAccounts.tenant_id, d.tenantId), eq(chartOfAccounts.entity_id, d.entityId)));
+
+    const drAccount =
+      (isReceivable
+        ? coa.find((a) => a.gl_code === "110100")
+        : coa.find((a) => a.gl_code === "510100")) ?? coa[0];
+    const crAccount =
+      (isReceivable
+        ? coa.find((a) => a.gl_code === "400100")
+        : coa.find((a) => a.gl_code === "200100")) ?? coa[0];
+
+    const [voucher] = await db
+      .insert(vouchers)
+      .values({
+        tenant_id: d.tenantId,
+        entity_id: d.entityId,
+        voucher_number: `INT-${Date.now().toString().slice(-6)}`,
+        voucher_type: "JOURNAL",
+        posting_date: d.postingDate,
+        narration: `Auto Interest @ ${rate}% p.a. for ${d.daysOverdue}d on Rs ${d.principal} (${party.name})`,
+        party_name: party.name,
+        taxable_amount: interestAmount.toFixed(2),
+        total_amount: interestAmount.toFixed(2),
+        status: "POSTED",
+        created_by: user.id,
+      })
+      .returning();
+
+    await db.insert(journalLines).values([
+      {
+        tenant_id: d.tenantId,
+        entity_id: d.entityId,
+        voucher_id: voucher.id,
+        account_id: drAccount.id,
+        debit: interestAmount.toFixed(2),
+        credit: "0.00",
+        description: isReceivable ? `Interest Receivable — ${party.name}` : `Loan/Overdue Interest Expense — ${party.name}`,
+      },
+      {
+        tenant_id: d.tenantId,
+        entity_id: d.entityId,
+        voucher_id: voucher.id,
+        account_id: crAccount.id,
+        debit: "0.00",
+        credit: interestAmount.toFixed(2),
+        description: isReceivable ? `Interest Income @ ${rate}% p.a.` : `Interest Payable — ${party.name}`,
+      },
+    ]);
+
+    return NextResponse.json({ ok: true, interestAmount, voucher }, { status: 201 });
+  }
+
+  const parsed = createPartySchema.safeParse(body);
+  if (!parsed.success) return NextResponse.json({ error: parsed.error.flatten() }, { status: 400 });
+
+  const d = parsed.data;
+  const access = await ensureTenantAccess(d.tenantId, user.id, user.email);
+  if (!access) return NextResponse.json({ error: "Forbidden" }, { status: 403 });
+
+  const [party] = await db
+    .insert(partyProfiles)
+    .values({
+      tenant_id: d.tenantId,
+      entity_id: d.entityId ?? null,
+      party_type: d.partyType,
+      name: d.name,
+      pan: d.pan.toUpperCase(),
+      gstin: d.gstin.toUpperCase(),
+      email: d.email,
+      phone: d.phone,
+      bank_name: d.bankName,
+      bank_account_no: d.bankAccountNo,
+      bank_ifsc: d.bankIfsc.toUpperCase(),
+      credit_limit: d.creditLimit.toFixed(2),
+      payment_terms_days: d.paymentTermsDays,
+      credit_status: d.creditStatus,
+      tds_applicable: d.tdsApplicable,
+      tcs_applicable: d.tcsApplicable,
+      interest_rate_pct: d.interestRatePct.toFixed(2),
+      charge_interest: d.chargeInterest,
+      loan_principal: d.loanPrincipal.toFixed(2),
+      next_due_date: d.nextDueDate,
+    })
+    .returning();
+
+  // Automatically create dedicated sub-ledger GL Master when requested for Loans / Fixed Assets / Banks / Expenses
+  if (d.createGlAccount) {
+    let targetEntityId = d.entityId;
+    if (!targetEntityId) {
+      const [firstEnt] = await db
+        .select({ id: entities.id })
+        .from(entities)
+        .where(eq(entities.tenant_id, d.tenantId))
+        .limit(1);
+      targetEntityId = firstEnt?.id ?? null;
+    }
+    if (targetEntityId) {
+      const groupMap: Record<string, { codePrefix: string; group: string; sub: string }> = {
+        LOAN_LENDER: { codePrefix: "2301", group: "LIABILITY", sub: "Secured & Unsecured Loans" },
+        LOAN_BORROWER: { codePrefix: "1401", group: "ASSET", sub: "Loans & Advances Given" },
+        FIXED_ASSET: { codePrefix: "1501", group: "ASSET", sub: "Fixed Assets & PPE" },
+        BANK_ACCOUNT: { codePrefix: "1002", group: "ASSET", sub: "Bank Accounts" },
+        EXPENSE_HEAD: { codePrefix: "5102", group: "EXPENSE", sub: "Indirect Expenses" },
+      };
+      const meta = groupMap[d.partyType];
+      if (meta) {
+        await db.insert(chartOfAccounts).values({
+          tenant_id: d.tenantId,
+          entity_id: targetEntityId,
+          gl_code: `${meta.codePrefix}${Date.now().toString().slice(-2)}`,
+          name: `${d.name}${d.interestRatePct > 0 ? ` (${d.interestRatePct}% Int.)` : ""}`,
+          account_group: meta.group,
+          sub_group: meta.sub,
+          opening_balance: d.loanPrincipal > 0 ? d.loanPrincipal.toFixed(2) : "0",
+        });
+      }
+    }
+  }
+
+  return NextResponse.json({ ok: true, party }, { status: 201 });
+}

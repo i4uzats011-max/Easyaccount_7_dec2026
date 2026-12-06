@@ -1,0 +1,120 @@
+import { NextResponse, connection } from "next/server";
+import { and, eq } from "drizzle-orm";
+import { cloudStorageConnections, db } from "@/db";
+import { requireSessionUser } from "@/lib/auth/server";
+import { getProviderOAuthConfig, type ByosProvider } from "@/lib/byos";
+
+const PROVIDER_MAP: Record<string, ByosProvider> = {
+  google_drive: "GOOGLE_DRIVE",
+  onedrive: "ONEDRIVE",
+  dropbox: "DROPBOX",
+};
+
+export async function GET(
+  request: Request,
+  context: { params: Promise<{ provider: string }> }
+) {
+  await connection();
+  const user = await requireSessionUser();
+  if (!user) return NextResponse.redirect(new URL("/auth/sign-in", request.url));
+
+  const { provider: rawProvider } = await context.params;
+  const provider = PROVIDER_MAP[rawProvider.toLowerCase()];
+  if (!provider) return NextResponse.json({ error: "Unknown BYOS provider" }, { status: 400 });
+
+  const url = new URL(request.url);
+  const code = url.searchParams.get("code");
+  const stateRaw = url.searchParams.get("state");
+  if (!code || !stateRaw) {
+    return NextResponse.redirect(new URL("/?byos=missing_code", request.url));
+  }
+
+  let state: { tenantId: string; userId: string; folder?: string };
+  try {
+    const cleaned = stateRaw.startsWith("byos_google_drive:")
+      ? stateRaw.slice("byos_google_drive:".length)
+      : stateRaw;
+    state = JSON.parse(Buffer.from(cleaned, "base64url").toString("utf8"));
+  } catch {
+    return NextResponse.redirect(new URL("/?byos=invalid_state", request.url));
+  }
+
+  if (state.userId !== user.id) {
+    return NextResponse.redirect(new URL("/?byos=user_mismatch", request.url));
+  }
+
+  const cfg = getProviderOAuthConfig(provider);
+  if (!cfg.configured || !cfg.clientId || !cfg.clientSecret) {
+    return NextResponse.redirect(new URL("/?byos=not_configured", request.url));
+  }
+
+  const redirectUri =
+    provider === "GOOGLE_DRIVE"
+      ? process.env.GOOGLE_OAUTH_REDIRECT_URI ?? url.origin
+      : `${url.origin}/api/byos/callback/${rawProvider.toLowerCase()}`;
+  const form = new URLSearchParams({
+    code,
+    client_id: cfg.clientId,
+    client_secret: cfg.clientSecret,
+    redirect_uri: redirectUri,
+    grant_type: "authorization_code",
+  });
+
+  const tokenRes = await fetch(cfg.tokenUrl, {
+    method: "POST",
+    headers: { "Content-Type": "application/x-www-form-urlencoded" },
+    body: form.toString(),
+  });
+
+  if (!tokenRes.ok) {
+    return NextResponse.redirect(new URL("/?byos=token_error", request.url));
+  }
+
+  const tokenData = (await tokenRes.json()) as {
+    access_token?: string;
+    refresh_token?: string;
+    expires_in?: number;
+  };
+
+  const expiresAt = tokenData.expires_in
+    ? new Date(Date.now() + tokenData.expires_in * 1000)
+    : null;
+
+  const existing = await db
+    .select()
+    .from(cloudStorageConnections)
+    .where(
+      and(
+        eq(cloudStorageConnections.tenant_id, state.tenantId),
+        eq(cloudStorageConnections.provider, provider)
+      )
+    )
+    .limit(1);
+
+  if (existing[0]) {
+    await db
+      .update(cloudStorageConnections)
+      .set({
+        access_token: tokenData.access_token ?? "",
+        refresh_token: tokenData.refresh_token ?? existing[0].refresh_token,
+        token_expires_at: expiresAt,
+        status: "CONNECTED",
+        updated_at: new Date(),
+      })
+      .where(eq(cloudStorageConnections.id, existing[0].id));
+  } else {
+    await db.insert(cloudStorageConnections).values({
+      tenant_id: state.tenantId,
+      user_id: user.id,
+      provider,
+      account_email: user.email ?? "",
+      root_folder_path: state.folder ?? "/Accounting_Docs/FY_2026-27",
+      access_token: tokenData.access_token ?? "",
+      refresh_token: tokenData.refresh_token ?? "",
+      token_expires_at: expiresAt,
+      status: "CONNECTED",
+    });
+  }
+
+  return NextResponse.redirect(new URL(`/?byos=connected_${provider.toLowerCase()}`, request.url));
+}

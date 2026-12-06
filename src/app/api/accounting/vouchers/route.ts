@@ -1,0 +1,290 @@
+import { NextResponse } from "next/server";
+import { and, eq, sql } from "drizzle-orm";
+import { z } from "zod";
+import {
+  chartOfAccounts,
+  db,
+  entities,
+  journalLines,
+  payrollRuns,
+  tdsChallans,
+  vouchers,
+} from "@/db";
+import { ensureTenantAccess } from "@/lib/accounting";
+import { requireSessionUser } from "@/lib/auth/server";
+
+const journalLineSchema = z.object({
+  accountId: z.string().uuid(),
+  costCenterId: z.string().uuid().nullable().optional(),
+  debit: z.number().min(0),
+  credit: z.number().min(0),
+  hsnCode: z.string().max(12).optional().default(""),
+  gstRate: z.number().min(0).max(28).optional().default(0),
+  isRcm: z.boolean().optional().default(false),
+  itemDescription: z.string().max(500).optional().default(""),
+  description: z.string().max(240).optional().default(""),
+});
+
+const createVoucherSchema = z.object({
+  tenantId: z.string().uuid(),
+  entityId: z.string().uuid(),
+  counterpartyEntityId: z.string().uuid().nullable().optional(),
+  voucherType: z.enum([
+    "SALES",
+    "PURCHASE",
+    "BANK",
+    "JOURNAL",
+    "EXPENSE",
+    "INTER_BRANCH",
+    "PAYROLL",
+    "MANUFACTURING",
+  ]),
+  postingDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
+  narration: z.string().max(400).optional().default(""),
+  partyName: z.string().max(160).optional().default(""),
+  partyGstin: z.string().max(20).optional().default(""),
+  taxableAmount: z.number().min(0).default(0),
+  gstAmount: z.number().min(0).default(0),
+  tdsAmount: z.number().min(0).default(0),
+  tdsSection: z.string().max(12).optional(),
+  partyPan: z.string().max(12).optional(),
+  paymentTermsDays: z.number().int().min(0).max(365).optional().default(30),
+  generateEwayBill: z.boolean().optional().default(false),
+  payrollEmployee: z
+    .object({
+      employeeName: z.string().min(1),
+      uanNumber: z.string().optional().default(""),
+      monthLabel: z.string().min(4),
+      grossSalary: z.number().positive(),
+    })
+    .optional(),
+  lines: z.array(journalLineSchema).min(2),
+});
+
+export async function POST(request: Request) {
+  const user = await requireSessionUser();
+  if (!user) return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+
+  const body = await request.json().catch(() => null);
+  const parsed = createVoucherSchema.safeParse(body);
+  if (!parsed.success) {
+    return NextResponse.json({ error: parsed.error.flatten() }, { status: 400 });
+  }
+
+  const d = parsed.data;
+  const access = await ensureTenantAccess(d.tenantId, user.id, user.email);
+  if (!access || !access.permissions.canCreate) {
+    return NextResponse.json({ error: "Permission denied for voucher creation" }, { status: 403 });
+  }
+  if (access.permissions.entityId && access.permissions.entityId !== d.entityId) {
+    return NextResponse.json({ error: "User restricted to another branch" }, { status: 403 });
+  }
+
+  const totalDebit = Number(d.lines.reduce((s, l) => s + l.debit, 0).toFixed(2));
+  const totalCredit = Number(d.lines.reduce((s, l) => s + l.credit, 0).toFixed(2));
+  if (totalDebit <= 0 || Math.abs(totalDebit - totalCredit) > 0.009) {
+    return NextResponse.json(
+      { error: `Double-entry imbalance: Debit (${totalDebit}) must equal Credit (${totalCredit})` },
+      { status: 400 }
+    );
+  }
+
+  const [entity] = await db
+    .select()
+    .from(entities)
+    .where(and(eq(entities.id, d.entityId), eq(entities.tenant_id, d.tenantId)))
+    .limit(1);
+  if (!entity) return NextResponse.json({ error: "Entity not found" }, { status: 404 });
+
+  if (!entity.is_gst_registered && d.gstAmount > 0) {
+    return NextResponse.json(
+      { error: "Non-GST entity cannot post GST tax amounts" },
+      { status: 400 }
+    );
+  }
+
+  const voucherNumber = `${entity.company_code}-${d.voucherType.slice(0, 3)}-${Date.now()
+    .toString()
+    .slice(-6)}`;
+  const ewayNo =
+    entity.is_gst_registered && d.generateEwayBill
+      ? `EWB${Math.floor(100000000000 + Math.random() * 899999999999)}`
+      : "";
+  const irnNo =
+    entity.is_gst_registered && d.voucherType === "SALES" && d.gstAmount > 0
+      ? `IRN${crypto.randomUUID().replace(/-/g, "").slice(0, 24).toUpperCase()}`
+      : "";
+
+  const postingMs = new Date(d.postingDate).getTime();
+  const dueDate = Number.isNaN(postingMs)
+    ? d.postingDate
+    : new Date(postingMs + (d.paymentTermsDays ?? 30) * 86400000).toISOString().slice(0, 10);
+
+  const result = await db.transaction(async (tx) => {
+    const [created] = await tx
+      .insert(vouchers)
+      .values({
+        tenant_id: d.tenantId,
+        entity_id: d.entityId,
+        counterparty_entity_id: d.counterpartyEntityId ?? null,
+        voucher_number: voucherNumber,
+        voucher_type: d.voucherType,
+        posting_date: d.postingDate,
+        due_date: dueDate,
+        payment_terms_days: d.paymentTermsDays ?? 30,
+        paid_amount: "0.00",
+        payment_status: "OPEN",
+        narration: d.narration,
+        party_name: d.partyName,
+        party_gstin: entity.is_gst_registered ? d.partyGstin.toUpperCase() : "",
+        taxable_amount: d.taxableAmount.toFixed(2),
+        gst_amount: entity.is_gst_registered ? d.gstAmount.toFixed(2) : "0.00",
+        tds_amount: d.tdsAmount.toFixed(2),
+        total_amount: totalDebit.toFixed(2),
+        eway_bill_no: ewayNo,
+        irn_no: irnNo,
+        status: access.permissions.canPost ? "POSTED" : "DRAFT",
+        created_by: user.email ?? user.id,
+      })
+      .returning({
+        id: vouchers.id,
+        voucher_number: vouchers.voucher_number,
+        txid: sql<string>`pg_current_xact_id()::text`,
+      });
+
+    await tx.insert(journalLines).values(
+      d.lines.map((line, index) => ({
+        voucher_id: created.id,
+        tenant_id: d.tenantId,
+        entity_id: d.entityId,
+        account_id: line.accountId,
+        cost_center_id: line.costCenterId ?? null,
+        line_no: index + 1,
+        debit: line.debit.toFixed(2),
+        credit: line.credit.toFixed(2),
+        hsn_code: line.hsnCode ?? "",
+        gst_rate: (line.gstRate ?? 0).toFixed(2),
+        is_rcm: Boolean(line.isRcm),
+        item_description: line.itemDescription ?? "",
+        description: line.description,
+      }))
+    );
+
+    if (d.tdsAmount > 0) {
+      await tx.insert(tdsChallans).values({
+        tenant_id: d.tenantId,
+        entity_id: d.entityId,
+        section_code: d.tdsSection ?? "194J",
+        pan: (d.partyPan ?? "").toUpperCase(),
+        deductee_name: d.partyName || "Vendor",
+        gross_amount: d.taxableAmount.toFixed(2),
+        tds_amount: d.tdsAmount.toFixed(2),
+        status: "DEDUCTED",
+      });
+    }
+
+    if (d.voucherType === "PAYROLL" && d.payrollEmployee) {
+      const gross = d.payrollEmployee.grossSalary;
+      const epfEmp = Number((Math.min(gross, 15000) * 0.12).toFixed(2));
+      const epfEmpr = Number((Math.min(gross, 15000) * 0.12).toFixed(2));
+      const esiEmp = gross <= 21000 ? Number((gross * 0.0075).toFixed(2)) : 0;
+      const esiEmpr = gross <= 21000 ? Number((gross * 0.0325).toFixed(2)) : 0;
+      const netPay = Number((gross - epfEmp - esiEmp - d.tdsAmount).toFixed(2));
+
+      await tx.insert(payrollRuns).values({
+        tenant_id: d.tenantId,
+        entity_id: d.entityId,
+        month_label: d.payrollEmployee.monthLabel,
+        employee_name: d.payrollEmployee.employeeName,
+        uan_number: d.payrollEmployee.uanNumber,
+        gross_salary: gross.toFixed(2),
+        epf_employee: epfEmp.toFixed(2),
+        epf_employer: epfEmpr.toFixed(2),
+        esi_employee: esiEmp.toFixed(2),
+        esi_employer: esiEmpr.toFixed(2),
+        net_pay: netPay.toFixed(2),
+        voucher_id: created.id,
+      });
+    }
+
+    // Inter-branch automatic mirrored journal entry
+    if (d.voucherType === "INTER_BRANCH" && d.counterpartyEntityId) {
+      const counterpartyAccounts = await tx
+        .select()
+        .from(chartOfAccounts)
+        .where(eq(chartOfAccounts.entity_id, d.counterpartyEntityId));
+      const interBranchAcc = counterpartyAccounts.find((a) => a.gl_code === "190100");
+      const cashOrBankAcc =
+        counterpartyAccounts.find((a) => a.gl_code === "100200") ?? counterpartyAccounts[0];
+
+      if (interBranchAcc && cashOrBankAcc) {
+        const [mirrored] = await tx
+          .insert(vouchers)
+          .values({
+            tenant_id: d.tenantId,
+            entity_id: d.counterpartyEntityId,
+            counterparty_entity_id: d.entityId,
+            voucher_number: `${voucherNumber}-SYNC`,
+            voucher_type: "INTER_BRANCH",
+            posting_date: d.postingDate,
+            narration: `Auto-synced from ${entity.company_code}: ${d.narration}`,
+            party_name: entity.name,
+            total_amount: totalDebit.toFixed(2),
+            status: "POSTED",
+            created_by: user.email ?? user.id,
+          })
+          .returning({ id: vouchers.id });
+
+        await tx.insert(journalLines).values([
+          {
+            voucher_id: mirrored.id,
+            tenant_id: d.tenantId,
+            entity_id: d.counterpartyEntityId,
+            account_id: cashOrBankAcc.id,
+            line_no: 1,
+            debit: totalDebit.toFixed(2),
+            credit: "0.00",
+            description: `Inter-branch receipt from ${entity.company_code}`,
+          },
+          {
+            voucher_id: mirrored.id,
+            tenant_id: d.tenantId,
+            entity_id: d.counterpartyEntityId,
+            account_id: interBranchAcc.id,
+            line_no: 2,
+            debit: "0.00",
+            credit: totalDebit.toFixed(2),
+            description: `Inter-branch control offset`,
+          },
+        ]);
+      }
+    }
+
+    return created;
+  });
+
+  return NextResponse.json({ ok: true, voucher: result }, { status: 201 });
+}
+
+export async function DELETE(request: Request) {
+  const user = await requireSessionUser();
+  if (!user) return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+
+  const url = new URL(request.url);
+  const tenantId = url.searchParams.get("tenantId");
+  const voucherId = url.searchParams.get("voucherId");
+  if (!tenantId || !voucherId) {
+    return NextResponse.json({ error: "tenantId and voucherId required" }, { status: 400 });
+  }
+
+  const access = await ensureTenantAccess(tenantId, user.id, user.email);
+  if (!access || !access.permissions.canDelete) {
+    return NextResponse.json({ error: "RBAC: delete permission denied" }, { status: 403 });
+  }
+
+  await db
+    .delete(vouchers)
+    .where(and(eq(vouchers.id, voucherId), eq(vouchers.tenant_id, tenantId)));
+
+  return NextResponse.json({ ok: true });
+}

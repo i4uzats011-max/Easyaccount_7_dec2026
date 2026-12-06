@@ -1,0 +1,108 @@
+import { NextResponse, connection } from "next/server";
+import { eq } from "drizzle-orm";
+import { db, entities, tdsChallans, tenants } from "@/db";
+import { ensureTenantAccess } from "@/lib/accounting";
+import { requireSessionUser } from "@/lib/auth/server";
+import { uploadSystemAsset } from "@/lib/storage";
+
+/**
+ * Protean / TIN-NSDL FVU Input Return Generator (.txt / .fvu-ready)
+ * Generates Form 26Q (Domestic TDS), 27Q (NRI TDS), or 27EQ (TCS)
+ * from Lakebase Postgres tds_challans for direct TIN-NSDL validation & upload.
+ */
+export async function GET(request: Request) {
+  await connection();
+  const user = await requireSessionUser();
+  if (!user) return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+
+  const url = new URL(request.url);
+  const tenantId = url.searchParams.get("tenantId");
+  const formType = (url.searchParams.get("form") ?? "26Q").toUpperCase(); // 26Q | 27Q | 27EQ
+  const quarter = (url.searchParams.get("quarter") ?? "Q3").toUpperCase();
+  const download = url.searchParams.get("download") === "true";
+  const archive = url.searchParams.get("archive") === "true";
+
+  if (!tenantId) return NextResponse.json({ error: "tenantId required" }, { status: 400 });
+  const access = await ensureTenantAccess(tenantId, user.id, user.email);
+  if (!access) return NextResponse.json({ error: "Forbidden" }, { status: 403 });
+
+  const [[tenant], entityRows, challanRows] = await Promise.all([
+    db.select().from(tenants).where(eq(tenants.id, tenantId)).limit(1),
+    db.select().from(entities).where(eq(entities.tenant_id, tenantId)),
+    db.select().from(tdsChallans).where(eq(tdsChallans.tenant_id, tenantId)),
+  ]);
+
+  const primaryTan = entityRows.find((e) => e.tan_number)?.tan_number || "MUMF12345G";
+  const primaryPan = tenant?.pan || "AAACF1234F";
+  const relevantRows =
+    formType === "27EQ"
+      ? challanRows.filter((r) => r.section_code.startsWith("206C"))
+      : challanRows.filter((r) => !r.section_code.startsWith("206C"));
+
+  const warnings: string[] = [];
+  if (!entityRows.some((e) => Boolean(e.tan_number))) {
+    warnings.push("TAN missing on active entities — using placeholder MUMF12345G until updated in OB52.");
+  }
+  const missingPanCount = relevantRows.filter((r) => !r.pan).length;
+  if (missingPanCount > 0) {
+    warnings.push(`${missingPanCount} deductee row(s) missing PAN (Sec 206AA 20% check recommended).`);
+  }
+
+  const totalTds = relevantRows.reduce((s, r) => s + Number(r.tds_amount), 0);
+  const totalBase = relevantRows.reduce((s, r) => s + Number(r.gross_amount), 0);
+  const today = new Date().toISOString().slice(0, 10).replace(/-/g, "");
+
+  // NSDL/Protean FVU Pipe/Caret delimited regular statement layout
+  const lines: string[] = [];
+  lines.push(`1^FH^NS1^R^${today}^1^D^${primaryTan}^FINLEDGER-ERP^`);
+  lines.push(
+    `2^BH^1^1^${formType}^${quarter}^202627^${primaryTan}^${primaryPan}^${tenant?.name ?? "ENTERPRISE"}^${relevantRows.length}^${totalBase.toFixed(2)}^${totalTds.toFixed(2)}^`
+  );
+  lines.push(
+    `3^CD^1^1^1^${totalTds.toFixed(2)}^0.00^0.00^${totalTds.toFixed(2)}^281^${relevantRows[0]?.bsr_code || "0510001"}^${today}^${relevantRows[0]?.challan_no || "00123"}^`
+  );
+
+  relevantRows.forEach((row, idx) => {
+    const dedDate =
+      row.created_at instanceof Date
+        ? row.created_at.toISOString().slice(0, 10)
+        : String(row.created_at).slice(0, 10);
+    lines.push(
+      `${idx + 4}^DD^1^1^${idx + 1}^${row.pan || "PANNOTAVBL"}^${row.deductee_name}^${row.section_code}^${dedDate}^${Number(row.gross_amount).toFixed(2)}^${Number(row.tds_amount).toFixed(2)}^${row.status}^`
+    );
+  });
+
+  const fvuContent = lines.join("\n") + "\n";
+  const fileName = `FVU_${formType}_${quarter}_${primaryTan}.txt`;
+
+  let archivedS3Key: string | null = null;
+  if (archive) {
+    const key = `fvu/${tenantId}/${fileName}`;
+    await uploadSystemAsset(key, fvuContent, "text/plain");
+    archivedS3Key = key;
+  }
+
+  if (download) {
+    return new NextResponse(fvuContent, {
+      headers: {
+        "Content-Type": "text/plain; charset=utf-8",
+        "Content-Disposition": `attachment; filename="${fileName}"`,
+      },
+    });
+  }
+
+  return NextResponse.json({
+    ok: true,
+    formType,
+    quarter,
+    tan: primaryTan,
+    pan: primaryPan,
+    recordCount: relevantRows.length,
+    totalBase,
+    totalTax: totalTds,
+    fileName,
+    archivedS3Key,
+    warnings,
+    fvuPreview: fvuContent,
+  });
+}

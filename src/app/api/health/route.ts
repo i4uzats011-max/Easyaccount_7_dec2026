@@ -1,0 +1,68 @@
+import { NextResponse, connection } from "next/server";
+import { sql } from "drizzle-orm";
+import { db } from "@/db";
+import { listAiGatewayModels } from "@/lib/ai";
+import { getProviderOAuthConfig } from "@/lib/byos";
+
+export async function GET() {
+  await connection();
+  let dbOk = false;
+  let dbName = "";
+  try {
+    const res = await db.execute(sql`SELECT current_database() AS db`);
+    dbOk = true;
+    dbName = String((res.rows[0] as { db?: string } | undefined)?.db ?? "neondb");
+  } catch {
+    dbOk = false;
+  }
+
+  const ai = await listAiGatewayModels().catch(() => ({
+    ok: false,
+    models: [],
+    enabledCount: 0,
+    billingWarning: "Unavailable",
+  }));
+
+  return NextResponse.json({
+    ok: dbOk,
+    services: {
+      postgres: { ok: dbOk, db: dbName },
+      auth: {
+        configured: Boolean(process.env.NEON_AUTH_BASE_URL && process.env.NEON_AUTH_COOKIE_SECRET),
+        baseUrl: process.env.NEON_AUTH_BASE_URL ?? null,
+      },
+      objectStorage: {
+        configured: Boolean(
+          process.env.AWS_ENDPOINT_URL_S3 &&
+            process.env.AWS_ACCESS_KEY_ID &&
+            process.env.AWS_SECRET_ACCESS_KEY
+        ),
+        endpoint: process.env.AWS_ENDPOINT_URL_S3 ?? null,
+        region: process.env.AWS_REGION ?? null,
+      },
+      realtime: {
+        configured: Boolean(process.env.NEON_REALTIME_URL && process.env.NEON_REALTIME_SECRET),
+        url: process.env.NEON_REALTIME_URL ?? null,
+      },
+      functions: {
+        configured: Boolean(process.env.NEON_BRANCH_ID && process.env.NEON_FUNCTION_HOST_SUFFIX),
+        branchId: process.env.NEON_BRANCH_ID ?? null,
+        hostSuffix: process.env.NEON_FUNCTION_HOST_SUFFIX ?? null,
+      },
+      aiGateway: {
+        configured: Boolean(process.env.NEON_AI_GATEWAY_BASE_URL && process.env.NEON_AI_GATEWAY_TOKEN),
+        enabledModels: ai.enabledCount,
+        totalModels: ai.models.length,
+        billingWarning: ai.billingWarning ?? null,
+      },
+      gstinApi: {
+        configured: Boolean(process.env.GSTIN_API_KEY),
+      },
+      byos: {
+        googleDrive: getProviderOAuthConfig("GOOGLE_DRIVE").configured,
+        oneDrive: getProviderOAuthConfig("ONEDRIVE").configured,
+        dropbox: getProviderOAuthConfig("DROPBOX").configured,
+      },
+    },
+  });
+}
