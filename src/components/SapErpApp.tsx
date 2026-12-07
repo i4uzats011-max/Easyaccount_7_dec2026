@@ -228,6 +228,7 @@ export function SapErpApp({ initialData, initialSealedVouchers }: Props) {
   const [enableTcsFlag, setEnableTcsFlag] = useState(false);
   const [debitAccountId, setDebitAccountId] = useState("");
   const [creditAccountId, setCreditAccountId] = useState("");
+  const [alteringVoucher, setAlteringVoucher] = useState<Voucher | null>(null);
   const [payrollEmpName, setPayrollEmpName] = useState("");
   const [payrollUan, setPayrollUan] = useState("");
 
@@ -1305,6 +1306,11 @@ export function SapErpApp({ initialData, initialSealedVouchers }: Props) {
                       parties={data.workspace?.partyProfiles ?? []}
                       inventoryItems={data.workspace?.inventoryItems ?? []}
                       lastPostedVoucher={data.workspace?.vouchers[0] ?? null}
+                      alteringVoucher={alteringVoucher}
+                      alteringLines={(data.workspace?.journalLines ?? []).filter(
+                        (l) => l.voucher_id === alteringVoucher?.id
+                      )}
+                      onCancelAlter={() => setAlteringVoucher(null)}
                       onReloadWorkspace={reloadWorkspace}
                       onStatus={setStatusBanner}
                       onError={setErrorBanner}
@@ -1722,25 +1728,42 @@ export function SapErpApp({ initialData, initialSealedVouchers }: Props) {
                     </h3>
                     <div className="space-y-1.5 max-h-72 overflow-y-auto">
                       {(data.workspace?.vouchers ?? []).map((v) => (
-                        <button
+                        <div
                           key={v.id}
-                          type="button"
-                          onClick={() => setSelectedVoucher(v)}
-                          className={`w-full text-left rounded-lg border px-3 py-2 text-xs flex items-center justify-between ${
+                          className={`rounded-lg border px-3 py-2 text-xs flex items-center justify-between gap-2 ${
                             selectedVoucher?.id === v.id
                               ? "border-emerald-500/50 bg-emerald-500/10"
                               : "border-slate-800 bg-slate-950/60 hover:bg-slate-800/50"
                           }`}
                         >
-                          <div>
+                          <button
+                            type="button"
+                            onClick={() => setSelectedVoucher(v)}
+                            className="flex-1 text-left"
+                          >
                             <span className="font-mono text-emerald-300">{v.voucher_number}</span>{" "}
                             <span className="text-slate-400">({v.voucher_type})</span> —{" "}
                             <span className="text-white">{v.party_name || v.narration || "Voucher"}</span>
+                          </button>
+                          <div className="flex items-center gap-2">
+                            {(v.voucher_type === "SALES" || v.voucher_type === "PURCHASE") && (
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setVoucherEntityId(v.entity_id);
+                                  setVoucherType(v.voucher_type as "SALES" | "PURCHASE");
+                                  setAlteringVoucher(v);
+                                }}
+                                className="rounded border border-amber-500/40 bg-amber-500/15 px-2 py-0.5 text-[10px] font-semibold text-amber-200 hover:bg-amber-500/25"
+                              >
+                                Alter
+                              </button>
+                            )}
+                            <span className="font-mono text-white">
+                              ₹{Number(v.total_amount).toLocaleString("en-IN")}
+                            </span>
                           </div>
-                          <span className="font-mono text-white">
-                            ₹{Number(v.total_amount).toLocaleString("en-IN")}
-                          </span>
-                        </button>
+                        </div>
                       ))}
                     </div>
                   </div>

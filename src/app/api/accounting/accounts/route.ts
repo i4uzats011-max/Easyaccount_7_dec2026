@@ -64,3 +64,44 @@ export async function POST(request: Request) {
 
   return NextResponse.json({ ok: true, account }, { status: 201 });
 }
+
+const updateAccountSchema = z.object({
+  tenantId: z.string().uuid(),
+  accountId: z.string().uuid(),
+  name: z.string().min(2).max(120).optional(),
+  glCode: z.string().max(24).optional(),
+  accountGroup: z.enum(["ASSET", "LIABILITY", "EQUITY", "REVENUE", "EXPENSE"]).optional(),
+  subGroup: z.string().max(80).optional(),
+  openingBalance: z.number().optional(),
+});
+
+export async function PATCH(request: Request) {
+  const user = await requireSessionUser();
+  if (!user) return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+
+  const body = await request.json().catch(() => null);
+  const parsed = updateAccountSchema.safeParse(body);
+  if (!parsed.success) return NextResponse.json({ error: parsed.error.flatten() }, { status: 400 });
+
+  const d = parsed.data;
+  const access = await ensureTenantAccess(d.tenantId, user.id, user.email);
+  if (!access || !access.permissions.canCreate) {
+    return NextResponse.json({ error: "Permission denied" }, { status: 403 });
+  }
+
+  const updates: Partial<typeof chartOfAccounts.$inferInsert> = {};
+  if (d.name !== undefined) updates.name = d.name.trim();
+  if (d.glCode !== undefined && d.glCode.trim()) updates.gl_code = d.glCode.trim();
+  if (d.accountGroup !== undefined) updates.account_group = d.accountGroup;
+  if (d.subGroup !== undefined) updates.sub_group = d.subGroup.trim();
+  if (d.openingBalance !== undefined) updates.opening_balance = d.openingBalance.toFixed(2);
+
+  const [account] = await db
+    .update(chartOfAccounts)
+    .set(updates)
+    .where(and(eq(chartOfAccounts.id, d.accountId), eq(chartOfAccounts.tenant_id, d.tenantId)))
+    .returning();
+
+  if (!account) return NextResponse.json({ error: "Ledger account not found" }, { status: 404 });
+  return NextResponse.json({ ok: true, account });
+}

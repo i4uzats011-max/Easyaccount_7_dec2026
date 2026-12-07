@@ -601,6 +601,7 @@ export function PartiesAgingPanel({
   onNotify: (msg: string) => void;
   onError: (msg: string) => void;
 }) {
+  const [editingPartyId, setEditingPartyId] = useState<string | null>(null);
   const [name, setName] = useState("");
   const [partyType, setPartyType] = useState<
     | "CUSTOMER"
@@ -612,6 +613,8 @@ export function PartiesAgingPanel({
     | "BANK_ACCOUNT"
     | "EXPENSE_HEAD"
   >("CUSTOMER");
+  const [phone, setPhone] = useState("");
+  const [email, setEmail] = useState("");
   const [pan, setPan] = useState("");
   const [gstin, setGstin] = useState("");
   const [bankName, setBankName] = useState("");
@@ -625,18 +628,41 @@ export function PartiesAgingPanel({
   const [nextDueDate, setNextDueDate] = useState("");
   const [busy, setBusy] = useState(false);
 
+  function loadPartyForEdit(p: PartyProfile) {
+    setEditingPartyId(p.id);
+    setName(p.name);
+    setPartyType(p.party_type as typeof partyType);
+    setPhone(p.phone ?? "");
+    setEmail(p.email ?? "");
+    setPan(p.pan ?? "");
+    setGstin(p.gstin ?? "");
+    setBankName(p.bank_name ?? "");
+    setBankAcc(p.bank_account_no ?? "");
+    setBankIfsc(p.bank_ifsc ?? "");
+    setCreditLimit(String(p.credit_limit ?? "500000"));
+    setTermsDays(String(p.payment_terms_days ?? 30));
+    setInterestRatePct(String(p.interest_rate_pct ?? "0"));
+    setChargeInterest(Boolean(p.charge_interest));
+    setLoanPrincipal(String(p.loan_principal ?? "0"));
+    setNextDueDate(p.next_due_date ?? "");
+  }
+
   async function handleAddParty(e: React.FormEvent) {
     e.preventDefault();
     setBusy(true);
     try {
+      const isEdit = Boolean(editingPartyId);
       const res = await fetch("/api/accounting/parties", {
-        method: "POST",
+        method: isEdit ? "PATCH" : "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
+          ...(isEdit ? { partyId: editingPartyId } : {}),
           tenantId,
           entityId: defaultEntityId || null,
           partyType,
           name,
+          phone,
+          email,
           pan,
           gstin,
           bankName,
@@ -651,9 +677,12 @@ export function PartiesAgingPanel({
         }),
       });
       const json = await res.json();
-      if (!res.ok) throw new Error(json.error ?? "Failed to create master");
+      if (!res.ok) throw new Error(json.error ?? "Failed to save master");
+      setEditingPartyId(null);
       setName("");
-      onNotify(`Saved Master "${json.party.name}" (${json.party.party_type}) • Interest: ${json.party.interest_rate_pct}% p.a.`);
+      setPhone("");
+      setEmail("");
+      onNotify(`${isEdit ? "Updated" : "Saved"} Master "${json.party.name}" (${json.party.party_type})`);
       await onRefresh();
     } catch (err) {
       onError(err instanceof Error ? err.message : "Party error");
@@ -757,6 +786,19 @@ export function PartiesAgingPanel({
               <option value="EXPENSE_HEAD">Expense Ledger Master</option>
             </select>
             <input
+              value={phone}
+              onChange={(e) => setPhone(e.target.value)}
+              placeholder="Mobile Number (+91...)"
+              className="rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-white"
+            />
+            <input
+              type="email"
+              value={email}
+              onChange={(e) => setEmail(e.target.value)}
+              placeholder="Email ID"
+              className="rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-white"
+            />
+            <input
               value={pan}
               onChange={(e) => setPan(e.target.value)}
               placeholder="PAN (e.g. AAACR1234F)"
@@ -835,8 +877,20 @@ export function PartiesAgingPanel({
               disabled={busy}
               className="col-span-2 rounded-lg bg-emerald-500 py-2 font-semibold text-slate-950"
             >
-              Save Master Profile &amp; Interest Rule
+              {editingPartyId ? "Update / Modify Party Master" : "Save Master Profile & Interest Rule"}
             </button>
+            {editingPartyId && (
+              <button
+                type="button"
+                onClick={() => {
+                  setEditingPartyId(null);
+                  setName("");
+                }}
+                className="col-span-2 rounded-lg border border-slate-700 py-1.5 text-slate-300"
+              >
+                Cancel Edit
+              </button>
+            )}
           </form>
 
           <div className="space-y-1.5 pt-2 max-h-48 overflow-y-auto">
@@ -855,8 +909,10 @@ export function PartiesAgingPanel({
                       {p.name} <span className="text-slate-400">({p.party_type})</span>
                     </div>
                     <div className="text-[11px] text-slate-400">
-                      PAN: {p.pan || "—"} • Terms: Net {p.payment_terms_days}d • Rate: {rate}% p.a.{" "}
-                      {p.next_due_date ? `• Due: ${p.next_due_date}` : ""}
+                      {p.phone ? `Mob: ${p.phone} • ` : ""}
+                      {p.email ? `${p.email} • ` : ""}
+                      PAN: {p.pan || "—"} • Terms: Net {p.payment_terms_days}d
+                      {p.bank_name ? ` • Bank: ${p.bank_name} (${p.bank_account_no || "—"})` : ""}
                     </div>
                     {p.charge_interest && rate > 0 && (
                       <div className={`text-[10px] ${isGain ? "text-emerald-300" : "text-rose-300"}`}>
@@ -869,16 +925,25 @@ export function PartiesAgingPanel({
                     <div className="text-emerald-300">
                       ₹{(Number(p.loan_principal) || Number(p.credit_limit)).toLocaleString("en-IN")}
                     </div>
-                    {p.charge_interest && rate > 0 && (
+                    <div className="flex gap-1 justify-end">
                       <button
                         type="button"
-                        disabled={busy}
-                        onClick={() => handlePostAutoInterest(p)}
-                        className="rounded bg-amber-500/20 border border-amber-500/40 px-2 py-0.5 text-[10px] text-amber-200"
+                        onClick={() => loadPartyForEdit(p)}
+                        className="rounded bg-sky-500/20 border border-sky-500/40 px-2 py-0.5 text-[10px] text-sky-200 font-sans"
                       >
-                        Post 30d Interest
+                        Modify
                       </button>
-                    )}
+                      {p.charge_interest && rate > 0 && (
+                        <button
+                          type="button"
+                          disabled={busy}
+                          onClick={() => handlePostAutoInterest(p)}
+                          className="rounded bg-amber-500/20 border border-amber-500/40 px-2 py-0.5 text-[10px] text-amber-200 font-sans"
+                        >
+                          Post 30d Interest
+                        </button>
+                      )}
+                    </div>
                   </div>
                 </div>
               );

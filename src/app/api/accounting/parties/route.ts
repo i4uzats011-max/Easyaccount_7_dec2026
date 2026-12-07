@@ -205,6 +205,9 @@ export async function POST(request: Request) {
     }
     if (targetEntityId) {
       const groupMap: Record<string, { codePrefix: string; group: string; sub: string }> = {
+        CUSTOMER: { codePrefix: "1102", group: "ASSET", sub: "Sundry Debtors" },
+        VENDOR: { codePrefix: "2002", group: "LIABILITY", sub: "Sundry Creditors" },
+        BOTH: { codePrefix: "1102", group: "ASSET", sub: "Sundry Debtors / Creditors" },
         LOAN_LENDER: { codePrefix: "2301", group: "LIABILITY", sub: "Secured & Unsecured Loans" },
         LOAN_BORROWER: { codePrefix: "1401", group: "ASSET", sub: "Loans & Advances Given" },
         FIXED_ASSET: { codePrefix: "1501", group: "ASSET", sub: "Fixed Assets & PPE" },
@@ -227,4 +230,47 @@ export async function POST(request: Request) {
   }
 
   return NextResponse.json({ ok: true, party }, { status: 201 });
+}
+
+const updatePartySchema = createPartySchema.partial().extend({
+  tenantId: z.string().uuid(),
+  partyId: z.string().uuid(),
+});
+
+export async function PATCH(request: Request) {
+  const user = await requireSessionUser();
+  if (!user) return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+
+  const body = await request.json().catch(() => null);
+  const parsed = updatePartySchema.safeParse(body);
+  if (!parsed.success) return NextResponse.json({ error: parsed.error.flatten() }, { status: 400 });
+
+  const d = parsed.data;
+  const access = await ensureTenantAccess(d.tenantId, user.id, user.email);
+  if (!access) return NextResponse.json({ error: "Forbidden" }, { status: 403 });
+
+  const updates: Partial<typeof partyProfiles.$inferInsert> = {};
+  if (d.partyType !== undefined) updates.party_type = d.partyType;
+  if (d.name !== undefined) updates.name = d.name.trim();
+  if (d.pan !== undefined) updates.pan = d.pan.trim().toUpperCase();
+  if (d.gstin !== undefined) updates.gstin = d.gstin.trim().toUpperCase();
+  if (d.email !== undefined) updates.email = d.email.trim();
+  if (d.phone !== undefined) updates.phone = d.phone.trim();
+  if (d.bankName !== undefined) updates.bank_name = d.bankName.trim();
+  if (d.bankAccountNo !== undefined) updates.bank_account_no = d.bankAccountNo.trim();
+  if (d.bankIfsc !== undefined) updates.bank_ifsc = d.bankIfsc.trim().toUpperCase();
+  if (d.creditLimit !== undefined) updates.credit_limit = d.creditLimit.toFixed(2);
+  if (d.paymentTermsDays !== undefined) updates.payment_terms_days = d.paymentTermsDays;
+  if (d.creditStatus !== undefined) updates.credit_status = d.creditStatus;
+  if (d.tdsApplicable !== undefined) updates.tds_applicable = d.tdsApplicable;
+  if (d.tcsApplicable !== undefined) updates.tcs_applicable = d.tcsApplicable;
+
+  const [party] = await db
+    .update(partyProfiles)
+    .set(updates)
+    .where(and(eq(partyProfiles.id, d.partyId), eq(partyProfiles.tenant_id, d.tenantId)))
+    .returning();
+
+  if (!party) return NextResponse.json({ error: "Party not found" }, { status: 404 });
+  return NextResponse.json({ ok: true, party });
 }

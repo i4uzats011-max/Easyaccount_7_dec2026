@@ -146,6 +146,19 @@ interface SalesInvoiceStudioProps {
   parties: PartyProfile[];
   inventoryItems: InventoryItem[];
   lastPostedVoucher: Voucher | null;
+  alteringVoucher?: Voucher | null;
+  alteringLines?: Array<{
+    id: string;
+    account_id: string;
+    debit: string;
+    credit: string;
+    hsn_code: string | null;
+    gst_rate: string | null;
+    is_rcm: boolean;
+    item_description: string | null;
+    description: string;
+  }>;
+  onCancelAlter?: () => void;
   onReloadWorkspace: () => Promise<void>;
   onStatus: (msg: string) => void;
   onError: (msg: string | null) => void;
@@ -163,6 +176,9 @@ export function SalesInvoiceStudio({
   parties,
   inventoryItems,
   lastPostedVoucher,
+  alteringVoucher = null,
+  alteringLines = [],
+  onCancelAlter,
   onReloadWorkspace,
   onStatus,
   onError,
@@ -337,24 +353,38 @@ export function SalesInvoiceStudio({
   const [shareDocUrl, setShareDocUrl] = useState("");
   const [shareDocName, setShareDocName] = useState("");
 
-  // Inline Modals: Add Voucher Series | Add Ledger | Add Party | E-Way Bill
+  // Inline Modals: Add/Alter Voucher Series | Add/Alter Ledger | Add/Alter Party | E-Way Bill
   const [showNewSeriesModal, setShowNewSeriesModal] = useState(false);
+  const [editingSeriesId, setEditingSeriesId] = useState<string | null>(null);
   const [newSeriesName, setNewSeriesName] = useState("");
   const [newSeriesPrefix, setNewSeriesPrefix] = useState("INV26");
   const [newSeriesDocType, setNewSeriesDocType] = useState<VoucherSeries["docType"]>("TAX_INVOICE");
 
   const [showNewLedgerModal, setShowNewLedgerModal] = useState<null | "MAIN" | "FREIGHT" | "GST" | "PARTY_GL">(null);
+  const [editingAccountId, setEditingAccountId] = useState<string | null>(null);
   const [newLedgerName, setNewLedgerName] = useState("");
   const [newLedgerGroup, setNewLedgerGroup] = useState<"REVENUE" | "ASSET" | "LIABILITY" | "EXPENSE">("REVENUE");
   const [newLedgerSubGroup, setNewLedgerSubGroup] = useState("Sales Accounts");
   const [newLedgerCode, setNewLedgerCode] = useState("");
+  const [newLedgerOpening, setNewLedgerOpening] = useState("0");
 
   const [showNewPartyModal, setShowNewPartyModal] = useState(false);
+  const [editingPartyId, setEditingPartyId] = useState<string | null>(null);
+  const [newPartyType, setNewPartyType] = useState<"CUSTOMER" | "VENDOR" | "BOTH">("CUSTOMER");
   const [newPartyName, setNewPartyName] = useState("");
   const [newPartyPhone, setNewPartyPhone] = useState("");
+  const [newPartyEmail, setNewPartyEmail] = useState("");
   const [newPartyGstin, setNewPartyGstin] = useState("");
   const [newPartyPan, setNewPartyPan] = useState("");
+  const [newPartyBankName, setNewPartyBankName] = useState("");
+  const [newPartyBankAcc, setNewPartyBankAcc] = useState("");
+  const [newPartyBankIfsc, setNewPartyBankIfsc] = useState("");
+  const [newPartyCreditLimit, setNewPartyCreditLimit] = useState("500000");
+  const [newPartyCreditStatus, setNewPartyCreditStatus] = useState<"ACTIVE" | "HOLD" | "BLOCKED">("ACTIVE");
   const [newPartyTerms, setNewPartyTerms] = useState("30");
+  const [newPartyTds, setNewPartyTds] = useState(false);
+  const [newPartyTcs, setNewPartyTcs] = useState(false);
+  const [loadedAlterId, setLoadedAlterId] = useState<string | null>(null);
 
   // E-Way Bill & Save State
   const [busy, setBusy] = useState(false);
@@ -370,6 +400,48 @@ export function SalesInvoiceStudio({
   const [ewbDistanceKm, setEwbDistanceKm] = useState("150");
   const [ewbTransMode, setEwbTransMode] = useState<"1" | "2" | "3" | "4">("1");
   const [ewbResult, setEwbResult] = useState<string | null>(null);
+
+  if (alteringVoucher && alteringVoucher.id !== loadedAlterId) {
+    setLoadedAlterId(alteringVoucher.id);
+    setPostingDate(alteringVoucher.posting_date);
+    setPartyName(alteringVoucher.party_name || "");
+    setPartyQuery(alteringVoucher.party_name || "");
+    setPartyGstin(alteringVoucher.party_gstin || "");
+    setNarration(alteringVoucher.narration || "");
+    setPaymentTermsDays(String(alteringVoucher.payment_terms_days ?? 30));
+    setSavedInvoice({
+      id: alteringVoucher.id,
+      voucher_number: alteringVoucher.voucher_number,
+      irn_no: alteringVoucher.irn_no || undefined,
+      eway_bill_no: alteringVoucher.eway_bill_no || undefined,
+    });
+    const revAccIds = new Set(accounts.filter((a) => a.account_group === (isSales ? "REVENUE" : "EXPENSE")).map((a) => a.id));
+    const itemLines = alteringLines.filter((l) => revAccIds.has(l.account_id) && Number(isSales ? l.credit : l.debit) > 0);
+    if (itemLines.length > 0) {
+      setMainLedgerId(itemLines[0].account_id);
+      setRows(
+        itemLines.map((l, idx) => ({
+          id: `alt_${idx}_${l.id}`,
+          description: l.item_description || l.description || "Supply Item",
+          hsnCode: l.hsn_code || "8471",
+          hsnDescription: "",
+          supplyType: "Goods",
+          taxabilityType: Number(l.gst_rate) > 0 ? "Taxable" : "Exempt",
+          qty: "1",
+          unit: "NOS",
+          rate: String(Number(isSales ? l.credit : l.debit)),
+          discountPct: "0",
+          useCustomTaxable: false,
+          customTaxableValue: "",
+          gstRate: String(Number(l.gst_rate || 0)),
+          cessRate: "0",
+          isRcm: Boolean(l.is_rcm),
+        }))
+      );
+    }
+  } else if (!alteringVoucher && loadedAlterId) {
+    setLoadedAlterId(null);
+  }
 
   // Inter-State vs Intra-State Detection
   const ownState = (currentEntity?.gstin ?? "").slice(0, 2);
@@ -546,6 +618,23 @@ export function SalesInvoiceStudio({
   async function handleCreateVoucherSeries(e: React.FormEvent) {
     e.preventDefault();
     if (!newSeriesName.trim() || !newSeriesPrefix.trim()) return;
+    if (editingSeriesId) {
+      const updatedObj: VoucherSeries = {
+        id: editingSeriesId,
+        name: newSeriesName.trim(),
+        prefix: newSeriesPrefix.trim().toUpperCase(),
+        docType: newSeriesDocType,
+      };
+      setCustomSeries((prev) => {
+        const exists = prev.some((s) => s.id === editingSeriesId);
+        return exists ? prev.map((s) => (s.id === editingSeriesId ? updatedObj : s)) : [...prev, updatedObj];
+      });
+      setEditingSeriesId(null);
+      setNewSeriesName("");
+      setShowNewSeriesModal(false);
+      onStatus(`Modified Voucher Series "${updatedObj.name}" (${updatedObj.prefix})`);
+      return;
+    }
     const id = `custom_${Date.now()}`;
     const created: VoucherSeries = {
       id,
@@ -560,38 +649,117 @@ export function SalesInvoiceStudio({
     onStatus(`Created Sales Voucher Series "${created.name}" (${created.prefix})`);
   }
 
+  function openEditLedgerModal(slot: "MAIN" | "FREIGHT" | "GST" | "PARTY_GL", accId: string) {
+    const acc = accounts.find((a) => a.id === accId);
+    if (!acc) return;
+    setEditingAccountId(acc.id);
+    setNewLedgerName(acc.name);
+    setNewLedgerCode(acc.gl_code);
+    setNewLedgerGroup((acc.account_group as typeof newLedgerGroup) || "REVENUE");
+    setNewLedgerSubGroup(acc.sub_group || "General");
+    setNewLedgerOpening(String(acc.opening_balance ?? "0"));
+    setShowNewLedgerModal(slot);
+  }
+
   async function handleCreateLedger(e: React.FormEvent) {
     e.preventDefault();
     if (!currentEntity || !newLedgerName.trim()) return;
     setBusy(true);
     onError(null);
     try {
+      const isEdit = Boolean(editingAccountId);
       const res = await fetch("/api/accounting/accounts", {
-        method: "POST",
+        method: isEdit ? "PATCH" : "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
+          ...(isEdit ? { accountId: editingAccountId } : {}),
           tenantId,
           entityId: currentEntity.id,
           name: newLedgerName.trim(),
           glCode: newLedgerCode.trim(),
           accountGroup: newLedgerGroup,
           subGroup: newLedgerSubGroup.trim() || "General",
+          openingBalance: Number(newLedgerOpening) || 0,
         }),
       });
       const json = await res.json();
-      if (!res.ok) throw new Error(json.error ?? "Failed to create ledger");
-      const newAccId = json.account.id as string;
+      if (!res.ok) throw new Error(json.error ?? "Failed to save ledger");
+      const savedAccId = json.account.id as string;
       await onReloadWorkspace();
-      if (showNewLedgerModal === "MAIN") setMainLedgerId(newAccId);
-      if (showNewLedgerModal === "FREIGHT") setFreightLedgerId(newAccId);
-      if (showNewLedgerModal === "GST") setGstTaxLedgerId(newAccId);
-      if (showNewLedgerModal === "PARTY_GL") setPartyGlId(newAccId);
+      if (showNewLedgerModal === "MAIN") setMainLedgerId(savedAccId);
+      if (showNewLedgerModal === "FREIGHT") setFreightLedgerId(savedAccId);
+      if (showNewLedgerModal === "GST") setGstTaxLedgerId(savedAccId);
+      if (showNewLedgerModal === "PARTY_GL") setPartyGlId(savedAccId);
+      setEditingAccountId(null);
       setNewLedgerName("");
       setNewLedgerCode("");
+      setNewLedgerOpening("0");
       setShowNewLedgerModal(null);
-      onStatus(`Created Ledger "${json.account.gl_code} — ${json.account.name}"`);
+      onStatus(`${isEdit ? "Modified" : "Created"} Ledger "${json.account.gl_code} — ${json.account.name}"`);
     } catch (err) {
-      onError(err instanceof Error ? err.message : "Ledger creation failed");
+      onError(err instanceof Error ? err.message : "Ledger save failed");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  function openCreatePartyModal() {
+    setEditingPartyId(null);
+    setNewPartyType(isSales ? "CUSTOMER" : "VENDOR");
+    setNewPartyName(partyQuery);
+    setNewPartyPhone("");
+    setNewPartyEmail("");
+    setNewPartyGstin("");
+    setNewPartyPan("");
+    setNewPartyBankName("");
+    setNewPartyBankAcc("");
+    setNewPartyBankIfsc("");
+    setNewPartyCreditLimit("500000");
+    setNewPartyCreditStatus("ACTIVE");
+    setNewPartyTerms("30");
+    setNewPartyTds(false);
+    setNewPartyTcs(false);
+    setShowNewPartyModal(true);
+  }
+
+  function openEditSelectedPartyModal() {
+    const p = parties.find((x) => x.id === selectedPartyId);
+    if (!p) return;
+    setEditingPartyId(p.id);
+    setNewPartyType((p.party_type as typeof newPartyType) || "CUSTOMER");
+    setNewPartyName(p.name);
+    setNewPartyPhone(p.phone ?? "");
+    setNewPartyEmail(p.email ?? "");
+    setNewPartyGstin(p.gstin ?? "");
+    setNewPartyPan(p.pan ?? "");
+    setNewPartyBankName(p.bank_name ?? "");
+    setNewPartyBankAcc(p.bank_account_no ?? "");
+    setNewPartyBankIfsc(p.bank_ifsc ?? "");
+    setNewPartyCreditLimit(String(p.credit_limit ?? "500000"));
+    setNewPartyCreditStatus((p.credit_status as typeof newPartyCreditStatus) || "ACTIVE");
+    setNewPartyTerms(String(p.payment_terms_days ?? 30));
+    setNewPartyTds(Boolean(p.tds_applicable));
+    setNewPartyTcs(Boolean(p.tcs_applicable));
+    setShowNewPartyModal(true);
+  }
+
+  async function handleFetchPartyByGstin() {
+    const clean = newPartyGstin.trim().toUpperCase();
+    if (clean.length !== 15) {
+      onError("Enter valid 15-character GSTIN to fetch taxpayer details.");
+      return;
+    }
+    setBusy(true);
+    try {
+      const res = await fetch(`/api/gst/lookup?gstin=${encodeURIComponent(clean)}`);
+      const json = await res.json();
+      if (json.legalName || json.tradeName) {
+        setNewPartyName(json.tradeName || json.legalName);
+      }
+      setNewPartyPan(clean.slice(2, 12));
+      onStatus(`Fetched GSTIN details: ${json.tradeName || json.legalName || clean}`);
+    } catch {
+      setNewPartyPan(clean.slice(2, 12));
     } finally {
       setBusy(false);
     }
@@ -603,33 +771,40 @@ export function SalesInvoiceStudio({
     setBusy(true);
     onError(null);
     try {
+      const isEdit = Boolean(editingPartyId);
       const res = await fetch("/api/accounting/parties", {
-        method: "POST",
+        method: isEdit ? "PATCH" : "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
+          ...(isEdit ? { partyId: editingPartyId } : {}),
           tenantId,
           entityId: currentEntity.id,
-          partyType: isSales ? "CUSTOMER" : "VENDOR",
+          partyType: newPartyType,
           name: newPartyName.trim(),
           phone: newPartyPhone.trim(),
+          email: newPartyEmail.trim(),
           gstin: newPartyGstin.trim().toUpperCase(),
           pan: newPartyPan.trim().toUpperCase(),
+          bankName: newPartyBankName.trim(),
+          bankAccountNo: newPartyBankAcc.trim(),
+          bankIfsc: newPartyBankIfsc.trim().toUpperCase(),
+          creditLimit: Number(newPartyCreditLimit) || 500000,
+          creditStatus: newPartyCreditStatus,
           paymentTermsDays: Number(newPartyTerms) || 30,
-          createGlAccount: true,
+          tdsApplicable: newPartyTds,
+          tcsApplicable: newPartyTcs,
+          createGlAccount: !isEdit,
         }),
       });
       const json = await res.json();
-      if (!res.ok) throw new Error(json.error ?? "Party creation failed");
+      if (!res.ok) throw new Error(json.error ?? "Party save failed");
       await onReloadWorkspace();
       selectExistingParty(json.party);
-      setNewPartyName("");
-      setNewPartyPhone("");
-      setNewPartyGstin("");
-      setNewPartyPan("");
+      setEditingPartyId(null);
       setShowNewPartyModal(false);
-      onStatus(`Created Party & Ledger "${json.party.name}" directly from Invoice!`);
+      onStatus(`${isEdit ? "Modified" : "Created"} Party & Ledger "${json.party.name}"!`);
     } catch (err) {
-      onError(err instanceof Error ? err.message : "Failed to create party");
+      onError(err instanceof Error ? err.message : "Failed to save party");
     } finally {
       setBusy(false);
     }
@@ -727,14 +902,14 @@ export function SalesInvoiceStudio({
         });
       }
 
+      const isAlter = Boolean(alteringVoucher);
       const res = await fetch("/api/accounting/vouchers", {
-        method: "POST",
+        method: isAlter ? "PATCH" : "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
+          ...(isAlter ? { voucherId: alteringVoucher!.id } : { voucherType, voucherPrefix: activeSeries.prefix, generateEwayBill: false }),
           tenantId,
           entityId: currentEntity.id,
-          voucherType,
-          voucherPrefix: activeSeries.prefix,
           postingDate,
           paymentTermsDays: Number(paymentTermsDays) || 30,
           narration:
@@ -747,18 +922,20 @@ export function SalesInvoiceStudio({
           gstAmount: computed.invoiceGstTotal,
           tdsAmount: computed.tdsVal,
           tdsSection,
-          generateEwayBill: false,
           lines,
         }),
       });
       const json = await res.json();
-      if (!res.ok) throw new Error(json.error ?? "Failed to post invoice");
+      if (!res.ok) throw new Error(json.error ?? "Failed to save invoice");
 
       const createdVoucher = json.voucher as { id: string; voucher_number: string };
       setSavedInvoice({
         id: createdVoucher.id,
         voucher_number: createdVoucher.voucher_number,
       });
+      if (isAlter) {
+        onCancelAlter?.();
+      }
       if (isGstActive && f12PromptEwayOnSave && computed.grandTotal >= 50000) {
         setShowEwbPanel(true);
       }
@@ -1130,19 +1307,38 @@ export function SalesInvoiceStudio({
           </select>
         </div>
 
-        {/* Step 1: Multiple Sales Voucher Series + Inline Create */}
+        {/* Step 1: Multiple Sales Voucher Series + Inline Create & Modify */}
         <div>
           <div className="flex items-center justify-between mb-1">
             <label className="text-[11px] font-medium text-emerald-300">
               1. {isSales ? "Sales Voucher Series" : "Purchase Voucher"}
             </label>
-            <button
-              type="button"
-              onClick={() => setShowNewSeriesModal(true)}
-              className="text-[10px] text-emerald-400 hover:underline flex items-center gap-0.5"
-            >
-              <Plus className="h-3 w-3" /> New Voucher
-            </button>
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={() => {
+                  setEditingSeriesId(activeSeries.id);
+                  setNewSeriesName(activeSeries.name);
+                  setNewSeriesPrefix(activeSeries.prefix);
+                  setNewSeriesDocType(activeSeries.docType);
+                  setShowNewSeriesModal(true);
+                }}
+                className="text-[10px] text-slate-300 hover:underline"
+              >
+                Modify
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setEditingSeriesId(null);
+                  setNewSeriesName("");
+                  setShowNewSeriesModal(true);
+                }}
+                className="text-[10px] text-emerald-400 hover:underline flex items-center gap-0.5"
+              >
+                <Plus className="h-3 w-3" /> New
+              </button>
+            </div>
           </div>
           <select
             value={activeSeries.id}
@@ -1157,23 +1353,38 @@ export function SalesInvoiceStudio({
           </select>
         </div>
 
-        {/* Step 2: Tally Sales Ledger + Inline Create Ledger + Current Balance */}
+        {/* Step 2: Tally Sales Ledger + Inline Create & Modify Ledger + Current Balance */}
         <div>
           <div className="flex items-center justify-between mb-1">
             <label className="text-[11px] font-medium text-sky-300">
               2. {isSales ? "Sales Ledger" : "Purchase Ledger"}
             </label>
-            <button
-              type="button"
-              onClick={() => {
-                setNewLedgerGroup(isSales ? "REVENUE" : "EXPENSE");
-                setNewLedgerSubGroup(isSales ? "Sales Accounts" : "Purchase Accounts");
-                setShowNewLedgerModal("MAIN");
-              }}
-              className="text-[10px] text-sky-400 hover:underline flex items-center gap-0.5"
-            >
-              <Plus className="h-3 w-3" /> Add Ledger
-            </button>
+            <div className="flex items-center gap-2">
+              {resolvedMainLedgerId && (
+                <button
+                  type="button"
+                  onClick={() => openEditLedgerModal("MAIN", resolvedMainLedgerId)}
+                  className="text-[10px] text-slate-300 hover:underline"
+                >
+                  Modify
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={() => {
+                  setEditingAccountId(null);
+                  setNewLedgerName("");
+                  setNewLedgerCode("");
+                  setNewLedgerOpening("0");
+                  setNewLedgerGroup(isSales ? "REVENUE" : "EXPENSE");
+                  setNewLedgerSubGroup(isSales ? "Sales Accounts" : "Purchase Accounts");
+                  setShowNewLedgerModal("MAIN");
+                }}
+                className="text-[10px] text-sky-400 hover:underline flex items-center gap-0.5"
+              >
+                <Plus className="h-3 w-3" /> Add Ledger
+              </button>
+            </div>
           </div>
           <select
             value={resolvedMainLedgerId}
@@ -1193,22 +1404,30 @@ export function SalesInvoiceStudio({
           )}
         </div>
 
-        {/* Step 3: Party Combobox (Search by Name/Phone/GSTIN -> Inline Create if not found!) */}
+        {/* Step 3: Party Combobox (Search by Name/Phone/GSTIN -> Inline Create & Modify!) */}
         <div className="relative">
           <div className="flex items-center justify-between mb-1">
             <label className="text-[11px] font-medium text-amber-300">
               3. Party A/c name
             </label>
-            <button
-              type="button"
-              onClick={() => {
-                setNewPartyName(partyQuery);
-                setShowNewPartyModal(true);
-              }}
-              className="text-[10px] text-amber-300 hover:underline flex items-center gap-0.5"
-            >
-              <UserPlus className="h-3 w-3" /> Add Party
-            </button>
+            <div className="flex items-center gap-2">
+              {selectedPartyId && (
+                <button
+                  type="button"
+                  onClick={openEditSelectedPartyModal}
+                  className="text-[10px] text-sky-300 hover:underline"
+                >
+                  Modify Party
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={openCreatePartyModal}
+                className="text-[10px] text-amber-300 hover:underline flex items-center gap-0.5"
+              >
+                <UserPlus className="h-3 w-3" /> Add Party
+              </button>
+            </div>
           </div>
           <input
             value={partyQuery}
@@ -1268,9 +1487,8 @@ export function SalesInvoiceStudio({
               <button
                 type="button"
                 onClick={() => {
-                  setNewPartyName(partyQuery);
                   setPartyDropdownOpen(false);
-                  setShowNewPartyModal(true);
+                  openCreatePartyModal();
                 }}
                 className="w-full text-left px-3 py-2 bg-amber-500/15 text-amber-200 font-semibold hover:bg-amber-500/25 flex items-center gap-1.5"
               >
@@ -1747,17 +1965,30 @@ export function SalesInvoiceStudio({
               <div className="col-span-2">
                 <div className="flex justify-between text-[11px] text-slate-600 mb-0.5">
                   <span>Freight / Packing Ledger</span>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setNewLedgerGroup("REVENUE");
-                      setNewLedgerSubGroup("Freight & Forwarding");
-                      setShowNewLedgerModal("FREIGHT");
-                    }}
-                    className="text-indigo-700 font-semibold hover:underline"
-                  >
-                    + Add Ledger
-                  </button>
+                  <div className="flex gap-2">
+                    <button
+                      type="button"
+                      onClick={() => openEditLedgerModal("FREIGHT", freightLedgerId || resolvedMainLedgerId)}
+                      className="text-slate-600 hover:underline"
+                    >
+                      Modify
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setEditingAccountId(null);
+                        setNewLedgerName("");
+                        setNewLedgerCode("");
+                        setNewLedgerOpening("0");
+                        setNewLedgerGroup("REVENUE");
+                        setNewLedgerSubGroup("Freight & Forwarding");
+                        setShowNewLedgerModal("FREIGHT");
+                      }}
+                      className="text-indigo-700 font-semibold hover:underline"
+                    >
+                      + Add Ledger
+                    </button>
+                  </div>
                 </div>
                 <select
                   value={freightLedgerId || resolvedMainLedgerId}
@@ -1787,17 +2018,30 @@ export function SalesInvoiceStudio({
               <div className="col-span-2">
                 <div className="flex justify-between text-[11px] text-slate-600 mb-0.5">
                   <span>{isSales ? "Output GST Tax Ledger" : "Input GST ITC Ledger"}</span>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setNewLedgerGroup(isSales ? "LIABILITY" : "ASSET");
-                      setNewLedgerSubGroup("Duties & Taxes");
-                      setShowNewLedgerModal("GST");
-                    }}
-                    className="text-indigo-700 font-semibold hover:underline"
-                  >
-                    + Add GST Ledger
-                  </button>
+                  <div className="flex gap-2">
+                    <button
+                      type="button"
+                      onClick={() => openEditLedgerModal("GST", resolvedGstLedgerId)}
+                      className="text-slate-600 hover:underline"
+                    >
+                      Modify
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setEditingAccountId(null);
+                        setNewLedgerName("");
+                        setNewLedgerCode("");
+                        setNewLedgerOpening("0");
+                        setNewLedgerGroup(isSales ? "LIABILITY" : "ASSET");
+                        setNewLedgerSubGroup("Duties & Taxes");
+                        setShowNewLedgerModal("GST");
+                      }}
+                      className="text-indigo-700 font-semibold hover:underline"
+                    >
+                      + Add GST Ledger
+                    </button>
+                  </div>
                 </div>
                 <select
                   value={resolvedGstLedgerId}
@@ -1970,6 +2214,21 @@ export function SalesInvoiceStudio({
               </div>
             )}
 
+            {alteringVoucher && (
+              <div className="rounded-lg border border-amber-400 bg-amber-50 p-2 text-[11px] text-amber-950 flex items-center justify-between">
+                <span className="font-semibold">
+                  Alteration Mode: Editing {alteringVoucher.voucher_number}
+                </span>
+                <button
+                  type="button"
+                  onClick={() => onCancelAlter?.()}
+                  className="rounded border border-amber-500 px-2 py-0.5 font-semibold hover:bg-amber-100"
+                >
+                  Cancel Alter
+                </button>
+              </div>
+            )}
+
             <div className="flex flex-wrap gap-2 pt-2">
               <button
                 type="button"
@@ -1978,7 +2237,11 @@ export function SalesInvoiceStudio({
                 className="flex-1 rounded-lg bg-emerald-600 py-2.5 px-4 text-sm font-bold text-white hover:bg-emerald-500 disabled:opacity-50 flex items-center justify-center gap-2"
               >
                 <FileText className="h-4 w-4" />
-                {busy ? "Posting..." : `A: Accept & Post ${activeSeries.prefix}`}
+                {busy
+                  ? "Saving..."
+                  : alteringVoucher
+                    ? `Update / Alter ${alteringVoucher.voucher_number}`
+                    : `A: Accept & Post ${activeSeries.prefix}`}
               </button>
               <button
                 type="button"
@@ -2266,7 +2529,7 @@ export function SalesInvoiceStudio({
         </div>
       )}
 
-      {/* Modal 2: Create New GL Ledger Inline */}
+      {/* Modal 2: Create / Modify GL Ledger Inline */}
       {showNewLedgerModal && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4">
           <form
@@ -2274,10 +2537,10 @@ export function SalesInvoiceStudio({
             className="w-full max-w-md rounded-xl border border-slate-700 bg-slate-900 p-5 space-y-3 text-xs text-white"
           >
             <h3 className="text-sm font-bold text-sky-300">
-              Create New GL Ledger ({showNewLedgerModal})
+              {editingAccountId ? "Modify / Alter GL Ledger" : `Create New GL Ledger (${showNewLedgerModal})`}
             </h3>
             <div>
-              <label className="block text-slate-300 mb-1">Ledger Name</label>
+              <label className="block text-slate-300 mb-1">Ledger Name *</label>
               <input
                 required
                 value={newLedgerName}
@@ -2312,18 +2575,33 @@ export function SalesInvoiceStudio({
                 />
               </div>
             </div>
-            <div>
-              <label className="block text-slate-300 mb-1">Sub-Group (Tally Under)</label>
-              <input
-                value={newLedgerSubGroup}
-                onChange={(e) => setNewLedgerSubGroup(e.target.value)}
-                className="w-full rounded border border-slate-700 bg-slate-950 px-3 py-2"
-              />
+            <div className="grid grid-cols-2 gap-2">
+              <div>
+                <label className="block text-slate-300 mb-1">Under (Tally Group)</label>
+                <input
+                  value={newLedgerSubGroup}
+                  onChange={(e) => setNewLedgerSubGroup(e.target.value)}
+                  className="w-full rounded border border-slate-700 bg-slate-950 px-3 py-2"
+                />
+              </div>
+              <div>
+                <label className="block text-slate-300 mb-1">Opening Balance (₹)</label>
+                <input
+                  type="number"
+                  step="0.01"
+                  value={newLedgerOpening}
+                  onChange={(e) => setNewLedgerOpening(e.target.value)}
+                  className="w-full rounded border border-slate-700 bg-slate-950 px-3 py-2 font-mono"
+                />
+              </div>
             </div>
             <div className="flex justify-end gap-2 pt-2">
               <button
                 type="button"
-                onClick={() => setShowNewLedgerModal(null)}
+                onClick={() => {
+                  setEditingAccountId(null);
+                  setShowNewLedgerModal(null);
+                }}
                 className="rounded border border-slate-700 px-3 py-1.5 text-slate-300"
               >
                 Cancel
@@ -2333,7 +2611,7 @@ export function SalesInvoiceStudio({
                 disabled={busy}
                 className="rounded bg-sky-500 px-4 py-1.5 font-semibold text-slate-950"
               >
-                Create &amp; Select Ledger
+                {editingAccountId ? "Update Ledger" : "Create & Select Ledger"}
               </button>
             </div>
           </form>
@@ -2546,47 +2824,73 @@ export function SalesInvoiceStudio({
         );
       })()}
 
-      {/* Modal 3: Direct Inline Party Creation from Sales Voucher */}
+      {/* Modal 3: Direct Inline Party Creation & Modification (Mobile, Email, Bank, GSTIN Fetch, Credit) */}
       {showNewPartyModal && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4">
           <form
             onSubmit={handleCreatePartyInline}
-            className="w-full max-w-md rounded-xl border border-slate-700 bg-slate-900 p-5 space-y-3 text-xs text-white"
+            className="w-full max-w-2xl rounded-xl border border-slate-700 bg-slate-900 p-5 space-y-3 text-xs text-white max-h-[90vh] overflow-y-auto"
           >
-            <h3 className="text-sm font-bold text-amber-300">
-              Create New Party &amp; Debtor Ledger (Inline)
-            </h3>
-            <div>
-              <label className="block text-slate-300 mb-1">Party Name *</label>
-              <input
-                required
-                value={newPartyName}
-                onChange={(e) => setNewPartyName(e.target.value)}
-                placeholder="Customer / Company Name"
-                className="w-full rounded border border-slate-700 bg-slate-950 px-3 py-2"
-              />
+            <div className="flex items-center justify-between border-b border-slate-800 pb-2">
+              <h3 className="text-sm font-bold text-amber-300">
+                {editingPartyId ? "Modify / Alter Party & Bank Master" : "Create New Party, Bank & Debtor Ledger (Inline)"}
+              </h3>
+              <select
+                value={newPartyType}
+                onChange={(e) => setNewPartyType(e.target.value as typeof newPartyType)}
+                className="rounded border border-slate-700 bg-slate-950 px-2 py-1 text-xs"
+              >
+                <option value="CUSTOMER">Debtor / Customer</option>
+                <option value="VENDOR">Creditor / Vendor</option>
+                <option value="BOTH">Customer &amp; Vendor</option>
+              </select>
             </div>
-            <div className="grid grid-cols-2 gap-2">
-              <div>
-                <label className="block text-slate-300 mb-1">Phone Number</label>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+              <div className="sm:col-span-2">
+                <label className="block text-slate-300 mb-1">Party / Company Name *</label>
                 <input
-                  value={newPartyPhone}
-                  onChange={(e) => setNewPartyPhone(e.target.value)}
-                  placeholder="+91..."
+                  required
+                  value={newPartyName}
+                  onChange={(e) => setNewPartyName(e.target.value)}
+                  placeholder="Customer / Company Legal Name"
                   className="w-full rounded border border-slate-700 bg-slate-950 px-3 py-2"
                 />
               </div>
+
               <div>
-                <label className="block text-slate-300 mb-1">Payment Terms (Days)</label>
+                <label className="block text-slate-300 mb-1">Mobile / Phone Number</label>
                 <input
-                  type="number"
-                  value={newPartyTerms}
-                  onChange={(e) => setNewPartyTerms(e.target.value)}
-                  className="w-full rounded border border-slate-700 bg-slate-950 px-3 py-2 font-mono"
+                  value={newPartyPhone}
+                  onChange={(e) => setNewPartyPhone(e.target.value)}
+                  placeholder="+91 98765 43210"
+                  className="w-full rounded border border-slate-700 bg-slate-950 px-3 py-2"
                 />
               </div>
+
               <div>
-                <label className="block text-slate-300 mb-1">GSTIN (Optional)</label>
+                <label className="block text-slate-300 mb-1">Email ID</label>
+                <input
+                  type="email"
+                  value={newPartyEmail}
+                  onChange={(e) => setNewPartyEmail(e.target.value)}
+                  placeholder="accounts@party.com"
+                  className="w-full rounded border border-slate-700 bg-slate-950 px-3 py-2"
+                />
+              </div>
+
+              <div>
+                <div className="flex items-center justify-between mb-1">
+                  <label className="text-slate-300">GSTIN / UIN</label>
+                  <button
+                    type="button"
+                    disabled={busy}
+                    onClick={handleFetchPartyByGstin}
+                    className="text-[10px] font-semibold text-emerald-400 hover:underline"
+                  >
+                    L: Fetch via GSTIN
+                  </button>
+                </div>
                 <input
                   value={newPartyGstin}
                   onChange={(e) => setNewPartyGstin(e.target.value.toUpperCase())}
@@ -2594,8 +2898,9 @@ export function SalesInvoiceStudio({
                   className="w-full rounded border border-slate-700 bg-slate-950 px-3 py-2 font-mono uppercase"
                 />
               </div>
+
               <div>
-                <label className="block text-slate-300 mb-1">PAN (Optional)</label>
+                <label className="block text-slate-300 mb-1">PAN / IT No.</label>
                 <input
                   value={newPartyPan}
                   onChange={(e) => setNewPartyPan(e.target.value.toUpperCase())}
@@ -2604,10 +2909,90 @@ export function SalesInvoiceStudio({
                 />
               </div>
             </div>
+
+            <div className="rounded-lg border border-slate-800 bg-slate-950/70 p-3 space-y-2">
+              <div className="text-[11px] font-semibold text-sky-300">Banking Details (NEFT / RTGS / E-Payments)</div>
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                <input
+                  value={newPartyBankName}
+                  onChange={(e) => setNewPartyBankName(e.target.value)}
+                  placeholder="Bank Name (e.g. HDFC)"
+                  className="rounded border border-slate-700 bg-slate-950 px-2.5 py-1.5"
+                />
+                <input
+                  value={newPartyBankAcc}
+                  onChange={(e) => setNewPartyBankAcc(e.target.value)}
+                  placeholder="Bank Account Number"
+                  className="rounded border border-slate-700 bg-slate-950 px-2.5 py-1.5 font-mono"
+                />
+                <input
+                  value={newPartyBankIfsc}
+                  onChange={(e) => setNewPartyBankIfsc(e.target.value.toUpperCase())}
+                  placeholder="IFSC Code (HDFC0001234)"
+                  className="rounded border border-slate-700 bg-slate-950 px-2.5 py-1.5 font-mono uppercase"
+                />
+              </div>
+            </div>
+
+            <div className="grid grid-cols-3 gap-2">
+              <div>
+                <label className="block text-slate-300 mb-1">Credit Limit (₹)</label>
+                <input
+                  type="number"
+                  value={newPartyCreditLimit}
+                  onChange={(e) => setNewPartyCreditLimit(e.target.value)}
+                  className="w-full rounded border border-slate-700 bg-slate-950 px-2.5 py-1.5 font-mono"
+                />
+              </div>
+              <div>
+                <label className="block text-slate-300 mb-1">Credit Days</label>
+                <input
+                  type="number"
+                  value={newPartyTerms}
+                  onChange={(e) => setNewPartyTerms(e.target.value)}
+                  className="w-full rounded border border-slate-700 bg-slate-950 px-2.5 py-1.5 font-mono"
+                />
+              </div>
+              <div>
+                <label className="block text-slate-300 mb-1">Credit Status</label>
+                <select
+                  value={newPartyCreditStatus}
+                  onChange={(e) => setNewPartyCreditStatus(e.target.value as typeof newPartyCreditStatus)}
+                  className="w-full rounded border border-slate-700 bg-slate-950 px-2 py-1.5"
+                >
+                  <option value="ACTIVE">ACTIVE</option>
+                  <option value="HOLD">HOLD</option>
+                  <option value="BLOCKED">BLOCKED</option>
+                </select>
+              </div>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-4 text-[11px] text-slate-300">
+              <label className="inline-flex items-center gap-1.5 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={newPartyTds}
+                  onChange={(e) => setNewPartyTds(e.target.checked)}
+                />
+                TDS Applicable (Sec 194C/194J)
+              </label>
+              <label className="inline-flex items-center gap-1.5 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={newPartyTcs}
+                  onChange={(e) => setNewPartyTcs(e.target.checked)}
+                />
+                TCS Applicable (Sec 206C)
+              </label>
+            </div>
+
             <div className="flex justify-end gap-2 pt-2">
               <button
                 type="button"
-                onClick={() => setShowNewPartyModal(false)}
+                onClick={() => {
+                  setEditingPartyId(null);
+                  setShowNewPartyModal(false);
+                }}
                 className="rounded border border-slate-700 px-3 py-1.5 text-slate-300"
               >
                 Cancel
@@ -2617,7 +3002,7 @@ export function SalesInvoiceStudio({
                 disabled={busy}
                 className="rounded bg-amber-400 px-4 py-1.5 font-semibold text-slate-950"
               >
-                Create &amp; Select Party
+                {editingPartyId ? "Update Party Master" : "Create & Select Party"}
               </button>
             </div>
           </form>

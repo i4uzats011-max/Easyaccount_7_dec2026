@@ -277,6 +277,24 @@ export async function PATCH(request: Request) {
     voucherId?: string;
     ewayBillNo?: string;
     irnNo?: string;
+    postingDate?: string;
+    narration?: string;
+    partyName?: string;
+    partyGstin?: string;
+    taxableAmount?: number;
+    gstAmount?: number;
+    tdsAmount?: number;
+    paymentTermsDays?: number;
+    lines?: Array<{
+      accountId: string;
+      debit: number;
+      credit: number;
+      hsnCode?: string;
+      gstRate?: number;
+      isRcm?: boolean;
+      itemDescription?: string;
+      description?: string;
+    }>;
   } | null;
 
   if (!body?.tenantId || !body?.voucherId) {
@@ -295,16 +313,59 @@ export async function PATCH(request: Request) {
   if (typeof body.irnNo === "string" && body.irnNo.trim()) {
     updates.irn_no = body.irnNo.trim();
   }
+  if (typeof body.postingDate === "string" && /^\d{4}-\d{2}-\d{2}$/.test(body.postingDate)) {
+    updates.posting_date = body.postingDate;
+  }
+  if (typeof body.narration === "string") updates.narration = body.narration;
+  if (typeof body.partyName === "string") updates.party_name = body.partyName;
+  if (typeof body.partyGstin === "string") updates.party_gstin = body.partyGstin.toUpperCase();
+  if (typeof body.taxableAmount === "number") updates.taxable_amount = body.taxableAmount.toFixed(2);
+  if (typeof body.gstAmount === "number") updates.gst_amount = body.gstAmount.toFixed(2);
+  if (typeof body.tdsAmount === "number") updates.tds_amount = body.tdsAmount.toFixed(2);
+  if (typeof body.paymentTermsDays === "number") updates.payment_terms_days = body.paymentTermsDays;
+
+  if (Array.isArray(body.lines) && body.lines.length >= 2) {
+    const dr = Number(body.lines.reduce((s, l) => s + Number(l.debit || 0), 0).toFixed(2));
+    const cr = Number(body.lines.reduce((s, l) => s + Number(l.credit || 0), 0).toFixed(2));
+    if (dr <= 0 || Math.abs(dr - cr) > 0.009) {
+      return NextResponse.json({ error: `Double-entry imbalance: ${dr} vs ${cr}` }, { status: 400 });
+    }
+    updates.total_amount = dr.toFixed(2);
+  }
 
   if (Object.keys(updates).length === 0) {
     return NextResponse.json({ error: "No fields to update" }, { status: 400 });
   }
 
-  const [updated] = await db
-    .update(vouchers)
-    .set(updates)
-    .where(and(eq(vouchers.id, body.voucherId), eq(vouchers.tenant_id, body.tenantId)))
-    .returning();
+  const updated = await db.transaction(async (tx) => {
+    const [row] = await tx
+      .update(vouchers)
+      .set(updates)
+      .where(and(eq(vouchers.id, body.voucherId!), eq(vouchers.tenant_id, body.tenantId!)))
+      .returning();
+    if (!row) return null;
+
+    if (Array.isArray(body.lines) && body.lines.length >= 2) {
+      await tx.delete(journalLines).where(eq(journalLines.voucher_id, row.id));
+      await tx.insert(journalLines).values(
+        body.lines.map((l, idx) => ({
+          voucher_id: row.id,
+          tenant_id: body.tenantId!,
+          entity_id: row.entity_id,
+          account_id: l.accountId,
+          line_no: idx + 1,
+          debit: Number(l.debit || 0).toFixed(2),
+          credit: Number(l.credit || 0).toFixed(2),
+          hsn_code: l.hsnCode ?? "",
+          gst_rate: Number(l.gstRate || 0).toFixed(2),
+          is_rcm: Boolean(l.isRcm),
+          item_description: l.itemDescription ?? "",
+          description: l.description ?? "",
+        }))
+      );
+    }
+    return row;
+  });
 
   if (!updated) return NextResponse.json({ error: "Voucher not found" }, { status: 404 });
   return NextResponse.json({ ok: true, voucher: updated });
