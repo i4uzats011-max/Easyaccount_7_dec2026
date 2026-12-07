@@ -4,7 +4,8 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 import type { SealedLiveQuery } from "@neon/realtime/client";
 import {
   AlertTriangle,
-  Bell,
+  ArrowLeftRight,
+  BookOpen,
   Bot,
   Building2,
   CheckCircle2,
@@ -16,15 +17,22 @@ import {
   FolderOpen,
   Landmark,
   Layers,
+  LayoutDashboard,
   LogOut,
+  Menu,
   Package,
   Plus,
+  Receipt,
   RefreshCw,
+  Settings,
   ShieldCheck,
+  ShoppingBag,
   Sliders,
   Sparkles,
   Upload,
   Users,
+  Wallet,
+  X,
 } from "lucide-react";
 import type {
   CloudStorageConnection,
@@ -71,11 +79,15 @@ import {
 type TabId =
   | "dashboard"
   | "vouchers"
+  | "sales_list"
+  | "purchases_list"
+  | "parties"
+  | "inventory"
+  | "bank"
+  | "accounting"
+  | "master_ledger"
   | "entities"
   | "manufacturing"
-  | "inventory"
-  | "parties"
-  | "exceptions"
   | "gst"
   | "statutory"
   | "byos"
@@ -159,12 +171,17 @@ interface Props {
   initialSealedVouchers: SealedLiveQuery<Voucher> | null;
 }
 
+function fmt(n: number) {
+  return n.toLocaleString("en-IN", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+}
+
 export function SapErpApp({ initialData, initialSealedVouchers }: Props) {
   const [data, setData] = useState<WorkspacePayload>(initialData);
   const [sealedVouchers, setSealedVouchers] = useState<SealedLiveQuery<Voucher> | null>(
     initialSealedVouchers
   );
   const [activeTab, setActiveTab] = useState<TabId>("dashboard");
+  const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [selectedEntityId, setSelectedEntityId] = useState<string>("ALL");
   const [selectedVoucher, setSelectedVoucher] = useState<Voucher | null>(
     initialData.workspace?.vouchers[0] ?? null
@@ -173,66 +190,54 @@ export function SapErpApp({ initialData, initialSealedVouchers }: Props) {
   const [errorBanner, setErrorBanner] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
 
-  // Tenant onboarding form
+  // Onboarding
   const [orgName, setOrgName] = useState("");
   const [orgCode, setOrgCode] = useState("1000");
   const [orgPan, setOrgPan] = useState("");
-  const [firstBranchName, setFirstBranchName] = useState("Mumbai HQ");
-  const [firstBranchGst, setFirstBranchGst] = useState(false);
+  const [firstBranchName, setFirstBranchName] = useState("Main Business");
+  const [firstBranchGst, setFirstBranchGst] = useState(true);
   const [firstGstin, setFirstGstin] = useState("");
 
-  // New Company / Branch form
-  const [newCoCode, setNewCoCode] = useState("IN02");
+  // New Company / Linked Branch
+  const [newCoCode, setNewCoCode] = useState("CO02");
   const [newCoName, setNewCoName] = useState("");
-  const [newBranchName, setNewBranchName] = useState("Delhi Branch");
+  const [newBranchName, setNewBranchName] = useState("Branch 2");
   const [newIsGst, setNewIsGst] = useState(false);
   const [newGstin, setNewGstin] = useState("");
   const [newTan, setNewTan] = useState("");
 
-  // RBAC member assignment
+  // RBAC
   const [memberEmail, setMemberEmail] = useState("");
-  const [memberRole, setMemberRole] = useState<"BRANCH_MANAGER" | "DATA_ENTRY" | "AUDITOR">(
-    "DATA_ENTRY"
-  );
+  const [memberRole, setMemberRole] = useState<"BRANCH_MANAGER" | "DATA_ENTRY" | "AUDITOR">("DATA_ENTRY");
   const [memberEntityId, setMemberEntityId] = useState<string>("");
-  const [memberCanDelete, setMemberCanDelete] = useState(false);
 
-  // Voucher Entry (FB50)
+  // Voucher Entry States (Quick Payment/Bank/Inter-Branch/Expense + Invoice Studio)
   const [voucherType, setVoucherType] = useState<
     "SALES" | "PURCHASE" | "BANK" | "JOURNAL" | "EXPENSE" | "INTER_BRANCH" | "PAYROLL" | "MANUFACTURING"
   >("SALES");
-  const [gstDocType, setGstDocType] = useState<
-    "TAX_INVOICE" | "BILL_OF_SUPPLY" | "DELIVERY_CHALLAN" | "SELF_INVOICE"
-  >("TAX_INVOICE");
   const [voucherEntityId, setVoucherEntityId] = useState<string>(
     initialData.workspace?.entities[0]?.id ?? ""
   );
   const [counterpartyEntityId, setCounterpartyEntityId] = useState<string>("");
-  const [postingDate, setPostingDate] = useState<string>("2026-12-06");
+  const [postingDate, setPostingDate] = useState<string>(new Date().toISOString().slice(0, 10));
   const [partyName, setPartyName] = useState("");
-  const [partyGstin, setPartyGstin] = useState("");
-  const [partyPan, setPartyPan] = useState("");
-  const [taxableAmount, setTaxableAmount] = useState("10000");
-  const [gstRate, setGstRate] = useState("18");
-  const [tdsRate, setTdsRate] = useState("0");
-  const [tdsSection, setTdsSection] = useState("194J");
-  const [generateEwayBill, setGenerateEwayBill] = useState(false);
+  const [taxableAmount, setTaxableAmount] = useState("1000");
   const [narration, setNarration] = useState("");
-  const [showItemDescription, setShowItemDescription] = useState(true);
-  const [itemDescription, setItemDescription] = useState("");
-  const [lineHsnCode, setLineHsnCode] = useState("8471");
-  const [isRcmLine, setIsRcmLine] = useState(false);
-  const [paymentTermsDays, setPaymentTermsDays] = useState("30");
-  const [mlSuggestion, setMlSuggestion] = useState<Record<string, unknown> | null>(null);
-  const [enableTdsFlag, setEnableTdsFlag] = useState(false);
-  const [enableTcsFlag, setEnableTcsFlag] = useState(false);
   const [debitAccountId, setDebitAccountId] = useState("");
   const [creditAccountId, setCreditAccountId] = useState("");
   const [alteringVoucher, setAlteringVoucher] = useState<Voucher | null>(null);
-  const [payrollEmpName, setPayrollEmpName] = useState("");
-  const [payrollUan, setPayrollUan] = useState("");
 
-  // BYOS Attachments & Cloud Connections
+  // Additional Ledger Create/Edit directly in Accounting tab
+  const [ledgerName, setLedgerName] = useState("");
+  const [ledgerCode, setLedgerCode] = useState("");
+  const [ledgerGroup, setLedgerGroup] = useState<"ASSET" | "LIABILITY" | "EQUITY" | "REVENUE" | "EXPENSE">("EXPENSE");
+  const [ledgerSubGroup, setLedgerSubGroup] = useState("Indirect Expenses");
+
+  // Search filters
+  const [listSearch, setListSearch] = useState("");
+  const [partyFilterLedger, setPartyFilterLedger] = useState<string>("");
+
+  // BYOS / Cloud / GST Lookup / AI
   const [byosProviders, setByosProviders] = useState<
     Array<{
       provider: "GOOGLE_DRIVE" | "ONEDRIVE" | "DROPBOX";
@@ -243,18 +248,11 @@ export function SapErpApp({ initialData, initialSealedVouchers }: Props) {
   >([]);
   const [shareDocName, setShareDocName] = useState("");
   const [shareDocUrl, setShareDocUrl] = useState("");
-  const [shareDocProvider, setShareDocProvider] = useState<
-    "GOOGLE_DRIVE" | "ONEDRIVE" | "DROPBOX" | "SHARE_URL"
-  >("GOOGLE_DRIVE");
-  const [uploadFiles, setUploadFiles] = useState<FileList | null>(null);
-
-  // GSTIN lookup, Neon Functions, Neon Object Storage, AI Gateway
+  const [shareDocProvider, setShareDocProvider] = useState<"GOOGLE_DRIVE" | "ONEDRIVE" | "DROPBOX" | "SHARE_URL">("GOOGLE_DRIVE");
   const [gstLookupInput, setGstLookupInput] = useState("");
   const [gstLookupResult, setGstLookupResult] = useState<Record<string, unknown> | null>(null);
   const [fnResult, setFnResult] = useState<Record<string, unknown> | null>(null);
-  const [s3Objects, setS3Objects] = useState<
-    Array<{ key: string; size: number; lastModified: string | null }>
-  >([]);
+  const [s3Objects, setS3Objects] = useState<Array<{ key: string; size: number; lastModified: string | null }>>([]);
   const [lastS3Url, setLastS3Url] = useState<string | null>(null);
   const [aiModelsInfo, setAiModelsInfo] = useState<{
     enabledCount: number;
@@ -262,12 +260,11 @@ export function SapErpApp({ initialData, initialSealedVouchers }: Props) {
     billingWarning?: string;
     recoveryUrl?: string;
   } | null>(null);
-  const [aiPrompt, setAiPrompt] = useState(
-    "Suggest SAP GL double-entry for Rs 50,000 IT consulting invoice with 18% GST and 10% TDS 194J."
-  );
+  const [aiPrompt, setAiPrompt] = useState("Suggest GST classification & accounting entry for freight charges on a B2B invoice.");
   const [aiAnswer, setAiAnswer] = useState<string | null>(null);
 
   const entities = useMemo(() => data.workspace?.entities ?? [], [data.workspace]);
+  const entityMap = useMemo(() => new Map(entities.map((e) => [e.id, e])), [entities]);
   const currentVoucherEntity = useMemo(
     () => entities.find((e) => e.id === voucherEntityId) ?? entities[0] ?? null,
     [entities, voucherEntityId]
@@ -286,16 +283,8 @@ export function SapErpApp({ initialData, initialSealedVouchers }: Props) {
 
   useEffect(() => {
     if (entityAccounts.length >= 2) {
-      if (!entityAccounts.some((a) => a.id === debitAccountId)) {
-        const defaultDr =
-          entityAccounts.find((a) => a.gl_code === "110100") ?? entityAccounts[0];
-        setDebitAccountId(defaultDr.id);
-      }
-      if (!entityAccounts.some((a) => a.id === creditAccountId)) {
-        const defaultCr =
-          entityAccounts.find((a) => a.gl_code === "400100") ?? entityAccounts[1];
-        setCreditAccountId(defaultCr.id);
-      }
+      if (!entityAccounts.some((a) => a.id === debitAccountId)) setDebitAccountId(entityAccounts[0].id);
+      if (!entityAccounts.some((a) => a.id === creditAccountId)) setCreditAccountId(entityAccounts[1].id);
     }
   }, [entityAccounts, debitAccountId, creditAccountId]);
 
@@ -307,9 +296,7 @@ export function SapErpApp({ initialData, initialSealedVouchers }: Props) {
       if (tId) params.set("tenantId", tId);
       if (eId && eId !== "ALL") params.set("entityId", eId);
 
-      const res = await fetch(`/api/accounting/bootstrap?${params.toString()}`, {
-        cache: "no-store",
-      });
+      const res = await fetch(`/api/accounting/bootstrap?${params.toString()}`, { cache: "no-store" });
       if (!res.ok) return;
       const next = (await res.json()) as WorkspacePayload;
       setData(next);
@@ -324,17 +311,9 @@ export function SapErpApp({ initialData, initialSealedVouchers }: Props) {
           fetch(`/api/byos/connections?tenantId=${next.activeTenant.id}`),
           fetch(`/api/accounting/storage?tenantId=${next.activeTenant.id}`),
         ]);
-        if (liveRes.ok) {
-          setSealedVouchers(await liveRes.json());
-        }
-        if (byosRes.ok) {
-          const b = await byosRes.json();
-          setByosProviders(b.providers ?? []);
-        }
-        if (s3Res.ok) {
-          const s = await s3Res.json();
-          setS3Objects(s.objects ?? []);
-        }
+        if (liveRes.ok) setSealedVouchers(await liveRes.json());
+        if (byosRes.ok) setByosProviders((await byosRes.json()).providers ?? []);
+        if (s3Res.ok) setS3Objects((await s3Res.json()).objects ?? []);
       }
     },
     [data.activeTenant?.id, selectedEntityId]
@@ -357,6 +336,68 @@ export function SapErpApp({ initialData, initialSealedVouchers }: Props) {
       .catch(() => {});
   }, [data.activeTenant?.id]);
 
+  // Dashboard Metrics
+  const kpi = useMemo(() => {
+    const vouchers = data.workspace?.vouchers ?? [];
+    const salesTotal = vouchers
+      .filter((v) => v.voucher_type === "SALES")
+      .reduce((s, v) => s + Number(v.total_amount || 0), 0);
+    const purchaseTotal = vouchers
+      .filter((v) => v.voucher_type === "PURCHASE" || v.voucher_type === "EXPENSE")
+      .reduce((s, v) => s + Number(v.total_amount || 0), 0);
+    const openItems = data.financials?.aging?.openItems ?? [];
+    const toCollect =
+      openItems
+        .filter((o) => o.voucherType === "SALES")
+        .reduce((s, o) => s + o.balanceDue, 0) || salesTotal;
+    const toPay =
+      openItems
+        .filter((o) => o.voucherType === "PURCHASE" || o.voucherType === "EXPENSE")
+        .reduce((s, o) => s + o.balanceDue, 0) || purchaseTotal;
+    const cashClosing = data.financials?.cashFlow?.netCashClosing ?? 0;
+    return { salesTotal, purchaseTotal, toCollect, toPay, cashClosing };
+  }, [data.workspace?.vouchers, data.financials]);
+
+  // Combined Party Ledger across all linked companies (Master Company View)
+  const combinedPartySummary = useMemo(() => {
+    const vouchers = data.workspace?.vouchers ?? [];
+    const map = new Map<
+      string,
+      {
+        partyName: string;
+        totalSales: number;
+        totalPurchases: number;
+        netReceivable: number;
+        companies: Set<string>;
+        count: number;
+      }
+    >();
+    for (const v of vouchers) {
+      const name = (v.party_name || "Cash / General").trim();
+      const row = map.get(name) ?? {
+        partyName: name,
+        totalSales: 0,
+        totalPurchases: 0,
+        netReceivable: 0,
+        companies: new Set<string>(),
+        count: 0,
+      };
+      const amt = Number(v.total_amount || 0);
+      if (v.voucher_type === "SALES") {
+        row.totalSales += amt;
+        row.netReceivable += amt;
+      } else if (v.voucher_type === "PURCHASE" || v.voucher_type === "EXPENSE") {
+        row.totalPurchases += amt;
+        row.netReceivable -= amt;
+      }
+      const ent = entityMap.get(v.entity_id);
+      if (ent) row.companies.add(ent.name);
+      row.count += 1;
+      map.set(name, row);
+    }
+    return Array.from(map.values()).sort((a, b) => Math.abs(b.netReceivable) - Math.abs(a.netReceivable));
+  }, [data.workspace?.vouchers, entityMap]);
+
   async function handleCreateTenant(e: React.FormEvent) {
     e.preventDefault();
     setBusy(true);
@@ -372,18 +413,38 @@ export function SapErpApp({ initialData, initialSealedVouchers }: Props) {
           initialEntityName: `${orgName} (${firstBranchName})`,
           initialBranchName: firstBranchName,
           isGstRegistered: firstBranchGst,
-          enableTds: enableTdsFlag,
-          enableTcs: enableTcsFlag,
+          enableTds: true,
+          enableTcs: false,
           gstin: firstGstin,
         }),
       });
       const json = await res.json();
-      if (!res.ok) throw new Error(json.error ?? "Failed to create tenant");
+      if (!res.ok) throw new Error(json.error ?? "Failed to create business");
       setOrgName("");
-      setStatusBanner(`Created Master Organization "${json.tenant.name}" with SAP CoA & Primary Entity.`);
+      setStatusBanner(`Created Business "${json.tenant.name}"!`);
       await reloadWorkspace(json.tenant.id, "ALL");
     } catch (err) {
       setErrorBanner(err instanceof Error ? err.message : "Error");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function handleAutoFetchGstinForOnboarding(gstinVal: string) {
+    if (!gstinVal.trim()) return;
+    setBusy(true);
+    try {
+      const res = await fetch(`/api/gst/lookup?gstin=${encodeURIComponent(gstinVal.trim())}`);
+      const json = await res.json();
+      if (json.ok) {
+        const legal = json.legalName || json.tradeName || "";
+        if (legal) setOrgName(legal);
+        setOrgPan(gstinVal.trim().toUpperCase().slice(2, 12));
+        setFirstBranchGst(true);
+        setStatusBanner(`Auto-filled from GSTN: ${legal || gstinVal}`);
+      } else {
+        setErrorBanner(json.error ?? "GSTIN lookup failed");
+      }
     } finally {
       setBusy(false);
     }
@@ -409,10 +470,16 @@ export function SapErpApp({ initialData, initialSealedVouchers }: Props) {
         }),
       });
       const json = await res.json();
-      if (!res.ok) throw new Error(json.error ?? "Failed to create company/branch");
+      if (!res.ok) throw new Error(json.error ?? "Failed to add company");
       setNewCoName("");
-      setStatusBanner(`Added entity ${json.entity.company_code} (${json.entity.name})`);
-      await reloadWorkspace();
+      const nextCount = entities.length + 1;
+      setStatusBanner(
+        nextCount >= 2
+          ? `Added "${json.entity.name}"! Auto-linked to Master Consolidated Company (${nextCount} Companies Combined Ledger active).`
+          : `Added company "${json.entity.name}"`
+      );
+      await reloadWorkspace(data.activeTenant.id, "ALL");
+      setSelectedEntityId("ALL");
     } catch (err) {
       setErrorBanner(err instanceof Error ? err.message : "Error");
     } finally {
@@ -435,10 +502,135 @@ export function SapErpApp({ initialData, initialSealedVouchers }: Props) {
       });
       if (res.ok) {
         setStatusBanner(
-          `Updated ${entity.company_code} GST status to ${!entity.is_gst_registered ? "GST Registered" : "Non-GST"}`
+          `Updated "${entity.name}" to ${!entity.is_gst_registered ? "GST Registered" : "Non-GST"}`
         );
         await reloadWorkspace();
       }
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function handleCreateAdditionalLedger(e: React.FormEvent) {
+    e.preventDefault();
+    if (!data.activeTenant || !currentVoucherEntity || !ledgerName.trim()) return;
+    setBusy(true);
+    setErrorBanner(null);
+    try {
+      const res = await fetch("/api/accounting/accounts", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          tenantId: data.activeTenant.id,
+          entityId: currentVoucherEntity.id,
+          name: ledgerName.trim(),
+          glCode: ledgerCode.trim() || undefined,
+          accountGroup: ledgerGroup,
+          subGroup: ledgerSubGroup.trim() || "Other",
+        }),
+      });
+      const json = await res.json();
+      if (!res.ok) throw new Error(json.error ?? "Failed to create ledger");
+      setLedgerName("");
+      setLedgerCode("");
+      setStatusBanner(`Created Additional Ledger "${json.account.name}" (${json.account.gl_code})`);
+      await reloadWorkspace();
+    } catch (err) {
+      setErrorBanner(err instanceof Error ? err.message : "Ledger creation failed");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function handleQuickVoucherPost(e: React.FormEvent) {
+    e.preventDefault();
+    if (!data.activeTenant || !currentVoucherEntity || !debitAccountId || !creditAccountId) return;
+    setBusy(true);
+    setErrorBanner(null);
+    const total = Math.max(0, Number(taxableAmount) || 0);
+    try {
+      const res = await fetch("/api/accounting/vouchers", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          tenantId: data.activeTenant.id,
+          entityId: currentVoucherEntity.id,
+          counterpartyEntityId:
+            voucherType === "INTER_BRANCH" && counterpartyEntityId ? counterpartyEntityId : null,
+          voucherType,
+          postingDate,
+          paymentTermsDays: 30,
+          narration,
+          partyName: partyName || voucherType,
+          taxableAmount: total,
+          gstAmount: 0,
+          tdsAmount: 0,
+          lines: [
+            { accountId: debitAccountId, debit: total, credit: 0, description: `${voucherType}: ${narration || partyName}` },
+            { accountId: creditAccountId, debit: 0, credit: total, description: `Offset (${voucherType})` },
+          ],
+        }),
+      });
+      const json = await res.json();
+      if (!res.ok) throw new Error(json.error ?? "Voucher failed");
+      setNarration("");
+      setStatusBanner(`Saved ${json.voucher.voucher_number} (₹${fmt(total)})`);
+      await reloadWorkspace();
+    } catch (err) {
+      setErrorBanner(err instanceof Error ? err.message : "Voucher error");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function handleConnectByos(provider: "GOOGLE_DRIVE" | "ONEDRIVE" | "DROPBOX") {
+    if (!data.activeTenant) return;
+    const res = await fetch("/api/byos/connections", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ tenantId: data.activeTenant.id, provider, mode: "oauth_url" }),
+    });
+    const json = await res.json();
+    if (json.authUrl) {
+      window.location.href = json.authUrl;
+    } else {
+      await fetch("/api/byos/connections", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          tenantId: data.activeTenant.id,
+          provider,
+          mode: "save_folder",
+          rootFolderPath: "/Accounting_Docs/FY_2026-27",
+        }),
+      });
+      setStatusBanner(json.message);
+      await reloadWorkspace();
+    }
+  }
+
+  async function handleAttachToSelected(e: React.FormEvent) {
+    e.preventDefault();
+    if (!data.activeTenant || !selectedVoucher || !shareDocName || !shareDocUrl) return;
+    setBusy(true);
+    try {
+      const res = await fetch("/api/byos/attach", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          tenantId: data.activeTenant.id,
+          entityId: selectedVoucher.entity_id,
+          voucherId: selectedVoucher.id,
+          attachments: [{ provider: shareDocProvider, fileName: shareDocName, webViewLink: shareDocUrl }],
+        }),
+      });
+      if (!res.ok) throw new Error("Failed to attach link");
+      setShareDocName("");
+      setShareDocUrl("");
+      setStatusBanner(`Attached Drive link to ${selectedVoucher.voucher_number}`);
+      await reloadWorkspace();
+    } catch (err) {
+      setErrorBanner(err instanceof Error ? err.message : "Attach failed");
     } finally {
       setBusy(false);
     }
@@ -448,7 +640,6 @@ export function SapErpApp({ initialData, initialSealedVouchers }: Props) {
     e.preventDefault();
     if (!data.activeTenant) return;
     setBusy(true);
-    setErrorBanner(null);
     try {
       const res = await fetch("/api/accounting/entities", {
         method: "POST",
@@ -461,191 +652,17 @@ export function SapErpApp({ initialData, initialSealedVouchers }: Props) {
           role: memberRole,
           canCreateVoucher: memberRole !== "AUDITOR",
           canPostVoucher: memberRole === "BRANCH_MANAGER",
-          canDeleteVoucher: memberCanDelete,
+          canDeleteVoucher: false,
           canViewConsolidated: memberRole === "AUDITOR",
         }),
       });
       const json = await res.json();
-      if (!res.ok) throw new Error(json.error ?? "RBAC assignment failed");
+      if (!res.ok) throw new Error(json.error ?? "Failed to invite user");
       setMemberEmail("");
       setStatusBanner(`Assigned ${memberRole} access to ${json.member.user_email}`);
       await reloadWorkspace();
     } catch (err) {
-      setErrorBanner(err instanceof Error ? err.message : "Error");
-    } finally {
-      setBusy(false);
-    }
-  }
-
-  async function handlePostVoucher(e: React.FormEvent) {
-    e.preventDefault();
-    if (!data.activeTenant || !currentVoucherEntity || !debitAccountId || !creditAccountId) return;
-    setBusy(true);
-    setErrorBanner(null);
-
-    const base = Number(taxableAmount) || 0;
-    const gstAmt = currentVoucherEntity.is_gst_registered
-      ? Number(((base * (Number(gstRate) || 0)) / 100).toFixed(2))
-      : 0;
-    const tdsAmt = Number(((base * (Number(tdsRate) || 0)) / 100).toFixed(2));
-    const total = Number((base + gstAmt).toFixed(2));
-
-    const lines = [
-      {
-        accountId: debitAccountId,
-        debit: total,
-        credit: 0,
-        hsnCode: lineHsnCode,
-        gstRate: currentVoucherEntity.is_gst_registered ? Number(gstRate) || 0 : 0,
-        isRcm: isRcmLine,
-        itemDescription: showItemDescription ? itemDescription : "",
-        description: `${voucherType}: ${partyName || narration || "Posting"}`,
-      },
-      {
-        accountId: creditAccountId,
-        debit: 0,
-        credit: total,
-        hsnCode: lineHsnCode,
-        gstRate: currentVoucherEntity.is_gst_registered ? Number(gstRate) || 0 : 0,
-        isRcm: isRcmLine,
-        itemDescription: showItemDescription ? itemDescription : "",
-        description: `Offset (${voucherType})`,
-      },
-    ];
-
-    try {
-      const res = await fetch("/api/accounting/vouchers", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          tenantId: data.activeTenant.id,
-          entityId: currentVoucherEntity.id,
-          counterpartyEntityId:
-            voucherType === "INTER_BRANCH" && counterpartyEntityId ? counterpartyEntityId : null,
-          voucherType,
-          postingDate,
-          paymentTermsDays: Number(paymentTermsDays) || 30,
-          narration,
-          partyName,
-          partyGstin: currentVoucherEntity.is_gst_registered ? partyGstin : "",
-          partyPan,
-          taxableAmount: base,
-          gstAmount: gstAmt,
-          tdsAmount: tdsAmt,
-          tdsSection,
-          generateEwayBill: currentVoucherEntity.is_gst_registered && generateEwayBill,
-          payrollEmployee:
-            voucherType === "PAYROLL"
-              ? {
-                  employeeName: payrollEmpName || partyName || "Employee",
-                  uanNumber: payrollUan,
-                  monthLabel: postingDate.slice(0, 7),
-                  grossSalary: base,
-                }
-              : undefined,
-          lines,
-        }),
-      });
-      const json = await res.json();
-      if (!res.ok) throw new Error(json.error ?? "Failed to post voucher");
-
-      const voucherId = json.voucher.id as string;
-
-      // Upload attached files to customer BYOS cloud if provided
-      if (uploadFiles && uploadFiles.length > 0) {
-        const fd = new FormData();
-        fd.set("tenantId", data.activeTenant.id);
-        fd.set("entityId", currentVoucherEntity.id);
-        fd.set("voucherId", voucherId);
-        fd.set(
-          "provider",
-          shareDocProvider === "SHARE_URL" ? "GOOGLE_DRIVE" : shareDocProvider
-        );
-        Array.from(uploadFiles).forEach((f) => fd.append("files", f));
-        const upRes = await fetch("/api/byos/attach", { method: "POST", body: fd });
-        const upJson = await upRes.json();
-        if (!upRes.ok) {
-          setStatusBanner(
-            `Voucher ${json.voucher.voucher_number} posted! BYOS note: ${upJson.error}`
-          );
-        }
-      } else if (shareDocName && shareDocUrl) {
-        await fetch("/api/byos/attach", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            tenantId: data.activeTenant.id,
-            entityId: currentVoucherEntity.id,
-            voucherId,
-            attachments: [
-              {
-                provider: shareDocProvider,
-                fileName: shareDocName,
-                webViewLink: shareDocUrl,
-                folderPath: `/Accounting_Docs/FY_2026-27/${currentVoucherEntity.company_code}`,
-              },
-            ],
-          }),
-        });
-        setShareDocName("");
-        setShareDocUrl("");
-      }
-
-      setStatusBanner(
-        `Posted ACID Voucher ${json.voucher.voucher_number} (txid ${json.voucher.txid})`
-      );
-      setNarration("");
-      await reloadWorkspace();
-    } catch (err) {
-      setErrorBanner(err instanceof Error ? err.message : "Voucher posting error");
-    } finally {
-      setBusy(false);
-    }
-  }
-
-  async function handleAttachToSelected(e: React.FormEvent) {
-    e.preventDefault();
-    if (!data.activeTenant || !selectedVoucher || !shareDocName || !shareDocUrl) return;
-    setBusy(true);
-    setErrorBanner(null);
-    try {
-      const res = await fetch("/api/byos/attach", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          tenantId: data.activeTenant.id,
-          entityId: selectedVoucher.entity_id,
-          voucherId: selectedVoucher.id,
-          attachments: [
-            {
-              provider: shareDocProvider,
-              fileName: shareDocName,
-              webViewLink: shareDocUrl,
-            },
-          ],
-        }),
-      });
-      const json = await res.json();
-      if (!res.ok) throw new Error(json.error ?? "Failed to attach BYOS link");
-      setShareDocName("");
-      setShareDocUrl("");
-      setStatusBanner(`Attached cloud document metadata to ${selectedVoucher.voucher_number}`);
-      await reloadWorkspace();
-    } catch (err) {
-      setErrorBanner(err instanceof Error ? err.message : "Attach failed");
-    } finally {
-      setBusy(false);
-    }
-  }
-
-  async function handleGstinLookup(e: React.FormEvent) {
-    e.preventDefault();
-    setBusy(true);
-    setErrorBanner(null);
-    try {
-      const res = await fetch(`/api/gst/lookup?gstin=${encodeURIComponent(gstLookupInput)}`);
-      const json = await res.json();
-      setGstLookupResult(json);
+      setErrorBanner(err instanceof Error ? err.message : "RBAC error");
     } finally {
       setBusy(false);
     }
@@ -654,16 +671,22 @@ export function SapErpApp({ initialData, initialSealedVouchers }: Props) {
   async function handleRunLedgerFunction() {
     if (!data.activeTenant) return;
     setBusy(true);
-    setErrorBanner(null);
     try {
-      const res = await fetch(
-        `/api/accounting/ledger-engine?tenantId=${data.activeTenant.id}`
-      );
+      const res = await fetch(`/api/accounting/ledger-engine?tenantId=${data.activeTenant.id}`);
       const json = await res.json();
       setFnResult(json);
-      if (res.ok) {
-        setStatusBanner("Consolidated Trial Balance computed via Neon Function (ledger)!");
-      }
+      if (res.ok) setStatusBanner("Consolidated Master Ledger refreshed via Neon Function!");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function handleGstinLookup(e: React.FormEvent) {
+    e.preventDefault();
+    setBusy(true);
+    try {
+      const res = await fetch(`/api/gst/lookup?gstin=${encodeURIComponent(gstLookupInput)}`);
+      setGstLookupResult(await res.json());
     } finally {
       setBusy(false);
     }
@@ -673,15 +696,11 @@ export function SapErpApp({ initialData, initialSealedVouchers }: Props) {
     if (!data.activeTenant) return;
     setBusy(true);
     try {
-      const res = await fetch(
-        `/api/accounting/reports?tenantId=${data.activeTenant.id}&archive=true`
-      );
+      const res = await fetch(`/api/accounting/reports?tenantId=${data.activeTenant.id}&archive=true`);
       const json = await res.json();
       if (json.archivedAsset?.viewUrl) {
         setLastS3Url(json.archivedAsset.viewUrl);
-        setStatusBanner(
-          `Archived JSON Audit Pack to Neon Object Storage (${json.archivedAsset.key})`
-        );
+        setStatusBanner(`Archived Audit Pack (${json.archivedAsset.key})`);
         await reloadWorkspace();
       }
     } finally {
@@ -700,111 +719,7 @@ export function SapErpApp({ initialData, initialSealedVouchers }: Props) {
         body: JSON.stringify({ prompt: aiPrompt }),
       });
       const json = await res.json();
-      if (json.ok) {
-        setAiAnswer(json.answer);
-      } else {
-        setAiAnswer(
-          `AI Gateway notice (${res.status}): ${json.error}. ${
-            json.billingWarning ? `Status: ${json.billingWarning}.` : ""
-          }`
-        );
-      }
-    } finally {
-      setBusy(false);
-    }
-  }
-
-  async function handleConnectByos(provider: "GOOGLE_DRIVE" | "ONEDRIVE" | "DROPBOX") {
-    if (!data.activeTenant) return;
-    const res = await fetch("/api/byos/connections", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        tenantId: data.activeTenant.id,
-        provider,
-        mode: "oauth_url",
-      }),
-    });
-    const json = await res.json();
-    if (json.authUrl) {
-      window.location.href = json.authUrl;
-    } else {
-      // Save folder configuration & inform user about OAuth credentials
-      await fetch("/api/byos/connections", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          tenantId: data.activeTenant.id,
-          provider,
-          mode: "save_folder",
-          rootFolderPath: "/Accounting_Docs/FY_2026-27",
-        }),
-      });
-      setStatusBanner(json.message);
-      await reloadWorkspace();
-    }
-  }
-
-  async function handleAutoFetchGstinForOnboarding(gstinVal: string) {
-    if (!gstinVal.trim()) return;
-    setBusy(true);
-    try {
-      const res = await fetch(`/api/gst/lookup?gstin=${encodeURIComponent(gstinVal.trim())}`);
-      const json = await res.json();
-      if (json.ok) {
-        const legal = json.legalName || json.tradeName || "";
-        if (legal) setOrgName(legal);
-        setOrgPan(gstinVal.trim().toUpperCase().slice(2, 12));
-        setFirstBranchGst(true);
-        setStatusBanner(`Auto-filled organization from GSTN: ${legal || gstinVal}`);
-      } else {
-        setErrorBanner(json.error ?? "GSTIN fetch failed");
-      }
-    } finally {
-      setBusy(false);
-    }
-  }
-
-  async function handleSuggestVoucherCompliance() {
-    setBusy(true);
-    try {
-      const res = await fetch("/api/ml/orchestrate", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          itemOrNarration: `${narration} ${itemDescription} ${partyName}`.trim() || "office expense",
-          voucherType,
-          amount: Number(taxableAmount) || 0,
-          hasPan: Boolean(partyPan || partyGstin),
-          isGstEntity: currentVoucherEntity?.is_gst_registered ?? true,
-        }),
-      });
-      const json = await res.json();
-      setMlSuggestion(json);
-      setStatusBanner("ML Suggestion ready below (Suggest-Only — confirm before posting).");
-    } finally {
-      setBusy(false);
-    }
-  }
-
-  async function handleParseDocument(file: File) {
-    setBusy(true);
-    try {
-      const fd = new FormData();
-      fd.set("file", file);
-      const res = await fetch("/api/ml/parse-document", { method: "POST", body: fd });
-      const json = await res.json();
-      if (!res.ok) throw new Error(json.error ?? "Document parse failed");
-      if (json.extracted?.partyGstin) setPartyGstin(json.extracted.partyGstin);
-      if (json.extracted?.partyPan) setPartyPan(json.extracted.partyPan);
-      if (json.extracted?.suggestedAmount) setTaxableAmount(String(json.extracted.suggestedAmount));
-      if (json.extracted?.narrationPreview) setNarration(json.extracted.narrationPreview);
-      setMlSuggestion(json.mlOrchestration ?? json);
-      setStatusBanner(
-        `Extracted draft from ${file.name} (${json.detectedFormat}). Review & confirm before posting!`
-      );
-    } catch (err) {
-      setErrorBanner(err instanceof Error ? err.message : "Parse error");
+      setAiAnswer(json.ok ? json.answer : `AI notice: ${json.error}`);
     } finally {
       setBusy(false);
     }
@@ -815,22 +730,6 @@ export function SapErpApp({ initialData, initialSealedVouchers }: Props) {
     window.location.assign("/auth/sign-in");
   }
 
-  const selectedAttachments = useMemo(() => {
-    if (!selectedVoucher) return [];
-    return (data.workspace?.attachments ?? []).filter(
-      (a) => a.voucher_id === selectedVoucher.id
-    );
-  }, [data.workspace, selectedVoucher]);
-
-  const currentVoucherFeatures = useMemo(
-    () =>
-      parseEntityFeatures(
-        currentVoucherEntity?.feature_flags,
-        currentVoucherEntity?.is_gst_registered
-      ),
-    [currentVoucherEntity]
-  );
-
   const tenantModuleSummary = useMemo(() => {
     const list = entities.map((e) => parseEntityFeatures(e.feature_flags, e.is_gst_registered));
     return {
@@ -840,1517 +739,1074 @@ export function SapErpApp({ initialData, initialSealedVouchers }: Props) {
     };
   }, [entities]);
 
-  const navItems: Array<{ id: TabId; tcode: string; label: string; icon: typeof Building2 }> = [
-    { id: "dashboard", tcode: "F-01", label: "Master & Statements", icon: Layers },
-    { id: "vouchers", tcode: "FB50", label: "Voucher & BYOS", icon: FileText },
-    { id: "entities", tcode: "OB52", label: "Modules & Companies", icon: Building2 },
-    ...(tenantModuleSummary.manufacturing
-      ? [{ id: "manufacturing" as const, tcode: "PP01", label: "Manufacturing / BOM", icon: Factory }]
-      : []),
-    { id: "inventory", tcode: "MMBE", label: "Inventory & Units", icon: Package },
-    { id: "parties", tcode: "FBL5N", label: "Parties, Loans & Aging", icon: Users },
-    { id: "exceptions", tcode: "EXCP", label: "Exceptions & BRS", icon: AlertTriangle },
-    ...(tenantModuleSummary.gst
-      ? [{ id: "gst" as const, tcode: "J1IG", label: "GST, EWB & 9/9C", icon: ShieldCheck }]
-      : []),
-    ...(tenantModuleSummary.statutory
-      ? [{ id: "statutory" as const, tcode: "J1IN", label: "TDS, FVU & Payroll", icon: Landmark }]
-      : []),
-    { id: "byos", tcode: "CLOUD", label: "BYOS & Neon S3", icon: Cloud },
-    { id: "ml", tcode: "ML-HUB", label: "ML Orchestrator", icon: Sparkles },
-    { id: "ai", tcode: "AI-CO", label: "SAP AI Copilot", icon: Bot },
-    ...(data.access?.role === "MASTER_ADMIN"
-      ? [{ id: "admin" as const, tcode: "SM59", label: "Admin Control", icon: Sliders }]
-      : []),
+  const selectedAttachments = useMemo(() => {
+    if (!selectedVoucher) return [];
+    return (data.workspace?.attachments ?? []).filter((a) => a.voucher_id === selectedVoucher.id);
+  }, [data.workspace, selectedVoucher]);
+
+  const navSections: Array<{
+    title: string;
+    items: Array<{ id: TabId; label: string; icon: typeof LayoutDashboard }>;
+  }> = [
+    {
+      title: "GENERAL",
+      items: [
+        { id: "dashboard", label: "Dashboard", icon: LayoutDashboard },
+        { id: "parties", label: "Parties", icon: Users },
+        { id: "inventory", label: "Items & Stock", icon: Package },
+        { id: "sales_list", label: "Sales Invoices", icon: Receipt },
+        { id: "purchases_list", label: "Purchase Bills", icon: ShoppingBag },
+        { id: "bank", label: "Cash & Bank", icon: Wallet },
+      ],
+    },
+    {
+      title: "ACCOUNTING & REPORTS",
+      items: [
+        { id: "accounting", label: "Additional Ledgers & JV", icon: BookOpen },
+        { id: "master_ledger", label: "Master Combined Ledger", icon: Layers },
+        ...(tenantModuleSummary.gst ? [{ id: "gst" as const, label: "GST & E-Way Bill", icon: ShieldCheck }] : []),
+        ...(tenantModuleSummary.statutory ? [{ id: "statutory" as const, label: "TDS / FVU & Payroll", icon: Landmark }] : []),
+        ...(tenantModuleSummary.manufacturing ? [{ id: "manufacturing" as const, label: "Manufacturing / BOM", icon: Factory }] : []),
+      ],
+    },
+    {
+      title: "BUSINESS & CLOUD",
+      items: [
+        { id: "entities", label: "Companies & Link", icon: Building2 },
+        { id: "byos", label: "Google Drive & Cloud", icon: Cloud },
+        { id: "ai", label: "AI Copilot & ML", icon: Sparkles },
+        ...(data.access?.role === "MASTER_ADMIN" ? [{ id: "admin" as const, label: "Admin Control", icon: Sliders }] : []),
+      ],
+    },
   ];
 
-  return (
-    <div className="min-h-screen bg-slate-950 text-slate-100 flex flex-col">
-      {/* Top SAP Command Bar */}
-      <header className="border-b border-slate-800 bg-slate-900/95 px-4 py-3 flex flex-wrap items-center justify-between gap-3">
-        <div className="flex items-center gap-3">
-          <div className="flex h-9 w-9 items-center justify-center rounded-lg bg-emerald-500/15 border border-emerald-500/40 text-emerald-300 font-bold text-sm">
-            SAP
-          </div>
-          <div>
-            <div className="flex items-center gap-2">
-              <span className="font-semibold text-white">FinLedger ERP Cloud</span>
-              <span className="rounded bg-emerald-500/15 px-2 py-0.5 text-[11px] font-medium text-emerald-300">
-                Lakebase Postgres + Neon
-              </span>
+  function openCreateInvoice(type: "SALES" | "PURCHASE" | "JOURNAL" | "MANUFACTURING" = "SALES") {
+    setAlteringVoucher(null);
+    setVoucherType(type);
+    setActiveTab("vouchers");
+    setMobileMenuOpen(false);
+  }
+
+  if (!data.activeTenant) {
+    return (
+      <div className="min-h-screen bg-[#f5f7fb] flex flex-col">
+        <header className="bg-white border-b border-slate-200 px-6 py-3 flex items-center justify-between">
+          <div className="flex items-center gap-2.5">
+            <div className="h-9 w-9 rounded-xl bg-[#4c3cce] text-white font-extrabold flex items-center justify-center text-sm shadow-sm">
+              EA
             </div>
-            <p className="text-xs text-slate-400">
-              Multi-Tenant • GST/Non-GST Branches • Multi-Cloud BYOS Vault
-            </p>
+            <div>
+              <div className="font-bold text-slate-900">EasyAccount • myBillBook Edition</div>
+              <div className="text-[11px] text-slate-500">Multi-Company GST &amp; Non-GST Billing + Google Drive BYOS</div>
+            </div>
           </div>
-        </div>
+          <button
+            type="button"
+            onClick={handleSignOut}
+            className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50"
+          >
+            <LogOut className="h-3.5 w-3.5" /> Sign Out
+          </button>
+        </header>
 
-        <div className="flex flex-wrap items-center gap-2">
-          {data.tenants.length > 0 && (
-            <select
-              value={data.activeTenant?.id ?? ""}
-              onChange={(e) => reloadWorkspace(e.target.value, "ALL")}
-              className="rounded-lg border border-slate-700 bg-slate-950 px-3 py-1.5 text-xs text-white"
-            >
-              {data.tenants.map((t) => (
-                <option key={t.id} value={t.id}>
-                  Org {t.code}: {t.name} ({t.fiscal_year})
-                </option>
-              ))}
-            </select>
-          )}
+        <main className="flex-1 flex items-center justify-center p-6">
+          <div className="w-full max-w-xl bg-white rounded-2xl border border-slate-200 p-8 shadow-sm">
+            <h2 className="text-xl font-bold text-slate-900">Create Your Business Account</h2>
+            <p className="mt-1 text-xs text-slate-500">
+              Start with your first GST or Non-GST company. You can add unlimited linked companies anytime and get an automatic Master Consolidated Ledger.
+            </p>
+            {errorBanner && (
+              <div className="mt-3 rounded-lg bg-rose-50 border border-rose-200 px-3 py-2 text-xs text-rose-700">
+                {errorBanner}
+              </div>
+            )}
+            <form onSubmit={handleCreateTenant} className="mt-5 grid grid-cols-1 gap-4 sm:grid-cols-2 text-xs">
+              <div className="sm:col-span-2">
+                <label className="block font-semibold text-slate-700 mb-1">Business / Group Name *</label>
+                <input
+                  required
+                  value={orgName}
+                  onChange={(e) => setOrgName(e.target.value)}
+                  placeholder="e.g. Rama Enterprises Pvt Ltd"
+                  className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm text-slate-900"
+                />
+              </div>
+              <div>
+                <label className="block font-semibold text-slate-700 mb-1">Business Code</label>
+                <input
+                  value={orgCode}
+                  onChange={(e) => setOrgCode(e.target.value)}
+                  className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
+                />
+              </div>
+              <div>
+                <label className="block font-semibold text-slate-700 mb-1">PAN Number</label>
+                <input
+                  value={orgPan}
+                  onChange={(e) => setOrgPan(e.target.value)}
+                  placeholder="AAACR1234F"
+                  className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm uppercase"
+                />
+              </div>
+              <div>
+                <label className="block font-semibold text-slate-700 mb-1">Branch / Location</label>
+                <input
+                  value={firstBranchName}
+                  onChange={(e) => setFirstBranchName(e.target.value)}
+                  className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
+                />
+              </div>
+              <div>
+                <label className="block font-semibold text-slate-700 mb-1">GST Registration</label>
+                <select
+                  value={firstBranchGst ? "YES" : "NO"}
+                  onChange={(e) => setFirstBranchGst(e.target.value === "YES")}
+                  className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
+                >
+                  <option value="YES">GST Registered</option>
+                  <option value="NO">Non-GST Business</option>
+                </select>
+              </div>
+              {firstBranchGst && (
+                <div className="sm:col-span-2">
+                  <label className="block font-semibold text-slate-700 mb-1">GSTIN (Auto-Fill Legal Name)</label>
+                  <div className="flex gap-2">
+                    <input
+                      value={firstGstin}
+                      onChange={(e) => setFirstGstin(e.target.value)}
+                      placeholder="07AAAAA0000A1ZT"
+                      className="flex-1 rounded-lg border border-slate-300 px-3 py-2 text-sm uppercase font-mono"
+                    />
+                    <button
+                      type="button"
+                      disabled={busy}
+                      onClick={() => handleAutoFetchGstinForOnboarding(firstGstin)}
+                      className="rounded-lg border border-[#4c3cce]/30 bg-indigo-50 px-3 py-2 font-semibold text-[#4c3cce]"
+                    >
+                      Auto-Fetch
+                    </button>
+                  </div>
+                </div>
+              )}
+              <div className="sm:col-span-2">
+                <button
+                  disabled={busy}
+                  type="submit"
+                  className="w-full rounded-xl bg-[#4c3cce] py-2.5 text-sm font-semibold text-white hover:bg-[#3f31b8]"
+                >
+                  {busy ? "Setting up your workspace..." : "Get Started"}
+                </button>
+              </div>
+            </form>
+          </div>
+        </main>
+      </div>
+    );
+  }
 
-          {entities.length > 0 && (
+  return (
+    <div className="min-h-screen bg-[#f5f7fb] text-slate-800 flex">
+      {/* LEFT SIDEBAR — Clean myBillBook Charcoal-Indigo Sidebar */}
+      <aside
+        className={`fixed inset-y-0 left-0 z-40 w-64 bg-[#1c1f2e] text-slate-200 flex flex-col transition-transform lg:static lg:translate-x-0 ${
+          mobileMenuOpen ? "translate-x-0" : "-translate-x-full"
+        }`}
+      >
+        {/* Brand + Business Switcher */}
+        <div className="p-4 border-b border-white/10 space-y-3">
+          <div className="flex items-center justify-between">
+            <div className="flex items-center gap-2.5">
+              <div className="h-8 w-8 rounded-lg bg-[#5c4ee5] flex items-center justify-center font-extrabold text-white text-xs shadow">
+                EA
+              </div>
+              <div>
+                <div className="text-sm font-bold text-white leading-tight">EasyAccount</div>
+                <div className="text-[10px] text-indigo-300">myBillBook Style Cloud</div>
+              </div>
+            </div>
+            <button type="button" onClick={() => setMobileMenuOpen(false)} className="lg:hidden text-slate-400">
+              <X className="h-5 w-5" />
+            </button>
+          </div>
+
+          {/* Active Company / Auto Master Consolidated Switcher */}
+          <div className="space-y-1">
             <select
               value={selectedEntityId}
               onChange={(e) => {
                 setSelectedEntityId(e.target.value);
                 reloadWorkspace(data.activeTenant?.id, e.target.value);
               }}
-              className="rounded-lg border border-slate-700 bg-slate-950 px-3 py-1.5 text-xs text-white"
+              className="w-full rounded-lg bg-white/10 border border-white/15 px-2.5 py-2 text-xs font-semibold text-white focus:outline-none"
             >
-              <option value="ALL">Consolidated (All {entities.length} Entities)</option>
+              <option value="ALL" className="text-slate-900 font-bold">
+                Master Consolidated ({entities.length} Linked Companies)
+              </option>
               {entities.map((ent) => (
-                <option key={ent.id} value={ent.id}>
-                  {ent.company_code} — {ent.name} ({ent.is_gst_registered ? "GST" : "Non-GST"})
+                <option key={ent.id} value={ent.id} className="text-slate-900">
+                  {ent.name} ({ent.is_gst_registered ? "GST" : "Non-GST"})
                 </option>
               ))}
             </select>
-          )}
+            {entities.length >= 2 && (
+              <div className="flex items-center justify-between text-[10px] text-emerald-300 px-1">
+                <span>Auto Master Company Active</span>
+                <button
+                  type="button"
+                  onClick={() => setActiveTab("master_ledger")}
+                  className="underline font-semibold"
+                >
+                  Combined Ledger
+                </button>
+              </div>
+            )}
+          </div>
 
-          {entities.length > 0 && (
-            <button
-              type="button"
-              onClick={() => setActiveTab("exceptions")}
-              title="Exceptions & GSTIN Cancellation/Suspension Alerts"
-              className="relative inline-flex items-center gap-1 rounded-lg border border-amber-500/40 bg-amber-500/15 px-2.5 py-1.5 text-xs text-amber-200 hover:bg-amber-500/25"
-            >
-              <Bell className="h-3.5 w-3.5" />
-              <span>
-                {(data.financials?.exceptions?.negativeStock?.length ?? 0) +
-                  (data.financials?.exceptions?.negativeLedgers?.length ?? 0) +
-                  (data.financials?.exceptions?.incompleteVouchers?.length ?? 0) +
-                  (data.financials?.exceptions?.tdsExceptions?.length ?? 0) +
-                  (data.financials?.exceptions?.tcsExceptions?.length ?? 0) +
-                  (data.financials?.exceptions?.ewayExceptions?.length ?? 0) +
-                  (data.financials?.exceptions?.gstrExceptions?.length ?? 0)}
-              </span>
-            </button>
-          )}
-
+          {/* Prominent myBillBook + Create Sales Invoice CTA */}
           <button
             type="button"
-            onClick={() => reloadWorkspace()}
-            className="inline-flex items-center gap-1 rounded-lg border border-slate-700 bg-slate-800 px-2.5 py-1.5 text-xs hover:bg-slate-700"
+            onClick={() => openCreateInvoice("SALES")}
+            className="w-full flex items-center justify-center gap-2 rounded-xl bg-[#5c4ee5] hover:bg-[#4c3cce] py-2.5 px-3 text-xs font-bold text-white shadow-md transition"
           >
-            <RefreshCw className="h-3.5 w-3.5" /> Sync
+            <Plus className="h-4 w-4" /> Create Sales Invoice
           </button>
+        </div>
 
-          <div className="flex items-center gap-2 rounded-lg border border-slate-800 bg-slate-950 px-3 py-1.5 text-xs">
-            <span className="text-slate-300">{data.user.email}</span>
+        {/* Navigation Links */}
+        <nav className="flex-1 overflow-y-auto px-3 py-3 space-y-5">
+          {navSections.map((sec) => (
+            <div key={sec.title} className="space-y-1">
+              <div className="px-2.5 text-[10px] font-bold tracking-wider text-slate-400">
+                {sec.title}
+              </div>
+              {sec.items.map((item) => {
+                const Icon = item.icon;
+                const active = activeTab === item.id;
+                return (
+                  <button
+                    key={item.id}
+                    type="button"
+                    onClick={() => {
+                      setActiveTab(item.id);
+                      setMobileMenuOpen(false);
+                    }}
+                    className={`w-full flex items-center gap-2.5 rounded-lg px-2.5 py-2 text-xs font-medium transition ${
+                      active
+                        ? "bg-white/15 text-white font-semibold border-l-2 border-[#7c6ef6]"
+                        : "text-slate-300 hover:bg-white/5 hover:text-white"
+                    }`}
+                  >
+                    <Icon className="h-4 w-4 shrink-0 text-indigo-300" />
+                    <span className="truncate">{item.label}</span>
+                  </button>
+                );
+              })}
+            </div>
+          ))}
+        </nav>
+
+        {/* Bottom Postgres & User Info */}
+        <div className="p-3 border-t border-white/10 text-[11px] text-slate-400 space-y-1.5">
+          <div className="flex items-center justify-between">
+            <span>Database</span>
+            <span className="text-emerald-400 font-semibold flex items-center gap-1">
+              <Database className="h-3 w-3" /> Postgres Live
+            </span>
+          </div>
+          <div className="truncate text-slate-300">{data.user.email}</div>
+        </div>
+      </aside>
+
+      {/* MAIN CONTENT SHELL */}
+      <div className="flex-1 flex flex-col min-w-0">
+        {/* Top Clean White Header */}
+        <header className="bg-white border-b border-slate-200 px-4 lg:px-6 py-3 flex flex-wrap items-center justify-between gap-3 sticky top-0 z-20">
+          <div className="flex items-center gap-3">
+            <button
+              type="button"
+              onClick={() => setMobileMenuOpen(true)}
+              className="lg:hidden rounded-lg border border-slate-200 p-1.5 text-slate-600"
+            >
+              <Menu className="h-5 w-5" />
+            </button>
+            <div>
+              <div className="flex items-center gap-2">
+                <h1 className="text-base font-bold text-slate-900">
+                  {selectedEntityId === "ALL"
+                    ? `${data.activeTenant.name} — Master Consolidated`
+                    : entityMap.get(selectedEntityId)?.name ?? data.activeTenant.name}
+                </h1>
+                <span className="rounded-full bg-indigo-50 border border-indigo-200 px-2 py-0.5 text-[10px] font-semibold text-[#4c3cce]">
+                  {selectedEntityId === "ALL"
+                    ? `${entities.length} Linked Companies`
+                    : entityMap.get(selectedEntityId)?.is_gst_registered
+                      ? "GST Company"
+                      : "Non-GST Company"}
+                </span>
+              </div>
+              <p className="text-[11px] text-slate-500">
+                FY {data.activeTenant.fiscal_year || "2026-27"} • Auth + Google Drive BYOS + Combined Ledger
+              </p>
+            </div>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2">
+            {data.tenants.length > 1 && (
+              <select
+                value={data.activeTenant.id}
+                onChange={(e) => reloadWorkspace(e.target.value, "ALL")}
+                className="rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-medium"
+              >
+                {data.tenants.map((t) => (
+                  <option key={t.id} value={t.id}>
+                    Group: {t.name}
+                  </option>
+                ))}
+              </select>
+            )}
+            <button
+              type="button"
+              onClick={() => openCreateInvoice("PURCHASE")}
+              className="hidden sm:inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50"
+            >
+              + Purchase Bill
+            </button>
+            <button
+              type="button"
+              onClick={() => reloadWorkspace()}
+              className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-600 hover:bg-slate-50"
+              title="Refresh Data"
+            >
+              <RefreshCw className="h-3.5 w-3.5" />
+            </button>
             <button
               type="button"
               onClick={handleSignOut}
-              className="text-rose-400 hover:text-rose-300"
-              title="Sign Out"
+              className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50"
             >
-              <LogOut className="h-3.5 w-3.5" />
+              <LogOut className="h-3.5 w-3.5" /> Sign Out
             </button>
           </div>
-        </div>
-      </header>
+        </header>
 
-      {(statusBanner || errorBanner) && (
-        <div className="px-4 pt-3">
-          {statusBanner && (
-            <div className="mb-2 flex items-center justify-between rounded-lg border border-emerald-500/30 bg-emerald-500/10 px-4 py-2 text-xs text-emerald-200">
-              <span>{statusBanner}</span>
-              <button onClick={() => setStatusBanner(null)} className="underline">
-                Dismiss
-              </button>
-            </div>
-          )}
-          {errorBanner && (
-            <div className="mb-2 flex items-center justify-between rounded-lg border border-rose-500/30 bg-rose-500/10 px-4 py-2 text-xs text-rose-200">
-              <span>{errorBanner}</span>
-              <button onClick={() => setErrorBanner(null)} className="underline">
-                Dismiss
-              </button>
-            </div>
-          )}
-        </div>
-      )}
+        {/* Status / Error Alerts */}
+        {(statusBanner || errorBanner) && (
+          <div className="px-4 lg:px-6 pt-3 space-y-2">
+            {statusBanner && (
+              <div className="rounded-xl border border-emerald-200 bg-emerald-50 px-4 py-2.5 text-xs font-medium text-emerald-800 flex items-center justify-between">
+                <span className="flex items-center gap-2">
+                  <CheckCircle2 className="h-4 w-4 text-emerald-600" />
+                  {statusBanner}
+                </span>
+                <button type="button" onClick={() => setStatusBanner(null)} className="text-emerald-600 font-bold">
+                  ✕
+                </button>
+              </div>
+            )}
+            {errorBanner && (
+              <div className="rounded-xl border border-rose-200 bg-rose-50 px-4 py-2.5 text-xs font-medium text-rose-800 flex items-center justify-between">
+                <span className="flex items-center gap-2">
+                  <AlertTriangle className="h-4 w-4 text-rose-600" />
+                  {errorBanner}
+                </span>
+                <button type="button" onClick={() => setErrorBanner(null)} className="text-rose-600 font-bold">
+                  ✕
+                </button>
+              </div>
+            )}
+          </div>
+        )}
 
-      {/* First-Time Tenant Creation if user has no organization yet */}
-      {!data.activeTenant ? (
-        <main className="flex-1 flex items-center justify-center p-6">
-          <div className="w-full max-w-xl rounded-2xl border border-slate-800 bg-slate-900 p-8">
-            <h2 className="text-xl font-semibold text-white">
-              Create Your Master Client / Organization (Level 1)
-            </h2>
-            <p className="mt-1 text-xs text-slate-400">
-              Create an isolated SAP Tenant (e.g. Rama Group). Inside this organization, you can add
-              unlimited GST & Non-GST companies/branches and link your Google Drive / OneDrive / Dropbox.
-            </p>
-            <form onSubmit={handleCreateTenant} className="mt-5 grid grid-cols-1 gap-4 sm:grid-cols-2">
-              <div className="sm:col-span-2">
-                <label className="block text-xs text-slate-300 mb-1">Organization / Group Name</label>
-                <input
-                  required
-                  value={orgName}
-                  onChange={(e) => setOrgName(e.target.value)}
-                  placeholder="e.g. Rama Enterprises Pvt Ltd"
-                  className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-sm text-white"
-                />
-              </div>
-              <div>
-                <label className="block text-xs text-slate-300 mb-1">SAP Client Code</label>
-                <input
-                  value={orgCode}
-                  onChange={(e) => setOrgCode(e.target.value)}
-                  className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-sm text-white"
-                />
-              </div>
-              <div>
-                <label className="block text-xs text-slate-300 mb-1">Corporate PAN</label>
-                <input
-                  value={orgPan}
-                  onChange={(e) => setOrgPan(e.target.value)}
-                  placeholder="AAACR1234F"
-                  className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-sm text-white uppercase"
-                />
-              </div>
-              <div>
-                <label className="block text-xs text-slate-300 mb-1">Primary Branch</label>
-                <input
-                  value={firstBranchName}
-                  onChange={(e) => setFirstBranchName(e.target.value)}
-                  className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-sm text-white"
-                />
-              </div>
-              <div>
-                <label className="block text-xs text-slate-300 mb-1">GST Status</label>
-                <select
-                  value={firstBranchGst ? "YES" : "NO"}
-                  onChange={(e) => setFirstBranchGst(e.target.value === "YES")}
-                  className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-sm text-white"
-                >
-                  <option value="YES">GST Registered (GSTIN Active)</option>
-                  <option value="NO">Non-GST / Unregistered</option>
-                </select>
-              </div>
-              {firstBranchGst && (
-                <div className="sm:col-span-2">
-                  <label className="block text-xs text-slate-300 mb-1">
-                    Primary GSTIN (Auto-Fetch Legal Name &amp; PAN)
-                  </label>
-                  <div className="flex gap-2">
-                    <input
-                      value={firstGstin}
-                      onChange={(e) => setFirstGstin(e.target.value)}
-                      placeholder="00AAAAA0000A1ZT"
-                      className="flex-1 rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-sm text-white uppercase"
-                    />
-                    <button
-                      type="button"
-                      disabled={busy}
-                      onClick={() => handleAutoFetchGstinForOnboarding(firstGstin)}
-                      className="rounded-lg bg-sky-500/20 border border-sky-500/40 px-3 py-2 text-xs text-sky-200"
-                    >
-                      Auto-Fetch GSTIN
-                    </button>
+        {/* MAIN WORKSPACE CONTENT */}
+        <main className="flex-1 p-4 lg:p-6 space-y-6 overflow-y-auto">
+          {/* ===================== 1. DASHBOARD ===================== */}
+          {activeTab === "dashboard" && (
+            <div className="space-y-6">
+              {/* Top 3 myBillBook KPI Cards */}
+              <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+                <div className="bg-white border border-slate-200 rounded-xl p-5 shadow-sm">
+                  <div className="text-xs font-semibold text-emerald-700 flex items-center justify-between">
+                    <span>To Collect (Sales / Receivables)</span>
+                    <span className="rounded-full bg-emerald-50 px-2 py-0.5 text-[10px]">INWARD</span>
+                  </div>
+                  <div className="mt-2 text-2xl font-extrabold font-mono text-slate-900">
+                    ₹{fmt(kpi.toCollect)}
+                  </div>
+                  <div className="mt-1 text-[11px] text-slate-500">
+                    Total Sales Billed: ₹{fmt(kpi.salesTotal)}
                   </div>
                 </div>
-              )}
-              <div className="sm:col-span-2 flex flex-wrap gap-4 text-xs text-slate-300">
-                <label className="inline-flex items-center gap-1.5">
-                  <input
-                    type="checkbox"
-                    checked={enableTdsFlag}
-                    onChange={(e) => setEnableTdsFlag(e.target.checked)}
-                  />
-                  Auto-Provision TDS Ledgers
-                </label>
-                <label className="inline-flex items-center gap-1.5">
-                  <input
-                    type="checkbox"
-                    checked={enableTcsFlag}
-                    onChange={(e) => setEnableTcsFlag(e.target.checked)}
-                  />
-                  Auto-Provision TCS Ledgers
-                </label>
-              </div>
-              <div className="sm:col-span-2">
-                <button
-                  disabled={busy}
-                  type="submit"
-                  className="w-full rounded-lg bg-emerald-500 py-2.5 text-sm font-semibold text-slate-950 hover:bg-emerald-400"
-                >
-                  {busy ? "Provisioning SAP Tenant..." : "Initialize Master Organization & SAP CoA"}
-                </button>
-              </div>
-            </form>
-          </div>
-        </main>
-      ) : (
-        <div className="flex-1 flex flex-col lg:flex-row">
-          {/* SAP Left Navigation */}
-          <aside className="w-full lg:w-64 border-b lg:border-b-0 lg:border-r border-slate-800 bg-slate-900/50 p-3 flex flex-row lg:flex-col gap-1 overflow-x-auto">
-            {navItems.map((item) => {
-              const Icon = item.icon;
-              const active = activeTab === item.id;
-              return (
-                <button
-                  key={item.id}
-                  type="button"
-                  onClick={() => setActiveTab(item.id)}
-                  className={`flex items-center gap-2.5 rounded-lg px-3 py-2 text-xs font-medium whitespace-nowrap transition ${
-                    active
-                      ? "bg-emerald-500/15 text-emerald-300 border border-emerald-500/30"
-                      : "text-slate-300 hover:bg-slate-800/60"
-                  }`}
-                >
-                  <Icon className="h-4 w-4 shrink-0" />
-                  <span className="font-mono text-[10px] text-slate-400">{item.tcode}</span>
-                  <span>{item.label}</span>
-                </button>
-              );
-            })}
 
-            <div className="hidden lg:block mt-auto pt-4 border-t border-slate-800 space-y-2 text-[11px] text-slate-400">
-              <div className="flex items-center justify-between">
-                <span>Role</span>
-                <span className="text-emerald-300 font-mono">{data.access?.role}</span>
-              </div>
-              <div className="flex items-center justify-between">
-                <span>Entities</span>
-                <span className="text-white">{entities.length} Active</span>
-              </div>
-              <div className="flex items-center justify-between">
-                <span>BYOS Policy</span>
-                <span className="text-sky-300">Zero Server Blob</span>
-              </div>
-            </div>
-          </aside>
-
-          {/* Main Workspace Canvas */}
-          <main className="flex-1 p-4 lg:p-6 space-y-6 overflow-y-auto">
-            {activeTab === "dashboard" && (
-              <div className="space-y-6">
-                {/* Gateway of Tally Classic Light Home Screen (Exact Tally Prime GOLD Match) */}
-                <div className="rounded-sm border-2 border-[#2b5c8f] bg-white overflow-hidden shadow-xl text-slate-900">
-                  <div className="bg-[#2b5c8f] border-b border-[#1e4074] px-4 py-1.5 flex flex-wrap items-center justify-between gap-2 text-xs text-white">
-                    <div className="flex items-center gap-3 font-bold">
-                      <span className="text-amber-300 font-extrabold tracking-tight text-sm">
-                        TallyPrime <span className="text-[11px] font-semibold">GOLD</span>
-                      </span>
-                      <span className="bg-[#1e4074] px-2.5 py-0.5 rounded-sm border border-sky-400/30">
-                        Gateway of Tally
-                      </span>
-                      <span className="text-sky-100 font-medium">
-                        {data.activeTenant.name} • FY {data.activeTenant.fiscal_year || "1-Apr-26 to 31-Mar-27"}
-                      </span>
-                    </div>
-                    <div className="flex items-center gap-2 text-[11px]">
-                      <span className="text-sky-100">Vouchers: {data.workspace?.vouchers.length ?? 0}</span>
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setVoucherType("SALES");
-                          setActiveTab("vouchers");
-                        }}
-                        className="rounded-sm bg-amber-400 px-2.5 py-0.5 font-bold text-slate-950 hover:bg-amber-300"
-                      >
-                        F8: Create Voucher
-                      </button>
-                    </div>
+                <div className="bg-white border border-slate-200 rounded-xl p-5 shadow-sm">
+                  <div className="text-xs font-semibold text-rose-700 flex items-center justify-between">
+                    <span>To Pay (Purchases / Payables)</span>
+                    <span className="rounded-full bg-rose-50 px-2 py-0.5 text-[10px]">OUTWARD</span>
                   </div>
+                  <div className="mt-2 text-2xl font-extrabold font-mono text-slate-900">
+                    ₹{fmt(kpi.toPay)}
+                  </div>
+                  <div className="mt-1 text-[11px] text-slate-500">
+                    Total Purchases &amp; Expenses: ₹{fmt(kpi.purchaseTotal)}
+                  </div>
+                </div>
 
-                  <div className="grid grid-cols-1 lg:grid-cols-12 bg-white">
-                    {/* Left Column: Current Period, Date, Company Name & Date of Last Entry, Data Exceptions, GSTR-9 */}
-                    <div className="lg:col-span-7 p-4 border-b lg:border-b-0 lg:border-r border-[#c8daee] flex flex-col justify-between gap-4 bg-white">
-                      <div className="space-y-3">
-                        <div className="grid grid-cols-2 gap-3 border-b border-[#d9e6f3] pb-2 text-xs">
-                          <div>
-                            <div className="text-[10px] uppercase tracking-wider text-[#2b5c8f] font-bold">
-                              CURRENT PERIOD
-                            </div>
-                            <div className="text-slate-900 font-bold mt-0.5">
-                              1-Apr-26 to 31-Mar-27
-                            </div>
-                          </div>
-                          <div className="text-right">
-                            <div className="text-[10px] uppercase tracking-wider text-[#2b5c8f] font-bold">
-                              CURRENT DATE
-                            </div>
-                            <div className="text-slate-900 font-bold mt-0.5">
-                              {data.workspace?.vouchers[0]?.posting_date || "2026-12-07"}
-                            </div>
-                          </div>
-                        </div>
+                <div className="bg-white border border-slate-200 rounded-xl p-5 shadow-sm">
+                  <div className="text-xs font-semibold text-[#4c3cce] flex items-center justify-between">
+                    <span>Net Cash &amp; Bank / Profit</span>
+                    <span className="rounded-full bg-indigo-50 px-2 py-0.5 text-[10px]">CONSOLIDATED</span>
+                  </div>
+                  <div className="mt-2 text-2xl font-extrabold font-mono text-slate-900">
+                    ₹{fmt(kpi.cashClosing)}
+                  </div>
+                  <div className="mt-1 text-[11px] text-slate-500">
+                    Net Profit: ₹{fmt(data.financials?.pnl.netProfit ?? 0)} • Vouchers:{" "}
+                    {data.workspace?.vouchers.length ?? 0}
+                  </div>
+                </div>
+              </div>
 
-                        <div>
-                          <div className="grid grid-cols-3 text-[10px] uppercase tracking-wider text-[#4b749f] font-bold border-b border-[#d9e6f3] pb-1 mb-1">
-                            <span className="col-span-2">NAME OF COMPANY</span>
-                            <span className="text-right">DATE OF LAST ENTRY</span>
-                          </div>
-                          <div className="space-y-1 max-h-40 overflow-y-auto">
-                            {entities.map((ent) => {
-                              const entVouchers = (data.workspace?.vouchers ?? []).filter(
-                                (v) => v.entity_id === ent.id
-                              );
-                              const lastDt = entVouchers[0]?.posting_date || "No Vouchers";
-                              return (
+              {/* Auto Master Consolidated Company Card */}
+              <div className="bg-gradient-to-r from-[#4c3cce] to-indigo-600 rounded-xl p-5 text-white shadow-sm flex flex-wrap items-center justify-between gap-4">
+                <div className="space-y-1">
+                  <div className="inline-flex items-center gap-1.5 rounded-full bg-white/15 px-2.5 py-0.5 text-[10px] font-bold uppercase tracking-wider">
+                    <Layers className="h-3 w-3" /> Auto Master Consolidated Company Active
+                  </div>
+                  <h2 className="text-base font-bold">
+                    {entities.length} Linked Companies ({entities.filter((e) => e.is_gst_registered).length} GST •{" "}
+                    {entities.filter((e) => !e.is_gst_registered).length} Non-GST)
+                  </h2>
+                  <p className="text-xs text-indigo-100">
+                    Every company you create links automatically into this Master Company so you can track Combined Party Ledgers, Trial Balance &amp; Cash Flow in one place.
+                  </p>
+                </div>
+                <div className="flex flex-wrap gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setActiveTab("master_ledger")}
+                    className="rounded-lg bg-white px-4 py-2 text-xs font-bold text-[#4c3cce] hover:bg-indigo-50"
+                  >
+                    View Combined Ledger
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setActiveTab("entities")}
+                    className="rounded-lg border border-white/30 bg-white/10 px-3.5 py-2 text-xs font-semibold text-white hover:bg-white/20"
+                  >
+                    + Add Company
+                  </button>
+                </div>
+              </div>
+
+              {/* Quick Actions */}
+              <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 text-xs">
+                <button
+                  type="button"
+                  onClick={() => openCreateInvoice("SALES")}
+                  className="bg-white border border-slate-200 hover:border-[#4c3cce] rounded-xl p-3.5 text-left font-semibold text-slate-800 shadow-sm flex items-center gap-2.5"
+                >
+                  <span className="h-8 w-8 rounded-lg bg-indigo-50 text-[#4c3cce] flex items-center justify-center">
+                    <Plus className="h-4 w-4" />
+                  </span>
+                  Create Sales Invoice
+                </button>
+                <button
+                  type="button"
+                  onClick={() => openCreateInvoice("PURCHASE")}
+                  className="bg-white border border-slate-200 hover:border-[#4c3cce] rounded-xl p-3.5 text-left font-semibold text-slate-800 shadow-sm flex items-center gap-2.5"
+                >
+                  <span className="h-8 w-8 rounded-lg bg-amber-50 text-amber-600 flex items-center justify-center">
+                    <ShoppingBag className="h-4 w-4" />
+                  </span>
+                  Create Purchase Bill
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setActiveTab("parties")}
+                  className="bg-white border border-slate-200 hover:border-[#4c3cce] rounded-xl p-3.5 text-left font-semibold text-slate-800 shadow-sm flex items-center gap-2.5"
+                >
+                  <span className="h-8 w-8 rounded-lg bg-emerald-50 text-emerald-600 flex items-center justify-center">
+                    <Users className="h-4 w-4" />
+                  </span>
+                  Add / View Parties
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setActiveTab("byos")}
+                  className="bg-white border border-slate-200 hover:border-[#4c3cce] rounded-xl p-3.5 text-left font-semibold text-slate-800 shadow-sm flex items-center gap-2.5"
+                >
+                  <span className="h-8 w-8 rounded-lg bg-sky-50 text-sky-600 flex items-center justify-center">
+                    <Cloud className="h-4 w-4" />
+                  </span>
+                  Google Drive Sync
+                </button>
+              </div>
+
+              {/* Recent Transactions Table */}
+              <div className="bg-white border border-slate-200 rounded-xl shadow-sm overflow-hidden">
+                <div className="px-5 py-3.5 border-b border-slate-200 flex flex-wrap items-center justify-between gap-2">
+                  <h3 className="text-sm font-bold text-slate-900">Recent Transactions</h3>
+                  <button
+                    type="button"
+                    onClick={() => setActiveTab("sales_list")}
+                    className="text-xs font-semibold text-[#4c3cce] hover:underline"
+                  >
+                    View All Invoices →
+                  </button>
+                </div>
+                <div className="overflow-x-auto">
+                  <table className="w-full text-xs">
+                    <thead>
+                      <tr className="bg-slate-50 border-b border-slate-200 text-slate-500 font-semibold text-left">
+                        <th className="py-2.5 px-4">Date</th>
+                        <th className="py-2.5 px-4">Number</th>
+                        <th className="py-2.5 px-4">Party Name</th>
+                        <th className="py-2.5 px-4">Company</th>
+                        <th className="py-2.5 px-4">Type</th>
+                        <th className="py-2.5 px-4 text-right">Amount</th>
+                        <th className="py-2.5 px-4 text-right">Action</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-slate-100">
+                      {(data.workspace?.vouchers ?? []).slice(0, 12).map((v) => {
+                        const ent = entityMap.get(v.entity_id);
+                        return (
+                          <tr key={v.id} className="hover:bg-slate-50">
+                            <td className="py-2.5 px-4 font-mono text-slate-600">{v.posting_date}</td>
+                            <td className="py-2.5 px-4 font-mono font-bold text-[#4c3cce]">{v.voucher_number}</td>
+                            <td className="py-2.5 px-4 font-semibold text-slate-900">
+                              {v.party_name || v.narration || "General"}
+                            </td>
+                            <td className="py-2.5 px-4">
+                              <span className="rounded bg-slate-100 px-2 py-0.5 text-[11px] font-medium text-slate-700">
+                                {ent?.name ?? "Company"} ({ent?.is_gst_registered ? "GST" : "Non-GST"})
+                              </span>
+                            </td>
+                            <td className="py-2.5 px-4">{v.voucher_type}</td>
+                            <td className="py-2.5 px-4 text-right font-mono font-bold text-slate-900">
+                              ₹{fmt(Number(v.total_amount))}
+                            </td>
+                            <td className="py-2.5 px-4 text-right">
+                              {(v.voucher_type === "SALES" ||
+                                v.voucher_type === "PURCHASE" ||
+                                v.voucher_type === "JOURNAL") && (
                                 <button
-                                  key={ent.id}
                                   type="button"
                                   onClick={() => {
-                                    setVoucherEntityId(ent.id);
-                                    setVoucherType("SALES");
+                                    setVoucherEntityId(v.entity_id);
+                                    setVoucherType(v.voucher_type as "SALES" | "PURCHASE" | "JOURNAL");
+                                    setAlteringVoucher(v);
                                     setActiveTab("vouchers");
                                   }}
-                                  className={`w-full grid grid-cols-3 text-left px-2 py-1.5 rounded-sm text-xs transition ${
-                                    voucherEntityId === ent.id
-                                      ? "bg-[#fef3c7] text-slate-950 font-bold border border-amber-400"
-                                      : "text-slate-800 hover:bg-[#eef5fc]"
-                                  }`}
+                                  className="rounded border border-slate-300 px-2.5 py-1 text-[11px] font-semibold text-slate-700 hover:bg-slate-100"
                                 >
-                                  <span className="col-span-2 truncate font-semibold">
-                                    {ent.name} ({ent.company_code}) — {ent.is_gst_registered ? "GST" : "Non-GST"}
-                                  </span>
-                                  <span className="text-right font-mono text-[11px] text-slate-700 font-semibold">
-                                    {lastDt}
-                                  </span>
+                                  Edit
                                 </button>
-                              );
-                            })}
-                          </div>
-                        </div>
-                      </div>
+                              )}
+                            </td>
+                          </tr>
+                        );
+                      })}
+                      {(data.workspace?.vouchers ?? []).length === 0 && (
+                        <tr>
+                          <td colSpan={7} className="py-8 text-center text-slate-400">
+                            No transactions yet. Click &quot;+ Create Sales Invoice&quot; on the left to get started!
+                          </td>
+                        </tr>
+                      )}
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+            </div>
+          )}
 
-                      <div className="space-y-2.5 pt-2">
-                        <button
-                          type="button"
-                          onClick={() => setActiveTab("exceptions")}
-                          className="text-xs font-bold text-slate-900 hover:underline flex items-center gap-1.5"
-                        >
-                          <AlertTriangle className="h-3.5 w-3.5 text-amber-600" />
-                          * (e) Data exceptions exist (
-                          {(data.financials?.exceptions?.incompleteVouchers.length ?? 0) +
-                            (data.financials?.exceptions?.negativeLedgers.length ?? 0) +
-                            (data.financials?.exceptions?.negativeStock.length ?? 0)}{" "}
-                          pending)
-                        </button>
-                        <div className="rounded-sm border border-[#2b5c8f] bg-[#f4f8fd] overflow-hidden text-xs">
-                          <div className="bg-[#2b5c8f] text-white px-3 py-1 font-bold flex items-center justify-between">
-                            <span>Simplify GSTR-1 / 2A / 2B / 3B &amp; GSTR-9 Filing</span>
+          {/* ===================== 2. CREATE / EDIT INVOICE STUDIO ===================== */}
+          {activeTab === "vouchers" && (
+            <SalesInvoiceStudio
+              tenantId={data.activeTenant.id}
+              entities={entities}
+              selectedEntityId={voucherEntityId}
+              onSelectEntityId={setVoucherEntityId}
+              voucherType={
+                voucherType === "SALES" ||
+                voucherType === "PURCHASE" ||
+                voucherType === "JOURNAL" ||
+                voucherType === "MANUFACTURING"
+                  ? voucherType
+                  : "SALES"
+              }
+              onSwitchVoucherType={(next) => {
+                if (next === "BANK" || next === "EXPENSE" || next === "INTER_BRANCH" || next === "PAYROLL") {
+                  setVoucherType(next);
+                  setActiveTab("bank");
+                } else {
+                  setVoucherType(next);
+                }
+              }}
+              accounts={entityAccounts}
+              trialBalance={data.financials?.trialBalance ?? []}
+              parties={data.workspace?.partyProfiles ?? []}
+              inventoryItems={data.workspace?.inventoryItems ?? []}
+              lastPostedVoucher={data.workspace?.vouchers[0] ?? null}
+              alteringVoucher={alteringVoucher}
+              alteringLines={(data.workspace?.journalLines ?? []).filter(
+                (l) => l.voucher_id === alteringVoucher?.id
+              )}
+              onCancelAlter={() => setAlteringVoucher(null)}
+              onReloadWorkspace={reloadWorkspace}
+              onStatus={setStatusBanner}
+              onError={setErrorBanner}
+            />
+          )}
+
+          {/* ===================== 3. SALES & PURCHASE LISTS ===================== */}
+          {(activeTab === "sales_list" || activeTab === "purchases_list") && (
+            <div className="bg-white border border-slate-200 rounded-xl shadow-sm overflow-hidden">
+              <div className="p-4 border-b border-slate-200 flex flex-wrap items-center justify-between gap-3">
+                <div>
+                  <h2 className="text-base font-bold text-slate-900">
+                    {activeTab === "sales_list" ? "Sales Invoices" : "Purchase Bills & Expenses"}
+                  </h2>
+                  <p className="text-xs text-slate-500">
+                    {selectedEntityId === "ALL"
+                      ? "Showing combined entries across all linked companies"
+                      : `Filtered to ${entityMap.get(selectedEntityId)?.name ?? "Selected Company"}`}
+                  </p>
+                </div>
+                <div className="flex flex-wrap items-center gap-2">
+                  <input
+                    value={listSearch}
+                    onChange={(e) => setListSearch(e.target.value)}
+                    placeholder="Search invoice # or party..."
+                    className="rounded-lg border border-slate-300 px-3 py-1.5 text-xs"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => openCreateInvoice(activeTab === "sales_list" ? "SALES" : "PURCHASE")}
+                    className="inline-flex items-center gap-1.5 rounded-lg bg-[#4c3cce] px-3.5 py-2 text-xs font-semibold text-white hover:bg-[#3f31b8]"
+                  >
+                    <Plus className="h-3.5 w-3.5" />
+                    {activeTab === "sales_list" ? "Create Sales Invoice" : "Create Purchase Bill"}
+                  </button>
+                </div>
+              </div>
+
+              <div className="overflow-x-auto">
+                <table className="w-full text-xs">
+                  <thead>
+                    <tr className="bg-slate-50 border-b border-slate-200 text-slate-500 font-semibold text-left">
+                      <th className="py-2.5 px-4">Date</th>
+                      <th className="py-2.5 px-4">Invoice No</th>
+                      <th className="py-2.5 px-4">Party Name</th>
+                      <th className="py-2.5 px-4">Company</th>
+                      <th className="py-2.5 px-4 text-right">Taxable</th>
+                      <th className="py-2.5 px-4 text-right">GST</th>
+                      <th className="py-2.5 px-4 text-right">Total ₹</th>
+                      <th className="py-2.5 px-4 text-right">Edit</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100">
+                    {(data.workspace?.vouchers ?? [])
+                      .filter((v) =>
+                        activeTab === "sales_list"
+                          ? v.voucher_type === "SALES"
+                          : v.voucher_type === "PURCHASE" || v.voucher_type === "EXPENSE"
+                      )
+                      .filter(
+                        (v) =>
+                          !listSearch.trim() ||
+                          v.voucher_number.toLowerCase().includes(listSearch.toLowerCase()) ||
+                          (v.party_name || "").toLowerCase().includes(listSearch.toLowerCase())
+                      )
+                      .map((v) => (
+                        <tr key={v.id} className="hover:bg-slate-50">
+                          <td className="py-2.5 px-4 font-mono">{v.posting_date}</td>
+                          <td className="py-2.5 px-4 font-mono font-bold text-[#4c3cce]">{v.voucher_number}</td>
+                          <td className="py-2.5 px-4 font-semibold text-slate-900">{v.party_name || "Cash"}</td>
+                          <td className="py-2.5 px-4 text-slate-600">{entityMap.get(v.entity_id)?.name ?? "Company"}</td>
+                          <td className="py-2.5 px-4 text-right font-mono">₹{fmt(Number(v.taxable_amount))}</td>
+                          <td className="py-2.5 px-4 text-right font-mono">₹{fmt(Number(v.gst_amount))}</td>
+                          <td className="py-2.5 px-4 text-right font-mono font-bold text-slate-900">
+                            ₹{fmt(Number(v.total_amount))}
+                          </td>
+                          <td className="py-2.5 px-4 text-right">
                             <button
                               type="button"
-                              onClick={() => setActiveTab("gst")}
-                              className="rounded-sm bg-white px-2 py-0.5 text-[11px] font-bold text-[#103057] hover:bg-amber-200"
+                              onClick={() => {
+                                setVoucherEntityId(v.entity_id);
+                                setVoucherType(v.voucher_type === "PURCHASE" ? "PURCHASE" : "SALES");
+                                setAlteringVoucher(v);
+                                setActiveTab("vouchers");
+                              }}
+                              className="rounded border border-slate-300 px-2.5 py-1 font-semibold hover:bg-slate-100"
                             >
-                              F7: Open GST Returns
+                              Edit
                             </button>
-                          </div>
-                          <div className="px-3 py-2 text-[11px] text-slate-700">
-                            Export Annual &amp; Monthly GSTN JSON ready-to-upload data directly from your Double-Entry Books.
-                          </div>
-                        </div>
-                      </div>
-                    </div>
-
-                    {/* Right Column: Classic Bordered Ice-Blue Gateway of Tally Menu Box */}
-                    <div className="lg:col-span-5 p-4 flex items-center justify-center bg-[#f8fbff]">
-                      <div className="w-full max-w-sm border border-[#7ea7d8] bg-[#e6eff9] overflow-hidden text-xs shadow-sm">
-                        <div className="bg-[#2b5c8f] px-3 py-1.5 text-center font-bold text-white">
-                          Gateway of Tally
-                        </div>
-                        <div className="p-3 space-y-2.5 text-slate-900">
-                          <div>
-                            <div className="text-[10px] uppercase tracking-wider text-[#4a74a8] font-bold px-2 mb-0.5">
-                              MASTERS
-                            </div>
-                            <div className="space-y-0.5">
-                              <button
-                                type="button"
-                                onClick={() => setActiveTab("entities")}
-                                className="w-full text-left px-3 py-1 bg-[#fbbf24] text-slate-950 font-bold"
-                              >
-                                Create (Company / Branch)
-                              </button>
-                              <button
-                                type="button"
-                                onClick={() => setActiveTab("parties")}
-                                className="w-full text-left px-3 py-1 hover:bg-[#fbbf24]/60 font-medium"
-                              >
-                                Alter (Party, Ledger &amp; Items)
-                              </button>
-                              <button
-                                type="button"
-                                onClick={() => setActiveTab("inventory")}
-                                className="w-full text-left px-3 py-1 hover:bg-[#fbbf24]/60 font-medium"
-                              >
-                                CHart of Accounts &amp; Inventory
-                              </button>
-                            </div>
-                          </div>
-
-                          <div>
-                            <div className="text-[10px] uppercase tracking-wider text-[#4a74a8] font-bold px-2 mb-0.5">
-                              TRANSACTIONS
-                            </div>
-                            <div className="space-y-0.5">
-                              <button
-                                type="button"
-                                onClick={() => {
-                                  setVoucherType("SALES");
-                                  setActiveTab("vouchers");
-                                }}
-                                className="w-full text-left px-3 py-1 hover:bg-[#fbbf24]/60 font-semibold"
-                              >
-                                Vouchers (F8 Sales / F9 Purchase / F7 JV)
-                              </button>
-                              <button
-                                type="button"
-                                onClick={() => {
-                                  setVoucherType("MANUFACTURING");
-                                  setActiveTab("vouchers");
-                                }}
-                                className="w-full text-left px-3 py-1 hover:bg-[#fbbf24]/60 font-medium"
-                              >
-                                Stock Journal (Transfer of Materials)
-                              </button>
-                              <button
-                                type="button"
-                                onClick={() => setActiveTab("vouchers")}
-                                className="w-full text-left px-3 py-1 hover:bg-[#fbbf24]/60 font-medium"
-                              >
-                                Day BooK &amp; Alter Vouchers
-                              </button>
-                            </div>
-                          </div>
-
-                          <div>
-                            <div className="text-[10px] uppercase tracking-wider text-[#4a74a8] font-bold px-2 mb-0.5">
-                              UTILITIES
-                            </div>
-                            <div className="space-y-0.5">
-                              <button
-                                type="button"
-                                onClick={() => setActiveTab("exceptions")}
-                                className="w-full text-left px-3 py-1 hover:bg-[#fbbf24]/60 font-medium"
-                              >
-                                BaNking &amp; Exceptions Check
-                              </button>
-                              <button
-                                type="button"
-                                onClick={() => setActiveTab("admin")}
-                                className="w-full text-left px-3 py-1 hover:bg-[#fbbf24]/60 font-medium"
-                              >
-                                Cloud Sync / ML Control
-                              </button>
-                            </div>
-                          </div>
-
-                          <div>
-                            <div className="text-[10px] uppercase tracking-wider text-[#4a74a8] font-bold px-2 mb-0.5">
-                              REPORTS
-                            </div>
-                            <div className="grid grid-cols-2 gap-0.5">
-                              <button
-                                type="button"
-                                onClick={() => setActiveTab("gst")}
-                                className="text-left px-2.5 py-1 hover:bg-[#fbbf24]/60 font-medium"
-                              >
-                                GST Returns (1/2B/3B/9)
-                              </button>
-                              <button
-                                type="button"
-                                onClick={() => setActiveTab("statutory")}
-                                className="text-left px-2.5 py-1 hover:bg-[#fbbf24]/60 font-medium"
-                              >
-                                TDS / FVU / Payroll
-                              </button>
-                              <button
-                                type="button"
-                                onClick={() => setActiveTab("inventory")}
-                                className="text-left px-2.5 py-1 hover:bg-[#fbbf24]/60 font-medium"
-                              >
-                                Stock Summary
-                              </button>
-                              <button
-                                type="button"
-                                onClick={() => setActiveTab("parties")}
-                                className="text-left px-2.5 py-1 hover:bg-[#fbbf24]/60 font-medium"
-                              >
-                                Ratio / AR-AP Aging
-                              </button>
-                            </div>
-                          </div>
-                        </div>
-                      </div>
-                    </div>
-                  </div>
-                </div>
-
-                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3">
-                  <div className="rounded-xl border border-slate-800 bg-slate-900/70 p-4">
-                    <div className="text-[11px] text-slate-400">Manufacturing Account</div>
-                    <div className="mt-1 text-lg font-semibold text-amber-300 font-mono">
-                      ₹{(data.financials?.manufacturingAccount?.costOfProduction ?? 0).toLocaleString("en-IN")}
-                    </div>
-                    <div className="mt-1 text-[10px] text-slate-500">Cost of Production (RM + Job)</div>
-                  </div>
-                  <div className="rounded-xl border border-slate-800 bg-slate-900/70 p-4">
-                    <div className="text-[11px] text-slate-400">Trading Account (Gross Profit)</div>
-                    <div className="mt-1 text-lg font-semibold text-emerald-300 font-mono">
-                      ₹{(data.financials?.tradingAccount?.grossProfit ?? 0).toLocaleString("en-IN")}
-                    </div>
-                    <div className="mt-1 text-[10px] text-slate-500">
-                      Closing Stock: ₹{(data.financials?.tradingAccount?.closingStock ?? 0).toLocaleString("en-IN")}
-                    </div>
-                  </div>
-                  <div className="rounded-xl border border-slate-800 bg-slate-900/70 p-4">
-                    <div className="text-[11px] text-slate-400">Profit &amp; Loss (Net Profit)</div>
-                    <div className="mt-1 text-lg font-semibold text-white font-mono">
-                      ₹{(data.financials?.pnl.netProfit ?? 0).toLocaleString("en-IN")}
-                    </div>
-                    <div className="mt-1 text-[10px] text-slate-500">
-                      Rev ₹{(data.financials?.pnl.revenue ?? 0).toLocaleString("en-IN")} • Exp ₹
-                      {(data.financials?.pnl.expenses ?? 0).toLocaleString("en-IN")}
-                    </div>
-                  </div>
-                  <div className="rounded-xl border border-slate-800 bg-slate-900/70 p-4">
-                    <div className="text-[11px] text-slate-400">Balance Sheet</div>
-                    <div className="mt-1 text-lg font-semibold text-sky-300 font-mono">
-                      ₹{(data.financials?.balanceSheet.assets ?? 0).toLocaleString("en-IN")}
-                    </div>
-                    <div className="mt-1 text-[10px] text-emerald-400">
-                      Liab+Eq: ₹{(data.financials?.balanceSheet.liabilitiesAndEquity ?? 0).toLocaleString("en-IN")}
-                    </div>
-                  </div>
-                  <div className="rounded-xl border border-slate-800 bg-slate-900/70 p-4">
-                    <div className="text-[11px] text-slate-400">Cash Flow Statement</div>
-                    <div className="mt-1 text-lg font-semibold text-emerald-300 font-mono">
-                      ₹{(data.financials?.cashFlow?.netCashClosing ?? 0).toLocaleString("en-IN")}
-                    </div>
-                    <div className="mt-1 text-[10px] text-slate-500">
-                      Op: ₹{(data.financials?.cashFlow?.operatingCashFlow ?? 0).toLocaleString("en-IN")} • Fin: ₹
-                      {(data.financials?.cashFlow?.financingCashFlow ?? 0).toLocaleString("en-IN")}
-                    </div>
-                  </div>
-                </div>
-
-                <BusinessChartsPanel
-                  branches={data.financials?.branchStatements ?? []}
-                  aging={data.financials?.aging}
-                />
-
-                <BranchComparisonPanel branches={data.financials?.branchStatements ?? []} />
-
-                {/* Live Realtime Stream */}
-                {sealedVouchers && data.activeTenant && (
-                  <LiveVouchersFeed
-                    tenantId={data.activeTenant.id}
-                    initialVouchers={data.workspace?.vouchers ?? []}
-                    sealedQuery={sealedVouchers}
-                    onSelectVoucher={(v) => {
-                      setSelectedVoucher(v);
-                      setActiveTab("vouchers");
-                    }}
-                  />
-                )}
-
-                {/* Trial Balance + Neon Function Engine */}
-                <div className="rounded-xl border border-slate-800 bg-slate-900/70 p-4">
-                  <div className="flex flex-wrap items-center justify-between gap-2 mb-3">
-                    <div>
-                      <h3 className="text-sm font-semibold text-white">
-                        SAP Consolidated Trial Balance & GL Summary
-                      </h3>
-                      <p className="text-xs text-slate-400">
-                        Run live in-app or execute remotely on Neon Function (`ledger`)
-                      </p>
-                    </div>
-                    <div className="flex gap-2">
-                      <button
-                        type="button"
-                        onClick={handleRunLedgerFunction}
-                        disabled={busy}
-                        className="inline-flex items-center gap-1.5 rounded-lg bg-sky-500/20 border border-sky-500/40 px-3 py-1.5 text-xs font-medium text-sky-200 hover:bg-sky-500/30"
-                      >
-                        <Database className="h-3.5 w-3.5" /> Compute via Neon Function
-                      </button>
-                      <button
-                        type="button"
-                        onClick={handleArchiveAuditPack}
-                        disabled={busy}
-                        className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-500/20 border border-emerald-500/40 px-3 py-1.5 text-xs font-medium text-emerald-200 hover:bg-emerald-500/30"
-                      >
-                        <Upload className="h-3.5 w-3.5" /> Archive Audit Pack to Neon S3
-                      </button>
-                    </div>
-                  </div>
-
-                  {lastS3Url && (
-                    <div className="mb-3 rounded-lg border border-emerald-500/30 bg-emerald-500/10 p-2.5 text-xs text-emerald-200">
-                      Neon Object Storage Presigned URL:{" "}
-                      <a href={lastS3Url} target="_blank" rel="noreferrer" className="underline">
-                        Download Audit Pack JSON
-                      </a>
-                    </div>
-                  )}
-
-                  {fnResult && (
-                    <pre className="mb-3 max-h-40 overflow-auto rounded-lg bg-slate-950 p-3 text-[11px] text-sky-200 border border-slate-800">
-                      {JSON.stringify(fnResult, null, 2)}
-                    </pre>
-                  )}
-
-                  <div className="overflow-x-auto">
-                    <table className="w-full text-left text-xs">
-                      <thead className="border-b border-slate-800 text-slate-400">
-                        <tr>
-                          <th className="py-2 pr-3">GL Code</th>
-                          <th className="py-2 pr-3">Account Name</th>
-                          <th className="py-2 pr-3">Group</th>
-                          <th className="py-2 pr-3 text-right">Debit</th>
-                          <th className="py-2 pr-3 text-right">Credit</th>
-                          <th className="py-2 text-right">Net Balance</th>
+                          </td>
                         </tr>
-                      </thead>
-                      <tbody className="divide-y divide-slate-800/60">
-                        {(data.financials?.trialBalance ?? []).slice(0, 20).map((row) => (
-                          <tr key={row.accountId}>
-                            <td className="py-1.5 pr-3 font-mono text-emerald-300">
-                              {row.glCode}
+                      ))}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          )}
+
+          {/* ===================== 4. MASTER COMBINED LEDGER (AUTO CONSOLIDATED COMPANY) ===================== */}
+          {activeTab === "master_ledger" && (
+            <div className="space-y-6">
+              {/* Combined Party Ledger Across Linked Companies */}
+              <div className="bg-white border border-slate-200 rounded-xl shadow-sm overflow-hidden">
+                <div className="p-4 border-b border-slate-200 flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <h2 className="text-base font-bold text-slate-900">
+                      Master Company — Combined Party Ledger ({entities.length} Linked Companies)
+                    </h2>
+                    <p className="text-xs text-slate-500">
+                      Automatically aggregates every customer &amp; supplier balance across all GST and Non-GST companies in your group.
+                    </p>
+                  </div>
+                  <input
+                    value={partyFilterLedger}
+                    onChange={(e) => setPartyFilterLedger(e.target.value)}
+                    placeholder="Filter party name..."
+                    className="rounded-lg border border-slate-300 px-3 py-1.5 text-xs"
+                  />
+                </div>
+                <div className="overflow-x-auto">
+                  <table className="w-full text-xs">
+                    <thead>
+                      <tr className="bg-slate-50 border-b border-slate-200 text-slate-600 font-semibold text-left">
+                        <th className="py-2.5 px-4">Party Name</th>
+                        <th className="py-2.5 px-4">Linked Companies Used</th>
+                        <th className="py-2.5 px-4 text-right">Entries</th>
+                        <th className="py-2.5 px-4 text-right">Combined Sales</th>
+                        <th className="py-2.5 px-4 text-right">Combined Purchases</th>
+                        <th className="py-2.5 px-4 text-right">Combined Net Balance</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-slate-100">
+                      {combinedPartySummary
+                        .filter(
+                          (r) =>
+                            !partyFilterLedger.trim() ||
+                            r.partyName.toLowerCase().includes(partyFilterLedger.trim().toLowerCase())
+                        )
+                        .map((r) => (
+                          <tr key={r.partyName} className="hover:bg-slate-50">
+                            <td className="py-2.5 px-4 font-bold text-slate-900">{r.partyName}</td>
+                            <td className="py-2.5 px-4">
+                              <div className="flex flex-wrap gap-1">
+                                {Array.from(r.companies).map((cn) => (
+                                  <span
+                                    key={cn}
+                                    className="rounded bg-indigo-50 text-[#4c3cce] px-2 py-0.5 text-[10px] font-semibold"
+                                  >
+                                    {cn}
+                                  </span>
+                                ))}
+                              </div>
                             </td>
-                            <td className="py-1.5 pr-3 text-slate-200">{row.name}</td>
-                            <td className="py-1.5 pr-3 text-slate-400">{row.accountGroup}</td>
-                            <td className="py-1.5 pr-3 text-right font-mono">
-                              {row.totalDebit.toFixed(2)}
-                            </td>
-                            <td className="py-1.5 pr-3 text-right font-mono">
-                              {row.totalCredit.toFixed(2)}
-                            </td>
-                            <td className="py-1.5 text-right font-mono text-white">
-                              {row.netBalance.toFixed(2)}
+                            <td className="py-2.5 px-4 text-right font-mono">{r.count}</td>
+                            <td className="py-2.5 px-4 text-right font-mono text-emerald-700">₹{fmt(r.totalSales)}</td>
+                            <td className="py-2.5 px-4 text-right font-mono text-rose-700">₹{fmt(r.totalPurchases)}</td>
+                            <td className="py-2.5 px-4 text-right font-mono font-bold text-slate-900">
+                              ₹{fmt(Math.abs(r.netReceivable))} {r.netReceivable >= 0 ? "Dr (To Collect)" : "Cr (To Pay)"}
                             </td>
                           </tr>
                         ))}
-                      </tbody>
-                    </table>
-                  </div>
+                    </tbody>
+                  </table>
                 </div>
               </div>
-            )}
 
-            {activeTab === "vouchers" && (
-              <div className="grid grid-cols-1 xl:grid-cols-3 gap-6">
-                {/* WYSIWYG Tally Sales/Purchase/Journal/Stock-Journal Studio (Full Width) or Classic FB50 Entry */}
-                <div
-                  className={
-                    voucherType === "SALES" ||
-                    voucherType === "PURCHASE" ||
-                    voucherType === "JOURNAL" ||
-                    voucherType === "MANUFACTURING"
-                      ? "xl:col-span-3 space-y-4"
-                      : "xl:col-span-2 space-y-4"
-                  }
-                >
-                  {voucherType === "SALES" ||
-                  voucherType === "PURCHASE" ||
-                  voucherType === "JOURNAL" ||
-                  voucherType === "MANUFACTURING" ? (
-                    <SalesInvoiceStudio
-                      tenantId={data.activeTenant.id}
-                      entities={entities}
-                      selectedEntityId={voucherEntityId}
-                      onSelectEntityId={setVoucherEntityId}
-                      voucherType={voucherType}
-                      onSwitchVoucherType={setVoucherType}
-                      accounts={entityAccounts}
-                      trialBalance={data.financials?.trialBalance ?? []}
-                      parties={data.workspace?.partyProfiles ?? []}
-                      inventoryItems={data.workspace?.inventoryItems ?? []}
-                      lastPostedVoucher={data.workspace?.vouchers[0] ?? null}
-                      alteringVoucher={alteringVoucher}
-                      alteringLines={(data.workspace?.journalLines ?? []).filter(
-                        (l) => l.voucher_id === alteringVoucher?.id
-                      )}
-                      onCancelAlter={() => setAlteringVoucher(null)}
-                      onReloadWorkspace={reloadWorkspace}
-                      onStatus={setStatusBanner}
-                      onError={setErrorBanner}
-                    />
-                  ) : (
-                    <div className="rounded-xl border border-slate-800 bg-slate-900/70 p-5">
-                      <div className="flex items-center justify-between mb-4">
-                        <div>
-                          <h2 className="text-base font-semibold text-white">
-                            FB50 — Double-Entry Voucher & Multi-Cloud BYOS Attachment
-                          </h2>
-                          <p className="text-xs text-slate-400">
-                            {currentVoucherEntity?.is_gst_registered
-                              ? "GST Registered Entity: GSTIN, E-Way Bill & E-Invoice fields active"
-                              : "Non-GST Entity: GST fields hidden for high-speed regular / TDS entry"}
-                          </p>
-                        </div>
-                        <button
-                          type="button"
-                          onClick={() => setVoucherType("SALES")}
-                          className="rounded-lg bg-emerald-500/20 border border-emerald-500/40 px-3 py-1 text-xs font-semibold text-emerald-300 hover:bg-emerald-500/30"
-                        >
-                          Switch to F8: Sales Invoice Studio
-                        </button>
-                      </div>
-
-                    <form onSubmit={handlePostVoucher} className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                      <div>
-                        <label className="block text-xs text-slate-300 mb-1">Company / Branch</label>
-                        <select
-                          value={voucherEntityId}
-                          onChange={(e) => setVoucherEntityId(e.target.value)}
-                          className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-xs text-white"
-                        >
-                          {entities.map((ent) => (
-                            <option key={ent.id} value={ent.id}>
-                              {ent.company_code} — {ent.name} ({ent.is_gst_registered ? "GST" : "Non-GST"})
-                            </option>
-                          ))}
-                        </select>
-                      </div>
-
-                      <div>
-                        <label className="block text-xs text-slate-300 mb-1">Voucher Type</label>
-                        <select
-                          value={voucherType}
-                          onChange={(e) =>
-                            setVoucherType(e.target.value as typeof voucherType)
-                          }
-                          className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-xs text-white"
-                        >
-                          <option value="PURCHASE">Purchase Voucher</option>
-                          <option value="SALES">Sales Voucher</option>
-                          <option value="JOURNAL">Journal Entry (JV)</option>
-                          <option value="BANK">Bank Receipt / Payment</option>
-                          <option value="EXPENSE">Expense Voucher</option>
-                          {entities.length > 1 && (
-                            <option value="INTER_BRANCH">Inter-Branch Transfer (Auto-Sync)</option>
-                          )}
-                          {(currentVoucherFeatures.manufacturing || currentVoucherFeatures.jobWork) && (
-                            <option value="MANUFACTURING">Manufacturing / Process Voucher</option>
-                          )}
-                          {currentVoucherFeatures.payroll && (
-                            <option value="PAYROLL">Salary &amp; Statutory Payroll (EPF/ESI)</option>
-                          )}
-                        </select>
-                      </div>
-
-                      {voucherType === "INTER_BRANCH" && (
-                        <div className="sm:col-span-2">
-                          <label className="block text-xs text-sky-300 mb-1">
-                            Counterparty Branch (Auto-mirrored entry will post in target branch)
-                          </label>
-                          <select
-                            value={counterpartyEntityId}
-                            onChange={(e) => setCounterpartyEntityId(e.target.value)}
-                            className="w-full rounded-lg border border-sky-500/40 bg-slate-950 px-3 py-2 text-xs text-white"
-                          >
-                            <option value="">Select target branch...</option>
-                            {entities
-                              .filter((e) => e.id !== voucherEntityId)
-                              .map((e) => (
-                                <option key={e.id} value={e.id}>
-                                  {e.company_code} — {e.name}
-                                </option>
-                              ))}
-                          </select>
-                        </div>
-                      )}
-
-                      <div>
-                        <label className="block text-xs text-slate-300 mb-1">Posting Date</label>
-                        <input
-                          type="date"
-                          value={postingDate}
-                          onChange={(e) => setPostingDate(e.target.value)}
-                          className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-xs text-white"
-                        />
-                      </div>
-
-                      <div>
-                        <label className="block text-xs text-slate-300 mb-1">Party / Employee Name</label>
-                        <input
-                          value={partyName}
-                          onChange={(e) => setPartyName(e.target.value)}
-                          placeholder="e.g. Tata Consultancy / Vendor"
-                          className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-xs text-white"
-                        />
-                      </div>
-
-                      <div>
-                        <label className="block text-xs text-slate-300 mb-1">Debit GL Account</label>
-                        <select
-                          value={debitAccountId}
-                          onChange={(e) => setDebitAccountId(e.target.value)}
-                          className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-xs text-white"
-                        >
-                          {entityAccounts.map((a) => (
-                            <option key={a.id} value={a.id}>
-                              {a.gl_code} — {a.name}
-                            </option>
-                          ))}
-                        </select>
-                      </div>
-
-                      <div>
-                        <label className="block text-xs text-slate-300 mb-1">Credit GL Account</label>
-                        <select
-                          value={creditAccountId}
-                          onChange={(e) => setCreditAccountId(e.target.value)}
-                          className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-xs text-white"
-                        >
-                          {entityAccounts.map((a) => (
-                            <option key={a.id} value={a.id}>
-                              {a.gl_code} — {a.name}
-                            </option>
-                          ))}
-                        </select>
-                      </div>
-
-                      <div>
-                        <label className="block text-xs text-slate-300 mb-1">Base / Taxable Amount (₹)</label>
-                        <input
-                          type="number"
-                          step="0.01"
-                          value={taxableAmount}
-                          onChange={(e) => setTaxableAmount(e.target.value)}
-                          className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-xs text-white font-mono"
-                        />
-                      </div>
-
-                      {(currentVoucherFeatures.tds || currentVoucherFeatures.tcs) && (
-                        <div>
-                          <label className="block text-xs text-slate-300 mb-1">TDS / TCS Rate (%) &amp; Section</label>
-                          <div className="flex gap-2">
-                            <input
-                              type="number"
-                              step="0.5"
-                              value={tdsRate}
-                              onChange={(e) => setTdsRate(e.target.value)}
-                              className="w-20 rounded-lg border border-slate-700 bg-slate-950 px-2 py-2 text-xs text-white font-mono"
-                            />
-                            <input
-                              value={tdsSection}
-                              onChange={(e) => setTdsSection(e.target.value)}
-                              placeholder="194J"
-                              className="w-20 rounded-lg border border-slate-700 bg-slate-950 px-2 py-2 text-xs text-white"
-                            />
-                            <input
-                              value={partyPan}
-                              onChange={(e) => setPartyPan(e.target.value)}
-                              placeholder="Party PAN"
-                              className="flex-1 rounded-lg border border-slate-700 bg-slate-950 px-2 py-2 text-xs text-white uppercase"
-                            />
-                          </div>
-                        </div>
-                      )}
-
-                      {currentVoucherFeatures.gst && (
-                        <>
-                          <div>
-                            <label className="block text-xs text-emerald-300 mb-1">GST Document Type &amp; Party GSTIN</label>
-                            <div className="flex gap-2">
-                              <select
-                                value={gstDocType}
-                                onChange={(e) => setGstDocType(e.target.value as typeof gstDocType)}
-                                className="rounded-lg border border-emerald-500/30 bg-slate-950 px-2 py-2 text-xs text-white"
-                              >
-                                <option value="TAX_INVOICE">Tax Invoice</option>
-                                <option value="BILL_OF_SUPPLY">Bill of Supply</option>
-                                <option value="DELIVERY_CHALLAN">Delivery Challan</option>
-                                <option value="SELF_INVOICE">Self-Invoice (RCM)</option>
-                              </select>
-                              <input
-                                value={partyGstin}
-                                onChange={(e) => setPartyGstin(e.target.value)}
-                                placeholder="Party GSTIN"
-                                className="flex-1 rounded-lg border border-emerald-500/30 bg-slate-950 px-3 py-2 text-xs text-white uppercase"
-                              />
-                            </div>
-                          </div>
-                          <div>
-                            <label className="block text-xs text-emerald-300 mb-1">GST Rate (%) &amp; E-Way Bill</label>
-                            <div className="flex items-center gap-3">
-                              <select
-                                value={gstDocType === "BILL_OF_SUPPLY" ? "0" : gstRate}
-                                onChange={(e) => setGstRate(e.target.value)}
-                                className="rounded-lg border border-emerald-500/30 bg-slate-950 px-3 py-2 text-xs text-white"
-                              >
-                                <option value="0">0% Exempt</option>
-                                <option value="5">5% GST</option>
-                                <option value="12">12% GST</option>
-                                <option value="18">18% GST</option>
-                                <option value="28">28% GST</option>
-                              </select>
-                              <label className="inline-flex items-center gap-1.5 text-xs text-slate-300">
-                                <input
-                                  type="checkbox"
-                                  checked={generateEwayBill}
-                                  onChange={(e) => setGenerateEwayBill(e.target.checked)}
-                                />
-                                Generate E-Way Bill
-                              </label>
-                            </div>
-                            {Number(taxableAmount) >= 50000 && (
-                              <div className="mt-1 rounded bg-amber-500/15 border border-amber-500/30 px-2 py-1 text-[10px] text-amber-200">
-                                Proactive Alert: Value &gt;= ₹50,000 — E-Way Bill Required u/r 138!
-                              </div>
-                            )}
-                          </div>
-                        </>
-                      )}
-
-                      {voucherType === "PAYROLL" && (
-                        <>
-                          <div>
-                            <label className="block text-xs text-sky-300 mb-1">Employee Name</label>
-                            <input
-                              value={payrollEmpName}
-                              onChange={(e) => setPayrollEmpName(e.target.value)}
-                              placeholder="Employee Full Name"
-                              className="w-full rounded-lg border border-sky-500/30 bg-slate-950 px-3 py-2 text-xs text-white"
-                            />
-                          </div>
-                          <div>
-                            <label className="block text-xs text-sky-300 mb-1">EPF UAN Number</label>
-                            <input
-                              value={payrollUan}
-                              onChange={(e) => setPayrollUan(e.target.value)}
-                              placeholder="100123456789"
-                              className="w-full rounded-lg border border-sky-500/30 bg-slate-950 px-3 py-2 text-xs text-white"
-                            />
-                          </div>
-                        </>
-                      )}
-
-                      <div className="sm:col-span-2 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-slate-800 bg-slate-950 p-2.5 text-xs">
-                        <div className="flex flex-wrap items-center gap-3">
-                          <label className="inline-flex items-center gap-1.5 text-slate-300">
-                            <input
-                              type="checkbox"
-                              checked={showItemDescription}
-                              onChange={(e) => setShowItemDescription(e.target.checked)}
-                            />
-                            Show Item Description
-                          </label>
-                          <label className="inline-flex items-center gap-1.5 text-amber-300">
-                            <input
-                              type="checkbox"
-                              checked={isRcmLine}
-                              onChange={(e) => setIsRcmLine(e.target.checked)}
-                            />
-                            RCM Applicable (Sec 9(3))
-                          </label>
-                        </div>
-                        <div className="flex flex-wrap items-center gap-2">
-                          <label className="cursor-pointer rounded bg-sky-500/20 border border-sky-500/40 px-2.5 py-1 text-[11px] text-sky-200">
-                            Parse PDF/JPG/CSV Draft
-                            <input
-                              type="file"
-                              accept=".pdf,.csv,.txt,.xlsx,.xls,.png,.jpg,.jpeg"
-                              className="hidden"
-                              onChange={(e) => {
-                                const f = e.target.files?.[0];
-                                if (f) handleParseDocument(f);
-                              }}
-                            />
-                          </label>
-                          <button
-                            type="button"
-                            onClick={handleSuggestVoucherCompliance}
-                            disabled={busy}
-                            className="rounded bg-emerald-500/20 border border-emerald-500/40 px-2.5 py-1 text-[11px] text-emerald-200"
-                          >
-                            ML Suggest (Tax/HSN/RCM)
-                          </button>
-                        </div>
-                      </div>
-
-                      <div>
-                        <label className="block text-xs text-slate-300 mb-1">Line HSN/SAC Override</label>
-                        <input
-                          value={lineHsnCode}
-                          onChange={(e) => setLineHsnCode(e.target.value)}
-                          placeholder="e.g. 998314"
-                          className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-xs text-white font-mono"
-                        />
-                      </div>
-
-                      <div>
-                        <label className="block text-xs text-slate-300 mb-1">Payment Terms (Days)</label>
-                        <input
-                          type="number"
-                          value={paymentTermsDays}
-                          onChange={(e) => setPaymentTermsDays(e.target.value)}
-                          className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-xs text-white font-mono"
-                        />
-                      </div>
-
-                      {showItemDescription && (
-                        <div className="sm:col-span-2">
-                          <label className="block text-xs text-slate-300 mb-1">
-                            Item Line Description (Toggleable SAP Variant)
-                          </label>
-                          <input
-                            value={itemDescription}
-                            onChange={(e) => setItemDescription(e.target.value)}
-                            placeholder="e.g. Office Coffee Supplies / Chair / Newspaper (overrides GL default HSN)"
-                            className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-xs text-white"
-                          />
-                        </div>
-                      )}
-
-                      {mlSuggestion && (
-                        <div className="sm:col-span-2 rounded-lg border border-emerald-500/30 bg-emerald-500/5 p-2.5 text-[11px] text-emerald-200">
-                          <div className="font-semibold mb-1">
-                            ML Suggestion (Suggest-Only — Human Confirmation Required):
-                          </div>
-                          <pre className="max-h-32 overflow-auto">
-                            {JSON.stringify(mlSuggestion, null, 2)}
-                          </pre>
-                        </div>
-                      )}
-
-                      <div className="sm:col-span-2">
-                        <label className="block text-xs text-slate-300 mb-1">Narration</label>
-                        <input
-                          value={narration}
-                          onChange={(e) => setNarration(e.target.value)}
-                          placeholder="Invoice / voucher narration"
-                          className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-xs text-white"
-                        />
-                      </div>
-
-                      {/* Multi-Cloud BYOS Supporting Document Attachment */}
-                      <div className="sm:col-span-2 rounded-xl border border-sky-500/30 bg-sky-500/5 p-3 space-y-2">
-                        <div className="flex items-center justify-between">
-                          <span className="text-xs font-semibold text-sky-300 flex items-center gap-1.5">
-                            <Cloud className="h-3.5 w-3.5" /> Attach Supporting Docs (N Files, Any Format — Customer BYOS)
-                          </span>
-                          <select
-                            value={shareDocProvider}
-                            onChange={(e) =>
-                              setShareDocProvider(e.target.value as typeof shareDocProvider)
-                            }
-                            className="rounded border border-slate-700 bg-slate-950 px-2 py-1 text-[11px] text-white"
-                          >
-                            <option value="GOOGLE_DRIVE">Google Drive</option>
-                            <option value="ONEDRIVE">Microsoft OneDrive</option>
-                            <option value="DROPBOX">Dropbox</option>
-                            <option value="SHARE_URL">Direct Shareable URL</option>
-                          </select>
-                        </div>
-                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-                          <input
-                            type="file"
-                            multiple
-                            onChange={(e) => setUploadFiles(e.target.files)}
-                            className="text-[11px] text-slate-300 file:mr-2 file:rounded file:border-0 file:bg-sky-500/20 file:px-2.5 file:py-1 file:text-sky-200"
-                          />
-                          <div className="flex gap-1.5">
-                            <input
-                              value={shareDocName}
-                              onChange={(e) => setShareDocName(e.target.value)}
-                              placeholder="Doc Name (e.g. Bill.pdf)"
-                              className="w-1/2 rounded border border-slate-700 bg-slate-950 px-2 py-1 text-[11px] text-white"
-                            />
-                            <input
-                              value={shareDocUrl}
-                              onChange={(e) => setShareDocUrl(e.target.value)}
-                              placeholder="https://drive.google.com/..."
-                              className="w-1/2 rounded border border-slate-700 bg-slate-950 px-2 py-1 text-[11px] text-white"
-                            />
-                          </div>
-                        </div>
-                      </div>
-
-                      <div className="sm:col-span-2">
-                        <button
-                          type="submit"
-                          disabled={busy}
-                          className="w-full rounded-lg bg-emerald-500 py-2.5 text-sm font-semibold text-slate-950 hover:bg-emerald-400"
-                        >
-                          {busy ? "Posting ACID Journal..." : "Post Double-Entry Voucher"}
-                        </button>
-                      </div>
-                    </form>
-                  </div>
-                  )}
-
-                  {/* Posted Vouchers Register */}
-                  <div className="rounded-xl border border-slate-800 bg-slate-900/70 p-4">
-                    <h3 className="text-sm font-semibold text-white mb-2">
-                      Daybook / Voucher Register ({data.workspace?.vouchers.length ?? 0})
+              {/* Consolidated GL Trial Balance + Neon Function Engine */}
+              <div className="bg-white border border-slate-200 rounded-xl p-5 shadow-sm space-y-4">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <h3 className="text-sm font-bold text-slate-900">
+                      Master Consolidated Trial Balance (All Companies)
                     </h3>
-                    <div className="space-y-1.5 max-h-72 overflow-y-auto">
-                      {(data.workspace?.vouchers ?? []).map((v) => (
-                        <div
-                          key={v.id}
-                          className={`rounded-lg border px-3 py-2 text-xs flex items-center justify-between gap-2 ${
-                            selectedVoucher?.id === v.id
-                              ? "border-emerald-500/50 bg-emerald-500/10"
-                              : "border-slate-800 bg-slate-950/60 hover:bg-slate-800/50"
-                          }`}
-                        >
-                          <button
-                            type="button"
-                            onClick={() => setSelectedVoucher(v)}
-                            className="flex-1 text-left"
-                          >
-                            <span className="font-mono text-emerald-300">{v.voucher_number}</span>{" "}
-                            <span className="text-slate-400">({v.voucher_type})</span> —{" "}
-                            <span className="text-white">{v.party_name || v.narration || "Voucher"}</span>
-                          </button>
-                          <div className="flex items-center gap-2">
-                            {(v.voucher_type === "SALES" ||
-                              v.voucher_type === "PURCHASE" ||
-                              v.voucher_type === "JOURNAL") && (
-                              <button
-                                type="button"
-                                onClick={() => {
-                                  setVoucherEntityId(v.entity_id);
-                                  setVoucherType(v.voucher_type as "SALES" | "PURCHASE" | "JOURNAL");
-                                  setAlteringVoucher(v);
-                                }}
-                                className="rounded border border-amber-500/40 bg-amber-500/15 px-2 py-0.5 text-[10px] font-semibold text-amber-200 hover:bg-amber-500/25"
-                              >
-                                Alter
-                              </button>
-                            )}
-                            <span className="font-mono text-white">
-                              ₹{Number(v.total_amount).toLocaleString("en-IN")}
-                            </span>
-                          </div>
-                        </div>
-                      ))}
-                    </div>
-                  </div>
-                </div>
-
-                {/* Right Col: Side-Panel Live Document Preview & Attachment Metadata */}
-                <div className="rounded-xl border border-slate-800 bg-slate-900/70 p-4 space-y-4">
-                  <h3 className="text-sm font-semibold text-white flex items-center gap-2">
-                    <FolderOpen className="h-4 w-4 text-sky-400" /> Side-Panel Document Vault
-                  </h3>
-                  {!selectedVoucher ? (
-                    <p className="text-xs text-slate-400">
-                      Select any voucher from the Daybook to inspect its cloud attachments.
+                    <p className="text-xs text-slate-500">
+                      Combined Debit: ₹{fmt(data.financials?.totals.totalDebit ?? 0)} | Combined Credit: ₹
+                      {fmt(data.financials?.totals.totalCredit ?? 0)}
                     </p>
-                  ) : (
-                    <>
-                      <div className="rounded-lg bg-slate-950 border border-slate-800 p-3 text-xs space-y-1">
-                        <div className="font-mono text-emerald-300">{selectedVoucher.voucher_number}</div>
-                        <div className="text-slate-300">
-                          Total: ₹{Number(selectedVoucher.total_amount).toLocaleString("en-IN")} | GST: ₹
-                          {Number(selectedVoucher.gst_amount).toLocaleString("en-IN")}
-                        </div>
-                        {selectedVoucher.eway_bill_no && (
-                          <div className="text-sky-300 font-mono">
-                            EWB: {selectedVoucher.eway_bill_no}
-                          </div>
-                        )}
-                        {selectedVoucher.irn_no && (
-                          <div className="text-amber-300 font-mono truncate">
-                            IRN: {selectedVoucher.irn_no}
-                          </div>
-                        )}
-                      </div>
+                  </div>
+                  <div className="flex gap-2">
+                    <button
+                      type="button"
+                      disabled={busy}
+                      onClick={handleRunLedgerFunction}
+                      className="rounded-lg border border-[#4c3cce]/30 bg-indigo-50 px-3 py-1.5 text-xs font-semibold text-[#4c3cce]"
+                    >
+                      Run Live Ledger Function
+                    </button>
+                    <a
+                      href={`/api/accounting/reports?tenantId=${data.activeTenant.id}&format=csv`}
+                      className="rounded-lg border border-slate-300 px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50"
+                    >
+                      Export CSV
+                    </a>
+                  </div>
+                </div>
 
-                      <div className="space-y-2">
-                        <div className="text-xs font-medium text-slate-300">
-                          Attached Metadata ({selectedAttachments.length})
-                        </div>
-                        {selectedAttachments.map((att) => (
-                          <div
-                            key={att.id}
-                            className="rounded-lg border border-slate-800 bg-slate-950 p-2.5 text-xs space-y-1"
-                          >
-                            <div className="flex items-center justify-between">
-                              <span className="font-medium text-white truncate">{att.file_name}</span>
-                              <span className="rounded bg-sky-500/15 px-1.5 py-0.5 text-[10px] text-sky-300">
-                                {att.provider}
-                              </span>
-                            </div>
-                            <div className="text-[11px] text-slate-400 truncate">
-                              Folder: {att.folder_path}
-                            </div>
-                            <a
-                              href={att.web_view_link}
-                              target="_blank"
-                              rel="noreferrer"
-                              className="inline-block text-[11px] text-emerald-400 hover:underline"
-                            >
-                              Open Live Cloud Preview →
-                            </a>
-                          </div>
-                        ))}
-                      </div>
+                {fnResult && (
+                  <pre className="rounded-lg bg-slate-900 p-3 text-[11px] text-emerald-300 max-h-40 overflow-auto">
+                    {JSON.stringify(fnResult, null, 2)}
+                  </pre>
+                )}
 
-                      <form onSubmit={handleAttachToSelected} className="space-y-2 pt-2 border-t border-slate-800">
-                        <div className="text-xs font-medium text-slate-300">
-                          Attach Additional Cloud Doc URL
-                        </div>
-                        <input
-                          required
-                          value={shareDocName}
-                          onChange={(e) => setShareDocName(e.target.value)}
-                          placeholder="File Name (PDF, XLSX, JPG...)"
-                          className="w-full rounded border border-slate-700 bg-slate-950 px-2.5 py-1.5 text-xs text-white"
-                        />
-                        <input
-                          required
-                          value={shareDocUrl}
-                          onChange={(e) => setShareDocUrl(e.target.value)}
-                          placeholder="https://drive.google.com/file/d/..."
-                          className="w-full rounded border border-slate-700 bg-slate-950 px-2.5 py-1.5 text-xs text-white"
-                        />
-                        <button
-                          type="submit"
-                          disabled={busy}
-                          className="w-full rounded-lg bg-sky-500/20 border border-sky-500/40 py-1.5 text-xs font-medium text-sky-200 hover:bg-sky-500/30"
-                        >
-                          Verify & Link Metadata
-                        </button>
-                      </form>
-                    </>
-                  )}
+                <div className="overflow-x-auto max-h-72 overflow-y-auto">
+                  <table className="w-full text-xs">
+                    <thead className="bg-slate-50 border-b border-slate-200 text-slate-500 text-left">
+                      <tr>
+                        <th className="py-2 px-3">Code</th>
+                        <th className="py-2 px-3">Ledger Name</th>
+                        <th className="py-2 px-3">Group</th>
+                        <th className="py-2 px-3 text-right">Debit</th>
+                        <th className="py-2 px-3 text-right">Credit</th>
+                        <th className="py-2 px-3 text-right">Net Balance</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-slate-100">
+                      {(data.financials?.trialBalance ?? []).map((row) => (
+                        <tr key={row.accountId} className="hover:bg-slate-50">
+                          <td className="py-2 px-3 font-mono text-indigo-700">{row.glCode}</td>
+                          <td className="py-2 px-3 font-semibold text-slate-900">{row.name}</td>
+                          <td className="py-2 px-3 text-slate-500">{row.accountGroup}</td>
+                          <td className="py-2 px-3 text-right font-mono">{row.totalDebit.toFixed(2)}</td>
+                          <td className="py-2 px-3 text-right font-mono">{row.totalCredit.toFixed(2)}</td>
+                          <td className="py-2 px-3 text-right font-mono font-bold">{row.netBalance.toFixed(2)}</td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
                 </div>
               </div>
-            )}
 
-            {activeTab === "entities" && (
-              <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
-                {/* Unlimited Companies/Branches */}
-                <div className="rounded-xl border border-slate-800 bg-slate-900/70 p-5 space-y-4">
-                  <h2 className="text-base font-semibold text-white">
-                    Level 2 — Unlimited Companies, Modular Features (Yes/No) &amp; Saved API Keys
-                  </h2>
-                  <div className="space-y-3">
-                    {entities.map((ent) => (
-                      <EntityModulesConfigCard
-                        key={ent.id}
-                        tenantId={data.activeTenant!.id}
-                        entity={ent}
-                        onSaved={() => reloadWorkspace()}
-                        onNotify={setStatusBanner}
-                        onError={setErrorBanner}
-                      />
-                    ))}
+              <div className="rounded-xl bg-slate-900 p-4">
+                <BranchComparisonPanel branches={data.financials?.branchStatements ?? []} />
+                <div className="mt-4">
+                  <BusinessChartsPanel branches={data.financials?.branchStatements ?? []} aging={data.financials?.aging} />
+                </div>
+              </div>
+            </div>
+          )}
+
+          {/* ===================== 5. ADDITIONAL LEDGERS & JOURNAL ===================== */}
+          {activeTab === "accounting" && (
+            <div className="space-y-6">
+              <div className="bg-white border border-slate-200 rounded-xl p-5 shadow-sm space-y-4">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <h2 className="text-base font-bold text-slate-900">
+                      Additional Ledgers &amp; Chart of Accounts
+                    </h2>
+                    <p className="text-xs text-slate-500">
+                      Create custom ledgers (Freight, Packaging, Commission, Discount, Bank, Expense) usable in Sales Invoices &amp; Journals.
+                    </p>
                   </div>
-
-                  <form onSubmit={handleCreateEntity} className="pt-4 border-t border-slate-800 grid grid-cols-2 gap-3">
-                    <div className="col-span-2 text-xs font-semibold text-emerald-300 flex items-center gap-1">
-                      <Plus className="h-3.5 w-3.5" /> Add Another Company / Branch
-                    </div>
-                    <input
-                      required
-                      value={newCoCode}
-                      onChange={(e) => setNewCoCode(e.target.value)}
-                      placeholder="Code (IN02)"
-                      className="rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-xs text-white"
-                    />
-                    <input
-                      required
-                      value={newCoName}
-                      onChange={(e) => setNewCoName(e.target.value)}
-                      placeholder="Company / Unit Name"
-                      className="rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-xs text-white"
-                    />
-                    <input
-                      value={newBranchName}
-                      onChange={(e) => setNewBranchName(e.target.value)}
-                      placeholder="Branch Location"
-                      className="rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-xs text-white"
-                    />
-                    <select
-                      value={newIsGst ? "YES" : "NO"}
-                      onChange={(e) => setNewIsGst(e.target.value === "YES")}
-                      className="rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-xs text-white"
-                    >
-                      <option value="YES">is_gst_registered: true</option>
-                      <option value="NO">is_gst_registered: false</option>
-                    </select>
-                    {newIsGst && (
-                      <input
-                        value={newGstin}
-                        onChange={(e) => setNewGstin(e.target.value)}
-                        placeholder="GSTIN (15 chars)"
-                        className="col-span-2 rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-xs text-white uppercase"
-                      />
-                    )}
-                    <input
-                      value={newTan}
-                      onChange={(e) => setNewTan(e.target.value)}
-                      placeholder="TAN (for TDS/TCS)"
-                      className="col-span-2 rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-xs text-white uppercase"
-                    />
-                    <button
-                      type="submit"
-                      disabled={busy}
-                      className="col-span-2 rounded-lg bg-emerald-500 py-2 text-xs font-semibold text-slate-950 hover:bg-emerald-400"
-                    >
-                      Create Entity & Seed SAP Chart of Accounts
-                    </button>
-                  </form>
+                  <button
+                    type="button"
+                    onClick={() => openCreateInvoice("JOURNAL")}
+                    className="rounded-lg bg-[#4c3cce] px-3.5 py-2 text-xs font-semibold text-white"
+                  >
+                    + Create Journal Entry (Dr/Cr)
+                  </button>
                 </div>
 
-                {/* Level 3: RBAC + New Organization */}
-                <div className="space-y-6">
-                  <div className="rounded-xl border border-slate-800 bg-slate-900/70 p-5 space-y-4">
-                    <h2 className="text-base font-semibold text-white">
-                      Level 3 — Granular RBAC (Branch Operators & Auditors)
-                    </h2>
-                    <div className="space-y-2">
-                      {(data.workspace?.members ?? []).map((m) => (
-                        <div
-                          key={m.id}
-                          className="rounded-lg border border-slate-800 bg-slate-950 px-3 py-2 text-xs flex items-center justify-between"
-                        >
-                          <div>
-                            <div className="text-white">{m.user_email}</div>
-                            <div className="text-[11px] text-slate-400">
-                              Role: {m.role} • Delete: {m.can_delete_voucher ? "Yes" : "No"}
-                            </div>
-                          </div>
-                          <span className="rounded bg-slate-800 px-2 py-0.5 text-[11px] text-emerald-300">
-                            {m.entity_id ? "Branch Scoped" : "All Branches"}
-                          </span>
-                        </div>
+                <form onSubmit={handleCreateAdditionalLedger} className="grid grid-cols-1 sm:grid-cols-5 gap-2 text-xs">
+                  <input
+                    required
+                    value={ledgerName}
+                    onChange={(e) => setLedgerName(e.target.value)}
+                    placeholder="New Ledger Name (e.g. Shipping Charges)"
+                    className="sm:col-span-2 rounded-lg border border-slate-300 px-3 py-2"
+                  />
+                  <select
+                    value={ledgerGroup}
+                    onChange={(e) => setLedgerGroup(e.target.value as typeof ledgerGroup)}
+                    className="rounded-lg border border-slate-300 px-2.5 py-2"
+                  >
+                    <option value="EXPENSE">Expense / Cost</option>
+                    <option value="REVENUE">Income / Revenue</option>
+                    <option value="ASSET">Asset / Bank</option>
+                    <option value="LIABILITY">Liability / Tax</option>
+                    <option value="EQUITY">Capital / Equity</option>
+                  </select>
+                  <input
+                    value={ledgerSubGroup}
+                    onChange={(e) => setLedgerSubGroup(e.target.value)}
+                    placeholder="Sub-Group"
+                    className="rounded-lg border border-slate-300 px-3 py-2"
+                  />
+                  <button
+                    type="submit"
+                    disabled={busy}
+                    className="rounded-lg bg-[#4c3cce] text-white font-semibold px-3 py-2"
+                  >
+                    + Add Ledger
+                  </button>
+                </form>
+
+                <div className="overflow-x-auto max-h-72 overflow-y-auto border border-slate-200 rounded-lg">
+                  <table className="w-full text-xs">
+                    <thead className="bg-slate-50 border-b border-slate-200 text-slate-500 text-left">
+                      <tr>
+                        <th className="py-2 px-3">GL Code</th>
+                        <th className="py-2 px-3">Ledger Name</th>
+                        <th className="py-2 px-3">Group</th>
+                        <th className="py-2 px-3">Sub-Group</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-slate-100">
+                      {entityAccounts.map((a) => (
+                        <tr key={a.id} className="hover:bg-slate-50">
+                          <td className="py-2 px-3 font-mono text-[#4c3cce]">{a.gl_code}</td>
+                          <td className="py-2 px-3 font-semibold text-slate-900">{a.name}</td>
+                          <td className="py-2 px-3">{a.account_group}</td>
+                          <td className="py-2 px-3 text-slate-500">{a.sub_group}</td>
+                        </tr>
                       ))}
-                    </div>
-                    <form onSubmit={handleAssignMember} className="pt-3 border-t border-slate-800 space-y-2.5">
-                      <input
-                        type="email"
-                        required
-                        value={memberEmail}
-                        onChange={(e) => setMemberEmail(e.target.value)}
-                        placeholder="Operator / Auditor Email"
-                        className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-xs text-white"
-                      />
-                      <div className="grid grid-cols-2 gap-2">
-                        <select
-                          value={memberRole}
-                          onChange={(e) => setMemberRole(e.target.value as typeof memberRole)}
-                          className="rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-xs text-white"
-                        >
-                          <option value="BRANCH_MANAGER">Branch Manager</option>
-                          <option value="DATA_ENTRY">Data Entry (No Delete)</option>
-                          <option value="AUDITOR">External Auditor (Read-Only)</option>
-                        </select>
-                        <select
-                          value={memberEntityId}
-                          onChange={(e) => setMemberEntityId(e.target.value)}
-                          className="rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-xs text-white"
-                        >
-                          <option value="">All Branches</option>
-                          {entities.map((e) => (
-                            <option key={e.id} value={e.id}>
-                              {e.company_code} — {e.name}
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+
+              <div className="rounded-xl bg-slate-900 p-4">
+                <ExceptionsPanel exceptions={data.financials?.exceptions} />
+              </div>
+            </div>
+          )}
+
+          {/* ===================== 6. CASH, BANK & INTER-COMPANY TRANSFERS ===================== */}
+          {activeTab === "bank" && (
+            <div className="space-y-6">
+              <div className="bg-white border border-slate-200 rounded-xl p-5 shadow-sm space-y-4">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <h2 className="text-base font-bold text-slate-900 flex items-center gap-2">
+                      <ArrowLeftRight className="h-4 w-4 text-[#4c3cce]" /> Cash, Bank &amp; Inter-Company Transfer
+                    </h2>
+                    <p className="text-xs text-slate-500">
+                      Post payments, receipts, expenses, or transfer funds seamlessly between linked companies.
+                    </p>
+                  </div>
+                </div>
+
+                <form onSubmit={handleQuickVoucherPost} className="grid grid-cols-1 sm:grid-cols-3 gap-3 text-xs">
+                  <div>
+                    <label className="block font-semibold text-slate-600 mb-1">Company</label>
+                    <select
+                      value={voucherEntityId}
+                      onChange={(e) => setVoucherEntityId(e.target.value)}
+                      className="w-full rounded-lg border border-slate-300 px-2.5 py-2"
+                    >
+                      {entities.map((ent) => (
+                        <option key={ent.id} value={ent.id}>
+                          {ent.name} ({ent.is_gst_registered ? "GST" : "Non-GST"})
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                  <div>
+                    <label className="block font-semibold text-slate-600 mb-1">Entry Type</label>
+                    <select
+                      value={voucherType}
+                      onChange={(e) => setVoucherType(e.target.value as typeof voucherType)}
+                      className="w-full rounded-lg border border-slate-300 px-2.5 py-2"
+                    >
+                      <option value="BANK">Bank Payment / Receipt</option>
+                      <option value="EXPENSE">Cash / Office Expense</option>
+                      <option value="INTER_BRANCH">Inter-Company Link Transfer</option>
+                      <option value="PAYROLL">Salary / Payroll</option>
+                    </select>
+                  </div>
+                  <div>
+                    <label className="block font-semibold text-slate-600 mb-1">Date</label>
+                    <input
+                      type="date"
+                      value={postingDate}
+                      onChange={(e) => setPostingDate(e.target.value)}
+                      className="w-full rounded-lg border border-slate-300 px-2.5 py-2 font-mono"
+                    />
+                  </div>
+                  {voucherType === "INTER_BRANCH" && (
+                    <div className="sm:col-span-3">
+                      <label className="block font-semibold text-[#4c3cce] mb-1">
+                        Destination Linked Company (Auto-mirrors entry in Target Company!)
+                      </label>
+                      <select
+                        value={counterpartyEntityId}
+                        onChange={(e) => setCounterpartyEntityId(e.target.value)}
+                        className="w-full rounded-lg border border-indigo-300 bg-indigo-50 px-3 py-2 font-semibold"
+                      >
+                        <option value="">Select linked target company...</option>
+                        {entities
+                          .filter((e) => e.id !== voucherEntityId)
+                          .map((ent) => (
+                            <option key={ent.id} value={ent.id}>
+                              {ent.name} ({ent.company_code})
                             </option>
                           ))}
-                        </select>
-                      </div>
-                      <label className="inline-flex items-center gap-2 text-xs text-slate-300">
-                        <input
-                          type="checkbox"
-                          checked={memberCanDelete}
-                          onChange={(e) => setMemberCanDelete(e.target.checked)}
-                        />
-                        Allow Voucher Delete
-                      </label>
-                      <button
-                        type="submit"
-                        disabled={busy}
-                        className="w-full rounded-lg bg-slate-800 border border-slate-700 py-2 text-xs font-medium text-white hover:bg-slate-700"
-                      >
-                        Assign RBAC Permission
-                      </button>
-                    </form>
+                      </select>
+                    </div>
+                  )}
+                  <div>
+                    <label className="block font-semibold text-slate-600 mb-1">Debit Ledger (To)</label>
+                    <select
+                      value={debitAccountId}
+                      onChange={(e) => setDebitAccountId(e.target.value)}
+                      className="w-full rounded-lg border border-slate-300 px-2.5 py-2"
+                    >
+                      {entityAccounts.map((a) => (
+                        <option key={a.id} value={a.id}>
+                          {a.name}
+                        </option>
+                      ))}
+                    </select>
                   </div>
-
-                  {/* Add another isolated Organization */}
-                  <div className="rounded-xl border border-slate-800 bg-slate-900/70 p-5">
-                    <h3 className="text-sm font-semibold text-white mb-2">
-                      Add Another Master Tenant / Client Organization
-                    </h3>
-                    <form onSubmit={handleCreateTenant} className="grid grid-cols-2 gap-2">
-                      <input
-                        required
-                        value={orgName}
-                        onChange={(e) => setOrgName(e.target.value)}
-                        placeholder="New Client / Group Name"
-                        className="col-span-2 rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-xs text-white"
-                      />
-                      <input
-                        value={orgCode}
-                        onChange={(e) => setOrgCode(e.target.value)}
-                        placeholder="Client Code"
-                        className="rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-xs text-white"
-                      />
-                      <button
-                        type="submit"
-                        disabled={busy}
-                        className="rounded-lg bg-emerald-500 px-3 py-2 text-xs font-semibold text-slate-950"
-                      >
-                        Create New Org
-                      </button>
-                    </form>
+                  <div>
+                    <label className="block font-semibold text-slate-600 mb-1">Credit Ledger (From)</label>
+                    <select
+                      value={creditAccountId}
+                      onChange={(e) => setCreditAccountId(e.target.value)}
+                      className="w-full rounded-lg border border-slate-300 px-2.5 py-2"
+                    >
+                      {entityAccounts.map((a) => (
+                        <option key={a.id} value={a.id}>
+                          {a.name}
+                        </option>
+                      ))}
+                    </select>
                   </div>
-                </div>
+                  <div>
+                    <label className="block font-semibold text-slate-600 mb-1">Amount (₹)</label>
+                    <input
+                      required
+                      type="number"
+                      step="0.01"
+                      value={taxableAmount}
+                      onChange={(e) => setTaxableAmount(e.target.value)}
+                      className="w-full rounded-lg border border-slate-300 px-3 py-2 text-right font-mono font-bold"
+                    />
+                  </div>
+                  <input
+                    value={partyName}
+                    onChange={(e) => setPartyName(e.target.value)}
+                    placeholder="Party / Description"
+                    className="sm:col-span-2 rounded-lg border border-slate-300 px-3 py-2"
+                  />
+                  <button
+                    type="submit"
+                    disabled={busy}
+                    className="rounded-lg bg-[#4c3cce] text-white font-semibold py-2 px-4"
+                  >
+                    Post Entry
+                  </button>
+                </form>
               </div>
-            )}
 
-            {activeTab === "manufacturing" && data.activeTenant && currentVoucherEntity && (
-              <ManufacturingPanel
-                tenantId={data.activeTenant.id}
-                entity={currentVoucherEntity}
-                boms={data.workspace?.manufacturingBoms ?? []}
-                orders={data.workspace?.manufacturingOrders ?? []}
-                onRefresh={() => reloadWorkspace()}
-                onNotify={setStatusBanner}
-                onError={setErrorBanner}
-              />
-            )}
-
-            {activeTab === "inventory" && data.activeTenant && (
-              <InventoryPanel
-                tenantId={data.activeTenant.id}
-                entities={entities}
-                items={data.workspace?.inventoryItems ?? []}
-                movements={data.workspace?.inventoryMovements ?? []}
-                onRefresh={() => reloadWorkspace()}
-                onNotify={setStatusBanner}
-                onError={setErrorBanner}
-              />
-            )}
-
-            {activeTab === "parties" && data.activeTenant && (
-              <PartiesAgingPanel
-                tenantId={data.activeTenant.id}
-                defaultEntityId={currentVoucherEntity?.id}
-                parties={data.workspace?.partyProfiles ?? []}
-                aging={data.financials?.aging}
-                onRefresh={() => reloadWorkspace()}
-                onNotify={setStatusBanner}
-                onError={setErrorBanner}
-              />
-            )}
-
-            {activeTab === "exceptions" && data.activeTenant && (
-              <div className="space-y-6">
-                <ExceptionsPanel exceptions={data.financials?.exceptions} />
+              <div className="rounded-xl bg-slate-900 p-4">
                 <BankSuspenseAndVerifierPanel
                   tenantId={data.activeTenant.id}
                   entities={entities}
@@ -2360,266 +1816,456 @@ export function SapErpApp({ initialData, initialSealedVouchers }: Props) {
                   onError={setErrorBanner}
                 />
               </div>
-            )}
+            </div>
+          )}
 
-            {activeTab === "ml" && <MlOrchestratorPanel />}
+          {/* ===================== 7. PARTIES, ITEMS, MANUFACTURING, GST, STATUTORY ===================== */}
+          {activeTab === "parties" && (
+            <div className="rounded-xl bg-slate-900 p-4">
+              <PartiesAgingPanel
+                tenantId={data.activeTenant.id}
+                defaultEntityId={currentVoucherEntity?.id}
+                parties={data.workspace?.partyProfiles ?? []}
+                aging={data.financials?.aging}
+                onRefresh={() => reloadWorkspace()}
+                onNotify={setStatusBanner}
+                onError={setErrorBanner}
+              />
+            </div>
+          )}
 
-            {activeTab === "gst" && (
-              <div className="space-y-6">
-                <div className="rounded-xl border border-slate-800 bg-slate-900/70 p-5 space-y-4">
-                  <h2 className="text-base font-semibold text-white">
-                    Live GSTIN Verification (`gstinapi.in`)
-                  </h2>
-                  <p className="text-xs text-slate-400">
-                    Powered by your configured `GSTIN_API_KEY`. Validates taxpayer legal name, trade name, and active status.
-                  </p>
-                  <form onSubmit={handleGstinLookup} className="flex gap-2">
-                    <input
-                      required
-                      value={gstLookupInput}
-                      onChange={(e) => setGstLookupInput(e.target.value)}
-                      placeholder="Enter 15-char GSTIN (e.g. 00AAAAA0000A1ZT)"
-                      className="flex-1 rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-xs text-white uppercase font-mono"
-                    />
-                    <button
-                      type="submit"
-                      disabled={busy}
-                      className="rounded-lg bg-emerald-500 px-4 py-2 text-xs font-semibold text-slate-950"
-                    >
-                      Verify GSTIN
-                    </button>
-                  </form>
-                  {gstLookupResult && (
-                    <pre className="max-h-72 overflow-auto rounded-lg border border-slate-800 bg-slate-950 p-3 text-[11px] text-emerald-200">
-                      {JSON.stringify(gstLookupResult, null, 2)}
-                    </pre>
-                  )}
-                </div>
+          {activeTab === "inventory" && (
+            <div className="space-y-4">
+              <div className="flex justify-end">
+                <button
+                  type="button"
+                  onClick={() => openCreateInvoice("MANUFACTURING")}
+                  className="rounded-lg bg-[#4c3cce] px-3.5 py-2 text-xs font-semibold text-white"
+                >
+                  Open Stock Transfer Entry
+                </button>
+              </div>
+              <div className="rounded-xl bg-slate-900 p-4">
+                <InventoryPanel
+                  tenantId={data.activeTenant.id}
+                  entities={entities}
+                  items={data.workspace?.inventoryItems ?? []}
+                  movements={data.workspace?.inventoryMovements ?? []}
+                  onRefresh={() => reloadWorkspace()}
+                  onNotify={setStatusBanner}
+                  onError={setErrorBanner}
+                />
+              </div>
+            </div>
+          )}
 
+          {activeTab === "manufacturing" && currentVoucherEntity && (
+            <div className="rounded-xl bg-slate-900 p-4">
+              <ManufacturingPanel
+                tenantId={data.activeTenant.id}
+                entity={currentVoucherEntity}
+                boms={data.workspace?.manufacturingBoms ?? []}
+                orders={data.workspace?.manufacturingOrders ?? []}
+                onRefresh={() => reloadWorkspace()}
+                onNotify={setStatusBanner}
+                onError={setErrorBanner}
+              />
+            </div>
+          )}
+
+          {activeTab === "gst" && (
+            <div className="space-y-6">
+              <div className="bg-white border border-slate-200 rounded-xl p-5 shadow-sm space-y-3">
+                <h2 className="text-sm font-bold text-slate-900">Live GSTIN Verification</h2>
+                <form onSubmit={handleGstinLookup} className="flex gap-2">
+                  <input
+                    required
+                    value={gstLookupInput}
+                    onChange={(e) => setGstLookupInput(e.target.value)}
+                    placeholder="Enter 15-char GSTIN..."
+                    className="flex-1 rounded-lg border border-slate-300 px-3 py-2 text-xs uppercase font-mono"
+                  />
+                  <button type="submit" disabled={busy} className="rounded-lg bg-[#4c3cce] px-4 py-2 text-xs font-semibold text-white">
+                    Verify GSTIN
+                  </button>
+                </form>
+                {gstLookupResult && (
+                  <pre className="max-h-56 overflow-auto rounded-lg bg-slate-900 p-3 text-[11px] text-emerald-300">
+                    {JSON.stringify(gstLookupResult, null, 2)}
+                  </pre>
+                )}
+              </div>
+              <div className="rounded-xl bg-slate-900 p-4 space-y-6">
                 <GspEwayConsole
                   entityId={currentVoucherEntity?.id}
-                  savedEwaySummary={
-                    currentVoucherEntity?.eway_username
-                      ? `${currentVoucherEntity.eway_username}${currentVoucherEntity.eway_password_enc === "SAVED" ? " (Password Saved)" : ""}`
-                      : undefined
-                  }
+                  savedEwaySummary={currentVoucherEntity?.eway_username || undefined}
                   onArchiveAuditPack={handleArchiveAuditPack}
                   lastS3Url={lastS3Url}
                 />
-
                 <Gstr9CompliancePanel compliance={data.financials?.gstCompliance} />
               </div>
-            )}
+            </div>
+          )}
 
-            {activeTab === "statutory" && data.activeTenant && (
-              <div className="space-y-6">
-                <TdsFvuPanel tenantId={data.activeTenant.id} />
-                <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
-                <div className="rounded-xl border border-slate-800 bg-slate-900/70 p-5 space-y-3">
-                  <h2 className="text-base font-semibold text-white flex items-center gap-2">
-                    <Landmark className="h-4 w-4 text-amber-400" /> TDS / TCS Challan 281 Register
-                  </h2>
-                  {(data.workspace?.tdsChallans ?? []).length === 0 ? (
-                    <p className="text-xs text-slate-400">
-                      No TDS deductions yet. Enter a non-zero TDS rate in FB50 Voucher Entry to auto-populate Challan 281.
+          {activeTab === "statutory" && (
+            <div className="rounded-xl bg-slate-900 p-4">
+              <TdsFvuPanel tenantId={data.activeTenant.id} />
+            </div>
+          )}
+
+          {/* ===================== 8. COMPANIES & AUTO MASTER LINK ===================== */}
+          {activeTab === "entities" && (
+            <div className="space-y-6">
+              <div className="bg-white border border-slate-200 rounded-xl p-5 shadow-sm space-y-4">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <h2 className="text-base font-bold text-slate-900">
+                      Companies &amp; Auto Master Consolidated Link
+                    </h2>
+                    <p className="text-xs text-slate-500">
+                      Create multiple GST or Non-GST companies. All companies link automatically to your Master Consolidated Company for combined ledgers.
                     </p>
-                  ) : (
-                    <div className="space-y-2">
-                      {(data.workspace?.tdsChallans ?? []).map((t) => (
-                        <div
-                          key={t.id}
-                          className="rounded-lg border border-slate-800 bg-slate-950 p-3 text-xs flex justify-between"
-                        >
-                          <div>
-                            <div className="text-white font-medium">
-                              Sec {t.section_code} — {t.deductee_name}
-                            </div>
-                            <div className="text-slate-400">PAN: {t.pan || "Pending"} • Status: {t.status}</div>
-                          </div>
-                          <div className="font-mono text-amber-300">
-                            ₹{Number(t.tds_amount).toFixed(2)}
-                          </div>
-                        </div>
-                      ))}
-                    </div>
-                  )}
+                  </div>
+                  <span className="rounded-full bg-emerald-50 border border-emerald-200 px-3 py-1 text-xs font-semibold text-emerald-700">
+                    {entities.length} Active Companies Linked
+                  </span>
                 </div>
 
-                <div className="rounded-xl border border-slate-800 bg-slate-900/70 p-5 space-y-3">
-                  <h2 className="text-base font-semibold text-white">
-                    Payroll & Statutory EPF / ESI Register
-                  </h2>
-                  {(data.workspace?.payrollRuns ?? []).length === 0 ? (
-                    <p className="text-xs text-slate-400">
-                      Post a PAYROLL voucher in FB50 to auto-compute EPF (12%+12%) and ESI (0.75%+3.25%).
-                    </p>
-                  ) : (
-                    <div className="space-y-2">
-                      {(data.workspace?.payrollRuns ?? []).map((p) => (
-                        <div
-                          key={p.id}
-                          className="rounded-lg border border-slate-800 bg-slate-950 p-3 text-xs flex justify-between"
-                        >
-                          <div>
-                            <div className="text-white font-medium">
-                              {p.employee_name} ({p.month_label})
-                            </div>
-                            <div className="text-slate-400">
-                              UAN: {p.uan_number || "—"} • EPF: ₹{p.epf_employee} • ESI: ₹{p.esi_employee}
-                            </div>
-                          </div>
-                          <div className="font-mono text-emerald-300">
-                            Net ₹{Number(p.net_pay).toFixed(2)}
-                          </div>
-                        </div>
-                      ))}
-                    </div>
+                <form onSubmit={handleCreateEntity} className="grid grid-cols-1 sm:grid-cols-3 gap-3 text-xs border-t border-slate-100 pt-4">
+                  <input
+                    required
+                    value={newCoCode}
+                    onChange={(e) => setNewCoCode(e.target.value.toUpperCase())}
+                    placeholder="Company Code (CO02)"
+                    className="rounded-lg border border-slate-300 px-3 py-2 font-mono uppercase"
+                  />
+                  <input
+                    required
+                    value={newCoName}
+                    onChange={(e) => setNewCoName(e.target.value)}
+                    placeholder="Company Name (e.g. Rama Traders)"
+                    className="rounded-lg border border-slate-300 px-3 py-2 font-semibold"
+                  />
+                  <input
+                    value={newBranchName}
+                    onChange={(e) => setNewBranchName(e.target.value)}
+                    placeholder="Location / Branch"
+                    className="rounded-lg border border-slate-300 px-3 py-2"
+                  />
+                  <select
+                    value={newIsGst ? "YES" : "NO"}
+                    onChange={(e) => setNewIsGst(e.target.value === "YES")}
+                    className="rounded-lg border border-slate-300 px-3 py-2"
+                  >
+                    <option value="YES">GST Registered Company</option>
+                    <option value="NO">Non-GST Company</option>
+                  </select>
+                  {newIsGst && (
+                    <input
+                      value={newGstin}
+                      onChange={(e) => setNewGstin(e.target.value.toUpperCase())}
+                      placeholder="GSTIN"
+                      className="rounded-lg border border-slate-300 px-3 py-2 font-mono uppercase"
+                    />
                   )}
-                </div>
-              </div>
-              </div>
-            )}
+                  <input
+                    value={newTan}
+                    onChange={(e) => setNewTan(e.target.value.toUpperCase())}
+                    placeholder="TAN (Optional)"
+                    className="rounded-lg border border-slate-300 px-3 py-2 font-mono uppercase"
+                  />
+                  <button
+                    type="submit"
+                    disabled={busy}
+                    className="sm:col-span-3 rounded-lg bg-[#4c3cce] py-2.5 text-xs font-semibold text-white hover:bg-[#3f31b8]"
+                  >
+                    + Create Linked Company (Auto-Links to Master Company)
+                  </button>
+                </form>
 
-            {activeTab === "byos" && (
-              <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
-                <div className="rounded-xl border border-slate-800 bg-slate-900/70 p-5 space-y-4">
-                  <h2 className="text-base font-semibold text-white">
-                    Customer Multi-Cloud BYOS Vault (Google Drive, OneDrive, Dropbox)
-                  </h2>
-                  <p className="text-xs text-slate-400">
-                    Customer voucher attachments upload directly to the customer&apos;s own linked cloud drive (`/Accounting_Docs/FY_2026-27/&lt;Branch&gt;/`). Only metadata is saved in Lakebase Postgres.
-                  </p>
-                  <div className="space-y-2.5">
-                    {byosProviders.map((p) => (
-                      <div
-                        key={p.provider}
-                        className="rounded-lg border border-slate-800 bg-slate-950 p-3 flex items-center justify-between"
-                      >
+                <div className="space-y-3 pt-2">
+                  {entities.map((ent) => (
+                    <div key={ent.id} className="rounded-xl border border-slate-200 p-4 space-y-3 bg-slate-50/50">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
                         <div>
-                          <div className="text-sm font-medium text-white">{p.label}</div>
-                          <div className="text-[11px] text-slate-400">
-                            OAuth Env: {p.oauthConfigured ? "Configured" : "Needs Client ID/Secret in .env.local"} •{" "}
-                            Status: {p.connection?.status ?? "Not Linked"}
+                          <div className="text-sm font-bold text-slate-900">
+                            {ent.name} <span className="font-mono text-xs text-slate-500">({ent.company_code})</span>
                           </div>
+                          <div className="text-xs text-slate-500">
+                            Branch: {ent.branch_name} • {ent.is_gst_registered ? `GSTIN: ${ent.gstin || "Active"}` : "Non-GST Business"}
+                          </div>
+                        </div>
+                        <div className="flex gap-2">
+                          <button
+                            type="button"
+                            onClick={() => handleToggleGst(ent)}
+                            className="rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-semibold hover:bg-slate-50"
+                          >
+                            Switch to {ent.is_gst_registered ? "Non-GST" : "GST"}
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setVoucherEntityId(ent.id);
+                              openCreateInvoice("SALES");
+                            }}
+                            className="rounded-lg bg-[#4c3cce] px-3 py-1.5 text-xs font-semibold text-white"
+                          >
+                            New Bill
+                          </button>
+                        </div>
+                      </div>
+                      <div className="rounded-lg bg-slate-900 p-2">
+                        <EntityModulesConfigCard
+                          tenantId={data.activeTenant!.id}
+                          entity={ent}
+                          onSaved={() => reloadWorkspace()}
+                          onNotify={setStatusBanner}
+                          onError={setErrorBanner}
+                        />
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              </div>
+
+              {/* Staff / Role Access */}
+              <div className="bg-white border border-slate-200 rounded-xl p-5 shadow-sm space-y-3">
+                <h3 className="text-sm font-bold text-slate-900">Team Access (RBAC)</h3>
+                <form onSubmit={handleAssignMember} className="grid grid-cols-1 sm:grid-cols-4 gap-2 text-xs">
+                  <input
+                    required
+                    type="email"
+                    value={memberEmail}
+                    onChange={(e) => setMemberEmail(e.target.value)}
+                    placeholder="Staff email..."
+                    className="rounded-lg border border-slate-300 px-3 py-2"
+                  />
+                  <select
+                    value={memberRole}
+                    onChange={(e) => setMemberRole(e.target.value as typeof memberRole)}
+                    className="rounded-lg border border-slate-300 px-3 py-2"
+                  >
+                    <option value="DATA_ENTRY">Billing / Data Entry</option>
+                    <option value="BRANCH_MANAGER">Manager</option>
+                    <option value="AUDITOR">Accountant / Auditor</option>
+                  </select>
+                  <select
+                    value={memberEntityId}
+                    onChange={(e) => setMemberEntityId(e.target.value)}
+                    className="rounded-lg border border-slate-300 px-3 py-2"
+                  >
+                    <option value="">All Companies (Master)</option>
+                    {entities.map((e) => (
+                      <option key={e.id} value={e.id}>
+                        {e.name}
+                      </option>
+                    ))}
+                  </select>
+                  <button type="submit" disabled={busy} className="rounded-lg bg-[#4c3cce] text-white font-semibold py-2">
+                    Invite User
+                  </button>
+                </form>
+              </div>
+            </div>
+          )}
+
+          {/* ===================== 9. GOOGLE DRIVE BYOS & CLOUD VAULT ===================== */}
+          {activeTab === "byos" && (
+            <div className="space-y-6">
+              <div className="bg-white border border-slate-200 rounded-xl p-5 shadow-sm space-y-4">
+                <div>
+                  <h2 className="text-base font-bold text-slate-900">
+                    Google Drive &amp; Cloud Document Sync (BYOS)
+                  </h2>
+                  <p className="text-xs text-slate-500">
+                    Connect your Google Drive, OneDrive, or Dropbox so every invoice attachment goes directly to your own cloud folder.
+                  </p>
+                </div>
+                <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+                  {(
+                    [
+                      ["GOOGLE_DRIVE", "Google Drive"],
+                      ["ONEDRIVE", "Microsoft OneDrive"],
+                      ["DROPBOX", "Dropbox"],
+                    ] as const
+                  ).map(([pid, label]) => {
+                    const info = byosProviders.find((p) => p.provider === pid);
+                    const connected = info?.connection?.status === "CONNECTED";
+                    return (
+                      <div key={pid} className="rounded-xl border border-slate-200 p-4 space-y-2 bg-slate-50/50">
+                        <div className="flex items-center justify-between">
+                          <span className="text-sm font-bold text-slate-900">{label}</span>
+                          <span
+                            className={`rounded-full px-2 py-0.5 text-[10px] font-bold ${
+                              connected ? "bg-emerald-100 text-emerald-700" : "bg-amber-100 text-amber-700"
+                            }`}
+                          >
+                            {connected ? "Connected" : "Connect"}
+                          </span>
                         </div>
                         <button
                           type="button"
-                          onClick={() => handleConnectByos(p.provider)}
-                          className="rounded-lg bg-sky-500/20 border border-sky-500/40 px-3 py-1.5 text-xs font-medium text-sky-200 hover:bg-sky-500/30"
+                          onClick={() => handleConnectByos(pid)}
+                          className="w-full rounded-lg bg-[#4c3cce] py-2 text-xs font-semibold text-white hover:bg-[#3f31b8]"
                         >
-                          {p.oauthConfigured ? "Connect OAuth" : "Configure Folder"}
+                          {connected ? `Reconnect ${label}` : `Connect ${label} OAuth`}
                         </button>
                       </div>
+                    );
+                  })}
+                </div>
+              </div>
+
+              {/* Voucher Cloud Attachments Preview */}
+              <div className="bg-white border border-slate-200 rounded-xl p-5 shadow-sm grid grid-cols-1 lg:grid-cols-2 gap-5">
+                <div className="space-y-2">
+                  <h3 className="text-sm font-bold text-slate-900">Select Voucher to Attach Cloud File</h3>
+                  <div className="max-h-60 overflow-y-auto space-y-1">
+                    {(data.workspace?.vouchers ?? []).slice(0, 20).map((v) => (
+                      <button
+                        key={v.id}
+                        type="button"
+                        onClick={() => setSelectedVoucher(v)}
+                        className={`w-full text-left px-3 py-2 rounded-lg text-xs border flex justify-between ${
+                          selectedVoucher?.id === v.id
+                            ? "border-[#4c3cce] bg-indigo-50 font-semibold"
+                            : "border-slate-200 hover:bg-slate-50"
+                        }`}
+                      >
+                        <span>
+                          {v.voucher_number} — {v.party_name || v.voucher_type}
+                        </span>
+                        <span className="font-mono">₹{fmt(Number(v.total_amount))}</span>
+                      </button>
                     ))}
                   </div>
                 </div>
 
-                <div className="rounded-xl border border-slate-800 bg-slate-900/70 p-5 space-y-4">
-                  <div className="flex items-center justify-between">
-                    <h2 className="text-base font-semibold text-white">
-                      Internal Neon Object Storage (`assets` Bucket)
-                    </h2>
-                    <button
-                      type="button"
-                      onClick={handleArchiveAuditPack}
-                      disabled={busy}
-                      className="rounded-lg bg-emerald-500/20 border border-emerald-500/40 px-3 py-1.5 text-xs text-emerald-200"
-                    >
-                      Save Snapshot to S3
-                    </button>
-                  </div>
-                  <p className="text-xs text-slate-400">
-                    Used for internal system exports, Audit Packs, and GSTR JSON snapshots via `@aws-sdk/client-s3` (`forcePathStyle: true`).
-                  </p>
-                  <div className="space-y-1.5 max-h-60 overflow-y-auto">
-                    {s3Objects.length === 0 ? (
-                      <p className="text-xs text-slate-500">
-                        No system snapshots archived yet. Click &ldquo;Save Snapshot to S3&rdquo; to test Object Storage end-to-end.
-                      </p>
-                    ) : (
-                      s3Objects.map((o) => (
-                        <div
-                          key={o.key}
-                          className="rounded border border-slate-800 bg-slate-950 px-3 py-2 text-xs flex justify-between"
+                <div className="space-y-3">
+                  <h3 className="text-sm font-bold text-slate-900 flex items-center gap-1.5">
+                    <FolderOpen className="h-4 w-4 text-[#4c3cce]" /> Attached Links (
+                    {selectedVoucher?.voucher_number ?? "None"})
+                  </h3>
+                  {selectedAttachments.map((att) => (
+                    <div key={att.id} className="rounded-lg border border-slate-200 p-2.5 text-xs flex justify-between">
+                      <span className="font-semibold">{att.file_name}</span>
+                      <a href={att.web_view_link} target="_blank" rel="noreferrer" className="text-[#4c3cce] underline">
+                        Open in {att.provider}
+                      </a>
+                    </div>
+                  ))}
+                  {selectedVoucher && (
+                    <form onSubmit={handleAttachToSelected} className="space-y-2 pt-2 border-t border-slate-100 text-xs">
+                      <div className="flex gap-2">
+                        <input
+                          required
+                          value={shareDocName}
+                          onChange={(e) => setShareDocName(e.target.value)}
+                          placeholder="File Name"
+                          className="flex-1 rounded-lg border border-slate-300 px-2.5 py-1.5"
+                        />
+                        <select
+                          value={shareDocProvider}
+                          onChange={(e) => setShareDocProvider(e.target.value as typeof shareDocProvider)}
+                          className="rounded-lg border border-slate-300 px-2 py-1.5"
                         >
-                          <span className="font-mono text-emerald-300 truncate">{o.key}</span>
-                          <span className="text-slate-400">{o.size} B</span>
-                        </div>
-                      ))
-                    )}
+                          <option value="GOOGLE_DRIVE">Google Drive</option>
+                          <option value="ONEDRIVE">OneDrive</option>
+                          <option value="DROPBOX">Dropbox</option>
+                        </select>
+                      </div>
+                      <input
+                        required
+                        value={shareDocUrl}
+                        onChange={(e) => setShareDocUrl(e.target.value)}
+                        placeholder="https://drive.google.com/..."
+                        className="w-full rounded-lg border border-slate-300 px-2.5 py-1.5"
+                      />
+                      <button type="submit" disabled={busy} className="rounded-lg bg-[#4c3cce] text-white px-4 py-1.5 font-semibold">
+                        Save Drive Link
+                      </button>
+                    </form>
+                  )}
+                  <div className="pt-2 border-t border-slate-100 flex items-center justify-between text-xs">
+                    <span className="text-slate-500">Audit Exports ({s3Objects.length})</span>
+                    <button type="button" onClick={handleArchiveAuditPack} className="text-[#4c3cce] font-semibold underline">
+                      Archive Audit Snapshot
+                    </button>
                   </div>
                 </div>
               </div>
-            )}
+            </div>
+          )}
 
-            {activeTab === "ai" && (
-              <div className="rounded-xl border border-slate-800 bg-slate-900/70 p-5 space-y-4 max-w-3xl">
+          {/* ===================== 10. AI COPILOT & ML + ADMIN ===================== */}
+          {activeTab === "ai" && (
+            <div className="space-y-6">
+              <div className="bg-white border border-slate-200 rounded-xl p-5 shadow-sm space-y-4">
                 <div className="flex items-center justify-between">
-                  <div>
-                    <h2 className="text-base font-semibold text-white flex items-center gap-2">
-                      <Sparkles className="h-4 w-4 text-emerald-400" /> SAP FI/CO & GST AI Copilot (Neon AI Gateway)
-                    </h2>
-                    <p className="text-xs text-slate-400">
-                      Catalog models discovered: {aiModelsInfo?.totalModels ?? 0} | Enabled:{" "}
-                      {aiModelsInfo?.enabledCount ?? 0}
-                    </p>
-                  </div>
+                  <h2 className="text-base font-bold text-slate-900 flex items-center gap-2">
+                    <Bot className="h-4 w-4 text-[#4c3cce]" /> AI Accounting Copilot
+                  </h2>
+                  {aiModelsInfo && (
+                    <span className="text-xs text-slate-500">
+                      {aiModelsInfo.enabledCount}/{aiModelsInfo.totalModels} models active
+                    </span>
+                  )}
                 </div>
-
-                {aiModelsInfo?.billingWarning && (
-                  <div className="rounded-lg border border-amber-500/30 bg-amber-500/10 p-3 text-xs text-amber-200">
-                    AI Gateway Billing Notice: <strong>{aiModelsInfo.billingWarning}</strong>. Add prepaid AI Gateway credits at{" "}
-                    {aiModelsInfo.recoveryUrl ? (
-                      <a
-                        href={aiModelsInfo.recoveryUrl}
-                        target="_blank"
-                        rel="noreferrer"
-                        className="underline"
-                      >
-                        Neon Console Billing
-                      </a>
-                    ) : (
-                      "Neon Console Billing"
-                    )}{" "}
-                    to unlock live model completions.
-                  </div>
-                )}
-
                 <form onSubmit={handleAskAi} className="space-y-3">
                   <textarea
                     rows={3}
                     value={aiPrompt}
                     onChange={(e) => setAiPrompt(e.target.value)}
-                    className="w-full rounded-lg border border-slate-700 bg-slate-950 p-3 text-xs text-white"
+                    className="w-full rounded-lg border border-slate-300 p-3 text-xs"
                   />
                   <button
                     type="submit"
                     disabled={busy}
-                    className="rounded-lg bg-emerald-500 px-4 py-2 text-xs font-semibold text-slate-950"
+                    className="rounded-lg bg-[#4c3cce] px-4 py-2 text-xs font-semibold text-white"
                   >
-                    {busy ? "Querying Neon AI Gateway..." : "Ask AI Copilot"}
+                    Ask AI Assistant
                   </button>
                 </form>
-
                 {aiAnswer && (
-                  <div className="rounded-lg border border-slate-800 bg-slate-950 p-4 text-xs text-slate-200 whitespace-pre-wrap">
+                  <div className="rounded-lg border border-slate-200 bg-slate-50 p-4 text-xs whitespace-pre-wrap">
                     {aiAnswer}
                   </div>
                 )}
               </div>
-            )}
+              <div className="rounded-xl bg-slate-900 p-4">
+                <MlOrchestratorPanel />
+              </div>
+            </div>
+          )}
 
-            {activeTab === "admin" && data.activeTenant && (
+          {activeTab === "admin" && (
+            <div className="rounded-xl bg-slate-900 p-4">
               <AdminControlPanel
                 tenantId={data.activeTenant.id}
                 onWorkspaceRefresh={() => reloadWorkspace()}
                 onNotify={setStatusBanner}
                 onError={setErrorBanner}
               />
-            )}
-          </main>
-        </div>
-      )}
+            </div>
+          )}
+
+          {/* Realtime Live Voucher Sync Footer Widget */}
+          {sealedVouchers && activeTab === "dashboard" && (
+            <div className="rounded-xl bg-slate-900 p-4">
+              <LiveVouchersFeed
+                tenantId={data.activeTenant.id}
+                initialVouchers={data.workspace?.vouchers ?? []}
+                sealedQuery={sealedVouchers}
+                onSelectVoucher={(v) => {
+                  setSelectedVoucher(v);
+                  setActiveTab("sales_list");
+                }}
+              />
+            </div>
+          )}
+        </main>
+      </div>
     </div>
   );
 }

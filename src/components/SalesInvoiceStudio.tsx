@@ -2,22 +2,28 @@
 
 import { useMemo, useState } from "react";
 import {
+  Building2,
   CheckCircle2,
+  ChevronDown,
+  ChevronUp,
   Cloud,
+  Eye,
   FileDown,
-  Layers,
   Plus,
   Printer,
+  Settings2,
   Sparkles,
   Trash2,
   Truck,
   UserPlus,
   Wand2,
+  X,
 } from "lucide-react";
 import type { Entity, GlAccount, InventoryItem, PartyProfile, Voucher } from "@/db/schema";
 import { parseEntityFeatures } from "@/lib/features";
+import { downloadBeautifulInvoicePdf, type InvoiceFormatId } from "@/lib/invoice-pdf";
 
-export type InvoiceFormatId = "classic" | "modern" | "thermal" | "minimal";
+export type { InvoiceFormatId };
 
 interface VoucherSeries {
   id: string;
@@ -31,11 +37,8 @@ interface InvoiceItemRow {
   description: string;
   godown: string;
   hsnCode: string;
-  hsnDescription: string;
   supplyType: "Goods" | "Services" | "Capital Goods";
   taxabilityType: "Taxable" | "Exempt" | "Nil Rated" | "Non-GST";
-  rateSource: "As per Masters/Company" | "Specify Details Here" | "Use GST Classification";
-  natureOfTransaction: "System Inferred" | "Local Sales - Taxable" | "Interstate Sales - Taxable" | "Exports - Zero-Rated" | "RCM Supply";
   qty: string;
   unit: string;
   rate: string;
@@ -45,6 +48,15 @@ interface InvoiceItemRow {
   gstRate: string;
   cessRate: string;
   isRcm: boolean;
+}
+
+interface AdditionalLedgerRow {
+  id: string;
+  accountId: string;
+  label: string;
+  kind: "CHARGE" | "DISCOUNT";
+  amount: string;
+  gstRate: string;
 }
 
 interface JournalDrCrRow {
@@ -66,17 +78,17 @@ interface StockTransferRow {
 }
 
 const DEFAULT_SALES_SERIES: VoucherSeries[] = [
-  { id: "tax_inv", name: "Sales (Tax Invoice)", prefix: "INV", docType: "TAX_INVOICE" },
+  { id: "tax_inv", name: "Sales Invoice", prefix: "INV", docType: "TAX_INVOICE" },
   { id: "retail_cash", name: "Retail Cash Memo", prefix: "RET", docType: "TAX_INVOICE" },
-  { id: "export_sez", name: "Export / SEZ Invoice", prefix: "EXP", docType: "BILL_OF_SUPPLY" },
+  { id: "export_sez", name: "Export / Zero-Rated", prefix: "EXP", docType: "BILL_OF_SUPPLY" },
   { id: "delivery_chl", name: "Delivery Challan", prefix: "CHL", docType: "DELIVERY_CHALLAN" },
-  { id: "self_rcm", name: "Self-Invoice (RCM)", prefix: "RCM", docType: "SELF_INVOICE" },
+  { id: "self_rcm", name: "RCM Self-Invoice", prefix: "RCM", docType: "SELF_INVOICE" },
 ];
 
 const DEFAULT_PURCHASE_SERIES: VoucherSeries[] = [
-  { id: "pur_inv", name: "Purchase Invoice", prefix: "PUR", docType: "TAX_INVOICE" },
+  { id: "pur_inv", name: "Purchase Bill", prefix: "PUR", docType: "TAX_INVOICE" },
   { id: "pur_rcm", name: "RCM Self-Invoice", prefix: "PRCM", docType: "SELF_INVOICE" },
-  { id: "pur_bos", name: "Exempt / Composition", prefix: "PBOS", docType: "BILL_OF_SUPPLY" },
+  { id: "pur_bos", name: "Bill of Supply", prefix: "PBOS", docType: "BILL_OF_SUPPLY" },
 ];
 
 const GST_STATE_NAMES: Record<string, string> = {
@@ -98,6 +110,10 @@ const GST_STATE_NAMES: Record<string, string> = {
   "33": "Tamil Nadu",
   "36": "Telangana",
 };
+
+function formatInr(n: number) {
+  return n.toLocaleString("en-IN", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+}
 
 function amountInIndianWords(num: number): string {
   const rounded = Math.round(Math.abs(num));
@@ -127,24 +143,24 @@ function amountInIndianWords(num: number): string {
   return `${parts.join(" ")} Rupees Only`;
 }
 
-function formatInr(n: number) {
-  return n.toLocaleString("en-IN", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+function addDaysToIso(iso: string, days: number) {
+  const dt = new Date(iso);
+  if (Number.isNaN(dt.getTime())) return iso;
+  dt.setDate(dt.getDate() + days);
+  return dt.toISOString().slice(0, 10);
 }
 
-function makeEmptyRow(): InvoiceItemRow {
+function makeEmptyItemRow(): InvoiceItemRow {
   return {
-    id: `${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+    id: `row_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
     description: "",
     godown: "Main Location",
     hsnCode: "8471",
-    hsnDescription: "",
     supplyType: "Goods",
     taxabilityType: "Taxable",
-    rateSource: "As per Masters/Company",
-    natureOfTransaction: "System Inferred",
     qty: "1",
     unit: "pcs",
-    rate: "10000",
+    rate: "0",
     discountPct: "0",
     useCustomTaxable: false,
     customTaxableValue: "",
@@ -208,41 +224,37 @@ export function SalesInvoiceStudio({
   const isJournal = voucherType === "JOURNAL";
   const isStockJournal = voucherType === "MANUFACTURING";
   const isSales = voucherType === "SALES";
+
   const currentEntity = useMemo(
     () => entities.find((e) => e.id === selectedEntityId) ?? entities[0] ?? null,
     [entities, selectedEntityId]
   );
-  const features = useMemo(
-    () => parseEntityFeatures(currentEntity?.feature_flags),
-    [currentEntity]
-  );
+  const features = useMemo(() => parseEntityFeatures(currentEntity?.feature_flags), [currentEntity]);
   const isGstActive = Boolean(currentEntity?.is_gst_registered);
 
-  // Format & Tally Step States
-  const [invoiceFormat, setInvoiceFormat] = useState<InvoiceFormatId>("classic");
+  // Format & Series
+  const [invoiceFormat, setInvoiceFormat] = useState<InvoiceFormatId>("modern");
   const [customSeries, setCustomSeries] = useState<VoucherSeries[]>([]);
   const seriesOptions = useMemo(
     () => [...(isSales ? DEFAULT_SALES_SERIES : DEFAULT_PURCHASE_SERIES), ...customSeries],
     [isSales, customSeries]
   );
-  const [selectedSeriesId, setSelectedSeriesId] = useState<string>(
-    isSales ? "tax_inv" : "pur_inv"
-  );
+  const [selectedSeriesId, setSelectedSeriesId] = useState<string>(isSales ? "tax_inv" : "pur_inv");
   const activeSeries = useMemo(
     () => seriesOptions.find((s) => s.id === selectedSeriesId) ?? seriesOptions[0],
     [seriesOptions, selectedSeriesId]
   );
 
-  // Tally Header Details (No., Reference No., Ref Date, Voucher Date, Payment Terms)
-  const [postingDate, setPostingDate] = useState("2026-12-06");
-  const [referenceNo, setReferenceNo] = useState("");
-  const [referenceDate, setReferenceDate] = useState("2026-12-06");
+  // Header fields
+  const [postingDate, setPostingDate] = useState(new Date().toISOString().slice(0, 10));
   const [paymentTermsDays, setPaymentTermsDays] = useState("30");
+  const [referenceNo, setReferenceNo] = useState("");
   const [narration, setNarration] = useState("");
-  const [tdsRate, setTdsRate] = useState("0");
-  const [tdsSection, setTdsSection] = useState("194J");
+  const [termsText, setTermsText] = useState(
+    "1. Goods once sold will not be taken back.\n2. Subject to local jurisdiction."
+  );
 
-  // Step 2: Tally Sales/Purchase Ledger Selection
+  // Primary Revenue/Expense Ledger & Party GL
   const primaryGroupAccounts = useMemo(() => {
     const preferredGroup = isSales ? "REVENUE" : "EXPENSE";
     const matching = accounts.filter((a) => a.account_group === preferredGroup);
@@ -255,95 +267,46 @@ export function SalesInvoiceStudio({
     accounts[0]?.id ??
     "";
 
-  // Step 3: Party Combobox + Party Details (Bill To & Ship To)
   const partyGroupAccounts = useMemo(() => {
     const preferredGroup = isSales ? "ASSET" : "LIABILITY";
     const matching = accounts.filter((a) => a.account_group === preferredGroup);
     return matching.length > 0 ? matching : accounts;
   }, [accounts, isSales]);
-  const [partyQuery, setPartyQuery] = useState("");
-  const [partyDropdownOpen, setPartyDropdownOpen] = useState(false);
-  const [selectedPartyId, setSelectedPartyId] = useState<string>("");
-  const [partyName, setPartyName] = useState("");
-  const [partyGstin, setPartyGstin] = useState("");
-  const [partyPan, setPartyPan] = useState("");
   const [partyGlId, setPartyGlId] = useState("");
-  const [supplyMode, setSupplyMode] = useState<"AUTO" | "INTRA" | "INTER">("AUTO");
-
-  // Tally Popups: Party Details | Dispatch Details | F12 Configure
-  const [showPartyDetailsModal, setShowPartyDetailsModal] = useState(false);
-  const [buyerAddress, setBuyerAddress] = useState("");
-  const [buyerState, setBuyerState] = useState("Delhi");
-  const [buyerPincode, setBuyerPincode] = useState("");
-  const [buyerRegType, setBuyerRegType] = useState<"Regular" | "Composition" | "Unregistered" | "Consumer">("Regular");
-  const [sameAsBuyer, setSameAsBuyer] = useState(true);
-  const [consigneeName, setConsigneeName] = useState("");
-  const [consigneeAddress, setConsigneeAddress] = useState("");
-  const [consigneeState, setConsigneeState] = useState("Delhi");
-  const [consigneePincode, setConsigneePincode] = useState("");
-  const [consigneeGstin, setConsigneeGstin] = useState("");
-
-  const [showF12Modal, setShowF12Modal] = useState(false);
-  const [f12ProvideBuyer, setF12ProvideBuyer] = useState(true);
-  const [f12ProvideDispatch, setF12ProvideDispatch] = useState(true);
-  const [f12ShowCurBalance, setF12ShowCurBalance] = useState(true);
-  const [f12RateInclusiveTax, setF12RateInclusiveTax] = useState(false);
-  const [f12ShowDiscountCol, setF12ShowDiscountCol] = useState(false);
-  const [f12PopupGstOnItem, setF12PopupGstOnItem] = useState(true);
-  const [f12PromptEwayOnSave, setF12PromptEwayOnSave] = useState(true);
-
-  const [showDispatchModal, setShowDispatchModal] = useState(false);
-  const [deliveryNoteNo, setDeliveryNoteNo] = useState("");
-  const [dispatchDocNo, setDispatchDocNo] = useState("");
-  const [dispatchedThrough, setDispatchedThrough] = useState("");
-  const [destination, setDestination] = useState("");
-  const [carrierAgent, setCarrierAgent] = useState("");
-  const [lrNo, setLrNo] = useState("");
-  const [lrDate, setLrDate] = useState("");
-
   const resolvedPartyGlId =
     partyGroupAccounts.find((a) => a.id === partyGlId)?.id ??
     partyGroupAccounts[0]?.id ??
     accounts[0]?.id ??
     "";
 
-  const partyGlBalance = useMemo(() => {
-    const row = trialBalance.find((t) => t.accountId === resolvedPartyGlId);
-    return row ? row.netBalance : 0;
-  }, [trialBalance, resolvedPartyGlId]);
+  // Party selection
+  const [partyQuery, setPartyQuery] = useState("");
+  const [partyDropdownOpen, setPartyDropdownOpen] = useState(false);
+  const [selectedPartyId, setSelectedPartyId] = useState<string>("");
+  const [partyName, setPartyName] = useState("");
+  const [partyPhone, setPartyPhone] = useState("");
+  const [partyGstin, setPartyGstin] = useState("");
+  const [partyPan, setPartyPan] = useState("");
+  const [buyerAddress, setBuyerAddress] = useState("");
+  const [buyerState, setBuyerState] = useState("Delhi");
+  const [supplyMode, setSupplyMode] = useState<"AUTO" | "INTRA" | "INTER">("AUTO");
+  const [showShipTo, setShowShipTo] = useState(false);
+  const [consigneeName, setConsigneeName] = useState("");
+  const [consigneeAddress, setConsigneeAddress] = useState("");
+  const [consigneeGstin, setConsigneeGstin] = useState("");
 
-  const mainLedgerBalance = useMemo(() => {
-    const row = trialBalance.find((t) => t.accountId === resolvedMainLedgerId);
-    return row ? row.netBalance : 0;
-  }, [trialBalance, resolvedMainLedgerId]);
-
-  const filteredParties = useMemo(() => {
-    const q = partyQuery.trim().toLowerCase();
-    if (!q) return parties;
-    return parties.filter(
-      (p) =>
-        p.name.toLowerCase().includes(q) ||
-        (p.phone || "").toLowerCase().includes(q) ||
-        (p.gstin || "").toLowerCase().includes(q) ||
-        (p.pan || "").toLowerCase().includes(q)
-    );
-  }, [parties, partyQuery]);
-
-  // Sales/Purchase Item Rows
+  // Line Items
   const [rows, setRows] = useState<InvoiceItemRow[]>([
     {
       id: "row_1",
-      description: "Enterprise Software & Consulting",
+      description: "Enterprise Software & Support",
       godown: "Main Location",
       hsnCode: "998314",
-      hsnDescription: "IT & Software Services",
       supplyType: "Services",
       taxabilityType: "Taxable",
-      rateSource: "As per Masters/Company",
-      natureOfTransaction: "System Inferred",
       qty: "1",
       unit: "pcs",
-      rate: "50000",
+      rate: "10000",
       discountPct: "0",
       useCustomTaxable: false,
       customTaxableValue: "",
@@ -352,17 +315,56 @@ export function SalesInvoiceStudio({
       isRcm: false,
     },
   ]);
+  const [activeItemPickerRowId, setActiveItemPickerRowId] = useState<string | null>(null);
   const [configRowId, setConfigRowId] = useState<string | null>(null);
-  const [rowVerifyLoading, setRowVerifyLoading] = useState(false);
-  const [rowVerifyResult, setRowVerifyResult] = useState<Record<string, unknown> | null>(null);
 
-  // Journal Voucher Rows (F7: Dr / Cr multi-row Tally style!)
+  // Multi-Row Additional Ledgers (Charges & Discounts)
+  const additionalEligibleLedgers = useMemo(
+    () =>
+      accounts.filter(
+        (a) =>
+          a.account_group === "REVENUE" ||
+          a.account_group === "EXPENSE" ||
+          a.account_group === "LIABILITY"
+      ),
+    [accounts]
+  );
+  const [additionalLedgers, setAdditionalLedgers] = useState<AdditionalLedgerRow[]>([]);
+  const [autoRoundOff, setAutoRoundOff] = useState(true);
+  const [manualRoundOff, setManualRoundOff] = useState("0");
+
+  // Tax GL & TDS
+  const taxLedgers = useMemo(
+    () => accounts.filter((a) => a.account_group === "LIABILITY" || a.account_group === "ASSET"),
+    [accounts]
+  );
+  const [gstTaxLedgerId, setGstTaxLedgerId] = useState("");
+  const resolvedGstLedgerId =
+    taxLedgers.find((a) => a.id === gstTaxLedgerId)?.id ??
+    taxLedgers.find((a) => a.name.toLowerCase().includes("gst"))?.id ??
+    taxLedgers[0]?.id ??
+    resolvedMainLedgerId;
+  const [tdsRate, setTdsRate] = useState("0");
+  const [tdsSection, setTdsSection] = useState("194J");
+
+  // Collapsible optional sections (Notes, Transport/EWB, Drive Upload)
+  const [showTermsBox, setShowTermsBox] = useState(false);
+  const [showTransportBox, setShowTransportBox] = useState(false);
+  const [showDriveBox, setShowDriveBox] = useState(false);
+  const [ewbVehicleNo, setEwbVehicleNo] = useState("");
+  const [lrNo, setLrNo] = useState("");
+  const [ewbDistanceKm, setEwbDistanceKm] = useState("25");
+  const [ewbTransMode, setEwbTransMode] = useState<"1" | "2" | "3" | "4">("1");
+  const [ewbResult, setEwbResult] = useState<string | null>(null);
+  const [uploadFiles, setUploadFiles] = useState<FileList | null>(null);
+  const [shareDocName, setShareDocName] = useState("");
+  const [shareDocUrl, setShareDocUrl] = useState("");
+
+  // Journal & Stock Transfer rows
   const [jvRows, setJvRows] = useState<JournalDrCrRow[]>([
     { id: "jv_1", side: "Dr", accountId: accounts[0]?.id ?? "", amount: "1000", refNote: "" },
     { id: "jv_2", side: "Cr", accountId: accounts[1]?.id ?? accounts[0]?.id ?? "", amount: "1000", refNote: "" },
   ]);
-
-  // Stock Journal Rows (F10: Transfer of Materials Source Consumption -> Destination Production)
   const [sjSourceRows, setSjSourceRows] = useState<StockTransferRow[]>([
     { id: "sjs_1", itemId: "", itemName: "", godown: "Main Location", qty: "1", rate: "0", unit: "pcs" },
   ]);
@@ -370,8 +372,32 @@ export function SalesInvoiceStudio({
     { id: "sjd_1", itemId: "", itemName: "", godown: "Main Location", qty: "1", rate: "0", unit: "pcs" },
   ]);
 
-  // Tally "List of Stock Items" Picker & Inline "Create Stock Item" Modal
-  const [activeItemPickerRowId, setActiveItemPickerRowId] = useState<string | null>(null);
+  // Modals: Preview Invoice, New Party, New Ledger, New Item, New Series
+  const [showPreviewModal, setShowPreviewModal] = useState(false);
+  const [showNewSeriesModal, setShowNewSeriesModal] = useState(false);
+  const [newSeriesName, setNewSeriesName] = useState("");
+  const [newSeriesPrefix, setNewSeriesPrefix] = useState("INV");
+  const [newSeriesDocType, setNewSeriesDocType] = useState<VoucherSeries["docType"]>("TAX_INVOICE");
+
+  const [showNewLedgerModal, setShowNewLedgerModal] = useState<"MAIN" | "ADD_ROW" | "JV" | null>(null);
+  const [editingAccountId, setEditingAccountId] = useState<string | null>(null);
+  const [newLedgerName, setNewLedgerName] = useState("");
+  const [newLedgerCode, setNewLedgerCode] = useState("");
+  const [newLedgerGroup, setNewLedgerGroup] = useState<"ASSET" | "LIABILITY" | "EQUITY" | "REVENUE" | "EXPENSE">("REVENUE");
+  const [newLedgerSubGroup, setNewLedgerSubGroup] = useState("Direct Incomes / Sales");
+
+  const [showNewPartyModal, setShowNewPartyModal] = useState(false);
+  const [editingPartyId, setEditingPartyId] = useState<string | null>(null);
+  const [newPartyName, setNewPartyName] = useState("");
+  const [newPartyType, setNewPartyType] = useState<"CUSTOMER" | "VENDOR" | "BOTH">(isSales ? "CUSTOMER" : "VENDOR");
+  const [newPartyPhone, setNewPartyPhone] = useState("");
+  const [newPartyEmail, setNewPartyEmail] = useState("");
+  const [newPartyGstin, setNewPartyGstin] = useState("");
+  const [newPartyPan, setNewPartyPan] = useState("");
+  const [newPartyBankName, setNewPartyBankName] = useState("");
+  const [newPartyBankAcc, setNewPartyBankAcc] = useState("");
+  const [newPartyBankIfsc, setNewPartyBankIfsc] = useState("");
+
   const [showNewStockItemModal, setShowNewStockItemModal] = useState(false);
   const [newItemSku, setNewItemSku] = useState("");
   const [newItemName, setNewItemName] = useState("");
@@ -381,80 +407,15 @@ export function SalesInvoiceStudio({
   const [newItemOpeningQty, setNewItemOpeningQty] = useState("0");
   const [newItemRate, setNewItemRate] = useState("0");
 
-  // Additional Ledgers (Freight + Output CGST/SGST/IGST + Round Off)
-  const chargeLedgers = useMemo(
-    () => accounts.filter((a) => a.account_group === "REVENUE" || a.account_group === "EXPENSE"),
-    [accounts]
-  );
-  const taxLedgers = useMemo(
-    () => accounts.filter((a) => a.account_group === "LIABILITY" || a.account_group === "ASSET"),
-    [accounts]
-  );
-  const [freightLedgerId, setFreightLedgerId] = useState("");
-  const [freightAmount, setFreightAmount] = useState("0");
-  const [freightGstRate, setFreightGstRate] = useState("18");
-  const [gstTaxLedgerId, setGstTaxLedgerId] = useState("");
-  const [roundOff, setRoundOff] = useState("0");
-
-  const resolvedGstLedgerId =
-    taxLedgers.find((a) => a.id === gstTaxLedgerId)?.id ??
-    taxLedgers.find((a) => a.name.toLowerCase().includes("gst"))?.id ??
-    taxLedgers[0]?.id ??
-    resolvedMainLedgerId;
-
-  // Linked Docs / BYOS Drive
-  const [showLinkedDocs, setShowLinkedDocs] = useState(false);
-  const [uploadFiles, setUploadFiles] = useState<FileList | null>(null);
-  const [shareDocUrl, setShareDocUrl] = useState("");
-  const [shareDocName, setShareDocName] = useState("");
-
-  // Inline Create/Modify Modals
-  const [showNewSeriesModal, setShowNewSeriesModal] = useState(false);
-  const [editingSeriesId, setEditingSeriesId] = useState<string | null>(null);
-  const [newSeriesName, setNewSeriesName] = useState("");
-  const [newSeriesPrefix, setNewSeriesPrefix] = useState("INO");
-  const [newSeriesDocType, setNewSeriesDocType] = useState<VoucherSeries["docType"]>("TAX_INVOICE");
-
-  const [showNewLedgerModal, setShowNewLedgerModal] = useState<null | "MAIN" | "FREIGHT" | "GST" | "PARTY_GL" | "JV">(null);
-  const [editingAccountId, setEditingAccountId] = useState<string | null>(null);
-  const [newLedgerName, setNewLedgerName] = useState("");
-  const [newLedgerGroup, setNewLedgerGroup] = useState<"REVENUE" | "ASSET" | "LIABILITY" | "EXPENSE">("REVENUE");
-  const [newLedgerSubGroup, setNewLedgerSubGroup] = useState("Sales Accounts");
-  const [newLedgerCode, setNewLedgerCode] = useState("");
-  const [newLedgerOpening, setNewLedgerOpening] = useState("0");
-
-  const [showNewPartyModal, setShowNewPartyModal] = useState(false);
-  const [editingPartyId, setEditingPartyId] = useState<string | null>(null);
-  const [newPartyType, setNewPartyType] = useState<"CUSTOMER" | "VENDOR" | "BOTH">("CUSTOMER");
-  const [newPartyName, setNewPartyName] = useState("");
-  const [newPartyPhone, setNewPartyPhone] = useState("");
-  const [newPartyEmail, setNewPartyEmail] = useState("");
-  const [newPartyGstin, setNewPartyGstin] = useState("");
-  const [newPartyPan, setNewPartyPan] = useState("");
-  const [newPartyBankName, setNewPartyBankName] = useState("");
-  const [newPartyBankAcc, setNewPartyBankAcc] = useState("");
-  const [newPartyBankIfsc, setNewPartyBankIfsc] = useState("");
-  const [newPartyCreditLimit, setNewPartyCreditLimit] = useState("500000");
-  const [newPartyCreditStatus, setNewPartyCreditStatus] = useState<"ACTIVE" | "HOLD" | "BLOCKED">("ACTIVE");
-  const [newPartyTerms, setNewPartyTerms] = useState("30");
-  const [newPartyTds, setNewPartyTds] = useState(false);
-  const [newPartyTcs, setNewPartyTcs] = useState(false);
-  const [loadedAlterId, setLoadedAlterId] = useState<string | null>(null);
-
-  // Save / E-Way Bill State
   const [busy, setBusy] = useState(false);
+  const [loadedAlterId, setLoadedAlterId] = useState<string | null>(null);
   const [savedInvoice, setSavedInvoice] = useState<{
     id: string;
     voucher_number: string;
-    irn_no?: string;
     eway_bill_no?: string;
   } | null>(null);
-  const [showEwbPanel, setShowEwbPanel] = useState(false);
-  const [ewbVehicleNo, setEwbVehicleNo] = useState("DL01LAN0125");
-  const [ewbDistanceKm, setEwbDistanceKm] = useState("25");
-  const [ewbTransMode, setEwbTransMode] = useState<"1" | "2" | "3" | "4">("1");
-  const [ewbResult, setEwbResult] = useState<string | null>(null);
 
+  // Load voucher when altering from Daybook / Sales list
   if (alteringVoucher && alteringVoucher.id !== loadedAlterId) {
     setLoadedAlterId(alteringVoucher.id);
     setPostingDate(alteringVoucher.posting_date);
@@ -466,7 +427,6 @@ export function SalesInvoiceStudio({
     setSavedInvoice({
       id: alteringVoucher.id,
       voucher_number: alteringVoucher.voucher_number,
-      irn_no: alteringVoucher.irn_no || undefined,
       eway_bill_no: alteringVoucher.eway_bill_no || undefined,
     });
     if (alteringVoucher.voucher_type === "JOURNAL" && alteringLines.length >= 2) {
@@ -480,8 +440,12 @@ export function SalesInvoiceStudio({
         }))
       );
     } else {
-      const revAccIds = new Set(accounts.filter((a) => a.account_group === (isSales ? "REVENUE" : "EXPENSE")).map((a) => a.id));
-      const itemLines = alteringLines.filter((l) => revAccIds.has(l.account_id) && Number(isSales ? l.credit : l.debit) > 0);
+      const revAccIds = new Set(
+        accounts.filter((a) => a.account_group === (isSales ? "REVENUE" : "EXPENSE")).map((a) => a.id)
+      );
+      const itemLines = alteringLines.filter(
+        (l) => revAccIds.has(l.account_id) && Number(isSales ? l.credit : l.debit) > 0
+      );
       if (itemLines.length > 0) {
         setMainLedgerId(itemLines[0].account_id);
         setRows(
@@ -490,11 +454,8 @@ export function SalesInvoiceStudio({
             description: l.item_description || l.description || "Supply Item",
             godown: "Main Location",
             hsnCode: l.hsn_code || "8471",
-            hsnDescription: "",
             supplyType: "Goods",
             taxabilityType: Number(l.gst_rate) > 0 ? "Taxable" : "Exempt",
-            rateSource: "As per Masters/Company",
-            natureOfTransaction: "System Inferred",
             qty: "1",
             unit: "pcs",
             rate: String(Number(isSales ? l.credit : l.debit)),
@@ -512,16 +473,32 @@ export function SalesInvoiceStudio({
     setLoadedAlterId(null);
   }
 
+  const partyGlBalance = useMemo(() => {
+    const row = trialBalance.find((t) => t.accountId === resolvedPartyGlId);
+    return row ? row.netBalance : 0;
+  }, [trialBalance, resolvedPartyGlId]);
+
+  const filteredParties = useMemo(() => {
+    const q = partyQuery.trim().toLowerCase();
+    if (!q) return parties;
+    return parties.filter(
+      (p) =>
+        p.name.toLowerCase().includes(q) ||
+        (p.phone || "").toLowerCase().includes(q) ||
+        (p.gstin || "").toLowerCase().includes(q)
+    );
+  }, [parties, partyQuery]);
+
   const ownState = (currentEntity?.gstin ?? "").slice(0, 2);
-  const partyState = partyGstin.trim().slice(0, 2);
+  const partyStateCode = partyGstin.trim().slice(0, 2);
   const isInterState =
     supplyMode === "INTER"
       ? true
       : supplyMode === "INTRA"
         ? false
-        : Boolean(ownState && partyState && ownState !== partyState);
-  const placeOfSupplyLabel = partyState
-    ? `${partyState}-${GST_STATE_NAMES[partyState] ?? buyerState}`
+        : Boolean(ownState && partyStateCode && ownState !== partyStateCode);
+  const placeOfSupplyLabel = partyStateCode
+    ? `${partyStateCode} - ${GST_STATE_NAMES[partyStateCode] ?? buyerState}`
     : buyerState || GST_STATE_NAMES[ownState] || "Delhi";
 
   const computed = useMemo(() => {
@@ -529,26 +506,19 @@ export function SalesInvoiceStudio({
 
     const rowDetails = rows.map((r) => {
       const qty = Math.max(0, Number(r.qty) || 0);
-      const rawRate = Math.max(0, Number(r.rate) || 0);
-      const disc = f12ShowDiscountCol ? Math.min(100, Math.max(0, Number(r.discountPct) || 0)) : 0;
+      const rate = Math.max(0, Number(r.rate) || 0);
+      const disc = Math.min(100, Math.max(0, Number(r.discountPct) || 0));
       const isRowExempt = isBillOfSupply || r.taxabilityType !== "Taxable";
       const gstPct = isRowExempt ? 0 : Math.max(0, Number(r.gstRate) || 0);
       const cessPct = isRowExempt ? 0 : Math.max(0, Number(r.cessRate) || 0);
-      const rate =
-        f12RateInclusiveTax && gstPct + cessPct > 0
-          ? Number((rawRate / (1 + (gstPct + cessPct) / 100)).toFixed(4))
-          : rawRate;
       const txValue = Number((qty * rate * (1 - disc / 100)).toFixed(2));
-      const taxableValue = r.useCustomTaxable
-        ? Math.max(0, Number(r.customTaxableValue) || 0)
-        : txValue;
+      const taxableValue = r.useCustomTaxable ? Math.max(0, Number(r.customTaxableValue) || 0) : txValue;
       const gstOnlyAmt = Number(((taxableValue * gstPct) / 100).toFixed(2));
       const cessAmt = Number(((taxableValue * cessPct) / 100).toFixed(2));
       const gstAmt = Number((gstOnlyAmt + cessAmt).toFixed(2));
       const igstAmt = isInterState ? gstOnlyAmt : 0;
       const cgstAmt = isInterState ? 0 : Number((gstOnlyAmt / 2).toFixed(2));
       const sgstAmt = isInterState ? 0 : Number((gstOnlyAmt - cgstAmt).toFixed(2));
-      const lineReceivable = Number((txValue + (r.isRcm ? 0 : gstAmt)).toFixed(2));
       return {
         ...r,
         qtyNum: qty,
@@ -562,207 +532,167 @@ export function SalesInvoiceStudio({
         igstAmt,
         cgstAmt,
         sgstAmt,
-        lineReceivable,
+        lineTotal: Number((txValue + (r.isRcm ? 0 : gstAmt)).toFixed(2)),
       };
     });
 
-    const totalQty = rowDetails.reduce((s, r) => s + r.qtyNum, 0);
-    const goodsTxTotal = Number(rowDetails.reduce((s, r) => s + r.txValue, 0).toFixed(2));
+    const addDetails = additionalLedgers.map((a) => {
+      const amt = Math.max(0, Number(a.amount) || 0);
+      const signedAmt = a.kind === "DISCOUNT" ? -amt : amt;
+      const gstPct = isBillOfSupply ? 0 : Math.max(0, Number(a.gstRate) || 0);
+      const taxAmt = Number(((signedAmt * gstPct) / 100).toFixed(2));
+      return {
+        ...a,
+        amt,
+        signedAmt,
+        gstPct,
+        taxAmt,
+      };
+    });
+
+    const itemsSubtotal = Number(rowDetails.reduce((s, r) => s + r.txValue, 0).toFixed(2));
+    const additionalChargesNet = Number(addDetails.reduce((s, a) => s + a.signedAmt, 0).toFixed(2));
+    const additionalTaxNet = Number(addDetails.reduce((s, a) => s + a.taxAmt, 0).toFixed(2));
+    const additionalChargesPositive = Number(
+      addDetails.filter((a) => a.kind === "CHARGE").reduce((s, a) => s + a.amt, 0).toFixed(2)
+    );
+    const additionalDiscountsPositive = Number(
+      addDetails.filter((a) => a.kind === "DISCOUNT").reduce((s, a) => s + a.amt, 0).toFixed(2)
+    );
+
     const goodsTaxableTotal = Number(rowDetails.reduce((s, r) => s + r.taxableValue, 0).toFixed(2));
-    const freightVal = Math.max(0, Number(freightAmount) || 0);
-    const freightTax = isBillOfSupply
-      ? 0
-      : Number(((freightVal * (Number(freightGstRate) || 0)) / 100).toFixed(2));
-
-    const itemNonRcmGst = Number(
-      rowDetails.filter((r) => !r.isRcm).reduce((s, r) => s + r.gstAmt, 0).toFixed(2)
+    const cgstTotal = Number(
+      (
+        rowDetails.filter((r) => !r.isRcm).reduce((s, r) => s + r.cgstAmt, 0) +
+        (isInterState ? 0 : additionalTaxNet / 2)
+      ).toFixed(2)
     );
-    const rcmGstTotal = Number(
-      rowDetails.filter((r) => r.isRcm).reduce((s, r) => s + r.gstAmt, 0).toFixed(2)
+    const sgstTotal = Number(
+      (
+        rowDetails.filter((r) => !r.isRcm).reduce((s, r) => s + r.sgstAmt, 0) +
+        (isInterState ? 0 : additionalTaxNet / 2)
+      ).toFixed(2)
     );
-    const invoiceGstTotal = Number((itemNonRcmGst + freightTax).toFixed(2));
-
-    const igstTotal = isInterState ? invoiceGstTotal : 0;
-    const cgstTotal = isInterState ? 0 : Number((invoiceGstTotal / 2).toFixed(2));
-    const sgstTotal = isInterState ? 0 : Number((invoiceGstTotal - cgstTotal).toFixed(2));
-
-    const roundVal = Number(roundOff) || 0;
-    const grandTotal = Number((goodsTxTotal + freightVal + invoiceGstTotal + roundVal).toFixed(2));
-    const tdsVal = Number(((goodsTaxableTotal * (Number(tdsRate) || 0)) / 100).toFixed(2));
+    const igstTotal = Number(
+      (
+        rowDetails.filter((r) => !r.isRcm).reduce((s, r) => s + r.igstAmt, 0) +
+        (isInterState ? additionalTaxNet : 0)
+      ).toFixed(2)
+    );
+    const cessTotal = Number(rowDetails.filter((r) => !r.isRcm).reduce((s, r) => s + r.cessAmt, 0).toFixed(2));
+    const invoiceGstTotal = Number((cgstTotal + sgstTotal + igstTotal + cessTotal).toFixed(2));
+    const rcmGstTotal = Number(rowDetails.filter((r) => r.isRcm).reduce((s, r) => s + r.gstAmt, 0).toFixed(2));
+    const rawTotal = itemsSubtotal + additionalChargesNet + invoiceGstTotal;
+    const roundVal = autoRoundOff
+      ? Number((Math.round(rawTotal) - rawTotal).toFixed(2))
+      : Number(manualRoundOff) || 0;
+    const grandTotal = Number(Math.max(0, rawTotal + roundVal).toFixed(2));
+    const tdsVal = Number((((itemsSubtotal + additionalChargesNet) * (Number(tdsRate) || 0)) / 100).toFixed(2));
 
     return {
       isBillOfSupply,
       rowDetails,
-      totalQty,
-      goodsTxTotal,
+      addDetails,
+      itemsSubtotal,
+      additionalChargesNet,
+      additionalChargesPositive,
+      additionalDiscountsPositive,
       goodsTaxableTotal,
-      freightVal,
-      freightTax,
-      invoiceGstTotal,
-      rcmGstTotal,
-      igstTotal,
       cgstTotal,
       sgstTotal,
+      igstTotal,
+      cessTotal,
+      invoiceGstTotal,
+      rcmGstTotal,
       roundVal,
       grandTotal,
       tdsVal,
     };
-  }, [rows, freightAmount, freightGstRate, roundOff, tdsRate, isGstActive, activeSeries.docType, isInterState, f12ShowDiscountCol, f12RateInclusiveTax]);
+  }, [
+    isGstActive,
+    activeSeries.docType,
+    rows,
+    additionalLedgers,
+    isInterState,
+    autoRoundOff,
+    manualRoundOff,
+    tdsRate,
+  ]);
 
   const jvTotals = useMemo(() => {
-    const dr = Number(
-      jvRows.filter((r) => r.side === "Dr").reduce((s, r) => s + (Number(r.amount) || 0), 0).toFixed(2)
-    );
-    const cr = Number(
-      jvRows.filter((r) => r.side === "Cr").reduce((s, r) => s + (Number(r.amount) || 0), 0).toFixed(2)
-    );
+    const dr = Number(jvRows.filter((r) => r.side === "Dr").reduce((s, r) => s + (Number(r.amount) || 0), 0).toFixed(2));
+    const cr = Number(jvRows.filter((r) => r.side === "Cr").reduce((s, r) => s + (Number(r.amount) || 0), 0).toFixed(2));
     return { dr, cr, balanced: dr > 0 && Math.abs(dr - cr) < 0.01 };
   }, [jvRows]);
 
-  function selectExistingParty(p: PartyProfile) {
-    setSelectedPartyId(p.id);
-    setPartyName(p.name);
-    setPartyQuery(p.name);
-    setPartyGstin(p.gstin ?? "");
-    setPartyPan(p.pan ?? "");
-    setPaymentTermsDays(String(p.payment_terms_days ?? 30));
-    const st = (p.gstin ?? "").slice(0, 2);
-    if (st && GST_STATE_NAMES[st]) {
-      setBuyerState(GST_STATE_NAMES[st]);
-      setConsigneeState(GST_STATE_NAMES[st]);
-    }
-    setBuyerRegType(p.gstin ? "Regular" : "Unregistered");
-    const matchedAcc = accounts.find((a) =>
-      a.name.toLowerCase().includes(p.name.toLowerCase())
-    );
-    if (matchedAcc) {
-      setPartyGlId(matchedAcc.id);
-    }
-    setPartyDropdownOpen(false);
-    if (f12ProvideDispatch) {
-      setShowDispatchModal(true);
-    }
-  }
+  const sjTotals = useMemo(() => {
+    const sourceTotal = Number(sjSourceRows.reduce((s, r) => s + (Number(r.qty) || 0) * (Number(r.rate) || 0), 0).toFixed(2));
+    const destTotal = Number(sjDestRows.reduce((s, r) => s + (Number(r.qty) || 0) * (Number(r.rate) || 0), 0).toFixed(2));
+    return { sourceTotal, destTotal };
+  }, [sjSourceRows, sjDestRows]);
 
   function updateRow(id: string, patch: Partial<InvoiceItemRow>) {
     setRows((prev) => prev.map((r) => (r.id === id ? { ...r, ...patch } : r)));
   }
 
-  function openItemGstVerifyPopup(rowId: string) {
-    setRowVerifyResult(null);
-    setConfigRowId(rowId);
+  function addAdditionalLedgerRow(kind: "CHARGE" | "DISCOUNT") {
+    const defaultAcc =
+      additionalEligibleLedgers.find((a) =>
+        kind === "DISCOUNT"
+          ? a.name.toLowerCase().includes("discount")
+          : a.name.toLowerCase().includes("freight") || a.name.toLowerCase().includes("charge")
+      ) ?? additionalEligibleLedgers[0];
+    setAdditionalLedgers((prev) => [
+      ...prev,
+      {
+        id: `add_${Date.now()}_${Math.random().toString(36).slice(2, 5)}`,
+        accountId: defaultAcc?.id ?? resolvedMainLedgerId,
+        label: kind === "DISCOUNT" ? "Additional Discount" : defaultAcc?.name ?? "Shipping / Packing Charges",
+        kind,
+        amount: "0",
+        gstRate: isGstActive ? "18" : "0",
+      },
+    ]);
   }
 
-  async function handleVerifyRowGst(row: InvoiceItemRow) {
-    if (!currentEntity) return;
-    setRowVerifyLoading(true);
-    try {
-      const txVal = (Number(row.qty) || 0) * (Number(row.rate) || 0);
-      const assessable = row.useCustomTaxable ? Number(row.customTaxableValue) || txVal : txVal;
-      const [hsnRes, orchRes] = await Promise.all([
-        fetch("/api/gst/hsn-suggest", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ query: row.description || row.hsnCode }),
-        }),
-        fetch("/api/ml/orchestrate", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            itemOrNarration: `${row.description} HSN ${row.hsnCode}`,
-            voucherType,
-            amount: assessable,
-            paymentMode: "BANK",
-            hasPan: Boolean(partyPan.trim()),
-            isGstEntity: isGstActive,
-            isInterState,
-            vehicleNo: ewbVehicleNo,
-          }),
-        }),
-      ]);
-      const hsnJson = await hsnRes.json();
-      const orchJson = await orchRes.json();
-      setRowVerifyResult({
-        topHsnSuggestion: hsnJson.suggestions?.[0] ?? null,
-        gstAdvice: orchJson.gst ?? null,
-        tds: orchJson.tds ?? null,
-      });
-    } catch {
-      setRowVerifyResult({ error: "Unable to verify row GST right now." });
-    } finally {
-      setRowVerifyLoading(false);
-    }
+  function selectExistingParty(p: PartyProfile) {
+    setSelectedPartyId(p.id);
+    setPartyName(p.name);
+    setPartyQuery(p.name);
+    setPartyPhone(p.phone || "");
+    setPartyGstin(p.gstin || "");
+    setPartyPan(p.pan || (p.gstin ? p.gstin.slice(2, 12) : ""));
+    setPaymentTermsDays(String(p.payment_terms_days ?? 30));
+    const matchedGl = accounts.find((a) => a.name.toLowerCase() === p.name.toLowerCase());
+    if (matchedGl) setPartyGlId(matchedGl.id);
+    setPartyDropdownOpen(false);
   }
 
   async function suggestHsnForRow(row: InvoiceItemRow) {
-    if (!row.description.trim()) return;
-    try {
-      const res = await fetch("/api/gst/hsn-suggest", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ query: row.description }),
-      });
-      const json = await res.json();
-      const top = json.suggestions?.[0];
-      if (top) {
-        updateRow(row.id, {
-          hsnCode: top.code,
-          gstRate: String(top.gstRate),
-        });
-        onStatus(`ML HSN Suggest: ${top.code} (${top.gstRate}% GST) — ${top.description}`);
-      }
-    } catch {
-      /* ignore */
-    }
-  }
-
-  async function handleCreateVoucherSeries(e: React.FormEvent) {
-    e.preventDefault();
-    if (!newSeriesName.trim() || !newSeriesPrefix.trim()) return;
-    if (editingSeriesId) {
-      const updatedObj: VoucherSeries = {
-        id: editingSeriesId,
-        name: newSeriesName.trim(),
-        prefix: newSeriesPrefix.trim().toUpperCase(),
-        docType: newSeriesDocType,
-      };
-      setCustomSeries((prev) => {
-        const exists = prev.some((s) => s.id === editingSeriesId);
-        return exists ? prev.map((s) => (s.id === editingSeriesId ? updatedObj : s)) : [...prev, updatedObj];
-      });
-      setEditingSeriesId(null);
-      setNewSeriesName("");
-      setShowNewSeriesModal(false);
-      onStatus(`Modified Voucher Series "${updatedObj.name}" (${updatedObj.prefix})`);
+    if (!row.description.trim()) {
+      onError("Enter Item Name first to auto-suggest HSN & GST rate.");
       return;
     }
-    const id = `custom_${Date.now()}`;
-    const created: VoucherSeries = {
-      id,
-      name: newSeriesName.trim(),
-      prefix: newSeriesPrefix.trim().toUpperCase(),
-      docType: newSeriesDocType,
-    };
-    setCustomSeries((prev) => [...prev, created]);
-    setSelectedSeriesId(id);
-    setNewSeriesName("");
-    setShowNewSeriesModal(false);
-    onStatus(`Created Sales Voucher Series "${created.name}" (${created.prefix})`);
+    setBusy(true);
+    onError(null);
+    try {
+      const res = await fetch(`/api/gst/hsn-suggest?q=${encodeURIComponent(row.description.trim())}`);
+      const json = await res.json();
+      if (json.suggestion) {
+        updateRow(row.id, {
+          hsnCode: String(json.suggestion.hsnCode),
+          gstRate: String(json.suggestion.gstRate),
+        });
+        onStatus(`Auto-suggested HSN ${json.suggestion.hsnCode} (${json.suggestion.gstRate}% GST)`);
+      }
+    } catch {
+      onError("HSN lookup unavailable right now.");
+    } finally {
+      setBusy(false);
+    }
   }
 
-  function openEditLedgerModal(slot: "MAIN" | "FREIGHT" | "GST" | "PARTY_GL" | "JV", accId: string) {
-    const acc = accounts.find((a) => a.id === accId);
-    if (!acc) return;
-    setEditingAccountId(acc.id);
-    setNewLedgerName(acc.name);
-    setNewLedgerCode(acc.gl_code);
-    setNewLedgerGroup((acc.account_group as typeof newLedgerGroup) || "REVENUE");
-    setNewLedgerSubGroup(acc.sub_group || "General");
-    setNewLedgerOpening(String(acc.opening_balance ?? "0"));
-    setShowNewLedgerModal(slot);
-  }
-
-  async function handleCreateLedger(e: React.FormEvent) {
+  async function handleSaveLedgerInline(e: React.FormEvent) {
     e.preventDefault();
     if (!currentEntity || !newLedgerName.trim()) return;
     setBusy(true);
@@ -777,88 +707,40 @@ export function SalesInvoiceStudio({
           tenantId,
           entityId: currentEntity.id,
           name: newLedgerName.trim(),
-          glCode: newLedgerCode.trim(),
+          glCode: newLedgerCode.trim() || undefined,
           accountGroup: newLedgerGroup,
-          subGroup: newLedgerSubGroup.trim() || "General",
-          openingBalance: Number(newLedgerOpening) || 0,
+          subGroup: newLedgerSubGroup.trim() || "Other",
         }),
       });
       const json = await res.json();
       if (!res.ok) throw new Error(json.error ?? "Failed to save ledger");
-      const savedAccId = json.account.id as string;
       await onReloadWorkspace();
-      if (showNewLedgerModal === "MAIN") setMainLedgerId(savedAccId);
-      if (showNewLedgerModal === "FREIGHT") setFreightLedgerId(savedAccId);
-      if (showNewLedgerModal === "GST") setGstTaxLedgerId(savedAccId);
-      if (showNewLedgerModal === "PARTY_GL") setPartyGlId(savedAccId);
+      if (showNewLedgerModal === "MAIN") setMainLedgerId(json.account.id);
       setEditingAccountId(null);
+      setShowNewLedgerModal(null);
       setNewLedgerName("");
       setNewLedgerCode("");
-      setNewLedgerOpening("0");
-      setShowNewLedgerModal(null);
-      onStatus(`${isEdit ? "Modified" : "Created"} Ledger "${json.account.gl_code} — ${json.account.name}"`);
+      onStatus(`${isEdit ? "Updated" : "Created"} Ledger "${json.account.name}"!`);
     } catch (err) {
-      onError(err instanceof Error ? err.message : "Ledger save failed");
+      onError(err instanceof Error ? err.message : "Failed to save ledger");
     } finally {
       setBusy(false);
     }
   }
 
-  function openCreatePartyModal() {
-    setEditingPartyId(null);
-    setNewPartyType(isSales ? "CUSTOMER" : "VENDOR");
-    setNewPartyName(partyQuery);
-    setNewPartyPhone("");
-    setNewPartyEmail("");
-    setNewPartyGstin("");
-    setNewPartyPan("");
-    setNewPartyBankName("");
-    setNewPartyBankAcc("");
-    setNewPartyBankIfsc("");
-    setNewPartyCreditLimit("500000");
-    setNewPartyCreditStatus("ACTIVE");
-    setNewPartyTerms("30");
-    setNewPartyTds(false);
-    setNewPartyTcs(false);
-    setShowNewPartyModal(true);
-  }
-
-  function openEditSelectedPartyModal() {
-    const p = parties.find((x) => x.id === selectedPartyId);
-    if (!p) return;
-    setEditingPartyId(p.id);
-    setNewPartyType((p.party_type as typeof newPartyType) || "CUSTOMER");
-    setNewPartyName(p.name);
-    setNewPartyPhone(p.phone ?? "");
-    setNewPartyEmail(p.email ?? "");
-    setNewPartyGstin(p.gstin ?? "");
-    setNewPartyPan(p.pan ?? "");
-    setNewPartyBankName(p.bank_name ?? "");
-    setNewPartyBankAcc(p.bank_account_no ?? "");
-    setNewPartyBankIfsc(p.bank_ifsc ?? "");
-    setNewPartyCreditLimit(String(p.credit_limit ?? "500000"));
-    setNewPartyCreditStatus((p.credit_status as typeof newPartyCreditStatus) || "ACTIVE");
-    setNewPartyTerms(String(p.payment_terms_days ?? 30));
-    setNewPartyTds(Boolean(p.tds_applicable));
-    setNewPartyTcs(Boolean(p.tcs_applicable));
-    setShowNewPartyModal(true);
-  }
-
   async function handleFetchPartyByGstin() {
     const clean = newPartyGstin.trim().toUpperCase();
     if (clean.length !== 15) {
-      onError("Enter valid 15-character GSTIN to fetch taxpayer details.");
+      onError("Enter valid 15-character GSTIN.");
       return;
     }
     setBusy(true);
     try {
       const res = await fetch(`/api/gst/lookup?gstin=${encodeURIComponent(clean)}`);
       const json = await res.json();
-      if (json.legalName || json.tradeName) {
-        setNewPartyName(json.tradeName || json.legalName);
-      }
+      if (json.legalName || json.tradeName) setNewPartyName(json.tradeName || json.legalName);
       setNewPartyPan(clean.slice(2, 12));
-      onStatus(`Fetched GSTIN details: ${json.tradeName || json.legalName || clean}`);
+      onStatus(`Fetched GSTIN: ${json.tradeName || json.legalName || clean}`);
     } catch {
       setNewPartyPan(clean.slice(2, 12));
     } finally {
@@ -889,11 +771,6 @@ export function SalesInvoiceStudio({
           bankName: newPartyBankName.trim(),
           bankAccountNo: newPartyBankAcc.trim(),
           bankIfsc: newPartyBankIfsc.trim().toUpperCase(),
-          creditLimit: Number(newPartyCreditLimit) || 500000,
-          creditStatus: newPartyCreditStatus,
-          paymentTermsDays: Number(newPartyTerms) || 30,
-          tdsApplicable: newPartyTds,
-          tcsApplicable: newPartyTcs,
           createGlAccount: !isEdit,
         }),
       });
@@ -903,23 +780,13 @@ export function SalesInvoiceStudio({
       selectExistingParty(json.party);
       setEditingPartyId(null);
       setShowNewPartyModal(false);
-      onStatus(`${isEdit ? "Modified" : "Created"} Party & Ledger "${json.party.name}"!`);
+      onStatus(`${isEdit ? "Updated" : "Created"} Party "${json.party.name}"!`);
     } catch (err) {
-      onError(err instanceof Error ? err.message : "Failed to save party");
+      onError(err instanceof Error ? err.message : "Party save failed");
     } finally {
       setBusy(false);
     }
   }
-
-  const sjTotals = useMemo(() => {
-    const sourceTotal = Number(
-      sjSourceRows.reduce((s, r) => s + (Number(r.qty) || 0) * (Number(r.rate) || 0), 0).toFixed(2)
-    );
-    const destTotal = Number(
-      sjDestRows.reduce((s, r) => s + (Number(r.qty) || 0) * (Number(r.rate) || 0), 0).toFixed(2)
-    );
-    return { sourceTotal, destTotal };
-  }, [sjSourceRows, sjDestRows]);
 
   async function handleCreateStockItemInline(e: React.FormEvent) {
     e.preventDefault();
@@ -949,9 +816,8 @@ export function SalesInvoiceStudio({
       const json = await res.json();
       if (!res.ok) throw new Error(json.error ?? "Failed to create Stock Item");
       await onReloadWorkspace();
-      const targetRowId = activeItemPickerRowId;
-      if (targetRowId) {
-        updateRow(targetRowId, {
+      if (activeItemPickerRowId) {
+        updateRow(activeItemPickerRowId, {
           description: newItemName.trim(),
           hsnCode: newItemHsn.trim() || "8471",
           gstRate: String(Number(newItemGstRate) || 18),
@@ -961,11 +827,42 @@ export function SalesInvoiceStudio({
       }
       setShowNewStockItemModal(false);
       setActiveItemPickerRowId(null);
-      onStatus(`Created Stock Item "${newItemName.trim()}" (${sku}) in Masters!`);
+      onStatus(`Created Stock Item "${newItemName.trim()}"!`);
     } catch (err) {
-      onError(err instanceof Error ? err.message : "Failed to create stock item");
+      onError(err instanceof Error ? err.message : "Failed to create item");
     } finally {
       setBusy(false);
+    }
+  }
+
+  async function postFilesToByos(voucherId: string) {
+    if (!currentEntity) return;
+    if (uploadFiles && uploadFiles.length > 0) {
+      const fd = new FormData();
+      fd.set("tenantId", tenantId);
+      fd.set("entityId", currentEntity.id);
+      fd.set("voucherId", voucherId);
+      fd.set("provider", "GOOGLE_DRIVE");
+      Array.from(uploadFiles).forEach((f) => fd.append("files", f));
+      await fetch("/api/byos/attach", { method: "POST", body: fd });
+    } else if (shareDocName && shareDocUrl) {
+      await fetch("/api/byos/attach", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          tenantId,
+          entityId: currentEntity.id,
+          voucherId,
+          attachments: [
+            {
+              provider: "GOOGLE_DRIVE",
+              fileName: shareDocName,
+              webViewLink: shareDocUrl,
+              folderPath: `/Accounting_Docs/FY_2026-27/${currentEntity.company_code}`,
+            },
+          ],
+        }),
+      });
     }
   }
 
@@ -974,7 +871,7 @@ export function SalesInvoiceStudio({
     const validSrc = sjSourceRows.filter((r) => r.itemName.trim() && Number(r.qty) > 0);
     const validDst = sjDestRows.filter((r) => r.itemName.trim() && Number(r.qty) > 0);
     if (validSrc.length === 0 && validDst.length === 0) {
-      onError("Enter at least one Source (Consumption) or Destination (Production) item row.");
+      onError("Enter at least one Consumed or Produced item row.");
       return;
     }
     const amt = Math.max(sjTotals.destTotal, sjTotals.sourceTotal, 0);
@@ -995,7 +892,7 @@ export function SalesInvoiceStudio({
               qty: Number(s.qty),
               unitCost: Number(s.rate) || 0,
               movementDate: postingDate,
-              referenceNote: `Stock Journal Out (${s.godown})`,
+              referenceNote: `Stock Transfer Out (${s.godown})`,
               allowNegativeStock: true,
             }),
           });
@@ -1015,7 +912,7 @@ export function SalesInvoiceStudio({
               qty: Number(d.qty),
               unitCost: Number(d.rate) || 0,
               movementDate: postingDate,
-              referenceNote: `Stock Journal In (${d.godown})`,
+              referenceNote: `Stock Transfer In (${d.godown})`,
               allowNegativeStock: true,
             }),
           });
@@ -1033,41 +930,27 @@ export function SalesInvoiceStudio({
             voucherType: "MANUFACTURING",
             voucherPrefix: "SJ",
             postingDate,
-            narration:
-              narration ||
-              `Transfer of Materials: Consumed [${validSrc.map((x) => `${x.itemName} ${x.qty}`).join(", ")}] -> Produced [${validDst.map((x) => `${x.itemName} ${x.qty}`).join(", ")}]`,
-            partyName: "Stock Transfer / Production",
+            narration: narration || "Stock Transfer / Material Conversion",
+            partyName: "Stock Transfer",
             taxableAmount: amt,
             gstAmount: 0,
             tdsAmount: 0,
             lines: [
-              {
-                accountId: assetAcc,
-                debit: amt,
-                credit: 0,
-                itemDescription: validDst[0]?.itemName || "Production Stock",
-                description: "Destination (Production)",
-              },
-              {
-                accountId: expAcc,
-                debit: 0,
-                credit: amt,
-                itemDescription: validSrc[0]?.itemName || "Consumption Stock",
-                description: "Source (Consumption)",
-              },
+              { accountId: assetAcc, debit: amt, credit: 0, itemDescription: validDst[0]?.itemName || "Produced", description: "Destination Stock" },
+              { accountId: expAcc, debit: 0, credit: amt, itemDescription: validSrc[0]?.itemName || "Consumed", description: "Source Consumption" },
             ],
           }),
         });
         const json = await res.json();
-        if (!res.ok) throw new Error(json.error ?? "Failed to post Stock Journal");
+        if (!res.ok) throw new Error(json.error ?? "Failed to post Stock Transfer");
         setSavedInvoice({ id: json.voucher.id, voucher_number: json.voucher.voucher_number });
-        onStatus(`Accepted Stock Journal ${json.voucher.voucher_number} (₹${formatInr(amt)})`);
+        onStatus(`Saved Stock Transfer ${json.voucher.voucher_number}!`);
       } else {
-        onStatus("Accepted Stock Journal quantity movements!");
+        onStatus("Saved Stock Transfer quantity adjustments!");
       }
       await onReloadWorkspace();
     } catch (err) {
-      onError(err instanceof Error ? err.message : "Stock Journal failed");
+      onError(err instanceof Error ? err.message : "Stock Transfer error");
     } finally {
       setBusy(false);
     }
@@ -1076,7 +959,7 @@ export function SalesInvoiceStudio({
   async function handlePostJournal() {
     if (!currentEntity) return;
     if (!jvTotals.balanced) {
-      onError(`Journal imbalance: Total Debit (₹${jvTotals.dr}) must equal Total Credit (₹${jvTotals.cr}).`);
+      onError(`Total Debit (₹${jvTotals.dr}) must equal Total Credit (₹${jvTotals.cr}).`);
       return;
     }
     setBusy(true);
@@ -1090,7 +973,7 @@ export function SalesInvoiceStudio({
         gstRate: 0,
         isRcm: false,
         itemDescription: r.refNote,
-        description: r.refNote || narration || "Journal Adjustment",
+        description: r.refNote || narration || "Journal Entry",
       }));
       const isAlter = Boolean(alteringVoucher);
       const res = await fetch("/api/accounting/vouchers", {
@@ -1113,7 +996,7 @@ export function SalesInvoiceStudio({
       if (!res.ok) throw new Error(json.error ?? "Failed to post Journal");
       setSavedInvoice({ id: json.voucher.id, voucher_number: json.voucher.voucher_number });
       if (isAlter) onCancelAlter?.();
-      onStatus(`${isAlter ? "Updated" : "Posted"} Tally Journal Voucher ${json.voucher.voucher_number} (₹${formatInr(jvTotals.dr)})`);
+      onStatus(`${isAlter ? "Updated" : "Saved"} Journal Voucher ${json.voucher.voucher_number}!`);
       await onReloadWorkspace();
     } catch (err) {
       onError(err instanceof Error ? err.message : "Journal error");
@@ -1122,7 +1005,7 @@ export function SalesInvoiceStudio({
     }
   }
 
-  async function handlePostInvoice() {
+  async function handleSaveInvoice(resetAfter = false) {
     if (isJournal) {
       await handlePostJournal();
       return;
@@ -1132,16 +1015,15 @@ export function SalesInvoiceStudio({
       return;
     }
     if (!currentEntity || !resolvedMainLedgerId || !resolvedPartyGlId) {
-      onError("Please select Sales/Purchase Ledger and Party A/c first.");
+      onError("Please select a Business Entity and Ledgers first.");
       return;
     }
     if (computed.grandTotal <= 0) {
-      onError("Invoice Grand Total must be greater than ₹0.");
+      onError("Invoice Total must be greater than ₹0.");
       return;
     }
     setBusy(true);
     onError(null);
-
     try {
       const lines: Array<{
         accountId: string;
@@ -1154,6 +1036,7 @@ export function SalesInvoiceStudio({
         description: string;
       }> = [];
 
+      // Party Receivable / Payable line
       lines.push({
         accountId: resolvedPartyGlId,
         debit: isSales ? computed.grandTotal : 0,
@@ -1162,9 +1045,10 @@ export function SalesInvoiceStudio({
         gstRate: computed.rowDetails[0]?.gstPct ?? 0,
         isRcm: computed.rcmGstTotal > 0,
         itemDescription: partyName || activeSeries.name,
-        description: `${activeSeries.name}: ${partyName || "Party A/c"}`,
+        description: `${activeSeries.name}: ${partyName || "Walk-in Party"}`,
       });
 
+      // Item rows against primary Sales/Purchase ledger
       for (const r of computed.rowDetails) {
         if (r.txValue <= 0) continue;
         lines.push({
@@ -1175,21 +1059,26 @@ export function SalesInvoiceStudio({
           gstRate: r.gstPct,
           isRcm: r.isRcm,
           itemDescription: r.description,
-          description: `${r.description || "Item"} (${r.godown}, HSN ${r.hsnCode}, Taxable ₹${r.taxableValue})`,
+          description: `${r.description || "Item"} (${r.qtyNum} ${r.unit} x ₹${r.rateNum})`,
         });
       }
 
-      if (computed.freightVal > 0) {
-        const fAcc = freightLedgerId || resolvedMainLedgerId;
+      // Additional Ledger rows (Shipping, Packing, Installation, Discounts)
+      for (const add of computed.addDetails) {
+        if (add.amt <= 0) continue;
+        const ledgerAccId = add.accountId || resolvedMainLedgerId;
+        const isCreditOnSales = add.kind === "CHARGE";
+        const creditAmt = isSales ? (isCreditOnSales ? add.amt : 0) : isCreditOnSales ? 0 : add.amt;
+        const debitAmt = isSales ? (isCreditOnSales ? 0 : add.amt) : isCreditOnSales ? add.amt : 0;
         lines.push({
-          accountId: fAcc,
-          debit: isSales ? 0 : computed.freightVal,
-          credit: isSales ? computed.freightVal : 0,
+          accountId: ledgerAccId,
+          debit: debitAmt,
+          credit: creditAmt,
           hsnCode: "9965",
-          gstRate: Number(freightGstRate) || 0,
+          gstRate: add.gstPct,
           isRcm: false,
-          itemDescription: "Freight & Charges",
-          description: "Freight / Packing Charges",
+          itemDescription: add.label,
+          description: `Additional Ledger (${add.kind}): ${add.label}`,
         });
       }
 
@@ -1218,7 +1107,7 @@ export function SalesInvoiceStudio({
           gstRate: 0,
           isRcm: false,
           itemDescription: "Round Off",
-          description: "Invoice Round Off Adjustment",
+          description: "Round Off",
         });
       }
 
@@ -1227,18 +1116,23 @@ export function SalesInvoiceStudio({
         method: isAlter ? "PATCH" : "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
-          ...(isAlter ? { voucherId: alteringVoucher!.id } : { voucherType, voucherPrefix: activeSeries.prefix, generateEwayBill: false }),
+          ...(isAlter
+            ? { voucherId: alteringVoucher!.id }
+            : { voucherType, voucherPrefix: activeSeries.prefix, generateEwayBill: false }),
           tenantId,
           entityId: currentEntity.id,
           postingDate,
           paymentTermsDays: Number(paymentTermsDays) || 30,
           narration:
             narration ||
-            `${activeSeries.name}${referenceNo ? ` | Ref: ${referenceNo}` : ""}${lrNo ? ` | LR: ${lrNo}` : ""} — ${computed.rowDetails.map((r) => r.description).filter(Boolean).join(", ")}`,
-          partyName: partyName || "Cash / Counter Customer",
+            `${activeSeries.name}${referenceNo ? ` | Ref: ${referenceNo}` : ""} — ${computed.rowDetails
+              .map((r) => r.description)
+              .filter(Boolean)
+              .join(", ")}`,
+          partyName: partyName || "Cash / Walk-in Customer",
           partyGstin: isGstActive ? partyGstin : "",
           partyPan,
-          taxableAmount: computed.goodsTaxableTotal + computed.freightVal,
+          taxableAmount: computed.goodsTaxableTotal + computed.additionalChargesNet,
           gstAmount: computed.invoiceGstTotal,
           tdsAmount: computed.tdsVal,
           tdsSection,
@@ -1249,52 +1143,90 @@ export function SalesInvoiceStudio({
       if (!res.ok) throw new Error(json.error ?? "Failed to save invoice");
 
       const createdVoucher = json.voucher as { id: string; voucher_number: string };
-      setSavedInvoice({
-        id: createdVoucher.id,
-        voucher_number: createdVoucher.voucher_number,
-      });
-      if (isAlter) {
-        onCancelAlter?.();
-      }
-      if (isGstActive && f12PromptEwayOnSave && computed.grandTotal >= 50000) {
-        setShowEwbPanel(true);
-      }
+      await postFilesToByos(createdVoucher.id);
 
-      if (uploadFiles && uploadFiles.length > 0) {
-        const fd = new FormData();
-        fd.set("tenantId", tenantId);
-        fd.set("entityId", currentEntity.id);
-        fd.set("voucherId", createdVoucher.id);
-        fd.set("provider", "GOOGLE_DRIVE");
-        Array.from(uploadFiles).forEach((f) => fd.append("files", f));
-        await fetch("/api/byos/attach", { method: "POST", body: fd });
-      } else if (shareDocName && shareDocUrl) {
-        await fetch("/api/byos/attach", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            tenantId,
-            entityId: currentEntity.id,
-            voucherId: createdVoucher.id,
-            attachments: [
-              {
-                provider: "GOOGLE_DRIVE",
-                fileName: shareDocName,
-                webViewLink: shareDocUrl,
-                folderPath: `/Accounting_Docs/FY_2026-27/${currentEntity.company_code}`,
-              },
-            ],
-          }),
-        });
+      if (isAlter) onCancelAlter?.();
+      if (resetAfter) {
+        setSavedInvoice(null);
+        setRows([makeEmptyItemRow()]);
+        setAdditionalLedgers([]);
+        setNarration("");
+        onStatus(`Saved ${createdVoucher.voucher_number}! Ready for next invoice.`);
+      } else {
+        setSavedInvoice({ id: createdVoucher.id, voucher_number: createdVoucher.voucher_number });
+        onStatus(`Saved ${createdVoucher.voucher_number} (₹${formatInr(computed.grandTotal)})!`);
       }
-
-      onStatus(`Accepted & Saved ${createdVoucher.voucher_number} to Double-Entry Ledger!`);
       await onReloadWorkspace();
     } catch (err) {
-      onError(err instanceof Error ? err.message : "Invoice save failed");
+      onError(err instanceof Error ? err.message : "Failed to save invoice");
     } finally {
       setBusy(false);
     }
+  }
+
+  function buildPdfPayload() {
+    const dueDate = addDaysToIso(postingDate, Number(paymentTermsDays) || 30);
+    const invNo =
+      savedInvoice?.voucher_number ??
+      lastPostedVoucher?.voucher_number ??
+      `${activeSeries.prefix}-DRAFT`;
+    return {
+      format: invoiceFormat,
+      docTitle: isGstActive ? (isSales ? "TAX INVOICE" : "PURCHASE BILL") : activeSeries.name,
+      invoiceNumber: invNo,
+      invoiceDate: postingDate,
+      dueDate,
+      sellerName: currentEntity?.name ?? "My Business",
+      sellerCode: currentEntity?.company_code ?? "HQ",
+      sellerGstin: currentEntity?.gstin,
+      isGstActive,
+      partyName: partyName || "Cash / Walk-in Customer",
+      partyGstin,
+      partyPhone,
+      partyAddress: buyerAddress,
+      partyState: buyerState,
+      shipToName: showShipTo && consigneeName ? consigneeName : partyName || "Same as Buyer",
+      shipToAddress: showShipTo && consigneeAddress ? consigneeAddress : buyerAddress,
+      shipToGstin: showShipTo && consigneeGstin ? consigneeGstin : partyGstin,
+      placeOfSupply: placeOfSupplyLabel,
+      isInterState,
+      items: computed.rowDetails.map((r) => ({
+        name: r.description || "Item / Service",
+        hsnCode: r.hsnCode,
+        qty: r.qtyNum,
+        unit: r.unit,
+        rate: r.rateNum,
+        gstPct: r.gstPct,
+        taxable: r.taxableValue,
+        taxAmt: r.gstAmt,
+        total: r.lineTotal,
+      })),
+      additionalLedgers: computed.addDetails
+        .filter((a) => a.amt > 0)
+        .map((a) => ({
+          name: a.label,
+          kind: a.kind,
+          amount: a.amt,
+          gstPct: a.gstPct,
+          taxAmt: Math.abs(a.taxAmt),
+        })),
+      subtotal: computed.itemsSubtotal + computed.additionalChargesNet,
+      cgstTotal: computed.cgstTotal,
+      sgstTotal: computed.sgstTotal,
+      igstTotal: computed.igstTotal,
+      roundOff: computed.roundVal,
+      grandTotal: computed.grandTotal,
+      amountInWords: amountInIndianWords(computed.grandTotal),
+      notes: narration,
+      vehicleNo: ewbVehicleNo,
+      lrNo,
+      terms: termsText,
+    };
+  }
+
+  function handleDirectPdfDownload() {
+    downloadBeautifulInvoicePdf(buildPdfPayload());
+    onStatus("Downloaded beautiful PDF invoice!");
   }
 
   async function handleGenerateEwayBill() {
@@ -1303,15 +1235,11 @@ export function SalesInvoiceStudio({
     onError(null);
     setEwbResult(null);
     try {
-      const invNo =
-        savedInvoice?.voucher_number ??
-        lastPostedVoucher?.voucher_number ??
-        `${activeSeries.prefix}-DRAFT`;
+      const invNo = savedInvoice?.voucher_number ?? `${activeSeries.prefix}-DRAFT`;
       const parts = postingDate.split("-");
-      const docDate = parts.length === 3 ? `${parts[2]}/${parts[1]}/${parts[0]}` : "06/12/2026";
+      const docDate = parts.length === 3 ? `${parts[2]}/${parts[1]}/${parts[0]}` : "07/12/2026";
       const fromState = Number((currentEntity.gstin ?? "").slice(0, 2)) || 27;
       const toState = Number(partyGstin.slice(0, 2)) || fromState;
-      const avgGstRate = computed.rowDetails[0]?.gstPct || 18;
 
       const res = await fetch("/api/gst/gsp", {
         method: "POST",
@@ -1320,383 +1248,226 @@ export function SalesInvoiceStudio({
           action: "ewaybill_generate",
           entityId: currentEntity.id,
           supplyType: isSales ? "O" : "I",
-          docType: activeSeries.docType === "DELIVERY_CHALLAN" ? "CHL" : activeSeries.docType === "BILL_OF_SUPPLY" ? "BIL" : "INV",
+          docType: "INV",
           docNo: invNo,
           docDate,
           fromGstin: currentEntity.gstin || "00AAAAA0000A1ZT",
           fromTrdName: currentEntity.name,
           fromStateCode: fromState,
           toGstin: partyGstin || "00AAAAA0000A1ZT",
-          toTrdName: partyName || "Buyer Enterprise",
+          toTrdName: partyName || "Buyer",
           toStateCode: toState,
+          totalValue: computed.itemsSubtotal + computed.additionalChargesNet,
+          cgstValue: computed.cgstTotal,
+          sgstValue: computed.sgstTotal,
+          igstValue: computed.igstTotal,
+          totInvValue: computed.grandTotal,
           transMode: ewbTransMode,
           transDistance: Number(ewbDistanceKm) || 25,
-          vehicleNo: ewbVehicleNo.toUpperCase(),
-          itemName: computed.rowDetails[0]?.description || "Goods",
-          hsnCode: Number(computed.rowDetails[0]?.hsnCode) || 8471,
-          quantity: computed.rowDetails[0]?.qtyNum || 1,
-          unit: computed.rowDetails[0]?.unit || "NOS",
-          taxableAmount: computed.goodsTaxableTotal,
-          gstRate: avgGstRate,
-          testMode: true,
+          vehicleNo: ewbVehicleNo || "DL01LAN0125",
+          itemList: computed.rowDetails.map((r) => ({
+            productName: r.description || "Supply",
+            hsnCode: Number(r.hsnCode) || 8471,
+            quantity: r.qtyNum || 1,
+            qtyUnit: r.unit,
+            taxableAmount: r.taxableValue,
+            sgstRate: isInterState ? 0 : r.gstPct / 2,
+            cgstRate: isInterState ? 0 : r.gstPct / 2,
+            igstRate: isInterState ? r.gstPct : 0,
+          })),
         }),
       });
       const json = await res.json();
-      const ewbNo =
-        json.gspResponse?.ewayBillNo ??
-        json.gspResponse?.data?.ewayBillNo ??
-        `EWB-${Date.now().toString().slice(-8)}`;
-      setEwbResult(`e-Way Bill Generated: ${ewbNo} (${ewbVehicleNo.toUpperCase()})`);
+      if (!res.ok) throw new Error(json.error ?? "E-Way Bill error");
+      const ewbNo = String(json.result?.ewayBillNo ?? json.ewbNo ?? `EWB-${Date.now().toString().slice(-10)}`);
+      setEwbResult(`E-Way Bill Generated: ${ewbNo}`);
 
-      const targetVoucherId = savedInvoice?.id ?? lastPostedVoucher?.id;
-      if (targetVoucherId) {
+      const targetId = savedInvoice?.id ?? lastPostedVoucher?.id;
+      if (targetId) {
         await fetch("/api/accounting/vouchers", {
           method: "PATCH",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            tenantId,
-            voucherId: targetVoucherId,
-            ewayBillNo: String(ewbNo),
-          }),
+          body: JSON.stringify({ voucherId: targetId, tenantId, ewayBillNo: ewbNo }),
         });
-        setSavedInvoice((prev) =>
-          prev ? { ...prev, eway_bill_no: String(ewbNo) } : prev
-        );
+        setSavedInvoice((prev) => (prev ? { ...prev, eway_bill_no: ewbNo } : prev));
         await onReloadWorkspace();
       }
-      onStatus(`E-Way Bill ${ewbNo} generated and attached to ${invNo}!`);
+      onStatus(`E-Way Bill ${ewbNo} linked to ${invNo}!`);
     } catch (err) {
-      onError(err instanceof Error ? err.message : "E-Way Bill generation failed");
+      onError(err instanceof Error ? err.message : "E-Way Bill failed");
     } finally {
       setBusy(false);
     }
   }
 
-  function handleDownloadPdf() {
-    const invNo =
-      savedInvoice?.voucher_number ??
-      lastPostedVoucher?.voucher_number ??
-      `${activeSeries.prefix}-PREVIEW`;
-    const ewbNo = savedInvoice?.eway_bill_no || lastPostedVoucher?.eway_bill_no || "";
-    const salesLedgerName = accounts.find((a) => a.id === resolvedMainLedgerId)?.name ?? "Sales";
-    const isThermal = invoiceFormat === "thermal";
-    const isModern = invoiceFormat === "modern";
-    const isMinimal = invoiceFormat === "minimal";
-
-    const effShipName = sameAsBuyer ? partyName : consigneeName || partyName;
-    const effShipAddr = sameAsBuyer ? buyerAddress : consigneeAddress || buyerAddress;
-    const effShipState = sameAsBuyer ? buyerState : consigneeState || buyerState;
-    const effShipPin = sameAsBuyer ? buyerPincode : consigneePincode || buyerPincode;
-    const effShipGstin = sameAsBuyer ? partyGstin : consigneeGstin || partyGstin;
-
-    const accent = isModern ? "#2b5c8f" : isMinimal ? "#111827" : "#065f46";
-    const rowsHtml = computed.rowDetails
-      .map(
-        (r, i) => `
-      <tr>
-        <td style="text-align:center">${i + 1}</td>
-        <td>
-          <strong>${r.description || "Supply Item"}</strong>
-          ${r.useCustomTaxable ? `<div style="font-size:10px;color:#b45309">Sec 15 Custom Valuation: ₹${formatInr(r.taxableValue)} (Tx: ₹${formatInr(r.txValue)})</div>` : ""}
-          ${r.isRcm ? `<div style="font-size:10px;color:#be123c">Reverse Charge (RCM Sec 9(3)) — Tax payable by recipient</div>` : ""}
-        </td>
-        <td style="text-align:center;font-family:monospace">${r.hsnCode}</td>
-        <td style="text-align:right">${r.qtyNum} ${r.unit}</td>
-        <td style="text-align:right">₹${formatInr(r.rateNum)}</td>
-        <td style="text-align:right">₹${formatInr(r.taxableValue)}</td>
-        <td style="text-align:center">${r.gstPct}%</td>
-        <td style="text-align:right">${r.isRcm ? "RCM" : `₹${formatInr(r.gstAmt)}`}</td>
-        <td style="text-align:right;font-weight:700">₹${formatInr(r.lineReceivable)}</td>
-      </tr>`
-      )
-      .join("");
-
-    const win = window.open("", "_blank", isThermal ? "width=420,height=780" : "width=960,height=860");
-    if (!win) {
-      onError("Please allow pop-ups in browser to print/download PDF invoice.");
-      return;
-    }
-
-    win.document.write(`<!doctype html>
-<html>
-<head>
-  <title>${activeSeries.name} - ${invNo}</title>
-  <style>
-    body { font-family: Arial, Helvetica, sans-serif; margin: ${isThermal ? "10px" : "24px"}; color: #111827; font-size: ${isThermal ? "11px" : "12px"}; }
-    .sheet { max-width: ${isThermal ? "340px" : "860px"}; margin: 0 auto; border: ${isMinimal ? "1px solid #111" : `2px solid ${accent}`}; padding: ${isThermal ? "10px" : "20px"}; }
-    .header { display: flex; justify-content: space-between; align-items: flex-start; border-bottom: 2px solid ${accent}; padding-bottom: 12px; margin-bottom: 12px; ${isModern ? `background:${accent};color:#fff;padding:14px;border-radius:6px;` : ""} }
-    .badge { font-size: 10px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.08em; padding: 3px 8px; border: 1px solid currentColor; border-radius: 4px; }
-    .grid3 { display: grid; grid-template-columns: ${isThermal ? "1fr" : "1fr 1fr 1fr"}; gap: 10px; margin-bottom: 14px; }
-    .box { border: 1px solid #d1d5db; padding: 9px; border-radius: 4px; background: #f9fafb; font-size: 11px; }
-    table { width: 100%; border-collapse: collapse; margin-bottom: 14px; }
-    th, td { border: 1px solid #d1d5db; padding: ${isThermal ? "4px" : "7px 8px"}; }
-    th { background: ${isMinimal ? "#f3f4f6" : accent}; color: ${isMinimal ? "#111827" : "#ffffff"}; font-size: 11px; text-align: left; }
-    .totals { display: flex; justify-content: flex-end; }
-    .totals table { width: ${isThermal ? "100%" : "360px"}; }
-    .grand { font-size: 14px; font-weight: 700; background: #ecfdf5; }
-    .words { border: 1px dashed #9ca3af; padding: 8px 10px; margin: 10px 0; font-size: 11px; background: #fafafa; }
-    .footer { display: flex; justify-content: space-between; margin-top: 24px; font-size: 11px; color: #374151; }
-    @media print { .no-print { display: none; } body { margin: 0; } .sheet { border-width: 1px; } }
-  </style>
-</head>
-<body>
-  <div class="no-print" style="text-align:right;margin-bottom:10px;">
-    <button onclick="window.print()" style="padding:8px 14px;background:${accent};color:#fff;border:none;border-radius:6px;cursor:pointer;font-weight:700;">Print / Save as PDF</button>
-  </div>
-  <div class="sheet">
-    <div class="header">
-      <div>
-        <div style="font-size:18px;font-weight:700">${currentEntity?.name ?? "Company"}</div>
-        <div style="font-size:11px;margin-top:2px">Branch: ${currentEntity?.branch_name ?? "HQ"} (${currentEntity?.company_code ?? ""})</div>
-        <div style="font-size:11px">GSTIN: <strong>${currentEntity?.gstin || "UNREGISTERED"}</strong> | PAN: ${currentEntity?.gstin && currentEntity.gstin.length >= 12 ? currentEntity.gstin.slice(2, 12) : currentEntity?.tan_number || "-"}</div>
-      </div>
-      <div style="text-align:right">
-        <span class="badge">${activeSeries.name}</span>
-        <div style="margin-top:6px;font-family:monospace;font-size:13px;font-weight:700">${invNo}</div>
-        <div>Date: ${postingDate}</div>
-        ${ewbNo ? `<div style="font-family:monospace;font-size:11px">EWB: ${ewbNo}</div>` : ""}
-      </div>
-    </div>
-
-    <div class="grid3">
-      <div class="box">
-        <div style="font-size:10px;color:#6b7280;text-transform:uppercase;font-weight:700">Buyer (Bill To)</div>
-        <div style="font-size:12px;font-weight:700;margin-top:2px">${partyName || "Counter / Cash Customer"}</div>
-        ${buyerAddress ? `<div>${buyerAddress}</div>` : ""}
-        <div>${buyerState} ${buyerPincode ? `- ${buyerPincode}` : ""}</div>
-        <div>GSTIN: <strong>${partyGstin || "Unregistered"}</strong> (${buyerRegType})</div>
-        <div>Place of Supply: <strong>${placeOfSupplyLabel}</strong></div>
-      </div>
-      <div class="box">
-        <div style="font-size:10px;color:#6b7280;text-transform:uppercase;font-weight:700">Consignee (Ship To)</div>
-        <div style="font-size:12px;font-weight:700;margin-top:2px">${effShipName || "Same as Buyer"}</div>
-        ${effShipAddr ? `<div>${effShipAddr}</div>` : ""}
-        <div>${effShipState} ${effShipPin ? `- ${effShipPin}` : ""}</div>
-        <div>GSTIN: <strong>${effShipGstin || "Unregistered"}</strong></div>
-      </div>
-      <div class="box">
-        <div style="font-size:10px;color:#6b7280;text-transform:uppercase;font-weight:700">Dispatch &amp; Accounting</div>
-        <div><strong>Ledger A/c:</strong> ${salesLedgerName}</div>
-        <div><strong>Dispatched Via:</strong> ${dispatchedThrough || "-"}</div>
-        <div><strong>Destination:</strong> ${destination || "-"}</div>
-        <div><strong>LR-RR / Doc:</strong> ${lrNo || dispatchDocNo || "-"}</div>
-        <div><strong>Vehicle No:</strong> ${ewbVehicleNo || "-"}</div>
-      </div>
-    </div>
-
-    <table>
-      <thead>
-        <tr>
-          <th style="width:28px">#</th>
-          <th>Item / Service Description</th>
-          <th>HSN/SAC</th>
-          <th style="text-align:right">Qty</th>
-          <th style="text-align:right">Rate</th>
-          <th style="text-align:right">Taxable</th>
-          <th style="text-align:center">GST %</th>
-          <th style="text-align:right">Tax ₹</th>
-          <th style="text-align:right">Total ₹</th>
-        </tr>
-      </thead>
-      <tbody>${rowsHtml}</tbody>
-    </table>
-
-    <div class="totals">
-      <table>
-        <tr><td>Goods Transaction Total</td><td style="text-align:right">₹${formatInr(computed.goodsTxTotal)}</td></tr>
-        ${computed.freightVal > 0 ? `<tr><td>Freight / Packing</td><td style="text-align:right">₹${formatInr(computed.freightVal)}</td></tr>` : ""}
-        ${isInterState ? `<tr><td>IGST</td><td style="text-align:right">₹${formatInr(computed.igstTotal)}</td></tr>` : `<tr><td>CGST + SGST</td><td style="text-align:right">₹${formatInr(computed.cgstTotal)} + ₹${formatInr(computed.sgstTotal)}</td></tr>`}
-        ${computed.rcmGstTotal > 0 ? `<tr><td style="color:#be123c">Tax under RCM (Payable by Buyer)</td><td style="text-align:right;color:#be123c">₹${formatInr(computed.rcmGstTotal)}</td></tr>` : ""}
-        ${computed.roundVal !== 0 ? `<tr><td>Round Off</td><td style="text-align:right">₹${formatInr(computed.roundVal)}</td></tr>` : ""}
-        <tr class="grand"><td>Grand Invoice Total</td><td style="text-align:right">₹${formatInr(computed.grandTotal)}</td></tr>
-      </table>
-    </div>
-
-    <div class="words"><strong>Amount Chargeable (in words):</strong> ${amountInIndianWords(computed.grandTotal)}</div>
-
-    <div class="footer">
-      <div><strong>Declaration:</strong> Certified that all particulars are true &amp; correct.</div>
-      <div style="text-align:right">
-        <div>For <strong>${currentEntity?.name ?? "Authorized Enterprise"}</strong></div>
-        <div style="margin-top:26px;border-top:1px solid #9ca3af;padding-top:4px">Authorised Signatory</div>
-      </div>
-    </div>
-  </div>
-</body>
-</html>`);
-    win.document.close();
-    win.focus();
-  }
+  const dueDate = addDaysToIso(postingDate, Number(paymentTermsDays) || 30);
+  const configRow = configRowId ? computed.rowDetails.find((r) => r.id === configRowId) ?? null : null;
 
   return (
-    <div className="rounded-lg border-2 border-[#2b5c8f] shadow-2xl overflow-hidden bg-[#f4f9e9] text-slate-900 text-xs">
-      {/* Tally Prime Dark Blue Window Bar */}
-      <div className="bg-[#2a5696] text-white px-3 py-1.5 flex flex-wrap items-center justify-between gap-2">
-        <div className="flex items-center gap-3">
-          <span className="font-bold tracking-wide text-amber-300">TallyPrime</span>
-          <select
-            value={currentEntity?.id ?? ""}
-            onChange={(e) => onSelectEntityId(e.target.value)}
-            className="rounded bg-[#1e4074] border border-sky-400/40 px-2 py-0.5 text-[11px] text-white font-semibold"
+    <div className="space-y-4 text-slate-800">
+      {/* Top Action Header Bar (myBillBook Clean Header) */}
+      <div className="bg-white border border-slate-200 rounded-xl px-4 py-3 shadow-sm flex flex-wrap items-center justify-between gap-3">
+        <div className="flex flex-wrap items-center gap-3">
+          <h2 className="text-base font-bold text-slate-900">
+            {alteringVoucher
+              ? `Edit ${alteringVoucher.voucher_number}`
+              : isJournal
+                ? "Create Journal Voucher"
+                : isStockJournal
+                  ? "Stock Transfer"
+                  : isSales
+                    ? "Create Sales Invoice"
+                    : "Create Purchase Bill"}
+          </h2>
+
+          {/* Company Selector Pill */}
+          <div className="flex items-center gap-1.5 bg-slate-100 border border-slate-200 rounded-lg px-2.5 py-1 text-xs">
+            <Building2 className="h-3.5 w-3.5 text-[#4c3cce]" />
+            <select
+              value={currentEntity?.id ?? ""}
+              onChange={(e) => onSelectEntityId(e.target.value)}
+              className="bg-transparent font-semibold text-slate-800 focus:outline-none"
+            >
+              {entities.map((ent) => (
+                <option key={ent.id} value={ent.id}>
+                  {ent.name} ({ent.company_code}) — {ent.is_gst_registered ? "GST" : "Non-GST"}
+                </option>
+              ))}
+            </select>
+          </div>
+          <span
+            className={`rounded-full px-2.5 py-0.5 text-[11px] font-semibold ${
+              isGstActive
+                ? "bg-emerald-50 text-emerald-700 border border-emerald-200"
+                : "bg-amber-50 text-amber-700 border border-amber-200"
+            }`}
           >
-            {entities.map((ent) => (
-              <option key={ent.id} value={ent.id}>
-                K: {ent.name} ({ent.company_code}) — {ent.is_gst_registered ? "GST" : "Non-GST"}
-              </option>
-            ))}
-          </select>
+            {isGstActive ? "GST Enabled" : "Non-GST Business"}
+          </span>
         </div>
 
+        {/* Voucher Mode Switcher + PDF Format & Preview */}
         <div className="flex flex-wrap items-center gap-2">
+          <div className="inline-flex rounded-lg bg-slate-100 p-0.5 border border-slate-200 text-xs">
+            {(
+              [
+                ["SALES", "Sales"],
+                ["PURCHASE", "Purchase"],
+                ["JOURNAL", "Journal"],
+                ["MANUFACTURING", "Stock Transfer"],
+              ] as const
+            ).map(([id, label]) => (
+              <button
+                key={id}
+                type="button"
+                onClick={() => onSwitchVoucherType(id)}
+                className={`px-2.5 py-1 rounded-md font-medium transition ${
+                  voucherType === id
+                    ? "bg-[#4c3cce] text-white shadow-sm"
+                    : "text-slate-600 hover:text-slate-900"
+                }`}
+              >
+                {label}
+              </button>
+            ))}
+          </div>
+
           {!isJournal && !isStockJournal && (
-            <select
-              value={invoiceFormat}
-              onChange={(e) => setInvoiceFormat(e.target.value as InvoiceFormatId)}
-              aria-label="Invoice Print Format"
-              className="rounded bg-[#1e4074] border border-sky-400/40 px-2 py-0.5 text-[11px] text-white"
-            >
-              <option value="classic">Print Format 1: Classic GST A4</option>
-              <option value="modern">Print Format 2: Corporate Blue</option>
-              <option value="thermal">Print Format 3: 80mm Retail POS</option>
-              <option value="minimal">Print Format 4: Minimalist B&amp;W</option>
-            </select>
+            <>
+              <select
+                value={invoiceFormat}
+                onChange={(e) => setInvoiceFormat(e.target.value as InvoiceFormatId)}
+                aria-label="Invoice PDF Theme"
+                className="rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-700"
+              >
+                <option value="modern">Theme: Indigo Modern</option>
+                <option value="classic">Theme: Royal GST A4</option>
+                <option value="thermal">Theme: 80mm POS</option>
+                <option value="minimal">Theme: Clean Minimal</option>
+              </select>
+              <button
+                type="button"
+                onClick={() => setShowPreviewModal(true)}
+                className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50"
+              >
+                <Eye className="h-3.5 w-3.5 text-[#4c3cce]" /> Preview
+              </button>
+              <button
+                type="button"
+                onClick={handleDirectPdfDownload}
+                className="inline-flex items-center gap-1.5 rounded-lg border border-[#4c3cce]/30 bg-indigo-50 px-3 py-1.5 text-xs font-semibold text-[#4c3cce] hover:bg-indigo-100"
+              >
+                <FileDown className="h-3.5 w-3.5" /> Download PDF
+              </button>
+            </>
           )}
-          <button
-            type="button"
-            onClick={handleDownloadPdf}
-            className="rounded bg-white/15 hover:bg-white/25 px-2.5 py-0.5 text-[11px] font-semibold flex items-center gap-1"
-          >
-            <Printer className="h-3 w-3" /> P: Print / PDF
+        </div>
+      </div>
+
+      {alteringVoucher && (
+        <div className="bg-amber-50 border border-amber-200 rounded-lg px-4 py-2 flex items-center justify-between text-xs text-amber-900">
+          <span>
+            Editing existing voucher <strong>{alteringVoucher.voucher_number}</strong>. Click Save to update books.
+          </span>
+          <button type="button" onClick={() => onCancelAlter?.()} className="font-semibold underline">
+            Cancel Edit
           </button>
         </div>
-      </div>
+      )}
 
-      {/* Tally Sub-Title Bar */}
-      <div className="bg-[#c8ddf2] border-b border-[#8fb3d9] px-3 py-1 flex items-center justify-between font-bold text-[#103057] text-[11px]">
-        <span>
-          {alteringVoucher
-            ? `Accounting Voucher Alteration (${alteringVoucher.voucher_number})`
-            : isStockJournal
-              ? "Inventory Voucher Creation"
-              : "Accounting Voucher Creation"}
-        </span>
-        <span className="uppercase">{currentEntity?.name ?? "COMPANY"}</span>
-        <span className="font-normal text-[10px]">
-          {isGstActive ? `GSTIN: ${currentEntity?.gstin || "Active"}` : "Non-GST Branch"}
-        </span>
-      </div>
-
-      {/* Main Split: Tally Voucher Body (Left) + Tally F-Key Right Bar */}
-      <div className="flex flex-col lg:flex-row">
-        {/* LEFT VOUCHER BODY (#f4f9e9 Tally Pastel Cream) */}
-        <div className="flex-1 p-3.5 space-y-3 bg-[#f4f9e9]">
-          {/* Row 1: Blue Voucher Badge + No. + Series + Date */}
-          <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[#cfd9b8] pb-2.5">
-            <div className="flex flex-wrap items-center gap-2">
-              <span className="bg-[#2b5c8f] text-white font-bold px-3 py-1 rounded-sm min-w-[92px] text-center">
-                {isStockJournal ? "Stock Journal" : isJournal ? "Journal" : isSales ? "Sales" : "Purchase"}
-              </span>
-              <span className="font-semibold text-slate-700">No.</span>
-              <span className="bg-[#fef3c7] border border-amber-400 px-2.5 py-0.5 font-mono font-bold text-slate-900">
-                {savedInvoice?.voucher_number ?? (isStockJournal ? "SJ-AUTO" : isJournal ? "JRN-AUTO" : `${activeSeries.prefix}-AUTO`)}
-              </span>
-              {!isJournal && !isStockJournal && (
-                <>
-                  <select
-                    value={activeSeries.id}
-                    onChange={(e) => setSelectedSeriesId(e.target.value)}
-                    className="rounded border border-slate-400 bg-white px-2 py-0.5 text-xs font-medium text-slate-900"
-                  >
-                    {seriesOptions.map((s) => (
-                      <option key={s.id} value={s.id}>
-                        {s.name} ({s.prefix})
-                      </option>
-                    ))}
-                  </select>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setEditingSeriesId(null);
-                      setNewSeriesName("");
-                      setShowNewSeriesModal(true);
-                    }}
-                    className="text-[11px] font-semibold text-[#2b5c8f] hover:underline"
-                  >
-                    +New
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setEditingSeriesId(activeSeries.id);
-                      setNewSeriesName(activeSeries.name);
-                      setNewSeriesPrefix(activeSeries.prefix);
-                      setNewSeriesDocType(activeSeries.docType);
-                      setShowNewSeriesModal(true);
-                    }}
-                    className="text-[11px] font-semibold text-slate-600 hover:underline"
-                  >
-                    Alter
-                  </button>
-                </>
-              )}
+      {/* JOURNAL VOUCHER CLEAN MODE */}
+      {isJournal ? (
+        <div className="bg-white border border-slate-200 rounded-xl p-5 shadow-sm space-y-4">
+          <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-100 pb-3">
+            <div className="flex items-center gap-3">
+              <div>
+                <label className="block text-[11px] font-medium text-slate-500">Voucher Date</label>
+                <input
+                  type="date"
+                  value={postingDate}
+                  onChange={(e) => setPostingDate(e.target.value)}
+                  className="mt-0.5 rounded-lg border border-slate-200 px-3 py-1.5 text-xs font-medium"
+                />
+              </div>
+              <div>
+                <label className="block text-[11px] font-medium text-slate-500">Reference No.</label>
+                <input
+                  value={referenceNo}
+                  onChange={(e) => setReferenceNo(e.target.value)}
+                  placeholder="Optional ref..."
+                  className="mt-0.5 rounded-lg border border-slate-200 px-3 py-1.5 text-xs"
+                />
+              </div>
             </div>
-
-            <div className="flex items-center gap-2">
-              <span className="text-[11px] font-semibold text-slate-700">Date:</span>
-              <input
-                type="date"
-                value={postingDate}
-                onChange={(e) => setPostingDate(e.target.value)}
-                className="border border-slate-400 bg-white px-2 py-0.5 font-mono text-xs text-slate-900"
-              />
-            </div>
+            <button
+              type="button"
+              onClick={() => {
+                setEditingAccountId(null);
+                setNewLedgerName("");
+                setNewLedgerGroup("EXPENSE");
+                setShowNewLedgerModal("JV");
+              }}
+              className="rounded-lg border border-[#4c3cce]/30 bg-indigo-50 px-3 py-1.5 text-xs font-semibold text-[#4c3cce] hover:bg-indigo-100"
+            >
+              + Create Ledger
+            </button>
           </div>
 
-          {/* Row 2: Reference No. + Ref Date (exact Tally line) */}
-          <div className="flex flex-wrap items-center gap-4 text-[11px]">
-            <label className="flex items-center gap-2">
-              <span className="w-24 text-slate-700 font-medium">Reference No :</span>
-              <input
-                value={referenceNo}
-                onChange={(e) => setReferenceNo(e.target.value)}
-                placeholder="Optional Ref No."
-                className="w-36 border border-slate-300 bg-white px-2 py-0.5 text-xs"
-              />
-            </label>
-            <label className="flex items-center gap-2">
-              <span className="text-slate-700 font-medium">Date :</span>
-              <input
-                type="date"
-                value={referenceDate}
-                onChange={(e) => setReferenceDate(e.target.value)}
-                className="border border-slate-300 bg-white px-2 py-0.5 text-xs font-mono"
-              />
-            </label>
-            {alteringVoucher && (
-              <div className="ml-auto flex items-center gap-2 bg-amber-100 border border-amber-400 px-2 py-0.5 rounded text-amber-950 font-semibold">
-                Altering: {alteringVoucher.voucher_number}
-                <button type="button" onClick={() => onCancelAlter?.()} className="underline ml-1">
-                  Cancel
-                </button>
-              </div>
-            )}
-          </div>
-
-          {/* ===================== JOURNAL (F7) EXACT TALLY DR/CR LAYOUT ===================== */}
-          {isJournal ? (
-            <div className="space-y-2 border-t border-b border-[#b9c6a0] py-2">
-              <div className="grid grid-cols-12 bg-[#e8efda] border-b border-[#b9c6a0] px-2 py-1 font-bold text-slate-800">
-                <div className="col-span-1">Dr/Cr</div>
-                <div className="col-span-6">Particulars (Ledger A/c)</div>
-                <div className="col-span-2 text-right">Debit ₹</div>
-                <div className="col-span-2 text-right">Credit ₹</div>
-                <div className="col-span-1 text-center"></div>
-              </div>
-              {jvRows.map((jr) => {
-                const bal = trialBalance.find((t) => t.accountId === jr.accountId)?.netBalance ?? 0;
-                return (
-                  <div key={jr.id} className="grid grid-cols-12 gap-2 items-center px-2 py-1 border-b border-[#e2ead0]">
-                    <div className="col-span-1">
+          <div className="overflow-x-auto">
+            <table className="w-full text-sm">
+              <thead>
+                <tr className="bg-slate-50 text-left text-xs font-semibold text-slate-500 border-b border-slate-200">
+                  <th className="py-2.5 px-3 w-24">Dr / Cr</th>
+                  <th className="py-2.5 px-3">Ledger Account</th>
+                  <th className="py-2.5 px-3 text-right w-40">Debit (₹)</th>
+                  <th className="py-2.5 px-3 text-right w-40">Credit (₹)</th>
+                  <th className="py-2.5 px-3 w-12"></th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-100">
+                {jvRows.map((jr) => (
+                  <tr key={jr.id}>
+                    <td className="py-2 px-3">
                       <select
                         value={jr.side}
                         onChange={(e) =>
@@ -1704,13 +1475,13 @@ export function SalesInvoiceStudio({
                             prev.map((x) => (x.id === jr.id ? { ...x, side: e.target.value as "Dr" | "Cr" } : x))
                           )
                         }
-                        className="w-full border border-slate-400 bg-white px-1 py-1 font-bold"
+                        className="w-full rounded-lg border border-slate-200 px-2 py-1.5 text-xs font-bold"
                       >
                         <option value="Dr">Dr</option>
                         <option value="Cr">Cr</option>
                       </select>
-                    </div>
-                    <div className="col-span-6 space-y-0.5">
+                    </td>
+                    <td className="py-2 px-3">
                       <select
                         value={jr.accountId || accounts[0]?.id}
                         onChange={(e) =>
@@ -1718,7 +1489,7 @@ export function SalesInvoiceStudio({
                             prev.map((x) => (x.id === jr.id ? { ...x, accountId: e.target.value } : x))
                           )
                         }
-                        className="w-full border border-slate-400 bg-white px-2 py-1 font-semibold text-slate-900"
+                        className="w-full rounded-lg border border-slate-200 px-3 py-1.5 text-sm font-medium text-slate-800"
                       >
                         {accounts.map((a) => (
                           <option key={a.id} value={a.id}>
@@ -1726,13 +1497,8 @@ export function SalesInvoiceStudio({
                           </option>
                         ))}
                       </select>
-                      {f12ShowCurBalance && (
-                        <div className="text-[10px] italic text-slate-600 pl-1">
-                          Cur Bal: ₹{formatInr(Math.abs(bal))} {bal >= 0 ? "Dr" : "Cr"}
-                        </div>
-                      )}
-                    </div>
-                    <div className="col-span-2">
+                    </td>
+                    <td className="py-2 px-3 text-right">
                       {jr.side === "Dr" ? (
                         <input
                           type="number"
@@ -1743,13 +1509,13 @@ export function SalesInvoiceStudio({
                               prev.map((x) => (x.id === jr.id ? { ...x, amount: e.target.value } : x))
                             )
                           }
-                          className="w-full border border-amber-400 bg-[#fef3c7] px-2 py-1 text-right font-mono font-bold"
+                          className="w-full rounded-lg border border-slate-200 px-3 py-1.5 text-right font-mono text-sm"
                         />
                       ) : (
-                        <div className="text-right text-slate-400 font-mono">—</div>
+                        <span className="text-slate-300">—</span>
                       )}
-                    </div>
-                    <div className="col-span-2">
+                    </td>
+                    <td className="py-2 px-3 text-right">
                       {jr.side === "Cr" ? (
                         <input
                           type="number"
@@ -1760,787 +1526,1060 @@ export function SalesInvoiceStudio({
                               prev.map((x) => (x.id === jr.id ? { ...x, amount: e.target.value } : x))
                             )
                           }
-                          className="w-full border border-amber-400 bg-[#fef3c7] px-2 py-1 text-right font-mono font-bold"
+                          className="w-full rounded-lg border border-slate-200 px-3 py-1.5 text-right font-mono text-sm"
                         />
                       ) : (
-                        <div className="text-right text-slate-400 font-mono">—</div>
+                        <span className="text-slate-300">—</span>
                       )}
-                    </div>
-                    <div className="col-span-1 text-center">
+                    </td>
+                    <td className="py-2 px-3 text-center">
                       {jvRows.length > 2 && (
                         <button
                           type="button"
                           onClick={() => setJvRows((prev) => prev.filter((x) => x.id !== jr.id))}
-                          className="text-rose-600 hover:text-rose-800"
+                          className="text-slate-400 hover:text-rose-600"
                         >
-                          <Trash2 className="h-3.5 w-3.5" />
+                          <Trash2 className="h-4 w-4" />
                         </button>
                       )}
-                    </div>
-                  </div>
-                );
-              })}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
 
-              <div className="flex items-center justify-between pt-2 px-2">
-                <div className="flex gap-2">
+          <div className="flex flex-wrap items-center justify-between gap-3 pt-2 border-t border-slate-100">
+            <button
+              type="button"
+              onClick={() =>
+                setJvRows((prev) => [
+                  ...prev,
+                  { id: `jv_${Date.now()}`, side: "Dr", accountId: accounts[0]?.id ?? "", amount: "0", refNote: "" },
+                ])
+              }
+              className="rounded-lg border border-dashed border-[#4c3cce] px-3 py-1.5 text-xs font-semibold text-[#4c3cce] hover:bg-indigo-50"
+            >
+              + Add Dr/Cr Row
+            </button>
+            <div className="flex items-center gap-6 text-sm font-bold">
+              <span>Debit: ₹{formatInr(jvTotals.dr)}</span>
+              <span>Credit: ₹{formatInr(jvTotals.cr)}</span>
+              <span className={jvTotals.balanced ? "text-emerald-600" : "text-rose-600"}>
+                {jvTotals.balanced ? "Balanced" : "Unbalanced"}
+              </span>
+            </div>
+          </div>
+
+          <input
+            value={narration}
+            onChange={(e) => setNarration(e.target.value)}
+            placeholder="Journal narration / notes..."
+            className="w-full rounded-lg border border-slate-200 px-3 py-2 text-xs"
+          />
+
+          <div className="flex justify-end">
+            <button
+              type="button"
+              disabled={busy}
+              onClick={() => handleSaveInvoice(false)}
+              className="rounded-lg bg-[#4c3cce] px-5 py-2 text-sm font-semibold text-white hover:bg-[#3f31b8] disabled:opacity-50"
+            >
+              {busy ? "Saving..." : "Save Journal Voucher"}
+            </button>
+          </div>
+        </div>
+      ) : isStockJournal ? (
+        /* STOCK TRANSFER CLEAN MODE */
+        <div className="bg-white border border-slate-200 rounded-xl p-5 shadow-sm space-y-4">
+          <div className="flex items-center justify-between border-b border-slate-100 pb-3">
+            <div>
+              <h3 className="text-sm font-bold text-slate-900">Stock Transfer / Material Consumption</h3>
+              <p className="text-xs text-slate-500">Record raw material consumed on the left and finished stock produced on the right.</p>
+            </div>
+            <input
+              type="date"
+              value={postingDate}
+              onChange={(e) => setPostingDate(e.target.value)}
+              className="rounded-lg border border-slate-200 px-3 py-1.5 text-xs font-medium"
+            />
+          </div>
+
+          <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+            {/* Source */}
+            <div className="border border-slate-200 rounded-lg overflow-hidden">
+              <div className="bg-slate-50 px-3 py-2 text-xs font-bold text-slate-700 border-b border-slate-200">
+                Source (Consumed)
+              </div>
+              <div className="p-3 space-y-2">
+                {sjSourceRows.map((sr) => (
+                  <div key={sr.id} className="grid grid-cols-12 gap-2 items-center text-xs">
+                    <div className="col-span-6 space-y-1">
+                      <input
+                        value={sr.itemName}
+                        onChange={(e) =>
+                          setSjSourceRows((p) =>
+                            p.map((x) => (x.id === sr.id ? { ...x, itemName: e.target.value, itemId: "" } : x))
+                          )
+                        }
+                        placeholder="Item name..."
+                        className="w-full rounded border border-slate-200 px-2.5 py-1.5 font-medium"
+                      />
+                      {inventoryItems.length > 0 && (
+                        <select
+                          value={sr.itemId}
+                          onChange={(e) => {
+                            const it = inventoryItems.find((i) => i.id === e.target.value);
+                            if (it) {
+                              setSjSourceRows((p) =>
+                                p.map((x) =>
+                                  x.id === sr.id
+                                    ? { ...x, itemId: it.id, itemName: it.name, rate: String(it.avg_cost || 0), unit: it.unit }
+                                    : x
+                                )
+                              );
+                            }
+                          }}
+                          className="w-full rounded border border-slate-200 px-2 py-1 text-[11px] text-slate-600"
+                        >
+                          <option value="">Pick Stock Item...</option>
+                          {inventoryItems.map((it) => (
+                            <option key={it.id} value={it.id}>
+                              {it.name} ({Number(it.qty_on_hand)} {it.unit})
+                            </option>
+                          ))}
+                        </select>
+                      )}
+                    </div>
+                    <input
+                      type="number"
+                      step="0.01"
+                      value={sr.qty}
+                      onChange={(e) =>
+                        setSjSourceRows((p) => p.map((x) => (x.id === sr.id ? { ...x, qty: e.target.value } : x)))
+                      }
+                      placeholder="Qty"
+                      className="col-span-3 rounded border border-slate-200 px-2 py-1.5 text-right font-mono"
+                    />
+                    <input
+                      type="number"
+                      step="0.01"
+                      value={sr.rate}
+                      onChange={(e) =>
+                        setSjSourceRows((p) => p.map((x) => (x.id === sr.id ? { ...x, rate: e.target.value } : x)))
+                      }
+                      placeholder="Rate"
+                      className="col-span-3 rounded border border-slate-200 px-2 py-1.5 text-right font-mono"
+                    />
+                  </div>
+                ))}
+                <button
+                  type="button"
+                  onClick={() =>
+                    setSjSourceRows((p) => [
+                      ...p,
+                      { id: `sjs_${Date.now()}`, itemId: "", itemName: "", godown: "Main Location", qty: "1", rate: "0", unit: "pcs" },
+                    ])
+                  }
+                  className="text-xs font-semibold text-[#4c3cce] hover:underline"
+                >
+                  + Add Consumed Item
+                </button>
+              </div>
+            </div>
+
+            {/* Destination */}
+            <div className="border border-slate-200 rounded-lg overflow-hidden">
+              <div className="bg-slate-50 px-3 py-2 text-xs font-bold text-slate-700 border-b border-slate-200">
+                Destination (Produced)
+              </div>
+              <div className="p-3 space-y-2">
+                {sjDestRows.map((dr) => (
+                  <div key={dr.id} className="grid grid-cols-12 gap-2 items-center text-xs">
+                    <div className="col-span-6 space-y-1">
+                      <input
+                        value={dr.itemName}
+                        onChange={(e) =>
+                          setSjDestRows((p) =>
+                            p.map((x) => (x.id === dr.id ? { ...x, itemName: e.target.value, itemId: "" } : x))
+                          )
+                        }
+                        placeholder="Finished item..."
+                        className="w-full rounded border border-slate-200 px-2.5 py-1.5 font-medium"
+                      />
+                      {inventoryItems.length > 0 && (
+                        <select
+                          value={dr.itemId}
+                          onChange={(e) => {
+                            const it = inventoryItems.find((i) => i.id === e.target.value);
+                            if (it) {
+                              setSjDestRows((p) =>
+                                p.map((x) =>
+                                  x.id === dr.id
+                                    ? { ...x, itemId: it.id, itemName: it.name, rate: String(it.avg_cost || 0), unit: it.unit }
+                                    : x
+                                )
+                              );
+                            }
+                          }}
+                          className="w-full rounded border border-slate-200 px-2 py-1 text-[11px] text-slate-600"
+                        >
+                          <option value="">Pick Stock Item...</option>
+                          {inventoryItems.map((it) => (
+                            <option key={it.id} value={it.id}>
+                              {it.name} ({Number(it.qty_on_hand)} {it.unit})
+                            </option>
+                          ))}
+                        </select>
+                      )}
+                    </div>
+                    <input
+                      type="number"
+                      step="0.01"
+                      value={dr.qty}
+                      onChange={(e) =>
+                        setSjDestRows((p) => p.map((x) => (x.id === dr.id ? { ...x, qty: e.target.value } : x)))
+                      }
+                      placeholder="Qty"
+                      className="col-span-3 rounded border border-slate-200 px-2 py-1.5 text-right font-mono"
+                    />
+                    <input
+                      type="number"
+                      step="0.01"
+                      value={dr.rate}
+                      onChange={(e) =>
+                        setSjDestRows((p) => p.map((x) => (x.id === dr.id ? { ...x, rate: e.target.value } : x)))
+                      }
+                      placeholder="Rate"
+                      className="col-span-3 rounded border border-slate-200 px-2 py-1.5 text-right font-mono"
+                    />
+                  </div>
+                ))}
+                <button
+                  type="button"
+                  onClick={() =>
+                    setSjDestRows((p) => [
+                      ...p,
+                      { id: `sjd_${Date.now()}`, itemId: "", itemName: "", godown: "Main Location", qty: "1", rate: "0", unit: "pcs" },
+                    ])
+                  }
+                  className="text-xs font-semibold text-[#4c3cce] hover:underline"
+                >
+                  + Add Produced Item
+                </button>
+              </div>
+            </div>
+          </div>
+
+          <div className="flex justify-end">
+            <button
+              type="button"
+              disabled={busy}
+              onClick={() => handleSaveInvoice(false)}
+              className="rounded-lg bg-[#4c3cce] px-5 py-2 text-sm font-semibold text-white hover:bg-[#3f31b8] disabled:opacity-50"
+            >
+              {busy ? "Saving..." : "Save Stock Transfer"}
+            </button>
+          </div>
+        </div>
+      ) : (
+        /* ===================== MYBILLBOOK SALES & PURCHASE INVOICE BUILDER ===================== */
+        <>
+          {/* Card 1: Bill To Party + Invoice Metadata */}
+          <div className="bg-white border border-slate-200 rounded-xl shadow-sm grid grid-cols-1 lg:grid-cols-12 divide-y lg:divide-y-0 lg:divide-x divide-slate-200">
+            {/* Left: Bill To Party */}
+            <div className="lg:col-span-6 p-4 space-y-3">
+              <div className="flex items-center justify-between">
+                <span className="text-xs font-bold uppercase tracking-wider text-slate-500">
+                  {isSales ? "Bill To (Customer)" : "Bill From (Supplier)"}
+                </span>
+                <div className="flex items-center gap-2">
                   <button
                     type="button"
-                    onClick={() =>
-                      setJvRows((prev) => [
-                        ...prev,
-                        { id: `jv_${Date.now()}`, side: "Dr", accountId: accounts[0]?.id ?? "", amount: "0", refNote: "" },
-                      ])
-                    }
-                    className="rounded border border-[#2b5c8f] bg-white px-2.5 py-1 font-semibold text-[#2b5c8f] hover:bg-sky-50"
+                    onClick={() => {
+                      setEditingPartyId(null);
+                      setNewPartyName(partyQuery);
+                      setNewPartyType(isSales ? "CUSTOMER" : "VENDOR");
+                      setNewPartyPhone("");
+                      setNewPartyEmail("");
+                      setNewPartyGstin("");
+                      setNewPartyPan("");
+                      setShowNewPartyModal(true);
+                    }}
+                    className="inline-flex items-center gap-1 text-xs font-semibold text-[#4c3cce] hover:underline"
                   >
-                    + Add Dr/Cr Row
+                    <UserPlus className="h-3.5 w-3.5" /> + Add Party
                   </button>
+                  {selectedPartyId && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const p = parties.find((x) => x.id === selectedPartyId);
+                        if (!p) return;
+                        setEditingPartyId(p.id);
+                        setNewPartyName(p.name);
+                        setNewPartyType((p.party_type as typeof newPartyType) || "CUSTOMER");
+                        setNewPartyPhone(p.phone || "");
+                        setNewPartyEmail(p.email || "");
+                        setNewPartyGstin(p.gstin || "");
+                        setNewPartyPan(p.pan || "");
+                        setNewPartyBankName(p.bank_name || "");
+                        setNewPartyBankAcc(p.bank_account_no || "");
+                        setNewPartyBankIfsc(p.bank_ifsc || "");
+                        setShowNewPartyModal(true);
+                      }}
+                      className="text-xs font-medium text-slate-500 hover:text-slate-900"
+                    >
+                      Edit
+                    </button>
+                  )}
+                </div>
+              </div>
+
+              <div className="relative">
+                <input
+                  value={partyQuery}
+                  onFocus={() => setPartyDropdownOpen(true)}
+                  onChange={(e) => {
+                    setPartyQuery(e.target.value);
+                    setPartyName(e.target.value);
+                    setSelectedPartyId("");
+                    setPartyDropdownOpen(true);
+                  }}
+                  placeholder="Search party by name, mobile or GSTIN..."
+                  className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm font-medium text-slate-900 focus:border-[#4c3cce] focus:outline-none focus:ring-2 focus:ring-[#4c3cce]/15"
+                />
+
+                {partyDropdownOpen && (
+                  <div className="absolute left-0 right-0 top-full z-30 mt-1 rounded-xl border border-slate-200 bg-white shadow-xl max-h-60 overflow-y-auto">
+                    {filteredParties.map((p) => (
+                      <button
+                        key={p.id}
+                        type="button"
+                        onClick={() => selectExistingParty(p)}
+                        className="w-full text-left px-3 py-2 hover:bg-indigo-50 border-b border-slate-100 flex items-center justify-between"
+                      >
+                        <div>
+                          <div className="text-sm font-semibold text-slate-900">{p.name}</div>
+                          <div className="text-[11px] text-slate-500">
+                            {p.phone ? `${p.phone} • ` : ""}
+                            {p.gstin || "Unregistered"}
+                          </div>
+                        </div>
+                        <span className="text-[11px] font-medium text-[#4c3cce]">{p.party_type}</span>
+                      </button>
+                    ))}
+                    <div className="p-2 bg-slate-50 flex items-center justify-between">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setPartyDropdownOpen(false);
+                          setEditingPartyId(null);
+                          setNewPartyName(partyQuery);
+                          setShowNewPartyModal(true);
+                        }}
+                        className="text-xs font-bold text-[#4c3cce] hover:underline"
+                      >
+                        + Create {partyQuery ? `"${partyQuery}"` : "New Party"}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setPartyDropdownOpen(false)}
+                        className="text-xs text-slate-500"
+                      >
+                        Close
+                      </button>
+                    </div>
+                  </div>
+                )}
+              </div>
+
+              <div className="grid grid-cols-2 sm:grid-cols-3 gap-2 text-xs">
+                <div className="bg-slate-50 rounded-lg px-2.5 py-1.5 border border-slate-200">
+                  <div className="text-[10px] text-slate-500">Ledger Account</div>
+                  <select
+                    value={resolvedPartyGlId}
+                    onChange={(e) => setPartyGlId(e.target.value)}
+                    className="w-full bg-transparent font-semibold text-slate-800 focus:outline-none truncate"
+                  >
+                    {partyGroupAccounts.map((a) => (
+                      <option key={a.id} value={a.id}>
+                        {a.name}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+                <div className="bg-slate-50 rounded-lg px-2.5 py-1.5 border border-slate-200">
+                  <div className="text-[10px] text-slate-500">Current Balance</div>
+                  <div className="font-mono font-bold text-slate-900">
+                    ₹{formatInr(Math.abs(partyGlBalance))} {partyGlBalance >= 0 ? "Dr" : "Cr"}
+                  </div>
+                </div>
+                {isGstActive && (
+                  <div className="bg-slate-50 rounded-lg px-2.5 py-1.5 border border-slate-200">
+                    <div className="text-[10px] text-slate-500">Party GSTIN</div>
+                    <input
+                      value={partyGstin}
+                      onChange={(e) => setPartyGstin(e.target.value.toUpperCase())}
+                      placeholder="Unregistered"
+                      className="w-full bg-transparent font-mono font-semibold text-slate-800 uppercase focus:outline-none"
+                    />
+                  </div>
+                )}
+              </div>
+
+              <div>
+                <button
+                  type="button"
+                  onClick={() => setShowShipTo((v) => !v)}
+                  className="text-xs font-medium text-[#4c3cce] hover:underline"
+                >
+                  {showShipTo ? "− Hide Shipping Address" : "+ Add Shipping / Consignee Address"}
+                </button>
+                {showShipTo && (
+                  <div className="mt-2 grid grid-cols-1 sm:grid-cols-2 gap-2">
+                    <input
+                      value={consigneeName}
+                      onChange={(e) => setConsigneeName(e.target.value)}
+                      placeholder="Ship To Name"
+                      className="rounded-lg border border-slate-200 px-2.5 py-1.5 text-xs"
+                    />
+                    <input
+                      value={consigneeGstin}
+                      onChange={(e) => setConsigneeGstin(e.target.value.toUpperCase())}
+                      placeholder="Ship To GSTIN"
+                      className="rounded-lg border border-slate-200 px-2.5 py-1.5 text-xs font-mono uppercase"
+                    />
+                    <input
+                      value={consigneeAddress}
+                      onChange={(e) => setConsigneeAddress(e.target.value)}
+                      placeholder="Delivery Address & Pincode"
+                      className="sm:col-span-2 rounded-lg border border-slate-200 px-2.5 py-1.5 text-xs"
+                    />
+                  </div>
+                )}
+              </div>
+            </div>
+
+            {/* Right: Invoice Meta */}
+            <div className="lg:col-span-6 p-4 grid grid-cols-2 sm:grid-cols-3 gap-3 text-xs">
+              <div>
+                <label className="block text-[11px] font-medium text-slate-500 mb-1">Invoice Prefix / Series</label>
+                <div className="flex gap-1">
+                  <select
+                    value={activeSeries.id}
+                    onChange={(e) => setSelectedSeriesId(e.target.value)}
+                    className="w-full rounded-lg border border-slate-300 px-2 py-1.5 font-medium text-slate-800"
+                  >
+                    {seriesOptions.map((s) => (
+                      <option key={s.id} value={s.id}>
+                        {s.prefix} — {s.name}
+                      </option>
+                    ))}
+                  </select>
+                  <button
+                    type="button"
+                    onClick={() => setShowNewSeriesModal(true)}
+                    className="rounded-lg border border-slate-300 px-2 text-[#4c3cce] font-bold"
+                    title="New Prefix"
+                  >
+                    +
+                  </button>
+                </div>
+              </div>
+
+              <div>
+                <label className="block text-[11px] font-medium text-slate-500 mb-1">Invoice Number</label>
+                <div className="rounded-lg border border-slate-200 bg-slate-50 px-3 py-1.5 font-mono font-bold text-slate-900">
+                  {savedInvoice?.voucher_number ?? `${activeSeries.prefix}-AUTO`}
+                </div>
+              </div>
+
+              <div>
+                <label className="block text-[11px] font-medium text-slate-500 mb-1">Invoice Date</label>
+                <input
+                  type="date"
+                  value={postingDate}
+                  onChange={(e) => setPostingDate(e.target.value)}
+                  className="w-full rounded-lg border border-slate-300 px-2.5 py-1.5 font-mono"
+                />
+              </div>
+
+              <div>
+                <label className="block text-[11px] font-medium text-slate-500 mb-1">Payment Terms (Days)</label>
+                <input
+                  type="number"
+                  value={paymentTermsDays}
+                  onChange={(e) => setPaymentTermsDays(e.target.value)}
+                  className="w-full rounded-lg border border-slate-300 px-2.5 py-1.5 font-mono"
+                />
+              </div>
+
+              <div>
+                <label className="block text-[11px] font-medium text-slate-500 mb-1">Due Date</label>
+                <div className="rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1.5 font-mono text-slate-700">
+                  {dueDate}
+                </div>
+              </div>
+
+              <div>
+                <label className="block text-[11px] font-medium text-slate-500 mb-1">Place of Supply</label>
+                <select
+                  value={supplyMode}
+                  onChange={(e) => setSupplyMode(e.target.value as typeof supplyMode)}
+                  className="w-full rounded-lg border border-slate-300 px-2 py-1.5 font-medium"
+                >
+                  <option value="AUTO">Auto ({isInterState ? "IGST" : "CGST+SGST"})</option>
+                  <option value="INTRA">Local (CGST + SGST)</option>
+                  <option value="INTER">Interstate (IGST)</option>
+                </select>
+              </div>
+
+              <div className="col-span-2 sm:col-span-3">
+                <div className="flex items-center justify-between mb-1">
+                  <label className="text-[11px] font-medium text-slate-500">
+                    {isSales ? "Primary Sales Ledger Account" : "Primary Purchase Ledger Account"}
+                  </label>
                   <button
                     type="button"
                     onClick={() => {
                       setEditingAccountId(null);
                       setNewLedgerName("");
-                      setNewLedgerGroup("EXPENSE");
-                      setNewLedgerSubGroup("Indirect Expenses");
-                      setShowNewLedgerModal("JV");
+                      setNewLedgerGroup(isSales ? "REVENUE" : "EXPENSE");
+                      setShowNewLedgerModal("MAIN");
                     }}
-                    className="rounded border border-slate-400 bg-white px-2.5 py-1 font-semibold text-slate-800 hover:bg-slate-50"
+                    className="text-[11px] font-semibold text-[#4c3cce] hover:underline"
                   >
-                    + Alt+C: Create Ledger
+                    + Create Ledger
                   </button>
                 </div>
-                <div className="flex items-center gap-6 font-mono font-bold text-sm">
-                  <span className="border-t-2 border-b-2 border-slate-700 px-3 py-0.5">
-                    Dr: ₹{formatInr(jvTotals.dr)}
-                  </span>
-                  <span className="border-t-2 border-b-2 border-slate-700 px-3 py-0.5">
-                    Cr: ₹{formatInr(jvTotals.cr)}
-                  </span>
-                </div>
+                <select
+                  value={resolvedMainLedgerId}
+                  onChange={(e) => setMainLedgerId(e.target.value)}
+                  className="w-full rounded-lg border border-slate-300 px-2.5 py-1.5 font-semibold text-slate-800"
+                >
+                  {primaryGroupAccounts.map((a) => (
+                    <option key={a.id} value={a.id}>
+                      {a.name} ({a.gl_code})
+                    </option>
+                  ))}
+                </select>
               </div>
             </div>
-          ) : isStockJournal ? (
-            /* ===================== STOCK JOURNAL (TRANSFER OF MATERIALS) TWO-PANE LAYOUT ===================== */
-            <div className="space-y-3 border-t border-b border-[#b9c6a0] py-2.5">
-              <div className="text-center font-bold underline text-slate-800 text-xs">
-                Transfer of Materials
-              </div>
-              <div className="grid grid-cols-1 lg:grid-cols-2 border border-[#8fa078] bg-[#f8fbf0]">
-                {/* Left Pane: Source (Consumption) */}
-                <div className="border-b lg:border-b-0 lg:border-r border-[#8fa078]">
-                  <div className="bg-[#e9f0da] border-b border-[#8fa078] py-1 px-2 text-center font-bold text-slate-900">
-                    Source (Consumption)
-                  </div>
-                  <div className="grid grid-cols-12 bg-[#eef4e1] border-b border-[#b9c6a0] px-2 py-1 text-[11px] font-bold text-slate-800">
-                    <div className="col-span-4">Name of Item</div>
-                    <div className="col-span-2">Godown</div>
-                    <div className="col-span-2 text-right">Qty</div>
-                    <div className="col-span-2 text-right">Rate</div>
-                    <div className="col-span-2 text-right">Amount</div>
-                  </div>
-                  <div className="divide-y divide-[#e2ead0]">
-                    {sjSourceRows.map((sr) => {
-                      const rowAmt = (Number(sr.qty) || 0) * (Number(sr.rate) || 0);
-                      return (
-                        <div key={sr.id} className="grid grid-cols-12 gap-1 items-center px-2 py-1">
-                          <div className="col-span-4 space-y-0.5">
-                            <input
-                              value={sr.itemName}
-                              onChange={(e) =>
-                                setSjSourceRows((prev) =>
-                                  prev.map((x) => (x.id === sr.id ? { ...x, itemName: e.target.value, itemId: "" } : x))
-                                )
-                              }
-                              placeholder="Consumed item..."
-                              className="w-full border border-amber-400 bg-[#fef3c7] px-1.5 py-0.5 text-[11px] font-semibold"
-                            />
-                            {inventoryItems.length > 0 && (
-                              <select
-                                value={sr.itemId}
-                                onChange={(e) => {
-                                  const it = inventoryItems.find((i) => i.id === e.target.value);
-                                  if (it) {
-                                    setSjSourceRows((prev) =>
-                                      prev.map((x) =>
-                                        x.id === sr.id
-                                          ? {
-                                              ...x,
-                                              itemId: it.id,
-                                              itemName: it.name,
-                                              rate: String(it.avg_cost || 0),
-                                              unit: it.unit || "pcs",
-                                            }
-                                          : x
-                                      )
-                                    );
-                                  }
-                                }}
-                                className="w-full border border-slate-300 bg-white px-1 py-0.5 text-[10px]"
-                              >
-                                <option value="">Pick Stock Item...</option>
-                                {inventoryItems.map((it) => (
-                                  <option key={it.id} value={it.id}>
-                                    {it.name} ({Number(it.qty_on_hand)} {it.unit})
-                                  </option>
-                                ))}
-                              </select>
-                            )}
-                          </div>
-                          <input
-                            value={sr.godown}
-                            onChange={(e) =>
-                              setSjSourceRows((prev) =>
-                                prev.map((x) => (x.id === sr.id ? { ...x, godown: e.target.value } : x))
-                              )
-                            }
-                            className="col-span-2 border border-slate-300 bg-white px-1 py-0.5 text-[11px]"
-                          />
-                          <input
-                            type="number"
-                            step="0.01"
-                            value={sr.qty}
-                            onChange={(e) =>
-                              setSjSourceRows((prev) =>
-                                prev.map((x) => (x.id === sr.id ? { ...x, qty: e.target.value } : x))
-                              )
-                            }
-                            className="col-span-2 border border-slate-300 bg-white px-1 py-0.5 text-right font-mono text-[11px]"
-                          />
-                          <input
-                            type="number"
-                            step="0.01"
-                            value={sr.rate}
-                            onChange={(e) =>
-                              setSjSourceRows((prev) =>
-                                prev.map((x) => (x.id === sr.id ? { ...x, rate: e.target.value } : x))
-                              )
-                            }
-                            className="col-span-2 border border-slate-300 bg-white px-1 py-0.5 text-right font-mono text-[11px]"
-                          />
-                          <div className="col-span-2 text-right font-mono text-[11px] font-semibold">
-                            {formatInr(rowAmt)}
-                          </div>
-                        </div>
-                      );
-                    })}
-                  </div>
-                  <div className="flex items-center justify-between px-2 py-1.5 bg-[#eef4e1] border-t border-[#b9c6a0] text-[11px]">
-                    <button
-                      type="button"
-                      onClick={() =>
-                        setSjSourceRows((prev) => [
-                          ...prev,
-                          { id: `sjs_${Date.now()}`, itemId: "", itemName: "", godown: "Main Location", qty: "1", rate: "0", unit: "pcs" },
-                        ])
-                      }
-                      className="text-[#2b5c8f] font-semibold hover:underline"
-                    >
-                      + Add Source Item
-                    </button>
-                    <span className="font-mono font-bold">Total Out: ₹{formatInr(sjTotals.sourceTotal)}</span>
-                  </div>
-                </div>
+          </div>
 
-                {/* Right Pane: Destination (Production) */}
-                <div>
-                  <div className="bg-[#e9f0da] border-b border-[#8fa078] py-1 px-2 text-center font-bold text-slate-900">
-                    Destination (Production)
-                  </div>
-                  <div className="grid grid-cols-12 bg-[#eef4e1] border-b border-[#b9c6a0] px-2 py-1 text-[11px] font-bold text-slate-800">
-                    <div className="col-span-4">Name of Item</div>
-                    <div className="col-span-2">Godown</div>
-                    <div className="col-span-2 text-right">Qty</div>
-                    <div className="col-span-2 text-right">Rate</div>
-                    <div className="col-span-2 text-right">Amount</div>
-                  </div>
-                  <div className="divide-y divide-[#e2ead0]">
-                    {sjDestRows.map((dr) => {
-                      const rowAmt = (Number(dr.qty) || 0) * (Number(dr.rate) || 0);
-                      return (
-                        <div key={dr.id} className="grid grid-cols-12 gap-1 items-center px-2 py-1">
-                          <div className="col-span-4 space-y-0.5">
-                            <input
-                              value={dr.itemName}
-                              onChange={(e) =>
-                                setSjDestRows((prev) =>
-                                  prev.map((x) => (x.id === dr.id ? { ...x, itemName: e.target.value, itemId: "" } : x))
-                                )
-                              }
-                              placeholder="Produced item..."
-                              className="w-full border border-slate-300 bg-white px-1.5 py-0.5 text-[11px] font-semibold"
-                            />
-                            {inventoryItems.length > 0 && (
-                              <select
-                                value={dr.itemId}
-                                onChange={(e) => {
-                                  const it = inventoryItems.find((i) => i.id === e.target.value);
-                                  if (it) {
-                                    setSjDestRows((prev) =>
-                                      prev.map((x) =>
-                                        x.id === dr.id
-                                          ? {
-                                              ...x,
-                                              itemId: it.id,
-                                              itemName: it.name,
-                                              rate: String(it.avg_cost || 0),
-                                              unit: it.unit || "pcs",
-                                            }
-                                          : x
-                                      )
-                                    );
-                                  }
-                                }}
-                                className="w-full border border-slate-300 bg-white px-1 py-0.5 text-[10px]"
-                              >
-                                <option value="">Pick Stock Item...</option>
-                                {inventoryItems.map((it) => (
-                                  <option key={it.id} value={it.id}>
-                                    {it.name} ({Number(it.qty_on_hand)} {it.unit})
-                                  </option>
-                                ))}
-                              </select>
-                            )}
-                          </div>
-                          <input
-                            value={dr.godown}
-                            onChange={(e) =>
-                              setSjDestRows((prev) =>
-                                prev.map((x) => (x.id === dr.id ? { ...x, godown: e.target.value } : x))
-                              )
-                            }
-                            className="col-span-2 border border-slate-300 bg-white px-1 py-0.5 text-[11px]"
-                          />
-                          <input
-                            type="number"
-                            step="0.01"
-                            value={dr.qty}
-                            onChange={(e) =>
-                              setSjDestRows((prev) =>
-                                prev.map((x) => (x.id === dr.id ? { ...x, qty: e.target.value } : x))
-                              )
-                            }
-                            className="col-span-2 border border-slate-300 bg-white px-1 py-0.5 text-right font-mono text-[11px]"
-                          />
-                          <input
-                            type="number"
-                            step="0.01"
-                            value={dr.rate}
-                            onChange={(e) =>
-                              setSjDestRows((prev) =>
-                                prev.map((x) => (x.id === dr.id ? { ...x, rate: e.target.value } : x))
-                              )
-                            }
-                            className="col-span-2 border border-slate-300 bg-white px-1 py-0.5 text-right font-mono text-[11px]"
-                          />
-                          <div className="col-span-2 text-right font-mono text-[11px] font-semibold">
-                            {formatInr(rowAmt)}
-                          </div>
-                        </div>
-                      );
-                    })}
-                  </div>
-                  <div className="flex items-center justify-between px-2 py-1.5 bg-[#eef4e1] border-t border-[#b9c6a0] text-[11px]">
-                    <button
-                      type="button"
-                      onClick={() =>
-                        setSjDestRows((prev) => [
-                          ...prev,
-                          { id: `sjd_${Date.now()}`, itemId: "", itemName: "", godown: "Main Location", qty: "1", rate: "0", unit: "pcs" },
-                        ])
-                      }
-                      className="text-[#2b5c8f] font-semibold hover:underline"
-                    >
-                      + Add Dest Item
-                    </button>
-                    <span className="font-mono font-bold">Total In: ₹{formatInr(sjTotals.destTotal)}</span>
-                  </div>
-                </div>
-              </div>
+          {/* Card 2: Wide Clean Items / Services Table (Full Visibility on Item Names!) */}
+          <div className="bg-white border border-slate-200 rounded-xl shadow-sm overflow-visible">
+            <div className="px-4 py-3 border-b border-slate-200 flex items-center justify-between">
+              <h3 className="text-xs font-bold uppercase tracking-wider text-slate-500">
+                Items / Services
+              </h3>
+              <button
+                type="button"
+                onClick={() => {
+                  setNewItemSku("");
+                  setNewItemName("");
+                  setNewItemHsn("8471");
+                  setNewItemGstRate("18");
+                  setNewItemUnit("pcs");
+                  setNewItemRate("0");
+                  setNewItemOpeningQty("0");
+                  setShowNewStockItemModal(true);
+                }}
+                className="text-xs font-semibold text-[#4c3cce] hover:underline"
+              >
+                + Create Stock Item
+              </button>
             </div>
-          ) : (
-            /* ===================== SALES (F8) & PURCHASE (F9) EXACT TALLY HEADER ===================== */
-            <>
-              <div className="space-y-2 border-b border-[#b9c6a0] pb-3">
-                {/* Party A/c name */}
-                <div className="relative grid grid-cols-12 items-start gap-2">
-                  <div className="col-span-12 sm:col-span-3 font-semibold text-slate-800 pt-1">
-                    Party A/c name :
-                  </div>
-                  <div className="col-span-12 sm:col-span-9 space-y-1">
-                    <div className="flex flex-wrap items-center gap-2">
-                      <input
-                        value={partyQuery}
-                        onFocus={() => setPartyDropdownOpen(true)}
-                        onChange={(e) => {
-                          setPartyQuery(e.target.value);
-                          setPartyName(e.target.value);
-                          setSelectedPartyId("");
-                          setPartyDropdownOpen(true);
-                        }}
-                        placeholder="Type party name, phone or GSTIN (pick or create)..."
-                        className="flex-1 min-w-[210px] border border-amber-400 bg-[#fef3c7] px-2.5 py-1 font-semibold text-slate-900"
-                      />
-                      <button
-                        type="button"
-                        onClick={openCreatePartyModal}
-                        className="rounded border border-[#2b5c8f] bg-white px-2 py-1 text-[11px] font-semibold text-[#2b5c8f] hover:bg-sky-50 flex items-center gap-1"
-                      >
-                        <UserPlus className="h-3 w-3" /> Alt+C: Create Party
-                      </button>
-                      {selectedPartyId && (
-                        <button
-                          type="button"
-                          onClick={openEditSelectedPartyModal}
-                          className="rounded border border-slate-400 bg-white px-2 py-1 text-[11px] font-semibold text-slate-700 hover:bg-slate-100"
-                        >
-                          Modify
-                        </button>
-                      )}
-                      {f12ProvideBuyer && (
-                        <button
-                          type="button"
-                          onClick={() => setShowPartyDetailsModal(true)}
-                          className="text-[11px] font-semibold text-[#2b5c8f] hover:underline"
-                        >
-                          Party Details
-                        </button>
-                      )}
-                      {f12ProvideDispatch && (
-                        <button
-                          type="button"
-                          onClick={() => setShowDispatchModal(true)}
-                          className="text-[11px] font-semibold text-amber-800 hover:underline"
-                        >
-                          Dispatch Details
-                        </button>
-                      )}
-                    </div>
 
-                    {partyDropdownOpen && (
-                      <div className="absolute right-0 top-full z-30 mt-0.5 w-80 border border-[#2b5c8f] bg-[#eef5fc] shadow-2xl text-xs">
-                        <div className="bg-[#2b5c8f] text-white px-2.5 py-1 font-bold flex items-center justify-between">
-                          <span>List of Ledger Accounts</span>
-                          <button
-                            type="button"
-                            onClick={() => setPartyDropdownOpen(false)}
-                            className="text-[10px] underline"
-                          >
-                            Esc
-                          </button>
-                        </div>
-                        <div className="flex justify-end gap-3 px-2.5 py-1 border-b border-[#c5daef] bg-[#e2effb] text-[11px] font-semibold text-[#103057]">
-                          <button
-                            type="button"
-                            onClick={() => {
-                              setPartyDropdownOpen(false);
-                              openCreatePartyModal();
+            <div className="overflow-x-auto">
+              <table className="w-full text-sm">
+                <thead>
+                  <tr className="bg-slate-50 border-b border-slate-200 text-xs font-semibold text-slate-600">
+                    <th className="py-2.5 px-3 text-center w-10">NO</th>
+                    <th className="py-2.5 px-3 text-left min-w-[280px]">ITEMS / SERVICES</th>
+                    {isGstActive && <th className="py-2.5 px-2 text-center w-28">HSN / SAC</th>}
+                    <th className="py-2.5 px-2 text-right w-24">QTY</th>
+                    <th className="py-2.5 px-2 text-center w-20">UNIT</th>
+                    <th className="py-2.5 px-2 text-right w-32">PRICE / ITEM (₹)</th>
+                    {isGstActive && <th className="py-2.5 px-2 text-center w-24">TAX</th>}
+                    <th className="py-2.5 px-3 text-right w-32">AMOUNT (₹)</th>
+                    <th className="py-2.5 px-2 w-16"></th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100">
+                  {computed.rowDetails.map((r, index) => (
+                    <tr key={r.id} className="hover:bg-slate-50/70 align-top">
+                      <td className="py-3 px-3 text-center text-xs font-semibold text-slate-400">
+                        {index + 1}
+                      </td>
+                      <td className="py-2 px-3 relative">
+                        <div className="flex items-center gap-1.5">
+                          <input
+                            value={r.description}
+                            onFocus={() => setActiveItemPickerRowId(r.id)}
+                            onChange={(e) => {
+                              updateRow(r.id, { description: e.target.value });
+                              setActiveItemPickerRowId(r.id);
                             }}
-                            className="hover:underline"
-                          >
-                            Create {partyQuery ? `("${partyQuery}")` : ""}
-                          </button>
-                          <span>({filteredParties.length} ▲)</span>
-                        </div>
-                        <div className="max-h-56 overflow-y-auto">
-                          {filteredParties.map((p) => (
-                            <button
-                              key={p.id}
-                              type="button"
-                              onClick={() => selectExistingParty(p)}
-                              className="w-full text-left px-3 py-1 hover:bg-[#fbbf24] hover:text-slate-950 border-b border-[#dbe8f5]"
-                            >
-                              <div className="font-semibold text-slate-900">{p.name}</div>
-                              <div className="text-[10px] text-slate-600">
-                                {p.gstin || "Unregistered"} {p.phone ? `• ${p.phone}` : ""}
-                              </div>
-                            </button>
-                          ))}
-                        </div>
-                      </div>
-                    )}
-
-                    <div className="flex flex-wrap items-center gap-4 text-[11px] text-slate-600">
-                      {f12ShowCurBalance && (
-                        <span className="italic">
-                          Current balance : <strong className="font-mono text-slate-800">₹{formatInr(Math.abs(partyGlBalance))} {partyGlBalance >= 0 ? "Dr" : "Cr"}</strong>
-                        </span>
-                      )}
-                      <span>
-                        GSTIN: <strong className="font-mono text-slate-900">{partyGstin || "Unregistered"}</strong>
-                      </span>
-                      <span>
-                        POS: <strong className="text-slate-900">{placeOfSupplyLabel}</strong> ({isInterState ? "IGST" : "CGST+SGST"})
-                      </span>
-                      <select
-                        value={resolvedPartyGlId}
-                        onChange={(e) => setPartyGlId(e.target.value)}
-                        className="border border-slate-300 bg-white px-1.5 py-0.5 text-[11px]"
-                      >
-                        {partyGroupAccounts.map((a) => (
-                          <option key={a.id} value={a.id}>
-                            A/c: {a.name} ({a.gl_code})
-                          </option>
-                        ))}
-                      </select>
-                    </div>
-                  </div>
-                </div>
-
-                {/* Sales ledger / Purchase ledger */}
-                <div className="grid grid-cols-12 items-start gap-2">
-                  <div className="col-span-12 sm:col-span-3 font-semibold text-slate-800 pt-1">
-                    {isSales ? "Sales ledger :" : "Purchase ledger :"}
-                  </div>
-                  <div className="col-span-12 sm:col-span-9 space-y-1">
-                    <div className="flex flex-wrap items-center gap-2">
-                      <select
-                        value={resolvedMainLedgerId}
-                        onChange={(e) => setMainLedgerId(e.target.value)}
-                        className="flex-1 min-w-[210px] border border-slate-400 bg-white px-2.5 py-1 font-semibold text-slate-900"
-                      >
-                        {primaryGroupAccounts.map((a) => (
-                          <option key={a.id} value={a.id}>
-                            {a.name} ({a.gl_code})
-                          </option>
-                        ))}
-                      </select>
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setEditingAccountId(null);
-                          setNewLedgerName("");
-                          setNewLedgerCode("");
-                          setNewLedgerOpening("0");
-                          setNewLedgerGroup(isSales ? "REVENUE" : "EXPENSE");
-                          setNewLedgerSubGroup(isSales ? "Sales Accounts" : "Purchase Accounts");
-                          setShowNewLedgerModal("MAIN");
-                        }}
-                        className="rounded border border-[#2b5c8f] bg-white px-2 py-1 text-[11px] font-semibold text-[#2b5c8f] hover:bg-sky-50"
-                      >
-                        + Create Ledger
-                      </button>
-                      {resolvedMainLedgerId && (
-                        <button
-                          type="button"
-                          onClick={() => openEditLedgerModal("MAIN", resolvedMainLedgerId)}
-                          className="rounded border border-slate-400 bg-white px-2 py-1 text-[11px] font-semibold text-slate-700 hover:bg-slate-100"
-                        >
-                          Modify
-                        </button>
-                      )}
-                    </div>
-                    {f12ShowCurBalance && (
-                      <div className="text-[11px] italic text-slate-600">
-                        Current balance : <strong className="font-mono text-slate-800">₹{formatInr(Math.abs(mainLedgerBalance))} {mainLedgerBalance >= 0 ? "Dr" : "Cr"}</strong>
-                      </div>
-                    )}
-                  </div>
-                </div>
-              </div>
-
-              {/* Clean Spacious Tally 7-Column Item Table (Matches Screenshot 49a243d4 / 10646332!) */}
-              <div className="overflow-x-auto">
-                <table className="w-full border-collapse text-xs">
-                  <thead>
-                    <tr className="border-t border-b border-[#8fa078] bg-[#e9f0da] text-slate-900">
-                      <th className="py-1.5 px-2 text-left font-bold">Name of Item</th>
-                      <th className="py-1.5 px-2 text-center font-bold w-24">HSN/SAC</th>
-                      <th className="py-1.5 px-2 text-center font-bold w-20">GST %</th>
-                      <th className="py-1.5 px-2 text-right font-bold w-20">Quantity</th>
-                      <th className="py-1.5 px-2 text-right font-bold w-24">
-                        {f12RateInclusiveTax ? "Incl. Rate" : "Rate"}
-                      </th>
-                      <th className="py-1.5 px-2 text-center font-bold w-16">per</th>
-                      <th className="py-1.5 px-2 text-right font-bold w-28">Amount ₹</th>
-                      <th className="py-1.5 px-1 w-8"></th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {computed.rowDetails.map((r) => (
-                      <tr key={r.id} className="border-b border-[#e2ead0] hover:bg-[#edf4dc]">
-                        <td className="py-1.5 px-2 space-y-1 relative">
-                          <div className="flex items-center gap-1">
-                            <input
-                              value={r.description}
-                              onFocus={() => setActiveItemPickerRowId(r.id)}
-                              onChange={(e) => {
-                                updateRow(r.id, { description: e.target.value });
-                                setActiveItemPickerRowId(r.id);
-                              }}
-                              onKeyDown={(e) => {
-                                if (e.key === "Escape") setActiveItemPickerRowId(null);
-                                if (e.key === "Enter") {
-                                  e.preventDefault();
-                                  setActiveItemPickerRowId(null);
-                                  openItemGstVerifyPopup(r.id);
-                                }
-                              }}
-                              placeholder="Enter Stock Item or Service name..."
-                              className="w-full border border-slate-300 bg-white px-2 py-1 font-semibold text-slate-900"
-                            />
+                            placeholder="Type or pick item / service name..."
+                            className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm font-medium text-slate-900 focus:border-[#4c3cce] focus:outline-none focus:ring-2 focus:ring-[#4c3cce]/15"
+                          />
+                          {isGstActive && (
                             <button
                               type="button"
-                              title="AI Suggest HSN & GST"
                               onClick={() => suggestHsnForRow(r)}
-                              className="border border-emerald-600/40 bg-emerald-50 px-1.5 py-1 text-emerald-800 hover:bg-emerald-100"
+                              title="AI Suggest HSN & GST"
+                              className="shrink-0 rounded-lg border border-slate-200 bg-slate-50 p-2 text-[#4c3cce] hover:bg-indigo-50"
                             >
-                              <Wand2 className="h-3.5 w-3.5" />
+                              <Wand2 className="h-4 w-4" />
                             </button>
-                          </div>
+                          )}
+                        </div>
 
-                          {activeItemPickerRowId === r.id && (
-                            <div className="absolute left-2 top-9 z-40 w-[500px] max-w-[90vw] border border-[#2b5c8f] bg-[#eef5fc] shadow-2xl text-[11px]">
-                              <div className="bg-[#2b5c8f] text-white px-2.5 py-1 font-bold flex items-center justify-between">
-                                <span>List of Stock Items</span>
-                                <div className="flex items-center gap-2">
-                                  <button
-                                    type="button"
-                                    onClick={() => {
-                                      setNewItemSku("");
-                                      setNewItemName(r.description);
-                                      setNewItemHsn(r.hsnCode || "8471");
-                                      setNewItemGstRate(r.gstRate || "18");
-                                      setNewItemUnit(r.unit || "pcs");
-                                      setNewItemRate(r.rate || "0");
-                                      setNewItemOpeningQty("0");
-                                      setShowNewStockItemModal(true);
-                                    }}
-                                    className="bg-amber-400 text-slate-950 px-1.5 py-0.5 rounded-sm font-bold"
-                                  >
-                                    + Alt+C: Create Item
-                                  </button>
-                                  <button
-                                    type="button"
-                                    onClick={() => setActiveItemPickerRowId(null)}
-                                    className="underline"
-                                  >
-                                    Close
-                                  </button>
-                                </div>
-                              </div>
-                              <div className="grid grid-cols-12 px-2.5 py-1 border-b border-[#b8d1eb] bg-[#e2effb] font-bold text-[#103057]">
-                                <span className="col-span-5">ItemName</span>
-                                <span className="col-span-2 text-right">GSTRate</span>
-                                <span className="col-span-2 text-center">HSN/SAC</span>
-                                <span className="col-span-3 text-right">CL Qty / Cost</span>
-                              </div>
-                              <div className="max-h-48 overflow-y-auto">
-                                {inventoryItems
-                                  .filter(
-                                    (it) =>
-                                      !r.description.trim() ||
-                                      it.name.toLowerCase().includes(r.description.trim().toLowerCase()) ||
-                                      it.sku.toLowerCase().includes(r.description.trim().toLowerCase())
-                                  )
-                                  .map((it) => (
-                                    <button
-                                      key={it.id}
-                                      type="button"
-                                      onClick={() => {
-                                        updateRow(r.id, {
-                                          description: it.name,
-                                          hsnCode: it.hsn_code || "8471",
-                                          hsnDescription: it.description || it.name,
-                                          unit: it.unit || "pcs",
-                                          rate: String(it.avg_cost || 0),
-                                          gstRate: String(it.gst_rate || 18),
-                                          rateSource: "As per Masters/Company",
-                                        });
-                                        setActiveItemPickerRowId(null);
-                                        if (f12PopupGstOnItem) {
-                                          openItemGstVerifyPopup(r.id);
-                                        }
-                                      }}
-                                      className="w-full grid grid-cols-12 px-2.5 py-1 text-left border-b border-[#dbe8f5] hover:bg-[#fbbf24] text-[#103057]"
-                                    >
-                                      <span className="col-span-5 font-semibold truncate">{it.name}</span>
-                                      <span className="col-span-2 text-right font-mono">{Number(it.gst_rate)}%</span>
-                                      <span className="col-span-2 text-center font-mono">{it.hsn_code}</span>
-                                      <span className="col-span-3 text-right font-mono italic">
-                                        {Number(it.qty_on_hand)} {it.unit} @ ₹{Number(it.avg_cost)}
-                                      </span>
-                                    </button>
-                                  ))}
-                                {inventoryItems.length === 0 && (
-                                  <div className="px-3 py-2 text-slate-500 italic">
-                                    No stock items yet — click &quot;+ Alt+C: Create Item&quot; to add one.
-                                  </div>
-                                )}
+                        {activeItemPickerRowId === r.id && (
+                          <div className="absolute left-3 right-3 top-12 z-40 rounded-xl border border-slate-200 bg-white shadow-2xl text-xs">
+                            <div className="flex items-center justify-between px-3 py-2 border-b border-slate-100 bg-slate-50 rounded-t-xl">
+                              <span className="font-bold text-slate-700">Stock Items</span>
+                              <div className="flex items-center gap-3">
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    setNewItemSku("");
+                                    setNewItemName(r.description);
+                                    setNewItemHsn(r.hsnCode || "8471");
+                                    setNewItemGstRate(r.gstRate || "18");
+                                    setNewItemUnit(r.unit || "pcs");
+                                    setNewItemRate(r.rate || "0");
+                                    setShowNewStockItemModal(true);
+                                  }}
+                                  className="font-bold text-[#4c3cce] hover:underline"
+                                >
+                                  + Create New Item
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => setActiveItemPickerRowId(null)}
+                                  className="text-slate-500 hover:text-slate-800"
+                                >
+                                  Close
+                                </button>
                               </div>
                             </div>
-                          )}
-
-                          <div className="flex flex-wrap items-center gap-2 text-[10px]">
-                            <button
-                              type="button"
-                              onClick={() => setActiveItemPickerRowId(activeItemPickerRowId === r.id ? null : r.id)}
-                              className="text-[#2b5c8f] font-semibold hover:underline"
-                            >
-                              List of Stock Items
-                            </button>
-                            <span>•</span>
-                            <button
-                              type="button"
-                              onClick={() => openItemGstVerifyPopup(r.id)}
-                              className="text-[#2b5c8f] font-semibold hover:underline"
-                            >
-                              Item Alloc / Verify GST {r.useCustomTaxable ? "(Sec 15 Custom)" : ""} {r.isRcm ? "(RCM)" : ""}
-                            </button>
+                            <div className="max-h-48 overflow-y-auto divide-y divide-slate-100">
+                              {inventoryItems
+                                .filter(
+                                  (it) =>
+                                    !r.description.trim() ||
+                                    it.name.toLowerCase().includes(r.description.trim().toLowerCase()) ||
+                                    it.sku.toLowerCase().includes(r.description.trim().toLowerCase())
+                                )
+                                .map((it) => (
+                                  <button
+                                    key={it.id}
+                                    type="button"
+                                    onClick={() => {
+                                      updateRow(r.id, {
+                                        description: it.name,
+                                        hsnCode: it.hsn_code || "8471",
+                                        unit: it.unit || "pcs",
+                                        rate: String(it.avg_cost || 0),
+                                        gstRate: String(it.gst_rate || 18),
+                                      });
+                                      setActiveItemPickerRowId(null);
+                                    }}
+                                    className="w-full px-3 py-2 text-left hover:bg-indigo-50 flex items-center justify-between gap-2"
+                                  >
+                                    <div>
+                                      <div className="font-semibold text-slate-900">{it.name}</div>
+                                      <div className="text-[11px] text-slate-500">
+                                        SKU: {it.sku} • HSN {it.hsn_code} • GST {Number(it.gst_rate)}%
+                                      </div>
+                                    </div>
+                                    <div className="text-right font-mono">
+                                      <div className="font-semibold text-slate-900">₹{Number(it.avg_cost)}</div>
+                                      <div className="text-[11px] text-slate-500">
+                                        Stock: {Number(it.qty_on_hand)} {it.unit}
+                                      </div>
+                                    </div>
+                                  </button>
+                                ))}
+                              {inventoryItems.length === 0 && (
+                                <div className="px-3 py-3 text-slate-500">
+                                  No saved items yet. Click &quot;+ Create New Item&quot; to add one.
+                                </div>
+                              )}
+                            </div>
                           </div>
-                        </td>
-                        <td className="py-1.5 px-2 text-center align-top">
+                        )}
+                      </td>
+
+                      {isGstActive && (
+                        <td className="py-2 px-2">
                           <input
                             value={r.hsnCode}
                             onChange={(e) => updateRow(r.id, { hsnCode: e.target.value })}
-                            className="w-full border border-slate-300 bg-white px-1.5 py-1 text-center font-mono text-rose-700 font-semibold"
+                            className="w-full rounded-lg border border-slate-300 px-2 py-2 text-center font-mono text-xs"
                           />
                         </td>
-                        <td className="py-1.5 px-2 text-center align-top">
+                      )}
+
+                      <td className="py-2 px-2">
+                        <input
+                          type="number"
+                          step="0.01"
+                          value={r.qty}
+                          onChange={(e) => updateRow(r.id, { qty: e.target.value })}
+                          className="w-full rounded-lg border border-slate-300 px-2 py-2 text-right font-mono text-sm"
+                        />
+                      </td>
+
+                      <td className="py-2 px-2">
+                        <select
+                          value={r.unit}
+                          onChange={(e) => updateRow(r.id, { unit: e.target.value })}
+                          className="w-full rounded-lg border border-slate-300 px-1.5 py-2 text-xs"
+                        >
+                          <option value="pcs">PCS</option>
+                          <option value="NOS">NOS</option>
+                          <option value="KGS">KGS</option>
+                          <option value="BOX">BOX</option>
+                          <option value="MTR">MTR</option>
+                        </select>
+                      </td>
+
+                      <td className="py-2 px-2">
+                        <input
+                          type="number"
+                          step="0.01"
+                          value={r.rate}
+                          onChange={(e) => updateRow(r.id, { rate: e.target.value })}
+                          className="w-full rounded-lg border border-slate-300 px-2.5 py-2 text-right font-mono text-sm"
+                        />
+                      </td>
+
+                      {isGstActive && (
+                        <td className="py-2 px-2">
                           <select
                             value={computed.isBillOfSupply ? "0" : r.gstRate}
                             disabled={computed.isBillOfSupply}
                             onChange={(e) => updateRow(r.id, { gstRate: e.target.value })}
-                            className="w-full border border-slate-300 bg-white px-1 py-1 font-mono text-rose-700 font-semibold"
+                            className="w-full rounded-lg border border-slate-300 px-2 py-2 font-mono text-xs"
                           >
                             <option value="0">0%</option>
-                            <option value="3">3%</option>
                             <option value="5">5%</option>
                             <option value="12">12%</option>
                             <option value="18">18%</option>
                             <option value="28">28%</option>
                           </select>
                         </td>
-                        <td className="py-1.5 px-2 align-top">
-                          <input
-                            type="number"
-                            step="0.01"
-                            value={r.qty}
-                            onChange={(e) => updateRow(r.id, { qty: e.target.value })}
-                            className="w-full border border-slate-300 bg-white px-1.5 py-1 text-right font-mono font-semibold"
-                          />
-                        </td>
-                        <td className="py-1.5 px-2 align-top">
-                          <input
-                            type="number"
-                            step="0.01"
-                            value={r.rate}
-                            onChange={(e) => updateRow(r.id, { rate: e.target.value })}
-                            onKeyDown={(e) => {
-                              if (e.key === "Enter" && f12PopupGstOnItem) {
-                                e.preventDefault();
-                                openItemGstVerifyPopup(r.id);
-                              }
-                            }}
-                            className="w-full border border-slate-300 bg-white px-1.5 py-1 text-right font-mono font-semibold"
-                          />
-                        </td>
-                        <td className="py-1.5 px-2 align-top">
-                          <select
-                            value={r.unit}
-                            onChange={(e) => updateRow(r.id, { unit: e.target.value })}
-                            className="w-full border border-slate-300 bg-white px-1 py-1 text-center"
-                          >
-                            <option value="pcs">pcs</option>
-                            <option value="NOS">NOS</option>
-                            <option value="KGS">KGS</option>
-                            <option value="BOX">BOX</option>
-                            <option value="MTR">MTR</option>
-                          </select>
-                        </td>
-                        <td className="py-1.5 px-2 text-right font-mono font-bold text-slate-900 align-top pt-2.5">
-                          {formatInr(r.txValue)}
-                        </td>
-                        <td className="py-1.5 px-1 text-center align-top pt-2">
+                      )}
+
+                      <td className="py-3 px-3 text-right font-mono font-bold text-slate-900">
+                        ₹{formatInr(r.lineTotal)}
+                      </td>
+
+                      <td className="py-2.5 px-2 text-center">
+                        <div className="flex items-center justify-center gap-1">
+                          {isGstActive && (
+                            <button
+                              type="button"
+                              title="Item Taxability, Sec 15 & RCM Settings"
+                              onClick={() => setConfigRowId(r.id)}
+                              className="p-1 text-slate-400 hover:text-[#4c3cce]"
+                            >
+                              <Settings2 className="h-4 w-4" />
+                            </button>
+                          )}
                           {rows.length > 1 && (
                             <button
                               type="button"
                               onClick={() => setRows((prev) => prev.filter((x) => x.id !== r.id))}
-                              className="text-rose-600 hover:text-rose-800"
+                              className="p-1 text-slate-400 hover:text-rose-600"
                             >
-                              <Trash2 className="h-3.5 w-3.5" />
+                              <Trash2 className="h-4 w-4" />
                             </button>
                           )}
-                        </td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
+                        </div>
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
 
-                <div className="py-1.5 flex items-center justify-between">
-                  <button
-                    type="button"
-                    onClick={() => setRows((prev) => [...prev, makeEmptyRow()])}
-                    className="rounded border border-[#2b5c8f] bg-white px-2.5 py-1 text-[11px] font-semibold text-[#2b5c8f] hover:bg-sky-50"
-                  >
-                    + Add Item Row
-                  </button>
-                  <span className="text-[11px] text-slate-500">
-                    Tip: Click &quot;Item Alloc / Verify GST&quot; or press Enter on Rate for Tally GST Details &amp; Sec 15 Override
-                  </span>
-                </div>
+            <div className="p-3 border-t border-slate-100 flex flex-wrap items-center justify-between gap-2">
+              <button
+                type="button"
+                onClick={() => setRows((prev) => [...prev, makeEmptyItemRow()])}
+                className="w-full sm:w-auto inline-flex items-center justify-center gap-1.5 rounded-lg border border-dashed border-[#4c3cce] bg-indigo-50/40 px-4 py-2 text-xs font-semibold text-[#4c3cce] hover:bg-indigo-50"
+              >
+                <Plus className="h-4 w-4" /> Add Item
+              </button>
+              <div className="text-xs text-slate-500">
+                Subtotal ({rows.length} {rows.length === 1 ? "item" : "items"}):{" "}
+                <strong className="font-mono text-slate-900">₹{formatInr(computed.itemsSubtotal)}</strong>
               </div>
+            </div>
+          </div>
 
-              {/* Additional Tally Ledger Lines inside the sheet (Freight + Output CGST/SGST/IGST + Round Off) */}
-              <div className="border-t border-[#b9c6a0] pt-2 space-y-1.5">
-                <div className="grid grid-cols-12 items-center gap-2">
-                  <div className="col-span-6 flex items-center gap-2">
-                    <select
-                      value={freightLedgerId || resolvedMainLedgerId}
-                      onChange={(e) => setFreightLedgerId(e.target.value)}
-                      className="border border-slate-300 bg-white px-2 py-0.5 font-semibold text-slate-800"
+          {/* Card 3: Bottom 2 Columns — Additional Ledgers / Notes (Left) + Totals Summary (Right) */}
+          <div className="grid grid-cols-1 lg:grid-cols-12 gap-4">
+            {/* Left: Additional Ledgers + Collapsible Notes/EWB/Drive */}
+            <div className="lg:col-span-7 bg-white border border-slate-200 rounded-xl p-4 shadow-sm space-y-4">
+              {/* Unlimited Additional Ledgers (Charges / Discounts) */}
+              <div className="space-y-2.5">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <h4 className="text-xs font-bold uppercase tracking-wider text-slate-600">
+                      Additional Ledgers (Charges &amp; Discounts)
+                    </h4>
+                    <p className="text-[11px] text-slate-500">
+                      Add Shipping, Packing, Installation, Discount or any GL Ledger directly to this invoice.
+                    </p>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => addAdditionalLedgerRow("CHARGE")}
+                      className="rounded-lg border border-[#4c3cce]/30 bg-indigo-50 px-2.5 py-1 text-xs font-semibold text-[#4c3cce] hover:bg-indigo-100"
                     >
-                      {chargeLedgers.map((a) => (
-                        <option key={a.id} value={a.id}>
-                          Freight / Charges: {a.name}
-                        </option>
-                      ))}
-                    </select>
+                      + Add Charge Ledger
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => addAdditionalLedgerRow("DISCOUNT")}
+                      className="rounded-lg border border-emerald-300 bg-emerald-50 px-2.5 py-1 text-xs font-semibold text-emerald-700 hover:bg-emerald-100"
+                    >
+                      + Add Discount
+                    </button>
                     <button
                       type="button"
                       onClick={() => {
                         setEditingAccountId(null);
                         setNewLedgerName("");
-                        setNewLedgerGroup("REVENUE");
-                        setNewLedgerSubGroup("Freight & Forwarding");
-                        setShowNewLedgerModal("FREIGHT");
+                        setNewLedgerGroup("EXPENSE");
+                        setShowNewLedgerModal("ADD_ROW");
                       }}
-                      className="text-[10px] font-semibold text-[#2b5c8f] hover:underline"
+                      className="text-xs font-semibold text-slate-600 hover:text-[#4c3cce]"
                     >
-                      +Ledger
+                      + New Ledger
                     </button>
-                  </div>
-                  <div className="col-span-3 text-right">
-                    <select
-                      value={freightGstRate}
-                      onChange={(e) => setFreightGstRate(e.target.value)}
-                      className="border border-slate-300 bg-white px-1.5 py-0.5 font-mono text-[11px]"
-                    >
-                      <option value="0">0% GST</option>
-                      <option value="5">5% GST</option>
-                      <option value="12">12% GST</option>
-                      <option value="18">18% GST</option>
-                    </select>
-                  </div>
-                  <div className="col-span-3">
-                    <input
-                      type="number"
-                      step="0.01"
-                      value={freightAmount}
-                      onChange={(e) => setFreightAmount(e.target.value)}
-                      placeholder="0.00"
-                      className="w-full border border-slate-300 bg-white px-2 py-0.5 text-right font-mono font-semibold"
-                    />
                   </div>
                 </div>
 
-                {isInterState ? (
-                  <div className="grid grid-cols-12 items-center gap-2">
-                    <div className="col-span-9 flex items-center gap-2 font-semibold text-slate-800">
-                      <span>{isSales ? "OUTPUT IGST" : "INPUT IGST"}</span>
+                {additionalLedgers.length > 0 && (
+                  <div className="space-y-2 border border-slate-200 rounded-lg p-3 bg-slate-50/70">
+                    {additionalLedgers.map((add) => (
+                      <div key={add.id} className="grid grid-cols-12 gap-2 items-center text-xs">
+                        <select
+                          value={add.kind}
+                          onChange={(e) =>
+                            setAdditionalLedgers((p) =>
+                              p.map((x) => (x.id === add.id ? { ...x, kind: e.target.value as "CHARGE" | "DISCOUNT" } : x))
+                            )
+                          }
+                          className="col-span-3 sm:col-span-2 rounded-lg border border-slate-300 bg-white px-2 py-1.5 font-semibold"
+                        >
+                          <option value="CHARGE">+ Charge</option>
+                          <option value="DISCOUNT">- Discount</option>
+                        </select>
+                        <select
+                          value={add.accountId}
+                          onChange={(e) => {
+                            const acc = accounts.find((a) => a.id === e.target.value);
+                            setAdditionalLedgers((p) =>
+                              p.map((x) =>
+                                x.id === add.id
+                                  ? { ...x, accountId: e.target.value, label: acc?.name ?? x.label }
+                                  : x
+                              )
+                            );
+                          }}
+                          className="col-span-9 sm:col-span-4 rounded-lg border border-slate-300 bg-white px-2 py-1.5 font-medium"
+                        >
+                          {additionalEligibleLedgers.map((a) => (
+                            <option key={a.id} value={a.id}>
+                              {a.name} ({a.gl_code})
+                            </option>
+                          ))}
+                        </select>
+                        <input
+                          value={add.label}
+                          onChange={(e) =>
+                            setAdditionalLedgers((p) =>
+                              p.map((x) => (x.id === add.id ? { ...x, label: e.target.value } : x))
+                            )
+                          }
+                          placeholder="Label (e.g. Shipping)"
+                          className="col-span-5 sm:col-span-3 rounded-lg border border-slate-300 bg-white px-2 py-1.5"
+                        />
+                        <input
+                          type="number"
+                          step="0.01"
+                          value={add.amount}
+                          onChange={(e) =>
+                            setAdditionalLedgers((p) =>
+                              p.map((x) => (x.id === add.id ? { ...x, amount: e.target.value } : x))
+                            )
+                          }
+                          placeholder="₹ 0.00"
+                          className="col-span-4 sm:col-span-2 rounded-lg border border-slate-300 bg-white px-2 py-1.5 text-right font-mono font-semibold"
+                        />
+                        <button
+                          type="button"
+                          onClick={() => setAdditionalLedgers((p) => p.filter((x) => x.id !== add.id))}
+                          className="col-span-3 sm:col-span-1 text-center text-slate-400 hover:text-rose-600"
+                        >
+                          <Trash2 className="h-4 w-4 mx-auto" />
+                        </button>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+
+              {/* Notes */}
+              <div>
+                <label className="block text-xs font-semibold text-slate-600 mb-1">Notes / Remarks</label>
+                <input
+                  value={narration}
+                  onChange={(e) => setNarration(e.target.value)}
+                  placeholder="Optional invoice notes for customer..."
+                  className="w-full rounded-lg border border-slate-200 px-3 py-2 text-xs"
+                />
+              </div>
+
+              {/* Collapsible Toggles: Terms, Transport/EWB, Google Drive Attach */}
+              <div className="flex flex-wrap gap-3 text-xs pt-1 border-t border-slate-100">
+                <button
+                  type="button"
+                  onClick={() => setShowTermsBox((v) => !v)}
+                  className="inline-flex items-center gap-1 font-medium text-[#4c3cce] hover:underline"
+                >
+                  {showTermsBox ? <ChevronUp className="h-3.5 w-3.5" /> : <ChevronDown className="h-3.5 w-3.5" />}
+                  Terms &amp; Conditions
+                </button>
+                {isGstActive && (
+                  <button
+                    type="button"
+                    onClick={() => setShowTransportBox((v) => !v)}
+                    className="inline-flex items-center gap-1 font-medium text-[#4c3cce] hover:underline"
+                  >
+                    <Truck className="h-3.5 w-3.5" /> E-Way Bill / Transport
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => setShowDriveBox((v) => !v)}
+                  className="inline-flex items-center gap-1 font-medium text-[#4c3cce] hover:underline"
+                >
+                  <Cloud className="h-3.5 w-3.5" /> Attach Google Drive Doc
+                </button>
+              </div>
+
+              {showTermsBox && (
+                <textarea
+                  rows={2}
+                  value={termsText}
+                  onChange={(e) => setTermsText(e.target.value)}
+                  className="w-full rounded-lg border border-slate-200 px-3 py-2 text-xs"
+                />
+              )}
+
+              {showTransportBox && isGstActive && (
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 rounded-lg border border-slate-200 bg-slate-50 p-3 text-xs">
+                  <input
+                    value={ewbVehicleNo}
+                    onChange={(e) => setEwbVehicleNo(e.target.value.toUpperCase())}
+                    placeholder="Vehicle No (e.g. DL01AB1234)"
+                    className="rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 font-mono uppercase"
+                  />
+                  <input
+                    value={lrNo}
+                    onChange={(e) => setLrNo(e.target.value)}
+                    placeholder="LR / Dispatch Doc No."
+                    className="rounded-lg border border-slate-200 bg-white px-2.5 py-1.5"
+                  />
+                  <div className="flex gap-1">
+                    <select
+                      value={ewbTransMode}
+                      onChange={(e) => setEwbTransMode(e.target.value as typeof ewbTransMode)}
+                      className="rounded-lg border border-slate-200 bg-white px-2 py-1.5"
+                    >
+                      <option value="1">Road</option>
+                      <option value="2">Rail</option>
+                      <option value="3">Air</option>
+                      <option value="4">Ship</option>
+                    </select>
+                    <input
+                      value={ewbDistanceKm}
+                      onChange={(e) => setEwbDistanceKm(e.target.value)}
+                      placeholder="KM"
+                      className="w-16 rounded-lg border border-slate-200 bg-white px-2 py-1.5 text-right font-mono"
+                    />
+                  </div>
+                </div>
+              )}
+
+              {showDriveBox && (
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 rounded-lg border border-slate-200 bg-slate-50 p-3 text-xs">
+                  <input
+                    type="file"
+                    multiple
+                    onChange={(e) => setUploadFiles(e.target.files)}
+                    className="sm:col-span-3 text-xs"
+                  />
+                  <input
+                    value={shareDocName}
+                    onChange={(e) => setShareDocName(e.target.value)}
+                    placeholder="Or Drive File Name"
+                    className="rounded-lg border border-slate-200 bg-white px-2.5 py-1.5"
+                  />
+                  <input
+                    value={shareDocUrl}
+                    onChange={(e) => setShareDocUrl(e.target.value)}
+                    placeholder="https://drive.google.com/..."
+                    className="sm:col-span-2 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5"
+                  />
+                </div>
+              )}
+            </div>
+
+            {/* Right: Clean Invoice Totals Summary */}
+            <div className="lg:col-span-5 bg-white border border-slate-200 rounded-xl p-4 shadow-sm flex flex-col justify-between space-y-3 text-sm">
+              <div className="space-y-2">
+                <div className="flex justify-between text-slate-600">
+                  <span>Items Taxable Amount</span>
+                  <span className="font-mono font-medium text-slate-900">₹{formatInr(computed.itemsSubtotal)}</span>
+                </div>
+
+                {computed.additionalChargesPositive > 0 && (
+                  <div className="flex justify-between text-slate-600">
+                    <span>Additional Charges</span>
+                    <span className="font-mono font-medium text-slate-900">
+                      + ₹{formatInr(computed.additionalChargesPositive)}
+                    </span>
+                  </div>
+                )}
+
+                {computed.additionalDiscountsPositive > 0 && (
+                  <div className="flex justify-between text-emerald-700">
+                    <span>Additional Discounts</span>
+                    <span className="font-mono font-medium">
+                      − ₹{formatInr(computed.additionalDiscountsPositive)}
+                    </span>
+                  </div>
+                )}
+
+                {isGstActive && (
+                  <>
+                    <div className="flex justify-between items-center text-xs text-slate-500 pt-1">
+                      <span>GST Output/Input Ledger</span>
                       <select
                         value={resolvedGstLedgerId}
                         onChange={(e) => setGstTaxLedgerId(e.target.value)}
-                        className="border border-slate-300 bg-white px-1.5 py-0.5 text-[11px] font-normal"
+                        className="rounded border border-slate-200 px-2 py-0.5 text-xs text-slate-700"
                       >
                         {taxLedgers.map((a) => (
                           <option key={a.id} value={a.id}>
@@ -2548,1261 +2587,731 @@ export function SalesInvoiceStudio({
                           </option>
                         ))}
                       </select>
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setEditingAccountId(null);
-                          setNewLedgerName("");
-                          setNewLedgerGroup(isSales ? "LIABILITY" : "ASSET");
-                          setNewLedgerSubGroup("Duties & Taxes");
-                          setShowNewLedgerModal("GST");
-                        }}
-                        className="text-[10px] text-[#2b5c8f] hover:underline font-normal"
-                      >
-                        +GST Ledger
-                      </button>
                     </div>
-                    <div className="col-span-3 text-right font-mono font-bold text-slate-900">
-                      {formatInr(computed.igstTotal)}
-                    </div>
-                  </div>
-                ) : (
-                  <>
-                    <div className="grid grid-cols-12 items-center gap-2">
-                      <div className="col-span-9 flex items-center gap-2 font-semibold text-slate-800">
-                        <span>{isSales ? "OUTPUT CGST" : "INPUT CGST"}</span>
-                        <select
-                          value={resolvedGstLedgerId}
-                          onChange={(e) => setGstTaxLedgerId(e.target.value)}
-                          className="border border-slate-300 bg-white px-1.5 py-0.5 text-[11px] font-normal"
-                        >
-                          {taxLedgers.map((a) => (
-                            <option key={a.id} value={a.id}>
-                              {a.name}
-                            </option>
-                          ))}
-                        </select>
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setEditingAccountId(null);
-                            setNewLedgerName("");
-                            setNewLedgerGroup(isSales ? "LIABILITY" : "ASSET");
-                            setNewLedgerSubGroup("Duties & Taxes");
-                            setShowNewLedgerModal("GST");
-                          }}
-                          className="text-[10px] text-[#2b5c8f] hover:underline font-normal"
-                        >
-                          +GST Ledger
-                        </button>
+                    {isInterState ? (
+                      <div className="flex justify-between text-slate-600">
+                        <span>IGST</span>
+                        <span className="font-mono font-medium text-slate-900">₹{formatInr(computed.igstTotal)}</span>
                       </div>
-                      <div className="col-span-3 text-right font-mono font-bold text-slate-900">
-                        {formatInr(computed.cgstTotal)}
-                      </div>
-                    </div>
-                    <div className="grid grid-cols-12 items-center gap-2">
-                      <div className="col-span-9 font-semibold text-slate-800">
-                        {isSales ? "OUTPUT SGST" : "INPUT SGST"}
-                      </div>
-                      <div className="col-span-3 text-right font-mono font-bold text-slate-900">
-                        {formatInr(computed.sgstTotal)}
-                      </div>
-                    </div>
+                    ) : (
+                      <>
+                        <div className="flex justify-between text-slate-600">
+                          <span>CGST</span>
+                          <span className="font-mono font-medium text-slate-900">₹{formatInr(computed.cgstTotal)}</span>
+                        </div>
+                        <div className="flex justify-between text-slate-600">
+                          <span>SGST</span>
+                          <span className="font-mono font-medium text-slate-900">₹{formatInr(computed.sgstTotal)}</span>
+                        </div>
+                      </>
+                    )}
                   </>
                 )}
 
-                {computed.rcmGstTotal > 0 && (
-                  <div className="grid grid-cols-12 items-center gap-2 text-rose-700 font-semibold">
-                    <div className="col-span-9">RCM Tax Liability (Payable by Recipient u/s 9(3))</div>
-                    <div className="col-span-3 text-right font-mono">{formatInr(computed.rcmGstTotal)}</div>
-                  </div>
-                )}
-
-                <div className="grid grid-cols-12 items-center gap-2">
-                  <div className="col-span-9 font-semibold text-slate-800">ROUND OFF (+/-)</div>
-                  <div className="col-span-3">
+                <div className="flex items-center justify-between text-slate-600 pt-1">
+                  <label className="inline-flex items-center gap-2 text-xs cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={autoRoundOff}
+                      onChange={(e) => setAutoRoundOff(e.target.checked)}
+                      className="accent-[#4c3cce]"
+                    />
+                    Auto Round Off
+                  </label>
+                  {autoRoundOff ? (
+                    <span className="font-mono text-xs">{computed.roundVal >= 0 ? "+" : ""}{computed.roundVal.toFixed(2)}</span>
+                  ) : (
                     <input
                       type="number"
                       step="0.01"
-                      value={roundOff}
-                      onChange={(e) => setRoundOff(e.target.value)}
-                      className="w-full border border-slate-300 bg-white px-2 py-0.5 text-right font-mono"
+                      value={manualRoundOff}
+                      onChange={(e) => setManualRoundOff(e.target.value)}
+                      className="w-20 rounded border border-slate-200 px-2 py-0.5 text-right font-mono text-xs"
                     />
-                  </div>
+                  )}
                 </div>
-              </div>
-            </>
-          )}
 
-          {/* E-Way Bill Quick Bar (when toggled) */}
-          {showEwbPanel && isGstActive && !isJournal && (
-            <div className="rounded border border-amber-500 bg-amber-50 p-2.5 flex flex-wrap items-end gap-2">
-              <div>
-                <label className="block text-[10px] font-semibold text-slate-700">Vehicle No</label>
-                <input
-                  value={ewbVehicleNo}
-                  onChange={(e) => setEwbVehicleNo(e.target.value)}
-                  className="border border-slate-400 bg-white px-2 py-1 font-mono uppercase w-32"
-                />
+                {features.tds && (
+                  <div className="flex items-center justify-between text-xs text-slate-600">
+                    <span>TDS ({tdsSection})</span>
+                    <div className="flex items-center gap-1">
+                      <input
+                        value={tdsSection}
+                        onChange={(e) => setTdsSection(e.target.value)}
+                        className="w-14 rounded border border-slate-200 px-1.5 py-0.5 text-center"
+                      />
+                      <select
+                        value={tdsRate}
+                        onChange={(e) => setTdsRate(e.target.value)}
+                        className="rounded border border-slate-200 px-1.5 py-0.5"
+                      >
+                        <option value="0">0%</option>
+                        <option value="1">1%</option>
+                        <option value="2">2%</option>
+                        <option value="10">10%</option>
+                      </select>
+                    </div>
+                  </div>
+                )}
               </div>
-              <div>
-                <label className="block text-[10px] font-semibold text-slate-700">Distance KM</label>
-                <input
-                  type="number"
-                  value={ewbDistanceKm}
-                  onChange={(e) => setEwbDistanceKm(e.target.value)}
-                  className="border border-slate-400 bg-white px-2 py-1 font-mono w-20"
-                />
-              </div>
-              <div>
-                <label className="block text-[10px] font-semibold text-slate-700">Mode</label>
-                <select
-                  value={ewbTransMode}
-                  onChange={(e) => setEwbTransMode(e.target.value as typeof ewbTransMode)}
-                  className="border border-slate-400 bg-white px-2 py-1"
-                >
-                  <option value="1">1-Road</option>
-                  <option value="2">2-Rail</option>
-                  <option value="3">3-Air</option>
-                  <option value="4">4-Ship</option>
-                </select>
-              </div>
-              <button
-                type="button"
-                disabled={busy}
-                onClick={handleGenerateEwayBill}
-                className="rounded bg-[#2b5c8f] px-3 py-1.5 font-bold text-white hover:bg-[#204872]"
-              >
-                Generate e-Way Bill (GSP)
-              </button>
-              {ewbResult && <span className="font-mono font-bold text-emerald-800">{ewbResult}</span>}
-            </div>
-          )}
 
-          {/* Linked Docs Drawer */}
-          {showLinkedDocs && (
-            <div className="rounded border border-sky-400 bg-sky-50 p-2.5 grid grid-cols-1 sm:grid-cols-3 gap-2">
-              <div className="flex items-center gap-1.5 font-semibold text-[#103057] sm:col-span-3">
-                <Cloud className="h-3.5 w-3.5" /> Linked Docs (Google Drive / BYOS Attachment)
-              </div>
-              <input type="file" multiple onChange={(e) => setUploadFiles(e.target.files)} className="text-[11px]" />
-              <input
-                value={shareDocName}
-                onChange={(e) => setShareDocName(e.target.value)}
-                placeholder="Doc Name (Bill.pdf)"
-                className="border border-slate-300 bg-white px-2 py-1"
-              />
-              <input
-                value={shareDocUrl}
-                onChange={(e) => setShareDocUrl(e.target.value)}
-                placeholder="Drive Share URL"
-                className="border border-slate-300 bg-white px-2 py-1"
-              />
-            </div>
-          )}
-
-          {/* Tally Bottom Footer: Provide e-Way Bill | Narration | Qty & Total + Accept */}
-          <div className="border-t-2 border-[#8fa078] pt-2.5 space-y-2">
-            {!isJournal && (
-              <div className="flex flex-wrap items-center justify-between gap-2 text-[11px]">
-                <button
-                  type="button"
-                  onClick={() => setShowEwbPanel((v) => !v)}
-                  className="text-slate-800 font-semibold hover:underline"
-                >
-                  Provide GST / e-Way Bill details :{" "}
-                  <span className="font-bold text-[#2b5c8f]">{showEwbPanel ? "Yes" : "No"}</span>
-                </button>
-                <div className="flex items-center gap-6 font-mono font-bold text-sm">
-                  <span>{computed.totalQty} {rows[0]?.unit || "pcs"}</span>
-                  <span className="border-t border-b-2 border-slate-900 px-3 py-0.5 text-base">
+              <div className="border-t border-slate-200 pt-3">
+                <div className="flex items-baseline justify-between">
+                  <span className="text-base font-bold text-slate-900">Total Amount</span>
+                  <span className="text-2xl font-extrabold font-mono text-[#4c3cce]">
                     ₹{formatInr(computed.grandTotal)}
                   </span>
                 </div>
-              </div>
-            )}
-
-            <div className="flex flex-wrap items-center gap-2">
-              <span className="font-semibold text-slate-700 w-20">Narration :</span>
-              <input
-                value={narration}
-                onChange={(e) => setNarration(e.target.value)}
-                placeholder="Enter voucher narration..."
-                className="flex-1 border border-slate-300 bg-white px-2.5 py-1 text-xs"
-              />
-              <button
-                type="button"
-                onClick={() => setShowLinkedDocs((v) => !v)}
-                className="border border-slate-400 bg-white px-2.5 py-1 text-[11px] font-semibold hover:bg-slate-100"
-              >
-                Linked Doc.
-              </button>
-            </div>
-
-            {!isJournal && (
-              <div className="text-[11px] text-slate-600">
-                <strong>In Words:</strong> {amountInIndianWords(computed.grandTotal)}
-              </div>
-            )}
-
-            {savedInvoice && (
-              <div className="rounded border border-emerald-600 bg-emerald-50 px-3 py-2 flex flex-wrap items-center justify-between gap-2 text-emerald-950">
-                <span className="font-bold flex items-center gap-1.5">
-                  <CheckCircle2 className="h-4 w-4 text-emerald-700" />
-                  Saved: {savedInvoice.voucher_number}
-                  {savedInvoice.eway_bill_no ? ` • EWB: ${savedInvoice.eway_bill_no}` : ""}
-                </span>
-                <div className="flex gap-2">
-                  <button
-                    type="button"
-                    onClick={handleDownloadPdf}
-                    className="rounded bg-[#2b5c8f] px-3 py-1 font-bold text-white hover:bg-[#1e4074] flex items-center gap-1"
-                  >
-                    <FileDown className="h-3.5 w-3.5" /> Download PDF
-                  </button>
-                  {isGstActive && !isJournal && (
-                    <button
-                      type="button"
-                      onClick={() => setShowEwbPanel(true)}
-                      className="rounded bg-amber-500 px-3 py-1 font-bold text-slate-950 hover:bg-amber-400 flex items-center gap-1"
-                    >
-                      <Truck className="h-3.5 w-3.5" /> Make E-Way Bill
-                    </button>
-                  )}
+                <div className="text-[11px] text-slate-500 mt-1 text-right">
+                  {amountInIndianWords(computed.grandTotal)}
                 </div>
               </div>
-            )}
+            </div>
+          </div>
 
-            <div className="flex flex-wrap items-center gap-2 pt-1">
+          {/* Saved Banner + E-Way + Sticky Action Bar */}
+          {savedInvoice && (
+            <div className="rounded-xl border border-emerald-200 bg-emerald-50 px-4 py-3 flex flex-wrap items-center justify-between gap-3">
+              <div className="flex items-center gap-2 text-sm font-semibold text-emerald-900">
+                <CheckCircle2 className="h-5 w-5 text-emerald-600" />
+                Saved Invoice: <span className="font-mono">{savedInvoice.voucher_number}</span>
+                {savedInvoice.eway_bill_no && (
+                  <span className="rounded bg-white px-2 py-0.5 text-xs font-mono border border-emerald-200">
+                    EWB: {savedInvoice.eway_bill_no}
+                  </span>
+                )}
+              </div>
+              <div className="flex flex-wrap gap-2">
+                <button
+                  type="button"
+                  onClick={() => setShowPreviewModal(true)}
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-semibold text-slate-800 hover:bg-slate-50"
+                >
+                  <Eye className="h-3.5 w-3.5" /> Preview
+                </button>
+                <button
+                  type="button"
+                  onClick={handleDirectPdfDownload}
+                  className="inline-flex items-center gap-1.5 rounded-lg bg-[#4c3cce] px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-[#3f31b8]"
+                >
+                  <FileDown className="h-3.5 w-3.5" /> Download PDF
+                </button>
+                {isGstActive && (
+                  <button
+                    type="button"
+                    disabled={busy}
+                    onClick={handleGenerateEwayBill}
+                    className="inline-flex items-center gap-1.5 rounded-lg bg-amber-500 px-3.5 py-1.5 text-xs font-semibold text-slate-950 hover:bg-amber-400"
+                  >
+                    <Truck className="h-3.5 w-3.5" /> Generate E-Way Bill
+                  </button>
+                )}
+              </div>
+            </div>
+          )}
+
+          {ewbResult && (
+            <div className="rounded-lg border border-amber-200 bg-amber-50 px-4 py-2 text-xs font-medium text-amber-900">
+              {ewbResult}
+            </div>
+          )}
+
+          <div className="bg-white border border-slate-200 rounded-xl px-4 py-3 shadow-sm flex flex-wrap items-center justify-between gap-3">
+            <div className="text-xs text-slate-500">
+              Double-entry balanced automatically across Party, Items, Additional Ledgers &amp; Tax accounts.
+            </div>
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                onClick={handleDirectPdfDownload}
+                className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3.5 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50"
+              >
+                <Printer className="h-3.5 w-3.5" /> Download PDF
+              </button>
               <button
                 type="button"
                 disabled={busy}
-                onClick={handlePostInvoice}
-                className="rounded bg-[#2b5c8f] px-5 py-2 font-bold text-white hover:bg-[#1e4074] disabled:opacity-50"
+                onClick={() => handleSaveInvoice(true)}
+                className="rounded-lg border border-[#4c3cce] bg-white px-4 py-2 text-xs font-semibold text-[#4c3cce] hover:bg-indigo-50 disabled:opacity-50"
               >
-                {busy
-                  ? "Saving..."
-                  : alteringVoucher
-                    ? `A: Accept & Update (${alteringVoucher.voucher_number})`
-                    : "A: Accept & Save Voucher"}
+                Save &amp; New
               </button>
-              {!isJournal && !isStockJournal && (
-                <>
-                  <button
-                    type="button"
-                    onClick={handleDownloadPdf}
-                    className="rounded border border-slate-400 bg-white px-3.5 py-2 font-semibold text-slate-800 hover:bg-slate-100 flex items-center gap-1"
-                  >
-                    <FileDown className="h-3.5 w-3.5" /> Download PDF
-                  </button>
-                  {isGstActive && (
-                    <button
-                      type="button"
-                      onClick={() => setShowEwbPanel((v) => !v)}
-                      className="rounded border border-amber-500 bg-amber-100 px-3.5 py-2 font-semibold text-amber-950 hover:bg-amber-200 flex items-center gap-1"
-                    >
-                      <Truck className="h-3.5 w-3.5" /> Make E-Way Bill
-                    </button>
-                  )}
-                </>
-              )}
+              <button
+                type="button"
+                disabled={busy}
+                onClick={() => handleSaveInvoice(false)}
+                className="rounded-lg bg-[#4c3cce] px-5 py-2 text-xs font-semibold text-white hover:bg-[#3f31b8] disabled:opacity-50 shadow-sm"
+              >
+                {busy ? "Saving..." : alteringVoucher ? "Update Invoice" : "Save Invoice"}
+              </button>
             </div>
           </div>
-        </div>
+        </>
+      )}
 
-        {/* RIGHT TALLY BUTTON BAR (#e3ecf7 Light Ice Blue) */}
-        <div className="w-full lg:w-44 bg-[#e3ecf7] border-t lg:border-t-0 lg:border-l border-[#9db8d8] p-2 flex lg:flex-col flex-wrap gap-1 text-[11px] text-[#103057]">
-          {(
-            [
-              ["BANK", "F4/F5: Bank / Pay"],
-              ["JOURNAL", "F7: Journal"],
-              ["SALES", "F8: Sales"],
-              ["PURCHASE", "F9: Purchase"],
-              ["MANUFACTURING", "F10: Stock Journal"],
-              ["EXPENSE", "Expense"],
-              ...(entities.length > 1 ? [["INTER_BRANCH", "Inter-Branch"]] : []),
-              ...(features.payroll ? [["PAYROLL", "Payroll"]] : []),
-            ] as Array<[Parameters<typeof onSwitchVoucherType>[0], string]>
-          ).map(([id, label]) => (
-            <button
-              key={id}
-              type="button"
-              onClick={() => onSwitchVoucherType(id)}
-              className={`text-left px-2.5 py-1.5 rounded-sm border font-medium transition ${
-                voucherType === id
-                  ? "bg-[#2b5c8f] text-white border-[#1d4269] font-bold"
-                  : "bg-white/90 border-[#b8cce4] hover:bg-[#fef3c7]"
-              }`}
-            >
-              {label}
-            </button>
-          ))}
-
-          <div className="hidden lg:block border-t border-[#b8cce4] my-1" />
-
-          {!isJournal && !isStockJournal && (
-            <>
-              <button
-                type="button"
-                onClick={() => setShowPartyDetailsModal(true)}
-                className="text-left px-2.5 py-1.5 rounded-sm border border-[#b8cce4] bg-white/90 hover:bg-[#fef3c7]"
-              >
-                I: Party / Bill-Ship
-              </button>
-              <button
-                type="button"
-                onClick={() => setShowDispatchModal(true)}
-                className="text-left px-2.5 py-1.5 rounded-sm border border-[#b8cce4] bg-white/90 hover:bg-[#fef3c7]"
-              >
-                Dispatch Details
-              </button>
-              <button
-                type="button"
-                onClick={() => openItemGstVerifyPopup(rows[0]?.id ?? "row_1")}
-                className="text-left px-2.5 py-1.5 rounded-sm border border-[#b8cce4] bg-white/90 hover:bg-[#fef3c7]"
-              >
-                GST / Item Verify
-              </button>
-            </>
-          )}
-
-          <button
-            type="button"
-            onClick={() => setShowF12Modal(true)}
-            className="text-left px-2.5 py-1.5 rounded-sm border border-[#2b5c8f] bg-amber-100 hover:bg-amber-200 font-bold text-[#103057] mt-auto"
-          >
-            F12: Configure
-          </button>
-        </div>
-      </div>
-
-      {/* ===================== TALLY WHITE POPUPS (CLEAN & READABLE) ===================== */}
-
-      {/* Modal: Tally Party Details (Buyer Bill To & Consignee Ship To) */}
-      {showPartyDetailsModal && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4">
-          <div className="w-full max-w-3xl border-2 border-[#2b5c8f] bg-white text-slate-900 shadow-2xl text-xs">
-            <div className="bg-[#2b5c8f] text-white px-4 py-2 font-bold flex items-center justify-between">
-              <span>Party Details — Buyer (Bill To) &amp; Consignee (Ship To)</span>
-              <label className="inline-flex items-center gap-1.5 font-normal cursor-pointer">
-                <input
-                  type="checkbox"
-                  checked={sameAsBuyer}
-                  onChange={(e) => setSameAsBuyer(e.target.checked)}
-                />
-                Consignee same as Buyer
-              </label>
-            </div>
-
-            <div className="p-4 grid grid-cols-1 md:grid-cols-2 gap-4">
-              <div className="space-y-2 border-r border-slate-200 pr-2">
-                <div className="font-bold text-[#2b5c8f] border-b pb-1">Buyer (Bill to)</div>
-                <input
-                  value={partyName}
-                  onChange={(e) => setPartyName(e.target.value)}
-                  placeholder="Buyer Name"
-                  className="w-full border border-slate-300 px-2.5 py-1.5"
-                />
-                <textarea
-                  rows={2}
-                  value={buyerAddress}
-                  onChange={(e) => setBuyerAddress(e.target.value)}
-                  placeholder="Billing Address..."
-                  className="w-full border border-slate-300 px-2.5 py-1.5"
-                />
-                <div className="grid grid-cols-2 gap-2">
-                  <input
-                    value={buyerState}
-                    onChange={(e) => setBuyerState(e.target.value)}
-                    placeholder="State (e.g. Delhi)"
-                    className="border border-slate-300 px-2.5 py-1.5"
-                  />
-                  <input
-                    value={buyerPincode}
-                    onChange={(e) => setBuyerPincode(e.target.value)}
-                    placeholder="Pincode"
-                    className="border border-slate-300 px-2.5 py-1.5 font-mono"
-                  />
-                  <select
-                    value={buyerRegType}
-                    onChange={(e) => setBuyerRegType(e.target.value as typeof buyerRegType)}
-                    className="border border-slate-300 px-2 py-1.5"
-                  >
-                    <option value="Regular">Regular</option>
-                    <option value="Composition">Composition</option>
-                    <option value="Unregistered">Unregistered</option>
-                    <option value="Consumer">Consumer</option>
-                  </select>
-                  <input
-                    value={partyGstin}
-                    onChange={(e) => setPartyGstin(e.target.value.toUpperCase())}
-                    placeholder="GSTIN/UIN"
-                    className="border border-slate-300 px-2.5 py-1.5 font-mono uppercase"
-                  />
-                </div>
-              </div>
-
-              <div className="space-y-2">
-                <div className="font-bold text-[#2b5c8f] border-b pb-1">Consignee (Ship to)</div>
-                <input
-                  disabled={sameAsBuyer}
-                  value={sameAsBuyer ? partyName : consigneeName}
-                  onChange={(e) => setConsigneeName(e.target.value)}
-                  placeholder="Consignee Name"
-                  className="w-full border border-slate-300 px-2.5 py-1.5 disabled:bg-slate-100"
-                />
-                <textarea
-                  rows={2}
-                  disabled={sameAsBuyer}
-                  value={sameAsBuyer ? buyerAddress : consigneeAddress}
-                  onChange={(e) => setConsigneeAddress(e.target.value)}
-                  placeholder="Shipping Address..."
-                  className="w-full border border-slate-300 px-2.5 py-1.5 disabled:bg-slate-100"
-                />
-                <div className="grid grid-cols-2 gap-2">
-                  <input
-                    disabled={sameAsBuyer}
-                    value={sameAsBuyer ? buyerState : consigneeState}
-                    onChange={(e) => setConsigneeState(e.target.value)}
-                    placeholder="Ship State"
-                    className="border border-slate-300 px-2.5 py-1.5 disabled:bg-slate-100"
-                  />
-                  <input
-                    disabled={sameAsBuyer}
-                    value={sameAsBuyer ? buyerPincode : consigneePincode}
-                    onChange={(e) => setConsigneePincode(e.target.value)}
-                    placeholder="Ship Pincode"
-                    className="border border-slate-300 px-2.5 py-1.5 font-mono disabled:bg-slate-100"
-                  />
-                  <input
-                    disabled={sameAsBuyer}
-                    value={sameAsBuyer ? partyGstin : consigneeGstin}
-                    onChange={(e) => setConsigneeGstin(e.target.value.toUpperCase())}
-                    placeholder="Consignee GSTIN"
-                    className="col-span-2 border border-slate-300 px-2.5 py-1.5 font-mono uppercase disabled:bg-slate-100"
-                  />
-                </div>
-              </div>
-            </div>
-
-            <div className="bg-slate-100 px-4 py-2 flex justify-between items-center border-t">
-              <div className="flex items-center gap-2">
-                <span>Place of Supply Mode:</span>
+      {/* ===================== CLEAN IN-PAGE INVOICE PREVIEW MODAL ===================== */}
+      {showPreviewModal && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 p-4 overflow-y-auto">
+          <div className="w-full max-w-3xl bg-white rounded-2xl shadow-2xl overflow-hidden my-auto">
+            <div className="px-5 py-3 bg-slate-900 text-white flex items-center justify-between">
+              <div className="flex items-center gap-3">
+                <span className="font-bold text-sm">Invoice Preview</span>
                 <select
-                  value={supplyMode}
-                  onChange={(e) => setSupplyMode(e.target.value as typeof supplyMode)}
-                  className="border border-slate-300 bg-white px-2 py-1"
+                  value={invoiceFormat}
+                  onChange={(e) => setInvoiceFormat(e.target.value as InvoiceFormatId)}
+                  className="rounded bg-slate-800 border border-slate-700 px-2.5 py-1 text-xs"
                 >
-                  <option value="AUTO">Auto ({isInterState ? "IGST" : "CGST+SGST"})</option>
-                  <option value="INTRA">Intra-State (CGST+SGST)</option>
-                  <option value="INTER">Inter-State (IGST)</option>
+                  <option value="modern">Indigo Modern</option>
+                  <option value="classic">Royal GST A4</option>
+                  <option value="thermal">80mm Retail POS</option>
+                  <option value="minimal">Clean Minimal</option>
                 </select>
               </div>
-              <button
-                type="button"
-                onClick={() => setShowPartyDetailsModal(false)}
-                className="bg-[#2b5c8f] px-4 py-1.5 font-bold text-white"
-              >
-                A: Accept Party Details
-              </button>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={handleDirectPdfDownload}
+                  className="inline-flex items-center gap-1.5 rounded-lg bg-[#4c3cce] px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-[#3f31b8]"
+                >
+                  <FileDown className="h-3.5 w-3.5" /> Download PDF
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setShowPreviewModal(false)}
+                  className="p-1 text-slate-300 hover:text-white"
+                >
+                  <X className="h-5 w-5" />
+                </button>
+              </div>
+            </div>
+
+            <div className="p-6 max-h-[80vh] overflow-y-auto bg-slate-100">
+              <div className="bg-white border border-slate-200 rounded-xl shadow-sm overflow-hidden">
+                <div
+                  className={`p-5 text-white flex justify-between items-start ${
+                    invoiceFormat === "classic"
+                      ? "bg-blue-900"
+                      : invoiceFormat === "minimal"
+                        ? "bg-slate-800"
+                        : "bg-[#4c3cce]"
+                  }`}
+                >
+                  <div>
+                    <div className="text-xl font-bold">{currentEntity?.name ?? "My Business"}</div>
+                    <div className="text-xs opacity-90 mt-1">
+                      {isGstActive ? `GSTIN: ${currentEntity?.gstin || "Active"}` : "Non-GST Business"} • Code:{" "}
+                      {currentEntity?.company_code}
+                    </div>
+                  </div>
+                  <div className="text-right">
+                    <div className="text-sm font-bold tracking-wider uppercase">
+                      {isGstActive ? (isSales ? "TAX INVOICE" : "PURCHASE BILL") : activeSeries.name}
+                    </div>
+                    <div className="text-xs font-mono mt-1">
+                      #{savedInvoice?.voucher_number ?? `${activeSeries.prefix}-DRAFT`}
+                    </div>
+                    <div className="text-[11px] opacity-90">
+                      Date: {postingDate} | Due: {dueDate}
+                    </div>
+                  </div>
+                </div>
+
+                <div className="p-5 space-y-5">
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 text-xs">
+                    <div className="rounded-lg bg-slate-50 border border-slate-200 p-3">
+                      <div className="font-bold text-[#4c3cce] uppercase text-[10px]">Bill To</div>
+                      <div className="font-bold text-sm text-slate-900 mt-1">
+                        {partyName || "Cash / Walk-in Customer"}
+                      </div>
+                      {isGstActive && (
+                        <div className="text-slate-600 font-mono">GSTIN: {partyGstin || "Unregistered"}</div>
+                      )}
+                      {partyPhone && <div className="text-slate-600">Phone: {partyPhone}</div>}
+                    </div>
+                    <div className="rounded-lg bg-slate-50 border border-slate-200 p-3">
+                      <div className="font-bold text-[#4c3cce] uppercase text-[10px]">Place of Supply &amp; Ship To</div>
+                      <div className="font-semibold text-slate-900 mt-1">{placeOfSupplyLabel}</div>
+                      <div className="text-slate-600">
+                        {showShipTo && consigneeName ? `${consigneeName} — ${consigneeAddress}` : "Same as Billing"}
+                      </div>
+                    </div>
+                  </div>
+
+                  <table className="w-full text-xs border-collapse">
+                    <thead>
+                      <tr className="bg-slate-100 text-slate-700 border-y border-slate-200">
+                        <th className="py-2 px-2 text-left">#</th>
+                        <th className="py-2 px-2 text-left">Item / Description</th>
+                        {isGstActive && <th className="py-2 px-2 text-center">HSN</th>}
+                        <th className="py-2 px-2 text-right">Qty</th>
+                        <th className="py-2 px-2 text-right">Rate</th>
+                        {isGstActive && <th className="py-2 px-2 text-right">GST</th>}
+                        <th className="py-2 px-2 text-right">Amount</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-slate-100">
+                      {computed.rowDetails.map((r, i) => (
+                        <tr key={r.id}>
+                          <td className="py-2 px-2">{i + 1}</td>
+                          <td className="py-2 px-2 font-semibold text-slate-900">{r.description || "Item"}</td>
+                          {isGstActive && <td className="py-2 px-2 text-center font-mono">{r.hsnCode}</td>}
+                          <td className="py-2 px-2 text-right font-mono">
+                            {r.qtyNum} {r.unit}
+                          </td>
+                          <td className="py-2 px-2 text-right font-mono">₹{formatInr(r.rateNum)}</td>
+                          {isGstActive && <td className="py-2 px-2 text-right font-mono">{r.gstPct}%</td>}
+                          <td className="py-2 px-2 text-right font-mono font-bold">₹{formatInr(r.lineTotal)}</td>
+                        </tr>
+                      ))}
+                      {computed.addDetails
+                        .filter((a) => a.amt > 0)
+                        .map((a) => (
+                          <tr key={a.id} className="bg-slate-50/70">
+                            <td className="py-1.5 px-2">•</td>
+                            <td className="py-1.5 px-2 font-medium text-slate-700">
+                              {a.label} ({a.kind === "DISCOUNT" ? "Discount" : "Additional Ledger"})
+                            </td>
+                            {isGstActive && <td className="py-1.5 px-2 text-center">—</td>}
+                            <td className="py-1.5 px-2 text-right">1</td>
+                            <td className="py-1.5 px-2 text-right font-mono">
+                              {a.kind === "DISCOUNT" ? "−" : "+"}₹{formatInr(a.amt)}
+                            </td>
+                            {isGstActive && <td className="py-1.5 px-2 text-right font-mono">{a.gstPct}%</td>}
+                            <td className="py-1.5 px-2 text-right font-mono font-bold">
+                              {a.kind === "DISCOUNT" ? "−" : "+"}₹{formatInr(a.amt + Math.abs(a.taxAmt))}
+                            </td>
+                          </tr>
+                        ))}
+                    </tbody>
+                  </table>
+
+                  <div className="flex flex-col sm:flex-row justify-between gap-4 border-t border-slate-200 pt-4 text-xs">
+                    <div className="space-y-1 max-w-sm">
+                      <div className="font-bold text-slate-600 uppercase text-[10px]">Amount in Words</div>
+                      <div className="font-medium text-slate-900">{amountInIndianWords(computed.grandTotal)}</div>
+                      {narration && <div className="text-slate-600 pt-1">Note: {narration}</div>}
+                    </div>
+                    <div className="w-full sm:w-64 space-y-1 font-mono">
+                      <div className="flex justify-between">
+                        <span>Taxable Total</span>
+                        <span>₹{formatInr(computed.itemsSubtotal + computed.additionalChargesNet)}</span>
+                      </div>
+                      {isGstActive && (
+                        <div className="flex justify-between">
+                          <span>{isInterState ? "IGST" : "CGST + SGST"}</span>
+                          <span>₹{formatInr(computed.invoiceGstTotal)}</span>
+                        </div>
+                      )}
+                      <div className="flex justify-between text-base font-bold text-[#4c3cce] border-t border-slate-200 pt-1.5">
+                        <span>Total</span>
+                        <span>₹{formatInr(computed.grandTotal)}</span>
+                      </div>
+                    </div>
+                  </div>
+                </div>
+              </div>
             </div>
           </div>
         </div>
       )}
 
-      {/* Modal: Tally Dispatch Details */}
-      {showDispatchModal && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4">
-          <div className="w-full max-w-xl border-2 border-[#2b5c8f] bg-white text-slate-900 shadow-2xl text-xs">
-            <div className="bg-[#2b5c8f] text-white px-4 py-2 font-bold">
-              Dispatch Details (Syncs with Invoice &amp; e-Way Bill)
-            </div>
-            <div className="p-4 grid grid-cols-2 gap-2.5">
-              <input
-                value={deliveryNoteNo}
-                onChange={(e) => setDeliveryNoteNo(e.target.value)}
-                placeholder="Delivery Note No(s)"
-                className="border border-slate-300 px-2.5 py-1.5"
-              />
-              <input
-                value={dispatchDocNo}
-                onChange={(e) => setDispatchDocNo(e.target.value)}
-                placeholder="Dispatch Doc No."
-                className="border border-slate-300 px-2.5 py-1.5"
-              />
-              <input
-                value={dispatchedThrough}
-                onChange={(e) => setDispatchedThrough(e.target.value)}
-                placeholder="Dispatched through (Road/Transporter)"
-                className="border border-slate-300 px-2.5 py-1.5"
-              />
-              <input
-                value={destination}
-                onChange={(e) => setDestination(e.target.value)}
-                placeholder="Destination"
-                className="border border-slate-300 px-2.5 py-1.5"
-              />
-              <input
-                value={carrierAgent}
-                onChange={(e) => setCarrierAgent(e.target.value)}
-                placeholder="Carrier Name/Agent"
-                className="border border-slate-300 px-2.5 py-1.5"
-              />
-              <input
-                value={lrNo}
-                onChange={(e) => setLrNo(e.target.value)}
-                placeholder="Bill of Lading/LR-RR No."
-                className="border border-slate-300 px-2.5 py-1.5"
-              />
-              <input
-                type="date"
-                value={lrDate}
-                onChange={(e) => setLrDate(e.target.value)}
-                className="border border-slate-300 px-2.5 py-1.5"
-              />
-              <input
-                value={ewbVehicleNo}
-                onChange={(e) => setEwbVehicleNo(e.target.value.toUpperCase())}
-                placeholder="Motor Vehicle No."
-                className="border border-amber-400 bg-[#fef3c7] px-2.5 py-1.5 font-mono uppercase font-semibold"
-              />
-            </div>
-            <div className="bg-slate-100 px-4 py-2 flex justify-end gap-2 border-t">
-              <button
-                type="button"
-                onClick={() => setShowDispatchModal(false)}
-                className="bg-[#2b5c8f] px-4 py-1.5 font-bold text-white"
-              >
-                A: Accept Dispatch Details
+      {/* ===================== INLINE ITEM TAX SETTINGS MODAL ===================== */}
+      {configRow && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/50 p-4">
+          <div className="w-full max-w-md bg-white rounded-xl shadow-2xl overflow-hidden text-xs">
+            <div className="bg-slate-900 text-white px-4 py-3 font-bold flex items-center justify-between">
+              <span className="flex items-center gap-1.5">
+                <Sparkles className="h-4 w-4 text-indigo-400" /> Item GST Settings: {configRow.description || "Item"}
+              </span>
+              <button type="button" onClick={() => setConfigRowId(null)}>
+                <X className="h-4 w-4" />
               </button>
-            </div>
-          </div>
-        </div>
-      )}
-
-      {/* Modal: Tally Voucher Series Create / Modify */}
-      {showNewSeriesModal && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4">
-          <form
-            onSubmit={handleCreateVoucherSeries}
-            className="w-full max-w-md border-2 border-[#2b5c8f] bg-white text-slate-900 shadow-2xl text-xs"
-          >
-            <div className="bg-[#2b5c8f] text-white px-4 py-2 font-bold">
-              {editingSeriesId ? "Alter Voucher Series" : "Create New Sales Voucher Series"}
             </div>
             <div className="p-4 space-y-3">
-              <div>
-                <label className="block font-semibold mb-1">Voucher Series Name</label>
-                <input
-                  required
-                  value={newSeriesName}
-                  onChange={(e) => setNewSeriesName(e.target.value)}
-                  placeholder="e.g. Sales Tax Invoice"
-                  className="w-full border border-slate-300 px-3 py-1.5"
-                />
-              </div>
-              <div className="grid grid-cols-2 gap-2">
+              <div className="grid grid-cols-2 gap-3">
                 <div>
-                  <label className="block font-semibold mb-1">Number Prefix</label>
-                  <input
-                    required
-                    value={newSeriesPrefix}
-                    onChange={(e) => setNewSeriesPrefix(e.target.value.toUpperCase())}
-                    placeholder="INO"
-                    className="w-full border border-slate-300 px-3 py-1.5 font-mono uppercase"
-                  />
+                  <label className="block font-semibold text-slate-600 mb-1">Taxability</label>
+                  <select
+                    value={configRow.taxabilityType}
+                    onChange={(e) =>
+                      updateRow(configRow.id, {
+                        taxabilityType: e.target.value as InvoiceItemRow["taxabilityType"],
+                        gstRate: e.target.value === "Taxable" ? configRow.gstRate || "18" : "0",
+                      })
+                    }
+                    className="w-full rounded-lg border border-slate-300 px-2.5 py-1.5"
+                  >
+                    <option value="Taxable">Taxable</option>
+                    <option value="Exempt">Exempt</option>
+                    <option value="Nil Rated">Nil Rated</option>
+                    <option value="Non-GST">Non-GST</option>
+                  </select>
                 </div>
                 <div>
-                  <label className="block font-semibold mb-1">GST Doc Type</label>
+                  <label className="block font-semibold text-slate-600 mb-1">Type of Supply</label>
                   <select
-                    value={newSeriesDocType}
-                    onChange={(e) => setNewSeriesDocType(e.target.value as VoucherSeries["docType"])}
-                    className="w-full border border-slate-300 px-2 py-1.5"
+                    value={configRow.supplyType}
+                    onChange={(e) =>
+                      updateRow(configRow.id, { supplyType: e.target.value as InvoiceItemRow["supplyType"] })
+                    }
+                    className="w-full rounded-lg border border-slate-300 px-2.5 py-1.5"
                   >
-                    <option value="TAX_INVOICE">Tax Invoice</option>
-                    <option value="BILL_OF_SUPPLY">Bill of Supply (0%)</option>
-                    <option value="DELIVERY_CHALLAN">Delivery Challan</option>
-                    <option value="SELF_INVOICE">Self-Invoice (RCM)</option>
+                    <option value="Goods">Goods</option>
+                    <option value="Services">Services</option>
+                    <option value="Capital Goods">Capital Goods</option>
                   </select>
                 </div>
               </div>
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label className="block font-semibold text-slate-600 mb-1">Cess %</label>
+                  <input
+                    type="number"
+                    step="0.5"
+                    value={configRow.cessRate}
+                    onChange={(e) => updateRow(configRow.id, { cessRate: e.target.value })}
+                    className="w-full rounded-lg border border-slate-300 px-2.5 py-1.5 font-mono"
+                  />
+                </div>
+                <div className="flex items-end pb-1">
+                  <label className="inline-flex items-center gap-2 font-semibold cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={configRow.isRcm}
+                      onChange={(e) => updateRow(configRow.id, { isRcm: e.target.checked })}
+                      className="accent-[#4c3cce]"
+                    />
+                    Reverse Charge (RCM)
+                  </label>
+                </div>
+              </div>
+              <div className="rounded-lg border border-slate-200 bg-slate-50 p-3 space-y-2">
+                <label className="inline-flex items-center gap-2 font-semibold cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={configRow.useCustomTaxable}
+                    onChange={(e) =>
+                      updateRow(configRow.id, {
+                        useCustomTaxable: e.target.checked,
+                        customTaxableValue: configRow.customTaxableValue || String(configRow.txValue),
+                      })
+                    }
+                    className="accent-[#4c3cce]"
+                  />
+                  Override Taxable Value (Sec 15 Custom Valuation)
+                </label>
+                {configRow.useCustomTaxable && (
+                  <input
+                    type="number"
+                    step="0.01"
+                    value={configRow.customTaxableValue}
+                    onChange={(e) => updateRow(configRow.id, { customTaxableValue: e.target.value })}
+                    className="w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 font-mono"
+                  />
+                )}
+              </div>
             </div>
-            <div className="bg-slate-100 px-4 py-2 flex justify-end gap-2 border-t">
-              <button type="button" onClick={() => setShowNewSeriesModal(false)} className="border px-3 py-1">
-                Quit
+            <div className="bg-slate-50 px-4 py-2.5 border-t flex justify-end">
+              <button
+                type="button"
+                onClick={() => setConfigRowId(null)}
+                className="rounded-lg bg-[#4c3cce] px-4 py-1.5 font-semibold text-white"
+              >
+                Done
               </button>
-              <button type="submit" className="bg-[#2b5c8f] px-4 py-1 font-bold text-white">
-                Accept
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* ===================== CREATE PREFIX SERIES MODAL ===================== */}
+      {showNewSeriesModal && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/50 p-4">
+          <form
+            onSubmit={(e) => {
+              e.preventDefault();
+              if (!newSeriesName.trim() || !newSeriesPrefix.trim()) return;
+              const created: VoucherSeries = {
+                id: `ser_${Date.now()}`,
+                name: newSeriesName.trim(),
+                prefix: newSeriesPrefix.trim().toUpperCase(),
+                docType: newSeriesDocType,
+              };
+              setCustomSeries((prev) => [...prev, created]);
+              setSelectedSeriesId(created.id);
+              setShowNewSeriesModal(false);
+            }}
+            className="w-full max-w-sm bg-white rounded-xl shadow-2xl overflow-hidden text-xs"
+          >
+            <div className="bg-slate-900 text-white px-4 py-3 font-bold">New Invoice Prefix Series</div>
+            <div className="p-4 space-y-3">
+              <input
+                required
+                value={newSeriesName}
+                onChange={(e) => setNewSeriesName(e.target.value)}
+                placeholder="Series Name (e.g. Branch 2 GST)"
+                className="w-full rounded-lg border border-slate-300 px-3 py-2"
+              />
+              <input
+                required
+                value={newSeriesPrefix}
+                onChange={(e) => setNewSeriesPrefix(e.target.value.toUpperCase())}
+                placeholder="Prefix (e.g. INB)"
+                className="w-full rounded-lg border border-slate-300 px-3 py-2 font-mono uppercase"
+              />
+              <select
+                value={newSeriesDocType}
+                onChange={(e) => setNewSeriesDocType(e.target.value as VoucherSeries["docType"])}
+                className="w-full rounded-lg border border-slate-300 px-3 py-2"
+              >
+                <option value="TAX_INVOICE">Tax Invoice</option>
+                <option value="BILL_OF_SUPPLY">Bill of Supply</option>
+                <option value="DELIVERY_CHALLAN">Delivery Challan</option>
+                <option value="SELF_INVOICE">Self-Invoice (RCM)</option>
+              </select>
+            </div>
+            <div className="bg-slate-50 px-4 py-2.5 border-t flex justify-end gap-2">
+              <button type="button" onClick={() => setShowNewSeriesModal(false)} className="px-3 py-1.5 border rounded-lg">
+                Cancel
+              </button>
+              <button type="submit" className="bg-[#4c3cce] text-white px-4 py-1.5 rounded-lg font-semibold">
+                Create Series
               </button>
             </div>
           </form>
         </div>
       )}
 
-      {/* Modal: Tally Ledger Creation / Alteration */}
+      {/* ===================== CREATE LEDGER MODAL ===================== */}
       {showNewLedgerModal && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4">
-          <form
-            onSubmit={handleCreateLedger}
-            className="w-full max-w-md border-2 border-[#2b5c8f] bg-white text-slate-900 shadow-2xl text-xs"
-          >
-            <div className="bg-[#2b5c8f] text-white px-4 py-2 font-bold">
-              {editingAccountId ? "Ledger Alteration" : "Ledger Creation"}
-            </div>
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/50 p-4">
+          <form onSubmit={handleSaveLedgerInline} className="w-full max-w-md bg-white rounded-xl shadow-2xl overflow-hidden text-xs">
+            <div className="bg-slate-900 text-white px-4 py-3 font-bold">Create GL / Additional Ledger</div>
             <div className="p-4 space-y-3">
               <div>
-                <label className="block font-semibold mb-1">Name *</label>
+                <label className="block font-semibold text-slate-600 mb-1">Ledger Name *</label>
                 <input
                   required
                   value={newLedgerName}
                   onChange={(e) => setNewLedgerName(e.target.value)}
-                  placeholder="e.g. Sale A/c / Freight Charges / Output CGST"
-                  className="w-full border border-amber-400 bg-[#fef3c7] px-3 py-1.5 font-semibold"
+                  placeholder="e.g. Freight & Forwarding / Packing Charges"
+                  className="w-full rounded-lg border border-slate-300 px-3 py-2"
                 />
               </div>
               <div className="grid grid-cols-2 gap-2">
                 <div>
-                  <label className="block font-semibold mb-1">Nature / Group</label>
+                  <label className="block font-semibold text-slate-600 mb-1">Account Group</label>
                   <select
                     value={newLedgerGroup}
                     onChange={(e) => setNewLedgerGroup(e.target.value as typeof newLedgerGroup)}
-                    className="w-full border border-slate-300 px-2 py-1.5"
+                    className="w-full rounded-lg border border-slate-300 px-2.5 py-2"
                   >
-                    <option value="REVENUE">Sales / Direct Incomes</option>
-                    <option value="EXPENSE">Purchase / Expenses</option>
-                    <option value="ASSET">Debtors / Bank / Assets</option>
-                    <option value="LIABILITY">Creditors / Duties &amp; Taxes</option>
+                    <option value="REVENUE">Income / Revenue</option>
+                    <option value="EXPENSE">Expense / Charges</option>
+                    <option value="ASSET">Asset / Receivable</option>
+                    <option value="LIABILITY">Liability / Payable</option>
+                    <option value="EQUITY">Capital / Equity</option>
                   </select>
                 </div>
                 <div>
-                  <label className="block font-semibold mb-1">GL Code</label>
-                  <input
-                    value={newLedgerCode}
-                    onChange={(e) => setNewLedgerCode(e.target.value)}
-                    placeholder="Auto"
-                    className="w-full border border-slate-300 px-3 py-1.5 font-mono"
-                  />
-                </div>
-              </div>
-              <div className="grid grid-cols-2 gap-2">
-                <div>
-                  <label className="block font-semibold mb-1">Under (Group)</label>
+                  <label className="block font-semibold text-slate-600 mb-1">Sub-Group</label>
                   <input
                     value={newLedgerSubGroup}
                     onChange={(e) => setNewLedgerSubGroup(e.target.value)}
-                    className="w-full border border-slate-300 px-3 py-1.5"
-                  />
-                </div>
-                <div>
-                  <label className="block font-semibold mb-1">Opening Balance (₹)</label>
-                  <input
-                    type="number"
-                    step="0.01"
-                    value={newLedgerOpening}
-                    onChange={(e) => setNewLedgerOpening(e.target.value)}
-                    className="w-full border border-slate-300 px-3 py-1.5 font-mono"
+                    className="w-full rounded-lg border border-slate-300 px-2.5 py-2"
                   />
                 </div>
               </div>
             </div>
-            <div className="bg-slate-100 px-4 py-2 flex justify-end gap-2 border-t">
-              <button
-                type="button"
-                onClick={() => {
-                  setEditingAccountId(null);
-                  setShowNewLedgerModal(null);
-                }}
-                className="border px-3 py-1"
-              >
-                Quit
+            <div className="bg-slate-50 px-4 py-2.5 border-t flex justify-end gap-2">
+              <button type="button" onClick={() => setShowNewLedgerModal(null)} className="px-3 py-1.5 border rounded-lg">
+                Cancel
               </button>
-              <button type="submit" disabled={busy} className="bg-[#2b5c8f] px-4 py-1 font-bold text-white">
-                {editingAccountId ? "A: Accept Alteration" : "A: Accept Ledger"}
+              <button type="submit" disabled={busy} className="bg-[#4c3cce] text-white px-4 py-1.5 rounded-lg font-semibold">
+                Save Ledger
               </button>
             </div>
           </form>
         </div>
       )}
 
-      {/* Modal: Tally F12: Configuration */}
-      {showF12Modal && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4">
-          <div className="w-full max-w-xl border-2 border-[#2b5c8f] bg-white text-slate-900 shadow-2xl text-xs">
-            <div className="bg-[#2b5c8f] text-white px-4 py-2 font-bold">
-              F12: Configuration (Voucher Entry)
-            </div>
-            <div className="p-4 grid grid-cols-1 sm:grid-cols-2 gap-2">
-              {(
-                [
-                  ["Provide Buyer & Consignee details", f12ProvideBuyer, setF12ProvideBuyer],
-                  ["Provide Dispatch & LR details", f12ProvideDispatch, setF12ProvideDispatch],
-                  ["Show Current Balance of Ledgers", f12ShowCurBalance, setF12ShowCurBalance],
-                  ["Provide Rate Inclusive of Tax", f12RateInclusiveTax, setF12RateInclusiveTax],
-                  ["Provide Cash / Trade Discount", f12ShowDiscountCol, setF12ShowDiscountCol],
-                  ["Auto-open GST Verify on Item Entry", f12PopupGstOnItem, setF12PopupGstOnItem],
-                  ["Prompt e-Way Bill after saving", f12PromptEwayOnSave, setF12PromptEwayOnSave],
-                ] as Array<[string, boolean, (val: boolean) => void]>
-              ).map(([label, val, setter]) => (
-                <label
-                  key={label}
-                  className="flex items-center justify-between border border-slate-200 px-3 py-1.5 cursor-pointer hover:bg-[#fef3c7]"
-                >
-                  <span>{label}</span>
-                  <span className="font-bold text-[#2b5c8f]">
-                    <input
-                      type="checkbox"
-                      className="mr-1.5"
-                      checked={val}
-                      onChange={(e) => setter(e.target.checked)}
-                    />
-                    {val ? "Yes" : "No"}
-                  </span>
-                </label>
-              ))}
-            </div>
-            <div className="bg-slate-100 px-4 py-2 flex justify-end border-t">
-              <button
-                type="button"
-                onClick={() => setShowF12Modal(false)}
-                className="bg-[#2b5c8f] px-4 py-1.5 font-bold text-white"
-              >
-                A: Accept Config
+      {/* ===================== CREATE / EDIT PARTY MODAL ===================== */}
+      {showNewPartyModal && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/50 p-4">
+          <form onSubmit={handleCreatePartyInline} className="w-full max-w-lg bg-white rounded-xl shadow-2xl overflow-hidden text-xs">
+            <div className="bg-slate-900 text-white px-4 py-3 font-bold flex justify-between">
+              <span>{editingPartyId ? "Edit Party Details" : "Create New Party"}</span>
+              <button type="button" onClick={() => setShowNewPartyModal(false)}>
+                <X className="h-4 w-4" />
               </button>
             </div>
-          </div>
-        </div>
-      )}
-
-      {/* Modal: Tally Item Allocations + GST Rate & Related Details + Extra Verification */}
-      {configRowId && (() => {
-        const target = rows.find((x) => x.id === configRowId);
-        if (!target) return null;
-        const rateNum = Number(target.gstRate) || 0;
-        const txAmt = (Number(target.qty) || 0) * (Number(target.rate) || 0) * (1 - (Number(target.discountPct) || 0) / 100);
-        return (
-          <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4">
-            <div className="w-full max-w-2xl border-2 border-[#2b5c8f] bg-white text-slate-900 shadow-2xl text-xs max-h-[92vh] overflow-y-auto">
-              <div className="bg-[#2b5c8f] text-white px-4 py-2 font-bold flex items-center justify-between">
-                <span>Item Allocations &amp; GST Rate and Related Details — {target.description || "Stock Item"}</span>
-                <button
-                  type="button"
-                  disabled={rowVerifyLoading}
-                  onClick={() => handleVerifyRowGst(target)}
-                  className="rounded bg-amber-400 px-2.5 py-0.5 text-[11px] font-bold text-slate-950 hover:bg-amber-300 flex items-center gap-1"
-                >
-                  <Sparkles className="h-3 w-3" />
-                  {rowVerifyLoading ? "Verifying..." : "Extra Verify GST (ML)"}
-                </button>
-              </div>
-
-              <div className="p-4 space-y-3">
-                {/* Item Allocations Sub-Table */}
-                <div className="border border-slate-300 p-2.5 bg-[#fafcf5]">
-                  <div className="font-bold text-[#2b5c8f] mb-2">
-                    Item Allocations for : {target.description || "Item"}
-                  </div>
-                  <div className="grid grid-cols-5 gap-2">
-                    <div>
-                      <label className="block text-[10px] text-slate-500">Godown</label>
-                      <input
-                        value={target.godown}
-                        onChange={(e) => updateRow(target.id, { godown: e.target.value })}
-                        className="w-full border border-slate-300 bg-white px-2 py-1"
-                      />
-                    </div>
-                    <div>
-                      <label className="block text-[10px] text-slate-500">Quantity</label>
-                      <input
-                        type="number"
-                        step="0.01"
-                        value={target.qty}
-                        onChange={(e) => updateRow(target.id, { qty: e.target.value })}
-                        className="w-full border border-slate-300 bg-white px-2 py-1 text-right font-mono"
-                      />
-                    </div>
-                    <div>
-                      <label className="block text-[10px] text-slate-500">Rate</label>
-                      <input
-                        type="number"
-                        step="0.01"
-                        value={target.rate}
-                        onChange={(e) => updateRow(target.id, { rate: e.target.value })}
-                        className="w-full border border-amber-400 bg-[#fef3c7] px-2 py-1 text-right font-mono font-bold"
-                      />
-                    </div>
-                    <div>
-                      <label className="block text-[10px] text-slate-500">per</label>
-                      <select
-                        value={target.unit}
-                        onChange={(e) => updateRow(target.id, { unit: e.target.value })}
-                        className="w-full border border-slate-300 bg-white px-2 py-1"
-                      >
-                        <option value="pcs">pcs</option>
-                        <option value="NOS">NOS</option>
-                        <option value="KGS">KGS</option>
-                        <option value="BOX">BOX</option>
-                      </select>
-                    </div>
-                    <div>
-                      <label className="block text-[10px] text-slate-500">Amount</label>
-                      <div className="border border-slate-200 bg-slate-50 px-2 py-1 text-right font-mono font-bold">
-                        ₹{formatInr(txAmt)}
-                      </div>
-                    </div>
-                  </div>
-                </div>
-
-                {/* GST Rate and Related Details */}
-                <div className="grid grid-cols-2 gap-3">
-                  <div>
-                    <label className="block text-slate-600 mb-1">GST Rate details</label>
-                    <select
-                      value={target.rateSource}
-                      onChange={(e) =>
-                        updateRow(target.id, { rateSource: e.target.value as InvoiceItemRow["rateSource"] })
-                      }
-                      className="w-full border border-slate-300 px-2 py-1"
-                    >
-                      <option value="As per Masters/Company">As per Masters/Company</option>
-                      <option value="Specify Details Here">Specify Details Here</option>
-                      <option value="Use GST Classification">Use GST Classification</option>
-                    </select>
-                  </div>
-                  <div>
-                    <label className="block text-slate-600 mb-1">Nature of transaction</label>
-                    <select
-                      value={target.natureOfTransaction}
-                      onChange={(e) =>
-                        updateRow(target.id, { natureOfTransaction: e.target.value as InvoiceItemRow["natureOfTransaction"] })
-                      }
-                      className="w-full border border-slate-300 px-2 py-1"
-                    >
-                      <option value="System Inferred">System Inferred ({isInterState ? "Interstate" : "Local Sales - Taxable"})</option>
-                      <option value="Local Sales - Taxable">Local Sales - Taxable</option>
-                      <option value="Interstate Sales - Taxable">Interstate Sales - Taxable</option>
-                      <option value="Exports - Zero-Rated">Exports - Zero-Rated</option>
-                      <option value="RCM Supply">RCM Supply</option>
-                    </select>
-                  </div>
-                  <div>
-                    <label className="block text-slate-600 mb-1">Taxability Type</label>
-                    <select
-                      value={target.taxabilityType}
-                      onChange={(e) =>
-                        updateRow(target.id, {
-                          taxabilityType: e.target.value as InvoiceItemRow["taxabilityType"],
-                          gstRate: e.target.value === "Taxable" ? target.gstRate : "0",
-                        })
-                      }
-                      className="w-full border border-slate-300 px-2 py-1"
-                    >
-                      <option value="Taxable">Taxable</option>
-                      <option value="Exempt">Exempt</option>
-                      <option value="Nil Rated">Nil Rated</option>
-                      <option value="Non-GST">Non-GST</option>
-                    </select>
-                  </div>
-                  <div>
-                    <label className="block text-slate-600 mb-1">Type of Supply</label>
-                    <select
-                      value={target.supplyType}
-                      onChange={(e) =>
-                        updateRow(target.id, { supplyType: e.target.value as InvoiceItemRow["supplyType"] })
-                      }
-                      className="w-full border border-slate-300 px-2 py-1"
-                    >
-                      <option value="Goods">Goods</option>
-                      <option value="Services">Services</option>
-                      <option value="Capital Goods">Capital Goods</option>
-                    </select>
-                  </div>
-                  <div>
-                    <label className="block text-slate-600 mb-1">
-                      IGST {rateNum}% (CGST {rateNum / 2}% + SGST {rateNum / 2}%)
-                    </label>
-                    <select
-                      value={target.gstRate}
-                      disabled={target.taxabilityType !== "Taxable"}
-                      onChange={(e) => updateRow(target.id, { gstRate: e.target.value })}
-                      className="w-full border border-slate-300 px-2 py-1 font-mono"
-                    >
-                      <option value="0">0%</option>
-                      <option value="3">3%</option>
-                      <option value="5">5%</option>
-                      <option value="12">12%</option>
-                      <option value="18">18%</option>
-                      <option value="28">28%</option>
-                    </select>
-                  </div>
-                  <div>
-                    <label className="block text-slate-600 mb-1">Cess Rate (%)</label>
-                    <input
-                      type="number"
-                      step="0.5"
-                      value={target.cessRate}
-                      onChange={(e) => updateRow(target.id, { cessRate: e.target.value })}
-                      className="w-full border border-slate-300 px-2 py-1 font-mono"
-                    />
-                  </div>
-                  <div>
-                    <label className="block text-slate-600 mb-1">HSN / SAC</label>
-                    <input
-                      value={target.hsnCode}
-                      onChange={(e) => updateRow(target.id, { hsnCode: e.target.value })}
-                      className="w-full border border-slate-300 px-2 py-1 font-mono"
-                    />
-                  </div>
-                  <div>
-                    <label className="block text-slate-600 mb-1">HSN Description</label>
-                    <input
-                      value={target.hsnDescription}
-                      onChange={(e) => updateRow(target.id, { hsnDescription: e.target.value })}
-                      className="w-full border border-slate-300 px-2 py-1"
-                    />
-                  </div>
-                </div>
-
-                {/* Sec 15 Override + RCM */}
-                <div className="border border-amber-400 bg-amber-50 p-2.5 space-y-2">
-                  <label className="flex items-center justify-between font-semibold cursor-pointer">
-                    <span>Override Taxable Value (Sec 15 Custom Valuation — Sales Amt: ₹{formatInr(txAmt)})</span>
-                    <input
-                      type="checkbox"
-                      checked={target.useCustomTaxable}
-                      onChange={(e) =>
-                        updateRow(target.id, {
-                          useCustomTaxable: e.target.checked,
-                          customTaxableValue: e.target.checked ? target.customTaxableValue || String(txAmt.toFixed(2)) : "",
-                        })
-                      }
-                    />
-                  </label>
-                  {target.useCustomTaxable && (
-                    <input
-                      type="number"
-                      step="0.01"
-                      value={target.customTaxableValue}
-                      onChange={(e) => updateRow(target.id, { customTaxableValue: e.target.value })}
-                      placeholder="Custom Taxable Value ₹"
-                      className="w-full border border-amber-500 bg-white px-2 py-1 font-mono font-bold"
-                    />
-                  )}
-                  <label className="flex items-center justify-between font-semibold text-rose-800 cursor-pointer pt-1 border-t border-amber-200">
-                    <span>Applicable for Reverse Charge (RCM Sec 9(3))</span>
-                    <input
-                      type="checkbox"
-                      checked={target.isRcm}
-                      onChange={(e) => updateRow(target.id, { isRcm: e.target.checked })}
-                    />
-                  </label>
-                </div>
-
-                {rowVerifyResult && (
-                  <pre className="border border-sky-300 bg-sky-50 p-2 max-h-32 overflow-auto font-mono text-[11px]">
-                    {JSON.stringify(rowVerifyResult, null, 2)}
-                  </pre>
-                )}
-              </div>
-
-              <div className="bg-slate-100 px-4 py-2 flex justify-end border-t">
-                <button
-                  type="button"
-                  onClick={() => setConfigRowId(null)}
-                  className="bg-[#2b5c8f] px-4 py-1.5 font-bold text-white"
-                >
-                  A: Accept Item &amp; GST
-                </button>
-              </div>
-            </div>
-          </div>
-        );
-      })()}
-
-      {/* Modal: Tally Party / Debtor Ledger Creation & Modification (Mobile, Email, Bank, GSTIN Fetch) */}
-      {showNewPartyModal && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4">
-          <form
-            onSubmit={handleCreatePartyInline}
-            className="w-full max-w-3xl border-2 border-[#2b5c8f] bg-white text-slate-900 shadow-2xl text-xs max-h-[92vh] overflow-y-auto"
-          >
-            <div className="bg-[#2b5c8f] text-white px-4 py-2 font-bold flex items-center justify-between">
-              <span>{editingPartyId ? "Party Ledger Alteration" : "Party Ledger Creation (Sundry Debtor / Creditor)"}</span>
-              <select
-                value={newPartyType}
-                onChange={(e) => setNewPartyType(e.target.value as typeof newPartyType)}
-                className="bg-[#1e4074] border border-sky-400/40 px-2 py-0.5 text-white"
-              >
-                <option value="CUSTOMER">Sundry Debtors (Customer)</option>
-                <option value="VENDOR">Sundry Creditors (Vendor)</option>
-                <option value="BOTH">Customer &amp; Vendor</option>
-              </select>
-            </div>
-
-            <div className="p-4 grid grid-cols-1 md:grid-cols-2 gap-4">
-              {/* Left Pane: Name, Contact, Credit */}
-              <div className="space-y-2.5 border-r border-slate-200 pr-2">
-                <div>
-                  <label className="block font-semibold mb-0.5">Name *</label>
+            <div className="p-4 space-y-3">
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                <div className="sm:col-span-2">
+                  <label className="block font-semibold text-slate-600 mb-1">Party Name *</label>
                   <input
                     required
                     value={newPartyName}
                     onChange={(e) => setNewPartyName(e.target.value)}
-                    placeholder="Party / Company Legal Name"
-                    className="w-full border border-amber-400 bg-[#fef3c7] px-2.5 py-1.5 font-semibold"
+                    placeholder="Customer or Vendor Name"
+                    className="w-full rounded-lg border border-slate-300 px-3 py-2 font-semibold"
                   />
                 </div>
-                <div className="grid grid-cols-2 gap-2">
-                  <div>
-                    <label className="block font-semibold mb-0.5">Mobile / Phone No.</label>
-                    <input
-                      value={newPartyPhone}
-                      onChange={(e) => setNewPartyPhone(e.target.value)}
-                      placeholder="+91 98..."
-                      className="w-full border border-slate-300 px-2.5 py-1.5"
-                    />
-                  </div>
-                  <div>
-                    <label className="block font-semibold mb-0.5">Email ID</label>
-                    <input
-                      type="email"
-                      value={newPartyEmail}
-                      onChange={(e) => setNewPartyEmail(e.target.value)}
-                      placeholder="accounts@party.com"
-                      className="w-full border border-slate-300 px-2.5 py-1.5"
-                    />
-                  </div>
-                </div>
-                <div className="grid grid-cols-3 gap-2">
-                  <div>
-                    <label className="block font-semibold mb-0.5">Credit Limit ₹</label>
-                    <input
-                      type="number"
-                      value={newPartyCreditLimit}
-                      onChange={(e) => setNewPartyCreditLimit(e.target.value)}
-                      className="w-full border border-slate-300 px-2 py-1 font-mono"
-                    />
-                  </div>
-                  <div>
-                    <label className="block font-semibold mb-0.5">Credit Days</label>
-                    <input
-                      type="number"
-                      value={newPartyTerms}
-                      onChange={(e) => setNewPartyTerms(e.target.value)}
-                      className="w-full border border-slate-300 px-2 py-1 font-mono"
-                    />
-                  </div>
-                  <div>
-                    <label className="block font-semibold mb-0.5">Status</label>
-                    <select
-                      value={newPartyCreditStatus}
-                      onChange={(e) => setNewPartyCreditStatus(e.target.value as typeof newPartyCreditStatus)}
-                      className="w-full border border-slate-300 px-1.5 py-1"
-                    >
-                      <option value="ACTIVE">ACTIVE</option>
-                      <option value="HOLD">HOLD</option>
-                      <option value="BLOCKED">BLOCKED</option>
-                    </select>
-                  </div>
-                </div>
-                <div className="flex gap-4 pt-1">
-                  <label className="inline-flex items-center gap-1 cursor-pointer">
-                    <input type="checkbox" checked={newPartyTds} onChange={(e) => setNewPartyTds(e.target.checked)} />
-                    Is TDS Deductible
-                  </label>
-                  <label className="inline-flex items-center gap-1 cursor-pointer">
-                    <input type="checkbox" checked={newPartyTcs} onChange={(e) => setNewPartyTcs(e.target.checked)} />
-                    TCS Applicable
-                  </label>
+                <div>
+                  <label className="block font-semibold text-slate-600 mb-1">Party Type</label>
+                  <select
+                    value={newPartyType}
+                    onChange={(e) => setNewPartyType(e.target.value as typeof newPartyType)}
+                    className="w-full rounded-lg border border-slate-300 px-2 py-2"
+                  >
+                    <option value="CUSTOMER">Customer</option>
+                    <option value="VENDOR">Supplier</option>
+                    <option value="BOTH">Both</option>
+                  </select>
                 </div>
               </div>
-
-              {/* Right Pane: Tax Registration (GSTIN + Fetch) & Banking Details */}
-              <div className="space-y-2.5">
-                <div className="font-bold text-[#2b5c8f] border-b pb-0.5">Tax Registration &amp; Banking Details</div>
-                <div>
-                  <div className="flex justify-between mb-0.5">
-                    <label className="font-semibold">GSTIN/UIN</label>
-                    <button
-                      type="button"
-                      disabled={busy}
-                      onClick={handleFetchPartyByGstin}
-                      className="text-[#2b5c8f] font-bold hover:underline"
-                    >
-                      L: Fetch Details Using GSTIN/UIN
-                    </button>
-                  </div>
-                  <input
-                    value={newPartyGstin}
-                    onChange={(e) => setNewPartyGstin(e.target.value.toUpperCase())}
-                    placeholder="07BILPS2505J1Z1"
-                    className="w-full border border-slate-300 px-2.5 py-1.5 font-mono uppercase"
-                  />
-                </div>
-                <div>
-                  <label className="block font-semibold mb-0.5">PAN / IT No.</label>
-                  <input
-                    value={newPartyPan}
-                    onChange={(e) => setNewPartyPan(e.target.value.toUpperCase())}
-                    placeholder="BILPS2505J"
-                    className="w-full border border-slate-300 px-2.5 py-1.5 font-mono uppercase"
-                  />
-                </div>
-                <div className="grid grid-cols-3 gap-2 pt-1">
-                  <input
-                    value={newPartyBankName}
-                    onChange={(e) => setNewPartyBankName(e.target.value)}
-                    placeholder="Bank Name"
-                    className="border border-slate-300 px-2 py-1.5"
-                  />
-                  <input
-                    value={newPartyBankAcc}
-                    onChange={(e) => setNewPartyBankAcc(e.target.value)}
-                    placeholder="Bank A/c No."
-                    className="border border-slate-300 px-2 py-1.5 font-mono"
-                  />
-                  <input
-                    value={newPartyBankIfsc}
-                    onChange={(e) => setNewPartyBankIfsc(e.target.value.toUpperCase())}
-                    placeholder="IFSC Code"
-                    className="border border-slate-300 px-2 py-1.5 font-mono uppercase"
-                  />
-                </div>
+              <div className="grid grid-cols-2 gap-2">
+                <input
+                  value={newPartyPhone}
+                  onChange={(e) => setNewPartyPhone(e.target.value)}
+                  placeholder="Mobile Number"
+                  className="rounded-lg border border-slate-300 px-3 py-2"
+                />
+                <input
+                  type="email"
+                  value={newPartyEmail}
+                  onChange={(e) => setNewPartyEmail(e.target.value)}
+                  placeholder="Email Address"
+                  className="rounded-lg border border-slate-300 px-3 py-2"
+                />
+              </div>
+              <div className="flex gap-2">
+                <input
+                  value={newPartyGstin}
+                  onChange={(e) => setNewPartyGstin(e.target.value.toUpperCase())}
+                  placeholder="GSTIN (Optional)"
+                  className="flex-1 rounded-lg border border-slate-300 px-3 py-2 font-mono uppercase"
+                />
+                <button
+                  type="button"
+                  onClick={handleFetchPartyByGstin}
+                  className="rounded-lg border border-[#4c3cce]/30 bg-indigo-50 px-3 py-2 font-semibold text-[#4c3cce]"
+                >
+                  Auto-Fetch GSTIN
+                </button>
+              </div>
+              <div className="grid grid-cols-3 gap-2">
+                <input
+                  value={newPartyBankName}
+                  onChange={(e) => setNewPartyBankName(e.target.value)}
+                  placeholder="Bank Name"
+                  className="rounded-lg border border-slate-300 px-2.5 py-2"
+                />
+                <input
+                  value={newPartyBankAcc}
+                  onChange={(e) => setNewPartyBankAcc(e.target.value)}
+                  placeholder="Account No."
+                  className="rounded-lg border border-slate-300 px-2.5 py-2 font-mono"
+                />
+                <input
+                  value={newPartyBankIfsc}
+                  onChange={(e) => setNewPartyBankIfsc(e.target.value.toUpperCase())}
+                  placeholder="IFSC"
+                  className="rounded-lg border border-slate-300 px-2.5 py-2 font-mono uppercase"
+                />
               </div>
             </div>
-
-            <div className="bg-slate-100 px-4 py-2 flex justify-end gap-2 border-t">
-              <button
-                type="button"
-                onClick={() => {
-                  setEditingPartyId(null);
-                  setShowNewPartyModal(false);
-                }}
-                className="border px-3 py-1.5"
-              >
-                Q: Quit
+            <div className="bg-slate-50 px-4 py-2.5 border-t flex justify-end gap-2">
+              <button type="button" onClick={() => setShowNewPartyModal(false)} className="px-3 py-1.5 border rounded-lg">
+                Cancel
               </button>
-              <button
-                type="submit"
-                disabled={busy}
-                className="bg-[#2b5c8f] px-4 py-1.5 font-bold text-white"
-              >
-                {editingPartyId ? "A: Accept Alteration" : "A: Accept & Select Party"}
+              <button type="submit" disabled={busy} className="bg-[#4c3cce] text-white px-4 py-1.5 rounded-lg font-semibold">
+                {editingPartyId ? "Save Changes" : "Save Party"}
               </button>
             </div>
           </form>
         </div>
       )}
 
-      {/* Modal: Inline Tally Stock Item Creation (Alt+C) */}
+      {/* ===================== CREATE STOCK ITEM MODAL ===================== */}
       {showNewStockItemModal && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4">
-          <form
-            onSubmit={handleCreateStockItemInline}
-            className="w-full max-w-md border-2 border-[#2b5c8f] bg-white text-slate-900 shadow-2xl text-xs"
-          >
-            <div className="bg-[#2b5c8f] text-white px-4 py-2 font-bold flex justify-between">
-              <span>Stock Item Creation (Alt+C)</span>
-              <button type="button" onClick={() => setShowNewStockItemModal(false)}>
-                ✕
-              </button>
-            </div>
-            <div className="p-4 space-y-2.5">
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/50 p-4">
+          <form onSubmit={handleCreateStockItemInline} className="w-full max-w-md bg-white rounded-xl shadow-2xl overflow-hidden text-xs">
+            <div className="bg-slate-900 text-white px-4 py-3 font-bold">Create Stock Item</div>
+            <div className="p-4 space-y-3">
               <div>
-                <label className="block font-semibold mb-0.5">Name *</label>
+                <label className="block font-semibold text-slate-600 mb-1">Item Name *</label>
                 <input
                   required
                   value={newItemName}
                   onChange={(e) => setNewItemName(e.target.value)}
                   placeholder="e.g. Car Decoration Light"
-                  className="w-full border border-amber-400 bg-[#fef3c7] px-2.5 py-1.5 font-bold"
+                  className="w-full rounded-lg border border-slate-300 px-3 py-2 font-semibold"
                 />
               </div>
               <div className="grid grid-cols-2 gap-2">
-                <div>
-                  <label className="block font-semibold mb-0.5">SKU / Part No.</label>
-                  <input
-                    value={newItemSku}
-                    onChange={(e) => setNewItemSku(e.target.value.toUpperCase())}
-                    placeholder="AUTO"
-                    className="w-full border border-slate-300 px-2.5 py-1.5 font-mono uppercase"
-                  />
-                </div>
-                <div>
-                  <label className="block font-semibold mb-0.5">Units</label>
-                  <select
-                    value={newItemUnit}
-                    onChange={(e) => setNewItemUnit(e.target.value)}
-                    className="w-full border border-slate-300 px-2 py-1.5"
-                  >
-                    <option value="pcs">pcs</option>
-                    <option value="NOS">NOS</option>
-                    <option value="KGS">KGS</option>
-                    <option value="BOX">BOX</option>
-                    <option value="MTR">MTR</option>
-                  </select>
-                </div>
+                <input
+                  value={newItemSku}
+                  onChange={(e) => setNewItemSku(e.target.value.toUpperCase())}
+                  placeholder="SKU (Optional)"
+                  className="rounded-lg border border-slate-300 px-3 py-2 font-mono uppercase"
+                />
+                <select
+                  value={newItemUnit}
+                  onChange={(e) => setNewItemUnit(e.target.value)}
+                  className="rounded-lg border border-slate-300 px-3 py-2"
+                >
+                  <option value="pcs">PCS</option>
+                  <option value="NOS">NOS</option>
+                  <option value="KGS">KGS</option>
+                  <option value="BOX">BOX</option>
+                  <option value="MTR">MTR</option>
+                </select>
               </div>
               <div className="grid grid-cols-2 gap-2">
-                <div>
-                  <label className="block font-semibold mb-0.5">HSN/SAC</label>
-                  <input
-                    value={newItemHsn}
-                    onChange={(e) => setNewItemHsn(e.target.value)}
-                    className="w-full border border-slate-300 px-2.5 py-1.5 font-mono"
-                  />
-                </div>
-                <div>
-                  <label className="block font-semibold mb-0.5">GST Rate %</label>
-                  <select
-                    value={newItemGstRate}
-                    onChange={(e) => setNewItemGstRate(e.target.value)}
-                    className="w-full border border-slate-300 px-2 py-1.5 font-mono"
-                  >
-                    <option value="0">0%</option>
-                    <option value="5">5%</option>
-                    <option value="12">12%</option>
-                    <option value="18">18%</option>
-                    <option value="28">28%</option>
-                  </select>
-                </div>
+                <input
+                  value={newItemHsn}
+                  onChange={(e) => setNewItemHsn(e.target.value)}
+                  placeholder="HSN / SAC Code"
+                  className="rounded-lg border border-slate-300 px-3 py-2 font-mono"
+                />
+                <select
+                  value={newItemGstRate}
+                  onChange={(e) => setNewItemGstRate(e.target.value)}
+                  className="rounded-lg border border-slate-300 px-3 py-2 font-mono"
+                >
+                  <option value="0">0% GST</option>
+                  <option value="5">5% GST</option>
+                  <option value="12">12% GST</option>
+                  <option value="18">18% GST</option>
+                  <option value="28">28% GST</option>
+                </select>
               </div>
               <div className="grid grid-cols-2 gap-2">
-                <div>
-                  <label className="block font-semibold mb-0.5">Opening Qty</label>
-                  <input
-                    type="number"
-                    step="0.01"
-                    value={newItemOpeningQty}
-                    onChange={(e) => setNewItemOpeningQty(e.target.value)}
-                    className="w-full border border-slate-300 px-2.5 py-1.5 text-right font-mono"
-                  />
-                </div>
-                <div>
-                  <label className="block font-semibold mb-0.5">Standard Rate / Cost ₹</label>
-                  <input
-                    type="number"
-                    step="0.01"
-                    value={newItemRate}
-                    onChange={(e) => setNewItemRate(e.target.value)}
-                    className="w-full border border-slate-300 px-2.5 py-1.5 text-right font-mono"
-                  />
-                </div>
+                <input
+                  type="number"
+                  step="0.01"
+                  value={newItemOpeningQty}
+                  onChange={(e) => setNewItemOpeningQty(e.target.value)}
+                  placeholder="Opening Stock"
+                  className="rounded-lg border border-slate-300 px-3 py-2 text-right font-mono"
+                />
+                <input
+                  type="number"
+                  step="0.01"
+                  value={newItemRate}
+                  onChange={(e) => setNewItemRate(e.target.value)}
+                  placeholder="Rate / Cost (₹)"
+                  className="rounded-lg border border-slate-300 px-3 py-2 text-right font-mono"
+                />
               </div>
             </div>
-            <div className="bg-slate-100 px-4 py-2 flex justify-end gap-2 border-t">
-              <button
-                type="button"
-                onClick={() => setShowNewStockItemModal(false)}
-                className="border px-3 py-1.5"
-              >
-                Q: Quit
+            <div className="bg-slate-50 px-4 py-2.5 border-t flex justify-end gap-2">
+              <button type="button" onClick={() => setShowNewStockItemModal(false)} className="px-3 py-1.5 border rounded-lg">
+                Cancel
               </button>
-              <button
-                type="submit"
-                disabled={busy}
-                className="bg-[#2b5c8f] px-4 py-1.5 font-bold text-white"
-              >
-                A: Accept Item
+              <button type="submit" disabled={busy} className="bg-[#4c3cce] text-white px-4 py-1.5 rounded-lg font-semibold">
+                Save Item
               </button>
             </div>
           </form>
