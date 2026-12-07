@@ -39,9 +39,21 @@ const DEFAULT_MODELS: Array<{
     key: "gst_ml",
     params: {
       ewbThresholdInr: 50000,
+      b2clThresholdInr: 100000,
       compositionLimitInr: 15000000,
       gstr9ThresholdInr: 20000000,
       gstr9cThresholdInr: 50000000,
+      returnSchemas: {
+        gstr1: ["gstin", "fp", "gt", "cur_gt", "b2b", "b2cl", "b2cs", "cdnr", "hsn.data", "doc_issue.doc_det"],
+        gstr2a: ["gstin", "fp", "b2b", "cdn", "isd", "tds", "tcs"],
+        gstr2b: ["data.gstin", "data.ret_period", "data.docdata.b2b", "data.itcsumm.itcelg", "data.itcsumm.itcnelg"],
+        gstr3b: ["gstin", "ret_period", "sup_details.osup_det", "sup_details.isup_rev", "itc_elg.itc_avl", "itc_elg.itc_net", "intr_ltfee"],
+      },
+      reconciliationRules: {
+        rule36_4TolerancePct: 0,
+        imsActions: ["ACCEPT", "REJECT", "PENDING"],
+        gstr1Vs3bToleranceInr: 1,
+      },
     },
     accuracy: "0.9520",
   },
@@ -156,10 +168,11 @@ const DEFAULT_MODELS: Array<{
 
 export async function ensureMlModelsSeeded() {
   const existing = await db.select().from(mlModelRegistry);
-  const existingKeys = new Set(existing.map((m) => m.model_key));
+  const existingMap = new Map(existing.map((m) => [m.model_key, m]));
 
   for (const def of DEFAULT_MODELS) {
-    if (!existingKeys.has(def.key)) {
+    const row = existingMap.get(def.key);
+    if (!row) {
       await db.insert(mlModelRegistry).values({
         model_key: def.key,
         version: 1,
@@ -168,6 +181,18 @@ export async function ensureMlModelsSeeded() {
         samples_trained: 0,
         tuning_window: "24x7 Continuous (30m)",
       });
+    } else {
+      const curParams = JSON.parse(row.parameters_json || "{}") as Record<string, unknown>;
+      const missingParam = Object.keys(def.params).some((k) => !(k in curParams));
+      if (missingParam || row.tuning_window !== "24x7 Continuous (30m)") {
+        await db
+          .update(mlModelRegistry)
+          .set({
+            tuning_window: "24x7 Continuous (30m)",
+            parameters_json: JSON.stringify({ ...def.params, ...curParams }),
+          })
+          .where(eq(mlModelRegistry.id, row.id));
+      }
     }
   }
 
@@ -315,6 +340,24 @@ export async function orchestrateComplianceIntelligence(input: {
         : "Interstate Job Work / Delivery Challan movement -> E-Way Bill recommended."
       : "Below Rs 50,000 threshold or pure service supply -> E-Way Bill optional.",
     rcmRisk: rcmDetected,
+    returnImpact:
+      input.isGstEntity === false
+        ? {
+            gstr1Section: "N/A (Non-GST Entity)",
+            gstr2a2bBucket: "itcnelg (Non-GST)",
+            gstr3bTable: "3.1(e) Non-GST Outward / Exempt",
+          }
+        : input.voucherType === "SALES"
+          ? {
+              gstr1Section: recommendedGstDocType === "BILL_OF_SUPPLY" ? "exempt_nil + doc_issue" : "b2b / b2cl / b2cs + hsn + doc_issue",
+              gstr2a2bBucket: "n/a_outward_supply",
+              gstr3bTable: recommendedGstDocType === "BILL_OF_SUPPLY" ? "3.1(c) osup_nil_exmp" : "3.1(a) sup_details.osup_det",
+            }
+          : {
+              gstr1Section: rcmDetected ? "n/a_inward_rcm" : "n/a_inward_purchase",
+              gstr2a2bBucket: rcmDetected ? "itcsumm.itcelg.revsup (2A/2B B2B RCM)" : "docdata.b2b -> itcsumm.itcelg.nonrevsup.b2b",
+              gstr3bTable: rcmDetected ? "3.1(d) isup_rev + 4(A)(3) itc_avl.ISRC" : "4(A)(5) itc_elg.itc_avl.OTH",
+            },
   };
 
   // 3. TDS / TCS ML Model (cross-fed by HSN service vs goods classification)
@@ -496,6 +539,7 @@ export async function runCentralModelRetraining(source = "manual") {
         version: m.version + 1,
         samples_trained: sampleCount,
         accuracy_score: nextAcc,
+        tuning_window: "24x7 Continuous (30m)",
         last_tuned_at: new Date(),
         parameters_json: JSON.stringify({
           ...curParams,

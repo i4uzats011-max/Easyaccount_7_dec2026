@@ -200,16 +200,16 @@ export async function POST(request: Request) {
     case "gstr2a_fetch":
     case "gstr2b_fetch": {
       const endpoint = body.action === "gstr2a_fetch" ? "/v1/gstr2a/fetch" : "/v1/gstr2b/fetch";
-      const res = await callGstinApi(
-        endpoint,
-        "POST",
-        {
-          gstin: effectiveGstin,
-          ret_period: String(body.retPeriod ?? "112026"),
-          test_mode: testMode,
-        },
-        effectiveApiKey
-      );
+      const retPeriod = String(body.retPeriod ?? body.returnPeriod ?? "122026");
+      const reqBody: Record<string, unknown> = {
+        gstin: effectiveGstin,
+        ret_period: retPeriod,
+        test_mode: testMode,
+      };
+      if (body.action === "gstr2a_fetch") {
+        reqBody.table = String(body.table ?? "B2B");
+      }
+      const res = await callGstinApi(endpoint, "POST", reqBody, effectiveApiKey);
       return NextResponse.json(
         { action: body.action, gspResponse: res.data, status: res.status },
         { status: res.ok ? 200 : res.status }
@@ -219,17 +219,17 @@ export async function POST(request: Request) {
     case "gstr1_save":
     case "gstr3b_save": {
       const endpoint = body.action === "gstr1_save" ? "/v1/gstr1/save" : "/v1/gstr3b/save";
-      const res = await callGstinApi(
-        endpoint,
-        "POST",
-        {
-          gstin: effectiveGstin,
-          ret_period: String(body.retPeriod ?? "112026"),
-          payload: body.payload ?? {},
-          test_mode: testMode,
-        },
-        effectiveApiKey
-      );
+      const retPeriod = String(body.retPeriod ?? body.returnPeriod ?? "122026");
+      const reqBody: Record<string, unknown> = {
+        gstin: effectiveGstin,
+        ret_period: retPeriod,
+        payload: body.payload ?? {},
+        test_mode: testMode,
+      };
+      if (body.action === "gstr1_save") {
+        reqBody.pan = String(body.pan ?? effectiveGstin.slice(2, 12));
+      }
+      const res = await callGstinApi(endpoint, "POST", reqBody, effectiveApiKey);
       return NextResponse.json(
         { action: body.action, gspResponse: res.data, status: res.status },
         { status: res.ok ? 200 : res.status }

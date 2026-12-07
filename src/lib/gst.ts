@@ -230,3 +230,283 @@ export function buildNicEwayBillPayload(input: {
     ],
   };
 }
+
+function splitGstAmounts(gstin: string | null | undefined, partyGstin: string | null | undefined, gstAmt: number) {
+  const ownState = (gstin ?? "").slice(0, 2);
+  const partyState = (partyGstin ?? "").slice(0, 2);
+  const isInterState = Boolean(ownState && partyState && ownState !== partyState);
+  const iamt = isInterState ? Number(gstAmt.toFixed(2)) : 0;
+  const half = isInterState ? 0 : Number((gstAmt / 2).toFixed(2));
+  return { isInterState, pos: partyState || ownState || "27", iamt, camt: half, samt: half, csamt: 0 };
+}
+
+/** Build structured GSTR-1, GSTR-2A, GSTR-2B, and GSTR-3B JSON payloads from posted ledger vouchers. */
+export function buildGstReturnsPack(input: {
+  gstEntities: Array<{ id: string; gstin: string | null }>;
+  vouchers: Array<{
+    entity_id: string;
+    voucher_type: string;
+    voucher_number: string;
+    posting_date: string;
+    party_gstin: string | null;
+    taxable_amount: string | number;
+    gst_amount: string | number;
+    gst_rate?: string | number | null;
+    total_amount: string | number;
+    hsn_sac?: string | null;
+    irn_no: string | null;
+    eway_bill_no: string | null;
+  }>;
+  retPeriod?: string;
+}) {
+  const fp = input.retPeriod ?? "122026";
+  const gstins = input.gstEntities.map((e) => e.gstin).filter((g): g is string => Boolean(g));
+  const primaryGstin = gstins[0] ?? "00AAAAA0000A1ZT";
+  const entityGstinMap = new Map(input.gstEntities.map((e) => [e.id, e.gstin]));
+  const gstEntityIds = new Set(input.gstEntities.map((e) => e.id));
+
+  const gstSales = input.vouchers.filter((v) => v.voucher_type === "SALES" && gstEntityIds.has(v.entity_id));
+  const gstPurchases = input.vouchers.filter((v) => v.voucher_type === "PURCHASE" && gstEntityIds.has(v.entity_id));
+
+  const b2bGroup = new Map<string, Array<Record<string, unknown>>>();
+  const b2clGroup = new Map<string, Array<Record<string, unknown>>>();
+  const b2csMap = new Map<string, { sply_ty: string; pos: string; rt: number; txval: number; iamt: number; camt: number; samt: number; csamt: number }>();
+  const hsnMap = new Map<string, { num: number; hsn_sc: string; uqc: string; qty: number; txval: number; iamt: number; camt: number; samt: number; csamt: number }>();
+
+  let totalSalesTaxable = 0;
+  let outIamt = 0;
+  let outCamt = 0;
+  let outSamt = 0;
+
+  for (const v of gstSales) {
+    const txval = Number(v.taxable_amount || 0);
+    const gstAmt = Number(v.gst_amount || 0);
+    const rt = v.gst_rate != null ? Number(v.gst_rate) : txval > 0 ? Math.round((gstAmt / txval) * 100) : 0;
+    const val = Number(v.total_amount || txval + gstAmt);
+    const ownGstin = entityGstinMap.get(v.entity_id);
+    const { isInterState, pos, iamt, camt, samt, csamt } = splitGstAmounts(ownGstin, v.party_gstin, gstAmt);
+
+    totalSalesTaxable += txval;
+    outIamt += iamt;
+    outCamt += camt;
+    outSamt += samt;
+
+    if (v.party_gstin) {
+      const invObj = {
+        inum: v.voucher_number,
+        idt: v.posting_date,
+        val,
+        pos,
+        rchrg: "N",
+        inv_typ: "R",
+        irn: v.irn_no,
+        ewb: v.eway_bill_no,
+        itms: [{ num: 1, itm_det: { txval, rt, iamt, camt, samt, csamt } }],
+      };
+      const arr = b2bGroup.get(v.party_gstin) ?? [];
+      arr.push(invObj);
+      b2bGroup.set(v.party_gstin, arr);
+    } else if (isInterState && val > 100000) {
+      const arr = b2clGroup.get(pos) ?? [];
+      arr.push({ inum: v.voucher_number, idt: v.posting_date, val, itms: [{ num: 1, itm_det: { txval, rt, iamt, csamt } }] });
+      b2clGroup.set(pos, arr);
+    } else {
+      const sply_ty = isInterState ? "INTER" : "INTRA";
+      const k = `${sply_ty}:${pos}:${rt}`;
+      const cur = b2csMap.get(k) ?? { sply_ty, pos, rt, txval: 0, iamt: 0, camt: 0, samt: 0, csamt: 0 };
+      cur.txval = Number((cur.txval + txval).toFixed(2));
+      cur.iamt = Number((cur.iamt + iamt).toFixed(2));
+      cur.camt = Number((cur.camt + camt).toFixed(2));
+      cur.samt = Number((cur.samt + samt).toFixed(2));
+      b2csMap.set(k, cur);
+    }
+
+    const hsnCode = v.hsn_sac || "9983";
+    const hCur = hsnMap.get(hsnCode) ?? { num: hsnMap.size + 1, hsn_sc: hsnCode, uqc: "NOS", qty: 0, txval: 0, iamt: 0, camt: 0, samt: 0, csamt: 0 };
+    hCur.qty += 1;
+    hCur.txval = Number((hCur.txval + txval).toFixed(2));
+    hCur.iamt = Number((hCur.iamt + iamt).toFixed(2));
+    hCur.camt = Number((hCur.camt + camt).toFixed(2));
+    hCur.samt = Number((hCur.samt + samt).toFixed(2));
+    hsnMap.set(hsnCode, hCur);
+  }
+
+  const outputTaxTotal = Number((outIamt + outCamt + outSamt).toFixed(2));
+  const firstInv = gstSales[0]?.voucher_number ?? "NONE";
+  const lastInv = gstSales[gstSales.length - 1]?.voucher_number ?? "NONE";
+
+  const gstr1 = {
+    gstin: primaryGstin,
+    fp,
+    gt: Number(totalSalesTaxable.toFixed(2)),
+    cur_gt: Number(totalSalesTaxable.toFixed(2)),
+    b2b: Array.from(b2bGroup.entries()).map(([ctin, inv]) => ({ ctin, inv })),
+    b2cl: Array.from(b2clGroup.entries()).map(([pos, inv]) => ({ pos, inv })),
+    b2cs: Array.from(b2csMap.values()),
+    cdnr: [],
+    hsn: { data: Array.from(hsnMap.values()) },
+    doc_issue: {
+      doc_det: [
+        {
+          doc_num: 1,
+          docs: [{ num: 1, from: firstInv, to: lastInv, totnum: gstSales.length, cancel: 0, net_issue: gstSales.length }],
+        },
+      ],
+    },
+    gstins,
+    b2bInvoices: gstSales.map((v) => ({
+      inum: v.voucher_number,
+      idt: v.posting_date,
+      ctin: v.party_gstin,
+      val: Number(v.total_amount),
+      txval: Number(v.taxable_amount),
+      gst: Number(v.gst_amount),
+      irn: v.irn_no,
+      ewb: v.eway_bill_no,
+    })),
+    outputTaxTotal,
+    inputTaxCreditTotal: Number(gstPurchases.reduce((s, v) => s + Number(v.gst_amount), 0).toFixed(2)),
+  };
+
+  // GSTR-2A & GSTR-2B JSON structures from inward purchase register
+  const pur2aGroup = new Map<string, Array<Record<string, unknown>>>();
+  let elgTx = 0, elgI = 0, elgC = 0, elgS = 0;
+  let inelgCount = 0, inelgI = 0, inelgC = 0, inelgS = 0;
+
+  for (const v of gstPurchases) {
+    const txval = Number(v.taxable_amount || 0);
+    const gstAmt = Number(v.gst_amount || 0);
+    const rt = v.gst_rate != null ? Number(v.gst_rate) : txval > 0 ? Math.round((gstAmt / txval) * 100) : 0;
+    const val = Number(v.total_amount || txval + gstAmt);
+    const ownGstin = entityGstinMap.get(v.entity_id);
+    const { pos, iamt, camt, samt, csamt } = splitGstAmounts(ownGstin, v.party_gstin, gstAmt);
+
+    if (v.party_gstin) {
+      elgTx += txval;
+      elgI += iamt;
+      elgC += camt;
+      elgS += samt;
+      const arr = pur2aGroup.get(v.party_gstin) ?? [];
+      arr.push({ inum: v.voucher_number, idt: v.posting_date, val, pos, rchrg: "N", inv_typ: "R", itms: [{ num: 1, itm_det: { txval, rt, iamt, camt, samt, csamt } }] });
+      pur2aGroup.set(v.party_gstin, arr);
+    } else {
+      inelgCount += 1;
+      inelgI += iamt;
+      inelgC += camt;
+      inelgS += samt;
+    }
+  }
+
+  const b2b2a = Array.from(pur2aGroup.entries()).map(([ctin, inv]) => ({ ctin, cfs: "Y", inv }));
+  const gstr2a = {
+    gstin: primaryGstin,
+    fp,
+    b2b: b2b2a,
+    cdn: [],
+    isd: [],
+    summary: {
+      totalInvoices: gstPurchases.length,
+      registeredB2BInvoices: gstPurchases.length - inelgCount,
+      missingSupplierGstinCount: inelgCount,
+      eligibleTaxable: Number(elgTx.toFixed(2)),
+      eligibleItcTotal: Number((elgI + elgC + elgS).toFixed(2)),
+    },
+  };
+
+  const gstr2b = {
+    data: {
+      gstin: primaryGstin,
+      ret_period: fp,
+      gen_dt: new Date().toISOString().slice(0, 10),
+      docdata: {
+        b2b: b2b2a.map((entry) => ({
+          ctin: entry.ctin,
+          supfildt: new Date().toISOString().slice(0, 10),
+          inv: entry.inv,
+        })),
+        cdnr: [],
+      },
+      itcsumm: {
+        itcelg: {
+          nonrevsup: {
+            b2b: {
+              txval: Number(elgTx.toFixed(2)),
+              igst: Number(elgI.toFixed(2)),
+              cgst: Number(elgC.toFixed(2)),
+              sgst: Number(elgS.toFixed(2)),
+              cess: 0,
+            },
+          },
+        },
+        itcnelg: {
+          nonrevsup: {
+            ims_or_missing_gstin_count: inelgCount,
+            igst: Number(inelgI.toFixed(2)),
+            cgst: Number(inelgC.toFixed(2)),
+            sgst: Number(inelgS.toFixed(2)),
+            cess: 0,
+          },
+        },
+      },
+    },
+  };
+
+  const gstr3b = {
+    gstin: primaryGstin,
+    ret_period: fp,
+    sup_details: {
+      osup_det: {
+        txval: Number(totalSalesTaxable.toFixed(2)),
+        iamt: Number(outIamt.toFixed(2)),
+        camt: Number(outCamt.toFixed(2)),
+        samt: Number(outSamt.toFixed(2)),
+        csamt: 0,
+      },
+      osup_zero: { txval: 0, iamt: 0, csamt: 0 },
+      osup_nil_exmp: { txval: 0 },
+      isup_rev: { txval: 0, iamt: 0, camt: 0, samt: 0, csamt: 0 },
+      osup_nongst: { txval: 0 },
+    },
+    itc_elg: {
+      itc_avl: [
+        { ty: "IMPG", iamt: 0, camt: 0, samt: 0, csamt: 0 },
+        { ty: "IMPS", iamt: 0, camt: 0, samt: 0, csamt: 0 },
+        { ty: "ISRC", iamt: 0, camt: 0, samt: 0, csamt: 0 },
+        { ty: "ISD", iamt: 0, camt: 0, samt: 0, csamt: 0 },
+        {
+          ty: "OTH",
+          iamt: Number(elgI.toFixed(2)),
+          camt: Number(elgC.toFixed(2)),
+          samt: Number(elgS.toFixed(2)),
+          csamt: 0,
+        },
+      ],
+      itc_rev: [{ ty: "RUL", iamt: 0, camt: 0, samt: 0, csamt: 0 }],
+      itc_net: {
+        iamt: Number(elgI.toFixed(2)),
+        camt: Number(elgC.toFixed(2)),
+        samt: Number(elgS.toFixed(2)),
+        csamt: 0,
+      },
+      itc_inelg: [
+        {
+          ty: "OTH",
+          iamt: Number(inelgI.toFixed(2)),
+          camt: Number(inelgC.toFixed(2)),
+          samt: Number(inelgS.toFixed(2)),
+          csamt: 0,
+        },
+      ],
+    },
+    intr_ltfee: {
+      intr_details: { iamt: 0, camt: 0, samt: 0, csamt: 0 },
+    },
+    tax_payable_summary: {
+      outputTax: outputTaxTotal,
+      eligibleItc: Number((elgI + elgC + elgS).toFixed(2)),
+      netCashPayable: Number(Math.max(0, outputTaxTotal - (elgI + elgC + elgS)).toFixed(2)),
+    },
+  };
+
+  return { gstr1, gstr2a, gstr2b, gstr3b };
+}

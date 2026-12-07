@@ -4,6 +4,7 @@ import { eq } from "drizzle-orm";
 import { db, entities, payrollRuns, tdsChallans, vouchers } from "@/db";
 import { computeFinancialStatements, ensureTenantAccess } from "@/lib/accounting";
 import { requireSessionUser } from "@/lib/auth/server";
+import { buildGstReturnsPack } from "@/lib/gst";
 import { uploadSystemAsset } from "@/lib/storage";
 
 export async function GET(request: Request) {
@@ -30,32 +31,18 @@ export async function GET(request: Request) {
   ]);
 
   const gstEntities = entityList.filter((e) => e.is_gst_registered);
-  const gstEntityIds = new Set(gstEntities.map((e) => e.id));
-  const gstSales = voucherList.filter((v) => v.voucher_type === "SALES" && gstEntityIds.has(v.entity_id));
-  const gstPurchases = voucherList.filter(
-    (v) => v.voucher_type === "PURCHASE" && gstEntityIds.has(v.entity_id)
-  );
-
-  const gstr1 = {
-    fp: "122026",
-    gstins: gstEntities.map((e) => e.gstin).filter(Boolean),
-    b2bInvoices: gstSales.map((v) => ({
-      inum: v.voucher_number,
-      idt: v.posting_date,
-      ctin: v.party_gstin,
-      val: Number(v.total_amount),
-      txval: Number(v.taxable_amount),
-      gst: Number(v.gst_amount),
-      irn: v.irn_no,
-      ewb: v.eway_bill_no,
-    })),
-    outputTaxTotal: gstSales.reduce((s, v) => s + Number(v.gst_amount), 0),
-    inputTaxCreditTotal: gstPurchases.reduce((s, v) => s + Number(v.gst_amount), 0),
-  };
+  const { gstr1, gstr2a, gstr2b, gstr3b } = buildGstReturnsPack({
+    gstEntities,
+    vouchers: voucherList,
+    retPeriod: url.searchParams.get("retPeriod") || "122026",
+  });
 
   const payload = {
     financials,
     gstr1,
+    gstr2a,
+    gstr2b,
+    gstr3b,
     tdsSummary: {
       totalDeducted: tdsList.reduce((s, t) => s + Number(t.tds_amount), 0),
       challans: tdsList,
