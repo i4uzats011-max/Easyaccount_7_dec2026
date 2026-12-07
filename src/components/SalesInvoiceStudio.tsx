@@ -1791,6 +1791,27 @@ export function SalesInvoiceStudio({
     };
   }, [allocRow?.description, allVouchers, allJournalLines]);
 
+  const itemLastRateMap = useMemo(() => {
+    const map = new Map<string, { lastSale: number; lastPurch: number }>();
+    const voucherMap = new Map(allVouchers.map((v) => [v.id, v]));
+    const sorted = [...allJournalLines];
+    for (const line of sorted) {
+      const key = (line.item_description || "").trim().toLowerCase();
+      if (!key) continue;
+      const v = voucherMap.get(line.voucher_id);
+      if (!v) continue;
+      const amt = Math.max(Number(line.credit) || 0, Number(line.debit) || 0);
+      if (amt <= 0) continue;
+      const cur = map.get(key) ?? { lastSale: 0, lastPurch: 0 };
+      if (v.voucher_type === "SALES" && Number(line.credit) > 0 && cur.lastSale === 0) cur.lastSale = amt;
+      if ((v.voucher_type === "PURCHASE" || v.voucher_type === "EXPENSE") && Number(line.debit) > 0 && cur.lastPurch === 0) {
+        cur.lastPurch = amt;
+      }
+      map.set(key, cur);
+    }
+    return map;
+  }, [allVouchers, allJournalLines]);
+
   function advanceToNextItemFromRow(currentId: string) {
     setConfigRowId(null);
     setAllocRowId(null);
@@ -2681,7 +2702,7 @@ export function SalesInvoiceStudio({
                           <span className="font-mono font-bold text-slate-600">{primaryCurrency.symbol}</span>
                           <input
                             type="number"
-                            step="0.01"
+                            step="0.0001"
                             value={invoiceExchangeRate}
                             onChange={(e) => setInvoiceExchangeRate(e.target.value)}
                             className="w-full rounded border border-slate-300 bg-white px-2 py-1 font-mono font-bold text-slate-900"
@@ -2730,12 +2751,18 @@ export function SalesInvoiceStudio({
                 <thead>
                   <tr className="bg-slate-50 border-b border-slate-200 text-xs font-semibold text-slate-600">
                     <th className="py-2.5 px-2 text-center w-9">NO</th>
-                    <th className="py-2.5 px-3 text-left min-w-[260px]">ITEMS / SERVICES</th>
+                    <th className="py-2.5 px-3 text-left min-w-[240px]">ITEMS / SERVICES</th>
                     {isGstActive && <th className="py-2.5 px-2 text-center">HSN / SAC</th>}
-                    <th className="py-2.5 px-2 text-right">QTY &amp; UNIT</th>
-                    <th className="py-2.5 px-2 text-right">RATE (₹)</th>
                     {isGstActive && <th className="py-2.5 px-2 text-center">GST %</th>}
-                    <th className="py-2.5 px-3 text-right">AMOUNT (₹)</th>
+                    <th className="py-2.5 px-2 text-right text-rose-700" title={isSales ? "Last Selling Price" : "Last Purchase Cost"}>
+                      {isSales ? "LSP" : "LPC"}
+                    </th>
+                    <th className="py-2.5 px-2 text-right text-rose-700" title="Current Landed Rate in Primary Currency">
+                      CR ({primaryCurrency.symbol})
+                    </th>
+                    <th className="py-2.5 px-2 text-right">QTY &amp; UNIT</th>
+                    <th className="py-2.5 px-2 text-right">RATE ({activeCurrency.symbol})</th>
+                    <th className="py-2.5 px-3 text-right">AMOUNT ({activeCurrency.symbol})</th>
                     <th className="py-2.5 px-2 w-16"></th>
                   </tr>
                 </thead>
@@ -2901,22 +2928,6 @@ export function SalesInvoiceStudio({
                         </td>
                       )}
 
-                      <td
-                        onClick={() => setAllocRowId(r.id)}
-                        className="py-3 px-2 text-right font-mono text-sm font-semibold text-slate-900 whitespace-nowrap cursor-pointer hover:text-[#4c3cce]"
-                        title="Click to edit Qty, Unit & Godowns"
-                      >
-                        {r.qtyNum} <span className="text-xs uppercase text-slate-500">{r.unit}</span>
-                      </td>
-
-                      <td
-                        onClick={() => setAllocRowId(r.id)}
-                        className="py-3 px-2 text-right font-mono text-sm font-medium text-slate-800 whitespace-nowrap cursor-pointer hover:text-[#4c3cce]"
-                        title="Click to edit Price"
-                      >
-                        ₹{formatInr(r.rateNum)}
-                      </td>
-
                       {isGstActive && (
                         <td
                           onClick={() => setConfigRowId(r.id)}
@@ -2927,11 +2938,71 @@ export function SalesInvoiceStudio({
                         </td>
                       )}
 
+                      {(() => {
+                        const key = r.description.trim().toLowerCase();
+                        const hist = itemLastRateMap.get(key);
+                        const lastRateVal = isSales ? hist?.lastSale ?? 0 : hist?.lastPurch ?? 0;
+                        const dutyMult =
+                          isImportExportContext && Number(r.customDutyRate || 0) > 0
+                            ? 1 + Number(r.customDutyRate) / 100
+                            : 1;
+                        const currentRateBase = Number((r.rateNum * computed.fxRate * dutyMult).toFixed(2));
+                        const altSpecs = itemAltSpecs[r.description] ?? [];
+                        const firstAlt = altSpecs[1];
+                        const altDisplayQty = firstAlt
+                          ? firstAlt.hasRelation
+                            ? Number((r.qtyNum * (Number(firstAlt.ratio) || 1)).toFixed(3))
+                            : r.extraUnitValues?.[firstAlt.unit] || ""
+                          : "";
+                        return (
+                          <>
+                            <td
+                              onClick={() => setAllocRowId(r.id)}
+                              className="py-3 px-2 text-right font-mono text-xs font-semibold text-rose-700 whitespace-nowrap cursor-pointer hover:underline"
+                              title="Click to view Party Rate History Drilldown"
+                            >
+                              {lastRateVal > 0 ? formatInr(lastRateVal) : "—"}
+                            </td>
+                            <td
+                              onClick={() => setAllocRowId(r.id)}
+                              className="py-3 px-2 text-right font-mono text-xs font-semibold text-rose-700 whitespace-nowrap cursor-pointer"
+                              title="Current Landed Rate in Primary Currency"
+                            >
+                              {formatInr(currentRateBase)}
+                            </td>
+                            <td
+                              onClick={() => setAllocRowId(r.id)}
+                              className="py-3 px-2 text-right font-mono text-sm font-semibold text-slate-900 whitespace-nowrap cursor-pointer hover:text-[#4c3cce]"
+                              title="Click to edit Qty, Unit & Godowns"
+                            >
+                              <div>
+                                {r.qtyNum} <span className="text-xs uppercase text-slate-500">{r.unit}</span>
+                              </div>
+                              {firstAlt && altDisplayQty !== "" && (
+                                <div className="text-[11px] font-normal italic text-slate-500">
+                                  ({altDisplayQty} {firstAlt.unit})
+                                </div>
+                              )}
+                            </td>
+                          </>
+                        );
+                      })()}
+
+                      <td
+                        onClick={() => setAllocRowId(r.id)}
+                        className="py-3 px-2 text-right font-mono text-sm font-medium text-slate-800 whitespace-nowrap cursor-pointer hover:text-[#4c3cce]"
+                        title="Click to edit Price"
+                      >
+                        {activeCurrency.symbol}
+                        {formatInr(r.rateNum)}
+                      </td>
+
                       <td
                         onClick={() => setAllocRowId(r.id)}
                         className="py-3 px-3 text-right font-mono font-bold text-slate-900 whitespace-nowrap cursor-pointer hover:text-[#4c3cce]"
                       >
-                        ₹{formatInr(r.lineTotal)}
+                        {activeCurrency.symbol}
+                        {formatInr(r.lineTotal)}
                       </td>
 
                       <td className="py-2.5 px-2 text-center">
@@ -2975,9 +3046,27 @@ export function SalesInvoiceStudio({
               >
                 <Plus className="h-4 w-4" /> Add Item
               </button>
-              <div className="text-xs text-slate-500">
-                Subtotal ({rows.length} {rows.length === 1 ? "item" : "items"}):{" "}
-                <strong className="font-mono text-slate-900">₹{formatInr(computed.itemsSubtotal)}</strong>
+              <div className="text-xs text-slate-600 flex flex-wrap items-center gap-3 font-mono">
+                <span>
+                  Total Qty:{" "}
+                  <strong className="text-slate-900">
+                    {computed.rowDetails.reduce((s, r) => s + r.qtyNum, 0)} {computed.rowDetails[0]?.unit || "pcs"}
+                  </strong>
+                </span>
+                <span>
+                  Subtotal ({rows.length} {rows.length === 1 ? "item" : "items"}):{" "}
+                  <strong className="text-slate-900">
+                    {activeCurrency.symbol}
+                    {formatInr(computed.itemsSubtotal)}
+                  </strong>
+                  {activeCurrency.isSecondary && (
+                    <span className="ml-1 text-indigo-800 font-bold">
+                      @ {primaryCurrency.symbol}
+                      {computed.fxRate}/{activeCurrency.symbol} = {primaryCurrency.symbol}
+                      {formatInr(Number((computed.itemsSubtotal * computed.fxRate).toFixed(2)))}
+                    </span>
+                  )}
+                </span>
               </div>
             </div>
           </div>
@@ -5201,7 +5290,7 @@ export function SalesInvoiceStudio({
                   />
                   <input
                     type="number"
-                    step="0.01"
+                    step="0.0001"
                     value={newSecCurRate}
                     onChange={(e) => setNewSecCurRate(e.target.value)}
                     placeholder="95"
