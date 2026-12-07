@@ -1,9 +1,65 @@
+import { NextRequest, NextResponse } from "next/server";
 import { auth } from "@/lib/auth/server";
 
-export default auth.middleware({
+const HTTP_COOKIE_PREFIX = "http-neon-auth.";
+const SECURE_COOKIE_PREFIX = "__Secure-neon-auth.";
+
+const baseMiddleware = auth.middleware({
   loginUrl: "/auth/sign-in",
   publicRoutes: ["/", "/api/health"],
 });
+
+export default async function proxy(req: NextRequest) {
+  const proto = req.headers.get("x-forwarded-proto") || req.nextUrl.protocol.replace(":", "");
+  const host = (req.headers.get("host") || req.nextUrl.hostname || "").split(":")[0];
+  const isPlainHttp = proto !== "https" && host !== "localhost" && host !== "127.0.0.1";
+
+  const rawCookie = req.headers.get("cookie") || "";
+  if (!isPlainHttp || !rawCookie.includes(HTTP_COOKIE_PREFIX)) {
+    return baseMiddleware(req);
+  }
+
+  const extra: string[] = [];
+  for (const part of rawCookie.split(";")) {
+    const trimmed = part.trim();
+    if (trimmed.startsWith(HTTP_COOKIE_PREFIX)) {
+      const rest = trimmed.slice(HTTP_COOKIE_PREFIX.length);
+      const secureName = `${SECURE_COOKIE_PREFIX}${rest.split("=")[0]}`;
+      if (!rawCookie.includes(`${secureName}=`)) {
+        extra.push(`${SECURE_COOKIE_PREFIX}${rest}`);
+      }
+    }
+  }
+
+  if (extra.length === 0) {
+    return baseMiddleware(req);
+  }
+
+  const patchedHeaders = new Headers(req.headers);
+  patchedHeaders.set("cookie", rawCookie ? `${rawCookie}; ${extra.join("; ")}` : extra.join("; "));
+  const patchedReq = new NextRequest(req.url, { headers: patchedHeaders });
+
+  const mwRes = await baseMiddleware(patchedReq);
+  if (mwRes.status >= 300 && mwRes.status < 400) {
+    return mwRes;
+  }
+
+  // Forward patched cookie header down to Server Components & Route Handlers
+  const nextRes = NextResponse.next({ request: { headers: patchedHeaders } });
+  const mwSetCookies =
+    typeof mwRes.headers.getSetCookie === "function" ? mwRes.headers.getSetCookie() : [];
+  for (const sc of mwSetCookies) {
+    if (sc.startsWith(SECURE_COOKIE_PREFIX)) {
+      nextRes.headers.append(
+        "set-cookie",
+        sc.replace(SECURE_COOKIE_PREFIX, HTTP_COOKIE_PREFIX).replace(/;\s*Secure\b/gi, "")
+      );
+    } else {
+      nextRes.headers.append("set-cookie", sc);
+    }
+  }
+  return nextRes;
+}
 
 export const config = {
   matcher: ["/((?!_next/static|_next/image|favicon.ico).*)"],

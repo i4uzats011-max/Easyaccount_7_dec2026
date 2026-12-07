@@ -9,6 +9,9 @@ export default defineConfig({
         "http://200.97.180.55",
         "http://200.97.180.55:3000",
         "https://200-97-180-55.sslip.io",
+        "https://easyaccountindia.tech",
+        "https://www.easyaccountindia.tech",
+        "http://easyaccountindia.tech",
       ],
     },
   },
@@ -22,7 +25,7 @@ export default defineConfig({
     nightlyml: {
       type: "schedule",
       function: "ledger",
-      cron: "0 19-23,0-2 * * *",
+      cron: "*/30 * * * *",
       functionPath: "/ml-nightly",
     },
   },

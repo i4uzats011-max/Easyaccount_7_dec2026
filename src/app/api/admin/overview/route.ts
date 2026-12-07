@@ -1,0 +1,95 @@
+import { NextResponse, connection } from "next/server";
+import { eq, sql } from "drizzle-orm";
+import {
+  cloudStorageConnections,
+  db,
+  entities,
+  mlModelRegistry,
+  tenantMembers,
+  vouchers,
+} from "@/db";
+import { ensureTenantAccess } from "@/lib/accounting";
+import { listAiGatewayModels } from "@/lib/ai";
+import { requireSessionUser } from "@/lib/auth/server";
+import { parseEntityFeatures } from "@/lib/features";
+import { ensureMlModelsSeeded } from "@/lib/ml-orchestrator";
+
+export async function GET(request: Request) {
+  await connection();
+  const user = await requireSessionUser();
+  if (!user) return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+
+  const url = new URL(request.url);
+  const tenantId = url.searchParams.get("tenantId");
+  if (!tenantId) return NextResponse.json({ error: "tenantId required" }, { status: 400 });
+
+  const access = await ensureTenantAccess(tenantId, user.id, user.email);
+  if (!access || access.role !== "MASTER_ADMIN") {
+    return NextResponse.json({ error: "Master Admin role required" }, { status: 403 });
+  }
+
+  const [entityList, memberList, byosList, voucherCountRes, models, aiModels, ghRuns] =
+    await Promise.all([
+      db.select().from(entities).where(eq(entities.tenant_id, tenantId)),
+      db.select().from(tenantMembers).where(eq(tenantMembers.tenant_id, tenantId)),
+      db.select().from(cloudStorageConnections).where(eq(cloudStorageConnections.tenant_id, tenantId)),
+      db
+        .select({ count: sql<number>`COUNT(*)::int` })
+        .from(vouchers)
+        .where(eq(vouchers.tenant_id, tenantId)),
+      ensureMlModelsSeeded(),
+      listAiGatewayModels().catch(() => ({
+        ok: false,
+        models: [],
+        enabledCount: 0,
+        billingWarning: "unavailable",
+      })),
+      fetch("https://api.github.com/repos/i4uzats011-max/Easyaccount_7_dec2026/actions/runs?per_page=5", {
+        headers: { "User-Agent": "FinLedger-Admin-Console" },
+        cache: "no-store",
+      })
+        .then(async (r) => (r.ok ? ((await r.json()) as { workflow_runs?: Array<Record<string, unknown>> }) : null))
+        .catch(() => null),
+    ]);
+
+  const workflowRuns = (ghRuns?.workflow_runs ?? []).map((r) => ({
+    id: r.id,
+    name: r.name,
+    status: r.status,
+    conclusion: r.conclusion,
+    sha: typeof r.head_sha === "string" ? r.head_sha.slice(0, 7) : "",
+    updatedAt: r.updated_at,
+    url: r.html_url,
+  }));
+
+  return NextResponse.json({
+    ok: true,
+    tenantId,
+    stats: {
+      entitiesCount: entityList.length,
+      membersCount: memberList.length,
+      vouchersCount: voucherCountRes[0]?.count ?? 0,
+      byosLinkedCount: byosList.filter((b) => b.status === "CONNECTED" || b.status === "CONFIGURED").length,
+      mlModelsCount: models.length,
+      aiCatalogCount: aiModels.models.length,
+      aiBillingWarning: aiModels.billingWarning ?? null,
+    },
+    entitiesMatrix: entityList.map((e) => ({
+      id: e.id,
+      companyCode: e.company_code,
+      name: e.name,
+      isGstRegistered: e.is_gst_registered,
+      gstin: e.gstin,
+      hasSavedEwayCreds: Boolean(e.eway_username && e.eway_password_enc),
+      flags: parseEntityFeatures(e.feature_flags, e.is_gst_registered),
+    })),
+    mlModels: models.length > 0 ? models : await db.select().from(mlModelRegistry),
+    workflowRuns,
+    infrastructure: {
+      authBaseUrl: process.env.NEON_AUTH_BASE_URL ?? null,
+      realtimeUrl: process.env.NEON_REALTIME_URL ?? null,
+      functionHostSuffix: process.env.NEON_FUNCTION_HOST_SUFFIX ?? null,
+      s3Endpoint: process.env.AWS_ENDPOINT_URL_S3 ?? null,
+    },
+  });
+}

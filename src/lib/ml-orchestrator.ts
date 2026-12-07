@@ -147,7 +147,7 @@ const DEFAULT_MODELS: Array<{
     key: "central_orchestrator",
     params: {
       crossFeatureSharing: true,
-      nightlyWindowIst: "00:00-08:00 IST",
+      scheduleMode: "24x7 Continuous (Every 30 min)",
       autoCalibrateThresholds: true,
     },
     accuracy: "0.9600",
@@ -166,7 +166,7 @@ export async function ensureMlModelsSeeded() {
         parameters_json: JSON.stringify(def.params),
         accuracy_score: def.accuracy,
         samples_trained: 0,
-        tuning_window: "00:00-08:00 IST",
+        tuning_window: "24x7 Continuous (30m)",
       });
     }
   }
@@ -511,7 +511,7 @@ export async function runCentralModelRetraining(source = "manual") {
   return {
     ok: true,
     source,
-    tuningWindow: "00:00-08:00 IST",
+    tuningWindow: "24x7 Continuous (30m)",
     samplesProcessed: sampleCount,
     modelsUpdated: updated,
   };

@@ -21,6 +21,7 @@ import {
   Plus,
   RefreshCw,
   ShieldCheck,
+  Sliders,
   Sparkles,
   Upload,
   Users,
@@ -45,6 +46,7 @@ import type {
 } from "@/db/schema";
 import { authClient } from "@/lib/auth/client";
 import { parseEntityFeatures } from "@/lib/features";
+import { AdminControlPanel } from "./AdminControlPanel";
 import { LiveVouchersFeed } from "./LiveVouchersFeed";
 import {
   BankSuspenseAndVerifierPanel,
@@ -77,7 +79,8 @@ type TabId =
   | "statutory"
   | "byos"
   | "ml"
-  | "ai";
+  | "ai"
+  | "admin";
 
 interface WorkspacePayload {
   user: { id: string; email?: string | null; name?: string | null };
@@ -854,6 +857,9 @@ export function SapErpApp({ initialData, initialSealedVouchers }: Props) {
     { id: "byos", tcode: "CLOUD", label: "BYOS & Neon S3", icon: Cloud },
     { id: "ml", tcode: "ML-HUB", label: "ML Orchestrator", icon: Sparkles },
     { id: "ai", tcode: "AI-CO", label: "SAP AI Copilot", icon: Bot },
+    ...(data.access?.role === "MASTER_ADMIN"
+      ? [{ id: "admin" as const, tcode: "SM59", label: "Admin Control", icon: Sliders }]
+      : []),
   ];
 
   return (
@@ -2290,6 +2296,15 @@ export function SapErpApp({ initialData, initialSealedVouchers }: Props) {
                   </div>
                 )}
               </div>
+            )}
+
+            {activeTab === "admin" && data.activeTenant && (
+              <AdminControlPanel
+                tenantId={data.activeTenant.id}
+                onWorkspaceRefresh={() => reloadWorkspace()}
+                onNotify={setStatusBanner}
+                onError={setErrorBanner}
+              />
             )}
           </main>
         </div>

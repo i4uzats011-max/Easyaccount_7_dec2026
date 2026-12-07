@@ -94,11 +94,9 @@ export function AuthForm({ mode }: { mode: string }) {
         </div>
 
         {httpWarning && (
-          <div className="mb-4 rounded-lg border border-amber-500/40 bg-amber-500/10 px-3 py-2.5 text-xs text-amber-200">
-            Browser Security Notice: Modern browsers block <code>__Secure-</code> session cookies on
-            plain HTTP IP URLs. Enable HTTPS (e.g. <code>certbot --nginx</code> on your domain or{" "}
-            <code>200-97-180-55.sslip.io</code>) or open via SSH tunnel at{" "}
-            <code>http://localhost:3000</code>.
+          <div className="mb-4 rounded-lg border border-sky-500/30 bg-sky-500/10 px-3 py-2 text-xs text-sky-200">
+            Plain HTTP IP Mode Active: Email Sign-Up / Sign-In works directly here; enable HTTPS
+            (Certbot SSL on your domain) when ready for Google OAuth &amp; production encryption.
           </div>
         )}
 
