@@ -207,7 +207,7 @@ export async function POST(request: Request) {
         test_mode: testMode,
       };
       if (body.action === "gstr2a_fetch") {
-        reqBody.table = String(body.table ?? "B2B");
+        reqBody.table = String(body.table ?? "b2b").toLowerCase();
       }
       const res = await callGstinApi(endpoint, "POST", reqBody, effectiveApiKey);
       return NextResponse.json(
