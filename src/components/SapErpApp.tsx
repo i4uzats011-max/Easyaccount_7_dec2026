@@ -1137,6 +1137,262 @@ export function SapErpApp({ initialData, initialSealedVouchers }: Props) {
           <main className="flex-1 p-4 lg:p-6 space-y-6 overflow-y-auto">
             {activeTab === "dashboard" && (
               <div className="space-y-6">
+                {/* Gateway of Tally Classic Light Home Screen (Exact Tally Prime GOLD Match) */}
+                <div className="rounded-sm border-2 border-[#2b5c8f] bg-white overflow-hidden shadow-xl text-slate-900">
+                  <div className="bg-[#2b5c8f] border-b border-[#1e4074] px-4 py-1.5 flex flex-wrap items-center justify-between gap-2 text-xs text-white">
+                    <div className="flex items-center gap-3 font-bold">
+                      <span className="text-amber-300 font-extrabold tracking-tight text-sm">
+                        TallyPrime <span className="text-[11px] font-semibold">GOLD</span>
+                      </span>
+                      <span className="bg-[#1e4074] px-2.5 py-0.5 rounded-sm border border-sky-400/30">
+                        Gateway of Tally
+                      </span>
+                      <span className="text-sky-100 font-medium">
+                        {data.activeTenant.name} • FY {data.activeTenant.fiscal_year || "1-Apr-26 to 31-Mar-27"}
+                      </span>
+                    </div>
+                    <div className="flex items-center gap-2 text-[11px]">
+                      <span className="text-sky-100">Vouchers: {data.workspace?.vouchers.length ?? 0}</span>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setVoucherType("SALES");
+                          setActiveTab("vouchers");
+                        }}
+                        className="rounded-sm bg-amber-400 px-2.5 py-0.5 font-bold text-slate-950 hover:bg-amber-300"
+                      >
+                        F8: Create Voucher
+                      </button>
+                    </div>
+                  </div>
+
+                  <div className="grid grid-cols-1 lg:grid-cols-12 bg-white">
+                    {/* Left Column: Current Period, Date, Company Name & Date of Last Entry, Data Exceptions, GSTR-9 */}
+                    <div className="lg:col-span-7 p-4 border-b lg:border-b-0 lg:border-r border-[#c8daee] flex flex-col justify-between gap-4 bg-white">
+                      <div className="space-y-3">
+                        <div className="grid grid-cols-2 gap-3 border-b border-[#d9e6f3] pb-2 text-xs">
+                          <div>
+                            <div className="text-[10px] uppercase tracking-wider text-[#2b5c8f] font-bold">
+                              CURRENT PERIOD
+                            </div>
+                            <div className="text-slate-900 font-bold mt-0.5">
+                              1-Apr-26 to 31-Mar-27
+                            </div>
+                          </div>
+                          <div className="text-right">
+                            <div className="text-[10px] uppercase tracking-wider text-[#2b5c8f] font-bold">
+                              CURRENT DATE
+                            </div>
+                            <div className="text-slate-900 font-bold mt-0.5">
+                              {data.workspace?.vouchers[0]?.posting_date || "2026-12-07"}
+                            </div>
+                          </div>
+                        </div>
+
+                        <div>
+                          <div className="grid grid-cols-3 text-[10px] uppercase tracking-wider text-[#4b749f] font-bold border-b border-[#d9e6f3] pb-1 mb-1">
+                            <span className="col-span-2">NAME OF COMPANY</span>
+                            <span className="text-right">DATE OF LAST ENTRY</span>
+                          </div>
+                          <div className="space-y-1 max-h-40 overflow-y-auto">
+                            {entities.map((ent) => {
+                              const entVouchers = (data.workspace?.vouchers ?? []).filter(
+                                (v) => v.entity_id === ent.id
+                              );
+                              const lastDt = entVouchers[0]?.posting_date || "No Vouchers";
+                              return (
+                                <button
+                                  key={ent.id}
+                                  type="button"
+                                  onClick={() => {
+                                    setVoucherEntityId(ent.id);
+                                    setVoucherType("SALES");
+                                    setActiveTab("vouchers");
+                                  }}
+                                  className={`w-full grid grid-cols-3 text-left px-2 py-1.5 rounded-sm text-xs transition ${
+                                    voucherEntityId === ent.id
+                                      ? "bg-[#fef3c7] text-slate-950 font-bold border border-amber-400"
+                                      : "text-slate-800 hover:bg-[#eef5fc]"
+                                  }`}
+                                >
+                                  <span className="col-span-2 truncate font-semibold">
+                                    {ent.name} ({ent.company_code}) — {ent.is_gst_registered ? "GST" : "Non-GST"}
+                                  </span>
+                                  <span className="text-right font-mono text-[11px] text-slate-700 font-semibold">
+                                    {lastDt}
+                                  </span>
+                                </button>
+                              );
+                            })}
+                          </div>
+                        </div>
+                      </div>
+
+                      <div className="space-y-2.5 pt-2">
+                        <button
+                          type="button"
+                          onClick={() => setActiveTab("exceptions")}
+                          className="text-xs font-bold text-slate-900 hover:underline flex items-center gap-1.5"
+                        >
+                          <AlertTriangle className="h-3.5 w-3.5 text-amber-600" />
+                          * (e) Data exceptions exist (
+                          {(data.financials?.exceptions?.incompleteVouchers.length ?? 0) +
+                            (data.financials?.exceptions?.negativeLedgers.length ?? 0) +
+                            (data.financials?.exceptions?.negativeStock.length ?? 0)}{" "}
+                          pending)
+                        </button>
+                        <div className="rounded-sm border border-[#2b5c8f] bg-[#f4f8fd] overflow-hidden text-xs">
+                          <div className="bg-[#2b5c8f] text-white px-3 py-1 font-bold flex items-center justify-between">
+                            <span>Simplify GSTR-1 / 2A / 2B / 3B &amp; GSTR-9 Filing</span>
+                            <button
+                              type="button"
+                              onClick={() => setActiveTab("gst")}
+                              className="rounded-sm bg-white px-2 py-0.5 text-[11px] font-bold text-[#103057] hover:bg-amber-200"
+                            >
+                              F7: Open GST Returns
+                            </button>
+                          </div>
+                          <div className="px-3 py-2 text-[11px] text-slate-700">
+                            Export Annual &amp; Monthly GSTN JSON ready-to-upload data directly from your Double-Entry Books.
+                          </div>
+                        </div>
+                      </div>
+                    </div>
+
+                    {/* Right Column: Classic Bordered Ice-Blue Gateway of Tally Menu Box */}
+                    <div className="lg:col-span-5 p-4 flex items-center justify-center bg-[#f8fbff]">
+                      <div className="w-full max-w-sm border border-[#7ea7d8] bg-[#e6eff9] overflow-hidden text-xs shadow-sm">
+                        <div className="bg-[#2b5c8f] px-3 py-1.5 text-center font-bold text-white">
+                          Gateway of Tally
+                        </div>
+                        <div className="p-3 space-y-2.5 text-slate-900">
+                          <div>
+                            <div className="text-[10px] uppercase tracking-wider text-[#4a74a8] font-bold px-2 mb-0.5">
+                              MASTERS
+                            </div>
+                            <div className="space-y-0.5">
+                              <button
+                                type="button"
+                                onClick={() => setActiveTab("entities")}
+                                className="w-full text-left px-3 py-1 bg-[#fbbf24] text-slate-950 font-bold"
+                              >
+                                Create (Company / Branch)
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => setActiveTab("parties")}
+                                className="w-full text-left px-3 py-1 hover:bg-[#fbbf24]/60 font-medium"
+                              >
+                                Alter (Party, Ledger &amp; Items)
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => setActiveTab("inventory")}
+                                className="w-full text-left px-3 py-1 hover:bg-[#fbbf24]/60 font-medium"
+                              >
+                                CHart of Accounts &amp; Inventory
+                              </button>
+                            </div>
+                          </div>
+
+                          <div>
+                            <div className="text-[10px] uppercase tracking-wider text-[#4a74a8] font-bold px-2 mb-0.5">
+                              TRANSACTIONS
+                            </div>
+                            <div className="space-y-0.5">
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setVoucherType("SALES");
+                                  setActiveTab("vouchers");
+                                }}
+                                className="w-full text-left px-3 py-1 hover:bg-[#fbbf24]/60 font-semibold"
+                              >
+                                Vouchers (F8 Sales / F9 Purchase / F7 JV)
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setVoucherType("MANUFACTURING");
+                                  setActiveTab("vouchers");
+                                }}
+                                className="w-full text-left px-3 py-1 hover:bg-[#fbbf24]/60 font-medium"
+                              >
+                                Stock Journal (Transfer of Materials)
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => setActiveTab("vouchers")}
+                                className="w-full text-left px-3 py-1 hover:bg-[#fbbf24]/60 font-medium"
+                              >
+                                Day BooK &amp; Alter Vouchers
+                              </button>
+                            </div>
+                          </div>
+
+                          <div>
+                            <div className="text-[10px] uppercase tracking-wider text-[#4a74a8] font-bold px-2 mb-0.5">
+                              UTILITIES
+                            </div>
+                            <div className="space-y-0.5">
+                              <button
+                                type="button"
+                                onClick={() => setActiveTab("exceptions")}
+                                className="w-full text-left px-3 py-1 hover:bg-[#fbbf24]/60 font-medium"
+                              >
+                                BaNking &amp; Exceptions Check
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => setActiveTab("admin")}
+                                className="w-full text-left px-3 py-1 hover:bg-[#fbbf24]/60 font-medium"
+                              >
+                                Cloud Sync / ML Control
+                              </button>
+                            </div>
+                          </div>
+
+                          <div>
+                            <div className="text-[10px] uppercase tracking-wider text-[#4a74a8] font-bold px-2 mb-0.5">
+                              REPORTS
+                            </div>
+                            <div className="grid grid-cols-2 gap-0.5">
+                              <button
+                                type="button"
+                                onClick={() => setActiveTab("gst")}
+                                className="text-left px-2.5 py-1 hover:bg-[#fbbf24]/60 font-medium"
+                              >
+                                GST Returns (1/2B/3B/9)
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => setActiveTab("statutory")}
+                                className="text-left px-2.5 py-1 hover:bg-[#fbbf24]/60 font-medium"
+                              >
+                                TDS / FVU / Payroll
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => setActiveTab("inventory")}
+                                className="text-left px-2.5 py-1 hover:bg-[#fbbf24]/60 font-medium"
+                              >
+                                Stock Summary
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => setActiveTab("parties")}
+                                className="text-left px-2.5 py-1 hover:bg-[#fbbf24]/60 font-medium"
+                              >
+                                Ratio / AR-AP Aging
+                              </button>
+                            </div>
+                          </div>
+                        </div>
+                      </div>
+                    </div>
+                  </div>
+                </div>
+
                 <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3">
                   <div className="rounded-xl border border-slate-800 bg-slate-900/70 p-4">
                     <div className="text-[11px] text-slate-400">Manufacturing Account</div>
@@ -1291,9 +1547,21 @@ export function SapErpApp({ initialData, initialSealedVouchers }: Props) {
 
             {activeTab === "vouchers" && (
               <div className="grid grid-cols-1 xl:grid-cols-3 gap-6">
-                {/* Left 2 cols: WYSIWYG Tally Sales/Purchase Invoice Studio or Classic FB50 Entry */}
-                <div className="xl:col-span-2 space-y-4">
-                  {voucherType === "SALES" || voucherType === "PURCHASE" ? (
+                {/* WYSIWYG Tally Sales/Purchase/Journal/Stock-Journal Studio (Full Width) or Classic FB50 Entry */}
+                <div
+                  className={
+                    voucherType === "SALES" ||
+                    voucherType === "PURCHASE" ||
+                    voucherType === "JOURNAL" ||
+                    voucherType === "MANUFACTURING"
+                      ? "xl:col-span-3 space-y-4"
+                      : "xl:col-span-2 space-y-4"
+                  }
+                >
+                  {voucherType === "SALES" ||
+                  voucherType === "PURCHASE" ||
+                  voucherType === "JOURNAL" ||
+                  voucherType === "MANUFACTURING" ? (
                     <SalesInvoiceStudio
                       tenantId={data.activeTenant.id}
                       entities={entities}
@@ -1746,12 +2014,14 @@ export function SapErpApp({ initialData, initialSealedVouchers }: Props) {
                             <span className="text-white">{v.party_name || v.narration || "Voucher"}</span>
                           </button>
                           <div className="flex items-center gap-2">
-                            {(v.voucher_type === "SALES" || v.voucher_type === "PURCHASE") && (
+                            {(v.voucher_type === "SALES" ||
+                              v.voucher_type === "PURCHASE" ||
+                              v.voucher_type === "JOURNAL") && (
                               <button
                                 type="button"
                                 onClick={() => {
                                   setVoucherEntityId(v.entity_id);
-                                  setVoucherType(v.voucher_type as "SALES" | "PURCHASE");
+                                  setVoucherType(v.voucher_type as "SALES" | "PURCHASE" | "JOURNAL");
                                   setAlteringVoucher(v);
                                 }}
                                 className="rounded border border-amber-500/40 bg-amber-500/15 px-2 py-0.5 text-[10px] font-semibold text-amber-200 hover:bg-amber-500/25"
