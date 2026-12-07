@@ -35,13 +35,16 @@ jobs:
             exit 1
           fi
 
-          if ! ssh -o BatchMode=yes -o StrictHostKeyChecking=no -o ConnectTimeout=15 -i ~/.ssh/deploy_key "${USER_NAME}@${HOST}" 'bash -s' << 'REMOTE_EOF' 2>/tmp/ssh.err
+          DEPLOY_OK=0
+          for attempt in 1 2 3; do
+            echo "Attempt $attempt connecting to ${USER_NAME}@${HOST}..."
+            if ssh -o BatchMode=yes -o StrictHostKeyChecking=no -o ConnectTimeout=30 -i ~/.ssh/deploy_key "${USER_NAME}@${HOST}" 'bash -s' << 'REMOTE_EOF' 2>/tmp/ssh.err
             set -euo pipefail
             export PATH="$HOME/.nvm/versions/node/$(ls -1 $HOME/.nvm/versions/node 2>/dev/null | tail -n 1)/bin:/usr/local/bin:/usr/bin:/bin:$PATH"
             cd ~/Easyaccount_7_dec2026
             git fetch origin main
             git reset --hard origin/main
-            npm install
+            npm install --legacy-peer-deps
             npm run build
 
             # Stop any orphan/manual process holding port 3000 so PM2 cleanly serves the fresh build
@@ -66,7 +69,13 @@ jobs:
               *) echo "Missing crypto polyfill in HTML" >&2; exit 1 ;;
             esac
           REMOTE_EOF
-          then
+            then
+              DEPLOY_OK=1
+              break
+            fi
+            sleep 5
+          done
+          if [ "$DEPLOY_OK" -ne 1 ]; then
             SSH_ERR=$(tail -n 8 /tmp/ssh.err | tr '\n' ' ')
             echo "::error::SSH connection/command failed for ${USER_NAME}@${HOST}: ${SSH_ERR}"
             exit 1
