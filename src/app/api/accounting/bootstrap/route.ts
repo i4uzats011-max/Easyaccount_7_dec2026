@@ -9,7 +9,13 @@ import {
   seedEntityDefaults,
 } from "@/lib/accounting";
 import { requireSessionUser } from "@/lib/auth/server";
-import { DEFAULT_ENTITY_FEATURE_FLAGS } from "@/lib/features";
+import { DEFAULT_ENTITY_FEATURE_FLAGS, DEFAULT_PRIMARY_CURRENCY } from "@/lib/features";
+
+const currencySchema = z.object({
+  code: z.string().min(2).max(8),
+  symbol: z.string().min(1).max(6),
+  name: z.string().min(2).max(60),
+});
 
 const createTenantSchema = z.object({
   name: z.string().min(2).max(120),
@@ -22,6 +28,7 @@ const createTenantSchema = z.object({
   enableTds: z.boolean().optional().default(false),
   enableTcs: z.boolean().optional().default(false),
   gstin: z.string().max(20).optional().default(""),
+  primaryCurrency: currencySchema.optional(),
 });
 
 export async function GET(request: Request) {
@@ -119,6 +126,7 @@ export async function POST(request: Request) {
         gst: data.isGstRegistered,
         tds: data.enableTds,
         tcs: data.enableTcs,
+        primaryCurrency: data.primaryCurrency ?? DEFAULT_PRIMARY_CURRENCY,
       }),
     })
     .returning();

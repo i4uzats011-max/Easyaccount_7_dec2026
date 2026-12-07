@@ -182,6 +182,7 @@ export function SapErpApp({ initialData, initialSealedVouchers }: Props) {
   );
   const [activeTab, setActiveTab] = useState<TabId>("dashboard");
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
+  const [sidebarOpen, setSidebarOpen] = useState(true);
   const [selectedEntityId, setSelectedEntityId] = useState<string>("ALL");
   const [selectedVoucher, setSelectedVoucher] = useState<Voucher | null>(
     initialData.workspace?.vouchers[0] ?? null
@@ -197,6 +198,9 @@ export function SapErpApp({ initialData, initialSealedVouchers }: Props) {
   const [firstBranchName, setFirstBranchName] = useState("Main Business");
   const [firstBranchGst, setFirstBranchGst] = useState(true);
   const [firstGstin, setFirstGstin] = useState("");
+  const [firstCurrencyCode, setFirstCurrencyCode] = useState("INR");
+  const [firstCurrencySymbol, setFirstCurrencySymbol] = useState("₹");
+  const [firstCurrencyName, setFirstCurrencyName] = useState("Indian Rupee");
 
   // New Company / Linked Branch
   const [newCoCode, setNewCoCode] = useState("CO02");
@@ -205,6 +209,9 @@ export function SapErpApp({ initialData, initialSealedVouchers }: Props) {
   const [newIsGst, setNewIsGst] = useState(false);
   const [newGstin, setNewGstin] = useState("");
   const [newTan, setNewTan] = useState("");
+  const [newCurrencyCode, setNewCurrencyCode] = useState("INR");
+  const [newCurrencySymbol, setNewCurrencySymbol] = useState("₹");
+  const [newCurrencyName, setNewCurrencyName] = useState("Indian Rupee");
 
   // RBAC
   const [memberEmail, setMemberEmail] = useState("");
@@ -416,6 +423,11 @@ export function SapErpApp({ initialData, initialSealedVouchers }: Props) {
           enableTds: true,
           enableTcs: false,
           gstin: firstGstin,
+          primaryCurrency: {
+            code: firstCurrencyCode.trim().toUpperCase() || "INR",
+            symbol: firstCurrencySymbol.trim() || "₹",
+            name: firstCurrencyName.trim() || "Indian Rupee",
+          },
         }),
       });
       const json = await res.json();
@@ -467,6 +479,11 @@ export function SapErpApp({ initialData, initialSealedVouchers }: Props) {
           isGstRegistered: newIsGst,
           gstin: newGstin,
           tanNumber: newTan,
+          primaryCurrency: {
+            code: newCurrencyCode.trim().toUpperCase() || "INR",
+            symbol: newCurrencySymbol.trim() || "₹",
+            name: newCurrencyName.trim() || "Indian Rupee",
+          },
         }),
       });
       const json = await res.json();
@@ -867,6 +884,55 @@ export function SapErpApp({ initialData, initialSealedVouchers }: Props) {
                   <option value="NO">Non-GST Business</option>
                 </select>
               </div>
+              <div className="sm:col-span-2 grid grid-cols-3 gap-2">
+                <div>
+                  <label className="block font-semibold text-slate-700 mb-1">Primary Currency</label>
+                  <select
+                    value={firstCurrencyCode}
+                    onChange={(e) => {
+                      const map: Record<string, { symbol: string; name: string }> = {
+                        INR: { symbol: "₹", name: "Indian Rupee" },
+                        USD: { symbol: "$", name: "US Dollar" },
+                        EUR: { symbol: "€", name: "Euro" },
+                        GBP: { symbol: "£", name: "British Pound" },
+                        AED: { symbol: "AED", name: "UAE Dirham" },
+                      };
+                      const c = e.target.value;
+                      setFirstCurrencyCode(c);
+                      if (map[c]) {
+                        setFirstCurrencySymbol(map[c].symbol);
+                        setFirstCurrencyName(map[c].name);
+                      }
+                    }}
+                    className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm font-medium"
+                  >
+                    <option value="INR">INR (₹) — Indian Rupee</option>
+                    <option value="USD">USD ($) — US Dollar</option>
+                    <option value="EUR">EUR (€) — Euro</option>
+                    <option value="GBP">GBP (£) — British Pound</option>
+                    <option value="AED">AED — UAE Dirham</option>
+                    <option value="CUSTOM">Custom Currency...</option>
+                  </select>
+                </div>
+                <div>
+                  <label className="block font-semibold text-slate-700 mb-1">Currency Code</label>
+                  <input
+                    value={firstCurrencyCode}
+                    onChange={(e) => setFirstCurrencyCode(e.target.value.toUpperCase())}
+                    placeholder="INR"
+                    className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm font-mono uppercase"
+                  />
+                </div>
+                <div>
+                  <label className="block font-semibold text-slate-700 mb-1">Symbol</label>
+                  <input
+                    value={firstCurrencySymbol}
+                    onChange={(e) => setFirstCurrencySymbol(e.target.value)}
+                    placeholder="₹"
+                    className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
+                  />
+                </div>
+              </div>
               {firstBranchGst && (
                 <div className="sm:col-span-2">
                   <label className="block font-semibold text-slate-700 mb-1">GSTIN (Auto-Fill Legal Name)</label>
@@ -906,11 +972,11 @@ export function SapErpApp({ initialData, initialSealedVouchers }: Props) {
 
   return (
     <div className="min-h-screen bg-[#f5f7fb] text-slate-800 flex">
-      {/* LEFT SIDEBAR — Clean myBillBook Charcoal-Indigo Sidebar */}
+      {/* LEFT SIDEBAR — Clean myBillBook Charcoal-Indigo Sidebar (Hideable!) */}
       <aside
-        className={`fixed inset-y-0 left-0 z-40 w-64 bg-[#1c1f2e] text-slate-200 flex flex-col transition-transform lg:static lg:translate-x-0 ${
-          mobileMenuOpen ? "translate-x-0" : "-translate-x-full"
-        }`}
+        className={`fixed inset-y-0 left-0 z-40 w-64 bg-[#1c1f2e] text-slate-200 flex-col transition-all ${
+          mobileMenuOpen ? "flex translate-x-0" : "-translate-x-full"
+        } ${sidebarOpen ? "lg:static lg:flex lg:translate-x-0" : "lg:hidden"}`}
       >
         {/* Brand + Business Switcher */}
         <div className="p-4 border-b border-white/10 space-y-3">
@@ -1025,9 +1091,18 @@ export function SapErpApp({ initialData, initialSealedVouchers }: Props) {
             <button
               type="button"
               onClick={() => setMobileMenuOpen(true)}
-              className="lg:hidden rounded-lg border border-slate-200 p-1.5 text-slate-600"
+              className="lg:hidden rounded-lg border border-slate-200 px-2.5 py-1.5 text-xs font-semibold text-slate-700 flex items-center gap-1"
             >
-              <Menu className="h-5 w-5" />
+              <Menu className="h-4 w-4" /> Menu
+            </button>
+            <button
+              type="button"
+              onClick={() => setSidebarOpen((v) => !v)}
+              className="hidden lg:inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-slate-50 hover:bg-slate-100 px-2.5 py-1.5 text-xs font-semibold text-slate-700"
+              title={sidebarOpen ? "Hide Sidebar for Full Width" : "Show Sidebar"}
+            >
+              <Menu className="h-4 w-4 text-[#4c3cce]" />
+              {sidebarOpen ? "Hide Menu" : "Show Menu"}
             </button>
             <div>
               <div className="flex items-center gap-2">
@@ -1045,7 +1120,10 @@ export function SapErpApp({ initialData, initialSealedVouchers }: Props) {
                 </span>
               </div>
               <p className="text-[11px] text-slate-500">
-                FY {data.activeTenant.fiscal_year || "2026-27"} • Auth + Google Drive BYOS + Combined Ledger
+                {(data.activeTenant.fiscal_year || "FY 2026-27").startsWith("FY")
+                  ? data.activeTenant.fiscal_year
+                  : `FY ${data.activeTenant.fiscal_year || "2026-27"}`}{" "}
+                • Auth + Google Drive BYOS + Combined Ledger
               </p>
             </div>
           </div>
@@ -1347,6 +1425,8 @@ export function SapErpApp({ initialData, initialSealedVouchers }: Props) {
               trialBalance={data.financials?.trialBalance ?? []}
               parties={data.workspace?.partyProfiles ?? []}
               inventoryItems={data.workspace?.inventoryItems ?? []}
+              allVouchers={data.workspace?.vouchers ?? []}
+              allJournalLines={data.workspace?.journalLines ?? []}
               lastPostedVoucher={data.workspace?.vouchers[0] ?? null}
               alteringVoucher={alteringVoucher}
               alteringLines={(data.workspace?.journalLines ?? []).filter(
@@ -1974,6 +2054,46 @@ export function SapErpApp({ initialData, initialSealedVouchers }: Props) {
                     placeholder="TAN (Optional)"
                     className="rounded-lg border border-slate-300 px-3 py-2 font-mono uppercase"
                   />
+                  <div className="sm:col-span-3 grid grid-cols-1 sm:grid-cols-3 gap-2">
+                    <select
+                      value={newCurrencyCode}
+                      onChange={(e) => {
+                        const map: Record<string, { symbol: string; name: string }> = {
+                          INR: { symbol: "₹", name: "Indian Rupee" },
+                          USD: { symbol: "$", name: "US Dollar" },
+                          EUR: { symbol: "€", name: "Euro" },
+                          GBP: { symbol: "£", name: "British Pound" },
+                          AED: { symbol: "AED", name: "UAE Dirham" },
+                        };
+                        const c = e.target.value;
+                        setNewCurrencyCode(c);
+                        if (map[c]) {
+                          setNewCurrencySymbol(map[c].symbol);
+                          setNewCurrencyName(map[c].name);
+                        }
+                      }}
+                      className="rounded-lg border border-slate-300 px-3 py-2 font-medium"
+                    >
+                      <option value="INR">Primary Currency: INR (₹)</option>
+                      <option value="USD">Primary Currency: USD ($)</option>
+                      <option value="EUR">Primary Currency: EUR (€)</option>
+                      <option value="GBP">Primary Currency: GBP (£)</option>
+                      <option value="AED">Primary Currency: AED</option>
+                      <option value="CUSTOM">Custom Primary Currency...</option>
+                    </select>
+                    <input
+                      value={newCurrencyCode}
+                      onChange={(e) => setNewCurrencyCode(e.target.value.toUpperCase())}
+                      placeholder="Currency Code (INR / USD)"
+                      className="rounded-lg border border-slate-300 px-3 py-2 font-mono uppercase"
+                    />
+                    <input
+                      value={newCurrencySymbol}
+                      onChange={(e) => setNewCurrencySymbol(e.target.value)}
+                      placeholder="Symbol (₹ / $)"
+                      className="rounded-lg border border-slate-300 px-3 py-2"
+                    />
+                  </div>
                   <button
                     type="submit"
                     disabled={busy}

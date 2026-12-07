@@ -5,7 +5,13 @@ import { db, entities, tenantMembers } from "@/db";
 import { ensureFeatureLedgers, ensureTenantAccess, seedEntityDefaults } from "@/lib/accounting";
 import { requireSessionUser } from "@/lib/auth/server";
 import { decryptSecret, encryptSecret, maskSecret } from "@/lib/crypto";
-import { DEFAULT_ENTITY_FEATURE_FLAGS, parseEntityFeatures } from "@/lib/features";
+import { DEFAULT_ENTITY_FEATURE_FLAGS, DEFAULT_PRIMARY_CURRENCY, parseEntityFeatures } from "@/lib/features";
+
+const currencySchema = z.object({
+  code: z.string().min(2).max(8),
+  symbol: z.string().min(1).max(6),
+  name: z.string().min(2).max(60),
+});
 
 const featureFlagsPatchSchema = z.object({
   gst: z.boolean().optional(),
@@ -18,6 +24,7 @@ const featureFlagsPatchSchema = z.object({
   jobWork: z.boolean().optional(),
   batchTracking: z.boolean().optional(),
   payroll: z.boolean().optional(),
+  primaryCurrency: currencySchema.optional(),
 });
 
 const createEntitySchema = z.object({
@@ -32,6 +39,7 @@ const createEntitySchema = z.object({
   stateCode: z.string().max(4).optional().default("27"),
   ewayUsername: z.string().max(80).optional().default(""),
   tanNumber: z.string().max(20).optional().default(""),
+  primaryCurrency: currencySchema.optional(),
 });
 
 const updateEntitySchema = z.object({
@@ -111,6 +119,7 @@ export async function POST(request: Request) {
         gst: d.isGstRegistered,
         tds: d.enableTds,
         tcs: d.enableTcs,
+        primaryCurrency: d.primaryCurrency ?? DEFAULT_PRIMARY_CURRENCY,
       }),
     })
     .returning();

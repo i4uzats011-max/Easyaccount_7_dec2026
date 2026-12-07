@@ -3,12 +3,17 @@ import "server-only";
 export interface GstinLookupResult {
   ok: boolean;
   gstin: string;
+  pan?: string;
   legalName?: string;
   tradeName?: string;
   status?: string;
   stateCode?: string;
+  stateName?: string;
   taxpayerType?: string;
+  constitutionOfBusiness?: string;
+  regDate?: string;
   address?: string;
+  pincode?: string;
   raw?: unknown;
   error?: string;
 }
@@ -22,14 +27,41 @@ export function isValidGstinFormat(gstin: string): boolean {
 const PAN_REGEX = /^[A-Z]{5}[0-9]{4}[A-Z]{1}$/;
 const STATE_NAMES: Record<string, string> = {
   "01": "Jammu & Kashmir",
+  "02": "Himachal Pradesh",
+  "03": "Punjab",
+  "04": "Chandigarh",
+  "05": "Uttarakhand",
+  "06": "Haryana",
   "07": "Delhi",
+  "08": "Rajasthan",
   "09": "Uttar Pradesh",
+  "10": "Bihar",
+  "11": "Sikkim",
+  "12": "Arunachal Pradesh",
+  "13": "Nagaland",
+  "14": "Manipur",
+  "15": "Mizoram",
+  "16": "Tripura",
+  "17": "Meghalaya",
+  "18": "Assam",
   "19": "West Bengal",
+  "20": "Jharkhand",
+  "21": "Odisha",
+  "22": "Chhattisgarh",
+  "23": "Madhya Pradesh",
   "24": "Gujarat",
+  "26": "Dadra & Nagar Haveli and Daman & Diu",
   "27": "Maharashtra",
   "29": "Karnataka",
+  "30": "Goa",
+  "31": "Lakshadweep",
+  "32": "Kerala",
   "33": "Tamil Nadu",
+  "34": "Puducherry",
+  "35": "Andaman & Nicobar Islands",
   "36": "Telangana",
+  "37": "Andhra Pradesh",
+  "38": "Ladakh",
 };
 const PAN_ENTITY_MAP: Record<string, string> = {
   P: "Individual / Proprietorship",
@@ -125,9 +157,33 @@ export async function lookupGstin(rawGstin: string): Promise<GstinLookupResult> 
       };
     }
 
+    const pradr = (payload.pradr as Record<string, unknown> | undefined) ?? {};
+    const addrObj = (pradr.addr as Record<string, unknown> | undefined) ?? {};
+    const formattedAddr =
+      (pradr.adr as string) ||
+      (payload.address as string) ||
+      (payload.fullAddress as string) ||
+      (payload.principalAddress as string) ||
+      [
+        addrObj.flno,
+        addrObj.bno,
+        addrObj.bnm,
+        addrObj.st,
+        addrObj.loc,
+        addrObj.city,
+        addrObj.dst,
+        addrObj.stcd,
+        addrObj.pncd,
+      ]
+        .filter((x) => typeof x === "string" && x.trim().length > 0)
+        .join(", ");
+    const sc = gstin.slice(0, 2);
+    const pinFromAddr = formattedAddr.match(/\b[1-9][0-9]{5}\b/)?.[0] || "";
+
     return {
       ok: true,
       gstin,
+      pan: gstin.slice(2, 12),
       legalName:
         (payload.lgnm as string) ??
         (payload.legal_name as string) ??
@@ -139,8 +195,18 @@ export async function lookupGstin(rawGstin: string): Promise<GstinLookupResult> 
         (payload.tradeName as string) ??
         "",
       status: (payload.sts as string) ?? (payload.status as string) ?? "Active",
-      stateCode: gstin.slice(0, 2),
+      stateCode: sc,
+      stateName:
+        (addrObj.stcd as string) ||
+        (payload.state as string) ||
+        (payload.stateName as string) ||
+        STATE_NAMES[sc] ||
+        "",
       taxpayerType: (payload.dty as string) ?? (payload.taxpayerType as string) ?? "",
+      constitutionOfBusiness: (payload.ctb as string) ?? "",
+      regDate: (payload.rgdt as string) ?? "",
+      address: formattedAddr || "",
+      pincode: (addrObj.pncd as string) || (payload.pincode as string) || pinFromAddr,
       raw: data,
     };
   } catch (err) {
@@ -161,26 +227,89 @@ export function buildNicEwayBillPayload(input: {
   docDate: string; // DD/MM/YYYY
   fromGstin: string;
   fromTrdName: string;
+  fromAddr1?: string;
+  fromAddr2?: string;
+  fromPlace?: string;
+  fromPincode?: number;
   fromStateCode: number;
+  actFromStateCode?: number;
   toGstin: string;
   toTrdName: string;
+  toAddr1?: string;
+  toAddr2?: string;
+  toPlace?: string;
+  toPincode?: number;
   toStateCode: number;
+  actToStateCode?: number;
+  transactionType?: 1 | 2 | 3 | 4; // 1=Regular, 2=BillTo-ShipTo, 3=BillFrom-DispatchFrom, 4=Combo
   transMode: "1" | "2" | "3" | "4"; // 1=Road, 2=Rail, 3=Air, 4=Ship
   transDistance: number;
   vehicleNo?: string;
   vehicleType?: "R" | "O";
-  itemName: string;
-  hsnCode: number;
-  quantity: number;
-  unit: string;
-  taxableAmount: number;
-  gstRate: number;
+  itemName?: string;
+  hsnCode?: number;
+  quantity?: number;
+  unit?: string;
+  taxableAmount?: number;
+  gstRate?: number;
+  totalValue?: number;
+  cgstValue?: number;
+  sgstValue?: number;
+  igstValue?: number;
+  totInvValue?: number;
+  itemList?: Array<{
+    productName: string;
+    productDesc?: string;
+    hsnCode: number;
+    quantity: number;
+    qtyUnit: string;
+    taxableAmount: number;
+    cgstRate?: number;
+    sgstRate?: number;
+    igstRate?: number;
+    cessRate?: number;
+  }>;
 }) {
-  const isInterState = input.fromStateCode !== input.toStateCode;
-  const gstAmount = Number(((input.taxableAmount * input.gstRate) / 100).toFixed(2));
-  const cgstValue = isInterState ? 0 : Number((gstAmount / 2).toFixed(2));
-  const sgstValue = isInterState ? 0 : Number((gstAmount / 2).toFixed(2));
-  const igstValue = isInterState ? gstAmount : 0;
+  const actFromState = input.actFromStateCode || input.fromStateCode;
+  const actToState = input.actToStateCode || input.toStateCode;
+  const isInterState = actFromState !== actToState;
+  const baseTaxable = Number((input.totalValue ?? input.taxableAmount ?? 0).toFixed(2));
+  const fallbackRate = input.gstRate ?? 18;
+  const fallbackGst = Number(((baseTaxable * fallbackRate) / 100).toFixed(2));
+  const cgstValue = input.cgstValue ?? (isInterState ? 0 : Number((fallbackGst / 2).toFixed(2)));
+  const sgstValue = input.sgstValue ?? (isInterState ? 0 : Number((fallbackGst / 2).toFixed(2)));
+  const igstValue = input.igstValue ?? (isInterState ? fallbackGst : 0);
+  const totInvValue =
+    input.totInvValue ?? Number((baseTaxable + cgstValue + sgstValue + igstValue).toFixed(2));
+
+  const items =
+    input.itemList && input.itemList.length > 0
+      ? input.itemList.map((it) => ({
+          productName: it.productName,
+          productDesc: it.productDesc || it.productName,
+          hsnCode: Number(it.hsnCode) || 8471,
+          quantity: Number(it.quantity) || 1,
+          qtyUnit: (it.qtyUnit || "NOS").toUpperCase().slice(0, 3),
+          taxableAmount: Number((it.taxableAmount || 0).toFixed(2)),
+          cgstRate: it.cgstRate ?? 0,
+          sgstRate: it.sgstRate ?? 0,
+          igstRate: it.igstRate ?? 0,
+          cessRate: it.cessRate ?? 0,
+        }))
+      : [
+          {
+            productName: input.itemName || "Goods Supply",
+            productDesc: input.itemName || "Goods Supply",
+            hsnCode: input.hsnCode || 8471,
+            quantity: input.quantity || 1,
+            qtyUnit: (input.unit || "NOS").toUpperCase().slice(0, 3),
+            taxableAmount: baseTaxable,
+            cgstRate: isInterState ? 0 : fallbackRate / 2,
+            sgstRate: isInterState ? 0 : fallbackRate / 2,
+            igstRate: isInterState ? fallbackRate : 0,
+            cessRate: 0,
+          },
+        ];
 
   return {
     supplyType: input.supplyType,
@@ -191,43 +320,32 @@ export function buildNicEwayBillPayload(input: {
     docDate: input.docDate,
     fromGstin: input.fromGstin.toUpperCase(),
     fromTrdName: input.fromTrdName,
-    fromAddr1: "Registered Business Address",
-    fromPlace: "Mumbai",
-    fromPincode: 400001,
-    actFromStateCode: input.fromStateCode,
+    fromAddr1: (input.fromAddr1 || "Registered Address").slice(0, 120),
+    fromAddr2: (input.fromAddr2 || "").slice(0, 120),
+    fromPlace: input.fromPlace || STATE_NAMES[String(input.fromStateCode).padStart(2, "0")] || "Mumbai",
+    fromPincode: Number(input.fromPincode) || 400001,
+    actFromStateCode: actFromState,
     fromStateCode: input.fromStateCode,
     toGstin: input.toGstin.toUpperCase(),
     toTrdName: input.toTrdName,
-    toAddr1: "Recipient Business Address",
-    toPlace: "Delhi",
-    toPincode: 110001,
-    actToStateCode: input.toStateCode,
+    toAddr1: (input.toAddr1 || "Recipient / Ship-To Address").slice(0, 120),
+    toAddr2: (input.toAddr2 || "").slice(0, 120),
+    toPlace: input.toPlace || STATE_NAMES[String(input.toStateCode).padStart(2, "0")] || "Delhi",
+    toPincode: Number(input.toPincode) || 110001,
+    actToStateCode: actToState,
     toStateCode: input.toStateCode,
-    transactionType: 1,
-    totalValue: Number(input.taxableAmount.toFixed(2)),
+    transactionType: input.transactionType ?? 1,
+    totalValue: baseTaxable,
     cgstValue,
     sgstValue,
     igstValue,
     cessValue: 0,
-    totInvValue: Number((input.taxableAmount + gstAmount).toFixed(2)),
+    totInvValue,
     transMode: input.transMode,
     transDistance: String(input.transDistance || 50),
     vehicleNo: (input.vehicleNo || "MH01AB1234").toUpperCase(),
     vehicleType: input.vehicleType || "R",
-    itemList: [
-      {
-        productName: input.itemName,
-        productDesc: input.itemName,
-        hsnCode: input.hsnCode,
-        quantity: input.quantity,
-        qtyUnit: input.unit || "NOS",
-        taxableAmount: Number(input.taxableAmount.toFixed(2)),
-        cgstRate: isInterState ? 0 : input.gstRate / 2,
-        sgstRate: isInterState ? 0 : input.gstRate / 2,
-        igstRate: isInterState ? input.gstRate : 0,
-        cessRate: 0,
-      },
-    ],
+    itemList: items,
   };
 }
 

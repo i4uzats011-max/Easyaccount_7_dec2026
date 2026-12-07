@@ -1,3 +1,15 @@
+export interface CurrencySpec {
+  code: string;
+  symbol: string;
+  name: string;
+}
+
+export const DEFAULT_PRIMARY_CURRENCY: CurrencySpec = {
+  code: "INR",
+  symbol: "₹",
+  name: "Indian Rupee",
+};
+
 export interface EntityFeatureFlags {
   gst: boolean;
   ewayBill: boolean;
@@ -9,6 +21,7 @@ export interface EntityFeatureFlags {
   jobWork: boolean;
   batchTracking: boolean;
   payroll: boolean;
+  primaryCurrency?: CurrencySpec;
 }
 
 export const DEFAULT_ENTITY_FEATURE_FLAGS: EntityFeatureFlags = {
@@ -22,6 +35,7 @@ export const DEFAULT_ENTITY_FEATURE_FLAGS: EntityFeatureFlags = {
   jobWork: false,
   batchTracking: false,
   payroll: false,
+  primaryCurrency: DEFAULT_PRIMARY_CURRENCY,
 };
 
 export function parseEntityFeatures(
@@ -40,5 +54,54 @@ export function parseEntityFeatures(
     ...DEFAULT_ENTITY_FEATURE_FLAGS,
     ...parsed,
     gst: typeof parsed.gst === "boolean" ? parsed.gst : Boolean(isGstRegistered),
+    primaryCurrency:
+      parsed.primaryCurrency && parsed.primaryCurrency.code
+        ? parsed.primaryCurrency
+        : DEFAULT_PRIMARY_CURRENCY,
   };
+}
+
+/**
+ * Dynamic Indian Customs Tariff (BCD) suggestion by HSN Chapter & item keywords.
+ * Shown as a system suggestion that operators verify and save.
+ */
+export function suggestCustomDutyRateByHsn(
+  hsnCode: string,
+  itemDesc = ""
+): { rate: number; rule: string } {
+  const cleanHsn = (hsnCode || "").replace(/\D/g, "");
+  const chapter = Number(cleanHsn.slice(0, 2) || 0);
+  const lower = itemDesc.toLowerCase();
+
+  if (cleanHsn.startsWith("99") || lower.includes("service") || lower.includes("software")) {
+    return { rate: 0, rule: "Chapter 99 Services — NIL Basic Customs Duty" };
+  }
+  if (chapter === 85) {
+    if (lower.includes("led") || lower.includes("light") || lower.includes("decoration")) {
+      return { rate: 20, rule: "HSN Ch. 85 (Lighting/Consumer Electronics BCD 20%)" };
+    }
+    return { rate: 10, rule: "HSN Ch. 85 (Electrical/Telecom Equipment BCD 10%)" };
+  }
+  if (chapter === 84) {
+    return { rate: 7.5, rule: "HSN Ch. 84 (Industrial Machinery & Computers BCD 7.5%)" };
+  }
+  if (chapter === 72 || chapter === 73) {
+    return { rate: 7.5, rule: "HSN Ch. 72-73 (Iron & Steel Articles BCD 7.5%)" };
+  }
+  if (chapter === 87) {
+    return { rate: 15, rule: "HSN Ch. 87 (Auto Components & Accessories BCD 15%)" };
+  }
+  if (chapter >= 50 && chapter <= 63) {
+    return { rate: 20, rule: "HSN Ch. 50-63 (Textiles & Garments BCD 20%)" };
+  }
+  if (chapter === 30) {
+    return { rate: 10, rule: "HSN Ch. 30 (Pharmaceuticals BCD 10%)" };
+  }
+  if (chapter === 39) {
+    return { rate: 10, rule: "HSN Ch. 39 (Plastics & Polymers BCD 10%)" };
+  }
+  if (chapter === 90) {
+    return { rate: 7.5, rule: "HSN Ch. 90 (Optical & Medical Instruments BCD 7.5%)" };
+  }
+  return { rate: 10, rule: "Standard Customs Tariff Fallback (BCD 10% — verify)" };
 }

@@ -50,6 +50,7 @@ const createVoucherSchema = z.object({
   partyPan: z.string().max(12).optional(),
   paymentTermsDays: z.number().int().min(0).max(365).optional().default(30),
   voucherPrefix: z.string().max(24).optional(),
+  voucherNumber: z.string().max(48).optional(),
   generateEwayBill: z.boolean().optional().default(false),
   payrollEmployee: z
     .object({
@@ -105,9 +106,12 @@ export async function POST(request: Request) {
   }
 
   const cleanPrefix = (d.voucherPrefix ?? "").replace(/[^A-Za-z0-9/_-]/g, "").toUpperCase();
-  const voucherNumber = `${cleanPrefix || `${entity.company_code}-${d.voucherType.slice(0, 3)}`}-${Date.now()
-    .toString()
-    .slice(-6)}`;
+  const manualNo = (d.voucherNumber ?? "").trim().replace(/[^A-Za-z0-9/_-]/g, "");
+  const voucherNumber =
+    manualNo ||
+    `${cleanPrefix || `${entity.company_code}-${d.voucherType.slice(0, 3)}`}-${Date.now()
+      .toString()
+      .slice(-6)}`;
   const ewayNo =
     entity.is_gst_registered && d.generateEwayBill
       ? `EWB${Math.floor(100000000000 + Math.random() * 899999999999)}`

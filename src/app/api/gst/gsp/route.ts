@@ -58,10 +58,23 @@ export async function POST(request: Request) {
         docDate: String(body.docDate ?? "06/12/2026"),
         fromGstin: String(body.fromGstin ?? effectiveGstin),
         fromTrdName: String(body.fromTrdName ?? "Sender Enterprise"),
+        fromAddr1: typeof body.fromAddr1 === "string" ? body.fromAddr1 : undefined,
+        fromAddr2: typeof body.fromAddr2 === "string" ? body.fromAddr2 : undefined,
+        fromPlace: typeof body.fromPlace === "string" ? body.fromPlace : undefined,
+        fromPincode: body.fromPincode ? Number(body.fromPincode) : undefined,
         fromStateCode: Number(body.fromStateCode ?? 27),
+        actFromStateCode: body.actFromStateCode ? Number(body.actFromStateCode) : undefined,
         toGstin: String(body.toGstin ?? effectiveGstin),
         toTrdName: String(body.toTrdName ?? "Recipient Enterprise"),
+        toAddr1: typeof body.toAddr1 === "string" ? body.toAddr1 : undefined,
+        toAddr2: typeof body.toAddr2 === "string" ? body.toAddr2 : undefined,
+        toPlace: typeof body.toPlace === "string" ? body.toPlace : undefined,
+        toPincode: body.toPincode ? Number(body.toPincode) : undefined,
         toStateCode: Number(body.toStateCode ?? 7),
+        actToStateCode: body.actToStateCode ? Number(body.actToStateCode) : undefined,
+        transactionType: ([1, 2, 3, 4].includes(Number(body.transactionType))
+          ? Number(body.transactionType)
+          : 1) as 1 | 2 | 3 | 4,
         transMode: (body.transMode as "1" | "2" | "3" | "4") ?? "1",
         transDistance: Number(body.transDistance ?? 120),
         vehicleNo: String(body.vehicleNo ?? "MH01AB1234"),
@@ -71,6 +84,12 @@ export async function POST(request: Request) {
         unit: String(body.unit ?? "NOS"),
         taxableAmount: Number(body.taxableAmount ?? 60000),
         gstRate: Number(body.gstRate ?? 18),
+        totalValue: body.totalValue !== undefined ? Number(body.totalValue) : undefined,
+        cgstValue: body.cgstValue !== undefined ? Number(body.cgstValue) : undefined,
+        sgstValue: body.sgstValue !== undefined ? Number(body.sgstValue) : undefined,
+        igstValue: body.igstValue !== undefined ? Number(body.igstValue) : undefined,
+        totInvValue: body.totInvValue !== undefined ? Number(body.totInvValue) : undefined,
+        itemList: Array.isArray(body.itemList) ? body.itemList : undefined,
       });
 
       const res = await callGstinApi(
