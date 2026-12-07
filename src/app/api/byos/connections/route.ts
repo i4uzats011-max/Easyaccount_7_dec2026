@@ -4,7 +4,7 @@ import { z } from "zod";
 import { cloudStorageConnections, db } from "@/db";
 import { ensureTenantAccess } from "@/lib/accounting";
 import { requireSessionUser } from "@/lib/auth/server";
-import { buildOAuthAuthorizeUrl, getProviderOAuthConfig, type ByosProvider } from "@/lib/byos";
+import { buildOAuthAuthorizeUrl, getProviderOAuthConfig, getPublicOrigin, type ByosProvider } from "@/lib/byos";
 
 const connectSchema = z.object({
   tenantId: z.string().uuid(),
@@ -66,7 +66,7 @@ export async function POST(request: Request) {
   if (!access) return NextResponse.json({ error: "Forbidden" }, { status: 403 });
 
   if (d.mode === "oauth_url") {
-    const origin = new URL(request.url).origin;
+    const origin = getPublicOrigin(request);
     const redirectUri =
       d.provider === "GOOGLE_DRIVE"
         ? process.env.GOOGLE_OAUTH_REDIRECT_URI ?? origin

@@ -48,6 +48,7 @@ import { authClient } from "@/lib/auth/client";
 import { parseEntityFeatures } from "@/lib/features";
 import { AdminControlPanel } from "./AdminControlPanel";
 import { LiveVouchersFeed } from "./LiveVouchersFeed";
+import { SalesInvoiceStudio } from "./SalesInvoiceStudio";
 import {
   BankSuspenseAndVerifierPanel,
   BranchComparisonPanel,
@@ -199,7 +200,7 @@ export function SapErpApp({ initialData, initialSealedVouchers }: Props) {
   // Voucher Entry (FB50)
   const [voucherType, setVoucherType] = useState<
     "SALES" | "PURCHASE" | "BANK" | "JOURNAL" | "EXPENSE" | "INTER_BRANCH" | "PAYROLL" | "MANUFACTURING"
-  >("PURCHASE");
+  >("SALES");
   const [gstDocType, setGstDocType] = useState<
     "TAX_INVOICE" | "BILL_OF_SUPPLY" | "DELIVERY_CHALLAN" | "SELF_INVOICE"
   >("TAX_INVOICE");
@@ -1289,30 +1290,46 @@ export function SapErpApp({ initialData, initialSealedVouchers }: Props) {
 
             {activeTab === "vouchers" && (
               <div className="grid grid-cols-1 xl:grid-cols-3 gap-6">
-                {/* Left 2 cols: Voucher Entry FB50 */}
+                {/* Left 2 cols: WYSIWYG Tally Sales/Purchase Invoice Studio or Classic FB50 Entry */}
                 <div className="xl:col-span-2 space-y-4">
-                  <div className="rounded-xl border border-slate-800 bg-slate-900/70 p-5">
-                    <div className="flex items-center justify-between mb-4">
-                      <div>
-                        <h2 className="text-base font-semibold text-white">
-                          FB50 — Double-Entry Voucher & Multi-Cloud BYOS Attachment
-                        </h2>
-                        <p className="text-xs text-slate-400">
-                          {currentVoucherEntity?.is_gst_registered
-                            ? "GST Registered Entity: GSTIN, E-Way Bill & E-Invoice fields active"
-                            : "Non-GST Entity: GST fields hidden for high-speed regular / TDS entry"}
-                        </p>
+                  {voucherType === "SALES" || voucherType === "PURCHASE" ? (
+                    <SalesInvoiceStudio
+                      tenantId={data.activeTenant.id}
+                      entities={entities}
+                      selectedEntityId={voucherEntityId}
+                      onSelectEntityId={setVoucherEntityId}
+                      voucherType={voucherType}
+                      onSwitchVoucherType={setVoucherType}
+                      accounts={entityAccounts}
+                      trialBalance={data.financials?.trialBalance ?? []}
+                      parties={data.workspace?.partyProfiles ?? []}
+                      inventoryItems={data.workspace?.inventoryItems ?? []}
+                      lastPostedVoucher={data.workspace?.vouchers[0] ?? null}
+                      onReloadWorkspace={reloadWorkspace}
+                      onStatus={setStatusBanner}
+                      onError={setErrorBanner}
+                    />
+                  ) : (
+                    <div className="rounded-xl border border-slate-800 bg-slate-900/70 p-5">
+                      <div className="flex items-center justify-between mb-4">
+                        <div>
+                          <h2 className="text-base font-semibold text-white">
+                            FB50 — Double-Entry Voucher & Multi-Cloud BYOS Attachment
+                          </h2>
+                          <p className="text-xs text-slate-400">
+                            {currentVoucherEntity?.is_gst_registered
+                              ? "GST Registered Entity: GSTIN, E-Way Bill & E-Invoice fields active"
+                              : "Non-GST Entity: GST fields hidden for high-speed regular / TDS entry"}
+                          </p>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => setVoucherType("SALES")}
+                          className="rounded-lg bg-emerald-500/20 border border-emerald-500/40 px-3 py-1 text-xs font-semibold text-emerald-300 hover:bg-emerald-500/30"
+                        >
+                          Switch to F8: Sales Invoice Studio
+                        </button>
                       </div>
-                      <span
-                        className={`rounded-full px-2.5 py-0.5 text-xs font-medium ${
-                          currentVoucherEntity?.is_gst_registered
-                            ? "bg-emerald-500/15 text-emerald-300"
-                            : "bg-slate-800 text-slate-300"
-                        }`}
-                      >
-                        {currentVoucherEntity?.is_gst_registered ? "GST Active" : "Non-GST"}
-                      </span>
-                    </div>
 
                     <form onSubmit={handlePostVoucher} className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                       <div>
@@ -1696,6 +1713,7 @@ export function SapErpApp({ initialData, initialSealedVouchers }: Props) {
                       </div>
                     </form>
                   </div>
+                  )}
 
                   {/* Posted Vouchers Register */}
                   <div className="rounded-xl border border-slate-800 bg-slate-900/70 p-4">

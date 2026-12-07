@@ -2,6 +2,16 @@ import "server-only";
 
 export type ByosProvider = "GOOGLE_DRIVE" | "ONEDRIVE" | "DROPBOX";
 
+export function getPublicOrigin(request: Request): string {
+  const fwdHost = request.headers.get("x-forwarded-host") || request.headers.get("host");
+  const fwdProto = request.headers.get("x-forwarded-proto");
+  if (fwdHost) {
+    const proto = fwdProto ? fwdProto.split(",")[0].trim() : fwdHost.includes("localhost") ? "http" : "https";
+    return `${proto}://${fwdHost.split(",")[0].trim()}`;
+  }
+  return new URL(request.url).origin;
+}
+
 export interface ProviderOAuthConfig {
   provider: ByosProvider;
   label: string;

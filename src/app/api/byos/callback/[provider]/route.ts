@@ -2,7 +2,7 @@ import { NextResponse, connection } from "next/server";
 import { and, eq } from "drizzle-orm";
 import { cloudStorageConnections, db } from "@/db";
 import { requireSessionUser } from "@/lib/auth/server";
-import { getProviderOAuthConfig, type ByosProvider } from "@/lib/byos";
+import { getProviderOAuthConfig, getPublicOrigin, type ByosProvider } from "@/lib/byos";
 
 const PROVIDER_MAP: Record<string, ByosProvider> = {
   google_drive: "GOOGLE_DRIVE",
@@ -48,10 +48,11 @@ export async function GET(
     return NextResponse.redirect(new URL("/?byos=not_configured", request.url));
   }
 
+  const publicOrigin = getPublicOrigin(request);
   const redirectUri =
     provider === "GOOGLE_DRIVE"
-      ? process.env.GOOGLE_OAUTH_REDIRECT_URI ?? url.origin
-      : `${url.origin}/api/byos/callback/${rawProvider.toLowerCase()}`;
+      ? process.env.GOOGLE_OAUTH_REDIRECT_URI ?? publicOrigin
+      : `${publicOrigin}/api/byos/callback/${rawProvider.toLowerCase()}`;
   const form = new URLSearchParams({
     code,
     client_id: cfg.clientId,

@@ -49,6 +49,7 @@ const createVoucherSchema = z.object({
   tdsSection: z.string().max(12).optional(),
   partyPan: z.string().max(12).optional(),
   paymentTermsDays: z.number().int().min(0).max(365).optional().default(30),
+  voucherPrefix: z.string().max(24).optional(),
   generateEwayBill: z.boolean().optional().default(false),
   payrollEmployee: z
     .object({
@@ -103,7 +104,8 @@ export async function POST(request: Request) {
     );
   }
 
-  const voucherNumber = `${entity.company_code}-${d.voucherType.slice(0, 3)}-${Date.now()
+  const cleanPrefix = (d.voucherPrefix ?? "").replace(/[^A-Za-z0-9/_-]/g, "").toUpperCase();
+  const voucherNumber = `${cleanPrefix || `${entity.company_code}-${d.voucherType.slice(0, 3)}`}-${Date.now()
     .toString()
     .slice(-6)}`;
   const ewayNo =
@@ -264,6 +266,48 @@ export async function POST(request: Request) {
   });
 
   return NextResponse.json({ ok: true, voucher: result }, { status: 201 });
+}
+
+export async function PATCH(request: Request) {
+  const user = await requireSessionUser();
+  if (!user) return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+
+  const body = (await request.json().catch(() => null)) as {
+    tenantId?: string;
+    voucherId?: string;
+    ewayBillNo?: string;
+    irnNo?: string;
+  } | null;
+
+  if (!body?.tenantId || !body?.voucherId) {
+    return NextResponse.json({ error: "tenantId and voucherId required" }, { status: 400 });
+  }
+
+  const access = await ensureTenantAccess(body.tenantId, user.id, user.email);
+  if (!access || !access.permissions.canCreate) {
+    return NextResponse.json({ error: "Permission denied" }, { status: 403 });
+  }
+
+  const updates: Partial<typeof vouchers.$inferInsert> = {};
+  if (typeof body.ewayBillNo === "string" && body.ewayBillNo.trim()) {
+    updates.eway_bill_no = body.ewayBillNo.trim();
+  }
+  if (typeof body.irnNo === "string" && body.irnNo.trim()) {
+    updates.irn_no = body.irnNo.trim();
+  }
+
+  if (Object.keys(updates).length === 0) {
+    return NextResponse.json({ error: "No fields to update" }, { status: 400 });
+  }
+
+  const [updated] = await db
+    .update(vouchers)
+    .set(updates)
+    .where(and(eq(vouchers.id, body.voucherId), eq(vouchers.tenant_id, body.tenantId)))
+    .returning();
+
+  if (!updated) return NextResponse.json({ error: "Voucher not found" }, { status: 404 });
+  return NextResponse.json({ ok: true, voucher: updated });
 }
 
 export async function DELETE(request: Request) {
