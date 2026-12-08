@@ -51,6 +51,10 @@ export interface PdfInvoiceData {
   notes?: string;
   vehicleNo?: string;
   lrNo?: string;
+  fromPincode?: string;
+  toPincode?: string;
+  distanceKm?: number | null;
+  ewayBillNo?: string;
   bankDetails?: string;
   terms?: string;
 }
@@ -133,7 +137,16 @@ export function downloadBeautifulInvoicePdf(data: PdfInvoiceData) {
   const shipLines = [
     `Place of Supply: ${data.placeOfSupply}`,
     data.shipToAddress || data.partyAddress || "Delivery at Buyer Address",
-    data.vehicleNo ? `Vehicle: ${data.vehicleNo}${data.lrNo ? ` | LR: ${data.lrNo}` : ""}` : "",
+    [
+      data.fromPincode && data.toPincode
+        ? `PIN: ${data.fromPincode} -> ${data.toPincode}${data.distanceKm ? ` (${data.distanceKm} km)` : ""}`
+        : "",
+      data.vehicleNo ? `Veh: ${data.vehicleNo}` : "",
+      data.lrNo ? `LR: ${data.lrNo}` : "",
+      data.ewayBillNo ? `EWB: ${data.ewayBillNo}` : "",
+    ]
+      .filter(Boolean)
+      .join(" | "),
   ].filter(Boolean);
   doc.text(shipLines.slice(0, 3), 112, 51, { maxWidth: 80 });
 
@@ -282,6 +295,15 @@ function generateThermalReceiptPdf(data: PdfInvoiceData) {
   doc.text(`${data.docTitle} • ${data.invoiceNumber}`, 40, y, { align: "center" });
   y += 4;
   doc.text(`Date: ${data.invoiceDate} | Party: ${data.partyName}`, 40, y, { align: "center", maxWidth: 72 });
+  if (data.fromPincode && data.toPincode) {
+    y += 4;
+    doc.text(
+      `PIN: ${data.fromPincode} -> ${data.toPincode} (${data.distanceKm || 0} km)`,
+      40,
+      y,
+      { align: "center", maxWidth: 72 }
+    );
+  }
   y += 5;
   doc.line(4, y, 76, y);
   y += 4;

@@ -11,8 +11,10 @@ import {
   Eye,
   FileDown,
   History,
+  MapPin,
   Plus,
   Printer,
+  RefreshCw,
   Settings2,
   Sparkles,
   Trash2,
@@ -28,7 +30,15 @@ import {
   suggestCustomDutyRateByHsn,
   type CurrencySpec,
 } from "@/lib/features";
+import { extractCleanHsCode, predictHsnLocally, resolveMlHsCode } from "@/lib/hsn-catalog";
 import { downloadBeautifulInvoicePdf, type InvoiceFormatId } from "@/lib/invoice-pdf";
+import {
+  computeEwayValidityDays,
+  estimateLocalPinDistanceKm,
+  extractPincodeFromText,
+  isValidIndianPincode,
+  normalizePincode,
+} from "@/lib/pincode-utils";
 
 export type { InvoiceFormatId };
 
@@ -87,6 +97,7 @@ interface InvoiceItemRow {
   gstRate: string;
   cessRate: string;
   customDutyRate?: string;
+  manualHsn?: boolean;
   isRcm: boolean;
 }
 
@@ -488,14 +499,23 @@ export function SalesInvoiceStudio({
   const [tdsRate, setTdsRate] = useState("0");
   const [tdsSection, setTdsSection] = useState("194J");
 
-  // Collapsible optional sections (Notes, Transport/EWB, Drive Upload)
+  // Collapsible optional sections & Pin-to-Pin Distance State
   const [showTermsBox, setShowTermsBox] = useState(false);
   const [showTransportBox, setShowTransportBox] = useState(false);
   const [showDriveBox, setShowDriveBox] = useState(false);
   const [ewbVehicleNo, setEwbVehicleNo] = useState("");
   const [lrNo, setLrNo] = useState("");
-  const [ewbDistanceKm, setEwbDistanceKm] = useState("25");
+  const [fromPincode, setFromPincode] = useState("");
+  const [toPincode, setToPincode] = useState("");
+  const [ewbDistanceKm, setEwbDistanceKm] = useState("");
   const [ewbTransMode, setEwbTransMode] = useState<"1" | "2" | "3" | "4">("1");
+  const [distanceBusy, setDistanceBusy] = useState(false);
+  const [pinDistanceMeta, setPinDistanceMeta] = useState<{
+    fromPlace: string;
+    toPlace: string;
+    validityDays: number;
+    source: string;
+  } | null>(null);
   const [ewbResult, setEwbResult] = useState<string | null>(null);
   const [uploadFiles, setUploadFiles] = useState<FileList | null>(null);
   const [shareDocName, setShareDocName] = useState("");
@@ -597,6 +617,11 @@ export function SalesInvoiceStudio({
     setPartyGstin(alteringVoucher.party_gstin || "");
     setNarration(alteringVoucher.narration || "");
     setPaymentTermsDays(String(alteringVoucher.payment_terms_days ?? 30));
+    if (alteringVoucher.from_pincode) setFromPincode(alteringVoucher.from_pincode);
+    if (alteringVoucher.to_pincode) setToPincode(alteringVoucher.to_pincode);
+    if (typeof alteringVoucher.distance_km === "number" && alteringVoucher.distance_km > 0) {
+      setEwbDistanceKm(String(alteringVoucher.distance_km));
+    }
     setSavedInvoice({
       id: alteringVoucher.id,
       voucher_number: alteringVoucher.voucher_number,
@@ -885,6 +910,18 @@ export function SalesInvoiceStudio({
     setPartyPhone(p.phone || "");
     setPartyGstin(p.gstin || "");
     setPartyPan(p.pan || (p.gstin ? p.gstin.slice(2, 12) : ""));
+    if (p.address) setBuyerAddress(p.address);
+    if (p.state) setBuyerState(p.state);
+    const partyPin = normalizePincode(p.pincode || extractPincodeFromText(p.address));
+    if (isValidIndianPincode(partyPin)) {
+      if (isSales) {
+        if (!showShipTo || !extractPincodeFromText(consigneeAddress)) {
+          setToPincode(partyPin);
+        }
+      } else {
+        setFromPincode(partyPin);
+      }
+    }
     setPaymentTermsDays(String(p.payment_terms_days ?? 30));
     const matchedGl = accounts.find((a) => a.name.toLowerCase() === p.name.toLowerCase());
     if (matchedGl) setPartyGlId(matchedGl.id);
@@ -892,30 +929,34 @@ export function SalesInvoiceStudio({
   }
 
   async function suggestHsnForRow(row: InvoiceItemRow) {
-    if (!row.description.trim()) {
-      onError("Enter Item Name first to auto-suggest HSN & GST rate.");
+    const queryText = row.description.trim() || (primaryGroupAccounts.find((a) => a.id === resolvedMainLedgerId)?.name ?? "").trim();
+    if (!queryText) {
+      onError("Enter Item Name or select Sales Head first to auto-suggest HSN & GST rate.");
       return;
     }
     setBusy(true);
     onError(null);
     try {
-      const res = await fetch(`/api/gst/hsn-suggest?q=${encodeURIComponent(row.description.trim())}`);
+      const res = await fetch(`/api/gst/hsn-suggest?q=${encodeURIComponent(queryText)}`);
       const json = await res.json();
       const top = json.suggestions?.[0] ?? json.suggestion;
       if (top) {
-        const hsn = String(top.hsn ?? top.hsnCode ?? "8471");
+        const hsn = extractCleanHsCode(String(top.hsn ?? top.hsnCode ?? "8471")) || "8471";
         const gst = String(top.gstRate ?? 18);
-        const duty = suggestCustomDutyRateByHsn(hsn, row.description);
+        const duty = suggestCustomDutyRateByHsn(hsn, queryText);
         updateRow(row.id, {
           hsnCode: hsn,
           hsnDescription: String(top.description ?? top.category ?? row.hsnDescription),
           gstRate: gst,
           customDutyRate: String(duty.rate),
+          manualHsn: false,
         });
-        onStatus(`ML Suggested HSN ${hsn} (${gst}% GST, Custom Duty ${duty.rate}%)`);
+        onStatus(`ML Prefilled HS Code ${hsn} (${gst}% GST, Custom Duty ${duty.rate}%)`);
       }
     } catch {
-      onError("HSN lookup unavailable right now.");
+      const local = resolveMlHsCode({ itemDescription: queryText, salesHeadName: queryText });
+      updateRow(row.id, { hsnCode: local.hsn, gstRate: String(local.gstRate), manualHsn: false });
+      onStatus(`ML Prefilled HS Code ${local.hsn}`);
     } finally {
       setBusy(false);
     }
@@ -1007,6 +1048,9 @@ export function SalesInvoiceStudio({
           name: newPartyName.trim(),
           phone: newPartyPhone.trim(),
           email: newPartyEmail.trim(),
+          address: newPartyAddress.trim(),
+          state: newPartyState.trim(),
+          pincode: normalizePincode(newPartyPincode),
           gstin: newPartyGstin.trim().toUpperCase(),
           pan: newPartyPan.trim().toUpperCase(),
           bankName: newPartyBankName.trim(),
@@ -1026,6 +1070,11 @@ export function SalesInvoiceStudio({
       selectExistingParty(json.party);
       if (newPartyAddress.trim()) setBuyerAddress(newPartyAddress.trim());
       if (newPartyState.trim()) setBuyerState(newPartyState.trim());
+      const cleanModalPin = normalizePincode(newPartyPincode);
+      if (isValidIndianPincode(cleanModalPin)) {
+        if (isSales) setToPincode(cleanModalPin);
+        else setFromPincode(cleanModalPin);
+      }
       setEditingPartyId(null);
       setShowNewPartyModal(false);
       onStatus(
@@ -1469,6 +1518,9 @@ export function SalesInvoiceStudio({
           partyName: partyName || "Cash / Walk-in Customer",
           partyGstin: isGstActive ? partyGstin : "",
           partyPan,
+          fromPincode: normalizePincode(fromPincode),
+          toPincode: normalizePincode(toPincode),
+          distanceKm: Number(ewbDistanceKm) > 0 ? Math.round(Number(ewbDistanceKm)) : null,
           taxableAmount: Number(((computed.goodsTaxableTotal + computed.additionalChargesNet) * fx).toFixed(2)),
           gstAmount: gstTotalBase,
           tdsAmount: Number((computed.tdsVal * fx).toFixed(2)),
@@ -1501,11 +1553,28 @@ export function SalesInvoiceStudio({
     }
   }
 
-  function buildPdfPayload() {
-    const resolvedMainAccName = useMemo(
-    () => (primaryGroupAccounts.find((a) => a.id === resolvedMainLedgerId)?.name || "").toLowerCase(),
+  const resolvedMainAccObj = useMemo(
+    () => primaryGroupAccounts.find((a) => a.id === resolvedMainLedgerId) ?? null,
     [primaryGroupAccounts, resolvedMainLedgerId]
   );
+  const resolvedMainAccName = useMemo(
+    () => (resolvedMainAccObj?.name || "").toLowerCase(),
+    [resolvedMainAccObj]
+  );
+  const salesHeadMlHsn = useMemo(() => {
+    const label = resolvedMainAccObj?.name || "";
+    const preds = label ? predictHsnLocally(label, 3) : [];
+    const firstGoods = preds.find((p) => p.type === "GOODS") ?? preds[0];
+    if (firstGoods) {
+      return {
+        hsCode: extractCleanHsCode(firstGoods.hsn),
+        gstRate: String(firstGoods.gstRate),
+        confidence: firstGoods.confidence,
+      };
+    }
+    return null;
+  }, [resolvedMainAccObj]);
+
   const isImportExportContext = useMemo(
     () =>
       enableImportExport ||
@@ -1526,6 +1595,96 @@ export function SalesInvoiceStudio({
     resolvedGstLedgerId;
 
   const dueDate = addDaysToIso(postingDate, Number(paymentTermsDays) || 30);
+
+  // Sync Entity Dispatch PIN automatically when entity switches
+  useEffect(() => {
+    const entPin = normalizePincode(
+      currentEntity?.pincode ||
+        extractPincodeFromText(currentEntity?.address) ||
+        extractPincodeFromText(currentEntity?.branch_name)
+    );
+    if (isValidIndianPincode(entPin)) {
+      if (isSales) setFromPincode(entPin);
+      else setToPincode(entPin);
+    }
+  }, [currentEntity, isSales]);
+
+  async function recalculatePinDistance(options?: {
+    fromPin?: string;
+    toPin?: string;
+    bypassCache?: boolean;
+    silent?: boolean;
+  }) {
+    const fp = normalizePincode(options?.fromPin ?? fromPincode);
+    const tp = normalizePincode(options?.toPin ?? toPincode);
+    if (!isValidIndianPincode(fp) || !isValidIndianPincode(tp)) {
+      if (!options?.silent) {
+        onError("Enter valid 6-digit From PIN and To PIN (e.g. 110001 and 400001) to calculate distance.");
+      }
+      return null;
+    }
+
+    // Immediate instant preview while server computes exact OSRM road route
+    const instantEst = estimateLocalPinDistanceKm(fp, tp);
+    if (instantEst && !options?.bypassCache) {
+      setEwbDistanceKm((prev) => prev || String(instantEst));
+    }
+
+    setDistanceBusy(true);
+    if (!options?.silent) onError(null);
+    try {
+      const res = await fetch(
+        `/api/gst/distance?fromPincode=${encodeURIComponent(fp)}&toPincode=${encodeURIComponent(
+          tp
+        )}&recalculate=${options?.bypassCache ? "true" : "false"}`
+      );
+      const json = await res.json();
+      if (!res.ok || !json.ok) {
+        if (!options?.silent) onError(json.error ?? "Pin-to-Pin distance calculation failed");
+        return null;
+      }
+      setEwbDistanceKm(String(json.distanceKm));
+      setPinDistanceMeta({
+        fromPlace: json.fromPlace || fp,
+        toPlace: json.toPlace || tp,
+        validityDays: Number(json.validityDays) || computeEwayValidityDays(json.distanceKm),
+        source: String(json.source || "OSRM_ROAD"),
+      });
+      if (!options?.silent) {
+        onStatus(
+          `Calculated Pin-to-Pin Distance: ${json.fromPlace || fp} → ${json.toPlace || tp} = ${json.distanceKm} km (EWB Valid: ${json.validityDays}d)`
+        );
+      }
+      return json as { distanceKm: number; validityDays: number; fromPlace: string; toPlace: string };
+    } catch {
+      if (instantEst) {
+        setEwbDistanceKm(String(instantEst));
+        setPinDistanceMeta({
+          fromPlace: `PIN ${fp}`,
+          toPlace: `PIN ${tp}`,
+          validityDays: computeEwayValidityDays(instantEst),
+          source: "LOCAL_PIN_ESTIMATE",
+        });
+      }
+      return null;
+    } finally {
+      setDistanceBusy(false);
+    }
+  }
+
+  // Auto-calculate Pin-to-Pin distance whenever both 6-digit PINs become valid
+  useEffect(() => {
+    const fp = normalizePincode(fromPincode);
+    const tp = normalizePincode(toPincode);
+    if (!isValidIndianPincode(fp) || !isValidIndianPincode(tp)) return;
+    const timer = setTimeout(() => {
+      void recalculatePinDistance({ fromPin: fp, toPin: tp, bypassCache: false, silent: true });
+    }, 350);
+    return () => clearTimeout(timer);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [fromPincode, toPincode]);
+
+  function buildPdfPayload() {
     const invNo =
       savedInvoice?.voucher_number ??
       lastPostedVoucher?.voucher_number ??
@@ -1552,7 +1711,7 @@ export function SalesInvoiceStudio({
       isInterState,
       items: computed.rowDetails.map((r) => ({
         name: r.description || "Item / Service",
-        hsnCode: r.hsnCode,
+        hsnCode: extractCleanHsCode(r.hsnCode),
         qty: r.qtyNum,
         unit: r.unit,
         rate: r.rateNum,
@@ -1580,6 +1739,10 @@ export function SalesInvoiceStudio({
       notes: narration,
       vehicleNo: ewbVehicleNo,
       lrNo,
+      fromPincode: normalizePincode(fromPincode) || undefined,
+      toPincode: normalizePincode(toPincode) || undefined,
+      distanceKm: Number(ewbDistanceKm) > 0 ? Math.round(Number(ewbDistanceKm)) : null,
+      ewayBillNo: savedInvoice?.eway_bill_no || undefined,
       terms: termsText,
     };
   }
@@ -1595,11 +1758,25 @@ export function SalesInvoiceStudio({
     onError(null);
     setEwbResult(null);
     try {
+      const cleanFromPin = normalizePincode(fromPincode);
+      const cleanToPin = normalizePincode(toPincode);
+      let effectiveDist = Number(ewbDistanceKm) || 0;
+      if (effectiveDist <= 0 && isValidIndianPincode(cleanFromPin) && isValidIndianPincode(cleanToPin)) {
+        const calc = await recalculatePinDistance({
+          fromPin: cleanFromPin,
+          toPin: cleanToPin,
+          bypassCache: false,
+          silent: true,
+        });
+        if (calc?.distanceKm) effectiveDist = calc.distanceKm;
+      }
+
       const invNo = savedInvoice?.voucher_number ?? `${activeSeries.prefix}-DRAFT`;
       const parts = postingDate.split("-");
       const docDate = parts.length === 3 ? `${parts[2]}/${parts[1]}/${parts[0]}` : "07/12/2026";
       const fromState = Number((currentEntity.gstin ?? "").slice(0, 2)) || 27;
       const toState = Number(partyGstin.slice(0, 2)) || fromState;
+      const salesHeadName = resolvedMainAccObj?.name || "";
 
       const res = await fetch("/api/gst/gsp", {
         method: "POST",
@@ -1614,8 +1791,11 @@ export function SalesInvoiceStudio({
           transactionType: showShipTo && consigneeAddress ? 2 : 1,
           fromGstin: isSales ? currentEntity.gstin || "00AAAAA0000A1ZT" : partyGstin || "00AAAAA0000A1ZT",
           fromTrdName: isSales ? currentEntity.name : partyName || "Supplier",
-          fromAddr1: isSales ? `${currentEntity.branch_name || currentEntity.name}` : buyerAddress || "Supplier Address",
-          fromPlace: isSales ? currentEntity.branch_name || "Office" : buyerState || "Delhi",
+          fromAddr1: isSales
+            ? `${currentEntity.address || currentEntity.branch_name || currentEntity.name}`
+            : buyerAddress || "Supplier Address",
+          fromPlace: isSales ? pinDistanceMeta?.fromPlace || currentEntity.branch_name || "Office" : buyerState || "Delhi",
+          fromPincode: isValidIndianPincode(cleanFromPin) ? Number(cleanFromPin) : undefined,
           fromStateCode: isSales ? fromState : toState,
           toGstin: isSales ? partyGstin || "00AAAAA0000A1ZT" : currentEntity.gstin || "00AAAAA0000A1ZT",
           toTrdName: isSales ? consigneeName || partyName || "Buyer" : currentEntity.name,
@@ -1623,7 +1803,8 @@ export function SalesInvoiceStudio({
             showShipTo && consigneeAddress
               ? `${consigneeAddress}${buyerAddress ? ` (Bill To: ${buyerAddress})` : ""}`
               : buyerAddress || "Recipient Address",
-          toPlace: placeOfSupplyLabel,
+          toPlace: pinDistanceMeta?.toPlace || placeOfSupplyLabel,
+          toPincode: isValidIndianPincode(cleanToPin) ? Number(cleanToPin) : undefined,
           toStateCode: isSales ? toState : fromState,
           actToStateCode: isSales ? toState : fromState,
           totalValue: computed.itemsSubtotal + computed.additionalChargesNet,
@@ -1632,67 +1813,78 @@ export function SalesInvoiceStudio({
           igstValue: computed.igstTotal,
           totInvValue: computed.grandTotal,
           transMode: ewbTransMode,
-          transDistance: Number(ewbDistanceKm) || 25,
+          transDistance: effectiveDist,
           vehicleNo: ewbVehicleNo || "DL01LAN0125",
-          itemList: computed.rowDetails.map((r) => ({
-            productName: r.description || "Supply",
-            hsnCode: Number(r.hsnCode) || 8471,
-            quantity: r.qtyNum || 1,
-            qtyUnit: (r.unit || "PCS").toUpperCase().slice(0, 3),
-            taxableAmount: r.taxableValue,
-            sgstRate: isInterState ? 0 : r.gstPct / 2,
-            cgstRate: isInterState ? 0 : r.gstPct / 2,
-            igstRate: isInterState ? r.gstPct : 0,
-          })),
+          salesHeadName,
+          itemList: computed.rowDetails.map((r) => {
+            const rowSalesHead =
+              (primaryGroupAccounts.find((a) => a.id === r.salesLedgerId)?.name || salesHeadName).trim();
+            const picked = resolveMlHsCode({
+              explicitHsn: r.hsnCode,
+              itemDescription: r.description,
+              salesHeadName: rowSalesHead,
+              forGoodsEway: true,
+            });
+            return {
+              productName: r.description || "Supply",
+              hsnCode: Number(picked.hsn) || 8479,
+              quantity: r.qtyNum || 1,
+              qtyUnit: (r.unit || "PCS").toUpperCase().slice(0, 3),
+              taxableAmount: r.taxableValue,
+              sgstRate: isInterState ? 0 : r.gstPct / 2,
+              cgstRate: isInterState ? 0 : r.gstPct / 2,
+              igstRate: isInterState ? r.gstPct : 0,
+            };
+          }),
         }),
       });
       const json = await res.json();
+      if (json.resolvedDistanceKm && Number(json.resolvedDistanceKm) > 0) {
+        setEwbDistanceKm(String(json.resolvedDistanceKm));
+      }
+      if (json.calculatedDistance?.ok) {
+        setPinDistanceMeta({
+          fromPlace: json.calculatedDistance.fromPlace,
+          toPlace: json.calculatedDistance.toPlace,
+          validityDays: json.calculatedDistance.validityDays,
+          source: json.calculatedDistance.source,
+        });
+      }
       if (!res.ok) throw new Error(json.error ?? "E-Way Bill error");
-      const ewbNo = String(json.result?.ewayBillNo ?? json.ewbNo ?? `EWB-${Date.now().toString().slice(-10)}`);
-      setEwbResult(`E-Way Bill Generated: ${ewbNo}`);
+      const ewbNo = String(
+        json.ewayBillNo ??
+          json.gspResponse?.data?.ewayBillNo ??
+          json.gspResponse?.ewayBillNo ??
+          json.result?.ewayBillNo ??
+          json.ewbNo ??
+          `EWB-${Date.now().toString().slice(-10)}`
+      );
+      setEwbResult(`E-Way Bill Generated: ${ewbNo}${json.resolvedDistanceKm ? ` (${json.resolvedDistanceKm} km)` : ""}`);
 
       const targetId = savedInvoice?.id ?? lastPostedVoucher?.id;
       if (targetId) {
         await fetch("/api/accounting/vouchers", {
           method: "PATCH",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ voucherId: targetId, tenantId, ewayBillNo: ewbNo }),
+          body: JSON.stringify({
+            voucherId: targetId,
+            tenantId,
+            ewayBillNo: ewbNo,
+            fromPincode: cleanFromPin,
+            toPincode: cleanToPin,
+            distanceKm: Number(json.resolvedDistanceKm || effectiveDist) || undefined,
+          }),
         });
         setSavedInvoice((prev) => (prev ? { ...prev, eway_bill_no: ewbNo } : prev));
         await onReloadWorkspace();
       }
-      onStatus(`E-Way Bill ${ewbNo} linked to ${invNo}!`);
+      onStatus(`E-Way Bill ${ewbNo} linked to ${invNo} (${json.resolvedDistanceKm || effectiveDist} km)!`);
     } catch (err) {
       onError(err instanceof Error ? err.message : "E-Way Bill failed");
     } finally {
       setBusy(false);
     }
   }
-
-  const resolvedMainAccName = useMemo(
-    () => (primaryGroupAccounts.find((a) => a.id === resolvedMainLedgerId)?.name || "").toLowerCase(),
-    [primaryGroupAccounts, resolvedMainLedgerId]
-  );
-  const isImportExportContext = useMemo(
-    () =>
-      enableImportExport ||
-      activeSeries.id === "export_sez" ||
-      resolvedMainAccName.includes("export") ||
-      resolvedMainAccName.includes("import") ||
-      rows.some(
-        (r) =>
-          r.natureOfTransaction === "Exports - Zero-Rated" ||
-          (primaryGroupAccounts.find((a) => a.id === r.salesLedgerId)?.name || "").toLowerCase().includes("export") ||
-          (primaryGroupAccounts.find((a) => a.id === r.salesLedgerId)?.name || "").toLowerCase().includes("import")
-      ),
-    [enableImportExport, activeSeries.id, resolvedMainAccName, rows, primaryGroupAccounts]
-  );
-  const resolvedCustomDutyLedgerId =
-    taxLedgers.find((a) => a.id === customDutyLedgerId)?.id ??
-    taxLedgers.find((a) => a.name.toLowerCase().includes("custom") || a.name.toLowerCase().includes("duty"))?.id ??
-    resolvedGstLedgerId;
-
-  const dueDate = addDaysToIso(postingDate, Number(paymentTermsDays) || 30);
   const allocRow = allocRowId ? computed.rowDetails.find((r) => r.id === allocRowId) ?? null : null;
   const configRow = configRowId ? computed.rowDetails.find((r) => r.id === configRowId) ?? null : null;
 
@@ -2399,6 +2591,9 @@ export function SalesInvoiceStudio({
                         setNewPartyType((p.party_type as typeof newPartyType) || "CUSTOMER");
                         setNewPartyPhone(p.phone || "");
                         setNewPartyEmail(p.email || "");
+                        setNewPartyAddress(p.address || "");
+                        setNewPartyState(p.state || "");
+                        setNewPartyPincode(p.pincode || "");
                         setNewPartyGstin(p.gstin || "");
                         setNewPartyPan(p.pan || "");
                         setNewPartyBankName(p.bank_name || "");
@@ -2530,8 +2725,16 @@ export function SalesInvoiceStudio({
                     />
                     <input
                       value={consigneeAddress}
-                      onChange={(e) => setConsigneeAddress(e.target.value)}
-                      placeholder="Delivery Address & Pincode"
+                      onChange={(e) => {
+                        const val = e.target.value;
+                        setConsigneeAddress(val);
+                        const pin = extractPincodeFromText(val);
+                        if (isValidIndianPincode(pin)) {
+                          if (isSales) setToPincode(pin);
+                          else setFromPincode(pin);
+                        }
+                      }}
+                      placeholder="Delivery Address & 6-digit Pincode (e.g. 400001)"
                       className="sm:col-span-2 rounded-lg border border-slate-200 px-2.5 py-1.5 text-xs"
                     />
                   </div>
@@ -2628,10 +2831,29 @@ export function SalesInvoiceStudio({
               </div>
 
               <div className="col-span-2 sm:col-span-3">
-                <div className="flex items-center justify-between mb-1">
-                  <label className="text-[11px] font-medium text-slate-500">
-                    {isSales ? "Primary Sales Ledger Account" : "Primary Purchase Ledger Account"}
-                  </label>
+                <div className="flex flex-wrap items-center justify-between gap-2 mb-1">
+                  <div className="flex items-center gap-2">
+                    <label className="text-[11px] font-medium text-slate-500">
+                      {isSales ? "Primary Sales Ledger Account" : "Primary Purchase Ledger Account"}
+                    </label>
+                    {isGstActive && salesHeadMlHsn?.hsCode && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setRows((prev) =>
+                            prev.map((row) =>
+                              row.manualHsn ? row : { ...row, hsnCode: salesHeadMlHsn.hsCode, gstRate: salesHeadMlHsn.gstRate }
+                            )
+                          );
+                          onStatus(`Prefilled HS Code ${salesHeadMlHsn.hsCode} from Sales Head`);
+                        }}
+                        title="ML Predicted HS Code from Sales Head (Click to apply to rows)"
+                        className="rounded-full bg-indigo-50 border border-[#4c3cce]/30 px-2 py-0.5 text-[10px] font-mono font-bold text-[#4c3cce] hover:bg-indigo-100"
+                      >
+                        {salesHeadMlHsn.hsCode}
+                      </button>
+                    )}
+                  </div>
                   <button
                     type="button"
                     onClick={() => {
@@ -2647,7 +2869,24 @@ export function SalesInvoiceStudio({
                 </div>
                 <select
                   value={resolvedMainLedgerId}
-                  onChange={(e) => setMainLedgerId(e.target.value)}
+                  onChange={(e) => {
+                    const nextId = e.target.value;
+                    setMainLedgerId(nextId);
+                    const accName = primaryGroupAccounts.find((a) => a.id === nextId)?.name || "";
+                    const preds = accName ? predictHsnLocally(accName, 3) : [];
+                    const first = preds.find((p) => p.type === "GOODS") ?? preds[0];
+                    if (first) {
+                      const cleanHs = extractCleanHsCode(first.hsn);
+                      setRows((prev) =>
+                        prev.map((row) => {
+                          if (row.manualHsn) return row;
+                          const itemMatch = row.description.trim() ? predictHsnLocally(row.description, 1)[0] : null;
+                          if (itemMatch && itemMatch.confidence >= 0.45) return row;
+                          return { ...row, hsnCode: cleanHs, gstRate: String(first.gstRate) };
+                        })
+                      );
+                    }
+                  }}
                   className="w-full rounded-lg border border-slate-300 px-2.5 py-1.5 font-semibold text-slate-800"
                 >
                   {primaryGroupAccounts.map((a) => (
@@ -2656,6 +2895,61 @@ export function SalesInvoiceStudio({
                     </option>
                   ))}
                 </select>
+              </div>
+
+              {/* Pin-to-Pin Distance & E-Way Dispatch Strip directly on the Bill */}
+              <div className="col-span-2 sm:col-span-3 rounded-lg border border-slate-200 bg-slate-50/80 p-2.5 space-y-1.5">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span className="inline-flex items-center gap-1 text-[10px] font-bold uppercase tracking-wider text-[#4c3cce]">
+                    <MapPin className="h-3 w-3" /> Pin-to-Pin Distance Calculator
+                  </span>
+                  {Number(ewbDistanceKm) > 0 && (
+                    <span className="text-[10px] font-mono font-semibold text-emerald-700">
+                      {pinDistanceMeta ? `${pinDistanceMeta.fromPlace} → ${pinDistanceMeta.toPlace} • ` : ""}
+                      Valid: {computeEwayValidityDays(Number(ewbDistanceKm))} Day(s)
+                    </span>
+                  )}
+                </div>
+                <div className="grid grid-cols-12 gap-1.5 items-center">
+                  <input
+                    value={fromPincode}
+                    onChange={(e) => setFromPincode(normalizePincode(e.target.value))}
+                    maxLength={6}
+                    placeholder="From PIN"
+                    title="Dispatch From 6-digit PIN"
+                    className="col-span-3 rounded border border-slate-300 bg-white px-2 py-1 font-mono text-xs font-semibold text-slate-900"
+                  />
+                  <input
+                    value={toPincode}
+                    onChange={(e) => setToPincode(normalizePincode(e.target.value))}
+                    maxLength={6}
+                    placeholder="To PIN"
+                    title="Ship To 6-digit PIN"
+                    className="col-span-3 rounded border border-slate-300 bg-white px-2 py-1 font-mono text-xs font-semibold text-slate-900"
+                  />
+                  <div className="col-span-3 flex items-center rounded border border-slate-300 bg-white px-2 py-1">
+                    <input
+                      type="number"
+                      min={0}
+                      value={ewbDistanceKm}
+                      onChange={(e) => setEwbDistanceKm(e.target.value)}
+                      placeholder="KM"
+                      title="Pin-to-Pin Distance in KM"
+                      className="w-full text-right font-mono text-xs font-bold text-slate-900 focus:outline-none"
+                    />
+                    <span className="ml-1 text-[10px] text-slate-400 font-semibold">km</span>
+                  </div>
+                  <button
+                    type="button"
+                    disabled={distanceBusy}
+                    onClick={() => recalculatePinDistance({ bypassCache: true, silent: false })}
+                    className="col-span-3 inline-flex items-center justify-center gap-1 rounded bg-[#4c3cce] px-2 py-1 text-[11px] font-semibold text-white hover:bg-[#3f31b8] disabled:opacity-50"
+                    title="Calculate / Recalculate Pin-to-Pin Distance"
+                  >
+                    <RefreshCw className={`h-3 w-3 ${distanceBusy ? "animate-spin" : ""}`} />
+                    {distanceBusy ? "..." : "Recalculate"}
+                  </button>
+                </div>
               </div>
 
               {/* Opt-In Secondary Currency Switcher (Shown when Secondary Currency created OR Import/Export enabled!) */}
@@ -2779,7 +3073,20 @@ export function SalesInvoiceStudio({
                             value={r.description}
                             onFocus={() => setActiveItemPickerRowId(r.id)}
                             onChange={(e) => {
-                              updateRow(r.id, { description: e.target.value });
+                              const nextDesc = e.target.value;
+                              const patch: Partial<InvoiceItemRow> = { description: nextDesc };
+                              if (!r.manualHsn) {
+                                const preds = nextDesc.trim() ? predictHsnLocally(nextDesc, 3) : [];
+                                const top = preds[0];
+                                if (top && top.confidence >= 0.35) {
+                                  patch.hsnCode = extractCleanHsCode(top.hsn);
+                                  patch.gstRate = String(top.gstRate);
+                                } else if (!nextDesc.trim() && salesHeadMlHsn?.hsCode) {
+                                  patch.hsnCode = salesHeadMlHsn.hsCode;
+                                  patch.gstRate = salesHeadMlHsn.gstRate;
+                                }
+                              }
+                              updateRow(r.id, patch);
                               setActiveItemPickerRowId(r.id);
                             }}
                             onKeyDown={(e) => {
@@ -2870,10 +3177,11 @@ export function SalesInvoiceStudio({
                                       const duty =
                                         itemCustomDutyMap[it.name]?.rate ??
                                         String(suggestCustomDutyRateByHsn(it.hsn_code || "8471", it.name).rate);
-                                      updateRow(r.id, {
+                                       updateRow(r.id, {
                                         description: it.name,
-                                        hsnCode: it.hsn_code || "8471",
+                                        hsnCode: extractCleanHsCode(it.hsn_code || "8471") || "8471",
                                         hsnDescription: it.description || it.name,
+                                        manualHsn: false,
                                         unit: it.unit || "pcs",
                                         rate: baseRate,
                                         gstRate: String(it.gst_rate || 18),
@@ -2919,12 +3227,30 @@ export function SalesInvoiceStudio({
                       </td>
 
                       {isGstActive && (
-                        <td
-                          onClick={() => setConfigRowId(r.id)}
-                          className="py-3 px-2 text-center font-mono text-xs font-semibold text-slate-800 cursor-pointer hover:text-[#4c3cce]"
-                          title="Click to configure HSN & GST"
-                        >
-                          {r.hsnCode || "—"}
+                        <td className="py-2.5 px-1.5 text-center align-top">
+                          <div className="flex items-center justify-center gap-1">
+                            <input
+                              value={extractCleanHsCode(r.hsnCode)}
+                              onChange={(e) =>
+                                updateRow(r.id, {
+                                  hsnCode: extractCleanHsCode(e.target.value),
+                                  manualHsn: true,
+                                })
+                              }
+                              maxLength={8}
+                              placeholder="HSN"
+                              title="HS Code (digits only — auto-prefilled from Item Name / Sales Head)"
+                              className="w-20 rounded border border-slate-300 bg-white px-1.5 py-1 text-center font-mono text-xs font-bold text-slate-800 focus:border-[#4c3cce] focus:outline-none"
+                            />
+                            <button
+                              type="button"
+                              onClick={() => setConfigRowId(r.id)}
+                              title="Configure Tax Ledger & Full GST Details"
+                              className="text-[10px] text-slate-400 hover:text-[#4c3cce]"
+                            >
+                              ⚙
+                            </button>
+                          </div>
                         </td>
                       )}
 
@@ -3311,20 +3637,20 @@ export function SalesInvoiceStudio({
               )}
 
               {showTransportBox && isGstActive && (
-                <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 rounded-lg border border-slate-200 bg-slate-50 p-3 text-xs">
-                  <input
-                    value={ewbVehicleNo}
-                    onChange={(e) => setEwbVehicleNo(e.target.value.toUpperCase())}
-                    placeholder="Vehicle No (e.g. DL01AB1234)"
-                    className="rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 font-mono uppercase"
-                  />
-                  <input
-                    value={lrNo}
-                    onChange={(e) => setLrNo(e.target.value)}
-                    placeholder="LR / Dispatch Doc No."
-                    className="rounded-lg border border-slate-200 bg-white px-2.5 py-1.5"
-                  />
-                  <div className="flex gap-1">
+                <div className="space-y-2 rounded-lg border border-slate-200 bg-slate-50 p-3 text-xs">
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                    <input
+                      value={ewbVehicleNo}
+                      onChange={(e) => setEwbVehicleNo(e.target.value.toUpperCase())}
+                      placeholder="Vehicle No (e.g. DL01AB1234)"
+                      className="rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 font-mono uppercase"
+                    />
+                    <input
+                      value={lrNo}
+                      onChange={(e) => setLrNo(e.target.value)}
+                      placeholder="LR / Dispatch Doc No."
+                      className="rounded-lg border border-slate-200 bg-white px-2.5 py-1.5"
+                    />
                     <select
                       value={ewbTransMode}
                       onChange={(e) => setEwbTransMode(e.target.value as typeof ewbTransMode)}
@@ -3335,12 +3661,40 @@ export function SalesInvoiceStudio({
                       <option value="3">Air</option>
                       <option value="4">Ship</option>
                     </select>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-2 pt-1 border-t border-slate-200">
                     <input
+                      value={fromPincode}
+                      onChange={(e) => setFromPincode(normalizePincode(e.target.value))}
+                      maxLength={6}
+                      placeholder="From PIN"
+                      className="w-24 rounded-lg border border-slate-200 bg-white px-2 py-1 font-mono"
+                    />
+                    <span className="text-slate-400">→</span>
+                    <input
+                      value={toPincode}
+                      onChange={(e) => setToPincode(normalizePincode(e.target.value))}
+                      maxLength={6}
+                      placeholder="To PIN"
+                      className="w-24 rounded-lg border border-slate-200 bg-white px-2 py-1 font-mono"
+                    />
+                    <input
+                      type="number"
+                      min={0}
                       value={ewbDistanceKm}
                       onChange={(e) => setEwbDistanceKm(e.target.value)}
                       placeholder="KM"
-                      className="w-16 rounded-lg border border-slate-200 bg-white px-2 py-1.5 text-right font-mono"
+                      className="w-20 rounded-lg border border-slate-200 bg-white px-2 py-1 text-right font-mono font-bold"
                     />
+                    <button
+                      type="button"
+                      disabled={distanceBusy}
+                      onClick={() => recalculatePinDistance({ bypassCache: true, silent: false })}
+                      className="inline-flex items-center gap-1 rounded-lg bg-[#4c3cce] px-2.5 py-1 font-semibold text-white hover:bg-[#3f31b8] disabled:opacity-50"
+                    >
+                      <RefreshCw className={`h-3 w-3 ${distanceBusy ? "animate-spin" : ""}`} />
+                      Recalculate
+                    </button>
                   </div>
                 </div>
               )}
@@ -3705,7 +4059,79 @@ export function SalesInvoiceStudio({
                       <div className="text-slate-600">
                         {showShipTo && consigneeName ? `${consigneeName} — ${consigneeAddress}` : "Same as Billing"}
                       </div>
+                      {(fromPincode || toPincode || Number(ewbDistanceKm) > 0) && (
+                        <div className="text-[11px] font-mono text-emerald-700 mt-1">
+                          PIN: {fromPincode || "—"} → {toPincode || "—"} ({ewbDistanceKm || "0"} km)
+                        </div>
+                      )}
                     </div>
+                  </div>
+
+                  {/* Interactive Pin-to-Pin Distance Calculator right inside the Bill Modal */}
+                  <div className="rounded-xl border border-indigo-200 bg-indigo-50/60 p-3 space-y-2 text-xs">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <span className="font-bold text-[#4c3cce] inline-flex items-center gap-1.5">
+                        <MapPin className="h-3.5 w-3.5" /> Bill Modal — Pin-to-Pin Distance &amp; E-Way Dispatch
+                      </span>
+                      {Number(ewbDistanceKm) > 0 && (
+                        <span className="rounded-full bg-emerald-100 border border-emerald-300 px-2.5 py-0.5 text-[11px] font-mono font-bold text-emerald-800">
+                          {ewbDistanceKm} km • Valid {computeEwayValidityDays(Number(ewbDistanceKm))} Day(s)
+                        </span>
+                      )}
+                    </div>
+                    <div className="grid grid-cols-2 sm:grid-cols-12 gap-2 items-center">
+                      <input
+                        value={fromPincode}
+                        onChange={(e) => setFromPincode(normalizePincode(e.target.value))}
+                        maxLength={6}
+                        placeholder="From PIN"
+                        className="sm:col-span-3 rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 font-mono font-semibold"
+                      />
+                      <input
+                        value={toPincode}
+                        onChange={(e) => setToPincode(normalizePincode(e.target.value))}
+                        maxLength={6}
+                        placeholder="To PIN"
+                        className="sm:col-span-3 rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 font-mono font-semibold"
+                      />
+                      <input
+                        type="number"
+                        min={0}
+                        value={ewbDistanceKm}
+                        onChange={(e) => setEwbDistanceKm(e.target.value)}
+                        placeholder="Distance KM"
+                        className="sm:col-span-2 rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-right font-mono font-bold"
+                      />
+                      <button
+                        type="button"
+                        disabled={distanceBusy}
+                        onClick={() => recalculatePinDistance({ bypassCache: true, silent: false })}
+                        className="sm:col-span-2 inline-flex items-center justify-center gap-1 rounded-lg bg-[#4c3cce] px-3 py-1.5 font-semibold text-white hover:bg-[#3f31b8] disabled:opacity-50"
+                      >
+                        <RefreshCw className={`h-3.5 w-3.5 ${distanceBusy ? "animate-spin" : ""}`} />
+                        {distanceBusy ? "Calc..." : Number(ewbDistanceKm) > 0 ? "Recalculate" : "Calculate"}
+                      </button>
+                      {isGstActive && (
+                        <button
+                          type="button"
+                          disabled={busy}
+                          onClick={handleGenerateEwayBill}
+                          className="sm:col-span-2 inline-flex items-center justify-center gap-1 rounded-lg bg-amber-500 px-2.5 py-1.5 font-semibold text-slate-950 hover:bg-amber-400 disabled:opacity-50"
+                        >
+                          <Truck className="h-3.5 w-3.5" /> E-Way Bill
+                        </button>
+                      )}
+                    </div>
+                    {pinDistanceMeta && (
+                      <div className="text-[11px] text-slate-600">
+                        Route: <strong>{pinDistanceMeta.fromPlace}</strong> → <strong>{pinDistanceMeta.toPlace}</strong> ({pinDistanceMeta.source})
+                      </div>
+                    )}
+                    {ewbResult && (
+                      <div className="rounded bg-amber-100 border border-amber-300 px-2.5 py-1 text-[11px] font-semibold text-amber-900">
+                        {ewbResult}
+                      </div>
+                    )}
                   </div>
 
                   <table className="w-full text-xs border-collapse">
@@ -4197,8 +4623,14 @@ export function SalesInvoiceStudio({
                   <label className="block font-semibold text-slate-600 mb-1">HSN / SAC Code</label>
                   <div className="flex gap-1">
                     <input
-                      value={configRow.hsnCode}
-                      onChange={(e) => updateRow(configRow.id, { hsnCode: e.target.value })}
+                      value={extractCleanHsCode(configRow.hsnCode)}
+                      onChange={(e) =>
+                        updateRow(configRow.id, {
+                          hsnCode: extractCleanHsCode(e.target.value),
+                          manualHsn: true,
+                        })
+                      }
+                      maxLength={8}
                       className="w-full rounded-lg border border-slate-300 px-2.5 py-1.5 font-mono font-bold text-slate-900"
                     />
                     <button

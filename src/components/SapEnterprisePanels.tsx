@@ -1,7 +1,7 @@
 "use client";
 
 import { useState } from "react";
-import { AlertTriangle, Factory, FileSpreadsheet, Package, Shield, Sparkles, Truck, Users } from "lucide-react";
+import { AlertTriangle, Factory, FileSpreadsheet, Package, RefreshCw, Shield, Sparkles, Truck, Users } from "lucide-react";
 import type {
   Entity,
   InventoryItem,
@@ -11,6 +11,8 @@ import type {
   PartyProfile,
 } from "@/db/schema";
 import { parseEntityFeatures, type EntityFeatureFlags } from "@/lib/features";
+import { extractCleanHsCode, resolveMlHsCode } from "@/lib/hsn-catalog";
+import { computeEwayValidityDays, isValidIndianPincode, normalizePincode } from "@/lib/pincode-utils";
 
 export interface BranchStatement {
   entityId: string;
@@ -1199,6 +1201,24 @@ export function MlOrchestratorPanel() {
         </div>
       </div>
 
+      <div className="rounded-lg border border-amber-500/40 bg-amber-950/30 p-3 text-xs space-y-1">
+        <div className="font-bold text-amber-300 flex items-center gap-1.5">
+          <AlertTriangle className="h-4 w-4 shrink-0" />
+          <span>IMPORTANT MESSAGE — OVERFITTING &amp; SUFFICIENT LEARNING GUARD</span>
+        </div>
+        <div className="text-amber-100/90 leading-relaxed">
+          {models.length > 0 && models.every((m) => Number(m.accuracy_score) >= 0.88) ? (
+            <span>
+              <strong>अब मशीन लर्निंग रोक दो — इतनी लर्निंग पर्याप्त है।</strong> सभी सक्रिय मॉडलों की सटीकता ~{(models.reduce((a, b) => a + Number(b.accuracy_score || 0), 0) / models.length * 100).toFixed(1)}% पर स्थिर हो चुकी है; बिना नए वाउचर/बिल डेटा के बार-बार Re-Tune करने से overfitting बढ़ सकती है।
+            </span>
+          ) : (
+            <span>
+              नया वाउचर/पार्टी डेटा जुड़ने पर ही Re-Tune चलाएँ। जब Train vs Validation स्कोर ~88%+ पर स्थिर हो जाए तब <strong>&ldquo;अब मशीन लर्निंग रोक दो, इतनी लर्निंग पर्याप्त है&rdquo;</strong> अलर्ट सक्रिय मानें।
+            </span>
+          )}
+        </div>
+      </div>
+
       {models.length > 0 && (
         <div className="grid grid-cols-2 sm:grid-cols-3 gap-2 text-xs">
           {models.map((m) => (
@@ -1473,11 +1493,13 @@ export function BankSuspenseAndVerifierPanel({
 
 export function GspEwayConsole({
   entityId,
+  entityPincode,
   savedEwaySummary,
   onArchiveAuditPack,
   lastS3Url,
 }: {
   entityId?: string;
+  entityPincode?: string;
   savedEwaySummary?: string;
   onArchiveAuditPack: () => Promise<void>;
   lastS3Url: string | null;
@@ -1486,13 +1508,43 @@ export function GspEwayConsole({
   const [subSupplyType, setSubSupplyType] = useState("1");
   const [vehicleNo, setVehicleNo] = useState("MH01GC1234");
   const [cargoWeightKg, setCargoWeightKg] = useState("12000");
+  const [fromPincode, setFromPincode] = useState(normalizePincode(entityPincode) || "400001");
+  const [toPincode, setToPincode] = useState("110001");
+  const [transDistanceKm, setTransDistanceKm] = useState("0");
+  const [distanceNote, setDistanceNote] = useState<string | null>(null);
   const [ewbNo, setEwbNo] = useState("");
   const [itemName, setItemName] = useState("Industrial Equipment");
-  const [hsnCode, setHsnCode] = useState("8471");
+  const [hsnCode, setHsnCode] = useState("8479");
   const [retPeriod, setRetPeriod] = useState("112026");
   const [vehicleHint, setVehicleHint] = useState<string | null>(null);
   const [gspResult, setGspResult] = useState<Record<string, unknown> | null>(null);
   const [busy, setBusy] = useState(false);
+
+  async function calculateDistance(recalculate = true) {
+    if (!isValidIndianPincode(fromPincode) || !isValidIndianPincode(toPincode)) {
+      setDistanceNote("Enter valid 6-digit From PIN & To PIN to calculate distance.");
+      return;
+    }
+    setBusy(true);
+    try {
+      const res = await fetch(
+        `/api/gst/distance?fromPincode=${encodeURIComponent(fromPincode)}&toPincode=${encodeURIComponent(
+          toPincode
+        )}&recalculate=${recalculate ? "true" : "false"}`
+      );
+      const json = await res.json();
+      if (res.ok && json.ok) {
+        setTransDistanceKm(String(json.distanceKm));
+        setDistanceNote(
+          `${json.fromPlace || fromPincode} → ${json.toPlace || toPincode}: ${json.distanceKm} km (${json.source}, EWB Valid ${json.validityDays}d)`
+        );
+      } else {
+        setDistanceNote(json.error || "Unable to compute pin-to-pin distance.");
+      }
+    } finally {
+      setBusy(false);
+    }
+  }
 
   async function inspectVehicle() {
     setBusy(true);
@@ -1521,6 +1573,12 @@ export function GspEwayConsole({
   async function runGsp(action: string, extra: Record<string, unknown> = {}) {
     setBusy(true);
     try {
+      const mlPicked = resolveMlHsCode({
+        explicitHsn: hsnCode,
+        itemDescription: itemName,
+        forGoodsEway: true,
+      });
+      const cleanHsn = Number(extractCleanHsCode(mlPicked.hsn)) || 8479;
       const res = await fetch("/api/gst/gsp", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -1531,14 +1589,20 @@ export function GspEwayConsole({
           supplyType,
           subSupplyType,
           vehicleNo,
+          fromPincode: normalizePincode(fromPincode),
+          toPincode: normalizePincode(toPincode),
+          transDistance: Number(transDistanceKm) || 0,
           ewaybillNo: ewbNo || "101000000001",
           itemName,
-          hsnCode: Number(hsnCode),
+          hsnCode: cleanHsn,
           retPeriod,
           ...extra,
         }),
       });
       const json = await res.json();
+      if (json.resolvedDistanceKm && Number(json.resolvedDistanceKm) > 0) {
+        setTransDistanceKm(String(json.resolvedDistanceKm));
+      }
       setGspResult(json);
     } finally {
       setBusy(false);
@@ -1622,14 +1686,19 @@ export function GspEwayConsole({
         )}
         <input
           value={itemName}
-          onChange={(e) => setItemName(e.target.value)}
-          placeholder="Item Name"
+          onChange={(e) => {
+            const val = e.target.value;
+            setItemName(val);
+            const ml = resolveMlHsCode({ itemDescription: val, forGoodsEway: true });
+            if (ml.confidence >= 0.35) setHsnCode(ml.hsn);
+          }}
+          placeholder="Item Name (Auto ML HSN)"
           className="rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-white"
         />
         <input
           value={hsnCode}
-          onChange={(e) => setHsnCode(e.target.value)}
-          placeholder="HSN Code"
+          onChange={(e) => setHsnCode(extractCleanHsCode(e.target.value))}
+          placeholder="HS Code (digits only)"
           className="rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-white font-mono"
         />
         <input
@@ -1638,6 +1707,44 @@ export function GspEwayConsole({
           placeholder="EWB No (for Cancel/Multi-Vehicle)"
           className="rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-white font-mono"
         />
+        <div className="sm:col-span-3 flex flex-wrap items-center gap-2 rounded-lg border border-slate-800 bg-slate-950/70 p-2">
+          <input
+            value={fromPincode}
+            onChange={(e) => setFromPincode(normalizePincode(e.target.value))}
+            maxLength={6}
+            placeholder="From PIN (6-digit)"
+            className="w-32 rounded border border-slate-700 bg-slate-900 px-2.5 py-1.5 text-white font-mono"
+          />
+          <span className="text-slate-400">→</span>
+          <input
+            value={toPincode}
+            onChange={(e) => setToPincode(normalizePincode(e.target.value))}
+            maxLength={6}
+            placeholder="To PIN (6-digit)"
+            className="w-32 rounded border border-slate-700 bg-slate-900 px-2.5 py-1.5 text-white font-mono"
+          />
+          <input
+            type="number"
+            value={transDistanceKm}
+            onChange={(e) => setTransDistanceKm(e.target.value)}
+            placeholder="KM (0=Auto)"
+            className="w-24 rounded border border-slate-700 bg-slate-900 px-2.5 py-1.5 text-right text-white font-mono"
+          />
+          <button
+            type="button"
+            disabled={busy}
+            onClick={() => calculateDistance(true)}
+            className="inline-flex items-center gap-1 rounded bg-sky-500/20 border border-sky-500/40 px-2.5 py-1.5 text-sky-200 hover:bg-sky-500/30"
+          >
+            <RefreshCw className={`h-3 w-3 ${busy ? "animate-spin" : ""}`} /> Recalculate Pin-to-Pin
+          </button>
+          {Number(transDistanceKm) > 0 && (
+            <span className="text-[11px] text-emerald-300 font-mono">
+              Valid: {computeEwayValidityDays(Number(transDistanceKm))}d
+            </span>
+          )}
+          {distanceNote && <span className="text-[11px] text-sky-300">{distanceNote}</span>}
+        </div>
       </div>
 
       <div className="flex flex-wrap gap-2 text-xs">
@@ -1705,6 +1812,8 @@ export function EntityModulesConfigCard({
   const [flags, setFlags] = useState<EntityFeatureFlags>(initialFlags);
   const [gstin, setGstin] = useState(entity.gstin ?? "");
   const [tan, setTan] = useState(entity.tan_number ?? "");
+  const [branchAddress, setBranchAddress] = useState(entity.address ?? "");
+  const [branchPincode, setBranchPincode] = useState(entity.pincode ?? "");
   const [ewayUser, setEwayUser] = useState(entity.eway_username ?? "");
   const [ewayApiKey, setEwayApiKey] = useState("");
   const [ewayPassword, setEwayPassword] = useState("");
@@ -1724,6 +1833,8 @@ export function EntityModulesConfigCard({
           isGstRegistered: merged.gst,
           gstin,
           tanNumber: tan,
+          address: branchAddress,
+          pincode: branchPincode,
           ewayUsername: ewayUser,
           ...(ewayApiKey.trim() ? { ewayApiKey } : {}),
           ...(ewayPassword.trim() ? { ewayPassword } : {}),
@@ -1803,6 +1914,19 @@ export function EntityModulesConfigCard({
 
       {(flags.gst || flags.ewayBill || flags.tds || flags.tcs) && (
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 pt-2 border-t border-slate-800 text-xs">
+          <input
+            value={branchAddress}
+            onChange={(e) => setBranchAddress(e.target.value)}
+            placeholder="Dispatch Branch Address (for Bill & EWB)"
+            className="rounded border border-slate-700 bg-slate-900 px-2.5 py-1.5 text-white"
+          />
+          <input
+            value={branchPincode}
+            onChange={(e) => setBranchPincode(normalizePincode(e.target.value))}
+            maxLength={6}
+            placeholder="Dispatch PIN Code (6-digit, e.g. 110001)"
+            className="rounded border border-slate-700 bg-slate-900 px-2.5 py-1.5 text-white font-mono"
+          />
           {flags.gst && (
             <input
               value={gstin}

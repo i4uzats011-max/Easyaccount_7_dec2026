@@ -52,6 +52,9 @@ const createVoucherSchema = z.object({
   voucherPrefix: z.string().max(24).optional(),
   voucherNumber: z.string().max(48).optional(),
   generateEwayBill: z.boolean().optional().default(false),
+  fromPincode: z.string().max(12).optional().default(""),
+  toPincode: z.string().max(12).optional().default(""),
+  distanceKm: z.number().int().min(0).max(50000).nullable().optional(),
   payrollEmployee: z
     .object({
       employeeName: z.string().min(1),
@@ -148,6 +151,9 @@ export async function POST(request: Request) {
         tds_amount: d.tdsAmount.toFixed(2),
         total_amount: totalDebit.toFixed(2),
         eway_bill_no: ewayNo,
+        from_pincode: (d.fromPincode ?? "").replace(/\D/g, "").slice(0, 6),
+        to_pincode: (d.toPincode ?? "").replace(/\D/g, "").slice(0, 6),
+        distance_km: d.distanceKm ?? null,
         irn_no: irnNo,
         status: access.permissions.canPost ? "POSTED" : "DRAFT",
         created_by: user.email ?? user.id,
@@ -280,6 +286,9 @@ export async function PATCH(request: Request) {
     tenantId?: string;
     voucherId?: string;
     ewayBillNo?: string;
+    fromPincode?: string;
+    toPincode?: string;
+    distanceKm?: number | null;
     irnNo?: string;
     postingDate?: string;
     narration?: string;
@@ -313,6 +322,15 @@ export async function PATCH(request: Request) {
   const updates: Partial<typeof vouchers.$inferInsert> = {};
   if (typeof body.ewayBillNo === "string" && body.ewayBillNo.trim()) {
     updates.eway_bill_no = body.ewayBillNo.trim();
+  }
+  if (typeof body.fromPincode === "string") {
+    updates.from_pincode = body.fromPincode.replace(/\D/g, "").slice(0, 6);
+  }
+  if (typeof body.toPincode === "string") {
+    updates.to_pincode = body.toPincode.replace(/\D/g, "").slice(0, 6);
+  }
+  if (typeof body.distanceKm === "number" && Number.isFinite(body.distanceKm)) {
+    updates.distance_km = Math.max(0, Math.round(body.distanceKm));
   }
   if (typeof body.irnNo === "string" && body.irnNo.trim()) {
     updates.irn_no = body.irnNo.trim();

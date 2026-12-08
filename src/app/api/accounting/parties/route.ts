@@ -25,6 +25,9 @@ const createPartySchema = z.object({
   gstin: z.string().max(20).optional().default(""),
   email: z.string().optional().default(""),
   phone: z.string().optional().default(""),
+  address: z.string().max(400).optional().default(""),
+  state: z.string().max(80).optional().default(""),
+  pincode: z.string().max(12).optional().default(""),
   bankName: z.string().optional().default(""),
   bankAccountNo: z.string().optional().default(""),
   bankIfsc: z.string().optional().default(""),
@@ -177,6 +180,9 @@ export async function POST(request: Request) {
       gstin: d.gstin.toUpperCase(),
       email: d.email,
       phone: d.phone,
+      address: d.address,
+      state: d.state,
+      pincode: d.pincode.replace(/\D/g, "").slice(0, 6),
       bank_name: d.bankName,
       bank_account_no: d.bankAccountNo,
       bank_ifsc: d.bankIfsc.toUpperCase(),
@@ -256,6 +262,9 @@ export async function PATCH(request: Request) {
   if (d.gstin !== undefined) updates.gstin = d.gstin.trim().toUpperCase();
   if (d.email !== undefined) updates.email = d.email.trim();
   if (d.phone !== undefined) updates.phone = d.phone.trim();
+  if (d.address !== undefined) updates.address = d.address.trim();
+  if (d.state !== undefined) updates.state = d.state.trim();
+  if (d.pincode !== undefined) updates.pincode = d.pincode.replace(/\D/g, "").slice(0, 6);
   if (d.bankName !== undefined) updates.bank_name = d.bankName.trim();
   if (d.bankAccountNo !== undefined) updates.bank_account_no = d.bankAccountNo.trim();
   if (d.bankIfsc !== undefined) updates.bank_ifsc = d.bankIfsc.trim().toUpperCase();

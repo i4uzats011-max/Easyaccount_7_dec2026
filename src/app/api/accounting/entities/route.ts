@@ -32,6 +32,8 @@ const createEntitySchema = z.object({
   companyCode: z.string().min(2).max(16),
   name: z.string().min(2).max(120),
   branchName: z.string().min(2).max(120).default("Branch Office"),
+  address: z.string().max(300).optional().default(""),
+  pincode: z.string().max(12).optional().default(""),
   isGstRegistered: z.boolean().default(false),
   enableTds: z.boolean().optional().default(false),
   enableTcs: z.boolean().optional().default(false),
@@ -45,6 +47,9 @@ const createEntitySchema = z.object({
 const updateEntitySchema = z.object({
   tenantId: z.string().uuid(),
   entityId: z.string().uuid(),
+  branchName: z.string().max(120).optional(),
+  address: z.string().max(300).optional(),
+  pincode: z.string().max(12).optional(),
   isGstRegistered: z.boolean().optional(),
   gstin: z.string().max(20).optional(),
   tanNumber: z.string().max(20).optional(),
@@ -109,6 +114,8 @@ export async function POST(request: Request) {
       company_code: d.companyCode.toUpperCase(),
       name: d.name,
       branch_name: d.branchName,
+      address: d.address,
+      pincode: d.pincode.replace(/\D/g, "").slice(0, 6),
       is_gst_registered: d.isGstRegistered,
       gstin: d.isGstRegistered ? d.gstin.toUpperCase() : "",
       state_code: d.gstin ? d.gstin.slice(0, 2) : d.stateCode,
@@ -177,6 +184,15 @@ export async function PATCH(request: Request) {
   }
   if (d.tanNumber !== undefined) {
     updateSet.tan_number = d.tanNumber.trim().toUpperCase();
+  }
+  if (d.branchName !== undefined) {
+    updateSet.branch_name = d.branchName.trim();
+  }
+  if (d.address !== undefined) {
+    updateSet.address = d.address.trim();
+  }
+  if (d.pincode !== undefined) {
+    updateSet.pincode = d.pincode.replace(/\D/g, "").slice(0, 6);
   }
   if (d.ewayUsername !== undefined) {
     updateSet.eway_username = d.ewayUsername.trim();

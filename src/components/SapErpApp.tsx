@@ -1978,6 +1978,7 @@ export function SapErpApp({ initialData, initialSealedVouchers }: Props) {
               <div className="rounded-xl bg-slate-900 p-4 space-y-6">
                 <GspEwayConsole
                   entityId={currentVoucherEntity?.id}
+                  entityPincode={currentVoucherEntity?.pincode || undefined}
                   savedEwaySummary={currentVoucherEntity?.eway_username || undefined}
                   onArchiveAuditPack={handleArchiveAuditPack}
                   lastS3Url={lastS3Url}

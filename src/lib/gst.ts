@@ -1,4 +1,5 @@
 import "server-only";
+import { extractCleanHsCode, resolveMlHsCode } from "./hsn-catalog";
 
 export interface GstinLookupResult {
   ok: boolean;
@@ -246,8 +247,9 @@ export function buildNicEwayBillPayload(input: {
   transDistance: number;
   vehicleNo?: string;
   vehicleType?: "R" | "O";
+  salesHeadName?: string;
   itemName?: string;
-  hsnCode?: number;
+  hsnCode?: number | string;
   quantity?: number;
   unit?: string;
   taxableAmount?: number;
@@ -284,32 +286,59 @@ export function buildNicEwayBillPayload(input: {
 
   const items =
     input.itemList && input.itemList.length > 0
-      ? input.itemList.map((it) => ({
-          productName: it.productName,
-          productDesc: it.productDesc || it.productName,
-          hsnCode: Number(it.hsnCode) || 8471,
-          quantity: Number(it.quantity) || 1,
-          qtyUnit: (it.qtyUnit || "NOS").toUpperCase().slice(0, 3),
-          taxableAmount: Number((it.taxableAmount || 0).toFixed(2)),
-          cgstRate: it.cgstRate ?? 0,
-          sgstRate: it.sgstRate ?? 0,
-          igstRate: it.igstRate ?? 0,
-          cessRate: it.cessRate ?? 0,
-        }))
-      : [
-          {
-            productName: input.itemName || "Goods Supply",
-            productDesc: input.itemName || "Goods Supply",
-            hsnCode: input.hsnCode || 8471,
-            quantity: input.quantity || 1,
-            qtyUnit: (input.unit || "NOS").toUpperCase().slice(0, 3),
-            taxableAmount: baseTaxable,
-            cgstRate: isInterState ? 0 : fallbackRate / 2,
-            sgstRate: isInterState ? 0 : fallbackRate / 2,
-            igstRate: isInterState ? fallbackRate : 0,
-            cessRate: 0,
-          },
-        ];
+      ? input.itemList.map((it) => {
+          const mlHsn = resolveMlHsCode({
+            explicitHsn: it.hsnCode,
+            itemDescription: it.productName || it.productDesc,
+            salesHeadName: input.salesHeadName,
+            forGoodsEway: true,
+          });
+          return {
+            productName: it.productName,
+            productDesc: it.productDesc || it.productName,
+            hsnCode: Number(extractCleanHsCode(mlHsn.hsn)) || 8471,
+            quantity: Number(it.quantity) || 1,
+            qtyUnit: (it.qtyUnit || "NOS").toUpperCase().slice(0, 3),
+            taxableAmount: Number((it.taxableAmount || 0).toFixed(2)),
+            cgstRate: it.cgstRate ?? 0,
+            sgstRate: it.sgstRate ?? 0,
+            igstRate: it.igstRate ?? 0,
+            cessRate: it.cessRate ?? 0,
+          };
+        })
+      : (() => {
+          const mlHsn = resolveMlHsCode({
+            explicitHsn: input.hsnCode,
+            itemDescription: input.itemName,
+            salesHeadName: input.salesHeadName,
+            forGoodsEway: true,
+          });
+          return [
+            {
+              productName: input.itemName || "Goods Supply",
+              productDesc: input.itemName || "Goods Supply",
+              hsnCode: Number(extractCleanHsCode(mlHsn.hsn)) || 8471,
+              quantity: input.quantity || 1,
+              qtyUnit: (input.unit || "NOS").toUpperCase().slice(0, 3),
+              taxableAmount: baseTaxable,
+              cgstRate: isInterState ? 0 : fallbackRate / 2,
+              sgstRate: isInterState ? 0 : fallbackRate / 2,
+              igstRate: isInterState ? fallbackRate : 0,
+              cessRate: 0,
+            },
+          ];
+        })();
+
+  const fromPinNum = Number(String(input.fromPincode ?? "").replace(/\D/g, "").slice(0, 6));
+  const toPinNum = Number(String(input.toPincode ?? "").replace(/\D/g, "").slice(0, 6));
+  const validFromPin = fromPinNum >= 100000 && fromPinNum <= 999999 ? fromPinNum : 400001;
+  const validToPin = toPinNum >= 100000 && toPinNum <= 999999 ? toPinNum : 110001;
+  const parsedDistance = Number(input.transDistance);
+  const safeDistance =
+    Number.isFinite(parsedDistance) && parsedDistance >= 0 ? String(Math.round(parsedDistance)) : "0";
+  const cleanVehicle = (input.vehicleNo || (input.transMode === "1" ? "MH01AB1234" : ""))
+    .replace(/[\s-]/g, "")
+    .toUpperCase();
 
   return {
     supplyType: input.supplyType,
@@ -323,7 +352,7 @@ export function buildNicEwayBillPayload(input: {
     fromAddr1: (input.fromAddr1 || "Registered Address").slice(0, 120),
     fromAddr2: (input.fromAddr2 || "").slice(0, 120),
     fromPlace: input.fromPlace || STATE_NAMES[String(input.fromStateCode).padStart(2, "0")] || "Mumbai",
-    fromPincode: Number(input.fromPincode) || 400001,
+    fromPincode: validFromPin,
     actFromStateCode: actFromState,
     fromStateCode: input.fromStateCode,
     toGstin: input.toGstin.toUpperCase(),
@@ -331,7 +360,7 @@ export function buildNicEwayBillPayload(input: {
     toAddr1: (input.toAddr1 || "Recipient / Ship-To Address").slice(0, 120),
     toAddr2: (input.toAddr2 || "").slice(0, 120),
     toPlace: input.toPlace || STATE_NAMES[String(input.toStateCode).padStart(2, "0")] || "Delhi",
-    toPincode: Number(input.toPincode) || 110001,
+    toPincode: validToPin,
     actToStateCode: actToState,
     toStateCode: input.toStateCode,
     transactionType: input.transactionType ?? 1,
@@ -342,8 +371,8 @@ export function buildNicEwayBillPayload(input: {
     cessValue: 0,
     totInvValue,
     transMode: input.transMode,
-    transDistance: String(input.transDistance || 50),
-    vehicleNo: (input.vehicleNo || "MH01AB1234").toUpperCase(),
+    transDistance: safeDistance,
+    vehicleNo: cleanVehicle,
     vehicleType: input.vehicleType || "R",
     itemList: items,
   };
