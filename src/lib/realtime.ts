@@ -14,11 +14,22 @@ function getDbNameFromUrl(): string {
   }
 }
 
-export const realtime = createRealtime({
-  secret: process.env.NEON_REALTIME_SECRET || "build-placeholder-realtime-secret-key",
-  db: getDbNameFromUrl(),
-  adapter: drizzleAdapter(),
-});
+let cachedRealtime: ReturnType<typeof createRealtime> | null = null;
+let cachedSecret: string | undefined;
+
+export function getRealtime() {
+  const secret = process.env.NEON_REALTIME_SECRET?.trim();
+  if (!secret) return null;
+  if (!cachedRealtime || cachedSecret !== secret) {
+    cachedRealtime = createRealtime({
+      secret,
+      db: getDbNameFromUrl(),
+      adapter: drizzleAdapter(),
+    });
+    cachedSecret = secret;
+  }
+  return cachedRealtime;
+}
 
 export function liveVouchersQuery(tenantId: string) {
   return db
@@ -27,4 +38,17 @@ export function liveVouchersQuery(tenantId: string) {
     .where(eq(vouchers.tenant_id, tenantId))
     .orderBy(desc(vouchers.created_at))
     .limit(50);
+}
+
+export async function sealLiveVouchersQuery(tenantId: string) {
+  try {
+    const rt = getRealtime();
+    if (!rt) return null;
+    return await rt.seal({
+      query: liveVouchersQuery(tenantId),
+    });
+  } catch (err) {
+    console.warn("[realtime] Skipping live query seal:", err instanceof Error ? err.message : err);
+    return null;
+  }
 }

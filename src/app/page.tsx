@@ -8,7 +8,7 @@ import {
   getUserTenants,
 } from "@/lib/accounting";
 import { auth } from "@/lib/auth/server";
-import { liveVouchersQuery, realtime } from "@/lib/realtime";
+import { sealLiveVouchersQuery } from "@/lib/realtime";
 import { SapErpApp } from "@/components/SapErpApp";
 
 async function AuthenticatedWorkspace({
@@ -91,7 +91,7 @@ async function AuthenticatedWorkspace({
     const [ws, fin, sealed] = await Promise.all([
       getTenantWorkspaceData(activeTenant.id),
       computeFinancialStatements(activeTenant.id, null),
-      realtime.seal({ query: liveVouchersQuery(activeTenant.id) }),
+      sealLiveVouchersQuery(activeTenant.id),
     ]);
     workspace = ws;
     financials = fin;

@@ -1,7 +1,7 @@
 import { NextResponse } from "next/server";
 import { ensureTenantAccess } from "@/lib/accounting";
 import { requireSessionUser } from "@/lib/auth/server";
-import { liveVouchersQuery, realtime } from "@/lib/realtime";
+import { sealLiveVouchersQuery } from "@/lib/realtime";
 
 export async function POST(request: Request) {
   const user = await requireSessionUser();
@@ -15,9 +15,13 @@ export async function POST(request: Request) {
   const access = await ensureTenantAccess(body.tenantId, user.id, user.email);
   if (!access) return NextResponse.json({ error: "Forbidden" }, { status: 403 });
 
-  const sealedQuery = await realtime.seal({
-    query: liveVouchersQuery(body.tenantId),
-  });
+  const sealedQuery = await sealLiveVouchersQuery(body.tenantId);
+  if (!sealedQuery) {
+    return NextResponse.json(
+      { error: "Neon Realtime is not configured in this environment." },
+      { status: 503 }
+    );
+  }
 
   return NextResponse.json(sealedQuery, {
     headers: { "Cache-Control": "no-store" },
