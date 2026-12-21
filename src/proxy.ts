@@ -6,7 +6,7 @@ const SECURE_COOKIE_PREFIX = "__Secure-neon-auth.";
 
 const baseMiddleware = auth.middleware({
   loginUrl: "/auth/sign-in",
-  publicRoutes: ["/", "/api/health"],
+  publicRoutes: ["/", "/api/health", "/developer", "/api/developer/portal"],
 });
 
 export default async function proxy(req: NextRequest) {

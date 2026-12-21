@@ -1253,6 +1253,19 @@ export function SapErpApp({ initialData, initialSealedVouchers }: Props) {
             </button>
             <button
               type="button"
+              onClick={() => setActiveTab("developer")}
+              className={`inline-flex items-center gap-1 rounded-lg border px-2.5 py-1.5 text-xs font-semibold ${
+                activeTab === "developer"
+                  ? "border-[#4c3cce] bg-indigo-50 text-[#4c3cce]"
+                  : "border-slate-200 bg-white text-slate-700 hover:bg-slate-50"
+              }`}
+              title="Open Developer Portal"
+            >
+              <Code2 className="h-3.5 w-3.5 text-[#4c3cce]" />
+              <span className="hidden sm:inline">Dev</span>
+            </button>
+            <button
+              type="button"
               onClick={() => reloadWorkspace()}
               className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-600 hover:bg-slate-50"
               title="Refresh Data"

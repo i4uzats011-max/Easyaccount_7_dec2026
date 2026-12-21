@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useState } from "react";
+import { Code2 } from "lucide-react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { authClient } from "@/lib/auth/client";
@@ -80,8 +81,17 @@ export function AuthForm({ mode }: { mode: string }) {
     <div className="min-h-screen flex items-center justify-center bg-slate-950 px-4">
       <div className="w-full max-w-md rounded-2xl border border-slate-800 bg-slate-900/90 p-8 shadow-2xl">
         <div className="mb-6">
-          <div className="inline-flex items-center gap-2 rounded-full border border-emerald-500/30 bg-emerald-500/10 px-3 py-1 text-xs font-medium text-emerald-300">
-            SAP FI/CO • Managed Neon Auth
+          <div className="flex items-center justify-between gap-2">
+            <div className="inline-flex items-center gap-2 rounded-full border border-emerald-500/30 bg-emerald-500/10 px-3 py-1 text-xs font-medium text-emerald-300">
+              SAP FI/CO • Managed Neon Auth
+            </div>
+            <Link
+              href="/developer"
+              title="Direct Developer Portal Login (PostgreSQL Credentials)"
+              className="inline-flex items-center gap-1.5 rounded-lg border border-indigo-500/40 bg-indigo-500/15 px-2.5 py-1 text-xs font-semibold text-indigo-300 hover:bg-indigo-500/25 transition"
+            >
+              <Code2 className="h-3.5 w-3.5" /> Dev Login
+            </Link>
           </div>
           <h1 className="mt-3 text-2xl font-semibold text-white">
             {isSignUp ? "Create Enterprise Account" : "Sign in to FinLedger SAP"}

@@ -1,3 +1,4 @@
+import { Code2 } from "lucide-react";
 import { Suspense } from "react";
 import Link from "next/link";
 import { redirect } from "next/navigation";
@@ -72,6 +73,13 @@ async function AuthenticatedWorkspace({
               className="rounded-lg border border-slate-700 bg-slate-800 px-5 py-2.5 text-sm font-semibold text-white hover:bg-slate-700"
             >
               Create Account
+            </Link>
+            <Link
+              href="/developer"
+              className="inline-flex items-center gap-2 rounded-lg border border-indigo-500/40 bg-indigo-500/15 px-4 py-2.5 text-sm font-semibold text-indigo-300 hover:bg-indigo-500/25"
+              title="Open PostgreSQL Developer Login"
+            >
+              <Code2 className="h-4 w-4" /> Developer Login
             </Link>
           </div>
         </div>

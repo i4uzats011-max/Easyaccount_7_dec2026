@@ -1,7 +1,7 @@
 import crypto from "crypto";
 import { NextResponse, connection } from "next/server";
 import { cookies } from "next/headers";
-import { asc, eq, sql } from "drizzle-orm";
+import { asc, desc, eq, sql } from "drizzle-orm";
 import {
   chartOfAccounts,
   db,
@@ -132,6 +132,8 @@ async function collectSystemDiagnostics(tenantId: string | null) {
     dCount,
     unbalancedRes,
     allEntities,
+    allTenants,
+    recentVouchers,
   ] = await Promise.all([
     db.select({ c: sql<number>`COUNT(*)::int` }).from(tenants),
     db.select({ c: sql<number>`COUNT(*)::int` }).from(entities),
@@ -153,13 +155,55 @@ async function collectSystemDiagnostics(tenantId: string | null) {
     `),
     tenantId
       ? db.select().from(entities).where(eq(entities.tenant_id, tenantId))
-      : db.select().from(entities).limit(20),
+      : db.select().from(entities).orderBy(desc(entities.created_at)).limit(40),
+    db
+      .select({
+        id: tenants.id,
+        name: tenants.name,
+        code: tenants.code,
+        pan: tenants.pan,
+        base_currency: tenants.base_currency,
+        created_at: tenants.created_at,
+      })
+      .from(tenants)
+      .orderBy(desc(tenants.created_at))
+      .limit(30),
+    (tenantId
+      ? db
+          .select({
+            id: vouchers.id,
+            tenant_id: vouchers.tenant_id,
+            entity_id: vouchers.entity_id,
+            voucher_number: vouchers.voucher_number,
+            voucher_type: vouchers.voucher_type,
+            party_name: vouchers.party_name,
+            posting_date: vouchers.posting_date,
+            total_amount: vouchers.total_amount,
+          })
+          .from(vouchers)
+          .where(eq(vouchers.tenant_id, tenantId))
+      : db
+          .select({
+            id: vouchers.id,
+            tenant_id: vouchers.tenant_id,
+            entity_id: vouchers.entity_id,
+            voucher_number: vouchers.voucher_number,
+            voucher_type: vouchers.voucher_type,
+            party_name: vouchers.party_name,
+            posting_date: vouchers.posting_date,
+            total_amount: vouchers.total_amount,
+          })
+          .from(vouchers)
+    )
+      .orderBy(desc(vouchers.created_at))
+      .limit(35),
   ]);
 
   const entityAudit = allEntities.map((ent) => {
     const flags = parseEntityFeatures(ent.feature_flags, ent.is_gst_registered);
     return {
       id: ent.id,
+      tenantId: ent.tenant_id,
       code: ent.company_code,
       name: ent.name,
       isGst: ent.is_gst_registered,
@@ -189,6 +233,8 @@ async function collectSystemDiagnostics(tenantId: string | null) {
       total_cr: string;
     }>,
     entityAudit,
+    allTenants,
+    recentVouchers,
     services: {
       postgres: true,
       neonAuth: Boolean(process.env.NEON_AUTH_BASE_URL && process.env.NEON_AUTH_COOKIE_SECRET),
@@ -204,18 +250,17 @@ async function collectSystemDiagnostics(tenantId: string | null) {
 
 export async function GET(request: Request) {
   await connection();
-  const user = await requireSessionUser();
-  if (!user) return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
-
   await ensureDeveloperTableExists();
   const url = new URL(request.url);
-  const tenantId = url.searchParams.get("tenantId");
-  if (tenantId) {
+  const tenantId = url.searchParams.get("tenantId") || null;
+
+  const dev = await getAuthenticatedDeveloper();
+  const user = await requireSessionUser().catch(() => null);
+  if (!dev && tenantId && user) {
     const access = await ensureTenantAccess(tenantId, user.id, user.email);
     if (!access) return NextResponse.json({ error: "Forbidden" }, { status: 403 });
   }
 
-  const dev = await getAuthenticatedDeveloper();
   const countRes = await db
     .select({ c: sql<number>`COUNT(*)::int` })
     .from(developerCredentials);
@@ -254,9 +299,6 @@ export async function GET(request: Request) {
 }
 
 export async function POST(request: Request) {
-  const user = await requireSessionUser();
-  if (!user) return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
-
   await ensureDeveloperTableExists();
   const body = (await request.json().catch(() => ({}))) as {
     action?: string;
@@ -269,6 +311,7 @@ export async function POST(request: Request) {
     targetId?: string;
     isActive?: boolean;
     tenantId?: string;
+    confirmText?: string;
   };
 
   if (body.action === "logout") {
@@ -486,23 +529,61 @@ export async function POST(request: Request) {
     return NextResponse.json({ ok: true, updated });
   }
 
-  if (body.action === "export_tenant_json" && body.tenantId) {
-    const access = await ensureTenantAccess(body.tenantId, user.id, user.email);
-    if (!access) return NextResponse.json({ error: "Forbidden" }, { status: 403 });
+  if (body.action === "delete_voucher" && body.targetId) {
+    await db.delete(journalLines).where(eq(journalLines.voucher_id, body.targetId));
+    const [deleted] = await db
+      .delete(vouchers)
+      .where(eq(vouchers.id, body.targetId))
+      .returning({ id: vouchers.id, voucher_number: vouchers.voucher_number });
+    return NextResponse.json({ ok: true, deleted });
+  }
 
+  if (body.action === "delete_entity" && body.targetId) {
+    const [deleted] = await db
+      .delete(entities)
+      .where(eq(entities.id, body.targetId))
+      .returning({ id: entities.id, name: entities.name });
+    return NextResponse.json({ ok: true, deleted });
+  }
+
+  if (body.action === "delete_tenant" && body.targetId) {
+    if (body.confirmText !== "DELETE") {
+      return NextResponse.json({ error: 'Type "DELETE" to confirm tenant removal.' }, { status: 400 });
+    }
+    const [deleted] = await db
+      .delete(tenants)
+      .where(eq(tenants.id, body.targetId))
+      .returning({ id: tenants.id, name: tenants.name });
+    return NextResponse.json({ ok: true, deleted });
+  }
+
+  if (body.action === "export_tenant_json") {
+    const exportTenantId = body.tenantId;
     const [entRows, coaRows, partyRows, itemRows, voucherRows, jlRows] = await Promise.all([
-      db.select().from(entities).where(eq(entities.tenant_id, body.tenantId)),
-      db.select().from(chartOfAccounts).where(eq(chartOfAccounts.tenant_id, body.tenantId)),
-      db.select().from(partyProfiles).where(eq(partyProfiles.tenant_id, body.tenantId)),
-      db.select().from(inventoryItems).where(eq(inventoryItems.tenant_id, body.tenantId)),
-      db.select().from(vouchers).where(eq(vouchers.tenant_id, body.tenantId)),
-      db.select().from(journalLines).where(eq(journalLines.tenant_id, body.tenantId)),
+      exportTenantId
+        ? db.select().from(entities).where(eq(entities.tenant_id, exportTenantId))
+        : db.select().from(entities),
+      exportTenantId
+        ? db.select().from(chartOfAccounts).where(eq(chartOfAccounts.tenant_id, exportTenantId))
+        : db.select().from(chartOfAccounts),
+      exportTenantId
+        ? db.select().from(partyProfiles).where(eq(partyProfiles.tenant_id, exportTenantId))
+        : db.select().from(partyProfiles),
+      exportTenantId
+        ? db.select().from(inventoryItems).where(eq(inventoryItems.tenant_id, exportTenantId))
+        : db.select().from(inventoryItems),
+      exportTenantId
+        ? db.select().from(vouchers).where(eq(vouchers.tenant_id, exportTenantId))
+        : db.select().from(vouchers),
+      exportTenantId
+        ? db.select().from(journalLines).where(eq(journalLines.tenant_id, exportTenantId))
+        : db.select().from(journalLines),
     ]);
 
     return NextResponse.json({
       ok: true,
       exportedAt: new Date().toISOString(),
-      tenantId: body.tenantId,
+      tenantId: exportTenantId ?? "ALL_TENANTS",
       snapshot: {
         entities: entRows,
         chartOfAccounts: coaRows,
