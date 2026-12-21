@@ -21,6 +21,8 @@ const createPartySchema = z.object({
     ])
     .default("CUSTOMER"),
   name: z.string().min(2).max(160),
+  partyCode: z.string().max(160).optional().default(""),
+  groupLedgerName: z.string().max(160).optional().default(""),
   pan: z.string().max(12).optional().default(""),
   gstin: z.string().max(20).optional().default(""),
   email: z.string().optional().default(""),
@@ -169,13 +171,33 @@ export async function POST(request: Request) {
   const access = await ensureTenantAccess(d.tenantId, user.id, user.email);
   if (!access) return NextResponse.json({ error: "Forbidden" }, { status: 403 });
 
+  const resolvedPartyCode = (d.partyCode.trim() || d.name.trim());
+  const existingParties = await db
+    .select({ id: partyProfiles.id, name: partyProfiles.name, party_code: partyProfiles.party_code })
+    .from(partyProfiles)
+    .where(eq(partyProfiles.tenant_id, d.tenantId));
+
+  const dupCode = existingParties.find(
+    (p) => (p.party_code || p.name).trim().toLowerCase() === resolvedPartyCode.toLowerCase()
+  );
+  if (dupCode) {
+    return NextResponse.json(
+      {
+        error: `Unique Party / Ledger ID "${resolvedPartyCode}" already exists (${dupCode.name}). Two ledgers can share a display name, but their Unique Ledger ID must be distinct.`,
+      },
+      { status: 409 }
+    );
+  }
+
   const [party] = await db
     .insert(partyProfiles)
     .values({
       tenant_id: d.tenantId,
       entity_id: d.entityId ?? null,
       party_type: d.partyType,
-      name: d.name,
+      party_code: resolvedPartyCode,
+      group_ledger_name: d.groupLedgerName.trim(),
+      name: d.name.trim(),
       pan: d.pan.toUpperCase(),
       gstin: d.gstin.toUpperCase(),
       email: d.email,
@@ -258,6 +280,24 @@ export async function PATCH(request: Request) {
   const updates: Partial<typeof partyProfiles.$inferInsert> = {};
   if (d.partyType !== undefined) updates.party_type = d.partyType;
   if (d.name !== undefined) updates.name = d.name.trim();
+  if (d.partyCode !== undefined && d.partyCode.trim()) {
+    const nextCode = d.partyCode.trim();
+    const existingParties = await db
+      .select({ id: partyProfiles.id, name: partyProfiles.name, party_code: partyProfiles.party_code })
+      .from(partyProfiles)
+      .where(eq(partyProfiles.tenant_id, d.tenantId));
+    const dupCode = existingParties.find(
+      (p) => p.id !== d.partyId && (p.party_code || p.name).trim().toLowerCase() === nextCode.toLowerCase()
+    );
+    if (dupCode) {
+      return NextResponse.json(
+        { error: `Unique Party / Ledger ID "${nextCode}" is already used by "${dupCode.name}".` },
+        { status: 409 }
+      );
+    }
+    updates.party_code = nextCode;
+  }
+  if (d.groupLedgerName !== undefined) updates.group_ledger_name = d.groupLedgerName.trim();
   if (d.pan !== undefined) updates.pan = d.pan.trim().toUpperCase();
   if (d.gstin !== undefined) updates.gstin = d.gstin.trim().toUpperCase();
   if (d.email !== undefined) updates.email = d.email.trim();

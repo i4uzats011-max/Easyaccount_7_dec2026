@@ -30,7 +30,12 @@ import {
   suggestCustomDutyRateByHsn,
   type CurrencySpec,
 } from "@/lib/features";
-import { extractCleanHsCode, predictHsnLocally, resolveMlHsCode } from "@/lib/hsn-catalog";
+import {
+  extractCleanHsCode,
+  lookupHsnByCode,
+  predictHsnLocally,
+  resolveMlHsCode,
+} from "@/lib/hsn-catalog";
 import { downloadBeautifulInvoicePdf, type InvoiceFormatId } from "@/lib/invoice-pdf";
 import {
   computeEwayValidityDays,
@@ -205,6 +210,108 @@ function amountInIndianWords(num: number): string {
   return `${parts.join(" ")} Rupees Only`;
 }
 
+const TALLY_MONTH_MAP: Record<string, number> = {
+  jan: 0, january: 0,
+  feb: 1, february: 1,
+  mar: 2, march: 2,
+  apr: 3, april: 3,
+  may: 4,
+  jun: 5, june: 5,
+  jul: 6, july: 6,
+  aug: 7, august: 7,
+  sep: 8, sept: 8, september: 8,
+  oct: 9, october: 9,
+  nov: 10, november: 10,
+  dec: 11, december: 11,
+};
+
+function parseSmartTallyDate(
+  rawInput: string,
+  refIso?: string
+): { iso: string; display: string } | null {
+  const clean = rawInput.trim().replace(/,/g, " ").replace(/\s+/g, " ");
+  if (!clean) return null;
+
+  const refDate =
+    refIso && /^\d{4}-\d{2}-\d{2}$/.test(refIso)
+      ? new Date(`${refIso}T00:00:00Z`)
+      : new Date();
+  const baseYear = Number.isNaN(refDate.getTime()) ? new Date().getUTCFullYear() : refDate.getUTCFullYear();
+  const baseMonth = Number.isNaN(refDate.getTime()) ? new Date().getUTCMonth() : refDate.getUTCMonth();
+
+  const buildValid = (y: number, mIdx: number, day: number) => {
+    const fullYear = y < 100 ? 2000 + y : y;
+    if (mIdx < 0 || mIdx > 11 || day < 1 || day > 31) return null;
+    const d = new Date(Date.UTC(fullYear, mIdx, day));
+    if (d.getUTCFullYear() !== fullYear || d.getUTCMonth() !== mIdx || d.getUTCDate() !== day) {
+      return null;
+    }
+    const dd = String(day).padStart(2, "0");
+    const mm = String(mIdx + 1).padStart(2, "0");
+    return {
+      iso: `${fullYear}-${mm}-${dd}`,
+      display: `${dd}-${mm}-${fullYear}`,
+    };
+  };
+
+  // YYYY-MM-DD
+  const isoMatch = clean.match(/^(\d{4})[-/](\d{1,2})[-/](\d{1,2})$/);
+  if (isoMatch) {
+    return buildValid(Number(isoMatch[1]), Number(isoMatch[2]) - 1, Number(isoMatch[3]));
+  }
+
+  // DD-MM-YYYY / DD-MM-YY
+  const dmyFull = clean.match(/^(\d{1,2})[-/.](\d{1,2})[-/.](\d{2,4})$/);
+  if (dmyFull) {
+    return buildValid(Number(dmyFull[3]), Number(dmyFull[2]) - 1, Number(dmyFull[1]));
+  }
+
+  // DD-MM
+  const dmOnly = clean.match(/^(\d{1,2})[-/.](\d{1,2})$/);
+  if (dmOnly) {
+    return buildValid(baseYear, Number(dmOnly[2]) - 1, Number(dmOnly[1]));
+  }
+
+  // "12 OCT 26", "12 Oct 2026", "12-Nov-26", "12 December"
+  const monthTextMatch = clean.match(/^(\d{1,2})[\s-]+([a-zA-Z]+)(?:[\s-]+(\d{2,4}))?$/);
+  if (monthTextMatch) {
+    const day = Number(monthTextMatch[1]);
+    const monKey = monthTextMatch[2].toLowerCase();
+    const monIdx =
+      TALLY_MONTH_MAP[monKey] ??
+      Object.entries(TALLY_MONTH_MAP).find(([k]) => k.startsWith(monKey) && monKey.length >= 3)?.[1];
+    if (monIdx !== undefined) {
+      const year = monthTextMatch[3] ? Number(monthTextMatch[3]) : baseYear;
+      return buildValid(year, monIdx, day);
+    }
+  }
+
+  // Pure day e.g. "12" -> 12th of current working month/year
+  if (/^\d{1,2}$/.test(clean)) {
+    return buildValid(baseYear, baseMonth, Number(clean));
+  }
+
+  return null;
+}
+
+function computeNextSeriesVoucherNumber(
+  prefix: string,
+  vouchers: Array<{ voucher_number: string }>
+): string {
+  const cleanPrefix = (prefix || "INV").trim().toUpperCase();
+  const escaped = cleanPrefix.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  const rx = new RegExp(`^${escaped}[-/]?(\\d+)$`, "i");
+  let maxSeq = 0;
+  for (const v of vouchers) {
+    const m = String(v.voucher_number || "").trim().match(rx);
+    if (m) {
+      const n = Number(m[1]);
+      if (Number.isFinite(n) && n > maxSeq) maxSeq = n;
+    }
+  }
+  return `${cleanPrefix}-${String(maxSeq + 1).padStart(3, "0")}`;
+}
+
 function addDaysToIso(iso: string, days: number) {
   const dt = new Date(iso);
   if (Number.isNaN(dt.getTime())) return iso;
@@ -367,11 +474,10 @@ export function SalesInvoiceStudio({
     [seriesOptions, selectedSeriesId]
   );
 
-  // Header fields (Auto-populated & editable Voucher No + Manual & Calendar Date)
-  const [customVoucherNo, setCustomVoucherNo] = useState(() => {
-    const seq = String((allVouchers.length || 0) + 1).padStart(3, "0");
-    return `${isSales ? "INV" : "PUR"}-${seq}`;
-  });
+  // Header fields (Auto-populated continuous series & Smart Tally Date)
+  const [customVoucherNo, setCustomVoucherNo] = useState(() =>
+    computeNextSeriesVoucherNumber(isSales ? "INV" : "PUR", allVouchers)
+  );
   const [postingDate, setPostingDate] = useState(new Date().toISOString().slice(0, 10));
   const [manualDateText, setManualDateText] = useState(() => {
     const iso = new Date().toISOString().slice(0, 10);
@@ -385,11 +491,25 @@ export function SalesInvoiceStudio({
   }
   function handleManualDateChange(val: string) {
     setManualDateText(val);
-    const dmy = val.trim().match(/^(\d{2})[-/](\d{2})[-/](\d{4})$/);
-    if (dmy) {
-      setPostingDate(`${dmy[3]}-${dmy[2]}-${dmy[1]}`);
-    } else if (/^\d{4}-\d{2}-\d{2}$/.test(val.trim())) {
-      setPostingDate(val.trim());
+    if (val.trim().length >= 4) {
+      const parsed = parseSmartTallyDate(val, postingDate);
+      if (parsed) setPostingDate(parsed.iso);
+    }
+  }
+  function commitSmartDate() {
+    const parsed = parseSmartTallyDate(manualDateText, postingDate);
+    if (parsed) {
+      setPostingDate(parsed.iso);
+      setManualDateText(parsed.display);
+    } else {
+      syncDateFromIso(postingDate);
+    }
+  }
+  function handleSelectSeries(nextId: string) {
+    setSelectedSeriesId(nextId);
+    const target = seriesOptions.find((s) => s.id === nextId);
+    if (target && !alteringVoucher) {
+      setCustomVoucherNo(computeNextSeriesVoucherNumber(target.prefix, allVouchers));
     }
   }
   const [paymentTermsDays, setPaymentTermsDays] = useState("30");
@@ -550,6 +670,9 @@ export function SalesInvoiceStudio({
   const [showNewPartyModal, setShowNewPartyModal] = useState(false);
   const [editingPartyId, setEditingPartyId] = useState<string | null>(null);
   const [newPartyName, setNewPartyName] = useState("");
+  const [newPartyCode, setNewPartyCode] = useState("");
+  const [newPartyCodeCustom, setNewPartyCodeCustom] = useState(false);
+  const [newPartyGroupLedger, setNewPartyGroupLedger] = useState("");
   const [newPartyLegalName, setNewPartyLegalName] = useState("");
   const [newPartyType, setNewPartyType] = useState<"CUSTOMER" | "VENDOR" | "BOTH">(isSales ? "CUSTOMER" : "VENDOR");
   const [newPartyPhone, setNewPartyPhone] = useState("");
@@ -696,6 +819,8 @@ export function SalesInvoiceStudio({
     return parties.filter(
       (p) =>
         p.name.toLowerCase().includes(q) ||
+        (p.party_code || "").toLowerCase().includes(q) ||
+        (p.group_ledger_name || "").toLowerCase().includes(q) ||
         (p.phone || "").toLowerCase().includes(q) ||
         (p.gstin || "").toLowerCase().includes(q)
     );
@@ -998,7 +1123,7 @@ export function SalesInvoiceStudio({
     }
   }
 
-  async function handleFetchPartyByGstin(gstinOverride?: string) {
+  async function handleFetchPartyByGstin(gstinOverride?: string, mode: "local" | "api" = "api") {
     const clean = (gstinOverride ?? newPartyGstin).trim().toUpperCase();
     if (clean.length !== 15) {
       onError("Enter valid 15-character GSTIN.");
@@ -1008,21 +1133,34 @@ export function SalesInvoiceStudio({
     setBusy(true);
     onError(null);
     try {
-      const res = await fetch(`/api/gst/lookup?gstin=${encodeURIComponent(clean)}`);
+      const res = await fetch(`/api/gst/lookup?gstin=${encodeURIComponent(clean)}&mode=${mode}`);
       const json = await res.json();
       const trade = (json.tradeName as string) || (json.legalName as string) || "";
       const legal = (json.legalName as string) || "";
-      if (trade) setNewPartyName(trade);
-      if (legal) setNewPartyLegalName(legal);
+      if (trade && (mode === "api" || json.source === "db_cache" || !newPartyName.trim())) {
+        setNewPartyName(trade);
+        if (!newPartyCodeCustom) setNewPartyCode(trade);
+      }
+      if (legal && (mode === "api" || json.source === "db_cache" || !newPartyLegalName.trim())) {
+        setNewPartyLegalName(legal);
+      }
       if (json.status) setNewPartyGstStatus(String(json.status));
       if (json.taxpayerType) setNewPartyTaxpayerType(String(json.taxpayerType));
       if (json.address) setNewPartyAddress(String(json.address));
       if (json.stateName) setNewPartyState(String(json.stateName));
       if (json.pincode) setNewPartyPincode(String(json.pincode));
       if (json.pan) setNewPartyPan(String(json.pan));
-      onStatus(
-        `GSTIN Verified (${json.status || "Active"}): Company/Ledger "${trade || clean}"`
-      );
+      if (mode === "local") {
+        onStatus(
+          json.source === "db_cache"
+            ? `Zero-Cost Local Cache Hit: "${trade || clean}" (${json.stateName || "GSTIN Valid"}). Click "Fetch GST Portal Details" if you want live portal refresh.`
+            : `Zero-Cost GSTIN Agent Verified Checksum • State: ${json.stateName || "India"} • PAN: ${json.pan || clean.slice(2, 12)}. Click "Fetch GST Portal Details" only if live API lookup needed.`
+        );
+      } else {
+        onStatus(
+          `GSTIN API Verified (${json.status || "Active"}): Company/Ledger "${trade || clean}"`
+        );
+      }
     } catch {
       onError("GSTIN lookup failed — PAN auto-filled from GSTIN.");
     } finally {
@@ -1046,6 +1184,8 @@ export function SalesInvoiceStudio({
           entityId: currentEntity.id,
           partyType: newPartyType,
           name: newPartyName.trim(),
+          partyCode: newPartyCode.trim() || newPartyName.trim(),
+          groupLedgerName: newPartyGroupLedger.trim(),
           phone: newPartyPhone.trim(),
           email: newPartyEmail.trim(),
           address: newPartyAddress.trim(),
@@ -1540,7 +1680,12 @@ export function SalesInvoiceStudio({
         setRows([makeEmptyItemRow()]);
         setAdditionalLedgers([]);
         setNarration("");
-        onStatus(`Saved ${createdVoucher.voucher_number}! Ready for next invoice.`);
+        const nextNo = computeNextSeriesVoucherNumber(activeSeries.prefix, [
+          ...allVouchers,
+          { voucher_number: createdVoucher.voucher_number },
+        ]);
+        setCustomVoucherNo(nextNo);
+        onStatus(`Saved ${createdVoucher.voucher_number}! Next continuous voucher: ${nextNo}`);
       } else {
         setSavedInvoice({ id: createdVoucher.id, voucher_number: createdVoucher.voucher_number });
         onStatus(`Saved ${createdVoucher.voucher_number} (₹${formatInr(computed.grandTotal)})!`);
@@ -2560,6 +2705,9 @@ export function SalesInvoiceStudio({
                     onClick={() => {
                       setEditingPartyId(null);
                       setNewPartyName(partyQuery);
+                      setNewPartyCode(partyQuery);
+                      setNewPartyCodeCustom(false);
+                      setNewPartyGroupLedger("");
                       setNewPartyLegalName("");
                       setNewPartyType(isSales ? "CUSTOMER" : "VENDOR");
                       setNewPartyPhone("");
@@ -2588,6 +2736,9 @@ export function SalesInvoiceStudio({
                         if (!p) return;
                         setEditingPartyId(p.id);
                         setNewPartyName(p.name);
+                        setNewPartyCode(p.party_code || p.name);
+                        setNewPartyCodeCustom(Boolean(p.party_code && p.party_code !== p.name));
+                        setNewPartyGroupLedger(p.group_ledger_name || "");
                         setNewPartyType((p.party_type as typeof newPartyType) || "CUSTOMER");
                         setNewPartyPhone(p.phone || "");
                         setNewPartyEmail(p.email || "");
@@ -2633,7 +2784,19 @@ export function SalesInvoiceStudio({
                         className="w-full text-left px-3 py-2 hover:bg-indigo-50 border-b border-slate-100 flex items-center justify-between"
                       >
                         <div>
-                          <div className="text-sm font-semibold text-slate-900">{p.name}</div>
+                          <div className="text-sm font-semibold text-slate-900 flex items-center gap-1.5 flex-wrap">
+                            <span>{p.name}</span>
+                            {p.party_code && p.party_code !== p.name && (
+                              <span className="rounded bg-slate-100 border border-slate-200 px-1.5 py-0.5 font-mono text-[10px] text-slate-700">
+                                ID: {p.party_code}
+                              </span>
+                            )}
+                            {p.group_ledger_name && (
+                              <span className="rounded bg-indigo-50 border border-indigo-200 px-1.5 py-0.5 text-[10px] text-[#4c3cce]">
+                                Group: {p.group_ledger_name}
+                              </span>
+                            )}
+                          </div>
                           <div className="text-[11px] text-slate-500">
                             {p.phone ? `${p.phone} • ` : ""}
                             {p.gstin || "Unregistered"}
@@ -2649,6 +2812,9 @@ export function SalesInvoiceStudio({
                           setPartyDropdownOpen(false);
                           setEditingPartyId(null);
                           setNewPartyName(partyQuery);
+                          setNewPartyCode(partyQuery);
+                          setNewPartyCodeCustom(false);
+                          setNewPartyGroupLedger("");
                           setShowNewPartyModal(true);
                         }}
                         className="text-xs font-bold text-[#4c3cce] hover:underline"
@@ -2749,7 +2915,7 @@ export function SalesInvoiceStudio({
                 <div className="flex gap-1">
                   <select
                     value={activeSeries.id}
-                    onChange={(e) => setSelectedSeriesId(e.target.value)}
+                    onChange={(e) => handleSelectSeries(e.target.value)}
                     className="w-full rounded-lg border border-slate-300 px-2 py-1.5 font-medium text-slate-800"
                   >
                     {seriesOptions.map((s) => (
@@ -2787,7 +2953,15 @@ export function SalesInvoiceStudio({
                   <input
                     value={manualDateText}
                     onChange={(e) => handleManualDateChange(e.target.value)}
-                    placeholder="DD-MM-YYYY"
+                    onBlur={commitSmartDate}
+                    onKeyDown={(e) => {
+                      if (e.key === "Enter") {
+                        e.preventDefault();
+                        commitSmartDate();
+                      }
+                    }}
+                    placeholder="12, 12 OCT 26, DD-MM-YYYY"
+                    title="Smart Date: type 12 (current month), 12 OCT 26, 12 December, or DD-MM-YYYY"
                     className="w-full rounded-lg border border-slate-300 px-2 py-1.5 font-mono text-xs"
                   />
                   <input
@@ -3231,15 +3405,18 @@ export function SalesInvoiceStudio({
                           <div className="flex items-center justify-center gap-1">
                             <input
                               value={extractCleanHsCode(r.hsnCode)}
-                              onChange={(e) =>
+                              onChange={(e) => {
+                                const clean = extractCleanHsCode(e.target.value);
+                                const hit = clean.length >= 4 ? lookupHsnByCode(clean) : null;
                                 updateRow(r.id, {
-                                  hsnCode: extractCleanHsCode(e.target.value),
+                                  hsnCode: clean,
                                   manualHsn: true,
-                                })
-                              }
+                                  ...(hit ? { hsnDescription: hit.description, gstRate: String(hit.gstRate) } : {}),
+                                });
+                              }}
                               maxLength={8}
                               placeholder="HSN"
-                              title="HS Code (digits only — auto-prefilled from Item Name / Sales Head)"
+                              title={r.hsnDescription ? `HSN Description: ${r.hsnDescription}` : "HS Code (auto-populates HSN description on entry)"}
                               className="w-20 rounded border border-slate-300 bg-white px-1.5 py-1 text-center font-mono text-xs font-bold text-slate-800 focus:border-[#4c3cce] focus:outline-none"
                             />
                             <button
@@ -4624,12 +4801,15 @@ export function SalesInvoiceStudio({
                   <div className="flex gap-1">
                     <input
                       value={extractCleanHsCode(configRow.hsnCode)}
-                      onChange={(e) =>
+                      onChange={(e) => {
+                        const clean = extractCleanHsCode(e.target.value);
+                        const hit = clean.length >= 4 ? lookupHsnByCode(clean) : null;
                         updateRow(configRow.id, {
-                          hsnCode: extractCleanHsCode(e.target.value),
+                          hsnCode: clean,
                           manualHsn: true,
-                        })
-                      }
+                          ...(hit ? { hsnDescription: hit.description, gstRate: String(hit.gstRate) } : {}),
+                        });
+                      }}
                       maxLength={8}
                       className="w-full rounded-lg border border-slate-300 px-2.5 py-1.5 font-mono font-bold text-slate-900"
                     />
@@ -4642,6 +4822,11 @@ export function SalesInvoiceStudio({
                       ML
                     </button>
                   </div>
+                  {configRow.hsnDescription && (
+                    <div className="mt-1 text-[10px] text-slate-500 truncate" title={configRow.hsnDescription}>
+                      {configRow.hsnDescription}
+                    </div>
+                  )}
                 </div>
                 <div>
                   <label className="block font-semibold text-slate-600 mb-1">GST Rate (%)</label>
@@ -4873,6 +5058,9 @@ export function SalesInvoiceStudio({
               };
               setCustomSeries((prev) => [...prev, created]);
               setSelectedSeriesId(created.id);
+              if (!alteringVoucher) {
+                setCustomVoucherNo(computeNextSeriesVoucherNumber(created.prefix, allVouchers));
+              }
               setShowNewSeriesModal(false);
             }}
             className="w-full max-w-sm bg-white rounded-xl shadow-2xl overflow-hidden text-xs"
@@ -5011,7 +5199,7 @@ export function SalesInvoiceStudio({
                     setNewPartyGstin(val);
                     if (val.length >= 12) setNewPartyPan(val.slice(2, 12));
                     if (val.length === 15) {
-                      void handleFetchPartyByGstin(val);
+                      void handleFetchPartyByGstin(val, "local");
                     }
                   }}
                   placeholder="Enter 15-char GSTIN (e.g. 07BILPS2505J1Z1)"
@@ -5020,8 +5208,9 @@ export function SalesInvoiceStudio({
                 <button
                   type="button"
                   disabled={busy}
-                  onClick={() => handleFetchPartyByGstin()}
+                  onClick={() => handleFetchPartyByGstin(undefined, "api")}
                   className="rounded-lg bg-[#4c3cce] px-4 py-2 font-semibold text-white hover:bg-[#3f31b8]"
+                  title="Calls GSTIN API only when manually clicked"
                 >
                   {busy ? "Fetching..." : "Fetch GST Portal Details"}
                 </button>
@@ -5034,15 +5223,59 @@ export function SalesInvoiceStudio({
                 <div className="font-bold text-slate-700 border-b pb-1">Company, Ledger &amp; Mailing Details</div>
                 <div>
                   <label className="block font-semibold text-slate-700 mb-0.5">
-                    Company / Trade Name (Creates Ledger with this Name) *
+                    Company / Display Name (Duplicates Allowed) *
                   </label>
                   <input
                     required
                     value={newPartyName}
-                    onChange={(e) => setNewPartyName(e.target.value)}
-                    placeholder="Fetched Trade / Company Name"
+                    onChange={(e) => {
+                      const val = e.target.value;
+                      setNewPartyName(val);
+                      if (!newPartyCodeCustom) setNewPartyCode(val);
+                    }}
+                    placeholder="Fetched Trade / Display Name"
                     className="w-full rounded-lg border border-slate-300 px-3 py-1.5 font-bold text-slate-900"
                   />
+                </div>
+                <div className="grid grid-cols-2 gap-2">
+                  <div>
+                    <label className="block font-semibold text-slate-600 mb-0.5">
+                      Unique Party / Ledger ID *
+                    </label>
+                    <input
+                      required
+                      value={newPartyCode}
+                      onChange={(e) => {
+                        setNewPartyCode(e.target.value);
+                        setNewPartyCodeCustom(true);
+                      }}
+                      placeholder="Auto = Party Name (custom if duplicate)"
+                      className="w-full rounded-lg border border-indigo-200 bg-indigo-50/40 px-2.5 py-1.5 font-mono text-xs font-semibold text-slate-900"
+                    />
+                  </div>
+                  <div>
+                    <label className="block font-semibold text-slate-600 mb-0.5">
+                      Group Ledger Link (Optional Master Party)
+                    </label>
+                    <input
+                      list="existing-group-ledgers"
+                      value={newPartyGroupLedger}
+                      onChange={(e) => setNewPartyGroupLedger(e.target.value)}
+                      placeholder="Link 2+ ledgers to same party group"
+                      className="w-full rounded-lg border border-slate-300 px-2.5 py-1.5 text-xs text-slate-900"
+                    />
+                    <datalist id="existing-group-ledgers">
+                      {Array.from(
+                        new Set(
+                          parties
+                            .flatMap((p) => [p.group_ledger_name, p.name])
+                            .filter((x): x is string => Boolean(x && x.trim()))
+                        )
+                      ).map((g) => (
+                        <option key={g} value={g} />
+                      ))}
+                    </datalist>
+                  </div>
                 </div>
                 <div className="grid grid-cols-2 gap-2">
                   <div>
@@ -5248,7 +5481,9 @@ export function SalesInvoiceStudio({
                 </div>
 
                 <div>
-                  <label className="block font-semibold text-slate-600 mb-1">(alias) / SKU / Part No.</label>
+                  <label className="block font-semibold text-slate-600 mb-1">
+                    Unique SKU ID / Alias / Part No. * (Item Name can repeat; SKU must be unique)
+                  </label>
                   <input
                     value={newItemSku}
                     onChange={(e) => setNewItemSku(e.target.value.toUpperCase())}
@@ -5448,6 +5683,12 @@ export function SalesInvoiceStudio({
                           onChange={(e) => {
                             const h = e.target.value;
                             setNewItemHsn(h);
+                            const clean = extractCleanHsCode(h);
+                            const hsnHit = clean.length >= 4 ? lookupHsnByCode(clean) : null;
+                            if (hsnHit) {
+                              setNewItemHsnDesc(hsnHit.description);
+                              setNewItemGstRate(String(hsnHit.gstRate));
+                            }
                             const duty = suggestCustomDutyRateByHsn(h, newItemName);
                             setNewItemCustomDutyRate(String(duty.rate));
                             setNewItemCustomDutyRule(duty.rule);

@@ -51,6 +51,24 @@ export async function POST(request: Request) {
     const cleanExtra = Array.from(
       new Set(d.extraUnits.map((u) => u.trim().toUpperCase()).filter((u) => u && u !== d.unit.toUpperCase()))
     );
+    const normalizedSku = d.sku.trim().toUpperCase();
+
+    const existingItemsInEntity = await db
+      .select({ id: inventoryItems.id, sku: inventoryItems.sku, name: inventoryItems.name })
+      .from(inventoryItems)
+      .where(and(eq(inventoryItems.tenant_id, d.tenantId), eq(inventoryItems.entity_id, d.entityId)));
+
+    const duplicateSku = existingItemsInEntity.find(
+      (it) => it.sku.trim().toUpperCase() === normalizedSku
+    );
+    if (duplicateSku) {
+      return NextResponse.json(
+        {
+          error: `SKU ID "${normalizedSku}" already exists on item "${duplicateSku.name}". Item names can repeat, but each SKU ID must be unique.`,
+        },
+        { status: 409 }
+      );
+    }
 
     const item = await db.transaction(async (tx) => {
       const [created] = await tx
@@ -58,8 +76,8 @@ export async function POST(request: Request) {
         .values({
           tenant_id: d.tenantId,
           entity_id: d.entityId,
-          sku: d.sku.toUpperCase(),
-          name: d.name,
+          sku: normalizedSku,
+          name: d.name.trim(),
           hsn_code: d.hsnCode,
           gst_rate: d.gstRate.toFixed(2),
           gst_rate_history: JSON.stringify([

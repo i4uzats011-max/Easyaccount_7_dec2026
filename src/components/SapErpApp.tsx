@@ -374,13 +374,26 @@ export function SapErpApp({ initialData, initialSealedVouchers }: Props) {
     return { salesTotal, purchaseTotal, toCollect, toPay, cashClosing };
   }, [data.workspace?.vouchers, data.financials]);
 
-  // Combined Party Ledger across all linked companies (Master Company View)
+  // Combined Party Ledger across all linked companies & linked Group Ledgers (Master Company View)
   const combinedPartySummary = useMemo(() => {
     const vouchers = data.workspace?.vouchers ?? [];
+    const partyMetaByName = new Map<string, { partyCode: string; groupLedgerName: string }>();
+    for (const p of data.workspace?.partyProfiles ?? []) {
+      const k = p.name.trim().toLowerCase();
+      if (!partyMetaByName.has(k)) {
+        partyMetaByName.set(k, {
+          partyCode: p.party_code || p.name,
+          groupLedgerName: p.group_ledger_name || "",
+        });
+      }
+    }
+
     const map = new Map<
       string,
       {
         partyName: string;
+        partyCode: string;
+        groupLedgerName: string;
         totalSales: number;
         totalPurchases: number;
         netReceivable: number;
@@ -390,8 +403,11 @@ export function SapErpApp({ initialData, initialSealedVouchers }: Props) {
     >();
     for (const v of vouchers) {
       const name = (v.party_name || "Cash / General").trim();
+      const meta = partyMetaByName.get(name.toLowerCase());
       const row = map.get(name) ?? {
         partyName: name,
+        partyCode: meta?.partyCode || name,
+        groupLedgerName: meta?.groupLedgerName || "",
         totalSales: 0,
         totalPurchases: 0,
         netReceivable: 0,
@@ -412,7 +428,37 @@ export function SapErpApp({ initialData, initialSealedVouchers }: Props) {
       map.set(name, row);
     }
     return Array.from(map.values()).sort((a, b) => Math.abs(b.netReceivable) - Math.abs(a.netReceivable));
-  }, [data.workspace?.vouchers, entityMap]);
+  }, [data.workspace?.vouchers, data.workspace?.partyProfiles, entityMap]);
+
+  const linkedGroupSummary = useMemo(() => {
+    const groups = new Map<
+      string,
+      {
+        groupName: string;
+        ledgers: string[];
+        totalSales: number;
+        totalPurchases: number;
+        netReceivable: number;
+      }
+    >();
+    for (const row of combinedPartySummary) {
+      if (!row.groupLedgerName) continue;
+      const key = row.groupLedgerName.trim();
+      const existing = groups.get(key) ?? {
+        groupName: key,
+        ledgers: [],
+        totalSales: 0,
+        totalPurchases: 0,
+        netReceivable: 0,
+      };
+      existing.ledgers.push(row.partyName);
+      existing.totalSales += row.totalSales;
+      existing.totalPurchases += row.totalPurchases;
+      existing.netReceivable += row.netReceivable;
+      groups.set(key, existing);
+    }
+    return Array.from(groups.values());
+  }, [combinedPartySummary]);
 
   async function handleCreateTenant(e: React.FormEvent) {
     e.preventDefault();
@@ -1663,15 +1709,38 @@ export function SapErpApp({ initialData, initialSealedVouchers }: Props) {
                   <input
                     value={partyFilterLedger}
                     onChange={(e) => setPartyFilterLedger(e.target.value)}
-                    placeholder="Filter party name..."
+                    placeholder="Filter party, ID, or group..."
                     className="rounded-lg border border-slate-300 px-3 py-1.5 text-xs"
                   />
                 </div>
+                {linkedGroupSummary.length > 0 && (
+                  <div className="bg-indigo-50/60 border-b border-indigo-200 px-5 py-3">
+                    <div className="text-[11px] font-bold uppercase tracking-wide text-[#4c3cce] mb-2">
+                      Linked Party Group Consolidation (Independent Sub-Ledgers Combined)
+                    </div>
+                    <div className="grid grid-cols-1 md:grid-cols-3 gap-2.5">
+                      {linkedGroupSummary.map((g) => (
+                        <div key={g.groupName} className="rounded-lg border border-indigo-200 bg-white px-3 py-2 text-xs">
+                          <div className="font-bold text-slate-900">{g.groupName}</div>
+                          <div className="text-[10px] text-slate-500 mt-0.5">
+                            Linked Ledgers ({g.ledgers.length}): {g.ledgers.join(", ")}
+                          </div>
+                          <div className="mt-1 flex items-center justify-between font-mono text-[11px]">
+                            <span className="text-emerald-700">Sales ₹{fmt(g.totalSales)}</span>
+                            <span className="font-bold text-slate-900">
+                              Net ₹{fmt(Math.abs(g.netReceivable))} {g.netReceivable >= 0 ? "Dr" : "Cr"}
+                            </span>
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                )}
                 <div className="overflow-x-auto">
                   <table className="w-full text-xs">
                     <thead>
                       <tr className="bg-slate-50 border-b border-slate-200 text-slate-600 font-semibold text-left">
-                        <th className="py-2.5 px-4">Party Name</th>
+                        <th className="py-2.5 px-4">Party Name / Unique ID</th>
                         <th className="py-2.5 px-4">Linked Companies Used</th>
                         <th className="py-2.5 px-4 text-right">Entries</th>
                         <th className="py-2.5 px-4 text-right">Combined Sales</th>
@@ -1684,11 +1753,27 @@ export function SapErpApp({ initialData, initialSealedVouchers }: Props) {
                         .filter(
                           (r) =>
                             !partyFilterLedger.trim() ||
-                            r.partyName.toLowerCase().includes(partyFilterLedger.trim().toLowerCase())
+                            r.partyName.toLowerCase().includes(partyFilterLedger.trim().toLowerCase()) ||
+                            r.partyCode.toLowerCase().includes(partyFilterLedger.trim().toLowerCase()) ||
+                            r.groupLedgerName.toLowerCase().includes(partyFilterLedger.trim().toLowerCase())
                         )
                         .map((r) => (
-                          <tr key={r.partyName} className="hover:bg-slate-50">
-                            <td className="py-2.5 px-4 font-bold text-slate-900">{r.partyName}</td>
+                          <tr key={`${r.partyName}_${r.partyCode}`} className="hover:bg-slate-50">
+                            <td className="py-2.5 px-4 font-bold text-slate-900">
+                              <div>{r.partyName}</div>
+                              <div className="flex flex-wrap gap-1 mt-0.5 font-normal">
+                                {r.partyCode && r.partyCode !== r.partyName && (
+                                  <span className="rounded bg-slate-100 border border-slate-200 px-1.5 py-0.5 font-mono text-[10px] text-slate-600">
+                                    ID: {r.partyCode}
+                                  </span>
+                                )}
+                                {r.groupLedgerName && (
+                                  <span className="rounded bg-indigo-50 border border-indigo-200 px-1.5 py-0.5 text-[10px] text-[#4c3cce]">
+                                    Group: {r.groupLedgerName}
+                                  </span>
+                                )}
+                              </div>
+                            </td>
                             <td className="py-2.5 px-4">
                               <div className="flex flex-wrap gap-1">
                                 {Array.from(r.companies).map((cn) => (

@@ -74,6 +74,12 @@ interface SystemDiagnostics {
     posting_date: string;
     total_amount: string;
   }>;
+  authUsers?: Array<{
+    id: string;
+    email: string;
+    name: string | null;
+    created_at: string | null;
+  }>;
   services: Record<string, boolean>;
   commitTimestamp: string;
 }
@@ -163,10 +169,15 @@ export function DeveloperPortalPanel({
   const [createPassword, setCreatePassword] = useState("");
   const [createRole, setCreateRole] = useState("DEVELOPER");
 
-  // Local Refactor / Redo Audit checklist
+  // Local Refactor / Redo Audit checklist & inline delete confirmation (no browser popup blockers)
   const [refactorItems, setRefactorItems] = useState<RefactorItem[]>(DEFAULT_REFACTOR_ITEMS);
   const [newTaskModule, setNewTaskModule] = useState("");
   const [newTaskSummary, setNewTaskSummary] = useState("");
+  const [pendingDelete, setPendingDelete] = useState<{
+    action: "delete_voucher" | "delete_entity" | "delete_tenant" | "delete_auth_user";
+    id: string;
+    label: string;
+  } | null>(null);
 
   const loadPortal = useCallback(async () => {
     setLoading(true);
@@ -347,26 +358,21 @@ export function DeveloperPortalPanel({
     }
   }
 
-  async function handleDevDelete(action: "delete_voucher" | "delete_entity" | "delete_tenant", targetId: string, label: string) {
-    let confirmText = "";
-    if (action === "delete_tenant") {
-      const typed = window.prompt(`Type DELETE to permanently delete Tenant "${label}" and all its companies/vouchers:`);
-      if (typed !== "DELETE") return;
-      confirmText = "DELETE";
-    } else if (!window.confirm(`Permanently delete ${label}?`)) {
-      return;
-    }
+  async function confirmDevDelete() {
+    if (!pendingDelete) return;
+    const { action, id, label } = pendingDelete;
     setBusy(true);
     onError(null);
     try {
       const res = await fetch("/api/developer/portal", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ action, targetId, confirmText }),
+        body: JSON.stringify({ action, targetId: id }),
       });
       const json = await res.json();
       if (!res.ok) throw new Error(json.error ?? "Delete failed");
-      onNotify(`Deleted ${label} from PostgreSQL.`);
+      setPendingDelete(null);
+      onNotify(`Deleted "${label}" from PostgreSQL!`);
       await loadPortal();
       await onWorkspaceRefresh();
     } catch (err) {
@@ -604,45 +610,91 @@ export function DeveloperPortalPanel({
             </div>
           </div>
 
-          <div className="grid grid-cols-1 lg:grid-cols-2 gap-4 text-xs">
+          <div className="grid grid-cols-1 lg:grid-cols-3 gap-4 text-xs">
             {/* Companies & Tenants Cleanup */}
             <div className="space-y-2">
               <div className="font-bold text-slate-700 uppercase text-[11px]">
-                Tenants ({diagnostics.allTenants?.length ?? 0}) &amp; Companies ({diagnostics.entityAudit.length})
+                Groups ({diagnostics.allTenants?.length ?? 0}) &amp; Companies ({diagnostics.entityAudit.length})
               </div>
-              <div className="max-h-56 overflow-y-auto border border-slate-200 rounded-lg divide-y divide-slate-100">
-                {(diagnostics.allTenants ?? []).map((t) => (
-                  <div key={t.id} className="px-3 py-2 flex items-center justify-between gap-2 bg-slate-50/70">
-                    <div>
-                      <span className="font-bold text-slate-900">Group: {t.name}</span>{" "}
-                      <span className="font-mono text-slate-500">({t.code} • {t.base_currency})</span>
+              <div className="max-h-60 overflow-y-auto border border-slate-200 rounded-lg divide-y divide-slate-100">
+                {(diagnostics.allTenants ?? []).map((t) => {
+                  const isConfirming = pendingDelete?.id === t.id && pendingDelete.action === "delete_tenant";
+                  return (
+                    <div key={t.id} className="px-3 py-2 flex items-center justify-between gap-2 bg-slate-50/70">
+                      <div className="truncate">
+                        <span className="font-bold text-slate-900">Group: {t.name}</span>{" "}
+                        <span className="font-mono text-slate-500">({t.code} • {t.base_currency})</span>
+                      </div>
+                      {isConfirming ? (
+                        <div className="flex items-center gap-1 shrink-0">
+                          <button
+                            type="button"
+                            disabled={busy}
+                            onClick={confirmDevDelete}
+                            className="rounded bg-rose-600 px-2 py-0.5 text-white font-bold hover:bg-rose-700"
+                          >
+                            Confirm
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setPendingDelete(null)}
+                            className="rounded border border-slate-300 bg-white px-2 py-0.5 text-slate-700"
+                          >
+                            No
+                          </button>
+                        </div>
+                      ) : (
+                        <button
+                          type="button"
+                          disabled={busy}
+                          onClick={() => setPendingDelete({ action: "delete_tenant", id: t.id, label: t.name })}
+                          className="shrink-0 rounded border border-rose-200 bg-white px-2 py-0.5 text-rose-600 font-semibold hover:bg-rose-50"
+                        >
+                          Delete Group
+                        </button>
+                      )}
                     </div>
-                    <button
-                      type="button"
-                      disabled={busy}
-                      onClick={() => handleDevDelete("delete_tenant", t.id, t.name)}
-                      className="rounded border border-rose-200 bg-white px-2 py-0.5 text-rose-600 font-semibold hover:bg-rose-50"
-                    >
-                      Delete Group
-                    </button>
-                  </div>
-                ))}
-                {diagnostics.entityAudit.map((ea) => (
-                  <div key={ea.id} className="px-3 py-2 flex items-center justify-between gap-2">
-                    <div>
-                      <span className="font-semibold text-slate-800">{ea.name}</span>{" "}
-                      <span className="font-mono text-slate-500">({ea.code} • {ea.primaryCurrency})</span>
+                  );
+                })}
+                {diagnostics.entityAudit.map((ea) => {
+                  const isConfirming = pendingDelete?.id === ea.id && pendingDelete.action === "delete_entity";
+                  return (
+                    <div key={ea.id} className="px-3 py-2 flex items-center justify-between gap-2">
+                      <div className="truncate">
+                        <span className="font-semibold text-slate-800">{ea.name}</span>{" "}
+                        <span className="font-mono text-slate-500">({ea.code} • {ea.primaryCurrency})</span>
+                      </div>
+                      {isConfirming ? (
+                        <div className="flex items-center gap-1 shrink-0">
+                          <button
+                            type="button"
+                            disabled={busy}
+                            onClick={confirmDevDelete}
+                            className="rounded bg-rose-600 px-2 py-0.5 text-white font-bold hover:bg-rose-700"
+                          >
+                            Confirm
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setPendingDelete(null)}
+                            className="rounded border border-slate-300 bg-white px-2 py-0.5 text-slate-700"
+                          >
+                            No
+                          </button>
+                        </div>
+                      ) : (
+                        <button
+                          type="button"
+                          disabled={busy}
+                          onClick={() => setPendingDelete({ action: "delete_entity", id: ea.id, label: ea.name })}
+                          className="shrink-0 rounded border border-rose-200 px-2 py-0.5 text-rose-600 font-semibold hover:bg-rose-50"
+                        >
+                          Delete Co
+                        </button>
+                      )}
                     </div>
-                    <button
-                      type="button"
-                      disabled={busy}
-                      onClick={() => handleDevDelete("delete_entity", ea.id, ea.name)}
-                      className="rounded border border-rose-200 px-2 py-0.5 text-rose-600 font-semibold hover:bg-rose-50"
-                    >
-                      Delete Co
-                    </button>
-                  </div>
-                ))}
+                  );
+                })}
               </div>
             </div>
 
@@ -651,28 +703,105 @@ export function DeveloperPortalPanel({
               <div className="font-bold text-slate-700 uppercase text-[11px]">
                 Recent Vouchers ({diagnostics.recentVouchers?.length ?? 0})
               </div>
-              <div className="max-h-56 overflow-y-auto border border-slate-200 rounded-lg divide-y divide-slate-100">
-                {(diagnostics.recentVouchers ?? []).map((v) => (
-                  <div key={v.id} className="px-3 py-2 flex items-center justify-between gap-2">
-                    <div className="truncate">
-                      <span className="font-mono font-bold text-slate-900">{v.voucher_number}</span>{" "}
-                      <span className="text-slate-600">({v.voucher_type}) • {v.party_name || "Cash"}</span>
-                      <div className="text-[10px] text-slate-500 font-mono">
-                        {v.posting_date} • ₹{Number(v.total_amount || 0).toLocaleString("en-IN")}
+              <div className="max-h-60 overflow-y-auto border border-slate-200 rounded-lg divide-y divide-slate-100">
+                {(diagnostics.recentVouchers ?? []).map((v) => {
+                  const isConfirming = pendingDelete?.id === v.id && pendingDelete.action === "delete_voucher";
+                  return (
+                    <div key={v.id} className="px-3 py-2 flex items-center justify-between gap-2">
+                      <div className="truncate">
+                        <span className="font-mono font-bold text-slate-900">{v.voucher_number}</span>{" "}
+                        <span className="text-slate-600">({v.voucher_type}) • {v.party_name || "Cash"}</span>
+                        <div className="text-[10px] text-slate-500 font-mono">
+                          {v.posting_date} • ₹{Number(v.total_amount || 0).toLocaleString("en-IN")}
+                        </div>
                       </div>
+                      {isConfirming ? (
+                        <div className="flex items-center gap-1 shrink-0">
+                          <button
+                            type="button"
+                            disabled={busy}
+                            onClick={confirmDevDelete}
+                            className="rounded bg-rose-600 px-2 py-0.5 text-white font-bold hover:bg-rose-700"
+                          >
+                            Confirm
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setPendingDelete(null)}
+                            className="rounded border border-slate-300 bg-white px-2 py-0.5 text-slate-700"
+                          >
+                            No
+                          </button>
+                        </div>
+                      ) : (
+                        <button
+                          type="button"
+                          disabled={busy}
+                          onClick={() => setPendingDelete({ action: "delete_voucher", id: v.id, label: v.voucher_number })}
+                          className="shrink-0 rounded border border-rose-200 px-2 py-0.5 text-rose-600 font-semibold hover:bg-rose-50"
+                        >
+                          Delete
+                        </button>
+                      )}
                     </div>
-                    <button
-                      type="button"
-                      disabled={busy}
-                      onClick={() => handleDevDelete("delete_voucher", v.id, v.voucher_number)}
-                      className="shrink-0 rounded border border-rose-200 px-2 py-0.5 text-rose-600 font-semibold hover:bg-rose-50"
-                    >
-                      Delete
-                    </button>
-                  </div>
-                ))}
+                  );
+                })}
                 {(diagnostics.recentVouchers ?? []).length === 0 && (
                   <div className="px-3 py-4 text-center text-slate-500">No vouchers found.</div>
+                )}
+              </div>
+            </div>
+
+            {/* Workspace User Logins Cleanup (neon_auth.user) */}
+            <div className="space-y-2">
+              <div className="font-bold text-slate-700 uppercase text-[11px]">
+                Workspace User Logins ({diagnostics.authUsers?.length ?? 0})
+              </div>
+              <div className="max-h-60 overflow-y-auto border border-slate-200 rounded-lg divide-y divide-slate-100">
+                {(diagnostics.authUsers ?? []).map((u) => {
+                  const isConfirming = pendingDelete?.id === u.id && pendingDelete.action === "delete_auth_user";
+                  return (
+                    <div key={u.id} className="px-3 py-2 flex items-center justify-between gap-2">
+                      <div className="truncate">
+                        <div className="font-mono font-bold text-slate-900 truncate">{u.email}</div>
+                        <div className="text-[10px] text-slate-500">
+                          {u.name || "User"}
+                          {u.created_at ? ` • ${new Date(u.created_at).toLocaleDateString()}` : ""}
+                        </div>
+                      </div>
+                      {isConfirming ? (
+                        <div className="flex items-center gap-1 shrink-0">
+                          <button
+                            type="button"
+                            disabled={busy}
+                            onClick={confirmDevDelete}
+                            className="rounded bg-rose-600 px-2 py-0.5 text-white font-bold hover:bg-rose-700"
+                          >
+                            Confirm
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setPendingDelete(null)}
+                            className="rounded border border-slate-300 bg-white px-2 py-0.5 text-slate-700"
+                          >
+                            No
+                          </button>
+                        </div>
+                      ) : (
+                        <button
+                          type="button"
+                          disabled={busy}
+                          onClick={() => setPendingDelete({ action: "delete_auth_user", id: u.id, label: u.email })}
+                          className="shrink-0 rounded border border-rose-200 px-2 py-0.5 text-rose-600 font-semibold hover:bg-rose-50"
+                        >
+                          Delete Login
+                        </button>
+                      )}
+                    </div>
+                  );
+                })}
+                {(diagnostics.authUsers ?? []).length === 0 && (
+                  <div className="px-3 py-4 text-center text-slate-500">No workspace logins found.</div>
                 )}
               </div>
             </div>

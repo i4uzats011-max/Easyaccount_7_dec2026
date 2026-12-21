@@ -1,17 +1,27 @@
 import crypto from "crypto";
 import { NextResponse, connection } from "next/server";
 import { cookies } from "next/headers";
-import { asc, desc, eq, sql } from "drizzle-orm";
+import { asc, desc, eq, inArray, sql } from "drizzle-orm";
 import {
+  bankSuspenseEntries,
   chartOfAccounts,
+  cloudStorageConnections,
+  costCenters,
   db,
   developerCredentials,
   entities,
   inventoryItems,
+  inventoryMovements,
   journalLines,
+  manufacturingBoms,
+  manufacturingOrders,
   mlModelRegistry,
   partyProfiles,
+  payrollRuns,
+  tdsChallans,
+  tenantMembers,
   tenants,
+  voucherAttachments,
   vouchers,
 } from "@/db";
 import { ensureTenantAccess } from "@/lib/accounting";
@@ -134,6 +144,7 @@ async function collectSystemDiagnostics(tenantId: string | null) {
     allEntities,
     allTenants,
     recentVouchers,
+    authUsersRes,
   ] = await Promise.all([
     db.select({ c: sql<number>`COUNT(*)::int` }).from(tenants),
     db.select({ c: sql<number>`COUNT(*)::int` }).from(entities),
@@ -197,6 +208,11 @@ async function collectSystemDiagnostics(tenantId: string | null) {
     )
       .orderBy(desc(vouchers.created_at))
       .limit(35),
+    db
+      .execute(
+        sql`SELECT id, email, name, "createdAt" AS created_at FROM neon_auth."user" ORDER BY "createdAt" DESC LIMIT 40`
+      )
+      .catch(() => ({ rows: [] })),
   ]);
 
   const entityAudit = allEntities.map((ent) => {
@@ -235,6 +251,12 @@ async function collectSystemDiagnostics(tenantId: string | null) {
     entityAudit,
     allTenants,
     recentVouchers,
+    authUsers: authUsersRes.rows as Array<{
+      id: string;
+      email: string;
+      name: string | null;
+      created_at: string | null;
+    }>,
     services: {
       postgres: true,
       neonAuth: Boolean(process.env.NEON_AUTH_BASE_URL && process.env.NEON_AUTH_COOKIE_SECRET),
@@ -530,31 +552,137 @@ export async function POST(request: Request) {
   }
 
   if (body.action === "delete_voucher" && body.targetId) {
-    await db.delete(journalLines).where(eq(journalLines.voucher_id, body.targetId));
-    const [deleted] = await db
-      .delete(vouchers)
-      .where(eq(vouchers.id, body.targetId))
-      .returning({ id: vouchers.id, voucher_number: vouchers.voucher_number });
-    return NextResponse.json({ ok: true, deleted });
+    try {
+      const deleted = await db.transaction(async (tx) => {
+        await tx.delete(voucherAttachments).where(eq(voucherAttachments.voucher_id, body.targetId!));
+        await tx
+          .update(bankSuspenseEntries)
+          .set({ reconciled_voucher_id: null })
+          .where(eq(bankSuspenseEntries.reconciled_voucher_id, body.targetId!));
+        await tx
+          .update(inventoryMovements)
+          .set({ voucher_id: null })
+          .where(eq(inventoryMovements.voucher_id, body.targetId!));
+        await tx
+          .update(manufacturingOrders)
+          .set({ voucher_id: null })
+          .where(eq(manufacturingOrders.voucher_id, body.targetId!));
+        await tx
+          .update(payrollRuns)
+          .set({ voucher_id: null })
+          .where(eq(payrollRuns.voucher_id, body.targetId!));
+        await tx.delete(journalLines).where(eq(journalLines.voucher_id, body.targetId!));
+        const [v] = await tx
+          .delete(vouchers)
+          .where(eq(vouchers.id, body.targetId!))
+          .returning({ id: vouchers.id, voucher_number: vouchers.voucher_number });
+        return v;
+      });
+      return NextResponse.json({ ok: true, deleted });
+    } catch (err) {
+      return NextResponse.json(
+        { error: err instanceof Error ? err.message : "Failed to delete voucher" },
+        { status: 500 }
+      );
+    }
   }
 
   if (body.action === "delete_entity" && body.targetId) {
-    const [deleted] = await db
-      .delete(entities)
-      .where(eq(entities.id, body.targetId))
-      .returning({ id: entities.id, name: entities.name });
-    return NextResponse.json({ ok: true, deleted });
+    try {
+      const deleted = await db.transaction(async (tx) => {
+        const entityId = body.targetId!;
+        const coaRows = await tx
+          .select({ id: chartOfAccounts.id })
+          .from(chartOfAccounts)
+          .where(eq(chartOfAccounts.entity_id, entityId));
+        const coaIds = coaRows.map((c) => c.id);
+
+        if (coaIds.length > 0) {
+          await tx.delete(journalLines).where(inArray(journalLines.account_id, coaIds));
+        }
+        await tx.delete(journalLines).where(eq(journalLines.entity_id, entityId));
+        await tx.delete(voucherAttachments).where(eq(voucherAttachments.entity_id, entityId));
+        await tx.delete(bankSuspenseEntries).where(eq(bankSuspenseEntries.entity_id, entityId));
+        await tx.delete(inventoryMovements).where(eq(inventoryMovements.entity_id, entityId));
+        await tx.delete(manufacturingOrders).where(eq(manufacturingOrders.entity_id, entityId));
+        await tx.delete(manufacturingBoms).where(eq(manufacturingBoms.entity_id, entityId));
+        await tx.delete(payrollRuns).where(eq(payrollRuns.entity_id, entityId));
+        await tx.delete(tdsChallans).where(eq(tdsChallans.entity_id, entityId));
+        await tx
+          .update(vouchers)
+          .set({ counterparty_entity_id: null })
+          .where(eq(vouchers.counterparty_entity_id, entityId));
+        await tx.delete(vouchers).where(eq(vouchers.entity_id, entityId));
+        await tx.delete(partyProfiles).where(eq(partyProfiles.entity_id, entityId));
+        await tx.delete(inventoryItems).where(eq(inventoryItems.entity_id, entityId));
+        await tx.delete(costCenters).where(eq(costCenters.entity_id, entityId));
+        await tx.delete(chartOfAccounts).where(eq(chartOfAccounts.entity_id, entityId));
+        const [ent] = await tx
+          .delete(entities)
+          .where(eq(entities.id, entityId))
+          .returning({ id: entities.id, name: entities.name });
+        return ent;
+      });
+      return NextResponse.json({ ok: true, deleted });
+    } catch (err) {
+      return NextResponse.json(
+        { error: err instanceof Error ? err.message : "Failed to delete company" },
+        { status: 500 }
+      );
+    }
   }
 
   if (body.action === "delete_tenant" && body.targetId) {
-    if (body.confirmText !== "DELETE") {
-      return NextResponse.json({ error: 'Type "DELETE" to confirm tenant removal.' }, { status: 400 });
+    try {
+      const deleted = await db.transaction(async (tx) => {
+        const tId = body.targetId!;
+        await tx.delete(journalLines).where(eq(journalLines.tenant_id, tId));
+        await tx.delete(voucherAttachments).where(eq(voucherAttachments.tenant_id, tId));
+        await tx.delete(bankSuspenseEntries).where(eq(bankSuspenseEntries.tenant_id, tId));
+        await tx.delete(inventoryMovements).where(eq(inventoryMovements.tenant_id, tId));
+        await tx.delete(manufacturingOrders).where(eq(manufacturingOrders.tenant_id, tId));
+        await tx.delete(manufacturingBoms).where(eq(manufacturingBoms.tenant_id, tId));
+        await tx.delete(payrollRuns).where(eq(payrollRuns.tenant_id, tId));
+        await tx.delete(tdsChallans).where(eq(tdsChallans.tenant_id, tId));
+        await tx.delete(vouchers).where(eq(vouchers.tenant_id, tId));
+        await tx.delete(partyProfiles).where(eq(partyProfiles.tenant_id, tId));
+        await tx.delete(inventoryItems).where(eq(inventoryItems.tenant_id, tId));
+        await tx.delete(costCenters).where(eq(costCenters.tenant_id, tId));
+        await tx.delete(chartOfAccounts).where(eq(chartOfAccounts.tenant_id, tId));
+        await tx.delete(cloudStorageConnections).where(eq(cloudStorageConnections.tenant_id, tId));
+        await tx.delete(tenantMembers).where(eq(tenantMembers.tenant_id, tId));
+        await tx.delete(entities).where(eq(entities.tenant_id, tId));
+        const [ten] = await tx
+          .delete(tenants)
+          .where(eq(tenants.id, tId))
+          .returning({ id: tenants.id, name: tenants.name });
+        return ten;
+      });
+      return NextResponse.json({ ok: true, deleted });
+    } catch (err) {
+      return NextResponse.json(
+        { error: err instanceof Error ? err.message : "Failed to delete tenant group" },
+        { status: 500 }
+      );
     }
-    const [deleted] = await db
-      .delete(tenants)
-      .where(eq(tenants.id, body.targetId))
-      .returning({ id: tenants.id, name: tenants.name });
-    return NextResponse.json({ ok: true, deleted });
+  }
+
+  if (body.action === "delete_auth_user" && body.targetId) {
+    try {
+      const targetUserId = body.targetId;
+      await db.transaction(async (tx) => {
+        await tx.delete(tenantMembers).where(eq(tenantMembers.user_id, targetUserId));
+        await tx.execute(sql`DELETE FROM neon_auth.session WHERE "userId"::text = ${targetUserId}`);
+        await tx.execute(sql`DELETE FROM neon_auth.account WHERE "userId"::text = ${targetUserId}`);
+        await tx.execute(sql`DELETE FROM neon_auth."user" WHERE id::text = ${targetUserId}`);
+      });
+      return NextResponse.json({ ok: true, deletedId: targetUserId });
+    } catch (err) {
+      return NextResponse.json(
+        { error: err instanceof Error ? err.message : "Failed to delete user login" },
+        { status: 500 }
+      );
+    }
   }
 
   if (body.action === "export_tenant_json") {

@@ -1,6 +1,7 @@
 import { NextResponse, connection } from "next/server";
 import { requireSessionUser } from "@/lib/auth/server";
 import { callGstinApi } from "@/lib/gst";
+import { lookupHsnByCode } from "@/lib/hsn-catalog";
 import { predictHsnLocally } from "@/lib/hsn-ml";
 
 export async function GET(request: Request) {
@@ -10,14 +11,17 @@ export async function GET(request: Request) {
 
   const url = new URL(request.url);
   const query = (url.searchParams.get("q") ?? "").trim();
+  const mode = url.searchParams.get("mode") ?? "local";
   if (!query) {
-    return NextResponse.json({ error: "q (item description) is required" }, { status: 400 });
+    return NextResponse.json({ error: "q (item description or HSN code) is required" }, { status: 400 });
   }
 
-  const localPredictions = predictHsnLocally(query, 5);
+  const isNumericCode = /^\d{2,8}$/.test(query);
+  const codeMatch = isNumericCode ? lookupHsnByCode(query) : null;
+  const localPredictions = codeMatch ? [codeMatch, ...predictHsnLocally(codeMatch.description, 4)] : predictHsnLocally(query, 5);
 
   let remoteMatches: Array<{ hsn: string; description: string; source: "GSTINAPI_HSN" }> = [];
-  if (process.env.GSTIN_API_KEY) {
+  if (mode === "api" && process.env.GSTIN_API_KEY) {
     const remote = await callGstinApi(
       `/v1/hsn/search?q=${encodeURIComponent(query)}`,
       "GET"
@@ -36,6 +40,7 @@ export async function GET(request: Request) {
 
   return NextResponse.json({
     query,
+    mode,
     suggestions: localPredictions,
     officialHsnResults: remoteMatches,
   });

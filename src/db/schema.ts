@@ -332,6 +332,8 @@ export const partyProfiles = pgTable("party_profiles", {
     .references(() => tenants.id, { onDelete: "cascade" }),
   entity_id: uuid("entity_id").references(() => entities.id, { onDelete: "set null" }),
   party_type: text("party_type").notNull().default("CUSTOMER"), // CUSTOMER | VENDOR | BOTH | LOAN_LENDER | LOAN_BORROWER | FIXED_ASSET | BANK_ACCOUNT | EXPENSE_HEAD
+  party_code: text("party_code").notNull().default(""),
+  group_ledger_name: text("group_ledger_name").notNull().default(""),
   name: text("name").notNull(),
   pan: text("pan").default(""),
   gstin: text("gstin").default(""),

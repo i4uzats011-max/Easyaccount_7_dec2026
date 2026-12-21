@@ -315,3 +315,60 @@ export function resolveMlHsCode(input: {
   }
   return { hsn: "8471", gstRate: 18, confidence: 0.25, fromSource: "DEFAULT" };
 }
+
+const HSN_CHAPTER_DESCRIPTIONS: Record<string, { description: string; gstRate: number; type: "GOODS" | "SERVICES" }> = {
+  "30": { description: "Pharmaceutical Products & Medicaments", gstRate: 12, type: "GOODS" },
+  "39": { description: "Plastics & Articles Thereof (Household, Vases, Containers)", gstRate: 18, type: "GOODS" },
+  "44": { description: "Wood & Articles of Wood; Wood Charcoal", gstRate: 18, type: "GOODS" },
+  "48": { description: "Paper & Paperboard; Articles of Paper Pulp", gstRate: 18, type: "GOODS" },
+  "52": { description: "Cotton, Cotton Yarn & Woven Fabrics", gstRate: 5, type: "GOODS" },
+  "68": { description: "Articles of Stone, Plaster, Cement, Mica & Decorative Stone", gstRate: 18, type: "GOODS" },
+  "72": { description: "Iron & Steel Primary Forms, Coils & Rods", gstRate: 18, type: "GOODS" },
+  "73": { description: "Articles of Iron or Steel (Pipes, Fasteners, Fabrication)", gstRate: 18, type: "GOODS" },
+  "83": { description: "Miscellaneous Articles of Base Metal (Locks, Door Fittings, Hardware)", gstRate: 18, type: "GOODS" },
+  "84": { description: "Machinery, Mechanical Appliances, Computers & Parts", gstRate: 18, type: "GOODS" },
+  "85": { description: "Electrical Machinery, Lighting Equipment, Audio/Video & Parts", gstRate: 18, type: "GOODS" },
+  "87": { description: "Motor Vehicles, Auto Parts & Accessories", gstRate: 28, type: "GOODS" },
+  "90": { description: "Optical, Measuring, Medical & Surgical Instruments", gstRate: 18, type: "GOODS" },
+  "94": { description: "Furniture, Door Parts, Prefab Buildings & Lamps/Lighting", gstRate: 18, type: "GOODS" },
+  "99": { description: "Services (Consulting, IT, Freight, Agency & Job Work)", gstRate: 18, type: "SERVICES" },
+};
+
+/**
+ * Instant client/server lookup of HSN / SAC Description + default GST Rate from entered code (0 API calls).
+ */
+export function lookupHsnByCode(rawCode: string): HsnPrediction | null {
+  const digits = extractCleanHsCode(rawCode);
+  if (digits.length < 2) return null;
+
+  const exactOrPrefix =
+    HSN_CORPUS.find((e) => extractCleanHsCode(e.hsn) === digits) ??
+    HSN_CORPUS.find((e) => digits.startsWith(extractCleanHsCode(e.hsn)) && extractCleanHsCode(e.hsn).length >= 4) ??
+    HSN_CORPUS.find((e) => extractCleanHsCode(e.hsn).startsWith(digits) && digits.length >= 4);
+
+  if (exactOrPrefix) {
+    return {
+      hsn: digits,
+      description: exactOrPrefix.description,
+      gstRate: exactOrPrefix.gstRate,
+      type: exactOrPrefix.type,
+      confidence: 0.95,
+      source: "ML_CLASSIFIER",
+    };
+  }
+
+  const chapter = digits.slice(0, 2);
+  const chMeta = HSN_CHAPTER_DESCRIPTIONS[chapter];
+  if (chMeta) {
+    return {
+      hsn: digits,
+      description: `HSN Ch.${chapter}: ${chMeta.description}`,
+      gstRate: chMeta.gstRate,
+      type: chMeta.type,
+      confidence: 0.72,
+      source: "ML_CLASSIFIER",
+    };
+  }
+
+  return null;
+}
