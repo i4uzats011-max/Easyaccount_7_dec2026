@@ -440,6 +440,18 @@ export const manufacturingOrders = pgTable("manufacturing_orders", {
   created_at: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
 });
 
+export const developerCredentials = pgTable("developer_credentials", {
+  id: uuid("id").defaultRandom().primaryKey(),
+  dev_id: text("dev_id").notNull().unique(),
+  display_name: text("display_name").notNull().default("Lead Developer"),
+  password_hash: text("password_hash").notNull(),
+  role: text("role").notNull().default("LEAD_DEVELOPER"),
+  is_active: boolean("is_active").notNull().default(true),
+  last_login_at: timestamp("last_login_at", { withTimezone: true }),
+  created_at: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  updated_at: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+});
+
 export type Tenant = typeof tenants.$inferSelect;
 export type Entity = typeof entities.$inferSelect;
 export type TenantMember = typeof tenantMembers.$inferSelect;
@@ -458,3 +470,4 @@ export type MlModelRecord = typeof mlModelRegistry.$inferSelect;
 export type BankSuspenseEntry = typeof bankSuspenseEntries.$inferSelect;
 export type ManufacturingBom = typeof manufacturingBoms.$inferSelect;
 export type ManufacturingOrder = typeof manufacturingOrders.$inferSelect;
+export type DeveloperCredential = typeof developerCredentials.$inferSelect;

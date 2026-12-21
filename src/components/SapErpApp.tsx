@@ -10,6 +10,7 @@ import {
   Building2,
   CheckCircle2,
   Cloud,
+  Code2,
   Database,
   Factory,
   FileSpreadsheet,
@@ -55,6 +56,7 @@ import type {
 import { authClient } from "@/lib/auth/client";
 import { parseEntityFeatures } from "@/lib/features";
 import { AdminControlPanel } from "./AdminControlPanel";
+import { DeveloperPortalPanel } from "./DeveloperPortalPanel";
 import { LiveVouchersFeed } from "./LiveVouchersFeed";
 import { SalesInvoiceStudio } from "./SalesInvoiceStudio";
 import {
@@ -93,7 +95,8 @@ type TabId =
   | "byos"
   | "ml"
   | "ai"
-  | "admin";
+  | "admin"
+  | "developer";
 
 interface WorkspacePayload {
   user: { id: string; email?: string | null; name?: string | null };
@@ -844,10 +847,11 @@ export function SapErpApp({ initialData, initialSealedVouchers }: Props) {
     {
       title: "BUSINESS & CLOUD",
       items: [
-        { id: "entities", label: "Companies & Link", icon: Building2 },
+        { id: "entities", label: "Companies & F11 Features", icon: Building2 },
         { id: "byos", label: "Google Drive & Cloud", icon: Cloud },
         { id: "ai", label: "AI Copilot & ML", icon: Sparkles },
         ...(data.access?.role === "MASTER_ADMIN" ? [{ id: "admin" as const, label: "Admin Control", icon: Sliders }] : []),
+        { id: "developer", label: "Developer Portal", icon: Code2 },
       ],
     },
   ];
@@ -2504,6 +2508,15 @@ export function SapErpApp({ initialData, initialSealedVouchers }: Props) {
                 onError={setErrorBanner}
               />
             </div>
+          )}
+
+          {activeTab === "developer" && (
+            <DeveloperPortalPanel
+              tenantId={data.activeTenant.id}
+              onWorkspaceRefresh={() => reloadWorkspace()}
+              onNotify={setStatusBanner}
+              onError={setErrorBanner}
+            />
           )}
 
           {/* Realtime Live Voucher Sync Footer Widget */}
