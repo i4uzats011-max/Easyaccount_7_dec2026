@@ -159,25 +159,29 @@ export async function lookupGstin(rawGstin: string): Promise<GstinLookupResult> 
     }
 
     const pradr = (payload.pradr as Record<string, unknown> | undefined) ?? {};
-    const addrObj = (pradr.addr as Record<string, unknown> | undefined) ?? {};
-    const formattedAddr =
+    const addrObj =
+      (payload.address_details as Record<string, unknown> | undefined) ??
+      (pradr.addr as Record<string, unknown> | undefined) ??
+      {};
+    const rawAddr =
       (pradr.adr as string) ||
       (payload.address as string) ||
       (payload.fullAddress as string) ||
       (payload.principalAddress as string) ||
       [
-        addrObj.flno,
-        addrObj.bno,
-        addrObj.bnm,
-        addrObj.st,
-        addrObj.loc,
+        addrObj.flno ?? addrObj.floor,
+        addrObj.bno ?? addrObj.building_number,
+        addrObj.bnm ?? addrObj.building_name,
+        addrObj.st ?? addrObj.street,
+        addrObj.loc ?? addrObj.locality,
         addrObj.city,
-        addrObj.dst,
-        addrObj.stcd,
-        addrObj.pncd,
+        addrObj.dst ?? addrObj.district,
+        addrObj.stcd ?? addrObj.state,
+        addrObj.pncd ?? addrObj.pincode,
       ]
         .filter((x) => typeof x === "string" && x.trim().length > 0)
         .join(", ");
+    const formattedAddr = rawAddr.replace(/[\s,]+$/, "").trim();
     const sc = gstin.slice(0, 2);
     const pinFromAddr = formattedAddr.match(/\b[1-9][0-9]{5}\b/)?.[0] || "";
 
@@ -199,15 +203,25 @@ export async function lookupGstin(rawGstin: string): Promise<GstinLookupResult> 
       stateCode: sc,
       stateName:
         (addrObj.stcd as string) ||
+        (addrObj.state as string) ||
         (payload.state as string) ||
         (payload.stateName as string) ||
         STATE_NAMES[sc] ||
         "",
-      taxpayerType: (payload.dty as string) ?? (payload.taxpayerType as string) ?? "",
-      constitutionOfBusiness: (payload.ctb as string) ?? "",
-      regDate: (payload.rgdt as string) ?? "",
+      taxpayerType:
+        (payload.dty as string) ??
+        (payload.taxpayer_type as string) ??
+        (payload.taxpayerType as string) ??
+        "",
+      constitutionOfBusiness:
+        (payload.ctb as string) ?? (payload.business_constitution as string) ?? "",
+      regDate: (payload.rgdt as string) ?? (payload.registration_date as string) ?? "",
       address: formattedAddr || "",
-      pincode: (addrObj.pncd as string) || (payload.pincode as string) || pinFromAddr,
+      pincode:
+        (addrObj.pncd as string) ||
+        (addrObj.pincode as string) ||
+        (payload.pincode as string) ||
+        pinFromAddr,
       raw: data,
     };
   } catch (err) {

@@ -680,6 +680,7 @@ export function SalesInvoiceStudio({
   const [newPartyGstin, setNewPartyGstin] = useState("");
   const [newPartyGstStatus, setNewPartyGstStatus] = useState("");
   const [newPartyTaxpayerType, setNewPartyTaxpayerType] = useState("");
+  const [partyGstinHint, setPartyGstinHint] = useState<{ ok: boolean; text: string } | null>(null);
   const [newPartyAddress, setNewPartyAddress] = useState("");
   const [newPartyState, setNewPartyState] = useState("");
   const [newPartyPincode, setNewPartyPincode] = useState("");
@@ -1053,7 +1054,7 @@ export function SalesInvoiceStudio({
     setPartyDropdownOpen(false);
   }
 
-  async function suggestHsnForRow(row: InvoiceItemRow) {
+  async function suggestHsnForRow(row: InvoiceItemRow, mode: "local" | "api" = "local") {
     const queryText = row.description.trim() || (primaryGroupAccounts.find((a) => a.id === resolvedMainLedgerId)?.name ?? "").trim();
     if (!queryText) {
       onError("Enter Item Name or select Sales Head first to auto-suggest HSN & GST rate.");
@@ -1062,7 +1063,7 @@ export function SalesInvoiceStudio({
     setBusy(true);
     onError(null);
     try {
-      const res = await fetch(`/api/gst/hsn-suggest?q=${encodeURIComponent(queryText)}`);
+      const res = await fetch(`/api/gst/hsn-suggest?q=${encodeURIComponent(queryText)}&mode=${mode}`);
       const json = await res.json();
       const top = json.suggestions?.[0] ?? json.suggestion;
       if (top) {
@@ -1076,12 +1077,12 @@ export function SalesInvoiceStudio({
           customDutyRate: String(duty.rate),
           manualHsn: false,
         });
-        onStatus(`ML Prefilled HS Code ${hsn} (${gst}% GST, Custom Duty ${duty.rate}%)`);
+        onStatus(`${mode === "api" ? "API Key" : "Auto-Fetch"} HSN ${hsn} (${gst}% GST, Custom Duty ${duty.rate}%)`);
       }
     } catch {
       const local = resolveMlHsCode({ itemDescription: queryText, salesHeadName: queryText });
       updateRow(row.id, { hsnCode: local.hsn, gstRate: String(local.gstRate), manualHsn: false });
-      onStatus(`ML Prefilled HS Code ${local.hsn}`);
+      onStatus(`Auto-Fetch HS Code ${local.hsn}`);
     } finally {
       setBusy(false);
     }
@@ -1123,25 +1124,30 @@ export function SalesInvoiceStudio({
     }
   }
 
-  async function handleFetchPartyByGstin(gstinOverride?: string, mode: "local" | "api" = "api") {
+  async function handleFetchPartyByGstin(gstinOverride?: string, mode: "local" | "api" = "local") {
     const clean = (gstinOverride ?? newPartyGstin).trim().toUpperCase();
     if (clean.length !== 15) {
-      onError("Enter valid 15-character GSTIN.");
+      const msg = "Enter valid 15-character GSTIN.";
+      setPartyGstinHint({ ok: false, text: msg });
+      onError(msg);
       return;
     }
     setNewPartyPan(clean.slice(2, 12));
     setBusy(true);
+    setPartyGstinHint(null);
     onError(null);
     try {
       const res = await fetch(`/api/gst/lookup?gstin=${encodeURIComponent(clean)}&mode=${mode}`);
       const json = await res.json();
+      const srcUpper = String(json.source || "").toUpperCase();
+      const isCacheHit = srcUpper.includes("CACHE");
       const trade = (json.tradeName as string) || (json.legalName as string) || "";
       const legal = (json.legalName as string) || "";
-      if (trade && (mode === "api" || json.source === "db_cache" || !newPartyName.trim())) {
+      if (trade && (mode === "api" || isCacheHit || !newPartyName.trim())) {
         setNewPartyName(trade);
         if (!newPartyCodeCustom) setNewPartyCode(trade);
       }
-      if (legal && (mode === "api" || json.source === "db_cache" || !newPartyLegalName.trim())) {
+      if (legal && (mode === "api" || isCacheHit || !newPartyLegalName.trim())) {
         setNewPartyLegalName(legal);
       }
       if (json.status) setNewPartyGstStatus(String(json.status));
@@ -1150,19 +1156,26 @@ export function SalesInvoiceStudio({
       if (json.stateName) setNewPartyState(String(json.stateName));
       if (json.pincode) setNewPartyPincode(String(json.pincode));
       if (json.pan) setNewPartyPan(String(json.pan));
-      if (mode === "local") {
-        onStatus(
-          json.source === "db_cache"
-            ? `Zero-Cost Local Cache Hit: "${trade || clean}" (${json.stateName || "GSTIN Valid"}). Click "Fetch GST Portal Details" if you want live portal refresh.`
-            : `Zero-Cost GSTIN Agent Verified Checksum • State: ${json.stateName || "India"} • PAN: ${json.pan || clean.slice(2, 12)}. Click "Fetch GST Portal Details" only if live API lookup needed.`
-        );
+
+      if (!res.ok || json.ok === false) {
+        const errMsg = String(json.error || "GSTIN lookup failed — PAN auto-filled from GSTIN.");
+        setPartyGstinHint({ ok: false, text: errMsg });
+        onError(errMsg);
+      } else if (mode === "local") {
+        const msg = isCacheHit
+          ? `Auto-Fetch (Cache Hit): "${trade || clean}" (${json.stateName || "GSTIN Valid"}) at ₹0 API cost.`
+          : `Auto-Fetch (Zero-Cost Agent): State ${json.stateName || "India"}, PAN ${json.pan || clean.slice(2, 12)} decoded. Click "API Key" once to pull live Trade Name & Address.`;
+        setPartyGstinHint({ ok: true, text: msg });
+        onStatus(msg);
       } else {
-        onStatus(
-          `GSTIN API Verified (${json.status || "Active"}): Company/Ledger "${trade || clean}"`
-        );
+        const msg = `API Key Verified (${json.status || "Active"}): "${trade || clean}" (saved to cache).`;
+        setPartyGstinHint({ ok: true, text: msg });
+        onStatus(msg);
       }
     } catch {
-      onError("GSTIN lookup failed — PAN auto-filled from GSTIN.");
+      const msg = "GSTIN lookup failed — PAN auto-filled from GSTIN.";
+      setPartyGstinHint({ ok: false, text: msg });
+      onError(msg);
     } finally {
       setBusy(false);
     }
@@ -1227,11 +1240,11 @@ export function SalesInvoiceStudio({
     }
   }
 
-  async function suggestHsnForNewStockItem(nameStr?: string) {
+  async function suggestHsnForNewStockItem(nameStr?: string, mode: "local" | "api" = "local") {
     const q = (nameStr ?? newItemName).trim();
     if (!q) return;
     try {
-      const res = await fetch(`/api/gst/hsn-suggest?q=${encodeURIComponent(q)}`);
+      const res = await fetch(`/api/gst/hsn-suggest?q=${encodeURIComponent(q)}&mode=${mode}`);
       const json = await res.json();
       const top = json.suggestions?.[0] ?? json.suggestion;
       if (top) {
@@ -1244,7 +1257,7 @@ export function SalesInvoiceStudio({
         setNewItemCustomDutyRate(String(duty.rate));
         setNewItemCustomDutyRule(duty.rule);
         setNewItemCustomDutyVerified(false);
-        onStatus(`ML Suggested HSN ${hsn} (${gst}% GST • Duty ${duty.rate}% — please verify)`);
+        onStatus(`${mode === "api" ? "API Key" : "Auto-Fetch"} HSN ${hsn} (${gst}% GST • Duty ${duty.rate}% — please verify)`);
       }
     } catch {
       // ignore suggestion failures
@@ -4815,11 +4828,19 @@ export function SalesInvoiceStudio({
                     />
                     <button
                       type="button"
-                      onClick={() => suggestHsnForRow(configRow)}
+                      onClick={() => suggestHsnForRow(configRow, "local")}
                       className="rounded-lg border border-[#4c3cce]/30 bg-indigo-50 px-2 text-[#4c3cce] font-semibold"
-                      title="ML Suggest HSN"
+                      title="Auto-Fetch HSN (Free Local Catalog / Agent)"
                     >
-                      ML
+                      Auto
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => suggestHsnForRow(configRow, "api")}
+                      className="rounded-lg bg-[#4c3cce] px-2 text-white font-semibold"
+                      title="Fetch HSN via GSTIN API Key"
+                    >
+                      API
                     </button>
                   </div>
                   {configRow.hsnDescription && (
@@ -5191,7 +5212,7 @@ export function SalesInvoiceStudio({
                   </span>
                 )}
               </div>
-              <div className="flex gap-2">
+              <div className="flex flex-wrap gap-2">
                 <input
                   value={newPartyGstin}
                   onChange={(e) => {
@@ -5203,18 +5224,46 @@ export function SalesInvoiceStudio({
                     }
                   }}
                   placeholder="Enter 15-char GSTIN (e.g. 07BILPS2505J1Z1)"
-                  className="flex-1 rounded-lg border border-indigo-300 bg-white px-3 py-2 font-mono text-sm uppercase font-semibold"
+                  className="flex-1 min-w-[200px] rounded-lg border border-indigo-300 bg-white px-3 py-2 font-mono text-sm uppercase font-semibold"
                 />
                 <button
                   type="button"
                   disabled={busy}
-                  onClick={() => handleFetchPartyByGstin(undefined, "api")}
-                  className="rounded-lg bg-[#4c3cce] px-4 py-2 font-semibold text-white hover:bg-[#3f31b8]"
-                  title="Calls GSTIN API only when manually clicked"
+                  onClick={() => handleFetchPartyByGstin(undefined, "local")}
+                  className="rounded-lg border border-[#4c3cce]/30 bg-white px-3.5 py-2 font-semibold text-[#4c3cce] hover:bg-indigo-100"
+                  title="Free DB Cache + PAN/State Agent (₹0 API cost)"
                 >
-                  {busy ? "Fetching..." : "Fetch GST Portal Details"}
+                  {busy ? "..." : "Auto-Fetch"}
+                </button>
+                <button
+                  type="button"
+                  disabled={busy}
+                  onClick={() => handleFetchPartyByGstin(undefined, "api")}
+                  className="rounded-lg bg-[#4c3cce] px-3.5 py-2 font-semibold text-white hover:bg-[#3f31b8]"
+                  title="Fetch live Trade Name, Proprietor, Address & PIN using GSTIN_API_KEY"
+                >
+                  {busy ? "Fetching..." : "API Key"}
                 </button>
               </div>
+              {partyGstinHint && (
+                <div
+                  className={`rounded-lg border px-2.5 py-1.5 text-[11px] flex flex-wrap items-center justify-between gap-2 ${
+                    partyGstinHint.ok
+                      ? "bg-emerald-50 border-emerald-200 text-emerald-800"
+                      : "bg-rose-50 border-rose-200 text-rose-700"
+                  }`}
+                >
+                  <span>{partyGstinHint.text}</span>
+                  <a
+                    href="https://services.gst.gov.in/services/searchtp"
+                    target="_blank"
+                    rel="noreferrer"
+                    className="underline font-semibold text-[#4c3cce]"
+                  >
+                    GST Portal Check ↗
+                  </a>
+                </div>
+              )}
             </div>
 
             <div className="p-4 grid grid-cols-1 md:grid-cols-2 gap-4">
@@ -5460,13 +5509,22 @@ export function SalesInvoiceStudio({
                 <div>
                   <div className="flex items-center justify-between mb-1">
                     <label className="font-semibold text-slate-700">Name *</label>
-                    <button
-                      type="button"
-                      onClick={() => suggestHsnForNewStockItem()}
-                      className="text-[11px] font-bold text-[#4c3cce] hover:underline flex items-center gap-1"
-                    >
-                      <Wand2 className="h-3 w-3" /> ML Suggest HSN
-                    </button>
+                    <div className="flex items-center gap-2">
+                      <button
+                        type="button"
+                        onClick={() => suggestHsnForNewStockItem(undefined, "local")}
+                        className="text-[11px] font-bold text-[#4c3cce] hover:underline flex items-center gap-1"
+                      >
+                        <Wand2 className="h-3 w-3" /> Auto-Fetch HSN
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => suggestHsnForNewStockItem(undefined, "api")}
+                        className="rounded bg-[#4c3cce] px-2 py-0.5 text-[10px] font-bold text-white hover:bg-[#3f31b8]"
+                      >
+                        API Key
+                      </button>
+                    </div>
                   </div>
                   <input
                     required

@@ -454,6 +454,20 @@ export const developerCredentials = pgTable("developer_credentials", {
   updated_at: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
 });
 
+export const gstinDirectoryCache = pgTable("gstin_directory_cache", {
+  gstin: text("gstin").primaryKey(),
+  trade_name: text("trade_name").notNull().default(""),
+  legal_name: text("legal_name").notNull().default(""),
+  address: text("address").notNull().default(""),
+  state_code: text("state_code").notNull().default(""),
+  state_name: text("state_name").notNull().default(""),
+  pincode: text("pincode").notNull().default(""),
+  pan: text("pan").notNull().default(""),
+  status: text("status").notNull().default("Active"),
+  taxpayer_type: text("taxpayer_type").notNull().default(""),
+  updated_at: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+});
+
 export type Tenant = typeof tenants.$inferSelect;
 export type Entity = typeof entities.$inferSelect;
 export type TenantMember = typeof tenantMembers.$inferSelect;

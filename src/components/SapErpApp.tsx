@@ -267,6 +267,7 @@ export function SapErpApp({ initialData, initialSealedVouchers }: Props) {
   const [shareDocProvider, setShareDocProvider] = useState<"GOOGLE_DRIVE" | "ONEDRIVE" | "DROPBOX" | "SHARE_URL">("GOOGLE_DRIVE");
   const [gstLookupInput, setGstLookupInput] = useState("");
   const [gstLookupResult, setGstLookupResult] = useState<Record<string, unknown> | null>(null);
+  const [gstinInlineNote, setGstinInlineNote] = useState<{ ok: boolean; text: string } | null>(null);
   const [fnResult, setFnResult] = useState<Record<string, unknown> | null>(null);
   const [s3Objects, setS3Objects] = useState<Array<{ key: string; size: number; lastModified: string | null }>>([]);
   const [lastS3Url, setLastS3Url] = useState<string | null>(null);
@@ -503,14 +504,25 @@ export function SapErpApp({ initialData, initialSealedVouchers }: Props) {
     }
   }
 
-  async function handleAutoFetchGstinForOnboarding(gstinVal: string) {
-    if (!gstinVal.trim()) return;
+  async function handleAutoFetchGstinForOnboarding(
+    gstinVal: string,
+    mode: "local" | "api" = "local"
+  ) {
+    const cleanGstin = gstinVal.trim().toUpperCase();
+    if (!cleanGstin) return;
+    if (cleanGstin.length >= 12) setOrgPan(cleanGstin.slice(2, 12));
+    setFirstBranchGst(true);
     setBusy(true);
     setErrorBanner(null);
+    setGstinInlineNote(null);
     try {
-      const cleanGstin = gstinVal.trim().toUpperCase();
-      const res = await fetch(`/api/gst/lookup?gstin=${encodeURIComponent(cleanGstin)}`);
+      const res = await fetch(
+        `/api/gst/lookup?gstin=${encodeURIComponent(cleanGstin)}&mode=${mode}`
+      );
       const json = await res.json();
+      if (json.pan) setOrgPan(String(json.pan));
+      if (json.stateName) setFirstBranchName(String(json.stateName));
+
       if (json.ok) {
         const companyName = String(json.tradeName || json.legalName || "").trim();
         const personName = String(json.legalName || "").trim();
@@ -518,28 +530,49 @@ export function SapErpApp({ initialData, initialSealedVouchers }: Props) {
         if (personName) setOrgLegalName(personName);
         if (json.address) setFirstAddress(String(json.address));
         if (json.pincode) setFirstPincode(String(json.pincode));
-        if (json.stateName) setFirstBranchName(String(json.stateName));
-        setOrgPan(String(json.pan || cleanGstin.slice(2, 12)));
-        setFirstBranchGst(true);
-        setStatusBanner(
-          `Auto-filled from GSTN: ${companyName || cleanGstin}${personName && personName !== companyName ? ` (Prop/Legal: ${personName})` : ""}`
-        );
+
+        const src = String(json.source || "").toUpperCase();
+        if (companyName) {
+          const msg = `${src.includes("CACHE") ? "Auto-Fetch (Cache)" : "API Key Verified"}: ${companyName}${personName && personName !== companyName ? ` (Prop/Legal: ${personName})` : ""}`;
+          setStatusBanner(msg);
+          setGstinInlineNote({ ok: true, text: msg });
+        } else {
+          const msg =
+            String(json.captchaNote || "") ||
+            `PAN (${json.pan || cleanGstin.slice(2, 12)}) & State (${json.stateName || "Valid"}) decoded at ₹0. Click "API Key" once to fetch & permanently cache Trade Name and Address.`;
+          setStatusBanner(msg);
+          setGstinInlineNote({ ok: true, text: msg });
+        }
       } else {
-        setErrorBanner(json.error ?? "GSTIN lookup failed");
+        const errMsg = String(json.error || "GSTIN lookup failed");
+        setErrorBanner(errMsg);
+        setGstinInlineNote({ ok: false, text: errMsg });
       }
+    } catch (err) {
+      const errMsg = err instanceof Error ? err.message : "GSTIN lookup request failed";
+      setErrorBanner(errMsg);
+      setGstinInlineNote({ ok: false, text: errMsg });
     } finally {
       setBusy(false);
     }
   }
 
-  async function handleAutoFetchGstinForNewEntity(gstinVal: string) {
-    if (!gstinVal.trim()) return;
+  async function handleAutoFetchGstinForNewEntity(
+    gstinVal: string,
+    mode: "local" | "api" = "local"
+  ) {
+    const cleanGstin = gstinVal.trim().toUpperCase();
+    if (!cleanGstin) return;
+    setNewIsGst(true);
     setBusy(true);
     setErrorBanner(null);
+    setGstinInlineNote(null);
     try {
-      const cleanGstin = gstinVal.trim().toUpperCase();
-      const res = await fetch(`/api/gst/lookup?gstin=${encodeURIComponent(cleanGstin)}`);
+      const res = await fetch(
+        `/api/gst/lookup?gstin=${encodeURIComponent(cleanGstin)}&mode=${mode}`
+      );
       const json = await res.json();
+      if (json.stateName) setNewBranchName(String(json.stateName));
       if (json.ok) {
         const companyName = String(json.tradeName || json.legalName || "").trim();
         const personName = String(json.legalName || "").trim();
@@ -547,14 +580,25 @@ export function SapErpApp({ initialData, initialSealedVouchers }: Props) {
         if (personName) setNewCoLegalName(personName);
         if (json.address) setNewCoAddress(String(json.address));
         if (json.pincode) setNewCoPincode(String(json.pincode));
-        if (json.stateName) setNewBranchName(String(json.stateName));
-        setNewIsGst(true);
-        setStatusBanner(
-          `Auto-filled Linked Company: ${companyName || cleanGstin}${personName && personName !== companyName ? ` (Prop/Legal: ${personName})` : ""}`
-        );
+
+        if (companyName) {
+          const msg = `Auto-filled Linked Company (${mode === "api" ? "API Key" : "Cache"}): ${companyName}${personName && personName !== companyName ? ` (Prop/Legal: ${personName})` : ""}`;
+          setStatusBanner(msg);
+          setGstinInlineNote({ ok: true, text: msg });
+        } else {
+          const msg = `PAN (${json.pan || cleanGstin.slice(2, 12)}) & State (${json.stateName || "Valid"}) decoded at ₹0. Click "API Key" once to fetch full Trade Name & Address.`;
+          setStatusBanner(msg);
+          setGstinInlineNote({ ok: true, text: msg });
+        }
       } else {
-        setErrorBanner(json.error ?? "GSTIN lookup failed");
+        const errMsg = String(json.error || "GSTIN lookup failed");
+        setErrorBanner(errMsg);
+        setGstinInlineNote({ ok: false, text: errMsg });
       }
+    } catch (err) {
+      const errMsg = err instanceof Error ? err.message : "GSTIN lookup request failed";
+      setErrorBanner(errMsg);
+      setGstinInlineNote({ ok: false, text: errMsg });
     } finally {
       setBusy(false);
     }
@@ -802,11 +846,14 @@ export function SapErpApp({ initialData, initialSealedVouchers }: Props) {
     }
   }
 
-  async function handleGstinLookup(e: React.FormEvent) {
-    e.preventDefault();
+  async function handleGstinLookup(e?: React.FormEvent, mode: "local" | "api" = "local") {
+    e?.preventDefault();
+    if (!gstLookupInput.trim()) return;
     setBusy(true);
     try {
-      const res = await fetch(`/api/gst/lookup?gstin=${encodeURIComponent(gstLookupInput)}`);
+      const res = await fetch(
+        `/api/gst/lookup?gstin=${encodeURIComponent(gstLookupInput)}&mode=${mode}`
+      );
       setGstLookupResult(await res.json());
     } finally {
       setBusy(false);
@@ -1080,26 +1127,61 @@ export function SapErpApp({ initialData, initialSealedVouchers }: Props) {
                 </div>
               </div>
               {firstBranchGst && (
-                <div className="sm:col-span-2">
-                  <label className="block font-semibold text-slate-700 mb-1">
-                    GSTIN (Auto-Fills Company Name, Proprietor, Address &amp; PIN)
+                <div className="sm:col-span-2 space-y-1.5">
+                  <label className="block font-semibold text-slate-700">
+                    GSTIN (Auto-Fetch uses Free Cache/Agent • API Key pulls live from GSTIN API)
                   </label>
-                  <div className="flex gap-2">
+                  <div className="flex flex-wrap gap-2">
                     <input
                       value={firstGstin}
-                      onChange={(e) => setFirstGstin(e.target.value.toUpperCase())}
+                      onChange={(e) => {
+                        const val = e.target.value.toUpperCase();
+                        setFirstGstin(val);
+                        if (val.length === 15) {
+                          void handleAutoFetchGstinForOnboarding(val, "local");
+                        }
+                      }}
                       placeholder="07AKMPS7282C1ZS"
-                      className="flex-1 rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm font-semibold uppercase font-mono text-slate-900"
+                      className="flex-1 min-w-[180px] rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm font-semibold uppercase font-mono text-slate-900"
                     />
                     <button
                       type="button"
                       disabled={busy}
-                      onClick={() => handleAutoFetchGstinForOnboarding(firstGstin)}
-                      className="rounded-lg border border-[#4c3cce]/30 bg-indigo-50 px-4 py-2 font-semibold text-[#4c3cce] hover:bg-indigo-100"
+                      onClick={() => handleAutoFetchGstinForOnboarding(firstGstin, "local")}
+                      className="rounded-lg border border-[#4c3cce]/30 bg-indigo-50 px-3.5 py-2 font-semibold text-[#4c3cce] hover:bg-indigo-100"
+                      title="Free DB Cache + PAN/State Agent (₹0 API cost)"
                     >
                       Auto-Fetch
                     </button>
+                    <button
+                      type="button"
+                      disabled={busy}
+                      onClick={() => handleAutoFetchGstinForOnboarding(firstGstin, "api")}
+                      className="rounded-lg bg-[#4c3cce] px-3.5 py-2 font-semibold text-white hover:bg-[#3f31b8]"
+                      title="Fetch live Trade Name, Proprietor, Address & PIN using GSTIN_API_KEY"
+                    >
+                      API Key
+                    </button>
                   </div>
+                  {gstinInlineNote && (
+                    <div
+                      className={`rounded-lg border px-2.5 py-1.5 text-[11px] flex flex-wrap items-center justify-between gap-2 ${
+                        gstinInlineNote.ok
+                          ? "bg-emerald-50 border-emerald-200 text-emerald-800"
+                          : "bg-rose-50 border-rose-200 text-rose-700"
+                      }`}
+                    >
+                      <span>{gstinInlineNote.text}</span>
+                      <a
+                        href="https://services.gst.gov.in/services/searchtp"
+                        target="_blank"
+                        rel="noreferrer"
+                        className="underline font-semibold text-[#4c3cce]"
+                      >
+                        GST Portal Check ↗
+                      </a>
+                    </div>
+                  )}
                 </div>
               )}
               <div className="sm:col-span-2">
@@ -2157,16 +2239,28 @@ export function SapErpApp({ initialData, initialSealedVouchers }: Props) {
             <div className="space-y-6">
               <div className="bg-white border border-slate-200 rounded-xl p-5 shadow-sm space-y-3">
                 <h2 className="text-sm font-bold text-slate-900">Live GSTIN Verification</h2>
-                <form onSubmit={handleGstinLookup} className="flex gap-2">
+                <form onSubmit={(e) => handleGstinLookup(e, "local")} className="flex flex-wrap gap-2">
                   <input
                     required
                     value={gstLookupInput}
-                    onChange={(e) => setGstLookupInput(e.target.value)}
+                    onChange={(e) => setGstLookupInput(e.target.value.toUpperCase())}
                     placeholder="Enter 15-char GSTIN..."
-                    className="flex-1 rounded-lg border border-slate-300 px-3 py-2 text-xs uppercase font-mono"
+                    className="flex-1 min-w-[200px] rounded-lg border border-slate-300 px-3 py-2 text-xs uppercase font-mono"
                   />
-                  <button type="submit" disabled={busy} className="rounded-lg bg-[#4c3cce] px-4 py-2 text-xs font-semibold text-white">
-                    Verify GSTIN
+                  <button
+                    type="submit"
+                    disabled={busy}
+                    className="rounded-lg border border-[#4c3cce]/30 bg-indigo-50 px-4 py-2 text-xs font-semibold text-[#4c3cce] hover:bg-indigo-100"
+                  >
+                    Auto-Fetch
+                  </button>
+                  <button
+                    type="button"
+                    disabled={busy}
+                    onClick={() => handleGstinLookup(undefined, "api")}
+                    className="rounded-lg bg-[#4c3cce] px-4 py-2 text-xs font-semibold text-white hover:bg-[#3f31b8]"
+                  >
+                    API Key
                   </button>
                 </form>
                 {gstLookupResult && (
@@ -2254,21 +2348,56 @@ export function SapErpApp({ initialData, initialSealedVouchers }: Props) {
                     className="rounded-lg border border-slate-300 bg-white px-3 py-2 font-mono uppercase text-slate-900"
                   />
                   {newIsGst && (
-                    <div className="sm:col-span-3 flex gap-2">
-                      <input
-                        value={newGstin}
-                        onChange={(e) => setNewGstin(e.target.value.toUpperCase())}
-                        placeholder="GSTIN (Auto-Fills Trade Name, Proprietor & Registered Address)"
-                        className="flex-1 rounded-lg border border-slate-300 bg-white px-3 py-2 font-mono font-semibold uppercase text-slate-900"
-                      />
-                      <button
-                        type="button"
-                        disabled={busy}
-                        onClick={() => handleAutoFetchGstinForNewEntity(newGstin)}
-                        className="rounded-lg border border-[#4c3cce]/30 bg-indigo-50 px-4 py-2 font-semibold text-[#4c3cce] hover:bg-indigo-100"
-                      >
-                        Auto-Fetch GSTIN
-                      </button>
+                    <div className="sm:col-span-3 space-y-1.5">
+                      <div className="flex flex-wrap gap-2">
+                        <input
+                          value={newGstin}
+                          onChange={(e) => {
+                            const val = e.target.value.toUpperCase();
+                            setNewGstin(val);
+                            if (val.length === 15) {
+                              void handleAutoFetchGstinForNewEntity(val, "local");
+                            }
+                          }}
+                          placeholder="GSTIN (Auto-Fetch uses Free Cache/Agent • API Key fetches live)"
+                          className="flex-1 min-w-[200px] rounded-lg border border-slate-300 bg-white px-3 py-2 font-mono font-semibold uppercase text-slate-900"
+                        />
+                        <button
+                          type="button"
+                          disabled={busy}
+                          onClick={() => handleAutoFetchGstinForNewEntity(newGstin, "local")}
+                          className="rounded-lg border border-[#4c3cce]/30 bg-indigo-50 px-3.5 py-2 font-semibold text-[#4c3cce] hover:bg-indigo-100"
+                        >
+                          Auto-Fetch
+                        </button>
+                        <button
+                          type="button"
+                          disabled={busy}
+                          onClick={() => handleAutoFetchGstinForNewEntity(newGstin, "api")}
+                          className="rounded-lg bg-[#4c3cce] px-3.5 py-2 font-semibold text-white hover:bg-[#3f31b8]"
+                        >
+                          API Key
+                        </button>
+                      </div>
+                      {gstinInlineNote && (
+                        <div
+                          className={`rounded-lg border px-2.5 py-1.5 text-[11px] flex flex-wrap items-center justify-between gap-2 ${
+                            gstinInlineNote.ok
+                              ? "bg-emerald-50 border-emerald-200 text-emerald-800"
+                              : "bg-rose-50 border-rose-200 text-rose-700"
+                          }`}
+                        >
+                          <span>{gstinInlineNote.text}</span>
+                          <a
+                            href="https://services.gst.gov.in/services/searchtp"
+                            target="_blank"
+                            rel="noreferrer"
+                            className="underline font-semibold text-[#4c3cce]"
+                          >
+                            GST Portal Check ↗
+                          </a>
+                        </div>
+                      )}
                     </div>
                   )}
                   <input
