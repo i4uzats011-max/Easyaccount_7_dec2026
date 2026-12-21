@@ -40,6 +40,12 @@ const createVoucherSchema = z.object({
     "MANUFACTURING",
   ]),
   postingDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
+  supplierInvoiceNo: z.string().max(64).optional().default(""),
+  supplierInvoiceDate: z
+    .string()
+    .regex(/^(\d{4}-\d{2}-\d{2})?$/)
+    .optional()
+    .default(""),
   narration: z.string().max(400).optional().default(""),
   partyName: z.string().max(160).optional().default(""),
   partyGstin: z.string().max(20).optional().default(""),
@@ -125,6 +131,12 @@ export async function POST(request: Request) {
       : "";
 
   const postingMs = new Date(d.postingDate).getTime();
+  const resolvedSupplierDate =
+    d.supplierInvoiceDate && /^\d{4}-\d{2}-\d{2}$/.test(d.supplierInvoiceDate)
+      ? d.supplierInvoiceDate
+      : d.voucherType === "PURCHASE" || d.voucherType === "EXPENSE"
+        ? d.postingDate
+        : "";
   const dueDate = Number.isNaN(postingMs)
     ? d.postingDate
     : new Date(postingMs + (d.paymentTermsDays ?? 30) * 86400000).toISOString().slice(0, 10);
@@ -139,6 +151,8 @@ export async function POST(request: Request) {
         voucher_number: voucherNumber,
         voucher_type: d.voucherType,
         posting_date: d.postingDate,
+        supplier_invoice_no: (d.supplierInvoiceNo ?? "").trim(),
+        supplier_invoice_date: resolvedSupplierDate,
         due_date: dueDate,
         payment_terms_days: d.paymentTermsDays ?? 30,
         paid_amount: "0.00",
@@ -291,6 +305,8 @@ export async function PATCH(request: Request) {
     distanceKm?: number | null;
     irnNo?: string;
     postingDate?: string;
+    supplierInvoiceNo?: string;
+    supplierInvoiceDate?: string;
     narration?: string;
     partyName?: string;
     partyGstin?: string;
@@ -337,6 +353,15 @@ export async function PATCH(request: Request) {
   }
   if (typeof body.postingDate === "string" && /^\d{4}-\d{2}-\d{2}$/.test(body.postingDate)) {
     updates.posting_date = body.postingDate;
+  }
+  if (typeof body.supplierInvoiceNo === "string") {
+    updates.supplier_invoice_no = body.supplierInvoiceNo.trim();
+  }
+  if (
+    typeof body.supplierInvoiceDate === "string" &&
+    (body.supplierInvoiceDate === "" || /^\d{4}-\d{2}-\d{2}$/.test(body.supplierInvoiceDate))
+  ) {
+    updates.supplier_invoice_date = body.supplierInvoiceDate;
   }
   if (typeof body.narration === "string") updates.narration = body.narration;
   if (typeof body.partyName === "string") updates.party_name = body.partyName;

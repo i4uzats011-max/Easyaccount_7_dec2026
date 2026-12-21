@@ -126,6 +126,8 @@ export const vouchers = pgTable("vouchers", {
   voucher_number: text("voucher_number").notNull(),
   voucher_type: text("voucher_type").notNull(), // SALES | PURCHASE | EXPENSE | JOURNAL | INTER_BRANCH | PAYROLL
   posting_date: text("posting_date").notNull(),
+  supplier_invoice_no: text("supplier_invoice_no").notNull().default(""),
+  supplier_invoice_date: text("supplier_invoice_date").notNull().default(""),
   narration: text("narration").notNull().default(""),
   party_name: text("party_name").notNull().default(""),
   party_gstin: text("party_gstin").default(""),

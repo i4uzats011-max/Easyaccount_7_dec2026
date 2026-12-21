@@ -229,7 +229,11 @@ function parseSmartTallyDate(
   rawInput: string,
   refIso?: string
 ): { iso: string; display: string } | null {
-  const clean = rawInput.trim().replace(/,/g, " ").replace(/\s+/g, " ");
+  const clean = rawInput
+    .trim()
+    .replace(/^date[:\s]+/i, "")
+    .replace(/,/g, " ")
+    .replace(/\s+/g, " ");
   if (!clean) return null;
 
   const refDate =
@@ -272,8 +276,8 @@ function parseSmartTallyDate(
     return buildValid(baseYear, Number(dmOnly[2]) - 1, Number(dmOnly[1]));
   }
 
-  // "12 OCT 26", "12 Oct 2026", "12-Nov-26", "12 December"
-  const monthTextMatch = clean.match(/^(\d{1,2})[\s-]+([a-zA-Z]+)(?:[\s-]+(\d{2,4}))?$/);
+  // "9jul26", "12 OCT 26", "12 Oct 2026", "12-Nov-26", "12 December"
+  const monthTextMatch = clean.match(/^(\d{1,2})[\s-]*([a-zA-Z]+)(?:[\s-]*(\d{2,4}))?$/);
   if (monthTextMatch) {
     const day = Number(monthTextMatch[1]);
     const monKey = monthTextMatch[2].toLowerCase();
@@ -284,6 +288,12 @@ function parseSmartTallyDate(
       const year = monthTextMatch[3] ? Number(monthTextMatch[3]) : baseYear;
       return buildValid(year, monIdx, day);
     }
+  }
+
+  // Compact DDMMYY (090726) or DDMMYYYY (09072026)
+  const compactDigits = clean.match(/^(\d{2})(\d{2})(\d{2}|\d{4})$/);
+  if (compactDigits) {
+    return buildValid(Number(compactDigits[3]), Number(compactDigits[2]) - 1, Number(compactDigits[1]));
   }
 
   // Pure day e.g. "12" -> 12th of current working month/year
@@ -514,6 +524,34 @@ export function SalesInvoiceStudio({
   }
   const [paymentTermsDays, setPaymentTermsDays] = useState("30");
   const [referenceNo, setReferenceNo] = useState("");
+  const [supplierInvoiceNo, setSupplierInvoiceNo] = useState("");
+  const [supplierInvoiceDate, setSupplierInvoiceDate] = useState(new Date().toISOString().slice(0, 10));
+  const [supplierInvoiceDateText, setSupplierInvoiceDateText] = useState(() => {
+    const iso = new Date().toISOString().slice(0, 10);
+    const [y, m, d] = iso.split("-");
+    return `${d}-${m}-${y}`;
+  });
+  function syncSupplierDateFromIso(iso: string) {
+    setSupplierInvoiceDate(iso);
+    const parts = iso.split("-");
+    if (parts.length === 3) setSupplierInvoiceDateText(`${parts[2]}-${parts[1]}-${parts[0]}`);
+  }
+  function handleSupplierDateChange(val: string) {
+    setSupplierInvoiceDateText(val);
+    if (val.trim().length >= 4) {
+      const parsed = parseSmartTallyDate(val, supplierInvoiceDate || postingDate);
+      if (parsed) setSupplierInvoiceDate(parsed.iso);
+    }
+  }
+  function commitSupplierSmartDate() {
+    const parsed = parseSmartTallyDate(supplierInvoiceDateText, supplierInvoiceDate || postingDate);
+    if (parsed) {
+      setSupplierInvoiceDate(parsed.iso);
+      setSupplierInvoiceDateText(parsed.display);
+    } else {
+      syncSupplierDateFromIso(supplierInvoiceDate || postingDate);
+    }
+  }
   const [narration, setNarration] = useState("");
   const [termsText, setTermsText] = useState(
     "1. Goods once sold will not be taken back.\n2. Subject to local jurisdiction."
@@ -736,6 +774,8 @@ export function SalesInvoiceStudio({
     setLoadedAlterId(alteringVoucher.id);
     setCustomVoucherNo(alteringVoucher.voucher_number);
     syncDateFromIso(alteringVoucher.posting_date);
+    setSupplierInvoiceNo(alteringVoucher.supplier_invoice_no || "");
+    syncSupplierDateFromIso(alteringVoucher.supplier_invoice_date || alteringVoucher.posting_date);
     setPartyName(alteringVoucher.party_name || "");
     setPartyQuery(alteringVoucher.party_name || "");
     setPartyGstin(alteringVoucher.party_gstin || "");
@@ -1661,10 +1701,12 @@ export function SalesInvoiceStudio({
           tenantId,
           entityId: currentEntity.id,
           postingDate,
+          supplierInvoiceNo: !isSales ? supplierInvoiceNo.trim() : "",
+          supplierInvoiceDate: !isSales ? supplierInvoiceDate || postingDate : "",
           paymentTermsDays: Number(paymentTermsDays) || 30,
           narration:
             (narration ||
-              `${activeSeries.name}${referenceNo ? ` | Ref: ${referenceNo}` : ""} — ${computed.rowDetails
+              `${activeSeries.name}${!isSales && supplierInvoiceNo.trim() ? ` | Party Bill: ${supplierInvoiceNo.trim()}` : ""}${referenceNo ? ` | Ref: ${referenceNo}` : ""} — ${computed.rowDetails
                 .map((r) => r.description)
                 .filter(Boolean)
                 .join(", ")}`) + fxNote,
@@ -1692,6 +1734,8 @@ export function SalesInvoiceStudio({
         setSavedInvoice(null);
         setRows([makeEmptyItemRow()]);
         setAdditionalLedgers([]);
+        setSupplierInvoiceNo("");
+        syncSupplierDateFromIso(postingDate);
         setNarration("");
         const nextNo = computeNextSeriesVoucherNumber(activeSeries.prefix, [
           ...allVouchers,
@@ -2960,7 +3004,7 @@ export function SalesInvoiceStudio({
 
               <div>
                 <label className="block text-[11px] font-medium text-slate-500 mb-1">
-                  Invoice Date (Manual or Calendar)
+                  {isSales ? "Invoice Date (Manual or Calendar)" : "Voucher Entry Date (Book Date)"}
                 </label>
                 <div className="flex items-center gap-1">
                   <input
@@ -2986,6 +3030,50 @@ export function SalesInvoiceStudio({
                   />
                 </div>
               </div>
+
+              {!isSales && (
+                <>
+                  <div>
+                    <label className="block text-[11px] font-medium text-[#4c3cce] mb-1">
+                      Party Purchase Bill No.
+                    </label>
+                    <input
+                      value={supplierInvoiceNo}
+                      onChange={(e) => setSupplierInvoiceNo(e.target.value)}
+                      placeholder="Supplier Bill No."
+                      className="w-full rounded-lg border border-indigo-200 bg-indigo-50/30 px-2.5 py-1.5 font-mono font-semibold text-slate-900"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-[11px] font-medium text-[#4c3cce] mb-1">
+                      Party Purchase Bill Date
+                    </label>
+                    <div className="flex items-center gap-1">
+                      <input
+                        value={supplierInvoiceDateText}
+                        onChange={(e) => handleSupplierDateChange(e.target.value)}
+                        onBlur={commitSupplierSmartDate}
+                        onKeyDown={(e) => {
+                          if (e.key === "Enter") {
+                            e.preventDefault();
+                            commitSupplierSmartDate();
+                          }
+                        }}
+                        placeholder="1-Nov-26, 12 OCT 26"
+                        title="Party Supplier Bill Date (distinct from Entry Date; old bills default to Entry Date)"
+                        className="w-full rounded-lg border border-indigo-200 bg-indigo-50/30 px-2 py-1.5 font-mono text-xs font-semibold text-slate-900"
+                      />
+                      <input
+                        type="date"
+                        value={supplierInvoiceDate}
+                        onChange={(e) => syncSupplierDateFromIso(e.target.value)}
+                        className="w-9 shrink-0 rounded-lg border border-indigo-200 bg-indigo-50/30 px-1 py-1.5 font-mono cursor-pointer"
+                        title="Pick Party Purchase Date from Calendar"
+                      />
+                    </div>
+                  </div>
+                </>
+              )}
 
               <div>
                 <label className="block text-[11px] font-medium text-slate-500 mb-1">Payment Terms (Days)</label>

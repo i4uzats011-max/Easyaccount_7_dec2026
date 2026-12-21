@@ -1718,8 +1718,8 @@ export function SapErpApp({ initialData, initialSealedVouchers }: Props) {
                 <table className="w-full text-xs">
                   <thead>
                     <tr className="bg-slate-50 border-b border-slate-200 text-slate-500 font-semibold text-left">
-                      <th className="py-2.5 px-4">Date</th>
-                      <th className="py-2.5 px-4">Invoice No</th>
+                      <th className="py-2.5 px-4">{activeTab === "purchases_list" ? "Entry / Party Date" : "Date"}</th>
+                      <th className="py-2.5 px-4">{activeTab === "purchases_list" ? "Voucher / Bill No" : "Invoice No"}</th>
                       <th className="py-2.5 px-4">Party Name</th>
                       <th className="py-2.5 px-4">Company</th>
                       <th className="py-2.5 px-4 text-right">Taxable</th>
@@ -1743,8 +1743,22 @@ export function SapErpApp({ initialData, initialSealedVouchers }: Props) {
                       )
                       .map((v) => (
                         <tr key={v.id} className="hover:bg-slate-50">
-                          <td className="py-2.5 px-4 font-mono">{v.posting_date}</td>
-                          <td className="py-2.5 px-4 font-mono font-bold text-[#4c3cce]">{v.voucher_number}</td>
+                          <td className="py-2.5 px-4 font-mono">
+                            <div>{v.posting_date}</div>
+                            {activeTab === "purchases_list" && (
+                              <div className="text-[10px] text-[#4c3cce]">
+                                Party Date: {v.supplier_invoice_date || v.posting_date}
+                              </div>
+                            )}
+                          </td>
+                          <td className="py-2.5 px-4 font-mono font-bold text-[#4c3cce]">
+                            <div>{v.voucher_number}</div>
+                            {activeTab === "purchases_list" && v.supplier_invoice_no && (
+                              <div className="text-[10px] font-normal text-slate-500">
+                                Bill: {v.supplier_invoice_no}
+                              </div>
+                            )}
+                          </td>
                           <td className="py-2.5 px-4 font-semibold text-slate-900">{v.party_name || "Cash"}</td>
                           <td className="py-2.5 px-4 text-slate-600">{entityMap.get(v.entity_id)?.name ?? "Company"}</td>
                           <td className="py-2.5 px-4 text-right font-mono">₹{fmt(Number(v.taxable_amount))}</td>
