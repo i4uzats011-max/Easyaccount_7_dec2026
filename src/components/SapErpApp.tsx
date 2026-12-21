@@ -193,9 +193,12 @@ export function SapErpApp({ initialData, initialSealedVouchers }: Props) {
 
   // Onboarding
   const [orgName, setOrgName] = useState("");
+  const [orgLegalName, setOrgLegalName] = useState("");
   const [orgCode, setOrgCode] = useState("1000");
   const [orgPan, setOrgPan] = useState("");
   const [firstBranchName, setFirstBranchName] = useState("Main Business");
+  const [firstAddress, setFirstAddress] = useState("");
+  const [firstPincode, setFirstPincode] = useState("");
   const [firstBranchGst, setFirstBranchGst] = useState(true);
   const [firstGstin, setFirstGstin] = useState("");
   const [firstCurrencyCode, setFirstCurrencyCode] = useState("INR");
@@ -205,7 +208,10 @@ export function SapErpApp({ initialData, initialSealedVouchers }: Props) {
   // New Company / Linked Branch
   const [newCoCode, setNewCoCode] = useState("CO02");
   const [newCoName, setNewCoName] = useState("");
+  const [newCoLegalName, setNewCoLegalName] = useState("");
   const [newBranchName, setNewBranchName] = useState("Branch 2");
+  const [newCoAddress, setNewCoAddress] = useState("");
+  const [newCoPincode, setNewCoPincode] = useState("");
   const [newIsGst, setNewIsGst] = useState(false);
   const [newGstin, setNewGstin] = useState("");
   const [newTan, setNewTan] = useState("");
@@ -415,10 +421,13 @@ export function SapErpApp({ initialData, initialSealedVouchers }: Props) {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           name: orgName,
+          legalName: orgLegalName,
           code: orgCode,
           pan: orgPan,
-          initialEntityName: `${orgName} (${firstBranchName})`,
+          initialEntityName: firstBranchName.trim() ? `${orgName} (${firstBranchName.trim()})` : orgName,
           initialBranchName: firstBranchName,
+          address: firstAddress,
+          pincode: firstPincode,
           isGstRegistered: firstBranchGst,
           enableTds: true,
           enableTcs: false,
@@ -433,6 +442,9 @@ export function SapErpApp({ initialData, initialSealedVouchers }: Props) {
       const json = await res.json();
       if (!res.ok) throw new Error(json.error ?? "Failed to create business");
       setOrgName("");
+      setOrgLegalName("");
+      setFirstAddress("");
+      setFirstPincode("");
       setStatusBanner(`Created Business "${json.tenant.name}"!`);
       await reloadWorkspace(json.tenant.id, "ALL");
     } catch (err) {
@@ -445,15 +457,52 @@ export function SapErpApp({ initialData, initialSealedVouchers }: Props) {
   async function handleAutoFetchGstinForOnboarding(gstinVal: string) {
     if (!gstinVal.trim()) return;
     setBusy(true);
+    setErrorBanner(null);
     try {
-      const res = await fetch(`/api/gst/lookup?gstin=${encodeURIComponent(gstinVal.trim())}`);
+      const cleanGstin = gstinVal.trim().toUpperCase();
+      const res = await fetch(`/api/gst/lookup?gstin=${encodeURIComponent(cleanGstin)}`);
       const json = await res.json();
       if (json.ok) {
-        const legal = json.legalName || json.tradeName || "";
-        if (legal) setOrgName(legal);
-        setOrgPan(gstinVal.trim().toUpperCase().slice(2, 12));
+        const companyName = String(json.tradeName || json.legalName || "").trim();
+        const personName = String(json.legalName || "").trim();
+        if (companyName) setOrgName(companyName);
+        if (personName) setOrgLegalName(personName);
+        if (json.address) setFirstAddress(String(json.address));
+        if (json.pincode) setFirstPincode(String(json.pincode));
+        if (json.stateName) setFirstBranchName(String(json.stateName));
+        setOrgPan(String(json.pan || cleanGstin.slice(2, 12)));
         setFirstBranchGst(true);
-        setStatusBanner(`Auto-filled from GSTN: ${legal || gstinVal}`);
+        setStatusBanner(
+          `Auto-filled from GSTN: ${companyName || cleanGstin}${personName && personName !== companyName ? ` (Prop/Legal: ${personName})` : ""}`
+        );
+      } else {
+        setErrorBanner(json.error ?? "GSTIN lookup failed");
+      }
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function handleAutoFetchGstinForNewEntity(gstinVal: string) {
+    if (!gstinVal.trim()) return;
+    setBusy(true);
+    setErrorBanner(null);
+    try {
+      const cleanGstin = gstinVal.trim().toUpperCase();
+      const res = await fetch(`/api/gst/lookup?gstin=${encodeURIComponent(cleanGstin)}`);
+      const json = await res.json();
+      if (json.ok) {
+        const companyName = String(json.tradeName || json.legalName || "").trim();
+        const personName = String(json.legalName || "").trim();
+        if (companyName) setNewCoName(companyName);
+        if (personName) setNewCoLegalName(personName);
+        if (json.address) setNewCoAddress(String(json.address));
+        if (json.pincode) setNewCoPincode(String(json.pincode));
+        if (json.stateName) setNewBranchName(String(json.stateName));
+        setNewIsGst(true);
+        setStatusBanner(
+          `Auto-filled Linked Company: ${companyName || cleanGstin}${personName && personName !== companyName ? ` (Prop/Legal: ${personName})` : ""}`
+        );
       } else {
         setErrorBanner(json.error ?? "GSTIN lookup failed");
       }
@@ -475,7 +524,10 @@ export function SapErpApp({ initialData, initialSealedVouchers }: Props) {
           tenantId: data.activeTenant.id,
           companyCode: newCoCode,
           name: newCoName,
+          legalName: newCoLegalName,
           branchName: newBranchName,
+          address: newCoAddress,
+          pincode: newCoPincode,
           isGstRegistered: newIsGst,
           gstin: newGstin,
           tanNumber: newTan,
@@ -489,6 +541,9 @@ export function SapErpApp({ initialData, initialSealedVouchers }: Props) {
       const json = await res.json();
       if (!res.ok) throw new Error(json.error ?? "Failed to add company");
       setNewCoName("");
+      setNewCoLegalName("");
+      setNewCoAddress("");
+      setNewCoPincode("");
       const nextCount = entities.length + 1;
       setStatusBanner(
         nextCount >= 2
@@ -832,20 +887,38 @@ export function SapErpApp({ initialData, initialSealedVouchers }: Props) {
             <p className="mt-1 text-xs text-slate-500">
               Start with your first GST or Non-GST company. You can add unlimited linked companies anytime and get an automatic Master Consolidated Ledger.
             </p>
+            {statusBanner && (
+              <div className="mt-3 rounded-lg bg-emerald-50 border border-emerald-200 px-3 py-2 text-xs font-medium text-emerald-800">
+                {statusBanner}
+              </div>
+            )}
             {errorBanner && (
               <div className="mt-3 rounded-lg bg-rose-50 border border-rose-200 px-3 py-2 text-xs text-rose-700">
                 {errorBanner}
               </div>
             )}
-            <form onSubmit={handleCreateTenant} className="mt-5 grid grid-cols-1 gap-4 sm:grid-cols-2 text-xs">
+            <form onSubmit={handleCreateTenant} className="mt-5 grid grid-cols-1 gap-4 sm:grid-cols-2 text-xs text-slate-900">
               <div className="sm:col-span-2">
-                <label className="block font-semibold text-slate-700 mb-1">Business / Group Name *</label>
+                <label className="block font-semibold text-slate-700 mb-1">
+                  Business / Company Name (Trade Name) *
+                </label>
                 <input
                   required
                   value={orgName}
                   onChange={(e) => setOrgName(e.target.value)}
-                  placeholder="e.g. Rama Enterprises Pvt Ltd"
-                  className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm text-slate-900"
+                  placeholder="e.g. SAHIJ INDUSTRIES"
+                  className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm font-semibold text-slate-900"
+                />
+              </div>
+              <div className="sm:col-span-2">
+                <label className="block font-semibold text-slate-700 mb-1">
+                  Proprietor / Authorized Person Name (Legal Name)
+                </label>
+                <input
+                  value={orgLegalName}
+                  onChange={(e) => setOrgLegalName(e.target.value)}
+                  placeholder="e.g. BALVINDER SINGH"
+                  className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm font-medium text-slate-900"
                 />
               </div>
               <div>
@@ -853,24 +926,25 @@ export function SapErpApp({ initialData, initialSealedVouchers }: Props) {
                 <input
                   value={orgCode}
                   onChange={(e) => setOrgCode(e.target.value)}
-                  className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
+                  className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm font-mono font-semibold text-slate-900"
                 />
               </div>
               <div>
                 <label className="block font-semibold text-slate-700 mb-1">PAN Number</label>
                 <input
                   value={orgPan}
-                  onChange={(e) => setOrgPan(e.target.value)}
+                  onChange={(e) => setOrgPan(e.target.value.toUpperCase())}
                   placeholder="AAACR1234F"
-                  className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm uppercase"
+                  className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm font-mono font-semibold uppercase text-slate-900"
                 />
               </div>
               <div>
-                <label className="block font-semibold text-slate-700 mb-1">Branch / Location</label>
+                <label className="block font-semibold text-slate-700 mb-1">Branch / State Location</label>
                 <input
                   value={firstBranchName}
                   onChange={(e) => setFirstBranchName(e.target.value)}
-                  className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
+                  placeholder="Main Business / Delhi"
+                  className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm font-medium text-slate-900"
                 />
               </div>
               <div>
@@ -878,11 +952,33 @@ export function SapErpApp({ initialData, initialSealedVouchers }: Props) {
                 <select
                   value={firstBranchGst ? "YES" : "NO"}
                   onChange={(e) => setFirstBranchGst(e.target.value === "YES")}
-                  className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
+                  className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm font-semibold text-slate-900"
                 >
                   <option value="YES">GST Registered</option>
                   <option value="NO">Non-GST Business</option>
                 </select>
+              </div>
+              <div className="sm:col-span-2 grid grid-cols-1 sm:grid-cols-3 gap-2">
+                <div className="sm:col-span-2">
+                  <label className="block font-semibold text-slate-700 mb-1">
+                    Registered Business Address (For Invoice &amp; E-Way Bill)
+                  </label>
+                  <input
+                    value={firstAddress}
+                    onChange={(e) => setFirstAddress(e.target.value)}
+                    placeholder="Plot / Building, Street, Sector, City"
+                    className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm font-medium text-slate-900"
+                  />
+                </div>
+                <div>
+                  <label className="block font-semibold text-slate-700 mb-1">PIN Code</label>
+                  <input
+                    value={firstPincode}
+                    onChange={(e) => setFirstPincode(e.target.value.replace(/\D/g, "").slice(0, 6))}
+                    placeholder="110039"
+                    className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm font-mono font-semibold text-slate-900"
+                  />
+                </div>
               </div>
               <div className="sm:col-span-2 grid grid-cols-3 gap-2">
                 <div>
@@ -904,7 +1000,7 @@ export function SapErpApp({ initialData, initialSealedVouchers }: Props) {
                         setFirstCurrencyName(map[c].name);
                       }
                     }}
-                    className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm font-medium"
+                    className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm font-semibold text-slate-900"
                   >
                     <option value="INR">INR (₹) — Indian Rupee</option>
                     <option value="USD">USD ($) — US Dollar</option>
@@ -920,7 +1016,7 @@ export function SapErpApp({ initialData, initialSealedVouchers }: Props) {
                     value={firstCurrencyCode}
                     onChange={(e) => setFirstCurrencyCode(e.target.value.toUpperCase())}
                     placeholder="INR"
-                    className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm font-mono uppercase"
+                    className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm font-mono font-semibold uppercase text-slate-900"
                   />
                 </div>
                 <div>
@@ -929,25 +1025,27 @@ export function SapErpApp({ initialData, initialSealedVouchers }: Props) {
                     value={firstCurrencySymbol}
                     onChange={(e) => setFirstCurrencySymbol(e.target.value)}
                     placeholder="₹"
-                    className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
+                    className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm font-semibold text-slate-900"
                   />
                 </div>
               </div>
               {firstBranchGst && (
                 <div className="sm:col-span-2">
-                  <label className="block font-semibold text-slate-700 mb-1">GSTIN (Auto-Fill Legal Name)</label>
+                  <label className="block font-semibold text-slate-700 mb-1">
+                    GSTIN (Auto-Fills Company Name, Proprietor, Address &amp; PIN)
+                  </label>
                   <div className="flex gap-2">
                     <input
                       value={firstGstin}
-                      onChange={(e) => setFirstGstin(e.target.value)}
-                      placeholder="07AAAAA0000A1ZT"
-                      className="flex-1 rounded-lg border border-slate-300 px-3 py-2 text-sm uppercase font-mono"
+                      onChange={(e) => setFirstGstin(e.target.value.toUpperCase())}
+                      placeholder="07AKMPS7282C1ZS"
+                      className="flex-1 rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm font-semibold uppercase font-mono text-slate-900"
                     />
                     <button
                       type="button"
                       disabled={busy}
                       onClick={() => handleAutoFetchGstinForOnboarding(firstGstin)}
-                      className="rounded-lg border border-[#4c3cce]/30 bg-indigo-50 px-3 py-2 font-semibold text-[#4c3cce]"
+                      className="rounded-lg border border-[#4c3cce]/30 bg-indigo-50 px-4 py-2 font-semibold text-[#4c3cce] hover:bg-indigo-100"
                     >
                       Auto-Fetch
                     </button>
@@ -2012,48 +2110,76 @@ export function SapErpApp({ initialData, initialSealedVouchers }: Props) {
                   </span>
                 </div>
 
-                <form onSubmit={handleCreateEntity} className="grid grid-cols-1 sm:grid-cols-3 gap-3 text-xs border-t border-slate-100 pt-4">
+                <form onSubmit={handleCreateEntity} className="grid grid-cols-1 sm:grid-cols-3 gap-3 text-xs border-t border-slate-100 pt-4 text-slate-900">
                   <input
                     required
                     value={newCoCode}
                     onChange={(e) => setNewCoCode(e.target.value.toUpperCase())}
                     placeholder="Company Code (CO02)"
-                    className="rounded-lg border border-slate-300 px-3 py-2 font-mono uppercase"
+                    className="rounded-lg border border-slate-300 bg-white px-3 py-2 font-mono font-semibold uppercase text-slate-900"
                   />
                   <input
                     required
                     value={newCoName}
                     onChange={(e) => setNewCoName(e.target.value)}
-                    placeholder="Company Name (e.g. Rama Traders)"
-                    className="rounded-lg border border-slate-300 px-3 py-2 font-semibold"
+                    placeholder="Company / Trade Name (e.g. SAHIJ INDUSTRIES)"
+                    className="rounded-lg border border-slate-300 bg-white px-3 py-2 font-semibold text-slate-900"
+                  />
+                  <input
+                    value={newCoLegalName}
+                    onChange={(e) => setNewCoLegalName(e.target.value)}
+                    placeholder="Proprietor / Legal Person Name"
+                    className="rounded-lg border border-slate-300 bg-white px-3 py-2 font-medium text-slate-900"
                   />
                   <input
                     value={newBranchName}
                     onChange={(e) => setNewBranchName(e.target.value)}
-                    placeholder="Location / Branch"
-                    className="rounded-lg border border-slate-300 px-3 py-2"
+                    placeholder="Location / State"
+                    className="rounded-lg border border-slate-300 bg-white px-3 py-2 text-slate-900"
                   />
                   <select
                     value={newIsGst ? "YES" : "NO"}
                     onChange={(e) => setNewIsGst(e.target.value === "YES")}
-                    className="rounded-lg border border-slate-300 px-3 py-2"
+                    className="rounded-lg border border-slate-300 bg-white px-3 py-2 font-semibold text-slate-900"
                   >
                     <option value="YES">GST Registered Company</option>
                     <option value="NO">Non-GST Company</option>
                   </select>
-                  {newIsGst && (
-                    <input
-                      value={newGstin}
-                      onChange={(e) => setNewGstin(e.target.value.toUpperCase())}
-                      placeholder="GSTIN"
-                      className="rounded-lg border border-slate-300 px-3 py-2 font-mono uppercase"
-                    />
-                  )}
                   <input
                     value={newTan}
                     onChange={(e) => setNewTan(e.target.value.toUpperCase())}
                     placeholder="TAN (Optional)"
-                    className="rounded-lg border border-slate-300 px-3 py-2 font-mono uppercase"
+                    className="rounded-lg border border-slate-300 bg-white px-3 py-2 font-mono uppercase text-slate-900"
+                  />
+                  {newIsGst && (
+                    <div className="sm:col-span-3 flex gap-2">
+                      <input
+                        value={newGstin}
+                        onChange={(e) => setNewGstin(e.target.value.toUpperCase())}
+                        placeholder="GSTIN (Auto-Fills Trade Name, Proprietor & Registered Address)"
+                        className="flex-1 rounded-lg border border-slate-300 bg-white px-3 py-2 font-mono font-semibold uppercase text-slate-900"
+                      />
+                      <button
+                        type="button"
+                        disabled={busy}
+                        onClick={() => handleAutoFetchGstinForNewEntity(newGstin)}
+                        className="rounded-lg border border-[#4c3cce]/30 bg-indigo-50 px-4 py-2 font-semibold text-[#4c3cce] hover:bg-indigo-100"
+                      >
+                        Auto-Fetch GSTIN
+                      </button>
+                    </div>
+                  )}
+                  <input
+                    value={newCoAddress}
+                    onChange={(e) => setNewCoAddress(e.target.value)}
+                    placeholder="Registered Address (Street, Sector, City)"
+                    className="sm:col-span-2 rounded-lg border border-slate-300 bg-white px-3 py-2 text-slate-900"
+                  />
+                  <input
+                    value={newCoPincode}
+                    onChange={(e) => setNewCoPincode(e.target.value.replace(/\D/g, "").slice(0, 6))}
+                    placeholder="PIN Code (6-digit)"
+                    className="rounded-lg border border-slate-300 bg-white px-3 py-2 font-mono text-slate-900"
                   />
                   <div className="sm:col-span-3 grid grid-cols-1 sm:grid-cols-3 gap-2">
                     <select
@@ -2073,7 +2199,7 @@ export function SapErpApp({ initialData, initialSealedVouchers }: Props) {
                           setNewCurrencyName(map[c].name);
                         }
                       }}
-                      className="rounded-lg border border-slate-300 px-3 py-2 font-medium"
+                      className="rounded-lg border border-slate-300 bg-white px-3 py-2 font-semibold text-slate-900"
                     >
                       <option value="INR">Primary Currency: INR (₹)</option>
                       <option value="USD">Primary Currency: USD ($)</option>
@@ -2086,13 +2212,13 @@ export function SapErpApp({ initialData, initialSealedVouchers }: Props) {
                       value={newCurrencyCode}
                       onChange={(e) => setNewCurrencyCode(e.target.value.toUpperCase())}
                       placeholder="Currency Code (INR / USD)"
-                      className="rounded-lg border border-slate-300 px-3 py-2 font-mono uppercase"
+                      className="rounded-lg border border-slate-300 bg-white px-3 py-2 font-mono uppercase text-slate-900"
                     />
                     <input
                       value={newCurrencySymbol}
                       onChange={(e) => setNewCurrencySymbol(e.target.value)}
                       placeholder="Symbol (₹ / $)"
-                      className="rounded-lg border border-slate-300 px-3 py-2"
+                      className="rounded-lg border border-slate-300 bg-white px-3 py-2 text-slate-900"
                     />
                   </div>
                   <button
@@ -2105,16 +2231,24 @@ export function SapErpApp({ initialData, initialSealedVouchers }: Props) {
                 </form>
 
                 <div className="space-y-3 pt-2">
-                  {entities.map((ent) => (
+                  {entities.map((ent) => {
+                    const entFlags = parseEntityFeatures(ent.feature_flags, ent.is_gst_registered);
+                    return (
                     <div key={ent.id} className="rounded-xl border border-slate-200 p-4 space-y-3 bg-slate-50/50">
                       <div className="flex flex-wrap items-center justify-between gap-2">
                         <div>
                           <div className="text-sm font-bold text-slate-900">
                             {ent.name} <span className="font-mono text-xs text-slate-500">({ent.company_code})</span>
                           </div>
-                          <div className="text-xs text-slate-500">
-                            Branch: {ent.branch_name} • {ent.is_gst_registered ? `GSTIN: ${ent.gstin || "Active"}` : "Non-GST Business"}
+                          <div className="text-xs text-slate-600">
+                            Branch: {ent.branch_name} • {ent.is_gst_registered ? `GSTIN: ${ent.gstin || "Active"}` : "Non-GST Business"} • Currency: {entFlags.primaryCurrency?.code ?? "INR"} ({entFlags.primaryCurrency?.symbol ?? "₹"})
+                            {entFlags.legalName ? ` • Legal/Prop: ${entFlags.legalName}` : ""}
                           </div>
+                          {(ent.address || ent.pincode) && (
+                            <div className="text-[11px] text-slate-500 mt-0.5">
+                              Address: {ent.address}{ent.pincode ? ` - ${ent.pincode}` : ""}
+                            </div>
+                          )}
                         </div>
                         <div className="flex gap-2">
                           <button
@@ -2146,7 +2280,8 @@ export function SapErpApp({ initialData, initialSealedVouchers }: Props) {
                         />
                       </div>
                     </div>
-                  ))}
+                  );
+                  })}
                 </div>
               </div>
 

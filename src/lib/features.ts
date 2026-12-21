@@ -21,6 +21,7 @@ export interface EntityFeatureFlags {
   jobWork: boolean;
   batchTracking: boolean;
   payroll: boolean;
+  legalName?: string;
   primaryCurrency?: CurrencySpec;
 }
 

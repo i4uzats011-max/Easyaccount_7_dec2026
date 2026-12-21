@@ -19,11 +19,15 @@ const currencySchema = z.object({
 
 const createTenantSchema = z.object({
   name: z.string().min(2).max(120),
+  legalName: z.string().max(120).optional().default(""),
   code: z.string().min(2).max(16).default("1000"),
   pan: z.string().max(16).optional().default(""),
   fiscalYear: z.string().min(4).max(20).optional().default("FY 2026-27"),
   initialEntityName: z.string().min(2).max(120).optional(),
   initialBranchName: z.string().min(2).max(120).optional(),
+  address: z.string().max(300).optional().default(""),
+  pincode: z.string().max(12).optional().default(""),
+  stateCode: z.string().max(4).optional().default(""),
   isGstRegistered: z.boolean().optional().default(false),
   enableTds: z.boolean().optional().default(false),
   enableTcs: z.boolean().optional().default(false),
@@ -89,6 +93,7 @@ export async function POST(request: Request) {
   }
 
   const data = parsed.data;
+  const currency = data.primaryCurrency ?? DEFAULT_PRIMARY_CURRENCY;
   const [createdTenant] = await db
     .insert(tenants)
     .values({
@@ -96,6 +101,7 @@ export async function POST(request: Request) {
       name: data.name,
       code: data.code.toUpperCase(),
       pan: data.pan.toUpperCase(),
+      base_currency: currency.code.toUpperCase(),
       fiscal_year: data.fiscalYear,
     })
     .returning();
@@ -118,15 +124,18 @@ export async function POST(request: Request) {
       company_code: "IN01",
       name: data.initialEntityName ?? `${data.name} (HQ)`,
       branch_name: data.initialBranchName ?? "Mumbai HQ",
+      address: data.address,
+      pincode: data.pincode.replace(/\D/g, "").slice(0, 6),
       is_gst_registered: data.isGstRegistered,
       gstin: data.isGstRegistered ? data.gstin.toUpperCase() : "",
-      state_code: data.gstin ? data.gstin.slice(0, 2) : "27",
+      state_code: data.gstin ? data.gstin.slice(0, 2) : data.stateCode || "27",
       feature_flags: JSON.stringify({
         ...DEFAULT_ENTITY_FEATURE_FLAGS,
         gst: data.isGstRegistered,
         tds: data.enableTds,
         tcs: data.enableTcs,
-        primaryCurrency: data.primaryCurrency ?? DEFAULT_PRIMARY_CURRENCY,
+        legalName: data.legalName,
+        primaryCurrency: currency,
       }),
     })
     .returning();

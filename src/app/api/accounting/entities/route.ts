@@ -24,6 +24,7 @@ const featureFlagsPatchSchema = z.object({
   jobWork: z.boolean().optional(),
   batchTracking: z.boolean().optional(),
   payroll: z.boolean().optional(),
+  legalName: z.string().max(120).optional(),
   primaryCurrency: currencySchema.optional(),
 });
 
@@ -31,6 +32,7 @@ const createEntitySchema = z.object({
   tenantId: z.string().uuid(),
   companyCode: z.string().min(2).max(16),
   name: z.string().min(2).max(120),
+  legalName: z.string().max(120).optional().default(""),
   branchName: z.string().min(2).max(120).default("Branch Office"),
   address: z.string().max(300).optional().default(""),
   pincode: z.string().max(12).optional().default(""),
@@ -126,6 +128,7 @@ export async function POST(request: Request) {
         gst: d.isGstRegistered,
         tds: d.enableTds,
         tcs: d.enableTcs,
+        legalName: d.legalName,
         primaryCurrency: d.primaryCurrency ?? DEFAULT_PRIMARY_CURRENCY,
       }),
     })
