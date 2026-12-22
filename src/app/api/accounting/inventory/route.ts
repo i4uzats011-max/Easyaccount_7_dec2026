@@ -90,6 +90,9 @@ export async function POST(request: Request) {
           sku: normalizedSku,
           name: d.name.trim(),
           hsn_code: d.hsnCode,
+          hsn_history: JSON.stringify([
+            { effectiveFrom: initialEffectiveFrom, hsnCode: d.hsnCode },
+          ]),
           gst_rate: d.gstRate.toFixed(2),
           gst_rate_history: JSON.stringify([
             { effectiveFrom: initialEffectiveFrom, gstRate: d.gstRate },
@@ -100,6 +103,9 @@ export async function POST(request: Request) {
           extra_units: JSON.stringify(cleanExtra),
           qty_on_hand: d.openingQty.toFixed(2),
           avg_cost: d.unitCost.toFixed(2),
+          rate_history: JSON.stringify([
+            { effectiveFrom: initialEffectiveFrom, rate: Number(d.unitCost.toFixed(2)), source: "initial" },
+          ]),
           reorder_level: d.reorderLevel.toFixed(2),
           effective_from: initialEffectiveFrom,
         })
@@ -253,7 +259,6 @@ export async function PATCH(request: Request) {
     }
   }
   if (typeof body.name === "string" && body.name.trim()) updates.name = body.name.trim();
-  if (typeof body.hsnCode === "string" && body.hsnCode.trim()) updates.hsn_code = body.hsnCode.trim();
   if (typeof body.description === "string") updates.description = body.description;
   if (typeof body.imageUrl === "string") updates.image_url = body.imageUrl;
   if (typeof body.unit === "string" && body.unit.trim()) updates.unit = body.unit.trim().toUpperCase();
@@ -267,32 +272,82 @@ export async function PATCH(request: Request) {
   if (typeof body.qtyOnHand === "number" && Number.isFinite(body.qtyOnHand)) {
     updates.qty_on_hand = body.qtyOnHand.toFixed(2);
   }
-  if (typeof body.unitCost === "number" && Number.isFinite(body.unitCost)) {
-    updates.avg_cost = Math.max(0, body.unitCost).toFixed(2);
-  }
   if (typeof body.reorderLevel === "number" && Number.isFinite(body.reorderLevel)) {
     updates.reorder_level = Math.max(0, body.reorderLevel).toFixed(2);
   }
 
+  const baseEffective =
+    item.effective_from || item.created_at.toISOString().slice(0, 10);
   const resolvedEffective =
     typeof body.effectiveFrom === "string" && /^\d{4}-\d{2}-\d{2}$/.test(body.effectiveFrom)
       ? body.effectiveFrom
-      : item.effective_from || item.created_at.toISOString().slice(0, 10);
+      : baseEffective;
 
   if (typeof body.effectiveFrom === "string" && /^\d{4}-\d{2}-\d{2}$/.test(body.effectiveFrom)) {
     updates.effective_from = body.effectiveFrom;
   }
 
+  if (typeof body.hsnCode === "string" && body.hsnCode.trim()) {
+    const nextHsn = body.hsnCode.trim();
+    const prevHsn = item.hsn_code.trim();
+    updates.hsn_code = nextHsn;
+    let hsnHistory: Array<{ effectiveFrom: string; hsnCode: string }> = [];
+    try {
+      hsnHistory = JSON.parse(item.hsn_history || "[]");
+    } catch {
+      hsnHistory = [];
+    }
+    if (hsnHistory.length === 0 && prevHsn) {
+      hsnHistory.push({ effectiveFrom: baseEffective, hsnCode: prevHsn });
+    }
+    if (nextHsn !== prevHsn || hsnHistory.length === 0) {
+      hsnHistory = hsnHistory.filter((h) => h.effectiveFrom !== resolvedEffective);
+      hsnHistory.push({ effectiveFrom: resolvedEffective, hsnCode: nextHsn });
+      hsnHistory.sort((a, b) => a.effectiveFrom.localeCompare(b.effectiveFrom));
+      updates.hsn_history = JSON.stringify(hsnHistory);
+    }
+  }
+
+  if (typeof body.unitCost === "number" && Number.isFinite(body.unitCost)) {
+    const nextCost = Number(Math.max(0, body.unitCost).toFixed(2));
+    const prevCost = Number(item.avg_cost || 0);
+    updates.avg_cost = nextCost.toFixed(2);
+    let rateHistory: Array<{ effectiveFrom: string; rate: number; source?: string }> = [];
+    try {
+      rateHistory = JSON.parse(item.rate_history || "[]");
+    } catch {
+      rateHistory = [];
+    }
+    if (rateHistory.length === 0) {
+      rateHistory.push({ effectiveFrom: baseEffective, rate: prevCost, source: "initial" });
+    }
+    if (Math.abs(nextCost - prevCost) > 0.001 || rateHistory.length === 0) {
+      rateHistory = rateHistory.filter((h) => h.effectiveFrom !== resolvedEffective);
+      rateHistory.push({ effectiveFrom: resolvedEffective, rate: nextCost, source: "alter" });
+      rateHistory.sort((a, b) => a.effectiveFrom.localeCompare(b.effectiveFrom));
+      updates.rate_history = JSON.stringify(rateHistory);
+    }
+  }
+
   if (body.gstRate !== undefined && Number.isFinite(Number(body.gstRate))) {
-    const nextRate = Number(body.gstRate);
+    const nextRate = Number(Number(body.gstRate).toFixed(2));
+    const prevRate = Number(item.gst_rate || 0);
     updates.gst_rate = nextRate.toFixed(2);
-    const history = JSON.parse(item.gst_rate_history || "[]") as Array<{
-      effectiveFrom: string;
-      gstRate: number;
-    }>;
-    history.push({ effectiveFrom: resolvedEffective, gstRate: nextRate });
-    history.sort((a, b) => a.effectiveFrom.localeCompare(b.effectiveFrom));
-    updates.gst_rate_history = JSON.stringify(history);
+    let gstHistory: Array<{ effectiveFrom: string; gstRate: number }> = [];
+    try {
+      gstHistory = JSON.parse(item.gst_rate_history || "[]");
+    } catch {
+      gstHistory = [];
+    }
+    if (gstHistory.length === 0) {
+      gstHistory.push({ effectiveFrom: baseEffective, gstRate: prevRate });
+    }
+    if (Math.abs(nextRate - prevRate) > 0.001 || gstHistory.length === 0) {
+      gstHistory = gstHistory.filter((h) => h.effectiveFrom !== resolvedEffective);
+      gstHistory.push({ effectiveFrom: resolvedEffective, gstRate: nextRate });
+      gstHistory.sort((a, b) => a.effectiveFrom.localeCompare(b.effectiveFrom));
+      updates.gst_rate_history = JSON.stringify(gstHistory);
+    }
   }
 
   if (Object.keys(updates).length === 0) {

@@ -90,7 +90,7 @@ export async function GET(request: Request) {
         ...offline,
         source: "ZERO_TOKEN_AGENT",
         captchaNote:
-          "Official GST portal (services.gst.gov.in) requires interactive CAPTCHA. PAN & State decoded at zero cost; click 'API Key' once to fetch & cache full Trade Name & Address.",
+          "Official GST portal (services.gst.gov.in) requires interactive CAPTCHA. Copy & Smart Paste taxpayer details into our modal to save for free.",
       },
       { status: offline.ok ? 200 : 400 }
     );
@@ -141,4 +141,87 @@ export async function GET(request: Request) {
     },
     { status: result.ok ? 200 : 400 }
   );
+}
+
+export async function POST(request: Request) {
+  const user = await requireSessionUser();
+  if (!user) return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+
+  const body = (await request.json().catch(() => null)) as {
+    gstin?: string;
+    tradeName?: string;
+    legalName?: string;
+    address?: string;
+    stateCode?: string;
+    stateName?: string;
+    pincode?: string;
+    pan?: string;
+    status?: string;
+    taxpayerType?: string;
+  } | null;
+
+  const gstin = (body?.gstin ?? "").trim().toUpperCase();
+  const offline = validateGstinOrPanZeroToken(gstin);
+  if (gstin.length !== 15 || !offline.ok) {
+    return NextResponse.json(
+      { error: "Valid 15-character GSTIN is required to save portal cache." },
+      { status: 400 }
+    );
+  }
+
+  const tradeName = (body?.tradeName ?? "").trim();
+  const legalName = (body?.legalName ?? "").trim();
+  const address = (body?.address ?? "").trim();
+  const stateCode = (body?.stateCode ?? gstin.slice(0, 2)).trim().slice(0, 2);
+  const stateName = (body?.stateName ?? offline.stateName ?? "").trim();
+  const pincode = (body?.pincode ?? "").replace(/\D/g, "").slice(0, 6);
+  const pan = (body?.pan ?? gstin.slice(2, 12)).trim().toUpperCase().slice(0, 10);
+  const status = (body?.status ?? "Active").trim() || "Active";
+  const taxpayerType = (body?.taxpayerType ?? "").trim();
+
+  await db
+    .insert(gstinDirectoryCache)
+    .values({
+      gstin,
+      trade_name: tradeName || legalName,
+      legal_name: legalName || tradeName,
+      address,
+      state_code: stateCode,
+      state_name: stateName,
+      pincode,
+      pan,
+      status,
+      taxpayer_type: taxpayerType,
+    })
+    .onConflictDoUpdate({
+      target: gstinDirectoryCache.gstin,
+      set: {
+        trade_name: tradeName || legalName,
+        legal_name: legalName || tradeName,
+        address,
+        state_code: stateCode,
+        state_name: stateName,
+        pincode,
+        pan,
+        status,
+        taxpayer_type: taxpayerType,
+        updated_at: new Date(),
+      },
+    });
+
+  return NextResponse.json({
+    ...offline,
+    ok: true,
+    source: "PORTAL_SMART_PASTE",
+    gstin,
+    tradeName: tradeName || legalName,
+    legalName: legalName || tradeName,
+    address,
+    stateCode,
+    stateName,
+    pincode,
+    pan,
+    status,
+    taxpayerType,
+  });
 }

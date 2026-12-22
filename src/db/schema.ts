@@ -294,6 +294,7 @@ export const inventoryItems = pgTable("inventory_items", {
   sku: text("sku").notNull(),
   name: text("name").notNull(),
   hsn_code: text("hsn_code").notNull().default("8471"),
+  hsn_history: text("hsn_history").notNull().default("[]"), // [{effectiveFrom:"YYYY-MM-DD", hsnCode:"8471"}]
   gst_rate: numeric("gst_rate", { precision: 5, scale: 2 }).notNull().default("18"),
   gst_rate_history: text("gst_rate_history").notNull().default("[]"), // [{effectiveFrom:"YYYY-MM-DD", gstRate:18}]
   description: text("description").default(""),
@@ -303,6 +304,7 @@ export const inventoryItems = pgTable("inventory_items", {
   valuation_method: text("valuation_method").notNull().default("WEIGHTED_AVG"),
   qty_on_hand: numeric("qty_on_hand", { precision: 14, scale: 2 }).notNull().default("0"),
   avg_cost: numeric("avg_cost", { precision: 14, scale: 2 }).notNull().default("0"),
+  rate_history: text("rate_history").notNull().default("[]"), // [{effectiveFrom:"YYYY-MM-DD", rate:1250, source:"alter|purchase|sales"}]
   reorder_level: numeric("reorder_level", { precision: 14, scale: 2 }).notNull().default("5"),
   effective_from: text("effective_from").notNull().default(""),
   created_at: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),

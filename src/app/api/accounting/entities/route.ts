@@ -1,7 +1,7 @@
 import { NextResponse } from "next/server";
-import { and, eq } from "drizzle-orm";
+import { and, eq, or } from "drizzle-orm";
 import { z } from "zod";
-import { db, entities, tenantMembers } from "@/db";
+import { chartOfAccounts, db, entities, tenantMembers, tenants } from "@/db";
 import { ensureFeatureLedgers, ensureTenantAccess, seedEntityDefaults } from "@/lib/accounting";
 import { requireSessionUser } from "@/lib/auth/server";
 import { decryptSecret, encryptSecret, maskSecret } from "@/lib/crypto";
@@ -52,15 +52,19 @@ const createEntitySchema = z.object({
 const updateEntitySchema = z.object({
   tenantId: z.string().uuid(),
   entityId: z.string().uuid(),
+  name: z.string().min(2).max(120).optional(),
+  companyCode: z.string().min(2).max(16).optional(),
   branchName: z.string().max(120).optional(),
   address: z.string().max(300).optional(),
   pincode: z.string().max(12).optional(),
+  stateCode: z.string().max(4).optional(),
   isGstRegistered: z.boolean().optional(),
   gstin: z.string().max(20).optional(),
   tanNumber: z.string().max(20).optional(),
   booksBeginningFrom: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional(),
   financialYearStart: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional(),
   financialYearEnd: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional(),
+  syncLedgersEffectiveFrom: z.boolean().optional().default(true),
   ewayUsername: z.string().max(80).optional(),
   ewayApiKey: z.string().max(160).optional(),
   ewayPassword: z.string().max(160).optional(),
@@ -188,6 +192,15 @@ export async function PATCH(request: Request) {
     feature_flags: JSON.stringify(nextFlags),
   };
 
+  if (d.name !== undefined && d.name.trim()) {
+    updateSet.name = d.name.trim();
+  }
+  if (d.companyCode !== undefined && d.companyCode.trim()) {
+    updateSet.company_code = d.companyCode.trim().toUpperCase();
+  }
+  if (d.stateCode !== undefined && d.stateCode.trim()) {
+    updateSet.state_code = d.stateCode.trim().slice(0, 2);
+  }
   if (d.gstin !== undefined) {
     updateSet.gstin = nextIsGst ? d.gstin.trim().toUpperCase() : "";
     if (d.gstin.trim().length >= 2) {
@@ -225,11 +238,58 @@ export async function PATCH(request: Request) {
     updateSet.eway_password_enc = encryptSecret(d.ewayPassword.trim());
   }
 
-  const [updated] = await db
-    .update(entities)
-    .set(updateSet)
-    .where(and(eq(entities.id, d.entityId), eq(entities.tenant_id, d.tenantId)))
-    .returning();
+  let syncedLedgersCount = 0;
+  const updated = await db.transaction(async (tx) => {
+    const [row] = await tx
+      .update(entities)
+      .set(updateSet)
+      .where(and(eq(entities.id, d.entityId), eq(entities.tenant_id, d.tenantId)))
+      .returning();
+
+    if (
+      d.booksBeginningFrom &&
+      d.syncLedgersEffectiveFrom !== false
+    ) {
+      const oldBooks = existing.books_beginning_from || "";
+      const synced = await tx
+        .update(chartOfAccounts)
+        .set({ effective_from: d.booksBeginningFrom })
+        .where(
+          and(
+            eq(chartOfAccounts.tenant_id, d.tenantId),
+            eq(chartOfAccounts.entity_id, d.entityId),
+            oldBooks
+              ? or(
+                  eq(chartOfAccounts.effective_from, oldBooks),
+                  eq(chartOfAccounts.effective_from, "")
+                )
+              : eq(chartOfAccounts.effective_from, "")
+          )
+        )
+        .returning({ id: chartOfAccounts.id });
+      syncedLedgersCount = synced.length;
+    }
+
+    if (d.booksBeginningFrom || d.financialYearStart || d.financialYearEnd) {
+      const [tenantRow] = await tx
+        .select()
+        .from(tenants)
+        .where(eq(tenants.id, d.tenantId))
+        .limit(1);
+      if (tenantRow && existing.company_code === "HO01") {
+        await tx
+          .update(tenants)
+          .set({
+            ...(d.booksBeginningFrom ? { books_beginning_from: d.booksBeginningFrom } : {}),
+            ...(d.financialYearStart ? { financial_year_start: d.financialYearStart } : {}),
+            ...(d.financialYearEnd ? { financial_year_end: d.financialYearEnd } : {}),
+          })
+          .where(eq(tenants.id, d.tenantId));
+      }
+    }
+
+    return row;
+  });
 
   await ensureFeatureLedgers(d.tenantId, d.entityId, nextFlags);
 
@@ -242,5 +302,6 @@ export async function PATCH(request: Request) {
       eway_password_enc: updated.eway_password_enc ? "SAVED" : "",
     },
     featureFlags: nextFlags,
+    syncedLedgersCount,
   });
 }

@@ -57,6 +57,7 @@ import { authClient } from "@/lib/auth/client";
 import { parseEntityFeatures } from "@/lib/features";
 import { AdminControlPanel } from "./AdminControlPanel";
 import { DeveloperPortalPanel } from "./DeveloperPortalPanel";
+import { GstSmartPasteBox } from "./GstSmartPasteBox";
 import { LiveVouchersFeed } from "./LiveVouchersFeed";
 import { SalesInvoiceStudio } from "./SalesInvoiceStudio";
 import {
@@ -227,6 +228,25 @@ export function SapErpApp({ initialData, initialSealedVouchers }: Props) {
   const [newCoFyStart, setNewCoFyStart] = useState("2026-04-01");
   const [newCoFyEnd, setNewCoFyEnd] = useState("2027-03-31");
   const [newCoBooksFrom, setNewCoBooksFrom] = useState("2026-04-01");
+
+  // Edit Company Master
+  const [editingEntityId, setEditingEntityId] = useState<string | null>(null);
+  const [editCoCode, setEditCoCode] = useState("");
+  const [editCoName, setEditCoName] = useState("");
+  const [editCoLegalName, setEditCoLegalName] = useState("");
+  const [editBranchName, setEditBranchName] = useState("");
+  const [editCoAddress, setEditCoAddress] = useState("");
+  const [editCoPincode, setEditCoPincode] = useState("");
+  const [editIsGst, setEditIsGst] = useState(true);
+  const [editGstin, setEditGstin] = useState("");
+  const [editTan, setEditTan] = useState("");
+  const [editCurrencyCode, setEditCurrencyCode] = useState("INR");
+  const [editCurrencySymbol, setEditCurrencySymbol] = useState("₹");
+  const [editCurrencyName, setEditCurrencyName] = useState("Indian Rupee");
+  const [editFyStart, setEditFyStart] = useState("2026-04-01");
+  const [editFyEnd, setEditFyEnd] = useState("2027-03-31");
+  const [editBooksFrom, setEditBooksFrom] = useState("2026-04-01");
+  const [editSyncLedgersEffective, setEditSyncLedgersEffective] = useState(true);
 
   // RBAC
   const [memberEmail, setMemberEmail] = useState("");
@@ -661,6 +681,82 @@ export function SapErpApp({ initialData, initialSealedVouchers }: Props) {
       setSelectedEntityId("ALL");
     } catch (err) {
       setErrorBanner(err instanceof Error ? err.message : "Error");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  function openEditEntity(ent: Entity) {
+    if (editingEntityId === ent.id) {
+      setEditingEntityId(null);
+      return;
+    }
+    const flags = parseEntityFeatures(ent.feature_flags, ent.is_gst_registered);
+    setEditingEntityId(ent.id);
+    setEditCoCode(ent.company_code || "");
+    setEditCoName(ent.name || "");
+    setEditCoLegalName(flags.legalName || "");
+    setEditBranchName(ent.branch_name || "");
+    setEditCoAddress(ent.address || "");
+    setEditCoPincode(ent.pincode || "");
+    setEditIsGst(Boolean(ent.is_gst_registered));
+    setEditGstin(ent.gstin || "");
+    setEditTan(ent.tan_number || "");
+    setEditCurrencyCode(flags.primaryCurrency?.code ?? "INR");
+    setEditCurrencySymbol(flags.primaryCurrency?.symbol ?? "₹");
+    setEditCurrencyName(flags.primaryCurrency?.name ?? "Indian Rupee");
+    setEditFyStart(ent.financial_year_start || "2026-04-01");
+    setEditFyEnd(ent.financial_year_end || "2027-03-31");
+    setEditBooksFrom(ent.books_beginning_from || ent.financial_year_start || "2026-04-01");
+    setEditSyncLedgersEffective(true);
+  }
+
+  async function handleSaveEditEntity(e: React.FormEvent) {
+    e.preventDefault();
+    if (!data.activeTenant || !editingEntityId) return;
+    setBusy(true);
+    setErrorBanner(null);
+    try {
+      const res = await fetch("/api/accounting/entities", {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          tenantId: data.activeTenant.id,
+          entityId: editingEntityId,
+          companyCode: editCoCode,
+          name: editCoName,
+          branchName: editBranchName,
+          address: editCoAddress,
+          pincode: editCoPincode,
+          isGstRegistered: editIsGst,
+          gstin: editGstin,
+          tanNumber: editTan,
+          financialYearStart: editFyStart,
+          financialYearEnd: editFyEnd,
+          booksBeginningFrom: editBooksFrom,
+          syncLedgersEffectiveFrom: editSyncLedgersEffective,
+          featureFlags: {
+            legalName: editCoLegalName,
+            primaryCurrency: {
+              code: editCurrencyCode.trim().toUpperCase() || "INR",
+              symbol: editCurrencySymbol.trim() || "₹",
+              name: editCurrencyName.trim() || "Indian Rupee",
+            },
+          },
+        }),
+      });
+      const json = await res.json();
+      if (!res.ok) throw new Error(json.error ?? "Failed to update Company Master");
+      const syncedCount = Number(json.syncedLedgersCount || 0);
+      setStatusBanner(
+        `Updated Company Master "${editCoName}" (FY ${editFyStart} to ${editFyEnd}, Books From ${editBooksFrom})${
+          syncedCount > 0 ? ` • Auto-synced ${syncedCount} ledgers' default effective date.` : ""
+        }`
+      );
+      setEditingEntityId(null);
+      await reloadWorkspace();
+    } catch (err) {
+      setErrorBanner(err instanceof Error ? err.message : "Failed to update Company Master");
     } finally {
       setBusy(false);
     }
@@ -1249,6 +1345,20 @@ export function SapErpApp({ initialData, initialSealedVouchers }: Props) {
                       </a>
                     </div>
                   )}
+                  <GstSmartPasteBox
+                    gstin={firstGstin}
+                    compact
+                    onParsed={(p) => {
+                      if (p.gstin) setFirstGstin(p.gstin);
+                      if (p.tradeName) setOrgName(p.tradeName);
+                      if (p.legalName) setOrgLegalName(p.legalName);
+                      if (p.pan) setOrgPan(p.pan);
+                      if (p.stateName) setFirstBranchName(p.stateName);
+                      if (p.address) setFirstAddress(p.address);
+                      if (p.pincode) setFirstPincode(p.pincode);
+                    }}
+                    onStatus={setStatusBanner}
+                  />
                 </div>
               )}
               <div className="sm:col-span-2">
@@ -2546,6 +2656,19 @@ export function SapErpApp({ initialData, initialSealedVouchers }: Props) {
                           </a>
                         </div>
                       )}
+                      <GstSmartPasteBox
+                        gstin={newGstin}
+                        compact
+                        onParsed={(p) => {
+                          if (p.gstin) setNewGstin(p.gstin);
+                          if (p.tradeName) setNewCoName(p.tradeName);
+                          if (p.legalName) setNewCoLegalName(p.legalName);
+                          if (p.stateName) setNewBranchName(p.stateName);
+                          if (p.address) setNewCoAddress(p.address);
+                          if (p.pincode) setNewCoPincode(p.pincode);
+                        }}
+                        onStatus={setStatusBanner}
+                      />
                     </div>
                   )}
                   <input
@@ -2673,8 +2796,21 @@ export function SapErpApp({ initialData, initialSealedVouchers }: Props) {
                               Address: {ent.address}{ent.pincode ? ` - ${ent.pincode}` : ""}
                             </div>
                           )}
+                          <div className="text-[11px] text-slate-500 mt-0.5 font-mono">
+                            FY: {ent.financial_year_start || "2026-04-01"} → {ent.financial_year_end || "2027-03-31"} • Books Commencement:{" "}
+                            <span className="font-bold text-indigo-700">
+                              {ent.books_beginning_from || ent.financial_year_start || "2026-04-01"}
+                            </span>
+                          </div>
                         </div>
-                        <div className="flex gap-2">
+                        <div className="flex flex-wrap gap-2">
+                          <button
+                            type="button"
+                            onClick={() => openEditEntity(ent)}
+                            className="rounded-lg border border-indigo-300 bg-indigo-50 px-3 py-1.5 text-xs font-semibold text-[#4c3cce] hover:bg-indigo-100"
+                          >
+                            {editingEntityId === ent.id ? "Close Edit" : "Edit Company Master"}
+                          </button>
                           <button
                             type="button"
                             onClick={() => handleToggleGst(ent)}
@@ -2694,6 +2830,199 @@ export function SapErpApp({ initialData, initialSealedVouchers }: Props) {
                           </button>
                         </div>
                       </div>
+
+                      {editingEntityId === ent.id && (
+                        <form
+                          onSubmit={handleSaveEditEntity}
+                          className="rounded-xl border border-indigo-200 bg-white p-4 space-y-3 text-xs text-slate-900 shadow-sm"
+                        >
+                          <div className="flex items-center justify-between border-b border-slate-100 pb-2">
+                            <span className="font-bold text-indigo-900">
+                              Edit Company Master — {ent.name} ({ent.company_code})
+                            </span>
+                            <span className="text-[11px] text-slate-500">
+                              Note: Books Commencement can differ from Financial Year (e.g. FY 1 Apr–31 Mar, Books from 1 Dec)
+                            </span>
+                          </div>
+                          <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+                            <div>
+                              <label className="block text-[11px] font-semibold text-slate-600 mb-1">Company Code</label>
+                              <input
+                                required
+                                value={editCoCode}
+                                onChange={(e) => setEditCoCode(e.target.value.toUpperCase())}
+                                className="w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 font-mono font-semibold uppercase text-slate-900"
+                              />
+                            </div>
+                            <div>
+                              <label className="block text-[11px] font-semibold text-slate-600 mb-1">Business / Trade Name</label>
+                              <input
+                                required
+                                value={editCoName}
+                                onChange={(e) => setEditCoName(e.target.value)}
+                                className="w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 font-semibold text-slate-900"
+                              />
+                            </div>
+                            <div>
+                              <label className="block text-[11px] font-semibold text-slate-600 mb-1">Proprietor / Legal Name</label>
+                              <input
+                                value={editCoLegalName}
+                                onChange={(e) => setEditCoLegalName(e.target.value)}
+                                className="w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-slate-900"
+                              />
+                            </div>
+                            <div>
+                              <label className="block text-[11px] font-semibold text-slate-600 mb-1">Location / State</label>
+                              <input
+                                value={editBranchName}
+                                onChange={(e) => setEditBranchName(e.target.value)}
+                                className="w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-slate-900"
+                              />
+                            </div>
+                            <div>
+                              <label className="block text-[11px] font-semibold text-slate-600 mb-1">GST Registration</label>
+                              <select
+                                value={editIsGst ? "YES" : "NO"}
+                                onChange={(e) => setEditIsGst(e.target.value === "YES")}
+                                className="w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 font-semibold text-slate-900"
+                              >
+                                <option value="YES">GST Registered</option>
+                                <option value="NO">Non-GST Business</option>
+                              </select>
+                            </div>
+                            <div>
+                              <label className="block text-[11px] font-semibold text-slate-600 mb-1">TAN Number</label>
+                              <input
+                                value={editTan}
+                                onChange={(e) => setEditTan(e.target.value.toUpperCase())}
+                                className="w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 font-mono uppercase text-slate-900"
+                              />
+                            </div>
+                            {editIsGst && (
+                              <div className="sm:col-span-3 space-y-1.5">
+                                <label className="block text-[11px] font-semibold text-slate-600">GSTIN</label>
+                                <input
+                                  value={editGstin}
+                                  onChange={(e) => setEditGstin(e.target.value.toUpperCase())}
+                                  className="w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 font-mono font-semibold uppercase text-slate-900"
+                                />
+                                <GstSmartPasteBox
+                                  gstin={editGstin}
+                                  compact
+                                  onParsed={(p) => {
+                                    if (p.gstin) setEditGstin(p.gstin);
+                                    if (p.tradeName) setEditCoName(p.tradeName);
+                                    if (p.legalName) setEditCoLegalName(p.legalName);
+                                    if (p.stateName) setEditBranchName(p.stateName);
+                                    if (p.address) setEditCoAddress(p.address);
+                                    if (p.pincode) setEditCoPincode(p.pincode);
+                                  }}
+                                  onStatus={setStatusBanner}
+                                />
+                              </div>
+                            )}
+                            <div className="sm:col-span-2">
+                              <label className="block text-[11px] font-semibold text-slate-600 mb-1">Registered Address</label>
+                              <input
+                                value={editCoAddress}
+                                onChange={(e) => setEditCoAddress(e.target.value)}
+                                className="w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-slate-900"
+                              />
+                            </div>
+                            <div>
+                              <label className="block text-[11px] font-semibold text-slate-600 mb-1">PIN Code</label>
+                              <input
+                                value={editCoPincode}
+                                onChange={(e) => setEditCoPincode(e.target.value.replace(/\D/g, "").slice(0, 6))}
+                                className="w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 font-mono text-slate-900"
+                              />
+                            </div>
+                            <div>
+                              <label className="block text-[11px] font-semibold text-slate-600 mb-1">
+                                Financial Year Start (e.g. 1 Apr)
+                              </label>
+                              <input
+                                type="date"
+                                value={editFyStart}
+                                onChange={(e) => {
+                                  const val = e.target.value;
+                                  setEditFyStart(val);
+                                  if (/^\d{4}-\d{2}-\d{2}$/.test(val)) {
+                                    const dt = new Date(`${val}T00:00:00Z`);
+                                    dt.setUTCFullYear(dt.getUTCFullYear() + 1);
+                                    dt.setUTCDate(dt.getUTCDate() - 1);
+                                    setEditFyEnd(dt.toISOString().slice(0, 10));
+                                  }
+                                }}
+                                className="w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 font-mono text-slate-900"
+                              />
+                            </div>
+                            <div>
+                              <label className="block text-[11px] font-semibold text-slate-600 mb-1">
+                                Yearly Books Close (FY End, e.g. 31 Mar)
+                              </label>
+                              <input
+                                type="date"
+                                value={editFyEnd}
+                                onChange={(e) => setEditFyEnd(e.target.value)}
+                                className="w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 font-mono text-slate-900"
+                              />
+                            </div>
+                            <div>
+                              <label className="block text-[11px] font-semibold text-indigo-700 mb-1">
+                                Books Commencement Date (e.g. 1 Dec)
+                              </label>
+                              <input
+                                type="date"
+                                value={editBooksFrom}
+                                onChange={(e) => setEditBooksFrom(e.target.value)}
+                                className="w-full rounded-lg border border-indigo-300 bg-indigo-50/40 px-2.5 py-1.5 font-mono font-semibold text-slate-900"
+                              />
+                            </div>
+                            <div>
+                              <label className="block text-[11px] font-semibold text-slate-600 mb-1">Primary Currency Code</label>
+                              <input
+                                value={editCurrencyCode}
+                                onChange={(e) => setEditCurrencyCode(e.target.value.toUpperCase())}
+                                className="w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 font-mono uppercase text-slate-900"
+                              />
+                            </div>
+                            <div>
+                              <label className="block text-[11px] font-semibold text-slate-600 mb-1">Currency Symbol</label>
+                              <input
+                                value={editCurrencySymbol}
+                                onChange={(e) => setEditCurrencySymbol(e.target.value)}
+                                className="w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-slate-900"
+                              />
+                            </div>
+                            <label className="flex items-center gap-2 pt-4 text-[11px] font-semibold text-slate-700 cursor-pointer">
+                              <input
+                                type="checkbox"
+                                checked={editSyncLedgersEffective}
+                                onChange={(e) => setEditSyncLedgersEffective(e.target.checked)}
+                                className="rounded border-slate-300 text-[#4c3cce]"
+                              />
+                              Auto-sync Ledgers&apos; default effective date to Books Commencement Date
+                            </label>
+                          </div>
+                          <div className="flex justify-end gap-2 pt-2 border-t border-slate-100">
+                            <button
+                              type="button"
+                              onClick={() => setEditingEntityId(null)}
+                              className="rounded-lg border border-slate-300 px-3 py-1.5 font-semibold text-slate-700"
+                            >
+                              Cancel
+                            </button>
+                            <button
+                              type="submit"
+                              disabled={busy}
+                              className="rounded-lg bg-[#4c3cce] px-4 py-1.5 font-semibold text-white hover:bg-[#3f31b8]"
+                            >
+                              {busy ? "Saving..." : "Save Company Master"}
+                            </button>
+                          </div>
+                        </form>
+                      )}
                       <div className="rounded-lg bg-slate-900 p-2">
                         <EntityModulesConfigCard
                           tenantId={data.activeTenant!.id}

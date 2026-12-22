@@ -44,6 +44,14 @@ import {
   type InvoiceFormatId,
 } from "@/lib/invoice-pdf";
 import {
+  parseHistoryArray,
+  resolveEffectiveEntry,
+  type GstHistoryEntry,
+  type HsnHistoryEntry,
+  type RateHistoryEntry,
+} from "@/lib/item-history";
+import { GstSmartPasteBox } from "./GstSmartPasteBox";
+import {
   computeEwayValidityDays,
   estimateLocalPinDistanceKm,
   extractPincodeFromText,
@@ -89,6 +97,8 @@ const GST_UQC_LIST = [
 interface InvoiceItemRow {
   id: string;
   description: string;
+  showExtraDesc?: boolean;
+  extraDescription?: string;
   godown: string;
   godowns: GodownAllocation[];
   hsnCode: string;
@@ -339,6 +349,8 @@ function makeEmptyItemRow(): InvoiceItemRow {
   return {
     id: `row_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
     description: "",
+    showExtraDesc: false,
+    extraDescription: "",
     godown: "Main Location",
     godowns: [{ id: `gd_${Date.now()}`, godown: "Main Location", qty: "1", rate: "0", unit: "pcs" }],
     hsnCode: "8471",
@@ -893,10 +905,17 @@ export function SalesInvoiceStudio({
       if (itemLines.length > 0) {
         setMainLedgerId(itemLines[0].account_id);
         setRows(
-          itemLines.map((l, idx) => ({
-            id: `alt_${idx}_${l.id}`,
-            description: l.item_description || l.description || "Supply Item",
-            godown: "Main Location",
+          itemLines.map((l, idx) => {
+            const rawDesc = l.item_description || l.description || "Supply Item";
+            const nlIdx = rawDesc.indexOf("\n");
+            const mainTitle = nlIdx >= 0 ? rawDesc.slice(0, nlIdx) : rawDesc;
+            const extraDesc = nlIdx >= 0 ? rawDesc.slice(nlIdx + 1) : "";
+            return {
+              id: `alt_${idx}_${l.id}`,
+              description: mainTitle,
+              showExtraDesc: Boolean(extraDesc.trim()),
+              extraDescription: extraDesc,
+              godown: "Main Location",
             godowns: [
               {
                 id: `alt_gd_${idx}`,
@@ -923,7 +942,8 @@ export function SalesInvoiceStudio({
             gstRate: String(Number(l.gst_rate || 0)),
             cessRate: "0",
             isRcm: Boolean(l.is_rcm),
-          }))
+            };
+          })
         );
       }
     }
@@ -1268,18 +1288,37 @@ export function SalesInvoiceStudio({
 
   function applyStockItemToRow(rowId: string, it: InventoryItem) {
     const targetRow = rows.find((x) => x.id === rowId);
-    const baseRate = String(it.avg_cost || 0);
+    const asOfDate = effectiveDate || postingDate || "";
+    const effectiveRateEntry = resolveEffectiveEntry<RateHistoryEntry>(
+      parseHistoryArray<RateHistoryEntry>(it.rate_history),
+      asOfDate,
+      { effectiveFrom: it.effective_from || asOfDate, rate: Number(it.avg_cost || 0) }
+    );
+    const effectiveGstEntry = resolveEffectiveEntry<GstHistoryEntry>(
+      parseHistoryArray<GstHistoryEntry>(it.gst_rate_history),
+      asOfDate,
+      { effectiveFrom: it.effective_from || asOfDate, gstRate: Number(it.gst_rate || 18) }
+    );
+    const effectiveHsnEntry = resolveEffectiveEntry<HsnHistoryEntry>(
+      parseHistoryArray<HsnHistoryEntry>(it.hsn_history),
+      asOfDate,
+      { effectiveFrom: it.effective_from || asOfDate, hsnCode: it.hsn_code || "8471" }
+    );
+    const baseRate = String(effectiveRateEntry.rate ?? Number(it.avg_cost || 0));
+    const resolvedHsn = extractCleanHsCode(effectiveHsnEntry.hsnCode || it.hsn_code || "8471") || "8471";
+    const resolvedGst = String(effectiveGstEntry.gstRate ?? Number(it.gst_rate || 18));
     const duty =
       itemCustomDutyMap[it.name]?.rate ??
-      String(suggestCustomDutyRateByHsn(it.hsn_code || "8471", it.name).rate);
+      String(suggestCustomDutyRateByHsn(resolvedHsn, it.name).rate);
     updateRow(rowId, {
       description: it.name,
-      hsnCode: extractCleanHsCode(it.hsn_code || "8471") || "8471",
+      extraDescription: it.description || "",
+      hsnCode: resolvedHsn,
       hsnDescription: it.description || it.name,
       manualHsn: false,
       unit: it.unit || "pcs",
       rate: baseRate,
-      gstRate: String(it.gst_rate || 18),
+      gstRate: resolvedGst,
       customDutyRate: duty,
       godown: "Main Location",
       godowns: [
@@ -1900,7 +1939,10 @@ export function SalesInvoiceStudio({
           hsnCode: r.hsnCode,
           gstRate: r.gstPct,
           isRcm: r.isRcm,
-          itemDescription: r.description,
+          itemDescription:
+            r.showExtraDesc && r.extraDescription?.trim()
+              ? `${r.description}\n${r.extraDescription.trim()}`
+              : r.description,
           description: `${r.description || "Item"} (${r.qtyNum} ${r.unit} x ${activeCurrency.symbol}${r.rateNum}${activeCurrency.isSecondary ? ` @ ${primaryCurrency.symbol}${fx}` : ""})`,
         });
       }
@@ -2226,7 +2268,10 @@ export function SalesInvoiceStudio({
       placeOfSupply: placeOfSupplyLabel,
       isInterState,
       items: computed.rowDetails.map((r) => ({
-        name: r.description || "Item / Service",
+        name:
+          r.showExtraDesc && r.extraDescription?.trim()
+            ? `${r.description || "Item / Service"}\n${r.extraDescription.trim()}`
+            : r.description || "Item / Service",
         hsnCode: extractCleanHsCode(r.hsnCode),
         qty: r.qtyNum,
         unit: r.unit,
@@ -3920,6 +3965,21 @@ export function SalesInvoiceStudio({
                                 "Output GST"}
                             </span>
                           )}
+                          <label
+                            className={`inline-flex items-center gap-1 cursor-pointer rounded border px-1.5 py-0.5 font-semibold transition ${
+                              r.showExtraDesc
+                                ? "border-indigo-300 bg-indigo-50 text-[#4c3cce]"
+                                : "border-slate-200 bg-white text-slate-600 hover:bg-slate-50"
+                            }`}
+                          >
+                            <input
+                              type="checkbox"
+                              checked={Boolean(r.showExtraDesc)}
+                              onChange={(e) => updateRow(r.id, { showExtraDesc: e.target.checked })}
+                              className="accent-[#4c3cce]"
+                            />
+                            + Description
+                          </label>
                           <button
                             type="button"
                             onClick={() => setAllocRowId(r.id)}
@@ -3942,6 +4002,15 @@ export function SalesInvoiceStudio({
                             ) : null;
                           })()}
                         </div>
+                        {r.showExtraDesc && (
+                          <textarea
+                            rows={2}
+                            value={r.extraDescription ?? ""}
+                            onChange={(e) => updateRow(r.id, { extraDescription: e.target.value })}
+                            placeholder="Write item description / serial no. / specification (shown on bill & PDF)..."
+                            className="mt-1.5 w-full rounded-lg border border-indigo-200 bg-indigo-50/30 px-2.5 py-1.5 text-xs text-slate-800 focus:border-[#4c3cce] focus:outline-none"
+                          />
+                        )}
                       </td>
 
                       {isGstActive && (
@@ -5206,7 +5275,14 @@ export function SalesInvoiceStudio({
                       {computed.rowDetails.map((r, i) => (
                         <tr key={r.id}>
                           <td className="py-2 px-2">{i + 1}</td>
-                          <td className="py-2 px-2 font-semibold text-slate-900">{r.description || "Item"}</td>
+                          <td className="py-2 px-2 font-semibold text-slate-900">
+                            <div>{r.description || "Item"}</div>
+                            {r.showExtraDesc && r.extraDescription?.trim() && (
+                              <div className="text-[11px] font-normal text-slate-600 whitespace-pre-line mt-0.5">
+                                {r.extraDescription}
+                              </div>
+                            )}
+                          </td>
                           {isGstActive && <td className="py-2 px-2 text-center font-mono">{r.hsnCode}</td>}
                           <td className="py-2 px-2 text-right font-mono">
                             {r.qtyNum} {r.unit}
@@ -6161,6 +6237,26 @@ export function SalesInvoiceStudio({
                   </a>
                 </div>
               )}
+              <GstSmartPasteBox
+                gstin={newPartyGstin}
+                compact
+                onParsed={(p) => {
+                  if (p.gstin) setNewPartyGstin(p.gstin);
+                  if (p.pan) setNewPartyPan(p.pan);
+                  if (p.tradeName) {
+                    setNewPartyName(p.tradeName);
+                    if (!newPartyCodeCustom) setNewPartyCode(p.tradeName);
+                  }
+                  if (p.stateName) setNewPartyState(p.stateName);
+                  if (p.address) setNewPartyAddress(p.address);
+                  if (p.pincode) setNewPartyPincode(p.pincode);
+                  setPartyGstinHint({
+                    ok: true,
+                    text: `Smart-Parsed (${p.tradeName || p.gstin}) • Saved to ₹0 DB Cache`,
+                  });
+                }}
+                onStatus={onStatus}
+              />
             </div>
 
             <div className="p-4 grid grid-cols-1 md:grid-cols-2 gap-4">
@@ -6761,6 +6857,42 @@ export function SalesInvoiceStudio({
                 )}
               </div>
             </div>
+
+            {/* Remembered Effective-Dated GST / HSN / Rate History (when Altering an Item) */}
+            {editingStockItemId && (() => {
+              const cur = inventoryItems.find((x) => x.id === editingStockItemId);
+              if (!cur) return null;
+              const gstHist = parseHistoryArray<GstHistoryEntry>(cur.gst_rate_history);
+              const hsnHist = parseHistoryArray<HsnHistoryEntry>(cur.hsn_history);
+              const rateHist = parseHistoryArray<RateHistoryEntry>(cur.rate_history);
+              return (
+                <div className="mx-4 mb-2 rounded-lg border border-indigo-200 bg-indigo-50/40 p-2.5 text-[11px] space-y-1">
+                  <div className="font-bold text-indigo-900">
+                    Effective-Dated History (Old Rates, HSN &amp; GST Preserved by Date)
+                  </div>
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 text-slate-700 font-mono text-[10px]">
+                    <div>
+                      <span className="font-sans font-semibold text-slate-500 block">Item Rate History</span>
+                      {rateHist.length
+                        ? rateHist.map((r) => `${r.effectiveFrom}: ₹${r.rate}`).join(" → ")
+                        : `Initial: ₹${cur.avg_cost}`}
+                    </div>
+                    <div>
+                      <span className="font-sans font-semibold text-slate-500 block">GST % History</span>
+                      {gstHist.length
+                        ? gstHist.map((g) => `${g.effectiveFrom}: ${g.gstRate}%`).join(" → ")
+                        : `Current: ${cur.gst_rate}%`}
+                    </div>
+                    <div>
+                      <span className="font-sans font-semibold text-slate-500 block">HSN History</span>
+                      {hsnHist.length
+                        ? hsnHist.map((h) => `${h.effectiveFrom}: ${h.hsnCode}`).join(" → ")
+                        : `Current: ${cur.hsn_code}`}
+                    </div>
+                  </div>
+                </div>
+              );
+            })()}
 
             {/* Bottom Opening Balance & Effective From Row */}
             <div className="mx-4 mb-4 rounded-lg border border-slate-200 bg-slate-50 p-3 grid grid-cols-2 sm:grid-cols-5 gap-2 items-end">

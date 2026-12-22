@@ -12,6 +12,12 @@ import type {
 } from "@/db/schema";
 import { parseEntityFeatures, type EntityFeatureFlags } from "@/lib/features";
 import { extractCleanHsCode, resolveMlHsCode } from "@/lib/hsn-catalog";
+import {
+  parseHistoryArray,
+  type GstHistoryEntry,
+  type HsnHistoryEntry,
+  type RateHistoryEntry,
+} from "@/lib/item-history";
 import { computeEwayValidityDays, isValidIndianPincode, normalizePincode } from "@/lib/pincode-utils";
 
 export interface BranchStatement {
@@ -542,6 +548,38 @@ export function InventoryPanel({
               className="rounded-lg border border-slate-700 bg-slate-950 px-3 py-1.5 text-white font-mono"
             />
           </div>
+          {editingItemId && (() => {
+            const cur = items.find((x) => x.id === editingItemId);
+            if (!cur) return null;
+            const gstHist = parseHistoryArray<GstHistoryEntry>(cur.gst_rate_history);
+            const hsnHist = parseHistoryArray<HsnHistoryEntry>(cur.hsn_history);
+            const rateHist = parseHistoryArray<RateHistoryEntry>(cur.rate_history);
+            return (
+              <div className="col-span-2 rounded-lg border border-slate-700 bg-slate-950/80 p-2.5 space-y-1 text-[10px]">
+                <div className="font-semibold text-indigo-300">
+                  Remembered Effective-Dated History (Old rates preserved on update):
+                </div>
+                <div className="text-slate-300">
+                  <span className="text-slate-400">Rate:</span>{" "}
+                  {rateHist.length
+                    ? rateHist.map((r) => `${r.effectiveFrom}: ₹${r.rate}`).join(" → ")
+                    : `₹${cur.avg_cost}`}
+                </div>
+                <div className="text-slate-300">
+                  <span className="text-slate-400">GST:</span>{" "}
+                  {gstHist.length
+                    ? gstHist.map((g) => `${g.effectiveFrom}: ${g.gstRate}%`).join(" → ")
+                    : `${cur.gst_rate}%`}
+                </div>
+                <div className="text-slate-300">
+                  <span className="text-slate-400">HSN:</span>{" "}
+                  {hsnHist.length
+                    ? hsnHist.map((h) => `${h.effectiveFrom}: ${h.hsnCode}`).join(" → ")
+                    : cur.hsn_code}
+                </div>
+              </div>
+            );
+          })()}
           <div className="col-span-2 flex gap-2">
             <button
               type="submit"
@@ -658,43 +696,61 @@ export function InventoryPanel({
                 it.sku.toLowerCase().includes(itemSearchFilter.toLowerCase()) ||
                 (it.hsn_code || "").toLowerCase().includes(itemSearchFilter.toLowerCase())
             )
-            .map((it) => (
-            <div
-              key={it.id}
-              className="rounded-lg border border-slate-800 bg-slate-950 p-2.5 text-xs flex justify-between items-center gap-2"
-            >
-              <div>
-                <div className="text-white font-medium">
-                  <span className="font-mono text-emerald-300">{it.sku}</span> — {it.name}
+            .map((it) => {
+              const gstHist = parseHistoryArray<GstHistoryEntry>(it.gst_rate_history);
+              const hsnHist = parseHistoryArray<HsnHistoryEntry>(it.hsn_history);
+              const rateHist = parseHistoryArray<RateHistoryEntry>(it.rate_history);
+              return (
+              <div
+                key={it.id}
+                className="rounded-lg border border-slate-800 bg-slate-950 p-2.5 text-xs flex justify-between items-center gap-2"
+              >
+                <div>
+                  <div className="text-white font-medium">
+                    <span className="font-mono text-emerald-300">{it.sku}</span> — {it.name}
+                  </div>
+                  <div className="text-[11px] text-slate-400">
+                    HSN {it.hsn_code} ({it.gst_rate}% GST) • Rate ₹{Number(it.avg_cost || 0).toFixed(2)} • Units: {it.unit}
+                    {it.extra_units !== "[]" ? `, ${(JSON.parse(it.extra_units) as string[]).join(", ")}` : ""}
+                    {" • "}Effective:{" "}
+                    <span className="font-mono text-sky-300">
+                      {it.effective_from || (it.created_at ? new Date(it.created_at).toISOString().slice(0, 10) : companyBooksStart)}
+                    </span>
+                  </div>
+                  {(gstHist.length > 1 || hsnHist.length > 1 || rateHist.length > 1) && (
+                    <div className="text-[10px] text-indigo-300 font-mono mt-0.5 space-x-2">
+                      {rateHist.length > 1 && (
+                        <span>Rates: {rateHist.map((r) => `${r.effectiveFrom}=₹${r.rate}`).join(" | ")}</span>
+                      )}
+                      {gstHist.length > 1 && (
+                        <span>GST: {gstHist.map((g) => `${g.effectiveFrom}=${g.gstRate}%`).join(" | ")}</span>
+                      )}
+                      {hsnHist.length > 1 && (
+                        <span>HSN: {hsnHist.map((h) => `${h.effectiveFrom}=${h.hsnCode}`).join(" | ")}</span>
+                      )}
+                    </div>
+                  )}
                 </div>
-                <div className="text-[11px] text-slate-400">
-                  HSN {it.hsn_code} ({it.gst_rate}% GST) • Units: {it.unit}
-                  {it.extra_units !== "[]" ? `, ${(JSON.parse(it.extra_units) as string[]).join(", ")}` : ""}
-                  {" • "}Effective:{" "}
-                  <span className="font-mono text-sky-300">
-                    {it.effective_from || (it.created_at ? new Date(it.created_at).toISOString().slice(0, 10) : companyBooksStart)}
-                  </span>
+                <div className="flex items-center gap-2.5">
+                  <div className="text-right font-mono">
+                    <div className={Number(it.qty_on_hand) < 0 ? "text-rose-400" : "text-white"}>
+                      {it.qty_on_hand} {it.unit}
+                    </div>
+                    <div className="text-[11px] text-emerald-300">
+                      Val: ₹{(Number(it.qty_on_hand) * Number(it.avg_cost)).toFixed(2)}
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => startEditItem(it)}
+                    className="rounded border border-sky-500/40 bg-sky-500/10 px-2 py-1 text-[11px] font-semibold text-sky-300 hover:bg-sky-500/20"
+                  >
+                    Edit
+                  </button>
                 </div>
               </div>
-              <div className="flex items-center gap-2.5">
-                <div className="text-right font-mono">
-                  <div className={Number(it.qty_on_hand) < 0 ? "text-rose-400" : "text-white"}>
-                    {it.qty_on_hand} {it.unit}
-                  </div>
-                  <div className="text-[11px] text-emerald-300">
-                    Val: ₹{(Number(it.qty_on_hand) * Number(it.avg_cost)).toFixed(2)}
-                  </div>
-                </div>
-                <button
-                  type="button"
-                  onClick={() => startEditItem(it)}
-                  className="rounded border border-sky-500/40 bg-sky-500/10 px-2 py-1 text-[11px] font-semibold text-sky-300 hover:bg-sky-500/20"
-                >
-                  Edit
-                </button>
-              </div>
-            </div>
-          ))}
+              );
+            })}
         </div>
       </div>
     </div>
