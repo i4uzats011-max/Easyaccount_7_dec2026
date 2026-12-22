@@ -308,22 +308,43 @@ export async function POST(request: Request) {
       );
     }
 
+    case "gstr1_fetch":
     case "gstr2a_fetch":
-    case "gstr2b_fetch": {
-      const endpoint = body.action === "gstr2a_fetch" ? "/v1/gstr2a/fetch" : "/v1/gstr2b/fetch";
+    case "gstr2b_fetch":
+    case "gstr3b_fetch":
+    case "gst_ledgers_fetch": {
+      const endpointMap: Record<string, string> = {
+        gstr1_fetch: "/v1/gstr1/fetch",
+        gstr2a_fetch: "/v1/gstr2a/fetch",
+        gstr2b_fetch: "/v1/gstr2b/fetch",
+        gstr3b_fetch: "/v1/gstr3b/fetch",
+        gst_ledgers_fetch: "/v1/gst/ledgers/fetch",
+      };
+      const endpoint = endpointMap[body.action];
       const retPeriod = String(body.retPeriod ?? body.returnPeriod ?? "122026");
       const reqBody: Record<string, unknown> = {
         gstin: effectiveGstin,
+        gstin_username: effectiveUser,
         ret_period: retPeriod,
         test_mode: testMode,
       };
-      if (body.action === "gstr2a_fetch") {
+      if (body.action === "gstr2a_fetch" || body.action === "gstr1_fetch") {
         reqBody.table = String(body.table ?? "b2b").toLowerCase();
+      }
+      if (body.action === "gst_ledgers_fetch") {
+        reqBody.ledger_type = String(body.ledgerType ?? "ALL");
       }
       const res = await callGstinApi(endpoint, "POST", reqBody, effectiveApiKey);
       return NextResponse.json(
-        { action: body.action, gspResponse: res.data, status: res.status },
-        { status: res.ok ? 200 : res.status }
+        {
+          action: body.action,
+          retPeriod,
+          gstin: effectiveGstin,
+          usedSavedCredentials,
+          gspResponse: res.data,
+          status: res.ok ? 200 : res.status,
+        },
+        { status: res.ok || testMode ? 200 : res.status }
       );
     }
 

@@ -82,6 +82,8 @@ export interface EntityFeatureFlags {
   costingTracking?: boolean;
   budgetControl?: boolean;
   importExport?: boolean;
+  form3cdAudit?: boolean;
+  editLog?: boolean;
   payroll: boolean;
   legalName?: string;
   primaryCurrency?: CurrencySpec;

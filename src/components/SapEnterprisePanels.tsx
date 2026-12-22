@@ -1732,12 +1732,35 @@ export function BankSuspenseAndVerifierPanel({
 }: {
   tenantId: string;
   entities: Entity[];
-  accounts: Array<{ id: string; entity_id: string | null; gl_code: string; name: string }>;
+  accounts: Array<{ id: string; entity_id: string | null; gl_code: string; name: string; account_group?: string; sub_group?: string }>;
   onRefresh: () => Promise<void>;
   onNotify: (msg: string) => void;
-  onError: (msg: string) => void;
+  onError: (msg: string | null) => void;
 }) {
   const [entityId, setEntityId] = useState(entities[0]?.id ?? "");
+  const effectiveEntityId = entityId || entities[0]?.id || "";
+  const entityAccounts = accounts.filter((a) => a.entity_id === effectiveEntityId);
+  const bankLedgers = entityAccounts.filter(
+    (a) =>
+      a.gl_code === "100200" ||
+      /bank|hdfc|sbi|icici|axis|kotak|pnb|canara|bob|baroda|union|indusind|yes bank|idfc|federal/i.test(
+        `${a.name} ${a.sub_group ?? ""}`
+      )
+  );
+  const [selectedBankGlId, setSelectedBankGlId] = useState(bankLedgers[0]?.id ?? "");
+  const activeBankGl =
+    bankLedgers.find((b) => b.id === selectedBankGlId) ?? bankLedgers[0] ?? entityAccounts[0];
+
+  // Quick Create Bank GL Ledger
+  const [showNewBankForm, setShowNewBankForm] = useState(false);
+  const [newBankName, setNewBankName] = useState("");
+  const [newBankAccNo, setNewBankAccNo] = useState("");
+  const [newBankIfsc, setNewBankIfsc] = useState("");
+  const [newBankOpening, setNewBankOpening] = useState("0");
+
+  // Inline quick-create Party GL on Suspense row
+  const [newPartyInputs, setNewPartyInputs] = useState<Record<string, string>>({});
+
   const [entries, setEntries] = useState<
     Array<{
       id: string;
@@ -1762,17 +1785,55 @@ export function BankSuspenseAndVerifierPanel({
     }
   }
 
+  async function handleCreateBankLedger() {
+    if (!newBankName.trim() || !effectiveEntityId) return;
+    setBusy(true);
+    try {
+      const label = [newBankName.trim(), newBankAccNo.trim() ? `A/c *${newBankAccNo.trim().slice(-4)}` : "", newBankIfsc.trim() ? `IFSC:${newBankIfsc.trim().toUpperCase()}` : ""]
+        .filter(Boolean)
+        .join(" - ");
+      const res = await fetch("/api/accounting/accounts", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          tenantId,
+          entityId: effectiveEntityId,
+          name: label,
+          accountGroup: "ASSET",
+          subGroup: "Bank Accounts",
+          openingBalance: Number(newBankOpening) || 0,
+        }),
+      });
+      const json = await res.json();
+      if (!res.ok) throw new Error(json.error ? JSON.stringify(json.error) : "Failed to create Bank GL");
+      if (json.account?.id) setSelectedBankGlId(json.account.id);
+      setShowNewBankForm(false);
+      setNewBankName("");
+      setNewBankAccNo("");
+      setNewBankIfsc("");
+      onNotify(`Created Bank GL Ledger "${label}" ✓`);
+      await onRefresh();
+    } catch (err) {
+      onError(err instanceof Error ? err.message : "Bank ledger create error");
+    } finally {
+      setBusy(false);
+    }
+  }
+
   async function handleUploadStatement(file: File) {
     setBusy(true);
     try {
       const fd = new FormData();
       fd.set("tenantId", tenantId);
-      fd.set("entityId", entityId || entities[0]?.id || "");
+      fd.set("entityId", effectiveEntityId);
+      if (activeBankGl?.name) fd.set("bankHint", activeBankGl.name);
       fd.set("file", file);
       const res = await fetch("/api/accounting/bank-import", { method: "POST", body: fd });
       const json = await res.json();
       if (!res.ok) throw new Error(json.error ?? "Import failed");
-      onNotify(`Imported ${json.importedCount} bank rows into Suspense Account.`);
+      onNotify(
+        `Detected ${json.detectedBank || "Bank"} (${json.format}) — imported ${json.importedCount} rows into Suspense A/c ✓`
+      );
       await loadSuspense();
     } catch (err) {
       onError(err instanceof Error ? err.message : "Bank import error");
@@ -1781,24 +1842,37 @@ export function BankSuspenseAndVerifierPanel({
     }
   }
 
-  async function handleReconcile(suspenseId: string, rowEntityId: string) {
-    const entityAccounts = accounts.filter((a) => a.entity_id === rowEntityId);
+  async function handleReconcile(suspenseId: string, rowEntityId: string, createNewParty = false) {
+    const rowAccounts = accounts.filter((a) => a.entity_id === rowEntityId);
+    const customParty = (newPartyInputs[suspenseId] ?? "").trim();
     const targetAccountId =
-      selectedGl[suspenseId] ??
-      entityAccounts.find((a) => a.gl_code === "510100")?.id ??
-      entityAccounts[0]?.id;
-    if (!targetAccountId) return;
+      !createNewParty
+        ? selectedGl[suspenseId] ??
+          rowAccounts.find((a) => a.gl_code === "510100")?.id ??
+          rowAccounts[0]?.id
+        : undefined;
+    if (!createNewParty && !targetAccountId) return;
+    if (createNewParty && !customParty) {
+      onError("Enter Party / Expense Ledger name first.");
+      return;
+    }
 
     setBusy(true);
     try {
       const res = await fetch("/api/accounting/bank-import", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ tenantId, suspenseId, targetAccountId }),
+        body: JSON.stringify({
+          tenantId,
+          suspenseId,
+          bankAccountId: activeBankGl?.id,
+          targetAccountId,
+          createPartyName: createNewParty ? customParty : undefined,
+        }),
       });
       const json = await res.json();
       if (!res.ok) throw new Error(json.error ?? "Reconcile failed");
-      onNotify(`Reconciled Suspense entry into Voucher ${json.voucher.voucher_number}`);
+      onNotify(`Reconciled Suspense entry into Voucher ${json.voucher.voucher_number} ✓`);
       await loadSuspense();
       await onRefresh();
     } catch (err) {
@@ -1822,19 +1896,26 @@ export function BankSuspenseAndVerifierPanel({
     <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
       <div className="rounded-xl border border-slate-800 bg-slate-900/70 p-5 space-y-3">
         <div className="flex flex-wrap items-center justify-between gap-2">
-          <h3 className="text-sm font-semibold text-white">
-            Bank Statement Import (Excel/CSV/PDF/JPG → Suspense → GL)
-          </h3>
+          <div>
+            <h3 className="text-sm font-semibold text-white">
+              Universal All-Bank Statement Import (PDF / Excel / CSV → Suspense → Party GL)
+            </h3>
+            <p className="text-[11px] text-slate-400">
+              Auto-supports HDFC, SBI, ICICI, Axis, Kotak, PNB, BOB, Canara, Union, IndusInd, Yes, IDFC, Federal &amp; Indian Bank
+            </p>
+          </div>
           <a
             href="/api/accounting/bank-import?template=true"
             className="rounded border border-emerald-500/40 bg-emerald-500/10 px-2.5 py-1 text-[11px] text-emerald-300"
           >
-            Download Predefined CSV Template
+            CSV Template
           </a>
         </div>
-        <div className="flex flex-wrap gap-2 text-xs">
+
+        {/* Company & Bank GL Selector + Quick Add Bank GL */}
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 text-xs">
           <select
-            value={entityId || entities[0]?.id || ""}
+            value={effectiveEntityId}
             onChange={(e) => setEntityId(e.target.value)}
             className="rounded-lg border border-slate-700 bg-slate-950 px-2.5 py-1.5 text-white"
           >
@@ -1844,15 +1925,89 @@ export function BankSuspenseAndVerifierPanel({
               </option>
             ))}
           </select>
-          <label className="cursor-pointer rounded-lg bg-sky-500/20 border border-sky-500/40 px-3 py-1.5 text-sky-200">
-            Import Bank File (CSV/XLSX/PDF/JPG)
+          <div className="flex gap-1.5">
+            <select
+              value={activeBankGl?.id ?? ""}
+              onChange={(e) => setSelectedBankGlId(e.target.value)}
+              className="flex-1 rounded-lg border border-slate-700 bg-slate-950 px-2.5 py-1.5 text-white"
+            >
+              {bankLedgers.length === 0 && <option value="">Select Bank Ledger...</option>}
+              {bankLedgers.map((b) => (
+                <option key={b.id} value={b.id}>
+                  {b.gl_code} — {b.name}
+                </option>
+              ))}
+            </select>
+            <button
+              type="button"
+              onClick={() => setShowNewBankForm((v) => !v)}
+              className="rounded-lg border border-indigo-400/50 bg-indigo-500/20 px-2.5 py-1.5 text-[11px] font-semibold text-indigo-200 whitespace-nowrap"
+            >
+              + Bank GL
+            </button>
+          </div>
+        </div>
+
+        {showNewBankForm && (
+          <div className="rounded-lg border border-indigo-500/40 bg-slate-950 p-3 space-y-2 text-xs">
+            <div className="font-semibold text-indigo-300">Create Custom Bank Ledger (for Parser Format Matching)</div>
+            <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+              <input
+                value={newBankName}
+                onChange={(e) => setNewBankName(e.target.value)}
+                placeholder="Bank (e.g. HDFC Bank)"
+                className="rounded border border-slate-700 bg-slate-900 px-2 py-1 text-white"
+              />
+              <input
+                value={newBankAccNo}
+                onChange={(e) => setNewBankAccNo(e.target.value)}
+                placeholder="A/c Number"
+                className="rounded border border-slate-700 bg-slate-900 px-2 py-1 font-mono text-white"
+              />
+              <input
+                value={newBankIfsc}
+                onChange={(e) => setNewBankIfsc(e.target.value.toUpperCase())}
+                placeholder="IFSC (e.g. HDFC0001)"
+                className="rounded border border-slate-700 bg-slate-900 px-2 py-1 font-mono uppercase text-white"
+              />
+              <input
+                type="number"
+                value={newBankOpening}
+                onChange={(e) => setNewBankOpening(e.target.value)}
+                placeholder="Opening ₹"
+                className="rounded border border-slate-700 bg-slate-900 px-2 py-1 font-mono text-white"
+              />
+            </div>
+            <div className="flex justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setShowNewBankForm(false)}
+                className="rounded border border-slate-700 px-2.5 py-1 text-[11px] text-slate-300"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                disabled={busy || !newBankName.trim()}
+                onClick={handleCreateBankLedger}
+                className="rounded bg-indigo-500 px-3 py-1 text-[11px] font-semibold text-white"
+              >
+                Save Bank Ledger
+              </button>
+            </div>
+          </div>
+        )}
+
+        <div className="flex flex-wrap gap-2 text-xs">
+          <label className="cursor-pointer rounded-lg bg-sky-500/20 border border-sky-500/40 px-3 py-1.5 font-semibold text-sky-200">
+            Upload Statement (PDF / Excel .xlsx / .xls / .csv)
             <input
               type="file"
               accept=".csv,.xlsx,.xls,.pdf,.jpg,.jpeg,.png"
               className="hidden"
               onChange={(e) => {
                 const f = e.target.files?.[0];
-                if (f) handleUploadStatement(f);
+                if (f) void handleUploadStatement(f);
               }}
             />
           </label>
@@ -1861,53 +2016,101 @@ export function BankSuspenseAndVerifierPanel({
             onClick={loadSuspense}
             className="rounded-lg border border-slate-700 bg-slate-800 px-3 py-1.5 text-white"
           >
-            Refresh Suspense
+            Load / Refresh Suspense ({entries.filter((e) => e.status === "SUSPENSE").length})
           </button>
         </div>
 
-        <div className="space-y-2 max-h-64 overflow-y-auto">
+        <div className="space-y-2 max-h-80 overflow-y-auto">
+          {entries.length === 0 && (
+            <div className="rounded border border-dashed border-slate-700 p-4 text-center text-xs text-slate-400">
+              Upload any Bank PDF or Excel statement above to stage entries into Suspense A/c with Ref/UTR &amp; Narration.
+            </div>
+          )}
           {entries.map((row) => {
             const rowGlList = accounts.filter((a) => a.entity_id === row.entity_id);
+            const partyHintMatch = row.description.match(/\[Party:\s*([^\]]+)\]/i);
+            const refMatch = row.description.match(/\[Ref:\s*([^\]]+)\]/i);
             return (
               <div
                 key={row.id}
                 className="rounded border border-slate-800 bg-slate-950 p-2.5 text-xs space-y-1.5"
               >
-                <div className="flex justify-between">
-                  <span className="text-white font-medium">
-                    {row.txn_date} — {row.description}
-                  </span>
-                  <span className="font-mono text-amber-300">
-                    Dr ₹{row.debit} / Cr ₹{row.credit}
-                  </span>
+                <div className="flex justify-between gap-2">
+                  <div className="space-y-0.5">
+                    <div className="text-white font-medium">
+                      <span className="font-mono text-sky-300">{row.txn_date}</span> —{" "}
+                      {row.description.replace(/\[(?:Ref|Party|Bank):[^\]]+\]/g, "").trim()}
+                    </div>
+                    <div className="flex flex-wrap gap-1.5 text-[10px]">
+                      {refMatch && (
+                        <span className="rounded bg-slate-800 px-1.5 py-0.5 font-mono text-indigo-300">
+                          Ref/UTR: {refMatch[1]}
+                        </span>
+                      )}
+                      {partyHintMatch && (
+                        <span className="rounded bg-amber-500/10 px-1.5 py-0.5 text-amber-300">
+                          Suggested Party: {partyHintMatch[1]}
+                        </span>
+                      )}
+                    </div>
+                  </div>
+                  <div className="font-mono text-right shrink-0">
+                    {Number(row.debit) > 0 && <div className="text-rose-400">Dr ₹{row.debit}</div>}
+                    {Number(row.credit) > 0 && <div className="text-emerald-400">Cr ₹{row.credit}</div>}
+                  </div>
                 </div>
                 {row.status === "SUSPENSE" ? (
-                  <div className="flex gap-2">
-                    <select
-                      value={selectedGl[row.id] ?? ""}
-                      onChange={(e) =>
-                        setSelectedGl((prev) => ({ ...prev, [row.id]: e.target.value }))
-                      }
-                      className="flex-1 rounded border border-slate-700 bg-slate-900 px-2 py-1 text-[11px] text-white"
-                    >
-                      <option value="">Select Target GL Account...</option>
-                      {rowGlList.map((a) => (
-                        <option key={a.id} value={a.id}>
-                          {a.gl_code} — {a.name}
-                        </option>
-                      ))}
-                    </select>
-                    <button
-                      type="button"
-                      disabled={busy}
-                      onClick={() => handleReconcile(row.id, row.entity_id)}
-                      className="rounded bg-emerald-500 px-2.5 py-1 text-[11px] font-semibold text-slate-950"
-                    >
-                      Post &amp; Reconcile
-                    </button>
+                  <div className="space-y-1.5 pt-1 border-t border-slate-800/80">
+                    <div className="flex flex-wrap gap-1.5">
+                      <select
+                        value={selectedGl[row.id] ?? ""}
+                        onChange={(e) =>
+                          setSelectedGl((prev) => ({ ...prev, [row.id]: e.target.value }))
+                        }
+                        className="flex-1 min-w-[160px] rounded border border-slate-700 bg-slate-900 px-2 py-1 text-[11px] text-white"
+                      >
+                        <option value="">Select Existing Party / GL...</option>
+                        {rowGlList.map((a) => (
+                          <option key={a.id} value={a.id}>
+                            {a.gl_code} — {a.name}
+                          </option>
+                        ))}
+                      </select>
+                      <button
+                        type="button"
+                        disabled={busy || !selectedGl[row.id]}
+                        onClick={() => handleReconcile(row.id, row.entity_id, false)}
+                        className="rounded bg-emerald-500 px-2.5 py-1 text-[11px] font-semibold text-slate-950 disabled:opacity-40"
+                      >
+                        Post to GL
+                      </button>
+                    </div>
+                    <div className="flex gap-1.5">
+                      <input
+                        value={newPartyInputs[row.id] ?? partyHintMatch?.[1] ?? ""}
+                        onChange={(e) =>
+                          setNewPartyInputs((prev) => ({ ...prev, [row.id]: e.target.value }))
+                        }
+                        placeholder="Or type new Party GL name to add & post..."
+                        className="flex-1 rounded border border-slate-700 bg-slate-900 px-2 py-1 text-[11px] text-white"
+                      />
+                      <button
+                        type="button"
+                        disabled={busy}
+                        onClick={() => {
+                          if (!newPartyInputs[row.id] && partyHintMatch?.[1]) {
+                            newPartyInputs[row.id] = partyHintMatch[1];
+                          }
+                          void handleReconcile(row.id, row.entity_id, true);
+                        }}
+                        className="rounded bg-indigo-500 px-2.5 py-1 text-[11px] font-semibold text-white whitespace-nowrap"
+                      >
+                        + Add Party &amp; Post
+                      </button>
+                    </div>
                   </div>
                 ) : (
-                  <div className="text-[11px] text-emerald-400">Reconciled &amp; Posted</div>
+                  <div className="text-[11px] text-emerald-400 font-semibold">Reconciled &amp; Posted to Books ✓</div>
                 )}
               </div>
             );
@@ -2631,6 +2834,8 @@ export function EntityModulesConfigCard({
     { key: "costingTracking", label: "Costing & Std Deviations", desc: "Standard vs Actual cost variance tracker" },
     { key: "budgetControl", label: "Budget & Variance Control", desc: "Department / Ledger budgets vs actual spend" },
     { key: "importExport", label: "Import BOE & Customs", desc: "Customs Bill of Entry, BCD, SWS & IGST ITC" },
+    { key: "form3cdAudit", label: "Form 3CD Audit Mode", desc: "Enable Sec 40A(3)/269ST/43B(h) alerts during entry" },
+    { key: "editLog", label: "Edit Log / Audit Trail", desc: "MCA Rule 11(g) immutable voucher edit log tracking" },
     { key: "payroll", label: "Payroll (EPF/ESI/HR)", desc: "Employees, Attendance, ECR 2.0 & ESIC MC" },
   ];
 

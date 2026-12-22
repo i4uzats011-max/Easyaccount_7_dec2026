@@ -3,12 +3,14 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import type { SealedLiveQuery } from "@neon/realtime/client";
 import {
+  Activity,
   AlertTriangle,
   ArrowLeftRight,
   BookOpen,
   Bot,
   Building2,
   CheckCircle2,
+  ClipboardList,
   Cloud,
   Code2,
   Database,
@@ -31,6 +33,7 @@ import {
   ShoppingBag,
   Sliders,
   Sparkles,
+  TrendingUp,
   Upload,
   Users,
   Wallet,
@@ -60,8 +63,11 @@ import { useAppDispatch } from "@/store";
 import { notifySaveSuccess } from "@/store/erpSlice";
 import { AdminControlPanel } from "./AdminControlPanel";
 import { DeveloperPortalPanel } from "./DeveloperPortalPanel";
+import { FinancialsAndRegistersPanel } from "./FinancialsAndRegistersPanel";
 import { GstSmartInput } from "./GstSmartInput";
 import { GstSmartPasteBox } from "./GstSmartPasteBox";
+import { GstWorkspacePanel } from "./GstWorkspacePanel";
+import { IncomeTaxWorkspacePanel } from "./IncomeTaxWorkspacePanel";
 import { LiveVouchersFeed } from "./LiveVouchersFeed";
 import { PayrollHrPanel } from "./PayrollHrPanel";
 import { SalesInvoiceStudio } from "./SalesInvoiceStudio";
@@ -71,13 +77,10 @@ import {
   BusinessChartsPanel,
   EntityModulesConfigCard,
   ExceptionsPanel,
-  GspEwayConsole,
-  Gstr9CompliancePanel,
   InventoryPanel,
   ManufacturingPanel,
   MlOrchestratorPanel,
   PartiesAgingPanel,
-  TdsFvuPanel,
   type AgingData,
   type BranchStatement,
   type ExceptionsData,
@@ -92,6 +95,9 @@ type TabId =
   | "parties"
   | "inventory"
   | "bank"
+  | "financials"
+  | "registers"
+  | "stock_costing"
   | "accounting"
   | "master_ledger"
   | "entities"
@@ -1068,13 +1074,23 @@ export function SapErpApp({ initialData, initialSealedVouchers }: Props) {
     const list = entities.map((e) => parseEntityFeatures(e.feature_flags, e.is_gst_registered));
     return {
       gst: list.some((f) => f.gst || f.ewayBill),
-      statutory: list.some((f) => f.tds || f.tcs || f.payroll),
+      statutory: list.some((f) => f.tds || f.tcs || f.incomeTax || f.form3cdAudit || f.payroll),
+      form3cdAudit: list.some((f) => f.form3cdAudit),
+      editLog: list.some((f) => f.editLog),
       payroll: list.some((f) => f.payroll),
       manufacturing: list.some(
         (f) => f.manufacturing || f.bom || f.jobWork || f.batchTracking || f.costingTracking || f.budgetControl
       ),
     };
   }, [entities]);
+
+  const currentEntityFlags = useMemo(
+    () =>
+      currentVoucherEntity
+        ? parseEntityFeatures(currentVoucherEntity.feature_flags, currentVoucherEntity.is_gst_registered)
+        : null,
+    [currentVoucherEntity]
+  );
 
   const selectedAttachments = useMemo(() => {
     if (!selectedVoucher) return [];
@@ -1097,12 +1113,15 @@ export function SapErpApp({ initialData, initialSealedVouchers }: Props) {
       ],
     },
     {
-      title: "ACCOUNTING & REPORTS",
+      title: "FINANCIALS, REGISTERS & TAX",
       items: [
+        { id: "financials", label: "Financials & Cash Flow", icon: TrendingUp },
+        { id: "registers", label: "All Registers (P/S/JV/CN/DN)", icon: ClipboardList },
+        { id: "stock_costing", label: "Stock Analysis & Costing", icon: Activity },
         { id: "accounting", label: "Additional Ledgers & JV", icon: BookOpen },
         { id: "master_ledger", label: "Master Combined Ledger", icon: Layers },
-        ...(tenantModuleSummary.gst ? [{ id: "gst" as const, label: "GST & E-Way Bill", icon: ShieldCheck }] : []),
-        ...(tenantModuleSummary.statutory ? [{ id: "statutory" as const, label: "TDS / FVU & Payroll", icon: Landmark }] : []),
+        ...(tenantModuleSummary.gst ? [{ id: "gst" as const, label: "GST Compliances", icon: ShieldCheck }] : []),
+        ...(tenantModuleSummary.statutory ? [{ id: "statutory" as const, label: "Income Tax, 3CD & TDS", icon: Landmark }] : []),
         ...(tenantModuleSummary.payroll ? [{ id: "payroll" as const, label: "Employees, ESI/EPF & Payroll", icon: Users }] : []),
         ...(tenantModuleSummary.manufacturing ? [{ id: "manufacturing" as const, label: "BOM, Job Work & Costing", icon: Factory }] : []),
       ],
@@ -1979,7 +1998,23 @@ export function SapErpApp({ initialData, initialSealedVouchers }: Props) {
 
           {/* ===================== 2. CREATE / EDIT INVOICE STUDIO ===================== */}
           {activeTab === "vouchers" && (
-            <SalesInvoiceStudio
+            <div className="space-y-3">
+              {currentEntityFlags?.form3cdAudit && (
+                <div className="rounded-xl border border-amber-200 bg-amber-50 px-4 py-2.5 text-xs text-amber-900 flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <span className="font-bold">Form 3CD Compliance Mode Active ({currentVoucherEntity?.company_code}):</span>{" "}
+                    Cash expense &gt;₹10,000 triggers Sec 40A(3) disallowance • Loans/Repayments ≥₹20,000 require Banking channel (Sec 269SS/269T) • Cash receipt ≥₹2L barred u/s 269ST • MSME Dues 45d u/s 43B(h).
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setActiveTab("statutory")}
+                    className="rounded-lg bg-amber-900 px-2.5 py-1 text-[11px] font-semibold text-white whitespace-nowrap"
+                  >
+                    Open 3CD Checklist
+                  </button>
+                </div>
+              )}
+              <SalesInvoiceStudio
               tenantId={data.activeTenant.id}
               entities={entities}
               selectedEntityId={voucherEntityId}
@@ -2018,6 +2053,7 @@ export function SapErpApp({ initialData, initialSealedVouchers }: Props) {
               onStatus={setStatusBanner}
               onError={setErrorBanner}
             />
+            </div>
           )}
 
           {/* ===================== 3. SALES & PURCHASE LISTS ===================== */}
@@ -2794,77 +2830,59 @@ export function SapErpApp({ initialData, initialSealedVouchers }: Props) {
           )}
 
           {activeTab === "gst" && (
-            <div className="space-y-6">
-              <div className="bg-white border border-slate-200 rounded-xl p-5 shadow-sm space-y-3">
-                <h2 className="text-sm font-bold text-slate-900">Live GSTIN Verification</h2>
-                <form onSubmit={(e) => handleGstinLookup(e, "local")} className="flex flex-wrap items-start gap-2">
-                  <div className="flex-1 min-w-[240px]">
-                    <GstSmartInput
-                      required
-                      value={gstLookupInput}
-                      knownParties={data.workspace?.partyProfiles ?? []}
-                      onChange={(val) => setGstLookupInput(val)}
-                      placeholder="Enter State+PAN (e.g. 07BILPS2505J -> auto 1Z+check) or type GSTIN..."
-                      className="w-full rounded-lg border border-slate-300 px-3 py-2 text-xs uppercase font-mono"
-                    />
-                  </div>
-                  <button
-                    type="submit"
-                    disabled={busy}
-                    className="rounded-lg border border-[#4c3cce]/30 bg-indigo-50 px-4 py-2 text-xs font-semibold text-[#4c3cce] hover:bg-indigo-100"
-                  >
-                    Auto-Fetch
-                  </button>
-                  <button
-                    type="button"
-                    disabled={busy}
-                    onClick={() => handleGstinLookup(undefined, "api")}
-                    className="rounded-lg bg-[#4c3cce] px-4 py-2 text-xs font-semibold text-white hover:bg-[#3f31b8]"
-                  >
-                    API Key
-                  </button>
-                </form>
-                {gstLookupResult && (
-                  <pre className="max-h-56 overflow-auto rounded-lg bg-slate-900 p-3 text-[11px] text-emerald-300">
-                    {JSON.stringify(gstLookupResult, null, 2)}
-                  </pre>
-                )}
-              </div>
-              <div className="rounded-xl bg-slate-900 p-4 space-y-6">
-                <GspEwayConsole
-                  tenantId={data.activeTenant.id}
-                  entityId={currentVoucherEntity?.id}
-                  entityPincode={currentVoucherEntity?.pincode || undefined}
-                  savedEwaySummary={currentVoucherEntity?.eway_username || undefined}
-                  onArchiveAuditPack={handleArchiveAuditPack}
-                  onRefresh={() => reloadWorkspace()}
-                  lastS3Url={lastS3Url}
-                />
-                <Gstr9CompliancePanel
-                  compliance={data.financials?.gstCompliance}
-                  parties={data.workspace?.partyProfiles ?? []}
-                  entityGstin={currentVoucherEntity?.gstin || ""}
-                  entityName={currentVoucherEntity?.name || "My Business"}
-                />
-              </div>
-            </div>
+            <GstWorkspacePanel
+              tenantId={data.activeTenant.id}
+              entities={entities}
+              selectedEntityId={voucherEntityId}
+              onSelectEntityId={setVoucherEntityId}
+              vouchers={data.workspace?.vouchers ?? []}
+              parties={data.workspace?.partyProfiles ?? []}
+              accounts={data.workspace?.chartOfAccounts ?? []}
+              compliance={data.financials?.gstCompliance}
+              lastS3Url={lastS3Url}
+              onArchiveAuditPack={handleArchiveAuditPack}
+              onRefresh={() => reloadWorkspace()}
+              onStatus={setStatusBanner}
+              onError={setErrorBanner}
+            />
           )}
 
           {activeTab === "statutory" && (
-            <div className="space-y-6">
-              <div className="rounded-xl bg-slate-900 p-4">
-                <TdsFvuPanel tenantId={data.activeTenant.id} />
-              </div>
-              <PayrollHrPanel
-                tenantId={data.activeTenant.id}
-                entities={entities}
-                selectedEntityId={voucherEntityId}
-                onSelectEntityId={setVoucherEntityId}
-                onReloadWorkspace={reloadWorkspace}
-                onStatus={setStatusBanner}
-                onError={setErrorBanner}
-              />
-            </div>
+            <IncomeTaxWorkspacePanel
+              tenantId={data.activeTenant.id}
+              entities={entities}
+              selectedEntityId={voucherEntityId}
+              onSelectEntityId={setVoucherEntityId}
+              accounts={data.workspace?.chartOfAccounts ?? []}
+              vouchers={data.workspace?.vouchers ?? []}
+              netProfit={data.financials?.pnl?.netProfit ?? 0}
+              vouchersCount={data.workspace?.vouchers.length ?? 0}
+              payrollEnabled={tenantModuleSummary.payroll}
+              onReloadWorkspace={reloadWorkspace}
+              onStatus={setStatusBanner}
+              onError={setErrorBanner}
+            />
+          )}
+
+          {(activeTab === "financials" || activeTab === "registers" || activeTab === "stock_costing") && (
+            <FinancialsAndRegistersPanel
+              mode={activeTab}
+              entities={entities}
+              selectedEntityId={selectedEntityId}
+              onSelectEntityId={(id) => {
+                setSelectedEntityId(id);
+                void reloadWorkspace(data.activeTenant?.id, id);
+              }}
+              vouchers={data.workspace?.vouchers ?? []}
+              accounts={data.workspace?.chartOfAccounts ?? []}
+              items={data.workspace?.inventoryItems ?? []}
+              movements={data.workspace?.inventoryMovements ?? []}
+              netProfit={data.financials?.pnl?.netProfit ?? 0}
+              revenue={data.financials?.pnl?.revenue ?? 0}
+              expenses={data.financials?.pnl?.expenses ?? 0}
+              cashClosing={data.financials?.cashFlow?.netCashClosing ?? 0}
+              editLogEnabled={tenantModuleSummary.editLog}
+            />
           )}
 
           {activeTab === "payroll" && (
@@ -3652,8 +3670,12 @@ export function SapErpApp({ initialData, initialSealedVouchers }: Props) {
                 { label: "Cash & Bank Receipts / Payments", group: "Core Books", run: () => setActiveTab("bank") },
                 { label: "Parties Master (Customers & Vendors)", group: "Masters", run: () => setActiveTab("parties") },
                 { label: "Items, SKU, HSN & Stock Valuation", group: "Masters", run: () => setActiveTab("inventory") },
+                { label: "Financials, Cash Flow, Working Capital & Edit Log", group: "Reports", run: () => setActiveTab("financials") },
+                { label: "All Registers (Purchase / Sales / JV / Credit Note / Debit Note / Stock)", group: "Registers", run: () => setActiveTab("registers") },
+                { label: "Stock Analysis, Movement & Costing", group: "Stock & Cost", run: () => setActiveTab("stock_costing") },
                 { label: "Master Combined Ledger, Balance Sheet & P&L", group: "Reports", run: () => setActiveTab("master_ledger") },
-                { label: "GST Returns (1, 3B, 4, 5, 6, 7, 8, 9, 9C) & E-Way Bill", group: "GST", run: () => setActiveTab("gst") },
+                { label: "GST Compliances (Return File, R1/Ledger Recon, E-Way Bill, E-Invoice)", group: "GST", run: () => setActiveTab("gst") },
+                { label: "Income Tax, Balance Sheet, Form 3CD & TDS/TCS", group: "Income Tax", run: () => setActiveTab("statutory") },
                 { label: "Companies, Master Profile History & F11 Feature Toggles", group: "Setup", run: () => setActiveTab("entities") },
                 { label: "Employees, Attendance, Payroll & EPFO ECR / ESIC", group: "Opt-In Module", run: () => setActiveTab("payroll") },
                 { label: "BOM, Job Work (ITC-04), Costing & Budgets", group: "Opt-In Module", run: () => setActiveTab("manufacturing") },

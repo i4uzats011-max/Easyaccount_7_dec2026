@@ -1,8 +1,9 @@
 import { NextResponse, connection } from "next/server";
 import { and, desc, eq, sql } from "drizzle-orm";
-import { bankSuspenseEntries, chartOfAccounts, db, journalLines, vouchers } from "@/db";
+import { bankSuspenseEntries, chartOfAccounts, db, entities, journalLines, vouchers } from "@/db";
 import { ensureTenantAccess } from "@/lib/accounting";
 import { requireSessionUser } from "@/lib/auth/server";
+import { parseUniversalIndianBankStatement } from "@/lib/bank-statement-parser";
 
 export async function GET(request: Request) {
   await connection();
@@ -49,6 +50,7 @@ export async function POST(request: Request) {
     const form = await request.formData();
     const tenantId = String(form.get("tenantId") ?? "");
     const entityId = String(form.get("entityId") ?? "");
+    const bankHint = String(form.get("bankHint") ?? "").trim();
     const file = form.get("file");
     if (!tenantId || !entityId || !(file instanceof File)) {
       return NextResponse.json({ error: "tenantId, entityId, file required" }, { status: 400 });
@@ -57,38 +59,27 @@ export async function POST(request: Request) {
     const access = await ensureTenantAccess(tenantId, user.id, user.email);
     if (!access) return NextResponse.json({ error: "Forbidden" }, { status: 403 });
 
-    const raw = new TextDecoder("latin1").decode(new Uint8Array(await file.arrayBuffer()));
-    const isImage = file.type.startsWith("image/") || /\.(png|jpe?g|webp)$/i.test(file.name);
-    const format = isImage ? "IMAGE" : file.name.toLowerCase().endsWith(".pdf") ? "PDF" : "CSV_EXCEL";
-
-    const parsedRows: Array<{ txnDate: string; description: string; debit: number; credit: number }> = [];
-    const lines = raw.split(/\r?\n/).filter((l) => l.trim().length > 0);
-    for (const line of lines.slice(0, 50)) {
-      const cols = line.split(/[,\t;]+/).map((c) => c.trim());
-      if (cols.length >= 3 && !/date/i.test(cols[0])) {
-        const debit = Number(cols[2]?.replace(/[^0-9.]/g, "")) || 0;
-        const credit = Number(cols[3]?.replace(/[^0-9.]/g, "")) || 0;
-        if (debit > 0 || credit > 0) {
-          parsedRows.push({
-            txnDate: cols[0].slice(0, 10) || new Date().toISOString().slice(0, 10),
-            description: cols[1] || `Bank Entry (${file.name})`,
-            debit,
-            credit,
-          });
-        }
-      }
-    }
-
-    if (parsedRows.length === 0) {
-      const amtMatch = raw.match(/([0-9,]+(?:\.[0-9]{1,2})?)/);
-      const amt = amtMatch ? Number(amtMatch[1].replace(/,/g, "")) || 1000 : 1000;
-      parsedRows.push({
-        txnDate: new Date().toISOString().slice(0, 10),
-        description: `Imported ${format} statement: ${file.name}`,
-        debit: amt,
-        credit: 0,
-      });
-    }
+    const buffer = Buffer.from(await file.arrayBuffer());
+    const parsedStatement = parseUniversalIndianBankStatement({
+      fileName: file.name,
+      buffer,
+      bankHint,
+    });
+    const format = parsedStatement.format;
+    const parsedRows = parsedStatement.transactions.map((t) => {
+      const parts = [
+        t.description,
+        t.refNo ? `[Ref: ${t.refNo}]` : "",
+        t.suggestedParty ? `[Party: ${t.suggestedParty}]` : "",
+        t.detectedBank && t.detectedBank !== "Generic Indian Bank" ? `[Bank: ${t.detectedBank}]` : "",
+      ].filter(Boolean);
+      return {
+        txnDate: t.txnDate,
+        description: parts.join(" ").slice(0, 480),
+        debit: t.debit,
+        credit: t.credit,
+      };
+    });
 
     const inserted = await db
       .insert(bankSuspenseEntries)
@@ -106,18 +97,30 @@ export async function POST(request: Request) {
       )
       .returning();
 
-    return NextResponse.json({ ok: true, importedCount: inserted.length, entries: inserted }, { status: 201 });
+    return NextResponse.json(
+      {
+        ok: true,
+        detectedBank: parsedStatement.bankName,
+        format,
+        importedCount: inserted.length,
+        entries: inserted,
+      },
+      { status: 201 }
+    );
   }
 
-  // Reconcile suspense row -> create balanced double-entry voucher into user-selected GL account
+  // Reconcile suspense row -> create balanced double-entry voucher into user-selected GL account (or auto-create party GL)
   const body = (await request.json().catch(() => null)) as {
     tenantId?: string;
     suspenseId?: string;
+    bankAccountId?: string;
     targetAccountId?: string;
+    createPartyName?: string;
+    createAccountGroup?: "ASSET" | "LIABILITY" | "REVENUE" | "EXPENSE";
   } | null;
-  if (!body?.tenantId || !body.suspenseId || !body.targetAccountId) {
+  if (!body?.tenantId || !body.suspenseId || (!body.targetAccountId && !body.createPartyName?.trim())) {
     return NextResponse.json(
-      { error: "tenantId, suspenseId, targetAccountId required" },
+      { error: "tenantId, suspenseId, and targetAccountId or createPartyName required" },
       { status: 400 }
     );
   }
@@ -136,8 +139,40 @@ export async function POST(request: Request) {
     .select()
     .from(chartOfAccounts)
     .where(eq(chartOfAccounts.entity_id, entry.entity_id));
-  const bankAcc = accounts.find((a) => a.gl_code === "100200") ?? accounts[0];
-  const targetAcc = accounts.find((a) => a.id === body.targetAccountId);
+  const bankAcc =
+    (body.bankAccountId ? accounts.find((a) => a.id === body.bankAccountId) : undefined) ??
+    accounts.find((a) => a.gl_code === "100200") ??
+    accounts.find((a) => /bank/i.test(a.name)) ??
+    accounts[0];
+
+  let targetAcc = body.targetAccountId ? accounts.find((a) => a.id === body.targetAccountId) : undefined;
+
+  if (!targetAcc && body.createPartyName?.trim()) {
+    const cleanParty = body.createPartyName.trim();
+    const isDeposit = Number(entry.credit) > Number(entry.debit);
+    const group = body.createAccountGroup ?? (isDeposit ? "ASSET" : "LIABILITY");
+    const [entRow] = await db
+      .select({ books_beginning_from: entities.books_beginning_from })
+      .from(entities)
+      .where(eq(entities.id, entry.entity_id))
+      .limit(1);
+    const prefix = group === "ASSET" ? "11" : group === "LIABILITY" ? "20" : group === "REVENUE" ? "41" : "51";
+    const [createdAcc] = await db
+      .insert(chartOfAccounts)
+      .values({
+        tenant_id: body.tenantId,
+        entity_id: entry.entity_id,
+        gl_code: `${prefix}${Date.now().toString().slice(-4)}`,
+        name: cleanParty,
+        account_group: group,
+        sub_group: isDeposit ? "Sundry Debtors" : "Sundry Creditors",
+        opening_balance: "0.00",
+        effective_from: entRow?.books_beginning_from || entry.txn_date || "2026-04-01",
+      })
+      .returning();
+    targetAcc = createdAcc;
+  }
+
   if (!bankAcc || !targetAcc) {
     return NextResponse.json({ error: "Target or Bank GL account not found" }, { status: 404 });
   }
