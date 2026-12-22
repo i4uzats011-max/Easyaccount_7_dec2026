@@ -1,6 +1,7 @@
 import type { Metadata } from "next";
 import { Geist, Geist_Mono } from "next/font/google";
 import { RealtimeRoot } from "@/components/RealtimeRoot";
+import { ReduxProvider } from "@/components/ReduxProvider";
 import "./globals.css";
 
 const geistSans = Geist({
@@ -31,7 +32,9 @@ export default function RootLayout({ children }: LayoutProps<"/">) {
         <script dangerouslySetInnerHTML={{ __html: CRYPTO_POLYFILL_INLINE }} />
       </head>
       <body className="min-h-full flex flex-col bg-slate-950 text-slate-100">
-        <RealtimeRoot>{children}</RealtimeRoot>
+        <ReduxProvider>
+          <RealtimeRoot>{children}</RealtimeRoot>
+        </ReduxProvider>
       </body>
     </html>
   );

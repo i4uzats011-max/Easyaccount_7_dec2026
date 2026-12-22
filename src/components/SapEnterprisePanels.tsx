@@ -19,6 +19,8 @@ import {
   type RateHistoryEntry,
 } from "@/lib/item-history";
 import { computeEwayValidityDays, isValidIndianPincode, normalizePincode } from "@/lib/pincode-utils";
+import { useAppDispatch } from "@/store";
+import { notifySaveSuccess, setRecentSavedIds } from "@/store/erpSlice";
 
 export interface BranchStatement {
   entityId: string;
@@ -238,6 +240,7 @@ export function InventoryPanel({
   onNotify: (msg: string) => void;
   onError: (msg: string) => void;
 }) {
+  const dispatch = useAppDispatch();
   const [editingItemId, setEditingItemId] = useState<string | null>(null);
   const [entityId, setEntityId] = useState(entities[0]?.id ?? "");
   const [sku, setSku] = useState("");
@@ -339,10 +342,18 @@ export function InventoryPanel({
       setName("");
       setDescription("");
       setEffectiveFrom(companyBooksStart);
-      onNotify(
-        isEdit
-          ? `Updated SKU ${json.item.sku} (Effective from ${json.item.effective_from || effectiveFrom})`
-          : `Created SKU ${json.item.sku} with independent units [${[unit, ...extraUnits].join(", ")}]`
+      const itemMsg = isEdit
+        ? `Updated SKU ${json.item.sku} (Effective from ${json.item.effective_from || effectiveFrom})`
+        : `Created SKU ${json.item.sku} with independent units [${[unit, ...extraUnits].join(", ")}]`;
+      onNotify(itemMsg);
+      dispatch(setRecentSavedIds({ itemId: json.item.id }));
+      dispatch(
+        notifySaveSuccess({
+          kind: "ITEM",
+          title: `Stock Item "${json.item.name}" Saved ✓`,
+          subtitle: `SKU: ${json.item.sku} • HSN: ${json.item.hsn_code} • GST: ${json.item.gst_rate}%`,
+          nextStepLabel: "Effective-Dated Rate & GST History Stored",
+        })
       );
       await onRefresh();
     } catch (err) {
@@ -774,6 +785,7 @@ export function PartiesAgingPanel({
   onNotify: (msg: string) => void;
   onError: (msg: string) => void;
 }) {
+  const dispatch = useAppDispatch();
   const [editingPartyId, setEditingPartyId] = useState<string | null>(null);
   const [name, setName] = useState("");
   const [partyType, setPartyType] = useState<
@@ -855,7 +867,17 @@ export function PartiesAgingPanel({
       setName("");
       setPhone("");
       setEmail("");
+      setNextDueDate("");
       onNotify(`${isEdit ? "Updated" : "Saved"} Master "${json.party.name}" (${json.party.party_type})`);
+      dispatch(setRecentSavedIds({ partyId: json.party.id }));
+      dispatch(
+        notifySaveSuccess({
+          kind: "PARTY",
+          title: `Party "${json.party.name}" Saved ✓`,
+          subtitle: `${json.party.party_type}${json.party.gstin ? ` • GSTIN: ${json.party.gstin}` : ""}`,
+          nextStepLabel: "Synced to Party & Ledger Directory",
+        })
+      );
       await onRefresh();
     } catch (err) {
       onError(err instanceof Error ? err.message : "Party error");

@@ -43,6 +43,9 @@ import {
   INVOICE_TEMPLATE_CATALOG,
   type InvoiceFormatId,
 } from "@/lib/invoice-pdf";
+import { filterAndRankFuzzy } from "@/lib/fuzzy-match";
+import { useAppDispatch } from "@/store";
+import { notifySaveSuccess, setRecentSavedIds } from "@/store/erpSlice";
 import {
   parseHistoryArray,
   resolveEffectiveEntry,
@@ -345,15 +348,16 @@ function addDaysToIso(iso: string, days: number) {
   return dt.toISOString().slice(0, 10);
 }
 
-function makeEmptyItemRow(): InvoiceItemRow {
+function makeEmptyItemRow(explicitId?: string): InvoiceItemRow {
+  const rowId = explicitId || `row_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
   return {
-    id: `row_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+    id: rowId,
     description: "",
     showExtraDesc: false,
     extraDescription: "",
     godown: "Main Location",
-    godowns: [{ id: `gd_${Date.now()}`, godown: "Main Location", qty: "1", rate: "0", unit: "pcs" }],
-    hsnCode: "8471",
+    godowns: [{ id: `gd_${rowId}`, godown: "Main Location", qty: "1", rate: "", unit: "pcs" }],
+    hsnCode: "",
     hsnDescription: "",
     supplyType: "Goods",
     taxabilityType: "Taxable",
@@ -363,14 +367,31 @@ function makeEmptyItemRow(): InvoiceItemRow {
     qty: "1",
     unit: "pcs",
     extraUnitValues: {},
-    rate: "0",
+    rate: "",
     discountPct: "0",
     useCustomTaxable: false,
     customTaxableValue: "",
-    gstRate: "18",
+    gstRate: "",
     cessRate: "0",
     isRcm: false,
   };
+}
+
+function isBlankItemRow(r: InvoiceItemRow): boolean {
+  return (
+    !r.description.trim() &&
+    (Number(r.rate) || 0) === 0 &&
+    !(r.extraDescription || "").trim()
+  );
+}
+
+function pruneExtraBlankRows(list: InvoiceItemRow[]): InvoiceItemRow[] {
+  const nonBlank = list.filter((r) => !isBlankItemRow(r));
+  const firstBlank = list.find((r) => isBlankItemRow(r));
+  if (nonBlank.length === 0) {
+    return firstBlank ? [firstBlank] : list.slice(0, 1);
+  }
+  return firstBlank ? [...nonBlank, firstBlank] : nonBlank;
 }
 
 interface SalesInvoiceStudioProps {
@@ -667,38 +688,54 @@ export function SalesInvoiceStudio({
   const [dispatchFromGstin, setDispatchFromGstin] = useState("");
   const [showPartyDetailsPopup, setShowPartyDetailsPopup] = useState(false);
 
-  // Line Items
-  const [rows, setRows] = useState<InvoiceItemRow[]>([
-    {
-      id: "row_1",
-      description: "Enterprise Software & Support",
-      godown: "Main Location",
-      godowns: [{ id: "gd_1", godown: "Main Location", qty: "1", rate: "10000", unit: "pcs" }],
-      hsnCode: "998314",
-      hsnDescription: "IT & Software Services",
-      supplyType: "Services",
-      taxabilityType: "Taxable",
-      natureOfTransaction: "System Inferred",
-      salesLedgerId: "",
-      taxLedgerId: "",
-      qty: "1",
-      unit: "pcs",
-      extraUnitValues: {},
-      rate: "10000",
-      discountPct: "0",
-      useCustomTaxable: false,
-      customTaxableValue: "",
-      gstRate: "18",
-      cessRate: "0",
-      isRcm: false,
-    },
-  ]);
+  // Line Items (clean single blank row — zero pre-filled dummy item data)
+  const [rows, setRows] = useState<InvoiceItemRow[]>(() => [makeEmptyItemRow("row_1")]);
+  const [modalError, setModalError] = useState<string | null>(null);
+  const dispatch = useAppDispatch();
   const [activeItemPickerRowId, setActiveItemPickerRowId] = useState<string | null>("row_1");
   const [rightPanelMode, setRightPanelMode] = useState<"ITEMS" | "PARTIES" | "LEDGERS">("ITEMS");
   const [ledgerPanelTarget, setLedgerPanelTarget] = useState<"MAIN" | "PARTY_GL">("MAIN");
   const [rightPanelSearch, setRightPanelSearch] = useState("");
+  const [rightPanelHighlightIdx, setRightPanelHighlightIdx] = useState(0);
+  const [panelOffsetTop, setPanelOffsetTop] = useState(0);
+  const rightPanelListRef = useRef<HTMLDivElement | null>(null);
   const [allocRowId, setAllocRowId] = useState<string | null>(null);
   const [configRowId, setConfigRowId] = useState<string | null>(null);
+  const [nextWindowCard, setNextWindowCard] = useState<{
+    kind: "PARTY" | "ITEM" | "LEDGER" | "VOUCHER";
+    title: string;
+    subtitle: string;
+    details: string[];
+    primaryLabel: string;
+    onPrimary: () => void;
+    secondaryLabel?: string;
+    onSecondary?: () => void;
+  } | null>(null);
+
+  function syncRightPanelAlign(targetEl?: HTMLElement | null) {
+    const formEl = invoiceFormRef.current;
+    if (!formEl || !targetEl) return;
+    const anchor =
+      (targetEl.closest("[data-align-anchor]") as HTMLElement | null) ||
+      (targetEl.closest("tr") as HTMLElement | null) ||
+      targetEl;
+    const formRect = formEl.getBoundingClientRect();
+    const anchorRect = anchor.getBoundingClientRect();
+    const rawOffset = anchorRect.top - formRect.top - 8;
+    const maxOffset = Math.max(0, formRect.height - 500);
+    setPanelOffsetTop(Math.max(0, Math.min(Math.round(rawOffset), Math.round(maxOffset))));
+  }
+
+  useEffect(() => {
+    setRightPanelHighlightIdx(0);
+  }, [rightPanelSearch, rightPanelMode, partyQuery, activeItemPickerRowId]);
+
+  useEffect(() => {
+    const container = rightPanelListRef.current;
+    if (!container) return;
+    const active = container.querySelector<HTMLElement>(`[data-rp-idx="${rightPanelHighlightIdx}"]`);
+    active?.scrollIntoView({ block: "nearest" });
+  }, [rightPanelHighlightIdx]);
 
   // Multi-Row Additional Ledgers (Charges & Discounts)
   const additionalEligibleLedgers = useMemo(
@@ -957,16 +994,14 @@ export function SalesInvoiceStudio({
   }, [trialBalance, resolvedPartyGlId]);
 
   const filteredParties = useMemo(() => {
-    const q = partyQuery.trim().toLowerCase();
-    if (!q) return parties;
-    return parties.filter(
-      (p) =>
-        p.name.toLowerCase().includes(q) ||
-        (p.party_code || "").toLowerCase().includes(q) ||
-        (p.group_ledger_name || "").toLowerCase().includes(q) ||
-        (p.phone || "").toLowerCase().includes(q) ||
-        (p.gstin || "").toLowerCase().includes(q)
-    );
+    return filterAndRankFuzzy(parties, partyQuery, (p) => [
+      p.name,
+      p.gstin,
+      p.party_code,
+      p.group_ledger_name,
+      p.phone,
+      p.pan,
+    ]);
   }, [parties, partyQuery]);
 
   const ownState = (currentEntity?.gstin ?? "").slice(0, 2);
@@ -1453,7 +1488,16 @@ export function SalesInvoiceStudio({
       setShowNewLedgerModal(null);
       setNewLedgerName("");
       setNewLedgerCode("");
-      onStatus(`${isEdit ? "Updated" : "Created"} Ledger "${json.account.name}"!`);
+      const msg = `${isEdit ? "Updated" : "Created"} Ledger "${json.account.name}"!`;
+      onStatus(msg);
+      dispatch(
+        notifySaveSuccess({
+          kind: "LEDGER",
+          title: `Ledger "${json.account.name}" Saved`,
+          subtitle: `Group: ${newLedgerGroup} (${newLedgerSubGroup}) • Effective: ${newLedgerEffectiveFrom || defaultBooksDate}`,
+          nextStepLabel: "Selected on Voucher",
+        })
+      );
     } catch (err) {
       onError(err instanceof Error ? err.message : "Failed to save ledger");
     } finally {
@@ -1522,6 +1566,7 @@ export function SalesInvoiceStudio({
     e.preventDefault();
     if (!currentEntity || !newPartyName.trim()) return;
     setBusy(true);
+    setModalError(null);
     onError(null);
     try {
       const isEdit = Boolean(editingPartyId);
@@ -1567,11 +1612,46 @@ export function SalesInvoiceStudio({
       }
       setEditingPartyId(null);
       setShowNewPartyModal(false);
-      onStatus(
-        `${isEdit ? "Updated" : "Created"} Ledger & Party "${json.party.name}"${newPartyLegalName ? ` (Prop/Legal: ${newPartyLegalName})` : ""}!`
+      const savedParty = json.party as PartyProfile;
+      const partyMsg = `${isEdit ? "Updated" : "Created"} Party "${savedParty.name}"`;
+      onStatus(`${partyMsg}!`);
+      dispatch(setRecentSavedIds({ partyId: savedParty.id }));
+      dispatch(
+        notifySaveSuccess({
+          kind: "PARTY",
+          title: `${partyMsg} ✓`,
+          subtitle: `${savedParty.gstin ? `GSTIN: ${savedParty.gstin} • ` : ""}${savedParty.state || "India"}`,
+          nextStepLabel: "Next: Verify Details or Add Items",
+        })
       );
+      setNextWindowCard({
+        kind: "PARTY",
+        title: `${partyMsg} ✓`,
+        subtitle: "Party & GL Ledger synced to workspace and pre-selected on your bill.",
+        details: [
+          `Display Name: ${savedParty.name}${savedParty.party_code ? ` (${savedParty.party_code})` : ""}`,
+          `GSTIN: ${savedParty.gstin || "Unregistered"} • State: ${savedParty.state || buyerState || "—"}`,
+          `Address: ${savedParty.address || "Not entered"}${savedParty.pincode ? ` - ${savedParty.pincode}` : ""}`,
+        ],
+        primaryLabel: "Next Window: Verify Party Profile & GST →",
+        onPrimary: () => {
+          setNextWindowCard(null);
+          setShowPartyDetailsPopup(true);
+        },
+        secondaryLabel: "Jump to Item Entry →",
+        onSecondary: () => {
+          setNextWindowCard(null);
+          const firstRowId = rows[0]?.id;
+          if (firstRowId) {
+            setActiveItemPickerRowId(firstRowId);
+            setRightPanelMode("ITEMS");
+          }
+        },
+      });
     } catch (err) {
-      onError(err instanceof Error ? err.message : "Party save failed");
+      const msg = err instanceof Error ? err.message : "Party save failed";
+      setModalError(msg);
+      onError(msg);
     } finally {
       setBusy(false);
     }
@@ -1605,15 +1685,19 @@ export function SalesInvoiceStudio({
     e.preventDefault();
     if (!currentEntity || !newItemName.trim()) return;
     setBusy(true);
+    setModalError(null);
     onError(null);
     const chosenUnit = (newItemCustomUnit.trim() || newItemUnit.trim() || "pcs");
     const dutyRateToSave = newItemCustomDutyRate || "0";
     const isAlterItem = Boolean(editingStockItemId);
     const defaultBooksDate = currentEntity.books_beginning_from || "2026-04-01";
     try {
-      const sku =
+      let sku =
         newItemSku.trim().toUpperCase() ||
         `${newItemName.trim().slice(0, 6).replace(/[^A-Z0-9]/gi, "").toUpperCase() || "SKU"}-${Date.now().toString().slice(-4)}`;
+      if (sku.length < 2) sku = `${sku || "SK"}-01`;
+      const cleanHsnToSave = extractCleanHsCode(newItemHsn) || "8471";
+      const safeHsn = cleanHsnToSave.length >= 2 ? cleanHsnToSave.slice(0, 12) : "8471";
       const res = await fetch("/api/accounting/inventory", {
         method: isAlterItem ? "PATCH" : "POST",
         headers: { "Content-Type": "application/json" },
@@ -1625,7 +1709,7 @@ export function SalesInvoiceStudio({
                 sku,
                 name: newItemName.trim(),
                 description: newItemDesc.trim() || `${newItemUnder} | UQC:${newItemUqc} | BCD:${dutyRateToSave}%`,
-                hsnCode: newItemGstApplicable === "Applicable" ? newItemHsn.trim() || "8471" : "9999",
+                hsnCode: newItemGstApplicable === "Applicable" ? safeHsn : "9999",
                 gstRate:
                   newItemGstApplicable === "Applicable" && newItemTaxability === "Taxable"
                     ? Number(newItemGstRate) || 18
@@ -1643,7 +1727,7 @@ export function SalesInvoiceStudio({
                 sku,
                 name: newItemName.trim(),
                 description: newItemDesc.trim() || `${newItemUnder} | UQC:${newItemUqc} | BCD:${dutyRateToSave}%`,
-                hsnCode: newItemGstApplicable === "Applicable" ? newItemHsn.trim() || "8471" : "9999",
+                hsnCode: newItemGstApplicable === "Applicable" ? safeHsn : "9999",
                 gstRate:
                   newItemGstApplicable === "Applicable" && newItemTaxability === "Taxable"
                     ? Number(newItemGstRate) || 18
@@ -1656,7 +1740,13 @@ export function SalesInvoiceStudio({
         ),
       });
       const json = await res.json();
-      if (!res.ok) throw new Error(json.error ?? "Failed to save Stock Item");
+      if (!res.ok) {
+        const errText =
+          typeof json.error === "string"
+            ? json.error
+            : "Failed to save Stock Item (check Name, SKU >= 2 chars, and HSN >= 2 chars)";
+        throw new Error(errText);
+      }
       await onReloadWorkspace();
 
       const itemKey = newItemName.trim();
@@ -1672,12 +1762,17 @@ export function SalesInvoiceStudio({
         [itemKey]: { rate: dutyRateToSave, rule: newItemCustomDutyRule },
       }));
 
-      const targetRow = activeItemPickerRowId;
+      const targetRow =
+        rows.find((x) => x.id === activeItemPickerRowId)?.id ??
+        rows.find((x) => isBlankItemRow(x))?.id ??
+        rows[0]?.id ??
+        null;
+      const rateStr = String(Number(newItemRate) || 0);
       if (targetRow) {
-        const rateStr = String(Number(newItemRate) || 0);
         updateRow(targetRow, {
           description: itemKey,
-          hsnCode: newItemHsn.trim() || "8471",
+          extraDescription: newItemDesc.trim(),
+          hsnCode: safeHsn,
           hsnDescription: newItemHsnDesc || newItemDesc,
           gstRate: String(newItemTaxability === "Taxable" ? Number(newItemGstRate) || 18 : 0),
           taxabilityType: newItemTaxability,
@@ -1695,15 +1790,49 @@ export function SalesInvoiceStudio({
             },
           ],
         });
-        setAllocRowId(targetRow);
       }
+      setRows((prev) => pruneExtraBlankRows(prev));
       setEditingStockItemId(null);
       setShowNewStockItemModal(false);
+      const itemTitle = `${isAlterItem ? "Updated" : "Created"} Stock Item "${itemKey}"`;
       onStatus(
-        `${isAlterItem ? "Updated" : "Created"} Stock Item "${itemKey}" (${sku} • Effective: ${newItemEffectiveFrom || defaultBooksDate})!`
+        `${itemTitle} (${sku} • Effective: ${newItemEffectiveFrom || defaultBooksDate})!`
       );
+      dispatch(setRecentSavedIds({ itemId: (json.item as { id?: string } | undefined)?.id ?? null }));
+      dispatch(
+        notifySaveSuccess({
+          kind: "ITEM",
+          title: `${itemTitle} ✓`,
+          subtitle: `SKU: ${sku} • HSN: ${newItemHsn || "8471"} • GST: ${newItemGstRate}% • Rate: ₹${rateStr}`,
+          nextStepLabel: targetRow ? "Next: Set Qty & Godown Allocation" : "Added to Stock Catalog",
+        })
+      );
+      setNextWindowCard({
+        kind: "ITEM",
+        title: `${itemTitle} ✓`,
+        subtitle: "Stock Item saved with effective-dated HSN, GST % & Rate history.",
+        details: [
+          `SKU: ${sku} • HSN: ${newItemHsn || "8471"} (${newItemGstRate}% GST)`,
+          `Rate / Cost: ₹${rateStr} per ${chosenUnit} • Effective From: ${newItemEffectiveFrom || defaultBooksDate}`,
+        ],
+        primaryLabel: targetRow
+          ? "Next Window: Open Qty, Rate & Godown Allocation →"
+          : "Continue Building Invoice →",
+        onPrimary: () => {
+          setNextWindowCard(null);
+          if (targetRow) {
+            setAllocRowId(targetRow);
+          }
+        },
+        secondaryLabel: "Stay on Invoice Grid",
+        onSecondary: () => {
+          setNextWindowCard(null);
+        },
+      });
     } catch (err) {
-      onError(err instanceof Error ? err.message : "Failed to create item");
+      const msg = err instanceof Error ? err.message : "Failed to create item";
+      setModalError(msg);
+      onError(msg);
     } finally {
       setBusy(false);
     }
@@ -2075,9 +2204,56 @@ export function SalesInvoiceStudio({
         syncEffectiveDateFromIso(postingDate);
         setNarration("");
         onStatus(`Saved ${createdVoucher.voucher_number}! Next continuous voucher: ${nextNo}`);
+        dispatch(setRecentSavedIds({ voucherId: createdVoucher.id }));
+        dispatch(
+          notifySaveSuccess({
+            kind: "VOUCHER",
+            title: `${createdVoucher.voucher_number} Saved Successfully ✓`,
+            subtitle: `Next ready voucher: ${nextNo}`,
+            nextStepLabel: "Ready for Next Entry",
+          })
+        );
       } else {
         setSavedInvoice({ id: createdVoucher.id, voucher_number: createdVoucher.voucher_number });
         onStatus(`Saved ${createdVoucher.voucher_number} (₹${formatInr(computed.grandTotal)})!`);
+        dispatch(setRecentSavedIds({ voucherId: createdVoucher.id }));
+        dispatch(
+          notifySaveSuccess({
+            kind: "VOUCHER",
+            title: `${createdVoucher.voucher_number} Saved Successfully ✓`,
+            subtitle: `${partyName || "Walk-in Party"} • Total: ${activeCurrency.symbol}${formatInr(computed.grandTotal)}`,
+            nextStepLabel: "Print PDF or Create E-Way Bill",
+          })
+        );
+        setNextWindowCard({
+          kind: "VOUCHER",
+          title: `Voucher ${createdVoucher.voucher_number} Saved Successfully ✓`,
+          subtitle: `Posted to Double-Entry Ledger & Stock Register for ${partyName || "Walk-in Party"}.`,
+          details: [
+            `Voucher Date: ${postingDate} • Grand Total: ${activeCurrency.symbol}${formatInr(computed.grandTotal)}`,
+            `GST Total: ${activeCurrency.symbol}${formatInr(computed.invoiceGstTotal)} • Items: ${computed.rowDetails.filter((r) => !isBlankItemRow(r)).length}`,
+          ],
+          primaryLabel: "Next Window: Preview & Print PDF Invoice →",
+          onPrimary: () => {
+            setNextWindowCard(null);
+            setShowPreviewModal(true);
+          },
+          secondaryLabel: "Create Next Invoice (Same Series) →",
+          onSecondary: () => {
+            const nextNo = computeNextSeriesVoucherNumber(activeSeries.prefix, [
+              ...allVouchers,
+              { voucher_number: createdVoucher.voucher_number },
+            ]);
+            setCustomVoucherNo(nextNo);
+            setSavedInvoice(null);
+            setRows([makeEmptyItemRow()]);
+            setAdditionalLedgers([]);
+            setSupplierBillNoCustomized(false);
+            setSupplierInvoiceNo(isSales ? "" : nextNo);
+            setNarration("");
+            setNextWindowCard(null);
+          },
+        });
       }
       await onReloadWorkspace();
     } catch (err) {
@@ -2623,14 +2799,23 @@ export function SalesInvoiceStudio({
   function advanceToNextItemFromRow(currentId: string) {
     setConfigRowId(null);
     setAllocRowId(null);
-    const idx = rows.findIndex((r) => r.id === currentId);
-    if (idx >= 0 && idx < rows.length - 1) {
-      setAllocRowId(rows[idx + 1].id);
-    } else {
+    setRows((prev) => {
+      const pruned = pruneExtraBlankRows(prev);
+      const idx = pruned.findIndex((r) => r.id === currentId);
+      if (idx >= 0 && idx < pruned.length - 1) {
+        setActiveItemPickerRowId(pruned[idx + 1].id);
+        return pruned;
+      }
+      // If a trailing blank row already exists anywhere, never append another blank row
+      const existingBlank = pruned.find((r) => isBlankItemRow(r));
+      if (existingBlank) {
+        setActiveItemPickerRowId(existingBlank.id);
+        return pruned;
+      }
       const fresh = makeEmptyItemRow();
-      setRows((prev) => [...prev, fresh]);
       setActiveItemPickerRowId(fresh.id);
-    }
+      return [...pruned, fresh];
+    });
   }
 
   return (
@@ -3166,16 +3351,16 @@ export function SalesInvoiceStudio({
         </div>
       ) : (
         /* ===================== TALLY-INSPIRED SIDE-BY-SIDE SALES & PURCHASE BUILDER ===================== */
-        <div className="grid grid-cols-1 xl:grid-cols-12 gap-4 items-start">
+        <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 items-start relative">
           <div
             ref={invoiceFormRef}
-            onKeyDownCapture={handleTallyFormEnterNav}
-            className="xl:col-span-9 space-y-4"
+            onKeyDown={handleTallyFormEnterNav}
+            className="lg:col-span-8 xl:col-span-9 space-y-4"
           >
           {/* Card 1: Bill To Party + Invoice Metadata */}
           <div className="bg-white border border-slate-200 rounded-xl shadow-sm grid grid-cols-1 lg:grid-cols-12 divide-y lg:divide-y-0 lg:divide-x divide-slate-200">
             {/* Left: Bill To Party */}
-            <div data-tally-section="party" className="lg:col-span-6 p-4 space-y-3">
+            <div data-tally-section="party" data-align-anchor="party" className="lg:col-span-6 p-4 space-y-3">
               <div className="flex items-center justify-between">
                 <span className="text-xs font-bold uppercase tracking-wider text-slate-500">
                   {isSales ? "Bill To (Customer)" : "Bill From (Supplier)"}
@@ -3233,31 +3418,48 @@ export function SalesInvoiceStudio({
               <div className="relative">
                 <input
                   value={partyQuery}
-                  onFocus={() => {
+                  onFocus={(e) => {
                     setPartyDropdownOpen(false);
                     setRightPanelMode("PARTIES");
+                    syncRightPanelAlign(e.currentTarget);
                   }}
                   onChange={(e) => {
                     setPartyQuery(e.target.value);
                     setPartyName(e.target.value);
                     setSelectedPartyId("");
                     setRightPanelMode("PARTIES");
+                    syncRightPanelAlign(e.currentTarget);
                   }}
                   onKeyDown={(e) => {
-                    if (e.key === "Enter") {
-                      const q = partyQuery.trim().toLowerCase();
-                      const exact = q ? filteredParties.find((p) => p.name.trim().toLowerCase() === q) : null;
-                      const single = filteredParties.length === 1 ? filteredParties[0] : exact;
-                      if (single) {
+                    if (e.key === "ArrowDown") {
+                      e.preventDefault();
+                      setRightPanelMode("PARTIES");
+                      setRightPanelHighlightIdx((i) =>
+                        filteredParties.length ? (i + 1) % filteredParties.length : 0
+                      );
+                    } else if (e.key === "ArrowUp") {
+                      e.preventDefault();
+                      setRightPanelMode("PARTIES");
+                      setRightPanelHighlightIdx((i) =>
+                        filteredParties.length
+                          ? (i - 1 + filteredParties.length) % filteredParties.length
+                          : 0
+                      );
+                    } else if (e.key === "Enter") {
+                      const picked =
+                        filteredParties[
+                          Math.min(rightPanelHighlightIdx, Math.max(0, filteredParties.length - 1))
+                        ] ?? null;
+                      if (picked && (partyQuery.trim() || filteredParties.length === 1)) {
                         e.preventDefault();
-                        selectExistingParty(single, true);
+                        selectExistingParty(picked, true);
                       } else if (partyName.trim()) {
                         e.preventDefault();
                         setShowPartyDetailsPopup(true);
                       }
                     }
                   }}
-                  placeholder="Type Party name, Unique ID or GSTIN (Enter when 1 match = select & verify)..."
+                  placeholder="Search Party by Name, GSTIN, PAN or ID (↑/↓ + Enter = select)..."
                   className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm font-medium text-slate-900 focus:border-[#4c3cce] focus:outline-none focus:ring-2 focus:ring-[#4c3cce]/15"
                 />
               </div>
@@ -3278,9 +3480,10 @@ export function SalesInvoiceStudio({
                   </div>
                   <select
                     value={resolvedPartyGlId}
-                    onFocus={() => {
+                    onFocus={(e) => {
                       setLedgerPanelTarget("PARTY_GL");
                       setRightPanelMode("LEDGERS");
+                      syncRightPanelAlign(e.currentTarget);
                     }}
                     onChange={(e) => setPartyGlId(e.target.value)}
                     className="w-full bg-transparent font-semibold text-slate-800 focus:outline-none truncate"
@@ -3881,7 +4084,15 @@ export function SalesInvoiceStudio({
                 </thead>
                 <tbody className="divide-y divide-slate-100">
                   {computed.rowDetails.map((r, index) => (
-                    <tr key={r.id} className="hover:bg-slate-50/70 align-top">
+                    <tr
+                      key={r.id}
+                      data-item-row-id={r.id}
+                      data-align-anchor={r.id}
+                      onClick={(e) => syncRightPanelAlign(e.currentTarget)}
+                      className={`hover:bg-slate-50/70 align-top ${
+                        activeItemPickerRowId === r.id ? "bg-indigo-50/25" : ""
+                      }`}
+                    >
                       <td className="py-3 px-2 text-center text-xs font-semibold text-slate-400">
                         {index + 1}
                       </td>
@@ -3890,9 +4101,10 @@ export function SalesInvoiceStudio({
                           <textarea
                             rows={2}
                             value={r.description}
-                            onFocus={() => {
+                            onFocus={(e) => {
                               setActiveItemPickerRowId(r.id);
                               setRightPanelMode("ITEMS");
+                              syncRightPanelAlign(e.currentTarget);
                             }}
                             onChange={(e) => {
                               const nextDesc = e.target.value;
@@ -3911,36 +4123,41 @@ export function SalesInvoiceStudio({
                               updateRow(r.id, patch);
                               setActiveItemPickerRowId(r.id);
                               setRightPanelMode("ITEMS");
+                              syncRightPanelAlign(e.currentTarget);
                             }}
                             onKeyDown={(e) => {
-                              if (e.key === "Enter" && !e.shiftKey) {
+                              const rowHits = filterAndRankFuzzy(inventoryItems, r.description, (it) => [
+                                it.name,
+                                it.sku,
+                                it.hsn_code,
+                                it.description,
+                              ]);
+                              if (e.key === "ArrowDown") {
                                 e.preventDefault();
-                                const q = r.description.trim().toLowerCase();
-                                const hits = inventoryItems.filter(
-                                  (it) =>
-                                    !q ||
-                                    it.name.toLowerCase().includes(q) ||
-                                    it.sku.toLowerCase().includes(q) ||
-                                    (it.hsn_code || "").toLowerCase().includes(q)
+                                setRightPanelMode("ITEMS");
+                                setRightPanelHighlightIdx((i) =>
+                                  rowHits.length ? (i + 1) % rowHits.length : 0
                                 );
-                                const exactHit = q
-                                  ? hits.find(
-                                      (it) =>
-                                        it.name.toLowerCase() === q ||
-                                        it.sku.toLowerCase() === q ||
-                                        (it.hsn_code || "").toLowerCase() === q
-                                    )
-                                  : null;
-                                if (hits.length === 1) {
-                                  applyStockItemToRow(r.id, hits[0]);
-                                } else if (exactHit) {
-                                  applyStockItemToRow(r.id, exactHit);
+                              } else if (e.key === "ArrowUp") {
+                                e.preventDefault();
+                                setRightPanelMode("ITEMS");
+                                setRightPanelHighlightIdx((i) =>
+                                  rowHits.length ? (i - 1 + rowHits.length) % rowHits.length : 0
+                                );
+                              } else if (e.key === "Enter" && !e.shiftKey) {
+                                e.preventDefault();
+                                const picked =
+                                  rowHits[
+                                    Math.min(rightPanelHighlightIdx, Math.max(0, rowHits.length - 1))
+                                  ] ?? null;
+                                if (r.description.trim() && picked) {
+                                  applyStockItemToRow(r.id, picked);
                                 } else {
                                   setAllocRowId(r.id);
                                 }
                               }
                             }}
-                            placeholder="Search by Item Name, HSN Code or SKU (right panel →)..."
+                            placeholder="Search Item by Name, HSN or SKU (↑/↓ + Enter = select)..."
                             className="w-full min-w-[200px] rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-sm font-semibold text-slate-900 focus:border-[#4c3cce] focus:outline-none focus:ring-2 focus:ring-[#4c3cce]/15 resize-y leading-snug"
                           />
                           {isGstActive && (
@@ -4154,8 +4371,16 @@ export function SalesInvoiceStudio({
               <button
                 type="button"
                 onClick={() => {
+                  const existingBlank = rows.find((x) => isBlankItemRow(x));
+                  if (existingBlank) {
+                    setActiveItemPickerRowId(existingBlank.id);
+                    setRightPanelMode("ITEMS");
+                    setAllocRowId(existingBlank.id);
+                    return;
+                  }
                   const fresh = makeEmptyItemRow();
-                  setRows((prev) => [...prev, fresh]);
+                  setRows((prev) => [...pruneExtraBlankRows(prev), fresh]);
+                  setActiveItemPickerRowId(fresh.id);
                   setAllocRowId(fresh.id);
                 }}
                 className="w-full sm:w-auto inline-flex items-center justify-center gap-1.5 rounded-lg border border-dashed border-[#4c3cce] bg-indigo-50/40 px-4 py-2 text-xs font-semibold text-[#4c3cce] hover:bg-indigo-50"
@@ -4763,9 +4988,12 @@ export function SalesInvoiceStudio({
           </div>
           </div>
 
-          {/* ===================== TALLY RIGHT-SIDE MASTER SELECTION & ALTER PANEL ===================== */}
-          <aside className="xl:col-span-3 xl:sticky xl:top-4 bg-white border border-slate-200 rounded-xl shadow-sm overflow-hidden flex flex-col max-h-[82vh]">
-            <div className="bg-[#1c1f2e] text-white px-3 py-2.5 flex items-center justify-between">
+          {/* ===================== TALLY RIGHT-SIDE MASTER SELECTION & ALTER PANEL (ROW-ALIGNED) ===================== */}
+          <aside
+            style={{ marginTop: panelOffsetTop }}
+            className="lg:col-span-4 xl:col-span-3 bg-white border border-slate-200 rounded-xl shadow-sm overflow-hidden flex flex-col h-[520px] transition-[margin] duration-150 ease-out self-start"
+          >
+            <div className="bg-[#1c1f2e] text-white px-3 py-2.5 flex items-center justify-between shrink-0">
               <span className="text-xs font-bold tracking-wide">
                 {rightPanelMode === "ITEMS"
                   ? "List of Stock Items"
@@ -4778,7 +5006,7 @@ export function SalesInvoiceStudio({
               </span>
             </div>
 
-            <div className="grid grid-cols-3 border-b border-slate-200 bg-slate-50 text-[11px] font-semibold">
+            <div className="grid grid-cols-3 border-b border-slate-200 bg-slate-50 text-[11px] font-semibold shrink-0">
               {(["ITEMS", "PARTIES", "LEDGERS"] as const).map((tab) => (
                 <button
                   key={tab}
@@ -4795,62 +5023,97 @@ export function SalesInvoiceStudio({
               ))}
             </div>
 
-            <div className="p-2 border-b border-slate-200 bg-white flex items-center gap-1.5">
+            <div className="p-2 border-b border-slate-200 bg-white flex items-center gap-1.5 shrink-0">
               <input
                 value={rightPanelSearch}
                 onChange={(e) => setRightPanelSearch(e.target.value)}
                 onKeyDown={(e) => {
-                  if (e.key !== "Enter") return;
-                  e.preventDefault();
-                  const q = rightPanelSearch.trim().toLowerCase();
+                  const targetRow = rows.find((x) => x.id === activeItemPickerRowId) ?? rows[0];
                   if (rightPanelMode === "ITEMS") {
-                    const targetRow = rows.find((x) => x.id === activeItemPickerRowId) ?? rows[0];
-                    const itemHits = inventoryItems.filter(
-                      (it) =>
-                        !q ||
-                        it.name.toLowerCase().includes(q) ||
-                        it.sku.toLowerCase().includes(q) ||
-                        (it.hsn_code || "").toLowerCase().includes(q)
-                    );
-                    if (targetRow && itemHits.length === 1) {
-                      applyStockItemToRow(targetRow.id, itemHits[0]);
-                      setRightPanelSearch("");
+                    const q = rightPanelSearch.trim() || targetRow?.description.trim() || "";
+                    const itemHits = filterAndRankFuzzy(inventoryItems, q, (it) => [
+                      it.name,
+                      it.sku,
+                      it.hsn_code,
+                      it.description,
+                    ]);
+                    if (e.key === "ArrowDown") {
+                      e.preventDefault();
+                      setRightPanelHighlightIdx((i) => (itemHits.length ? (i + 1) % itemHits.length : 0));
+                    } else if (e.key === "ArrowUp") {
+                      e.preventDefault();
+                      setRightPanelHighlightIdx((i) =>
+                        itemHits.length ? (i - 1 + itemHits.length) % itemHits.length : 0
+                      );
+                    } else if (e.key === "Enter") {
+                      e.preventDefault();
+                      const picked =
+                        itemHits[Math.min(rightPanelHighlightIdx, Math.max(0, itemHits.length - 1))];
+                      if (targetRow && picked) {
+                        applyStockItemToRow(targetRow.id, picked);
+                        setRightPanelSearch("");
+                      }
                     }
                   } else if (rightPanelMode === "PARTIES") {
-                    const partyHits = parties.filter(
-                      (p) =>
-                        !q ||
-                        p.name.toLowerCase().includes(q) ||
-                        (p.party_code || "").toLowerCase().includes(q) ||
-                        (p.group_ledger_name || "").toLowerCase().includes(q) ||
-                        (p.phone || "").toLowerCase().includes(q) ||
-                        (p.gstin || "").toLowerCase().includes(q)
-                    );
-                    if (partyHits.length === 1) {
-                      selectExistingParty(partyHits[0], true);
-                      setRightPanelSearch("");
+                    const q = rightPanelSearch.trim() || partyQuery.trim();
+                    const partyHits = filterAndRankFuzzy(parties, q, (p) => [
+                      p.name,
+                      p.gstin,
+                      p.party_code,
+                      p.group_ledger_name,
+                      p.phone,
+                      p.pan,
+                    ]);
+                    if (e.key === "ArrowDown") {
+                      e.preventDefault();
+                      setRightPanelHighlightIdx((i) => (partyHits.length ? (i + 1) % partyHits.length : 0));
+                    } else if (e.key === "ArrowUp") {
+                      e.preventDefault();
+                      setRightPanelHighlightIdx((i) =>
+                        partyHits.length ? (i - 1 + partyHits.length) % partyHits.length : 0
+                      );
+                    } else if (e.key === "Enter") {
+                      e.preventDefault();
+                      const picked =
+                        partyHits[Math.min(rightPanelHighlightIdx, Math.max(0, partyHits.length - 1))];
+                      if (picked) {
+                        selectExistingParty(picked, true);
+                        setRightPanelSearch("");
+                      }
                     }
                   } else if (rightPanelMode === "LEDGERS") {
-                    const ledgerHits = (ledgerPanelTarget === "PARTY_GL" ? partyGroupAccounts : primaryGroupAccounts).filter(
-                      (a) =>
-                        !q ||
-                        a.name.toLowerCase().includes(q) ||
-                        a.gl_code.toLowerCase().includes(q) ||
-                        a.sub_group.toLowerCase().includes(q)
-                    );
-                    if (ledgerHits.length === 1) {
-                      if (ledgerPanelTarget === "PARTY_GL") setPartyGlId(ledgerHits[0].id);
-                      else setMainLedgerId(ledgerHits[0].id);
-                      setRightPanelSearch("");
+                    const pool = ledgerPanelTarget === "PARTY_GL" ? partyGroupAccounts : primaryGroupAccounts;
+                    const ledgerHits = filterAndRankFuzzy(pool, rightPanelSearch.trim(), (a) => [
+                      a.name,
+                      a.gl_code,
+                      a.sub_group,
+                    ]);
+                    if (e.key === "ArrowDown") {
+                      e.preventDefault();
+                      setRightPanelHighlightIdx((i) => (ledgerHits.length ? (i + 1) % ledgerHits.length : 0));
+                    } else if (e.key === "ArrowUp") {
+                      e.preventDefault();
+                      setRightPanelHighlightIdx((i) =>
+                        ledgerHits.length ? (i - 1 + ledgerHits.length) % ledgerHits.length : 0
+                      );
+                    } else if (e.key === "Enter") {
+                      e.preventDefault();
+                      const picked =
+                        ledgerHits[Math.min(rightPanelHighlightIdx, Math.max(0, ledgerHits.length - 1))];
+                      if (picked) {
+                        if (ledgerPanelTarget === "PARTY_GL") setPartyGlId(picked.id);
+                        else setMainLedgerId(picked.id);
+                        setRightPanelSearch("");
+                      }
                     }
                   }
                 }}
                 placeholder={
                   rightPanelMode === "ITEMS"
-                    ? "Filter Name, HSN or SKU (Enter = select 1st)..."
+                    ? "Search Name, HSN, SKU (↑/↓ move, Enter select)..."
                     : rightPanelMode === "PARTIES"
-                      ? "Filter Party (Enter = select & verify)..."
-                      : "Filter Ledger (Enter = select)..."
+                      ? "Search Party Name or GSTIN (↑/↓ + Enter)..."
+                      : "Search Ledger (↑/↓ + Enter)..."
                 }
                 className="w-full rounded-lg border border-slate-300 px-2.5 py-1.5 text-xs focus:border-[#4c3cce] focus:outline-none"
               />
@@ -4865,22 +5128,23 @@ export function SalesInvoiceStudio({
               )}
             </div>
 
-            <div className="flex-1 overflow-y-auto divide-y divide-slate-100 text-xs">
+            <div ref={rightPanelListRef} className="flex-1 overflow-y-auto divide-y divide-slate-100 text-xs">
               {rightPanelMode === "ITEMS" && (() => {
                 const targetRow = rows.find((x) => x.id === activeItemPickerRowId) ?? rows[0];
-                const q = (rightPanelSearch.trim() || targetRow?.description.trim() || "").toLowerCase();
-                const list = inventoryItems.filter(
-                  (it) =>
-                    !q ||
-                    it.name.toLowerCase().includes(q) ||
-                    it.sku.toLowerCase().includes(q) ||
-                    (it.hsn_code || "").toLowerCase().includes(q)
-                );
+                const q = rightPanelSearch.trim() || targetRow?.description.trim() || "";
+                const list = filterAndRankFuzzy(inventoryItems, q, (it) => [
+                  it.name,
+                  it.sku,
+                  it.hsn_code,
+                  it.description,
+                ]);
+                const safeIdx = Math.min(rightPanelHighlightIdx, Math.max(0, list.length - 1));
+                const asOf = effectiveDate || postingDate || "";
                 return (
                   <>
-                    <div className="px-3 py-1.5 bg-indigo-50/70 border-b border-indigo-100 flex items-center justify-between text-[11px]">
+                    <div className="px-3 py-1.5 bg-indigo-50/70 border-b border-indigo-100 flex items-center justify-between text-[11px] sticky top-0 z-10">
                       <span className="text-slate-600">
-                        Active Row: <strong className="text-[#4c3cce]">#{Math.max(1, rows.findIndex((x) => x.id === targetRow?.id) + 1)}</strong>
+                        Row <strong className="text-[#4c3cce]">#{Math.max(1, rows.findIndex((x) => x.id === targetRow?.id) + 1)}</strong> • ↑/↓ + Enter
                       </span>
                       <button
                         type="button"
@@ -4890,22 +5154,45 @@ export function SalesInvoiceStudio({
                         + New Item
                       </button>
                     </div>
-                    {list.map((it) => (
-                      <div key={it.id} className="px-3 py-2 hover:bg-indigo-50/60 flex items-center justify-between gap-2">
+                    {list.map((it, idx) => {
+                      const isHi = idx === safeIdx;
+                      const lastRates = itemLastRateMap.get(it.name.trim().toLowerCase());
+                      return (
+                      <div
+                        key={it.id}
+                        data-rp-idx={idx}
+                        onMouseEnter={() => setRightPanelHighlightIdx(idx)}
+                        className={`px-3 py-2 flex items-center justify-between gap-2 cursor-pointer transition ${
+                          isHi ? "bg-indigo-50 ring-1 ring-inset ring-[#4c3cce]" : "hover:bg-slate-50"
+                        }`}
+                      >
                         <button
                           type="button"
                           onClick={() => {
                             if (!targetRow) return;
                             applyStockItemToRow(targetRow.id, it);
                           }}
-                          className="flex-1 text-left"
+                          className="flex-1 text-left min-w-0"
                         >
-                          <div className="font-semibold text-slate-900">{it.name}</div>
-                          <div className="text-[10px] text-slate-500 font-mono">
-                            SKU: {it.sku} • HSN: {it.hsn_code} • GST {Number(it.gst_rate)}%
+                          <div className="font-semibold text-slate-900 flex items-center justify-between gap-1">
+                            <span className="truncate">{it.name}</span>
+                            {isHi && (
+                              <span className="shrink-0 rounded bg-[#4c3cce] px-1.5 py-0.5 text-[9px] font-bold text-white">
+                                ↵ Enter
+                              </span>
+                            )}
                           </div>
-                          <div className="text-[10px] text-emerald-700 font-mono">
-                            Stock: {Number(it.qty_on_hand)} {it.unit} • ₹{Number(it.avg_cost)}
+                          <div className="text-[10px] text-slate-600 font-mono mt-0.5">
+                            HSN: <strong className="text-slate-800">{it.hsn_code}</strong> • GST:{" "}
+                            <strong className="text-indigo-700">{Number(it.gst_rate)}%</strong> • SKU: {it.sku}
+                          </div>
+                          <div className="text-[10px] text-emerald-700 font-mono mt-0.5">
+                            Cost/Rate: <strong>₹{Number(it.avg_cost).toFixed(2)}</strong>/{it.unit}
+                            {lastRates && (isSales ? lastRates.lastSale > 0 : lastRates.lastPurch > 0)
+                              ? ` • Last: ₹${isSales ? lastRates.lastSale : lastRates.lastPurch}`
+                              : ""}
+                            {" • "}Stock: {Number(it.qty_on_hand)} {it.unit}
+                            {asOf && it.effective_from ? ` • Eff ${it.effective_from}` : ""}
                           </div>
                         </button>
                         <button
@@ -4916,7 +5203,8 @@ export function SalesInvoiceStudio({
                           Edit
                         </button>
                       </div>
-                    ))}
+                      );
+                    })}
                     {list.length === 0 && (
                       <div className="p-4 text-center text-slate-400">
                         No items matching &quot;{q}&quot;. Click <strong>+ New Item</strong> above.
@@ -4927,20 +5215,20 @@ export function SalesInvoiceStudio({
               })()}
 
               {rightPanelMode === "PARTIES" && (() => {
-                const q = (rightPanelSearch.trim() || partyQuery.trim()).toLowerCase();
-                const list = parties.filter(
-                  (p) =>
-                    !q ||
-                    p.name.toLowerCase().includes(q) ||
-                    (p.party_code || "").toLowerCase().includes(q) ||
-                    (p.group_ledger_name || "").toLowerCase().includes(q) ||
-                    (p.phone || "").toLowerCase().includes(q) ||
-                    (p.gstin || "").toLowerCase().includes(q)
-                );
+                const q = rightPanelSearch.trim() || partyQuery.trim();
+                const list = filterAndRankFuzzy(parties, q, (p) => [
+                  p.name,
+                  p.gstin,
+                  p.party_code,
+                  p.group_ledger_name,
+                  p.phone,
+                  p.pan,
+                ]);
+                const safeIdx = Math.min(rightPanelHighlightIdx, Math.max(0, list.length - 1));
                 return (
                   <>
-                    <div className="px-3 py-1.5 bg-indigo-50/70 border-b border-indigo-100 flex items-center justify-between text-[11px]">
-                      <span className="text-slate-600">Select or Alter Party</span>
+                    <div className="px-3 py-1.5 bg-indigo-50/70 border-b border-indigo-100 flex items-center justify-between text-[11px] sticky top-0 z-10">
+                      <span className="text-slate-600">Select Party (Name or GSTIN)</span>
                       <button
                         type="button"
                         onClick={() => {
@@ -4956,24 +5244,34 @@ export function SalesInvoiceStudio({
                         + Create Party
                       </button>
                     </div>
-                    {list.map((p) => (
+                    {list.map((p, idx) => {
+                      const isHi = idx === safeIdx;
+                      return (
                       <div
                         key={p.id}
-                        className={`px-3 py-2 hover:bg-indigo-50/60 flex items-center justify-between gap-2 ${
-                          selectedPartyId === p.id ? "bg-indigo-50/80" : ""
+                        data-rp-idx={idx}
+                        onMouseEnter={() => setRightPanelHighlightIdx(idx)}
+                        className={`px-3 py-2 flex items-center justify-between gap-2 cursor-pointer transition ${
+                          isHi
+                            ? "bg-indigo-50 ring-1 ring-inset ring-[#4c3cce]"
+                            : selectedPartyId === p.id
+                              ? "bg-indigo-50/60"
+                              : "hover:bg-slate-50"
                         }`}
                       >
-                        <button type="button" onClick={() => selectExistingParty(p)} className="flex-1 text-left">
-                          <div className="font-semibold text-slate-900 flex flex-wrap items-center gap-1">
-                            <span>{p.name}</span>
-                            {p.party_code && p.party_code !== p.name && (
-                              <span className="rounded bg-slate-100 border border-slate-200 px-1 font-mono text-[9px]">
-                                {p.party_code}
+                        <button type="button" onClick={() => selectExistingParty(p, true)} className="flex-1 text-left min-w-0">
+                          <div className="font-semibold text-slate-900 flex items-center justify-between gap-1">
+                            <span className="truncate">{p.name}</span>
+                            {isHi && (
+                              <span className="shrink-0 rounded bg-[#4c3cce] px-1.5 py-0.5 text-[9px] font-bold text-white">
+                                ↵ Enter
                               </span>
                             )}
                           </div>
-                          <div className="text-[10px] text-slate-500">
-                            {p.gstin || "Unregistered"} {p.group_ledger_name ? `• Grp: ${p.group_ledger_name}` : ""}
+                          <div className="text-[10px] text-slate-600 font-mono">
+                            {p.gstin ? `GSTIN: ${p.gstin}` : "Unregistered"}{" "}
+                            {p.party_code && p.party_code !== p.name ? `• ID: ${p.party_code}` : ""}
+                            {p.group_ledger_name ? ` • Grp: ${p.group_ledger_name}` : ""}
                           </div>
                         </button>
                         <button
@@ -4984,7 +5282,8 @@ export function SalesInvoiceStudio({
                           Edit
                         </button>
                       </div>
-                    ))}
+                      );
+                    })}
                     {list.length === 0 && (
                       <div className="p-4 text-center text-slate-400">
                         No party matching &quot;{q}&quot;. Click <strong>+ Create Party</strong> above.
@@ -4995,17 +5294,16 @@ export function SalesInvoiceStudio({
               })()}
 
               {rightPanelMode === "LEDGERS" && (() => {
-                const q = rightPanelSearch.trim().toLowerCase();
-                const list = (ledgerPanelTarget === "PARTY_GL" ? partyGroupAccounts : primaryGroupAccounts).filter(
-                  (a) =>
-                    !q ||
-                    a.name.toLowerCase().includes(q) ||
-                    a.gl_code.toLowerCase().includes(q) ||
-                    a.sub_group.toLowerCase().includes(q)
-                );
+                const pool = ledgerPanelTarget === "PARTY_GL" ? partyGroupAccounts : primaryGroupAccounts;
+                const list = filterAndRankFuzzy(pool, rightPanelSearch.trim(), (a) => [
+                  a.name,
+                  a.gl_code,
+                  a.sub_group,
+                ]);
+                const safeIdx = Math.min(rightPanelHighlightIdx, Math.max(0, list.length - 1));
                 return (
                   <>
-                    <div className="px-3 py-1.5 bg-indigo-50/70 border-b border-indigo-100 flex items-center justify-between text-[11px]">
+                    <div className="px-3 py-1.5 bg-indigo-50/70 border-b border-indigo-100 flex items-center justify-between text-[11px] sticky top-0 z-10">
                       <span className="text-slate-600">
                         {ledgerPanelTarget === "PARTY_GL" ? "Party GL Accounts" : isSales ? "Sales Ledgers" : "Purchase Ledgers"}
                       </span>
@@ -5017,13 +5315,19 @@ export function SalesInvoiceStudio({
                         + Create Ledger
                       </button>
                     </div>
-                    {list.map((a) => (
+                    {list.map((a, idx) => {
+                      const isHi = idx === safeIdx;
+                      return (
                       <div
                         key={a.id}
-                        className={`px-3 py-2 hover:bg-indigo-50/60 flex items-center justify-between gap-2 ${
-                          (ledgerPanelTarget === "PARTY_GL" ? resolvedPartyGlId : resolvedMainLedgerId) === a.id
-                            ? "bg-indigo-50/80"
-                            : ""
+                        data-rp-idx={idx}
+                        onMouseEnter={() => setRightPanelHighlightIdx(idx)}
+                        className={`px-3 py-2 flex items-center justify-between gap-2 cursor-pointer transition ${
+                          isHi
+                            ? "bg-indigo-50 ring-1 ring-inset ring-[#4c3cce]"
+                            : (ledgerPanelTarget === "PARTY_GL" ? resolvedPartyGlId : resolvedMainLedgerId) === a.id
+                              ? "bg-indigo-50/60"
+                              : "hover:bg-slate-50"
                         }`}
                       >
                         <button
@@ -5034,7 +5338,14 @@ export function SalesInvoiceStudio({
                           }}
                           className="flex-1 text-left"
                         >
-                          <div className="font-semibold text-slate-900">{a.name}</div>
+                          <div className="font-semibold text-slate-900 flex items-center justify-between gap-1">
+                            <span>{a.name}</span>
+                            {isHi && (
+                              <span className="shrink-0 rounded bg-[#4c3cce] px-1.5 py-0.5 text-[9px] font-bold text-white">
+                                ↵ Enter
+                              </span>
+                            )}
+                          </div>
                           <div className="text-[10px] text-slate-500 font-mono">
                             {a.gl_code} • {a.sub_group} • Eff: {a.effective_from || "Books Start"}
                           </div>
@@ -5047,7 +5358,8 @@ export function SalesInvoiceStudio({
                           Edit
                         </button>
                       </div>
-                    ))}
+                      );
+                    })}
                   </>
                 );
               })()}
@@ -6162,10 +6474,15 @@ export function SalesInvoiceStudio({
               <span>
                 {editingPartyId ? "Alter Party & Ledger Details" : "Ledger & Party Creation (GSTIN Portal Auto-Fill)"}
               </span>
-              <button type="button" onClick={() => setShowNewPartyModal(false)}>
+              <button type="button" onClick={() => { setModalError(null); setShowNewPartyModal(false); }}>
                 <X className="h-4 w-4" />
               </button>
             </div>
+            {modalError && (
+              <div className="mx-4 mt-3 rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 text-xs font-semibold text-rose-700">
+                {modalError}
+              </div>
+            )}
 
             {/* Step 1: Enter GSTIN -> Auto-Fetch Trade Name, Legal Name, Status, PAN & Address */}
             <div className="bg-indigo-50/70 border-b border-indigo-100 p-4 space-y-2">
@@ -6495,10 +6812,15 @@ export function SalesInvoiceStudio({
                   ? "Alter Stock Item (Edit SKU / HSN / GST / Effective Date)"
                   : "Stock Item Creation (ML Auto HSN & GST Statutory Master)"}
               </span>
-              <button type="button" onClick={() => setShowNewStockItemModal(false)}>
+              <button type="button" onClick={() => { setModalError(null); setShowNewStockItemModal(false); }}>
                 <X className="h-4 w-4" />
               </button>
             </div>
+            {modalError && (
+              <div className="mx-4 mt-3 rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 text-xs font-semibold text-rose-700">
+                {modalError}
+              </div>
+            )}
 
             <div className="p-4 grid grid-cols-1 md:grid-cols-2 gap-4">
               {/* Left Column: Name, (alias), Description, Under, Units */}
@@ -7311,6 +7633,59 @@ export function SalesInvoiceStudio({
               </div>
             </div>
           </form>
+        </div>
+      )}
+
+      {/* ===================== REDUX SAVE SUCCESSFUL & NEXT WINDOW TRANSITION OVERLAY ===================== */}
+      {nextWindowCard && (
+        <div className="fixed inset-0 z-[70] flex items-center justify-center bg-slate-950/60 p-4 animate-in fade-in duration-150">
+          <div className="w-full max-w-md bg-white rounded-2xl shadow-2xl border border-emerald-200 overflow-hidden text-xs">
+            <div className="bg-emerald-600 text-white px-5 py-3.5 flex items-center justify-between">
+              <div className="flex items-center gap-2 font-bold text-sm">
+                <CheckCircle2 className="h-5 w-5" />
+                <span>Saved Successfully ✓</span>
+              </div>
+              <button
+                type="button"
+                onClick={() => setNextWindowCard(null)}
+                className="text-white/80 hover:text-white"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+            <div className="p-5 space-y-3">
+              <div>
+                <div className="text-base font-bold text-slate-900">{nextWindowCard.title}</div>
+                <div className="text-xs text-slate-600 mt-0.5">{nextWindowCard.subtitle}</div>
+              </div>
+              {nextWindowCard.details.length > 0 && (
+                <div className="rounded-xl border border-emerald-100 bg-emerald-50/50 p-3 space-y-1 text-[11px] font-medium text-slate-700">
+                  {nextWindowCard.details.map((line, i) => (
+                    <div key={i}>{line}</div>
+                  ))}
+                </div>
+              )}
+              <div className="pt-2 flex flex-col gap-2">
+                <button
+                  type="button"
+                  autoFocus
+                  onClick={nextWindowCard.onPrimary}
+                  className="w-full rounded-xl bg-[#4c3cce] py-2.5 px-4 text-xs font-bold text-white hover:bg-[#3f31b8] shadow-sm"
+                >
+                  {nextWindowCard.primaryLabel}
+                </button>
+                {nextWindowCard.secondaryLabel && nextWindowCard.onSecondary && (
+                  <button
+                    type="button"
+                    onClick={nextWindowCard.onSecondary}
+                    className="w-full rounded-xl border border-slate-300 bg-white py-2 px-4 text-xs font-semibold text-slate-700 hover:bg-slate-50"
+                  >
+                    {nextWindowCard.secondaryLabel}
+                  </button>
+                )}
+              </div>
+            </div>
+          </div>
         </div>
       )}
     </div>

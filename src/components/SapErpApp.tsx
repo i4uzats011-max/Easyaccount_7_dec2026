@@ -55,6 +55,8 @@ import type {
 } from "@/db/schema";
 import { authClient } from "@/lib/auth/client";
 import { parseEntityFeatures } from "@/lib/features";
+import { useAppDispatch } from "@/store";
+import { notifySaveSuccess } from "@/store/erpSlice";
 import { AdminControlPanel } from "./AdminControlPanel";
 import { DeveloperPortalPanel } from "./DeveloperPortalPanel";
 import { GstSmartPasteBox } from "./GstSmartPasteBox";
@@ -180,6 +182,7 @@ function fmt(n: number) {
 }
 
 export function SapErpApp({ initialData, initialSealedVouchers }: Props) {
+  const dispatch = useAppDispatch();
   const [data, setData] = useState<WorkspacePayload>(initialData);
   const [sealedVouchers, setSealedVouchers] = useState<SealedLiveQuery<Voucher> | null>(
     initialSealedVouchers
@@ -672,10 +675,18 @@ export function SapErpApp({ initialData, initialSealedVouchers }: Props) {
       setNewCoAddress("");
       setNewCoPincode("");
       const nextCount = entities.length + 1;
-      setStatusBanner(
+      const coMsg =
         nextCount >= 2
           ? `Added "${json.entity.name}"! Auto-linked to Master Consolidated Company (${nextCount} Companies Combined Ledger active).`
-          : `Added company "${json.entity.name}"`
+          : `Added company "${json.entity.name}"`;
+      setStatusBanner(coMsg);
+      dispatch(
+        notifySaveSuccess({
+          kind: "COMPANY",
+          title: `Company "${json.entity.name}" Created ✓`,
+          subtitle: `Code: ${json.entity.company_code} • Books From: ${json.entity.books_beginning_from || "2026-04-01"}`,
+          nextStepLabel: "Linked to Master Consolidated Ledger",
+        })
       );
       await reloadWorkspace(data.activeTenant.id, "ALL");
       setSelectedEntityId("ALL");
@@ -748,10 +759,19 @@ export function SapErpApp({ initialData, initialSealedVouchers }: Props) {
       const json = await res.json();
       if (!res.ok) throw new Error(json.error ?? "Failed to update Company Master");
       const syncedCount = Number(json.syncedLedgersCount || 0);
-      setStatusBanner(
-        `Updated Company Master "${editCoName}" (FY ${editFyStart} to ${editFyEnd}, Books From ${editBooksFrom})${
-          syncedCount > 0 ? ` • Auto-synced ${syncedCount} ledgers' default effective date.` : ""
-        }`
+      const editMsg = `Updated Company Master "${editCoName}" (FY ${editFyStart} to ${editFyEnd}, Books From ${editBooksFrom})${
+        syncedCount > 0 ? ` • Auto-synced ${syncedCount} ledgers' default effective date.` : ""
+      }`;
+      setStatusBanner(editMsg);
+      dispatch(
+        notifySaveSuccess({
+          kind: "COMPANY",
+          title: `Company Master "${editCoName}" Saved ✓`,
+          subtitle: `FY: ${editFyStart} → ${editFyEnd} • Books From: ${editBooksFrom}${
+            syncedCount > 0 ? ` (${syncedCount} ledgers synced)` : ""
+          }`,
+          nextStepLabel: "Updated Company Settings Active",
+        })
       );
       setEditingEntityId(null);
       await reloadWorkspace();
@@ -814,8 +834,15 @@ export function SapErpApp({ initialData, initialSealedVouchers }: Props) {
       setLedgerName("");
       setLedgerCode("");
       setLedgerEffectiveFrom(defaultBooksDate);
-      setStatusBanner(
-        `${isEdit ? "Updated" : "Created"} Ledger "${json.account.name}" (${json.account.gl_code}) • Effective: ${json.account.effective_from || defaultBooksDate}`
+      const ledgerMsg = `${isEdit ? "Updated" : "Created"} Ledger "${json.account.name}" (${json.account.gl_code}) • Effective: ${json.account.effective_from || defaultBooksDate}`;
+      setStatusBanner(ledgerMsg);
+      dispatch(
+        notifySaveSuccess({
+          kind: "LEDGER",
+          title: `Ledger "${json.account.name}" Saved ✓`,
+          subtitle: `Code: ${json.account.gl_code} • Effective: ${json.account.effective_from || defaultBooksDate}`,
+          nextStepLabel: "Ready for Voucher & Reporting",
+        })
       );
       await reloadWorkspace();
     } catch (err) {
