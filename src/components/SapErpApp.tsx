@@ -25,6 +25,7 @@ import {
   Plus,
   Receipt,
   RefreshCw,
+  Search,
   Settings,
   ShieldCheck,
   ShoppingBag,
@@ -313,6 +314,8 @@ export function SapErpApp({ initialData, initialSealedVouchers }: Props) {
   } | null>(null);
   const [aiPrompt, setAiPrompt] = useState("Suggest GST classification & accounting entry for freight charges on a B2B invoice.");
   const [aiAnswer, setAiAnswer] = useState<string | null>(null);
+  const [showGatewaySearch, setShowGatewaySearch] = useState(false);
+  const [gatewayQuery, setGatewayQuery] = useState("");
 
   const entities = useMemo(() => data.workspace?.entities ?? [], [data.workspace]);
   const entityMap = useMemo(() => new Map(entities.map((e) => [e.id, e])), [entities]);
@@ -406,7 +409,22 @@ export function SapErpApp({ initialData, initialSealedVouchers }: Props) {
         .filter((o) => o.voucherType === "PURCHASE" || o.voucherType === "EXPENSE")
         .reduce((s, o) => s + o.balanceDue, 0) || purchaseTotal;
     const cashClosing = data.financials?.cashFlow?.netCashClosing ?? 0;
-    return { salesTotal, purchaseTotal, toCollect, toPay, cashClosing };
+    const outputGst = vouchers
+      .filter((v) => v.voucher_type === "SALES")
+      .reduce((s, v) => s + Number(v.gst_amount || 0), 0);
+    const inputGst = vouchers
+      .filter((v) => v.voucher_type === "PURCHASE" || v.voucher_type === "EXPENSE")
+      .reduce((s, v) => s + Number(v.gst_amount || 0), 0);
+    return {
+      salesTotal,
+      purchaseTotal,
+      toCollect,
+      toPay,
+      cashClosing,
+      outputGst,
+      inputGst,
+      netGstPayable: outputGst - inputGst,
+    };
   }, [data.workspace?.vouchers, data.financials]);
 
   // Combined Party Ledger across all linked companies & linked Group Ledgers (Master Company View)
@@ -1101,12 +1119,46 @@ export function SapErpApp({ initialData, initialSealedVouchers }: Props) {
     },
   ];
 
-  function openCreateInvoice(type: "SALES" | "PURCHASE" | "JOURNAL" | "MANUFACTURING" = "SALES") {
-    setAlteringVoucher(null);
-    setVoucherType(type);
-    setActiveTab("vouchers");
-    setMobileMenuOpen(false);
-  }
+  const openCreateInvoice = useCallback(
+    (type: "SALES" | "PURCHASE" | "JOURNAL" | "MANUFACTURING" = "SALES") => {
+      setAlteringVoucher(null);
+      setVoucherType(type);
+      setActiveTab("vouchers");
+      setMobileMenuOpen(false);
+    },
+    []
+  );
+
+  // Global Tally/SAP Keyboard Shortcuts (Alt+G Go-To, F5 Sales, F9 Purchase, F7 Journal, Esc)
+  useEffect(() => {
+    function onGlobalKeyDown(e: KeyboardEvent) {
+      if (e.altKey && e.key.toLowerCase() === "g") {
+        e.preventDefault();
+        setGatewayQuery("");
+        setShowGatewaySearch((v) => !v);
+        return;
+      }
+      if (e.key === "Escape" && showGatewaySearch) {
+        setShowGatewaySearch(false);
+        return;
+      }
+      if (activeTab === "vouchers") return;
+      const tag = (document.activeElement?.tagName || "").toUpperCase();
+      if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") return;
+      if (e.key === "F5") {
+        e.preventDefault();
+        openCreateInvoice("SALES");
+      } else if (e.key === "F9") {
+        e.preventDefault();
+        openCreateInvoice("PURCHASE");
+      } else if (e.key === "F7") {
+        e.preventDefault();
+        openCreateInvoice("JOURNAL");
+      }
+    }
+    window.addEventListener("keydown", onGlobalKeyDown);
+    return () => window.removeEventListener("keydown", onGlobalKeyDown);
+  }, [activeTab, showGatewaySearch, openCreateInvoice]);
 
   if (!data.activeTenant) {
     return (
@@ -1328,19 +1380,22 @@ export function SapErpApp({ initialData, initialSealedVouchers }: Props) {
                   <label className="block font-semibold text-slate-700">
                     GSTIN (Auto-Fetch uses Free Cache/Agent • API Key pulls live from GSTIN API)
                   </label>
-                  <div className="flex flex-wrap gap-2">
-                    <input
-                      value={firstGstin}
-                      onChange={(e) => {
-                        const val = e.target.value.toUpperCase();
-                        setFirstGstin(val);
-                        if (val.length === 15) {
-                          void handleAutoFetchGstinForOnboarding(val, "local");
-                        }
-                      }}
-                      placeholder="07AKMPS7282C1ZS"
-                      className="flex-1 min-w-[180px] rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm font-semibold uppercase font-mono text-slate-900"
-                    />
+                  <div className="flex flex-wrap items-start gap-2">
+                    <div className="flex-1 min-w-[200px]">
+                      <GstSmartInput
+                        value={firstGstin}
+                        onChange={(val, meta) => {
+                          setFirstGstin(val);
+                          if (meta?.pan && !orgPan) setOrgPan(meta.pan);
+                          if (meta?.stateName && !firstBranchName) setFirstBranchName(meta.stateName);
+                          if (val.length === 15) {
+                            void handleAutoFetchGstinForOnboarding(val, "local");
+                          }
+                        }}
+                        placeholder="Enter State+PAN (e.g. 07AKMPS7282C -> auto 1Z/2Z+Check)"
+                        className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm font-semibold uppercase font-mono text-slate-900"
+                      />
+                    </div>
                     <button
                       type="button"
                       disabled={busy}
@@ -1428,7 +1483,7 @@ export function SapErpApp({ initialData, initialSealedVouchers }: Props) {
               </div>
               <div>
                 <div className="text-sm font-bold text-white leading-tight">EasyAccount</div>
-                <div className="text-[10px] text-indigo-300">myBillBook Style Cloud</div>
+                <div className="text-[10px] text-indigo-300">Tally • Zoho • SAP India</div>
               </div>
             </div>
             <button type="button" onClick={() => setMobileMenuOpen(false)} className="lg:hidden text-slate-400">
@@ -1564,12 +1619,27 @@ export function SapErpApp({ initialData, initialSealedVouchers }: Props) {
                 {(data.activeTenant.fiscal_year || "FY 2026-27").startsWith("FY")
                   ? data.activeTenant.fiscal_year
                   : `FY ${data.activeTenant.fiscal_year || "2026-27"}`}{" "}
-                • Auth + Google Drive BYOS + Combined Ledger
+                • Indian GST • Double-Entry • F5 Sale / F9 Purchase / Alt+G Go-To
               </p>
             </div>
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              onClick={() => {
+                setGatewayQuery("");
+                setShowGatewaySearch(true);
+              }}
+              className="hidden md:inline-flex items-center gap-2 rounded-lg border border-indigo-200 bg-indigo-50/70 px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-indigo-100"
+              title="Tally Alt+G / SAP Command Bar"
+            >
+              <Search className="h-3.5 w-3.5 text-[#4c3cce]" />
+              <span>Go To Module / Report...</span>
+              <kbd className="rounded bg-white px-1.5 py-0.5 text-[10px] font-mono text-[#4c3cce] border border-indigo-200">
+                Alt+G
+              </kbd>
+            </button>
             {data.tenants.length > 1 && (
               <select
                 value={data.activeTenant.id}
@@ -1653,13 +1723,13 @@ export function SapErpApp({ initialData, initialSealedVouchers }: Props) {
         <main className="flex-1 p-4 lg:p-6 space-y-6 overflow-y-auto">
           {/* ===================== 1. DASHBOARD ===================== */}
           {activeTab === "dashboard" && (
-            <div className="space-y-6">
-              {/* Top 3 myBillBook KPI Cards */}
-              <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
-                <div className="bg-white border border-slate-200 rounded-xl p-5 shadow-sm">
+            <div className="space-y-5">
+              {/* Top 4 Zoho + Tally + GST Pulse KPI Cards */}
+              <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4">
+                <div className="bg-white border border-slate-200 rounded-xl p-4 shadow-sm">
                   <div className="text-xs font-semibold text-emerald-700 flex items-center justify-between">
-                    <span>To Collect (Sales / Receivables)</span>
-                    <span className="rounded-full bg-emerald-50 px-2 py-0.5 text-[10px]">INWARD</span>
+                    <span>To Collect (Receivables)</span>
+                    <span className="rounded-full bg-emerald-50 px-2 py-0.5 text-[10px]">SALES</span>
                   </div>
                   <div className="mt-2 text-2xl font-extrabold font-mono text-slate-900">
                     ₹{fmt(kpi.toCollect)}
@@ -1669,108 +1739,163 @@ export function SapErpApp({ initialData, initialSealedVouchers }: Props) {
                   </div>
                 </div>
 
-                <div className="bg-white border border-slate-200 rounded-xl p-5 shadow-sm">
+                <div className="bg-white border border-slate-200 rounded-xl p-4 shadow-sm">
                   <div className="text-xs font-semibold text-rose-700 flex items-center justify-between">
-                    <span>To Pay (Purchases / Payables)</span>
-                    <span className="rounded-full bg-rose-50 px-2 py-0.5 text-[10px]">OUTWARD</span>
+                    <span>To Pay (Payables)</span>
+                    <span className="rounded-full bg-rose-50 px-2 py-0.5 text-[10px]">PURCHASE</span>
                   </div>
                   <div className="mt-2 text-2xl font-extrabold font-mono text-slate-900">
                     ₹{fmt(kpi.toPay)}
                   </div>
                   <div className="mt-1 text-[11px] text-slate-500">
-                    Total Purchases &amp; Expenses: ₹{fmt(kpi.purchaseTotal)}
+                    Purchases &amp; Expenses: ₹{fmt(kpi.purchaseTotal)}
                   </div>
                 </div>
 
-                <div className="bg-white border border-slate-200 rounded-xl p-5 shadow-sm">
+                <div className="bg-white border border-slate-200 rounded-xl p-4 shadow-sm">
                   <div className="text-xs font-semibold text-[#4c3cce] flex items-center justify-between">
-                    <span>Net Cash &amp; Bank / Profit</span>
-                    <span className="rounded-full bg-indigo-50 px-2 py-0.5 text-[10px]">CONSOLIDATED</span>
+                    <span>Cash &amp; Bank / Net Profit</span>
+                    <span className="rounded-full bg-indigo-50 px-2 py-0.5 text-[10px]">BOOKS</span>
                   </div>
                   <div className="mt-2 text-2xl font-extrabold font-mono text-slate-900">
                     ₹{fmt(kpi.cashClosing)}
                   </div>
                   <div className="mt-1 text-[11px] text-slate-500">
-                    Net Profit: ₹{fmt(data.financials?.pnl.netProfit ?? 0)} • Vouchers:{" "}
-                    {data.workspace?.vouchers.length ?? 0}
+                    Net Profit: ₹{fmt(data.financials?.pnl.netProfit ?? 0)} •{" "}
+                    {data.workspace?.vouchers.length ?? 0} Vouchers
+                  </div>
+                </div>
+
+                <div className="bg-white border border-slate-200 rounded-xl p-4 shadow-sm">
+                  <div className="text-xs font-semibold text-sky-700 flex items-center justify-between">
+                    <span>Indian GST &amp; Audit Position</span>
+                    <span className="rounded-full bg-sky-50 px-2 py-0.5 text-[10px]">GSTIN</span>
+                  </div>
+                  <div className="mt-2 text-2xl font-extrabold font-mono text-slate-900">
+                    {kpi.netGstPayable >= 0 ? `₹${fmt(kpi.netGstPayable)}` : `ITC ₹${fmt(Math.abs(kpi.netGstPayable))}`}
+                  </div>
+                  <div className="mt-1 text-[11px] text-slate-500 flex items-center justify-between">
+                    <span>Out: ₹{fmt(kpi.outputGst)} • ITC: ₹{fmt(kpi.inputGst)}</span>
+                    {tenantModuleSummary.gst && (
+                      <button type="button" onClick={() => setActiveTab("gst")} className="text-[#4c3cce] font-semibold hover:underline">
+                        Returns →
+                      </button>
+                    )}
                   </div>
                 </div>
               </div>
 
-              {/* Auto Master Consolidated Company Card */}
-              <div className="bg-gradient-to-r from-[#4c3cce] to-indigo-600 rounded-xl p-5 text-white shadow-sm flex flex-wrap items-center justify-between gap-4">
-                <div className="space-y-1">
-                  <div className="inline-flex items-center gap-1.5 rounded-full bg-white/15 px-2.5 py-0.5 text-[10px] font-bold uppercase tracking-wider">
-                    <Layers className="h-3 w-3" /> Auto Master Consolidated Company Active
+              {/* Clean Gateway Action Strip — Strictly Core Accounting + Enabled Opt-In Modules */}
+              <div className="bg-white border border-slate-200 rounded-xl p-4 shadow-sm space-y-3">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="text-xs font-bold text-slate-800 uppercase tracking-wide">
+                    Gateway of EasyAccount — Core Books (Simple Mode)
                   </div>
-                  <h2 className="text-base font-bold">
-                    {entities.length} Linked Companies ({entities.filter((e) => e.is_gst_registered).length} GST •{" "}
-                    {entities.filter((e) => !e.is_gst_registered).length} Non-GST)
-                  </h2>
+                  <button
+                    type="button"
+                    onClick={() => setActiveTab("entities")}
+                    className="text-[11px] font-semibold text-[#4c3cce] hover:underline"
+                  >
+                    Manage Companies &amp; F11 Toggles →
+                  </button>
+                </div>
+                <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5 text-xs">
+                  <button
+                    type="button"
+                    onClick={() => openCreateInvoice("SALES")}
+                    className="border border-slate-200 hover:border-[#4c3cce] bg-slate-50/70 hover:bg-indigo-50/40 rounded-xl p-3 text-left font-semibold text-slate-800 flex items-center justify-between"
+                  >
+                    <span className="flex items-center gap-2">
+                      <Plus className="h-4 w-4 text-[#4c3cce]" /> Sales Invoice
+                    </span>
+                    <kbd className="rounded bg-white px-1.5 py-0.5 text-[10px] font-mono border border-slate-200">F5</kbd>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => openCreateInvoice("PURCHASE")}
+                    className="border border-slate-200 hover:border-[#4c3cce] bg-slate-50/70 hover:bg-amber-50/40 rounded-xl p-3 text-left font-semibold text-slate-800 flex items-center justify-between"
+                  >
+                    <span className="flex items-center gap-2">
+                      <ShoppingBag className="h-4 w-4 text-amber-600" /> Purchase Bill
+                    </span>
+                    <kbd className="rounded bg-white px-1.5 py-0.5 text-[10px] font-mono border border-slate-200">F9</kbd>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => openCreateInvoice("JOURNAL")}
+                    className="border border-slate-200 hover:border-[#4c3cce] bg-slate-50/70 hover:bg-indigo-50/40 rounded-xl p-3 text-left font-semibold text-slate-800 flex items-center justify-between"
+                  >
+                    <span className="flex items-center gap-2">
+                      <BookOpen className="h-4 w-4 text-[#4c3cce]" /> Journal Entry
+                    </span>
+                    <kbd className="rounded bg-white px-1.5 py-0.5 text-[10px] font-mono border border-slate-200">F7</kbd>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setActiveTab("bank")}
+                    className="border border-slate-200 hover:border-[#4c3cce] bg-slate-50/70 hover:bg-emerald-50/40 rounded-xl p-3 text-left font-semibold text-slate-800 flex items-center justify-between"
+                  >
+                    <span className="flex items-center gap-2">
+                      <Wallet className="h-4 w-4 text-emerald-600" /> Bank &amp; Receipt
+                    </span>
+                    <span className="text-[10px] text-slate-400">Contra</span>
+                  </button>
+                </div>
+
+                {(tenantModuleSummary.gst || tenantModuleSummary.payroll || tenantModuleSummary.manufacturing || tenantModuleSummary.statutory) && (
+                  <div className="pt-2 border-t border-slate-100 flex flex-wrap items-center gap-2 text-[11px]">
+                    <span className="text-slate-400 font-semibold">Enabled F11 Modules:</span>
+                    {tenantModuleSummary.gst && (
+                      <button type="button" onClick={() => setActiveTab("gst")} className="rounded-full bg-indigo-50 border border-indigo-200 px-2.5 py-0.5 font-semibold text-[#4c3cce]">
+                        GST Returns &amp; E-Way Bill
+                      </button>
+                    )}
+                    {tenantModuleSummary.payroll && (
+                      <button type="button" onClick={() => setActiveTab("payroll")} className="rounded-full bg-emerald-50 border border-emerald-200 px-2.5 py-0.5 font-semibold text-emerald-800">
+                        Employees, Attendance &amp; EPF/ESIC
+                      </button>
+                    )}
+                    {tenantModuleSummary.manufacturing && (
+                      <button type="button" onClick={() => setActiveTab("manufacturing")} className="rounded-full bg-amber-50 border border-amber-200 px-2.5 py-0.5 font-semibold text-amber-800">
+                        BOM, Job Work &amp; Costing
+                      </button>
+                    )}
+                    {tenantModuleSummary.statutory && (
+                      <button type="button" onClick={() => setActiveTab("statutory")} className="rounded-full bg-slate-100 border border-slate-300 px-2.5 py-0.5 font-semibold text-slate-700">
+                        TDS 26Q / 27Q &amp; FVU
+                      </button>
+                    )}
+                  </div>
+                )}
+              </div>
+
+              {/* Consolidated Master Company Card */}
+              <div className="bg-gradient-to-r from-[#4c3cce] to-indigo-600 rounded-xl p-4 text-white shadow-sm flex flex-wrap items-center justify-between gap-4">
+                <div className="space-y-0.5">
+                  <div className="inline-flex items-center gap-1.5 rounded-full bg-white/15 px-2.5 py-0.5 text-[10px] font-bold uppercase tracking-wider">
+                    <Layers className="h-3 w-3" /> Master Consolidated Company • {entities.length} Linked
+                  </div>
                   <p className="text-xs text-indigo-100">
-                    Every company you create links automatically into this Master Company so you can track Combined Party Ledgers, Trial Balance &amp; Cash Flow in one place.
+                    {entities.filter((e) => e.is_gst_registered).length} GST •{" "}
+                    {entities.filter((e) => !e.is_gst_registered).length} Non-GST companies auto-consolidated into Balance Sheet, P&amp;L &amp; Party Ledgers.
                   </p>
                 </div>
                 <div className="flex flex-wrap gap-2">
                   <button
                     type="button"
                     onClick={() => setActiveTab("master_ledger")}
-                    className="rounded-lg bg-white px-4 py-2 text-xs font-bold text-[#4c3cce] hover:bg-indigo-50"
+                    className="rounded-lg bg-white px-3.5 py-1.5 text-xs font-bold text-[#4c3cce] hover:bg-indigo-50"
                   >
-                    View Combined Ledger
+                    Combined Ledger &amp; Statements
                   </button>
                   <button
                     type="button"
                     onClick={() => setActiveTab("entities")}
-                    className="rounded-lg border border-white/30 bg-white/10 px-3.5 py-2 text-xs font-semibold text-white hover:bg-white/20"
+                    className="rounded-lg border border-white/30 bg-white/10 px-3 py-1.5 text-xs font-semibold text-white hover:bg-white/20"
                   >
-                    + Add Company
+                    F11 Modules / + Company
                   </button>
                 </div>
-              </div>
-
-              {/* Quick Actions */}
-              <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 text-xs">
-                <button
-                  type="button"
-                  onClick={() => openCreateInvoice("SALES")}
-                  className="bg-white border border-slate-200 hover:border-[#4c3cce] rounded-xl p-3.5 text-left font-semibold text-slate-800 shadow-sm flex items-center gap-2.5"
-                >
-                  <span className="h-8 w-8 rounded-lg bg-indigo-50 text-[#4c3cce] flex items-center justify-center">
-                    <Plus className="h-4 w-4" />
-                  </span>
-                  Create Sales Invoice
-                </button>
-                <button
-                  type="button"
-                  onClick={() => openCreateInvoice("PURCHASE")}
-                  className="bg-white border border-slate-200 hover:border-[#4c3cce] rounded-xl p-3.5 text-left font-semibold text-slate-800 shadow-sm flex items-center gap-2.5"
-                >
-                  <span className="h-8 w-8 rounded-lg bg-amber-50 text-amber-600 flex items-center justify-center">
-                    <ShoppingBag className="h-4 w-4" />
-                  </span>
-                  Create Purchase Bill
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setActiveTab("parties")}
-                  className="bg-white border border-slate-200 hover:border-[#4c3cce] rounded-xl p-3.5 text-left font-semibold text-slate-800 shadow-sm flex items-center gap-2.5"
-                >
-                  <span className="h-8 w-8 rounded-lg bg-emerald-50 text-emerald-600 flex items-center justify-center">
-                    <Users className="h-4 w-4" />
-                  </span>
-                  Add / View Parties
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setActiveTab("byos")}
-                  className="bg-white border border-slate-200 hover:border-[#4c3cce] rounded-xl p-3.5 text-left font-semibold text-slate-800 shadow-sm flex items-center gap-2.5"
-                >
-                  <span className="h-8 w-8 rounded-lg bg-sky-50 text-sky-600 flex items-center justify-center">
-                    <Cloud className="h-4 w-4" />
-                  </span>
-                  Google Drive Sync
-                </button>
               </div>
 
               {/* Recent Transactions Table */}
@@ -3495,6 +3620,72 @@ export function SapErpApp({ initialData, initialSealedVouchers }: Props) {
           )}
         </main>
       </div>
+
+      {/* Tally Alt+G / SAP Command Palette Modal */}
+      {showGatewaySearch && (
+        <div
+          className="fixed inset-0 z-50 flex items-start justify-center bg-slate-950/60 p-4 pt-20"
+          onClick={() => setShowGatewaySearch(false)}
+        >
+          <div
+            className="w-full max-w-lg rounded-2xl border border-slate-200 bg-white shadow-2xl overflow-hidden text-xs"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-center gap-2 border-b border-slate-200 px-4 py-3">
+              <Search className="h-4 w-4 text-[#4c3cce]" />
+              <input
+                autoFocus
+                value={gatewayQuery}
+                onChange={(e) => setGatewayQuery(e.target.value)}
+                placeholder="Go To module, report, voucher or F11 setting (e.g. Sales, GSTR-9, Balance Sheet, Payroll, BOM)..."
+                className="flex-1 bg-transparent text-sm text-slate-900 focus:outline-none"
+              />
+              <kbd className="rounded border border-slate-200 px-1.5 py-0.5 text-[10px] font-mono text-slate-400">
+                ESC
+              </kbd>
+            </div>
+            <div className="max-h-72 overflow-y-auto divide-y divide-slate-100">
+              {[
+                { label: "Create Sales Invoice (F5)", group: "Core Voucher", run: () => openCreateInvoice("SALES") },
+                { label: "Create Purchase Bill / Import BOE (F9)", group: "Core Voucher", run: () => openCreateInvoice("PURCHASE") },
+                { label: "Journal Voucher Entry (F7)", group: "Core Voucher", run: () => openCreateInvoice("JOURNAL") },
+                { label: "Cash & Bank Receipts / Payments", group: "Core Books", run: () => setActiveTab("bank") },
+                { label: "Parties Master (Customers & Vendors)", group: "Masters", run: () => setActiveTab("parties") },
+                { label: "Items, SKU, HSN & Stock Valuation", group: "Masters", run: () => setActiveTab("inventory") },
+                { label: "Master Combined Ledger, Balance Sheet & P&L", group: "Reports", run: () => setActiveTab("master_ledger") },
+                { label: "GST Returns (1, 3B, 4, 5, 6, 7, 8, 9, 9C) & E-Way Bill", group: "GST", run: () => setActiveTab("gst") },
+                { label: "Companies, Master Profile History & F11 Feature Toggles", group: "Setup", run: () => setActiveTab("entities") },
+                { label: "Employees, Attendance, Payroll & EPFO ECR / ESIC", group: "Opt-In Module", run: () => setActiveTab("payroll") },
+                { label: "BOM, Job Work (ITC-04), Costing & Budgets", group: "Opt-In Module", run: () => setActiveTab("manufacturing") },
+                { label: "TDS / FVU 26Q / 27Q & Challan 281", group: "Opt-In Module", run: () => setActiveTab("statutory") },
+                { label: "Developer Portal & Audit", group: "System", run: () => setActiveTab("developer") },
+              ]
+                .filter(
+                  (c) =>
+                    !gatewayQuery.trim() ||
+                    c.label.toLowerCase().includes(gatewayQuery.toLowerCase()) ||
+                    c.group.toLowerCase().includes(gatewayQuery.toLowerCase())
+                )
+                .map((c) => (
+                  <button
+                    key={c.label}
+                    type="button"
+                    onClick={() => {
+                      c.run();
+                      setShowGatewaySearch(false);
+                    }}
+                    className="w-full px-4 py-2.5 text-left hover:bg-indigo-50 flex items-center justify-between"
+                  >
+                    <span className="font-semibold text-slate-900">{c.label}</span>
+                    <span className="rounded bg-slate-100 px-2 py-0.5 text-[10px] font-medium text-slate-600">
+                      {c.group}
+                    </span>
+                  </button>
+                ))}
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

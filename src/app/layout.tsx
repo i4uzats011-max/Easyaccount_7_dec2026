@@ -15,9 +15,9 @@ const geistMono = Geist_Mono({
 });
 
 export const metadata: Metadata = {
-  title: "FinLedger SAP Cloud | Multi-Company Enterprise Accounting",
+  title: "EasyAccount India | GST Billing, Double-Entry & Cloud ERP",
   description:
-    "SAP-grade Multi-Tenant, GST/Non-GST, Double-Entry Accounting, TDS/Payroll, BYOS Multi-Cloud Vault, powered by Neon.",
+    "Unified Tally Speed, Zoho Books Clarity & SAP Double-Entry Accounting for Indian GST/Non-GST Multi-Company Groups, e-Way Bill, AS-2 Import BOE, EPF/ESIC & Cloud BYOS.",
 };
 
 const CRYPTO_POLYFILL_INLINE = `(function(){try{var c=globalThis.crypto;if(c&&typeof c.randomUUID!=="function"){var fn=function(){var b=new Uint8Array(16);if(typeof c.getRandomValues==="function"){c.getRandomValues(b)}else{for(var i=0;i<16;i++)b[i]=Math.floor(Math.random()*256)}b[6]=(b[6]&15)|64;b[8]=(b[8]&63)|128;var h="";for(var j=0;j<16;j++)h+=("0"+b[j].toString(16)).slice(-2);return h.slice(0,8)+"-"+h.slice(8,12)+"-"+h.slice(12,16)+"-"+h.slice(16,20)+"-"+h.slice(20)};try{Object.defineProperty(c,"randomUUID",{value:fn,configurable:true})}catch(e){if(typeof Crypto!=="undefined"){Object.defineProperty(Crypto.prototype,"randomUUID",{value:fn,configurable:true})}}}}catch(e){}})();`;
