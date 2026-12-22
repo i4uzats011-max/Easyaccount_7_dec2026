@@ -1,82 +1,95 @@
-name: Deploy FinLedger ERP to Ubuntu VPS
+name: Deploy FinLedger ERP to Ubuntu VPS (Disabled - Using Vercel)
 
+# Trigger disabled so pushes to main only deploy to Vercel and do not touch the VPS.
+# To re-enable VPS deployment later, uncomment `push:` below and uncomment the VPS job steps.
 on:
-  push:
-    branches:
-      - main
   workflow_dispatch:
+#   push:
+#     branches:
+#       - main
 
 jobs:
-  deploy:
+  vps-deploy-paused:
+    if: false
     runs-on: ubuntu-latest
     steps:
-      - name: Deploy via Native OpenSSH to Hostinger VPS
-        env:
-          RAW_HOST: ${{ secrets.SERVER_HOST }}
-          RAW_USER: ${{ secrets.SERVER_USER }}
-          RAW_KEY: ${{ secrets.SSH_PRIVATE_KEY }}
-        run: |
-          set -uo pipefail
-          HOST="${RAW_HOST:-200.97.180.55}"
-          USER_NAME="${RAW_USER:-root}"
+      - name: VPS Deployment Paused
+        run: echo "VPS deployment is commented out; Vercel handles production deployments."
 
-          if [ -z "$RAW_KEY" ]; then
-            echo "::error::Missing Repository Secret SSH_PRIVATE_KEY."
-            exit 1
-          fi
-
-          mkdir -p ~/.ssh
-          printf '%s\n' "$RAW_KEY" | tr -d '\r' > ~/.ssh/deploy_key
-          chmod 600 ~/.ssh/deploy_key
-
-          if ! ssh-keygen -y -f ~/.ssh/deploy_key >/tmp/pub.out 2>/tmp/keygen.err; then
-            KEY_ERR=$(tr '\n' ' ' < /tmp/keygen.err)
-            echo "::error::SSH_PRIVATE_KEY format invalid (len=${#RAW_KEY}): ${KEY_ERR}"
-            exit 1
-          fi
-
-          DEPLOY_OK=0
-          for attempt in 1 2 3; do
-            echo "Attempt $attempt connecting to ${USER_NAME}@${HOST}..."
-            if ssh -o BatchMode=yes -o StrictHostKeyChecking=no -o ConnectTimeout=30 -i ~/.ssh/deploy_key "${USER_NAME}@${HOST}" 'bash -s' << 'REMOTE_EOF' 2>/tmp/ssh.err
-            set -euo pipefail
-            export PATH="$HOME/.nvm/versions/node/$(ls -1 $HOME/.nvm/versions/node 2>/dev/null | tail -n 1)/bin:/usr/local/bin:/usr/bin:/bin:$PATH"
-            cd ~/Easyaccount_7_dec2026
-            git fetch origin main
-            git reset --hard origin/main
-            npm install --legacy-peer-deps
-            npm run build
-
-            # Stop any orphan/manual process holding port 3000 so PM2 cleanly serves the fresh build
-            pm2 delete easyaccount >/dev/null 2>&1 || true
-            pkill -9 -f "next-server" >/dev/null 2>&1 || true
-            fuser -k 3000/tcp >/dev/null 2>&1 || true
-            sleep 1
-
-            pm2 start npm --name "easyaccount" -- start
-            pm2 save
-
-            for i in $(seq 1 15); do
-              if curl -fsS http://127.0.0.1:3000/api/health > /dev/null; then
-                break
-              fi
-              sleep 1
-            done
-            curl -fsS http://127.0.0.1:3000/api/health > /dev/null
-            SIGNIN_HTML=$(curl -fsS http://127.0.0.1:3000/auth/sign-in)
-            case "$SIGNIN_HTML" in
-              *"globalThis.crypto"*) echo "LIVE_BUILD_VERIFIED_ON_PORT_3000" ;;
-              *) echo "Missing crypto polyfill in HTML" >&2; exit 1 ;;
-            esac
-          REMOTE_EOF
-            then
-              DEPLOY_OK=1
-              break
-            fi
-            sleep 5
-          done
-          if [ "$DEPLOY_OK" -ne 1 ]; then
-            SSH_ERR=$(tail -n 8 /tmp/ssh.err | tr '\n' ' ')
-            echo "::error::SSH connection/command failed for ${USER_NAME}@${HOST}: ${SSH_ERR}"
-            exit 1
-          fi
+# ==============================================================================
+# PAUSED VPS DEPLOYMENT WORKFLOW (Uncomment below if migrating back to VPS)
+# ==============================================================================
+# jobs:
+#   deploy:
+#     runs-on: ubuntu-latest
+#     steps:
+#       - name: Deploy via Native OpenSSH to Hostinger VPS
+#         env:
+#           RAW_HOST: ${{ secrets.SERVER_HOST }}
+#           RAW_USER: ${{ secrets.SERVER_USER }}
+#           RAW_KEY: ${{ secrets.SSH_PRIVATE_KEY }}
+#         run: |
+#           set -uo pipefail
+#           HOST="${RAW_HOST:-200.97.180.55}"
+#           USER_NAME="${RAW_USER:-root}"
+#
+#           if [ -z "$RAW_KEY" ]; then
+#             echo "::error::Missing Repository Secret SSH_PRIVATE_KEY."
+#             exit 1
+#           fi
+#
+#           mkdir -p ~/.ssh
+#           printf '%s\n' "$RAW_KEY" | tr -d '\r' > ~/.ssh/deploy_key
+#           chmod 600 ~/.ssh/deploy_key
+#
+#           if ! ssh-keygen -y -f ~/.ssh/deploy_key >/tmp/pub.out 2>/tmp/keygen.err; then
+#             KEY_ERR=$(tr '\n' ' ' < /tmp/keygen.err)
+#             echo "::error::SSH_PRIVATE_KEY format invalid (len=${#RAW_KEY}): ${KEY_ERR}"
+#             exit 1
+#           fi
+#
+#           DEPLOY_OK=0
+#           for attempt in 1 2 3; do
+#             echo "Attempt $attempt connecting to ${USER_NAME}@${HOST}..."
+#             if ssh -o BatchMode=yes -o StrictHostKeyChecking=no -o ConnectTimeout=30 -i ~/.ssh/deploy_key "${USER_NAME}@${HOST}" 'bash -s' << 'REMOTE_EOF' 2>/tmp/ssh.err
+#             set -euo pipefail
+#             export PATH="$HOME/.nvm/versions/node/$(ls -1 $HOME/.nvm/versions/node 2>/dev/null | tail -n 1)/bin:/usr/local/bin:/usr/bin:/bin:$PATH"
+#             cd ~/Easyaccount_7_dec2026
+#             git fetch origin main
+#             git reset --hard origin/main
+#             npm install --legacy-peer-deps
+#             npm run build
+#
+#             # Stop any orphan/manual process holding port 3000 so PM2 cleanly serves the fresh build
+#             pm2 delete easyaccount >/dev/null 2>&1 || true
+#             pkill -9 -f "next-server" >/dev/null 2>&1 || true
+#             fuser -k 3000/tcp >/dev/null 2>&1 || true
+#             sleep 1
+#
+#             pm2 start npm --name "easyaccount" -- start
+#             pm2 save
+#
+#             for i in $(seq 1 15); do
+#               if curl -fsS http://127.0.0.1:3000/api/health > /dev/null; then
+#                 break
+#               fi
+#               sleep 1
+#             done
+#             curl -fsS http://127.0.0.1:3000/api/health > /dev/null
+#             SIGNIN_HTML=$(curl -fsS http://127.0.0.1:3000/auth/sign-in)
+#             case "$SIGNIN_HTML" in
+#               *"globalThis.crypto"*) echo "LIVE_BUILD_VERIFIED_ON_PORT_3000" ;;
+#               *) echo "Missing crypto polyfill in HTML" >&2; exit 1 ;;
+#             esac
+#           REMOTE_EOF
+#             then
+#               DEPLOY_OK=1
+#               break
+#             fi
+#             sleep 5
+#           done
+#           if [ "$DEPLOY_OK" -ne 1 ]; then
+#             SSH_ERR=$(tail -n 8 /tmp/ssh.err | tr '\n' ' ')
+#             echo "::error::SSH connection/command failed for ${USER_NAME}@${HOST}: ${SSH_ERR}"
+#             exit 1
+#           fi
