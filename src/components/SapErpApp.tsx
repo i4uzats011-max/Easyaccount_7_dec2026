@@ -2099,6 +2099,145 @@ export function SapErpApp({ initialData, initialSealedVouchers }: Props) {
                 </div>
               </div>
 
+              {/* Balance Sheet, Trading/P&L, Cash Flow & Financial Ratios Summary */}
+              {data.financials && (() => {
+                const f = data.financials;
+                const rev = f.pnl.revenue || 0;
+                const assets = f.balanceSheet.assets || 0;
+                const liabEq = f.balanceSheet.liabilitiesAndEquity || 0;
+                const currAssets = f.trialBalance
+                  .filter((r) => r.accountGroup === "ASSET")
+                  .reduce((s, r) => s + Math.max(0, r.netBalance), 0);
+                const currLiab = f.trialBalance
+                  .filter((r) => r.accountGroup === "LIABILITY")
+                  .reduce((s, r) => s + Math.max(0, r.totalCredit - r.totalDebit), 0);
+                const equity = f.trialBalance
+                  .filter((r) => r.accountGroup === "EQUITY")
+                  .reduce((s, r) => s + Math.max(0, r.totalCredit - r.totalDebit), 0);
+                const currentRatio = currLiab > 0 ? (currAssets / currLiab).toFixed(2) : "∞";
+                const debtEquity = equity > 0 ? (currLiab / equity).toFixed(2) : "0.00";
+                const grossMarginPct = rev > 0 ? (((f.tradingAccount?.grossProfit ?? 0) / rev) * 100).toFixed(1) : "0.0";
+                const netMarginPct = rev > 0 ? ((f.pnl.netProfit / rev) * 100).toFixed(1) : "0.0";
+                const invList = data.workspace?.inventoryItems ?? [];
+                const movList = data.workspace?.inventoryMovements ?? [];
+                const hsnSummaryMap = new Map<string, { hsn: string; lines: number; taxable: number; gst: number }>();
+                for (const l of data.workspace?.journalLines ?? []) {
+                  const h = (l.hsn_code || "").trim();
+                  if (!h) continue;
+                  const val = Math.max(Number(l.credit) || 0, Number(l.debit) || 0);
+                  const rt = Number(l.gst_rate || 0);
+                  const prev = hsnSummaryMap.get(h) ?? { hsn: h, lines: 0, taxable: 0, gst: 0 };
+                  prev.lines += 1;
+                  prev.taxable += val;
+                  prev.gst += (val * rt) / 100;
+                  hsnSummaryMap.set(h, prev);
+                }
+                return (
+                  <div className="space-y-4">
+                    <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-4 gap-3 text-xs">
+                      <div className="bg-white border border-slate-200 rounded-xl p-4 shadow-sm space-y-1">
+                        <div className="text-[11px] font-bold uppercase text-[#4c3cce]">Balance Sheet</div>
+                        <div className="flex justify-between"><span>Total Assets:</span><strong className="font-mono">₹{fmt(assets)}</strong></div>
+                        <div className="flex justify-between"><span>Liabilities + Equity:</span><strong className="font-mono">₹{fmt(liabEq)}</strong></div>
+                        <div className="flex justify-between"><span>Closing Stock:</span><strong className="font-mono text-emerald-700">₹{fmt(f.tradingAccount?.closingStock ?? 0)}</strong></div>
+                      </div>
+                      <div className="bg-white border border-slate-200 rounded-xl p-4 shadow-sm space-y-1">
+                        <div className="text-[11px] font-bold uppercase text-emerald-700">Trading &amp; P&amp;L</div>
+                        <div className="flex justify-between"><span>Sales Revenue:</span><strong className="font-mono">₹{fmt(f.tradingAccount?.salesRevenue ?? rev)}</strong></div>
+                        <div className="flex justify-between"><span>Direct Purchases:</span><strong className="font-mono">₹{fmt(f.tradingAccount?.directPurchases ?? 0)}</strong></div>
+                        <div className="flex justify-between"><span>Gross / Net Profit:</span><strong className="font-mono text-emerald-700">₹{fmt(f.tradingAccount?.grossProfit ?? 0)} / ₹{fmt(f.pnl.netProfit)}</strong></div>
+                      </div>
+                      <div className="bg-white border border-slate-200 rounded-xl p-4 shadow-sm space-y-1">
+                        <div className="text-[11px] font-bold uppercase text-sky-700">Cash Flow Statement</div>
+                        <div className="flex justify-between"><span>Operating Cash:</span><strong className="font-mono">₹{fmt(f.cashFlow?.operatingCashFlow ?? 0)}</strong></div>
+                        <div className="flex justify-between"><span>Investing / Financing:</span><strong className="font-mono">₹{fmt(f.cashFlow?.investingCashFlow ?? 0)} / ₹{fmt(f.cashFlow?.financingCashFlow ?? 0)}</strong></div>
+                        <div className="flex justify-between"><span>Net Cash Closing:</span><strong className="font-mono text-sky-700">₹{fmt(f.cashFlow?.netCashClosing ?? 0)}</strong></div>
+                      </div>
+                      <div className="bg-white border border-slate-200 rounded-xl p-4 shadow-sm space-y-1">
+                        <div className="text-[11px] font-bold uppercase text-amber-700">Financial Ratios</div>
+                        <div className="flex justify-between"><span>Current Ratio / Debt-Eq:</span><strong className="font-mono">{currentRatio}x / {debtEquity}</strong></div>
+                        <div className="flex justify-between"><span>Gross Margin / Net Margin:</span><strong className="font-mono">{grossMarginPct}% / {netMarginPct}%</strong></div>
+                        <div className="flex justify-between"><span>Working Capital:</span><strong className="font-mono text-amber-700">₹{fmt(currAssets - currLiab)}</strong></div>
+                      </div>
+                    </div>
+
+                    {/* Stock Movement Analysis, Stock Ledger & HSN Summary */}
+                    <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+                      <div className="bg-white border border-slate-200 rounded-xl p-4 shadow-sm space-y-2">
+                        <h3 className="text-sm font-bold text-slate-900">
+                          Stock Management, Stock Ledger &amp; Movement Analysis ({invList.length} SKUs | {movList.length} Movements)
+                        </h3>
+                        <div className="overflow-x-auto max-h-56 overflow-y-auto">
+                          <table className="w-full text-[11px]">
+                            <thead className="bg-slate-50 border-b text-slate-500 text-left">
+                              <tr>
+                                <th className="py-1.5 px-2">SKU / Item</th>
+                                <th className="py-1.5 px-2 text-right">Inward</th>
+                                <th className="py-1.5 px-2 text-right">Outward</th>
+                                <th className="py-1.5 px-2 text-right">Closing</th>
+                                <th className="py-1.5 px-2 text-right">Value (₹)</th>
+                              </tr>
+                            </thead>
+                            <tbody className="divide-y divide-slate-100">
+                              {invList.map((it) => {
+                                const itemMovs = movList.filter((m) => m.item_id === it.id);
+                                const inQty = itemMovs.filter((m) => m.movement_type === "INWARD").reduce((s, m) => s + Number(m.qty), 0);
+                                const outQty = itemMovs.filter((m) => m.movement_type === "OUTWARD").reduce((s, m) => s + Number(m.qty), 0);
+                                return (
+                                  <tr key={it.id}>
+                                    <td className="py-1.5 px-2 font-semibold text-slate-900">
+                                      {it.name} <span className="font-mono text-[10px] text-slate-500">({it.sku})</span>
+                                    </td>
+                                    <td className="py-1.5 px-2 text-right font-mono text-emerald-700">+{inQty}</td>
+                                    <td className="py-1.5 px-2 text-right font-mono text-rose-700">-{outQty}</td>
+                                    <td className="py-1.5 px-2 text-right font-mono font-bold">{Number(it.qty_on_hand)} {it.unit}</td>
+                                    <td className="py-1.5 px-2 text-right font-mono">₹{fmt(Number(it.qty_on_hand) * Number(it.avg_cost))}</td>
+                                  </tr>
+                                );
+                              })}
+                              {invList.length === 0 && (
+                                <tr><td colSpan={5} className="py-4 text-center text-slate-400">No stock SKUs yet.</td></tr>
+                              )}
+                            </tbody>
+                          </table>
+                        </div>
+                      </div>
+
+                      <div className="bg-white border border-slate-200 rounded-xl p-4 shadow-sm space-y-2">
+                        <h3 className="text-sm font-bold text-slate-900">
+                          HSN Summary Report ({hsnSummaryMap.size} HSN Codes)
+                        </h3>
+                        <div className="overflow-x-auto max-h-56 overflow-y-auto">
+                          <table className="w-full text-[11px]">
+                            <thead className="bg-slate-50 border-b text-slate-500 text-left">
+                              <tr>
+                                <th className="py-1.5 px-2">HSN/SAC</th>
+                                <th className="py-1.5 px-2 text-right">Entries</th>
+                                <th className="py-1.5 px-2 text-right">Taxable Value (₹)</th>
+                                <th className="py-1.5 px-2 text-right">Est. GST (₹)</th>
+                              </tr>
+                            </thead>
+                            <tbody className="divide-y divide-slate-100">
+                              {Array.from(hsnSummaryMap.values()).map((h) => (
+                                <tr key={h.hsn}>
+                                  <td className="py-1.5 px-2 font-mono font-bold text-[#4c3cce]">{h.hsn}</td>
+                                  <td className="py-1.5 px-2 text-right font-mono">{h.lines}</td>
+                                  <td className="py-1.5 px-2 text-right font-mono">₹{fmt(h.taxable)}</td>
+                                  <td className="py-1.5 px-2 text-right font-mono font-semibold text-emerald-700">₹{fmt(h.gst)}</td>
+                                </tr>
+                              ))}
+                              {hsnSummaryMap.size === 0 && (
+                                <tr><td colSpan={4} className="py-4 text-center text-slate-400">No HSN-tagged voucher lines yet.</td></tr>
+                              )}
+                            </tbody>
+                          </table>
+                        </div>
+                      </div>
+                    </div>
+                  </div>
+                );
+              })()}
+
               {/* Consolidated GL Trial Balance + Neon Function Engine */}
               <div className="bg-white border border-slate-200 rounded-xl p-5 shadow-sm space-y-4">
                 <div className="flex flex-wrap items-center justify-between gap-2">
@@ -2556,10 +2695,12 @@ export function SapErpApp({ initialData, initialSealedVouchers }: Props) {
               </div>
               <div className="rounded-xl bg-slate-900 p-4 space-y-6">
                 <GspEwayConsole
+                  tenantId={data.activeTenant.id}
                   entityId={currentVoucherEntity?.id}
                   entityPincode={currentVoucherEntity?.pincode || undefined}
                   savedEwaySummary={currentVoucherEntity?.eway_username || undefined}
                   onArchiveAuditPack={handleArchiveAuditPack}
+                  onRefresh={() => reloadWorkspace()}
                   lastS3Url={lastS3Url}
                 />
                 <Gstr9CompliancePanel compliance={data.financials?.gstCompliance} />

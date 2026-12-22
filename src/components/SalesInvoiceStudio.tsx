@@ -113,6 +113,7 @@ interface InvoiceItemRow {
   taxLedgerId: string;
   qty: string;
   unit: string;
+  unitLocked?: boolean;
   extraUnitValues: Record<string, string>;
   rate: string;
   discountPct: string;
@@ -409,6 +410,8 @@ interface SalesInvoiceStudioProps {
   inventoryItems: InventoryItem[];
   allVouchers?: Voucher[];
   allJournalLines?: Array<{
+    id?: string;
+    account_id?: string;
     voucher_id: string;
     debit: string;
     credit: string;
@@ -701,6 +704,12 @@ export function SalesInvoiceStudio({
   const rightPanelListRef = useRef<HTMLDivElement | null>(null);
   const [allocRowId, setAllocRowId] = useState<string | null>(null);
   const [configRowId, setConfigRowId] = useState<string | null>(null);
+  const [itemHistoryModalName, setItemHistoryModalName] = useState<string | null>(null);
+  const [entityHistoryModal, setEntityHistoryModal] = useState<{
+    kind: "PARTY" | "LEDGER";
+    name: string;
+    accountId?: string;
+  } | null>(null);
   const [nextWindowCard, setNextWindowCard] = useState<{
     kind: "PARTY" | "ITEM" | "LEDGER" | "VOUCHER";
     title: string;
@@ -877,6 +886,11 @@ export function SalesInvoiceStudio({
   const [itemCustomDutyMap, setItemCustomDutyMap] = useState<Record<string, { rate: string; rule: string }>>({});
   const [newItemOpeningQty, setNewItemOpeningQty] = useState("0");
   const [newItemRate, setNewItemRate] = useState("0");
+  const [origItemHsn, setOrigItemHsn] = useState("");
+  const [enableStandardRates, setEnableStandardRates] = useState(false);
+  const [newItemRatePeriods, setNewItemRatePeriods] = useState<
+    Array<{ id: string; periodLabel: string; effectiveFrom: string; effectiveTo: string; rate: string }>
+  >([]);
 
   const [busy, setBusy] = useState(false);
   const [loadedAlterId, setLoadedAlterId] = useState<string | null>(null);
@@ -1276,6 +1290,9 @@ export function SalesInvoiceStudio({
     setNewItemUnit(row?.unit || "pcs");
     setNewItemRate(row?.rate || "0");
     setNewItemOpeningQty("0");
+    setOrigItemHsn("");
+    setEnableStandardRates(false);
+    setNewItemRatePeriods([]);
     setNewItemEffectiveFrom(currentEntity?.books_beginning_from || "2026-04-01");
     setShowNewStockItemModal(true);
   }
@@ -1286,12 +1303,27 @@ export function SalesInvoiceStudio({
     setNewItemName(it.name);
     setNewItemDesc(it.description || "");
     setNewItemHsn(it.hsn_code || "8471");
+    setOrigItemHsn(it.hsn_code || "8471");
     setNewItemHsnDesc(it.description || "");
     setNewItemGstRate(String(Number(it.gst_rate || 18)));
     setNewItemUnit(it.unit || "pcs");
     setNewItemCustomUnit("");
     setNewItemRate(String(Number(it.avg_cost || 0)));
     setNewItemOpeningQty(String(Number(it.qty_on_hand || 0)));
+    const parsedRates = parseHistoryArray<RateHistoryEntry>(it.rate_history);
+    setNewItemRatePeriods(
+      parsedRates.map((r, idx) => ({
+        id: `rp_${idx}`,
+        periodLabel: r.periodLabel || "",
+        effectiveFrom: r.effectiveFrom || it.effective_from || "2026-04-01",
+        effectiveTo: r.effectiveTo || "",
+        rate: String(Number(r.rate || 0)),
+      }))
+    );
+    setEnableStandardRates(
+      parsedRates.some((r) => Number(r.rate) > 0 || r.source === "standard") ||
+        Number(it.avg_cost || 0) > 0
+    );
     setNewItemEffectiveFrom(
       it.effective_from ||
         (it.created_at ? new Date(it.created_at).toISOString().slice(0, 10) : currentEntity?.books_beginning_from || "2026-04-01")
@@ -1352,6 +1384,7 @@ export function SalesInvoiceStudio({
       hsnDescription: it.description || it.name,
       manualHsn: false,
       unit: it.unit || "pcs",
+      unitLocked: true,
       rate: baseRate,
       gstRate: resolvedGst,
       customDutyRate: duty,
@@ -1698,6 +1731,22 @@ export function SalesInvoiceStudio({
       if (sku.length < 2) sku = `${sku || "SK"}-01`;
       const cleanHsnToSave = extractCleanHsCode(newItemHsn) || "8471";
       const safeHsn = cleanHsnToSave.length >= 2 ? cleanHsnToSave.slice(0, 12) : "8471";
+      const normalizedSchedule = enableStandardRates
+        ? newItemRatePeriods
+            .filter((p) => p.effectiveFrom)
+            .map((p) => ({
+              effectiveFrom: p.effectiveFrom,
+              ...(p.effectiveTo ? { effectiveTo: p.effectiveTo } : {}),
+              ...(p.periodLabel.trim() ? { periodLabel: p.periodLabel.trim() } : {}),
+              rate: Number(p.rate) || 0,
+            }))
+        : undefined;
+      const effectiveStandardCost =
+        normalizedSchedule && normalizedSchedule.length > 0
+          ? Number(normalizedSchedule[normalizedSchedule.length - 1].rate) || 0
+          : enableStandardRates
+            ? Number(newItemRate) || 0
+            : Number(newItemRate) || 0;
       const res = await fetch("/api/accounting/inventory", {
         method: isAlterItem ? "PATCH" : "POST",
         headers: { "Content-Type": "application/json" },
@@ -1714,10 +1763,12 @@ export function SalesInvoiceStudio({
                   newItemGstApplicable === "Applicable" && newItemTaxability === "Taxable"
                     ? Number(newItemGstRate) || 18
                     : 0,
-                unit: chosenUnit,
                 extraUnits: newItemAltUnits.map((u) => u.unit).filter(Boolean),
                 qtyOnHand: Number(newItemOpeningQty) || 0,
-                unitCost: Number(newItemRate) || 0,
+                unitCost: effectiveStandardCost,
+                ...(normalizedSchedule && normalizedSchedule.length > 0
+                  ? { rateSchedule: normalizedSchedule }
+                  : {}),
                 effectiveFrom: newItemEffectiveFrom || defaultBooksDate,
               }
             : {
@@ -1734,7 +1785,10 @@ export function SalesInvoiceStudio({
                     : 0,
                 unit: chosenUnit,
                 openingQty: Number(newItemOpeningQty) || 0,
-                unitCost: Number(newItemRate) || 0,
+                unitCost: effectiveStandardCost,
+                ...(normalizedSchedule && normalizedSchedule.length > 0
+                  ? { rateSchedule: normalizedSchedule }
+                  : {}),
                 effectiveFrom: newItemEffectiveFrom || defaultBooksDate,
               }
         ),
@@ -1777,6 +1831,7 @@ export function SalesInvoiceStudio({
           gstRate: String(newItemTaxability === "Taxable" ? Number(newItemGstRate) || 18 : 0),
           taxabilityType: newItemTaxability,
           unit: chosenUnit,
+          unitLocked: true,
           rate: rateStr,
           customDutyRate: dutyRateToSave,
           godown: "Main Location",
@@ -2676,8 +2731,72 @@ export function SalesInvoiceStudio({
         return;
       }
 
+      if ((e.altKey || e.ctrlKey) && e.key === "Enter") {
+        e.preventDefault();
+        const activeEl = document.activeElement as HTMLElement | null;
+        const sec = activeEl?.closest("[data-tally-section]")?.getAttribute("data-tally-section");
+        if (sec === "party" || rightPanelMode === "PARTIES") {
+          const p =
+            (selectedPartyId ? parties.find((x) => x.id === selectedPartyId) : null) ??
+            filteredParties[Math.min(rightPanelHighlightIdx, Math.max(0, filteredParties.length - 1))];
+          if (p) openEditPartyModalById(p.id);
+        } else if (sec === "ledger" || rightPanelMode === "LEDGERS") {
+          const targetId =
+            ledgerPanelTarget === "PARTY_GL" ? resolvedPartyGlId : resolvedMainLedgerId;
+          if (targetId) openEditLedgerModal(targetId, "MAIN");
+        } else {
+          const targetRow = rows.find((x) => x.id === activeItemPickerRowId) ?? rows[0];
+          const hits = filterAndRankFuzzy(
+            inventoryItems,
+            rightPanelSearch.trim() || targetRow?.description.trim() || "",
+            (it) => [it.name, it.sku, it.hsn_code, it.description]
+          );
+          const itemMatch = hits[Math.min(rightPanelHighlightIdx, Math.max(0, hits.length - 1))];
+          if (itemMatch) openEditStockItemModal(itemMatch);
+        }
+        return;
+      }
+
+      if (e.altKey && e.key.toLowerCase() === "h") {
+        e.preventDefault();
+        const activeEl = document.activeElement as HTMLElement | null;
+        const sec = activeEl?.closest("[data-tally-section]")?.getAttribute("data-tally-section");
+        if (sec === "party" || rightPanelMode === "PARTIES") {
+          const p =
+            (selectedPartyId ? parties.find((x) => x.id === selectedPartyId) : null) ??
+            filteredParties[Math.min(rightPanelHighlightIdx, Math.max(0, filteredParties.length - 1))];
+          const pName = partyName.trim() || p?.name || "";
+          if (pName) setEntityHistoryModal({ kind: "PARTY", name: pName });
+          return;
+        }
+        if (sec === "ledger" || rightPanelMode === "LEDGERS") {
+          const accId = ledgerPanelTarget === "PARTY_GL" ? resolvedPartyGlId : resolvedMainLedgerId;
+          const acc = accounts.find((a) => a.id === accId);
+          if (acc) setEntityHistoryModal({ kind: "LEDGER", name: acc.name, accountId: acc.id });
+          return;
+        }
+        const activeRow = rows.find((x) => x.id === (allocRowId || activeItemPickerRowId)) ?? rows[0];
+        const hits = filterAndRankFuzzy(
+          inventoryItems,
+          rightPanelSearch.trim() || activeRow?.description.trim() || "",
+          (it) => [it.name, it.sku, it.hsn_code, it.description]
+        );
+        const targetItem =
+          activeRow?.description.trim()
+            ? activeRow.description.trim()
+            : hits[Math.min(rightPanelHighlightIdx, Math.max(0, hits.length - 1))]?.name || "";
+        if (targetItem) {
+          setItemHistoryModalName(targetItem);
+        }
+        return;
+      }
+
       if (e.key !== "Escape") return;
-      if (showPartyDetailsPopup) {
+      if (entityHistoryModal) {
+        setEntityHistoryModal(null);
+      } else if (itemHistoryModalName) {
+        setItemHistoryModalName(null);
+      } else if (showPartyDetailsPopup) {
         setShowPartyDetailsPopup(false);
       } else if (showEffectivePopover) {
         setShowEffectivePopover(false);
@@ -3412,6 +3531,16 @@ export function SalesInvoiceStudio({
                   >
                     Verify Details
                   </button>
+                  {partyName.trim() && (
+                    <button
+                      type="button"
+                      onClick={() => setEntityHistoryModal({ kind: "PARTY", name: partyName.trim() })}
+                      className="inline-flex items-center gap-1 rounded border border-emerald-200 bg-emerald-50 px-2 py-0.5 text-[11px] font-semibold text-emerald-700 hover:bg-emerald-100"
+                      title="Shortcut: Alt+H (View Party Timeline Chart & Ledger History)"
+                    >
+                      History <kbd className="font-mono text-[9px]">Alt+H</kbd>
+                    </button>
+                  )}
                 </div>
               </div>
 
@@ -3469,13 +3598,26 @@ export function SalesInvoiceStudio({
                   <div className="flex items-center justify-between text-[10px] text-slate-500">
                     <span>Ledger Account</span>
                     {resolvedPartyGlId && (
-                      <button
-                        type="button"
-                        onClick={() => openEditLedgerModal(resolvedPartyGlId, "MAIN")}
-                        className="font-semibold text-[#4c3cce] hover:underline"
-                      >
-                        Edit
-                      </button>
+                      <span className="flex items-center gap-1.5">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            const acc = accounts.find((a) => a.id === resolvedPartyGlId);
+                            if (acc) setEntityHistoryModal({ kind: "LEDGER", name: acc.name, accountId: acc.id });
+                          }}
+                          className="font-semibold text-emerald-700 hover:underline"
+                          title="Shortcut: Alt+H (View Ledger Graphical Movement)"
+                        >
+                          Alt+H
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => openEditLedgerModal(resolvedPartyGlId, "MAIN")}
+                          className="font-semibold text-[#4c3cce] hover:underline"
+                        >
+                          Edit
+                        </button>
+                      </span>
                     )}
                   </div>
                   <select
@@ -4208,15 +4350,29 @@ export function SalesInvoiceStudio({
                             const matched = inventoryItems.find(
                               (it) => it.name.trim().toLowerCase() === r.description.trim().toLowerCase()
                             );
-                            return matched ? (
-                              <button
-                                type="button"
-                                onClick={() => openEditStockItemModal(matched)}
-                                className="rounded border border-slate-300 bg-white px-1.5 py-0.5 font-semibold text-slate-700 hover:bg-indigo-50 hover:text-[#4c3cce]"
-                              >
-                                Edit Item
-                              </button>
-                            ) : null;
+                            return (
+                              <>
+                                {r.description.trim() && (
+                                  <button
+                                    type="button"
+                                    onClick={() => setItemHistoryModalName(r.description.trim())}
+                                    title="Shortcut: Alt+H (View Sales, Purchase, Max/Min Rate & HSN/GST History)"
+                                    className="rounded border border-indigo-200 bg-indigo-50 px-1.5 py-0.5 font-semibold text-[#4c3cce] hover:bg-indigo-100"
+                                  >
+                                    History <kbd className="font-mono text-[9px]">Alt+H</kbd>
+                                  </button>
+                                )}
+                                {matched && (
+                                  <button
+                                    type="button"
+                                    onClick={() => openEditStockItemModal(matched)}
+                                    className="rounded border border-slate-300 bg-white px-1.5 py-0.5 font-semibold text-slate-700 hover:bg-indigo-50 hover:text-[#4c3cce]"
+                                  >
+                                    Edit Item
+                                  </button>
+                                )}
+                              </>
+                            );
                           })()}
                         </div>
                         {r.showExtraDesc && (
@@ -4309,7 +4465,15 @@ export function SalesInvoiceStudio({
                               title="Click to edit Qty, Unit & Godowns"
                             >
                               <div>
-                                {r.qtyNum} <span className="text-xs uppercase text-slate-500">{r.unit}</span>
+                                {r.qtyNum} <span className="text-xs uppercase text-slate-600 font-bold">{r.unit}</span>
+                                {(r.unitLocked ||
+                                  inventoryItems.some(
+                                    (it) => it.name.trim().toLowerCase() === r.description.trim().toLowerCase()
+                                  )) && (
+                                  <span className="ml-1 text-[9px] text-slate-400" title="Item unit permanently locked">
+                                    🔒
+                                  </span>
+                                )}
                               </div>
                               {firstAlt && altDisplayQty !== "" && (
                                 <div className="text-[11px] font-normal italic text-slate-500">
@@ -4988,10 +5152,10 @@ export function SalesInvoiceStudio({
           </div>
           </div>
 
-          {/* ===================== TALLY RIGHT-SIDE MASTER SELECTION & ALTER PANEL (ROW-ALIGNED) ===================== */}
+          {/* ===================== TALLY RIGHT-SIDE MASTER SELECTION & ALTER PANEL (ROW-ALIGNED & SOLID) ===================== */}
           <aside
             style={{ marginTop: panelOffsetTop }}
-            className="lg:col-span-4 xl:col-span-3 bg-white border border-slate-200 rounded-xl shadow-sm overflow-hidden flex flex-col h-[520px] transition-[margin] duration-150 ease-out self-start"
+            className="lg:col-span-4 xl:col-span-3 bg-white opacity-100 border-2 border-slate-400 rounded-xl shadow-2xl overflow-hidden flex flex-col h-[520px] transition-[margin] duration-150 ease-out self-start"
           >
             <div className="bg-[#1c1f2e] text-white px-3 py-2.5 flex items-center justify-between shrink-0">
               <span className="text-xs font-bold tracking-wide">
@@ -5001,8 +5165,8 @@ export function SalesInvoiceStudio({
                     ? "List of Parties"
                     : "List of Ledgers"}
               </span>
-              <span className="rounded bg-white/15 px-1.5 py-0.5 text-[10px] font-mono">
-                Books: {currentEntity?.books_beginning_from || "2026-04-01"}
+              <span className="rounded bg-white/20 px-1.5 py-0.5 text-[10px] font-mono">
+                Alt+↵ Edit
               </span>
             </div>
 
@@ -5142,8 +5306,8 @@ export function SalesInvoiceStudio({
                 const asOf = effectiveDate || postingDate || "";
                 return (
                   <>
-                    <div className="px-3 py-1.5 bg-indigo-50/70 border-b border-indigo-100 flex items-center justify-between text-[11px] sticky top-0 z-10">
-                      <span className="text-slate-600">
+                    <div className="px-3 py-1.5 bg-slate-100 border-b border-slate-300 flex items-center justify-between text-[11px] sticky top-0 z-10">
+                      <span className="text-slate-700 font-semibold">
                         Row <strong className="text-[#4c3cce]">#{Math.max(1, rows.findIndex((x) => x.id === targetRow?.id) + 1)}</strong> • ↑/↓ + Enter
                       </span>
                       <button
@@ -5162,8 +5326,8 @@ export function SalesInvoiceStudio({
                         key={it.id}
                         data-rp-idx={idx}
                         onMouseEnter={() => setRightPanelHighlightIdx(idx)}
-                        className={`px-3 py-2 flex items-center justify-between gap-2 cursor-pointer transition ${
-                          isHi ? "bg-indigo-50 ring-1 ring-inset ring-[#4c3cce]" : "hover:bg-slate-50"
+                        className={`px-3 py-2.5 flex items-center justify-between gap-2 cursor-pointer border-b border-slate-200 ${
+                          isHi ? "bg-[#4c3cce] text-white" : "bg-white hover:bg-slate-100 text-slate-900"
                         }`}
                       >
                         <button
@@ -5174,19 +5338,19 @@ export function SalesInvoiceStudio({
                           }}
                           className="flex-1 text-left min-w-0"
                         >
-                          <div className="font-semibold text-slate-900 flex items-center justify-between gap-1">
+                          <div className={`font-semibold flex items-center justify-between gap-1 ${isHi ? "text-white" : "text-slate-900"}`}>
                             <span className="truncate">{it.name}</span>
                             {isHi && (
-                              <span className="shrink-0 rounded bg-[#4c3cce] px-1.5 py-0.5 text-[9px] font-bold text-white">
+                              <span className="shrink-0 rounded bg-white px-1.5 py-0.5 text-[9px] font-bold text-[#4c3cce]">
                                 ↵ Enter
                               </span>
                             )}
                           </div>
-                          <div className="text-[10px] text-slate-600 font-mono mt-0.5">
-                            HSN: <strong className="text-slate-800">{it.hsn_code}</strong> • GST:{" "}
-                            <strong className="text-indigo-700">{Number(it.gst_rate)}%</strong> • SKU: {it.sku}
+                          <div className={`text-[10px] font-mono mt-0.5 ${isHi ? "text-indigo-100" : "text-slate-600"}`}>
+                            HSN: <strong className={isHi ? "text-white" : "text-slate-800"}>{it.hsn_code}</strong> • GST:{" "}
+                            <strong className={isHi ? "text-white" : "text-indigo-700"}>{Number(it.gst_rate)}%</strong> • SKU: {it.sku}
                           </div>
-                          <div className="text-[10px] text-emerald-700 font-mono mt-0.5">
+                          <div className={`text-[10px] font-mono mt-0.5 ${isHi ? "text-emerald-200" : "text-emerald-700"}`}>
                             Cost/Rate: <strong>₹{Number(it.avg_cost).toFixed(2)}</strong>/{it.unit}
                             {lastRates && (isSales ? lastRates.lastSale > 0 : lastRates.lastPurch > 0)
                               ? ` • Last: ₹${isSales ? lastRates.lastSale : lastRates.lastPurch}`
@@ -5198,7 +5362,11 @@ export function SalesInvoiceStudio({
                         <button
                           type="button"
                           onClick={() => openEditStockItemModal(it)}
-                          className="shrink-0 rounded border border-slate-300 bg-white px-2 py-1 text-[10px] font-semibold text-slate-700 hover:bg-indigo-50 hover:text-[#4c3cce]"
+                          className={`shrink-0 rounded border px-2 py-1 text-[10px] font-semibold ${
+                            isHi
+                              ? "border-white/40 bg-white/15 text-white hover:bg-white hover:text-[#4c3cce]"
+                              : "border-slate-300 bg-white text-slate-700 hover:bg-indigo-50 hover:text-[#4c3cce]"
+                          }`}
                         >
                           Edit
                         </button>
@@ -5227,8 +5395,8 @@ export function SalesInvoiceStudio({
                 const safeIdx = Math.min(rightPanelHighlightIdx, Math.max(0, list.length - 1));
                 return (
                   <>
-                    <div className="px-3 py-1.5 bg-indigo-50/70 border-b border-indigo-100 flex items-center justify-between text-[11px] sticky top-0 z-10">
-                      <span className="text-slate-600">Select Party (Name or GSTIN)</span>
+                    <div className="px-3 py-1.5 bg-slate-100 border-b border-slate-300 flex items-center justify-between text-[11px] sticky top-0 z-10">
+                      <span className="text-slate-700 font-semibold">Select Party (Name or GSTIN)</span>
                       <button
                         type="button"
                         onClick={() => {
@@ -5251,24 +5419,24 @@ export function SalesInvoiceStudio({
                         key={p.id}
                         data-rp-idx={idx}
                         onMouseEnter={() => setRightPanelHighlightIdx(idx)}
-                        className={`px-3 py-2 flex items-center justify-between gap-2 cursor-pointer transition ${
+                        className={`px-3 py-2.5 flex items-center justify-between gap-2 cursor-pointer border-b border-slate-200 ${
                           isHi
-                            ? "bg-indigo-50 ring-1 ring-inset ring-[#4c3cce]"
+                            ? "bg-[#4c3cce] text-white"
                             : selectedPartyId === p.id
-                              ? "bg-indigo-50/60"
-                              : "hover:bg-slate-50"
+                              ? "bg-indigo-50 text-slate-900"
+                              : "bg-white hover:bg-slate-100 text-slate-900"
                         }`}
                       >
                         <button type="button" onClick={() => selectExistingParty(p, true)} className="flex-1 text-left min-w-0">
-                          <div className="font-semibold text-slate-900 flex items-center justify-between gap-1">
+                          <div className={`font-semibold flex items-center justify-between gap-1 ${isHi ? "text-white" : "text-slate-900"}`}>
                             <span className="truncate">{p.name}</span>
                             {isHi && (
-                              <span className="shrink-0 rounded bg-[#4c3cce] px-1.5 py-0.5 text-[9px] font-bold text-white">
+                              <span className="shrink-0 rounded bg-white px-1.5 py-0.5 text-[9px] font-bold text-[#4c3cce]">
                                 ↵ Enter
                               </span>
                             )}
                           </div>
-                          <div className="text-[10px] text-slate-600 font-mono">
+                          <div className={`text-[10px] font-mono ${isHi ? "text-indigo-100" : "text-slate-600"}`}>
                             {p.gstin ? `GSTIN: ${p.gstin}` : "Unregistered"}{" "}
                             {p.party_code && p.party_code !== p.name ? `• ID: ${p.party_code}` : ""}
                             {p.group_ledger_name ? ` • Grp: ${p.group_ledger_name}` : ""}
@@ -5277,7 +5445,11 @@ export function SalesInvoiceStudio({
                         <button
                           type="button"
                           onClick={() => openEditPartyModalById(p.id)}
-                          className="shrink-0 rounded border border-slate-300 bg-white px-2 py-1 text-[10px] font-semibold text-slate-700 hover:bg-indigo-50 hover:text-[#4c3cce]"
+                          className={`shrink-0 rounded border px-2 py-1 text-[10px] font-semibold ${
+                            isHi
+                              ? "border-white/40 bg-white/15 text-white hover:bg-white hover:text-[#4c3cce]"
+                              : "border-slate-300 bg-white text-slate-700 hover:bg-indigo-50 hover:text-[#4c3cce]"
+                          }`}
                         >
                           Edit
                         </button>
@@ -5303,8 +5475,8 @@ export function SalesInvoiceStudio({
                 const safeIdx = Math.min(rightPanelHighlightIdx, Math.max(0, list.length - 1));
                 return (
                   <>
-                    <div className="px-3 py-1.5 bg-indigo-50/70 border-b border-indigo-100 flex items-center justify-between text-[11px] sticky top-0 z-10">
-                      <span className="text-slate-600">
+                    <div className="px-3 py-1.5 bg-slate-100 border-b border-slate-300 flex items-center justify-between text-[11px] sticky top-0 z-10">
+                      <span className="text-slate-700 font-semibold">
                         {ledgerPanelTarget === "PARTY_GL" ? "Party GL Accounts" : isSales ? "Sales Ledgers" : "Purchase Ledgers"}
                       </span>
                       <button
@@ -5322,12 +5494,12 @@ export function SalesInvoiceStudio({
                         key={a.id}
                         data-rp-idx={idx}
                         onMouseEnter={() => setRightPanelHighlightIdx(idx)}
-                        className={`px-3 py-2 flex items-center justify-between gap-2 cursor-pointer transition ${
+                        className={`px-3 py-2.5 flex items-center justify-between gap-2 cursor-pointer border-b border-slate-200 ${
                           isHi
-                            ? "bg-indigo-50 ring-1 ring-inset ring-[#4c3cce]"
+                            ? "bg-[#4c3cce] text-white"
                             : (ledgerPanelTarget === "PARTY_GL" ? resolvedPartyGlId : resolvedMainLedgerId) === a.id
-                              ? "bg-indigo-50/60"
-                              : "hover:bg-slate-50"
+                              ? "bg-indigo-50 text-slate-900"
+                              : "bg-white hover:bg-slate-100 text-slate-900"
                         }`}
                       >
                         <button
@@ -5338,22 +5510,26 @@ export function SalesInvoiceStudio({
                           }}
                           className="flex-1 text-left"
                         >
-                          <div className="font-semibold text-slate-900 flex items-center justify-between gap-1">
+                          <div className={`font-semibold flex items-center justify-between gap-1 ${isHi ? "text-white" : "text-slate-900"}`}>
                             <span>{a.name}</span>
                             {isHi && (
-                              <span className="shrink-0 rounded bg-[#4c3cce] px-1.5 py-0.5 text-[9px] font-bold text-white">
+                              <span className="shrink-0 rounded bg-white px-1.5 py-0.5 text-[9px] font-bold text-[#4c3cce]">
                                 ↵ Enter
                               </span>
                             )}
                           </div>
-                          <div className="text-[10px] text-slate-500 font-mono">
+                          <div className={`text-[10px] font-mono ${isHi ? "text-indigo-100" : "text-slate-500"}`}>
                             {a.gl_code} • {a.sub_group} • Eff: {a.effective_from || "Books Start"}
                           </div>
                         </button>
                         <button
                           type="button"
                           onClick={() => openEditLedgerModal(a.id, "MAIN")}
-                          className="shrink-0 rounded border border-slate-300 bg-white px-2 py-1 text-[10px] font-semibold text-slate-700 hover:bg-indigo-50 hover:text-[#4c3cce]"
+                          className={`shrink-0 rounded border px-2 py-1 text-[10px] font-semibold ${
+                            isHi
+                              ? "border-white/40 bg-white/15 text-white hover:bg-white hover:text-[#4c3cce]"
+                              : "border-slate-300 bg-white text-slate-700 hover:bg-indigo-50 hover:text-[#4c3cce]"
+                          }`}
                         >
                           Edit
                         </button>
@@ -5755,25 +5931,39 @@ export function SalesInvoiceStudio({
                             />
                           </td>
                           <td className="p-1.5">
-                            <select
-                              value={gd.unit}
-                              onChange={(e) =>
-                                syncRowGodowns(
-                                  allocRow.id,
-                                  allocRow.godowns.map((x) =>
-                                    x.id === gd.id ? { ...x, unit: e.target.value } : x
+                            {allocRow.unitLocked ||
+                            inventoryItems.some(
+                              (it) =>
+                                it.name.trim().toLowerCase() ===
+                                allocRow.description.trim().toLowerCase()
+                            ) ? (
+                              <div
+                                className="w-full rounded border border-slate-200 bg-slate-100 px-2 py-1.5 text-center font-mono font-bold text-slate-700"
+                                title="Unit of Measurement is permanently locked on this item"
+                              >
+                                🔒 {gd.unit}
+                              </div>
+                            ) : (
+                              <select
+                                value={gd.unit}
+                                onChange={(e) =>
+                                  syncRowGodowns(
+                                    allocRow.id,
+                                    allocRow.godowns.map((x) =>
+                                      x.id === gd.id ? { ...x, unit: e.target.value } : x
+                                    )
                                   )
-                                )
-                              }
-                              className="w-full rounded border border-slate-300 px-1.5 py-1.5"
-                            >
-                              <option value="pcs">pcs</option>
-                              <option value="NOS">NOS</option>
-                              <option value="KGS">KGS</option>
-                              <option value="BOX">BOX</option>
-                              <option value="MTR">MTR</option>
-                              <option value="LTR">LTR</option>
-                            </select>
+                                }
+                                className="w-full rounded border border-slate-300 px-1.5 py-1.5"
+                              >
+                                <option value="pcs">pcs</option>
+                                <option value="NOS">NOS</option>
+                                <option value="KGS">KGS</option>
+                                <option value="BOX">BOX</option>
+                                <option value="MTR">MTR</option>
+                                <option value="LTR">LTR</option>
+                              </select>
+                            )}
                           </td>
                           <td className="p-1.5">
                             <input
@@ -6896,31 +7086,40 @@ export function SalesInvoiceStudio({
                     </select>
                   </div>
                   <div>
-                    <label className="block font-semibold text-slate-600 mb-1">Base Unit &amp; Custom Unit</label>
-                    <div className="flex gap-1">
-                      <select
-                        value={newItemUnit}
-                        onChange={(e) => {
-                          const u = e.target.value;
-                          setNewItemUnit(u);
-                          const mapped = GST_UQC_LIST.find((x) => x.unit === u);
-                          if (mapped) setNewItemUqc(mapped.uqc);
-                        }}
-                        className="w-24 rounded-lg border border-slate-300 px-2 py-1.5 font-medium"
-                      >
-                        {GST_UQC_LIST.map((u) => (
-                          <option key={u.unit} value={u.unit}>
-                            {u.unit}
-                          </option>
-                        ))}
-                      </select>
-                      <input
-                        value={newItemCustomUnit}
-                        onChange={(e) => setNewItemCustomUnit(e.target.value)}
-                        placeholder="Custom unit"
-                        className="w-full rounded-lg border border-slate-300 px-2 py-1.5"
-                      />
-                    </div>
+                    <label className="block font-semibold text-slate-600 mb-1">
+                      Base Unit {editingStockItemId ? "🔒 (Locked Permanently)" : "& Custom Unit"}
+                    </label>
+                    {editingStockItemId ? (
+                      <div className="rounded-lg border border-slate-300 bg-slate-100 px-3 py-1.5 font-mono font-bold text-slate-700 flex items-center justify-between">
+                        <span>{newItemUnit}</span>
+                        <span className="text-[10px] font-sans text-slate-500">Cannot change after creation</span>
+                      </div>
+                    ) : (
+                      <div className="flex gap-1">
+                        <select
+                          value={newItemUnit}
+                          onChange={(e) => {
+                            const u = e.target.value;
+                            setNewItemUnit(u);
+                            const mapped = GST_UQC_LIST.find((x) => x.unit === u);
+                            if (mapped) setNewItemUqc(mapped.uqc);
+                          }}
+                          className="w-24 rounded-lg border border-slate-300 px-2 py-1.5 font-medium"
+                        >
+                          {GST_UQC_LIST.map((u) => (
+                            <option key={u.unit} value={u.unit}>
+                              {u.unit}
+                            </option>
+                          ))}
+                        </select>
+                        <input
+                          value={newItemCustomUnit}
+                          onChange={(e) => setNewItemCustomUnit(e.target.value)}
+                          placeholder="Custom unit"
+                          className="w-full rounded-lg border border-slate-300 px-2 py-1.5"
+                        />
+                      </div>
+                    )}
                   </div>
                 </div>
 
@@ -7081,6 +7280,20 @@ export function SalesInvoiceStudio({
                           className="col-span-2 rounded border border-slate-300 bg-white px-2 py-1.5"
                         />
                       </div>
+                      {editingStockItemId && newItemHsn.trim() !== origItemHsn.trim() && (
+                        <div className="rounded border border-amber-300 bg-amber-50 px-2.5 py-1.5 text-[11px] font-semibold text-amber-900 flex flex-wrap items-center justify-between gap-2">
+                          <span>
+                            HSN Changed ({origItemHsn || "Old"} → {newItemHsn}) — Choose Effective From Date:
+                          </span>
+                          <input
+                            type="date"
+                            required
+                            value={newItemEffectiveFrom}
+                            onChange={(e) => setNewItemEffectiveFrom(e.target.value)}
+                            className="rounded border border-amber-400 bg-white px-2 py-0.5 font-mono text-[11px] text-slate-900"
+                          />
+                        </div>
+                      )}
                     </div>
 
                     <div className="rounded-lg border border-slate-200 bg-slate-50/70 p-2.5 space-y-2">
@@ -7216,6 +7429,122 @@ export function SalesInvoiceStudio({
               );
             })()}
 
+            {/* Optional Standard Rates (Time Period / Monthly) */}
+            <div className="mx-4 mb-2 rounded-lg border border-slate-200 bg-slate-50 p-3 space-y-2">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <label className="inline-flex items-center gap-2 font-bold text-slate-800 cursor-pointer text-xs">
+                  <input
+                    type="checkbox"
+                    checked={enableStandardRates}
+                    onChange={(e) => {
+                      const next = e.target.checked;
+                      setEnableStandardRates(next);
+                      if (next && newItemRatePeriods.length === 0) {
+                        const start = newItemEffectiveFrom || currentEntity?.books_beginning_from || "2026-04-01";
+                        const dt = new Date(`${start}T00:00:00Z`);
+                        const endDt = new Date(Date.UTC(dt.getUTCFullYear(), dt.getUTCMonth() + 1, 0));
+                        setNewItemRatePeriods([
+                          {
+                            id: `rp_${Date.now()}`,
+                            periodLabel: start.slice(0, 7),
+                            effectiveFrom: start,
+                            effectiveTo: endDt.toISOString().slice(0, 10),
+                            rate: newItemRate || "0",
+                          },
+                        ]);
+                      }
+                    }}
+                    className="accent-[#4c3cce]"
+                  />
+                  Enable Standard Rates (Monthly / Time Period) — Optional (Default ₹0)
+                </label>
+                {enableStandardRates && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const today = new Date().toISOString().slice(0, 10);
+                      setNewItemRatePeriods((p) => [
+                        ...p,
+                        {
+                          id: `rp_${Date.now()}`,
+                          periodLabel: today.slice(0, 7),
+                          effectiveFrom: today,
+                          effectiveTo: "",
+                          rate: newItemRate || "0",
+                        },
+                      ]);
+                    }}
+                    className="rounded border border-indigo-300 bg-white px-2.5 py-1 text-[11px] font-bold text-[#4c3cce] hover:bg-indigo-50"
+                  >
+                    + Add Rate Period
+                  </button>
+                )}
+              </div>
+
+              {enableStandardRates && (
+                <div className="space-y-1.5 pt-1">
+                  {newItemRatePeriods.map((rp, idx) => (
+                    <div key={rp.id} className="grid grid-cols-12 gap-1.5 items-center text-[11px]">
+                      <input
+                        value={rp.periodLabel}
+                        onChange={(e) =>
+                          setNewItemRatePeriods((p) =>
+                            p.map((x, i) => (i === idx ? { ...x, periodLabel: e.target.value } : x))
+                          )
+                        }
+                        placeholder="Month / Label (e.g. Dec 2026)"
+                        className="col-span-3 rounded border border-slate-300 bg-white px-2 py-1"
+                      />
+                      <input
+                        type="date"
+                        value={rp.effectiveFrom}
+                        onChange={(e) =>
+                          setNewItemRatePeriods((p) =>
+                            p.map((x, i) => (i === idx ? { ...x, effectiveFrom: e.target.value } : x))
+                          )
+                        }
+                        className="col-span-3 rounded border border-slate-300 bg-white px-1.5 py-1 font-mono"
+                        title="Applicable From Date"
+                      />
+                      <input
+                        type="date"
+                        value={rp.effectiveTo}
+                        onChange={(e) =>
+                          setNewItemRatePeriods((p) =>
+                            p.map((x, i) => (i === idx ? { ...x, effectiveTo: e.target.value } : x))
+                          )
+                        }
+                        className="col-span-3 rounded border border-slate-300 bg-white px-1.5 py-1 font-mono"
+                        title="Applicable To Date (Optional)"
+                      />
+                      <input
+                        type="number"
+                        step="0.01"
+                        min="0"
+                        value={rp.rate}
+                        onChange={(e) => {
+                          const val = e.target.value;
+                          setNewItemRatePeriods((p) =>
+                            p.map((x, i) => (i === idx ? { ...x, rate: val } : x))
+                          );
+                          setNewItemRate(val);
+                        }}
+                        placeholder="Rate ₹ (0 ok)"
+                        className="col-span-2 rounded border border-slate-300 bg-white px-2 py-1 text-right font-mono font-bold"
+                      />
+                      <button
+                        type="button"
+                        onClick={() => setNewItemRatePeriods((p) => p.filter((_, i) => i !== idx))}
+                        className="col-span-1 text-rose-500 hover:text-rose-700 font-bold text-center"
+                      >
+                        ×
+                      </button>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+
             {/* Bottom Opening Balance & Effective From Row */}
             <div className="mx-4 mb-4 rounded-lg border border-slate-200 bg-slate-50 p-3 grid grid-cols-2 sm:grid-cols-5 gap-2 items-end">
               <div>
@@ -7243,13 +7572,15 @@ export function SalesInvoiceStudio({
               </div>
               <div>
                 <label className="block text-[10px] font-semibold text-slate-500 mb-0.5">
-                  Standard Rate / Cost (₹)
+                  Standard Rate (₹, Opt. Def 0)
                 </label>
                 <input
                   type="number"
                   step="0.01"
+                  min="0"
                   value={newItemRate}
                   onChange={(e) => setNewItemRate(e.target.value)}
+                  placeholder="0"
                   className="w-full rounded border border-slate-300 bg-white px-2.5 py-1.5 text-right font-mono"
                 />
               </div>
@@ -7635,6 +7966,351 @@ export function SalesInvoiceStudio({
           </form>
         </div>
       )}
+
+      {/* ===================== ALT+H PARTY & LEDGER GRAPHICAL HISTORY & TIMELINE MODAL ===================== */}
+      {entityHistoryModal && (() => {
+        const isParty = entityHistoryModal.kind === "PARTY";
+        const nameLower = entityHistoryModal.name.trim().toLowerCase();
+        const txRows = isParty
+          ? allVouchers
+              .filter((v) => (v.party_name || "").trim().toLowerCase() === nameLower)
+              .map((v) => ({
+                id: v.id,
+                date: v.posting_date,
+                ref: `${v.voucher_type} ${v.voucher_number}`,
+                dr: v.voucher_type === "SALES" ? Number(v.total_amount || 0) : 0,
+                cr: v.voucher_type === "PURCHASE" || v.voucher_type === "EXPENSE" ? Number(v.total_amount || 0) : 0,
+                amt: Number(v.total_amount || 0),
+                note: v.narration || v.status,
+              }))
+          : (() => {
+              const vMap = new Map(allVouchers.map((v) => [v.id, v]));
+              return allJournalLines
+                .filter((l) => l.account_id === entityHistoryModal.accountId)
+                .map((l, idx) => {
+                  const v = vMap.get(l.voucher_id);
+                  const dr = Number(l.debit || 0);
+                  const cr = Number(l.credit || 0);
+                  return {
+                    id: l.id || `jl_${idx}`,
+                    date: v?.posting_date || "",
+                    ref: v ? `${v.voucher_type} ${v.voucher_number}` : "JV",
+                    dr,
+                    cr,
+                    amt: Math.max(dr, cr),
+                    note: l.description || v?.party_name || "",
+                  };
+                });
+            })();
+        txRows.sort((a, b) => a.date.localeCompare(b.date));
+        const totalDr = txRows.reduce((s, r) => s + r.dr, 0);
+        const totalCr = txRows.reduce((s, r) => s + r.cr, 0);
+        const netBal = totalDr - totalCr;
+        const maxVal = Math.max(100, ...txRows.map((r) => r.amt));
+        const drPct = totalDr + totalCr > 0 ? (totalDr / (totalDr + totalCr)) * 100 : 50;
+        return (
+          <div className="fixed inset-0 z-[75] flex items-center justify-center bg-slate-950/60 p-4">
+            <div className="w-full max-w-4xl bg-white rounded-2xl shadow-2xl border border-slate-200 overflow-hidden text-xs">
+              <div className="bg-[#1c1f2e] text-white px-5 py-3 flex items-center justify-between">
+                <div>
+                  <span className="font-bold text-sm">
+                    {isParty ? "Party Activity & Movement Chart" : "Ledger Movement & Chart"} (Alt+H) — {entityHistoryModal.name}
+                  </span>
+                  <div className="text-[11px] text-slate-300 font-mono">
+                    {txRows.length} Transactions • Dr: ₹{formatInr(totalDr)} • Cr: ₹{formatInr(totalCr)} • Net: ₹{formatInr(Math.abs(netBal))} {netBal >= 0 ? "Dr" : "Cr"}
+                  </div>
+                </div>
+                <button type="button" onClick={() => setEntityHistoryModal(null)} className="text-slate-300 hover:text-white">
+                  <X className="h-4 w-4" />
+                </button>
+              </div>
+              <div className="p-4 space-y-4 max-h-[78vh] overflow-y-auto">
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                  <div className="rounded-xl border border-emerald-200 bg-emerald-50 p-3">
+                    <div className="text-[10px] font-bold uppercase text-emerald-700">{isParty ? "Total Sales / Debit" : "Total Debit Movement"}</div>
+                    <div className="text-base font-extrabold font-mono text-slate-900">₹{formatInr(totalDr)}</div>
+                  </div>
+                  <div className="rounded-xl border border-amber-200 bg-amber-50 p-3">
+                    <div className="text-[10px] font-bold uppercase text-amber-700">{isParty ? "Total Purchases / Credit" : "Total Credit Movement"}</div>
+                    <div className="text-base font-extrabold font-mono text-slate-900">₹{formatInr(totalCr)}</div>
+                  </div>
+                  <div className="rounded-xl border border-indigo-200 bg-indigo-50 p-3">
+                    <div className="text-[10px] font-bold uppercase text-[#4c3cce]">Dr vs Cr Proportion</div>
+                    <div className="text-base font-extrabold font-mono text-[#4c3cce]">
+                      ₹{formatInr(Math.abs(netBal))} {netBal >= 0 ? "Dr" : "Cr"}
+                    </div>
+                    <div className="mt-1 h-2 w-full rounded-full bg-amber-300 overflow-hidden">
+                      <div className="h-full bg-emerald-600" style={{ width: `${Math.min(100, Math.max(4, drPct))}%` }} />
+                    </div>
+                  </div>
+                </div>
+                <div className="rounded-xl border border-slate-200 bg-slate-50 p-3 space-y-2">
+                  <div className="font-bold text-slate-800">Graphical Timeline Movement (Debit vs Credit)</div>
+                  {txRows.length > 0 ? (
+                    <svg viewBox="0 0 640 160" className="w-full h-40 bg-white rounded-lg border border-slate-200">
+                      {txRows.map((pt, idx) => {
+                        const x = txRows.length === 1 ? 320 : 55 + (idx * 550) / Math.max(1, txRows.length - 1);
+                        const y = 130 - (pt.amt / maxVal) * 105;
+                        const col = pt.dr >= pt.cr ? "#059669" : "#d97706";
+                        return (
+                          <g key={pt.id}>
+                            <rect x={x - 7} y={y} width="14" height={Math.max(3, 130 - y)} rx="3" fill={col} fillOpacity="0.28" />
+                            <circle cx={x} cy={y} r="4.5" fill={col} />
+                            <text x={x} y={Math.max(14, y - 7)} textAnchor="middle" fontSize="8.5" fontWeight="700" fill={col}>
+                              ₹{Math.round(pt.amt)}
+                            </text>
+                            <text x={x} y="148" textAnchor="middle" fontSize="8" fill="#64748b">
+                              {pt.date.slice(5)}
+                            </text>
+                          </g>
+                        );
+                      })}
+                    </svg>
+                  ) : (
+                    <div className="rounded border border-dashed border-slate-300 bg-white py-6 text-center text-slate-400">
+                      No transactions recorded yet for this {isParty ? "party" : "ledger"}.
+                    </div>
+                  )}
+                </div>
+                <div className="max-h-44 overflow-y-auto divide-y divide-slate-100 rounded-xl border border-slate-200">
+                  {[...txRows].reverse().map((r) => (
+                    <div key={r.id} className="px-3 py-1.5 flex items-center justify-between gap-2">
+                      <span><strong className="font-mono">{r.date}</strong> • {r.ref} <span className="text-slate-500">{r.note}</span></span>
+                      <span className="font-mono font-bold">
+                        {r.dr > 0 ? <span className="text-emerald-700">+₹{formatInr(r.dr)} Dr</span> : <span className="text-amber-700">-₹{formatInr(r.cr)} Cr</span>}
+                      </span>
+                    </div>
+                  ))}
+                </div>
+              </div>
+              <div className="bg-slate-50 px-4 py-2.5 border-t flex justify-end">
+                <button
+                  type="button"
+                  onClick={() => setEntityHistoryModal(null)}
+                  className="rounded-lg bg-[#4c3cce] px-4 py-1.5 font-semibold text-white"
+                >
+                  Close (Esc)
+                </button>
+              </div>
+            </div>
+          </div>
+        );
+      })()}
+
+      {/* ===================== ALT+H COMPLETE ITEM HISTORY MODAL (SALES & PURCHASE RATES + EFFECTIVE GST/HSN) ===================== */}
+      {itemHistoryModalName && (() => {
+        const keyLower = itemHistoryModalName.trim().toLowerCase();
+        const masterItem = inventoryItems.find((it) => it.name.trim().toLowerCase() === keyLower) ?? null;
+        const vMap = new Map(allVouchers.map((v) => [v.id, v]));
+        const salesEntries: Array<{ voucherNo: string; date: string; partyName: string; rate: number }> = [];
+        const purchEntries: Array<{ voucherNo: string; date: string; partyName: string; rate: number }> = [];
+        for (const line of allJournalLines) {
+          const desc = `${line.item_description || ""} ${line.description || ""}`.toLowerCase();
+          if (!desc.includes(keyLower)) continue;
+          const v = vMap.get(line.voucher_id);
+          if (!v) continue;
+          const amt = Math.max(Number(line.credit) || 0, Number(line.debit) || 0);
+          if (amt <= 0) continue;
+          const rowItem = { voucherNo: v.voucher_number, date: v.posting_date, partyName: v.party_name || "Party", rate: amt };
+          if (v.voucher_type === "SALES" && Number(line.credit) > 0) salesEntries.push(rowItem);
+          if ((v.voucher_type === "PURCHASE" || v.voucher_type === "EXPENSE") && Number(line.debit) > 0) purchEntries.push(rowItem);
+        }
+        salesEntries.sort((a, b) => b.date.localeCompare(a.date));
+        purchEntries.sort((a, b) => b.date.localeCompare(a.date));
+        const rateHist = masterItem ? parseHistoryArray<RateHistoryEntry>(masterItem.rate_history) : [];
+        const gstHist = masterItem ? parseHistoryArray<GstHistoryEntry>(masterItem.gst_rate_history) : [];
+        const hsnHist = masterItem ? parseHistoryArray<HsnHistoryEntry>(masterItem.hsn_history) : [];
+        const avgSale = salesEntries.length ? salesEntries.reduce((s, x) => s + x.rate, 0) / salesEntries.length : 0;
+        const avgPurch = purchEntries.length
+          ? purchEntries.reduce((s, x) => s + x.rate, 0) / purchEntries.length
+          : Number(masterItem?.avg_cost || 0);
+        const marginPct = avgPurch > 0 && avgSale > 0 ? ((avgSale - avgPurch) / avgPurch) * 100 : 0;
+        const sellingSharePct =
+          salesEntries.length + purchEntries.length > 0
+            ? (salesEntries.length / (salesEntries.length + purchEntries.length)) * 100
+            : 0;
+        const stockOnHand = Number(masterItem?.qty_on_hand || 0);
+        const consumptionPct =
+          salesEntries.length + Math.max(0, stockOnHand) > 0
+            ? Math.min(100, (salesEntries.length / (salesEntries.length + Math.max(0, stockOnHand))) * 100)
+            : 0;
+        const timelinePts = [
+          ...purchEntries.map((p) => ({ ...p, kind: "PURCHASE" as const })),
+          ...salesEntries.map((s) => ({ ...s, kind: "SALES" as const })),
+        ].sort((a, b) => a.date.localeCompare(b.date));
+        const chartMax = Math.max(100, ...timelinePts.map((t) => t.rate), Number(masterItem?.avg_cost || 0));
+        return (
+          <div className="fixed inset-0 z-[75] flex items-center justify-center bg-slate-950/60 p-4">
+            <div className="w-full max-w-4xl bg-white rounded-2xl shadow-2xl border border-slate-200 overflow-hidden text-xs">
+              <div className="bg-[#1c1f2e] text-white px-5 py-3 flex items-center justify-between">
+                <div>
+                  <span className="font-bold text-sm">Item Rate, Margin &amp; Consumption Timeline (Alt+H) — {itemHistoryModalName}</span>
+                  {masterItem && (
+                    <div className="text-[11px] text-slate-300 font-mono">
+                      SKU: {masterItem.sku} • Unit: 🔒 {masterItem.unit} • Stock: {stockOnHand} {masterItem.unit} • HSN: {masterItem.hsn_code} ({masterItem.gst_rate}% GST)
+                    </div>
+                  )}
+                </div>
+                <button type="button" onClick={() => setItemHistoryModalName(null)} className="text-slate-300 hover:text-white">
+                  <X className="h-4 w-4" />
+                </button>
+              </div>
+              <div className="p-4 space-y-4 max-h-[78vh] overflow-y-auto">
+                {/* KPI & Selling % / Margin / Consumption Graphic Meters */}
+                <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
+                  <div className="rounded-xl border border-amber-200 bg-amber-50 p-2.5">
+                    <div className="text-[10px] font-bold uppercase text-amber-700">Avg Purchase Cost</div>
+                    <div className="text-base font-extrabold font-mono text-slate-900">₹{formatInr(avgPurch)}</div>
+                    <div className="text-[10px] text-slate-600">{purchEntries.length} Purchase Bills</div>
+                  </div>
+                  <div className="rounded-xl border border-emerald-200 bg-emerald-50 p-2.5">
+                    <div className="text-[10px] font-bold uppercase text-emerald-700">Avg Selling Rate</div>
+                    <div className="text-base font-extrabold font-mono text-slate-900">₹{formatInr(avgSale)}</div>
+                    <div className="text-[10px] text-slate-600">{salesEntries.length} Sales Bills</div>
+                  </div>
+                  <div className="rounded-xl border border-indigo-200 bg-indigo-50 p-2.5">
+                    <div className="text-[10px] font-bold uppercase text-[#4c3cce]">Selling Margin &amp; Mix</div>
+                    <div className="text-base font-extrabold font-mono text-[#4c3cce]">
+                      {marginPct >= 0 ? "+" : ""}{marginPct.toFixed(1)}%
+                    </div>
+                    <div className="mt-1 h-1.5 w-full rounded-full bg-indigo-200 overflow-hidden">
+                      <div className="h-full bg-[#4c3cce]" style={{ width: `${Math.min(100, Math.max(8, sellingSharePct))}%` }} />
+                    </div>
+                    <div className="text-[10px] text-slate-600 mt-0.5">Sale Activity: {sellingSharePct.toFixed(0)}%</div>
+                  </div>
+                  <div className="rounded-xl border border-sky-200 bg-sky-50 p-2.5">
+                    <div className="text-[10px] font-bold uppercase text-sky-700">Consumption / Stock</div>
+                    <div className="text-base font-extrabold font-mono text-sky-900">{consumptionPct.toFixed(0)}% Out</div>
+                    <div className="mt-1 h-1.5 w-full rounded-full bg-sky-200 overflow-hidden">
+                      <div className="h-full bg-sky-600" style={{ width: `${Math.min(100, Math.max(5, consumptionPct))}%` }} />
+                    </div>
+                    <div className="text-[10px] text-slate-600 mt-0.5">Balance: {stockOnHand} {masterItem?.unit || "pcs"}</div>
+                  </div>
+                </div>
+
+                {/* Graphic Timeline SVG Chart: Purchase Cost vs Selling Price over Time */}
+                <div className="rounded-xl border border-slate-200 bg-slate-50 p-3 space-y-2">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <span className="font-bold text-slate-800">
+                      Price &amp; Consumption Timeline Chart (Sales ₹ vs Purchasing Cost ₹)
+                    </span>
+                    <div className="flex items-center gap-3 text-[10px] font-semibold">
+                      <span className="inline-flex items-center gap-1 text-emerald-700">
+                        <span className="h-2.5 w-2.5 rounded-full bg-emerald-600" /> Selling Price
+                      </span>
+                      <span className="inline-flex items-center gap-1 text-amber-700">
+                        <span className="h-2.5 w-2.5 rounded-full bg-amber-500" /> Purchase Cost
+                      </span>
+                    </div>
+                  </div>
+                  {timelinePts.length > 0 ? (
+                    <svg viewBox="0 0 640 165" className="w-full h-40 bg-white rounded-lg border border-slate-200">
+                      {[0.25, 0.5, 0.75].map((ratio) => (
+                        <line
+                          key={ratio}
+                          x1="40"
+                          y1={135 - ratio * 110}
+                          x2="620"
+                          y2={135 - ratio * 110}
+                          stroke="#e2e8f0"
+                          strokeDasharray="3 3"
+                        />
+                      ))}
+                      {timelinePts.map((pt, idx) => {
+                        const x =
+                          timelinePts.length === 1
+                            ? 320
+                            : 55 + (idx * 550) / Math.max(1, timelinePts.length - 1);
+                        const y = 135 - (pt.rate / chartMax) * 110;
+                        const barColor = pt.kind === "SALES" ? "#059669" : "#d97706";
+                        return (
+                          <g key={`${pt.voucherNo}_${idx}`}>
+                            <rect
+                              x={x - 6}
+                              y={y}
+                              width="12"
+                              height={Math.max(2, 135 - y)}
+                              rx="3"
+                              fill={barColor}
+                              fillOpacity="0.22"
+                            />
+                            <circle cx={x} cy={y} r="4.5" fill={barColor} />
+                            <text x={x} y={Math.max(14, y - 8)} textAnchor="middle" fontSize="8.5" fontWeight="700" fill={barColor}>
+                              ₹{Math.round(pt.rate)}
+                            </text>
+                            <text x={x} y="152" textAnchor="middle" fontSize="8" fill="#64748b">
+                              {pt.date.slice(5)}
+                            </text>
+                          </g>
+                        );
+                      })}
+                    </svg>
+                  ) : (
+                    <div className="rounded-lg border border-dashed border-slate-300 bg-white py-6 text-center text-slate-400">
+                      Post Sales or Purchase bills with this item to visualize its price &amp; consumption timeline.
+                    </div>
+                  )}
+                </div>
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                  <div className="rounded-xl border border-emerald-200 bg-emerald-50/40 p-3 space-y-2">
+                    <div className="font-bold text-emerald-900">
+                      Sales Rate History ({salesEntries.length} Bills) • Last: {salesEntries[0] ? `₹${salesEntries[0].rate}` : "—"}
+                    </div>
+                    <div className="max-h-40 overflow-y-auto space-y-1">
+                      {salesEntries.map((s, idx) => (
+                        <div key={idx} className="flex justify-between rounded bg-white px-2 py-1 border border-emerald-100">
+                          <span>{s.date} • {s.voucherNo} ({s.partyName})</span>
+                          <strong className="font-mono text-emerald-700">₹{formatInr(s.rate)}</strong>
+                        </div>
+                      ))}
+                      {salesEntries.length === 0 && <div className="text-slate-400">No sales entries recorded yet.</div>}
+                    </div>
+                  </div>
+                  <div className="rounded-xl border border-amber-200 bg-amber-50/40 p-3 space-y-2">
+                    <div className="font-bold text-amber-900">
+                      Purchase Rate History ({purchEntries.length} Bills) • Last: {purchEntries[0] ? `₹${purchEntries[0].rate}` : "—"}
+                    </div>
+                    <div className="max-h-40 overflow-y-auto space-y-1">
+                      {purchEntries.map((p, idx) => (
+                        <div key={idx} className="flex justify-between rounded bg-white px-2 py-1 border border-amber-100">
+                          <span>{p.date} • {p.voucherNo} ({p.partyName})</span>
+                          <strong className="font-mono text-amber-700">₹{formatInr(p.rate)}</strong>
+                        </div>
+                      ))}
+                      {purchEntries.length === 0 && <div className="text-slate-400">No purchase entries recorded yet.</div>}
+                    </div>
+                  </div>
+                </div>
+                {masterItem && (
+                  <div className="rounded-xl border border-indigo-200 bg-indigo-50/30 p-3 grid grid-cols-1 sm:grid-cols-3 gap-2 font-mono text-[11px]">
+                    <div>
+                      <span className="font-sans font-bold text-slate-600 block mb-0.5">Standard Rate Periods</span>
+                      {rateHist.length ? rateHist.map((r, i) => <div key={i}>{r.effectiveFrom}{r.effectiveTo ? `→${r.effectiveTo}` : ""}: ₹{r.rate}</div>) : `Default: ₹${masterItem.avg_cost}`}
+                    </div>
+                    <div>
+                      <span className="font-sans font-bold text-slate-600 block mb-0.5">GST Rate History</span>
+                      {gstHist.length ? gstHist.map((g, i) => <div key={i}>{g.effectiveFrom}: {g.gstRate}%</div>) : `${masterItem.gst_rate}%`}
+                    </div>
+                    <div>
+                      <span className="font-sans font-bold text-slate-600 block mb-0.5">HSN Code History</span>
+                      {hsnHist.length ? hsnHist.map((h, i) => <div key={i}>{h.effectiveFrom}: {h.hsnCode}</div>) : masterItem.hsn_code}
+                    </div>
+                  </div>
+                )}
+              </div>
+              <div className="bg-slate-50 px-4 py-2.5 border-t flex justify-end">
+                <button
+                  type="button"
+                  onClick={() => setItemHistoryModalName(null)}
+                  className="rounded-lg bg-[#4c3cce] px-4 py-1.5 font-semibold text-white"
+                >
+                  Close (Esc)
+                </button>
+              </div>
+            </div>
+          </div>
+        );
+      })()}
 
       {/* ===================== REDUX SAVE SUCCESSFUL & NEXT WINDOW TRANSITION OVERLAY ===================== */}
       {nextWindowCard && (

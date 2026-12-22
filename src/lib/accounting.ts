@@ -664,6 +664,51 @@ export async function computeFinancialStatements(tenantId: string, entityId?: st
       .toFixed(2)
   );
 
+  const purchaseVouchers = tenantVouchers.filter((v) => v.voucher_type === "PURCHASE");
+  const eligiblePurchases = purchaseVouchers.filter(
+    (v) => Boolean(v.party_gstin && v.party_gstin.trim().length === 15)
+  );
+  const gstr2bEligibleItcTotal = Number(
+    eligiblePurchases.reduce((s, v) => s + Number(v.gst_amount), 0).toFixed(2)
+  );
+  const seenPurchKeys = new Map<string, { voucherNumber: string; gst: number }>();
+  const duplicatePurchaseWarnings: Array<{ voucherNumber: string; partyName: string; gstAmount: number; note: string }> = [];
+  for (const v of purchaseVouchers) {
+    const invKey = (v.supplier_invoice_no || v.voucher_number || "").trim().toLowerCase();
+    const partyKey = (v.party_gstin || v.party_name || "").trim().toLowerCase();
+    const composite = `${partyKey}::${invKey}::${Number(v.taxable_amount).toFixed(2)}`;
+    if (seenPurchKeys.has(composite)) {
+      duplicatePurchaseWarnings.push({
+        voucherNumber: v.voucher_number,
+        partyName: v.party_name || "Vendor",
+        gstAmount: Number(v.gst_amount),
+        note: `Duplicate bill "${invKey}" entered multiple times (${v.supplier_invoice_no ? "Party Bill Match" : "Missing Supplier Bill No"})`,
+      });
+    } else {
+      seenPurchKeys.set(composite, { voucherNumber: v.voucher_number, gst: Number(v.gst_amount) });
+    }
+  }
+  const roundOffVariances = purchaseVouchers
+    .map((v) => {
+      const calcTotal = Number((Number(v.taxable_amount) + Number(v.gst_amount)).toFixed(2));
+      const storedTotal = Number(Number(v.total_amount).toFixed(2));
+      const diff = Number((storedTotal - calcTotal).toFixed(2));
+      return {
+        voucherNumber: v.voucher_number,
+        partyName: v.party_name || "Vendor",
+        calcTotal,
+        storedTotal,
+        diff,
+      };
+    })
+    .filter((x) => Math.abs(x.diff) > 0.01);
+
+  const glBalanceByCode = (code: string) => {
+    const row = trialBalance.find((t) => t.glCode === code);
+    if (!row) return 0;
+    return row.accountGroup === "ASSET" ? row.netBalance : Number((row.totalCredit - row.totalDebit).toFixed(2));
+  };
+
   const gstCompliance = {
     aggregateTurnover: gstSalesTurnover,
     compositionEligible: gstSalesTurnover <= 15000000,
@@ -681,8 +726,12 @@ export async function computeFinancialStatements(tenantId: string, entityId?: st
       fy: "2026-27",
       table4_outwardTaxable: gstSalesTurnover,
       table4_outputTax: outputGstTotal,
-      table6_itcAvailed: inputItcTotal,
-      table9_netTaxPayable: Number(Math.max(0, outputGstTotal - inputItcTotal).toFixed(2)),
+      table6_itcAvailed: gstr2bEligibleItcTotal,
+      table6_booksPurchaseItcGross: inputItcTotal,
+      table6_duplicateItcFlagged: Number(
+        duplicatePurchaseWarnings.reduce((s, d) => s + d.gstAmount, 0).toFixed(2)
+      ),
+      table9_netTaxPayable: Number(Math.max(0, outputGstTotal - gstr2bEligibleItcTotal).toFixed(2)),
     },
     preparedGstr9c: {
       fy: "2026-27",
@@ -696,14 +745,18 @@ export async function computeFinancialStatements(tenantId: string, entityId?: st
       gstr3bOutputDeclared: outputGstTotal,
       gstr1Vs3bDiff: 0,
       booksPurchaseItc: inputItcTotal,
-      gstr2bEligibleItc: inputItcTotal,
-      imsPendingCount: tenantVouchers.filter((v) => v.voucher_type === "PURCHASE" && !v.party_gstin).length,
-      gstr2bVsBooksMismatch: Number(
-        tenantVouchers
-          .filter((v) => v.voucher_type === "PURCHASE" && !v.party_gstin)
-          .reduce((s, v) => s + Number(v.gst_amount), 0)
-          .toFixed(2)
-      ),
+      gstr2bEligibleItc: gstr2bEligibleItcTotal,
+      imsPendingCount: purchaseVouchers.filter((v) => !v.party_gstin).length,
+      gstr2bVsBooksMismatch: Number((inputItcTotal - gstr2bEligibleItcTotal).toFixed(2)),
+      duplicatePurchaseCount: duplicatePurchaseWarnings.length,
+      duplicatePurchaseWarnings,
+      roundOffVariances,
+      electronicLedgersInBooks: {
+        creditLedger_120100: glBalanceByCode("120100"),
+        cashLedger_120200: glBalanceByCode("120200"),
+        imsPending_120300: glBalanceByCode("120300"),
+        liabilityLedger_210100: glBalanceByCode("210100"),
+      },
       rateWiseProjectReport: [0, 5, 12, 18, 28].map((slab) => {
         const slabVouchers = tenantVouchers.filter((v) => {
           const base = Number(v.taxable_amount);

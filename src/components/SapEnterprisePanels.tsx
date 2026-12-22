@@ -251,8 +251,8 @@ export function InventoryPanel({
   const [imageUrl, setImageUrl] = useState("");
   const [unit, setUnit] = useState("PCS");
   const [extraUnitsText, setExtraUnitsText] = useState("KG, CBM");
-  const [openingQty, setOpeningQty] = useState("10");
-  const [unitCost, setUnitCost] = useState("1500");
+  const [openingQty, setOpeningQty] = useState("0");
+  const [unitCost, setUnitCost] = useState("0");
   const [effectiveFrom, setEffectiveFrom] = useState(companyBooksStart);
   const [itemSearchFilter, setItemSearchFilter] = useState("");
   const [hsnSuggestions, setHsnSuggestions] = useState<
@@ -510,9 +510,11 @@ export function InventoryPanel({
           />
           <input
             value={unit}
+            disabled={Boolean(editingItemId)}
             onChange={(e) => setUnit(e.target.value)}
             placeholder="Primary Unit (PCS)"
-            className="rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-white uppercase"
+            title={editingItemId ? "Base unit permanently locked after creation" : "Primary Unit"}
+            className="rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-white uppercase disabled:opacity-60 disabled:cursor-not-allowed"
           />
           <input
             value={extraUnitsText}
@@ -1685,20 +1687,26 @@ export function BankSuspenseAndVerifierPanel({
 }
 
 export function GspEwayConsole({
+  tenantId,
   entityId,
   entityPincode,
   savedEwaySummary,
   onArchiveAuditPack,
+  onRefresh,
   lastS3Url,
 }: {
+  tenantId?: string;
   entityId?: string;
   entityPincode?: string;
   savedEwaySummary?: string;
   onArchiveAuditPack: () => Promise<void>;
+  onRefresh?: () => Promise<void>;
   lastS3Url: string | null;
 }) {
+  const dispatch = useAppDispatch();
   const [supplyType, setSupplyType] = useState<"O" | "I">("O");
   const [subSupplyType, setSubSupplyType] = useState("1");
+  const [transactionType, setTransactionType] = useState<"1" | "2" | "3" | "4">("1");
   const [vehicleNo, setVehicleNo] = useState("MH01GC1234");
   const [cargoWeightKg, setCargoWeightKg] = useState("12000");
   const [fromPincode, setFromPincode] = useState(normalizePincode(entityPincode) || "400001");
@@ -1709,9 +1717,89 @@ export function GspEwayConsole({
   const [itemName, setItemName] = useState("Industrial Equipment");
   const [hsnCode, setHsnCode] = useState("8479");
   const [retPeriod, setRetPeriod] = useState("112026");
+  const [iffMode, setIffMode] = useState(false);
   const [vehicleHint, setVehicleHint] = useState<string | null>(null);
   const [gspResult, setGspResult] = useState<Record<string, unknown> | null>(null);
+  const [importKind, setImportKind] = useState<
+    | "GSTR1"
+    | "GSTR2A"
+    | "GSTR2B"
+    | "GSTR3B"
+    | "CREDIT_LEDGER"
+    | "CASH_LEDGER"
+    | "LIABILITY_LEDGER"
+    | "PAYMENT_DETAILS"
+  >("GSTR2B");
+  const [importJsonText, setImportJsonText] = useState("");
+  const [postMissingToBooks, setPostMissingToBooks] = useState(true);
+  const [importReport, setImportReport] = useState<Record<string, unknown> | null>(null);
   const [busy, setBusy] = useState(false);
+
+  async function handleDownloadGstJson(kind: "gstr1" | "gstr2a" | "gstr2b" | "gstr3b") {
+    if (!tenantId) return;
+    setBusy(true);
+    try {
+      const res = await fetch(
+        `/api/accounting/reports?tenantId=${encodeURIComponent(tenantId)}${
+          entityId ? `&entityId=${encodeURIComponent(entityId)}` : ""
+        }&retPeriod=${encodeURIComponent(retPeriod || "122026")}${iffMode ? "&iff=true" : ""}`
+      );
+      const json = await res.json();
+      const targetPayload = json[kind];
+      if (!res.ok || !targetPayload) return;
+      const blob = new Blob([JSON.stringify(targetPayload, null, 2)], { type: "application/json" });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      const suffix = kind === "gstr1" && iffMode ? "GSTR1_IFF" : kind.toUpperCase();
+      a.download = `${json.gstr1?.gstin || "GST"}_${suffix}_${retPeriod || "122026"}.json`;
+      a.click();
+      URL.revokeObjectURL(url);
+      dispatch(
+        notifySaveSuccess({
+          kind: "GENERAL",
+          title: `Generated & Downloaded ${suffix} JSON (${retPeriod}) ✓`,
+          subtitle: `Ready for GSTN Portal / IMS reconciliation`,
+          nextStepLabel: "Portal-Ready JSON Generated",
+        })
+      );
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function handleRunGstImport() {
+    if (!tenantId || !entityId || !importJsonText.trim()) return;
+    setBusy(true);
+    try {
+      const res = await fetch("/api/gst/import", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          tenantId,
+          entityId,
+          importType: importKind,
+          postMissingToBooks,
+          payload: importJsonText,
+        }),
+      });
+      const json = await res.json();
+      setImportReport(json);
+      if (res.ok && json.ok) {
+        dispatch(
+          notifySaveSuccess({
+            kind: "LEDGER",
+            title: `${importKind} Matched & Imported ✓`,
+            subtitle: `Matched: ${json.report?.matchedCount ?? 0} • Imported: ${json.report?.importedVouchersCount ?? 0} • Mismatches: ${json.report?.mismatchCount ?? 0}`,
+            nextStepLabel: "Check GSTR-9/9C & Electronic Ledgers Below",
+          })
+        );
+        await onRefresh?.();
+      }
+    } finally {
+      setBusy(false);
+    }
+  }
 
   async function calculateDistance(recalculate = true) {
     if (!isValidIndianPincode(fromPincode) || !isValidIndianPincode(toPincode)) {
@@ -1781,6 +1869,7 @@ export function GspEwayConsole({
           testMode: true,
           supplyType,
           subSupplyType,
+          transactionType: Number(transactionType),
           vehicleNo,
           fromPincode: normalizePincode(fromPincode),
           toPincode: normalizePincode(toPincode),
@@ -1848,6 +1937,17 @@ export function GspEwayConsole({
           <option value="3">Sub-Type 3: Export</option>
           <option value="4">Sub-Type 4: Job Work</option>
           <option value="9">Sub-Type 9: SKD / CKD / Lots</option>
+        </select>
+        <select
+          value={transactionType}
+          onChange={(e) => setTransactionType(e.target.value as "1" | "2" | "3" | "4")}
+          className="rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-white"
+          title="All 4 NIC E-Way Bill Transaction Type Combinations"
+        >
+          <option value="1">1: Regular</option>
+          <option value="2">2: Bill-To &amp; Ship-To</option>
+          <option value="3">3: Bill-From &amp; Dispatch-From</option>
+          <option value="4">4: Combined (Dispatch + Ship-To)</option>
         </select>
         <div className="flex gap-1.5">
           <input
@@ -1942,7 +2042,10 @@ export function GspEwayConsole({
 
       <div className="flex flex-wrap gap-2 text-xs">
         <button type="button" disabled={busy} onClick={() => runGsp("ewaybill_generate")} className="rounded bg-emerald-500 px-3 py-1.5 font-semibold text-slate-950">
-          Generate E-Way Bill
+          Generate E-Way Bill ({supplyType === "I" ? "Purchase" : "Sales"})
+        </button>
+        <button type="button" disabled={busy} onClick={() => runGsp("einvoice_generate")} className="rounded bg-indigo-500 px-3 py-1.5 font-semibold text-white">
+          Generate E-Invoice (IRN)
         </button>
         <button type="button" disabled={busy} onClick={() => runGsp("ewaybill_extend")} className="rounded bg-amber-500/20 border border-amber-500/40 px-3 py-1.5 text-amber-200">
           Extend EWB Date
@@ -1965,8 +2068,32 @@ export function GspEwayConsole({
           className="w-24 rounded border border-slate-700 bg-slate-950 px-2 py-1 text-white font-mono"
           title="Return Period MMYYYY"
         />
-        <button type="button" disabled={busy} onClick={() => runGsp("gstr1_save")} className="rounded bg-sky-500/20 border border-sky-500/40 px-3 py-1.5 text-sky-200">
-          GSTR-1 Save
+        <label className="inline-flex items-center gap-1 rounded border border-slate-700 bg-slate-950 px-2 py-1 text-[11px] text-amber-200 cursor-pointer">
+          <input
+            type="checkbox"
+            checked={iffMode}
+            onChange={(e) => setIffMode(e.target.checked)}
+            className="accent-amber-400"
+          />
+          GSTR-1 IFF Mode (QRMP)
+        </label>
+        <button type="button" disabled={busy} onClick={() => handleDownloadGstJson("gstr1")} className="rounded bg-emerald-600/30 border border-emerald-400/50 px-3 py-1.5 text-emerald-200 font-semibold">
+          {iffMode ? "Generate IFF JSON ↓" : "Download GSTR-1 JSON ↓"}
+        </button>
+        <button type="button" disabled={busy} onClick={() => handleDownloadGstJson("gstr2a")} className="rounded bg-emerald-600/20 border border-emerald-400/40 px-2.5 py-1.5 text-emerald-200">
+          GSTR-2A / IMS ↓
+        </button>
+        <button type="button" disabled={busy} onClick={() => handleDownloadGstJson("gstr2b")} className="rounded bg-emerald-600/20 border border-emerald-400/40 px-2.5 py-1.5 text-emerald-200 font-semibold">
+          Generate GSTR-2B ↓
+        </button>
+        <button type="button" disabled={busy} onClick={() => handleDownloadGstJson("gstr3b")} className="rounded bg-emerald-600/20 border border-emerald-400/40 px-2.5 py-1.5 text-emerald-200">
+          GSTR-3B JSON ↓
+        </button>
+        <button type="button" disabled={busy} onClick={() => runGsp("gstr1_save", { iffMode })} className="rounded bg-sky-500/20 border border-sky-500/40 px-3 py-1.5 text-sky-200">
+          {iffMode ? "GSTR-1 IFF Save" : "GSTR-1 Save"}
+        </button>
+        <button type="button" disabled={busy} onClick={() => runGsp("gstr1_file", { iffMode })} className="rounded bg-sky-600 px-3 py-1.5 font-semibold text-white">
+          Direct File GSTR-1
         </button>
         <button type="button" disabled={busy} onClick={() => runGsp("gstr2a_fetch")} className="rounded bg-sky-500/20 border border-sky-500/40 px-3 py-1.5 text-sky-200">
           GSTR-2A Fetch
@@ -1977,6 +2104,73 @@ export function GspEwayConsole({
         <button type="button" disabled={busy} onClick={() => runGsp("gstr3b_save")} className="rounded bg-sky-500/20 border border-sky-500/40 px-3 py-1.5 text-sky-200">
           GSTR-3B Save
         </button>
+        <button type="button" disabled={busy} onClick={() => runGsp("gstr3b_file")} className="rounded bg-sky-600 px-3 py-1.5 font-semibold text-white">
+          Direct File GSTR-3B
+        </button>
+      </div>
+
+      {/* GST Portal JSON & Electronic Ledgers Importer */}
+      <div className="rounded-lg border border-slate-700 bg-slate-950 p-3.5 space-y-2.5 text-xs">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="font-semibold text-emerald-300">
+            Import GST Portal Data &amp; Electronic Ledgers into Books (GSTR-1/2A/2B/3B, Credit/Cash/Liability Ledger &amp; PMT-06)
+          </div>
+          <label className="inline-flex items-center gap-1.5 text-[11px] text-slate-300 cursor-pointer">
+            <input
+              type="checkbox"
+              checked={postMissingToBooks}
+              onChange={(e) => setPostMissingToBooks(e.target.checked)}
+              className="accent-emerald-500"
+            />
+            Post Missing Entries / Ledger Sync to Books
+          </label>
+        </div>
+        <div className="flex flex-wrap items-center gap-2">
+          <select
+            value={importKind}
+            onChange={(e) => setImportKind(e.target.value as typeof importKind)}
+            className="rounded border border-slate-700 bg-slate-900 px-2.5 py-1.5 text-white font-semibold"
+          >
+            <option value="GSTR1">GSTR-1 (Sales Outward JSON)</option>
+            <option value="GSTR2B">GSTR-2B (ITC Auto-Drafted JSON)</option>
+            <option value="GSTR2A">GSTR-2A (Supplier Purchases JSON)</option>
+            <option value="GSTR3B">GSTR-3B (Monthly Summary JSON)</option>
+            <option value="CREDIT_LEDGER">Electronic Credit Ledger (ITC)</option>
+            <option value="CASH_LEDGER">Electronic Cash Ledger</option>
+            <option value="LIABILITY_LEDGER">Electronic Liability / Debit Ledger</option>
+            <option value="PAYMENT_DETAILS">Payment / Challan Details (PMT-06)</option>
+          </select>
+          <input
+            type="file"
+            accept=".json,application/json"
+            onChange={(e) => {
+              const file = e.target.files?.[0];
+              if (!file) return;
+              void file.text().then((txt) => setImportJsonText(txt));
+            }}
+            className="text-[11px] text-slate-300 file:mr-2 file:rounded file:border-0 file:bg-slate-800 file:px-2.5 file:py-1 file:text-xs file:text-white"
+          />
+          <button
+            type="button"
+            disabled={busy || !importJsonText.trim() || !tenantId || !entityId}
+            onClick={handleRunGstImport}
+            className="rounded bg-emerald-500 px-3 py-1.5 font-semibold text-slate-950 disabled:opacity-50"
+          >
+            {busy ? "Processing..." : "Match & Import into Books"}
+          </button>
+        </div>
+        <textarea
+          rows={3}
+          value={importJsonText}
+          onChange={(e) => setImportJsonText(e.target.value)}
+          placeholder='Paste GST Portal JSON here (or upload .json file above), e.g. {"b2b": [...]} or {"igst": 12000, "cgst": 6000, "sgst": 6000, "cin": "PMT06..."}'
+          className="w-full rounded border border-slate-800 bg-slate-900 px-2.5 py-1.5 font-mono text-[11px] text-slate-200"
+        />
+        {importReport && (
+          <pre className="max-h-56 overflow-auto rounded border border-emerald-500/30 bg-slate-900 p-2.5 text-[11px] text-emerald-200">
+            {JSON.stringify(importReport, null, 2)}
+          </pre>
+        )}
       </div>
 
       {gspResult && (
@@ -2007,6 +2201,11 @@ export function EntityModulesConfigCard({
   const [tan, setTan] = useState(entity.tan_number ?? "");
   const [branchAddress, setBranchAddress] = useState(entity.address ?? "");
   const [branchPincode, setBranchPincode] = useState(entity.pincode ?? "");
+  const [fyStart, setFyStart] = useState(entity.financial_year_start || "2026-04-01");
+  const [fyEnd, setFyEnd] = useState(entity.financial_year_end || "2027-03-31");
+  const [booksFrom, setBooksFrom] = useState(
+    entity.books_beginning_from || entity.financial_year_start || "2026-04-01"
+  );
   const [ewayUser, setEwayUser] = useState(entity.eway_username ?? "");
   const [ewayApiKey, setEwayApiKey] = useState("");
   const [ewayPassword, setEwayPassword] = useState("");
@@ -2028,6 +2227,10 @@ export function EntityModulesConfigCard({
           tanNumber: tan,
           address: branchAddress,
           pincode: branchPincode,
+          financialYearStart: fyStart,
+          financialYearEnd: fyEnd,
+          booksBeginningFrom: booksFrom,
+          syncLedgersEffectiveFrom: true,
           ewayUsername: ewayUser,
           ...(ewayApiKey.trim() ? { ewayApiKey } : {}),
           ...(ewayPassword.trim() ? { ewayPassword } : {}),
@@ -2079,6 +2282,38 @@ export function EntityModulesConfigCard({
         >
           {busy ? "Saving..." : "Save Modules & Credentials"}
         </button>
+      </div>
+
+      <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 text-xs pt-1">
+        <div>
+          <label className="block text-[10px] text-slate-400 mb-0.5">Financial Year Begins</label>
+          <input
+            type="date"
+            value={fyStart}
+            onChange={(e) => setFyStart(e.target.value)}
+            className="w-full rounded border border-slate-700 bg-slate-900 px-2.5 py-1 text-white font-mono"
+          />
+        </div>
+        <div>
+          <label className="block text-[10px] text-slate-400 mb-0.5">Yearly Books Close (FY End)</label>
+          <input
+            type="date"
+            value={fyEnd}
+            onChange={(e) => setFyEnd(e.target.value)}
+            className="w-full rounded border border-slate-700 bg-slate-900 px-2.5 py-1 text-white font-mono"
+          />
+        </div>
+        <div>
+          <label className="block text-[10px] text-emerald-300 font-semibold mb-0.5">
+            Books Starting Date (Commencement)
+          </label>
+          <input
+            type="date"
+            value={booksFrom}
+            onChange={(e) => setBooksFrom(e.target.value)}
+            className="w-full rounded border border-emerald-500/40 bg-slate-900 px-2.5 py-1 text-white font-mono"
+          />
+        </div>
       </div>
 
       <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">

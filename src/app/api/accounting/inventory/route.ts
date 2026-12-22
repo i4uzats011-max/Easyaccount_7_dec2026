@@ -19,6 +19,16 @@ const createItemSchema = z.object({
   extraUnits: z.array(z.string().min(1).max(12)).optional().default([]),
   openingQty: z.number().min(0).default(0),
   unitCost: z.number().min(0).default(0),
+  rateSchedule: z
+    .array(
+      z.object({
+        effectiveFrom: z.string(),
+        effectiveTo: z.string().optional(),
+        periodLabel: z.string().optional(),
+        rate: z.number().min(0),
+      })
+    )
+    .optional(),
   reorderLevel: z.number().min(0).default(5),
   effectiveFrom: z.string().regex(/^(\d{4}-\d{2}-\d{2})?$/).optional().default(""),
 });
@@ -103,9 +113,23 @@ export async function POST(request: Request) {
           extra_units: JSON.stringify(cleanExtra),
           qty_on_hand: d.openingQty.toFixed(2),
           avg_cost: d.unitCost.toFixed(2),
-          rate_history: JSON.stringify([
-            { effectiveFrom: initialEffectiveFrom, rate: Number(d.unitCost.toFixed(2)), source: "initial" },
-          ]),
+          rate_history: JSON.stringify(
+            d.rateSchedule && d.rateSchedule.length > 0
+              ? d.rateSchedule.map((r) => ({
+                  effectiveFrom: r.effectiveFrom || initialEffectiveFrom,
+                  ...(r.effectiveTo ? { effectiveTo: r.effectiveTo } : {}),
+                  ...(r.periodLabel ? { periodLabel: r.periodLabel } : {}),
+                  rate: Number(Number(r.rate || 0).toFixed(2)),
+                  source: "standard",
+                }))
+              : [
+                  {
+                    effectiveFrom: initialEffectiveFrom,
+                    rate: Number(d.unitCost.toFixed(2)),
+                    source: "initial",
+                  },
+                ]
+          ),
           reorder_level: d.reorderLevel.toFixed(2),
           effective_from: initialEffectiveFrom,
         })
@@ -223,6 +247,12 @@ export async function PATCH(request: Request) {
     extraUnits?: string[];
     qtyOnHand?: number;
     unitCost?: number;
+    rateSchedule?: Array<{
+      effectiveFrom: string;
+      effectiveTo?: string;
+      periodLabel?: string;
+      rate: number;
+    }>;
     reorderLevel?: number;
     effectiveFrom?: string;
   } | null;
@@ -261,7 +291,17 @@ export async function PATCH(request: Request) {
   if (typeof body.name === "string" && body.name.trim()) updates.name = body.name.trim();
   if (typeof body.description === "string") updates.description = body.description;
   if (typeof body.imageUrl === "string") updates.image_url = body.imageUrl;
-  if (typeof body.unit === "string" && body.unit.trim()) updates.unit = body.unit.trim().toUpperCase();
+  if (typeof body.unit === "string" && body.unit.trim()) {
+    const requestedUnit = body.unit.trim().toUpperCase();
+    if (requestedUnit !== item.unit.toUpperCase()) {
+      return NextResponse.json(
+        {
+          error: `Unit "${item.unit}" is permanently locked after item creation and cannot be changed to "${requestedUnit}".`,
+        },
+        { status: 400 }
+      );
+    }
+  }
   if (Array.isArray(body.extraUnits)) {
     const baseUnit = (updates.unit ?? item.unit).toUpperCase();
     const cleanExtra = Array.from(
@@ -308,7 +348,22 @@ export async function PATCH(request: Request) {
     }
   }
 
-  if (typeof body.unitCost === "number" && Number.isFinite(body.unitCost)) {
+  if (Array.isArray(body.rateSchedule) && body.rateSchedule.length > 0) {
+    const cleaned = body.rateSchedule
+      .filter((r) => Boolean(r.effectiveFrom))
+      .map((r) => ({
+        effectiveFrom: r.effectiveFrom,
+        ...(r.effectiveTo ? { effectiveTo: r.effectiveTo } : {}),
+        ...(r.periodLabel ? { periodLabel: r.periodLabel } : {}),
+        rate: Number(Math.max(0, Number(r.rate) || 0).toFixed(2)),
+        source: "standard",
+      }))
+      .sort((a, b) => a.effectiveFrom.localeCompare(b.effectiveFrom));
+    if (cleaned.length > 0) {
+      updates.rate_history = JSON.stringify(cleaned);
+      updates.avg_cost = Number(cleaned[cleaned.length - 1].rate).toFixed(2);
+    }
+  } else if (typeof body.unitCost === "number" && Number.isFinite(body.unitCost)) {
     const nextCost = Number(Math.max(0, body.unitCost).toFixed(2));
     const prevCost = Number(item.avg_cost || 0);
     updates.avg_cost = nextCost.toFixed(2);

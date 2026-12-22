@@ -328,13 +328,27 @@ export async function POST(request: Request) {
     }
 
     case "gstr1_save":
-    case "gstr3b_save": {
-      const endpoint = body.action === "gstr1_save" ? "/v1/gstr1/save" : "/v1/gstr3b/save";
+    case "gstr3b_save":
+    case "gstr1_file":
+    case "gstr3b_file": {
+      const endpoint =
+        body.action === "gstr1_save"
+          ? "/v1/gstr1/save"
+          : body.action === "gstr1_file"
+            ? "/v1/gstr1/file"
+            : body.action === "gstr3b_save"
+              ? "/v1/gstr3b/save"
+              : "/v1/gstr3b/file";
       const retPeriod = String(body.retPeriod ?? body.returnPeriod ?? "122026");
       const reqBody: Record<string, unknown> = {
         gstin: effectiveGstin,
+        gstin_username: effectiveUser,
         ret_period: retPeriod,
         payload: body.payload ?? {},
+        ...(body.iffMode ? { mode: "IFF" } : {}),
+        ...(body.action.endsWith("_file")
+          ? { filing_mode: String(body.filingMode ?? "EVC"), pan: String(body.pan ?? effectiveGstin.slice(2, 12)) }
+          : {}),
         test_mode: testMode,
       };
       if (body.action === "gstr1_save") {
@@ -381,6 +395,115 @@ export async function POST(request: Request) {
       return NextResponse.json(
         { action: body.action, usedSavedCredentials, gspResponse: res.data, status: res.status },
         { status: res.ok ? 200 : res.status }
+      );
+    }
+
+    case "einvoice_generate": {
+      const taxableVal = Number(body.taxableAmount ?? body.taxableValue ?? 10000);
+      const gstRate = Number(body.gstRate ?? 18);
+      const isInterState =
+        String(body.fromStateCode ?? effectiveGstin.slice(0, 2)) !==
+        String(body.toStateCode ?? String(body.toGstin ?? effectiveGstin).slice(0, 2));
+      const gstAmt = Number(((taxableVal * gstRate) / 100).toFixed(2));
+      const cgstAmt = isInterState ? 0 : Number((gstAmt / 2).toFixed(2));
+      const sgstAmt = isInterState ? 0 : Number((gstAmt / 2).toFixed(2));
+      const igstAmt = isInterState ? gstAmt : 0;
+      const totInvVal = Number(Number(body.totInvValue ?? taxableVal + gstAmt).toFixed(2));
+      const eInvFromPin = normalizePincode(body.fromPincode as string | number | undefined) || savedEntityPincode || "110001";
+      const eInvPayload = {
+        Version: "1.1",
+        TranDtls: {
+          TaxSch: "GST",
+          SupTyp: body.supplyType === "EXP" ? "EXPWOP" : "B2B",
+          RegRev: body.isRcm ? "Y" : "N",
+          IgstOnIntra: "N",
+        },
+        DocDtls: {
+          Typ: "INV",
+          No: String(body.docNo ?? `INV-${Date.now().toString().slice(-5)}`),
+          Dt: String(body.docDate ?? "06/12/2026"),
+        },
+        SellerDtls: {
+          Gstin: effectiveGstin,
+          LglNm: String(body.fromTrdName ?? "Seller Business"),
+          Addr1: String(body.fromAddr1 ?? savedEntityAddress ?? "Main Street"),
+          Loc: String(body.fromPlace ?? "Delhi"),
+          Pin: Number(eInvFromPin),
+          Stcd: String(body.fromStateCode ?? effectiveGstin.slice(0, 2) ?? "07"),
+        },
+        BuyerDtls: {
+          Gstin: String(body.toGstin ?? effectiveGstin),
+          LglNm: String(body.toTrdName ?? "Buyer Business"),
+          Pos: String(body.toStateCode ?? String(body.toGstin ?? effectiveGstin).slice(0, 2) ?? "07"),
+          Addr1: String(body.toAddr1 ?? "Buyer Address"),
+          Loc: String(body.toPlace ?? "Delhi"),
+          Pin: Number(normalizePincode(body.toPincode as string | number | undefined) || 110001),
+          Stcd: String(body.toStateCode ?? String(body.toGstin ?? effectiveGstin).slice(0, 2) ?? "07"),
+        },
+        ItemList: Array.isArray(body.itemList) && body.itemList.length > 0
+          ? body.itemList
+          : [
+              {
+                SlNo: "1",
+                PrdDesc: String(body.itemName ?? "Goods / Services"),
+                IsServc: "N",
+                HsnCd: String(body.hsnCode ?? "8471"),
+                Qty: Number(body.quantity ?? 1),
+                Unit: String(body.unit ?? "NOS").toUpperCase().slice(0, 3),
+                UnitPrice: taxableVal,
+                TotAmt: taxableVal,
+                AssAmt: taxableVal,
+                GstRt: gstRate,
+                IgstAmt: igstAmt,
+                CgstAmt: cgstAmt,
+                SgstAmt: sgstAmt,
+                TotItemVal: totInvVal,
+              },
+            ],
+        ValDtls: {
+          AssVal: taxableVal,
+          CgstVal: cgstAmt,
+          SgstVal: sgstAmt,
+          IgstVal: igstAmt,
+          TotInvVal: totInvVal,
+        },
+      };
+
+      const res = await callGstinApi(
+        "/v1/einvoice/generate",
+        "POST",
+        {
+          gstin: effectiveGstin,
+          gstin_username: effectiveUser,
+          password: effectivePass,
+          payload: eInvPayload,
+          test_mode: testMode,
+        },
+        effectiveApiKey
+      );
+      const rData = (res.data as Record<string, unknown>) ?? {};
+      const rInner = (rData.data as Record<string, unknown>) ?? (rData.result as Record<string, unknown>) ?? {};
+      const irnNo =
+        String(
+          rData.Irn ??
+            rData.irn ??
+            rInner.Irn ??
+            rInner.irn ??
+            (testMode ? `IRN${crypto.randomUUID().replace(/-/g, "").slice(0, 24).toUpperCase()}` : "")
+        ) || undefined;
+
+      return NextResponse.json(
+        {
+          action: body.action,
+          usedSavedCredentials,
+          irnNo,
+          ackNo: String(rInner.AckNo ?? rData.AckNo ?? (testMode ? `ACK-${Date.now().toString().slice(-10)}` : "")),
+          ackDt: String(rInner.AckDt ?? rData.AckDt ?? new Date().toISOString()),
+          eInvPayload,
+          gspResponse: res.data,
+          status: res.ok ? 200 : res.status,
+        },
+        { status: res.ok || testMode ? 200 : res.status }
       );
     }
 

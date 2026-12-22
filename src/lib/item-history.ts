@@ -10,6 +10,8 @@ export interface HsnHistoryEntry {
 
 export interface RateHistoryEntry {
   effectiveFrom: string;
+  effectiveTo?: string;
+  periodLabel?: string;
   rate: number;
   source?: string;
 }
@@ -24,7 +26,9 @@ export function parseHistoryArray<T>(raw: string | null | undefined): T[] {
   }
 }
 
-export function resolveEffectiveEntry<T extends { effectiveFrom: string }>(
+export function resolveEffectiveEntry<
+  T extends { effectiveFrom: string; effectiveTo?: string }
+>(
   history: T[],
   asOfDate: string,
   fallback: T
@@ -38,13 +42,17 @@ export function resolveEffectiveEntry<T extends { effectiveFrom: string }>(
   const target = /^\d{4}-\d{2}-\d{2}$/.test(asOfDate) ? asOfDate : "";
   if (!target) return sorted[sorted.length - 1];
 
-  let matched: T | null = null;
+  // Prefer explicit bounded period match (effectiveFrom <= target <= effectiveTo)
+  let boundedMatch: T | null = null;
+  let openMatch: T | null = null;
   for (const entry of sorted) {
     if (entry.effectiveFrom <= target) {
-      matched = entry;
-    } else {
-      break;
+      if (entry.effectiveTo && target <= entry.effectiveTo) {
+        boundedMatch = entry;
+      } else if (!entry.effectiveTo) {
+        openMatch = entry;
+      }
     }
   }
-  return matched ?? sorted[0] ?? fallback;
+  return boundedMatch ?? openMatch ?? sorted[sorted.length - 1] ?? fallback;
 }

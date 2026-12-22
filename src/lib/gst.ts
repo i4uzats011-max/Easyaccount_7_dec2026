@@ -419,8 +419,10 @@ export function buildGstReturnsPack(input: {
     eway_bill_no: string | null;
   }>;
   retPeriod?: string;
+  iffMode?: boolean;
 }) {
   const fp = input.retPeriod ?? "122026";
+  const isIff = Boolean(input.iffMode);
   const gstins = input.gstEntities.map((e) => e.gstin).filter((g): g is string => Boolean(g));
   const primaryGstin = gstins[0] ?? "00AAAAA0000A1ZT";
   const entityGstinMap = new Map(input.gstEntities.map((e) => [e.id, e.gstin]));
@@ -496,38 +498,61 @@ export function buildGstReturnsPack(input: {
   const firstInv = gstSales[0]?.voucher_number ?? "NONE";
   const lastInv = gstSales[gstSales.length - 1]?.voucher_number ?? "NONE";
 
-  const gstr1 = {
-    gstin: primaryGstin,
-    fp,
-    gt: Number(totalSalesTaxable.toFixed(2)),
-    cur_gt: Number(totalSalesTaxable.toFixed(2)),
-    b2b: Array.from(b2bGroup.entries()).map(([ctin, inv]) => ({ ctin, inv })),
-    b2cl: Array.from(b2clGroup.entries()).map(([pos, inv]) => ({ pos, inv })),
-    b2cs: Array.from(b2csMap.values()),
-    cdnr: [],
-    hsn: { data: Array.from(hsnMap.values()) },
-    doc_issue: {
-      doc_det: [
-        {
-          doc_num: 1,
-          docs: [{ num: 1, from: firstInv, to: lastInv, totnum: gstSales.length, cancel: 0, net_issue: gstSales.length }],
+  const gstr1 = isIff
+    ? {
+        gstin: primaryGstin,
+        fp,
+        mode: "IFF_QRMP_MONTHLY",
+        b2b: Array.from(b2bGroup.entries()).map(([ctin, inv]) => ({ ctin, inv })),
+        cdnr: [],
+        gstins,
+        b2bInvoices: gstSales
+          .filter((v) => Boolean(v.party_gstin))
+          .map((v) => ({
+            inum: v.voucher_number,
+            idt: v.posting_date,
+            ctin: v.party_gstin,
+            val: Number(v.total_amount),
+            txval: Number(v.taxable_amount),
+            gst: Number(v.gst_amount),
+            irn: v.irn_no,
+            ewb: v.eway_bill_no,
+          })),
+        outputTaxTotal,
+      }
+    : {
+        gstin: primaryGstin,
+        fp,
+        mode: "GSTR1_REGULAR",
+        gt: Number(totalSalesTaxable.toFixed(2)),
+        cur_gt: Number(totalSalesTaxable.toFixed(2)),
+        b2b: Array.from(b2bGroup.entries()).map(([ctin, inv]) => ({ ctin, inv })),
+        b2cl: Array.from(b2clGroup.entries()).map(([pos, inv]) => ({ pos, inv })),
+        b2cs: Array.from(b2csMap.values()),
+        cdnr: [],
+        hsn: { data: Array.from(hsnMap.values()) },
+        doc_issue: {
+          doc_det: [
+            {
+              doc_num: 1,
+              docs: [{ num: 1, from: firstInv, to: lastInv, totnum: gstSales.length, cancel: 0, net_issue: gstSales.length }],
+            },
+          ],
         },
-      ],
-    },
-    gstins,
-    b2bInvoices: gstSales.map((v) => ({
-      inum: v.voucher_number,
-      idt: v.posting_date,
-      ctin: v.party_gstin,
-      val: Number(v.total_amount),
-      txval: Number(v.taxable_amount),
-      gst: Number(v.gst_amount),
-      irn: v.irn_no,
-      ewb: v.eway_bill_no,
-    })),
-    outputTaxTotal,
-    inputTaxCreditTotal: Number(gstPurchases.reduce((s, v) => s + Number(v.gst_amount), 0).toFixed(2)),
-  };
+        gstins,
+        b2bInvoices: gstSales.map((v) => ({
+          inum: v.voucher_number,
+          idt: v.posting_date,
+          ctin: v.party_gstin,
+          val: Number(v.total_amount),
+          txval: Number(v.taxable_amount),
+          gst: Number(v.gst_amount),
+          irn: v.irn_no,
+          ewb: v.eway_bill_no,
+        })),
+        outputTaxTotal,
+        inputTaxCreditTotal: Number(gstPurchases.reduce((s, v) => s + Number(v.gst_amount), 0).toFixed(2)),
+      };
 
   // GSTR-2A & GSTR-2B JSON structures from inward purchase register
   const pur2aGroup = new Map<string, Array<Record<string, unknown>>>();

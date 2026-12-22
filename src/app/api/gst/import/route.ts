@@ -1,0 +1,320 @@
+import { NextResponse } from "next/server";
+import { and, eq } from "drizzle-orm";
+import { chartOfAccounts, db, entities, journalLines, vouchers } from "@/db";
+import { ensureFeatureLedgers, ensureTenantAccess } from "@/lib/accounting";
+import { requireSessionUser } from "@/lib/auth/server";
+import { parseEntityFeatures } from "@/lib/features";
+
+type ImportKind =
+  | "GSTR1"
+  | "GSTR2A"
+  | "GSTR2B"
+  | "GSTR3B"
+  | "CREDIT_LEDGER"
+  | "CASH_LEDGER"
+  | "LIABILITY_LEDGER"
+  | "PAYMENT_DETAILS";
+
+function toIsoDate(raw: unknown, fallback: string): string {
+  const s = String(raw ?? "").trim();
+  if (/^\d{4}-\d{2}-\d{2}$/.test(s)) return s;
+  const dmy = s.match(/^(\d{2})[-/](\d{2})[-/](\d{4})$/);
+  if (dmy) return `${dmy[3]}-${dmy[2]}-${dmy[1]}`;
+  return fallback;
+}
+
+function num(val: unknown): number {
+  const n = Number(val ?? 0);
+  return Number.isFinite(n) ? Number(n.toFixed(2)) : 0;
+}
+
+export async function POST(request: Request) {
+  const user = await requireSessionUser();
+  if (!user) return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+
+  const body = (await request.json().catch(() => null)) as {
+    tenantId?: string;
+    entityId?: string;
+    importType?: ImportKind;
+    postMissingToBooks?: boolean;
+    payload?: unknown;
+  } | null;
+
+  if (!body?.tenantId || !body?.entityId || !body?.importType || !body?.payload) {
+    return NextResponse.json(
+      { error: "tenantId, entityId, importType, and GST JSON payload are required" },
+      { status: 400 }
+    );
+  }
+
+  const access = await ensureTenantAccess(body.tenantId, user.id, user.email);
+  if (!access || !access.permissions.canCreate) {
+    return NextResponse.json({ error: "Forbidden" }, { status: 403 });
+  }
+
+  const [entity] = await db
+    .select()
+    .from(entities)
+    .where(and(eq(entities.id, body.entityId), eq(entities.tenant_id, body.tenantId)))
+    .limit(1);
+  if (!entity) return NextResponse.json({ error: "Entity not found" }, { status: 404 });
+
+  const entFlags = parseEntityFeatures(entity.feature_flags, true);
+  await ensureFeatureLedgers(body.tenantId, body.entityId, { ...entFlags, gst: true });
+
+  const accRows = await db
+    .select()
+    .from(chartOfAccounts)
+    .where(and(eq(chartOfAccounts.tenant_id, body.tenantId), eq(chartOfAccounts.entity_id, body.entityId)));
+
+  const accByCode = new Map(accRows.map((a) => [a.gl_code, a]));
+  const salesAcc = accRows.find((a) => a.account_group === "REVENUE") ?? accRows[0];
+  const purchAcc = accRows.find((a) => a.gl_code.startsWith("5001") || a.account_group === "EXPENSE") ?? accRows[0];
+  const debtorAcc = accByCode.get("110100") ?? accRows.find((a) => a.account_group === "ASSET") ?? accRows[0];
+  const creditorAcc = accByCode.get("200100") ?? accRows.find((a) => a.account_group === "LIABILITY") ?? accRows[0];
+  const bankAcc = accByCode.get("100200") ?? debtorAcc;
+  const creditLedgerAcc = accByCode.get("120100") ?? debtorAcc;
+  const cashLedgerAcc = accByCode.get("120200") ?? debtorAcc;
+  const liabilityLedgerAcc = accByCode.get("210100") ?? creditorAcc;
+
+  const existingVouchers = await db
+    .select()
+    .from(vouchers)
+    .where(and(eq(vouchers.tenant_id, body.tenantId), eq(vouchers.entity_id, body.entityId)));
+
+  const today = new Date().toISOString().slice(0, 10);
+  const data = (typeof body.payload === "string"
+    ? JSON.parse(body.payload)
+    : body.payload) as Record<string, unknown>;
+
+  const report = {
+    importType: body.importType,
+    matchedCount: 0,
+    mismatchCount: 0,
+    missingInBooksCount: 0,
+    importedVouchersCount: 0,
+    importedJournalAmount: 0,
+    rows: [] as Array<Record<string, unknown>>,
+  };
+
+  if (body.importType === "GSTR1" || body.importType === "GSTR2A" || body.importType === "GSTR2B") {
+    const isSalesImport = body.importType === "GSTR1";
+    const docData = (data.data as Record<string, unknown> | undefined)?.docdata as Record<string, unknown> | undefined;
+    const b2bList = (
+      (data.b2b as Array<Record<string, unknown>> | undefined) ??
+      (docData?.b2b as Array<Record<string, unknown>> | undefined) ??
+      []
+    );
+
+    const flatInvoices: Array<{
+      ctin: string;
+      inum: string;
+      idt: string;
+      val: number;
+      txval: number;
+      gst: number;
+    }> = [];
+
+    for (const grp of b2bList) {
+      const ctin = String(grp.ctin ?? "").toUpperCase();
+      const invs = (grp.inv as Array<Record<string, unknown>> | undefined) ?? [];
+      for (const inv of invs) {
+        const itms = (inv.itms as Array<Record<string, unknown>> | undefined) ?? [];
+        let tx = 0;
+        let gst = 0;
+        for (const it of itms) {
+          const det = (it.itm_det as Record<string, unknown> | undefined) ?? it;
+          tx += num(det.txval);
+          gst += num(det.iamt) + num(det.camt) + num(det.samt) + num(det.csamt);
+        }
+        const total = num(inv.val) || Number((tx + gst).toFixed(2));
+        if (tx === 0 && gst === 0 && total > 0) tx = total;
+        flatInvoices.push({
+          ctin,
+          inum: String(inv.inum ?? inv.inv_no ?? ""),
+          idt: toIsoDate(inv.idt, today),
+          val: total,
+          txval: Number(tx.toFixed(2)),
+          gst: Number(gst.toFixed(2)),
+        });
+      }
+    }
+
+    for (const item of flatInvoices) {
+      const match = existingVouchers.find((v) => {
+        if (v.voucher_type !== (isSalesImport ? "SALES" : "PURCHASE")) return false;
+        const noMatch =
+          v.voucher_number.trim().toLowerCase() === item.inum.trim().toLowerCase() ||
+          (v.supplier_invoice_no || "").trim().toLowerCase() === item.inum.trim().toLowerCase();
+        const gstinMatch = !item.ctin || (v.party_gstin || "").toUpperCase() === item.ctin;
+        return noMatch && gstinMatch;
+      });
+
+      if (match) {
+        const bookTotal = num(match.total_amount);
+        const diff = Number((bookTotal - item.val).toFixed(2));
+        if (Math.abs(diff) <= 1) {
+          report.matchedCount += 1;
+          report.rows.push({ ...item, status: "MATCHED", bookVoucher: match.voucher_number, diff });
+        } else {
+          report.mismatchCount += 1;
+          report.rows.push({ ...item, status: "AMOUNT_MISMATCH", bookVoucher: match.voucher_number, bookTotal, diff });
+        }
+      } else {
+        report.missingInBooksCount += 1;
+        let importedVoucherNo = "";
+        if (body.postMissingToBooks && item.inum && item.val > 0) {
+          const [created] = await db
+            .insert(vouchers)
+            .values({
+              tenant_id: body.tenantId,
+              entity_id: body.entityId,
+              voucher_type: isSalesImport ? "SALES" : "PURCHASE",
+              voucher_number: item.inum,
+              supplier_invoice_no: !isSalesImport ? item.inum : "",
+              supplier_invoice_date: !isSalesImport ? item.idt : "",
+              posting_date: item.idt,
+              effective_date: item.idt,
+              narration: `Imported from ${body.importType} GST Portal JSON (${item.ctin})`,
+              party_name: item.ctin || "GST Portal Party",
+              party_gstin: item.ctin,
+              taxable_amount: item.txval.toFixed(2),
+              gst_amount: item.gst.toFixed(2),
+              total_amount: item.val.toFixed(2),
+              status: "POSTED",
+              created_by: user.email ?? user.id,
+            })
+            .returning();
+
+          if (created) {
+            const taxAcc = isSalesImport ? liabilityLedgerAcc : creditLedgerAcc;
+            const partyAcc = isSalesImport ? debtorAcc : creditorAcc;
+            const headAcc = isSalesImport ? salesAcc : purchAcc;
+            await db.insert(journalLines).values([
+              {
+                tenant_id: body.tenantId!,
+                entity_id: body.entityId!,
+                voucher_id: created.id,
+                account_id: partyAcc.id,
+                debit: isSalesImport ? item.val.toFixed(2) : "0",
+                credit: isSalesImport ? "0" : item.val.toFixed(2),
+                description: `${body.importType} Party ${item.ctin}`,
+              },
+              {
+                tenant_id: body.tenantId!,
+                entity_id: body.entityId!,
+                voucher_id: created.id,
+                account_id: headAcc.id,
+                debit: isSalesImport ? "0" : item.txval.toFixed(2),
+                credit: isSalesImport ? item.txval.toFixed(2) : "0",
+                description: `${body.importType} Taxable`,
+              },
+              ...(item.gst > 0
+                ? [
+                    {
+                      tenant_id: body.tenantId!,
+                      entity_id: body.entityId!,
+                      voucher_id: created.id,
+                      account_id: taxAcc.id,
+                      debit: isSalesImport ? "0" : item.gst.toFixed(2),
+                      credit: isSalesImport ? item.gst.toFixed(2) : "0",
+                      gst_rate: item.txval > 0 ? ((item.gst / item.txval) * 100).toFixed(2) : "18",
+                      description: `${body.importType} GST`,
+                    },
+                  ]
+                : []),
+            ]);
+            report.importedVouchersCount += 1;
+            importedVoucherNo = created.voucher_number;
+          }
+        }
+        report.rows.push({
+          ...item,
+          status: importedVoucherNo ? "IMPORTED_TO_BOOKS" : "MISSING_IN_BOOKS",
+          bookVoucher: importedVoucherNo || undefined,
+        });
+      }
+    }
+
+    return NextResponse.json({ ok: true, report });
+  }
+
+  // Electronic Ledgers (Credit Ledger / Cash Ledger / Liability Ledger / Payment PMT-06 / GSTR-3B)
+  const supDet = (data.sup_details as Record<string, Record<string, unknown>> | undefined)?.osup_det;
+  const itcNet = (data.itc_elg as Record<string, Record<string, unknown>> | undefined)?.itc_net;
+
+  const portalAmount =
+    num(data.totalAmount ?? data.amount ?? data.tot_amt ?? data.cl_bal ?? data.balance) ||
+    num(data.igst ?? data.iamt) + num(data.cgst ?? data.camt) + num(data.sgst ?? data.samt) + num(data.cess ?? data.csamt) ||
+    (body.importType === "GSTR3B" && supDet
+      ? num(supDet.iamt) + num(supDet.camt) + num(supDet.samt)
+      : itcNet
+        ? num(itcNet.iamt) + num(itcNet.camt) + num(itcNet.samt)
+        : 0);
+
+  const postDate = toIsoDate(data.tr_dt ?? data.pmt_dt ?? data.dt ?? data.date, today);
+  const refNo = String(
+    data.cin ?? data.arn ?? data.refNo ?? `${body.importType}-${Date.now().toString().slice(-6)}`
+  );
+
+  if (body.postMissingToBooks && portalAmount > 0) {
+    const isCredit = body.importType === "CREDIT_LEDGER";
+    const isCashOrPmt = body.importType === "CASH_LEDGER" || body.importType === "PAYMENT_DETAILS";
+    const debitAcc = isCredit ? creditLedgerAcc : isCashOrPmt ? cashLedgerAcc : liabilityLedgerAcc;
+    const creditAcc = isCredit ? liabilityLedgerAcc : bankAcc;
+
+    const [created] = await db
+      .insert(vouchers)
+      .values({
+        tenant_id: body.tenantId,
+        entity_id: body.entityId,
+        voucher_type: isCashOrPmt ? "BANK" : "JOURNAL",
+        voucher_number: refNo.slice(0, 40),
+        posting_date: postDate,
+        effective_date: postDate,
+        narration: `Imported ${body.importType} from GST Portal (Ref: ${refNo})`,
+        party_name: `GSTN Portal (${body.importType})`,
+        party_gstin: entity.gstin || "",
+        taxable_amount: "0",
+        gst_amount: portalAmount.toFixed(2),
+        total_amount: portalAmount.toFixed(2),
+        status: "POSTED",
+        created_by: user.email ?? user.id,
+      })
+      .returning();
+
+    if (created) {
+      await db.insert(journalLines).values([
+        {
+          tenant_id: body.tenantId!,
+          entity_id: body.entityId!,
+          voucher_id: created.id,
+          account_id: debitAcc.id,
+          debit: portalAmount.toFixed(2),
+          credit: "0",
+          description: `${body.importType} Portal Sync (${refNo})`,
+        },
+        {
+          tenant_id: body.tenantId!,
+          entity_id: body.entityId!,
+          voucher_id: created.id,
+          account_id: creditAcc.id,
+          debit: "0",
+          credit: portalAmount.toFixed(2),
+          description: `${body.importType} Contra Offset (${refNo})`,
+        },
+      ]);
+      report.importedVouchersCount = 1;
+      report.importedJournalAmount = portalAmount;
+    }
+  }
+
+  report.rows.push({
+    refNo,
+    date: postDate,
+    portalAmount,
+    status: report.importedVouchersCount > 0 ? "IMPORTED_TO_BOOKS" : "RECONCILED_SUMMARY",
+  });
+
+  return NextResponse.json({ ok: true, report });
+}
