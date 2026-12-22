@@ -2,9 +2,26 @@ import { NextResponse } from "next/server";
 import { requireSessionUser } from "@/lib/auth/server";
 import { orchestrateComplianceIntelligence } from "@/lib/ml-orchestrator";
 
+interface ExtractedLineItem {
+  description: string;
+  hsnCode: string;
+  qty: number;
+  unit: string;
+  rate: number;
+  gstRate: number;
+}
+
+function normalizeIsoDate(raw: string): string {
+  const s = raw.trim();
+  if (/^\d{4}-\d{2}-\d{2}$/.test(s)) return s;
+  const dmy = s.match(/^(\d{2})[-/](\d{2})[-/](20\d{2})$/);
+  if (dmy) return `${dmy[3]}-${dmy[2]}-${dmy[1]}`;
+  return new Date().toISOString().slice(0, 10);
+}
+
 /**
- * Extracts invoice fields (GSTIN, PAN, Dates, Amounts, Item/Narration) from uploaded PDF/Text
- * and returns a STRICT SUGGEST-ONLY draft for human review (never auto-posts).
+ * Multi-format invoice reader (PDF, Scanned Image via AI Vision Gateway, CSV/Text)
+ * producing structured draft items, GSTIN, Bill No & Date for review before posting.
  */
 export async function POST(request: Request) {
   const user = await requireSessionUser();
@@ -13,7 +30,7 @@ export async function POST(request: Request) {
   const form = await request.formData().catch(() => null);
   const file = form?.get("file");
   if (!(file instanceof File)) {
-    return NextResponse.json({ error: "Upload a PDF or text invoice file" }, { status: 400 });
+    return NextResponse.json({ error: "Upload a PDF, scanned image, or CSV invoice file" }, { status: 400 });
   }
 
   const bytes = new Uint8Array(await file.arrayBuffer());
@@ -28,10 +45,19 @@ export async function POST(request: Request) {
   let extractedText = "";
   let parserMode: "TEXT_PDF_SPREADSHEET" | "VISION_AI_GATEWAY" = "TEXT_PDF_SPREADSHEET";
   let visionNote: string | null = null;
+  let visionStructured: {
+    partyName?: string;
+    partyGstin?: string;
+    supplierInvoiceNo?: string;
+    invoiceDate?: string;
+    taxableAmount?: number;
+    gstAmount?: number;
+    grandTotal?: number;
+    items?: ExtractedLineItem[];
+  } | null = null;
 
   if (isImage) {
     parserMode = "VISION_AI_GATEWAY";
-    // Use Neon AI Gateway when credits are available; otherwise report clear note
     const baseUrl = process.env.NEON_AI_GATEWAY_BASE_URL;
     const token = process.env.NEON_AI_GATEWAY_TOKEN;
     if (baseUrl && token) {
@@ -51,7 +77,7 @@ export async function POST(request: Request) {
               content: [
                 {
                   type: "text",
-                  text: "Extract invoice GSTIN, PAN, date, total amount, and item summary as plain text.",
+                  text: "Extract Indian GST invoice fields as strict JSON ONLY: {\"partyName\":\"\",\"partyGstin\":\"\",\"supplierInvoiceNo\":\"\",\"invoiceDate\":\"YYYY-MM-DD\",\"taxableAmount\":0,\"gstAmount\":0,\"grandTotal\":0,\"items\":[{\"description\":\"\",\"hsnCode\":\"\",\"qty\":1,\"unit\":\"NOS\",\"rate\":0,\"gstRate\":18}]}",
                 },
                 { type: "image_url", image_url: { url: `data:${mime};base64,${b64}` } },
               ],
@@ -65,27 +91,73 @@ export async function POST(request: Request) {
           choices?: Array<{ message?: { content?: string } }>;
         };
         extractedText = aiJson.choices?.[0]?.message?.content ?? "";
+        const jsonMatch = extractedText.match(/\{[\s\S]*\}/);
+        if (jsonMatch) {
+          try {
+            visionStructured = JSON.parse(jsonMatch[0]);
+          } catch {
+            visionStructured = null;
+          }
+        }
       } else {
         visionNote =
-          "Image OCR via Neon AI Gateway needs AI Gateway credits enabled on billing; CSV/text PDFs parse locally with zero credits.";
+          "Scanned image OCR needs Neon AI Gateway credits or local Python PyTorch OCR CLI (ml/invoice_pytorch/extractor.py); text PDFs/CSVs parse locally at ₹0.";
       }
+    } else {
+      visionNote =
+        "No AI Vision key configured; run `python -m ml.invoice_pytorch.extractor --file ...` for offline scanned OCR or upload text PDF/CSV.";
     }
   } else {
     const raw = new TextDecoder("latin1").decode(bytes);
     const textMatches = raw.match(/[A-Za-z0-9.,:/\-₹\s()]{4,}/g) ?? [];
-    extractedText = textMatches.join(" ").replace(/\s+/g, " ").slice(0, 6000);
+    extractedText = textMatches.join(" ").replace(/\s+/g, " ").slice(0, 12000);
   }
 
   const gstinMatch = extractedText.match(
     /\b[0-9]{2}[A-Z]{5}[0-9]{4}[A-Z]{1}[1-9A-Z]{1}Z[0-9A-Z]{1}\b/
   );
   const panMatch = extractedText.match(/\b[A-Z]{5}[0-9]{4}[A-Z]{1}\b/);
+  const invMatch = extractedText.match(
+    /(?:invoice|bill|inv)\s*(?:no|num|number|#)?\s*[:\-\.]?\s*([A-Z0-9/\-]{3,28})/i
+  );
+  const partyMatch = extractedText.match(
+    /(?:supplier|seller|from|party|m\/s)\s*[:\-]?\s*([A-Za-z0-9\s.&()\-]{3,60})/i
+  );
+
   const amountMatches = Array.from(
     extractedText.matchAll(/(?:total|amount|taxable|rs\.?|inr|₹)\s*[:\-]?\s*([0-9,]+(?:\.[0-9]{1,2})?)/gi)
   ).map((m) => Number(m[1].replace(/,/g, "")));
-  const bestAmount = amountMatches.filter((n) => Number.isFinite(n) && n > 0).sort((a, b) => b - a)[0] ?? 0;
+  const bestAmount =
+    visionStructured?.grandTotal ??
+    (amountMatches.filter((n) => Number.isFinite(n) && n > 0).sort((a, b) => b - a)[0] ?? 0);
 
   const dateMatch = extractedText.match(/\b(20\d{2}[-/]\d{2}[-/]\d{2}|\d{2}[-/]\d{2}[-/]20\d{2})\b/);
+  const resolvedDate = normalizeIsoDate(visionStructured?.invoiceDate || dateMatch?.[0] || "");
+
+  // Extract tabular item rows locally from PDF text / CSV
+  const parsedItems: ExtractedLineItem[] = Array.isArray(visionStructured?.items)
+    ? visionStructured!.items!
+    : [];
+
+  if (parsedItems.length === 0) {
+    const itemLineRegex =
+      /\b([A-Za-z][A-Za-z0-9\s\-/&,.]{3,50}?)\s+(?:(\d{4,8})\s+)?(\d+(?:\.\d+)?)\s+(pcs|nos|kgs|box|mtr|ltr|set)\s+(\d[\d,]*(?:\.\d{1,2})?)(?:\s+(\d{1,2})%?)?/gi;
+    for (const m of extractedText.matchAll(itemLineRegex)) {
+      const qty = Number(m[3]) || 1;
+      const rate = Number((m[5] || "0").replace(/,/g, "")) || 0;
+      if (rate <= 0) continue;
+      parsedItems.push({
+        description: m[1].trim(),
+        hsnCode: m[2] || "8471",
+        qty,
+        unit: (m[4] || "NOS").toUpperCase(),
+        rate,
+        gstRate: Number(m[6] || 18) || 18,
+      });
+      if (parsedItems.length >= 25) break;
+    }
+  }
+
   const suggestion = await orchestrateComplianceIntelligence({
     itemOrNarration: `${file.name} ${extractedText.slice(0, 400)}`,
     voucherType: "PURCHASE",
@@ -94,6 +166,7 @@ export async function POST(request: Request) {
     isGstEntity: true,
   });
 
+  const resolvedGstin = (visionStructured?.partyGstin || gstinMatch?.[0] || "").toUpperCase();
   return NextResponse.json({
     ok: true,
     suggestOnly: true,
@@ -102,11 +175,16 @@ export async function POST(request: Request) {
     visionNote,
     fileName: file.name,
     extracted: {
-      partyGstin: gstinMatch?.[0] ?? "",
-      partyPan: panMatch?.[0] ?? (gstinMatch?.[0] ? gstinMatch[0].slice(2, 12) : ""),
+      partyName: (visionStructured?.partyName || partyMatch?.[1] || "").trim(),
+      partyGstin: resolvedGstin,
+      partyPan: panMatch?.[0] ?? (resolvedGstin ? resolvedGstin.slice(2, 12) : ""),
+      supplierInvoiceNo: (visionStructured?.supplierInvoiceNo || invMatch?.[1] || "").trim(),
       suggestedAmount: bestAmount,
-      detectedDate: dateMatch?.[0] ?? new Date().toISOString().slice(0, 10),
-      narrationPreview: `Parsed from ${file.name}`,
+      taxableAmount: visionStructured?.taxableAmount ?? 0,
+      gstAmount: visionStructured?.gstAmount ?? 0,
+      detectedDate: resolvedDate,
+      items: parsedItems,
+      narrationPreview: `Mapped from ${file.name} (${parsedItems.length} item${parsedItems.length === 1 ? "" : "s"})`,
     },
     mlOrchestration: suggestion,
   });

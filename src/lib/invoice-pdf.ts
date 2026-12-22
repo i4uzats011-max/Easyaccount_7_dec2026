@@ -156,6 +156,22 @@ export interface PdfInvoiceData {
   ewayBillNo?: string;
   bankDetails?: string;
   terms?: string;
+  signatureDataUrl?: string;
+  showHsnSummary?: boolean;
+  showBankDetails?: boolean;
+  headerSubTitle?: string;
+  footerDeclaration?: string;
+  customTemplateSpec?: InvoiceTemplateSpec;
+}
+
+export function hexToRgbTuple(hex: string, fallback: [number, number, number] = [76, 60, 206]): [number, number, number] {
+  const clean = (hex || "").replace("#", "").trim();
+  if (!/^[0-9a-fA-F]{6}$/.test(clean)) return fallback;
+  return [
+    parseInt(clean.slice(0, 2), 16),
+    parseInt(clean.slice(2, 4), 16),
+    parseInt(clean.slice(4, 6), 16),
+  ];
 }
 
 // jsPDF default Helvetica lacks the Unicode ₹ glyph; map safely to clean ASCII prefix
@@ -169,7 +185,7 @@ function pdfCurPrefix(data: PdfInvoiceData): string {
 }
 
 export function downloadBeautifulInvoicePdf(data: PdfInvoiceData) {
-  const tpl = getInvoiceTemplate(data.format);
+  const tpl = data.customTemplateSpec ?? getInvoiceTemplate(data.format);
   if (tpl.layoutStyle === "thermal_pos") {
     generateThermalReceiptPdf(data);
     return;
@@ -454,7 +470,7 @@ export function downloadBeautifulInvoicePdf(data: PdfInvoiceData) {
   let nextY = ((doc as unknown as { lastAutoTable?: { finalY: number } }).lastAutoTable?.finalY ?? 120) + 5;
 
   // HSN-Wise Tax Summary Table when GST is active
-  if (data.isGstActive && data.items.length > 0) {
+  if (data.isGstActive && data.items.length > 0 && data.showHsnSummary !== false) {
     const hsnMap = new Map<string, { hsn: string; taxable: number; tax: number; rate: number }>();
     for (const it of data.items) {
       const key = `${it.hsnCode || "NA"}_${it.gstPct}`;
@@ -587,9 +603,22 @@ export function downloadBeautifulInvoicePdf(data: PdfInvoiceData) {
   doc.setFontSize(8.5);
   doc.setTextColor(15, 23, 42);
   doc.text(`For ${data.sellerName}`, pageWidth - margin, sigY + 1, { align: "right" });
+  if (data.signatureDataUrl && data.signatureDataUrl.startsWith("data:image/")) {
+    try {
+      const imgType = data.signatureDataUrl.includes("image/png") ? "PNG" : "JPEG";
+      doc.addImage(data.signatureDataUrl, imgType, pageWidth - margin - 34, sigY + 2, 32, 11);
+    } catch {
+      // ignore invalid image signature data
+    }
+  }
   doc.setFont("helvetica", "normal");
   doc.setFontSize(7.5);
-  doc.text("Authorized Signatory", pageWidth - margin, sigY + 10, { align: "right" });
+  doc.text("Authorized Signatory", pageWidth - margin, sigY + 16, { align: "right" });
+  if (data.footerDeclaration) {
+    doc.setFontSize(7);
+    doc.setTextColor(100, 116, 139);
+    doc.text(data.footerDeclaration.slice(0, 120), margin, sigY + 12);
+  }
 
   const safeNum = (data.invoiceNumber || "INVOICE").replace(/[^a-zA-Z0-9_-]/g, "_");
   doc.save(`${safeNum}.pdf`);

@@ -23,9 +23,82 @@ const featureFlagsPatchSchema = z.object({
   bom: z.boolean().optional(),
   jobWork: z.boolean().optional(),
   batchTracking: z.boolean().optional(),
+  costingTracking: z.boolean().optional(),
+  budgetControl: z.boolean().optional(),
+  importExport: z.boolean().optional(),
   payroll: z.boolean().optional(),
   legalName: z.string().max(120).optional(),
   primaryCurrency: currencySchema.optional(),
+  signatureDataUrl: z.string().max(350000).optional(),
+  invoiceFormatConfig: z
+    .object({
+      defaultTemplateId: z.string().max(64).optional(),
+      showHsnSummary: z.boolean().optional(),
+      showBankDetails: z.boolean().optional(),
+      showSignature: z.boolean().optional(),
+      headerSubTitle: z.string().max(160).optional(),
+      footerDeclaration: z.string().max(300).optional(),
+    })
+    .optional(),
+  customInvoiceTemplates: z
+    .array(
+      z.object({
+        id: z.string().min(2).max(64),
+        name: z.string().min(2).max(80),
+        industry: z.string().max(64),
+        layoutStyle: z.enum(["banner", "tally_boxed", "sidebar_accent", "minimal_clean", "export_customs", "thermal_pos"]),
+        accentHex: z.string().max(16),
+        darkHex: z.string().max(16),
+        headerSubTitle: z.string().max(160).optional(),
+        footerDeclaration: z.string().max(300).optional(),
+        showHsnSummary: z.boolean().optional(),
+        showBankDetails: z.boolean().optional(),
+        showSignature: z.boolean().optional(),
+      })
+    )
+    .optional(),
+  payrollConfig: z
+    .object({
+      epfEstablishmentCode: z.string().max(40).optional(),
+      esicEmployerCode: z.string().max(40).optional(),
+      pfWageCeiling: z.number().min(0).max(1000000).optional(),
+      epfEeRate: z.number().min(0).max(50).optional(),
+      epsErRate: z.number().min(0).max(50).optional(),
+      epfAdminRate: z.number().min(0).max(10).optional(),
+      epfEdliRate: z.number().min(0).max(10).optional(),
+      esiWageCeiling: z.number().min(0).max(1000000).optional(),
+      esiEeRate: z.number().min(0).max(20).optional(),
+      esiErRate: z.number().min(0).max(20).optional(),
+      epfDueDay: z.number().min(1).max(31).optional(),
+      esiDueDay: z.number().min(1).max(31).optional(),
+      ruleVersion: z.string().max(40).optional(),
+      lastRuleSyncAt: z.string().max(64).optional(),
+    })
+    .optional(),
+  gstTaxpayerProfile: z
+    .enum([
+      "REGULAR",
+      "COMPOSITION",
+      "QRMP",
+      "ECOM_OPERATOR",
+      "NRTP",
+      "OIDAR",
+      "ISD",
+      "TDS_DEDUCTOR",
+      "SEZ_UNIT",
+      "UIN",
+    ])
+    .optional(),
+  masterProfileHistory: z
+    .array(
+      z.object({
+        effectiveFrom: z.string().max(32),
+        changedAt: z.string().max(64),
+        summary: z.string().max(240),
+        snapshot: z.record(z.string(), z.union([z.string(), z.boolean()])),
+      })
+    )
+    .optional(),
 });
 
 const createEntitySchema = z.object({
@@ -64,6 +137,7 @@ const updateEntitySchema = z.object({
   booksBeginningFrom: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional(),
   financialYearStart: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional(),
   financialYearEnd: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional(),
+  effectiveFrom: z.string().max(32).optional(),
   syncLedgersEffectiveFrom: z.boolean().optional().default(true),
   ewayUsername: z.string().max(80).optional(),
   ewayApiKey: z.string().max(160).optional(),
@@ -183,6 +257,52 @@ export async function PATCH(request: Request) {
     ...(d.featureFlags ?? {}),
     ...(d.isGstRegistered !== undefined ? { gst: d.isGstRegistered } : {}),
   };
+
+  const trackedChanges: string[] = [];
+  if (d.name && d.name.trim() !== existing.name) trackedChanges.push(`Name: ${existing.name} -> ${d.name.trim()}`);
+  if (d.gstin !== undefined && d.gstin.trim().toUpperCase() !== (existing.gstin || "")) {
+    trackedChanges.push(`GSTIN: ${existing.gstin || "None"} -> ${d.gstin.trim().toUpperCase() || "None"}`);
+  }
+  if (
+    d.featureFlags?.gstTaxpayerProfile &&
+    d.featureFlags.gstTaxpayerProfile !== currentFlags.gstTaxpayerProfile
+  ) {
+    trackedChanges.push(
+      `GST Profile: ${currentFlags.gstTaxpayerProfile || "REGULAR"} -> ${d.featureFlags.gstTaxpayerProfile}`
+    );
+  }
+  if (d.address !== undefined && d.address !== existing.address) trackedChanges.push("Address Updated");
+  if (d.financialYearStart && d.financialYearStart !== existing.financial_year_start) {
+    trackedChanges.push(`FY Start: ${d.financialYearStart}`);
+  }
+  if (d.booksBeginningFrom && d.booksBeginningFrom !== existing.books_beginning_from) {
+    trackedChanges.push(`Books From: ${d.booksBeginningFrom}`);
+  }
+
+  if (trackedChanges.length > 0) {
+    const prevHist = Array.isArray(currentFlags.masterProfileHistory)
+      ? currentFlags.masterProfileHistory
+      : [];
+    const effDate = d.effectiveFrom || new Date().toISOString().slice(0, 10);
+    nextFlags.masterProfileHistory = [
+      {
+        effectiveFrom: effDate,
+        changedAt: new Date().toISOString(),
+        summary: trackedChanges.join(" | "),
+        snapshot: {
+          name: (d.name?.trim() || existing.name),
+          legalName: String(nextFlags.legalName || ""),
+          gstin: String(d.gstin !== undefined ? d.gstin.trim().toUpperCase() : existing.gstin || ""),
+          gstTaxpayerProfile: String(nextFlags.gstTaxpayerProfile || "REGULAR"),
+          address: String(d.address !== undefined ? d.address : existing.address || ""),
+          tanNumber: String(d.tanNumber !== undefined ? d.tanNumber.toUpperCase() : existing.tan_number || ""),
+          fyStart: String(d.financialYearStart || existing.financial_year_start),
+          booksFrom: String(d.booksBeginningFrom || existing.books_beginning_from),
+        },
+      },
+      ...prevHist,
+    ].slice(0, 50);
+  }
 
   const nextIsGst =
     d.isGstRegistered !== undefined ? d.isGstRegistered : nextFlags.gst;

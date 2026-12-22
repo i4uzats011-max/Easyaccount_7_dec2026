@@ -10,6 +10,65 @@ export const DEFAULT_PRIMARY_CURRENCY: CurrencySpec = {
   name: "Indian Rupee",
 };
 
+export interface InvoiceFormatConfig {
+  defaultTemplateId?: string;
+  showHsnSummary?: boolean;
+  showBankDetails?: boolean;
+  showSignature?: boolean;
+  headerSubTitle?: string;
+  footerDeclaration?: string;
+}
+
+export interface StatutoryPayrollConfig {
+  epfEstablishmentCode?: string;
+  esicEmployerCode?: string;
+  pfWageCeiling?: number;
+  epfEeRate?: number;
+  epsErRate?: number;
+  epfAdminRate?: number;
+  epfEdliRate?: number;
+  esiWageCeiling?: number;
+  esiEeRate?: number;
+  esiErRate?: number;
+  epfDueDay?: number;
+  esiDueDay?: number;
+  ruleVersion?: string;
+  lastRuleSyncAt?: string;
+}
+
+export type GstTaxpayerProfileType =
+  | "REGULAR"
+  | "COMPOSITION"
+  | "QRMP"
+  | "ECOM_OPERATOR"
+  | "NRTP"
+  | "OIDAR"
+  | "ISD"
+  | "TDS_DEDUCTOR"
+  | "SEZ_UNIT"
+  | "UIN";
+
+export interface MasterProfileHistoryEntry {
+  effectiveFrom: string;
+  changedAt: string;
+  summary: string;
+  snapshot: Record<string, string | boolean>;
+}
+
+export interface CustomInvoiceTemplateConfig {
+  id: string;
+  name: string;
+  industry: string;
+  layoutStyle: "banner" | "tally_boxed" | "sidebar_accent" | "minimal_clean" | "export_customs" | "thermal_pos";
+  accentHex: string;
+  darkHex: string;
+  headerSubTitle?: string;
+  footerDeclaration?: string;
+  showHsnSummary?: boolean;
+  showBankDetails?: boolean;
+  showSignature?: boolean;
+}
+
 export interface EntityFeatureFlags {
   gst: boolean;
   ewayBill: boolean;
@@ -20,9 +79,18 @@ export interface EntityFeatureFlags {
   bom: boolean;
   jobWork: boolean;
   batchTracking: boolean;
+  costingTracking?: boolean;
+  budgetControl?: boolean;
+  importExport?: boolean;
   payroll: boolean;
   legalName?: string;
   primaryCurrency?: CurrencySpec;
+  signatureDataUrl?: string;
+  invoiceFormatConfig?: InvoiceFormatConfig;
+  customInvoiceTemplates?: CustomInvoiceTemplateConfig[];
+  payrollConfig?: StatutoryPayrollConfig;
+  gstTaxpayerProfile?: GstTaxpayerProfileType;
+  masterProfileHistory?: MasterProfileHistoryEntry[];
 }
 
 export const DEFAULT_ENTITY_FEATURE_FLAGS: EntityFeatureFlags = {

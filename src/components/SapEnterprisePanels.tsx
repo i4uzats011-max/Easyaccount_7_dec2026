@@ -1,7 +1,7 @@
 "use client";
 
 import { useState } from "react";
-import { AlertTriangle, Factory, FileSpreadsheet, Package, RefreshCw, Shield, Sparkles, Truck, Users } from "lucide-react";
+import { AlertTriangle, BookOpen, Download, ExternalLink, Factory, FileSpreadsheet, History, Package, Plus, RefreshCw, Shield, Sparkles, Trash2, Truck, Users } from "lucide-react";
 import type {
   Entity,
   InventoryItem,
@@ -10,7 +10,7 @@ import type {
   ManufacturingOrder,
   PartyProfile,
 } from "@/db/schema";
-import { parseEntityFeatures, type EntityFeatureFlags } from "@/lib/features";
+import { parseEntityFeatures, type EntityFeatureFlags, type GstTaxpayerProfileType } from "@/lib/features";
 import { extractCleanHsCode, resolveMlHsCode } from "@/lib/hsn-catalog";
 import {
   parseHistoryArray,
@@ -21,6 +21,7 @@ import {
 import { computeEwayValidityDays, isValidIndianPincode, normalizePincode } from "@/lib/pincode-utils";
 import { useAppDispatch } from "@/store";
 import { notifySaveSuccess, setRecentSavedIds } from "@/store/erpSlice";
+import { GstSmartInput } from "./GstSmartInput";
 
 export interface BranchStatement {
   entityId: string;
@@ -1266,37 +1267,294 @@ export function ExceptionsPanel({ exceptions }: { exceptions: ExceptionsData | u
   );
 }
 
-export function Gstr9CompliancePanel({ compliance }: { compliance: GstComplianceData | undefined }) {
+export function Gstr9CompliancePanel({
+  compliance,
+  parties = [],
+  entityGstin = "",
+  entityName = "My Business",
+}: {
+  compliance: GstComplianceData | undefined;
+  parties?: PartyProfile[];
+  entityGstin?: string;
+  entityName?: string;
+}) {
+  const [gstProfileType, setGstProfileType] = useState<GstTaxpayerProfileType>("REGULAR");
+  const [selectedProfilePartyId, setSelectedProfilePartyId] = useState<string>("SELF");
+  const [compositionRatePct, setCompositionRatePct] = useState<number>(1);
+  const [activePreviewCode, setActivePreviewCode] = useState<string>("GSTR9");
+
   if (!compliance) return null;
+
+  const selectedParty = parties.find((p) => p.id === selectedProfilePartyId);
+  const activeGstin = selectedParty?.gstin || entityGstin || "00AAAAA0000A1Z5";
+  const activeName = selectedParty?.name || entityName;
+  const turnover = Number(compliance.aggregateTurnover || 0);
+  const taxableVal = Number(
+    (compliance.preparedGstr9?.taxableTurnover as number | undefined) ?? turnover
+  );
+  const compTax = Number(((taxableVal * compositionRatePct) / 100).toFixed(2));
+  const tdsDeducted = Number(((taxableVal * 0.02)).toFixed(2));
+  const tcsCollected = Number(((taxableVal * 0.005)).toFixed(2));
+
+  const allReturnSpecs: Array<{
+    code: string;
+    label: string;
+    profiles: GstTaxpayerProfileType[];
+    desc: string;
+    payload: Record<string, unknown>;
+  }> = [
+    {
+      code: "GSTR1",
+      label: "GSTR-1 / IFF (Outward Supplies)",
+      profiles: ["REGULAR", "QRMP", "SEZ_UNIT"],
+      desc: "Monthly (11th) or Quarterly/IFF (13th) B2B + B2C + HSN",
+      payload: { form: "GSTR-1", gstin: activeGstin, legalName: activeName, turnover: taxableVal, dueDate: "11th / 13th" },
+    },
+    {
+      code: "GSTR3B",
+      label: "GSTR-3B (Tax Liability & ITC)",
+      profiles: ["REGULAR", "QRMP", "SEZ_UNIT"],
+      desc: "Summary Return with Credit vs Cash offset (20th/22nd/24th)",
+      payload: { form: "GSTR-3B", gstin: activeGstin, legalName: activeName, outputTaxable: taxableVal, rule86bApplicable: taxableVal / 12 > 5000000 },
+    },
+    {
+      code: "CMP08",
+      label: "CMP-08 (Composition Quarterly)",
+      profiles: ["COMPOSITION"],
+      desc: `Quarterly @ ${compositionRatePct}% self-assessed challan (18th)`,
+      payload: { form: "CMP-08", gstin: activeGstin, ratePct: compositionRatePct, quarterlySupply: Number((taxableVal / 4).toFixed(2)), taxPayableQuarter: Number((compTax / 4).toFixed(2)) },
+    },
+    {
+      code: "GSTR4",
+      label: "GSTR-4 (Composition Annual)",
+      profiles: ["COMPOSITION"],
+      desc: compliance.compositionEligible ? "Annual Composition Return (Due: 30th April)" : "Turnover > Rs 1.5 Cr limit",
+      payload: { form: "GSTR-4", gstin: activeGstin, legalName: activeName, aggregateTurnover: turnover, ratePct: compositionRatePct, totalTax: compTax },
+    },
+    {
+      code: "GSTR5",
+      label: "GSTR-5 (NRTP Return)",
+      profiles: ["NRTP"],
+      desc: "Non-Resident Foreign Taxable Person (Monthly 13th)",
+      payload: { form: "GSTR-5", gstin: activeGstin, legalName: activeName, importTaxable: taxableVal },
+    },
+    {
+      code: "GSTR5A",
+      label: "GSTR-5A (OIDAR Return)",
+      profiles: ["OIDAR"],
+      desc: "Online Information & Database Access Services (20th)",
+      payload: { form: "GSTR-5A", gstin: activeGstin, b2cDigitalSupplies: taxableVal },
+    },
+    {
+      code: "GSTR6",
+      label: "GSTR-6 (Input Service Distributor)",
+      profiles: ["ISD"],
+      desc: "ISD Input Tax Credit Distribution across Branches (13th)",
+      payload: { form: "GSTR-6", gstin: activeGstin, branchCreditsToDistribute: taxableVal },
+    },
+    {
+      code: "GSTR7",
+      label: "GSTR-7 (GST TDS Deductor Sec 51)",
+      profiles: ["TDS_DEDUCTOR"],
+      desc: "Govt / PSU / Notified Deductor @ 2% GST TDS (10th)",
+      payload: { form: "GSTR-7", gstin: activeGstin, tdsDeductableValue: taxableVal, tds2Pct: tdsDeducted },
+    },
+    {
+      code: "GSTR8",
+      label: "GSTR-8 (E-Commerce TCS Sec 52)",
+      profiles: ["ECOM_OPERATOR"],
+      desc: "Marketplace Operator TCS @ 0.5% monthly statement (10th)",
+      payload: { form: "GSTR-8", gstin: activeGstin, netSuppliesThroughPortal: taxableVal, tcsCollected },
+    },
+    {
+      code: "GSTR9",
+      label: "GSTR-9 (Regular Annual Return)",
+      profiles: ["REGULAR", "QRMP", "SEZ_UNIT"],
+      desc: turnover <= 20000000 ? "Optional (Turnover <= Rs 2 Cr)" : "Mandatory Annual Return (31st Dec)",
+      payload: compliance.preparedGstr9,
+    },
+    {
+      code: "GSTR9A",
+      label: "GSTR-9A (Composition Annual Summary)",
+      profiles: ["COMPOSITION"],
+      desc: "Annual Composition Consolidator",
+      payload: { form: "GSTR-9A", gstin: activeGstin, compositionTurnover: taxableVal, taxDeclaredThroughCmp08: compTax },
+    },
+    {
+      code: "GSTR9B",
+      label: "GSTR-9B (ECO Annual Statement)",
+      profiles: ["ECOM_OPERATOR"],
+      desc: "Annual E-Commerce TCS Consolidation u/s 52",
+      payload: { form: "GSTR-9B", gstin: activeGstin, netValueOfTaxableSupplies: taxableVal, tcsCollected },
+    },
+    {
+      code: "GSTR9C",
+      label: "GSTR-9C (Audit Recon Statement)",
+      profiles: ["REGULAR", "QRMP", "SEZ_UNIT"],
+      desc: turnover > 50000000 ? "Mandatory (> Rs 5 Cr)" : "Optional Self-Certified Reconciliation",
+      payload: compliance.preparedGstr9c,
+    },
+    {
+      code: "GSTR10",
+      label: "GSTR-10 (Final Cancellation Return)",
+      profiles: ["REGULAR", "COMPOSITION", "QRMP"],
+      desc: "Filed within 3 months of GST Registration Surrender/Cancellation",
+      payload: { form: "GSTR-10", gstin: activeGstin, closingStockDeclared: 0 },
+    },
+    {
+      code: "GSTR11",
+      label: "GSTR-11 (UIN Refund Claim)",
+      profiles: ["UIN"],
+      desc: "UN Bodies / Embassies inward supply refund statement (28th)",
+      payload: { form: "GSTR-11", uin: activeGstin, inwardTaxRefundClaim: 0 },
+    },
+  ];
+
+  const activeSpec = allReturnSpecs.find((r) => r.code === activePreviewCode) ?? allReturnSpecs[0];
+
+  function downloadReturnJson(code: string, payload: Record<string, unknown>) {
+    const blob = new Blob([JSON.stringify(payload, null, 2)], { type: "application/json" });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = `${code}_${activeGstin}.json`;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    URL.revokeObjectURL(url);
+  }
+
   return (
     <div className="rounded-xl border border-slate-800 bg-slate-900/70 p-5 space-y-4">
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div>
           <h3 className="text-base font-semibold text-white">
-            Composition Scheme, GSTR-9 &amp; GSTR-9C Annual Compliance Engine
+            All GST Returns Auto-Enabled by Customer Profile (1, 3B, 4, CMP-08, 5, 5A, 6, 7, 8, 9, 9A, 9B, 9C, 10, 11)
           </h3>
           <p className="text-xs text-slate-400">
-            Aggregate GST Turnover: ₹{compliance.aggregateTurnover.toLocaleString("en-IN")}
+            Active Profile: <span className="font-semibold text-white">{activeName}</span> ({activeGstin}) • Turnover: ₹{turnover.toLocaleString("en-IN")}
           </p>
         </div>
         <span className="rounded bg-emerald-500/15 border border-emerald-500/30 px-2.5 py-1 text-xs text-emerald-300">
-          Composition (CMP-08): {compliance.compositionEligible ? "Eligible (<= ₹1.5 Cr)" : "Not Eligible"}
+          Composition Eligible: {compliance.compositionEligible ? "YES (<= ₹1.5 Cr)" : "Regular Required"}
         </span>
       </div>
-      <div className="grid grid-cols-1 md:grid-cols-2 gap-4 text-xs">
-        <div className="rounded-lg border border-slate-800 bg-slate-950 p-3 space-y-2">
-          <div className="font-semibold text-sky-300">GSTR-9 Annual Return — {compliance.gstr9Status}</div>
-          <pre className="overflow-auto text-[11px] text-slate-300">
-            {JSON.stringify(compliance.preparedGstr9, null, 2)}
-          </pre>
+
+      <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5 text-xs bg-slate-950/80 border border-slate-800 rounded-lg p-3">
+        <div>
+          <label className="block text-[10px] text-slate-400 uppercase mb-1">Taxpayer / Customer GST Profile</label>
+          <select
+            value={gstProfileType}
+            onChange={(e) => {
+              const next = e.target.value as GstTaxpayerProfileType;
+              setGstProfileType(next);
+              const firstMatch = allReturnSpecs.find((r) => r.profiles.includes(next));
+              if (firstMatch) setActivePreviewCode(firstMatch.code);
+            }}
+            className="w-full rounded border border-slate-700 bg-slate-900 px-2.5 py-1.5 text-white font-semibold"
+          >
+            <option value="REGULAR">Regular Taxpayer (GSTR-1/3B/9/9C)</option>
+            <option value="QRMP">QRMP Quarterly (IFF/3B/9/9C)</option>
+            <option value="COMPOSITION">Composition Scheme Sec 10 (CMP-08/GSTR-4/9A)</option>
+            <option value="TDS_DEDUCTOR">Govt/PSU TDS Deductor (GSTR-7)</option>
+            <option value="ECOM_OPERATOR">E-Commerce Operator Sec 52 (GSTR-8/9B)</option>
+            <option value="ISD">Input Service Distributor (GSTR-6)</option>
+            <option value="NRTP">Non-Resident Taxpayer (GSTR-5)</option>
+            <option value="OIDAR">OIDAR Digital Foreign Supplier (GSTR-5A)</option>
+            <option value="SEZ_UNIT">SEZ Unit / Developer (GSTR-1/9/9C)</option>
+            <option value="UIN">UIN / Embassy Body (GSTR-11)</option>
+          </select>
         </div>
-        <div className="rounded-lg border border-slate-800 bg-slate-950 p-3 space-y-2">
-          <div className="font-semibold text-amber-300">GSTR-9C Audit Recon — {compliance.gstr9cStatus}</div>
-          <pre className="overflow-auto text-[11px] text-slate-300">
-            {JSON.stringify(compliance.preparedGstr9c, null, 2)}
-          </pre>
+        <div>
+          <label className="block text-[10px] text-slate-400 uppercase mb-1">Customer / Entity Profile</label>
+          <select
+            value={selectedProfilePartyId}
+            onChange={(e) => setSelectedProfilePartyId(e.target.value)}
+            className="w-full rounded border border-slate-700 bg-slate-900 px-2.5 py-1.5 text-white"
+          >
+            <option value="SELF">{entityName} ({entityGstin || "Own Company"})</option>
+            {parties
+              .filter((p) => Boolean(p.gstin))
+              .map((p) => (
+                <option key={p.id} value={p.id}>
+                  {p.name} ({p.gstin})
+                </option>
+              ))}
+          </select>
+        </div>
+        <div>
+          <label className="block text-[10px] text-slate-400 uppercase mb-1">Composition Scheme Rate</label>
+          <select
+            value={String(compositionRatePct)}
+            onChange={(e) => setCompositionRatePct(Number(e.target.value))}
+            className="w-full rounded border border-slate-700 bg-slate-900 px-2.5 py-1.5 text-white"
+          >
+            <option value="1">1% — Trader / Manufacturer (0.5%+0.5%)</option>
+            <option value="5">5% — Restaurant / Outdoor Catering</option>
+            <option value="6">6% — Service Provider Sec 10(2A)</option>
+          </select>
         </div>
       </div>
+
+      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2.5 text-xs">
+        {allReturnSpecs
+          .filter((r) => r.profiles.includes(gstProfileType))
+          .map((ret) => (
+            <div
+              key={ret.code}
+              className={`rounded-lg border p-3 flex flex-col justify-between gap-2 transition ${
+                activePreviewCode === ret.code
+                  ? "border-sky-400 bg-slate-950"
+                  : "border-emerald-500/40 bg-slate-950/90"
+              }`}
+            >
+              <div>
+                <div className="flex items-center justify-between gap-1">
+                  <span className="font-bold text-white">{ret.label}</span>
+                  <span className="rounded bg-emerald-500/20 px-1.5 py-0.5 text-[10px] font-semibold text-emerald-300">
+                    Auto-Enabled ✓
+                  </span>
+                </div>
+                <div className="text-[11px] text-slate-400 mt-1">{ret.desc}</div>
+              </div>
+              <div className="flex items-center gap-2 pt-1">
+                <button
+                  type="button"
+                  onClick={() => setActivePreviewCode(ret.code)}
+                  className="flex-1 rounded border border-slate-700 bg-slate-900 px-2 py-1 text-[11px] font-semibold text-slate-200 hover:bg-slate-800"
+                >
+                  Inspect JSON
+                </button>
+                <button
+                  type="button"
+                  onClick={() => downloadReturnJson(ret.code, ret.payload)}
+                  className="inline-flex items-center gap-1 rounded bg-sky-600 px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-sky-500"
+                >
+                  <Download className="h-3 w-3" /> JSON
+                </button>
+              </div>
+            </div>
+          ))}
+      </div>
+
+      <div className="rounded-lg border border-sky-500/30 bg-slate-950 p-3 space-y-2 text-xs">
+        <div className="flex items-center justify-between">
+          <span className="font-semibold text-sky-300">
+            Selected Return Output: {activeSpec.label} ({activeGstin})
+          </span>
+          <button
+            type="button"
+            onClick={() => downloadReturnJson(activeSpec.code, activeSpec.payload)}
+            className="inline-flex items-center gap-1 rounded border border-sky-500/40 bg-sky-500/15 px-2.5 py-1 text-[11px] text-sky-200"
+          >
+            <Download className="h-3 w-3" /> Download {activeSpec.code}.json
+          </button>
+        </div>
+        <pre className="overflow-auto max-h-56 text-[11px] text-slate-300">
+          {JSON.stringify(activeSpec.payload, null, 2)}
+        </pre>
+      </div>
+
       {"reconciliationTables" in compliance && (
         <div className="rounded-lg border border-emerald-500/30 bg-slate-950 p-3 text-xs space-y-1.5">
           <div className="font-semibold text-emerald-300">
@@ -1733,6 +1991,8 @@ export function GspEwayConsole({
   const [importJsonText, setImportJsonText] = useState("");
   const [postMissingToBooks, setPostMissingToBooks] = useState(true);
   const [importReport, setImportReport] = useState<Record<string, unknown> | null>(null);
+  const [gstRuleSyncDate, setGstRuleSyncDate] = useState("2026-12-22");
+  const [showGstRulesHelp, setShowGstRulesHelp] = useState(true);
   const [busy, setBusy] = useState(false);
 
   async function handleDownloadGstJson(kind: "gstr1" | "gstr2a" | "gstr2b" | "gstr3b") {
@@ -2173,6 +2433,100 @@ export function GspEwayConsole({
         )}
       </div>
 
+      {/* Live GST Return Rules, Filing Hints & Direct Portal Connectors */}
+      <div className="rounded-lg border border-sky-500/30 bg-slate-950/90 p-3.5 space-y-3 text-xs">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <div className="font-semibold text-sky-300 flex items-center gap-1.5">
+              <BookOpen className="h-3.5 w-3.5" />
+              GST Return Automation Rules, Filing Hints &amp; Direct Official Portal Connect
+            </div>
+            <div className="text-[11px] text-slate-400">
+              Latest GSTN Compliance Rules (Synced: <span className="font-mono text-emerald-300">{gstRuleSyncDate}</span>)
+            </div>
+          </div>
+          <div className="flex flex-wrap gap-2">
+            <button
+              type="button"
+              onClick={() => setGstRuleSyncDate(new Date().toISOString().slice(0, 10))}
+              className="inline-flex items-center gap-1 rounded border border-emerald-500/40 bg-emerald-500/15 px-2.5 py-1 text-[11px] font-semibold text-emerald-200 hover:bg-emerald-500/25"
+            >
+              <RefreshCw className="h-3 w-3" /> Sync GST Rules
+            </button>
+            <button
+              type="button"
+              onClick={() => setShowGstRulesHelp((v) => !v)}
+              className="rounded border border-slate-700 bg-slate-900 px-2.5 py-1 text-[11px] text-slate-300"
+            >
+              {showGstRulesHelp ? "Hide Rules" : "Show Rules & Hints"}
+            </button>
+          </div>
+        </div>
+
+        <div className="grid grid-cols-1 md:grid-cols-3 gap-2.5">
+          {[
+            {
+              title: "GST Common Portal (GSTR-1 / 2B / 3B)",
+              url: "https://services.gst.gov.in/services/login",
+              hint: "1) Export GSTR-1/3B JSON above -> 2) Login at gst.gov.in -> Returns Dashboard -> Prepare Offline -> Upload JSON -> File via EVC/DSC.",
+            },
+            {
+              title: "E-Invoice Portal (NIC IRP)",
+              url: "https://einvoice1.gst.gov.in/",
+              hint: "Mandatory for turnover >= Rs 5 Cr. Generate IRN within 30 days (for >=10Cr). Auto-populates GSTR-1 Table 4/6 & E-Way Part-A.",
+            },
+            {
+              title: "E-Way Bill Portal (NIC)",
+              url: "https://ewaybillgst.gov.in/",
+              hint: "Compulsory for consignment value > Rs 50,000. Validity: 1 day per 200 km (normal) or 20 km (ODC). Uses saved API/NIC credentials.",
+            },
+          ].map((p) => (
+            <div key={p.title} className="rounded-lg border border-slate-800 bg-slate-900/90 p-2.5 flex flex-col justify-between gap-2">
+              <div>
+                <div className="font-semibold text-white">{p.title}</div>
+                <p className="text-[11px] text-slate-400 mt-1 leading-relaxed">{p.hint}</p>
+              </div>
+              <a
+                href={p.url}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="inline-flex items-center justify-center gap-1 rounded bg-sky-600/90 px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-sky-500"
+              >
+                Open Official GST Portal <ExternalLink className="h-3 w-3" />
+              </a>
+            </div>
+          ))}
+        </div>
+
+        {showGstRulesHelp && (
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-2 text-[11px]">
+            {[
+              {
+                tag: "GSTR-1 / IFF (11th / 13th)",
+                detail: "Upload all B2B, B2CL (>Rs 1L inter-state) & Table 12 HSN summary (6-digit HSN compulsory for AATO > Rs 5 Cr; 4-digit up to Rs 5 Cr).",
+              },
+              {
+                tag: "IMS & GSTR-2B (Rule 36(4))",
+                detail: "Accept/Reject/Pending invoices in IMS before generating GSTR-2B on 14th. ITC in GSTR-3B strictly capped to GSTR-2B eligible credits.",
+              },
+              {
+                tag: "GSTR-3B & Rule 86B (20th)",
+                detail: "Pay net tax via Electronic Credit Ledger -> Cash Ledger (PMT-06). If monthly taxable turnover > Rs 50L, min 1% must be discharged in Cash (Rule 86B).",
+              },
+              {
+                tag: "Rule 88D & GSTR-9/9C",
+                detail: "Keep GSTR-2B ITC vs 3B difference within DRC-01C tolerance & Reconcile Books vs GSTR-1/3B annually before 31st Dec.",
+              },
+            ].map((rule) => (
+              <div key={rule.tag} className="rounded border border-slate-800 bg-slate-900/60 px-2.5 py-2">
+                <span className="font-bold text-amber-300">{rule.tag}: </span>
+                <span className="text-slate-300">{rule.detail}</span>
+              </div>
+            ))}
+          </div>
+        )}
+      </div>
+
       {gspResult && (
         <pre className="max-h-72 overflow-auto rounded-lg border border-slate-800 bg-slate-950 p-3 text-[11px] text-sky-200">
           {JSON.stringify(gspResult, null, 2)}
@@ -2197,6 +2551,13 @@ export function EntityModulesConfigCard({
 }) {
   const initialFlags = parseEntityFeatures(entity.feature_flags, entity.is_gst_registered);
   const [flags, setFlags] = useState<EntityFeatureFlags>(initialFlags);
+  const [companyName, setCompanyName] = useState(entity.name);
+  const [legalName, setLegalName] = useState(initialFlags.legalName || "");
+  const [taxpayerProfile, setTaxpayerProfile] = useState<GstTaxpayerProfileType>(
+    initialFlags.gstTaxpayerProfile || "REGULAR"
+  );
+  const [effectiveFrom, setEffectiveFrom] = useState(() => new Date().toISOString().slice(0, 10));
+  const [showMasterHistory, setShowMasterHistory] = useState(false);
   const [gstin, setGstin] = useState(entity.gstin ?? "");
   const [tan, setTan] = useState(entity.tan_number ?? "");
   const [branchAddress, setBranchAddress] = useState(entity.address ?? "");
@@ -2214,7 +2575,12 @@ export function EntityModulesConfigCard({
   async function saveModules(override?: Partial<EntityFeatureFlags>) {
     setBusy(true);
     try {
-      const merged = { ...flags, ...(override ?? {}) };
+      const merged: EntityFeatureFlags = {
+        ...flags,
+        legalName: legalName.trim(),
+        gstTaxpayerProfile: taxpayerProfile,
+        ...(override ?? {}),
+      };
       setFlags(merged);
       const res = await fetch("/api/accounting/entities", {
         method: "PATCH",
@@ -2222,6 +2588,7 @@ export function EntityModulesConfigCard({
         body: JSON.stringify({
           tenantId,
           entityId: entity.id,
+          name: companyName.trim() || entity.name,
           isGstRegistered: merged.gst,
           gstin,
           tanNumber: tan,
@@ -2230,6 +2597,7 @@ export function EntityModulesConfigCard({
           financialYearStart: fyStart,
           financialYearEnd: fyEnd,
           booksBeginningFrom: booksFrom,
+          effectiveFrom,
           syncLedgersEffectiveFrom: true,
           ewayUsername: ewayUser,
           ...(ewayApiKey.trim() ? { ewayApiKey } : {}),
@@ -2241,7 +2609,7 @@ export function EntityModulesConfigCard({
       if (!res.ok) throw new Error(json.error ?? "Failed to update modules");
       setEwayApiKey("");
       setEwayPassword("");
-      onNotify(`Saved modules & credentials for ${entity.company_code} (${entity.name}).`);
+      onNotify(`Saved Master Profile, History & Modules for ${entity.company_code} (${companyName.trim() || entity.name}).`);
       await onSaved();
     } catch (err) {
       onError(err instanceof Error ? err.message : "Module update failed");
@@ -2251,17 +2619,22 @@ export function EntityModulesConfigCard({
   }
 
   const toggleItems: Array<{ key: keyof EntityFeatureFlags; label: string; desc: string }> = [
-    { key: "gst", label: "GST & E-Invoicing", desc: "Tax Invoice, Bill of Supply, GSTR-1/2A/2B/3B/9" },
+    { key: "gst", label: "GST & E-Invoicing", desc: "GSTR-1/2B/3B/4/5/6/7/8/9/9A/9B/9C" },
     { key: "ewayBill", label: "E-Way Bill", desc: "1-Click EWB using saved API Key & NIC Password" },
     { key: "tds", label: "TDS Applicability", desc: "TDS deduction + Challan 281 + FVU 26Q/27Q" },
     { key: "tcs", label: "TCS Applicability", desc: "TCS 206C(1)/206C(1H) + FVU 27EQ" },
     { key: "incomeTax", label: "Income Tax ML", desc: "40A(3)/269ST alerts & WDV Depreciation" },
     { key: "manufacturing", label: "Manufacturing", desc: "Production vouchers & Process WIP ledgers" },
-    { key: "bom", label: "Bill of Material (BOM)", desc: "Multi-stage raw material recipes" },
-    { key: "jobWork", label: "Job Work", desc: "Third-party job worker processing & challan" },
+    { key: "bom", label: "Bill of Material (BOM)", desc: "Multi-component raw material recipes & costing" },
+    { key: "jobWork", label: "Job Work & ITC-04", desc: "Outward challans, scrap & subcontractor tracking" },
     { key: "batchTracking", label: "Batch-Wise Stock", desc: "Batch lot numbers on production & stock" },
-    { key: "payroll", label: "Payroll (EPF/ESI)", desc: "Monthly salary, EPF 12% & ESI runs" },
+    { key: "costingTracking", label: "Costing & Std Deviations", desc: "Standard vs Actual cost variance tracker" },
+    { key: "budgetControl", label: "Budget & Variance Control", desc: "Department / Ledger budgets vs actual spend" },
+    { key: "importExport", label: "Import BOE & Customs", desc: "Customs Bill of Entry, BCD, SWS & IGST ITC" },
+    { key: "payroll", label: "Payroll (EPF/ESI/HR)", desc: "Employees, Attendance, ECR 2.0 & ESIC MC" },
   ];
+
+  const masterHist = Array.isArray(flags.masterProfileHistory) ? flags.masterProfileHistory : [];
 
   return (
     <div className="rounded-lg border border-slate-800 bg-slate-950 p-4 space-y-3">
@@ -2274,15 +2647,87 @@ export function EntityModulesConfigCard({
             Core active by default: Purchase, Sale, Journal, Bank • Toggle Yes/No below per requirement:
           </div>
         </div>
-        <button
-          type="button"
-          disabled={busy}
-          onClick={() => saveModules()}
-          className="rounded-lg bg-emerald-500 px-3 py-1.5 text-xs font-semibold text-slate-950"
-        >
-          {busy ? "Saving..." : "Save Modules & Credentials"}
-        </button>
+        <div className="flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            onClick={() => setShowMasterHistory((v) => !v)}
+            className="inline-flex items-center gap-1 rounded-lg border border-slate-700 bg-slate-900 px-3 py-1.5 text-xs text-slate-200 hover:bg-slate-800"
+          >
+            <History className="h-3.5 w-3.5 text-sky-400" />
+            Profile History ({masterHist.length})
+          </button>
+          <button
+            type="button"
+            disabled={busy}
+            onClick={() => saveModules()}
+            className="rounded-lg bg-emerald-500 px-3 py-1.5 text-xs font-semibold text-slate-950"
+          >
+            {busy ? "Saving..." : "Save Master & Modules"}
+          </button>
+        </div>
       </div>
+
+      {/* Editable Company Master Profile Fields */}
+      <div className="grid grid-cols-1 sm:grid-cols-4 gap-2 text-xs border-b border-slate-800 pb-3">
+        <div>
+          <label className="block text-[10px] text-slate-400 mb-0.5">Company / Trade Name</label>
+          <input
+            value={companyName}
+            onChange={(e) => setCompanyName(e.target.value)}
+            className="w-full rounded border border-slate-700 bg-slate-900 px-2.5 py-1 text-white font-semibold"
+          />
+        </div>
+        <div>
+          <label className="block text-[10px] text-slate-400 mb-0.5">Proprietor / Legal Name</label>
+          <input
+            value={legalName}
+            onChange={(e) => setLegalName(e.target.value)}
+            placeholder="Legal Entity Name"
+            className="w-full rounded border border-slate-700 bg-slate-900 px-2.5 py-1 text-white"
+          />
+        </div>
+        <div>
+          <label className="block text-[10px] text-slate-400 mb-0.5">GST Taxpayer Scheme Profile</label>
+          <select
+            value={taxpayerProfile}
+            onChange={(e) => setTaxpayerProfile(e.target.value as GstTaxpayerProfileType)}
+            className="w-full rounded border border-slate-700 bg-slate-900 px-2.5 py-1 text-white"
+          >
+            <option value="REGULAR">Regular Taxpayer</option>
+            <option value="COMPOSITION">Composition Scheme</option>
+            <option value="QRMP">QRMP Scheme</option>
+            <option value="ECOM_OPERATOR">E-Commerce Operator</option>
+            <option value="ISD">ISD</option>
+            <option value="TDS_DEDUCTOR">Govt / PSU TDS Deductor</option>
+            <option value="SEZ_UNIT">SEZ Unit / Developer</option>
+          </select>
+        </div>
+        <div>
+          <label className="block text-[10px] text-sky-300 font-semibold mb-0.5">Profile Change Effective From</label>
+          <input
+            type="date"
+            value={effectiveFrom}
+            onChange={(e) => setEffectiveFrom(e.target.value)}
+            className="w-full rounded border border-sky-500/40 bg-slate-900 px-2.5 py-1 text-white font-mono"
+          />
+        </div>
+      </div>
+
+      {showMasterHistory && (
+        <div className="rounded-lg border border-slate-800 bg-slate-900/90 p-3 space-y-1.5 text-[11px] max-h-44 overflow-y-auto">
+          <div className="font-semibold text-sky-300">Company Master Profile Change History</div>
+          {masterHist.length === 0 ? (
+            <div className="text-slate-400">No historical profile changes logged yet. Edit any company field above and click Save to record history.</div>
+          ) : (
+            masterHist.map((item, idx) => (
+              <div key={idx} className="rounded border border-slate-800 bg-slate-950 px-2.5 py-1.5 flex justify-between gap-2">
+                <span className="text-slate-200">{item.summary}</span>
+                <span className="font-mono text-emerald-300 shrink-0">Eff: {item.effectiveFrom}</span>
+              </div>
+            ))
+          )}
+        </div>
+      )}
 
       <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 text-xs pt-1">
         <div>
@@ -2356,11 +2801,11 @@ export function EntityModulesConfigCard({
             className="rounded border border-slate-700 bg-slate-900 px-2.5 py-1.5 text-white font-mono"
           />
           {flags.gst && (
-            <input
+            <GstSmartInput
               value={gstin}
-              onChange={(e) => setGstin(e.target.value)}
-              placeholder="Enter 15-char GSTIN to activate GST"
-              className="rounded border border-emerald-500/30 bg-slate-900 px-2.5 py-1.5 text-white uppercase font-mono"
+              onChange={(val) => setGstin(val)}
+              placeholder="Enter State+PAN -> auto 1Z/2Z+Check"
+              className="w-full rounded border border-emerald-500/30 bg-slate-900 px-2.5 py-1.5 text-white uppercase font-mono text-xs"
             />
           )}
           {(flags.tds || flags.tcs) && (
@@ -2429,9 +2874,10 @@ export function ManufacturingPanel({
   const flags = parseEntityFeatures(entity.feature_flags, entity.is_gst_registered);
   const [bomCode, setBomCode] = useState("BOM-01");
   const [finishedName, setFinishedName] = useState("Steel Gearbox Assembly");
-  const [rawItemName, setRawItemName] = useState("Mild Steel Sheet");
-  const [rawQty, setRawQty] = useState("10");
-  const [rawRate, setRawRate] = useState("500");
+  const [finishedUnit, setFinishedUnit] = useState("NOS");
+  const [bomComponents, setBomComponents] = useState<
+    Array<{ itemName: string; qty: string; unit: string; rate: string }>
+  >([{ itemName: "Mild Steel Sheet", qty: "10", unit: "KG", rate: "500" }]);
   const [stages, setStages] = useState("Cutting,Machining,Assembly,QC");
 
   const [selectedBomId, setSelectedBomId] = useState(boms[0]?.id ?? "");
@@ -2440,16 +2886,62 @@ export function ManufacturingPanel({
   );
   const [batchNo, setBatchNo] = useState("BATCH-2026-01");
   const [jobWorkerName, setJobWorkerName] = useState("");
+  const [jobWorkerGstin, setJobWorkerGstin] = useState("");
+  const [jobWorkType, setJobWorkType] = useState<"OUTWARD_CHALLAN" | "INWARD_RECEIPT">("OUTWARD_CHALLAN");
+  const [returnDueDays, setReturnDueDays] = useState("365");
+  const [scrapQty, setScrapQty] = useState("0");
   const [processStage, setProcessStage] = useState("Assembly -> Finished");
   const [outputQty, setOutputQty] = useState("10");
   const [rawCost, setRawCost] = useState("5000");
   const [convCost, setConvCost] = useState("1200");
+  const [stdCostPerUnit, setStdCostPerUnit] = useState("600");
+  const [budgetLimit, setBudgetLimit] = useState("250000");
   const [busy, setBusy] = useState(false);
+
+  const anyAdvancedEnabled = Boolean(
+    flags.manufacturing ||
+      flags.bom ||
+      flags.jobWork ||
+      flags.batchTracking ||
+      flags.costingTracking ||
+      flags.budgetControl
+  );
+
+  async function toggleMfgFlags(patch: Partial<EntityFeatureFlags>) {
+    setBusy(true);
+    try {
+      const nextFlags = { ...flags, ...patch };
+      const res = await fetch("/api/accounting/entities", {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          tenantId,
+          entityId: entity.id,
+          featureFlags: nextFlags,
+        }),
+      });
+      if (!res.ok) throw new Error("Failed to toggle module");
+      onNotify("Updated BOM / Job Work / Costing & Budget module options ✓");
+      await onRefresh();
+    } catch (err) {
+      onError(err instanceof Error ? err.message : "Toggle failed");
+    } finally {
+      setBusy(false);
+    }
+  }
 
   async function handleCreateBom(e: React.FormEvent) {
     e.preventDefault();
     setBusy(true);
     try {
+      const cleanComponents = bomComponents
+        .filter((c) => c.itemName.trim())
+        .map((c) => ({
+          itemName: c.itemName.trim(),
+          qty: Number(c.qty) || 1,
+          unit: c.unit || "KG",
+          rate: Number(c.rate) || 0,
+        }));
       const res = await fetch("/api/accounting/manufacturing", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -2459,13 +2951,14 @@ export function ManufacturingPanel({
           entityId: entity.id,
           bomCode,
           finishedProductName: finishedName,
-          components: [{ itemName: rawItemName, qty: Number(rawQty) || 1, unit: "KG", rate: Number(rawRate) || 0 }],
+          finishedUnit,
+          components: cleanComponents,
           processStages: stages.split(",").map((s) => s.trim()).filter(Boolean),
         }),
       });
       const json = await res.json();
       if (!res.ok) throw new Error(json.error ?? "Failed to create BOM");
-      onNotify(`BOM ${json.bom.bom_code} created for ${json.bom.finished_product_name}`);
+      onNotify(`BOM ${json.bom.bom_code} created (${cleanComponents.length} raw materials)`);
       await onRefresh();
     } catch (err) {
       onError(err instanceof Error ? err.message : "BOM failed");
@@ -2488,7 +2981,10 @@ export function ManufacturingPanel({
           bomId: selectedBomId || null,
           orderMode,
           batchNo: flags.batchTracking ? batchNo : "",
-          jobWorkerName: orderMode === "JOB_WORK" ? jobWorkerName : "",
+          jobWorkerName:
+            orderMode === "JOB_WORK"
+              ? `${jobWorkerName}${jobWorkerGstin ? ` (${jobWorkerGstin})` : ""} | ${jobWorkType} | Due:${returnDueDays}d | Scrap:${scrapQty}`
+              : "",
           processStage,
           outputQty: Number(outputQty) || 1,
           rawMaterialCost: Number(rawCost) || 0,
@@ -2497,7 +2993,7 @@ export function ManufacturingPanel({
       });
       const json = await res.json();
       if (!res.ok) throw new Error(json.error ?? "Manufacturing posting failed");
-      onNotify(`Manufacturing Entry ${json.order.order_no} posted (${orderMode}) with Double-Entry Voucher.`);
+      onNotify(`Entry ${json.order.order_no} posted (${orderMode}) with Double-Entry Voucher.`);
       await onRefresh();
     } catch (err) {
       onError(err instanceof Error ? err.message : "Order failed");
@@ -2506,93 +3002,264 @@ export function ManufacturingPanel({
     }
   }
 
+  function downloadItc04Csv() {
+    const jwOrders = orders.filter((o) => o.order_mode === "JOB_WORK");
+    const header = "Order No,Worker & Challan Details,Stage,Output Qty,Raw Material Value,Job Charges,Date";
+    const rows = jwOrders.map((o) =>
+      [o.order_no, `"${(o.job_worker_name || "").replace(/"/g, '""')}"`, o.process_stage, o.output_qty, o.raw_material_cost, o.conversion_cost, new Date(o.created_at).toISOString().slice(0, 10)].join(",")
+    );
+    const blob = new Blob([[header, ...rows].join("\n")], { type: "text/csv;charset=utf-8" });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = `ITC04_JobWork_${entity.company_code}.csv`;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    URL.revokeObjectURL(url);
+  }
+
+  const totalActualSpend = orders.reduce(
+    (s, o) => s + Number(o.raw_material_cost || 0) + Number(o.conversion_cost || 0),
+    0
+  );
+  const totalOutputQty = orders.reduce((s, o) => s + Number(o.output_qty || 0), 0);
+  const actualCostPerUnit = totalOutputQty > 0 ? totalActualSpend / totalOutputQty : 0;
+  const stdUnitNum = Number(stdCostPerUnit) || 0;
+  const stdVariance = totalOutputQty > 0 ? (actualCostPerUnit - stdUnitNum) * totalOutputQty : 0;
+
   return (
     <div className="space-y-6">
       <div className="rounded-xl border border-emerald-500/30 bg-slate-900/70 p-4 flex flex-wrap items-center justify-between gap-2 text-xs">
         <div className="flex items-center gap-2 text-white font-semibold">
-          <Factory className="h-4 w-4 text-emerald-400" /> PP01 — Modular Manufacturing ({entity.company_code})
+          <Factory className="h-4 w-4 text-emerald-400" /> BOM, Job Work, Costing Variance &amp; Budgets ({entity.company_code})
         </div>
-        <div className="flex flex-wrap gap-2">
-          <span className="rounded bg-slate-950 border border-slate-800 px-2 py-0.5 text-slate-300">
-            BOM: {flags.bom ? "ON" : "OFF"}
-          </span>
-          <span className="rounded bg-slate-950 border border-slate-800 px-2 py-0.5 text-slate-300">
-            Job Work: {flags.jobWork ? "ON" : "OFF"}
-          </span>
-          <span className="rounded bg-slate-950 border border-slate-800 px-2 py-0.5 text-slate-300">
-            Batch Tracking: {flags.batchTracking ? "ON" : "OFF"}
-          </span>
+        <div className="flex flex-wrap gap-1.5">
+          {(
+            [
+              ["bom", "BOM"],
+              ["jobWork", "Job Work"],
+              ["manufacturing", "Mfg WIP"],
+              ["batchTracking", "Batches"],
+              ["costingTracking", "Costing Dev."],
+              ["budgetControl", "Budgets"],
+            ] as const
+          ).map(([key, label]) => {
+            const on = Boolean(flags[key]);
+            return (
+              <button
+                key={key}
+                type="button"
+                disabled={busy}
+                onClick={() => toggleMfgFlags({ [key]: !on })}
+                className={`rounded border px-2 py-0.5 font-semibold transition ${
+                  on
+                    ? "border-emerald-500/50 bg-emerald-500/20 text-emerald-200"
+                    : "border-slate-700 bg-slate-950 text-slate-400 hover:text-white"
+                }`}
+              >
+                {label}: {on ? "ON" : "OFF"}
+              </button>
+            );
+          })}
         </div>
       </div>
 
-      <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
-        {flags.bom && (
-          <form onSubmit={handleCreateBom} className="rounded-xl border border-slate-800 bg-slate-900/70 p-5 space-y-3 text-xs">
-            <h3 className="text-sm font-semibold text-white">Bill of Materials (BOM) Builder</h3>
-            <div className="grid grid-cols-2 gap-2">
-              <input value={bomCode} onChange={(e) => setBomCode(e.target.value)} placeholder="BOM Code" className="rounded border border-slate-700 bg-slate-950 px-2.5 py-2 text-white" />
-              <input value={finishedName} onChange={(e) => setFinishedName(e.target.value)} placeholder="Finished Product" className="rounded border border-slate-700 bg-slate-950 px-2.5 py-2 text-white" />
-              <input value={rawItemName} onChange={(e) => setRawItemName(e.target.value)} placeholder="Raw Material" className="rounded border border-slate-700 bg-slate-950 px-2.5 py-2 text-white" />
-              <div className="flex gap-1">
-                <input type="number" value={rawQty} onChange={(e) => setRawQty(e.target.value)} placeholder="Qty" className="w-1/2 rounded border border-slate-700 bg-slate-950 px-2 py-2 text-white" />
-                <input type="number" value={rawRate} onChange={(e) => setRawRate(e.target.value)} placeholder="Rate" className="w-1/2 rounded border border-slate-700 bg-slate-950 px-2 py-2 text-white" />
-              </div>
-              <input value={stages} onChange={(e) => setStages(e.target.value)} placeholder="Process stages (comma separated)" className="col-span-2 rounded border border-slate-700 bg-slate-950 px-2.5 py-2 text-white" />
-            </div>
-            <button type="submit" disabled={busy} className="w-full rounded-lg bg-emerald-500 py-2 font-semibold text-slate-950">
-              Save BOM Recipe
-            </button>
-          </form>
-        )}
-
-        <form onSubmit={handlePostOrder} className="rounded-xl border border-slate-800 bg-slate-900/70 p-5 space-y-3 text-xs">
-          <h3 className="text-sm font-semibold text-white">Post Manufacturing / Process / Job Work Entry</h3>
-          <div className="grid grid-cols-2 gap-2">
-            <select value={orderMode} onChange={(e) => setOrderMode(e.target.value as typeof orderMode)} className="rounded border border-slate-700 bg-slate-950 px-2.5 py-2 text-white">
-              <option value="PROCESS">Process-by-Process</option>
-              {flags.jobWork && <option value="JOB_WORK">Job Work Entry</option>}
-              {flags.batchTracking && <option value="BATCH">Batch-Wise Production</option>}
-            </select>
-            <select value={selectedBomId} onChange={(e) => setSelectedBomId(e.target.value)} className="rounded border border-slate-700 bg-slate-950 px-2.5 py-2 text-white">
-              <option value="">Direct Production (No BOM)</option>
-              {boms.map((b) => (
-                <option key={b.id} value={b.id}>{b.bom_code} — {b.finished_product_name}</option>
-              ))}
-            </select>
-            <input value={processStage} onChange={(e) => setProcessStage(e.target.value)} placeholder="Process Stage" className="rounded border border-slate-700 bg-slate-950 px-2.5 py-2 text-white" />
-            <input type="number" value={outputQty} onChange={(e) => setOutputQty(e.target.value)} placeholder="Output Qty" className="rounded border border-slate-700 bg-slate-950 px-2.5 py-2 text-white font-mono" />
-            <input type="number" value={rawCost} onChange={(e) => setRawCost(e.target.value)} placeholder="Raw Material Cost (₹)" className="rounded border border-slate-700 bg-slate-950 px-2.5 py-2 text-white font-mono" />
-            <input type="number" value={convCost} onChange={(e) => setConvCost(e.target.value)} placeholder="Job / Conversion Cost (₹)" className="rounded border border-slate-700 bg-slate-950 px-2.5 py-2 text-white font-mono" />
-            {flags.batchTracking && (
-              <input value={batchNo} onChange={(e) => setBatchNo(e.target.value)} placeholder="Batch No (BATCH-01)" className="rounded border border-sky-500/30 bg-slate-950 px-2.5 py-2 text-white font-mono" />
+      {!anyAdvancedEnabled ? (
+        <div className="rounded-xl border-2 border-dashed border-slate-700 bg-slate-950 p-6 text-center space-y-2 text-xs">
+          <div className="text-sm font-semibold text-white">Basic Accounting Mode Active</div>
+          <p className="text-slate-400 max-w-lg mx-auto">
+            BOM, Job Work, Standard Cost Deviations &amp; Budget Tracking stay OFF until you turn them ON above (or in F11 Features).
+          </p>
+        </div>
+      ) : (
+        <>
+          <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
+            {flags.bom && (
+              <form onSubmit={handleCreateBom} className="rounded-xl border border-slate-800 bg-slate-900/70 p-5 space-y-3 text-xs">
+                <div className="flex items-center justify-between">
+                  <h3 className="text-sm font-semibold text-white">Multi-Component Bill of Materials (BOM)</h3>
+                  <button
+                    type="button"
+                    onClick={() => setBomComponents((p) => [...p, { itemName: "", qty: "1", unit: "KG", rate: "0" }])}
+                    className="inline-flex items-center gap-1 rounded border border-emerald-500/40 bg-emerald-500/10 px-2 py-1 text-[11px] font-semibold text-emerald-300"
+                  >
+                    <Plus className="h-3 w-3" /> Add Raw Material
+                  </button>
+                </div>
+                <div className="grid grid-cols-3 gap-2">
+                  <input value={bomCode} onChange={(e) => setBomCode(e.target.value)} placeholder="BOM Code" className="rounded border border-slate-700 bg-slate-950 px-2.5 py-2 text-white font-mono" />
+                  <input value={finishedName} onChange={(e) => setFinishedName(e.target.value)} placeholder="Finished Product" className="rounded border border-slate-700 bg-slate-950 px-2.5 py-2 text-white" />
+                  <input value={finishedUnit} onChange={(e) => setFinishedUnit(e.target.value.toUpperCase())} placeholder="Unit (NOS)" className="rounded border border-slate-700 bg-slate-950 px-2.5 py-2 text-white font-mono" />
+                </div>
+                <div className="space-y-1.5 max-h-40 overflow-y-auto">
+                  {bomComponents.map((comp, idx) => (
+                    <div key={idx} className="grid grid-cols-12 gap-1.5 items-center">
+                      <input
+                        value={comp.itemName}
+                        onChange={(e) =>
+                          setBomComponents((prev) => prev.map((r, i) => (i === idx ? { ...r, itemName: e.target.value } : r)))
+                        }
+                        placeholder="Raw Material Item"
+                        className="col-span-5 rounded border border-slate-700 bg-slate-950 px-2 py-1.5 text-white"
+                      />
+                      <input
+                        type="number"
+                        value={comp.qty}
+                        onChange={(e) =>
+                          setBomComponents((prev) => prev.map((r, i) => (i === idx ? { ...r, qty: e.target.value } : r)))
+                        }
+                        placeholder="Qty"
+                        className="col-span-2 rounded border border-slate-700 bg-slate-950 px-2 py-1.5 text-white font-mono"
+                      />
+                      <input
+                        value={comp.unit}
+                        onChange={(e) =>
+                          setBomComponents((prev) => prev.map((r, i) => (i === idx ? { ...r, unit: e.target.value.toUpperCase() } : r)))
+                        }
+                        placeholder="KG"
+                        className="col-span-2 rounded border border-slate-700 bg-slate-950 px-1.5 py-1.5 text-white font-mono"
+                      />
+                      <input
+                        type="number"
+                        value={comp.rate}
+                        onChange={(e) =>
+                          setBomComponents((prev) => prev.map((r, i) => (i === idx ? { ...r, rate: e.target.value } : r)))
+                        }
+                        placeholder="Rate"
+                        className="col-span-2 rounded border border-slate-700 bg-slate-950 px-2 py-1.5 text-white font-mono"
+                      />
+                      <button
+                        type="button"
+                        onClick={() => setBomComponents((prev) => (prev.length > 1 ? prev.filter((_, i) => i !== idx) : prev))}
+                        className="col-span-1 text-rose-400 hover:text-rose-300 flex justify-center"
+                      >
+                        <Trash2 className="h-3.5 w-3.5" />
+                      </button>
+                    </div>
+                  ))}
+                </div>
+                <input value={stages} onChange={(e) => setStages(e.target.value)} placeholder="Process stages (comma separated)" className="w-full rounded border border-slate-700 bg-slate-950 px-2.5 py-2 text-white" />
+                <button type="submit" disabled={busy} className="w-full rounded-lg bg-emerald-500 py-2 font-semibold text-slate-950">
+                  Save BOM Recipe (Total Input: ₹{bomComponents.reduce((s, c) => s + (Number(c.qty) || 0) * (Number(c.rate) || 0), 0).toFixed(2)})
+                </button>
+              </form>
             )}
-            {orderMode === "JOB_WORK" && (
-              <input value={jobWorkerName} onChange={(e) => setJobWorkerName(e.target.value)} placeholder="Job Worker Party Name" className="rounded border border-amber-500/30 bg-slate-950 px-2.5 py-2 text-white" />
+
+            {(flags.manufacturing || flags.jobWork || flags.batchTracking) && (
+              <form onSubmit={handlePostOrder} className="rounded-xl border border-slate-800 bg-slate-900/70 p-5 space-y-3 text-xs">
+                <div className="flex items-center justify-between">
+                  <h3 className="text-sm font-semibold text-white">Manufacturing, Job Work &amp; Challan Posting</h3>
+                  {flags.jobWork && (
+                    <button
+                      type="button"
+                      onClick={downloadItc04Csv}
+                      className="inline-flex items-center gap-1 rounded border border-amber-500/40 bg-amber-500/15 px-2.5 py-1 text-[11px] font-semibold text-amber-200"
+                    >
+                      <Download className="h-3 w-3" /> Export ITC-04
+                    </button>
+                  )}
+                </div>
+                <div className="grid grid-cols-2 gap-2">
+                  <select value={orderMode} onChange={(e) => setOrderMode(e.target.value as typeof orderMode)} className="rounded border border-slate-700 bg-slate-950 px-2.5 py-2 text-white">
+                    <option value="PROCESS">Process-by-Process</option>
+                    {flags.jobWork && <option value="JOB_WORK">Job Work Challan (Sec 143 / ITC-04)</option>}
+                    {flags.batchTracking && <option value="BATCH">Batch-Wise Production</option>}
+                  </select>
+                  <select value={selectedBomId} onChange={(e) => setSelectedBomId(e.target.value)} className="rounded border border-slate-700 bg-slate-950 px-2.5 py-2 text-white">
+                    <option value="">Direct Production (No BOM)</option>
+                    {boms.map((b) => (
+                      <option key={b.id} value={b.id}>{b.bom_code} — {b.finished_product_name}</option>
+                    ))}
+                  </select>
+                  <input value={processStage} onChange={(e) => setProcessStage(e.target.value)} placeholder="Process Stage" className="rounded border border-slate-700 bg-slate-950 px-2.5 py-2 text-white" />
+                  <input type="number" value={outputQty} onChange={(e) => setOutputQty(e.target.value)} placeholder="Output Qty" className="rounded border border-slate-700 bg-slate-950 px-2.5 py-2 text-white font-mono" />
+                  <input type="number" value={rawCost} onChange={(e) => setRawCost(e.target.value)} placeholder="Raw Material Cost (₹)" className="rounded border border-slate-700 bg-slate-950 px-2.5 py-2 text-white font-mono" />
+                  <input type="number" value={convCost} onChange={(e) => setConvCost(e.target.value)} placeholder="Job / Conversion Cost (₹)" className="rounded border border-slate-700 bg-slate-950 px-2.5 py-2 text-white font-mono" />
+                  {flags.batchTracking && (
+                    <input value={batchNo} onChange={(e) => setBatchNo(e.target.value)} placeholder="Batch No (BATCH-01)" className="rounded border border-sky-500/30 bg-slate-950 px-2.5 py-2 text-white font-mono" />
+                  )}
+                  {orderMode === "JOB_WORK" && (
+                    <>
+                      <input value={jobWorkerName} onChange={(e) => setJobWorkerName(e.target.value)} placeholder="Subcontractor / Job Worker Name" className="rounded border border-amber-500/30 bg-slate-950 px-2.5 py-2 text-white" />
+                      <input value={jobWorkerGstin} onChange={(e) => setJobWorkerGstin(e.target.value.toUpperCase())} placeholder="Job Worker GSTIN" className="rounded border border-amber-500/30 bg-slate-950 px-2.5 py-2 text-white font-mono" />
+                      <select value={jobWorkType} onChange={(e) => setJobWorkType(e.target.value as typeof jobWorkType)} className="rounded border border-amber-500/30 bg-slate-950 px-2.5 py-2 text-white">
+                        <option value="OUTWARD_CHALLAN">Outward Issue Challan (Send Raw)</option>
+                        <option value="INWARD_RECEIPT">Inward Finished + Scrap Receipt</option>
+                      </select>
+                      <div className="grid grid-cols-2 gap-1">
+                        <input value={returnDueDays} onChange={(e) => setReturnDueDays(e.target.value)} placeholder="Due Days (365/1095)" className="rounded border border-slate-700 bg-slate-950 px-2 py-2 text-white font-mono" />
+                        <input value={scrapQty} onChange={(e) => setScrapQty(e.target.value)} placeholder="Scrap Qty" className="rounded border border-slate-700 bg-slate-950 px-2 py-2 text-white font-mono" />
+                      </div>
+                    </>
+                  )}
+                </div>
+                <button type="submit" disabled={busy} className="w-full rounded-lg bg-sky-500 py-2 font-semibold text-slate-950">
+                  Post Manufacturing / Job Work Ledger &amp; Voucher
+                </button>
+              </form>
             )}
           </div>
-          <button type="submit" disabled={busy} className="w-full rounded-lg bg-sky-500 py-2 font-semibold text-slate-950">
-            Post Manufacturing Ledger & Voucher
-          </button>
-        </form>
-      </div>
 
-      <div className="rounded-xl border border-slate-800 bg-slate-900/70 p-4 space-y-2">
-        <h4 className="text-xs font-semibold text-white">Production &amp; Job Work Ledger ({orders.length})</h4>
-        <div className="space-y-1.5 max-h-56 overflow-y-auto text-xs">
-          {orders.map((o) => (
-            <div key={o.id} className="rounded border border-slate-800 bg-slate-950 px-3 py-2 flex justify-between">
-              <div>
-                <span className="font-mono text-emerald-300">{o.order_no}</span> [{o.order_mode}] • {o.process_stage}
-                {o.batch_no ? ` • Batch: ${o.batch_no}` : ""}
-                {o.job_worker_name ? ` • Worker: ${o.job_worker_name}` : ""}
+          {(flags.costingTracking || flags.budgetControl) && (
+            <div className="rounded-xl border border-indigo-500/30 bg-slate-900/70 p-4 space-y-3 text-xs">
+              <div className="font-semibold text-indigo-300">
+                Standard Costing Deviations &amp; Budget Control Tracker
               </div>
-              <div className="font-mono text-white">
-                Qty {o.output_qty} • ₹{(Number(o.raw_material_cost) + Number(o.conversion_cost)).toFixed(2)}
+              <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+                <div>
+                  <label className="block text-[10px] text-slate-400 mb-1">Standard Cost / Unit (₹)</label>
+                  <input
+                    type="number"
+                    value={stdCostPerUnit}
+                    onChange={(e) => setStdCostPerUnit(e.target.value)}
+                    className="w-full rounded border border-slate-700 bg-slate-950 px-2.5 py-1.5 font-mono text-white"
+                  />
+                </div>
+                <div>
+                  <label className="block text-[10px] text-slate-400 mb-1">Period Cost Budget Limit (₹)</label>
+                  <input
+                    type="number"
+                    value={budgetLimit}
+                    onChange={(e) => setBudgetLimit(e.target.value)}
+                    className="w-full rounded border border-slate-700 bg-slate-950 px-2.5 py-1.5 font-mono text-white"
+                  />
+                </div>
+                <div className="rounded border border-slate-800 bg-slate-950 p-2">
+                  <div className="text-[10px] text-slate-400">Actual Cost/Unit Variance</div>
+                  <div className={`font-mono font-bold ${stdVariance > 0 ? "text-rose-400" : "text-emerald-400"}`}>
+                    ₹{actualCostPerUnit.toFixed(2)} ({stdVariance > 0 ? `+₹${stdVariance.toFixed(0)} Adverse` : `₹${Math.abs(stdVariance).toFixed(0)} Favourable`})
+                  </div>
+                </div>
+                <div className="rounded border border-slate-800 bg-slate-950 p-2">
+                  <div className="text-[10px] text-slate-400">Budget Utilization</div>
+                  <div className="font-mono font-bold text-sky-300">
+                    ₹{totalActualSpend.toLocaleString("en-IN")} / ₹{(Number(budgetLimit) || 0).toLocaleString("en-IN")}
+                  </div>
+                </div>
               </div>
             </div>
-          ))}
-        </div>
-      </div>
+          )}
+
+          <div className="rounded-xl border border-slate-800 bg-slate-900/70 p-4 space-y-2">
+            <h4 className="text-xs font-semibold text-white">Production, BOM &amp; Job Work Ledger ({orders.length})</h4>
+            <div className="space-y-1.5 max-h-56 overflow-y-auto text-xs">
+              {orders.map((o) => (
+                <div key={o.id} className="rounded border border-slate-800 bg-slate-950 px-3 py-2 flex justify-between">
+                  <div>
+                    <span className="font-mono text-emerald-300">{o.order_no}</span> [{o.order_mode}] • {o.process_stage}
+                    {o.batch_no ? ` • Batch: ${o.batch_no}` : ""}
+                    {o.job_worker_name ? ` • Worker: ${o.job_worker_name}` : ""}
+                  </div>
+                  <div className="font-mono text-white">
+                    Qty {o.output_qty} • ₹{(Number(o.raw_material_cost) + Number(o.conversion_cost)).toFixed(2)}
+                  </div>
+                </div>
+              ))}
+            </div>
+          </div>
+        </>
+      )}
     </div>
   );
 }

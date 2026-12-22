@@ -69,6 +69,7 @@ export const TCS_AUTO_LEDGERS = [
 ] as const;
 
 export const PAYROLL_AUTO_LEDGERS = [
+  { gl_code: "220100", name: "Salary & Wages Payable", account_group: "LIABILITY", sub_group: "Payroll" },
   { gl_code: "220200", name: "EPF & ESI Statutory Payable", account_group: "LIABILITY", sub_group: "Payroll" },
   { gl_code: "520100", name: "Payroll & Employee Benefits", account_group: "EXPENSE", sub_group: "Payroll" },
 ] as const;

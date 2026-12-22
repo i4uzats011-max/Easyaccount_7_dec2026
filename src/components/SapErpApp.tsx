@@ -59,8 +59,10 @@ import { useAppDispatch } from "@/store";
 import { notifySaveSuccess } from "@/store/erpSlice";
 import { AdminControlPanel } from "./AdminControlPanel";
 import { DeveloperPortalPanel } from "./DeveloperPortalPanel";
+import { GstSmartInput } from "./GstSmartInput";
 import { GstSmartPasteBox } from "./GstSmartPasteBox";
 import { LiveVouchersFeed } from "./LiveVouchersFeed";
+import { PayrollHrPanel } from "./PayrollHrPanel";
 import { SalesInvoiceStudio } from "./SalesInvoiceStudio";
 import {
   BankSuspenseAndVerifierPanel,
@@ -95,6 +97,7 @@ type TabId =
   | "manufacturing"
   | "gst"
   | "statutory"
+  | "payroll"
   | "byos"
   | "ml"
   | "ai"
@@ -1048,7 +1051,10 @@ export function SapErpApp({ initialData, initialSealedVouchers }: Props) {
     return {
       gst: list.some((f) => f.gst || f.ewayBill),
       statutory: list.some((f) => f.tds || f.tcs || f.payroll),
-      manufacturing: list.some((f) => f.manufacturing || f.bom || f.jobWork || f.batchTracking),
+      payroll: list.some((f) => f.payroll),
+      manufacturing: list.some(
+        (f) => f.manufacturing || f.bom || f.jobWork || f.batchTracking || f.costingTracking || f.budgetControl
+      ),
     };
   }, [entities]);
 
@@ -1079,7 +1085,8 @@ export function SapErpApp({ initialData, initialSealedVouchers }: Props) {
         { id: "master_ledger", label: "Master Combined Ledger", icon: Layers },
         ...(tenantModuleSummary.gst ? [{ id: "gst" as const, label: "GST & E-Way Bill", icon: ShieldCheck }] : []),
         ...(tenantModuleSummary.statutory ? [{ id: "statutory" as const, label: "TDS / FVU & Payroll", icon: Landmark }] : []),
-        ...(tenantModuleSummary.manufacturing ? [{ id: "manufacturing" as const, label: "Manufacturing / BOM", icon: Factory }] : []),
+        ...(tenantModuleSummary.payroll ? [{ id: "payroll" as const, label: "Employees, ESI/EPF & Payroll", icon: Users }] : []),
+        ...(tenantModuleSummary.manufacturing ? [{ id: "manufacturing" as const, label: "BOM, Job Work & Costing", icon: Factory }] : []),
       ],
     },
     {
@@ -1861,7 +1868,9 @@ export function SapErpApp({ initialData, initialSealedVouchers }: Props) {
                   : "SALES"
               }
               onSwitchVoucherType={(next) => {
-                if (next === "BANK" || next === "EXPENSE" || next === "INTER_BRANCH" || next === "PAYROLL") {
+                if (next === "PAYROLL") {
+                  setActiveTab("payroll");
+                } else if (next === "BANK" || next === "EXPENSE" || next === "INTER_BRANCH") {
                   setVoucherType(next);
                   setActiveTab("bank");
                 } else {
@@ -2663,14 +2672,17 @@ export function SapErpApp({ initialData, initialSealedVouchers }: Props) {
             <div className="space-y-6">
               <div className="bg-white border border-slate-200 rounded-xl p-5 shadow-sm space-y-3">
                 <h2 className="text-sm font-bold text-slate-900">Live GSTIN Verification</h2>
-                <form onSubmit={(e) => handleGstinLookup(e, "local")} className="flex flex-wrap gap-2">
-                  <input
-                    required
-                    value={gstLookupInput}
-                    onChange={(e) => setGstLookupInput(e.target.value.toUpperCase())}
-                    placeholder="Enter 15-char GSTIN..."
-                    className="flex-1 min-w-[200px] rounded-lg border border-slate-300 px-3 py-2 text-xs uppercase font-mono"
-                  />
+                <form onSubmit={(e) => handleGstinLookup(e, "local")} className="flex flex-wrap items-start gap-2">
+                  <div className="flex-1 min-w-[240px]">
+                    <GstSmartInput
+                      required
+                      value={gstLookupInput}
+                      knownParties={data.workspace?.partyProfiles ?? []}
+                      onChange={(val) => setGstLookupInput(val)}
+                      placeholder="Enter State+PAN (e.g. 07BILPS2505J -> auto 1Z+check) or type GSTIN..."
+                      className="w-full rounded-lg border border-slate-300 px-3 py-2 text-xs uppercase font-mono"
+                    />
+                  </div>
                   <button
                     type="submit"
                     disabled={busy}
@@ -2703,15 +2715,43 @@ export function SapErpApp({ initialData, initialSealedVouchers }: Props) {
                   onRefresh={() => reloadWorkspace()}
                   lastS3Url={lastS3Url}
                 />
-                <Gstr9CompliancePanel compliance={data.financials?.gstCompliance} />
+                <Gstr9CompliancePanel
+                  compliance={data.financials?.gstCompliance}
+                  parties={data.workspace?.partyProfiles ?? []}
+                  entityGstin={currentVoucherEntity?.gstin || ""}
+                  entityName={currentVoucherEntity?.name || "My Business"}
+                />
               </div>
             </div>
           )}
 
           {activeTab === "statutory" && (
-            <div className="rounded-xl bg-slate-900 p-4">
-              <TdsFvuPanel tenantId={data.activeTenant.id} />
+            <div className="space-y-6">
+              <div className="rounded-xl bg-slate-900 p-4">
+                <TdsFvuPanel tenantId={data.activeTenant.id} />
+              </div>
+              <PayrollHrPanel
+                tenantId={data.activeTenant.id}
+                entities={entities}
+                selectedEntityId={voucherEntityId}
+                onSelectEntityId={setVoucherEntityId}
+                onReloadWorkspace={reloadWorkspace}
+                onStatus={setStatusBanner}
+                onError={setErrorBanner}
+              />
             </div>
+          )}
+
+          {activeTab === "payroll" && (
+            <PayrollHrPanel
+              tenantId={data.activeTenant.id}
+              entities={entities}
+              selectedEntityId={voucherEntityId}
+              onSelectEntityId={setVoucherEntityId}
+              onReloadWorkspace={reloadWorkspace}
+              onStatus={setStatusBanner}
+              onError={setErrorBanner}
+            />
           )}
 
           {/* ===================== 8. COMPANIES & AUTO MASTER LINK ===================== */}
@@ -2775,19 +2815,22 @@ export function SapErpApp({ initialData, initialSealedVouchers }: Props) {
                   />
                   {newIsGst && (
                     <div className="sm:col-span-3 space-y-1.5">
-                      <div className="flex flex-wrap gap-2">
-                        <input
-                          value={newGstin}
-                          onChange={(e) => {
-                            const val = e.target.value.toUpperCase();
-                            setNewGstin(val);
-                            if (val.length === 15) {
-                              void handleAutoFetchGstinForNewEntity(val, "local");
-                            }
-                          }}
-                          placeholder="GSTIN (Auto-Fetch uses Free Cache/Agent • API Key fetches live)"
-                          className="flex-1 min-w-[200px] rounded-lg border border-slate-300 bg-white px-3 py-2 font-mono font-semibold uppercase text-slate-900"
-                        />
+                      <div className="flex flex-wrap items-start gap-2">
+                        <div className="flex-1 min-w-[240px]">
+                          <GstSmartInput
+                            value={newGstin}
+                            knownParties={data.workspace?.partyProfiles ?? []}
+                            onChange={(val, meta) => {
+                              setNewGstin(val);
+                              if (meta?.stateName && !newBranchName) setNewBranchName(meta.stateName);
+                              if (val.length === 15) {
+                                void handleAutoFetchGstinForNewEntity(val, "local");
+                              }
+                            }}
+                            placeholder="GSTIN (Type State+PAN -> auto 1Z/2Z+Check Digit)"
+                            className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 font-mono font-semibold uppercase text-slate-900 text-xs"
+                          />
+                        </div>
                         <button
                           type="button"
                           disabled={busy}

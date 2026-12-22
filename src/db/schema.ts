@@ -257,6 +257,81 @@ export const tdsChallans = pgTable("tds_challans", {
 });
 
 /**
+ * Employee Master (EPFO Form 11 KYC, UAN, ESIC IP, Bank & Salary Structure)
+ */
+export const employees = pgTable("employees", {
+  id: uuid("id").defaultRandom().primaryKey(),
+  tenant_id: uuid("tenant_id")
+    .notNull()
+    .references(() => tenants.id, { onDelete: "cascade" }),
+  entity_id: uuid("entity_id")
+    .notNull()
+    .references(() => entities.id, { onDelete: "cascade" }),
+  emp_code: text("emp_code").notNull(),
+  full_name: text("full_name").notNull(),
+  father_or_spouse_name: text("father_or_spouse_name").notNull().default(""),
+  relationship_type: text("relationship_type").notNull().default("FATHER"), // FATHER | HUSBAND
+  date_of_birth: text("date_of_birth").notNull().default(""),
+  gender: text("gender").notNull().default("M"), // M | F | T
+  marital_status: text("marital_status").notNull().default("SINGLE"), // SINGLE | MARRIED
+  date_of_joining: text("date_of_joining").notNull().default("2026-04-01"),
+  date_of_exit: text("date_of_exit").notNull().default(""),
+  exit_reason: text("exit_reason").notNull().default(""),
+  designation: text("designation").notNull().default(""),
+  department: text("department").notNull().default("Operations"),
+  phone: text("phone").notNull().default(""),
+  email: text("email").notNull().default(""),
+  pan: text("pan").notNull().default(""),
+  aadhaar_number: text("aadhaar_number").notNull().default(""),
+  uan_number: text("uan_number").notNull().default(""),
+  previous_pf_member_id: text("previous_pf_member_id").notNull().default(""),
+  esic_ip_number: text("esic_ip_number").notNull().default(""),
+  esic_dispensary: text("esic_dispensary").notNull().default(""),
+  nominee_name: text("nominee_name").notNull().default(""),
+  nominee_relation: text("nominee_relation").notNull().default(""),
+  international_worker: boolean("international_worker").notNull().default(false),
+  bank_name: text("bank_name").notNull().default(""),
+  bank_account_no: text("bank_account_no").notNull().default(""),
+  bank_ifsc: text("bank_ifsc").notNull().default(""),
+  basic_salary: numeric("basic_salary", { precision: 14, scale: 2 }).notNull().default("15000"),
+  da_salary: numeric("da_salary", { precision: 14, scale: 2 }).notNull().default("0"),
+  hra: numeric("hra", { precision: 14, scale: 2 }).notNull().default("0"),
+  conveyance_allowance: numeric("conveyance_allowance", { precision: 14, scale: 2 }).notNull().default("0"),
+  special_allowance: numeric("special_allowance", { precision: 14, scale: 2 }).notNull().default("0"),
+  epf_applicable: boolean("epf_applicable").notNull().default(true),
+  epf_cap_15k: boolean("epf_cap_15k").notNull().default(true),
+  esi_applicable: boolean("esi_applicable").notNull().default(true),
+  pt_applicable: boolean("pt_applicable").notNull().default(false),
+  pt_amount: numeric("pt_amount", { precision: 10, scale: 2 }).notNull().default("0"),
+  tds_monthly: numeric("tds_monthly", { precision: 12, scale: 2 }).notNull().default("0"),
+  status: text("status").notNull().default("ACTIVE"), // ACTIVE | INACTIVE | RESIGNED
+  profile_history: text("profile_history").notNull().default("[]"),
+  created_at: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+});
+
+/**
+ * Attendance Register Logs (Daily & Monthly Present / Half-Day / Paid Leave / LOP / OT)
+ */
+export const attendanceLogs = pgTable("attendance_logs", {
+  id: uuid("id").defaultRandom().primaryKey(),
+  tenant_id: uuid("tenant_id")
+    .notNull()
+    .references(() => tenants.id, { onDelete: "cascade" }),
+  entity_id: uuid("entity_id")
+    .notNull()
+    .references(() => entities.id, { onDelete: "cascade" }),
+  employee_id: uuid("employee_id")
+    .notNull()
+    .references(() => employees.id, { onDelete: "cascade" }),
+  attendance_date: text("attendance_date").notNull(), // YYYY-MM-DD
+  month_key: text("month_key").notNull(), // YYYY-MM
+  status: text("status").notNull().default("PRESENT"), // PRESENT | HALF_DAY | ABSENT | PAID_LEAVE | WEEK_OFF | HOLIDAY | LOP
+  overtime_hours: numeric("overtime_hours", { precision: 6, scale: 2 }).notNull().default("0"),
+  remarks: text("remarks").notNull().default(""),
+  created_at: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+});
+
+/**
  * Payroll & Statutory ESI / EPF Register
  */
 export const payrollRuns = pgTable("payroll_runs", {
@@ -267,15 +342,30 @@ export const payrollRuns = pgTable("payroll_runs", {
   entity_id: uuid("entity_id")
     .notNull()
     .references(() => entities.id, { onDelete: "cascade" }),
+  employee_id: uuid("employee_id").references(() => employees.id, { onDelete: "set null" }),
   month_label: text("month_label").notNull(),
+  month_key: text("month_key").notNull().default(""),
   employee_name: text("employee_name").notNull(),
   uan_number: text("uan_number").default(""),
+  esic_ip_number: text("esic_ip_number").default(""),
+  working_days: numeric("working_days", { precision: 6, scale: 2 }).notNull().default("30"),
+  paid_days: numeric("paid_days", { precision: 6, scale: 2 }).notNull().default("30"),
+  ncp_days: numeric("ncp_days", { precision: 6, scale: 2 }).notNull().default("0"),
+  basic_earned: numeric("basic_earned", { precision: 14, scale: 2 }).notNull().default("0"),
+  hra_earned: numeric("hra_earned", { precision: 14, scale: 2 }).notNull().default("0"),
+  other_earned: numeric("other_earned", { precision: 14, scale: 2 }).notNull().default("0"),
+  overtime_pay: numeric("overtime_pay", { precision: 14, scale: 2 }).notNull().default("0"),
   gross_salary: numeric("gross_salary", { precision: 14, scale: 2 }).notNull().default("0"),
   epf_employee: numeric("epf_employee", { precision: 14, scale: 2 }).notNull().default("0"),
   epf_employer: numeric("epf_employer", { precision: 14, scale: 2 }).notNull().default("0"),
+  eps_employer: numeric("eps_employer", { precision: 14, scale: 2 }).notNull().default("0"),
+  epf_admin_charges: numeric("epf_admin_charges", { precision: 14, scale: 2 }).notNull().default("0"),
   esi_employee: numeric("esi_employee", { precision: 14, scale: 2 }).notNull().default("0"),
   esi_employer: numeric("esi_employer", { precision: 14, scale: 2 }).notNull().default("0"),
+  professional_tax: numeric("professional_tax", { precision: 12, scale: 2 }).notNull().default("0"),
+  tds_deducted: numeric("tds_deducted", { precision: 12, scale: 2 }).notNull().default("0"),
   net_pay: numeric("net_pay", { precision: 14, scale: 2 }).notNull().default("0"),
+  challan_status: text("challan_status").notNull().default("POSTED"), // POSTED | ECR_READY | FILED | PAID
   voucher_id: uuid("voucher_id").references(() => vouchers.id, { onDelete: "set null" }),
   created_at: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
 });
@@ -491,6 +581,8 @@ export type JournalLine = typeof journalLines.$inferSelect;
 export type CloudStorageConnection = typeof cloudStorageConnections.$inferSelect;
 export type VoucherAttachment = typeof voucherAttachments.$inferSelect;
 export type TdsChallan = typeof tdsChallans.$inferSelect;
+export type Employee = typeof employees.$inferSelect;
+export type AttendanceLog = typeof attendanceLogs.$inferSelect;
 export type PayrollRun = typeof payrollRuns.$inferSelect;
 export type InventoryItem = typeof inventoryItems.$inferSelect;
 export type InventoryMovement = typeof inventoryMovements.$inferSelect;
