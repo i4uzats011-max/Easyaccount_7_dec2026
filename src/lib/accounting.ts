@@ -12,6 +12,7 @@ import {
   manufacturingOrders,
   partyProfiles,
   payrollRuns,
+  pool,
   tdsChallans,
   tenantMembers,
   tenants,
@@ -251,7 +252,98 @@ export async function getUserTenants(userId: string, userEmail?: string | null) 
   return [...owned, ...shared];
 }
 
+let payrollSchemaEnsured = false;
+
+/**
+ * Ensures new Payroll, Employee KYC & Attendance tables/columns exist in Neon Postgres
+ * before any Drizzle SSR query selects from payrollRuns.
+ */
+export async function ensurePayrollSchemaReady() {
+  if (payrollSchemaEnsured) return;
+  try {
+    await pool.query(`
+      CREATE TABLE IF NOT EXISTS employees (
+        id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+        tenant_id uuid NOT NULL REFERENCES tenants(id) ON DELETE CASCADE,
+        entity_id uuid NOT NULL REFERENCES entities(id) ON DELETE CASCADE,
+        emp_code text NOT NULL,
+        full_name text NOT NULL,
+        father_or_spouse_name text NOT NULL DEFAULT '',
+        relationship_type text NOT NULL DEFAULT 'FATHER',
+        date_of_birth text NOT NULL DEFAULT '',
+        gender text NOT NULL DEFAULT 'M',
+        marital_status text NOT NULL DEFAULT 'SINGLE',
+        date_of_joining text NOT NULL DEFAULT '2026-04-01',
+        date_of_exit text NOT NULL DEFAULT '',
+        exit_reason text NOT NULL DEFAULT '',
+        designation text NOT NULL DEFAULT '',
+        department text NOT NULL DEFAULT 'Operations',
+        phone text NOT NULL DEFAULT '',
+        email text NOT NULL DEFAULT '',
+        pan text NOT NULL DEFAULT '',
+        aadhaar_number text NOT NULL DEFAULT '',
+        uan_number text NOT NULL DEFAULT '',
+        previous_pf_member_id text NOT NULL DEFAULT '',
+        esic_ip_number text NOT NULL DEFAULT '',
+        esic_dispensary text NOT NULL DEFAULT '',
+        nominee_name text NOT NULL DEFAULT '',
+        nominee_relation text NOT NULL DEFAULT '',
+        international_worker boolean NOT NULL DEFAULT false,
+        bank_name text NOT NULL DEFAULT '',
+        bank_account_no text NOT NULL DEFAULT '',
+        bank_ifsc text NOT NULL DEFAULT '',
+        basic_salary numeric(14,2) NOT NULL DEFAULT 15000,
+        da_salary numeric(14,2) NOT NULL DEFAULT 0,
+        hra numeric(14,2) NOT NULL DEFAULT 0,
+        conveyance_allowance numeric(14,2) NOT NULL DEFAULT 0,
+        special_allowance numeric(14,2) NOT NULL DEFAULT 0,
+        epf_applicable boolean NOT NULL DEFAULT true,
+        epf_cap_15k boolean NOT NULL DEFAULT true,
+        esi_applicable boolean NOT NULL DEFAULT true,
+        pt_applicable boolean NOT NULL DEFAULT false,
+        pt_amount numeric(10,2) NOT NULL DEFAULT 0,
+        tds_monthly numeric(12,2) NOT NULL DEFAULT 0,
+        status text NOT NULL DEFAULT 'ACTIVE',
+        profile_history text NOT NULL DEFAULT '[]',
+        created_at timestamptz NOT NULL DEFAULT now()
+      );
+      ALTER TABLE employees ADD COLUMN IF NOT EXISTS profile_history text NOT NULL DEFAULT '[]';
+      CREATE TABLE IF NOT EXISTS attendance_logs (
+        id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+        tenant_id uuid NOT NULL REFERENCES tenants(id) ON DELETE CASCADE,
+        entity_id uuid NOT NULL REFERENCES entities(id) ON DELETE CASCADE,
+        employee_id uuid NOT NULL REFERENCES employees(id) ON DELETE CASCADE,
+        attendance_date text NOT NULL,
+        month_key text NOT NULL,
+        status text NOT NULL DEFAULT 'PRESENT',
+        overtime_hours numeric(6,2) NOT NULL DEFAULT 0,
+        remarks text NOT NULL DEFAULT '',
+        created_at timestamptz NOT NULL DEFAULT now()
+      );
+      ALTER TABLE payroll_runs ADD COLUMN IF NOT EXISTS employee_id uuid REFERENCES employees(id) ON DELETE SET NULL;
+      ALTER TABLE payroll_runs ADD COLUMN IF NOT EXISTS month_key text NOT NULL DEFAULT '';
+      ALTER TABLE payroll_runs ADD COLUMN IF NOT EXISTS esic_ip_number text DEFAULT '';
+      ALTER TABLE payroll_runs ADD COLUMN IF NOT EXISTS working_days numeric(6,2) NOT NULL DEFAULT 30;
+      ALTER TABLE payroll_runs ADD COLUMN IF NOT EXISTS paid_days numeric(6,2) NOT NULL DEFAULT 30;
+      ALTER TABLE payroll_runs ADD COLUMN IF NOT EXISTS ncp_days numeric(6,2) NOT NULL DEFAULT 0;
+      ALTER TABLE payroll_runs ADD COLUMN IF NOT EXISTS basic_earned numeric(14,2) NOT NULL DEFAULT 0;
+      ALTER TABLE payroll_runs ADD COLUMN IF NOT EXISTS hra_earned numeric(14,2) NOT NULL DEFAULT 0;
+      ALTER TABLE payroll_runs ADD COLUMN IF NOT EXISTS other_earned numeric(14,2) NOT NULL DEFAULT 0;
+      ALTER TABLE payroll_runs ADD COLUMN IF NOT EXISTS overtime_pay numeric(14,2) NOT NULL DEFAULT 0;
+      ALTER TABLE payroll_runs ADD COLUMN IF NOT EXISTS eps_employer numeric(14,2) NOT NULL DEFAULT 0;
+      ALTER TABLE payroll_runs ADD COLUMN IF NOT EXISTS epf_admin_charges numeric(14,2) NOT NULL DEFAULT 0;
+      ALTER TABLE payroll_runs ADD COLUMN IF NOT EXISTS professional_tax numeric(12,2) NOT NULL DEFAULT 0;
+      ALTER TABLE payroll_runs ADD COLUMN IF NOT EXISTS tds_deducted numeric(12,2) NOT NULL DEFAULT 0;
+      ALTER TABLE payroll_runs ADD COLUMN IF NOT EXISTS challan_status text NOT NULL DEFAULT 'POSTED';
+    `);
+    payrollSchemaEnsured = true;
+  } catch (err) {
+    console.error("[ensurePayrollSchemaReady warning]", err);
+  }
+}
+
 export async function getTenantWorkspaceData(tenantId: string) {
+  await ensurePayrollSchemaReady();
   const [
     entityList,
     memberList,
@@ -287,7 +379,8 @@ export async function getTenantWorkspaceData(tenantId: string) {
       .from(payrollRuns)
       .where(eq(payrollRuns.tenant_id, tenantId))
       .orderBy(desc(payrollRuns.created_at))
-      .limit(50),
+      .limit(50)
+      .catch(() => []),
     db
       .select()
       .from(inventoryItems)
