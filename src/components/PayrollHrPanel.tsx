@@ -85,11 +85,15 @@ interface AttendanceRecord {
   remarks: string;
 }
 
+export type PayrollTab = "employees" | "attendance" | "payroll" | "filing" | "rules";
+
 interface PayrollHrPanelProps {
   tenantId: string;
   entities: Entity[];
   selectedEntityId: string;
   onSelectEntityId: (id: string) => void;
+  activeSubTab?: PayrollTab;
+  onChangeSubTab?: (tab: PayrollTab) => void;
   onReloadWorkspace: () => Promise<void>;
   onStatus: (msg: string) => void;
   onError: (msg: string | null) => void;
@@ -112,6 +116,8 @@ export function PayrollHrPanel({
   entities,
   selectedEntityId,
   onSelectEntityId,
+  activeSubTab,
+  onChangeSubTab,
   onReloadWorkspace,
   onStatus,
   onError,
@@ -127,7 +133,12 @@ export function PayrollHrPanel({
   );
   const isPayrollEnabled = entityFeatures.payroll === true;
 
-  const [subTab, setSubTab] = useState<"employees" | "attendance" | "payroll" | "filing" | "rules">("employees");
+  const [internalSubTab, setInternalSubTab] = useState<PayrollTab>("employees");
+  const subTab = activeSubTab ?? internalSubTab;
+  const setSubTab = (next: PayrollTab) => {
+    setInternalSubTab(next);
+    onChangeSubTab?.(next);
+  };
   const [monthKey, setMonthKey] = useState(() => new Date().toISOString().slice(0, 7));
   const [busy, setBusy] = useState(false);
 
@@ -1158,6 +1169,50 @@ export function PayrollHrPanel({
                   Balanced Double-Entry Payroll Voucher <span className="font-mono">{lastVoucherNo}</span> posted! Upload the ready statutory return files below on EPFO &amp; ESIC portals before {configForm.epfDueDay}th of next month.
                 </div>
               )}
+
+              {/* Pre-Filing KYC & Establishment Validation Checks */}
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-3 text-xs">
+                <div className="rounded-xl border border-indigo-200 bg-indigo-50/70 p-3.5 space-y-1">
+                  <div className="font-bold text-[#4c3cce] flex items-center justify-between">
+                    <span>EPFO ECR 2.0 Pre-Filing Validation</span>
+                    {!configForm.epfEstablishmentCode && (
+                      <button type="button" onClick={() => setSubTab("rules")} className="underline text-[11px]">
+                        Setup EPF Code
+                      </button>
+                    )}
+                  </div>
+                  <div className="text-slate-700">
+                    Missing 12-Digit UAN:{" "}
+                    <span className="font-bold text-rose-700">
+                      {employees.filter((e) => e.epf_applicable && (!e.uan_number || e.uan_number.replace(/\D/g, "").length < 12)).length}
+                    </span>{" "}
+                    | Due Date: <span className="font-semibold">{configForm.epfDueDay}th of next month</span>
+                  </div>
+                  <div className="text-[11px] text-slate-600">
+                    Challan A/c Breakup: A/c 1 (EE+ER Diff) ₹{totals.epfEe + totals.epfErDiff} • A/c 10 EPS (8.33%) ₹{totals.epsEr} • A/c 2+21 (Admin/EDLI) ₹{totals.epfAdmin}
+                  </div>
+                </div>
+                <div className="rounded-xl border border-emerald-200 bg-emerald-50/70 p-3.5 space-y-1">
+                  <div className="font-bold text-emerald-800 flex items-center justify-between">
+                    <span>ESIC Monthly &amp; Half-Yearly Return Check</span>
+                    {!configForm.esicEmployerCode && (
+                      <button type="button" onClick={() => setSubTab("rules")} className="underline text-[11px]">
+                        Setup ESIC Code
+                      </button>
+                    )}
+                  </div>
+                  <div className="text-slate-700">
+                    Missing 10-Digit IP No (Gross ≤ ₹21,000):{" "}
+                    <span className="font-bold text-rose-700">
+                      {employees.filter((e) => e.esi_applicable && (!e.esic_ip_number || e.esic_ip_number.replace(/\D/g, "").length < 10)).length}
+                    </span>{" "}
+                    | Half-Yearly Return: <span className="font-semibold">Apr–Sep (11 Nov) / Oct–Mar (11 May)</span>
+                  </div>
+                  <div className="text-[11px] text-slate-600">
+                    EE 0.75%: ₹{totals.esiEe} • ER 3.25%: ₹{totals.esiEr} • Total ESIC Challan: ₹{totals.esiEe + totals.esiEr}
+                  </div>
+                </div>
+              </div>
 
               <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
                 {/* EPFO ECR Card */}

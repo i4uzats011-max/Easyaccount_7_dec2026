@@ -66,10 +66,10 @@ import { DeveloperPortalPanel } from "./DeveloperPortalPanel";
 import { FinancialsAndRegistersPanel } from "./FinancialsAndRegistersPanel";
 import { GstSmartInput } from "./GstSmartInput";
 import { GstSmartPasteBox } from "./GstSmartPasteBox";
-import { GstWorkspacePanel } from "./GstWorkspacePanel";
-import { IncomeTaxWorkspacePanel } from "./IncomeTaxWorkspacePanel";
+import { GstWorkspacePanel, type GstSection } from "./GstWorkspacePanel";
+import { IncomeTaxWorkspacePanel, type ItTab } from "./IncomeTaxWorkspacePanel";
 import { LiveVouchersFeed } from "./LiveVouchersFeed";
-import { PayrollHrPanel } from "./PayrollHrPanel";
+import { PayrollHrPanel, type PayrollTab } from "./PayrollHrPanel";
 import { SalesInvoiceStudio } from "./SalesInvoiceStudio";
 import {
   BankSuspenseAndVerifierPanel,
@@ -204,6 +204,9 @@ export function SapErpApp({ initialData, initialSealedVouchers }: Props) {
   const [selectedVoucher, setSelectedVoucher] = useState<Voucher | null>(
     initialData.workspace?.vouchers[0] ?? null
   );
+  const [gstSubSection, setGstSubSection] = useState<GstSection>("returns");
+  const [itSubSection, setItSubSection] = useState<ItTab>("form_3cd");
+  const [payrollSubSection, setPayrollSubSection] = useState<PayrollTab>("employees");
   const [statusBanner, setStatusBanner] = useState<string | null>(null);
   const [errorBanner, setErrorBanner] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
@@ -1074,7 +1077,7 @@ export function SapErpApp({ initialData, initialSealedVouchers }: Props) {
     const list = entities.map((e) => parseEntityFeatures(e.feature_flags, e.is_gst_registered));
     return {
       gst: list.some((f) => f.gst || f.ewayBill),
-      statutory: list.some((f) => f.tds || f.tcs || f.incomeTax || f.form3cdAudit || f.payroll),
+      statutory: list.some((f) => f.tds || f.tcs || f.incomeTax || f.form3cdAudit),
       form3cdAudit: list.some((f) => f.form3cdAudit),
       editLog: list.some((f) => f.editLog),
       payroll: list.some((f) => f.payroll),
@@ -1563,23 +1566,77 @@ export function SapErpApp({ initialData, initialSealedVouchers }: Props) {
               {sec.items.map((item) => {
                 const Icon = item.icon;
                 const active = activeTab === item.id;
+                const subMenus: Record<string, Array<{ key: string; label: string; run: () => void; activeSub: boolean }>> = {
+                  gst: [
+                    { key: "returns", label: "Filing (All Returns)", run: () => setGstSubSection("returns"), activeSub: gstSubSection === "returns" },
+                    { key: "reconciliation", label: "Return Reconciliation", run: () => setGstSubSection("reconciliation"), activeSub: gstSubSection === "reconciliation" },
+                    { key: "ledgers", label: "Ledger Reconciliation", run: () => setGstSubSection("ledgers"), activeSub: gstSubSection === "ledgers" },
+                    { key: "computation", label: "GST Computation", run: () => setGstSubSection("computation"), activeSub: gstSubSection === "computation" },
+                    { key: "eway", label: "E-Way Bill", run: () => setGstSubSection("eway"), activeSub: gstSubSection === "eway" },
+                    { key: "einvoice", label: "E-Invoicing (IRN)", run: () => setGstSubSection("einvoice"), activeSub: gstSubSection === "einvoice" },
+                    { key: "verify_rules", label: "Other Utilities", run: () => setGstSubSection("verify_rules"), activeSub: gstSubSection === "verify_rules" },
+                  ],
+                  statutory: [
+                    { key: "it_computation", label: "Tax Computation", run: () => setItSubSection("it_computation"), activeSub: itSubSection === "it_computation" },
+                    { key: "balance_sheet", label: "IT Balance Sheet & WDV", run: () => setItSubSection("balance_sheet"), activeSub: itSubSection === "balance_sheet" },
+                    { key: "form_3cd", label: "Form 3CD (All Clauses)", run: () => setItSubSection("form_3cd"), activeSub: itSubSection === "form_3cd" },
+                    { key: "tds", label: "TDS (26Q/27Q/24Q)", run: () => setItSubSection("tds"), activeSub: itSubSection === "tds" },
+                    { key: "tcs", label: "TCS (27EQ)", run: () => setItSubSection("tcs"), activeSub: itSubSection === "tcs" },
+                  ],
+                  payroll: [
+                    { key: "employees", label: "Employees & KYC", run: () => setPayrollSubSection("employees"), activeSub: payrollSubSection === "employees" },
+                    { key: "attendance", label: "Attendance Register", run: () => setPayrollSubSection("attendance"), activeSub: payrollSubSection === "attendance" },
+                    { key: "payroll", label: "Payroll Run & Payslips", run: () => setPayrollSubSection("payroll"), activeSub: payrollSubSection === "payroll" },
+                    { key: "filing", label: "EPFO ECR & ESIC Filing", run: () => setPayrollSubSection("filing"), activeSub: payrollSubSection === "filing" },
+                    { key: "rules", label: "EPF/ESIC Rules & Setup", run: () => setPayrollSubSection("rules"), activeSub: payrollSubSection === "rules" },
+                  ],
+                };
+                const children = subMenus[item.id];
                 return (
-                  <button
-                    key={item.id}
-                    type="button"
-                    onClick={() => {
-                      setActiveTab(item.id);
-                      setMobileMenuOpen(false);
-                    }}
-                    className={`w-full flex items-center gap-2.5 rounded-lg px-2.5 py-2 text-xs font-medium transition ${
-                      active
-                        ? "bg-white/15 text-white font-semibold border-l-2 border-[#7c6ef6]"
-                        : "text-slate-300 hover:bg-white/5 hover:text-white"
-                    }`}
-                  >
-                    <Icon className="h-4 w-4 shrink-0 text-indigo-300" />
-                    <span className="truncate">{item.label}</span>
-                  </button>
+                  <div key={item.id} className="space-y-0.5">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setActiveTab(item.id);
+                        setMobileMenuOpen(false);
+                      }}
+                      className={`w-full flex items-center justify-between gap-2.5 rounded-lg px-2.5 py-2 text-xs font-medium transition ${
+                        active
+                          ? "bg-white/15 text-white font-semibold border-l-2 border-[#7c6ef6]"
+                          : "text-slate-300 hover:bg-white/5 hover:text-white"
+                      }`}
+                    >
+                      <span className="flex items-center gap-2.5 truncate">
+                        <Icon className="h-4 w-4 shrink-0 text-indigo-300" />
+                        <span className="truncate">{item.label}</span>
+                      </span>
+                      {children && (
+                        <span className="text-[10px] text-indigo-300">{active ? "▾" : "▸"}</span>
+                      )}
+                    </button>
+                    {children && active && (
+                      <div className="ml-4 pl-2.5 border-l border-white/15 space-y-0.5 py-0.5">
+                        {children.map((sub) => (
+                          <button
+                            key={sub.key}
+                            type="button"
+                            onClick={() => {
+                              sub.run();
+                              setActiveTab(item.id);
+                              setMobileMenuOpen(false);
+                            }}
+                            className={`w-full text-left rounded-md px-2.5 py-1.5 text-[11px] transition ${
+                              sub.activeSub
+                                ? "bg-[#5c4ee5] text-white font-semibold"
+                                : "text-slate-300 hover:bg-white/5 hover:text-white"
+                            }`}
+                          >
+                            {sub.label}
+                          </button>
+                        ))}
+                      </div>
+                    )}
+                  </div>
                 );
               })}
             </div>
@@ -2840,6 +2897,8 @@ export function SapErpApp({ initialData, initialSealedVouchers }: Props) {
               accounts={data.workspace?.chartOfAccounts ?? []}
               compliance={data.financials?.gstCompliance}
               lastS3Url={lastS3Url}
+              activeSection={gstSubSection}
+              onChangeSection={setGstSubSection}
               onArchiveAuditPack={handleArchiveAuditPack}
               onRefresh={() => reloadWorkspace()}
               onStatus={setStatusBanner}
@@ -2858,6 +2917,8 @@ export function SapErpApp({ initialData, initialSealedVouchers }: Props) {
               netProfit={data.financials?.pnl?.netProfit ?? 0}
               vouchersCount={data.workspace?.vouchers.length ?? 0}
               payrollEnabled={tenantModuleSummary.payroll}
+              activeSection={itSubSection}
+              onChangeSection={setItSubSection}
               onReloadWorkspace={reloadWorkspace}
               onStatus={setStatusBanner}
               onError={setErrorBanner}
@@ -2891,6 +2952,8 @@ export function SapErpApp({ initialData, initialSealedVouchers }: Props) {
               entities={entities}
               selectedEntityId={voucherEntityId}
               onSelectEntityId={setVoucherEntityId}
+              activeSubTab={payrollSubSection}
+              onChangeSubTab={setPayrollSubSection}
               onReloadWorkspace={reloadWorkspace}
               onStatus={setStatusBanner}
               onError={setErrorBanner}
