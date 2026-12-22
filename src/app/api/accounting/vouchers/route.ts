@@ -59,7 +59,7 @@ const createVoucherSchema = z.object({
   tdsAmount: z.number().min(0).default(0),
   tdsSection: z.string().max(12).optional(),
   partyPan: z.string().max(12).optional(),
-  paymentTermsDays: z.number().int().min(0).max(365).optional().default(30),
+  paymentTermsDays: z.number().int().min(0).max(365).optional().default(0),
   voucherPrefix: z.string().max(24).optional(),
   voucherNumber: z.string().max(48).optional(),
   generateEwayBill: z.boolean().optional().default(false),
@@ -193,9 +193,11 @@ export async function POST(request: Request) {
       : d.voucherType === "PURCHASE" || d.voucherType === "EXPENSE"
         ? d.postingDate
         : "";
-  const dueDate = Number.isNaN(postingMs)
-    ? d.postingDate
-    : new Date(postingMs + (d.paymentTermsDays ?? 30) * 86400000).toISOString().slice(0, 10);
+  const termsDays = d.paymentTermsDays ?? 0;
+  const dueDate =
+    termsDays <= 0 || Number.isNaN(postingMs)
+      ? "N/A"
+      : new Date(postingMs + termsDays * 86400000).toISOString().slice(0, 10);
 
   const result = await db.transaction(async (tx) => {
     const [created] = await tx
@@ -214,7 +216,7 @@ export async function POST(request: Request) {
         supplier_invoice_no: (d.supplierInvoiceNo ?? "").trim(),
         supplier_invoice_date: resolvedSupplierDate,
         due_date: dueDate,
-        payment_terms_days: d.paymentTermsDays ?? 30,
+        payment_terms_days: termsDays,
         paid_amount: "0.00",
         payment_status: "OPEN",
         narration: d.narration,

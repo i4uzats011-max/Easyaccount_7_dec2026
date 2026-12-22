@@ -1,8 +1,9 @@
 "use client";
 
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import {
   Building2,
+  Calendar,
   CheckCircle2,
   ChevronDown,
   ChevronUp,
@@ -490,9 +491,16 @@ export function SalesInvoiceStudio({
   );
 
   // Header fields (Auto-populated continuous series & Smart Tally Date)
+  const invoiceFormRef = useRef<HTMLDivElement | null>(null);
   const [customVoucherNo, setCustomVoucherNo] = useState(() =>
     computeNextSeriesVoucherNumber(isSales ? "INV" : "PUR", allVouchers)
   );
+  const [supplierInvoiceNo, setSupplierInvoiceNo] = useState(() =>
+    isSales ? "" : computeNextSeriesVoucherNumber("PUR", allVouchers)
+  );
+  const [supplierBillNoCustomized, setSupplierBillNoCustomized] = useState(false);
+  const [suggestedPartyBillNo, setSuggestedPartyBillNo] = useState<string | null>(null);
+  const [showEffectivePopover, setShowEffectivePopover] = useState(false);
   const [postingDate, setPostingDate] = useState(new Date().toISOString().slice(0, 10));
   const [manualDateText, setManualDateText] = useState(() => {
     const iso = new Date().toISOString().slice(0, 10);
@@ -532,12 +540,13 @@ export function SalesInvoiceStudio({
     setSelectedSeriesId(nextId);
     const target = seriesOptions.find((s) => s.id === nextId);
     if (target && !alteringVoucher) {
-      setCustomVoucherNo(computeNextSeriesVoucherNumber(target.prefix, allVouchers));
+      const nextNo = computeNextSeriesVoucherNumber(target.prefix, allVouchers);
+      setCustomVoucherNo(nextNo);
+      if (!isSales && !supplierBillNoCustomized) setSupplierInvoiceNo(nextNo);
     }
   }
-  const [paymentTermsDays, setPaymentTermsDays] = useState("30");
+  const [paymentTermsDays, setPaymentTermsDays] = useState("");
   const [referenceNo, setReferenceNo] = useState("");
-  const [supplierInvoiceNo, setSupplierInvoiceNo] = useState("");
   const [supplierInvoiceDate, setSupplierInvoiceDate] = useState(new Date().toISOString().slice(0, 10));
   const [supplierInvoiceDateText, setSupplierInvoiceDateText] = useState(() => {
     const iso = new Date().toISOString().slice(0, 10);
@@ -640,6 +649,11 @@ export function SalesInvoiceStudio({
   const [consigneeName, setConsigneeName] = useState("");
   const [consigneeAddress, setConsigneeAddress] = useState("");
   const [consigneeGstin, setConsigneeGstin] = useState("");
+  const [showDispatchFrom, setShowDispatchFrom] = useState(false);
+  const [dispatchFromName, setDispatchFromName] = useState("");
+  const [dispatchFromAddress, setDispatchFromAddress] = useState("");
+  const [dispatchFromGstin, setDispatchFromGstin] = useState("");
+  const [showPartyDetailsPopup, setShowPartyDetailsPopup] = useState(false);
 
   // Line Items
   const [rows, setRows] = useState<InvoiceItemRow[]>([
@@ -827,6 +841,9 @@ export function SalesInvoiceStudio({
   if (alteringVoucher && alteringVoucher.id !== loadedAlterId) {
     setLoadedAlterId(alteringVoucher.id);
     setCustomVoucherNo(alteringVoucher.voucher_number);
+    setSupplierBillNoCustomized(
+      Boolean(alteringVoucher.supplier_invoice_no && alteringVoucher.supplier_invoice_no !== alteringVoucher.voucher_number)
+    );
     setSupplierDateCustomized(
       Boolean(alteringVoucher.supplier_invoice_date && alteringVoucher.supplier_invoice_date !== alteringVoucher.posting_date)
     );
@@ -834,14 +851,18 @@ export function SalesInvoiceStudio({
       Boolean(alteringVoucher.effective_date && alteringVoucher.effective_date !== alteringVoucher.posting_date)
     );
     syncDateFromIso(alteringVoucher.posting_date);
-    setSupplierInvoiceNo(alteringVoucher.supplier_invoice_no || "");
+    setSupplierInvoiceNo(alteringVoucher.supplier_invoice_no || alteringVoucher.voucher_number || "");
     syncSupplierDateFromIso(alteringVoucher.supplier_invoice_date || alteringVoucher.posting_date);
     syncEffectiveDateFromIso(alteringVoucher.effective_date || alteringVoucher.posting_date);
     setPartyName(alteringVoucher.party_name || "");
     setPartyQuery(alteringVoucher.party_name || "");
     setPartyGstin(alteringVoucher.party_gstin || "");
     setNarration(alteringVoucher.narration || "");
-    setPaymentTermsDays(String(alteringVoucher.payment_terms_days ?? 30));
+    setPaymentTermsDays(
+      alteringVoucher.payment_terms_days && alteringVoucher.payment_terms_days > 0
+        ? String(alteringVoucher.payment_terms_days)
+        : ""
+    );
     if (alteringVoucher.from_pincode) setFromPincode(alteringVoucher.from_pincode);
     if (alteringVoucher.to_pincode) setToPincode(alteringVoucher.to_pincode);
     if (typeof alteringVoucher.distance_km === "number" && alteringVoucher.distance_km > 0) {
@@ -1245,7 +1266,36 @@ export function SalesInvoiceStudio({
     setShowNewPartyModal(true);
   }
 
-  function selectExistingParty(p: PartyProfile) {
+  function applyStockItemToRow(rowId: string, it: InventoryItem) {
+    const targetRow = rows.find((x) => x.id === rowId);
+    const baseRate = String(it.avg_cost || 0);
+    const duty =
+      itemCustomDutyMap[it.name]?.rate ??
+      String(suggestCustomDutyRateByHsn(it.hsn_code || "8471", it.name).rate);
+    updateRow(rowId, {
+      description: it.name,
+      hsnCode: extractCleanHsCode(it.hsn_code || "8471") || "8471",
+      hsnDescription: it.description || it.name,
+      manualHsn: false,
+      unit: it.unit || "pcs",
+      rate: baseRate,
+      gstRate: String(it.gst_rate || 18),
+      customDutyRate: duty,
+      godown: "Main Location",
+      godowns: [
+        {
+          id: `gd_${Date.now()}`,
+          godown: "Main Location",
+          qty: targetRow?.qty || "1",
+          rate: baseRate,
+          unit: it.unit || "pcs",
+        },
+      ],
+    });
+    setAllocRowId(rowId);
+  }
+
+  function selectExistingParty(p: PartyProfile, openDetailsPopup = true) {
     setSelectedPartyId(p.id);
     setPartyName(p.name);
     setPartyQuery(p.name);
@@ -1264,12 +1314,18 @@ export function SalesInvoiceStudio({
         setFromPincode(partyPin);
       }
     }
-    setPaymentTermsDays(String(p.payment_terms_days ?? 30));
+    // Keep user-entered payment terms N/A unless party explicitly has non-default custom terms > 0
+    if (p.payment_terms_days && p.payment_terms_days > 0 && p.payment_terms_days !== 30) {
+      setPaymentTermsDays(String(p.payment_terms_days));
+    }
     const matchedGl = accounts.find((a) => a.name.toLowerCase() === p.name.toLowerCase());
     if (matchedGl) setPartyGlId(matchedGl.id);
     setPartyDropdownOpen(false);
+    if (openDetailsPopup) {
+      setShowPartyDetailsPopup(true);
+    }
 
-    // For Purchase bills: learn previous Supplier Bill No format for this party & pre-fill next!
+    // Learn supplier's previous bill format as a clickable hint while keeping invoice No sync by default
     if (!isSales && !alteringVoucher) {
       const partyNorm = p.name.trim().toLowerCase();
       const prevPartyVouchers = allVouchers.filter(
@@ -1279,18 +1335,15 @@ export function SalesInvoiceStudio({
           (v.supplier_invoice_no || "").trim() !== ""
       );
       const latestBill = prevPartyVouchers[0]?.supplier_invoice_no?.trim() || "";
-      if (latestBill) {
+      if (latestBill && latestBill !== customVoucherNo) {
         const numMatch = latestBill.match(/^(.*?)(\d+)([^\d]*)$/);
-        if (numMatch) {
-          const nextNum = String(Number(numMatch[2]) + 1).padStart(numMatch[2].length, "0");
-          const suggested = `${numMatch[1]}${nextNum}${numMatch[3]}`;
-          setSupplierInvoiceNo(suggested);
-          setPartyBillFormatHint(`Format learned from last bill "${latestBill}" → edit number if needed`);
-        } else {
-          setSupplierInvoiceNo(latestBill);
-          setPartyBillFormatHint(`Last bill "${latestBill}" — edit for current bill`);
-        }
+        const suggested = numMatch
+          ? `${numMatch[1]}${String(Number(numMatch[2]) + 1).padStart(numMatch[2].length, "0")}${numMatch[3]}`
+          : latestBill;
+        setSuggestedPartyBillNo(suggested);
+        setPartyBillFormatHint(`Last bill "${latestBill}"`);
       } else {
+        setSuggestedPartyBillNo(null);
         setPartyBillFormatHint(null);
       }
     }
@@ -1932,9 +1985,9 @@ export function SalesInvoiceStudio({
           entityId: currentEntity.id,
           postingDate,
           effectiveDate: effectiveDate || postingDate,
-          supplierInvoiceNo: !isSales ? supplierInvoiceNo.trim() : "",
+          supplierInvoiceNo: !isSales ? (supplierInvoiceNo.trim() || customVoucherNo.trim()) : "",
           supplierInvoiceDate: !isSales ? supplierInvoiceDate || postingDate : "",
-          paymentTermsDays: Number(paymentTermsDays) || 30,
+          paymentTermsDays: paymentTermsDays.trim() && Number(paymentTermsDays) > 0 ? Number(paymentTermsDays) : 0,
           narration:
             (narration ||
               `${activeSeries.name}${!isSales && supplierInvoiceNo.trim() ? ` | Party Bill: ${supplierInvoiceNo.trim()}` : ""}${referenceNo ? ` | Ref: ${referenceNo}` : ""} — ${computed.rowDetails
@@ -1962,21 +2015,23 @@ export function SalesInvoiceStudio({
 
       if (isAlter) onCancelAlter?.();
       if (resetAfter) {
+        const nextNo = computeNextSeriesVoucherNumber(activeSeries.prefix, [
+          ...allVouchers,
+          { voucher_number: createdVoucher.voucher_number },
+        ]);
+        setCustomVoucherNo(nextNo);
         setSavedInvoice(null);
         setRows([makeEmptyItemRow()]);
         setAdditionalLedgers([]);
-        setSupplierInvoiceNo("");
+        setSupplierBillNoCustomized(false);
+        setSupplierInvoiceNo(isSales ? "" : nextNo);
+        setSuggestedPartyBillNo(null);
         setPartyBillFormatHint(null);
         setSupplierDateCustomized(false);
         setEffectiveDateCustomized(false);
         syncSupplierDateFromIso(postingDate);
         syncEffectiveDateFromIso(postingDate);
         setNarration("");
-        const nextNo = computeNextSeriesVoucherNumber(activeSeries.prefix, [
-          ...allVouchers,
-          { voucher_number: createdVoucher.voucher_number },
-        ]);
-        setCustomVoucherNo(nextNo);
         onStatus(`Saved ${createdVoucher.voucher_number}! Next continuous voucher: ${nextNo}`);
       } else {
         setSavedInvoice({ id: createdVoucher.id, voucher_number: createdVoucher.voucher_number });
@@ -2031,7 +2086,11 @@ export function SalesInvoiceStudio({
     taxLedgers.find((a) => a.name.toLowerCase().includes("custom") || a.name.toLowerCase().includes("duty"))?.id ??
     resolvedGstLedgerId;
 
-  const dueDate = addDaysToIso(postingDate, Number(paymentTermsDays) || 30);
+  const parsedTermsDays =
+    paymentTermsDays.trim() !== "" && !Number.isNaN(Number(paymentTermsDays)) && Number(paymentTermsDays) > 0
+      ? Number(paymentTermsDays)
+      : 0;
+  const dueDate = parsedTermsDays > 0 ? addDaysToIso(postingDate, parsedTermsDays) : "Not Applicable";
 
   // Sync Entity Dispatch PIN automatically when entity switches
   useEffect(() => {
@@ -2161,6 +2220,9 @@ export function SalesInvoiceStudio({
       shipToName: showShipTo && consigneeName ? consigneeName : partyName || "Same as Buyer",
       shipToAddress: showShipTo && consigneeAddress ? consigneeAddress : buyerAddress,
       shipToGstin: showShipTo && consigneeGstin ? consigneeGstin : partyGstin,
+      dispatchFromName: showDispatchFrom && dispatchFromName ? dispatchFromName : undefined,
+      dispatchFromAddress: showDispatchFrom && dispatchFromAddress ? dispatchFromAddress : undefined,
+      dispatchFromGstin: showDispatchFrom && dispatchFromGstin ? dispatchFromGstin : undefined,
       placeOfSupply: placeOfSupplyLabel,
       isInterState,
       items: computed.rowDetails.map((r) => ({
@@ -2342,11 +2404,63 @@ export function SalesInvoiceStudio({
   const allocRow = allocRowId ? computed.rowDetails.find((r) => r.id === allocRowId) ?? null : null;
   const configRow = configRowId ? computed.rowDetails.find((r) => r.id === configRowId) ?? null : null;
 
-  // Global keyboard Escape step-back navigation across Tally-style popups
+  // Tally-style Enter advances field-to-field by default (Shift+Enter or buttons unaffected)
+  function handleTallyFormEnterNav(e: React.KeyboardEvent<HTMLDivElement>) {
+    if (e.key !== "Enter" || e.shiftKey || e.altKey || e.ctrlKey || e.metaKey || e.defaultPrevented) {
+      return;
+    }
+    const target = e.target as HTMLElement | null;
+    if (!target) return;
+    const tag = target.tagName;
+    if (tag === "BUTTON" || (target as HTMLInputElement).type === "submit") return;
+    if (target.dataset.tallyMultiline === "true") return;
+
+    const container = invoiceFormRef.current;
+    if (!container) return;
+    e.preventDefault();
+
+    const focusables = Array.from(
+      container.querySelectorAll<HTMLElement>("input:not([disabled]):not([type='hidden']):not([tabindex='-1']), select:not([disabled]):not([tabindex='-1']), textarea:not([disabled]):not([tabindex='-1'])")
+    ).filter((el) => el.offsetParent !== null);
+
+    const idx = focusables.indexOf(target);
+    if (idx >= 0 && idx + 1 < focusables.length) {
+      focusables[idx + 1].focus();
+      if (focusables[idx + 1] instanceof HTMLInputElement) {
+        (focusables[idx + 1] as HTMLInputElement).select?.();
+      }
+    }
+  }
+
+  // Global keyboard Escape step-back & Alt+C (Create Item / Party / Ledger) Tally shortcuts
   useEffect(() => {
     function handleKeyDown(e: KeyboardEvent) {
+      if (e.altKey && e.key.toLowerCase() === "c") {
+        e.preventDefault();
+        const activeEl = document.activeElement as HTMLElement | null;
+        const sec = activeEl?.closest("[data-tally-section]")?.getAttribute("data-tally-section");
+        if (sec === "party" || rightPanelMode === "PARTIES") {
+          setEditingPartyId(null);
+          setNewPartyName(partyQuery);
+          setNewPartyCode(partyQuery);
+          setNewPartyCodeCustom(false);
+          setNewPartyGroupLedger("");
+          setShowNewPartyModal(true);
+        } else if (sec === "ledger" || rightPanelMode === "LEDGERS") {
+          openCreateLedgerModal("MAIN");
+        } else {
+          const targetRow = rows.find((x) => x.id === activeItemPickerRowId) ?? rows[0];
+          openCreateStockItemModal(targetRow);
+        }
+        return;
+      }
+
       if (e.key !== "Escape") return;
-      if (showCurrencyModal) {
+      if (showPartyDetailsPopup) {
+        setShowPartyDetailsPopup(false);
+      } else if (showEffectivePopover) {
+        setShowEffectivePopover(false);
+      } else if (showCurrencyModal) {
         setShowCurrencyModal(false);
       } else if (showNewStockItemModal) {
         setShowNewStockItemModal(false);
@@ -2360,13 +2474,14 @@ export function SalesInvoiceStudio({
         setAllocRowId(backId);
       } else if (allocRowId) {
         setAllocRowId(null);
-      } else if (activeItemPickerRowId) {
-        setActiveItemPickerRowId(null);
       }
     }
     window.addEventListener("keydown", handleKeyDown);
     return () => window.removeEventListener("keydown", handleKeyDown);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [
+    showPartyDetailsPopup,
+    showEffectivePopover,
     showCurrencyModal,
     showNewStockItemModal,
     showNewPartyModal,
@@ -2374,6 +2489,8 @@ export function SalesInvoiceStudio({
     configRowId,
     allocRowId,
     activeItemPickerRowId,
+    rightPanelMode,
+    partyQuery,
   ]);
 
   // Real-Time Item Price & Cost History from allVouchers + allJournalLines (ML-ready Analytics)
@@ -3005,11 +3122,15 @@ export function SalesInvoiceStudio({
       ) : (
         /* ===================== TALLY-INSPIRED SIDE-BY-SIDE SALES & PURCHASE BUILDER ===================== */
         <div className="grid grid-cols-1 xl:grid-cols-12 gap-4 items-start">
-          <div className="xl:col-span-9 space-y-4">
+          <div
+            ref={invoiceFormRef}
+            onKeyDownCapture={handleTallyFormEnterNav}
+            className="xl:col-span-9 space-y-4"
+          >
           {/* Card 1: Bill To Party + Invoice Metadata */}
           <div className="bg-white border border-slate-200 rounded-xl shadow-sm grid grid-cols-1 lg:grid-cols-12 divide-y lg:divide-y-0 lg:divide-x divide-slate-200">
             {/* Left: Bill To Party */}
-            <div className="lg:col-span-6 p-4 space-y-3">
+            <div data-tally-section="party" className="lg:col-span-6 p-4 space-y-3">
               <div className="flex items-center justify-between">
                 <span className="text-xs font-bold uppercase tracking-wider text-slate-500">
                   {isSales ? "Bill To (Customer)" : "Bill From (Supplier)"}
@@ -3040,8 +3161,9 @@ export function SalesInvoiceStudio({
                       setShowNewPartyModal(true);
                     }}
                     className="inline-flex items-center gap-1 text-xs font-semibold text-[#4c3cce] hover:underline"
+                    title="Shortcut: Alt+C"
                   >
-                    <UserPlus className="h-3.5 w-3.5" /> + Add Party
+                    <UserPlus className="h-3.5 w-3.5" /> + Add Party <kbd className="rounded bg-indigo-50 px-1 text-[9px] font-mono">Alt+C</kbd>
                   </button>
                   {selectedPartyId && (
                     <button
@@ -3052,6 +3174,14 @@ export function SalesInvoiceStudio({
                       Edit Party
                     </button>
                   )}
+                  <button
+                    type="button"
+                    onClick={() => setShowPartyDetailsPopup(true)}
+                    className="inline-flex items-center gap-1 rounded border border-indigo-200 bg-indigo-50/70 px-2 py-0.5 text-[11px] font-semibold text-[#4c3cce] hover:bg-indigo-100"
+                    title="Inspect / Verify Full Party Address & GST Details"
+                  >
+                    Verify Details
+                  </button>
                 </div>
               </div>
 
@@ -3068,7 +3198,21 @@ export function SalesInvoiceStudio({
                     setSelectedPartyId("");
                     setRightPanelMode("PARTIES");
                   }}
-                  placeholder="Type Party name, Unique ID, phone or GSTIN (select from right panel →)..."
+                  onKeyDown={(e) => {
+                    if (e.key === "Enter") {
+                      const q = partyQuery.trim().toLowerCase();
+                      const exact = q ? filteredParties.find((p) => p.name.trim().toLowerCase() === q) : null;
+                      const single = filteredParties.length === 1 ? filteredParties[0] : exact;
+                      if (single) {
+                        e.preventDefault();
+                        selectExistingParty(single, true);
+                      } else if (partyName.trim()) {
+                        e.preventDefault();
+                        setShowPartyDetailsPopup(true);
+                      }
+                    }
+                  }}
+                  placeholder="Type Party name, Unique ID or GSTIN (Enter when 1 match = select & verify)..."
                   className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm font-medium text-slate-900 focus:border-[#4c3cce] focus:outline-none focus:ring-2 focus:ring-[#4c3cce]/15"
                 />
               </div>
@@ -3122,27 +3266,36 @@ export function SalesInvoiceStudio({
                 )}
               </div>
 
-              <div>
-                <button
-                  type="button"
-                  onClick={() => setShowShipTo((v) => !v)}
-                  className="text-xs font-medium text-[#4c3cce] hover:underline"
-                >
-                  {showShipTo ? "− Hide Shipping Address" : "+ Add Shipping / Consignee Address"}
-                </button>
+              <div className="space-y-2">
+                <div className="flex flex-wrap items-center gap-3">
+                  <button
+                    type="button"
+                    onClick={() => setShowShipTo((v) => !v)}
+                    className="text-xs font-medium text-[#4c3cce] hover:underline"
+                  >
+                    {showShipTo ? "− Hide Ship To" : "+ Add Shipping / Consignee Address"}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setShowDispatchFrom((v) => !v)}
+                    className="text-xs font-medium text-[#4c3cce] hover:underline"
+                  >
+                    {showDispatchFrom ? "− Hide Dispatch From" : "+ Add Dispatch From"}
+                  </button>
+                </div>
                 {showShipTo && (
-                  <div className="mt-2 grid grid-cols-1 sm:grid-cols-2 gap-2">
+                  <div className="mt-1 grid grid-cols-1 sm:grid-cols-2 gap-2 rounded-lg border border-slate-200 bg-slate-50/60 p-2">
                     <input
                       value={consigneeName}
                       onChange={(e) => setConsigneeName(e.target.value)}
                       placeholder="Ship To Name"
-                      className="rounded-lg border border-slate-200 px-2.5 py-1.5 text-xs"
+                      className="rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs"
                     />
                     <input
                       value={consigneeGstin}
                       onChange={(e) => setConsigneeGstin(e.target.value.toUpperCase())}
                       placeholder="Ship To GSTIN"
-                      className="rounded-lg border border-slate-200 px-2.5 py-1.5 text-xs font-mono uppercase"
+                      className="rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-mono uppercase"
                     />
                     <input
                       value={consigneeAddress}
@@ -3156,7 +3309,34 @@ export function SalesInvoiceStudio({
                         }
                       }}
                       placeholder="Delivery Address & 6-digit Pincode (e.g. 400001)"
-                      className="sm:col-span-2 rounded-lg border border-slate-200 px-2.5 py-1.5 text-xs"
+                      className="sm:col-span-2 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs"
+                    />
+                  </div>
+                )}
+                {showDispatchFrom && (
+                  <div className="mt-1 grid grid-cols-1 sm:grid-cols-2 gap-2 rounded-lg border border-indigo-200 bg-indigo-50/40 p-2">
+                    <input
+                      value={dispatchFromName}
+                      onChange={(e) => setDispatchFromName(e.target.value)}
+                      placeholder="Dispatch From Warehouse / Party"
+                      className="rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs"
+                    />
+                    <input
+                      value={dispatchFromGstin}
+                      onChange={(e) => setDispatchFromGstin(e.target.value.toUpperCase())}
+                      placeholder="Dispatch From GSTIN (Optional)"
+                      className="rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-mono uppercase"
+                    />
+                    <input
+                      value={dispatchFromAddress}
+                      onChange={(e) => {
+                        const val = e.target.value;
+                        setDispatchFromAddress(val);
+                        const pin = extractPincodeFromText(val);
+                        if (isValidIndianPincode(pin)) setFromPincode(pin);
+                      }}
+                      placeholder="Dispatch From Address & 6-digit PIN"
+                      className="sm:col-span-2 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs"
                     />
                   </div>
                 )}
@@ -3194,93 +3374,130 @@ export function SalesInvoiceStudio({
                 <label className="block text-[11px] font-medium text-slate-500 mb-1">Invoice Number</label>
                 <input
                   value={savedInvoice?.voucher_number ?? customVoucherNo}
-                  onChange={(e) => setCustomVoucherNo(e.target.value)}
+                  onChange={(e) => {
+                    const nextNo = e.target.value;
+                    setCustomVoucherNo(nextNo);
+                    if (!isSales && !supplierBillNoCustomized) setSupplierInvoiceNo(nextNo);
+                  }}
                   placeholder={`${activeSeries.prefix}-001`}
                   className="w-full rounded-lg border border-slate-300 bg-white px-3 py-1.5 font-mono font-bold text-slate-900"
                 />
               </div>
 
-              <div>
-                <div className="flex items-center justify-between mb-1">
+              <div className="relative">
+                <div className="flex items-center justify-between gap-1 mb-1">
                   <label className="text-[11px] font-medium text-slate-500">
-                    {isSales ? "Invoice Date (Smart / Cal)" : "Voucher Entry Date"}
+                    {isSales ? "Invoice Date" : "Voucher Date"}
                   </label>
-                  <span className="rounded bg-indigo-50 px-1.5 py-0.5 font-mono text-[10px] font-bold text-[#4c3cce]">
-                    → {parseSmartTallyDate(manualDateText, postingDate)?.display ?? manualDateText}
-                  </span>
+                  <button
+                    type="button"
+                    tabIndex={-1}
+                    onClick={() => setShowEffectivePopover((v) => !v)}
+                    className="rounded bg-indigo-50 px-1.5 py-0.5 font-mono text-[10px] font-semibold text-[#4c3cce] hover:bg-indigo-100"
+                    title="Click to set separate Effective Date (by default equals Voucher Date)"
+                  >
+                    Eff: {effectiveDateCustomized ? effectiveDateText : "Same"}
+                  </button>
                 </div>
-                <div className="flex items-center gap-1">
+                <div className="relative flex items-center rounded-lg border border-slate-300 bg-white pr-1 focus-within:border-[#4c3cce] focus-within:ring-1 focus-within:ring-[#4c3cce]">
                   <input
                     value={manualDateText}
                     onChange={(e) => handleManualDateChange(e.target.value)}
                     onBlur={commitSmartDate}
                     onKeyDown={(e) => {
                       if (e.key === "Enter") {
-                        e.preventDefault();
                         commitSmartDate();
                       }
                     }}
-                    placeholder="9jul26, 12, 12 OCT 26"
-                    title="Smart Date: type 9jul26, 12, 12 OCT 26, or DD-MM-YYYY"
-                    className="w-full rounded-lg border border-slate-300 px-2 py-1.5 font-mono text-xs"
+                    placeholder="9jul26, 12"
+                    title="Smart Date: type 9jul26, 12, 12 OCT 26 — or click tiny calendar icon"
+                    className="w-full bg-transparent px-2 py-1.5 font-mono text-xs text-slate-900 focus:outline-none"
                   />
-                  <input
-                    type="date"
-                    value={postingDate}
-                    onChange={(e) => syncDateFromIso(e.target.value)}
-                    className="w-9 shrink-0 rounded-lg border border-slate-300 px-1 py-1.5 font-mono cursor-pointer"
-                    title="Pick Date from Calendar"
-                  />
-                </div>
-              </div>
-
-              <div>
-                <div className="flex items-center justify-between mb-1">
-                  <label className="text-[11px] font-medium text-slate-500">Effective Date</label>
-                  <span className="rounded bg-slate-100 px-1.5 py-0.5 font-mono text-[10px] font-semibold text-slate-700">
-                    → {parseSmartTallyDate(effectiveDateText, effectiveDate)?.display ?? effectiveDateText}
+                  <span className="shrink-0 font-mono text-[9px] text-[#4c3cce] mr-1 hidden sm:inline">
+                    {parseSmartTallyDate(manualDateText, postingDate)?.display ?? ""}
+                  </span>
+                  <span className="relative w-6 h-6 shrink-0 flex items-center justify-center rounded hover:bg-slate-100 text-slate-500 cursor-pointer">
+                    <Calendar className="h-3.5 w-3.5 pointer-events-none" />
+                    <input
+                      type="date"
+                      tabIndex={-1}
+                      value={postingDate}
+                      onChange={(e) => syncDateFromIso(e.target.value)}
+                      onClick={(e) => {
+                        try {
+                          (e.currentTarget as HTMLInputElement).showPicker?.();
+                        } catch {}
+                      }}
+                      aria-label="Pick Voucher Date"
+                      className="absolute inset-0 opacity-0 cursor-pointer"
+                    />
                   </span>
                 </div>
-                <div className="flex items-center gap-1">
-                  <input
-                    value={effectiveDateText}
-                    onChange={(e) => handleEffectiveDateChange(e.target.value)}
-                    onBlur={commitEffectiveSmartDate}
-                    onKeyDown={(e) => {
-                      if (e.key === "Enter") {
-                        e.preventDefault();
+                {showEffectivePopover && (
+                  <div className="absolute right-0 top-full mt-1 z-30 w-56 rounded-xl border border-indigo-200 bg-white p-2.5 shadow-xl space-y-1.5">
+                    <div className="flex items-center justify-between text-[10px] font-bold text-[#4c3cce]">
+                      <span>Effective From Date</span>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setEffectiveDateCustomized(false);
+                          syncEffectiveDateFromIso(postingDate);
+                          setShowEffectivePopover(false);
+                        }}
+                        className="text-slate-500 hover:underline"
+                      >
+                        Reset Same
+                      </button>
+                    </div>
+                    <div className="relative flex items-center rounded border border-slate-300 pr-1">
+                      <input
+                        value={effectiveDateText}
+                        onChange={(e) => handleEffectiveDateChange(e.target.value)}
+                        onBlur={commitEffectiveSmartDate}
+                        placeholder="9jul26"
+                        className="w-full px-2 py-1 font-mono text-xs focus:outline-none"
+                      />
+                      <span className="relative w-5 h-5 flex items-center justify-center text-slate-500 cursor-pointer">
+                        <Calendar className="h-3 w-3 pointer-events-none" />
+                        <input
+                          type="date"
+                          tabIndex={-1}
+                          value={effectiveDate}
+                          onChange={(e) => {
+                            setEffectiveDateCustomized(true);
+                            syncEffectiveDateFromIso(e.target.value);
+                          }}
+                          className="absolute inset-0 opacity-0 cursor-pointer"
+                        />
+                      </span>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => {
                         commitEffectiveSmartDate();
-                      }
-                    }}
-                    placeholder="Applicable From"
-                    title="Effective From Date of this Voucher (defaults to Voucher Entry Date)"
-                    className="w-full rounded-lg border border-slate-300 px-2 py-1.5 font-mono text-xs"
-                  />
-                  <input
-                    type="date"
-                    value={effectiveDate}
-                    onChange={(e) => {
-                      setEffectiveDateCustomized(true);
-                      syncEffectiveDateFromIso(e.target.value);
-                    }}
-                    className="w-9 shrink-0 rounded-lg border border-slate-300 px-1 py-1.5 font-mono cursor-pointer"
-                  />
-                </div>
+                        setShowEffectivePopover(false);
+                      }}
+                      className="w-full rounded bg-[#4c3cce] py-1 text-[10px] font-semibold text-white"
+                    >
+                      Apply Effective Date
+                    </button>
+                  </div>
+                )}
               </div>
 
               {!isSales && (
                 <>
                   <div>
                     <label className="block text-[11px] font-medium text-[#4c3cce] mb-1">
-                      Party Purchase Bill No.
+                      Party Purchase Bill No. {!supplierBillNoCustomized && "(Synced)"}
                     </label>
                     <input
                       value={supplierInvoiceNo}
                       onChange={(e) => {
+                        setSupplierBillNoCustomized(true);
                         setSupplierInvoiceNo(e.target.value);
-                        setPartyBillFormatHint(null);
                       }}
-                      placeholder="Unique Supplier Bill No."
+                      placeholder={customVoucherNo}
                       className={`w-full rounded-lg border px-2.5 py-1.5 font-mono font-semibold text-slate-900 ${
                         duplicatePartyBillVoucher
                           ? "border-rose-500 bg-rose-50"
@@ -3292,8 +3509,19 @@ export function SalesInvoiceStudio({
                         Duplicate! Already on {duplicatePartyBillVoucher.voucher_number} ({duplicatePartyBillVoucher.posting_date}) in this FY.
                       </div>
                     )}
-                    {!duplicatePartyBillVoucher && partyBillFormatHint && (
-                      <div className="mt-0.5 text-[10px] text-[#4c3cce]">{partyBillFormatHint}</div>
+                    {!duplicatePartyBillVoucher && suggestedPartyBillNo && (
+                      <button
+                        type="button"
+                        tabIndex={-1}
+                        onClick={() => {
+                          setSupplierBillNoCustomized(true);
+                          setSupplierInvoiceNo(suggestedPartyBillNo);
+                          setSuggestedPartyBillNo(null);
+                        }}
+                        className="mt-0.5 text-[10px] text-[#4c3cce] hover:underline"
+                      >
+                        {partyBillFormatHint} → Use <strong>{suggestedPartyBillNo}</strong>
+                      </button>
                     )}
                   </div>
                   <div>
@@ -3301,35 +3529,43 @@ export function SalesInvoiceStudio({
                       <label className="text-[11px] font-medium text-[#4c3cce]">
                         Party Bill Date {!supplierDateCustomized && "(Synced)"}
                       </label>
-                      <span className="rounded bg-indigo-50 px-1.5 py-0.5 font-mono text-[10px] font-bold text-[#4c3cce]">
-                        → {parseSmartTallyDate(supplierInvoiceDateText, supplierInvoiceDate)?.display ?? supplierInvoiceDateText}
-                      </span>
                     </div>
-                    <div className="flex items-center gap-1">
+                    <div className="relative flex items-center rounded-lg border border-indigo-200 bg-indigo-50/30 pr-1 focus-within:border-[#4c3cce]">
                       <input
                         value={supplierInvoiceDateText}
                         onChange={(e) => handleSupplierDateChange(e.target.value)}
                         onBlur={commitSupplierSmartDate}
                         onKeyDown={(e) => {
                           if (e.key === "Enter") {
-                            e.preventDefault();
                             commitSupplierSmartDate();
                           }
                         }}
-                        placeholder="9jul26, 12 OCT 26"
-                        title="Party Supplier Bill Date (defaults to Voucher Entry Date; edit anytime)"
-                        className="w-full rounded-lg border border-indigo-200 bg-indigo-50/30 px-2 py-1.5 font-mono text-xs font-semibold text-slate-900"
+                        placeholder="9jul26, 12"
+                        title="Party Supplier Bill Date (defaults to Voucher Entry Date; edit or click tiny calendar)"
+                        className="w-full bg-transparent px-2 py-1.5 font-mono text-xs font-semibold text-slate-900 focus:outline-none"
                       />
-                      <input
-                        type="date"
-                        value={supplierInvoiceDate}
-                        onChange={(e) => {
-                          setSupplierDateCustomized(true);
-                          syncSupplierDateFromIso(e.target.value);
-                        }}
-                        className="w-9 shrink-0 rounded-lg border border-indigo-200 bg-indigo-50/30 px-1 py-1.5 font-mono cursor-pointer"
-                        title="Pick Party Purchase Date from Calendar"
-                      />
+                      <span className="shrink-0 font-mono text-[9px] text-[#4c3cce] mr-1 hidden sm:inline">
+                        {parseSmartTallyDate(supplierInvoiceDateText, supplierInvoiceDate)?.display ?? ""}
+                      </span>
+                      <span className="relative w-6 h-6 shrink-0 flex items-center justify-center rounded hover:bg-indigo-100 text-[#4c3cce] cursor-pointer">
+                        <Calendar className="h-3.5 w-3.5 pointer-events-none" />
+                        <input
+                          type="date"
+                          tabIndex={-1}
+                          value={supplierInvoiceDate}
+                          onChange={(e) => {
+                            setSupplierDateCustomized(true);
+                            syncSupplierDateFromIso(e.target.value);
+                          }}
+                          onClick={(e) => {
+                            try {
+                              (e.currentTarget as HTMLInputElement).showPicker?.();
+                            } catch {}
+                          }}
+                          aria-label="Pick Party Purchase Date"
+                          className="absolute inset-0 opacity-0 cursor-pointer"
+                        />
+                      </span>
                     </div>
                   </div>
                 </>
@@ -3339,8 +3575,10 @@ export function SalesInvoiceStudio({
                 <label className="block text-[11px] font-medium text-slate-500 mb-1">Payment Terms (Days)</label>
                 <input
                   type="number"
+                  min={0}
                   value={paymentTermsDays}
                   onChange={(e) => setPaymentTermsDays(e.target.value)}
+                  placeholder="N/A (Days)"
                   className="w-full rounded-lg border border-slate-300 px-2.5 py-1.5 font-mono"
                 />
               </div>
@@ -3365,7 +3603,7 @@ export function SalesInvoiceStudio({
                 </select>
               </div>
 
-              <div className="col-span-2 sm:col-span-3">
+              <div data-tally-section="ledger" className="col-span-2 sm:col-span-3">
                 <div className="flex flex-wrap items-center justify-between gap-2 mb-1">
                   <div className="flex items-center gap-2">
                     <label className="text-[11px] font-medium text-slate-500">
@@ -3404,7 +3642,7 @@ export function SalesInvoiceStudio({
                       onClick={() => openCreateLedgerModal("MAIN")}
                       className="text-[11px] font-semibold text-[#4c3cce] hover:underline"
                     >
-                      + Create Ledger
+                      + Create Ledger <kbd className="rounded bg-indigo-50 px-1 text-[9px] font-mono">Alt+C</kbd>
                     </button>
                   </div>
                 </div>
@@ -3562,7 +3800,7 @@ export function SalesInvoiceStudio({
           </div>
 
           {/* Card 2: Wide Clean Items / Services Table (Full Visibility on Item Names!) */}
-          <div className="bg-white border border-slate-200 rounded-xl shadow-sm overflow-visible">
+          <div data-tally-section="item" className="bg-white border border-slate-200 rounded-xl shadow-sm overflow-visible">
             <div className="px-4 py-3 border-b border-slate-200 flex items-center justify-between">
               <h3 className="text-xs font-bold uppercase tracking-wider text-slate-500">
                 Items / Services
@@ -3572,7 +3810,7 @@ export function SalesInvoiceStudio({
                 onClick={() => openCreateStockItemModal()}
                 className="text-xs font-semibold text-[#4c3cce] hover:underline"
               >
-                + Create Stock Item
+                + Create Stock Item <kbd className="rounded bg-indigo-50 px-1 text-[9px] font-mono">Alt+C</kbd>
               </button>
             </div>
 
@@ -3632,7 +3870,29 @@ export function SalesInvoiceStudio({
                             onKeyDown={(e) => {
                               if (e.key === "Enter" && !e.shiftKey) {
                                 e.preventDefault();
-                                setAllocRowId(r.id);
+                                const q = r.description.trim().toLowerCase();
+                                const hits = inventoryItems.filter(
+                                  (it) =>
+                                    !q ||
+                                    it.name.toLowerCase().includes(q) ||
+                                    it.sku.toLowerCase().includes(q) ||
+                                    (it.hsn_code || "").toLowerCase().includes(q)
+                                );
+                                const exactHit = q
+                                  ? hits.find(
+                                      (it) =>
+                                        it.name.toLowerCase() === q ||
+                                        it.sku.toLowerCase() === q ||
+                                        (it.hsn_code || "").toLowerCase() === q
+                                    )
+                                  : null;
+                                if (hits.length === 1) {
+                                  applyStockItemToRow(r.id, hits[0]);
+                                } else if (exactHit) {
+                                  applyStockItemToRow(r.id, exactHit);
+                                } else {
+                                  setAllocRowId(r.id);
+                                }
                               }
                             }}
                             placeholder="Search by Item Name, HSN Code or SKU (right panel →)..."
@@ -4470,12 +4730,58 @@ export function SalesInvoiceStudio({
               <input
                 value={rightPanelSearch}
                 onChange={(e) => setRightPanelSearch(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key !== "Enter") return;
+                  e.preventDefault();
+                  const q = rightPanelSearch.trim().toLowerCase();
+                  if (rightPanelMode === "ITEMS") {
+                    const targetRow = rows.find((x) => x.id === activeItemPickerRowId) ?? rows[0];
+                    const itemHits = inventoryItems.filter(
+                      (it) =>
+                        !q ||
+                        it.name.toLowerCase().includes(q) ||
+                        it.sku.toLowerCase().includes(q) ||
+                        (it.hsn_code || "").toLowerCase().includes(q)
+                    );
+                    if (targetRow && itemHits.length === 1) {
+                      applyStockItemToRow(targetRow.id, itemHits[0]);
+                      setRightPanelSearch("");
+                    }
+                  } else if (rightPanelMode === "PARTIES") {
+                    const partyHits = parties.filter(
+                      (p) =>
+                        !q ||
+                        p.name.toLowerCase().includes(q) ||
+                        (p.party_code || "").toLowerCase().includes(q) ||
+                        (p.group_ledger_name || "").toLowerCase().includes(q) ||
+                        (p.phone || "").toLowerCase().includes(q) ||
+                        (p.gstin || "").toLowerCase().includes(q)
+                    );
+                    if (partyHits.length === 1) {
+                      selectExistingParty(partyHits[0], true);
+                      setRightPanelSearch("");
+                    }
+                  } else if (rightPanelMode === "LEDGERS") {
+                    const ledgerHits = (ledgerPanelTarget === "PARTY_GL" ? partyGroupAccounts : primaryGroupAccounts).filter(
+                      (a) =>
+                        !q ||
+                        a.name.toLowerCase().includes(q) ||
+                        a.gl_code.toLowerCase().includes(q) ||
+                        a.sub_group.toLowerCase().includes(q)
+                    );
+                    if (ledgerHits.length === 1) {
+                      if (ledgerPanelTarget === "PARTY_GL") setPartyGlId(ledgerHits[0].id);
+                      else setMainLedgerId(ledgerHits[0].id);
+                      setRightPanelSearch("");
+                    }
+                  }
+                }}
                 placeholder={
                   rightPanelMode === "ITEMS"
-                    ? "Filter by Name, HSN or SKU..."
+                    ? "Filter Name, HSN or SKU (Enter = select 1st)..."
                     : rightPanelMode === "PARTIES"
-                      ? "Filter Party Name, ID, GSTIN..."
-                      : "Filter Ledger Name or GL Code..."
+                      ? "Filter Party (Enter = select & verify)..."
+                      : "Filter Ledger (Enter = select)..."
                 }
                 className="w-full rounded-lg border border-slate-300 px-2.5 py-1.5 text-xs focus:border-[#4c3cce] focus:outline-none"
               />
@@ -4521,31 +4827,7 @@ export function SalesInvoiceStudio({
                           type="button"
                           onClick={() => {
                             if (!targetRow) return;
-                            const baseRate = String(it.avg_cost || 0);
-                            const duty =
-                              itemCustomDutyMap[it.name]?.rate ??
-                              String(suggestCustomDutyRateByHsn(it.hsn_code || "8471", it.name).rate);
-                            updateRow(targetRow.id, {
-                              description: it.name,
-                              hsnCode: extractCleanHsCode(it.hsn_code || "8471") || "8471",
-                              hsnDescription: it.description || it.name,
-                              manualHsn: false,
-                              unit: it.unit || "pcs",
-                              rate: baseRate,
-                              gstRate: String(it.gst_rate || 18),
-                              customDutyRate: duty,
-                              godown: "Main Location",
-                              godowns: [
-                                {
-                                  id: `gd_${Date.now()}`,
-                                  godown: "Main Location",
-                                  qty: targetRow.qty || "1",
-                                  rate: baseRate,
-                                  unit: it.unit || "pcs",
-                                },
-                              ],
-                            });
-                            setAllocRowId(targetRow.id);
+                            applyStockItemToRow(targetRow.id, it);
                           }}
                           className="flex-1 text-left"
                         >
@@ -6724,6 +7006,179 @@ export function SalesInvoiceStudio({
               </button>
             </div>
           </div>
+        </div>
+      )}
+      {/* ===================== PARTY PROFILE, DISPATCH & BILL-TO/SHIP-TO VERIFICATION POPUP (TALLY STYLE) ===================== */}
+      {showPartyDetailsPopup && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 p-4 overflow-y-auto">
+          <form
+            onSubmit={(e) => {
+              e.preventDefault();
+              setShowPartyDetailsPopup(false);
+              onStatus(`Verified Address & GST Details for "${partyName || "Party"}"`);
+            }}
+            className="w-full max-w-2xl bg-white rounded-xl shadow-2xl overflow-hidden text-xs my-auto border border-slate-200"
+          >
+            <div className="bg-[#1c1f2e] text-white px-4 py-3 font-bold flex items-center justify-between">
+              <span>
+                Party Profile &amp; Dispatch Verification ({isSales ? "Customer / Buyer" : "Supplier / Seller"})
+              </span>
+              <button type="button" onClick={() => setShowPartyDetailsPopup(false)}>
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+            <div className="p-4 space-y-3">
+              <div className="rounded-lg border border-indigo-200 bg-indigo-50/60 p-3 space-y-2">
+                <div className="font-bold text-[#4c3cce] uppercase text-[10px]">
+                  {isSales ? "Bill To (Buyer) Registered Details" : "Bill From (Supplier) Registered Details"}
+                </div>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                  <div>
+                    <label className="block font-semibold text-slate-600 mb-0.5">Party Name</label>
+                    <input
+                      value={partyName}
+                      onChange={(e) => {
+                        setPartyName(e.target.value);
+                        setPartyQuery(e.target.value);
+                      }}
+                      className="w-full rounded border border-slate-300 bg-white px-2.5 py-1.5 font-bold text-slate-900"
+                    />
+                  </div>
+                  <div>
+                    <label className="block font-semibold text-slate-600 mb-0.5">GSTIN / UIN</label>
+                    <input
+                      value={partyGstin}
+                      onChange={(e) => {
+                        const v = e.target.value.toUpperCase();
+                        setPartyGstin(v);
+                        if (v.length >= 12) setPartyPan(v.slice(2, 12));
+                      }}
+                      placeholder="Unregistered"
+                      className="w-full rounded border border-slate-300 bg-white px-2.5 py-1.5 font-mono uppercase font-semibold text-slate-900"
+                    />
+                  </div>
+                  <div className="sm:col-span-2">
+                    <label className="block font-semibold text-slate-600 mb-0.5">Registered Address</label>
+                    <textarea
+                      rows={2}
+                      value={buyerAddress}
+                      onChange={(e) => {
+                        const val = e.target.value;
+                        setBuyerAddress(val);
+                        const pin = extractPincodeFromText(val);
+                        if (isValidIndianPincode(pin)) {
+                          if (isSales) setToPincode(pin);
+                          else setFromPincode(pin);
+                        }
+                      }}
+                      className="w-full rounded border border-slate-300 bg-white px-2.5 py-1.5 text-slate-900"
+                    />
+                  </div>
+                  <div>
+                    <label className="block font-semibold text-slate-600 mb-0.5">State / Place of Supply</label>
+                    <input
+                      value={buyerState}
+                      onChange={(e) => setBuyerState(e.target.value)}
+                      className="w-full rounded border border-slate-300 bg-white px-2.5 py-1.5 text-slate-900"
+                    />
+                  </div>
+                  <div>
+                    <label className="block font-semibold text-slate-600 mb-0.5">Phone / Mobile</label>
+                    <input
+                      value={partyPhone}
+                      onChange={(e) => setPartyPhone(e.target.value)}
+                      className="w-full rounded border border-slate-300 bg-white px-2.5 py-1.5 font-mono text-slate-900"
+                    />
+                  </div>
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div className="rounded-lg border border-slate-200 bg-slate-50/70 p-3 space-y-1.5">
+                  <div className="font-bold text-slate-700 text-[10px] uppercase">Dispatch From (Origin Warehouse)</div>
+                  <input
+                    value={dispatchFromName}
+                    onChange={(e) => {
+                      setDispatchFromName(e.target.value);
+                      setShowDispatchFrom(true);
+                    }}
+                    placeholder={isSales ? currentEntity?.name || "Main Warehouse" : partyName || "Supplier Dispatch"}
+                    className="w-full rounded border border-slate-300 bg-white px-2 py-1"
+                  />
+                  <textarea
+                    rows={2}
+                    value={dispatchFromAddress}
+                    onChange={(e) => {
+                      const val = e.target.value;
+                      setDispatchFromAddress(val);
+                      setShowDispatchFrom(true);
+                      const pin = extractPincodeFromText(val);
+                      if (isValidIndianPincode(pin)) setFromPincode(pin);
+                    }}
+                    placeholder="Dispatch From Address & PIN..."
+                    className="w-full rounded border border-slate-300 bg-white px-2 py-1"
+                  />
+                </div>
+                <div className="rounded-lg border border-slate-200 bg-slate-50/70 p-3 space-y-1.5">
+                  <div className="font-bold text-slate-700 text-[10px] uppercase">Ship To / Consignee</div>
+                  <input
+                    value={consigneeName}
+                    onChange={(e) => {
+                      setConsigneeName(e.target.value);
+                      setShowShipTo(true);
+                    }}
+                    placeholder={partyName || "Same as Buyer"}
+                    className="w-full rounded border border-slate-300 bg-white px-2 py-1"
+                  />
+                  <textarea
+                    rows={2}
+                    value={consigneeAddress}
+                    onChange={(e) => {
+                      const val = e.target.value;
+                      setConsigneeAddress(val);
+                      setShowShipTo(true);
+                      const pin = extractPincodeFromText(val);
+                      if (isValidIndianPincode(pin)) setToPincode(pin);
+                    }}
+                    placeholder={buyerAddress || "Same as Registered Address..."}
+                    className="w-full rounded border border-slate-300 bg-white px-2 py-1"
+                  />
+                </div>
+              </div>
+            </div>
+            <div className="bg-slate-50 px-4 py-2.5 border-t flex items-center justify-between gap-2">
+              {selectedPartyId ? (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setShowPartyDetailsPopup(false);
+                    openEditPartyModalById(selectedPartyId);
+                  }}
+                  className="text-[#4c3cce] font-semibold hover:underline"
+                >
+                  Open Full Master Edit →
+                </button>
+              ) : (
+                <span className="text-slate-500">Verify address/GST before saving bill</span>
+              )}
+              <div className="flex gap-2">
+                <button
+                  type="button"
+                  onClick={() => setShowPartyDetailsPopup(false)}
+                  className="px-3 py-1.5 border rounded-lg"
+                >
+                  Close (Esc)
+                </button>
+                <button
+                  type="submit"
+                  autoFocus
+                  className="bg-[#4c3cce] text-white px-4 py-1.5 rounded-lg font-semibold hover:bg-[#3f31b8]"
+                >
+                  Confirm Details (Enter) →
+                </button>
+              </div>
+            </div>
+          </form>
         </div>
       )}
     </div>

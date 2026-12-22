@@ -117,6 +117,9 @@ export interface PdfInvoiceData {
   shipToName?: string;
   shipToAddress?: string;
   shipToGstin?: string;
+  dispatchFromName?: string;
+  dispatchFromAddress?: string;
+  dispatchFromGstin?: string;
   placeOfSupply: string;
   isInterState: boolean;
   items: Array<{
@@ -370,6 +373,9 @@ export function downloadBeautifulInvoicePdf(data: PdfInvoiceData) {
     [
       `Place of Supply: ${data.placeOfSupply}`,
       data.shipToAddress || data.partyAddress || "Delivery at Buyer Address",
+      data.dispatchFromAddress
+        ? `Dispatch From: ${data.dispatchFromName ? `${data.dispatchFromName}, ` : ""}${data.dispatchFromAddress}`
+        : "",
       [
         data.fromPincode && data.toPincode
           ? `PIN: ${data.fromPincode}->${data.toPincode}${data.distanceKm ? ` (${data.distanceKm} km)` : ""}`
