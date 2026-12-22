@@ -218,6 +218,7 @@ export function InventoryPanel({
   entities,
   items,
   movements,
+  companyBooksStart = "2026-04-01",
   onRefresh,
   onNotify,
   onError,
@@ -226,10 +227,12 @@ export function InventoryPanel({
   entities: Entity[];
   items: InventoryItem[];
   movements: InventoryMovement[];
+  companyBooksStart?: string;
   onRefresh: () => Promise<void>;
   onNotify: (msg: string) => void;
   onError: (msg: string) => void;
 }) {
+  const [editingItemId, setEditingItemId] = useState<string | null>(null);
   const [entityId, setEntityId] = useState(entities[0]?.id ?? "");
   const [sku, setSku] = useState("");
   const [name, setName] = useState("");
@@ -241,6 +244,8 @@ export function InventoryPanel({
   const [extraUnitsText, setExtraUnitsText] = useState("KG, CBM");
   const [openingQty, setOpeningQty] = useState("10");
   const [unitCost, setUnitCost] = useState("1500");
+  const [effectiveFrom, setEffectiveFrom] = useState(companyBooksStart);
+  const [itemSearchFilter, setItemSearchFilter] = useState("");
   const [hsnSuggestions, setHsnSuggestions] = useState<
     Array<{ hsn: string; description: string; gstRate: number; confidence: number }>
   >([]);
@@ -282,36 +287,87 @@ export function InventoryPanel({
         .split(",")
         .map((s) => s.trim().toUpperCase())
         .filter(Boolean);
+      const isEdit = Boolean(editingItemId);
       const res = await fetch("/api/accounting/inventory", {
-        method: "POST",
+        method: isEdit ? "PATCH" : "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          action: "create_item",
-          tenantId,
-          entityId: entityId || entities[0]?.id,
-          sku,
-          name,
-          hsnCode,
-          gstRate: Number(gstRate),
-          description,
-          imageUrl,
-          unit,
-          extraUnits,
-          openingQty: Number(openingQty),
-          unitCost: Number(unitCost),
-        }),
+        body: JSON.stringify(
+          isEdit
+            ? {
+                tenantId,
+                itemId: editingItemId,
+                sku,
+                name,
+                hsnCode,
+                gstRate: Number(gstRate),
+                description,
+                imageUrl,
+                unit,
+                extraUnits,
+                qtyOnHand: Number(openingQty),
+                unitCost: Number(unitCost),
+                effectiveFrom: effectiveFrom || companyBooksStart,
+              }
+            : {
+                action: "create_item",
+                tenantId,
+                entityId: entityId || entities[0]?.id,
+                sku,
+                name,
+                hsnCode,
+                gstRate: Number(gstRate),
+                description,
+                imageUrl,
+                unit,
+                extraUnits,
+                openingQty: Number(openingQty),
+                unitCost: Number(unitCost),
+                effectiveFrom: effectiveFrom || companyBooksStart,
+              }
+        ),
       });
       const json = await res.json();
-      if (!res.ok) throw new Error(json.error ?? "Failed to create item");
+      if (!res.ok) throw new Error(json.error ?? "Failed to save item");
+      setEditingItemId(null);
       setSku("");
       setName("");
-      onNotify(`Created SKU ${json.item.sku} with independent units [${[unit, ...extraUnits].join(", ")}]`);
+      setDescription("");
+      setEffectiveFrom(companyBooksStart);
+      onNotify(
+        isEdit
+          ? `Updated SKU ${json.item.sku} (Effective from ${json.item.effective_from || effectiveFrom})`
+          : `Created SKU ${json.item.sku} with independent units [${[unit, ...extraUnits].join(", ")}]`
+      );
       await onRefresh();
     } catch (err) {
       onError(err instanceof Error ? err.message : "Item error");
     } finally {
       setBusy(false);
     }
+  }
+
+  function startEditItem(it: InventoryItem) {
+    setEditingItemId(it.id);
+    setEntityId(it.entity_id);
+    setSku(it.sku);
+    setName(it.name);
+    setHsnCode(it.hsn_code || "8471");
+    setGstRate(String(Number(it.gst_rate || 18)));
+    setDescription(it.description || "");
+    setImageUrl(it.image_url || "");
+    setUnit(it.unit || "PCS");
+    try {
+      const ex = JSON.parse(it.extra_units || "[]") as string[];
+      setExtraUnitsText(ex.join(", "));
+    } catch {
+      setExtraUnitsText("");
+    }
+    setOpeningQty(String(Number(it.qty_on_hand || 0)));
+    setUnitCost(String(Number(it.avg_cost || 0)));
+    setEffectiveFrom(
+      it.effective_from ||
+        (it.created_at ? new Date(it.created_at).toISOString().slice(0, 10) : companyBooksStart)
+    );
   }
 
   async function handleMovement(e: React.FormEvent) {
@@ -473,13 +529,43 @@ export function InventoryPanel({
             placeholder="Listing Description / Specifications"
             className="col-span-2 rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-white"
           />
-          <button
-            type="submit"
-            disabled={busy}
-            className="col-span-2 rounded-lg bg-emerald-500 py-2 font-semibold text-slate-950"
-          >
-            Create Rich Item Master
-          </button>
+          <div className="col-span-2 grid grid-cols-2 gap-2 items-center">
+            <label className="text-[11px] text-slate-300">
+              {editingItemId
+                ? "Effective From Date (Change Date)"
+                : "Effective From Date (Default: Books Start)"}
+            </label>
+            <input
+              type="date"
+              value={effectiveFrom}
+              onChange={(e) => setEffectiveFrom(e.target.value)}
+              className="rounded-lg border border-slate-700 bg-slate-950 px-3 py-1.5 text-white font-mono"
+            />
+          </div>
+          <div className="col-span-2 flex gap-2">
+            <button
+              type="submit"
+              disabled={busy}
+              className="flex-1 rounded-lg bg-emerald-500 py-2 font-semibold text-slate-950"
+            >
+              {editingItemId ? "Save Stock Item Changes" : "Create Rich Item Master"}
+            </button>
+            {editingItemId && (
+              <button
+                type="button"
+                onClick={() => {
+                  setEditingItemId(null);
+                  setSku("");
+                  setName("");
+                  setDescription("");
+                  setEffectiveFrom(companyBooksStart);
+                }}
+                className="rounded-lg border border-slate-600 px-3 py-2 text-slate-200"
+              >
+                Cancel
+              </button>
+            )}
+          </div>
         </form>
       </div>
 
@@ -552,14 +638,30 @@ export function InventoryPanel({
           )}
         </div>
 
-        <div className="rounded-xl border border-slate-800 bg-slate-900/70 p-4 space-y-2 max-h-72 overflow-y-auto">
-          <h3 className="text-xs font-semibold text-slate-300">
-            Inventory Valuation Register ({items.length} SKUs | {movements.length} Movements)
-          </h3>
-          {items.map((it) => (
+        <div className="rounded-xl border border-slate-800 bg-slate-900/70 p-4 space-y-2 max-h-80 overflow-y-auto">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <h3 className="text-xs font-semibold text-slate-300">
+              Inventory Valuation Register ({items.length} SKUs | {movements.length} Movements)
+            </h3>
+            <input
+              value={itemSearchFilter}
+              onChange={(e) => setItemSearchFilter(e.target.value)}
+              placeholder="Search Name, SKU or HSN..."
+              className="rounded border border-slate-700 bg-slate-950 px-2.5 py-1 text-[11px] text-white"
+            />
+          </div>
+          {items
+            .filter(
+              (it) =>
+                !itemSearchFilter.trim() ||
+                it.name.toLowerCase().includes(itemSearchFilter.toLowerCase()) ||
+                it.sku.toLowerCase().includes(itemSearchFilter.toLowerCase()) ||
+                (it.hsn_code || "").toLowerCase().includes(itemSearchFilter.toLowerCase())
+            )
+            .map((it) => (
             <div
               key={it.id}
-              className="rounded-lg border border-slate-800 bg-slate-950 p-2.5 text-xs flex justify-between"
+              className="rounded-lg border border-slate-800 bg-slate-950 p-2.5 text-xs flex justify-between items-center gap-2"
             >
               <div>
                 <div className="text-white font-medium">
@@ -568,15 +670,28 @@ export function InventoryPanel({
                 <div className="text-[11px] text-slate-400">
                   HSN {it.hsn_code} ({it.gst_rate}% GST) • Units: {it.unit}
                   {it.extra_units !== "[]" ? `, ${(JSON.parse(it.extra_units) as string[]).join(", ")}` : ""}
+                  {" • "}Effective:{" "}
+                  <span className="font-mono text-sky-300">
+                    {it.effective_from || (it.created_at ? new Date(it.created_at).toISOString().slice(0, 10) : companyBooksStart)}
+                  </span>
                 </div>
               </div>
-              <div className="text-right font-mono">
-                <div className={Number(it.qty_on_hand) < 0 ? "text-rose-400" : "text-white"}>
-                  {it.qty_on_hand} {it.unit}
+              <div className="flex items-center gap-2.5">
+                <div className="text-right font-mono">
+                  <div className={Number(it.qty_on_hand) < 0 ? "text-rose-400" : "text-white"}>
+                    {it.qty_on_hand} {it.unit}
+                  </div>
+                  <div className="text-[11px] text-emerald-300">
+                    Val: ₹{(Number(it.qty_on_hand) * Number(it.avg_cost)).toFixed(2)}
+                  </div>
                 </div>
-                <div className="text-[11px] text-emerald-300">
-                  Val: ₹{(Number(it.qty_on_hand) * Number(it.avg_cost)).toFixed(2)}
-                </div>
+                <button
+                  type="button"
+                  onClick={() => startEditItem(it)}
+                  className="rounded border border-sky-500/40 bg-sky-500/10 px-2 py-1 text-[11px] font-semibold text-sky-300 hover:bg-sky-500/20"
+                >
+                  Edit
+                </button>
               </div>
             </div>
           ))}

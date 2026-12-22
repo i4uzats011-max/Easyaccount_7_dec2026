@@ -13,6 +13,7 @@ const createAccountSchema = z.object({
   accountGroup: z.enum(["ASSET", "LIABILITY", "EQUITY", "REVENUE", "EXPENSE"]).default("REVENUE"),
   subGroup: z.string().max(80).optional().default("General"),
   openingBalance: z.number().optional().default(0),
+  effectiveFrom: z.string().regex(/^(\d{4}-\d{2}-\d{2})?$/).optional().default(""),
 });
 
 const GROUP_PREFIX: Record<string, string> = {
@@ -48,6 +49,10 @@ export async function POST(request: Request) {
 
   const glCode =
     d.glCode.trim() || `${GROUP_PREFIX[d.accountGroup] ?? "49"}${Date.now().toString().slice(-4)}`;
+  const effectiveFrom =
+    d.effectiveFrom && /^\d{4}-\d{2}-\d{2}$/.test(d.effectiveFrom)
+      ? d.effectiveFrom
+      : entity.books_beginning_from || "2026-04-01";
 
   const [account] = await db
     .insert(chartOfAccounts)
@@ -59,6 +64,7 @@ export async function POST(request: Request) {
       account_group: d.accountGroup,
       sub_group: d.subGroup.trim() || "General",
       opening_balance: d.openingBalance.toFixed(2),
+      effective_from: effectiveFrom,
     })
     .returning();
 
@@ -73,6 +79,7 @@ const updateAccountSchema = z.object({
   accountGroup: z.enum(["ASSET", "LIABILITY", "EQUITY", "REVENUE", "EXPENSE"]).optional(),
   subGroup: z.string().max(80).optional(),
   openingBalance: z.number().optional(),
+  effectiveFrom: z.string().regex(/^(\d{4}-\d{2}-\d{2})?$/).optional(),
 });
 
 export async function PATCH(request: Request) {
@@ -95,6 +102,9 @@ export async function PATCH(request: Request) {
   if (d.accountGroup !== undefined) updates.account_group = d.accountGroup;
   if (d.subGroup !== undefined) updates.sub_group = d.subGroup.trim();
   if (d.openingBalance !== undefined) updates.opening_balance = d.openingBalance.toFixed(2);
+  if (d.effectiveFrom && /^\d{4}-\d{2}-\d{2}$/.test(d.effectiveFrom)) {
+    updates.effective_from = d.effectiveFrom;
+  }
 
   const [account] = await db
     .update(chartOfAccounts)

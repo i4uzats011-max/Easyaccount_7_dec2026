@@ -1,7 +1,7 @@
 import { NextResponse } from "next/server";
 import { and, eq } from "drizzle-orm";
 import { z } from "zod";
-import { db, inventoryItems, inventoryMovements } from "@/db";
+import { db, entities, inventoryItems, inventoryMovements } from "@/db";
 import { ensureTenantAccess } from "@/lib/accounting";
 import { requireSessionUser } from "@/lib/auth/server";
 
@@ -20,6 +20,7 @@ const createItemSchema = z.object({
   openingQty: z.number().min(0).default(0),
   unitCost: z.number().min(0).default(0),
   reorderLevel: z.number().min(0).default(5),
+  effectiveFrom: z.string().regex(/^(\d{4}-\d{2}-\d{2})?$/).optional().default(""),
 });
 
 const postMovementSchema = z.object({
@@ -70,6 +71,16 @@ export async function POST(request: Request) {
       );
     }
 
+    const [entityRow] = await db
+      .select({ books_beginning_from: entities.books_beginning_from })
+      .from(entities)
+      .where(and(eq(entities.id, d.entityId), eq(entities.tenant_id, d.tenantId)))
+      .limit(1);
+    const initialEffectiveFrom =
+      d.effectiveFrom && /^\d{4}-\d{2}-\d{2}$/.test(d.effectiveFrom)
+        ? d.effectiveFrom
+        : entityRow?.books_beginning_from || "2026-04-01";
+
     const item = await db.transaction(async (tx) => {
       const [created] = await tx
         .insert(inventoryItems)
@@ -81,7 +92,7 @@ export async function POST(request: Request) {
           hsn_code: d.hsnCode,
           gst_rate: d.gstRate.toFixed(2),
           gst_rate_history: JSON.stringify([
-            { effectiveFrom: new Date().toISOString().slice(0, 10), gstRate: d.gstRate },
+            { effectiveFrom: initialEffectiveFrom, gstRate: d.gstRate },
           ]),
           description: d.description,
           image_url: d.imageUrl,
@@ -90,6 +101,7 @@ export async function POST(request: Request) {
           qty_on_hand: d.openingQty.toFixed(2),
           avg_cost: d.unitCost.toFixed(2),
           reorder_level: d.reorderLevel.toFixed(2),
+          effective_from: initialEffectiveFrom,
         })
         .returning();
 
@@ -195,11 +207,21 @@ export async function PATCH(request: Request) {
   const body = (await request.json().catch(() => null)) as {
     tenantId?: string;
     itemId?: string;
-    effectiveFrom?: string;
+    sku?: string;
+    name?: string;
+    hsnCode?: string;
     gstRate?: number;
+    description?: string;
+    imageUrl?: string;
+    unit?: string;
+    extraUnits?: string[];
+    qtyOnHand?: number;
+    unitCost?: number;
+    reorderLevel?: number;
+    effectiveFrom?: string;
   } | null;
-  if (!body?.tenantId || !body.itemId || !body.effectiveFrom || body.gstRate === undefined) {
-    return NextResponse.json({ error: "tenantId, itemId, effectiveFrom, gstRate required" }, { status: 400 });
+  if (!body?.tenantId || !body.itemId) {
+    return NextResponse.json({ error: "tenantId and itemId required" }, { status: 400 });
   }
 
   const access = await ensureTenantAccess(body.tenantId, user.id, user.email);
@@ -212,19 +234,74 @@ export async function PATCH(request: Request) {
     .limit(1);
   if (!item) return NextResponse.json({ error: "Item not found" }, { status: 404 });
 
-  const history = JSON.parse(item.gst_rate_history || "[]") as Array<{
-    effectiveFrom: string;
-    gstRate: number;
-  }>;
-  history.push({ effectiveFrom: body.effectiveFrom, gstRate: Number(body.gstRate) });
-  history.sort((a, b) => a.effectiveFrom.localeCompare(b.effectiveFrom));
+  const updates: Partial<typeof inventoryItems.$inferInsert> = {};
+  if (typeof body.sku === "string" && body.sku.trim()) {
+    const normalizedSku = body.sku.trim().toUpperCase();
+    if (normalizedSku !== item.sku.trim().toUpperCase()) {
+      const entityItems = await db
+        .select({ id: inventoryItems.id, sku: inventoryItems.sku, name: inventoryItems.name })
+        .from(inventoryItems)
+        .where(and(eq(inventoryItems.tenant_id, body.tenantId), eq(inventoryItems.entity_id, item.entity_id)));
+      const dup = entityItems.find((x) => x.id !== item.id && x.sku.trim().toUpperCase() === normalizedSku);
+      if (dup) {
+        return NextResponse.json(
+          { error: `SKU ID "${normalizedSku}" already belongs to "${dup.name}". Each SKU ID must be unique.` },
+          { status: 409 }
+        );
+      }
+      updates.sku = normalizedSku;
+    }
+  }
+  if (typeof body.name === "string" && body.name.trim()) updates.name = body.name.trim();
+  if (typeof body.hsnCode === "string" && body.hsnCode.trim()) updates.hsn_code = body.hsnCode.trim();
+  if (typeof body.description === "string") updates.description = body.description;
+  if (typeof body.imageUrl === "string") updates.image_url = body.imageUrl;
+  if (typeof body.unit === "string" && body.unit.trim()) updates.unit = body.unit.trim().toUpperCase();
+  if (Array.isArray(body.extraUnits)) {
+    const baseUnit = (updates.unit ?? item.unit).toUpperCase();
+    const cleanExtra = Array.from(
+      new Set(body.extraUnits.map((u) => u.trim().toUpperCase()).filter((u) => u && u !== baseUnit))
+    );
+    updates.extra_units = JSON.stringify(cleanExtra);
+  }
+  if (typeof body.qtyOnHand === "number" && Number.isFinite(body.qtyOnHand)) {
+    updates.qty_on_hand = body.qtyOnHand.toFixed(2);
+  }
+  if (typeof body.unitCost === "number" && Number.isFinite(body.unitCost)) {
+    updates.avg_cost = Math.max(0, body.unitCost).toFixed(2);
+  }
+  if (typeof body.reorderLevel === "number" && Number.isFinite(body.reorderLevel)) {
+    updates.reorder_level = Math.max(0, body.reorderLevel).toFixed(2);
+  }
+
+  const resolvedEffective =
+    typeof body.effectiveFrom === "string" && /^\d{4}-\d{2}-\d{2}$/.test(body.effectiveFrom)
+      ? body.effectiveFrom
+      : item.effective_from || item.created_at.toISOString().slice(0, 10);
+
+  if (typeof body.effectiveFrom === "string" && /^\d{4}-\d{2}-\d{2}$/.test(body.effectiveFrom)) {
+    updates.effective_from = body.effectiveFrom;
+  }
+
+  if (body.gstRate !== undefined && Number.isFinite(Number(body.gstRate))) {
+    const nextRate = Number(body.gstRate);
+    updates.gst_rate = nextRate.toFixed(2);
+    const history = JSON.parse(item.gst_rate_history || "[]") as Array<{
+      effectiveFrom: string;
+      gstRate: number;
+    }>;
+    history.push({ effectiveFrom: resolvedEffective, gstRate: nextRate });
+    history.sort((a, b) => a.effectiveFrom.localeCompare(b.effectiveFrom));
+    updates.gst_rate_history = JSON.stringify(history);
+  }
+
+  if (Object.keys(updates).length === 0) {
+    return NextResponse.json({ error: "No fields to update" }, { status: 400 });
+  }
 
   const [updated] = await db
     .update(inventoryItems)
-    .set({
-      gst_rate: Number(body.gstRate).toFixed(2),
-      gst_rate_history: JSON.stringify(history),
-    })
+    .set(updates)
     .where(eq(inventoryItems.id, item.id))
     .returning();
 

@@ -23,6 +23,9 @@ const createTenantSchema = z.object({
   code: z.string().min(2).max(16).default("1000"),
   pan: z.string().max(16).optional().default(""),
   fiscalYear: z.string().min(4).max(20).optional().default("FY 2026-27"),
+  booksBeginningFrom: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional().default("2026-04-01"),
+  financialYearStart: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional().default("2026-04-01"),
+  financialYearEnd: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional().default("2027-03-31"),
   initialEntityName: z.string().min(2).max(120).optional(),
   initialBranchName: z.string().min(2).max(120).optional(),
   address: z.string().max(300).optional().default(""),
@@ -94,6 +97,10 @@ export async function POST(request: Request) {
 
   const data = parsed.data;
   const currency = data.primaryCurrency ?? DEFAULT_PRIMARY_CURRENCY;
+  const fyLabel =
+    data.fiscalYear && data.fiscalYear !== "FY 2026-27"
+      ? data.fiscalYear
+      : `FY ${data.financialYearStart.slice(0, 4)}-${data.financialYearEnd.slice(2, 4)}`;
   const [createdTenant] = await db
     .insert(tenants)
     .values({
@@ -102,7 +109,10 @@ export async function POST(request: Request) {
       code: data.code.toUpperCase(),
       pan: data.pan.toUpperCase(),
       base_currency: currency.code.toUpperCase(),
-      fiscal_year: data.fiscalYear,
+      fiscal_year: fyLabel,
+      books_beginning_from: data.booksBeginningFrom,
+      financial_year_start: data.financialYearStart,
+      financial_year_end: data.financialYearEnd,
     })
     .returning();
 
@@ -129,6 +139,9 @@ export async function POST(request: Request) {
       is_gst_registered: data.isGstRegistered,
       gstin: data.isGstRegistered ? data.gstin.toUpperCase() : "",
       state_code: data.gstin ? data.gstin.slice(0, 2) : data.stateCode || "27",
+      books_beginning_from: data.booksBeginningFrom,
+      financial_year_start: data.financialYearStart,
+      financial_year_end: data.financialYearEnd,
       feature_flags: JSON.stringify({
         ...DEFAULT_ENTITY_FEATURE_FLAGS,
         gst: data.isGstRegistered,

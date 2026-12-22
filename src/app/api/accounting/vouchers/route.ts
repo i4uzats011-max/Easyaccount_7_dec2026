@@ -1,5 +1,5 @@
 import { NextResponse } from "next/server";
-import { and, eq, sql } from "drizzle-orm";
+import { and, eq, gte, lte, ne, sql } from "drizzle-orm";
 import { z } from "zod";
 import {
   chartOfAccounts,
@@ -40,6 +40,11 @@ const createVoucherSchema = z.object({
     "MANUFACTURING",
   ]),
   postingDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
+  effectiveDate: z
+    .string()
+    .regex(/^(\d{4}-\d{2}-\d{2})?$/)
+    .optional()
+    .default(""),
   supplierInvoiceNo: z.string().max(64).optional().default(""),
   supplierInvoiceDate: z
     .string()
@@ -114,6 +119,57 @@ export async function POST(request: Request) {
     );
   }
 
+  const fyStart = entity.financial_year_start || `${d.postingDate.slice(0, 4)}-04-01`;
+  const fyEnd = entity.financial_year_end || `${Number(d.postingDate.slice(0, 4)) + 1}-03-31`;
+  const inFyWindow =
+    d.postingDate >= fyStart && d.postingDate <= fyEnd
+      ? { start: fyStart, end: fyEnd }
+      : (() => {
+          const dt = new Date(`${d.postingDate}T00:00:00Z`);
+          const yr = dt.getUTCMonth() >= 3 ? dt.getUTCFullYear() : dt.getUTCFullYear() - 1;
+          return { start: `${yr}-04-01`, end: `${yr + 1}-03-31` };
+        })();
+
+  const cleanSupplierBillNo = (d.supplierInvoiceNo ?? "").trim();
+  if (
+    (d.voucherType === "PURCHASE" || d.voucherType === "EXPENSE") &&
+    cleanSupplierBillNo &&
+    d.partyName.trim()
+  ) {
+    const fyPurchaseRows = await db
+      .select({
+        id: vouchers.id,
+        voucher_number: vouchers.voucher_number,
+        party_name: vouchers.party_name,
+        supplier_invoice_no: vouchers.supplier_invoice_no,
+        posting_date: vouchers.posting_date,
+      })
+      .from(vouchers)
+      .where(
+        and(
+          eq(vouchers.tenant_id, d.tenantId),
+          eq(vouchers.entity_id, d.entityId),
+          gte(vouchers.posting_date, inFyWindow.start),
+          lte(vouchers.posting_date, inFyWindow.end)
+        )
+      );
+    const normalizedBill = cleanSupplierBillNo.toLowerCase();
+    const normalizedParty = d.partyName.trim().toLowerCase();
+    const dupBill = fyPurchaseRows.find(
+      (r) =>
+        (r.party_name || "").trim().toLowerCase() === normalizedParty &&
+        (r.supplier_invoice_no || "").trim().toLowerCase() === normalizedBill
+    );
+    if (dupBill) {
+      return NextResponse.json(
+        {
+          error: `Duplicate Party Bill Number "${cleanSupplierBillNo}" for "${d.partyName.trim()}" in FY (${inFyWindow.start} to ${inFyWindow.end}). Already entered on ${dupBill.voucher_number} (${dupBill.posting_date}).`,
+        },
+        { status: 409 }
+      );
+    }
+  }
+
   const cleanPrefix = (d.voucherPrefix ?? "").replace(/[^A-Za-z0-9/_-]/g, "").toUpperCase();
   const manualNo = (d.voucherNumber ?? "").trim().replace(/[^A-Za-z0-9/_-]/g, "");
   const voucherNumber =
@@ -151,6 +207,10 @@ export async function POST(request: Request) {
         voucher_number: voucherNumber,
         voucher_type: d.voucherType,
         posting_date: d.postingDate,
+        effective_date:
+          d.effectiveDate && /^\d{4}-\d{2}-\d{2}$/.test(d.effectiveDate)
+            ? d.effectiveDate
+            : d.postingDate,
         supplier_invoice_no: (d.supplierInvoiceNo ?? "").trim(),
         supplier_invoice_date: resolvedSupplierDate,
         due_date: dueDate,
@@ -305,6 +365,7 @@ export async function PATCH(request: Request) {
     distanceKm?: number | null;
     irnNo?: string;
     postingDate?: string;
+    effectiveDate?: string;
     supplierInvoiceNo?: string;
     supplierInvoiceDate?: string;
     narration?: string;
@@ -354,6 +415,9 @@ export async function PATCH(request: Request) {
   if (typeof body.postingDate === "string" && /^\d{4}-\d{2}-\d{2}$/.test(body.postingDate)) {
     updates.posting_date = body.postingDate;
   }
+  if (typeof body.effectiveDate === "string" && /^\d{4}-\d{2}-\d{2}$/.test(body.effectiveDate)) {
+    updates.effective_date = body.effectiveDate;
+  }
   if (typeof body.supplierInvoiceNo === "string") {
     updates.supplier_invoice_no = body.supplierInvoiceNo.trim();
   }
@@ -362,6 +426,54 @@ export async function PATCH(request: Request) {
     (body.supplierInvoiceDate === "" || /^\d{4}-\d{2}-\d{2}$/.test(body.supplierInvoiceDate))
   ) {
     updates.supplier_invoice_date = body.supplierInvoiceDate;
+  }
+
+  // Prevent duplicate Supplier Bill Number per party within Financial Year on PATCH too
+  if (updates.supplier_invoice_no && updates.supplier_invoice_no.trim()) {
+    const [existingVoucher] = await db
+      .select()
+      .from(vouchers)
+      .where(and(eq(vouchers.id, body.voucherId!), eq(vouchers.tenant_id, body.tenantId!)))
+      .limit(1);
+    if (existingVoucher && (existingVoucher.voucher_type === "PURCHASE" || existingVoucher.voucher_type === "EXPENSE")) {
+      const checkParty = (updates.party_name ?? existingVoucher.party_name ?? "").trim().toLowerCase();
+      const checkDate = updates.posting_date ?? existingVoucher.posting_date;
+      const dt = new Date(`${checkDate}T00:00:00Z`);
+      const yr = dt.getUTCMonth() >= 3 ? dt.getUTCFullYear() : dt.getUTCFullYear() - 1;
+      const fyS = `${yr}-04-01`;
+      const fyE = `${yr + 1}-03-31`;
+      const peerRows = await db
+        .select({
+          id: vouchers.id,
+          voucher_number: vouchers.voucher_number,
+          party_name: vouchers.party_name,
+          supplier_invoice_no: vouchers.supplier_invoice_no,
+          posting_date: vouchers.posting_date,
+        })
+        .from(vouchers)
+        .where(
+          and(
+            eq(vouchers.tenant_id, body.tenantId!),
+            eq(vouchers.entity_id, existingVoucher.entity_id),
+            ne(vouchers.id, existingVoucher.id),
+            gte(vouchers.posting_date, fyS),
+            lte(vouchers.posting_date, fyE)
+          )
+        );
+      const dup = peerRows.find(
+        (r) =>
+          (r.party_name || "").trim().toLowerCase() === checkParty &&
+          (r.supplier_invoice_no || "").trim().toLowerCase() === updates.supplier_invoice_no!.toLowerCase()
+      );
+      if (dup) {
+        return NextResponse.json(
+          {
+            error: `Duplicate Party Bill Number "${updates.supplier_invoice_no}" for "${updates.party_name ?? existingVoucher.party_name}" in FY (${fyS} to ${fyE}).`,
+          },
+          { status: 409 }
+        );
+      }
+    }
   }
   if (typeof body.narration === "string") updates.narration = body.narration;
   if (typeof body.partyName === "string") updates.party_name = body.partyName;

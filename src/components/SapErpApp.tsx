@@ -207,6 +207,9 @@ export function SapErpApp({ initialData, initialSealedVouchers }: Props) {
   const [firstCurrencyCode, setFirstCurrencyCode] = useState("INR");
   const [firstCurrencySymbol, setFirstCurrencySymbol] = useState("₹");
   const [firstCurrencyName, setFirstCurrencyName] = useState("Indian Rupee");
+  const [firstFyStart, setFirstFyStart] = useState("2026-04-01");
+  const [firstFyEnd, setFirstFyEnd] = useState("2027-03-31");
+  const [firstBooksFrom, setFirstBooksFrom] = useState("2026-04-01");
 
   // New Company / Linked Branch
   const [newCoCode, setNewCoCode] = useState("CO02");
@@ -221,6 +224,9 @@ export function SapErpApp({ initialData, initialSealedVouchers }: Props) {
   const [newCurrencyCode, setNewCurrencyCode] = useState("INR");
   const [newCurrencySymbol, setNewCurrencySymbol] = useState("₹");
   const [newCurrencyName, setNewCurrencyName] = useState("Indian Rupee");
+  const [newCoFyStart, setNewCoFyStart] = useState("2026-04-01");
+  const [newCoFyEnd, setNewCoFyEnd] = useState("2027-03-31");
+  const [newCoBooksFrom, setNewCoBooksFrom] = useState("2026-04-01");
 
   // RBAC
   const [memberEmail, setMemberEmail] = useState("");
@@ -244,10 +250,12 @@ export function SapErpApp({ initialData, initialSealedVouchers }: Props) {
   const [alteringVoucher, setAlteringVoucher] = useState<Voucher | null>(null);
 
   // Additional Ledger Create/Edit directly in Accounting tab
+  const [editingLedgerId, setEditingLedgerId] = useState<string | null>(null);
   const [ledgerName, setLedgerName] = useState("");
   const [ledgerCode, setLedgerCode] = useState("");
   const [ledgerGroup, setLedgerGroup] = useState<"ASSET" | "LIABILITY" | "EQUITY" | "REVENUE" | "EXPENSE">("EXPENSE");
   const [ledgerSubGroup, setLedgerSubGroup] = useState("Indirect Expenses");
+  const [ledgerEffectiveFrom, setLedgerEffectiveFrom] = useState("2026-04-01");
 
   // Search filters
   const [listSearch, setListSearch] = useState("");
@@ -482,6 +490,9 @@ export function SapErpApp({ initialData, initialSealedVouchers }: Props) {
           enableTds: true,
           enableTcs: false,
           gstin: firstGstin,
+          booksBeginningFrom: firstBooksFrom || firstFyStart,
+          financialYearStart: firstFyStart,
+          financialYearEnd: firstFyEnd,
           primaryCurrency: {
             code: firstCurrencyCode.trim().toUpperCase() || "INR",
             symbol: firstCurrencySymbol.trim() || "₹",
@@ -624,6 +635,9 @@ export function SapErpApp({ initialData, initialSealedVouchers }: Props) {
           isGstRegistered: newIsGst,
           gstin: newGstin,
           tanNumber: newTan,
+          booksBeginningFrom: newCoBooksFrom || newCoFyStart,
+          financialYearStart: newCoFyStart,
+          financialYearEnd: newCoFyEnd,
           primaryCurrency: {
             code: newCurrencyCode.trim().toUpperCase() || "INR",
             symbol: newCurrencySymbol.trim() || "₹",
@@ -681,27 +695,35 @@ export function SapErpApp({ initialData, initialSealedVouchers }: Props) {
     if (!data.activeTenant || !currentVoucherEntity || !ledgerName.trim()) return;
     setBusy(true);
     setErrorBanner(null);
+    const defaultBooksDate = currentVoucherEntity.books_beginning_from || data.activeTenant.books_beginning_from || "2026-04-01";
     try {
+      const isEdit = Boolean(editingLedgerId);
       const res = await fetch("/api/accounting/accounts", {
-        method: "POST",
+        method: isEdit ? "PATCH" : "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
+          ...(isEdit ? { accountId: editingLedgerId } : {}),
           tenantId: data.activeTenant.id,
           entityId: currentVoucherEntity.id,
           name: ledgerName.trim(),
           glCode: ledgerCode.trim() || undefined,
           accountGroup: ledgerGroup,
           subGroup: ledgerSubGroup.trim() || "Other",
+          effectiveFrom: ledgerEffectiveFrom || defaultBooksDate,
         }),
       });
       const json = await res.json();
-      if (!res.ok) throw new Error(json.error ?? "Failed to create ledger");
+      if (!res.ok) throw new Error(json.error ?? "Failed to save ledger");
+      setEditingLedgerId(null);
       setLedgerName("");
       setLedgerCode("");
-      setStatusBanner(`Created Additional Ledger "${json.account.name}" (${json.account.gl_code})`);
+      setLedgerEffectiveFrom(defaultBooksDate);
+      setStatusBanner(
+        `${isEdit ? "Updated" : "Created"} Ledger "${json.account.name}" (${json.account.gl_code}) • Effective: ${json.account.effective_from || defaultBooksDate}`
+      );
       await reloadWorkspace();
     } catch (err) {
-      setErrorBanner(err instanceof Error ? err.message : "Ledger creation failed");
+      setErrorBanner(err instanceof Error ? err.message : "Ledger save failed");
     } finally {
       setBusy(false);
     }
@@ -1123,6 +1145,51 @@ export function SapErpApp({ initialData, initialSealedVouchers }: Props) {
                     onChange={(e) => setFirstCurrencySymbol(e.target.value)}
                     placeholder="₹"
                     className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm font-semibold text-slate-900"
+                  />
+                </div>
+              </div>
+              <div className="sm:col-span-2 grid grid-cols-1 sm:grid-cols-3 gap-2">
+                <div>
+                  <label className="block font-semibold text-slate-700 mb-1">
+                    Financial Year Begins From
+                  </label>
+                  <input
+                    type="date"
+                    value={firstFyStart}
+                    onChange={(e) => {
+                      const val = e.target.value;
+                      setFirstFyStart(val);
+                      setFirstBooksFrom(val);
+                      if (/^\d{4}-\d{2}-\d{2}$/.test(val)) {
+                        const dt = new Date(`${val}T00:00:00Z`);
+                        dt.setUTCFullYear(dt.getUTCFullYear() + 1);
+                        dt.setUTCDate(dt.getUTCDate() - 1);
+                        setFirstFyEnd(dt.toISOString().slice(0, 10));
+                      }
+                    }}
+                    className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs font-mono font-semibold text-slate-900"
+                  />
+                </div>
+                <div>
+                  <label className="block font-semibold text-slate-700 mb-1">
+                    Yearly Books Close (FY End)
+                  </label>
+                  <input
+                    type="date"
+                    value={firstFyEnd}
+                    onChange={(e) => setFirstFyEnd(e.target.value)}
+                    className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs font-mono font-semibold text-slate-900"
+                  />
+                </div>
+                <div>
+                  <label className="block font-semibold text-slate-700 mb-1">
+                    Books Commencement Date
+                  </label>
+                  <input
+                    type="date"
+                    value={firstBooksFrom}
+                    onChange={(e) => setFirstBooksFrom(e.target.value)}
+                    className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs font-mono font-semibold text-slate-900"
                   />
                 </div>
               </div>
@@ -1990,38 +2057,76 @@ export function SapErpApp({ initialData, initialSealedVouchers }: Props) {
                   </button>
                 </div>
 
-                <form onSubmit={handleCreateAdditionalLedger} className="grid grid-cols-1 sm:grid-cols-5 gap-2 text-xs">
-                  <input
-                    required
-                    value={ledgerName}
-                    onChange={(e) => setLedgerName(e.target.value)}
-                    placeholder="New Ledger Name (e.g. Shipping Charges)"
-                    className="sm:col-span-2 rounded-lg border border-slate-300 px-3 py-2"
-                  />
-                  <select
-                    value={ledgerGroup}
-                    onChange={(e) => setLedgerGroup(e.target.value as typeof ledgerGroup)}
-                    className="rounded-lg border border-slate-300 px-2.5 py-2"
-                  >
-                    <option value="EXPENSE">Expense / Cost</option>
-                    <option value="REVENUE">Income / Revenue</option>
-                    <option value="ASSET">Asset / Bank</option>
-                    <option value="LIABILITY">Liability / Tax</option>
-                    <option value="EQUITY">Capital / Equity</option>
-                  </select>
-                  <input
-                    value={ledgerSubGroup}
-                    onChange={(e) => setLedgerSubGroup(e.target.value)}
-                    placeholder="Sub-Group"
-                    className="rounded-lg border border-slate-300 px-3 py-2"
-                  />
-                  <button
-                    type="submit"
-                    disabled={busy}
-                    className="rounded-lg bg-[#4c3cce] text-white font-semibold px-3 py-2"
-                  >
-                    + Add Ledger
-                  </button>
+                <form onSubmit={handleCreateAdditionalLedger} className="grid grid-cols-1 sm:grid-cols-6 gap-2 text-xs items-end">
+                  <div className="sm:col-span-2">
+                    <label className="block text-[10px] font-semibold text-slate-500 mb-0.5">
+                      {editingLedgerId ? "Editing Ledger Name *" : "New Ledger Name *"}
+                    </label>
+                    <input
+                      required
+                      value={ledgerName}
+                      onChange={(e) => setLedgerName(e.target.value)}
+                      placeholder="e.g. Shipping Charges"
+                      className="w-full rounded-lg border border-slate-300 px-3 py-2"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-[10px] font-semibold text-slate-500 mb-0.5">Group</label>
+                    <select
+                      value={ledgerGroup}
+                      onChange={(e) => setLedgerGroup(e.target.value as typeof ledgerGroup)}
+                      className="w-full rounded-lg border border-slate-300 px-2.5 py-2"
+                    >
+                      <option value="EXPENSE">Expense / Cost</option>
+                      <option value="REVENUE">Income / Revenue</option>
+                      <option value="ASSET">Asset / Bank</option>
+                      <option value="LIABILITY">Liability / Tax</option>
+                      <option value="EQUITY">Capital / Equity</option>
+                    </select>
+                  </div>
+                  <div>
+                    <label className="block text-[10px] font-semibold text-slate-500 mb-0.5">Sub-Group</label>
+                    <input
+                      value={ledgerSubGroup}
+                      onChange={(e) => setLedgerSubGroup(e.target.value)}
+                      placeholder="Sub-Group"
+                      className="w-full rounded-lg border border-slate-300 px-3 py-2"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-[10px] font-semibold text-slate-500 mb-0.5">
+                      Effective From
+                    </label>
+                    <input
+                      type="date"
+                      value={ledgerEffectiveFrom}
+                      onChange={(e) => setLedgerEffectiveFrom(e.target.value)}
+                      className="w-full rounded-lg border border-slate-300 px-2 py-2 font-mono"
+                    />
+                  </div>
+                  <div className="flex gap-1">
+                    <button
+                      type="submit"
+                      disabled={busy}
+                      className="flex-1 rounded-lg bg-[#4c3cce] text-white font-semibold px-3 py-2"
+                    >
+                      {editingLedgerId ? "Update" : "+ Add Ledger"}
+                    </button>
+                    {editingLedgerId && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setEditingLedgerId(null);
+                          setLedgerName("");
+                          setLedgerCode("");
+                          setLedgerEffectiveFrom(currentVoucherEntity?.books_beginning_from || "2026-04-01");
+                        }}
+                        className="rounded-lg border border-slate-300 px-2 py-2 text-slate-600"
+                      >
+                        ✕
+                      </button>
+                    )}
+                  </div>
                 </form>
 
                 <div className="overflow-x-auto max-h-72 overflow-y-auto border border-slate-200 rounded-lg">
@@ -2032,6 +2137,8 @@ export function SapErpApp({ initialData, initialSealedVouchers }: Props) {
                         <th className="py-2 px-3">Ledger Name</th>
                         <th className="py-2 px-3">Group</th>
                         <th className="py-2 px-3">Sub-Group</th>
+                        <th className="py-2 px-3">Effective From</th>
+                        <th className="py-2 px-3 text-right">Edit</th>
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-slate-100">
@@ -2041,6 +2148,28 @@ export function SapErpApp({ initialData, initialSealedVouchers }: Props) {
                           <td className="py-2 px-3 font-semibold text-slate-900">{a.name}</td>
                           <td className="py-2 px-3">{a.account_group}</td>
                           <td className="py-2 px-3 text-slate-500">{a.sub_group}</td>
+                          <td className="py-2 px-3 font-mono text-slate-600">
+                            {a.effective_from || (a.created_at ? new Date(a.created_at).toISOString().slice(0, 10) : "2026-04-01")}
+                          </td>
+                          <td className="py-2 px-3 text-right">
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setEditingLedgerId(a.id);
+                                setLedgerName(a.name);
+                                setLedgerCode(a.gl_code);
+                                setLedgerGroup(a.account_group as typeof ledgerGroup);
+                                setLedgerSubGroup(a.sub_group || "General");
+                                setLedgerEffectiveFrom(
+                                  a.effective_from ||
+                                    (a.created_at ? new Date(a.created_at).toISOString().slice(0, 10) : "2026-04-01")
+                                );
+                              }}
+                              className="rounded border border-slate-300 px-2 py-0.5 font-semibold text-slate-700 hover:bg-slate-100"
+                            >
+                              Edit
+                            </button>
+                          </td>
                         </tr>
                       ))}
                     </tbody>
@@ -2227,6 +2356,11 @@ export function SapErpApp({ initialData, initialSealedVouchers }: Props) {
                   entities={entities}
                   items={data.workspace?.inventoryItems ?? []}
                   movements={data.workspace?.inventoryMovements ?? []}
+                  companyBooksStart={
+                    currentVoucherEntity?.books_beginning_from ||
+                    data.activeTenant.books_beginning_from ||
+                    "2026-04-01"
+                  }
                   onRefresh={() => reloadWorkspace()}
                   onNotify={setStatusBanner}
                   onError={setErrorBanner}
@@ -2426,6 +2560,51 @@ export function SapErpApp({ initialData, initialSealedVouchers }: Props) {
                     placeholder="PIN Code (6-digit)"
                     className="rounded-lg border border-slate-300 bg-white px-3 py-2 font-mono text-slate-900"
                   />
+                  <div className="sm:col-span-3 grid grid-cols-1 sm:grid-cols-3 gap-2">
+                    <div>
+                      <label className="block text-[11px] font-semibold text-slate-600 mb-1">
+                        Financial Year Begins From
+                      </label>
+                      <input
+                        type="date"
+                        value={newCoFyStart}
+                        onChange={(e) => {
+                          const val = e.target.value;
+                          setNewCoFyStart(val);
+                          setNewCoBooksFrom(val);
+                          if (/^\d{4}-\d{2}-\d{2}$/.test(val)) {
+                            const dt = new Date(`${val}T00:00:00Z`);
+                            dt.setUTCFullYear(dt.getUTCFullYear() + 1);
+                            dt.setUTCDate(dt.getUTCDate() - 1);
+                            setNewCoFyEnd(dt.toISOString().slice(0, 10));
+                          }
+                        }}
+                        className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 font-mono text-slate-900"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-[11px] font-semibold text-slate-600 mb-1">
+                        Yearly Books Close (FY End)
+                      </label>
+                      <input
+                        type="date"
+                        value={newCoFyEnd}
+                        onChange={(e) => setNewCoFyEnd(e.target.value)}
+                        className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 font-mono text-slate-900"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-[11px] font-semibold text-slate-600 mb-1">
+                        Books Commencement Date
+                      </label>
+                      <input
+                        type="date"
+                        value={newCoBooksFrom}
+                        onChange={(e) => setNewCoBooksFrom(e.target.value)}
+                        className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 font-mono text-slate-900"
+                      />
+                    </div>
+                  </div>
                   <div className="sm:col-span-3 grid grid-cols-1 sm:grid-cols-3 gap-2">
                     <select
                       value={newCurrencyCode}

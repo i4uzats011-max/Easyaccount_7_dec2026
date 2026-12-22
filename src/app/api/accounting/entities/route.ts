@@ -43,6 +43,9 @@ const createEntitySchema = z.object({
   stateCode: z.string().max(4).optional().default("27"),
   ewayUsername: z.string().max(80).optional().default(""),
   tanNumber: z.string().max(20).optional().default(""),
+  booksBeginningFrom: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional().default("2026-04-01"),
+  financialYearStart: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional().default("2026-04-01"),
+  financialYearEnd: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional().default("2027-03-31"),
   primaryCurrency: currencySchema.optional(),
 });
 
@@ -55,6 +58,9 @@ const updateEntitySchema = z.object({
   isGstRegistered: z.boolean().optional(),
   gstin: z.string().max(20).optional(),
   tanNumber: z.string().max(20).optional(),
+  booksBeginningFrom: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional(),
+  financialYearStart: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional(),
+  financialYearEnd: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional(),
   ewayUsername: z.string().max(80).optional(),
   ewayApiKey: z.string().max(160).optional(),
   ewayPassword: z.string().max(160).optional(),
@@ -123,6 +129,9 @@ export async function POST(request: Request) {
       state_code: d.gstin ? d.gstin.slice(0, 2) : d.stateCode,
       eway_username: d.ewayUsername,
       tan_number: d.tanNumber.toUpperCase(),
+      books_beginning_from: d.booksBeginningFrom,
+      financial_year_start: d.financialYearStart,
+      financial_year_end: d.financialYearEnd,
       feature_flags: JSON.stringify({
         ...DEFAULT_ENTITY_FEATURE_FLAGS,
         gst: d.isGstRegistered,
@@ -187,6 +196,15 @@ export async function PATCH(request: Request) {
   }
   if (d.tanNumber !== undefined) {
     updateSet.tan_number = d.tanNumber.trim().toUpperCase();
+  }
+  if (d.booksBeginningFrom !== undefined) {
+    updateSet.books_beginning_from = d.booksBeginningFrom;
+  }
+  if (d.financialYearStart !== undefined) {
+    updateSet.financial_year_start = d.financialYearStart;
+  }
+  if (d.financialYearEnd !== undefined) {
+    updateSet.financial_year_end = d.financialYearEnd;
   }
   if (d.branchName !== undefined) {
     updateSet.branch_name = d.branchName.trim();

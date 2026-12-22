@@ -21,6 +21,9 @@ export const tenants = pgTable("tenants", {
   pan: text("pan").default(""),
   base_currency: text("base_currency").notNull().default("INR"),
   fiscal_year: text("fiscal_year").notNull().default("FY 2026-27"),
+  books_beginning_from: text("books_beginning_from").notNull().default("2026-04-01"),
+  financial_year_start: text("financial_year_start").notNull().default("2026-04-01"),
+  financial_year_end: text("financial_year_end").notNull().default("2027-03-31"),
   created_at: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
 });
 
@@ -51,6 +54,9 @@ export const entities = pgTable("entities", {
       '{"gst":false,"ewayBill":false,"tds":false,"tcs":false,"incomeTax":false,"manufacturing":false,"bom":false,"jobWork":false,"batchTracking":false,"payroll":false}'
     ),
   is_active: boolean("is_active").notNull().default(true),
+  books_beginning_from: text("books_beginning_from").notNull().default("2026-04-01"),
+  financial_year_start: text("financial_year_start").notNull().default("2026-04-01"),
+  financial_year_end: text("financial_year_end").notNull().default("2027-03-31"),
   created_at: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
 });
 
@@ -89,6 +95,7 @@ export const chartOfAccounts = pgTable("chart_of_accounts", {
   tds_section: text("tds_section").default(""),
   tds_rate: numeric("tds_rate", { precision: 5, scale: 2 }).notNull().default("0"),
   opening_balance: numeric("opening_balance", { precision: 14, scale: 2 }).notNull().default("0"),
+  effective_from: text("effective_from").notNull().default(""),
   created_at: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
 });
 
@@ -126,6 +133,7 @@ export const vouchers = pgTable("vouchers", {
   voucher_number: text("voucher_number").notNull(),
   voucher_type: text("voucher_type").notNull(), // SALES | PURCHASE | EXPENSE | JOURNAL | INTER_BRANCH | PAYROLL
   posting_date: text("posting_date").notNull(),
+  effective_date: text("effective_date").notNull().default(""),
   supplier_invoice_no: text("supplier_invoice_no").notNull().default(""),
   supplier_invoice_date: text("supplier_invoice_date").notNull().default(""),
   narration: text("narration").notNull().default(""),
@@ -296,6 +304,7 @@ export const inventoryItems = pgTable("inventory_items", {
   qty_on_hand: numeric("qty_on_hand", { precision: 14, scale: 2 }).notNull().default("0"),
   avg_cost: numeric("avg_cost", { precision: 14, scale: 2 }).notNull().default("0"),
   reorder_level: numeric("reorder_level", { precision: 14, scale: 2 }).notNull().default("5"),
+  effective_from: text("effective_from").notNull().default(""),
   created_at: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
 });
 
