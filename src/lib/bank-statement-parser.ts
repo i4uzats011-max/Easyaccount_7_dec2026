@@ -90,36 +90,87 @@ export function extractBankRefAndParty(narration: string, explicitRef = ""): { r
   return { refNo, suggestedParty };
 }
 
+const RBI_BANK_PATTERNS: Array<[string, RegExp]> = [
+  // 12 Public Sector Banks (PSBs)
+  ["State Bank of India (SBI)", /\bSTATE BANK OF INDIA\b|\bSBIN0|\bSBI\b/],
+  ["Punjab National Bank (PNB)", /\bPUNJAB NATIONAL BANK\b|\bPUNJAB NATIONAL\b|\bPUNB0|\bPNB\b/],
+  ["Bank of Baroda (BOB)", /\bBANK OF BARODA\b|\bBARB0|\bBOB\b/],
+  ["Canara Bank", /\bCANARA BANK\b|\bCNRB0/],
+  ["Union Bank of India", /\bUNION BANK OF INDIA\b|\bUNION BANK\b|\bUBIN0/],
+  ["Central Bank of India", /\bCENTRAL BANK OF INDIA\b|\bCBIN0/],
+  ["Bank of India (BOI)", /\bBANK OF INDIA\b|\bBKID0/],
+  ["Indian Bank", /\bINDIAN BANK\b|\bIDIB0|\bALLA0/],
+  ["Indian Overseas Bank (IOB)", /\bINDIAN OVERSEAS BANK\b|\bIOBA0|\bIOB\b/],
+  ["UCO Bank", /\bUCO BANK\b|\bUCBA0/],
+  ["Bank of Maharashtra", /\bBANK OF MAHARASHTRA\b|\bMAHB0/],
+  ["Punjab & Sind Bank", /\bPUNJAB\s*(?:&|AND)\s*SIND BANK\b|\bPSIB0/],
+  // Major Private Sector Banks
+  ["HDFC Bank", /\bHDFC BANK\b|\bHDFC\b|HDFC0/],
+  ["ICICI Bank", /\bICICI BANK\b|\bICIC0/],
+  ["Axis Bank", /\bAXIS BANK\b|\bUTIB0/],
+  ["Kotak Mahindra Bank", /\bKOTAK MAHINDRA\b|\bKOTAK\b|\bKKBK0/],
+  ["IndusInd Bank", /\bINDUSIND BANK\b|\bINDUSIND\b|\bINDB0/],
+  ["Yes Bank", /\bYES BANK\b|\bYESB0/],
+  ["IDFC First Bank", /\bIDFC FIRST\b|\bIDFC\b|\bIDFB0/],
+  ["Federal Bank", /\bFEDERAL BANK\b|\bFDRL0/],
+  ["South Indian Bank", /\bSOUTH INDIAN BANK\b|\bSIBL0/],
+  ["Karnataka Bank", /\bKARNATAKA BANK\b|\bKARB0/],
+  ["Karur Vysya Bank", /\bKARUR VYSYA\b|\bKVBL0/],
+  ["City Union Bank", /\bCITY UNION BANK\b|\bCIUB0/],
+  ["Tamilnad Mercantile Bank", /\bTAMILNAD MERCANTILE\b|\bTMBL0/],
+  ["RBL Bank", /\bRBL BANK\b|\bRATNAKAR BANK\b|\bRATN0/],
+  ["Bandhan Bank", /\bBANDHAN BANK\b|\bBDBL0/],
+  ["DCB Bank", /\bDCB BANK\b|\bDCBL0/],
+  ["Dhanlaxmi Bank", /\bDHANLAXMI BANK\b|\bDLXB0/],
+  ["CSB Bank", /\bCSB BANK\b|\bCATHOLIC SYRIAN\b|\bCSBK0/],
+  ["Jammu & Kashmir Bank", /\bJAMMU\s*(?:&|AND)\s*KASHMIR BANK\b|\bJ&K BANK\b|\bJAKA0/],
+  ["IDBI Bank", /\bIDBI BANK\b|\bIBKL0/],
+  // Small Finance, Payment, Co-op & Foreign Banks in India
+  ["AU Small Finance Bank", /\bAU SMALL FINANCE\b|\bAUBL0/],
+  ["Equitas Small Finance Bank", /\bEQUITAS SMALL FINANCE\b|\bESFB0/],
+  ["Ujjivan Small Finance Bank", /\bUJJIVAN SMALL FINANCE\b|\bUJVN0/],
+  ["Jana Small Finance Bank", /\bJANA SMALL FINANCE\b|\bJSFB0/],
+  ["Utkarsh Small Finance Bank", /\bUTKARSH SMALL FINANCE\b|\bUTKS0/],
+  ["Suryoday Small Finance Bank", /\bSURYODAY SMALL FINANCE\b|\bSURY0/],
+  ["ESAF Small Finance Bank", /\bESAF SMALL FINANCE\b|\bESMF0/],
+  ["Airtel Payments Bank", /\bAIRTEL PAYMENTS BANK\b|\bAIRP0/],
+  ["India Post Payments Bank", /\bINDIA POST PAYMENTS BANK\b|\bIPOS0/],
+  ["Saraswat Co-op Bank", /\bSARASWAT\b|\bSRCB0/],
+  ["Cosmos Co-op Bank", /\bCOSMOS\b|\bCOSB0/],
+  ["DBS Bank India", /\bDBS BANK\b|\bDBSS0/],
+  ["HSBC India", /\bHSBC\b|\bHSBC0/],
+  ["Standard Chartered Bank", /\bSTANDARD CHARTERED\b|\bSCBL0/],
+  ["Citibank India", /\bCITIBANK\b|\bCITI0/],
+];
+
 export function detectIndianBankName(text: string, hint = ""): string {
-  const hay = `${hint}\n${text.slice(0, 3000)}`.toUpperCase();
-  const known: Array<[string, RegExp]> = [
-    ["HDFC Bank", /\bHDFC\b|HDFC BANK/],
-    ["State Bank of India (SBI)", /\bSTATE BANK OF INDIA\b|\bSBIN0|\bSBI\b/],
-    ["ICICI Bank", /\bICICI BANK\b|\bICIC0/],
-    ["Axis Bank", /\bAXIS BANK\b|\bUTIB0/],
-    ["Kotak Mahindra Bank", /\bKOTAK\b|\bKKBK0/],
-    ["Punjab National Bank (PNB)", /\bPUNJAB NATIONAL\b|\bPUNB0|\bPNB\b/],
-    ["Bank of Baroda (BOB)", /\bBANK OF BARODA\b|\bBARB0/],
-    ["Canara Bank", /\bCANARA BANK\b|\bCNRB0/],
-    ["Union Bank of India", /\bUNION BANK\b|\bUBIN0/],
-    ["IndusInd Bank", /\bINDUSIND\b|\bINDB0/],
-    ["Yes Bank", /\bYES BANK\b|\bYESB0/],
-    ["IDFC First Bank", /\bIDFC\b|\bIDFB0/],
-    ["Federal Bank", /\bFEDERAL BANK\b|\bFDRL0/],
-    ["Indian Bank", /\bINDIAN BANK\b|\bIDIB0/],
-  ];
-  for (const [name, re] of known) {
+  const hay = `${hint}\n${text.slice(0, 4000)}`.toUpperCase();
+  for (const [name, re] of RBI_BANK_PATTERNS) {
     if (re.test(hay)) return name;
   }
   return hint.trim() || "Universal Indian Bank";
 }
 
+function parseCleanMoneyWithSide(val: string | undefined): { amount: number; side: "DR" | "CR" | "" } {
+  if (!val) return { amount: 0, side: "" };
+  const upper = val.toUpperCase();
+  const side: "DR" | "CR" | "" = /\bCR\b|\(CR\)/.test(upper)
+    ? "CR"
+    : /\bDR\b|\(DR\)/.test(upper)
+    ? "DR"
+    : "";
+  const cleaned = val
+    .replace(/\((?:CR|DR)\)/gi, "")
+    .replace(/\b(?:CR|DR)\b/gi, "")
+    .replace(/[₹,\sRsINR()]/gi, "")
+    .trim();
+  if (!cleaned || cleaned === "-" || cleaned === "--") return { amount: 0, side };
+  const n = Math.abs(Number(cleaned));
+  return { amount: Number.isFinite(n) && n > 0 ? Number(n.toFixed(2)) : 0, side };
+}
+
 function parseCleanMoney(val: string | undefined): number {
-  if (!val) return 0;
-  const cleaned = val.replace(/[₹,\sRsINR()]/gi, "").trim();
-  if (!cleaned || cleaned === "-" || cleaned === "--") return 0;
-  const n = Number(cleaned);
-  return Number.isFinite(n) && n > 0 ? Number(n.toFixed(2)) : 0;
+  return parseCleanMoneyWithSide(val).amount;
 }
 
 function splitCsvLine(line: string): string[] {
@@ -252,7 +303,7 @@ function extractPdfTextLines(buffer: Buffer): string[] {
     if (/BT[\s\S]*?ET/.test(decoded) || /\([^\)]+\)\s*T[jJ]/i.test(decoded) || /\]\s*TJ/.test(decoded)) {
       const blocks = decoded.split(/\bBT\b[\s\S]{0,40}?|\bET\b/g);
       for (const block of blocks) {
-        const linesInBlock = block.split(/\r?\n|\bT\*\b/);
+        const linesInBlock = block.split(/\r?\n|\bT\*|\bT[dDm]\b/);
         let rowBuf = "";
         for (const seg of linesInBlock) {
           const literals = Array.from(seg.matchAll(/\(([^()\\]*(?:\\.[^()\\]*)*)\)/g)).map((m) =>
@@ -261,7 +312,7 @@ function extractPdfTextLines(buffer: Buffer): string[] {
           const lineText = literals.join(" ").replace(/\s+/g, " ").trim();
           if (!lineText) continue;
           // If line starts with a new Indian date, flush previous row and start fresh row
-          if (/^\d{1,2}[-/][A-Za-z0-9]{2,3}[-/]\d{2,4}/.test(lineText) && rowBuf) {
+          if (/^\d{1,2}[-/\s][A-Za-z0-9]{2,4}[-/\s,]\d{2,4}/.test(lineText) && rowBuf) {
             textChunks.push(rowBuf);
             rowBuf = lineText;
           } else {
@@ -310,16 +361,34 @@ function parseTabularGrid(grid: string[][], bankName: string): ParsedBankTxn[] {
     const lower = row.map((c) => c.toLowerCase());
     if (
       dateCol < 0 &&
-      lower.some((c) => c.includes("date") || c.includes("txn dt")) &&
-      lower.some((c) => c.includes("narration") || c.includes("particular") || c.includes("description") || c.includes("remark"))
+      lower.some((c) => c.includes("date") || c.includes("txn dt") || c.includes("tran dt")) &&
+      lower.some(
+        (c) =>
+          c.includes("narration") ||
+          c.includes("particular") ||
+          c.includes("perticular") ||
+          c.includes("description") ||
+          c.includes("remark") ||
+          c.includes("detail")
+      )
     ) {
-      dateCol = lower.findIndex((c) => c.includes("txn date") || c.includes("tran date") || c.includes("transaction date") || c.includes("date"));
-      descCol = lower.findIndex((c) => c.includes("narration") || c.includes("particular") || c.includes("description") || c.includes("remark"));
-      refCol = lower.findIndex((c) => c.includes("chq") || c.includes("ref") || c.includes("utr") || c.includes("cheque"));
-      drCol = lower.findIndex((c) => c.includes("debit") || c.includes("withdrawal") || c === "dr");
-      crCol = lower.findIndex((c) => c.includes("credit") || c.includes("deposit") || c === "cr");
-      amtCol = lower.findIndex((c) => c === "amount" || c.includes("amount (inr)") || c.includes("txn amount"));
-      typeCol = lower.findIndex((c) => c.includes("dr/cr") || c.includes("dr / cr") || c === "type");
+      dateCol = lower.findIndex(
+        (c) => c.includes("txn date") || c.includes("tran date") || c.includes("transaction date") || c.includes("value date") || c.includes("posting date") || c.includes("date") || c.includes("dt")
+      );
+      descCol = lower.findIndex(
+        (c) =>
+          c.includes("narration") ||
+          c.includes("particular") ||
+          c.includes("perticular") ||
+          c.includes("description") ||
+          c.includes("remark") ||
+          c.includes("detail")
+      );
+      refCol = lower.findIndex((c) => c.includes("chq") || c.includes("ref") || c.includes("utr") || c.includes("cheque") || c.includes("instrument"));
+      drCol = lower.findIndex((c) => c.includes("debit") || c.includes("withdrawal") || c.includes("withdrawl") || c === "dr" || c.includes("paid out"));
+      crCol = lower.findIndex((c) => c.includes("credit") || c.includes("deposit") || c === "cr" || c.includes("paid in"));
+      amtCol = lower.findIndex((c) => c === "amount" || c.includes("amount (inr)") || c.includes("amount(inr)") || c.includes("txn amount") || c.includes("transaction amount"));
+      typeCol = lower.findIndex((c) => c.includes("dr/cr") || c.includes("dr / cr") || c.includes("cr/dr") || c === "type" || c === "d/c" || c.includes("txn type"));
       continue;
     }
 
@@ -331,11 +400,11 @@ function parseTabularGrid(grid: string[][], bankName: string): ParsedBankTxn[] {
     let credit = crCol >= 0 ? parseCleanMoney(row[crCol]) : 0;
 
     if (debit === 0 && credit === 0 && amtCol >= 0) {
-      const amt = parseCleanMoney(row[amtCol]);
-      const drcr = typeCol >= 0 ? (row[typeCol] || "").toUpperCase() : "";
-      if (amt > 0) {
-        if (/\bCR\b|CREDIT|DEPOSIT/i.test(drcr)) credit = amt;
-        else debit = amt;
+      const parsed = parseCleanMoneyWithSide(row[amtCol]);
+      const drcr = typeCol >= 0 ? (row[typeCol] || "").toUpperCase() : parsed.side;
+      if (parsed.amount > 0) {
+        if (/\bCR\b|CREDIT|DEPOSIT|\bC\b/i.test(drcr)) credit = parsed.amount;
+        else debit = parsed.amount;
       }
     }
 

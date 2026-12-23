@@ -13,7 +13,12 @@ import {
   Upload,
 } from "lucide-react";
 import type { Entity, GlAccount, PartyProfile, Voucher } from "@/db/schema";
-import type { GstTaxpayerProfileType } from "@/lib/features";
+import {
+  parseEntityFeatures,
+  resolveGstRegistrationStatusForDate,
+  type GstTaxpayerProfileType,
+} from "@/lib/features";
+import { inferSupplyTypeFromHsnAndCompany } from "@/lib/hsn-catalog";
 import { isValidIndianPincode, normalizePincode } from "@/lib/pincode-utils";
 import type { GstComplianceData } from "./SapEnterprisePanels";
 import { GstSmartInput } from "./GstSmartInput";
@@ -27,11 +32,22 @@ export type GstSection =
   | "einvoice"
   | "verify_rules";
 
-type ReturnSubTab = "gstr1" | "gstr2" | "gstr3b" | "return_file" | "other_returns";
-type ReconSubTab = "gstr1_recon" | "gstr1a_recon" | "gstr2a_recon" | "gstr2b_recon" | "gstr3b_recon";
+type FilingCycleMode = "MONTHLY" | "QUARTERLY" | "COMPOSITION" | "ANNUAL";
+type ReturnSubTab = "iff" | "gstr1" | "gstr2" | "ims" | "gstr3b" | "return_file" | "other_returns";
+type ReconBranch = "RETURN_RECON" | "LEDGER_RECON";
+type ReconSubTab = "gstr1_recon" | "gstr1a_recon" | "gstr2a_recon" | "gstr2b_recon" | "gstr3b_recon" | "ims_recon";
 type R1SubField = "summary" | "invoices" | "hsn_docs";
-type ReconFilter = "ALL" | "MATCHED" | "MISMATCH" | "PORTAL_ONLY" | "BOOKS_ONLY";
+type ReconFilter =
+  | "ALL"
+  | "MATCHED"
+  | "FORMAT_MATCH"
+  | "MISMATCH"
+  | "PORTAL_ONLY"
+  | "BOOKS_ONLY"
+  | "GSTIN_OR_SUSPENDED";
 type LedgerSubTab = "CREDIT_LEDGER" | "CASH_LEDGER" | "LIABILITY_LEDGER";
+type EwbSubTab = "generate" | "manage" | "queue_guide";
+type EinvoiceSubTab = "generate" | "cancel";
 type PeriodMode = "MONTH" | "QUARTER" | "FY" | "CUSTOM";
 
 interface PortalInvRow {
@@ -156,11 +172,19 @@ export function GstWorkspacePanel({
 
   // Dedicated non-overlapping Sub-Tabs inside each Section
   const [returnTab, setReturnTab] = useState<ReturnSubTab>("gstr1");
+  const [reconBranch, setReconBranch] = useState<ReconBranch>(
+    section === "ledgers" ? "LEDGER_RECON" : "RETURN_RECON"
+  );
   const [reconTab, setReconTab] = useState<ReconSubTab>("gstr2b_recon");
   const [r1SubField, setR1SubField] = useState<R1SubField>("invoices");
   const [reconFilter, setReconFilter] = useState<ReconFilter>("ALL");
   const [gstr2aTable, setGstr2aTable] = useState<string>("b2b");
   const [ledgerTab, setLedgerTab] = useState<LedgerSubTab>("CREDIT_LEDGER");
+  const [ewbSubTab, setEwbSubTab] = useState<EwbSubTab>("generate");
+  const [einvoiceSubTab, setEinvoiceSubTab] = useState<EinvoiceSubTab>("generate");
+  const [ewbNoInput, setEwbNoInput] = useState("");
+  const [irnCancelInput, setIrnCancelInput] = useState("");
+  const [imsDecisions, setImsDecisions] = useState<Record<string, "ACCEPT" | "REJECT" | "PENDING">>({});
 
   // Period / Custom Date Filter
   const [periodMode, setPeriodMode] = useState<PeriodMode>("MONTH");
@@ -230,7 +254,34 @@ export function GstWorkspacePanel({
   const [ledgerJsonText, setLedgerJsonText] = useState("");
   const [ledgerImportResult, setLedgerImportResult] = useState<Record<string, unknown> | null>(null);
 
-  const [taxpayerProfile, setTaxpayerProfile] = useState<GstTaxpayerProfileType>("REGULAR");
+  const entityFeatures = useMemo(
+    () => parseEntityFeatures(currentEntity?.feature_flags, currentEntity?.is_gst_registered),
+    [currentEntity]
+  );
+
+  const activeGstStatus = useMemo(
+    () => resolveGstRegistrationStatusForDate(entityFeatures, resolvedRange.to),
+    [entityFeatures, resolvedRange.to]
+  );
+
+  const autoFilingFreq: FilingCycleMode = useMemo(() => {
+    const hist = entityFeatures.gstFilingHistory ?? [];
+    for (const row of hist) {
+      if (row.effectiveFrom <= resolvedRange.to && (!row.effectiveTo || row.effectiveTo >= resolvedRange.from)) {
+        return row.frequency;
+      }
+    }
+    if (entityFeatures.gstTaxpayerProfile === "QRMP") return "QUARTERLY";
+    if (entityFeatures.gstTaxpayerProfile === "COMPOSITION") return "COMPOSITION";
+    return "MONTHLY";
+  }, [entityFeatures, resolvedRange.from, resolvedRange.to]);
+
+  const [filingCycleOverride, setFilingCycleOverride] = useState<FilingCycleMode | null>(null);
+  const filingCycle: FilingCycleMode = filingCycleOverride ?? autoFilingFreq;
+
+  const [taxpayerProfile, setTaxpayerProfile] = useState<GstTaxpayerProfileType>(
+    () => entityFeatures.gstTaxpayerProfile || "REGULAR"
+  );
   const [compRatePct, setCompRatePct] = useState(1);
 
   // E-Way Bill / Verification
@@ -302,11 +353,15 @@ export function GstWorkspacePanel({
     const cashCgst = Math.max(0, outCgst - igstUsedForCgst - inCgst);
     const cashSgst = Math.max(0, outSgst - igstUsedForSgst - inSgst);
 
-    const hsnMap = new Map<string, { hsn: string; count: number; taxable: number; igst: number; cgst: number; sgst: number }>();
+    const hsnMap = new Map<
+      string,
+      { hsn: string; supplyClass: "Goods" | "Services"; count: number; taxable: number; igst: number; cgst: number; sgst: number }
+    >();
     for (const v of salesVouchers) {
       const m = (v.narration || "").match(/hsn[:\s-]*(\d{4,8})/i);
       const hsn = m ? m[1] : "8471";
-      const row = hsnMap.get(hsn) ?? { hsn, count: 0, taxable: 0, igst: 0, cgst: 0, sgst: 0 };
+      const supplyClass = inferSupplyTypeFromHsnAndCompany(hsn, entityFeatures);
+      const row = hsnMap.get(hsn) ?? { hsn, supplyClass, count: 0, taxable: 0, igst: 0, cgst: 0, sgst: 0 };
       const pg = (v.party_gstin || "").trim();
       const g = Number(v.gst_amount || 0);
       row.count += 1;
@@ -319,6 +374,48 @@ export function GstWorkspacePanel({
       hsnMap.set(hsn, row);
     }
 
+    // Credit Ledger Bifurcation: Goods Inputs vs Input Services (SAC 99xx) vs Capital Goods + Status Eligibility Check
+    let itcGoods = 0;
+    let itcServices = 0;
+    let itcCapitalGoods = 0;
+    let itcBlockedSuspended = 0;
+    const creditLedgerEntries = purchaseVouchers.map((v) => {
+      const narr = `${v.narration || ""} ${v.party_name || ""}`.toLowerCase();
+      const hsnM = (v.narration || "").match(/hsn[:\s-]*(\d{4,8})/i);
+      const vDate = (v.supplier_invoice_date || v.posting_date || "").slice(0, 10);
+      const vStatus = resolveGstRegistrationStatusForDate(entityFeatures, vDate);
+      const gAmt = Number(v.gst_amount || 0);
+      let category: "GOODS" | "SERVICES" | "CAPITAL_GOODS" = "GOODS";
+      if (/capital|machinery|plant|equipment|fixed asset|laptop|vehicle/i.test(narr)) {
+        category = "CAPITAL_GOODS";
+      } else if (
+        inferSupplyTypeFromHsnAndCompany(hsnM?.[1] || "", entityFeatures) === "Services" ||
+        /\bservice|consult|audit|freight|rent|saas|subscription|transport\b/i.test(narr)
+      ) {
+        category = "SERVICES";
+      }
+      const eligible = vStatus === "ACTIVE";
+      if (!eligible) {
+        itcBlockedSuspended += gAmt;
+      } else if (category === "CAPITAL_GOODS") {
+        itcCapitalGoods += gAmt;
+      } else if (category === "SERVICES") {
+        itcServices += gAmt;
+      } else {
+        itcGoods += gAmt;
+      }
+      return {
+        voucherNo: v.voucher_number,
+        date: vDate,
+        party: v.party_name || "Vendor",
+        category,
+        taxable: Number(v.taxable_amount || 0),
+        gst: gAmt,
+        statusOnDate: vStatus,
+        eligible,
+      };
+    });
+
     return {
       outTaxable,
       outGst,
@@ -330,7 +427,12 @@ export function GstWorkspacePanel({
       inIgst,
       inCgst,
       inSgst,
-      netPayable: outGst - inGst,
+      itcGoods,
+      itcServices,
+      itcCapitalGoods,
+      itcBlockedSuspended,
+      creditLedgerEntries,
+      netPayable: outGst - Math.max(0, itcGoods + itcServices + itcCapitalGoods),
       cashIgst,
       cashCgst,
       cashSgst,
@@ -338,12 +440,14 @@ export function GstWorkspacePanel({
       b2cCount: salesVouchers.length - salesVouchers.filter((v) => (v.party_gstin || "").trim().length === 15).length,
       hsnSummary: Array.from(hsnMap.values()),
     };
-  }, [salesVouchers, purchaseVouchers, currentEntity]);
+  }, [salesVouchers, purchaseVouchers, currentEntity, entityFeatures]);
 
-  // Real Books vs Portal Match Builders (GSTR-1, GSTR-2A, GSTR-2B)
+  // TallyPrime / Busy / SAP Style Multi-Bucket Books vs Portal Match Builder
+  const normInvKey = (s: string) => s.toUpperCase().replace(/[^A-Z0-9]/g, "").replace(/^0+/, "");
   const buildReconRows = (booksList: Voucher[], portalText: string) => {
     const portalRows = extractPortalInvoices(portalText);
     const portalByInum = new Map(portalRows.map((r) => [r.inum, r]));
+    const portalByFuzzy = new Map(portalRows.map((r) => [normInvKey(r.inum), r]));
     const matchedKeys = new Set<string>();
     const rows: Array<{
       invNo: string;
@@ -353,26 +457,59 @@ export function GstWorkspacePanel({
       booksAmt: number;
       portalAmt: number;
       diff: number;
-      status: "MATCHED" | "MISMATCH" | "BOOKS_ONLY" | "PORTAL_ONLY";
+      reason: string;
+      status: Exclude<ReconFilter, "ALL">;
     }> = [];
 
     for (const v of booksList) {
       const invKey = (v.supplier_invoice_no || v.voucher_number || "").trim().toUpperCase();
       const altKey = v.voucher_number.trim().toUpperCase();
-      const hit = portalByInum.get(invKey) ?? portalByInum.get(altKey);
+      const exactHit = portalByInum.get(invKey) ?? portalByInum.get(altKey);
+      const fuzzyHit = !exactHit
+        ? portalByFuzzy.get(normInvKey(invKey)) ?? portalByFuzzy.get(normInvKey(altKey))
+        : undefined;
+      const hit = exactHit ?? fuzzyHit;
       if (hit) matchedKeys.add(hit.inum);
+
+      const vDate = (v.supplier_invoice_date || v.posting_date || "").slice(0, 10);
+      const vGstStatus = resolveGstRegistrationStatusForDate(entityFeatures, vDate);
       const bAmt = Number(v.total_amount || 0);
       const pAmt = hit?.val ?? 0;
       const diff = hit ? Number((bAmt - pAmt).toFixed(2)) : 0;
-      const status = !hit ? "BOOKS_ONLY" : Math.abs(diff) <= 1 ? "MATCHED" : "MISMATCH";
+      const partyGstin = (v.party_gstin || "").trim().toUpperCase();
+
+      let status: Exclude<ReconFilter, "ALL"> = "BOOKS_ONLY";
+      let reason = "Supplier not reported in GSTR";
+
+      if (vGstStatus !== "ACTIVE" || (hit && partyGstin && hit.ctin && partyGstin !== hit.ctin)) {
+        status = "GSTIN_OR_SUSPENDED";
+        reason =
+          vGstStatus !== "ACTIVE"
+            ? `Company GST ${vGstStatus} on ${vDate} (Sec 16 Blocked)`
+            : `GSTIN Differs (Books ${partyGstin} ≠ Portal ${hit?.ctin})`;
+      } else if (!hit) {
+        status = "BOOKS_ONLY";
+        reason = "In Books Only (Missing in GSTR)";
+      } else if (Math.abs(diff) > 1) {
+        status = "MISMATCH";
+        reason = `Value / Tax Diff ₹${fmt(Math.abs(diff))}`;
+      } else if (!exactHit && fuzzyHit) {
+        status = "FORMAT_MATCH";
+        reason = `Potential Match (F8: Format/Zero Diff vs ${fuzzyHit.inum})`;
+      } else {
+        status = "MATCHED";
+        reason = "Exact GSTIN, Invoice & Tax Match ✓";
+      }
+
       rows.push({
         invNo: v.supplier_invoice_no || v.voucher_number,
-        date: v.supplier_invoice_date || v.posting_date,
+        date: vDate,
         party: v.party_name || "Party",
-        gstin: v.party_gstin || "Unregistered",
+        gstin: partyGstin || "Unregistered",
         booksAmt: bAmt,
         portalAmt: pAmt,
         diff,
+        reason,
         status,
       });
     }
@@ -386,6 +523,7 @@ export function GstWorkspacePanel({
           booksAmt: 0,
           portalAmt: p.val,
           diff: Number((-p.val).toFixed(2)),
+          reason: "Available in Portal Only (Enter Bill or Reject in IMS)",
           status: "PORTAL_ONLY",
         });
       }
@@ -394,9 +532,11 @@ export function GstWorkspacePanel({
       rows,
       portalLoadedCount: portalRows.length,
       matched: rows.filter((r) => r.status === "MATCHED").length,
+      formatMatched: rows.filter((r) => r.status === "FORMAT_MATCH").length,
       mismatched: rows.filter((r) => r.status === "MISMATCH").length,
       booksOnly: rows.filter((r) => r.status === "BOOKS_ONLY").length,
       portalOnly: rows.filter((r) => r.status === "PORTAL_ONLY").length,
+      blockedOrGstin: rows.filter((r) => r.status === "GSTIN_OR_SUSPENDED").length,
     };
   };
 
@@ -585,10 +725,12 @@ export function GstWorkspacePanel({
             {(
               [
                 ["ALL", `All (${data.rows.length})`],
-                ["MATCHED", `Matched (${data.matched})`],
-                ["MISMATCH", `Mismatch (${data.mismatched})`],
-                ["PORTAL_ONLY", `Only in Portal (${data.portalOnly})`],
-                ["BOOKS_ONLY", `Only in Books (${data.booksOnly})`],
+                ["MATCHED", `Exact Match (${data.matched})`],
+                ["FORMAT_MATCH", `Potential F8 (${data.formatMatched})`],
+                ["MISMATCH", `Value/Tax Diff (${data.mismatched})`],
+                ["PORTAL_ONLY", `Portal Only (${data.portalOnly})`],
+                ["BOOKS_ONLY", `Books Only (${data.booksOnly})`],
+                ["GSTIN_OR_SUSPENDED", `GSTIN/Blocked (${data.blockedOrGstin})`],
               ] as const
             ).map(([k, lbl]) => (
               <button
@@ -640,25 +782,32 @@ export function GstWorkspacePanel({
                     <td className="px-3 py-2 text-right font-mono font-bold">{data.portalLoadedCount > 0 ? `₹${fmt(r.diff)}` : "—"}</td>
                     <td className="px-3 py-2 text-center">
                       <span
+                        title={r.reason}
                         className={`rounded-full px-2 py-0.5 text-[10px] font-bold ${
                           r.status === "MATCHED"
                             ? "bg-emerald-100 text-emerald-800"
-                            : r.status === "PORTAL_ONLY"
-                              ? "bg-amber-100 text-amber-800"
-                              : r.status === "MISMATCH"
-                                ? "bg-rose-100 text-rose-800"
-                                : "bg-indigo-50 text-[#4c3cce]"
+                            : r.status === "FORMAT_MATCH"
+                              ? "bg-sky-100 text-sky-800"
+                              : r.status === "PORTAL_ONLY"
+                                ? "bg-amber-100 text-amber-800"
+                                : r.status === "MISMATCH" || r.status === "GSTIN_OR_SUSPENDED"
+                                  ? "bg-rose-100 text-rose-800"
+                                  : "bg-indigo-50 text-[#4c3cce]"
                         }`}
                       >
                         {r.status === "MATCHED"
                           ? "MATCHED ✓"
-                          : r.status === "MISMATCH"
-                            ? "VALUE MISMATCH"
-                            : r.status === "PORTAL_ONLY"
-                              ? "MISSING IN BOOKS"
-                              : data.portalLoadedCount > 0
-                                ? "NOT IN PORTAL"
-                                : "BOOKS READY"}
+                          : r.status === "FORMAT_MATCH"
+                            ? "POTENTIAL MATCH (F8)"
+                            : r.status === "GSTIN_OR_SUSPENDED"
+                              ? "GSTIN / BLOCKED"
+                              : r.status === "MISMATCH"
+                                ? "VALUE MISMATCH"
+                                : r.status === "PORTAL_ONLY"
+                                  ? "MISSING IN BOOKS"
+                                  : data.portalLoadedCount > 0
+                                    ? "NOT IN PORTAL"
+                                    : "BOOKS READY"}
                       </span>
                     </td>
                   </tr>
@@ -713,6 +862,16 @@ export function GstWorkspacePanel({
               {testMode ? "Sandbox Test Mode" : "Live API Key Active ✓"}
             </button>
 
+            <span
+              className={`rounded-lg border px-2.5 py-1.5 font-bold ${
+                activeGstStatus === "ACTIVE"
+                  ? "border-emerald-200 bg-emerald-50 text-emerald-800"
+                  : "border-rose-300 bg-rose-50 text-rose-800"
+              }`}
+              title="Resolved from Company GST Registration Status History for Period End Date"
+            >
+              GST Status: {activeGstStatus}
+            </span>
             <button
               type="button"
               onClick={() => {
@@ -874,24 +1033,62 @@ export function GstWorkspacePanel({
         </div>
       )}
 
-      {/* ==================== 1. COMPUTATION ==================== */}
+      {/* ==================== 1. COMPUTATION (GSTR-3B WORKING + RULE 88A + ITC BIFURCATION) ==================== */}
       {section === "computation" && (
         <div className="bg-white border border-slate-200 rounded-xl p-5 shadow-sm space-y-4">
-          <h3 className="text-sm font-bold text-slate-900">GST Liability &amp; Rule 88A ITC Offset Summary ({retPeriod})</h3>
-          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 text-xs">
-            <div className="rounded-xl border border-rose-200 bg-rose-50/60 p-4">
-              <div className="text-[10px] font-bold text-rose-700 uppercase">Output Tax (Sales)</div>
-              <div className="text-xl font-extrabold font-mono text-slate-900 mt-1">₹{fmt(compStats.outGst)}</div>
-              <div className="text-[11px] text-slate-600">Taxable ₹{fmt(compStats.outTaxable)}</div>
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <h3 className="text-sm font-bold text-slate-900">
+                GST Computation (Formatted GSTR-3B Working &amp; Rule 88A Offset) — {retPeriod}
+              </h3>
+              <p className="text-xs text-slate-500">
+                Executive GSTR-3B Liability Working: Outward Tax (3.1) − Categorized Input Credit (Goods / Service / Capital Goods) = Net Cash PMT-06.
+              </p>
             </div>
-            <div className="rounded-xl border border-emerald-200 bg-emerald-50/60 p-4">
-              <div className="text-[10px] font-bold text-emerald-700 uppercase">Input ITC (Purchases)</div>
-              <div className="text-xl font-extrabold font-mono text-emerald-800 mt-1">₹{fmt(compStats.inGst)}</div>
-              <div className="text-[11px] text-slate-600">Inward ₹{fmt(compStats.inTaxable)}</div>
+            <button
+              type="button"
+              onClick={() =>
+                downloadJsonFile(`GST_COMPUTATION_3B_${currentEntity?.gstin || "CO"}_${retPeriod}.json`, {
+                  retPeriod,
+                  table31_outward: { taxable: compStats.outTaxable, igst: compStats.outIgst, cgst: compStats.outCgst, sgst: compStats.outSgst },
+                  table4_itc: {
+                    goodsInputs: compStats.itcGoods,
+                    inputServices: compStats.itcServices,
+                    capitalGoods: compStats.itcCapitalGoods,
+                    blockedSuspended: compStats.itcBlockedSuspended,
+                  },
+                  rule88aCashPayable: { igst: compStats.cashIgst, cgst: compStats.cashCgst, sgst: compStats.cashSgst },
+                })
+              }
+              className="inline-flex items-center gap-1 rounded-lg bg-[#4c3cce] px-3 py-1.5 text-xs font-semibold text-white"
+            >
+              <Download className="h-3.5 w-3.5" /> Export Computation Sheet
+            </button>
+          </div>
+          <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 text-xs">
+            <div className="rounded-xl border border-rose-200 bg-rose-50/60 p-3.5">
+              <div className="text-[10px] font-bold text-rose-700 uppercase">GSTR-3B Table 3.1 Output</div>
+              <div className="text-lg font-extrabold font-mono text-slate-900 mt-1">₹{fmt(compStats.outGst)}</div>
+              <div className="text-[10px] text-slate-600">Taxable ₹{fmt(compStats.outTaxable)}</div>
             </div>
-            <div className="rounded-xl border border-indigo-200 bg-indigo-50/70 p-4">
+            <div className="rounded-xl border border-emerald-200 bg-emerald-50/60 p-3.5">
+              <div className="text-[10px] font-bold text-emerald-700 uppercase">Eligible ITC (4A)</div>
+              <div className="text-lg font-extrabold font-mono text-emerald-800 mt-1">
+                ₹{fmt(compStats.itcGoods + compStats.itcServices + compStats.itcCapitalGoods)}
+              </div>
+              <div className="text-[10px] text-slate-600">
+                G: ₹{fmt(compStats.itcGoods)} | S: ₹{fmt(compStats.itcServices)} | C: ₹{fmt(compStats.itcCapitalGoods)}
+              </div>
+            </div>
+            <div className="rounded-xl border border-amber-200 bg-amber-50/60 p-3.5">
+              <div className="text-[10px] font-bold text-amber-800 uppercase">Blocked / Suspended</div>
+              <div className="text-lg font-extrabold font-mono text-amber-900 mt-1">₹{fmt(compStats.itcBlockedSuspended)}</div>
+              <div className="text-[10px] text-slate-600">Status: {activeGstStatus}</div>
+            </div>
+            <div className="rounded-xl border border-indigo-200 bg-indigo-50/70 p-3.5">
               <div className="text-[10px] font-bold text-[#4c3cce] uppercase">{compStats.netPayable >= 0 ? "Net Cash Payable" : "Excess Credit Balance"}</div>
-              <div className="text-xl font-extrabold font-mono text-[#4c3cce] mt-1">₹{fmt(Math.abs(compStats.netPayable))}</div>
+              <div className="text-lg font-extrabold font-mono text-[#4c3cce] mt-1">₹{fmt(Math.abs(compStats.netPayable))}</div>
+              <div className="text-[10px] text-slate-600">Rule 88A Cross-Utilized</div>
             </div>
           </div>
           <div className="overflow-x-auto border border-slate-200 rounded-xl">
@@ -914,42 +1111,94 @@ export function GstWorkspacePanel({
         </div>
       )}
 
-      {/* ==================== 2. GST RETURN FILING (GSTR-1 | GSTR-2 (2A/2B) | GSTR-3B | FILE | ANNUAL) ==================== */}
-      {section === "returns" && (
+      {/* ==================== 2. GST RETURN FILING (CYCLE-AWARE: MONTHLY / QUARTERLY / COMPOSITION / ANNUAL) ==================== */}
+      {section === "returns" && (() => {
+        const availableTabs: Array<{ id: ReturnSubTab; lbl: string }> =
+          filingCycle === "MONTHLY"
+            ? [
+                { id: "gstr1", lbl: "GSTR-1 (Sales)" },
+                { id: "gstr2", lbl: "GSTR-2A / 2B (Inward)" },
+                { id: "ims", lbl: "IMS Actions" },
+                { id: "gstr3b", lbl: "GSTR-3B (Tax)" },
+                { id: "return_file", lbl: "Save & File API" },
+              ]
+            : filingCycle === "QUARTERLY"
+              ? [
+                  { id: "iff", lbl: "IFF (M1/M2 B2B)" },
+                  { id: "gstr1", lbl: "GSTR-1 (Quarterly)" },
+                  { id: "gstr2", lbl: "GSTR-2B (QRMP ITC)" },
+                  { id: "ims", lbl: "IMS Actions" },
+                  { id: "gstr3b", lbl: "PMT-06 / 3B (Quarterly)" },
+                  { id: "return_file", lbl: "Save & File API" },
+                ]
+              : filingCycle === "COMPOSITION"
+                ? [{ id: "other_returns", lbl: "CMP-08 / GSTR-4 / 9A" }]
+                : [{ id: "other_returns", lbl: "GSTR-9 / 9B / 9C Annual" }];
+
+        const activeReturnTab = availableTabs.some((t) => t.id === returnTab)
+          ? returnTab
+          : availableTabs[0].id;
+
+        return (
         <div className="space-y-4">
+          <div className="flex flex-wrap items-center justify-between gap-2 bg-white border border-slate-200 rounded-xl px-3.5 py-2.5 shadow-sm text-xs">
+            <div className="flex flex-wrap items-center gap-1.5">
+              <span className="font-bold text-slate-600 mr-1">Filing Frequency:</span>
+              {(
+                [
+                  ["MONTHLY", "Monthly Regular"],
+                  ["QUARTERLY", "Quarterly (QRMP / IFF)"],
+                  ["COMPOSITION", "Composition (CMP-08/4)"],
+                  ["ANNUAL", "Annual (9 / 9C)"],
+                ] as const
+              ).map(([cid, clbl]) => (
+                <button
+                  key={cid}
+                  type="button"
+                  onClick={() => {
+                    setFilingCycleOverride(cid);
+                    setTaxpayerProfile(cid === "QUARTERLY" ? "QRMP" : cid === "COMPOSITION" ? "COMPOSITION" : "REGULAR");
+                  }}
+                  className={`rounded-lg px-2.5 py-1 font-semibold transition ${
+                    filingCycle === cid ? "bg-[#4c3cce] text-white" : "bg-slate-100 text-slate-600 hover:bg-slate-200"
+                  }`}
+                >
+                  {clbl}
+                </button>
+              ))}
+            </div>
+            <span className="text-[11px] font-semibold text-emerald-700 bg-emerald-50 border border-emerald-200 rounded-full px-2.5 py-0.5">
+              Period Profile Auto-Detected: {autoFilingFreq}
+            </span>
+          </div>
+
           <div className="flex flex-wrap gap-2 bg-slate-100 p-1.5 rounded-xl border border-slate-200 w-fit text-xs">
-            {(
-              [
-                ["gstr1", "GSTR-1 (Sales)"],
-                ["gstr2", "GSTR-2 (2A / 2B Inward)"],
-                ["gstr3b", "GSTR-3B (Tax Return)"],
-                ["return_file", "Save & File via API"],
-                ["other_returns", "GSTR-4 / 5 / 6 / 7 / 8 / 9 / 9C"],
-              ] as const
-            ).map(([id, lbl]) => (
+            {availableTabs.map((t) => (
               <button
-                key={id}
+                key={t.id}
                 type="button"
-                onClick={() => setReturnTab(id)}
-                className={`rounded-lg px-3.5 py-1.5 font-semibold transition ${returnTab === id ? "bg-white text-[#4c3cce] shadow-sm" : "text-slate-600"}`}
+                onClick={() => setReturnTab(t.id)}
+                className={`rounded-lg px-3.5 py-1.5 font-semibold transition ${activeReturnTab === t.id ? "bg-white text-[#4c3cce] shadow-sm" : "text-slate-600"}`}
               >
-                {lbl}
+                {t.lbl}
               </button>
             ))}
           </div>
 
-          {returnTab === "gstr1" && (
+          {(activeReturnTab === "gstr1" || activeReturnTab === "iff") && (
             <div className="bg-white border border-slate-200 rounded-xl p-5 shadow-sm space-y-4 text-xs">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <div>
-                  <h3 className="text-sm font-bold text-slate-900">GSTR-1 Return Preparation ({retPeriod})</h3>
+                  <h3 className="text-sm font-bold text-slate-900">
+                    {activeReturnTab === "iff" ? "GSTR-1 IFF Optional M1/M2 B2B Preparation" : "GSTR-1 Return Preparation"} ({retPeriod})
+                  </h3>
                   <p className="text-slate-500">{salesVouchers.length} Invoices ({compStats.b2bCount} B2B • {compStats.b2cCount} B2C) • GST ₹{fmt(compStats.outGst)}</p>
                 </div>
                 <div className="flex flex-wrap gap-2">
                   <label className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 px-2.5 py-1.5 font-semibold">
-                    <input type="checkbox" checked={iffMode} onChange={(e) => setIffMode(e.target.checked)} /> IFF Mode
+                    <input type="checkbox" checked={iffMode || activeReturnTab === "iff"} onChange={(e) => setIffMode(e.target.checked)} /> IFF B2B Mode
                   </label>
-                  <button type="button" onClick={() => downloadJsonFile(`GSTR1_${currentEntity?.gstin || "CO"}_${retPeriod}.json`, cleanBooksGstr1Json)} className="inline-flex items-center gap-1 rounded-lg bg-[#4c3cce] px-3 py-1.5 font-semibold text-white">
+                  <button type="button" onClick={() => downloadJsonFile(`${activeReturnTab === "iff" ? "IFF" : "GSTR1"}_${currentEntity?.gstin || "CO"}_${retPeriod}.json`, cleanBooksGstr1Json)} className="inline-flex items-center gap-1 rounded-lg bg-[#4c3cce] px-3 py-1.5 font-semibold text-white">
                     <Download className="h-3.5 w-3.5" /> Download JSON
                   </button>
                   <button type="button" disabled={busy} onClick={() => callGsp("gstr1_save", { payload: cleanBooksGstr1Json })} className="rounded-lg border border-emerald-300 bg-emerald-50 px-3 py-1.5 font-semibold text-emerald-800">
@@ -961,12 +1210,12 @@ export function GstWorkspacePanel({
             </div>
           )}
 
-          {returnTab === "gstr2" && (
+          {activeReturnTab === "gstr2" && (
             <div className="bg-white border border-slate-200 rounded-xl p-5 shadow-sm space-y-4 text-xs">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <div>
                   <h3 className="text-sm font-bold text-slate-900">GSTR-2A / 2B Inward ITC Register ({retPeriod})</h3>
-                  <p className="text-slate-500">{purchaseVouchers.length} Purchase Bills • Input ITC ₹{fmt(compStats.inGst)}</p>
+                  <p className="text-slate-500">{purchaseVouchers.length} Purchase Bills • Eligible ITC ₹{fmt(compStats.itcGoods + compStats.itcServices + compStats.itcCapitalGoods)}</p>
                 </div>
                 <div className="flex flex-wrap gap-2">
                   <button type="button" disabled={busy} onClick={() => callGsp("gstr2a_fetch", { table: "b2b" })} className="rounded-lg border border-indigo-200 bg-indigo-50 px-3 py-1.5 font-semibold text-[#4c3cce]">
@@ -981,18 +1230,99 @@ export function GstWorkspacePanel({
             </div>
           )}
 
-          {returnTab === "gstr3b" && (
+          {activeReturnTab === "ims" && (
+            <div className="bg-white border border-slate-200 rounded-xl p-5 shadow-sm space-y-3 text-xs">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <h3 className="text-sm font-bold text-slate-900">GSTN Invoice Management System (IMS) Actions ({retPeriod})</h3>
+                  <p className="text-slate-500">Accept, Reject, or Keep Pending supplier inward invoices before GSTR-2B generation.</p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() =>
+                    downloadJsonFile(`IMS_ACTIONS_${currentEntity?.gstin || "CO"}_${retPeriod}.json`, {
+                      gstin: currentEntity?.gstin,
+                      ret_period: retPeriod,
+                      decisions: purchaseVouchers.map((v) => ({
+                        invNo: v.supplier_invoice_no || v.voucher_number,
+                        supplierGstin: v.party_gstin,
+                        action: imsDecisions[v.id] || "ACCEPT",
+                        itc: Number(v.gst_amount || 0),
+                      })),
+                    })
+                  }
+                  className="inline-flex items-center gap-1 rounded-lg bg-[#4c3cce] px-3 py-1.5 font-semibold text-white"
+                >
+                  <Download className="h-3.5 w-3.5" /> Export IMS Payload JSON
+                </button>
+              </div>
+              <div className="overflow-x-auto border border-slate-200 rounded-xl">
+                <table className="w-full text-left text-xs">
+                  <thead className="bg-slate-50 text-slate-600 uppercase text-[10px]">
+                    <tr>
+                      <th className="px-3 py-2">Supplier Bill #</th>
+                      <th className="px-3 py-2">Supplier &amp; GSTIN</th>
+                      <th className="px-3 py-2 text-right">Taxable ₹</th>
+                      <th className="px-3 py-2 text-right">ITC ₹</th>
+                      <th className="px-3 py-2 text-center">IMS Decision</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100">
+                    {purchaseVouchers.length === 0 ? (
+                      <tr><td colSpan={5} className="px-4 py-5 text-center text-slate-400">No supplier invoices in this period.</td></tr>
+                    ) : (
+                      purchaseVouchers.map((v) => {
+                        const dec = imsDecisions[v.id] || "ACCEPT";
+                        return (
+                          <tr key={v.id}>
+                            <td className="px-3 py-2 font-mono font-bold text-[#4c3cce]">{v.supplier_invoice_no || v.voucher_number}</td>
+                            <td className="px-3 py-2">{v.party_name} <span className="font-mono text-[10px] text-slate-500">{v.party_gstin}</span></td>
+                            <td className="px-3 py-2 text-right font-mono">₹{fmt(Number(v.taxable_amount || 0))}</td>
+                            <td className="px-3 py-2 text-right font-mono font-bold text-emerald-700">₹{fmt(Number(v.gst_amount || 0))}</td>
+                            <td className="px-3 py-2 text-center space-x-1">
+                              {(["ACCEPT", "PENDING", "REJECT"] as const).map((opt) => (
+                                <button
+                                  key={opt}
+                                  type="button"
+                                  onClick={() => setImsDecisions((prev) => ({ ...prev, [v.id]: opt }))}
+                                  className={`rounded px-2 py-0.5 text-[10px] font-bold border ${
+                                    dec === opt
+                                      ? opt === "ACCEPT"
+                                        ? "bg-emerald-600 text-white border-emerald-600"
+                                        : opt === "REJECT"
+                                          ? "bg-rose-600 text-white border-rose-600"
+                                          : "bg-amber-500 text-white border-amber-500"
+                                      : "bg-white text-slate-600 border-slate-200"
+                                  }`}
+                                >
+                                  {opt}
+                                </button>
+                              ))}
+                            </td>
+                          </tr>
+                        );
+                      })
+                    )}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          )}
+
+          {activeReturnTab === "gstr3b" && (
             <div className="bg-white border border-slate-200 rounded-xl p-5 shadow-sm space-y-4 text-xs">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <div>
-                  <h3 className="text-sm font-bold text-slate-900">GSTR-3B Monthly Summary ({retPeriod})</h3>
-                  <p className="text-slate-500">Table 3.1 Output Liability vs Table 4 Eligible ITC</p>
+                  <h3 className="text-sm font-bold text-slate-900">
+                    {filingCycle === "QUARTERLY" ? "GSTR-3B (Quarterly) / PMT-06 Challan Summary" : "GSTR-3B Monthly Summary"} ({retPeriod})
+                  </h3>
+                  <p className="text-slate-500">Table 3.1 Output Liability vs Table 4 Eligible ITC (Goods / Service / Capital)</p>
                 </div>
                 <div className="flex gap-2">
-                  <button type="button" onClick={() => downloadJsonFile(`GSTR3B_${currentEntity?.gstin || "CO"}_${retPeriod}.json`, { gstin: currentEntity?.gstin, ret_period: retPeriod, sup_details: { osup_det: { txval: compStats.outTaxable, gst: compStats.outGst } }, itc_elg: { itc_net: compStats.inGst } })} className="inline-flex items-center gap-1 rounded-lg bg-[#4c3cce] px-3 py-1.5 font-semibold text-white">
+                  <button type="button" onClick={() => downloadJsonFile(`GSTR3B_${currentEntity?.gstin || "CO"}_${retPeriod}.json`, { gstin: currentEntity?.gstin, ret_period: retPeriod, sup_details: { osup_det: { txval: compStats.outTaxable, gst: compStats.outGst } }, itc_elg: { itc_goods: compStats.itcGoods, itc_services: compStats.itcServices, itc_capital_goods: compStats.itcCapitalGoods, itc_net: compStats.itcGoods + compStats.itcServices + compStats.itcCapitalGoods } })} className="inline-flex items-center gap-1 rounded-lg bg-[#4c3cce] px-3 py-1.5 font-semibold text-white">
                     <Download className="h-3.5 w-3.5" /> Download 3B JSON
                   </button>
-                  <button type="button" disabled={busy} onClick={() => callGsp("gstr3b_save", { payload: { outGst: compStats.outGst, inGst: compStats.inGst } })} className="rounded-lg border border-emerald-300 bg-emerald-50 px-3 py-1.5 font-semibold text-emerald-800">
+                  <button type="button" disabled={busy} onClick={() => callGsp("gstr3b_save", { payload: { outGst: compStats.outGst, inGst: compStats.itcGoods + compStats.itcServices + compStats.itcCapitalGoods } })} className="rounded-lg border border-emerald-300 bg-emerald-50 px-3 py-1.5 font-semibold text-emerald-800">
                     Save 3B via API
                   </button>
                 </div>
@@ -1003,14 +1333,17 @@ export function GstWorkspacePanel({
                 </thead>
                 <tbody className="divide-y divide-slate-100">
                   <tr><td className="px-3 py-2.5 font-semibold">3.1(a) Outward Taxable Supplies</td><td className="px-3 py-2.5 text-right font-mono">₹{fmt(compStats.outTaxable)}</td><td className="px-3 py-2.5 text-right font-mono font-bold text-rose-700">₹{fmt(compStats.outGst)}</td></tr>
-                  <tr><td className="px-3 py-2.5 font-semibold">4(A) Eligible Input Tax Credit</td><td className="px-3 py-2.5 text-right font-mono">₹{fmt(compStats.inTaxable)}</td><td className="px-3 py-2.5 text-right font-mono font-bold text-emerald-700">₹{fmt(compStats.inGst)}</td></tr>
+                  <tr><td className="px-3 py-2.5 font-semibold">4(A) Eligible Input Tax Credit (Goods + Service + Capital)</td><td className="px-3 py-2.5 text-right font-mono">₹{fmt(compStats.inTaxable)}</td><td className="px-3 py-2.5 text-right font-mono font-bold text-emerald-700">₹{fmt(compStats.itcGoods + compStats.itcServices + compStats.itcCapitalGoods)}</td></tr>
+                  {compStats.itcBlockedSuspended > 0 && (
+                    <tr className="bg-rose-50"><td className="px-3 py-2 font-semibold text-rose-700">4(D) Blocked / Suspended-Period Ineligible ITC</td><td className="px-3 py-2 text-right">—</td><td className="px-3 py-2 text-right font-mono font-bold text-rose-700">₹{fmt(compStats.itcBlockedSuspended)}</td></tr>
+                  )}
                   <tr className="bg-indigo-50/70"><td className="px-3 py-2.5 font-bold text-[#4c3cce]">Net Payable / Excess ITC</td><td className="px-3 py-2.5 text-right">—</td><td className="px-3 py-2.5 text-right font-mono font-extrabold text-[#4c3cce]">₹{fmt(Math.abs(compStats.netPayable))}</td></tr>
                 </tbody>
               </table>
             </div>
           )}
 
-          {returnTab === "return_file" && (
+          {activeReturnTab === "return_file" && (
             <div className="bg-white border border-slate-200 rounded-xl p-5 shadow-sm grid grid-cols-1 md:grid-cols-2 gap-4 text-xs">
               <div className="rounded-xl border border-slate-200 bg-slate-50 p-4 space-y-3">
                 <div className="font-bold text-slate-900 text-sm">GSTR-1 Save &amp; File (gstinapi.in)</div>
@@ -1033,10 +1366,10 @@ export function GstWorkspacePanel({
             </div>
           )}
 
-          {returnTab === "other_returns" && (
+          {activeReturnTab === "other_returns" && (
             <div className="bg-white border border-slate-200 rounded-xl p-5 shadow-sm space-y-3 text-xs">
               <div className="flex flex-wrap items-center justify-between gap-2">
-                <h3 className="text-sm font-bold text-slate-900">Profile Returns (4, CMP-08, 5, 6, 7, 8, 9, 9A, 9B, 9C)</h3>
+                <h3 className="text-sm font-bold text-slate-900">Profile Returns (CMP-08, GSTR-4, 5, 6, 7, 8, 9, 9A, 9B, 9C)</h3>
                 <select value={taxpayerProfile} onChange={(e) => setTaxpayerProfile(e.target.value as GstTaxpayerProfileType)} className="rounded-lg border border-slate-300 bg-slate-50 px-2.5 py-1.5 font-semibold">
                   <option value="REGULAR">Regular Taxpayer (GSTR-9 / 9C)</option>
                   <option value="QRMP">QRMP (IFF / 9 / 9C)</option>
@@ -1074,11 +1407,48 @@ export function GstWorkspacePanel({
             </div>
           )}
         </div>
-      )}
+        );
+      })()}
 
-      {/* ==================== 3. DEDICATED RETURN RECONCILIATIONS (SEPARATE PER RETURN!) ==================== */}
-      {section === "reconciliation" && (
+      {/* ==================== 3. UNIFIED GST RECONCILIATION (RETURN RECON + LEDGER RECON) ==================== */}
+      {(section === "reconciliation" || section === "ledgers") && (() => {
+        const activeBranch: ReconBranch = section === "ledgers" ? "LEDGER_RECON" : reconBranch;
+        return (
         <div className="space-y-4">
+          <div className="flex flex-wrap items-center justify-between gap-2 bg-white border border-slate-200 rounded-xl px-3.5 py-2.5 shadow-sm text-xs">
+            <div className="flex gap-2">
+              <button
+                type="button"
+                onClick={() => {
+                  setReconBranch("RETURN_RECON");
+                  if (section === "ledgers") setSection("reconciliation");
+                }}
+                className={`rounded-lg px-3.5 py-1.5 font-bold transition ${
+                  activeBranch === "RETURN_RECON" ? "bg-[#4c3cce] text-white" : "bg-slate-100 text-slate-700"
+                }`}
+              >
+                Return Reconciliation (1 / 1A / 2A / 2B / 3B / IMS)
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setReconBranch("LEDGER_RECON");
+                  if (section === "reconciliation") setSection("ledgers");
+                }}
+                className={`rounded-lg px-3.5 py-1.5 font-bold transition ${
+                  activeBranch === "LEDGER_RECON" ? "bg-[#4c3cce] text-white" : "bg-slate-100 text-slate-700"
+                }`}
+              >
+                Ledger Reconciliation (Credit / Cash / Liability)
+              </button>
+            </div>
+            <span className="text-[11px] font-semibold text-slate-500">
+              Books vs Portal Match • Period {retPeriod}
+            </span>
+          </div>
+
+          {activeBranch === "RETURN_RECON" && (
+          <div className="space-y-4">
           <div className="flex flex-wrap gap-2 bg-slate-100 p-1.5 rounded-xl border border-slate-200 w-fit text-xs">
             {(
               [
@@ -1087,6 +1457,7 @@ export function GstWorkspacePanel({
                 ["gstr2a_recon", "GSTR-2A Recon (Live Dynamic)"],
                 ["gstr2b_recon", "GSTR-2B Recon (Static ITC)"],
                 ["gstr3b_recon", "GSTR-3B Recon (3-Way)"],
+                ["ims_recon", "IMS Check"],
               ] as const
             ).map(([id, lbl]) => (
               <button
@@ -1164,12 +1535,17 @@ export function GstWorkspacePanel({
               {r1SubField === "hsn_docs" && (
                 <table className="w-full text-xs text-left border border-slate-200 rounded-xl overflow-hidden">
                   <thead className="bg-slate-50 text-slate-600 uppercase text-[10px]">
-                    <tr><th className="px-3 py-2">HSN Code</th><th className="px-3 py-2 text-right">Invoices</th><th className="px-3 py-2 text-right">Taxable ₹</th><th className="px-3 py-2 text-right">IGST ₹</th><th className="px-3 py-2 text-right">CGST+SGST ₹</th></tr>
+                    <tr><th className="px-3 py-2">HSN/SAC Code</th><th className="px-3 py-2">Auto Type</th><th className="px-3 py-2 text-right">Invoices</th><th className="px-3 py-2 text-right">Taxable ₹</th><th className="px-3 py-2 text-right">IGST ₹</th><th className="px-3 py-2 text-right">CGST+SGST ₹</th></tr>
                   </thead>
                   <tbody className="divide-y divide-slate-100 font-mono">
                     {compStats.hsnSummary.map((h) => (
                       <tr key={h.hsn}>
                         <td className="px-3 py-2 font-bold text-[#4c3cce]">{h.hsn}</td>
+                        <td className="px-3 py-2 font-sans text-[11px]">
+                          <span className={`rounded px-2 py-0.5 font-semibold ${h.supplyClass === "Services" ? "bg-purple-50 text-purple-700" : "bg-emerald-50 text-emerald-700"}`}>
+                            {h.supplyClass === "Services" ? "Service (SAC)" : "Goods (HSN)"}
+                          </span>
+                        </td>
                         <td className="px-3 py-2 text-right">{h.count}</td>
                         <td className="px-3 py-2 text-right">₹{fmt(h.taxable)}</td>
                         <td className="px-3 py-2 text-right">₹{fmt(h.igst)}</td>
@@ -1300,21 +1676,32 @@ export function GstWorkspacePanel({
               </table>
             </div>
           )}
+          {reconTab === "ims_recon" && (
+            <div className="bg-white border border-slate-200 rounded-xl p-5 shadow-sm space-y-3 text-xs">
+              <h3 className="text-sm font-bold text-slate-900">IMS Supplier Action Summary ({retPeriod})</h3>
+              <p className="text-slate-500">
+                Accepted: {purchaseVouchers.filter((v) => (imsDecisions[v.id] || "ACCEPT") === "ACCEPT").length} • Pending:{" "}
+                {purchaseVouchers.filter((v) => imsDecisions[v.id] === "PENDING").length} • Rejected:{" "}
+                {purchaseVouchers.filter((v) => imsDecisions[v.id] === "REJECT").length}
+              </p>
+              {renderReconTable(r2bRecon, "No inward supplier bills to verify under IMS.")}
+            </div>
+          )}
         </div>
-      )}
+          )}
 
-      {/* ==================== 4. LEDGER RECONCILIATION (CREDIT | CASH | LIABILITY) ==================== */}
-      {section === "ledgers" && (
+          {/* ==================== LEDGER RECONCILIATION (CREDIT | CASH | LIABILITY) ==================== */}
+          {activeBranch === "LEDGER_RECON" && (
         <div className="bg-white border border-slate-200 rounded-xl p-5 shadow-sm space-y-4 text-xs">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div>
               <h3 className="text-sm font-bold text-slate-900">GST Electronic Ledger Reconciliation (Books GL vs GST Portal)</h3>
-              <p className="text-slate-500">Reconcile Credit Ledger (GL 120100), Cash Ledger (GL 120200), and Liability Ledger (GL 210100) separately.</p>
+              <p className="text-slate-500">Reconcile Credit Ledger (Goods / Service / Capital Bifurcation), Cash Ledger (PMT-06), and Liability Ledger.</p>
             </div>
             <div className="flex flex-wrap gap-1.5 bg-slate-100 p-1 rounded-lg">
               {(
                 [
-                  ["CREDIT_LEDGER", "Credit Ledger (ITC)"],
+                  ["CREDIT_LEDGER", "Credit Ledger (Goods / Svc / Cap)"],
                   ["CASH_LEDGER", "Cash Ledger (PMT-06)"],
                   ["LIABILITY_LEDGER", "Liability Ledger"],
                 ] as const
@@ -1325,6 +1712,61 @@ export function GstWorkspacePanel({
               ))}
             </div>
           </div>
+
+          {ledgerTab === "CREDIT_LEDGER" && (
+            <div className="space-y-3">
+              <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+                <div className="rounded-xl border border-emerald-200 bg-emerald-50 p-3">
+                  <div className="text-[10px] font-bold text-emerald-700 uppercase">1. Inputs (Goods) ITC</div>
+                  <div className="text-base font-extrabold font-mono text-emerald-900 mt-0.5">₹{fmt(compStats.itcGoods)}</div>
+                </div>
+                <div className="rounded-xl border border-indigo-200 bg-indigo-50 p-3">
+                  <div className="text-[10px] font-bold text-[#4c3cce] uppercase">2. Input Services ITC</div>
+                  <div className="text-base font-extrabold font-mono text-slate-900 mt-0.5">₹{fmt(compStats.itcServices)}</div>
+                </div>
+                <div className="rounded-xl border border-sky-200 bg-sky-50 p-3">
+                  <div className="text-[10px] font-bold text-sky-700 uppercase">3. Capital Goods ITC</div>
+                  <div className="text-base font-extrabold font-mono text-slate-900 mt-0.5">₹{fmt(compStats.itcCapitalGoods)}</div>
+                </div>
+                <div className="rounded-xl border border-rose-200 bg-rose-50 p-3">
+                  <div className="text-[10px] font-bold text-rose-700 uppercase">Blocked (Suspended/Cancel)</div>
+                  <div className="text-base font-extrabold font-mono text-rose-900 mt-0.5">₹{fmt(compStats.itcBlockedSuspended)}</div>
+                </div>
+              </div>
+              <div className="flex flex-wrap gap-2">
+                <button
+                  type="button"
+                  onClick={() =>
+                    downloadJsonFile(`CREDIT_LEDGER_TOTAL_${currentEntity?.gstin || "CO"}_${retPeriod}.json`, {
+                      gstin: currentEntity?.gstin,
+                      period: retPeriod,
+                      totalEligibleItc: compStats.itcGoods + compStats.itcServices + compStats.itcCapitalGoods,
+                      goodsInputsItc: compStats.itcGoods,
+                      inputServicesItc: compStats.itcServices,
+                      capitalGoodsItc: compStats.itcCapitalGoods,
+                      blockedSuspendedItc: compStats.itcBlockedSuspended,
+                    })
+                  }
+                  className="inline-flex items-center gap-1 rounded-lg bg-[#4c3cce] px-3 py-1.5 font-semibold text-white"
+                >
+                  <Download className="h-3.5 w-3.5" /> Download Total Credit JSON
+                </button>
+                <button
+                  type="button"
+                  onClick={() =>
+                    downloadJsonFile(`CREDIT_LEDGER_CATEGORY_WISE_${currentEntity?.gstin || "CO"}_${retPeriod}.json`, {
+                      goodsInputs: compStats.creditLedgerEntries.filter((e) => e.category === "GOODS"),
+                      inputServices: compStats.creditLedgerEntries.filter((e) => e.category === "SERVICES"),
+                      capitalGoods: compStats.creditLedgerEntries.filter((e) => e.category === "CAPITAL_GOODS"),
+                    })
+                  }
+                  className="inline-flex items-center gap-1 rounded-lg border border-indigo-200 bg-indigo-50 px-3 py-1.5 font-semibold text-[#4c3cce]"
+                >
+                  <Download className="h-3.5 w-3.5" /> Download Category-Wise (Goods / Svc / Capital)
+                </button>
+              </div>
+            </div>
+          )}
 
           <div className="rounded-xl border border-slate-200 bg-slate-50 p-4 space-y-3">
             <div className="flex flex-wrap items-center justify-between gap-2">
@@ -1401,85 +1843,179 @@ export function GstWorkspacePanel({
             )}
           </div>
         </div>
-      )}
+          )}
+        </div>
+        );
+      })()}
 
-      {/* ==================== 5. E-WAY BILL ==================== */}
+      {/* ==================== 5. E-WAY BILL (3 ORGANIZED SUB-TABS) ==================== */}
       {section === "eway" && (
         <div className="bg-white border border-slate-200 rounded-xl p-5 shadow-sm space-y-4 text-xs">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div>
-              <h3 className="text-sm font-bold text-slate-900">E-Way Bill (`POST /v1/ewaybill`) — {resolvedRange.from} to {resolvedRange.to}</h3>
-              <p className="text-slate-500">Outward &amp; Inward Supplies, All 4 Dispatch Combinations.</p>
+              <h3 className="text-sm font-bold text-slate-900">E-Way Bill Workspace (`gstinapi.in`) — {resolvedRange.from} to {resolvedRange.to}</h3>
+              <p className="text-slate-500">Outward &amp; Inward Supplies • All 4 Dispatch Combinations • Manage Active EWBs &amp; Rule 138 Consignment Queue.</p>
             </div>
             <button type="button" onClick={() => setShowNicModal(true)} className="rounded-lg border border-indigo-200 bg-indigo-50 px-3 py-1.5 font-semibold text-[#4c3cce]">
-              NIC EWB Username/Password ({currentEntity?.eway_username ? "Set ✓" : "Setup"})
+              NIC EWB Credentials ({currentEntity?.eway_username ? "Set ✓" : "Setup"})
             </button>
           </div>
-          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-            <select value={supplyType} onChange={(e) => setSupplyType(e.target.value as "O" | "I")} className="rounded-lg border border-slate-300 px-2.5 py-1.5 font-semibold">
-              <option value="O">Outward (Sales EWB)</option>
-              <option value="I">Inward (Purchase EWB)</option>
-            </select>
-            <select value={transactionType} onChange={(e) => setTransactionType(e.target.value as typeof transactionType)} className="rounded-lg border border-slate-300 px-2.5 py-1.5 font-semibold">
-              <option value="1">1 — Regular</option>
-              <option value="2">2 — Bill To / Ship To</option>
-              <option value="3">3 — Bill From / Dispatch From</option>
-              <option value="4">4 — Combined 4-Party</option>
-            </select>
-            <input value={vehicleNo} onChange={(e) => setVehicleNo(e.target.value.toUpperCase())} placeholder="Vehicle No" className="rounded-lg border border-slate-300 px-2.5 py-1.5 font-mono uppercase" />
-            <input value={fromPincode} onChange={(e) => setFromPincode(normalizePincode(e.target.value))} placeholder="From PIN" className="rounded-lg border border-slate-300 px-2.5 py-1.5 font-mono" />
-            <input value={toPincode} onChange={(e) => setToPincode(normalizePincode(e.target.value))} placeholder="To PIN" className="rounded-lg border border-slate-300 px-2.5 py-1.5 font-mono" />
-            <input value={itemName} onChange={(e) => setItemName(e.target.value)} placeholder="Item Description" className="rounded-lg border border-slate-300 px-2.5 py-1.5" />
+          <div className="flex flex-wrap gap-2 bg-slate-100 p-1 rounded-lg w-fit">
+            {(
+              [
+                ["generate", "1. Generate EWB (4 Combinations)"],
+                ["manage", "2. Manage EWB (Details / Vehicle / Extend / Cancel)"],
+                ["queue_guide", "3. Consignments (>= ₹50k) & Rule 138"],
+              ] as const
+            ).map(([id, lbl]) => (
+              <button key={id} type="button" onClick={() => setEwbSubTab(id)} className={`rounded-md px-3 py-1.5 font-semibold ${ewbSubTab === id ? "bg-white text-[#4c3cce] shadow-sm" : "text-slate-600"}`}>
+                {lbl}
+              </button>
+            ))}
           </div>
-          <div className="flex flex-wrap gap-2">
-            <button type="button" disabled={busy || !isValidIndianPincode(fromPincode) || !isValidIndianPincode(toPincode)} onClick={() => callGsp("ewaybill_generate")} className="rounded-lg bg-[#4c3cce] px-4 py-2 font-semibold text-white">
-              Generate E-Way Bill
-            </button>
-            <button type="button" onClick={() => downloadJsonFile(`EWB_${retPeriod}.json`, [...salesVouchers, ...purchaseVouchers])} className="inline-flex items-center gap-1 rounded-lg border border-slate-300 px-3.5 py-2 font-semibold text-slate-700">
-              <Download className="h-3.5 w-3.5" /> Download Period JSON
-            </button>
-          </div>
+
+          {ewbSubTab === "generate" && (
+            <div className="space-y-3">
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                <select value={supplyType} onChange={(e) => setSupplyType(e.target.value as "O" | "I")} className="rounded-lg border border-slate-300 px-2.5 py-1.5 font-semibold">
+                  <option value="O">Outward (Sales EWB)</option>
+                  <option value="I">Inward (Purchase EWB)</option>
+                </select>
+                <select value={transactionType} onChange={(e) => setTransactionType(e.target.value as typeof transactionType)} className="rounded-lg border border-slate-300 px-2.5 py-1.5 font-semibold">
+                  <option value="1">1 — Regular (Bill From = Dispatch From, Bill To = Ship To)</option>
+                  <option value="2">2 — Bill To / Ship To (Consignee ≠ Buyer)</option>
+                  <option value="3">3 — Bill From / Dispatch From (Factory/Godown Dispatch)</option>
+                  <option value="4">4 — Combined 4-Party (Bill+Dispatch From &amp; Bill+Ship To)</option>
+                </select>
+                <input value={vehicleNo} onChange={(e) => setVehicleNo(e.target.value.toUpperCase())} placeholder="Vehicle No (e.g. DL01GC1234)" className="rounded-lg border border-slate-300 px-2.5 py-1.5 font-mono uppercase" />
+                <input value={fromPincode} onChange={(e) => setFromPincode(normalizePincode(e.target.value))} placeholder="From PIN" className="rounded-lg border border-slate-300 px-2.5 py-1.5 font-mono" />
+                <input value={toPincode} onChange={(e) => setToPincode(normalizePincode(e.target.value))} placeholder="To PIN" className="rounded-lg border border-slate-300 px-2.5 py-1.5 font-mono" />
+                <input value={itemName} onChange={(e) => setItemName(e.target.value)} placeholder="Goods Item Description" className="rounded-lg border border-slate-300 px-2.5 py-1.5" />
+              </div>
+              <div className="flex flex-wrap gap-2">
+                <button type="button" disabled={busy || !isValidIndianPincode(fromPincode) || !isValidIndianPincode(toPincode)} onClick={() => callGsp("ewaybill_generate")} className="rounded-lg bg-[#4c3cce] px-4 py-2 font-semibold text-white">
+                  Generate E-Way Bill
+                </button>
+                <button type="button" disabled={busy || !isValidIndianPincode(fromPincode) || !isValidIndianPincode(toPincode)} onClick={() => callGsp("ewaybill_validate")} className="rounded-lg border border-emerald-300 bg-emerald-50 px-3.5 py-2 font-semibold text-emerald-800">
+                  Validate Payload Only
+                </button>
+                <button type="button" onClick={() => downloadJsonFile(`EWB_${retPeriod}.json`, [...salesVouchers, ...purchaseVouchers])} className="inline-flex items-center gap-1 rounded-lg border border-slate-300 px-3.5 py-2 font-semibold text-slate-700">
+                  <Download className="h-3.5 w-3.5" /> Download Period JSON
+                </button>
+              </div>
+            </div>
+          )}
+
+          {ewbSubTab === "manage" && (
+            <div className="space-y-3">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <input value={ewbNoInput} onChange={(e) => setEwbNoInput(e.target.value.replace(/\D/g, ""))} placeholder="Enter 12-digit E-Way Bill No." className="rounded-lg border border-slate-300 px-3 py-2 font-mono font-bold" />
+                <input value={vehicleNo} onChange={(e) => setVehicleNo(e.target.value.toUpperCase())} placeholder="New Vehicle No. (for Part-B)" className="rounded-lg border border-slate-300 px-3 py-2 font-mono uppercase" />
+              </div>
+              <div className="flex flex-wrap gap-2">
+                <button type="button" disabled={busy || !ewbNoInput} onClick={() => callGsp("ewaybill_details", { ewbNo: ewbNoInput })} className="rounded-lg bg-[#4c3cce] px-3 py-1.5 font-semibold text-white">Fetch EWB Details</button>
+                <button type="button" disabled={busy || !ewbNoInput} onClick={() => callGsp("ewaybill_lookup", { ewbNo: ewbNoInput })} className="rounded-lg border border-indigo-200 bg-indigo-50 px-3 py-1.5 font-semibold text-[#4c3cce]">Lookup Status</button>
+                <button type="button" disabled={busy || !ewbNoInput} onClick={() => callGsp("ewaybill_update_vehicle", { ewbNo: ewbNoInput, vehicleNo })} className="rounded-lg border border-amber-300 bg-amber-50 px-3 py-1.5 font-semibold text-amber-800">Update Part-B Vehicle</button>
+                <button type="button" disabled={busy || !ewbNoInput} onClick={() => callGsp("ewaybill_extend", { ewbNo: ewbNoInput, vehicleNo })} className="rounded-lg border border-sky-300 bg-sky-50 px-3 py-1.5 font-semibold text-sky-800">Extend Validity</button>
+                <button type="button" disabled={busy || !ewbNoInput} onClick={() => callGsp("ewaybill_cancel", { ewbNo: ewbNoInput, cancelRmrk: "Data entry mistake" })} className="rounded-lg border border-rose-300 bg-rose-50 px-3 py-1.5 font-semibold text-rose-700">Cancel EWB (&lt;24h)</button>
+              </div>
+            </div>
+          )}
+
+          {ewbSubTab === "queue_guide" && (
+            <div className="space-y-3">
+              <div className="rounded-lg border border-slate-200 bg-slate-50 p-3 text-[11px] text-slate-700">
+                <strong>Rule 138 Quick Guide:</strong> Mandatory for goods consignment value &gt;= ₹50,000 (1 Day per 200 km normal cargo; 20 km ODC). Services (SAC 99xxxx) exempt unless carrying physical equipment.
+              </div>
+              <div className="overflow-x-auto border border-slate-200 rounded-xl">
+                <table className="w-full text-left text-xs">
+                  <thead className="bg-slate-50 text-slate-600 uppercase text-[10px]">
+                    <tr><th className="px-3 py-2">Voucher #</th><th className="px-3 py-2">Type</th><th className="px-3 py-2">Party</th><th className="px-3 py-2 text-right">Value ₹</th><th className="px-3 py-2 text-right">Status</th></tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100">
+                    {[...salesVouchers, ...purchaseVouchers]
+                      .filter((v) => Number(v.total_amount || 0) >= 50000)
+                      .map((v) => (
+                        <tr key={v.id}>
+                          <td className="px-3 py-2 font-mono font-bold text-[#4c3cce]">{v.voucher_number}</td>
+                          <td className="px-3 py-2">{v.voucher_type}</td>
+                          <td className="px-3 py-2">{v.party_name}</td>
+                          <td className="px-3 py-2 text-right font-mono font-bold">₹{fmt(Number(v.total_amount || 0))}</td>
+                          <td className="px-3 py-2 text-right">{v.eway_bill_no || "Ready for Part-A/B"}</td>
+                        </tr>
+                      ))}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          )}
         </div>
       )}
 
-      {/* ==================== 6. E-INVOICING (IRN) ==================== */}
+      {/* ==================== 6. E-INVOICING (IRN: GENERATE + CANCEL) ==================== */}
       {section === "einvoice" && (
         <div className="bg-white border border-slate-200 rounded-xl p-5 shadow-sm space-y-4 text-xs">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div>
               <h3 className="text-sm font-bold text-slate-900">E-Invoicing (`POST /v1/einvoice`) — {resolvedRange.from} to {resolvedRange.to}</h3>
-              <p className="text-slate-500">Official gstinapi.in IRP v1.1 Endpoint for IRN &amp; Signed QR Code.</p>
+              <p className="text-slate-500">Official gstinapi.in IRP v1.1 Endpoint for IRN Generation, Signed QR &amp; Cancellation (&lt;24h).</p>
             </div>
-            <button type="button" onClick={() => setShowNicModal(true)} className="rounded-lg border border-indigo-200 bg-indigo-50 px-3 py-1.5 font-semibold text-[#4c3cce]">
-              NIC IRP Credentials ({currentEntity?.eway_username ? "Set ✓" : "Setup"})
-            </button>
+            <div className="flex gap-2 items-center">
+              <div className="flex gap-1 bg-slate-100 p-1 rounded-lg">
+                <button type="button" onClick={() => setEinvoiceSubTab("generate")} className={`rounded px-2.5 py-1 font-semibold ${einvoiceSubTab === "generate" ? "bg-white text-[#4c3cce] shadow-sm" : "text-slate-600"}`}>Generate IRN</button>
+                <button type="button" onClick={() => setEinvoiceSubTab("cancel")} className={`rounded px-2.5 py-1 font-semibold ${einvoiceSubTab === "cancel" ? "bg-white text-rose-700 shadow-sm" : "text-slate-600"}`}>Cancel IRN (&lt;24h)</button>
+              </div>
+              <button type="button" onClick={() => setShowNicModal(true)} className="rounded-lg border border-indigo-200 bg-indigo-50 px-3 py-1.5 font-semibold text-[#4c3cce]">
+                NIC IRP Credentials ({currentEntity?.eway_username ? "Set ✓" : "Setup"})
+              </button>
+            </div>
           </div>
-          <div className="overflow-x-auto border border-slate-200 rounded-xl">
-            <table className="w-full text-xs text-left">
-              <thead className="bg-slate-50 text-slate-600 uppercase text-[10px]">
-                <tr><th className="px-3 py-2">Invoice</th><th className="px-3 py-2">Date</th><th className="px-3 py-2">Buyer &amp; GSTIN</th><th className="px-3 py-2 text-right">Total ₹</th><th className="px-3 py-2 text-right">Action</th></tr>
-              </thead>
-              <tbody className="divide-y divide-slate-100">
-                {salesVouchers.length === 0 ? (
-                  <tr><td colSpan={5} className="px-4 py-5 text-center text-slate-400">No sales invoices in selected period.</td></tr>
-                ) : (
-                  salesVouchers.map((v) => (
-                    <tr key={v.id} className="hover:bg-slate-50">
-                      <td className="px-3 py-2 font-mono font-bold text-[#4c3cce]">{v.voucher_number}</td>
-                      <td className="px-3 py-2 font-mono">{v.posting_date}</td>
-                      <td className="px-3 py-2 font-semibold">{v.party_name} <span className="font-mono text-[10px] text-slate-500">{v.party_gstin}</span></td>
-                      <td className="px-3 py-2 text-right font-mono font-bold">₹{fmt(Number(v.total_amount || 0))}</td>
-                      <td className="px-3 py-2 text-right">
-                        <button type="button" disabled={busy} onClick={() => callGsp("einvoice_generate", { docNo: v.voucher_number, docDate: v.posting_date.split("-").reverse().join("/"), toGstin: v.party_gstin || currentEntity?.gstin, toTrdName: v.party_name, taxableAmount: Number(v.taxable_amount || 0), totInvValue: Number(v.total_amount || 0) })} className="rounded bg-emerald-600 px-2.5 py-1 text-[11px] font-semibold text-white">
-                          Generate IRN
-                        </button>
-                      </td>
-                    </tr>
-                  ))
-                )}
-              </tbody>
-            </table>
-          </div>
+
+          {einvoiceSubTab === "cancel" ? (
+            <div className="flex flex-wrap gap-2 items-center rounded-xl border border-rose-200 bg-rose-50/50 p-4">
+              <input
+                value={irnCancelInput}
+                onChange={(e) => setIrnCancelInput(e.target.value.trim())}
+                placeholder="Paste 64-char IRN Hash to Cancel (within 24 hours of generation)..."
+                className="flex-1 min-w-[260px] rounded-lg border border-rose-300 bg-white px-3 py-2 font-mono text-xs"
+              />
+              <button
+                type="button"
+                disabled={busy || irnCancelInput.length < 16}
+                onClick={() => callGsp("einvoice_cancel", { irn: irnCancelInput, cnlRsn: "1", cnlRem: "Wrong entry" })}
+                className="rounded-lg bg-rose-600 px-4 py-2 font-semibold text-white disabled:opacity-50"
+              >
+                Cancel IRN on IRP
+              </button>
+            </div>
+          ) : (
+            <div className="overflow-x-auto border border-slate-200 rounded-xl">
+              <table className="w-full text-xs text-left">
+                <thead className="bg-slate-50 text-slate-600 uppercase text-[10px]">
+                  <tr><th className="px-3 py-2">Invoice</th><th className="px-3 py-2">Date</th><th className="px-3 py-2">Buyer &amp; GSTIN</th><th className="px-3 py-2 text-right">Total ₹</th><th className="px-3 py-2 text-right">Action</th></tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100">
+                  {salesVouchers.length === 0 ? (
+                    <tr><td colSpan={5} className="px-4 py-5 text-center text-slate-400">No sales invoices in selected period.</td></tr>
+                  ) : (
+                    salesVouchers.map((v) => (
+                      <tr key={v.id} className="hover:bg-slate-50">
+                        <td className="px-3 py-2 font-mono font-bold text-[#4c3cce]">{v.voucher_number}</td>
+                        <td className="px-3 py-2 font-mono">{v.posting_date}</td>
+                        <td className="px-3 py-2 font-semibold">{v.party_name} <span className="font-mono text-[10px] text-slate-500">{v.party_gstin}</span></td>
+                        <td className="px-3 py-2 text-right font-mono font-bold">₹{fmt(Number(v.total_amount || 0))}</td>
+                        <td className="px-3 py-2 text-right">
+                          <button type="button" disabled={busy} onClick={() => callGsp("einvoice_generate", { docNo: v.voucher_number, docDate: v.posting_date.split("-").reverse().join("/"), toGstin: v.party_gstin || currentEntity?.gstin, toTrdName: v.party_name, taxableAmount: Number(v.taxable_amount || 0), totInvValue: Number(v.total_amount || 0) })} className="rounded bg-emerald-600 px-2.5 py-1 text-[11px] font-semibold text-white">
+                            Generate IRN
+                          </button>
+                        </td>
+                      </tr>
+                    ))
+                  )}
+                </tbody>
+              </table>
+            </div>
+          )}
         </div>
       )}
 

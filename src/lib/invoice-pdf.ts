@@ -156,6 +156,8 @@ export interface PdfInvoiceData {
   ewayBillNo?: string;
   bankDetails?: string;
   terms?: string;
+  logoDataUrl?: string;
+  logoPosition?: "LEFT" | "CENTER" | "RIGHT";
   signatureDataUrl?: string;
   showHsnSummary?: boolean;
   showBankDetails?: boolean;
@@ -213,14 +215,35 @@ export function downloadBeautifulInvoicePdf(data: PdfInvoiceData) {
   let cursorY = 12;
 
   // Header Block by Archetype
+  const hasLogo = Boolean(data.logoDataUrl && data.logoDataUrl.startsWith("data:image/"));
+  const logoPos = data.logoPosition ?? "LEFT";
+  const drawHeaderLogo = (x: number, y: number, w = 16, h = 16) => {
+    if (!hasLogo || !data.logoDataUrl) return;
+    try {
+      const imgType = data.logoDataUrl.includes("image/png") ? "PNG" : "JPEG";
+      doc.setFillColor(255, 255, 255);
+      doc.roundedRect(x - 0.5, y - 0.5, w + 1, h + 1, 1, 1, "F");
+      doc.addImage(data.logoDataUrl, imgType, x, y, w, h);
+    } catch {
+      // ignore malformed image data
+    }
+  };
+  const leftLogoOffset = hasLogo && logoPos === "LEFT" ? 19 : 0;
+  const rightLogoOffset = hasLogo && logoPos === "RIGHT" ? 19 : 0;
+  const centerLogoX = pageWidth / 2 - 8;
+
   if (tpl.layoutStyle === "banner") {
     doc.setFillColor(accent[0], accent[1], accent[2]);
     doc.rect(0, 0, pageWidth, 34, "F");
 
+    if (hasLogo && logoPos === "LEFT") drawHeaderLogo(margin, 8);
+    if (hasLogo && logoPos === "CENTER") drawHeaderLogo(centerLogoX, 4, 15, 15);
+    if (hasLogo && logoPos === "RIGHT") drawHeaderLogo(pageWidth - margin - 16, 8);
+
     doc.setTextColor(255, 255, 255);
     doc.setFont("helvetica", "bold");
     doc.setFontSize(15);
-    doc.text((data.sellerName || "Business Enterprise").slice(0, 42), margin, 12);
+    doc.text((data.sellerName || "Business Enterprise").slice(0, 42), margin + leftLogoOffset, 12);
 
     doc.setFont("helvetica", "normal");
     doc.setFontSize(8);
@@ -233,23 +256,23 @@ export function downloadBeautifulInvoicePdf(data: PdfInvoiceData) {
       ]
         .filter(Boolean)
         .join("\n"),
-      105
+      105 - leftLogoOffset
     );
-    doc.text(sellerAddrLines.slice(0, 3), margin, 18);
+    doc.text(sellerAddrLines.slice(0, 3), margin + leftLogoOffset, 18);
 
     doc.setFont("helvetica", "bold");
     doc.setFontSize(13);
-    doc.text(data.docTitle.toUpperCase(), pageWidth - margin, 12, { align: "right" });
+    doc.text(data.docTitle.toUpperCase(), pageWidth - margin - rightLogoOffset, 12, { align: "right" });
     doc.setFont("helvetica", "normal");
     doc.setFontSize(8.5);
-    doc.text(`Invoice No: ${data.invoiceNumber}`, pageWidth - margin, 18.5, { align: "right" });
-    doc.text(`Date: ${data.invoiceDate}   |   Due: ${data.dueDate}`, pageWidth - margin, 24, {
+    doc.text(`Invoice No: ${data.invoiceNumber}`, pageWidth - margin - rightLogoOffset, 18.5, { align: "right" });
+    doc.text(`Date: ${data.invoiceDate}   |   Due: ${data.dueDate}`, pageWidth - margin - rightLogoOffset, 24, {
       align: "right",
     });
     if (data.partyBillNo) {
       doc.text(
         `Party Bill: ${data.partyBillNo}${data.partyBillDate ? ` (${data.partyBillDate})` : ""}`,
-        pageWidth - margin,
+        pageWidth - margin - rightLogoOffset,
         29.5,
         { align: "right" }
       );
@@ -261,10 +284,14 @@ export function downloadBeautifulInvoicePdf(data: PdfInvoiceData) {
     doc.setFillColor(soft[0], soft[1], soft[2]);
     doc.rect(5.5, 0, pageWidth - 5.5, 34, "F");
 
+    if (hasLogo && logoPos === "LEFT") drawHeaderLogo(margin, 8);
+    if (hasLogo && logoPos === "CENTER") drawHeaderLogo(centerLogoX, 4, 15, 15);
+    if (hasLogo && logoPos === "RIGHT") drawHeaderLogo(pageWidth - margin - 16, 8);
+
     doc.setTextColor(dark[0], dark[1], dark[2]);
     doc.setFont("helvetica", "bold");
     doc.setFontSize(15);
-    doc.text((data.sellerName || "Business Enterprise").slice(0, 42), margin, 12.5);
+    doc.text((data.sellerName || "Business Enterprise").slice(0, 42), margin + leftLogoOffset, 12.5);
 
     doc.setFont("helvetica", "normal");
     doc.setFontSize(8);
@@ -277,21 +304,21 @@ export function downloadBeautifulInvoicePdf(data: PdfInvoiceData) {
         ]
           .filter(Boolean)
           .join(" • "),
-        106
+        106 - leftLogoOffset
       ),
-      margin,
+      margin + leftLogoOffset,
       18
     );
 
     doc.setFont("helvetica", "bold");
     doc.setFontSize(13);
     doc.setTextColor(accent[0], accent[1], accent[2]);
-    doc.text(data.docTitle.toUpperCase(), pageWidth - margin, 12.5, { align: "right" });
+    doc.text(data.docTitle.toUpperCase(), pageWidth - margin - rightLogoOffset, 12.5, { align: "right" });
     doc.setFont("helvetica", "normal");
     doc.setFontSize(8.5);
     doc.setTextColor(30, 41, 59);
-    doc.text(`No: ${data.invoiceNumber}`, pageWidth - margin, 18.5, { align: "right" });
-    doc.text(`Date: ${data.invoiceDate} | Due: ${data.dueDate}`, pageWidth - margin, 24, { align: "right" });
+    doc.text(`No: ${data.invoiceNumber}`, pageWidth - margin - rightLogoOffset, 18.5, { align: "right" });
+    doc.text(`Date: ${data.invoiceDate} | Due: ${data.dueDate}`, pageWidth - margin - rightLogoOffset, 24, { align: "right" });
     cursorY = 39;
   } else {
     // Tally Boxed / Export Customs / Clean Minimal
@@ -300,10 +327,14 @@ export function downloadBeautifulInvoicePdf(data: PdfInvoiceData) {
     doc.setDrawColor(accent[0], accent[1], accent[2]);
     doc.line(margin - 2, 35, pageWidth - margin + 2, 35);
 
+    if (hasLogo && logoPos === "LEFT") drawHeaderLogo(margin + 1, 11);
+    if (hasLogo && logoPos === "CENTER") drawHeaderLogo(centerLogoX, 10, 15, 15);
+    if (hasLogo && logoPos === "RIGHT") drawHeaderLogo(pageWidth - margin - 17, 11);
+
     doc.setTextColor(dark[0], dark[1], dark[2]);
     doc.setFont("helvetica", "bold");
     doc.setFontSize(14);
-    doc.text((data.sellerName || "Business Enterprise").slice(0, 44), margin + 1, 16);
+    doc.text((data.sellerName || "Business Enterprise").slice(0, 44), margin + 1 + leftLogoOffset, 16);
 
     doc.setFont("helvetica", "normal");
     doc.setFontSize(8);
@@ -316,35 +347,35 @@ export function downloadBeautifulInvoicePdf(data: PdfInvoiceData) {
         ]
           .filter(Boolean)
           .join("\n"),
-        104
+        104 - leftLogoOffset
       ).slice(0, 3),
-      margin + 1,
+      margin + 1 + leftLogoOffset,
       21
     );
 
     doc.setFont("helvetica", "bold");
     doc.setFontSize(12);
     doc.setTextColor(accent[0], accent[1], accent[2]);
-    doc.text(`${data.docTitle.toUpperCase()}`, pageWidth - margin - 1, 15.5, { align: "right" });
+    doc.text(`${data.docTitle.toUpperCase()}`, pageWidth - margin - 1 - rightLogoOffset, 15.5, { align: "right" });
     doc.setFontSize(8.5);
     doc.setTextColor(15, 23, 42);
-    doc.text(`Voucher No: ${data.invoiceNumber}`, pageWidth - margin - 1, 21.5, { align: "right" });
+    doc.text(`Voucher No: ${data.invoiceNumber}`, pageWidth - margin - 1 - rightLogoOffset, 21.5, { align: "right" });
     doc.setFont("helvetica", "normal");
     doc.text(
       `Date: ${data.invoiceDate}${data.effectiveDate && data.effectiveDate !== data.invoiceDate ? ` (Eff: ${data.effectiveDate})` : ""}`,
-      pageWidth - margin - 1,
+      pageWidth - margin - 1 - rightLogoOffset,
       26.5,
       { align: "right" }
     );
     if (data.partyBillNo) {
       doc.text(
         `Supplier Bill: ${data.partyBillNo}${data.partyBillDate ? ` Dt ${data.partyBillDate}` : ""}`,
-        pageWidth - margin - 1,
+        pageWidth - margin - 1 - rightLogoOffset,
         31.5,
         { align: "right" }
       );
     } else {
-      doc.text(`Template: ${tpl.industry} — ${tpl.badge}`, pageWidth - margin - 1, 31.5, { align: "right" });
+      doc.text(`Template: ${tpl.industry} — ${tpl.badge}`, pageWidth - margin - 1 - rightLogoOffset, 31.5, { align: "right" });
     }
     cursorY = 39;
   }

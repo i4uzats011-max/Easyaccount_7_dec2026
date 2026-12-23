@@ -31,12 +31,14 @@ import type { Entity, GlAccount, InventoryItem, PartyProfile, Voucher } from "@/
 import {
   DEFAULT_PRIMARY_CURRENCY,
   parseEntityFeatures,
+  resolveGstRegistrationStatusForDate,
   suggestCustomDutyRateByHsn,
   type CurrencySpec,
   type CustomInvoiceTemplateConfig,
 } from "@/lib/features";
 import {
   extractCleanHsCode,
+  inferSupplyTypeFromHsnAndCompany,
   lookupHsnByCode,
   predictHsnLocally,
   resolveMlHsCode,
@@ -970,6 +972,7 @@ export function SalesInvoiceStudio({
   const [newItemOpeningQty, setNewItemOpeningQty] = useState("0");
   const [newItemRate, setNewItemRate] = useState("0");
   const [origItemHsn, setOrigItemHsn] = useState("");
+  const [origItemGstRate, setOrigItemGstRate] = useState("");
   const [enableStandardRates, setEnableStandardRates] = useState(false);
   const [newItemRatePeriods, setNewItemRatePeriods] = useState<
     Array<{ id: string; periodLabel: string; effectiveFrom: string; effectiveTo: string; rate: string }>
@@ -1397,16 +1400,27 @@ export function SalesInvoiceStudio({
     setNewItemSku("");
     setNewItemName(row?.description || "");
     setNewItemDesc("");
-    setNewItemHsn(row?.hsnCode || "8471");
+    const defaultUnder =
+      features.businessNature === "SERVICES"
+        ? "Services"
+        : features.goodsSubType === "MANUFACTURING"
+          ? "Finished Goods"
+          : "Trading Goods";
+    setNewItemUnder(defaultUnder);
+    const defaultHsn = row?.hsnCode || (features.businessNature === "SERVICES" ? "998314" : "8471");
+    setNewItemHsn(defaultHsn);
     setNewItemHsnDesc(row?.hsnDescription || "");
     setNewItemGstRate(row?.gstRate || "18");
-    setNewItemUnit(row?.unit || "pcs");
+    setNewItemUnit(features.businessNature === "SERVICES" ? "NOS" : row?.unit || "pcs");
     setNewItemRate(row?.rate || "0");
     setNewItemOpeningQty("0");
     setOrigItemHsn("");
+    setOrigItemGstRate("");
     setEnableStandardRates(false);
     setNewItemRatePeriods([]);
-    setNewItemEffectiveFrom(currentEntity?.books_beginning_from || "2026-04-01");
+    setNewItemEffectiveFrom(
+      currentEntity?.books_beginning_from || currentEntity?.financial_year_start || "2026-04-01"
+    );
     setShowNewStockItemModal(true);
   }
 
@@ -1417,6 +1431,7 @@ export function SalesInvoiceStudio({
     setNewItemDesc(it.description || "");
     setNewItemHsn(it.hsn_code || "8471");
     setOrigItemHsn(it.hsn_code || "8471");
+    setOrigItemGstRate(String(Number(it.gst_rate || 18)));
     setNewItemHsnDesc(it.description || "");
     setNewItemGstRate(String(Number(it.gst_rate || 18)));
     setNewItemUnit(it.unit || "pcs");
@@ -1487,6 +1502,7 @@ export function SalesInvoiceStudio({
     const baseRate = String(effectiveRateEntry.rate ?? Number(it.avg_cost || 0));
     const resolvedHsn = extractCleanHsCode(effectiveHsnEntry.hsnCode || it.hsn_code || "8471") || "8471";
     const resolvedGst = String(effectiveGstEntry.gstRate ?? Number(it.gst_rate || 18));
+    const resolvedSupplyType = inferSupplyTypeFromHsnAndCompany(resolvedHsn, features);
     const duty =
       itemCustomDutyMap[it.name]?.rate ??
       String(suggestCustomDutyRateByHsn(resolvedHsn, it.name).rate);
@@ -1495,6 +1511,7 @@ export function SalesInvoiceStudio({
       extraDescription: it.description || "",
       hsnCode: resolvedHsn,
       hsnDescription: it.description || it.name,
+      supplyType: resolvedSupplyType,
       manualHsn: false,
       unit: it.unit || "pcs",
       unitLocked: true,
@@ -2720,6 +2737,8 @@ export function SalesInvoiceStudio({
       distanceKm: Number(ewbDistanceKm) > 0 ? Math.round(Number(ewbDistanceKm)) : null,
       ewayBillNo: savedInvoice?.eway_bill_no || undefined,
       terms: termsText,
+      logoDataUrl: features.logoDataUrl || features.invoiceFormatConfig?.logoDataUrl || undefined,
+      logoPosition: features.invoiceFormatConfig?.logoPosition || "LEFT",
       signatureDataUrl: fmtShowSignature && sigDataUrl ? sigDataUrl : undefined,
       showHsnSummary: fmtShowHsnSummary,
       showBankDetails: fmtShowBankDetails,
@@ -3346,6 +3365,17 @@ export function SalesInvoiceStudio({
               ))}
             </select>
           </div>
+          {(() => {
+            const st = resolveGstRegistrationStatusForDate(features, effectiveDate || postingDate);
+            if (st === "SUSPENDED" || st === "CANCELLED") {
+              return (
+                <span className="rounded-lg border border-rose-300 bg-rose-50 px-2.5 py-1 text-[11px] font-bold text-rose-700">
+                  GST {st} on {effectiveDate || postingDate} (ITC / Tax Blocked)
+                </span>
+              );
+            }
+            return null;
+          })()}
           <span
             className={`rounded-full px-2.5 py-0.5 text-[11px] font-semibold ${
               isGstActive
@@ -7822,6 +7852,16 @@ export function SalesInvoiceStudio({
                               setNewItemHsnDesc(hsnHit.description);
                               setNewItemGstRate(String(hsnHit.gstRate));
                             }
+                            const inferredSupply = inferSupplyTypeFromHsnAndCompany(h, features);
+                            setNewItemUnder((prev) =>
+                              inferredSupply === "Services"
+                                ? "Services"
+                                : prev === "Services"
+                                  ? features.goodsSubType === "MANUFACTURING"
+                                    ? "Finished Goods"
+                                    : "Trading Goods"
+                                  : prev
+                            );
                             const duty = suggestCustomDutyRateByHsn(h, newItemName);
                             setNewItemCustomDutyRate(String(duty.rate));
                             setNewItemCustomDutyRule(duty.rule);
@@ -7837,10 +7877,29 @@ export function SalesInvoiceStudio({
                           className="col-span-2 rounded border border-slate-300 bg-white px-2 py-1.5"
                         />
                       </div>
-                      {editingStockItemId && newItemHsn.trim() !== origItemHsn.trim() && (
+                      <div className="text-[10px] font-semibold text-indigo-700 flex items-center justify-between">
+                        <span>
+                          Auto Classification:{" "}
+                          <strong className="uppercase">
+                            {inferSupplyTypeFromHsnAndCompany(newItemHsn, features)}
+                          </strong>{" "}
+                          {newItemHsn.trim().startsWith("99") ? "(SAC Ch.99)" : "(Goods HSN)"}
+                        </span>
+                        {!editingStockItemId && (
+                          <span className="font-mono text-slate-500">
+                            Initial Effective: {newItemEffectiveFrom} (Books Start)
+                          </span>
+                        )}
+                      </div>
+                      {editingStockItemId &&
+                        (newItemHsn.trim() !== origItemHsn.trim() ||
+                          newItemGstRate.trim() !== origItemGstRate.trim()) && (
                         <div className="rounded border border-amber-300 bg-amber-50 px-2.5 py-1.5 text-[11px] font-semibold text-amber-900 flex flex-wrap items-center justify-between gap-2">
                           <span>
-                            HSN Changed ({origItemHsn || "Old"} → {newItemHsn}) — Choose Effective From Date:
+                            {newItemHsn.trim() !== origItemHsn.trim()
+                              ? `HSN Changed (${origItemHsn || "Old"} → ${newItemHsn})`
+                              : `GST Rate Changed (${origItemGstRate || "Old"}% → ${newItemGstRate}%)`}{" "}
+                            — Effective From Date:
                           </span>
                           <input
                             type="date"

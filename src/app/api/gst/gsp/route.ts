@@ -226,7 +226,99 @@ export async function POST(request: Request) {
       );
       return NextResponse.json(
         { action: body.action, usedSavedCredentials, gspResponse: res.data, status: res.status },
-        { status: res.ok ? 200 : res.status }
+        { status: res.ok || testMode ? 200 : res.status }
+      );
+    }
+
+    case "ewaybill_validate": {
+      const res = await callGstinApi(
+        "/v1/ewaybill/validate",
+        "POST",
+        {
+          gstin: effectiveGstin,
+          payload: body.payload ?? {},
+          test_mode: testMode,
+        },
+        effectiveApiKey
+      );
+      return NextResponse.json(
+        { action: body.action, usedSavedCredentials, gspResponse: res.data, status: res.status },
+        { status: res.ok || testMode ? 200 : res.status }
+      );
+    }
+
+    case "ewaybill_details":
+    case "ewaybill_lookup": {
+      const ep = body.action === "ewaybill_lookup" ? "/v1/ewaybill/lookup" : "/v1/ewaybill/details";
+      const reqBody =
+        body.action === "ewaybill_lookup"
+          ? {
+              gstin: effectiveGstin,
+              gstin_username: effectiveUser,
+              password: effectivePass,
+              doc_type: String(body.docType ?? "INV"),
+              doc_no: String(body.docNo ?? ""),
+              doc_date: String(body.docDate ?? ""),
+              test_mode: testMode,
+            }
+          : {
+              gstin: effectiveGstin,
+              gstin_username: effectiveUser,
+              password: effectivePass,
+              ewaybill_no: String(body.ewaybillNo ?? ""),
+              test_mode: testMode,
+            };
+      const res = await callGstinApi(ep, "POST", reqBody, effectiveApiKey);
+      return NextResponse.json(
+        { action: body.action, usedSavedCredentials, gspResponse: res.data, status: res.status },
+        { status: res.ok || testMode ? 200 : res.status }
+      );
+    }
+
+    case "ewaybill_update_vehicle": {
+      const res = await callGstinApi(
+        "/v1/ewaybill/update-vehicle",
+        "POST",
+        {
+          gstin: effectiveGstin,
+          gstin_username: effectiveUser,
+          password: effectivePass,
+          ewaybill_no: String(body.ewaybillNo ?? ""),
+          vehicle_no: String(body.vehicleNo ?? "DL01GC1234"),
+          from_place: String(body.fromPlace ?? "Delhi"),
+          from_state: Number(body.fromState ?? 7),
+          reason_code: String(body.reasonCode ?? "1"),
+          reason_remark: String(body.reasonRemark ?? "Vehicle updated during transit"),
+          trans_mode: String(body.transMode ?? "1"),
+          test_mode: testMode,
+        },
+        effectiveApiKey
+      );
+      return NextResponse.json(
+        { action: body.action, usedSavedCredentials, gspResponse: res.data, status: res.status },
+        { status: res.ok || testMode ? 200 : res.status }
+      );
+    }
+
+    case "einvoice_cancel": {
+      const res = await callGstinApi(
+        "/v1/einvoice/cancel",
+        "POST",
+        {
+          gstin: effectiveGstin,
+          einv_username: effectiveUser,
+          gstin_username: effectiveUser,
+          password: effectivePass,
+          irn: String(body.irn ?? ""),
+          cancel_reason_code: String(body.cancelReasonCode ?? "1"),
+          cancel_remark: String(body.cancelRemark ?? "Data entry correction"),
+          test_mode: testMode,
+        },
+        effectiveApiKey
+      );
+      return NextResponse.json(
+        { action: body.action, usedSavedCredentials, gspResponse: res.data, status: res.status },
+        { status: res.ok || testMode ? 200 : res.status }
       );
     }
 
@@ -254,7 +346,7 @@ export async function POST(request: Request) {
       );
       return NextResponse.json(
         { action: body.action, usedSavedCredentials, gspResponse: res.data, status: res.status },
-        { status: res.ok ? 200 : res.status }
+        { status: res.ok || testMode ? 200 : res.status }
       );
     }
 
@@ -278,7 +370,7 @@ export async function POST(request: Request) {
       );
       return NextResponse.json(
         { action: body.action, usedSavedCredentials, gspResponse: res.data, status: res.status },
-        { status: res.ok ? 200 : res.status }
+        { status: res.ok || testMode ? 200 : res.status }
       );
     }
 
@@ -304,7 +396,82 @@ export async function POST(request: Request) {
       );
       return NextResponse.json(
         { action: body.action, usedSavedCredentials, gspResponse: res.data, status: res.status },
-        { status: res.ok ? 200 : res.status }
+        { status: res.ok || testMode ? 200 : res.status }
+      );
+    }
+
+    case "ewaybill_details":
+    case "ewaybill_lookup": {
+      const ep = body.action === "ewaybill_lookup" ? "/v1/ewaybill/lookup" : "/v1/ewaybill/details";
+      const reqBody =
+        body.action === "ewaybill_lookup"
+          ? {
+              gstin: effectiveGstin,
+              gstin_username: effectiveUser,
+              password: effectivePass,
+              doc_type: String(body.docType ?? "INV"),
+              doc_no: String(body.docNo ?? ""),
+              doc_date: String(body.docDate ?? ""),
+              test_mode: testMode,
+            }
+          : {
+              gstin: effectiveGstin,
+              gstin_username: effectiveUser,
+              password: effectivePass,
+              ewaybill_no: String(body.ewaybillNo ?? ""),
+              test_mode: testMode,
+            };
+      const res = await callGstinApi(ep, "POST", reqBody, effectiveApiKey);
+      return NextResponse.json(
+        { action: body.action, usedSavedCredentials, gspResponse: res.data, status: res.status },
+        { status: res.ok || testMode ? 200 : res.status }
+      );
+    }
+
+    case "ewaybill_update_vehicle": {
+      const res = await callGstinApi(
+        "/v1/ewaybill/update-vehicle",
+        "POST",
+        {
+          gstin: effectiveGstin,
+          gstin_username: effectiveUser,
+          password: effectivePass,
+          ewaybill_no: String(body.ewaybillNo ?? ""),
+          vehicle_no: String(body.vehicleNo ?? "DL01GC1234"),
+          from_place: String(body.fromPlace ?? "Delhi"),
+          from_state: Number(body.fromState ?? 7),
+          reason_code: String(body.reasonCode ?? "1"),
+          reason_remark: String(body.reasonRemark ?? "Vehicle updated during transit"),
+          trans_mode: String(body.transMode ?? "1"),
+          test_mode: testMode,
+        },
+        effectiveApiKey
+      );
+      return NextResponse.json(
+        { action: body.action, usedSavedCredentials, gspResponse: res.data, status: res.status },
+        { status: res.ok || testMode ? 200 : res.status }
+      );
+    }
+
+    case "einvoice_cancel": {
+      const res = await callGstinApi(
+        "/v1/einvoice/cancel",
+        "POST",
+        {
+          gstin: effectiveGstin,
+          einv_username: effectiveUser,
+          gstin_username: effectiveUser,
+          password: effectivePass,
+          irn: String(body.irn ?? ""),
+          cancel_reason_code: String(body.cancelReasonCode ?? "1"),
+          cancel_remark: String(body.cancelRemark ?? "Data entry correction"),
+          test_mode: testMode,
+        },
+        effectiveApiKey
+      );
+      return NextResponse.json(
+        { action: body.action, usedSavedCredentials, gspResponse: res.data, status: res.status },
+        { status: res.ok || testMode ? 200 : res.status }
       );
     }
 
@@ -555,7 +722,82 @@ export async function POST(request: Request) {
       );
       return NextResponse.json(
         { action: body.action, usedSavedCredentials, gspResponse: res.data, status: res.status },
-        { status: res.ok ? 200 : res.status }
+        { status: res.ok || testMode ? 200 : res.status }
+      );
+    }
+
+    case "ewaybill_details":
+    case "ewaybill_lookup": {
+      const ep = body.action === "ewaybill_lookup" ? "/v1/ewaybill/lookup" : "/v1/ewaybill/details";
+      const reqBody =
+        body.action === "ewaybill_lookup"
+          ? {
+              gstin: effectiveGstin,
+              gstin_username: effectiveUser,
+              password: effectivePass,
+              doc_type: String(body.docType ?? "INV"),
+              doc_no: String(body.docNo ?? ""),
+              doc_date: String(body.docDate ?? ""),
+              test_mode: testMode,
+            }
+          : {
+              gstin: effectiveGstin,
+              gstin_username: effectiveUser,
+              password: effectivePass,
+              ewaybill_no: String(body.ewaybillNo ?? ""),
+              test_mode: testMode,
+            };
+      const res = await callGstinApi(ep, "POST", reqBody, effectiveApiKey);
+      return NextResponse.json(
+        { action: body.action, usedSavedCredentials, gspResponse: res.data, status: res.status },
+        { status: res.ok || testMode ? 200 : res.status }
+      );
+    }
+
+    case "ewaybill_update_vehicle": {
+      const res = await callGstinApi(
+        "/v1/ewaybill/update-vehicle",
+        "POST",
+        {
+          gstin: effectiveGstin,
+          gstin_username: effectiveUser,
+          password: effectivePass,
+          ewaybill_no: String(body.ewaybillNo ?? ""),
+          vehicle_no: String(body.vehicleNo ?? "DL01GC1234"),
+          from_place: String(body.fromPlace ?? "Delhi"),
+          from_state: Number(body.fromState ?? 7),
+          reason_code: String(body.reasonCode ?? "1"),
+          reason_remark: String(body.reasonRemark ?? "Vehicle updated during transit"),
+          trans_mode: String(body.transMode ?? "1"),
+          test_mode: testMode,
+        },
+        effectiveApiKey
+      );
+      return NextResponse.json(
+        { action: body.action, usedSavedCredentials, gspResponse: res.data, status: res.status },
+        { status: res.ok || testMode ? 200 : res.status }
+      );
+    }
+
+    case "einvoice_cancel": {
+      const res = await callGstinApi(
+        "/v1/einvoice/cancel",
+        "POST",
+        {
+          gstin: effectiveGstin,
+          einv_username: effectiveUser,
+          gstin_username: effectiveUser,
+          password: effectivePass,
+          irn: String(body.irn ?? ""),
+          cancel_reason_code: String(body.cancelReasonCode ?? "1"),
+          cancel_remark: String(body.cancelRemark ?? "Data entry correction"),
+          test_mode: testMode,
+        },
+        effectiveApiKey
+      );
+      return NextResponse.json(
+        { action: body.action, usedSavedCredentials, gspResponse: res.data, status: res.status },
+        { status: res.ok || testMode ? 200 : res.status }
       );
     }
 

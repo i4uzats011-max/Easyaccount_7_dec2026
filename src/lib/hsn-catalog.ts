@@ -133,6 +133,13 @@ export const HSN_CORPUS: HsnCatalogEntry[] = [
     keywords: ["paper", "notebook", "stationery", "register", "diary", "folder", "printing", "file"],
   },
   {
+    hsn: "9609",
+    description: "Wooden Pencils, Lead Pencils, Crayons, Chalks & Drawing Stationery",
+    gstRate: 12,
+    type: "GOODS",
+    keywords: ["pencil", "pencils", "crayon", "chalk", "lead", "eraser", "drawing"],
+  },
+  {
     hsn: "9403",
     description: "Office Furniture, Desks, Chairs, Cupboards & Wooden Fixtures",
     gstRate: 18,
@@ -331,8 +338,41 @@ const HSN_CHAPTER_DESCRIPTIONS: Record<string, { description: string; gstRate: n
   "87": { description: "Motor Vehicles, Auto Parts & Accessories", gstRate: 28, type: "GOODS" },
   "90": { description: "Optical, Measuring, Medical & Surgical Instruments", gstRate: 18, type: "GOODS" },
   "94": { description: "Furniture, Door Parts, Prefab Buildings & Lamps/Lighting", gstRate: 18, type: "GOODS" },
+  "96": { description: "Miscellaneous Manufactured Articles (Pencils, Pens, Brushes, Buttons)", gstRate: 12, type: "GOODS" },
   "99": { description: "Services (Consulting, IT, Freight, Agency & Job Work)", gstRate: 18, type: "SERVICES" },
 };
+
+export function isHsnServiceCode(rawCode?: string | null): boolean {
+  const digits = extractCleanHsCode(rawCode);
+  return digits.startsWith("99");
+}
+
+/**
+ * Automatically infers "Goods" vs "Services" from HSN/SAC code first (Chapter 99 = SAC Services,
+ * Chapter 01-98 e.g. 9609 Pencil = Goods), falling back to Company Profile orientation.
+ */
+export function inferSupplyTypeFromHsnAndCompany(
+  hsnCode?: string | null,
+  companyProfile?: { businessNature?: "GOODS" | "SERVICES" | "MIXED"; mixedGoodsPct?: number; mixedServicePct?: number } | null
+): "Goods" | "Services" {
+  const digits = extractCleanHsCode(hsnCode);
+  if (digits.length >= 2) {
+    if (digits.startsWith("99")) return "Services";
+    const corpusHit = HSN_CORPUS.find(
+      (e) => digits.startsWith(extractCleanHsCode(e.hsn)) || extractCleanHsCode(e.hsn) === digits
+    );
+    if (corpusHit) return corpusHit.type === "SERVICES" ? "Services" : "Goods";
+    const ch = Number(digits.slice(0, 2));
+    if (ch >= 1 && ch <= 98) return "Goods";
+  }
+  if (companyProfile?.businessNature === "SERVICES") return "Services";
+  if (companyProfile?.businessNature === "MIXED") {
+    return Number(companyProfile.mixedServicePct ?? 50) > Number(companyProfile.mixedGoodsPct ?? 50)
+      ? "Services"
+      : "Goods";
+  }
+  return "Goods";
+}
 
 /**
  * Instant client/server lookup of HSN / SAC Description + default GST Rate from entered code (0 API calls).

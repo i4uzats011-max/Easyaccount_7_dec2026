@@ -68,6 +68,7 @@ import { GstSmartInput } from "./GstSmartInput";
 import { GstSmartPasteBox } from "./GstSmartPasteBox";
 import { GstWorkspacePanel, type GstSection } from "./GstWorkspacePanel";
 import { IncomeTaxWorkspacePanel, type ItTab } from "./IncomeTaxWorkspacePanel";
+import { InvoiceDesignerPanel } from "./InvoiceDesignerPanel";
 import { LiveVouchersFeed } from "./LiveVouchersFeed";
 import { PayrollHrPanel, type PayrollTab } from "./PayrollHrPanel";
 import { SalesInvoiceStudio } from "./SalesInvoiceStudio";
@@ -100,6 +101,7 @@ type TabId =
   | "stock_costing"
   | "accounting"
   | "master_ledger"
+  | "invoice_design"
   | "entities"
   | "manufacturing"
   | "gst"
@@ -325,6 +327,8 @@ export function SapErpApp({ initialData, initialSealedVouchers }: Props) {
   const [aiAnswer, setAiAnswer] = useState<string | null>(null);
   const [showGatewaySearch, setShowGatewaySearch] = useState(false);
   const [gatewayQuery, setGatewayQuery] = useState("");
+  const [showEditLogModal, setShowEditLogModal] = useState(false);
+  const [editLogTargetVoucher, setEditLogTargetVoucher] = useState<Voucher | null>(null);
 
   const entities = useMemo(() => data.workspace?.entities ?? [], [data.workspace]);
   const entityMap = useMemo(() => new Map(entities.map((e) => [e.id, e])), [entities]);
@@ -1113,6 +1117,7 @@ export function SapErpApp({ initialData, initialSealedVouchers }: Props) {
         { id: "sales_list", label: "Sales Invoices", icon: Receipt },
         { id: "purchases_list", label: "Purchase Bills", icon: ShoppingBag },
         { id: "bank", label: "Cash & Bank", icon: Wallet },
+        { id: "invoice_design", label: "Invoice Design & Logo", icon: Sparkles },
       ],
     },
     {
@@ -1151,13 +1156,26 @@ export function SapErpApp({ initialData, initialSealedVouchers }: Props) {
     []
   );
 
-  // Global Tally/SAP Keyboard Shortcuts (Alt+G Go-To, F5 Sales, F9 Purchase, F7 Journal, Esc)
+  // Global Tally/SAP Keyboard Shortcuts (Alt+G Go-To, Alt+Q Voucher Edit Log, F5 Sales, F9 Purchase, F7 Journal, Esc)
   useEffect(() => {
     function onGlobalKeyDown(e: KeyboardEvent) {
       if (e.altKey && e.key.toLowerCase() === "g") {
         e.preventDefault();
         setGatewayQuery("");
         setShowGatewaySearch((v) => !v);
+        return;
+      }
+      if (e.altKey && e.key.toLowerCase() === "q") {
+        e.preventDefault();
+        const target = alteringVoucher ?? selectedVoucher ?? data.workspace?.vouchers[0] ?? null;
+        if (target) {
+          setEditLogTargetVoucher(target);
+          setShowEditLogModal(true);
+        }
+        return;
+      }
+      if (e.key === "Escape" && showEditLogModal) {
+        setShowEditLogModal(false);
         return;
       }
       if (e.key === "Escape" && showGatewaySearch) {
@@ -1180,7 +1198,7 @@ export function SapErpApp({ initialData, initialSealedVouchers }: Props) {
     }
     window.addEventListener("keydown", onGlobalKeyDown);
     return () => window.removeEventListener("keydown", onGlobalKeyDown);
-  }, [activeTab, showGatewaySearch, openCreateInvoice]);
+  }, [activeTab, showGatewaySearch, showEditLogModal, alteringVoucher, selectedVoucher, data.workspace, openCreateInvoice]);
 
   if (!data.activeTenant) {
     return (
@@ -1568,9 +1586,8 @@ export function SapErpApp({ initialData, initialSealedVouchers }: Props) {
                 const active = activeTab === item.id;
                 const subMenus: Record<string, Array<{ key: string; label: string; run: () => void; activeSub: boolean }>> = {
                   gst: [
-                    { key: "returns", label: "GST Return Filing (1/2/3B)", run: () => setGstSubSection("returns"), activeSub: gstSubSection === "returns" },
-                    { key: "reconciliation", label: "Return Recon (1 / 1A / 2A / 2B / 3B)", run: () => setGstSubSection("reconciliation"), activeSub: gstSubSection === "reconciliation" },
-                    { key: "ledgers", label: "Ledger Recon (Credit/Cash)", run: () => setGstSubSection("ledgers"), activeSub: gstSubSection === "ledgers" },
+                    { key: "returns", label: "Return Filing (M / Q / Annual / IMS)", run: () => setGstSubSection("returns"), activeSub: gstSubSection === "returns" },
+                    { key: "reconciliation", label: "GST Reconciliation (Returns & Ledgers)", run: () => setGstSubSection("reconciliation" as const), activeSub: gstSubSection === "reconciliation" || gstSubSection === "ledgers" },
                     { key: "computation", label: "GST Computation", run: () => setGstSubSection("computation"), activeSub: gstSubSection === "computation" },
                     { key: "eway", label: "E-Way Bill", run: () => setGstSubSection("eway"), activeSub: gstSubSection === "eway" },
                     { key: "einvoice", label: "E-Invoicing (IRN)", run: () => setGstSubSection("einvoice"), activeSub: gstSubSection === "einvoice" },
@@ -2197,10 +2214,23 @@ export function SapErpApp({ initialData, initialSealedVouchers }: Props) {
                           <td className="py-2.5 px-4 text-right font-mono font-bold text-slate-900">
                             ₹{fmt(Number(v.total_amount))}
                           </td>
-                          <td className="py-2.5 px-4 text-right">
+                          <td className="py-2.5 px-4 text-right space-x-1 whitespace-nowrap">
                             <button
                               type="button"
                               onClick={() => {
+                                setSelectedVoucher(v);
+                                setEditLogTargetVoucher(v);
+                                setShowEditLogModal(true);
+                              }}
+                              title="View Audit Trail & Edit Log (Alt+Q)"
+                              className="rounded border border-indigo-200 bg-indigo-50 px-2 py-1 font-semibold text-[#4c3cce] hover:bg-indigo-100"
+                            >
+                              Alt+Q Log
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setSelectedVoucher(v);
                                 setVoucherEntityId(v.entity_id);
                                 setVoucherType(v.voucher_type === "PURCHASE" ? "PURCHASE" : "SALES");
                                 setAlteringVoucher(v);
@@ -3676,6 +3706,18 @@ export function SapErpApp({ initialData, initialSealedVouchers }: Props) {
             </div>
           )}
 
+          {activeTab === "invoice_design" && (
+            <InvoiceDesignerPanel
+              tenantId={data.activeTenant.id}
+              entities={entities}
+              selectedEntityId={voucherEntityId}
+              onSelectEntityId={setVoucherEntityId}
+              onReloadWorkspace={reloadWorkspace}
+              onStatus={setStatusBanner}
+              onError={setErrorBanner}
+            />
+          )}
+
           {activeTab === "developer" && (
             <DeveloperPortalPanel
               tenantId={data.activeTenant.id}
@@ -3701,6 +3743,92 @@ export function SapErpApp({ initialData, initialSealedVouchers }: Props) {
           )}
         </main>
       </div>
+
+      {/* Alt+Q Selected Voucher Audit Trail & Edit Log Modal */}
+      {showEditLogModal && editLogTargetVoucher && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 p-4"
+          onClick={() => setShowEditLogModal(false)}
+        >
+          <div
+            className="w-full max-w-2xl rounded-2xl border border-slate-200 bg-white shadow-2xl overflow-hidden text-xs"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-center justify-between bg-[#4c3cce] px-4 py-3 text-white">
+              <div>
+                <div className="font-bold text-sm">
+                  MCA Rule 11(g) Audit Trail &amp; Edit Log — {editLogTargetVoucher.voucher_number} (Alt+Q)
+                </div>
+                <div className="text-[11px] opacity-90">
+                  {editLogTargetVoucher.voucher_type} • Party: {editLogTargetVoucher.party_name || "Cash"} • Posting:{" "}
+                  {editLogTargetVoucher.posting_date}
+                </div>
+              </div>
+              <button type="button" onClick={() => setShowEditLogModal(false)} className="rounded p-1 hover:bg-white/20">
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+            <div className="p-4 space-y-3 max-h-[75vh] overflow-y-auto">
+              <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+                <div className="rounded-lg border border-slate-200 bg-slate-50 p-2.5">
+                  <div className="text-[10px] text-slate-500 uppercase">Status</div>
+                  <div className="font-bold text-slate-900">{editLogTargetVoucher.status}</div>
+                </div>
+                <div className="rounded-lg border border-slate-200 bg-slate-50 p-2.5">
+                  <div className="text-[10px] text-slate-500 uppercase">Created By</div>
+                  <div className="font-bold text-slate-900">{editLogTargetVoucher.created_by || "operator"}</div>
+                </div>
+                <div className="rounded-lg border border-slate-200 bg-slate-50 p-2.5">
+                  <div className="text-[10px] text-slate-500 uppercase">Timestamp</div>
+                  <div className="font-mono text-[11px] text-slate-900">
+                    {editLogTargetVoucher.created_at
+                      ? new Date(editLogTargetVoucher.created_at).toLocaleString("en-IN")
+                      : editLogTargetVoucher.posting_date}
+                  </div>
+                </div>
+                <div className="rounded-lg border border-indigo-200 bg-indigo-50 p-2.5">
+                  <div className="text-[10px] text-[#4c3cce] uppercase">Total Amount</div>
+                  <div className="font-mono font-bold text-[#4c3cce]">
+                    ₹{fmt(Number(editLogTargetVoucher.total_amount || 0))}
+                  </div>
+                </div>
+              </div>
+              <div className="rounded-lg border border-slate-200 bg-slate-50 p-3">
+                <div className="font-bold text-slate-700 mb-1">Narration &amp; Statutory Metadata</div>
+                <div className="text-slate-700">
+                  {editLogTargetVoucher.narration || "Standard double-entry voucher posting"}
+                </div>
+              </div>
+              <div className="rounded-lg border border-slate-200 overflow-hidden">
+                <table className="w-full text-left text-[11px]">
+                  <thead className="bg-slate-100 text-slate-600 uppercase text-[10px]">
+                    <tr>
+                      <th className="px-3 py-2">GL / Description</th>
+                      <th className="px-3 py-2">HSN/SAC</th>
+                      <th className="px-3 py-2 text-right">GST %</th>
+                      <th className="px-3 py-2 text-right">Debit ₹</th>
+                      <th className="px-3 py-2 text-right">Credit ₹</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100 font-mono">
+                    {(data.workspace?.journalLines ?? [])
+                      .filter((l) => l.voucher_id === editLogTargetVoucher.id)
+                      .map((l) => (
+                        <tr key={l.id}>
+                          <td className="px-3 py-1.5 font-sans text-slate-800">{l.description || "Ledger Entry"}</td>
+                          <td className="px-3 py-1.5 text-[#4c3cce]">{l.hsn_code || "—"}</td>
+                          <td className="px-3 py-1.5 text-right">{Number(l.gst_rate || 0)}%</td>
+                          <td className="px-3 py-1.5 text-right">{fmt(Number(l.debit || 0))}</td>
+                          <td className="px-3 py-1.5 text-right">{fmt(Number(l.credit || 0))}</td>
+                        </tr>
+                      ))}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* Tally Alt+G / SAP Command Palette Modal */}
       {showGatewaySearch && (
@@ -3739,6 +3867,7 @@ export function SapErpApp({ initialData, initialSealedVouchers }: Props) {
                 { label: "Master Combined Ledger, Balance Sheet & P&L", group: "Reports", run: () => setActiveTab("master_ledger") },
                 { label: "GST Compliances (Return File, R1/Ledger Recon, E-Way Bill, E-Invoice)", group: "GST", run: () => setActiveTab("gst") },
                 { label: "Income Tax, Balance Sheet, Form 3CD & TDS/TCS", group: "Income Tax", run: () => setActiveTab("statutory") },
+                { label: "Invoice Design, Header Logo & Signature Studio", group: "Invoice Format", run: () => setActiveTab("invoice_design") },
                 { label: "Companies, Master Profile History & F11 Feature Toggles", group: "Setup", run: () => setActiveTab("entities") },
                 { label: "Employees, Attendance, Payroll & EPFO ECR / ESIC", group: "Opt-In Module", run: () => setActiveTab("payroll") },
                 { label: "BOM, Job Work (ITC-04), Costing & Budgets", group: "Opt-In Module", run: () => setActiveTab("manufacturing") },

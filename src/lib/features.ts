@@ -17,6 +17,8 @@ export interface InvoiceFormatConfig {
   showSignature?: boolean;
   headerSubTitle?: string;
   footerDeclaration?: string;
+  logoDataUrl?: string;
+  logoPosition?: "LEFT" | "CENTER" | "RIGHT";
 }
 
 export interface StatutoryPayrollConfig {
@@ -69,6 +71,26 @@ export interface CustomInvoiceTemplateConfig {
   showSignature?: boolean;
 }
 
+export type GstRegistrationStatus = "ACTIVE" | "SUSPENDED" | "CANCELLED";
+
+export interface GstStatusHistoryEntry {
+  effectiveFrom: string;
+  effectiveTo?: string;
+  status: GstRegistrationStatus;
+  reason?: string;
+}
+
+export type BusinessNatureType = "GOODS" | "SERVICES" | "MIXED";
+export type GoodsSubType = "MANUFACTURING" | "TRADING" | "WHOLESALER" | "RETAIL_SHOP" | "DISTRIBUTOR";
+
+export interface GstFilingHistoryEntry {
+  effectiveFrom: string;
+  effectiveTo?: string;
+  frequency: "MONTHLY" | "QUARTERLY" | "COMPOSITION";
+  scheme: GstTaxpayerProfileType;
+  note?: string;
+}
+
 export interface EntityFeatureFlags {
   gst: boolean;
   ewayBill: boolean;
@@ -87,11 +109,18 @@ export interface EntityFeatureFlags {
   payroll: boolean;
   legalName?: string;
   primaryCurrency?: CurrencySpec;
+  logoDataUrl?: string;
   signatureDataUrl?: string;
   invoiceFormatConfig?: InvoiceFormatConfig;
   customInvoiceTemplates?: CustomInvoiceTemplateConfig[];
   payrollConfig?: StatutoryPayrollConfig;
   gstTaxpayerProfile?: GstTaxpayerProfileType;
+  gstFilingHistory?: GstFilingHistoryEntry[];
+  gstStatusHistory?: GstStatusHistoryEntry[];
+  businessNature?: BusinessNatureType;
+  mixedGoodsPct?: number;
+  mixedServicePct?: number;
+  goodsSubType?: GoodsSubType;
   masterProfileHistory?: MasterProfileHistoryEntry[];
 }
 
@@ -130,6 +159,46 @@ export function parseEntityFeatures(
         ? parsed.primaryCurrency
         : DEFAULT_PRIMARY_CURRENCY,
   };
+}
+
+/**
+ * Resolves company GST registration status (ACTIVE | SUSPENDED | CANCELLED) for any given date.
+ */
+export function resolveGstRegistrationStatusForDate(
+  flags: EntityFeatureFlags,
+  dateStr: string
+): GstRegistrationStatus {
+  const list = flags.gstStatusHistory;
+  if (!Array.isArray(list) || list.length === 0) {
+    return flags.gst ? "ACTIVE" : "CANCELLED";
+  }
+  const d = (dateStr || "").slice(0, 10) || "9999-12-31";
+  const sorted = [...list].sort((a, b) => (a.effectiveFrom || "").localeCompare(b.effectiveFrom || ""));
+  let matched: GstStatusHistoryEntry | null = null;
+  for (const row of sorted) {
+    if ((!row.effectiveFrom || row.effectiveFrom <= d) && (!row.effectiveTo || row.effectiveTo >= d)) {
+      matched = row;
+    }
+  }
+  if (!matched && sorted.length > 0) {
+    const prior = sorted.filter((r) => !r.effectiveFrom || r.effectiveFrom <= d);
+    matched = prior.length > 0 ? prior[prior.length - 1] : sorted[0];
+  }
+  return matched?.status ?? (flags.gst ? "ACTIVE" : "CANCELLED");
+}
+
+/**
+ * Default Supply Type ("Goods" vs "Services") inherited from Company Business Orientation.
+ */
+export function getDefaultCompanySupplyType(flags?: EntityFeatureFlags | null): "Goods" | "Services" {
+  if (!flags) return "Goods";
+  if (flags.businessNature === "SERVICES") return "Services";
+  if (flags.businessNature === "MIXED") {
+    const g = Number(flags.mixedGoodsPct ?? 50);
+    const s = Number(flags.mixedServicePct ?? 50);
+    return s > g ? "Services" : "Goods";
+  }
+  return "Goods";
 }
 
 /**

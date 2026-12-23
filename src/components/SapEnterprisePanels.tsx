@@ -10,7 +10,16 @@ import type {
   ManufacturingOrder,
   PartyProfile,
 } from "@/db/schema";
-import { parseEntityFeatures, type EntityFeatureFlags, type GstTaxpayerProfileType } from "@/lib/features";
+import {
+  parseEntityFeatures,
+  type BusinessNatureType,
+  type EntityFeatureFlags,
+  type GoodsSubType,
+  type GstFilingHistoryEntry,
+  type GstRegistrationStatus,
+  type GstStatusHistoryEntry,
+  type GstTaxpayerProfileType,
+} from "@/lib/features";
 import { extractCleanHsCode, resolveMlHsCode } from "@/lib/hsn-catalog";
 import {
   parseHistoryArray,
@@ -2759,6 +2768,44 @@ export function EntityModulesConfigCard({
   const [taxpayerProfile, setTaxpayerProfile] = useState<GstTaxpayerProfileType>(
     initialFlags.gstTaxpayerProfile || "REGULAR"
   );
+  const [gstFilingHistory, setGstFilingHistory] = useState<GstFilingHistoryEntry[]>(
+    Array.isArray(initialFlags.gstFilingHistory) && initialFlags.gstFilingHistory.length > 0
+      ? initialFlags.gstFilingHistory
+      : [
+          {
+            effectiveFrom: entity.financial_year_start || "2026-04-01",
+            effectiveTo: entity.financial_year_end || "2027-03-31",
+            frequency:
+              initialFlags.gstTaxpayerProfile === "QRMP"
+                ? "QUARTERLY"
+                : initialFlags.gstTaxpayerProfile === "COMPOSITION"
+                  ? "COMPOSITION"
+                  : "MONTHLY",
+            scheme: initialFlags.gstTaxpayerProfile || "REGULAR",
+            note: "Initial FY GST Filing Schedule",
+          },
+        ]
+  );
+  const [businessNature, setBusinessNature] = useState<BusinessNatureType>(
+    initialFlags.businessNature || "GOODS"
+  );
+  const [mixedGoodsPct, setMixedGoodsPct] = useState<number>(initialFlags.mixedGoodsPct ?? 70);
+  const [mixedServicePct, setMixedServicePct] = useState<number>(initialFlags.mixedServicePct ?? 30);
+  const [goodsSubType, setGoodsSubType] = useState<GoodsSubType>(
+    initialFlags.goodsSubType || "TRADING"
+  );
+  const [gstStatusHistory, setGstStatusHistory] = useState<GstStatusHistoryEntry[]>(
+    Array.isArray(initialFlags.gstStatusHistory) && initialFlags.gstStatusHistory.length > 0
+      ? initialFlags.gstStatusHistory
+      : [
+          {
+            effectiveFrom: entity.books_beginning_from || entity.financial_year_start || "2026-04-01",
+            effectiveTo: "",
+            status: entity.is_gst_registered ? "ACTIVE" : "CANCELLED",
+            reason: "Initial GST Registration Status",
+          },
+        ]
+  );
   const [effectiveFrom, setEffectiveFrom] = useState(() => new Date().toISOString().slice(0, 10));
   const [showMasterHistory, setShowMasterHistory] = useState(false);
   const [gstin, setGstin] = useState(entity.gstin ?? "");
@@ -2782,6 +2829,12 @@ export function EntityModulesConfigCard({
         ...flags,
         legalName: legalName.trim(),
         gstTaxpayerProfile: taxpayerProfile,
+        gstFilingHistory,
+        gstStatusHistory,
+        businessNature,
+        mixedGoodsPct,
+        mixedServicePct,
+        goodsSubType,
         ...(override ?? {}),
       };
       setFlags(merged);
@@ -2934,6 +2987,77 @@ export function EntityModulesConfigCard({
         </div>
       )}
 
+      {/* Business Nature (Goods vs Services vs Mixed) for Smart Item Defaults */}
+      <div className="rounded-lg border border-indigo-500/30 bg-slate-900/90 p-2.5 space-y-2 text-xs">
+        <div className="font-semibold text-indigo-300 text-[11px]">
+          Business Orientation &amp; Default Item Classification (Goods / Services / Mixed)
+        </div>
+        <div className="grid grid-cols-1 sm:grid-cols-4 gap-2">
+          <div>
+            <label className="block text-[10px] text-slate-400 mb-0.5">Nature of Business</label>
+            <select
+              value={businessNature}
+              onChange={(e) => setBusinessNature(e.target.value as BusinessNatureType)}
+              className="w-full rounded border border-slate-700 bg-slate-950 px-2 py-1 text-white font-semibold"
+            >
+              <option value="GOODS">Goods Oriented (Default Goods)</option>
+              <option value="SERVICES">Service Oriented (Default SAC)</option>
+              <option value="MIXED">Mixed (Goods + Services)</option>
+            </select>
+          </div>
+          {businessNature !== "SERVICES" && (
+            <div>
+              <label className="block text-[10px] text-slate-400 mb-0.5">Goods Business Sub-Type</label>
+              <select
+                value={goodsSubType}
+                onChange={(e) => setGoodsSubType(e.target.value as GoodsSubType)}
+                className="w-full rounded border border-slate-700 bg-slate-950 px-2 py-1 text-white"
+              >
+                <option value="TRADING">Trading</option>
+                <option value="MANUFACTURING">Manufacturing</option>
+                <option value="WHOLESALER">Wholesaler</option>
+                <option value="RETAIL_SHOP">Retail Shop</option>
+                <option value="DISTRIBUTOR">Distributor</option>
+              </select>
+            </div>
+          )}
+          {businessNature === "MIXED" && (
+            <>
+              <div>
+                <label className="block text-[10px] text-slate-400 mb-0.5">Goods Mix %</label>
+                <input
+                  type="number"
+                  min={0}
+                  max={100}
+                  value={mixedGoodsPct}
+                  onChange={(e) => {
+                    const g = Math.max(0, Math.min(100, Number(e.target.value) || 0));
+                    setMixedGoodsPct(g);
+                    setMixedServicePct(100 - g);
+                  }}
+                  className="w-full rounded border border-slate-700 bg-slate-950 px-2 py-1 text-white font-mono"
+                />
+              </div>
+              <div>
+                <label className="block text-[10px] text-slate-400 mb-0.5">Services Mix %</label>
+                <input
+                  type="number"
+                  min={0}
+                  max={100}
+                  value={mixedServicePct}
+                  onChange={(e) => {
+                    const s = Math.max(0, Math.min(100, Number(e.target.value) || 0));
+                    setMixedServicePct(s);
+                    setMixedGoodsPct(100 - s);
+                  }}
+                  className="w-full rounded border border-slate-700 bg-slate-950 px-2 py-1 text-white font-mono"
+                />
+              </div>
+            </>
+          )}
+        </div>
+      </div>
+
       <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 text-xs pt-1">
         <div>
           <label className="block text-[10px] text-slate-400 mb-0.5">Financial Year Begins</label>
@@ -3006,12 +3130,217 @@ export function EntityModulesConfigCard({
             className="rounded border border-slate-700 bg-slate-900 px-2.5 py-1.5 text-white font-mono"
           />
           {flags.gst && (
-            <GstSmartInput
-              value={gstin}
-              onChange={(val) => setGstin(val)}
-              placeholder="Enter State+PAN -> auto 1Z/2Z+Check"
-              className="w-full rounded border border-emerald-500/30 bg-slate-900 px-2.5 py-1.5 text-white uppercase font-mono text-xs"
-            />
+            <div className="sm:col-span-2 space-y-2">
+              <GstSmartInput
+                value={gstin}
+                onChange={(val) => setGstin(val)}
+                placeholder="Enter State+PAN -> auto 1Z/2Z+Check"
+                className="w-full rounded border border-emerald-500/30 bg-slate-900 px-2.5 py-1.5 text-white uppercase font-mono text-xs"
+              />
+              {/* Editable Period-wise Monthly vs Quarterly GST Filing History */}
+              <div className="rounded-lg border border-emerald-500/30 bg-slate-900/90 p-2.5 space-y-2">
+                <div className="flex items-center justify-between">
+                  <span className="text-[11px] font-semibold text-emerald-300">
+                    Period-Wise GST Filing Profile History (Monthly / Quarterly / Composition)
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setGstFilingHistory((prev) => [
+                        ...prev,
+                        {
+                          effectiveFrom: effectiveFrom || "2026-10-01",
+                          effectiveTo: fyEnd || "2027-03-31",
+                          frequency: "MONTHLY",
+                          scheme: "REGULAR",
+                          note: "Switched Filing Frequency",
+                        },
+                      ])
+                    }
+                    className="rounded border border-emerald-400/40 bg-emerald-500/15 px-2 py-0.5 text-[10px] font-semibold text-emerald-200"
+                  >
+                    + Add Period Rule
+                  </button>
+                </div>
+                <div className="space-y-1.5">
+                  {gstFilingHistory.map((row, idx) => (
+                    <div key={idx} className="grid grid-cols-2 sm:grid-cols-5 gap-1.5 items-center text-[11px]">
+                      <input
+                        type="date"
+                        value={row.effectiveFrom}
+                        onChange={(e) =>
+                          setGstFilingHistory((prev) =>
+                            prev.map((r, i) => (i === idx ? { ...r, effectiveFrom: e.target.value } : r))
+                          )
+                        }
+                        className="rounded border border-slate-700 bg-slate-950 px-2 py-1 text-white font-mono"
+                      />
+                      <input
+                        type="date"
+                        value={row.effectiveTo || ""}
+                        onChange={(e) =>
+                          setGstFilingHistory((prev) =>
+                            prev.map((r, i) => (i === idx ? { ...r, effectiveTo: e.target.value } : r))
+                          )
+                        }
+                        className="rounded border border-slate-700 bg-slate-950 px-2 py-1 text-white font-mono"
+                      />
+                      <select
+                        value={row.frequency}
+                        onChange={(e) => {
+                          const freq = e.target.value as GstFilingHistoryEntry["frequency"];
+                          setGstFilingHistory((prev) =>
+                            prev.map((r, i) =>
+                              i === idx
+                                ? {
+                                    ...r,
+                                    frequency: freq,
+                                    scheme: freq === "QUARTERLY" ? "QRMP" : freq === "COMPOSITION" ? "COMPOSITION" : "REGULAR",
+                                  }
+                                : r
+                            )
+                          );
+                        }}
+                        className="rounded border border-slate-700 bg-slate-950 px-2 py-1 text-white font-semibold"
+                      >
+                        <option value="MONTHLY">Monthly Filer</option>
+                        <option value="QUARTERLY">Quarterly (QRMP)</option>
+                        <option value="COMPOSITION">Composition</option>
+                      </select>
+                      <select
+                        value={row.scheme}
+                        onChange={(e) =>
+                          setGstFilingHistory((prev) =>
+                            prev.map((r, i) =>
+                              i === idx ? { ...r, scheme: e.target.value as GstTaxpayerProfileType } : r
+                            )
+                          )
+                        }
+                        className="rounded border border-slate-700 bg-slate-950 px-2 py-1 text-white"
+                      >
+                        <option value="REGULAR">Regular</option>
+                        <option value="QRMP">QRMP</option>
+                        <option value="COMPOSITION">Composition</option>
+                        <option value="ECOM_OPERATOR">ECO</option>
+                        <option value="TDS_DEDUCTOR">TDS Deductor</option>
+                        <option value="ISD">ISD</option>
+                        <option value="NRTP">NRTP</option>
+                      </select>
+                      <div className="flex gap-1">
+                        <input
+                          value={row.note || ""}
+                          onChange={(e) =>
+                            setGstFilingHistory((prev) =>
+                              prev.map((r, i) => (i === idx ? { ...r, note: e.target.value } : r))
+                            )
+                          }
+                          placeholder="Note"
+                          className="w-full rounded border border-slate-700 bg-slate-950 px-2 py-1 text-white"
+                        />
+                        {gstFilingHistory.length > 1 && (
+                          <button
+                            type="button"
+                            onClick={() => setGstFilingHistory((prev) => prev.filter((_, i) => i !== idx))}
+                            className="rounded bg-rose-500/20 px-1.5 text-rose-300"
+                          >
+                            ✕
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              </div>
+
+              {/* GST Registration Status History (Active / Suspended / Cancelled) */}
+              <div className="rounded-lg border border-amber-500/30 bg-slate-900/90 p-2.5 space-y-2">
+                <div className="flex items-center justify-between">
+                  <span className="text-[11px] font-semibold text-amber-300">
+                    GST Registration Status History (Active / Suspended / Cancelled — Governs ITC Logic)
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setGstStatusHistory((prev) => [
+                        ...prev,
+                        {
+                          effectiveFrom: effectiveFrom || "2026-10-01",
+                          effectiveTo: "",
+                          status: "SUSPENDED",
+                          reason: "Temporary Suspension / Notice",
+                        },
+                      ])
+                    }
+                    className="rounded border border-amber-400/40 bg-amber-500/15 px-2 py-0.5 text-[10px] font-semibold text-amber-200"
+                  >
+                    + Add Status Event
+                  </button>
+                </div>
+                <div className="space-y-1.5">
+                  {gstStatusHistory.map((row, idx) => (
+                    <div key={idx} className="grid grid-cols-2 sm:grid-cols-4 gap-1.5 items-center text-[11px]">
+                      <input
+                        type="date"
+                        value={row.effectiveFrom}
+                        onChange={(e) =>
+                          setGstStatusHistory((prev) =>
+                            prev.map((r, i) => (i === idx ? { ...r, effectiveFrom: e.target.value } : r))
+                          )
+                        }
+                        className="rounded border border-slate-700 bg-slate-950 px-2 py-1 text-white font-mono"
+                      />
+                      <input
+                        type="date"
+                        value={row.effectiveTo || ""}
+                        onChange={(e) =>
+                          setGstStatusHistory((prev) =>
+                            prev.map((r, i) => (i === idx ? { ...r, effectiveTo: e.target.value } : r))
+                          )
+                        }
+                        title="Effective To (blank = ongoing)"
+                        className="rounded border border-slate-700 bg-slate-950 px-2 py-1 text-white font-mono"
+                      />
+                      <select
+                        value={row.status}
+                        onChange={(e) =>
+                          setGstStatusHistory((prev) =>
+                            prev.map((r, i) =>
+                              i === idx ? { ...r, status: e.target.value as GstRegistrationStatus } : r
+                            )
+                          )
+                        }
+                        className="rounded border border-slate-700 bg-slate-950 px-2 py-1 text-white font-semibold"
+                      >
+                        <option value="ACTIVE">ACTIVE (ITC Eligible)</option>
+                        <option value="SUSPENDED">SUSPENDED (Rule 21A — Blocked)</option>
+                        <option value="CANCELLED">CANCELLED (Sec 29 — Inactive)</option>
+                      </select>
+                      <div className="flex gap-1">
+                        <input
+                          value={row.reason || ""}
+                          onChange={(e) =>
+                            setGstStatusHistory((prev) =>
+                              prev.map((r, i) => (i === idx ? { ...r, reason: e.target.value } : r))
+                            )
+                          }
+                          placeholder="ARN / Notice Reason"
+                          className="w-full rounded border border-slate-700 bg-slate-950 px-2 py-1 text-white"
+                        />
+                        {gstStatusHistory.length > 1 && (
+                          <button
+                            type="button"
+                            onClick={() => setGstStatusHistory((prev) => prev.filter((_, i) => i !== idx))}
+                            className="rounded bg-rose-500/20 px-1.5 text-rose-300"
+                          >
+                            ✕
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            </div>
           )}
           {(flags.tds || flags.tcs) && (
             <input
