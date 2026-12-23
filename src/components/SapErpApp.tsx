@@ -1568,9 +1568,9 @@ export function SapErpApp({ initialData, initialSealedVouchers }: Props) {
                 const active = activeTab === item.id;
                 const subMenus: Record<string, Array<{ key: string; label: string; run: () => void; activeSub: boolean }>> = {
                   gst: [
-                    { key: "returns", label: "Filing (All Returns)", run: () => setGstSubSection("returns"), activeSub: gstSubSection === "returns" },
-                    { key: "reconciliation", label: "Return Reconciliation", run: () => setGstSubSection("reconciliation"), activeSub: gstSubSection === "reconciliation" },
-                    { key: "ledgers", label: "Ledger Reconciliation", run: () => setGstSubSection("ledgers"), activeSub: gstSubSection === "ledgers" },
+                    { key: "returns", label: "GST Return Filing (1/2/3B)", run: () => setGstSubSection("returns"), activeSub: gstSubSection === "returns" },
+                    { key: "reconciliation", label: "Return Recon (1 / 1A / 2A / 2B / 3B)", run: () => setGstSubSection("reconciliation"), activeSub: gstSubSection === "reconciliation" },
+                    { key: "ledgers", label: "Ledger Recon (Credit/Cash)", run: () => setGstSubSection("ledgers"), activeSub: gstSubSection === "ledgers" },
                     { key: "computation", label: "GST Computation", run: () => setGstSubSection("computation"), activeSub: gstSubSection === "computation" },
                     { key: "eway", label: "E-Way Bill", run: () => setGstSubSection("eway"), activeSub: gstSubSection === "eway" },
                     { key: "einvoice", label: "E-Invoicing (IRN)", run: () => setGstSubSection("einvoice"), activeSub: gstSubSection === "einvoice" },
