@@ -92,6 +92,11 @@ export function evaluateKnowledgeAndDesignGate(projectRoot = process.cwd()): Kno
   const regSuiteSrc = readRel(projectRoot, "src/components/RegulationAndComplianceSuite.tsx");
   const workerSrc = readRel(projectRoot, "deploy/vps-erp-dual-loop-worker.mjs");
   const e2eSimSrc = readRel(projectRoot, "deploy/vps-e2e-manual-entry-simulation.mjs");
+  const gstLibSrc = readRel(projectRoot, "src/lib/gst.ts");
+  const sheetImpSrc = readRel(projectRoot, "src/lib/boe-sheet-importer.ts");
+  const xlsxSrc = readRel(projectRoot, "src/lib/xlsx-reader.ts");
+  const sheetApiSrc = readRel(projectRoot, "src/app/api/accounting/sheet-import/route.ts");
+  const gstPanelSrc = readRel(projectRoot, "src/components/GstWorkspacePanel.tsx");
   const modExecSrc = readRel(projectRoot, "deploy/Modelfile.myaccount-erp-executor");
   const modVerSrc = readRel(projectRoot, "deploy/Modelfile.myaccount-erp-verifier");
   const logMd = readRel(projectRoot, "USER_INSTRUCTIONS_LOG.md");
@@ -654,6 +659,46 @@ export function evaluateKnowledgeAndDesignGate(projectRoot = process.cwd()): Kno
     targetFile: "src/components/SalesInvoiceStudio.tsx",
     ok: hasAll(studioSrc, [/e\.key === "Escape"[\s\S]*setInlineItemDropdownRowId\(null\)/, /e\.key === "Escape"[\s\S]*setPartyDropdownOpen\(false\)/]),
     detail: "Users can open, navigate (ArrowUp/ArrowDown/Enter), or dismiss (Escape/Blur) both pickers cleanly.",
+  });
+  pushCycle({
+    code: "FX-IMP-57",
+    pillar: "DOMAINS",
+    title: "Import Purchase Multi-Currency Series (pur_import) & Live Forex -> INR Row Breakdown",
+    targetFile: "src/components/SalesInvoiceStudio.tsx",
+    ok: hasAll(studioSrc, [/pur_import/, /Import Purchase \(Forex \/ BOE\)/, /r\.rateNum \* computed\.fxRate/, /r\.lineTotal \* computed\.fxRate/]) && /resolveProportionateAltQty/.test(unitConvSrc),
+    detail: "Purchase bills expose multi-currency selector (USD/EUR/GBP/CNY/AED) and show both Forex & INR equivalents per line.",
+  });
+  pushCycle({
+    code: "FX-HYD-58",
+    pillar: "TALLY",
+    title: "Full Altering Voucher & PATCH Persistence of Forex Rate, BOE No., Port & Assessable Value",
+    targetFile: "src/app/api/accounting/vouchers/route.ts",
+    ok: hasAll(vouchersApiSrc, [/currencyCode/, /exchangeRate/, /billOfLadingNo/, /assessableValue/]) && hasAll(studioSrc, [/setInvoiceExchangeRate\(String\(validFx\)\)/, /setBoeNumber\(alteringVoucher\.bill_of_entry_no/]),
+    detail: "Editing existing Import Purchases or Export Sales restores multi-currency rates, BOE/SB numbers, and Item pricing without double conversion.",
+  });
+  pushCycle({
+    code: "GST-EXP-59",
+    pillar: "DOMAINS",
+    title: "Export Sales (EXPWP/EXPWOP) Table 6A & GSTR-3B 3.1(b) + Import BOE 4(A)(1) IGST",
+    targetFile: "src/lib/gst.ts",
+    ok: hasAll(gstLibSrc, [/osup_zero/, /expWpayList/, /expWopayList/, /EXPWP/, /EXPWOP/]) && hasAll(gstPanelSrc, [/inImpgIgst/, /outZeroRatedTaxable/, /exp_typ/]),
+    detail: "Export sales route into GSTR-1 Table 6A & GSTR-3B 3.1(b) Zero-Rated; Import BOE IGST routes into IGST ITC 4(A)(1) rather than CGST/SGST.",
+  });
+  pushCycle({
+    code: "SHEET-IMP-60",
+    pillar: "SAP",
+    title: "Multi-Format BOE & Export Sheet Importer (Book1.xlsx, v1.xlsm, EWAY_BILL.json, CSV Templates)",
+    targetFile: "src/lib/boe-sheet-importer.ts",
+    ok: hasAll(sheetImpSrc, [/parseEwayBillJsonText/, /parseTabularSheetRows/, /generateEasySheetTemplateCsv/]) && hasAll(xlsxSrc, [/readXlsxWorkbookFromBuffer/]) && hasAll(sheetApiSrc, [/readXlsxWorkbookFromBuffer/, /parseTabularSheetRows/]),
+    detail: "Zero-dependency XLSX/XLSM/CSV/E-Way JSON importer parses Book1 compound quantities, USD->INR formulas, and Export 6A templates in 1 click.",
+  });
+  pushCycle({
+    code: "ITEM-MERGE-61",
+    pillar: "TALLY",
+    title: "Canonical Underscore Item Unification Across Master Catalog, Voucher Lines, XML & Sheets",
+    targetFile: "src/app/api/accounting/inventory/route.ts",
+    ok: hasAll(unitConvSrc, [/canonicalizeUnderscoreItemName/, /canonicalItemGroupKey/]) && hasAll(invApiSrc, [/merge_underscore_items/]) && hasAll(tallyImpSrc, [/canonicalizeUnderscoreItemName/]) && hasAll(sheetImpSrc, [/canonicalizeUnderscoreItemName/]),
+    detail: "Merges trailing/duplicate underscore variants (e.g. BEARING___, BIKE SWITCH____) into one unified name across both inventory_items and voucher_inventory_lines.",
   });
 
   const passCount = checks.filter((c) => c.status === "PASS").length;

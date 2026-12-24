@@ -146,12 +146,17 @@ function computeTaxSplit(v: Voucher, ownStateCode: string) {
 }
 
 function classifyOutwardSection(v: Voucher, ownStateCode: string): string {
-  if (v.gst_return_section) return v.gst_return_section;
+  const explicit = (v.gst_return_section || "").trim().toUpperCase();
+  if (explicit === "EXPWP" || explicit === "EXPWOP" || explicit === "EXP") return "EXP";
+  if (explicit) return explicit;
   const g = (v.party_gstin || "").trim().toUpperCase();
   if (v.voucher_type === "CREDIT_NOTE" || v.voucher_type === "DEBIT_NOTE") {
     return g ? "CDNR" : "CDNUR";
   }
-  if ((v.country_of_residence || "India").toLowerCase() !== "india" || (v.gst_registration_type || "").toLowerCase().includes("export")) {
+  if (
+    (v.country_of_residence || "India").toLowerCase() !== "india" ||
+    (v.gst_registration_type || "").toLowerCase().includes("export")
+  ) {
     return "EXP";
   }
   if (g) return "B2B";

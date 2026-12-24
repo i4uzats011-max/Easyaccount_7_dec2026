@@ -948,8 +948,18 @@ export async function PATCH(request: Request) {
     paymentTermsDays?: number;
     status?: "POSTED" | "DRAFT" | "CANCELLED" | "OPTIONAL";
     placeOfSupply?: string;
+    isImport?: boolean;
     billOfEntryNo?: string;
+    billOfEntryDate?: string;
     portCode?: string;
+    billOfLadingNo?: string;
+    billOfLadingDate?: string;
+    countryOfResidence?: string;
+    assessableValue?: number;
+    currencyCode?: string;
+    exchangeRate?: number;
+    forexAmount?: number;
+    gstRegistrationType?: string;
     isEligibleForItc?: boolean;
     gstReturnSection?: string;
     gstReconStatus?: string;
@@ -1070,11 +1080,29 @@ export async function PATCH(request: Request) {
     updates.status = body.status;
   }
   if (typeof body.placeOfSupply === "string") updates.place_of_supply = body.placeOfSupply.trim();
+  if (typeof body.isImport === "boolean") updates.is_import = body.isImport;
   if (typeof body.billOfEntryNo === "string") {
     updates.bill_of_entry_no = body.billOfEntryNo.trim();
     if (body.billOfEntryNo.trim()) updates.is_import = true;
   }
+  if (typeof body.billOfEntryDate === "string") updates.bill_of_entry_date = body.billOfEntryDate.trim();
   if (typeof body.portCode === "string") updates.port_code = body.portCode.trim().toUpperCase();
+  if (typeof body.billOfLadingNo === "string") updates.bill_of_lading_no = body.billOfLadingNo.trim();
+  if (typeof body.billOfLadingDate === "string") updates.bill_of_lading_date = body.billOfLadingDate.trim();
+  if (typeof body.countryOfResidence === "string") updates.country_of_residence = body.countryOfResidence.trim() || "India";
+  if (typeof body.gstRegistrationType === "string") updates.gst_registration_type = body.gstRegistrationType.trim();
+  if (typeof body.assessableValue === "number" && Number.isFinite(body.assessableValue)) {
+    updates.assessable_value = body.assessableValue.toFixed(2);
+  }
+  if (typeof body.currencyCode === "string" && body.currencyCode.trim()) {
+    updates.currency_code = body.currencyCode.trim().toUpperCase();
+  }
+  if (typeof body.exchangeRate === "number" && Number.isFinite(body.exchangeRate) && body.exchangeRate > 0) {
+    updates.exchange_rate = body.exchangeRate.toFixed(6);
+  }
+  if (typeof body.forexAmount === "number" && Number.isFinite(body.forexAmount)) {
+    updates.forex_amount = body.forexAmount.toFixed(4);
+  }
   if (typeof body.isEligibleForItc === "boolean") updates.is_eligible_for_itc = body.isEligibleForItc;
   if (typeof body.gstReturnSection === "string") updates.gst_return_section = body.gstReturnSection.trim();
   if (typeof body.gstReconStatus === "string") updates.gst_recon_status = body.gstReconStatus.trim();

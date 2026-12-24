@@ -323,23 +323,49 @@ export function GstWorkspacePanel({
     const inGst = purchaseVouchers.reduce((s, v) => s + Number(v.gst_amount || 0), 0);
 
     const ownState = (currentEntity?.gstin || currentEntity?.state_code || "07").slice(0, 2);
+    const isExp = (v: Voucher) => {
+      const sec = (v.gst_return_section || "").toUpperCase();
+      return (
+        sec === "EXPWP" ||
+        sec === "EXPWOP" ||
+        sec === "EXP" ||
+        (v.country_of_residence && !["", "india", "in"].includes(v.country_of_residence.trim().toLowerCase())) ||
+        (v.gst_registration_type || "").toLowerCase().includes("export")
+      );
+    };
     let outIgst = 0, outCgst = 0, outSgst = 0;
+    let outZeroRatedTaxable = 0, outZeroRatedIgst = 0, expWpayCount = 0, expWopayCount = 0;
     for (const v of salesVouchers) {
       const g = Number(v.gst_amount || 0);
+      const tx = Number(v.taxable_amount || 0);
       const pg = (v.party_gstin || "").trim();
-      if (pg.length >= 2 && pg.slice(0, 2) !== ownState) outIgst += g;
-      else {
+      if (isExp(v)) {
+        outZeroRatedTaxable += tx;
+        outZeroRatedIgst += g;
+        outIgst += g;
+        if (g > 0 || (v.gst_return_section || "").toUpperCase() === "EXPWP") expWpayCount += 1;
+        else expWopayCount += 1;
+      } else if (Number(v.igst_amount || 0) > 0 || (pg.length >= 2 && pg.slice(0, 2) !== ownState)) {
+        outIgst += g;
+      } else {
         outCgst += g / 2;
         outSgst += g / 2;
       }
     }
 
-    let inIgst = 0, inCgst = 0, inSgst = 0;
+    let inIgst = 0, inCgst = 0, inSgst = 0, inImpgTaxable = 0, inImpgIgst = 0, impgCount = 0;
     for (const v of purchaseVouchers) {
       const g = Number(v.gst_amount || 0);
+      const tx = Number(v.taxable_amount || 0);
       const pg = (v.party_gstin || "").trim();
-      if (pg.length >= 2 && pg.slice(0, 2) !== ownState) inIgst += g;
-      else {
+      if (v.is_import || Boolean(v.bill_of_entry_no) || (v.gst_return_section || "").toUpperCase() === "IMPG") {
+        inIgst += g;
+        inImpgIgst += g;
+        inImpgTaxable += tx;
+        impgCount += 1;
+      } else if (Number(v.igst_amount || 0) > 0 || (pg.length >= 2 && pg.slice(0, 2) !== ownState)) {
+        inIgst += g;
+      } else {
         inCgst += g / 2;
         inSgst += g / 2;
       }
@@ -380,7 +406,17 @@ export function GstWorkspacePanel({
     let itcServices = 0;
     let itcCapitalGoods = 0;
     let itcBlockedSuspended = 0;
-    const creditLedgerEntries = purchaseVouchers.map((v) => {
+    const creditLedgerEntries: Array<{
+      voucherNo: string;
+      date: string;
+      party: string;
+      category: "GOODS" | "SERVICES" | "CAPITAL_GOODS";
+      taxable: number;
+      gst: number;
+      statusOnDate: ReturnType<typeof resolveGstRegistrationStatusForDate>;
+      eligible: boolean;
+    }> = [];
+    for (const v of purchaseVouchers) {
       const narr = `${v.narration || ""} ${v.party_name || ""}`.toLowerCase();
       const hsnM = (v.narration || "").match(/hsn[:\s-]*(\d{4,8})/i);
       const vDate = (v.supplier_invoice_date || v.posting_date || "").slice(0, 10);
@@ -405,7 +441,7 @@ export function GstWorkspacePanel({
       } else {
         itcGoods += gAmt;
       }
-      return {
+      creditLedgerEntries.push({
         voucherNo: v.voucher_number,
         date: vDate,
         party: v.party_name || "Vendor",
@@ -414,8 +450,8 @@ export function GstWorkspacePanel({
         gst: gAmt,
         statusOnDate: vStatus,
         eligible,
-      };
-    });
+      });
+    }
 
     return {
       outTaxable,
@@ -423,11 +459,18 @@ export function GstWorkspacePanel({
       outIgst,
       outCgst,
       outSgst,
+      outZeroRatedTaxable,
+      outZeroRatedIgst,
+      expWpayCount,
+      expWopayCount,
       inTaxable,
       inGst,
       inIgst,
       inCgst,
       inSgst,
+      inImpgTaxable,
+      inImpgIgst,
+      impgCount,
       itcGoods,
       itcServices,
       itcCapitalGoods,
@@ -438,7 +481,8 @@ export function GstWorkspacePanel({
       cashCgst,
       cashSgst,
       b2bCount: salesVouchers.filter((v) => (v.party_gstin || "").trim().length === 15).length,
-      b2cCount: salesVouchers.length - salesVouchers.filter((v) => (v.party_gstin || "").trim().length === 15).length,
+      b2cCount: salesVouchers.filter((v) => (v.party_gstin || "").trim().length !== 15 && !isExp(v)).length,
+      exportCount: expWpayCount + expWopayCount,
       hsnSummary: Array.from(hsnMap.values()),
     };
   }, [salesVouchers, purchaseVouchers, currentEntity, entityFeatures]);
@@ -547,13 +591,38 @@ export function GstWorkspacePanel({
 
   const cleanBooksGstr1Json = useMemo(() => {
     const b2bMap = new Map<string, Array<{ inum: string; idt: string; val: number; txval: number; gst: number }>>();
+    const expWpay: Array<{ inum: string; idt: string; val: number; sbpcode: string; sbnum: string; txval: number; iamt: number }> = [];
+    const expWopay: Array<{ inum: string; idt: string; val: number; sbpcode: string; sbnum: string; txval: number; iamt: number }> = [];
     for (const v of salesVouchers) {
+      const sec = (v.gst_return_section || "").toUpperCase();
+      const isExp =
+        sec === "EXPWP" ||
+        sec === "EXPWOP" ||
+        sec === "EXP" ||
+        (v.country_of_residence && !["", "india", "in"].includes(v.country_of_residence.trim().toLowerCase())) ||
+        (v.gst_registration_type || "").toLowerCase().includes("export");
+      const idt = v.posting_date.split("-").reverse().join("-");
+      if (isExp) {
+        const gAmt = Number(v.gst_amount || 0);
+        const row = {
+          inum: v.voucher_number,
+          idt,
+          val: Number(v.total_amount || 0),
+          sbpcode: (v.port_code || "INNSA1").toUpperCase(),
+          sbnum: v.bill_of_lading_no || v.bill_of_entry_no || v.voucher_number,
+          txval: Number(v.taxable_amount || 0),
+          iamt: gAmt,
+        };
+        if (gAmt > 0 || sec === "EXPWP") expWpay.push(row);
+        else expWopay.push(row);
+        continue;
+      }
       const g = (v.party_gstin || "").trim().toUpperCase();
       if (g.length === 15) {
         const list = b2bMap.get(g) ?? [];
         list.push({
           inum: v.voucher_number,
-          idt: v.posting_date.split("-").reverse().join("-"),
+          idt,
           val: Number(v.total_amount || 0),
           txval: Number(v.taxable_amount || 0),
           gst: Number(v.gst_amount || 0),
@@ -567,8 +636,17 @@ export function GstWorkspacePanel({
       periodRange: { from: resolvedRange.from, to: resolvedRange.to },
       mode: iffMode ? "IFF_QUARTERLY" : "REGULAR_MONTHLY",
       b2b: Array.from(b2bMap.entries()).map(([ctin, inv]) => ({ ctin, inv })),
+      exp: [
+        ...(expWpay.length > 0 ? [{ exp_typ: "WPAY", inv: expWpay }] : []),
+        ...(expWopay.length > 0 ? [{ exp_typ: "WOPAY", inv: expWopay }] : []),
+      ],
       hsn: { data: compStats.hsnSummary },
-      summary: { outTaxable: compStats.outTaxable, outGst: compStats.outGst },
+      summary: {
+        outTaxable: compStats.outTaxable,
+        outGst: compStats.outGst,
+        zeroRatedExportsTaxable: compStats.outZeroRatedTaxable,
+        zeroRatedExportsIgst: compStats.outZeroRatedIgst,
+      },
     };
   }, [salesVouchers, currentEntity, retPeriod, resolvedRange.from, resolvedRange.to, iffMode, compStats]);
 
@@ -1070,7 +1148,9 @@ export function GstWorkspacePanel({
             <div className="rounded-xl border border-rose-200 bg-rose-50/60 p-3.5">
               <div className="text-[10px] font-bold text-rose-700 uppercase">GSTR-3B Table 3.1 Output</div>
               <div className="text-lg font-extrabold font-mono text-slate-900 mt-1">₹{fmt(compStats.outGst)}</div>
-              <div className="text-[10px] text-slate-600">Taxable ₹{fmt(compStats.outTaxable)}</div>
+              <div className="text-[10px] text-slate-600">
+                Taxable ₹{fmt(compStats.outTaxable)} • 3.1(b) Exports: ₹{fmt(compStats.outZeroRatedTaxable)}
+              </div>
             </div>
             <div className="rounded-xl border border-emerald-200 bg-emerald-50/60 p-3.5">
               <div className="text-[10px] font-bold text-emerald-700 uppercase">Eligible ITC (4A)</div>
@@ -1078,7 +1158,7 @@ export function GstWorkspacePanel({
                 ₹{fmt(compStats.itcGoods + compStats.itcServices + compStats.itcCapitalGoods)}
               </div>
               <div className="text-[10px] text-slate-600">
-                G: ₹{fmt(compStats.itcGoods)} | S: ₹{fmt(compStats.itcServices)} | C: ₹{fmt(compStats.itcCapitalGoods)}
+                4(A)(1) IMPG BOE ({compStats.impgCount}): ₹{fmt(compStats.inImpgIgst)} • OTH G: ₹{fmt(compStats.itcGoods)}
               </div>
             </div>
             <div className="rounded-xl border border-amber-200 bg-amber-50/60 p-3.5">
@@ -1193,7 +1273,9 @@ export function GstWorkspacePanel({
                   <h3 className="text-sm font-bold text-slate-900">
                     {activeReturnTab === "iff" ? "GSTR-1 IFF Optional M1/M2 B2B Preparation" : "GSTR-1 Return Preparation"} ({retPeriod})
                   </h3>
-                  <p className="text-slate-500">{salesVouchers.length} Invoices ({compStats.b2bCount} B2B • {compStats.b2cCount} B2C) • GST ₹{fmt(compStats.outGst)}</p>
+                  <p className="text-slate-500">
+                    {salesVouchers.length} Invoices ({compStats.b2bCount} B2B • {compStats.exportCount} Table 6A Exports • {compStats.b2cCount} B2C) • GST ₹{fmt(compStats.outGst)}
+                  </p>
                 </div>
                 <div className="flex flex-wrap gap-2">
                   <label className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 px-2.5 py-1.5 font-semibold">

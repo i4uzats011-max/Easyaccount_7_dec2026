@@ -424,6 +424,13 @@ export function buildGstReturnsPack(input: {
     status?: string;
     is_import?: boolean;
     bill_of_entry_no?: string | null;
+    bill_of_entry_date?: string | null;
+    port_code?: string | null;
+    bill_of_lading_no?: string | null;
+    bill_of_lading_date?: string | null;
+    country_of_residence?: string | null;
+    gst_registration_type?: string | null;
+    gst_return_section?: string | null;
     is_rcm?: boolean;
     is_eligible_for_itc?: boolean;
   }>;
@@ -452,17 +459,47 @@ export function buildGstReturnsPack(input: {
 
   const b2bGroup = new Map<string, Array<Record<string, unknown>>>();
   const b2clGroup = new Map<string, Array<Record<string, unknown>>>();
+  const expWpayList: Array<Record<string, unknown>> = [];
+  const expWopayList: Array<Record<string, unknown>> = [];
   const cdnrGroup = new Map<string, Array<Record<string, unknown>>>();
   const b2csMap = new Map<string, { sply_ty: string; pos: string; rt: number; txval: number; iamt: number; camt: number; samt: number; csamt: number }>();
   const hsnMap = new Map<string, { num: number; hsn_sc: string; uqc: string; qty: number; txval: number; iamt: number; camt: number; samt: number; csamt: number }>();
 
   let totalSalesTaxable = 0;
+  let totalDomesticSalesTaxable = 0;
+  let outZeroRatedTxval = 0;
+  let outZeroRatedIamt = 0;
+  let outDomesticIamt = 0;
   let outIamt = 0;
   let outCamt = 0;
   let outSamt = 0;
 
+  const isExportVoucher = (v: typeof activeVouchers[number]) => {
+    const sec = (v.gst_return_section || "").toUpperCase();
+    const reg = (v.gst_registration_type || "").toLowerCase();
+    const country = (v.country_of_residence || "India").trim().toLowerCase();
+    return (
+      sec === "EXP" ||
+      sec === "EXPWP" ||
+      sec === "EXPWOP" ||
+      reg.includes("export") ||
+      (country !== "" && country !== "india" && country !== "in")
+    );
+  };
+
   const resolveSplits = (v: typeof activeVouchers[number], ownGstin: string | null | undefined) => {
     const gstAmt = Number(v.gst_amount || 0);
+    if (isExportVoucher(v) || v.is_import || Boolean(v.bill_of_entry_no)) {
+      const explicitI = Number(v.igst_amount || 0);
+      return {
+        isInterState: true,
+        pos: "96",
+        iamt: explicitI > 0 ? explicitI : gstAmt,
+        camt: 0,
+        samt: 0,
+        csamt: Number(v.cess_amount || 0),
+      };
+    }
     const hasExplicitSplits =
       Number(v.igst_amount || 0) > 0 ||
       Number(v.cgst_amount || 0) > 0 ||
@@ -492,34 +529,53 @@ export function buildGstReturnsPack(input: {
     outCamt += camt;
     outSamt += samt;
 
-    if (v.party_gstin) {
-      const invObj = {
+    if (isExportVoucher(v)) {
+      const isWpay = gstAmt > 0 || iamt > 0 || (v.gst_return_section || "").toUpperCase() === "EXPWP";
+      outZeroRatedTxval += txval;
+      outZeroRatedIamt += iamt;
+      const expInv = {
         inum: v.voucher_number,
         idt: v.posting_date,
         val,
-        pos,
-        rchrg: v.is_rcm ? "Y" : "N",
-        inv_typ: "R",
-        irn: v.irn_no,
-        ewb: v.eway_bill_no,
-        itms: [{ num: 1, itm_det: { txval, rt, iamt, camt, samt, csamt } }],
+        sbpcode: (v.port_code || "INNSA1").toUpperCase(),
+        sbnum: v.bill_of_lading_no || v.bill_of_entry_no || v.voucher_number,
+        sbdt: v.bill_of_lading_date || v.bill_of_entry_date || v.posting_date,
+        itms: [{ txval, rt: isWpay ? rt : 0, iamt: isWpay ? iamt : 0, csamt: 0 }],
       };
-      const arr = b2bGroup.get(v.party_gstin) ?? [];
-      arr.push(invObj);
-      b2bGroup.set(v.party_gstin, arr);
-    } else if (isInterState && val > 100000) {
-      const arr = b2clGroup.get(pos) ?? [];
-      arr.push({ inum: v.voucher_number, idt: v.posting_date, val, itms: [{ num: 1, itm_det: { txval, rt, iamt, csamt } }] });
-      b2clGroup.set(pos, arr);
+      if (isWpay) expWpayList.push(expInv);
+      else expWopayList.push(expInv);
     } else {
-      const sply_ty = isInterState ? "INTER" : "INTRA";
-      const k = `${sply_ty}:${pos}:${rt}`;
-      const cur = b2csMap.get(k) ?? { sply_ty, pos, rt, txval: 0, iamt: 0, camt: 0, samt: 0, csamt: 0 };
-      cur.txval = Number((cur.txval + txval).toFixed(2));
-      cur.iamt = Number((cur.iamt + iamt).toFixed(2));
-      cur.camt = Number((cur.camt + camt).toFixed(2));
-      cur.samt = Number((cur.samt + samt).toFixed(2));
-      b2csMap.set(k, cur);
+      totalDomesticSalesTaxable += txval;
+      outDomesticIamt += iamt;
+      if (v.party_gstin) {
+        const invObj = {
+          inum: v.voucher_number,
+          idt: v.posting_date,
+          val,
+          pos,
+          rchrg: v.is_rcm ? "Y" : "N",
+          inv_typ: "R",
+          irn: v.irn_no,
+          ewb: v.eway_bill_no,
+          itms: [{ num: 1, itm_det: { txval, rt, iamt, camt, samt, csamt } }],
+        };
+        const arr = b2bGroup.get(v.party_gstin) ?? [];
+        arr.push(invObj);
+        b2bGroup.set(v.party_gstin, arr);
+      } else if (isInterState && val > 100000) {
+        const arr = b2clGroup.get(pos) ?? [];
+        arr.push({ inum: v.voucher_number, idt: v.posting_date, val, itms: [{ num: 1, itm_det: { txval, rt, iamt, csamt } }] });
+        b2clGroup.set(pos, arr);
+      } else {
+        const sply_ty = isInterState ? "INTER" : "INTRA";
+        const k = `${sply_ty}:${pos}:${rt}`;
+        const cur = b2csMap.get(k) ?? { sply_ty, pos, rt, txval: 0, iamt: 0, camt: 0, samt: 0, csamt: 0 };
+        cur.txval = Number((cur.txval + txval).toFixed(2));
+        cur.iamt = Number((cur.iamt + iamt).toFixed(2));
+        cur.camt = Number((cur.camt + camt).toFixed(2));
+        cur.samt = Number((cur.samt + samt).toFixed(2));
+        b2csMap.set(k, cur);
+      }
     }
 
     const hsnCode = v.hsn_sac || "9983";
@@ -541,6 +597,8 @@ export function buildGstReturnsPack(input: {
     const { pos, iamt, camt, samt, csamt } = resolveSplits(cn, ownGstin);
 
     totalSalesTaxable -= txval;
+    totalDomesticSalesTaxable -= txval;
+    outDomesticIamt -= iamt;
     outIamt -= iamt;
     outCamt -= camt;
     outSamt -= samt;
@@ -596,6 +654,10 @@ export function buildGstReturnsPack(input: {
         b2b: Array.from(b2bGroup.entries()).map(([ctin, inv]) => ({ ctin, inv })),
         b2cl: Array.from(b2clGroup.entries()).map(([pos, inv]) => ({ pos, inv })),
         b2cs: Array.from(b2csMap.values()),
+        exp: [
+          ...(expWpayList.length > 0 ? [{ exp_typ: "WPAY", inv: expWpayList }] : []),
+          ...(expWopayList.length > 0 ? [{ exp_typ: "WOPAY", inv: expWopayList }] : []),
+        ],
         cdnr: cdnrArray,
         hsn: { data: Array.from(hsnMap.values()) },
         doc_issue: {
@@ -653,8 +715,9 @@ export function buildGstReturnsPack(input: {
     if (v.is_import || Boolean(v.bill_of_entry_no)) {
       impgI += signedI;
       impgList.push({
+        portcd: (v.port_code || "INNSA1").toUpperCase(),
         boenum: v.bill_of_entry_no || v.voucher_number,
-        boedt: v.posting_date,
+        boedt: v.bill_of_entry_date || v.posting_date,
         txval,
         iamt: signedI,
         csamt: csamt * sign,
@@ -759,13 +822,17 @@ export function buildGstReturnsPack(input: {
     ret_period: fp,
     sup_details: {
       osup_det: {
-        txval: Number(totalSalesTaxable.toFixed(2)),
-        iamt: Number(outIamt.toFixed(2)),
+        txval: Number(totalDomesticSalesTaxable.toFixed(2)),
+        iamt: Number(outDomesticIamt.toFixed(2)),
         camt: Number(outCamt.toFixed(2)),
         samt: Number(outSamt.toFixed(2)),
         csamt: 0,
       },
-      osup_zero: { txval: 0, iamt: 0, csamt: 0 },
+      osup_zero: {
+        txval: Number(outZeroRatedTxval.toFixed(2)),
+        iamt: Number(outZeroRatedIamt.toFixed(2)),
+        csamt: 0,
+      },
       osup_nil_exmp: { txval: 0 },
       isup_rev: {
         txval: Number(rcmTx.toFixed(2)),

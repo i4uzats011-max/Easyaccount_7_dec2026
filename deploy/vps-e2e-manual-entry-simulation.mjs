@@ -342,7 +342,7 @@ async function main() {
     if (goodDozenSale.json.voucher?.id) createdVoucherIds.push(goodDozenSale.json.voucher.id);
     console.log("PASS [5/7]: Unit-Lock Blocked Incompatible LTR (400) & Accepted Standard 1 DOZ = 12 PCS");
 
-    // Step 7: Manual Journal + Optional Purchase Order
+    // Step 7: Manual Journal + Multi-Currency Import Purchase (USD BOE) + Export Sale (6A LUT) + Sheet Importer
     const jvRes = await api("/api/accounting/vouchers", {
       method: "POST",
       body: JSON.stringify({
@@ -364,12 +364,144 @@ async function main() {
     assert.equal(jvRes.ok, true, `Manual Journal failed: ${JSON.stringify(jvRes.json)}`);
     if (jvRes.json.voucher?.id) createdVoucherIds.push(jvRes.json.voucher.id);
 
+    // Step 8A: Multi-Currency Import Purchase (USD @ ₹91.25 -> INR Assessable + BOE IGST ITC)
+    const impFxRes = await api("/api/accounting/vouchers", {
+      method: "POST",
+      body: JSON.stringify({
+        tenantId,
+        entityId,
+        voucherType: "PURCHASE",
+        voucherPrefix: "IMP",
+        voucherNumber: `SIM-IMP-${tag}`,
+        postingDate: "2026-12-24",
+        supplierInvoiceNo: `FX-${tag}`,
+        supplierInvoiceDate: "2026-12-24",
+        partyName: `Overseas FX Supplier ${tag}`,
+        partyGstin: "",
+        isImport: true,
+        billOfEntryNo: `662${tag.slice(-4)}`,
+        billOfEntryDate: "2026-12-24",
+        portCode: "INKAT6",
+        countryOfResidence: "China",
+        gstRegistrationType: "Import (BOE)",
+        gstReturnSection: "IMPG",
+        currencyCode: "USD",
+        exchangeRate: 91.25,
+        forexAmount: 240,
+        assessableValue: 25513.5,
+        taxableAmount: 25513.5,
+        gstAmount: 4592.43,
+        igstAmount: 4592.43,
+        inventoryLines: [
+          {
+            itemId: createdItemId,
+            accountingLedgerId: purchaseAcc.id,
+            itemName,
+            godownName: "Main Location",
+            entryDirection: "IN",
+            hsnCode: "42022290",
+            gstRate: 18,
+            qty: 1152,
+            billedQty: 1152,
+            unitCode: "PCS",
+            altQty: 489,
+            altUnitCode: "KGS",
+            rate: 0.208333,
+            rateUnitCode: "PCS",
+            taxableAmount: 21900,
+            assessableValue: 25513.5,
+            currencyCode: "USD",
+            exchangeRate: 91.25,
+            forexAmount: 240,
+          },
+        ],
+        lines: [
+          { accountId: purchaseAcc.id, debit: 25513.5, credit: 0, itemDescription: itemName, description: "AS-2 Landed Import" },
+          { accountId: purchaseAcc.id, debit: 4592.43, credit: 0, description: "IGST ITC BOE (4A1)" },
+          { accountId: partyAcc.id, debit: 0, credit: 30105.93, isPartyLedger: true, description: "Overseas Vendor Cr" },
+        ],
+      }),
+    });
+    assert.equal(impFxRes.ok, true, `Import USD purchase failed: ${JSON.stringify(impFxRes.json)}`);
+    const impFxId = impFxRes.json.voucher?.id;
+    assert.ok(impFxId);
+    createdVoucherIds.push(impFxId);
+    const impPatch = await api("/api/accounting/vouchers", {
+      method: "PATCH",
+      body: JSON.stringify({
+        tenantId,
+        voucherId: impFxId,
+        exchangeRate: 91.5,
+        currencyCode: "USD",
+        portCode: "INNSA1",
+      }),
+    });
+    assert.equal(impPatch.ok, true, `PATCH USD exchangeRate failed: ${JSON.stringify(impPatch.json)}`);
+    const fetchedImp = await api(`/api/accounting/vouchers?tenantId=${tenantId}&voucherId=${impFxId}`);
+    assert.equal(fetchedImp.json.voucher?.currency_code, "USD");
+    assert.equal(Number(fetchedImp.json.voucher?.exchange_rate), 91.5);
+    assert.equal(fetchedImp.json.voucher?.port_code, "INNSA1");
+
+    // Step 8B: Export Sale (EXPWOP LUT Zero-Rated) + Sheet Importer API check
+    const expSaleRes = await api("/api/accounting/vouchers", {
+      method: "POST",
+      body: JSON.stringify({
+        tenantId,
+        entityId,
+        voucherType: "SALES",
+        voucherPrefix: "EXP",
+        voucherNumber: `SIM-EXP-${tag}`,
+        postingDate: "2026-12-24",
+        partyName: `Overseas Buyer ${tag}`,
+        partyGstin: "",
+        countryOfResidence: "Overseas",
+        gstRegistrationType: "Export Without IGST (LUT / WOPAY)",
+        gstReturnSection: "EXPWOP",
+        billOfLadingNo: `SB-${tag}`,
+        portCode: "INNSA1",
+        currencyCode: "USD",
+        exchangeRate: 85.5,
+        forexAmount: 100,
+        taxableAmount: 8550,
+        gstAmount: 0,
+        lines: [
+          { accountId: customerAcc.id, debit: 8550, credit: 0, isPartyLedger: true, description: "Overseas Buyer Dr" },
+          { accountId: salesAcc.id, debit: 0, credit: 8550, description: "Export Sale LUT" },
+        ],
+      }),
+    });
+    assert.equal(expSaleRes.ok, true, `Export Sale failed: ${JSON.stringify(expSaleRes.json)}`);
+    if (expSaleRes.json.voucher?.id) createdVoucherIds.push(expSaleRes.json.voucher.id);
+
+    const sheetRes = await api("/api/accounting/sheet-import", {
+      method: "POST",
+      body: JSON.stringify({
+        fileName: "sim-boe.csv",
+        text: "Entry Mode,Date,Invoice No,BOE / SB No,Port Code,Party Name,Currency,Exchange Rate,Item Name,HSN Code,Qty,Unit,Alt Qty,Alt Unit,Rate Forex,GST Rate,Assessable INR,IGST INR\nIMPORT_PURCHASE,2025-12-30,USI2669900,6627072,INKAT6,EAST WEST TRADING,USD,91.25,LADIES HAND BAG,42022290,1152,PCS,489,KGS,0.208333,18,25513.50,4592.43",
+      }),
+    });
+    assert.equal(sheetRes.ok, true, `Sheet importer API failed: ${JSON.stringify(sheetRes.json)}`);
+    assert.equal(sheetRes.json.draftsCount, 1);
+    assert.equal(sheetRes.json.drafts[0].currencyCode, "USD");
+    assert.equal(sheetRes.json.drafts[0].exchangeRate, 91.25);
+
+    const mergeDry = await api("/api/accounting/inventory", {
+      method: "POST",
+      body: JSON.stringify({
+        action: "merge_underscore_items",
+        tenantId,
+        entityId,
+        dryRun: true,
+      }),
+    });
+    assert.equal(mergeDry.ok, true, `Underscore merge dryRun failed: ${JSON.stringify(mergeDry.json)}`);
+
     const regCheck = await api(`/api/developer/regulation-audit?tenantId=${tenantId}`);
     assert.equal(regCheck.ok, true, "Regulation audit endpoint failed");
     assert.equal(regCheck.json.dualModelReport?.model2Verifier?.failCount, 0, "Verifier failCount must be 0");
-    assert.ok((regCheck.json.designGateReport?.cyclesExecuted ?? 0) >= 50, "Design gate must execute >=50 cycles");
+    assert.ok((regCheck.json.designGateReport?.cyclesExecuted ?? 0) >= 60, "Design gate must execute >=60 cycles");
     console.log(
-      `PASS [6/7]: Manual JV, RegCheck (${regCheck.json.overallScorePct}%) & 50-Cycle Design Gate (${regCheck.json.designGateReport?.cyclesExecuted} cycles) Passed`
+      `PASS [6/7]: Manual JV, USD Import BOE+PATCH, Export LUT Sale, Sheet API, RegCheck (${regCheck.json.overallScorePct}%) & ${regCheck.json.designGateReport?.cyclesExecuted}-Cycle Gate Passed`
     );
   } finally {
     // Cleanup synthetic vouchers & test item/parties cleanly so real Utrakshi ledger sums stay pure

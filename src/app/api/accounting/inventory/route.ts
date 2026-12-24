@@ -1,5 +1,5 @@
 import { NextResponse, connection } from "next/server";
-import { and, asc, eq, ilike, or, sql } from "drizzle-orm";
+import { and, asc, eq, ilike, inArray, or, sql } from "drizzle-orm";
 import { z } from "zod";
 import {
   db,
@@ -10,7 +10,12 @@ import {
   voucherInventoryLines,
 } from "@/db";
 import { ensureErpSchemaReady, ensureTenantAccess } from "@/lib/accounting";
-import { areUnitsCompatible } from "@/lib/unit-conversion";
+import {
+  areUnitsCompatible,
+  canonicalItemGroupKey,
+  canonicalizeUnderscoreItemName,
+  getStandardUnitConversionFactor,
+} from "@/lib/unit-conversion";
 import { requireSessionUser } from "@/lib/auth/server";
 
 const createItemSchema = z.object({
@@ -159,6 +164,196 @@ export async function POST(request: Request) {
   await ensureErpSchemaReady();
 
   const body = await request.json().catch(() => null);
+
+  if (body?.action === "merge_underscore_items") {
+    const mergeSchema = z.object({
+      action: z.literal("merge_underscore_items"),
+      tenantId: z.string().uuid(),
+      entityId: z.string().uuid().optional(),
+      dryRun: z.boolean().optional().default(false),
+    });
+    const mParsed = mergeSchema.safeParse(body);
+    if (!mParsed.success) {
+      return NextResponse.json({ error: mParsed.error.flatten() }, { status: 400 });
+    }
+    const md = mParsed.data;
+    const access = await ensureTenantAccess(md.tenantId, user.id, user.email);
+    if (!access) return NextResponse.json({ error: "Forbidden" }, { status: 403 });
+
+    const allItems = await db
+      .select()
+      .from(inventoryItems)
+      .where(
+        md.entityId
+          ? and(eq(inventoryItems.tenant_id, md.tenantId), eq(inventoryItems.entity_id, md.entityId))
+          : eq(inventoryItems.tenant_id, md.tenantId)
+      );
+
+    const grouped = new Map<string, typeof allItems>();
+    for (const it of allItems) {
+      const cKey = canonicalItemGroupKey(it.name) || it.name.trim().toUpperCase();
+      const mapKey = `${it.entity_id}::${cKey}`;
+      const arr = grouped.get(mapKey) ?? [];
+      arr.push(it);
+      grouped.set(mapKey, arr);
+    }
+
+    let groupsMerged = 0;
+    let itemsRemoved = 0;
+    let renamedSingletons = 0;
+    let voucherLinesUpdated = 0;
+    let movementsUpdated = 0;
+    const sampleMerges: Array<{ canonicalName: string; mergedVariants: string[] }> = [];
+
+    const executeMergeGroup = async (
+      tx: Parameters<Parameters<typeof db.transaction>[0]>[0],
+      groupRows: typeof allItems
+    ) => {
+      const cleanName = canonicalizeUnderscoreItemName(groupRows[0].name) || groupRows[0].name.trim();
+      const exactSurvivor = groupRows.find((r) => r.name.trim() === cleanName);
+      const nonUnder = groupRows.find((r) => !r.name.includes("_"));
+      const sortedByShortest = [...groupRows].sort(
+        (a, b) => a.name.length - b.name.length || a.created_at.getTime() - b.created_at.getTime()
+      );
+      const survivor = exactSurvivor ?? nonUnder ?? sortedByShortest[0];
+      const dupIds = groupRows.filter((r) => r.id !== survivor.id).map((r) => r.id);
+      const allIds = groupRows.map((r) => r.id);
+      const needsNameFix = groupRows.some((r) => r.name !== cleanName);
+
+      if (dupIds.length === 0 && !needsNameFix) return;
+
+      if (dupIds.length > 0) {
+        groupsMerged++;
+        itemsRemoved += dupIds.length;
+      } else if (needsNameFix) {
+        renamedSingletons++;
+      }
+
+      if (sampleMerges.length < 15) {
+        sampleMerges.push({
+          canonicalName: cleanName,
+          mergedVariants: groupRows.map((r) => `${r.name} (${r.unit})`),
+        });
+      }
+      if (md.dryRun) return;
+
+      const baseU = survivor.unit.trim().toUpperCase() || "PCS";
+      const unitSet = new Set<string>([baseU]);
+      for (const r of groupRows) {
+        const u = r.unit.trim().toUpperCase();
+        if (u) unitSet.add(u);
+        try {
+          const ex = JSON.parse(r.extra_units || "[]") as string[];
+          for (const eu of ex) if (eu?.trim()) unitSet.add(eu.trim().toUpperCase());
+        } catch {
+          // ignore
+        }
+      }
+      const mergedExtra = Array.from(unitSet).filter((u) => u && u !== baseU);
+
+      let sumQty = 0;
+      let sumVal = 0;
+      let anyLocked = Boolean(survivor.is_unit_locked);
+      for (const r of groupRows) {
+        if (r.is_unit_locked) anyLocked = true;
+        const ru = r.unit.trim().toUpperCase() || baseU;
+        const q = Number(r.qty_on_hand || 0);
+        const c = Number(r.avg_cost || 0);
+        const factor = ru === baseU ? 1 : getStandardUnitConversionFactor(ru, baseU);
+        if (factor && factor > 0) {
+          sumQty += q * factor;
+          sumVal += q * c;
+        } else if (r.id === survivor.id) {
+          sumQty += q;
+          sumVal += q * c;
+        }
+      }
+      const weightedAvg = sumQty > 0 ? Math.max(0, sumVal / sumQty) : Number(survivor.avg_cost || 0);
+
+      const vLineUpdateRes = await tx
+        .update(voucherInventoryLines)
+        .set({ item_id: survivor.id, item_name: cleanName })
+        .where(
+          and(
+            eq(voucherInventoryLines.tenant_id, md.tenantId),
+            eq(voucherInventoryLines.entity_id, survivor.entity_id),
+            inArray(voucherInventoryLines.item_id, allIds)
+          )
+        )
+        .returning({ id: voucherInventoryLines.id });
+      voucherLinesUpdated += vLineUpdateRes.length;
+
+      // Also unify unlinked voucher_inventory_lines matching the merged variant names
+      const variantUpperNames = Array.from(new Set(groupRows.map((r) => r.name.trim())));
+      const unlinkedRes = await tx
+        .update(voucherInventoryLines)
+        .set({ item_id: survivor.id, item_name: cleanName })
+        .where(
+          and(
+            eq(voucherInventoryLines.tenant_id, md.tenantId),
+            eq(voucherInventoryLines.entity_id, survivor.entity_id),
+            inArray(voucherInventoryLines.item_name, variantUpperNames)
+          )
+        )
+        .returning({ id: voucherInventoryLines.id });
+      voucherLinesUpdated += unlinkedRes.length;
+
+      if (dupIds.length > 0) {
+        const movRes = await tx
+          .update(inventoryMovements)
+          .set({ item_id: survivor.id })
+          .where(
+            and(
+              eq(inventoryMovements.tenant_id, md.tenantId),
+              inArray(inventoryMovements.item_id, dupIds)
+            )
+          )
+          .returning({ id: inventoryMovements.id });
+        movementsUpdated += movRes.length;
+
+        await tx
+          .delete(inventoryItems)
+          .where(and(eq(inventoryItems.tenant_id, md.tenantId), inArray(inventoryItems.id, dupIds)));
+      }
+
+      await tx
+        .update(inventoryItems)
+        .set({
+          name: cleanName,
+          extra_units: JSON.stringify(mergedExtra),
+          qty_on_hand: sumQty.toFixed(4),
+          avg_cost: weightedAvg.toFixed(4),
+          is_unit_locked: anyLocked,
+        })
+        .where(eq(inventoryItems.id, survivor.id));
+    };
+
+    if (md.dryRun) {
+      for (const groupRows of grouped.values()) {
+        await executeMergeGroup(db as unknown as Parameters<Parameters<typeof db.transaction>[0]>[0], groupRows);
+      }
+    } else {
+      await db.transaction(async (tx) => {
+        for (const groupRows of grouped.values()) {
+          await executeMergeGroup(tx, groupRows);
+        }
+      });
+    }
+
+    return NextResponse.json({
+      ok: true,
+      dryRun: md.dryRun,
+      totalItemsBefore: allItems.length,
+      totalItemsAfter: allItems.length - itemsRemoved,
+      groupsMerged,
+      itemsRemoved,
+      renamedSingletons,
+      voucherLinesUpdated,
+      movementsUpdated,
+      sampleMerges,
+    });
+  }
+
   if (body?.action === "create_item") {
     const parsed = createItemSchema.safeParse(body);
     if (!parsed.success) return NextResponse.json({ error: parsed.error.flatten() }, { status: 400 });
@@ -215,7 +410,7 @@ export async function POST(request: Request) {
           unit_id: unitMaster?.id ?? null,
           additional_unit_id: additionalUnitMaster?.id ?? null,
           sku: normalizedSku,
-          name: d.name.trim(),
+          name: canonicalizeUnderscoreItemName(d.name) || d.name.trim(),
           stock_group_name: d.stockGroupName.trim(),
           stock_category_name: d.stockCategoryName.trim(),
           hsn_code: d.hsnCode,

@@ -71,6 +71,7 @@ import {
   requiresMandatoryEditLog,
   type LegalConstitutionType,
 } from "@/lib/features";
+import { generateEasySheetTemplateCsv, type NormalizedVoucherDraft } from "@/lib/boe-sheet-importer";
 import { useAppDispatch } from "@/store";
 import { notifySaveSuccess } from "@/store/erpSlice";
 import { AdminControlPanel } from "./AdminControlPanel";
@@ -506,6 +507,9 @@ export function SapErpApp({ initialData, initialSealedVouchers }: Props) {
   const [bulkXmlMergeGodowns, setBulkXmlMergeGodowns] = useState(true);
   const [bulkXmlBusy, setBulkXmlBusy] = useState(false);
   const [bulkXmlSummary, setBulkXmlSummary] = useState<Record<string, unknown> | null>(null);
+  const [sheetImportBusy, setSheetImportBusy] = useState(false);
+  const [sheetImportFileName, setSheetImportFileName] = useState("");
+  const [sheetImportDrafts, setSheetImportDrafts] = useState<NormalizedVoucherDraft[]>([]);
 
   const entities = useMemo(() => data.workspace?.entities ?? [], [data.workspace]);
   const entityMap = useMemo(() => new Map(entities.map((e) => [e.id, e])), [entities]);
@@ -4337,12 +4341,252 @@ export function SapErpApp({ initialData, initialSealedVouchers }: Props) {
                     >
                       Merge All Godowns to &quot;Main Location&quot;
                     </button>
+                    <button
+                      type="button"
+                      disabled={bulkXmlBusy}
+                      onClick={async () => {
+                        if (!data.activeTenant) return;
+                        const targetE = bulkXmlTargetEntityId || currentVoucherEntity?.id;
+                        setBulkXmlBusy(true);
+                        setErrorBanner(null);
+                        try {
+                          const res = await fetch("/api/accounting/inventory", {
+                            method: "POST",
+                            headers: { "Content-Type": "application/json" },
+                            body: JSON.stringify({
+                              action: "merge_underscore_items",
+                              tenantId: data.activeTenant.id,
+                              ...(targetE ? { entityId: targetE } : {}),
+                            }),
+                          });
+                          const json = await res.json();
+                          if (!res.ok) throw new Error(json.error || "Item merge failed");
+                          setBulkXmlSummary(json);
+                          setStatusBanner(
+                            `Merged ${json.groupsMerged ?? 0} duplicate underscore groups (${json.itemsRemoved ?? 0} redundant items removed, ${json.voucherLinesUpdated ?? 0} bill lines unified to same name ✓)`
+                          );
+                          await reloadWorkspace();
+                        } catch (err) {
+                          setErrorBanner(err instanceof Error ? err.message : "Item merge error");
+                        } finally {
+                          setBulkXmlBusy(false);
+                        }
+                      }}
+                      className="rounded-lg border border-purple-600 bg-purple-50 px-4 py-2 font-semibold text-purple-900 hover:bg-purple-100 disabled:opacity-50"
+                    >
+                      Merge Underscore Items (_ → 1 Unified Name)
+                    </button>
                   </div>
 
                   {bulkXmlSummary && (
                     <pre className="rounded-lg bg-slate-900 text-emerald-300 p-3 text-[11px] font-mono overflow-x-auto max-h-48">
                       {JSON.stringify(bulkXmlSummary, null, 2)}
                     </pre>
+                  )}
+                </div>
+              )}
+
+              {/* Easy Multi-Format Import Purchase (BOE / USI Workbooks / EWAY_BILL.json) & Export Sales Sheet Hub */}
+              {data.activeTenant && (
+                <div className="bg-white border border-amber-200 rounded-xl p-5 shadow-sm space-y-4">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div>
+                      <h3 className="text-sm font-bold text-slate-900">
+                        Import Purchase (BOE) &amp; Export Sales Sheet Importer (.xlsx / .xlsm / .csv / EWAY_BILL.json)
+                      </h3>
+                      <p className="text-xs text-slate-500">
+                        Upload your real shipment workbooks (<code>Book1.xlsx</code>, <code>v1.xlsm</code>, <code>USI-266.xlsx</code>), NIC <code>EWAY_BILL.json</code>, or our Standard CSV Templates to auto-post FX → INR entries into PostgreSQL &amp; GSTR-1 / 2B / 3B.
+                      </p>
+                    </div>
+                    <div className="flex flex-wrap gap-2 text-xs">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const csv = generateEasySheetTemplateCsv("IMPORT_PURCHASE");
+                          const blob = new Blob([csv], { type: "text/csv" });
+                          const url = URL.createObjectURL(blob);
+                          const a = document.createElement("a");
+                          a.href = url;
+                          a.download = "IMPORT_PURCHASE_BOE_TEMPLATE.csv";
+                          document.body.appendChild(a);
+                          a.click();
+                          a.remove();
+                          URL.revokeObjectURL(url);
+                        }}
+                        className="rounded-lg border border-amber-300 bg-amber-50 px-3 py-1.5 font-semibold text-amber-900 hover:bg-amber-100"
+                      >
+                        Import BOE CSV ↓
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const csv = generateEasySheetTemplateCsv("EXPORT_SALE");
+                          const blob = new Blob([csv], { type: "text/csv" });
+                          const url = URL.createObjectURL(blob);
+                          const a = document.createElement("a");
+                          a.href = url;
+                          a.download = "EXPORT_SALES_6A_TEMPLATE.csv";
+                          document.body.appendChild(a);
+                          a.click();
+                          a.remove();
+                          URL.revokeObjectURL(url);
+                        }}
+                        className="rounded-lg border border-emerald-300 bg-emerald-50 px-3 py-1.5 font-semibold text-emerald-900 hover:bg-emerald-100"
+                      >
+                        Export Sales 6A CSV ↓
+                      </button>
+                    </div>
+                  </div>
+
+                  <div className="flex flex-wrap items-center gap-3 text-xs border-t border-slate-100 pt-3">
+                    <label className="inline-flex cursor-pointer items-center gap-2 rounded-lg border border-indigo-300 bg-indigo-50 px-3.5 py-2 font-semibold text-[#4c3cce] hover:bg-indigo-100">
+                      <span>{sheetImportBusy ? "Parsing Sheet..." : sheetImportFileName ? `File: ${sheetImportFileName}` : "Upload .xlsx / .xlsm / .csv / EWAY_BILL.json"}</span>
+                      <input
+                        type="file"
+                        accept=".xlsx,.xlsm,.csv,.tsv,.json,.txt"
+                        className="hidden"
+                        disabled={sheetImportBusy}
+                        onChange={async (e) => {
+                          const f = e.target.files?.[0];
+                          e.currentTarget.value = "";
+                          if (!f) return;
+                          setSheetImportBusy(true);
+                          setErrorBanner(null);
+                          try {
+                            const fd = new FormData();
+                            fd.set("file", f);
+                            const res = await fetch("/api/accounting/sheet-import", { method: "POST", body: fd });
+                            const json = await res.json();
+                            if (!res.ok) throw new Error(json.error || "Failed parsing sheet");
+                            setSheetImportFileName(f.name);
+                            setSheetImportDrafts(json.drafts || []);
+                            setStatusBanner(`Parsed ${json.draftsCount || 0} draft(s) & ${json.totalLineItems || 0} item lines from "${f.name}" ✓`);
+                          } catch (err) {
+                            setErrorBanner(err instanceof Error ? err.message : "Sheet parse error");
+                          } finally {
+                            setSheetImportBusy(false);
+                          }
+                        }}
+                      />
+                    </label>
+                    {sheetImportDrafts.length > 0 && (
+                      <button
+                        type="button"
+                        disabled={sheetImportBusy}
+                        onClick={async () => {
+                          const targetE = bulkXmlTargetEntityId || currentVoucherEntity?.id;
+                          if (!targetE || !data.activeTenant) return;
+                          const mainAccs = entityAccounts.length > 0 ? entityAccounts : data.workspace?.chartOfAccounts ?? [];
+                          const purAcc = mainAccs.find((a) => a.account_group === "EXPENSE")?.id ?? mainAccs[0]?.id;
+                          const revAcc = mainAccs.find((a) => a.account_group === "REVENUE")?.id ?? mainAccs[0]?.id;
+                          const partyGl = mainAccs.find((a) => a.account_group === "LIABILITY")?.id ?? mainAccs[0]?.id;
+                          const partyArGl = mainAccs.find((a) => a.account_group === "ASSET")?.id ?? mainAccs[0]?.id;
+                          const taxGl = mainAccs.find((a) => a.name.toLowerCase().includes("igst") || a.name.toLowerCase().includes("gst"))?.id ?? purAcc;
+                          if (!purAcc || !partyGl) return;
+                          setSheetImportBusy(true);
+                          setErrorBanner(null);
+                          try {
+                            let posted = 0;
+                            for (const d of sheetImportDrafts) {
+                              if (d.lines.length === 0) continue;
+                              const isSale = d.voucherType === "SALES";
+                              const fx = d.currencyCode !== "INR" ? d.exchangeRate || 85.5 : 1;
+                              const mainAmt = Number((isSale ? d.totalBasicInr : d.totalAssessableInr).toFixed(2));
+                              const gstAmt = Number(d.totalIgstInr.toFixed(2));
+                              const partyAmt = Number((mainAmt + gstAmt).toFixed(2));
+                              const mainLedger = isSale ? revAcc || purAcc : purAcc;
+                              const counterLedger = isSale ? partyArGl || partyGl : partyGl;
+                              const res = await fetch("/api/accounting/vouchers", {
+                                method: "POST",
+                                headers: { "Content-Type": "application/json" },
+                                body: JSON.stringify({
+                                  tenantId: data.activeTenant.id,
+                                  entityId: targetE,
+                                  voucherType: d.voucherType,
+                                  voucherPrefix: isSale ? "EXP" : "IMP",
+                                  voucherNumber: d.invoiceNo || undefined,
+                                  postingDate: d.postingDate,
+                                  effectiveDate: d.postingDate,
+                                  supplierInvoiceNo: !isSale ? d.invoiceNo : "",
+                                  supplierInvoiceDate: !isSale ? d.boeOrShippingBillDate || d.postingDate : "",
+                                  partyName: d.partyName,
+                                  partyGstin: "",
+                                  taxableAmount: mainAmt,
+                                  gstAmount: gstAmt,
+                                  igstAmount: gstAmt,
+                                  isImport: !isSale,
+                                  billOfEntryNo: !isSale ? d.boeOrShippingBillNo : "",
+                                  billOfEntryDate: !isSale ? d.boeOrShippingBillDate : "",
+                                  billOfLadingNo: isSale ? d.boeOrShippingBillNo : "",
+                                  billOfLadingDate: isSale ? d.boeOrShippingBillDate : "",
+                                  portCode: d.portCode,
+                                  countryOfResidence: "Overseas",
+                                  gstRegistrationType: d.entryMode === "IMPORT_PURCHASE" ? "Import (BOE)" : d.entryMode === "EXPORT_WPAY" ? "Export With IGST (WPAY)" : "Export Without IGST (LUT / WOPAY)",
+                                  gstReturnSection: d.entryMode === "IMPORT_PURCHASE" ? "IMPG" : d.entryMode === "EXPORT_WPAY" ? "EXPWP" : "EXPWOP",
+                                  assessableValue: mainAmt,
+                                  currencyCode: d.currencyCode,
+                                  exchangeRate: fx,
+                                  forexAmount: d.totalForex,
+                                  narration: `Data Ops Sheet Import (${d.sourceFormat}): ${d.invoiceNo} | ${d.currencyCode} ${d.totalForex.toFixed(2)} @ ₹${fx}`,
+                                  lines: [
+                                    { accountId: mainLedger, debit: isSale ? 0 : mainAmt, credit: isSale ? mainAmt : 0, description: d.entryMode },
+                                    ...(gstAmt > 0 ? [{ accountId: taxGl || mainLedger, debit: isSale ? 0 : gstAmt, credit: isSale ? gstAmt : 0, description: "IGST (Import 4A1 / Export WPAY)" }] : []),
+                                    { accountId: counterLedger, debit: isSale ? partyAmt : 0, credit: isSale ? 0 : partyAmt, isPartyLedger: true, description: d.partyName },
+                                  ],
+                                  inventoryLines: d.lines.map((l) => ({
+                                    itemName: l.itemName,
+                                    godownName: l.godownName || "Main Location",
+                                    entryDirection: isSale ? "OUT" : "IN",
+                                    hsnCode: l.hsnCode || "8471",
+                                    gstRate: l.gstRate,
+                                    qty: l.qty,
+                                    billedQty: l.qty,
+                                    unitCode: l.unit,
+                                    altQty: l.altQty || 0,
+                                    altUnitCode: l.altUnit || "",
+                                    rate: d.currencyCode === "INR" ? l.rateInr : l.rateForex,
+                                    rateUnitCode: l.rateUnitCode || l.unit,
+                                    taxableAmount: l.assessableValueInr || l.basicAmountInr,
+                                    assessableValue: l.assessableValueInr || l.basicAmountInr,
+                                    currencyCode: d.currencyCode,
+                                    exchangeRate: fx,
+                                    forexAmount: l.amountForex,
+                                  })),
+                                }),
+                              });
+                              const j = await res.json();
+                              if (!res.ok) throw new Error(j.error || `Failed ${d.invoiceNo}`);
+                              posted++;
+                            }
+                            setSheetImportDrafts([]);
+                            setStatusBanner(`Auto-Posted ${posted} Import/Export Voucher(s) from "${sheetImportFileName}" to PostgreSQL ✓`);
+                            await reloadWorkspace();
+                          } catch (err) {
+                            setErrorBanner(err instanceof Error ? err.message : "Auto-post error");
+                          } finally {
+                            setSheetImportBusy(false);
+                          }
+                        }}
+                        className="rounded-lg bg-emerald-600 px-4 py-2 font-semibold text-white hover:bg-emerald-700 disabled:opacity-50"
+                      >
+                        Auto-Post {sheetImportDrafts.length} Parsed Voucher(s) ✓
+                      </button>
+                    )}
+                  </div>
+
+                  {sheetImportDrafts.length > 0 && (
+                    <div className="space-y-1.5 text-xs">
+                      {sheetImportDrafts.map((d, i) => (
+                        <div key={i} className="rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 flex flex-wrap items-center justify-between gap-2 font-mono">
+                          <span>
+                            <strong>{d.entryMode}</strong> | {d.partyName} | Inv {d.invoiceNo} {d.boeOrShippingBillNo ? `| ${d.voucherType === "PURCHASE" ? "BOE" : "SB"} ${d.boeOrShippingBillNo}` : ""}
+                          </span>
+                          <span className="text-[#4c3cce] font-bold">
+                            {d.lines.length} items • {d.currencyCode} {d.totalForex.toFixed(2)} @ ₹{d.exchangeRate} = Basic ₹{d.totalBasicInr.toFixed(2)} • Assessable ₹{d.totalAssessableInr.toFixed(2)} • IGST ₹{d.totalIgstInr.toFixed(2)}
+                          </span>
+                        </div>
+                      ))}
+                    </div>
                   )}
                 </div>
               )}

@@ -106,6 +106,19 @@ export function normalizeUnitSymbol(raw: string): string {
   return UNIT_ALIASES[clean] ?? clean;
 }
 
+/** Collapse Tally/Busy disambiguation underscores ("BEARING___", "_FAN BELT", "DATA CABLE__") into one canonical item name. */
+export function canonicalizeUnderscoreItemName(raw: string): string {
+  return (raw || "")
+    .replace(/^[\s_]+|[\s_]+$/g, "")
+    .replace(/[\s_]*_+[\s_]*/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+export function canonicalItemGroupKey(raw: string): string {
+  return canonicalizeUnderscoreItemName(raw).toUpperCase();
+}
+
 /**
  * Returns multiplier `f` such that `1 fromUnit = f toUnit` when both share a physical/trade family.
  * Examples:

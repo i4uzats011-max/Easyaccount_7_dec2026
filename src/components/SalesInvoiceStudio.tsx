@@ -10,8 +10,10 @@ import {
   ChevronUp,
   Cloud,
   Coins,
+  Download,
   Eye,
   FileDown,
+  FileSpreadsheet,
   History,
   Lock,
   MapPin,
@@ -30,6 +32,7 @@ import {
   X,
   Zap,
 } from "lucide-react";
+import { generateEasySheetTemplateCsv, type NormalizedVoucherDraft } from "@/lib/boe-sheet-importer";
 import type { Entity, GlAccount, InventoryItem, PartyProfile, Voucher } from "@/db/schema";
 import {
   DEFAULT_PRIMARY_CURRENCY,
@@ -203,6 +206,7 @@ const DEFAULT_SALES_SERIES: VoucherSeries[] = [
 
 const DEFAULT_PURCHASE_SERIES: VoucherSeries[] = [
   { id: "pur_inv", name: "Purchase Bill", prefix: "PUR", docType: "TAX_INVOICE" },
+  { id: "pur_import", name: "Import Purchase (Forex / BOE)", prefix: "IMP", docType: "TAX_INVOICE" },
   { id: "pur_rcm", name: "RCM Self-Invoice", prefix: "PRCM", docType: "SELF_INVOICE" },
   { id: "pur_bos", name: "Bill of Supply", prefix: "PBOS", docType: "BILL_OF_SUPPLY" },
 ];
@@ -533,8 +537,18 @@ export function SalesInvoiceStudio({
   const isGstActive = Boolean(currentEntity?.is_gst_registered);
   const primaryCurrency: CurrencySpec = features.primaryCurrency ?? DEFAULT_PRIMARY_CURRENCY;
 
-  // Multi-Currency Master (secondary currencies only shown in invoice once user creates one!)
-  const [secondaryCurrencies, setSecondaryCurrencies] = useState<SecondaryCurrencySpec[]>([]);
+  // Multi-Currency Master (auto-seeded on Purchase & Import/Export contexts)
+  const [secondaryCurrencies, setSecondaryCurrencies] = useState<SecondaryCurrencySpec[]>(() =>
+    !isSales || Boolean(features.importExport)
+      ? [
+          { id: "cur_usd", code: "USD", symbol: "$", name: "US Dollar", rateToPrimary: "85.50" },
+          { id: "cur_eur", code: "EUR", symbol: "€", name: "Euro", rateToPrimary: "92.00" },
+          { id: "cur_gbp", code: "GBP", symbol: "£", name: "British Pound", rateToPrimary: "108.00" },
+          { id: "cur_cny", code: "CNY", symbol: "¥", name: "Chinese Yuan / RMB", rateToPrimary: "11.80" },
+          { id: "cur_aed", code: "AED", symbol: "د.إ", name: "UAE Dirham", rateToPrimary: "23.28" },
+        ]
+      : []
+  );
   const [activeCurrencyCode, setActiveCurrencyCode] = useState<string>(primaryCurrency.code);
   const [invoiceExchangeRate, setInvoiceExchangeRate] = useState<string>("1");
   const [showCurrencyModal, setShowCurrencyModal] = useState(false);
@@ -566,18 +580,34 @@ export function SalesInvoiceStudio({
   const [customDutyLedgerId, setCustomDutyLedgerId] = useState("");
   const [newItemCustomsEnabled, setNewItemCustomsEnabled] = useState(false);
 
-  // Auto-seed USD & EUR when Import/Export mode is enabled
+  // Easy Multi-Format Sheet / CSV / XLSX / E-Way JSON Importer Modal
+  const [showSheetImportModal, setShowSheetImportModal] = useState(false);
+  const [sheetBusy, setSheetBusy] = useState(false);
+  const [sheetFileName, setSheetFileName] = useState("");
+  const [sheetPasteText, setSheetPasteText] = useState("");
+  const [sheetMetaNames, setSheetMetaNames] = useState<string[]>([]);
+  const [sheetDrafts, setSheetDrafts] = useState<NormalizedVoucherDraft[]>([]);
+
+  // Auto-seed Multi-Currency (USD, EUR, GBP, CNY, AED) on Purchase & Import/Export contexts
   useEffect(() => {
-    if (enableImportExport || features.importExport) {
-      setSecondaryCurrencies((prev) => {
-        if (prev.length > 0) return prev;
-        return [
-          { id: "cur_usd", code: "USD", symbol: "$", name: "US Dollar", rateToPrimary: "85.50" },
-          { id: "cur_eur", code: "EUR", symbol: "€", name: "Euro", rateToPrimary: "92.00" },
-        ];
+    if (enableImportExport || features.importExport || !isSales) {
+      queueMicrotask(() => {
+        setSecondaryCurrencies((prev) => {
+          const defaults: SecondaryCurrencySpec[] = [
+            { id: "cur_usd", code: "USD", symbol: "$", name: "US Dollar", rateToPrimary: "85.50" },
+            { id: "cur_eur", code: "EUR", symbol: "€", name: "Euro", rateToPrimary: "92.00" },
+            { id: "cur_gbp", code: "GBP", symbol: "£", name: "British Pound", rateToPrimary: "108.00" },
+            { id: "cur_cny", code: "CNY", symbol: "¥", name: "Chinese Yuan / RMB", rateToPrimary: "11.80" },
+            { id: "cur_aed", code: "AED", symbol: "د.إ", name: "UAE Dirham", rateToPrimary: "23.28" },
+          ];
+          if (prev.length === 0) return defaults;
+          const have = new Set(prev.map((c) => c.code.toUpperCase()));
+          const missing = defaults.filter((d) => !have.has(d.code));
+          return missing.length > 0 ? [...prev, ...missing] : prev;
+        });
       });
     }
-  }, [enableImportExport, features.importExport]);
+  }, [enableImportExport, features.importExport, isSales]);
 
   const activeCurrency = useMemo(() => {
     const foundSec = secondaryCurrencies.find((c) => c.code === activeCurrencyCode);
@@ -641,18 +671,20 @@ export function SalesInvoiceStudio({
   } | null>(null);
 
   useEffect(() => {
-    setSigDataUrl(features.signatureDataUrl || "");
-    if (features.invoiceFormatConfig?.defaultTemplateId) {
-      setInvoiceFormat(features.invoiceFormatConfig.defaultTemplateId);
-    }
-    setFmtShowHsnSummary(features.invoiceFormatConfig?.showHsnSummary !== false);
-    setFmtShowBankDetails(features.invoiceFormatConfig?.showBankDetails !== false);
-    setFmtShowSignature(features.invoiceFormatConfig?.showSignature !== false);
-    setFmtHeaderSubTitle(features.invoiceFormatConfig?.headerSubTitle || "");
-    if (features.invoiceFormatConfig?.footerDeclaration) {
-      setFmtFooterDeclaration(features.invoiceFormatConfig.footerDeclaration);
-    }
-    setCustomTemplates(features.customInvoiceTemplates || []);
+    queueMicrotask(() => {
+      setSigDataUrl(features.signatureDataUrl || "");
+      if (features.invoiceFormatConfig?.defaultTemplateId) {
+        setInvoiceFormat(features.invoiceFormatConfig.defaultTemplateId);
+      }
+      setFmtShowHsnSummary(features.invoiceFormatConfig?.showHsnSummary !== false);
+      setFmtShowBankDetails(features.invoiceFormatConfig?.showBankDetails !== false);
+      setFmtShowSignature(features.invoiceFormatConfig?.showSignature !== false);
+      setFmtHeaderSubTitle(features.invoiceFormatConfig?.headerSubTitle || "");
+      if (features.invoiceFormatConfig?.footerDeclaration) {
+        setFmtFooterDeclaration(features.invoiceFormatConfig.footerDeclaration);
+      }
+      setCustomTemplates(features.customInvoiceTemplates || []);
+    });
   }, [currentEntity?.id, features]);
   const [customSeries, setCustomSeries] = useState<VoucherSeries[]>([]);
   const seriesOptions = useMemo(
@@ -713,6 +745,16 @@ export function SalesInvoiceStudio({
   }
   function handleSelectSeries(nextId: string) {
     setSelectedSeriesId(nextId);
+    if (nextId === "pur_import" || nextId === "export_sez") {
+      setEnableImportExport(true);
+      setSupplyMode("INTER");
+      if (activeCurrencyCode === primaryCurrency.code) {
+        const usdSpec = secondaryCurrencies.find((c) => c.code === "USD");
+        setActiveCurrencyCode("USD");
+        setInvoiceExchangeRate(usdSpec?.rateToPrimary || "85.50");
+        setBoeCbicRate(usdSpec?.rateToPrimary || "85.50");
+      }
+    }
     const target = seriesOptions.find((s) => s.id === nextId);
     if (target && !alteringVoucher) {
       const nextNo = computeNextSeriesVoucherNumber(target.prefix, allVouchers);
@@ -867,7 +909,7 @@ export function SalesInvoiceStudio({
   }
 
   useEffect(() => {
-    setRightPanelHighlightIdx(0);
+    queueMicrotask(() => setRightPanelHighlightIdx(0));
   }, [rightPanelSearch, rightPanelMode, partyQuery, activeItemPickerRowId]);
 
   useEffect(() => {
@@ -1246,6 +1288,50 @@ export function SalesInvoiceStudio({
     setPartyQuery(alteringVoucher.party_name || "");
     setPartyGstin(alteringVoucher.party_gstin || "");
     setNarration(alteringVoucher.narration || "");
+    const alterCur = (alteringVoucher.currency_code || primaryCurrency.code).trim().toUpperCase() || primaryCurrency.code;
+    const alterFx = Number(alteringVoucher.exchange_rate || 1);
+    const alterIsForeign = alterCur !== primaryCurrency.code;
+    const alterSec = (alteringVoucher.gst_return_section || "").toUpperCase();
+    const alterIsExp =
+      alterSec === "EXPWP" ||
+      alterSec === "EXPWOP" ||
+      alterSec === "EXP" ||
+      (alteringVoucher.country_of_residence || "India").trim().toLowerCase() !== "india" ||
+      (alteringVoucher.gst_registration_type || "").toLowerCase().includes("export");
+    const alterImpExp = Boolean(
+      alteringVoucher.is_import ||
+        alteringVoucher.bill_of_entry_no ||
+        alterIsForeign ||
+        alterIsExp
+    );
+    setEnableImportExport(alterImpExp);
+    if (alterIsForeign) {
+      const validFx = alterFx > 0 ? alterFx : 85.5;
+      setSecondaryCurrencies((prev) => {
+        if (prev.some((c) => c.code === alterCur)) return prev;
+        return [
+          ...prev,
+          { id: `cur_${alterCur.toLowerCase()}`, code: alterCur, symbol: alterCur === "USD" ? "$" : alterCur, name: alterCur, rateToPrimary: String(validFx) },
+        ];
+      });
+      setActiveCurrencyCode(alterCur);
+      setInvoiceExchangeRate(String(validFx));
+      setBoeCbicRate(String(validFx));
+    } else {
+      setActiveCurrencyCode(primaryCurrency.code);
+      setInvoiceExchangeRate("1");
+    }
+    setBoeNumber(alteringVoucher.bill_of_entry_no || "");
+    setBoePortCode(alteringVoucher.port_code || "INNSA1");
+    if (alteringVoucher.voucher_type === "PURCHASE" && (alteringVoucher.is_import || alteringVoucher.bill_of_entry_no || alterIsForeign)) {
+      setSelectedSeriesId("pur_import");
+    } else if (alteringVoucher.voucher_type === "SALES" && alterIsExp) {
+      setSelectedSeriesId("export_sez");
+      setShippingBillNo(alteringVoucher.bill_of_lading_no || alteringVoucher.bill_of_entry_no || "");
+      setExportTaxMode(
+        Number(alteringVoucher.gst_amount || 0) > 0 || alterSec === "EXPWP" ? "WITH_IGST" : "LUT_ZERO"
+      );
+    }
     setPaymentTermsDays(
       alteringVoucher.payment_terms_days && alteringVoucher.payment_terms_days > 0
         ? String(alteringVoucher.payment_terms_days)
@@ -1274,13 +1360,17 @@ export function SalesInvoiceStudio({
     } else if (alteringInventoryLines.length > 0) {
       const firstLedger = alteringInventoryLines[0]?.accounting_ledger_id;
       if (firstLedger) setMainLedgerId(firstLedger);
+      const scaleRateToFx =
+        alterIsForeign && Number(alteringVoucher.forex_amount || 0) <= 0 && alterFx > 1;
       setRows(
         alteringInventoryLines.map((il, idx) => {
           const unitCode = il.unit_code || "PCS";
           const qtyStr = String(Number(il.qty || 0));
           const altQtyNum = Number(il.alt_qty || 0);
           const altUnitCode = il.alt_unit_code || "";
-          const rateStr = String(Number(il.rate || 0));
+          const rawRate = Number(il.rate || 0);
+          const lineRate = scaleRateToFx ? Number((rawRate / alterFx).toFixed(6)) : rawRate;
+          const rateStr = String(lineRate);
           const rateUnit = il.rate_unit_code || unitCode;
           const gstStr = String(Number(il.gst_rate || 0));
           const gdName = il.godown_name || "Main Location";
@@ -1407,13 +1497,23 @@ export function SalesInvoiceStudio({
       ? true
       : supplyMode === "INTRA"
         ? false
-        : Boolean(ownState && partyStateCode && ownState !== partyStateCode);
+        : Boolean(
+            enableImportExport ||
+              activeSeries.id === "pur_import" ||
+              activeSeries.id === "export_sez" ||
+              (ownState && partyStateCode && ownState !== partyStateCode)
+          );
   const placeOfSupplyLabel = partyStateCode
     ? `${partyStateCode} - ${GST_STATE_NAMES[partyStateCode] ?? buyerState}`
-    : buyerState || GST_STATE_NAMES[ownState] || "Delhi";
+    : enableImportExport || activeSeries.id === "export_sez"
+      ? "96 - Foreign / Import-Export"
+      : buyerState || GST_STATE_NAMES[ownState] || "Delhi";
 
   const computed = useMemo(() => {
-    const isBillOfSupply = !isGstActive || activeSeries.docType === "BILL_OF_SUPPLY";
+    const isBillOfSupply =
+      !isGstActive ||
+      activeSeries.docType === "BILL_OF_SUPPLY" ||
+      (isSales && (enableImportExport || activeSeries.id === "export_sez") && exportTaxMode === "LUT_ZERO");
 
     const rowDetails = rows.map((r) => {
       const qty = Math.max(0, Number(r.qty) || 0);
@@ -1566,7 +1666,11 @@ export function SalesInvoiceStudio({
     };
   }, [
     isGstActive,
+    isSales,
+    enableImportExport,
+    activeSeries.id,
     activeSeries.docType,
+    exportTaxMode,
     rows,
     additionalLedgers,
     isInterState,
@@ -1950,7 +2054,7 @@ export function SalesInvoiceStudio({
       godown: "Main Location",
       godowns: [
         {
-          id: `gd_${Date.now()}`,
+          id: `gd_${rowId}_${primaryUnit}`,
           godown: "Main Location",
           qty: targetRow?.qty || "1",
           rate: baseRate,
@@ -2885,9 +2989,31 @@ export function SalesInvoiceStudio({
           gstAmount: gstTotalBase,
           tdsAmount: Number((computed.tdsVal * fx).toFixed(2)),
           tdsSection,
-          isImport: Boolean(isImportExportContext && (!isSales || Boolean(boeNumber.trim()))),
+          isImport: Boolean(!isSales && (isImportExportContext || activeSeries.id === "pur_import" || Boolean(boeNumber.trim()))),
           billOfEntryNo: !isSales && isImportExportContext ? boeNumber.trim() : "",
-          portCode: !isSales && isImportExportContext ? boePortCode.trim() : "",
+          portCode: isImportExportContext ? boePortCode.trim().toUpperCase() : "",
+          billOfLadingNo: isSales && isImportExportContext ? shippingBillNo.trim() : "",
+          countryOfResidence: isSales && (activeSeries.id === "export_sez" || isImportExportContext) ? "Overseas" : "India",
+          gstRegistrationType:
+            isSales && (activeSeries.id === "export_sez" || isImportExportContext)
+              ? exportTaxMode === "WITH_IGST"
+                ? "Export With IGST (WPAY)"
+                : "Export Without IGST (LUT / WOPAY)"
+              : isGstActive
+                ? "Regular"
+                : "Unregistered",
+          gstReturnSection:
+            isSales && (activeSeries.id === "export_sez" || isImportExportContext)
+              ? exportTaxMode === "WITH_IGST"
+                ? "EXPWP"
+                : "EXPWOP"
+              : !isSales && isImportExportContext
+                ? "IMPG"
+                : "",
+          assessableValue:
+            !isSales && isImportExportContext
+              ? Number(computed.as2LandedCost.toFixed(2))
+              : Number((computed.goodsTaxableTotal * fx).toFixed(2)),
           currencyCode: activeCurrency.code,
           exchangeRate: fx,
           forexAmount: activeCurrency.isSecondary ? computed.grandTotal : 0,
@@ -2898,6 +3024,7 @@ export function SalesInvoiceStudio({
               const matchedItem = inventoryItems.find(
                 (it) => it.name.trim().toLowerCase() === r.description.trim().toLowerCase()
               );
+              const share = computed.itemsSubtotal > 0 ? r.txValue / computed.itemsSubtotal : 0;
               return {
                 itemId: matchedItem?.id ?? null,
                 accountingLedgerId: r.salesLedgerId || resolvedMainLedgerId,
@@ -2915,8 +3042,13 @@ export function SalesInvoiceStudio({
                 rateUnitCode: (r.rateUnitCode || matchedItem?.unit || r.unit || "PCS").toUpperCase(),
                 discountPct: Number(r.discountPct || 0),
                 taxableAmount: Number((r.txValue * fx).toFixed(2)),
+                assessableValue:
+                  !isSales && isImportExportContext && applyAs2BoeLoading && share > 0
+                    ? Number((computed.assessableValueInr * share).toFixed(2))
+                    : Number((r.txValue * fx).toFixed(2)),
                 currencyCode: activeCurrency.code,
                 exchangeRate: fx,
+                forexAmount: activeCurrency.isSecondary ? Number(r.txValue.toFixed(4)) : 0,
               };
             }),
           lines,
@@ -3007,6 +3139,244 @@ export function SalesInvoiceStudio({
     }
   }
 
+  async function handleSheetFileUpload(file: File) {
+    setSheetBusy(true);
+    onError(null);
+    try {
+      const fd = new FormData();
+      fd.set("file", file);
+      const res = await fetch("/api/accounting/sheet-import", { method: "POST", body: fd });
+      const json = await res.json();
+      if (!res.ok) throw new Error(json.error || "Failed to parse sheet");
+      setSheetFileName(file.name);
+      setSheetMetaNames(json.detectedSheetNames || []);
+      setSheetDrafts(json.drafts || []);
+      if ((json.drafts || []).length === 0) {
+        onError(`No structured BOE/Invoice/Export rows recognized in "${file.name}". Download our sample CSV or check headers.`);
+      } else {
+        onStatus(`Parsed ${json.draftsCount} voucher(s) & ${json.totalLineItems} item lines from "${file.name}" ✓`);
+      }
+    } catch (err) {
+      onError(err instanceof Error ? err.message : "Sheet upload error");
+    } finally {
+      setSheetBusy(false);
+    }
+  }
+
+  async function handleSheetTextParse() {
+    if (!sheetPasteText.trim()) return;
+    setSheetBusy(true);
+    onError(null);
+    try {
+      const res = await fetch("/api/accounting/sheet-import", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ text: sheetPasteText, fileName: "pasted-sheet.csv" }),
+      });
+      const json = await res.json();
+      if (!res.ok) throw new Error(json.error || "Parse error");
+      setSheetFileName("Pasted Excel / CSV / JSON");
+      setSheetMetaNames([]);
+      setSheetDrafts(json.drafts || []);
+      onStatus(`Parsed ${json.draftsCount} voucher(s) & ${json.totalLineItems} lines from pasted data ✓`);
+    } catch (err) {
+      onError(err instanceof Error ? err.message : "Parse error");
+    } finally {
+      setSheetBusy(false);
+    }
+  }
+
+  function applySheetDraftToStudio(d: NormalizedVoucherDraft) {
+    if (d.voucherType === "SALES" && !isSales) onSwitchVoucherType("SALES");
+    if (d.voucherType === "PURCHASE" && isSales) onSwitchVoucherType("PURCHASE");
+    setEnableImportExport(true);
+    setSupplyMode("INTER");
+    const cur = (d.currencyCode || "USD").toUpperCase();
+    const ex = d.exchangeRate > 0 ? d.exchangeRate : 85.5;
+    if (cur !== primaryCurrency.code) {
+      setSecondaryCurrencies((prev) => {
+        if (prev.some((c) => c.code === cur)) return prev;
+        return [...prev, { id: `cur_${cur.toLowerCase()}`, code: cur, symbol: cur === "USD" ? "$" : cur, name: cur, rateToPrimary: String(ex) }];
+      });
+    }
+    setActiveCurrencyCode(cur);
+    setInvoiceExchangeRate(cur === primaryCurrency.code ? "1" : String(ex));
+    setBoeCbicRate(String(d.cbicRate || ex));
+    syncDateFromIso(d.postingDate);
+    if (d.voucherType === "PURCHASE") {
+      setSelectedSeriesId("pur_import");
+      setSupplierInvoiceNo(d.invoiceNo || "");
+      setSupplierBillNoCustomized(true);
+      syncSupplierDateFromIso(d.boeOrShippingBillDate || d.postingDate);
+      setBoeNumber(d.boeOrShippingBillNo || "");
+      setBoePortCode(d.portCode || "INNSA1");
+      setBoeFreightInsInr(String((d.freightInr || 0) + (d.insuranceInr || 0)));
+      const avgBcd =
+        d.totalBasicInr > 0 && d.totalCustomDutyInr > 0
+          ? ((d.totalCustomDutyInr / 1.1 / d.totalBasicInr) * 100).toFixed(2)
+          : String(d.lines[0]?.customDutyPct ?? 10);
+      setBoeBcdPct(avgBcd);
+      setBoeIgstPct(String(d.lines[0]?.gstRate ?? 18));
+    } else {
+      setSelectedSeriesId("export_sez");
+      setShippingBillNo(d.boeOrShippingBillNo || "");
+      setBoePortCode(d.portCode || "INNSA1");
+      setExportTaxMode(d.entryMode === "EXPORT_WPAY" ? "WITH_IGST" : "LUT_ZERO");
+    }
+    if (d.invoiceNo) setCustomVoucherNo(d.invoiceNo);
+    setPartyName(d.partyName || "Overseas Counterparty");
+    setPartyQuery(d.partyName || "");
+    setPartyGstin("");
+    if (d.fromPincode) setFromPincode(d.fromPincode);
+    if (d.toPincode) setToPincode(d.toPincode);
+    if (d.distanceKm) setEwbDistanceKm(String(d.distanceKm));
+
+    setRows(
+      d.lines.map((l, idx) => ({
+        id: `sheet_row_${Date.now()}_${idx}`,
+        description: l.itemName,
+        showExtraDesc: false,
+        extraDescription: "",
+        godown: l.godownName || "Main Location",
+        godowns: [{ id: `sh_gd_${idx}`, godown: l.godownName || "Main Location", qty: String(l.qty), rate: String(cur === primaryCurrency.code ? l.rateInr : l.rateForex), unit: l.unit }],
+        hsnCode: l.hsnCode || "8471",
+        hsnDescription: "",
+        supplyType: "Goods",
+        taxabilityType: d.entryMode === "EXPORT_WOPAY" ? "Exempt" : "Taxable",
+        natureOfTransaction: d.voucherType === "PURCHASE" ? "System Inferred" : "Exports - Zero-Rated",
+        salesLedgerId: resolvedMainLedgerId,
+        taxLedgerId: "",
+        qty: String(l.qty),
+        unit: l.unit || "PCS",
+        unitLocked: false,
+        altQty: l.altQty > 0 ? String(l.altQty) : "",
+        altUnit: l.altUnit || "",
+        rateUnitCode: l.rateUnitCode || l.unit || "PCS",
+        altManualOverride: l.altQty > 0,
+        altSourceLabel: "Sheet Import",
+        extraUnitValues: l.altUnit && l.altQty > 0 ? { [l.altUnit]: String(l.altQty) } : {},
+        rate: String(cur === primaryCurrency.code ? l.rateInr : l.rateForex),
+        discountPct: "0",
+        useCustomTaxable: false,
+        customTaxableValue: "",
+        gstRate: String(d.entryMode === "EXPORT_WOPAY" ? 0 : l.gstRate || 18),
+        cessRate: "0",
+        customDutyRate: String(l.customDutyPct || 0),
+        isRcm: false,
+      }))
+    );
+    setShowSheetImportModal(false);
+    onStatus(`Loaded ${d.lines.length} items (${d.currencyCode} ${d.totalForex.toFixed(2)} = ₹${formatInr(d.totalBasicInr)}) into Studio! Verify & Save ✓`);
+  }
+
+  async function handleBatchPostSheetDrafts() {
+    if (!currentEntity || !resolvedMainLedgerId || !resolvedPartyGlId || sheetDrafts.length === 0) {
+      onError("Select an Entity and upload at least 1 valid draft first.");
+      return;
+    }
+    setSheetBusy(true);
+    onError(null);
+    let okCount = 0;
+    try {
+      for (const d of sheetDrafts) {
+        if (d.lines.length === 0) continue;
+        const fx = d.currencyCode !== "INR" ? d.exchangeRate || 85.5 : 1;
+        const mainAmt = Number((d.voucherType === "PURCHASE" ? d.totalAssessableInr : d.totalBasicInr).toFixed(2));
+        const gstAmt = Number(d.totalIgstInr.toFixed(2));
+        const partyAmt = Number((mainAmt + gstAmt).toFixed(2));
+        const res = await fetch("/api/accounting/vouchers", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            tenantId,
+            entityId: currentEntity.id,
+            voucherType: d.voucherType,
+            voucherPrefix: d.voucherType === "PURCHASE" ? "IMP" : "EXP",
+            voucherNumber: d.invoiceNo || undefined,
+            postingDate: d.postingDate,
+            effectiveDate: d.postingDate,
+            supplierInvoiceNo: d.voucherType === "PURCHASE" ? d.invoiceNo : "",
+            supplierInvoiceDate: d.voucherType === "PURCHASE" ? d.boeOrShippingBillDate || d.postingDate : "",
+            partyName: d.partyName,
+            partyGstin: "",
+            taxableAmount: mainAmt,
+            gstAmount: gstAmt,
+            igstAmount: gstAmt,
+            isImport: d.voucherType === "PURCHASE",
+            billOfEntryNo: d.voucherType === "PURCHASE" ? d.boeOrShippingBillNo : "",
+            billOfEntryDate: d.voucherType === "PURCHASE" ? d.boeOrShippingBillDate : "",
+            billOfLadingNo: d.voucherType === "SALES" ? d.boeOrShippingBillNo : "",
+            billOfLadingDate: d.voucherType === "SALES" ? d.boeOrShippingBillDate : "",
+            portCode: d.portCode,
+            countryOfResidence: "Overseas",
+            gstRegistrationType: d.entryMode === "IMPORT_PURCHASE" ? "Import (BOE)" : d.entryMode === "EXPORT_WPAY" ? "Export With IGST (WPAY)" : "Export Without IGST (LUT / WOPAY)",
+            gstReturnSection: d.entryMode === "IMPORT_PURCHASE" ? "IMPG" : d.entryMode === "EXPORT_WPAY" ? "EXPWP" : "EXPWOP",
+            assessableValue: mainAmt,
+            currencyCode: d.currencyCode,
+            exchangeRate: fx,
+            forexAmount: d.totalForex,
+            narration: `Sheet Auto-Import (${d.sourceFormat}): ${d.invoiceNo} | ${d.currencyCode} ${d.totalForex.toFixed(2)} @ ₹${fx}`,
+            lines: [
+              {
+                accountId: resolvedMainLedgerId,
+                debit: d.voucherType === "PURCHASE" ? mainAmt : 0,
+                credit: d.voucherType === "SALES" ? mainAmt : 0,
+                description: `${d.entryMode} ${d.invoiceNo}`,
+              },
+              ...(gstAmt > 0
+                ? [
+                    {
+                      accountId: resolvedGstLedgerId || resolvedMainLedgerId,
+                      debit: d.voucherType === "PURCHASE" ? gstAmt : 0,
+                      credit: d.voucherType === "SALES" ? gstAmt : 0,
+                      description: d.voucherType === "PURCHASE" ? "IGST ITC on Import BOE (4A(1))" : "IGST on Export (WPAY)",
+                    },
+                  ]
+                : []),
+              {
+                accountId: resolvedPartyGlId,
+                debit: d.voucherType === "SALES" ? partyAmt : 0,
+                credit: d.voucherType === "PURCHASE" ? partyAmt : 0,
+                isPartyLedger: true,
+                description: d.partyName,
+              },
+            ],
+            inventoryLines: d.lines.map((l) => ({
+              itemName: l.itemName,
+              godownName: l.godownName || "Main Location",
+              entryDirection: d.voucherType === "SALES" ? "OUT" : "IN",
+              hsnCode: l.hsnCode || "8471",
+              gstRate: l.gstRate,
+              qty: l.qty,
+              billedQty: l.qty,
+              unitCode: l.unit,
+              altQty: l.altQty || 0,
+              altUnitCode: l.altUnit || "",
+              rate: d.currencyCode === "INR" ? l.rateInr : l.rateForex,
+              rateUnitCode: l.rateUnitCode || l.unit,
+              taxableAmount: l.assessableValueInr || l.basicAmountInr,
+              assessableValue: l.assessableValueInr || l.basicAmountInr,
+              currencyCode: d.currencyCode,
+              exchangeRate: fx,
+              forexAmount: l.amountForex,
+            })),
+          }),
+        });
+        const j = await res.json();
+        if (!res.ok) throw new Error(j.error || `Failed posting ${d.invoiceNo}`);
+        okCount++;
+      }
+      setShowSheetImportModal(false);
+      setSheetDrafts([]);
+      onStatus(`Batch Posted ${okCount} Import/Export Voucher(s) to PostgreSQL & GSTR Registers ✓`);
+      await onReloadWorkspace();
+    } catch (err) {
+      onError(err instanceof Error ? err.message : "Batch sheet post error");
+    } finally {
+      setSheetBusy(false);
+    }
+  }
+
   const resolvedMainAccObj = useMemo(
     () => primaryGroupAccounts.find((a) => a.id === resolvedMainLedgerId) ?? null,
     [primaryGroupAccounts, resolvedMainLedgerId]
@@ -3029,20 +3399,18 @@ export function SalesInvoiceStudio({
     return null;
   }, [resolvedMainAccObj]);
 
-  const isImportExportContext = useMemo(
-    () =>
-      enableImportExport ||
-      activeSeries.id === "export_sez" ||
-      resolvedMainAccName.includes("export") ||
-      resolvedMainAccName.includes("import") ||
-      rows.some(
-        (r) =>
-          r.natureOfTransaction === "Exports - Zero-Rated" ||
-          (primaryGroupAccounts.find((a) => a.id === r.salesLedgerId)?.name || "").toLowerCase().includes("export") ||
-          (primaryGroupAccounts.find((a) => a.id === r.salesLedgerId)?.name || "").toLowerCase().includes("import")
-      ),
-    [enableImportExport, activeSeries.id, resolvedMainAccName, rows, primaryGroupAccounts]
-  );
+  const isImportExportContext =
+    enableImportExport ||
+    activeSeries.id === "pur_import" ||
+    activeSeries.id === "export_sez" ||
+    resolvedMainAccName.includes("export") ||
+    resolvedMainAccName.includes("import") ||
+    rows.some(
+      (r) =>
+        r.natureOfTransaction === "Exports - Zero-Rated" ||
+        (primaryGroupAccounts.find((a) => a.id === r.salesLedgerId)?.name || "").toLowerCase().includes("export") ||
+        (primaryGroupAccounts.find((a) => a.id === r.salesLedgerId)?.name || "").toLowerCase().includes("import")
+    );
   const resolvedCustomDutyLedgerId =
     taxLedgers.find((a) => a.id === customDutyLedgerId)?.id ??
     taxLedgers.find((a) => a.name.toLowerCase().includes("custom") || a.name.toLowerCase().includes("duty"))?.id ??
@@ -3062,8 +3430,10 @@ export function SalesInvoiceStudio({
         extractPincodeFromText(currentEntity?.branch_name)
     );
     if (isValidIndianPincode(entPin)) {
-      if (isSales) setFromPincode(entPin);
-      else setToPincode(entPin);
+      queueMicrotask(() => {
+        if (isSales) setFromPincode(entPin);
+        else setToPincode(entPin);
+      });
     }
   }, [currentEntity, isSales]);
 
@@ -3400,7 +3770,7 @@ export function SalesInvoiceStudio({
                 Math.abs(r - (gstAmt / taxable) * 100) < Math.abs(best - (gstAmt / taxable) * 100) ? r : best
               , 18)
             : 18;
-        const single = makeEmptyItemRow(`scan_${Date.now()}_0`);
+        const single = makeEmptyItemRow(`scan_${mappedRows.length}_${file.name.length}_0`);
         single.description = ext.partyName ? `${ext.partyName} — Scanned Supply` : "Scanned Invoice Supply";
         single.qty = "1";
         single.rate = String(taxable.toFixed(2));
@@ -3989,6 +4359,15 @@ export function SalesInvoiceStudio({
                   }}
                 />
               </label>
+              <button
+                type="button"
+                onClick={() => setShowSheetImportModal(true)}
+                className="inline-flex items-center gap-1.5 rounded-lg border border-amber-300 bg-amber-50 px-2.5 py-1.5 text-xs font-semibold text-amber-900 hover:bg-amber-100"
+                title="Import BOE Book1.xlsx, v1.xlsm, EWAY_BILL.json, or Export Sale CSV/Excel Sheet"
+              >
+                <FileSpreadsheet className="h-3.5 w-3.5" />
+                Import BOE / Export Sheet
+              </button>
               <select
                 value={invoiceFormat}
                 onChange={(e) => setInvoiceFormat(e.target.value as InvoiceFormatId)}
@@ -5150,12 +5529,14 @@ export function SalesInvoiceStudio({
                 </div>
               </div>
 
-              {/* Opt-In Secondary Currency Switcher (Shown when Secondary Currency created OR Import/Export enabled!) */}
-              {(secondaryCurrencies.length > 0 || isImportExportContext) && (
-                <div className="col-span-2 sm:col-span-3 rounded-lg border border-indigo-200 bg-indigo-50/50 p-2 grid grid-cols-1 sm:grid-cols-3 gap-2 items-center">
+              {/* Multi-Currency Switcher, Live INR Conversion & Import BOE / Export Sales Toggle */}
+              {(!isSales || secondaryCurrencies.length > 0 || isImportExportContext) && (
+                <div className="col-span-2 sm:col-span-3 rounded-lg border border-indigo-200 bg-indigo-50/60 p-2.5 grid grid-cols-1 sm:grid-cols-3 gap-2 items-center">
                   <div>
                     <div className="flex items-center justify-between mb-0.5">
-                      <label className="text-[10px] font-bold text-[#4c3cce] uppercase">Invoice Currency</label>
+                      <label className="text-[10px] font-bold text-[#4c3cce] uppercase">
+                        Invoice Currency &amp; FX
+                      </label>
                       <button
                         type="button"
                         onClick={() => setShowCurrencyModal(true)}
@@ -5164,31 +5545,57 @@ export function SalesInvoiceStudio({
                         + Add Currency
                       </button>
                     </div>
-                    <select
-                      value={activeCurrencyCode}
-                      onChange={(e) => {
-                        const code = e.target.value;
-                        setActiveCurrencyCode(code);
-                        const sec = secondaryCurrencies.find((c) => c.code === code);
-                        setInvoiceExchangeRate(sec ? sec.rateToPrimary : "1");
-                      }}
-                      className="w-full rounded border border-slate-300 bg-white px-2 py-1 font-semibold"
-                    >
-                      <option value={primaryCurrency.code}>
-                        {primaryCurrency.code} ({primaryCurrency.symbol}) — Primary
-                      </option>
-                      {secondaryCurrencies.map((c) => (
-                        <option key={c.id} value={c.code}>
-                          {c.code} ({c.symbol}) — {c.name}
+                    <div className="flex items-center gap-1.5">
+                      <select
+                        value={activeCurrencyCode}
+                        onChange={(e) => {
+                          const code = e.target.value;
+                          setActiveCurrencyCode(code);
+                          const sec = secondaryCurrencies.find((c) => c.code === code);
+                          const nextRate = sec ? sec.rateToPrimary : "1";
+                          setInvoiceExchangeRate(nextRate);
+                          if (code !== primaryCurrency.code) {
+                            setEnableImportExport(true);
+                            setSupplyMode("INTER");
+                            setBoeCbicRate(nextRate);
+                            if (!isSales && selectedSeriesId !== "pur_import") setSelectedSeriesId("pur_import");
+                          }
+                        }}
+                        className="w-full rounded border border-slate-300 bg-white px-2 py-1 font-semibold"
+                      >
+                        <option value={primaryCurrency.code}>
+                          {primaryCurrency.code} ({primaryCurrency.symbol}) — Primary INR
                         </option>
-                      ))}
-                    </select>
+                        {secondaryCurrencies.map((c) => (
+                          <option key={c.id} value={c.code}>
+                            {c.code} ({c.symbol}) — {c.name}
+                          </option>
+                        ))}
+                      </select>
+                      {!isSales && !isImportExportContext && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setEnableImportExport(true);
+                            setSelectedSeriesId("pur_import");
+                            setSupplyMode("INTER");
+                            setActiveCurrencyCode("USD");
+                            setInvoiceExchangeRate("91.25");
+                            setBoeCbicRate("91.25");
+                          }}
+                          className="shrink-0 rounded bg-amber-600 px-2 py-1 text-[10px] font-bold text-white hover:bg-amber-700"
+                          title="Switch to USD Import Purchase + BOE"
+                        >
+                          USD / BOE
+                        </button>
+                      )}
+                    </div>
                   </div>
-                  {activeCurrency.isSecondary && (
+                  {activeCurrency.isSecondary ? (
                     <>
                       <div>
                         <label className="block text-[10px] font-semibold text-slate-600">
-                          Exchange Rate (1 {activeCurrency.code} =)
+                          Commercial Ex. Rate (1 {activeCurrency.code} =)
                         </label>
                         <div className="flex items-center gap-1">
                           <span className="font-mono font-bold text-slate-600">{primaryCurrency.symbol}</span>
@@ -5197,17 +5604,37 @@ export function SalesInvoiceStudio({
                             step="0.0001"
                             value={invoiceExchangeRate}
                             onChange={(e) => setInvoiceExchangeRate(e.target.value)}
-                            className="w-full rounded border border-slate-300 bg-white px-2 py-1 font-mono font-bold text-slate-900"
+                            className="w-full rounded border border-indigo-300 bg-white px-2 py-1 font-mono font-bold text-[#4c3cce]"
                           />
                         </div>
                       </div>
-                      <div className="text-[11px] font-mono text-indigo-900 font-semibold pt-2 sm:pt-3">
-                        {activeCurrency.symbol}
-                        {formatInr(computed.grandTotal)} @ {primaryCurrency.symbol}
-                        {computed.fxRate} = {primaryCurrency.symbol}
-                        {formatInr(computed.grandTotalPrimary)}
+                      <div className="rounded bg-white/90 border border-indigo-200 px-2.5 py-1.5 font-mono text-[11px] text-slate-800">
+                        <div className="font-bold text-[#4c3cce]">
+                          {activeCurrency.symbol}{formatInr(computed.grandTotal)} @ {primaryCurrency.symbol}{computed.fxRate} = {primaryCurrency.symbol}{formatInr(computed.grandTotalPrimary)}
+                        </div>
+                        <div className="text-[10px] text-slate-500">
+                          Forex→INR live impact (Items: {primaryCurrency.symbol}{formatInr(Number((computed.itemsSubtotal * computed.fxRate).toFixed(2)))})
+                        </div>
                       </div>
                     </>
+                  ) : (
+                    <div className="sm:col-span-2 text-[11px] text-slate-600 flex flex-wrap items-center justify-between gap-2 bg-white/70 rounded px-2.5 py-1.5 border border-slate-200">
+                      <span>Currently in <strong>INR ({primaryCurrency.symbol})</strong>. Select USD/EUR/CNY/AED to view dual Forex &amp; ₹ values per item.</span>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setEnableImportExport(true);
+                          setSupplyMode("INTER");
+                          setActiveCurrencyCode("USD");
+                          setInvoiceExchangeRate("85.50");
+                          setBoeCbicRate("85.50");
+                          if (!isSales) setSelectedSeriesId("pur_import");
+                        }}
+                        className="rounded bg-[#4c3cce] px-2 py-0.5 text-[10px] font-bold text-white"
+                      >
+                        Switch to USD ($)
+                      </button>
+                    </div>
                   )}
                 </div>
               )}
@@ -5712,6 +6139,11 @@ export function SalesInvoiceStudio({
                         <div className="text-[10px] text-slate-500">
                           per {r.rateUnitCode || r.unit}
                         </div>
+                        {activeCurrency.isSecondary && (
+                          <div className="text-[10px] font-bold text-emerald-700">
+                            = ₹{formatInr(Number((r.rateNum * computed.fxRate).toFixed(2)))}/{r.rateUnitCode || r.unit}
+                          </div>
+                        )}
                       </td>
 
                       <td
@@ -5720,6 +6152,11 @@ export function SalesInvoiceStudio({
                       >
                         {activeCurrency.symbol}
                         {formatInr(r.lineTotal)}
+                        {activeCurrency.isSecondary && (
+                          <div className="text-[10px] font-bold text-[#4c3cce]">
+                            = ₹{formatInr(Number((r.lineTotal * computed.fxRate).toFixed(2)))}
+                          </div>
+                        )}
                       </td>
 
                       <td className="py-2.5 px-2 text-center">
@@ -10581,6 +11018,184 @@ export function SalesInvoiceStudio({
                   </button>
                 )}
               </div>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* ===================== MULTI-FORMAT BOE & EXPORT SHEET IMPORTER MODAL ===================== */}
+      {showSheetImportModal && (
+        <div className="fixed inset-0 z-50 bg-slate-950/60 backdrop-blur-sm flex items-center justify-center p-4">
+          <div className="bg-white rounded-2xl border border-slate-200 shadow-2xl w-full max-w-4xl max-h-[90vh] overflow-y-auto">
+            <div className="px-5 py-3.5 bg-[#1c1f2e] text-white flex items-center justify-between sticky top-0 z-10">
+              <div className="flex items-center gap-2">
+                <FileSpreadsheet className="h-4 w-4 text-amber-300" />
+                <span className="font-bold text-sm">
+                  Easy BOE Import Purchase &amp; Export Sales Sheet Importer (.xlsx / .xlsm / .csv / EWAY_BILL.json)
+                </span>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowSheetImportModal(false)}
+                className="text-slate-300 hover:text-white"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+            <div className="p-5 space-y-4 text-xs">
+              <div className="rounded-xl border border-indigo-200 bg-indigo-50/70 p-3.5 space-y-2">
+                <div className="font-bold text-indigo-950">
+                  Supported Formats (Auto-Detected in 1 Click — No Manual Conversion Needed):
+                </div>
+                <ul className="list-disc pl-5 space-y-1 text-slate-700">
+                  <li>
+                    <strong>1. Your Import Workbook (`Book1.xlsx` / `v1.xlsm` / `v2.xlsm`):</strong> Reads dual quantities (<code>100pcs=1258kgs</code>), USD+INR rate formulas (<code>10.00$= ₹912.5/pcs</code>), Exchange Rate, Assessable Value, BCD/SWS &amp; IGST automatically.
+                  </li>
+                  <li>
+                    <strong>2. NIC E-Way Bill JSON (`EWAY_BILL.json`):</strong> Extracts BOE No., Port/ICD address, Dispatch PIN, Distance, HSN &amp; Assessable Value straight from portal JSON.
+                  </li>
+                  <li>
+                    <strong>3. Warehouse Clearance / Packing Excel (`USI-266.xlsx`):</strong> Reads Cartons, Net Weight (KGS), Billing UQC (DOZ/KGS/PCS) &amp; Clearance Rate (USD).
+                  </li>
+                  <li>
+                    <strong>4. Easy Standard Template CSV (Import BOE + Export LUT/WPAY):</strong> Clean single-table sheet for GSTR-2B IMPG, GSTR-1 Table 6A &amp; GSTR-3B 3.1(b).
+                  </li>
+                </ul>
+                <div className="flex flex-wrap gap-2 pt-1">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const csv = generateEasySheetTemplateCsv("IMPORT_PURCHASE");
+                      const blob = new Blob([csv], { type: "text/csv" });
+                      const url = URL.createObjectURL(blob);
+                      const a = document.createElement("a");
+                      a.href = url;
+                      a.download = "IMPORT_PURCHASE_BOE_TEMPLATE.csv";
+                      document.body.appendChild(a);
+                      a.click();
+                      a.remove();
+                      URL.revokeObjectURL(url);
+                    }}
+                    className="inline-flex items-center gap-1 rounded-lg border border-amber-300 bg-amber-50 px-3 py-1.5 font-semibold text-amber-900 hover:bg-amber-100"
+                  >
+                    <Download className="h-3.5 w-3.5" /> Download Import BOE Template CSV
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const csv = generateEasySheetTemplateCsv("EXPORT_SALE");
+                      const blob = new Blob([csv], { type: "text/csv" });
+                      const url = URL.createObjectURL(blob);
+                      const a = document.createElement("a");
+                      a.href = url;
+                      a.download = "EXPORT_SALES_6A_TEMPLATE.csv";
+                      document.body.appendChild(a);
+                      a.click();
+                      a.remove();
+                      URL.revokeObjectURL(url);
+                    }}
+                    className="inline-flex items-center gap-1 rounded-lg border border-emerald-300 bg-emerald-50 px-3 py-1.5 font-semibold text-emerald-900 hover:bg-emerald-100"
+                  >
+                    <Download className="h-3.5 w-3.5" /> Download Export Sales Template CSV
+                  </button>
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <label className="rounded-xl border-2 border-dashed border-indigo-300 bg-slate-50 p-4 flex flex-col items-center justify-center text-center cursor-pointer hover:bg-indigo-50/40">
+                  <Upload className="h-6 w-6 text-[#4c3cce] mb-1" />
+                  <span className="font-bold text-slate-800">
+                    {sheetBusy ? "Parsing..." : sheetFileName ? `Loaded: ${sheetFileName}` : "Upload .xlsx / .xlsm / .csv / .json"}
+                  </span>
+                  <span className="text-[11px] text-slate-500 mt-0.5">
+                    Select Book1.xlsx, v1.xlsm, EWAY_BILL.json or CSV
+                  </span>
+                  <input
+                    type="file"
+                    accept=".xlsx,.xlsm,.csv,.tsv,.json,.txt"
+                    className="hidden"
+                    disabled={sheetBusy}
+                    onChange={(e) => {
+                      const f = e.target.files?.[0];
+                      if (f) handleSheetFileUpload(f);
+                      e.currentTarget.value = "";
+                    }}
+                  />
+                </label>
+
+                <div className="space-y-1.5">
+                  <label className="font-bold text-slate-700 block">Or Paste Rows Directly from Excel / Google Sheets / JSON</label>
+                  <textarea
+                    rows={3}
+                    value={sheetPasteText}
+                    onChange={(e) => setSheetPasteText(e.target.value)}
+                    placeholder="Copy table directly from Excel (Tab-separated) or CSV/JSON and click Parse..."
+                    className="w-full rounded-lg border border-slate-300 p-2 font-mono text-[11px]"
+                  />
+                  <button
+                    type="button"
+                    disabled={sheetBusy || !sheetPasteText.trim()}
+                    onClick={handleSheetTextParse}
+                    className="rounded-lg bg-[#4c3cce] px-3 py-1.5 font-semibold text-white disabled:opacity-50"
+                  >
+                    Parse Pasted Sheet Data
+                  </button>
+                </div>
+              </div>
+
+              {sheetMetaNames.length > 0 && (
+                <div className="text-[11px] text-slate-600 font-mono">
+                  Workbook Sheets Scanned: {sheetMetaNames.join(" • ")}
+                </div>
+              )}
+
+              {sheetDrafts.length > 0 && (
+                <div className="space-y-3 border-t border-slate-200 pt-3">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="font-bold text-slate-900">
+                      Parsed Preview ({sheetDrafts.length} Voucher Draft{sheetDrafts.length === 1 ? "" : "s"})
+                    </div>
+                    <button
+                      type="button"
+                      disabled={sheetBusy}
+                      onClick={handleBatchPostSheetDrafts}
+                      className="rounded-lg bg-emerald-600 px-3.5 py-1.5 font-bold text-white hover:bg-emerald-700 disabled:opacity-50"
+                    >
+                      {sheetBusy ? "Posting..." : `Auto-Post All ${sheetDrafts.length} Vouchers to DB ✓`}
+                    </button>
+                  </div>
+                  <div className="space-y-2">
+                    {sheetDrafts.map((d, i) => (
+                      <div key={i} className="rounded-xl border border-slate-200 bg-slate-50/70 p-3 flex flex-wrap items-center justify-between gap-3">
+                        <div className="space-y-0.5">
+                          <div className="font-bold text-slate-900 flex flex-wrap items-center gap-2">
+                            <span className="rounded bg-indigo-100 px-1.5 py-0.5 text-[10px] font-mono text-[#4c3cce]">
+                              {d.entryMode}
+                            </span>
+                            <span>{d.partyName}</span>
+                            <span className="font-mono text-[#4c3cce]">Inv: {d.invoiceNo || "Auto"}</span>
+                            {d.boeOrShippingBillNo && (
+                              <span className="font-mono text-amber-800">
+                                {d.voucherType === "PURCHASE" ? "BOE" : "SB"}: {d.boeOrShippingBillNo} ({d.portCode})
+                              </span>
+                            )}
+                          </div>
+                          <div className="text-[11px] font-mono text-slate-700">
+                            Date: {d.postingDate} • {d.lines.length} items • Forex: {d.currencyCode} {d.totalForex.toFixed(2)} @ ₹{d.exchangeRate} = Basic ₹{formatInr(d.totalBasicInr)} • Assessable ₹{formatInr(d.totalAssessableInr)} • Duty ₹{formatInr(d.totalCustomDutyInr)} • IGST ₹{formatInr(d.totalIgstInr)}
+                          </div>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => applySheetDraftToStudio(d)}
+                          className="rounded-lg bg-[#4c3cce] px-3 py-1.5 font-semibold text-white hover:bg-[#3f31b8]"
+                        >
+                          Load into Invoice Studio →
+                        </button>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
             </div>
           </div>
         </div>
