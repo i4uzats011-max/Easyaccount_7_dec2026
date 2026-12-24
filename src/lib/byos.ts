@@ -1,6 +1,57 @@
 import "server-only";
+import crypto from "node:crypto";
+import fs from "node:fs/promises";
+import path from "node:path";
 
 export type ByosProvider = "GOOGLE_DRIVE" | "ONEDRIVE" | "DROPBOX";
+export type AttachmentStorageProvider = ByosProvider | "VPS_SERVER" | "SHARE_URL";
+
+export function getVpsStorageRoot(): string {
+  const baseDir = process.env.VPS_STORAGE_DIR || path.join(/*turbopackIgnore: true*/ process.cwd(), "storage", "uploads");
+  return path.resolve(/*turbopackIgnore: true*/ baseDir);
+}
+
+function sanitizeSegment(seg: string): string {
+  return seg.replace(/[^a-zA-Z0-9._-]/g, "_").replace(/\.+/g, ".").slice(0, 80) || "file";
+}
+
+export async function saveFileToVpsStorage(params: {
+  tenantId: string;
+  entityId: string;
+  voucherId: string;
+  fileName: string;
+  bytes: Uint8Array;
+}): Promise<{ fileId: string; relativePath: string }> {
+  const root = getVpsStorageRoot();
+  const safeTenant = sanitizeSegment(params.tenantId);
+  const safeEntity = sanitizeSegment(params.entityId);
+  const safeVoucher = sanitizeSegment(params.voucherId);
+  const safeFile = sanitizeSegment(params.fileName);
+  const fileId = `vps_${crypto.randomUUID().slice(0, 12)}`;
+  const diskFileName = `${fileId}_${safeFile}`;
+  const relativePath = path.posix.join(safeTenant, safeEntity, safeVoucher, diskFileName);
+  const absDir = path.resolve(/*turbopackIgnore: true*/ root, safeTenant, safeEntity, safeVoucher);
+  const absFile = path.resolve(/*turbopackIgnore: true*/ absDir, diskFileName);
+
+  if (!absFile.startsWith(root)) {
+    throw new Error("Invalid VPS storage path");
+  }
+  await fs.mkdir(absDir, { recursive: true });
+  await fs.writeFile(absFile, Buffer.from(params.bytes));
+  return { fileId, relativePath };
+}
+
+export async function readFileFromVpsStorage(relativePath: string): Promise<Buffer | null> {
+  const root = getVpsStorageRoot();
+  const cleaned = relativePath.replace(/^\/+/, "");
+  const absFile = path.resolve(/*turbopackIgnore: true*/ root, ...cleaned.split("/"));
+  if (!absFile.startsWith(root)) return null;
+  try {
+    return await fs.readFile(absFile);
+  } catch {
+    return null;
+  }
+}
 
 export function getPublicOrigin(request: Request): string {
   const fwdHost = request.headers.get("x-forwarded-host") || request.headers.get("host");

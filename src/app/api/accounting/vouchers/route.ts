@@ -1,16 +1,21 @@
-import { NextResponse } from "next/server";
-import { and, eq, gte, lte, ne, sql } from "drizzle-orm";
+import { NextResponse, connection } from "next/server";
+import { and, desc, eq, gte, ilike, inArray, lte, ne, or, sql } from "drizzle-orm";
 import { z } from "zod";
 import {
+  bankAllocations,
+  billAllocations,
   chartOfAccounts,
   db,
   entities,
+  inventoryItems,
+  inventoryMovements,
   journalLines,
   payrollRuns,
   tdsChallans,
+  voucherInventoryLines,
   vouchers,
 } from "@/db";
-import { ensureTenantAccess } from "@/lib/accounting";
+import { ensureErpSchemaReady, ensureTenantAccess } from "@/lib/accounting";
 import { requireSessionUser } from "@/lib/auth/server";
 
 const journalLineSchema = z.object({
@@ -18,11 +23,64 @@ const journalLineSchema = z.object({
   costCenterId: z.string().uuid().nullable().optional(),
   debit: z.number().min(0),
   credit: z.number().min(0),
-  hsnCode: z.string().max(12).optional().default(""),
+  hsnCode: z.string().max(16).optional().default(""),
   gstRate: z.number().min(0).max(28).optional().default(0),
   isRcm: z.boolean().optional().default(false),
+  isPartyLedger: z.boolean().optional().default(false),
+  currencyCode: z.string().max(8).optional().default("INR"),
+  exchangeRate: z.number().positive().optional().default(1),
+  forexAmount: z.number().optional().default(0),
   itemDescription: z.string().max(500).optional().default(""),
   description: z.string().max(240).optional().default(""),
+});
+
+const voucherInventoryLineSchema = z.object({
+  itemId: z.string().uuid().nullable().optional(),
+  accountingLedgerId: z.string().uuid().nullable().optional(),
+  itemName: z.string().min(1).max(200),
+  godownName: z.string().max(120).optional().default("Main Location"),
+  destinationGodownName: z.string().max(120).optional().default(""),
+  batchName: z.string().max(80).optional().default("Primary Batch"),
+  entryDirection: z.enum(["IN", "OUT", "PHYS"]).optional().default("OUT"),
+  hsnCode: z.string().max(16).optional().default(""),
+  gstRate: z.number().min(0).max(28).optional().default(0),
+  qty: z.number().nonnegative().default(0),
+  billedQty: z.number().nonnegative().optional(),
+  unitCode: z.string().min(1).max(16).default("PCS"),
+  altQty: z.number().nonnegative().optional().default(0),
+  altUnitCode: z.string().max(16).optional().default(""),
+  physDiffQty: z.number().optional().default(0),
+  rate: z.number().min(0).default(0),
+  discountPct: z.number().min(0).max(100).optional().default(0),
+  taxableAmount: z.number().default(0),
+  assessableValue: z.number().optional().default(0),
+  currencyCode: z.string().max(8).optional().default("INR"),
+  exchangeRate: z.number().positive().optional().default(1),
+  forexAmount: z.number().optional().default(0),
+});
+
+const billAllocationSchema = z.object({
+  accountId: z.string().uuid().nullable().optional(),
+  partyName: z.string().max(160).optional().default(""),
+  billName: z.string().min(1).max(120),
+  billType: z.enum(["New Ref", "Agst Ref", "Advance", "On Account"]).default("New Ref"),
+  billDate: z.string().max(20).optional().default(""),
+  dueDate: z.string().max(20).optional().default(""),
+  amount: z.number().nonnegative().default(0),
+  drCr: z.enum(["DR", "CR"]).default("DR"),
+});
+
+const bankAllocationSchema = z.object({
+  bankAccountId: z.string().uuid().nullable().optional(),
+  transactionType: z.string().max(48).optional().default("Bank Transfer"),
+  paymentFavouring: z.string().max(160).optional().default(""),
+  instrumentNo: z.string().max(48).optional().default(""),
+  instrumentDate: z.string().max(20).optional().default(""),
+  bankersDate: z.string().max(20).optional().default(""),
+  utrRef: z.string().max(64).optional().default(""),
+  brsStatus: z.enum(["Reconciled", "Pending"]).optional().default("Pending"),
+  amount: z.number().nonnegative().default(0),
+  drCr: z.enum(["DR", "CR"]).default("DR"),
 });
 
 const createVoucherSchema = z.object({
@@ -32,13 +90,24 @@ const createVoucherSchema = z.object({
   voucherType: z.enum([
     "SALES",
     "PURCHASE",
-    "BANK",
+    "RECEIPT",
+    "PAYMENT",
+    "CONTRA",
     "JOURNAL",
+    "CREDIT_NOTE",
+    "DEBIT_NOTE",
+    "STOCK_JOURNAL",
+    "PHYSICAL_STOCK",
+    "PURCHASE_ORDER",
+    "SALES_ORDER",
+    "BANK",
     "EXPENSE",
     "INTER_BRANCH",
     "PAYROLL",
     "MANUFACTURING",
   ]),
+  voucherSubType: z.string().max(80).optional().default(""),
+  status: z.enum(["POSTED", "DRAFT", "CANCELLED", "OPTIONAL"]).optional(),
   postingDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
   effectiveDate: z
     .string()
@@ -51,21 +120,48 @@ const createVoucherSchema = z.object({
     .regex(/^(\d{4}-\d{2}-\d{2})?$/)
     .optional()
     .default(""),
-  narration: z.string().max(400).optional().default(""),
+  narration: z.string().max(800).optional().default(""),
   partyName: z.string().max(160).optional().default(""),
   partyGstin: z.string().max(20).optional().default(""),
+  placeOfSupply: z.string().max(80).optional().default(""),
+  gstRegistrationType: z.string().max(40).optional().default("Regular"),
+  gstTaxUnit: z.string().max(80).optional().default(""),
   taxableAmount: z.number().min(0).default(0),
   gstAmount: z.number().min(0).default(0),
+  igstAmount: z.number().min(0).optional().default(0),
+  cgstAmount: z.number().min(0).optional().default(0),
+  sgstAmount: z.number().min(0).optional().default(0),
+  cessAmount: z.number().min(0).optional().default(0),
+  roundOffAmount: z.number().optional().default(0),
   tdsAmount: z.number().min(0).default(0),
   tdsSection: z.string().max(12).optional(),
   partyPan: z.string().max(12).optional(),
   paymentTermsDays: z.number().int().min(0).max(365).optional().default(0),
   voucherPrefix: z.string().max(24).optional(),
   voucherNumber: z.string().max(48).optional(),
+  // Customs / Import BOE & Multi-Currency Forex
+  isImport: z.boolean().optional().default(false),
+  billOfEntryNo: z.string().max(64).optional().default(""),
+  billOfEntryDate: z.string().max(20).optional().default(""),
+  portCode: z.string().max(24).optional().default(""),
+  billOfLadingNo: z.string().max(64).optional().default(""),
+  billOfLadingDate: z.string().max(20).optional().default(""),
+  countryOfResidence: z.string().max(64).optional().default("India"),
+  assessableValue: z.number().min(0).optional().default(0),
+  currencyCode: z.string().max(8).optional().default("INR"),
+  exchangeRate: z.number().positive().optional().default(1),
+  forexAmount: z.number().optional().default(0),
+  isRcm: z.boolean().optional().default(false),
+  isEligibleForItc: z.boolean().optional().default(true),
+  gstReturnSection: z.string().max(24).optional().default(""),
+  // Logistics / E-Way Bill
   generateEwayBill: z.boolean().optional().default(false),
   fromPincode: z.string().max(12).optional().default(""),
   toPincode: z.string().max(12).optional().default(""),
   distanceKm: z.number().int().min(0).max(50000).nullable().optional(),
+  vehicleNo: z.string().max(32).optional().default(""),
+  transporterName: z.string().max(120).optional().default(""),
+  transporterId: z.string().max(32).optional().default(""),
   payrollEmployee: z
     .object({
       employeeName: z.string().min(1),
@@ -74,12 +170,185 @@ const createVoucherSchema = z.object({
       grossSalary: z.number().positive(),
     })
     .optional(),
-  lines: z.array(journalLineSchema).min(2),
+  lines: z.array(journalLineSchema).default([]),
+  inventoryLines: z.array(voucherInventoryLineSchema).optional().default([]),
+  billAllocations: z.array(billAllocationSchema).optional().default([]),
+  bankAllocations: z.array(bankAllocationSchema).optional().default([]),
 });
+
+export async function GET(request: Request) {
+  await connection();
+  const user = await requireSessionUser();
+  if (!user) return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+
+  const url = new URL(request.url);
+  const tenantId = url.searchParams.get("tenantId");
+  const entityId = url.searchParams.get("entityId");
+  const voucherId = url.searchParams.get("voucherId");
+
+  if (!tenantId) return NextResponse.json({ error: "tenantId required" }, { status: 400 });
+  const access = await ensureTenantAccess(tenantId, user.id, user.email);
+  if (!access) return NextResponse.json({ error: "Forbidden" }, { status: 403 });
+
+  await ensureErpSchemaReady();
+
+  // Single-voucher full inspection (drilldown)
+  if (voucherId) {
+    const [voucher] = await db
+      .select()
+      .from(vouchers)
+      .where(and(eq(vouchers.tenant_id, tenantId), eq(vouchers.id, voucherId)))
+      .limit(1);
+    if (!voucher) return NextResponse.json({ error: "Voucher not found" }, { status: 404 });
+
+    const [jLines, iLines, bills, banks] = await Promise.all([
+      db.select().from(journalLines).where(eq(journalLines.voucher_id, voucher.id)),
+      db.select().from(voucherInventoryLines).where(eq(voucherInventoryLines.voucher_id, voucher.id)),
+      db.select().from(billAllocations).where(eq(billAllocations.voucher_id, voucher.id)),
+      db.select().from(bankAllocations).where(eq(bankAllocations.voucher_id, voucher.id)),
+    ]);
+
+    return NextResponse.json({
+      voucher,
+      journalLines: jLines,
+      inventoryLines: iLines,
+      billAllocations: bills,
+      bankAllocations: banks,
+    });
+  }
+
+  // Server-side paginated register list (supports 20,000+ vouchers)
+  const voucherType = (url.searchParams.get("voucherType") || "").trim().toUpperCase();
+  const voucherSubType = (url.searchParams.get("voucherSubType") || "").trim();
+  const subFilter = (url.searchParams.get("subFilter") || "").trim().toUpperCase();
+  const status = (url.searchParams.get("status") || "").trim().toUpperCase();
+  const from = (url.searchParams.get("from") || "").trim();
+  const to = (url.searchParams.get("to") || "").trim();
+  const search = (url.searchParams.get("search") || "").trim();
+  const page = Math.max(1, Number(url.searchParams.get("page") || "1") || 1);
+  const limit = Math.min(250, Math.max(1, Number(url.searchParams.get("limit") || "50") || 50));
+
+  const conditions = [eq(vouchers.tenant_id, tenantId)];
+  if (entityId) conditions.push(eq(vouchers.entity_id, entityId));
+  if (voucherType && voucherType !== "ALL") {
+    conditions.push(eq(vouchers.voucher_type, voucherType));
+  }
+  if (voucherSubType && voucherSubType !== "ALL") {
+    conditions.push(eq(vouchers.voucher_sub_type, voucherSubType));
+  }
+  if (status && status !== "ALL") {
+    conditions.push(eq(vouchers.status, status));
+  }
+  if (subFilter === "IMPORT_BOE") {
+    const boeCond = or(eq(vouchers.is_import, true), ne(vouchers.bill_of_entry_no, ""));
+    if (boeCond) conditions.push(boeCond);
+  } else if (subFilter === "LOCAL_B2B") {
+    conditions.push(eq(vouchers.is_import, false), ne(vouchers.party_gstin, ""));
+  } else if (subFilter === "UNREGISTERED") {
+    conditions.push(eq(vouchers.party_gstin, ""));
+  } else if (subFilter === "GST_JOURNAL") {
+    conditions.push(ilike(vouchers.voucher_sub_type, "%GST%"));
+  } else if (subFilter === "TDS_JOURNAL") {
+    const tdsCond = or(ilike(vouchers.voucher_sub_type, "%TDS%"), sql`${vouchers.tds_amount} > 0`);
+    if (tdsCond) conditions.push(tdsCond);
+  } else if (subFilter === "CANCELLED") {
+    conditions.push(inArray(vouchers.status, ["CANCELLED", "OPTIONAL"]));
+  }
+  if (from && /^\d{4}-\d{2}-\d{2}$/.test(from)) {
+    conditions.push(gte(vouchers.posting_date, from));
+  }
+  if (to && /^\d{4}-\d{2}-\d{2}$/.test(to)) {
+    conditions.push(lte(vouchers.posting_date, to));
+  }
+  if (search) {
+    const pattern = `%${search}%`;
+    const searchCond = or(
+      ilike(vouchers.voucher_number, pattern),
+      ilike(vouchers.party_name, pattern),
+      ilike(vouchers.party_gstin, pattern),
+      ilike(vouchers.supplier_invoice_no, pattern),
+      ilike(vouchers.narration, pattern),
+      ilike(vouchers.bill_of_entry_no, pattern)
+    );
+    if (searchCond) conditions.push(searchCond);
+  }
+
+  const whereClause = and(...conditions);
+  const monthExpr = sql<string>`left(${vouchers.posting_date}, 7)`;
+  const [[agg], rows, monthlyRows] = await Promise.all([
+    db
+      .select({
+        totalCount: sql<number>`count(*)::int`,
+        postedTotal: sql<string>`coalesce(sum(CASE WHEN ${vouchers.status} = 'POSTED' THEN ${vouchers.total_amount} ELSE 0 END), 0)::text`,
+        taxableTotal: sql<string>`coalesce(sum(CASE WHEN ${vouchers.status} = 'POSTED' THEN ${vouchers.taxable_amount} ELSE 0 END), 0)::text`,
+        gstTotal: sql<string>`coalesce(sum(CASE WHEN ${vouchers.status} = 'POSTED' THEN ${vouchers.gst_amount} ELSE 0 END), 0)::text`,
+        igstTotal: sql<string>`coalesce(sum(CASE WHEN ${vouchers.status} = 'POSTED' THEN ${vouchers.igst_amount} ELSE 0 END), 0)::text`,
+        cgstTotal: sql<string>`coalesce(sum(CASE WHEN ${vouchers.status} = 'POSTED' THEN ${vouchers.cgst_amount} ELSE 0 END), 0)::text`,
+        sgstTotal: sql<string>`coalesce(sum(CASE WHEN ${vouchers.status} = 'POSTED' THEN ${vouchers.sgst_amount} ELSE 0 END), 0)::text`,
+        tdsTotal: sql<string>`coalesce(sum(CASE WHEN ${vouchers.status} = 'POSTED' THEN ${vouchers.tds_amount} ELSE 0 END), 0)::text`,
+        cancelledCount: sql<number>`count(*) FILTER (WHERE ${vouchers.status} IN ('CANCELLED', 'OPTIONAL'))::int`,
+        forexCount: sql<number>`count(*) FILTER (WHERE ${vouchers.currency_code} <> 'INR' AND ${vouchers.currency_code} <> '')::int`,
+        importBoeCount: sql<number>`count(*) FILTER (WHERE ${vouchers.is_import} = true OR ${vouchers.bill_of_entry_no} <> '')::int`,
+      })
+      .from(vouchers)
+      .where(whereClause),
+    db
+      .select()
+      .from(vouchers)
+      .where(whereClause)
+      .orderBy(desc(vouchers.posting_date), desc(vouchers.created_at))
+      .limit(limit)
+      .offset((page - 1) * limit),
+    db
+      .select({
+        monthKey: monthExpr,
+        count: sql<number>`count(*)::int`,
+        taxable: sql<string>`coalesce(sum(${vouchers.taxable_amount}), 0)::text`,
+        gst: sql<string>`coalesce(sum(${vouchers.gst_amount}), 0)::text`,
+        tds: sql<string>`coalesce(sum(${vouchers.tds_amount}), 0)::text`,
+        total: sql<string>`coalesce(sum(${vouchers.total_amount}), 0)::text`,
+      })
+      .from(vouchers)
+      .where(whereClause)
+      .groupBy(monthExpr)
+      .orderBy(desc(monthExpr))
+      .limit(24),
+  ]);
+
+  const totalCount = agg?.totalCount ?? 0;
+  return NextResponse.json({
+    vouchers: rows,
+    totalCount,
+    page,
+    limit,
+    totalPages: Math.max(1, Math.ceil(totalCount / limit)),
+    aggregates: {
+      postedTotal: Number(agg?.postedTotal ?? 0),
+      taxableTotal: Number(agg?.taxableTotal ?? 0),
+      gstTotal: Number(agg?.gstTotal ?? 0),
+      igstTotal: Number(agg?.igstTotal ?? 0),
+      cgstTotal: Number(agg?.cgstTotal ?? 0),
+      sgstTotal: Number(agg?.sgstTotal ?? 0),
+      tdsTotal: Number(agg?.tdsTotal ?? 0),
+      cancelledCount: agg?.cancelledCount ?? 0,
+      forexCount: agg?.forexCount ?? 0,
+      importBoeCount: agg?.importBoeCount ?? 0,
+    },
+    monthlySummary: monthlyRows.map((m) => ({
+      monthKey: m.monthKey,
+      count: m.count,
+      taxable: Number(m.taxable || 0),
+      gst: Number(m.gst || 0),
+      tds: Number(m.tds || 0),
+      total: Number(m.total || 0),
+    })),
+  });
+}
 
 export async function POST(request: Request) {
   const user = await requireSessionUser();
   if (!user) return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+  await ensureErpSchemaReady();
 
   const body = await request.json().catch(() => null);
   const parsed = createVoucherSchema.safeParse(body);
@@ -96,14 +365,35 @@ export async function POST(request: Request) {
     return NextResponse.json({ error: "User restricted to another branch" }, { status: 403 });
   }
 
+  const isOrderVoucher = d.voucherType === "PURCHASE_ORDER" || d.voucherType === "SALES_ORDER";
+  const resolvedStatus = isOrderVoucher
+    ? "OPTIONAL"
+    : d.status ?? (access.permissions.canPost ? "POSTED" : "DRAFT");
+  const isInventoryOnly =
+    d.voucherType === "STOCK_JOURNAL" ||
+    d.voucherType === "PHYSICAL_STOCK" ||
+    isOrderVoucher ||
+    (d.voucherType === "MANUFACTURING" && d.lines.length === 0 && d.inventoryLines.length > 0);
+  const isNonPosting = resolvedStatus === "CANCELLED" || resolvedStatus === "OPTIONAL";
+
   const totalDebit = Number(d.lines.reduce((s, l) => s + l.debit, 0).toFixed(2));
   const totalCredit = Number(d.lines.reduce((s, l) => s + l.credit, 0).toFixed(2));
-  if (totalDebit <= 0 || Math.abs(totalDebit - totalCredit) > 0.009) {
+  if (!isInventoryOnly && !isNonPosting) {
+    if (d.lines.length < 2 || totalDebit <= 0 || Math.abs(totalDebit - totalCredit) > 0.009) {
+      return NextResponse.json(
+        { error: `Double-entry imbalance: Debit (${totalDebit}) must equal Credit (${totalCredit})` },
+        { status: 400 }
+      );
+    }
+  } else if (d.lines.length > 0 && Math.abs(totalDebit - totalCredit) > 0.009) {
     return NextResponse.json(
       { error: `Double-entry imbalance: Debit (${totalDebit}) must equal Credit (${totalCredit})` },
       { status: 400 }
     );
   }
+
+  const resolvedGstAmount =
+    d.gstAmount > 0 ? d.gstAmount : d.igstAmount + d.cgstAmount + d.sgstAmount + d.cessAmount;
 
   const [entity] = await db
     .select()
@@ -112,11 +402,54 @@ export async function POST(request: Request) {
     .limit(1);
   if (!entity) return NextResponse.json({ error: "Entity not found" }, { status: 404 });
 
-  if (!entity.is_gst_registered && d.gstAmount > 0) {
+  if (!entity.is_gst_registered && resolvedGstAmount > 0 && !isNonPosting) {
     return NextResponse.json(
       { error: "Non-GST entity cannot post GST tax amounts" },
       { status: 400 }
     );
+  }
+
+  // Strict Inventory Item Unit Lock Check: Reject any voucher item line whose unit violates the item's locked unit
+  const itemIdsToCheck = Array.from(
+    new Set(d.inventoryLines.map((l) => l.itemId).filter((id): id is string => Boolean(id)))
+  );
+  const linkedItemsMap = new Map<string, typeof inventoryItems.$inferSelect>();
+  if (itemIdsToCheck.length > 0) {
+    const dbItems = await db
+      .select()
+      .from(inventoryItems)
+      .where(and(eq(inventoryItems.tenant_id, d.tenantId), inArray(inventoryItems.id, itemIdsToCheck)));
+    for (const it of dbItems) linkedItemsMap.set(it.id, it);
+
+    for (const line of d.inventoryLines) {
+      if (!line.itemId) continue;
+      const item = linkedItemsMap.get(line.itemId);
+      if (!item || item.entity_id !== d.entityId) {
+        return NextResponse.json(
+          { error: `Inventory item "${line.itemName}" not found in selected entity.` },
+          { status: 404 }
+        );
+      }
+      const reqUnit = line.unitCode.trim().toUpperCase();
+      const baseUnit = item.unit.trim().toUpperCase();
+      const extraUnits = (() => {
+        try {
+          return (JSON.parse(item.extra_units || "[]") as string[]).map((u) => u.trim().toUpperCase());
+        } catch {
+          return [];
+        }
+      })();
+      if (reqUnit !== baseUnit && !extraUnits.includes(reqUnit)) {
+        return NextResponse.json(
+          {
+            error: `Unit Locked: Item "${item.name}" (${item.sku}) allows entries ONLY in "${baseUnit}"${
+              extraUnits.length ? ` (alt: ${extraUnits.join(", ")})` : ""
+            }. Cannot post voucher line in "${reqUnit}".`,
+          },
+          { status: 400 }
+        );
+      }
+    }
   }
 
   const fyStart = entity.financial_year_start || `${d.postingDate.slice(0, 4)}-04-01`;
@@ -132,7 +465,8 @@ export async function POST(request: Request) {
 
   const cleanSupplierBillNo = (d.supplierInvoiceNo ?? "").trim();
   if (
-    (d.voucherType === "PURCHASE" || d.voucherType === "EXPENSE") &&
+    !isNonPosting &&
+    (d.voucherType === "PURCHASE" || d.voucherType === "EXPENSE" || d.voucherType === "DEBIT_NOTE") &&
     cleanSupplierBillNo &&
     d.partyName.trim()
   ) {
@@ -149,6 +483,7 @@ export async function POST(request: Request) {
         and(
           eq(vouchers.tenant_id, d.tenantId),
           eq(vouchers.entity_id, d.entityId),
+          ne(vouchers.status, "CANCELLED"),
           gte(vouchers.posting_date, inFyWindow.start),
           lte(vouchers.posting_date, inFyWindow.end)
         )
@@ -182,7 +517,10 @@ export async function POST(request: Request) {
       ? `EWB${Math.floor(100000000000 + Math.random() * 899999999999)}`
       : "";
   const irnNo =
-    entity.is_gst_registered && d.voucherType === "SALES" && d.gstAmount > 0
+    !isNonPosting &&
+    entity.is_gst_registered &&
+    (d.voucherType === "SALES" || d.voucherType === "CREDIT_NOTE") &&
+    resolvedGstAmount > 0
       ? `IRN${crypto.randomUUID().replace(/-/g, "").slice(0, 24).toUpperCase()}`
       : "";
 
@@ -190,7 +528,7 @@ export async function POST(request: Request) {
   const resolvedSupplierDate =
     d.supplierInvoiceDate && /^\d{4}-\d{2}-\d{2}$/.test(d.supplierInvoiceDate)
       ? d.supplierInvoiceDate
-      : d.voucherType === "PURCHASE" || d.voucherType === "EXPENSE"
+      : d.voucherType === "PURCHASE" || d.voucherType === "EXPENSE" || d.voucherType === "DEBIT_NOTE"
         ? d.postingDate
         : "";
   const termsDays = d.paymentTermsDays ?? 0;
@@ -198,6 +536,11 @@ export async function POST(request: Request) {
     termsDays <= 0 || Number.isNaN(postingMs)
       ? "N/A"
       : new Date(postingMs + termsDays * 86400000).toISOString().slice(0, 10);
+
+  const inventoryTotalValue = Number(
+    d.inventoryLines.reduce((s, l) => s + Math.abs(l.taxableAmount || l.qty * l.rate), 0).toFixed(2)
+  );
+  const voucherTotalAmount = totalDebit > 0 ? totalDebit : inventoryTotalValue;
 
   const result = await db.transaction(async (tx) => {
     const [created] = await tx
@@ -208,6 +551,7 @@ export async function POST(request: Request) {
         counterparty_entity_id: d.counterpartyEntityId ?? null,
         voucher_number: voucherNumber,
         voucher_type: d.voucherType,
+        voucher_sub_type: d.voucherSubType,
         posting_date: d.postingDate,
         effective_date:
           d.effectiveDate && /^\d{4}-\d{2}-\d{2}$/.test(d.effectiveDate)
@@ -222,16 +566,41 @@ export async function POST(request: Request) {
         narration: d.narration,
         party_name: d.partyName,
         party_gstin: entity.is_gst_registered ? d.partyGstin.toUpperCase() : "",
+        place_of_supply: d.placeOfSupply,
+        gst_registration_type: d.gstRegistrationType,
+        gst_tax_unit: d.gstTaxUnit,
         taxable_amount: d.taxableAmount.toFixed(2),
-        gst_amount: entity.is_gst_registered ? d.gstAmount.toFixed(2) : "0.00",
+        gst_amount: entity.is_gst_registered ? resolvedGstAmount.toFixed(2) : "0.00",
+        igst_amount: entity.is_gst_registered ? d.igstAmount.toFixed(2) : "0.00",
+        cgst_amount: entity.is_gst_registered ? d.cgstAmount.toFixed(2) : "0.00",
+        sgst_amount: entity.is_gst_registered ? d.sgstAmount.toFixed(2) : "0.00",
+        cess_amount: entity.is_gst_registered ? d.cessAmount.toFixed(2) : "0.00",
+        round_off_amount: d.roundOffAmount.toFixed(2),
         tds_amount: d.tdsAmount.toFixed(2),
-        total_amount: totalDebit.toFixed(2),
+        total_amount: voucherTotalAmount.toFixed(2),
+        is_import: Boolean(d.isImport || d.billOfEntryNo),
+        bill_of_entry_no: d.billOfEntryNo.trim(),
+        bill_of_entry_date: d.billOfEntryDate.trim(),
+        port_code: d.portCode.trim().toUpperCase(),
+        bill_of_lading_no: d.billOfLadingNo.trim(),
+        bill_of_lading_date: d.billOfLadingDate.trim(),
+        country_of_residence: d.countryOfResidence.trim() || "India",
+        assessable_value: d.assessableValue.toFixed(2),
+        currency_code: d.currencyCode.trim().toUpperCase() || "INR",
+        exchange_rate: d.exchangeRate.toFixed(6),
+        forex_amount: d.forexAmount.toFixed(4),
+        is_rcm: d.isRcm,
+        is_eligible_for_itc: d.isEligibleForItc,
+        gst_return_section: d.gstReturnSection.trim(),
         eway_bill_no: ewayNo,
         from_pincode: (d.fromPincode ?? "").replace(/\D/g, "").slice(0, 6),
         to_pincode: (d.toPincode ?? "").replace(/\D/g, "").slice(0, 6),
         distance_km: d.distanceKm ?? null,
+        vehicle_no: d.vehicleNo.trim().toUpperCase(),
+        transporter_name: d.transporterName.trim(),
+        transporter_id: d.transporterId.trim().toUpperCase(),
         irn_no: irnNo,
-        status: access.permissions.canPost ? "POSTED" : "DRAFT",
+        status: resolvedStatus,
         created_by: user.email ?? user.id,
       })
       .returning({
@@ -240,23 +609,174 @@ export async function POST(request: Request) {
         txid: sql<string>`pg_current_xact_id()::text`,
       });
 
-    await tx.insert(journalLines).values(
-      d.lines.map((line, index) => ({
-        voucher_id: created.id,
-        tenant_id: d.tenantId,
-        entity_id: d.entityId,
-        account_id: line.accountId,
-        cost_center_id: line.costCenterId ?? null,
-        line_no: index + 1,
-        debit: line.debit.toFixed(2),
-        credit: line.credit.toFixed(2),
-        hsn_code: line.hsnCode ?? "",
-        gst_rate: (line.gstRate ?? 0).toFixed(2),
-        is_rcm: Boolean(line.isRcm),
-        item_description: line.itemDescription ?? "",
-        description: line.description,
-      }))
-    );
+    if (d.lines.length > 0) {
+      await tx.insert(journalLines).values(
+        d.lines.map((line, index) => ({
+          voucher_id: created.id,
+          tenant_id: d.tenantId,
+          entity_id: d.entityId,
+          account_id: line.accountId,
+          cost_center_id: line.costCenterId ?? null,
+          line_no: index + 1,
+          debit: line.debit.toFixed(2),
+          credit: line.credit.toFixed(2),
+          hsn_code: line.hsnCode ?? "",
+          gst_rate: (line.gstRate ?? 0).toFixed(2),
+          is_rcm: Boolean(line.isRcm),
+          is_party_ledger: Boolean(line.isPartyLedger),
+          currency_code: (line.currencyCode || d.currencyCode || "INR").toUpperCase(),
+          exchange_rate: Number(line.exchangeRate || d.exchangeRate || 1).toFixed(6),
+          forex_amount: Number(line.forexAmount || 0).toFixed(4),
+          item_description: line.itemDescription ?? "",
+          description: line.description,
+        }))
+      );
+    }
+
+    if (d.inventoryLines.length > 0) {
+      const runningStock = new Map<string, { qty: number; avg: number }>();
+      for (const [id, it] of linkedItemsMap.entries()) {
+        runningStock.set(id, { qty: Number(it.qty_on_hand || 0), avg: Number(it.avg_cost || 0) });
+      }
+
+      const defaultDir =
+        d.voucherType === "PURCHASE" || d.voucherType === "CREDIT_NOTE"
+          ? "IN"
+          : d.voucherType === "PHYSICAL_STOCK"
+            ? "PHYS"
+            : "OUT";
+
+      const invRows: Array<typeof voucherInventoryLines.$inferInsert> = [];
+      for (let idx = 0; idx < d.inventoryLines.length; idx++) {
+        const line = d.inventoryLines[idx];
+        const dir =
+          d.voucherType === "STOCK_JOURNAL" || d.voucherType === "MANUFACTURING"
+            ? line.entryDirection
+            : defaultDir;
+        let physDiff = line.physDiffQty;
+
+        if (resolvedStatus === "POSTED" && line.itemId) {
+          const cur = runningStock.get(line.itemId) ?? { qty: 0, avg: 0 };
+          let nextQty = cur.qty;
+          let nextAvg = cur.avg;
+          if (dir === "IN") {
+            nextQty = cur.qty + line.qty;
+            if (nextQty > 0 && line.rate > 0) {
+              nextAvg = (Math.max(0, cur.qty) * cur.avg + line.qty * line.rate) / nextQty;
+            }
+          } else if (dir === "PHYS") {
+            physDiff = line.qty - cur.qty;
+            nextQty = line.qty;
+          } else {
+            nextQty = cur.qty - line.qty;
+          }
+          runningStock.set(line.itemId, { qty: nextQty, avg: Math.max(0, nextAvg) });
+
+          await tx
+            .update(inventoryItems)
+            .set({
+              qty_on_hand: nextQty.toFixed(4),
+              avg_cost: Math.max(0, nextAvg).toFixed(4),
+              is_unit_locked: true,
+            })
+            .where(eq(inventoryItems.id, line.itemId));
+
+          await tx.insert(inventoryMovements).values({
+            tenant_id: d.tenantId,
+            entity_id: d.entityId,
+            item_id: line.itemId,
+            voucher_id: created.id,
+            godown_name: line.godownName || "Main Location",
+            destination_godown_name: line.destinationGodownName || "",
+            batch_name: line.batchName || "Primary Batch",
+            movement_type:
+              dir === "PHYS" ? "PHYSICAL_ADJUST" : dir === "IN" ? "INWARD" : "OUTWARD",
+            unit_code: line.unitCode.trim().toUpperCase(),
+            qty: line.qty.toFixed(4),
+            alt_qty: (line.altQty || 0).toFixed(4),
+            alt_unit_code: (line.altUnitCode || "").trim().toUpperCase(),
+            batch_phys_diff: physDiff.toFixed(4),
+            unit_quantities: JSON.stringify({ [line.unitCode.trim().toUpperCase()]: line.qty }),
+            unit_cost: line.rate.toFixed(4),
+            total_value: Math.abs(line.taxableAmount || line.qty * line.rate).toFixed(2),
+            currency_code: (line.currencyCode || d.currencyCode || "INR").toUpperCase(),
+            exchange_rate: Number(line.exchangeRate || d.exchangeRate || 1).toFixed(6),
+            forex_amount: Number(line.forexAmount || 0).toFixed(4),
+            assessable_value: Number(line.assessableValue || 0).toFixed(2),
+            movement_date: d.postingDate,
+            reference_note: `${voucherNumber}${d.partyName ? ` — ${d.partyName}` : ""}`,
+          });
+        }
+
+        invRows.push({
+          voucher_id: created.id,
+          tenant_id: d.tenantId,
+          entity_id: d.entityId,
+          item_id: line.itemId ?? null,
+          accounting_ledger_id: line.accountingLedgerId ?? null,
+          line_no: idx + 1,
+          item_name: line.itemName,
+          godown_name: line.godownName || "Main Location",
+          destination_godown_name: line.destinationGodownName || "",
+          batch_name: line.batchName || "Primary Batch",
+          entry_direction: dir,
+          hsn_code: line.hsnCode || "",
+          gst_rate: Number(line.gstRate || 0).toFixed(2),
+          qty: line.qty.toFixed(4),
+          billed_qty: (line.billedQty ?? line.qty).toFixed(4),
+          unit_code: line.unitCode.trim().toUpperCase(),
+          alt_qty: (line.altQty || 0).toFixed(4),
+          alt_unit_code: (line.altUnitCode || "").trim().toUpperCase(),
+          phys_diff_qty: physDiff.toFixed(4),
+          rate: line.rate.toFixed(4),
+          discount_pct: Number(line.discountPct || 0).toFixed(2),
+          taxable_amount: line.taxableAmount.toFixed(2),
+          assessable_value: Number(line.assessableValue || 0).toFixed(2),
+          currency_code: (line.currencyCode || d.currencyCode || "INR").toUpperCase(),
+          exchange_rate: Number(line.exchangeRate || d.exchangeRate || 1).toFixed(6),
+          forex_amount: Number(line.forexAmount || 0).toFixed(4),
+        });
+      }
+      await tx.insert(voucherInventoryLines).values(invRows);
+    }
+
+    if (d.billAllocations.length > 0) {
+      await tx.insert(billAllocations).values(
+        d.billAllocations.map((b) => ({
+          voucher_id: created.id,
+          tenant_id: d.tenantId,
+          entity_id: d.entityId,
+          account_id: b.accountId ?? null,
+          party_name: b.partyName || d.partyName,
+          bill_name: b.billName,
+          bill_type: b.billType,
+          bill_date: b.billDate || d.postingDate,
+          due_date: b.dueDate || dueDate,
+          amount: b.amount.toFixed(2),
+          dr_cr: b.drCr,
+        }))
+      );
+    }
+
+    if (d.bankAllocations.length > 0) {
+      await tx.insert(bankAllocations).values(
+        d.bankAllocations.map((bk) => ({
+          voucher_id: created.id,
+          tenant_id: d.tenantId,
+          entity_id: d.entityId,
+          bank_account_id: bk.bankAccountId ?? null,
+          transaction_type: bk.transactionType,
+          payment_favouring: bk.paymentFavouring || d.partyName,
+          instrument_no: bk.instrumentNo,
+          instrument_date: bk.instrumentDate || d.postingDate,
+          bankers_date: bk.bankersDate,
+          utr_ref: bk.utrRef,
+          brs_status: bk.brsStatus,
+          amount: bk.amount.toFixed(2),
+          dr_cr: bk.drCr,
+        }))
+      );
+    }
 
     if (d.tdsAmount > 0) {
       await tx.insert(tdsChallans).values({
@@ -377,6 +897,15 @@ export async function PATCH(request: Request) {
     gstAmount?: number;
     tdsAmount?: number;
     paymentTermsDays?: number;
+    status?: "POSTED" | "DRAFT" | "CANCELLED" | "OPTIONAL";
+    placeOfSupply?: string;
+    billOfEntryNo?: string;
+    portCode?: string;
+    isEligibleForItc?: boolean;
+    gstReturnSection?: string;
+    gstReconStatus?: string;
+    gstUncertainReason?: string;
+    gstPortalPeriod?: string;
     lines?: Array<{
       accountId: string;
       debit: number;
@@ -484,6 +1013,23 @@ export async function PATCH(request: Request) {
   if (typeof body.gstAmount === "number") updates.gst_amount = body.gstAmount.toFixed(2);
   if (typeof body.tdsAmount === "number") updates.tds_amount = body.tdsAmount.toFixed(2);
   if (typeof body.paymentTermsDays === "number") updates.payment_terms_days = body.paymentTermsDays;
+  if (
+    typeof body.status === "string" &&
+    ["POSTED", "DRAFT", "CANCELLED", "OPTIONAL"].includes(body.status)
+  ) {
+    updates.status = body.status;
+  }
+  if (typeof body.placeOfSupply === "string") updates.place_of_supply = body.placeOfSupply.trim();
+  if (typeof body.billOfEntryNo === "string") {
+    updates.bill_of_entry_no = body.billOfEntryNo.trim();
+    if (body.billOfEntryNo.trim()) updates.is_import = true;
+  }
+  if (typeof body.portCode === "string") updates.port_code = body.portCode.trim().toUpperCase();
+  if (typeof body.isEligibleForItc === "boolean") updates.is_eligible_for_itc = body.isEligibleForItc;
+  if (typeof body.gstReturnSection === "string") updates.gst_return_section = body.gstReturnSection.trim();
+  if (typeof body.gstReconStatus === "string") updates.gst_recon_status = body.gstReconStatus.trim();
+  if (typeof body.gstUncertainReason === "string") updates.gst_uncertain_reason = body.gstUncertainReason.trim();
+  if (typeof body.gstPortalPeriod === "string") updates.gst_portal_period = body.gstPortalPeriod.trim();
 
   if (Array.isArray(body.lines) && body.lines.length >= 2) {
     const dr = Number(body.lines.reduce((s, l) => s + Number(l.debit || 0), 0).toFixed(2));

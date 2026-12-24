@@ -91,17 +91,40 @@ export interface GstFilingHistoryEntry {
   note?: string;
 }
 
+export type LegalConstitutionType =
+  | "PROPRIETORSHIP"
+  | "PARTNERSHIP"
+  | "LLP"
+  | "PRIVATE_LIMITED"
+  | "PUBLIC_LIMITED"
+  | "OPC"
+  | "HUF"
+  | "TRUST";
+
+export function requiresMandatoryEditLog(constitution?: string | null): boolean {
+  const c = (constitution || "").trim().toUpperCase();
+  return c === "LLP" || c === "PRIVATE_LIMITED" || c === "PUBLIC_LIMITED" || c === "OPC";
+}
+
 export interface EntityFeatureFlags {
   gst: boolean;
   ewayBill: boolean;
   tds: boolean;
   tcs: boolean;
   incomeTax: boolean;
+  inventory?: boolean;
+  orderProcessing?: boolean;
   manufacturing: boolean;
   bom: boolean;
   jobWork: boolean;
   batchTracking: boolean;
   costingTracking?: boolean;
+  financialAccountingAdvanced?: boolean;
+  indAsStandards?: boolean;
+  accountingStandardMode?: "IND_AS_IFRS" | "ICAI_AS" | "DUAL_MAP";
+  gstr9AnnualEnabled?: boolean;
+  annualTurnoverInr?: number;
+  legalConstitution?: LegalConstitutionType;
   budgetControl?: boolean;
   importExport?: boolean;
   form3cdAudit?: boolean;
@@ -130,10 +153,19 @@ export const DEFAULT_ENTITY_FEATURE_FLAGS: EntityFeatureFlags = {
   tds: false,
   tcs: false,
   incomeTax: false,
+  inventory: true,
+  orderProcessing: false,
   manufacturing: false,
   bom: false,
   jobWork: false,
   batchTracking: false,
+  costingTracking: false,
+  financialAccountingAdvanced: false,
+  indAsStandards: false,
+  accountingStandardMode: "DUAL_MAP",
+  gstr9AnnualEnabled: true,
+  legalConstitution: "PROPRIETORSHIP",
+  editLog: true,
   payroll: false,
   primaryCurrency: DEFAULT_PRIMARY_CURRENCY,
 };
@@ -150,7 +182,7 @@ export function parseEntityFeatures(
       parsed = {};
     }
   }
-  return {
+  const merged: EntityFeatureFlags = {
     ...DEFAULT_ENTITY_FEATURE_FLAGS,
     ...parsed,
     gst: typeof parsed.gst === "boolean" ? parsed.gst : Boolean(isGstRegistered),
@@ -159,6 +191,10 @@ export function parseEntityFeatures(
         ? parsed.primaryCurrency
         : DEFAULT_PRIMARY_CURRENCY,
   };
+  if (requiresMandatoryEditLog(merged.legalConstitution)) {
+    merged.editLog = true;
+  }
+  return merged;
 }
 
 /**

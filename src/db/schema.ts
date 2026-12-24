@@ -80,7 +80,31 @@ export const tenantMembers = pgTable("tenant_members", {
 });
 
 /**
- * SAP Chart of Accounts / GL Masters
+ * Hierarchical Account Groups (Supports multi-level Tally/SAP hierarchies e.g. Sundry Creditors -> China / CHA / Setoff,
+ * Fixed Assets -> Plant & Machinery @ 15%, Duties & Taxes -> Portal Balance -> Credit Ledger)
+ */
+export const accountGroups = pgTable("account_groups", {
+  id: uuid("id").defaultRandom().primaryKey(),
+  tenant_id: uuid("tenant_id")
+    .notNull()
+    .references(() => tenants.id, { onDelete: "cascade" }),
+  entity_id: uuid("entity_id").references(() => entities.id, { onDelete: "cascade" }),
+  name: text("name").notNull(),
+  parent_group_id: uuid("parent_group_id"),
+  parent_group_name: text("parent_group_name").notNull().default(""),
+  nature: text("nature").notNull().default("ASSET"), // ASSET | LIABILITY | EQUITY | REVENUE | EXPENSE
+  affects_gross_profit: boolean("affects_gross_profit").notNull().default(false),
+  is_revenue: boolean("is_revenue").notNull().default(false),
+  is_deemed_positive: boolean("is_deemed_positive").notNull().default(true),
+  is_billwise_on: boolean("is_billwise_on").notNull().default(false),
+  is_cost_centres_on: boolean("is_cost_centres_on").notNull().default(false),
+  sort_position: integer("sort_position").notNull().default(500),
+  tally_guid: text("tally_guid").notNull().default(""),
+  created_at: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+});
+
+/**
+ * SAP / Tally Chart of Accounts / GL Masters
  */
 export const chartOfAccounts = pgTable("chart_of_accounts", {
   id: uuid("id").defaultRandom().primaryKey(),
@@ -88,14 +112,132 @@ export const chartOfAccounts = pgTable("chart_of_accounts", {
     .notNull()
     .references(() => tenants.id, { onDelete: "cascade" }),
   entity_id: uuid("entity_id").references(() => entities.id, { onDelete: "cascade" }),
+  group_id: uuid("group_id").references(() => accountGroups.id, { onDelete: "set null" }),
   gl_code: text("gl_code").notNull(),
   name: text("name").notNull(),
+  mailing_name: text("mailing_name").notNull().default(""),
   account_group: text("account_group").notNull(), // ASSET | LIABILITY | EQUITY | REVENUE | EXPENSE
   sub_group: text("sub_group").notNull().default("General"),
+  parent_group_name: text("parent_group_name").notNull().default(""),
   tds_section: text("tds_section").default(""),
   tds_rate: numeric("tds_rate", { precision: 5, scale: 2 }).notNull().default("0"),
-  opening_balance: numeric("opening_balance", { precision: 14, scale: 2 }).notNull().default("0"),
+  opening_balance: numeric("opening_balance", { precision: 16, scale: 2 }).notNull().default("0"),
+  opening_balance_type: text("opening_balance_type").notNull().default("DR"), // DR | CR
   effective_from: text("effective_from").notNull().default(""),
+  gst_applicable: boolean("gst_applicable").notNull().default(false),
+  gst_type_of_supply: text("gst_type_of_supply").notNull().default("Not Applicable"), // Goods | Services | Capital Goods | Not Applicable
+  gst_duty_head: text("gst_duty_head").notNull().default("NONE"), // CGST | SGST | IGST | CESS | NONE
+  gst_rate: numeric("gst_rate", { precision: 5, scale: 2 }).notNull().default("0"),
+  hsn_sac_code: text("hsn_sac_code").notNull().default(""),
+  is_billwise_on: boolean("is_billwise_on").notNull().default(false),
+  is_cost_centres_on: boolean("is_cost_centres_on").notNull().default(false),
+  affects_stock: boolean("affects_stock").notNull().default(false),
+  is_bank_account: boolean("is_bank_account").notNull().default(false),
+  bank_name: text("bank_name").notNull().default(""),
+  bank_account_no: text("bank_account_no").notNull().default(""),
+  bank_ifsc: text("bank_ifsc").notNull().default(""),
+  bank_branch: text("bank_branch").notNull().default(""),
+  tally_guid: text("tally_guid").notNull().default(""),
+  created_at: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+});
+
+/**
+ * Unit Masters (e.g. KGS, PCS, BOX, CTN, MTR, DOZ) with UQC & decimal precision.
+ * Updating a Unit Master cascades cleanly across all linked items & transactions;
+ * Individual item unit assignment locks permanently once transactions exist for that item.
+ */
+export const unitMasters = pgTable("unit_masters", {
+  id: uuid("id").defaultRandom().primaryKey(),
+  tenant_id: uuid("tenant_id")
+    .notNull()
+    .references(() => tenants.id, { onDelete: "cascade" }),
+  entity_id: uuid("entity_id").references(() => entities.id, { onDelete: "cascade" }),
+  symbol: text("symbol").notNull(),
+  formal_name: text("formal_name").notNull().default(""),
+  uqc_code: text("uqc_code").notNull().default("NOS-NUMBERS"),
+  decimal_places: integer("decimal_places").notNull().default(2),
+  is_simple_unit: boolean("is_simple_unit").notNull().default(true),
+  base_unit_id: uuid("base_unit_id"),
+  conversion_factor: numeric("conversion_factor", { precision: 14, scale: 4 }).notNull().default("1"),
+  tally_guid: text("tally_guid").notNull().default(""),
+  created_at: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+});
+
+/**
+ * Warehouse / Godown / Bill-of-Entry Stock Location Masters
+ */
+export const godowns = pgTable("godowns", {
+  id: uuid("id").defaultRandom().primaryKey(),
+  tenant_id: uuid("tenant_id")
+    .notNull()
+    .references(() => tenants.id, { onDelete: "cascade" }),
+  entity_id: uuid("entity_id")
+    .notNull()
+    .references(() => entities.id, { onDelete: "cascade" }),
+  name: text("name").notNull(),
+  parent_godown_id: uuid("parent_godown_id"),
+  parent_godown_name: text("parent_godown_name").notNull().default(""),
+  is_external: boolean("is_external").notNull().default(false),
+  boe_reference: text("boe_reference").notNull().default(""),
+  tally_guid: text("tally_guid").notNull().default(""),
+  created_at: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+});
+
+/**
+ * Hierarchical Stock Groups & Stock Categories
+ */
+export const stockGroups = pgTable("stock_groups", {
+  id: uuid("id").defaultRandom().primaryKey(),
+  tenant_id: uuid("tenant_id")
+    .notNull()
+    .references(() => tenants.id, { onDelete: "cascade" }),
+  entity_id: uuid("entity_id")
+    .notNull()
+    .references(() => entities.id, { onDelete: "cascade" }),
+  name: text("name").notNull(),
+  parent_group_name: text("parent_group_name").notNull().default(""),
+  default_hsn_code: text("default_hsn_code").notNull().default(""),
+  default_gst_rate: numeric("default_gst_rate", { precision: 5, scale: 2 }).notNull().default("18"),
+  costing_method: text("costing_method").notNull().default("Avg. Cost"),
+  valuation_method: text("valuation_method").notNull().default("Avg. Price"),
+  tally_guid: text("tally_guid").notNull().default(""),
+  created_at: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+});
+
+export const stockCategories = pgTable("stock_categories", {
+  id: uuid("id").defaultRandom().primaryKey(),
+  tenant_id: uuid("tenant_id")
+    .notNull()
+    .references(() => tenants.id, { onDelete: "cascade" }),
+  entity_id: uuid("entity_id")
+    .notNull()
+    .references(() => entities.id, { onDelete: "cascade" }),
+  name: text("name").notNull(),
+  parent_category_name: text("parent_category_name").notNull().default(""),
+  tally_guid: text("tally_guid").notNull().default(""),
+  created_at: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+});
+
+/**
+ * Voucher Type Masters (Standard + Custom Sub-Types e.g. PURCHASE -SH, Other Purchase, GST Journal, TDS Journal)
+ */
+export const voucherTypes = pgTable("voucher_types", {
+  id: uuid("id").defaultRandom().primaryKey(),
+  tenant_id: uuid("tenant_id")
+    .notNull()
+    .references(() => tenants.id, { onDelete: "cascade" }),
+  entity_id: uuid("entity_id")
+    .notNull()
+    .references(() => entities.id, { onDelete: "cascade" }),
+  name: text("name").notNull(),
+  parent_type: text("parent_type").notNull(), // SALES | PURCHASE | RECEIPT | PAYMENT | CONTRA | JOURNAL | CREDIT_NOTE | DEBIT_NOTE | STOCK_JOURNAL | PHYSICAL_STOCK | PAYROLL | MANUFACTURING
+  mailing_name: text("mailing_name").notNull().default(""),
+  prefix: text("prefix").notNull().default(""),
+  numbering_method: text("numbering_method").notNull().default("Automatic"),
+  affects_stock: boolean("affects_stock").notNull().default(false),
+  is_tax_invoice: boolean("is_tax_invoice").notNull().default(false),
+  is_optional_default: boolean("is_optional_default").notNull().default(false),
+  tally_guid: text("tally_guid").notNull().default(""),
   created_at: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
 });
 
@@ -117,7 +259,7 @@ export const costCenters = pgTable("cost_centers", {
 });
 
 /**
- * Double-Entry Accounting Vouchers (Sales, Purchase, Expense, Journal, Inter-Branch, Payroll)
+ * Double-Entry Accounting Vouchers (Sales, Purchase, Receipt, Payment, Contra, Journal, CN/DN, Stock, Customs Import, Payroll)
  */
 export const vouchers = pgTable("vouchers", {
   id: uuid("id").defaultRandom().primaryKey(),
@@ -131,7 +273,8 @@ export const vouchers = pgTable("vouchers", {
     onDelete: "set null",
   }),
   voucher_number: text("voucher_number").notNull(),
-  voucher_type: text("voucher_type").notNull(), // SALES | PURCHASE | EXPENSE | JOURNAL | INTER_BRANCH | PAYROLL
+  voucher_type: text("voucher_type").notNull(), // SALES | PURCHASE | RECEIPT | PAYMENT | CONTRA | JOURNAL | CREDIT_NOTE | DEBIT_NOTE | STOCK_JOURNAL | PHYSICAL_STOCK | BANK | EXPENSE | INTER_BRANCH | PAYROLL | MANUFACTURING
+  voucher_sub_type: text("voucher_sub_type").notNull().default(""), // e.g. "PURCHASE -SH", "Other Purchase", "GST Journal", "TDS Journal"
   posting_date: text("posting_date").notNull(),
   effective_date: text("effective_date").notNull().default(""),
   supplier_invoice_no: text("supplier_invoice_no").notNull().default(""),
@@ -139,20 +282,58 @@ export const vouchers = pgTable("vouchers", {
   narration: text("narration").notNull().default(""),
   party_name: text("party_name").notNull().default(""),
   party_gstin: text("party_gstin").default(""),
-  taxable_amount: numeric("taxable_amount", { precision: 14, scale: 2 }).notNull().default("0"),
-  gst_amount: numeric("gst_amount", { precision: 14, scale: 2 }).notNull().default("0"),
-  tds_amount: numeric("tds_amount", { precision: 14, scale: 2 }).notNull().default("0"),
-  total_amount: numeric("total_amount", { precision: 14, scale: 2 }).notNull().default("0"),
+  place_of_supply: text("place_of_supply").notNull().default(""),
+  gst_registration_type: text("gst_registration_type").notNull().default("Regular"),
+  gst_tax_unit: text("gst_tax_unit").notNull().default(""),
+  taxable_amount: numeric("taxable_amount", { precision: 16, scale: 2 }).notNull().default("0"),
+  gst_amount: numeric("gst_amount", { precision: 16, scale: 2 }).notNull().default("0"),
+  igst_amount: numeric("igst_amount", { precision: 16, scale: 2 }).notNull().default("0"),
+  cgst_amount: numeric("cgst_amount", { precision: 16, scale: 2 }).notNull().default("0"),
+  sgst_amount: numeric("sgst_amount", { precision: 16, scale: 2 }).notNull().default("0"),
+  cess_amount: numeric("cess_amount", { precision: 16, scale: 2 }).notNull().default("0"),
+  round_off_amount: numeric("round_off_amount", { precision: 14, scale: 2 }).notNull().default("0"),
+  tds_amount: numeric("tds_amount", { precision: 16, scale: 2 }).notNull().default("0"),
+  total_amount: numeric("total_amount", { precision: 16, scale: 2 }).notNull().default("0"),
+  // Customs / Import & Multi-Currency Forex
+  is_import: boolean("is_import").notNull().default(false),
+  bill_of_entry_no: text("bill_of_entry_no").notNull().default(""),
+  bill_of_entry_date: text("bill_of_entry_date").notNull().default(""),
+  port_code: text("port_code").notNull().default(""),
+  bill_of_lading_no: text("bill_of_lading_no").notNull().default(""),
+  bill_of_lading_date: text("bill_of_lading_date").notNull().default(""),
+  country_of_residence: text("country_of_residence").notNull().default("India"),
+  assessable_value: numeric("assessable_value", { precision: 16, scale: 2 }).notNull().default("0"),
+  currency_code: text("currency_code").notNull().default("INR"),
+  exchange_rate: numeric("exchange_rate", { precision: 14, scale: 6 }).notNull().default("1"),
+  forex_amount: numeric("forex_amount", { precision: 16, scale: 4 }).notNull().default("0"),
+  // GST Return & Reconciliation State
+  is_rcm: boolean("is_rcm").notNull().default(false),
+  is_eligible_for_itc: boolean("is_eligible_for_itc").notNull().default(true),
+  gst_return_section: text("gst_return_section").notNull().default(""), // B2B | B2CL | B2CS | CDNR | IMPG | IMPS | RCM | ISD | EXCLUDED
+  gst_recon_status: text("gst_recon_status").notNull().default("PENDING"), // RECONCILED | MISMATCHED | BOOKS_ONLY | PORTAL_ONLY | PERIOD_MISMATCH | UNCERTAIN | MASTER_CONFLICT | NOT_APPLICABLE | PENDING
+  gst_uncertain_reason: text("gst_uncertain_reason").notNull().default(""),
+  gst_portal_period: text("gst_portal_period").notNull().default(""),
+  // Logistics / E-Way Bill / E-Invoice
   eway_bill_no: text("eway_bill_no").default(""),
   from_pincode: text("from_pincode").default(""),
   to_pincode: text("to_pincode").default(""),
   distance_km: integer("distance_km"),
+  vehicle_no: text("vehicle_no").notNull().default(""),
+  transporter_name: text("transporter_name").notNull().default(""),
+  transporter_id: text("transporter_id").notNull().default(""),
   irn_no: text("irn_no").default(""),
+  irn_ack_no: text("irn_ack_no").notNull().default(""),
+  irn_ack_date: text("irn_ack_date").notNull().default(""),
+  irn_status: text("irn_status").notNull().default(""),
   due_date: text("due_date").default(""),
   payment_terms_days: integer("payment_terms_days").notNull().default(30),
-  paid_amount: numeric("paid_amount", { precision: 14, scale: 2 }).notNull().default("0"),
+  paid_amount: numeric("paid_amount", { precision: 16, scale: 2 }).notNull().default("0"),
   payment_status: text("payment_status").notNull().default("OPEN"), // OPEN | PARTIAL | PAID
-  status: text("status").notNull().default("POSTED"), // POSTED | DRAFT | REVERSED
+  status: text("status").notNull().default("POSTED"), // POSTED | DRAFT | REVERSED | CANCELLED | OPTIONAL
+  tally_guid: text("tally_guid").notNull().default(""),
+  tally_remote_id: text("tally_remote_id").notNull().default(""),
+  altered_by: text("altered_by").notNull().default(""),
+  altered_on: text("altered_on").notNull().default(""),
   created_by: text("created_by").notNull(),
   created_at: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
 });
@@ -178,18 +359,153 @@ export const journalLines = pgTable("journal_lines", {
     onDelete: "set null",
   }),
   line_no: integer("line_no").notNull().default(1),
-  debit: numeric("debit", { precision: 14, scale: 2 }).notNull().default("0"),
-  credit: numeric("credit", { precision: 14, scale: 2 }).notNull().default("0"),
+  debit: numeric("debit", { precision: 16, scale: 2 }).notNull().default("0"),
+  credit: numeric("credit", { precision: 16, scale: 2 }).notNull().default("0"),
   hsn_code: text("hsn_code").default(""),
   gst_rate: numeric("gst_rate", { precision: 5, scale: 2 }).default("0"),
   is_rcm: boolean("is_rcm").notNull().default(false),
+  is_party_ledger: boolean("is_party_ledger").notNull().default(false),
+  currency_code: text("currency_code").notNull().default("INR"),
+  exchange_rate: numeric("exchange_rate", { precision: 14, scale: 6 }).notNull().default("1"),
+  forex_amount: numeric("forex_amount", { precision: 16, scale: 4 }).notNull().default("0"),
   item_description: text("item_description").default(""),
   description: text("description").notNull().default(""),
 });
 
 /**
+ * Voucher Item / Inventory Lines (Supports Invoices, Stock Journals, Physical Stock, Godowns & Dual Units)
+ */
+export const voucherInventoryLines = pgTable("voucher_inventory_lines", {
+  id: uuid("id").defaultRandom().primaryKey(),
+  voucher_id: uuid("voucher_id")
+    .notNull()
+    .references(() => vouchers.id, { onDelete: "cascade" }),
+  tenant_id: uuid("tenant_id")
+    .notNull()
+    .references(() => tenants.id, { onDelete: "cascade" }),
+  entity_id: uuid("entity_id")
+    .notNull()
+    .references(() => entities.id, { onDelete: "cascade" }),
+  item_id: uuid("item_id").references(() => inventoryItems.id, { onDelete: "set null" }),
+  accounting_ledger_id: uuid("accounting_ledger_id").references(() => chartOfAccounts.id, {
+    onDelete: "set null",
+  }),
+  line_no: integer("line_no").notNull().default(1),
+  item_name: text("item_name").notNull(),
+  godown_name: text("godown_name").notNull().default("Main Location"),
+  destination_godown_name: text("destination_godown_name").notNull().default(""),
+  batch_name: text("batch_name").notNull().default("Primary Batch"),
+  entry_direction: text("entry_direction").notNull().default("OUT"), // IN | OUT | PHYS
+  hsn_code: text("hsn_code").notNull().default(""),
+  gst_rate: numeric("gst_rate", { precision: 5, scale: 2 }).notNull().default("0"),
+  qty: numeric("qty", { precision: 16, scale: 4 }).notNull().default("0"),
+  billed_qty: numeric("billed_qty", { precision: 16, scale: 4 }).notNull().default("0"),
+  unit_code: text("unit_code").notNull().default("PCS"),
+  alt_qty: numeric("alt_qty", { precision: 16, scale: 4 }).notNull().default("0"),
+  alt_unit_code: text("alt_unit_code").notNull().default(""),
+  phys_diff_qty: numeric("phys_diff_qty", { precision: 16, scale: 4 }).notNull().default("0"),
+  rate: numeric("rate", { precision: 16, scale: 4 }).notNull().default("0"),
+  discount_pct: numeric("discount_pct", { precision: 6, scale: 2 }).notNull().default("0"),
+  taxable_amount: numeric("taxable_amount", { precision: 16, scale: 2 }).notNull().default("0"),
+  assessable_value: numeric("assessable_value", { precision: 16, scale: 2 }).notNull().default("0"),
+  currency_code: text("currency_code").notNull().default("INR"),
+  exchange_rate: numeric("exchange_rate", { precision: 14, scale: 6 }).notNull().default("1"),
+  forex_amount: numeric("forex_amount", { precision: 16, scale: 4 }).notNull().default("0"),
+  created_at: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+});
+
+/**
+ * Bill-by-Bill Reference Allocations (New Ref | Agst Ref | Advance | On Account)
+ */
+export const billAllocations = pgTable("bill_allocations", {
+  id: uuid("id").defaultRandom().primaryKey(),
+  voucher_id: uuid("voucher_id")
+    .notNull()
+    .references(() => vouchers.id, { onDelete: "cascade" }),
+  tenant_id: uuid("tenant_id")
+    .notNull()
+    .references(() => tenants.id, { onDelete: "cascade" }),
+  entity_id: uuid("entity_id")
+    .notNull()
+    .references(() => entities.id, { onDelete: "cascade" }),
+  account_id: uuid("account_id").references(() => chartOfAccounts.id, { onDelete: "set null" }),
+  party_name: text("party_name").notNull().default(""),
+  bill_name: text("bill_name").notNull(),
+  bill_type: text("bill_type").notNull().default("New Ref"), // New Ref | Agst Ref | Advance | On Account
+  bill_date: text("bill_date").notNull().default(""),
+  due_date: text("due_date").notNull().default(""),
+  amount: numeric("amount", { precision: 16, scale: 2 }).notNull().default("0"),
+  dr_cr: text("dr_cr").notNull().default("DR"), // DR | CR
+  created_at: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+});
+
+/**
+ * Banking & Bank Reconciliation (BRS) Allocations per Payment/Receipt/Contra Voucher
+ */
+export const bankAllocations = pgTable("bank_allocations", {
+  id: uuid("id").defaultRandom().primaryKey(),
+  voucher_id: uuid("voucher_id")
+    .notNull()
+    .references(() => vouchers.id, { onDelete: "cascade" }),
+  tenant_id: uuid("tenant_id")
+    .notNull()
+    .references(() => tenants.id, { onDelete: "cascade" }),
+  entity_id: uuid("entity_id")
+    .notNull()
+    .references(() => entities.id, { onDelete: "cascade" }),
+  bank_account_id: uuid("bank_account_id").references(() => chartOfAccounts.id, {
+    onDelete: "set null",
+  }),
+  transaction_type: text("transaction_type").notNull().default("Bank Transfer"), // Same Bank Transfer | Inter Bank Transfer | Cheque/DD | Cash | NEFT | RTGS | IMPS | UPI
+  payment_favouring: text("payment_favouring").notNull().default(""),
+  instrument_no: text("instrument_no").notNull().default(""),
+  instrument_date: text("instrument_date").notNull().default(""),
+  bankers_date: text("bankers_date").notNull().default(""),
+  utr_ref: text("utr_ref").notNull().default(""),
+  brs_status: text("brs_status").notNull().default("Pending"), // Reconciled | Pending
+  amount: numeric("amount", { precision: 16, scale: 2 }).notNull().default("0"),
+  dr_cr: text("dr_cr").notNull().default("DR"),
+  created_at: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+});
+
+/**
+ * Persisted GST Portal Return & IMS Cache (GSTR-1 / 1A / 2A / 2B / 3B)
+ */
+export const gstPortalRecords = pgTable("gst_portal_records", {
+  id: uuid("id").defaultRandom().primaryKey(),
+  tenant_id: uuid("tenant_id")
+    .notNull()
+    .references(() => tenants.id, { onDelete: "cascade" }),
+  entity_id: uuid("entity_id")
+    .notNull()
+    .references(() => entities.id, { onDelete: "cascade" }),
+  return_type: text("return_type").notNull(), // GSTR1 | GSTR1A | GSTR2A | GSTR2B | GSTR3B | IMS
+  ret_period: text("ret_period").notNull(), // MMYYYY
+  section: text("section").notNull().default("B2B"), // B2B | B2BA | CDNR | CDNRA | IMPG | IMPGSEZ | ISD | RCM | PARTB
+  ctin: text("ctin").notNull().default(""),
+  party_name: text("party_name").notNull().default(""),
+  inum: text("inum").notNull(),
+  idt: text("idt").notNull().default(""),
+  pos: text("pos").notNull().default(""),
+  txval: numeric("txval", { precision: 16, scale: 2 }).notNull().default("0"),
+  iamt: numeric("iamt", { precision: 16, scale: 2 }).notNull().default("0"),
+  camt: numeric("camt", { precision: 16, scale: 2 }).notNull().default("0"),
+  samt: numeric("samt", { precision: 16, scale: 2 }).notNull().default("0"),
+  csamt: numeric("csamt", { precision: 16, scale: 2 }).notNull().default("0"),
+  val: numeric("val", { precision: 16, scale: 2 }).notNull().default("0"),
+  boe_no: text("boe_no").notNull().default(""),
+  port_code: text("port_code").notNull().default(""),
+  matched_voucher_id: uuid("matched_voucher_id").references(() => vouchers.id, {
+    onDelete: "set null",
+  }),
+  recon_status: text("recon_status").notNull().default("PORTAL_ONLY"), // RECONCILED | MISMATCHED | PORTAL_ONLY | PERIOD_MISMATCH
+  ims_action: text("ims_action").notNull().default("PENDING"), // ACCEPT | REJECT | PENDING
+  raw_json: text("raw_json").notNull().default("{}"),
+  updated_at: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+});
+
+/**
  * Multi-Cloud BYOS (Bring Your Own Storage) OAuth Connections
- * Customers link their own Google Drive, OneDrive, or Dropbox at account/tenant setup.
  */
 export const cloudStorageConnections = pgTable("cloud_storage_connections", {
   id: uuid("id").defaultRandom().primaryKey(),
@@ -209,8 +525,6 @@ export const cloudStorageConnections = pgTable("cloud_storage_connections", {
 
 /**
  * Metadata-Only Voucher Attachments (N files, any format)
- * Customer files live in Customer Google Drive / OneDrive / Dropbox (or Share URL);
- * System exports / reports can reference Neon Object Storage (NEON_S3).
  */
 export const voucherAttachments = pgTable("voucher_attachments", {
   id: uuid("id").defaultRandom().primaryKey(),
@@ -245,11 +559,11 @@ export const tdsChallans = pgTable("tds_challans", {
   entity_id: uuid("entity_id")
     .notNull()
     .references(() => entities.id, { onDelete: "cascade" }),
-  section_code: text("section_code").notNull(), // 194C | 194J | 194H | 192 | 206C
+  section_code: text("section_code").notNull(), // 194C | 194J | 194H | 194Q | 192 | 206C
   pan: text("pan").notNull().default(""),
   deductee_name: text("deductee_name").notNull(),
-  gross_amount: numeric("gross_amount", { precision: 14, scale: 2 }).notNull().default("0"),
-  tds_amount: numeric("tds_amount", { precision: 14, scale: 2 }).notNull().default("0"),
+  gross_amount: numeric("gross_amount", { precision: 16, scale: 2 }).notNull().default("0"),
+  tds_amount: numeric("tds_amount", { precision: 16, scale: 2 }).notNull().default("0"),
   challan_no: text("challan_no").default(""),
   bsr_code: text("bsr_code").default(""),
   status: text("status").notNull().default("DEDUCTED"), // DEDUCTED | PAID
@@ -371,7 +685,7 @@ export const payrollRuns = pgTable("payroll_runs", {
 });
 
 /**
- * SAP MM Inventory Master & Valuation (Branch-scoped stock)
+ * SAP MM / Tally Inventory Master & Valuation (Branch-scoped stock with Unit Lock)
  */
 export const inventoryItems = pgTable("inventory_items", {
   id: uuid("id").defaultRandom().primaryKey(),
@@ -381,8 +695,21 @@ export const inventoryItems = pgTable("inventory_items", {
   entity_id: uuid("entity_id")
     .notNull()
     .references(() => entities.id, { onDelete: "cascade" }),
+  unit_id: uuid("unit_id").references(() => unitMasters.id, { onDelete: "set null" }),
+  additional_unit_id: uuid("additional_unit_id").references(() => unitMasters.id, {
+    onDelete: "set null",
+  }),
+  stock_group_id: uuid("stock_group_id").references(() => stockGroups.id, { onDelete: "set null" }),
+  stock_category_id: uuid("stock_category_id").references(() => stockCategories.id, {
+    onDelete: "set null",
+  }),
+  default_godown_id: uuid("default_godown_id").references(() => godowns.id, {
+    onDelete: "set null",
+  }),
   sku: text("sku").notNull(),
   name: text("name").notNull(),
+  stock_group_name: text("stock_group_name").notNull().default(""),
+  stock_category_name: text("stock_category_name").notNull().default(""),
   hsn_code: text("hsn_code").notNull().default("8471"),
   hsn_history: text("hsn_history").notNull().default("[]"), // [{effectiveFrom:"YYYY-MM-DD", hsnCode:"8471"}]
   gst_rate: numeric("gst_rate", { precision: 5, scale: 2 }).notNull().default("18"),
@@ -391,17 +718,23 @@ export const inventoryItems = pgTable("inventory_items", {
   image_url: text("image_url").default(""),
   unit: text("unit").notNull().default("NOS"),
   extra_units: text("extra_units").notNull().default("[]"), // JSON array of independent units e.g. ["KG","CBM"]
+  conversion_numerator: numeric("conversion_numerator", { precision: 14, scale: 4 }).notNull().default("1"),
+  conversion_denominator: numeric("conversion_denominator", { precision: 14, scale: 4 }).notNull().default("1"),
+  is_unit_locked: boolean("is_unit_locked").notNull().default(false), // Flipped true once any voucher/movement references item
+  is_batchwise_on: boolean("is_batchwise_on").notNull().default(false),
+  costing_method: text("costing_method").notNull().default("Avg. Cost"),
   valuation_method: text("valuation_method").notNull().default("WEIGHTED_AVG"),
-  qty_on_hand: numeric("qty_on_hand", { precision: 14, scale: 2 }).notNull().default("0"),
-  avg_cost: numeric("avg_cost", { precision: 14, scale: 2 }).notNull().default("0"),
+  qty_on_hand: numeric("qty_on_hand", { precision: 16, scale: 4 }).notNull().default("0"),
+  avg_cost: numeric("avg_cost", { precision: 16, scale: 4 }).notNull().default("0"),
   rate_history: text("rate_history").notNull().default("[]"), // [{effectiveFrom:"YYYY-MM-DD", rate:1250, source:"alter|purchase|sales"}]
   reorder_level: numeric("reorder_level", { precision: 14, scale: 2 }).notNull().default("5"),
   effective_from: text("effective_from").notNull().default(""),
+  tally_guid: text("tally_guid").notNull().default(""),
   created_at: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
 });
 
 /**
- * SAP Material Movements (Purchase Inward, Sales Outward, Inter-Branch Stock Transfer)
+ * SAP Material Movements (Purchase Inward, Sales Outward, Stock Journal, Physical Stock, Godown Transfer)
  */
 export const inventoryMovements = pgTable("inventory_movements", {
   id: uuid("id").defaultRandom().primaryKey(),
@@ -415,11 +748,23 @@ export const inventoryMovements = pgTable("inventory_movements", {
     .notNull()
     .references(() => inventoryItems.id, { onDelete: "cascade" }),
   voucher_id: uuid("voucher_id").references(() => vouchers.id, { onDelete: "set null" }),
-  movement_type: text("movement_type").notNull(), // INWARD | OUTWARD | TRANSFER_IN | TRANSFER_OUT
-  qty: numeric("qty", { precision: 14, scale: 2 }).notNull(),
-  unit_quantities: text("unit_quantities").notNull().default("{}"), // JSON map of independent unit values e.g. {"PCS":1,"KG":5,"CBM":0.4}
-  unit_cost: numeric("unit_cost", { precision: 14, scale: 2 }).notNull().default("0"),
-  total_value: numeric("total_value", { precision: 14, scale: 2 }).notNull().default("0"),
+  godown_id: uuid("godown_id").references(() => godowns.id, { onDelete: "set null" }),
+  godown_name: text("godown_name").notNull().default("Main Location"),
+  destination_godown_name: text("destination_godown_name").notNull().default(""),
+  batch_name: text("batch_name").notNull().default("Primary Batch"),
+  movement_type: text("movement_type").notNull(), // INWARD | OUTWARD | TRANSFER_IN | TRANSFER_OUT | PHYSICAL_ADJUST
+  unit_code: text("unit_code").notNull().default("NOS"),
+  qty: numeric("qty", { precision: 16, scale: 4 }).notNull(),
+  alt_qty: numeric("alt_qty", { precision: 16, scale: 4 }).notNull().default("0"),
+  alt_unit_code: text("alt_unit_code").notNull().default(""),
+  batch_phys_diff: numeric("batch_phys_diff", { precision: 16, scale: 4 }).notNull().default("0"),
+  unit_quantities: text("unit_quantities").notNull().default("{}"), // JSON map of independent unit values e.g. {"PCS":1,"KG":5}
+  unit_cost: numeric("unit_cost", { precision: 16, scale: 4 }).notNull().default("0"),
+  total_value: numeric("total_value", { precision: 16, scale: 2 }).notNull().default("0"),
+  currency_code: text("currency_code").notNull().default("INR"),
+  exchange_rate: numeric("exchange_rate", { precision: 14, scale: 6 }).notNull().default("1"),
+  forex_amount: numeric("forex_amount", { precision: 16, scale: 4 }).notNull().default("0"),
+  assessable_value: numeric("assessable_value", { precision: 16, scale: 2 }).notNull().default("0"),
   movement_date: text("movement_date").notNull(),
   reference_note: text("reference_note").default(""),
   created_at: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
@@ -440,6 +785,8 @@ export const partyProfiles = pgTable("party_profiles", {
   name: text("name").notNull(),
   pan: text("pan").default(""),
   gstin: text("gstin").default(""),
+  gst_registration_type: text("gst_registration_type").notNull().default("Regular"),
+  country_of_residence: text("country_of_residence").notNull().default("India"),
   email: text("email").default(""),
   phone: text("phone").default(""),
   address: text("address").default(""),
@@ -448,21 +795,21 @@ export const partyProfiles = pgTable("party_profiles", {
   bank_name: text("bank_name").default(""),
   bank_account_no: text("bank_account_no").default(""),
   bank_ifsc: text("bank_ifsc").default(""),
-  credit_limit: numeric("credit_limit", { precision: 14, scale: 2 }).notNull().default("500000"),
+  credit_limit: numeric("credit_limit", { precision: 16, scale: 2 }).notNull().default("500000"),
   payment_terms_days: integer("payment_terms_days").notNull().default(30),
   credit_status: text("credit_status").notNull().default("ACTIVE"), // ACTIVE | HOLD | BLOCKED
   tds_applicable: boolean("tds_applicable").notNull().default(false),
   tcs_applicable: boolean("tcs_applicable").notNull().default(false),
   interest_rate_pct: numeric("interest_rate_pct", { precision: 6, scale: 2 }).notNull().default("0"),
   charge_interest: boolean("charge_interest").notNull().default(false),
-  loan_principal: numeric("loan_principal", { precision: 14, scale: 2 }).notNull().default("0"),
+  loan_principal: numeric("loan_principal", { precision: 16, scale: 2 }).notNull().default("0"),
   next_due_date: text("next_due_date").default(""),
+  tally_guid: text("tally_guid").notNull().default(""),
   created_at: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
 });
 
 /**
  * Centralized ML Orchestrator & Domain Model Parameter Registry
- * Stores calibrated weights, confidence thresholds, and nightly retraining logs (00:00-08:00 IST).
  */
 export const mlModelRegistry = pgTable("ml_model_registry", {
   id: uuid("id").defaultRandom().primaryKey(),
@@ -476,7 +823,7 @@ export const mlModelRegistry = pgTable("ml_model_registry", {
 });
 
 /**
- * Bank Statement Import Suspense Staging (PDF / Excel / CSV / JPG -> Suspense -> User-Selected GL)
+ * Bank Statement Import Suspense Staging
  */
 export const bankSuspenseEntries = pgTable("bank_suspense_entries", {
   id: uuid("id").defaultRandom().primaryKey(),
@@ -488,8 +835,8 @@ export const bankSuspenseEntries = pgTable("bank_suspense_entries", {
     .references(() => entities.id, { onDelete: "cascade" }),
   txn_date: text("txn_date").notNull(),
   description: text("description").notNull(),
-  debit: numeric("debit", { precision: 14, scale: 2 }).notNull().default("0"),
-  credit: numeric("credit", { precision: 14, scale: 2 }).notNull().default("0"),
+  debit: numeric("debit", { precision: 16, scale: 2 }).notNull().default("0"),
+  credit: numeric("credit", { precision: 16, scale: 2 }).notNull().default("0"),
   source_format: text("source_format").notNull().default("CSV_EXCEL"),
   target_account_id: uuid("target_account_id").references(() => chartOfAccounts.id, {
     onDelete: "set null",
@@ -574,10 +921,20 @@ export const gstinDirectoryCache = pgTable("gstin_directory_cache", {
 export type Tenant = typeof tenants.$inferSelect;
 export type Entity = typeof entities.$inferSelect;
 export type TenantMember = typeof tenantMembers.$inferSelect;
+export type AccountGroup = typeof accountGroups.$inferSelect;
 export type GlAccount = typeof chartOfAccounts.$inferSelect;
+export type UnitMaster = typeof unitMasters.$inferSelect;
+export type Godown = typeof godowns.$inferSelect;
+export type StockGroup = typeof stockGroups.$inferSelect;
+export type StockCategory = typeof stockCategories.$inferSelect;
+export type VoucherTypeMaster = typeof voucherTypes.$inferSelect;
 export type CostCenter = typeof costCenters.$inferSelect;
 export type Voucher = typeof vouchers.$inferSelect;
 export type JournalLine = typeof journalLines.$inferSelect;
+export type VoucherInventoryLine = typeof voucherInventoryLines.$inferSelect;
+export type BillAllocation = typeof billAllocations.$inferSelect;
+export type BankAllocation = typeof bankAllocations.$inferSelect;
+export type GstPortalRecord = typeof gstPortalRecords.$inferSelect;
 export type CloudStorageConnection = typeof cloudStorageConnections.$inferSelect;
 export type VoucherAttachment = typeof voucherAttachments.$inferSelect;
 export type TdsChallan = typeof tdsChallans.$inferSelect;

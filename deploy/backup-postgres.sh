@@ -1,0 +1,54 @@
+#!/usr/bin/env bash
+# Nightly 12:00 AM IST Backup Script:
+# Primary DB: VPS Local PostgreSQL (127.0.0.1:5432/myaccount_erp) -> Low Latency
+# Remote Backup Target: Neon PostgreSQL (BACKUP_DATABASE_URL in .env.local) + Local Compressed Dump
+set -euo pipefail
+
+APP_DIR="/var/www/myaccount-erp-v2"
+BACKUP_DIR="/var/backups/myaccount-postgres"
+RETENTION_DAYS=30
+TS="$(date +%Y%m%d_%H%M%S)"
+
+mkdir -p "${BACKUP_DIR}"
+mkdir -p "${APP_DIR}/storage/uploads"
+
+if [ -f "${APP_DIR}/.env.local" ]; then
+  set -a
+  # shellcheck disable=SC1091
+  source "${APP_DIR}/.env.local"
+  set +a
+fi
+
+if [ -z "${DATABASE_URL:-}" ]; then
+  echo "ERROR: DATABASE_URL (Primary VPS Postgres) is missing in ${APP_DIR}/.env.local" >&2
+  exit 1
+fi
+
+PG_DUMP_BIN="/usr/lib/postgresql/18/bin/pg_dump"
+if [ ! -x "${PG_DUMP_BIN}" ]; then
+  PG_DUMP_BIN="$(command -v pg_dump)"
+fi
+PSQL_BIN="/usr/lib/postgresql/18/bin/psql"
+if [ ! -x "${PSQL_BIN}" ]; then
+  PSQL_BIN="$(command -v psql)"
+fi
+
+DUMP_FILE="${BACKUP_DIR}/myaccount_${TS}.dump"
+SQL_LATEST="${BACKUP_DIR}/latest_myaccount.sql.gz"
+
+echo "[$(date -Is)] Dumping Primary PostgreSQL -> ${DUMP_FILE}"
+"${PG_DUMP_BIN}" "${DATABASE_URL}" --schema=public --no-owner --no-privileges --format=custom --compress=9 --file="${DUMP_FILE}"
+"${PG_DUMP_BIN}" "${DATABASE_URL}" --schema=public --no-owner --no-privileges --clean --if-exists | grep -vE '^SET (transaction_timeout|idle_session_timeout)' | gzip > "${SQL_LATEST}"
+
+if [ -n "${BACKUP_DATABASE_URL:-}" ]; then
+  echo "[$(date -Is)] Replicating snapshot to Remote Neon Backup DB..."
+  "${PG_DUMP_BIN}" "${DATABASE_URL}" --schema=public --no-owner --no-privileges --clean --if-exists \
+    | grep -vE '^SET (transaction_timeout|idle_session_timeout)' \
+    | "${PSQL_BIN}" "${BACKUP_DATABASE_URL}" -q -v ON_ERROR_STOP=1 >/dev/null
+  echo "[$(date -Is)] Remote Neon Backup sync complete!"
+else
+  echo "[$(date -Is)] INFO: BACKUP_DATABASE_URL not set; local disk archive saved only."
+fi
+
+find "${BACKUP_DIR}" -name "myaccount_*.dump" -type f -mtime +${RETENTION_DAYS} -delete
+echo "[$(date -Is)] OK: Backup cycle finished (${DUMP_FILE})."

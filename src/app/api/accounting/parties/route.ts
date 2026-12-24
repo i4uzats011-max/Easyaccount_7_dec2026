@@ -25,6 +25,10 @@ const createPartySchema = z.object({
   groupLedgerName: z.string().max(160).optional().default(""),
   pan: z.string().max(12).optional().default(""),
   gstin: z.string().max(20).optional().default(""),
+  gstRegistrationType: z
+    .enum(["Unregistered", "Regular", "Composition", "Consumer", "Overseas", "SEZ"])
+    .optional(),
+  countryOfResidence: z.string().max(64).optional().default("India"),
   email: z.string().optional().default(""),
   phone: z.string().optional().default(""),
   address: z.string().max(400).optional().default(""),
@@ -52,7 +56,9 @@ const postInterestSchema = z.object({
   partyId: z.string().uuid(),
   principal: z.number().positive(),
   daysOverdue: z.number().int().positive().default(30),
-  postingDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).default("2026-12-06"),
+  interestMethod: z.enum(["SIMPLE", "COMPOUND_MONTHLY", "COMPOUND_QUARTERLY"]).optional().default("SIMPLE"),
+  tdsRatePct: z.number().min(0).max(30).optional().default(0),
+  postingDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).default(() => new Date().toISOString().slice(0, 10)),
 });
 
 export async function GET(request: Request) {
@@ -106,7 +112,16 @@ export async function POST(request: Request) {
       );
     }
 
-    const interestAmount = Number(((d.principal * rate * d.daysOverdue) / 36500).toFixed(2));
+    const rDec = rate / 100;
+    const rawInterest =
+      d.interestMethod === "COMPOUND_MONTHLY"
+        ? d.principal * (Math.pow(1 + rDec / 12, d.daysOverdue / 30.4375) - 1)
+        : d.interestMethod === "COMPOUND_QUARTERLY"
+          ? d.principal * (Math.pow(1 + rDec / 4, d.daysOverdue / 91.3125) - 1)
+          : (d.principal * rate * d.daysOverdue) / 36500;
+    const interestAmount = Number(rawInterest.toFixed(2));
+    const tdsDeducted = d.tdsRatePct > 0 ? Number(((interestAmount * d.tdsRatePct) / 100).toFixed(2)) : 0;
+    const netInterestPayable = Number((interestAmount - tdsDeducted).toFixed(2));
     const isReceivable = party.party_type === "CUSTOMER" || party.party_type === "LOAN_BORROWER";
 
     const coa = await db
@@ -114,14 +129,30 @@ export async function POST(request: Request) {
       .from(chartOfAccounts)
       .where(and(eq(chartOfAccounts.tenant_id, d.tenantId), eq(chartOfAccounts.entity_id, d.entityId)));
 
-    const drAccount =
-      (isReceivable
-        ? coa.find((a) => a.gl_code === "110100")
-        : coa.find((a) => a.gl_code === "510100")) ?? coa[0];
-    const crAccount =
-      (isReceivable
-        ? coa.find((a) => a.gl_code === "400100")
-        : coa.find((a) => a.gl_code === "200100")) ?? coa[0];
+    const matchedPartyGl = coa.find(
+      (a) =>
+        a.name.toLowerCase().startsWith(party.name.toLowerCase()) ||
+        (party.party_code && a.name.toLowerCase().includes(party.party_code.toLowerCase()))
+    );
+    const interestExpenseGl =
+      coa.find((a) => /interest/i.test(a.name) && a.account_group === "EXPENSE") ??
+      coa.find((a) => a.gl_code === "510100") ??
+      coa[0];
+    const interestIncomeGl =
+      coa.find((a) => /interest/i.test(a.name) && a.account_group === "REVENUE") ??
+      coa.find((a) => a.gl_code === "400100") ??
+      coa[0];
+    const tdsPayableGl =
+      coa.find((a) => /194a|tds payable/i.test(a.name) && a.account_group === "LIABILITY") ??
+      coa.find((a) => a.gl_code === "200100") ??
+      coa[0];
+
+    const drAccount = isReceivable
+      ? matchedPartyGl ?? coa.find((a) => a.gl_code === "110100") ?? coa[0]
+      : interestExpenseGl;
+    const crAccount = isReceivable
+      ? interestIncomeGl
+      : matchedPartyGl ?? coa.find((a) => a.gl_code === "200100") ?? coa[0];
 
     const [voucher] = await db
       .insert(vouchers)
@@ -130,38 +161,55 @@ export async function POST(request: Request) {
         entity_id: d.entityId,
         voucher_number: `INT-${Date.now().toString().slice(-6)}`,
         voucher_type: "JOURNAL",
+        voucher_sub_type: "Loan Interest Accrual (Ind AS 23 / 109)",
         posting_date: d.postingDate,
-        narration: `Auto Interest @ ${rate}% p.a. for ${d.daysOverdue}d on Rs ${d.principal} (${party.name})`,
+        narration: `Auto ${d.interestMethod} Interest @ ${rate}% p.a. (${d.daysOverdue}d) on Rs ${d.principal} (${party.name})${tdsDeducted > 0 ? ` | TDS @ ${d.tdsRatePct}%: Rs ${tdsDeducted}` : ""}`,
         party_name: party.name,
         taxable_amount: interestAmount.toFixed(2),
+        tds_amount: tdsDeducted.toFixed(2),
         total_amount: interestAmount.toFixed(2),
         status: "POSTED",
         created_by: user.id,
       })
       .returning();
 
-    await db.insert(journalLines).values([
+    const jLines: Array<typeof journalLines.$inferInsert> = [
       {
         tenant_id: d.tenantId,
         entity_id: d.entityId,
         voucher_id: voucher.id,
         account_id: drAccount.id,
+        line_no: 1,
         debit: interestAmount.toFixed(2),
         credit: "0.00",
-        description: isReceivable ? `Interest Receivable — ${party.name}` : `Loan/Overdue Interest Expense — ${party.name}`,
+        description: isReceivable ? `Interest Receivable — ${party.name}` : `Loan Interest Expense @ ${rate}% p.a. — ${party.name}`,
       },
       {
         tenant_id: d.tenantId,
         entity_id: d.entityId,
         voucher_id: voucher.id,
         account_id: crAccount.id,
+        line_no: 2,
         debit: "0.00",
-        credit: interestAmount.toFixed(2),
-        description: isReceivable ? `Interest Income @ ${rate}% p.a.` : `Interest Payable — ${party.name}`,
+        credit: (isReceivable ? interestAmount : netInterestPayable).toFixed(2),
+        description: isReceivable ? `Interest Income @ ${rate}% p.a.` : `Loan Interest Payable — ${party.name}`,
       },
-    ]);
+    ];
+    if (!isReceivable && tdsDeducted > 0 && tdsPayableGl) {
+      jLines.push({
+        tenant_id: d.tenantId,
+        entity_id: d.entityId,
+        voucher_id: voucher.id,
+        account_id: tdsPayableGl.id,
+        line_no: 3,
+        debit: "0.00",
+        credit: tdsDeducted.toFixed(2),
+        description: `TDS u/s 194A Payable @ ${d.tdsRatePct}% (${party.name})`,
+      });
+    }
+    await db.insert(journalLines).values(jLines);
 
-    return NextResponse.json({ ok: true, interestAmount, voucher }, { status: 201 });
+    return NextResponse.json({ ok: true, interestAmount, tdsDeducted, netInterestPayable, voucher }, { status: 201 });
   }
 
   const parsed = createPartySchema.safeParse(body);
@@ -189,6 +237,13 @@ export async function POST(request: Request) {
     );
   }
 
+  const resolvedGstin = d.gstRegistrationType && d.gstRegistrationType !== "Regular" && d.gstRegistrationType !== "Composition" && d.gstRegistrationType !== "SEZ"
+    ? ""
+    : d.gstin.trim().toUpperCase();
+  const resolvedRegType =
+    d.gstRegistrationType ??
+    (resolvedGstin ? "Regular" : d.countryOfResidence.toLowerCase() !== "india" ? "Overseas" : "Unregistered");
+
   const [party] = await db
     .insert(partyProfiles)
     .values({
@@ -199,7 +254,9 @@ export async function POST(request: Request) {
       group_ledger_name: d.groupLedgerName.trim(),
       name: d.name.trim(),
       pan: d.pan.toUpperCase(),
-      gstin: d.gstin.toUpperCase(),
+      gstin: resolvedGstin,
+      gst_registration_type: resolvedRegType,
+      country_of_residence: d.countryOfResidence.trim() || "India",
       email: d.email,
       phone: d.phone,
       address: d.address,
@@ -244,14 +301,22 @@ export async function POST(request: Request) {
       };
       const meta = groupMap[d.partyType];
       if (meta) {
+        const isBank = d.partyType === "BANK_ACCOUNT";
+        const isLoanAsset = d.partyType === "LOAN_BORROWER";
+        const isLoanLiab = d.partyType === "LOAN_LENDER";
         await db.insert(chartOfAccounts).values({
           tenant_id: d.tenantId,
           entity_id: targetEntityId,
           gl_code: `${meta.codePrefix}${Date.now().toString().slice(-2)}`,
-          name: `${d.name}${d.interestRatePct > 0 ? ` (${d.interestRatePct}% Int.)` : ""}`,
+          name: `${d.name}${d.interestRatePct > 0 ? ` (${d.interestRatePct}% Int.)` : ""}${isBank && d.bankAccountNo ? ` [A/c ..${d.bankAccountNo.slice(-4)}]` : ""}`,
           account_group: meta.group,
           sub_group: meta.sub,
           opening_balance: d.loanPrincipal > 0 ? d.loanPrincipal.toFixed(2) : "0",
+          opening_balance_type: isBank || isLoanAsset ? "DR" : isLoanLiab ? "CR" : "DR",
+          is_bank_account: isBank,
+          bank_name: isBank ? d.bankName : "",
+          bank_account_no: isBank ? d.bankAccountNo : "",
+          bank_ifsc: isBank ? d.bankIfsc.toUpperCase() : "",
         });
       }
     }
@@ -300,6 +365,8 @@ export async function PATCH(request: Request) {
   if (d.groupLedgerName !== undefined) updates.group_ledger_name = d.groupLedgerName.trim();
   if (d.pan !== undefined) updates.pan = d.pan.trim().toUpperCase();
   if (d.gstin !== undefined) updates.gstin = d.gstin.trim().toUpperCase();
+  if (d.gstRegistrationType !== undefined) updates.gst_registration_type = d.gstRegistrationType;
+  if (d.countryOfResidence !== undefined) updates.country_of_residence = d.countryOfResidence.trim() || "India";
   if (d.email !== undefined) updates.email = d.email.trim();
   if (d.phone !== undefined) updates.phone = d.phone.trim();
   if (d.address !== undefined) updates.address = d.address.trim();

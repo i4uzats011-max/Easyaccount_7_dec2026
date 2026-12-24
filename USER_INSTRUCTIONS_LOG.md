@@ -1,0 +1,83 @@
+# Project Engineering & Business Rules Log (`myaccount` ERP)
+
+> **Purpose:** Permanent version-controlled log of all user directives, architectural principles, domain rules, and constraints so every future enhancement or agent session preserves 100% alignment before modifying code.
+> **Security Policy:** Never store real client XML exports, proprietary ledgers, GSTINs, or credentials inside git-tracked files or push them to GitHub. Keep real data exports exclusively in git-ignored folders (`/xml/`) and local PostgreSQL.
+
+---
+
+## 1. Core Architectural & Compatibility Directives
+1. **Improve, Never Break (Backward Compatibility & Conflict Check First):**
+   - Always enhance the existing Next.js + Drizzle + Neon PostgreSQL ERP architecture additively.
+   - Maintain full backward compatibility with existing tenants, branch entities, ledgers, API request contracts, GST/TDS/Payroll/Manufacturing workflows, and database rows.
+   - **Rule-Conflict Gate:** Before applying any future change that conflicts with a rule documented in this file, explicitly stop and ask the user whether to relax/override the rule or take an alternative path.
+2. **Company Onboarding — Ask GST Registration Status First:**
+   - Never assume every business has a GSTIN or force GST fields during company/branch creation.
+   - Always ask first: **"Do you have a GST Registration? (Yes / No)"**.
+   - Show the **GSTIN input + GSTN Auto-Prefill** (Legal Name, Trade Name, State, Pincode, Address, PAN) **only** when the user selects **Yes (GST Registered)**; keep Non-GST company creation clean and minimal without GST fields.
+2. **Real Accounting Data Security (`/xml/` Never Pushed):**
+   - Real Tally XML exports stay strictly local under `/xml/` (explicitly listed in `.gitignore`).
+   - Do **not** commit or push real account data, party names, invoices, or secret tokens to GitHub.
+   - Keep this instruction log and reusable framework code clean and generic so they can be safely tracked in GitHub.
+3. **Model & Framework First, Live DB Import After Review:**
+   - First design, build, and demonstrate the upgraded database schema, APIs, business rules, and UI cockpit cleanly.
+   - Wait for explicit user confirmation (and target owner email/account confirmation) before running live bulk XML import into PostgreSQL.
+4. **Original Superior UX — Inspire, Do Not Copy:**
+   - Reference ERP/Tally workflows and GST screenshots (GSTR-1, GSTR-1A, GSTR-2A, GSTR-2B Part A & B, GST Exchange menu, Download Returns range config) are for **structural & domain inspiration only**.
+   - Build a cleaner, faster, web-native ERP UX (return matrices, instant drilldowns, 1-click uncertain-entry triage, batch range sync) rather than cloning legacy UI literally.
+5. **End-to-End ERP Completeness:**
+   - Support complete accounting & inventory hierarchy: multi-level Account Groups, Unit Masters (with UQC & decimal precision), Godowns / BOE Stock Locations, Stock Groups & Categories, all 15 Voucher Types & Sub-Types (`Sales`, `Purchase`, `Receipt`, `Payment`, `Contra`, `Journal`, `Credit Note`, `Debit Note`, `Stock Journal`, `Physical Stock`, `Bank`, `Expense`, `Inter-Branch`, `Payroll`, `Manufacturing`), Bill-by-Bill allocations (`New Ref`, `Agst Ref`, `Advance`, `On Account`), Banking/BRS allocations, Multi-Currency Forex (`$ @ Rate = INR`), Customs Import Bill of Entry (`BOE No`, `Port Code`, `Assessable Value`), and clean exclusion of `CANCELLED` / `OPTIONAL` vouchers from financial totals and GST returns.
+6. **Scalability (20,000+ Vouchers & Thousands of SKUs):**
+   - Never rely on hardcoded 100-row client truncation for registers or stock lookups.
+   - Use server-side SQL aggregation (`computeFinancialStatements`) and server-side paginated search endpoints (`GET /api/accounting/vouchers`, `GET /api/accounting/inventory`).
+
+---
+
+## 2. Strict Business Logic Rules (Mandatory Enforcement)
+1. **Inventory Item Unit Lock After First Transaction:**
+   - Before any accounting voucher line or inventory movement references a stock item (`is_unit_locked === false` and 0 linked entries), the item's unit can be freely edited/corrected.
+   - Once **any** entry exists (`Opening Stock`, `inventory_movements`, or `voucher_inventory_lines`), the item's unit is **strictly locked** (e.g., an item created in `KG` accepts entries ONLY in `KG` / configured alternate units, and rejects mismatched units such as `PCS`, nor can the item's unit be swapped directly).
+2. **Global Unit Master Alteration Cascade:**
+   - Editing or renaming a Unit Master in `unit_masters` (e.g., renaming `KG` -> `KGS`, or updating UQC / formal name / decimals) **automatically cascades atomically** across all linked `inventory_items` (`unit` & `extra_units`), `inventory_movements` (`unit_code`, `alt_unit_code`, `unit_quantities`), and `voucher_inventory_lines` (`unit_code`, `alt_unit_code`).
+3. **Strict Double-Entry & FY Duplicate Bill Guard:**
+   - Every accounting voucher must balance (`Debit === Credit`) in base currency (INR), while preserving forex amount & exchange rate metadata.
+   - Prevent duplicate supplier invoice numbers per party within the same Financial Year (ignoring `CANCELLED` vouchers).
+4. **Clean GST Reconciliation & Uncertain Triage:**
+   - Separate `POSTED` B2B, B2CL, Exports, CDNR (Credit/Debit Notes 9B), Amendments, IMPG (Customs BOE), RCM, ISD, and Part-B Ineligible ITC Reversals.
+   - Surface uncertain / missing-field vouchers (`gst_recon_status = 'UNCERTAIN'` or missing GSTIN / POS / BOE) in a 1-click triage queue rather than silently corrupting returns.
+
+---
+
+## 3. Communication & Documentation Directives
+1. **Communication & Language Preference:** Communicate explanations and walkthroughs clearly in **Hindi** (with standard technical/accounting terms where clearest) when requested by the user.
+2. **Party Creation — Never Require GSTIN:**
+   - Do **not** assume every client/vendor has a GST number (`Unregistered`, `Consumer`, `Composition`, `Overseas` parties are equally valid!).
+   - Always ask Party Tax / Registration Type FIRST; show the **GSTIN + Auto-Prefill** box only if **GST Registered** is selected.
+3. **Modular Opt-In Features at Company Creation:**
+   - During new Company / Branch creation, present an explicit **Feature Selection Checklist** (`GST`, `Inventory & Godowns`, `TDS / TCS`, `Payroll & HR`, `Import/Export & Forex`, `Manufacturing`, `Ind AS / IAS / ICAI AS`) so the user confirms what they want right away (expandable per-feature setup details) while retaining the ability to enable/disable modules anytime later in F11 Features.
+4. **Bank & Loan Ledgers with Automated Interest:**
+   - Support dedicated **Bank Ledgers** (Bank Name, A/c No, IFSC, Opening Balance, BRS) and **Loan Ledgers** (`LOAN_LENDER` / `LOAN_BORROWER` with Principal, Annual Interest Rate %, Simple/Compound/Reducing method, Auto-Interest Journal posting, and optional TDS 194A deduction).
+5. **Ind AS, IAS/IFRS, Cost, Financial Accounting & ICAI SA Audit Standards Knowledge:**
+   - Embed Indian Accounting Standards (`Ind AS` / `IAS` / `IFRS` + `ICAI AS`), Cost Accounting knowledge (Standard/Variance Costing, Cost Centers, BOM, Marginal CVP, AS-2 Landed Cost), Financial Accounting knowledge (Schedule III, Ratios), and **ICAI Standards on Auditing (`SA 200–705` & `CARO 2020`)** directly into the ERP model.
+   - Activate advanced modules on explicit opt-in toggle while enforcing basic statutory double-entry & audit trail rules at all times.
+6. **Mandatory MCA Rule 11(g) Edit Log for Companies & LLPs + GSTR-9 / 9C:**
+   - Enforce `editLog = true` (immutable locked audit trail) automatically for `PRIVATE_LIMITED`, `PUBLIC_LIMITED`, `OPC`, and `LLP` entities.
+   - Provide **GSTR-9 Annual Return** and **GSTR-9C Audited Reconciliation Statement** architecture mapped to turnover thresholds (`>₹2 Cr` / `>₹5 Cr`).
+7. **Complete Suite of Statutory & Operational Registers:**
+   - Provide dedicated **Day Book**, **Purchase Register**, **Sales Register**, **Journal Register**, **Payment Register**, **Receipt Register**, **Contra Register**, **Credit Note Register**, **Debit Note Register**, **Stock Journal Register**, **Manufacturing Journal Register**, **Physical Stock Register**, **Purchase Order Register**, **Sales Order Register**, and **Stock Register** — backed by server-side Monthly Pivot Matrices, Sub-Type Filters (`Import BOE`, `GST/TDS Journal`, `B2B/B2C`, `Cancelled/Optional`), SA 240 Audit Scrutiny Flags, CSV Exports, and Ledger/Inventory Drilldowns.
+   - **Purchase Order** and **Sales Order** workflows are **optional** (`orderProcessing` toggle) and post as non-accounting `OPTIONAL` commitments so ledgers and stock balances remain untouched until converted into actual Purchase/Sales vouchers.
+   - **Physical Stock Verification (`PHYSICAL_STOCK`):** Dedicated entry workflow comparing Book Qty vs Physical Counted Qty per godown/batch (enforcing locked item unit, computing `phys_diff_qty` shortage/excess, and logging audit variance under SA 501).
+8. **Persistent Right-Side Entry Panel, Predictive Ledger Mapping & Real-Time Automation:**
+   - Keep the right-side options, compliance, and master lookup panel **persistently visible (`sticky`)** during all voucher entry modes (`Sales`, `Purchase`, `Journal`, `Stock Transfer`) so mode switches, BOE/Forex/E-Way/Round-Off toggles, and live totals stay right in front of the user.
+   - Provide **Predictive Ledger Mapping** (`src/lib/predictive-ledger.ts`) trained on historical vouchers/narrations + Indian accounting domain rules, plus **Real-Time Automation** (auto Intra/Inter-state GST split, E-Way Bill ₹50k detection, TDS 194C/194J/194I/194Q/194A triggers, Sec 40A(3)/269ST/SA 240 alerts, and item UOM lock indicators).
+   - Ensure future enterprise options observed even as **101 always-empty tags in XML** (Order processing, Cost centers, Payroll attendance, BOM components, MSME Sec 43B(h), Dual Units, Batch/Godown/Forex/BOE) remain cleanly supported via nullable DB columns/tables and opt-in toggles.
+9. **Multi-Destination Document Attachments (`VPS_SERVER` | `GOOGLE_DRIVE` | `ONEDRIVE` | `DROPBOX`):**
+   - Allow users on Sales, Purchase, Journal, and existing bills to pick where attachments are saved (`VPS Server` encrypted disk vault served via `/api/byos/file/[id]`, or linked `Google Drive` / `OneDrive` / `Dropbox` / Share URL), storing metadata (`file_name`, `mime_type`, `file_size`, `provider`, `web_view_link`) in PostgreSQL `voucher_attachments`.
+10. **VPS-Primary PostgreSQL + 12:00 AM IST Neon Remote Backup + Isolated Subdomain & Single-Godown Merge:**
+    - Host this upgraded ERP on VPS port `3001` behind an isolated subdomain Nginx server block (`erp.easyaccountindia.tech`), keeping existing `easyaccountindia.tech` (port `3000`) 100% untouched, with `vercel.json` proxy template ready.
+    - Run low-latency local VPS PostgreSQL (`myaccount_erp`) as Primary DB on the VPS, with automated **12:00 AM IST (`30 18 * * *` UTC)** encrypted/compressed dumps and sync to Neon PostgreSQL (`BACKUP_DATABASE_URL`).
+    - Provide 1-click **Merge All Godowns -> `Main Location`** (`POST /api/accounting/godowns`), **Bulk XML Upload (`POST /api/accounting/xml-import`)**, and **Direct TallyPrime XML Export (`GET /api/accounting/xml-export`)**.
+11. **Maintain Instruction Log:** Keep `USER_INSTRUCTIONS_LOG.md` updated in the repository and tracked in GitHub whenever new foundational directives are added.
+12. **Shared Local VPS Ollama (Gemma 4 + Failover) & Income Tax / GST / 180-Day Sec 16(2) Exception Report:**
+    - Reuse the already-running VPS Ollama instance (`http://127.0.0.1:11434`, `gemma4:e4b`, `gemma4:31b`, `llama3.1:8b`, `qwen2.5:3b`) plus derived dedicated CA profile `myaccount-ca-gemma` without installing a second Ollama service or touching the separate `eta-usi` project or logger.
+    - Enforce zero-failure multi-tier AI failover (Ollama primary -> alternative local models -> optional cloud gateway -> deterministic offline CA rule engine).
+    - Provide a statutory Exception Report covering **Income Tax Act** (Sec 40A(3), 269ST, 43B(h), 194C/194J/194I/194H/194Q TDS), **GST Law** (Rule 36(4) GSTIN, BOE, E-Way Bill, 2B/IMS mismatches, Sec 32), and **CGST Sec 16(2) 2nd Proviso + Rule 37 180-Day Supplier Payment Tracking** (`>180 days` ITC reversal + 151–180 days approaching warnings).

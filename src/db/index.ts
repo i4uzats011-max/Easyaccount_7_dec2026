@@ -1,7 +1,14 @@
 import "server-only";
+import dns from "node:dns";
 import { drizzle } from "drizzle-orm/node-postgres";
 import { Pool } from "pg";
 import * as schema from "./schema";
+
+try {
+  dns.setDefaultResultOrder("ipv4first");
+} catch {
+  // Ignore on runtimes without dns.setDefaultResultOrder
+}
 
 const connectionString = (process.env.DATABASE_URL ?? "").replace(
   "sslmode=require",

@@ -3,7 +3,12 @@ import { and, eq } from "drizzle-orm";
 import { cloudStorageConnections, db, entities, voucherAttachments, vouchers } from "@/db";
 import { ensureTenantAccess } from "@/lib/accounting";
 import { requireSessionUser } from "@/lib/auth/server";
-import { uploadFileToCustomerCloud, type ByosProvider } from "@/lib/byos";
+import {
+  saveFileToVpsStorage,
+  uploadFileToCustomerCloud,
+  type AttachmentStorageProvider,
+  type ByosProvider,
+} from "@/lib/byos";
 
 export async function POST(request: Request) {
   const user = await requireSessionUser();
@@ -16,7 +21,7 @@ export async function POST(request: Request) {
     const tenantId = String(form.get("tenantId") ?? "");
     const entityId = String(form.get("entityId") ?? "");
     const voucherId = String(form.get("voucherId") ?? "");
-    const provider = String(form.get("provider") ?? "GOOGLE_DRIVE") as ByosProvider;
+    const provider = String(form.get("provider") ?? "VPS_SERVER") as AttachmentStorageProvider;
     const files = form.getAll("files").filter((f): f is File => f instanceof File);
 
     if (!tenantId || !entityId || !voucherId || files.length === 0) {
@@ -29,13 +34,54 @@ export async function POST(request: Request) {
     const access = await ensureTenantAccess(tenantId, user.id, user.email);
     if (!access) return NextResponse.json({ error: "Forbidden" }, { status: 403 });
 
+    // User chose to store directly on our VPS Server local vault
+    if (provider === "VPS_SERVER") {
+      const saved = [];
+      for (const file of files) {
+        const bytes = new Uint8Array(await file.arrayBuffer());
+        const stored = await saveFileToVpsStorage({
+          tenantId,
+          entityId,
+          voucherId,
+          fileName: file.name,
+          bytes,
+        });
+        const [inserted] = await db
+          .insert(voucherAttachments)
+          .values({
+            tenant_id: tenantId,
+            entity_id: entityId,
+            voucher_id: voucherId,
+            provider: "VPS_SERVER",
+            file_id: stored.fileId,
+            file_name: file.name,
+            mime_type: file.type || "application/octet-stream",
+            file_size: file.size,
+            folder_path: stored.relativePath,
+            web_view_link: `/api/byos/file/pending`,
+            verified: true,
+          })
+          .returning();
+        const [updated] = await db
+          .update(voucherAttachments)
+          .set({ web_view_link: `/api/byos/file/${inserted.id}` })
+          .where(eq(voucherAttachments.id, inserted.id))
+          .returning();
+        saved.push(updated ?? inserted);
+      }
+      return NextResponse.json({ ok: true, attachments: saved }, { status: 201 });
+    }
+
+    const cloudProvider: ByosProvider =
+      provider === "ONEDRIVE" || provider === "DROPBOX" ? provider : "GOOGLE_DRIVE";
+
     const [conn] = await db
       .select()
       .from(cloudStorageConnections)
       .where(
         and(
           eq(cloudStorageConnections.tenant_id, tenantId),
-          eq(cloudStorageConnections.provider, provider)
+          eq(cloudStorageConnections.provider, cloudProvider)
         )
       )
       .limit(1);
@@ -43,7 +89,7 @@ export async function POST(request: Request) {
     if (!conn?.access_token) {
       return NextResponse.json(
         {
-          error: `Customer ${provider} OAuth is not connected yet. Connect ${provider} OAuth first or attach a Direct Shareable Cloud URL (zero server storage policy).`,
+          error: `${cloudProvider} OAuth is not linked yet. Switch destination to VPS Server, link ${cloudProvider}, or paste a Direct Shareable URL.`,
         },
         { status: 400 }
       );
@@ -56,7 +102,7 @@ export async function POST(request: Request) {
     for (const file of files) {
       const bytes = new Uint8Array(await file.arrayBuffer());
       const uploaded = await uploadFileToCustomerCloud({
-        provider,
+        provider: cloudProvider,
         accessToken: conn.access_token,
         folderPath: branchFolder,
         fileName: file.name,
@@ -70,7 +116,7 @@ export async function POST(request: Request) {
           tenant_id: tenantId,
           entity_id: entityId,
           voucher_id: voucherId,
-          provider,
+          provider: cloudProvider,
           file_id: uploaded.fileId,
           file_name: file.name,
           mime_type: file.type || "application/octet-stream",
@@ -92,7 +138,7 @@ export async function POST(request: Request) {
     entityId?: string;
     voucherId?: string;
     attachments?: Array<{
-      provider?: "GOOGLE_DRIVE" | "ONEDRIVE" | "DROPBOX" | "SHARE_URL";
+      provider?: "GOOGLE_DRIVE" | "ONEDRIVE" | "DROPBOX" | "VPS_SERVER" | "SHARE_URL";
       fileName: string;
       mimeType?: string;
       fileSize?: number;

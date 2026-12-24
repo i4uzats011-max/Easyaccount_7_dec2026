@@ -5,7 +5,12 @@ import { chartOfAccounts, db, entities, tenantMembers, tenants } from "@/db";
 import { ensureFeatureLedgers, ensureTenantAccess, seedEntityDefaults } from "@/lib/accounting";
 import { requireSessionUser } from "@/lib/auth/server";
 import { decryptSecret, encryptSecret, maskSecret } from "@/lib/crypto";
-import { DEFAULT_ENTITY_FEATURE_FLAGS, DEFAULT_PRIMARY_CURRENCY, parseEntityFeatures } from "@/lib/features";
+import {
+  DEFAULT_ENTITY_FEATURE_FLAGS,
+  DEFAULT_PRIMARY_CURRENCY,
+  parseEntityFeatures,
+  requiresMandatoryEditLog,
+} from "@/lib/features";
 
 const currencySchema = z.object({
   code: z.string().min(2).max(8),
@@ -120,6 +125,26 @@ const createEntitySchema = z.object({
   financialYearStart: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional().default("2026-04-01"),
   financialYearEnd: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional().default("2027-03-31"),
   primaryCurrency: currencySchema.optional(),
+  legalConstitution: z
+    .enum(["PROPRIETORSHIP", "PARTNERSHIP", "LLP", "PRIVATE_LIMITED", "PUBLIC_LIMITED", "OPC", "HUF", "TRUST"])
+    .optional()
+    .default("PROPRIETORSHIP"),
+  selectedFeatures: z
+    .object({
+      inventory: z.boolean().optional(),
+      tds: z.boolean().optional(),
+      tcs: z.boolean().optional(),
+      payroll: z.boolean().optional(),
+      importExport: z.boolean().optional(),
+      manufacturing: z.boolean().optional(),
+      costingTracking: z.boolean().optional(),
+      financialAccountingAdvanced: z.boolean().optional(),
+      indAsStandards: z.boolean().optional(),
+      editLog: z.boolean().optional(),
+      accountingStandardMode: z.enum(["IND_AS_IFRS", "ICAI_AS", "DUAL_MAP"]).optional(),
+      annualTurnoverInr: z.number().min(0).optional(),
+    })
+    .optional(),
 });
 
 const updateEntitySchema = z.object({
@@ -193,6 +218,12 @@ export async function POST(request: Request) {
     return NextResponse.json({ error: "Only Master Admin can add companies/branches" }, { status: 403 });
   }
 
+  const selF = d.selectedFeatures;
+  const resolvedTds = selF?.tds ?? d.enableTds;
+  const resolvedTcs = selF?.tcs ?? d.enableTcs;
+  const constitution = d.legalConstitution ?? "PROPRIETORSHIP";
+  const mandatoryLog = requiresMandatoryEditLog(constitution);
+
   const [entity] = await db
     .insert(entities)
     .values({
@@ -212,9 +243,20 @@ export async function POST(request: Request) {
       financial_year_end: d.financialYearEnd,
       feature_flags: JSON.stringify({
         ...DEFAULT_ENTITY_FEATURE_FLAGS,
+        legalConstitution: constitution,
+        editLog: mandatoryLog ? true : (selF?.editLog ?? true),
         gst: d.isGstRegistered,
-        tds: d.enableTds,
-        tcs: d.enableTcs,
+        tds: resolvedTds,
+        tcs: resolvedTcs,
+        inventory: selF?.inventory ?? true,
+        payroll: selF?.payroll ?? false,
+        importExport: selF?.importExport ?? false,
+        manufacturing: selF?.manufacturing ?? false,
+        costingTracking: selF?.costingTracking ?? false,
+        financialAccountingAdvanced: selF?.financialAccountingAdvanced ?? false,
+        indAsStandards: selF?.indAsStandards ?? mandatoryLog,
+        accountingStandardMode: selF?.accountingStandardMode ?? (mandatoryLog ? "IND_AS_IFRS" : "DUAL_MAP"),
+        annualTurnoverInr: selF?.annualTurnoverInr ?? 0,
         legalName: d.legalName,
         primaryCurrency: d.primaryCurrency ?? DEFAULT_PRIMARY_CURRENCY,
       }),
@@ -223,8 +265,8 @@ export async function POST(request: Request) {
 
   await seedEntityDefaults(d.tenantId, entity.id, d.companyCode.toUpperCase(), {
     isGstRegistered: d.isGstRegistered,
-    enableTds: d.enableTds,
-    enableTcs: d.enableTcs,
+    enableTds: resolvedTds,
+    enableTcs: resolvedTcs,
   });
 
   return NextResponse.json({ entity }, { status: 201 });
@@ -252,10 +294,27 @@ export async function PATCH(request: Request) {
   if (!existing) return NextResponse.json({ error: "Entity not found" }, { status: 404 });
 
   const currentFlags = parseEntityFeatures(existing.feature_flags, existing.is_gst_registered);
+  const nextConstitution = String(
+    (d.featureFlags as Record<string, unknown> | undefined)?.legalConstitution ??
+      currentFlags.legalConstitution ??
+      "PROPRIETORSHIP"
+  );
+  if (
+    requiresMandatoryEditLog(nextConstitution) &&
+    (d.featureFlags as Record<string, unknown> | undefined)?.editLog === false
+  ) {
+    return NextResponse.json(
+      {
+        error: `MCA Rule 11(g): Audit Trail / Edit Log is mandatory and cannot be disabled for ${nextConstitution} entities.`,
+      },
+      { status: 400 }
+    );
+  }
   const nextFlags = {
     ...currentFlags,
     ...(d.featureFlags ?? {}),
     ...(d.isGstRegistered !== undefined ? { gst: d.isGstRegistered } : {}),
+    ...(requiresMandatoryEditLog(nextConstitution) ? { editLog: true } : {}),
   };
 
   const trackedChanges: string[] = [];

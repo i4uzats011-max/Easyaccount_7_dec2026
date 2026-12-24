@@ -1,14 +1,17 @@
 "use client";
 
-import { useState } from "react";
-import { AlertTriangle, BookOpen, Download, ExternalLink, Factory, FileSpreadsheet, History, Package, Plus, RefreshCw, Shield, Sparkles, Trash2, Truck, Users } from "lucide-react";
+import { useMemo, useState } from "react";
+import { AlertTriangle, BookOpen, Download, ExternalLink, Factory, FileSpreadsheet, History, Lock, Package, Plus, RefreshCw, Shield, Sparkles, Trash2, Truck, Unlock, Users } from "lucide-react";
 import type {
   Entity,
+  Godown,
   InventoryItem,
   InventoryMovement,
   ManufacturingBom,
   ManufacturingOrder,
   PartyProfile,
+  StockGroup,
+  UnitMaster,
 } from "@/db/schema";
 import {
   parseEntityFeatures,
@@ -62,6 +65,22 @@ export interface AgingData {
   }>;
 }
 
+export interface TaxLawExceptionRow {
+  id: string;
+  category: "INCOME_TAX" | "GST_LAW" | "SEC_16_2_180_DAY" | "AUDIT_STD";
+  severity: "CRITICAL" | "HIGH" | "MEDIUM";
+  section: string;
+  voucherNumber: string;
+  postingDate: string;
+  partyName: string;
+  amount: number;
+  taxOrRiskAmount: number;
+  daysElapsed?: number;
+  daysRemaining?: number;
+  reason: string;
+  remediation: string;
+}
+
 export interface ExceptionsData {
   negativeStock: Array<{ id: string; sku: string; name: string; qtyOnHand: number; unit: string }>;
   negativeLedgers: Array<{
@@ -82,6 +101,30 @@ export interface ExceptionsData {
   tcsExceptions?: Array<{ id: string; voucherNumber: string; partyName: string; amount: number; reason: string }>;
   ewayExceptions?: Array<{ id: string; voucherNumber: string; amount: number; reason: string }>;
   gstrExceptions?: Array<{ id: string; voucherNumber: string; reason: string }>;
+  incomeTaxExceptions?: TaxLawExceptionRow[];
+  gstComplianceExceptions?: TaxLawExceptionRow[];
+  gst180DayPaymentExceptions?: TaxLawExceptionRow[];
+  exceptionSummary?: {
+    totalExceptions: number;
+    criticalCount: number;
+    highCount: number;
+    incomeTaxRiskCount: number;
+    incomeTaxExposureInr: number;
+    gstComplianceRiskCount: number;
+    gst180DayBreachedCount: number;
+    gst180DayApproachingCount: number;
+    itcReversalRisk180DaysInr: number;
+    tdsShortfallCount: number;
+    sec16Summary: {
+      totalTrackedPurchaseBills: number;
+      within180DaysSafeCount: number;
+      approaching151To180Count: number;
+      breachedOver180Count: number;
+      totalUnpaidOver180Value: number;
+      totalItcReversalRiskOver180: number;
+      totalItcApproaching151To180: number;
+    };
+  };
 }
 
 export interface GstComplianceData {
@@ -236,6 +279,10 @@ export function InventoryPanel({
   entities,
   items,
   movements,
+  unitMasters = [],
+  godowns = [],
+  stockGroups = [],
+  totalItemsCount,
   companyBooksStart = "2026-04-01",
   onRefresh,
   onNotify,
@@ -245,6 +292,10 @@ export function InventoryPanel({
   entities: Entity[];
   items: InventoryItem[];
   movements: InventoryMovement[];
+  unitMasters?: UnitMaster[];
+  godowns?: Godown[];
+  stockGroups?: StockGroup[];
+  totalItemsCount?: number;
   companyBooksStart?: string;
   onRefresh: () => Promise<void>;
   onNotify: (msg: string) => void;
@@ -255,12 +306,13 @@ export function InventoryPanel({
   const [entityId, setEntityId] = useState(entities[0]?.id ?? "");
   const [sku, setSku] = useState("");
   const [name, setName] = useState("");
+  const [stockGroupName, setStockGroupName] = useState("");
   const [hsnCode, setHsnCode] = useState("8471");
   const [gstRate, setGstRate] = useState("18");
   const [description, setDescription] = useState("");
   const [imageUrl, setImageUrl] = useState("");
   const [unit, setUnit] = useState("PCS");
-  const [extraUnitsText, setExtraUnitsText] = useState("KG, CBM");
+  const [extraUnitsText, setExtraUnitsText] = useState("");
   const [openingQty, setOpeningQty] = useState("0");
   const [unitCost, setUnitCost] = useState("0");
   const [effectiveFrom, setEffectiveFrom] = useState(companyBooksStart);
@@ -271,16 +323,57 @@ export function InventoryPanel({
 
   // Stock movement state
   const [moveItemId, setMoveItemId] = useState(items[0]?.id ?? "");
-  const [moveType, setMoveType] = useState<"INWARD" | "OUTWARD">("OUTWARD");
+  const [moveType, setMoveType] = useState<"INWARD" | "OUTWARD" | "TRANSFER_OUT" | "PHYSICAL_ADJUST">("OUTWARD");
   const [moveQty, setMoveQty] = useState("1");
+  const [moveUnitCode, setMoveUnitCode] = useState("");
+  const [moveGodownName, setMoveGodownName] = useState("Main Location");
   const [moveCost, setMoveCost] = useState("1500");
   const [unitInputs, setUnitInputs] = useState<Record<string, string>>({});
   const [busy, setBusy] = useState(false);
 
+  // Global Unit Master Alteration (Auto-Cascades to all items & entries)
+  const [newUnitSymbol, setNewUnitSymbol] = useState("");
+  const [newUnitFormal, setNewUnitFormal] = useState("");
+  const [newUnitUqc, setNewUnitUqc] = useState("KGS-KILOGRAMS");
+  const [editingUnitId, setEditingUnitId] = useState<string | null>(null);
+  const [editUnitSymbol, setEditUnitSymbol] = useState("");
+  const [editUnitFormal, setEditUnitFormal] = useState("");
+  const [editUnitUqc, setEditUnitUqc] = useState("");
+
+  const editingItemObj = useMemo(
+    () => (editingItemId ? items.find((x) => x.id === editingItemId) ?? null : null),
+    [editingItemId, items]
+  );
+  const isEditingItemUnitLocked = useMemo(() => {
+    if (!editingItemObj) return false;
+    return Boolean(
+      editingItemObj.is_unit_locked || movements.some((m) => m.item_id === editingItemObj.id)
+    );
+  }, [editingItemObj, movements]);
+
   const selectedMoveItem = items.find((i) => i.id === moveItemId) ?? items[0] ?? null;
   const configuredUnits: string[] = selectedMoveItem
-    ? [selectedMoveItem.unit, ...(JSON.parse(selectedMoveItem.extra_units || "[]") as string[])]
+    ? Array.from(
+        new Set(
+          [
+            selectedMoveItem.unit,
+            ...(() => {
+              try {
+                return JSON.parse(selectedMoveItem.extra_units || "[]") as string[];
+              } catch {
+                return [];
+              }
+            })(),
+          ]
+            .map((u) => u.trim().toUpperCase())
+            .filter(Boolean)
+        )
+      )
     : [];
+  const effectiveMoveUnit =
+    moveUnitCode && configuredUnits.includes(moveUnitCode.toUpperCase())
+      ? moveUnitCode.toUpperCase()
+      : selectedMoveItem?.unit?.toUpperCase() ?? "NOS";
 
   async function handlePredictHsn() {
     if (!name.trim()) return;
@@ -335,6 +428,7 @@ export function InventoryPanel({
                 name,
                 hsnCode,
                 gstRate: Number(gstRate),
+                stockGroupName,
                 description,
                 imageUrl,
                 unit,
@@ -346,22 +440,23 @@ export function InventoryPanel({
         ),
       });
       const json = await res.json();
-      if (!res.ok) throw new Error(json.error ?? "Failed to save item");
+      if (!res.ok) throw new Error(typeof json.error === "string" ? json.error : "Failed to save item");
       setEditingItemId(null);
       setSku("");
       setName("");
+      setStockGroupName("");
       setDescription("");
       setEffectiveFrom(companyBooksStart);
       const itemMsg = isEdit
         ? `Updated SKU ${json.item.sku} (Effective from ${json.item.effective_from || effectiveFrom})`
-        : `Created SKU ${json.item.sku} with independent units [${[unit, ...extraUnits].join(", ")}]`;
+        : `Created SKU ${json.item.sku} (${json.item.unit})${Number(openingQty) > 0 ? " — Unit Locked after Opening Stock" : " — Unit editable until first entry"}`;
       onNotify(itemMsg);
       dispatch(setRecentSavedIds({ itemId: json.item.id }));
       dispatch(
         notifySaveSuccess({
           kind: "ITEM",
           title: `Stock Item "${json.item.name}" Saved ✓`,
-          subtitle: `SKU: ${json.item.sku} • HSN: ${json.item.hsn_code} • GST: ${json.item.gst_rate}%`,
+          subtitle: `SKU: ${json.item.sku} • Unit: ${json.item.unit} • HSN: ${json.item.hsn_code} (${json.item.gst_rate}%)`,
           nextStepLabel: "Effective-Dated Rate & GST History Stored",
         })
       );
@@ -378,6 +473,7 @@ export function InventoryPanel({
     setEntityId(it.entity_id);
     setSku(it.sku);
     setName(it.name);
+    setStockGroupName(it.stock_group_name || "");
     setHsnCode(it.hsn_code || "8471");
     setGstRate(String(Number(it.gst_rate || 18)));
     setDescription(it.description || "");
@@ -397,16 +493,77 @@ export function InventoryPanel({
     );
   }
 
+  async function handleCreateUnitMaster(e: React.FormEvent) {
+    e.preventDefault();
+    if (!newUnitSymbol.trim()) return;
+    setBusy(true);
+    try {
+      const res = await fetch("/api/accounting/units", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          tenantId,
+          entityId: entityId || entities[0]?.id || null,
+          symbol: newUnitSymbol.trim().toUpperCase(),
+          formalName: newUnitFormal.trim() || newUnitSymbol.trim().toUpperCase(),
+          uqcCode: newUnitUqc.trim().toUpperCase(),
+          decimalPlaces: 2,
+        }),
+      });
+      const json = await res.json();
+      if (!res.ok) throw new Error(typeof json.error === "string" ? json.error : "Failed to create unit");
+      onNotify(`Unit Master "${json.unit.symbol}" created ✓`);
+      setNewUnitSymbol("");
+      setNewUnitFormal("");
+      await onRefresh();
+    } catch (err) {
+      onError(err instanceof Error ? err.message : "Unit creation error");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function handleCascadeUnitUpdate(e: React.FormEvent) {
+    e.preventDefault();
+    if (!editingUnitId || !editUnitSymbol.trim()) return;
+    setBusy(true);
+    try {
+      const res = await fetch("/api/accounting/units", {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          tenantId,
+          unitId: editingUnitId,
+          symbol: editUnitSymbol.trim().toUpperCase(),
+          formalName: editUnitFormal.trim(),
+          uqcCode: editUnitUqc.trim().toUpperCase(),
+          cascadeToItemsAndEntries: true,
+        }),
+      });
+      const json = await res.json();
+      if (!res.ok) throw new Error(typeof json.error === "string" ? json.error : "Cascade update failed");
+      onNotify(
+        `Unit Master "${json.unit.symbol}" updated & cascaded automatically to ${json.cascadedItemsCount} items, ${json.cascadedMovementsCount} stock movements, and ${json.cascadedVoucherLinesCount} voucher lines ✓`
+      );
+      setEditingUnitId(null);
+      await onRefresh();
+    } catch (err) {
+      onError(err instanceof Error ? err.message : "Cascade error");
+    } finally {
+      setBusy(false);
+    }
+  }
+
   async function handleMovement(e: React.FormEvent) {
     e.preventDefault();
     if (!selectedMoveItem) return;
     setBusy(true);
     try {
       const unitQuantities: Record<string, number> = {
-        [selectedMoveItem.unit]: Number(moveQty),
+        [effectiveMoveUnit]: Number(moveQty),
       };
       for (const u of configuredUnits) {
-        if (u !== selectedMoveItem.unit) {
+        if (u !== effectiveMoveUnit && u !== selectedMoveItem.unit.toUpperCase()) {
           if (unitInputs[u] === undefined || unitInputs[u] === "") {
             throw new Error(`Enter mandatory independent value for unit ${u}`);
           }
@@ -423,6 +580,8 @@ export function InventoryPanel({
           itemId: selectedMoveItem.id,
           movementType: moveType,
           qty: Number(moveQty),
+          unitCode: effectiveMoveUnit,
+          godownName: moveGodownName || "Main Location",
           unitQuantities,
           unitCost: Number(moveCost),
           movementDate: new Date().toISOString().slice(0, 10),
@@ -430,10 +589,10 @@ export function InventoryPanel({
         }),
       });
       const json = await res.json();
-      if (!res.ok) throw new Error(json.error ?? "Movement failed");
+      if (!res.ok) throw new Error(typeof json.error === "string" ? json.error : "Movement failed");
       onNotify(
-        `Posted ${moveType} movement for ${selectedMoveItem.sku}. New Qty: ${json.newQty}${
-          json.negativeStockFlagged ? " (Flagged in EXCP Negative Stock!)" : ""
+        `Posted ${moveType} (${moveQty} ${effectiveMoveUnit}) for ${selectedMoveItem.sku}. New Qty: ${json.newQty}. Item Unit Now Locked 🔒${
+          json.negativeStockFlagged ? " (Flagged in Negative Stock)" : ""
         }`
       );
       await onRefresh();
@@ -518,20 +677,62 @@ export function InventoryPanel({
             placeholder="GST %"
             className="rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-white font-mono"
           />
+          <div className="space-y-1">
+            <div className="flex items-center justify-between text-[10px] text-slate-400">
+              <span>Primary Unit</span>
+              {isEditingItemUnitLocked ? (
+                <span className="inline-flex items-center gap-0.5 text-amber-400 font-semibold">
+                  <Lock className="h-2.5 w-2.5" /> Locked (Entries Exist)
+                </span>
+              ) : editingItemId ? (
+                <span className="inline-flex items-center gap-0.5 text-emerald-400 font-semibold">
+                  <Unlock className="h-2.5 w-2.5" /> Unlocked (0 Entries)
+                </span>
+              ) : null}
+            </div>
+            <input
+              value={unit}
+              disabled={isEditingItemUnitLocked}
+              onChange={(e) => setUnit(e.target.value)}
+              list="unit-masters-datalist"
+              placeholder="Primary Unit (e.g. KG, PCS)"
+              title={
+                isEditingItemUnitLocked
+                  ? "Unit locked because stock/voucher entries exist. Use Unit Master below to cascade rename globally."
+                  : "Primary Unit (editable before first entry)"
+              }
+              className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-white uppercase disabled:opacity-60 disabled:cursor-not-allowed"
+            />
+            <datalist id="unit-masters-datalist">
+              {unitMasters.map((um) => (
+                <option key={um.id} value={um.symbol}>
+                  {um.symbol} — {um.formal_name || um.uqc_code}
+                </option>
+              ))}
+            </datalist>
+          </div>
+          <div className="space-y-1">
+            <div className="text-[10px] text-slate-400">Alternate / Extra Units (Optional)</div>
+            <input
+              value={extraUnitsText}
+              disabled={isEditingItemUnitLocked}
+              onChange={(e) => setExtraUnitsText(e.target.value)}
+              placeholder="e.g. KGS, CBM"
+              className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-white uppercase disabled:opacity-60 disabled:cursor-not-allowed"
+            />
+          </div>
           <input
-            value={unit}
-            disabled={Boolean(editingItemId)}
-            onChange={(e) => setUnit(e.target.value)}
-            placeholder="Primary Unit (PCS)"
-            title={editingItemId ? "Base unit permanently locked after creation" : "Primary Unit"}
-            className="rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-white uppercase disabled:opacity-60 disabled:cursor-not-allowed"
+            value={stockGroupName}
+            onChange={(e) => setStockGroupName(e.target.value)}
+            list="stock-groups-datalist"
+            placeholder="Stock Group (Optional, e.g. Finished Goods)"
+            className="col-span-2 rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-white"
           />
-          <input
-            value={extraUnitsText}
-            onChange={(e) => setExtraUnitsText(e.target.value)}
-            placeholder="Independent Units (KG, CBM)"
-            className="rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-white uppercase"
-          />
+          <datalist id="stock-groups-datalist">
+            {stockGroups.map((sg) => (
+              <option key={sg.id} value={sg.name} />
+            ))}
+          </datalist>
           <input
             type="number"
             value={openingQty}
@@ -632,16 +833,26 @@ export function InventoryPanel({
 
       <div className="space-y-4">
         <div className="rounded-xl border border-slate-800 bg-slate-900/70 p-5 space-y-3">
-          <h3 className="text-sm font-semibold text-white">
-            Independent Multi-Unit Stock Movement (Mandatory All Configured Units)
-          </h3>
+          <div className="flex items-center justify-between gap-2">
+            <h3 className="text-sm font-semibold text-white">
+              Stock Movement (Strict Unit Lock Enforced)
+            </h3>
+            {selectedMoveItem && (
+              <span className="inline-flex items-center gap-1 rounded-full bg-indigo-500/20 border border-indigo-400/30 px-2.5 py-0.5 text-[10px] font-semibold text-indigo-200">
+                <Lock className="h-3 w-3" /> Allowed: {configuredUnits.join(", ")}
+              </span>
+            )}
+          </div>
           {items.length === 0 ? (
             <p className="text-xs text-slate-400">Create an item first to record stock movements.</p>
           ) : (
             <form onSubmit={handleMovement} className="grid grid-cols-2 gap-2.5 text-xs">
               <select
                 value={selectedMoveItem?.id ?? ""}
-                onChange={(e) => setMoveItemId(e.target.value)}
+                onChange={(e) => {
+                  setMoveItemId(e.target.value);
+                  setMoveUnitCode("");
+                }}
                 className="col-span-2 rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-white"
               >
                 {items.map((it) => (
@@ -652,22 +863,48 @@ export function InventoryPanel({
               </select>
               <select
                 value={moveType}
-                onChange={(e) => setMoveType(e.target.value as "INWARD" | "OUTWARD")}
+                onChange={(e) => setMoveType(e.target.value as "INWARD" | "OUTWARD" | "TRANSFER_OUT" | "PHYSICAL_ADJUST")}
                 className="rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-white"
               >
                 <option value="INWARD">Inward (Purchase / Receipt)</option>
                 <option value="OUTWARD">Outward (Sale / Issue)</option>
+                <option value="TRANSFER_OUT">Godown Transfer Out</option>
+                <option value="PHYSICAL_ADJUST">Physical Stock Adjust</option>
+              </select>
+              <select
+                value={moveGodownName}
+                onChange={(e) => setMoveGodownName(e.target.value)}
+                className="rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-white"
+              >
+                <option value="Main Location">Main Location</option>
+                {godowns.map((g) => (
+                  <option key={g.id} value={g.name}>
+                    {g.name}
+                  </option>
+                ))}
               </select>
               <input
                 type="number"
                 step="0.01"
                 value={moveQty}
                 onChange={(e) => setMoveQty(e.target.value)}
-                placeholder={`Qty (${selectedMoveItem?.unit ?? "NOS"})`}
+                placeholder={`Qty (${effectiveMoveUnit})`}
                 className="rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-white font-mono"
               />
+              <select
+                value={effectiveMoveUnit}
+                onChange={(e) => setMoveUnitCode(e.target.value)}
+                title="Only configured units on this item are permitted"
+                className="rounded-lg border border-emerald-500/40 bg-slate-950 px-3 py-2 text-emerald-300 font-mono font-bold"
+              >
+                {configuredUnits.map((u) => (
+                  <option key={u} value={u}>
+                    {u} (Locked Unit)
+                  </option>
+                ))}
+              </select>
               {configuredUnits
-                .filter((u) => u !== selectedMoveItem?.unit)
+                .filter((u) => u !== effectiveMoveUnit && u !== selectedMoveItem?.unit?.toUpperCase())
                 .map((u) => (
                   <input
                     key={u}
@@ -693,16 +930,125 @@ export function InventoryPanel({
                 disabled={busy}
                 className="col-span-2 rounded-lg bg-sky-500/20 border border-sky-500/40 py-2 font-medium text-sky-200"
               >
-                Post Multi-Unit Stock Movement
+                Post Stock Movement ({effectiveMoveUnit})
               </button>
             </form>
+          )}
+        </div>
+
+        {/* Global Unit Masters & Auto-Cascade Alterations */}
+        <div className="rounded-xl border border-indigo-500/30 bg-slate-900/80 p-4 space-y-3">
+          <div className="flex items-center justify-between gap-2">
+            <div>
+              <h3 className="text-xs font-bold text-indigo-300 uppercase tracking-wide">
+                Unit Masters ({unitMasters.length}) — Auto-Cascade Alteration
+              </h3>
+              <p className="text-[11px] text-slate-400">
+                Renaming a Unit Master (e.g. KG → KGS) automatically updates every linked item, movement &amp; voucher line.
+              </p>
+            </div>
+          </div>
+          <form onSubmit={handleCreateUnitMaster} className="grid grid-cols-3 gap-2 text-xs">
+            <input
+              required
+              value={newUnitSymbol}
+              onChange={(e) => setNewUnitSymbol(e.target.value)}
+              placeholder="Symbol (e.g. KG)"
+              className="rounded border border-slate-700 bg-slate-950 px-2.5 py-1.5 text-white uppercase font-mono"
+            />
+            <input
+              value={newUnitFormal}
+              onChange={(e) => setNewUnitFormal(e.target.value)}
+              placeholder="Formal Name (Kilograms)"
+              className="rounded border border-slate-700 bg-slate-950 px-2.5 py-1.5 text-white"
+            />
+            <div className="flex gap-1">
+              <input
+                value={newUnitUqc}
+                onChange={(e) => setNewUnitUqc(e.target.value)}
+                placeholder="UQC (KGS-KILOGRAMS)"
+                className="flex-1 rounded border border-slate-700 bg-slate-950 px-2 py-1.5 text-white uppercase font-mono text-[10px]"
+              />
+              <button
+                type="submit"
+                disabled={busy}
+                className="rounded bg-indigo-600 px-2.5 py-1.5 font-semibold text-white whitespace-nowrap"
+              >
+                + Unit
+              </button>
+            </div>
+          </form>
+
+          {editingUnitId && (
+            <form onSubmit={handleCascadeUnitUpdate} className="rounded-lg border border-amber-400/40 bg-amber-500/10 p-2.5 space-y-2 text-xs">
+              <div className="font-semibold text-amber-200">
+                Alter &amp; Auto-Cascade Unit Master across all Items &amp; Entries:
+              </div>
+              <div className="grid grid-cols-3 gap-2">
+                <input
+                  required
+                  value={editUnitSymbol}
+                  onChange={(e) => setEditUnitSymbol(e.target.value)}
+                  className="rounded border border-slate-700 bg-slate-950 px-2 py-1 text-white uppercase font-mono"
+                />
+                <input
+                  value={editUnitFormal}
+                  onChange={(e) => setEditUnitFormal(e.target.value)}
+                  placeholder="Formal Name"
+                  className="rounded border border-slate-700 bg-slate-950 px-2 py-1 text-white"
+                />
+                <input
+                  value={editUnitUqc}
+                  onChange={(e) => setEditUnitUqc(e.target.value)}
+                  placeholder="UQC"
+                  className="rounded border border-slate-700 bg-slate-950 px-2 py-1 text-white uppercase font-mono text-[10px]"
+                />
+              </div>
+              <div className="flex gap-2">
+                <button
+                  type="submit"
+                  disabled={busy}
+                  className="rounded bg-amber-500 px-3 py-1 font-bold text-slate-950"
+                >
+                  Save &amp; Cascade Globally
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setEditingUnitId(null)}
+                  className="rounded border border-slate-600 px-2.5 py-1 text-slate-300"
+                >
+                  Cancel
+                </button>
+              </div>
+            </form>
+          )}
+
+          {unitMasters.length > 0 && (
+            <div className="flex flex-wrap gap-1.5 max-h-28 overflow-y-auto">
+              {unitMasters.map((um) => (
+                <button
+                  key={um.id}
+                  type="button"
+                  onClick={() => {
+                    setEditingUnitId(um.id);
+                    setEditUnitSymbol(um.symbol);
+                    setEditUnitFormal(um.formal_name || um.symbol);
+                    setEditUnitUqc(um.uqc_code || "OTH-OTHERS");
+                  }}
+                  className="rounded-md border border-slate-700 bg-slate-950 px-2.5 py-1 text-[11px] text-slate-200 hover:border-amber-400/60 hover:text-amber-200 font-mono"
+                  title="Click to alter & cascade this unit across all linked items"
+                >
+                  {um.symbol} <span className="text-slate-500">({um.uqc_code})</span>
+                </button>
+              ))}
+            </div>
           )}
         </div>
 
         <div className="rounded-xl border border-slate-800 bg-slate-900/70 p-4 space-y-2 max-h-80 overflow-y-auto">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <h3 className="text-xs font-semibold text-slate-300">
-              Inventory Valuation Register ({items.length} SKUs | {movements.length} Movements)
+              Inventory Valuation Register ({totalItemsCount ?? items.length} SKUs | {movements.length} Movements)
             </h3>
             <input
               value={itemSearchFilter}
@@ -729,8 +1075,22 @@ export function InventoryPanel({
                 className="rounded-lg border border-slate-800 bg-slate-950 p-2.5 text-xs flex justify-between items-center gap-2"
               >
                 <div>
-                  <div className="text-white font-medium">
+                  <div className="text-white font-medium flex items-center gap-1.5 flex-wrap">
                     <span className="font-mono text-emerald-300">{it.sku}</span> — {it.name}
+                    {it.is_unit_locked ? (
+                      <span className="inline-flex items-center gap-0.5 rounded bg-amber-500/15 px-1.5 py-0.5 text-[9px] font-semibold text-amber-300">
+                        <Lock className="h-2.5 w-2.5" /> {it.unit} Locked
+                      </span>
+                    ) : (
+                      <span className="inline-flex items-center gap-0.5 rounded bg-emerald-500/15 px-1.5 py-0.5 text-[9px] font-semibold text-emerald-300">
+                        <Unlock className="h-2.5 w-2.5" /> {it.unit} Editable
+                      </span>
+                    )}
+                    {it.stock_group_name && (
+                      <span className="rounded bg-slate-800 px-1.5 py-0.5 text-[9px] text-slate-300">
+                        {it.stock_group_name}
+                      </span>
+                    )}
                   </div>
                   <div className="text-[11px] text-slate-400">
                     HSN {it.hsn_code} ({it.gst_rate}% GST) • Rate ₹{Number(it.avg_cost || 0).toFixed(2)} • Units: {it.unit}
@@ -813,6 +1173,9 @@ export function PartiesAgingPanel({
   const [phone, setPhone] = useState("");
   const [email, setEmail] = useState("");
   const [pan, setPan] = useState("");
+  const [gstRegType, setGstRegType] = useState<
+    "Unregistered" | "Regular" | "Composition" | "Overseas"
+  >("Unregistered");
   const [gstin, setGstin] = useState("");
   const [bankName, setBankName] = useState("");
   const [bankAcc, setBankAcc] = useState("");
@@ -820,6 +1183,10 @@ export function PartiesAgingPanel({
   const [creditLimit, setCreditLimit] = useState("500000");
   const [termsDays, setTermsDays] = useState("30");
   const [interestRatePct, setInterestRatePct] = useState("0");
+  const [interestMethod, setInterestMethod] = useState<
+    "SIMPLE" | "COMPOUND_MONTHLY" | "COMPOUND_QUARTERLY"
+  >("SIMPLE");
+  const [loanTdsRate, setLoanTdsRate] = useState("0");
   const [chargeInterest, setChargeInterest] = useState(false);
   const [loanPrincipal, setLoanPrincipal] = useState("0");
   const [nextDueDate, setNextDueDate] = useState("");
@@ -832,6 +1199,8 @@ export function PartiesAgingPanel({
     setPhone(p.phone ?? "");
     setEmail(p.email ?? "");
     setPan(p.pan ?? "");
+    const reg = (p.gst_registration_type || (p.gstin ? "Regular" : "Unregistered")) as typeof gstRegType;
+    setGstRegType(["Unregistered", "Regular", "Composition", "Overseas"].includes(reg) ? reg : "Unregistered");
     setGstin(p.gstin ?? "");
     setBankName(p.bank_name ?? "");
     setBankAcc(p.bank_account_no ?? "");
@@ -861,7 +1230,8 @@ export function PartiesAgingPanel({
           phone,
           email,
           pan,
-          gstin,
+          gstRegistrationType: gstRegType,
+          gstin: gstRegType === "Regular" || gstRegType === "Composition" ? gstin : "",
           bankName,
           bankAccountNo: bankAcc,
           bankIfsc,
@@ -916,6 +1286,8 @@ export function PartiesAgingPanel({
           partyId: party.id,
           principal,
           daysOverdue: 30,
+          interestMethod,
+          tdsRatePct: Number(loanTdsRate) || 0,
         }),
       });
       const json = await res.json();
@@ -1011,12 +1383,32 @@ export function PartiesAgingPanel({
               placeholder="PAN (e.g. AAACR1234F)"
               className="rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-white uppercase"
             />
-            <input
-              value={gstin}
-              onChange={(e) => setGstin(e.target.value)}
-              placeholder="GSTIN"
-              className="rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-white uppercase"
-            />
+            <select
+              value={gstRegType}
+              onChange={(e) => {
+                const v = e.target.value as typeof gstRegType;
+                setGstRegType(v);
+                if (v === "Unregistered" || v === "Overseas") setGstin("");
+              }}
+              className="rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-white"
+            >
+              <option value="Unregistered">No GST (Unregistered / Consumer / Bank / Loan)</option>
+              <option value="Regular">GST Registered (Regular)</option>
+              <option value="Composition">GST Composition Dealer</option>
+              <option value="Overseas">Overseas / Non-Resident Party</option>
+            </select>
+            {(gstRegType === "Regular" || gstRegType === "Composition") ? (
+              <input
+                value={gstin}
+                onChange={(e) => setGstin(e.target.value)}
+                placeholder="GSTIN (15-digit)"
+                className="rounded-lg border border-indigo-500/40 bg-slate-950 px-3 py-2 text-white uppercase font-mono"
+              />
+            ) : (
+              <div className="rounded-lg border border-slate-800 bg-slate-950/60 px-3 py-2 text-slate-400">
+                No GSTIN required ({gstRegType})
+              </div>
+            )}
             <input
               value={bankName}
               onChange={(e) => setBankName(e.target.value)}
@@ -1054,8 +1446,25 @@ export function PartiesAgingPanel({
               step="0.25"
               value={interestRatePct}
               onChange={(e) => setInterestRatePct(e.target.value)}
-              placeholder="Interest Rate (% p.a.)"
+              placeholder="Loan / Overdue Interest Rate (% p.a.)"
               className="rounded-lg border border-amber-500/30 bg-slate-950 px-3 py-2 text-white font-mono"
+            />
+            <select
+              value={interestMethod}
+              onChange={(e) => setInterestMethod(e.target.value as typeof interestMethod)}
+              className="rounded-lg border border-amber-500/30 bg-slate-950 px-3 py-2 text-white"
+            >
+              <option value="SIMPLE">Interest Method: Simple</option>
+              <option value="COMPOUND_MONTHLY">Compound Monthly</option>
+              <option value="COMPOUND_QUARTERLY">Compound Quarterly</option>
+            </select>
+            <input
+              type="number"
+              step="0.5"
+              value={loanTdsRate}
+              onChange={(e) => setLoanTdsRate(e.target.value)}
+              placeholder="TDS u/s 194A % (0 or 10)"
+              className="rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-white font-mono"
             />
             <input
               type="number"
@@ -1204,6 +1613,93 @@ export function PartiesAgingPanel({
 }
 
 export function ExceptionsPanel({ exceptions }: { exceptions: ExceptionsData | undefined }) {
+  const [filterMode, setFilterMode] = useState<"ALL" | "180D" | "INCOME_TAX" | "GST_LAW" | "LEDGERS_STOCK">("ALL");
+  const [aiAuditLoading, setAiAuditLoading] = useState(false);
+  const [aiAuditResult, setAiAuditResult] = useState<{
+    answer: string;
+    modelUsed?: string;
+    providerUsed?: string;
+    latencyMs?: number;
+  } | null>(null);
+
+  const summary = exceptions?.exceptionSummary;
+  const sec16 = summary?.sec16Summary;
+  const list180 = exceptions?.gst180DayPaymentExceptions ?? [];
+  const listIncomeTax = exceptions?.incomeTaxExceptions ?? [];
+  const listGstLaw = exceptions?.gstComplianceExceptions ?? [];
+
+  async function handleAnalyzeWithGemma() {
+    setAiAuditLoading(true);
+    try {
+      const top180 = list180
+        .slice(0, 8)
+        .map(
+          (x) =>
+            `${x.voucherNumber} (${x.partyName}, ${x.daysElapsed ?? 0}d, Unpaid ₹${x.amount}, ITC Risk ₹${x.taxOrRiskAmount})`
+        )
+        .join("; ");
+      const topIt = listIncomeTax
+        .slice(0, 6)
+        .map((x) => `${x.section} [${x.voucherNumber}]: ${x.reason}`)
+        .join("; ");
+      const topGst = listGstLaw
+        .slice(0, 6)
+        .map((x) => `${x.section} [${x.voucherNumber}]: ${x.reason}`)
+        .join("; ");
+      const contextSummary = [
+        `Total Exceptions: ${summary?.totalExceptions ?? 0} (Critical: ${summary?.criticalCount ?? 0}, High: ${summary?.highCount ?? 0})`,
+        `180-Day Sec 16(2) Rule 37: Breached >180d = ${summary?.gst180DayBreachedCount ?? 0} bills, Approaching 151-180d = ${summary?.gst180DayApproachingCount ?? 0} bills, ITC Reversal Risk = Rs ${summary?.itcReversalRisk180DaysInr ?? 0}`,
+        `Income Tax Exposure: ${summary?.incomeTaxRiskCount ?? 0} items (Rs ${summary?.incomeTaxExposureInr ?? 0}), Missed TDS Flags: ${summary?.tdsShortfallCount ?? 0}`,
+        `GST Compliance Risks: ${summary?.gstComplianceRiskCount ?? 0} items`,
+        top180 ? `Top 180-Day Unpaid Bills: ${top180}` : "",
+        topIt ? `Top Income Tax Flags: ${topIt}` : "",
+        topGst ? `Top GST Flags: ${topGst}` : "",
+      ]
+        .filter(Boolean)
+        .join("\n");
+
+      const res = await fetch("/api/ai/assist", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          prompt:
+            "Perform a concise CA statutory audit review of these Income Tax Act, CGST Act, and Sec 16(2) 180-day payment exceptions. Prioritize GSTR-3B Table 4(B)(2) ITC reversals, Sec 40A(3)/269ST/43B(h)/TDS actions, and exact journal adjustments.",
+          contextSummary,
+        }),
+      });
+      const json = await res.json();
+      if (json.ok) {
+        setAiAuditResult({
+          answer: json.answer,
+          modelUsed: json.modelUsed,
+          providerUsed: json.providerUsed,
+          latencyMs: json.latencyMs,
+        });
+      }
+    } finally {
+      setAiAuditLoading(false);
+    }
+  }
+
+  function handleExportCsv() {
+    const rows: Array<Array<string | number>> = [
+      ["Category", "Severity", "Section", "Voucher No", "Date", "Party", "Amount", "Tax/Risk Exposure", "Days Elapsed", "Reason", "Remediation"],
+      ...list180.map((x) => ["180-Day Sec 16(2)", x.severity, x.section, x.voucherNumber, x.postingDate, x.partyName, x.amount, x.taxOrRiskAmount, x.daysElapsed ?? "", x.reason, x.remediation]),
+      ...listIncomeTax.map((x) => ["Income Tax / Audit", x.severity, x.section, x.voucherNumber, x.postingDate, x.partyName, x.amount, x.taxOrRiskAmount, x.daysElapsed ?? "", x.reason, x.remediation]),
+      ...listGstLaw.map((x) => ["GST Compliance", x.severity, x.section, x.voucherNumber, x.postingDate, x.partyName, x.amount, x.taxOrRiskAmount, "", x.reason, x.remediation]),
+    ];
+    const csv = rows
+      .map((r) => r.map((v) => `"${String(v ?? "").replace(/"/g, '""')}"`).join(","))
+      .join("\n");
+    const blob = new Blob([csv], { type: "text/csv;charset=utf-8;" });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = `statutory-tax-180day-exceptions-${new Date().toISOString().slice(0, 10)}.csv`;
+    a.click();
+    URL.revokeObjectURL(url);
+  }
+
   const sections = [
     {
       title: `Negative Stock (${exceptions?.negativeStock.length ?? 0})`,
@@ -1227,21 +1723,21 @@ export function ExceptionsPanel({ exceptions }: { exceptions: ExceptionsData | u
       empty: "No incomplete vouchers.",
     },
     {
-      title: `ML TDS Exceptions (${exceptions?.tdsExceptions?.length ?? 0})`,
+      title: `TDS Shortfalls (${exceptions?.tdsExceptions?.length ?? 0})`,
       border: "border-amber-500/30",
       heading: "text-amber-300",
       items: (exceptions?.tdsExceptions ?? []).map((t) => `${t.voucherNumber} (${t.partyName}): ${t.reason}`),
       empty: "No missed TDS deductions detected.",
     },
     {
-      title: `ML TCS Exceptions (${exceptions?.tcsExceptions?.length ?? 0})`,
+      title: `TCS Exceptions (${exceptions?.tcsExceptions?.length ?? 0})`,
       border: "border-amber-500/30",
       heading: "text-amber-300",
       items: (exceptions?.tcsExceptions ?? []).map((t) => `${t.voucherNumber} (${t.partyName}): ${t.reason}`),
       empty: "No missed TCS collections detected.",
     },
     {
-      title: `E-Way Bill & GSTR Exceptions (${(exceptions?.ewayExceptions?.length ?? 0) + (exceptions?.gstrExceptions?.length ?? 0)})`,
+      title: `E-Way Bill & GSTR Flags (${(exceptions?.ewayExceptions?.length ?? 0) + (exceptions?.gstrExceptions?.length ?? 0)})`,
       border: "border-rose-500/30",
       heading: "text-rose-300",
       items: [
@@ -1252,26 +1748,260 @@ export function ExceptionsPanel({ exceptions }: { exceptions: ExceptionsData | u
     },
   ];
 
+  const badgeClass = (sev: string) =>
+    sev === "CRITICAL"
+      ? "bg-rose-500/20 text-rose-300 border-rose-500/40"
+      : sev === "HIGH"
+        ? "bg-amber-500/20 text-amber-300 border-amber-500/40"
+        : "bg-sky-500/20 text-sky-300 border-sky-500/40";
+
   return (
-    <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
-      {sections.map((sec) => (
-        <div key={sec.title} className={`rounded-xl border ${sec.border} bg-slate-900/70 p-4 space-y-2`}>
-          <h3 className={`text-sm font-semibold ${sec.heading} flex items-center gap-1.5`}>
-            <AlertTriangle className="h-4 w-4" /> {sec.title}
+    <div className="space-y-4">
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div>
+          <h3 className="text-sm font-bold text-white flex items-center gap-2">
+            <Shield className="h-4 w-4 text-emerald-400" />
+            Statutory Exception Report: Income Tax, GST Law &amp; 180-Day Sec 16(2) ITC Tracker
           </h3>
-          {sec.items.length === 0 ? (
-            <p className="text-xs text-slate-400">{sec.empty}</p>
+          <p className="text-[11px] text-slate-400">
+            Live audit monitoring across Sec 40A(3), 269ST, 43B(h), 194-TDS, CGST Rule 36(4)/138 &amp; 180-day supplier payment deadline (Rule 37).
+          </p>
+        </div>
+        <div className="flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            onClick={handleAnalyzeWithGemma}
+            disabled={aiAuditLoading}
+            className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 px-3 py-1.5 text-xs font-semibold text-white"
+          >
+            <Sparkles className="h-3.5 w-3.5" />
+            {aiAuditLoading ? "Analyzing with Gemma 4..." : "Analyze with Gemma 4 AI (Ollama)"}
+          </button>
+          <button
+            type="button"
+            onClick={handleExportCsv}
+            className="inline-flex items-center gap-1.5 rounded-lg border border-slate-600 bg-slate-800 hover:bg-slate-700 px-3 py-1.5 text-xs font-semibold text-slate-200"
+          >
+            <Download className="h-3.5 w-3.5" /> Export Audit CSV
+          </button>
+        </div>
+      </div>
+
+      {/* Statutory Exception KPI Strip */}
+      <div className="grid grid-cols-2 lg:grid-cols-5 gap-3">
+        <div className="rounded-lg border border-rose-500/30 bg-slate-950/70 p-3">
+          <div className="text-[11px] text-rose-300 font-semibold">&gt;180 Days Unpaid Bills</div>
+          <div className="text-lg font-bold text-white">{summary?.gst180DayBreachedCount ?? 0}</div>
+          <div className="text-[11px] text-slate-400">
+            ITC Reversal Risk: ₹{(summary?.itcReversalRisk180DaysInr ?? 0).toLocaleString("en-IN")}
+          </div>
+        </div>
+        <div className="rounded-lg border border-amber-500/30 bg-slate-950/70 p-3">
+          <div className="text-[11px] text-amber-300 font-semibold">Due Soon (151–180d)</div>
+          <div className="text-lg font-bold text-white">{summary?.gst180DayApproachingCount ?? 0}</div>
+          <div className="text-[11px] text-slate-400">
+            Safe (&lt;=150d): {sec16?.within180DaysSafeCount ?? 0} / {sec16?.totalTrackedPurchaseBills ?? 0} ITC bills
+          </div>
+        </div>
+        <div className="rounded-lg border border-orange-500/30 bg-slate-950/70 p-3">
+          <div className="text-[11px] text-orange-300 font-semibold">Income Tax Exceptions</div>
+          <div className="text-lg font-bold text-white">{summary?.incomeTaxRiskCount ?? 0}</div>
+          <div className="text-[11px] text-slate-400">
+            TDS Shortfalls: {summary?.tdsShortfallCount ?? 0} | Exposure ₹{(summary?.incomeTaxExposureInr ?? 0).toLocaleString("en-IN")}
+          </div>
+        </div>
+        <div className="rounded-lg border border-sky-500/30 bg-slate-950/70 p-3">
+          <div className="text-[11px] text-sky-300 font-semibold">GST Law Compliance</div>
+          <div className="text-lg font-bold text-white">{summary?.gstComplianceRiskCount ?? 0}</div>
+          <div className="text-[11px] text-slate-400">GSTIN, BOE, EWB &amp; 2B Match checks</div>
+        </div>
+        <div className="rounded-lg border border-slate-700 bg-slate-950/70 p-3">
+          <div className="text-[11px] text-slate-300 font-semibold">Total Open Flags</div>
+          <div className="text-lg font-bold text-white">{summary?.totalExceptions ?? 0}</div>
+          <div className="text-[11px] text-rose-300">
+            {summary?.criticalCount ?? 0} Critical • {summary?.highCount ?? 0} High
+          </div>
+        </div>
+      </div>
+
+      {aiAuditResult && (
+        <div className="rounded-xl border border-emerald-500/40 bg-emerald-950/30 p-4 space-y-2">
+          <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+            <span className="font-bold text-emerald-300 flex items-center gap-1.5">
+              <Sparkles className="h-4 w-4" /> Gemma AI Audit Analysis ({aiAuditResult.modelUsed} via {aiAuditResult.providerUsed})
+            </span>
+            <span className="text-slate-400">{aiAuditResult.latencyMs} ms</span>
+          </div>
+          <div className="text-xs text-slate-100 whitespace-pre-wrap leading-relaxed">{aiAuditResult.answer}</div>
+        </div>
+      )}
+
+      {/* Filter Pills */}
+      <div className="flex flex-wrap gap-2 text-xs">
+        {(
+          [
+            ["ALL", "All Exceptions"],
+            ["180D", `180-Day Payment Tracker (${list180.length})`],
+            ["INCOME_TAX", `Income Tax & Audit (${listIncomeTax.length})`],
+            ["GST_LAW", `GST Compliance (${listGstLaw.length})`],
+            ["LEDGERS_STOCK", "Ledgers, Stock & Drafts"],
+          ] as const
+        ).map(([key, label]) => (
+          <button
+            key={key}
+            type="button"
+            onClick={() => setFilterMode(key)}
+            className={`rounded-lg px-3 py-1.5 font-semibold border ${
+              filterMode === key
+                ? "bg-indigo-600 text-white border-indigo-400"
+                : "bg-slate-950 text-slate-300 border-slate-700 hover:bg-slate-800"
+            }`}
+          >
+            {label}
+          </button>
+        ))}
+      </div>
+
+      {/* 180-Day Payment Tracker Table */}
+      {(filterMode === "ALL" || filterMode === "180D") && (
+        <div className="rounded-xl border border-rose-500/30 bg-slate-950/80 p-4 space-y-2">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <h4 className="text-xs font-bold text-rose-300 uppercase tracking-wide">
+              CGST Sec 16(2) / Rule 37 — 180-Day Supplier Payment &amp; ITC Reversal Register ({list180.length})
+            </h4>
+            <span className="text-[11px] text-slate-400">
+              Total Unpaid &gt;180d: ₹{(sec16?.totalUnpaidOver180Value ?? 0).toLocaleString("en-IN")}
+            </span>
+          </div>
+          {list180.length === 0 ? (
+            <p className="text-xs text-emerald-400">
+              All tracked purchase bills are paid or within the 150-day safe GST payment window.
+            </p>
           ) : (
-            <div className="space-y-1.5 max-h-48 overflow-y-auto">
-              {sec.items.map((txt, idx) => (
-                <div key={idx} className="rounded bg-slate-950 p-2 text-xs text-slate-200">
-                  {txt}
-                </div>
-              ))}
+            <div className="overflow-x-auto max-h-72 overflow-y-auto">
+              <table className="w-full text-left text-xs text-slate-200 border-collapse">
+                <thead className="sticky top-0 bg-slate-900 text-slate-400 border-b border-slate-700">
+                  <tr>
+                    <th className="py-2 pr-3">Voucher / Bill</th>
+                    <th className="py-2 pr-3">Inv Date</th>
+                    <th className="py-2 pr-3">Supplier</th>
+                    <th className="py-2 pr-3">Age (Days)</th>
+                    <th className="py-2 pr-3 text-right">Unpaid ₹</th>
+                    <th className="py-2 pr-3 text-right">ITC Risk ₹</th>
+                    <th className="py-2">Statutory Rule &amp; Action</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-800">
+                  {list180.map((row) => (
+                    <tr key={row.id} className="hover:bg-slate-900/60">
+                      <td className="py-2 pr-3 font-mono font-semibold text-white">{row.voucherNumber}</td>
+                      <td className="py-2 pr-3 text-slate-300">{row.postingDate}</td>
+                      <td className="py-2 pr-3">{row.partyName}</td>
+                      <td className="py-2 pr-3">
+                        <span className={`inline-block rounded border px-2 py-0.5 text-[10px] font-bold ${badgeClass(row.severity)}`}>
+                          {row.daysElapsed}d {(row.daysRemaining ?? 0) < 0 ? `(Overdue by ${Math.abs(row.daysRemaining ?? 0)}d)` : `(${row.daysRemaining}d left)`}
+                        </span>
+                      </td>
+                      <td className="py-2 pr-3 text-right font-mono">₹{row.amount.toLocaleString("en-IN")}</td>
+                      <td className="py-2 pr-3 text-right font-mono text-rose-300">
+                        {row.taxOrRiskAmount > 0 ? `₹${row.taxOrRiskAmount.toLocaleString("en-IN")}` : "₹0"}
+                      </td>
+                      <td className="py-2 text-[11px] text-slate-300">
+                        <span className="font-semibold text-slate-100">{row.section}:</span> {row.remediation}
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
             </div>
           )}
         </div>
-      ))}
+      )}
+
+      {/* Income Tax & GST Detailed Statutory Cards */}
+      {(filterMode === "ALL" || filterMode === "INCOME_TAX" || filterMode === "GST_LAW") && (
+        <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+          {(filterMode === "ALL" || filterMode === "INCOME_TAX") && (
+            <div className="rounded-xl border border-amber-500/30 bg-slate-950/70 p-4 space-y-2">
+              <h4 className="text-xs font-bold text-amber-300 uppercase tracking-wide">
+                Income Tax Act 1961 &amp; Auditing Standards ({listIncomeTax.length})
+              </h4>
+              {listIncomeTax.length === 0 ? (
+                <p className="text-xs text-slate-400">No Income Tax Sec 40A(3)/269ST/43B(h)/194-TDS exceptions.</p>
+              ) : (
+                <div className="space-y-2 max-h-64 overflow-y-auto">
+                  {listIncomeTax.map((x) => (
+                    <div key={x.id} className="rounded-lg border border-slate-800 bg-slate-900/90 p-2.5 text-xs space-y-1">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <span className="font-semibold text-white">
+                          {x.voucherNumber} • {x.partyName}
+                        </span>
+                        <span className={`rounded border px-2 py-0.5 text-[10px] font-bold ${badgeClass(x.severity)}`}>
+                          {x.severity} • {x.section}
+                        </span>
+                      </div>
+                      <div className="text-slate-200">{x.reason}</div>
+                      <div className="text-[11px] text-emerald-300">Action: {x.remediation}</div>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+          )}
+
+          {(filterMode === "ALL" || filterMode === "GST_LAW") && (
+            <div className="rounded-xl border border-sky-500/30 bg-slate-950/70 p-4 space-y-2">
+              <h4 className="text-xs font-bold text-sky-300 uppercase tracking-wide">
+                CGST Act &amp; GST Compliance Exceptions ({listGstLaw.length})
+              </h4>
+              {listGstLaw.length === 0 ? (
+                <p className="text-xs text-slate-400">No GSTIN, BOE, E-Way Bill or GSTR-2B match exceptions.</p>
+              ) : (
+                <div className="space-y-2 max-h-64 overflow-y-auto">
+                  {listGstLaw.map((x) => (
+                    <div key={x.id} className="rounded-lg border border-slate-800 bg-slate-900/90 p-2.5 text-xs space-y-1">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <span className="font-semibold text-white">
+                          {x.voucherNumber} • {x.partyName}
+                        </span>
+                        <span className={`rounded border px-2 py-0.5 text-[10px] font-bold ${badgeClass(x.severity)}`}>
+                          {x.severity} • {x.section}
+                        </span>
+                      </div>
+                      <div className="text-slate-200">{x.reason}</div>
+                      <div className="text-[11px] text-emerald-300">Action: {x.remediation}</div>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* Original Ledger, Stock & Draft Boxes */}
+      {(filterMode === "ALL" || filterMode === "LEDGERS_STOCK") && (
+        <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
+          {sections.map((sec) => (
+            <div key={sec.title} className={`rounded-xl border ${sec.border} bg-slate-900/70 p-4 space-y-2`}>
+              <h3 className={`text-sm font-semibold ${sec.heading} flex items-center gap-1.5`}>
+                <AlertTriangle className="h-4 w-4" /> {sec.title}
+              </h3>
+              {sec.items.length === 0 ? (
+                <p className="text-xs text-slate-400">{sec.empty}</p>
+              ) : (
+                <div className="space-y-1.5 max-h-48 overflow-y-auto">
+                  {sec.items.map((txt, idx) => (
+                    <div key={idx} className="rounded bg-slate-950 p-2 text-xs text-slate-200">
+                      {txt}
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+          ))}
+        </div>
+      )}
     </div>
   );
 }
@@ -2885,6 +3615,9 @@ export function EntityModulesConfigCard({
     { key: "jobWork", label: "Job Work & ITC-04", desc: "Outward challans, scrap & subcontractor tracking" },
     { key: "batchTracking", label: "Batch-Wise Stock", desc: "Batch lot numbers on production & stock" },
     { key: "costingTracking", label: "Costing & Std Deviations", desc: "Standard vs Actual cost variance tracker" },
+    { key: "financialAccountingAdvanced", label: "Financial Accounting & Schedule III", desc: "Ratios, Cash Flow & MCA Schedule III statements" },
+    { key: "indAsStandards", label: "Ind AS / IAS / IFRS & SA Audit", desc: "Ind AS 1–116, ICAI AS & SA 200–705 standards" },
+    { key: "orderProcessing", label: "Purchase & Sales Orders (Optional)", desc: "Non-posting PO/SO commitments until billed" },
     { key: "budgetControl", label: "Budget & Variance Control", desc: "Department / Ledger budgets vs actual spend" },
     { key: "importExport", label: "Import BOE & Customs", desc: "Customs Bill of Entry, BCD, SWS & IGST ITC" },
     { key: "form3cdAudit", label: "Form 3CD Audit Mode", desc: "Enable Sec 40A(3)/269ST/43B(h) alerts during entry" },

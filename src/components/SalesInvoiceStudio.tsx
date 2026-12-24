@@ -2,6 +2,7 @@
 
 import { useEffect, useMemo, useRef, useState } from "react";
 import {
+  AlertTriangle,
   Building2,
   Calendar,
   CheckCircle2,
@@ -12,6 +13,7 @@ import {
   Eye,
   FileDown,
   History,
+  Lock,
   MapPin,
   PenTool,
   Plus,
@@ -26,6 +28,7 @@ import {
   UserPlus,
   Wand2,
   X,
+  Zap,
 } from "lucide-react";
 import type { Entity, GlAccount, InventoryItem, PartyProfile, Voucher } from "@/db/schema";
 import {
@@ -70,6 +73,7 @@ import {
   isValidIndianPincode,
   normalizePincode,
 } from "@/lib/pincode-utils";
+import { evaluateRealTimeEntryAutomation } from "@/lib/predictive-ledger";
 
 export type { InvoiceFormatId };
 
@@ -781,11 +785,11 @@ export function SalesInvoiceStudio({
   const [modalError, setModalError] = useState<string | null>(null);
   const dispatch = useAppDispatch();
   const [activeItemPickerRowId, setActiveItemPickerRowId] = useState<string | null>("row_1");
-  const [rightPanelMode, setRightPanelMode] = useState<"ITEMS" | "PARTIES" | "LEDGERS">("ITEMS");
+  const [rightPanelMode, setRightPanelMode] = useState<"ITEMS" | "PARTIES" | "LEDGERS" | "PREDICT">("ITEMS");
   const [ledgerPanelTarget, setLedgerPanelTarget] = useState<"MAIN" | "PARTY_GL">("MAIN");
+  const [autoPredictEnabled, setAutoPredictEnabled] = useState(true);
   const [rightPanelSearch, setRightPanelSearch] = useState("");
   const [rightPanelHighlightIdx, setRightPanelHighlightIdx] = useState(0);
-  const [panelOffsetTop, setPanelOffsetTop] = useState(0);
   const rightPanelListRef = useRef<HTMLDivElement | null>(null);
   const [allocRowId, setAllocRowId] = useState<string | null>(null);
   const [configRowId, setConfigRowId] = useState<string | null>(null);
@@ -807,17 +811,8 @@ export function SalesInvoiceStudio({
   } | null>(null);
 
   function syncRightPanelAlign(targetEl?: HTMLElement | null) {
-    const formEl = invoiceFormRef.current;
-    if (!formEl || !targetEl) return;
-    const anchor =
-      (targetEl.closest("[data-align-anchor]") as HTMLElement | null) ||
-      (targetEl.closest("tr") as HTMLElement | null) ||
-      targetEl;
-    const formRect = formEl.getBoundingClientRect();
-    const anchorRect = anchor.getBoundingClientRect();
-    const rawOffset = anchorRect.top - formRect.top - 8;
-    const maxOffset = Math.max(0, formRect.height - 500);
-    setPanelOffsetTop(Math.max(0, Math.min(Math.round(rawOffset), Math.round(maxOffset))));
+    // Persistent lg:sticky Right Options & Masters panel stays anchored at viewport eye-level.
+    void targetEl;
   }
 
   useEffect(() => {
@@ -881,6 +876,41 @@ export function SalesInvoiceStudio({
   const [uploadFiles, setUploadFiles] = useState<FileList | null>(null);
   const [shareDocName, setShareDocName] = useState("");
   const [shareDocUrl, setShareDocUrl] = useState("");
+  const [attachDestination, setAttachDestination] = useState<
+    "VPS_SERVER" | "GOOGLE_DRIVE" | "ONEDRIVE" | "DROPBOX" | "SHARE_URL"
+  >("VPS_SERVER");
+  const [byosProviders, setByosProviders] = useState<
+    Array<{
+      provider: string;
+      label: string;
+      oauthConfigured?: boolean;
+      connection: { status?: string; account_email?: string | null; root_folder_path?: string | null } | null;
+    }>
+  >([]);
+
+  useEffect(() => {
+    if (!tenantId) return;
+    let cancelled = false;
+    fetch(`/api/byos/connections?tenantId=${encodeURIComponent(tenantId)}`)
+      .then((res) => (res.ok ? res.json() : null))
+      .then((json) => {
+        if (cancelled || !json?.providers) return;
+        const list = json.providers as typeof byosProviders;
+        setByosProviders(list);
+        const linkedCloud = list.find(
+          (p) =>
+            (p.provider === "GOOGLE_DRIVE" || p.provider === "ONEDRIVE" || p.provider === "DROPBOX") &&
+            p.connection?.status === "CONNECTED"
+        );
+        if (linkedCloud) {
+          setAttachDestination(linkedCloud.provider as typeof attachDestination);
+        }
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [tenantId]);
 
   // Journal & Stock Transfer rows
   const [jvRows, setJvRows] = useState<JournalDrCrRow[]>([
@@ -922,6 +952,10 @@ export function SalesInvoiceStudio({
   const [newPartyType, setNewPartyType] = useState<"CUSTOMER" | "VENDOR" | "BOTH">(isSales ? "CUSTOMER" : "VENDOR");
   const [newPartyPhone, setNewPartyPhone] = useState("");
   const [newPartyEmail, setNewPartyEmail] = useState("");
+  const [newPartyGstRegType, setNewPartyGstRegType] = useState<
+    "Unregistered" | "Regular" | "Composition" | "Consumer" | "Overseas" | "SEZ"
+  >("Unregistered");
+  const [newPartyCountry, setNewPartyCountry] = useState("India");
   const [newPartyGstin, setNewPartyGstin] = useState("");
   const [newPartyGstStatus, setNewPartyGstStatus] = useState("");
   const [newPartyTaxpayerType, setNewPartyTaxpayerType] = useState("");
@@ -1285,6 +1319,89 @@ export function SalesInvoiceStudio({
     return { dr, cr, balanced: dr > 0 && Math.abs(dr - cr) < 0.01 };
   }, [jvRows]);
 
+  const realTimeAuto = useMemo(() => {
+    const activeRow = rows.find((r) => r.id === activeItemPickerRowId) ?? rows[0];
+    const descNorm = (activeRow?.description || "").trim().toLowerCase();
+    const matchedItem = descNorm ? inventoryItems.find((i) => i.name.trim().toLowerCase() === descNorm) : undefined;
+    const isCashInJv =
+      isJournal &&
+      jvRows.some((jr) => {
+        const acc = accounts.find((a) => a.id === jr.accountId);
+        return Boolean(acc && /\bcash\b/i.test(acc.name));
+      });
+    const isCashParty = /\bcash\b/i.test(partyName || "");
+    const importActive = Boolean(enableImportExport || features.importExport);
+    return evaluateRealTimeEntryAutomation({
+      voucherType,
+      isGstRegistered: isGstActive,
+      isImportExport: importActive,
+      companyStateCode: ownState,
+      partyName,
+      partyGstin,
+      placeOfSupply: buyerState,
+      narration,
+      itemDescriptions: rows.map((r) => r.description).filter(Boolean),
+      grandTotalInr: isJournal ? jvTotals.dr : computed.grandTotalPrimary,
+      isCashLedgerSelected: isCashInJv || isCashParty,
+      selectedItemUnit: matchedItem?.unit ?? activeRow?.unit,
+      selectedItemUnitLocked: Boolean(matchedItem?.is_unit_locked || activeRow?.unitLocked),
+      accounts,
+      historicalVouchers: allVouchers,
+      historicalJournalLines: allJournalLines,
+    });
+  }, [
+    rows,
+    activeItemPickerRowId,
+    inventoryItems,
+    isJournal,
+    jvRows,
+    accounts,
+    partyName,
+    voucherType,
+    isGstActive,
+    enableImportExport,
+    features.importExport,
+    ownState,
+    partyGstin,
+    buyerState,
+    narration,
+    jvTotals.dr,
+    computed.grandTotalPrimary,
+    allVouchers,
+    allJournalLines,
+  ]);
+
+  function applyPredictedLedger(accountId: string, preferredSide?: "Dr" | "Cr") {
+    if (isJournal) {
+      const targetSide = preferredSide ?? "Dr";
+      setJvRows((prev) => {
+        const idx = prev.findIndex((x) => x.side === targetSide);
+        if (idx >= 0) {
+          return prev.map((x, i) => (i === idx ? { ...x, accountId } : x));
+        }
+        return [
+          ...prev,
+          { id: `jv_${Date.now()}`, side: targetSide, accountId, amount: String(jvTotals.dr || 0), refNote: "" },
+        ];
+      });
+      onStatus("Predictive Ledger applied to Journal Entry!");
+      return;
+    }
+    setMainLedgerId(accountId);
+    onStatus("Predictive Accounting Ledger mapped!");
+  }
+
+  function applyPredictedJvPair() {
+    if (!realTimeAuto.recommendedPair) return;
+    const pair = realTimeAuto.recommendedPair;
+    const amt = String(jvTotals.dr > 0 ? jvTotals.dr : 1000);
+    setJvRows([
+      { id: "jv_1", side: "Dr", accountId: pair.debitAccountId, amount: amt, refNote: "" },
+      { id: "jv_2", side: "Cr", accountId: pair.creditAccountId, amount: amt, refNote: "" },
+    ]);
+    onStatus(`Auto-mapped Journal Pair: Dr ${pair.debitAccountName} / Cr ${pair.creditAccountName}`);
+  }
+
   const sjTotals = useMemo(() => {
     const sourceTotal = Number(sjSourceRows.reduce((s, r) => s + (Number(r.qty) || 0) * (Number(r.rate) || 0), 0).toFixed(2));
     const destTotal = Number(sjDestRows.reduce((s, r) => s + (Number(r.qty) || 0) * (Number(r.rate) || 0), 0).toFixed(2));
@@ -1473,6 +1590,9 @@ export function SalesInvoiceStudio({
     setNewPartyAddress(p.address || "");
     setNewPartyState(p.state || "");
     setNewPartyPincode(p.pincode || "");
+    const pReg = (p.gst_registration_type || (p.gstin ? "Regular" : "Unregistered")) as typeof newPartyGstRegType;
+    setNewPartyGstRegType(pReg);
+    setNewPartyCountry(p.country_of_residence || "India");
     setNewPartyGstin(p.gstin || "");
     setNewPartyPan(p.pan || "");
     setNewPartyBankName(p.bank_name || "");
@@ -1749,7 +1869,14 @@ export function SalesInvoiceStudio({
           address: newPartyAddress.trim(),
           state: newPartyState.trim(),
           pincode: normalizePincode(newPartyPincode),
-          gstin: newPartyGstin.trim().toUpperCase(),
+          gstRegistrationType: newPartyGstRegType,
+          countryOfResidence: newPartyCountry.trim() || "India",
+          gstin:
+            newPartyGstRegType === "Regular" ||
+            newPartyGstRegType === "Composition" ||
+            newPartyGstRegType === "SEZ"
+              ? newPartyGstin.trim().toUpperCase()
+              : "",
           pan: newPartyPan.trim().toUpperCase(),
           bankName: newPartyBankName.trim(),
           bankAccountNo: newPartyBankAcc.trim(),
@@ -1894,6 +2021,7 @@ export function SalesInvoiceStudio({
                     ? Number(newItemGstRate) || 18
                     : 0,
                 extraUnits: newItemAltUnits.map((u) => u.unit).filter(Boolean),
+                unit: chosenUnit,
                 qtyOnHand: Number(newItemOpeningQty) || 0,
                 unitCost: effectiveStandardCost,
                 ...(normalizedSchedule && normalizedSchedule.length > 0
@@ -2025,14 +2153,20 @@ export function SalesInvoiceStudio({
 
   async function postFilesToByos(voucherId: string) {
     if (!currentEntity) return;
-    if (uploadFiles && uploadFiles.length > 0) {
+    if (uploadFiles && uploadFiles.length > 0 && attachDestination !== "SHARE_URL") {
       const fd = new FormData();
       fd.set("tenantId", tenantId);
       fd.set("entityId", currentEntity.id);
       fd.set("voucherId", voucherId);
-      fd.set("provider", "GOOGLE_DRIVE");
+      fd.set("provider", attachDestination);
       Array.from(uploadFiles).forEach((f) => fd.append("files", f));
-      await fetch("/api/byos/attach", { method: "POST", body: fd });
+      const res = await fetch("/api/byos/attach", { method: "POST", body: fd });
+      if (!res.ok) {
+        const err = await res.json().catch(() => ({}));
+        onError(typeof err.error === "string" ? err.error : "Attachment upload failed");
+      } else {
+        setUploadFiles(null);
+      }
     } else if (shareDocName && shareDocUrl) {
       await fetch("/api/byos/attach", {
         method: "POST",
@@ -2043,7 +2177,7 @@ export function SalesInvoiceStudio({
           voucherId,
           attachments: [
             {
-              provider: "GOOGLE_DRIVE",
+              provider: attachDestination,
               fileName: shareDocName,
               webViewLink: shareDocUrl,
               folderPath: `/Accounting_Docs/FY_2026-27/${currentEntity.company_code}`,
@@ -2051,6 +2185,8 @@ export function SalesInvoiceStudio({
           ],
         }),
       });
+      setShareDocName("");
+      setShareDocUrl("");
     }
   }
 
@@ -2068,7 +2204,7 @@ export function SalesInvoiceStudio({
     try {
       for (const s of validSrc) {
         if (s.itemId) {
-          await fetch("/api/accounting/inventory", {
+          const mvRes = await fetch("/api/accounting/inventory", {
             method: "POST",
             headers: { "Content-Type": "application/json" },
             body: JSON.stringify({
@@ -2078,17 +2214,23 @@ export function SalesInvoiceStudio({
               itemId: s.itemId,
               movementType: "OUTWARD",
               qty: Number(s.qty),
+              unitCode: s.unit || "PCS",
+              godownName: s.godown || "Main Location",
               unitCost: Number(s.rate) || 0,
               movementDate: postingDate,
               referenceNote: `Stock Transfer Out (${s.godown})`,
               allowNegativeStock: true,
             }),
           });
+          if (!mvRes.ok) {
+            const mvErr = await mvRes.json().catch(() => ({}));
+            throw new Error(typeof mvErr.error === "string" ? mvErr.error : "Source movement failed unit lock check");
+          }
         }
       }
       for (const d of validDst) {
         if (d.itemId) {
-          await fetch("/api/accounting/inventory", {
+          const mvRes = await fetch("/api/accounting/inventory", {
             method: "POST",
             headers: { "Content-Type": "application/json" },
             body: JSON.stringify({
@@ -2098,12 +2240,18 @@ export function SalesInvoiceStudio({
               itemId: d.itemId,
               movementType: "INWARD",
               qty: Number(d.qty),
+              unitCode: d.unit || "PCS",
+              godownName: d.godown || "Main Location",
               unitCost: Number(d.rate) || 0,
               movementDate: postingDate,
               referenceNote: `Stock Transfer In (${d.godown})`,
               allowNegativeStock: true,
             }),
           });
+          if (!mvRes.ok) {
+            const mvErr = await mvRes.json().catch(() => ({}));
+            throw new Error(typeof mvErr.error === "string" ? mvErr.error : "Destination movement failed unit lock check");
+          }
         }
       }
       if (amt > 0 && accounts.length >= 1) {
@@ -2182,6 +2330,7 @@ export function SalesInvoiceStudio({
       });
       const json = await res.json();
       if (!res.ok) throw new Error(json.error ?? "Failed to post Journal");
+      await postFilesToByos(json.voucher.id);
       setSavedInvoice({ id: json.voucher.id, voucher_number: json.voucher.voucher_number });
       if (isAlter) onCancelAlter?.();
       onStatus(`${isAlter ? "Updated" : "Saved"} Journal Voucher ${json.voucher.voucher_number}!`);
@@ -2220,6 +2369,7 @@ export function SalesInvoiceStudio({
         hsnCode: string;
         gstRate: number;
         isRcm: boolean;
+        isPartyLedger?: boolean;
         itemDescription: string;
         description: string;
       }> = [];
@@ -2238,6 +2388,7 @@ export function SalesInvoiceStudio({
         hsnCode: computed.rowDetails[0]?.hsnCode ?? "",
         gstRate: computed.rowDetails[0]?.gstPct ?? 0,
         isRcm: computed.rcmGstTotal > 0,
+        isPartyLedger: true,
         itemDescription: partyName || activeSeries.name,
         description: `${activeSeries.name}: ${partyName || "Walk-in Party"}${fxNote}`,
       });
@@ -2414,6 +2565,38 @@ export function SalesInvoiceStudio({
           gstAmount: gstTotalBase,
           tdsAmount: Number((computed.tdsVal * fx).toFixed(2)),
           tdsSection,
+          isImport: Boolean(isImportExportContext && (!isSales || Boolean(boeNumber.trim()))),
+          billOfEntryNo: !isSales && isImportExportContext ? boeNumber.trim() : "",
+          portCode: !isSales && isImportExportContext ? boePortCode.trim() : "",
+          currencyCode: activeCurrency.code,
+          exchangeRate: fx,
+          forexAmount: activeCurrency.isSecondary ? computed.grandTotal : 0,
+          isRcm: computed.rcmGstTotal > 0,
+          inventoryLines: !isAlter
+            ? computed.rowDetails
+                .filter((r) => Boolean(r.description?.trim()) && r.qtyNum > 0)
+                .map((r) => {
+                  const matchedItem = inventoryItems.find(
+                    (it) => it.name.trim().toLowerCase() === r.description.trim().toLowerCase()
+                  );
+                  return {
+                    itemId: matchedItem?.id ?? null,
+                    accountingLedgerId: r.salesLedgerId || resolvedMainLedgerId,
+                    itemName: r.description.trim(),
+                    godownName: r.godowns?.[0]?.godown || "Main Location",
+                    entryDirection: isSales ? ("OUT" as const) : ("IN" as const),
+                    hsnCode: r.hsnCode || "",
+                    gstRate: r.gstPct || 0,
+                    qty: r.qtyNum,
+                    billedQty: r.qtyNum,
+                    unitCode: (matchedItem?.unit || r.unit || "PCS").toUpperCase(),
+                    rate: r.rateNum,
+                    taxableAmount: Number((r.txValue * fx).toFixed(2)),
+                    currencyCode: activeCurrency.code,
+                    exchangeRate: fx,
+                  };
+                })
+            : [],
           lines,
         }),
       });
@@ -3567,6 +3750,13 @@ export function SalesInvoiceStudio({
         </div>
       )}
 
+      {/* PERSISTENT TWO-COLUMN VOUCHER STUDIO: FORM LEFT + STICKY RIGHT OPTIONS & PREDICTIVE PANEL */}
+      <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 items-start relative">
+        <div
+          ref={!isJournal && !isStockJournal ? invoiceFormRef : undefined}
+          onKeyDown={!isJournal && !isStockJournal ? handleTallyFormEnterNav : undefined}
+          className="lg:col-span-8 xl:col-span-9 space-y-4"
+        >
       {/* JOURNAL VOUCHER CLEAN MODE */}
       {isJournal ? (
         <div className="bg-white border border-slate-200 rounded-xl p-5 shadow-sm space-y-4">
@@ -3936,12 +4126,7 @@ export function SalesInvoiceStudio({
         </div>
       ) : (
         /* ===================== TALLY-INSPIRED SIDE-BY-SIDE SALES & PURCHASE BUILDER ===================== */
-        <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 items-start relative">
-          <div
-            ref={invoiceFormRef}
-            onKeyDown={handleTallyFormEnterNav}
-            className="lg:col-span-8 xl:col-span-9 space-y-4"
-          >
+        <>
           {/* Card 1: Bill To Party + Invoice Metadata */}
           <div className="bg-white border border-slate-200 rounded-xl shadow-sm grid grid-cols-1 lg:grid-cols-12 divide-y lg:divide-y-0 lg:divide-x divide-slate-200">
             {/* Left: Bill To Party */}
@@ -3963,6 +4148,8 @@ export function SalesInvoiceStudio({
                       setNewPartyType(isSales ? "CUSTOMER" : "VENDOR");
                       setNewPartyPhone("");
                       setNewPartyEmail("");
+                      setNewPartyGstRegType("Unregistered");
+                      setNewPartyCountry("India");
                       setNewPartyGstin("");
                       setNewPartyGstStatus("");
                       setNewPartyTaxpayerType("");
@@ -5356,7 +5543,7 @@ export function SalesInvoiceStudio({
                   onClick={() => setShowDriveBox((v) => !v)}
                   className="inline-flex items-center gap-1 font-medium text-[#4c3cce] hover:underline"
                 >
-                  <Cloud className="h-3.5 w-3.5" /> Attach Google Drive Doc
+                  <Cloud className="h-3.5 w-3.5" /> Attach Bill (Drive / OneDrive / VPS Server)
                 </button>
               </div>
 
@@ -5433,25 +5620,86 @@ export function SalesInvoiceStudio({
               )}
 
               {showDriveBox && (
-                <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 rounded-lg border border-slate-200 bg-slate-50 p-3 text-xs">
-                  <input
-                    type="file"
-                    multiple
-                    onChange={(e) => setUploadFiles(e.target.files)}
-                    className="sm:col-span-3 text-xs"
-                  />
-                  <input
-                    value={shareDocName}
-                    onChange={(e) => setShareDocName(e.target.value)}
-                    placeholder="Or Drive File Name"
-                    className="rounded-lg border border-slate-200 bg-white px-2.5 py-1.5"
-                  />
-                  <input
-                    value={shareDocUrl}
-                    onChange={(e) => setShareDocUrl(e.target.value)}
-                    placeholder="https://drive.google.com/..."
-                    className="sm:col-span-2 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5"
-                  />
+                <div className="rounded-lg border border-indigo-200 bg-indigo-50/40 p-3 text-xs space-y-2.5">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <span className="font-bold text-slate-800">
+                      Choose Where to Save {isSales ? "Sales Bill" : "Purchase Bill"} Attachment:
+                    </span>
+                    <div className="flex flex-wrap gap-1.5">
+                      {(
+                        [
+                          ["VPS_SERVER", "VPS Server (Own Server)"],
+                          ["GOOGLE_DRIVE", "Google Drive"],
+                          ["ONEDRIVE", "OneDrive"],
+                          ["DROPBOX", "Dropbox"],
+                          ["SHARE_URL", "Direct Share Link"],
+                        ] as const
+                      ).map(([pid, label]) => {
+                        const connInfo = byosProviders.find((p) => p.provider === pid);
+                        const isLinked = connInfo?.connection?.status === "CONNECTED";
+                        const active = attachDestination === pid;
+                        return (
+                          <button
+                            key={pid}
+                            type="button"
+                            onClick={() => setAttachDestination(pid)}
+                            className={`rounded-lg px-2.5 py-1 text-[11px] font-semibold border transition ${
+                              active
+                                ? "bg-[#4c3cce] text-white border-[#4c3cce] shadow-xs"
+                                : "bg-white text-slate-700 border-slate-300 hover:bg-slate-100"
+                            }`}
+                          >
+                            {label}
+                            {isLinked ? " ✓" : ""}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+                  <div className="text-[11px] text-slate-600">
+                    {attachDestination === "VPS_SERVER" ? (
+                      <span>
+                        File will be uploaded directly &amp; encrypted-access protected on your <strong>VPS Server</strong>.
+                      </span>
+                    ) : attachDestination === "SHARE_URL" ? (
+                      <span>Paste any shareable bill PDF/image link below.</span>
+                    ) : byosProviders.find((p) => p.provider === attachDestination)?.connection?.status ===
+                      "CONNECTED" ? (
+                      <span className="text-emerald-700 font-semibold">
+                        ✓ {attachDestination.replace("_", " ")} is linked — upload file directly OR paste share link.
+                      </span>
+                    ) : (
+                      <span className="text-amber-800">
+                        {attachDestination.replace("_", " ")} OAuth not linked yet — paste its share link below, connect it in BYOS Cloud Sync, or pick <strong>VPS Server</strong> for direct file upload.
+                      </span>
+                    )}
+                  </div>
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                    {attachDestination !== "SHARE_URL" && (
+                      <input
+                        type="file"
+                        multiple
+                        onChange={(e) => setUploadFiles(e.target.files)}
+                        className="sm:col-span-3 text-xs bg-white rounded border border-slate-200 p-1.5"
+                      />
+                    )}
+                    <input
+                      value={shareDocName}
+                      onChange={(e) => setShareDocName(e.target.value)}
+                      placeholder="Or Doc / Bill Label (e.g. Inv_Copy.pdf)"
+                      className="rounded-lg border border-slate-200 bg-white px-2.5 py-1.5"
+                    />
+                    <input
+                      value={shareDocUrl}
+                      onChange={(e) => setShareDocUrl(e.target.value)}
+                      placeholder={
+                        attachDestination === "ONEDRIVE"
+                          ? "https://1drv.ms/... or SharePoint link"
+                          : "https://drive.google.com/... or shareable URL"
+                      }
+                      className="sm:col-span-2 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5"
+                    />
+                  </div>
                 </div>
               )}
             </div>
@@ -5704,28 +5952,190 @@ export function SalesInvoiceStudio({
               </button>
             </div>
           </div>
-          </div>
+            </>
+          )}
+        </div>
 
-          {/* ===================== TALLY RIGHT-SIDE MASTER SELECTION & ALTER PANEL (ROW-ALIGNED & SOLID) ===================== */}
-          <aside
-            style={{ marginTop: panelOffsetTop }}
-            className="lg:col-span-4 xl:col-span-3 bg-white opacity-100 border-2 border-slate-400 rounded-xl shadow-2xl overflow-hidden flex flex-col h-[520px] transition-[margin] duration-150 ease-out self-start"
-          >
-            <div className="bg-[#1c1f2e] text-white px-3 py-2.5 flex items-center justify-between shrink-0">
-              <span className="text-xs font-bold tracking-wide">
-                {rightPanelMode === "ITEMS"
-                  ? "List of Stock Items"
-                  : rightPanelMode === "PARTIES"
-                    ? "List of Parties"
-                    : "List of Ledgers"}
+          {/* ===================== PERSISTENT STICKY RIGHT-SIDE OPTIONS, PREDICTIVE & MASTER PANEL ===================== */}
+          <aside className="lg:col-span-4 xl:col-span-3 lg:sticky lg:top-3 bg-white opacity-100 border-2 border-slate-300 rounded-xl shadow-2xl overflow-hidden flex flex-col max-h-[calc(100vh-1.5rem)] self-start">
+            <div className="bg-[#1c1f2e] text-white px-3 py-2 flex items-center justify-between shrink-0">
+              <span className="text-xs font-bold tracking-wide flex items-center gap-1.5">
+                <Zap className="h-3.5 w-3.5 text-amber-300" />
+                {rightPanelMode === "PREDICT"
+                  ? "Predictive AI & Rules"
+                  : rightPanelMode === "ITEMS"
+                    ? "Entry Options & Items"
+                    : rightPanelMode === "PARTIES"
+                      ? "Entry Options & Parties"
+                      : "Entry Options & Ledgers"}
               </span>
               <span className="rounded bg-white/20 px-1.5 py-0.5 text-[10px] font-mono">
-                Alt+↵ Edit
+                Sticky Live
               </span>
             </div>
 
-            <div className="grid grid-cols-3 border-b border-slate-200 bg-slate-50 text-[11px] font-semibold shrink-0">
-              {(["ITEMS", "PARTIES", "LEDGERS"] as const).map((tab) => (
+            {/* Persistent Right-Side Entry Options & Real-Time Automation Bar */}
+            <div className="p-2.5 bg-indigo-50/70 border-b border-slate-200 space-y-2 shrink-0 text-[11px]">
+              <div className="flex flex-wrap gap-1">
+                {(
+                  [
+                    ["SALES", "F8 Sales"],
+                    ["PURCHASE", "F9 Purch"],
+                    ["JOURNAL", "F7 JV"],
+                    ["MANUFACTURING", "F10 Stock"],
+                  ] as const
+                ).map(([mId, lbl]) => (
+                  <button
+                    key={mId}
+                    type="button"
+                    onClick={() => onSwitchVoucherType(mId)}
+                    className={`rounded px-2 py-0.5 font-bold transition border ${
+                      voucherType === mId
+                        ? "bg-[#4c3cce] text-white border-[#4c3cce]"
+                        : "bg-white text-slate-700 border-slate-200 hover:bg-indigo-100"
+                    }`}
+                  >
+                    {lbl}
+                  </button>
+                ))}
+              </div>
+
+              <div className="flex flex-wrap items-center gap-1.5">
+                <button
+                  type="button"
+                  onClick={() => setEnableImportExport((v) => !v)}
+                  className={`rounded px-2 py-0.5 font-semibold border ${
+                    isImportExportContext
+                      ? "bg-amber-100 border-amber-300 text-amber-900"
+                      : "bg-white border-slate-200 text-slate-600"
+                  }`}
+                >
+                  BOE / FX {isImportExportContext ? "ON" : "OFF"}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setAutoRoundOff((v) => !v)}
+                  className={`rounded px-2 py-0.5 font-semibold border ${
+                    autoRoundOff
+                      ? "bg-emerald-50 border-emerald-300 text-emerald-800"
+                      : "bg-white border-slate-200 text-slate-600"
+                  }`}
+                >
+                  RoundOff {autoRoundOff ? "ON" : "OFF"}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setShowTransportBox((v) => !v)}
+                  className={`rounded px-2 py-0.5 font-semibold border ${
+                    showTransportBox || realTimeAuto.ewayBillRequired
+                      ? "bg-sky-50 border-sky-300 text-sky-900"
+                      : "bg-white border-slate-200 text-slate-600"
+                  }`}
+                >
+                  E-Way / LR {realTimeAuto.ewayBillRequired ? "Req!" : ""}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setAutoPredictEnabled((v) => !v)}
+                  className={`rounded px-2 py-0.5 font-semibold border ${
+                    autoPredictEnabled
+                      ? "bg-purple-100 border-purple-300 text-purple-900"
+                      : "bg-white border-slate-200 text-slate-600"
+                  }`}
+                >
+                  Auto-Predict {autoPredictEnabled ? "ON" : "OFF"}
+                </button>
+              </div>
+
+              {/* Real-Time Compliance & Predictive Strip */}
+              <div className="rounded-lg bg-white border border-indigo-200/80 p-2 space-y-1">
+                <div className="flex items-center justify-between text-[10px]">
+                  <span className="font-bold text-slate-600 uppercase">
+                    Tax Mode:{" "}
+                    <span className="text-[#4c3cce]">
+                      {realTimeAuto.gstSupplyMode === "IMPORT_BOE_IGST"
+                        ? "Import BOE IGST"
+                        : realTimeAuto.gstSupplyMode === "INTER_STATE_IGST"
+                          ? "Inter-State IGST"
+                          : realTimeAuto.gstSupplyMode === "INTRA_STATE_CGST_SGST"
+                            ? "Local CGST+SGST"
+                            : "Non-GST / Exempt"}
+                    </span>
+                  </span>
+                  <span className="font-mono font-bold text-slate-900">
+                    {isJournal
+                      ? jvTotals.balanced
+                        ? `Dr=Cr ₹${formatInr(jvTotals.dr)} ✓`
+                        : `Diff ₹${formatInr(Math.abs(jvTotals.dr - jvTotals.cr))}`
+                      : `Net ${activeCurrency.symbol}${formatInr(computed.grandTotal)}`}
+                  </span>
+                </div>
+
+                {autoPredictEnabled && realTimeAuto.predictions[0] && (
+                  <div className="flex items-center justify-between gap-1 pt-0.5 border-t border-slate-100">
+                    <div className="truncate text-[10px] text-slate-700" title={realTimeAuto.predictions[0].reason}>
+                      <span className="font-bold text-purple-700">AI Suggest ({realTimeAuto.predictions[0].confidence}%):</span>{" "}
+                      {realTimeAuto.predictions[0].accountName}
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        isJournal && realTimeAuto.recommendedPair
+                          ? applyPredictedJvPair()
+                          : applyPredictedLedger(
+                              realTimeAuto.predictions[0].accountId,
+                              realTimeAuto.predictions[0].preferredSide
+                            )
+                      }
+                      className="shrink-0 rounded bg-[#4c3cce] px-1.5 py-0.5 text-[10px] font-bold text-white hover:bg-[#3f31b8]"
+                    >
+                      {isJournal && realTimeAuto.recommendedPair ? "Apply Pair" : "Apply"}
+                    </button>
+                  </div>
+                )}
+
+                {realTimeAuto.tdsSuggestion && Number(tdsRate || 0) === 0 && !isJournal && !isStockJournal && (
+                  <div className="flex items-center justify-between gap-1 pt-0.5 border-t border-amber-100 text-[10px] text-amber-900">
+                    <span className="truncate">
+                      TDS {realTimeAuto.tdsSuggestion.section} ({realTimeAuto.tdsSuggestion.ratePct}%) suggested
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setTdsSection(realTimeAuto.tdsSuggestion!.section);
+                        setTdsRate(String(realTimeAuto.tdsSuggestion!.ratePct));
+                      }}
+                      className="shrink-0 rounded bg-amber-500 px-1.5 py-0.5 font-bold text-slate-950"
+                    >
+                      Apply TDS
+                    </button>
+                  </div>
+                )}
+
+                {realTimeAuto.complianceAlerts.slice(0, 2).map((al) => (
+                  <div
+                    key={al.code}
+                    className={`flex items-start gap-1 text-[10px] leading-tight pt-0.5 ${
+                      al.severity === "block"
+                        ? "text-rose-700 font-bold"
+                        : al.severity === "warn"
+                          ? "text-amber-800 font-semibold"
+                          : "text-slate-600"
+                    }`}
+                  >
+                    {al.code === "UOM_LOCK" ? (
+                      <Lock className="h-3 w-3 shrink-0 mt-0.5 text-amber-700" />
+                    ) : (
+                      <AlertTriangle className="h-3 w-3 shrink-0 mt-0.5" />
+                    )}
+                    <span>{al.message}</span>
+                  </div>
+                ))}
+              </div>
+            </div>
+
+            <div className="grid grid-cols-4 border-b border-slate-200 bg-slate-50 text-[10px] font-semibold shrink-0">
+              {(["ITEMS", "PARTIES", "LEDGERS", "PREDICT"] as const).map((tab) => (
                 <button
                   key={tab}
                   type="button"
@@ -5736,7 +6146,13 @@ export function SalesInvoiceStudio({
                       : "border-transparent text-slate-500 hover:text-slate-800"
                   }`}
                 >
-                  {tab === "ITEMS" ? `Items (${inventoryItems.length})` : tab === "PARTIES" ? `Parties (${parties.length})` : `Ledgers (${accounts.length})`}
+                  {tab === "ITEMS"
+                    ? `Items (${inventoryItems.length})`
+                    : tab === "PARTIES"
+                      ? `Parties (${parties.length})`
+                      : tab === "LEDGERS"
+                        ? `GL (${accounts.length})`
+                        : `Predict (${realTimeAuto.predictions.length})`}
                 </button>
               ))}
             </div>
@@ -5831,7 +6247,9 @@ export function SalesInvoiceStudio({
                     ? "Search Name, HSN, SKU (↑/↓ move, Enter select)..."
                     : rightPanelMode === "PARTIES"
                       ? "Search Party Name or GSTIN (↑/↓ + Enter)..."
-                      : "Search Ledger (↑/↓ + Enter)..."
+                      : rightPanelMode === "PREDICT"
+                        ? "Auto-scored from past vouchers + rules..."
+                        : "Search Ledger (↑/↓ + Enter)..."
                 }
                 className="w-full rounded-lg border border-slate-300 px-2.5 py-1.5 text-xs focus:border-[#4c3cce] focus:outline-none"
               />
@@ -6093,10 +6511,68 @@ export function SalesInvoiceStudio({
                   </>
                 );
               })()}
+              {rightPanelMode === "PREDICT" && (
+                <div className="p-2.5 space-y-2">
+                  <div className="text-[11px] font-bold text-slate-700">
+                    Predictive Ledger Mapping (History + Domain Rules)
+                  </div>
+                  {isJournal && realTimeAuto.recommendedPair && (
+                    <div className="rounded-lg border border-purple-200 bg-purple-50 p-2.5 space-y-1.5">
+                      <div className="flex items-center justify-between">
+                        <span className="text-[10px] font-bold uppercase text-purple-800">
+                          Recommended JV Pair ({realTimeAuto.recommendedPair.confidence}%)
+                        </span>
+                        <button
+                          type="button"
+                          onClick={applyPredictedJvPair}
+                          className="rounded bg-[#4c3cce] px-2 py-0.5 text-[10px] font-bold text-white"
+                        >
+                          Apply Pair
+                        </button>
+                      </div>
+                      <div className="text-[11px] text-slate-800">
+                        <strong>Dr:</strong> {realTimeAuto.recommendedPair.debitAccountName}
+                        <br />
+                        <strong>Cr:</strong> {realTimeAuto.recommendedPair.creditAccountName}
+                      </div>
+                      <div className="text-[10px] text-slate-600">{realTimeAuto.recommendedPair.reason}</div>
+                    </div>
+                  )}
+                  {realTimeAuto.predictions.length === 0 ? (
+                    <div className="text-slate-400 text-center py-4">
+                      Enter a Party or Narration to rank matching ledgers.
+                    </div>
+                  ) : (
+                    realTimeAuto.predictions.map((pred) => (
+                      <div
+                        key={pred.accountId}
+                        className="rounded-lg border border-slate-200 bg-white p-2 flex items-center justify-between gap-2 hover:bg-indigo-50/40"
+                      >
+                        <div className="min-w-0">
+                          <div className="font-semibold text-slate-900 truncate">
+                            {pred.preferredSide} • {pred.accountName}
+                          </div>
+                          <div className="text-[10px] text-slate-500">
+                            {pred.glCode} • {pred.accountGroup} •{" "}
+                            <span className="font-bold text-[#4c3cce]">{pred.confidence}%</span> ({pred.source})
+                          </div>
+                          <div className="text-[10px] text-slate-500 truncate">{pred.reason}</div>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => applyPredictedLedger(pred.accountId, pred.preferredSide)}
+                          className="shrink-0 rounded border border-[#4c3cce]/30 bg-indigo-50 px-2 py-1 text-[10px] font-bold text-[#4c3cce] hover:bg-[#4c3cce] hover:text-white"
+                        >
+                          Apply
+                        </button>
+                      </div>
+                    ))
+                  )}
+                </div>
+              )}
             </div>
           </aside>
         </div>
-      )}
 
       {/* ===================== CLEAN IN-PAGE INVOICE PREVIEW MODAL ===================== */}
       {showPreviewModal && (
@@ -7246,7 +7722,7 @@ export function SalesInvoiceStudio({
           >
             <div className="bg-[#1c1f2e] text-white px-4 py-3 font-bold flex items-center justify-between">
               <span>
-                {editingPartyId ? "Alter Party & Ledger Details" : "Ledger & Party Creation (GSTIN Portal Auto-Fill)"}
+                {editingPartyId ? "Alter Party & Ledger Details" : "Party / Client / Vendor Master Creation (GST & Non-GST)"}
               </span>
               <button type="button" onClick={() => { setModalError(null); setShowNewPartyModal(false); }}>
                 <X className="h-4 w-4" />
@@ -7258,11 +7734,61 @@ export function SalesInvoiceStudio({
               </div>
             )}
 
-            {/* Step 1: Enter GSTIN -> Auto-Fetch Trade Name, Legal Name, Status, PAN & Address */}
-            <div className="bg-indigo-50/70 border-b border-indigo-100 p-4 space-y-2">
+            {/* Step 1: Always Ask Party Registration Status First (Never Require GSTIN) */}
+            <div className="bg-indigo-50/70 border-b border-indigo-100 p-4 space-y-2.5">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <label className="font-bold text-slate-800 text-[11px]">
+                  Step 1: Party Tax / GST Registration Status (बिना GST वाले ग्राहक भी बना सकते हैं)
+                </label>
+                <div className="flex flex-wrap gap-1.5">
+                  {(
+                    [
+                      ["Unregistered", "No GST (Unregistered / Consumer)"],
+                      ["Regular", "Yes — GST Registered (Auto-Fill)"],
+                      ["Composition", "Composition GSTIN"],
+                      ["Overseas", "Overseas / Foreign Party"],
+                    ] as const
+                  ).map(([regVal, regLabel]) => (
+                    <button
+                      key={regVal}
+                      type="button"
+                      onClick={() => {
+                        setNewPartyGstRegType(regVal);
+                        if (regVal === "Unregistered" || regVal === "Overseas") {
+                          setNewPartyGstin("");
+                          setNewPartyGstStatus("");
+                          setPartyGstinHint(null);
+                        }
+                      }}
+                      className={`rounded-lg px-2.5 py-1 font-semibold border transition ${
+                        newPartyGstRegType === regVal
+                          ? "bg-[#4c3cce] text-white border-[#4c3cce]"
+                          : "bg-white text-slate-700 border-slate-300"
+                      }`}
+                    >
+                      {regLabel}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              {newPartyGstRegType === "Overseas" && (
+                <div className="flex items-center gap-2 pt-1">
+                  <span className="font-semibold text-slate-700">Country of Residence:</span>
+                  <input
+                    value={newPartyCountry}
+                    onChange={(e) => setNewPartyCountry(e.target.value)}
+                    placeholder="e.g. USA, UAE, Germany"
+                    className="rounded-lg border border-slate-300 bg-white px-2.5 py-1 text-xs font-medium"
+                  />
+                </div>
+              )}
+
+              {(newPartyGstRegType === "Regular" || newPartyGstRegType === "Composition" || newPartyGstRegType === "SEZ") && (
+                <div className="space-y-2 pt-1 border-t border-indigo-200/70">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <label className="font-bold text-[#4c3cce] uppercase text-[11px]">
-                  1. Enter GSTIN / UIN (Auto-Fetches Company Trade Name, Party Name, PAN, Address &amp; Active Status)
+                  Enter GSTIN / UIN (Optional Auto-Fetch for Trade Name, PAN, Address &amp; Status)
                 </label>
                 {newPartyGstStatus && (
                   <span
@@ -7351,6 +7877,8 @@ export function SalesInvoiceStudio({
                 }}
                 onStatus={onStatus}
               />
+                </div>
+              )}
             </div>
 
             <div className="p-4 grid grid-cols-1 md:grid-cols-2 gap-4">
@@ -7672,42 +8200,50 @@ export function SalesInvoiceStudio({
                       <option value="Services">Services</option>
                     </select>
                   </div>
-                  <div>
-                    <label className="block font-semibold text-slate-600 mb-1">
-                      Base Unit {editingStockItemId ? "🔒 (Locked Permanently)" : "& Custom Unit"}
-                    </label>
-                    {editingStockItemId ? (
-                      <div className="rounded-lg border border-slate-300 bg-slate-100 px-3 py-1.5 font-mono font-bold text-slate-700 flex items-center justify-between">
-                        <span>{newItemUnit}</span>
-                        <span className="text-[10px] font-sans text-slate-500">Cannot change after creation</span>
+                  {(() => {
+                    const editingItemObj = editingStockItemId
+                      ? inventoryItems.find((x) => x.id === editingStockItemId)
+                      : null;
+                    const isModalUnitLocked = Boolean(editingItemObj?.is_unit_locked);
+                    return (
+                      <div>
+                        <label className="block font-semibold text-slate-600 mb-1">
+                          Base Unit {isModalUnitLocked ? "🔒 (Locked After Entry)" : editingStockItemId ? "🔓 (Editable — 0 Entries)" : "& Custom Unit"}
+                        </label>
+                        {isModalUnitLocked ? (
+                          <div className="rounded-lg border border-amber-300 bg-amber-50 px-3 py-1.5 font-mono font-bold text-amber-900 flex items-center justify-between">
+                            <span>{newItemUnit}</span>
+                            <span className="text-[10px] font-sans text-amber-700">Entries exist (Alter in Unit Master)</span>
+                          </div>
+                        ) : (
+                          <div className="flex gap-1">
+                            <select
+                              value={newItemUnit}
+                              onChange={(e) => {
+                                const u = e.target.value;
+                                setNewItemUnit(u);
+                                const mapped = GST_UQC_LIST.find((x) => x.unit === u);
+                                if (mapped) setNewItemUqc(mapped.uqc);
+                              }}
+                              className="w-24 rounded-lg border border-slate-300 px-2 py-1.5 font-medium"
+                            >
+                              {GST_UQC_LIST.map((u) => (
+                                <option key={u.unit} value={u.unit}>
+                                  {u.unit}
+                                </option>
+                              ))}
+                            </select>
+                            <input
+                              value={newItemCustomUnit}
+                              onChange={(e) => setNewItemCustomUnit(e.target.value)}
+                              placeholder="Custom unit"
+                              className="w-full rounded-lg border border-slate-300 px-2 py-1.5"
+                            />
+                          </div>
+                        )}
                       </div>
-                    ) : (
-                      <div className="flex gap-1">
-                        <select
-                          value={newItemUnit}
-                          onChange={(e) => {
-                            const u = e.target.value;
-                            setNewItemUnit(u);
-                            const mapped = GST_UQC_LIST.find((x) => x.unit === u);
-                            if (mapped) setNewItemUqc(mapped.uqc);
-                          }}
-                          className="w-24 rounded-lg border border-slate-300 px-2 py-1.5 font-medium"
-                        >
-                          {GST_UQC_LIST.map((u) => (
-                            <option key={u.unit} value={u.unit}>
-                              {u.unit}
-                            </option>
-                          ))}
-                        </select>
-                        <input
-                          value={newItemCustomUnit}
-                          onChange={(e) => setNewItemCustomUnit(e.target.value)}
-                          placeholder="Custom unit"
-                          className="w-full rounded-lg border border-slate-300 px-2 py-1.5"
-                        />
-                      </div>
-                    )}
-                  </div>
+                    );
+                  })()}
                 </div>
 
                 {/* GST UQC Unit Mapping (User can accept auto-map or manually pick UQC) */}

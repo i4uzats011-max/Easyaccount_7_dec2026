@@ -412,11 +412,20 @@ export function buildGstReturnsPack(input: {
     party_gstin: string | null;
     taxable_amount: string | number;
     gst_amount: string | number;
+    igst_amount?: string | number | null;
+    cgst_amount?: string | number | null;
+    sgst_amount?: string | number | null;
+    cess_amount?: string | number | null;
     gst_rate?: string | number | null;
     total_amount: string | number;
     hsn_sac?: string | null;
     irn_no: string | null;
     eway_bill_no: string | null;
+    status?: string;
+    is_import?: boolean;
+    bill_of_entry_no?: string | null;
+    is_rcm?: boolean;
+    is_eligible_for_itc?: boolean;
   }>;
   retPeriod?: string;
   iffMode?: boolean;
@@ -428,11 +437,22 @@ export function buildGstReturnsPack(input: {
   const entityGstinMap = new Map(input.gstEntities.map((e) => [e.id, e.gstin]));
   const gstEntityIds = new Set(input.gstEntities.map((e) => e.id));
 
-  const gstSales = input.vouchers.filter((v) => v.voucher_type === "SALES" && gstEntityIds.has(v.entity_id));
-  const gstPurchases = input.vouchers.filter((v) => v.voucher_type === "PURCHASE" && gstEntityIds.has(v.entity_id));
+  const activeVouchers = input.vouchers.filter(
+    (v) => gstEntityIds.has(v.entity_id) && (!v.status || v.status === "POSTED")
+  );
+  const cancelledSalesCount = input.vouchers.filter(
+    (v) => gstEntityIds.has(v.entity_id) && v.voucher_type === "SALES" && v.status === "CANCELLED"
+  ).length;
+
+  const gstSales = activeVouchers.filter((v) => v.voucher_type === "SALES");
+  const gstCreditNotes = activeVouchers.filter((v) => v.voucher_type === "CREDIT_NOTE");
+  const gstPurchases = activeVouchers.filter(
+    (v) => v.voucher_type === "PURCHASE" || v.voucher_type === "DEBIT_NOTE"
+  );
 
   const b2bGroup = new Map<string, Array<Record<string, unknown>>>();
   const b2clGroup = new Map<string, Array<Record<string, unknown>>>();
+  const cdnrGroup = new Map<string, Array<Record<string, unknown>>>();
   const b2csMap = new Map<string, { sply_ty: string; pos: string; rt: number; txval: number; iamt: number; camt: number; samt: number; csamt: number }>();
   const hsnMap = new Map<string, { num: number; hsn_sc: string; uqc: string; qty: number; txval: number; iamt: number; camt: number; samt: number; csamt: number }>();
 
@@ -441,13 +461,31 @@ export function buildGstReturnsPack(input: {
   let outCamt = 0;
   let outSamt = 0;
 
+  const resolveSplits = (v: typeof activeVouchers[number], ownGstin: string | null | undefined) => {
+    const gstAmt = Number(v.gst_amount || 0);
+    const hasExplicitSplits =
+      Number(v.igst_amount || 0) > 0 ||
+      Number(v.cgst_amount || 0) > 0 ||
+      Number(v.sgst_amount || 0) > 0;
+    const derived = splitGstAmounts(ownGstin, v.party_gstin, gstAmt);
+    if (!hasExplicitSplits) return derived;
+    return {
+      isInterState: Number(v.igst_amount || 0) > 0,
+      pos: derived.pos,
+      iamt: Number(v.igst_amount || 0),
+      camt: Number(v.cgst_amount || 0),
+      samt: Number(v.sgst_amount || 0),
+      csamt: Number(v.cess_amount || 0),
+    };
+  };
+
   for (const v of gstSales) {
     const txval = Number(v.taxable_amount || 0);
     const gstAmt = Number(v.gst_amount || 0);
     const rt = v.gst_rate != null ? Number(v.gst_rate) : txval > 0 ? Math.round((gstAmt / txval) * 100) : 0;
     const val = Number(v.total_amount || txval + gstAmt);
     const ownGstin = entityGstinMap.get(v.entity_id);
-    const { isInterState, pos, iamt, camt, samt, csamt } = splitGstAmounts(ownGstin, v.party_gstin, gstAmt);
+    const { isInterState, pos, iamt, camt, samt, csamt } = resolveSplits(v, ownGstin);
 
     totalSalesTaxable += txval;
     outIamt += iamt;
@@ -460,7 +498,7 @@ export function buildGstReturnsPack(input: {
         idt: v.posting_date,
         val,
         pos,
-        rchrg: "N",
+        rchrg: v.is_rcm ? "Y" : "N",
         inv_typ: "R",
         irn: v.irn_no,
         ewb: v.eway_bill_no,
@@ -494,9 +532,38 @@ export function buildGstReturnsPack(input: {
     hsnMap.set(hsnCode, hCur);
   }
 
+  for (const cn of gstCreditNotes) {
+    const txval = Number(cn.taxable_amount || 0);
+    const gstAmt = Number(cn.gst_amount || 0);
+    const rt = cn.gst_rate != null ? Number(cn.gst_rate) : txval > 0 ? Math.round((gstAmt / txval) * 100) : 0;
+    const val = Number(cn.total_amount || txval + gstAmt);
+    const ownGstin = entityGstinMap.get(cn.entity_id);
+    const { pos, iamt, camt, samt, csamt } = resolveSplits(cn, ownGstin);
+
+    totalSalesTaxable -= txval;
+    outIamt -= iamt;
+    outCamt -= camt;
+    outSamt -= samt;
+
+    if (cn.party_gstin) {
+      const arr = cdnrGroup.get(cn.party_gstin) ?? [];
+      arr.push({
+        nt_num: cn.voucher_number,
+        nt_dt: cn.posting_date,
+        ntty: "C",
+        val,
+        pos,
+        rchrg: cn.is_rcm ? "Y" : "N",
+        itms: [{ num: 1, itm_det: { txval, rt, iamt, camt, samt, csamt } }],
+      });
+      cdnrGroup.set(cn.party_gstin, arr);
+    }
+  }
+
   const outputTaxTotal = Number((outIamt + outCamt + outSamt).toFixed(2));
   const firstInv = gstSales[0]?.voucher_number ?? "NONE";
   const lastInv = gstSales[gstSales.length - 1]?.voucher_number ?? "NONE";
+  const cdnrArray = Array.from(cdnrGroup.entries()).map(([ctin, nt]) => ({ ctin, nt }));
 
   const gstr1 = isIff
     ? {
@@ -504,7 +571,7 @@ export function buildGstReturnsPack(input: {
         fp,
         mode: "IFF_QRMP_MONTHLY",
         b2b: Array.from(b2bGroup.entries()).map(([ctin, inv]) => ({ ctin, inv })),
-        cdnr: [],
+        cdnr: cdnrArray,
         gstins,
         b2bInvoices: gstSales
           .filter((v) => Boolean(v.party_gstin))
@@ -529,13 +596,22 @@ export function buildGstReturnsPack(input: {
         b2b: Array.from(b2bGroup.entries()).map(([ctin, inv]) => ({ ctin, inv })),
         b2cl: Array.from(b2clGroup.entries()).map(([pos, inv]) => ({ pos, inv })),
         b2cs: Array.from(b2csMap.values()),
-        cdnr: [],
+        cdnr: cdnrArray,
         hsn: { data: Array.from(hsnMap.values()) },
         doc_issue: {
           doc_det: [
             {
               doc_num: 1,
-              docs: [{ num: 1, from: firstInv, to: lastInv, totnum: gstSales.length, cancel: 0, net_issue: gstSales.length }],
+              docs: [
+                {
+                  num: 1,
+                  from: firstInv,
+                  to: lastInv,
+                  totnum: gstSales.length + cancelledSalesCount,
+                  cancel: cancelledSalesCount,
+                  net_issue: gstSales.length,
+                },
+              ],
             },
           ],
         },
@@ -554,32 +630,61 @@ export function buildGstReturnsPack(input: {
         inputTaxCreditTotal: Number(gstPurchases.reduce((s, v) => s + Number(v.gst_amount), 0).toFixed(2)),
       };
 
-  // GSTR-2A & GSTR-2B JSON structures from inward purchase register
+  // GSTR-2A & GSTR-2B JSON structures from inward purchase/debit-note/import/RCM register
   const pur2aGroup = new Map<string, Array<Record<string, unknown>>>();
+  const impgList: Array<Record<string, unknown>> = [];
   let elgTx = 0, elgI = 0, elgC = 0, elgS = 0;
+  let impgI = 0;
+  let rcmTx = 0, rcmI = 0, rcmC = 0, rcmS = 0;
   let inelgCount = 0, inelgI = 0, inelgC = 0, inelgS = 0;
 
   for (const v of gstPurchases) {
-    const txval = Number(v.taxable_amount || 0);
-    const gstAmt = Number(v.gst_amount || 0);
-    const rt = v.gst_rate != null ? Number(v.gst_rate) : txval > 0 ? Math.round((gstAmt / txval) * 100) : 0;
-    const val = Number(v.total_amount || txval + gstAmt);
+    const sign = v.voucher_type === "DEBIT_NOTE" ? -1 : 1;
+    const txval = Number(v.taxable_amount || 0) * sign;
+    const gstAmt = Number(v.gst_amount || 0) * sign;
+    const rt = v.gst_rate != null ? Number(v.gst_rate) : txval !== 0 ? Math.round((Math.abs(gstAmt) / Math.abs(txval)) * 100) : 0;
+    const val = Number(v.total_amount || Math.abs(txval) + Math.abs(gstAmt)) * sign;
     const ownGstin = entityGstinMap.get(v.entity_id);
-    const { pos, iamt, camt, samt, csamt } = splitGstAmounts(ownGstin, v.party_gstin, gstAmt);
+    const { pos, iamt, camt, samt, csamt } = resolveSplits(v, ownGstin);
+    const signedI = iamt * sign;
+    const signedC = camt * sign;
+    const signedS = samt * sign;
 
-    if (v.party_gstin) {
+    if (v.is_import || Boolean(v.bill_of_entry_no)) {
+      impgI += signedI;
+      impgList.push({
+        boenum: v.bill_of_entry_no || v.voucher_number,
+        boedt: v.posting_date,
+        txval,
+        iamt: signedI,
+        csamt: csamt * sign,
+      });
+    } else if (v.is_rcm) {
+      rcmTx += txval;
+      rcmI += signedI;
+      rcmC += signedC;
+      rcmS += signedS;
+    } else if (v.party_gstin && v.is_eligible_for_itc !== false) {
       elgTx += txval;
-      elgI += iamt;
-      elgC += camt;
-      elgS += samt;
+      elgI += signedI;
+      elgC += signedC;
+      elgS += signedS;
       const arr = pur2aGroup.get(v.party_gstin) ?? [];
-      arr.push({ inum: v.voucher_number, idt: v.posting_date, val, pos, rchrg: "N", inv_typ: "R", itms: [{ num: 1, itm_det: { txval, rt, iamt, camt, samt, csamt } }] });
+      arr.push({
+        inum: v.voucher_number,
+        idt: v.posting_date,
+        val,
+        pos,
+        rchrg: "N",
+        inv_typ: "R",
+        itms: [{ num: 1, itm_det: { txval, rt, iamt: signedI, camt: signedC, samt: signedS, csamt: csamt * sign } }],
+      });
       pur2aGroup.set(v.party_gstin, arr);
     } else {
       inelgCount += 1;
-      inelgI += iamt;
-      inelgC += camt;
-      inelgS += samt;
+      inelgI += signedI;
+      inelgC += signedC;
+      inelgS += signedS;
     }
   }
 
@@ -589,13 +694,14 @@ export function buildGstReturnsPack(input: {
     fp,
     b2b: b2b2a,
     cdn: [],
+    impg: impgList,
     isd: [],
     summary: {
       totalInvoices: gstPurchases.length,
       registeredB2BInvoices: gstPurchases.length - inelgCount,
       missingSupplierGstinCount: inelgCount,
       eligibleTaxable: Number(elgTx.toFixed(2)),
-      eligibleItcTotal: Number((elgI + elgC + elgS).toFixed(2)),
+      eligibleItcTotal: Number((elgI + elgC + elgS + impgI).toFixed(2)),
     },
   };
 
@@ -610,6 +716,7 @@ export function buildGstReturnsPack(input: {
           supfildt: new Date().toISOString().slice(0, 10),
           inv: entry.inv,
         })),
+        impg: impgList,
         cdnr: [],
       },
       itcsumm: {
@@ -620,6 +727,16 @@ export function buildGstReturnsPack(input: {
               igst: Number(elgI.toFixed(2)),
               cgst: Number(elgC.toFixed(2)),
               sgst: Number(elgS.toFixed(2)),
+              cess: 0,
+            },
+            impg: { igst: Number(impgI.toFixed(2)), cess: 0 },
+          },
+          revsup: {
+            isrc: {
+              txval: Number(rcmTx.toFixed(2)),
+              igst: Number(rcmI.toFixed(2)),
+              cgst: Number(rcmC.toFixed(2)),
+              sgst: Number(rcmS.toFixed(2)),
               cess: 0,
             },
           },
@@ -650,14 +767,26 @@ export function buildGstReturnsPack(input: {
       },
       osup_zero: { txval: 0, iamt: 0, csamt: 0 },
       osup_nil_exmp: { txval: 0 },
-      isup_rev: { txval: 0, iamt: 0, camt: 0, samt: 0, csamt: 0 },
+      isup_rev: {
+        txval: Number(rcmTx.toFixed(2)),
+        iamt: Number(rcmI.toFixed(2)),
+        camt: Number(rcmC.toFixed(2)),
+        samt: Number(rcmS.toFixed(2)),
+        csamt: 0,
+      },
       osup_nongst: { txval: 0 },
     },
     itc_elg: {
       itc_avl: [
-        { ty: "IMPG", iamt: 0, camt: 0, samt: 0, csamt: 0 },
+        { ty: "IMPG", iamt: Number(impgI.toFixed(2)), camt: 0, samt: 0, csamt: 0 },
         { ty: "IMPS", iamt: 0, camt: 0, samt: 0, csamt: 0 },
-        { ty: "ISRC", iamt: 0, camt: 0, samt: 0, csamt: 0 },
+        {
+          ty: "ISRC",
+          iamt: Number(rcmI.toFixed(2)),
+          camt: Number(rcmC.toFixed(2)),
+          samt: Number(rcmS.toFixed(2)),
+          csamt: 0,
+        },
         { ty: "ISD", iamt: 0, camt: 0, samt: 0, csamt: 0 },
         {
           ty: "OTH",
@@ -669,9 +798,9 @@ export function buildGstReturnsPack(input: {
       ],
       itc_rev: [{ ty: "RUL", iamt: 0, camt: 0, samt: 0, csamt: 0 }],
       itc_net: {
-        iamt: Number(elgI.toFixed(2)),
-        camt: Number(elgC.toFixed(2)),
-        samt: Number(elgS.toFixed(2)),
+        iamt: Number((elgI + impgI + rcmI).toFixed(2)),
+        camt: Number((elgC + rcmC).toFixed(2)),
+        samt: Number((elgS + rcmS).toFixed(2)),
         csamt: 0,
       },
       itc_inelg: [
@@ -689,8 +818,8 @@ export function buildGstReturnsPack(input: {
     },
     tax_payable_summary: {
       outputTax: outputTaxTotal,
-      eligibleItc: Number((elgI + elgC + elgS).toFixed(2)),
-      netCashPayable: Number(Math.max(0, outputTaxTotal - (elgI + elgC + elgS)).toFixed(2)),
+      eligibleItc: Number((elgI + elgC + elgS + impgI + rcmI + rcmC + rcmS).toFixed(2)),
+      netCashPayable: Number(Math.max(0, outputTaxTotal - (elgI + elgC + elgS + impgI)).toFixed(2)),
     },
   };
 

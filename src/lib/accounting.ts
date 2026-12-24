@@ -1,10 +1,14 @@
 import "server-only";
-import { and, desc, eq, inArray, or, sql } from "drizzle-orm";
+import { and, desc, eq, gte, inArray, lte, or, sql } from "drizzle-orm";
 import {
+  accountGroups,
+  bankAllocations,
+  billAllocations,
   chartOfAccounts,
   costCenters,
   db,
   entities,
+  godowns,
   inventoryItems,
   inventoryMovements,
   journalLines,
@@ -13,27 +17,55 @@ import {
   partyProfiles,
   payrollRuns,
   pool,
+  stockCategories,
+  stockGroups,
   tdsChallans,
   tenantMembers,
   tenants,
+  unitMasters,
   voucherAttachments,
+  voucherInventoryLines,
   vouchers,
+  voucherTypes,
 } from "@/db";
 import { decryptSecret, maskSecret } from "@/lib/crypto";
 import type { EntityFeatureFlags } from "@/lib/features";
+import { evaluateStatutoryTaxAnd180DayExceptions } from "@/lib/tax-audit-exceptions";
 
 export const CORE_SAP_GL_ACCOUNTS = [
-  { gl_code: "100100", name: "Cash in Hand", account_group: "ASSET", sub_group: "Cash" },
-  { gl_code: "100200", name: "Bank Current Account", account_group: "ASSET", sub_group: "Bank" },
-  { gl_code: "110100", name: "Sundry Debtors (AR)", account_group: "ASSET", sub_group: "Accounts Receivable" },
+  { gl_code: "100100", name: "Cash in Hand", account_group: "ASSET", sub_group: "Cash-in-Hand" },
+  { gl_code: "100200", name: "Bank Current Account", account_group: "ASSET", sub_group: "Bank Accounts" },
+  { gl_code: "110100", name: "Sundry Debtors (AR)", account_group: "ASSET", sub_group: "Sundry Debtors" },
   { gl_code: "190100", name: "Inter-Branch Control A/c", account_group: "ASSET", sub_group: "Inter-Company" },
   { gl_code: "190200", name: "Bank Reconciliation Suspense A/c", account_group: "ASSET", sub_group: "Suspense & BRS" },
-  { gl_code: "200100", name: "Sundry Creditors (AP)", account_group: "LIABILITY", sub_group: "Accounts Payable" },
-  { gl_code: "300100", name: "Owner Capital Account", account_group: "EQUITY", sub_group: "Capital" },
+  { gl_code: "200100", name: "Sundry Creditors (AP)", account_group: "LIABILITY", sub_group: "Sundry Creditors" },
+  { gl_code: "300100", name: "Owner Capital Account", account_group: "EQUITY", sub_group: "Capital Account" },
   { gl_code: "300200", name: "Profit & Loss Account", account_group: "EQUITY", sub_group: "Reserves & Surplus" },
-  { gl_code: "400100", name: "Sales & Operating Revenue", account_group: "REVENUE", sub_group: "Sales" },
-  { gl_code: "500100", name: "Purchases & Direct Cost", account_group: "EXPENSE", sub_group: "Direct Cost" },
-  { gl_code: "510100", name: "Operating & Admin Expenses", account_group: "EXPENSE", sub_group: "Operating" },
+  { gl_code: "400100", name: "Sales & Operating Revenue", account_group: "REVENUE", sub_group: "Sales Accounts" },
+  { gl_code: "500100", name: "Purchases & Direct Cost", account_group: "EXPENSE", sub_group: "Purchase Accounts" },
+  { gl_code: "510100", name: "Operating & Admin Expenses", account_group: "EXPENSE", sub_group: "Indirect Expenses" },
+] as const;
+
+export const DEFAULT_UNIT_MASTERS = [
+  { symbol: "PCS", formal_name: "Pieces", uqc_code: "PCS-PIECES", decimal_places: 2 },
+  { symbol: "KGS", formal_name: "Kilograms", uqc_code: "KGS-KILOGRAMS", decimal_places: 4 },
+  { symbol: "NOS", formal_name: "Numbers", uqc_code: "NOS-NUMBERS", decimal_places: 2 },
+  { symbol: "BOX", formal_name: "Boxes", uqc_code: "BOX-BOX", decimal_places: 2 },
+  { symbol: "SET", formal_name: "Sets", uqc_code: "SET-SETS", decimal_places: 2 },
+  { symbol: "MTR", formal_name: "Metres", uqc_code: "MTR-METRES", decimal_places: 2 },
+] as const;
+
+export const DEFAULT_VOUCHER_TYPES = [
+  { name: "Sales", parent_type: "SALES", affects_stock: true, is_tax_invoice: true },
+  { name: "Purchase", parent_type: "PURCHASE", affects_stock: true, is_tax_invoice: false },
+  { name: "Receipt", parent_type: "RECEIPT", affects_stock: false, is_tax_invoice: false },
+  { name: "Payment", parent_type: "PAYMENT", affects_stock: false, is_tax_invoice: false },
+  { name: "Contra", parent_type: "CONTRA", affects_stock: false, is_tax_invoice: false },
+  { name: "Journal", parent_type: "JOURNAL", affects_stock: false, is_tax_invoice: false },
+  { name: "Credit Note", parent_type: "CREDIT_NOTE", affects_stock: true, is_tax_invoice: true },
+  { name: "Debit Note", parent_type: "DEBIT_NOTE", affects_stock: true, is_tax_invoice: false },
+  { name: "Stock Journal", parent_type: "STOCK_JOURNAL", affects_stock: true, is_tax_invoice: false },
+  { name: "Physical Stock", parent_type: "PHYSICAL_STOCK", affects_stock: true, is_tax_invoice: false },
 ] as const;
 
 export const GST_ELECTRONIC_LEDGERS = [
@@ -50,7 +82,7 @@ export const GST_ELECTRONIC_LEDGERS = [
 export const TDS_AUTO_LEDGERS = [
   {
     gl_code: "220100",
-    name: "TDS Payable (194C / 194J / 194I / 194H)",
+    name: "TDS Payable (194C / 194J / 194I / 194H / 194Q)",
     account_group: "LIABILITY",
     sub_group: "Duties & Taxes",
     tds_section: "194J",
@@ -134,6 +166,298 @@ export async function ensureTenantAccess(
   };
 }
 
+let erpSchemaEnsured = false;
+
+/**
+ * Ensures all upgraded ERP tables, columns, and performance indexes exist in PostgreSQL
+ * idempotently without breaking existing tenant data.
+ */
+export async function ensureErpSchemaReady() {
+  if (erpSchemaEnsured) return;
+  try {
+    await pool.query(`
+      CREATE TABLE IF NOT EXISTS account_groups (
+        id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+        tenant_id uuid NOT NULL REFERENCES tenants(id) ON DELETE CASCADE,
+        entity_id uuid REFERENCES entities(id) ON DELETE CASCADE,
+        name text NOT NULL,
+        parent_group_id uuid,
+        parent_group_name text NOT NULL DEFAULT '',
+        nature text NOT NULL DEFAULT 'ASSET',
+        affects_gross_profit boolean NOT NULL DEFAULT false,
+        is_revenue boolean NOT NULL DEFAULT false,
+        is_deemed_positive boolean NOT NULL DEFAULT true,
+        is_billwise_on boolean NOT NULL DEFAULT false,
+        is_cost_centres_on boolean NOT NULL DEFAULT false,
+        sort_position integer NOT NULL DEFAULT 500,
+        tally_guid text NOT NULL DEFAULT '',
+        created_at timestamptz NOT NULL DEFAULT now()
+      );
+      CREATE TABLE IF NOT EXISTS unit_masters (
+        id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+        tenant_id uuid NOT NULL REFERENCES tenants(id) ON DELETE CASCADE,
+        entity_id uuid REFERENCES entities(id) ON DELETE CASCADE,
+        symbol text NOT NULL,
+        formal_name text NOT NULL DEFAULT '',
+        uqc_code text NOT NULL DEFAULT 'NOS-NUMBERS',
+        decimal_places integer NOT NULL DEFAULT 2,
+        is_simple_unit boolean NOT NULL DEFAULT true,
+        base_unit_id uuid,
+        conversion_factor numeric(14,4) NOT NULL DEFAULT 1,
+        tally_guid text NOT NULL DEFAULT '',
+        created_at timestamptz NOT NULL DEFAULT now()
+      );
+      CREATE TABLE IF NOT EXISTS godowns (
+        id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+        tenant_id uuid NOT NULL REFERENCES tenants(id) ON DELETE CASCADE,
+        entity_id uuid NOT NULL REFERENCES entities(id) ON DELETE CASCADE,
+        name text NOT NULL,
+        parent_godown_id uuid,
+        parent_godown_name text NOT NULL DEFAULT '',
+        is_external boolean NOT NULL DEFAULT false,
+        boe_reference text NOT NULL DEFAULT '',
+        tally_guid text NOT NULL DEFAULT '',
+        created_at timestamptz NOT NULL DEFAULT now()
+      );
+      CREATE TABLE IF NOT EXISTS stock_groups (
+        id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+        tenant_id uuid NOT NULL REFERENCES tenants(id) ON DELETE CASCADE,
+        entity_id uuid NOT NULL REFERENCES entities(id) ON DELETE CASCADE,
+        name text NOT NULL,
+        parent_group_name text NOT NULL DEFAULT '',
+        default_hsn_code text NOT NULL DEFAULT '',
+        default_gst_rate numeric(5,2) NOT NULL DEFAULT 18,
+        costing_method text NOT NULL DEFAULT 'Avg. Cost',
+        valuation_method text NOT NULL DEFAULT 'Avg. Price',
+        tally_guid text NOT NULL DEFAULT '',
+        created_at timestamptz NOT NULL DEFAULT now()
+      );
+      CREATE TABLE IF NOT EXISTS stock_categories (
+        id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+        tenant_id uuid NOT NULL REFERENCES tenants(id) ON DELETE CASCADE,
+        entity_id uuid NOT NULL REFERENCES entities(id) ON DELETE CASCADE,
+        name text NOT NULL,
+        parent_category_name text NOT NULL DEFAULT '',
+        tally_guid text NOT NULL DEFAULT '',
+        created_at timestamptz NOT NULL DEFAULT now()
+      );
+      CREATE TABLE IF NOT EXISTS voucher_types (
+        id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+        tenant_id uuid NOT NULL REFERENCES tenants(id) ON DELETE CASCADE,
+        entity_id uuid NOT NULL REFERENCES entities(id) ON DELETE CASCADE,
+        name text NOT NULL,
+        parent_type text NOT NULL,
+        mailing_name text NOT NULL DEFAULT '',
+        prefix text NOT NULL DEFAULT '',
+        numbering_method text NOT NULL DEFAULT 'Automatic',
+        affects_stock boolean NOT NULL DEFAULT false,
+        is_tax_invoice boolean NOT NULL DEFAULT false,
+        is_optional_default boolean NOT NULL DEFAULT false,
+        tally_guid text NOT NULL DEFAULT '',
+        created_at timestamptz NOT NULL DEFAULT now()
+      );
+
+      ALTER TABLE chart_of_accounts ADD COLUMN IF NOT EXISTS group_id uuid REFERENCES account_groups(id) ON DELETE SET NULL;
+      ALTER TABLE chart_of_accounts ADD COLUMN IF NOT EXISTS mailing_name text NOT NULL DEFAULT '';
+      ALTER TABLE chart_of_accounts ADD COLUMN IF NOT EXISTS parent_group_name text NOT NULL DEFAULT '';
+      ALTER TABLE chart_of_accounts ADD COLUMN IF NOT EXISTS opening_balance_type text NOT NULL DEFAULT 'DR';
+      ALTER TABLE chart_of_accounts ADD COLUMN IF NOT EXISTS gst_applicable boolean NOT NULL DEFAULT false;
+      ALTER TABLE chart_of_accounts ADD COLUMN IF NOT EXISTS gst_type_of_supply text NOT NULL DEFAULT 'Not Applicable';
+      ALTER TABLE chart_of_accounts ADD COLUMN IF NOT EXISTS gst_duty_head text NOT NULL DEFAULT 'NONE';
+      ALTER TABLE chart_of_accounts ADD COLUMN IF NOT EXISTS gst_rate numeric(5,2) NOT NULL DEFAULT 0;
+      ALTER TABLE chart_of_accounts ADD COLUMN IF NOT EXISTS hsn_sac_code text NOT NULL DEFAULT '';
+      ALTER TABLE chart_of_accounts ADD COLUMN IF NOT EXISTS is_billwise_on boolean NOT NULL DEFAULT false;
+      ALTER TABLE chart_of_accounts ADD COLUMN IF NOT EXISTS is_cost_centres_on boolean NOT NULL DEFAULT false;
+      ALTER TABLE chart_of_accounts ADD COLUMN IF NOT EXISTS affects_stock boolean NOT NULL DEFAULT false;
+      ALTER TABLE chart_of_accounts ADD COLUMN IF NOT EXISTS is_bank_account boolean NOT NULL DEFAULT false;
+      ALTER TABLE chart_of_accounts ADD COLUMN IF NOT EXISTS bank_name text NOT NULL DEFAULT '';
+      ALTER TABLE chart_of_accounts ADD COLUMN IF NOT EXISTS bank_account_no text NOT NULL DEFAULT '';
+      ALTER TABLE chart_of_accounts ADD COLUMN IF NOT EXISTS bank_ifsc text NOT NULL DEFAULT '';
+      ALTER TABLE chart_of_accounts ADD COLUMN IF NOT EXISTS bank_branch text NOT NULL DEFAULT '';
+      ALTER TABLE chart_of_accounts ADD COLUMN IF NOT EXISTS tally_guid text NOT NULL DEFAULT '';
+
+      ALTER TABLE vouchers ADD COLUMN IF NOT EXISTS voucher_sub_type text NOT NULL DEFAULT '';
+      ALTER TABLE vouchers ADD COLUMN IF NOT EXISTS place_of_supply text NOT NULL DEFAULT '';
+      ALTER TABLE vouchers ADD COLUMN IF NOT EXISTS gst_registration_type text NOT NULL DEFAULT 'Regular';
+      ALTER TABLE vouchers ADD COLUMN IF NOT EXISTS gst_tax_unit text NOT NULL DEFAULT '';
+      ALTER TABLE vouchers ADD COLUMN IF NOT EXISTS igst_amount numeric(16,2) NOT NULL DEFAULT 0;
+      ALTER TABLE vouchers ADD COLUMN IF NOT EXISTS cgst_amount numeric(16,2) NOT NULL DEFAULT 0;
+      ALTER TABLE vouchers ADD COLUMN IF NOT EXISTS sgst_amount numeric(16,2) NOT NULL DEFAULT 0;
+      ALTER TABLE vouchers ADD COLUMN IF NOT EXISTS cess_amount numeric(16,2) NOT NULL DEFAULT 0;
+      ALTER TABLE vouchers ADD COLUMN IF NOT EXISTS round_off_amount numeric(14,2) NOT NULL DEFAULT 0;
+      ALTER TABLE vouchers ADD COLUMN IF NOT EXISTS is_import boolean NOT NULL DEFAULT false;
+      ALTER TABLE vouchers ADD COLUMN IF NOT EXISTS bill_of_entry_no text NOT NULL DEFAULT '';
+      ALTER TABLE vouchers ADD COLUMN IF NOT EXISTS bill_of_entry_date text NOT NULL DEFAULT '';
+      ALTER TABLE vouchers ADD COLUMN IF NOT EXISTS port_code text NOT NULL DEFAULT '';
+      ALTER TABLE vouchers ADD COLUMN IF NOT EXISTS bill_of_lading_no text NOT NULL DEFAULT '';
+      ALTER TABLE vouchers ADD COLUMN IF NOT EXISTS bill_of_lading_date text NOT NULL DEFAULT '';
+      ALTER TABLE vouchers ADD COLUMN IF NOT EXISTS country_of_residence text NOT NULL DEFAULT 'India';
+      ALTER TABLE vouchers ADD COLUMN IF NOT EXISTS assessable_value numeric(16,2) NOT NULL DEFAULT 0;
+      ALTER TABLE vouchers ADD COLUMN IF NOT EXISTS currency_code text NOT NULL DEFAULT 'INR';
+      ALTER TABLE vouchers ADD COLUMN IF NOT EXISTS exchange_rate numeric(14,6) NOT NULL DEFAULT 1;
+      ALTER TABLE vouchers ADD COLUMN IF NOT EXISTS forex_amount numeric(16,4) NOT NULL DEFAULT 0;
+      ALTER TABLE vouchers ADD COLUMN IF NOT EXISTS is_rcm boolean NOT NULL DEFAULT false;
+      ALTER TABLE vouchers ADD COLUMN IF NOT EXISTS is_eligible_for_itc boolean NOT NULL DEFAULT true;
+      ALTER TABLE vouchers ADD COLUMN IF NOT EXISTS gst_return_section text NOT NULL DEFAULT '';
+      ALTER TABLE vouchers ADD COLUMN IF NOT EXISTS gst_recon_status text NOT NULL DEFAULT 'PENDING';
+      ALTER TABLE vouchers ADD COLUMN IF NOT EXISTS gst_uncertain_reason text NOT NULL DEFAULT '';
+      ALTER TABLE vouchers ADD COLUMN IF NOT EXISTS gst_portal_period text NOT NULL DEFAULT '';
+      ALTER TABLE vouchers ADD COLUMN IF NOT EXISTS vehicle_no text NOT NULL DEFAULT '';
+      ALTER TABLE vouchers ADD COLUMN IF NOT EXISTS transporter_name text NOT NULL DEFAULT '';
+      ALTER TABLE vouchers ADD COLUMN IF NOT EXISTS transporter_id text NOT NULL DEFAULT '';
+      ALTER TABLE vouchers ADD COLUMN IF NOT EXISTS irn_ack_no text NOT NULL DEFAULT '';
+      ALTER TABLE vouchers ADD COLUMN IF NOT EXISTS irn_ack_date text NOT NULL DEFAULT '';
+      ALTER TABLE vouchers ADD COLUMN IF NOT EXISTS irn_status text NOT NULL DEFAULT '';
+      ALTER TABLE vouchers ADD COLUMN IF NOT EXISTS tally_guid text NOT NULL DEFAULT '';
+      ALTER TABLE vouchers ADD COLUMN IF NOT EXISTS tally_remote_id text NOT NULL DEFAULT '';
+      ALTER TABLE vouchers ADD COLUMN IF NOT EXISTS altered_by text NOT NULL DEFAULT '';
+      ALTER TABLE vouchers ADD COLUMN IF NOT EXISTS altered_on text NOT NULL DEFAULT '';
+
+      ALTER TABLE journal_lines ADD COLUMN IF NOT EXISTS is_party_ledger boolean NOT NULL DEFAULT false;
+      ALTER TABLE journal_lines ADD COLUMN IF NOT EXISTS currency_code text NOT NULL DEFAULT 'INR';
+      ALTER TABLE journal_lines ADD COLUMN IF NOT EXISTS exchange_rate numeric(14,6) NOT NULL DEFAULT 1;
+      ALTER TABLE journal_lines ADD COLUMN IF NOT EXISTS forex_amount numeric(16,4) NOT NULL DEFAULT 0;
+
+      ALTER TABLE inventory_items ADD COLUMN IF NOT EXISTS unit_id uuid REFERENCES unit_masters(id) ON DELETE SET NULL;
+      ALTER TABLE inventory_items ADD COLUMN IF NOT EXISTS additional_unit_id uuid REFERENCES unit_masters(id) ON DELETE SET NULL;
+      ALTER TABLE inventory_items ADD COLUMN IF NOT EXISTS stock_group_id uuid REFERENCES stock_groups(id) ON DELETE SET NULL;
+      ALTER TABLE inventory_items ADD COLUMN IF NOT EXISTS stock_category_id uuid REFERENCES stock_categories(id) ON DELETE SET NULL;
+      ALTER TABLE inventory_items ADD COLUMN IF NOT EXISTS default_godown_id uuid REFERENCES godowns(id) ON DELETE SET NULL;
+      ALTER TABLE inventory_items ADD COLUMN IF NOT EXISTS stock_group_name text NOT NULL DEFAULT '';
+      ALTER TABLE inventory_items ADD COLUMN IF NOT EXISTS stock_category_name text NOT NULL DEFAULT '';
+      ALTER TABLE inventory_items ADD COLUMN IF NOT EXISTS conversion_numerator numeric(14,4) NOT NULL DEFAULT 1;
+      ALTER TABLE inventory_items ADD COLUMN IF NOT EXISTS conversion_denominator numeric(14,4) NOT NULL DEFAULT 1;
+      ALTER TABLE inventory_items ADD COLUMN IF NOT EXISTS is_unit_locked boolean NOT NULL DEFAULT false;
+      ALTER TABLE inventory_items ADD COLUMN IF NOT EXISTS is_batchwise_on boolean NOT NULL DEFAULT false;
+      ALTER TABLE inventory_items ADD COLUMN IF NOT EXISTS costing_method text NOT NULL DEFAULT 'Avg. Cost';
+      ALTER TABLE inventory_items ADD COLUMN IF NOT EXISTS tally_guid text NOT NULL DEFAULT '';
+
+      ALTER TABLE inventory_movements ADD COLUMN IF NOT EXISTS godown_id uuid REFERENCES godowns(id) ON DELETE SET NULL;
+      ALTER TABLE inventory_movements ADD COLUMN IF NOT EXISTS godown_name text NOT NULL DEFAULT 'Main Location';
+      ALTER TABLE inventory_movements ADD COLUMN IF NOT EXISTS destination_godown_name text NOT NULL DEFAULT '';
+      ALTER TABLE inventory_movements ADD COLUMN IF NOT EXISTS batch_name text NOT NULL DEFAULT 'Primary Batch';
+      ALTER TABLE inventory_movements ADD COLUMN IF NOT EXISTS unit_code text NOT NULL DEFAULT 'NOS';
+      ALTER TABLE inventory_movements ADD COLUMN IF NOT EXISTS alt_qty numeric(16,4) NOT NULL DEFAULT 0;
+      ALTER TABLE inventory_movements ADD COLUMN IF NOT EXISTS alt_unit_code text NOT NULL DEFAULT '';
+      ALTER TABLE inventory_movements ADD COLUMN IF NOT EXISTS batch_phys_diff numeric(16,4) NOT NULL DEFAULT 0;
+      ALTER TABLE inventory_movements ADD COLUMN IF NOT EXISTS currency_code text NOT NULL DEFAULT 'INR';
+      ALTER TABLE inventory_movements ADD COLUMN IF NOT EXISTS exchange_rate numeric(14,6) NOT NULL DEFAULT 1;
+      ALTER TABLE inventory_movements ADD COLUMN IF NOT EXISTS forex_amount numeric(16,4) NOT NULL DEFAULT 0;
+      ALTER TABLE inventory_movements ADD COLUMN IF NOT EXISTS assessable_value numeric(16,2) NOT NULL DEFAULT 0;
+
+      ALTER TABLE party_profiles ADD COLUMN IF NOT EXISTS gst_registration_type text NOT NULL DEFAULT 'Regular';
+      ALTER TABLE party_profiles ADD COLUMN IF NOT EXISTS country_of_residence text NOT NULL DEFAULT 'India';
+      ALTER TABLE party_profiles ADD COLUMN IF NOT EXISTS tally_guid text NOT NULL DEFAULT '';
+
+      CREATE TABLE IF NOT EXISTS voucher_inventory_lines (
+        id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+        voucher_id uuid NOT NULL REFERENCES vouchers(id) ON DELETE CASCADE,
+        tenant_id uuid NOT NULL REFERENCES tenants(id) ON DELETE CASCADE,
+        entity_id uuid NOT NULL REFERENCES entities(id) ON DELETE CASCADE,
+        item_id uuid REFERENCES inventory_items(id) ON DELETE SET NULL,
+        accounting_ledger_id uuid REFERENCES chart_of_accounts(id) ON DELETE SET NULL,
+        line_no integer NOT NULL DEFAULT 1,
+        item_name text NOT NULL,
+        godown_name text NOT NULL DEFAULT 'Main Location',
+        destination_godown_name text NOT NULL DEFAULT '',
+        batch_name text NOT NULL DEFAULT 'Primary Batch',
+        entry_direction text NOT NULL DEFAULT 'OUT',
+        hsn_code text NOT NULL DEFAULT '',
+        gst_rate numeric(5,2) NOT NULL DEFAULT 0,
+        qty numeric(16,4) NOT NULL DEFAULT 0,
+        billed_qty numeric(16,4) NOT NULL DEFAULT 0,
+        unit_code text NOT NULL DEFAULT 'PCS',
+        alt_qty numeric(16,4) NOT NULL DEFAULT 0,
+        alt_unit_code text NOT NULL DEFAULT '',
+        phys_diff_qty numeric(16,4) NOT NULL DEFAULT 0,
+        rate numeric(16,4) NOT NULL DEFAULT 0,
+        discount_pct numeric(6,2) NOT NULL DEFAULT 0,
+        taxable_amount numeric(16,2) NOT NULL DEFAULT 0,
+        assessable_value numeric(16,2) NOT NULL DEFAULT 0,
+        currency_code text NOT NULL DEFAULT 'INR',
+        exchange_rate numeric(14,6) NOT NULL DEFAULT 1,
+        forex_amount numeric(16,4) NOT NULL DEFAULT 0,
+        created_at timestamptz NOT NULL DEFAULT now()
+      );
+
+      CREATE TABLE IF NOT EXISTS bill_allocations (
+        id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+        voucher_id uuid NOT NULL REFERENCES vouchers(id) ON DELETE CASCADE,
+        tenant_id uuid NOT NULL REFERENCES tenants(id) ON DELETE CASCADE,
+        entity_id uuid NOT NULL REFERENCES entities(id) ON DELETE CASCADE,
+        account_id uuid REFERENCES chart_of_accounts(id) ON DELETE SET NULL,
+        party_name text NOT NULL DEFAULT '',
+        bill_name text NOT NULL,
+        bill_type text NOT NULL DEFAULT 'New Ref',
+        bill_date text NOT NULL DEFAULT '',
+        due_date text NOT NULL DEFAULT '',
+        amount numeric(16,2) NOT NULL DEFAULT 0,
+        dr_cr text NOT NULL DEFAULT 'DR',
+        created_at timestamptz NOT NULL DEFAULT now()
+      );
+
+      CREATE TABLE IF NOT EXISTS bank_allocations (
+        id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+        voucher_id uuid NOT NULL REFERENCES vouchers(id) ON DELETE CASCADE,
+        tenant_id uuid NOT NULL REFERENCES tenants(id) ON DELETE CASCADE,
+        entity_id uuid NOT NULL REFERENCES entities(id) ON DELETE CASCADE,
+        bank_account_id uuid REFERENCES chart_of_accounts(id) ON DELETE SET NULL,
+        transaction_type text NOT NULL DEFAULT 'Bank Transfer',
+        payment_favouring text NOT NULL DEFAULT '',
+        instrument_no text NOT NULL DEFAULT '',
+        instrument_date text NOT NULL DEFAULT '',
+        bankers_date text NOT NULL DEFAULT '',
+        utr_ref text NOT NULL DEFAULT '',
+        brs_status text NOT NULL DEFAULT 'Pending',
+        amount numeric(16,2) NOT NULL DEFAULT 0,
+        dr_cr text NOT NULL DEFAULT 'DR',
+        created_at timestamptz NOT NULL DEFAULT now()
+      );
+
+      CREATE TABLE IF NOT EXISTS gst_portal_records (
+        id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+        tenant_id uuid NOT NULL REFERENCES tenants(id) ON DELETE CASCADE,
+        entity_id uuid NOT NULL REFERENCES entities(id) ON DELETE CASCADE,
+        return_type text NOT NULL,
+        ret_period text NOT NULL,
+        section text NOT NULL DEFAULT 'B2B',
+        ctin text NOT NULL DEFAULT '',
+        party_name text NOT NULL DEFAULT '',
+        inum text NOT NULL,
+        idt text NOT NULL DEFAULT '',
+        pos text NOT NULL DEFAULT '',
+        txval numeric(16,2) NOT NULL DEFAULT 0,
+        iamt numeric(16,2) NOT NULL DEFAULT 0,
+        camt numeric(16,2) NOT NULL DEFAULT 0,
+        samt numeric(16,2) NOT NULL DEFAULT 0,
+        csamt numeric(16,2) NOT NULL DEFAULT 0,
+        val numeric(16,2) NOT NULL DEFAULT 0,
+        boe_no text NOT NULL DEFAULT '',
+        port_code text NOT NULL DEFAULT '',
+        matched_voucher_id uuid REFERENCES vouchers(id) ON DELETE SET NULL,
+        recon_status text NOT NULL DEFAULT 'PORTAL_ONLY',
+        ims_action text NOT NULL DEFAULT 'PENDING',
+        raw_json text NOT NULL DEFAULT '{}',
+        updated_at timestamptz NOT NULL DEFAULT now()
+      );
+
+      CREATE INDEX IF NOT EXISTS idx_vouchers_tenant_date ON vouchers(tenant_id, posting_date);
+      CREATE INDEX IF NOT EXISTS idx_vouchers_tenant_type_status ON vouchers(tenant_id, voucher_type, status);
+      CREATE INDEX IF NOT EXISTS idx_vouchers_tally_guid ON vouchers(tenant_id, tally_guid) WHERE tally_guid <> '';
+      CREATE INDEX IF NOT EXISTS idx_journal_lines_voucher ON journal_lines(voucher_id);
+      CREATE INDEX IF NOT EXISTS idx_journal_lines_account ON journal_lines(account_id);
+      CREATE INDEX IF NOT EXISTS idx_inv_items_tenant_sku ON inventory_items(tenant_id, entity_id, sku);
+      CREATE INDEX IF NOT EXISTS idx_inv_mov_item ON inventory_movements(item_id);
+      CREATE INDEX IF NOT EXISTS idx_vch_inv_voucher ON voucher_inventory_lines(voucher_id);
+      CREATE INDEX IF NOT EXISTS idx_vch_inv_item ON voucher_inventory_lines(item_id);
+      CREATE INDEX IF NOT EXISTS idx_bill_alloc_tenant_party ON bill_allocations(tenant_id, party_name, bill_name);
+    `);
+    erpSchemaEnsured = true;
+  } catch (err) {
+    console.error("[ensureErpSchemaReady warning]", err);
+  }
+}
+
 export async function seedEntityDefaults(
   tenantId: string,
   entityId: string,
@@ -147,6 +471,8 @@ export async function seedEntityDefaults(
     enableIncomeTax?: boolean;
   } = {}
 ) {
+  await ensureErpSchemaReady();
+
   const accountsToSeed = [
     ...CORE_SAP_GL_ACCOUNTS,
     ...(opts.isGstRegistered === true ? GST_ELECTRONIC_LEDGERS : []),
@@ -165,6 +491,7 @@ export async function seedEntityDefaults(
       name: acc.name,
       account_group: acc.account_group,
       sub_group: acc.sub_group,
+      parent_group_name: acc.sub_group,
       tds_section: "tds_section" in acc ? acc.tds_section : "",
       tds_rate: "tds_rate" in acc ? acc.tds_rate : "0",
       opening_balance: "0",
@@ -187,6 +514,36 @@ export async function seedEntityDefaults(
       department: "Operations",
     },
   ]);
+
+  await db.insert(unitMasters).values(
+    DEFAULT_UNIT_MASTERS.map((u) => ({
+      tenant_id: tenantId,
+      entity_id: entityId,
+      symbol: u.symbol,
+      formal_name: u.formal_name,
+      uqc_code: u.uqc_code,
+      decimal_places: u.decimal_places,
+      is_simple_unit: true,
+    }))
+  );
+
+  await db.insert(godowns).values({
+    tenant_id: tenantId,
+    entity_id: entityId,
+    name: "Main Location",
+    parent_godown_name: "",
+  });
+
+  await db.insert(voucherTypes).values(
+    DEFAULT_VOUCHER_TYPES.map((vt) => ({
+      tenant_id: tenantId,
+      entity_id: entityId,
+      name: vt.name,
+      parent_type: vt.parent_type,
+      affects_stock: vt.affects_stock,
+      is_tax_invoice: vt.is_tax_invoice,
+    }))
+  );
 }
 
 export async function ensureFeatureLedgers(
@@ -221,6 +578,7 @@ export async function ensureFeatureLedgers(
       name: acc.name,
       account_group: acc.account_group,
       sub_group: acc.sub_group,
+      parent_group_name: acc.sub_group,
       tds_section: "tds_section" in acc ? acc.tds_section : "",
       tds_rate: "tds_rate" in acc ? acc.tds_rate : "0",
       opening_balance: "0",
@@ -254,10 +612,6 @@ export async function getUserTenants(userId: string, userEmail?: string | null) 
 
 let payrollSchemaEnsured = false;
 
-/**
- * Ensures new Payroll, Employee KYC & Attendance tables/columns exist in Neon Postgres
- * before any Drizzle SSR query selects from payrollRuns.
- */
 export async function ensurePayrollSchemaReady() {
   if (payrollSchemaEnsured) return;
   try {
@@ -343,16 +697,24 @@ export async function ensurePayrollSchemaReady() {
 }
 
 export async function getTenantWorkspaceData(tenantId: string) {
-  await ensurePayrollSchemaReady();
+  await Promise.all([ensureErpSchemaReady(), ensurePayrollSchemaReady()]);
   const [
     entityList,
     memberList,
+    accountGroupList,
     coaList,
     ccList,
+    unitList,
+    godownList,
+    stockGroupList,
+    stockCatList,
+    voucherTypeList,
     voucherList,
+    voucherCountRes,
     tdsList,
     payrollList,
     invItems,
+    invCountRes,
     invMovements,
     parties,
     mfgBoms,
@@ -360,38 +722,53 @@ export async function getTenantWorkspaceData(tenantId: string) {
   ] = await Promise.all([
     db.select().from(entities).where(eq(entities.tenant_id, tenantId)),
     db.select().from(tenantMembers).where(eq(tenantMembers.tenant_id, tenantId)),
+    db.select().from(accountGroups).where(eq(accountGroups.tenant_id, tenantId)).catch(() => []),
     db.select().from(chartOfAccounts).where(eq(chartOfAccounts.tenant_id, tenantId)),
     db.select().from(costCenters).where(eq(costCenters.tenant_id, tenantId)),
+    db.select().from(unitMasters).where(eq(unitMasters.tenant_id, tenantId)).catch(() => []),
+    db.select().from(godowns).where(eq(godowns.tenant_id, tenantId)).catch(() => []),
+    db.select().from(stockGroups).where(eq(stockGroups.tenant_id, tenantId)).catch(() => []),
+    db.select().from(stockCategories).where(eq(stockCategories.tenant_id, tenantId)).catch(() => []),
+    db.select().from(voucherTypes).where(eq(voucherTypes.tenant_id, tenantId)).catch(() => []),
     db
       .select()
       .from(vouchers)
       .where(eq(vouchers.tenant_id, tenantId))
-      .orderBy(desc(vouchers.created_at))
-      .limit(100),
+      .orderBy(desc(vouchers.posting_date), desc(vouchers.created_at))
+      .limit(250),
+    db
+      .select({ cnt: sql<number>`count(*)::int` })
+      .from(vouchers)
+      .where(eq(vouchers.tenant_id, tenantId)),
     db
       .select()
       .from(tdsChallans)
       .where(eq(tdsChallans.tenant_id, tenantId))
       .orderBy(desc(tdsChallans.created_at))
-      .limit(50),
+      .limit(100),
     db
       .select()
       .from(payrollRuns)
       .where(eq(payrollRuns.tenant_id, tenantId))
       .orderBy(desc(payrollRuns.created_at))
-      .limit(50)
+      .limit(100)
       .catch(() => []),
     db
       .select()
       .from(inventoryItems)
       .where(eq(inventoryItems.tenant_id, tenantId))
-      .orderBy(desc(inventoryItems.created_at)),
+      .orderBy(desc(inventoryItems.created_at))
+      .limit(500),
+    db
+      .select({ cnt: sql<number>`count(*)::int` })
+      .from(inventoryItems)
+      .where(eq(inventoryItems.tenant_id, tenantId)),
     db
       .select()
       .from(inventoryMovements)
       .where(eq(inventoryMovements.tenant_id, tenantId))
-      .orderBy(desc(inventoryMovements.created_at))
-      .limit(100),
+      .orderBy(desc(inventoryMovements.movement_date), desc(inventoryMovements.created_at))
+      .limit(250),
     db
       .select()
       .from(partyProfiles)
@@ -417,28 +794,42 @@ export async function getTenantWorkspaceData(tenantId: string) {
   }));
 
   const voucherIds = voucherList.map((v) => v.id);
-  const [lines, attachments] =
+  const [lines, invLines, attachments] =
     voucherIds.length > 0
       ? await Promise.all([
           db.select().from(journalLines).where(inArray(journalLines.voucher_id, voucherIds)),
           db
             .select()
+            .from(voucherInventoryLines)
+            .where(inArray(voucherInventoryLines.voucher_id, voucherIds))
+            .catch(() => []),
+          db
+            .select()
             .from(voucherAttachments)
             .where(inArray(voucherAttachments.voucher_id, voucherIds)),
         ])
-      : [[], []];
+      : [[], [], []];
 
   return {
     entities: sanitizedEntities,
     members: memberList,
+    accountGroups: accountGroupList,
     chartOfAccounts: coaList,
     costCenters: ccList,
+    unitMasters: unitList,
+    godowns: godownList,
+    stockGroups: stockGroupList,
+    stockCategories: stockCatList,
+    voucherTypes: voucherTypeList,
     vouchers: voucherList,
+    totalVouchersCount: Number(voucherCountRes[0]?.cnt ?? voucherList.length),
     journalLines: lines,
+    voucherInventoryLines: invLines,
     attachments,
     tdsChallans: tdsList,
     payrollRuns: payrollList,
     inventoryItems: invItems,
+    totalItemsCount: Number(invCountRes[0]?.cnt ?? invItems.length),
     inventoryMovements: invMovements,
     partyProfiles: parties,
     manufacturingBoms: mfgBoms,
@@ -446,35 +837,76 @@ export async function getTenantWorkspaceData(tenantId: string) {
   };
 }
 
-export async function computeFinancialStatements(tenantId: string, entityId?: string | null) {
+export async function computeFinancialStatements(
+  tenantId: string,
+  entityId?: string | null,
+  opts?: { fromDate?: string | null; toDate?: string | null }
+) {
+  await ensureErpSchemaReady();
+
   const filterCondition = entityId
     ? and(eq(chartOfAccounts.tenant_id, tenantId), eq(chartOfAccounts.entity_id, entityId))
     : eq(chartOfAccounts.tenant_id, tenantId);
 
-  const rows = await db
-    .select({
-      accountId: chartOfAccounts.id,
-      entityId: chartOfAccounts.entity_id,
-      glCode: chartOfAccounts.gl_code,
-      name: chartOfAccounts.name,
-      accountGroup: chartOfAccounts.account_group,
-      subGroup: chartOfAccounts.sub_group,
-      openingBalance: chartOfAccounts.opening_balance,
-      totalDebit: sql<string>`COALESCE(SUM(${journalLines.debit}), 0)::numeric(14,2)`,
-      totalCredit: sql<string>`COALESCE(SUM(${journalLines.credit}), 0)::numeric(14,2)`,
-    })
-    .from(chartOfAccounts)
-    .leftJoin(journalLines, eq(journalLines.account_id, chartOfAccounts.id))
-    .where(filterCondition)
-    .groupBy(chartOfAccounts.id);
+  const dateConds = [eq(vouchers.tenant_id, tenantId), eq(vouchers.status, "POSTED")];
+  if (entityId) dateConds.push(eq(vouchers.entity_id, entityId));
+  if (opts?.fromDate) dateConds.push(gte(vouchers.posting_date, opts.fromDate));
+  if (opts?.toDate) dateConds.push(lte(vouchers.posting_date, opts.toDate));
 
-  const trialBalance = rows.map((r) => {
-    const debit = Number(r.totalDebit ?? 0);
-    const credit = Number(r.totalCredit ?? 0);
-    const opening = Number(r.openingBalance ?? 0);
-    const net = Number((opening + debit - credit).toFixed(2));
+  // Only aggregate journal lines belonging to POSTED vouchers (excludes CANCELLED, OPTIONAL, DRAFT, REVERSED)
+  const postedVchSubq = db
+    .select({ id: vouchers.id })
+    .from(vouchers)
+    .where(and(...dateConds));
+
+  const [accountsList, lineSums, groupRows] = await Promise.all([
+    db.select().from(chartOfAccounts).where(filterCondition),
+    db
+      .select({
+        accountId: journalLines.account_id,
+        totalDebit: sql<string>`COALESCE(SUM(${journalLines.debit}), 0)::numeric(16,2)`,
+        totalCredit: sql<string>`COALESCE(SUM(${journalLines.credit}), 0)::numeric(16,2)`,
+      })
+      .from(journalLines)
+      .where(
+        and(
+          eq(journalLines.tenant_id, tenantId),
+          ...(entityId ? [eq(journalLines.entity_id, entityId)] : []),
+          inArray(journalLines.voucher_id, postedVchSubq)
+        )
+      )
+      .groupBy(journalLines.account_id),
+    db.select().from(accountGroups).where(eq(accountGroups.tenant_id, tenantId)).catch(() => []),
+  ]);
+
+  const sumMap = new Map(
+    lineSums.map((s) => [s.accountId, { debit: Number(s.totalDebit ?? 0), credit: Number(s.totalCredit ?? 0) }])
+  );
+  const groupByName = new Map(groupRows.map((g) => [g.name.toLowerCase(), g]));
+
+  const trialBalance = accountsList.map((acc) => {
+    const s = sumMap.get(acc.id);
+    const debit = s?.debit ?? 0;
+    const credit = s?.credit ?? 0;
+    const openingSigned =
+      acc.opening_balance_type === "CR"
+        ? -Math.abs(Number(acc.opening_balance ?? 0))
+        : Number(acc.opening_balance ?? 0);
+    const net = Number((openingSigned + debit - credit).toFixed(2));
+    const grpMeta = groupByName.get((acc.parent_group_name || acc.sub_group || "").toLowerCase());
     return {
-      ...r,
+      accountId: acc.id,
+      entityId: acc.entity_id,
+      glCode: acc.gl_code,
+      name: acc.name,
+      accountGroup: acc.account_group,
+      subGroup: acc.sub_group,
+      parentGroupName: acc.parent_group_name || acc.sub_group,
+      affectsGrossProfit: Boolean(
+        grpMeta?.affects_gross_profit ||
+          /purchase|sales|direct expense|direct cost/i.test(`${acc.sub_group} ${acc.parent_group_name}`)
+      ),
+      openingBalance: String(openingSigned),
       totalDebit: debit,
       totalCredit: credit,
       netBalance: net,
@@ -513,12 +945,37 @@ export async function computeFinancialStatements(tenantId: string, entityId?: st
   const netProfit = Number((totals.revenue - totals.expenses).toFixed(2));
   const liabilitiesAndEquity = Number((totals.liabilities + netProfit).toFixed(2));
 
-  // Branch-wise P&L and Balance Sheet compilation
-  const [entityRows, tenantVouchers, invItems] = await Promise.all([
+  const vchConds = [eq(vouchers.tenant_id, tenantId)];
+  if (opts?.fromDate) vchConds.push(gte(vouchers.posting_date, opts.fromDate));
+  if (opts?.toDate) vchConds.push(lte(vouchers.posting_date, opts.toDate));
+
+  // Query voucher summaries & inventory valuations via SQL
+  const [entityRows, tenantVouchers, invAggRows, billRows] = await Promise.all([
     db.select().from(entities).where(eq(entities.tenant_id, tenantId)),
-    db.select().from(vouchers).where(eq(vouchers.tenant_id, tenantId)),
-    db.select().from(inventoryItems).where(eq(inventoryItems.tenant_id, tenantId)),
+    db
+      .select()
+      .from(vouchers)
+      .where(and(...vchConds))
+      .orderBy(desc(vouchers.posting_date)),
+    db
+      .select({
+        entityId: inventoryItems.entity_id,
+        totalSkus: sql<number>`count(*)::int`,
+        totalVal: sql<string>`COALESCE(SUM(${inventoryItems.qty_on_hand} * ${inventoryItems.avg_cost}), 0)::numeric(16,2)`,
+        lowStockCount: sql<number>`count(*) FILTER (WHERE ${inventoryItems.qty_on_hand} <= ${inventoryItems.reorder_level})::int`,
+      })
+      .from(inventoryItems)
+      .where(eq(inventoryItems.tenant_id, tenantId))
+      .groupBy(inventoryItems.entity_id),
+    db
+      .select()
+      .from(billAllocations)
+      .where(eq(billAllocations.tenant_id, tenantId))
+      .catch(() => []),
   ]);
+
+  const postedVouchers = tenantVouchers.filter((v) => v.status === "POSTED");
+  const invAggMap = new Map(invAggRows.map((r) => [r.entityId, r]));
 
   const branchStatements = entityRows.map((ent) => {
     const branchAccounts = trialBalance.filter((r) => r.entityId === ent.id);
@@ -546,12 +1003,7 @@ export async function computeFinancialStatements(tenantId: string, entityId?: st
         .reduce((s, r) => s + (r.totalCredit - r.totalDebit), 0)
         .toFixed(2)
     );
-    const branchStockValue = Number(
-      invItems
-        .filter((it) => it.entity_id === ent.id)
-        .reduce((s, it) => s + Number(it.qty_on_hand) * Number(it.avg_cost), 0)
-        .toFixed(2)
-    );
+    const branchStockValue = Number(invAggMap.get(ent.id)?.totalVal ?? 0);
     return {
       entityId: ent.id,
       companyCode: ent.company_code,
@@ -566,7 +1018,7 @@ export async function computeFinancialStatements(tenantId: string, entityId?: st
     };
   });
 
-  // Customer / Vendor Payment Aging Analysis (AR / AP buckets)
+  // AR / AP Payment Aging (prefers bill_allocations when present, falls back to open vouchers)
   const todayMs = Date.now();
   const agingBuckets = { current0to30: 0, days31to60: 0, days61to90: 0, over90: 0 };
   const openReceivables: Array<{
@@ -583,57 +1035,120 @@ export async function computeFinancialStatements(tenantId: string, entityId?: st
     paymentStatus: string;
   }> = [];
 
-  for (const v of tenantVouchers) {
-    if (v.voucher_type !== "SALES" && v.voucher_type !== "PURCHASE") continue;
-    const total = Number(v.total_amount);
-    const paid = Number(v.paid_amount ?? 0);
-    const balance = Number(Math.max(0, total - paid).toFixed(2));
-    if (balance <= 0) continue;
+  if (billRows.length > 0) {
+    const billMap = new Map<
+      string,
+      { voucherId: string; billName: string; partyName: string; date: string; dueDate: string; dr: number; cr: number }
+    >();
+    for (const b of billRows) {
+      const k = `${b.party_name}::${b.bill_name}`;
+      const cur = billMap.get(k) ?? {
+        voucherId: b.voucher_id,
+        billName: b.bill_name,
+        partyName: b.party_name || "Party",
+        date: b.bill_date || "",
+        dueDate: b.due_date || b.bill_date || "",
+        dr: 0,
+        cr: 0,
+      };
+      const amt = Math.abs(Number(b.amount || 0));
+      if (b.dr_cr === "DR") cur.dr += amt;
+      else cur.cr += amt;
+      if (!cur.date && b.bill_date) cur.date = b.bill_date;
+      billMap.set(k, cur);
+    }
+    for (const item of billMap.values()) {
+      const diff = Number((item.dr - item.cr).toFixed(2));
+      if (Math.abs(diff) <= 0.01) continue;
+      const balance = Math.abs(diff);
+      const refDate = item.dueDate || item.date || new Date().toISOString().slice(0, 10);
+      const ageDays = Math.max(0, Math.floor((todayMs - new Date(refDate).getTime()) / 86400000));
+      if (ageDays <= 30) agingBuckets.current0to30 += balance;
+      else if (ageDays <= 60) agingBuckets.days31to60 += balance;
+      else if (ageDays <= 90) agingBuckets.days61to90 += balance;
+      else agingBuckets.over90 += balance;
 
-    const refDate = v.due_date || v.posting_date;
-    const ageDays = Math.max(0, Math.floor((todayMs - new Date(refDate).getTime()) / 86400000));
-    if (ageDays <= 30) agingBuckets.current0to30 += balance;
-    else if (ageDays <= 60) agingBuckets.days31to60 += balance;
-    else if (ageDays <= 90) agingBuckets.days61to90 += balance;
-    else agingBuckets.over90 += balance;
+      if (openReceivables.length < 300) {
+        openReceivables.push({
+          voucherId: item.voucherId,
+          voucherNumber: item.billName,
+          partyName: item.partyName,
+          voucherType: diff > 0 ? "SALES" : "PURCHASE",
+          postingDate: item.date || refDate,
+          dueDate: refDate,
+          totalAmount: Math.max(item.dr, item.cr),
+          paidAmount: Math.min(item.dr, item.cr),
+          balanceDue: balance,
+          ageDays,
+          paymentStatus: Math.min(item.dr, item.cr) > 0 ? "PARTIAL" : "OPEN",
+        });
+      }
+    }
+  } else {
+    for (const v of postedVouchers) {
+      if (v.voucher_type !== "SALES" && v.voucher_type !== "PURCHASE") continue;
+      const total = Number(v.total_amount);
+      const paid = Number(v.paid_amount ?? 0);
+      const balance = Number(Math.max(0, total - paid).toFixed(2));
+      if (balance <= 0) continue;
 
-    openReceivables.push({
-      voucherId: v.id,
-      voucherNumber: v.voucher_number,
-      partyName: v.party_name || "Counterparty",
-      voucherType: v.voucher_type,
-      postingDate: v.posting_date,
-      dueDate: v.due_date || v.posting_date,
-      totalAmount: total,
-      paidAmount: paid,
-      balanceDue: balance,
-      ageDays,
-      paymentStatus: v.payment_status ?? "OPEN",
-    });
+      const refDate = v.due_date && v.due_date !== "N/A" ? v.due_date : v.posting_date;
+      const ageDays = Math.max(0, Math.floor((todayMs - new Date(refDate).getTime()) / 86400000));
+      if (ageDays <= 30) agingBuckets.current0to30 += balance;
+      else if (ageDays <= 60) agingBuckets.days31to60 += balance;
+      else if (ageDays <= 90) agingBuckets.days61to90 += balance;
+      else agingBuckets.over90 += balance;
+
+      if (openReceivables.length < 300) {
+        openReceivables.push({
+          voucherId: v.id,
+          voucherNumber: v.voucher_number,
+          partyName: v.party_name || "Counterparty",
+          voucherType: v.voucher_type,
+          postingDate: v.posting_date,
+          dueDate: refDate,
+          totalAmount: total,
+          paidAmount: paid,
+          balanceDue: balance,
+          ageDays,
+          paymentStatus: v.payment_status ?? "OPEN",
+        });
+      }
+    }
   }
 
   const totalInventoryValue = Number(
-    invItems
-      .reduce((s, it) => s + Number(it.qty_on_hand) * Number(it.avg_cost), 0)
-      .toFixed(2)
+    invAggRows.reduce((s, r) => s + Number(r.totalVal ?? 0), 0).toFixed(2)
   );
+  const totalSkusCount = invAggRows.reduce((s, r) => s + Number(r.totalSkus ?? 0), 0);
+  const lowStockCount = invAggRows.reduce((s, r) => s + Number(r.lowStockCount ?? 0), 0);
 
-  // Exceptions Report: Negative Stock, Negative Ledgers, Draft/Incomplete Vouchers
-  const negativeStock = invItems
-    .filter((i) => Number(i.qty_on_hand) < 0)
-    .map((i) => ({
-      id: i.id,
-      sku: i.sku,
-      name: i.name,
-      qtyOnHand: Number(i.qty_on_hand),
-      unit: i.unit,
-    }));
+  const negativeStockRows = await db
+    .select({
+      id: inventoryItems.id,
+      sku: inventoryItems.sku,
+      name: inventoryItems.name,
+      qtyOnHand: inventoryItems.qty_on_hand,
+      unit: inventoryItems.unit,
+    })
+    .from(inventoryItems)
+    .where(and(eq(inventoryItems.tenant_id, tenantId), sql`${inventoryItems.qty_on_hand} < 0`))
+    .limit(100);
+
+  const negativeStock = negativeStockRows.map((i) => ({
+    id: i.id,
+    sku: i.sku,
+    name: i.name,
+    qtyOnHand: Number(i.qtyOnHand),
+    unit: i.unit,
+  }));
 
   const negativeLedgers = trialBalance
     .filter((r) => {
       if (r.accountGroup === "ASSET" || r.accountGroup === "EXPENSE") return r.netBalance < 0;
       return r.totalCredit - r.totalDebit < 0;
     })
+    .slice(0, 100)
     .map((r) => ({
       accountId: r.accountId,
       glCode: r.glCode,
@@ -648,13 +1163,16 @@ export async function computeFinancialStatements(tenantId: string, entityId?: st
   const entityMap = new Map(entityRows.map((e) => [e.id, e]));
   const incompleteVouchers = tenantVouchers
     .filter((v) => {
+      if (v.status === "CANCELLED" || v.status === "OPTIONAL") return false;
       const ent = entityMap.get(v.entity_id);
       const missingGstinOnB2B =
         Boolean(ent?.is_gst_registered) &&
         Number(v.gst_amount) > 0 &&
-        !v.party_gstin;
+        !v.party_gstin &&
+        !v.is_import;
       return v.status === "DRAFT" || Number(v.total_amount) <= 0 || missingGstinOnB2B;
     })
+    .slice(0, 100)
     .map((v) => ({
       id: v.id,
       voucherNumber: v.voucher_number,
@@ -668,25 +1186,36 @@ export async function computeFinancialStatements(tenantId: string, entityId?: st
           : "GST voucher missing Party GSTIN",
     }));
 
-  const tdsExceptions = tenantVouchers
-    .filter((v) => {
-      if (v.voucher_type !== "PURCHASE" && v.voucher_type !== "EXPENSE") return false;
-      const amt = Number(v.taxable_amount || v.total_amount);
-      const text = `${v.narration} ${v.party_name}`.toLowerCase();
-      const kwHit = ["consulting", "software", "audit", "rent", "contractor", "freight", "commission", "legal"].some(
-        (k) => text.includes(k)
-      );
-      return (amt >= 30000 || kwHit) && Number(v.tds_amount) <= 0;
-    })
-    .map((v) => ({
-      id: v.id,
-      voucherNumber: v.voucher_number,
-      partyName: v.party_name || "Vendor",
-      amount: Number(v.total_amount),
-      reason: "ML TDS Flag: Possible Sec 194C/194J/194I applicability but TDS = 0",
-    }));
+  const statutoryAudit = evaluateStatutoryTaxAnd180DayExceptions({
+    postedVouchers,
+    allVouchers: tenantVouchers,
+    entityMap,
+    billRows,
+  });
 
-  const tcsExceptions = tenantVouchers
+  const tdsExceptions =
+    statutoryAudit.extendedTdsExceptions.length > 0
+      ? statutoryAudit.extendedTdsExceptions
+      : postedVouchers
+          .filter((v) => {
+            if (v.voucher_type !== "PURCHASE" && v.voucher_type !== "EXPENSE") return false;
+            const amt = Number(v.taxable_amount || v.total_amount);
+            const text = `${v.narration} ${v.party_name}`.toLowerCase();
+            const kwHit = ["consulting", "software", "audit", "rent", "contractor", "freight", "commission", "legal"].some(
+              (k) => text.includes(k)
+            );
+            return (amt >= 30000 || kwHit) && Number(v.tds_amount) <= 0;
+          })
+          .slice(0, 100)
+          .map((v) => ({
+            id: v.id,
+            voucherNumber: v.voucher_number,
+            partyName: v.party_name || "Vendor",
+            amount: Number(v.total_amount),
+            reason: "ML TDS Flag: Possible Sec 194C/194J/194I/194Q applicability but TDS = 0",
+          }));
+
+  const tcsExceptions = postedVouchers
     .filter((v) => {
       if (v.voucher_type !== "SALES") return false;
       const amt = Number(v.total_amount);
@@ -694,6 +1223,7 @@ export async function computeFinancialStatements(tenantId: string, entityId?: st
       const tcsHit = ["scrap", "timber", "mineral", "motor vehicle"].some((k) => text.includes(k));
       return (tcsHit || amt >= 5000000) && Number(v.tds_amount) <= 0;
     })
+    .slice(0, 100)
     .map((v) => ({
       id: v.id,
       voucherNumber: v.voucher_number,
@@ -702,13 +1232,14 @@ export async function computeFinancialStatements(tenantId: string, entityId?: st
       reason: "ML TCS Flag: Possible Sec 206C applicability but TCS = 0",
     }));
 
-  const ewayExceptions = tenantVouchers
+  const ewayExceptions = postedVouchers
     .filter((v) => {
       const ent = entityMap.get(v.entity_id);
       if (!ent?.is_gst_registered) return false;
       if (v.voucher_type !== "SALES" && v.voucher_type !== "PURCHASE") return false;
       return Number(v.total_amount) >= 50000 && !v.eway_bill_no;
     })
+    .slice(0, 100)
     .map((v) => ({
       id: v.id,
       voucherNumber: v.voucher_number,
@@ -718,14 +1249,15 @@ export async function computeFinancialStatements(tenantId: string, entityId?: st
         : "Consignment >= Rs 50,000 saved without E-Way Bill number",
     }));
 
-  const gstrExceptions = tenantVouchers
+  const gstrExceptions = postedVouchers
     .filter((v) => {
       const ent = entityMap.get(v.entity_id);
       if (!ent?.is_gst_registered) return false;
       if (v.voucher_type !== "SALES" && v.voucher_type !== "PURCHASE") return false;
       const gst = Number(v.gst_amount);
-      return (gst > 0 && !v.party_gstin) || (v.party_gstin && v.party_gstin.length !== 15);
+      return (gst > 0 && !v.party_gstin && !v.is_import) || (v.party_gstin && v.party_gstin.length !== 15);
     })
+    .slice(0, 100)
     .map((v) => ({
       id: v.id,
       voucherNumber: v.voucher_number,
@@ -735,56 +1267,64 @@ export async function computeFinancialStatements(tenantId: string, entityId?: st
           : "GSTR-1 B2B / GSTR-2B Match Warning: Missing Party GSTIN on taxable invoice",
     }));
 
-  // GSTR-9 / GSTR-9C & Composition Annual Compliance Engine
+  // GSTR-9 / GSTR-9C & Annual Compliance Engine (accounts for Credit Notes & Imports)
   const gstSalesTurnover = Number(
-    tenantVouchers
-      .filter((v) => {
-        const ent = entityMap.get(v.entity_id);
-        return Boolean(ent?.is_gst_registered) && v.voucher_type === "SALES";
-      })
-      .reduce((s, v) => s + Number(v.taxable_amount || v.total_amount), 0)
-      .toFixed(2)
+    (
+      postedVouchers
+        .filter((v) => Boolean(entityMap.get(v.entity_id)?.is_gst_registered) && v.voucher_type === "SALES")
+        .reduce((s, v) => s + Number(v.taxable_amount || v.total_amount), 0) -
+      postedVouchers
+        .filter((v) => Boolean(entityMap.get(v.entity_id)?.is_gst_registered) && v.voucher_type === "CREDIT_NOTE")
+        .reduce((s, v) => s + Number(v.taxable_amount || v.total_amount), 0)
+    ).toFixed(2)
   );
   const outputGstTotal = Number(
-    tenantVouchers
-      .filter((v) => v.voucher_type === "SALES")
-      .reduce((s, v) => s + Number(v.gst_amount), 0)
-      .toFixed(2)
+    (
+      postedVouchers
+        .filter((v) => v.voucher_type === "SALES")
+        .reduce((s, v) => s + Number(v.gst_amount), 0) -
+      postedVouchers
+        .filter((v) => v.voucher_type === "CREDIT_NOTE")
+        .reduce((s, v) => s + Number(v.gst_amount), 0)
+    ).toFixed(2)
   );
+  const purchaseVouchers = postedVouchers.filter(
+    (v) => v.voucher_type === "PURCHASE" || (v.voucher_type === "JOURNAL" && /gst journal/i.test(v.voucher_sub_type || ""))
+  );
+  const debitNotes = postedVouchers.filter((v) => v.voucher_type === "DEBIT_NOTE");
   const inputItcTotal = Number(
-    tenantVouchers
-      .filter((v) => v.voucher_type === "PURCHASE")
-      .reduce((s, v) => s + Number(v.gst_amount), 0)
-      .toFixed(2)
+    (
+      purchaseVouchers.reduce((s, v) => s + Number(v.gst_amount), 0) -
+      debitNotes.reduce((s, v) => s + Number(v.gst_amount), 0)
+    ).toFixed(2)
   );
-
-  const purchaseVouchers = tenantVouchers.filter((v) => v.voucher_type === "PURCHASE");
   const eligiblePurchases = purchaseVouchers.filter(
-    (v) => Boolean(v.party_gstin && v.party_gstin.trim().length === 15)
+    (v) => v.is_import || Boolean(v.party_gstin && v.party_gstin.trim().length === 15)
   );
   const gstr2bEligibleItcTotal = Number(
     eligiblePurchases.reduce((s, v) => s + Number(v.gst_amount), 0).toFixed(2)
   );
+
   const seenPurchKeys = new Map<string, { voucherNumber: string; gst: number }>();
   const duplicatePurchaseWarnings: Array<{ voucherNumber: string; partyName: string; gstAmount: number; note: string }> = [];
   for (const v of purchaseVouchers) {
     const invKey = (v.supplier_invoice_no || v.voucher_number || "").trim().toLowerCase();
     const partyKey = (v.party_gstin || v.party_name || "").trim().toLowerCase();
     const composite = `${partyKey}::${invKey}::${Number(v.taxable_amount).toFixed(2)}`;
-    if (seenPurchKeys.has(composite)) {
+    if (invKey && seenPurchKeys.has(composite)) {
       duplicatePurchaseWarnings.push({
         voucherNumber: v.voucher_number,
         partyName: v.party_name || "Vendor",
         gstAmount: Number(v.gst_amount),
         note: `Duplicate bill "${invKey}" entered multiple times (${v.supplier_invoice_no ? "Party Bill Match" : "Missing Supplier Bill No"})`,
       });
-    } else {
+    } else if (invKey) {
       seenPurchKeys.set(composite, { voucherNumber: v.voucher_number, gst: Number(v.gst_amount) });
     }
   }
   const roundOffVariances = purchaseVouchers
     .map((v) => {
-      const calcTotal = Number((Number(v.taxable_amount) + Number(v.gst_amount)).toFixed(2));
+      const calcTotal = Number((Number(v.taxable_amount) + Number(v.gst_amount) + Number(v.round_off_amount || 0)).toFixed(2));
       const storedTotal = Number(Number(v.total_amount).toFixed(2));
       const diff = Number((storedTotal - calcTotal).toFixed(2));
       return {
@@ -795,7 +1335,8 @@ export async function computeFinancialStatements(tenantId: string, entityId?: st
         diff,
       };
     })
-    .filter((x) => Math.abs(x.diff) > 0.01);
+    .filter((x) => Math.abs(x.diff) > 1.0 && !purchaseVouchers.find((pv) => pv.voucher_number === x.voucherNumber)?.is_import)
+    .slice(0, 100);
 
   const glBalanceByCode = (code: string) => {
     const row = trialBalance.find((t) => t.glCode === code);
@@ -840,10 +1381,10 @@ export async function computeFinancialStatements(tenantId: string, entityId?: st
       gstr1Vs3bDiff: 0,
       booksPurchaseItc: inputItcTotal,
       gstr2bEligibleItc: gstr2bEligibleItcTotal,
-      imsPendingCount: purchaseVouchers.filter((v) => !v.party_gstin).length,
+      imsPendingCount: purchaseVouchers.filter((v) => !v.party_gstin && !v.is_import).length,
       gstr2bVsBooksMismatch: Number((inputItcTotal - gstr2bEligibleItcTotal).toFixed(2)),
       duplicatePurchaseCount: duplicatePurchaseWarnings.length,
-      duplicatePurchaseWarnings,
+      duplicatePurchaseWarnings: duplicatePurchaseWarnings.slice(0, 50),
       roundOffVariances,
       electronicLedgersInBooks: {
         creditLedger_120100: glBalanceByCode("120100"),
@@ -852,7 +1393,7 @@ export async function computeFinancialStatements(tenantId: string, entityId?: st
         liabilityLedger_210100: glBalanceByCode("210100"),
       },
       rateWiseProjectReport: [0, 5, 12, 18, 28].map((slab) => {
-        const slabVouchers = tenantVouchers.filter((v) => {
+        const slabVouchers = postedVouchers.filter((v) => {
           const base = Number(v.taxable_amount);
           const gst = Number(v.gst_amount);
           if (base <= 0) return slab === 0;
@@ -869,7 +1410,7 @@ export async function computeFinancialStatements(tenantId: string, entityId?: st
     },
   };
 
-  // Manufacturing, Trading, P&L & Cash Flow derived directly from Trial Balance GL codes
+  // Trading, Manufacturing, P&L & Cash Flow
   const netByPrefix = (prefixes: string[], side: "DEBIT" | "CREDIT") =>
     Number(
       trialBalance
@@ -884,11 +1425,22 @@ export async function computeFinancialStatements(tenantId: string, entityId?: st
     Math.max(rawMaterialConsumed + jobWorkAndConversion, netByPrefix(["1302"], "DEBIT")).toFixed(2)
   );
   const salesRevenue = totals.revenue;
-  const directPurchases = Math.max(0, netByPrefix(["5001"], "DEBIT"));
+  const directPurchasesAndExpenses = Number(
+    trialBalance
+      .filter((r) => r.accountGroup === "EXPENSE" && r.affectsGrossProfit)
+      .reduce((s, r) => s + (r.totalDebit - r.totalCredit), 0)
+      .toFixed(2)
+  );
+  const directPurchases = Math.max(0, directPurchasesAndExpenses || netByPrefix(["5001"], "DEBIT"));
   const closingStock = totalInventoryValue;
   const grossProfit = Number((salesRevenue + closingStock - (directPurchases + costOfProduction)).toFixed(2));
   const operatingExpenses = Number((totals.expenses - directPurchases - costOfProduction).toFixed(2));
-  const cashBankNet = netByPrefix(["1001", "1002"], "DEBIT");
+  const cashBankNet = Number(
+    trialBalance
+      .filter((r) => r.glCode.startsWith("1001") || r.glCode.startsWith("1002") || /bank|cash/i.test(r.subGroup))
+      .reduce((s, r) => s + (r.totalDebit - r.totalCredit), 0)
+      .toFixed(2)
+  );
   const investingOutflow = Math.max(0, netByPrefix(["1301", "1401", "1501"], "DEBIT"));
   const financingInflow = netByPrefix(["2301", "3001"], "CREDIT");
   const operatingCashFlow = Number((cashBankNet + investingOutflow - financingInflow).toFixed(2));
@@ -929,9 +1481,9 @@ export async function computeFinancialStatements(tenantId: string, entityId?: st
       openItems: openReceivables,
     },
     inventorySummary: {
-      totalSkus: invItems.length,
+      totalSkus: totalSkusCount,
       totalValuation: totalInventoryValue,
-      lowStockCount: invItems.filter((i) => Number(i.qty_on_hand) <= Number(i.reorder_level)).length,
+      lowStockCount,
     },
     exceptions: {
       negativeStock,
@@ -941,6 +1493,10 @@ export async function computeFinancialStatements(tenantId: string, entityId?: st
       tcsExceptions,
       ewayExceptions,
       gstrExceptions,
+      incomeTaxExceptions: statutoryAudit.incomeTaxExceptions,
+      gstComplianceExceptions: statutoryAudit.gstComplianceExceptions,
+      gst180DayPaymentExceptions: statutoryAudit.gst180DayPaymentExceptions,
+      exceptionSummary: statutoryAudit.exceptionSummary,
     },
     gstCompliance,
     totals,

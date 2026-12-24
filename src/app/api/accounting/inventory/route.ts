@@ -1,8 +1,15 @@
-import { NextResponse } from "next/server";
-import { and, eq } from "drizzle-orm";
+import { NextResponse, connection } from "next/server";
+import { and, asc, eq, ilike, or, sql } from "drizzle-orm";
 import { z } from "zod";
-import { db, entities, inventoryItems, inventoryMovements } from "@/db";
-import { ensureTenantAccess } from "@/lib/accounting";
+import {
+  db,
+  entities,
+  inventoryItems,
+  inventoryMovements,
+  unitMasters,
+  voucherInventoryLines,
+} from "@/db";
+import { ensureErpSchemaReady, ensureTenantAccess } from "@/lib/accounting";
 import { requireSessionUser } from "@/lib/auth/server";
 
 const createItemSchema = z.object({
@@ -11,14 +18,19 @@ const createItemSchema = z.object({
   entityId: z.string().uuid(),
   sku: z.string().min(2).max(40),
   name: z.string().min(2).max(160),
+  stockGroupName: z.string().max(120).optional().default(""),
+  stockCategoryName: z.string().max(120).optional().default(""),
   hsnCode: z.string().min(2).max(12).default("8471"),
   gstRate: z.number().min(0).max(28).default(18),
   description: z.string().max(1000).optional().default(""),
   imageUrl: z.string().max(500).optional().default(""),
-  unit: z.string().min(1).max(12).default("NOS"),
-  extraUnits: z.array(z.string().min(1).max(12)).optional().default([]),
+  unit: z.string().min(1).max(16).default("NOS"),
+  extraUnits: z.array(z.string().min(1).max(16)).optional().default([]),
+  conversionNumerator: z.number().positive().optional().default(1),
+  conversionDenominator: z.number().positive().optional().default(1),
   openingQty: z.number().min(0).default(0),
   unitCost: z.number().min(0).default(0),
+  godownName: z.string().max(120).optional().default("Main Location"),
   rateSchedule: z
     .array(
       z.object({
@@ -38,8 +50,14 @@ const postMovementSchema = z.object({
   tenantId: z.string().uuid(),
   entityId: z.string().uuid(),
   itemId: z.string().uuid(),
-  movementType: z.enum(["INWARD", "OUTWARD"]),
+  movementType: z.enum(["INWARD", "OUTWARD", "TRANSFER_IN", "TRANSFER_OUT", "PHYSICAL_ADJUST"]),
   qty: z.number().positive(),
+  unitCode: z.string().min(1).max(16).optional(),
+  altQty: z.number().nonnegative().optional().default(0),
+  altUnitCode: z.string().max(16).optional().default(""),
+  godownName: z.string().max(120).optional().default("Main Location"),
+  destinationGodownName: z.string().max(120).optional().default(""),
+  batchName: z.string().max(80).optional().default("Primary Batch"),
   unitQuantities: z.record(z.string(), z.number().nonnegative()).optional().default({}),
   unitCost: z.number().min(0).default(0),
   movementDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
@@ -47,9 +65,97 @@ const postMovementSchema = z.object({
   allowNegativeStock: z.boolean().optional().default(true),
 });
 
+async function resolveOrCreateUnitMaster(
+  executor: Pick<typeof db, "select" | "insert">,
+  tenantId: string,
+  entityId: string,
+  rawSymbol: string
+) {
+  const symbol = rawSymbol.trim().toUpperCase();
+  if (!symbol) return null;
+  const [found] = await executor
+    .select({ id: unitMasters.id, symbol: unitMasters.symbol })
+    .from(unitMasters)
+    .where(and(eq(unitMasters.tenant_id, tenantId), eq(unitMasters.symbol, symbol)))
+    .limit(1);
+  if (found) return found;
+  const [created] = await executor
+    .insert(unitMasters)
+    .values({
+      tenant_id: tenantId,
+      entity_id: entityId,
+      symbol,
+      formal_name: symbol,
+      uqc_code: `${symbol}-${symbol}`,
+      decimal_places: 2,
+      is_simple_unit: true,
+    })
+    .returning({ id: unitMasters.id, symbol: unitMasters.symbol });
+  return created;
+}
+
+export async function GET(request: Request) {
+  await connection();
+  const user = await requireSessionUser();
+  if (!user) return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+
+  const url = new URL(request.url);
+  const tenantId = url.searchParams.get("tenantId");
+  const entityId = url.searchParams.get("entityId");
+  const search = (url.searchParams.get("search") || "").trim();
+  const stockGroup = (url.searchParams.get("stockGroup") || "").trim();
+  const page = Math.max(1, Number(url.searchParams.get("page") || "1") || 1);
+  const limit = Math.min(200, Math.max(1, Number(url.searchParams.get("limit") || "50") || 50));
+
+  if (!tenantId) return NextResponse.json({ error: "tenantId required" }, { status: 400 });
+  const access = await ensureTenantAccess(tenantId, user.id, user.email);
+  if (!access) return NextResponse.json({ error: "Forbidden" }, { status: 403 });
+
+  await ensureErpSchemaReady();
+
+  const conditions = [eq(inventoryItems.tenant_id, tenantId)];
+  if (entityId) conditions.push(eq(inventoryItems.entity_id, entityId));
+  if (stockGroup && stockGroup !== "ALL") {
+    conditions.push(eq(inventoryItems.stock_group_name, stockGroup));
+  }
+  if (search) {
+    const pattern = `%${search}%`;
+    const searchCond = or(
+      ilike(inventoryItems.name, pattern),
+      ilike(inventoryItems.sku, pattern),
+      ilike(inventoryItems.hsn_code, pattern),
+      ilike(inventoryItems.stock_group_name, pattern)
+    );
+    if (searchCond) conditions.push(searchCond);
+  }
+
+  const whereClause = and(...conditions);
+  const [{ totalCount }] = await db
+    .select({ totalCount: sql<number>`count(*)::int` })
+    .from(inventoryItems)
+    .where(whereClause);
+
+  const items = await db
+    .select()
+    .from(inventoryItems)
+    .where(whereClause)
+    .orderBy(asc(inventoryItems.name))
+    .limit(limit)
+    .offset((page - 1) * limit);
+
+  return NextResponse.json({
+    items,
+    totalCount,
+    page,
+    limit,
+    totalPages: Math.max(1, Math.ceil(totalCount / limit)),
+  });
+}
+
 export async function POST(request: Request) {
   const user = await requireSessionUser();
   if (!user) return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+  await ensureErpSchemaReady();
 
   const body = await request.json().catch(() => null);
   if (body?.action === "create_item") {
@@ -92,13 +198,25 @@ export async function POST(request: Request) {
         : entityRow?.books_beginning_from || "2026-04-01";
 
     const item = await db.transaction(async (tx) => {
+      const normalizedUnit = d.unit.trim().toUpperCase();
+      const unitMaster = await resolveOrCreateUnitMaster(tx, d.tenantId, d.entityId, normalizedUnit);
+      const additionalUnitMaster =
+        cleanExtra.length > 0
+          ? await resolveOrCreateUnitMaster(tx, d.tenantId, d.entityId, cleanExtra[0])
+          : null;
+      const hasOpeningStock = d.openingQty > 0;
+
       const [created] = await tx
         .insert(inventoryItems)
         .values({
           tenant_id: d.tenantId,
           entity_id: d.entityId,
+          unit_id: unitMaster?.id ?? null,
+          additional_unit_id: additionalUnitMaster?.id ?? null,
           sku: normalizedSku,
           name: d.name.trim(),
+          stock_group_name: d.stockGroupName.trim(),
+          stock_category_name: d.stockCategoryName.trim(),
           hsn_code: d.hsnCode,
           hsn_history: JSON.stringify([
             { effectiveFrom: initialEffectiveFrom, hsnCode: d.hsnCode },
@@ -109,10 +227,13 @@ export async function POST(request: Request) {
           ]),
           description: d.description,
           image_url: d.imageUrl,
-          unit: d.unit.toUpperCase(),
+          unit: normalizedUnit,
           extra_units: JSON.stringify(cleanExtra),
-          qty_on_hand: d.openingQty.toFixed(2),
-          avg_cost: d.unitCost.toFixed(2),
+          conversion_numerator: d.conversionNumerator.toFixed(4),
+          conversion_denominator: d.conversionDenominator.toFixed(4),
+          is_unit_locked: hasOpeningStock,
+          qty_on_hand: d.openingQty.toFixed(4),
+          avg_cost: d.unitCost.toFixed(4),
           rate_history: JSON.stringify(
             d.rateSchedule && d.rateSchedule.length > 0
               ? d.rateSchedule.map((r) => ({
@@ -135,17 +256,19 @@ export async function POST(request: Request) {
         })
         .returning();
 
-      if (d.openingQty > 0) {
+      if (hasOpeningStock) {
         await tx.insert(inventoryMovements).values({
           tenant_id: d.tenantId,
           entity_id: d.entityId,
           item_id: created.id,
+          godown_name: d.godownName.trim() || "Main Location",
           movement_type: "INWARD",
-          qty: d.openingQty.toFixed(2),
-          unit_quantities: JSON.stringify({ [d.unit.toUpperCase()]: d.openingQty }),
-          unit_cost: d.unitCost.toFixed(2),
+          unit_code: normalizedUnit,
+          qty: d.openingQty.toFixed(4),
+          unit_quantities: JSON.stringify({ [normalizedUnit]: d.openingQty }),
+          unit_cost: d.unitCost.toFixed(4),
           total_value: (d.openingQty * d.unitCost).toFixed(2),
-          movement_date: new Date().toISOString().slice(0, 10),
+          movement_date: initialEffectiveFrom,
           reference_note: "Opening Stock",
         });
       }
@@ -169,10 +292,37 @@ export async function POST(request: Request) {
     .limit(1);
   if (!existing) return NextResponse.json({ error: "SKU not found" }, { status: 404 });
 
-  const extraUnits: string[] = JSON.parse(existing.extra_units || "[]");
-  const requiredUnits = [existing.unit, ...extraUnits];
+  const baseUnit = existing.unit.trim().toUpperCase();
+  const extraUnits: string[] = (JSON.parse(existing.extra_units || "[]") as string[]).map((u) =>
+    u.trim().toUpperCase()
+  );
+  const allowedUnits = new Set([baseUnit, ...extraUnits].filter(Boolean));
+  const requestedUnitCode = (d.unitCode ? d.unitCode.trim().toUpperCase() : baseUnit);
+
+  if (!allowedUnits.has(requestedUnitCode)) {
+    return NextResponse.json(
+      {
+        error: `Unit Locked: Item "${existing.name}" (${existing.sku}) accepts entries only in ${Array.from(allowedUnits).join(" / ")}. Cannot post movement in "${requestedUnitCode}".`,
+      },
+      { status: 400 }
+    );
+  }
+
+  for (const [uKey, uVal] of Object.entries(d.unitQuantities || {})) {
+    const cleanKey = uKey.trim().toUpperCase();
+    if (Number(uVal) > 0 && !allowedUnits.has(cleanKey)) {
+      return NextResponse.json(
+        {
+          error: `Unit Locked: Item "${existing.name}" does not allow unit "${cleanKey}". Allowed units: ${Array.from(allowedUnits).join(", ")}.`,
+        },
+        { status: 400 }
+      );
+    }
+  }
+
+  const requiredUnits = [baseUnit, ...extraUnits];
   const mergedUnitMap = {
-    [existing.unit]: d.qty,
+    [requestedUnitCode]: d.qty,
     ...d.unitQuantities,
   };
 
@@ -190,14 +340,23 @@ export async function POST(request: Request) {
   const curQty = Number(existing.qty_on_hand);
   const curAvg = Number(existing.avg_cost);
 
-  if (d.movementType === "OUTWARD" && curQty < d.qty && !d.allowNegativeStock) {
+  const isOutward = d.movementType === "OUTWARD" || d.movementType === "TRANSFER_OUT";
+  const isTransfer = d.movementType === "TRANSFER_IN" || d.movementType === "TRANSFER_OUT";
+  if (isOutward && !isTransfer && curQty < d.qty && !d.allowNegativeStock) {
     return NextResponse.json(
       { error: `Insufficient stock: on-hand ${curQty} ${existing.unit}` },
       { status: 400 }
     );
   }
 
-  const newQty = d.movementType === "INWARD" ? curQty + d.qty : curQty - d.qty;
+  const newQty =
+    d.movementType === "PHYSICAL_ADJUST"
+      ? curQty
+      : isTransfer
+        ? curQty
+        : d.movementType === "INWARD"
+          ? curQty + d.qty
+          : curQty - d.qty;
   const effectiveUnitCost = d.movementType === "INWARD" ? d.unitCost : curAvg;
   const newAvgCost =
     d.movementType === "INWARD" && newQty > 0
@@ -208,8 +367,9 @@ export async function POST(request: Request) {
     await tx
       .update(inventoryItems)
       .set({
-        qty_on_hand: newQty.toFixed(2),
-        avg_cost: Math.max(0, newAvgCost).toFixed(2),
+        qty_on_hand: newQty.toFixed(4),
+        avg_cost: Math.max(0, newAvgCost).toFixed(4),
+        is_unit_locked: true,
       })
       .where(eq(inventoryItems.id, existing.id));
 
@@ -217,28 +377,43 @@ export async function POST(request: Request) {
       tenant_id: d.tenantId,
       entity_id: d.entityId,
       item_id: existing.id,
+      godown_name: d.godownName.trim() || "Main Location",
+      destination_godown_name: d.destinationGodownName.trim(),
+      batch_name: d.batchName.trim() || "Primary Batch",
       movement_type: d.movementType,
-      qty: d.qty.toFixed(2),
+      unit_code: requestedUnitCode,
+      qty: d.qty.toFixed(4),
+      alt_qty: (d.altQty || 0).toFixed(4),
+      alt_unit_code: d.altUnitCode.trim().toUpperCase(),
       unit_quantities: JSON.stringify(mergedUnitMap),
-      unit_cost: effectiveUnitCost.toFixed(2),
+      unit_cost: effectiveUnitCost.toFixed(4),
       total_value: (d.qty * effectiveUnitCost).toFixed(2),
       movement_date: d.movementDate,
       reference_note: d.referenceNote,
     });
   });
 
-  return NextResponse.json({ ok: true, newQty, newAvgCost, negativeStockFlagged: newQty < 0 });
+  return NextResponse.json({
+    ok: true,
+    newQty,
+    newAvgCost,
+    unitLocked: true,
+    negativeStockFlagged: newQty < 0,
+  });
 }
 
 export async function PATCH(request: Request) {
   const user = await requireSessionUser();
   if (!user) return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+  await ensureErpSchemaReady();
 
   const body = (await request.json().catch(() => null)) as {
     tenantId?: string;
     itemId?: string;
     sku?: string;
     name?: string;
+    stockGroupName?: string;
+    stockCategoryName?: string;
     hsnCode?: string;
     gstRate?: number;
     description?: string;
@@ -291,23 +466,71 @@ export async function PATCH(request: Request) {
   if (typeof body.name === "string" && body.name.trim()) updates.name = body.name.trim();
   if (typeof body.description === "string") updates.description = body.description;
   if (typeof body.imageUrl === "string") updates.image_url = body.imageUrl;
-  if (typeof body.unit === "string" && body.unit.trim()) {
-    const requestedUnit = body.unit.trim().toUpperCase();
-    if (requestedUnit !== item.unit.toUpperCase()) {
+  if (typeof body.stockGroupName === "string") updates.stock_group_name = body.stockGroupName.trim();
+  if (typeof body.stockCategoryName === "string") updates.stock_category_name = body.stockCategoryName.trim();
+
+  // Conditional Unit Lock: Unit CAN be edited only before ANY inventory movement or voucher line exists for this item.
+  const wantsUnitChange =
+    typeof body.unit === "string" &&
+    Boolean(body.unit.trim()) &&
+    body.unit.trim().toUpperCase() !== item.unit.trim().toUpperCase();
+  const prevExtraNormalized = (() => {
+    try {
+      return (JSON.parse(item.extra_units || "[]") as string[]).map((u) => u.trim().toUpperCase()).filter(Boolean);
+    } catch {
+      return [];
+    }
+  })();
+  const nextBaseUnitCandidate =
+    typeof body.unit === "string" && body.unit.trim()
+      ? body.unit.trim().toUpperCase()
+      : item.unit.trim().toUpperCase();
+  const nextExtraCandidate = Array.isArray(body.extraUnits)
+    ? Array.from(
+        new Set(
+          body.extraUnits
+            .map((u) => u.trim().toUpperCase())
+            .filter((u) => u && u !== nextBaseUnitCandidate)
+        )
+      )
+    : prevExtraNormalized;
+  const wantsExtraUnitChange =
+    Array.isArray(body.extraUnits) &&
+    JSON.stringify(nextExtraCandidate) !== JSON.stringify(prevExtraNormalized);
+
+  if (wantsUnitChange || wantsExtraUnitChange) {
+    const [{ movCount }] = await db
+      .select({ movCount: sql<number>`count(*)::int` })
+      .from(inventoryMovements)
+      .where(eq(inventoryMovements.item_id, item.id));
+    const [{ vLineCount }] = await db
+      .select({ vLineCount: sql<number>`count(*)::int` })
+      .from(voucherInventoryLines)
+      .where(eq(voucherInventoryLines.item_id, item.id));
+
+    if (item.is_unit_locked || movCount > 0 || vLineCount > 0) {
       return NextResponse.json(
         {
-          error: `Unit "${item.unit}" is permanently locked after item creation and cannot be changed to "${requestedUnit}".`,
+          error: `Unit "${item.unit}" is locked on "${item.name}" because ${movCount + vLineCount || 1} accounting/stock entries already exist. To rename "${item.unit}" across all items and entries, edit it in Unit Master.`,
         },
-        { status: 400 }
+        { status: 409 }
       );
     }
-  }
-  if (Array.isArray(body.extraUnits)) {
-    const baseUnit = (updates.unit ?? item.unit).toUpperCase();
-    const cleanExtra = Array.from(
-      new Set(body.extraUnits.map((u) => u.trim().toUpperCase()).filter((u) => u && u !== baseUnit))
-    );
-    updates.extra_units = JSON.stringify(cleanExtra);
+
+    if (wantsUnitChange && body.unit) {
+      const requestedUnit = body.unit.trim().toUpperCase();
+      const um = await resolveOrCreateUnitMaster(db, body.tenantId, item.entity_id, requestedUnit);
+      updates.unit = requestedUnit;
+      updates.unit_id = um?.id ?? null;
+    }
+    if (wantsExtraUnitChange) {
+      updates.extra_units = JSON.stringify(nextExtraCandidate);
+      const addUm =
+        nextExtraCandidate.length > 0
+          ? await resolveOrCreateUnitMaster(db, body.tenantId, item.entity_id, nextExtraCandidate[0])
+          : null;
+      updates.additional_unit_id = addUm?.id ?? null;
+    }
   }
   if (typeof body.qtyOnHand === "number" && Number.isFinite(body.qtyOnHand)) {
     updates.qty_on_hand = body.qtyOnHand.toFixed(2);

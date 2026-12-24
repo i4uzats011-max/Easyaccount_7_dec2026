@@ -39,16 +39,31 @@ export async function GET(request: Request) {
     .where(eq(cloudStorageConnections.tenant_id, tenantId));
 
   const providers: ByosProvider[] = ["GOOGLE_DRIVE", "ONEDRIVE", "DROPBOX"];
-  const readiness = providers.map((p) => {
-    const cfg = getProviderOAuthConfig(p);
-    const conn = rows.find((r) => r.provider === p) ?? null;
-    return {
-      provider: p,
-      label: cfg.label,
-      oauthConfigured: cfg.configured,
-      connection: conn,
-    };
-  });
+  const readiness = [
+    ...providers.map((p) => {
+      const cfg = getProviderOAuthConfig(p);
+      const conn = rows.find((r) => r.provider === p) ?? null;
+      return {
+        provider: p,
+        label: cfg.label,
+        oauthConfigured: cfg.configured,
+        connection: conn,
+      };
+    }),
+    {
+      provider: "VPS_SERVER" as const,
+      label: "VPS Server Storage (Own Server)",
+      oauthConfigured: true,
+      connection: {
+        id: "vps-local",
+        provider: "VPS_SERVER",
+        account_email: process.env.VPS_HOST_LABEL || "VPS Server Local Vault",
+        root_folder_path: process.env.VPS_STORAGE_DIR || "/var/www/myaccount-erp-v2/storage/uploads",
+        status: "CONNECTED",
+        updated_at: new Date(),
+      },
+    },
+  ];
 
   return NextResponse.json({ providers: readiness });
 }

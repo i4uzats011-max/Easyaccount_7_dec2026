@@ -20,13 +20,27 @@ export async function GET() {
     ok: false,
     models: [],
     enabledCount: 0,
+    ollamaOk: false,
+    ollamaBaseUrl: "http://127.0.0.1:11434",
+    defaultModel: "gemma4:e4b",
     billingWarning: "Unavailable",
+    recoveryUrl: undefined,
   }));
+
+  const ollamaModels = ai.models.filter((m) => m.provider === "ollama").map((m) => m.id);
 
   return NextResponse.json({
     ok: dbOk,
     services: {
       postgres: { ok: dbOk, db: dbName },
+      ollama: {
+        configured: Boolean(process.env.OLLAMA_BASE_URL || ai.ollamaOk),
+        ok: ai.ollamaOk,
+        baseUrl: ai.ollamaBaseUrl,
+        defaultModel: ai.defaultModel,
+        installedModelsCount: ollamaModels.length,
+        models: ollamaModels,
+      },
       auth: {
         configured: Boolean(process.env.NEON_AUTH_BASE_URL && process.env.NEON_AUTH_COOKIE_SECRET),
         baseUrl: process.env.NEON_AUTH_BASE_URL ?? null,

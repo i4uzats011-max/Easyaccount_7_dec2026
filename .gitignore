@@ -40,4 +40,7 @@ yarn-error.log*
 # typescript
 *.tsbuildinfo
 next-env.d.ts
+# neon & local sensitive accounting exports & uploaded bills
 .neon
+/xml/
+/storage/

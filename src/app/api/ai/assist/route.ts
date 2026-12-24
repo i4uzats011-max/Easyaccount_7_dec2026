@@ -1,6 +1,6 @@
 import { NextResponse, connection } from "next/server";
 import { requireSessionUser } from "@/lib/auth/server";
-import { askAccountingCopilot, listAiGatewayModels } from "@/lib/ai";
+import { askAccountingCopilotDetailed, listAiGatewayModels } from "@/lib/ai";
 
 export async function GET() {
   await connection();
@@ -18,25 +18,28 @@ export async function POST(request: Request) {
   const body = (await request.json().catch(() => ({}))) as {
     prompt?: string;
     modelId?: string;
+    contextSummary?: string;
   };
   if (!body.prompt?.trim()) {
     return NextResponse.json({ error: "prompt is required" }, { status: 400 });
   }
 
   try {
-    const answer = await askAccountingCopilot(body.prompt.trim(), body.modelId || "gpt-5-mini");
-    return NextResponse.json({ ok: true, answer });
-  } catch (err) {
-    const message = err instanceof Error ? err.message : "AI Gateway error";
-    const catalog = await listAiGatewayModels().catch(() => null);
-    return NextResponse.json(
-      {
-        ok: false,
-        error: message,
-        billingWarning: catalog?.billingWarning ?? null,
-        recoveryUrl: catalog?.recoveryUrl ?? null,
-      },
-      { status: 402 }
+    const result = await askAccountingCopilotDetailed(
+      body.prompt.trim(),
+      body.modelId || undefined,
+      body.contextSummary
     );
+    return NextResponse.json({
+      ok: true,
+      answer: result.answer,
+      modelUsed: result.modelUsed,
+      providerUsed: result.providerUsed,
+      latencyMs: result.latencyMs,
+      failoverTrace: result.failoverTrace,
+    });
+  } catch (err) {
+    const message = err instanceof Error ? err.message : "AI service error";
+    return NextResponse.json({ ok: false, error: message }, { status: 500 });
   }
 }

@@ -36,6 +36,26 @@ const createTenantSchema = z.object({
   enableTcs: z.boolean().optional().default(false),
   gstin: z.string().max(20).optional().default(""),
   primaryCurrency: currencySchema.optional(),
+  legalConstitution: z
+    .enum(["PROPRIETORSHIP", "PARTNERSHIP", "LLP", "PRIVATE_LIMITED", "PUBLIC_LIMITED", "OPC", "HUF", "TRUST"])
+    .optional()
+    .default("PROPRIETORSHIP"),
+  selectedFeatures: z
+    .object({
+      inventory: z.boolean().optional(),
+      tds: z.boolean().optional(),
+      tcs: z.boolean().optional(),
+      payroll: z.boolean().optional(),
+      importExport: z.boolean().optional(),
+      manufacturing: z.boolean().optional(),
+      costingTracking: z.boolean().optional(),
+      financialAccountingAdvanced: z.boolean().optional(),
+      indAsStandards: z.boolean().optional(),
+      editLog: z.boolean().optional(),
+      accountingStandardMode: z.enum(["IND_AS_IFRS", "ICAI_AS", "DUAL_MAP"]).optional(),
+      annualTurnoverInr: z.number().min(0).optional(),
+    })
+    .optional(),
 });
 
 export async function GET(request: Request) {
@@ -48,6 +68,8 @@ export async function GET(request: Request) {
   const url = new URL(request.url);
   const requestedTenantId = url.searchParams.get("tenantId");
   const requestedEntityId = url.searchParams.get("entityId");
+  const fromDate = url.searchParams.get("fromDate");
+  const toDate = url.searchParams.get("toDate");
 
   const tenantList = await getUserTenants(user.id, user.email);
   const activeTenant =
@@ -70,7 +92,10 @@ export async function GET(request: Request) {
 
   const [workspace, financials] = await Promise.all([
     getTenantWorkspaceData(activeTenant.id),
-    computeFinancialStatements(activeTenant.id, requestedEntityId || null),
+    computeFinancialStatements(activeTenant.id, requestedEntityId || null, {
+      fromDate: fromDate || null,
+      toDate: toDate || null,
+    }),
   ]);
 
   return NextResponse.json({
@@ -127,6 +152,12 @@ export async function POST(request: Request) {
     can_view_consolidated: true,
   });
 
+  const selF = data.selectedFeatures;
+  const resolvedTds = selF?.tds ?? data.enableTds;
+  const resolvedTcs = selF?.tcs ?? data.enableTcs;
+  const constitution = data.legalConstitution ?? "PROPRIETORSHIP";
+  const isCompanyOrLlp = ["LLP", "PRIVATE_LIMITED", "PUBLIC_LIMITED", "OPC"].includes(constitution);
+
   const [primaryEntity] = await db
     .insert(entities)
     .values({
@@ -144,9 +175,20 @@ export async function POST(request: Request) {
       financial_year_end: data.financialYearEnd,
       feature_flags: JSON.stringify({
         ...DEFAULT_ENTITY_FEATURE_FLAGS,
+        legalConstitution: constitution,
+        editLog: isCompanyOrLlp ? true : (selF?.editLog ?? true),
         gst: data.isGstRegistered,
-        tds: data.enableTds,
-        tcs: data.enableTcs,
+        tds: resolvedTds,
+        tcs: resolvedTcs,
+        inventory: selF?.inventory ?? true,
+        payroll: selF?.payroll ?? false,
+        importExport: selF?.importExport ?? false,
+        manufacturing: selF?.manufacturing ?? false,
+        costingTracking: selF?.costingTracking ?? false,
+        financialAccountingAdvanced: selF?.financialAccountingAdvanced ?? false,
+        indAsStandards: selF?.indAsStandards ?? isCompanyOrLlp,
+        accountingStandardMode: selF?.accountingStandardMode ?? (isCompanyOrLlp ? "IND_AS_IFRS" : "DUAL_MAP"),
+        annualTurnoverInr: selF?.annualTurnoverInr ?? 0,
         legalName: data.legalName,
         primaryCurrency: currency,
       }),
@@ -155,8 +197,8 @@ export async function POST(request: Request) {
 
   await seedEntityDefaults(createdTenant.id, primaryEntity.id, "IN01", {
     isGstRegistered: data.isGstRegistered,
-    enableTds: data.enableTds,
-    enableTcs: data.enableTcs,
+    enableTds: resolvedTds,
+    enableTcs: resolvedTcs,
   });
 
   return NextResponse.json(

@@ -40,10 +40,12 @@ import {
   X,
 } from "lucide-react";
 import type {
+  AccountGroup,
   CloudStorageConnection,
   CostCenter,
   Entity,
   GlAccount,
+  Godown,
   InventoryItem,
   InventoryMovement,
   JournalLine,
@@ -51,19 +53,29 @@ import type {
   ManufacturingOrder,
   PartyProfile,
   PayrollRun,
+  StockCategory,
+  StockGroup,
   TdsChallan,
   Tenant,
   TenantMember,
+  UnitMaster,
   Voucher,
   VoucherAttachment,
+  VoucherInventoryLine,
+  VoucherTypeMaster,
 } from "@/db/schema";
 import { authClient } from "@/lib/auth/client";
-import { parseEntityFeatures } from "@/lib/features";
+import {
+  DEFAULT_ENTITY_FEATURE_FLAGS,
+  parseEntityFeatures,
+  requiresMandatoryEditLog,
+  type LegalConstitutionType,
+} from "@/lib/features";
 import { useAppDispatch } from "@/store";
 import { notifySaveSuccess } from "@/store/erpSlice";
 import { AdminControlPanel } from "./AdminControlPanel";
 import { DeveloperPortalPanel } from "./DeveloperPortalPanel";
-import { FinancialsAndRegistersPanel } from "./FinancialsAndRegistersPanel";
+import { FinancialsAndRegistersPanel, type RegisterSubTab } from "./FinancialsAndRegistersPanel";
 import { GstSmartInput } from "./GstSmartInput";
 import { GstSmartPasteBox } from "./GstSmartPasteBox";
 import { GstWorkspacePanel, type GstSection } from "./GstWorkspacePanel";
@@ -130,14 +142,23 @@ interface WorkspacePayload {
   workspace: {
     entities: Entity[];
     members: TenantMember[];
+    accountGroups?: AccountGroup[];
     chartOfAccounts: GlAccount[];
     costCenters: CostCenter[];
+    unitMasters?: UnitMaster[];
+    godowns?: Godown[];
+    stockGroups?: StockGroup[];
+    stockCategories?: StockCategory[];
+    voucherTypes?: VoucherTypeMaster[];
     vouchers: Voucher[];
+    totalVouchersCount?: number;
     journalLines: JournalLine[];
+    voucherInventoryLines?: VoucherInventoryLine[];
     attachments: VoucherAttachment[];
     tdsChallans: TdsChallan[];
     payrollRuns: PayrollRun[];
     inventoryItems?: InventoryItem[];
+    totalItemsCount?: number;
     inventoryMovements?: InventoryMovement[];
     partyProfiles?: PartyProfile[];
     manufacturingBoms?: ManufacturingBom[];
@@ -207,6 +228,7 @@ export function SapErpApp({ initialData, initialSealedVouchers }: Props) {
     initialData.workspace?.vouchers[0] ?? null
   );
   const [gstSubSection, setGstSubSection] = useState<GstSection>("returns");
+  const [regSubSection, setRegSubSection] = useState<RegisterSubTab>("all");
   const [itSubSection, setItSubSection] = useState<ItTab>("form_3cd");
   const [payrollSubSection, setPayrollSubSection] = useState<PayrollTab>("employees");
   const [statusBanner, setStatusBanner] = useState<string | null>(null);
@@ -221,8 +243,21 @@ export function SapErpApp({ initialData, initialSealedVouchers }: Props) {
   const [firstBranchName, setFirstBranchName] = useState("Main Business");
   const [firstAddress, setFirstAddress] = useState("");
   const [firstPincode, setFirstPincode] = useState("");
-  const [firstBranchGst, setFirstBranchGst] = useState(true);
+  const [firstBranchGst, setFirstBranchGst] = useState(false);
   const [firstGstin, setFirstGstin] = useState("");
+  const [firstConstitution, setFirstConstitution] = useState<LegalConstitutionType>("PROPRIETORSHIP");
+  const [firstFeatures, setFirstFeatures] = useState({
+    inventory: true,
+    tds: false,
+    tcs: false,
+    payroll: false,
+    importExport: false,
+    manufacturing: false,
+    costingTracking: false,
+    financialAccountingAdvanced: false,
+    indAsStandards: false,
+    orderProcessing: false,
+  });
   const [firstCurrencyCode, setFirstCurrencyCode] = useState("INR");
   const [firstCurrencySymbol, setFirstCurrencySymbol] = useState("₹");
   const [firstCurrencyName, setFirstCurrencyName] = useState("Indian Rupee");
@@ -240,6 +275,19 @@ export function SapErpApp({ initialData, initialSealedVouchers }: Props) {
   const [newIsGst, setNewIsGst] = useState(false);
   const [newGstin, setNewGstin] = useState("");
   const [newTan, setNewTan] = useState("");
+  const [newConstitution, setNewConstitution] = useState<LegalConstitutionType>("PROPRIETORSHIP");
+  const [newModules, setNewModules] = useState({
+    inventory: true,
+    tds: false,
+    tcs: false,
+    payroll: false,
+    importExport: false,
+    manufacturing: false,
+    costingTracking: false,
+    financialAccountingAdvanced: false,
+    indAsStandards: false,
+    orderProcessing: false,
+  });
   const [newCurrencyCode, setNewCurrencyCode] = useState("INR");
   const [newCurrencySymbol, setNewCurrencySymbol] = useState("₹");
   const [newCurrencyName, setNewCurrencyName] = useState("Indian Rupee");
@@ -302,7 +350,7 @@ export function SapErpApp({ initialData, initialSealedVouchers }: Props) {
   // BYOS / Cloud / GST Lookup / AI
   const [byosProviders, setByosProviders] = useState<
     Array<{
-      provider: "GOOGLE_DRIVE" | "ONEDRIVE" | "DROPBOX";
+      provider: "GOOGLE_DRIVE" | "ONEDRIVE" | "DROPBOX" | "VPS_SERVER";
       label: string;
       oauthConfigured: boolean;
       connection: Partial<CloudStorageConnection> | null;
@@ -310,7 +358,10 @@ export function SapErpApp({ initialData, initialSealedVouchers }: Props) {
   >([]);
   const [shareDocName, setShareDocName] = useState("");
   const [shareDocUrl, setShareDocUrl] = useState("");
-  const [shareDocProvider, setShareDocProvider] = useState<"GOOGLE_DRIVE" | "ONEDRIVE" | "DROPBOX" | "SHARE_URL">("GOOGLE_DRIVE");
+  const [shareDocProvider, setShareDocProvider] = useState<
+    "VPS_SERVER" | "GOOGLE_DRIVE" | "ONEDRIVE" | "DROPBOX" | "SHARE_URL"
+  >("VPS_SERVER");
+  const [byosDirectFiles, setByosDirectFiles] = useState<FileList | null>(null);
   const [gstLookupInput, setGstLookupInput] = useState("");
   const [gstLookupResult, setGstLookupResult] = useState<Record<string, unknown> | null>(null);
   const [gstinInlineNote, setGstinInlineNote] = useState<{ ok: boolean; text: string } | null>(null);
@@ -319,16 +370,32 @@ export function SapErpApp({ initialData, initialSealedVouchers }: Props) {
   const [lastS3Url, setLastS3Url] = useState<string | null>(null);
   const [aiModelsInfo, setAiModelsInfo] = useState<{
     enabledCount: number;
-    totalModels: number;
+    totalModels?: number;
+    ollamaOk?: boolean;
+    ollamaBaseUrl?: string;
+    defaultModel?: string;
+    models?: Array<{ id: string; name?: string; provider?: string }>;
     billingWarning?: string;
     recoveryUrl?: string;
   } | null>(null);
+  const [aiModelId, setAiModelId] = useState<string>("gemma4:e4b");
   const [aiPrompt, setAiPrompt] = useState("Suggest GST classification & accounting entry for freight charges on a B2B invoice.");
   const [aiAnswer, setAiAnswer] = useState<string | null>(null);
+  const [aiResponseMeta, setAiResponseMeta] = useState<{
+    modelUsed?: string;
+    providerUsed?: string;
+    latencyMs?: number;
+    failoverTrace?: string[];
+  } | null>(null);
   const [showGatewaySearch, setShowGatewaySearch] = useState(false);
   const [gatewayQuery, setGatewayQuery] = useState("");
   const [showEditLogModal, setShowEditLogModal] = useState(false);
   const [editLogTargetVoucher, setEditLogTargetVoucher] = useState<Voucher | null>(null);
+  const [bulkXmlFile, setBulkXmlFile] = useState<File | null>(null);
+  const [bulkXmlTargetEntityId, setBulkXmlTargetEntityId] = useState<string>("");
+  const [bulkXmlMergeGodowns, setBulkXmlMergeGodowns] = useState(true);
+  const [bulkXmlBusy, setBulkXmlBusy] = useState(false);
+  const [bulkXmlSummary, setBulkXmlSummary] = useState<Record<string, unknown> | null>(null);
 
   const entities = useMemo(() => data.workspace?.entities ?? [], [data.workspace]);
   const entityMap = useMemo(() => new Map(entities.map((e) => [e.id, e])), [entities]);
@@ -344,14 +411,21 @@ export function SapErpApp({ initialData, initialSealedVouchers }: Props) {
 
   useEffect(() => {
     if (entities.length > 0 && !entities.some((e) => e.id === voucherEntityId)) {
-      setVoucherEntityId(entities[0].id);
+      const nextId = entities[0].id;
+      queueMicrotask(() => setVoucherEntityId(nextId));
     }
   }, [entities, voucherEntityId]);
 
   useEffect(() => {
     if (entityAccounts.length >= 2) {
-      if (!entityAccounts.some((a) => a.id === debitAccountId)) setDebitAccountId(entityAccounts[0].id);
-      if (!entityAccounts.some((a) => a.id === creditAccountId)) setCreditAccountId(entityAccounts[1].id);
+      const nextDr = !entityAccounts.some((a) => a.id === debitAccountId) ? entityAccounts[0].id : null;
+      const nextCr = !entityAccounts.some((a) => a.id === creditAccountId) ? entityAccounts[1].id : null;
+      if (nextDr || nextCr) {
+        queueMicrotask(() => {
+          if (nextDr) setDebitAccountId(nextDr);
+          if (nextCr) setCreditAccountId(nextCr);
+        });
+      }
     }
   }, [entityAccounts, debitAccountId, creditAccountId]);
 
@@ -399,7 +473,12 @@ export function SapErpApp({ initialData, initialSealedVouchers }: Props) {
     }
     fetch("/api/ai/assist")
       .then((r) => (r.ok ? r.json() : null))
-      .then((a) => a && setAiModelsInfo(a))
+      .then((a) => {
+        if (a) {
+          setAiModelsInfo(a);
+          if (a.defaultModel) setAiModelId(a.defaultModel);
+        }
+      })
       .catch(() => {});
   }, [data.activeTenant?.id]);
 
@@ -544,9 +623,14 @@ export function SapErpApp({ initialData, initialSealedVouchers }: Props) {
           address: firstAddress,
           pincode: firstPincode,
           isGstRegistered: firstBranchGst,
-          enableTds: true,
-          enableTcs: false,
-          gstin: firstGstin,
+          enableTds: firstFeatures.tds,
+          enableTcs: firstFeatures.tcs,
+          legalConstitution: firstConstitution,
+          selectedFeatures: {
+            ...firstFeatures,
+            editLog: requiresMandatoryEditLog(firstConstitution) ? true : true,
+          },
+          gstin: firstBranchGst ? firstGstin : "",
           booksBeginningFrom: firstBooksFrom || firstFyStart,
           financialYearStart: firstFyStart,
           financialYearEnd: firstFyEnd,
@@ -579,7 +663,7 @@ export function SapErpApp({ initialData, initialSealedVouchers }: Props) {
     const cleanGstin = gstinVal.trim().toUpperCase();
     if (!cleanGstin) return;
     if (cleanGstin.length >= 12) setOrgPan(cleanGstin.slice(2, 12));
-    setFirstBranchGst(true);
+    setFirstBranchGst(false);
     setBusy(true);
     setErrorBanner(null);
     setGstinInlineNote(null);
@@ -631,7 +715,7 @@ export function SapErpApp({ initialData, initialSealedVouchers }: Props) {
   ) {
     const cleanGstin = gstinVal.trim().toUpperCase();
     if (!cleanGstin) return;
-    setNewIsGst(true);
+    setNewIsGst(false);
     setBusy(true);
     setErrorBanner(null);
     setGstinInlineNote(null);
@@ -690,8 +774,15 @@ export function SapErpApp({ initialData, initialSealedVouchers }: Props) {
           address: newCoAddress,
           pincode: newCoPincode,
           isGstRegistered: newIsGst,
-          gstin: newGstin,
-          tanNumber: newTan,
+          enableTds: newModules.tds,
+          enableTcs: newModules.tcs,
+          legalConstitution: newConstitution,
+          selectedFeatures: {
+            ...newModules,
+            editLog: requiresMandatoryEditLog(newConstitution) ? true : true,
+          },
+          gstin: newIsGst ? newGstin : "",
+          tanNumber: newModules.tds ? newTan : "",
           booksBeginningFrom: newCoBooksFrom || newCoFyStart,
           financialYearStart: newCoFyStart,
           financialYearEnd: newCoFyEnd,
@@ -927,8 +1018,13 @@ export function SapErpApp({ initialData, initialSealedVouchers }: Props) {
     }
   }
 
-  async function handleConnectByos(provider: "GOOGLE_DRIVE" | "ONEDRIVE" | "DROPBOX") {
+  async function handleConnectByos(provider: "GOOGLE_DRIVE" | "ONEDRIVE" | "DROPBOX" | "VPS_SERVER") {
     if (!data.activeTenant) return;
+    if (provider === "VPS_SERVER") {
+      setShareDocProvider("VPS_SERVER");
+      setStatusBanner("VPS Server Storage is always active — upload Sales/Purchase/JV files directly below.");
+      return;
+    }
     const res = await fetch("/api/byos/connections", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
@@ -936,7 +1032,7 @@ export function SapErpApp({ initialData, initialSealedVouchers }: Props) {
     });
     const json = await res.json();
     if (json.authUrl) {
-      window.location.href = json.authUrl;
+      window.location.assign(json.authUrl);
     } else {
       await fetch("/api/byos/connections", {
         method: "POST",
@@ -955,23 +1051,39 @@ export function SapErpApp({ initialData, initialSealedVouchers }: Props) {
 
   async function handleAttachToSelected(e: React.FormEvent) {
     e.preventDefault();
-    if (!data.activeTenant || !selectedVoucher || !shareDocName || !shareDocUrl) return;
+    if (!data.activeTenant || !selectedVoucher) return;
+    const hasFiles = Boolean(byosDirectFiles && byosDirectFiles.length > 0 && shareDocProvider !== "SHARE_URL");
+    if (!hasFiles && (!shareDocName || !shareDocUrl)) return;
     setBusy(true);
     try {
-      const res = await fetch("/api/byos/attach", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          tenantId: data.activeTenant.id,
-          entityId: selectedVoucher.entity_id,
-          voucherId: selectedVoucher.id,
-          attachments: [{ provider: shareDocProvider, fileName: shareDocName, webViewLink: shareDocUrl }],
-        }),
-      });
-      if (!res.ok) throw new Error("Failed to attach link");
-      setShareDocName("");
-      setShareDocUrl("");
-      setStatusBanner(`Attached Drive link to ${selectedVoucher.voucher_number}`);
+      if (hasFiles && byosDirectFiles) {
+        const fd = new FormData();
+        fd.set("tenantId", data.activeTenant.id);
+        fd.set("entityId", selectedVoucher.entity_id);
+        fd.set("voucherId", selectedVoucher.id);
+        fd.set("provider", shareDocProvider);
+        Array.from(byosDirectFiles).forEach((f) => fd.append("files", f));
+        const res = await fetch("/api/byos/attach", { method: "POST", body: fd });
+        const err = res.ok ? null : await res.json().catch(() => ({}));
+        if (!res.ok) throw new Error(typeof err?.error === "string" ? err.error : "Upload failed");
+        setByosDirectFiles(null);
+        setStatusBanner(`Uploaded file(s) to ${shareDocProvider} for ${selectedVoucher.voucher_number}`);
+      } else {
+        const res = await fetch("/api/byos/attach", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            tenantId: data.activeTenant.id,
+            entityId: selectedVoucher.entity_id,
+            voucherId: selectedVoucher.id,
+            attachments: [{ provider: shareDocProvider, fileName: shareDocName, webViewLink: shareDocUrl }],
+          }),
+        });
+        if (!res.ok) throw new Error("Failed to attach link");
+        setShareDocName("");
+        setShareDocUrl("");
+        setStatusBanner(`Attached ${shareDocProvider} link to ${selectedVoucher.voucher_number}`);
+      }
       await reloadWorkspace();
     } catch (err) {
       setErrorBanner(err instanceof Error ? err.message : "Attach failed");
@@ -1059,14 +1171,27 @@ export function SapErpApp({ initialData, initialSealedVouchers }: Props) {
     e.preventDefault();
     setBusy(true);
     setAiAnswer(null);
+    setAiResponseMeta(null);
     try {
+      const excSummary = data.financials?.exceptions?.exceptionSummary;
+      const contextSummary = excSummary
+        ? `Live ERP Exceptions: Total=${excSummary.totalExceptions}, 180d Overdue Bills=${excSummary.gst180DayBreachedCount}, ITC Risk Rs=${excSummary.itcReversalRisk180DaysInr}, Income Tax Risks=${excSummary.incomeTaxRiskCount}, GST Risks=${excSummary.gstComplianceRiskCount}`
+        : undefined;
       const res = await fetch("/api/ai/assist", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ prompt: aiPrompt }),
+        body: JSON.stringify({ prompt: aiPrompt, modelId: aiModelId, contextSummary }),
       });
       const json = await res.json();
       setAiAnswer(json.ok ? json.answer : `AI notice: ${json.error}`);
+      if (json.ok) {
+        setAiResponseMeta({
+          modelUsed: json.modelUsed,
+          providerUsed: json.providerUsed,
+          latencyMs: json.latencyMs,
+          failoverTrace: json.failoverTrace,
+        });
+      }
     } finally {
       setBusy(false);
     }
@@ -1085,6 +1210,7 @@ export function SapErpApp({ initialData, initialSealedVouchers }: Props) {
       form3cdAudit: list.some((f) => f.form3cdAudit),
       editLog: list.some((f) => f.editLog),
       payroll: list.some((f) => f.payroll),
+      orderProcessing: list.some((f) => f.orderProcessing),
       manufacturing: list.some(
         (f) => f.manufacturing || f.bom || f.jobWork || f.batchTracking || f.costingTracking || f.budgetControl
       ),
@@ -1124,7 +1250,7 @@ export function SapErpApp({ initialData, initialSealedVouchers }: Props) {
       title: "FINANCIALS, REGISTERS & TAX",
       items: [
         { id: "financials", label: "Financials & Cash Flow", icon: TrendingUp },
-        { id: "registers", label: "All Registers (P/S/JV/CN/DN)", icon: ClipboardList },
+        { id: "registers", label: "All 15 Registers & Orders", icon: ClipboardList },
         { id: "stock_costing", label: "Stock Analysis & Costing", icon: Activity },
         { id: "accounting", label: "Additional Ledgers & JV", icon: BookOpen },
         { id: "master_ledger", label: "Master Combined Ledger", icon: Layers },
@@ -1239,6 +1365,194 @@ export function SapErpApp({ initialData, initialSealedVouchers }: Props) {
               </div>
             )}
             <form onSubmit={handleCreateTenant} className="mt-5 grid grid-cols-1 gap-4 sm:grid-cols-2 text-xs text-slate-900">
+              {/* Step 1: Always Ask GST Registration Status First */}
+              <div className="sm:col-span-2 rounded-xl border border-indigo-200 bg-indigo-50/60 p-3.5 space-y-2.5">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <label className="font-bold text-slate-800 text-xs">
+                    Step 1: Do you have a GST Registration? (क्या इस कंपनी के पास GST नंबर है?)
+                  </label>
+                  <div className="flex gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setFirstBranchGst(false);
+                        setFirstGstin("");
+                        setGstinInlineNote(null);
+                      }}
+                      className={`rounded-lg px-3 py-1.5 font-semibold border transition ${
+                        !firstBranchGst
+                          ? "bg-slate-900 text-white border-slate-900 shadow-sm"
+                          : "bg-white text-slate-700 border-slate-300 hover:bg-slate-50"
+                      }`}
+                    >
+                      No — Non-GST Business
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setFirstBranchGst(true)}
+                      className={`rounded-lg px-3 py-1.5 font-semibold border transition ${
+                        firstBranchGst
+                          ? "bg-[#4c3cce] text-white border-[#4c3cce] shadow-sm"
+                          : "bg-white text-slate-700 border-slate-300 hover:bg-slate-50"
+                      }`}
+                    >
+                      Yes — Have GSTIN (Auto-Prefill)
+                    </button>
+                  </div>
+                </div>
+                {/* Constitution + Modular Opt-In Architecture */}
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 pt-2 border-t border-indigo-200/70">
+                  <div>
+                    <label className="block font-semibold text-slate-700 mb-1">
+                      Entity Constitution (Legal Structure)
+                    </label>
+                    <select
+                      value={firstConstitution}
+                      onChange={(e) => {
+                        const c = e.target.value as LegalConstitutionType;
+                        setFirstConstitution(c);
+                        if (requiresMandatoryEditLog(c)) {
+                          setFirstFeatures((p) => ({ ...p, indAsStandards: true, financialAccountingAdvanced: true }));
+                        }
+                      }}
+                      className="w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 font-semibold text-slate-900"
+                    >
+                      <option value="PROPRIETORSHIP">Sole Proprietorship / MSME</option>
+                      <option value="PARTNERSHIP">Partnership Firm</option>
+                      <option value="LLP">LLP (Limited Liability Partnership — Edit Log Mandatory)</option>
+                      <option value="PRIVATE_LIMITED">Private Limited (Pvt Ltd — Edit Log Mandatory)</option>
+                      <option value="PUBLIC_LIMITED">Public Limited Co (Edit Log Mandatory)</option>
+                      <option value="OPC">One Person Company (OPC — Edit Log Mandatory)</option>
+                    </select>
+                  </div>
+                  <div className="flex items-end">
+                    <div
+                      className={`w-full rounded-lg border px-2.5 py-1.5 text-[11px] font-semibold ${
+                        requiresMandatoryEditLog(firstConstitution)
+                          ? "bg-amber-50 border-amber-300 text-amber-900"
+                          : "bg-emerald-50 border-emerald-200 text-emerald-800"
+                      }`}
+                    >
+                      {requiresMandatoryEditLog(firstConstitution)
+                        ? "🔒 MCA Rule 11(g) Audit Trail / Edit Log: MANDATORY & LOCKED ON for Companies / LLPs"
+                        : "✓ Basic Statutory Books Active (Advanced modules opt-in below, toggle anytime in F11)"}
+                    </div>
+                  </div>
+                </div>
+                <div className="pt-1">
+                  <div className="text-[11px] font-semibold text-slate-600 mb-1.5">
+                    Select Modules to Enable Right Now (Can toggle ON/OFF anytime later):
+                  </div>
+                  <div className="flex flex-wrap gap-2 text-[11px]">
+                    {(
+                      [
+                        ["inventory", "Inventory & Godowns"],
+                        ["costingTracking", "Cost Accounting & Variances"],
+                        ["financialAccountingAdvanced", "Financial Accounting (Ratios & Sched III)"],
+                        ["indAsStandards", "Ind AS / IAS / IFRS Standards"],
+                        ["tds", "TDS Compliance"],
+                        ["tcs", "TCS"],
+                        ["importExport", "Import/Export & Forex"],
+                        ["payroll", "Payroll & HR"],
+                        ["manufacturing", "Manufacturing BOM"],
+                        ["orderProcessing", "Purchase & Sales Orders (Optional)"],
+                      ] as Array<[keyof typeof firstFeatures, string]>
+                    ).map(([k, lbl]) => (
+                      <label
+                        key={k}
+                        className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1 cursor-pointer font-medium ${
+                          firstFeatures[k]
+                            ? "bg-white border-[#4c3cce] text-[#4c3cce] shadow-xs"
+                            : "bg-slate-50 border-slate-200 text-slate-600"
+                        }`}
+                      >
+                        <input
+                          type="checkbox"
+                          checked={firstFeatures[k]}
+                          onChange={(e) => setFirstFeatures((p) => ({ ...p, [k]: e.target.checked }))}
+                        />
+                        {lbl}
+                      </label>
+                    ))}
+                  </div>
+                </div>
+                {firstBranchGst && (
+                  <div className="space-y-1.5 pt-2 border-t border-indigo-200/70">
+                    <label className="block font-semibold text-slate-700">
+                      Enter GSTIN to Auto-Prefill Company Details (Trade Name, Legal Name, PAN, Address &amp; PIN)
+                    </label>
+                    <div className="flex flex-wrap items-start gap-2">
+                      <div className="flex-1 min-w-[200px]">
+                        <GstSmartInput
+                          value={firstGstin}
+                          onChange={(val, meta) => {
+                            setFirstGstin(val);
+                            if (meta?.pan && !orgPan) setOrgPan(meta.pan);
+                            if (meta?.stateName && !firstBranchName) setFirstBranchName(meta.stateName);
+                            if (val.length === 15) {
+                              void handleAutoFetchGstinForOnboarding(val, "local");
+                            }
+                          }}
+                          placeholder="Enter 15-digit GSTIN (e.g. 07ABCDE1234F1Z5)"
+                          className="w-full rounded-lg border border-indigo-300 bg-white px-3 py-2 text-sm font-semibold uppercase font-mono text-slate-900"
+                        />
+                      </div>
+                      <button
+                        type="button"
+                        disabled={busy}
+                        onClick={() => handleAutoFetchGstinForOnboarding(firstGstin, "local")}
+                        className="rounded-lg border border-[#4c3cce]/30 bg-white px-3.5 py-2 font-semibold text-[#4c3cce] hover:bg-indigo-100"
+                        title="Free DB Cache + PAN/State Agent (₹0 API cost)"
+                      >
+                        Auto-Fetch
+                      </button>
+                      <button
+                        type="button"
+                        disabled={busy}
+                        onClick={() => handleAutoFetchGstinForOnboarding(firstGstin, "api")}
+                        className="rounded-lg bg-[#4c3cce] px-3.5 py-2 font-semibold text-white hover:bg-[#3f31b8]"
+                        title="Fetch live Trade Name, Proprietor, Address & PIN using GSTIN API"
+                      >
+                        Live GST API
+                      </button>
+                    </div>
+                    {gstinInlineNote && (
+                      <div
+                        className={`rounded-lg border px-2.5 py-1.5 text-[11px] flex flex-wrap items-center justify-between gap-2 ${
+                          gstinInlineNote.ok
+                            ? "bg-emerald-50 border-emerald-200 text-emerald-800"
+                            : "bg-rose-50 border-rose-200 text-rose-700"
+                        }`}
+                      >
+                        <span>{gstinInlineNote.text}</span>
+                        <a
+                          href="https://services.gst.gov.in/services/searchtp"
+                          target="_blank"
+                          rel="noreferrer"
+                          className="underline font-semibold text-[#4c3cce]"
+                        >
+                          GST Portal Check ↗
+                        </a>
+                      </div>
+                    )}
+                    <GstSmartPasteBox
+                      gstin={firstGstin}
+                      compact
+                      onParsed={(p) => {
+                        if (p.gstin) setFirstGstin(p.gstin);
+                        if (p.tradeName) setOrgName(p.tradeName);
+                        if (p.legalName) setOrgLegalName(p.legalName);
+                        if (p.pan) setOrgPan(p.pan);
+                        if (p.stateName) setFirstBranchName(p.stateName);
+                        if (p.address) setFirstAddress(p.address);
+                        if (p.pincode) setFirstPincode(p.pincode);
+                      }}
+                      onStatus={setStatusBanner}
+                    />
+                  </div>
+                )}
+              </div>
+
               <div className="sm:col-span-2">
                 <label className="block font-semibold text-slate-700 mb-1">
                   Business / Company Name (Trade Name) *
@@ -1279,7 +1593,7 @@ export function SapErpApp({ initialData, initialSealedVouchers }: Props) {
                   className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm font-mono font-semibold uppercase text-slate-900"
                 />
               </div>
-              <div>
+              <div className="sm:col-span-2">
                 <label className="block font-semibold text-slate-700 mb-1">Branch / State Location</label>
                 <input
                   value={firstBranchName}
@@ -1287,17 +1601,6 @@ export function SapErpApp({ initialData, initialSealedVouchers }: Props) {
                   placeholder="Main Business / Delhi"
                   className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm font-medium text-slate-900"
                 />
-              </div>
-              <div>
-                <label className="block font-semibold text-slate-700 mb-1">GST Registration</label>
-                <select
-                  value={firstBranchGst ? "YES" : "NO"}
-                  onChange={(e) => setFirstBranchGst(e.target.value === "YES")}
-                  className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm font-semibold text-slate-900"
-                >
-                  <option value="YES">GST Registered</option>
-                  <option value="NO">Non-GST Business</option>
-                </select>
               </div>
               <div className="sm:col-span-2 grid grid-cols-1 sm:grid-cols-3 gap-2">
                 <div className="sm:col-span-2">
@@ -1415,81 +1718,6 @@ export function SapErpApp({ initialData, initialSealedVouchers }: Props) {
                   />
                 </div>
               </div>
-              {firstBranchGst && (
-                <div className="sm:col-span-2 space-y-1.5">
-                  <label className="block font-semibold text-slate-700">
-                    GSTIN (Auto-Fetch uses Free Cache/Agent • API Key pulls live from GSTIN API)
-                  </label>
-                  <div className="flex flex-wrap items-start gap-2">
-                    <div className="flex-1 min-w-[200px]">
-                      <GstSmartInput
-                        value={firstGstin}
-                        onChange={(val, meta) => {
-                          setFirstGstin(val);
-                          if (meta?.pan && !orgPan) setOrgPan(meta.pan);
-                          if (meta?.stateName && !firstBranchName) setFirstBranchName(meta.stateName);
-                          if (val.length === 15) {
-                            void handleAutoFetchGstinForOnboarding(val, "local");
-                          }
-                        }}
-                        placeholder="Enter State+PAN (e.g. 07AKMPS7282C -> auto 1Z/2Z+Check)"
-                        className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm font-semibold uppercase font-mono text-slate-900"
-                      />
-                    </div>
-                    <button
-                      type="button"
-                      disabled={busy}
-                      onClick={() => handleAutoFetchGstinForOnboarding(firstGstin, "local")}
-                      className="rounded-lg border border-[#4c3cce]/30 bg-indigo-50 px-3.5 py-2 font-semibold text-[#4c3cce] hover:bg-indigo-100"
-                      title="Free DB Cache + PAN/State Agent (₹0 API cost)"
-                    >
-                      Auto-Fetch
-                    </button>
-                    <button
-                      type="button"
-                      disabled={busy}
-                      onClick={() => handleAutoFetchGstinForOnboarding(firstGstin, "api")}
-                      className="rounded-lg bg-[#4c3cce] px-3.5 py-2 font-semibold text-white hover:bg-[#3f31b8]"
-                      title="Fetch live Trade Name, Proprietor, Address & PIN using GSTIN_API_KEY"
-                    >
-                      API Key
-                    </button>
-                  </div>
-                  {gstinInlineNote && (
-                    <div
-                      className={`rounded-lg border px-2.5 py-1.5 text-[11px] flex flex-wrap items-center justify-between gap-2 ${
-                        gstinInlineNote.ok
-                          ? "bg-emerald-50 border-emerald-200 text-emerald-800"
-                          : "bg-rose-50 border-rose-200 text-rose-700"
-                      }`}
-                    >
-                      <span>{gstinInlineNote.text}</span>
-                      <a
-                        href="https://services.gst.gov.in/services/searchtp"
-                        target="_blank"
-                        rel="noreferrer"
-                        className="underline font-semibold text-[#4c3cce]"
-                      >
-                        GST Portal Check ↗
-                      </a>
-                    </div>
-                  )}
-                  <GstSmartPasteBox
-                    gstin={firstGstin}
-                    compact
-                    onParsed={(p) => {
-                      if (p.gstin) setFirstGstin(p.gstin);
-                      if (p.tradeName) setOrgName(p.tradeName);
-                      if (p.legalName) setOrgLegalName(p.legalName);
-                      if (p.pan) setOrgPan(p.pan);
-                      if (p.stateName) setFirstBranchName(p.stateName);
-                      if (p.address) setFirstAddress(p.address);
-                      if (p.pincode) setFirstPincode(p.pincode);
-                    }}
-                    onStatus={setStatusBanner}
-                  />
-                </div>
-              )}
               <div className="sm:col-span-2">
                 <button
                   disabled={busy}
@@ -1585,6 +1813,23 @@ export function SapErpApp({ initialData, initialSealedVouchers }: Props) {
                 const Icon = item.icon;
                 const active = activeTab === item.id;
                 const subMenus: Record<string, Array<{ key: string; label: string; run: () => void; activeSub: boolean }>> = {
+                  registers: [
+                    { key: "all", label: "Day Book (All)", run: () => setRegSubSection("all"), activeSub: regSubSection === "all" },
+                    { key: "purchase", label: "Purchase Register", run: () => setRegSubSection("purchase"), activeSub: regSubSection === "purchase" },
+                    { key: "sales", label: "Sales Register", run: () => setRegSubSection("sales"), activeSub: regSubSection === "sales" },
+                    { key: "journal", label: "Journal Register", run: () => setRegSubSection("journal"), activeSub: regSubSection === "journal" },
+                    { key: "payment", label: "Payment Register", run: () => setRegSubSection("payment"), activeSub: regSubSection === "payment" },
+                    { key: "receipt", label: "Receipt Register", run: () => setRegSubSection("receipt"), activeSub: regSubSection === "receipt" },
+                    { key: "contra", label: "Contra Register", run: () => setRegSubSection("contra"), activeSub: regSubSection === "contra" },
+                    { key: "credit_note", label: "Credit Note Register", run: () => setRegSubSection("credit_note"), activeSub: regSubSection === "credit_note" },
+                    { key: "debit_note", label: "Debit Note Register", run: () => setRegSubSection("debit_note"), activeSub: regSubSection === "debit_note" },
+                    { key: "stock_journal", label: "Stock Journal", run: () => setRegSubSection("stock_journal"), activeSub: regSubSection === "stock_journal" },
+                    { key: "manufacturing", label: "Manufacturing Register", run: () => setRegSubSection("manufacturing"), activeSub: regSubSection === "manufacturing" },
+                    { key: "physical_stock", label: "Physical Stock Verification", run: () => setRegSubSection("physical_stock"), activeSub: regSubSection === "physical_stock" },
+                    { key: "purchase_order", label: "Purchase Order (Optional)", run: () => setRegSubSection("purchase_order"), activeSub: regSubSection === "purchase_order" },
+                    { key: "sales_order", label: "Sales Order (Optional)", run: () => setRegSubSection("sales_order"), activeSub: regSubSection === "sales_order" },
+                    { key: "stock", label: "Stock Register", run: () => setRegSubSection("stock"), activeSub: regSubSection === "stock" },
+                  ],
                   gst: [
                     { key: "returns", label: "Return Filing (M / Q / Annual / IMS)", run: () => setGstSubSection("returns"), activeSub: gstSubSection === "returns" },
                     { key: "reconciliation", label: "GST Reconciliation (Returns & Ledgers)", run: () => setGstSubSection("reconciliation" as const), activeSub: gstSubSection === "reconciliation" || gstSubSection === "ledgers" },
@@ -2889,6 +3134,10 @@ export function SapErpApp({ initialData, initialSealedVouchers }: Props) {
                   entities={entities}
                   items={data.workspace?.inventoryItems ?? []}
                   movements={data.workspace?.inventoryMovements ?? []}
+                  unitMasters={data.workspace?.unitMasters ?? []}
+                  godowns={data.workspace?.godowns ?? []}
+                  stockGroups={data.workspace?.stockGroups ?? []}
+                  totalItemsCount={data.workspace?.totalItemsCount}
                   companyBooksStart={
                     currentVoucherEntity?.books_beginning_from ||
                     data.activeTenant.books_beginning_from ||
@@ -2958,6 +3207,7 @@ export function SapErpApp({ initialData, initialSealedVouchers }: Props) {
           {(activeTab === "financials" || activeTab === "registers" || activeTab === "stock_costing") && (
             <FinancialsAndRegistersPanel
               mode={activeTab}
+              tenantId={data.activeTenant.id}
               entities={entities}
               selectedEntityId={selectedEntityId}
               onSelectEntityId={(id) => {
@@ -2965,6 +3215,7 @@ export function SapErpApp({ initialData, initialSealedVouchers }: Props) {
                 void reloadWorkspace(data.activeTenant?.id, id);
               }}
               vouchers={data.workspace?.vouchers ?? []}
+              totalVouchersCount={data.workspace?.totalVouchersCount}
               accounts={data.workspace?.chartOfAccounts ?? []}
               items={data.workspace?.inventoryItems ?? []}
               movements={data.workspace?.inventoryMovements ?? []}
@@ -2973,6 +3224,14 @@ export function SapErpApp({ initialData, initialSealedVouchers }: Props) {
               expenses={data.financials?.pnl?.expenses ?? 0}
               cashClosing={data.financials?.cashFlow?.netCashClosing ?? 0}
               editLogEnabled={tenantModuleSummary.editLog}
+              activeRegTab={regSubSection}
+              onChangeRegTab={setRegSubSection}
+              orderProcessingEnabled={tenantModuleSummary.orderProcessing}
+              onCreatedVoucher={() => {
+                if (data.activeTenant) {
+                  void reloadWorkspace(data.activeTenant.id, selectedEntityId);
+                }
+              }}
             />
           )}
 
@@ -3009,6 +3268,131 @@ export function SapErpApp({ initialData, initialSealedVouchers }: Props) {
                 </div>
 
                 <form onSubmit={handleCreateEntity} className="grid grid-cols-1 sm:grid-cols-3 gap-3 text-xs border-t border-slate-100 pt-4 text-slate-900">
+                  <div className="sm:col-span-3 rounded-xl border border-indigo-200 bg-indigo-50/50 p-3 flex flex-wrap items-center justify-between gap-2">
+                    <span className="font-bold text-slate-800">
+                      Step 1: Does this company/branch have GST registration?
+                    </span>
+                    <div className="flex gap-1.5">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setNewIsGst(false);
+                          setNewGstin("");
+                          setGstinInlineNote(null);
+                        }}
+                        className={`rounded-lg px-3 py-1.5 font-semibold border transition ${
+                          !newIsGst
+                            ? "bg-slate-900 text-white border-slate-900"
+                            : "bg-white text-slate-700 border-slate-300"
+                        }`}
+                      >
+                        No — Non-GST Company
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setNewIsGst(true)}
+                        className={`rounded-lg px-3 py-1.5 font-semibold border transition ${
+                          newIsGst
+                            ? "bg-[#4c3cce] text-white border-[#4c3cce]"
+                            : "bg-white text-slate-700 border-slate-300"
+                        }`}
+                      >
+                        Yes — Have GSTIN (Auto-Prefill)
+                      </button>
+                    </div>
+                    <div className="w-full pt-2 border-t border-indigo-200/70 grid grid-cols-1 sm:grid-cols-2 gap-2">
+                      <select
+                        value={newConstitution}
+                        onChange={(e) => setNewConstitution(e.target.value as LegalConstitutionType)}
+                        className="rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 font-semibold text-slate-900"
+                      >
+                        <option value="PROPRIETORSHIP">Sole Proprietorship / MSME</option>
+                        <option value="PARTNERSHIP">Partnership Firm</option>
+                        <option value="LLP">LLP (Mandatory Edit Log ✓)</option>
+                        <option value="PRIVATE_LIMITED">Private Limited (Mandatory Edit Log ✓)</option>
+                        <option value="PUBLIC_LIMITED">Public Limited (Mandatory Edit Log ✓)</option>
+                        <option value="OPC">One Person Company (Mandatory Edit Log ✓)</option>
+                      </select>
+                      <div className="flex flex-wrap gap-1.5">
+                        {(
+                          [
+                            ["inventory", "Inventory"],
+                            ["costingTracking", "Costing"],
+                            ["indAsStandards", "Ind AS"],
+                            ["tds", "TDS"],
+                            ["importExport", "Import/FX"],
+                            ["payroll", "Payroll"],
+                            ["orderProcessing", "PO/SO Optional"],
+                          ] as Array<[keyof typeof newModules, string]>
+                        ).map(([k, lbl]) => (
+                          <label key={k} className="inline-flex items-center gap-1 rounded border border-slate-300 bg-white px-2 py-0.5 text-[11px] font-medium cursor-pointer">
+                            <input
+                              type="checkbox"
+                              checked={newModules[k]}
+                              onChange={(e) => setNewModules((p) => ({ ...p, [k]: e.target.checked }))}
+                            />
+                            {lbl}
+                          </label>
+                        ))}
+                      </div>
+                    </div>
+                  </div>
+                  {newIsGst && (
+                    <div className="sm:col-span-3 space-y-1.5 rounded-lg border border-indigo-200 bg-white p-2.5">
+                      <div className="flex flex-wrap items-start gap-2">
+                        <div className="flex-1 min-w-[240px]">
+                          <GstSmartInput
+                            value={newGstin}
+                            knownParties={data.workspace?.partyProfiles ?? []}
+                            onChange={(val, meta) => {
+                              setNewGstin(val);
+                              if (meta?.stateName && !newBranchName) setNewBranchName(meta.stateName);
+                              if (val.length === 15) {
+                                void handleAutoFetchGstinForNewEntity(val, "local");
+                              }
+                            }}
+                            placeholder="Enter GSTIN to Auto-Prefill Company Details"
+                            className="w-full rounded-lg border border-indigo-300 bg-white px-3 py-2 font-mono font-semibold uppercase text-slate-900 text-xs"
+                          />
+                        </div>
+                        <button
+                          type="button"
+                          disabled={busy}
+                          onClick={() => handleAutoFetchGstinForNewEntity(newGstin, "local")}
+                          className="rounded-lg border border-[#4c3cce]/30 bg-indigo-50 px-3.5 py-2 font-semibold text-[#4c3cce] hover:bg-indigo-100"
+                        >
+                          Auto-Fetch
+                        </button>
+                        <button
+                          type="button"
+                          disabled={busy}
+                          onClick={() => handleAutoFetchGstinForNewEntity(newGstin, "api")}
+                          className="rounded-lg bg-[#4c3cce] px-3.5 py-2 font-semibold text-white hover:bg-[#3f31b8]"
+                        >
+                          Live GST API
+                        </button>
+                      </div>
+                      {gstinInlineNote && (
+                        <div
+                          className={`rounded-lg border px-2.5 py-1.5 text-[11px] flex flex-wrap items-center justify-between gap-2 ${
+                            gstinInlineNote.ok
+                              ? "bg-emerald-50 border-emerald-200 text-emerald-800"
+                              : "bg-rose-50 border-rose-200 text-rose-700"
+                          }`}
+                        >
+                          <span>{gstinInlineNote.text}</span>
+                          <a
+                            href="https://services.gst.gov.in/services/searchtp"
+                            target="_blank"
+                            rel="noreferrer"
+                            className="underline font-semibold text-[#4c3cce]"
+                          >
+                            GST Portal Check ↗
+                          </a>
+                        </div>
+                      )}
+                    </div>
+                  )}
                   <input
                     required
                     value={newCoCode}
@@ -3035,88 +3419,13 @@ export function SapErpApp({ initialData, initialSealedVouchers }: Props) {
                     placeholder="Location / State"
                     className="rounded-lg border border-slate-300 bg-white px-3 py-2 text-slate-900"
                   />
-                  <select
-                    value={newIsGst ? "YES" : "NO"}
-                    onChange={(e) => setNewIsGst(e.target.value === "YES")}
-                    className="rounded-lg border border-slate-300 bg-white px-3 py-2 font-semibold text-slate-900"
-                  >
-                    <option value="YES">GST Registered Company</option>
-                    <option value="NO">Non-GST Company</option>
-                  </select>
-                  <input
-                    value={newTan}
-                    onChange={(e) => setNewTan(e.target.value.toUpperCase())}
-                    placeholder="TAN (Optional)"
-                    className="rounded-lg border border-slate-300 bg-white px-3 py-2 font-mono uppercase text-slate-900"
-                  />
-                  {newIsGst && (
-                    <div className="sm:col-span-3 space-y-1.5">
-                      <div className="flex flex-wrap items-start gap-2">
-                        <div className="flex-1 min-w-[240px]">
-                          <GstSmartInput
-                            value={newGstin}
-                            knownParties={data.workspace?.partyProfiles ?? []}
-                            onChange={(val, meta) => {
-                              setNewGstin(val);
-                              if (meta?.stateName && !newBranchName) setNewBranchName(meta.stateName);
-                              if (val.length === 15) {
-                                void handleAutoFetchGstinForNewEntity(val, "local");
-                              }
-                            }}
-                            placeholder="GSTIN (Type State+PAN -> auto 1Z/2Z+Check Digit)"
-                            className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 font-mono font-semibold uppercase text-slate-900 text-xs"
-                          />
-                        </div>
-                        <button
-                          type="button"
-                          disabled={busy}
-                          onClick={() => handleAutoFetchGstinForNewEntity(newGstin, "local")}
-                          className="rounded-lg border border-[#4c3cce]/30 bg-indigo-50 px-3.5 py-2 font-semibold text-[#4c3cce] hover:bg-indigo-100"
-                        >
-                          Auto-Fetch
-                        </button>
-                        <button
-                          type="button"
-                          disabled={busy}
-                          onClick={() => handleAutoFetchGstinForNewEntity(newGstin, "api")}
-                          className="rounded-lg bg-[#4c3cce] px-3.5 py-2 font-semibold text-white hover:bg-[#3f31b8]"
-                        >
-                          API Key
-                        </button>
-                      </div>
-                      {gstinInlineNote && (
-                        <div
-                          className={`rounded-lg border px-2.5 py-1.5 text-[11px] flex flex-wrap items-center justify-between gap-2 ${
-                            gstinInlineNote.ok
-                              ? "bg-emerald-50 border-emerald-200 text-emerald-800"
-                              : "bg-rose-50 border-rose-200 text-rose-700"
-                          }`}
-                        >
-                          <span>{gstinInlineNote.text}</span>
-                          <a
-                            href="https://services.gst.gov.in/services/searchtp"
-                            target="_blank"
-                            rel="noreferrer"
-                            className="underline font-semibold text-[#4c3cce]"
-                          >
-                            GST Portal Check ↗
-                          </a>
-                        </div>
-                      )}
-                      <GstSmartPasteBox
-                        gstin={newGstin}
-                        compact
-                        onParsed={(p) => {
-                          if (p.gstin) setNewGstin(p.gstin);
-                          if (p.tradeName) setNewCoName(p.tradeName);
-                          if (p.legalName) setNewCoLegalName(p.legalName);
-                          if (p.stateName) setNewBranchName(p.stateName);
-                          if (p.address) setNewCoAddress(p.address);
-                          if (p.pincode) setNewCoPincode(p.pincode);
-                        }}
-                        onStatus={setStatusBanner}
-                      />
-                    </div>
+                  {newModules.tds && (
+                    <input
+                      value={newTan}
+                      onChange={(e) => setNewTan(e.target.value.toUpperCase())}
+                      placeholder="TAN Number (Since TDS Enabled)"
+                      className="sm:col-span-2 rounded-lg border border-slate-300 bg-white px-3 py-2 font-mono uppercase text-slate-900"
+                    />
                   )}
                   <input
                     value={newCoAddress}
@@ -3485,6 +3794,158 @@ export function SapErpApp({ initialData, initialSealedVouchers }: Props) {
                 </div>
               </div>
 
+              {/* Bulk Tally XML Import/Export & Single-Godown Merge Framework */}
+              {data.activeTenant && (
+                <div className="bg-white border border-indigo-200 rounded-xl p-5 shadow-sm space-y-4">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div>
+                      <h3 className="text-sm font-bold text-slate-900">
+                        Bulk Tally XML Import / Export &amp; Godown Consolidation
+                      </h3>
+                      <p className="text-xs text-slate-500">
+                        Upload any Tally XML / XML.GZ file to dry-run verify or post entries straight into a company PostgreSQL ledger, merge all godowns into a single Main Location, or download TallyPrime-compatible XML.
+                      </p>
+                    </div>
+                    <a
+                      href={`/api/accounting/xml-export?tenantId=${encodeURIComponent(data.activeTenant.id)}${
+                        bulkXmlTargetEntityId || currentVoucherEntity?.id
+                          ? `&entityId=${encodeURIComponent(bulkXmlTargetEntityId || currentVoucherEntity!.id)}`
+                          : ""
+                      }&includeMasters=true`}
+                      className="rounded-lg bg-indigo-700 px-3.5 py-2 text-xs font-semibold text-white hover:bg-indigo-800"
+                    >
+                      Download Complete Tally XML
+                    </a>
+                  </div>
+
+                  <div className="grid grid-cols-1 sm:grid-cols-4 gap-3 items-end text-xs border-t border-slate-100 pt-3">
+                    <div>
+                      <label className="block font-semibold text-slate-700 mb-1">Target Company</label>
+                      <select
+                        value={bulkXmlTargetEntityId || currentVoucherEntity?.id || ""}
+                        onChange={(e) => setBulkXmlTargetEntityId(e.target.value)}
+                        className="w-full rounded-lg border border-slate-300 px-2.5 py-2 font-semibold"
+                      >
+                        {entities.map((ent) => (
+                          <option key={ent.id} value={ent.id}>
+                            {ent.company_code} — {ent.name}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                    <div className="sm:col-span-2">
+                      <label className="block font-semibold text-slate-700 mb-1">Tally XML / .xml.gz File</label>
+                      <input
+                        type="file"
+                        accept=".xml,.gz"
+                        onChange={(e) => setBulkXmlFile(e.target.files?.[0] ?? null)}
+                        className="w-full rounded-lg border border-slate-300 px-2.5 py-1.5 bg-slate-50"
+                      />
+                    </div>
+                    <label className="inline-flex items-center gap-2 rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 font-semibold text-slate-700 cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={bulkXmlMergeGodowns}
+                        onChange={(e) => setBulkXmlMergeGodowns(e.target.checked)}
+                      />
+                      Merge all godowns to 1
+                    </label>
+                  </div>
+
+                  <div className="flex flex-wrap gap-2 text-xs">
+                    {(["dry_run", "import"] as const).map((mode) => (
+                      <button
+                        key={mode}
+                        type="button"
+                        disabled={bulkXmlBusy || !bulkXmlFile}
+                        onClick={async () => {
+                          if (!bulkXmlFile || !data.activeTenant) return;
+                          const targetE = bulkXmlTargetEntityId || currentVoucherEntity?.id;
+                          if (!targetE) return;
+                          setBulkXmlBusy(true);
+                          setErrorBanner(null);
+                          try {
+                            const fd = new FormData();
+                            fd.set("tenantId", data.activeTenant.id);
+                            fd.set("entityId", targetE);
+                            fd.set("mode", mode);
+                            fd.set("mergeGodownsToOne", String(bulkXmlMergeGodowns));
+                            fd.set("file", bulkXmlFile);
+                            const res = await fetch("/api/accounting/xml-import", { method: "POST", body: fd });
+                            const json = await res.json();
+                            if (!res.ok) throw new Error(json.error || "XML import failed");
+                            setBulkXmlSummary(json.summary ?? json);
+                            setStatusBanner(
+                              mode === "dry_run"
+                                ? `XML Dry-Run Verified: ${json.summary?.vouchersTotalCount ?? 0} vouchers, ${json.summary?.imbalancedVouchersCount ?? 0} imbalanced`
+                                : `XML Imported to PostgreSQL: ${json.summary?.vouchersTotalCount ?? 0} vouchers processed!`
+                            );
+                            if (mode === "import") await reloadWorkspace();
+                          } catch (err) {
+                            setErrorBanner(err instanceof Error ? err.message : "XML import error");
+                          } finally {
+                            setBulkXmlBusy(false);
+                          }
+                        }}
+                        className={`rounded-lg px-4 py-2 font-semibold disabled:opacity-50 ${
+                          mode === "dry_run"
+                            ? "border border-[#4c3cce] text-[#4c3cce] bg-indigo-50 hover:bg-indigo-100"
+                            : "bg-[#4c3cce] text-white hover:bg-[#3f31b8]"
+                        }`}
+                      >
+                        {bulkXmlBusy
+                          ? "Processing XML..."
+                          : mode === "dry_run"
+                            ? "1. Verify XML (Dry Run)"
+                            : "2. Import All Entries to Company DB"}
+                      </button>
+                    ))}
+                    <button
+                      type="button"
+                      disabled={bulkXmlBusy}
+                      onClick={async () => {
+                        if (!data.activeTenant) return;
+                        const targetE = bulkXmlTargetEntityId || currentVoucherEntity?.id;
+                        if (!targetE) return;
+                        setBulkXmlBusy(true);
+                        setErrorBanner(null);
+                        try {
+                          const res = await fetch("/api/accounting/godowns", {
+                            method: "POST",
+                            headers: { "Content-Type": "application/json" },
+                            body: JSON.stringify({
+                              kind: "MERGE_GODOWNS",
+                              tenantId: data.activeTenant.id,
+                              entityId: targetE,
+                              name: "Main Location",
+                            }),
+                          });
+                          const json = await res.json();
+                          if (!res.ok) throw new Error(json.error || "Godown merge failed");
+                          setStatusBanner(
+                            `Merged ${json.mergedRemovedCount ?? 0} godown(s) cleanly into single "Main Location".`
+                          );
+                          await reloadWorkspace();
+                        } catch (err) {
+                          setErrorBanner(err instanceof Error ? err.message : "Merge error");
+                        } finally {
+                          setBulkXmlBusy(false);
+                        }
+                      }}
+                      className="rounded-lg border border-teal-600 bg-teal-50 px-4 py-2 font-semibold text-teal-800 hover:bg-teal-100 disabled:opacity-50"
+                    >
+                      Merge All Godowns to &quot;Main Location&quot;
+                    </button>
+                  </div>
+
+                  {bulkXmlSummary && (
+                    <pre className="rounded-lg bg-slate-900 text-emerald-300 p-3 text-[11px] font-mono overflow-x-auto max-h-48">
+                      {JSON.stringify(bulkXmlSummary, null, 2)}
+                    </pre>
+                  )}
+                </div>
+              )}
+
               {/* Staff / Role Access */}
               <div className="bg-white border border-slate-200 rounded-xl p-5 shadow-sm space-y-3">
                 <h3 className="text-sm font-bold text-slate-900">Team Access (RBAC)</h3>
@@ -3532,40 +3993,49 @@ export function SapErpApp({ initialData, initialSealedVouchers }: Props) {
               <div className="bg-white border border-slate-200 rounded-xl p-5 shadow-sm space-y-4">
                 <div>
                   <h2 className="text-base font-bold text-slate-900">
-                    Google Drive &amp; Cloud Document Sync (BYOS)
+                    Google Drive, OneDrive &amp; VPS Server Document Vault (BYOS)
                   </h2>
                   <p className="text-xs text-slate-500">
-                    Connect your Google Drive, OneDrive, or Dropbox so every invoice attachment goes directly to your own cloud folder.
+                    Connect Google Drive / OneDrive / Dropbox OR save Sales, Purchase &amp; Journal attachments directly on your VPS Server.
                   </p>
                 </div>
-                <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+                <div className="grid grid-cols-1 md:grid-cols-4 gap-3">
                   {(
                     [
+                      ["VPS_SERVER", "VPS Server (Local Vault)"],
                       ["GOOGLE_DRIVE", "Google Drive"],
                       ["ONEDRIVE", "Microsoft OneDrive"],
                       ["DROPBOX", "Dropbox"],
                     ] as const
                   ).map(([pid, label]) => {
                     const info = byosProviders.find((p) => p.provider === pid);
-                    const connected = info?.connection?.status === "CONNECTED";
+                    const connected = pid === "VPS_SERVER" || info?.connection?.status === "CONNECTED";
                     return (
                       <div key={pid} className="rounded-xl border border-slate-200 p-4 space-y-2 bg-slate-50/50">
-                        <div className="flex items-center justify-between">
-                          <span className="text-sm font-bold text-slate-900">{label}</span>
+                        <div className="flex items-center justify-between gap-1">
+                          <span className="text-xs font-bold text-slate-900">{label}</span>
                           <span
                             className={`rounded-full px-2 py-0.5 text-[10px] font-bold ${
                               connected ? "bg-emerald-100 text-emerald-700" : "bg-amber-100 text-amber-700"
                             }`}
                           >
-                            {connected ? "Connected" : "Connect"}
+                            {pid === "VPS_SERVER" ? "Ready ✓" : connected ? "Connected" : "Connect"}
                           </span>
                         </div>
                         <button
                           type="button"
                           onClick={() => handleConnectByos(pid)}
-                          className="w-full rounded-lg bg-[#4c3cce] py-2 text-xs font-semibold text-white hover:bg-[#3f31b8]"
+                          className={`w-full rounded-lg py-2 text-xs font-semibold text-white ${
+                            pid === "VPS_SERVER"
+                              ? "bg-emerald-600 hover:bg-emerald-700"
+                              : "bg-[#4c3cce] hover:bg-[#3f31b8]"
+                          }`}
                         >
-                          {connected ? `Reconnect ${label}` : `Connect ${label} OAuth`}
+                          {pid === "VPS_SERVER"
+                            ? "Use VPS Storage"
+                            : connected
+                              ? `Reconnect ${label}`
+                              : `Connect ${label} OAuth`}
                         </button>
                       </div>
                     );
@@ -3613,33 +4083,43 @@ export function SapErpApp({ initialData, initialSealedVouchers }: Props) {
                   ))}
                   {selectedVoucher && (
                     <form onSubmit={handleAttachToSelected} className="space-y-2 pt-2 border-t border-slate-100 text-xs">
-                      <div className="flex gap-2">
-                        <input
-                          required
-                          value={shareDocName}
-                          onChange={(e) => setShareDocName(e.target.value)}
-                          placeholder="File Name"
-                          className="flex-1 rounded-lg border border-slate-300 px-2.5 py-1.5"
-                        />
+                      <div className="flex flex-wrap gap-2">
                         <select
                           value={shareDocProvider}
                           onChange={(e) => setShareDocProvider(e.target.value as typeof shareDocProvider)}
-                          className="rounded-lg border border-slate-300 px-2 py-1.5"
+                          className="rounded-lg border border-slate-300 px-2 py-1.5 font-semibold"
                         >
+                          <option value="VPS_SERVER">VPS Server (Local Vault ✓)</option>
                           <option value="GOOGLE_DRIVE">Google Drive</option>
                           <option value="ONEDRIVE">OneDrive</option>
                           <option value="DROPBOX">Dropbox</option>
+                          <option value="SHARE_URL">Direct Share URL</option>
                         </select>
+                        {shareDocProvider !== "SHARE_URL" && (
+                          <input
+                            type="file"
+                            multiple
+                            onChange={(e) => setByosDirectFiles(e.target.files)}
+                            className="flex-1 text-xs"
+                          />
+                        )}
                       </div>
-                      <input
-                        required
-                        value={shareDocUrl}
-                        onChange={(e) => setShareDocUrl(e.target.value)}
-                        placeholder="https://drive.google.com/..."
-                        className="w-full rounded-lg border border-slate-300 px-2.5 py-1.5"
-                      />
+                      <div className="flex gap-2">
+                        <input
+                          value={shareDocName}
+                          onChange={(e) => setShareDocName(e.target.value)}
+                          placeholder="Or Link Label (Bill Copy.pdf)"
+                          className="flex-1 rounded-lg border border-slate-300 px-2.5 py-1.5"
+                        />
+                        <input
+                          value={shareDocUrl}
+                          onChange={(e) => setShareDocUrl(e.target.value)}
+                          placeholder="https://drive.google.com/... or OneDrive URL"
+                          className="flex-1 rounded-lg border border-slate-300 px-2.5 py-1.5"
+                        />
+                      </div>
                       <button type="submit" disabled={busy} className="rounded-lg bg-[#4c3cce] text-white px-4 py-1.5 font-semibold">
-                        Save Drive Link
+                        Upload File / Save {shareDocProvider === "VPS_SERVER" ? "on VPS Server" : "Cloud Link"}
                       </button>
                     </form>
                   )}
@@ -3658,17 +4138,65 @@ export function SapErpApp({ initialData, initialSealedVouchers }: Props) {
           {activeTab === "ai" && (
             <div className="space-y-6">
               <div className="bg-white border border-slate-200 rounded-xl p-5 shadow-sm space-y-4">
-                <div className="flex items-center justify-between">
-                  <h2 className="text-base font-bold text-slate-900 flex items-center gap-2">
-                    <Bot className="h-4 w-4 text-[#4c3cce]" /> AI Accounting Copilot
-                  </h2>
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <h2 className="text-base font-bold text-slate-900 flex items-center gap-2">
+                      <Bot className="h-4 w-4 text-[#4c3cce]" /> AI Accounting &amp; Statutory Copilot (VPS Ollama Gemma 4 + Failover)
+                    </h2>
+                    <p className="text-xs text-slate-500">
+                      Connects directly to shared VPS Ollama ({aiModelsInfo?.ollamaBaseUrl || "127.0.0.1:11434"}) with automatic failover across Gemma 4, Llama 3.1, Qwen 2.5 &amp; Offline CA Rule Engine.
+                    </p>
+                  </div>
                   {aiModelsInfo && (
-                    <span className="text-xs text-slate-500">
-                      {aiModelsInfo.enabledCount}/{aiModelsInfo.totalModels} models active
+                    <span className={`rounded-full px-3 py-1 text-xs font-semibold ${aiModelsInfo.ollamaOk ? "bg-emerald-50 text-emerald-700 border border-emerald-200" : "bg-amber-50 text-amber-700 border border-amber-200"}`}>
+                      {aiModelsInfo.ollamaOk ? "VPS Ollama Live" : "Failover Engine Active"} • {aiModelsInfo.enabledCount} models ready
                     </span>
                   )}
                 </div>
+
+                <div className="flex flex-wrap gap-2 text-xs">
+                  {[
+                    ["180-Day Sec 16(2) Review", "Audit my unpaid supplier bills >180 days under CGST Sec 16(2) Rule 37 and suggest the exact GSTR-3B Table 4(B)(2) ITC reversal journal entry."],
+                    ["Income Tax 40A(3)/43B(h)", "Check Sec 40A(3) cash disallowance (>10k), Sec 269ST (>=2L), Sec 43B(h) MSME 45-day limits, and Sec 194C/194J TDS compliance."],
+                    ["B2B Freight & RCM", "Suggest GST classification, HSN/SAC 9965/9967, Sec 194C TDS, and Debit/Credit GL entry for freight charges on a B2B invoice."],
+                    ["Ind AS vs AS Check", "Summarize key accounting checks under Ind AS 2, Ind AS 115, Ind AS 16, and SA 240 / MCA Rule 11(g) Edit Log."],
+                  ].map(([lbl, q]) => (
+                    <button
+                      key={lbl}
+                      type="button"
+                      onClick={() => setAiPrompt(q)}
+                      className="rounded-lg border border-slate-200 bg-slate-50 hover:bg-indigo-50 hover:border-indigo-300 px-2.5 py-1 font-semibold text-slate-700"
+                    >
+                      {lbl}
+                    </button>
+                  ))}
+                </div>
+
                 <form onSubmit={handleAskAi} className="space-y-3">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <label className="text-xs font-semibold text-slate-600">Model Route:</label>
+                    <select
+                      value={aiModelId}
+                      onChange={(e) => setAiModelId(e.target.value)}
+                      className="rounded-lg border border-slate-300 px-2.5 py-1.5 text-xs bg-white text-slate-900"
+                    >
+                      {(aiModelsInfo?.models ?? []).length > 0 ? (
+                        (aiModelsInfo?.models ?? []).map((m) => (
+                          <option key={m.id} value={m.id}>
+                            {m.name || m.id}
+                          </option>
+                        ))
+                      ) : (
+                        <>
+                          <option value="myaccount-ca-gemma">myaccount-ca-gemma (Dedicated CA Gemma 4)</option>
+                          <option value="gemma4:e4b">gemma4:e4b (Fast Gemma 4 — VPS Ollama)</option>
+                          <option value="gemma4:31b">gemma4:31b (Deep Audit 31B — VPS Ollama)</option>
+                          <option value="llama3.1:8b">llama3.1:8b (VPS Ollama Failover)</option>
+                          <option value="ca-rule-engine-v1">CA Statutory Rule Engine (Offline Safe)</option>
+                        </>
+                      )}
+                    </select>
+                  </div>
                   <textarea
                     rows={3}
                     value={aiPrompt}
@@ -3680,12 +4208,25 @@ export function SapErpApp({ initialData, initialSealedVouchers }: Props) {
                     disabled={busy}
                     className="rounded-lg bg-[#4c3cce] px-4 py-2 text-xs font-semibold text-white"
                   >
-                    Ask AI Assistant
+                    Ask AI Assistant (Zero-Failover)
                   </button>
                 </form>
                 {aiAnswer && (
-                  <div className="rounded-lg border border-slate-200 bg-slate-50 p-4 text-xs whitespace-pre-wrap">
-                    {aiAnswer}
+                  <div className="rounded-lg border border-slate-200 bg-slate-50 p-4 text-xs whitespace-pre-wrap space-y-2">
+                    {aiResponseMeta && (
+                      <div className="flex flex-wrap items-center justify-between gap-2 pb-2 border-b border-slate-200 text-[11px] text-slate-500">
+                        <span>
+                          Answered by <strong>{aiResponseMeta.modelUsed}</strong> ({aiResponseMeta.providerUsed})
+                        </span>
+                        <span>
+                          {aiResponseMeta.latencyMs} ms
+                          {aiResponseMeta.failoverTrace && aiResponseMeta.failoverTrace.length > 0
+                            ? ` • Failover: ${aiResponseMeta.failoverTrace.join(" -> ")}`
+                            : ""}
+                        </span>
+                      </div>
+                    )}
+                    <div>{aiAnswer}</div>
                   </div>
                 )}
               </div>
@@ -3862,7 +4403,13 @@ export function SapErpApp({ initialData, initialSealedVouchers }: Props) {
                 { label: "Parties Master (Customers & Vendors)", group: "Masters", run: () => setActiveTab("parties") },
                 { label: "Items, SKU, HSN & Stock Valuation", group: "Masters", run: () => setActiveTab("inventory") },
                 { label: "Financials, Cash Flow, Working Capital & Edit Log", group: "Reports", run: () => setActiveTab("financials") },
-                { label: "All Registers (Purchase / Sales / JV / Credit Note / Debit Note / Stock)", group: "Registers", run: () => setActiveTab("registers") },
+                { label: "All 15 Registers (Day Book / Purchase / Sales / JV / Payment / Receipt / Contra / CN / DN)", group: "Registers", run: () => { setRegSubSection("all"); setActiveTab("registers"); } },
+                { label: "Purchase Register & BOE Imports", group: "Registers", run: () => { setRegSubSection("purchase"); setActiveTab("registers"); } },
+                { label: "Sales Register & E-Invoice", group: "Registers", run: () => { setRegSubSection("sales"); setActiveTab("registers"); } },
+                { label: "Journal Register (GST / TDS / SA 240 Scrutiny)", group: "Registers", run: () => { setRegSubSection("journal"); setActiveTab("registers"); } },
+                { label: "Debit Note & Credit Note Registers", group: "Registers", run: () => { setRegSubSection("debit_note"); setActiveTab("registers"); } },
+                { label: "Purchase Order & Sales Order Registers (Optional)", group: "Orders (Optional)", run: () => { setRegSubSection("purchase_order"); setActiveTab("registers"); } },
+                { label: "Physical Stock Verification Entry (Alt+F7)", group: "Inventory Verification", run: () => { setRegSubSection("physical_stock"); setActiveTab("registers"); } },
                 { label: "Stock Analysis, Movement & Costing", group: "Stock & Cost", run: () => setActiveTab("stock_costing") },
                 { label: "Master Combined Ledger, Balance Sheet & P&L", group: "Reports", run: () => setActiveTab("master_ledger") },
                 { label: "GST Compliances (Return File, R1/Ledger Recon, E-Way Bill, E-Invoice)", group: "GST", run: () => setActiveTab("gst") },

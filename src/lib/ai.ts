@@ -6,51 +6,478 @@ export interface GatewayModel {
   id: string;
   name?: string;
   owned_by?: string;
+  provider?: "ollama" | "neon_gateway" | "offline_rule_engine";
   enabled?: boolean;
+  parameterSize?: string;
+  capabilities?: string[];
   unavailable_reason?: string;
   recovery_url?: string;
+}
+
+export interface AiCallTelemetry {
+  totalCalls: number;
+  ollamaSuccess: number;
+  gatewaySuccess: number;
+  ruleEngineFallbackSuccess: number;
+  failoversTriggered: number;
+  lastProviderUsed: string;
+  lastModelUsed: string;
+  lastLatencyMs: number;
+  recentCalls: Array<{
+    ts: string;
+    provider: string;
+    model: string;
+    latencyMs: number;
+    status: "ok" | "failover";
+    note?: string;
+  }>;
+}
+
+const CA_ACCOUNTING_SYSTEM_PROMPT = `You are an expert Indian Chartered Accountant (CA), SAP FI/CO & GST/Income Tax Enterprise Compliance Copilot for MyAccount ERP.
+Follow these strict statutory rules when advising or analyzing accounting exceptions:
+1. Income Tax Act 1961: Sec 40A(3) (>Rs 10,000 cash expense disallowed), Sec 269ST (>=Rs 2,00,000 cash receipt penalty), Sec 43B(h) (MSME payment within 45 days), Sec 194C/194J/194I/194H/194Q TDS compliance, Sec 206C TCS.
+2. CGST Act 2017 & GST Rules: Sec 16(2) 2nd Proviso + Rule 37 (180-day supplier payment tracking; proportionate ITC reversal in GSTR-3B Table 4(B)(2) + 18% interest u/s 50(3) if unpaid >180 days from supplier invoice date), Rule 36(4) / GSTR-2B match, Rule 138 E-Way Bill (>=Rs 50,000), ICEGATE Bill of Entry on imports, GSTR-9 & 9C.
+3. Ind AS / AS & Auditing Standards: Ind AS 2 / AS 2 (Inventory), Ind AS 115 / AS 9 (Revenue), Ind AS 16 / AS 10 (PPE), SA 240 / MCA Rule 11(g) Audit Trail.
+Respond concisely with actionable Debit/Credit GL entries, section citations, and concrete remediation steps.`;
+
+const EMBEDDING_ONLY_PATTERN = /embed|bge-|e5-|nomic-embed/i;
+
+const globalTelemetry = globalThis as unknown as {
+  __myaccountAiTelemetry?: AiCallTelemetry;
+  __myaccountAiCooldowns?: Map<string, number>;
+};
+
+function getTelemetryStore(): AiCallTelemetry {
+  if (!globalTelemetry.__myaccountAiTelemetry) {
+    globalTelemetry.__myaccountAiTelemetry = {
+      totalCalls: 0,
+      ollamaSuccess: 0,
+      gatewaySuccess: 0,
+      ruleEngineFallbackSuccess: 0,
+      failoversTriggered: 0,
+      lastProviderUsed: "ollama",
+      lastModelUsed: getDefaultOllamaModel(),
+      lastLatencyMs: 0,
+      recentCalls: [],
+    };
+  }
+  return globalTelemetry.__myaccountAiTelemetry;
+}
+
+function getCooldownMap(): Map<string, number> {
+  if (!globalTelemetry.__myaccountAiCooldowns) {
+    globalTelemetry.__myaccountAiCooldowns = new Map<string, number>();
+  }
+  return globalTelemetry.__myaccountAiCooldowns;
+}
+
+export function getAiRuntimeTelemetry(): AiCallTelemetry {
+  return getTelemetryStore();
+}
+
+export function getOllamaBaseUrl(): string {
+  const raw = (process.env.OLLAMA_BASE_URL || "http://127.0.0.1:11434").trim();
+  return raw.replace(/\/v1\/?$/i, "").replace(/\/+$/, "");
+}
+
+export function getDefaultOllamaModel(): string {
+  return (process.env.OLLAMA_MODEL || "gemma4:e4b").trim();
+}
+
+function stripThinkingTags(text: string): string {
+  return text.replace(/<think>[\s\S]*?<\/think>/gi, "").trim();
+}
+
+function recordTelemetry(entry: {
+  provider: string;
+  model: string;
+  latencyMs: number;
+  status: "ok" | "failover";
+  note?: string;
+}) {
+  const t = getTelemetryStore();
+  t.totalCalls++;
+  if (entry.provider === "ollama") t.ollamaSuccess++;
+  else if (entry.provider === "neon_gateway") t.gatewaySuccess++;
+  else t.ruleEngineFallbackSuccess++;
+  if (entry.status === "failover") t.failoversTriggered++;
+  t.lastProviderUsed = entry.provider;
+  t.lastModelUsed = entry.model;
+  t.lastLatencyMs = entry.latencyMs;
+  t.recentCalls.unshift({ ts: new Date().toISOString(), ...entry });
+  if (t.recentCalls.length > 25) t.recentCalls.length = 25;
+}
+
+async function fetchInstalledOllamaModels(timeoutMs = 2500): Promise<{
+  ok: boolean;
+  baseUrl: string;
+  models: GatewayModel[];
+}> {
+  const baseUrl = getOllamaBaseUrl();
+  try {
+    const res = await fetch(`${baseUrl}/api/tags`, {
+      cache: "no-store",
+      signal: AbortSignal.timeout(timeoutMs),
+    });
+    if (!res.ok) return { ok: false, baseUrl, models: [] };
+    const json = (await res.json()) as {
+      models?: Array<{
+        name?: string;
+        model?: string;
+        details?: { parameter_size?: string; family?: string };
+        capabilities?: string[];
+      }>;
+    };
+    const rawList = Array.isArray(json.models) ? json.models : [];
+    const models: GatewayModel[] = rawList
+      .map((m) => {
+        const id = String(m.name || m.model || "").trim();
+        if (!id || EMBEDDING_ONLY_PATTERN.test(id)) return null;
+        return {
+          id,
+          name: `${id}${m.details?.parameter_size ? ` (${m.details.parameter_size})` : ""} — VPS Ollama`,
+          owned_by: "local-vps-ollama",
+          provider: "ollama" as const,
+          enabled: true,
+          parameterSize: m.details?.parameter_size,
+          capabilities: Array.isArray(m.capabilities) ? m.capabilities : ["completion"],
+        };
+      })
+      .filter((x): x is NonNullable<typeof x> => x !== null);
+
+    // Prioritize dedicated custom CA model + gemma4 + llama3.1 + qwen2.5
+    const rank = (id: string) => {
+      if (id.startsWith("myaccount-ca")) return 0;
+      if (id === "gemma4:e4b") return 1;
+      if (id === "gemma4:31b") return 2;
+      if (id.startsWith("gemma4")) return 3;
+      if (id.startsWith("llama3")) return 4;
+      if (id.startsWith("qwen")) return 5;
+      if (id.startsWith("gemma")) return 6;
+      return 10;
+    };
+    models.sort((a, b) => rank(a.id) - rank(b.id));
+    return { ok: true, baseUrl, models };
+  } catch {
+    return { ok: false, baseUrl, models: [] };
+  }
 }
 
 export async function listAiGatewayModels(): Promise<{
   ok: boolean;
   models: GatewayModel[];
   enabledCount: number;
+  ollamaOk: boolean;
+  ollamaBaseUrl: string;
+  defaultModel: string;
   billingWarning?: string;
   recoveryUrl?: string;
+  telemetry: AiCallTelemetry;
 }> {
-  const baseUrl = process.env.NEON_AI_GATEWAY_BASE_URL;
+  const ollama = await fetchInstalledOllamaModels(2500);
+  const allModels: GatewayModel[] = [...ollama.models];
+  let gatewayWarning: string | undefined;
+  let recoveryUrl: string | undefined;
+
+  const base = process.env.NEON_AI_GATEWAY_BASE_URL;
   const token = process.env.NEON_AI_GATEWAY_TOKEN;
-  if (!baseUrl || !token) {
-    return { ok: false, models: [], enabledCount: 0, billingWarning: "AI Gateway env vars missing" };
+  if (base && token) {
+    try {
+      const url = `${base.replace(/\/$/, "")}/v1/models`;
+      const res = await fetch(url, {
+        headers: { Authorization: `Bearer ${token}` },
+        cache: "no-store",
+        signal: AbortSignal.timeout(2500),
+      });
+      if (res.ok) {
+        const json = (await res.json()) as { data?: GatewayModel[] };
+        for (const m of json.data ?? []) {
+          if (m.enabled !== false && !allModels.some((x) => x.id === m.id)) {
+            allModels.push({
+              ...m,
+              provider: "neon_gateway",
+              name: `${m.id} — Cloud Fallback`,
+            });
+          }
+        }
+      } else {
+        const err = await res.json().catch(() => ({}));
+        gatewayWarning = err?.error?.message ?? err?.message ?? `Cloud gateway HTTP ${res.status}`;
+        recoveryUrl = err?.error?.recovery_url;
+      }
+    } catch {
+      gatewayWarning = "Cloud gateway unreachable; Local Ollama & Offline CA Engine active.";
+    }
   }
 
-  const res = await fetch(`${baseUrl}/v1/models`, {
-    headers: { Authorization: `Bearer ${token}` },
-    cache: "no-store",
+  // Always expose deterministic built-in CA Compliance Engine so failover never hits zero models
+  allModels.push({
+    id: "ca-rule-engine-v1",
+    name: "CA Statutory Rule Engine (Built-In Offline Failover)",
+    owned_by: "myaccount-deterministic-ca",
+    provider: "offline_rule_engine",
+    enabled: true,
+    capabilities: ["income-tax", "gst", "sec-16-2-180d", "ind-as"],
   });
-  const json = (await res.json().catch(() => ({}))) as { data?: GatewayModel[] };
-  const models = Array.isArray(json.data) ? json.data : [];
-  const enabledCount = models.filter((m) => m.enabled).length;
-  const firstDisabled = models.find((m) => m.unavailable_reason);
+
+  const enabledCount = allModels.filter((m) => m.enabled !== false).length;
+  const preferredDefault =
+    ollama.models.find((m) => m.id.startsWith("myaccount-ca"))?.id ||
+    ollama.models.find((m) => m.id === getDefaultOllamaModel())?.id ||
+    ollama.models[0]?.id ||
+    allModels[0]?.id ||
+    "ca-rule-engine-v1";
 
   return {
-    ok: res.ok,
-    models,
+    ok: ollama.ok || enabledCount > 0,
+    models: allModels,
     enabledCount,
-    billingWarning:
-      enabledCount === 0
-        ? firstDisabled?.unavailable_reason ?? "AI Gateway credits required"
-        : undefined,
-    recoveryUrl: firstDisabled?.recovery_url,
+    ollamaOk: ollama.ok,
+    ollamaBaseUrl: ollama.baseUrl,
+    defaultModel: preferredDefault,
+    billingWarning: ollama.ok ? undefined : gatewayWarning,
+    recoveryUrl,
+    telemetry: getTelemetryStore(),
   };
 }
 
-export async function askAccountingCopilot(prompt: string, modelId = "gpt-5-mini") {
-  const { text } = await generateText({
-    model: neon(modelId),
-    system:
-      "You are an SAP FI/CO & Indian GST/TDS Enterprise Accounting Assistant. Suggest double-entry GL postings (Debit/Credit), HSN/SAC codes, TDS sections (194C/194J/194H), and GST compliance checks concisely.",
-    prompt,
+async function callOllamaChat(model: string, prompt: string, contextSummary?: string): Promise<string> {
+  const baseUrl = getOllamaBaseUrl();
+  const is31b = /31b|32b|70b/i.test(model);
+  const timeoutMs = is31b ? 55000 : 28000;
+  const fullUserPrompt = contextSummary?.trim()
+    ? `${prompt.trim()}\n\n--- LIVE ERP AUDIT CONTEXT ---\n${contextSummary.trim()}`
+    : prompt.trim();
+
+  const messages = [
+    { role: "system", content: CA_ACCOUNTING_SYSTEM_PROMPT },
+    { role: "user", content: fullUserPrompt },
+  ];
+
+  const isThinkingModel = /gemma4|qwen3|deepseek-r1|myaccount-ca/i.test(model);
+  const makePayload = (disableThink: boolean) => ({
+    model,
+    messages,
+    stream: false,
+    keep_alive: "15m",
+    ...(disableThink ? { think: false } : {}),
+    options: {
+      temperature: 0.2,
+      num_predict: 900,
+      num_ctx: 4096,
+    },
   });
+
+  const res = await fetch(`${baseUrl}/api/chat`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(makePayload(isThinkingModel)),
+    signal: AbortSignal.timeout(timeoutMs),
+  });
+
+  if (!res.ok) {
+    // Some Ollama model builds reject think:false with HTTP 400 -> retry once without think param
+    if (res.status === 400 && isThinkingModel) {
+      const retry = await fetch(`${baseUrl}/api/chat`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(makePayload(false)),
+        signal: AbortSignal.timeout(timeoutMs),
+      });
+      if (!retry.ok) {
+        const errTxt = await retry.text().catch(() => `HTTP ${retry.status}`);
+        throw new Error(`Ollama ${model} HTTP ${retry.status}: ${errTxt.slice(0, 160)}`);
+      }
+      const rj = (await retry.json()) as { message?: { content?: string } };
+      const text = stripThinkingTags(rj.message?.content || "");
+      if (!text) throw new Error(`Ollama ${model} returned empty output`);
+      return text;
+    }
+    const errTxt = await res.text().catch(() => `HTTP ${res.status}`);
+    throw new Error(`Ollama ${model} HTTP ${res.status}: ${errTxt.slice(0, 160)}`);
+  }
+
+  const json = (await res.json()) as { message?: { content?: string } };
+  let text = stripThinkingTags(json.message?.content || "");
+  if (!text && isThinkingModel) {
+    const retry = await fetch(`${baseUrl}/api/chat`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(makePayload(false)),
+      signal: AbortSignal.timeout(timeoutMs),
+    });
+    if (retry.ok) {
+      const rj = (await retry.json()) as { message?: { content?: string } };
+      text = stripThinkingTags(rj.message?.content || "");
+    }
+  }
+  if (!text) throw new Error(`Ollama ${model} returned empty response`);
   return text;
+}
+
+function buildDeterministicCaFallbackResponse(prompt: string, contextSummary?: string, trace?: string[]): string {
+  const lower = `${prompt} ${contextSummary || ""}`.toLowerCase();
+  const lines: string[] = [
+    "[Built-In CA Statutory Engine — Deterministic Zero-Failure Failover]",
+  ];
+
+  if (lower.includes("180") || lower.includes("sec 16") || lower.includes("rule 37") || lower.includes("payment")) {
+    lines.push(
+      "• GST Sec 16(2) Second Proviso & Rule 37 (180-Day Rule): If a supplier invoice remains unpaid beyond 180 days from invoice date, proportionate Input Tax Credit (ITC) must be reversed in GSTR-3B Table 4(B)(2) along with 18% p.a. interest u/s 50(3).",
+      "• Entry on Reversal: Dr. Interest / ITC Reversal Suspense A/c -> Cr. Electronic Credit Ledger / Output Tax Liability.",
+      "• Re-availment Entry: Upon supplier payment release, re-claim reversed ITC without any Section 16(4) time limit in GSTR-3B Table 4(A)(5)."
+    );
+  }
+  if (lower.includes("income tax") || lower.includes("40a") || lower.includes("tds") || lower.includes("43b") || lower.includes("269st")) {
+    lines.push(
+      "• Income Tax Act Safeguards: (1) Sec 40A(3): Avoid cash payments > Rs 10,000/day per person; (2) Sec 269ST: No cash receipts >= Rs 2,00,000; (3) Sec 43B(h): Pay Micro/Small Udyam vendors within 45 days; (4) TDS u/s 194C (1%/2% >=30k), 194J (10% >=30k), 194I (10% >=2.4L), 194H (5% >=15k) before credit/payment."
+    );
+  }
+  if (lower.includes("freight") || lower.includes("cha") || lower.includes("gst") || lower.includes("b2b") || lower.includes("entry")) {
+    lines.push(
+      "• Freight / B2B Accounting Treatment: Debit Freight Inward / Direct Expense (HSN/SAC 9965/9967), Debit Input CGST+SGST (or IGST) / RCM Input if GTA 5% RCM, Credit Vendor/Transporter A/c; check Sec 194C TDS if single payment >= Rs 30,000 or aggregate >= Rs 1,00,000."
+    );
+  }
+  if (contextSummary?.trim()) {
+    lines.push(`• Live Context Summary Reviewed:\n${contextSummary.trim().slice(0, 600)}`);
+  }
+  if (trace && trace.length > 0) {
+    lines.push(`• Failover Notes: ${trace.join(" -> ")}`);
+  }
+  return lines.join("\n");
+}
+
+export async function askAccountingCopilotDetailed(
+  prompt: string,
+  requestedModelId?: string,
+  contextSummary?: string
+): Promise<{
+  answer: string;
+  modelUsed: string;
+  providerUsed: "ollama" | "neon_gateway" | "offline_rule_engine";
+  latencyMs: number;
+  failoverTrace: string[];
+}> {
+  const start = Date.now();
+  const cooldowns = getCooldownMap();
+  const now = Date.now();
+  const trace: string[] = [];
+
+  const envFallbacks = (process.env.OLLAMA_FALLBACK_MODELS || "myaccount-ca-gemma,gemma4:e4b,llama3.1:8b,qwen2.5:3b,gemma2:2b,gemma4:31b")
+    .split(",")
+    .map((s) => s.trim())
+    .filter(Boolean);
+
+  const ollamaInfo = await fetchInstalledOllamaModels(2000);
+  const installedOllamaIds = ollamaInfo.models.map((m) => m.id);
+
+  const candidateOllamaModels: string[] = [];
+  const pushOllamaCandidate = (id?: string) => {
+    const clean = (id || "").trim();
+    if (!clean || clean === "auto" || clean === "ca-rule-engine-v1" || /^gpt-|^claude-|^o[13]-/i.test(clean)) return;
+    if (installedOllamaIds.length > 0 && !installedOllamaIds.includes(clean)) return;
+    if (!candidateOllamaModels.includes(clean)) candidateOllamaModels.push(clean);
+  };
+
+  if (requestedModelId) pushOllamaCandidate(requestedModelId);
+  pushOllamaCandidate(getDefaultOllamaModel());
+  for (const fb of envFallbacks) pushOllamaCandidate(fb);
+  for (const inst of installedOllamaIds) pushOllamaCandidate(inst);
+
+  // 1. Try local VPS Ollama chain (Primary + Auto-Failover)
+  for (let i = 0; i < candidateOllamaModels.length; i++) {
+    const model = candidateOllamaModels[i];
+    const coolUntil = cooldowns.get(`ollama:${model}`) ?? 0;
+    if (coolUntil > now) {
+      trace.push(`${model}(cooldown)`);
+      continue;
+    }
+    try {
+      const answer = await callOllamaChat(model, prompt, contextSummary);
+      const latencyMs = Date.now() - start;
+      const status = trace.length > 0 ? "failover" : "ok";
+      recordTelemetry({
+        provider: "ollama",
+        model,
+        latencyMs,
+        status,
+        note: status === "failover" ? `Recovered via ${model}` : undefined,
+      });
+      return {
+        answer,
+        modelUsed: model,
+        providerUsed: "ollama",
+        latencyMs,
+        failoverTrace: trace,
+      };
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      cooldowns.set(`ollama:${model}`, Date.now() + 60_000);
+      trace.push(`${model} failed (${msg.slice(0, 80)})`);
+    }
+  }
+
+  // 2. Try Neon AI Gateway if configured
+  if (
+    requestedModelId !== "ca-rule-engine-v1" &&
+    process.env.NEON_AI_GATEWAY_BASE_URL &&
+    process.env.NEON_AI_GATEWAY_TOKEN
+  ) {
+    const gwModel =
+      requestedModelId && /^gpt-|^claude-|^gemini-/i.test(requestedModelId)
+        ? requestedModelId
+        : "gpt-5-mini";
+    try {
+      const fullPrompt = contextSummary?.trim()
+        ? `${prompt.trim()}\n\n--- LIVE ERP AUDIT CONTEXT ---\n${contextSummary.trim()}`
+        : prompt.trim();
+      const { text } = await generateText({
+        model: neon(gwModel),
+        system: CA_ACCOUNTING_SYSTEM_PROMPT,
+        prompt: fullPrompt,
+      });
+      if (text?.trim()) {
+        const latencyMs = Date.now() - start;
+        recordTelemetry({
+          provider: "neon_gateway",
+          model: gwModel,
+          latencyMs,
+          status: trace.length > 0 ? "failover" : "ok",
+        });
+        return {
+          answer: text.trim(),
+          modelUsed: gwModel,
+          providerUsed: "neon_gateway",
+          latencyMs,
+          failoverTrace: trace,
+        };
+      }
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      trace.push(`neon_gateway(${gwModel}) failed (${msg.slice(0, 80)})`);
+    }
+  }
+
+  // 3. Guaranteed Zero-Failure Deterministic CA Rule Engine Fallback
+  const fallbackAnswer = buildDeterministicCaFallbackResponse(prompt, contextSummary, trace);
+  const latencyMs = Date.now() - start;
+  recordTelemetry({
+    provider: "offline_rule_engine",
+    model: "ca-rule-engine-v1",
+    latencyMs,
+    status: "failover",
+    note: trace.join(" -> "),
+  });
+  return {
+    answer: fallbackAnswer,
+    modelUsed: "ca-rule-engine-v1",
+    providerUsed: "offline_rule_engine",
+    latencyMs,
+    failoverTrace: trace,
+  };
+}
+
+export async function askAccountingCopilot(prompt: string, modelId?: string) {
+  const res = await askAccountingCopilotDetailed(prompt, modelId);
+  return res.answer;
 }

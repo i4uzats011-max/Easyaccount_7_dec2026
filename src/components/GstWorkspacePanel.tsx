@@ -21,6 +21,7 @@ import {
 import { inferSupplyTypeFromHsnAndCompany } from "@/lib/hsn-catalog";
 import { isValidIndianPincode, normalizePincode } from "@/lib/pincode-utils";
 import type { GstComplianceData } from "./SapEnterprisePanels";
+import { GstReconCockpit } from "./GstReconCockpit";
 import { GstSmartInput } from "./GstSmartInput";
 
 export type GstSection =
@@ -1449,6 +1450,37 @@ export function GstWorkspacePanel({
 
           {activeBranch === "RETURN_RECON" && (
           <div className="space-y-4">
+          {currentEntity && (
+            <GstReconCockpit
+              tenantId={tenantId}
+              entityId={currentEntity.id}
+              entityName={currentEntity.name}
+              gstin={currentEntity.gstin}
+              fromDate={resolvedRange.from}
+              toDate={resolvedRange.to}
+              retPeriod={retPeriod}
+              onRefreshWorkspace={onRefresh}
+              onStatus={onStatus}
+              onError={onError}
+              onCallGsp={callGsp}
+              initialReturnType={
+                reconTab === "gstr1_recon"
+                  ? "GSTR1"
+                  : reconTab === "gstr1a_recon"
+                    ? "GSTR1A"
+                    : reconTab === "gstr2a_recon"
+                      ? "GSTR2A"
+                      : reconTab === "gstr3b_recon"
+                        ? "GSTR3B"
+                        : "GSTR2B"
+              }
+            />
+          )}
+          <details className="rounded-xl border border-slate-200 bg-white/80 p-3 text-xs">
+            <summary className="cursor-pointer font-bold text-slate-700">
+              Legacy JSON Fetch / Upload Tools &amp; 3-Way Check (GSP Direct Mode)
+            </summary>
+          <div className="space-y-4 pt-3">
           <div className="flex flex-wrap gap-2 bg-slate-100 p-1.5 rounded-xl border border-slate-200 w-fit text-xs">
             {(
               [
@@ -1687,6 +1719,8 @@ export function GstWorkspacePanel({
               {renderReconTable(r2bRecon, "No inward supplier bills to verify under IMS.")}
             </div>
           )}
+          </div>
+          </details>
         </div>
           )}
 
