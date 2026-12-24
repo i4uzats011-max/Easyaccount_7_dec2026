@@ -244,10 +244,17 @@ export async function listAiGatewayModels(): Promise<{
   };
 }
 
-async function callOllamaChat(model: string, prompt: string, contextSummary?: string): Promise<string> {
+async function callOllamaChat(
+  model: string,
+  prompt: string,
+  contextSummary?: string,
+  overrideTimeoutMs?: number,
+  numPredict = 450
+): Promise<string> {
   const baseUrl = getOllamaBaseUrl();
   const is31b = /31b|32b|70b/i.test(model);
-  const timeoutMs = is31b ? 55000 : 28000;
+  const isGemma4 = /gemma4|myaccount-ca|myaccount-reg/i.test(model);
+  const timeoutMs = overrideTimeoutMs ?? (is31b ? 55000 : isGemma4 ? 36000 : 22000);
   const fullUserPrompt = contextSummary?.trim()
     ? `${prompt.trim()}\n\n--- LIVE ERP AUDIT CONTEXT ---\n${contextSummary.trim()}`
     : prompt.trim();
@@ -257,7 +264,7 @@ async function callOllamaChat(model: string, prompt: string, contextSummary?: st
     { role: "user", content: fullUserPrompt },
   ];
 
-  const isThinkingModel = /gemma4|qwen3|deepseek-r1|myaccount-ca/i.test(model);
+  const isThinkingModel = /gemma4|qwen3|deepseek-r1|myaccount-ca|myaccount-reg/i.test(model);
   const makePayload = (disableThink: boolean) => ({
     model,
     messages,
@@ -266,7 +273,7 @@ async function callOllamaChat(model: string, prompt: string, contextSummary?: st
     ...(disableThink ? { think: false } : {}),
     options: {
       temperature: 0.2,
-      num_predict: 900,
+      num_predict: numPredict,
       num_ctx: 4096,
     },
   });
@@ -366,7 +373,7 @@ export async function askAccountingCopilotDetailed(
   const now = Date.now();
   const trace: string[] = [];
 
-  const envFallbacks = (process.env.OLLAMA_FALLBACK_MODELS || "myaccount-ca-gemma,gemma4:e4b,llama3.1:8b,qwen2.5:3b,gemma2:2b,gemma4:31b")
+  const envFallbacks = (process.env.OLLAMA_FALLBACK_MODELS || "qwen2.5:3b,gemma2:2b,gemma4:e4b,myaccount-ca-gemma,llama3.1:8b")
     .split(",")
     .map((s) => s.trim())
     .filter(Boolean);
@@ -375,28 +382,44 @@ export async function askAccountingCopilotDetailed(
   const installedOllamaIds = ollamaInfo.models.map((m) => m.id);
 
   const candidateOllamaModels: string[] = [];
-  const pushOllamaCandidate = (id?: string) => {
+  const pushOllamaCandidate = (id?: string, explicit = false) => {
     const clean = (id || "").trim();
     if (!clean || clean === "auto" || clean === "ca-rule-engine-v1" || /^gpt-|^claude-|^o[13]-/i.test(clean)) return;
+    if (!explicit && /31b|32b|70b|moondream/i.test(clean)) return;
     if (installedOllamaIds.length > 0 && !installedOllamaIds.includes(clean)) return;
     if (!candidateOllamaModels.includes(clean)) candidateOllamaModels.push(clean);
   };
 
-  if (requestedModelId) pushOllamaCandidate(requestedModelId);
+  if (requestedModelId) pushOllamaCandidate(requestedModelId, true);
   pushOllamaCandidate(getDefaultOllamaModel());
   for (const fb of envFallbacks) pushOllamaCandidate(fb);
   for (const inst of installedOllamaIds) pushOllamaCandidate(inst);
 
-  // 1. Try local VPS Ollama chain (Primary + Auto-Failover)
-  for (let i = 0; i < candidateOllamaModels.length; i++) {
+  // 1. Try local VPS Ollama chain (Primary + Bounded Auto-Failover within 52s CPU budget)
+  const MAX_OLLAMA_ATTEMPTS = 3;
+  const OLLAMA_TOTAL_BUDGET_MS = 52_000;
+  let attempts = 0;
+  for (let i = 0; i < candidateOllamaModels.length && attempts < MAX_OLLAMA_ATTEMPTS; i++) {
+    const elapsed = Date.now() - start;
+    const remainingBudget = OLLAMA_TOTAL_BUDGET_MS - elapsed;
+    if (remainingBudget < 6000) {
+      trace.push("ollama_budget_exhausted");
+      break;
+    }
     const model = candidateOllamaModels[i];
     const coolUntil = cooldowns.get(`ollama:${model}`) ?? 0;
     if (coolUntil > now) {
       trace.push(`${model}(cooldown)`);
       continue;
     }
+    attempts++;
+    const isHeavy = /31b|32b|70b/i.test(model);
+    const isGemma4 = /gemma4|myaccount-ca|myaccount-reg/i.test(model);
+    const defaultCap = isHeavy ? 45_000 : isGemma4 ? 32_000 : 20_000;
+    const perTryTimeout = Math.max(6000, Math.min(defaultCap, remainingBudget));
+    const perTryTokens = isGemma4 ? 380 : 420;
     try {
-      const answer = await callOllamaChat(model, prompt, contextSummary);
+      const answer = await callOllamaChat(model, prompt, contextSummary, perTryTimeout, perTryTokens);
       const latencyMs = Date.now() - start;
       const status = trace.length > 0 ? "failover" : "ok";
       recordTelemetry({
