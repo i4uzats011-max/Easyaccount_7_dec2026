@@ -74,6 +74,7 @@ import {
 import { useAppDispatch } from "@/store";
 import { notifySaveSuccess } from "@/store/erpSlice";
 import { AdminControlPanel } from "./AdminControlPanel";
+import { CorporateHierarchyPanel, type EntityRoleType } from "./CorporateHierarchyPanel";
 import { DeveloperPortalPanel } from "./DeveloperPortalPanel";
 import { FinancialsAndRegistersPanel, type RegisterSubTab } from "./FinancialsAndRegistersPanel";
 import { GstSmartInput } from "./GstSmartInput";
@@ -83,7 +84,12 @@ import { IncomeTaxWorkspacePanel, type ItTab } from "./IncomeTaxWorkspacePanel";
 import { InvoiceDesignerPanel } from "./InvoiceDesignerPanel";
 import { LiveVouchersFeed } from "./LiveVouchersFeed";
 import { PayrollHrPanel, type PayrollTab } from "./PayrollHrPanel";
-import { EnterpriseComplianceSuite, RegulationAuditorPanel } from "./RegulationAndComplianceSuite";
+import {
+  AccountantKnowledgeCoachPanel,
+  ContextualKnowledgeBar,
+  EnterpriseComplianceSuite,
+  RegulationAuditorPanel,
+} from "./RegulationAndComplianceSuite";
 import { SalesInvoiceStudio } from "./SalesInvoiceStudio";
 import {
   BankSuspenseAndVerifierPanel,
@@ -271,6 +277,10 @@ export function SapErpApp({ initialData, initialSealedVouchers }: Props) {
   const [newCoName, setNewCoName] = useState("");
   const [newCoLegalName, setNewCoLegalName] = useState("");
   const [newBranchName, setNewBranchName] = useState("Branch 2");
+  const [newEntityRole, setNewEntityRole] = useState<EntityRoleType>("STANDALONE");
+  const [newParentEntityId, setNewParentEntityId] = useState("");
+  const [newPanNumber, setNewPanNumber] = useState("");
+  const [newManagerEmail, setNewManagerEmail] = useState("");
   const [newCoAddress, setNewCoAddress] = useState("");
   const [newCoPincode, setNewCoPincode] = useState("");
   const [newIsGst, setNewIsGst] = useState(false);
@@ -768,6 +778,13 @@ export function SapErpApp({ initialData, initialSealedVouchers }: Props) {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           tenantId: data.activeTenant.id,
+          parentEntityId:
+            newEntityRole === "STANDALONE" || newEntityRole === "PARENT_HOLDING"
+              ? null
+              : newParentEntityId || null,
+          entityRole: newEntityRole,
+          panNumber: newPanNumber.trim().toUpperCase(),
+          managerEmail: newManagerEmail.trim(),
           companyCode: newCoCode,
           name: newCoName,
           legalName: newCoLegalName,
@@ -800,24 +817,83 @@ export function SapErpApp({ initialData, initialSealedVouchers }: Props) {
       setNewCoLegalName("");
       setNewCoAddress("");
       setNewCoPincode("");
+      setNewPanNumber("");
+      setNewManagerEmail("");
       const nextCount = entities.length + 1;
       const coMsg =
-        nextCount >= 2
-          ? `Added "${json.entity.name}"! Auto-linked to Master Consolidated Company (${nextCount} Companies Combined Ledger active).`
-          : `Added company "${json.entity.name}"`;
+        newEntityRole === "STANDALONE"
+          ? `Added independent company "${json.entity.name}"! Link to a parent/subsidiary anytime if needed.`
+          : `Added "${json.entity.name}" (${newEntityRole})! Inter-company accounts configured across ${nextCount} entities.`;
       setStatusBanner(coMsg);
       dispatch(
         notifySaveSuccess({
           kind: "COMPANY",
           title: `Company "${json.entity.name}" Created ✓`,
-          subtitle: `Code: ${json.entity.company_code} • Books From: ${json.entity.books_beginning_from || "2026-04-01"}`,
-          nextStepLabel: "Linked to Master Consolidated Ledger",
+          subtitle: `Code: ${json.entity.company_code} • Role: ${json.entity.entity_role || newEntityRole}`,
+          nextStepLabel: newEntityRole === "STANDALONE" ? "Independent Books Ready" : "Corporate Hierarchy Linked",
         })
       );
       await reloadWorkspace(data.activeTenant.id, "ALL");
       setSelectedEntityId("ALL");
     } catch (err) {
       setErrorBanner(err instanceof Error ? err.message : "Error");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function handleLinkHierarchy(payload: {
+    childEntityId: string;
+    parentEntityId: string | null;
+    entityRole: EntityRoleType;
+    panNumber?: string;
+    relationshipNote?: string;
+  }) {
+    if (!data.activeTenant) return;
+    setBusy(true);
+    setErrorBanner(null);
+    try {
+      const res = await fetch("/api/accounting/entities", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          action: "link_hierarchy",
+          tenantId: data.activeTenant.id,
+          ...payload,
+        }),
+      });
+      const json = await res.json();
+      if (!res.ok) throw new Error(json.error ?? "Failed to update hierarchy link");
+      setStatusBanner(
+        `Updated corporate link for "${json.entity?.name || "Company"}" -> ${payload.entityRole}.`
+      );
+      await reloadWorkspace();
+    } catch (err) {
+      setErrorBanner(err instanceof Error ? err.message : "Hierarchy link failed");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function handleLinkTenants(payload: {
+    childTenantId: string;
+    parentTenantId: string | null;
+    relationshipRole: "STANDALONE" | "PARENT_HOLDING" | "SUBSIDIARY" | "MAIN_BRANCH";
+  }) {
+    setBusy(true);
+    setErrorBanner(null);
+    try {
+      const res = await fetch("/api/accounting/entities", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ action: "link_tenants", ...payload }),
+      });
+      const json = await res.json();
+      if (!res.ok) throw new Error(json.error ?? "Failed to link organizations");
+      setStatusBanner(`Updated group organization link (${payload.relationshipRole}).`);
+      await reloadWorkspace();
+    } catch (err) {
+      setErrorBanner(err instanceof Error ? err.message : "Organization link failed");
     } finally {
       setBusy(false);
     }
@@ -2058,6 +2134,12 @@ export function SapErpApp({ initialData, initialSealedVouchers }: Props) {
           </div>
         )}
 
+        {/* Knowledge-Guided Preventive Tip Strip */}
+        <ContextualKnowledgeBar
+          activeTab={activeTab}
+          onOpenFullCoach={() => setActiveTab("ai")}
+        />
+
         {/* MAIN WORKSPACE CONTENT */}
         <main className="flex-1 p-4 lg:p-6 space-y-6 overflow-y-auto">
           {/* ===================== 1. DASHBOARD ===================== */}
@@ -3262,16 +3344,31 @@ export function SapErpApp({ initialData, initialSealedVouchers }: Props) {
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <div>
                     <h2 className="text-base font-bold text-slate-900">
-                      Companies &amp; Auto Master Consolidated Link
+                      Companies, Independent Subsidiaries &amp; Optional Branch Linking
                     </h2>
                     <p className="text-xs text-slate-500">
-                      Create multiple GST or Non-GST companies. All companies link automatically to your Master Consolidated Company for combined ledgers.
+                      Create completely independent companies (own PAN, GST, accounting &amp; management), or optionally link them as Parent Holding -&gt; Subsidiaries -&gt; Branches anytime.
                     </p>
                   </div>
                   <span className="rounded-full bg-emerald-50 border border-emerald-200 px-3 py-1 text-xs font-semibold text-emerald-700">
-                    {entities.length} Active Companies Linked
+                    {entities.length} Companies in Group
                   </span>
                 </div>
+
+                <CorporateHierarchyPanel
+                  activeTenant={data.activeTenant}
+                  allTenants={data.tenants}
+                  entities={entities}
+                  members={data.workspace?.members ?? []}
+                  branchStatements={data.financials?.branchStatements ?? []}
+                  onLinkHierarchy={handleLinkHierarchy}
+                  onLinkTenants={handleLinkTenants}
+                  onSelectEntity={(eid) => {
+                    setSelectedEntityId(eid);
+                    setActiveTab("dashboard");
+                  }}
+                  busy={busy}
+                />
 
                 <form onSubmit={handleCreateEntity} className="grid grid-cols-1 sm:grid-cols-3 gap-3 text-xs border-t border-slate-100 pt-4 text-slate-900">
                   <div className="sm:col-span-3 rounded-xl border border-indigo-200 bg-indigo-50/50 p-3 flex flex-wrap items-center justify-between gap-2">
@@ -3530,12 +3627,71 @@ export function SapErpApp({ initialData, initialSealedVouchers }: Props) {
                       className="rounded-lg border border-slate-300 bg-white px-3 py-2 text-slate-900"
                     />
                   </div>
+                  <div className="sm:col-span-3 rounded-xl border border-slate-200 bg-slate-50 p-3 grid grid-cols-1 sm:grid-cols-4 gap-2">
+                    <div>
+                      <label className="block text-[11px] font-semibold text-slate-600 mb-1">
+                        Corporate Role (Linking Optional)
+                      </label>
+                      <select
+                        value={newEntityRole}
+                        onChange={(e) => setNewEntityRole(e.target.value as EntityRoleType)}
+                        className="w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 font-semibold text-slate-900"
+                      >
+                        <option value="STANDALONE">Standalone / Independent (Default)</option>
+                        <option value="SUBSIDIARY">Subsidiary Co (Own PAN, GST &amp; Books)</option>
+                        <option value="MAIN_BRANCH">Main Branch (Under Co / Subsidiary)</option>
+                        <option value="BRANCH">Regional / State Branch</option>
+                        <option value="PARENT_HOLDING">Parent Holding Company</option>
+                      </select>
+                    </div>
+                    <div>
+                      <label className="block text-[11px] font-semibold text-slate-600 mb-1">
+                        Parent Company / Subsidiary (Optional)
+                      </label>
+                      <select
+                        value={newParentEntityId}
+                        onChange={(e) => setNewParentEntityId(e.target.value)}
+                        disabled={newEntityRole === "STANDALONE" || newEntityRole === "PARENT_HOLDING"}
+                        className="w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-slate-900 disabled:bg-slate-100"
+                      >
+                        <option value="">None (Keep Standalone)</option>
+                        {entities.map((ent) => (
+                          <option key={ent.id} value={ent.id}>
+                            {ent.name} ({ent.entity_role || "STANDALONE"})
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                    <div>
+                      <label className="block text-[11px] font-semibold text-slate-600 mb-1">
+                        Own PAN Number (Optional)
+                      </label>
+                      <input
+                        value={newPanNumber}
+                        onChange={(e) => setNewPanNumber(e.target.value.toUpperCase().slice(0, 10))}
+                        placeholder="e.g. AABCU1234F"
+                        className="w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 font-mono uppercase text-slate-900"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-[11px] font-semibold text-slate-600 mb-1">
+                        Dedicated Manager Email (Optional)
+                      </label>
+                      <input
+                        type="email"
+                        value={newManagerEmail}
+                        onChange={(e) => setNewManagerEmail(e.target.value)}
+                        placeholder="manager@subsidiary.in"
+                        className="w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-slate-900"
+                      />
+                    </div>
+                  </div>
                   <button
                     type="submit"
                     disabled={busy}
                     className="sm:col-span-3 rounded-lg bg-[#4c3cce] py-2.5 text-xs font-semibold text-white hover:bg-[#3f31b8]"
                   >
-                    + Create Linked Company (Auto-Links to Master Company)
+                    + Create Company / Subsidiary / Branch (Link Optionally)
                   </button>
                 </form>
 
@@ -4237,6 +4393,7 @@ export function SapErpApp({ initialData, initialSealedVouchers }: Props) {
                 )}
               </div>
               <div className="rounded-xl bg-slate-900 p-4 space-y-6">
+                <AccountantKnowledgeCoachPanel />
                 <RegulationAuditorPanel tenantId={data.activeTenant.id} />
                 <MlOrchestratorPanel />
               </div>

@@ -1,0 +1,426 @@
+export type KnowledgeDomainId =
+  | "CUSTOMS"
+  | "GST"
+  | "INCOME_TAX"
+  | "FOREX"
+  | "BANKING"
+  | "ACCOUNTING_STANDARDS"
+  | "COMPANIES_ACT"
+  | "PARTNERSHIP_ACT"
+  | "ESI_EPF"
+  | "GRATUITY"
+  | "BONUS_ACT"
+  | "FACTORIES_ACT"
+  | "VEHICLE_LOGISTICS";
+
+export interface DomainKnowledgeRule {
+  id: string;
+  domain: KnowledgeDomainId;
+  title: string;
+  statutoryRef: string;
+  whenApplies: string;
+  doThis: string;
+  avoidMistake: string;
+  journalHint: string;
+  keywords: string[];
+}
+
+export const ENTERPRISE_KNOWLEDGE_BASE: DomainKnowledgeRule[] = [
+  // 1. CUSTOMS & IMPORTS
+  {
+    id: "CUST-01",
+    domain: "CUSTOMS",
+    title: "Customs Assessable Value, BCD/SWS vs Creditable IGST",
+    statutoryRef: "Customs Act 1962 / Rule 36(1)(d) CGST / Ind AS 2",
+    whenApplies: "All overseas import purchases via Bill of Entry (IMPG / ICEGATE).",
+    doThis:
+      "Record Bill of Entry No, BOE Date, Port Code & Assessable Value; capitalize Basic Customs Duty (BCD) & SWS (10% of BCD) into Purchase/Inventory Landed Cost, and claim ONLY IGST in GSTR-2B Part-A IMPG.",
+    avoidMistake:
+      "Never claim Input Tax Credit on BCD or Social Welfare Surcharge (SWS), and never claim Import IGST without entering the 7-digit BOE No & Port Code.",
+    journalHint:
+      "Dr Purchase/Stock (CIF + BCD + SWS) | Dr Input IGST Imports | Cr Overseas Supplier (USD/INR) & Customs Duty Payable.",
+    keywords: ["import", "boe", "bill of entry", "customs", "port", "bcd", "sws", "igst", "icegate", "china", "impg"],
+  },
+  {
+    id: "CUST-02",
+    domain: "CUSTOMS",
+    title: "CHA / Freight Forwarding vs Pure Agent Reimbursements",
+    statutoryRef: "CGST Rule 33 (Pure Agent) / Income Tax Sec 194C",
+    whenApplies: "GST Journals or Bills from Customs House Agents (DO, THC, CFS, Shipping Line charges).",
+    doThis:
+      "Check Sec 194C TDS (1%/2% >= Rs 30,000) on agency/freight charges; separate pure-agent statutory reimbursements from taxable agency fees.",
+    avoidMistake:
+      "Avoid booking non-creditable shipping penalty/demurrage GST or missing TDS on CHA/GTA invoices >= Rs 30,000.",
+    journalHint: "Dr Customs Clearing/Freight (Expense) | Dr Input CGST/SGST or IGST | Cr CHA Creditor | Cr TDS Payable 194C.",
+    keywords: ["cha", "do charges", "thc", "cfs", "freight", "clearing", "shipping", "demurrage", "detention"],
+  },
+  // 2. GST LAW
+  {
+    id: "GST-01",
+    domain: "GST",
+    title: "180-Day Supplier Payment & Rule 37 Proportionate ITC Reversal",
+    statutoryRef: "CGST Act Sec 16(2) 2nd Proviso + Rule 37 + Sec 50(3)",
+    whenApplies: "Any taxable B2B purchase/expense voucher remaining unpaid >150-180 days from supplier invoice date.",
+    doThis:
+      "Monitor ageing from Supplier Invoice Date; release supplier payment within 180 days, or reverse proportionate ITC in GSTR-3B Table 4(B)(2) + 18% p.a. interest (re-claim via Table 4(A)(5) once paid).",
+    avoidMistake:
+      "Do not ignore bills older than 180 days in Sundry Creditors—GST audit notices automatically impose ITC reversal + 18% interest.",
+    journalHint: "Reversal: Dr Interest / ITC Reversal Suspense | Cr Electronic Credit Ledger (120100).",
+    keywords: ["180", "rule 37", "sec 16", "unpaid", "creditor", "itc reversal", "purchase", "gstr-3b"],
+  },
+  {
+    id: "GST-02",
+    domain: "GST",
+    title: "B2B GSTIN, Place of Supply (IGST vs CGST+SGST) & E-Way Bill",
+    statutoryRef: "IGST Act Sec 10-13 / CGST Rule 36(4) / Rule 138",
+    whenApplies: "Taxable Sales, Purchases, Credit/Debit Notes & Consignments >= Rs 50,000.",
+    doThis:
+      "Match Place of Supply state code vs Supplier/Company state; verify 15-char GSTIN & GSTR-2B presence; attach E-Way Bill for goods movement >= Rs 50,000.",
+    avoidMistake:
+      "Never charge GST if the entity is Non-GST Registered (violates Sec 32 CGST Act) or charge CGST+SGST on an interstate supply.",
+    journalHint: "Intra-State: Output/Input CGST + SGST (50/50 split) | Inter-State: Output/Input IGST (100%).",
+    keywords: ["gst", "gstin", "eway", "e-way", "pos", "place of supply", "igst", "cgst", "sgst", "rcm", "gstr-2b"],
+  },
+  // 3. INCOME TAX ACT 1961
+  {
+    id: "IT-01",
+    domain: "INCOME_TAX",
+    title: "Cash Expenditure Sec 40A(3) & Cash Receipt Sec 269ST Limits",
+    statutoryRef: "Income Tax Act Sec 40A(3), Sec 269ST & Sec 271DA",
+    whenApplies: "Cash expenses > Rs 10,000/day or Cash receipts >= Rs 2,00,000.",
+    doThis:
+      "Route vendor payments > Rs 10,000 and customer receipts >= Rs 2,00,000 strictly via NEFT / RTGS / IMPS / UPI / Account Payee Cheque.",
+    avoidMistake:
+      "Splitting a Rs 25,000 bill into three cash vouchers on the same day STILL violates Sec 40A(3) aggregate-per-day rule (100% disallowance in Form 3CD Clause 21(d)).",
+    journalHint: "Use Bank Ledger (100200) instead of Cash Ledger (100100) for all payments > Rs 10,000 and receipts >= Rs 2,00,000.",
+    keywords: ["cash", "40a(3)", "269st", "271da", "disallowance", "expense", "receipt", "payment", "petty"],
+  },
+  {
+    id: "IT-02",
+    domain: "INCOME_TAX",
+    title: "TDS Sections (194C/J/I/H/Q/A) & MSME Sec 43B(h) 45-Day Payment",
+    statutoryRef: "Income Tax Act Ch XVII-B & Sec 43B(h) / MSMED Act",
+    whenApplies: "Contractor/Freight (>=30k), Professional (>=30k), Rent (>=2.4L), Commission (>=15k), Goods (>50L u/s 194Q), and Micro/Small suppliers > 45 days.",
+    doThis:
+      "Deduct TDS at time of credit or payment (whichever is earlier), deposit Challan 281 by 7th of next month; settle Udyam Micro/Small vendors within 45 days.",
+    avoidMistake:
+      "Missing TDS causes 30% disallowance u/s 40(a)(ia); unpaid MSME bills at 31-Mar trigger 100% disallowance until paid (Form 3CD Clause 22).",
+    journalHint: "Dr Expense (Gross) | Cr Vendor (Net Payable) | Cr TDS Payable (Section Code).",
+    keywords: ["tds", "194c", "194j", "194i", "194h", "194q", "194a", "43b", "msme", "udyam", "challan", "3cd"],
+  },
+  // 4. FOREX & FOREIGN EXCHANGE
+  {
+    id: "FX-01",
+    domain: "FOREX",
+    title: "Multi-Currency Recognition & Period-End Revaluation",
+    statutoryRef: "Ind AS 21 / AS 11 / FEMA Export-Import Rules",
+    whenApplies: "Any USD/EUR/GBP/AED Purchase, Import, Export Sale or Foreign Remittance.",
+    doThis:
+      "Record original foreign currency amount ($/EUR) AND spot INR rate on date of transaction; book exchange gain/loss only on settlement or 31-Mar closing rate restatement.",
+    avoidMistake:
+      "Do not hard-overwrite historical invoice INR values when bank settlement rate differs—post the delta cleanly to Exchange Fluctuation Gain/Loss A/c.",
+    journalHint: "Settlement Diff: Dr Vendor (Original INR) | Cr Bank (Paid INR) | Dr/Cr Forex Fluctuation Gain/Loss A/c.",
+    keywords: ["forex", "usd", "eur", "currency", "exchange", "rate", "fluctuation", "remittance", "fema", "export", "swift"],
+  },
+  // 5. BANKING & LOAN SYSTEM
+  {
+    id: "BNK-01",
+    domain: "BANKING",
+    title: "BRS Clearance, Stale Cheques (>90d) & Loan Interest/Principal Split",
+    statutoryRef: "RBI Payment Rules / Schedule III / Income Tax Sec 194A",
+    whenApplies: "Bank Payments, Receipts, Contra Transfers, Auto-BRS Suspense, and Loan Ledgers.",
+    doThis:
+      "Maintain UTR/Cheque Instrument No + Banker Clearance Date; reverse un-encashed cheques >90 days old; split Loan EMI into Principal Liability + Interest Expense + TDS 194A.",
+    avoidMistake: "Never post full EMI directly to Expense or leave suspense entries unreconciled at quarter-end.",
+    journalHint: "Loan EMI: Dr Loan Liability (Principal) | Dr Interest Expense | Cr Bank | Cr TDS Payable 194A (if NBFC).",
+    keywords: ["bank", "brs", "cheque", "utr", "neft", "rtgs", "imps", "upi", "loan", "emi", "interest", "contra", "suspense"],
+  },
+  // 6. ACCOUNTING STANDARDS (IND AS / AS / SA)
+  {
+    id: "AS-01",
+    domain: "ACCOUNTING_STANDARDS",
+    title: "Revenue Recognition, Inventory Valuation & PPE Capitalization",
+    statutoryRef: "Ind AS 2 / 16 / 115 & ICAI AS 2 / 9 / 10",
+    whenApplies: "Sales billing, Stock valuation at closing, Fixed Asset purchases (Machinery/Computers/Furniture).",
+    doThis:
+      "Recognize revenue on control transfer; value inventory at lower of Cost or NRV; capitalize Fixed Assets above materiality onto Balance Sheet and charge Schedule II / Sec 32 depreciation.",
+    avoidMistake: "Never expense capital Machinery/IT Assets in Direct Purchases or book unbilled advance receipts as Sales revenue.",
+    journalHint: "Asset: Dr Fixed Asset Block | Dr Input GST | Cr Vendor / Bank. Closing Dep: Dr Depreciation | Cr Accumulated Dep.",
+    keywords: ["ind as", "as 2", "as 9", "as 10", "depreciation", "nrv", "fixed asset", "machinery", "laptop", "furniture"],
+  },
+  // 7. COMPANIES ACT 2013
+  {
+    id: "COMP-01",
+    domain: "COMPANIES_ACT",
+    title: "Holding-Subsidiary Sec 2(87), Ind AS 110 Consolidation & MCA Rule 11(g)",
+    statutoryRef: "Companies Act 2013 Sec 2(87), 129(3), 185/186/188 & MCA Rule 11(g)",
+    whenApplies: "Private Ltd, Public Ltd, OPC, LLP entities, Parent-Subsidiary links & Related-Party Transactions.",
+    doThis:
+      "Enforce immutable Edit Log (Rule 11(g)); isolate Subsidiary PAN/GST/Books/Mgmt while eliminating Inter-Company balances in Group Consolidation; verify Board Resolution & arm's-length interest >= G-Sec u/s 186/188.",
+    avoidMistake: "Never disable Edit Log on Companies/LLPs, and never advance interest-free loans to directors/related entities u/s 185 without statutory exemption.",
+    journalHint: "Inter-Co Transfer: Dr/Cr Inter-Co Current A/c (1901xx) in both entities so Group Consolidation eliminates cleanly to zero.",
+    keywords: ["company", "companies act", "subsidiary", "holding", "edit log", "rule 11", "director", "loan", "185", "186", "188", "related party", "schedule iii"],
+  },
+  // 8. PARTNERSHIP & LLP TAX KNOWLEDGE
+  {
+    id: "PART-01",
+    domain: "PARTNERSHIP_ACT",
+    title: "Partner Remuneration Sec 40(b), 12% Interest Ceiling & Sec 194T TDS",
+    statutoryRef: "Partnership Act 1932 / Income Tax Act Sec 40(b), 10(2A) & Sec 194T",
+    whenApplies: "Partnership Firms & LLPs crediting partner salary, bonus, commission or capital interest.",
+    doThis:
+      "Verify Partnership Deed authorization before posting Partner Remuneration or Capital Interest; cap Interest at 12% p.a. simple; apply Book Profit slab limits u/s 40(b)(v) (90% on first Rs 6L or Rs 3L floor, 60% balance) & deduct TDS u/s 194T @ 10% above threshold.",
+    avoidMistake: "Disallowance triggers if sleeping partners are paid remuneration or interest > 12% is debited without deed clause.",
+    journalHint: "Dr Partner Remuneration / Interest Expense | Cr Partner Current / Capital A/c | Cr TDS Payable 194T.",
+    keywords: ["partner", "partnership", "llp", "40(b)", "remuneration", "capital interest", "194t", "deed", "drawings"],
+  },
+  // 9. ESI & EPF REGULATIONS
+  {
+    id: "EPF-01",
+    domain: "ESI_EPF",
+    title: "EPF (12%+12% @15k Cap) & ESI (0.75%+3.25% <=21k Gross) Monthly ECR Due Dates",
+    statutoryRef: "EPF & MP Act 1952 / ESI Act 1948 / Income Tax Sec 36(1)(va)",
+    whenApplies: "Monthly payroll runs, employee salary deductions & statutory ECR challan deposits.",
+    doThis:
+      "Deduct Employee EPF 12% (capped Basic+DA Rs 15,000) & ESI 0.75% (Gross <= Rs 21,000); accrue Employer 12% EPF + Admin/EDLI (1%) & 3.25% ESI; deposit BOTH before 15th of next month.",
+    avoidMistake: "Even a 1-day delay depositing Employee EPF/ESI share triggers permanent Income Tax disallowance u/s 36(1)(va) (Form 3CD Clause 20(b))!",
+    journalHint: "Dr Salary Expense | Dr Employer EPF/ESI | Cr Net Salary Payable | Cr EPF Payable & ESI Payable.",
+    keywords: ["epf", "pf", "esi", "esic", "payroll", "salary", "wages", "ecr", "uan", "36(1)(va)"],
+  },
+  // 10. GRATUITY ACT 1972
+  {
+    id: "GRAT-01",
+    domain: "GRATUITY",
+    title: "Gratuity Eligibility (5 Years), Formula (15/26) & Tax Exemption u/s 10(10)",
+    statutoryRef: "Payment of Gratuity Act 1972 Sec 4 / AS 15 / Ind AS 19 / Sec 10(10) IT Act",
+    whenApplies: "Organizations with >=10 employees; year-end actuarial provisioning or employee exit >= 5 years (or death/disablement).",
+    doThis:
+      "Compute payable Gratuity = (Last Drawn Basic + DA) x 15 / 26 x Completed Years (>6 months = 1 full year); exempt up to Rs 20,00,000 u/s 10(10); disallow unpaid gratuity provision u/s 40A(7) unless funded in approved Gratuity Trust.",
+    avoidMistake: "Do not divide by 30 days instead of 26 working days, and never claim mere unapproved book provision as tax deduction u/s 40A(7).",
+    journalHint: "Provision: Dr Gratuity Expense | Cr Gratuity Provision / Approved Gratuity Trust A/c.",
+    keywords: ["gratuity", "15/26", "40a(7)", "10(10)", "5 years", "as 15", "ind as 19", "full and final", "exit"],
+  },
+  // 11. PAYMENT OF BONUS ACT 1965
+  {
+    id: "BON-01",
+    domain: "BONUS_ACT",
+    title: "Statutory Bonus (8.33% Min - 20% Max, Rs 7,000/Min Wage Cap) & Sec 43B(c)",
+    statutoryRef: "Payment of Bonus Act 1965 Sec 10-12 / Income Tax Act Sec 36(1)(ii) & 43B(c)",
+    whenApplies: "Establishments with >=20 employees for staff earning <= Rs 21,000/month with >=30 working days in FY.",
+    doThis:
+      "Accrue Statutory Bonus between 8.33% min and 20% max calculated on higher of Rs 7,000/month or State Minimum Wage; disburse within 8 months of FY close & before ITR due date for Sec 43B allowance.",
+    avoidMistake: "Do not treat unpaid FY bonus provision as tax-deductible if paid after ITR filing due date (blocked by Sec 43B(c)).",
+    journalHint: "Dr Statutory Bonus Expense | Cr Bonus Payable (Sec 43B). Reconcile payment proof before 3 CD filing.",
+    keywords: ["bonus", "8.33%", "20%", "7000", "43b", "festival", "ex-gratia", "salary", "payroll"],
+  },
+  // 12. FACTORIES ACT 1948
+  {
+    id: "FACT-01",
+    domain: "FACTORIES_ACT",
+    title: "Factory Overtime (2x Wages Sec 59), Leave Encashment (Sec 79) & Welfare Limits",
+    statutoryRef: "Factories Act 1948 Sec 2(m), Sec 59, Sec 79 / Income Tax Sec 43B(f)",
+    whenApplies: "Manufacturing premises (>=10 workers with power or >=20 without power).",
+    doThis:
+      "Pay double-rate wages (2x ordinary rate) whenever worker hours exceed 9 hrs/day or 48 hrs/week (Sec 59); accrue Annual Leave (1 day per 20 worked if >=240 days/yr u/s 79); track Factory License renewal, Safety/PPE & Creche/Canteen compliance (>250 workers).",
+    avoidMistake:
+      "Never pay normal flat hourly rate for overtime above 48h/week, and note Leave Encashment provision is allowed in Income Tax ONLY on actual payment u/s 43B(f).",
+    journalHint: "Dr Factory Wages (Overtime 2x) | Cr Wages Payable; Capitalize Factory Building/Machinery u/s 32.",
+    keywords: ["factory", "factories act", "overtime", "2x", "sec 59", "leave encashment", "43b(f)", "manufacturing", "plant", "safety", "worker"],
+  },
+  // 13. COMMERCIAL VEHICLE WEIGHT, CBM DIMENSIONS & INSURANCE
+  {
+    id: "VEH-01",
+    domain: "VEHICLE_LOGISTICS",
+    title: "Vehicle Number Capacity (MT / CBM Dimensions), EWB Part-B & Insurance Check",
+    statutoryRef: "Motor Vehicles Act Sec 113/194 / CGST Rule 138 Part-B / Marine-Transit Insurance",
+    whenApplies: "All Sales/Purchase freight dispatches requiring truck/container planning, E-Way Bill Part-B & insurance validation.",
+    doThis:
+      "Validate standard RTO format (e.g. MH01AB1234), compare total cargo weight (kg/MT) and volume (CBM / LxWxH) against vehicle class ceiling, verify vehicle motor & transit insurance expiry BEFORE dispatch, and split Multi-Vehicle E-Way Bill when cargo exceeds truck capacity.",
+    avoidMistake:
+      "Do not dispatch overloaded vehicles (>rated MT or exceeding container CBM volume) or allow expired motor/transit insurance—risks Motor Vehicles Act heavy fine & transit claim rejection.",
+    journalHint: "Check Vehicle Checker right inside ERP before generating E-Way Bill Part-B or GTA Consignment Note.",
+    keywords: ["vehicle", "truck", "cbm", "cubic", "ton", "weight", "dimensions", "insurance", "eway", "part-b", "container", "trailer", "transport"],
+  },
+];
+
+export interface VehicleCapacityReport {
+  vehicleNo: string;
+  validFormat: boolean;
+  rtoState?: string;
+  rtoCode?: string;
+  vehicleClass: string;
+  estimatedPayloadKg: number;
+  estimatedPayloadTons?: number;
+  estimatedMaxCbm: number;
+  typicalDimensionsFt: string;
+  typicalDimensionsMeters: string;
+  weightUtilizationPct?: number;
+  cbmUtilizationPct?: number;
+  multiVehicleSuggested: boolean;
+  overVolumeSuggested: boolean;
+  insuranceStatus: "ACTIVE" | "EXPIRING_SOON" | "EXPIRED" | "UNVERIFIED";
+  insuranceMessage: string;
+  note: string;
+}
+
+const VEHICLE_STATE_NAMES: Record<string, string> = {
+  MH: "Maharashtra",
+  DL: "Delhi",
+  GJ: "Gujarat",
+  KA: "Karnataka",
+  TN: "Tamil Nadu",
+  UP: "Uttar Pradesh",
+  RJ: "Rajasthan",
+  WB: "West Bengal",
+  HR: "Haryana",
+  TS: "Telangana",
+  AP: "Andhra Pradesh",
+  PB: "Punjab",
+  MP: "Madhya Pradesh",
+  CG: "Chhattisgarh",
+  BR: "Bihar",
+  OR: "Odisha",
+  KL: "Kerala",
+};
+
+export function evaluateVehicleCapacityAndInsurance(
+  rawVehicleNo?: string,
+  cargoWeightKg?: number,
+  cargoCbm?: number,
+  insuranceExpiryDate?: string
+): VehicleCapacityReport | null {
+  const v = (rawVehicleNo ?? "").replace(/[\s-]/g, "").toUpperCase();
+  if (!v) return null;
+
+  let insuranceStatus: VehicleCapacityReport["insuranceStatus"] = "UNVERIFIED";
+  let insuranceMessage = "Enter Vehicle Insurance Expiry Date to verify policy cover before dispatch.";
+  if (insuranceExpiryDate && /^\d{4}-\d{2}-\d{2}$/.test(insuranceExpiryDate.trim())) {
+    const expMs = Date.parse(insuranceExpiryDate.trim());
+    const daysLeft = Math.floor((expMs - Date.now()) / 86400000);
+    if (daysLeft < 0) {
+      insuranceStatus = "EXPIRED";
+      insuranceMessage = `EXPIRED ${Math.abs(daysLeft)} days ago (${insuranceExpiryDate})! Renew Third-Party / Transit Policy before dispatch.`;
+    } else if (daysLeft <= 15) {
+      insuranceStatus = "EXPIRING_SOON";
+      insuranceMessage = `Expiring in ${daysLeft} day(s) (${insuranceExpiryDate}) — Schedule renewal now.`;
+    } else {
+      insuranceStatus = "ACTIVE";
+      insuranceMessage = `Active Cover (${daysLeft} days remaining until ${insuranceExpiryDate}).`;
+    }
+  }
+
+  const rtoMatch = /^([A-Z]{2})([0-9]{1,2})([A-Z]{0,3})([0-9]{4})$/.exec(v);
+  if (!rtoMatch) {
+    return {
+      vehicleNo: v,
+      validFormat: false,
+      vehicleClass: "Invalid / Temporary Format",
+      estimatedPayloadKg: 0,
+      estimatedMaxCbm: 0,
+      typicalDimensionsFt: "N/A",
+      typicalDimensionsMeters: "N/A",
+      multiVehicleSuggested: false,
+      overVolumeSuggested: false,
+      insuranceStatus,
+      insuranceMessage,
+      note: "Enter standard Indian RTO number e.g. MH01AB1234 or DL01GC4521 for E-Way Bill Part-B.",
+    };
+  }
+
+  const [, st, rto, series] = rtoMatch;
+  let vehicleClass = "Medium Canter / 17ft-19ft Truck (6-Wheeler)";
+  let maxPayloadKg = 9000;
+  let maxCbm = 28;
+  let dimFt = "17ft L x 7ft W x 7ft H (~833 cft)";
+  let dimM = "5.2m x 2.1m x 2.1m";
+
+  if (series.startsWith("G") || series.startsWith("T") || series.startsWith("C")) {
+    vehicleClass = "Heavy Commercial Carrier / 32ft-40ft Trailer (10-18 Wheeler)";
+    maxPayloadKg = 21000;
+    maxCbm = 67;
+    dimFt = "32ft-40ft L x 8ft W x 8.5ft H (~2,366 cft)";
+    dimM = "12.0m x 2.4m x 2.6m";
+  } else if (series.startsWith("L") || series.startsWith("M") || Number(rtoMatch[4]) < 2000) {
+    vehicleClass = "Light Commercial Vehicle / Pickup (LCV 8ft-14ft)";
+    maxPayloadKg = 2500;
+    maxCbm = 9;
+    dimFt = "9ft L x 5ft W x 5.5ft H (~318 cft)";
+    dimM = "2.7m x 1.5m x 1.7m";
+  }
+
+  const weight = Number(cargoWeightKg ?? 0);
+  const cbm = Number(cargoCbm ?? 0);
+  const multiVehicleSuggested = weight > maxPayloadKg && maxPayloadKg > 0;
+  const overVolumeSuggested = cbm > maxCbm && maxCbm > 0;
+  const weightPct = weight > 0 ? Number(((weight / maxPayloadKg) * 100).toFixed(1)) : 0;
+  const cbmPct = cbm > 0 ? Number(((cbm / maxCbm) * 100).toFixed(1)) : 0;
+
+  return {
+    vehicleNo: v,
+    validFormat: true,
+    rtoState: VEHICLE_STATE_NAMES[st] ?? `State ${st}`,
+    rtoCode: `${st}-${rto}`,
+    vehicleClass,
+    estimatedPayloadKg: maxPayloadKg,
+    estimatedPayloadTons: Number((maxPayloadKg / 1000).toFixed(2)),
+    estimatedMaxCbm: maxCbm,
+    typicalDimensionsFt: dimFt,
+    typicalDimensionsMeters: dimM,
+    weightUtilizationPct: weightPct,
+    cbmUtilizationPct: cbmPct,
+    multiVehicleSuggested,
+    overVolumeSuggested,
+    insuranceStatus,
+    insuranceMessage,
+    note:
+      multiVehicleSuggested || overVolumeSuggested
+        ? `Capacity Alert: Cargo (${weight} kg / ${cbm} CBM) exceeds rated ${maxPayloadKg} kg (${maxCbm} CBM) -> Multi-Vehicle EWB split recommended!`
+        : `Valid Part-B vehicle (${VEHICLE_STATE_NAMES[st] ?? st}) — Rated ${(maxPayloadKg / 1000).toFixed(1)} MT (${maxCbm} CBM, ${dimFt}).`,
+  };
+}
+
+export function queryAccountantPreventiveKnowledge(input: {
+  domain?: KnowledgeDomainId | "ALL";
+  voucherType?: string;
+  narration?: string;
+  isImport?: boolean;
+  currencyCode?: string;
+  isCash?: boolean;
+  amount?: number;
+  search?: string;
+}): DomainKnowledgeRule[] {
+  const txt = `${input.narration || ""} ${input.search || ""} ${input.voucherType || ""}`.toLowerCase();
+  const scored = ENTERPRISE_KNOWLEDGE_BASE.filter(
+    (r) => !input.domain || input.domain === "ALL" || r.domain === input.domain
+  )
+    .map((rule) => {
+      let score = 1;
+      for (const kw of rule.keywords) {
+        if (txt.includes(kw)) score += 3;
+      }
+      if (rule.domain === "CUSTOMS" && input.isImport) score += 8;
+      if (rule.domain === "FOREX" && input.currencyCode && input.currencyCode !== "INR") score += 8;
+      if (rule.id === "IT-01" && input.isCash && (input.amount ?? 0) > 10000) score += 10;
+      if (rule.id === "GST-01" && input.voucherType === "PURCHASE") score += 4;
+      if (rule.id === "GST-02" && (input.voucherType === "SALES" || input.voucherType === "PURCHASE")) score += 4;
+      if (
+        rule.domain === "BANKING" &&
+        (input.voucherType === "BANK" ||
+          input.voucherType === "PAYMENT" ||
+          input.voucherType === "RECEIPT" ||
+          input.voucherType === "CONTRA")
+      ) {
+        score += 5;
+      }
+      if (
+        (rule.domain === "ESI_EPF" || rule.domain === "GRATUITY" || rule.domain === "BONUS_ACT") &&
+        input.voucherType === "PAYROLL"
+      ) {
+        score += 6;
+      }
+      return { rule, score };
+    })
+    .sort((a, b) => b.score - a.score);
+
+  return scored.map((s) => s.rule);
+}

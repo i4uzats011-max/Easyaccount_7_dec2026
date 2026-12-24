@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useState } from "react";
 import {
   AlertTriangle,
+  BookOpen,
   Bot,
   CheckCircle2,
   Download,
@@ -12,8 +13,14 @@ import {
   RefreshCw,
   ShieldCheck,
   Sparkles,
+  Truck,
   XCircle,
 } from "lucide-react";
+import {
+  evaluateVehicleCapacityAndInsurance,
+  queryAccountantPreventiveKnowledge,
+  type KnowledgeDomainId,
+} from "@/lib/domain-knowledge-model";
 
 interface RegCheckRow {
   code: string;
@@ -561,6 +568,233 @@ export function EnterpriseComplianceSuite({
               </div>
             ))
           )}
+        </div>
+      )}
+    </div>
+  );
+}
+
+const DOMAIN_PILLS: Array<[KnowledgeDomainId | "ALL", string]> = [
+  ["ALL", "All 13 Domains"],
+  ["CUSTOMS", "Customs"],
+  ["GST", "GST Law"],
+  ["INCOME_TAX", "Income Tax"],
+  ["FOREX", "Forex"],
+  ["BANKING", "Banking & BRS"],
+  ["ACCOUNTING_STANDARDS", "Ind AS / AS"],
+  ["COMPANIES_ACT", "Companies Act"],
+  ["PARTNERSHIP_ACT", "Partnership Tax"],
+  ["ESI_EPF", "ESI & EPF"],
+  ["GRATUITY", "Gratuity"],
+  ["BONUS_ACT", "Bonus Act"],
+  ["FACTORIES_ACT", "Factories Act"],
+  ["VEHICLE_LOGISTICS", "Vehicle / CBM / Ins."],
+];
+
+export function AccountantKnowledgeCoachPanel() {
+  const [domain, setDomain] = useState<KnowledgeDomainId | "ALL">("ALL");
+  const [query, setQuery] = useState("");
+  const [vehNo, setVehNo] = useState("MH01GC4521");
+  const [vehWeight, setVehWeight] = useState("14500");
+  const [vehCbm, setVehCbm] = useState("48");
+  const [vehInsExp, setVehInsExp] = useState("2027-03-31");
+
+  const rules = queryAccountantPreventiveKnowledge({ domain, search: query });
+  const vehReport = evaluateVehicleCapacityAndInsurance(
+    vehNo,
+    Number(vehWeight || 0),
+    Number(vehCbm || 0),
+    vehInsExp
+  );
+
+  return (
+    <div className="rounded-xl border border-slate-700 bg-slate-900 p-5 text-slate-100 space-y-4">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div>
+          <h3 className="text-base font-bold text-white flex items-center gap-2">
+            <BookOpen className="h-4 w-4 text-amber-400" />
+            Preventive Accountant Knowledge Model (13 Statutory, Tax, Labour &amp; Vehicle Pillars)
+          </h3>
+          <p className="text-xs text-slate-400">
+            Real-time Do&apos;s, Don&apos;ts, Journal Templates &amp; Vehicle Load/CBM/Insurance validation so accountants never miss statutory limits.
+          </p>
+        </div>
+        <input
+          value={query}
+          onChange={(e) => setQuery(e.target.value)}
+          placeholder="Search rule (e.g. 180 day, BOE, 40A(3), 40(b), Gratuity, CBM)..."
+          className="w-full sm:w-72 rounded-lg border border-slate-700 bg-slate-950 px-3 py-1.5 text-xs text-slate-100"
+        />
+      </div>
+
+      <div className="flex flex-wrap gap-1.5 text-[11px]">
+        {DOMAIN_PILLS.map(([k, lbl]) => (
+          <button
+            key={k}
+            type="button"
+            onClick={() => setDomain(k)}
+            className={`rounded-lg px-2.5 py-1 font-semibold border ${
+              domain === k
+                ? "bg-amber-500 text-slate-950 border-amber-400"
+                : "bg-slate-950 text-slate-300 border-slate-700 hover:bg-slate-800"
+            }`}
+          >
+            {lbl}
+          </button>
+        ))}
+      </div>
+
+      {/* Interactive Commercial Vehicle Capacity, CBM Dimensions & Insurance Checker */}
+      <div className="rounded-xl border border-sky-500/30 bg-slate-950/90 p-4 space-y-3 text-xs">
+        <div className="font-bold text-sky-300 flex items-center gap-2">
+          <Truck className="h-4 w-4" /> Vehicle Number Lookup: Tonnage (MT), CBM Volume, Dimensions &amp; Insurance Cover
+        </div>
+        <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+          <div>
+            <label className="block text-[10px] text-slate-400 mb-1">Vehicle No (RTO)</label>
+            <input
+              value={vehNo}
+              onChange={(e) => setVehNo(e.target.value.toUpperCase())}
+              className="w-full rounded border border-slate-700 bg-slate-900 px-2.5 py-1.5 font-mono uppercase text-white"
+            />
+          </div>
+          <div>
+            <label className="block text-[10px] text-slate-400 mb-1">Cargo Weight (kg)</label>
+            <input
+              type="number"
+              value={vehWeight}
+              onChange={(e) => setVehWeight(e.target.value)}
+              className="w-full rounded border border-slate-700 bg-slate-900 px-2.5 py-1.5 font-mono text-white"
+            />
+          </div>
+          <div>
+            <label className="block text-[10px] text-slate-400 mb-1">Cargo Volume (CBM m³)</label>
+            <input
+              type="number"
+              value={vehCbm}
+              onChange={(e) => setVehCbm(e.target.value)}
+              className="w-full rounded border border-slate-700 bg-slate-900 px-2.5 py-1.5 font-mono text-white"
+            />
+          </div>
+          <div>
+            <label className="block text-[10px] text-slate-400 mb-1">Insurance Expiry Date</label>
+            <input
+              type="date"
+              value={vehInsExp}
+              onChange={(e) => setVehInsExp(e.target.value)}
+              className="w-full rounded border border-slate-700 bg-slate-900 px-2.5 py-1.5 font-mono text-white"
+            />
+          </div>
+        </div>
+        {vehReport && (
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 pt-1">
+            <div className="rounded bg-slate-900 p-2.5 border border-slate-800">
+              <div className="text-slate-400 text-[10px]">Class &amp; RTO</div>
+              <div className="font-semibold text-white">{vehReport.vehicleClass}</div>
+              <div className="text-[11px] text-sky-300">{vehReport.rtoState || "Format"} • {vehReport.typicalDimensionsFt}</div>
+            </div>
+            <div className="rounded bg-slate-900 p-2.5 border border-slate-800">
+              <div className="text-slate-400 text-[10px]">Capacity Load &amp; Cubic Space</div>
+              <div className="font-semibold text-white">
+                Max {vehReport.estimatedPayloadTons ?? 0} MT ({vehReport.weightUtilizationPct ?? 0}% used) | {vehReport.estimatedMaxCbm} CBM ({vehReport.cbmUtilizationPct ?? 0}% used)
+              </div>
+              <div className={`text-[11px] ${vehReport.multiVehicleSuggested || vehReport.overVolumeSuggested ? "text-rose-300 font-bold" : "text-emerald-300"}`}>
+                {vehReport.note}
+              </div>
+            </div>
+            <div className="rounded bg-slate-900 p-2.5 border border-slate-800">
+              <div className="text-slate-400 text-[10px]">Insurance Validity</div>
+              <div className={`font-bold ${vehReport.insuranceStatus === "EXPIRED" ? "text-rose-400" : vehReport.insuranceStatus === "EXPIRING_SOON" ? "text-amber-300" : "text-emerald-300"}`}>
+                {vehReport.insuranceStatus}
+              </div>
+              <div className="text-[11px] text-slate-300">{vehReport.insuranceMessage}</div>
+            </div>
+          </div>
+        )}
+      </div>
+
+      <div className="grid grid-cols-1 md:grid-cols-2 gap-3 max-h-96 overflow-y-auto">
+        {rules.map((r) => (
+          <div key={r.id} className="rounded-lg border border-slate-800 bg-slate-950/85 p-3 text-xs space-y-1.5">
+            <div className="flex items-center justify-between gap-2">
+              <span className="font-bold text-white">{r.title}</span>
+              <span className="rounded bg-amber-500/20 text-amber-300 px-2 py-0.5 text-[10px] font-bold">{r.domain}</span>
+            </div>
+            <div className="text-[11px] text-sky-300">{r.statutoryRef}</div>
+            <div className="text-slate-200"><strong>Do:</strong> {r.doThis}</div>
+            <div className="text-rose-300"><strong>Avoid Mistake:</strong> {r.avoidMistake}</div>
+            <div className="font-mono text-[11px] text-emerald-300 bg-slate-900 rounded px-2 py-1">{r.journalHint}</div>
+          </div>
+        ))}
+      </div>
+    </div>
+  );
+}
+
+const TAB_TO_KNOWLEDGE_DOMAIN: Record<string, KnowledgeDomainId | "ALL"> = {
+  dashboard: "ALL",
+  vouchers: "GST",
+  sales_list: "GST",
+  purchases_list: "CUSTOMS",
+  bank: "BANKING",
+  financials: "INCOME_TAX",
+  registers: "INCOME_TAX",
+  stock_costing: "ACCOUNTING_STANDARDS",
+  inventory: "CUSTOMS",
+  manufacturing: "FACTORIES_ACT",
+  payroll: "ESI_EPF",
+  entities: "COMPANIES_ACT",
+  gst: "GST",
+  statutory: "INCOME_TAX",
+  parties: "PARTNERSHIP_ACT",
+  ml: "VEHICLE_LOGISTICS",
+  ai: "ALL",
+};
+
+export function ContextualKnowledgeBar({
+  activeTab,
+  onOpenFullCoach,
+}: {
+  activeTab: string;
+  onOpenFullCoach: () => void;
+}) {
+  const [expanded, setExpanded] = useState(false);
+  const mappedDomain = TAB_TO_KNOWLEDGE_DOMAIN[activeTab] ?? "ALL";
+  const tip = queryAccountantPreventiveKnowledge({ domain: mappedDomain })[0];
+  if (!tip) return null;
+
+  return (
+    <div className="mx-4 lg:mx-6 mt-3 rounded-xl border border-amber-200 bg-amber-50/70 px-3.5 py-2 text-xs text-amber-950">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="flex items-center gap-2 min-w-0">
+          <span className="shrink-0 rounded bg-amber-500/20 px-2 py-0.5 text-[10px] font-bold uppercase text-amber-900">
+            Knowledge Coach • {tip.domain}
+          </span>
+          <span className="truncate font-semibold">{tip.title}</span>
+          <span className="hidden xl:inline text-[11px] text-amber-800 truncate">— {tip.avoidMistake}</span>
+        </div>
+        <div className="flex items-center gap-2 shrink-0">
+          <button
+            type="button"
+            onClick={() => setExpanded((v) => !v)}
+            className="rounded border border-amber-300 bg-white px-2.5 py-0.5 text-[11px] font-semibold text-amber-900 hover:bg-amber-100"
+          >
+            {expanded ? "Hide Rule" : "View Do / Journal"}
+          </button>
+          <button
+            type="button"
+            onClick={onOpenFullCoach}
+            className="rounded bg-[#4c3cce] px-2.5 py-0.5 text-[11px] font-semibold text-white hover:bg-[#3f31b8]"
+          >
+            13-Domain Coach &amp; Vehicle Check
+          </button>
+        </div>
+      </div>
+      {expanded && (
+        <div className="mt-2 pt-2 border-t border-amber-200/80 grid grid-cols-1 md:grid-cols-3 gap-2 text-[11px]">
+          <div><strong>Ref:</strong> {tip.statutoryRef}<br /><strong>Do:</strong> {tip.doThis}</div>
+          <div className="text-rose-800"><strong>Avoid:</strong> {tip.avoidMistake}</div>
+          <div className="font-mono bg-white rounded border border-amber-200 p-1.5 text-emerald-900">{tip.journalHint}</div>
         </div>
       )}
     </div>

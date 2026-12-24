@@ -73,6 +73,10 @@ import {
   isValidIndianPincode,
   normalizePincode,
 } from "@/lib/pincode-utils";
+import {
+  evaluateVehicleCapacityAndInsurance,
+  queryAccountantPreventiveKnowledge,
+} from "@/lib/domain-knowledge-model";
 import { evaluateRealTimeEntryAutomation } from "@/lib/predictive-ledger";
 
 export type { InvoiceFormatId };
@@ -860,6 +864,9 @@ export function SalesInvoiceStudio({
   const [showTransportBox, setShowTransportBox] = useState(false);
   const [showDriveBox, setShowDriveBox] = useState(false);
   const [ewbVehicleNo, setEwbVehicleNo] = useState("");
+  const [cargoWeightKg, setCargoWeightKg] = useState("");
+  const [cargoCbm, setCargoCbm] = useState("");
+  const [vehicleInsExpiry, setVehicleInsExpiry] = useState("");
   const [lrNo, setLrNo] = useState("");
   const [fromPincode, setFromPincode] = useState("");
   const [toPincode, setToPincode] = useState("");
@@ -5556,7 +5563,7 @@ export function SalesInvoiceStudio({
                 />
               )}
 
-              {showTransportBox && isGstActive && (
+              {showTransportBox && (
                 <div className="space-y-2 rounded-lg border border-slate-200 bg-slate-50 p-3 text-xs">
                   <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
                     <input
@@ -5582,7 +5589,59 @@ export function SalesInvoiceStudio({
                       <option value="4">Ship</option>
                     </select>
                   </div>
-                  <div className="flex flex-wrap items-center gap-2 pt-1 border-t border-slate-200">
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                    <input
+                      type="number"
+                      min={0}
+                      value={cargoWeightKg}
+                      onChange={(e) => setCargoWeightKg(e.target.value)}
+                      placeholder="Cargo Weight (kg)"
+                      className="rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 font-mono"
+                    />
+                    <input
+                      type="number"
+                      min={0}
+                      step="0.1"
+                      value={cargoCbm}
+                      onChange={(e) => setCargoCbm(e.target.value)}
+                      placeholder="Volume (CBM m³)"
+                      className="rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 font-mono"
+                    />
+                    <input
+                      type="date"
+                      value={vehicleInsExpiry}
+                      onChange={(e) => setVehicleInsExpiry(e.target.value)}
+                      title="Vehicle Insurance Expiry Date"
+                      className="rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 font-mono"
+                    />
+                  </div>
+                  {(() => {
+                    const vehInfo = evaluateVehicleCapacityAndInsurance(
+                      ewbVehicleNo,
+                      Number(cargoWeightKg || 0),
+                      Number(cargoCbm || 0),
+                      vehicleInsExpiry
+                    );
+                    if (!vehInfo) return null;
+                    return (
+                      <div className="rounded-lg border border-sky-200 bg-sky-50 px-2.5 py-2 text-[11px] space-y-0.5 text-slate-800">
+                        <div className="font-bold text-sky-900">
+                          {vehInfo.vehicleClass} ({vehInfo.rtoState || vehInfo.vehicleNo})
+                        </div>
+                        <div>
+                          Rated Capacity: <strong>{vehInfo.estimatedPayloadTons ?? 0} MT</strong> ({vehInfo.estimatedPayloadKg} kg) • <strong>{vehInfo.estimatedMaxCbm} CBM</strong> • Size: {vehInfo.typicalDimensionsFt}
+                        </div>
+                        <div className={vehInfo.insuranceStatus === "EXPIRED" ? "text-rose-700 font-bold" : "text-slate-700"}>
+                          Insurance ({vehInfo.insuranceStatus}): {vehInfo.insuranceMessage}
+                        </div>
+                        {(vehInfo.multiVehicleSuggested || vehInfo.overVolumeSuggested) && (
+                          <div className="text-rose-700 font-bold">{vehInfo.note}</div>
+                        )}
+                      </div>
+                    );
+                  })()}
+                  {isGstActive && (
+                    <div className="flex flex-wrap items-center gap-2 pt-1 border-t border-slate-200">
                     <input
                       value={fromPincode}
                       onChange={(e) => setFromPincode(normalizePincode(e.target.value))}
@@ -5615,7 +5674,8 @@ export function SalesInvoiceStudio({
                       <RefreshCw className={`h-3 w-3 ${distanceBusy ? "animate-spin" : ""}`} />
                       Recalculate
                     </button>
-                  </div>
+                    </div>
+                  )}
                 </div>
               )}
 
@@ -6131,6 +6191,23 @@ export function SalesInvoiceStudio({
                     <span>{al.message}</span>
                   </div>
                 ))}
+
+                {(() => {
+                  const topTip = queryAccountantPreventiveKnowledge({
+                    voucherType,
+                    narration: `${narration} ${partyName}`,
+                    isImport: Boolean(enableImportExport || features.importExport),
+                    currencyCode: activeCurrencyCode,
+                    isCash: /\bcash\b/i.test(partyName),
+                    amount: isJournal ? jvTotals.dr : computed.grandTotalPrimary,
+                  })[0];
+                  if (!topTip) return null;
+                  return (
+                    <div className="rounded border border-amber-200 bg-amber-50/70 px-1.5 py-1 text-[10px] text-amber-950 leading-tight">
+                      <span className="font-bold">Coach ({topTip.domain}):</span> {topTip.avoidMistake}
+                    </div>
+                  );
+                })()}
               </div>
             </div>
 

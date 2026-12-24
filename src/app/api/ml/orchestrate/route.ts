@@ -36,6 +36,8 @@ export async function POST(request: Request) {
     isInterState: Boolean(body.isInterState),
     vehicleNo: typeof body.vehicleNo === "string" ? body.vehicleNo : undefined,
     cargoWeightKg: body.cargoWeightKg !== undefined ? Number(body.cargoWeightKg) : undefined,
+    cargoCbm: body.cargoCbm !== undefined ? Number(body.cargoCbm) : undefined,
+    insuranceExpiryDate: typeof body.insuranceExpiryDate === "string" ? body.insuranceExpiryDate : undefined,
   });
   return NextResponse.json(result);
 }

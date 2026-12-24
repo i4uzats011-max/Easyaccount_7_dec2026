@@ -19,6 +19,8 @@ export const tenants = pgTable("tenants", {
   name: text("name").notNull(),
   code: text("code").notNull(),
   pan: text("pan").default(""),
+  parent_tenant_id: uuid("parent_tenant_id"),
+  relationship_role: text("relationship_role").notNull().default("STANDALONE"), // STANDALONE | PARENT_HOLDING | SUBSIDIARY | MAIN_BRANCH
   base_currency: text("base_currency").notNull().default("INR"),
   fiscal_year: text("fiscal_year").notNull().default("FY 2026-27"),
   books_beginning_from: text("books_beginning_from").notNull().default("2026-04-01"),
@@ -28,16 +30,20 @@ export const tenants = pgTable("tenants", {
 });
 
 /**
- * Level 2: Company / Entity / Branch Level (GST vs Non-GST)
- * Unlimited entities/companies per tenant with independent GSTIN & compliance toggles.
+ * Level 2: Company / Entity / Branch Level (GST vs Non-GST, Holding / Subsidiary / Branch)
+ * Unlimited independent or linked companies/subsidiaries/branches with own PAN, GSTIN, Books & Management.
  */
 export const entities = pgTable("entities", {
   id: uuid("id").defaultRandom().primaryKey(),
   tenant_id: uuid("tenant_id")
     .notNull()
     .references(() => tenants.id, { onDelete: "cascade" }),
+  parent_entity_id: uuid("parent_entity_id"),
+  entity_role: text("entity_role").notNull().default("STANDALONE"), // STANDALONE | PARENT_HOLDING | SUBSIDIARY | MAIN_BRANCH | BRANCH
+  relationship_note: text("relationship_note").notNull().default(""),
   company_code: text("company_code").notNull(),
   name: text("name").notNull(),
+  pan_number: text("pan_number").notNull().default(""),
   branch_name: text("branch_name").notNull().default("Head Office"),
   address: text("address").default(""),
   pincode: text("pincode").default(""),

@@ -106,8 +106,15 @@ const featureFlagsPatchSchema = z.object({
     .optional(),
 });
 
+const entityRoleEnum = z.enum(["STANDALONE", "PARENT_HOLDING", "SUBSIDIARY", "MAIN_BRANCH", "BRANCH"]);
+
 const createEntitySchema = z.object({
   tenantId: z.string().uuid(),
+  parentEntityId: z.string().uuid().nullable().optional(),
+  entityRole: entityRoleEnum.optional().default("STANDALONE"),
+  panNumber: z.string().max(16).optional().default(""),
+  relationshipNote: z.string().max(160).optional().default(""),
+  managerEmail: z.string().email().optional().or(z.literal("")),
   companyCode: z.string().min(2).max(16),
   name: z.string().min(2).max(120),
   legalName: z.string().max(120).optional().default(""),
@@ -150,6 +157,10 @@ const createEntitySchema = z.object({
 const updateEntitySchema = z.object({
   tenantId: z.string().uuid(),
   entityId: z.string().uuid(),
+  parentEntityId: z.string().uuid().nullable().optional(),
+  entityRole: entityRoleEnum.optional(),
+  panNumber: z.string().max(16).optional(),
+  relationshipNote: z.string().max(160).optional(),
   name: z.string().min(2).max(120).optional(),
   companyCode: z.string().min(2).max(16).optional(),
   branchName: z.string().max(120).optional(),
@@ -181,11 +192,143 @@ const assignMemberSchema = z.object({
   canViewConsolidated: z.boolean().default(false),
 });
 
+const linkHierarchySchema = z.object({
+  tenantId: z.string().uuid(),
+  childEntityId: z.string().uuid(),
+  parentEntityId: z.string().uuid().nullable(),
+  entityRole: entityRoleEnum,
+  panNumber: z.string().max(16).optional(),
+  relationshipNote: z.string().max(160).optional(),
+});
+
+const linkTenantsSchema = z.object({
+  childTenantId: z.string().uuid(),
+  parentTenantId: z.string().uuid().nullable(),
+  relationshipRole: z.enum(["STANDALONE", "PARENT_HOLDING", "SUBSIDIARY", "MAIN_BRANCH"]),
+});
+
+async function ensureInterCompanyCurrentLedgers(tenantId: string, childEntityId: string, parentEntityId: string) {
+  const [childEnt, parentEnt] = await Promise.all([
+    db.select().from(entities).where(and(eq(entities.id, childEntityId), eq(entities.tenant_id, tenantId))).limit(1),
+    db.select().from(entities).where(and(eq(entities.id, parentEntityId), eq(entities.tenant_id, tenantId))).limit(1),
+  ]);
+  if (!childEnt[0] || !parentEnt[0]) return;
+
+  const ensurePairLedger = async (ownerEntId: string, counterpartyName: string, codeSuffix: string) => {
+    const existing = await db
+      .select({ id: chartOfAccounts.id })
+      .from(chartOfAccounts)
+      .where(
+        and(
+          eq(chartOfAccounts.entity_id, ownerEntId),
+          or(
+            eq(chartOfAccounts.name, `Inter-Co Current A/c - ${counterpartyName}`),
+            eq(chartOfAccounts.gl_code, `1901${codeSuffix}`)
+          )
+        )
+      )
+      .limit(1);
+    if (existing.length === 0) {
+      await db.insert(chartOfAccounts).values({
+        tenant_id: tenantId,
+        entity_id: ownerEntId,
+        gl_code: `1901${codeSuffix}`,
+        name: `Inter-Co Current A/c - ${counterpartyName}`,
+        account_group: "ASSET",
+        sub_group: "Inter-Company / Branch Current",
+        opening_balance: "0.00",
+      });
+    }
+  };
+
+  await Promise.all([
+    ensurePairLedger(childEnt[0].id, parentEnt[0].name, parentEnt[0].company_code.slice(-2).padStart(2, "0")),
+    ensurePairLedger(parentEnt[0].id, childEnt[0].name, childEnt[0].company_code.slice(-2).padStart(2, "0")),
+  ]);
+}
+
 export async function POST(request: Request) {
   const user = await requireSessionUser();
   if (!user) return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
 
   const body = await request.json().catch(() => null);
+  if (body?.action === "link_hierarchy") {
+    const parsed = linkHierarchySchema.safeParse(body);
+    if (!parsed.success) return NextResponse.json({ error: parsed.error.flatten() }, { status: 400 });
+    const d = parsed.data;
+    const access = await ensureTenantAccess(d.tenantId, user.id, user.email);
+    if (!access || access.role !== "MASTER_ADMIN") {
+      return NextResponse.json({ error: "Only Master Admin can link company hierarchy" }, { status: 403 });
+    }
+    if (d.parentEntityId && d.parentEntityId === d.childEntityId) {
+      return NextResponse.json({ error: "A company cannot be linked as its own parent." }, { status: 400 });
+    }
+
+    const updated = await db.transaction(async (tx) => {
+      const [row] = await tx
+        .update(entities)
+        .set({
+          parent_entity_id: d.parentEntityId,
+          entity_role: d.entityRole,
+          ...(d.panNumber !== undefined ? { pan_number: d.panNumber.toUpperCase() } : {}),
+          ...(d.relationshipNote !== undefined ? { relationship_note: d.relationshipNote } : {}),
+        })
+        .where(and(eq(entities.id, d.childEntityId), eq(entities.tenant_id, d.tenantId)))
+        .returning();
+
+      if (d.parentEntityId) {
+        const [p] = await tx
+          .select()
+          .from(entities)
+          .where(and(eq(entities.id, d.parentEntityId), eq(entities.tenant_id, d.tenantId)))
+          .limit(1);
+        if (p && (p.entity_role === "STANDALONE" || !p.entity_role)) {
+          await tx
+            .update(entities)
+            .set({ entity_role: "PARENT_HOLDING" })
+            .where(eq(entities.id, p.id));
+        }
+      }
+      return row;
+    });
+
+    if (updated && d.parentEntityId) {
+      await ensureInterCompanyCurrentLedgers(d.tenantId, updated.id, d.parentEntityId);
+    }
+    return NextResponse.json({ ok: true, entity: updated });
+  }
+
+  if (body?.action === "link_tenants") {
+    const parsed = linkTenantsSchema.safeParse(body);
+    if (!parsed.success) return NextResponse.json({ error: parsed.error.flatten() }, { status: 400 });
+    const d = parsed.data;
+    const childAccess = await ensureTenantAccess(d.childTenantId, user.id, user.email);
+    if (!childAccess || childAccess.role !== "MASTER_ADMIN") {
+      return NextResponse.json({ error: "Master Admin access required on target organization" }, { status: 403 });
+    }
+    if (d.parentTenantId) {
+      const parentAccess = await ensureTenantAccess(d.parentTenantId, user.id, user.email);
+      if (!parentAccess) {
+        return NextResponse.json({ error: "Access denied on parent organization" }, { status: 403 });
+      }
+    }
+    const [updatedTenant] = await db
+      .update(tenants)
+      .set({
+        parent_tenant_id: d.parentTenantId,
+        relationship_role: d.relationshipRole,
+      })
+      .where(eq(tenants.id, d.childTenantId))
+      .returning();
+    if (d.parentTenantId) {
+      await db
+        .update(tenants)
+        .set({ relationship_role: "PARENT_HOLDING" })
+        .where(and(eq(tenants.id, d.parentTenantId), eq(tenants.relationship_role, "STANDALONE")));
+    }
+    return NextResponse.json({ ok: true, tenant: updatedTenant });
+  }
+
   if (body?.action === "assign_member") {
     const parsed = assignMemberSchema.safeParse(body);
     if (!parsed.success) return NextResponse.json({ error: parsed.error.flatten() }, { status: 400 });
@@ -224,10 +367,18 @@ export async function POST(request: Request) {
   const constitution = d.legalConstitution ?? "PROPRIETORSHIP";
   const mandatoryLog = requiresMandatoryEditLog(constitution);
 
+  const resolvedPan =
+    d.panNumber.trim().toUpperCase() ||
+    (d.isGstRegistered && d.gstin.trim().length >= 12 ? d.gstin.trim().slice(2, 12).toUpperCase() : "");
+
   const [entity] = await db
     .insert(entities)
     .values({
       tenant_id: d.tenantId,
+      parent_entity_id: d.parentEntityId ?? null,
+      entity_role: d.entityRole ?? "STANDALONE",
+      relationship_note: d.relationshipNote ?? "",
+      pan_number: resolvedPan,
       company_code: d.companyCode.toUpperCase(),
       name: d.name,
       branch_name: d.branchName,
@@ -268,6 +419,22 @@ export async function POST(request: Request) {
     enableTds: resolvedTds,
     enableTcs: resolvedTcs,
   });
+
+  if (d.parentEntityId) {
+    await ensureInterCompanyCurrentLedgers(d.tenantId, entity.id, d.parentEntityId);
+  }
+  if (d.managerEmail && d.managerEmail.trim()) {
+    await db.insert(tenantMembers).values({
+      tenant_id: d.tenantId,
+      entity_id: entity.id,
+      user_email: d.managerEmail.trim().toLowerCase(),
+      role: "BRANCH_MANAGER",
+      can_create_voucher: true,
+      can_post_voucher: true,
+      can_delete_voucher: false,
+      can_view_consolidated: false,
+    });
+  }
 
   return NextResponse.json({ entity }, { status: 201 });
 }
@@ -373,6 +540,18 @@ export async function PATCH(request: Request) {
 
   if (d.name !== undefined && d.name.trim()) {
     updateSet.name = d.name.trim();
+  }
+  if (d.parentEntityId !== undefined) {
+    updateSet.parent_entity_id = d.parentEntityId;
+  }
+  if (d.entityRole !== undefined) {
+    updateSet.entity_role = d.entityRole;
+  }
+  if (d.panNumber !== undefined) {
+    updateSet.pan_number = d.panNumber.trim().toUpperCase();
+  }
+  if (d.relationshipNote !== undefined) {
+    updateSet.relationship_note = d.relationshipNote.trim();
   }
   if (d.companyCode !== undefined && d.companyCode.trim()) {
     updateSet.company_code = d.companyCode.trim().toUpperCase();

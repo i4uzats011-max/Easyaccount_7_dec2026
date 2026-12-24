@@ -257,6 +257,13 @@ export async function ensureErpSchemaReady() {
         created_at timestamptz NOT NULL DEFAULT now()
       );
 
+      ALTER TABLE tenants ADD COLUMN IF NOT EXISTS parent_tenant_id uuid;
+      ALTER TABLE tenants ADD COLUMN IF NOT EXISTS relationship_role text NOT NULL DEFAULT 'STANDALONE';
+      ALTER TABLE entities ADD COLUMN IF NOT EXISTS parent_entity_id uuid;
+      ALTER TABLE entities ADD COLUMN IF NOT EXISTS entity_role text NOT NULL DEFAULT 'STANDALONE';
+      ALTER TABLE entities ADD COLUMN IF NOT EXISTS pan_number text NOT NULL DEFAULT '';
+      ALTER TABLE entities ADD COLUMN IF NOT EXISTS relationship_note text NOT NULL DEFAULT '';
+
       ALTER TABLE chart_of_accounts ADD COLUMN IF NOT EXISTS group_id uuid REFERENCES account_groups(id) ON DELETE SET NULL;
       ALTER TABLE chart_of_accounts ADD COLUMN IF NOT EXISTS mailing_name text NOT NULL DEFAULT '';
       ALTER TABLE chart_of_accounts ADD COLUMN IF NOT EXISTS parent_group_name text NOT NULL DEFAULT '';
