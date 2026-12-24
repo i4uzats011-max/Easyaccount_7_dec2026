@@ -20,6 +20,7 @@ import {
   vouchers,
 } from "@/db";
 import { ensureErpSchemaReady } from "@/lib/accounting";
+import { areUnitsCompatible } from "@/lib/unit-conversion";
 
 export interface TallyParsedSummary {
   filePath: string;
@@ -140,6 +141,11 @@ interface ParsedVoucherInvLine {
   altQty: number;
   altUnitCode: string;
   rate: number;
+  rateUnitCode: string;
+  discountPct: number;
+  hsnCode: string;
+  gstRate: number;
+  assessableValue: number;
   amount: number;
   currencyCode: string;
   exchangeRate: number;
@@ -151,6 +157,7 @@ interface ParsedVoucher {
   voucherNumber: string;
   voucherTypeRaw: string;
   voucherTypeMapped: string;
+  entryMode: string;
   postingDate: string;
   effectiveDate: string;
   supplierInvoiceNo: string;
@@ -291,6 +298,35 @@ export function parseTallyQtyExpr(raw: string): { qty: number; unit: string; alt
   };
 }
 
+/**
+ * Parses Tally rate expressions including forex + explicit pricing unit:
+ * e.g. "0.8400 $ = ? 71.95/KGS" -> { inrRate: 71.95, rateUnitCode: "KGS" }
+ *      "2.05/PCS"              -> { inrRate: 2.05,  rateUnitCode: "PCS" }
+ */
+export function parseTallyRateExpr(raw: string): {
+  inrRate: number;
+  rateUnitCode: string;
+  currencyCode: string;
+  forexRate: number;
+} {
+  const s = (raw || "").replace(/,/g, "").trim();
+  if (!s) return { inrRate: 0, rateUnitCode: "", currencyCode: "INR", forexRate: 1 };
+
+  const slashIdx = s.lastIndexOf("/");
+  const unitCandidate =
+    slashIdx >= 0
+      ? (s.slice(slashIdx + 1).trim().match(/^[A-Za-z0-9_-]{1,16}/)?.[0] || "").toUpperCase()
+      : "";
+  const rateBody = slashIdx >= 0 ? s.slice(0, slashIdx).trim() : s;
+  const parsedAmt = parseTallyAmountExpr(rateBody);
+  return {
+    inrRate: Math.abs(parsedAmt.inrAmount),
+    rateUnitCode: unitCandidate === "INR" || unitCandidate === "RS" ? "" : unitCandidate,
+    currencyCode: parsedAmt.currencyCode,
+    forexRate: parsedAmt.exchangeRate !== 1 ? parsedAmt.exchangeRate : 1,
+  };
+}
+
 export function mapTallyVoucherType(rawName: string, parentName = ""): string {
   const combined = `${parentName || ""} ${rawName}`.trim().toLowerCase();
   if (combined.includes("credit note")) return "CREDIT_NOTE";
@@ -403,8 +439,22 @@ function mapInvLine(block: string, defaultDir: "IN" | "OUT" | "PHYS"): ParsedVou
   const itemName = extractTag(top, "STOCKITEMNAME");
   const actual = parseTallyQtyExpr(extractTag(top, "ACTUALQTY"));
   const billed = parseTallyQtyExpr(extractTag(top, "BILLEDQTY"));
-  const rateExpr = parseTallyAmountExpr(extractTag(top, "RATE"));
+  const rateParsed = parseTallyRateExpr(extractTag(top, "RATE"));
   const amtExpr = parseTallyAmountExpr(extractTag(top, "AMOUNT"));
+  const discountPct = Math.abs(Number(extractTag(top, "DISCOUNT") || "0")) || 0;
+  const assessableValue = Math.abs(
+    parseTallyAmountExpr(extractTag(top, "GSTOVRDNASSESSABLEVALUE") || extractTag(block, "GSTOVRDNASSESSABLEVALUE")).inrAmount
+  );
+  const hsnCode = extractTag(top, "GSTHSNNAME");
+  const rateDetails = extractAllBlocks(block, "RATEDETAILS.LIST");
+  const igstBlock = rateDetails.find((rb) => /igst|integrated/i.test(extractTag(rb, "GSTRATEDUTYHEAD")));
+  const cgstBlock = rateDetails.find((rb) => /\bcgst\b/i.test(extractTag(rb, "GSTRATEDUTYHEAD")));
+  const sgstBlock = rateDetails.find((rb) => /\bsgst\b/i.test(extractTag(rb, "GSTRATEDUTYHEAD")));
+  const parsedGstRate = igstBlock
+    ? Number(extractTag(igstBlock, "GSTRATE") || "0") || 0
+    : (Number(extractTag(cgstBlock || "", "GSTRATE") || "0") || 0) +
+      (Number(extractTag(sgstBlock || "", "GSTRATE") || "0") || 0);
+
   const batchBlock = extractAllBlocks(block, "BATCHALLOCATIONS.LIST")[0] ?? "";
   const godownName =
     extractTag(batchBlock, "GODOWNNAME") || extractTag(top, "GODOWNNAME") || "Main Location";
@@ -423,6 +473,7 @@ function mapInvLine(block: string, defaultDir: "IN" | "OUT" | "PHYS"): ParsedVou
     })
     .filter((a) => a.ledgerName);
 
+  const unitCode = (actual.unit || billed.unit || "").toUpperCase();
   const DeemedIn = extractTag(top, "ISDEEMEDPOSITIVE").toLowerCase() === "yes";
   return {
     itemName,
@@ -432,13 +483,18 @@ function mapInvLine(block: string, defaultDir: "IN" | "OUT" | "PHYS"): ParsedVou
     entryDirection: defaultDir === "PHYS" ? "PHYS" : DeemedIn ? "IN" : "OUT",
     qty: actual.qty || billed.qty,
     billedQty: billed.qty || actual.qty,
-    unitCode: actual.unit || billed.unit || "",
+    unitCode,
     altQty: actual.altQty || billed.altQty,
     altUnitCode: actual.altUnit || billed.altUnit,
-    rate: Math.abs(rateExpr.inrAmount),
+    rate: rateParsed.inrRate,
+    rateUnitCode: rateParsed.rateUnitCode || unitCode,
+    discountPct,
+    hsnCode,
+    gstRate: Number.isFinite(parsedGstRate) ? parsedGstRate : 0,
+    assessableValue,
     amount: Math.abs(amtExpr.inrAmount),
-    currencyCode: amtExpr.currencyCode !== "INR" ? amtExpr.currencyCode : rateExpr.currencyCode,
-    exchangeRate: amtExpr.exchangeRate !== 1 ? amtExpr.exchangeRate : rateExpr.exchangeRate,
+    currencyCode: amtExpr.currencyCode !== "INR" ? amtExpr.currencyCode : rateParsed.currencyCode,
+    exchangeRate: amtExpr.exchangeRate !== 1 ? amtExpr.exchangeRate : rateParsed.forexRate,
     forexAmount: amtExpr.forexAmount,
     accountingAllocations,
   };
@@ -455,6 +511,7 @@ export async function parseTallyXmlModel(
     tenantId?: string;
     entityId?: string;
     createdBy?: string;
+    replaceExisting?: boolean;
   }
 ): Promise<TallyParsedSummary> {
   if (!fs.existsSync(filePath)) {
@@ -514,6 +571,26 @@ export async function parseTallyXmlModel(
     const tId = opts.tenantId;
     const eId = opts.entityId;
 
+    if (opts.replaceExisting) {
+      await db.transaction(async (tx) => {
+        await tx.execute(sql`DELETE FROM inventory_movements WHERE tenant_id = ${tId}`);
+        await tx.execute(sql`DELETE FROM voucher_inventory_lines WHERE tenant_id = ${tId}`);
+        await tx.execute(sql`DELETE FROM bill_allocations WHERE tenant_id = ${tId}`);
+        await tx.execute(sql`DELETE FROM bank_allocations WHERE tenant_id = ${tId}`);
+        await tx.execute(sql`DELETE FROM journal_lines WHERE tenant_id = ${tId}`);
+        await tx.execute(sql`DELETE FROM vouchers WHERE tenant_id = ${tId}`);
+        await tx.execute(sql`DELETE FROM inventory_items WHERE tenant_id = ${tId}`);
+        await tx.execute(sql`DELETE FROM party_profiles WHERE tenant_id = ${tId}`);
+        await tx.execute(sql`DELETE FROM chart_of_accounts WHERE tenant_id = ${tId}`);
+        await tx.execute(sql`DELETE FROM godowns WHERE tenant_id = ${tId}`);
+        await tx.execute(sql`DELETE FROM stock_categories WHERE tenant_id = ${tId}`);
+        await tx.execute(sql`DELETE FROM stock_groups WHERE tenant_id = ${tId}`);
+        await tx.execute(sql`DELETE FROM voucher_types WHERE tenant_id = ${tId}`);
+        await tx.execute(sql`DELETE FROM unit_masters WHERE tenant_id = ${tId}`);
+        await tx.execute(sql`DELETE FROM account_groups WHERE tenant_id = ${tId}`);
+      });
+    }
+
     await db.transaction(async (tx) => {
       if (accountGroupsMap.size > 0) {
         const exGroups = await tx
@@ -537,12 +614,30 @@ export async function parseTallyXmlModel(
         if (rows.length > 0) await tx.insert(accountGroups).values(rows);
       }
 
-      if (unitsMap.size > 0) {
+      if (unitsMap.size > 0 || stockItemsMap.size > 0) {
         const existingUnits = await tx
           .select({ symbol: unitMasters.symbol, id: unitMasters.id })
           .from(unitMasters)
           .where(eq(unitMasters.tenant_id, tId));
         const existingSymSet = new Set(existingUnits.map((u) => u.symbol.toUpperCase()));
+        // Also auto-register any Base/Alternate unit symbols used by StockItems so additional_unit_id links cleanly
+        for (const it of stockItemsMap.values()) {
+          for (const sym of [it.unit, it.additionalUnit]) {
+            const clean = sym.trim().toUpperCase();
+            if (clean && !unitsMap.has(clean)) {
+              unitsMap.set(clean, {
+                symbol: clean,
+                formalName: clean,
+                uqcCode: `${clean}-${clean}`,
+                decimalPlaces: 2,
+                isSimpleUnit: true,
+                baseUnitSymbol: "",
+                conversionFactor: 1,
+                guid: "",
+              });
+            }
+          }
+        }
         const toInsert = Array.from(unitsMap.values())
           .filter((u) => !existingSymSet.has(u.symbol.toUpperCase()))
           .map((u) => ({
@@ -804,6 +899,7 @@ export async function parseTallyXmlModel(
         voucher_number: pv.voucherNumber || `TALLY-${Date.now()}`,
         voucher_type: pv.voucherTypeMapped,
         voucher_sub_type: pv.voucherTypeRaw,
+        entry_mode: pv.entryMode,
         posting_date: pv.postingDate,
         effective_date: pv.effectiveDate || pv.postingDate,
         supplier_invoice_no: pv.supplierInvoiceNo,
@@ -912,25 +1008,39 @@ export async function parseTallyXmlModel(
 
         for (let idx = 0; idx < pv.invLines.length; idx++) {
           const il = pv.invLines[idx];
+          if (!il.itemName || !il.itemName.trim()) continue;
           const iId = itemIdByName.get(il.itemName.trim().toLowerCase()) ?? null;
+          const masterItem = stockItemsMap.get(il.itemName);
+          const resolvedHsn = il.hsnCode || masterItem?.hsnCode || "";
+          const resolvedGst = il.gstRate > 0 ? il.gstRate : (masterItem?.gstRate ?? 0);
+          const resolvedAltUnit = il.altUnitCode || (il.altQty > 0 ? masterItem?.additionalUnit || "" : "");
+          const allocLedgerName = il.accountingAllocations[0]?.ledgerName?.trim().toLowerCase() || "";
+          const accountingLedgerId = allocLedgerName ? (ledgerIdByName.get(allocLedgerName) ?? null) : null;
+          const resolvedRateUnit = il.rateUnitCode || il.unitCode;
           allInvLineRows.push({
             voucher_id: vId,
             tenant_id: tId,
             entity_id: eId,
             item_id: iId,
+            accounting_ledger_id: accountingLedgerId,
             line_no: idx + 1,
-            item_name: il.itemName,
+            item_name: il.itemName.trim(),
             godown_name: il.godownName,
             destination_godown_name: il.destinationGodownName,
             batch_name: il.batchName,
             entry_direction: il.entryDirection,
+            hsn_code: resolvedHsn,
+            gst_rate: resolvedGst.toFixed(2),
             qty: il.qty.toFixed(4),
             billed_qty: il.billedQty.toFixed(4),
             unit_code: il.unitCode,
             alt_qty: il.altQty.toFixed(4),
-            alt_unit_code: il.altUnitCode,
+            alt_unit_code: resolvedAltUnit,
             rate: il.rate.toFixed(4),
+            rate_unit_code: resolvedRateUnit,
+            discount_pct: il.discountPct.toFixed(2),
             taxable_amount: il.amount.toFixed(2),
+            assessable_value: il.assessableValue.toFixed(2),
             currency_code: il.currencyCode,
             exchange_rate: il.exchangeRate.toFixed(6),
             forex_amount: il.forexAmount.toFixed(4),
@@ -965,9 +1075,14 @@ export async function parseTallyXmlModel(
               unit_code: il.unitCode,
               qty: il.qty.toFixed(4),
               alt_qty: il.altQty.toFixed(4),
-              alt_unit_code: il.altUnitCode,
+              alt_unit_code: resolvedAltUnit,
               unit_cost: il.rate.toFixed(4),
+              rate_unit_code: resolvedRateUnit,
               total_value: il.amount.toFixed(2),
+              currency_code: il.currencyCode,
+              exchange_rate: il.exchangeRate.toFixed(6),
+              forex_amount: il.forexAmount.toFixed(4),
+              assessable_value: il.assessableValue.toFixed(2),
               movement_date: pv.postingDate,
               reference_note: `${pv.voucherNumber} (${pv.partyName})`,
             });
@@ -1185,9 +1300,10 @@ export async function parseTallyXmlModel(
         ...extractAllBlocks(block, "INVENTORYENTRIESIN.LIST"),
         ...extractAllBlocks(block, "INVENTORYENTRIESOUT.LIST"),
       ];
-      const parsedInvLines = invBlocks.map((ib) => mapInvLine(ib, defaultDir));
-
-      for (const il of parsedInvLines) {
+      // Extract accounting allocations from EVERY inventory block first (even blank-item placeholders),
+      // while persisting only real Stock Items (non-empty STOCKITEMNAME) into voucher_inventory_lines.
+      const rawInvLines = invBlocks.map((ib) => mapInvLine(ib, defaultDir));
+      for (const il of rawInvLines) {
         for (const aa of il.accountingAllocations) {
           const isDr = aa.amount < 0;
           parsedLines.push({
@@ -1202,17 +1318,20 @@ export async function parseTallyXmlModel(
             bankAllocations: [],
           });
         }
+      }
 
+      const parsedInvLines = rawInvLines.filter((il) => Boolean(il.itemName && il.itemName.trim()));
+      for (const il of parsedInvLines) {
         if (status === "POSTED" && il.itemName) {
           const masterItem = stockItemsMap.get(il.itemName);
           if (masterItem) {
             masterItem.isUnitLocked = true;
-            const allowed = new Set(
-              [masterItem.unit, masterItem.additionalUnit]
-                .map((u) => u.trim().toUpperCase())
-                .filter(Boolean)
+            const compat = areUnitsCompatible(
+              il.unitCode,
+              masterItem.unit,
+              [masterItem.additionalUnit].filter(Boolean)
             );
-            if (il.qty > 0 && il.unitCode && !allowed.has(il.unitCode.toUpperCase())) {
+            if (il.qty > 0 && il.unitCode && !compat.compatible) {
               unitViolationsCount++;
             }
           }
@@ -1245,10 +1364,13 @@ export async function parseTallyXmlModel(
       if (boeNo) importBoeVouchersCount++;
 
       if (!opts.dryRun) {
+        const parsedEntryMode =
+          extractTag(vTop, "VCHENTRYMODE") || (parsedInvLines.length > 0 ? "Item Invoice" : "Accounting Invoice");
         voucherBatch.push({
           voucherNumber: extractTag(vTop, "VOUCHERNUMBER") || `TALLY-${vouchersTotalCount}`,
           voucherTypeRaw: vTypeRaw,
           voucherTypeMapped: vTypeMapped,
+          entryMode: parsedEntryMode,
           postingDate: pDate || "2026-04-01",
           effectiveDate: tallyDateToIso(extractTag(vTop, "EFFECTIVEDATE")) || pDate,
           supplierInvoiceNo: extractTag(vTop, "REFERENCE"),

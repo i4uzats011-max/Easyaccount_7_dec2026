@@ -16,6 +16,7 @@ import {
   vouchers,
 } from "@/db";
 import { ensureErpSchemaReady, ensureTenantAccess } from "@/lib/accounting";
+import { areUnitsCompatible } from "@/lib/unit-conversion";
 import { requireSessionUser } from "@/lib/auth/server";
 
 const journalLineSchema = z.object({
@@ -51,6 +52,7 @@ const voucherInventoryLineSchema = z.object({
   altUnitCode: z.string().max(16).optional().default(""),
   physDiffQty: z.number().optional().default(0),
   rate: z.number().min(0).default(0),
+  rateUnitCode: z.string().max(16).optional().default(""),
   discountPct: z.number().min(0).max(100).optional().default(0),
   taxableAmount: z.number().default(0),
   assessableValue: z.number().optional().default(0),
@@ -315,9 +317,53 @@ export async function GET(request: Request) {
       .limit(24),
   ]);
 
+  const rowIds = rows.map((r) => r.id);
+  const invSummaryMap = new Map<
+    string,
+    { lineCount: number; sampleItems: string[]; altUnits: string[]; primaryUnits: string[] }
+  >();
+  if (rowIds.length > 0) {
+    const invMetaRows = await db
+      .select({
+        voucher_id: voucherInventoryLines.voucher_id,
+        item_name: voucherInventoryLines.item_name,
+        unit_code: voucherInventoryLines.unit_code,
+        alt_unit_code: voucherInventoryLines.alt_unit_code,
+      })
+      .from(voucherInventoryLines)
+      .where(inArray(voucherInventoryLines.voucher_id, rowIds))
+      .catch(() => []);
+    for (const r of invMetaRows) {
+      if (!r.item_name?.trim()) continue;
+      const entry = invSummaryMap.get(r.voucher_id) ?? {
+        lineCount: 0,
+        sampleItems: [],
+        altUnits: [],
+        primaryUnits: [],
+      };
+      entry.lineCount++;
+      if (entry.sampleItems.length < 3 && !entry.sampleItems.includes(r.item_name)) {
+        entry.sampleItems.push(r.item_name);
+      }
+      if (r.unit_code && !entry.primaryUnits.includes(r.unit_code)) entry.primaryUnits.push(r.unit_code);
+      if (r.alt_unit_code && !entry.altUnits.includes(r.alt_unit_code)) entry.altUnits.push(r.alt_unit_code);
+      invSummaryMap.set(r.voucher_id, entry);
+    }
+  }
+
+  const enrichedRows = rows.map((r) => ({
+    ...r,
+    inventory_summary: invSummaryMap.get(r.id) ?? {
+      lineCount: 0,
+      sampleItems: [],
+      altUnits: [],
+      primaryUnits: [],
+    },
+  }));
+
   const totalCount = agg?.totalCount ?? 0;
   return NextResponse.json({
-    vouchers: rows,
+    vouchers: enrichedRows,
     totalCount,
     page,
     limit,
@@ -439,12 +485,13 @@ export async function POST(request: Request) {
           return [];
         }
       })();
-      if (reqUnit !== baseUnit && !extraUnits.includes(reqUnit)) {
+      const compat = areUnitsCompatible(reqUnit, baseUnit, extraUnits);
+      if (!compat.compatible) {
         return NextResponse.json(
           {
             error: `Unit Locked: Item "${item.name}" (${item.sku}) allows entries ONLY in "${baseUnit}"${
               extraUnits.length ? ` (alt: ${extraUnits.join(", ")})` : ""
-            }. Cannot post voucher line in "${reqUnit}".`,
+            } or equivalent standard units (DOZ/GROSS/GMS/MT). Cannot post voucher line in "${reqUnit}".`,
           },
           { status: 400 }
         );
@@ -698,6 +745,7 @@ export async function POST(request: Request) {
             batch_phys_diff: physDiff.toFixed(4),
             unit_quantities: JSON.stringify({ [line.unitCode.trim().toUpperCase()]: line.qty }),
             unit_cost: line.rate.toFixed(4),
+            rate_unit_code: (line.rateUnitCode || line.unitCode).trim().toUpperCase(),
             total_value: Math.abs(line.taxableAmount || line.qty * line.rate).toFixed(2),
             currency_code: (line.currencyCode || d.currencyCode || "INR").toUpperCase(),
             exchange_rate: Number(line.exchangeRate || d.exchangeRate || 1).toFixed(6),
@@ -729,6 +777,7 @@ export async function POST(request: Request) {
           alt_unit_code: (line.altUnitCode || "").trim().toUpperCase(),
           phys_diff_qty: physDiff.toFixed(4),
           rate: line.rate.toFixed(4),
+          rate_unit_code: (line.rateUnitCode || line.unitCode).trim().toUpperCase(),
           discount_pct: Number(line.discountPct || 0).toFixed(2),
           taxable_amount: line.taxableAmount.toFixed(2),
           assessable_value: Number(line.assessableValue || 0).toFixed(2),
@@ -916,6 +965,7 @@ export async function PATCH(request: Request) {
       itemDescription?: string;
       description?: string;
     }>;
+    inventoryLines?: Array<z.infer<typeof voucherInventoryLineSchema>>;
   } | null;
 
   if (!body?.tenantId || !body?.voucherId) {
@@ -1040,16 +1090,31 @@ export async function PATCH(request: Request) {
     updates.total_amount = dr.toFixed(2);
   }
 
-  if (Object.keys(updates).length === 0) {
+  const hasInvUpdate = Array.isArray(body.inventoryLines);
+  const parsedInvLines = hasInvUpdate
+    ? body.inventoryLines!
+        .map((il) => voucherInventoryLineSchema.safeParse(il))
+        .filter((r): r is { success: true; data: z.infer<typeof voucherInventoryLineSchema> } => r.success)
+        .map((r) => r.data)
+    : [];
+
+  if (Object.keys(updates).length === 0 && !hasInvUpdate) {
     return NextResponse.json({ error: "No fields to update" }, { status: 400 });
   }
 
   const updated = await db.transaction(async (tx) => {
-    const [row] = await tx
-      .update(vouchers)
-      .set(updates)
-      .where(and(eq(vouchers.id, body.voucherId!), eq(vouchers.tenant_id, body.tenantId!)))
-      .returning();
+    const [row] =
+      Object.keys(updates).length > 0
+        ? await tx
+            .update(vouchers)
+            .set(updates)
+            .where(and(eq(vouchers.id, body.voucherId!), eq(vouchers.tenant_id, body.tenantId!)))
+            .returning()
+        : await tx
+            .select()
+            .from(vouchers)
+            .where(and(eq(vouchers.id, body.voucherId!), eq(vouchers.tenant_id, body.tenantId!)))
+            .limit(1);
     if (!row) return null;
 
     if (Array.isArray(body.lines) && body.lines.length >= 2) {
@@ -1070,6 +1135,121 @@ export async function PATCH(request: Request) {
           description: l.description ?? "",
         }))
       );
+    }
+
+    if (hasInvUpdate) {
+      const prevMovs = await tx
+        .select()
+        .from(inventoryMovements)
+        .where(eq(inventoryMovements.voucher_id, row.id));
+      const qtyDeltaByItem = new Map<string, number>();
+      for (const pm of prevMovs) {
+        if (!pm.item_id) continue;
+        const sign = pm.movement_type === "INWARD" ? -1 : pm.movement_type === "OUTWARD" ? 1 : 0;
+        if (sign !== 0) {
+          qtyDeltaByItem.set(pm.item_id, (qtyDeltaByItem.get(pm.item_id) ?? 0) + sign * Number(pm.qty || 0));
+        }
+      }
+
+      await tx.delete(voucherInventoryLines).where(eq(voucherInventoryLines.voucher_id, row.id));
+      await tx.delete(inventoryMovements).where(eq(inventoryMovements.voucher_id, row.id));
+
+      const defaultDir =
+        row.voucher_type === "PURCHASE" || row.voucher_type === "CREDIT_NOTE"
+          ? "IN"
+          : row.voucher_type === "PHYSICAL_STOCK"
+            ? "PHYS"
+            : "OUT";
+
+      if (parsedInvLines.length > 0) {
+        const invRows: Array<typeof voucherInventoryLines.$inferInsert> = [];
+        for (let idx = 0; idx < parsedInvLines.length; idx++) {
+          const line = parsedInvLines[idx];
+          const dir =
+            row.voucher_type === "STOCK_JOURNAL" || row.voucher_type === "MANUFACTURING"
+              ? line.entryDirection
+              : defaultDir;
+          const uCode = line.unitCode.trim().toUpperCase();
+          const altUCode = (line.altUnitCode || "").trim().toUpperCase();
+          const rUCode = (line.rateUnitCode || uCode).trim().toUpperCase();
+          invRows.push({
+            voucher_id: row.id,
+            tenant_id: body.tenantId!,
+            entity_id: row.entity_id,
+            item_id: line.itemId ?? null,
+            accounting_ledger_id: line.accountingLedgerId ?? null,
+            line_no: idx + 1,
+            item_name: line.itemName,
+            godown_name: line.godownName || "Main Location",
+            destination_godown_name: line.destinationGodownName || "",
+            batch_name: line.batchName || "Primary Batch",
+            entry_direction: dir,
+            hsn_code: line.hsnCode || "",
+            gst_rate: Number(line.gstRate || 0).toFixed(2),
+            qty: line.qty.toFixed(4),
+            billed_qty: (line.billedQty ?? line.qty).toFixed(4),
+            unit_code: uCode,
+            alt_qty: (line.altQty || 0).toFixed(4),
+            alt_unit_code: altUCode,
+            phys_diff_qty: Number(line.physDiffQty || 0).toFixed(4),
+            rate: line.rate.toFixed(4),
+            rate_unit_code: rUCode,
+            discount_pct: Number(line.discountPct || 0).toFixed(2),
+            taxable_amount: line.taxableAmount.toFixed(2),
+            assessable_value: Number(line.assessableValue || 0).toFixed(2),
+            currency_code: (line.currencyCode || row.currency_code || "INR").toUpperCase(),
+            exchange_rate: Number(line.exchangeRate || row.exchange_rate || 1).toFixed(6),
+            forex_amount: Number(line.forexAmount || 0).toFixed(4),
+          });
+
+          if (row.status === "POSTED" && line.itemId) {
+            const sign = dir === "IN" ? 1 : dir === "OUT" ? -1 : 0;
+            if (sign !== 0) {
+              qtyDeltaByItem.set(line.itemId, (qtyDeltaByItem.get(line.itemId) ?? 0) + sign * line.qty);
+            }
+            await tx.insert(inventoryMovements).values({
+              tenant_id: body.tenantId!,
+              entity_id: row.entity_id,
+              item_id: line.itemId,
+              voucher_id: row.id,
+              godown_name: line.godownName || "Main Location",
+              destination_godown_name: line.destinationGodownName || "",
+              batch_name: line.batchName || "Primary Batch",
+              movement_type: dir === "PHYS" ? "PHYSICAL_ADJUST" : dir === "IN" ? "INWARD" : "OUTWARD",
+              unit_code: uCode,
+              qty: line.qty.toFixed(4),
+              alt_qty: (line.altQty || 0).toFixed(4),
+              alt_unit_code: altUCode,
+              unit_quantities: JSON.stringify({ [uCode]: line.qty }),
+              unit_cost: line.rate.toFixed(4),
+              rate_unit_code: rUCode,
+              total_value: Math.abs(line.taxableAmount).toFixed(2),
+              currency_code: (line.currencyCode || row.currency_code || "INR").toUpperCase(),
+              exchange_rate: Number(line.exchangeRate || row.exchange_rate || 1).toFixed(6),
+              forex_amount: Number(line.forexAmount || 0).toFixed(4),
+              assessable_value: Number(line.assessableValue || 0).toFixed(2),
+              movement_date: row.posting_date,
+              reference_note: `${row.voucher_number}${row.party_name ? ` — ${row.party_name}` : ""}`,
+            });
+          }
+        }
+        await tx.insert(voucherInventoryLines).values(invRows);
+      }
+
+      if (qtyDeltaByItem.size > 0) {
+        const affectedItems = await tx
+          .select({ id: inventoryItems.id, qty_on_hand: inventoryItems.qty_on_hand })
+          .from(inventoryItems)
+          .where(inArray(inventoryItems.id, Array.from(qtyDeltaByItem.keys())));
+        for (const it of affectedItems) {
+          const delta = qtyDeltaByItem.get(it.id) ?? 0;
+          const nextQ = Number(it.qty_on_hand || 0) + delta;
+          await tx
+            .update(inventoryItems)
+            .set({ qty_on_hand: nextQ.toFixed(4), is_unit_locked: true })
+            .where(eq(inventoryItems.id, it.id));
+        }
+      }
     }
     return row;
   });

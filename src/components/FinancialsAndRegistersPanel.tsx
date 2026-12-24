@@ -66,6 +66,7 @@ interface FinancialsAndRegistersPanelProps {
   activeRegTab?: RegisterSubTab;
   onChangeRegTab?: (tab: RegisterSubTab) => void;
   orderProcessingEnabled?: boolean;
+  onEditVoucher?: (v: Voucher) => void;
   onCreatedVoucher?: () => void;
 }
 
@@ -108,6 +109,7 @@ export function FinancialsAndRegistersPanel({
   activeRegTab,
   onChangeRegTab,
   orderProcessingEnabled = false,
+  onEditVoucher,
   onCreatedVoucher,
 }: FinancialsAndRegistersPanelProps) {
   const [finTab, setFinTab] = useState<FinancialSubTab>("cashflow");
@@ -172,9 +174,14 @@ export function FinancialsAndRegistersPanel({
     inventoryLines: Array<{
       item_name: string;
       godown_name: string;
+      hsn_code?: string;
+      gst_rate?: string;
       qty: string;
       unit_code: string;
+      alt_qty?: string;
+      alt_unit_code?: string;
       rate: string;
+      rate_unit_code?: string;
       taxable_amount: string;
       phys_diff_qty?: string;
     }>;
@@ -1468,6 +1475,16 @@ export function FinancialsAndRegistersPanel({
                                 <Eye className="h-3 w-3" />
                               </button>
                             )}
+                            {onEditVoucher && (v.voucher_type === "SALES" || v.voucher_type === "PURCHASE" || v.voucher_type === "EXPENSE" || v.voucher_type === "JOURNAL") && (
+                              <button
+                                type="button"
+                                onClick={() => onEditVoucher(v)}
+                                title="Open & Edit in Invoice Studio with Stock Items"
+                                className="rounded border border-indigo-200 bg-indigo-50 px-1.5 py-0.5 text-[10px] font-semibold text-[#4c3cce] hover:bg-indigo-100"
+                              >
+                                Edit
+                              </button>
+                            )}
                           </div>
                         </td>
                       </tr>
@@ -1562,13 +1579,28 @@ export function FinancialsAndRegistersPanel({
                   <strong className="text-slate-800">{drillVoucher.voucher.status}</strong>
                 </p>
               </div>
-              <button
-                type="button"
-                onClick={() => setDrillVoucher(null)}
-                className="rounded-lg border border-slate-200 p-1.5 text-slate-500 hover:bg-slate-100"
-              >
-                <X className="h-4 w-4" />
-              </button>
+              <div className="flex items-center gap-2">
+                {onEditVoucher && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const target = drillVoucher.voucher;
+                      setDrillVoucher(null);
+                      onEditVoucher(target);
+                    }}
+                    className="rounded-lg bg-[#4c3cce] px-3 py-1.5 font-semibold text-white hover:bg-[#3f31b8]"
+                  >
+                    Edit in Invoice Studio →
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => setDrillVoucher(null)}
+                  className="rounded-lg border border-slate-200 p-1.5 text-slate-500 hover:bg-slate-100"
+                >
+                  <X className="h-4 w-4" />
+                </button>
+              </div>
             </div>
             <div>
               <div className="font-bold text-slate-700 mb-1">Accounting Journal Lines ({drillVoucher.journalLines.length})</div>
@@ -1591,10 +1623,25 @@ export function FinancialsAndRegistersPanel({
                 <div className="font-bold text-slate-700 mb-1">Inventory &amp; Godown Lines ({drillVoucher.inventoryLines.length})</div>
                 <div className="border border-slate-200 rounded-lg divide-y divide-slate-100">
                   {drillVoucher.inventoryLines.map((il, idx) => (
-                    <div key={idx} className="flex justify-between px-3 py-1.5">
-                      <span>{il.item_name} <span className="text-slate-500">({il.godown_name})</span></span>
-                      <span className="font-mono">
-                        {il.qty} {il.unit_code} × ₹{il.rate} = ₹{il.taxable_amount}
+                    <div key={idx} className="flex flex-wrap items-center justify-between gap-2 px-3 py-2">
+                      <div>
+                        <span className="font-semibold text-slate-900">{il.item_name}</span>{" "}
+                        <span className="text-slate-500">({il.godown_name})</span>
+                        {(il.hsn_code || il.gst_rate) && (
+                          <span className="ml-2 rounded bg-slate-100 px-1.5 py-0.5 text-[10px] font-mono text-slate-600">
+                            HSN {il.hsn_code || "—"} • GST {il.gst_rate || 0}%
+                          </span>
+                        )}
+                      </div>
+                      <span className="font-mono text-right">
+                        {il.qty} {il.unit_code}
+                        {Number(il.alt_qty || 0) > 0 && il.alt_unit_code && (
+                          <span className="text-indigo-700 font-semibold">
+                            {" "}
+                            (= {il.alt_qty} {il.alt_unit_code})
+                          </span>
+                        )}{" "}
+                        × ₹{il.rate}/{il.rate_unit_code || il.unit_code} = <strong>₹{il.taxable_amount}</strong>
                         {il.phys_diff_qty && Number(il.phys_diff_qty) !== 0 ? ` (Phys Diff: ${Number(il.phys_diff_qty) > 0 ? "+" : ""}${il.phys_diff_qty})` : ""}
                       </span>
                     </div>

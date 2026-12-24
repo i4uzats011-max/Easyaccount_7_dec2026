@@ -281,6 +281,7 @@ export const vouchers = pgTable("vouchers", {
   voucher_number: text("voucher_number").notNull(),
   voucher_type: text("voucher_type").notNull(), // SALES | PURCHASE | RECEIPT | PAYMENT | CONTRA | JOURNAL | CREDIT_NOTE | DEBIT_NOTE | STOCK_JOURNAL | PHYSICAL_STOCK | BANK | EXPENSE | INTER_BRANCH | PAYROLL | MANUFACTURING
   voucher_sub_type: text("voucher_sub_type").notNull().default(""), // e.g. "PURCHASE -SH", "Other Purchase", "GST Journal", "TDS Journal"
+  entry_mode: text("entry_mode").notNull().default(""), // Item Invoice | Accounting Invoice | As Voucher
   posting_date: text("posting_date").notNull(),
   effective_date: text("effective_date").notNull().default(""),
   supplier_invoice_no: text("supplier_invoice_no").notNull().default(""),
@@ -411,6 +412,7 @@ export const voucherInventoryLines = pgTable("voucher_inventory_lines", {
   alt_unit_code: text("alt_unit_code").notNull().default(""),
   phys_diff_qty: numeric("phys_diff_qty", { precision: 16, scale: 4 }).notNull().default("0"),
   rate: numeric("rate", { precision: 16, scale: 4 }).notNull().default("0"),
+  rate_unit_code: text("rate_unit_code").notNull().default(""), // Explicit pricing unit e.g. PCS or KGS (Tally /KGS, SAP Order Price Unit)
   discount_pct: numeric("discount_pct", { precision: 6, scale: 2 }).notNull().default("0"),
   taxable_amount: numeric("taxable_amount", { precision: 16, scale: 2 }).notNull().default("0"),
   assessable_value: numeric("assessable_value", { precision: 16, scale: 2 }).notNull().default("0"),
@@ -766,6 +768,7 @@ export const inventoryMovements = pgTable("inventory_movements", {
   batch_phys_diff: numeric("batch_phys_diff", { precision: 16, scale: 4 }).notNull().default("0"),
   unit_quantities: text("unit_quantities").notNull().default("{}"), // JSON map of independent unit values e.g. {"PCS":1,"KG":5}
   unit_cost: numeric("unit_cost", { precision: 16, scale: 4 }).notNull().default("0"),
+  rate_unit_code: text("rate_unit_code").notNull().default(""),
   total_value: numeric("total_value", { precision: 16, scale: 2 }).notNull().default("0"),
   currency_code: text("currency_code").notNull().default("INR"),
   exchange_rate: numeric("exchange_rate", { precision: 14, scale: 6 }).notNull().default("1"),

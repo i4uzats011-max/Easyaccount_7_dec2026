@@ -78,6 +78,13 @@ import {
   queryAccountantPreventiveKnowledge,
 } from "@/lib/domain-knowledge-model";
 import { evaluateRealTimeEntryAutomation } from "@/lib/predictive-ledger";
+import {
+  computeHistoricalAvgAltRatio,
+  getStandardUnitConversionFactor,
+  getSuggestedRelatedUnits,
+  normalizeUnitSymbol,
+  resolveProportionateAltQty,
+} from "@/lib/unit-conversion";
 
 export type { InvoiceFormatId };
 
@@ -131,6 +138,11 @@ interface InvoiceItemRow {
   qty: string;
   unit: string;
   unitLocked?: boolean;
+  altQty?: string;
+  altUnit?: string;
+  rateUnitCode?: string;
+  altManualOverride?: boolean;
+  altSourceLabel?: string;
   extraUnitValues: Record<string, string>;
   rate: string;
   discountPct: string;
@@ -384,6 +396,11 @@ function makeEmptyItemRow(explicitId?: string): InvoiceItemRow {
     taxLedgerId: "",
     qty: "1",
     unit: "pcs",
+    altQty: "",
+    altUnit: "",
+    rateUnitCode: "pcs",
+    altManualOverride: false,
+    altSourceLabel: "",
     extraUnitValues: {},
     rate: "",
     discountPct: "0",
@@ -412,6 +429,25 @@ function pruneExtraBlankRows(list: InvoiceItemRow[]): InvoiceItemRow[] {
   return firstBlank ? [...nonBlank, firstBlank] : nonBlank;
 }
 
+interface VoucherInventoryLineInput {
+  id?: string;
+  item_id?: string | null;
+  accounting_ledger_id?: string | null;
+  item_name: string;
+  godown_name: string;
+  hsn_code: string;
+  gst_rate: string | number;
+  qty: string | number;
+  billed_qty?: string | number;
+  unit_code: string;
+  alt_qty?: string | number;
+  alt_unit_code?: string;
+  rate: string | number;
+  rate_unit_code?: string;
+  discount_pct?: string | number;
+  taxable_amount?: string | number;
+}
+
 interface SalesInvoiceStudioProps {
   tenantId: string;
   entities: Entity[];
@@ -435,6 +471,7 @@ interface SalesInvoiceStudioProps {
     item_description: string | null;
     description: string;
   }>;
+  allInventoryLines?: VoucherInventoryLineInput[];
   lastPostedVoucher: Voucher | null;
   alteringVoucher?: Voucher | null;
   alteringLines?: Array<{
@@ -448,6 +485,7 @@ interface SalesInvoiceStudioProps {
     item_description: string | null;
     description: string;
   }>;
+  alteringInventoryLines?: VoucherInventoryLineInput[];
   onCancelAlter?: () => void;
   onReloadWorkspace: () => Promise<void>;
   onStatus: (msg: string) => void;
@@ -464,17 +502,25 @@ export function SalesInvoiceStudio({
   accounts,
   trialBalance = [],
   parties,
-  inventoryItems,
+  inventoryItems: propInventoryItems,
   allVouchers = [],
   allJournalLines = [],
+  allInventoryLines = [],
   lastPostedVoucher,
   alteringVoucher = null,
   alteringLines = [],
+  alteringInventoryLines = [],
   onCancelAlter,
   onReloadWorkspace,
   onStatus,
   onError,
 }: SalesInvoiceStudioProps) {
+  const [remoteSearchItems, setRemoteSearchItems] = useState<InventoryItem[]>([]);
+  const inventoryItems = useMemo(() => {
+    if (remoteSearchItems.length === 0) return propInventoryItems;
+    const seen = new Set(propInventoryItems.map((it) => it.id));
+    return [...propInventoryItems, ...remoteSearchItems.filter((it) => !seen.has(it.id))];
+  }, [propInventoryItems, remoteSearchItems]);
   const isJournal = voucherType === "JOURNAL";
   const isStockJournal = voucherType === "MANUFACTURING";
   const isSales = voucherType === "SALES";
@@ -1001,6 +1047,155 @@ export function SalesInvoiceStudio({
   const [newItemCustomUnit, setNewItemCustomUnit] = useState("");
   const [newItemAltUnits, setNewItemAltUnits] = useState<AlternateUnitSpec[]>([]);
   const [itemAltSpecs, setItemAltSpecs] = useState<Record<string, AlternateUnitSpec[]>>({});
+
+  // Debounced server-side search across all 5,900+ Stock Items so item picker never misses non-cached items
+  useEffect(() => {
+    const activeRow = rows.find((x) => x.id === activeItemPickerRowId);
+    const query = (rightPanelMode === "ITEMS" ? rightPanelSearch : "") || activeRow?.description || "";
+    const trimmed = query.trim();
+    if (!tenantId || trimmed.length < 2) return;
+    let cancelled = false;
+    const timer = setTimeout(() => {
+      fetch(`/api/accounting/inventory?tenantId=${encodeURIComponent(tenantId)}&limit=80&search=${encodeURIComponent(trimmed)}`)
+        .then((res) => (res.ok ? res.json() : null))
+        .then((json) => {
+          if (cancelled || !Array.isArray(json?.items)) return;
+          setRemoteSearchItems(json.items as InventoryItem[]);
+        })
+        .catch(() => {
+          // keep local items on transient network failure
+        });
+    }, 240);
+    return () => {
+      cancelled = true;
+      clearTimeout(timer);
+    };
+  }, [tenantId, rightPanelMode, rightPanelSearch, rows, activeItemPickerRowId]);
+
+  const dbAltSpecs = useMemo(() => {
+    const map: Record<string, AlternateUnitSpec[]> = {};
+    for (const it of inventoryItems) {
+      const baseSym = (it.unit || "PCS").trim().toUpperCase();
+      const specs: AlternateUnitSpec[] = [
+        {
+          unit: baseSym,
+          uqc: GST_UQC_LIST.find((u) => u.unit.toUpperCase() === baseSym)?.uqc || `${baseSym}-OTHERS`,
+          hasRelation: true,
+          ratio: "1",
+        },
+      ];
+      let parsedExtra: string[] = [];
+      try {
+        const raw = JSON.parse(it.extra_units || "[]");
+        if (Array.isArray(raw)) {
+          parsedExtra = raw.map((x) => String(x || "").trim().toUpperCase()).filter(Boolean);
+        }
+      } catch {
+        parsedExtra = [];
+      }
+      const num = Number(it.conversion_numerator || 1) || 1;
+      const den = Number(it.conversion_denominator || 1) || 1;
+      const configuredRatioNum =
+        num !== 1 && den === 1
+          ? num
+          : den !== 1 && num === 1
+            ? Number((1 / den).toFixed(6))
+            : num !== den
+              ? Number((num / Math.max(0.0001, den)).toFixed(6))
+              : 1;
+      for (const ext of parsedExtra.slice(0, 3)) {
+        if (normalizeUnitSymbol(ext) === normalizeUnitSymbol(baseSym)) continue;
+        const stdFactor = getStandardUnitConversionFactor(baseSym, ext);
+        const effRatio = stdFactor !== null ? stdFactor : configuredRatioNum;
+        specs.push({
+          unit: ext,
+          uqc: GST_UQC_LIST.find((u) => u.unit.toUpperCase() === ext)?.uqc || `${ext}-OTHERS`,
+          hasRelation: stdFactor !== null || effRatio !== 1,
+          ratio: String(effRatio),
+        });
+      }
+      map[it.name] = specs;
+      map[it.name.trim().toLowerCase()] = specs;
+    }
+    return map;
+  }, [inventoryItems]);
+
+  const mergedItemAltSpecs = useMemo(
+    () => ({ ...dbAltSpecs, ...itemAltSpecs }),
+    [dbAltSpecs, itemAltSpecs]
+  );
+
+  function getItemAltSpecs(itemName: string, baseUnit = "PCS"): AlternateUnitSpec[] {
+    const trimmed = itemName.trim();
+    const existing = mergedItemAltSpecs[trimmed] ?? mergedItemAltSpecs[trimmed.toLowerCase()];
+    if (existing && existing.length > 0) return existing;
+    const baseSym = (baseUnit || "PCS").trim().toUpperCase();
+    const suggestions = getSuggestedRelatedUnits(baseSym).slice(0, 2);
+    return [
+      { unit: baseSym, uqc: `${baseSym}-OTHERS`, hasRelation: true, ratio: "1" },
+      ...suggestions.map((s) => ({
+        unit: s.unit,
+        uqc: `${s.unit}-OTHERS`,
+        hasRelation: true,
+        ratio: String(s.factorFromBase),
+      })),
+    ];
+  }
+
+  function computeAutoAltForQty(opts: {
+    itemName: string;
+    primaryQty: number;
+    primaryUnit: string;
+    preferredAltUnit?: string;
+    manualOverride?: boolean;
+    currentAltQty?: string;
+  }): { altQty: string; altUnit: string; altSourceLabel: string } {
+    const { itemName, primaryQty, primaryUnit, preferredAltUnit, manualOverride, currentAltQty } = opts;
+    const specs = getItemAltSpecs(itemName, primaryUnit);
+    const nonBaseSpec =
+      (preferredAltUnit
+        ? specs.find((s) => normalizeUnitSymbol(s.unit) === normalizeUnitSymbol(preferredAltUnit))
+        : undefined) ??
+      specs.find((s) => normalizeUnitSymbol(s.unit) !== normalizeUnitSymbol(primaryUnit));
+    const histLineAlt =
+      !preferredAltUnit && !nonBaseSpec && itemName.trim()
+        ? allInventoryLines.find(
+            (l) =>
+              (l.item_name || "").trim().toLowerCase() === itemName.trim().toLowerCase() &&
+              Boolean(l.alt_unit_code?.trim()) &&
+              normalizeUnitSymbol(l.alt_unit_code || "") !== normalizeUnitSymbol(primaryUnit)
+          )?.alt_unit_code || ""
+        : "";
+    const targetAltUnit = (preferredAltUnit || nonBaseSpec?.unit || histLineAlt || "").trim().toUpperCase();
+    if (!targetAltUnit) {
+      return { altQty: currentAltQty || "", altUnit: "", altSourceLabel: "" };
+    }
+    if (manualOverride && currentAltQty !== undefined && currentAltQty !== "") {
+      return { altQty: currentAltQty, altUnit: targetAltUnit, altSourceLabel: "Manual Override" };
+    }
+    const hist = computeHistoricalAvgAltRatio(itemName, primaryUnit, targetAltUnit, allInventoryLines);
+    const specRatio = nonBaseSpec?.hasRelation ? Number(nonBaseSpec.ratio) || 1 : 1;
+    const resolved = resolveProportionateAltQty({
+      primaryQty,
+      primaryUnit,
+      targetAltUnit,
+      configuredRatio: specRatio,
+      historicalAvgAltPerPrimary: hist?.avgAltPerPrimary ?? null,
+    });
+    const label =
+      resolved.source === "STANDARD_TRADE"
+        ? "Std Trade Ratio"
+        : resolved.source === "CONFIGURED_RATIO"
+          ? "Configured Ratio"
+          : resolved.source === "HISTORICAL_AVG"
+            ? `Weighted Avg (${hist?.sampleCount ?? 1} bills)`
+            : "";
+    return {
+      altQty: resolved.altQty > 0 ? String(resolved.altQty) : currentAltQty || "",
+      altUnit: targetAltUnit,
+      altSourceLabel: label,
+    };
+  }
   const [priceHistoryDrilldown, setPriceHistoryDrilldown] = useState<
     "lastSale" | "maxSale" | "minSale" | "lastPurch" | "maxCost" | "minCost" | null
   >(null);
@@ -1027,9 +1222,11 @@ export function SalesInvoiceStudio({
     eway_bill_no?: string;
   } | null>(null);
 
-  // Load voucher when altering from Daybook / Sales list
-  if (alteringVoucher && alteringVoucher.id !== loadedAlterId) {
-    setLoadedAlterId(alteringVoucher.id);
+  const alterKey = alteringVoucher ? `${alteringVoucher.id}::${alteringInventoryLines.length}` : null;
+
+  // Load voucher when altering from Daybook / Purchase / Sales list (prefers real voucher_inventory_lines)
+  if (alteringVoucher && alterKey && alterKey !== loadedAlterId) {
+    setLoadedAlterId(alterKey);
     setCustomVoucherNo(alteringVoucher.voucher_number);
     setSupplierBillNoCustomized(
       Boolean(alteringVoucher.supplier_invoice_no && alteringVoucher.supplier_invoice_no !== alteringVoucher.voucher_number)
@@ -1073,6 +1270,60 @@ export function SalesInvoiceStudio({
           refNote: l.item_description || l.description || "",
         }))
       );
+    } else if (alteringInventoryLines.length > 0) {
+      const firstLedger = alteringInventoryLines[0]?.accounting_ledger_id;
+      if (firstLedger) setMainLedgerId(firstLedger);
+      setRows(
+        alteringInventoryLines.map((il, idx) => {
+          const unitCode = il.unit_code || "PCS";
+          const qtyStr = String(Number(il.qty || 0));
+          const altQtyNum = Number(il.alt_qty || 0);
+          const altUnitCode = il.alt_unit_code || "";
+          const rateStr = String(Number(il.rate || 0));
+          const rateUnit = il.rate_unit_code || unitCode;
+          const gstStr = String(Number(il.gst_rate || 0));
+          const gdName = il.godown_name || "Main Location";
+          return {
+            id: `alt_inv_${idx}_${il.id || idx}`,
+            description: il.item_name || "Stock Item",
+            showExtraDesc: false,
+            extraDescription: "",
+            godown: gdName,
+            godowns: [
+              {
+                id: `alt_gd_${idx}`,
+                godown: gdName,
+                qty: qtyStr,
+                rate: rateStr,
+                unit: unitCode,
+              },
+            ],
+            hsnCode: il.hsn_code || "8471",
+            hsnDescription: "",
+            supplyType: "Goods",
+            taxabilityType: Number(il.gst_rate || 0) > 0 ? "Taxable" : "Exempt",
+            natureOfTransaction: "System Inferred",
+            salesLedgerId: il.accounting_ledger_id || resolvedMainLedgerId,
+            taxLedgerId: "",
+            qty: qtyStr,
+            unit: unitCode,
+            unitLocked: true,
+            altQty: altQtyNum > 0 ? String(altQtyNum) : "",
+            altUnit: altUnitCode,
+            rateUnitCode: rateUnit,
+            altManualOverride: altQtyNum > 0,
+            altSourceLabel: altQtyNum > 0 ? "Saved on Bill" : "",
+            extraUnitValues: altUnitCode && altQtyNum > 0 ? { [altUnitCode]: String(altQtyNum) } : {},
+            rate: rateStr,
+            discountPct: String(Number(il.discount_pct || 0)),
+            useCustomTaxable: false,
+            customTaxableValue: "",
+            gstRate: gstStr,
+            cessRate: "0",
+            isRcm: Boolean(alteringVoucher.is_rcm),
+          };
+        })
+      );
     } else {
       const revAccIds = new Set(
         accounts.filter((a) => a.account_group === (isSales ? "REVENUE" : "EXPENSE")).map((a) => a.id)
@@ -1094,32 +1345,35 @@ export function SalesInvoiceStudio({
               showExtraDesc: Boolean(extraDesc.trim()),
               extraDescription: extraDesc,
               godown: "Main Location",
-            godowns: [
-              {
-                id: `alt_gd_${idx}`,
-                godown: "Main Location",
-                qty: "1",
-                rate: String(Number(isSales ? l.credit : l.debit)),
-                unit: "pcs",
-              },
-            ],
-            hsnCode: l.hsn_code || "8471",
-            hsnDescription: "",
-            supplyType: "Goods",
-            taxabilityType: Number(l.gst_rate) > 0 ? "Taxable" : "Exempt",
-            natureOfTransaction: "System Inferred",
-            salesLedgerId: l.account_id,
-            taxLedgerId: "",
-            qty: "1",
-            unit: "pcs",
-            extraUnitValues: {},
-            rate: String(Number(isSales ? l.credit : l.debit)),
-            discountPct: "0",
-            useCustomTaxable: false,
-            customTaxableValue: "",
-            gstRate: String(Number(l.gst_rate || 0)),
-            cessRate: "0",
-            isRcm: Boolean(l.is_rcm),
+              godowns: [
+                {
+                  id: `alt_gd_${idx}`,
+                  godown: "Main Location",
+                  qty: "1",
+                  rate: String(Number(isSales ? l.credit : l.debit)),
+                  unit: "pcs",
+                },
+              ],
+              hsnCode: l.hsn_code || "8471",
+              hsnDescription: "",
+              supplyType: "Goods",
+              taxabilityType: Number(l.gst_rate) > 0 ? "Taxable" : "Exempt",
+              natureOfTransaction: "System Inferred",
+              salesLedgerId: l.account_id,
+              taxLedgerId: "",
+              qty: "1",
+              unit: "pcs",
+              altQty: "",
+              altUnit: "",
+              rateUnitCode: "pcs",
+              extraUnitValues: {},
+              rate: String(Number(isSales ? l.credit : l.debit)),
+              discountPct: "0",
+              useCustomTaxable: false,
+              customTaxableValue: "",
+              gstRate: String(Number(l.gst_rate || 0)),
+              cessRate: "0",
+              isRcm: Boolean(l.is_rcm),
             };
           })
         );
@@ -1162,12 +1416,18 @@ export function SalesInvoiceStudio({
 
     const rowDetails = rows.map((r) => {
       const qty = Math.max(0, Number(r.qty) || 0);
+      const altQtyNum = Math.max(0, Number(r.altQty) || 0);
       const rate = Math.max(0, Number(r.rate) || 0);
       const disc = Math.min(100, Math.max(0, Number(r.discountPct) || 0));
+      const pNorm = normalizeUnitSymbol(r.unit);
+      const aNorm = normalizeUnitSymbol(r.altUnit || "");
+      const ruNorm = normalizeUnitSymbol(r.rateUnitCode || r.unit);
+      const pricedPerAlt = Boolean(ruNorm && aNorm && ruNorm === aNorm && ruNorm !== pNorm && altQtyNum > 0);
+      const billingQty = pricedPerAlt ? altQtyNum : qty;
       const isRowExempt = isBillOfSupply || r.taxabilityType !== "Taxable";
       const gstPct = isRowExempt ? 0 : Math.max(0, Number(r.gstRate) || 0);
       const cessPct = isRowExempt ? 0 : Math.max(0, Number(r.cessRate) || 0);
-      const txValue = Number((qty * rate * (1 - disc / 100)).toFixed(2));
+      const txValue = Number((billingQty * rate * (1 - disc / 100)).toFixed(2));
       const taxableValue = r.useCustomTaxable ? Math.max(0, Number(r.customTaxableValue) || 0) : txValue;
       const gstOnlyAmt = Number(((taxableValue * gstPct) / 100).toFixed(2));
       const cessAmt = Number(((taxableValue * cessPct) / 100).toFixed(2));
@@ -1178,6 +1438,8 @@ export function SalesInvoiceStudio({
       return {
         ...r,
         qtyNum: qty,
+        altQtyNum,
+        pricedPerAlt,
         rateNum: rate,
         txValue,
         taxableValue,
@@ -1421,19 +1683,40 @@ export function SalesInvoiceStudio({
 
   function syncRowGodowns(rowId: string, nextGodowns: GodownAllocation[]) {
     const clean = nextGodowns.length > 0 ? nextGodowns : [{ id: `gd_${Date.now()}`, godown: "Main Location", qty: "1", rate: "0", unit: "pcs" }];
+    const existingRow = rows.find((x) => x.id === rowId);
     const totalQty = clean.reduce((s, g) => s + Math.max(0, Number(g.qty) || 0), 0);
     const totalValue = clean.reduce((s, g) => s + (Math.max(0, Number(g.qty) || 0) * Math.max(0, Number(g.rate) || 0)), 0);
     const avgRate = totalQty > 0 ? Number((totalValue / totalQty).toFixed(2)) : Math.max(0, Number(clean[0]?.rate) || 0);
+    const primaryUnit = clean[0]?.unit || existingRow?.unit || "pcs";
     const godownLabel =
       clean.length === 1
         ? clean[0].godown || "Main Location"
         : clean.map((g) => `${g.godown || "Main"} (${g.qty})`).join(", ");
+    const autoAlt = computeAutoAltForQty({
+      itemName: existingRow?.description || "",
+      primaryQty: totalQty,
+      primaryUnit,
+      preferredAltUnit: existingRow?.altUnit,
+      manualOverride: existingRow?.altManualOverride,
+      currentAltQty: existingRow?.altQty,
+    });
     updateRow(rowId, {
       godowns: clean,
       godown: godownLabel,
       qty: String(totalQty || 0),
       rate: String(avgRate),
-      unit: clean[0]?.unit || "pcs",
+      unit: primaryUnit,
+      ...(autoAlt.altUnit
+        ? {
+            altUnit: autoAlt.altUnit,
+            altQty: autoAlt.altQty,
+            altSourceLabel: autoAlt.altSourceLabel,
+            extraUnitValues: {
+              ...(existingRow?.extraUnitValues ?? {}),
+              ...(autoAlt.altQty ? { [autoAlt.altUnit]: autoAlt.altQty } : {}),
+            },
+          }
+        : {}),
     });
   }
 
@@ -1560,6 +1843,10 @@ export function SalesInvoiceStudio({
     setNewItemGstRate(String(Number(it.gst_rate || 18)));
     setNewItemUnit(it.unit || "pcs");
     setNewItemCustomUnit("");
+    const existingAlts = getItemAltSpecs(it.name, it.unit || "pcs")
+      .filter((u) => normalizeUnitSymbol(u.unit) !== normalizeUnitSymbol(it.unit || "pcs"))
+      .slice(0, 3);
+    setNewItemAltUnits(existingAlts);
     setNewItemRate(String(Number(it.avg_cost || 0)));
     setNewItemOpeningQty(String(Number(it.qty_on_hand || 0)));
     const parsedRates = parseHistoryArray<RateHistoryEntry>(it.rate_history);
@@ -1633,6 +1920,14 @@ export function SalesInvoiceStudio({
     const duty =
       itemCustomDutyMap[it.name]?.rate ??
       String(suggestCustomDutyRateByHsn(resolvedHsn, it.name).rate);
+    const primaryQtyNum = Math.max(0, Number(targetRow?.qty || 1) || 1);
+    const primaryUnit = it.unit || "pcs";
+    const autoAlt = computeAutoAltForQty({
+      itemName: it.name,
+      primaryQty: primaryQtyNum,
+      primaryUnit,
+      manualOverride: false,
+    });
     updateRow(rowId, {
       description: it.name,
       extraDescription: it.description || "",
@@ -1640,8 +1935,14 @@ export function SalesInvoiceStudio({
       hsnDescription: it.description || it.name,
       supplyType: resolvedSupplyType,
       manualHsn: false,
-      unit: it.unit || "pcs",
+      unit: primaryUnit,
       unitLocked: true,
+      altUnit: autoAlt.altUnit,
+      altQty: autoAlt.altQty,
+      rateUnitCode: primaryUnit,
+      altManualOverride: false,
+      altSourceLabel: autoAlt.altSourceLabel,
+      extraUnitValues: autoAlt.altUnit && autoAlt.altQty ? { [autoAlt.altUnit]: autoAlt.altQty } : {},
       rate: baseRate,
       gstRate: resolvedGst,
       customDutyRate: duty,
@@ -1652,7 +1953,7 @@ export function SalesInvoiceStudio({
           godown: "Main Location",
           qty: targetRow?.qty || "1",
           rate: baseRate,
-          unit: it.unit || "pcs",
+          unit: primaryUnit,
         },
       ],
     });
@@ -2011,6 +2312,12 @@ export function SalesInvoiceStudio({
           : enableStandardRates
             ? Number(newItemRate) || 0
             : Number(newItemRate) || 0;
+      const cleanedAlts = newItemAltUnits
+        .filter((u) => u.unit.trim() !== "")
+        .slice(0, 3);
+      const firstRelatedAlt = cleanedAlts.find((u) => u.hasRelation && Number(u.ratio) > 0);
+      const extraUnitSymbols = cleanedAlts.map((u) => u.unit.trim().toUpperCase().slice(0, 16));
+      const convNumerator = firstRelatedAlt ? Math.max(0.0001, Number(firstRelatedAlt.ratio) || 1) : 1;
       const res = await fetch("/api/accounting/inventory", {
         method: isAlterItem ? "PATCH" : "POST",
         headers: { "Content-Type": "application/json" },
@@ -2027,7 +2334,9 @@ export function SalesInvoiceStudio({
                   newItemGstApplicable === "Applicable" && newItemTaxability === "Taxable"
                     ? Number(newItemGstRate) || 18
                     : 0,
-                extraUnits: newItemAltUnits.map((u) => u.unit).filter(Boolean),
+                extraUnits: extraUnitSymbols,
+                conversionNumerator: convNumerator,
+                conversionDenominator: 1,
                 unit: chosenUnit,
                 qtyOnHand: Number(newItemOpeningQty) || 0,
                 unitCost: effectiveStandardCost,
@@ -2049,6 +2358,9 @@ export function SalesInvoiceStudio({
                     ? Number(newItemGstRate) || 18
                     : 0,
                 unit: chosenUnit,
+                extraUnits: extraUnitSymbols,
+                conversionNumerator: convNumerator,
+                conversionDenominator: 1,
                 openingQty: Number(newItemOpeningQty) || 0,
                 unitCost: effectiveStandardCost,
                 ...(normalizedSchedule && normalizedSchedule.length > 0
@@ -2579,31 +2891,33 @@ export function SalesInvoiceStudio({
           exchangeRate: fx,
           forexAmount: activeCurrency.isSecondary ? computed.grandTotal : 0,
           isRcm: computed.rcmGstTotal > 0,
-          inventoryLines: !isAlter
-            ? computed.rowDetails
-                .filter((r) => Boolean(r.description?.trim()) && r.qtyNum > 0)
-                .map((r) => {
-                  const matchedItem = inventoryItems.find(
-                    (it) => it.name.trim().toLowerCase() === r.description.trim().toLowerCase()
-                  );
-                  return {
-                    itemId: matchedItem?.id ?? null,
-                    accountingLedgerId: r.salesLedgerId || resolvedMainLedgerId,
-                    itemName: r.description.trim(),
-                    godownName: r.godowns?.[0]?.godown || "Main Location",
-                    entryDirection: isSales ? ("OUT" as const) : ("IN" as const),
-                    hsnCode: r.hsnCode || "",
-                    gstRate: r.gstPct || 0,
-                    qty: r.qtyNum,
-                    billedQty: r.qtyNum,
-                    unitCode: (matchedItem?.unit || r.unit || "PCS").toUpperCase(),
-                    rate: r.rateNum,
-                    taxableAmount: Number((r.txValue * fx).toFixed(2)),
-                    currencyCode: activeCurrency.code,
-                    exchangeRate: fx,
-                  };
-                })
-            : [],
+          inventoryLines: computed.rowDetails
+            .filter((r) => Boolean(r.description?.trim()) && r.qtyNum > 0)
+            .map((r) => {
+              const matchedItem = inventoryItems.find(
+                (it) => it.name.trim().toLowerCase() === r.description.trim().toLowerCase()
+              );
+              return {
+                itemId: matchedItem?.id ?? null,
+                accountingLedgerId: r.salesLedgerId || resolvedMainLedgerId,
+                itemName: r.description.trim(),
+                godownName: r.godowns?.[0]?.godown || "Main Location",
+                entryDirection: isSales ? ("OUT" as const) : ("IN" as const),
+                hsnCode: r.hsnCode || "",
+                gstRate: r.gstPct || 0,
+                qty: r.qtyNum,
+                billedQty: r.qtyNum,
+                unitCode: (matchedItem?.unit || r.unit || "PCS").toUpperCase(),
+                altQty: r.altQtyNum || 0,
+                altUnitCode: (r.altUnit || "").toUpperCase(),
+                rate: r.rateNum,
+                rateUnitCode: (r.rateUnitCode || matchedItem?.unit || r.unit || "PCS").toUpperCase(),
+                discountPct: Number(r.discountPct || 0),
+                taxableAmount: Number((r.txValue * fx).toFixed(2)),
+                currencyCode: activeCurrency.code,
+                exchangeRate: fx,
+              };
+            }),
           lines,
         }),
       });
@@ -5184,13 +5498,24 @@ export function SalesInvoiceStudio({
                             ? 1 + Number(r.customDutyRate) / 100
                             : 1;
                         const currentRateBase = Number((r.rateNum * computed.fxRate * dutyMult).toFixed(2));
-                        const altSpecs = itemAltSpecs[r.description] ?? [];
-                        const firstAlt = altSpecs[1];
-                        const altDisplayQty = firstAlt
-                          ? firstAlt.hasRelation
-                            ? Number((r.qtyNum * (Number(firstAlt.ratio) || 1)).toFixed(3))
-                            : r.extraUnitValues?.[firstAlt.unit] || ""
+                        const altSpecs = getItemAltSpecs(r.description, r.unit);
+                        const firstAlt =
+                          (r.altUnit
+                            ? altSpecs.find((s) => normalizeUnitSymbol(s.unit) === normalizeUnitSymbol(r.altUnit || ""))
+                            : undefined) ??
+                          altSpecs.find((s) => normalizeUnitSymbol(s.unit) !== normalizeUnitSymbol(r.unit));
+                        const altUnitDisplay = (r.altUnit || firstAlt?.unit || "").trim();
+                        const autoAltVal = altUnitDisplay
+                          ? computeAutoAltForQty({
+                              itemName: r.description,
+                              primaryQty: r.qtyNum,
+                              primaryUnit: r.unit,
+                              preferredAltUnit: altUnitDisplay,
+                              manualOverride: r.altManualOverride,
+                              currentAltQty: r.altQty || r.extraUnitValues?.[altUnitDisplay],
+                            }).altQty
                           : "";
+                        const altDisplayQty = (r.altQty || r.extraUnitValues?.[altUnitDisplay] || autoAltVal || "").trim();
                         return (
                           <>
                             <td
@@ -5206,11 +5531,16 @@ export function SalesInvoiceStudio({
                               title="Current Landed Rate in Primary Currency"
                             >
                               {formatInr(currentRateBase)}
+                              {altUnitDisplay && (
+                                <div className="text-[10px] font-normal text-indigo-700">
+                                  /{r.rateUnitCode || r.unit}
+                                </div>
+                              )}
                             </td>
                             <td
                               onClick={() => setAllocRowId(r.id)}
                               className="py-3 px-2 text-right font-mono text-sm font-semibold text-slate-900 whitespace-nowrap cursor-pointer hover:text-[#4c3cce]"
-                              title="Click to edit Qty, Unit & Godowns"
+                              title="Click to edit Qty, Alternate Units, Rate UOM & Godowns"
                             >
                               <div>
                                 {r.qtyNum} <span className="text-xs uppercase text-slate-600 font-bold">{r.unit}</span>
@@ -5218,14 +5548,14 @@ export function SalesInvoiceStudio({
                                   inventoryItems.some(
                                     (it) => it.name.trim().toLowerCase() === r.description.trim().toLowerCase()
                                   )) && (
-                                  <span className="ml-1 text-[9px] text-slate-400" title="Item unit permanently locked">
+                                  <span className="ml-1 text-[9px] text-slate-400" title="Unit Family Locked (Std Equiv Allowed)">
                                     🔒
                                   </span>
                                 )}
                               </div>
-                              {firstAlt && altDisplayQty !== "" && (
-                                <div className="text-[11px] font-normal italic text-slate-500">
-                                  ({altDisplayQty} {firstAlt.unit})
+                              {altUnitDisplay && altDisplayQty !== "" && (
+                                <div className="text-[11px] font-normal italic text-indigo-700">
+                                  ({altDisplayQty} {altUnitDisplay})
                                 </div>
                               )}
                             </td>
@@ -5236,10 +5566,13 @@ export function SalesInvoiceStudio({
                       <td
                         onClick={() => setAllocRowId(r.id)}
                         className="py-3 px-2 text-right font-mono text-sm font-medium text-slate-800 whitespace-nowrap cursor-pointer hover:text-[#4c3cce]"
-                        title="Click to edit Price"
+                        title="Click to edit Rate & Per-Unit Billing Basis"
                       >
                         {activeCurrency.symbol}
                         {formatInr(r.rateNum)}
+                        <div className="text-[10px] text-slate-500">
+                          per {r.rateUnitCode || r.unit}
+                        </div>
                       </td>
 
                       <td
@@ -7151,47 +7484,160 @@ export function SalesInvoiceStudio({
                 </table>
               </div>
 
-              {/* Conditional Alternate Units (Only displayed if this item has >1 unit configured!) */}
+              {/* Dynamic Alternate Units (Up to 3) + Rate-Per-Unit Basis + Historical Moving Average Proportion */}
               {(() => {
-                const altList = itemAltSpecs[allocRow.description] ?? [];
-                if (altList.length <= 1) return null;
+                const baseSpecs = getItemAltSpecs(allocRow.description, allocRow.unit);
+                const extraCandidate =
+                  allocRow.altUnit &&
+                  !baseSpecs.some((s) => normalizeUnitSymbol(s.unit) === normalizeUnitSymbol(allocRow.altUnit || ""))
+                    ? [
+                        {
+                          unit: allocRow.altUnit.toUpperCase(),
+                          uqc: `${allocRow.altUnit.toUpperCase()}-OTHERS`,
+                          hasRelation: false,
+                          ratio: "1",
+                        },
+                      ]
+                    : [];
+                const altList = [...baseSpecs, ...extraCandidate].slice(0, 4);
+                const altOptions = altList.filter((s) => normalizeUnitSymbol(s.unit) !== normalizeUnitSymbol(allocRow.unit));
+                const rateChoices = Array.from(
+                  new Set([allocRow.unit.toUpperCase(), ...altOptions.map((a) => a.unit.toUpperCase())])
+                );
                 return (
                   <div className="rounded-lg border border-indigo-200 bg-indigo-50/40 p-2.5 space-y-2">
-                    <div className="font-bold text-[#4c3cce] text-[11px] flex items-center justify-between">
-                      <span>Multi-Unit Quantities ({altList.length} Units Configured)</span>
-                      <span className="text-[10px] font-normal text-slate-600">
-                        Primary: {allocRow.qtyNum} {allocRow.unit}
+                    <div className="font-bold text-[#4c3cce] text-[11px] flex flex-wrap items-center justify-between gap-2">
+                      <span>
+                        Alternate Units (Max 3 • Ratio Optional) &amp; Rate Basis
                       </span>
+                      <div className="flex items-center gap-1.5">
+                        <span className="text-[10px] font-semibold text-slate-600">Rate Per:</span>
+                        {rateChoices.map((rc) => (
+                          <button
+                            key={rc}
+                            type="button"
+                            onClick={() => updateRow(allocRow.id, { rateUnitCode: rc })}
+                            className={`rounded px-2 py-0.5 text-[10px] font-bold border ${
+                              normalizeUnitSymbol(allocRow.rateUnitCode || allocRow.unit) === normalizeUnitSymbol(rc)
+                                ? "bg-[#4c3cce] text-white border-[#4c3cce]"
+                                : "bg-white text-slate-700 border-slate-300 hover:bg-indigo-50"
+                            }`}
+                          >
+                            /{rc}
+                          </button>
+                        ))}
+                      </div>
                     </div>
+
                     <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
-                      {altList.slice(1).map((spec, idx) => {
-                        const computedAltQty = spec.hasRelation
-                          ? String(Number((allocRow.qtyNum * (Number(spec.ratio) || 1)).toFixed(3)))
-                          : allocRow.extraUnitValues?.[spec.unit] ?? "";
+                      {altOptions.slice(0, 3).map((spec, idx) => {
+                        const histAvg = computeHistoricalAvgAltRatio(
+                          allocRow.description,
+                          allocRow.unit,
+                          spec.unit,
+                          allInventoryLines
+                        );
+                        const autoRes = computeAutoAltForQty({
+                          itemName: allocRow.description,
+                          primaryQty: allocRow.qtyNum,
+                          primaryUnit: allocRow.unit,
+                          preferredAltUnit: spec.unit,
+                          manualOverride: allocRow.altManualOverride && normalizeUnitSymbol(allocRow.altUnit || "") === normalizeUnitSymbol(spec.unit),
+                          currentAltQty: allocRow.altQty || allocRow.extraUnitValues?.[spec.unit],
+                        });
+                        const val =
+                          allocRow.extraUnitValues?.[spec.unit] ??
+                          (normalizeUnitSymbol(allocRow.altUnit || "") === normalizeUnitSymbol(spec.unit)
+                            ? allocRow.altQty ?? autoRes.altQty
+                            : autoRes.altQty);
                         return (
-                          <div key={`${spec.unit}_${idx}`} className="bg-white rounded border border-slate-200 p-2">
-                            <label className="block text-[10px] font-semibold text-slate-600 mb-0.5">
-                              {spec.unit} ({spec.uqc}){spec.hasRelation ? ` • 1=${spec.ratio}` : " (Independent)"}
-                            </label>
+                          <div key={`${spec.unit}_${idx}`} className="bg-white rounded border border-slate-200 p-2 space-y-1">
+                            <div className="flex items-center justify-between text-[10px]">
+                              <span className="font-bold text-slate-700">
+                                {spec.unit} {histAvg ? `(Avg 1=${histAvg.avgAltPerPrimary.toFixed(4)})` : spec.hasRelation ? `(1=${spec.ratio})` : "(Flexible)"}
+                              </span>
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  const resetAuto = computeAutoAltForQty({
+                                    itemName: allocRow.description,
+                                    primaryQty: allocRow.qtyNum,
+                                    primaryUnit: allocRow.unit,
+                                    preferredAltUnit: spec.unit,
+                                    manualOverride: false,
+                                  });
+                                  updateRow(allocRow.id, {
+                                    altUnit: spec.unit,
+                                    altQty: resetAuto.altQty,
+                                    altManualOverride: false,
+                                    altSourceLabel: resetAuto.altSourceLabel,
+                                    extraUnitValues: {
+                                      ...allocRow.extraUnitValues,
+                                      [spec.unit]: resetAuto.altQty,
+                                    },
+                                  });
+                                }}
+                                className="text-[9px] font-semibold text-[#4c3cce] hover:underline"
+                                title="Auto-fill using Standard/Average ratio"
+                              >
+                                Auto
+                              </button>
+                            </div>
                             <input
                               type="number"
-                              step="0.001"
-                              readOnly={spec.hasRelation}
-                              value={computedAltQty}
-                              onChange={(e) =>
+                              step="0.0001"
+                              value={val}
+                              onChange={(e) => {
+                                const nextVal = e.target.value;
                                 updateRow(allocRow.id, {
+                                  altUnit: spec.unit,
+                                  altQty: nextVal,
+                                  altManualOverride: true,
+                                  altSourceLabel: "Manual Entry",
                                   extraUnitValues: {
                                     ...allocRow.extraUnitValues,
-                                    [spec.unit]: e.target.value,
+                                    [spec.unit]: nextVal,
                                   },
-                                })
-                              }
-                              placeholder={spec.hasRelation ? "Auto" : `Enter ${spec.unit}`}
+                                });
+                              }}
+                              placeholder={`Enter ${spec.unit} (or override)`}
                               className="w-full rounded border border-slate-300 px-2 py-1 font-mono font-semibold text-slate-900"
                             />
                           </div>
                         );
                       })}
+                      {altOptions.length === 0 && (
+                        <div className="sm:col-span-3 flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-600 bg-white rounded border border-slate-200 px-2.5 py-2">
+                          <span>No alternate unit set yet. Add KGS / DOZ / BOX for dual-unit billing:</span>
+                          <div className="flex gap-1.5">
+                            {["KGS", "DOZ", "BOX"].map((u) => (
+                              <button
+                                key={u}
+                                type="button"
+                                onClick={() => {
+                                  const autoRes = computeAutoAltForQty({
+                                    itemName: allocRow.description,
+                                    primaryQty: allocRow.qtyNum,
+                                    primaryUnit: allocRow.unit,
+                                    preferredAltUnit: u,
+                                    manualOverride: false,
+                                  });
+                                  updateRow(allocRow.id, {
+                                    altUnit: u,
+                                    altQty: autoRes.altQty,
+                                    altManualOverride: false,
+                                    altSourceLabel: autoRes.altSourceLabel,
+                                    extraUnitValues: { ...allocRow.extraUnitValues, [u]: autoRes.altQty },
+                                  });
+                                }}
+                                className="rounded border border-indigo-200 bg-indigo-50 px-2 py-0.5 font-mono font-bold text-[#4c3cce] hover:bg-indigo-100"
+                              >
+                                +{u}
+                              </button>
+                            ))}
+                          </div>
+                        </div>
+                      )}
                     </div>
                   </div>
                 );
@@ -8342,24 +8788,59 @@ export function SalesInvoiceStudio({
                   </select>
                 </div>
 
-                {/* Alternate / Additional Units Builder (Pieces + Weight + Dimension, Related or Unrelated) */}
+                {/* Alternate / Additional Units Builder (Up to 3 Alt Units + Auto Std Equivalence) */}
                 <div className="rounded-lg border border-slate-200 bg-slate-50/70 p-2.5 space-y-2">
-                  <div className="flex items-center justify-between">
+                  <div className="flex flex-wrap items-center justify-between gap-1.5">
                     <span className="font-bold text-slate-700 text-[11px]">
-                      Alternate / Multiple Units (Optional)
+                      Alternate Units (Max 3 • Ratio Optional)
                     </span>
-                    <button
-                      type="button"
-                      onClick={() =>
-                        setNewItemAltUnits((prev) => [
-                          ...prev,
-                          { unit: "KGS", uqc: "KGS-KILOGRAMS", hasRelation: false, ratio: "1" },
-                        ])
-                      }
-                      className="text-[11px] font-bold text-[#4c3cce] hover:underline"
-                    >
-                      + Add Alternate Unit
-                    </button>
+                    <div className="flex items-center gap-2">
+                      {newItemAltUnits.length < 3 && (
+                        <>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              const base = (newItemCustomUnit.trim() || newItemUnit || "PCS").toUpperCase();
+                              const suggestions = getSuggestedRelatedUnits(base).filter(
+                                (s) => !newItemAltUnits.some((a) => normalizeUnitSymbol(a.unit) === normalizeUnitSymbol(s.unit))
+                              );
+                              if (suggestions.length > 0) {
+                                setNewItemAltUnits((prev) =>
+                                  [
+                                    ...prev,
+                                    ...suggestions.slice(0, 3 - prev.length).map((s) => ({
+                                      unit: s.unit,
+                                      uqc: `${s.unit}-OTHERS`,
+                                      hasRelation: true,
+                                      ratio: String(s.factorFromBase),
+                                    })),
+                                  ].slice(0, 3)
+                                );
+                              }
+                            }}
+                            className="text-[10px] font-semibold text-emerald-700 hover:underline"
+                          >
+                            + Auto Std Family
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setNewItemAltUnits((prev) =>
+                                prev.length >= 3
+                                  ? prev
+                                  : [
+                                      ...prev,
+                                      { unit: "KGS", uqc: "KGS-KILOGRAMS", hasRelation: false, ratio: "1" },
+                                    ]
+                              )
+                            }
+                            className="text-[11px] font-bold text-[#4c3cce] hover:underline"
+                          >
+                            + Add Alt Unit ({newItemAltUnits.length}/3)
+                          </button>
+                        </>
+                      )}
+                    </div>
                   </div>
                   {newItemAltUnits.length === 0 ? (
                     <div className="text-[11px] text-slate-500">

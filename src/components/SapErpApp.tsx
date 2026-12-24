@@ -345,6 +345,27 @@ export function SapErpApp({ initialData, initialSealedVouchers }: Props) {
   const [debitAccountId, setDebitAccountId] = useState("");
   const [creditAccountId, setCreditAccountId] = useState("");
   const [alteringVoucher, setAlteringVoucher] = useState<Voucher | null>(null);
+  const [fetchedAlterInvLines, setFetchedAlterInvLines] = useState<VoucherInventoryLine[]>([]);
+  const [fetchedAlterJournalLines, setFetchedAlterJournalLines] = useState<JournalLine[]>([]);
+  const [listVouchers, setListVouchers] = useState<
+    Array<
+      Voucher & {
+        inventory_summary?: {
+          lineCount: number;
+          sampleItems: string[];
+          altUnits: string[];
+          primaryUnits: string[];
+        };
+      }
+    > | null
+  >(null);
+  const [listMeta, setListMeta] = useState<{ totalCount: number; totalPages: number; page: number }>({
+    totalCount: 0,
+    totalPages: 1,
+    page: 1,
+  });
+  const [listPage, setListPage] = useState(1);
+  const [listLoading, setListLoading] = useState(false);
 
   // Additional Ledger Create/Edit directly in Accounting tab
   const [editingLedgerId, setEditingLedgerId] = useState<string | null>(null);
@@ -357,6 +378,84 @@ export function SapErpApp({ initialData, initialSealedVouchers }: Props) {
   // Search filters
   const [listSearch, setListSearch] = useState("");
   const [partyFilterLedger, setPartyFilterLedger] = useState<string>("");
+
+  const openVoucherInStudio = useCallback(
+    async (v: Voucher) => {
+      const tId = data.activeTenant?.id;
+      setSelectedVoucher(v);
+      setVoucherEntityId(v.entity_id);
+      const mappedType: "SALES" | "PURCHASE" | "JOURNAL" | "MANUFACTURING" =
+        v.voucher_type === "PURCHASE" || v.voucher_type === "EXPENSE"
+          ? "PURCHASE"
+          : v.voucher_type === "JOURNAL"
+            ? "JOURNAL"
+            : v.voucher_type === "MANUFACTURING"
+              ? "MANUFACTURING"
+              : "SALES";
+      setVoucherType(mappedType);
+      const localInv = (data.workspace?.voucherInventoryLines ?? []).filter((l) => l.voucher_id === v.id);
+      const localJl = (data.workspace?.journalLines ?? []).filter((l) => l.voucher_id === v.id);
+      setFetchedAlterInvLines(localInv);
+      setFetchedAlterJournalLines(localJl);
+      setAlteringVoucher(v);
+      setActiveTab("vouchers");
+      if (!tId) return;
+      try {
+        const res = await fetch(
+          `/api/accounting/vouchers?tenantId=${encodeURIComponent(tId)}&voucherId=${encodeURIComponent(v.id)}`,
+          { cache: "no-store" }
+        );
+        if (!res.ok) return;
+        const json = await res.json();
+        if (Array.isArray(json.inventoryLines)) {
+          setFetchedAlterInvLines(json.inventoryLines as VoucherInventoryLine[]);
+        }
+        if (Array.isArray(json.journalLines)) {
+          setFetchedAlterJournalLines(json.journalLines as JournalLine[]);
+        }
+      } catch {
+        // fallback to cached lines
+      }
+    },
+    [data.activeTenant?.id, data.workspace?.voucherInventoryLines, data.workspace?.journalLines]
+  );
+
+  // Server-side paginated Sales & Purchase list loader (covers all 20,000+ vouchers & Stock Item summaries)
+  useEffect(() => {
+    const tId = data.activeTenant?.id;
+    if (!tId || (activeTab !== "sales_list" && activeTab !== "purchases_list")) return;
+    let cancelled = false;
+    const qs = new URLSearchParams({
+      tenantId: tId,
+      voucherType: activeTab === "sales_list" ? "SALES" : "PURCHASE",
+      page: String(listPage),
+      limit: "50",
+    });
+    if (selectedEntityId && selectedEntityId !== "ALL") qs.set("entityId", selectedEntityId);
+    if (listSearch.trim()) qs.set("search", listSearch.trim());
+    const timer = setTimeout(() => {
+      setListLoading(true);
+      fetch(`/api/accounting/vouchers?${qs.toString()}`, { cache: "no-store" })
+        .then((r) => (r.ok ? r.json() : null))
+        .then((json) => {
+          if (cancelled || !json) return;
+          setListVouchers(json.vouchers ?? []);
+          setListMeta({
+            totalCount: Number(json.totalCount ?? 0),
+            totalPages: Number(json.totalPages ?? 1),
+            page: Number(json.page ?? listPage),
+          });
+          setListLoading(false);
+        })
+        .catch(() => {
+          if (!cancelled) setListLoading(false);
+        });
+    }, 150);
+    return () => {
+      cancelled = true;
+      clearTimeout(timer);
+    };
+  }, [data.activeTenant?.id, activeTab, listPage, selectedEntityId, listSearch]);
 
   // BYOS / Cloud / GST Lookup / AI
   const [byosProviders, setByosProviders] = useState<
@@ -1312,39 +1411,45 @@ export function SapErpApp({ initialData, initialSealedVouchers }: Props) {
     items: Array<{ id: TabId; label: string; icon: typeof LayoutDashboard }>;
   }> = [
     {
-      title: "GENERAL",
+      title: "1. DASHBOARD",
       items: [
-        { id: "dashboard", label: "Dashboard", icon: LayoutDashboard },
-        { id: "parties", label: "Parties", icon: Users },
-        { id: "inventory", label: "Items & Stock", icon: Package },
-        { id: "sales_list", label: "Sales Invoices", icon: Receipt },
-        { id: "purchases_list", label: "Purchase Bills", icon: ShoppingBag },
-        { id: "bank", label: "Cash & Bank", icon: Wallet },
+        { id: "dashboard", label: "Dashboard & KPIs", icon: LayoutDashboard },
+      ],
+    },
+    {
+      title: "2. MASTER CREATION",
+      items: [
+        { id: "entities", label: "Companies & F11 Features", icon: Building2 },
+        { id: "parties", label: "Parties & Vendors", icon: Users },
+        { id: "inventory", label: "Items, Units & Stock", icon: Package },
+        { id: "accounting", label: "Ledgers & Opening", icon: BookOpen },
         { id: "invoice_design", label: "Invoice Design & Logo", icon: Sparkles },
       ],
     },
     {
-      title: "FINANCIALS, REGISTERS & TAX",
+      title: "3. TRANSACTION",
+      items: [
+        { id: "vouchers", label: "Create / Edit Voucher", icon: Plus },
+        { id: "sales_list", label: "Sales Invoices", icon: Receipt },
+        { id: "purchases_list", label: "Purchase Bills", icon: ShoppingBag },
+        { id: "bank", label: "Cash, Bank & BRS", icon: Wallet },
+        { id: "byos", label: "Google Drive & Cloud", icon: Cloud },
+      ],
+    },
+    {
+      title: "4. REPORTING & VERIFIER",
       items: [
         { id: "financials", label: "Financials & Cash Flow", icon: TrendingUp },
         { id: "registers", label: "All 15 Registers & Orders", icon: ClipboardList },
         { id: "stock_costing", label: "Stock Analysis & Costing", icon: Activity },
-        { id: "accounting", label: "Additional Ledgers & JV", icon: BookOpen },
         { id: "master_ledger", label: "Master Combined Ledger", icon: Layers },
         ...(tenantModuleSummary.gst ? [{ id: "gst" as const, label: "GST Compliances", icon: ShieldCheck }] : []),
         ...(tenantModuleSummary.statutory ? [{ id: "statutory" as const, label: "Income Tax, 3CD & TDS", icon: Landmark }] : []),
         ...(tenantModuleSummary.payroll ? [{ id: "payroll" as const, label: "Employees, ESI/EPF & Payroll", icon: Users }] : []),
         ...(tenantModuleSummary.manufacturing ? [{ id: "manufacturing" as const, label: "BOM, Job Work & Costing", icon: Factory }] : []),
-      ],
-    },
-    {
-      title: "BUSINESS & CLOUD",
-      items: [
-        { id: "entities", label: "Companies & F11 Features", icon: Building2 },
-        { id: "byos", label: "Google Drive & Cloud", icon: Cloud },
         { id: "ai", label: "AI Copilot & ML", icon: Sparkles },
         ...(data.access?.role === "MASTER_ADMIN" ? [{ id: "admin" as const, label: "Admin Control", icon: Sliders }] : []),
-        { id: "developer", label: "Developer Portal", icon: Code2 },
+        { id: "developer", label: "4-ERP Verifier & Dev", icon: Code2 },
       ],
     },
   ];
@@ -2134,6 +2239,68 @@ export function SapErpApp({ initialData, initialSealedVouchers }: Props) {
           </div>
         )}
 
+        {/* 4-Stage ERP Workflow Progress Stepper (Dashboard -> Master Creation -> Transaction -> Reporting) */}
+        <div className="bg-white border-b border-slate-200 px-4 lg:px-6 py-2 flex flex-wrap items-center justify-between gap-2 text-xs">
+          <div className="flex flex-wrap items-center gap-1.5">
+            {[
+              {
+                num: 1,
+                label: "1. Dashboard",
+                targetTab: "dashboard" as TabId,
+                active: activeTab === "dashboard",
+              },
+              {
+                num: 2,
+                label: "2. Master Creation",
+                targetTab: "inventory" as TabId,
+                active: ["entities", "parties", "inventory", "accounting", "invoice_design"].includes(activeTab),
+              },
+              {
+                num: 3,
+                label: "3. Transaction",
+                targetTab: "purchases_list" as TabId,
+                active: ["vouchers", "sales_list", "purchases_list", "bank", "byos"].includes(activeTab),
+              },
+              {
+                num: 4,
+                label: "4. Reporting & Verifier",
+                targetTab: "registers" as TabId,
+                active: [
+                  "financials",
+                  "registers",
+                  "stock_costing",
+                  "master_ledger",
+                  "gst",
+                  "statutory",
+                  "payroll",
+                  "manufacturing",
+                  "ai",
+                  "admin",
+                  "developer",
+                ].includes(activeTab),
+              },
+            ].map((st, idx) => (
+              <div key={st.num} className="flex items-center gap-1.5">
+                <button
+                  type="button"
+                  onClick={() => setActiveTab(st.targetTab)}
+                  className={`rounded-full px-3 py-1 font-semibold transition ${
+                    st.active
+                      ? "bg-[#4c3cce] text-white shadow-sm"
+                      : "bg-slate-100 text-slate-600 hover:bg-indigo-50 hover:text-[#4c3cce]"
+                  }`}
+                >
+                  {st.label}
+                </button>
+                {idx < 3 && <span className="text-slate-300 font-bold">→</span>}
+              </div>
+            ))}
+          </div>
+          <span className="text-[11px] font-medium text-slate-500 hidden md:inline">
+            SAP • Busy • Tally • Zoho 4-Stage Flow
+          </span>
+        </div>
+
         {/* Knowledge-Guided Preventive Tip Strip */}
         <ContextualKnowledgeBar
           activeTab={activeTab}
@@ -2369,12 +2536,7 @@ export function SapErpApp({ initialData, initialSealedVouchers }: Props) {
                                 v.voucher_type === "JOURNAL") && (
                                 <button
                                   type="button"
-                                  onClick={() => {
-                                    setVoucherEntityId(v.entity_id);
-                                    setVoucherType(v.voucher_type as "SALES" | "PURCHASE" | "JOURNAL");
-                                    setAlteringVoucher(v);
-                                    setActiveTab("vouchers");
-                                  }}
+                                  onClick={() => void openVoucherInStudio(v)}
                                   className="rounded border border-slate-300 px-2.5 py-1 text-[11px] font-semibold text-slate-700 hover:bg-slate-100"
                                 >
                                   Edit
@@ -2445,12 +2607,28 @@ export function SapErpApp({ initialData, initialSealedVouchers }: Props) {
               inventoryItems={data.workspace?.inventoryItems ?? []}
               allVouchers={data.workspace?.vouchers ?? []}
               allJournalLines={data.workspace?.journalLines ?? []}
+              allInventoryLines={data.workspace?.voucherInventoryLines ?? []}
               lastPostedVoucher={data.workspace?.vouchers[0] ?? null}
               alteringVoucher={alteringVoucher}
-              alteringLines={(data.workspace?.journalLines ?? []).filter(
-                (l) => l.voucher_id === alteringVoucher?.id
-              )}
-              onCancelAlter={() => setAlteringVoucher(null)}
+              alteringLines={
+                fetchedAlterJournalLines.length > 0
+                  ? fetchedAlterJournalLines
+                  : (data.workspace?.journalLines ?? []).filter(
+                      (l) => l.voucher_id === alteringVoucher?.id
+                    )
+              }
+              alteringInventoryLines={
+                fetchedAlterInvLines.length > 0
+                  ? fetchedAlterInvLines
+                  : (data.workspace?.voucherInventoryLines ?? []).filter(
+                      (l) => l.voucher_id === alteringVoucher?.id
+                    )
+              }
+              onCancelAlter={() => {
+                setAlteringVoucher(null);
+                setFetchedAlterInvLines([]);
+                setFetchedAlterJournalLines([]);
+              }}
               onReloadWorkspace={reloadWorkspace}
               onStatus={setStatusBanner}
               onError={setErrorBanner}
@@ -2475,7 +2653,10 @@ export function SapErpApp({ initialData, initialSealedVouchers }: Props) {
                 <div className="flex flex-wrap items-center gap-2">
                   <input
                     value={listSearch}
-                    onChange={(e) => setListSearch(e.target.value)}
+                    onChange={(e) => {
+                      setListSearch(e.target.value);
+                      setListPage(1);
+                    }}
                     placeholder="Search invoice # or party..."
                     className="rounded-lg border border-slate-300 px-3 py-1.5 text-xs"
                   />
@@ -2490,6 +2671,37 @@ export function SapErpApp({ initialData, initialSealedVouchers }: Props) {
                 </div>
               </div>
 
+              <div className="px-4 py-2 bg-slate-50/70 border-b border-slate-200 flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-600">
+                <span>
+                  {listLoading
+                    ? "Loading all vouchers from PostgreSQL..."
+                    : `Showing ${(listVouchers ?? []).length} entries on page ${listMeta.page} of ${listMeta.totalPages} (${listMeta.totalCount.toLocaleString("en-IN")} total)`}
+                </span>
+                {listMeta.totalPages > 1 && (
+                  <div className="flex items-center gap-1.5">
+                    <button
+                      type="button"
+                      disabled={listPage <= 1 || listLoading}
+                      onClick={() => setListPage((p) => Math.max(1, p - 1))}
+                      className="rounded border border-slate-300 bg-white px-2 py-0.5 font-semibold disabled:opacity-40"
+                    >
+                      Prev
+                    </button>
+                    <span className="font-mono font-bold">
+                      {listPage}/{listMeta.totalPages}
+                    </span>
+                    <button
+                      type="button"
+                      disabled={listPage >= listMeta.totalPages || listLoading}
+                      onClick={() => setListPage((p) => Math.min(listMeta.totalPages, p + 1))}
+                      className="rounded border border-slate-300 bg-white px-2 py-0.5 font-semibold disabled:opacity-40"
+                    >
+                      Next
+                    </button>
+                  </div>
+                )}
+              </div>
+
               <div className="overflow-x-auto">
                 <table className="w-full text-xs">
                   <thead>
@@ -2497,80 +2709,104 @@ export function SapErpApp({ initialData, initialSealedVouchers }: Props) {
                       <th className="py-2.5 px-4">{activeTab === "purchases_list" ? "Entry / Party Date" : "Date"}</th>
                       <th className="py-2.5 px-4">{activeTab === "purchases_list" ? "Voucher / Bill No" : "Invoice No"}</th>
                       <th className="py-2.5 px-4">Party Name</th>
+                      <th className="py-2.5 px-4">Stock Items &amp; Alt Units</th>
                       <th className="py-2.5 px-4">Company</th>
                       <th className="py-2.5 px-4 text-right">Taxable</th>
                       <th className="py-2.5 px-4 text-right">GST</th>
                       <th className="py-2.5 px-4 text-right">Total ₹</th>
-                      <th className="py-2.5 px-4 text-right">Edit</th>
+                      <th className="py-2.5 px-4 text-right">Actions</th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-slate-100">
-                    {(data.workspace?.vouchers ?? [])
-                      .filter((v) =>
-                        activeTab === "sales_list"
-                          ? v.voucher_type === "SALES"
-                          : v.voucher_type === "PURCHASE" || v.voucher_type === "EXPENSE"
-                      )
-                      .filter(
-                        (v) =>
-                          !listSearch.trim() ||
-                          v.voucher_number.toLowerCase().includes(listSearch.toLowerCase()) ||
-                          (v.party_name || "").toLowerCase().includes(listSearch.toLowerCase())
-                      )
-                      .map((v) => (
-                        <tr key={v.id} className="hover:bg-slate-50">
-                          <td className="py-2.5 px-4 font-mono">
-                            <div>{v.posting_date}</div>
-                            {activeTab === "purchases_list" && (
-                              <div className="text-[10px] text-[#4c3cce]">
-                                Party Date: {v.supplier_invoice_date || v.posting_date}
-                              </div>
-                            )}
-                          </td>
-                          <td className="py-2.5 px-4 font-mono font-bold text-[#4c3cce]">
-                            <div>{v.voucher_number}</div>
-                            {activeTab === "purchases_list" && v.supplier_invoice_no && (
-                              <div className="text-[10px] font-normal text-slate-500">
-                                Bill: {v.supplier_invoice_no}
-                              </div>
-                            )}
-                          </td>
-                          <td className="py-2.5 px-4 font-semibold text-slate-900">{v.party_name || "Cash"}</td>
-                          <td className="py-2.5 px-4 text-slate-600">{entityMap.get(v.entity_id)?.name ?? "Company"}</td>
-                          <td className="py-2.5 px-4 text-right font-mono">₹{fmt(Number(v.taxable_amount))}</td>
-                          <td className="py-2.5 px-4 text-right font-mono">₹{fmt(Number(v.gst_amount))}</td>
-                          <td className="py-2.5 px-4 text-right font-mono font-bold text-slate-900">
-                            ₹{fmt(Number(v.total_amount))}
-                          </td>
-                          <td className="py-2.5 px-4 text-right space-x-1 whitespace-nowrap">
-                            <button
-                              type="button"
-                              onClick={() => {
-                                setSelectedVoucher(v);
-                                setEditLogTargetVoucher(v);
-                                setShowEditLogModal(true);
-                              }}
-                              title="View Audit Trail & Edit Log (Alt+Q)"
-                              className="rounded border border-indigo-200 bg-indigo-50 px-2 py-1 font-semibold text-[#4c3cce] hover:bg-indigo-100"
-                            >
-                              Alt+Q Log
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => {
-                                setSelectedVoucher(v);
-                                setVoucherEntityId(v.entity_id);
-                                setVoucherType(v.voucher_type === "PURCHASE" ? "PURCHASE" : "SALES");
-                                setAlteringVoucher(v);
-                                setActiveTab("vouchers");
-                              }}
-                              className="rounded border border-slate-300 px-2.5 py-1 font-semibold hover:bg-slate-100"
-                            >
-                              Edit
-                            </button>
-                          </td>
-                        </tr>
-                      ))}
+                    {(listVouchers ??
+                      (data.workspace?.vouchers ?? [])
+                        .filter((v) =>
+                          activeTab === "sales_list"
+                            ? v.voucher_type === "SALES"
+                            : v.voucher_type === "PURCHASE" || v.voucher_type === "EXPENSE"
+                        )
+                        .filter(
+                          (v) =>
+                            !listSearch.trim() ||
+                            v.voucher_number.toLowerCase().includes(listSearch.toLowerCase()) ||
+                            (v.party_name || "").toLowerCase().includes(listSearch.toLowerCase())
+                        )
+                        .map((v) => ({ ...v, inventory_summary: undefined })))
+                      .map((v) => {
+                        const invSum = v.inventory_summary;
+                        return (
+                          <tr key={v.id} className="hover:bg-slate-50">
+                            <td className="py-2.5 px-4 font-mono">
+                              <div>{v.posting_date}</div>
+                              {activeTab === "purchases_list" && (
+                                <div className="text-[10px] text-[#4c3cce]">
+                                  Party Date: {v.supplier_invoice_date || v.posting_date}
+                                </div>
+                              )}
+                            </td>
+                            <td className="py-2.5 px-4 font-mono font-bold text-[#4c3cce]">
+                              <div>{v.voucher_number}</div>
+                              {activeTab === "purchases_list" && v.supplier_invoice_no && (
+                                <div className="text-[10px] font-normal text-slate-500">
+                                  Bill: {v.supplier_invoice_no}
+                                </div>
+                              )}
+                            </td>
+                            <td className="py-2.5 px-4 font-semibold text-slate-900">{v.party_name || "Cash"}</td>
+                            <td className="py-2.5 px-4 text-[11px] max-w-[240px]">
+                              {invSum && invSum.lineCount > 0 ? (
+                                <div className="space-y-0.5">
+                                  <div className="flex flex-wrap items-center gap-1">
+                                    <span className="rounded bg-indigo-50 border border-indigo-200 px-1.5 py-0.5 text-[10px] font-bold text-[#4c3cce]">
+                                      {invSum.lineCount} {invSum.lineCount === 1 ? "Item" : "Items"}
+                                    </span>
+                                    {(invSum.primaryUnits.length > 0 || invSum.altUnits.length > 0) && (
+                                      <span className="rounded bg-emerald-50 border border-emerald-200 px-1.5 py-0.5 text-[10px] font-mono font-semibold text-emerald-700">
+                                        {Array.from(new Set([...invSum.primaryUnits, ...invSum.altUnits])).join(" / ")}
+                                      </span>
+                                    )}
+                                  </div>
+                                  {invSum.sampleItems.length > 0 && (
+                                    <div className="text-[10px] text-slate-500 truncate" title={invSum.sampleItems.join(", ")}>
+                                      {invSum.sampleItems.join(", ")}
+                                    </div>
+                                  )}
+                                </div>
+                              ) : (
+                                <span className="text-[10px] text-slate-400">Accounting / Service</span>
+                              )}
+                            </td>
+                            <td className="py-2.5 px-4 text-slate-600">{entityMap.get(v.entity_id)?.name ?? "Company"}</td>
+                            <td className="py-2.5 px-4 text-right font-mono">₹{fmt(Number(v.taxable_amount))}</td>
+                            <td className="py-2.5 px-4 text-right font-mono">₹{fmt(Number(v.gst_amount))}</td>
+                            <td className="py-2.5 px-4 text-right font-mono font-bold text-slate-900">
+                              ₹{fmt(Number(v.total_amount))}
+                            </td>
+                            <td className="py-2.5 px-4 text-right space-x-1 whitespace-nowrap">
+                              <button
+                                type="button"
+                                onClick={() => void openVoucherInStudio(v)}
+                                title="Inspect Stock Items & Edit in Studio"
+                                className="rounded border border-slate-300 bg-white px-2 py-1 text-[11px] font-semibold text-slate-700 hover:bg-indigo-50 hover:text-[#4c3cce]"
+                              >
+                                Inspect / Edit
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setSelectedVoucher(v);
+                                  setEditLogTargetVoucher(v);
+                                  setShowEditLogModal(true);
+                                }}
+                                title="View Audit Trail & Edit Log (Alt+Q)"
+                                className="rounded border border-indigo-200 bg-indigo-50 px-2 py-1 font-semibold text-[#4c3cce] hover:bg-indigo-100"
+                              >
+                                Alt+Q Log
+                              </button>
+                            </td>
+                          </tr>
+                        );
+                      })}
                   </tbody>
                 </table>
               </div>
@@ -3315,6 +3551,9 @@ export function SapErpApp({ initialData, initialSealedVouchers }: Props) {
               activeRegTab={regSubSection}
               onChangeRegTab={setRegSubSection}
               orderProcessingEnabled={tenantModuleSummary.orderProcessing}
+              onEditVoucher={(v) => {
+                void openVoucherInStudio(v);
+              }}
               onCreatedVoucher={() => {
                 if (data.activeTenant) {
                   void reloadWorkspace(data.activeTenant.id, selectedEntityId);

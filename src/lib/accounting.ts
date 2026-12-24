@@ -284,6 +284,7 @@ export async function ensureErpSchemaReady() {
       ALTER TABLE chart_of_accounts ADD COLUMN IF NOT EXISTS tally_guid text NOT NULL DEFAULT '';
 
       ALTER TABLE vouchers ADD COLUMN IF NOT EXISTS voucher_sub_type text NOT NULL DEFAULT '';
+      ALTER TABLE vouchers ADD COLUMN IF NOT EXISTS entry_mode text NOT NULL DEFAULT '';
       ALTER TABLE vouchers ADD COLUMN IF NOT EXISTS place_of_supply text NOT NULL DEFAULT '';
       ALTER TABLE vouchers ADD COLUMN IF NOT EXISTS gst_registration_type text NOT NULL DEFAULT 'Regular';
       ALTER TABLE vouchers ADD COLUMN IF NOT EXISTS gst_tax_unit text NOT NULL DEFAULT '';
@@ -347,6 +348,7 @@ export async function ensureErpSchemaReady() {
       ALTER TABLE inventory_movements ADD COLUMN IF NOT EXISTS alt_qty numeric(16,4) NOT NULL DEFAULT 0;
       ALTER TABLE inventory_movements ADD COLUMN IF NOT EXISTS alt_unit_code text NOT NULL DEFAULT '';
       ALTER TABLE inventory_movements ADD COLUMN IF NOT EXISTS batch_phys_diff numeric(16,4) NOT NULL DEFAULT 0;
+      ALTER TABLE inventory_movements ADD COLUMN IF NOT EXISTS rate_unit_code text NOT NULL DEFAULT '';
       ALTER TABLE inventory_movements ADD COLUMN IF NOT EXISTS currency_code text NOT NULL DEFAULT 'INR';
       ALTER TABLE inventory_movements ADD COLUMN IF NOT EXISTS exchange_rate numeric(14,6) NOT NULL DEFAULT 1;
       ALTER TABLE inventory_movements ADD COLUMN IF NOT EXISTS forex_amount numeric(16,4) NOT NULL DEFAULT 0;
@@ -378,6 +380,7 @@ export async function ensureErpSchemaReady() {
         alt_unit_code text NOT NULL DEFAULT '',
         phys_diff_qty numeric(16,4) NOT NULL DEFAULT 0,
         rate numeric(16,4) NOT NULL DEFAULT 0,
+        rate_unit_code text NOT NULL DEFAULT '',
         discount_pct numeric(6,2) NOT NULL DEFAULT 0,
         taxable_amount numeric(16,2) NOT NULL DEFAULT 0,
         assessable_value numeric(16,2) NOT NULL DEFAULT 0,
@@ -420,6 +423,9 @@ export async function ensureErpSchemaReady() {
         dr_cr text NOT NULL DEFAULT 'DR',
         created_at timestamptz NOT NULL DEFAULT now()
       );
+
+      ALTER TABLE bank_allocations ADD COLUMN IF NOT EXISTS dr_cr text NOT NULL DEFAULT 'DR';
+      ALTER TABLE voucher_inventory_lines ADD COLUMN IF NOT EXISTS rate_unit_code text NOT NULL DEFAULT '';
 
       CREATE TABLE IF NOT EXISTS gst_portal_records (
         id uuid PRIMARY KEY DEFAULT gen_random_uuid(),

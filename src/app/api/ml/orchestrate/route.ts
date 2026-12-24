@@ -1,6 +1,8 @@
 import { NextResponse } from "next/server";
 import { connection } from "next/server";
 import { requireSessionUser } from "@/lib/auth/server";
+import { ensureErpSchemaReady } from "@/lib/accounting";
+import { runClosedLoopExecutorAndVerifier } from "@/lib/multi-erp-knowledge";
 import {
   ensureMlModelsSeeded,
   orchestrateComplianceIntelligence,
@@ -12,6 +14,7 @@ export async function GET() {
   const user = await requireSessionUser();
   if (!user) return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
 
+  await ensureErpSchemaReady();
   const models = await ensureMlModelsSeeded();
   return NextResponse.json({ models });
 }
@@ -20,9 +23,17 @@ export async function POST(request: Request) {
   const user = await requireSessionUser();
   if (!user) return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
 
+  await ensureErpSchemaReady();
   const body = (await request.json().catch(() => ({}))) as Record<string, unknown>;
   if (body.action === "retrain") {
     const result = await runCentralModelRetraining("manual_ui_sync");
+    return NextResponse.json(result);
+  }
+  if (body.action === "run_dual_loop" && typeof body.tenantId === "string") {
+    const result = await runClosedLoopExecutorAndVerifier(body.tenantId, {
+      maxIterations: Number(body.maxIterations ?? 3),
+      includeOllamaReview: Boolean(body.includeOllamaReview),
+    });
     return NextResponse.json(result);
   }
 

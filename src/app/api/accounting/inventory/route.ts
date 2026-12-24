@@ -10,6 +10,7 @@ import {
   voucherInventoryLines,
 } from "@/db";
 import { ensureErpSchemaReady, ensureTenantAccess } from "@/lib/accounting";
+import { areUnitsCompatible } from "@/lib/unit-conversion";
 import { requireSessionUser } from "@/lib/auth/server";
 
 const createItemSchema = z.object({
@@ -299,10 +300,11 @@ export async function POST(request: Request) {
   const allowedUnits = new Set([baseUnit, ...extraUnits].filter(Boolean));
   const requestedUnitCode = (d.unitCode ? d.unitCode.trim().toUpperCase() : baseUnit);
 
-  if (!allowedUnits.has(requestedUnitCode)) {
+  const primaryCompat = areUnitsCompatible(requestedUnitCode, baseUnit, extraUnits);
+  if (!primaryCompat.compatible) {
     return NextResponse.json(
       {
-        error: `Unit Locked: Item "${existing.name}" (${existing.sku}) accepts entries only in ${Array.from(allowedUnits).join(" / ")}. Cannot post movement in "${requestedUnitCode}".`,
+        error: `Unit Locked: Item "${existing.name}" (${existing.sku}) accepts entries only in ${Array.from(allowedUnits).join(" / ")} (or standard equivalents). Cannot post movement in "${requestedUnitCode}".`,
       },
       { status: 400 }
     );
@@ -310,7 +312,8 @@ export async function POST(request: Request) {
 
   for (const [uKey, uVal] of Object.entries(d.unitQuantities || {})) {
     const cleanKey = uKey.trim().toUpperCase();
-    if (Number(uVal) > 0 && !allowedUnits.has(cleanKey)) {
+    const uCompat = areUnitsCompatible(cleanKey, baseUnit, extraUnits);
+    if (Number(uVal) > 0 && !uCompat.compatible) {
       return NextResponse.json(
         {
           error: `Unit Locked: Item "${existing.name}" does not allow unit "${cleanKey}". Allowed units: ${Array.from(allowedUnits).join(", ")}.`,
@@ -420,6 +423,8 @@ export async function PATCH(request: Request) {
     imageUrl?: string;
     unit?: string;
     extraUnits?: string[];
+    conversionNumerator?: number;
+    conversionDenominator?: number;
     qtyOnHand?: number;
     unitCost?: number;
     rateSchedule?: Array<{
@@ -537,6 +542,12 @@ export async function PATCH(request: Request) {
   }
   if (typeof body.reorderLevel === "number" && Number.isFinite(body.reorderLevel)) {
     updates.reorder_level = Math.max(0, body.reorderLevel).toFixed(2);
+  }
+  if (typeof body.conversionNumerator === "number" && body.conversionNumerator > 0) {
+    updates.conversion_numerator = body.conversionNumerator.toFixed(4);
+  }
+  if (typeof body.conversionDenominator === "number" && body.conversionDenominator > 0) {
+    updates.conversion_denominator = body.conversionDenominator.toFixed(4);
   }
 
   const baseEffective =

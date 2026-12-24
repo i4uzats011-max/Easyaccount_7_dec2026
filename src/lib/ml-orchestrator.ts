@@ -19,7 +19,9 @@ export type DomainModelKey =
   | "vehicle_eway_ml"
   | "central_orchestrator"
   | "accounting_pattern_learner"
-  | "domain_knowledge_model";
+  | "domain_knowledge_model"
+  | "multi_erp_knowledge_executor"
+  | "erp_knowledge_verifier";
 
 const DEFAULT_MODELS: Array<{
   key: DomainModelKey;
@@ -194,6 +196,31 @@ const DEFAULT_MODELS: Array<{
       vehicleLogistics: ["RTO_Class_MT", "CBM_Dimensions_Calc", "Motor_Transit_Insurance_Expiry", "MultiVehicle_EWB"],
     },
     accuracy: "0.9650",
+  },
+  {
+    key: "multi_erp_knowledge_executor",
+    params: {
+      erpPillars: ["SAP_S4HANA_FI_MM", "BUSY_BG_BILL_SUNDRY_DUAL_UOM", "TALLY_PRIME_2PASS_XML", "ZOHO_BOOKS_4STAGE"],
+      stageFlow: ["1_DASHBOARD", "2_MASTER_CREATION", "3_TRANSACTION", "4_REPORTING"],
+      enforcesPurchaseStockLines: true,
+      enforcesAlternateUnits: true,
+      enforcesRateUnitCode: true,
+      skipsEmptyInventoryPlaceholders: true,
+    },
+    accuracy: "0.9720",
+  },
+  {
+    key: "erp_knowledge_verifier",
+    params: {
+      independentAuditor: true,
+      closedLoopSelfHealing: true,
+      checksPurchaseStockCoverage: true,
+      checksAlternateUnitMath: true,
+      checksZeroBlankInventoryRows: true,
+      checksDoubleEntryAndFourStageFlow: true,
+      targetRatingPct: 95,
+    },
+    accuracy: "0.9780",
   },
 ];
 

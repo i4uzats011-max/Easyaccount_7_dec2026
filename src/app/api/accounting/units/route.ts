@@ -30,6 +30,8 @@ const updateUnitSchema = z.object({
   formalName: z.string().max(64).optional(),
   uqcCode: z.string().max(32).optional(),
   decimalPlaces: z.number().int().min(0).max(6).optional(),
+  isSimpleUnit: z.boolean().optional(),
+  baseUnitId: z.string().uuid().nullable().optional(),
   conversionFactor: z.number().positive().optional(),
   cascadeToItemsAndEntries: z.boolean().optional().default(true),
 });
@@ -169,6 +171,8 @@ export async function PATCH(request: Request) {
         ...(d.formalName !== undefined ? { formal_name: d.formalName.trim() } : {}),
         ...(d.uqcCode !== undefined ? { uqc_code: d.uqcCode.trim().toUpperCase() } : {}),
         ...(d.decimalPlaces !== undefined ? { decimal_places: d.decimalPlaces } : {}),
+        ...(d.isSimpleUnit !== undefined ? { is_simple_unit: d.isSimpleUnit } : {}),
+        ...(d.baseUnitId !== undefined ? { base_unit_id: d.baseUnitId } : {}),
         ...(d.conversionFactor !== undefined ? { conversion_factor: d.conversionFactor.toFixed(4) } : {}),
       })
       .where(eq(unitMasters.id, existing.id))

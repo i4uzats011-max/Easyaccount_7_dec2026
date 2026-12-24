@@ -1,0 +1,253 @@
+/**
+ * Multi-Unit & Alternate-Unit Trade Intelligence (SAP + Busy + Tally + Zoho).
+ * Supports:
+ * 1. Standard physical/trade family equivalences (PCS/NOS <-> DOZ <-> GROSS, KGS <-> GMS <-> MT, LTR <-> ML, MTR <-> CM <-> MM)
+ * 2. Up to 3 configured Alternate Units per item with custom ratio OR flexible/optional user override
+ * 3. Self-learning weighted moving average ratio (e.g. "1 KG = 500 PCS" in prior bills -> entering "200 PCS" auto-proportions "0.400 KGS")
+ */
+
+export interface UnitFamilyDef {
+  family: "COUNT" | "WEIGHT" | "VOLUME" | "LENGTH";
+  /** Multiplier relative to base canonical unit of that family (e.g. DOZ=12 relative to PCS=1; KGS=1000 relative to GMS=1) */
+  toBaseFactor: number;
+  canonical: string;
+}
+
+const UNIT_ALIASES: Record<string, string> = {
+  PC: "PCS",
+  PCS: "PCS",
+  PIECE: "PCS",
+  PIECES: "PCS",
+  NO: "NOS",
+  NOS: "NOS",
+  UNIT: "PCS",
+  UNT: "PCS",
+  PAIRS: "PAIR",
+  PAIR: "PAIR",
+  PRS: "PAIR",
+  DZ: "DOZ",
+  DOZ: "DOZ",
+  DOZEN: "DOZ",
+  DOZENS: "DOZ",
+  GRS: "GROSS",
+  GROSS: "GROSS",
+  KG: "KGS",
+  KGS: "KGS",
+  KILOGRAM: "KGS",
+  KILOGRAMS: "KGS",
+  GM: "GMS",
+  GMS: "GMS",
+  GRAM: "GMS",
+  GRAMS: "GMS",
+  TON: "MT",
+  TONS: "MT",
+  TONNE: "MT",
+  TONNES: "MT",
+  MTS: "MT",
+  MT: "MT",
+  QTL: "QUINTAL",
+  QUINTAL: "QUINTAL",
+  L: "LTR",
+  LT: "LTR",
+  LTR: "LTR",
+  LTRS: "LTR",
+  LITRE: "LTR",
+  LITRES: "LTR",
+  MILLILITRE: "ML",
+  ML: "ML",
+  M: "MTR",
+  MTR: "MTR",
+  MTRS: "MTR",
+  METER: "MTR",
+  METERS: "MTR",
+  CENTIMETER: "CM",
+  CM: "CM",
+  MILLIMETER: "MM",
+  MM: "MM",
+  BOX: "BOX",
+  BOXES: "BOX",
+  CTN: "CTN",
+  CARTON: "CTN",
+  CARTONS: "CTN",
+  BAG: "BAG",
+  BAGS: "BAG",
+  PKT: "PKT",
+  PACK: "PKT",
+  SET: "SET",
+  SETS: "SET",
+  ROLL: "ROLL",
+  ROLLS: "ROLL",
+};
+
+const STANDARD_UNIT_FAMILIES: Record<string, UnitFamilyDef> = {
+  // Count / Packing family (base = 1 PCS)
+  PCS: { family: "COUNT", toBaseFactor: 1, canonical: "PCS" },
+  NOS: { family: "COUNT", toBaseFactor: 1, canonical: "PCS" },
+  PAIR: { family: "COUNT", toBaseFactor: 2, canonical: "PAIR" },
+  DOZ: { family: "COUNT", toBaseFactor: 12, canonical: "DOZ" },
+  GROSS: { family: "COUNT", toBaseFactor: 144, canonical: "GROSS" },
+  // Weight family (base = 1 GMS)
+  GMS: { family: "WEIGHT", toBaseFactor: 1, canonical: "GMS" },
+  KGS: { family: "WEIGHT", toBaseFactor: 1000, canonical: "KGS" },
+  QUINTAL: { family: "WEIGHT", toBaseFactor: 100_000, canonical: "QUINTAL" },
+  MT: { family: "WEIGHT", toBaseFactor: 1_000_000, canonical: "MT" },
+  // Volume family (base = 1 ML)
+  ML: { family: "VOLUME", toBaseFactor: 1, canonical: "ML" },
+  LTR: { family: "VOLUME", toBaseFactor: 1000, canonical: "LTR" },
+  // Length family (base = 1 MM)
+  MM: { family: "LENGTH", toBaseFactor: 1, canonical: "MM" },
+  CM: { family: "LENGTH", toBaseFactor: 10, canonical: "CM" },
+  MTR: { family: "LENGTH", toBaseFactor: 1000, canonical: "MTR" },
+};
+
+export function normalizeUnitSymbol(raw: string): string {
+  const clean = (raw || "").trim().toUpperCase().replace(/[^A-Z0-9_-]/g, "");
+  if (!clean) return "";
+  return UNIT_ALIASES[clean] ?? clean;
+}
+
+/**
+ * Returns multiplier `f` such that `1 fromUnit = f toUnit` when both share a physical/trade family.
+ * Examples:
+ * - getStandardUnitConversionFactor("DOZ", "PCS")   -> 12
+ * - getStandardUnitConversionFactor("GROSS", "DOZ") -> 12
+ * - getStandardUnitConversionFactor("GROSS", "PCS") -> 144
+ * - getStandardUnitConversionFactor("KGS", "GMS")   -> 1000
+ * - getStandardUnitConversionFactor("MT", "KGS")    -> 1000
+ * - getStandardUnitConversionFactor("KG", "KGS")    -> 1
+ */
+export function getStandardUnitConversionFactor(fromUnit: string, toUnit: string): number | null {
+  const fromNorm = normalizeUnitSymbol(fromUnit);
+  const toNorm = normalizeUnitSymbol(toUnit);
+  if (!fromNorm || !toNorm) return null;
+  if (fromNorm === toNorm) return 1;
+  const fDef = STANDARD_UNIT_FAMILIES[fromNorm];
+  const tDef = STANDARD_UNIT_FAMILIES[toNorm];
+  if (!fDef || !tDef || fDef.family !== tDef.family) return null;
+  return Number((fDef.toBaseFactor / tDef.toBaseFactor).toFixed(8));
+}
+
+export function getSuggestedRelatedUnits(baseUnit: string): Array<{ unit: string; label: string; factorFromBase: number }> {
+  const norm = normalizeUnitSymbol(baseUnit);
+  const def = STANDARD_UNIT_FAMILIES[norm];
+  if (!def) return [];
+  const results: Array<{ unit: string; label: string; factorFromBase: number }> = [];
+  for (const [sym, peer] of Object.entries(STANDARD_UNIT_FAMILIES)) {
+    if (peer.family !== def.family || sym === def.canonical) continue;
+    if (sym === "NOS" && def.canonical === "PCS") continue;
+    const factor = Number((def.toBaseFactor / peer.toBaseFactor).toFixed(6));
+    results.push({
+      unit: sym,
+      label: `1 ${def.canonical} = ${factor} ${sym} (Auto)`,
+      factorFromBase: factor,
+    });
+  }
+  return results;
+}
+
+export function areUnitsCompatible(
+  candidateUnit: string,
+  baseUnit: string,
+  configuredExtraUnits: string[] = []
+): { compatible: boolean; standardFactorToBase: number | null; matchedNormalized: string } {
+  const candNorm = normalizeUnitSymbol(candidateUnit);
+  const baseNorm = normalizeUnitSymbol(baseUnit);
+  if (!candNorm || !baseNorm) return { compatible: false, standardFactorToBase: null, matchedNormalized: candNorm };
+  if (candNorm === baseNorm) return { compatible: true, standardFactorToBase: 1, matchedNormalized: baseNorm };
+
+  const stdFactor = getStandardUnitConversionFactor(candNorm, baseNorm);
+  if (stdFactor !== null) {
+    return { compatible: true, standardFactorToBase: stdFactor, matchedNormalized: candNorm };
+  }
+
+  for (const ext of configuredExtraUnits) {
+    const extNorm = normalizeUnitSymbol(ext);
+    if (!extNorm) continue;
+    if (candNorm === extNorm) return { compatible: true, standardFactorToBase: null, matchedNormalized: extNorm };
+    const extFactor = getStandardUnitConversionFactor(candNorm, extNorm);
+    if (extFactor !== null) {
+      return { compatible: true, standardFactorToBase: extFactor, matchedNormalized: candNorm };
+    }
+  }
+  return { compatible: false, standardFactorToBase: null, matchedNormalized: candNorm };
+}
+
+/**
+ * Computes running historical weighted average ratio for flexible item conversions:
+ * e.g., If item recorded "500 PCS = 1 KGS" (total 500 PCS & 1 KGS), returns avgAltPerPrimary = 0.002 KGS/PCS,
+ * so a subsequent entry of "200 PCS" automatically computes "0.400 KGS".
+ */
+export function computeHistoricalAvgAltRatio(
+  itemName: string,
+  primaryUnit: string,
+  altUnit: string,
+  historicalLines: Array<{
+    item_name?: string;
+    qty?: number | string;
+    unit_code?: string;
+    alt_qty?: number | string;
+    alt_unit_code?: string;
+  }>
+): { avgAltPerPrimary: number; sampleCount: number; totalPrimary: number; totalAlt: number } | null {
+  const itemKey = (itemName || "").trim().toLowerCase();
+  const pNorm = normalizeUnitSymbol(primaryUnit);
+  const aNorm = normalizeUnitSymbol(altUnit);
+  if (!itemKey || !pNorm || !aNorm) return null;
+
+  let sumPrimary = 0;
+  let sumAlt = 0;
+  let sampleCount = 0;
+
+  for (const line of historicalLines) {
+    if ((line.item_name || "").trim().toLowerCase() !== itemKey) continue;
+    const lUnit = normalizeUnitSymbol(line.unit_code || "");
+    const lAltUnit = normalizeUnitSymbol(line.alt_unit_code || "");
+    const q = Number(line.qty || 0);
+    const aq = Number(line.alt_qty || 0);
+    if (q <= 0 || aq <= 0) continue;
+
+    if (lUnit === pNorm && lAltUnit === aNorm) {
+      sumPrimary += q;
+      sumAlt += aq;
+      sampleCount++;
+    } else if (lUnit === aNorm && lAltUnit === pNorm) {
+      sumPrimary += aq;
+      sumAlt += q;
+      sampleCount++;
+    }
+  }
+
+  if (sampleCount === 0 || sumPrimary <= 0 || sumAlt <= 0) return null;
+  return {
+    avgAltPerPrimary: Number((sumAlt / sumPrimary).toFixed(8)),
+    sampleCount,
+    totalPrimary: Number(sumPrimary.toFixed(4)),
+    totalAlt: Number(sumAlt.toFixed(4)),
+  };
+}
+
+export function resolveProportionateAltQty(opts: {
+  primaryQty: number;
+  primaryUnit: string;
+  targetAltUnit: string;
+  configuredRatio?: number | null;
+  historicalAvgAltPerPrimary?: number | null;
+}): { altQty: number; source: "STANDARD_TRADE" | "CONFIGURED_RATIO" | "HISTORICAL_AVG" | "NONE" } {
+  const { primaryQty, primaryUnit, targetAltUnit, configuredRatio, historicalAvgAltPerPrimary } = opts;
+  if (!Number.isFinite(primaryQty) || primaryQty <= 0) return { altQty: 0, source: "NONE" };
+
+  const std = getStandardUnitConversionFactor(primaryUnit, targetAltUnit);
+  if (std !== null) {
+    return { altQty: Number((primaryQty * std).toFixed(4)), source: "STANDARD_TRADE" };
+  }
+  if (configuredRatio && configuredRatio > 0 && configuredRatio !== 1) {
+    return { altQty: Number((primaryQty * configuredRatio).toFixed(4)), source: "CONFIGURED_RATIO" };
+  }
+  if (historicalAvgAltPerPrimary && historicalAvgAltPerPrimary > 0) {
+    return { altQty: Number((primaryQty * historicalAvgAltPerPrimary).toFixed(4)), source: "HISTORICAL_AVG" };
+  }
+  if (configuredRatio && configuredRatio > 0) {
+    return { altQty: Number((primaryQty * configuredRatio).toFixed(4)), source: "CONFIGURED_RATIO" };
+  }
+  return { altQty: 0, source: "NONE" };
+}

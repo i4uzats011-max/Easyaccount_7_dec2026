@@ -47,6 +47,51 @@ interface RegAuditResponse {
     latencyMs: number;
     failoverTrace: string[];
   };
+  erpPillars?: Array<{
+    id: string;
+    displayName: string;
+    hindiTitle: string;
+  }>;
+  stageFlow?: Array<{
+    stageNumber: number;
+    label: string;
+    hindiLabel: string;
+  }>;
+  dualModelReport?: {
+    model1Executor: { modelKey: string; displayName: string; actionsSummary: string[] };
+    model2Verifier: {
+      modelKey: string;
+      displayName: string;
+      overallRatingPct: number;
+      grade: string;
+      passCount: number;
+      warnCount: number;
+      failCount: number;
+      checks: Array<{
+        code: string;
+        erpSource: string;
+        title: string;
+        status: "PASS" | "WARN" | "FAIL";
+        score: number;
+        detail: string;
+      }>;
+    };
+  };
+  dualLoopResult?: {
+    converged: boolean;
+    iterations: Array<{
+      iteration: number;
+      executorActionsTaken: string[];
+      verifierRatingAfter: number;
+      converged: boolean;
+    }>;
+    ollamaReview?: {
+      modelUsed: string;
+      providerUsed: string;
+      latencyMs: number;
+      summary: string;
+    };
+  };
 }
 
 interface CompliancePackResponse {
@@ -121,6 +166,7 @@ export function RegulationAuditorPanel({ tenantId }: { tenantId: string }) {
   const [audit, setAudit] = useState<RegAuditResponse | null>(null);
   const [loading, setLoading] = useState(false);
   const [aiLoading, setAiLoading] = useState(false);
+  const [dualLoading, setDualLoading] = useState(false);
   const [err, setErr] = useState<string | null>(null);
 
   const loadScorecard = useCallback(async () => {
@@ -177,6 +223,26 @@ export function RegulationAuditorPanel({ tenantId }: { tenantId: string }) {
     }
   }
 
+  async function runClosedLoopRecheck() {
+    if (!tenantId) return;
+    setDualLoading(true);
+    setErr(null);
+    try {
+      const res = await fetch("/api/developer/regulation-audit", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ tenantId, action: "run_dual_loop" }),
+      });
+      const json = await res.json();
+      if (!res.ok) throw new Error(json.error ?? "Closed-loop verifier failed");
+      setAudit(json);
+    } catch (e) {
+      setErr(e instanceof Error ? e.message : "Failed to run closed-loop recheck");
+    } finally {
+      setDualLoading(false);
+    }
+  }
+
   return (
     <div className="rounded-xl border border-slate-700 bg-slate-900 p-5 text-slate-100 space-y-4">
       <div className="flex flex-wrap items-center justify-between gap-3">
@@ -207,6 +273,15 @@ export function RegulationAuditorPanel({ tenantId }: { tenantId: string }) {
           >
             <Bot className="h-3.5 w-3.5" />
             {aiLoading ? "Running RegCheck AI..." : "Run RegCheck AI Verdict (Gemma 4)"}
+          </button>
+          <button
+            type="button"
+            onClick={() => void runClosedLoopRecheck()}
+            disabled={dualLoading}
+            className="inline-flex items-center gap-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-500 px-3 py-1.5 text-xs font-semibold text-white"
+          >
+            <Sparkles className="h-3.5 w-3.5" />
+            {dualLoading ? "Running Executor+Verifier..." : "Run Closed-Loop Ollama Recheck"}
           </button>
         </div>
       </div>
@@ -271,6 +346,71 @@ export function RegulationAuditorPanel({ tenantId }: { tenantId: string }) {
               </div>
             ))}
           </div>
+
+          {audit.dualModelReport && (
+            <div className="rounded-xl border border-indigo-500/40 bg-indigo-950/25 p-4 space-y-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <div className="text-xs font-bold text-indigo-300 uppercase tracking-wide">
+                    4-ERP Knowledge Cockpit (SAP + Busy + Tally + Zoho) — Dual-Model Closed Loop
+                  </div>
+                  <div className="text-[11px] text-slate-300">
+                    Model 1: {audit.dualModelReport.model1Executor.displayName} ⇄ Model 2: {audit.dualModelReport.model2Verifier.displayName}
+                  </div>
+                </div>
+                <div className="flex items-center gap-2 text-xs">
+                  <span className="rounded-full bg-indigo-600 px-3 py-1 font-bold text-white">
+                    Grade {audit.dualModelReport.model2Verifier.grade} • {audit.dualModelReport.model2Verifier.overallRatingPct}%
+                  </span>
+                </div>
+              </div>
+
+              {audit.erpPillars && (
+                <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 text-[11px]">
+                  {audit.erpPillars.map((p) => (
+                    <div key={p.id} className="rounded-lg border border-slate-800 bg-slate-950/70 p-2">
+                      <div className="font-bold text-white">{p.displayName}</div>
+                      <div className="text-indigo-300">{p.hindiTitle}</div>
+                    </div>
+                  ))}
+                </div>
+              )}
+
+              {audit.dualLoopResult?.ollamaReview && (
+                <div className="rounded-lg border border-emerald-500/30 bg-emerald-950/30 p-3 text-xs space-y-1">
+                  <div className="font-bold text-emerald-300">
+                    Ollama Closed-Loop Review ({audit.dualLoopResult.ollamaReview.modelUsed} • {audit.dualLoopResult.ollamaReview.latencyMs}ms):
+                  </div>
+                  <div className="text-slate-100 whitespace-pre-wrap">{audit.dualLoopResult.ollamaReview.summary}</div>
+                </div>
+              )}
+
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-2">
+                {audit.dualModelReport.model2Verifier.checks.map((chk) => (
+                  <div key={chk.code} className="rounded-lg border border-slate-800 bg-slate-950/70 p-2.5 text-xs space-y-1">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="font-bold text-white">
+                        {chk.code} [{chk.erpSource}]
+                      </span>
+                      <span
+                        className={`rounded px-2 py-0.5 text-[10px] font-bold ${
+                          chk.status === "PASS"
+                            ? "bg-emerald-500/20 text-emerald-300"
+                            : chk.status === "WARN"
+                              ? "bg-amber-500/20 text-amber-300"
+                              : "bg-rose-500/20 text-rose-300"
+                        }`}
+                      >
+                        {chk.status} ({chk.score}%)
+                      </span>
+                    </div>
+                    <div className="text-[11px] font-semibold text-indigo-200">{chk.title}</div>
+                    <div className="text-[11px] text-slate-300">{chk.detail}</div>
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
         </>
       )}
     </div>

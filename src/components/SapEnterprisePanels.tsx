@@ -313,6 +313,7 @@ export function InventoryPanel({
   const [imageUrl, setImageUrl] = useState("");
   const [unit, setUnit] = useState("PCS");
   const [extraUnitsText, setExtraUnitsText] = useState("");
+  const [altConvRatio, setAltConvRatio] = useState("1");
   const [openingQty, setOpeningQty] = useState("0");
   const [unitCost, setUnitCost] = useState("0");
   const [effectiveFrom, setEffectiveFrom] = useState(companyBooksStart);
@@ -331,10 +332,14 @@ export function InventoryPanel({
   const [unitInputs, setUnitInputs] = useState<Record<string, string>>({});
   const [busy, setBusy] = useState(false);
 
-  // Global Unit Master Alteration (Auto-Cascades to all items & entries)
+  // Global Unit Master Alteration + Compound Unit Mode (Auto-Cascades to all items & entries)
+  const [newUnitMode, setNewUnitMode] = useState<"SIMPLE" | "COMPOUND">("SIMPLE");
   const [newUnitSymbol, setNewUnitSymbol] = useState("");
   const [newUnitFormal, setNewUnitFormal] = useState("");
   const [newUnitUqc, setNewUnitUqc] = useState("KGS-KILOGRAMS");
+  const [newCompoundFirstUnit, setNewCompoundFirstUnit] = useState("BOX");
+  const [newCompoundFactor, setNewCompoundFactor] = useState("12");
+  const [newCompoundBaseUnitId, setNewCompoundBaseUnitId] = useState("");
   const [editingUnitId, setEditingUnitId] = useState<string | null>(null);
   const [editUnitSymbol, setEditUnitSymbol] = useState("");
   const [editUnitFormal, setEditUnitFormal] = useState("");
@@ -398,7 +403,9 @@ export function InventoryPanel({
       const extraUnits = extraUnitsText
         .split(",")
         .map((s) => s.trim().toUpperCase())
-        .filter(Boolean);
+        .filter(Boolean)
+        .slice(0, 3);
+      const convNum = Math.max(0.0001, Number(altConvRatio) || 1);
       const isEdit = Boolean(editingItemId);
       const res = await fetch("/api/accounting/inventory", {
         method: isEdit ? "PATCH" : "POST",
@@ -416,6 +423,8 @@ export function InventoryPanel({
                 imageUrl,
                 unit,
                 extraUnits,
+                conversionNumerator: convNum,
+                conversionDenominator: 1,
                 qtyOnHand: Number(openingQty),
                 unitCost: Number(unitCost),
                 effectiveFrom: effectiveFrom || companyBooksStart,
@@ -433,6 +442,8 @@ export function InventoryPanel({
                 imageUrl,
                 unit,
                 extraUnits,
+                conversionNumerator: convNum,
+                conversionDenominator: 1,
                 openingQty: Number(openingQty),
                 unitCost: Number(unitCost),
                 effectiveFrom: effectiveFrom || companyBooksStart,
@@ -481,10 +492,11 @@ export function InventoryPanel({
     setUnit(it.unit || "PCS");
     try {
       const ex = JSON.parse(it.extra_units || "[]") as string[];
-      setExtraUnitsText(ex.join(", "));
+      setExtraUnitsText(ex.slice(0, 3).join(", "));
     } catch {
       setExtraUnitsText("");
     }
+    setAltConvRatio(String(Number(it.conversion_numerator || 1) || 1));
     setOpeningQty(String(Number(it.qty_on_hand || 0)));
     setUnitCost(String(Number(it.avg_cost || 0)));
     setEffectiveFrom(
@@ -495,7 +507,17 @@ export function InventoryPanel({
 
   async function handleCreateUnitMaster(e: React.FormEvent) {
     e.preventDefault();
-    if (!newUnitSymbol.trim()) return;
+    const isCompound = newUnitMode === "COMPOUND";
+    const resolvedBase =
+      unitMasters.find((u) => u.id === newCompoundBaseUnitId) ??
+      unitMasters[0] ??
+      null;
+    const compoundFactor = Math.max(0.0001, Number(newCompoundFactor) || 1);
+    const firstSym = newCompoundFirstUnit.trim().toUpperCase();
+    const symbolToSave = isCompound
+      ? `${firstSym}-${compoundFactor}${resolvedBase?.symbol || "PCS"}`.slice(0, 16)
+      : newUnitSymbol.trim().toUpperCase();
+    if (!symbolToSave || (isCompound && !firstSym)) return;
     setBusy(true);
     try {
       const res = await fetch("/api/accounting/units", {
@@ -504,15 +526,24 @@ export function InventoryPanel({
         body: JSON.stringify({
           tenantId,
           entityId: entityId || entities[0]?.id || null,
-          symbol: newUnitSymbol.trim().toUpperCase(),
-          formalName: newUnitFormal.trim() || newUnitSymbol.trim().toUpperCase(),
-          uqcCode: newUnitUqc.trim().toUpperCase(),
-          decimalPlaces: 2,
+          symbol: symbolToSave,
+          formalName: isCompound
+            ? `${firstSym} of ${compoundFactor} ${resolvedBase?.symbol || "PCS"}`
+            : newUnitFormal.trim() || symbolToSave,
+          uqcCode: isCompound ? resolvedBase?.uqc_code || "OTH-OTHERS" : newUnitUqc.trim().toUpperCase(),
+          decimalPlaces: isCompound ? 2 : 2,
+          isSimpleUnit: !isCompound,
+          baseUnitId: isCompound ? resolvedBase?.id ?? null : null,
+          conversionFactor: isCompound ? compoundFactor : 1,
         }),
       });
       const json = await res.json();
       if (!res.ok) throw new Error(typeof json.error === "string" ? json.error : "Failed to create unit");
-      onNotify(`Unit Master "${json.unit.symbol}" created ✓`);
+      onNotify(
+        isCompound
+          ? `Compound Unit "${json.unit.symbol}" (1 ${firstSym} = ${compoundFactor} ${resolvedBase?.symbol || "PCS"}) created ✓`
+          : `Unit Master "${json.unit.symbol}" created ✓`
+      );
       setNewUnitSymbol("");
       setNewUnitFormal("");
       await onRefresh();
@@ -712,14 +743,27 @@ export function InventoryPanel({
             </datalist>
           </div>
           <div className="space-y-1">
-            <div className="text-[10px] text-slate-400">Alternate / Extra Units (Optional)</div>
-            <input
-              value={extraUnitsText}
-              disabled={isEditingItemUnitLocked}
-              onChange={(e) => setExtraUnitsText(e.target.value)}
-              placeholder="e.g. KGS, CBM"
-              className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-white uppercase disabled:opacity-60 disabled:cursor-not-allowed"
-            />
+            <div className="flex items-center justify-between text-[10px] text-slate-400">
+              <span>Alternate Units (Up to 3 • Optional)</span>
+              <span>Ratio 1:{altConvRatio}</span>
+            </div>
+            <div className="grid grid-cols-3 gap-1">
+              <input
+                value={extraUnitsText}
+                onChange={(e) => setExtraUnitsText(e.target.value)}
+                placeholder="e.g. KGS, DOZ, BOX"
+                className="col-span-2 rounded-lg border border-slate-700 bg-slate-950 px-2.5 py-2 text-white uppercase"
+              />
+              <input
+                type="number"
+                step="0.0001"
+                value={altConvRatio}
+                onChange={(e) => setAltConvRatio(e.target.value)}
+                placeholder="Ratio"
+                title="Optional: 1 Primary = ? Alt (leave 1 for auto weighted avg)"
+                className="rounded-lg border border-slate-700 bg-slate-950 px-2 py-2 text-white font-mono text-right"
+              />
+            </div>
           </div>
           <input
             value={stockGroupName}
@@ -938,46 +982,114 @@ export function InventoryPanel({
 
         {/* Global Unit Masters & Auto-Cascade Alterations */}
         <div className="rounded-xl border border-indigo-500/30 bg-slate-900/80 p-4 space-y-3">
-          <div className="flex items-center justify-between gap-2">
+          <div className="flex flex-wrap items-center justify-between gap-2">
             <div>
               <h3 className="text-xs font-bold text-indigo-300 uppercase tracking-wide">
-                Unit Masters ({unitMasters.length}) — Auto-Cascade Alteration
+                Unit Masters ({unitMasters.length}) — Simple &amp; Tally Compound Units
               </h3>
               <p className="text-[11px] text-slate-400">
-                Renaming a Unit Master (e.g. KG → KGS) automatically updates every linked item, movement &amp; voucher line.
+                Create Simple units, Tally-style Compound units (e.g. BOX of 12 PCS), or cascade renames globally.
               </p>
             </div>
-          </div>
-          <form onSubmit={handleCreateUnitMaster} className="grid grid-cols-3 gap-2 text-xs">
-            <input
-              required
-              value={newUnitSymbol}
-              onChange={(e) => setNewUnitSymbol(e.target.value)}
-              placeholder="Symbol (e.g. KG)"
-              className="rounded border border-slate-700 bg-slate-950 px-2.5 py-1.5 text-white uppercase font-mono"
-            />
-            <input
-              value={newUnitFormal}
-              onChange={(e) => setNewUnitFormal(e.target.value)}
-              placeholder="Formal Name (Kilograms)"
-              className="rounded border border-slate-700 bg-slate-950 px-2.5 py-1.5 text-white"
-            />
-            <div className="flex gap-1">
-              <input
-                value={newUnitUqc}
-                onChange={(e) => setNewUnitUqc(e.target.value)}
-                placeholder="UQC (KGS-KILOGRAMS)"
-                className="flex-1 rounded border border-slate-700 bg-slate-950 px-2 py-1.5 text-white uppercase font-mono text-[10px]"
-              />
+            <div className="flex rounded-lg border border-slate-700 overflow-hidden text-[11px]">
               <button
-                type="submit"
-                disabled={busy}
-                className="rounded bg-indigo-600 px-2.5 py-1.5 font-semibold text-white whitespace-nowrap"
+                type="button"
+                onClick={() => setNewUnitMode("SIMPLE")}
+                className={`px-2.5 py-1 font-semibold ${
+                  newUnitMode === "SIMPLE" ? "bg-indigo-600 text-white" : "bg-slate-950 text-slate-300"
+                }`}
               >
-                + Unit
+                Simple Unit
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setNewUnitMode("COMPOUND");
+                  if (!newCompoundBaseUnitId && unitMasters[0]?.id) {
+                    setNewCompoundBaseUnitId(unitMasters[0].id);
+                  }
+                }}
+                className={`px-2.5 py-1 font-semibold ${
+                  newUnitMode === "COMPOUND" ? "bg-indigo-600 text-white" : "bg-slate-950 text-slate-300"
+                }`}
+              >
+                Compound Unit (1 = N)
               </button>
             </div>
-          </form>
+          </div>
+          {newUnitMode === "SIMPLE" ? (
+            <form onSubmit={handleCreateUnitMaster} className="grid grid-cols-3 gap-2 text-xs">
+              <input
+                required
+                value={newUnitSymbol}
+                onChange={(e) => setNewUnitSymbol(e.target.value)}
+                placeholder="Symbol (e.g. KG)"
+                className="rounded border border-slate-700 bg-slate-950 px-2.5 py-1.5 text-white uppercase font-mono"
+              />
+              <input
+                value={newUnitFormal}
+                onChange={(e) => setNewUnitFormal(e.target.value)}
+                placeholder="Formal Name (Kilograms)"
+                className="rounded border border-slate-700 bg-slate-950 px-2.5 py-1.5 text-white"
+              />
+              <div className="flex gap-1">
+                <input
+                  value={newUnitUqc}
+                  onChange={(e) => setNewUnitUqc(e.target.value)}
+                  placeholder="UQC (KGS-KILOGRAMS)"
+                  className="flex-1 rounded border border-slate-700 bg-slate-950 px-2 py-1.5 text-white uppercase font-mono text-[10px]"
+                />
+                <button
+                  type="submit"
+                  disabled={busy}
+                  className="rounded bg-indigo-600 px-2.5 py-1.5 font-semibold text-white whitespace-nowrap"
+                >
+                  + Unit
+                </button>
+              </div>
+            </form>
+          ) : (
+            <form onSubmit={handleCreateUnitMaster} className="grid grid-cols-1 sm:grid-cols-4 gap-2 text-xs items-center">
+              <input
+                required
+                value={newCompoundFirstUnit}
+                onChange={(e) => setNewCompoundFirstUnit(e.target.value)}
+                placeholder="1st Unit (e.g. BOX)"
+                className="rounded border border-slate-700 bg-slate-950 px-2.5 py-1.5 text-white uppercase font-mono"
+              />
+              <div className="flex items-center gap-1">
+                <span className="text-slate-400 font-semibold">of</span>
+                <input
+                  type="number"
+                  step="0.0001"
+                  required
+                  value={newCompoundFactor}
+                  onChange={(e) => setNewCompoundFactor(e.target.value)}
+                  placeholder="12"
+                  className="w-full rounded border border-slate-700 bg-slate-950 px-2.5 py-1.5 text-white font-mono text-right"
+                />
+              </div>
+              <select
+                value={newCompoundBaseUnitId || unitMasters[0]?.id || ""}
+                onChange={(e) => setNewCompoundBaseUnitId(e.target.value)}
+                className="rounded border border-slate-700 bg-slate-950 px-2 py-1.5 text-white font-mono"
+              >
+                {unitMasters.length === 0 && <option value="">Create Simple Unit First</option>}
+                {unitMasters.map((um) => (
+                  <option key={um.id} value={um.id}>
+                    {um.symbol} ({um.formal_name || um.uqc_code})
+                  </option>
+                ))}
+              </select>
+              <button
+                type="submit"
+                disabled={busy || unitMasters.length === 0}
+                className="rounded bg-indigo-600 px-2.5 py-1.5 font-semibold text-white whitespace-nowrap disabled:opacity-50"
+              >
+                + Compound Unit
+              </button>
+            </form>
+          )}
 
           {editingUnitId && (
             <form onSubmit={handleCascadeUnitUpdate} className="rounded-lg border border-amber-400/40 bg-amber-500/10 p-2.5 space-y-2 text-xs">
@@ -1038,7 +1150,10 @@ export function InventoryPanel({
                   className="rounded-md border border-slate-700 bg-slate-950 px-2.5 py-1 text-[11px] text-slate-200 hover:border-amber-400/60 hover:text-amber-200 font-mono"
                   title="Click to alter & cascade this unit across all linked items"
                 >
-                  {um.symbol} <span className="text-slate-500">({um.uqc_code})</span>
+                  {um.symbol}{" "}
+                  <span className="text-slate-500">
+                    {!um.is_simple_unit ? `[Compound • ${um.formal_name || `1=${um.conversion_factor}`}]` : `(${um.uqc_code})`}
+                  </span>
                 </button>
               ))}
             </div>
