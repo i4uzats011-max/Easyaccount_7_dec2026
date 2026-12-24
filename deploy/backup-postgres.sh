@@ -41,10 +41,12 @@ echo "[$(date -Is)] Dumping Primary PostgreSQL -> ${DUMP_FILE}"
 "${PG_DUMP_BIN}" "${DATABASE_URL}" --schema=public --no-owner --no-privileges --clean --if-exists | grep -vE '^SET (transaction_timeout|idle_session_timeout)' | gzip > "${SQL_LATEST}"
 
 if [ -n "${BACKUP_DATABASE_URL:-}" ]; then
-  echo "[$(date -Is)] Replicating snapshot to Remote Neon Backup DB..."
+  # PgBouncer (-pooler) rejects pg_dump session parameters and bulk COPY; use Neon direct endpoint automatically
+  BACKUP_DIRECT_URL="${BACKUP_DATABASE_URL/-pooler./.}"
+  echo "[$(date -Is)] Replicating snapshot to Remote Neon Backup DB (direct endpoint)..."
   "${PG_DUMP_BIN}" "${DATABASE_URL}" --schema=public --no-owner --no-privileges --clean --if-exists \
     | grep -vE '^SET (transaction_timeout|idle_session_timeout)' \
-    | "${PSQL_BIN}" "${BACKUP_DATABASE_URL}" -q -v ON_ERROR_STOP=1 >/dev/null
+    | "${PSQL_BIN}" "${BACKUP_DIRECT_URL}" -q -v ON_ERROR_STOP=1 >/dev/null
   echo "[$(date -Is)] Remote Neon Backup sync complete!"
 else
   echo "[$(date -Is)] INFO: BACKUP_DATABASE_URL not set; local disk archive saved only."
