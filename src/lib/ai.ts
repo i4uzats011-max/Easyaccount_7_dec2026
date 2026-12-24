@@ -148,12 +148,13 @@ async function fetchInstalledOllamaModels(timeoutMs = 2500): Promise<{
     // Prioritize dedicated custom CA model + gemma4 + llama3.1 + qwen2.5
     const rank = (id: string) => {
       if (id.startsWith("myaccount-ca")) return 0;
-      if (id === "gemma4:e4b") return 1;
-      if (id === "gemma4:31b") return 2;
-      if (id.startsWith("gemma4")) return 3;
-      if (id.startsWith("llama3")) return 4;
-      if (id.startsWith("qwen")) return 5;
-      if (id.startsWith("gemma")) return 6;
+      if (id.startsWith("myaccount-reg")) return 1;
+      if (id === "gemma4:e4b") return 2;
+      if (id === "gemma4:31b") return 3;
+      if (id.startsWith("gemma4")) return 4;
+      if (id.startsWith("llama3")) return 5;
+      if (id.startsWith("qwen")) return 6;
+      if (id.startsWith("gemma")) return 7;
       return 10;
     };
     models.sort((a, b) => rank(a.id) - rank(b.id));

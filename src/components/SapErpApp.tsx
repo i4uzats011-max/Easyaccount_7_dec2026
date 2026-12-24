@@ -83,6 +83,7 @@ import { IncomeTaxWorkspacePanel, type ItTab } from "./IncomeTaxWorkspacePanel";
 import { InvoiceDesignerPanel } from "./InvoiceDesignerPanel";
 import { LiveVouchersFeed } from "./LiveVouchersFeed";
 import { PayrollHrPanel, type PayrollTab } from "./PayrollHrPanel";
+import { EnterpriseComplianceSuite, RegulationAuditorPanel } from "./RegulationAndComplianceSuite";
 import { SalesInvoiceStudio } from "./SalesInvoiceStudio";
 import {
   BankSuspenseAndVerifierPanel,
@@ -2955,8 +2956,13 @@ export function SapErpApp({ initialData, initialSealedVouchers }: Props) {
                 </div>
               </div>
 
-              <div className="rounded-xl bg-slate-900 p-4">
+              <div className="rounded-xl bg-slate-900 p-4 space-y-6">
                 <ExceptionsPanel exceptions={data.financials?.exceptions} />
+                <EnterpriseComplianceSuite
+                  tenantId={data.activeTenant.id}
+                  selectedEntityId={selectedEntityId}
+                  onChanged={() => void reloadWorkspace()}
+                />
               </div>
             </div>
           )}
@@ -4230,7 +4236,8 @@ export function SapErpApp({ initialData, initialSealedVouchers }: Props) {
                   </div>
                 )}
               </div>
-              <div className="rounded-xl bg-slate-900 p-4">
+              <div className="rounded-xl bg-slate-900 p-4 space-y-6">
+                <RegulationAuditorPanel tenantId={data.activeTenant.id} />
                 <MlOrchestratorPanel />
               </div>
             </div>
