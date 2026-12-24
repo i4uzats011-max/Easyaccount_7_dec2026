@@ -835,6 +835,7 @@ export function SalesInvoiceStudio({
   const [modalError, setModalError] = useState<string | null>(null);
   const dispatch = useAppDispatch();
   const [activeItemPickerRowId, setActiveItemPickerRowId] = useState<string | null>("row_1");
+  const [inlineItemDropdownRowId, setInlineItemDropdownRowId] = useState<string | null>(null);
   const [rightPanelMode, setRightPanelMode] = useState<"ITEMS" | "PARTIES" | "LEDGERS" | "PREDICT">("ITEMS");
   const [ledgerPanelTarget, setLedgerPanelTarget] = useState<"MAIN" | "PARTY_GL">("MAIN");
   const [autoPredictEnabled, setAutoPredictEnabled] = useState(true);
@@ -4522,26 +4523,36 @@ export function SalesInvoiceStudio({
                 <input
                   value={partyQuery}
                   onFocus={(e) => {
-                    setPartyDropdownOpen(false);
+                    setPartyDropdownOpen(true);
                     setRightPanelMode("PARTIES");
                     syncRightPanelAlign(e.currentTarget);
+                  }}
+                  onBlur={() => {
+                    setTimeout(() => setPartyDropdownOpen(false), 180);
                   }}
                   onChange={(e) => {
                     setPartyQuery(e.target.value);
                     setPartyName(e.target.value);
                     setSelectedPartyId("");
+                    setPartyDropdownOpen(true);
                     setRightPanelMode("PARTIES");
                     syncRightPanelAlign(e.currentTarget);
                   }}
                   onKeyDown={(e) => {
+                    if (e.key === "Escape") {
+                      setPartyDropdownOpen(false);
+                      return;
+                    }
                     if (e.key === "ArrowDown") {
                       e.preventDefault();
+                      setPartyDropdownOpen(true);
                       setRightPanelMode("PARTIES");
                       setRightPanelHighlightIdx((i) =>
                         filteredParties.length ? (i + 1) % filteredParties.length : 0
                       );
                     } else if (e.key === "ArrowUp") {
                       e.preventDefault();
+                      setPartyDropdownOpen(true);
                       setRightPanelMode("PARTIES");
                       setRightPanelHighlightIdx((i) =>
                         filteredParties.length
@@ -4556,8 +4567,10 @@ export function SalesInvoiceStudio({
                       if (picked && (partyQuery.trim() || filteredParties.length === 1)) {
                         e.preventDefault();
                         selectExistingParty(picked, true);
+                        setPartyDropdownOpen(false);
                       } else if (partyName.trim()) {
                         e.preventDefault();
+                        setPartyDropdownOpen(false);
                         setShowPartyDetailsPopup(true);
                       }
                     }
@@ -4565,6 +4578,39 @@ export function SalesInvoiceStudio({
                   placeholder="Search Party by Name, GSTIN, PAN or ID (↑/↓ + Enter = select)..."
                   className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm font-medium text-slate-900 focus:border-[#4c3cce] focus:outline-none focus:ring-2 focus:ring-[#4c3cce]/15"
                 />
+                {partyDropdownOpen && filteredParties.length > 0 && (
+                  <div className="absolute left-0 right-0 top-full mt-1 z-40 max-h-60 overflow-y-auto rounded-xl border border-indigo-200 bg-white shadow-xl divide-y divide-slate-100 text-xs">
+                    {filteredParties.slice(0, 12).map((p, idx) => {
+                      const isHi = idx === Math.min(rightPanelHighlightIdx, Math.max(0, filteredParties.length - 1));
+                      return (
+                        <button
+                          key={p.id}
+                          type="button"
+                          onMouseDown={(ev) => {
+                            ev.preventDefault();
+                            selectExistingParty(p, true);
+                            setPartyDropdownOpen(false);
+                          }}
+                          className={`w-full px-3 py-2 text-left flex items-center justify-between gap-2 ${
+                            isHi ? "bg-[#4c3cce] text-white" : "hover:bg-indigo-50 text-slate-900"
+                          }`}
+                        >
+                          <div className="min-w-0">
+                            <div className="font-semibold truncate">{p.name}</div>
+                            <div className={`text-[10px] font-mono ${isHi ? "text-indigo-100" : "text-slate-500"}`}>
+                              {p.gstin || p.gst_registration_type || "Unregistered"} {p.state ? `• ${p.state}` : ""}
+                            </div>
+                          </div>
+                          {p.party_type && (
+                            <span className={`shrink-0 rounded px-1.5 py-0.5 text-[9px] font-bold ${isHi ? "bg-white/20 text-white" : "bg-slate-100 text-slate-600"}`}>
+                              {p.party_type}
+                            </span>
+                          )}
+                        </button>
+                      );
+                    })}
+                  </div>
+                )}
               </div>
 
               <div className="grid grid-cols-2 sm:grid-cols-3 gap-2 text-xs">
@@ -5266,7 +5312,7 @@ export function SalesInvoiceStudio({
               </button>
             </div>
 
-            <div className="overflow-x-auto">
+            <div className="overflow-x-auto lg:overflow-visible">
               <table className="w-full text-sm">
                 <thead>
                   <tr className="bg-slate-50 border-b border-slate-200 text-xs font-semibold text-slate-600">
@@ -5301,69 +5347,162 @@ export function SalesInvoiceStudio({
                         {index + 1}
                       </td>
                       <td className="py-2.5 px-3 relative min-w-[260px]">
-                        <div className="flex items-start gap-1.5">
-                          <textarea
-                            rows={2}
-                            value={r.description}
-                            onFocus={(e) => {
-                              setActiveItemPickerRowId(r.id);
-                              setRightPanelMode("ITEMS");
-                              syncRightPanelAlign(e.currentTarget);
-                            }}
-                            onChange={(e) => {
-                              const nextDesc = e.target.value;
-                              const patch: Partial<InvoiceItemRow> = { description: nextDesc };
-                              if (!r.manualHsn) {
-                                const preds = nextDesc.trim() ? predictHsnLocally(nextDesc, 3) : [];
-                                const top = preds[0];
-                                if (top && top.confidence >= 0.35) {
-                                  patch.hsnCode = extractCleanHsCode(top.hsn);
-                                  patch.gstRate = String(top.gstRate);
-                                } else if (!nextDesc.trim() && salesHeadMlHsn?.hsCode) {
-                                  patch.hsnCode = salesHeadMlHsn.hsCode;
-                                  patch.gstRate = salesHeadMlHsn.gstRate;
+                        <div className="flex items-start gap-1.5 relative">
+                          <div className="relative flex-1 min-w-[200px]">
+                            <textarea
+                              rows={2}
+                              value={r.description}
+                              onFocus={(e) => {
+                                setActiveItemPickerRowId(r.id);
+                                setInlineItemDropdownRowId(r.id);
+                                setRightPanelMode("ITEMS");
+                                setRightPanelHighlightIdx(0);
+                                syncRightPanelAlign(e.currentTarget);
+                              }}
+                              onBlur={() => {
+                                setTimeout(
+                                  () => setInlineItemDropdownRowId((cur) => (cur === r.id ? null : cur)),
+                                  180
+                                );
+                              }}
+                              onChange={(e) => {
+                                const nextDesc = e.target.value;
+                                const patch: Partial<InvoiceItemRow> = { description: nextDesc };
+                                if (!r.manualHsn) {
+                                  const preds = nextDesc.trim() ? predictHsnLocally(nextDesc, 3) : [];
+                                  const top = preds[0];
+                                  if (top && top.confidence >= 0.35) {
+                                    patch.hsnCode = extractCleanHsCode(top.hsn);
+                                    patch.gstRate = String(top.gstRate);
+                                  } else if (!nextDesc.trim() && salesHeadMlHsn?.hsCode) {
+                                    patch.hsnCode = salesHeadMlHsn.hsCode;
+                                    patch.gstRate = salesHeadMlHsn.gstRate;
+                                  }
                                 }
-                              }
-                              updateRow(r.id, patch);
-                              setActiveItemPickerRowId(r.id);
-                              setRightPanelMode("ITEMS");
-                              syncRightPanelAlign(e.currentTarget);
-                            }}
-                            onKeyDown={(e) => {
-                              const rowHits = filterAndRankFuzzy(inventoryItems, r.description, (it) => [
+                                updateRow(r.id, patch);
+                                setActiveItemPickerRowId(r.id);
+                                setInlineItemDropdownRowId(r.id);
+                                setRightPanelMode("ITEMS");
+                                setRightPanelHighlightIdx(0);
+                                syncRightPanelAlign(e.currentTarget);
+                              }}
+                              onKeyDown={(e) => {
+                                if (e.key === "Escape") {
+                                  setInlineItemDropdownRowId(null);
+                                  return;
+                                }
+                                const rowHits = filterAndRankFuzzy(inventoryItems, r.description, (it) => [
+                                  it.name,
+                                  it.sku,
+                                  it.hsn_code,
+                                  it.description,
+                                ]);
+                                if (e.key === "ArrowDown") {
+                                  e.preventDefault();
+                                  setInlineItemDropdownRowId(r.id);
+                                  setRightPanelMode("ITEMS");
+                                  setRightPanelHighlightIdx((i) =>
+                                    rowHits.length ? (i + 1) % rowHits.length : 0
+                                  );
+                                } else if (e.key === "ArrowUp") {
+                                  e.preventDefault();
+                                  setInlineItemDropdownRowId(r.id);
+                                  setRightPanelMode("ITEMS");
+                                  setRightPanelHighlightIdx((i) =>
+                                    rowHits.length ? (i - 1 + rowHits.length) % rowHits.length : 0
+                                  );
+                                } else if (e.key === "Enter" && !e.shiftKey) {
+                                  e.preventDefault();
+                                  const picked =
+                                    rowHits[
+                                      Math.min(rightPanelHighlightIdx, Math.max(0, rowHits.length - 1))
+                                    ] ?? null;
+                                  if (r.description.trim() && picked) {
+                                    applyStockItemToRow(r.id, picked);
+                                    setInlineItemDropdownRowId(null);
+                                  } else {
+                                    setInlineItemDropdownRowId(null);
+                                    setAllocRowId(r.id);
+                                  }
+                                }
+                              }}
+                              placeholder="Search Stock Item by Name, HSN or SKU (↑/↓ + Enter = select)..."
+                              className="w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-sm font-semibold text-slate-900 focus:border-[#4c3cce] focus:outline-none focus:ring-2 focus:ring-[#4c3cce]/15 resize-y leading-snug"
+                            />
+                            {inlineItemDropdownRowId === r.id && (() => {
+                              const inlineHits = filterAndRankFuzzy(inventoryItems, r.description, (it) => [
                                 it.name,
                                 it.sku,
                                 it.hsn_code,
                                 it.description,
-                              ]);
-                              if (e.key === "ArrowDown") {
-                                e.preventDefault();
-                                setRightPanelMode("ITEMS");
-                                setRightPanelHighlightIdx((i) =>
-                                  rowHits.length ? (i + 1) % rowHits.length : 0
-                                );
-                              } else if (e.key === "ArrowUp") {
-                                e.preventDefault();
-                                setRightPanelMode("ITEMS");
-                                setRightPanelHighlightIdx((i) =>
-                                  rowHits.length ? (i - 1 + rowHits.length) % rowHits.length : 0
-                                );
-                              } else if (e.key === "Enter" && !e.shiftKey) {
-                                e.preventDefault();
-                                const picked =
-                                  rowHits[
-                                    Math.min(rightPanelHighlightIdx, Math.max(0, rowHits.length - 1))
-                                  ] ?? null;
-                                if (r.description.trim() && picked) {
-                                  applyStockItemToRow(r.id, picked);
-                                } else {
-                                  setAllocRowId(r.id);
-                                }
-                              }
-                            }}
-                            placeholder="Search Item by Name, HSN or SKU (↑/↓ + Enter = select)..."
-                            className="w-full min-w-[200px] rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-sm font-semibold text-slate-900 focus:border-[#4c3cce] focus:outline-none focus:ring-2 focus:ring-[#4c3cce]/15 resize-y leading-snug"
-                          />
+                              ]).slice(0, 10);
+                              if (inlineHits.length === 0 && !r.description.trim()) return null;
+                              return (
+                                <div className="absolute left-0 top-full mt-1 z-40 w-[340px] sm:w-[400px] max-h-64 overflow-y-auto rounded-xl border border-indigo-300 bg-white shadow-2xl divide-y divide-slate-100 text-xs">
+                                  <div className="px-2.5 py-1.5 bg-indigo-50/80 border-b border-indigo-200 flex items-center justify-between text-[10px] font-bold text-[#4c3cce] sticky top-0">
+                                    <span>Row #{index + 1} Stock Items ({inlineHits.length} shown)</span>
+                                    <button
+                                      type="button"
+                                      onMouseDown={(ev) => {
+                                        ev.preventDefault();
+                                        setInlineItemDropdownRowId(null);
+                                        openCreateStockItemModal(r);
+                                      }}
+                                      className="underline"
+                                    >
+                                      + New Stock Item
+                                    </button>
+                                  </div>
+                                  {inlineHits.map((it, idx) => {
+                                    const isHi = idx === Math.min(rightPanelHighlightIdx, Math.max(0, inlineHits.length - 1));
+                                    return (
+                                      <button
+                                        key={it.id}
+                                        type="button"
+                                        onMouseDown={(ev) => {
+                                          ev.preventDefault();
+                                          applyStockItemToRow(r.id, it);
+                                          setInlineItemDropdownRowId(null);
+                                        }}
+                                        onMouseEnter={() => setRightPanelHighlightIdx(idx)}
+                                        className={`w-full px-3 py-2 text-left flex items-center justify-between gap-2 ${
+                                          isHi ? "bg-[#4c3cce] text-white" : "hover:bg-indigo-50 text-slate-900"
+                                        }`}
+                                      >
+                                        <div className="min-w-0">
+                                          <div className="font-semibold truncate">{it.name}</div>
+                                          <div className={`text-[10px] font-mono truncate ${isHi ? "text-indigo-100" : "text-slate-500"}`}>
+                                            HSN {it.hsn_code} • GST {Number(it.gst_rate)}% • SKU {it.sku}
+                                          </div>
+                                        </div>
+                                        <div className="shrink-0 text-right font-mono">
+                                          <div className="font-bold text-[11px]">
+                                            {Number(it.qty_on_hand || 0)} {it.unit}
+                                          </div>
+                                          <div className={`text-[10px] ${isHi ? "text-indigo-100" : "text-slate-500"}`}>
+                                            ₹{Number(it.avg_cost || 0).toFixed(2)}
+                                          </div>
+                                        </div>
+                                      </button>
+                                    );
+                                  })}
+                                  {inlineHits.length === 0 && (
+                                    <button
+                                      type="button"
+                                      onMouseDown={(ev) => {
+                                        ev.preventDefault();
+                                        setInlineItemDropdownRowId(null);
+                                        openCreateStockItemModal(r);
+                                      }}
+                                      className="w-full px-3 py-2.5 text-left font-semibold text-[#4c3cce] hover:bg-indigo-50"
+                                    >
+                                      + Create New Stock Item &ldquo;{r.description.trim()}&rdquo;
+                                    </button>
+                                  )}
+                                </div>
+                              );
+                            })()}
+                          </div>
                           {isGstActive && (
                             <button
                               type="button"

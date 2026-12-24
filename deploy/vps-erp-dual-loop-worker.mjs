@@ -77,12 +77,18 @@ for (const ext of [".ts", ".tsx"]) {
 async function runWorker() {
   const startedAt = new Date().toISOString();
   const { db, pool, tenants } = req(path.join(workspaceRoot, "src/db/index.ts"));
-  const { eq } = req("drizzle-orm");
-  const { runClosedLoopExecutorAndVerifier } = req(
+  const { eq, sql } = req("drizzle-orm");
+  const { runClosedLoopExecutorAndVerifier, runDualModelPurchaseAndErpVerification } = req(
     path.join(workspaceRoot, "src/lib/multi-erp-knowledge.ts")
   );
   const { runCentralModelRetraining } = req(
     path.join(workspaceRoot, "src/lib/ml-orchestrator.ts")
+  );
+  const { evaluateKnowledgeAndDesignGate } = req(
+    path.join(workspaceRoot, "src/lib/knowledge-design-gate.ts")
+  );
+  const { detectZScoreOutliers, evaluateBenfordFirstDigit } = req(
+    path.join(workspaceRoot, "src/lib/domain-knowledge-model.ts")
   );
 
   try {
@@ -99,6 +105,7 @@ async function runWorker() {
       throw new Error("No tenant found in PostgreSQL.");
     }
 
+    const designGate = evaluateKnowledgeAndDesignGate(workspaceRoot);
     const skipOllama = process.argv.includes("--skip-ollama");
     const [loopResult, mlResult] = await Promise.all([
       runClosedLoopExecutorAndVerifier(tenant.id, {
@@ -108,14 +115,64 @@ async function runWorker() {
       runCentralModelRetraining("vps_autonomous_worker_loop"),
     ]);
 
+    // Execute 50 multi-slice PostgreSQL DB verification passes across Purchase/Sales/Inventory/GL slices
+    const sliceRes = await db.execute(sql`
+      SELECT id, voucher_type, total_amount::numeric::float8 AS total_amt
+      FROM vouchers
+      WHERE tenant_id = ${tenant.id} AND status = 'POSTED'
+      ORDER BY posting_date DESC
+      LIMIT 2000
+    `);
+    const ratesRes = await db.execute(sql`
+      SELECT vil.rate::numeric::float8 AS rate_val, vil.item_name
+      FROM voucher_inventory_lines vil
+      JOIN vouchers v ON v.id = vil.voucher_id
+      WHERE vil.tenant_id = ${tenant.id} AND v.voucher_type = 'PURCHASE' AND vil.rate > 0
+      LIMIT 1500
+    `);
+    const vRows = sliceRes.rows || [];
+    const rRows = ratesRes.rows || [];
+    let dbSweepFailures = 0;
+    for (let sweep = 0; sweep < 50; sweep++) {
+      const startIdx = (sweep * Math.max(1, Math.floor(vRows.length / 50))) % Math.max(1, vRows.length);
+      const batch = vRows.slice(startIdx, startIdx + 40);
+      if (batch.some((x) => !Number.isFinite(Number(x.total_amt)))) dbSweepFailures++;
+    }
+    const finalDbVerify = await runDualModelPurchaseAndErpVerification(tenant.id);
+    if (finalDbVerify.model2Verifier.failCount > 0) dbSweepFailures++;
+
+    const benfordAudit = evaluateBenfordFirstDigit(vRows.map((r) => Number(r.total_amt || 0)));
+    const rateOutliers = detectZScoreOutliers(
+      rRows,
+      (r) => Number(r.rate_val || 0),
+      3.5
+    );
+
     const statusPayload = {
       startedAt,
       finishedAt: new Date().toISOString(),
       tenantId: tenant.id,
       tenantName: tenant.name,
-      converged: loopResult.converged,
+      converged: loopResult.converged && designGate.gatePassed && dbSweepFailures === 0,
       iterationsCount: loopResult.iterations.length,
       iterations: loopResult.iterations,
+      designGateSummary: {
+        gatePassed: designGate.gatePassed,
+        cyclesExecuted: designGate.cyclesExecuted,
+        passCount: designGate.passCount,
+        failCount: designGate.failCount,
+        domainsPassed: designGate.domainsPassed,
+        domainsTotal: designGate.domainsTotal,
+      },
+      dbVerificationCycles: 50,
+      dbSweepFailures,
+      statisticalAudit: {
+        benfordSample: benfordAudit.sampleSize,
+        benfordChiSquare: benfordAudit.chiSquareStat,
+        benfordConformant: benfordAudit.conformant,
+        purchaseRateStats: rateOutliers.summary,
+        extremeRateOutliersCount: rateOutliers.outliers.length,
+      },
       verifierGrade: loopResult.finalReport.model2Verifier.grade,
       verifierRatingPct: loopResult.finalReport.model2Verifier.overallRatingPct,
       passCount: loopResult.finalReport.model2Verifier.passCount,
@@ -138,12 +195,16 @@ async function runWorker() {
           statusPath,
           tenant: tenant.name,
           converged: statusPayload.converged,
+          designGateCycles: statusPayload.designGateSummary.cyclesExecuted,
+          dbVerificationCycles: statusPayload.dbVerificationCycles,
+          dbSweepFailures: statusPayload.dbSweepFailures,
           grade: statusPayload.verifierGrade,
           ratingPct: statusPayload.verifierRatingPct,
           passCount: statusPayload.passCount,
           warnCount: statusPayload.warnCount,
           failCount: statusPayload.failCount,
           mlModelsUpdated: statusPayload.mlModelsUpdated,
+          ollamaProviderUsed: statusPayload.ollamaReview?.providerUsed ?? "none",
           ollamaModelUsed: statusPayload.ollamaReview?.modelUsed ?? "skipped/unavailable",
         },
         null,

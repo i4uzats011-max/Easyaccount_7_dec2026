@@ -2,6 +2,7 @@ import { NextResponse, connection } from "next/server";
 import { ensureTenantAccess } from "@/lib/accounting";
 import { requireSessionUser } from "@/lib/auth/server";
 import { runRegulationComplianceAudit } from "@/lib/regulation-auditor";
+import { evaluateKnowledgeAndDesignGate } from "@/lib/knowledge-design-gate";
 import {
   ERP_FOUR_STAGE_FLOW,
   FOUR_ERP_KNOWLEDGE_PILLARS,
@@ -24,10 +25,12 @@ export async function GET(request: Request) {
     runRegulationComplianceAudit(tenantId, { includeAiVerdict: false }),
     runDualModelPurchaseAndErpVerification(tenantId),
   ]);
+  const designGateReport = evaluateKnowledgeAndDesignGate(process.cwd());
 
   return NextResponse.json({
     ...report,
     dualModelReport,
+    designGateReport,
     erpPillars: FOUR_ERP_KNOWLEDGE_PILLARS,
     stageFlow: ERP_FOUR_STAGE_FLOW,
   });
@@ -47,6 +50,8 @@ export async function POST(request: Request) {
   const access = await ensureTenantAccess(body.tenantId, user.id, user.email);
   if (!access) return NextResponse.json({ error: "Forbidden" }, { status: 403 });
 
+  const designGateReport = evaluateKnowledgeAndDesignGate(process.cwd());
+
   if (body.action === "run_dual_loop") {
     const [dualLoopResult, report] = await Promise.all([
       runClosedLoopExecutorAndVerifier(body.tenantId, {
@@ -59,6 +64,7 @@ export async function POST(request: Request) {
       ...report,
       dualLoopResult,
       dualModelReport: dualLoopResult.finalReport,
+      designGateReport,
       erpPillars: FOUR_ERP_KNOWLEDGE_PILLARS,
       stageFlow: ERP_FOUR_STAGE_FLOW,
     });
@@ -74,6 +80,7 @@ export async function POST(request: Request) {
   return NextResponse.json({
     ...report,
     dualModelReport,
+    designGateReport,
     erpPillars: FOUR_ERP_KNOWLEDGE_PILLARS,
     stageFlow: ERP_FOUR_STAGE_FLOW,
   });

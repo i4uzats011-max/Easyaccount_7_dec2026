@@ -51,17 +51,32 @@ interface RegAuditResponse {
     id: string;
     displayName: string;
     hindiTitle: string;
+    communityPainPointsSolved?: Array<{ painPoint: string; ourFix: string }>;
   }>;
   stageFlow?: Array<{
     stageNumber: number;
     label: string;
     hindiLabel: string;
   }>;
+  designGateReport?: {
+    gatePassed: boolean;
+    cyclesExecuted: number;
+    minRequiredCycles: number;
+    totalChecks: number;
+    passCount: number;
+    failCount: number;
+    scorePct: number;
+    domainsTotal: number;
+    domainsPassed: number;
+    domainCoverage: Array<{ domain: string; ruleCount: number; status: "PASS" | "FAIL" }>;
+  };
   dualModelReport?: {
-    model1Executor: { modelKey: string; displayName: string; actionsSummary: string[] };
+    model1Executor: { modelKey: string; aiProfile?: string; role?: string; displayName?: string };
     model2Verifier: {
       modelKey: string;
-      displayName: string;
+      aiProfile?: string;
+      role?: string;
+      displayName?: string;
       overallRatingPct: number;
       grade: string;
       passCount: number;
@@ -355,7 +370,7 @@ export function RegulationAuditorPanel({ tenantId }: { tenantId: string }) {
                     4-ERP Knowledge Cockpit (SAP + Busy + Tally + Zoho) — Dual-Model Closed Loop
                   </div>
                   <div className="text-[11px] text-slate-300">
-                    Model 1: {audit.dualModelReport.model1Executor.displayName} ⇄ Model 2: {audit.dualModelReport.model2Verifier.displayName}
+                    Model 1: {audit.dualModelReport.model1Executor.aiProfile || audit.dualModelReport.model1Executor.displayName || audit.dualModelReport.model1Executor.modelKey} ⇄ Model 2: {audit.dualModelReport.model2Verifier.aiProfile || audit.dualModelReport.model2Verifier.displayName || audit.dualModelReport.model2Verifier.modelKey}
                   </div>
                 </div>
                 <div className="flex items-center gap-2 text-xs">
@@ -368,11 +383,49 @@ export function RegulationAuditorPanel({ tenantId }: { tenantId: string }) {
               {audit.erpPillars && (
                 <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 text-[11px]">
                   {audit.erpPillars.map((p) => (
-                    <div key={p.id} className="rounded-lg border border-slate-800 bg-slate-950/70 p-2">
+                    <div key={p.id} className="rounded-lg border border-slate-800 bg-slate-950/70 p-2 space-y-1">
                       <div className="font-bold text-white">{p.displayName}</div>
                       <div className="text-indigo-300">{p.hindiTitle}</div>
+                      {p.communityPainPointsSolved && p.communityPainPointsSolved.length > 0 && (
+                        <div className="pt-1 border-t border-slate-800/80 text-[10px] text-emerald-300">
+                          ✓ {p.communityPainPointsSolved.length} Industry Pain-Points Mitigated
+                        </div>
+                      )}
                     </div>
                   ))}
+                </div>
+              )}
+
+              {audit.designGateReport && (
+                <div className="rounded-lg border border-sky-500/30 bg-slate-950/80 p-3 text-xs space-y-2">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <span className="font-bold text-sky-300">
+                      Pre-Build Design Gatekeeper: {audit.designGateReport.cyclesExecuted}/{audit.designGateReport.minRequiredCycles} Verification Cycles ({audit.designGateReport.scorePct}%)
+                    </span>
+                    <span
+                      className={`rounded px-2 py-0.5 text-[10px] font-bold ${
+                        audit.designGateReport.gatePassed
+                          ? "bg-emerald-500/20 text-emerald-300"
+                          : "bg-rose-500/20 text-rose-300"
+                      }`}
+                    >
+                      {audit.designGateReport.gatePassed ? "BUILD APPROVED ✓" : "BUILD BLOCKED"} • {audit.designGateReport.domainsPassed}/{audit.designGateReport.domainsTotal} Domains
+                    </span>
+                  </div>
+                  <div className="flex flex-wrap gap-1.5 text-[10px]">
+                    {audit.designGateReport.domainCoverage.map((d) => (
+                      <span
+                        key={d.domain}
+                        className={`rounded px-2 py-0.5 font-mono ${
+                          d.status === "PASS"
+                            ? "bg-emerald-500/15 text-emerald-300 border border-emerald-500/30"
+                            : "bg-rose-500/15 text-rose-300 border border-rose-500/30"
+                        }`}
+                      >
+                        {d.domain} ({d.ruleCount}) {d.status === "PASS" ? "✓" : "✗"}
+                      </span>
+                    ))}
+                  </div>
                 </div>
               )}
 
@@ -715,7 +768,7 @@ export function EnterpriseComplianceSuite({
 }
 
 const DOMAIN_PILLS: Array<[KnowledgeDomainId | "ALL", string]> = [
-  ["ALL", "All 13 Domains"],
+  ["ALL", "All 14 Domains"],
   ["CUSTOMS", "Customs"],
   ["GST", "GST Law"],
   ["INCOME_TAX", "Income Tax"],
@@ -729,6 +782,7 @@ const DOMAIN_PILLS: Array<[KnowledgeDomainId | "ALL", string]> = [
   ["BONUS_ACT", "Bonus Act"],
   ["FACTORIES_ACT", "Factories Act"],
   ["VEHICLE_LOGISTICS", "Vehicle / CBM / Ins."],
+  ["STATISTICS", "Statistics & Outliers"],
 ];
 
 export function AccountantKnowledgeCoachPanel() {
@@ -753,7 +807,7 @@ export function AccountantKnowledgeCoachPanel() {
         <div>
           <h3 className="text-base font-bold text-white flex items-center gap-2">
             <BookOpen className="h-4 w-4 text-amber-400" />
-            Preventive Accountant Knowledge Model (13 Statutory, Tax, Labour &amp; Vehicle Pillars)
+            Preventive Accountant Knowledge Model (14 Statutory, Tax, Labour, Statistics &amp; Vehicle Pillars)
           </h3>
           <p className="text-xs text-slate-400">
             Real-time Do&apos;s, Don&apos;ts, Journal Templates &amp; Vehicle Load/CBM/Insurance validation so accountants never miss statutory limits.

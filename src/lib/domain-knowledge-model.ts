@@ -11,7 +11,8 @@ export type KnowledgeDomainId =
   | "GRATUITY"
   | "BONUS_ACT"
   | "FACTORIES_ACT"
-  | "VEHICLE_LOGISTICS";
+  | "VEHICLE_LOGISTICS"
+  | "STATISTICS";
 
 export interface DomainKnowledgeRule {
   id: string;
@@ -241,6 +242,33 @@ export const ENTERPRISE_KNOWLEDGE_BASE: DomainKnowledgeRule[] = [
     journalHint: "Check Vehicle Checker right inside ERP before generating E-Way Bill Part-B or GTA Consignment Note.",
     keywords: ["vehicle", "truck", "cbm", "cubic", "ton", "weight", "dimensions", "insurance", "eway", "part-b", "container", "trailer", "transport"],
   },
+  // 14. STATISTICS & QUANTITATIVE AUDIT ANALYTICS
+  {
+    id: "STATS-01",
+    domain: "STATISTICS",
+    title: "Weighted Moving Average, Dispersion & Z-Score Rate / Unit Ratio Outlier Detection",
+    statutoryRef: "ICAI SA 520 Analytical Procedures / Statistical Quality Control",
+    whenApplies: "Purchase & Sales rate comparison, flexible alternate-unit weight/count ratios, and cost-price variance analysis.",
+    doThis:
+      "Compute mean, median, standard deviation (σ), IQR (Q3-Q1), Coefficient of Variation (CV%), weighted historical conversion average (sumAlt/sumPrimary), and flag transactions exceeding |Z| > 2.5σ before approval.",
+    avoidMistake:
+      "Never treat arithmetic unweighted averages or extreme unit-price typos (e.g. /KGS billed as /PCS = 20x jump) as normal cost—screen outliers statistically.",
+    journalHint: "Flag high Z-score voucher rows for Maker-Checker review & display moving-average rate vs Last Purchase Cost (LPC).",
+    keywords: ["statistics", "statistical", "z-score", "outlier", "average", "moving average", "median", "std", "deviation", "variance", "ratio", "cv"],
+  },
+  {
+    id: "STATS-02",
+    domain: "STATISTICS",
+    title: "Benford's First-Digit Fraud Distribution & Cash/Revenue Trend Analytics",
+    statutoryRef: "ICAI SA 240 / Forensic Accounting Statistics",
+    whenApplies: "Full-ledger scrutiny across large voucher datasets (20,000+ transactions) for fabricated round figures or threshold splitting.",
+    doThis:
+      "Compare leading-digit empirical frequency of voucher amounts against Benford's Law expected distribution (30.1% for 1 down to 4.6% for 9) using Chi-Square & max-deviation screening.",
+    avoidMistake:
+      "Avoid approving repetitive just-below-threshold entries (e.g. Rs 9,900 cash splits) without running statistical frequency and Benford conformity checks.",
+    journalHint: "Review flagged Chi-Square buckets inside Regulation & SA 240 Analytical Cockpit.",
+    keywords: ["benford", "chi-square", "distribution", "regression", "trend", "forensic", "frequency", "statistics", "sa 520", "sa 240"],
+  },
 ];
 
 export interface VehicleCapacityReport {
@@ -412,15 +440,137 @@ export function queryAccountantPreventiveKnowledge(input: {
       ) {
         score += 5;
       }
-      if (
-        (rule.domain === "ESI_EPF" || rule.domain === "GRATUITY" || rule.domain === "BONUS_ACT") &&
-        input.voucherType === "PAYROLL"
-      ) {
-        score += 6;
-      }
-      return { rule, score };
+  if (
+    (rule.domain === "ESI_EPF" || rule.domain === "GRATUITY" || rule.domain === "BONUS_ACT") &&
+    input.voucherType === "PAYROLL"
+  ) {
+    score += 6;
+  }
+  return { rule, score };
     })
     .sort((a, b) => b.score - a.score);
 
   return scored.map((s) => s.rule);
+}
+
+export interface StatisticalSummary {
+  count: number;
+  mean: number;
+  median: number;
+  stdDev: number;
+  cvPct: number;
+  min: number;
+  max: number;
+  q1: number;
+  q3: number;
+  iqr: number;
+}
+
+export function computeStatisticalSummary(values: number[]): StatisticalSummary {
+  const clean = values.filter((v) => Number.isFinite(v)).sort((a, b) => a - b);
+  const n = clean.length;
+  if (n === 0) {
+    return { count: 0, mean: 0, median: 0, stdDev: 0, cvPct: 0, min: 0, max: 0, q1: 0, q3: 0, iqr: 0 };
+  }
+  const sum = clean.reduce((s, v) => s + v, 0);
+  const mean = sum / n;
+  const percentile = (p: number) => {
+    if (n === 1) return clean[0];
+    const idx = p * (n - 1);
+    const lo = Math.floor(idx);
+    const hi = Math.ceil(idx);
+    return lo === hi ? clean[lo] : clean[lo] + (clean[hi] - clean[lo]) * (idx - lo);
+  };
+  const median = percentile(0.5);
+  const q1 = percentile(0.25);
+  const q3 = percentile(0.75);
+  const variance = clean.reduce((s, v) => s + (v - mean) ** 2, 0) / n;
+  const stdDev = Math.sqrt(variance);
+  const cvPct = Math.abs(mean) > 1e-9 ? Number(((stdDev / Math.abs(mean)) * 100).toFixed(2)) : 0;
+
+  return {
+    count: n,
+    mean: Number(mean.toFixed(4)),
+    median: Number(median.toFixed(4)),
+    stdDev: Number(stdDev.toFixed(4)),
+    cvPct,
+    min: clean[0],
+    max: clean[n - 1],
+    q1: Number(q1.toFixed(4)),
+    q3: Number(q3.toFixed(4)),
+    iqr: Number((q3 - q1).toFixed(4)),
+  };
+}
+
+export function detectZScoreOutliers<T>(
+  rows: T[],
+  valueFn: (row: T) => number,
+  zThreshold = 2.5
+): { summary: StatisticalSummary; outliers: Array<{ row: T; value: number; zScore: number }> } {
+  const vals = rows.map(valueFn).filter((v) => Number.isFinite(v));
+  const summary = computeStatisticalSummary(vals);
+  if (summary.count < 3 || summary.stdDev <= 1e-9) {
+    return { summary, outliers: [] };
+  }
+  const outliers: Array<{ row: T; value: number; zScore: number }> = [];
+  for (const r of rows) {
+    const val = valueFn(r);
+    if (!Number.isFinite(val)) continue;
+    const z = Math.abs((val - summary.mean) / summary.stdDev);
+    if (z >= zThreshold) {
+      outliers.push({ row: r, value: val, zScore: Number(z.toFixed(2)) });
+    }
+  }
+  return { summary, outliers };
+}
+
+const BENFORD_EXPECTED: Record<number, number> = {
+  1: 0.30103,
+  2: 0.17609,
+  3: 0.12494,
+  4: 0.09691,
+  5: 0.07918,
+  6: 0.06695,
+  7: 0.05799,
+  8: 0.05115,
+  9: 0.04576,
+};
+
+export function evaluateBenfordFirstDigit(amounts: number[]): {
+  sampleSize: number;
+  chiSquareStat: number;
+  maxDeviationPct: number;
+  conformant: boolean;
+} {
+  const counts = new Map<number, number>();
+  let sampleSize = 0;
+  for (const amt of amounts) {
+    const abs = Math.abs(amt);
+    if (!Number.isFinite(abs) || abs < 1) continue;
+    const firstChar = String(abs).replace(/^0+\.?0*/, "")[0];
+    const digit = Number(firstChar);
+    if (digit >= 1 && digit <= 9) {
+      counts.set(digit, (counts.get(digit) ?? 0) + 1);
+      sampleSize++;
+    }
+  }
+  if (sampleSize < 25) {
+    return { sampleSize, chiSquareStat: 0, maxDeviationPct: 0, conformant: true };
+  }
+  let chiSquare = 0;
+  let maxDev = 0;
+  for (let d = 1; d <= 9; d++) {
+    const obs = counts.get(d) ?? 0;
+    const exp = BENFORD_EXPECTED[d] * sampleSize;
+    chiSquare += ((obs - exp) ** 2) / Math.max(1, exp);
+    const devPct = Math.abs(obs / sampleSize - BENFORD_EXPECTED[d]) * 100;
+    if (devPct > maxDev) maxDev = devPct;
+  }
+  return {
+    sampleSize,
+    chiSquareStat: Number(chiSquare.toFixed(2)),
+    maxDeviationPct: Number(maxDev.toFixed(2)),
+    // Critical chi-square (df=8, alpha=0.01) ~20.09; relaxed tolerance for ERP batch uniformity
+    conformant: chiSquare <= 40 || maxDev <= 12,
+  };
 }

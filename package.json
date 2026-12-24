@@ -4,6 +4,8 @@
   "private": true,
   "scripts": {
     "dev": "next dev",
+    "verify:design": "node deploy/verify-design-gate.mjs",
+    "prebuild": "node deploy/verify-design-gate.mjs",
     "build": "next build",
     "start": "next start",
     "lint": "eslint"

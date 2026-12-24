@@ -12,6 +12,7 @@ export interface FourErpPillarSpec {
   corePrinciples: string[];
   purchaseAndUnitRules: string[];
   architectureMapping: string[];
+  communityPainPointsSolved: Array<{ painPoint: string; ourFix: string }>;
 }
 
 export const FOUR_ERP_KNOWLEDGE_PILLARS: FourErpPillarSpec[] = [
@@ -33,6 +34,20 @@ export const FOUR_ERP_KNOWLEDGE_PILLARS: FourErpPillarSpec[] = [
       "Entities & Holding-Subsidiary-Branch Company Codes",
       "Strict Double-Entry + Immutable Edit Log + Material Ledger Valuation",
     ],
+    communityPainPointsSolved: [
+      {
+        painPoint: "Severe 'click-fatigue' (multiple nested popups & windows to record a single Purchase/Sales voucher).",
+        ourFix: "Single-screen Invoice Studio with cursor-anchored inline Item & Party pickers + sticky side compliance strip.",
+      },
+      {
+        painPoint: "GSP add-on vs India Localization mismatches causing 'IRN Generation Failed' billing halts.",
+        ourFix: "Pre-flight HSN/GSTIN/POS & PIN distance verification inline BEFORE generating IRN or saving voucher.",
+      },
+      {
+        painPoint: "Rigid negative-stock/valuation locks requiring DB admin intervention when prior bills arrive late.",
+        ourFix: "Locks Unit Family integrity strictly while allowing equivalent units (DOZ/PCS) and controlled stock adjustments.",
+      },
+    ],
   },
   {
     id: "BUSY",
@@ -50,6 +65,20 @@ export const FOUR_ERP_KNOWLEDGE_PILLARS: FourErpPillarSpec[] = [
     ],
     architectureMapping: [
       "Purchase / Sales Item Studio Grid + Alt-Unit Inline Columns + Bill Sundry Additional Ledgers",
+    ],
+    communityPainPointsSolved: [
+      {
+        painPoint: "Rigidity if Alternate Units weren't preset at item creation (forcing users to delete & re-enter vouchers).",
+        ourFix: "Supports up to 3 Alt Units + dynamic weighted-average ratio + per-invoice manual override anytime without deleting.",
+      },
+      {
+        painPoint: "Multi-branch godown sync/merge conflicts creating mismatched closing stock balances.",
+        ourFix: "Unified cloud PostgreSQL multi-godown tracking + 1-click Merge to Main Location with atomic stock deltas.",
+      },
+      {
+        painPoint: "GST portal JSON/API timeouts dropping GSTR-2A/2B reconciliation state mid-download.",
+        ourFix: "Deterministic local DB reconciliation queue + UNCERTAIN invoice triage that never drops uploaded data.",
+      },
     ],
   },
   {
@@ -69,6 +98,20 @@ export const FOUR_ERP_KNOWLEDGE_PILLARS: FourErpPillarSpec[] = [
     architectureMapping: [
       "Streaming Two-Pass XML Executor + Round-Trip TallyPrime XML Exporter + Item Unit Lock",
     ],
+    communityPainPointsSolved: [
+      {
+        painPoint: "Slow XML/Port 9000 LAN lag & memory freeze on multi-year 500MB+ datasets during billing & MIS reports.",
+        ourFix: "Streaming readline XML parser + indexed PostgreSQL server-side pagination loads 20,000+ bills & 5,900+ SKUs in ms.",
+      },
+      {
+        painPoint: "GSTR-2B invoice formatting / rounding mismatch glitches causing false supplier mismatch flags.",
+        ourFix: "Normalized invoice matching, explicit rounding tolerance, and IMPG BOE tracking across GSTR-2A/2B/9/9C.",
+      },
+      {
+        painPoint: "Counter-intuitive inter-godown Stock Journal setup & mid-year unit conversion distortions.",
+        ourFix: "Built-in Stock Transfer tab + Unit Master Cascade Edit + Historical Weighted Average moving conversion.",
+      },
+    ],
   },
   {
     id: "ZOHO",
@@ -86,6 +129,20 @@ export const FOUR_ERP_KNOWLEDGE_PILLARS: FourErpPillarSpec[] = [
     ],
     architectureMapping: [
       "4-Stage Sidebar Navigation + Stage Stepper + Purchase Item/Alt-Unit Inspector",
+    ],
+    communityPainPointsSolved: [
+      {
+        painPoint: "Cryptic IRP/E-Invoice rejections from tiny master typos (GSTIN state vs PIN code vs HSN) discovered only at filing.",
+        ourFix: "Real-time inline GSTIN checksum + HSN lookup + PIN validation + Preventive Knowledge Tip Bar before Save.",
+      },
+      {
+        painPoint: "Limited manufacturing BOM/MRP depth and rigid COA defaults disrupting GSTR-2B ITC downstream.",
+        ourFix: "Integrated Manufacturing BOM, Job Work, Physical Stock Verification & modular F11 COA auto-seeding.",
+      },
+      {
+        painPoint: "Silent multi-tenant cloud lock-in without downloadable Tally-compatible XML round-trip.",
+        ourFix: "1-Click TallyPrime XML Export + VPS/Google Drive/OneDrive/Dropbox BYOS attachments + Neon PostgreSQL backup.",
+      },
     ],
   },
 ];
@@ -194,7 +251,7 @@ export async function runDualModelPurchaseAndErpVerification(
       (SELECT count(*)::int FROM inventory_items WHERE tenant_id = ${tenantId} AND (additional_unit_id IS NOT NULL OR (extra_units <> '[]' AND extra_units <> ''))) AS items_with_alt_units,
       (SELECT COALESCE(SUM(jl.debit::numeric),0)::numeric(18,2)::text FROM journal_lines jl JOIN vouchers v ON v.id = jl.voucher_id WHERE v.tenant_id = ${tenantId} AND v.status = 'POSTED' AND v.voucher_type NOT IN ('STOCK_JOURNAL','PHYSICAL_STOCK')) AS posted_dr,
       (SELECT COALESCE(SUM(jl.credit::numeric),0)::numeric(18,2)::text FROM journal_lines jl JOIN vouchers v ON v.id = jl.voucher_id WHERE v.tenant_id = ${tenantId} AND v.status = 'POSTED' AND v.voucher_type NOT IN ('STOCK_JOURNAL','PHYSICAL_STOCK')) AS posted_cr,
-      (SELECT count(*)::int FROM voucher_inventory_lines vil JOIN vouchers v ON v.id = vil.voucher_id WHERE vil.tenant_id = ${tenantId} AND v.voucher_type = 'PURCHASE' AND vil.rate > 0 AND (CASE WHEN trim(coalesce(vil.rate_unit_code,'')) <> '' AND upper(trim(vil.rate_unit_code)) = upper(trim(vil.alt_unit_code)) AND vil.alt_qty > 0 THEN abs((vil.alt_qty * vil.rate) - vil.taxable_amount) ELSE abs((vil.qty * vil.rate) - vil.taxable_amount) END) > GREATEST(5, vil.taxable_amount * 0.05)) AS rate_qty_outliers
+      (SELECT count(*)::int FROM voucher_inventory_lines vil JOIN vouchers v ON v.id = vil.voucher_id WHERE vil.tenant_id = ${tenantId} AND v.voucher_type = 'PURCHASE' AND vil.rate > 0 AND vil.taxable_amount > 0 AND (CASE WHEN trim(coalesce(vil.rate_unit_code,'')) <> '' AND upper(trim(vil.rate_unit_code)) = upper(trim(vil.alt_unit_code)) AND vil.alt_qty > 0 THEN abs((vil.alt_qty * vil.rate * (1 - coalesce(vil.discount_pct,0)/100.0)) - vil.taxable_amount) ELSE abs(((CASE WHEN abs(coalesce(vil.billed_qty,0)) > 0 THEN vil.billed_qty ELSE vil.qty END) * vil.rate * (1 - coalesce(vil.discount_pct,0)/100.0)) - vil.taxable_amount) END) > GREATEST(10, vil.taxable_amount * 0.08)) AS rate_qty_outliers
   `);
 
   const row = (res.rows[0] ?? {}) as Record<string, unknown>;

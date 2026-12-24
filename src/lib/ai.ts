@@ -147,16 +147,18 @@ async function fetchInstalledOllamaModels(timeoutMs = 2500): Promise<{
       })
       .filter((x): x is NonNullable<typeof x> => x !== null);
 
-    // Prioritize dedicated custom CA model + gemma4 + llama3.1 + qwen2.5
+    // Prioritize dedicated custom CA model + fast local models + gemma4 + llama3.1
     const rank = (id: string) => {
       if (id.startsWith("myaccount-ca")) return 0;
       if (id.startsWith("myaccount-reg")) return 1;
-      if (id === "gemma4:e4b") return 2;
-      if (id === "gemma4:31b") return 3;
-      if (id.startsWith("gemma4")) return 4;
-      if (id.startsWith("llama3")) return 5;
-      if (id.startsWith("qwen")) return 6;
-      if (id.startsWith("gemma")) return 7;
+      if (id.startsWith("myaccount-erp-verifier")) return 2;
+      if (id === "gemma4:e4b") return 3;
+      if (id.startsWith("myaccount-erp-executor")) return 4;
+      if (id.startsWith("qwen")) return 5;
+      if (id.startsWith("llama3")) return 6;
+      if (id === "gemma4:31b") return 7;
+      if (id.startsWith("gemma4")) return 8;
+      if (id.startsWith("gemma")) return 9;
       return 10;
     };
     models.sort((a, b) => rank(a.id) - rank(b.id));
@@ -253,7 +255,7 @@ async function callOllamaChat(
 ): Promise<string> {
   const baseUrl = getOllamaBaseUrl();
   const is31b = /31b|32b|70b/i.test(model);
-  const isGemma4 = /gemma4|myaccount-ca|myaccount-reg/i.test(model);
+  const isGemma4 = /gemma4|myaccount-ca|myaccount-reg|myaccount-erp-verifier/i.test(model);
   const timeoutMs = overrideTimeoutMs ?? (is31b ? 55000 : isGemma4 ? 36000 : 22000);
   const fullUserPrompt = contextSummary?.trim()
     ? `${prompt.trim()}\n\n--- LIVE ERP AUDIT CONTEXT ---\n${contextSummary.trim()}`
@@ -264,7 +266,7 @@ async function callOllamaChat(
     { role: "user", content: fullUserPrompt },
   ];
 
-  const isThinkingModel = /gemma4|qwen3|deepseek-r1|myaccount-ca|myaccount-reg/i.test(model);
+  const isThinkingModel = /gemma4|qwen3|deepseek-r1|myaccount-ca|myaccount-reg|myaccount-erp-verifier/i.test(model);
   const makePayload = (disableThink: boolean) => ({
     model,
     messages,
@@ -392,8 +394,26 @@ export async function askAccountingCopilotDetailed(
 
   if (requestedModelId) pushOllamaCandidate(requestedModelId, true);
   pushOllamaCandidate(getDefaultOllamaModel());
+  // Ensure fast 2B/3B local models sit right after primary heavy models so CPU failover never stalls
+  pushOllamaCandidate("myaccount-erp-executor:latest");
+  pushOllamaCandidate("qwen2.5:3b");
+  pushOllamaCandidate("gemma2:2b");
   for (const fb of envFallbacks) pushOllamaCandidate(fb);
   for (const inst of installedOllamaIds) pushOllamaCandidate(inst);
+
+  // Move any secondary fast 3B model immediately behind primary candidate[0] when candidate[0] is Gemma4
+  if (
+    candidateOllamaModels.length >= 3 &&
+    /gemma4|myaccount-ca|myaccount-reg|myaccount-erp-verifier/i.test(candidateOllamaModels[0])
+  ) {
+    const fastIdx = candidateOllamaModels.findIndex(
+      (m, i) => i > 0 && /myaccount-erp-executor|qwen2\.5|gemma2:2b/i.test(m)
+    );
+    if (fastIdx > 1) {
+      const [fastModel] = candidateOllamaModels.splice(fastIdx, 1);
+      candidateOllamaModels.splice(1, 0, fastModel);
+    }
+  }
 
   // 1. Try local VPS Ollama chain (Primary + Bounded Auto-Failover within 52s CPU budget)
   const MAX_OLLAMA_ATTEMPTS = 3;
@@ -414,7 +434,7 @@ export async function askAccountingCopilotDetailed(
     }
     attempts++;
     const isHeavy = /31b|32b|70b/i.test(model);
-    const isGemma4 = /gemma4|myaccount-ca|myaccount-reg/i.test(model);
+    const isGemma4 = /gemma4|myaccount-ca|myaccount-reg|myaccount-erp-verifier/i.test(model);
     const defaultCap = isHeavy ? 45_000 : isGemma4 ? 32_000 : 20_000;
     const perTryTimeout = Math.max(6000, Math.min(defaultCap, remainingBudget));
     const perTryTokens = isGemma4 ? 380 : 420;
