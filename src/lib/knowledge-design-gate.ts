@@ -101,6 +101,9 @@ export function evaluateKnowledgeAndDesignGate(projectRoot = process.cwd()): Kno
   const containerApiSrc = readRel(projectRoot, "src/app/api/accounting/container-import/route.ts");
   const semanticMapperSrc = readRel(projectRoot, "src/lib/item-semantic-mapper.ts");
   const as11FxSrc = readRel(projectRoot, "src/app/api/forex/as11-rate/route.ts");
+  const ewayJsonSrc = readRel(projectRoot, "src/lib/eway-boe-json.ts");
+  const utilitiesPanelSrc = readRel(projectRoot, "src/components/UtilitiesPanel.tsx");
+  const errorPageSrc = readRel(projectRoot, "src/app/error.tsx");
   const modExecSrc = readRel(projectRoot, "deploy/Modelfile.myaccount-erp-executor");
   const modVerSrc = readRel(projectRoot, "deploy/Modelfile.myaccount-erp-verifier");
   const logMd = readRel(projectRoot, "USER_INSTRUCTIONS_LOG.md");
@@ -736,6 +739,18 @@ export function evaluateKnowledgeAndDesignGate(projectRoot = process.cwd()): Kno
       hasAll(entitiesApiSrc, [/supplierItemAliases/]) &&
       hasAll(studioSrc, [/containerItemMappings/, /persistConfirmedContainerAliases/]),
     detail: "Resolves variant supplier item names like 'AUTO PARTS-1234' to Master 'AUTO PARTS' with human review & persistent alias memory.",
+  });
+  pushCycle({
+    code: "EWAY-JSON-UTIL-65",
+    pillar: "DOMAINS",
+    title: "Utilities Hub ('Make Your JSON for BOE') + NIC v1.0.0621 Dual Name/Desc Separation + Auto-Healing Route Boundary",
+    targetFile: "src/components/UtilitiesPanel.tsx",
+    ok:
+      hasAll(ewayJsonSrc, [/version: "1\.0\.0621"/, /fromStateCode: 99/, /buildNicBoeEwayBillJson/, /validateNicBoeEwayJson/, /productName/, /productDesc/]) &&
+      hasAll(utilitiesPanelSrc, [/Make Your JSON/, /productName/, /productDesc/, /Download EWAY_BILL\.json/, /Create Purchase Entry/]) &&
+      hasAll(sapAppSrc, [/utilities/, /UtilitiesPanel/, /5\. UTILITIES/]) &&
+      hasAll(errorPageSrc, [/ChunkLoadError|Cannot access .* before initialization/, /Hard Reload Latest Version/]),
+    detail: "Dedicated Utilities tab converts BOE+Invoice+Packing List into official NIC v1.0.0621 JSON with distinct productName & productDesc and protects browser sessions across deployments.",
   });
 
   const passCount = checks.filter((c) => c.status === "PASS").length;

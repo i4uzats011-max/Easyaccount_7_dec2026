@@ -33,6 +33,7 @@ import {
   type MasterCatalogCandidate,
   type SemanticItemMappingResult,
 } from "@/lib/item-semantic-mapper";
+import { buildNicBoeEwayBillJson, validateNicBoeEwayJson } from "@/lib/eway-boe-json";
 
 const execFileAsync = promisify(execFile);
 
@@ -211,17 +212,30 @@ export async function POST(request: Request) {
   // Load tenant entity item catalog & saved aliases for zero-mistake Semantic Item Mapping
   let catalog: MasterCatalogCandidate[] = [];
   let savedAliases: ReturnType<typeof parseEntityFeatures>["supplierItemAliases"] = [];
+  let entityMeta: {
+    name?: string | null;
+    gstin?: string | null;
+    address?: string | null;
+    pincode?: string | null;
+  } | null = null;
 
   if (tenantId && entityId) {
     try {
       const access = await ensureTenantAccess(tenantId, user.id, user.email);
       if (access) {
         const [ent] = await db
-          .select({ feature_flags: entities.feature_flags })
+          .select({
+            feature_flags: entities.feature_flags,
+            name: entities.name,
+            gstin: entities.gstin,
+            address: entities.address,
+            pincode: entities.pincode,
+          })
           .from(entities)
           .where(and(eq(entities.id, entityId), eq(entities.tenant_id, tenantId)))
           .limit(1);
         savedAliases = parseEntityFeatures(ent?.feature_flags).supplierItemAliases || [];
+        entityMeta = ent || null;
 
         const rows = await db
           .select({
@@ -286,11 +300,27 @@ export async function POST(request: Request) {
     dutyPayableCreditInr: dutyPayableCredit,
   };
 
+  const ewayJsonPayload = buildNicBoeEwayBillJson({
+    draft,
+    itemNamesAndDescs: draft.lines.map((l, idx) => ({
+      productName: itemMappings[idx]?.matchedMasterItemName || l.itemName,
+      productDesc: draft.rawBoeDescriptions?.[idx] || l.itemName,
+    })),
+    userGstinOverride: draft.consigneeGstin || entityMeta?.gstin || undefined,
+    entityNameOverride: draft.consigneeName || entityMeta?.name || undefined,
+    entityAddressOverride: draft.consigneeAddress || entityMeta?.address || undefined,
+    entityPincodeOverride: draft.toPincode || entityMeta?.pincode || undefined,
+    preserveBoeIgstTotal: true,
+  });
+  const ewayValidation = validateNicBoeEwayJson(ewayJsonPayload);
+
   return NextResponse.json({
     ok: true,
     draft,
     itemMappings,
     tallyXmlBlueprint,
+    ewayJsonPayload,
+    ewayValidation,
     invoiceMeta: invoice
       ? {
           exporterName: invoice.exporterName,

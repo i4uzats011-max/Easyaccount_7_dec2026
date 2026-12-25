@@ -101,6 +101,9 @@ export interface ParsedBoePdfData {
   containerNo: string;
   pkgCount: number;
   grossWeightKg: number;
+  portHeaderAddress?: string;
+  portPlace?: string;
+  importerAddress?: string;
   itemHsnMatches: ParsedBoeItemDuty[];
 }
 
@@ -114,6 +117,9 @@ export interface ContainerBundleDraft extends NormalizedVoucherDraft {
   blNo?: string;
   portOfDischarge?: string;
   finalDestination?: string;
+  portHeaderAddress?: string;
+  portPlace?: string;
+  rawBoeDescriptions?: string[];
   cartons?: number;
   grossWeightKg?: number;
   challanNo?: string;
@@ -557,11 +563,26 @@ export function parseBoeOcrText(ocrText: string): ParsedBoePdfData {
     if (avm) totalAssessableValueInr = numVal(avm[1]);
   }
 
-  // Extract Supplier & Importer from Part-II (fallback if no separate Invoice PDF)
+  // Extract Port Header, Supplier & Importer Name + Address from BOE
+  const portHdrM =
+    text.match(/PORT\s*[:\-]\s*([A-Z0-9\s,.\-\/()]{6,110})/i) ||
+    text.match(/\b(ICD\s+[A-Z][A-Z\s,.\-\/()]{4,90})/i);
+  const portHeaderAddress = portHdrM
+    ? `PORT : ${portHdrM[1].replace(/^PORT\s*[:\-]\s*/i, "").replace(/\s+/g, " ").trim()}`
+    : undefined;
+  const portPlaceMatch = portHeaderAddress?.match(/(?:ICD|PORT)\s+([A-Z][A-Z]{2,24})/i);
+  const portPlace = portPlaceMatch?.[1]?.trim();
+
+  const impBlockM = text.match(/1\.IMPORTER NAME & ADDRESS([\s\S]{0,260}?)(?:\n\s*2\.|\n\s*3\.SUPPLIER|$)/i);
+  const impLines = (impBlockM?.[1] || "")
+    .split(/\r?\n/)
+    .map((l) => l.replace(/[|_]+/g, " ").trim())
+    .filter((l) => l.length > 2 && !/^1\.IMPORTER/i.test(l));
+  const impFallbackM = text.match(/1\.IMPORTER NAME & ADDRESS[\s\S]{0,120}?\n\s*([A-Z][A-Z0-9\s.&()\-]{3,60})/);
+  const importerName = impLines[0] || impFallbackM?.[1]?.trim() || "";
+  const importerAddress = impLines.slice(1, 5).join(", ").replace(/\s+/g, " ").trim();
+
   let supplierName = "";
-  let importerName = "";
-  const impMatch = text.match(/1\.IMPORTER NAME & ADDRESS[\s\S]{0,120}?\n\s*([A-Z][A-Z0-9\s.&()\-]{3,60})/);
-  if (impMatch) importerName = impMatch[1].trim();
   const supMatch = text.match(/3\.SUPPLIER NAME & ADDRESS[\s\S]{0,100}?\n\s*([A-Z][A-Z0-9\s.,&()\-']{3,65})/);
   if (supMatch) supplierName = supMatch[1].trim().replace(/,\s*$/, "");
 
@@ -647,9 +668,33 @@ export function parseBoeOcrText(ocrText: string): ParsedBoePdfData {
     containerNo: text.match(/\b([A-Z]{4}\d{7})\b/)?.[1]?.toUpperCase() || "",
     pkgCount: numVal(pkgM?.[1]),
     grossWeightKg: numVal(pkgM?.[2]),
+    portHeaderAddress,
+    portPlace,
+    importerAddress,
     itemHsnMatches: mergedItems,
   };
 }
+
+const GENERIC_DESC_STOPWORDS = new Set([
+  "part",
+  "parts",
+  "plastic",
+  "metal",
+  "steel",
+  "iron",
+  "new",
+  "item",
+  "items",
+  "for",
+  "with",
+  "and",
+  "the",
+  "of",
+  "set",
+  "pcs",
+  "kgs",
+  "assorted",
+]);
 
 function matchBestHsnForItem(
   itemName: string,
@@ -658,23 +703,29 @@ function matchBestHsnForItem(
 ): ParsedBoeItemDuty | null {
   const bySno = hsnList.find((h) => h.itemSno === sno);
   const norm = itemName.toLowerCase().replace(/[^a-z0-9 ]/g, " ").trim();
-  const words = norm.split(/\s+/).filter((w) => w.length >= 3);
+  const words = norm
+    .split(/\s+/)
+    .filter((w) => w.length >= 3 && !GENERIC_DESC_STOPWORDS.has(w));
   if (bySno) {
     const hn = bySno.description.toLowerCase();
-    if (words.some((w) => hn.includes(w))) return bySno;
+    if (words.length === 0 || words.some((w) => hn.includes(w))) return bySno;
   }
   let best: ParsedBoeItemDuty | null = null;
   let bestScore = 0;
   for (const h of hsnList) {
     const hn = h.description.toLowerCase();
-    if (hn.includes(norm) || norm.includes(hn)) return h;
+    if (hn === norm || hn.includes(norm) || norm.includes(hn)) return h;
     const hits = words.filter((w) => hn.includes(w)).length;
     if (hits > bestScore) {
       bestScore = hits;
       best = h;
     }
   }
-  return bestScore > 0 ? best : bySno || null;
+  // Only match across different S.No rows when a strong multi-word or high-ratio match exists (never over a single generic material word)
+  if (best && (bestScore >= 2 || (words.length === 1 && bestScore === 1 && Math.abs(best.itemSno - sno) <= 2))) {
+    return best;
+  }
+  return bySno || null;
 }
 
 export function buildContainerBundleDraft(params: {
@@ -699,6 +750,7 @@ export function buildContainerBundleDraft(params: {
     boeDate || invoice?.invoiceDate || baseSheet?.postingDate || new Date().toISOString().slice(0, 10);
 
   const lines: NormalizedSheetLine[] = [];
+  const rawBoeDescriptions: string[] = [];
   const totalInvForexRef =
     invoice?.totalAmountForex ||
     boe?.invoiceAmountForex ||
@@ -736,9 +788,15 @@ export function buildContainerBundleDraft(params: {
 
       const basicInr = Number((it.amountForex * exRate).toFixed(2));
       const share = totalInvForexRef > 0 ? it.amountForex / totalInvForexRef : 0;
-      const allocAv =
-        hsnMatch?.assessableValueInr ||
-        (boe?.totalAssessableValueInr ? Number((boe.totalAssessableValueInr * share).toFixed(2)) : basicInr);
+      const hsnAvMatchesLine =
+        Boolean(hsnMatch) &&
+        (hsnMatch!.assessableValueInr || 0) > 0 &&
+        (hsnMatch!.itemSno === it.sno || Math.abs((hsnMatch!.amountForex || 0) - it.amountForex) <= Math.max(5, it.amountForex * 0.25));
+      const allocAv = hsnAvMatchesLine
+        ? hsnMatch!.assessableValueInr
+        : boe?.totalAssessableValueInr
+          ? Number((boe.totalAssessableValueInr * share).toFixed(2))
+          : basicInr;
       const itemDuty =
         hsnMatch && (hsnMatch.bcdAmount > 0 || hsnMatch.swsAmount > 0 || hsnMatch.caidcAmount > 0)
           ? Number((hsnMatch.bcdAmount + hsnMatch.swsAmount + hsnMatch.caidcAmount).toFixed(2))
@@ -772,6 +830,7 @@ export function buildContainerBundleDraft(params: {
         gstAmountInr: allocIgst,
         godownName: "Main Location",
       });
+      rawBoeDescriptions.push((hsnMatch?.description || it.description || "").trim());
     }
   } else if (boe && boe.itemHsnMatches.length > 0 && !baseSheet) {
     for (const h of boe.itemHsnMatches) {
@@ -801,6 +860,7 @@ export function buildContainerBundleDraft(params: {
           Number((((basicInr + h.bcdAmount + h.swsAmount) * (h.igstRate || 18)) / 100).toFixed(2)),
         godownName: "Main Location",
       });
+      rawBoeDescriptions.push((h.description || "").trim());
     }
   } else if (baseSheet && baseSheet.lines.length > 0) {
     for (let idx = 0; idx < baseSheet.lines.length; idx++) {
@@ -811,6 +871,7 @@ export function buildContainerBundleDraft(params: {
         hsnCode: sl.hsnCode || hsnMatch?.hsnCode || "",
         gstRate: hsnMatch?.igstRate || sl.gstRate,
       });
+      rawBoeDescriptions.push((hsnMatch?.description || sl.itemName || "").trim());
     }
   }
 
@@ -851,8 +912,24 @@ export function buildContainerBundleDraft(params: {
     baseSheet?.totalIgstInr ||
     Number(lines.reduce((s, l) => s + l.gstAmountInr, 0).toFixed(2));
 
+  const PORT_DEFAULT_PINS: Record<string, string> = {
+    INCML6: "301704",
+    INNSA1: "400707",
+    INMUN1: "370421",
+    INTKD6: "110020",
+    INDEL4: "110037",
+    INDAD6: "201306",
+    INGGN6: "122505",
+    INPAV1: "365560",
+    INBOM1: "400001",
+    INMAA1: "600001",
+    INCCU1: "700001",
+  };
   const consigneePin = normalizePincode(
-    extractPincodeFromText(invoice?.consigneeAddress) || ewayDraft?.toPincode || ""
+    extractPincodeFromText(invoice?.consigneeAddress || boe?.importerAddress || "") || ewayDraft?.toPincode || ""
+  );
+  const resolvedFromPin = normalizePincode(
+    ewayDraft?.fromPincode || baseSheet?.fromPincode || PORT_DEFAULT_PINS[portCode.toUpperCase()] || ""
   );
 
   return {
@@ -876,18 +953,21 @@ export function buildContainerBundleDraft(params: {
     insuranceInr: baseSheet?.insuranceInr || 0,
     totalCustomDutyInr: totalDutyInr,
     totalIgstInr,
-    fromPincode: ewayDraft?.fromPincode || baseSheet?.fromPincode || "",
+    fromPincode: resolvedFromPin,
     toPincode: consigneePin,
     distanceKm: ewayDraft?.distanceKm || baseSheet?.distanceKm || 0,
     exporterAddress: invoice?.exporterAddress || boe?.supplierAddress || "",
     countryOfOrigin: invoice?.countryOfOrigin || boe?.countryOfOrigin || "CHINA",
     consigneeName: invoice?.consigneeName || boe?.importerName || "",
     consigneeGstin: invoice?.consigneeGstin || boe?.importerGstin || "",
-    consigneeAddress: invoice?.consigneeAddress || "",
+    consigneeAddress: invoice?.consigneeAddress || boe?.importerAddress || "",
     containerNo: invoice?.containerNo || boe?.containerNo || "",
     blNo: invoice?.blNo || boe?.blNo || "",
     portOfDischarge: invoice?.portOfDischarge || "",
     finalDestination: invoice?.finalDestination || "",
+    portHeaderAddress: boe?.portHeaderAddress,
+    portPlace: boe?.portPlace,
+    rawBoeDescriptions,
     cartons: invoice?.cartons || packing?.cartons || boe?.pkgCount || 0,
     grossWeightKg: invoice?.grossWeightKg || packing?.grossWeightKg || boe?.grossWeightKg || 0,
     challanNo: boe?.challanNo || "",

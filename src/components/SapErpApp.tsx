@@ -37,6 +37,7 @@ import {
   Upload,
   Users,
   Wallet,
+  Wrench,
   X,
 } from "lucide-react";
 import type {
@@ -83,6 +84,7 @@ import { GstSmartPasteBox } from "./GstSmartPasteBox";
 import { GstWorkspacePanel, type GstSection } from "./GstWorkspacePanel";
 import { IncomeTaxWorkspacePanel, type ItTab } from "./IncomeTaxWorkspacePanel";
 import { InvoiceDesignerPanel } from "./InvoiceDesignerPanel";
+import { UtilitiesPanel } from "./UtilitiesPanel";
 import { LiveVouchersFeed } from "./LiveVouchersFeed";
 import { PayrollHrPanel, type PayrollTab } from "./PayrollHrPanel";
 import {
@@ -131,7 +133,8 @@ type TabId =
   | "ml"
   | "ai"
   | "admin"
-  | "developer";
+  | "developer"
+  | "utilities";
 
 interface WorkspacePayload {
   user: { id: string; email?: string | null; name?: string | null };
@@ -235,6 +238,13 @@ export function SapErpApp({ initialData, initialSealedVouchers }: Props) {
   const [selectedVoucher, setSelectedVoucher] = useState<Voucher | null>(
     initialData.workspace?.vouchers[0] ?? null
   );
+  const [pendingContainerBundle, setPendingContainerBundle] = useState<{
+    token: number;
+    draft: import("@/lib/container-bundle-parser").ContainerBundleDraft;
+    itemMappings: import("@/lib/item-semantic-mapper").SemanticItemMappingResult[];
+    files: File[];
+    masterAutoMap: boolean;
+  } | null>(null);
   const [gstSubSection, setGstSubSection] = useState<GstSection>("returns");
   const [regSubSection, setRegSubSection] = useState<RegisterSubTab>("all");
   const [itSubSection, setItSubSection] = useState<ItTab>("form_3cd");
@@ -1538,6 +1548,12 @@ export function SapErpApp({ initialData, initialSealedVouchers }: Props) {
         { id: "developer", label: "4-ERP Verifier & Dev", icon: Code2 },
       ],
     },
+    {
+      title: "5. UTILITIES",
+      items: [
+        { id: "utilities", label: "Utilities & BOE JSON", icon: Wrench },
+      ],
+    },
   ];
 
   const openCreateInvoice = useCallback(
@@ -2772,6 +2788,8 @@ export function SapErpApp({ initialData, initialSealedVouchers }: Props) {
                   })
                   .catch(() => {});
               }}
+              pendingContainerBundle={pendingContainerBundle}
+              onConsumePendingBundle={() => setPendingContainerBundle(null)}
               onReloadWorkspace={reloadWorkspace}
               onStatus={setStatusBanner}
               onError={setErrorBanner}
@@ -5098,6 +5116,32 @@ export function SapErpApp({ initialData, initialSealedVouchers }: Props) {
               tenantId={data.activeTenant.id}
               onWorkspaceRefresh={() => reloadWorkspace()}
               onNotify={setStatusBanner}
+              onError={setErrorBanner}
+            />
+          )}
+
+          {activeTab === "utilities" && (
+            <UtilitiesPanel
+              tenantId={data.activeTenant.id}
+              entities={entities}
+              selectedEntityId={voucherEntityId}
+              onSelectEntityId={setVoucherEntityId}
+              inventoryItems={data.workspace?.inventoryItems ?? []}
+              onOpenCreatePurchaseWithBundle={({ draft, itemMappings, files, masterAutoMap }) => {
+                setAlteringVoucher(null);
+                setFetchedAlterInvLines([]);
+                setFetchedAlterJournalLines([]);
+                setVoucherType("PURCHASE");
+                setPendingContainerBundle({
+                  token: Date.now(),
+                  draft,
+                  itemMappings,
+                  files,
+                  masterAutoMap,
+                });
+                setActiveTab("vouchers");
+              }}
+              onStatus={setStatusBanner}
               onError={setErrorBanner}
             />
           )}

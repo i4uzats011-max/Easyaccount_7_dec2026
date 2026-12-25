@@ -662,6 +662,14 @@ interface SalesInvoiceStudioProps {
   onCancelAlter?: () => void;
   onStepBack?: () => void;
   onOpenVoucherById?: (voucherId: string) => void;
+  pendingContainerBundle?: {
+    token: number;
+    draft: ContainerBundleDraft;
+    itemMappings: SemanticItemMappingResult[];
+    files: File[];
+    masterAutoMap?: boolean;
+  } | null;
+  onConsumePendingBundle?: () => void;
   onReloadWorkspace: () => Promise<void>;
   onStatus: (msg: string) => void;
   onError: (msg: string | null) => void;
@@ -688,6 +696,8 @@ export function SalesInvoiceStudio({
   onCancelAlter,
   onStepBack,
   onOpenVoucherById,
+  pendingContainerBundle = null,
+  onConsumePendingBundle,
   onReloadWorkspace,
   onStatus,
   onError,
@@ -779,6 +789,7 @@ export function SalesInvoiceStudio({
   const [containerStagedFiles, setContainerStagedFiles] = useState<File[]>([]);
   const [containerAutoAttach, setContainerAutoAttach] = useState(true);
   const [containerDutyMode, setContainerDutyMode] = useState<"TALLY_XML_SEPARATE" | "AS2_CAPITALIZED">("TALLY_XML_SEPARATE");
+  const [containerMasterAutoMap, setContainerMasterAutoMap] = useState(true);
   const [containerItemMappings, setContainerItemMappings] = useState<SemanticItemMappingResult[]>([]);
   const [containerMappingChoices, setContainerMappingChoices] = useState<
     Record<number, { masterItemId: string | null; itemName: string; remember: boolean }>
@@ -1959,11 +1970,20 @@ export function SalesInvoiceStudio({
           const rateStr = String(lineRate);
           const gstStr = String(Number(il.gst_rate || 0));
           const gdName = il.godown_name || "Main Location";
+          const matchedJl = alteringLines.find(
+            (jl) =>
+              jl.item_description &&
+              jl.item_description.includes("\n") &&
+              jl.item_description.split("\n")[0].trim().toLowerCase() === (il.item_name || "").trim().toLowerCase()
+          );
+          const restoredExtraDesc = matchedJl?.item_description
+            ? matchedJl.item_description.slice(matchedJl.item_description.indexOf("\n") + 1).trim()
+            : "";
           return {
             id: `alt_inv_${idx}_${il.id || idx}`,
             description: il.item_name || "Stock Item",
-            showExtraDesc: false,
-            extraDescription: "",
+            showExtraDesc: Boolean(restoredExtraDesc),
+            extraDescription: restoredExtraDesc,
             godown: gdName,
             godowns: [
               {
@@ -3980,21 +4000,37 @@ export function SalesInvoiceStudio({
     }).catch(() => {});
   }
 
-  function resolveMappedDraftLines(d: ContainerBundleDraft) {
+  function resolveMappedDraftLines(
+    d: ContainerBundleDraft,
+    autoMapOverride?: boolean,
+    choicesOverride?: Record<number, { masterItemId: string | null; itemName: string; remember: boolean }>
+  ) {
+    const useAuto = autoMapOverride ?? containerMasterAutoMap;
+    const chMap = choicesOverride ?? containerMappingChoices;
     return d.lines.map((l, idx) => {
-      const ch = containerMappingChoices[idx];
-      const chosenName = (ch?.itemName || l.itemName).trim();
-      const rawDiffers = chosenName.toLowerCase() !== (l.itemName || "").trim().toLowerCase();
+      const ch = chMap[idx];
+      const rawBoeDesc = (d.rawBoeDescriptions?.[idx] || l.itemName || "").trim();
+      const chosenName = useAuto
+        ? (ch?.itemName || l.itemName).trim()
+        : (ch?.itemName && ch.masterItemId === null ? ch.itemName : l.itemName).trim();
       return {
         ...l,
         chosenName,
-        chosenMasterId: ch?.masterItemId || null,
-        rawSupplierDesc: rawDiffers ? `Supplier Doc: ${l.itemName}` : "",
+        chosenMasterId: useAuto ? ch?.masterItemId || null : null,
+        rawSupplierDesc: rawBoeDesc ? `BOE/GST Desc: ${rawBoeDesc}` : "",
+        rawBoeDesc,
       };
     });
   }
 
-  function applySheetDraftToStudio(d: ContainerBundleDraft) {
+  function applySheetDraftToStudio(
+    d: ContainerBundleDraft,
+    override?: {
+      autoMap?: boolean;
+      choices?: Record<number, { masterItemId: string | null; itemName: string; remember: boolean }>;
+      stagedFiles?: File[];
+    }
+  ) {
     if (d.voucherType === "SALES" && !isSales) onSwitchVoucherType("SALES");
     if (d.voucherType === "PURCHASE" && isSales) onSwitchVoucherType("PURCHASE");
     setEnableImportExport(true);
@@ -4095,7 +4131,7 @@ export function SalesInvoiceStudio({
     if (d.toPincode) setToPincode(d.toPincode);
     if (d.distanceKm) setEwbDistanceKm(String(d.distanceKm));
 
-    const mappedLines = resolveMappedDraftLines(d);
+    const mappedLines = resolveMappedDraftLines(d, override?.autoMap, override?.choices);
     void persistConfirmedContainerAliases(matchedParty?.name || supNorm);
 
     setRows(
@@ -4133,16 +4169,46 @@ export function SalesInvoiceStudio({
       }))
     );
 
-    if (containerStagedFiles.length > 0 && containerAutoAttach) {
+    const activeFiles = override?.stagedFiles ?? containerStagedFiles;
+    if (activeFiles.length > 0 && containerAutoAttach) {
+      if (override?.stagedFiles) setContainerStagedFiles(override.stagedFiles);
       setShowDriveBox(true);
-    } else {
+    } else if (!override?.stagedFiles) {
       setContainerStagedFiles([]);
     }
     setShowSheetImportModal(false);
     onStatus(
-      `Loaded ${mappedLines.length} items (${d.currencyCode} ${d.totalForex.toFixed(2)} @ ₹${ex} = ₹${formatInr(d.totalBasicInr)}) + staged ${containerAutoAttach ? containerStagedFiles.length : 0} source doc(s) ✓`
+      `Loaded ${mappedLines.length} items (${d.currencyCode} ${d.totalForex.toFixed(2)} @ ₹${ex} = ₹${formatInr(d.totalBasicInr)}) with separate Master Name & BOE/GST Desc + staged ${containerAutoAttach ? activeFiles.length : 0} source doc(s) ✓`
     );
   }
+
+  const consumedBundleTokenRef = useRef<number>(0);
+  useEffect(() => {
+    if (!pendingContainerBundle || pendingContainerBundle.token === consumedBundleTokenRef.current) return;
+    consumedBundleTokenRef.current = pendingContainerBundle.token;
+    const bundle = pendingContainerBundle;
+    queueMicrotask(() => {
+      const useAuto = bundle.masterAutoMap ?? true;
+      setContainerMasterAutoMap(useAuto);
+      setSheetDrafts([bundle.draft]);
+      setContainerItemMappings(bundle.itemMappings);
+      const nextChoices: Record<number, { masterItemId: string | null; itemName: string; remember: boolean }> = {};
+      bundle.itemMappings.forEach((m, idx) => {
+        nextChoices[idx] = {
+          masterItemId: useAuto ? m.matchedMasterItemId : null,
+          itemName: useAuto ? (m.matchedMasterItemName || m.rawItemName) : (bundle.draft.lines[idx]?.itemName || m.rawItemName),
+          remember: false,
+        };
+      });
+      setContainerMappingChoices(nextChoices);
+      applySheetDraftToStudio(bundle.draft, {
+        autoMap: useAuto,
+        choices: nextChoices,
+        stagedFiles: bundle.files,
+      });
+      onConsumePendingBundle?.();
+    });
+  });
 
   async function handleBatchPostSheetDrafts() {
     if (!currentEntity || !resolvedMainLedgerId || !resolvedPartyGlId || sheetDrafts.length === 0) {
@@ -4209,7 +4275,7 @@ export function SalesInvoiceStudio({
                 accountId: purchaseAccId,
                 debit: mainAmt,
                 credit: 0,
-                itemDescription: `IMPORT PURCHASE ${d.invoiceNo}`,
+                itemDescription: `IMPORT PURCHASE ${d.invoiceNo} | ${mappedLines.map((x) => `${x.chosenName}${x.rawBoeDesc ? ` [GST: ${x.rawBoeDesc}]` : ""}`).join("; ")}`.slice(0, 500),
                 description: `IMPORT PURCHASE ${d.invoiceNo} (${d.currencyCode} ${d.totalForex.toFixed(2)} @ ₹${fx})`,
               },
               {
@@ -4227,6 +4293,7 @@ export function SalesInvoiceStudio({
                 accountId: d.voucherType === "PURCHASE" ? purchaseAccId : resolvedMainLedgerId,
                 debit: d.voucherType === "PURCHASE" ? assessVal : 0,
                 credit: d.voucherType === "SALES" ? mainAmt : 0,
+                itemDescription: mappedLines.map((x) => `${x.chosenName}\nBOE/GST Desc: ${x.rawBoeDesc}`).join("; ").slice(0, 500),
                 description: `${d.entryMode} ${d.invoiceNo}`,
               },
               ...(igstAmt > 0
@@ -13343,19 +13410,42 @@ export function SalesInvoiceStudio({
 
               {containerItemMappings.length > 0 && (
                 <div className="rounded-xl border border-slate-200 bg-white overflow-hidden">
-                  <div className="px-3 py-2 bg-slate-100 border-b border-slate-200 flex items-center justify-between">
-                    <span className="font-bold text-slate-900">
-                      Semantic Item Mapping Review ({containerItemMappings.length} Extracted Items — Auto-Handles Suffixes like `-1234`, Spelling &amp; HSN)
-                    </span>
-                    <span className="text-[10px] text-slate-600">
-                      Green = High Confidence • Amber = Verify • Blue = New Item
-                    </span>
+                  <div className="px-3 py-2 bg-slate-100 border-b border-slate-200 flex flex-wrap items-center justify-between gap-2">
+                    <div>
+                      <span className="font-bold text-slate-900">
+                        Dual Item Record &amp; Semantic Mapping ({containerItemMappings.length} Items — Master Name + Exact BOE/GST Description)
+                      </span>
+                      <div className="text-[10px] text-slate-600">
+                        Master Books me <strong>Actual Item Name</strong> save hoga, aur GST / Bill Description me <strong>Exact BOE / Invoice Text</strong> alag se safe rahega!
+                      </div>
+                    </div>
+                    <div className="inline-flex rounded-lg border border-slate-300 bg-white p-0.5 text-[10px] font-bold">
+                      <button
+                        type="button"
+                        onClick={() => setContainerMasterAutoMap(true)}
+                        className={`rounded-md px-2.5 py-1 transition ${
+                          containerMasterAutoMap ? "bg-[#4c3cce] text-white" : "text-slate-600 hover:bg-slate-100"
+                        }`}
+                      >
+                        Auto-Map Master
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setContainerMasterAutoMap(false)}
+                        className={`rounded-md px-2.5 py-1 transition ${
+                          !containerMasterAutoMap ? "bg-amber-600 text-white" : "text-slate-600 hover:bg-slate-100"
+                        }`}
+                      >
+                        Manual Control
+                      </button>
+                    </div>
                   </div>
                   <div className="max-h-56 overflow-y-auto divide-y divide-slate-100">
                     {containerItemMappings.map((m, idx) => {
+                      const rawBoeDesc = sheetDrafts[0]?.rawBoeDescriptions?.[idx] || m.rawItemName;
                       const choice = containerMappingChoices[idx] || {
-                        masterItemId: m.matchedMasterItemId,
-                        itemName: m.matchedMasterItemName || m.rawItemName,
+                        masterItemId: containerMasterAutoMap ? m.matchedMasterItemId : null,
+                        itemName: containerMasterAutoMap ? (m.matchedMasterItemName || m.rawItemName) : m.rawItemName,
                         remember: false,
                       };
                       const badgeCls =
@@ -13367,61 +13457,83 @@ export function SalesInvoiceStudio({
                       return (
                         <div key={idx} className="px-3 py-2 grid grid-cols-1 lg:grid-cols-12 gap-2 items-center text-[11px]">
                           <div className="lg:col-span-4 space-y-0.5">
-                            <div className="font-bold text-slate-900">{m.rawItemName}</div>
+                            <div className="text-[9px] font-bold uppercase tracking-wider text-indigo-700">
+                              BOE / GST Head Desc:
+                            </div>
+                            <div className="font-semibold text-slate-900">{rawBoeDesc}</div>
                             <div className="text-[10px] font-mono text-slate-500">
                               CTH/HSN: {m.hsnCode || "—"} • Unit: {m.unit}
                             </div>
                           </div>
                           <div className="lg:col-span-3 space-y-0.5">
                             <span className={`inline-block rounded px-1.5 py-0.5 text-[10px] font-bold ${badgeCls}`}>
-                              {m.method} ({m.confidence}%)
+                              {containerMasterAutoMap ? `${m.method} (${m.confidence}%)` : "MANUAL CONTROL"}
                             </span>
-                            <div className="text-[10px] text-slate-600">{m.reason}</div>
+                            <div className="text-[10px] text-slate-600">
+                              {containerMasterAutoMap ? m.reason : "User-controlled Master Item Name"}
+                            </div>
                           </div>
-                          <div className="lg:col-span-4 flex items-center gap-1.5">
-                            <select
-                              value={choice.masterItemId || "__NEW__"}
-                              onChange={(e) => {
-                                const val = e.target.value;
-                                if (val === "__NEW__") {
-                                  setContainerMappingChoices((prev) => ({
-                                    ...prev,
-                                    [idx]: { masterItemId: null, itemName: m.rawItemName, remember: false },
-                                  }));
-                                } else {
-                                  const master = inventoryItems.find((it) => it.id === val);
-                                  if (master) {
+                          <div className="lg:col-span-4 flex flex-col gap-1">
+                            <div className="text-[9px] font-bold uppercase tracking-wider text-emerald-700">
+                              Actual Master Item Name (Books):
+                            </div>
+                            {containerMasterAutoMap ? (
+                              <select
+                                value={choice.masterItemId || "__NEW__"}
+                                onChange={(e) => {
+                                  const val = e.target.value;
+                                  if (val === "__NEW__") {
                                     setContainerMappingChoices((prev) => ({
                                       ...prev,
-                                      [idx]: { masterItemId: master.id, itemName: master.name, remember: true },
+                                      [idx]: { masterItemId: null, itemName: m.rawItemName, remember: false },
                                     }));
+                                  } else {
+                                    const master = inventoryItems.find((it) => it.id === val);
+                                    if (master) {
+                                      setContainerMappingChoices((prev) => ({
+                                        ...prev,
+                                        [idx]: { masterItemId: master.id, itemName: master.name, remember: true },
+                                      }));
+                                    }
                                   }
+                                }}
+                                className="w-full rounded border border-slate-300 bg-white px-2 py-1 font-semibold text-slate-900"
+                              >
+                                <option value="__NEW__">+ Keep / Create Exact: {m.rawItemName}</option>
+                                {m.matchedMasterItemId && !m.alternatives.some((a) => a.id === m.matchedMasterItemId) && (
+                                  <option value={m.matchedMasterItemId}>✓ {m.matchedMasterItemName}</option>
+                                )}
+                                {m.alternatives.map((alt) => (
+                                  <option key={alt.id} value={alt.id}>
+                                    {alt.name} ({alt.score}% • {alt.unit})
+                                  </option>
+                                ))}
+                                {inventoryItems.slice(0, 60).map((it) => (
+                                  <option key={it.id} value={it.id}>
+                                    {it.name} ({it.unit})
+                                  </option>
+                                ))}
+                              </select>
+                            ) : (
+                              <input
+                                type="text"
+                                value={choice.itemName}
+                                onChange={(e) =>
+                                  setContainerMappingChoices((prev) => ({
+                                    ...prev,
+                                    [idx]: { masterItemId: null, itemName: e.target.value, remember: false },
+                                  }))
                                 }
-                              }}
-                              className="w-full rounded border border-slate-300 bg-white px-2 py-1 font-semibold text-slate-900"
-                            >
-                              <option value="__NEW__">+ Keep / Create Exact: {m.rawItemName}</option>
-                              {m.matchedMasterItemId && !m.alternatives.some((a) => a.id === m.matchedMasterItemId) && (
-                                <option value={m.matchedMasterItemId}>✓ {m.matchedMasterItemName}</option>
-                              )}
-                              {m.alternatives.map((alt) => (
-                                <option key={alt.id} value={alt.id}>
-                                  {alt.name} ({alt.score}% • {alt.unit})
-                                </option>
-                              ))}
-                              {inventoryItems.slice(0, 60).map((it) => (
-                                <option key={it.id} value={it.id}>
-                                  {it.name} ({it.unit})
-                                </option>
-                              ))}
-                            </select>
+                                className="w-full rounded border border-amber-300 bg-amber-50/40 px-2 py-1 font-semibold text-slate-900"
+                              />
+                            )}
                           </div>
                           <div className="lg:col-span-1 text-right">
                             <label className="inline-flex items-center gap-1 text-[10px] text-slate-700 cursor-pointer" title="Remember mapping for future bills">
                               <input
                                 type="checkbox"
                                 checked={choice.remember}
-                                disabled={!choice.masterItemId}
+                                disabled={!containerMasterAutoMap || !choice.masterItemId}
                                 onChange={(e) =>
                                   setContainerMappingChoices((prev) => ({
                                     ...prev,
