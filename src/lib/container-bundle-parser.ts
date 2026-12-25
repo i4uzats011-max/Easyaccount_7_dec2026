@@ -911,13 +911,19 @@ export function buildContainerBundleDraft(params: {
         : boe?.totalAssessableValueInr
           ? Number((boe.totalAssessableValueInr * share).toFixed(2))
           : basicInr;
-      const itemDuty =
-        hsnMatch && (hsnMatch.bcdAmount > 0 || hsnMatch.swsAmount > 0 || hsnMatch.caidcAmount > 0)
-          ? Number((hsnMatch.bcdAmount + hsnMatch.swsAmount + hsnMatch.caidcAmount).toFixed(2))
-          : boe
-            ? Number(((boe.bcdInr + boe.swsInr + boe.caidcOrOtherDutyInr) * share).toFixed(2))
-            : Number((allocAv * 0.11).toFixed(2));
-      const igstRate = hsnMatch?.igstRate || 18;
+      const hasExplicitBoe =
+        Boolean(hsnMatch) &&
+        ((hsnMatch!.bcdAmount || 0) > 0 ||
+          (hsnMatch!.swsAmount || 0) > 0 ||
+          (hsnMatch!.caidcAmount || 0) > 0 ||
+          (hsnMatch!.igstAmount || 0) > 0 ||
+          (hsnMatch!.totalDutyInr || 0) > 0);
+      const itemDuty = hasExplicitBoe
+        ? Number(((hsnMatch!.bcdAmount || 0) + (hsnMatch!.swsAmount || 0) + (hsnMatch!.caidcAmount || 0)).toFixed(2))
+        : boe
+          ? Number(((boe.bcdInr + boe.swsInr + boe.caidcOrOtherDutyInr) * share).toFixed(2))
+          : Number((allocAv * 0.11).toFixed(2));
+      const igstRate = hsnMatch?.igstRate ?? 18;
       const allocIgst =
         hsnMatch?.igstAmount ||
         (boe?.igstInr
@@ -939,7 +945,9 @@ export function buildContainerBundleDraft(params: {
         assessableValueInr: allocAv,
         bcdAmountInr: hsnMatch?.bcdAmount || 0,
         swsAmountInr: hsnMatch?.swsAmount || 0,
-        customDutyPct: hsnMatch?.bcdRate || 10,
+        caidcAmountInr: hsnMatch?.caidcAmount || 0,
+        hasExplicitBoeDuties: hasExplicitBoe,
+        customDutyPct: hsnMatch?.bcdRate ?? 10,
         gstRate: igstRate,
         gstAmountInr: allocIgst,
         godownName: "Main Location",
@@ -967,6 +975,8 @@ export function buildContainerBundleDraft(params: {
         assessableValueInr: basicInr,
         bcdAmountInr: h.bcdAmount,
         swsAmountInr: h.swsAmount,
+        caidcAmountInr: h.caidcAmount || 0,
+        hasExplicitBoeDuties: true,
         customDutyPct: h.bcdRate || 10,
         gstRate: h.igstRate || 18,
         gstAmountInr:

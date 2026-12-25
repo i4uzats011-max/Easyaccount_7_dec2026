@@ -24,6 +24,7 @@ import type { ContainerBundleDraft } from "@/lib/container-bundle-parser";
 import type { SemanticItemMappingResult } from "@/lib/item-semantic-mapper";
 import {
   buildNicBoeEwayBillJson,
+  computeDefaultBoeLineTaxableAmounts,
   ICD_PORT_DIRECTORY,
   ICD_ROUTE_DISTANCE_KM,
   KNOWN_BOE_TRANSPORTERS,
@@ -42,6 +43,7 @@ interface EditableEwayRow {
   bcdRate: number;
   bcdAmountInr: number;
   swsAmountInr: number;
+  caidcAmountInr: number;
   taxableAmount: number;
   igstRate: number;
   matchedMasterId: string | null;
@@ -237,23 +239,11 @@ export function UtilitiesPanel({
     const routeDist = ICD_ROUTE_DISTANCE_KM[`${resolvedFromPin}->${toPin}`];
     setTransDistanceKm(String(routeDist || parsedDraft.distanceKm || b?.transDistance || 169));
 
-    const baseTotalAv = parsedDraft.totalAssessableInr || parsedDraft.totalBasicInr || 0;
-    const baseNonCreditDuty =
-      (parsedDraft.bcdInr || 0) + (parsedDraft.swsInr || 0) + (parsedDraft.caidcOrOtherDutyInr || 0);
-    const expectedSum = Number((baseTotalAv + baseNonCreditDuty).toFixed(2));
-    const rawLineBases = parsedDraft.lines.map((l) => {
-      const lineAv = l.assessableValueInr || l.basicAmountInr || 0;
-      const share = baseTotalAv > 0 ? lineAv / baseTotalAv : 1 / Math.max(1, parsedDraft.lines.length);
-      const explicitDuty = (l.bcdAmountInr || 0) + (l.swsAmountInr || 0);
-      const lineDuty = explicitDuty > 0 ? explicitDuty : Number((baseNonCreditDuty * share).toFixed(2));
-      return lineAv + lineDuty;
-    });
-    const rawBaseSum = rawLineBases.reduce((s, x) => s + x, 0);
-    const rowScale = expectedSum > 0 && rawBaseSum > 0 && Math.abs(expectedSum - rawBaseSum) > 0.5 ? expectedSum / rawBaseSum : 1;
+    const defaultLineTaxables = computeDefaultBoeLineTaxableAmounts(parsedDraft);
 
     const mappedRows: EditableEwayRow[] = parsedDraft.lines.map((l, idx) => {
       const m = mappings[idx];
-      const defaultLineTax = Number((rawLineBases[idx] * rowScale).toFixed(2));
+      const defaultLineTax = defaultLineTaxables[idx] ?? 0;
       const taxable = b?.itemList?.[idx]?.taxableAmount ?? defaultLineTax;
       const rawBoeDesc = (parsedDraft.rawBoeDescriptions?.[idx] || l.itemName || "").trim();
       const autoName = (m?.matchedMasterItemName || l.itemName || "").trim();
@@ -269,6 +259,7 @@ export function UtilitiesPanel({
         bcdRate: Number(l.customDutyPct || 0),
         bcdAmountInr: Number(Number(l.bcdAmountInr || 0).toFixed(2)),
         swsAmountInr: Number(Number(l.swsAmountInr || 0).toFixed(2)),
+        caidcAmountInr: Number(Number(l.caidcAmountInr || 0).toFixed(2)),
         taxableAmount: Number(Number(taxable).toFixed(2)),
         igstRate: Number(l.gstRate || 18),
         matchedMasterId: m?.matchedMasterItemId || null,
@@ -549,17 +540,19 @@ export function UtilitiesPanel({
       "BCD %",
       "BCD Amount (INR)",
       "SWS Amount (INR)",
-      "Taxable Value (AV+BCD+SWS)",
+      "CAIDC Amount (INR)",
+      "Taxable Value (AV+BCD+SWS+CAIDC)",
       "IGST %",
       "Calculated IGST (Taxable * Rate%)",
     ];
-    let sumAv = 0, sumBcd = 0, sumSws = 0, sumTax = 0, sumIgst = 0;
+    let sumAv = 0, sumBcd = 0, sumSws = 0, sumCaidc = 0, sumTax = 0, sumIgst = 0;
     const csvRows = [headers.map(esc).join(",")];
     for (const r of rows) {
       const calcIgst = Number(((r.taxableAmount * r.igstRate) / 100).toFixed(2));
       sumAv += r.assessableValueInr;
       sumBcd += r.bcdAmountInr;
       sumSws += r.swsAmountInr;
+      sumCaidc += r.caidcAmountInr;
       sumTax += r.taxableAmount;
       sumIgst += calcIgst;
       csvRows.push(
@@ -574,6 +567,7 @@ export function UtilitiesPanel({
           r.bcdRate,
           r.bcdAmountInr.toFixed(2),
           r.swsAmountInr.toFixed(2),
+          r.caidcAmountInr.toFixed(2),
           r.taxableAmount.toFixed(2),
           r.igstRate,
           calcIgst.toFixed(2),
@@ -594,6 +588,7 @@ export function UtilitiesPanel({
         "",
         sumBcd.toFixed(2),
         sumSws.toFixed(2),
+        sumCaidc.toFixed(2),
         sumTax.toFixed(2),
         "",
         sumIgst.toFixed(2),
@@ -1443,6 +1438,7 @@ export function UtilitiesPanel({
                               />
                               <div className="text-[9px] font-mono text-slate-500 text-right">
                                 AV {fmtInr(r.assessableValueInr)} + BCD {fmtInr(r.bcdAmountInr)} + SWS {fmtInr(r.swsAmountInr)}
+                                {r.caidcAmountInr > 0 ? ` + CAIDC ${fmtInr(r.caidcAmountInr)}` : ""}
                               </div>
                             </td>
                             <td className="py-2 px-2">
@@ -1458,8 +1454,23 @@ export function UtilitiesPanel({
                                 className="w-full rounded border border-slate-300 px-2 py-1 font-mono text-right"
                               />
                             </td>
-                            <td className="py-2 px-2 text-right font-mono font-bold text-[#4c3cce]">
-                              ₹{fmtInr(Number(((r.taxableAmount * r.igstRate) / 100).toFixed(2)))}
+                            <td className="py-2 px-2 text-right">
+                              <div className="font-mono font-bold text-[#4c3cce]">
+                                ₹{fmtInr(Number(((r.taxableAmount * r.igstRate) / 100).toFixed(2)))}
+                              </div>
+                              <div className="text-[9px] font-mono text-emerald-700">
+                                Rev: ₹
+                                {r.igstRate > 0
+                                  ? fmtInr(
+                                      Number(
+                                        (
+                                          (Number(((r.taxableAmount * r.igstRate) / 100).toFixed(2)) * 100) /
+                                          r.igstRate
+                                        ).toFixed(2)
+                                      )
+                                    )
+                                  : fmtInr(r.taxableAmount)}
+                              </div>
                             </td>
                           </tr>
                         ))}

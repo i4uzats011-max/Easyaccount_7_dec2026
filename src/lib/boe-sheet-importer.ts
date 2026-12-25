@@ -22,6 +22,8 @@ export interface NormalizedSheetLine {
   assessableValueInr: number;
   bcdAmountInr: number;
   swsAmountInr: number;
+  caidcAmountInr?: number;
+  hasExplicitBoeDuties?: boolean;
   customDutyPct: number;
   gstRate: number;
   gstAmountInr: number;

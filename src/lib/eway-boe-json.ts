@@ -196,6 +196,35 @@ function splitConsigneeAddress(addr: string): { addr1: string; addr2: string; pl
 }
 
 /**
+ * Computes exact per-item Customs Taxable Value (`Assessable + BCD + SWS + CAIDC`).
+ * Preserves exact item-wise Part-III BOE duties untouched (including legitimate 0% BCD items),
+ * only scaling residual header duties across lines that have NO explicit Part-III breakdown.
+ */
+export function computeDefaultBoeLineTaxableAmounts(draft: ContainerBundleDraft): number[] {
+  const totalAv = draft.totalAssessableInr || draft.totalBasicInr || 0;
+  const nonCreditableTotal = (draft.bcdInr || 0) + (draft.swsInr || 0) + (draft.caidcOrOtherDutyInr || 0);
+  const rawBases = draft.lines.map((l) => {
+    const lineAv = l.assessableValueInr || l.basicAmountInr || 0;
+    const share = totalAv > 0 ? lineAv / totalAv : 1 / Math.max(1, draft.lines.length);
+    const explicitDuty = (l.bcdAmountInr || 0) + (l.swsAmountInr || 0) + (l.caidcAmountInr || 0);
+    const hasExplicit = Boolean(l.hasExplicitBoeDuties) || explicitDuty > 0;
+    const lineDuty = hasExplicit ? explicitDuty : Number((nonCreditableTotal * share).toFixed(2));
+    return { val: lineAv + lineDuty, hasExplicit };
+  });
+
+  const explicitCount = rawBases.filter((r) => r.hasExplicit).length;
+  const expectedTotalTaxable = Number((totalAv + nonCreditableTotal).toFixed(2));
+  const rawBaseSum = rawBases.reduce((s, r) => s + r.val, 0);
+
+  // Only scale uniformly if NONE of the lines carry per-item Part-III BOE duty records
+  if (explicitCount === 0 && expectedTotalTaxable > 0 && rawBaseSum > 0 && Math.abs(expectedTotalTaxable - rawBaseSum) > 0.5) {
+    const scaleFactor = expectedTotalTaxable / rawBaseSum;
+    return rawBases.map((r) => Number((r.val * scaleFactor).toFixed(2)));
+  }
+  return rawBases.map((r) => Number(r.val.toFixed(2)));
+}
+
+/**
  * Generates an official NIC E-Way Bill Portal bulk import JSON (`version: "1.0.0621"`)
  * matching UTRAKSHI OVERSEAS / INFINITY `EWAY_BILL.json` structure strictly:
  * - Item taxableAmount = Assessable Value + BCD + SWS + CAIDC (Customs GST valuation base)
@@ -247,26 +276,11 @@ export function buildNicBoeEwayBillJson(params: {
   const fromAddr1 = (draft.portHeaderAddress || portMeta.addr1).slice(0, 120);
   const fromPlace = (draft.portPlace || portMeta.place).slice(0, 50);
 
-  const totalAv = draft.totalAssessableInr || draft.totalBasicInr || 0;
-  const nonCreditableTotal = (draft.bcdInr || 0) + (draft.swsInr || 0) + (draft.caidcOrOtherDutyInr || 0);
-
-  const rawItemBases = draft.lines.map((l) => {
-    const lineAv = l.assessableValueInr || l.basicAmountInr || 0;
-    const share = totalAv > 0 ? lineAv / totalAv : 1 / Math.max(1, draft.lines.length);
-    const explicitDuty = (l.bcdAmountInr || 0) + (l.swsAmountInr || 0);
-    const lineDuty = explicitDuty > 0 ? explicitDuty : Number((nonCreditableTotal * share).toFixed(2));
-    return lineAv + lineDuty;
-  });
-  const expectedTotalTaxable = Number((totalAv + nonCreditableTotal).toFixed(2));
-  const rawBaseSum = rawItemBases.reduce((s, v) => s + v, 0);
-  const scaleFactor =
-    expectedTotalTaxable > 0 && rawBaseSum > 0 && Math.abs(expectedTotalTaxable - rawBaseSum) > 0.5
-      ? expectedTotalTaxable / rawBaseSum
-      : 1;
+  const lineTaxableBases = computeDefaultBoeLineTaxableAmounts(draft);
 
   const itemList: NicEwayBillItem[] = draft.lines.map((l, idx) => {
     const custom = itemNamesAndDescs?.[idx];
-    const defaultTaxable = Number((rawItemBases[idx] * scaleFactor).toFixed(2));
+    const defaultTaxable = lineTaxableBases[idx] ?? 0;
 
     const prodName = (custom?.productName || l.itemName || "IMPORTED GOODS").trim().slice(0, 100);
     const prodDesc = (custom?.productDesc || draft.rawBoeDescriptions?.[idx] || l.itemName || prodName).trim().slice(0, 100);
