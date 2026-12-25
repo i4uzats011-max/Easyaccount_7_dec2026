@@ -5,12 +5,7 @@
 set -euo pipefail
 
 APP_DIR="/var/www/myaccount-erp-v2"
-BACKUP_DIR="/var/backups/myaccount-postgres"
-RETENTION_DAYS=30
-TS="$(date +%Y%m%d_%H%M%S)"
-
-mkdir -p "${BACKUP_DIR}"
-mkdir -p "${APP_DIR}/storage/uploads"
+MODE="${1:-run}"
 
 if [ -f "${APP_DIR}/.env.local" ]; then
   set -a
@@ -18,6 +13,14 @@ if [ -f "${APP_DIR}/.env.local" ]; then
   source "${APP_DIR}/.env.local"
   set +a
 fi
+
+BACKUP_DIR="${VPS_BACKUP_DIR:-/var/backups/myaccount-postgres}"
+STORAGE_DIR="${VPS_STORAGE_DIR:-${APP_DIR}/storage/uploads}"
+RETENTION_DAYS=30
+TS="$(date +%Y%m%d_%H%M%S)"
+
+mkdir -p "${BACKUP_DIR}"
+mkdir -p "${STORAGE_DIR}"
 
 if [ -z "${DATABASE_URL:-}" ]; then
   echo "ERROR: DATABASE_URL (Primary VPS Postgres) is missing in ${APP_DIR}/.env.local" >&2
@@ -31,6 +34,21 @@ fi
 PSQL_BIN="/usr/lib/postgresql/18/bin/psql"
 if [ ! -x "${PSQL_BIN}" ]; then
   PSQL_BIN="$(command -v psql)"
+fi
+
+if [ "${MODE}" = "--check-connection" ]; then
+  echo "Checking Primary VPS DB via DATABASE_URL..."
+  "${PSQL_BIN}" "${DATABASE_URL}" -Atc "SELECT 'PRIMARY_OK:' || current_database();"
+  if [ -n "${BACKUP_DATABASE_URL:-}" ]; then
+    BACKUP_DIRECT_URL="${BACKUP_DATABASE_URL/-pooler./.}"
+    echo "Checking Neon Sync Target via BACKUP_DATABASE_URL..."
+    "${PSQL_BIN}" "${BACKUP_DIRECT_URL}" -Atc "SELECT 'NEON_BACKUP_OK:' || current_database();"
+  else
+    echo "BACKUP_DATABASE_URL_NOT_SET"
+  fi
+  echo "STORAGE_DIR=${STORAGE_DIR}"
+  echo "BACKUP_DIR=${BACKUP_DIR}"
+  exit 0
 fi
 
 DUMP_FILE="${BACKUP_DIR}/myaccount_${TS}.dump"

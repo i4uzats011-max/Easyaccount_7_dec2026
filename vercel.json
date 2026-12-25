@@ -1,5 +1,9 @@
 {
   "$schema": "https://openapi.vercel.sh/vercel.json",
+  "framework": null,
+  "installCommand": "true",
+  "buildCommand": "mkdir -p .vercel_proxy && printf proxy > .vercel_proxy/_keep",
+  "outputDirectory": ".vercel_proxy",
   "rewrites": [
     {
       "source": "/(.*)",

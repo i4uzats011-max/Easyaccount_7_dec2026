@@ -38,7 +38,9 @@ module.exports = {
         ...fileEnv,
         NODE_ENV: "production",
         PORT: "3001",
-        VPS_STORAGE_DIR: "/var/www/myaccount-erp-v2/storage/uploads",
+        VPS_STORAGE_DIR: fileEnv.VPS_STORAGE_DIR || "/var/www/myaccount-erp-v2/storage/uploads",
+        VPS_BACKUP_DIR: fileEnv.VPS_BACKUP_DIR || "/var/backups/myaccount-postgres",
+        VPS_HOST_LABEL: fileEnv.VPS_HOST_LABEL || "Hostinger VPS Local Vault",
         OLLAMA_BASE_URL: fileEnv.OLLAMA_BASE_URL || "http://127.0.0.1:11434",
         OLLAMA_MODEL: fileEnv.OLLAMA_MODEL || "myaccount-ca-gemma",
         OLLAMA_FALLBACK_MODELS:

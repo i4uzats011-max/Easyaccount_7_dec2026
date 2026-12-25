@@ -2,7 +2,16 @@ import { NextResponse, connection } from "next/server";
 import { sql } from "drizzle-orm";
 import { db } from "@/db";
 import { listAiGatewayModels } from "@/lib/ai";
-import { getProviderOAuthConfig } from "@/lib/byos";
+import { getProviderOAuthConfig, getVpsStorageRoot } from "@/lib/byos";
+
+function extractSafeHost(rawUrl: string | undefined): string | null {
+  if (!rawUrl) return null;
+  try {
+    return new URL(rawUrl).hostname || null;
+  } catch {
+    return null;
+  }
+}
 
 export async function GET() {
   await connection();
@@ -28,11 +37,31 @@ export async function GET() {
   }));
 
   const ollamaModels = ai.models.filter((m) => m.provider === "ollama").map((m) => m.id);
+  const primaryDbHost = extractSafeHost(process.env.DATABASE_URL);
+  const isLocalVpsDb =
+    primaryDbHost === "127.0.0.1" || primaryDbHost === "localhost" || primaryDbHost === "::1";
+  const backupDbHost = extractSafeHost(process.env.BACKUP_DATABASE_URL);
 
   return NextResponse.json({
     ok: dbOk,
     services: {
-      postgres: { ok: dbOk, db: dbName },
+      postgres: {
+        ok: dbOk,
+        db: dbName,
+        mode: isLocalVpsDb ? "VPS_LOCAL" : "REMOTE_CLOUD",
+        host: primaryDbHost,
+      },
+      vpsStorage: {
+        configured: Boolean(process.env.VPS_STORAGE_DIR),
+        storageDir: getVpsStorageRoot(),
+        backupDir: process.env.VPS_BACKUP_DIR ?? "/var/backups/myaccount-postgres",
+        hostLabel: process.env.VPS_HOST_LABEL ?? "VPS Server Local Vault",
+      },
+      neonBackupSync: {
+        configured: Boolean(process.env.BACKUP_DATABASE_URL),
+        targetHost: backupDbHost,
+        schedule: process.env.NIGHTLY_NEON_SYNC_CRON || "30 18 * * * (00:00 IST)",
+      },
       ollama: {
         configured: Boolean(process.env.OLLAMA_BASE_URL || ai.ollamaOk),
         ok: ai.ollamaOk,
