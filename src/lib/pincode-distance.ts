@@ -3,6 +3,7 @@ import {
   computeEwayValidityDays,
   getLocalPinCoordHint,
   haversineKm,
+  indianPincodeToState,
   isValidIndianPincode,
   normalizePincode,
 } from "./pincode-utils";
@@ -24,6 +25,10 @@ export interface PinDistanceResult {
   odcValidityDays: number;
   fromPlace: string;
   toPlace: string;
+  fromStateCode?: number;
+  fromStateName?: string;
+  toStateCode?: number;
+  toStateName?: string;
   source: "SAME_PINCODE" | "OSRM_ROAD" | "HAVERSINE_PIN" | "PIN_PREFIX_FALLBACK";
   calculatedAt: string;
   error?: string;
@@ -194,6 +199,9 @@ export async function calculatePinToPinDistance(
     resolvePinLocation(toPin, options?.bypassCache),
   ]);
 
+  const fromPinState = indianPincodeToState(fromPin);
+  const toPinState = indianPincodeToState(toPin);
+
   if (fromPin === toPin) {
     const sameResult: PinDistanceResult = {
       ok: true,
@@ -204,6 +212,10 @@ export async function calculatePinToPinDistance(
       odcValidityDays: 1,
       fromPlace: fromLoc?.label || `PIN ${fromPin}`,
       toPlace: toLoc?.label || `PIN ${toPin}`,
+      fromStateCode: fromPinState?.stateCode,
+      fromStateName: fromPinState?.stateName,
+      toStateCode: toPinState?.stateCode,
+      toStateName: toPinState?.stateName,
       source: "SAME_PINCODE",
       calculatedAt: nowIso,
     };
@@ -257,6 +269,10 @@ export async function calculatePinToPinDistance(
     odcValidityDays: computeEwayValidityDays(distanceKm, true),
     fromPlace: fromLoc.label,
     toPlace: toLoc.label,
+    fromStateCode: fromPinState?.stateCode,
+    fromStateName: fromPinState?.stateName,
+    toStateCode: toPinState?.stateCode,
+    toStateName: toPinState?.stateName,
     source,
     calculatedAt: nowIso,
   };

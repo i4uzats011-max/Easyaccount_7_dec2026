@@ -77,6 +77,7 @@ import {
   computeEwayValidityDays,
   estimateLocalPinDistanceKm,
   extractPincodeFromText,
+  indianPincodeToState,
   isValidIndianPincode,
   normalizePincode,
 } from "@/lib/pincode-utils";
@@ -1268,6 +1269,8 @@ export function SalesInvoiceStudio({
   const [dispatchFromState, setDispatchFromState] = useState("");
   const [dispatchFromPincode, setDispatchFromPincode] = useState("");
   const [dispatchFromPhone, setDispatchFromPhone] = useState("");
+  const [syncDispatchWithReg, setSyncDispatchWithReg] = useState(true);
+  const [syncShipWithReg, setSyncShipWithReg] = useState(true);
   const [billCustomFields, setBillCustomFields] = useState<Array<{ id: string; label: string; value: string }>>([]);
   const [dispatchCustomFields, setDispatchCustomFields] = useState<Array<{ id: string; label: string; value: string }>>([]);
   const [shipToCustomFields, setShipToCustomFields] = useState<Array<{ id: string; label: string; value: string }>>([]);
@@ -2817,21 +2820,28 @@ export function SalesInvoiceStudio({
     });
     const partyPin = normalizePincode(p.pincode || extractPincodeFromText(p.address));
     setPartyPincode(partyPin);
-    if (!isSales && !dispatchFromName.trim()) {
+    const derivedPinState = indianPincodeToState(partyPin)?.stateName || p.state || "";
+    if (!p.state && derivedPinState) setBuyerState(derivedPinState);
+    if (!isSales && syncDispatchWithReg) {
       setDispatchFromName(p.name);
       setDispatchFromGstin(p.gstin || "");
       setDispatchFromAddress(p.address || "");
-      setDispatchFromState(p.state || "");
+      setDispatchFromState(derivedPinState);
       setDispatchFromPincode(partyPin);
       setDispatchFromPhone(p.phone || "");
+    } else if (isSales && syncShipWithReg) {
+      setConsigneeName(p.name);
+      setConsigneeGstin(p.gstin || "");
+      setConsigneeAddress(p.address || "");
+      setConsigneeState(derivedPinState);
+      setConsigneePincode(partyPin);
+      setConsigneePhone(p.phone || "");
     }
     if (isValidIndianPincode(partyPin)) {
-      if (isSales) {
-        if (!showShipTo || !extractPincodeFromText(consigneeAddress)) {
-          setToPincode((prev) => prev || partyPin);
-        }
-      } else {
-        setFromPincode((prev) => prev || partyPin);
+      if (isSales && syncShipWithReg) {
+        setToPincode(partyPin);
+      } else if (!isSales && syncDispatchWithReg) {
+        setFromPincode(partyPin);
       }
     }
     // Keep user-entered payment terms N/A unless party explicitly has non-default custom terms > 0
@@ -4195,11 +4205,14 @@ export function SalesInvoiceStudio({
     if (d.exporterAddress) setBuyerAddress(d.exporterAddress);
 
     // Populate Dispatch From (Container / BL / Origin) & Ship To (Importer Consignee)
-    if (d.exporterAddress || d.containerNo || d.blNo) {
+    if (d.exporterAddress || d.containerNo || d.blNo || d.fromPincode) {
       setShowDispatchFrom(true);
+      setSyncDispatchWithReg(false);
       setDispatchFromName(matchedParty?.name || supNorm);
-      if (d.exporterAddress) setDispatchFromAddress(d.exporterAddress);
-      if (d.countryOfOrigin) setDispatchFromState(d.countryOfOrigin);
+      if (d.portHeaderAddress || d.exporterAddress) setDispatchFromAddress(d.portHeaderAddress || d.exporterAddress || "");
+      const dispPinSt = indianPincodeToState(d.fromPincode)?.stateName;
+      if (dispPinSt || d.countryOfOrigin) setDispatchFromState(dispPinSt || d.countryOfOrigin || "");
+      if (d.fromPincode) setDispatchFromPincode(d.fromPincode);
       const dispExtra: Array<{ id: string; label: string; value: string }> = [];
       const dcTag = (d.invoiceNo || d.boeOrShippingBillNo || "imp").replace(/[^A-Za-z0-9]/g, "");
       if (d.containerNo) dispExtra.push({ id: `dc_${dcTag}_1`, label: "Container No.", value: d.containerNo });
@@ -4208,12 +4221,16 @@ export function SalesInvoiceStudio({
       if (d.challanNo) dispExtra.push({ id: `dc_${dcTag}_4`, label: "Customs Challan", value: d.challanNo });
       setDispatchCustomFields(dispExtra);
     }
-    if (d.consigneeName || d.consigneeAddress) {
+    if (d.consigneeName || d.consigneeAddress || d.toPincode) {
       setShowShipTo(true);
       if (d.consigneeName) setConsigneeName(d.consigneeName);
       if (d.consigneeAddress) setConsigneeAddress(d.consigneeAddress);
       if (d.consigneeGstin) setConsigneeGstin(d.consigneeGstin);
-      if (d.toPincode) setConsigneePincode(d.toPincode);
+      if (d.toPincode) {
+        setConsigneePincode(d.toPincode);
+        const shipPinSt = indianPincodeToState(d.toPincode)?.stateName;
+        if (shipPinSt) setConsigneeState(shipPinSt);
+      }
     }
     if (d.fromPincode) setFromPincode(d.fromPincode);
     if (d.toPincode) setToPincode(d.toPincode);
@@ -6336,14 +6353,16 @@ export function SalesInvoiceStudio({
                       onChange={(e) => {
                         const val = e.target.value;
                         setConsigneeAddress(val);
+                        setSyncShipWithReg(false);
                         const pin = extractPincodeFromText(val);
                         if (isValidIndianPincode(pin)) {
                           setConsigneePincode(pin);
-                          if (isSales) setToPincode(pin);
-                          else setFromPincode(pin);
+                          const st = indianPincodeToState(pin)?.stateName;
+                          if (st) setConsigneeState(st);
+                          setToPincode(pin);
                         }
                       }}
-                      placeholder="Registered Delivery Address"
+                      placeholder="Ship To / Delivery Address"
                       className="sm:col-span-2 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs"
                     />
                     <input
@@ -6352,7 +6371,12 @@ export function SalesInvoiceStudio({
                       onChange={(e) => {
                         const pin = normalizePincode(e.target.value);
                         setConsigneePincode(pin);
-                        if (isValidIndianPincode(pin)) setToPincode(pin);
+                        setSyncShipWithReg(false);
+                        if (isValidIndianPincode(pin)) {
+                          const st = indianPincodeToState(pin)?.stateName;
+                          if (st) setConsigneeState(st);
+                          setToPincode(pin);
+                        }
                       }}
                       placeholder="Ship PIN (6-digit)"
                       className="rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-mono"
@@ -6363,13 +6387,19 @@ export function SalesInvoiceStudio({
                   <div className="mt-1 grid grid-cols-1 sm:grid-cols-3 gap-2 rounded-lg border border-indigo-200 bg-indigo-50/40 p-2">
                     <input
                       value={dispatchFromName}
-                      onChange={(e) => setDispatchFromName(e.target.value)}
+                      onChange={(e) => {
+                        setDispatchFromName(e.target.value);
+                        setSyncDispatchWithReg(false);
+                      }}
                       placeholder="Dispatch From Warehouse / Party"
                       className="rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs"
                     />
                     <input
                       value={dispatchFromGstin}
-                      onChange={(e) => setDispatchFromGstin(e.target.value.toUpperCase())}
+                      onChange={(e) => {
+                        setDispatchFromGstin(e.target.value.toUpperCase());
+                        setSyncDispatchWithReg(false);
+                      }}
                       placeholder="Dispatch GSTIN (Optional)"
                       className="rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-mono uppercase"
                     />
@@ -6384,13 +6414,16 @@ export function SalesInvoiceStudio({
                       onChange={(e) => {
                         const val = e.target.value;
                         setDispatchFromAddress(val);
+                        setSyncDispatchWithReg(false);
                         const pin = extractPincodeFromText(val);
                         if (isValidIndianPincode(pin)) {
                           setDispatchFromPincode(pin);
+                          const st = indianPincodeToState(pin)?.stateName;
+                          if (st) setDispatchFromState(st);
                           setFromPincode(pin);
                         }
                       }}
-                      placeholder="Dispatch Registered Address"
+                      placeholder="Dispatch Address"
                       className="sm:col-span-2 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs"
                     />
                     <input
@@ -6399,7 +6432,12 @@ export function SalesInvoiceStudio({
                       onChange={(e) => {
                         const pin = normalizePincode(e.target.value);
                         setDispatchFromPincode(pin);
-                        if (isValidIndianPincode(pin)) setFromPincode(pin);
+                        setSyncDispatchWithReg(false);
+                        if (isValidIndianPincode(pin)) {
+                          const st = indianPincodeToState(pin)?.stateName;
+                          if (st) setDispatchFromState(st);
+                          setFromPincode(pin);
+                        }
                       }}
                       placeholder="Dispatch PIN (6-digit)"
                       className="rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-mono"
@@ -12404,10 +12442,25 @@ export function SalesInvoiceStudio({
                         const val = e.target.value;
                         setBuyerAddress(val);
                         const pin = extractPincodeFromText(val);
+                        const pinSt = isValidIndianPincode(pin) ? indianPincodeToState(pin)?.stateName || "" : "";
                         if (isValidIndianPincode(pin)) {
                           setPartyPincode(pin);
-                          if (isSales) setToPincode(pin);
-                          else setFromPincode(pin);
+                          if (pinSt) setBuyerState(pinSt);
+                        }
+                        if (isSales && syncShipWithReg) {
+                          setConsigneeAddress(val);
+                          if (isValidIndianPincode(pin)) {
+                            setConsigneePincode(pin);
+                            setToPincode(pin);
+                            if (pinSt) setConsigneeState(pinSt);
+                          }
+                        } else if (!isSales && syncDispatchWithReg) {
+                          setDispatchFromAddress(val);
+                          if (isValidIndianPincode(pin)) {
+                            setDispatchFromPincode(pin);
+                            setFromPincode(pin);
+                            if (pinSt) setDispatchFromState(pinSt);
+                          }
                         }
                       }}
                       placeholder="Full Registered Street, Building, City Address..."
@@ -12418,12 +12471,17 @@ export function SalesInvoiceStudio({
                     <label className="block font-semibold text-slate-600 mb-0.5">State / Place of Supply</label>
                     <input
                       value={buyerState}
-                      onChange={(e) => setBuyerState(e.target.value)}
+                      onChange={(e) => {
+                        const st = e.target.value;
+                        setBuyerState(st);
+                        if (isSales && syncShipWithReg) setConsigneeState(st);
+                        else if (!isSales && syncDispatchWithReg) setDispatchFromState(st);
+                      }}
                       className="w-full rounded border border-slate-300 bg-white px-2.5 py-1.5 text-slate-900"
                     />
                   </div>
                   <div>
-                    <label className="block font-semibold text-slate-600 mb-0.5">Pincode (6-digit)</label>
+                    <label className="block font-semibold text-slate-600 mb-0.5">Pincode (6-digit → Auto State)</label>
                     <input
                       value={partyPincode}
                       maxLength={6}
@@ -12431,8 +12489,19 @@ export function SalesInvoiceStudio({
                         const pin = normalizePincode(e.target.value);
                         setPartyPincode(pin);
                         if (isValidIndianPincode(pin)) {
-                          if (isSales) setToPincode(pin);
-                          else setFromPincode(pin);
+                          const pinSt = indianPincodeToState(pin)?.stateName || "";
+                          if (pinSt) setBuyerState(pinSt);
+                          if (isSales) {
+                            if (syncShipWithReg) {
+                              setConsigneePincode(pin);
+                              setToPincode(pin);
+                              if (pinSt) setConsigneeState(pinSt);
+                            }
+                          } else if (syncDispatchWithReg) {
+                            setDispatchFromPincode(pin);
+                            setFromPincode(pin);
+                            if (pinSt) setDispatchFromState(pinSt);
+                          }
                         }
                       }}
                       placeholder="e.g. 110001"
@@ -12504,8 +12573,11 @@ export function SalesInvoiceStudio({
                           setDispatchFromGstin(isSales ? currentEntity?.gstin || "" : partyGstin || "");
                           setDispatchFromAddress(isSales ? currentEntity?.address || "" : buyerAddress || "");
                           setDispatchFromState(isSales ? (GST_STATE_NAMES[ownState] || currentEntity?.state_code || "") : buyerState || "");
-                          setDispatchFromPincode(isSales ? currentEntity?.pincode || fromPincode : partyPincode || fromPincode);
+                          const copyPin = isSales ? currentEntity?.pincode || fromPincode : partyPincode || fromPincode;
+                          setDispatchFromPincode(copyPin);
+                          if (isValidIndianPincode(copyPin)) setFromPincode(copyPin);
                           setDispatchFromPhone(isSales ? "" : partyPhone || "");
+                          setSyncDispatchWithReg(true);
                           setShowDispatchFrom(true);
                         }}
                         className="rounded border border-slate-300 bg-white px-1.5 py-0.5 text-[10px] font-semibold text-slate-700 hover:bg-indigo-50"
@@ -12548,23 +12620,27 @@ export function SalesInvoiceStudio({
                       onChange={(e) => {
                         const val = e.target.value;
                         setDispatchFromAddress(val);
+                        setSyncDispatchWithReg(false);
                         setShowDispatchFrom(true);
                         const pin = extractPincodeFromText(val);
                         if (isValidIndianPincode(pin)) {
                           setDispatchFromPincode(pin);
+                          const pinSt = indianPincodeToState(pin)?.stateName;
+                          if (pinSt) setDispatchFromState(pinSt);
                           setFromPincode(pin);
                         }
                       }}
-                      placeholder="Dispatch From Registered Address..."
+                      placeholder="Dispatch From Warehouse / Port Address..."
                       className="col-span-2 rounded border border-slate-300 bg-white px-2 py-1"
                     />
                     <input
                       value={dispatchFromState}
                       onChange={(e) => {
                         setDispatchFromState(e.target.value);
+                        setSyncDispatchWithReg(false);
                         setShowDispatchFrom(true);
                       }}
-                      placeholder="State"
+                      placeholder="State (Auto from PIN)"
                       className="rounded border border-slate-300 bg-white px-2 py-1"
                     />
                     <input
@@ -12573,8 +12649,13 @@ export function SalesInvoiceStudio({
                       onChange={(e) => {
                         const pin = normalizePincode(e.target.value);
                         setDispatchFromPincode(pin);
+                        setSyncDispatchWithReg(false);
                         setShowDispatchFrom(true);
-                        if (isValidIndianPincode(pin)) setFromPincode(pin);
+                        if (isValidIndianPincode(pin)) {
+                          const pinSt = indianPincodeToState(pin)?.stateName;
+                          if (pinSt) setDispatchFromState(pinSt);
+                          setFromPincode(pin);
+                        }
                       }}
                       placeholder="Pincode (6-digit)"
                       className="rounded border border-slate-300 bg-white px-2 py-1 font-mono"
@@ -12630,8 +12711,11 @@ export function SalesInvoiceStudio({
                           setConsigneeGstin(isSales ? partyGstin || "" : currentEntity?.gstin || "");
                           setConsigneeAddress(isSales ? buyerAddress || "" : currentEntity?.address || "");
                           setConsigneeState(isSales ? buyerState || "" : (GST_STATE_NAMES[ownState] || currentEntity?.state_code || ""));
-                          setConsigneePincode(isSales ? partyPincode || toPincode : currentEntity?.pincode || toPincode);
+                          const copyPin = isSales ? partyPincode || toPincode : currentEntity?.pincode || toPincode;
+                          setConsigneePincode(copyPin);
+                          if (isValidIndianPincode(copyPin)) setToPincode(copyPin);
                           setConsigneePhone(isSales ? partyPhone || "" : "");
+                          setSyncShipWithReg(true);
                           setShowShipTo(true);
                         }}
                         className="rounded border border-slate-300 bg-white px-1.5 py-0.5 text-[10px] font-semibold text-slate-700 hover:bg-indigo-50"
@@ -12674,23 +12758,27 @@ export function SalesInvoiceStudio({
                       onChange={(e) => {
                         const val = e.target.value;
                         setConsigneeAddress(val);
+                        setSyncShipWithReg(false);
                         setShowShipTo(true);
                         const pin = extractPincodeFromText(val);
                         if (isValidIndianPincode(pin)) {
                           setConsigneePincode(pin);
+                          const pinSt = indianPincodeToState(pin)?.stateName;
+                          if (pinSt) setConsigneeState(pinSt);
                           setToPincode(pin);
                         }
                       }}
-                      placeholder={buyerAddress || "Delivery / Registered Address..."}
+                      placeholder={buyerAddress || "Delivery / Warehouse Address..."}
                       className="col-span-2 rounded border border-slate-300 bg-white px-2 py-1"
                     />
                     <input
                       value={consigneeState}
                       onChange={(e) => {
                         setConsigneeState(e.target.value);
+                        setSyncShipWithReg(false);
                         setShowShipTo(true);
                       }}
-                      placeholder="State"
+                      placeholder="State (Auto from PIN)"
                       className="rounded border border-slate-300 bg-white px-2 py-1"
                     />
                     <input
@@ -12699,8 +12787,13 @@ export function SalesInvoiceStudio({
                       onChange={(e) => {
                         const pin = normalizePincode(e.target.value);
                         setConsigneePincode(pin);
+                        setSyncShipWithReg(false);
                         setShowShipTo(true);
-                        if (isValidIndianPincode(pin)) setToPincode(pin);
+                        if (isValidIndianPincode(pin)) {
+                          const pinSt = indianPincodeToState(pin)?.stateName;
+                          if (pinSt) setConsigneeState(pinSt);
+                          setToPincode(pin);
+                        }
                       }}
                       placeholder="Pincode (6-digit)"
                       className="rounded border border-slate-300 bg-white px-2 py-1 font-mono"

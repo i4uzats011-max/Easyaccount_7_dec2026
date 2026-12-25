@@ -1,11 +1,13 @@
 import { NextResponse, connection } from "next/server";
-import { requireSessionUser } from "@/lib/auth/server";
 import { calculatePinToPinDistance } from "@/lib/pincode-distance";
 
+/**
+ * Stateless Indian Pincode-to-State & Distance Calculator:
+ * Used by both signed-in ERP invoicing and the public Homepage BOE E-Way JSON utility.
+ * Reads zero tenant/database data and strictly validates 6-digit Indian PIN inputs.
+ */
 export async function GET(request: Request) {
   await connection();
-  const user = await requireSessionUser();
-  if (!user) return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
 
   const url = new URL(request.url);
   const fromPincode = url.searchParams.get("fromPincode") ?? url.searchParams.get("fromPin") ?? "";
@@ -22,9 +24,6 @@ export async function GET(request: Request) {
 }
 
 export async function POST(request: Request) {
-  const user = await requireSessionUser();
-  if (!user) return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
-
   const body = (await request.json().catch(() => null)) as Record<string, unknown> | null;
   if (!body) return NextResponse.json({ error: "Invalid JSON body" }, { status: 400 });
 

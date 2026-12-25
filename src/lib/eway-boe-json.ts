@@ -1,4 +1,4 @@
-import { extractPincodeFromText, normalizePincode } from "./pincode-utils";
+import { estimateLocalPinDistanceKm, extractPincodeFromText, indianPincodeToState, normalizePincode } from "./pincode-utils";
 import type { ContainerBundleDraft } from "./container-bundle-parser";
 
 export interface NicEwayBillItem {
@@ -242,6 +242,15 @@ export function buildNicBoeEwayBillJson(params: {
     taxableAmount?: number;
     igstRate?: number;
   }>;
+  transTypeOverride?: 1 | 2 | 3 | 4;
+  fromTrdNameOverride?: string;
+  fromGstinOverride?: string;
+  fromAddr1Override?: string;
+  fromAddr2Override?: string;
+  fromPlaceOverride?: string;
+  fromPincodeOverride?: string;
+  fromStateCodeOverride?: number;
+  actualFromStateCodeOverride?: number;
   userGstinOverride?: string;
   entityNameOverride?: string;
   entityAddressOverride?: string;
@@ -249,6 +258,8 @@ export function buildNicBoeEwayBillJson(params: {
   entityAddr2Override?: string;
   entityPlaceOverride?: string;
   entityPincodeOverride?: string;
+  toStateCodeOverride?: number;
+  actualToStateCodeOverride?: number;
   transMode?: number;
   transporterName?: string;
   transporterId?: string;
@@ -269,13 +280,20 @@ export function buildNicBoeEwayBillJson(params: {
   const splitAddr = splitConsigneeAddress(rawConsAddr);
   const toPinStr = normalizePincode(params.entityPincodeOverride || draft.toPincode || extractPincodeFromText(rawConsAddr) || "");
   const toPinInt = Number(toPinStr) || 110042;
-  const toState = gstinToStateCodeInt(toGstin, 7);
+  const toPinState = indianPincodeToState(String(toPinInt));
+  const toState = params.toStateCodeOverride || gstinToStateCodeInt(toGstin, toPinState?.stateCode ?? 7);
+  const actualToState = params.actualToStateCodeOverride || toPinState?.stateCode || toState;
 
-  const fromPinInt = Number(normalizePincode(draft.fromPincode || "")) || portMeta.pincode;
+  const fromPinStr = normalizePincode(params.fromPincodeOverride || draft.fromPincode || "");
+  const fromPinInt = Number(fromPinStr) || portMeta.pincode;
+  const fromPinState = indianPincodeToState(String(fromPinInt));
+  const actualFromState = params.actualFromStateCodeOverride || fromPinState?.stateCode || portMeta.stateCode;
   const routeKey = `${fromPinInt}->${toPinInt}`;
-  const defaultRouteDist = ICD_ROUTE_DISTANCE_KM[routeKey] || 169;
-  const fromAddr1 = (draft.portHeaderAddress || portMeta.addr1).slice(0, 120);
-  const fromPlace = (draft.portPlace || portMeta.place).slice(0, 50);
+  const defaultRouteDist =
+    ICD_ROUTE_DISTANCE_KM[routeKey] || estimateLocalPinDistanceKm(String(fromPinInt), String(toPinInt)) || 169;
+  const fromAddr1 = (params.fromAddr1Override || draft.portHeaderAddress || portMeta.addr1).slice(0, 120);
+  const fromAddr2 = (params.fromAddr2Override ?? "0").trim() || "0";
+  const fromPlace = (params.fromPlaceOverride || draft.portPlace || portMeta.place).slice(0, 50);
 
   const lineTaxableBases = computeDefaultBoeLineTaxableAmounts(draft);
 
@@ -348,23 +366,29 @@ export function buildNicBoeEwayBillJson(params: {
         docType: "BOE",
         docNo: (draft.boeOrShippingBillNo || draft.invoiceNo || "").trim(),
         docDate: docDateDmy,
-        transType: 1,
-        fromGstin: "URP",
-        fromTrdName: (draft.partyName || "OVERSEAS SUPPLIER").trim().slice(0, 100),
+        transType:
+          params.transTypeOverride && [1, 2, 3, 4].includes(params.transTypeOverride)
+            ? params.transTypeOverride
+            : actualToState !== toState
+              ? 2
+              : 1,
+        fromGstin: (params.fromGstinOverride || "URP").trim().toUpperCase(),
+        fromTrdName: (params.fromTrdNameOverride || draft.partyName || "OVERSEAS SUPPLIER").trim().slice(0, 100),
         fromAddr1: fromAddr1,
-        fromAddr2: "0",
+        fromAddr2: fromAddr2,
         fromPlace,
         fromPincode: fromPinInt,
         fromStateCode: 99,
-        actualFromStateCode: portMeta.stateCode,
+        ...(params.fromStateCodeOverride ? { fromStateCode: params.fromStateCodeOverride } : {}),
+        actualFromStateCode: actualFromState,
         toGstin,
         toTrdName: toTrdName || "IMPORTER COMPANY",
-        toAddr1: (params.entityAddr1Override ?? splitAddr.addr1) || "Registered Office",
-        toAddr2: (params.entityAddr2Override ?? splitAddr.addr2) || "0",
-        toPlace: (params.entityPlaceOverride ?? splitAddr.place) || "NEW DELHI",
+        toAddr1: (params.entityAddr1Override || splitAddr.addr1 || "Registered Office").trim(),
+        toAddr2: (params.entityAddr2Override || splitAddr.addr2 || "0").trim() || "0",
+        toPlace: (params.entityPlaceOverride || splitAddr.place || "NEW DELHI").trim(),
         toPincode: toPinInt,
         toStateCode: toState,
-        actualToStateCode: toState,
+        actualToStateCode: actualToState,
         totalValue,
         cgstValue: 0,
         sgstValue: 0,
@@ -374,7 +398,12 @@ export function buildNicBoeEwayBillJson(params: {
         OthValue: othValue,
         totInvValue,
         transMode: Number(params.transMode) || 1,
-        transDistance: Number(params.transDistanceKm ?? draft.distanceKm) || defaultRouteDist,
+        transDistance:
+          Number(params.transDistanceKm) > 0
+            ? Math.round(Number(params.transDistanceKm))
+            : Number(draft.distanceKm) > 0
+              ? Math.round(Number(draft.distanceKm))
+              : defaultRouteDist,
         transporterName: (params.transporterName ?? "").trim(),
         transporterId: (params.transporterId ?? "").trim().toUpperCase(),
         transDocNo: (params.transDocNo ?? "").trim() || "0",
@@ -394,6 +423,8 @@ export function validateNicBoeEwayJson(payload: NicEwayBillPayload): {
 } {
   const b = payload.billLists?.[0];
   if (!b) return { ok: false, checks: [{ label: "Bill Data", ok: false, detail: "No bill entry present" }] };
+  const fromPinState = indianPincodeToState(String(b.fromPincode));
+  const toPinState = indianPincodeToState(String(b.toPincode));
   const checks = [
     {
       label: "Importer GSTIN (15-char)",
@@ -406,14 +437,23 @@ export function validateNicBoeEwayJson(payload: NicEwayBillPayload): {
       detail: `${b.docType} ${b.docNo || "Missing"} dt ${b.docDate}`,
     },
     {
-      label: "Foreign From State Code = 99 & Valid Port PIN",
-      ok: b.fromStateCode === 99 && /^\d{6}$/.test(String(b.fromPincode)),
-      detail: `fromState=99, actualState=${b.actualFromStateCode}, PIN=${b.fromPincode}`,
+      label: "Dispatch PIN -> Actual From State & Distance",
+      ok:
+        /^[1-9]\d{5}$/.test(String(b.fromPincode)) &&
+        b.actualFromStateCode >= 1 &&
+        (!fromPinState || fromPinState.stateCode === b.actualFromStateCode) &&
+        b.transDistance > 0,
+      detail: `fromState=${b.fromStateCode}, actualFrom=${b.actualFromStateCode} (${fromPinState?.stateName || "Port"}), PIN=${b.fromPincode}, ${b.transDistance} km`,
     },
     {
-      label: "Importer To PIN & State Code",
-      ok: /^\d{6}$/.test(String(b.toPincode)) && b.toStateCode >= 1,
-      detail: `PIN=${b.toPincode}, State=${b.toStateCode}`,
+      label: "Ship-To PIN -> State Code & Transaction Mode",
+      ok:
+        /^[1-9]\d{5}$/.test(String(b.toPincode)) &&
+        b.toStateCode >= 1 &&
+        b.actualToStateCode >= 1 &&
+        (!toPinState || toPinState.stateCode === b.actualToStateCode) &&
+        (b.actualToStateCode === b.toStateCode || [2, 4].includes(b.transType)),
+      detail: `PIN=${b.toPincode}, BillState=${b.toStateCode}, ShipState=${b.actualToStateCode} (${toPinState?.stateName || ""}), transType=${b.transType}`,
     },
     {
       label: "All Items Have 4-8 Digit HSN + Name + BOE Desc",

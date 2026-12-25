@@ -19,6 +19,128 @@ export function isValidIndianPincode(raw?: string | number | null): boolean {
   return /^[1-9][0-9]{5}$/.test(clean);
 }
 
+export interface PincodeStateInfo {
+  stateCode: number;
+  gstCode: string;
+  stateName: string;
+}
+
+const GST_STATE_MAP: Record<number, string> = {
+  1: "Jammu & Kashmir",
+  2: "Himachal Pradesh",
+  3: "Punjab",
+  4: "Chandigarh",
+  5: "Uttarakhand",
+  6: "Haryana",
+  7: "Delhi",
+  8: "Rajasthan",
+  9: "Uttar Pradesh",
+  10: "Bihar",
+  11: "Sikkim",
+  12: "Arunachal Pradesh",
+  13: "Nagaland",
+  14: "Manipur",
+  15: "Mizoram",
+  16: "Tripura",
+  17: "Meghalaya",
+  18: "Assam",
+  19: "West Bengal",
+  20: "Jharkhand",
+  21: "Odisha",
+  22: "Chhattisgarh",
+  23: "Madhya Pradesh",
+  24: "Gujarat",
+  26: "Dadra & Nagar Haveli and Daman & Diu",
+  27: "Maharashtra",
+  29: "Karnataka",
+  30: "Goa",
+  31: "Lakshadweep",
+  32: "Kerala",
+  33: "Tamil Nadu",
+  34: "Puducherry",
+  35: "Andaman & Nicobar Islands",
+  36: "Telangana",
+  37: "Andhra Pradesh",
+  38: "Ladakh",
+};
+
+function buildStateInfo(stateCode: number): PincodeStateInfo | null {
+  const name = GST_STATE_MAP[stateCode];
+  if (!name) return null;
+  return {
+    stateCode,
+    gstCode: String(stateCode).padStart(2, "0"),
+    stateName: name,
+  };
+}
+
+/**
+ * Derives exact Indian GST State Code (01-38) and official State Name from any valid 6-digit Indian PIN code.
+ */
+export function indianPincodeToState(rawPin?: string | number | null): PincodeStateInfo | null {
+  const pin = normalizePincode(rawPin);
+  if (!isValidIndianPincode(pin)) return null;
+  const p3 = Number(pin.slice(0, 3));
+  const p2 = Number(pin.slice(0, 2));
+
+  // Specific 3-digit / range UT & split-state postal zones
+  if (p3 === 160) return buildStateInfo(4); // Chandigarh
+  if (p3 === 194) return buildStateInfo(38); // Ladakh
+  if (p3 === 246 || p3 === 248 || p3 === 249 || p3 === 262 || p3 === 263 || pin.startsWith("2447")) {
+    return buildStateInfo(5); // Uttarakhand
+  }
+  if (
+    /^3962[1234]\d$/.test(pin) ||
+    /^39619[123]$/.test(pin) ||
+    /^362520$/.test(pin)
+  ) {
+    return buildStateInfo(26); // Daman & Diu / Dadra & Nagar Haveli
+  }
+  if (p3 === 403) return buildStateInfo(30); // Goa
+  if (p3 === 605 || pin === "533464" || pin === "673310") return buildStateInfo(34); // Puducherry / Yanam / Mahe
+  if (pin.startsWith("68255")) return buildStateInfo(31); // Lakshadweep
+  if (p3 === 737) return buildStateInfo(11); // Sikkim
+  if (p3 === 744) return buildStateInfo(35); // Andaman & Nicobar
+  if (p3 >= 790 && p3 <= 792) return buildStateInfo(12); // Arunachal Pradesh
+  if (p3 === 793 || p3 === 794) return buildStateInfo(17); // Meghalaya
+  if (p3 === 795) return buildStateInfo(14); // Manipur
+  if (p3 === 796) return buildStateInfo(15); // Mizoram
+  if (p3 === 797 || p3 === 798) return buildStateInfo(13); // Nagaland
+  if (p3 === 799) return buildStateInfo(16); // Tripura
+  if (
+    (p3 >= 814 && p3 <= 816) ||
+    p3 === 822 ||
+    (p3 >= 825 && p3 <= 829) ||
+    (p3 >= 831 && p3 <= 835)
+  ) {
+    return buildStateInfo(20); // Jharkhand
+  }
+
+  // Standard 2-digit postal zones
+  if (p2 === 11) return buildStateInfo(7); // Delhi
+  if (p2 === 12 || p2 === 13) return buildStateInfo(6); // Haryana
+  if (p2 >= 14 && p2 <= 16) return buildStateInfo(3); // Punjab
+  if (p2 === 17) return buildStateInfo(2); // Himachal Pradesh
+  if (p2 === 18 || p2 === 19) return buildStateInfo(1); // Jammu & Kashmir
+  if (p2 >= 20 && p2 <= 28) return buildStateInfo(9); // Uttar Pradesh
+  if (p2 >= 30 && p2 <= 34) return buildStateInfo(8); // Rajasthan
+  if (p2 >= 36 && p2 <= 39) return buildStateInfo(24); // Gujarat
+  if (p2 >= 40 && p2 <= 44) return buildStateInfo(27); // Maharashtra
+  if (p2 >= 45 && p2 <= 48) return buildStateInfo(23); // Madhya Pradesh
+  if (p2 === 49) return buildStateInfo(22); // Chhattisgarh
+  if (p2 === 50) return buildStateInfo(36); // Telangana
+  if (p2 >= 51 && p2 <= 53) return buildStateInfo(37); // Andhra Pradesh
+  if (p2 >= 56 && p2 <= 59) return buildStateInfo(29); // Karnataka
+  if (p2 >= 60 && p2 <= 64) return buildStateInfo(33); // Tamil Nadu
+  if (p2 >= 67 && p2 <= 69) return buildStateInfo(32); // Kerala
+  if (p2 >= 70 && p2 <= 74) return buildStateInfo(19); // West Bengal
+  if (p2 >= 75 && p2 <= 77) return buildStateInfo(21); // Odisha
+  if (p2 === 78) return buildStateInfo(18); // Assam
+  if (p2 >= 80 && p2 <= 85) return buildStateInfo(10); // Bihar
+
+  return null;
+}
+
 export function extractPincodeFromText(text?: string | null): string {
   if (!text) return "";
   const m = String(text).match(/\b([1-9][0-9]{5})\b/);
@@ -215,6 +337,12 @@ export function getLocalPinCoordHint(pin: string): PinCoordHint | null {
   const clean = normalizePincode(pin);
   if (!isValidIndianPincode(clean)) return null;
   return PIN_3_PREFIX_COORDS[clean.slice(0, 3)] ?? PIN_2_REGION_COORDS[clean.slice(0, 2)] ?? null;
+}
+
+export function extractCityFromPinHint(pin: string): string {
+  const hint = getLocalPinCoordHint(pin);
+  if (!hint?.label) return "";
+  return hint.label.split(",")[0].split("/")[0].trim().toUpperCase();
 }
 
 /**

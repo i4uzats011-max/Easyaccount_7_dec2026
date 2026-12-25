@@ -1,6 +1,6 @@
 "use client";
 
-import { useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import {
   AlertTriangle,
   ArrowRight,
@@ -31,6 +31,14 @@ import {
   validateNicBoeEwayJson,
   type NicEwayBillPayload,
 } from "@/lib/eway-boe-json";
+import { GST_STATE_CODES } from "@/lib/gstin-utils";
+import {
+  computeEwayValidityDays,
+  estimateLocalPinDistanceKm,
+  extractCityFromPinHint,
+  indianPincodeToState,
+  isValidIndianPincode,
+} from "@/lib/pincode-utils";
 
 interface EditableEwayRow {
   itemNo: number;
@@ -109,22 +117,40 @@ export function UtilitiesPanel({
   const [showRawJson, setShowRawJson] = useState(true);
   const [taxManuallyEdited, setTaxManuallyEdited] = useState(false);
 
-  // Seller / Foreign Exporter + Customs Port Profile (From)
+  // NIC Transaction Sub-Type (1=Regular, 2=BillTo-ShipTo, 3=BillFrom-DispatchFrom, 4=Combination of 2&3)
+  const [transType, setTransType] = useState<1 | 2 | 3 | 4>(1);
+  const [shipSameAsReg, setShipSameAsReg] = useState(true);
+
+  // Seller / Foreign Exporter + Customs Port Dispatch Profile (From)
   const [docNo, setDocNo] = useState("");
   const [docDateIso, setDocDateIso] = useState("");
   const [portCode, setPortCode] = useState("INCML6");
   const [fromAddr1, setFromAddr1] = useState(ICD_PORT_DIRECTORY.INCML6.addr1);
+  const [fromAddr2, setFromAddr2] = useState("0");
   const [fromPlace, setFromPlace] = useState(ICD_PORT_DIRECTORY.INCML6.place);
   const [fromPincode, setFromPincode] = useState(String(ICD_PORT_DIRECTORY.INCML6.pincode));
+  const [fromStateCode, setFromStateCode] = useState<number>(99);
+  const [actualFromStateCode, setActualFromStateCode] = useState<number>(ICD_PORT_DIRECTORY.INCML6.stateCode);
   const [supplierName, setSupplierName] = useState("");
+  const [fromGstin, setFromGstin] = useState("URP");
 
-  // Purchaser / Importer Profile (To)
+  // Purchaser Registered Party Profile (Bill To) — separate from Ship To!
   const [userGstin, setUserGstin] = useState("");
   const [consigneeName, setConsigneeName] = useState("");
+  const [regAddr1, setRegAddr1] = useState("");
+  const [regAddr2, setRegAddr2] = useState("");
+  const [regPlace, setRegPlace] = useState("NEW DELHI");
+  const [regPincode, setRegPincode] = useState("");
+  const [toStateCode, setToStateCode] = useState<number>(7);
+
+  // Actual Ship To / Delivery Warehouse Address (where goods are dispatched to)
   const [consigneeAddr1, setConsigneeAddr1] = useState("");
   const [consigneeAddr2, setConsigneeAddr2] = useState("");
-  const [consigneePlace, setConsigneePlace] = useState("");
+  const [consigneePlace, setConsigneePlace] = useState("NEW DELHI");
   const [consigneePincode, setConsigneePincode] = useState("");
+  const [actualToStateCode, setActualToStateCode] = useState<number>(7);
+
+  const [routePlaceInfo, setRoutePlaceInfo] = useState<{ fromPlace: string; toPlace: string; source: string } | null>(null);
 
   // Transport & Missing Dispatch Fields (often absent in BOE / Packing List PDFs)
   const [transMode, setTransMode] = useState<number>(1);
@@ -155,10 +181,16 @@ export function UtilitiesPanel({
   function readSavedPublicProfile(): Partial<{
     userGstin: string;
     consigneeName: string;
+    regAddr1: string;
+    regAddr2: string;
+    regPlace: string;
+    regPincode: string;
+    shipSameAsReg: boolean;
     consigneeAddr1: string;
     consigneeAddr2: string;
     consigneePlace: string;
     consigneePincode: string;
+    transType: 1 | 2 | 3 | 4;
     transporterName: string;
     transporterId: string;
     vehicleNo: string;
@@ -180,16 +212,22 @@ export function UtilitiesPanel({
         JSON.stringify({
           userGstin,
           consigneeName,
+          regAddr1,
+          regAddr2,
+          regPlace,
+          regPincode,
+          shipSameAsReg,
           consigneeAddr1,
           consigneeAddr2,
           consigneePlace,
           consigneePincode,
+          transType,
           transporterName,
           transporterId,
           vehicleNo,
         })
       );
-      notifyOk("Saved Purchaser & Transporter profile locally in browser for fast next BOE ✓");
+      notifyOk("Saved Purchaser Registered Office, Ship-To & Transporter profile locally ✓");
     } catch {
       notifyErr("Could not save profile to local browser storage");
     }
@@ -214,30 +252,64 @@ export function UtilitiesPanel({
     setTransDocDateIso(parsedDraft.postingDate || parsedDraft.boeOrShippingBillDate || "");
     setPortCode(pk);
     setFromAddr1(b?.fromAddr1 || parsedDraft.portHeaderAddress || portMeta.addr1);
+    setFromAddr2(b?.fromAddr2 || "0");
     setFromPlace(b?.fromPlace || parsedDraft.portPlace || portMeta.place);
     const resolvedFromPin = String(b?.fromPincode || parsedDraft.fromPincode || portMeta.pincode);
     setFromPincode(resolvedFromPin);
+    setFromStateCode(b?.fromStateCode || 99);
+    const fromPinSt = indianPincodeToState(resolvedFromPin);
+    setActualFromStateCode(b?.actualFromStateCode || fromPinSt?.stateCode || portMeta.stateCode);
+    setFromGstin(b?.fromGstin || "URP");
     setSupplierName(parsedDraft.partyName || b?.fromTrdName || "");
 
     const gst = (parsedDraft.consigneeGstin || currentEntity?.gstin || b?.userGstin || saved.userGstin || "").toUpperCase();
     const toName = parsedDraft.consigneeName || currentEntity?.name || b?.toTrdName || saved.consigneeName || "";
-    const toPin = String(
-      parsedDraft.toPincode || currentEntity?.pincode || (b?.toPincode && b.toPincode !== 110042 ? b.toPincode : "") || saved.consigneePincode || b?.toPincode || ""
+    const resolvedRegPin = String(
+      parsedDraft.toPincode || currentEntity?.pincode || saved.regPincode || (b?.toPincode && b.toPincode !== 110042 ? b.toPincode : "") || b?.toPincode || ""
     );
+    const resolvedRegAddr1 = b?.toAddr1 || saved.regAddr1 || parsedDraft.consigneeAddress || currentEntity?.address || "";
+    const resolvedRegAddr2 = b?.toAddr2 && b.toAddr2 !== "0" ? b.toAddr2 : saved.regAddr2 || "";
+    const resolvedRegPlace = b?.toPlace || saved.regPlace || extractCityFromPinHint(resolvedRegPin) || "NEW DELHI";
+
+    const gstStNum = /^[0-9]{2}/.test(gst) ? Number(gst.slice(0, 2)) : 0;
+    const regPinSt = indianPincodeToState(resolvedRegPin);
+    const derivedBillState = gstStNum >= 1 && gstStNum <= 38 ? gstStNum : regPinSt?.stateCode ?? 7;
+
+    const useSameShip = saved.shipSameAsReg !== undefined ? Boolean(saved.shipSameAsReg) : true;
+    const shipPin = useSameShip ? resolvedRegPin : saved.consigneePincode || resolvedRegPin;
+    const shipPinSt = indianPincodeToState(shipPin);
 
     setUserGstin(gst);
     setConsigneeName(toName);
-    setConsigneeAddr1(b?.toAddr1 || saved.consigneeAddr1 || parsedDraft.consigneeAddress || currentEntity?.address || "");
-    setConsigneeAddr2(b?.toAddr2 && b.toAddr2 !== "0" ? b.toAddr2 : saved.consigneeAddr2 || "");
-    setConsigneePlace(b?.toPlace || saved.consigneePlace || "NEW DELHI");
-    setConsigneePincode(toPin);
+    setRegAddr1(resolvedRegAddr1);
+    setRegAddr2(resolvedRegAddr2);
+    setRegPlace(resolvedRegPlace);
+    setRegPincode(resolvedRegPin);
+    setToStateCode(derivedBillState);
+
+    setShipSameAsReg(useSameShip);
+    setConsigneeAddr1(useSameShip ? resolvedRegAddr1 : saved.consigneeAddr1 || resolvedRegAddr1);
+    setConsigneeAddr2(useSameShip ? resolvedRegAddr2 : saved.consigneeAddr2 || resolvedRegAddr2);
+    setConsigneePlace(useSameShip ? resolvedRegPlace : saved.consigneePlace || extractCityFromPinHint(shipPin) || resolvedRegPlace);
+    setConsigneePincode(shipPin);
+    setActualToStateCode(shipPinSt?.stateCode || b?.actualToStateCode || derivedBillState);
+
+    const derivedTransType: 1 | 2 | 3 | 4 =
+      saved.transType && [1, 2, 3, 4].includes(saved.transType)
+        ? saved.transType
+        : !useSameShip || (shipPinSt?.stateCode && shipPinSt.stateCode !== derivedBillState)
+          ? 2
+          : ((b?.transType as 1 | 2 | 3 | 4) || 1);
+    setTransType(derivedTransType);
 
     if (saved.transporterName && !transporterName) setTransporterName(saved.transporterName);
     if (saved.transporterId && !transporterId) setTransporterId(saved.transporterId);
     if (saved.vehicleNo && !vehicleNo) setVehicleNo(saved.vehicleNo);
 
     setFineOthValue(String(parsedDraft.fineInr || 0));
-    const routeDist = ICD_ROUTE_DISTANCE_KM[`${resolvedFromPin}->${toPin}`];
+    const routeDist =
+      ICD_ROUTE_DISTANCE_KM[`${resolvedFromPin}->${shipPin}`] ||
+      estimateLocalPinDistanceKm(resolvedFromPin, shipPin);
     setTransDistanceKm(String(routeDist || parsedDraft.distanceKm || b?.transDistance || 169));
 
     const defaultLineTaxables = computeDefaultBoeLineTaxableAmounts(parsedDraft);
@@ -348,26 +420,138 @@ export function UtilitiesPanel({
       setFromPlace(meta.place);
       const nextPin = String(meta.pincode);
       setFromPincode(nextPin);
-      const known = ICD_ROUTE_DISTANCE_KM[`${nextPin}->${consigneePincode}`];
+      setActualFromStateCode(meta.stateCode);
+      const known =
+        ICD_ROUTE_DISTANCE_KM[`${nextPin}->${consigneePincode}`] ||
+        estimateLocalPinDistanceKm(nextPin, consigneePincode);
       if (known) setTransDistanceKm(String(known));
     }
   }
 
-  async function handleCalcDistance() {
+  function handleTransTypeChange(nextType: 1 | 2 | 3 | 4) {
+    setTransType(nextType);
+    if (nextType === 1 || nextType === 3) {
+      setShipSameAsReg(true);
+      setConsigneeAddr1(regAddr1);
+      setConsigneeAddr2(regAddr2);
+      setConsigneePlace(regPlace);
+      setConsigneePincode(regPincode);
+      const regSt = indianPincodeToState(regPincode);
+      if (regSt) setActualToStateCode(regSt.stateCode);
+    } else {
+      setShipSameAsReg(false);
+    }
+  }
+
+  function handleShipSameAsRegToggle(same: boolean) {
+    setShipSameAsReg(same);
+    if (same) {
+      setConsigneeAddr1(regAddr1);
+      setConsigneeAddr2(regAddr2);
+      setConsigneePlace(regPlace);
+      setConsigneePincode(regPincode);
+      const regSt = indianPincodeToState(regPincode);
+      setActualToStateCode(regSt?.stateCode || toStateCode);
+      setTransType((prev) => (prev === 4 ? 3 : 1));
+    } else {
+      setTransType((prev) => (prev === 3 ? 4 : 2));
+    }
+  }
+
+  function applyRegUpdate(patch: Partial<{ addr1: string; addr2: string; place: string; pincode: string }>) {
+    const nextAddr1 = patch.addr1 !== undefined ? patch.addr1 : regAddr1;
+    const nextAddr2 = patch.addr2 !== undefined ? patch.addr2 : regAddr2;
+    const nextPin = patch.pincode !== undefined ? patch.pincode : regPincode;
+    let nextPlace = patch.place !== undefined ? patch.place : regPlace;
+
+    if (patch.pincode !== undefined && isValidIndianPincode(nextPin)) {
+      const st = indianPincodeToState(nextPin);
+      if (st && !/^[0-9]{2}[A-Z]{5}/.test(userGstin)) {
+        setToStateCode(st.stateCode);
+      }
+      const hintCity = extractCityFromPinHint(nextPin);
+      if (hintCity && (!regPlace || regPlace === "NEW DELHI" || regPlace === extractCityFromPinHint(regPincode))) {
+        nextPlace = hintCity;
+      }
+    }
+
+    if (patch.addr1 !== undefined) setRegAddr1(nextAddr1);
+    if (patch.addr2 !== undefined) setRegAddr2(nextAddr2);
+    if (patch.pincode !== undefined) setRegPincode(nextPin);
+    if (patch.place !== undefined || nextPlace !== regPlace) setRegPlace(nextPlace);
+
+    if (shipSameAsReg) {
+      if (patch.addr1 !== undefined) setConsigneeAddr1(nextAddr1);
+      if (patch.addr2 !== undefined) setConsigneeAddr2(nextAddr2);
+      if (patch.pincode !== undefined) {
+        setConsigneePincode(nextPin);
+        const shipSt = indianPincodeToState(nextPin);
+        if (shipSt) setActualToStateCode(shipSt.stateCode);
+      }
+      if (patch.place !== undefined || nextPlace !== regPlace) setConsigneePlace(nextPlace);
+    }
+  }
+
+  function handleFromPincodeInput(raw: string) {
+    const fp = raw.replace(/\D/g, "").slice(0, 6);
+    setFromPincode(fp);
+    if (isValidIndianPincode(fp)) {
+      const st = indianPincodeToState(fp);
+      if (st) setActualFromStateCode(st.stateCode);
+      const hintCity = extractCityFromPinHint(fp);
+      if (hintCity && (!fromPlace || fromPlace === extractCityFromPinHint(fromPincode))) {
+        setFromPlace(hintCity);
+      }
+    }
+  }
+
+  function handleShipPincodeInput(raw: string) {
+    const tp = raw.replace(/\D/g, "").slice(0, 6);
+    setConsigneePincode(tp);
+    if (shipSameAsReg) setRegPincode(tp);
+    if (isValidIndianPincode(tp)) {
+      const st = indianPincodeToState(tp);
+      if (st) {
+        setActualToStateCode(st.stateCode);
+        if (shipSameAsReg && !/^[0-9]{2}[A-Z]{5}/.test(userGstin)) {
+          setToStateCode(st.stateCode);
+        }
+        if (st.stateCode !== toStateCode && transType === 1 && !shipSameAsReg) {
+          setTransType(2);
+        }
+      }
+      const hintCity = extractCityFromPinHint(tp);
+      if (hintCity && (!consigneePlace || consigneePlace === "NEW DELHI" || consigneePlace === extractCityFromPinHint(consigneePincode))) {
+        setConsigneePlace(hintCity);
+        if (shipSameAsReg) setRegPlace(hintCity);
+      }
+    }
+  }
+
+  async function handleCalcDistance(silent = false) {
     const fp = fromPincode.replace(/\D/g, "").slice(0, 6);
     const tp = consigneePincode.replace(/\D/g, "").slice(0, 6);
-    if (fp.length !== 6 || tp.length !== 6) {
-      notifyErr("Enter valid 6-digit Port PIN and Purchaser To PIN before calculating distance.");
+    if (!isValidIndianPincode(fp) || !isValidIndianPincode(tp)) {
+      if (!silent) {
+        notifyErr("Enter valid 6-digit Dispatch Port PIN and Ship-To Delivery PIN before calculating distance.");
+      }
       return;
     }
     const knownDist = ICD_ROUTE_DISTANCE_KM[`${fp}->${tp}`];
     if (knownDist) {
       setTransDistanceKm(String(knownDist));
-      notifyOk(`Applied verified ICD route distance ${fp} → ${tp}: ${knownDist} km ✓`);
+      setRoutePlaceInfo({
+        fromPlace: fromPlace || extractCityFromPinHint(fp) || `PIN ${fp}`,
+        toPlace: consigneePlace || extractCityFromPinHint(tp) || `PIN ${tp}`,
+        source: "NIC VERIFIED ROUTE",
+      });
+      if (!silent) notifyOk(`Applied verified ICD route distance ${fp} → ${tp}: ${knownDist} km ✓`);
       return;
     }
+    const instantEst = estimateLocalPinDistanceKm(fp, tp);
+    if (instantEst && !silent) setTransDistanceKm(String(instantEst));
     setDistanceBusy(true);
-    notifyErr(null);
+    if (!silent) notifyErr(null);
     try {
       const res = await fetch(
         `/api/gst/distance?fromPincode=${encodeURIComponent(fp)}&toPincode=${encodeURIComponent(tp)}`,
@@ -377,14 +561,43 @@ export function UtilitiesPanel({
       if (!res.ok) throw new Error(j.error || "Distance lookup failed");
       if (j.distanceKm > 0) {
         setTransDistanceKm(String(Math.round(j.distanceKm)));
-        notifyOk(`Updated road distance ${fp} → ${tp}: ${Math.round(j.distanceKm)} km ✓`);
+        setRoutePlaceInfo({
+          fromPlace: j.fromPlace || `PIN ${fp}`,
+          toPlace: j.toPlace || `PIN ${tp}`,
+          source: String(j.source || "OSRM_ROAD"),
+        });
+        if (j.fromStateCode) setActualFromStateCode(Number(j.fromStateCode));
+        if (j.toStateCode) setActualToStateCode(Number(j.toStateCode));
+        if (!silent) {
+          notifyOk(
+            `Updated road distance ${j.fromPlace || fp} → ${j.toPlace || tp}: ${Math.round(j.distanceKm)} km (Valid ${computeEwayValidityDays(Math.round(j.distanceKm))}d) ✓`
+          );
+        }
       }
     } catch (err) {
-      notifyErr(err instanceof Error ? err.message : "Could not calculate PIN distance");
+      if (instantEst) {
+        setTransDistanceKm(String(instantEst));
+      }
+      if (!silent) notifyErr(err instanceof Error ? err.message : "Could not calculate PIN distance");
     } finally {
       setDistanceBusy(false);
     }
   }
+
+  // Automatically derive Pin-to-Pin Road Distance asynchronously whenever Dispatch or Ship-To PIN changes
+  useEffect(() => {
+    if (!draft) return;
+    const fp = fromPincode.replace(/\D/g, "").slice(0, 6);
+    const tp = consigneePincode.replace(/\D/g, "").slice(0, 6);
+    if (!isValidIndianPincode(fp) || !isValidIndianPincode(tp)) return;
+
+    const known = ICD_ROUTE_DISTANCE_KM[`${fp}->${tp}`];
+    const timer = setTimeout(() => {
+      void handleCalcDistance(true);
+    }, known ? 30 : 450);
+    return () => clearTimeout(timer);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [fromPincode, consigneePincode]);
 
   const combinedConsigneeAddress = useMemo(
     () => [consigneeAddr1, consigneeAddr2, consigneePlace, consigneePincode].filter(Boolean).join(", "),
@@ -421,6 +634,15 @@ export function UtilitiesPanel({
         taxableAmount: r.taxableAmount,
         igstRate: r.igstRate,
       })),
+      transTypeOverride: transType,
+      fromTrdNameOverride: supplierName,
+      fromGstinOverride: fromGstin,
+      fromAddr1Override: fromAddr1,
+      fromAddr2Override: fromAddr2,
+      fromPlaceOverride: fromPlace,
+      fromPincodeOverride: fromPincode,
+      fromStateCodeOverride: fromStateCode,
+      actualFromStateCodeOverride: actualFromStateCode,
       userGstinOverride: userGstin,
       entityNameOverride: consigneeName,
       entityAddressOverride: combinedConsigneeAddress,
@@ -428,6 +650,8 @@ export function UtilitiesPanel({
       entityAddr2Override: consigneeAddr2,
       entityPlaceOverride: consigneePlace,
       entityPincodeOverride: consigneePincode,
+      toStateCodeOverride: toStateCode,
+      actualToStateCodeOverride: actualToStateCode,
       transMode,
       transporterName,
       transporterId,
@@ -442,9 +666,14 @@ export function UtilitiesPanel({
     draft,
     rows,
     portCode,
+    transType,
+    fromGstin,
     fromAddr1,
+    fromAddr2,
     fromPlace,
     fromPincode,
+    fromStateCode,
+    actualFromStateCode,
     consigneePincode,
     docNo,
     docDateIso,
@@ -455,6 +684,8 @@ export function UtilitiesPanel({
     consigneeAddr1,
     consigneeAddr2,
     consigneePlace,
+    toStateCode,
+    actualToStateCode,
     fineOthValue,
     transDistanceKm,
     transMode,
@@ -944,11 +1175,23 @@ export function UtilitiesPanel({
 
                   <div className="grid grid-cols-1 md:grid-cols-3 gap-3 text-xs">
                     <label className="space-y-1">
-                      <span className="font-bold text-slate-700">Purchaser / Importer GSTIN (15-Char)*</span>
+                      <span className="font-bold text-slate-700 flex items-center justify-between">
+                        <span>Purchaser / Importer GSTIN*</span>
+                        <span className="text-[10px] font-mono text-[#4c3cce]">
+                          Bill State: {String(toStateCode).padStart(2, "0")}
+                        </span>
+                      </span>
                       <input
                         value={userGstin}
                         placeholder="e.g. 07DPMPK5946D1ZM"
-                        onChange={(e) => setUserGstin(e.target.value.toUpperCase())}
+                        onChange={(e) => {
+                          const g = e.target.value.toUpperCase();
+                          setUserGstin(g);
+                          const gstSt = Number(g.slice(0, 2));
+                          if (/^[0-9]{2}/.test(g) && gstSt >= 1 && gstSt <= 38) {
+                            setToStateCode(gstSt);
+                          }
+                        }}
                         className="w-full rounded-lg border border-slate-300 px-3 py-2 font-mono font-bold uppercase"
                       />
                     </label>
@@ -962,16 +1205,18 @@ export function UtilitiesPanel({
                       />
                     </label>
                     <label className="space-y-1">
-                      <span className="font-bold text-slate-700">Purchaser Delivery PIN (toPincode)*</span>
+                      <span className="font-bold text-slate-700 flex items-center justify-between">
+                        <span>Ship-To Delivery PIN (toPincode)*</span>
+                        <span className="text-[10px] font-mono text-emerald-700">
+                          Ship State: {String(actualToStateCode).padStart(2, "0")} (
+                          {indianPincodeToState(consigneePincode)?.stateName || "Auto"})
+                        </span>
+                      </span>
                       <input
                         value={consigneePincode}
                         placeholder="e.g. 110042"
-                        onChange={(e) => {
-                          const tp = e.target.value.replace(/\D/g, "").slice(0, 6);
-                          setConsigneePincode(tp);
-                          const known = ICD_ROUTE_DISTANCE_KM[`${fromPincode}->${tp}`];
-                          if (known) setTransDistanceKm(String(known));
-                        }}
+                        maxLength={6}
+                        onChange={(e) => handleShipPincodeInput(e.target.value)}
                         className="w-full rounded-lg border border-slate-300 px-3 py-2 font-mono font-bold"
                       />
                     </label>
@@ -1019,11 +1264,11 @@ export function UtilitiesPanel({
                       </label>
                       <label className="space-y-1">
                         <span className="font-bold text-slate-700 flex items-center justify-between">
-                          <span>Dist (km)</span>
+                          <span>Dist (km) • {computeEwayValidityDays(Number(transDistanceKm) || 169, vehicleType === "O")}d Valid</span>
                           <button
                             type="button"
                             disabled={distanceBusy}
-                            onClick={() => void handleCalcDistance()}
+                            onClick={() => void handleCalcDistance(false)}
                             className="text-[10px] text-[#4c3cce] hover:underline"
                           >
                             {distanceBusy ? "..." : "Auto"}
@@ -1108,206 +1353,380 @@ export function UtilitiesPanel({
                 </div>
               )}
 
-              {/* TAB 2: Full Purchaser & Seller Profiles */}
+              {/* TAB 2: NIC E-Way Portal Style 4-Section Transaction Type, Registered Profile, Ship To & Dispatch From */}
               {workflowTab === "profiles" && (
-                <div className="grid grid-cols-1 lg:grid-cols-3 gap-4">
-                  {/* Seller / Exporter & Customs Port (From = URP, State = 99) */}
-                  <div className="bg-white border border-slate-200 rounded-xl p-4 space-y-2.5 text-xs">
-                    <div className="font-bold text-slate-900 flex items-center gap-1.5 border-b border-slate-100 pb-1.5">
-                      <MapPin className="h-4 w-4 text-[#4c3cce]" />
-                      Seller / Exporter &amp; Customs Port (From = URP / State 99)
+                <div className="space-y-4">
+                  {/* NIC Transaction Type Banner */}
+                  <div className="bg-white border border-indigo-200 rounded-xl p-3.5 flex flex-wrap items-center justify-between gap-3 text-xs">
+                    <div className="space-y-0.5">
+                      <div className="font-bold text-slate-900">
+                        NIC E-Way Bill Transaction Type (Auto-Sync Dispatch From / Ship To / Combine)
+                      </div>
+                      <div className="text-[11px] text-slate-600">
+                        Route: Dispatch PIN <strong className="font-mono">{fromPincode}</strong> ({indianPincodeToState(fromPincode)?.stateName || "Port"}) →
+                        Delivery PIN <strong className="font-mono">{consigneePincode || "—"}</strong> ({indianPincodeToState(consigneePincode)?.stateName || "—"}) •{" "}
+                        <strong className="text-[#4c3cce]">{transDistanceKm} km</strong> ({computeEwayValidityDays(Number(transDistanceKm) || 169, vehicleType === "O")}d Valid)
+                      </div>
                     </div>
-                    <div className="grid grid-cols-2 gap-2">
-                      <label className="space-y-0.5">
-                        <span className="text-[10px] font-semibold text-slate-500">BOE Doc No (docNo)</span>
+                    <select
+                      value={transType}
+                      onChange={(e) => handleTransTypeChange(Number(e.target.value) as 1 | 2 | 3 | 4)}
+                      className="rounded-lg border border-indigo-300 bg-indigo-50 px-3 py-1.5 font-bold text-[#4c3cce]"
+                    >
+                      <option value={1}>1 - Regular (Registered = Ship To)</option>
+                      <option value={2}>2 - Bill To - Ship To (Separate Delivery Address)</option>
+                      <option value={3}>3 - Bill From - Dispatch From (Port / Warehouse)</option>
+                      <option value={4}>4 - Combination of 2 &amp; 3 (Combine Both)</option>
+                    </select>
+                  </div>
+
+                  <div className="grid grid-cols-1 lg:grid-cols-3 gap-4">
+                    {/* Column 1: Bill From (Foreign Seller) + Dispatch From (Customs Port / Godown) */}
+                    <div className="bg-white border border-slate-200 rounded-xl p-4 space-y-2.5 text-xs">
+                      <div className="font-bold text-slate-900 flex items-center justify-between border-b border-slate-100 pb-1.5">
+                        <span className="inline-flex items-center gap-1.5">
+                          <MapPin className="h-4 w-4 text-[#4c3cce]" />
+                          Bill From &amp; Dispatch From (Origin)
+                        </span>
+                        <span className="rounded bg-slate-100 px-1.5 py-0.5 text-[10px] font-mono text-slate-700">
+                          BillState: {fromStateCode} | DispState: {String(actualFromStateCode).padStart(2, "0")}
+                        </span>
+                      </div>
+                      <div className="grid grid-cols-2 gap-2">
+                        <label className="space-y-0.5">
+                          <span className="text-[10px] font-semibold text-slate-500">BOE Doc No (docNo)</span>
+                          <input
+                            value={docNo}
+                            onChange={(e) => setDocNo(e.target.value)}
+                            className="w-full rounded-lg border border-slate-300 px-2.5 py-1.5 font-mono font-bold"
+                          />
+                        </label>
+                        <label className="space-y-0.5">
+                          <span className="text-[10px] font-semibold text-slate-500">BOE Date (ISO)</span>
+                          <input
+                            type="date"
+                            value={docDateIso}
+                            onChange={(e) => setDocDateIso(e.target.value)}
+                            className="w-full rounded-lg border border-slate-300 px-2 py-1.5 font-mono"
+                          />
+                        </label>
+                      </div>
+                      <label className="block space-y-0.5">
+                        <span className="text-[10px] font-semibold text-slate-500">Bill From — Foreign Seller (fromTrdName)</span>
                         <input
-                          value={docNo}
-                          onChange={(e) => setDocNo(e.target.value)}
-                          className="w-full rounded-lg border border-slate-300 px-2.5 py-1.5 font-mono font-bold"
+                          value={supplierName}
+                          onChange={(e) => setSupplierName(e.target.value)}
+                          className="w-full rounded-lg border border-slate-300 px-2.5 py-1.5 font-semibold"
                         />
                       </label>
-                      <label className="space-y-0.5">
-                        <span className="text-[10px] font-semibold text-slate-500">BOE Date (ISO)</span>
+                      <div className="grid grid-cols-2 gap-2">
+                        <label className="space-y-0.5">
+                          <span className="text-[10px] font-semibold text-slate-500">ICD / Port Preset</span>
+                          <select
+                            value={portCode}
+                            onChange={(e) => handlePortPresetChange(e.target.value)}
+                            className="w-full rounded-lg border border-slate-300 px-2 py-1.5 font-mono font-bold"
+                          >
+                            {Object.keys(ICD_PORT_DIRECTORY).map((pk) => (
+                              <option key={pk} value={pk}>
+                                {pk} ({ICD_PORT_DIRECTORY[pk].place})
+                              </option>
+                            ))}
+                          </select>
+                        </label>
+                        <label className="space-y-0.5">
+                          <span className="text-[10px] font-semibold text-slate-500">Dispatch PIN (fromPincode)</span>
+                          <input
+                            value={fromPincode}
+                            maxLength={6}
+                            onChange={(e) => handleFromPincodeInput(e.target.value)}
+                            className="w-full rounded-lg border border-slate-300 px-2.5 py-1.5 font-mono font-bold"
+                          />
+                        </label>
+                      </div>
+                      <div className="grid grid-cols-2 gap-2">
+                        <label className="space-y-0.5">
+                          <span className="text-[10px] font-semibold text-slate-500">Dispatch State (Auto from PIN)</span>
+                          <select
+                            value={String(actualFromStateCode).padStart(2, "0")}
+                            onChange={(e) => setActualFromStateCode(Number(e.target.value) || 8)}
+                            className="w-full rounded-lg border border-slate-300 px-2 py-1.5 font-semibold bg-emerald-50/40"
+                          >
+                            {GST_STATE_CODES.map((st) => (
+                              <option key={st.code} value={st.code}>
+                                {st.code} - {st.name}
+                              </option>
+                            ))}
+                          </select>
+                        </label>
+                        <label className="space-y-0.5">
+                          <span className="text-[10px] font-semibold text-slate-500">Dispatch Place (fromPlace)</span>
+                          <input
+                            value={fromPlace}
+                            onChange={(e) => setFromPlace(e.target.value)}
+                            className="w-full rounded-lg border border-slate-300 px-2.5 py-1.5"
+                          />
+                        </label>
+                      </div>
+                      <label className="block space-y-0.5">
+                        <span className="text-[10px] font-semibold text-slate-500">Dispatch Address Line 1 (fromAddr1)</span>
                         <input
-                          type="date"
-                          value={docDateIso}
-                          onChange={(e) => setDocDateIso(e.target.value)}
-                          className="w-full rounded-lg border border-slate-300 px-2 py-1.5 font-mono"
-                        />
-                      </label>
-                    </div>
-                    <div className="grid grid-cols-2 gap-2">
-                      <label className="space-y-0.5">
-                        <span className="text-[10px] font-semibold text-slate-500">ICD / Port Code</span>
-                        <select
-                          value={portCode}
-                          onChange={(e) => handlePortPresetChange(e.target.value)}
-                          className="w-full rounded-lg border border-slate-300 px-2 py-1.5 font-mono font-bold"
-                        >
-                          {Object.keys(ICD_PORT_DIRECTORY).map((pk) => (
-                            <option key={pk} value={pk}>
-                              {pk} ({ICD_PORT_DIRECTORY[pk].place})
-                            </option>
-                          ))}
-                        </select>
-                      </label>
-                      <label className="space-y-0.5">
-                        <span className="text-[10px] font-semibold text-slate-500">Port PIN (fromPincode)</span>
-                        <input
-                          value={fromPincode}
-                          onChange={(e) => setFromPincode(e.target.value.replace(/\D/g, "").slice(0, 6))}
-                          className="w-full rounded-lg border border-slate-300 px-2.5 py-1.5 font-mono font-bold"
-                        />
-                      </label>
-                    </div>
-                    <label className="block space-y-0.5">
-                      <span className="text-[10px] font-semibold text-slate-500">Foreign Seller Name (fromTrdName)</span>
-                      <input
-                        value={supplierName}
-                        onChange={(e) => setSupplierName(e.target.value)}
-                        className="w-full rounded-lg border border-slate-300 px-2.5 py-1.5 font-semibold"
-                      />
-                    </label>
-                    <div className="grid grid-cols-2 gap-2">
-                      <label className="space-y-0.5">
-                        <span className="text-[10px] font-semibold text-slate-500">Port City (fromPlace)</span>
-                        <input
-                          value={fromPlace}
-                          onChange={(e) => setFromPlace(e.target.value)}
+                          value={fromAddr1}
+                          onChange={(e) => setFromAddr1(e.target.value)}
                           className="w-full rounded-lg border border-slate-300 px-2.5 py-1.5"
                         />
                       </label>
-                      <label className="space-y-0.5">
-                        <span className="text-[10px] font-semibold text-slate-500">Other / Fine Value (₹)</span>
+                      <div className="grid grid-cols-2 gap-2">
+                        <label className="space-y-0.5">
+                          <span className="text-[10px] font-semibold text-slate-500">Dispatch Address Line 2 (fromAddr2)</span>
+                          <input
+                            value={fromAddr2}
+                            onChange={(e) => setFromAddr2(e.target.value)}
+                            className="w-full rounded-lg border border-slate-300 px-2.5 py-1.5"
+                          />
+                        </label>
+                        <label className="space-y-0.5">
+                          <span className="text-[10px] font-semibold text-slate-500">Other / Fine Value (₹)</span>
+                          <input
+                            type="number"
+                            value={fineOthValue}
+                            onChange={(e) => setFineOthValue(e.target.value)}
+                            className="w-full rounded-lg border border-slate-300 px-2.5 py-1.5 font-mono"
+                          />
+                        </label>
+                      </div>
+                    </div>
+
+                    {/* Column 2: Separated Party Registered Profile (Bill To) vs Actual Ship To Delivery Address */}
+                    <div className="bg-white border border-slate-200 rounded-xl p-4 space-y-3 text-xs">
+                      <div className="space-y-2">
+                        <div className="font-bold text-slate-900 flex items-center justify-between border-b border-slate-100 pb-1.5">
+                          <span className="inline-flex items-center gap-1.5">
+                            <ShieldCheck className="h-4 w-4 text-emerald-600" />
+                            A. Party Profile (Registered / Bill To)
+                          </span>
+                          <span className="rounded bg-emerald-50 px-1.5 py-0.5 text-[10px] font-mono text-emerald-800">
+                            State: {String(toStateCode).padStart(2, "0")}
+                          </span>
+                        </div>
+                        <div className="grid grid-cols-2 gap-2">
+                          <label className="space-y-0.5">
+                            <span className="text-[10px] font-semibold text-slate-500">Purchaser GSTIN (userGstin)</span>
+                            <input
+                              value={userGstin}
+                              onChange={(e) => {
+                                const g = e.target.value.toUpperCase();
+                                setUserGstin(g);
+                                const gstSt = Number(g.slice(0, 2));
+                                if (/^[0-9]{2}/.test(g) && gstSt >= 1 && gstSt <= 38) {
+                                  setToStateCode(gstSt);
+                                }
+                              }}
+                              className="w-full rounded-lg border border-slate-300 px-2.5 py-1.5 font-mono font-bold"
+                            />
+                          </label>
+                          <label className="space-y-0.5">
+                            <span className="text-[10px] font-semibold text-slate-500">Registered State</span>
+                            <select
+                              value={String(toStateCode).padStart(2, "0")}
+                              onChange={(e) => setToStateCode(Number(e.target.value) || 7)}
+                              className="w-full rounded-lg border border-slate-300 px-2 py-1.5 font-semibold"
+                            >
+                              {GST_STATE_CODES.map((st) => (
+                                <option key={st.code} value={st.code}>
+                                  {st.code} - {st.name}
+                                </option>
+                              ))}
+                            </select>
+                          </label>
+                        </div>
+                        <label className="block space-y-0.5">
+                          <span className="text-[10px] font-semibold text-slate-500">Purchaser Trade Name (toTrdName)</span>
+                          <input
+                            value={consigneeName}
+                            onChange={(e) => setConsigneeName(e.target.value)}
+                            className="w-full rounded-lg border border-slate-300 px-2.5 py-1.5 font-semibold"
+                          />
+                        </label>
+                        <div className="grid grid-cols-2 gap-2">
+                          <label className="space-y-0.5 col-span-2">
+                            <span className="text-[10px] font-semibold text-slate-500">Registered Address Line 1</span>
+                            <input
+                              value={regAddr1}
+                              onChange={(e) => applyRegUpdate({ addr1: e.target.value })}
+                              placeholder="Registered street / building (auto-syncs Ship To if checked)"
+                              className="w-full rounded-lg border border-slate-300 px-2.5 py-1.5"
+                            />
+                          </label>
+                          <label className="space-y-0.5">
+                            <span className="text-[10px] font-semibold text-slate-500">Registered Line 2</span>
+                            <input
+                              value={regAddr2}
+                              onChange={(e) => applyRegUpdate({ addr2: e.target.value })}
+                              className="w-full rounded-lg border border-slate-300 px-2.5 py-1.5"
+                            />
+                          </label>
+                          <div className="grid grid-cols-2 gap-1.5">
+                            <label className="space-y-0.5">
+                              <span className="text-[10px] font-semibold text-slate-500">Reg City</span>
+                              <input
+                                value={regPlace}
+                                onChange={(e) => applyRegUpdate({ place: e.target.value })}
+                                className="w-full rounded-lg border border-slate-300 px-2 py-1.5"
+                              />
+                            </label>
+                            <label className="space-y-0.5">
+                              <span className="text-[10px] font-semibold text-slate-500">Reg PIN</span>
+                              <input
+                                value={regPincode}
+                                maxLength={6}
+                                onChange={(e) => applyRegUpdate({ pincode: e.target.value.replace(/\D/g, "").slice(0, 6) })}
+                                className="w-full rounded-lg border border-slate-300 px-2 py-1.5 font-mono font-bold"
+                              />
+                            </label>
+                          </div>
+                        </div>
+                      </div>
+
+                      {/* Sub-block B: Separate Ship-To / Delivery Warehouse Address */}
+                      <div className="rounded-xl border border-indigo-200 bg-indigo-50/40 p-3 space-y-2">
+                        <div className="flex flex-wrap items-center justify-between gap-1.5">
+                          <span className="font-bold text-[#4c3cce]">
+                            B. Ship To — Delivery Location (जहाँ माल भेजना है)
+                          </span>
+                          <label className="inline-flex items-center gap-1.5 text-[11px] font-semibold text-slate-700 cursor-pointer">
+                            <input
+                              type="checkbox"
+                              checked={shipSameAsReg}
+                              onChange={(e) => handleShipSameAsRegToggle(e.target.checked)}
+                              className="rounded border-slate-300 text-[#4c3cce]"
+                            />
+                            Same as Registered
+                          </label>
+                        </div>
+                        <div className="grid grid-cols-2 gap-2">
+                          <label className="space-y-0.5">
+                            <span className="text-[10px] font-semibold text-slate-600">Ship-To PIN (toPincode)*</span>
+                            <input
+                              value={consigneePincode}
+                              maxLength={6}
+                              onChange={(e) => {
+                                if (shipSameAsReg) handleShipSameAsRegToggle(false);
+                                handleShipPincodeInput(e.target.value);
+                              }}
+                              className="w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 font-mono font-bold"
+                            />
+                          </label>
+                          <label className="space-y-0.5">
+                            <span className="text-[10px] font-semibold text-slate-600">Ship-To State (Auto from PIN)</span>
+                            <select
+                              value={String(actualToStateCode).padStart(2, "0")}
+                              onChange={(e) => setActualToStateCode(Number(e.target.value) || 7)}
+                              className="w-full rounded-lg border border-slate-300 bg-white px-2 py-1.5 font-semibold"
+                            >
+                              {GST_STATE_CODES.map((st) => (
+                                <option key={st.code} value={st.code}>
+                                  {st.code} - {st.name}
+                                </option>
+                              ))}
+                            </select>
+                          </label>
+                        </div>
+                        <label className="block space-y-0.5">
+                          <span className="text-[10px] font-semibold text-slate-600">Ship-To Address Line 1 (toAddr1)</span>
+                          <input
+                            value={consigneeAddr1}
+                            onChange={(e) => {
+                              if (shipSameAsReg) setShipSameAsReg(false);
+                              setConsigneeAddr1(e.target.value);
+                            }}
+                            className="w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5"
+                          />
+                        </label>
+                        <div className="grid grid-cols-2 gap-2">
+                          <label className="space-y-0.5">
+                            <span className="text-[10px] font-semibold text-slate-600">Ship-To Line 2 (toAddr2)</span>
+                            <input
+                              value={consigneeAddr2}
+                              onChange={(e) => {
+                                if (shipSameAsReg) setShipSameAsReg(false);
+                                setConsigneeAddr2(e.target.value);
+                              }}
+                              className="w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5"
+                            />
+                          </label>
+                          <label className="space-y-0.5">
+                            <span className="text-[10px] font-semibold text-slate-600">Delivery City (toPlace)</span>
+                            <input
+                              value={consigneePlace}
+                              onChange={(e) => {
+                                if (shipSameAsReg) setShipSameAsReg(false);
+                                setConsigneePlace(e.target.value);
+                              }}
+                              className="w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5"
+                            />
+                          </label>
+                        </div>
+                      </div>
+                    </div>
+
+                    {/* Column 3: Transporter, Auto Distance & Route Summary */}
+                    <div className="bg-white border border-slate-200 rounded-xl p-4 space-y-2.5 text-xs">
+                      <div className="font-bold text-slate-900 flex items-center justify-between border-b border-slate-100 pb-1.5">
+                        <span className="inline-flex items-center gap-1.5">
+                          <Truck className="h-4 w-4 text-amber-600" />
+                          Transporter &amp; Part-B Distance
+                        </span>
+                        <button
+                          type="button"
+                          disabled={distanceBusy}
+                          onClick={() => void handleCalcDistance(false)}
+                          className="rounded border border-indigo-200 bg-indigo-50 px-2 py-0.5 text-[10px] font-bold text-[#4c3cce] hover:bg-indigo-100"
+                        >
+                          {distanceBusy ? "Calculating..." : "Auto PIN Distance"}
+                        </button>
+                      </div>
+                      {routePlaceInfo && (
+                        <div className="rounded-lg border border-emerald-200 bg-emerald-50/70 px-2.5 py-1.5 text-[11px] text-emerald-900">
+                          <strong>{routePlaceInfo.fromPlace}</strong> → <strong>{routePlaceInfo.toPlace}</strong> ({routePlaceInfo.source})
+                        </div>
+                      )}
+                      <div className="grid grid-cols-2 gap-2">
+                        <label className="space-y-0.5">
+                          <span className="text-[10px] font-semibold text-slate-500">Distance (km)</span>
+                          <input
+                            type="number"
+                            value={transDistanceKm}
+                            onChange={(e) => setTransDistanceKm(e.target.value)}
+                            className="w-full rounded-lg border border-slate-300 px-2.5 py-1.5 font-mono font-bold"
+                          />
+                        </label>
+                        <label className="space-y-0.5">
+                          <span className="text-[10px] font-semibold text-slate-500">Vehicle No.</span>
+                          <input
+                            value={vehicleNo}
+                            onChange={(e) => setVehicleNo(e.target.value.toUpperCase())}
+                            className="w-full rounded-lg border border-slate-300 px-2.5 py-1.5 font-mono uppercase"
+                          />
+                        </label>
+                      </div>
+                      <label className="block space-y-0.5">
+                        <span className="text-[10px] font-semibold text-slate-500">Transporter GSTIN/ID</span>
                         <input
-                          type="number"
-                          value={fineOthValue}
-                          onChange={(e) => setFineOthValue(e.target.value)}
+                          value={transporterId}
+                          onChange={(e) => setTransporterId(e.target.value.toUpperCase())}
                           className="w-full rounded-lg border border-slate-300 px-2.5 py-1.5 font-mono"
                         />
                       </label>
-                    </div>
-                    <label className="block space-y-0.5">
-                      <span className="text-[10px] font-semibold text-slate-500">Port Address (fromAddr1)</span>
-                      <input
-                        value={fromAddr1}
-                        onChange={(e) => setFromAddr1(e.target.value)}
-                        className="w-full rounded-lg border border-slate-300 px-2.5 py-1.5"
-                      />
-                    </label>
-                  </div>
-
-                  {/* Purchaser / Importer Profile (To) */}
-                  <div className="bg-white border border-slate-200 rounded-xl p-4 space-y-2.5 text-xs">
-                    <div className="font-bold text-slate-900 flex items-center gap-1.5 border-b border-slate-100 pb-1.5">
-                      <ShieldCheck className="h-4 w-4 text-emerald-600" />
-                      Purchaser / Importer Profile (To Party)
-                    </div>
-                    <div className="grid grid-cols-2 gap-2">
-                      <label className="space-y-0.5">
-                        <span className="text-[10px] font-semibold text-slate-500">Purchaser GSTIN</span>
+                      <label className="block space-y-0.5">
+                        <span className="text-[10px] font-semibold text-slate-500">Transporter Name</span>
                         <input
-                          value={userGstin}
-                          onChange={(e) => setUserGstin(e.target.value.toUpperCase())}
-                          className="w-full rounded-lg border border-slate-300 px-2.5 py-1.5 font-mono font-bold"
-                        />
-                      </label>
-                      <label className="space-y-0.5">
-                        <span className="text-[10px] font-semibold text-slate-500">To PIN (toPincode)</span>
-                        <input
-                          value={consigneePincode}
-                          onChange={(e) => setConsigneePincode(e.target.value.replace(/\D/g, "").slice(0, 6))}
-                          className="w-full rounded-lg border border-slate-300 px-2.5 py-1.5 font-mono font-bold"
-                        />
-                      </label>
-                    </div>
-                    <label className="block space-y-0.5">
-                      <span className="text-[10px] font-semibold text-slate-500">Purchaser Trade Name (toTrdName)</span>
-                      <input
-                        value={consigneeName}
-                        onChange={(e) => setConsigneeName(e.target.value)}
-                        className="w-full rounded-lg border border-slate-300 px-2.5 py-1.5 font-semibold"
-                      />
-                    </label>
-                    <label className="block space-y-0.5">
-                      <span className="text-[10px] font-semibold text-slate-500">Address Line 1 (toAddr1)</span>
-                      <input
-                        value={consigneeAddr1}
-                        onChange={(e) => setConsigneeAddr1(e.target.value)}
-                        className="w-full rounded-lg border border-slate-300 px-2.5 py-1.5"
-                      />
-                    </label>
-                    <div className="grid grid-cols-2 gap-2">
-                      <label className="space-y-0.5">
-                        <span className="text-[10px] font-semibold text-slate-500">Address Line 2 (toAddr2)</span>
-                        <input
-                          value={consigneeAddr2}
-                          onChange={(e) => setConsigneeAddr2(e.target.value)}
-                          className="w-full rounded-lg border border-slate-300 px-2.5 py-1.5"
-                        />
-                      </label>
-                      <label className="space-y-0.5">
-                        <span className="text-[10px] font-semibold text-slate-500">Place / City (toPlace)</span>
-                        <input
-                          value={consigneePlace}
-                          onChange={(e) => setConsigneePlace(e.target.value)}
+                          value={transporterName}
+                          onChange={(e) => setTransporterName(e.target.value)}
                           className="w-full rounded-lg border border-slate-300 px-2.5 py-1.5"
                         />
                       </label>
                     </div>
-                  </div>
-
-                  {/* Transporter & Part-B Details */}
-                  <div className="bg-white border border-slate-200 rounded-xl p-4 space-y-2.5 text-xs">
-                    <div className="font-bold text-slate-900 flex items-center justify-between border-b border-slate-100 pb-1.5">
-                      <span className="inline-flex items-center gap-1.5">
-                        <Truck className="h-4 w-4 text-amber-600" />
-                        Transporter &amp; Part-B
-                      </span>
-                      <button
-                        type="button"
-                        disabled={distanceBusy}
-                        onClick={() => void handleCalcDistance()}
-                        className="rounded border border-indigo-200 bg-indigo-50 px-2 py-0.5 text-[10px] font-bold text-[#4c3cce] hover:bg-indigo-100"
-                      >
-                        {distanceBusy ? "Calculating..." : "Auto PIN Distance"}
-                      </button>
-                    </div>
-                    <div className="grid grid-cols-2 gap-2">
-                      <label className="space-y-0.5">
-                        <span className="text-[10px] font-semibold text-slate-500">Distance (km)</span>
-                        <input
-                          type="number"
-                          value={transDistanceKm}
-                          onChange={(e) => setTransDistanceKm(e.target.value)}
-                          className="w-full rounded-lg border border-slate-300 px-2.5 py-1.5 font-mono font-bold"
-                        />
-                      </label>
-                      <label className="space-y-0.5">
-                        <span className="text-[10px] font-semibold text-slate-500">Vehicle No.</span>
-                        <input
-                          value={vehicleNo}
-                          onChange={(e) => setVehicleNo(e.target.value.toUpperCase())}
-                          className="w-full rounded-lg border border-slate-300 px-2.5 py-1.5 font-mono uppercase"
-                        />
-                      </label>
-                    </div>
-                    <label className="block space-y-0.5">
-                      <span className="text-[10px] font-semibold text-slate-500">Transporter GSTIN/ID</span>
-                      <input
-                        value={transporterId}
-                        onChange={(e) => setTransporterId(e.target.value.toUpperCase())}
-                        className="w-full rounded-lg border border-slate-300 px-2.5 py-1.5 font-mono"
-                      />
-                    </label>
-                    <label className="block space-y-0.5">
-                      <span className="text-[10px] font-semibold text-slate-500">Transporter Name</span>
-                      <input
-                        value={transporterName}
-                        onChange={(e) => setTransporterName(e.target.value)}
-                        className="w-full rounded-lg border border-slate-300 px-2.5 py-1.5"
-                      />
-                    </label>
                   </div>
                 </div>
               )}
