@@ -107,6 +107,7 @@ export function evaluateKnowledgeAndDesignGate(projectRoot = process.cwd()): Kno
   const publicEwayApiSrc = readRel(projectRoot, "src/app/api/public/boe-eway-json/route.ts");
   const homePageSrc = readRel(projectRoot, "src/app/page.tsx");
   const pdfOcrSrc = readRel(projectRoot, "src/lib/pdf-ocr-extractor.ts");
+  const proxySrc = readRel(projectRoot, "src/proxy.ts");
   const modExecSrc = readRel(projectRoot, "deploy/Modelfile.myaccount-erp-executor");
   const modVerSrc = readRel(projectRoot, "deploy/Modelfile.myaccount-erp-verifier");
   const logMd = readRel(projectRoot, "USER_INSTRUCTIONS_LOG.md");
@@ -752,6 +753,7 @@ export function evaluateKnowledgeAndDesignGate(projectRoot = process.cwd()): Kno
       hasAll(ewayJsonSrc, [/version: "1\.0\.0621"/, /fromStateCode: 99/, /buildNicBoeEwayBillJson/, /validateNicBoeEwayJson/, /productName/, /productDesc/]) &&
       hasAll(utilitiesPanelSrc, [/Make Your JSON/, /Missing Info/, /productName/, /productDesc/, /Download EWAY_BILL\.json/, /Create Purchase Entry/]) &&
       hasAll(publicEwayApiSrc, [/parseContainerFilesToBundle/, /buildNicBoeEwayBillJson/]) &&
+      hasAll(proxySrc, [/\/api\/public\/boe-eway-json/, /\/utilities\/boe-json/]) &&
       hasAll(pdfOcrSrc, [/extractPdfTextAndOcr/, /parseContainerFilesToBundle/]) &&
       hasAll(homePageSrc, [/PublicBoeHomeSection/]) &&
       hasAll(studioSrc, [/applyPartyAccountingRules/]) &&
