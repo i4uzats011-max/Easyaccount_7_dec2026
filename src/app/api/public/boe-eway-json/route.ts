@@ -2,8 +2,6 @@ import { NextResponse } from "next/server";
 import { parseContainerFilesToBundle } from "@/lib/pdf-ocr-extractor";
 import { buildNicBoeEwayBillJson, validateNicBoeEwayJson } from "@/lib/eway-boe-json";
 
-export const runtime = "nodejs";
-
 /**
  * Stateless Public Utility Endpoint:
  * Converts uploaded Bill of Entry (BOE) PDF + Commercial Invoice PDF + Packing List PDF
