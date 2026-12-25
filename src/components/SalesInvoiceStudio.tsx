@@ -946,7 +946,7 @@ export function SalesInvoiceStudio({
   );
 
   useEffect(() => {
-    if (alteringVoucher) return;
+    if (alteringVoucher || pendingContainerBundle) return;
     queueMicrotask(() => {
       if (!seriesOptions.some((s) => s.id === selectedSeriesId)) {
         setSelectedSeriesId(defaultSeriesIdForMode);
