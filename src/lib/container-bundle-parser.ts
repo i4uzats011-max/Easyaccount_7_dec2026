@@ -71,6 +71,7 @@ export interface ParsedBoeItemDuty {
   igstAmount: number;
   caidcRate: number;
   caidcAmount: number;
+  otherCustomDutyAmount: number;
 }
 
 export interface ParsedBoePdfData {
@@ -463,7 +464,7 @@ function parseBoePart3Duties(text: string): ParsedBoeItemDuty[] {
     let cQty = 0, cUqc = "PCS", sQty = 0, sUqc = "KGS";
     let assessableValueInr = 0, totalDutyInr = 0;
     let bcdRate = 0, bcdAmount = 0, swsRate = 0, swsAmount = 0, igstRate = 18, igstAmount = 0;
-    let caidcRate = 0, caidcAmount = 0;
+    let caidcRate = 0, caidcAmount = 0, otherCustomDutyAmount = 0;
 
     let activeTable: "NONE" | "B_ITEM" | "C_OTHER" = "NONE";
     let bColOffsets: Array<{ key: string; pos: number }> = [];
@@ -505,6 +506,9 @@ function parseBoePart3Duties(text: string): ParsedBoeItemDuty[] {
           { key: "IGST", pos: l.search(/5\.\s*IGST/i) },
           { key: "GCESS", pos: l.search(/6\.\s*G\.\s*CESS/i) },
           { key: "ADD", pos: l.search(/7\.\s*ADD/i) },
+          { key: "CVD", pos: l.search(/8\.\s*CVD/i) },
+          { key: "SG", pos: l.search(/9\.\s*SG/i) },
+          { key: "TVAL", pos: l.search(/10\.\s*T\.\s*VAL/i) },
         ].filter((c) => c.pos >= 0);
         continue;
       }
@@ -512,9 +516,15 @@ function parseBoePart3Duties(text: string): ParsedBoeItemDuty[] {
         activeTable = "C_OTHER";
         cColOffsets = [
           { key: "SPEXD", pos: l.search(/1\.\s*SP\s*EXD/i) },
+          { key: "CHCESS", pos: l.search(/2\.\s*CHCESS/i) },
+          { key: "TTA", pos: l.search(/3\.\s*TTA/i) },
           { key: "CESS", pos: l.search(/4\.\s*CESS/i) },
           { key: "CAIDC", pos: l.search(/5\.\s*CAIDC/i) },
           { key: "EAIDC", pos: l.search(/6\.\s*EAIDC/i) },
+          { key: "CUSEDC", pos: l.search(/7\.\s*CUS\s*EDC/i) },
+          { key: "CUSHEC", pos: l.search(/8\.\s*CUS\s*HEC/i) },
+          { key: "NCD", pos: l.search(/9\.\s*NCD/i) },
+          { key: "AGGR", pos: l.search(/10\.\s*AGGR/i) },
         ].filter((c) => c.pos >= 0);
         continue;
       }
@@ -548,6 +558,17 @@ function parseBoePart3Duties(text: string): ParsedBoeItemDuty[] {
           bcdAmount = mappedAmts.BCD ?? 0;
           swsAmount = mappedAmts.SWS ?? 0;
           igstAmount = mappedAmts.IGST ?? 0;
+          otherCustomDutyAmount = Number(
+            (
+              otherCustomDutyAmount +
+              (mappedAmts.CVD05 ?? 0) +
+              (mappedAmts.SAD ?? 0) +
+              (mappedAmts.GCESS ?? 0) +
+              (mappedAmts.ADD ?? 0) +
+              (mappedAmts.CVD ?? 0) +
+              (mappedAmts.SG ?? 0)
+            ).toFixed(2)
+          );
         } else {
           const aNums = parseNumericTokensWithX(l).map((t) => t.val);
           if (aNums.length >= 3) {
@@ -562,6 +583,18 @@ function parseBoePart3Duties(text: string): ParsedBoeItemDuty[] {
       } else if (activeTable === "C_OTHER" && isAmtRow) {
         const mappedAmts = assignRowValuesByHeaderColumns(l, cColOffsets);
         if (mappedAmts.CAIDC !== undefined) caidcAmount = mappedAmts.CAIDC;
+        const cExtra =
+          (mappedAmts.SPEXD ?? 0) +
+          (mappedAmts.CHCESS ?? 0) +
+          (mappedAmts.TTA ?? 0) +
+          (mappedAmts.CESS ?? 0) +
+          (mappedAmts.EAIDC ?? 0) +
+          (mappedAmts.CUSEDC ?? 0) +
+          (mappedAmts.CUSHEC ?? 0) +
+          (mappedAmts.NCD ?? 0);
+        if (cExtra > 0) {
+          otherCustomDutyAmount = Number((otherCustomDutyAmount + cExtra).toFixed(2));
+        }
       }
     }
 
@@ -578,7 +611,21 @@ function parseBoePart3Duties(text: string): ParsedBoeItemDuty[] {
           swsAmount = calcSws;
         }
       }
-      const calcTaxBase = Number((assessableValueInr + bcdAmount + swsAmount + caidcAmount).toFixed(2));
+    }
+    if (
+      totalDutyInr > 0 &&
+      igstAmount > 0 &&
+      otherCustomDutyAmount === 0 &&
+      totalDutyInr - igstAmount - (bcdAmount + swsAmount + caidcAmount) > 0.25
+    ) {
+      otherCustomDutyAmount = Number(
+        Math.max(0, totalDutyInr - igstAmount - bcdAmount - swsAmount - caidcAmount).toFixed(2)
+      );
+    }
+    if (assessableValueInr > 0 && igstRate > 0) {
+      const calcTaxBase = Number(
+        (assessableValueInr + bcdAmount + swsAmount + caidcAmount + otherCustomDutyAmount).toFixed(2)
+      );
       const calcIgst = Number(((calcTaxBase * igstRate) / 100).toFixed(2));
       if (igstAmount === 0 || Math.abs(calcIgst - igstAmount) <= 0.35) {
         igstAmount = calcIgst;
@@ -604,6 +651,7 @@ function parseBoePart3Duties(text: string): ParsedBoeItemDuty[] {
       igstAmount,
       caidcRate,
       caidcAmount,
+      otherCustomDutyAmount,
     });
   }
   return items;
@@ -737,10 +785,13 @@ export function parseBoeOcrText(ocrText: string): ParsedBoePdfData {
           igstAmount: 0,
           caidcRate: 0,
           caidcAmount: 0,
+          otherCustomDutyAmount: 0,
         }));
 
-  // Compute residual other duty (e.g. CAIDC / AIDC / Health Cess when present in BOE Part-I / Part-III)
-  const caidcFromPart3 = Number(mergedItems.reduce((s, x) => s + x.caidcAmount, 0).toFixed(2));
+  // Compute residual other duty (e.g. CAIDC / ADD / SG / Health Cess when present in BOE Part-I / Part-III)
+  const caidcFromPart3 = Number(
+    mergedItems.reduce((s, x) => s + x.caidcAmount + x.otherCustomDutyAmount, 0).toFixed(2)
+  );
   const declaredSum = bcdInr + swsInr + igstInr;
   const residualDuty = totalDutyInr > declaredSum + 1 ? Number((totalDutyInr - declaredSum).toFixed(2)) : 0;
   const caidcOrOtherDutyInr = caidcFromPart3 > 0 ? caidcFromPart3 : residualDuty;
@@ -916,10 +967,18 @@ export function buildContainerBundleDraft(params: {
         ((hsnMatch!.bcdAmount || 0) > 0 ||
           (hsnMatch!.swsAmount || 0) > 0 ||
           (hsnMatch!.caidcAmount || 0) > 0 ||
+          (hsnMatch!.otherCustomDutyAmount || 0) > 0 ||
           (hsnMatch!.igstAmount || 0) > 0 ||
           (hsnMatch!.totalDutyInr || 0) > 0);
       const itemDuty = hasExplicitBoe
-        ? Number(((hsnMatch!.bcdAmount || 0) + (hsnMatch!.swsAmount || 0) + (hsnMatch!.caidcAmount || 0)).toFixed(2))
+        ? Number(
+            (
+              (hsnMatch!.bcdAmount || 0) +
+              (hsnMatch!.swsAmount || 0) +
+              (hsnMatch!.caidcAmount || 0) +
+              (hsnMatch!.otherCustomDutyAmount || 0)
+            ).toFixed(2)
+          )
         : boe
           ? Number(((boe.bcdInr + boe.swsInr + boe.caidcOrOtherDutyInr) * share).toFixed(2))
           : Number((allocAv * 0.11).toFixed(2));
@@ -946,6 +1005,7 @@ export function buildContainerBundleDraft(params: {
         bcdAmountInr: hsnMatch?.bcdAmount || 0,
         swsAmountInr: hsnMatch?.swsAmount || 0,
         caidcAmountInr: hsnMatch?.caidcAmount || 0,
+        otherCustomDutyInr: hsnMatch?.otherCustomDutyAmount || 0,
         hasExplicitBoeDuties: hasExplicitBoe,
         customDutyPct: hsnMatch?.bcdRate ?? 10,
         gstRate: igstRate,
@@ -976,12 +1036,19 @@ export function buildContainerBundleDraft(params: {
         bcdAmountInr: h.bcdAmount,
         swsAmountInr: h.swsAmount,
         caidcAmountInr: h.caidcAmount || 0,
+        otherCustomDutyInr: h.otherCustomDutyAmount || 0,
         hasExplicitBoeDuties: true,
         customDutyPct: h.bcdRate || 10,
         gstRate: h.igstRate || 18,
         gstAmountInr:
           h.igstAmount ||
-          Number((((basicInr + h.bcdAmount + h.swsAmount) * (h.igstRate || 18)) / 100).toFixed(2)),
+          Number(
+            (
+              ((basicInr + h.bcdAmount + h.swsAmount + (h.caidcAmount || 0) + (h.otherCustomDutyAmount || 0)) *
+                (h.igstRate || 18)) /
+              100
+            ).toFixed(2)
+          ),
         godownName: "Main Location",
       });
       rawBoeDescriptions.push((h.description || "").trim());

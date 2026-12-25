@@ -206,7 +206,8 @@ export function computeDefaultBoeLineTaxableAmounts(draft: ContainerBundleDraft)
   const rawBases = draft.lines.map((l) => {
     const lineAv = l.assessableValueInr || l.basicAmountInr || 0;
     const share = totalAv > 0 ? lineAv / totalAv : 1 / Math.max(1, draft.lines.length);
-    const explicitDuty = (l.bcdAmountInr || 0) + (l.swsAmountInr || 0) + (l.caidcAmountInr || 0);
+    const explicitDuty =
+      (l.bcdAmountInr || 0) + (l.swsAmountInr || 0) + (l.caidcAmountInr || 0) + (l.otherCustomDutyInr || 0);
     const hasExplicit = Boolean(l.hasExplicitBoeDuties) || explicitDuty > 0;
     const lineDuty = hasExplicit ? explicitDuty : Number((nonCreditableTotal * share).toFixed(2));
     return { val: lineAv + lineDuty, hasExplicit };

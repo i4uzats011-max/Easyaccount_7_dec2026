@@ -23,6 +23,7 @@ export interface NormalizedSheetLine {
   bcdAmountInr: number;
   swsAmountInr: number;
   caidcAmountInr?: number;
+  otherCustomDutyInr?: number;
   hasExplicitBoeDuties?: boolean;
   customDutyPct: number;
   gstRate: number;

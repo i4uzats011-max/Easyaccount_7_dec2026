@@ -44,6 +44,7 @@ interface EditableEwayRow {
   bcdAmountInr: number;
   swsAmountInr: number;
   caidcAmountInr: number;
+  otherCustomDutyInr: number;
   taxableAmount: number;
   igstRate: number;
   matchedMasterId: string | null;
@@ -260,6 +261,7 @@ export function UtilitiesPanel({
         bcdAmountInr: Number(Number(l.bcdAmountInr || 0).toFixed(2)),
         swsAmountInr: Number(Number(l.swsAmountInr || 0).toFixed(2)),
         caidcAmountInr: Number(Number(l.caidcAmountInr || 0).toFixed(2)),
+        otherCustomDutyInr: Number(Number(l.otherCustomDutyInr || 0).toFixed(2)),
         taxableAmount: Number(Number(taxable).toFixed(2)),
         igstRate: Number(l.gstRate || 18),
         matchedMasterId: m?.matchedMasterItemId || null,
@@ -540,8 +542,8 @@ export function UtilitiesPanel({
       "BCD %",
       "BCD Amount (INR)",
       "SWS Amount (INR)",
-      "CAIDC Amount (INR)",
-      "Taxable Value (AV+BCD+SWS+CAIDC)",
+      "CAIDC / Addl Duty (INR)",
+      "Taxable Value (AV+BCD+SWS+Addl)",
       "IGST %",
       "Calculated IGST (Taxable * Rate%)",
     ];
@@ -552,7 +554,7 @@ export function UtilitiesPanel({
       sumAv += r.assessableValueInr;
       sumBcd += r.bcdAmountInr;
       sumSws += r.swsAmountInr;
-      sumCaidc += r.caidcAmountInr;
+      sumCaidc += r.caidcAmountInr + r.otherCustomDutyInr;
       sumTax += r.taxableAmount;
       sumIgst += calcIgst;
       csvRows.push(
@@ -567,7 +569,7 @@ export function UtilitiesPanel({
           r.bcdRate,
           r.bcdAmountInr.toFixed(2),
           r.swsAmountInr.toFixed(2),
-          r.caidcAmountInr.toFixed(2),
+          (r.caidcAmountInr + r.otherCustomDutyInr).toFixed(2),
           r.taxableAmount.toFixed(2),
           r.igstRate,
           calcIgst.toFixed(2),
@@ -1439,6 +1441,7 @@ export function UtilitiesPanel({
                               <div className="text-[9px] font-mono text-slate-500 text-right">
                                 AV {fmtInr(r.assessableValueInr)} + BCD {fmtInr(r.bcdAmountInr)} + SWS {fmtInr(r.swsAmountInr)}
                                 {r.caidcAmountInr > 0 ? ` + CAIDC ${fmtInr(r.caidcAmountInr)}` : ""}
+                                {r.otherCustomDutyInr > 0 ? ` + Addl/SG ${fmtInr(r.otherCustomDutyInr)}` : ""}
                               </div>
                             </td>
                             <td className="py-2 px-2">
