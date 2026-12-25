@@ -110,16 +110,28 @@ export interface PdfInvoiceData {
   sellerGstin?: string | null;
   isGstActive: boolean;
   partyName: string;
+  partyRegType?: string;
   partyGstin?: string;
   partyPhone?: string;
+  partyEmail?: string;
   partyAddress?: string;
   partyState?: string;
+  partyPincode?: string;
   shipToName?: string;
   shipToAddress?: string;
   shipToGstin?: string;
+  shipToState?: string;
+  shipToPincode?: string;
+  shipToPhone?: string;
   dispatchFromName?: string;
   dispatchFromAddress?: string;
   dispatchFromGstin?: string;
+  dispatchFromState?: string;
+  dispatchFromPincode?: string;
+  dispatchFromPhone?: string;
+  billCustomFields?: Array<{ label: string; value: string }>;
+  dispatchCustomFields?: Array<{ label: string; value: string }>;
+  shipToCustomFields?: Array<{ label: string; value: string }>;
   placeOfSupply: string;
   isInterState: boolean;
   items: Array<{
@@ -380,66 +392,103 @@ export function downloadBeautifulInvoicePdf(data: PdfInvoiceData) {
     cursorY = 39;
   }
 
-  // Party & Dispatch Info Cards
+  // Party & Dispatch Info Cards (Bill To/From, Ship To, Dispatch From + Custom Fields)
   const cardWidth = (contentWidth - 4) / 2;
   const rightCardX = margin + cardWidth + 4;
+  const billMetaRaw = [
+    data.isGstActive
+      ? `${data.partyRegType ? `${data.partyRegType} | ` : ""}GSTIN: ${data.partyGstin || "Unregistered"}`
+      : data.partyRegType || "Regular Party Account",
+    data.partyAddress || "",
+    [
+      data.partyState ? `State: ${data.partyState}` : "",
+      data.partyPincode ? `PIN: ${data.partyPincode}` : "",
+    ]
+      .filter(Boolean)
+      .join(" | "),
+    [
+      data.partyPhone ? `Ph/Mob: ${data.partyPhone}` : "",
+      data.partyEmail ? `Email: ${data.partyEmail}` : "",
+    ]
+      .filter(Boolean)
+      .join(" | "),
+    ...(data.billCustomFields || [])
+      .filter((f) => f.label.trim() && f.value.trim())
+      .map((f) => `${f.label.trim()}: ${f.value.trim()}`),
+  ].filter(Boolean);
+  const billMetaLines = doc.splitTextToSize(billMetaRaw.join("\n"), cardWidth - 7);
+
+  const shipMetaRaw = [
+    `Place of Supply: ${data.placeOfSupply}`,
+    data.shipToGstin ? `Ship GSTIN: ${data.shipToGstin}` : "",
+    data.shipToAddress || data.partyAddress || "Same as Registered Address",
+    [
+      data.shipToState ? `State: ${data.shipToState}` : "",
+      data.shipToPincode ? `PIN: ${data.shipToPincode}` : "",
+      data.shipToPhone ? `Ph: ${data.shipToPhone}` : "",
+    ]
+      .filter(Boolean)
+      .join(" | "),
+    ...(data.shipToCustomFields || [])
+      .filter((f) => f.label.trim() && f.value.trim())
+      .map((f) => `${f.label.trim()}: ${f.value.trim()}`),
+    data.dispatchFromAddress || data.dispatchFromName
+      ? `--- DISPATCH FROM ---\n${data.dispatchFromName || "Origin"}${data.dispatchFromGstin ? ` (GSTIN: ${data.dispatchFromGstin})` : ""}\n${[
+          data.dispatchFromAddress || "",
+          [
+            data.dispatchFromState ? `State: ${data.dispatchFromState}` : "",
+            data.dispatchFromPincode ? `PIN: ${data.dispatchFromPincode}` : "",
+            data.dispatchFromPhone ? `Ph: ${data.dispatchFromPhone}` : "",
+          ]
+            .filter(Boolean)
+            .join(" | "),
+        ]
+          .filter(Boolean)
+          .join("\n")}`
+      : "",
+    ...(data.dispatchCustomFields || [])
+      .filter((f) => f.label.trim() && f.value.trim())
+      .map((f) => `${f.label.trim()}: ${f.value.trim()}`),
+    [
+      data.fromPincode && data.toPincode
+        ? `Route PIN: ${data.fromPincode}->${data.toPincode}${data.distanceKm ? ` (${data.distanceKm} km)` : ""}`
+        : "",
+      data.vehicleNo ? `Veh: ${data.vehicleNo}` : "",
+      data.ewayBillNo ? `EWB: ${data.ewayBillNo}` : "",
+    ]
+      .filter(Boolean)
+      .join(" | "),
+  ].filter(Boolean);
+  const shipMetaLines = doc.splitTextToSize(shipMetaRaw.join("\n"), cardWidth - 7);
+
+  const maxCardLines = Math.max(billMetaLines.length, shipMetaLines.length, 3);
+  const cardHeight = Math.max(34, 17 + maxCardLines * 3.6);
   doc.setDrawColor(203, 213, 225);
   doc.setFillColor(248, 250, 252);
-  doc.roundedRect(margin, cursorY, cardWidth, 32, 1.5, 1.5, "FD");
-  doc.roundedRect(rightCardX, cursorY, cardWidth, 32, 1.5, 1.5, "FD");
+  doc.roundedRect(margin, cursorY, cardWidth, cardHeight, 1.5, 1.5, "FD");
+  doc.roundedRect(rightCardX, cursorY, cardWidth, cardHeight, 1.5, 1.5, "FD");
 
   doc.setFont("helvetica", "bold");
   doc.setFontSize(7.5);
   doc.setTextColor(accent[0], accent[1], accent[2]);
-  doc.text("BILL TO / PARTY DETAILS", margin + 3.5, cursorY + 5);
-  doc.text("PLACE OF SUPPLY & DISPATCH", rightCardX + 3.5, cursorY + 5);
+  doc.text("BILL TO / BILL FROM (REGISTERED)", margin + 3.5, cursorY + 5);
+  doc.text("SHIP TO & DISPATCH FROM", rightCardX + 3.5, cursorY + 5);
 
   doc.setTextColor(15, 23, 42);
   doc.setFontSize(9.5);
-  doc.text((data.partyName || "Cash / Walk-in Party").slice(0, 40), margin + 3.5, cursorY + 10.5);
+  doc.text((data.partyName || "Cash / Walk-in Party").slice(0, 42), margin + 3.5, cursorY + 10.5);
   doc.setFont("helvetica", "normal");
-  doc.setFontSize(8);
-  const billMetaLines = doc.splitTextToSize(
-    [
-      data.isGstActive ? `GSTIN: ${data.partyGstin || "Unregistered"}` : "Regular Party Account",
-      data.partyPhone ? `Ph: ${data.partyPhone}` : "",
-      data.partyAddress || data.partyState || "",
-    ]
-      .filter(Boolean)
-      .join("\n"),
-    cardWidth - 7
-  );
-  doc.text(billMetaLines.slice(0, 3), margin + 3.5, cursorY + 15.5);
+  doc.setFontSize(7.8);
+  doc.text(billMetaLines, margin + 3.5, cursorY + 15);
 
   doc.setFont("helvetica", "bold");
   doc.setFontSize(9);
-  doc.text((data.shipToName || data.partyName || "Same as Buyer").slice(0, 38), rightCardX + 3.5, cursorY + 10.5);
+  doc.text((data.shipToName || data.partyName || "Same as Buyer").slice(0, 40), rightCardX + 3.5, cursorY + 10.5);
   doc.setFont("helvetica", "normal");
-  doc.setFontSize(8);
-  const shipMetaLines = doc.splitTextToSize(
-    [
-      `Place of Supply: ${data.placeOfSupply}`,
-      data.shipToAddress || data.partyAddress || "Delivery at Buyer Address",
-      data.dispatchFromAddress
-        ? `Dispatch From: ${data.dispatchFromName ? `${data.dispatchFromName}, ` : ""}${data.dispatchFromAddress}`
-        : "",
-      [
-        data.fromPincode && data.toPincode
-          ? `PIN: ${data.fromPincode}->${data.toPincode}${data.distanceKm ? ` (${data.distanceKm} km)` : ""}`
-          : "",
-        data.vehicleNo ? `Veh: ${data.vehicleNo}` : "",
-        data.ewayBillNo ? `EWB: ${data.ewayBillNo}` : "",
-      ]
-        .filter(Boolean)
-        .join(" | "),
-    ]
-      .filter(Boolean)
-      .join("\n"),
-    cardWidth - 7
-  );
-  doc.text(shipMetaLines.slice(0, 3), rightCardX + 3.5, cursorY + 15.5);
+  doc.setFontSize(7.8);
+  doc.text(shipMetaLines, rightCardX + 3.5, cursorY + 15);
 
-  cursorY += 36;
+  cursorY += cardHeight + 4;
 
   // Main Itemized Table
   const tableRows = data.items.map((it, idx) => [

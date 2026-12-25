@@ -45,6 +45,31 @@ const featureFlagsPatchSchema = z.object({
       footerDeclaration: z.string().max(300).optional(),
     })
     .optional(),
+  voucherSeries: z
+    .array(
+      z.object({
+        id: z.string().min(1).max(64),
+        voucherType: z.enum(["SALES", "PURCHASE"]),
+        name: z.string().min(1).max(80),
+        prefix: z.string().min(1).max(32),
+        separator: z.enum(["/", "-", ""]).optional(),
+        startNumber: z.number().int().min(1).max(9999999).optional(),
+        docType: z.enum(["TAX_INVOICE", "BILL_OF_SUPPLY", "DELIVERY_CHALLAN", "SELF_INVOICE"]),
+        isDefault: z.boolean().optional(),
+      })
+    )
+    .optional(),
+  supplierItemAliases: z
+    .array(
+      z.object({
+        supplierPattern: z.string().max(120).optional(),
+        rawName: z.string().min(1).max(200),
+        masterItemId: z.string().min(1).max(80),
+        masterItemName: z.string().min(1).max(200),
+        updatedAt: z.string().max(64).optional(),
+      })
+    )
+    .optional(),
   customInvoiceTemplates: z
     .array(
       z.object({

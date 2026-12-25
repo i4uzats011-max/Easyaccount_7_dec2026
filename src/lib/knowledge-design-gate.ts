@@ -97,6 +97,10 @@ export function evaluateKnowledgeAndDesignGate(projectRoot = process.cwd()): Kno
   const xlsxSrc = readRel(projectRoot, "src/lib/xlsx-reader.ts");
   const sheetApiSrc = readRel(projectRoot, "src/app/api/accounting/sheet-import/route.ts");
   const gstPanelSrc = readRel(projectRoot, "src/components/GstWorkspacePanel.tsx");
+  const containerParserSrc = readRel(projectRoot, "src/lib/container-bundle-parser.ts");
+  const containerApiSrc = readRel(projectRoot, "src/app/api/accounting/container-import/route.ts");
+  const semanticMapperSrc = readRel(projectRoot, "src/lib/item-semantic-mapper.ts");
+  const as11FxSrc = readRel(projectRoot, "src/app/api/forex/as11-rate/route.ts");
   const modExecSrc = readRel(projectRoot, "deploy/Modelfile.myaccount-erp-executor");
   const modVerSrc = readRel(projectRoot, "deploy/Modelfile.myaccount-erp-verifier");
   const logMd = readRel(projectRoot, "USER_INSTRUCTIONS_LOG.md");
@@ -699,6 +703,39 @@ export function evaluateKnowledgeAndDesignGate(projectRoot = process.cwd()): Kno
     targetFile: "src/app/api/accounting/inventory/route.ts",
     ok: hasAll(unitConvSrc, [/canonicalizeUnderscoreItemName/, /canonicalItemGroupKey/]) && hasAll(invApiSrc, [/clean_underscore_names/]) && hasAll(tallyImpSrc, [/canonicalizeUnderscoreItemName/]) && hasAll(sheetImpSrc, [/canonicalizeUnderscoreItemName/]),
     detail: "Cleans underscore clutter on item names 1-to-1 while preserving separate stock item records, SKUs, and units AS-IS across XML, CSV/Excel sheets, inventory_items, and voucher_inventory_lines.",
+  });
+  pushCycle({
+    code: "CONTAINER-PDF-62",
+    pillar: "TALLY",
+    title: "Container PDF Bundle Parser (BOE OCR + Commercial Invoice + Packing List -> Tally XML Import Structure)",
+    targetFile: "src/lib/container-bundle-parser.ts",
+    ok:
+      hasAll(containerParserSrc, [/parseCommercialInvoiceText/, /parsePackingListText/, /parseBoeOcrText/, /buildContainerBundleDraft/]) &&
+      hasAll(containerApiSrc, [/extractPdfTextAndOcr/, /tallyXmlBlueprint/, /matchContainerItemsToCatalog/]) &&
+      hasAll(studioSrc, [/handleContainerBundleUpload/, /buildTallyXmlCustomsDutyLegs/, /postFilesToByos/]),
+    detail: "Extracts BOE, Invoice & Packing List PDFs into exact Tally XML Supplier Cr + IMPORT PURCHASE Dr + BCD/SWS/IGST -> DUTY PAYABLE Cr legs and auto-attaches source PDFs.",
+  });
+  pushCycle({
+    code: "AS11-FX-63",
+    pillar: "DOMAINS",
+    title: "Default INR Purchase Currency + AS-11 Spot Forex Auto-Fetch + Optional Due Date + 3-Block Print Fields",
+    targetFile: "src/app/api/forex/as11-rate/route.ts",
+    ok:
+      hasAll(as11FxSrc, [/AS-11|Ind AS 21/i, /frankfurter|fawazahmed0/i]) &&
+      hasAll(studioSrc, [/fetchAs11SpotRate/, /manualDueDate/, /billCustomFields/, /dispatchCustomFields/, /shipToCustomFields/]) &&
+      hasAll(vouchersApiSrc, [/dueDate/]),
+    detail: "Keeps Purchase in INR by default, fetches AS-11 spot exchange rate on currency/date selection, preserves optional blank Due Date, and prints all 3 custom address blocks.",
+  });
+  pushCycle({
+    code: "SEMANTIC-MAP-64",
+    pillar: "SAP",
+    title: "Semantic Item Mapper (Strips Model Codes -1234, Normalizes Spelling/HSN, Ollama Assist & Alias Memory)",
+    targetFile: "src/lib/item-semantic-mapper.ts",
+    ok:
+      hasAll(semanticMapperSrc, [/normalizeItemForSemanticMatch/, /matchContainerItemsToCatalog/, /runOllamaSemanticDisambiguation/, /ALIAS_MEMORY/]) &&
+      hasAll(entitiesApiSrc, [/supplierItemAliases/]) &&
+      hasAll(studioSrc, [/containerItemMappings/, /persistConfirmedContainerAliases/]),
+    detail: "Resolves variant supplier item names like 'AUTO PARTS-1234' to Master 'AUTO PARTS' with human review & persistent alias memory.",
   });
 
   const passCount = checks.filter((c) => c.status === "PASS").length;

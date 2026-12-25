@@ -33,13 +33,16 @@ import {
   X,
   Zap,
 } from "lucide-react";
-import { generateEasySheetTemplateCsv, type NormalizedVoucherDraft } from "@/lib/boe-sheet-importer";
+import { generateEasySheetTemplateCsv } from "@/lib/boe-sheet-importer";
+import type { ContainerBundleDraft } from "@/lib/container-bundle-parser";
+import type { SemanticItemMappingResult } from "@/lib/item-semantic-mapper";
 import type { Entity, GlAccount, InventoryItem, PartyProfile, Voucher } from "@/db/schema";
 import {
   DEFAULT_PRIMARY_CURRENCY,
   parseEntityFeatures,
   resolveGstRegistrationStatusForDate,
   suggestCustomDutyRateByHsn,
+  type ConfiguredVoucherSeriesSpec,
   type CurrencySpec,
   type CustomInvoiceTemplateConfig,
 } from "@/lib/features";
@@ -94,9 +97,13 @@ export type { InvoiceFormatId };
 
 interface VoucherSeries {
   id: string;
+  voucherType?: "SALES" | "PURCHASE";
   name: string;
   prefix: string;
+  separator?: "/" | "-" | "";
+  startNumber?: number;
   docType: "TAX_INVOICE" | "BILL_OF_SUPPLY" | "DELIVERY_CHALLAN" | "SELF_INVOICE";
+  isDefault?: boolean;
 }
 
 interface GodownAllocation {
@@ -198,18 +205,18 @@ interface StockTransferRow {
 }
 
 const DEFAULT_SALES_SERIES: VoucherSeries[] = [
-  { id: "tax_inv", name: "Sales Invoice", prefix: "INV", docType: "TAX_INVOICE" },
-  { id: "retail_cash", name: "Retail Cash Memo", prefix: "RET", docType: "TAX_INVOICE" },
-  { id: "export_sez", name: "Export / Zero-Rated", prefix: "EXP", docType: "BILL_OF_SUPPLY" },
-  { id: "delivery_chl", name: "Delivery Challan", prefix: "CHL", docType: "DELIVERY_CHALLAN" },
-  { id: "self_rcm", name: "RCM Self-Invoice", prefix: "RCM", docType: "SELF_INVOICE" },
+  { id: "tax_inv", voucherType: "SALES", name: "Sales Invoice", prefix: "INV", separator: "-", startNumber: 1, docType: "TAX_INVOICE", isDefault: true },
+  { id: "retail_cash", voucherType: "SALES", name: "Retail Cash Memo", prefix: "RET", separator: "-", startNumber: 1, docType: "TAX_INVOICE" },
+  { id: "export_sez", voucherType: "SALES", name: "Export / Zero-Rated", prefix: "EXP", separator: "-", startNumber: 1, docType: "BILL_OF_SUPPLY" },
+  { id: "delivery_chl", voucherType: "SALES", name: "Delivery Challan", prefix: "CHL", separator: "-", startNumber: 1, docType: "DELIVERY_CHALLAN" },
+  { id: "self_rcm", voucherType: "SALES", name: "RCM Self-Invoice", prefix: "RCM", separator: "-", startNumber: 1, docType: "SELF_INVOICE" },
 ];
 
 const DEFAULT_PURCHASE_SERIES: VoucherSeries[] = [
-  { id: "pur_inv", name: "Purchase Bill", prefix: "PUR", docType: "TAX_INVOICE" },
-  { id: "pur_import", name: "Import Purchase (Forex / BOE)", prefix: "IMP", docType: "TAX_INVOICE" },
-  { id: "pur_rcm", name: "RCM Self-Invoice", prefix: "PRCM", docType: "SELF_INVOICE" },
-  { id: "pur_bos", name: "Bill of Supply", prefix: "PBOS", docType: "BILL_OF_SUPPLY" },
+  { id: "pur_inv", voucherType: "PURCHASE", name: "Purchase Bill", prefix: "PUR", separator: "-", startNumber: 1, docType: "TAX_INVOICE", isDefault: true },
+  { id: "pur_import", voucherType: "PURCHASE", name: "Import Purchase (Forex / BOE)", prefix: "IMP", separator: "-", startNumber: 1, docType: "TAX_INVOICE" },
+  { id: "pur_rcm", voucherType: "PURCHASE", name: "RCM Self-Invoice", prefix: "PRCM", separator: "-", startNumber: 1, docType: "SELF_INVOICE" },
+  { id: "pur_bos", voucherType: "PURCHASE", name: "Bill of Supply", prefix: "PBOS", separator: "-", startNumber: 1, docType: "BILL_OF_SUPPLY" },
 ];
 
 const GST_STATE_NAMES: Record<string, string> = {
@@ -360,7 +367,9 @@ function parseSmartTallyDate(
 
 function computeNextSeriesVoucherNumber(
   prefix: string,
-  vouchers: Array<{ voucher_number: string }>
+  vouchers: Array<{ voucher_number: string }>,
+  separator: "/" | "-" | "" = "-",
+  startNumber = 1
 ): string {
   const cleanPrefix = (prefix || "INV").trim().toUpperCase();
   const escaped = cleanPrefix.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
@@ -373,7 +382,8 @@ function computeNextSeriesVoucherNumber(
       if (Number.isFinite(n) && n > maxSeq) maxSeq = n;
     }
   }
-  return `${cleanPrefix}-${String(maxSeq + 1).padStart(3, "0")}`;
+  const nextSeq = Math.max(maxSeq + 1, Math.max(1, startNumber || 1));
+  return `${cleanPrefix}${separator}${String(nextSeq).padStart(3, "0")}`;
 }
 
 function addDaysToIso(iso: string, days: number) {
@@ -432,6 +442,160 @@ function pruneExtraBlankRows(list: InvoiceItemRow[]): InvoiceItemRow[] {
     return firstBlank ? [firstBlank] : list.slice(0, 1);
   }
   return firstBlank ? [...nonBlank, firstBlank] : nonBlank;
+}
+
+function resolveTallyImportLedgers(
+  accounts: GlAccount[],
+  fallbackMainId: string,
+  fallbackGstId: string,
+  fallbackDutyId: string
+) {
+  const byName = (rx: RegExp) => accounts.find((a) => rx.test(a.name.trim()));
+  const importPurchase = byName(/^IMPORT\s*PURCHASE$/i) || byName(/IMPORT\s*PURCHASE/i);
+  const purchaseAccId = importPurchase?.id || fallbackMainId;
+  const bcdAccId = (byName(/^BCD$/i) || byName(/\bBCD\b/i))?.id || fallbackDutyId;
+  const swsAccId = byName(/\bSWS\b/i)?.id || fallbackDutyId;
+  const healthAccId =
+    byName(/CUS\s*HEALTH|CAIDC|CUSTOM\s*DUTY\s*CHARGE/i)?.id || fallbackDutyId;
+  const fineAccId =
+    accounts.find((a) => /^fine$/i.test(a.name.trim()) || /custom fine/i.test(a.sub_group || ""))
+      ?.id || fallbackDutyId;
+  const dutyPayableAccId =
+    byName(/DUTY\s*PAYABLE|ICE\s*GATE\s*CUSTOM\s*DUTY/i)?.id || fallbackDutyId;
+
+  const findInputIgstId = (rate: number) => {
+    const exactRate = Math.round(rate);
+    const match =
+      accounts.find(
+        (a) =>
+          /INPUT\s*IGST|CREDIT\s*IGST|^IGST\s*\d/i.test(a.name) &&
+          new RegExp(`\\b${exactRate}\\s*%`, "i").test(a.name)
+      ) ||
+      accounts.find(
+        (a) =>
+          /IGST/i.test(a.name) &&
+          !/OUTPUT|2B|LIBILITY|LIABILITY|RCM|CASH|R1/i.test(a.name) &&
+          new RegExp(`\\b${exactRate}\\b`).test(a.name)
+      ) ||
+      byName(/^INPUT\s*IGST\s*18\s*%$/i) ||
+      byName(/^IGST\s*18\s*%$/i);
+    return match?.id || fallbackGstId;
+  };
+
+  return {
+    purchaseAccId,
+    bcdAccId,
+    swsAccId,
+    healthAccId,
+    fineAccId,
+    dutyPayableAccId,
+    findInputIgstId,
+  };
+}
+
+function buildTallyXmlCustomsDutyLegs(params: {
+  accounts: GlAccount[];
+  fallbackMainId: string;
+  fallbackGstId: string;
+  fallbackDutyId: string;
+  bcdAmt: number;
+  swsAmt: number;
+  caidcAmt: number;
+  fineAmt: number;
+  igstSlabs: Array<{ gstRate: number; igstAmount: number }>;
+  boeLabel: string;
+}) {
+  const { accounts, fallbackMainId, fallbackGstId, fallbackDutyId, bcdAmt, swsAmt, caidcAmt, fineAmt, igstSlabs, boeLabel } = params;
+  const led = resolveTallyImportLedgers(accounts, fallbackMainId, fallbackGstId, fallbackDutyId);
+  const out: Array<{
+    accountId: string;
+    debit: number;
+    credit: number;
+    hsnCode: string;
+    gstRate: number;
+    isRcm: boolean;
+    itemDescription: string;
+    description: string;
+  }> = [];
+
+  if (bcdAmt > 0) {
+    out.push({
+      accountId: led.bcdAccId,
+      debit: Number(bcdAmt.toFixed(2)),
+      credit: 0,
+      hsnCode: "",
+      gstRate: 0,
+      isRcm: false,
+      itemDescription: "BCD",
+      description: `Basic Customs Duty (BCD)${boeLabel}`,
+    });
+  }
+  if (swsAmt > 0) {
+    out.push({
+      accountId: led.swsAccId,
+      debit: Number(swsAmt.toFixed(2)),
+      credit: 0,
+      hsnCode: "",
+      gstRate: 0,
+      isRcm: false,
+      itemDescription: "SWS 10% NEW",
+      description: `Social Welfare Surcharge (SWS)${boeLabel}`,
+    });
+  }
+  if (caidcAmt > 0) {
+    out.push({
+      accountId: led.healthAccId,
+      debit: Number(caidcAmt.toFixed(2)),
+      credit: 0,
+      hsnCode: "",
+      gstRate: 0,
+      isRcm: false,
+      itemDescription: "CUS HEALTH / CAIDC",
+      description: `Customs AIDC / Health Cess${boeLabel}`,
+    });
+  }
+  if (fineAmt > 0) {
+    out.push({
+      accountId: led.fineAccId,
+      debit: Number(fineAmt.toFixed(2)),
+      credit: 0,
+      hsnCode: "",
+      gstRate: 0,
+      isRcm: false,
+      itemDescription: "Fine",
+      description: `Customs Fine / Interest / Penalty${boeLabel}`,
+    });
+  }
+  let igstSum = 0;
+  for (const s of igstSlabs) {
+    if (s.igstAmount <= 0) continue;
+    const amt = Number(s.igstAmount.toFixed(2));
+    igstSum += amt;
+    out.push({
+      accountId: led.findInputIgstId(s.gstRate),
+      debit: amt,
+      credit: 0,
+      hsnCode: "",
+      gstRate: s.gstRate,
+      isRcm: false,
+      itemDescription: `INPUT IGST ${s.gstRate}%`,
+      description: `Import BOE Input IGST @ ${s.gstRate}% (GSTR-2B 4A(1))${boeLabel}`,
+    });
+  }
+  const totalDutyPayable = Number((bcdAmt + swsAmt + caidcAmt + fineAmt + igstSum).toFixed(2));
+  if (totalDutyPayable > 0) {
+    out.push({
+      accountId: led.dutyPayableAccId,
+      debit: 0,
+      credit: totalDutyPayable,
+      hsnCode: "",
+      gstRate: 0,
+      isRcm: false,
+      itemDescription: "DUTY PAYABLE",
+      description: `Customs Duty Payable (ICEGATE Challan)${boeLabel}`,
+    });
+  }
+  return { purchaseAccId: led.purchaseAccId, dutyLines: out, totalDutyPayable };
 }
 
 interface VoucherInventoryLineInput {
@@ -556,6 +720,13 @@ export function SalesInvoiceStudio({
   ]);
   const [activeCurrencyCode, setActiveCurrencyCode] = useState<string>(primaryCurrency.code);
   const [invoiceExchangeRate, setInvoiceExchangeRate] = useState<string>("1");
+  const [manualFxOverride, setManualFxOverride] = useState(false);
+  const [as11RateMeta, setAs11RateMeta] = useState<{
+    rate: number;
+    effectiveRateDate: string;
+    source: string;
+    loading?: boolean;
+  } | null>(null);
   const [showCurrencyModal, setShowCurrencyModal] = useState(false);
   const [showBoeCalculator, setShowBoeCalculator] = useState(false);
   const [showPinDistBox, setShowPinDistBox] = useState(false);
@@ -574,9 +745,16 @@ export function SalesInvoiceStudio({
   const [boeCbicRate, setBoeCbicRate] = useState("85.50");
   const [boeFreightInsInr, setBoeFreightInsInr] = useState("0");
   const [boeBcdPct, setBoeBcdPct] = useState("10");
-  const [boeSwsPct, setBoeSwsPct] = useState("10");
+  const [boeSwsPct] = useState("10");
   const [boeIgstPct, setBoeIgstPct] = useState("18");
   const [applyAs2BoeLoading, setApplyAs2BoeLoading] = useState(false);
+  const [boeDutySeparateMode, setBoeDutySeparateMode] = useState(false);
+  const [boeBcdInr, setBoeBcdInr] = useState("");
+  const [boeSwsInr, setBoeSwsInr] = useState("");
+  const [boeCaidcInr, setBoeCaidcInr] = useState("");
+  const [boeFineInr, setBoeFineInr] = useState("");
+  const [boeExplicitIgstInr, setBoeExplicitIgstInr] = useState("");
+  const [boeChallanNo, setBoeChallanNo] = useState("");
   const [exportTaxMode, setExportTaxMode] = useState<"LUT_ZERO" | "WITH_IGST">("LUT_ZERO");
   const [shippingBillNo, setShippingBillNo] = useState("");
   const [customsDateTime, setCustomsDateTime] = useState(() => {
@@ -587,13 +765,34 @@ export function SalesInvoiceStudio({
   const [customDutyLedgerId, setCustomDutyLedgerId] = useState("");
   const [newItemCustomsEnabled, setNewItemCustomsEnabled] = useState(false);
 
-  // Easy Multi-Format Sheet / CSV / XLSX / E-Way JSON Importer Modal
+  // Easy Multi-Format Container PDF (BOE + Invoice + Packing List) & Sheet Importer Modal
   const [showSheetImportModal, setShowSheetImportModal] = useState(false);
   const [sheetBusy, setSheetBusy] = useState(false);
   const [sheetFileName, setSheetFileName] = useState("");
   const [sheetPasteText, setSheetPasteText] = useState("");
   const [sheetMetaNames, setSheetMetaNames] = useState<string[]>([]);
-  const [sheetDrafts, setSheetDrafts] = useState<NormalizedVoucherDraft[]>([]);
+  const [sheetDrafts, setSheetDrafts] = useState<ContainerBundleDraft[]>([]);
+  const [containerFilesSummary, setContainerFilesSummary] = useState<
+    Array<{ fileName: string; role: string; sizeBytes: number; summary: string }>
+  >([]);
+  const [containerMissingSignals, setContainerMissingSignals] = useState<string[]>([]);
+  const [containerStagedFiles, setContainerStagedFiles] = useState<File[]>([]);
+  const [containerAutoAttach, setContainerAutoAttach] = useState(true);
+  const [containerDutyMode, setContainerDutyMode] = useState<"TALLY_XML_SEPARATE" | "AS2_CAPITALIZED">("TALLY_XML_SEPARATE");
+  const [containerItemMappings, setContainerItemMappings] = useState<SemanticItemMappingResult[]>([]);
+  const [containerMappingChoices, setContainerMappingChoices] = useState<
+    Record<number, { masterItemId: string | null; itemName: string; remember: boolean }>
+  >({});
+  const [containerTallyBlueprint, setContainerTallyBlueprint] = useState<{
+    supplierCreditInr: number;
+    importPurchaseDebitInr: number;
+    bcdDebitInr: number;
+    swsDebitInr: number;
+    otherDutyDebitInr: number;
+    fineDebitInr: number;
+    igstBreakdownByRate: Array<{ gstRate: number; igstAmount: number }>;
+    dutyPayableCreditInr: number;
+  } | null>(null);
 
   // Auto-seed Multi-Currency (USD, EUR, GBP, CNY, AED) on Purchase & Import/Export contexts
   useEffect(() => {
@@ -693,16 +892,61 @@ export function SalesInvoiceStudio({
       setCustomTemplates(features.customInvoiceTemplates || []);
     });
   }, [currentEntity?.id, features]);
-  const [customSeries, setCustomSeries] = useState<VoucherSeries[]>([]);
-  const seriesOptions = useMemo(
-    () => [...(isSales ? DEFAULT_SALES_SERIES : DEFAULT_PURCHASE_SERIES), ...customSeries],
-    [isSales, customSeries]
-  );
+  const [configuredSeries, setConfiguredSeries] = useState<VoucherSeries[]>([]);
+  const seriesStorageKey = `erp_voucher_series_${currentEntity?.id || "default"}`;
+
+  useEffect(() => {
+    const fromEntity = Array.isArray(features.voucherSeries) ? features.voucherSeries : [];
+    let fromLocal: VoucherSeries[] = [];
+    try {
+      const raw = typeof window !== "undefined" ? window.localStorage.getItem(seriesStorageKey) : null;
+      if (raw) fromLocal = JSON.parse(raw) as VoucherSeries[];
+    } catch {
+      fromLocal = [];
+    }
+    const merged = fromEntity.length > 0 ? fromEntity : fromLocal;
+    queueMicrotask(() => setConfiguredSeries(merged));
+  }, [currentEntity?.id, features.voucherSeries, seriesStorageKey]);
+
+  const seriesOptions = useMemo(() => {
+    const base = isSales ? DEFAULT_SALES_SERIES : DEFAULT_PURCHASE_SERIES;
+    const modeKey = isSales ? "SALES" : "PURCHASE";
+    const overrides = new Map(
+      configuredSeries
+        .filter((c) => !c.voucherType || c.voucherType === modeKey)
+        .map((c) => [c.id, c])
+    );
+    const mergedBuiltIns = base.map((b) => (overrides.has(b.id) ? { ...b, ...overrides.get(b.id)! } : b));
+    const extras = configuredSeries.filter(
+      (c) => (!c.voucherType || c.voucherType === modeKey) && !base.some((b) => b.id === c.id)
+    );
+    return [...mergedBuiltIns, ...extras];
+  }, [isSales, configuredSeries]);
+
+  const defaultSeriesIdForMode = useMemo(() => {
+    const explicitDef = seriesOptions.find((s) => s.isDefault);
+    return explicitDef?.id ?? (isSales ? "tax_inv" : "pur_inv");
+  }, [seriesOptions, isSales]);
+
   const [selectedSeriesId, setSelectedSeriesId] = useState<string>(isSales ? "tax_inv" : "pur_inv");
   const activeSeries = useMemo(
-    () => seriesOptions.find((s) => s.id === selectedSeriesId) ?? seriesOptions[0],
+    () => seriesOptions.find((s) => s.id === selectedSeriesId) ?? seriesOptions.find((s) => s.isDefault) ?? seriesOptions[0],
     [seriesOptions, selectedSeriesId]
   );
+
+  useEffect(() => {
+    if (alteringVoucher) return;
+    queueMicrotask(() => {
+      if (!seriesOptions.some((s) => s.id === selectedSeriesId)) {
+        setSelectedSeriesId(defaultSeriesIdForMode);
+      }
+      // Keep Rupee (INR) as default when switching voucher type on a fresh entry
+      setActiveCurrencyCode(primaryCurrency.code);
+      setInvoiceExchangeRate("1");
+      setManualFxOverride(false);
+      setAs11RateMeta(null);
+    });
+  }, [isSales, defaultSeriesIdForMode, alteringVoucher, primaryCurrency.code]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // Header fields (Auto-populated continuous series & Smart Tally Date)
   const invoiceFormRef = useRef<HTMLDivElement | null>(null);
@@ -721,12 +965,105 @@ export function SalesInvoiceStudio({
     const [y, m, d] = iso.split("-");
     return `${d}-${m}-${y}`;
   });
+
+  async function fetchAs11SpotRate(curCode: string, txDate: string, forceApply = false) {
+    const code = (curCode || "").trim().toUpperCase();
+    if (!code || code === primaryCurrency.code) {
+      setAs11RateMeta(null);
+      return;
+    }
+    setAs11RateMeta((prev) => ({
+      rate: prev?.rate || Number(invoiceExchangeRate) || 85.5,
+      effectiveRateDate: txDate,
+      source: prev?.source || "Fetching AS-11 Spot Rate...",
+      loading: true,
+    }));
+    try {
+      const qs = new URLSearchParams({
+        from: code,
+        to: primaryCurrency.code,
+        date: txDate,
+        tenantId,
+      });
+      const res = await fetch(`/api/forex/as11-rate?${qs.toString()}`, { cache: "no-store" });
+      if (!res.ok) return;
+      const json = (await res.json()) as {
+        ok?: boolean;
+        rate?: number;
+        effectiveRateDate?: string;
+        source?: string;
+      };
+      if (json.ok && Number(json.rate) > 0) {
+        const rateStr = String(Number(json.rate));
+        if (forceApply || !manualFxOverride) {
+          setInvoiceExchangeRate(rateStr);
+          setBoeCbicRate(rateStr);
+        }
+        setAs11RateMeta({
+          rate: Number(json.rate),
+          effectiveRateDate: json.effectiveRateDate || txDate,
+          source: json.source || "AS-11 Transaction Date Spot Rate",
+          loading: false,
+        });
+      }
+    } catch {
+      setAs11RateMeta((prev) => (prev ? { ...prev, loading: false } : null));
+    }
+  }
+
+  function applyCurrencySelection(code: string, targetDate = postingDate) {
+    const upper = (code || primaryCurrency.code).trim().toUpperCase();
+    setActiveCurrencyCode(upper);
+    setManualFxOverride(false);
+    if (upper === primaryCurrency.code) {
+      setInvoiceExchangeRate("1");
+      setAs11RateMeta(null);
+      return;
+    }
+    const sec = secondaryCurrencies.find((c) => c.code === upper);
+    const seedRate = sec?.rateToPrimary || "85.50";
+    setInvoiceExchangeRate(seedRate);
+    setBoeCbicRate(seedRate);
+    void fetchAs11SpotRate(upper, targetDate, true);
+  }
+
+  async function persistConfiguredSeries(nextSeriesList: VoucherSeries[]) {
+    setConfiguredSeries(nextSeriesList);
+    try {
+      if (typeof window !== "undefined") {
+        window.localStorage.setItem(seriesStorageKey, JSON.stringify(nextSeriesList));
+      }
+    } catch {
+      // ignore storage quota errors
+    }
+    if (!currentEntity) return;
+    try {
+      await fetch("/api/accounting/entities", {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          tenantId,
+          entityId: currentEntity.id,
+          featureFlags: {
+            voucherSeries: nextSeriesList as ConfiguredVoucherSeriesSpec[],
+          },
+        }),
+      });
+      await onReloadWorkspace();
+    } catch {
+      // localStorage already updated cleanly
+    }
+  }
+
   function syncDateFromIso(iso: string) {
     setPostingDate(iso);
     const parts = iso.split("-");
     if (parts.length === 3) setManualDateText(`${parts[2]}-${parts[1]}-${parts[0]}`);
     if (!supplierDateCustomized) syncSupplierDateFromIso(iso);
     if (!effectiveDateCustomized) syncEffectiveDateFromIso(iso);
+    if (activeCurrencyCode !== primaryCurrency.code && !alteringVoucher && !manualFxOverride) {
+      void fetchAs11SpotRate(activeCurrencyCode, iso, true);
+    }
   }
   function handleManualDateChange(val: string) {
     setManualDateText(val);
@@ -746,6 +1083,9 @@ export function SalesInvoiceStudio({
       setManualDateText(parsed.display);
       if (!supplierDateCustomized) syncSupplierDateFromIso(parsed.iso);
       if (!effectiveDateCustomized) syncEffectiveDateFromIso(parsed.iso);
+      if (activeCurrencyCode !== primaryCurrency.code && !alteringVoucher && !manualFxOverride) {
+        void fetchAs11SpotRate(activeCurrencyCode, parsed.iso, true);
+      }
     } else {
       syncDateFromIso(postingDate);
     }
@@ -755,21 +1095,22 @@ export function SalesInvoiceStudio({
     if (nextId === "pur_import" || nextId === "export_sez") {
       setEnableImportExport(true);
       setSupplyMode("INTER");
-      if (activeCurrencyCode === primaryCurrency.code) {
-        const usdSpec = secondaryCurrencies.find((c) => c.code === "USD");
-        setActiveCurrencyCode("USD");
-        setInvoiceExchangeRate(usdSpec?.rateToPrimary || "85.50");
-        setBoeCbicRate(usdSpec?.rateToPrimary || "85.50");
-      }
+      // Always keep INR by default per user instruction unless user manually chooses Foreign Currency / Double Currency
     }
     const target = seriesOptions.find((s) => s.id === nextId);
     if (target && !alteringVoucher) {
-      const nextNo = computeNextSeriesVoucherNumber(target.prefix, allVouchers);
+      const nextNo = computeNextSeriesVoucherNumber(
+        target.prefix,
+        allVouchers,
+        target.separator ?? "-",
+        target.startNumber ?? 1
+      );
       setCustomVoucherNo(nextNo);
       if (!isSales && !supplierBillNoCustomized) setSupplierInvoiceNo(nextNo);
     }
   }
   const [paymentTermsDays, setPaymentTermsDays] = useState("");
+  const [manualDueDate, setManualDueDate] = useState("");
   const [referenceNo, setReferenceNo] = useState("");
   const [supplierInvoiceDate, setSupplierInvoiceDate] = useState(new Date().toISOString().slice(0, 10));
   const [supplierInvoiceDateText, setSupplierInvoiceDateText] = useState(() => {
@@ -833,12 +1174,42 @@ export function SalesInvoiceStudio({
     "1. Goods once sold will not be taken back.\n2. Subject to local jurisdiction."
   );
 
-  // Primary Revenue/Expense Ledger & Party GL
+  // Smart Primary Purchase / Sales Ledger Filtering (strictly Purchase/Sales Heads by default, optional Show All toggle)
+  const [showAllPrimaryLedgers, setShowAllPrimaryLedgers] = useState(false);
   const primaryGroupAccounts = useMemo(() => {
     const preferredGroup = isSales ? "REVENUE" : "EXPENSE";
-    const matching = accounts.filter((a) => a.account_group === preferredGroup);
-    return matching.length > 0 ? matching : accounts;
-  }, [accounts, isSales]);
+    const groupAccs = accounts.filter((a) => a.account_group === preferredGroup);
+    if (showAllPrimaryLedgers) {
+      return groupAccs.length > 0 ? groupAccs : accounts;
+    }
+    if (!isSales) {
+      const strictPurchase = groupAccs.filter((a) => {
+        const sg = (a.sub_group || "").toLowerCase();
+        const nm = (a.name || "").toLowerCase();
+        const isPurchaseHead = /purchase\s*accounts?|purchase\s*head|\bpurchases\b/.test(sg);
+        const isPurchaseName = /\b(import\s+)?purchase\b|\bpurchases\b/.test(nm) && !/order|duty|freight|round|discount/.test(nm);
+        return isPurchaseHead || isPurchaseName;
+      });
+      const baseList = strictPurchase.length > 0 ? strictPurchase : groupAccs;
+      const preferImport = isImportExportContext || activeSeries?.id === "pur_import";
+      return [...baseList].sort((a, b) => {
+        const aImp = /import/i.test(a.name) ? 1 : 0;
+        const bImp = /import/i.test(b.name) ? 1 : 0;
+        if (preferImport && aImp !== bImp) return bImp - aImp;
+        const aPur = /^purchase/i.test(a.name) ? 1 : 0;
+        const bPur = /^purchase/i.test(b.name) ? 1 : 0;
+        if (!preferImport && aPur !== bPur) return bPur - aPur;
+        return a.name.localeCompare(b.name);
+      });
+    }
+    const strictSales = groupAccs.filter((a) => {
+      const sg = (a.sub_group || "").toLowerCase();
+      const nm = (a.name || "").toLowerCase();
+      return /^sales/i.test(sg) || (/sale/i.test(nm) && !/interest|discount|refund|gain/i.test(nm));
+    });
+    const baseSales = strictSales.length > 0 ? strictSales : groupAccs;
+    return baseSales.length > 0 ? baseSales : accounts;
+  }, [accounts, isSales, showAllPrimaryLedgers, activeSeries?.id]); // eslint-disable-line react-hooks/exhaustive-deps
   const [mainLedgerId, setMainLedgerId] = useState<string>("");
   const resolvedMainLedgerId =
     primaryGroupAccounts.find((a) => a.id === mainLedgerId)?.id ??
@@ -863,20 +1234,32 @@ export function SalesInvoiceStudio({
   const [partyDropdownOpen, setPartyDropdownOpen] = useState(false);
   const [selectedPartyId, setSelectedPartyId] = useState<string>("");
   const [partyName, setPartyName] = useState("");
+  const [partyRegType, setPartyRegType] = useState<"Unregistered" | "Regular" | "Composition" | "Consumer" | "Overseas" | "SEZ">("Regular");
   const [partyPhone, setPartyPhone] = useState("");
+  const [partyEmail, setPartyEmail] = useState("");
   const [partyGstin, setPartyGstin] = useState("");
   const [partyPan, setPartyPan] = useState("");
   const [buyerAddress, setBuyerAddress] = useState("");
   const [buyerState, setBuyerState] = useState("Delhi");
+  const [partyPincode, setPartyPincode] = useState("");
   const [supplyMode, setSupplyMode] = useState<"AUTO" | "INTRA" | "INTER">("AUTO");
   const [showShipTo, setShowShipTo] = useState(false);
   const [consigneeName, setConsigneeName] = useState("");
   const [consigneeAddress, setConsigneeAddress] = useState("");
   const [consigneeGstin, setConsigneeGstin] = useState("");
+  const [consigneeState, setConsigneeState] = useState("");
+  const [consigneePincode, setConsigneePincode] = useState("");
+  const [consigneePhone, setConsigneePhone] = useState("");
   const [showDispatchFrom, setShowDispatchFrom] = useState(false);
   const [dispatchFromName, setDispatchFromName] = useState("");
   const [dispatchFromAddress, setDispatchFromAddress] = useState("");
   const [dispatchFromGstin, setDispatchFromGstin] = useState("");
+  const [dispatchFromState, setDispatchFromState] = useState("");
+  const [dispatchFromPincode, setDispatchFromPincode] = useState("");
+  const [dispatchFromPhone, setDispatchFromPhone] = useState("");
+  const [billCustomFields, setBillCustomFields] = useState<Array<{ id: string; label: string; value: string }>>([]);
+  const [dispatchCustomFields, setDispatchCustomFields] = useState<Array<{ id: string; label: string; value: string }>>([]);
+  const [shipToCustomFields, setShipToCustomFields] = useState<Array<{ id: string; label: string; value: string }>>([]);
   const [showPartyDetailsPopup, setShowPartyDetailsPopup] = useState(false);
 
   // Line Items (clean single blank row — zero pre-filled dummy item data)
@@ -1146,8 +1529,12 @@ export function SalesInvoiceStudio({
   // Modals: Preview Invoice, New Party, New Ledger, New Item, New Series
   const [showPreviewModal, setShowPreviewModal] = useState(false);
   const [showNewSeriesModal, setShowNewSeriesModal] = useState(false);
+  const [editingSeriesId, setEditingSeriesId] = useState<string | null>(null);
   const [newSeriesName, setNewSeriesName] = useState("");
   const [newSeriesPrefix, setNewSeriesPrefix] = useState("INV");
+  const [newSeriesSeparator, setNewSeriesSeparator] = useState<"/" | "-" | "">("-");
+  const [newSeriesStartNo, setNewSeriesStartNo] = useState("1");
+  const [newSeriesIsDefault, setNewSeriesIsDefault] = useState(false);
   const [newSeriesDocType, setNewSeriesDocType] = useState<VoucherSeries["docType"]>("TAX_INVOICE");
 
   const [showNewLedgerModal, setShowNewLedgerModal] = useState<"MAIN" | "ADD_ROW" | "JV" | "TAX" | null>(null);
@@ -1417,10 +1804,17 @@ export function SalesInvoiceStudio({
     setSelectedPartyId(matchedAlterParty?.id || "");
     setPartyName(alteringVoucher.party_name || "");
     setPartyQuery(alteringVoucher.party_name || "");
+    setPartyRegType(
+      ((matchedAlterParty?.gst_registration_type || alteringVoucher.gst_registration_type || (resolvedAlterGstin ? "Regular" : "Unregistered")) as typeof partyRegType)
+    );
+    setPartyPhone(matchedAlterParty?.phone || "");
+    setPartyEmail(matchedAlterParty?.email || "");
     setPartyGstin(resolvedAlterGstin);
     setPartyPan(matchedAlterParty?.pan || (resolvedAlterGstin.length >= 12 ? resolvedAlterGstin.slice(2, 12) : ""));
     if (matchedAlterParty?.state) setBuyerState(matchedAlterParty.state);
     if (matchedAlterParty?.address) setBuyerAddress(matchedAlterParty.address);
+    const matchedAlterPin = normalizePincode(matchedAlterParty?.pincode || extractPincodeFromText(matchedAlterParty?.address));
+    setPartyPincode(matchedAlterPin);
     setNarration(alteringVoucher.narration || "");
     const alterCur = (alteringVoucher.currency_code || primaryCurrency.code).trim().toUpperCase() || primaryCurrency.code;
     const alterFx = Number(alteringVoucher.exchange_rate || 1);
@@ -1470,6 +1864,11 @@ export function SalesInvoiceStudio({
     setPaymentTermsDays(
       alteringVoucher.payment_terms_days && alteringVoucher.payment_terms_days > 0
         ? String(alteringVoucher.payment_terms_days)
+        : ""
+    );
+    setManualDueDate(
+      alteringVoucher.due_date && /^\d{4}-\d{2}-\d{2}$/.test(alteringVoucher.due_date)
+        ? alteringVoucher.due_date
         : ""
     );
     if (alteringVoucher.from_pincode) setFromPincode(alteringVoucher.from_pincode);
@@ -1800,7 +2199,10 @@ export function SalesInvoiceStudio({
     const cessTotal = Number(rowDetails.filter((r) => !r.isRcm).reduce((s, r) => s + r.cessAmt, 0).toFixed(2));
     const invoiceGstTotal = Number((cgstTotal + sgstTotal + igstTotal + cessTotal).toFixed(2));
     const rcmGstTotal = Number(rowDetails.filter((r) => r.isRcm).reduce((s, r) => s + r.gstAmt, 0).toFixed(2));
-    const rawTotal = itemsSubtotal + additionalChargesNet + invoiceGstTotal;
+    const isForeignImportNoGst =
+      !isSales && (enableImportExport || activeSeries.id === "pur_import") && (boeDutySeparateMode || applyAs2BoeLoading);
+    const gstForPartyGrandTotal = isForeignImportNoGst ? 0 : invoiceGstTotal;
+    const rawTotal = itemsSubtotal + additionalChargesNet + gstForPartyGrandTotal;
     const roundVal = autoRoundOff
       ? Number((Math.round(rawTotal) - rawTotal).toFixed(2))
       : Number(manualRoundOff) || 0;
@@ -1814,19 +2216,30 @@ export function SalesInvoiceStudio({
         .toFixed(2)
     );
 
-    // AS-2 Customs Bill of Entry (BOE) Valuation Calculation (CIF + BCD + SWS -> Inventory Cost; IGST -> ITC)
+    // Customs Bill of Entry (BOE) Valuation: Supports BOTH Tally XML Separate Duty Payable & AS-2 Landed Valuation
     const cbicFx = activeCurrency.isSecondary ? (Number(boeCbicRate) || fxRate) : 1;
     const fobInr = Number((itemsSubtotal * fxRate).toFixed(2));
     const freightInsInr = Number((Number(boeFreightInsInr) || 0).toFixed(2));
     const assessableValueInr = Number((itemsSubtotal * cbicFx + freightInsInr).toFixed(2));
-    const bcdAmt = Number(((assessableValueInr * (Number(boeBcdPct) || 0)) / 100).toFixed(2));
-    const swsAmt = Number(((bcdAmt * (Number(boeSwsPct) || 0)) / 100).toFixed(2));
-    const as2NonCreditableDuty = Number((bcdAmt + swsAmt).toFixed(2));
+    const bcdAmt =
+      boeBcdInr.trim() !== "" && Number(boeBcdInr) >= 0
+        ? Number(boeBcdInr)
+        : Number(((assessableValueInr * (Number(boeBcdPct) || 0)) / 100).toFixed(2));
+    const swsAmt =
+      boeSwsInr.trim() !== "" && Number(boeSwsInr) >= 0
+        ? Number(boeSwsInr)
+        : Number(((bcdAmt * (Number(boeSwsPct) || 0)) / 100).toFixed(2));
+    const caidcAmt = Number(boeCaidcInr) || 0;
+    const fineAmt = Number(boeFineInr) || 0;
+    const as2NonCreditableDuty = Number((bcdAmt + swsAmt + caidcAmt).toFixed(2));
     const igstCustomsBase = Number((assessableValueInr + as2NonCreditableDuty).toFixed(2));
-    const boeIgstItcAmt = Number(((igstCustomsBase * (Number(boeIgstPct) || 0)) / 100).toFixed(2));
+    const boeIgstItcAmt =
+      boeExplicitIgstInr.trim() !== "" && Number(boeExplicitIgstInr) >= 0
+        ? Number(boeExplicitIgstInr)
+        : Number(((igstCustomsBase * (Number(boeIgstPct) || 0)) / 100).toFixed(2));
     const as2LandedCost = Number((fobInr + freightInsInr + as2NonCreditableDuty).toFixed(2));
-    const totalCustomsChallan = Number((as2NonCreditableDuty + boeIgstItcAmt).toFixed(2));
-    const customDutyTotal = applyAs2BoeLoading && !isSales ? totalCustomsChallan : perRowCustomDuty;
+    const totalCustomsChallan = Number((as2NonCreditableDuty + boeIgstItcAmt + fineAmt).toFixed(2));
+    const customDutyTotal = (boeDutySeparateMode || applyAs2BoeLoading) && !isSales ? totalCustomsChallan : perRowCustomDuty;
 
     return {
       isBillOfSupply,
@@ -1853,6 +2266,8 @@ export function SalesInvoiceStudio({
       assessableValueInr,
       bcdAmt,
       swsAmt,
+      caidcAmt,
+      fineAmt,
       as2NonCreditableDuty,
       boeIgstItcAmt,
       as2LandedCost,
@@ -1879,7 +2294,12 @@ export function SalesInvoiceStudio({
     boeSwsPct,
     boeIgstPct,
     applyAs2BoeLoading,
-    isSales,
+    boeDutySeparateMode,
+    boeBcdInr,
+    boeSwsInr,
+    boeCaidcInr,
+    boeFineInr,
+    boeExplicitIgstInr,
   ]);
 
   const jvTotals = useMemo(() => {
@@ -2278,19 +2698,32 @@ export function SalesInvoiceStudio({
     setSelectedPartyId(p.id);
     setPartyName(p.name);
     setPartyQuery(p.name);
+    setPartyRegType(
+      ((p.gst_registration_type || (p.gstin ? "Regular" : "Unregistered")) as typeof partyRegType)
+    );
     setPartyPhone(p.phone || "");
+    setPartyEmail(p.email || "");
     setPartyGstin(p.gstin || "");
     setPartyPan(p.pan || (p.gstin ? p.gstin.slice(2, 12) : ""));
-    if (p.address) setBuyerAddress(p.address);
+    setBuyerAddress(p.address || "");
     if (p.state) setBuyerState(p.state);
     const partyPin = normalizePincode(p.pincode || extractPincodeFromText(p.address));
+    setPartyPincode(partyPin);
+    if (!isSales && !dispatchFromName.trim()) {
+      setDispatchFromName(p.name);
+      setDispatchFromGstin(p.gstin || "");
+      setDispatchFromAddress(p.address || "");
+      setDispatchFromState(p.state || "");
+      setDispatchFromPincode(partyPin);
+      setDispatchFromPhone(p.phone || "");
+    }
     if (isValidIndianPincode(partyPin)) {
       if (isSales) {
         if (!showShipTo || !extractPincodeFromText(consigneeAddress)) {
-          setToPincode(partyPin);
+          setToPincode((prev) => prev || partyPin);
         }
       } else {
-        setFromPincode(partyPin);
+        setFromPincode((prev) => prev || partyPin);
       }
     }
     // Keep user-entered payment terms N/A unless party explicitly has non-default custom terms > 0
@@ -2784,21 +3217,26 @@ export function SalesInvoiceStudio({
     }
   }
 
-  async function postFilesToByos(voucherId: string) {
+  async function postFilesToByos(voucherId: string, overrideFiles?: File[]) {
     if (!currentEntity) return;
-    if (uploadFiles && uploadFiles.length > 0 && attachDestination !== "SHARE_URL") {
+    const combinedFiles: File[] = [
+      ...(uploadFiles ? Array.from(uploadFiles) : []),
+      ...(overrideFiles ?? containerStagedFiles),
+    ];
+    if (combinedFiles.length > 0 && attachDestination !== "SHARE_URL") {
       const fd = new FormData();
       fd.set("tenantId", tenantId);
       fd.set("entityId", currentEntity.id);
       fd.set("voucherId", voucherId);
       fd.set("provider", attachDestination);
-      Array.from(uploadFiles).forEach((f) => fd.append("files", f));
+      combinedFiles.forEach((f) => fd.append("files", f));
       const res = await fetch("/api/byos/attach", { method: "POST", body: fd });
       if (!res.ok) {
         const err = await res.json().catch(() => ({}));
         onError(typeof err.error === "string" ? err.error : "Attachment upload failed");
       } else {
         setUploadFiles(null);
+        setContainerStagedFiles([]);
       }
     } else if (shareDocName && shareDocUrl) {
       await fetch("/api/byos/attach", {
@@ -3103,31 +3541,63 @@ export function SalesInvoiceStudio({
           });
         }
 
-        const gstTotalBase = Number((computed.invoiceGstTotal * fx).toFixed(2));
-        if (gstTotalBase > 0) {
-          lines.push({
-            accountId: resolvedGstLedgerId,
-            debit: isSales ? 0 : gstTotalBase,
-            credit: isSales ? gstTotalBase : 0,
-            hsnCode: "",
-            gstRate: 0,
-            isRcm: false,
-            itemDescription: isInterState ? "IGST" : "CGST + SGST",
-            description: `${isSales ? "Output" : "Input"} GST (${isInterState ? "IGST" : "CGST+SGST"})`,
+        const isSeparateTallyImport = !isSales && isImportExportContext && boeDutySeparateMode && !applyAs2BoeLoading;
+        if (isSeparateTallyImport) {
+          const boeLabel = boeNumber.trim() ? ` (BOE ${boeNumber.trim()}${boeChallanNo ? ` | Challan ${boeChallanNo}` : ""})` : "";
+          const slabMap = new Map<number, number>();
+          for (const r of computed.rowDetails) {
+            const pct = Number(r.gstPct) || 18;
+            const share = computed.itemsSubtotal > 0 ? r.txValue / computed.itemsSubtotal : 0;
+            if (share > 0 && computed.boeIgstItcAmt > 0) {
+              slabMap.set(pct, Number(((slabMap.get(pct) || 0) + computed.boeIgstItcAmt * share).toFixed(2)));
+            }
+          }
+          const igstSlabs =
+            slabMap.size > 0
+              ? Array.from(slabMap.entries()).map(([gstRate, igstAmount]) => ({ gstRate, igstAmount }))
+              : computed.boeIgstItcAmt > 0
+                ? [{ gstRate: Number(boeIgstPct) || 18, igstAmount: computed.boeIgstItcAmt }]
+                : [];
+          const { dutyLines } = buildTallyXmlCustomsDutyLegs({
+            accounts,
+            fallbackMainId: resolvedMainLedgerId,
+            fallbackGstId: resolvedGstLedgerId,
+            fallbackDutyId: resolvedCustomDutyLedgerId,
+            bcdAmt: computed.bcdAmt,
+            swsAmt: computed.swsAmt,
+            caidcAmt: computed.caidcAmt,
+            fineAmt: computed.fineAmt,
+            igstSlabs,
+            boeLabel,
           });
-        }
+          lines.push(...dutyLines);
+        } else {
+          const gstTotalBase = Number((computed.invoiceGstTotal * fx).toFixed(2));
+          if (gstTotalBase > 0) {
+            lines.push({
+              accountId: resolvedGstLedgerId,
+              debit: isSales ? 0 : gstTotalBase,
+              credit: isSales ? gstTotalBase : 0,
+              hsnCode: "",
+              gstRate: 0,
+              isRcm: false,
+              itemDescription: isInterState ? "IGST" : "CGST + SGST",
+              description: `${isSales ? "Output" : "Input"} GST (${isInterState ? "IGST" : "CGST+SGST"})`,
+            });
+          }
 
-        if (isImportExportContext && computed.customDutyTotal > 0) {
-          lines.push({
-            accountId: resolvedCustomDutyLedgerId,
-            debit: isSales ? 0 : computed.customDutyTotal,
-            credit: isSales ? computed.customDutyTotal : 0,
-            hsnCode: computed.rowDetails[0]?.hsnCode ?? "",
-            gstRate: 0,
-            isRcm: false,
-            itemDescription: `Custom Duty @ ${customsDateTime.replace("T", " ")}`,
-            description: `Custom Duty (Timestamp: ${customsDateTime.replace("T", " ")})`,
-          });
+          if (isImportExportContext && computed.customDutyTotal > 0) {
+            lines.push({
+              accountId: resolvedCustomDutyLedgerId,
+              debit: isSales ? 0 : computed.customDutyTotal,
+              credit: isSales ? computed.customDutyTotal : 0,
+              hsnCode: computed.rowDetails[0]?.hsnCode ?? "",
+              gstRate: 0,
+              isRcm: false,
+              itemDescription: `Custom Duty @ ${customsDateTime.replace("T", " ")}`,
+              description: `Custom Duty (Timestamp: ${customsDateTime.replace("T", " ")})`,
+            });
+          }
         }
       }
 
@@ -3147,18 +3617,17 @@ export function SalesInvoiceStudio({
         });
       }
 
+      const isBoeTaxHeader = !isSales && isImportExportContext && (applyAs2BoeLoading || boeDutySeparateMode);
       const gstTotalBase = Number(
-        (
-          (!isSales && isImportExportContext && applyAs2BoeLoading
-            ? computed.boeIgstItcAmt
-            : computed.invoiceGstTotal * fx)
-        ).toFixed(2)
+        (isBoeTaxHeader ? computed.boeIgstItcAmt : computed.invoiceGstTotal * fx).toFixed(2)
       );
       const taxableBaseForHeader = Number(
         (
-          (!isSales && isImportExportContext && applyAs2BoeLoading
+          !isSales && isImportExportContext && applyAs2BoeLoading
             ? computed.as2LandedCost
-            : (computed.goodsTaxableTotal + computed.additionalChargesNet) * fx)
+            : !isSales && isImportExportContext && boeDutySeparateMode
+              ? computed.assessableValueInr
+              : (computed.goodsTaxableTotal + computed.additionalChargesNet) * fx
         ).toFixed(2)
       );
 
@@ -3182,6 +3651,7 @@ export function SalesInvoiceStudio({
           supplierInvoiceNo: !isSales ? (supplierInvoiceNo.trim() || customVoucherNo.trim()) : "",
           supplierInvoiceDate: !isSales ? supplierInvoiceDate || postingDate : "",
           paymentTermsDays: paymentTermsDays.trim() && Number(paymentTermsDays) > 0 ? Number(paymentTermsDays) : 0,
+          dueDate: resolvedDueDate,
           narration:
             (narration ||
               `${activeSeries.name}${!isSales && supplierInvoiceNo.trim() ? ` | Party Bill: ${supplierInvoiceNo.trim()}` : ""}${!isSales && isImportExportContext && boeNumber ? ` | BOE: ${boeNumber} (${boePortCode})` : ""}${isSales && isImportExportContext && shippingBillNo ? ` | SB: ${shippingBillNo} (${exportTaxMode})` : ""}${referenceNo ? ` | Ref: ${referenceNo}` : ""} — ${computed.rowDetails
@@ -3294,6 +3764,20 @@ export function SalesInvoiceStudio({
         syncSupplierDateFromIso(postingDate);
         syncEffectiveDateFromIso(postingDate);
         setNarration("");
+        setManualDueDate("");
+        setPaymentTermsDays("");
+        setBillCustomFields([]);
+        setDispatchCustomFields([]);
+        setShipToCustomFields([]);
+        setAs11RateMeta(null);
+        setBoeDutySeparateMode(false);
+        setBoeBcdInr("");
+        setBoeSwsInr("");
+        setBoeCaidcInr("");
+        setBoeFineInr("");
+        setBoeExplicitIgstInr("");
+        setBoeChallanNo("");
+        setContainerStagedFiles([]);
         onStatus(`Saved ${createdVoucher.voucher_number}! Next continuous voucher: ${nextNo}`);
         dispatch(setRecentSavedIds({ voucherId: createdVoucher.id }));
         dispatch(
@@ -3342,6 +3826,20 @@ export function SalesInvoiceStudio({
             setSupplierBillNoCustomized(false);
             setSupplierInvoiceNo(isSales ? "" : nextNo);
             setNarration("");
+            setManualDueDate("");
+            setPaymentTermsDays("");
+            setBillCustomFields([]);
+            setDispatchCustomFields([]);
+            setShipToCustomFields([]);
+            setAs11RateMeta(null);
+            setBoeDutySeparateMode(false);
+            setBoeBcdInr("");
+            setBoeSwsInr("");
+            setBoeCaidcInr("");
+            setBoeFineInr("");
+            setBoeExplicitIgstInr("");
+            setBoeChallanNo("");
+            setContainerStagedFiles([]);
             setNextWindowCard(null);
           },
         });
@@ -3401,7 +3899,102 @@ export function SalesInvoiceStudio({
     }
   }
 
-  function applySheetDraftToStudio(d: NormalizedVoucherDraft) {
+  async function handleContainerBundleUpload(fileList: FileList) {
+    const files = Array.from(fileList || []).filter((f) => f.size > 0);
+    if (files.length === 0) return;
+    setSheetBusy(true);
+    onError(null);
+    try {
+      const fd = new FormData();
+      if (tenantId) fd.set("tenantId", tenantId);
+      if (currentEntity?.id) fd.set("entityId", currentEntity.id);
+      files.forEach((f) => fd.append("files", f));
+      const res = await fetch("/api/accounting/container-import", { method: "POST", body: fd });
+      const json = await res.json();
+      if (!res.ok) throw new Error(json.error || "Container PDF bundle parse failed");
+
+      const parsedDraft = json.draft as ContainerBundleDraft;
+      const mappings = (json.itemMappings || []) as SemanticItemMappingResult[];
+      setSheetFileName(`${files.length} Container Doc(s): ${parsedDraft.invoiceNo || parsedDraft.boeOrShippingBillNo || files[0].name}`);
+      setSheetMetaNames([]);
+      setSheetDrafts(parsedDraft ? [parsedDraft] : []);
+      setContainerFilesSummary(json.filesSummary || []);
+      setContainerMissingSignals(json.missingSignals || []);
+      setContainerTallyBlueprint(json.tallyXmlBlueprint || null);
+      setContainerItemMappings(mappings);
+      const initChoices: Record<number, { masterItemId: string | null; itemName: string; remember: boolean }> = {};
+      mappings.forEach((m, idx) => {
+        initChoices[idx] = {
+          masterItemId: m.matchedMasterItemId,
+          itemName: m.matchedMasterItemName || m.rawItemName,
+          remember: false,
+        };
+      });
+      setContainerMappingChoices(initChoices);
+      setContainerStagedFiles(files);
+      onStatus(
+        `Extracted ${parsedDraft.lines.length} items from ${files.length} container doc(s) (${parsedDraft.currencyCode} ${parsedDraft.totalForex.toFixed(2)} @ ₹${parsedDraft.exchangeRate}) & matched against Master Catalog ✓`
+      );
+    } catch (err) {
+      onError(err instanceof Error ? err.message : "Container PDF bundle upload error");
+    } finally {
+      setSheetBusy(false);
+    }
+  }
+
+  async function persistConfirmedContainerAliases(supplierName: string) {
+    if (!currentEntity || containerItemMappings.length === 0) return;
+    const toSave: Array<{
+      supplierPattern?: string;
+      rawName: string;
+      masterItemId: string;
+      masterItemName: string;
+      updatedAt: string;
+    }> = [];
+    containerItemMappings.forEach((m, idx) => {
+      const ch = containerMappingChoices[idx];
+      if (ch?.remember && ch.masterItemId && ch.itemName) {
+        toSave.push({
+          supplierPattern: supplierName || undefined,
+          rawName: m.rawItemName,
+          masterItemId: ch.masterItemId,
+          masterItemName: ch.itemName,
+          updatedAt: new Date().toISOString(),
+        });
+      }
+    });
+    if (toSave.length === 0) return;
+    const existing = Array.isArray(features.supplierItemAliases) ? features.supplierItemAliases : [];
+    const merged = [
+      ...existing.filter((e) => !toSave.some((n) => n.rawName.toLowerCase() === e.rawName.toLowerCase())),
+      ...toSave,
+    ].slice(-200);
+    await fetch("/api/accounting/entities", {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        tenantId,
+        entityId: currentEntity.id,
+        featureFlags: { supplierItemAliases: merged },
+      }),
+    }).catch(() => {});
+  }
+
+  function resolveMappedDraftLines(d: ContainerBundleDraft) {
+    return d.lines.map((l, idx) => {
+      const ch = containerMappingChoices[idx];
+      const chosenName = (ch?.itemName || l.itemName).trim();
+      const rawDiffers = chosenName.toLowerCase() !== (l.itemName || "").trim().toLowerCase();
+      return {
+        ...l,
+        chosenName,
+        chosenMasterId: ch?.masterItemId || null,
+        rawSupplierDesc: rawDiffers ? `Supplier Doc: ${l.itemName}` : "",
+      };
+    });
+  }
+
+  function applySheetDraftToStudio(d: ContainerBundleDraft) {
     if (d.voucherType === "SALES" && !isSales) onSwitchVoucherType("SALES");
     if (d.voucherType === "PURCHASE" && isSales) onSwitchVoucherType("PURCHASE");
     setEnableImportExport(true);
@@ -3416,16 +4009,29 @@ export function SalesInvoiceStudio({
     }
     setActiveCurrencyCode(cur);
     setInvoiceExchangeRate(cur === primaryCurrency.code ? "1" : String(ex));
+    setManualFxOverride(true);
     setBoeCbicRate(String(d.cbicRate || ex));
     syncDateFromIso(d.postingDate);
     if (d.voucherType === "PURCHASE") {
       setSelectedSeriesId("pur_import");
+      const impAcc = accounts.find((a) => /IMPORT\s*PURCHASE/i.test(a.name));
+      if (impAcc) setMainLedgerId(impAcc.id);
       setSupplierInvoiceNo(d.invoiceNo || "");
       setSupplierBillNoCustomized(true);
       syncSupplierDateFromIso(d.boeOrShippingBillDate || d.postingDate);
       setBoeNumber(d.boeOrShippingBillNo || "");
-      setBoePortCode(d.portCode || "INNSA1");
+      setBoePortCode(d.portCode || "INCML6");
       setBoeFreightInsInr(String((d.freightInr || 0) + (d.insuranceInr || 0)));
+      const useSeparateTally = containerDutyMode === "TALLY_XML_SEPARATE";
+      setBoeDutySeparateMode(useSeparateTally);
+      setApplyAs2BoeLoading(!useSeparateTally);
+      setBoeBcdInr(d.bcdInr && d.bcdInr > 0 ? String(d.bcdInr) : "");
+      setBoeSwsInr(d.swsInr && d.swsInr > 0 ? String(d.swsInr) : "");
+      setBoeCaidcInr(d.caidcOrOtherDutyInr && d.caidcOrOtherDutyInr > 0 ? String(d.caidcOrOtherDutyInr) : "");
+      setBoeFineInr(d.fineInr && d.fineInr > 0 ? String(d.fineInr) : "");
+      setBoeExplicitIgstInr(d.totalIgstInr > 0 ? String(d.totalIgstInr) : "");
+      setBoeChallanNo(d.challanNo || "");
+      setShowBoeCalculator(true);
       const avgBcd =
         d.totalBasicInr > 0 && d.totalCustomDutyInr > 0
           ? ((d.totalCustomDutyInr / 1.1 / d.totalBasicInr) * 100).toFixed(2)
@@ -3438,20 +4044,66 @@ export function SalesInvoiceStudio({
       setBoePortCode(d.portCode || "INNSA1");
       setExportTaxMode(d.entryMode === "EXPORT_WPAY" ? "WITH_IGST" : "LUT_ZERO");
     }
-    if (d.invoiceNo) setCustomVoucherNo(d.invoiceNo);
-    setPartyName(d.partyName || "Overseas Counterparty");
-    setPartyQuery(d.partyName || "");
+    if (d.boeOrShippingBillNo && d.voucherType === "PURCHASE") {
+      setCustomVoucherNo(d.boeOrShippingBillNo);
+    } else if (d.invoiceNo) {
+      setCustomVoucherNo(d.invoiceNo);
+    }
+
+    const supNorm = (d.partyName || "Overseas Supplier").trim();
+    const matchedParty = parties.find(
+      (p) => p.name.trim().toLowerCase() === supNorm.toLowerCase() || (p.name.toLowerCase().includes("unibest") && /unibest/i.test(supNorm))
+    );
+    const matchedPartyGl = accounts.find(
+      (a) => a.account_group === "LIABILITY" && (a.name.trim().toLowerCase() === supNorm.toLowerCase() || (a.name.toLowerCase().includes("unibest") && /unibest/i.test(supNorm)))
+    );
+    if (matchedParty) {
+      setSelectedPartyId(matchedParty.id);
+      setPartyName(matchedParty.name);
+      setPartyQuery(matchedParty.name);
+    } else {
+      setPartyName(supNorm);
+      setPartyQuery(supNorm);
+    }
+    if (matchedPartyGl) setPartyGlId(matchedPartyGl.id);
+    setPartyRegType("Overseas");
     setPartyGstin("");
+    if (d.exporterAddress) setBuyerAddress(d.exporterAddress);
+
+    // Populate Dispatch From (Container / BL / Origin) & Ship To (Importer Consignee)
+    if (d.exporterAddress || d.containerNo || d.blNo) {
+      setShowDispatchFrom(true);
+      setDispatchFromName(matchedParty?.name || supNorm);
+      if (d.exporterAddress) setDispatchFromAddress(d.exporterAddress);
+      if (d.countryOfOrigin) setDispatchFromState(d.countryOfOrigin);
+      const dispExtra: Array<{ id: string; label: string; value: string }> = [];
+      const dcTag = (d.invoiceNo || d.boeOrShippingBillNo || "imp").replace(/[^A-Za-z0-9]/g, "");
+      if (d.containerNo) dispExtra.push({ id: `dc_${dcTag}_1`, label: "Container No.", value: d.containerNo });
+      if (d.blNo) dispExtra.push({ id: `dc_${dcTag}_2`, label: "BL No.", value: d.blNo });
+      if (d.portOfDischarge) dispExtra.push({ id: `dc_${dcTag}_3`, label: "Discharge Port", value: d.portOfDischarge });
+      if (d.challanNo) dispExtra.push({ id: `dc_${dcTag}_4`, label: "Customs Challan", value: d.challanNo });
+      setDispatchCustomFields(dispExtra);
+    }
+    if (d.consigneeName || d.consigneeAddress) {
+      setShowShipTo(true);
+      if (d.consigneeName) setConsigneeName(d.consigneeName);
+      if (d.consigneeAddress) setConsigneeAddress(d.consigneeAddress);
+      if (d.consigneeGstin) setConsigneeGstin(d.consigneeGstin);
+      if (d.toPincode) setConsigneePincode(d.toPincode);
+    }
     if (d.fromPincode) setFromPincode(d.fromPincode);
     if (d.toPincode) setToPincode(d.toPincode);
     if (d.distanceKm) setEwbDistanceKm(String(d.distanceKm));
 
+    const mappedLines = resolveMappedDraftLines(d);
+    void persistConfirmedContainerAliases(matchedParty?.name || supNorm);
+
     setRows(
-      d.lines.map((l, idx) => ({
-        id: `sheet_row_${Date.now()}_${idx}`,
-        description: l.itemName,
-        showExtraDesc: false,
-        extraDescription: "",
+      mappedLines.map((l, idx) => ({
+        id: `sheet_row_${idx}_${l.itemName.slice(0, 8).replace(/[^A-Za-z0-9]/g, "")}`,
+        description: l.chosenName,
+        showExtraDesc: Boolean(l.rawSupplierDesc),
+        extraDescription: l.rawSupplierDesc,
         godown: l.godownName || "Main Location",
         godowns: [{ id: `sh_gd_${idx}`, godown: l.godownName || "Main Location", qty: String(l.qty), rate: String(cur === primaryCurrency.code ? l.rateInr : l.rateForex), unit: l.unit }],
         hsnCode: l.hsnCode || "8471",
@@ -3459,7 +4111,7 @@ export function SalesInvoiceStudio({
         supplyType: "Goods",
         taxabilityType: d.entryMode === "EXPORT_WOPAY" ? "Exempt" : "Taxable",
         natureOfTransaction: d.voucherType === "PURCHASE" ? "System Inferred" : "Exports - Zero-Rated",
-        salesLedgerId: resolvedMainLedgerId,
+        salesLedgerId: (accounts.find((a) => /IMPORT\s*PURCHASE/i.test(a.name))?.id) || resolvedMainLedgerId,
         taxLedgerId: "",
         qty: String(l.qty),
         unit: l.unit || "PCS",
@@ -3468,7 +4120,7 @@ export function SalesInvoiceStudio({
         altUnit: l.altUnit || "",
         rateUnitCode: l.rateUnitCode || l.unit || "PCS",
         altManualOverride: l.altQty > 0,
-        altSourceLabel: "Sheet Import",
+        altSourceLabel: "Container PDF",
         extraUnitValues: l.altUnit && l.altQty > 0 ? { [l.altUnit]: String(l.altQty) } : {},
         rate: String(cur === primaryCurrency.code ? l.rateInr : l.rateForex),
         discountPct: "0",
@@ -3480,8 +4132,16 @@ export function SalesInvoiceStudio({
         isRcm: false,
       }))
     );
+
+    if (containerStagedFiles.length > 0 && containerAutoAttach) {
+      setShowDriveBox(true);
+    } else {
+      setContainerStagedFiles([]);
+    }
     setShowSheetImportModal(false);
-    onStatus(`Loaded ${d.lines.length} items (${d.currencyCode} ${d.totalForex.toFixed(2)} = ₹${formatInr(d.totalBasicInr)}) into Studio! Verify & Save ✓`);
+    onStatus(
+      `Loaded ${mappedLines.length} items (${d.currencyCode} ${d.totalForex.toFixed(2)} @ ₹${ex} = ₹${formatInr(d.totalBasicInr)}) + staged ${containerAutoAttach ? containerStagedFiles.length : 0} source doc(s) ✓`
+    );
   }
 
   async function handleBatchPostSheetDrafts() {
@@ -3496,9 +4156,111 @@ export function SalesInvoiceStudio({
       for (const d of sheetDrafts) {
         if (d.lines.length === 0) continue;
         const fx = d.currencyCode !== "INR" ? d.exchangeRate || 85.5 : 1;
-        const mainAmt = Number((d.voucherType === "PURCHASE" ? d.totalAssessableInr : d.totalBasicInr).toFixed(2));
-        const gstAmt = Number(d.totalIgstInr.toFixed(2));
-        const partyAmt = Number((mainAmt + gstAmt).toFixed(2));
+        const supNorm = (d.partyName || "Overseas Supplier").trim();
+        const matchedPartyGl = accounts.find(
+          (a) => a.account_group === "LIABILITY" && (a.name.trim().toLowerCase() === supNorm.toLowerCase() || (a.name.toLowerCase().includes("unibest") && /unibest/i.test(supNorm)))
+        );
+        const partyCreditGl = matchedPartyGl?.id || resolvedPartyGlId;
+        const mappedLines = resolveMappedDraftLines(d);
+        await persistConfirmedContainerAliases(supNorm);
+
+        const isTallyImport = d.voucherType === "PURCHASE" && containerDutyMode === "TALLY_XML_SEPARATE";
+        const mainAmt = Number((d.voucherType === "PURCHASE" ? d.totalBasicInr : d.totalBasicInr).toFixed(2));
+        const assessVal = Number((d.totalAssessableInr || mainAmt).toFixed(2));
+        const igstAmt = Number(d.totalIgstInr.toFixed(2));
+        const bcdAmt = Number((d.bcdInr || 0).toFixed(2));
+        const swsAmt = Number((d.swsInr || 0).toFixed(2));
+        const caidcAmt = Number((d.caidcOrOtherDutyInr || 0).toFixed(2));
+        const fineAmt = Number((d.fineInr || 0).toFixed(2));
+        const boeLabel = d.boeOrShippingBillNo ? ` (BOE ${d.boeOrShippingBillNo}${d.challanNo ? ` | Challan ${d.challanNo}` : ""})` : "";
+
+        const igstSlabs =
+          d.igstBreakdownByRate && d.igstBreakdownByRate.length > 0
+            ? d.igstBreakdownByRate
+            : igstAmt > 0
+              ? [{ gstRate: d.lines[0]?.gstRate || 18, igstAmount: igstAmt }]
+              : [];
+        const { purchaseAccId, dutyLines } = buildTallyXmlCustomsDutyLegs({
+          accounts,
+          fallbackMainId: resolvedMainLedgerId,
+          fallbackGstId: resolvedGstLedgerId,
+          fallbackDutyId: resolvedCustomDutyLedgerId,
+          bcdAmt,
+          swsAmt,
+          caidcAmt,
+          fineAmt,
+          igstSlabs,
+          boeLabel,
+        });
+
+        const voucherLines: Array<{
+          accountId: string;
+          debit: number;
+          credit: number;
+          hsnCode?: string;
+          gstRate?: number;
+          isRcm?: boolean;
+          isPartyLedger?: boolean;
+          itemDescription?: string;
+          description: string;
+        }> = isTallyImport
+          ? [
+              {
+                accountId: purchaseAccId,
+                debit: mainAmt,
+                credit: 0,
+                itemDescription: `IMPORT PURCHASE ${d.invoiceNo}`,
+                description: `IMPORT PURCHASE ${d.invoiceNo} (${d.currencyCode} ${d.totalForex.toFixed(2)} @ ₹${fx})`,
+              },
+              {
+                accountId: partyCreditGl,
+                debit: 0,
+                credit: mainAmt,
+                isPartyLedger: true,
+                itemDescription: supNorm,
+                description: `${supNorm} [${d.currencyCode} ${d.totalForex.toFixed(2)} @ ₹${fx}]`,
+              },
+              ...dutyLines,
+            ]
+          : [
+              {
+                accountId: d.voucherType === "PURCHASE" ? purchaseAccId : resolvedMainLedgerId,
+                debit: d.voucherType === "PURCHASE" ? assessVal : 0,
+                credit: d.voucherType === "SALES" ? mainAmt : 0,
+                description: `${d.entryMode} ${d.invoiceNo}`,
+              },
+              ...(igstAmt > 0
+                ? [
+                    {
+                      accountId: resolvedGstLedgerId || resolvedMainLedgerId,
+                      debit: d.voucherType === "PURCHASE" ? igstAmt : 0,
+                      credit: d.voucherType === "SALES" ? igstAmt : 0,
+                      description: d.voucherType === "PURCHASE" ? "IGST ITC on Import BOE (4A(1))" : "IGST on Export (WPAY)",
+                    },
+                  ]
+                : []),
+              {
+                accountId: partyCreditGl,
+                debit: d.voucherType === "SALES" ? Number((mainAmt + igstAmt).toFixed(2)) : 0,
+                credit: d.voucherType === "PURCHASE" ? Number((assessVal + igstAmt).toFixed(2)) : 0,
+                isPartyLedger: true,
+                description: supNorm,
+              },
+            ];
+
+        const drSum = voucherLines.reduce((s, l) => s + l.debit, 0);
+        const crSum = voucherLines.reduce((s, l) => s + l.credit, 0);
+        const rndDiff = Number((drSum - crSum).toFixed(2));
+        if (Math.abs(rndDiff) > 0.001) {
+          const roundAcc = accounts.find((a) => /round\s*off/i.test(a.name))?.id || purchaseAccId;
+          voucherLines.push({
+            accountId: roundAcc,
+            debit: rndDiff < 0 ? Math.abs(rndDiff) : 0,
+            credit: rndDiff > 0 ? rndDiff : 0,
+            description: "Round Off",
+          });
+        }
+
         const res = await fetch("/api/accounting/vouchers", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
@@ -3507,57 +4269,38 @@ export function SalesInvoiceStudio({
             entityId: currentEntity.id,
             voucherType: d.voucherType,
             voucherPrefix: d.voucherType === "PURCHASE" ? "IMP" : "EXP",
-            voucherNumber: d.invoiceNo || undefined,
+            voucherNumber: (d.voucherType === "PURCHASE" && d.boeOrShippingBillNo) ? d.boeOrShippingBillNo : (d.invoiceNo || undefined),
             postingDate: d.postingDate,
             effectiveDate: d.postingDate,
             supplierInvoiceNo: d.voucherType === "PURCHASE" ? d.invoiceNo : "",
             supplierInvoiceDate: d.voucherType === "PURCHASE" ? d.boeOrShippingBillDate || d.postingDate : "",
-            partyName: d.partyName,
+            partyName: supNorm,
             partyGstin: "",
-            taxableAmount: mainAmt,
-            gstAmount: gstAmt,
-            igstAmount: gstAmt,
+            taxableAmount: assessVal,
+            gstAmount: igstAmt,
+            igstAmount: igstAmt,
             isImport: d.voucherType === "PURCHASE",
             billOfEntryNo: d.voucherType === "PURCHASE" ? d.boeOrShippingBillNo : "",
             billOfEntryDate: d.voucherType === "PURCHASE" ? d.boeOrShippingBillDate : "",
-            billOfLadingNo: d.voucherType === "SALES" ? d.boeOrShippingBillNo : "",
+            billOfLadingNo: d.voucherType === "SALES" ? d.boeOrShippingBillNo : (d.blNo || ""),
             billOfLadingDate: d.voucherType === "SALES" ? d.boeOrShippingBillDate : "",
             portCode: d.portCode,
+            fromPincode: d.fromPincode || "",
+            toPincode: d.toPincode || "",
+            distanceKm: d.distanceKm && d.distanceKm > 0 ? Math.round(d.distanceKm) : null,
             countryOfResidence: "Overseas",
-            gstRegistrationType: d.entryMode === "IMPORT_PURCHASE" ? "Import (BOE)" : d.entryMode === "EXPORT_WPAY" ? "Export With IGST (WPAY)" : "Export Without IGST (LUT / WOPAY)",
+            gstRegistrationType: d.entryMode === "IMPORT_PURCHASE" ? "Overseas" : d.entryMode === "EXPORT_WPAY" ? "Export With IGST (WPAY)" : "Export Without IGST (LUT / WOPAY)",
             gstReturnSection: d.entryMode === "IMPORT_PURCHASE" ? "IMPG" : d.entryMode === "EXPORT_WPAY" ? "EXPWP" : "EXPWOP",
-            assessableValue: mainAmt,
+            assessableValue: assessVal,
             currencyCode: d.currencyCode,
             exchangeRate: fx,
             forexAmount: d.totalForex,
-            narration: `Sheet Auto-Import (${d.sourceFormat}): ${d.invoiceNo} | ${d.currencyCode} ${d.totalForex.toFixed(2)} @ ₹${fx}`,
-            lines: [
-              {
-                accountId: resolvedMainLedgerId,
-                debit: d.voucherType === "PURCHASE" ? mainAmt : 0,
-                credit: d.voucherType === "SALES" ? mainAmt : 0,
-                description: `${d.entryMode} ${d.invoiceNo}`,
-              },
-              ...(gstAmt > 0
-                ? [
-                    {
-                      accountId: resolvedGstLedgerId || resolvedMainLedgerId,
-                      debit: d.voucherType === "PURCHASE" ? gstAmt : 0,
-                      credit: d.voucherType === "SALES" ? gstAmt : 0,
-                      description: d.voucherType === "PURCHASE" ? "IGST ITC on Import BOE (4A(1))" : "IGST on Export (WPAY)",
-                    },
-                  ]
-                : []),
-              {
-                accountId: resolvedPartyGlId,
-                debit: d.voucherType === "SALES" ? partyAmt : 0,
-                credit: d.voucherType === "PURCHASE" ? partyAmt : 0,
-                isPartyLedger: true,
-                description: d.partyName,
-              },
-            ],
-            inventoryLines: d.lines.map((l) => ({
-              itemName: l.itemName,
+            narration: `Container Import (${d.sourceFormat}): Inv ${d.invoiceNo}${boeLabel}${d.containerNo ? ` | Cont ${d.containerNo}` : ""} | ${d.currencyCode} ${d.totalForex.toFixed(2)} @ ₹${fx}`,
+            lines: voucherLines,
+            inventoryLines: mappedLines.map((l) => ({
+              itemId: l.chosenMasterId,
+              accountingLedgerId: purchaseAccId,
+              itemName: l.chosenName,
               godownName: l.godownName || "Main Location",
               entryDirection: d.voucherType === "SALES" ? "OUT" : "IN",
               hsnCode: l.hsnCode || "8471",
@@ -3569,7 +4312,7 @@ export function SalesInvoiceStudio({
               altUnitCode: l.altUnit || "",
               rate: d.currencyCode === "INR" ? l.rateInr : l.rateForex,
               rateUnitCode: l.rateUnitCode || l.unit,
-              taxableAmount: l.assessableValueInr || l.basicAmountInr,
+              taxableAmount: l.basicAmountInr,
               assessableValue: l.assessableValueInr || l.basicAmountInr,
               currencyCode: d.currencyCode,
               exchangeRate: fx,
@@ -3579,14 +4322,20 @@ export function SalesInvoiceStudio({
         });
         const j = await res.json();
         if (!res.ok) throw new Error(j.error || `Failed posting ${d.invoiceNo}`);
+        if (containerAutoAttach && containerStagedFiles.length > 0 && j.voucher?.id) {
+          await postFilesToByos(j.voucher.id, containerStagedFiles);
+        }
         okCount++;
       }
       setShowSheetImportModal(false);
       setSheetDrafts([]);
-      onStatus(`Batch Posted ${okCount} Import/Export Voucher(s) to PostgreSQL & GSTR Registers ✓`);
+      setContainerFilesSummary([]);
+      setContainerItemMappings([]);
+      setContainerStagedFiles([]);
+      onStatus(`Auto-Posted ${okCount} Purchase Voucher(s) + Attached Container Docs & Synced GSTR Registers ✓`);
       await onReloadWorkspace();
     } catch (err) {
-      onError(err instanceof Error ? err.message : "Batch sheet post error");
+      onError(err instanceof Error ? err.message : "Batch container post error");
     } finally {
       setSheetBusy(false);
     }
@@ -3635,10 +4384,15 @@ export function SalesInvoiceStudio({
     paymentTermsDays.trim() !== "" && !Number.isNaN(Number(paymentTermsDays)) && Number(paymentTermsDays) > 0
       ? Number(paymentTermsDays)
       : 0;
-  const dueDate = parsedTermsDays > 0 ? addDaysToIso(postingDate, parsedTermsDays) : "Not Applicable";
+  const resolvedDueDate = manualDueDate.trim() || (parsedTermsDays > 0 ? addDaysToIso(postingDate, parsedTermsDays) : "");
+  const dueDate = resolvedDueDate || "Not Set";
 
-  // Sync Entity Dispatch PIN automatically when entity switches
+  // Seed entity pincode ONCE when field is empty (never overwrite user-entered pincode)
+  const pinSeededEntityRef = useRef<string>("");
   useEffect(() => {
+    const entId = currentEntity?.id || "";
+    if (!entId || alteringVoucher || pinSeededEntityRef.current === entId) return;
+    pinSeededEntityRef.current = entId;
     const entPin = normalizePincode(
       currentEntity?.pincode ||
         extractPincodeFromText(currentEntity?.address) ||
@@ -3646,11 +4400,11 @@ export function SalesInvoiceStudio({
     );
     if (isValidIndianPincode(entPin)) {
       queueMicrotask(() => {
-        if (isSales) setFromPincode(entPin);
-        else setToPincode(entPin);
+        if (isSales) setFromPincode((prev) => prev || entPin);
+        else setToPincode((prev) => prev || entPin);
       });
     }
-  }, [currentEntity, isSales]);
+  }, [currentEntity, isSales, alteringVoucher]);
 
   async function recalculatePinDistance(options?: {
     fromPin?: string;
@@ -3777,16 +4531,28 @@ export function SalesInvoiceStudio({
       sellerGstin: currentEntity?.gstin,
       isGstActive,
       partyName: partyName || "Cash / Walk-in Customer",
+      partyRegType,
       partyGstin,
       partyPhone,
+      partyEmail,
       partyAddress: buyerAddress,
       partyState: buyerState,
-      shipToName: showShipTo && consigneeName ? consigneeName : partyName || "Same as Buyer",
-      shipToAddress: showShipTo && consigneeAddress ? consigneeAddress : buyerAddress,
-      shipToGstin: showShipTo && consigneeGstin ? consigneeGstin : partyGstin,
-      dispatchFromName: showDispatchFrom && dispatchFromName ? dispatchFromName : undefined,
-      dispatchFromAddress: showDispatchFrom && dispatchFromAddress ? dispatchFromAddress : undefined,
-      dispatchFromGstin: showDispatchFrom && dispatchFromGstin ? dispatchFromGstin : undefined,
+      partyPincode: partyPincode || (isSales ? toPincode : fromPincode),
+      shipToName: showShipTo && consigneeName ? consigneeName : (isSales ? partyName || "Same as Buyer" : currentEntity?.name || "Main Warehouse"),
+      shipToAddress: showShipTo && consigneeAddress ? consigneeAddress : (isSales ? buyerAddress : currentEntity?.address || ""),
+      shipToGstin: showShipTo && consigneeGstin ? consigneeGstin : (isSales ? partyGstin : currentEntity?.gstin || ""),
+      shipToState: consigneeState || (isSales ? buyerState : GST_STATE_NAMES[ownState] || currentEntity?.state_code || ""),
+      shipToPincode: consigneePincode || toPincode,
+      shipToPhone: consigneePhone || (!isSales ? "" : partyPhone),
+      dispatchFromName: (showDispatchFrom || dispatchFromName || dispatchFromAddress) ? (dispatchFromName || (isSales ? currentEntity?.name : partyName)) : undefined,
+      dispatchFromAddress: (showDispatchFrom || dispatchFromAddress) ? dispatchFromAddress : undefined,
+      dispatchFromGstin: (showDispatchFrom || dispatchFromGstin) ? dispatchFromGstin : undefined,
+      dispatchFromState: dispatchFromState || undefined,
+      dispatchFromPincode: dispatchFromPincode || fromPincode || undefined,
+      dispatchFromPhone: dispatchFromPhone || undefined,
+      billCustomFields,
+      dispatchCustomFields,
+      shipToCustomFields,
       placeOfSupply: placeOfSupplyLabel,
       isInterState,
       items: computed.rowDetails.map((r) => ({
@@ -4654,10 +5420,10 @@ export function SalesInvoiceStudio({
                 type="button"
                 onClick={() => setShowSheetImportModal(true)}
                 className="inline-flex items-center gap-1.5 rounded-lg border border-amber-300 bg-amber-50 px-2.5 py-1.5 text-xs font-semibold text-amber-900 hover:bg-amber-100"
-                title="Import BOE Book1.xlsx, v1.xlsm, EWAY_BILL.json, or Export Sale CSV/Excel Sheet"
+                title="Import Container PDF Bundle (BOE + Invoice + Packing List + Folder) or Excel/CSV/E-Way JSON"
               >
                 <FileSpreadsheet className="h-3.5 w-3.5" />
-                Import BOE / Export Sheet
+                Import Container PDF / BOE Sheet
               </button>
               <select
                 value={invoiceFormat}
@@ -5172,9 +5938,9 @@ export function SalesInvoiceStudio({
                     type="button"
                     onClick={() => setShowPartyDetailsPopup(true)}
                     className="inline-flex items-center gap-1 rounded border border-indigo-200 bg-indigo-50/70 px-2 py-0.5 text-[11px] font-semibold text-[#4c3cce] hover:bg-indigo-100"
-                    title="Inspect / Verify Full Party Address & GST Details"
+                    title="Verify / Edit Bill Registered Address, Dispatch From, Ship To, Phone, PIN & Custom Print Fields"
                   >
-                    Verify Details
+                    Verify &amp; Print Fields ({billCustomFields.length + dispatchCustomFields.length + shipToCustomFields.length})
                   </button>
                   {partyName.trim() && (
                     <button
@@ -5391,7 +6157,7 @@ export function SalesInvoiceStudio({
                   </button>
                 </div>
                 {showShipTo && (
-                  <div className="mt-1 grid grid-cols-1 sm:grid-cols-2 gap-2 rounded-lg border border-slate-200 bg-slate-50/60 p-2">
+                  <div className="mt-1 grid grid-cols-1 sm:grid-cols-3 gap-2 rounded-lg border border-slate-200 bg-slate-50/60 p-2">
                     <input
                       value={consigneeName}
                       onChange={(e) => setConsigneeName(e.target.value)}
@@ -5405,23 +6171,41 @@ export function SalesInvoiceStudio({
                       className="rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-mono uppercase"
                     />
                     <input
+                      value={consigneePhone}
+                      onChange={(e) => setConsigneePhone(e.target.value)}
+                      placeholder="Ship To Phone / Mob"
+                      className="rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-mono"
+                    />
+                    <input
                       value={consigneeAddress}
                       onChange={(e) => {
                         const val = e.target.value;
                         setConsigneeAddress(val);
                         const pin = extractPincodeFromText(val);
                         if (isValidIndianPincode(pin)) {
+                          setConsigneePincode(pin);
                           if (isSales) setToPincode(pin);
                           else setFromPincode(pin);
                         }
                       }}
-                      placeholder="Delivery Address & 6-digit Pincode (e.g. 400001)"
+                      placeholder="Registered Delivery Address"
                       className="sm:col-span-2 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs"
+                    />
+                    <input
+                      value={consigneePincode}
+                      maxLength={6}
+                      onChange={(e) => {
+                        const pin = normalizePincode(e.target.value);
+                        setConsigneePincode(pin);
+                        if (isValidIndianPincode(pin)) setToPincode(pin);
+                      }}
+                      placeholder="Ship PIN (6-digit)"
+                      className="rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-mono"
                     />
                   </div>
                 )}
                 {showDispatchFrom && (
-                  <div className="mt-1 grid grid-cols-1 sm:grid-cols-2 gap-2 rounded-lg border border-indigo-200 bg-indigo-50/40 p-2">
+                  <div className="mt-1 grid grid-cols-1 sm:grid-cols-3 gap-2 rounded-lg border border-indigo-200 bg-indigo-50/40 p-2">
                     <input
                       value={dispatchFromName}
                       onChange={(e) => setDispatchFromName(e.target.value)}
@@ -5431,8 +6215,14 @@ export function SalesInvoiceStudio({
                     <input
                       value={dispatchFromGstin}
                       onChange={(e) => setDispatchFromGstin(e.target.value.toUpperCase())}
-                      placeholder="Dispatch From GSTIN (Optional)"
+                      placeholder="Dispatch GSTIN (Optional)"
                       className="rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-mono uppercase"
+                    />
+                    <input
+                      value={dispatchFromPhone}
+                      onChange={(e) => setDispatchFromPhone(e.target.value)}
+                      placeholder="Dispatch Phone / Mob"
+                      className="rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-mono"
                     />
                     <input
                       value={dispatchFromAddress}
@@ -5440,10 +6230,24 @@ export function SalesInvoiceStudio({
                         const val = e.target.value;
                         setDispatchFromAddress(val);
                         const pin = extractPincodeFromText(val);
+                        if (isValidIndianPincode(pin)) {
+                          setDispatchFromPincode(pin);
+                          setFromPincode(pin);
+                        }
+                      }}
+                      placeholder="Dispatch Registered Address"
+                      className="sm:col-span-2 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs"
+                    />
+                    <input
+                      value={dispatchFromPincode}
+                      maxLength={6}
+                      onChange={(e) => {
+                        const pin = normalizePincode(e.target.value);
+                        setDispatchFromPincode(pin);
                         if (isValidIndianPincode(pin)) setFromPincode(pin);
                       }}
-                      placeholder="Dispatch From Address & 6-digit PIN"
-                      className="sm:col-span-2 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs"
+                      placeholder="Dispatch PIN (6-digit)"
+                      className="rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-mono"
                     />
                   </div>
                 )}
@@ -5468,9 +6272,37 @@ export function SalesInvoiceStudio({
                   </select>
                   <button
                     type="button"
-                    onClick={() => setShowNewSeriesModal(true)}
+                    tabIndex={-1}
+                    onClick={() => {
+                      setEditingSeriesId(activeSeries?.id || null);
+                      setNewSeriesName(activeSeries?.name || "");
+                      setNewSeriesPrefix(activeSeries?.prefix || (isSales ? "INV" : "PUR"));
+                      setNewSeriesSeparator(activeSeries?.separator ?? "-");
+                      setNewSeriesStartNo(String(activeSeries?.startNumber ?? 1));
+                      setNewSeriesDocType(activeSeries?.docType ?? "TAX_INVOICE");
+                      setNewSeriesIsDefault(Boolean(activeSeries?.isDefault));
+                      setShowNewSeriesModal(true);
+                    }}
+                    className="rounded-lg border border-slate-300 px-2 text-slate-600 hover:text-[#4c3cce] font-bold"
+                    title="Edit / Configure Current Prefix Series & Default"
+                  >
+                    ⚙
+                  </button>
+                  <button
+                    type="button"
+                    tabIndex={-1}
+                    onClick={() => {
+                      setEditingSeriesId(null);
+                      setNewSeriesName("");
+                      setNewSeriesPrefix(isSales ? "INV" : "PUR");
+                      setNewSeriesSeparator("/");
+                      setNewSeriesStartNo("1");
+                      setNewSeriesDocType("TAX_INVOICE");
+                      setNewSeriesIsDefault(false);
+                      setShowNewSeriesModal(true);
+                    }}
                     className="rounded-lg border border-slate-300 px-2 text-[#4c3cce] font-bold"
-                    title="New Prefix"
+                    title="Create New Invoice Prefix Series"
                   >
                     +
                   </button>
@@ -5691,10 +6523,30 @@ export function SalesInvoiceStudio({
               </div>
 
               <div>
-                <label className="block text-[11px] font-medium text-slate-500 mb-1">Due Date</label>
-                <div className="rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1.5 font-mono text-slate-700">
-                  {dueDate}
+                <div className="flex items-center justify-between mb-1">
+                  <label className="text-[11px] font-medium text-slate-500">Due Date (Optional)</label>
+                  {(manualDueDate || paymentTermsDays) && (
+                    <button
+                      type="button"
+                      tabIndex={-1}
+                      onClick={() => {
+                        setManualDueDate("");
+                        setPaymentTermsDays("");
+                      }}
+                      className="text-[10px] text-rose-600 hover:underline"
+                    >
+                      Clear
+                    </button>
+                  )}
                 </div>
+                <input
+                  type="date"
+                  value={resolvedDueDate}
+                  onChange={(e) => setManualDueDate(e.target.value)}
+                  aria-label="Due Date"
+                  title="Optional — Enter Due Date manually or via Payment Terms Days (blank by default)"
+                  className="w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 font-mono text-slate-800"
+                />
               </div>
 
               <div>
@@ -5715,6 +6567,16 @@ export function SalesInvoiceStudio({
                   <div className="flex items-center gap-2">
                     <label className="text-[11px] font-medium text-slate-500">
                       {isSales ? "Primary Sales Ledger Account" : "Primary Purchase Ledger Account"}
+                    </label>
+                    <label className="inline-flex items-center gap-1 cursor-pointer rounded bg-slate-100 border border-slate-200 px-1.5 py-0.5 text-[10px] font-medium text-slate-600" title="Show Purchase/Sales Head only (uncheck) vs all GL accounts">
+                      <input
+                        type="checkbox"
+                        tabIndex={-1}
+                        checked={showAllPrimaryLedgers}
+                        onChange={(e) => setShowAllPrimaryLedgers(e.target.checked)}
+                        className="accent-[#4c3cce]"
+                      />
+                      All Heads
                     </label>
                     {isGstActive && salesHeadMlHsn?.hsCode && (
                       <button
@@ -5811,6 +6673,8 @@ export function SalesInvoiceStudio({
                       onClick={() => {
                         setActiveCurrencyCode(primaryCurrency.code);
                         setInvoiceExchangeRate("1");
+                        setManualFxOverride(false);
+                        setAs11RateMeta(null);
                       }}
                       className={`rounded-md px-2.5 py-1 text-[11px] font-bold border transition ${
                         !activeCurrency.isSecondary
@@ -5818,17 +6682,13 @@ export function SalesInvoiceStudio({
                           : "bg-white text-slate-700 border-slate-300 hover:bg-indigo-50"
                       }`}
                     >
-                      ₹ {primaryCurrency.code} (Local)
+                      ₹ {primaryCurrency.code} (Default)
                     </button>
                     <button
                       type="button"
                       onClick={() => {
                         const targetCode = activeCurrency.isSecondary ? activeCurrency.code : "USD";
-                        const spec = secondaryCurrencies.find((c) => c.code === targetCode) ?? secondaryCurrencies[0];
-                        const nextRate = spec?.rateToPrimary || "91.25";
-                        setActiveCurrencyCode(spec?.code || "USD");
-                        setInvoiceExchangeRate(nextRate);
-                        setBoeCbicRate(nextRate);
+                        applyCurrencySelection(targetCode, postingDate);
                         setEnableImportExport(true);
                         setSupplyMode("INTER");
                       }}
@@ -5874,14 +6734,8 @@ export function SalesInvoiceStudio({
                         value={activeCurrencyCode}
                         onChange={(e) => {
                           const code = e.target.value;
-                          setActiveCurrencyCode(code);
-                          const sec = secondaryCurrencies.find((c) => c.code === code);
-                          const nextRate = sec ? sec.rateToPrimary : "1";
-                          setInvoiceExchangeRate(nextRate);
-                          setBoeCbicRate(nextRate);
-                          if (code === primaryCurrency.code) {
-                            setInvoiceExchangeRate("1");
-                          } else {
+                          applyCurrencySelection(code, postingDate);
+                          if (code !== primaryCurrency.code) {
                             setEnableImportExport(true);
                             setSupplyMode("INTER");
                           }
@@ -5899,26 +6753,45 @@ export function SalesInvoiceStudio({
                       </select>
                     </div>
                     <div>
-                      <label className="block text-[10px] font-semibold text-slate-600 mb-0.5">
-                        2. Default Exchange Rate (1 {activeCurrency.code} =)
-                      </label>
+                      <div className="flex items-center justify-between mb-0.5">
+                        <label className="text-[10px] font-semibold text-slate-600">
+                          2. AS-11 Spot Rate (1 {activeCurrency.code} =)
+                        </label>
+                        <button
+                          type="button"
+                          tabIndex={-1}
+                          onClick={() => void fetchAs11SpotRate(activeCurrencyCode, postingDate, true)}
+                          className="text-[9px] font-bold text-[#4c3cce] hover:underline"
+                          title="Re-fetch Transaction Date Spot Rate per AS-11 / Ind AS 21"
+                        >
+                          {as11RateMeta?.loading ? "Syncing..." : "↻ Fetch Date Rate"}
+                        </button>
+                      </div>
                       <div className="flex items-center gap-1 rounded border border-indigo-300 bg-white px-2 py-1">
                         <span className="font-mono font-bold text-slate-600">{primaryCurrency.symbol}</span>
                         <input
                           type="number"
                           step="0.0001"
                           value={invoiceExchangeRate}
-                          onChange={(e) => setInvoiceExchangeRate(e.target.value)}
+                          onChange={(e) => {
+                            setManualFxOverride(true);
+                            setInvoiceExchangeRate(e.target.value);
+                          }}
                           className="w-full bg-transparent font-mono font-bold text-[#4c3cce] focus:outline-none"
                         />
                       </div>
+                      {as11RateMeta && (
+                        <div className="text-[9px] text-emerald-700 mt-0.5 truncate" title={`${as11RateMeta.source} on ${as11RateMeta.effectiveRateDate}`}>
+                          AS-11 ({as11RateMeta.effectiveRateDate}): {as11RateMeta.source}
+                        </div>
+                      )}
                     </div>
-                    <div className="rounded bg-white border border-indigo-200 px-2.5 py-1.5 font-mono text-[11px] text-slate-800">
+                    <div className="rounded bg-white border border-indigo-200 px-2.5 py-1.5 font-mono text-[11px] text-slate-800 space-y-0.5">
                       <div className="font-bold text-[#4c3cce]">
                         {activeCurrency.symbol}{formatInr(computed.grandTotal)} @ {primaryCurrency.symbol}{computed.fxRate} = {primaryCurrency.symbol}{formatInr(computed.grandTotalPrimary)}
                       </div>
-                      <div className="text-[10px] text-slate-500">
-                        Order: Item (Main Location) → Qty → Alt Unit → {activeCurrency.code} Value → INR Value (Enter → / Backspace ←)
+                      <div className="text-[9px] font-sans text-slate-600">
+                        Standards: <strong>AS-11/Ind AS 21</strong> (Spot Rate + Yr-End Monetary Restatement) • <strong>AS-2</strong> (Inventory Cost = Basic+BCD+SWS+Freight; excl. IGST ITC) • <strong>Customs Sec 14</strong> (BOE Duty on CBIC Rate).
                       </div>
                     </div>
                   </div>
@@ -6001,16 +6874,32 @@ export function SalesInvoiceStudio({
                     <div className="pt-2 border-t border-slate-200 space-y-2">
                       <div className="flex flex-wrap items-center justify-between gap-2">
                         <span className="text-[10px] font-bold text-slate-700">
-                          Optional Uniform Customs Duty Auto-Posting (leave unchecked when entering BCD/SWS/IGST in Additional Ledgers below)
+                          Import BOE Customs &amp; GST Posting Mode (Tally XML vs AS-2 Landed Valuation)
                         </span>
-                        <label className="flex items-center gap-1.5 font-semibold text-[#4c3cce] cursor-pointer">
-                          <input
-                            type="checkbox"
-                            checked={applyAs2BoeLoading}
-                            onChange={(e) => setApplyAs2BoeLoading(e.target.checked)}
-                          />
-                          Auto-Post BCD+SWS+IGST
-                        </label>
+                        <div className="flex flex-wrap items-center gap-3">
+                          <label className="flex items-center gap-1.5 font-semibold text-emerald-800 cursor-pointer">
+                            <input
+                              type="checkbox"
+                              checked={boeDutySeparateMode}
+                              onChange={(e) => {
+                                setBoeDutySeparateMode(e.target.checked);
+                                if (e.target.checked) setApplyAs2BoeLoading(false);
+                              }}
+                            />
+                            Tally XML Mode (BCD/SWS/IGST → DUTY PAYABLE Cr)
+                          </label>
+                          <label className="flex items-center gap-1.5 font-semibold text-[#4c3cce] cursor-pointer">
+                            <input
+                              type="checkbox"
+                              checked={applyAs2BoeLoading}
+                              onChange={(e) => {
+                                setApplyAs2BoeLoading(e.target.checked);
+                                if (e.target.checked) setBoeDutySeparateMode(false);
+                              }}
+                            />
+                            AS-2 Capitalize BCD+SWS
+                          </label>
+                        </div>
                       </div>
                       <div className="grid grid-cols-2 sm:grid-cols-5 gap-2">
                         <div>
@@ -6018,27 +6907,49 @@ export function SalesInvoiceStudio({
                           <input type="number" step="0.01" value={boeCbicRate} onChange={(e) => setBoeCbicRate(e.target.value)} className="w-full rounded border border-slate-300 bg-white px-2 py-1 font-mono" />
                         </div>
                         <div>
+                          <label className="block text-[10px] text-slate-600 font-semibold">BCD (₹ Exact)</label>
+                          <input type="number" step="0.01" value={boeBcdInr} onChange={(e) => setBoeBcdInr(e.target.value)} placeholder={`Auto ₹${computed.bcdAmt}`} className="w-full rounded border border-slate-300 bg-white px-2 py-1 font-mono" />
+                        </div>
+                        <div>
+                          <label className="block text-[10px] text-slate-600 font-semibold">SWS (₹ Exact)</label>
+                          <input type="number" step="0.01" value={boeSwsInr} onChange={(e) => setBoeSwsInr(e.target.value)} placeholder={`Auto ₹${computed.swsAmt}`} className="w-full rounded border border-slate-300 bg-white px-2 py-1 font-mono" />
+                        </div>
+                        <div>
+                          <label className="block text-[10px] text-slate-600 font-semibold">CAIDC/Health (₹)</label>
+                          <input type="number" step="0.01" value={boeCaidcInr} onChange={(e) => setBoeCaidcInr(e.target.value)} placeholder="0" className="w-full rounded border border-slate-300 bg-white px-2 py-1 font-mono" />
+                        </div>
+                        <div>
+                          <label className="block text-[10px] text-slate-600 font-semibold">Import IGST (₹)</label>
+                          <input type="number" step="0.01" value={boeExplicitIgstInr} onChange={(e) => setBoeExplicitIgstInr(e.target.value)} placeholder={`Auto ₹${computed.boeIgstItcAmt}`} className="w-full rounded border border-slate-300 bg-white px-2 py-1 font-mono" />
+                        </div>
+                      </div>
+                      <div className="grid grid-cols-2 sm:grid-cols-5 gap-2">
+                        <div>
                           <label className="block text-[10px] text-slate-600 font-semibold">Freight+Ins (₹)</label>
                           <input type="number" value={boeFreightInsInr} onChange={(e) => setBoeFreightInsInr(e.target.value)} className="w-full rounded border border-slate-300 bg-white px-2 py-1 font-mono" />
                         </div>
                         <div>
-                          <label className="block text-[10px] text-slate-600 font-semibold">BCD %</label>
+                          <label className="block text-[10px] text-slate-600 font-semibold">BCD % (if est.)</label>
                           <input type="number" value={boeBcdPct} onChange={(e) => setBoeBcdPct(e.target.value)} className="w-full rounded border border-slate-300 bg-white px-2 py-1 font-mono" />
-                        </div>
-                        <div>
-                          <label className="block text-[10px] text-slate-600 font-semibold">SWS %</label>
-                          <input type="number" value={boeSwsPct} onChange={(e) => setBoeSwsPct(e.target.value)} className="w-full rounded border border-slate-300 bg-white px-2 py-1 font-mono" />
                         </div>
                         <div>
                           <label className="block text-[10px] text-slate-600 font-semibold">Import IGST %</label>
                           <input type="number" value={boeIgstPct} onChange={(e) => setBoeIgstPct(e.target.value)} className="w-full rounded border border-slate-300 bg-white px-2 py-1 font-mono" />
                         </div>
+                        <div>
+                          <label className="block text-[10px] text-slate-600 font-semibold">Fine / Intt (₹)</label>
+                          <input type="number" step="0.01" value={boeFineInr} onChange={(e) => setBoeFineInr(e.target.value)} placeholder="0" className="w-full rounded border border-slate-300 bg-white px-2 py-1 font-mono" />
+                        </div>
+                        <div>
+                          <label className="block text-[10px] text-slate-600 font-semibold">TR-6 Challan No.</label>
+                          <input value={boeChallanNo} onChange={(e) => setBoeChallanNo(e.target.value)} placeholder="2060071957" className="w-full rounded border border-slate-300 bg-white px-2 py-1 font-mono" />
+                        </div>
                       </div>
                       <div className="flex flex-wrap items-center justify-between gap-2 rounded bg-white border border-slate-200 px-2.5 py-1.5 font-mono text-[10px] text-slate-700">
                         <span>Assessable: ₹{formatInr(computed.assessableValueInr)}</span>
-                        <span>BCD+SWS: ₹{formatInr(computed.as2NonCreditableDuty)}</span>
-                        <span>Landed Cost: ₹{formatInr(computed.as2LandedCost)}</span>
-                        <span className="font-bold text-emerald-700">IGST ITC: ₹{formatInr(computed.boeIgstItcAmt)}</span>
+                        <span>BCD+SWS+CAIDC: ₹{formatInr(computed.as2NonCreditableDuty)}</span>
+                        <span className="font-bold text-indigo-800">DUTY PAYABLE Cr: ₹{formatInr(computed.totalCustomsChallan)}</span>
+                        <span className="font-bold text-emerald-700">IGST ITC 4A(1): ₹{formatInr(computed.boeIgstItcAmt)}</span>
                       </div>
                     </div>
                   )}
@@ -7216,6 +8127,21 @@ export function SalesInvoiceStudio({
                     )}
                   </div>
                   <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                    {containerStagedFiles.length > 0 && (
+                      <div className="sm:col-span-3 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-emerald-300 bg-emerald-50 px-2.5 py-1.5 text-[11px] text-emerald-950">
+                        <span>
+                          <strong>✓ {containerStagedFiles.length} Container Doc(s) Staged for Auto-Attach on Save:</strong>{" "}
+                          {containerStagedFiles.map((f) => f.name).join(", ")}
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => setContainerStagedFiles([])}
+                          className="text-red-700 font-semibold hover:underline"
+                        >
+                          Clear Staged
+                        </button>
+                      </div>
+                    )}
                     {attachDestination !== "SHARE_URL" && (
                       <input
                         type="file"
@@ -8247,25 +9173,77 @@ export function SalesInvoiceStudio({
                 </div>
 
                 <div className="p-5 space-y-5">
-                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 text-xs">
-                    <div className="rounded-lg bg-slate-50 border border-slate-200 p-3">
-                      <div className="font-bold text-[#4c3cce] uppercase text-[10px]">Bill To</div>
-                      <div className="font-bold text-sm text-slate-900 mt-1">
-                        {partyName || "Cash / Walk-in Customer"}
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 text-xs">
+                    <div className="rounded-lg bg-slate-50 border border-slate-200 p-3 space-y-0.5">
+                      <div className="font-bold text-[#4c3cce] uppercase text-[10px]">
+                        {isSales ? "Bill To (Buyer)" : "Bill From (Supplier)"}
+                      </div>
+                      <div className="font-bold text-sm text-slate-900">
+                        {partyName || "Cash / Walk-in Party"}
                       </div>
                       {isGstActive && (
-                        <div className="text-slate-600 font-mono">GSTIN: {partyGstin || "Unregistered"}</div>
+                        <div className="text-slate-600 font-mono">
+                          {partyRegType} • GSTIN: {partyGstin || "Unregistered"}
+                        </div>
                       )}
-                      {partyPhone && <div className="text-slate-600">Phone: {partyPhone}</div>}
+                      {buyerAddress && <div className="text-slate-600 whitespace-pre-line">{buyerAddress}</div>}
+                      {(buyerState || partyPincode) && (
+                        <div className="text-slate-600">{buyerState}{partyPincode ? ` - PIN ${partyPincode}` : ""}</div>
+                      )}
+                      {(partyPhone || partyEmail) && (
+                        <div className="text-slate-600 font-mono">
+                          {partyPhone ? `Ph: ${partyPhone}` : ""}{partyPhone && partyEmail ? " | " : ""}{partyEmail}
+                        </div>
+                      )}
+                      {billCustomFields.filter((f) => f.label.trim() && f.value.trim()).map((f) => (
+                        <div key={f.id} className="text-[11px] text-slate-700">
+                          <strong>{f.label}:</strong> {f.value}
+                        </div>
+                      ))}
                     </div>
-                    <div className="rounded-lg bg-slate-50 border border-slate-200 p-3">
-                      <div className="font-bold text-[#4c3cce] uppercase text-[10px]">Place of Supply &amp; Ship To</div>
-                      <div className="font-semibold text-slate-900 mt-1">{placeOfSupplyLabel}</div>
-                      <div className="text-slate-600">
-                        {showShipTo && consigneeName ? `${consigneeName} — ${consigneeAddress}` : "Same as Billing"}
+                    <div className="rounded-lg bg-slate-50 border border-slate-200 p-3 space-y-0.5">
+                      <div className="font-bold text-[#4c3cce] uppercase text-[10px]">Dispatch From (Origin)</div>
+                      <div className="font-semibold text-slate-900">
+                        {dispatchFromName || (isSales ? currentEntity?.name : partyName || "Origin")}
                       </div>
+                      {dispatchFromGstin && <div className="font-mono text-slate-600">GSTIN: {dispatchFromGstin}</div>}
+                      <div className="text-slate-600 whitespace-pre-line">
+                        {dispatchFromAddress || (isSales ? currentEntity?.address : buyerAddress) || "Same as Registered Address"}
+                      </div>
+                      {(dispatchFromState || dispatchFromPincode || fromPincode) && (
+                        <div className="text-slate-600">
+                          {dispatchFromState || ""} {(dispatchFromPincode || fromPincode) ? `PIN ${dispatchFromPincode || fromPincode}` : ""}
+                        </div>
+                      )}
+                      {dispatchFromPhone && <div className="font-mono text-slate-600">Ph: {dispatchFromPhone}</div>}
+                      {dispatchCustomFields.filter((f) => f.label.trim() && f.value.trim()).map((f) => (
+                        <div key={f.id} className="text-[11px] text-slate-700">
+                          <strong>{f.label}:</strong> {f.value}
+                        </div>
+                      ))}
+                    </div>
+                    <div className="rounded-lg bg-slate-50 border border-slate-200 p-3 space-y-0.5">
+                      <div className="font-bold text-[#4c3cce] uppercase text-[10px]">Ship To ({placeOfSupplyLabel})</div>
+                      <div className="font-semibold text-slate-900">
+                        {consigneeName || (isSales ? partyName || "Same as Buyer" : currentEntity?.name || "Main Location")}
+                      </div>
+                      {consigneeGstin && <div className="font-mono text-slate-600">GSTIN: {consigneeGstin}</div>}
+                      <div className="text-slate-600 whitespace-pre-line">
+                        {consigneeAddress || (isSales ? buyerAddress : currentEntity?.address) || "Same as Billing"}
+                      </div>
+                      {(consigneeState || consigneePincode || toPincode) && (
+                        <div className="text-slate-600">
+                          {consigneeState || ""} {(consigneePincode || toPincode) ? `PIN ${consigneePincode || toPincode}` : ""}
+                        </div>
+                      )}
+                      {consigneePhone && <div className="font-mono text-slate-600">Ph: {consigneePhone}</div>}
+                      {shipToCustomFields.filter((f) => f.label.trim() && f.value.trim()).map((f) => (
+                        <div key={f.id} className="text-[11px] text-slate-700">
+                          <strong>{f.label}:</strong> {f.value}
+                        </div>
+                      ))}
                       {(fromPincode || toPincode || Number(ewbDistanceKm) > 0) && (
-                        <div className="text-[11px] font-mono text-emerald-700 mt-1">
+                        <div className="text-[11px] font-mono text-emerald-700 pt-0.5">
                           PIN: {fromPincode || "—"} → {toPincode || "—"} ({ewbDistanceKm || "0"} km)
                         </div>
                       )}
@@ -9248,61 +10226,192 @@ export function SalesInvoiceStudio({
         </div>
       )}
 
-      {/* ===================== CREATE PREFIX SERIES MODAL ===================== */}
+      {/* ===================== CREATE / CONFIGURE PREFIX SERIES MODAL ===================== */}
       {showNewSeriesModal && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/50 p-4">
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 p-4 overflow-y-auto">
           <form
             onSubmit={(e) => {
               e.preventDefault();
               if (!newSeriesName.trim() || !newSeriesPrefix.trim()) return;
-              const created: VoucherSeries = {
-                id: `ser_${Date.now()}`,
+              const modeKey: "SALES" | "PURCHASE" = isSales ? "SALES" : "PURCHASE";
+              const targetId = editingSeriesId || `ser_${Date.now()}`;
+              const updatedSpec: VoucherSeries = {
+                id: targetId,
+                voucherType: modeKey,
                 name: newSeriesName.trim(),
                 prefix: newSeriesPrefix.trim().toUpperCase(),
+                separator: newSeriesSeparator,
+                startNumber: Math.max(1, Number(newSeriesStartNo) || 1),
                 docType: newSeriesDocType,
+                isDefault: newSeriesIsDefault,
               };
-              setCustomSeries((prev) => [...prev, created]);
-              setSelectedSeriesId(created.id);
+              const basePool = configuredSeries.filter(
+                (c) => c.id !== targetId
+              ).map((c) =>
+                newSeriesIsDefault && (!c.voucherType || c.voucherType === modeKey)
+                  ? { ...c, isDefault: false }
+                  : c
+              );
+              const nextConfigured = [...basePool, updatedSpec];
+              void persistConfiguredSeries(nextConfigured);
+              setSelectedSeriesId(updatedSpec.id);
               if (!alteringVoucher) {
-                setCustomVoucherNo(computeNextSeriesVoucherNumber(created.prefix, allVouchers));
+                const nextNo = computeNextSeriesVoucherNumber(
+                  updatedSpec.prefix,
+                  allVouchers,
+                  updatedSpec.separator ?? "-",
+                  updatedSpec.startNumber ?? 1
+                );
+                setCustomVoucherNo(nextNo);
+                if (!isSales && !supplierBillNoCustomized) setSupplierInvoiceNo(nextNo);
               }
               setShowNewSeriesModal(false);
+              onStatus(`Saved ${modeKey} Prefix "${updatedSpec.prefix}" (${updatedSpec.name})`);
             }}
-            className="w-full max-w-sm bg-white rounded-xl shadow-2xl overflow-hidden text-xs"
+            className="w-full max-w-lg bg-white rounded-xl shadow-2xl overflow-hidden text-xs my-auto"
           >
-            <div className="bg-slate-900 text-white px-4 py-3 font-bold">New Invoice Prefix Series</div>
+            <div className="bg-slate-900 text-white px-4 py-3 font-bold flex items-center justify-between">
+              <span>
+                {editingSeriesId ? `Configure Prefix Series (${isSales ? "Sales" : "Purchase"})` : `Create / Configure ${isSales ? "Sales" : "Purchase"} Prefix Series`}
+              </span>
+              <button type="button" onClick={() => setShowNewSeriesModal(false)}>
+                <X className="h-4 w-4" />
+              </button>
+            </div>
             <div className="p-4 space-y-3">
-              <input
-                required
-                value={newSeriesName}
-                onChange={(e) => setNewSeriesName(e.target.value)}
-                placeholder="Series Name (e.g. Branch 2 GST)"
-                className="w-full rounded-lg border border-slate-300 px-3 py-2"
-              />
-              <input
-                required
-                value={newSeriesPrefix}
-                onChange={(e) => setNewSeriesPrefix(e.target.value.toUpperCase())}
-                placeholder="Prefix (e.g. INB)"
-                className="w-full rounded-lg border border-slate-300 px-3 py-2 font-mono uppercase"
-              />
-              <select
-                value={newSeriesDocType}
-                onChange={(e) => setNewSeriesDocType(e.target.value as VoucherSeries["docType"])}
-                className="w-full rounded-lg border border-slate-300 px-3 py-2"
-              >
-                <option value="TAX_INVOICE">Tax Invoice</option>
-                <option value="BILL_OF_SUPPLY">Bill of Supply</option>
-                <option value="DELIVERY_CHALLAN">Delivery Challan</option>
-                <option value="SELF_INVOICE">Self-Invoice (RCM)</option>
-              </select>
+              {/* Quick list of existing series for 1-click edit or set default */}
+              <div className="rounded-lg border border-slate-200 bg-slate-50 p-2.5 space-y-1.5">
+                <div className="flex items-center justify-between text-[10px] font-bold uppercase text-slate-500">
+                  <span>Existing {isSales ? "Sales" : "Purchase"} Prefixes (Click Edit or Set Default)</span>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setEditingSeriesId(null);
+                      setNewSeriesName("");
+                      setNewSeriesPrefix(isSales ? "INV" : "RO/26-27");
+                      setNewSeriesSeparator("/");
+                      setNewSeriesStartNo("1");
+                      setNewSeriesIsDefault(false);
+                    }}
+                    className="text-[#4c3cce] underline"
+                  >
+                    + New Series
+                  </button>
+                </div>
+                <div className="max-h-32 overflow-y-auto divide-y divide-slate-200 rounded border border-slate-200 bg-white">
+                  {seriesOptions.map((s) => (
+                    <div key={s.id} className="px-2.5 py-1.5 flex items-center justify-between gap-2">
+                      <div>
+                        <span className="font-mono font-bold text-[#4c3cce]">{s.prefix}{s.separator ?? "-"}</span>{" "}
+                        <span className="font-semibold text-slate-800">{s.name}</span>
+                        {s.isDefault && (
+                          <span className="ml-1.5 rounded bg-emerald-100 px-1.5 py-0.5 text-[9px] font-bold text-emerald-800">
+                            DEFAULT
+                          </span>
+                        )}
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setEditingSeriesId(s.id);
+                          setNewSeriesName(s.name);
+                          setNewSeriesPrefix(s.prefix);
+                          setNewSeriesSeparator(s.separator ?? "-");
+                          setNewSeriesStartNo(String(s.startNumber ?? 1));
+                          setNewSeriesDocType(s.docType);
+                          setNewSeriesIsDefault(Boolean(s.isDefault));
+                        }}
+                        className="rounded border border-slate-300 px-2 py-0.5 font-semibold text-slate-700 hover:bg-indigo-50 hover:text-[#4c3cce]"
+                      >
+                        Edit / Set
+                      </button>
+                    </div>
+                  ))}
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                <div className="sm:col-span-2">
+                  <label className="block font-semibold text-slate-600 mb-0.5">Series Label *</label>
+                  <input
+                    required
+                    value={newSeriesName}
+                    onChange={(e) => setNewSeriesName(e.target.value)}
+                    placeholder="e.g. Purchase Import 26-27 or Regular Purchase"
+                    className="w-full rounded-lg border border-slate-300 px-3 py-1.5 font-semibold"
+                  />
+                </div>
+                <div>
+                  <label className="block font-semibold text-slate-600 mb-0.5">Voucher Prefix *</label>
+                  <input
+                    required
+                    value={newSeriesPrefix}
+                    onChange={(e) => setNewSeriesPrefix(e.target.value.toUpperCase())}
+                    placeholder="e.g. PUR, IMP, RO/26-27"
+                    className="w-full rounded-lg border border-slate-300 px-3 py-1.5 font-mono uppercase font-bold"
+                  />
+                </div>
+                <div>
+                  <label className="block font-semibold text-slate-600 mb-0.5">Separator + Starting No.</label>
+                  <div className="flex gap-1.5">
+                    <select
+                      value={newSeriesSeparator}
+                      onChange={(e) => setNewSeriesSeparator(e.target.value as "/" | "-" | "")}
+                      className="rounded-lg border border-slate-300 px-2 py-1.5 font-mono font-bold"
+                    >
+                      <option value="-">-</option>
+                      <option value="/">/</option>
+                      <option value="">None</option>
+                    </select>
+                    <input
+                      type="number"
+                      min={1}
+                      value={newSeriesStartNo}
+                      onChange={(e) => setNewSeriesStartNo(e.target.value)}
+                      className="w-full rounded-lg border border-slate-300 px-2.5 py-1.5 font-mono"
+                    />
+                  </div>
+                </div>
+                <div>
+                  <label className="block font-semibold text-slate-600 mb-0.5">Document Type</label>
+                  <select
+                    value={newSeriesDocType}
+                    onChange={(e) => setNewSeriesDocType(e.target.value as VoucherSeries["docType"])}
+                    className="w-full rounded-lg border border-slate-300 px-3 py-1.5"
+                  >
+                    <option value="TAX_INVOICE">Tax Invoice / Purchase</option>
+                    <option value="BILL_OF_SUPPLY">Bill of Supply / Non-GST</option>
+                    <option value="DELIVERY_CHALLAN">Delivery Challan</option>
+                    <option value="SELF_INVOICE">Self-Invoice (RCM)</option>
+                  </select>
+                </div>
+                <div className="flex items-end pb-1">
+                  <label className="inline-flex items-center gap-2 font-semibold text-slate-700 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={newSeriesIsDefault}
+                      onChange={(e) => setNewSeriesIsDefault(e.target.checked)}
+                      className="accent-[#4c3cce]"
+                    />
+                    Set as Default for {isSales ? "Sales" : "Purchase"}
+                  </label>
+                </div>
+              </div>
+              <div className="rounded bg-indigo-50 border border-indigo-200 px-3 py-1.5 font-mono text-[11px] text-[#4c3cce]">
+                Preview Voucher No.:{" "}
+                <strong>
+                  {(newSeriesPrefix || "PUR").trim().toUpperCase()}
+                  {newSeriesSeparator}
+                  {String(Math.max(1, Number(newSeriesStartNo) || 1)).padStart(3, "0")}
+                </strong>
+              </div>
             </div>
             <div className="bg-slate-50 px-4 py-2.5 border-t flex justify-end gap-2">
               <button type="button" onClick={() => setShowNewSeriesModal(false)} className="px-3 py-1.5 border rounded-lg">
                 Cancel
               </button>
               <button type="submit" className="bg-[#4c3cce] text-white px-4 py-1.5 rounded-lg font-semibold">
-                Create Series
+                {editingSeriesId ? "Save Series Settings" : "Create & Apply Series"}
               </button>
             </div>
           </form>
@@ -11035,24 +12144,36 @@ export function SalesInvoiceStudio({
             onSubmit={(e) => {
               e.preventDefault();
               setShowPartyDetailsPopup(false);
-              onStatus(`Verified Address & GST Details for "${partyName || "Party"}"`);
+              onStatus(`Verified Address, Dispatch, Ship To & Print Fields for "${partyName || "Party"}"`);
             }}
-            className="w-full max-w-2xl bg-white rounded-xl shadow-2xl overflow-hidden text-xs my-auto border border-slate-200"
+            className="w-full max-w-4xl bg-white rounded-xl shadow-2xl overflow-hidden text-xs my-auto border border-slate-200"
           >
             <div className="bg-[#1c1f2e] text-white px-4 py-3 font-bold flex items-center justify-between">
               <span>
-                Party Profile &amp; Dispatch Verification ({isSales ? "Customer / Buyer" : "Supplier / Seller"})
+                Party Registered Details, Dispatch From, Ship To &amp; Custom Print Fields ({isSales ? "Customer" : "Supplier"})
               </span>
               <button type="button" onClick={() => setShowPartyDetailsPopup(false)}>
                 <X className="h-4 w-4" />
               </button>
             </div>
-            <div className="p-4 space-y-3">
+            <div className="p-4 space-y-3 max-h-[78vh] overflow-y-auto">
+              {/* Block 1: Registered Bill To / Bill From */}
               <div className="rounded-lg border border-indigo-200 bg-indigo-50/60 p-3 space-y-2">
-                <div className="font-bold text-[#4c3cce] uppercase text-[10px]">
-                  {isSales ? "Bill To (Buyer) Registered Details" : "Bill From (Supplier) Registered Details"}
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span className="font-bold text-[#4c3cce] uppercase text-[10px]">
+                    1. {isSales ? "Bill To (Buyer) Registered Details" : "Bill From (Supplier) Registered Details"}
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setBillCustomFields((p) => [...p, { id: `bf_${Date.now()}`, label: "", value: "" }])
+                    }
+                    className="rounded border border-indigo-300 bg-white px-2 py-0.5 text-[10px] font-bold text-[#4c3cce] hover:bg-indigo-100"
+                  >
+                    + Add Field (Bill)
+                  </button>
                 </div>
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
                   <div>
                     <label className="block font-semibold text-slate-600 mb-0.5">Party Name</label>
                     <input
@@ -11063,6 +12184,20 @@ export function SalesInvoiceStudio({
                       }}
                       className="w-full rounded border border-slate-300 bg-white px-2.5 py-1.5 font-bold text-slate-900"
                     />
+                  </div>
+                  <div>
+                    <label className="block font-semibold text-slate-600 mb-0.5">Registration Status</label>
+                    <select
+                      value={partyRegType}
+                      onChange={(e) => setPartyRegType(e.target.value as typeof partyRegType)}
+                      className="w-full rounded border border-slate-300 bg-white px-2 py-1.5 font-semibold text-slate-900"
+                    >
+                      <option value="Regular">Regular (GST Registered)</option>
+                      <option value="Unregistered">Not Registered / Unregistered</option>
+                      <option value="Composition">Composition Dealer</option>
+                      <option value="Overseas">Overseas / Foreign Party</option>
+                      <option value="SEZ">SEZ Unit / Developer</option>
+                    </select>
                   </div>
                   <div>
                     <label className="block font-semibold text-slate-600 mb-0.5">GSTIN / UIN (Auto 1Z/2Z)</label>
@@ -11078,7 +12213,7 @@ export function SalesInvoiceStudio({
                       className="w-full rounded border border-slate-300 bg-white px-2.5 py-1.5 font-mono uppercase font-semibold text-slate-900 text-xs"
                     />
                   </div>
-                  <div className="sm:col-span-2">
+                  <div className="sm:col-span-3">
                     <label className="block font-semibold text-slate-600 mb-0.5">Registered Address</label>
                     <textarea
                       rows={2}
@@ -11088,10 +12223,12 @@ export function SalesInvoiceStudio({
                         setBuyerAddress(val);
                         const pin = extractPincodeFromText(val);
                         if (isValidIndianPincode(pin)) {
+                          setPartyPincode(pin);
                           if (isSales) setToPincode(pin);
                           else setFromPincode(pin);
                         }
                       }}
+                      placeholder="Full Registered Street, Building, City Address..."
                       className="w-full rounded border border-slate-300 bg-white px-2.5 py-1.5 text-slate-900"
                     />
                   </div>
@@ -11104,66 +12241,325 @@ export function SalesInvoiceStudio({
                     />
                   </div>
                   <div>
-                    <label className="block font-semibold text-slate-600 mb-0.5">Phone / Mobile</label>
+                    <label className="block font-semibold text-slate-600 mb-0.5">Pincode (6-digit)</label>
                     <input
-                      value={partyPhone}
-                      onChange={(e) => setPartyPhone(e.target.value)}
+                      value={partyPincode}
+                      maxLength={6}
+                      onChange={(e) => {
+                        const pin = normalizePincode(e.target.value);
+                        setPartyPincode(pin);
+                        if (isValidIndianPincode(pin)) {
+                          if (isSales) setToPincode(pin);
+                          else setFromPincode(pin);
+                        }
+                      }}
+                      placeholder="e.g. 110001"
                       className="w-full rounded border border-slate-300 bg-white px-2.5 py-1.5 font-mono text-slate-900"
                     />
                   </div>
+                  <div>
+                    <label className="block font-semibold text-slate-600 mb-0.5">Phone / Mobile &amp; Email</label>
+                    <div className="flex gap-1">
+                      <input
+                        value={partyPhone}
+                        onChange={(e) => setPartyPhone(e.target.value)}
+                        placeholder="Phone / Mobile"
+                        className="w-1/2 rounded border border-slate-300 bg-white px-2 py-1.5 font-mono text-slate-900"
+                      />
+                      <input
+                        value={partyEmail}
+                        onChange={(e) => setPartyEmail(e.target.value)}
+                        placeholder="Email (optional)"
+                        className="w-1/2 rounded border border-slate-300 bg-white px-2 py-1.5 text-slate-900"
+                      />
+                    </div>
+                  </div>
                 </div>
+                {billCustomFields.length > 0 && (
+                  <div className="pt-2 border-t border-indigo-200/70 space-y-1.5">
+                    {billCustomFields.map((cf) => (
+                      <div key={cf.id} className="flex items-center gap-2">
+                        <input
+                          value={cf.label}
+                          onChange={(e) =>
+                            setBillCustomFields((p) => p.map((x) => (x.id === cf.id ? { ...x, label: e.target.value } : x)))
+                          }
+                          placeholder="Field Label (e.g. IEC / MSME / Contact)"
+                          className="w-40 rounded border border-indigo-200 bg-white px-2 py-1 font-semibold"
+                        />
+                        <input
+                          value={cf.value}
+                          onChange={(e) =>
+                            setBillCustomFields((p) => p.map((x) => (x.id === cf.id ? { ...x, value: e.target.value } : x)))
+                          }
+                          placeholder="Value printed on invoice..."
+                          className="flex-1 rounded border border-indigo-200 bg-white px-2 py-1"
+                        />
+                        <button
+                          type="button"
+                          onClick={() => setBillCustomFields((p) => p.filter((x) => x.id !== cf.id))}
+                          className="text-rose-600 px-1.5 font-bold"
+                        >
+                          ✕
+                        </button>
+                      </div>
+                    ))}
+                  </div>
+                )}
               </div>
 
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                <div className="rounded-lg border border-slate-200 bg-slate-50/70 p-3 space-y-1.5">
-                  <div className="font-bold text-slate-700 text-[10px] uppercase">Dispatch From (Origin Warehouse)</div>
-                  <input
-                    value={dispatchFromName}
-                    onChange={(e) => {
-                      setDispatchFromName(e.target.value);
-                      setShowDispatchFrom(true);
-                    }}
-                    placeholder={isSales ? currentEntity?.name || "Main Warehouse" : partyName || "Supplier Dispatch"}
-                    className="w-full rounded border border-slate-300 bg-white px-2 py-1"
-                  />
-                  <textarea
-                    rows={2}
-                    value={dispatchFromAddress}
-                    onChange={(e) => {
-                      const val = e.target.value;
-                      setDispatchFromAddress(val);
-                      setShowDispatchFrom(true);
-                      const pin = extractPincodeFromText(val);
-                      if (isValidIndianPincode(pin)) setFromPincode(pin);
-                    }}
-                    placeholder="Dispatch From Address & PIN..."
-                    className="w-full rounded border border-slate-300 bg-white px-2 py-1"
-                  />
+              {/* Block 2 & Block 3: Dispatch From & Ship To */}
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                {/* Block 2: Dispatch From */}
+                <div className="rounded-lg border border-slate-200 bg-slate-50/70 p-3 space-y-2">
+                  <div className="flex flex-wrap items-center justify-between gap-1">
+                    <span className="font-bold text-slate-700 text-[10px] uppercase">2. Dispatch From (Registered / Godown)</span>
+                    <div className="flex items-center gap-1">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setDispatchFromName(isSales ? currentEntity?.name || "" : partyName || "");
+                          setDispatchFromGstin(isSales ? currentEntity?.gstin || "" : partyGstin || "");
+                          setDispatchFromAddress(isSales ? currentEntity?.address || "" : buyerAddress || "");
+                          setDispatchFromState(isSales ? (GST_STATE_NAMES[ownState] || currentEntity?.state_code || "") : buyerState || "");
+                          setDispatchFromPincode(isSales ? currentEntity?.pincode || fromPincode : partyPincode || fromPincode);
+                          setDispatchFromPhone(isSales ? "" : partyPhone || "");
+                          setShowDispatchFrom(true);
+                        }}
+                        className="rounded border border-slate-300 bg-white px-1.5 py-0.5 text-[10px] font-semibold text-slate-700 hover:bg-indigo-50"
+                      >
+                        Copy Reg. Addr
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setDispatchCustomFields((p) => [...p, { id: `df_${Date.now()}`, label: "", value: "" }])
+                        }
+                        className="rounded border border-indigo-200 bg-indigo-50 px-1.5 py-0.5 text-[10px] font-bold text-[#4c3cce]"
+                      >
+                        + Add Field
+                      </button>
+                    </div>
+                  </div>
+                  <div className="grid grid-cols-2 gap-1.5">
+                    <input
+                      value={dispatchFromName}
+                      onChange={(e) => {
+                        setDispatchFromName(e.target.value);
+                        setShowDispatchFrom(true);
+                      }}
+                      placeholder={isSales ? currentEntity?.name || "Dispatch Name" : partyName || "Supplier Dispatch Name"}
+                      className="rounded border border-slate-300 bg-white px-2 py-1 font-semibold"
+                    />
+                    <input
+                      value={dispatchFromGstin}
+                      onChange={(e) => {
+                        setDispatchFromGstin(e.target.value.toUpperCase());
+                        setShowDispatchFrom(true);
+                      }}
+                      placeholder="Dispatch GSTIN (Optional)"
+                      className="rounded border border-slate-300 bg-white px-2 py-1 font-mono uppercase"
+                    />
+                    <textarea
+                      rows={2}
+                      value={dispatchFromAddress}
+                      onChange={(e) => {
+                        const val = e.target.value;
+                        setDispatchFromAddress(val);
+                        setShowDispatchFrom(true);
+                        const pin = extractPincodeFromText(val);
+                        if (isValidIndianPincode(pin)) {
+                          setDispatchFromPincode(pin);
+                          setFromPincode(pin);
+                        }
+                      }}
+                      placeholder="Dispatch From Registered Address..."
+                      className="col-span-2 rounded border border-slate-300 bg-white px-2 py-1"
+                    />
+                    <input
+                      value={dispatchFromState}
+                      onChange={(e) => {
+                        setDispatchFromState(e.target.value);
+                        setShowDispatchFrom(true);
+                      }}
+                      placeholder="State"
+                      className="rounded border border-slate-300 bg-white px-2 py-1"
+                    />
+                    <input
+                      value={dispatchFromPincode}
+                      maxLength={6}
+                      onChange={(e) => {
+                        const pin = normalizePincode(e.target.value);
+                        setDispatchFromPincode(pin);
+                        setShowDispatchFrom(true);
+                        if (isValidIndianPincode(pin)) setFromPincode(pin);
+                      }}
+                      placeholder="Pincode (6-digit)"
+                      className="rounded border border-slate-300 bg-white px-2 py-1 font-mono"
+                    />
+                    <input
+                      value={dispatchFromPhone}
+                      onChange={(e) => {
+                        setDispatchFromPhone(e.target.value);
+                        setShowDispatchFrom(true);
+                      }}
+                      placeholder="Dispatch Phone / Mobile"
+                      className="col-span-2 rounded border border-slate-300 bg-white px-2 py-1 font-mono"
+                    />
+                  </div>
+                  {dispatchCustomFields.map((cf) => (
+                    <div key={cf.id} className="flex items-center gap-1.5">
+                      <input
+                        value={cf.label}
+                        onChange={(e) =>
+                          setDispatchCustomFields((p) => p.map((x) => (x.id === cf.id ? { ...x, label: e.target.value } : x)))
+                        }
+                        placeholder="Field Label"
+                        className="w-28 rounded border border-slate-300 bg-white px-2 py-1 font-semibold"
+                      />
+                      <input
+                        value={cf.value}
+                        onChange={(e) =>
+                          setDispatchCustomFields((p) => p.map((x) => (x.id === cf.id ? { ...x, value: e.target.value } : x)))
+                        }
+                        placeholder="Field Value"
+                        className="flex-1 rounded border border-slate-300 bg-white px-2 py-1"
+                      />
+                      <button
+                        type="button"
+                        onClick={() => setDispatchCustomFields((p) => p.filter((x) => x.id !== cf.id))}
+                        className="text-rose-600 px-1 font-bold"
+                      >
+                        ✕
+                      </button>
+                    </div>
+                  ))}
                 </div>
-                <div className="rounded-lg border border-slate-200 bg-slate-50/70 p-3 space-y-1.5">
-                  <div className="font-bold text-slate-700 text-[10px] uppercase">Ship To / Consignee</div>
-                  <input
-                    value={consigneeName}
-                    onChange={(e) => {
-                      setConsigneeName(e.target.value);
-                      setShowShipTo(true);
-                    }}
-                    placeholder={partyName || "Same as Buyer"}
-                    className="w-full rounded border border-slate-300 bg-white px-2 py-1"
-                  />
-                  <textarea
-                    rows={2}
-                    value={consigneeAddress}
-                    onChange={(e) => {
-                      const val = e.target.value;
-                      setConsigneeAddress(val);
-                      setShowShipTo(true);
-                      const pin = extractPincodeFromText(val);
-                      if (isValidIndianPincode(pin)) setToPincode(pin);
-                    }}
-                    placeholder={buyerAddress || "Same as Registered Address..."}
-                    className="w-full rounded border border-slate-300 bg-white px-2 py-1"
-                  />
+
+                {/* Block 3: Ship To / Consignee */}
+                <div className="rounded-lg border border-slate-200 bg-slate-50/70 p-3 space-y-2">
+                  <div className="flex flex-wrap items-center justify-between gap-1">
+                    <span className="font-bold text-slate-700 text-[10px] uppercase">3. Ship To / Consignee (Registered / Delivery)</span>
+                    <div className="flex items-center gap-1">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setConsigneeName(isSales ? partyName || "" : currentEntity?.name || "");
+                          setConsigneeGstin(isSales ? partyGstin || "" : currentEntity?.gstin || "");
+                          setConsigneeAddress(isSales ? buyerAddress || "" : currentEntity?.address || "");
+                          setConsigneeState(isSales ? buyerState || "" : (GST_STATE_NAMES[ownState] || currentEntity?.state_code || ""));
+                          setConsigneePincode(isSales ? partyPincode || toPincode : currentEntity?.pincode || toPincode);
+                          setConsigneePhone(isSales ? partyPhone || "" : "");
+                          setShowShipTo(true);
+                        }}
+                        className="rounded border border-slate-300 bg-white px-1.5 py-0.5 text-[10px] font-semibold text-slate-700 hover:bg-indigo-50"
+                      >
+                        Copy Reg. Addr
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setShipToCustomFields((p) => [...p, { id: `sf_${Date.now()}`, label: "", value: "" }])
+                        }
+                        className="rounded border border-indigo-200 bg-indigo-50 px-1.5 py-0.5 text-[10px] font-bold text-[#4c3cce]"
+                      >
+                        + Add Field
+                      </button>
+                    </div>
+                  </div>
+                  <div className="grid grid-cols-2 gap-1.5">
+                    <input
+                      value={consigneeName}
+                      onChange={(e) => {
+                        setConsigneeName(e.target.value);
+                        setShowShipTo(true);
+                      }}
+                      placeholder={isSales ? partyName || "Ship To Name" : currentEntity?.name || "Warehouse / Company"}
+                      className="rounded border border-slate-300 bg-white px-2 py-1 font-semibold"
+                    />
+                    <input
+                      value={consigneeGstin}
+                      onChange={(e) => {
+                        setConsigneeGstin(e.target.value.toUpperCase());
+                        setShowShipTo(true);
+                      }}
+                      placeholder="Ship To GSTIN (Optional)"
+                      className="rounded border border-slate-300 bg-white px-2 py-1 font-mono uppercase"
+                    />
+                    <textarea
+                      rows={2}
+                      value={consigneeAddress}
+                      onChange={(e) => {
+                        const val = e.target.value;
+                        setConsigneeAddress(val);
+                        setShowShipTo(true);
+                        const pin = extractPincodeFromText(val);
+                        if (isValidIndianPincode(pin)) {
+                          setConsigneePincode(pin);
+                          setToPincode(pin);
+                        }
+                      }}
+                      placeholder={buyerAddress || "Delivery / Registered Address..."}
+                      className="col-span-2 rounded border border-slate-300 bg-white px-2 py-1"
+                    />
+                    <input
+                      value={consigneeState}
+                      onChange={(e) => {
+                        setConsigneeState(e.target.value);
+                        setShowShipTo(true);
+                      }}
+                      placeholder="State"
+                      className="rounded border border-slate-300 bg-white px-2 py-1"
+                    />
+                    <input
+                      value={consigneePincode}
+                      maxLength={6}
+                      onChange={(e) => {
+                        const pin = normalizePincode(e.target.value);
+                        setConsigneePincode(pin);
+                        setShowShipTo(true);
+                        if (isValidIndianPincode(pin)) setToPincode(pin);
+                      }}
+                      placeholder="Pincode (6-digit)"
+                      className="rounded border border-slate-300 bg-white px-2 py-1 font-mono"
+                    />
+                    <input
+                      value={consigneePhone}
+                      onChange={(e) => {
+                        setConsigneePhone(e.target.value);
+                        setShowShipTo(true);
+                      }}
+                      placeholder="Ship To Phone / Mobile"
+                      className="col-span-2 rounded border border-slate-300 bg-white px-2 py-1 font-mono"
+                    />
+                  </div>
+                  {shipToCustomFields.map((cf) => (
+                    <div key={cf.id} className="flex items-center gap-1.5">
+                      <input
+                        value={cf.label}
+                        onChange={(e) =>
+                          setShipToCustomFields((p) => p.map((x) => (x.id === cf.id ? { ...x, label: e.target.value } : x)))
+                        }
+                        placeholder="Field Label"
+                        className="w-28 rounded border border-slate-300 bg-white px-2 py-1 font-semibold"
+                      />
+                      <input
+                        value={cf.value}
+                        onChange={(e) =>
+                          setShipToCustomFields((p) => p.map((x) => (x.id === cf.id ? { ...x, value: e.target.value } : x)))
+                        }
+                        placeholder="Field Value"
+                        className="flex-1 rounded border border-slate-300 bg-white px-2 py-1"
+                      />
+                      <button
+                        type="button"
+                        onClick={() => setShipToCustomFields((p) => p.filter((x) => x.id !== cf.id))}
+                        className="text-rose-600 px-1 font-bold"
+                      >
+                        ✕
+                      </button>
+                    </div>
+                  ))}
                 </div>
               </div>
             </div>
@@ -11715,15 +13111,15 @@ export function SalesInvoiceStudio({
         </div>
       )}
 
-      {/* ===================== MULTI-FORMAT BOE & EXPORT SHEET IMPORTER MODAL ===================== */}
+      {/* ===================== MULTI-FORMAT CONTAINER PDF (BOE + INVOICE + PACKING LIST) & SHEET IMPORTER MODAL ===================== */}
       {showSheetImportModal && (
         <div className="fixed inset-0 z-50 bg-slate-950/60 backdrop-blur-sm flex items-center justify-center p-4">
-          <div className="bg-white rounded-2xl border border-slate-200 shadow-2xl w-full max-w-4xl max-h-[90vh] overflow-y-auto">
+          <div className="bg-white rounded-2xl border border-slate-200 shadow-2xl w-full max-w-5xl max-h-[92vh] overflow-y-auto">
             <div className="px-5 py-3.5 bg-[#1c1f2e] text-white flex items-center justify-between sticky top-0 z-10">
               <div className="flex items-center gap-2">
                 <FileSpreadsheet className="h-4 w-4 text-amber-300" />
                 <span className="font-bold text-sm">
-                  Easy BOE Import Purchase &amp; Export Sales Sheet Importer (.xlsx / .xlsm / .csv / EWAY_BILL.json)
+                  Container PDF &amp; Sheet Model (BOE + Invoice + Packing List PDF / Folder → Tally XML Entry + Semantic Item Mapper)
                 </span>
               </div>
               <button
@@ -11737,20 +13133,17 @@ export function SalesInvoiceStudio({
             <div className="p-5 space-y-4 text-xs">
               <div className="rounded-xl border border-indigo-200 bg-indigo-50/70 p-3.5 space-y-2">
                 <div className="font-bold text-indigo-950">
-                  Supported Formats (Auto-Detected in 1 Click — No Manual Conversion Needed):
+                  1-Click Container Bundle Parser + Semantic Item Mapper (Matches Tally XML `Transactions.xml` Structure):
                 </div>
                 <ul className="list-disc pl-5 space-y-1 text-slate-700">
                   <li>
-                    <strong>1. Your Import Workbook (`Book1.xlsx` / `v1.xlsm` / `v2.xlsm`):</strong> Reads dual quantities (<code>100pcs=1258kgs</code>), USD+INR rate formulas (<code>10.00$= ₹912.5/pcs</code>), Exchange Rate, Assessable Value, BCD/SWS &amp; IGST automatically.
+                    <strong>PDF Container Bundle (BOE PDF + Commercial Invoice PDF + Packing List PDF):</strong> Auto-reads BOE Port/BE No/Date, 8-digit CTH HSN, CBIC Rate, BCD/SWS/CAIDC/IGST/Challan via ICEGATE layout + Poppler+Tesseract OCR, Invoice USD rates &amp; Packing List Net Wt / Total PCS.
                   </li>
                   <li>
-                    <strong>2. NIC E-Way Bill JSON (`EWAY_BILL.json`):</strong> Extracts BOE No., Port/ICD address, Dispatch PIN, Distance, HSN &amp; Assessable Value straight from portal JSON.
+                    <strong>Semantic Master Item Mapping (Zero-Mistake Guarantee):</strong> Strips codes/suffixes (<code>AUTO PARTS-1234</code> → <code>AUTO PARTS</code>), normalizes spelling/trade synonyms + HSN match + local Ollama AI disambiguation, with human verification &amp; <em>Remember Alias</em>!
                   </li>
                   <li>
-                    <strong>3. Warehouse Clearance / Packing Excel (`USI-266.xlsx`):</strong> Reads Cartons, Net Weight (KGS), Billing UQC (DOZ/KGS/PCS) &amp; Clearance Rate (USD).
-                  </li>
-                  <li>
-                    <strong>4. Easy Standard Template CSV (Import BOE + Export LUT/WPAY):</strong> Clean single-table sheet for GSTR-2B IMPG, GSTR-1 Table 6A &amp; GSTR-3B 3.1(b).
+                    <strong>Excel / E-Way JSON / CSV Support:</strong> Works seamlessly with <code>Book1.xlsx</code>, <code>v2.xlsm</code>, <code>EWAY_BILL.json</code> &amp; Export 6A CSVs, and auto-attaches all source PDFs to the voucher!
                   </li>
                 </ul>
                 <div className="flex flex-wrap gap-2 pt-1">
@@ -11793,14 +13186,55 @@ export function SalesInvoiceStudio({
                 </div>
               </div>
 
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+                <div className="rounded-xl border-2 border-dashed border-emerald-400 bg-emerald-50/50 p-3 flex flex-col items-center justify-center text-center space-y-2">
+                  <Upload className="h-5 w-5 text-emerald-700" />
+                  <span className="font-bold text-emerald-950">
+                    {sheetBusy ? "Parsing PDFs..." : "Upload Container Bundle (BOE + Invoice + Packing List PDFs)"}
+                  </span>
+                  <div className="flex flex-wrap items-center justify-center gap-2">
+                    <label className="rounded-lg bg-emerald-700 px-2.5 py-1 text-[11px] font-bold text-white cursor-pointer hover:bg-emerald-800">
+                      Select PDFs / Files
+                      <input
+                        type="file"
+                        multiple
+                        accept=".pdf,.xlsx,.xlsm,.csv,.tsv,.json,.txt"
+                        className="hidden"
+                        disabled={sheetBusy}
+                        onChange={(e) => {
+                          if (e.target.files && e.target.files.length > 0) {
+                            handleContainerBundleUpload(e.target.files);
+                          }
+                          e.currentTarget.value = "";
+                        }}
+                      />
+                    </label>
+                    <label className="rounded-lg border border-emerald-700 bg-white px-2.5 py-1 text-[11px] font-bold text-emerald-900 cursor-pointer hover:bg-emerald-100">
+                      Pick Container Folder
+                      <input
+                        type="file"
+                        multiple
+                        {...({ webkitdirectory: "", directory: "" } as React.InputHTMLAttributes<HTMLInputElement>)}
+                        className="hidden"
+                        disabled={sheetBusy}
+                        onChange={(e) => {
+                          if (e.target.files && e.target.files.length > 0) {
+                            handleContainerBundleUpload(e.target.files);
+                          }
+                          e.currentTarget.value = "";
+                        }}
+                      />
+                    </label>
+                  </div>
+                </div>
+
                 <label className="rounded-xl border-2 border-dashed border-indigo-300 bg-slate-50 p-4 flex flex-col items-center justify-center text-center cursor-pointer hover:bg-indigo-50/40">
                   <Upload className="h-6 w-6 text-[#4c3cce] mb-1" />
                   <span className="font-bold text-slate-800">
-                    {sheetBusy ? "Parsing..." : sheetFileName ? `Loaded: ${sheetFileName}` : "Upload .xlsx / .xlsm / .csv / .json"}
+                    {sheetBusy ? "Scanning Folder..." : "Upload Entire Container Folder / Single Sheet"}
                   </span>
                   <span className="text-[11px] text-slate-500 mt-0.5">
-                    Select Book1.xlsx, v1.xlsm, EWAY_BILL.json or CSV
+                    Pick Book1.xlsx, v2.xlsm, EWAY_BILL.json or CSV
                   </span>
                   <input
                     type="file"
@@ -11816,12 +13250,12 @@ export function SalesInvoiceStudio({
                 </label>
 
                 <div className="space-y-1.5">
-                  <label className="font-bold text-slate-700 block">Or Paste Rows Directly from Excel / Google Sheets / JSON</label>
+                  <label className="font-bold text-slate-700 block">Or Paste Excel / CSV / JSON Rows</label>
                   <textarea
                     rows={3}
                     value={sheetPasteText}
                     onChange={(e) => setSheetPasteText(e.target.value)}
-                    placeholder="Copy table directly from Excel (Tab-separated) or CSV/JSON and click Parse..."
+                    placeholder="Copy table directly from Excel or JSON and click Parse..."
                     className="w-full rounded-lg border border-slate-300 p-2 font-mono text-[11px]"
                   />
                   <button
@@ -11834,6 +13268,176 @@ export function SalesInvoiceStudio({
                   </button>
                 </div>
               </div>
+
+              {sheetFileName && (
+                <div className="text-[11px] font-bold text-[#4c3cce] font-mono">
+                  Active Bundle: {sheetFileName}
+                </div>
+              )}
+
+              {containerFilesSummary.length > 0 && (
+                <div className="rounded-xl border border-slate-200 bg-slate-50 p-3 space-y-2">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <span className="font-bold text-slate-900">
+                      Classified Container Documents ({containerFilesSummary.length})
+                    </span>
+                    <div className="flex flex-wrap items-center gap-4">
+                      <label className="inline-flex items-center gap-1.5 font-semibold text-emerald-800 cursor-pointer">
+                        <input
+                          type="checkbox"
+                          checked={containerAutoAttach}
+                          onChange={(e) => setContainerAutoAttach(e.target.checked)}
+                        />
+                        Auto-Attach All Source Docs to Purchase Entry
+                      </label>
+                      <select
+                        value={containerDutyMode}
+                        onChange={(e) => setContainerDutyMode(e.target.value as typeof containerDutyMode)}
+                        className="rounded border border-slate-300 bg-white px-2 py-1 text-[11px] font-semibold"
+                      >
+                        <option value="TALLY_XML_SEPARATE">Posting Mode: Tally XML Standard (Supplier Cr + BCD/SWS/IGST → DUTY PAYABLE Cr)</option>
+                        <option value="AS2_CAPITALIZED">Posting Mode: AS-2 Landed Valuation (Capitalize BCD+SWS into Stock)</option>
+                      </select>
+                    </div>
+                  </div>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2">
+                    {containerFilesSummary.map((fs, i) => (
+                      <div key={i} className="rounded-lg border border-slate-200 bg-white p-2 flex flex-col gap-0.5">
+                        <div className="flex items-center justify-between gap-1">
+                          <span className="font-bold text-slate-900 truncate" title={fs.fileName}>{fs.fileName}</span>
+                          <span className="rounded bg-indigo-100 px-1.5 py-0.5 text-[10px] font-mono font-bold text-[#4c3cce]">
+                            {fs.role}
+                          </span>
+                        </div>
+                        <span className="text-[10px] font-mono text-slate-600">{fs.summary}</span>
+                      </div>
+                    ))}
+                  </div>
+                  {containerMissingSignals.length > 0 && (
+                    <div className="text-[11px] text-amber-800 font-medium">
+                      ⚠ {containerMissingSignals.join(" ")}
+                    </div>
+                  )}
+                </div>
+              )}
+
+              {containerTallyBlueprint && (
+                <div className="rounded-xl border border-emerald-200 bg-emerald-50/70 p-3 space-y-1">
+                  <div className="font-bold text-emerald-950">
+                    Double-Entry Ledger Preview ({containerDutyMode === "TALLY_XML_SEPARATE" ? "Matches Transactions.xml BOE Format 100%" : "AS-2 Landed Cost"}):
+                  </div>
+                  <div className="flex flex-wrap gap-3 font-mono text-[11px] text-emerald-900">
+                    <span>IMPORT PURCHASE Dr: ₹{formatInr(containerTallyBlueprint.importPurchaseDebitInr)}</span>
+                    <span>Supplier Cr (Forex Only): ₹{formatInr(containerTallyBlueprint.supplierCreditInr)}</span>
+                    {containerTallyBlueprint.bcdDebitInr > 0 && <span>BCD Dr: ₹{formatInr(containerTallyBlueprint.bcdDebitInr)}</span>}
+                    {containerTallyBlueprint.swsDebitInr > 0 && <span>SWS Dr: ₹{formatInr(containerTallyBlueprint.swsDebitInr)}</span>}
+                    {containerTallyBlueprint.otherDutyDebitInr > 0 && <span>CAIDC/Health Dr: ₹{formatInr(containerTallyBlueprint.otherDutyDebitInr)}</span>}
+                    <span>
+                      IGST ITC Dr:{" "}
+                      {containerTallyBlueprint.igstBreakdownByRate.map((g) => `${g.gstRate}% ₹${formatInr(g.igstAmount)}`).join(" + ")}
+                    </span>
+                    <span className="font-bold">DUTY PAYABLE Cr: ₹{formatInr(containerTallyBlueprint.dutyPayableCreditInr)}</span>
+                  </div>
+                </div>
+              )}
+
+              {containerItemMappings.length > 0 && (
+                <div className="rounded-xl border border-slate-200 bg-white overflow-hidden">
+                  <div className="px-3 py-2 bg-slate-100 border-b border-slate-200 flex items-center justify-between">
+                    <span className="font-bold text-slate-900">
+                      Semantic Item Mapping Review ({containerItemMappings.length} Extracted Items — Auto-Handles Suffixes like `-1234`, Spelling &amp; HSN)
+                    </span>
+                    <span className="text-[10px] text-slate-600">
+                      Green = High Confidence • Amber = Verify • Blue = New Item
+                    </span>
+                  </div>
+                  <div className="max-h-56 overflow-y-auto divide-y divide-slate-100">
+                    {containerItemMappings.map((m, idx) => {
+                      const choice = containerMappingChoices[idx] || {
+                        masterItemId: m.matchedMasterItemId,
+                        itemName: m.matchedMasterItemName || m.rawItemName,
+                        remember: false,
+                      };
+                      const badgeCls =
+                        m.reviewStatus === "AUTO_LOCKED"
+                          ? "bg-emerald-100 text-emerald-800"
+                          : m.reviewStatus === "NEEDS_VERIFY"
+                            ? "bg-amber-100 text-amber-800"
+                            : "bg-sky-100 text-sky-800";
+                      return (
+                        <div key={idx} className="px-3 py-2 grid grid-cols-1 lg:grid-cols-12 gap-2 items-center text-[11px]">
+                          <div className="lg:col-span-4 space-y-0.5">
+                            <div className="font-bold text-slate-900">{m.rawItemName}</div>
+                            <div className="text-[10px] font-mono text-slate-500">
+                              CTH/HSN: {m.hsnCode || "—"} • Unit: {m.unit}
+                            </div>
+                          </div>
+                          <div className="lg:col-span-3 space-y-0.5">
+                            <span className={`inline-block rounded px-1.5 py-0.5 text-[10px] font-bold ${badgeCls}`}>
+                              {m.method} ({m.confidence}%)
+                            </span>
+                            <div className="text-[10px] text-slate-600">{m.reason}</div>
+                          </div>
+                          <div className="lg:col-span-4 flex items-center gap-1.5">
+                            <select
+                              value={choice.masterItemId || "__NEW__"}
+                              onChange={(e) => {
+                                const val = e.target.value;
+                                if (val === "__NEW__") {
+                                  setContainerMappingChoices((prev) => ({
+                                    ...prev,
+                                    [idx]: { masterItemId: null, itemName: m.rawItemName, remember: false },
+                                  }));
+                                } else {
+                                  const master = inventoryItems.find((it) => it.id === val);
+                                  if (master) {
+                                    setContainerMappingChoices((prev) => ({
+                                      ...prev,
+                                      [idx]: { masterItemId: master.id, itemName: master.name, remember: true },
+                                    }));
+                                  }
+                                }
+                              }}
+                              className="w-full rounded border border-slate-300 bg-white px-2 py-1 font-semibold text-slate-900"
+                            >
+                              <option value="__NEW__">+ Keep / Create Exact: {m.rawItemName}</option>
+                              {m.matchedMasterItemId && !m.alternatives.some((a) => a.id === m.matchedMasterItemId) && (
+                                <option value={m.matchedMasterItemId}>✓ {m.matchedMasterItemName}</option>
+                              )}
+                              {m.alternatives.map((alt) => (
+                                <option key={alt.id} value={alt.id}>
+                                  {alt.name} ({alt.score}% • {alt.unit})
+                                </option>
+                              ))}
+                              {inventoryItems.slice(0, 60).map((it) => (
+                                <option key={it.id} value={it.id}>
+                                  {it.name} ({it.unit})
+                                </option>
+                              ))}
+                            </select>
+                          </div>
+                          <div className="lg:col-span-1 text-right">
+                            <label className="inline-flex items-center gap-1 text-[10px] text-slate-700 cursor-pointer" title="Remember mapping for future bills">
+                              <input
+                                type="checkbox"
+                                checked={choice.remember}
+                                disabled={!choice.masterItemId}
+                                onChange={(e) =>
+                                  setContainerMappingChoices((prev) => ({
+                                    ...prev,
+                                    [idx]: { ...choice, remember: e.target.checked },
+                                  }))
+                                }
+                              />
+                              Save
+                            </label>
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
 
               {sheetMetaNames.length > 0 && (
                 <div className="text-[11px] text-slate-600 font-mono">
@@ -11853,7 +13457,9 @@ export function SalesInvoiceStudio({
                       onClick={handleBatchPostSheetDrafts}
                       className="rounded-lg bg-emerald-600 px-3.5 py-1.5 font-bold text-white hover:bg-emerald-700 disabled:opacity-50"
                     >
-                      {sheetBusy ? "Posting..." : `Auto-Post All ${sheetDrafts.length} Vouchers to DB ✓`}
+                      {sheetBusy
+                        ? "Posting & Attaching..."
+                        : `1-Click Create Purchase Entry${containerAutoAttach && containerStagedFiles.length > 0 ? ` + Attach ${containerStagedFiles.length} Docs` : ""} ✓`}
                     </button>
                   </div>
                   <div className="space-y-2">
@@ -11871,6 +13477,9 @@ export function SalesInvoiceStudio({
                                 {d.voucherType === "PURCHASE" ? "BOE" : "SB"}: {d.boeOrShippingBillNo} ({d.portCode})
                               </span>
                             )}
+                            {d.containerNo && (
+                              <span className="font-mono text-slate-700">Cont: {d.containerNo}</span>
+                            )}
                           </div>
                           <div className="text-[11px] font-mono text-slate-700">
                             Date: {d.postingDate} • {d.lines.length} items • Forex: {d.currencyCode} {d.totalForex.toFixed(2)} @ ₹{d.exchangeRate} = Basic ₹{formatInr(d.totalBasicInr)} • Assessable ₹{formatInr(d.totalAssessableInr)} • Duty ₹{formatInr(d.totalCustomDutyInr)} • IGST ₹{formatInr(d.totalIgstInr)}
@@ -11881,7 +13490,7 @@ export function SalesInvoiceStudio({
                           onClick={() => applySheetDraftToStudio(d)}
                           className="rounded-lg bg-[#4c3cce] px-3 py-1.5 font-semibold text-white hover:bg-[#3f31b8]"
                         >
-                          Load into Invoice Studio →
+                          Load into Invoice Studio &amp; Stage Docs →
                         </button>
                       </div>
                     ))}

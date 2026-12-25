@@ -139,6 +139,7 @@ const createVoucherSchema = z.object({
   tdsSection: z.string().max(12).optional(),
   partyPan: z.string().max(12).optional(),
   paymentTermsDays: z.number().int().min(0).max(365).optional().default(0),
+  dueDate: z.string().max(32).optional().default(""),
   voucherPrefix: z.string().max(24).optional(),
   voucherNumber: z.string().max(48).optional(),
   // Customs / Import BOE & Multi-Currency Forex
@@ -751,10 +752,13 @@ export async function POST(request: Request) {
         ? d.postingDate
         : "";
   const termsDays = d.paymentTermsDays ?? 0;
+  const explicitDue = (d.dueDate || "").trim();
   const dueDate =
-    termsDays <= 0 || Number.isNaN(postingMs)
-      ? "N/A"
-      : new Date(postingMs + termsDays * 86400000).toISOString().slice(0, 10);
+    explicitDue && /^\d{4}-\d{2}-\d{2}$/.test(explicitDue)
+      ? explicitDue
+      : termsDays <= 0 || Number.isNaN(postingMs)
+        ? "N/A"
+        : new Date(postingMs + termsDays * 86400000).toISOString().slice(0, 10);
 
   const inventoryTotalValue = Number(
     d.inventoryLines.reduce((s, l) => s + Math.abs(l.taxableAmount || l.qty * l.rate), 0).toFixed(2)
@@ -1118,6 +1122,7 @@ export async function PATCH(request: Request) {
     gstAmount?: number;
     tdsAmount?: number;
     paymentTermsDays?: number;
+    dueDate?: string;
     status?: "POSTED" | "DRAFT" | "CANCELLED" | "OPTIONAL";
     placeOfSupply?: string;
     isImport?: boolean;
@@ -1245,6 +1250,7 @@ export async function PATCH(request: Request) {
   if (typeof body.gstAmount === "number") updates.gst_amount = body.gstAmount.toFixed(2);
   if (typeof body.tdsAmount === "number") updates.tds_amount = body.tdsAmount.toFixed(2);
   if (typeof body.paymentTermsDays === "number") updates.payment_terms_days = body.paymentTermsDays;
+  if (typeof body.dueDate === "string") updates.due_date = body.dueDate.trim() || "N/A";
   if (
     typeof body.status === "string" &&
     ["POSTED", "DRAFT", "CANCELLED", "OPTIONAL"].includes(body.status)

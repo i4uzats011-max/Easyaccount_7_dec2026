@@ -1,0 +1,180 @@
+import { NextResponse } from "next/server";
+import { and, desc, eq, lte, ne, sql } from "drizzle-orm";
+import { db } from "@/db";
+import { vouchers } from "@/db/schema";
+
+interface CachedRate {
+  rate: number;
+  effectiveRateDate: string;
+  source: string;
+  expiresAt: number;
+}
+
+const rateCache = new Map<string, CachedRate>();
+
+function normalizeDate(raw: string | null): string {
+  const s = (raw || "").trim().slice(0, 10);
+  if (/^\d{4}-\d{2}-\d{2}$/.test(s)) return s;
+  return new Date().toISOString().slice(0, 10);
+}
+
+export async function GET(request: Request) {
+  const url = new URL(request.url);
+  const from = (url.searchParams.get("from") || "USD").trim().toUpperCase();
+  const to = (url.searchParams.get("to") || "INR").trim().toUpperCase();
+  const requestedDate = normalizeDate(url.searchParams.get("date"));
+  const tenantId = url.searchParams.get("tenantId")?.trim() || "";
+
+  if (from === to) {
+    return NextResponse.json({
+      ok: true,
+      from,
+      to,
+      requestedDate,
+      effectiveRateDate: requestedDate,
+      rate: 1,
+      source: "Primary Functional Currency (AS-11)",
+      accountingStandard: "AS-11 / Ind AS 21",
+    });
+  }
+
+  const todayIso = new Date().toISOString().slice(0, 10);
+  const fetchDate = requestedDate > todayIso ? todayIso : requestedDate;
+  const cacheKey = `${from}_${to}_${fetchDate}_${tenantId}`;
+  const cached = rateCache.get(cacheKey);
+  if (cached && cached.expiresAt > Date.now()) {
+    return NextResponse.json({
+      ok: true,
+      from,
+      to,
+      requestedDate,
+      effectiveRateDate: cached.effectiveRateDate,
+      rate: cached.rate,
+      source: cached.source,
+      accountingStandard: "AS-11 / Ind AS 21 (Transaction Date Spot Rate)",
+    });
+  }
+
+  // 1. First fetch live/historical official spot rate for exact transaction date (AS-11 / Ind AS 21)
+  try {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 5000);
+    const frankUrl = `https://api.frankfurter.app/${fetchDate}?from=${encodeURIComponent(from)}&to=${encodeURIComponent(to)}`;
+    const res = await fetch(frankUrl, { signal: controller.signal, next: { revalidate: 3600 } });
+    clearTimeout(timer);
+    if (res.ok) {
+      const json = (await res.json()) as { date?: string; rates?: Record<string, number> };
+      const fx = Number(json?.rates?.[to] || 0);
+      if (fx > 0) {
+        const out = {
+          rate: Number(fx.toFixed(4)),
+          effectiveRateDate: json.date || fetchDate,
+          source: "ECB / Market Historical Reference (AS-11 Spot)",
+        };
+        rateCache.set(cacheKey, { ...out, expiresAt: Date.now() + 6 * 3600 * 1000 });
+        return NextResponse.json({
+          ok: true,
+          from,
+          to,
+          requestedDate,
+          ...out,
+          accountingStandard: "AS-11 / Ind AS 21 (Transaction Date Spot Rate)",
+        });
+      }
+    }
+  } catch {
+    // fallback below
+  }
+
+  // 2. Fallback to @fawazahmed0 currency-api historical CDN for exact date or latest
+  for (const tag of [fetchDate, "latest"]) {
+    try {
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), 5000);
+      const cdnUrl = `https://cdn.jsdelivr.net/npm/@fawazahmed0/currency-api@${tag}/v1/currencies/${from.toLowerCase()}.json`;
+      const res = await fetch(cdnUrl, { signal: controller.signal });
+      clearTimeout(timer);
+      if (res.ok) {
+        const json = (await res.json()) as { date?: string } & Record<string, Record<string, number>>;
+        const map = json?.[from.toLowerCase()];
+        const fx = Number(map?.[to.toLowerCase()] || 0);
+        if (fx > 0) {
+          const out = {
+            rate: Number(fx.toFixed(4)),
+            effectiveRateDate: json.date || fetchDate,
+            source: "Historical Currency Reference (AS-11 Spot)",
+          };
+          rateCache.set(cacheKey, { ...out, expiresAt: Date.now() + 6 * 3600 * 1000 });
+          return NextResponse.json({
+            ok: true,
+            from,
+            to,
+            requestedDate,
+            ...out,
+            accountingStandard: "AS-11 / Ind AS 21 (Transaction Date Spot Rate)",
+          });
+        }
+      }
+    } catch {
+      // continue to DB fallback
+    }
+  }
+
+  // 3. Fallback to closest historical posted voucher FX rate in Postgres (Tally/Customs spot history)
+  if (tenantId) {
+    try {
+      const rows = await db
+        .select({
+          postingDate: vouchers.posting_date,
+          exchangeRate: vouchers.exchange_rate,
+        })
+        .from(vouchers)
+        .where(
+          and(
+            eq(vouchers.tenant_id, tenantId),
+            eq(vouchers.currency_code, from),
+            ne(vouchers.status, "CANCELLED"),
+            lte(vouchers.posting_date, fetchDate),
+            sql`CAST(${vouchers.exchange_rate} AS NUMERIC) > 1`
+          )
+        )
+        .orderBy(desc(vouchers.posting_date))
+        .limit(1);
+      if (rows[0]) {
+        const fx = Number(rows[0].exchangeRate || 0);
+        if (fx > 0) {
+          return NextResponse.json({
+            ok: true,
+            from,
+            to,
+            requestedDate,
+            effectiveRateDate: rows[0].postingDate,
+            rate: Number(fx.toFixed(4)),
+            source: "Company Historical Voucher / Customs Rate (AS-11)",
+            accountingStandard: "AS-11 / Ind AS 21 (Transaction Date Spot Rate)",
+          });
+        }
+      }
+    } catch {
+      // final fallback
+    }
+  }
+
+  const staticDefaults: Record<string, number> = {
+    USD: 85.5,
+    EUR: 92.4,
+    GBP: 108.5,
+    CNY: 11.85,
+    AED: 23.28,
+  };
+  return NextResponse.json({
+    ok: true,
+    from,
+    to,
+    requestedDate,
+    effectiveRateDate: fetchDate,
+    rate: staticDefaults[from] ?? 85.5,
+    source: "Configured Default Fallback (Editable)",
+    accountingStandard: "AS-11 / Ind AS 21 (Transaction Date Spot Rate)",
+  });
+}

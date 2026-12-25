@@ -1,3 +1,14 @@
+export interface ConfiguredVoucherSeriesSpec {
+  id: string;
+  voucherType: "SALES" | "PURCHASE";
+  name: string;
+  prefix: string;
+  separator?: "/" | "-" | "";
+  startNumber?: number;
+  docType: "TAX_INVOICE" | "BILL_OF_SUPPLY" | "DELIVERY_CHALLAN" | "SELF_INVOICE";
+  isDefault?: boolean;
+}
+
 export interface CurrencySpec {
   code: string;
   symbol: string;
@@ -106,6 +117,14 @@ export function requiresMandatoryEditLog(constitution?: string | null): boolean 
   return c === "LLP" || c === "PRIVATE_LIMITED" || c === "PUBLIC_LIMITED" || c === "OPC";
 }
 
+export interface SupplierItemAliasSpec {
+  supplierPattern?: string;
+  rawName: string;
+  masterItemId: string;
+  masterItemName: string;
+  updatedAt?: string;
+}
+
 export interface EntityFeatureFlags {
   gst: boolean;
   ewayBill: boolean;
@@ -136,6 +155,8 @@ export interface EntityFeatureFlags {
   signatureDataUrl?: string;
   invoiceFormatConfig?: InvoiceFormatConfig;
   customInvoiceTemplates?: CustomInvoiceTemplateConfig[];
+  voucherSeries?: ConfiguredVoucherSeriesSpec[];
+  supplierItemAliases?: SupplierItemAliasSpec[];
   payrollConfig?: StatutoryPayrollConfig;
   gstTaxpayerProfile?: GstTaxpayerProfileType;
   gstFilingHistory?: GstFilingHistoryEntry[];
