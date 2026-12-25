@@ -406,9 +406,9 @@ export function findTdsSectionRule(rawSec: string): TdsSectionRule {
   return TDS_SECTION_RULES.find((r) => r.sectionCode === "194C")!;
 }
 
-export function normalizeDateIso(raw?: string | number | null): string {
+export function normalizeDateIso(raw?: string | number | null, fallbackIso = "2026-12-15"): string {
   const s = String(raw ?? "").trim();
-  if (!s) return new Date().toISOString().slice(0, 10);
+  if (!s) return fallbackIso;
   if (/^\d{4}-\d{2}-\d{2}/.test(s)) return s.slice(0, 10);
   const dmy = s.match(/^(\d{1,2})[\/.\-](\d{1,2})[\/.\-](\d{2,4})$/);
   if (dmy) {
@@ -426,7 +426,7 @@ export function normalizeDateIso(raw?: string | number | null): string {
     epoch.setUTCDate(epoch.getUTCDate() + serial);
     return epoch.toISOString().slice(0, 10);
   }
-  return new Date().toISOString().slice(0, 10);
+  return fallbackIso;
 }
 
 function toDmySlash(iso: string): string {
@@ -684,7 +684,7 @@ export function evaluateTdsWorkingWorkspace(input: {
   csiSummary?: ParsedCsiSummary | null;
   asOfDate?: string;
 }): TdsEvaluationResult {
-  const asOfIso = normalizeDateIso(input.asOfDate || new Date().toISOString().slice(0, 10));
+  const asOfIso = normalizeDateIso(input.asOfDate || "2027-01-10", "2027-01-10");
   const formType: TdsFormType = input.deductor.formType || "26Q";
   const quarter: TdsQuarter = input.deductor.quarter || "Q3";
   const fy = (input.deductor.financialYear || "2026-27").trim();
@@ -882,7 +882,7 @@ export function evaluateTdsWorkingWorkspace(input: {
     });
 
   // Generate Official NSDL/Protean FVU Caret-Delimited Statement (.txt) + Pre-filled RPU Sheets
-  const todayYmd = new Date().toISOString().slice(0, 10).replace(/-/g, "");
+  const todayYmd = asOfIso.replace(/-/g, "");
   const totalGross = round2(evaluatedRows.reduce((s, r) => s + r.grossAmount, 0));
   const totalDeductedTds = round2(evaluatedRows.reduce((s, r) => s + r.deductedTds, 0));
   const totalExpectedTds = round2(evaluatedRows.reduce((s, r) => s + r.expectedTds, 0));

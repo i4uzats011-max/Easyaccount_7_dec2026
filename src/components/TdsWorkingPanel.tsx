@@ -41,13 +41,13 @@ interface TdsWorkingPanelProps {
   onError?: (msg: string | null) => void;
 }
 
-const EMPTY_ROW = (idx: number): TdsWorkingInputRow => ({
-  id: `tds_row_${Date.now()}_${idx}`,
+const EMPTY_ROW = (idx: number, seed = "init"): TdsWorkingInputRow => ({
+  id: `tds_row_${idx}_${seed}`,
   deducteeName: "",
   pan: "",
   sectionCode: "194C",
-  paymentDate: new Date().toISOString().slice(0, 10),
-  deductionDate: new Date().toISOString().slice(0, 10),
+  paymentDate: "2026-12-15",
+  deductionDate: "2026-12-15",
   grossAmount: 0,
   deductedTds: 0,
   bsrCode: "",
@@ -194,7 +194,7 @@ export function TdsWorkingPanel({
 
   function handleClearAll() {
     pushUndoSnapshot();
-    setRows([EMPTY_ROW(1)]);
+    setRows([EMPTY_ROW(1, String(Date.now()))]);
     setCsiSummary(null);
     setStepTab("working");
     notifyOk("Cleared all TDS rows & CSI data — ready to start fresh (zero server storage) ✓");
@@ -639,7 +639,7 @@ export function TdsWorkingPanel({
               type="button"
               onClick={() => {
                 pushUndoSnapshot();
-                setRows((prev) => [...prev, EMPTY_ROW(prev.length + 1)]);
+                setRows((prev) => [...prev, EMPTY_ROW(prev.length + 1, String(Date.now()))]);
               }}
               className="inline-flex items-center gap-1 rounded-lg bg-[#4c3cce] px-3 py-1.5 text-xs font-bold text-white hover:bg-[#3f31b8]"
             >
@@ -769,7 +769,7 @@ export function TdsWorkingPanel({
                           type="button"
                           onClick={() => {
                             pushUndoSnapshot();
-                            setRows((prev) => (prev.length > 1 ? prev.filter((_, i) => i !== idx) : [EMPTY_ROW(1)]));
+                            setRows((prev) => (prev.length > 1 ? prev.filter((_, i) => i !== idx) : [EMPTY_ROW(1, String(Date.now()))]));
                           }}
                           className="text-rose-600 hover:text-rose-800"
                           title="Delete row"
