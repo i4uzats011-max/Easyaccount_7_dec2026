@@ -106,6 +106,8 @@ export function evaluateKnowledgeAndDesignGate(projectRoot = process.cwd()): Kno
   const errorPageSrc = readRel(projectRoot, "src/app/error.tsx");
   const publicEwayApiSrc = readRel(projectRoot, "src/app/api/public/boe-eway-json/route.ts");
   const tdsEngineSrc = readRel(projectRoot, "src/lib/tds-working-engine.ts");
+  const tallyWorkbookSrc = readRel(projectRoot, "src/lib/tally-workbook-export.ts");
+  const tallyMatcherSrc = readRel(projectRoot, "src/lib/tally-stock-matcher.ts");
   const publicTdsApiSrc = readRel(projectRoot, "src/app/api/public/tds-working/route.ts");
   const tdsPanelSrc = readRel(projectRoot, "src/components/TdsWorkingPanel.tsx");
   const tdsPageSrc = readRel(projectRoot, "src/app/utilities/tds-working/page.tsx");
@@ -777,6 +779,17 @@ export function evaluateKnowledgeAndDesignGate(projectRoot = process.cwd()): Kno
       hasAll(tdsPageSrc, [/TdsWorkingPanel/, /publicMode/]) &&
       hasAll(proxySrc, [/\/utilities\/tds-working/, /\/api\/public\/tds-working/]),
     detail: "Provides zero-storage public & signed-in TDS Working with Excel import, Income-tax Act 2025 section audit, Challan 281 guidance, CSI matching, and FVU/RPU pre-filled exports.",
+  });
+  pushCycle({
+    code: "TALLY-XML-SHEET2-67",
+    pillar: "TALLY",
+    title: "Tally Import Purchase XML (Master Stock Fuzzy Matcher) + V1-V3 Sheet2 24-Col .xlsx Exporter",
+    targetFile: "src/lib/tally-stock-matcher.ts",
+    ok:
+      hasAll(tallyWorkbookSrc, [/buildTallyImportWorkbookXlsx/, /TALLY_SHEET2_HEADERS/, /Assable Vlue/, /BOE Ehanarate/, /Other Direct Expenrs/]) &&
+      hasAll(tallyMatcherSrc, [/parseTallyMasterUploadText/, /matchBoeLinesToTallyMaster/, /buildTallyImportPurchaseXml/, /TALLY_ODBC_217COL/, /MASTER_NAME_FIRST_CSV/]) &&
+      hasAll(utilitiesPanelSrc, [/handleDownloadTallyWorkbookXlsx/, /handleDownloadTallyXml/, /handleTallyMasterFileUpload/, /Tally Sheet2/]),
+    detail: "Parses $Name CSV, 217-col Transactions.txt & XML stock masters, reuses matched items despite HSN changes, creates <STOCKITEM> only for unmatched items, and exports V1/V2/V3 Sheet2 .xlsx + balanced Tally Import XML.",
   });
 
   const passCount = checks.filter((c) => c.status === "PASS").length;

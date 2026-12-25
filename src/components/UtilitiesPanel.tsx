@@ -7,7 +7,9 @@ import {
   CheckCircle2,
   ClipboardCheck,
   Copy,
+  Database,
   Download,
+  FileCode2,
   FileJson,
   FileSpreadsheet,
   FolderOpen,
@@ -38,6 +40,17 @@ import {
   validateNicBoeEwayJson,
   type NicEwayBillPayload,
 } from "@/lib/eway-boe-json";
+import {
+  buildTallyImportWorkbookXlsx,
+} from "@/lib/tally-workbook-export";
+import {
+  buildTallyImportPurchaseXml,
+  decodeUploadedTextBytes,
+  matchBoeLinesToTallyMaster,
+  parseTallyMasterUploadText,
+  type TallyMasterParseReport,
+  type TallyMasterStockCandidate,
+} from "@/lib/tally-stock-matcher";
 import { GST_STATE_CODES } from "@/lib/gstin-utils";
 import {
   computeEwayValidityDays,
@@ -54,6 +67,11 @@ interface EditableEwayRow {
   hsnCode: string;
   quantity: number;
   qtyUnit: string;
+  altQty: number;
+  altUnit: string;
+  rateForex: number;
+  amountForex: number;
+  basicAmountInr: number;
   assessableValueInr: number;
   bcdRate: number;
   bcdAmountInr: number;
@@ -62,10 +80,24 @@ interface EditableEwayRow {
   otherCustomDutyInr: number;
   taxableAmount: number;
   igstRate: number;
+  godownName: string;
   matchedMasterId: string | null;
   confidence: number;
   method: string;
+  createNewInXml: boolean;
+  stockGroupParent: string;
+  hsnChangedFromMaster: boolean;
+  tallyMatchNote: string;
+  tallySuggestions: Array<{
+    name: string;
+    baseUnit: string;
+    hsnCode: string;
+    parentGroup: string;
+    score: number;
+  }>;
 }
+
+const PUBLIC_TALLY_MASTER_STORAGE_KEY = "erp_tally_stock_master_v1";
 
 export interface UtilitiesPanelProps {
   publicMode?: boolean;
@@ -178,6 +210,64 @@ export function UtilitiesPanel({
 
   const [rows, setRows] = useState<EditableEwayRow[]>([]);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const tallyMasterInputRef = useRef<HTMLInputElement | null>(null);
+
+  // Tally Master Knowledge + XML / V1-V3 Sheet2 Export Config
+  const [invoiceNo, setInvoiceNo] = useState("");
+  const [currencyCode, setCurrencyCode] = useState("USD");
+  const [exchangeRateStr, setExchangeRateStr] = useState("85.5");
+  const [godownName, setGodownName] = useState("Main Location");
+  const [purchaseLedgerName, setPurchaseLedgerName] = useState("IMPORT PURCHASE");
+  const [dutyPayableLedgerName, setDutyPayableLedgerName] = useState("DUTY PAYABLE");
+  const [bcdLedgerName, setBcdLedgerName] = useState("BCD");
+  const [swsLedgerName, setSwsLedgerName] = useState("SWS 10% NEW");
+  const [uploadedMasterItems, setUploadedMasterItems] = useState<TallyMasterStockCandidate[]>(() => {
+    if (typeof window === "undefined") return [];
+    try {
+      const raw = window.localStorage.getItem(PUBLIC_TALLY_MASTER_STORAGE_KEY);
+      if (!raw) return [];
+      const arr = JSON.parse(raw) as Array<[string, string, string, string, string, number]>;
+      return Array.isArray(arr)
+        ? arr.map((x, idx) => ({
+            id: `local-${idx + 1}`,
+            name: x[0],
+            parentGroup: x[1] || "Check",
+            baseUnit: x[2] || "PCS",
+            additionalUnit: x[3] || "",
+            hsnCode: x[4] || "",
+            gstRate: Number(x[5] ?? 18),
+          }))
+        : [];
+    } catch {
+      return [];
+    }
+  });
+  const [tallyMasterReport, setTallyMasterReport] = useState<TallyMasterParseReport | null>(null);
+
+  const effectiveTallyMaster = useMemo<TallyMasterStockCandidate[]>(() => {
+    if (uploadedMasterItems.length > 0) return uploadedMasterItems;
+    if (!publicMode && inventoryItems.length > 0) {
+      return inventoryItems.map((it) => {
+        let extraAlt = "";
+        try {
+          const parsed = JSON.parse(it.extra_units || "[]");
+          if (Array.isArray(parsed) && typeof parsed[0] === "string") {
+            extraAlt = parsed[0].toUpperCase();
+          }
+        } catch {}
+        return {
+          id: it.id,
+          name: it.name,
+          parentGroup: it.stock_group_name || "Check",
+          baseUnit: (it.unit || "PCS").toUpperCase(),
+          additionalUnit: extraAlt,
+          hsnCode: (it.hsn_code || "").replace(/\D/g, ""),
+          gstRate: Number(it.gst_rate || 18),
+        };
+      });
+    }
+    return [];
+  }, [uploadedMasterItems, publicMode, inventoryItems]);
 
   function notifyOk(msg: string) {
     setLocalStatus(msg);
@@ -264,6 +354,9 @@ export function UtilitiesPanel({
     setTaxManuallyEdited(false);
 
     setDocNo(parsedDraft.boeOrShippingBillNo || parsedDraft.invoiceNo || "");
+    setInvoiceNo(parsedDraft.invoiceNo || parsedDraft.boeOrShippingBillNo || "");
+    setCurrencyCode((parsedDraft.currencyCode || "USD").toUpperCase());
+    setExchangeRateStr(String(Number(parsedDraft.exchangeRate || 85.5)));
     setDocDateIso(parsedDraft.boeOrShippingBillDate || parsedDraft.postingDate || "");
     setTransDocDateIso(parsedDraft.postingDate || parsedDraft.boeOrShippingBillDate || "");
     setPortCode(pk);
@@ -329,21 +422,55 @@ export function UtilitiesPanel({
     setTransDistanceKm(String(routeDist || parsedDraft.distanceKm || b?.transDistance || 169));
 
     const defaultLineTaxables = computeDefaultBoeLineTaxableAmounts(parsedDraft);
+    const exRateNum = Number(parsedDraft.exchangeRate || 85.5) || 1;
+    const masterMatchResults = matchBoeLinesToTallyMaster(
+      parsedDraft.lines.map((l, idx) => ({
+        itemName: (parsedDraft.rawBoeDescriptions?.[idx] || l.itemName || "").trim(),
+        hsnCode: l.hsnCode,
+        unit: l.unit,
+      })),
+      effectiveTallyMaster
+    );
 
     const mappedRows: EditableEwayRow[] = parsedDraft.lines.map((l, idx) => {
       const m = mappings[idx];
+      const tm = masterMatchResults[idx];
       const defaultLineTax = defaultLineTaxables[idx] ?? 0;
       const taxable = b?.itemList?.[idx]?.taxableAmount ?? defaultLineTax;
       const rawBoeDesc = (parsedDraft.rawBoeDescriptions?.[idx] || l.itemName || "").trim();
-      const autoName = (m?.matchedMasterItemName || l.itemName || "").trim();
+      const autoName = (tm?.matchedName && !tm.createNewInXml
+        ? tm.matchedName
+        : m?.matchedMasterItemName || l.itemName || ""
+      ).trim();
+      const qtyVal = Number(l.qty || 1);
+      const basicInrVal = Number(
+        Number(l.basicAmountInr || l.assessableValueInr || 0).toFixed(2)
+      );
+      const amtFxVal =
+        l.amountForex && l.amountForex > 0
+          ? Number(l.amountForex)
+          : (parsedDraft.currencyCode || "USD").toUpperCase() !== "INR" && exRateNum > 0
+            ? Number((basicInrVal / exRateNum).toFixed(4))
+            : basicInrVal;
+      const rateFxVal =
+        l.rateForex && l.rateForex > 0
+          ? Number(l.rateForex)
+          : qtyVal > 0
+            ? Number((amtFxVal / qtyVal).toFixed(6))
+            : 0;
 
       return {
         itemNo: idx + 1,
         productName: masterAutoMap ? autoName : rawBoeDesc || l.itemName,
         productDesc: rawBoeDesc || l.itemName,
         hsnCode: (l.hsnCode || "8471").replace(/\D/g, "").slice(0, 8),
-        quantity: Number(l.qty || 1),
+        quantity: qtyVal,
         qtyUnit: (l.unit || "PCS").toUpperCase(),
+        altQty: Number(l.altQty || 0),
+        altUnit: (l.altUnit || "").toUpperCase(),
+        rateForex: rateFxVal,
+        amountForex: amtFxVal,
+        basicAmountInr: basicInrVal,
         assessableValueInr: Number(Number(l.assessableValueInr || l.basicAmountInr || 0).toFixed(2)),
         bcdRate: Number(l.customDutyPct || 0),
         bcdAmountInr: Number(Number(l.bcdAmountInr || 0).toFixed(2)),
@@ -352,9 +479,15 @@ export function UtilitiesPanel({
         otherCustomDutyInr: Number(Number(l.otherCustomDutyInr || 0).toFixed(2)),
         taxableAmount: Number(Number(taxable).toFixed(2)),
         igstRate: Number(l.gstRate || 18),
-        matchedMasterId: m?.matchedMasterItemId || null,
-        confidence: m?.confidence || 0,
-        method: m?.method || "NEW_ITEM",
+        godownName: (l.godownName || godownName || "Main Location").trim(),
+        matchedMasterId: tm?.matchedCandidate?.id || m?.matchedMasterItemId || null,
+        confidence: tm?.matchedCandidate ? tm.confidence : m?.confidence || 0,
+        method: tm?.matchedCandidate ? tm.matchType : m?.method || "NEW_ITEM",
+        createNewInXml: tm ? tm.createNewInXml : !(m?.matchedMasterItemId),
+        stockGroupParent: tm?.matchedCandidate?.parentGroup || "Check",
+        hsnChangedFromMaster: Boolean(tm?.hsnChangedFromMaster),
+        tallyMatchNote: tm?.reason || "Ready for XML / Sheet 2 export",
+        tallySuggestions: tm?.alternatives || [],
       };
     });
     setRows(mappedRows);
@@ -925,6 +1058,224 @@ export function UtilitiesPanel({
     notifyOk("Copied NIC E-Way Bill JSON to clipboard ✓");
   }
 
+  function applyMasterMatchToCurrentRows(catalog: TallyMasterStockCandidate[]) {
+    if (rows.length === 0 || catalog.length === 0) return 0;
+    const results = matchBoeLinesToTallyMaster(
+      rows.map((r) => ({
+        itemName: r.productDesc || r.productName,
+        hsnCode: r.hsnCode,
+        unit: r.qtyUnit,
+      })),
+      catalog
+    );
+    let reusedCount = 0;
+    setRows((prev) =>
+      prev.map((r, idx) => {
+        const res = results[idx];
+        if (!res) return r;
+        if (!res.createNewInXml) reusedCount++;
+        return {
+          ...r,
+          productName: !res.createNewInXml && res.matchedName ? res.matchedName : r.productName,
+          matchedMasterId: res.matchedCandidate?.id || r.matchedMasterId,
+          confidence: res.confidence,
+          method: res.matchType,
+          createNewInXml: res.createNewInXml,
+          stockGroupParent: res.matchedCandidate?.parentGroup || r.stockGroupParent,
+          hsnChangedFromMaster: res.hsnChangedFromMaster,
+          tallyMatchNote: res.reason,
+          tallySuggestions: res.alternatives,
+        };
+      })
+    );
+    return reusedCount;
+  }
+
+  async function handleTallyMasterFileUpload(fileList: FileList | null) {
+    const f = fileList?.[0];
+    if (!f) return;
+    try {
+      const bytes = new Uint8Array(await f.arrayBuffer());
+      const decoded = decodeUploadedTextBytes(bytes);
+      const report = parseTallyMasterUploadText(decoded);
+      if (report.items.length === 0) {
+        throw new Error(`No named Tally Stock Items could be parsed from "${f.name}".`);
+      }
+      setUploadedMasterItems(report.items);
+      setTallyMasterReport(report);
+      if (typeof window !== "undefined") {
+        try {
+          const compact = report.items.map((it) => [
+            it.name,
+            it.parentGroup,
+            it.baseUnit,
+            it.additionalUnit,
+            it.hsnCode,
+            it.gstRate,
+          ]);
+          const serialized = JSON.stringify(compact);
+          if (serialized.length < 3_500_000) {
+            window.localStorage.setItem(PUBLIC_TALLY_MASTER_STORAGE_KEY, serialized);
+          }
+        } catch {
+          // Local cache is optional; ignore storage quota limits cleanly
+        }
+      }
+      const matched = applyMasterMatchToCurrentRows(report.items);
+      notifyOk(
+        `Loaded ${report.validNamedItems.toLocaleString("en-IN")} Tally Master Stock Items (${report.format}) — Reused ${matched}/${rows.length} existing items ✓`
+      );
+    } catch (err) {
+      notifyErr(err instanceof Error ? err.message : "Failed to parse Tally Master file");
+    }
+  }
+
+  function handleClearLocalTallyMaster() {
+    setUploadedMasterItems([]);
+    setTallyMasterReport(null);
+    if (typeof window !== "undefined") {
+      try {
+        window.localStorage.removeItem(PUBLIC_TALLY_MASTER_STORAGE_KEY);
+      } catch {}
+    }
+    notifyOk("Cleared uploaded Tally Stock Master from browser memory ✓");
+  }
+
+  function handleDownloadTallyWorkbookXlsx() {
+    if (rows.length === 0) return;
+    const exRate = Number(exchangeRateStr || draft?.exchangeRate || 1) || 1;
+    const totalFx =
+      draft?.totalForex && draft.totalForex > 0
+        ? draft.totalForex
+        : rows.reduce((s, r) => s + Number(r.amountForex || 0), 0);
+    const xlsxBytes = buildTallyImportWorkbookXlsx({
+      docNo: docNo || invoiceNo || "BOE",
+      invoiceNo: invoiceNo || docNo || "INV",
+      docDateIso: docDateIso || new Date().toISOString().slice(0, 10),
+      partyName: supplierName || draft?.partyName || "Overseas Supplier",
+      portCode,
+      dispatchAddress: [fromAddr1, fromPlace, fromPincode].filter(Boolean).join(", "),
+      consigneeName,
+      consigneeGstin: userGstin,
+      consigneePincode,
+      currencyCode,
+      exchangeRate: exRate,
+      totalForex: totalFx,
+      godownName,
+      transDistanceKm: Number(transDistanceKm) || 0,
+      transporterName,
+      vehicleNo,
+      rows: rows.map((r) => ({
+        itemNo: r.itemNo,
+        productName: r.productName,
+        productDesc: r.productDesc,
+        hsnCode: r.hsnCode,
+        quantity: r.quantity,
+        qtyUnit: r.qtyUnit,
+        altQty: r.altQty,
+        altUnit: r.altUnit,
+        currencyCode,
+        exchangeRate: exRate,
+        rateForex: r.rateForex,
+        amountForex: r.amountForex,
+        basicAmountInr: r.basicAmountInr,
+        assessableValueInr: r.assessableValueInr,
+        bcdAmountInr: r.bcdAmountInr,
+        swsAmountInr: r.swsAmountInr,
+        caidcAmountInr: r.caidcAmountInr,
+        otherCustomDutyInr: r.otherCustomDutyInr,
+        taxableAmount: r.taxableAmount,
+        igstRate: r.igstRate,
+        godownName: r.godownName || godownName,
+      })),
+    });
+    const copyBytes = new Uint8Array(xlsxBytes.byteLength);
+    copyBytes.set(xlsxBytes);
+    const blob = new Blob([copyBytes.buffer], {
+      type: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+    });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    const safeBoE = (docNo || invoiceNo || "BOE").replace(/[^A-Za-z0-9_-]/g, "_");
+    a.href = url;
+    a.download = `TALLY_V1_SHEET2_${safeBoE}.xlsx`;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    URL.revokeObjectURL(url);
+    notifyOk(
+      `Downloaded TALLY_V1_SHEET2_${safeBoE}.xlsx (Sheet1 Summary + Sheet2 Exact 24-Column Format) ✓`
+    );
+  }
+
+  function handleDownloadTallyXml() {
+    if (rows.length === 0) return;
+    const exRate = Number(exchangeRateStr || draft?.exchangeRate || 1) || 1;
+    const xmlStr = buildTallyImportPurchaseXml({
+      companyName: consigneeName || currentEntity?.name || "",
+      voucherTypeName: "Purchase",
+      voucherDateIso: docDateIso || new Date().toISOString().slice(0, 10),
+      invoiceNo: invoiceNo || docNo || "INV",
+      boeNo: docNo || "",
+      boeDateIso: docDateIso,
+      portCode: portCode !== "NA" ? portCode : "",
+      partyName: supplierName || draft?.partyName || "Overseas Supplier",
+      supplierCountry: draft?.countryOfOrigin || "China",
+      buyerName: consigneeName || currentEntity?.name || "Importer",
+      buyerGstin: userGstin,
+      buyerAddress1: regAddr1,
+      buyerAddress2: regAddr2,
+      buyerStateName: indianPincodeToState(consigneePincode)?.stateName || "Delhi",
+      buyerPincode: consigneePincode,
+      currencyCode,
+      exchangeRate: exRate,
+      purchaseLedgerName,
+      bcdLedgerName,
+      swsLedgerName,
+      dutyPayableLedgerName,
+      narration: `Import Purchase BOE ${docNo} | Inv ${invoiceNo || docNo} | ${currencyCode} @ ${exRate}`,
+      lines: rows.map((r) => ({
+        productName: r.productName,
+        productDesc: r.productDesc,
+        hsnCode: r.hsnCode,
+        quantity: r.quantity,
+        qtyUnit: r.qtyUnit,
+        altQty: r.altQty,
+        altUnit: r.altUnit,
+        rateForex: r.rateForex,
+        amountForex: r.amountForex,
+        basicAmountInr: r.basicAmountInr || r.assessableValueInr,
+        assessableValueInr: r.assessableValueInr,
+        bcdAmountInr: r.bcdAmountInr,
+        swsAmountInr: r.swsAmountInr,
+        caidcAmountInr: r.caidcAmountInr,
+        otherCustomDutyInr: r.otherCustomDutyInr,
+        taxableAmount: r.taxableAmount,
+        igstRate: r.igstRate,
+        godownName: r.godownName || godownName,
+        createNewStockItem: r.createNewInXml,
+        stockGroupParent: r.stockGroupParent || "Check",
+      })),
+    });
+    const blob = new Blob([xmlStr], { type: "application/xml;charset=utf-8" });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    const safeBoE = (docNo || invoiceNo || "BOE").replace(/[^A-Za-z0-9_-]/g, "_");
+    a.href = url;
+    a.download = `TALLY_IMPORT_PURCHASE_${safeBoE}.xml`;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    URL.revokeObjectURL(url);
+    const newCount = new Set(
+      rows.filter((r) => r.createNewInXml).map((r) => r.productName.trim().toUpperCase())
+    ).size;
+    const reusedCount = rows.filter((r) => !r.createNewInXml).length;
+    notifyOk(
+      `Downloaded TALLY_IMPORT_PURCHASE_${safeBoE}.xml (${reusedCount} existing items reused, ${newCount} new <STOCKITEM> added) ✓`
+    );
+  }
+
   function handleDownloadCalcCsv() {
     if (rows.length === 0) return;
     const esc = (v: string | number) => `"${String(v ?? "").replace(/"/g, '""')}"`;
@@ -1234,15 +1585,53 @@ export function UtilitiesPanel({
                 <FileSpreadsheet className="h-4 w-4" />
                 {busy ? "Extracting & Building NIC JSON..." : "Choose BOE + Invoice + Packing List Files"}
               </button>
+              <input
+                ref={tallyMasterInputRef}
+                type="file"
+                accept=".csv,.txt,.tsv,.xml"
+                className="hidden"
+                onChange={(e) => {
+                  void handleTallyMasterFileUpload(e.target.files);
+                  e.target.value = "";
+                }}
+              />
+              <button
+                type="button"
+                onClick={() => tallyMasterInputRef.current?.click()}
+                className="inline-flex items-center gap-1.5 rounded-xl border border-violet-300 bg-violet-50 px-3.5 py-2.5 text-xs font-bold text-violet-900 hover:bg-violet-100"
+              >
+                <Database className="h-4 w-4" />
+                {effectiveTallyMaster.length > 0
+                  ? `Tally Master (${effectiveTallyMaster.length.toLocaleString("en-IN")})`
+                  : "Upload Tally Master (.csv/.txt/.xml)"}
+              </button>
               {draft && activeBill && (
-                <button
-                  type="button"
-                  onClick={handleDownloadJson}
-                  className="inline-flex items-center gap-1.5 rounded-xl bg-emerald-600 px-4 py-2.5 text-xs font-bold text-white shadow-sm hover:bg-emerald-700"
-                >
-                  <Download className="h-4 w-4" />
-                  Download EWAY_BILL.json
-                </button>
+                <>
+                  <button
+                    type="button"
+                    onClick={handleDownloadJson}
+                    className="inline-flex items-center gap-1.5 rounded-xl bg-emerald-600 px-4 py-2.5 text-xs font-bold text-white shadow-sm hover:bg-emerald-700"
+                  >
+                    <Download className="h-4 w-4" />
+                    Download EWAY_BILL.json
+                  </button>
+                  <button
+                    type="button"
+                    onClick={handleDownloadTallyWorkbookXlsx}
+                    className="inline-flex items-center gap-1.5 rounded-xl border border-teal-300 bg-teal-50 px-3.5 py-2.5 text-xs font-bold text-teal-900 hover:bg-teal-100"
+                  >
+                    <FileSpreadsheet className="h-4 w-4" />
+                    Tally Sheet2 (.xlsx)
+                  </button>
+                  <button
+                    type="button"
+                    onClick={handleDownloadTallyXml}
+                    className="inline-flex items-center gap-1.5 rounded-xl bg-violet-700 px-3.5 py-2.5 text-xs font-bold text-white shadow-sm hover:bg-violet-800"
+                  >
+                    <FileCode2 className="h-4 w-4" />
+                    Download Tally XML
+                  </button>
+                </>
               )}
               {draft && !publicMode && onOpenCreatePurchaseWithBundle && (
                 <button
@@ -1975,18 +2364,126 @@ export function UtilitiesPanel({
                 </div>
               )}
 
-              {/* TAB 3: Dual-Column Item List Table (productName vs productDesc) */}
+              {/* TAB 3: Dual-Column Item List + Tally Master Fuzzy Matcher + Tally XML / Sheet2 Controls */}
               {workflowTab === "items" && (
                 <div className="bg-white border border-slate-200 rounded-2xl overflow-hidden shadow-sm">
-                  <div className="px-4 py-3 bg-slate-50 border-b border-slate-200 flex flex-wrap items-center justify-between gap-2">
-                    <div>
-                      <h3 className="text-xs font-bold text-slate-900 flex items-center gap-1.5">
-                        <Sparkles className="h-4 w-4 text-[#4c3cce]" />
-                        NIC E-Way Bill Items ({rows.length}) — Dual Field Separation: Master Item Name (`productName`) vs Exact BOE/GST Desc (`productDesc`)
-                      </h3>
-                      <p className="text-[11px] text-slate-600">
-                        Both records are stored distinctly inside E-Way Bill JSON and carried forward into Purchase Ledger &amp; GST reports.
-                      </p>
+                  <div className="px-4 py-3 bg-slate-50 border-b border-slate-200 space-y-3">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div>
+                        <h3 className="text-xs font-bold text-slate-900 flex items-center gap-1.5">
+                          <Sparkles className="h-4 w-4 text-[#4c3cce]" />
+                          Items ({rows.length}) — Tally Stock Master Fuzzy Match + Dual E-Way (`productName` vs `productDesc`)
+                        </h3>
+                        <p className="text-[11px] text-slate-600">
+                          Matched items reuse your existing Tally StockItem (even if BOE HSN updated for current date). Unmatched items auto-generate &lt;STOCKITEM ACTION=&quot;Create&quot;&gt; in Tally XML.
+                        </p>
+                      </div>
+                      <div className="flex flex-wrap items-center gap-2">
+                        <button
+                          type="button"
+                          onClick={() => tallyMasterInputRef.current?.click()}
+                          className="inline-flex items-center gap-1.5 rounded-lg border border-violet-300 bg-violet-50 px-3 py-1.5 text-[11px] font-bold text-violet-900 hover:bg-violet-100"
+                        >
+                          <Database className="h-3.5 w-3.5" />
+                          {effectiveTallyMaster.length > 0
+                            ? `Update Tally Master (${effectiveTallyMaster.length.toLocaleString("en-IN")} items)`
+                            : "Upload Tally Master (.csv/.txt/.xml)"}
+                        </button>
+                        {effectiveTallyMaster.length > 0 && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              const n = applyMasterMatchToCurrentRows(effectiveTallyMaster);
+                              notifyOk(`Re-matched ${rows.length} BOE items -> ${n} reused from Tally Master ✓`);
+                            }}
+                            className="inline-flex items-center gap-1 rounded-lg border border-indigo-200 bg-white px-2.5 py-1.5 text-[11px] font-bold text-[#4c3cce] hover:bg-indigo-50"
+                          >
+                            <RefreshCw className="h-3 w-3" />
+                            Re-Match All
+                          </button>
+                        )}
+                        {uploadedMasterItems.length > 0 && (
+                          <button
+                            type="button"
+                            onClick={handleClearLocalTallyMaster}
+                            className="rounded-lg border border-rose-200 bg-white px-2.5 py-1.5 text-[11px] font-semibold text-rose-700 hover:bg-rose-50"
+                          >
+                            Clear Master
+                          </button>
+                        )}
+                      </div>
+                    </div>
+
+                    {/* Tally Master Summary + Forex / Ledger Config Row */}
+                    {tallyMasterReport && (
+                      <div className="rounded-lg border border-violet-200 bg-violet-50/60 px-3 py-2 text-[11px] text-violet-950 flex flex-wrap items-center justify-between gap-2">
+                        <span>
+                          <strong>Format:</strong> {tallyMasterReport.format} • <strong>{tallyMasterReport.validNamedItems.toLocaleString("en-IN")}</strong> named items
+                          {tallyMasterReport.withHsnCount > 0 ? ` • ${tallyMasterReport.withHsnCount.toLocaleString("en-IN")} with HSN` : ""}
+                          {tallyMasterReport.skippedBlankNames > 0 ? ` • ⚠ ${tallyMasterReport.skippedBlankNames} blank names in raw ODBC` : ""}
+                        </span>
+                        <span className="text-[10px] font-semibold text-violet-800">{tallyMasterReport.recommendationNote}</span>
+                      </div>
+                    )}
+
+                    <div className="grid grid-cols-2 sm:grid-cols-6 gap-2 text-[11px]">
+                      <label className="space-y-0.5">
+                        <span className="font-semibold text-slate-600">Invoice No.</span>
+                        <input
+                          value={invoiceNo}
+                          onChange={(e) => setInvoiceNo(e.target.value)}
+                          className="w-full rounded border border-slate-300 bg-white px-2 py-1 font-mono"
+                        />
+                      </label>
+                      <label className="space-y-0.5">
+                        <span className="font-semibold text-slate-600">Ex. Rate ({currencyCode}→₹)</span>
+                        <input
+                          type="number"
+                          step="0.01"
+                          value={exchangeRateStr}
+                          onChange={(e) => setExchangeRateStr(e.target.value)}
+                          className="w-full rounded border border-slate-300 bg-white px-2 py-1 font-mono font-bold"
+                        />
+                      </label>
+                      <label className="space-y-0.5">
+                        <span className="font-semibold text-slate-600">Godown (Sheet2/XML)</span>
+                        <input
+                          value={godownName}
+                          onChange={(e) => setGodownName(e.target.value)}
+                          className="w-full rounded border border-slate-300 bg-white px-2 py-1"
+                        />
+                      </label>
+                      <label className="space-y-0.5">
+                        <span className="font-semibold text-slate-600">Purchase Ledger</span>
+                        <input
+                          value={purchaseLedgerName}
+                          onChange={(e) => setPurchaseLedgerName(e.target.value)}
+                          className="w-full rounded border border-slate-300 bg-white px-2 py-1 font-mono"
+                        />
+                      </label>
+                      <label className="space-y-0.5">
+                        <span className="font-semibold text-slate-600">BCD / SWS Ledgers</span>
+                        <div className="flex gap-1">
+                          <input
+                            value={bcdLedgerName}
+                            onChange={(e) => setBcdLedgerName(e.target.value)}
+                            className="w-1/2 rounded border border-slate-300 bg-white px-1.5 py-1 font-mono text-[10px]"
+                          />
+                          <input
+                            value={swsLedgerName}
+                            onChange={(e) => setSwsLedgerName(e.target.value)}
+                            className="w-1/2 rounded border border-slate-300 bg-white px-1.5 py-1 font-mono text-[10px]"
+                          />
+                        </div>
+                      </label>
+                      <label className="space-y-0.5">
+                        <span className="font-semibold text-slate-600">Duty Payable Ledger</span>
+                        <input
+                          value={dutyPayableLedgerName}
+                          onChange={(e) => setDutyPayableLedgerName(e.target.value)}
+                          className="w-full rounded border border-slate-300 bg-white px-2 py-1 font-mono"
+                        />
+                      </label>
                     </div>
                   </div>
                   <div className="overflow-x-auto">
@@ -2014,13 +2511,23 @@ export function UtilitiesPanel({
                                 list={`util-master-items-${idx}`}
                                 onChange={(e) => {
                                   const val = e.target.value;
-                                  const hit = inventoryItems.find(
+                                  const hit = effectiveTallyMaster.find(
                                     (it) => it.name.trim().toLowerCase() === val.trim().toLowerCase()
                                   );
                                   setRows((prev) =>
                                     prev.map((x, i) =>
                                       i === idx
-                                        ? { ...x, productName: val, matchedMasterId: hit?.id || x.matchedMasterId }
+                                        ? {
+                                            ...x,
+                                            productName: val,
+                                            matchedMasterId: hit?.id || null,
+                                            createNewInXml: !hit,
+                                            stockGroupParent: hit?.parentGroup || x.stockGroupParent,
+                                            confidence: hit ? 100 : x.confidence,
+                                            tallyMatchNote: hit
+                                              ? `Exact Master "${hit.name}" (${hit.baseUnit}) reused`
+                                              : "Custom / New item (<STOCKITEM ACTION=\"Create\"> in XML)",
+                                          }
                                         : x
                                     )
                                   );
@@ -2028,13 +2535,65 @@ export function UtilitiesPanel({
                                 className="w-full rounded border border-emerald-300 bg-emerald-50/30 px-2 py-1 font-semibold text-slate-900"
                               />
                               <datalist id={`util-master-items-${idx}`}>
-                                {inventoryItems.slice(0, 120).map((it) => (
-                                  <option key={it.id} value={it.name} />
+                                {(r.tallySuggestions.length > 0 ? r.tallySuggestions : effectiveTallyMaster.slice(0, 120)).map((it, sIdx) => (
+                                  <option key={sIdx} value={it.name} />
                                 ))}
                               </datalist>
-                              <div className="text-[10px] text-slate-500">
-                                {r.matchedMasterId ? `Master Matched (${r.confidence}%)` : "Exact / Custom Name"}
+                              <div className="flex flex-wrap items-center gap-1.5 text-[10px]">
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    setRows((prev) =>
+                                      prev.map((x, i) =>
+                                        i === idx ? { ...x, createNewInXml: !x.createNewInXml } : x
+                                      )
+                                    )
+                                  }
+                                  className={`rounded px-1.5 py-0.5 font-bold border ${
+                                    !r.createNewInXml
+                                      ? "border-emerald-300 bg-emerald-50 text-emerald-800"
+                                      : "border-amber-300 bg-amber-50 text-amber-800"
+                                  }`}
+                                >
+                                  {!r.createNewInXml
+                                    ? `Reuse Tally Master (${r.confidence}%)`
+                                    : "+ New <STOCKITEM> in XML"}
+                                </button>
+                                {r.hsnChangedFromMaster && (
+                                  <span className="rounded bg-indigo-50 px-1.5 py-0.5 font-semibold text-indigo-800">
+                                    BOE HSN Updated
+                                  </span>
+                                )}
                               </div>
+                              {r.tallySuggestions.length > 0 && r.createNewInXml && (
+                                <div className="flex flex-wrap gap-1">
+                                  {r.tallySuggestions.slice(0, 2).map((sg, sIdx) => (
+                                    <button
+                                      key={sIdx}
+                                      type="button"
+                                      onClick={() =>
+                                        setRows((prev) =>
+                                          prev.map((x, i) =>
+                                            i === idx
+                                              ? {
+                                                  ...x,
+                                                  productName: sg.name,
+                                                  createNewInXml: false,
+                                                  confidence: sg.score,
+                                                  stockGroupParent: sg.parentGroup,
+                                                  tallyMatchNote: `Picked Master "${sg.name}" (${sg.baseUnit})`,
+                                                }
+                                              : x
+                                          )
+                                        )
+                                      }
+                                      className="rounded border border-violet-200 bg-violet-50 px-1.5 py-0.5 text-[9px] font-semibold text-violet-800 hover:bg-violet-100"
+                                    >
+                                      Use: {sg.name.slice(0, 28)} ({sg.baseUnit}, {sg.score}%)
+                                    </button>
+                                  ))}
+                                </div>
+                              )}
                             </td>
                             <td className="py-2 px-2 space-y-1">
                               <input
@@ -2191,6 +2750,22 @@ export function UtilitiesPanel({
                     >
                       <FileSpreadsheet className="h-3.5 w-3.5" />
                       Calc Sheet (Excel CSV)
+                    </button>
+                    <button
+                      type="button"
+                      onClick={handleDownloadTallyWorkbookXlsx}
+                      className="inline-flex items-center gap-1.5 rounded-lg border border-teal-300 bg-teal-50 px-3 py-2 text-xs font-bold text-teal-900 hover:bg-teal-100"
+                    >
+                      <FileSpreadsheet className="h-3.5 w-3.5" />
+                      Tally Sheet2 (V1-V3 .xlsx)
+                    </button>
+                    <button
+                      type="button"
+                      onClick={handleDownloadTallyXml}
+                      className="inline-flex items-center gap-1.5 rounded-lg bg-violet-700 px-3.5 py-2 text-xs font-bold text-white shadow-sm hover:bg-violet-800"
+                    >
+                      <FileCode2 className="h-4 w-4" />
+                      Download Tally XML
                     </button>
                     <button
                       type="button"
