@@ -1191,7 +1191,7 @@ export function SalesInvoiceStudio({
         return isPurchaseHead || isPurchaseName;
       });
       const baseList = strictPurchase.length > 0 ? strictPurchase : groupAccs;
-      const preferImport = isImportExportContext || activeSeries?.id === "pur_import";
+      const preferImport = enableImportExport || activeSeries?.id === "pur_import";
       return [...baseList].sort((a, b) => {
         const aImp = /import/i.test(a.name) ? 1 : 0;
         const bImp = /import/i.test(b.name) ? 1 : 0;
@@ -1209,7 +1209,7 @@ export function SalesInvoiceStudio({
     });
     const baseSales = strictSales.length > 0 ? strictSales : groupAccs;
     return baseSales.length > 0 ? baseSales : accounts;
-  }, [accounts, isSales, showAllPrimaryLedgers, activeSeries?.id]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [accounts, isSales, showAllPrimaryLedgers, enableImportExport, activeSeries?.id]);
   const [mainLedgerId, setMainLedgerId] = useState<string>("");
   const resolvedMainLedgerId =
     primaryGroupAccounts.find((a) => a.id === mainLedgerId)?.id ??
