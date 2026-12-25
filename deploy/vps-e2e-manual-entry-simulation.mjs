@@ -488,13 +488,14 @@ async function main() {
     const mergeDry = await api("/api/accounting/inventory", {
       method: "POST",
       body: JSON.stringify({
-        action: "merge_underscore_items",
+        action: "clean_underscore_names",
         tenantId,
         entityId,
         dryRun: true,
       }),
     });
-    assert.equal(mergeDry.ok, true, `Underscore merge dryRun failed: ${JSON.stringify(mergeDry.json)}`);
+    assert.equal(mergeDry.ok, true, `Underscore cleanup dryRun failed: ${JSON.stringify(mergeDry.json)}`);
+    assert.equal(mergeDry.json.itemsRemoved ?? 0, 0, "Items must NEVER be merged/removed during underscore cleanup");
 
     const regCheck = await api(`/api/developer/regulation-audit?tenantId=${tenantId}`);
     assert.equal(regCheck.ok, true, "Regulation audit endpoint failed");

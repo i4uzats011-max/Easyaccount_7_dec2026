@@ -165,9 +165,9 @@ export async function POST(request: Request) {
 
   const body = await request.json().catch(() => null);
 
-  if (body?.action === "merge_underscore_items") {
+  if (body?.action === "merge_underscore_items" || body?.action === "clean_underscore_names") {
     const mergeSchema = z.object({
-      action: z.literal("merge_underscore_items"),
+      action: z.enum(["merge_underscore_items", "clean_underscore_names"]),
       tenantId: z.string().uuid(),
       entityId: z.string().uuid().optional(),
       dryRun: z.boolean().optional().default(false),
@@ -189,153 +189,42 @@ export async function POST(request: Request) {
           : eq(inventoryItems.tenant_id, md.tenantId)
       );
 
-    const grouped = new Map<string, typeof allItems>();
-    for (const it of allItems) {
-      const cKey = canonicalItemGroupKey(it.name) || it.name.trim().toUpperCase();
-      const mapKey = `${it.entity_id}::${cKey}`;
-      const arr = grouped.get(mapKey) ?? [];
-      arr.push(it);
-      grouped.set(mapKey, arr);
-    }
+    // Non-merging 1-to-1 cleanup: keep every distinct stock item, unit, HSN & balance untouched AS-IS,
+    // only removing underscore clutter from master `name` AND linked `voucher_inventory_lines.item_name`.
+    const renameCandidates = allItems
+      .map((it) => ({
+        item: it,
+        cleanName: canonicalizeUnderscoreItemName(it.name) || it.name.trim(),
+      }))
+      .filter((x) => Boolean(x.cleanName) && x.cleanName !== x.item.name);
 
-    let groupsMerged = 0;
-    let itemsRemoved = 0;
-    let renamedSingletons = 0;
     let voucherLinesUpdated = 0;
-    let movementsUpdated = 0;
-    const sampleMerges: Array<{ canonicalName: string; mergedVariants: string[] }> = [];
+    const sampleMerges: Array<{ canonicalName: string; mergedVariants: string[] }> = renameCandidates
+      .slice(0, 15)
+      .map((x) => ({
+        canonicalName: x.cleanName,
+        mergedVariants: [`${x.item.name} -> ${x.cleanName} (${x.item.unit})`],
+      }));
 
-    const executeMergeGroup = async (
-      tx: Parameters<Parameters<typeof db.transaction>[0]>[0],
-      groupRows: typeof allItems
-    ) => {
-      const cleanName = canonicalizeUnderscoreItemName(groupRows[0].name) || groupRows[0].name.trim();
-      const exactSurvivor = groupRows.find((r) => r.name.trim() === cleanName);
-      const nonUnder = groupRows.find((r) => !r.name.includes("_"));
-      const sortedByShortest = [...groupRows].sort(
-        (a, b) => a.name.length - b.name.length || a.created_at.getTime() - b.created_at.getTime()
-      );
-      const survivor = exactSurvivor ?? nonUnder ?? sortedByShortest[0];
-      const dupIds = groupRows.filter((r) => r.id !== survivor.id).map((r) => r.id);
-      const allIds = groupRows.map((r) => r.id);
-      const needsNameFix = groupRows.some((r) => r.name !== cleanName);
-
-      if (dupIds.length === 0 && !needsNameFix) return;
-
-      if (dupIds.length > 0) {
-        groupsMerged++;
-        itemsRemoved += dupIds.length;
-      } else if (needsNameFix) {
-        renamedSingletons++;
-      }
-
-      if (sampleMerges.length < 15) {
-        sampleMerges.push({
-          canonicalName: cleanName,
-          mergedVariants: groupRows.map((r) => `${r.name} (${r.unit})`),
-        });
-      }
-      if (md.dryRun) return;
-
-      const baseU = survivor.unit.trim().toUpperCase() || "PCS";
-      const unitSet = new Set<string>([baseU]);
-      for (const r of groupRows) {
-        const u = r.unit.trim().toUpperCase();
-        if (u) unitSet.add(u);
-        try {
-          const ex = JSON.parse(r.extra_units || "[]") as string[];
-          for (const eu of ex) if (eu?.trim()) unitSet.add(eu.trim().toUpperCase());
-        } catch {
-          // ignore
-        }
-      }
-      const mergedExtra = Array.from(unitSet).filter((u) => u && u !== baseU);
-
-      let sumQty = 0;
-      let sumVal = 0;
-      let anyLocked = Boolean(survivor.is_unit_locked);
-      for (const r of groupRows) {
-        if (r.is_unit_locked) anyLocked = true;
-        const ru = r.unit.trim().toUpperCase() || baseU;
-        const q = Number(r.qty_on_hand || 0);
-        const c = Number(r.avg_cost || 0);
-        const factor = ru === baseU ? 1 : getStandardUnitConversionFactor(ru, baseU);
-        if (factor && factor > 0) {
-          sumQty += q * factor;
-          sumVal += q * c;
-        } else if (r.id === survivor.id) {
-          sumQty += q;
-          sumVal += q * c;
-        }
-      }
-      const weightedAvg = sumQty > 0 ? Math.max(0, sumVal / sumQty) : Number(survivor.avg_cost || 0);
-
-      const vLineUpdateRes = await tx
-        .update(voucherInventoryLines)
-        .set({ item_id: survivor.id, item_name: cleanName })
-        .where(
-          and(
-            eq(voucherInventoryLines.tenant_id, md.tenantId),
-            eq(voucherInventoryLines.entity_id, survivor.entity_id),
-            inArray(voucherInventoryLines.item_id, allIds)
-          )
-        )
-        .returning({ id: voucherInventoryLines.id });
-      voucherLinesUpdated += vLineUpdateRes.length;
-
-      // Also unify unlinked voucher_inventory_lines matching the merged variant names
-      const variantUpperNames = Array.from(new Set(groupRows.map((r) => r.name.trim())));
-      const unlinkedRes = await tx
-        .update(voucherInventoryLines)
-        .set({ item_id: survivor.id, item_name: cleanName })
-        .where(
-          and(
-            eq(voucherInventoryLines.tenant_id, md.tenantId),
-            eq(voucherInventoryLines.entity_id, survivor.entity_id),
-            inArray(voucherInventoryLines.item_name, variantUpperNames)
-          )
-        )
-        .returning({ id: voucherInventoryLines.id });
-      voucherLinesUpdated += unlinkedRes.length;
-
-      if (dupIds.length > 0) {
-        const movRes = await tx
-          .update(inventoryMovements)
-          .set({ item_id: survivor.id })
-          .where(
-            and(
-              eq(inventoryMovements.tenant_id, md.tenantId),
-              inArray(inventoryMovements.item_id, dupIds)
-            )
-          )
-          .returning({ id: inventoryMovements.id });
-        movementsUpdated += movRes.length;
-
-        await tx
-          .delete(inventoryItems)
-          .where(and(eq(inventoryItems.tenant_id, md.tenantId), inArray(inventoryItems.id, dupIds)));
-      }
-
-      await tx
-        .update(inventoryItems)
-        .set({
-          name: cleanName,
-          extra_units: JSON.stringify(mergedExtra),
-          qty_on_hand: sumQty.toFixed(4),
-          avg_cost: weightedAvg.toFixed(4),
-          is_unit_locked: anyLocked,
-        })
-        .where(eq(inventoryItems.id, survivor.id));
-    };
-
-    if (md.dryRun) {
-      for (const groupRows of grouped.values()) {
-        await executeMergeGroup(db as unknown as Parameters<Parameters<typeof db.transaction>[0]>[0], groupRows);
-      }
-    } else {
+    if (!md.dryRun && renameCandidates.length > 0) {
       await db.transaction(async (tx) => {
-        for (const groupRows of grouped.values()) {
-          await executeMergeGroup(tx, groupRows);
+        for (const rc of renameCandidates) {
+          await tx
+            .update(inventoryItems)
+            .set({ name: rc.cleanName })
+            .where(eq(inventoryItems.id, rc.item.id));
+
+          const vRes = await tx
+            .update(voucherInventoryLines)
+            .set({ item_name: rc.cleanName })
+            .where(
+              and(
+                eq(voucherInventoryLines.tenant_id, md.tenantId),
+                eq(voucherInventoryLines.item_id, rc.item.id)
+              )
+            )
+            .returning({ id: voucherInventoryLines.id });
+          voucherLinesUpdated += vRes.length;
         }
       });
     }
@@ -343,13 +232,14 @@ export async function POST(request: Request) {
     return NextResponse.json({
       ok: true,
       dryRun: md.dryRun,
+      nonMerging: true,
       totalItemsBefore: allItems.length,
-      totalItemsAfter: allItems.length - itemsRemoved,
-      groupsMerged,
-      itemsRemoved,
-      renamedSingletons,
+      totalItemsAfter: allItems.length,
+      groupsMerged: 0,
+      itemsRemoved: 0,
+      renamedSingletons: renameCandidates.length,
       voucherLinesUpdated,
-      movementsUpdated,
+      movementsUpdated: 0,
       sampleMerges,
     });
   }

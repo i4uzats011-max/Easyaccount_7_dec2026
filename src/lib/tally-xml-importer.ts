@@ -84,6 +84,7 @@ interface ParsedGodown {
 
 interface ParsedStockItem {
   name: string;
+  rawName?: string;
   parentGroup: string;
   category: string;
   unit: string;
@@ -136,6 +137,7 @@ interface ParsedVoucherLine {
 
 interface ParsedVoucherInvLine {
   itemName: string;
+  rawItemName?: string;
   godownName: string;
   destinationGodownName: string;
   batchName: string;
@@ -483,6 +485,7 @@ function mapInvLine(block: string, defaultDir: "IN" | "OUT" | "PHYS"): ParsedVou
   const DeemedIn = extractTag(top, "ISDEEMEDPOSITIVE").toLowerCase() === "yes";
   return {
     itemName,
+    rawItemName: rawItemName.trim(),
     godownName,
     destinationGodownName: destGodown,
     batchName,
@@ -559,6 +562,7 @@ export async function parseTallyXmlModel(
 
   const voucherBatch: ParsedVoucher[] = [];
   const existingVoucherGuids = new Set<string>();
+  const voucherPartyGstinMap = new Map<string, string>();
   const itemQtyTrack = new Map<string, number>();
   const touchedItemQtys = new Map<string, number>();
   let mastersFlushedToDb = false;
@@ -802,13 +806,22 @@ export async function parseTallyXmlModel(
       const unitIdMap = new Map(unitRows.map((u) => [u.symbol.trim().toUpperCase(), u.id]));
 
       const existingItems = await tx
-        .select({ id: inventoryItems.id, name: inventoryItems.name, qty_on_hand: inventoryItems.qty_on_hand })
+        .select({
+          id: inventoryItems.id,
+          name: inventoryItems.name,
+          unit: inventoryItems.unit,
+          tally_guid: inventoryItems.tally_guid,
+          qty_on_hand: inventoryItems.qty_on_hand,
+        })
         .from(inventoryItems)
         .where(and(eq(inventoryItems.tenant_id, tId), eq(inventoryItems.entity_id, eId)));
       for (const it of existingItems) {
-        const cleanK = canonicalItemGroupKey(it.name) || it.name.trim().toLowerCase();
-        itemIdByName.set(cleanK, it.id);
-        itemIdByName.set(it.name.trim().toLowerCase(), it.id);
+        const unitK = `${it.name.trim().toLowerCase()}::${(it.unit || "NOS").trim().toUpperCase()}`;
+        if (it.tally_guid) itemIdByName.set(`guid::${it.tally_guid}`, it.id);
+        itemIdByName.set(unitK, it.id);
+        if (!itemIdByName.has(it.name.trim().toLowerCase())) {
+          itemIdByName.set(it.name.trim().toLowerCase(), it.id);
+        }
         itemQtyTrack.set(it.id, Number(it.qty_on_hand || 0));
       }
 
@@ -820,13 +833,22 @@ export async function parseTallyXmlModel(
         if (ev.tally_guid) existingVoucherGuids.add(ev.tally_guid);
       }
 
+      // Non-merging 1-to-1 item insert: each distinct XML <STOCKITEM> keeps its own row & unit/HSN/qty,
+      // with underscore clutter stripped purely from its display `name`.
       const itemsToInsert: Array<typeof inventoryItems.$inferInsert> = [];
+      const insertMetaKeys: string[] = [];
       let skuIdx = existingItems.length + 1;
-      for (const it of stockItemsMap.values()) {
-        const cleanK = canonicalItemGroupKey(it.name) || it.name.trim().toLowerCase();
-        if (itemIdByName.has(cleanK) || itemIdByName.has(it.name.trim().toLowerCase())) continue;
+      for (const [rawMapKey, it] of stockItemsMap.entries()) {
         const unitSym = (it.unit || "NOS").toUpperCase();
+        const guidKey = it.guid ? `guid::${it.guid}` : "";
+        const unitK = `${it.name.trim().toLowerCase()}::${unitSym}`;
+        if ((guidKey && itemIdByName.has(guidKey)) || (!it.guid && itemIdByName.has(unitK))) {
+          const matchedId = (guidKey && itemIdByName.get(guidKey)) || itemIdByName.get(unitK)!;
+          itemIdByName.set(rawMapKey, matchedId);
+          continue;
+        }
         const addSym = (it.additionalUnit || "").toUpperCase();
+        insertMetaKeys.push(rawMapKey);
         itemsToInsert.push({
           tenant_id: tId,
           entity_id: eId,
@@ -858,11 +880,22 @@ export async function parseTallyXmlModel(
         const inserted = await tx
           .insert(inventoryItems)
           .values(slice)
-          .returning({ id: inventoryItems.id, name: inventoryItems.name, qty_on_hand: inventoryItems.qty_on_hand });
-        for (const row of inserted) {
-          const cleanK = canonicalItemGroupKey(row.name) || row.name.trim().toLowerCase();
-          itemIdByName.set(cleanK, row.id);
-          itemIdByName.set(row.name.trim().toLowerCase(), row.id);
+          .returning({
+            id: inventoryItems.id,
+            name: inventoryItems.name,
+            unit: inventoryItems.unit,
+            tally_guid: inventoryItems.tally_guid,
+            qty_on_hand: inventoryItems.qty_on_hand,
+          });
+        for (let rIdx = 0; rIdx < inserted.length; rIdx++) {
+          const row = inserted[rIdx];
+          const rawK = insertMetaKeys[i + rIdx];
+          if (rawK) itemIdByName.set(rawK, row.id);
+          if (row.tally_guid) itemIdByName.set(`guid::${row.tally_guid}`, row.id);
+          itemIdByName.set(`${row.name.trim().toLowerCase()}::${(row.unit || "NOS").toUpperCase()}`, row.id);
+          if (!itemIdByName.has(row.name.trim().toLowerCase())) {
+            itemIdByName.set(row.name.trim().toLowerCase(), row.id);
+          }
           itemQtyTrack.set(row.id, Number(row.qty_on_hand || 0));
         }
       }
@@ -1024,10 +1057,15 @@ export async function parseTallyXmlModel(
         for (let idx = 0; idx < pv.invLines.length; idx++) {
           const il = pv.invLines[idx];
           if (!il.itemName || !il.itemName.trim()) continue;
+          const rawKey = (il.rawItemName || il.itemName).trim().toLowerCase();
           const cleanItemName = canonicalizeUnderscoreItemName(il.itemName) || il.itemName.trim();
-          const cleanKey = canonicalItemGroupKey(cleanItemName);
-          const iId = itemIdByName.get(cleanKey) ?? itemIdByName.get(cleanItemName.toLowerCase()) ?? null;
-          const masterItem = stockItemsMap.get(cleanKey) ?? stockItemsMap.get(cleanItemName);
+          const unitK = `${cleanItemName.toLowerCase()}::${(il.unitCode || "NOS").trim().toUpperCase()}`;
+          const iId =
+            itemIdByName.get(rawKey) ??
+            itemIdByName.get(unitK) ??
+            itemIdByName.get(cleanItemName.toLowerCase()) ??
+            null;
+          const masterItem = stockItemsMap.get(rawKey) ?? stockItemsMap.get(cleanItemName.toLowerCase());
           const resolvedHsn = il.hsnCode || masterItem?.hsnCode || "";
           const resolvedGst = il.gstRate > 0 ? il.gstRate : (masterItem?.gstRate ?? 0);
           const resolvedAltUnit = il.altUnitCode || (il.altQty > 0 ? masterItem?.additionalUnit || "" : "");
@@ -1218,16 +1256,23 @@ export async function parseTallyXmlModel(
     if (tag === "LEDGER") {
       const name = extractTag(block, "NAME") || attrName;
       if (!name) return;
+      const gstRegBlocks = extractAllBlocks(block, "LEDGSTREGDETAILS.LIST");
+      const lastGstReg = gstRegBlocks[gstRegBlocks.length - 1] || "";
+      const resolvedLedgerGstin =
+        extractTag(lastGstReg, "GSTIN") ||
+        extractTag(block, "PARTYGSTIN") ||
+        extractTag(block, "LEDGERGSTIN") ||
+        extractTag(block, "GSTIN");
       ledgersMap.set(name, {
         name,
         parentGroup: extractTag(block, "PARENT"),
-        gstin: extractTag(block, "PARTYGSTIN") || extractTag(block, "LEDGERGSTIN"),
+        gstin: resolvedLedgerGstin.trim().toUpperCase(),
         pan: extractTag(block, "INCOMETAXNUMBER"),
         state: extractTag(block, "LEDSTATENAME") || extractTag(block, "PRIORSTATENAME"),
         pincode: extractTag(block, "PINCODE"),
         phone: extractTag(block, "LEDGERPHONE"),
         email: extractTag(block, "EMAIL"),
-        gstRegType: extractTag(block, "GSTREGISTRATIONTYPE") || "Regular",
+        gstRegType: extractTag(lastGstReg, "GSTREGISTRATIONTYPE") || extractTag(block, "GSTREGISTRATIONTYPE") || "Regular",
         country: extractTag(block, "COUNTRYOFRESIDENCE") || "India",
         openingBalance: parseTallyAmountExpr(extractTag(block, "OPENINGBALANCE")).inrAmount,
         isBillwiseOn: extractTag(block, "ISBILLWISEON").toLowerCase() === "yes",
@@ -1239,8 +1284,8 @@ export async function parseTallyXmlModel(
     if (tag === "STOCKITEM") {
       const rawName = extractTag(block, "NAME") || attrName;
       if (!rawName) return;
-      const name = canonicalizeUnderscoreItemName(rawName) || rawName.trim();
-      const mapKey = canonicalItemGroupKey(name) || name.toUpperCase();
+      const cleanName = canonicalizeUnderscoreItemName(rawName) || rawName.trim();
+      const mapKey = rawName.trim().toLowerCase();
       const baseUnit = (extractTag(block, "BASEUNITS") || "NOS").trim().toUpperCase();
       const addUnit = (extractTag(block, "ADDITIONALUNITS") || "").trim().toUpperCase();
       const openQtyExpr = parseTallyQtyExpr(extractTag(block, "OPENINGBALANCE"));
@@ -1252,44 +1297,24 @@ export async function parseTallyXmlModel(
         /igst|integrated/i.test(extractTag(rb, "GSTRATEDUTYHEAD"))
       );
       const parsedGstRate = igstRateBlock ? Number(extractTag(igstRateBlock, "GSTRATE") || "18") : 18;
-      const prev = stockItemsMap.get(mapKey);
-      if (prev) {
-        const unionExtras = Array.from(
-          new Set(
-            [...(prev.extraUnits || []), prev.additionalUnit, baseUnit, addUnit].filter(
-              (u) => Boolean(u && u !== prev.unit)
-            )
-          )
-        );
-        const mergedAdd = prev.additionalUnit || unionExtras[0] || "";
-        const sameFamily = baseUnit === prev.unit || areUnitsCompatible(baseUnit, prev.unit, unionExtras).compatible;
-        stockItemsMap.set(mapKey, {
-          ...prev,
-          additionalUnit: mergedAdd,
-          extraUnits: unionExtras,
-          hsnCode: prev.hsnCode && prev.hsnCode !== "8471" ? prev.hsnCode : (extractTag(hsnDetailsBlock, "HSNCODE") || prev.hsnCode),
-          openingQty: sameFamily ? prev.openingQty + qty : prev.openingQty,
-          isUnitLocked: prev.isUnitLocked || qty > 0,
-        });
-      } else {
-        const initialExtras = Array.from(new Set([addUnit].filter((u) => Boolean(u && u !== baseUnit))));
-        stockItemsMap.set(mapKey, {
-          name,
-          parentGroup: extractTag(block, "PARENT"),
-          category: extractTag(block, "CATEGORY"),
-          unit: baseUnit,
-          additionalUnit: addUnit,
-          extraUnits: initialExtras,
-          conversionNumerator: Number(extractTag(block, "CONVERSION") || "1") || 1,
-          conversionDenominator: Number(extractTag(block, "DENOMINATOR") || "1") || 1,
-          hsnCode: extractTag(hsnDetailsBlock, "HSNCODE") || "8471",
-          gstRate: Number.isFinite(parsedGstRate) ? parsedGstRate : 18,
-          openingQty: qty,
-          openingRate: qty > 0 ? Number((openVal / qty).toFixed(4)) : 0,
-          isUnitLocked: qty > 0,
-          guid: extractTag(block, "GUID"),
-        });
-      }
+      const initialExtras = Array.from(new Set([addUnit].filter((u) => Boolean(u && u !== baseUnit))));
+      stockItemsMap.set(mapKey, {
+        name: cleanName,
+        rawName: rawName.trim(),
+        parentGroup: extractTag(block, "PARENT"),
+        category: extractTag(block, "CATEGORY"),
+        unit: baseUnit,
+        additionalUnit: addUnit,
+        extraUnits: initialExtras,
+        conversionNumerator: Number(extractTag(block, "CONVERSION") || "1") || 1,
+        conversionDenominator: Number(extractTag(block, "DENOMINATOR") || "1") || 1,
+        hsnCode: extractTag(hsnDetailsBlock, "HSNCODE") || "8471",
+        gstRate: Number.isFinite(parsedGstRate) ? parsedGstRate : 18,
+        openingQty: qty,
+        openingRate: qty > 0 ? Number((openVal / qty).toFixed(4)) : 0,
+        isUnitLocked: qty > 0,
+        guid: extractTag(block, "GUID"),
+      });
       return;
     }
 
@@ -1365,8 +1390,8 @@ export async function parseTallyXmlModel(
       const parsedInvLines = rawInvLines.filter((il) => Boolean(il.itemName && il.itemName.trim()));
       for (const il of parsedInvLines) {
         if (status === "POSTED" && il.itemName) {
-          const cleanK = canonicalItemGroupKey(il.itemName) || il.itemName.toUpperCase();
-          const masterItem = stockItemsMap.get(cleanK) ?? stockItemsMap.get(il.itemName);
+          const rawKey = (il.rawItemName || il.itemName).trim().toLowerCase();
+          const masterItem = stockItemsMap.get(rawKey) ?? stockItemsMap.get((canonicalizeUnderscoreItemName(il.itemName) || il.itemName).trim().toLowerCase());
           if (masterItem) {
             masterItem.isUnitLocked = true;
             const allowedExtras = Array.from(
@@ -1404,6 +1429,13 @@ export async function parseTallyXmlModel(
       const fxLine = parsedLines.find((l) => l.currencyCode !== "INR") || parsedInvLines.find((i) => i.currencyCode !== "INR");
       if (fxLine) forexVouchersCount++;
       if (boeNo) importBoeVouchersCount++;
+
+      const vchPartyName = (extractTag(vTop, "PARTYLEDGERNAME") || extractTag(vTop, "PARTYNAME")).trim();
+      const vchPartyGstin = extractTag(vTop, "PARTYGSTIN").trim().toUpperCase();
+      if (vchPartyName && vchPartyGstin && vchPartyGstin.length >= 15) {
+        const keyP = vchPartyName.toLowerCase();
+        if (!voucherPartyGstinMap.has(keyP)) voucherPartyGstinMap.set(keyP, vchPartyGstin);
+      }
 
       if (!opts.dryRun) {
         const parsedEntryMode =
@@ -1518,6 +1550,13 @@ export async function parseTallyXmlModel(
         );
         await db.execute(
           sql`UPDATE inventory_items AS i SET qty_on_hand = v.qty FROM (VALUES ${sql.join(valueTuples, sql`, `)}) AS v(id, qty) WHERE i.id = v.id`
+        );
+      }
+    }
+    if (voucherPartyGstinMap.size > 0 && opts.tenantId) {
+      for (const [pLower, pGstin] of voucherPartyGstinMap.entries()) {
+        await db.execute(
+          sql`UPDATE party_profiles SET gstin = ${pGstin}, gst_registration_type = 'Regular' WHERE tenant_id = ${opts.tenantId}::uuid AND lower(trim(name)) = ${pLower} AND coalesce(gstin, '') = ''`
         );
       }
     }

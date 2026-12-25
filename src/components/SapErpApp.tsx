@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { SealedLiveQuery } from "@neon/realtime/client";
 import {
   Activity,
@@ -498,6 +498,88 @@ export function SapErpApp({ initialData, initialSealedVouchers }: Props) {
     latencyMs?: number;
     failoverTrace?: string[];
   } | null>(null);
+  const tabHistoryRef = useRef<TabId[]>(["dashboard"]);
+  const lastTrackedTabRef = useRef<TabId>("dashboard");
+  const prevTabForStudioRef = useRef<TabId>("dashboard");
+  const [ledgerViewer, setLedgerViewer] = useState<{
+    kind: "PARTY" | "LEDGER";
+    name: string;
+    accountId?: string;
+  } | null>(null);
+  const [ledgerViewerData, setLedgerViewerData] = useState<Array<{
+    voucherId: string;
+    voucherNo: string;
+    voucherType: string;
+    postingDate: string;
+    partyName: string;
+    totalAmount: string;
+    currencyCode: string;
+    exchangeRate: string;
+    forexAmount: string;
+    debit: string;
+    credit: string;
+    description: string;
+  }>>([]);
+  const [ledgerViewerLoading, setLedgerViewerLoading] = useState(false);
+
+  useEffect(() => {
+    const tId = data.activeTenant?.id;
+    if (!ledgerViewer || !tId) {
+      queueMicrotask(() => setLedgerViewerData([]));
+      return;
+    }
+    let cancelled = false;
+    queueMicrotask(() => setLedgerViewerLoading(true));
+    const qs = new URLSearchParams({
+      tenantId: tId,
+      historyKind: ledgerViewer.kind,
+      historyName: ledgerViewer.name,
+    });
+    if (ledgerViewer.accountId) qs.set("historyAccountId", ledgerViewer.accountId);
+    fetch(`/api/accounting/vouchers?${qs.toString()}`, { cache: "no-store" })
+      .then((r) => (r.ok ? r.json() : null))
+      .then((json) => {
+        if (cancelled) return;
+        setLedgerViewerData(Array.isArray(json?.entries) ? json.entries : []);
+      })
+      .catch(() => {
+        if (!cancelled) setLedgerViewerData([]);
+      })
+      .finally(() => {
+        if (!cancelled) setLedgerViewerLoading(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [ledgerViewer, data.activeTenant?.id]);
+
+  useEffect(() => {
+    if (activeTab === lastTrackedTabRef.current) return;
+    if (activeTab === "vouchers") {
+      prevTabForStudioRef.current = lastTrackedTabRef.current;
+    }
+    lastTrackedTabRef.current = activeTab;
+    const h = tabHistoryRef.current;
+    if (h[h.length - 1] !== activeTab) {
+      tabHistoryRef.current = [...h, activeTab].slice(-25);
+    }
+  }, [activeTab]);
+
+  const stepBackTab = useCallback(() => {
+    const h = tabHistoryRef.current;
+    if (h.length > 1) {
+      const nextHistory = h.slice(0, -1);
+      const target = nextHistory[nextHistory.length - 1] ?? "dashboard";
+      tabHistoryRef.current = nextHistory;
+      lastTrackedTabRef.current = target;
+      setActiveTab(target);
+      return;
+    }
+    tabHistoryRef.current = ["dashboard"];
+    lastTrackedTabRef.current = "dashboard";
+    setActiveTab("dashboard");
+  }, []);
+
   const [showGatewaySearch, setShowGatewaySearch] = useState(false);
   const [gatewayQuery, setGatewayQuery] = useState("");
   const [showEditLogModal, setShowEditLogModal] = useState(false);
@@ -1446,7 +1528,7 @@ export function SapErpApp({ initialData, initialSealedVouchers }: Props) {
         { id: "financials", label: "Financials & Cash Flow", icon: TrendingUp },
         { id: "registers", label: "All 15 Registers & Orders", icon: ClipboardList },
         { id: "stock_costing", label: "Stock Analysis & Costing", icon: Activity },
-        { id: "master_ledger", label: "Master Combined Ledger", icon: Layers },
+        { id: "master_ledger", label: "Party Ledger & Master Books", icon: Layers },
         ...(tenantModuleSummary.gst ? [{ id: "gst" as const, label: "GST Compliances", icon: ShieldCheck }] : []),
         ...(tenantModuleSummary.statutory ? [{ id: "statutory" as const, label: "Income Tax, 3CD & TDS", icon: Landmark }] : []),
         ...(tenantModuleSummary.payroll ? [{ id: "payroll" as const, label: "Employees, ESI/EPF & Payroll", icon: Users }] : []),
@@ -1486,6 +1568,10 @@ export function SapErpApp({ initialData, initialSealedVouchers }: Props) {
         }
         return;
       }
+      if (e.key === "Escape" && ledgerViewer) {
+        setLedgerViewer(null);
+        return;
+      }
       if (e.key === "Escape" && showEditLogModal) {
         setShowEditLogModal(false);
         return;
@@ -1497,6 +1583,13 @@ export function SapErpApp({ initialData, initialSealedVouchers }: Props) {
       if (activeTab === "vouchers") return;
       const tag = (document.activeElement?.tagName || "").toUpperCase();
       if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") return;
+      if (e.key === "Escape") {
+        if (activeTab !== "dashboard") {
+          e.preventDefault();
+          stepBackTab();
+        }
+        return;
+      }
       if (e.key === "F5") {
         e.preventDefault();
         openCreateInvoice("SALES");
@@ -1510,7 +1603,7 @@ export function SapErpApp({ initialData, initialSealedVouchers }: Props) {
     }
     window.addEventListener("keydown", onGlobalKeyDown);
     return () => window.removeEventListener("keydown", onGlobalKeyDown);
-  }, [activeTab, showGatewaySearch, showEditLogModal, alteringVoucher, selectedVoucher, data.workspace, openCreateInvoice]);
+  }, [activeTab, showGatewaySearch, showEditLogModal, ledgerViewer, stepBackTab, alteringVoucher, selectedVoucher, data.workspace, openCreateInvoice]);
 
   if (!data.activeTenant) {
     return (
@@ -2523,7 +2616,18 @@ export function SapErpApp({ initialData, initialSealedVouchers }: Props) {
                             <td className="py-2.5 px-4 font-mono text-slate-600">{v.posting_date}</td>
                             <td className="py-2.5 px-4 font-mono font-bold text-[#4c3cce]">{v.voucher_number}</td>
                             <td className="py-2.5 px-4 font-semibold text-slate-900">
-                              {v.party_name || v.narration || "General"}
+                              {v.party_name ? (
+                                <button
+                                  type="button"
+                                  onClick={() => setLedgerViewer({ kind: "PARTY", name: v.party_name || "" })}
+                                  className="text-left hover:text-[#4c3cce] hover:underline"
+                                  title="Open Complete Party Ledger Statement"
+                                >
+                                  {v.party_name}
+                                </button>
+                              ) : (
+                                v.narration || "General"
+                              )}
                             </td>
                             <td className="py-2.5 px-4">
                               <span className="rounded bg-slate-100 px-2 py-0.5 text-[11px] font-medium text-slate-700">
@@ -2532,6 +2636,11 @@ export function SapErpApp({ initialData, initialSealedVouchers }: Props) {
                             </td>
                             <td className="py-2.5 px-4">{v.voucher_type}</td>
                             <td className="py-2.5 px-4 text-right font-mono font-bold text-slate-900">
+                              {v.currency_code && v.currency_code !== "INR" && Number(v.forex_amount || 0) !== 0 && (
+                                <div className="text-[10px] font-bold text-[#4c3cce]">
+                                  {v.currency_code} {fmt(Math.abs(Number(v.forex_amount || 0)))}
+                                </div>
+                              )}
                               ₹{fmt(Number(v.total_amount))}
                             </td>
                             <td className="py-2.5 px-4 text-right">
@@ -2632,6 +2741,36 @@ export function SapErpApp({ initialData, initialSealedVouchers }: Props) {
                 setAlteringVoucher(null);
                 setFetchedAlterInvLines([]);
                 setFetchedAlterJournalLines([]);
+              }}
+              onStepBack={() => {
+                setAlteringVoucher(null);
+                setFetchedAlterInvLines([]);
+                setFetchedAlterJournalLines([]);
+                const fallbackTab: TabId =
+                  voucherType === "PURCHASE" ? "purchases_list" : voucherType === "SALES" ? "sales_list" : "dashboard";
+                if (tabHistoryRef.current.length > 1) {
+                  stepBackTab();
+                } else {
+                  setActiveTab(prevTabForStudioRef.current !== "vouchers" ? prevTabForStudioRef.current : fallbackTab);
+                }
+              }}
+              onOpenVoucherById={(vid) => {
+                const hit =
+                  (data.workspace?.vouchers ?? []).find((x) => x.id === vid) ??
+                  (listVouchers ?? []).find((x) => x.id === vid) ??
+                  null;
+                if (hit) {
+                  void openVoucherInStudio(hit);
+                  return;
+                }
+                const tId = data.activeTenant?.id;
+                if (!tId) return;
+                fetch(`/api/accounting/vouchers?tenantId=${encodeURIComponent(tId)}&voucherId=${encodeURIComponent(vid)}`, { cache: "no-store" })
+                  .then((r) => (r.ok ? r.json() : null))
+                  .then((json) => {
+                    if (json?.voucher) void openVoucherInStudio(json.voucher as Voucher);
+                  })
+                  .catch(() => {});
               }}
               onReloadWorkspace={reloadWorkspace}
               onStatus={setStatusBanner}
@@ -2755,8 +2894,31 @@ export function SapErpApp({ initialData, initialSealedVouchers }: Props) {
                                   Bill: {v.supplier_invoice_no}
                                 </div>
                               )}
+                              {v.currency_code && v.currency_code !== "INR" && (
+                                <div className="mt-0.5 inline-flex flex-wrap items-center gap-1 rounded bg-indigo-50 border border-indigo-200 px-1.5 py-0.5 text-[10px] font-bold text-[#4c3cce]">
+                                  {v.currency_code} {fmt(Math.abs(Number(v.forex_amount || 0)))} @ ₹{Number(v.exchange_rate || 1).toFixed(2)}
+                                </div>
+                              )}
+                              {v.bill_of_entry_no && (
+                                <div className="text-[10px] font-semibold text-amber-800">
+                                  BOE: {v.bill_of_entry_no}
+                                </div>
+                              )}
                             </td>
-                            <td className="py-2.5 px-4 font-semibold text-slate-900">{v.party_name || "Cash"}</td>
+                            <td className="py-2.5 px-4 font-semibold text-slate-900">
+                              {v.party_name ? (
+                                <button
+                                  type="button"
+                                  onClick={() => setLedgerViewer({ kind: "PARTY", name: v.party_name || "" })}
+                                  className="text-left hover:text-[#4c3cce] hover:underline"
+                                  title="Open Complete Party Ledger Statement"
+                                >
+                                  {v.party_name}
+                                </button>
+                              ) : (
+                                "Cash"
+                              )}
+                            </td>
                             <td className="py-2.5 px-4 text-[11px] max-w-[240px]">
                               {invSum && invSum.lineCount > 0 ? (
                                 <div className="space-y-0.5">
@@ -2784,6 +2946,11 @@ export function SapErpApp({ initialData, initialSealedVouchers }: Props) {
                             <td className="py-2.5 px-4 text-right font-mono">₹{fmt(Number(v.taxable_amount))}</td>
                             <td className="py-2.5 px-4 text-right font-mono">₹{fmt(Number(v.gst_amount))}</td>
                             <td className="py-2.5 px-4 text-right font-mono font-bold text-slate-900">
+                              {v.currency_code && v.currency_code !== "INR" && Number(v.forex_amount || 0) !== 0 && (
+                                <div className="text-[10px] font-bold text-[#4c3cce]">
+                                  {v.currency_code} {fmt(Math.abs(Number(v.forex_amount || 0)))}
+                                </div>
+                              )}
                               ₹{fmt(Number(v.total_amount))}
                             </td>
                             <td className="py-2.5 px-4 text-right space-x-1 whitespace-nowrap">
@@ -2871,6 +3038,7 @@ export function SapErpApp({ initialData, initialSealedVouchers }: Props) {
                         <th className="py-2.5 px-4 text-right">Combined Sales</th>
                         <th className="py-2.5 px-4 text-right">Combined Purchases</th>
                         <th className="py-2.5 px-4 text-right">Combined Net Balance</th>
+                        <th className="py-2.5 px-4 text-right">Ledger Statement</th>
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-slate-100">
@@ -2916,6 +3084,15 @@ export function SapErpApp({ initialData, initialSealedVouchers }: Props) {
                             <td className="py-2.5 px-4 text-right font-mono text-rose-700">₹{fmt(r.totalPurchases)}</td>
                             <td className="py-2.5 px-4 text-right font-mono font-bold text-slate-900">
                               ₹{fmt(Math.abs(r.netReceivable))} {r.netReceivable >= 0 ? "Dr (To Collect)" : "Cr (To Pay)"}
+                            </td>
+                            <td className="py-2.5 px-4 text-right">
+                              <button
+                                type="button"
+                                onClick={() => setLedgerViewer({ kind: "PARTY", name: r.partyName })}
+                                className="rounded border border-indigo-200 bg-indigo-50 px-2 py-1 text-[11px] font-semibold text-[#4c3cce] hover:bg-indigo-100"
+                              >
+                                View Ledger
+                              </button>
                             </td>
                           </tr>
                         ))}
@@ -3253,23 +3430,32 @@ export function SapErpApp({ initialData, initialSealedVouchers }: Props) {
                             {a.effective_from || (a.created_at ? new Date(a.created_at).toISOString().slice(0, 10) : "2026-04-01")}
                           </td>
                           <td className="py-2 px-3 text-right">
-                            <button
-                              type="button"
-                              onClick={() => {
-                                setEditingLedgerId(a.id);
-                                setLedgerName(a.name);
-                                setLedgerCode(a.gl_code);
-                                setLedgerGroup(a.account_group as typeof ledgerGroup);
-                                setLedgerSubGroup(a.sub_group || "General");
-                                setLedgerEffectiveFrom(
-                                  a.effective_from ||
-                                    (a.created_at ? new Date(a.created_at).toISOString().slice(0, 10) : "2026-04-01")
-                                );
-                              }}
-                              className="rounded border border-slate-300 px-2 py-0.5 font-semibold text-slate-700 hover:bg-slate-100"
-                            >
-                              Edit
-                            </button>
+                            <div className="inline-flex items-center gap-1.5">
+                              <button
+                                type="button"
+                                onClick={() => setLedgerViewer({ kind: "LEDGER", name: a.name, accountId: a.id })}
+                                className="rounded border border-indigo-200 bg-indigo-50 px-2 py-0.5 font-semibold text-[#4c3cce] hover:bg-indigo-100"
+                              >
+                                View Ledger
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setEditingLedgerId(a.id);
+                                  setLedgerName(a.name);
+                                  setLedgerCode(a.gl_code);
+                                  setLedgerGroup(a.account_group as typeof ledgerGroup);
+                                  setLedgerSubGroup(a.sub_group || "General");
+                                  setLedgerEffectiveFrom(
+                                    a.effective_from ||
+                                      (a.created_at ? new Date(a.created_at).toISOString().slice(0, 10) : "2026-04-01")
+                                  );
+                                }}
+                                className="rounded border border-slate-300 px-2 py-0.5 font-semibold text-slate-700 hover:bg-slate-100"
+                              >
+                                Edit
+                              </button>
+                            </div>
                           </td>
                         </tr>
                       ))}
@@ -3441,6 +3627,7 @@ export function SapErpApp({ initialData, initialSealedVouchers }: Props) {
                 onRefresh={() => reloadWorkspace()}
                 onNotify={setStatusBanner}
                 onError={setErrorBanner}
+                onViewPartyLedger={(name) => setLedgerViewer({ kind: "PARTY", name })}
               />
             </div>
           )}
@@ -4374,7 +4561,7 @@ export function SapErpApp({ initialData, initialSealedVouchers }: Props) {
                       }}
                       className="rounded-lg border border-purple-600 bg-purple-50 px-4 py-2 font-semibold text-purple-900 hover:bg-purple-100 disabled:opacity-50"
                     >
-                      Merge Underscore Items (_ → 1 Unified Name)
+                      Clean Underscore Item Names (Keep Items Separate)
                     </button>
                   </div>
 
@@ -5017,6 +5204,139 @@ export function SapErpApp({ initialData, initialSealedVouchers }: Props) {
           </div>
         </div>
       )}
+
+      {/* Ledger / Party Statement Modal */}
+      {ledgerViewer && (() => {
+        const isParty = ledgerViewer.kind === "PARTY";
+        const chronological = [...ledgerViewerData].sort((a, b) =>
+          String(a.postingDate || "").localeCompare(String(b.postingDate || ""))
+        );
+        let running = 0;
+        let totalDr = 0;
+        let totalCr = 0;
+        const rowsWithBal = chronological.map((row) => {
+          const isSale = row.voucherType === "SALES" || row.voucherType === "DEBIT_NOTE" || row.voucherType === "PAYMENT";
+          const dr = isParty
+            ? (isSale ? Number(row.totalAmount || 0) : 0)
+            : Number(row.debit || 0);
+          const cr = isParty
+            ? (!isSale ? Number(row.totalAmount || 0) : 0)
+            : Number(row.credit || 0);
+          totalDr += dr;
+          totalCr += cr;
+          running += dr - cr;
+          return { ...row, dr, cr, running };
+        });
+        const displayRows = [...rowsWithBal].reverse();
+        const closingBal = totalDr - totalCr;
+        return (
+          <div
+            className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 p-4"
+            onClick={() => setLedgerViewer(null)}
+          >
+            <div
+              className="w-full max-w-4xl rounded-2xl border border-slate-200 bg-white shadow-2xl overflow-hidden text-xs"
+              onClick={(e) => e.stopPropagation()}
+            >
+              <div className="bg-slate-900 px-5 py-3.5 text-white flex items-center justify-between gap-3">
+                <div>
+                  <div className="font-bold text-sm">
+                    {isParty ? "Party Ledger Statement" : "Account Ledger Statement"} — {ledgerViewer.name}
+                  </div>
+                  <div className="text-[11px] text-slate-300 font-mono">
+                    {ledgerViewerLoading
+                      ? "Loading live PostgreSQL transactions..."
+                      : `${rowsWithBal.length} Vouchers • Total Dr: ₹${fmt(totalDr)} • Total Cr: ₹${fmt(totalCr)} • Closing: ₹${fmt(Math.abs(closingBal))} ${closingBal >= 0 ? "Dr" : "Cr"}`}
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setLedgerViewer(null)}
+                  className="rounded border border-slate-600 px-2.5 py-1 text-[11px] font-semibold hover:bg-white/10"
+                >
+                  Close (Esc)
+                </button>
+              </div>
+              <div className="max-h-[70vh] overflow-y-auto p-4">
+                {displayRows.length === 0 && !ledgerViewerLoading ? (
+                  <div className="py-10 text-center text-slate-500">
+                    No posted vouchers found for {ledgerViewer.name}.
+                  </div>
+                ) : (
+                  <table className="w-full text-xs">
+                    <thead>
+                      <tr className="bg-slate-50 border-b border-slate-200 text-slate-600 text-left">
+                        <th className="py-2 px-3">Date</th>
+                        <th className="py-2 px-3">Voucher No</th>
+                        <th className="py-2 px-3">Type</th>
+                        <th className="py-2 px-3">Particulars / Narration</th>
+                        <th className="py-2 px-3 text-right">Debit (₹)</th>
+                        <th className="py-2 px-3 text-right">Credit (₹)</th>
+                        <th className="py-2 px-3 text-right">Balance</th>
+                        <th className="py-2 px-3 text-right">Open</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-slate-100">
+                      {displayRows.map((row, i) => (
+                        <tr key={`${row.voucherId}_${i}`} className="hover:bg-slate-50">
+                          <td className="py-2 px-3 font-mono text-slate-600">{row.postingDate}</td>
+                          <td className="py-2 px-3 font-mono font-bold text-[#4c3cce]">{row.voucherNo}</td>
+                          <td className="py-2 px-3">{row.voucherType}</td>
+                          <td className="py-2 px-3 text-slate-700">
+                            {row.partyName || row.description || "Ledger Entry"}
+                            {Number(row.forexAmount || 0) > 0 && row.currencyCode && row.currencyCode !== "INR" && (
+                              <span className="ml-1.5 rounded bg-indigo-50 border border-indigo-200 px-1.5 py-0.5 font-mono text-[10px] text-[#4c3cce]">
+                                {row.currencyCode} {fmt(Number(row.forexAmount))} @ ₹{row.exchangeRate}
+                              </span>
+                            )}
+                          </td>
+                          <td className="py-2 px-3 text-right font-mono text-emerald-700">
+                            {row.dr > 0 ? `₹${fmt(row.dr)}` : "—"}
+                          </td>
+                          <td className="py-2 px-3 text-right font-mono text-rose-700">
+                            {row.cr > 0 ? `₹${fmt(row.cr)}` : "—"}
+                          </td>
+                          <td className="py-2 px-3 text-right font-mono font-bold text-slate-900">
+                            ₹{fmt(Math.abs(row.running))} {row.running >= 0 ? "Dr" : "Cr"}
+                          </td>
+                          <td className="py-2 px-3 text-right">
+                            <button
+                              type="button"
+                              onClick={() => {
+                                const v =
+                                  (data.workspace?.vouchers ?? []).find((x) => x.id === row.voucherId) ??
+                                  (listVouchers ?? []).find((x) => x.id === row.voucherId) ??
+                                  null;
+                                setLedgerViewer(null);
+                                if (v) {
+                                  void openVoucherInStudio(v);
+                                } else {
+                                  const tId = data.activeTenant?.id;
+                                  if (tId) {
+                                    fetch(`/api/accounting/vouchers?tenantId=${encodeURIComponent(tId)}&voucherId=${encodeURIComponent(row.voucherId)}`, { cache: "no-store" })
+                                      .then((r) => (r.ok ? r.json() : null))
+                                      .then((j) => {
+                                        if (j?.voucher) void openVoucherInStudio(j.voucher as Voucher);
+                                      })
+                                      .catch(() => {});
+                                  }
+                                }
+                              }}
+                              className="rounded border border-indigo-200 bg-indigo-50 px-2 py-0.5 font-semibold text-[#4c3cce] hover:bg-indigo-100"
+                            >
+                              Edit →
+                            </button>
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                )}
+              </div>
+            </div>
+          </div>
+        );
+      })()}
 
       {/* Tally Alt+G / SAP Command Palette Modal */}
       {showGatewaySearch && (

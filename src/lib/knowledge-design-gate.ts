@@ -695,10 +695,10 @@ export function evaluateKnowledgeAndDesignGate(projectRoot = process.cwd()): Kno
   pushCycle({
     code: "ITEM-MERGE-61",
     pillar: "TALLY",
-    title: "Canonical Underscore Item Unification Across Master Catalog, Voucher Lines, XML & Sheets",
+    title: "Non-Merging Underscore Cleanup Across Master Catalog, Voucher Lines, XML & Sheets",
     targetFile: "src/app/api/accounting/inventory/route.ts",
-    ok: hasAll(unitConvSrc, [/canonicalizeUnderscoreItemName/, /canonicalItemGroupKey/]) && hasAll(invApiSrc, [/merge_underscore_items/]) && hasAll(tallyImpSrc, [/canonicalizeUnderscoreItemName/]) && hasAll(sheetImpSrc, [/canonicalizeUnderscoreItemName/]),
-    detail: "Merges trailing/duplicate underscore variants (e.g. BEARING___, BIKE SWITCH____) into one unified name across both inventory_items and voucher_inventory_lines.",
+    ok: hasAll(unitConvSrc, [/canonicalizeUnderscoreItemName/, /canonicalItemGroupKey/]) && hasAll(invApiSrc, [/clean_underscore_names/]) && hasAll(tallyImpSrc, [/canonicalizeUnderscoreItemName/]) && hasAll(sheetImpSrc, [/canonicalizeUnderscoreItemName/]),
+    detail: "Cleans underscore clutter on item names 1-to-1 while preserving separate stock item records, SKUs, and units AS-IS across XML, CSV/Excel sheets, inventory_items, and voucher_inventory_lines.",
   });
 
   const passCount = checks.filter((c) => c.status === "PASS").length;

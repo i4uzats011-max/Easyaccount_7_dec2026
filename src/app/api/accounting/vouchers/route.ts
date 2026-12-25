@@ -219,6 +219,178 @@ export async function GET(request: Request) {
     });
   }
 
+  // Full historical Alt+H drilldown across ALL 20,000+ vouchers & inventory lines
+  const historyKind = (url.searchParams.get("historyKind") || "").trim().toUpperCase();
+  if (historyKind === "ITEM" || historyKind === "PARTY" || historyKind === "LEDGER") {
+    const hName = (url.searchParams.get("historyName") || "").trim();
+    const hAccountId = (url.searchParams.get("historyAccountId") || "").trim();
+    if (historyKind === "ITEM" && hName) {
+      const cleanLower = hName.toLowerCase();
+      const baseCond = [
+        eq(voucherInventoryLines.tenant_id, tenantId),
+        ne(vouchers.status, "CANCELLED"),
+      ];
+      if (entityId) baseCond.push(eq(voucherInventoryLines.entity_id, entityId));
+      let invHist = await db
+        .select({
+          lineId: voucherInventoryLines.id,
+          voucherId: vouchers.id,
+          voucherNo: vouchers.voucher_number,
+          voucherType: vouchers.voucher_type,
+          postingDate: vouchers.posting_date,
+          partyName: vouchers.party_name,
+          itemName: voucherInventoryLines.item_name,
+          qty: voucherInventoryLines.qty,
+          unitCode: voucherInventoryLines.unit_code,
+          altQty: voucherInventoryLines.alt_qty,
+          altUnitCode: voucherInventoryLines.alt_unit_code,
+          rate: voucherInventoryLines.rate,
+          rateUnitCode: voucherInventoryLines.rate_unit_code,
+          discountPct: voucherInventoryLines.discount_pct,
+          taxableAmount: voucherInventoryLines.taxable_amount,
+          currencyCode: vouchers.currency_code,
+          exchangeRate: vouchers.exchange_rate,
+          forexAmount: voucherInventoryLines.forex_amount,
+          gstRate: voucherInventoryLines.gst_rate,
+          hsnCode: voucherInventoryLines.hsn_code,
+        })
+        .from(voucherInventoryLines)
+        .innerJoin(vouchers, eq(voucherInventoryLines.voucher_id, vouchers.id))
+        .where(and(...baseCond, sql`lower(trim(${voucherInventoryLines.item_name})) = ${cleanLower}`))
+        .orderBy(desc(vouchers.posting_date), desc(vouchers.created_at))
+        .limit(250);
+
+      if (invHist.length === 0) {
+        invHist = await db
+          .select({
+            lineId: voucherInventoryLines.id,
+            voucherId: vouchers.id,
+            voucherNo: vouchers.voucher_number,
+            voucherType: vouchers.voucher_type,
+            postingDate: vouchers.posting_date,
+            partyName: vouchers.party_name,
+            itemName: voucherInventoryLines.item_name,
+            qty: voucherInventoryLines.qty,
+            unitCode: voucherInventoryLines.unit_code,
+            altQty: voucherInventoryLines.alt_qty,
+            altUnitCode: voucherInventoryLines.alt_unit_code,
+            rate: voucherInventoryLines.rate,
+            rateUnitCode: voucherInventoryLines.rate_unit_code,
+            discountPct: voucherInventoryLines.discount_pct,
+            taxableAmount: voucherInventoryLines.taxable_amount,
+            currencyCode: vouchers.currency_code,
+            exchangeRate: vouchers.exchange_rate,
+            forexAmount: voucherInventoryLines.forex_amount,
+            gstRate: voucherInventoryLines.gst_rate,
+            hsnCode: voucherInventoryLines.hsn_code,
+          })
+          .from(voucherInventoryLines)
+          .innerJoin(vouchers, eq(voucherInventoryLines.voucher_id, vouchers.id))
+          .where(and(...baseCond, ilike(voucherInventoryLines.item_name, `%${hName}%`)))
+          .orderBy(desc(vouchers.posting_date), desc(vouchers.created_at))
+          .limit(250);
+      }
+
+      const masterMatches = await db
+        .select({
+          id: inventoryItems.id,
+          name: inventoryItems.name,
+          sku: inventoryItems.sku,
+          unit: inventoryItems.unit,
+          qty_on_hand: inventoryItems.qty_on_hand,
+          avg_cost: inventoryItems.avg_cost,
+          hsn_code: inventoryItems.hsn_code,
+          gst_rate: inventoryItems.gst_rate,
+        })
+        .from(inventoryItems)
+        .where(
+          and(
+            eq(inventoryItems.tenant_id, tenantId),
+            sql`lower(trim(${inventoryItems.name})) = ${cleanLower}`
+          )
+        )
+        .limit(20);
+
+      return NextResponse.json({
+        historyKind: "ITEM",
+        historyName: hName,
+        entries: invHist,
+        masterMatches,
+      });
+    }
+
+    if (historyKind === "PARTY" && hName) {
+      const partyCond = [
+        eq(vouchers.tenant_id, tenantId),
+        ne(vouchers.status, "CANCELLED"),
+        sql`lower(trim(${vouchers.party_name})) = ${hName.toLowerCase()}`,
+      ];
+      if (entityId) partyCond.push(eq(vouchers.entity_id, entityId));
+      const pRows = await db
+        .select({
+          id: vouchers.id,
+          voucherNo: vouchers.voucher_number,
+          voucherType: vouchers.voucher_type,
+          postingDate: vouchers.posting_date,
+          partyName: vouchers.party_name,
+          partyGstin: vouchers.party_gstin,
+          currencyCode: vouchers.currency_code,
+          exchangeRate: vouchers.exchange_rate,
+          forexAmount: vouchers.forex_amount,
+          taxableAmount: vouchers.taxable_amount,
+          gstAmount: vouchers.gst_amount,
+          totalAmount: vouchers.total_amount,
+          billOfEntryNo: vouchers.bill_of_entry_no,
+          narration: vouchers.narration,
+        })
+        .from(vouchers)
+        .where(and(...partyCond))
+        .orderBy(desc(vouchers.posting_date), desc(vouchers.created_at))
+        .limit(250);
+
+      return NextResponse.json({
+        historyKind: "PARTY",
+        historyName: hName,
+        entries: pRows,
+      });
+    }
+
+    if (historyKind === "LEDGER" && hAccountId) {
+      const jCond = [
+        eq(journalLines.tenant_id, tenantId),
+        eq(journalLines.account_id, hAccountId),
+        ne(vouchers.status, "CANCELLED"),
+      ];
+      if (entityId) jCond.push(eq(journalLines.entity_id, entityId));
+      const lRows = await db
+        .select({
+          id: journalLines.id,
+          voucherId: vouchers.id,
+          voucherNo: vouchers.voucher_number,
+          voucherType: vouchers.voucher_type,
+          postingDate: vouchers.posting_date,
+          partyName: vouchers.party_name,
+          currencyCode: vouchers.currency_code,
+          exchangeRate: vouchers.exchange_rate,
+          forexAmount: journalLines.forex_amount,
+          debit: journalLines.debit,
+          credit: journalLines.credit,
+          note: journalLines.description,
+        })
+        .from(journalLines)
+        .innerJoin(vouchers, eq(journalLines.voucher_id, vouchers.id))
+        .where(and(...jCond))
+        .orderBy(desc(vouchers.posting_date), desc(vouchers.created_at))
+        .limit(250);
+
+      return NextResponse.json({
+        historyKind: "LEDGER",
+        historyName: hName,
+        entries: lRows,
+      });
+    }
+  }
+
   // Server-side paginated register list (supports 20,000+ vouchers)
   const voucherType = (url.searchParams.get("voucherType") || "").trim().toUpperCase();
   const voucherSubType = (url.searchParams.get("voucherSubType") || "").trim();

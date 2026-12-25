@@ -1263,6 +1263,7 @@ export function PartiesAgingPanel({
   onRefresh,
   onNotify,
   onError,
+  onViewPartyLedger,
 }: {
   tenantId: string;
   defaultEntityId?: string;
@@ -1271,6 +1272,7 @@ export function PartiesAgingPanel({
   onRefresh: () => Promise<void>;
   onNotify: (msg: string) => void;
   onError: (msg: string) => void;
+  onViewPartyLedger?: (partyName: string) => void;
 }) {
   const dispatch = useAppDispatch();
   const [editingPartyId, setEditingPartyId] = useState<string | null>(null);
@@ -1657,6 +1659,15 @@ export function PartiesAgingPanel({
                       ₹{(Number(p.loan_principal) || Number(p.credit_limit)).toLocaleString("en-IN")}
                     </div>
                     <div className="flex gap-1 justify-end">
+                      {onViewPartyLedger && (
+                        <button
+                          type="button"
+                          onClick={() => onViewPartyLedger(p.name)}
+                          className="rounded bg-indigo-500/20 border border-indigo-400/40 px-2 py-0.5 text-[10px] text-indigo-200 font-sans hover:bg-indigo-500/30"
+                        >
+                          View Ledger
+                        </button>
+                      )}
                       <button
                         type="button"
                         onClick={() => loadPartyForEdit(p)}

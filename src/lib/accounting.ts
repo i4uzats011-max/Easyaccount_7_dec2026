@@ -175,6 +175,13 @@ let erpSchemaEnsured = false;
 export async function ensureErpSchemaReady() {
   if (erpSchemaEnsured) return;
   try {
+    const pre = await pool.query(
+      `SELECT 1 FROM information_schema.columns WHERE table_schema='public' AND table_name='vouchers' AND column_name='gst_return_section' LIMIT 1`
+    );
+    if (pre.rowCount && pre.rowCount > 0) {
+      erpSchemaEnsured = true;
+      return;
+    }
     await pool.query(`
       CREATE TABLE IF NOT EXISTS account_groups (
         id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
@@ -628,6 +635,13 @@ let payrollSchemaEnsured = false;
 export async function ensurePayrollSchemaReady() {
   if (payrollSchemaEnsured) return;
   try {
+    const pre = await pool.query(
+      `SELECT 1 FROM information_schema.columns WHERE table_schema='public' AND table_name='payroll_runs' AND column_name='challan_status' LIMIT 1`
+    );
+    if (pre.rowCount && pre.rowCount > 0) {
+      payrollSchemaEnsured = true;
+      return;
+    }
     await pool.query(`
       CREATE TABLE IF NOT EXISTS employees (
         id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
@@ -771,7 +785,7 @@ export async function getTenantWorkspaceData(tenantId: string) {
       .from(inventoryItems)
       .where(eq(inventoryItems.tenant_id, tenantId))
       .orderBy(desc(inventoryItems.created_at))
-      .limit(500),
+      .limit(10000),
     db
       .select({ cnt: sql<number>`count(*)::int` })
       .from(inventoryItems)
