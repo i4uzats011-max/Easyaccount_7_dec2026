@@ -295,12 +295,19 @@ export function buildNicBoeEwayBillJson(params: {
   const hasCustomTaxAmounts = Boolean(itemNamesAndDescs?.some((c) => c.taxableAmount !== undefined || c.igstRate !== undefined));
   const totalValue = Number(itemList.reduce((s, it) => s + it.taxableAmount, 0).toFixed(2));
   const computedIgst = Number(
-    itemList.reduce((s, it) => s + (it.taxableAmount * it.igstRate) / 100, 0).toFixed(2)
+    itemList.reduce((s, it) => s + Number(((it.taxableAmount * it.igstRate) / 100).toFixed(2)), 0).toFixed(2)
   );
+  // Prefer exact line-sum computed IGST when itemized rates align with BOE Challan (avoids 1-rupee challan rounding drift)
+  const itemRatesCloseToChallan =
+    computedIgst > 0 && (draft.totalIgstInr <= 0 || Math.abs(computedIgst - draft.totalIgstInr) <= Math.max(5, draft.totalIgstInr * 0.015));
   const igstValue =
-    draft.totalIgstInr > 0 && (params.preserveBoeIgstTotal || !hasCustomTaxAmounts)
+    params.preserveBoeIgstTotal && draft.sourceFormat === "EWAY_BILL_JSON" && draft.totalIgstInr > 0
       ? Number(draft.totalIgstInr.toFixed(2))
-      : computedIgst || Number((draft.totalIgstInr || 0).toFixed(2));
+      : itemRatesCloseToChallan
+        ? computedIgst
+        : draft.totalIgstInr > 0 && (params.preserveBoeIgstTotal || !hasCustomTaxAmounts)
+          ? Number(draft.totalIgstInr.toFixed(2))
+          : computedIgst || Number((draft.totalIgstInr || 0).toFixed(2));
   const othValue = Number((draft.fineInr || 0).toFixed(2));
   const totInvValue = Number((totalValue + igstValue + othValue).toFixed(2));
 

@@ -404,6 +404,47 @@ function parseBoePart2Items(text: string): Array<{
   return out;
 }
 
+function parseNumericTokensWithX(line: string): Array<{ x: number; midX: number; val: number }> {
+  const out: Array<{ x: number; midX: number; val: number }> = [];
+  for (const m of line.matchAll(/\d[\d,]*\.?\d*|\.\d+/g)) {
+    if (m.index === undefined) continue;
+    const val = numVal(m[0]);
+    out.push({
+      x: m.index,
+      midX: m.index + m[0].length / 2,
+      val,
+    });
+  }
+  return out;
+}
+
+function assignRowValuesByHeaderColumns(
+  line: string,
+  colOffsets: Array<{ key: string; pos: number }>
+): Record<string, number> {
+  const result: Record<string, number> = {};
+  if (!line || colOffsets.length === 0) return result;
+  const tokens = parseNumericTokensWithX(line);
+  // Strip leading non-data token if it's just label text; header positions start well right of margin (> 14)
+  const firstHeaderPos = colOffsets[0].pos;
+  for (const tok of tokens) {
+    if (tok.midX < firstHeaderPos - 8) continue;
+    let bestKey = colOffsets[0].key;
+    let bestDist = Infinity;
+    for (let k = 0; k < colOffsets.length; k++) {
+      const dist = Math.abs(tok.midX - (colOffsets[k].pos + 3));
+      if (dist < bestDist) {
+        bestDist = dist;
+        bestKey = colOffsets[k].key;
+      }
+    }
+    if (bestDist <= 22 && result[bestKey] === undefined) {
+      result[bestKey] = tok.val;
+    }
+  }
+  return result;
+}
+
 function parseBoePart3Duties(text: string): ParsedBoeItemDuty[] {
   const p3Idx = text.search(/PART\s*-\s*III\s*-\s*DUTIES/i);
   if (p3Idx === -1) return [];
@@ -421,21 +462,26 @@ function parseBoePart3Duties(text: string): ParsedBoeItemDuty[] {
 
     let cQty = 0, cUqc = "PCS", sQty = 0, sUqc = "KGS";
     let assessableValueInr = 0, totalDutyInr = 0;
-    let bcdRate = 0, bcdAmount = 0, swsAmount = 0, igstRate = 18, igstAmount = 0;
+    let bcdRate = 0, bcdAmount = 0, swsRate = 0, swsAmount = 0, igstRate = 18, igstAmount = 0;
     let caidcRate = 0, caidcAmount = 0;
 
-    // Look ahead within next 24 lines until next "1.INVSNO" or end of window
-    for (let j = i + 1; j < Math.min(lines.length, i + 28); j++) {
+    let activeTable: "NONE" | "B_ITEM" | "C_OTHER" = "NONE";
+    let bColOffsets: Array<{ key: string; pos: number }> = [];
+    let cColOffsets: Array<{ key: string; pos: number }> = [];
+
+    // Scan up to 75 lines until next Part-III item header (`1.INVSNO 2.ITEMSN` or next `inv item CTH`)
+    for (let j = i + 1; j < Math.min(lines.length, i + 75); j++) {
       const l = lines[j];
       if (/1\.INVSNO\s+2\.ITEMSN/i.test(l)) break;
+      if (j > i + 4 && /^\s*(\d{1,3})\s+(\d{1,3})\s+(\d{8})\s+\S+\s+/i.test(l)) break;
 
       if (/11\.UPI\s+12\.COO\s+13\.C\.QTY/i.test(l) && lines[j + 1]) {
         const vals = lines[j + 1].trim().split(/\s+/);
-        // Example: "10 CN 100 PCS 1258 KGS S N N GNX100"
-        if (vals.length >= 6 && /^\d/.test(vals[2])) {
+        // Example: ".3 CN 7902 PCS 3491.6 KGS S N N GNX100"
+        if (vals.length >= 6 && /^[\d.]/.test(vals[2])) {
           cQty = numVal(vals[2]);
           cUqc = (vals[3] || "PCS").toUpperCase();
-          if (/^\d/.test(vals[4])) {
+          if (/^[\d.]/.test(vals[4])) {
             sQty = numVal(vals[4]);
             sUqc = (vals[5] || "KGS").toUpperCase();
           }
@@ -448,26 +494,94 @@ function parseBoePart3Duties(text: string): ParsedBoeItemDuty[] {
           totalDutyInr = tailNums[tailNums.length - 1];
         }
       }
-      if (/B\.\s*ITEM/i.test(lines[j - 1] || "") || /^\s*Rate\b/i.test(l)) {
-        // Distinguish B. ITEM DUTY Rate vs C. OTHER DUTIES Rate by nearby header
-        const windowBack = lines.slice(Math.max(i, j - 6), j).join(" ");
-        const rateNums = (l.match(/\d[\d,]*\.?\d*/g) || []).map((x) => numVal(x));
-        const amtLine = (lines[j + 1] && /^\s*Amount\b/i.test(lines[j + 1])) ? lines[j + 1] : "";
-        const amtNums = (amtLine.match(/\d[\d,]*\.?\d*/g) || []).map((x) => numVal(x));
-        if (/1\.\s*BCD/i.test(windowBack)) {
-          if (rateNums.length >= 3) {
-            bcdRate = rateNums[0];
-            igstRate = rateNums.find((r, idx) => idx >= 1 && [3, 5, 12, 18, 28, 40].includes(r)) || igstRate;
-          }
-          if (amtNums.length >= 3) {
-            bcdAmount = amtNums[0];
-            swsAmount = amtNums[1] > 0 && amtNums[1] < amtNums[0] ? amtNums[1] : 0;
-            igstAmount = amtNums[2] || amtNums[1] || 0;
-          }
-        } else if (/5\.CAIDC/i.test(windowBack)) {
-          if (rateNums.length >= 1) caidcRate = rateNums[0];
-          if (amtNums.length >= 1) caidcAmount = amtNums[0];
+
+      if (/1\.\s*BCD\b/i.test(l) && /3\.\s*SWS\b/i.test(l)) {
+        activeTable = "B_ITEM";
+        bColOffsets = [
+          { key: "BCD", pos: l.search(/1\.\s*BCD/i) },
+          { key: "CVD05", pos: l.search(/2\.\s*CVD/i) },
+          { key: "SWS", pos: l.search(/3\.\s*SWS/i) },
+          { key: "SAD", pos: l.search(/4\.\s*SAD/i) },
+          { key: "IGST", pos: l.search(/5\.\s*IGST/i) },
+          { key: "GCESS", pos: l.search(/6\.\s*G\.\s*CESS/i) },
+          { key: "ADD", pos: l.search(/7\.\s*ADD/i) },
+        ].filter((c) => c.pos >= 0);
+        continue;
+      }
+      if (/5\.\s*CAIDC\b/i.test(l) || /1\.\s*SP\s*EXD/i.test(l)) {
+        activeTable = "C_OTHER";
+        cColOffsets = [
+          { key: "SPEXD", pos: l.search(/1\.\s*SP\s*EXD/i) },
+          { key: "CESS", pos: l.search(/4\.\s*CESS/i) },
+          { key: "CAIDC", pos: l.search(/5\.\s*CAIDC/i) },
+          { key: "EAIDC", pos: l.search(/6\.\s*EAIDC/i) },
+        ].filter((c) => c.pos >= 0);
+        continue;
+      }
+      if (/1\.\s*OTHCUS/i.test(l)) {
+        activeTable = "NONE";
+        continue;
+      }
+
+      const isRateRow = /(?:^|\s)Rate\s+[\d.]/i.test(l);
+      const isAmtRow = /(?:^|\s)Amount\s+[\d.]/i.test(l);
+
+      if (activeTable === "B_ITEM" && isRateRow) {
+        const mappedRates = assignRowValuesByHeaderColumns(l, bColOffsets);
+        if (mappedRates.BCD !== undefined) {
+          bcdRate = mappedRates.BCD;
+        } else {
+          const rNums = parseNumericTokensWithX(l).map((t) => t.val);
+          if (rNums.length >= 1) bcdRate = rNums[0];
         }
+        if (mappedRates.SWS !== undefined) swsRate = mappedRates.SWS;
+        if (mappedRates.IGST !== undefined && mappedRates.IGST > 0) {
+          igstRate = mappedRates.IGST;
+        } else {
+          const rNums = parseNumericTokensWithX(l).map((t) => t.val);
+          const gstCand = rNums.find((r, idx) => idx >= 1 && [3, 5, 12, 18, 28, 40].includes(r));
+          if (gstCand !== undefined) igstRate = gstCand;
+        }
+      } else if (activeTable === "B_ITEM" && isAmtRow) {
+        const mappedAmts = assignRowValuesByHeaderColumns(l, bColOffsets);
+        if (mappedAmts.BCD !== undefined || mappedAmts.IGST !== undefined) {
+          bcdAmount = mappedAmts.BCD ?? 0;
+          swsAmount = mappedAmts.SWS ?? 0;
+          igstAmount = mappedAmts.IGST ?? 0;
+        } else {
+          const aNums = parseNumericTokensWithX(l).map((t) => t.val);
+          if (aNums.length >= 3) {
+            bcdAmount = aNums[0];
+            swsAmount = aNums[1] > 0 && aNums[1] <= aNums[0] * 0.2 ? aNums[1] : 0;
+            igstAmount = aNums[1] > aNums[0] * 0.2 ? aNums[1] : aNums[2];
+          }
+        }
+      } else if (activeTable === "C_OTHER" && isRateRow) {
+        const mappedRates = assignRowValuesByHeaderColumns(l, cColOffsets);
+        if (mappedRates.CAIDC !== undefined) caidcRate = mappedRates.CAIDC;
+      } else if (activeTable === "C_OTHER" && isAmtRow) {
+        const mappedAmts = assignRowValuesByHeaderColumns(l, cColOffsets);
+        if (mappedAmts.CAIDC !== undefined) caidcAmount = mappedAmts.CAIDC;
+      }
+    }
+
+    // Refine ICEGATE 1-decimal truncated BCD/SWS/IGST amounts against exact rate * assessable value when consistent
+    if (assessableValueInr > 0 && bcdRate > 0) {
+      const calcBcd = Number(((assessableValueInr * bcdRate) / 100).toFixed(2));
+      if (bcdAmount === 0 || Math.abs(calcBcd - bcdAmount) <= 0.25) {
+        bcdAmount = calcBcd;
+      }
+      const effSwsRate = swsRate > 0 ? swsRate : (swsAmount > 0 ? 10 : 0);
+      if (effSwsRate > 0) {
+        const calcSws = Number(((bcdAmount * effSwsRate) / 100).toFixed(2));
+        if (swsAmount === 0 || Math.abs(calcSws - swsAmount) <= 0.25) {
+          swsAmount = calcSws;
+        }
+      }
+      const calcTaxBase = Number((assessableValueInr + bcdAmount + swsAmount + caidcAmount).toFixed(2));
+      const calcIgst = Number(((calcTaxBase * igstRate) / 100).toFixed(2));
+      if (igstAmount === 0 || Math.abs(calcIgst - igstAmount) <= 0.35) {
+        igstAmount = calcIgst;
       }
     }
 

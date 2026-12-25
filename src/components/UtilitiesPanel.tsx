@@ -38,6 +38,10 @@ interface EditableEwayRow {
   hsnCode: string;
   quantity: number;
   qtyUnit: string;
+  assessableValueInr: number;
+  bcdRate: number;
+  bcdAmountInr: number;
+  swsAmountInr: number;
   taxableAmount: number;
   igstRate: number;
   matchedMasterId: string | null;
@@ -261,6 +265,10 @@ export function UtilitiesPanel({
         hsnCode: (l.hsnCode || "8471").replace(/\D/g, "").slice(0, 8),
         quantity: Number(l.qty || 1),
         qtyUnit: (l.unit || "PCS").toUpperCase(),
+        assessableValueInr: Number(Number(l.assessableValueInr || l.basicAmountInr || 0).toFixed(2)),
+        bcdRate: Number(l.customDutyPct || 0),
+        bcdAmountInr: Number(Number(l.bcdAmountInr || 0).toFixed(2)),
+        swsAmountInr: Number(Number(l.swsAmountInr || 0).toFixed(2)),
         taxableAmount: Number(Number(taxable).toFixed(2)),
         igstRate: Number(l.gstRate || 18),
         matchedMasterId: m?.matchedMasterItemId || null,
@@ -525,6 +533,85 @@ export function UtilitiesPanel({
     if (!jsonString) return;
     await navigator.clipboard.writeText(jsonString);
     notifyOk("Copied NIC E-Way Bill JSON to clipboard ✓");
+  }
+
+  function handleDownloadCalcCsv() {
+    if (rows.length === 0) return;
+    const esc = (v: string | number) => `"${String(v ?? "").replace(/"/g, '""')}"`;
+    const headers = [
+      "Item No",
+      "Product Name (Master Books)",
+      "Product Desc (BOE GST Text)",
+      "HSN Code",
+      "Qty",
+      "Unit",
+      "Assessable Value (INR)",
+      "BCD %",
+      "BCD Amount (INR)",
+      "SWS Amount (INR)",
+      "Taxable Value (AV+BCD+SWS)",
+      "IGST %",
+      "Calculated IGST (Taxable * Rate%)",
+    ];
+    let sumAv = 0, sumBcd = 0, sumSws = 0, sumTax = 0, sumIgst = 0;
+    const csvRows = [headers.map(esc).join(",")];
+    for (const r of rows) {
+      const calcIgst = Number(((r.taxableAmount * r.igstRate) / 100).toFixed(2));
+      sumAv += r.assessableValueInr;
+      sumBcd += r.bcdAmountInr;
+      sumSws += r.swsAmountInr;
+      sumTax += r.taxableAmount;
+      sumIgst += calcIgst;
+      csvRows.push(
+        [
+          r.itemNo,
+          r.productName,
+          r.productDesc,
+          r.hsnCode,
+          r.quantity,
+          r.qtyUnit,
+          r.assessableValueInr.toFixed(2),
+          r.bcdRate,
+          r.bcdAmountInr.toFixed(2),
+          r.swsAmountInr.toFixed(2),
+          r.taxableAmount.toFixed(2),
+          r.igstRate,
+          calcIgst.toFixed(2),
+        ]
+          .map(esc)
+          .join(",")
+      );
+    }
+    csvRows.push(
+      [
+        "TOTAL",
+        "",
+        "",
+        "",
+        "",
+        "",
+        sumAv.toFixed(2),
+        "",
+        sumBcd.toFixed(2),
+        sumSws.toFixed(2),
+        sumTax.toFixed(2),
+        "",
+        sumIgst.toFixed(2),
+      ]
+        .map(esc)
+        .join(",")
+    );
+    const blob = new Blob(["\uFEFF" + csvRows.join("\r\n")], { type: "text/csv;charset=utf-8" });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    const safeBoE = (docNo || "BOE").replace(/[^A-Za-z0-9_-]/g, "_");
+    a.href = url;
+    a.download = `BOE_TAX_CALC_SHEET_${safeBoE}.csv`;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    URL.revokeObjectURL(url);
+    notifyOk(`Downloaded BOE_TAX_CALC_SHEET_${safeBoE}.csv (Excel Verification Sheet) ✓`);
   }
 
   function handleSendToPurchaseStudio() {
@@ -1247,13 +1334,14 @@ export function UtilitiesPanel({
                       <thead className="bg-slate-100 text-[10px] uppercase text-slate-600">
                         <tr>
                           <th className="py-2 px-2 text-left w-10">#</th>
-                          <th className="py-2 px-2 text-left min-w-[210px]">Product Name (Actual Master Books)</th>
-                          <th className="py-2 px-2 text-left min-w-[230px]">Product Description (Exact BOE / GST Text)</th>
+                          <th className="py-2 px-2 text-left min-w-[200px]">Product Name (Master Books)</th>
+                          <th className="py-2 px-2 text-left min-w-[210px]">Product Description (BOE GST)</th>
                           <th className="py-2 px-2 text-left w-24">HSN Code</th>
                           <th className="py-2 px-2 text-right w-20">Qty</th>
                           <th className="py-2 px-2 text-center w-20">Unit</th>
-                          <th className="py-2 px-2 text-right w-32">Taxable (AV+BCD+SWS)</th>
+                          <th className="py-2 px-2 text-right w-36">Taxable (AV+BCD+SWS)</th>
                           <th className="py-2 px-2 text-right w-20">IGST %</th>
+                          <th className="py-2 px-2 text-right w-28">IGST ₹ (Tax×%)</th>
                         </tr>
                       </thead>
                       <tbody className="divide-y divide-slate-100">
@@ -1338,7 +1426,7 @@ export function UtilitiesPanel({
                                 className="w-full rounded border border-slate-300 px-2 py-1 font-mono text-center uppercase"
                               />
                             </td>
-                            <td className="py-2 px-2">
+                            <td className="py-2 px-2 space-y-0.5">
                               <input
                                 type="number"
                                 step="0.01"
@@ -1353,6 +1441,9 @@ export function UtilitiesPanel({
                                 }}
                                 className="w-full rounded border border-slate-300 px-2 py-1 font-mono text-right font-semibold"
                               />
+                              <div className="text-[9px] font-mono text-slate-500 text-right">
+                                AV {fmtInr(r.assessableValueInr)} + BCD {fmtInr(r.bcdAmountInr)} + SWS {fmtInr(r.swsAmountInr)}
+                              </div>
                             </td>
                             <td className="py-2 px-2">
                               <input
@@ -1367,9 +1458,26 @@ export function UtilitiesPanel({
                                 className="w-full rounded border border-slate-300 px-2 py-1 font-mono text-right"
                               />
                             </td>
+                            <td className="py-2 px-2 text-right font-mono font-bold text-[#4c3cce]">
+                              ₹{fmtInr(Number(((r.taxableAmount * r.igstRate) / 100).toFixed(2)))}
+                            </td>
                           </tr>
                         ))}
                       </tbody>
+                      <tfoot className="bg-slate-50 border-t-2 border-slate-200 text-xs font-bold text-slate-900">
+                        <tr>
+                          <td colSpan={6} className="py-2.5 px-3 text-right">
+                            Total ({rows.length} BOE Items):
+                          </td>
+                          <td className="py-2.5 px-2 text-right font-mono">
+                            ₹{fmtInr(rows.reduce((s, x) => s + x.taxableAmount, 0))}
+                          </td>
+                          <td className="py-2.5 px-2 text-right text-[10px] text-slate-500">Sum IGST →</td>
+                          <td className="py-2.5 px-2 text-right font-mono text-[#4c3cce]">
+                            ₹{fmtInr(rows.reduce((s, x) => s + Number(((x.taxableAmount * x.igstRate) / 100).toFixed(2)), 0))}
+                          </td>
+                        </tr>
+                      </tfoot>
                     </table>
                   </div>
                 </div>
@@ -1398,6 +1506,14 @@ export function UtilitiesPanel({
                       className="rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50"
                     >
                       {showRawJson ? "Hide JSON Preview" : "Show JSON Preview"}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={handleDownloadCalcCsv}
+                      className="inline-flex items-center gap-1.5 rounded-lg border border-emerald-200 bg-emerald-50 px-3 py-2 text-xs font-bold text-emerald-800 hover:bg-emerald-100"
+                    >
+                      <FileSpreadsheet className="h-3.5 w-3.5" />
+                      Calc Sheet (Excel CSV)
                     </button>
                     <button
                       type="button"
