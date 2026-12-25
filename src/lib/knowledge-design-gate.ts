@@ -104,6 +104,9 @@ export function evaluateKnowledgeAndDesignGate(projectRoot = process.cwd()): Kno
   const ewayJsonSrc = readRel(projectRoot, "src/lib/eway-boe-json.ts");
   const utilitiesPanelSrc = readRel(projectRoot, "src/components/UtilitiesPanel.tsx");
   const errorPageSrc = readRel(projectRoot, "src/app/error.tsx");
+  const publicEwayApiSrc = readRel(projectRoot, "src/app/api/public/boe-eway-json/route.ts");
+  const homePageSrc = readRel(projectRoot, "src/app/page.tsx");
+  const pdfOcrSrc = readRel(projectRoot, "src/lib/pdf-ocr-extractor.ts");
   const modExecSrc = readRel(projectRoot, "deploy/Modelfile.myaccount-erp-executor");
   const modVerSrc = readRel(projectRoot, "deploy/Modelfile.myaccount-erp-verifier");
   const logMd = readRel(projectRoot, "USER_INSTRUCTIONS_LOG.md");
@@ -714,7 +717,7 @@ export function evaluateKnowledgeAndDesignGate(projectRoot = process.cwd()): Kno
     targetFile: "src/lib/container-bundle-parser.ts",
     ok:
       hasAll(containerParserSrc, [/parseCommercialInvoiceText/, /parsePackingListText/, /parseBoeOcrText/, /buildContainerBundleDraft/]) &&
-      hasAll(containerApiSrc, [/extractPdfTextAndOcr/, /tallyXmlBlueprint/, /matchContainerItemsToCatalog/]) &&
+      hasAll(containerApiSrc + pdfOcrSrc, [/extractPdfTextAndOcr/, /tallyXmlBlueprint/, /matchContainerItemsToCatalog/]) &&
       hasAll(studioSrc, [/handleContainerBundleUpload/, /buildTallyXmlCustomsDutyLegs/, /postFilesToByos/]),
     detail: "Extracts BOE, Invoice & Packing List PDFs into exact Tally XML Supplier Cr + IMPORT PURCHASE Dr + BCD/SWS/IGST -> DUTY PAYABLE Cr legs and auto-attaches source PDFs.",
   });
@@ -743,14 +746,18 @@ export function evaluateKnowledgeAndDesignGate(projectRoot = process.cwd()): Kno
   pushCycle({
     code: "EWAY-JSON-UTIL-65",
     pillar: "DOMAINS",
-    title: "Utilities Hub ('Make Your JSON for BOE') + NIC v1.0.0621 Dual Name/Desc Separation + Auto-Healing Route Boundary",
+    title: "Utilities Hub ('Make Your JSON for BOE'), Public Homepage Access, Missing-Info Tab, Party Auto-GSTR1 & Route Error Boundary",
     targetFile: "src/components/UtilitiesPanel.tsx",
     ok:
       hasAll(ewayJsonSrc, [/version: "1\.0\.0621"/, /fromStateCode: 99/, /buildNicBoeEwayBillJson/, /validateNicBoeEwayJson/, /productName/, /productDesc/]) &&
-      hasAll(utilitiesPanelSrc, [/Make Your JSON/, /productName/, /productDesc/, /Download EWAY_BILL\.json/, /Create Purchase Entry/]) &&
-      hasAll(sapAppSrc, [/utilities/, /UtilitiesPanel/, /5\. UTILITIES/]) &&
+      hasAll(utilitiesPanelSrc, [/Make Your JSON/, /Missing Info/, /productName/, /productDesc/, /Download EWAY_BILL\.json/, /Create Purchase Entry/]) &&
+      hasAll(publicEwayApiSrc, [/parseContainerFilesToBundle/, /buildNicBoeEwayBillJson/]) &&
+      hasAll(pdfOcrSrc, [/extractPdfTextAndOcr/, /parseContainerFilesToBundle/]) &&
+      hasAll(homePageSrc, [/PublicBoeHomeSection/]) &&
+      hasAll(studioSrc, [/applyPartyAccountingRules/]) &&
+      hasAll(sapAppSrc, [/utilities/, /UtilitiesPanel/, /5\. UTILITIES/, /Make BOE JSON/]) &&
       hasAll(errorPageSrc, [/ChunkLoadError|Cannot access .* before initialization/, /Hard Reload Latest Version/]),
-    detail: "Dedicated Utilities tab converts BOE+Invoice+Packing List into official NIC v1.0.0621 JSON with distinct productName & productDesc and protects browser sessions across deployments.",
+    detail: "Homepage + Utilities tab convert BOE+Invoice+Packing List into official NIC v1.0.0621 JSON with Missing-Info fill tab, separate productName/productDesc, auto-configured party GSTR-1/Import rules, and deployment chunk-error recovery.",
   });
 
   const passCount = checks.filter((c) => c.status === "PASS").length;

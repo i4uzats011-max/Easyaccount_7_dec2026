@@ -74,6 +74,17 @@ export interface PortLocationMeta {
   stateCode: number;
 }
 
+export const ICD_ROUTE_DISTANCE_KM: Record<string, number> = {
+  "301704->110042": 169,
+  "301704->110039": 141,
+  "301704->110086": 141,
+  "301704->110083": 127,
+};
+
+export const KNOWN_BOE_TRANSPORTERS: Array<{ name: string; gstin: string }> = [
+  { name: "AAYU LOGISTICS PRIVATE LIMITED", gstin: "06AAOCA6667J1Z4" },
+];
+
 export const ICD_PORT_DIRECTORY: Record<string, PortLocationMeta> = {
   INCML6: {
     code: "INCML6",
@@ -204,10 +215,17 @@ export function buildNicBoeEwayBillJson(params: {
   userGstinOverride?: string;
   entityNameOverride?: string;
   entityAddressOverride?: string;
+  entityAddr1Override?: string;
+  entityAddr2Override?: string;
+  entityPlaceOverride?: string;
   entityPincodeOverride?: string;
+  transMode?: number;
   transporterName?: string;
   transporterId?: string;
+  transDocNo?: string;
+  transDocDate?: string;
   vehicleNo?: string;
+  vehicleType?: "R" | "O";
   transDistanceKm?: number;
   preserveBoeIgstTotal?: boolean;
 }): NicEwayBillPayload {
@@ -224,6 +242,8 @@ export function buildNicBoeEwayBillJson(params: {
   const toState = gstinToStateCodeInt(toGstin, 7);
 
   const fromPinInt = Number(normalizePincode(draft.fromPincode || "")) || portMeta.pincode;
+  const routeKey = `${fromPinInt}->${toPinInt}`;
+  const defaultRouteDist = ICD_ROUTE_DISTANCE_KM[routeKey] || 169;
   const fromAddr1 = (draft.portHeaderAddress || portMeta.addr1).slice(0, 120);
   const fromPlace = (draft.portPlace || portMeta.place).slice(0, 50);
 
@@ -317,9 +337,9 @@ export function buildNicBoeEwayBillJson(params: {
         actualFromStateCode: portMeta.stateCode,
         toGstin,
         toTrdName: toTrdName || "IMPORTER COMPANY",
-        toAddr1: splitAddr.addr1 || "Registered Office",
-        toAddr2: splitAddr.addr2 || "0",
-        toPlace: splitAddr.place,
+        toAddr1: (params.entityAddr1Override ?? splitAddr.addr1) || "Registered Office",
+        toAddr2: (params.entityAddr2Override ?? splitAddr.addr2) || "0",
+        toPlace: (params.entityPlaceOverride ?? splitAddr.place) || "NEW DELHI",
         toPincode: toPinInt,
         toStateCode: toState,
         actualToStateCode: toState,
@@ -331,14 +351,14 @@ export function buildNicBoeEwayBillJson(params: {
         TotNonAdvolVal: 0,
         OthValue: othValue,
         totInvValue,
-        transMode: 1,
-        transDistance: Number(params.transDistanceKm ?? draft.distanceKm) || 169,
+        transMode: Number(params.transMode) || 1,
+        transDistance: Number(params.transDistanceKm ?? draft.distanceKm) || defaultRouteDist,
         transporterName: (params.transporterName ?? "").trim(),
         transporterId: (params.transporterId ?? "").trim().toUpperCase(),
-        transDocNo: "0",
-        transDocDate: transDocDateDmy,
+        transDocNo: (params.transDocNo ?? "").trim() || "0",
+        transDocDate: params.transDocDate ? toDmyDate(params.transDocDate) : transDocDateDmy,
         vehicleNo: (params.vehicleNo ?? "").trim().toUpperCase(),
-        vehicleType: "R",
+        vehicleType: params.vehicleType || "R",
         mainHsnCode,
         itemList,
       },

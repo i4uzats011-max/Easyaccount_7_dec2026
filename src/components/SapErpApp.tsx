@@ -2500,7 +2500,7 @@ export function SapErpApp({ initialData, initialSealedVouchers }: Props) {
                     Manage Companies &amp; F11 Toggles →
                   </button>
                 </div>
-                <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5 text-xs">
+                <div className="grid grid-cols-2 sm:grid-cols-5 gap-2.5 text-xs">
                   <button
                     type="button"
                     onClick={() => openCreateInvoice("SALES")}
@@ -2540,6 +2540,16 @@ export function SapErpApp({ initialData, initialSealedVouchers }: Props) {
                       <Wallet className="h-4 w-4 text-emerald-600" /> Bank &amp; Receipt
                     </span>
                     <span className="text-[10px] text-slate-400">Contra</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setActiveTab("utilities")}
+                    className="border border-indigo-200 hover:border-[#4c3cce] bg-indigo-50/70 hover:bg-indigo-100/70 rounded-xl p-3 text-left font-semibold text-[#4c3cce] flex items-center justify-between"
+                  >
+                    <span className="flex items-center gap-2">
+                      <Wrench className="h-4 w-4 text-[#4c3cce]" /> Make BOE JSON
+                    </span>
+                    <span className="rounded bg-white px-1.5 py-0.5 text-[10px] font-mono border border-indigo-200">EWB</span>
                   </button>
                 </div>
 

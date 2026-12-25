@@ -2714,19 +2714,107 @@ export function SalesInvoiceStudio({
     if (!sameExistingItem) setInlineItemDropdownRowId(null);
   }
 
+  function applyPartyAccountingRules(opts: {
+    regType: typeof partyRegType;
+    gstin?: string;
+    country?: string;
+    stateName?: string;
+    partyNameStr?: string;
+  }) {
+    const rawCountry = (opts.country || "").trim().toLowerCase();
+    const gst = (opts.gstin || "").trim().toUpperCase();
+    const regLower = (opts.regType || "").trim().toLowerCase();
+    const pName = (opts.partyNameStr || "").trim();
+    const isForeign =
+      (rawCountry !== "" && rawCountry !== "india" && rawCountry !== "in") ||
+      regLower.includes("overseas") ||
+      regLower.includes("foreign") ||
+      (!gst && /\((?:gz|hk|cn|usa|uk|uae|ae)\)|east\s*west\s*trading|co\.?,?\s*ltd|limited\s*\(hk\)|international\s*trade|overseas/i.test(pName));
+
+    const effectiveReg: typeof partyRegType = isForeign
+      ? "Overseas"
+      : regLower.includes("sez")
+        ? "SEZ"
+        : regLower.includes("compo")
+          ? "Composition"
+          : gst.length === 15
+            ? "Regular"
+            : regLower.includes("consumer")
+              ? "Consumer"
+              : "Unregistered";
+
+    setPartyRegType(effectiveReg);
+
+    if (effectiveReg === "Overseas") {
+      setPartyGstin("");
+      setEnableImportExport(true);
+      setSupplyMode("INTER");
+      if (!isSales) {
+        setSelectedSeriesId("pur_import");
+        setShowBoeCalculator(true);
+        const impAcc = accounts.find((a) => /import\s*purchase/i.test(a.name));
+        if (impAcc) setMainLedgerId(impAcc.id);
+      } else {
+        setSelectedSeriesId("export_sez");
+        const expAcc = accounts.find((a) => /export\s*sale/i.test(a.name));
+        if (expAcc) setMainLedgerId(expAcc.id);
+      }
+      return;
+    }
+
+    // Domestic Indian Party (Registered B2B / Unregistered B2C or URD / Composition / SEZ)
+    setEnableImportExport(effectiveReg === "SEZ");
+    if (!isSales && selectedSeriesId === "pur_import") {
+      setSelectedSeriesId("pur_inv");
+      setShowBoeCalculator(false);
+    } else if (isSales && selectedSeriesId === "export_sez" && effectiveReg !== "SEZ") {
+      setSelectedSeriesId("tax_inv");
+    }
+
+    if (effectiveReg === "SEZ") {
+      setSupplyMode("INTER");
+    } else if (gst.length === 15 && ownState) {
+      setSupplyMode(gst.slice(0, 2) === ownState ? "INTRA" : "INTER");
+    } else if (opts.stateName && ownState && GST_STATE_NAMES[ownState]) {
+      const ownName = GST_STATE_NAMES[ownState].toLowerCase();
+      setSupplyMode(opts.stateName.toLowerCase().includes(ownName) ? "INTRA" : "INTER");
+    } else {
+      setSupplyMode("AUTO");
+    }
+
+    if (!isSales) {
+      const domPurAcc =
+        accounts.find((a) => /^purchase$/i.test(a.name.trim())) ||
+        accounts.find((a) => /local\s*purchase|purchase\s*gst/i.test(a.name)) ||
+        accounts.find((a) => a.account_group === "EXPENSE" && /purchase/i.test(a.name) && !/import/i.test(a.name));
+      if (domPurAcc && selectedSeriesId === "pur_import") setMainLedgerId(domPurAcc.id);
+    } else if (effectiveReg !== "SEZ") {
+      const domSaleAcc =
+        accounts.find((a) => /^sales$/i.test(a.name.trim())) ||
+        accounts.find((a) => /local\s*sales|sales\s*gst/i.test(a.name)) ||
+        accounts.find((a) => a.account_group === "REVENUE" && /sale/i.test(a.name) && !/export/i.test(a.name));
+      if (domSaleAcc && selectedSeriesId === "export_sez") setMainLedgerId(domSaleAcc.id);
+    }
+  }
+
   function selectExistingParty(p: PartyProfile, openDetailsPopup = true) {
     setSelectedPartyId(p.id);
     setPartyName(p.name);
     setPartyQuery(p.name);
-    setPartyRegType(
-      ((p.gst_registration_type || (p.gstin ? "Regular" : "Unregistered")) as typeof partyRegType)
-    );
+    const derivedReg = ((p.gst_registration_type || (p.gstin ? "Regular" : "Unregistered")) as typeof partyRegType);
     setPartyPhone(p.phone || "");
     setPartyEmail(p.email || "");
     setPartyGstin(p.gstin || "");
     setPartyPan(p.pan || (p.gstin ? p.gstin.slice(2, 12) : ""));
     setBuyerAddress(p.address || "");
     if (p.state) setBuyerState(p.state);
+    applyPartyAccountingRules({
+      regType: derivedReg,
+      gstin: p.gstin || "",
+      country: p.country_of_residence || "India",
+      stateName: p.state || "",
+      partyNameStr: p.name,
+    });
     const partyPin = normalizePincode(p.pincode || extractPincodeFromText(p.address));
     setPartyPincode(partyPin);
     if (!isSales && !dispatchFromName.trim()) {
@@ -12256,13 +12344,23 @@ export function SalesInvoiceStudio({
                     <label className="block font-semibold text-slate-600 mb-0.5">Registration Status</label>
                     <select
                       value={partyRegType}
-                      onChange={(e) => setPartyRegType(e.target.value as typeof partyRegType)}
+                      onChange={(e) => {
+                        const nextReg = e.target.value as typeof partyRegType;
+                        applyPartyAccountingRules({
+                          regType: nextReg,
+                          gstin: nextReg === "Overseas" || nextReg === "Unregistered" || nextReg === "Consumer" ? "" : partyGstin,
+                          country: nextReg === "Overseas" ? "Overseas" : "India",
+                          stateName: buyerState,
+                          partyNameStr: partyName,
+                        });
+                      }}
                       className="w-full rounded border border-slate-300 bg-white px-2 py-1.5 font-semibold text-slate-900"
                     >
-                      <option value="Regular">Regular (GST Registered)</option>
-                      <option value="Unregistered">Not Registered / Unregistered</option>
+                      <option value="Regular">Regular (GST Registered / B2B)</option>
+                      <option value="Unregistered">Unregistered / No GSTIN (B2C / URD)</option>
+                      <option value="Consumer">Consumer (GSTR-1 B2C)</option>
                       <option value="Composition">Composition Dealer</option>
-                      <option value="Overseas">Overseas / Foreign Party</option>
+                      <option value="Overseas">Overseas / Outside India (Import / Export)</option>
                       <option value="SEZ">SEZ Unit / Developer</option>
                     </select>
                   </div>
@@ -12275,6 +12373,23 @@ export function SalesInvoiceStudio({
                         setPartyGstin(v);
                         if (meta?.pan || v.length >= 12) setPartyPan(meta?.pan || v.slice(2, 12));
                         if (meta?.stateName) setBuyerState(meta.stateName);
+                        if (v.trim().length === 15) {
+                          applyPartyAccountingRules({
+                            regType: partyRegType === "SEZ" ? "SEZ" : "Regular",
+                            gstin: v.trim(),
+                            country: "India",
+                            stateName: meta?.stateName || buyerState,
+                            partyNameStr: partyName,
+                          });
+                        } else if (v.trim().length === 0 && partyRegType === "Regular") {
+                          applyPartyAccountingRules({
+                            regType: "Unregistered",
+                            gstin: "",
+                            country: "India",
+                            stateName: buyerState,
+                            partyNameStr: partyName,
+                          });
+                        }
                       }}
                       placeholder="State+PAN -> auto 1Z/2Z"
                       className="w-full rounded border border-slate-300 bg-white px-2.5 py-1.5 font-mono uppercase font-semibold text-slate-900 text-xs"
