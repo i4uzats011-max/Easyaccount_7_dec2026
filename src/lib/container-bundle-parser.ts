@@ -725,13 +725,27 @@ export function parseBoeOcrText(ocrText: string): ParsedBoePdfData {
     if (avm) totalAssessableValueInr = numVal(avm[1]);
   }
 
-  // Extract Port Header, Supplier & Importer Name + Address from BOE
-  const portHdrM =
-    text.match(/PORT\s*[:\-]\s*([A-Z0-9\s,.\-\/()]{6,110})/i) ||
-    text.match(/\b(ICD\s+[A-Z][A-Z\s,.\-\/()]{4,90})/i);
-  const portHeaderAddress = portHdrM
-    ? `PORT : ${portHdrM[1].replace(/^PORT\s*[:\-]\s*/i, "").replace(/\s+/g, " ").trim()}`
-    : undefined;
+  // Extract Port Header only when it is an actual ICD/Port location (never ICEGATE table header noise like "PORT : Nos 1 20 1 BILL OF")
+  let portHeaderAddress: string | undefined;
+  const portCandMatches = [
+    ...text.matchAll(/PORT\s*[:\-]\s*([^\r\n]{6,115})/gi),
+    ...text.matchAll(/\b(ICD\s+[A-Z][A-Z0-9\s,.\-\/()]{4,95})/gi),
+  ];
+  for (const m of portCandMatches) {
+    const cleaned = m[1].replace(/^PORT\s*[:\-]\s*/i, "").replace(/\s+/g, " ").trim();
+    if (/BILL\s+OF|HOME\s+CONSUMPTION|^Nos\b|ITEMSN|INVSNO|PACK\s+LIST|S\.\s*NO/i.test(cleaned)) {
+      continue;
+    }
+    if (
+      /\b(?:ICD|CFS|PORT|NHAVA|MUNDRA|KATHUWAS|TUGHLAKABAD|DADRI|GARHI|PIPAVAV|ALWAR|RAJASTHAN|GUJARAT|MAHARASHTRA|DELHI|MUMBAI|CHENNAI|KOLKATA)\b/i.test(
+        cleaned
+      ) &&
+      cleaned.replace(/[^A-Z]/gi, "").length >= 6
+    ) {
+      portHeaderAddress = `PORT : ${cleaned}`;
+      break;
+    }
+  }
   const portPlaceMatch = portHeaderAddress?.match(/(?:ICD|PORT)\s+([A-Z][A-Z]{2,24})/i);
   const portPlace = portPlaceMatch?.[1]?.trim();
 

@@ -272,7 +272,10 @@ export function buildNicBoeEwayBillJson(params: {
 }): NicEwayBillPayload {
   const { draft, itemNamesAndDescs } = params;
   const portKey = (draft.portCode || "INCML6").trim().toUpperCase();
-  const portMeta = ICD_PORT_DIRECTORY[portKey] || ICD_PORT_DIRECTORY.INCML6;
+  const isCustomNaPort = portKey === "NA" || portKey === "NONE";
+  const portMeta = isCustomNaPort
+    ? { code: "NA", addr1: "", place: "", pincode: 110001, stateCode: 7 }
+    : ICD_PORT_DIRECTORY[portKey] || ICD_PORT_DIRECTORY.INCML6;
 
   const toGstin = (params.userGstinOverride || draft.consigneeGstin || draft.partyGstinOrLut || "").trim().toUpperCase();
   const toTrdName = (params.entityNameOverride || draft.consigneeName || "").trim();
@@ -284,16 +287,24 @@ export function buildNicBoeEwayBillJson(params: {
   const toState = params.toStateCodeOverride || gstinToStateCodeInt(toGstin, toPinState?.stateCode ?? 7);
   const actualToState = params.actualToStateCodeOverride || toPinState?.stateCode || toState;
 
-  const fromPinStr = normalizePincode(params.fromPincodeOverride || draft.fromPincode || "");
-  const fromPinInt = Number(fromPinStr) || portMeta.pincode;
+  const fromPinStr = normalizePincode(params.fromPincodeOverride !== undefined ? params.fromPincodeOverride : draft.fromPincode || "");
+  const fromPinInt = Number(fromPinStr) || (isCustomNaPort ? toPinInt : portMeta.pincode);
   const fromPinState = indianPincodeToState(String(fromPinInt));
   const actualFromState = params.actualFromStateCodeOverride || fromPinState?.stateCode || portMeta.stateCode;
   const routeKey = `${fromPinInt}->${toPinInt}`;
   const defaultRouteDist =
     ICD_ROUTE_DISTANCE_KM[routeKey] || estimateLocalPinDistanceKm(String(fromPinInt), String(toPinInt)) || 169;
-  const fromAddr1 = (params.fromAddr1Override || draft.portHeaderAddress || portMeta.addr1).slice(0, 120);
+  const rawHdrAddr =
+    params.fromAddr1Override !== undefined ? params.fromAddr1Override : draft.portHeaderAddress || "";
+  const sanitizedHdrAddr =
+    rawHdrAddr && !/BILL\s+OF|HOME\s+CONSUMPTION|^PORT\s*:\s*Nos\b/i.test(rawHdrAddr) ? rawHdrAddr : "";
+  const fromAddr1 = (sanitizedHdrAddr || (isCustomNaPort ? "Custom Dispatch Address" : portMeta.addr1)).slice(0, 120);
   const fromAddr2 = (params.fromAddr2Override ?? "0").trim() || "0";
-  const fromPlace = (params.fromPlaceOverride || draft.portPlace || portMeta.place).slice(0, 50);
+  const fromPlace = (
+    (params.fromPlaceOverride !== undefined ? params.fromPlaceOverride : draft.portPlace) ||
+    (isCustomNaPort ? "" : portMeta.place) ||
+    "INDIA"
+  ).slice(0, 50);
 
   const lineTaxableBases = computeDefaultBoeLineTaxableAmounts(draft);
 

@@ -10,15 +10,22 @@ import {
   Download,
   FileJson,
   FileSpreadsheet,
+  FolderOpen,
+  Landmark,
   MapPin,
+  Redo2,
   RefreshCw,
+  RotateCcw,
+  Save,
   ShieldCheck,
   Sparkles,
   Truck,
+  Undo2,
   Upload,
   UserCheck,
   Wrench,
 } from "lucide-react";
+import { TdsWorkingPanel } from "./TdsWorkingPanel";
 import type { Entity, InventoryItem } from "@/db/schema";
 import type { ContainerBundleDraft } from "@/lib/container-bundle-parser";
 import type { SemanticItemMappingResult } from "@/lib/item-semantic-mapper";
@@ -62,6 +69,7 @@ interface EditableEwayRow {
 
 export interface UtilitiesPanelProps {
   publicMode?: boolean;
+  defaultTool?: "boe_eway_json" | "tds_working";
   tenantId?: string;
   entities?: Entity[];
   selectedEntityId?: string;
@@ -85,6 +93,7 @@ function fmtInr(n: number): string {
 
 export function UtilitiesPanel({
   publicMode = false,
+  defaultTool = "boe_eway_json",
   tenantId = "",
   entities = [],
   selectedEntityId = "",
@@ -99,8 +108,12 @@ export function UtilitiesPanel({
     [entities, selectedEntityId]
   );
 
-  const [activeTool, setActiveTool] = useState<"boe_eway_json">("boe_eway_json");
+  const [activeTool, setActiveTool] = useState<"boe_eway_json" | "tds_working">(defaultTool);
   const [workflowTab, setWorkflowTab] = useState<"missing" | "profiles" | "items" | "json">("missing");
+  const [lastSeedDefaultPayload, setLastSeedDefaultPayload] = useState<NicEwayBillPayload | null>(null);
+  const [historyPast, setHistoryPast] = useState<string[]>([]);
+  const [historyFuture, setHistoryFuture] = useState<string[]>([]);
+  const sessionUploadRef = useRef<HTMLInputElement | null>(null);
   const [busy, setBusy] = useState(false);
   const [distanceBusy, setDistanceBusy] = useState(false);
   const [localStatus, setLocalStatus] = useState<string | null>(null);
@@ -245,6 +258,9 @@ export function UtilitiesPanel({
 
     setDraft(parsedDraft);
     setItemMappings(mappings);
+    setLastSeedDefaultPayload(defaultPayload ?? null);
+    setHistoryPast([]);
+    setHistoryFuture([]);
     setTaxManuallyEdited(false);
 
     setDocNo(parsedDraft.boeOrShippingBillNo || parsedDraft.invoiceNo || "");
@@ -411,9 +427,159 @@ export function UtilitiesPanel({
     );
   }
 
+  function captureSnapshotJson(): string {
+    return JSON.stringify({
+      draft,
+      itemMappings,
+      rows,
+      transType,
+      shipSameAsReg,
+      portCode,
+      fromAddr1,
+      fromAddr2,
+      fromPlace,
+      fromPincode,
+      actualFromStateCode,
+      supplierName,
+      userGstin,
+      consigneeName,
+      regAddr1,
+      regAddr2,
+      regPlace,
+      regPincode,
+      toStateCode,
+      consigneeAddr1,
+      consigneeAddr2,
+      consigneePlace,
+      consigneePincode,
+      actualToStateCode,
+      transDistanceKm,
+      transporterId,
+      transporterName,
+      vehicleNo,
+      transDocNo,
+      transDocDateIso,
+    });
+  }
+
+  function restoreSnapshotJson(raw: string) {
+    const s = JSON.parse(raw);
+    if (s.draft !== undefined) setDraft(s.draft);
+    if (s.itemMappings !== undefined) setItemMappings(s.itemMappings);
+    if (s.rows !== undefined) setRows(s.rows);
+    if (s.transType) setTransType(s.transType);
+    if (typeof s.shipSameAsReg === "boolean") setShipSameAsReg(s.shipSameAsReg);
+    if (s.portCode !== undefined) setPortCode(s.portCode);
+    if (s.fromAddr1 !== undefined) setFromAddr1(s.fromAddr1);
+    if (s.fromAddr2 !== undefined) setFromAddr2(s.fromAddr2);
+    if (s.fromPlace !== undefined) setFromPlace(s.fromPlace);
+    if (s.fromPincode !== undefined) setFromPincode(s.fromPincode);
+    if (s.actualFromStateCode) setActualFromStateCode(s.actualFromStateCode);
+    if (s.supplierName !== undefined) setSupplierName(s.supplierName);
+    if (s.userGstin !== undefined) setUserGstin(s.userGstin);
+    if (s.consigneeName !== undefined) setConsigneeName(s.consigneeName);
+    if (s.regAddr1 !== undefined) setRegAddr1(s.regAddr1);
+    if (s.regAddr2 !== undefined) setRegAddr2(s.regAddr2);
+    if (s.regPlace !== undefined) setRegPlace(s.regPlace);
+    if (s.regPincode !== undefined) setRegPincode(s.regPincode);
+    if (s.toStateCode) setToStateCode(s.toStateCode);
+    if (s.consigneeAddr1 !== undefined) setConsigneeAddr1(s.consigneeAddr1);
+    if (s.consigneeAddr2 !== undefined) setConsigneeAddr2(s.consigneeAddr2);
+    if (s.consigneePlace !== undefined) setConsigneePlace(s.consigneePlace);
+    if (s.consigneePincode !== undefined) setConsigneePincode(s.consigneePincode);
+    if (s.actualToStateCode) setActualToStateCode(s.actualToStateCode);
+    if (s.transDistanceKm !== undefined) setTransDistanceKm(s.transDistanceKm);
+    if (s.transporterId !== undefined) setTransporterId(s.transporterId);
+    if (s.transporterName !== undefined) setTransporterName(s.transporterName);
+    if (s.vehicleNo !== undefined) setVehicleNo(s.vehicleNo);
+    if (s.transDocNo !== undefined) setTransDocNo(s.transDocNo);
+    if (s.transDocDateIso !== undefined) setTransDocDateIso(s.transDocDateIso);
+  }
+
+  function pushEditSnapshot() {
+    setHistoryPast((p) => [...p.slice(-14), captureSnapshotJson()]);
+    setHistoryFuture([]);
+  }
+
+  function handleUndoEdit() {
+    if (historyPast.length === 0) return;
+    const prevRaw = historyPast[historyPast.length - 1];
+    setHistoryFuture((f) => [...f, captureSnapshotJson()]);
+    setHistoryPast((p) => p.slice(0, -1));
+    restoreSnapshotJson(prevRaw);
+    notifyOk("Reverted previous E-Way edit ✓");
+  }
+
+  function handleRedoEdit() {
+    if (historyFuture.length === 0) return;
+    const nextRaw = historyFuture[historyFuture.length - 1];
+    setHistoryPast((p) => [...p, captureSnapshotJson()]);
+    setHistoryFuture((f) => f.slice(0, -1));
+    restoreSnapshotJson(nextRaw);
+    notifyOk("Restored forward E-Way edit ✓");
+  }
+
+  function handleResetToExtractedDefaults() {
+    if (!draft) return;
+    pushEditSnapshot();
+    seedFromParsedBundle(draft, itemMappings, lastSeedDefaultPayload ?? undefined);
+    notifyOk("Restored clean extracted BOE values ✓");
+  }
+
+  function handleClearAllWorkspace() {
+    pushEditSnapshot();
+    setDraft(null);
+    setRows([]);
+    setFilesSummary([]);
+    setMissingSignals([]);
+    setUploadedFiles([]);
+    setRoutePlaceInfo(null);
+    notifyOk("Cleared BOE workspace — ready for fresh upload (zero server data kept) ✓");
+  }
+
+  function handleDownloadBoeSession() {
+    const data = JSON.stringify({ schema: "EASYACCOUNT_BOE_SESSION_V1", state: JSON.parse(captureSnapshotJson()) }, null, 2);
+    const blob = new Blob([data], { type: "application/json;charset=utf-8" });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = `BOE_WORK_SESSION_${(docNo || "DRAFT").replace(/[^A-Za-z0-9_-]/g, "_")}.json`;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    URL.revokeObjectURL(url);
+    notifyOk("Downloaded work session locally (.json) — re-upload anytime to resume without storing on server ✓");
+  }
+
+  async function handleResumeBoeSession(fileList: FileList | null) {
+    const f = fileList?.[0];
+    if (!f) return;
+    try {
+      const parsed = JSON.parse(await f.text()) as { schema?: string; state?: unknown };
+      if (parsed.schema !== "EASYACCOUNT_BOE_SESSION_V1" || !parsed.state) {
+        throw new Error("Invalid BOE session JSON file.");
+      }
+      pushEditSnapshot();
+      restoreSnapshotJson(JSON.stringify(parsed.state));
+      notifyOk(`Resumed BOE work session from "${f.name}" ✓`);
+    } catch (err) {
+      notifyErr(err instanceof Error ? err.message : "Could not load session file");
+    }
+  }
+
   function handlePortPresetChange(nextPort: string) {
+    pushEditSnapshot();
     const pk = nextPort.trim().toUpperCase();
     setPortCode(pk);
+    if (pk === "NA") {
+      setFromAddr1("");
+      setFromAddr2("");
+      setFromPlace("");
+      setFromPincode("");
+      setRoutePlaceInfo(null);
+      notifyOk("Port set to N/A — enter your custom Dispatch From address, place & PIN cleanly ✓");
+      return;
+    }
     const meta = ICD_PORT_DIRECTORY[pk];
     if (meta) {
       setFromAddr1(meta.addr1);
@@ -942,19 +1108,96 @@ export function UtilitiesPanel({
       )}
 
       {/* Tool Selector Strip */}
-      <div className="flex flex-wrap items-center gap-2">
-        <button
-          type="button"
-          onClick={() => setActiveTool("boe_eway_json")}
-          className={`inline-flex items-center gap-2 rounded-xl px-4 py-2 text-xs font-bold transition shadow-sm ${
-            activeTool === "boe_eway_json"
-              ? "bg-[#4c3cce] text-white"
-              : "bg-white border border-slate-200 text-slate-700 hover:bg-slate-50"
-          }`}
-        >
-          <FileJson className="h-4 w-4" />
-          1. Make Your JSON (For Bill of Entry → E-Way Bill)
-        </button>
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            onClick={() => setActiveTool("boe_eway_json")}
+            className={`inline-flex items-center gap-2 rounded-xl px-4 py-2 text-xs font-bold transition shadow-sm ${
+              activeTool === "boe_eway_json"
+                ? "bg-[#4c3cce] text-white"
+                : "bg-white border border-slate-200 text-slate-700 hover:bg-slate-50"
+            }`}
+          >
+            <FileJson className="h-4 w-4" />
+            1. Make Your JSON (For Bill of Entry → E-Way Bill)
+          </button>
+          <button
+            type="button"
+            onClick={() => setActiveTool("tds_working")}
+            className={`inline-flex items-center gap-2 rounded-xl px-4 py-2 text-xs font-bold transition shadow-sm ${
+              activeTool === "tds_working"
+                ? "bg-emerald-600 text-white"
+                : "bg-white border border-slate-200 text-slate-700 hover:bg-slate-50"
+            }`}
+          >
+            <Landmark className="h-4 w-4" />
+            2. TDS Working (Challan 281, CSI &amp; FVU/RPU)
+          </button>
+        </div>
+
+        {activeTool === "boe_eway_json" && (
+          <div className="flex flex-wrap items-center gap-1.5 text-xs">
+            <button
+              type="button"
+              disabled={historyPast.length === 0}
+              onClick={handleUndoEdit}
+              className="inline-flex items-center gap-1 rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-40"
+            >
+              <Undo2 className="h-3.5 w-3.5" /> Undo
+            </button>
+            <button
+              type="button"
+              disabled={historyFuture.length === 0}
+              onClick={handleRedoEdit}
+              className="inline-flex items-center gap-1 rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-40"
+            >
+              <Redo2 className="h-3.5 w-3.5" /> Redo
+            </button>
+            {draft && (
+              <>
+                <button
+                  type="button"
+                  onClick={handleResetToExtractedDefaults}
+                  className="inline-flex items-center gap-1 rounded-lg border border-indigo-200 bg-indigo-50 px-2.5 py-1.5 font-bold text-[#4c3cce] hover:bg-indigo-100"
+                >
+                  <RefreshCw className="h-3.5 w-3.5" /> Restore BOE
+                </button>
+                <button
+                  type="button"
+                  onClick={handleDownloadBoeSession}
+                  className="inline-flex items-center gap-1 rounded-lg border border-emerald-200 bg-emerald-50 px-2.5 py-1.5 font-bold text-emerald-800 hover:bg-emerald-100"
+                  title="Download your edits locally without storing on server"
+                >
+                  <Save className="h-3.5 w-3.5" /> Save Work
+                </button>
+              </>
+            )}
+            <input
+              ref={sessionUploadRef}
+              type="file"
+              accept=".json"
+              onChange={(e) => void handleResumeBoeSession(e.target.files)}
+              className="hidden"
+            />
+            <button
+              type="button"
+              onClick={() => sessionUploadRef.current?.click()}
+              className="inline-flex items-center gap-1 rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 font-semibold text-slate-700 hover:bg-slate-50"
+            >
+              <FolderOpen className="h-3.5 w-3.5" /> Resume
+            </button>
+            {draft && (
+              <button
+                type="button"
+                onClick={handleClearAllWorkspace}
+                className="inline-flex items-center gap-1 rounded-lg border border-rose-200 bg-rose-50 px-2.5 py-1.5 font-bold text-rose-700 hover:bg-rose-100"
+              >
+                <RotateCcw className="h-3.5 w-3.5" /> Clear All
+              </button>
+            )}
+          </div>
+        )}
       </div>
 
       {activeTool === "boe_eway_json" && (
@@ -1427,6 +1670,7 @@ export function UtilitiesPanel({
                             onChange={(e) => handlePortPresetChange(e.target.value)}
                             className="w-full rounded-lg border border-slate-300 px-2 py-1.5 font-mono font-bold"
                           >
+                            <option value="NA">N/A (Clear / Custom Dispatch)</option>
                             {Object.keys(ICD_PORT_DIRECTORY).map((pk) => (
                               <option key={pk} value={pk}>
                                 {pk} ({ICD_PORT_DIRECTORY[pk].place})
@@ -1996,6 +2240,15 @@ export function UtilitiesPanel({
             </>
           )}
         </div>
+      )}
+      {activeTool === "tds_working" && (
+        <TdsWorkingPanel
+          publicMode={publicMode}
+          defaultTan={currentEntity?.tan_number || ""}
+          defaultName={currentEntity?.name || ""}
+          onStatus={onStatus}
+          onError={onError}
+        />
       )}
     </div>
   );

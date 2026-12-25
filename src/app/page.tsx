@@ -37,10 +37,10 @@ async function AuthenticatedWorkspace({
                 FinLedger EasyAccount Enterprise Cloud • Public GST &amp; Customs Utilities
               </div>
               <a
-                href="#public-boe-json"
+                href="#public-utilities"
                 className="inline-flex items-center gap-1.5 rounded-full border border-indigo-400/40 bg-indigo-500/20 px-3.5 py-1 text-xs font-bold text-indigo-200 hover:bg-indigo-500/30"
               >
-                <FileJson className="h-3.5 w-3.5" /> Public Utility: Make BOE E-Way JSON
+                <FileJson className="h-3.5 w-3.5" /> Free Public Utilities: BOE JSON &amp; TDS Working
               </a>
             </div>
             <h1 className="text-3xl font-bold tracking-tight text-white">
@@ -87,7 +87,13 @@ async function AuthenticatedWorkspace({
                 href="/utilities/boe-json"
                 className="inline-flex items-center gap-2 rounded-lg border border-indigo-400/50 bg-indigo-500/20 px-4 py-2.5 text-sm font-semibold text-indigo-200 hover:bg-indigo-500/30"
               >
-                <FileJson className="h-4 w-4" /> Standalone BOE JSON Tool
+                <FileJson className="h-4 w-4" /> BOE E-Way JSON Tool
+              </Link>
+              <Link
+                href="/utilities/tds-working"
+                className="inline-flex items-center gap-2 rounded-lg border border-emerald-400/50 bg-emerald-500/20 px-4 py-2.5 text-sm font-semibold text-emerald-200 hover:bg-emerald-500/30"
+              >
+                TDS Working (CSI &amp; FVU)
               </Link>
               <Link
                 href="/developer"

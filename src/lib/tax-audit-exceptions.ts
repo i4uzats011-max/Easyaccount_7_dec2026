@@ -80,25 +80,57 @@ function looksLikeCashVoucher(v: Voucher): boolean {
   return /\b(cash|petty cash|by cash|cash paid|cash receipt|cash a\/c)\b/.test(text);
 }
 
-function inferTdsRule(v: Voucher): { section: string; ratePct: number; threshold: number; reason: string } | null {
+function inferTdsRule(v: Voucher): { section: string; ita2025: string; ratePct: number; threshold: number; reason: string } | null {
   const amt = Number(v.taxable_amount || v.total_amount || 0);
   if (amt <= 0 || Number(v.tds_amount || 0) > 0) return null;
   const text = `${v.narration || ""} ${v.party_name || ""} ${v.voucher_sub_type || ""}`.toLowerCase();
+  const is2025Act = String(v.posting_date || "") >= "2026-04-01";
 
-  if (/\b(rent|lease)\b/.test(text) && amt >= 240000) {
-    return { section: "Sec 194I", ratePct: 10, threshold: 240000, reason: "Rent >= ₹2,40,000 without TDS u/s 194I (10%)" };
+  if (/\b(rent|lease)\b/.test(text) && amt >= 50000) {
+    return {
+      section: "Sec 194I",
+      ita2025: "Sec 393(1) Sl. 2(ii)",
+      ratePct: 10,
+      threshold: 50000,
+      reason: `${is2025Act ? "ITA 2025 Sec 393(1) / 194I" : "Sec 194I"}: Rent >= ₹50,000/mo without TDS (10% / 2%)`,
+    };
   }
-  if (/\b(consulting|professional|audit|legal|advocate|architect|technical|software|ca fees)\b/.test(text) && amt >= 30000) {
-    return { section: "Sec 194J", ratePct: 10, threshold: 30000, reason: "Professional/Technical fee >= ₹30,000 without TDS u/s 194J (10%/2%)" };
+  if (/\b(consulting|professional|audit|legal|advocate|architect|technical|software|ca fees)\b/.test(text) && amt >= 50000) {
+    return {
+      section: "Sec 194J",
+      ita2025: "Sec 393(1) Sl. 6(iii)",
+      ratePct: 10,
+      threshold: 50000,
+      reason: `${is2025Act ? "ITA 2025 Sec 393(1) / 194J" : "Sec 194J"}: Professional/Technical fee >= ₹50,000 without TDS (10%/2%)`,
+    };
   }
-  if (/\b(commission|brokerage|incentive)\b/.test(text) && amt >= 15000) {
-    return { section: "Sec 194H", ratePct: 5, threshold: 15000, reason: "Commission/Brokerage >= ₹15,000 without TDS u/s 194H (5%)" };
+  if (/\b(commission|brokerage|incentive)\b/.test(text) && amt >= 20000) {
+    const hRate = String(v.posting_date || "") >= "2024-10-01" ? 2 : 5;
+    return {
+      section: "Sec 194H",
+      ita2025: "Sec 393(1) Sl. 1(ii)",
+      ratePct: hRate,
+      threshold: 20000,
+      reason: `${is2025Act ? "ITA 2025 Sec 393(1) / 194H" : "Sec 194H"}: Commission/Brokerage >= ₹20,000 without TDS (${hRate}%)`,
+    };
   }
   if (/\b(contractor|freight|cha\b|clearing|forwarding|transportation|transport|job work|labour|catering|subcontract)\b/.test(text) && amt >= 30000) {
-    return { section: "Sec 194C", ratePct: 2, threshold: 30000, reason: "Contractual/GTA/CHA freight >= ₹30,000 without TDS u/s 194C (1%/2%)" };
+    return {
+      section: "Sec 194C",
+      ita2025: "Sec 393(1) Sl. 6(i)",
+      ratePct: 2,
+      threshold: 30000,
+      reason: `${is2025Act ? "ITA 2025 Sec 393(1) / 194C" : "Sec 194C"}: Contractual/GTA/CHA freight >= ₹30,000 without TDS (1%/2%)`,
+    };
   }
   if (v.voucher_type === "PURCHASE" && amt >= 5000000 && !v.is_import) {
-    return { section: "Sec 194Q", ratePct: 0.1, threshold: 5000000, reason: "Single-invoice Goods Purchase >= ₹50L without 0.1% TDS u/s 194Q review" };
+    return {
+      section: "Sec 194Q",
+      ita2025: "Sec 393(1) Goods",
+      ratePct: 0.1,
+      threshold: 5000000,
+      reason: `${is2025Act ? "ITA 2025 Sec 393(1) / 194Q" : "Sec 194Q"}: Goods Purchase >= ₹50L without 0.1% TDS review`,
+    };
   }
   return null;
 }
@@ -162,11 +194,12 @@ export function evaluateStatutoryTaxAnd180DayExceptions(input: {
 
     // ---------------- 1. INCOME TAX LAW EXCEPTIONS ----------------
     if (isCash && (v.voucher_type === "PURCHASE" || v.voucher_type === "EXPENSE" || v.voucher_type === "PAYMENT") && totalAmt > 10000) {
+      const is2025Act = String(v.posting_date || "") >= "2026-04-01";
       incomeTaxAll.push({
         id: `it-40a3-${v.id}`,
         category: "INCOME_TAX",
         severity: "CRITICAL",
-        section: "Sec 40A(3) IT Act",
+        section: is2025Act ? "Sec 36(4) ITA 2025 [40A(3)]" : "Sec 40A(3) IT Act",
         voucherNumber: v.voucher_number,
         postingDate: v.posting_date,
         partyName: pName,
@@ -201,7 +234,7 @@ export function evaluateStatutoryTaxAnd180DayExceptions(input: {
           id: `it-tds-${v.id}`,
           category: "INCOME_TAX",
           severity: "HIGH",
-          section: `${tdsRule.section} IT Act`,
+          section: `${String(v.posting_date || "") >= "2026-04-01" ? tdsRule.ita2025 : tdsRule.section} IT Act`,
           voucherNumber: v.voucher_number,
           postingDate: v.posting_date,
           partyName: pName,

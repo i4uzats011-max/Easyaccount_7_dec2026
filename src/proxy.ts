@@ -12,7 +12,9 @@ const baseMiddleware = auth.middleware({
     "/developer",
     "/api/developer/portal",
     "/utilities/boe-json",
+    "/utilities/tds-working",
     "/api/public/boe-eway-json",
+    "/api/public/tds-working",
     "/api/gst/distance",
   ],
 });

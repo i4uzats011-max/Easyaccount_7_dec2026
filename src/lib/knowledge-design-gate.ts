@@ -105,6 +105,10 @@ export function evaluateKnowledgeAndDesignGate(projectRoot = process.cwd()): Kno
   const utilitiesPanelSrc = readRel(projectRoot, "src/components/UtilitiesPanel.tsx");
   const errorPageSrc = readRel(projectRoot, "src/app/error.tsx");
   const publicEwayApiSrc = readRel(projectRoot, "src/app/api/public/boe-eway-json/route.ts");
+  const tdsEngineSrc = readRel(projectRoot, "src/lib/tds-working-engine.ts");
+  const publicTdsApiSrc = readRel(projectRoot, "src/app/api/public/tds-working/route.ts");
+  const tdsPanelSrc = readRel(projectRoot, "src/components/TdsWorkingPanel.tsx");
+  const tdsPageSrc = readRel(projectRoot, "src/app/utilities/tds-working/page.tsx");
   const homePageSrc = readRel(projectRoot, "src/app/page.tsx");
   const pdfOcrSrc = readRel(projectRoot, "src/lib/pdf-ocr-extractor.ts");
   const proxySrc = readRel(projectRoot, "src/proxy.ts");
@@ -760,6 +764,19 @@ export function evaluateKnowledgeAndDesignGate(projectRoot = process.cwd()): Kno
       hasAll(sapAppSrc, [/utilities/, /UtilitiesPanel/, /5\. UTILITIES/, /Make BOE JSON/]) &&
       hasAll(errorPageSrc, [/ChunkLoadError|Cannot access .* before initialization/, /Hard Reload Latest Version/]),
     detail: "Homepage + Utilities tab convert BOE+Invoice+Packing List into official NIC v1.0.0621 JSON with Missing-Info fill tab, separate productName/productDesc, auto-configured party GSTR-1/Import rules, and deployment chunk-error recovery.",
+  });
+  pushCycle({
+    code: "TDS-PUBLIC-UTILITY-66",
+    pillar: "DOMAINS",
+    title: "Stateless Public TDS Working (Income-tax Act 2025 Sec 393/397/399, Challan 281, CSI & NSDL RPU/FVU)",
+    targetFile: "src/components/TdsWorkingPanel.tsx",
+    ok:
+      hasAll(tdsEngineSrc, [/evaluateTdsWorkingWorkspace/, /parseCsiFileText/, /TDS_SECTION_RULES/, /Sec 393\(1\)/, /Sec 397\(2\)/, /1\^FH\^NS1\^R/]) &&
+      hasAll(publicTdsApiSrc, [/evaluateTdsWorkingWorkspace/, /stateless:\s*true/]) &&
+      hasAll(tdsPanelSrc, [/TdsWorkingPanel/, /Challan 281/, /\.CSI/i, /Download RPU Challan Sheet/]) &&
+      hasAll(tdsPageSrc, [/TdsWorkingPanel/, /publicMode/]) &&
+      hasAll(proxySrc, [/\/utilities\/tds-working/, /\/api\/public\/tds-working/]),
+    detail: "Provides zero-storage public & signed-in TDS Working with Excel import, Income-tax Act 2025 section audit, Challan 281 guidance, CSI matching, and FVU/RPU pre-filled exports.",
   });
 
   const passCount = checks.filter((c) => c.status === "PASS").length;

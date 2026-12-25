@@ -99,15 +99,28 @@ export const ENTERPRISE_KNOWLEDGE_BASE: DomainKnowledgeRule[] = [
   {
     id: "IT-02",
     domain: "INCOME_TAX",
-    title: "TDS Sections (194C/J/I/H/Q/A) & MSME Sec 43B(h) 45-Day Payment",
-    statutoryRef: "Income Tax Act Ch XVII-B & Sec 43B(h) / MSMED Act",
-    whenApplies: "Contractor/Freight (>=30k), Professional (>=30k), Rent (>=2.4L), Commission (>=15k), Goods (>50L u/s 194Q), and Micro/Small suppliers > 45 days.",
+    title: "TDS Sections (ITA 2025 Sec 393/394/397/399 | 1961: 194C/J/I/H/Q/T) & MSME Sec 37(2)(g)/43B(h)",
+    statutoryRef: "Income-tax Act, 2025 (Sec 392-399, Sec 427, Sec 37(2)(g)) w.e.f. 01-Apr-2026 & Act 1961",
+    whenApplies: "Contractor (>=30k/1L: 1%/2%), Professional/Tech (>=50k: 10%/2%), Rent (>=50k/mo: 10%/2%), Commission (>=20k: 2%), Partner (>=20k u/s 194T: 10%), Goods (>50L: 0.1%), and Micro/Small MSME > 45 days.",
     doThis:
-      "Deduct TDS at time of credit or payment (whichever is earlier), deposit Challan 281 by 7th of next month; settle Udyam Micro/Small vendors within 45 days.",
+      "Deduct TDS at time of credit or payment (whichever is earlier), deposit via Challan 281 by 7th of next month (30-Apr for March); settle Udyam Micro/Small vendors within 45 days.",
     avoidMistake:
-      "Missing TDS causes 30% disallowance u/s 40(a)(ia); unpaid MSME bills at 31-Mar trigger 100% disallowance until paid (Form 3CD Clause 22).",
+      "Missing TDS or invalid PAN triggers 20% Sec 397(2) [206AA] rate, 30% disallowance, and 1%/1.5% pm interest u/s 399 [201(1A)]; unpaid MSME bills disallow 100% until paid.",
     journalHint: "Dr Expense (Gross) | Cr Vendor (Net Payable) | Cr TDS Payable (Section Code).",
-    keywords: ["tds", "194c", "194j", "194i", "194h", "194q", "194a", "43b", "msme", "udyam", "challan", "3cd"],
+    keywords: ["tds", "194c", "194j", "194i", "194h", "194q", "194t", "393", "394", "397", "399", "427", "43b", "msme", "udyam", "challan", "3cd", "2025"],
+  },
+  {
+    id: "IT-03",
+    domain: "INCOME_TAX",
+    title: "Income-tax Act, 2025 ('Tax Year' 2026-27 Transition & Section Consolidation)",
+    statutoryRef: "Income-tax Act, 2025 (Effective 01-Apr-2026 replacing Act 1961)",
+    whenApplies: "All transactions dated on or after 01-Apr-2026 ('Tax Year' concept replacing PY/AY).",
+    doThis:
+      "Map Cash > Rs 10k to Sec 36(4) [40A(3)], MSME 45-day rule to Sec 37(2)(g) [43B(h)], Resident TDS to Sec 393(1) tables, Non-Resident TDS to Sec 393(2), TCS to Sec 394, No-PAN 20% to Sec 397(2), Interest to Sec 399, Late Fee Rs 200/day to Sec 427.",
+    avoidMistake:
+      "Do not mix Tax Year >= 2026-27 filings with outdated pre-2024 194H 5% rate or old Rs 30k 194J / Rs 2.4L 194I thresholds.",
+    journalHint: "Challan 281 Tax Head 0020 (Co)/0021 (Non-Co) + Nature Code (94C/94J/94I/94H/94Q/94T) -> Reconcile CSI -> Export RPU / FVU.",
+    keywords: ["income tax act 2025", "tax year", "393", "397", "399", "427", "36(4)", "37(2)(g)", "form 140", "csi", "rpu", "fvu"],
   },
   // 4. FOREX & FOREIGN EXCHANGE
   {
