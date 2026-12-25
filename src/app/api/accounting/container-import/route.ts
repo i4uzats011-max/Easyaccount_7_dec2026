@@ -214,7 +214,7 @@ export async function POST(request: Request) {
 
   if (tenantId && entityId) {
     try {
-      const access = await ensureTenantAccess(user.id, tenantId);
+      const access = await ensureTenantAccess(tenantId, user.id, user.email);
       if (access) {
         const [ent] = await db
           .select({ feature_flags: entities.feature_flags })

@@ -461,7 +461,7 @@ function resolveTallyImportLedgers(
     accounts.find((a) => /^fine$/i.test(a.name.trim()) || /custom fine/i.test(a.sub_group || ""))
       ?.id || fallbackDutyId;
   const dutyPayableAccId =
-    byName(/DUTY\s*PAYABLE|ICE\s*GATE\s*CUSTOM\s*DUTY/i)?.id || fallbackDutyId;
+    (byName(/^DUTY\s*PAYABLE$/i) || byName(/DUTY\s*PAYABLE/i) || byName(/ICE\s*GATE\s*CUSTOM\s*DUTY/i))?.id || fallbackDutyId;
 
   const findInputIgstId = (rate: number) => {
     const exactRate = Math.round(rate);
@@ -3223,12 +3223,12 @@ export function SalesInvoiceStudio({
       ...(uploadFiles ? Array.from(uploadFiles) : []),
       ...(overrideFiles ?? containerStagedFiles),
     ];
-    if (combinedFiles.length > 0 && attachDestination !== "SHARE_URL") {
+    if (combinedFiles.length > 0 && (overrideFiles?.length || attachDestination !== "SHARE_URL")) {
       const fd = new FormData();
       fd.set("tenantId", tenantId);
       fd.set("entityId", currentEntity.id);
       fd.set("voucherId", voucherId);
-      fd.set("provider", attachDestination);
+      fd.set("provider", attachDestination === "SHARE_URL" ? "VPS_SERVER" : attachDestination);
       combinedFiles.forEach((f) => fd.append("files", f));
       const res = await fetch("/api/byos/attach", { method: "POST", body: fd });
       if (!res.ok) {
