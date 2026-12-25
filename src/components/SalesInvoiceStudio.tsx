@@ -4187,7 +4187,7 @@ export function SalesInvoiceStudio({
       if (!container) return;
       const focusables = Array.from(
         container.querySelectorAll<HTMLElement>(
-          "input:not([disabled]):not([type='hidden']):not([tabindex='-1']), select:not([disabled]):not([tabindex='-1']), textarea:not([disabled]):not([tabindex='-1']), button[data-tally-accept='true']:not([disabled])"
+          "input:not([disabled]):not([type='hidden']):not([type='checkbox']):not([type='radio']):not([tabindex='-1']), select:not([disabled]):not([tabindex='-1']), textarea:not([disabled]):not([tabindex='-1']), button[data-tally-accept='true']:not([disabled])"
         )
       ).filter((el) => el.offsetParent !== null);
       const idx = focusables.indexOf(target);
@@ -6310,6 +6310,7 @@ export function SalesInvoiceStudio({
                           >
                             <input
                               type="checkbox"
+                              tabIndex={-1}
                               checked={Boolean(r.showExtraDesc)}
                               onChange={(e) => updateRow(r.id, { showExtraDesc: e.target.checked })}
                               className="accent-[#4c3cce]"
