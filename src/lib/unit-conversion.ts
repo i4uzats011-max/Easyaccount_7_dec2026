@@ -16,9 +16,11 @@ export interface UnitFamilyDef {
 const UNIT_ALIASES: Record<string, string> = {
   PC: "PCS",
   PCS: "PCS",
+  PCS_: "PCS",
   PIECE: "PCS",
   PIECES: "PCS",
   NO: "NOS",
+  "NO.": "NOS",
   NOS: "NOS",
   UNIT: "PCS",
   UNT: "PCS",
@@ -71,6 +73,7 @@ const UNIT_ALIASES: Record<string, string> = {
   CARTONS: "CTN",
   BAG: "BAG",
   BAGS: "BAG",
+  PAC: "PKT",
   PKT: "PKT",
   PACK: "PKT",
   SET: "SET",
@@ -250,6 +253,40 @@ export function computeHistoricalAvgAltRatio(
     totalPrimary: Number(sumPrimary.toFixed(4)),
     totalAlt: Number(sumAlt.toFixed(4)),
   };
+}
+
+export function convertQtyToBaseUnit(opts: {
+  qty: number;
+  fromUnit: string;
+  baseUnit: string;
+  configuredRatio?: number | null;
+  historicalAvgBasePerFrom?: number | null;
+}): { baseQty: number; factorUsed: number; mode: "EXACT_FAMILY" | "CONFIGURED_RATIO" | "HISTORICAL_AVG" | "IDENTITY" } {
+  const fromNorm = normalizeUnitSymbol(opts.fromUnit);
+  const baseNorm = normalizeUnitSymbol(opts.baseUnit);
+  const q = Number(opts.qty || 0);
+  if (!fromNorm || !baseNorm || fromNorm === baseNorm) {
+    return { baseQty: q, factorUsed: 1, mode: "IDENTITY" };
+  }
+  const stdFactor = getStandardUnitConversionFactor(fromNorm, baseNorm);
+  if (stdFactor !== null && stdFactor > 0) {
+    return { baseQty: Number((q * stdFactor).toFixed(4)), factorUsed: stdFactor, mode: "EXACT_FAMILY" };
+  }
+  if (opts.configuredRatio && opts.configuredRatio > 0) {
+    return {
+      baseQty: Number((q * opts.configuredRatio).toFixed(4)),
+      factorUsed: opts.configuredRatio,
+      mode: "CONFIGURED_RATIO",
+    };
+  }
+  if (opts.historicalAvgBasePerFrom && opts.historicalAvgBasePerFrom > 0) {
+    return {
+      baseQty: Number((q * opts.historicalAvgBasePerFrom).toFixed(4)),
+      factorUsed: opts.historicalAvgBasePerFrom,
+      mode: "HISTORICAL_AVG",
+    };
+  }
+  return { baseQty: q, factorUsed: 1, mode: "IDENTITY" };
 }
 
 export function resolveProportionateAltQty(opts: {

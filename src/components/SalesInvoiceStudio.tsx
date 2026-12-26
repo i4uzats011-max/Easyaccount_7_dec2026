@@ -617,6 +617,7 @@ interface VoucherInventoryLineInput {
   rate_unit_code?: string;
   discount_pct?: string | number;
   taxable_amount?: string | number;
+  assessable_value?: string | number | null;
   forex_amount?: string | number;
   currency_code?: string;
   exchange_rate?: string | number;
@@ -644,6 +645,7 @@ interface SalesInvoiceStudioProps {
     credit: string;
     item_description: string | null;
     description: string;
+    currency_code?: string | null;
   }>;
   allInventoryLines?: VoucherInventoryLineInput[];
   lastPostedVoucher: Voucher | null;
@@ -658,6 +660,7 @@ interface SalesInvoiceStudioProps {
     is_rcm: boolean;
     item_description: string | null;
     description: string;
+    currency_code?: string | null;
   }>;
   alteringInventoryLines?: VoucherInventoryLineInput[];
   onCancelAlter?: () => void;
@@ -1913,6 +1916,10 @@ export function SalesInvoiceStudio({
       );
       const partyLower = (alteringVoucher.party_name || "").trim().toLowerCase();
       const restoredCharges: AdditionalLedgerRow[] = [];
+      let altBcdSum = 0;
+      let altSwsSum = 0;
+      let altIgstSum = 0;
+      let altDutyPayableSum = 0;
       for (let cIdx = 0; cIdx < alteringLines.length; cIdx++) {
         const jl = alteringLines[cIdx];
         const acc = accounts.find((a) => a.id === jl.account_id);
@@ -1921,13 +1928,32 @@ export function SalesInvoiceStudio({
         if (!accName) continue;
         if (partyLower && descLower === partyLower) continue;
         if (itemLedgerIds.has(jl.account_id) && /purchase|sales|import|export/i.test(accName)) continue;
-        if (/\b(cgst|sgst|igst|utgst|cess|round\s*off)\b/i.test(accName)) continue;
         const dr = Number(jl.debit || 0);
         const cr = Number(jl.credit || 0);
         const amtInr = Math.max(dr, cr);
         if (amtInr <= 0) continue;
+        if (alterImpExp && !isSales) {
+          if (/\bbcd\b|basic\s*custom/i.test(accName)) {
+            altBcdSum += dr > 0 ? dr : amtInr;
+            continue;
+          }
+          if (/\bsws\b|social\s*welfare/i.test(accName)) {
+            altSwsSum += dr > 0 ? dr : amtInr;
+            continue;
+          }
+          if (/duty\s*payable|custom\s*duty\s*payable/i.test(accName)) {
+            altDutyPayableSum += cr > 0 ? cr : amtInr;
+            continue;
+          }
+          if (/\bigst\b/i.test(accName)) {
+            altIgstSum += dr > 0 ? dr : amtInr;
+            continue;
+          }
+        }
+        if (/\b(cgst|sgst|igst|utgst|cess|round\s*off)\b/i.test(accName)) continue;
         const isCharge = isSales ? cr > 0 : dr > 0;
-        const amtDisplay = alterIsForeign && alterFx > 1 ? Number((amtInr / alterFx).toFixed(2)) : amtInr;
+        const jlCurr = (jl.currency_code || "INR").trim().toUpperCase();
+        const amtDisplay = alterIsForeign && alterFx > 1 && jlCurr !== "INR" ? Number((amtInr / alterFx).toFixed(2)) : amtInr;
         restoredCharges.push({
           id: `alt_chg_${cIdx}_${jl.id}`,
           accountId: jl.account_id,
@@ -1939,6 +1965,12 @@ export function SalesInvoiceStudio({
           useCustomTaxable: false,
           customTaxableValue: "",
         });
+      }
+      if (alterImpExp && !isSales && (altBcdSum > 0 || altSwsSum > 0 || altDutyPayableSum > 0)) {
+        setBoeDutySeparateMode(true);
+        setBoeBcdInr(altBcdSum > 0 ? String(Number(altBcdSum.toFixed(2))) : "");
+        setBoeSwsInr(altSwsSum > 0 ? String(Number(altSwsSum.toFixed(2))) : "");
+        setBoeExplicitIgstInr(altIgstSum > 0 ? String(Number(altIgstSum.toFixed(2))) : "");
       }
       setAdditionalLedgers(restoredCharges);
 
@@ -1956,20 +1988,21 @@ export function SalesInvoiceStudio({
           const rawRate = Number(il.rate || 0);
           const lineTaxInr = Math.abs(Number(il.taxable_amount || 0));
           const lineFxAmt = Math.abs(Number(il.forex_amount || 0));
+          const lineAssessInr = Math.abs(Number(il.assessable_value || 0));
           const expectedFxUnit = lineFxAmt > 0 && billingQtyForLine > 0 ? lineFxAmt / billingQtyForLine : 0;
           let lineRate = rawRate;
-          if (alterIsForeign && alterFx > 1 && rawRate > 0) {
-            if (
-              expectedFxUnit > 0 &&
-              lineTaxInr > 0 &&
-              Math.abs(billingQtyForLine * rawRate - lineTaxInr) < Math.max(2, lineTaxInr * 0.03)
-            ) {
-              // XML-imported lines store `rate` in INR while `forex_amount` stores exact USD amount
-              lineRate = Number(expectedFxUnit.toFixed(6));
-            } else if (lineFxAmt <= 0 && Number(alteringVoucher.forex_amount || 0) <= 0) {
-              lineRate = Number((rawRate / alterFx).toFixed(6));
+          if (alterIsForeign && alterFx > 1) {
+            if (expectedFxUnit > 0) {
+              // Always trust exact XML forex_amount / billingQty (handles micro-unit items like 33.8M PCS rounded to ₹0.01)
+              lineRate = Number(expectedFxUnit.toFixed(8));
+            } else if (lineTaxInr > 0 && billingQtyForLine > 0) {
+              lineRate = Number((lineTaxInr / alterFx / billingQtyForLine).toFixed(8));
+            } else if (rawRate > 0) {
+              lineRate = Number((rawRate / alterFx).toFixed(8));
             }
           }
+          const hasSeparateAssessable =
+            lineAssessInr > 0 && Math.abs(lineAssessInr - lineTaxInr) > 0.5;
           const rateStr = String(lineRate);
           const gstStr = String(Number(il.gst_rate || 0));
           const gdName = il.godown_name || "Main Location";
@@ -2015,8 +2048,8 @@ export function SalesInvoiceStudio({
             extraUnitValues: altUnitCode && altQtyNum > 0 ? { [altUnitCode]: String(altQtyNum) } : {},
             rate: rateStr,
             discountPct: String(Number(il.discount_pct || 0)),
-            useCustomTaxable: false,
-            customTaxableValue: "",
+            useCustomTaxable: hasSeparateAssessable,
+            customTaxableValue: hasSeparateAssessable ? String(Number(lineAssessInr.toFixed(2))) : "",
             gstRate: gstStr,
             cessRate: "0",
             isRcm: Boolean(alteringVoucher.is_rcm),
@@ -2132,6 +2165,7 @@ export function SalesInvoiceStudio({
       activeSeries.docType === "BILL_OF_SUPPLY" ||
       (isSales && (enableImportExport || activeSeries.id === "export_sez") && exportTaxMode === "LUT_ZERO");
 
+    const fxRateSafe = activeCurrency.isSecondary ? Math.max(0.0001, activeCurrency.rateToPrimary) : 1;
     const rowDetails = rows.map((r) => {
       const qty = Math.max(0, Number(r.qty) || 0);
       const altQtyNum = Math.max(0, Number(r.altQty) || 0);
@@ -2146,7 +2180,14 @@ export function SalesInvoiceStudio({
       const gstPct = isRowExempt ? 0 : Math.max(0, Number(r.gstRate) || 0);
       const cessPct = isRowExempt ? 0 : Math.max(0, Number(r.cessRate) || 0);
       const txValue = Number((billingQty * rate * (1 - disc / 100)).toFixed(2));
-      const taxableValue = r.useCustomTaxable ? Math.max(0, Number(r.customTaxableValue) || 0) : txValue;
+      const txValueInr = Number((txValue * fxRateSafe).toFixed(2));
+      // Sec 15 / BOE customTaxableValue is always stored in primary INR ₹
+      const taxableValueInr = r.useCustomTaxable && Number(r.customTaxableValue) > 0
+        ? Math.max(0, Number(r.customTaxableValue) || 0)
+        : txValueInr;
+      const taxableValue = activeCurrency.isSecondary
+        ? Number((taxableValueInr / fxRateSafe).toFixed(2))
+        : taxableValueInr;
       const gstOnlyAmt = Number(((taxableValue * gstPct) / 100).toFixed(2));
       const cessAmt = Number(((taxableValue * cessPct) / 100).toFixed(2));
       const gstAmt = Number((gstOnlyAmt + cessAmt).toFixed(2));
@@ -2161,6 +2202,7 @@ export function SalesInvoiceStudio({
         rateNum: rate,
         txValue,
         taxableValue,
+        taxableValueInr,
         gstPct,
         cessPct,
         cessAmt,
@@ -3919,9 +3961,11 @@ export function SalesInvoiceStudio({
                 discountPct: Number(r.discountPct || 0),
                 taxableAmount: Number((r.txValue * fx).toFixed(2)),
                 assessableValue:
-                  !isSales && isImportExportContext && applyAs2BoeLoading && share > 0
-                    ? Number((computed.assessableValueInr * share).toFixed(2))
-                    : Number((r.txValue * fx).toFixed(2)),
+                  r.useCustomTaxable && Number(r.customTaxableValue) > 0
+                    ? Number(Number(r.customTaxableValue).toFixed(2))
+                    : !isSales && isImportExportContext && applyAs2BoeLoading && share > 0
+                      ? Number((computed.assessableValueInr * share).toFixed(2))
+                      : Number((r.txValue * fx).toFixed(2)),
                 currencyCode: activeCurrency.code,
                 exchangeRate: fx,
                 forexAmount: activeCurrency.isSecondary ? Number(r.txValue.toFixed(4)) : 0,
@@ -7299,12 +7343,12 @@ export function SalesInvoiceStudio({
               </button>
             </div>
 
-            <div className="overflow-x-auto lg:overflow-visible">
-              <table className="w-full text-sm">
+            <div className="overflow-x-auto lg:overflow-visible max-w-full">
+              <table className="w-full text-xs">
                 <thead>
-                  <tr className="bg-slate-50 border-b border-slate-200 text-xs font-semibold text-slate-600">
-                    <th className="py-2.5 px-2 text-center w-9">NO</th>
-                    <th className="py-2.5 px-3 text-left min-w-[240px]">ITEMS / SERVICES</th>
+                  <tr className="bg-slate-50 border-b border-slate-200 text-[11px] font-semibold text-slate-600">
+                    <th className="py-2 px-1.5 text-center w-8">NO</th>
+                    <th className="py-2 px-2 text-left min-w-[180px]">ITEMS / SERVICES</th>
                     {isGstActive && <th className="py-2.5 px-2 text-center">HSN / SAC</th>}
                     {isGstActive && <th className="py-2.5 px-2 text-center">GST %</th>}
                     <th className="py-2.5 px-2 text-right text-rose-700" title={isSales ? "Last Selling Price" : "Last Purchase Cost"}>
@@ -7718,7 +7762,7 @@ export function SalesInvoiceStudio({
                                 </button>
                               </div>
                               {altUnitDisplay && (
-                                <div className="mt-1 inline-flex items-center justify-end gap-1">
+                                <div className="mt-1 ml-2 inline-flex items-center justify-end gap-1">
                                   <span className="text-[9px] font-semibold text-indigo-600" title="Auto-average alternate unit (type to override, or press Enter to keep average)">
                                     Alt:
                                   </span>
@@ -7929,10 +7973,15 @@ export function SalesInvoiceStudio({
                                   />
                                 </div>
                               )}
-                              {r.gstAmt > 0 && (
+                              {!isSales && activeCurrency.isSecondary && r.useCustomTaxable && Number(r.customTaxableValue) > 0 ? (
+                                <div className="text-[10px] font-semibold text-indigo-700">
+                                  BOE Assess: ₹{formatInr(Number(r.customTaxableValue))} • IGST {r.gstPct}%
+                                </div>
+                              ) : r.gstAmt > 0 && (
                                 <div className="text-[10px] font-normal text-slate-500">
-                                  Incl. GST: {activeCurrency.symbol}{formatInr(r.lineTotal)}
-                                  {activeCurrency.isSecondary && ` (= ₹${formatInr(Number((r.lineTotal * computed.fxRate).toFixed(2)))})`}
+                                  {!isSales && activeCurrency.isSecondary
+                                    ? `Customs IGST ${r.gstPct}% (separate from supplier bill)`
+                                    : `Incl. GST: ${activeCurrency.symbol}${formatInr(r.lineTotal)}${activeCurrency.isSecondary ? ` (= ₹${formatInr(Number((r.lineTotal * computed.fxRate).toFixed(2)))})` : ""}`}
                                 </div>
                               )}
                             </div>
@@ -8486,14 +8535,19 @@ export function SalesInvoiceStudio({
               <div className="space-y-2">
                 <div className="flex justify-between text-slate-600">
                   <span>Items Taxable Amount</span>
-                  <span className="font-mono font-medium text-slate-900">₹{formatInr(computed.itemsSubtotal)}</span>
+                  <span className="font-mono font-medium text-slate-900">
+                    {activeCurrency.symbol}{formatInr(computed.itemsSubtotal)}
+                    {activeCurrency.isSecondary && (
+                      <span className="ml-1 text-[11px] text-slate-500">(= ₹{formatInr(computed.fobInr)})</span>
+                    )}
+                  </span>
                 </div>
 
                 {computed.additionalChargesPositive > 0 && (
                   <div className="flex justify-between text-slate-600">
                     <span>Additional Charges</span>
                     <span className="font-mono font-medium text-slate-900">
-                      + ₹{formatInr(computed.additionalChargesPositive)}
+                      + {activeCurrency.symbol}{formatInr(computed.additionalChargesPositive)}
                     </span>
                   </div>
                 )}
@@ -8502,21 +8556,21 @@ export function SalesInvoiceStudio({
                   <div className="flex justify-between text-emerald-700">
                     <span>Additional Discounts</span>
                     <span className="font-mono font-medium">
-                      − ₹{formatInr(computed.additionalDiscountsPositive)}
+                      − {activeCurrency.symbol}{formatInr(computed.additionalDiscountsPositive)}
                     </span>
                   </div>
                 )}
 
                 {isGstActive && (
                   <div className="rounded-lg border border-indigo-100 bg-indigo-50/40 p-2.5 space-y-1.5">
-                    <div className="flex justify-between items-center text-xs">
+                    <div className="flex flex-col gap-1 text-xs">
                       <span className="font-bold text-[#4c3cce] uppercase text-[10px]">
                         Tax Ledgers Applied
                       </span>
                       <select
                         value={resolvedGstLedgerId}
                         onChange={(e) => setGstTaxLedgerId(e.target.value)}
-                        className="rounded border border-slate-200 bg-white px-2 py-0.5 text-xs font-medium text-slate-800"
+                        className="w-full rounded border border-slate-200 bg-white px-2 py-1 text-xs font-medium text-slate-800"
                       >
                         {taxLedgers.map((a) => (
                           <option key={a.id} value={a.id}>
@@ -8525,12 +8579,39 @@ export function SalesInvoiceStudio({
                         ))}
                       </select>
                     </div>
-                    {isInterState ? (
+                    {!isSales && activeCurrency.isSecondary && (computed.bcdAmt > 0 || computed.swsAmt > 0 || computed.boeIgstItcAmt > 0) ? (
+                      <div className="space-y-1 pt-1 text-[11px]">
+                        <div className="flex justify-between text-slate-700">
+                          <span>BOE Assessable Value (INR)</span>
+                          <span className="font-mono font-bold">₹{formatInr(computed.rowDetails.reduce((s, x) => s + (x.taxableValueInr || 0), 0) || computed.assessableValueInr)}</span>
+                        </div>
+                        {computed.bcdAmt > 0 && (
+                          <div className="flex justify-between text-slate-700">
+                            <span>BCD (Customs Duty)</span>
+                            <span className="font-mono">₹{formatInr(computed.bcdAmt)}</span>
+                          </div>
+                        )}
+                        {computed.swsAmt > 0 && (
+                          <div className="flex justify-between text-slate-700">
+                            <span>SWS (Customs Cess)</span>
+                            <span className="font-mono">₹{formatInr(computed.swsAmt)}</span>
+                          </div>
+                        )}
+                        <div className="flex justify-between text-slate-900 font-bold">
+                          <span>Customs IGST (ITC Eligible)</span>
+                          <span className="font-mono">₹{formatInr(computed.boeIgstItcAmt)}</span>
+                        </div>
+                        <div className="text-[10px] text-amber-800 border-t border-indigo-200/70 pt-1">
+                          Total Duty Payable to Customs (separate from supplier bill):{" "}
+                          <span className="font-mono font-bold">₹{formatInr(computed.bcdAmt + computed.swsAmt + computed.boeIgstItcAmt + computed.caidcAmt)}</span>
+                        </div>
+                      </div>
+                    ) : isInterState ? (
                       <div className="flex justify-between text-slate-700 text-xs">
                         <span>
                           {taxLedgers.find((t) => t.id === resolvedGstLedgerId)?.name || "Output IGST"} (IGST)
                         </span>
-                        <span className="font-mono font-bold text-slate-900">₹{formatInr(computed.igstTotal)}</span>
+                        <span className="font-mono font-bold text-slate-900">₹{formatInr(Number((computed.igstTotal * computed.fxRate).toFixed(2)))}</span>
                       </div>
                     ) : (
                       <>
@@ -10485,21 +10566,30 @@ export function SalesInvoiceStudio({
                     onChange={(e) =>
                       updateRow(configRow.id, {
                         useCustomTaxable: e.target.checked,
-                        customTaxableValue: configRow.customTaxableValue || String(configRow.txValue),
+                        customTaxableValue:
+                          configRow.customTaxableValue ||
+                          String(Number((configRow.txValue * computed.fxRate).toFixed(2))),
                       })
                     }
                     className="accent-[#4c3cce]"
                   />
-                  Override Taxable Value (Sec 15 Custom Valuation)
+                  Override Taxable Value (Sec 15 / BOE Assessable in ₹ INR)
                 </label>
                 {configRow.useCustomTaxable && (
-                  <input
-                    type="number"
-                    step="0.01"
-                    value={configRow.customTaxableValue}
-                    onChange={(e) => updateRow(configRow.id, { customTaxableValue: e.target.value })}
-                    className="w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 font-mono"
-                  />
+                  <div className="space-y-1">
+                    <input
+                      type="number"
+                      step="0.01"
+                      value={configRow.customTaxableValue}
+                      onChange={(e) => updateRow(configRow.id, { customTaxableValue: e.target.value })}
+                      className="w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 font-mono font-bold text-indigo-900"
+                    />
+                    <div className="text-[10px] text-slate-600 font-mono">
+                      Transactional: {activeCurrency.symbol}{formatInr(configRow.txValue)}
+                      {activeCurrency.isSecondary ? ` (= ₹${formatInr(Number((configRow.txValue * computed.fxRate).toFixed(2)))})` : ""}
+                      {" "}• Separate Assessable Base: ₹{formatInr(Number(configRow.customTaxableValue || 0))}
+                    </div>
+                  </div>
                 )}
               </div>
             </div>

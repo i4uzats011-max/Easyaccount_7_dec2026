@@ -16,7 +16,7 @@ import {
   vouchers,
 } from "@/db";
 import { ensureErpSchemaReady, ensureTenantAccess } from "@/lib/accounting";
-import { areUnitsCompatible } from "@/lib/unit-conversion";
+import { areUnitsCompatible, convertQtyToBaseUnit } from "@/lib/unit-conversion";
 import { requireSessionUser } from "@/lib/auth/server";
 
 const journalLineSchema = z.object({
@@ -892,18 +892,28 @@ export async function POST(request: Request) {
 
         if (resolvedStatus === "POSTED" && line.itemId) {
           const cur = runningStock.get(line.itemId) ?? { qty: 0, avg: 0 };
+          const linkedMeta = linkedItemsMap.get(line.itemId);
+          const conv = linkedMeta
+            ? convertQtyToBaseUnit({
+                qty: line.qty,
+                fromUnit: line.unitCode,
+                baseUnit: linkedMeta.unit,
+              })
+            : { baseQty: line.qty, factorUsed: 1, mode: "IDENTITY" as const };
+          const effQty = conv.baseQty;
+          const effUnitCost = conv.factorUsed > 0 ? line.rate / conv.factorUsed : line.rate;
           let nextQty = cur.qty;
           let nextAvg = cur.avg;
           if (dir === "IN") {
-            nextQty = cur.qty + line.qty;
-            if (nextQty > 0 && line.rate > 0) {
-              nextAvg = (Math.max(0, cur.qty) * cur.avg + line.qty * line.rate) / nextQty;
+            nextQty = cur.qty + effQty;
+            if (nextQty > 0 && effUnitCost > 0) {
+              nextAvg = (Math.max(0, cur.qty) * cur.avg + effQty * effUnitCost) / nextQty;
             }
           } else if (dir === "PHYS") {
-            physDiff = line.qty - cur.qty;
-            nextQty = line.qty;
+            physDiff = effQty - cur.qty;
+            nextQty = effQty;
           } else {
-            nextQty = cur.qty - line.qty;
+            nextQty = cur.qty - effQty;
           }
           runningStock.set(line.itemId, { qty: nextQty, avg: Math.max(0, nextAvg) });
 
@@ -1360,12 +1370,30 @@ export async function PATCH(request: Request) {
         .select()
         .from(inventoryMovements)
         .where(eq(inventoryMovements.voucher_id, row.id));
+      const touchedItemIds = new Set<string>();
+      for (const pm of prevMovs) if (pm.item_id) touchedItemIds.add(pm.item_id);
+      for (const line of parsedInvLines) if (line.itemId) touchedItemIds.add(line.itemId);
+      const itemMetaRows =
+        touchedItemIds.size > 0
+          ? await tx
+              .select({ id: inventoryItems.id, unit: inventoryItems.unit })
+              .from(inventoryItems)
+              .where(inArray(inventoryItems.id, Array.from(touchedItemIds)))
+          : [];
+      const itemBaseUnitMap = new Map(itemMetaRows.map((im) => [im.id, im.unit]));
+
       const qtyDeltaByItem = new Map<string, number>();
       for (const pm of prevMovs) {
         if (!pm.item_id) continue;
         const sign = pm.movement_type === "INWARD" ? -1 : pm.movement_type === "OUTWARD" ? 1 : 0;
         if (sign !== 0) {
-          qtyDeltaByItem.set(pm.item_id, (qtyDeltaByItem.get(pm.item_id) ?? 0) + sign * Number(pm.qty || 0));
+          const baseU = itemBaseUnitMap.get(pm.item_id) || pm.unit_code || "PCS";
+          const revConv = convertQtyToBaseUnit({
+            qty: Number(pm.qty || 0),
+            fromUnit: pm.unit_code || baseU,
+            baseUnit: baseU,
+          });
+          qtyDeltaByItem.set(pm.item_id, (qtyDeltaByItem.get(pm.item_id) ?? 0) + sign * revConv.baseQty);
         }
       }
 
@@ -1422,8 +1450,14 @@ export async function PATCH(request: Request) {
 
           if (row.status === "POSTED" && line.itemId) {
             const sign = dir === "IN" ? 1 : dir === "OUT" ? -1 : 0;
+            const baseU = itemBaseUnitMap.get(line.itemId) || uCode;
+            const fwdConv = convertQtyToBaseUnit({
+              qty: line.qty,
+              fromUnit: uCode,
+              baseUnit: baseU,
+            });
             if (sign !== 0) {
-              qtyDeltaByItem.set(line.itemId, (qtyDeltaByItem.get(line.itemId) ?? 0) + sign * line.qty);
+              qtyDeltaByItem.set(line.itemId, (qtyDeltaByItem.get(line.itemId) ?? 0) + sign * fwdConv.baseQty);
             }
             await tx.insert(inventoryMovements).values({
               tenant_id: body.tenantId!,
