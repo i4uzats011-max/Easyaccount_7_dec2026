@@ -201,7 +201,15 @@ export async function ensureErpSchemaReady() {
         EXISTS (
           SELECT 1 FROM information_schema.columns
           WHERE table_schema='public' AND table_name='entities' AND column_name='cin_number'
-        ) AS has_cin_col
+        ) AS has_cin_col,
+        EXISTS (
+          SELECT 1 FROM information_schema.tables
+          WHERE table_schema='public' AND table_name='company_budgets'
+        ) AS has_budgets_tbl,
+        EXISTS (
+          SELECT 1 FROM information_schema.tables
+          WHERE table_schema='public' AND table_name='cost_center_classes'
+        ) AS has_cc_classes_tbl
     `);
     if (
       pre.rows?.[0]?.has_pan_idx &&
@@ -210,7 +218,9 @@ export async function ensureErpSchemaReady() {
       pre.rows?.[0]?.has_msme_cols &&
       pre.rows?.[0]?.has_challan_cols &&
       pre.rows?.[0]?.has_multi_gst &&
-      pre.rows?.[0]?.has_cin_col
+      pre.rows?.[0]?.has_cin_col &&
+      pre.rows?.[0]?.has_budgets_tbl &&
+      pre.rows?.[0]?.has_cc_classes_tbl
     ) {
       erpSchemaEnsured = true;
       return;
@@ -331,6 +341,38 @@ export async function ensureErpSchemaReady() {
         updated_at timestamptz NOT NULL DEFAULT now()
       );
       CREATE INDEX IF NOT EXISTS idx_entity_gst_regs_tenant_entity ON entity_gst_registrations(tenant_id, entity_id);
+      CREATE TABLE IF NOT EXISTS company_budgets (
+        id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+        tenant_id uuid NOT NULL REFERENCES tenants(id) ON DELETE CASCADE,
+        entity_id uuid REFERENCES entities(id) ON DELETE CASCADE,
+        name text NOT NULL,
+        from_date text NOT NULL DEFAULT '2026-04-01',
+        to_date text NOT NULL DEFAULT '2027-03-31',
+        target_type text NOT NULL DEFAULT 'GROUP',
+        target_name text NOT NULL,
+        budget_amount numeric(16,2) NOT NULL DEFAULT 0,
+        alert_threshold_pct numeric(5,2) NOT NULL DEFAULT 90,
+        notes text NOT NULL DEFAULT '',
+        created_at timestamptz NOT NULL DEFAULT now()
+      );
+      CREATE TABLE IF NOT EXISTS cost_categories (
+        id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+        tenant_id uuid NOT NULL REFERENCES tenants(id) ON DELETE CASCADE,
+        entity_id uuid REFERENCES entities(id) ON DELETE CASCADE,
+        name text NOT NULL,
+        allocate_revenue boolean NOT NULL DEFAULT true,
+        allocate_non_revenue boolean NOT NULL DEFAULT false,
+        created_at timestamptz NOT NULL DEFAULT now()
+      );
+      CREATE TABLE IF NOT EXISTS cost_center_classes (
+        id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+        tenant_id uuid NOT NULL REFERENCES tenants(id) ON DELETE CASCADE,
+        entity_id uuid REFERENCES entities(id) ON DELETE CASCADE,
+        class_name text NOT NULL,
+        category_name text NOT NULL DEFAULT 'Primary Cost Category',
+        allocations_json text NOT NULL DEFAULT '[]',
+        created_at timestamptz NOT NULL DEFAULT now()
+      );
 
       ALTER TABLE chart_of_accounts ADD COLUMN IF NOT EXISTS group_id uuid REFERENCES account_groups(id) ON DELETE SET NULL;
       ALTER TABLE chart_of_accounts ADD COLUMN IF NOT EXISTS mailing_name text NOT NULL DEFAULT '';

@@ -135,7 +135,11 @@ export function DisplayMoreReportsPanel({
   const effectiveApiMode = apiModeOverride || activeEntry.apiMode;
   const effectiveVoucherType = voucherTypeOverride || activeEntry.voucherType || "ALL";
   const effectiveSubView =
-    apiModeOverride === "register_columnar" ? "register_columnar" : activeEntry.id;
+    apiModeOverride === "register_columnar"
+      ? "register_columnar"
+      : activeEntry.id.startsWith("reg_")
+        ? "register_monthly"
+        : activeEntry.id;
 
   const fetchReport = useCallback(async () => {
     if (!tenantId) return;

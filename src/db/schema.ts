@@ -972,9 +972,53 @@ export const entityGstRegistrations = pgTable("entity_gst_registrations", {
   updated_at: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
 });
 
+export const companyBudgets = pgTable("company_budgets", {
+  id: uuid("id").defaultRandom().primaryKey(),
+  tenant_id: uuid("tenant_id")
+    .notNull()
+    .references(() => tenants.id, { onDelete: "cascade" }),
+  entity_id: uuid("entity_id").references(() => entities.id, { onDelete: "cascade" }), // null = consolidated group budget
+  name: text("name").notNull(),
+  from_date: text("from_date").notNull().default("2026-04-01"),
+  to_date: text("to_date").notNull().default("2027-03-31"),
+  target_type: text("target_type").notNull().default("GROUP"), // GROUP | LEDGER
+  target_name: text("target_name").notNull(),
+  budget_amount: numeric("budget_amount", { precision: 16, scale: 2 }).notNull().default("0"),
+  alert_threshold_pct: numeric("alert_threshold_pct", { precision: 5, scale: 2 }).notNull().default("90"),
+  notes: text("notes").notNull().default(""),
+  created_at: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+});
+
+export const costCategories = pgTable("cost_categories", {
+  id: uuid("id").defaultRandom().primaryKey(),
+  tenant_id: uuid("tenant_id")
+    .notNull()
+    .references(() => tenants.id, { onDelete: "cascade" }),
+  entity_id: uuid("entity_id").references(() => entities.id, { onDelete: "cascade" }),
+  name: text("name").notNull(),
+  allocate_revenue: boolean("allocate_revenue").notNull().default(true),
+  allocate_non_revenue: boolean("allocate_non_revenue").notNull().default(false),
+  created_at: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+});
+
+export const costCenterClasses = pgTable("cost_center_classes", {
+  id: uuid("id").defaultRandom().primaryKey(),
+  tenant_id: uuid("tenant_id")
+    .notNull()
+    .references(() => tenants.id, { onDelete: "cascade" }),
+  entity_id: uuid("entity_id").references(() => entities.id, { onDelete: "cascade" }),
+  class_name: text("class_name").notNull(),
+  category_name: text("category_name").notNull().default("Primary Cost Category"),
+  allocations_json: text("allocations_json").notNull().default("[]"), // [{costCenterId, costCenterName, pct}]
+  created_at: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+});
+
 export type Tenant = typeof tenants.$inferSelect;
 export type Entity = typeof entities.$inferSelect;
 export type EntityGstRegistration = typeof entityGstRegistrations.$inferSelect;
+export type CompanyBudget = typeof companyBudgets.$inferSelect;
+export type CostCategory = typeof costCategories.$inferSelect;
+export type CostCenterClass = typeof costCenterClasses.$inferSelect;
 export type TenantMember = typeof tenantMembers.$inferSelect;
 export type AccountGroup = typeof accountGroups.$inferSelect;
 export type GlAccount = typeof chartOfAccounts.$inferSelect;

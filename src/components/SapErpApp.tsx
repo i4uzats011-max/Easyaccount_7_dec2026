@@ -78,6 +78,7 @@ import { useAppDispatch } from "@/store";
 import { notifySaveSuccess } from "@/store/erpSlice";
 import { AdminControlPanel } from "./AdminControlPanel";
 import { CorporateHierarchyPanel, type EntityRoleType } from "./CorporateHierarchyPanel";
+import { BudgetsAndCostClassesPanel } from "./BudgetsAndCostClassesPanel";
 import { DeveloperPortalPanel } from "./DeveloperPortalPanel";
 import { DisplayMoreReportsPanel } from "./DisplayMoreReportsPanel";
 import { EntityGstRegistrationsPanel } from "./EntityGstRegistrationsPanel";
@@ -252,7 +253,7 @@ export function SapErpApp({ initialData, initialSealedVouchers }: Props) {
   } | null>(null);
   const [gstSubSection, setGstSubSection] = useState<GstSection>("returns");
   const [regSubSection, setRegSubSection] = useState<RegisterSubTab>("all");
-  const [reportsViewMode, setReportsViewMode] = useState<"hub" | "classic">("hub");
+  const [reportsViewMode, setReportsViewMode] = useState<"hub" | "classic" | "budgets">("hub");
   const [itSubSection, setItSubSection] = useState<ItTab>("form_3cd");
   const [payrollSubSection, setPayrollSubSection] = useState<PayrollTab>("employees");
   const [statusBanner, setStatusBanner] = useState<string | null>(null);
@@ -1475,6 +1476,7 @@ export function SapErpApp({ initialData, initialSealedVouchers }: Props) {
       editLog: list.some((f) => f.editLog),
       payroll: list.some((f) => f.payroll),
       orderProcessing: list.some((f) => f.orderProcessing),
+      costingOrBudget: list.some((f) => f.costingTracking || f.budgetControl),
       manufacturing: list.some(
         (f) => f.manufacturing || f.bom || f.jobWork || f.batchTracking || f.costingTracking || f.budgetControl
       ),
@@ -3841,10 +3843,29 @@ export function SapErpApp({ initialData, initialSealedVouchers }: Props) {
                   >
                     Classic Financials &amp; Registers
                   </button>
+                  {tenantModuleSummary.costingOrBudget && (
+                    <button
+                      type="button"
+                      onClick={() => setReportsViewMode("budgets")}
+                      className={`rounded-lg px-3 py-1 font-semibold border transition ${
+                        reportsViewMode === "budgets"
+                          ? "bg-emerald-700 text-white border-emerald-700"
+                          : "bg-white text-slate-700 border-slate-300 hover:bg-slate-50"
+                      }`}
+                    >
+                      Budgets &amp; Cost Classes
+                    </button>
+                  )}
                 </div>
               </div>
               {reportsViewMode === "hub" ? (
                 <DisplayMoreReportsPanel
+                  tenantId={data.activeTenant.id}
+                  entities={entities}
+                  selectedEntityId={selectedEntityId}
+                />
+              ) : reportsViewMode === "budgets" && tenantModuleSummary.costingOrBudget ? (
+                <BudgetsAndCostClassesPanel
                   tenantId={data.activeTenant.id}
                   entities={entities}
                   selectedEntityId={selectedEntityId}
