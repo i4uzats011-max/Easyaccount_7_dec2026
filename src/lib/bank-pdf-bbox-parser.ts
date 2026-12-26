@@ -53,6 +53,8 @@ export interface BboxParseResult {
   reconciliation: BankReconciliationCheck;
   method: "PDF_BBOX_LAYOUT" | "PDF_OCR_TSV" | "IMAGE_OCR_TSV";
   pagesScanned: number;
+  detectedColumns?: string[];
+  usedLineFallback?: boolean;
 }
 
 const MONTH_MAP: Record<string, string> = {
@@ -304,17 +306,26 @@ export function extractRichRefAndParty(
 /** Extract words with exact bounding boxes using Poppler `pdftotext -bbox-layout -nopgbrk`. */
 export async function extractPdfWordsViaPoppler(
   buffer: Buffer,
-  fileName: string
-): Promise<{ words: PositionedWord[]; pages: number }> {
+  fileName: string,
+  password?: string
+): Promise<{ words: PositionedWord[]; pages: number; error?: string }> {
   const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), "bank-pdf-"));
   const safeName = fileName.replace(/[^A-Za-z0-9._-]/g, "_") || "statement.pdf";
   const pdfPath = path.join(/*turbopackIgnore: true*/ tmpDir, safeName);
   try {
     await fs.writeFile(pdfPath, buffer);
-    const { stdout } = await execFileAsync("pdftotext", ["-bbox-layout", "-nopgbrk", pdfPath, "-"], {
+    const args = ["-bbox-layout", "-nopgbrk"];
+    if (password && password.trim()) args.push("-upw", password.trim());
+    args.push(pdfPath, "-");
+    const { stdout } = await execFileAsync("/usr/bin/pdftotext", args, {
       timeout: 30000,
-      maxBuffer: 25 * 1024 * 1024,
-    });
+      maxBuffer: 30 * 1024 * 1024,
+    }).catch(() =>
+      execFileAsync("pdftotext", args, {
+        timeout: 30000,
+        maxBuffer: 30 * 1024 * 1024,
+      })
+    );
     if (!stdout || !stdout.includes("<word")) return { words: [], pages: 0 };
 
     const words: PositionedWord[] = [];
@@ -324,15 +335,21 @@ export async function extractPdfWordsViaPoppler(
     while ((pm = pageRegex.exec(stdout)) !== null) {
       pageNo++;
       const pageXml = pm[1];
-      const wordRx = /<word\s+xMin="([0-9.]+)"\s+yMin="([0-9.]+)"\s+xMax="([0-9.]+)"\s+yMax="([0-9.]+)">([^<]*)<\/word>/g;
+      const wordRx = /<word\b([^>]*)>([^<]*)<\/word>/g;
       let wm: RegExpExecArray | null;
       while ((wm = wordRx.exec(pageXml)) !== null) {
-        const text = cleanPdfGlyphs(decodeXmlEnt(wm[5]));
+        const attrs = wm[1];
+        const xMinM = attrs.match(/xMin="([0-9.]+)"/);
+        const yMinM = attrs.match(/yMin="([0-9.]+)"/);
+        const xMaxM = attrs.match(/xMax="([0-9.]+)"/);
+        const yMaxM = attrs.match(/yMax="([0-9.]+)"/);
+        if (!xMinM || !yMinM || !xMaxM || !yMaxM) continue;
+        const text = cleanPdfGlyphs(decodeXmlEnt(wm[2]));
         if (!text) continue;
-        const xMin = Number(wm[1]);
-        const yMin = Number(wm[2]);
-        const xMax = Number(wm[3]);
-        const yMax = Number(wm[4]);
+        const xMin = Number(xMinM[1]);
+        const yMin = Number(yMinM[1]);
+        const xMax = Number(xMaxM[1]);
+        const yMax = Number(yMaxM[1]);
         words.push({
           page: pageNo,
           xMin,
@@ -346,8 +363,9 @@ export async function extractPdfWordsViaPoppler(
       }
     }
     return { words, pages: pageNo };
-  } catch {
-    return { words: [], pages: 0 };
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    return { words: [], pages: 0, error: msg.slice(0, 220) };
   } finally {
     await fs.rm(tmpDir, { recursive: true, force: true }).catch(() => {});
   }
@@ -410,33 +428,41 @@ export async function extractImageWordsViaTesseractTsv(
 export async function extractScannedPdfWordsViaTesseractTsv(
   buffer: Buffer,
   fileName: string,
-  maxPages = 40
-): Promise<{ words: PositionedWord[]; pages: number }> {
+  maxPages = 40,
+  password?: string
+): Promise<{ words: PositionedWord[]; pages: number; error?: string }> {
   const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), "bank-ocr-"));
   const safeName = fileName.replace(/[^A-Za-z0-9._-]/g, "_") || "statement.pdf";
   const pdfPath = path.join(/*turbopackIgnore: true*/ tmpDir, safeName);
   try {
     await fs.writeFile(pdfPath, buffer);
     const prefix = path.join(/*turbopackIgnore: true*/ tmpDir, "pg");
-    await execFileAsync(
-      "pdftoppm",
-      ["-png", "-f", "1", "-l", String(maxPages), "-r", "200", pdfPath, prefix],
-      { timeout: 90000 }
+    const ppmArgs = ["-png", "-f", "1", "-l", String(maxPages), "-r", "200"];
+    if (password && password.trim()) ppmArgs.push("-upw", password.trim());
+    ppmArgs.push(pdfPath, prefix);
+    await execFileAsync("/usr/bin/pdftoppm", ppmArgs, { timeout: 90000 }).catch(() =>
+      execFileAsync("pdftoppm", ppmArgs, { timeout: 90000 })
     );
     const pngs = (await fs.readdir(tmpDir)).filter((n) => n.startsWith("pg") && n.endsWith(".png")).sort();
     const allWords: PositionedWord[] = [];
     for (let i = 0; i < pngs.length; i++) {
       const pgPath = path.join(/*turbopackIgnore: true*/ tmpDir, pngs[i]);
       const { stdout } = await execFileAsync(
-        "tesseract",
+        "/usr/bin/tesseract",
         [pgPath, "stdout", "-l", "eng", "--psm", "6", "tsv"],
         { timeout: 30000, maxBuffer: 12 * 1024 * 1024 }
-      ).catch(() => ({ stdout: "" }));
+      ).catch(() =>
+        execFileAsync("tesseract", [pgPath, "stdout", "-l", "eng", "--psm", "6", "tsv"], {
+          timeout: 30000,
+          maxBuffer: 12 * 1024 * 1024,
+        }).catch(() => ({ stdout: "" }))
+      );
       allWords.push(...parseTesseractTsvToWords(stdout || "", i + 1));
     }
     return { words: allWords, pages: pngs.length };
-  } catch {
-    return { words: [], pages: 0 };
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    return { words: [], pages: 0, error: msg.slice(0, 220) };
   } finally {
     await fs.rm(tmpDir, { recursive: true, force: true }).catch(() => {});
   }
@@ -497,36 +523,104 @@ function detectColumnsFromPageLines(lines: VisualLine[]): {
   headerBottomY: number;
 } | null {
   // Find anchor y-line containing both a date/remarks cue and debit/credit/balance cue
-  for (let i = 0; i < Math.min(lines.length, 45); i++) {
+  for (let i = 0; i < Math.min(lines.length, 55); i++) {
     const windowLow = lines
       .slice(Math.max(0, i - 1), Math.min(lines.length, i + 4))
       .map((l) => l.text)
       .join(" ")
       .toLowerCase();
-    const hasRemarks = /(remarks?|narration|particulars?|description|details?)/.test(windowLow);
+    const hasRemarks = /(remarks?|narration|particulars?|perticulars?|description|details?)/.test(windowLow);
     const hasMoneyCol = /(withdra|debit|deposit|credit)/.test(windowLow);
     const hasDate = /\bdate\b|\bdt\b/.test(windowLow);
     if (!hasRemarks || !hasMoneyCol || !hasDate) continue;
 
-    // Collect header words spanning the header box (up to ~34 pts tall for 3-line wrapped headers)
+    // Collect header words spanning up to 52pt vertical band (handles 3-line wrapped headers like "Transaction\nPosted\nDate")
     const yBase = lines[i].y;
     const bandWords: PositionedWord[] = [];
     let maxHeaderY = yBase;
-    for (let j = i; j < Math.min(lines.length, i + 6); j++) {
+    for (let j = i; j < Math.min(lines.length, i + 8); j++) {
       const l = lines[j];
-      if (l.y - yBase > 36) break;
-      // Stop if we hit data row "1 S9320" or a date token "01/Dec/2026"
-      if (j > i && (/\b\d{1,2}\/[A-Za-z0-9]{2,3}\/\d{2,4}\b/.test(l.text) || /^\d{1,4}\s+[A-Z]\d{4,}/.test(l.text))) break;
+      if (l.y - yBase > 52) break;
+      if (
+        j > i &&
+        (/\b\d{1,2}\/[A-Za-z0-9]{2,3}\/\d{2,4}\b/.test(l.text) ||
+          /\b\d{1,2}-\d{1,2}-\d{2,4}\b/.test(l.text) ||
+          /^\d{1,4}\s+[A-Z]\d{4,}/.test(l.text) ||
+          /\b[0-9]{1,3}(?:,[0-9]{2,3})+\.[0-9]{2}\b/.test(l.text))
+      ) {
+        break;
+      }
       bandWords.push(...l.words);
       maxHeaderY = Math.max(maxHeaderY, l.words.reduce((m, w) => Math.max(m, w.yMax), l.y));
     }
 
-    // Cluster header words by horizontal gap into column headers
+    // Strategy 1: Anchor each column directly by distinctive single keyword words (immune to tight borders!)
+    const anchored: DetectedCol[] = [];
+    const addAnchor = (kind: ColKind, rx: RegExp, excludeRx?: RegExp) => {
+      if (anchored.some((c) => c.kind === kind)) return;
+      const matches = bandWords.filter((w) => rx.test(w.text) && (!excludeRx || !excludeRx.test(w.text)));
+      if (matches.length === 0) return;
+      const xMin = Math.min(...matches.map((w) => w.xMin));
+      const xMax = Math.max(...matches.map((w) => w.xMax));
+      anchored.push({ kind, xMin, xMax, xCenter: (xMin + xMax) / 2 });
+    };
+
+    // Match each column independently so neighboring columns NEVER merge!
+    const pickFirst = (kind: ColKind, rx: RegExp) => {
+      if (anchored.some((c) => c.kind === kind)) return;
+      const hit = bandWords.find((w) => rx.test(w.text));
+      if (!hit) return;
+      anchored.push({ kind, xMin: hit.xMin, xMax: hit.xMax, xCenter: hit.xCenter });
+    };
+
+    pickFirst("slno", /^(sl\.?|sr\.?|s\.?no)$/i);
+    pickFirst("tranid", /^(tran|txn)$/i);
+    // Find specific Date headers cleanly
+    const valueW = bandWords.find((w) => /^value$/i.test(w.text));
+    if (valueW) anchored.push({ kind: "valuedate", xMin: valueW.xMin, xMax: valueW.xMax, xCenter: valueW.xCenter });
+    const postedW = bandWords.find((w) => /^posted$/i.test(w.text));
+    if (postedW) anchored.push({ kind: "posteddate", xMin: postedW.xMin, xMax: postedW.xMax, xCenter: postedW.xCenter });
+    // Remarks/Narration anchor
+    pickFirst("remarks", /^(remarks?|narration|particulars?|perticulars?|description|details?)$/i);
+    // Cheque / Ref anchor
+    pickFirst("refno", /^(cheque|chq\.?|ref\.?|utr|instrument)$/i);
+    // Money anchors (note ICICI splits "Withdra" + "wal" + "(Dr)" and "Deposit" + "(Cr)")
+    addAnchor("debit", /^(withdra\w*|withdrawal|withdrawl|debit|\(dr\)|dr\.?)$/i);
+    addAnchor("credit", /^(deposit\w*|credit|\(cr\)|cr\.?)$/i);
+    addAnchor("balance", /^(balance\w*|bal\.?)$/i);
+
+    // Date anchor (pick Date/Transaction word NOT overlapping valuedate/posteddate/remarks)
+    const dateWords = bandWords.filter((w) => /^(date|dt\.?)$/i.test(w.text));
+    for (const dw of dateWords) {
+      const overlapsVal = anchored.some((c) => (c.kind === "valuedate" || c.kind === "posteddate") && Math.abs(c.xCenter - dw.xCenter) < 28);
+      if (!overlapsVal) {
+        anchored.push({ kind: "txndate", xMin: dw.xMin, xMax: dw.xMax, xCenter: dw.xCenter });
+        break;
+      }
+    }
+    if (!anchored.some((c) => c.kind === "txndate") && dateWords[0]) {
+      anchored.push({ kind: "txndate", xMin: dateWords[0].xMin, xMax: dateWords[0].xMax, xCenter: dateWords[0].xCenter });
+    }
+
+    // Remove duplicate debit/credit spanning wide if mistakenly grabbed (keep tightest word per kind!)
+    const validCols = anchored.filter((c) => c.xMax - c.xMin < 140);
+    if (
+      validCols.some((d) => d.kind === "remarks") &&
+      (validCols.some((d) => d.kind === "debit") || validCols.some((d) => d.kind === "credit"))
+    ) {
+      validCols.sort((a, b) => a.xMin - b.xMin);
+      return {
+        cols: validCols,
+        headerTopY: bandWords.reduce((m, w) => Math.min(m, w.yMin), yBase),
+        headerBottomY: maxHeaderY,
+      };
+    }
+
+    // Strategy 2: fallback tight-gap horizontal clustering (+1.5pt instead of +5pt!)
     const sortedX = [...bandWords].sort((a, b) => a.xMin - b.xMin);
     const clusters: Array<{ xMin: number; xMax: number; words: PositionedWord[] }> = [];
     for (const w of sortedX) {
-      // Find cluster with overlapping horizontal range (or within 6 pts)
-      const hit = clusters.find((c) => w.xMin <= c.xMax + 5 && w.xMax >= c.xMin - 5);
+      const hit = clusters.find((c) => w.xMin <= c.xMax + 1.5 && w.xMax >= c.xMin - 1.5);
       if (hit) {
         hit.words.push(w);
         hit.xMin = Math.min(hit.xMin, w.xMin);
@@ -535,7 +629,6 @@ function detectColumnsFromPageLines(lines: VisualLine[]): {
         clusters.push({ xMin: w.xMin, xMax: w.xMax, words: [w] });
       }
     }
-
     const detected: DetectedCol[] = [];
     for (const cl of clusters) {
       const text = cl.words
@@ -547,9 +640,10 @@ function detectColumnsFromPageLines(lines: VisualLine[]): {
         detected.push({ kind, xMin: cl.xMin, xMax: cl.xMax, xCenter: (cl.xMin + cl.xMax) / 2 });
       }
     }
-
-    // Check required columns (remarks + debit/credit)
-    if (detected.some((d) => d.kind === "remarks") && (detected.some((d) => d.kind === "debit") || detected.some((d) => d.kind === "credit"))) {
+    if (
+      detected.some((d) => d.kind === "remarks") &&
+      (detected.some((d) => d.kind === "debit") || detected.some((d) => d.kind === "credit"))
+    ) {
       detected.sort((a, b) => a.xMin - b.xMin);
       return {
         cols: detected,
@@ -864,5 +958,6 @@ export function parseWordBoxesToBankStatement(
     },
     method,
     pagesScanned,
+    detectedColumns: headerMeta.cols.map((c) => c.kind),
   };
 }

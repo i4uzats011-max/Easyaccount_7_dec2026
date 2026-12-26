@@ -60,6 +60,7 @@ export interface ParsedBankStatementResult {
   extractionMethod?: string;
   pagesScanned?: number;
   reconciliation?: BankReconciliationCheck;
+  diagnostics?: string;
 }
 
 export interface KnownEntityHint {
@@ -1276,18 +1277,43 @@ export async function parseAnyBankStatementFile(params: {
   buffer: Buffer;
   bankHint?: string;
   knownEntities?: KnownEntityHint[];
+  password?: string;
 }): Promise<ParsedBankStatementResult> {
-  const { fileName, buffer, bankHint = "", knownEntities = [] } = params;
+  const { fileName, buffer, bankHint = "", knownEntities = [], password = "" } = params;
   const lowerName = fileName.toLowerCase();
   const isPdf = lowerName.endsWith(".pdf") || buffer.subarray(0, 4).toString("latin1") === "%PDF";
   const isImage = /\.(png|jpe?g|webp|bmp|tiff?)$/i.test(lowerName);
 
   if (isPdf) {
+    const diagParts: string[] = [];
     // Priority 1: Coordinate-aware Poppler bbox-layout parser (handles ICICI/HDFC/SBI/Axis multi-line wrapped cells & exact running-balance verification!)
     try {
-      const poppler = await extractPdfWordsViaPoppler(buffer, fileName);
+      const poppler = await extractPdfWordsViaPoppler(buffer, fileName, password);
+      diagParts.push(`poppler:${poppler.words.length}w/${poppler.pages}p${poppler.error ? `(${poppler.error.slice(0, 60)})` : ""}`);
+      if (poppler.error && /password|encrypted/i.test(poppler.error)) {
+        return {
+          bankName: bankHint.trim() || "Universal Indian Bank",
+          format: "PDF",
+          transactions: [],
+          detectedCompanyName: "",
+          detectedGstin: "",
+          detectedPan: "",
+          detectedAccountNo: "",
+          detectedIfsc: "",
+          periodFrom: "",
+          periodTo: "",
+          openingBalance: null,
+          closingBalance: null,
+          usedOcr: false,
+          extractionMethod: "PDF_ENCRYPTED",
+          diagnostics: diagParts.join(" | "),
+          warning: "This PDF is password-protected. Enter the PDF password (usually PAN/DOB/CustID) and click Upload again.",
+          rawHeaderSample: "",
+        };
+      }
       if (poppler.words.length >= 15) {
         const bbox = parseWordBoxesToBankStatement(poppler.words, "PDF_BBOX_LAYOUT", poppler.pages);
+        diagParts.push(`bboxRows:${bbox.rows.length},cols:[${(bbox.detectedColumns ?? []).join(",")}]`);
         if (bbox.rows.length > 0) {
           const fullHeader = `${bbox.headerText}\n${bbox.footerText}`;
           const bName = detectIndianBankName(fullHeader, bankHint);
@@ -1313,15 +1339,18 @@ export async function parseAnyBankStatementFile(params: {
             extractionMethod: "PDF_BBOX_LAYOUT",
             pagesScanned: bbox.pagesScanned,
             reconciliation: bbox.reconciliation,
+            diagnostics: diagParts.join(" | "),
             rawHeaderSample: bbox.headerText.slice(0, 1200),
           };
         }
       }
 
       // Priority 2: Scanned PDF (no digital text layer) -> pdftoppm (up to 40 pages) + Tesseract TSV bounding boxes!
-      const scanned = await extractScannedPdfWordsViaTesseractTsv(buffer, fileName, 40);
+      const scanned = await extractScannedPdfWordsViaTesseractTsv(buffer, fileName, 40, password);
+      diagParts.push(`ocr:${scanned.words.length}w/${scanned.pages}p${scanned.error ? `(${scanned.error.slice(0, 60)})` : ""}`);
       if (scanned.words.length >= 15) {
         const bboxOcr = parseWordBoxesToBankStatement(scanned.words, "PDF_OCR_TSV", scanned.pages);
+        diagParts.push(`ocrRows:${bboxOcr.rows.length},cols:[${(bboxOcr.detectedColumns ?? []).join(",")}]`);
         if (bboxOcr.rows.length > 0) {
           const fullHeader = `${bboxOcr.headerText}\n${bboxOcr.footerText}`;
           const bName = detectIndianBankName(fullHeader, bankHint);
@@ -1347,12 +1376,13 @@ export async function parseAnyBankStatementFile(params: {
             extractionMethod: "PDF_OCR_TSV",
             pagesScanned: bboxOcr.pagesScanned,
             reconciliation: bboxOcr.reconciliation,
+            diagnostics: diagParts.join(" | "),
             rawHeaderSample: bboxOcr.headerText.slice(0, 1200),
           };
         }
       }
-    } catch {
-      // Fall through cleanly to line-layout & pure-Node stream parsers
+    } catch (err) {
+      diagParts.push(`err:${err instanceof Error ? err.message.slice(0, 80) : "unknown"}`);
     }
 
     const syncResult = parseUniversalIndianBankStatement({ fileName, buffer, bankHint, knownEntities });
@@ -1376,6 +1406,7 @@ export async function parseAnyBankStatementFile(params: {
             detectedIfsc: meta.detectedIfsc || syncResult.detectedIfsc,
             usedOcr,
             extractionMethod: usedOcr ? "PDF_OCR_LINES" : "PDF_TEXT_LINES",
+            diagnostics: diagParts.join(" | "),
             rawHeaderSample: headerText.slice(0, 1200),
           };
         }
@@ -1390,6 +1421,7 @@ export async function parseAnyBankStatementFile(params: {
             detectedIfsc: meta.detectedIfsc || syncResult.detectedIfsc,
             usedOcr,
             extractionMethod: "PDF_STREAM_FALLBACK",
+            diagnostics: diagParts.join(" | "),
             warning: undefined,
           };
         }
@@ -1397,7 +1429,11 @@ export async function parseAnyBankStatementFile(params: {
     } catch {
       // Fall through cleanly to syncResult
     }
-    return syncResult;
+    return {
+      ...syncResult,
+      diagnostics: diagParts.join(" | "),
+      warning: `${syncResult.warning || "No transactions extracted."} [Debug: ${diagParts.join(" | ")}]`,
+    };
   }
 
   if (isImage) {

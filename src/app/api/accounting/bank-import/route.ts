@@ -300,6 +300,7 @@ export async function POST(request: Request) {
     const tenantId = String(form.get("tenantId") ?? "").trim();
     const entityId = String(form.get("entityId") ?? "").trim();
     const bankHint = String(form.get("bankHint") ?? "").trim();
+    const pdfPassword = String(form.get("password") ?? "").trim();
     const mode = String(form.get("mode") ?? "legacy").trim().toLowerCase();
     const file = form.get("file");
 
@@ -488,6 +489,7 @@ export async function POST(request: Request) {
       fileName: file.name,
       buffer,
       bankHint,
+      password: pdfPassword,
       knownEntities: tenantEntities.map((e) => ({
         id: e.id,
         name: e.name,
@@ -531,6 +533,7 @@ export async function POST(request: Request) {
       extractionMethod: parsedStatement.extractionMethod ?? parsedStatement.format,
       pagesScanned: parsedStatement.pagesScanned ?? 1,
       reconciliation: parsedStatement.reconciliation ?? null,
+      diagnostics: parsedStatement.diagnostics ?? null,
       warning: parsedStatement.warning ?? null,
       detectedBank: parsedStatement.bankName,
       detectedCompanyName: parsedStatement.detectedCompanyName,

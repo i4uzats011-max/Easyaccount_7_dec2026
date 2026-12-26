@@ -307,6 +307,7 @@ export function BankStatementImportWizard({
   const [pendingSuspenseCount, setPendingSuspenseCount] = useState(0);
   const [postedSummary, setPostedSummary] = useState<PostedSummary | null>(null);
   const [uploadedFile, setUploadedFile] = useState<File | null>(null);
+  const [pdfPassword, setPdfPassword] = useState("");
   const [autoAttachSourceFile, setAutoAttachSourceFile] = useState(true);
   const [attachProvider, setAttachProvider] = useState<"VPS_SERVER" | "GOOGLE_DRIVE" | "ONEDRIVE" | "DROPBOX">("VPS_SERVER");
   const [modelStats, setModelStats] = useState<BankModelStatsUi | null>(null);
@@ -399,6 +400,7 @@ export function BankStatementImportWizard({
       fd.set("tenantId", tenantId);
       if (effectiveEntityId) fd.set("entityId", effectiveEntityId);
       if (activeBankGl?.name) fd.set("bankHint", activeBankGl.name);
+      if (pdfPassword.trim()) fd.set("password", pdfPassword.trim());
       fd.set("mode", "preview");
       fd.set("file", file);
 
@@ -1457,9 +1459,30 @@ export function BankStatementImportWizard({
               )}
 
               {meta.warning && (
-                <div className="rounded-lg border border-amber-300 bg-amber-50 px-3 py-2 text-xs text-amber-900 flex items-start gap-2">
-                  <AlertTriangle className="h-4 w-4 text-amber-600 shrink-0 mt-0.5" />
-                  <span>{meta.warning}</span>
+                <div className="rounded-lg border border-amber-300 bg-amber-50 px-3 py-2 text-xs text-amber-900 space-y-2">
+                  <div className="flex items-start gap-2">
+                    <AlertTriangle className="h-4 w-4 text-amber-600 shrink-0 mt-0.5" />
+                    <span className="break-words">{meta.warning}</span>
+                  </div>
+                  {meta.format === "PDF" && uploadedFile && (
+                    <div className="flex flex-wrap items-center gap-2 pt-1">
+                      <input
+                        type="password"
+                        value={pdfPassword}
+                        onChange={(e) => setPdfPassword(e.target.value)}
+                        placeholder="PDF password (if encrypted: PAN / DOB / CustID)"
+                        className="rounded border border-amber-300 bg-white px-2.5 py-1 text-xs w-72"
+                      />
+                      <button
+                        type="button"
+                        disabled={busy}
+                        onClick={() => void handleFileUpload(uploadedFile)}
+                        className="rounded bg-amber-700 px-3 py-1 text-xs font-semibold text-white hover:bg-amber-800 disabled:opacity-50"
+                      >
+                        Retry Reading PDF
+                      </button>
+                    </div>
+                  )}
                 </div>
               )}
             </div>
