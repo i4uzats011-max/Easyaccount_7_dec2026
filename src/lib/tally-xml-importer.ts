@@ -132,6 +132,7 @@ interface ParsedLedger {
   parentGroup: string;
   gstin: string;
   pan: string;
+  address: string;
   state: string;
   pincode: string;
   phone: string;
@@ -888,6 +889,7 @@ export async function parseTallyXmlModel(
             country_of_residence: l.country || "India",
             email: l.email,
             phone: l.phone,
+            address: l.address,
             state: l.state,
             pincode: l.pincode,
             tally_guid: l.guid,
@@ -1202,6 +1204,15 @@ export async function parseTallyXmlModel(
         else if (/\btds\b/i.test(l.ledgerName)) tdsAmt += net;
       }
       const gstAmt = igstAmt + cgstAmt + sgstAmt;
+      const lineAssessableSum = pv.invLines.reduce(
+        (s, i) => s + (i.assessableValue > 0 ? i.assessableValue : 0),
+        0
+      );
+      const effectiveAssessable = lineAssessableSum > 0 ? lineAssessableSum : pv.assessableValue;
+      const isImportVch = Boolean(pv.isImport || pv.billOfEntryNo || pv.portCode);
+      const finalIgst = isImportVch && gstAmt > 0 ? gstAmt : igstAmt;
+      const finalCgst = isImportVch && gstAmt > 0 ? 0 : cgstAmt;
+      const finalSgst = isImportVch && gstAmt > 0 ? 0 : sgstAmt;
       const taxableAmt = invTotal > 0 ? invTotal : Math.max(0, totalAmt - gstAmt);
       const partyLedgerMeta = pv.partyName ? ledgersMap.get(pv.partyName) : undefined;
 
@@ -1223,16 +1234,16 @@ export async function parseTallyXmlModel(
         gst_registration_type: pv.gstRegType || partyLedgerMeta?.gstRegType || "Regular",
         taxable_amount: taxableAmt.toFixed(2),
         gst_amount: gstAmt.toFixed(2),
-        igst_amount: igstAmt.toFixed(2),
-        cgst_amount: cgstAmt.toFixed(2),
-        sgst_amount: sgstAmt.toFixed(2),
+        igst_amount: finalIgst.toFixed(2),
+        cgst_amount: finalCgst.toFixed(2),
+        sgst_amount: finalSgst.toFixed(2),
         tds_amount: tdsAmt.toFixed(2),
         total_amount: totalAmt.toFixed(2),
-        is_import: pv.isImport,
+        is_import: isImportVch,
         bill_of_entry_no: pv.billOfEntryNo,
         bill_of_entry_date: pv.billOfEntryDate,
         port_code: pv.portCode,
-        assessable_value: pv.assessableValue.toFixed(2),
+        assessable_value: effectiveAssessable.toFixed(2),
         currency_code: pv.currencyCode,
         exchange_rate: pv.exchangeRate.toFixed(6),
         forex_amount: pv.forexAmount.toFixed(4),
@@ -1541,15 +1552,39 @@ export async function parseTallyXmlModel(
         extractTag(block, "LEDGERGSTIN") ||
         extractTag(block, "GSTIN");
       const cleanGst = resolvedLedgerGstin.trim().toUpperCase();
+      const addrLines = extractAllBlocks(block, "ADDRESS.LIST")
+        .flatMap((ab) => {
+          const matches = ab.match(/<ADDRESS(?:\s[^>]*)?>([\s\S]*?)<\/ADDRESS>/gi) || [];
+          return matches.map((m) =>
+            m
+              .replace(/<[^>]+>/g, "")
+              .replace(/&amp;/g, "&")
+              .replace(/&lt;/g, "<")
+              .replace(/&gt;/g, ">")
+              .replace(/&quot;/g, '"')
+              .replace(/&#\d+;/g, " ")
+              .trim()
+          );
+        })
+        .filter(Boolean);
+      const gstAddr = extractTag(lastGstReg, "ADDRESS") || extractTag(block, "LEDGERADDRESS");
+      const fullAddress = Array.from(new Set([...addrLines, gstAddr].filter(Boolean))).join(", ");
+      const resolvedState =
+        extractTag(lastGstReg, "STATE") ||
+        extractTag(lastGstReg, "STATENAME") ||
+        extractTag(block, "LEDSTATENAME") ||
+        extractTag(block, "PRIORSTATENAME") ||
+        extractTag(block, "STATENAME");
       ledgersMap.set(name, {
         name,
         rawName: name.trim(),
         parentGroup: extractTag(block, "PARENT"),
         gstin: cleanGst,
         pan: resolvePanFromInputs(extractTag(block, "INCOMETAXNUMBER"), cleanGst),
-        state: extractTag(block, "LEDSTATENAME") || extractTag(block, "PRIORSTATENAME"),
-        pincode: extractTag(block, "PINCODE"),
-        phone: extractTag(block, "LEDGERPHONE"),
+        address: fullAddress,
+        state: resolvedState,
+        pincode: extractTag(block, "PINCODE") || extractTag(lastGstReg, "PINCODE"),
+        phone: extractTag(block, "LEDGERPHONE") || extractTag(block, "LEDGERMOBILE"),
         email: extractTag(block, "EMAIL"),
         gstRegType: extractTag(lastGstReg, "GSTREGISTRATIONTYPE") || extractTag(block, "GSTREGISTRATIONTYPE") || "Regular",
         country: extractTag(block, "COUNTRYOFRESIDENCE") || "India",
@@ -1749,6 +1784,7 @@ export async function parseTallyXmlModel(
               parentGroup: inferred.parentGroup,
               gstin: gVal,
               pan: extractPanFromGstin(gVal),
+              address: "",
               state: isMatchingParty ? vchPos : "",
               pincode: "",
               phone: "",

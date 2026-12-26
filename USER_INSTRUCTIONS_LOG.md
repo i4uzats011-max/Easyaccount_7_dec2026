@@ -136,7 +136,14 @@
     - Allow users to upload 1 bill OR up to 50+ invoices/documents in one batch so each bill is parsed independently, semantically mapped to the company's existing item master (minimizing duplicate items), previewed bill-by-bill, and imported cleanly.
 
 25. **2026-12-26 — Copy-to-VPS Detached 2-Phase Background XML Import (`Phase 1: Masters → Phase 2: Transactions`):**
-    - Stream uploaded XML files onto VPS storage first (never buffering 500 MB+ in RAM), create an `xml_import_jobs` record, return `202 Accepted` immediately, and execute **Phase 1: Create all Masters → Phase 2: Import all Transactions** in the background so users can switch tabs or close their browser without aborting the import.
+    - Stream uploaded XML files onto VPS storage first (never buffering 500 MB+ in RAM), create an `xml_import_jobs` record, return `202 Accepted` immediately, and execute **Phase 1: Create all Masters → Phase 2: Import all Transactions** in a single-worker serial FIFO background queue so users can switch tabs or close their browser without aborting the import.
+
+26. **2026-12-26 — Mandatory Automatic End-to-End Verification Gate (Never Wait to Be Asked):**
+    - Whenever **any** code, schema, XML, tax, report, or UI change is implemented, AUTOMATICALLY verify end-to-end without waiting to be asked:
+      - Full cross-pillar permutations (`audit-32-reports.mjs` + `verify-permutations.mjs` + `verify:design`).
+      - End-to-end drill-downs on every report (**Report Total → Monthly Total → Entry List → `Read-Only` / `Alter Mode` → Line-Item / HSN / Assessable / IGST / CGST / SGST / Narration**).
+      - **GST** (`GSTR-1`, `GSTR-3B`, `IMS`, `2A/2B`, `01-Apr-2017` base date), **Income Tax / TDS / Sec 43B(h)**, and **Customs Import BOE** (`100% IGST` never CGST/SGST; Transactional `<AMOUNT>` vs Overridden `<ISGSTASSESSABLEVALUEOVERRIDDEN>Yes</ISGSTASSESSABLEVALUEOVERRIDDEN>` + `<GSTOVRDNASSESSABLEVALUE>` preserved across import, DB, UI, and ALL XML exporters).
+      - Dual-name integrity (`name` clean vs `tally_original_name` verbatim), Party Address + GST profile persistence, and `API` + `Web/Portal` GST revalidation.
     - **Voucher-Only XML Master Synthesis & Multi-Subsidiary Import Safety (`tally-xml-importer.ts`, `abc-group-structure.ts`):** Scope `replaceExisting`, `unitMasters`, and `party_profiles` updates strictly by `(tenant_id, entity_id)`, extract `<CMPGSTIN>` -> PAN/State automatically, and synthesize missing Ledgers/Units/Stock Items from `<VOUCHER>` blocks when an XML export contains vouchers without master tags.
 
 21. **2026-12-26 — Permanent Cross-Sync Permutation Gate, Toggle-Only Optional Modules & Multi-GSTIN / Statutory Hub:**

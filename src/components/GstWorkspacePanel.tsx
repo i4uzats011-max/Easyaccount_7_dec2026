@@ -1,6 +1,6 @@
 "use client";
 
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import {
   Calendar,
   CheckCircle2,
@@ -49,7 +49,7 @@ type ReconFilter =
 type LedgerSubTab = "CREDIT_LEDGER" | "CASH_LEDGER" | "LIABILITY_LEDGER";
 type EwbSubTab = "generate" | "manage" | "queue_guide";
 type EinvoiceSubTab = "generate" | "cancel";
-type PeriodMode = "MONTH" | "QUARTER" | "FY" | "CUSTOM";
+type PeriodMode = "MONTH" | "QUARTER" | "FY" | "ALL_GST" | "CUSTOM";
 
 interface PortalInvRow {
   inum: string;
@@ -187,27 +187,39 @@ export function GstWorkspacePanel({
   const [irnCancelInput, setIrnCancelInput] = useState("");
   const [imsDecisions, setImsDecisions] = useState<Record<string, "ACCEPT" | "REJECT" | "PENDING">>({});
 
-  // Period / Custom Date Filter
-  const [periodMode, setPeriodMode] = useState<PeriodMode>("MONTH");
+  // Period / Custom Date Filter (Default ALL_GST since 2017-04-01 so every historical voucher shows immediately!)
+  const [periodMode, setPeriodMode] = useState<PeriodMode>("ALL_GST");
+  const [selectedFyStart, setSelectedFyStart] = useState<number>(2026);
   const [selectedMonth, setSelectedMonth] = useState("2026-12");
   const [selectedQuarter, setSelectedQuarter] = useState<"Q1" | "Q2" | "Q3" | "Q4">("Q3");
-  const [fromDate, setFromDate] = useState("2026-12-01");
-  const [toDate, setToDate] = useState("2026-12-31");
+  const [fromDate, setFromDate] = useState("2017-04-01");
+  const [toDate, setToDate] = useState("2027-03-31");
+  const [livePeriodVouchers, setLivePeriodVouchers] = useState<Voucher[] | null>(null);
+  const [loadingPeriodVouchers, setLoadingPeriodVouchers] = useState(false);
 
   const resolvedRange = useMemo(() => {
+    if (periodMode === "ALL_GST") {
+      return { from: "2017-04-01", to: "2027-03-31", retPeriod: "032027" };
+    }
     if (periodMode === "CUSTOM") {
-      const f = fromDate || "2026-04-01";
+      const f = fromDate || "2017-04-01";
       const t = toDate || f;
       const [y, m] = t.split("-");
       return { from: f, to: t, retPeriod: `${(m || "12").padStart(2, "0")}${y || "2026"}` };
     }
-    if (periodMode === "FY") return { from: "2026-04-01", to: "2027-03-31", retPeriod: "032027" };
+    if (periodMode === "FY") {
+      return {
+        from: `${selectedFyStart}-04-01`,
+        to: `${selectedFyStart + 1}-03-31`,
+        retPeriod: `03${selectedFyStart + 1}`,
+      };
+    }
     if (periodMode === "QUARTER") {
       const qMap: Record<"Q1" | "Q2" | "Q3" | "Q4", { from: string; to: string; retPeriod: string }> = {
-        Q1: { from: "2026-04-01", to: "2026-06-30", retPeriod: "062026" },
-        Q2: { from: "2026-07-01", to: "2026-09-30", retPeriod: "092026" },
-        Q3: { from: "2026-10-01", to: "2026-12-31", retPeriod: "122026" },
-        Q4: { from: "2027-01-01", to: "2027-03-31", retPeriod: "032027" },
+        Q1: { from: `${selectedFyStart}-04-01`, to: `${selectedFyStart}-06-30`, retPeriod: `06${selectedFyStart}` },
+        Q2: { from: `${selectedFyStart}-07-01`, to: `${selectedFyStart}-09-30`, retPeriod: `09${selectedFyStart}` },
+        Q3: { from: `${selectedFyStart}-10-01`, to: `${selectedFyStart}-12-31`, retPeriod: `12${selectedFyStart}` },
+        Q4: { from: `${selectedFyStart + 1}-01-01`, to: `${selectedFyStart + 1}-03-31`, retPeriod: `03${selectedFyStart + 1}` },
       };
       return qMap[selectedQuarter];
     }
@@ -220,7 +232,38 @@ export function GstWorkspacePanel({
       to: `${yrStr}-${String(mo).padStart(2, "0")}-${String(lastDay).padStart(2, "0")}`,
       retPeriod: `${String(mo).padStart(2, "0")}${yrStr}`,
     };
-  }, [periodMode, selectedMonth, selectedQuarter, fromDate, toDate]);
+  }, [periodMode, selectedFyStart, selectedMonth, selectedQuarter, fromDate, toDate]);
+
+  // Fetch REAL SQL vouchers for selected entity + date range (eliminates 250-row bootstrap cap!)
+  useEffect(() => {
+    if (!tenantId) return;
+    let cancelled = false;
+    const qs = new URLSearchParams({
+      tenantId,
+      from: resolvedRange.from,
+      to: resolvedRange.to,
+      limit: "5000",
+    });
+    if (currentEntity?.id) qs.set("entityId", currentEntity.id);
+    const t = setTimeout(() => {
+      if (cancelled) return;
+      setLoadingPeriodVouchers(true);
+      fetch(`/api/accounting/vouchers?${qs.toString()}`, { cache: "no-store" })
+        .then((res) => res.json())
+        .then((json) => {
+          if (cancelled) return;
+          if (Array.isArray(json.vouchers)) setLivePeriodVouchers(json.vouchers as Voucher[]);
+        })
+        .catch(() => {})
+        .finally(() => {
+          if (!cancelled) setLoadingPeriodVouchers(false);
+        });
+    }, 0);
+    return () => {
+      cancelled = true;
+      clearTimeout(t);
+    };
+  }, [tenantId, currentEntity?.id, resolvedRange.from, resolvedRange.to]);
 
   const retPeriod = resolvedRange.retPeriod;
   const [iffMode, setIffMode] = useState(false);
@@ -297,14 +340,15 @@ export function GstWorkspacePanel({
   const [gstinVerifyInput, setGstinVerifyInput] = useState("");
   const [gstinVerifyResult, setGstinVerifyResult] = useState<Record<string, unknown> | null>(null);
 
-  // Period-Filtered Books Vouchers
+  // Period-Filtered Books Vouchers (uses live SQL fetch so ALL vouchers back to 2017-04-01 load!)
   const entityVouchers = useMemo(() => {
-    const byEntity = currentEntity ? vouchers.filter((v) => v.entity_id === currentEntity.id) : vouchers;
+    const source = livePeriodVouchers ?? vouchers;
+    const byEntity = currentEntity ? source.filter((v) => v.entity_id === currentEntity.id) : source;
     return byEntity.filter((v) => {
       const d = (v.supplier_invoice_date || v.posting_date || "").slice(0, 10);
       return (!resolvedRange.from || d >= resolvedRange.from) && (!resolvedRange.to || d <= resolvedRange.to);
     });
-  }, [vouchers, currentEntity, resolvedRange.from, resolvedRange.to]);
+  }, [livePeriodVouchers, vouchers, currentEntity, resolvedRange.from, resolvedRange.to]);
 
   const salesVouchers = useMemo(() => entityVouchers.filter((v) => v.voucher_type === "SALES"), [entityVouchers]);
   const amendmentVouchers = useMemo(
@@ -912,7 +956,8 @@ export function GstWorkspacePanel({
             <p className="text-xs text-slate-500">
               Period: <span className="font-mono font-bold text-slate-800">{resolvedRange.from}</span> to{" "}
               <span className="font-mono font-bold text-slate-800">{resolvedRange.to}</span> (GSTR Period{" "}
-              <span className="font-mono font-bold text-[#4c3cce]">{retPeriod}</span>) • {salesVouchers.length} Sales / {purchaseVouchers.length} Purchases
+              <span className="font-mono font-bold text-[#4c3cce]">{retPeriod}</span>) •{" "}
+              {loadingPeriodVouchers ? "Loading DB vouchers..." : `${salesVouchers.length} Sales / ${purchaseVouchers.length} Purchases`}
             </p>
           </div>
           <div className="flex flex-wrap items-center gap-2 text-xs">
@@ -976,9 +1021,10 @@ export function GstWorkspacePanel({
           </span>
           {(
             [
-              ["MONTH", "Monthly"],
+              ["ALL_GST", "Since 01-Apr-2017 (All)"],
+              ["FY", "By FY"],
               ["QUARTER", "Quarterly"],
-              ["FY", "Full FY 2026-27"],
+              ["MONTH", "Monthly"],
               ["CUSTOM", "From – To Dates"],
             ] as const
           ).map(([id, lbl]) => (
@@ -993,6 +1039,19 @@ export function GstWorkspacePanel({
               {lbl}
             </button>
           ))}
+          {(periodMode === "FY" || periodMode === "QUARTER") && (
+            <select
+              value={selectedFyStart}
+              onChange={(e) => setSelectedFyStart(Number(e.target.value))}
+              className="rounded-lg border border-slate-300 bg-slate-50 px-2.5 py-1 font-mono font-semibold"
+            >
+              {[2017, 2018, 2019, 2020, 2021, 2022, 2023, 2024, 2025, 2026].map((y) => (
+                <option key={y} value={y}>
+                  FY {y}-{String(y + 1).slice(2)}
+                </option>
+              ))}
+            </select>
+          )}
           {periodMode === "MONTH" && (
             <input type="month" value={selectedMonth} onChange={(e) => setSelectedMonth(e.target.value)} className="rounded-lg border border-slate-300 bg-slate-50 px-2.5 py-1 font-mono font-semibold" />
           )}

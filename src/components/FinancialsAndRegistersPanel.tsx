@@ -1405,7 +1405,9 @@ export function FinancialsAndRegistersPanel({
                     <th className="px-4 py-2.5">Party Name</th>
                     <th className="px-4 py-2.5">GSTIN</th>
                     <th className="px-4 py-2.5 text-right">Taxable ₹</th>
-                    <th className="px-4 py-2.5 text-right">GST ₹</th>
+                    <th className="px-3 py-2.5 text-right text-indigo-700">IGST ₹</th>
+                    <th className="px-3 py-2.5 text-right text-emerald-700">CGST ₹</th>
+                    <th className="px-3 py-2.5 text-right text-teal-700">SGST ₹</th>
                     <th className="px-4 py-2.5 text-right">Net Total ₹</th>
                   </tr>
                 </thead>
@@ -1461,7 +1463,9 @@ export function FinancialsAndRegistersPanel({
                         <td className="px-4 py-2.5 font-semibold text-slate-900">{v.party_name || "Cash / Internal"}</td>
                         <td className="px-4 py-2.5 font-mono text-[11px] text-slate-500">{v.party_gstin || "—"}</td>
                         <td className="px-4 py-2.5 text-right font-mono">₹{fmt(Number(v.taxable_amount || 0))}</td>
-                        <td className="px-4 py-2.5 text-right font-mono">₹{fmt(Number(v.gst_amount || 0))}</td>
+                        <td className="px-3 py-2.5 text-right font-mono text-indigo-700">{Number(v.igst_amount || 0) > 0 ? `₹${fmt(Number(v.igst_amount))}` : "—"}</td>
+                        <td className="px-3 py-2.5 text-right font-mono text-emerald-700">{Number(v.cgst_amount || 0) > 0 ? `₹${fmt(Number(v.cgst_amount))}` : "—"}</td>
+                        <td className="px-3 py-2.5 text-right font-mono text-teal-700">{Number(v.sgst_amount || 0) > 0 ? `₹${fmt(Number(v.sgst_amount))}` : "—"}</td>
                         <td className="px-4 py-2.5 text-right font-mono font-bold">
                           <div className="flex items-center justify-end gap-2">
                             <span>₹{fmt(Number(v.total_amount || 0))}</span>
@@ -1469,20 +1473,20 @@ export function FinancialsAndRegistersPanel({
                               <button
                                 type="button"
                                 onClick={() => void openVoucherDrilldown(v.id)}
-                                title="Inspect Lines, Inventory, Bills & Banking"
-                                className="rounded border border-slate-200 p-1 text-slate-500 hover:text-[#4c3cce]"
+                                title="Open in Read-Only Mode (Safe Inspection)"
+                                className="inline-flex items-center gap-1 rounded border border-sky-200 bg-sky-50 px-1.5 py-0.5 text-[10px] font-semibold text-sky-800 hover:bg-sky-100"
                               >
-                                <Eye className="h-3 w-3" />
+                                <Eye className="h-3 w-3" /> Read-Only
                               </button>
                             )}
                             {onEditVoucher && (v.voucher_type === "SALES" || v.voucher_type === "PURCHASE" || v.voucher_type === "EXPENSE" || v.voucher_type === "JOURNAL") && (
                               <button
                                 type="button"
                                 onClick={() => onEditVoucher(v)}
-                                title="Open & Edit in Invoice Studio with Stock Items"
-                                className="rounded border border-indigo-200 bg-indigo-50 px-1.5 py-0.5 text-[10px] font-semibold text-[#4c3cce] hover:bg-indigo-100"
+                                title="Open in Alter Mode (Edit in Invoice Studio)"
+                                className="rounded border border-amber-300 bg-amber-50 px-1.5 py-0.5 text-[10px] font-semibold text-amber-900 hover:bg-amber-100"
                               >
-                                Edit
+                                Alter
                               </button>
                             )}
                           </div>

@@ -142,6 +142,7 @@ export function DisplayMoreReportsPanel({
     () => new Set(["Core Statements", "Account Books", "Voucher Registers", "Outstandings & Stats", "Inventory Books", "Statements of Inventory", "GST Reports", "MSME (Sec 43B(h))", "Audit & Verification"])
   );
   const [openVoucherId, setOpenVoucherId] = useState<string | null>(null);
+  const [openVoucherMode, setOpenVoucherMode] = useState<"view" | "alter">("view");
   const [statusMsg, setStatusMsg] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -628,7 +629,10 @@ export function DisplayMoreReportsPanel({
               onCloseColumnar={() => setRefreshTick((n) => n + 1)}
               hiddenKeys={hiddenKeys}
               onHideKey={(k) => setHiddenKeys((prev) => new Set([...prev, k]))}
-              onOpenVoucher={(id) => setOpenVoucherId(id)}
+              onOpenVoucher={(id, mode?: "view" | "alter") => {
+                setOpenVoucherMode(mode === "alter" ? "alter" : "view");
+                setOpenVoucherId(id);
+              }}
               onDrillGroup={(grp) => {
                 setSelectedGroupName(grp);
                 setActiveId("account_books");
@@ -669,7 +673,10 @@ export function DisplayMoreReportsPanel({
                 setSelectedStockItemId(id);
                 setSelectedStockItemName(name);
               }}
-              onOpenVoucher={(id) => setOpenVoucherId(id)}
+              onOpenVoucher={(id, mode?: "view" | "alter") => {
+                setOpenVoucherMode(mode === "alter" ? "alter" : "view");
+                setOpenVoucherId(id);
+              }}
               onRefresh={() => setRefreshTick((n) => n + 1)}
               onStatus={(msg) => setStatusMsg(msg)}
             />
@@ -680,7 +687,10 @@ export function DisplayMoreReportsPanel({
               subReport={activeEntry.id}
               data={data}
               tenantId={tenantId}
-              onOpenVoucher={(id) => setOpenVoucherId(id)}
+              onOpenVoucher={(id, mode?: "view" | "alter") => {
+                setOpenVoucherMode(mode === "alter" ? "alter" : "view");
+                setOpenVoucherId(id);
+              }}
               onRefresh={() => setRefreshTick((n) => n + 1)}
               onStatus={(msg) => setStatusMsg(msg)}
             />
@@ -800,6 +810,7 @@ export function DisplayMoreReportsPanel({
         <VoucherAlterationModal
           tenantId={tenantId}
           voucherId={openVoucherId}
+          initialMode={openVoucherMode}
           onClose={() => setOpenVoucherId(null)}
           onMutated={(msg) => {
             setStatusMsg(msg);

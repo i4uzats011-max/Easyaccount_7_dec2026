@@ -975,7 +975,7 @@ export async function getTenantWorkspaceData(tenantId: string, entityId?: string
       .from(inventoryItems)
       .where(invScope)
       .orderBy(desc(inventoryItems.created_at))
-      .limit(scopedEntityId ? 10000 : 25000),
+      .limit(scopedEntityId ? 1500 : 1200),
     db
       .select({ cnt: sql<number>`count(*)::int` })
       .from(inventoryItems)
@@ -990,7 +990,8 @@ export async function getTenantWorkspaceData(tenantId: string, entityId?: string
       .select()
       .from(partyProfiles)
       .where(eq(partyProfiles.tenant_id, tenantId))
-      .orderBy(desc(partyProfiles.created_at)),
+      .orderBy(desc(partyProfiles.created_at))
+      .limit(1500),
     db
       .select()
       .from(manufacturingBoms)

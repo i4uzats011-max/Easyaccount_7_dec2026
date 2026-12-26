@@ -404,7 +404,7 @@ export async function GET(request: Request) {
   const to = (url.searchParams.get("to") || "").trim();
   const search = (url.searchParams.get("search") || "").trim();
   const page = Math.max(1, Number(url.searchParams.get("page") || "1") || 1);
-  const limit = Math.min(250, Math.max(1, Number(url.searchParams.get("limit") || "50") || 50));
+  const limit = Math.min(5000, Math.max(1, Number(url.searchParams.get("limit") || "50") || 50));
 
   const conditions = [eq(vouchers.tenant_id, tenantId)];
   if (entityId) conditions.push(eq(vouchers.entity_id, entityId));

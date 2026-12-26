@@ -1294,6 +1294,10 @@ export function PartiesAgingPanel({
     "Unregistered" | "Regular" | "Composition" | "Overseas"
   >("Unregistered");
   const [gstin, setGstin] = useState("");
+  const [address, setAddress] = useState("");
+  const [partyState, setPartyState] = useState("");
+  const [partyPincode, setPartyPincode] = useState("");
+  const [gstVerifyMsg, setGstVerifyMsg] = useState<string | null>(null);
   const [bankName, setBankName] = useState("");
   const [bankAcc, setBankAcc] = useState("");
   const [bankIfsc, setBankIfsc] = useState("");
@@ -1319,6 +1323,10 @@ export function PartiesAgingPanel({
     const reg = (p.gst_registration_type || (p.gstin ? "Regular" : "Unregistered")) as typeof gstRegType;
     setGstRegType(["Unregistered", "Regular", "Composition", "Overseas"].includes(reg) ? reg : "Unregistered");
     setGstin(p.gstin ?? "");
+    setAddress(p.address ?? "");
+    setPartyState(p.state ?? "");
+    setPartyPincode(p.pincode ?? "");
+    setGstVerifyMsg(null);
     setBankName(p.bank_name ?? "");
     setBankAcc(p.bank_account_no ?? "");
     setBankIfsc(p.bank_ifsc ?? "");
@@ -1349,6 +1357,9 @@ export function PartiesAgingPanel({
           pan,
           gstRegistrationType: gstRegType,
           gstin: gstRegType === "Regular" || gstRegType === "Composition" ? gstin : "",
+          address,
+          state: partyState,
+          pincode: partyPincode,
           bankName,
           bankAccountNo: bankAcc,
           bankIfsc,
@@ -1366,6 +1377,9 @@ export function PartiesAgingPanel({
       setName("");
       setPhone("");
       setEmail("");
+      setAddress("");
+      setPartyState("");
+      setPartyPincode("");
       setNextDueDate("");
       onNotify(`${isEdit ? "Updated" : "Saved"} Master "${json.party.name}" (${json.party.party_type})`);
       dispatch(setRecentSavedIds({ partyId: json.party.id }));
@@ -1515,15 +1529,88 @@ export function PartiesAgingPanel({
               <option value="Overseas">Overseas / Non-Resident Party</option>
             </select>
             {(gstRegType === "Regular" || gstRegType === "Composition") ? (
-              <input
-                value={gstin}
-                onChange={(e) => setGstin(e.target.value)}
-                placeholder="GSTIN (15-digit)"
-                className="rounded-lg border border-indigo-500/40 bg-slate-950 px-3 py-2 text-white uppercase font-mono"
-              />
+              <div className="flex items-center gap-1">
+                <input
+                  value={gstin}
+                  onChange={(e) => setGstin(e.target.value.toUpperCase())}
+                  placeholder="GSTIN (15-digit)"
+                  className="flex-1 min-w-0 rounded-lg border border-indigo-500/40 bg-slate-950 px-3 py-2 text-white uppercase font-mono"
+                />
+                <button
+                  type="button"
+                  disabled={busy || gstin.trim().length !== 15}
+                  onClick={async () => {
+                    setBusy(true);
+                    setGstVerifyMsg(null);
+                    try {
+                      const res = await fetch(`/api/gst/lookup?gstin=${encodeURIComponent(gstin.trim())}&mode=api`);
+                      const j = await res.json();
+                      if (j.tradeName || j.legalName) setName(String(j.tradeName || j.legalName));
+                      if (j.address) setAddress(String(j.address));
+                      if (j.stateName) setPartyState(String(j.stateName));
+                      if (j.pincode) setPartyPincode(String(j.pincode));
+                      if (j.pan) setPan(String(j.pan));
+                      setGstVerifyMsg(j.ok ? `API Verified: ${j.status || "Active"} (${j.stateName || ""})` : String(j.error || "API check failed"));
+                    } finally {
+                      setBusy(false);
+                    }
+                  }}
+                  className="rounded-lg bg-indigo-600 px-2 py-2 text-[10px] font-bold text-white hover:bg-indigo-500 disabled:opacity-40"
+                >
+                  API
+                </button>
+                <button
+                  type="button"
+                  disabled={busy || gstin.trim().length !== 15}
+                  onClick={async () => {
+                    setBusy(true);
+                    setGstVerifyMsg(null);
+                    try {
+                      const res = await fetch(`/api/gst/lookup?gstin=${encodeURIComponent(gstin.trim())}&mode=local`);
+                      const j = await res.json();
+                      if (j.address) setAddress(String(j.address));
+                      if (j.stateName) setPartyState(String(j.stateName));
+                      if (j.pincode) setPartyPincode(String(j.pincode));
+                      if (j.pan) setPan(String(j.pan));
+                      setGstVerifyMsg(j.ok ? `Web/Cache Verified (${j.source || "LOCAL"}): ${j.stateName || ""}` : String(j.error || "Invalid GSTIN"));
+                    } finally {
+                      setBusy(false);
+                    }
+                  }}
+                  className="rounded-lg bg-emerald-700 px-2 py-2 text-[10px] font-bold text-white hover:bg-emerald-600 disabled:opacity-40"
+                >
+                  Web
+                </button>
+              </div>
             ) : (
               <div className="rounded-lg border border-slate-800 bg-slate-950/60 px-3 py-2 text-slate-400">
                 No GSTIN required ({gstRegType})
+              </div>
+            )}
+            <input
+              value={address}
+              onChange={(e) => setAddress(e.target.value)}
+              placeholder="Full Registered / Billing Address"
+              className="col-span-2 rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-white"
+            />
+            <input
+              value={partyState}
+              onChange={(e) => setPartyState(e.target.value)}
+              placeholder="State (e.g. Delhi)"
+              className="rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-white"
+            />
+            <input
+              value={partyPincode}
+              onChange={(e) => setPartyPincode(e.target.value.replace(/\D/g, "").slice(0, 6))}
+              placeholder="Pincode (6-digit)"
+              className="rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-white font-mono"
+            />
+            {gstVerifyMsg && (
+              <div className="col-span-2 flex items-center justify-between gap-2 rounded-lg border border-emerald-500/40 bg-emerald-950/50 px-3 py-1.5 text-[11px] text-emerald-200">
+                <span>{gstVerifyMsg}</span>
+                <a href="https://services.gst.gov.in/services/searchtp" target="_blank" rel="noreferrer" className="underline text-sky-300 shrink-0">
+                  GST Portal ↗
+                </a>
               </div>
             )}
             <input
@@ -1642,11 +1729,17 @@ export function PartiesAgingPanel({
                       {p.name} <span className="text-slate-400">({p.party_type})</span>
                     </div>
                     <div className="text-[11px] text-slate-400">
+                      {p.gstin ? `GSTIN: ${p.gstin} • ` : ""}
                       {p.phone ? `Mob: ${p.phone} • ` : ""}
                       {p.email ? `${p.email} • ` : ""}
                       PAN: {p.pan || "—"} • Terms: Net {p.payment_terms_days}d
                       {p.bank_name ? ` • Bank: ${p.bank_name} (${p.bank_account_no || "—"})` : ""}
                     </div>
+                    {(p.address || p.state || p.pincode) && (
+                      <div className="text-[10px] text-slate-500 truncate max-w-md">
+                        {p.address ? p.address : ""}{p.state ? ` • ${p.state}` : ""}{p.pincode ? ` - ${p.pincode}` : ""}
+                      </div>
+                    )}
                     {p.charge_interest && rate > 0 && (
                       <div className={`text-[10px] ${isGain ? "text-emerald-300" : "text-rose-300"}`}>
                         {isGain ? "Interest Gain (Receivable)" : "Interest Cost (Expense)"}: ₹

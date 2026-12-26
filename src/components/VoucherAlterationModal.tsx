@@ -3,9 +3,12 @@
 import { useEffect, useState } from "react";
 import {
   Copy,
+  Eye,
   FileText,
   Layers,
+  Lock,
   Paperclip,
+  Pencil,
   RefreshCw,
   Trash2,
   X,
@@ -75,15 +78,19 @@ export function VoucherAlterationModal({
   tenantId,
   voucherId,
   accountNamesById,
+  initialMode = "view",
   onClose,
   onMutated,
 }: {
   tenantId: string;
   voucherId: string;
   accountNamesById?: Map<string, string>;
+  initialMode?: "view" | "alter";
   onClose: () => void;
   onMutated?: (msg: string) => void;
 }) {
+  const [modalMode, setModalMode] = useState<"view" | "alter">(initialMode);
+  const isReadOnly = modalMode === "view";
   const [data, setData] = useState<VoucherDetailPayload | null>(null);
   const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState(false);
@@ -194,9 +201,31 @@ export function VoucherAlterationModal({
               </div>
             </div>
           </div>
-          <button type="button" onClick={onClose} className="text-slate-300 hover:text-white">
-            <X className="h-4 w-4" />
-          </button>
+          <div className="flex items-center gap-2">
+            <div className="inline-flex rounded-lg border border-slate-600 bg-slate-900/70 p-0.5 text-[11px] font-semibold">
+              <button
+                type="button"
+                onClick={() => setModalMode("view")}
+                className={`inline-flex items-center gap-1 rounded-md px-2.5 py-1 transition ${
+                  isReadOnly ? "bg-sky-500 text-slate-950" : "text-slate-300 hover:text-white"
+                }`}
+              >
+                <Eye className="h-3 w-3" /> Read-Only
+              </button>
+              <button
+                type="button"
+                onClick={() => setModalMode("alter")}
+                className={`inline-flex items-center gap-1 rounded-md px-2.5 py-1 transition ${
+                  !isReadOnly ? "bg-amber-400 text-slate-950" : "text-slate-300 hover:text-white"
+                }`}
+              >
+                <Pencil className="h-3 w-3" /> Alter Mode
+              </button>
+            </div>
+            <button type="button" onClick={onClose} className="text-slate-300 hover:text-white">
+              <X className="h-4 w-4" />
+            </button>
+          </div>
         </div>
 
         {loading && (
@@ -342,8 +371,23 @@ export function VoucherAlterationModal({
               </div>
             </div>
 
+            {isReadOnly && (
+              <div className="rounded-lg border border-sky-200 bg-sky-50 px-3 py-1.5 text-[11px] text-sky-900 flex items-center justify-between gap-2">
+                <span className="inline-flex items-center gap-1.5 font-semibold">
+                  <Lock className="h-3.5 w-3.5 text-sky-700" />
+                  Read-Only View — Fields are locked against accidental edits.
+                </span>
+                <button
+                  type="button"
+                  onClick={() => setModalMode("alter")}
+                  className="rounded bg-amber-500 px-2.5 py-0.5 text-[10px] font-bold text-slate-950 hover:bg-amber-400"
+                >
+                  Switch to Alter Mode
+                </button>
+              </div>
+            )}
             {/* Quick Alteration Controls (Status, Effective Date, EWB, Audit Verification) */}
-            <div className="rounded-xl border border-indigo-200 bg-indigo-50/40 p-3 grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+            <fieldset disabled={isReadOnly} className={`rounded-xl border p-3 grid grid-cols-1 sm:grid-cols-3 gap-2.5 ${isReadOnly ? "border-slate-200 bg-slate-50/80 opacity-85" : "border-indigo-200 bg-indigo-50/40"}`}>
               <label className="space-y-1">
                 <span className="font-semibold text-slate-700">Voucher Status (Optional / Active)</span>
                 <select value={status} onChange={(e) => setStatus(e.target.value)} className="w-full rounded border border-slate-300 bg-white px-2 py-1.5">
@@ -384,73 +428,89 @@ export function VoucherAlterationModal({
                 <span className="font-semibold text-slate-700">Verification Note</span>
                 <input value={auditNote} onChange={(e) => setAuditNote(e.target.value)} placeholder="Auditor remarks or observation note..." className="w-full rounded border border-slate-300 bg-white px-2.5 py-1.5" />
               </label>
-            </div>
+            </fieldset>
           </div>
         )}
 
         {/* Bottom Action Bar */}
         <div className="px-5 py-3 border-t border-slate-200 bg-slate-50 flex flex-wrap items-center justify-between gap-2">
-          <div className="flex flex-wrap items-center gap-1.5">
-            <button
-              type="button"
-              disabled={busy || !v}
-              onClick={() => void runAction({ action: "duplicate_voucher" }, "Voucher duplicated as DRAFT.", true)}
-              className="inline-flex items-center gap-1 rounded-lg border border-slate-300 bg-white hover:bg-slate-100 px-3 py-1.5 font-semibold text-slate-700"
-            >
-              <Copy className="h-3.5 w-3.5" /> Duplicate Vch
-            </button>
-            <button
-              type="button"
-              disabled={busy || !v}
-              onClick={() => void runAction({ action: "update_voucher_status", status: "CANCELLED" }, "Voucher cancelled.", true)}
-              className="inline-flex items-center gap-1 rounded-lg border border-amber-300 bg-amber-50 hover:bg-amber-100 px-3 py-1.5 font-semibold text-amber-900"
-            >
-              <XCircle className="h-3.5 w-3.5" /> Cancel Vch
-            </button>
-            <button
-              type="button"
-              disabled={busy || !v}
-              onClick={() => void handleDelete()}
-              className="inline-flex items-center gap-1 rounded-lg border border-rose-300 bg-rose-50 hover:bg-rose-100 px-3 py-1.5 font-semibold text-rose-800"
-            >
-              <Trash2 className="h-3.5 w-3.5" /> Delete
-            </button>
-          </div>
+          {!isReadOnly ? (
+            <div className="flex flex-wrap items-center gap-1.5">
+              <button
+                type="button"
+                disabled={busy || !v}
+                onClick={() => void runAction({ action: "duplicate_voucher" }, "Voucher duplicated as DRAFT.", true)}
+                className="inline-flex items-center gap-1 rounded-lg border border-slate-300 bg-white hover:bg-slate-100 px-3 py-1.5 font-semibold text-slate-700"
+              >
+                <Copy className="h-3.5 w-3.5" /> Duplicate Vch
+              </button>
+              <button
+                type="button"
+                disabled={busy || !v}
+                onClick={() => void runAction({ action: "update_voucher_status", status: "CANCELLED" }, "Voucher cancelled.", true)}
+                className="inline-flex items-center gap-1 rounded-lg border border-amber-300 bg-amber-50 hover:bg-amber-100 px-3 py-1.5 font-semibold text-amber-900"
+              >
+                <XCircle className="h-3.5 w-3.5" /> Cancel Vch
+              </button>
+              <button
+                type="button"
+                disabled={busy || !v}
+                onClick={() => void handleDelete()}
+                className="inline-flex items-center gap-1 rounded-lg border border-rose-300 bg-rose-50 hover:bg-rose-100 px-3 py-1.5 font-semibold text-rose-800"
+              >
+                <Trash2 className="h-3.5 w-3.5" /> Delete
+              </button>
+            </div>
+          ) : (
+            <span className="text-[11px] font-semibold text-sky-800">
+              Safe Read-Only Mode active • No changes can be saved here.
+            </span>
+          )}
           <div className="flex items-center gap-2">
             <button type="button" onClick={onClose} className="rounded-lg border border-slate-300 bg-white px-3 py-1.5 font-semibold text-slate-700">
-              Quit
+              {isReadOnly ? "Close" : "Quit"}
             </button>
-            <button
-              type="button"
-              disabled={busy || !v}
-              onClick={async () => {
-                await runAction(
-                  {
-                    action: "update_voucher_status",
-                    status,
-                    effectiveDate,
-                    ewayBillNo,
-                    ewayPartBUpdated: Boolean(vehicleNo.trim()),
-                    vehicleNo,
-                    transporterId,
-                  },
-                  "Voucher status updated."
-                );
-                await runAction(
-                  {
-                    action: "update_voucher_audit",
-                    voucherIds: [voucherId],
-                    auditStatus,
-                    auditNote,
-                  },
-                  "Voucher & audit status saved.",
-                  true
-                );
-              }}
-              className="rounded-lg bg-[#4c3cce] hover:bg-[#3f31b8] disabled:opacity-60 px-4 py-1.5 font-semibold text-white"
-            >
-              {busy ? "Saving..." : "Accept & Save"}
-            </button>
+            {isReadOnly ? (
+              <button
+                type="button"
+                onClick={() => setModalMode("alter")}
+                className="inline-flex items-center gap-1 rounded-lg bg-amber-500 hover:bg-amber-400 px-4 py-1.5 font-bold text-slate-950"
+              >
+                <Pencil className="h-3.5 w-3.5" /> Alter This Entry
+              </button>
+            ) : (
+              <button
+                type="button"
+                disabled={busy || !v}
+                onClick={async () => {
+                  await runAction(
+                    {
+                      action: "update_voucher_status",
+                      status,
+                      effectiveDate,
+                      ewayBillNo,
+                      ewayPartBUpdated: Boolean(vehicleNo.trim()),
+                      vehicleNo,
+                      transporterId,
+                    },
+                    "Voucher status updated."
+                  );
+                  await runAction(
+                    {
+                      action: "update_voucher_audit",
+                      voucherIds: [voucherId],
+                      auditStatus,
+                      auditNote,
+                    },
+                    "Voucher & audit status saved.",
+                    true
+                  );
+                }}
+                className="rounded-lg bg-[#4c3cce] hover:bg-[#3f31b8] disabled:opacity-60 px-4 py-1.5 font-semibold text-white"
+              >
+                {busy ? "Saving..." : "Accept & Save"}
+              </button>
+            )}
           </div>
         </div>
       </div>

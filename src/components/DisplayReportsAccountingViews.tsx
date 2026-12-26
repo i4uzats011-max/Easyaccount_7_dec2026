@@ -217,7 +217,7 @@ export function AccountingReportsRenderer({
   onCloseColumnar: () => void;
   hiddenKeys: Set<string>;
   onHideKey: (k: string) => void;
-  onOpenVoucher: (voucherId: string) => void;
+  onOpenVoucher: (voucherId: string, mode?: "view" | "alter") => void;
   onDrillGroup: (groupName: string) => void;
   onDrillLedger: (ledgerName: string, ledgerId?: string) => void;
   onDrillRegisterMonth: (voucherType: string, monthIdx: number) => void;
@@ -529,6 +529,7 @@ export function AccountingReportsRenderer({
                 {dynamicCols.map((col) => (
                   <th key={col} className="py-2 px-2 text-right bg-indigo-50/60">{col}</th>
                 ))}
+                <th className="py-2 px-2 text-right whitespace-nowrap">Open Mode</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-100">
@@ -599,6 +600,24 @@ export function AccountingReportsRenderer({
                           {ledgerBreakdown[col] ? `${fmtInr(ledgerBreakdown[col])} ${ledgerBreakdown[col] >= 0 ? "Dr" : "Cr"}` : ""}
                         </td>
                       ))}
+                      <td className="py-1.5 px-2 text-right whitespace-nowrap">
+                        <div className="inline-flex items-center gap-1" onClick={(e) => e.stopPropagation()}>
+                          <button
+                            type="button"
+                            onClick={() => onOpenVoucher(id, "view")}
+                            className="rounded border border-sky-200 bg-sky-50 px-1.5 py-0.5 text-[10px] font-semibold text-sky-800 hover:bg-sky-100"
+                          >
+                            Read-Only
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => onOpenVoucher(id, "alter")}
+                            className="rounded border border-amber-300 bg-amber-50 px-1.5 py-0.5 text-[10px] font-semibold text-amber-900 hover:bg-amber-100"
+                          >
+                            Alter
+                          </button>
+                        </div>
+                      </td>
                     </tr>
                   );
                 })}
