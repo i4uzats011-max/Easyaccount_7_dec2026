@@ -592,6 +592,10 @@ export function SapErpApp({ initialData, initialSealedVouchers }: Props) {
   const [editLogTargetVoucher, setEditLogTargetVoucher] = useState<Voucher | null>(null);
   const [bulkXmlFile, setBulkXmlFile] = useState<File | null>(null);
   const [bulkXmlTargetEntityId, setBulkXmlTargetEntityId] = useState<string>("");
+  const [bulkXmlEntityRole, setBulkXmlEntityRole] = useState<EntityRoleType>("SUBSIDIARY");
+  const [bulkXmlParentEntityId, setBulkXmlParentEntityId] = useState<string>("");
+  const [bulkXmlCodeOverride, setBulkXmlCodeOverride] = useState<string>("");
+  const [bulkXmlNameOverride, setBulkXmlNameOverride] = useState<string>("");
   const [bulkXmlMergeGodowns, setBulkXmlMergeGodowns] = useState(true);
   const [bulkXmlBusy, setBulkXmlBusy] = useState(false);
   const [bulkXmlSummary, setBulkXmlSummary] = useState<Record<string, unknown> | null>(null);
@@ -4538,9 +4542,11 @@ export function SapErpApp({ initialData, initialSealedVouchers }: Props) {
                     </div>
                     <a
                       href={`/api/accounting/xml-export?tenantId=${encodeURIComponent(data.activeTenant.id)}${
-                        bulkXmlTargetEntityId || currentVoucherEntity?.id
-                          ? `&entityId=${encodeURIComponent(bulkXmlTargetEntityId || currentVoucherEntity!.id)}`
-                          : ""
+                        bulkXmlTargetEntityId && bulkXmlTargetEntityId !== "__AUTO_CREATE__"
+                          ? `&entityId=${encodeURIComponent(bulkXmlTargetEntityId)}`
+                          : currentVoucherEntity?.id
+                            ? `&entityId=${encodeURIComponent(currentVoucherEntity.id)}`
+                            : ""
                       }&includeMasters=true`}
                       className="rounded-lg bg-indigo-700 px-3.5 py-2 text-xs font-semibold text-white hover:bg-indigo-800"
                     >
@@ -4550,20 +4556,51 @@ export function SapErpApp({ initialData, initialSealedVouchers }: Props) {
 
                   <div className="grid grid-cols-1 sm:grid-cols-4 gap-3 items-end text-xs border-t border-slate-100 pt-3">
                     <div>
-                      <label className="block font-semibold text-slate-700 mb-1">Target Company</label>
+                      <label className="block font-semibold text-slate-700 mb-1">Target Company / Auto-Add</label>
                       <select
-                        value={bulkXmlTargetEntityId || currentVoucherEntity?.id || ""}
+                        value={bulkXmlTargetEntityId || currentVoucherEntity?.id || "__AUTO_CREATE__"}
                         onChange={(e) => setBulkXmlTargetEntityId(e.target.value)}
                         className="w-full rounded-lg border border-slate-300 px-2.5 py-2 font-semibold"
                       >
+                        <option value="__AUTO_CREATE__">+ Auto-Create Company from XML (Role below)</option>
                         {entities.map((ent) => (
                           <option key={ent.id} value={ent.id}>
-                            {ent.company_code} — {ent.name}
+                            {ent.company_code} — {ent.name} ({ent.entity_role})
                           </option>
                         ))}
                       </select>
                     </div>
-                    <div className="sm:col-span-2">
+                    <div>
+                      <label className="block font-semibold text-slate-700 mb-1">Company Role</label>
+                      <select
+                        value={bulkXmlEntityRole}
+                        onChange={(e) => setBulkXmlEntityRole(e.target.value as EntityRoleType)}
+                        className="w-full rounded-lg border border-slate-300 px-2.5 py-2 font-semibold"
+                      >
+                        <option value="PARENT_HOLDING">Main Holding Company</option>
+                        <option value="SUBSIDIARY">Subsidiary Company</option>
+                        <option value="MAIN_BRANCH">Main Branch</option>
+                        <option value="BRANCH">Branch</option>
+                        <option value="STANDALONE">Standalone (Independent)</option>
+                      </select>
+                    </div>
+                    <div>
+                      <label className="block font-semibold text-slate-700 mb-1">Parent Holding (Optional)</label>
+                      <select
+                        value={bulkXmlParentEntityId}
+                        onChange={(e) => setBulkXmlParentEntityId(e.target.value)}
+                        disabled={bulkXmlEntityRole === "PARENT_HOLDING" || bulkXmlEntityRole === "STANDALONE"}
+                        className="w-full rounded-lg border border-slate-300 px-2.5 py-2 font-semibold disabled:opacity-50"
+                      >
+                        <option value="">— No Parent / Top-Level —</option>
+                        {entities.map((ent) => (
+                          <option key={ent.id} value={ent.id}>
+                            [{ent.company_code}] {ent.name} ({ent.entity_role})
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                    <div>
                       <label className="block font-semibold text-slate-700 mb-1">Tally XML / .xml.gz File</label>
                       <input
                         type="file"
@@ -4572,6 +4609,22 @@ export function SapErpApp({ initialData, initialSealedVouchers }: Props) {
                         className="w-full rounded-lg border border-slate-300 px-2.5 py-1.5 bg-slate-50"
                       />
                     </div>
+                    {bulkXmlTargetEntityId === "__AUTO_CREATE__" && (
+                      <>
+                        <input
+                          value={bulkXmlCodeOverride}
+                          onChange={(e) => setBulkXmlCodeOverride(e.target.value.toUpperCase())}
+                          placeholder="Optional Code (e.g. ACE)"
+                          className="rounded-lg border border-indigo-300 bg-indigo-50/40 px-2.5 py-2 font-mono uppercase"
+                        />
+                        <input
+                          value={bulkXmlNameOverride}
+                          onChange={(e) => setBulkXmlNameOverride(e.target.value)}
+                          placeholder="Optional Name Override (blank = read from XML)"
+                          className="sm:col-span-2 rounded-lg border border-indigo-300 bg-indigo-50/40 px-2.5 py-2"
+                        />
+                      </>
+                    )}
                     <label className="inline-flex items-center gap-2 rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 font-semibold text-slate-700 cursor-pointer">
                       <input
                         type="checkbox"
@@ -4590,7 +4643,12 @@ export function SapErpApp({ initialData, initialSealedVouchers }: Props) {
                         disabled={bulkXmlBusy || !bulkXmlFile}
                         onClick={async () => {
                           if (!bulkXmlFile || !data.activeTenant) return;
-                          const targetE = bulkXmlTargetEntityId || currentVoucherEntity?.id;
+                          const isAutoCreate =
+                            bulkXmlTargetEntityId === "__AUTO_CREATE__" ||
+                            (!bulkXmlTargetEntityId && !currentVoucherEntity?.id);
+                          const targetE = isAutoCreate
+                            ? "__AUTO_CREATE__"
+                            : bulkXmlTargetEntityId || currentVoucherEntity?.id || "";
                           if (!targetE) return;
                           setBulkXmlBusy(true);
                           setErrorBanner(null);
@@ -4598,6 +4656,11 @@ export function SapErpApp({ initialData, initialSealedVouchers }: Props) {
                             const fd = new FormData();
                             fd.set("tenantId", data.activeTenant.id);
                             fd.set("entityId", targetE);
+                            fd.set("autoCreateEntity", String(isAutoCreate));
+                            fd.set("entityRole", bulkXmlEntityRole);
+                            if (bulkXmlParentEntityId) fd.set("parentEntityId", bulkXmlParentEntityId);
+                            if (bulkXmlCodeOverride.trim()) fd.set("companyCodeOverride", bulkXmlCodeOverride.trim());
+                            if (bulkXmlNameOverride.trim()) fd.set("companyNameOverride", bulkXmlNameOverride.trim());
                             fd.set("mode", mode);
                             fd.set("mergeGodownsToOne", String(bulkXmlMergeGodowns));
                             fd.set("file", bulkXmlFile);
@@ -4608,9 +4671,14 @@ export function SapErpApp({ initialData, initialSealedVouchers }: Props) {
                             setStatusBanner(
                               mode === "dry_run"
                                 ? `XML Dry-Run Verified: ${json.summary?.vouchersTotalCount ?? 0} vouchers, ${json.summary?.imbalancedVouchersCount ?? 0} imbalanced`
-                                : `XML Imported to PostgreSQL: ${json.summary?.vouchersTotalCount ?? 0} vouchers processed!`
+                                : json.createdEntity
+                                  ? `Auto-Created ${json.createdEntity.name} (${json.createdEntity.entity_role}) & Imported ${json.summary?.vouchersTotalCount ?? 0} vouchers!`
+                                  : `XML Imported to PostgreSQL: ${json.summary?.vouchersTotalCount ?? 0} vouchers processed!`
                             );
-                            if (mode === "import") await reloadWorkspace();
+                            if (mode === "import") {
+                              if (json.createdEntity?.id) setBulkXmlTargetEntityId(json.createdEntity.id);
+                              await reloadWorkspace();
+                            }
                           } catch (err) {
                             setErrorBanner(err instanceof Error ? err.message : "XML import error");
                           } finally {

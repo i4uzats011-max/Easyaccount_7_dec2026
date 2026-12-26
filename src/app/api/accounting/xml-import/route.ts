@@ -5,12 +5,33 @@ import zlib from "node:zlib";
 import { promisify } from "node:util";
 import { NextResponse } from "next/server";
 import { and, eq, ne } from "drizzle-orm";
-import { db, godowns, inventoryItems, inventoryMovements, voucherInventoryLines } from "@/db";
+import {
+  db,
+  entities,
+  entityGstRegistrations,
+  godowns,
+  inventoryItems,
+  inventoryMovements,
+  voucherInventoryLines,
+} from "@/db";
 import { ensureErpSchemaReady, ensureTenantAccess } from "@/lib/accounting";
 import { requireSessionUser } from "@/lib/auth/server";
+import { extractPanFromGstin, getGstStateName, verifyGstinChecksum } from "@/lib/gstin-utils";
 import { parseTallyXmlModel } from "@/lib/tally-xml-importer";
 
 const gunzip = promisify(zlib.gunzip);
+const ALLOWED_ROLES = new Set([
+  "STANDALONE",
+  "PARENT_HOLDING",
+  "SUBSIDIARY",
+  "MAIN_BRANCH",
+  "BRANCH",
+]);
+
+function deriveCompanyCode(rawName: string): string {
+  const letters = rawName.toUpperCase().replace(/[^A-Z0-9]/g, "");
+  return (letters.slice(0, 6) || "XMLCO") + String(Math.floor(10 + Math.random() * 89));
+}
 
 export async function POST(request: Request) {
   const user = await requireSessionUser();
@@ -22,13 +43,24 @@ export async function POST(request: Request) {
   }
 
   const tenantId = String(form.get("tenantId") ?? "");
-  const entityId = String(form.get("entityId") ?? "");
+  const rawEntityId = String(form.get("entityId") ?? "");
+  const autoCreateEntity =
+    String(form.get("autoCreateEntity") ?? "false") === "true" ||
+    rawEntityId === "__AUTO_CREATE__";
+  const requestedRole = String(form.get("entityRole") ?? "").toUpperCase();
+  const entityRole = ALLOWED_ROLES.has(requestedRole) ? requestedRole : "";
+  const parentEntityIdRaw = String(form.get("parentEntityId") ?? "").trim();
+  const companyNameOverride = String(form.get("companyNameOverride") ?? "").trim();
+  const companyCodeOverride = String(form.get("companyCodeOverride") ?? "").trim().toUpperCase();
   const mode = String(form.get("mode") ?? "dry_run") === "import" ? "import" : "dry_run";
   const mergeGodownsToOne = String(form.get("mergeGodownsToOne") ?? "true") !== "false";
   const file = form.get("file");
 
-  if (!tenantId || !entityId || !(file instanceof File)) {
-    return NextResponse.json({ error: "tenantId, entityId, and XML file required" }, { status: 400 });
+  if (!tenantId || (!autoCreateEntity && !rawEntityId) || !(file instanceof File)) {
+    return NextResponse.json(
+      { error: "tenantId, entityId (or autoCreateEntity), and XML file required" },
+      { status: 400 }
+    );
   }
 
   const access = await ensureTenantAccess(tenantId, user.id, user.email);
@@ -46,10 +78,116 @@ export async function POST(request: Request) {
     const xmlBuf = file.name.toLowerCase().endsWith(".gz") ? await gunzip(rawBuf) : rawBuf;
     await fs.writeFile(tmpPath, xmlBuf);
 
+    let effectiveEntityId = rawEntityId === "__AUTO_CREATE__" ? "" : rawEntityId;
+    let createdEntity: typeof entities.$inferSelect | null = null;
+
+    if (mode === "dry_run") {
+      const summary = await parseTallyXmlModel(tmpPath, {
+        dryRun: true,
+        tenantId,
+        entityId: effectiveEntityId || "00000000-0000-0000-0000-000000000000",
+        createdBy: user.email || "bulk-xml-ui",
+      });
+      return NextResponse.json({
+        ok: true,
+        mode,
+        autoCreateEntity,
+        summary,
+      });
+    }
+
+    if (autoCreateEntity) {
+      const probe = await parseTallyXmlModel(tmpPath, {
+        dryRun: true,
+        tenantId,
+        entityId: "00000000-0000-0000-0000-000000000000",
+        createdBy: user.email || "bulk-xml-ui",
+      });
+      const cleanName =
+        companyNameOverride || probe.companyName || file.name.replace(/\.(xml|gz)+$/i, "").trim() || "Imported Company";
+      const cleanGstin = (probe.companyGstin || "").trim().toUpperCase();
+      const gstValid = verifyGstinChecksum(cleanGstin);
+      const stateCode = (probe.companyStateCode || (gstValid ? cleanGstin.slice(0, 2) : "07")).padStart(2, "0");
+      const panNumber = (probe.companyPan || (gstValid ? extractPanFromGstin(cleanGstin) : "")).toUpperCase();
+
+      const validParentId =
+        parentEntityIdRaw && parentEntityIdRaw !== "__NONE__" && parentEntityIdRaw !== "__AUTO_CREATE__"
+          ? parentEntityIdRaw
+          : null;
+      if (validParentId) {
+        const [parentExists] = await db
+          .select({ id: entities.id })
+          .from(entities)
+          .where(and(eq(entities.tenant_id, tenantId), eq(entities.id, validParentId)))
+          .limit(1);
+        if (!parentExists) {
+          return NextResponse.json({ error: "Selected parent company not found in this organization." }, { status: 400 });
+        }
+      }
+
+      const [newEnt] = await db
+        .insert(entities)
+        .values({
+          tenant_id: tenantId,
+          parent_entity_id: validParentId,
+          entity_role: entityRole || (validParentId ? "SUBSIDIARY" : "STANDALONE"),
+          company_code: companyCodeOverride || deriveCompanyCode(cleanName),
+          name: cleanName,
+          pan_number: panNumber,
+          is_gst_registered: Boolean(cleanGstin),
+          gstin: cleanGstin,
+          state_code: stateCode,
+          branch_name: entityRole === "BRANCH" ? cleanName : "Head Office",
+        })
+        .returning();
+      createdEntity = newEnt;
+      effectiveEntityId = newEnt.id;
+
+      if (gstValid) {
+        await db.insert(entityGstRegistrations).values({
+          tenant_id: tenantId,
+          entity_id: newEnt.id,
+          label: `${getGstStateName(stateCode) || "Primary"} Registration`,
+          state_name: getGstStateName(stateCode) || "India",
+          state_code: stateCode,
+          address_type: "Primary",
+          registration_type: "Regular",
+          gstin: cleanGstin,
+          periodicity_gstr1: "Monthly",
+          eway_applicable: true,
+          eway_threshold_limit: "50000.00",
+          is_primary: true,
+          status: "Active",
+        });
+      }
+    } else {
+      const [existingEnt] = await db
+        .select()
+        .from(entities)
+        .where(and(eq(entities.tenant_id, tenantId), eq(entities.id, effectiveEntityId)))
+        .limit(1);
+      if (!existingEnt) {
+        return NextResponse.json({ error: "Target company not found" }, { status: 404 });
+      }
+      if (entityRole) {
+        const validParentId =
+          parentEntityIdRaw && parentEntityIdRaw !== "__NONE__" && parentEntityIdRaw !== effectiveEntityId
+            ? parentEntityIdRaw
+            : null;
+        await db
+          .update(entities)
+          .set({
+            entity_role: entityRole,
+            parent_entity_id: entityRole === "PARENT_HOLDING" || entityRole === "STANDALONE" ? null : validParentId,
+          })
+          .where(and(eq(entities.tenant_id, tenantId), eq(entities.id, effectiveEntityId)));
+      }
+    }
+
     const summary = await parseTallyXmlModel(tmpPath, {
-      dryRun: mode === "dry_run",
+      dryRun: false,
       tenantId,
-      entityId,
+      entityId: effectiveEntityId,
       createdBy: user.email || "bulk-xml-ui",
     });
 
@@ -61,7 +199,7 @@ export async function POST(request: Request) {
           .where(
             and(
               eq(godowns.tenant_id, tenantId),
-              eq(godowns.entity_id, entityId),
+              eq(godowns.entity_id, effectiveEntityId),
               eq(godowns.name, "Main Location")
             )
           )
@@ -73,7 +211,7 @@ export async function POST(request: Request) {
               .insert(godowns)
               .values({
                 tenant_id: tenantId,
-                entity_id: entityId,
+                entity_id: effectiveEntityId,
                 name: "Main Location",
                 parent_godown_name: "Primary",
               })
@@ -83,28 +221,28 @@ export async function POST(request: Request) {
         await tx
           .update(inventoryItems)
           .set({ default_godown_id: mainGd.id })
-          .where(and(eq(inventoryItems.tenant_id, tenantId), eq(inventoryItems.entity_id, entityId)));
+          .where(and(eq(inventoryItems.tenant_id, tenantId), eq(inventoryItems.entity_id, effectiveEntityId)));
         await tx
           .update(voucherInventoryLines)
           .set({ godown_name: "Main Location" })
           .where(
             and(
               eq(voucherInventoryLines.tenant_id, tenantId),
-              eq(voucherInventoryLines.entity_id, entityId)
+              eq(voucherInventoryLines.entity_id, effectiveEntityId)
             )
           );
         await tx
           .update(inventoryMovements)
           .set({ godown_name: "Main Location" })
           .where(
-            and(eq(inventoryMovements.tenant_id, tenantId), eq(inventoryMovements.entity_id, entityId))
+            and(eq(inventoryMovements.tenant_id, tenantId), eq(inventoryMovements.entity_id, effectiveEntityId))
           );
         await tx
           .delete(godowns)
           .where(
             and(
               eq(godowns.tenant_id, tenantId),
-              eq(godowns.entity_id, entityId),
+              eq(godowns.entity_id, effectiveEntityId),
               ne(godowns.id, mainGd.id)
             )
           );
@@ -114,7 +252,9 @@ export async function POST(request: Request) {
     return NextResponse.json({
       ok: true,
       mode,
-      mergedGodownsToOne: mode === "import" && mergeGodownsToOne,
+      entityId: effectiveEntityId,
+      createdEntity,
+      mergedGodownsToOne: mergeGodownsToOne,
       summary,
     });
   } catch (err) {

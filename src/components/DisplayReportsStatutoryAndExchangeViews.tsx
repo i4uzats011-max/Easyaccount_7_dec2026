@@ -239,11 +239,16 @@ export function StatutoryReportsRenderer({
               onClick={async () => {
                 const ids = vchs.map((v) => String(v.id));
                 if (ids.length === 0) return;
-                await fetch("/api/accounting/display-reports", {
+                const res = await fetch("/api/accounting/display-reports", {
                   method: "POST",
                   headers: { "Content-Type": "application/json" },
                   body: JSON.stringify({ action: "mark_period_filed", tenantId, voucherIds: ids, arnNo: arnInput }),
                 });
+                const json = await res.json().catch(() => ({}));
+                if (!res.ok) {
+                  onStatus(`Failed to mark filed: ${typeof json.error === "string" ? json.error : res.statusText}`);
+                  return;
+                }
                 onStatus("GSTR-1 period marked as FILED.");
                 onRefresh();
               }}
