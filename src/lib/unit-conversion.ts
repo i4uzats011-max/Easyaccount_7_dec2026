@@ -115,6 +115,19 @@ export function canonicalizeUnderscoreItemName(raw: string): string {
     .trim();
 }
 
+/**
+ * Rule #1 (Clean Display Name vs Verbatim Tally Name):
+ * Strips ALL special characters (_, @, -, #, /, ., &, *, (, ), etc.) from item names
+ * so FinLedger UI and AI matching use crisp alphanumeric names, while `tally_original_name`
+ * retains the untouched original string verbatim for smooth Tally XML re-import.
+ */
+export function stripSpecialCharsClean(raw: string): string {
+  return (raw || "")
+    .replace(/[^A-Za-z0-9\s]+/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
 export function canonicalItemGroupKey(raw: string): string {
   return canonicalizeUnderscoreItemName(raw).toUpperCase();
 }

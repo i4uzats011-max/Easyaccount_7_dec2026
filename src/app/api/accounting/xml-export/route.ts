@@ -63,12 +63,8 @@ export async function GET(request: Request) {
         ? db.select().from(godowns).where(eq(godowns.tenant_id, tenantId))
         : Promise.resolve([]),
       db.select().from(chartOfAccounts).where(eq(chartOfAccounts.tenant_id, tenantId)),
-      includeMasters
-        ? db.select().from(partyProfiles).where(eq(partyProfiles.tenant_id, tenantId))
-        : Promise.resolve([]),
-      includeMasters
-        ? db.select().from(inventoryItems).where(eq(inventoryItems.tenant_id, tenantId))
-        : Promise.resolve([]),
+      db.select().from(partyProfiles).where(eq(partyProfiles.tenant_id, tenantId)),
+      db.select().from(inventoryItems).where(eq(inventoryItems.tenant_id, tenantId)),
     ]);
 
   const vIds = vRows.map((v) => v.id);

@@ -144,6 +144,7 @@ export const chartOfAccounts = pgTable("chart_of_accounts", {
   bank_account_no: text("bank_account_no").notNull().default(""),
   bank_ifsc: text("bank_ifsc").notNull().default(""),
   bank_branch: text("bank_branch").notNull().default(""),
+  tally_original_name: text("tally_original_name").notNull().default(""),
   tally_guid: text("tally_guid").notNull().default(""),
   created_at: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
 });
@@ -747,6 +748,7 @@ export const inventoryItems = pgTable("inventory_items", {
   rate_history: text("rate_history").notNull().default("[]"), // [{effectiveFrom:"YYYY-MM-DD", rate:1250, source:"alter|purchase|sales"}]
   reorder_level: numeric("reorder_level", { precision: 14, scale: 2 }).notNull().default("5"),
   effective_from: text("effective_from").notNull().default(""),
+  tally_original_name: text("tally_original_name").notNull().default(""),
   tally_guid: text("tally_guid").notNull().default(""),
   created_at: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
 });
@@ -819,7 +821,8 @@ export const partyProfiles = pgTable("party_profiles", {
   maintain_bill_by_bill: boolean("maintain_bill_by_bill").notNull().default(true),
   msme_enterprise_type: text("msme_enterprise_type").notNull().default("Unknown"), // Unknown | Micro | Small | Medium | Non-MSME
   udyam_reg_no: text("udyam_reg_no").notNull().default(""),
-  msme_activity_type: text("msme_activity_type").notNull().default(""), // Manufacturing | Services | Traders
+  msme_activity_type: text("msme_activity_type").notNull().default(""),
+  tally_original_name: text("tally_original_name").notNull().default(""), // Manufacturing | Services | Traders
   credit_status: text("credit_status").notNull().default("ACTIVE"), // ACTIVE | HOLD | BLOCKED
   tds_applicable: boolean("tds_applicable").notNull().default(false),
   tcs_applicable: boolean("tcs_applicable").notNull().default(false),
@@ -1013,12 +1016,46 @@ export const costCenterClasses = pgTable("cost_center_classes", {
   created_at: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
 });
 
+export const xmlImportJobs = pgTable("xml_import_jobs", {
+  id: uuid("id").defaultRandom().primaryKey(),
+  tenant_id: uuid("tenant_id")
+    .notNull()
+    .references(() => tenants.id, { onDelete: "cascade" }),
+  entity_id: uuid("entity_id").references(() => entities.id, { onDelete: "set null" }),
+  target_mode: text("target_mode").notNull().default("AUTO_CREATE"), // AUTO_CREATE | EXISTING
+  entity_role: text("entity_role").notNull().default("SUBSIDIARY"),
+  parent_entity_id: uuid("parent_entity_id").references(() => entities.id, { onDelete: "set null" }),
+  company_name_override: text("company_name_override").notNull().default(""),
+  company_code_override: text("company_code_override").notNull().default(""),
+  source_file_name: text("source_file_name").notNull(),
+  file_path: text("file_path").notNull(),
+  file_size_bytes: bigint("file_size_bytes", { mode: "number" }).notNull().default(0),
+  delete_file_after: boolean("delete_file_after").notNull().default(false),
+  merge_godowns_to_one: boolean("merge_godowns_to_one").notNull().default(true),
+  sync_profile_from_xml: boolean("sync_profile_from_xml").notNull().default(true),
+  status: text("status").notNull().default("QUEUED"), // QUEUED | RUNNING | COMPLETED | FAILED
+  phase: text("phase").notNull().default("QUEUED"), // QUEUED | COPYING_TO_SERVER | PHASE_1_MASTERS | PHASE_2_TRANSACTIONS | FINALIZING | COMPLETED | FAILED
+  progress_pct: integer("progress_pct").notNull().default(0),
+  masters_count: integer("masters_count").notNull().default(0),
+  vouchers_total: integer("vouchers_total").notNull().default(0),
+  vouchers_processed: integer("vouchers_processed").notNull().default(0),
+  imbalanced_count: integer("imbalanced_count").notNull().default(0),
+  error_message: text("error_message").notNull().default(""),
+  summary_json: text("summary_json").notNull().default("{}"),
+  created_by: text("created_by").notNull().default(""),
+  started_at: timestamp("started_at", { withTimezone: true }),
+  completed_at: timestamp("completed_at", { withTimezone: true }),
+  updated_at: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+  created_at: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+});
+
 export type Tenant = typeof tenants.$inferSelect;
 export type Entity = typeof entities.$inferSelect;
 export type EntityGstRegistration = typeof entityGstRegistrations.$inferSelect;
 export type CompanyBudget = typeof companyBudgets.$inferSelect;
 export type CostCategory = typeof costCategories.$inferSelect;
 export type CostCenterClass = typeof costCenterClasses.$inferSelect;
+export type XmlImportJob = typeof xmlImportJobs.$inferSelect;
 export type TenantMember = typeof tenantMembers.$inferSelect;
 export type AccountGroup = typeof accountGroups.$inferSelect;
 export type GlAccount = typeof chartOfAccounts.$inferSelect;

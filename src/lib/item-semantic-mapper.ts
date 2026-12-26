@@ -1,5 +1,5 @@
 import { normalizeSearchText, scoreFuzzyMatch } from "./fuzzy-match";
-import { canonicalizeUnderscoreItemName, normalizeUnitSymbol } from "./unit-conversion";
+import { normalizeUnitSymbol, stripSpecialCharsClean } from "./unit-conversion";
 
 function resolveOllamaEndpoint(): { baseUrl: string; model: string } {
   return {
@@ -11,6 +11,7 @@ function resolveOllamaEndpoint(): { baseUrl: string; model: string } {
 export interface MasterCatalogCandidate {
   id: string;
   name: string;
+  tally_original_name?: string;
   sku?: string;
   hsn_code?: string;
   unit?: string;
@@ -32,6 +33,7 @@ export interface SemanticItemMappingResult {
   unit: string;
   matchedMasterItemId: string | null;
   matchedMasterItemName: string;
+  matchedTallyOriginalName?: string;
   matchedMasterUnit: string;
   matchedMasterHsn: string;
   confidence: number; // 0..100
@@ -71,7 +73,7 @@ export function normalizeItemForSemanticMatch(raw: string): {
   tokens: string[];
   hadCodeSuffix: boolean;
 } {
-  const cleaned = canonicalizeUnderscoreItemName(raw || "");
+  const cleaned = stripSpecialCharsClean(raw || "");
   let base = cleaned
     .replace(/\bR[\s\-]?\d{6,10}\b/gi, " ")
     .replace(/[\s\-_\/#]+(?:\d{2,8}|[A-Z]{1,3}\d{2,6}|\d{1,4}[A-Z]{1,3})$/i, " ")
@@ -93,12 +95,13 @@ function deterministicCandidateScore(
   itemUnit: string,
   cand: MasterCatalogCandidate
 ): { score: number; method: SemanticItemMappingResult["method"]; reason: string } {
-  const qNorm = normalizeSearchText(rawName);
-  const cNorm = normalizeSearchText(canonicalizeUnderscoreItemName(cand.name));
+  const qNorm = normalizeSearchText(stripSpecialCharsClean(rawName));
+  const cNorm = normalizeSearchText(stripSpecialCharsClean(cand.name));
+  const cOrigNorm = normalizeSearchText(stripSpecialCharsClean(cand.tally_original_name || ""));
   if (!qNorm || !cNorm) return { score: 0, method: "NEW_ITEM", reason: "Empty item name" };
 
-  if (qNorm === cNorm) {
-    return { score: 100, method: "EXACT", reason: "Exact match with Master Stock Item" };
+  if (qNorm === cNorm || (cOrigNorm && qNorm === cOrigNorm)) {
+    return { score: 100, method: "EXACT", reason: "Exact match with Master Stock Item (special symbols ignored)" };
   }
 
   const qSem = normalizeItemForSemanticMatch(rawName);
@@ -251,6 +254,7 @@ export async function matchContainerItemsToCatalog(params: {
           unit,
           matchedMasterItemId: masterObj.id,
           matchedMasterItemName: masterObj.name,
+          matchedTallyOriginalName: masterObj.tally_original_name || masterObj.name,
           matchedMasterUnit: masterObj.unit || unit,
           matchedMasterHsn: masterObj.hsn_code || boeHsn,
           confidence: 100,
@@ -290,6 +294,7 @@ export async function matchContainerItemsToCatalog(params: {
         unit,
         matchedMasterItemId: best.cand.id,
         matchedMasterItemName: best.cand.name,
+        matchedTallyOriginalName: best.cand.tally_original_name || best.cand.name,
         matchedMasterUnit: best.cand.unit || unit,
         matchedMasterHsn: best.cand.hsn_code || boeHsn,
         confidence: best.score,
@@ -313,7 +318,8 @@ export async function matchContainerItemsToCatalog(params: {
         hsnCode: boeHsn,
         unit,
         matchedMasterItemId: null,
-        matchedMasterItemName: canonicalizeUnderscoreItemName(rawName),
+        matchedMasterItemName: stripSpecialCharsClean(rawName) || rawName.trim(),
+        matchedTallyOriginalName: rawName,
         matchedMasterUnit: unit,
         matchedMasterHsn: boeHsn,
         confidence: best?.score || 0,

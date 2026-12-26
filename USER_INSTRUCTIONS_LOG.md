@@ -118,6 +118,25 @@
 20. **2026-12-25 — Main Holding Group (`ABC`) -> Independent Subsidiary Infrastructure & PAN-Based Cross-Subsidiary Party Consolidation:**
     - **Structure & Infrastructure First Before Live Bulk Import:** Always design, dry-run verify all `/xml/` files, and review the full Holding-Subsidiary-Trading/Machinery-ML infrastructure plan BEFORE executing live multi-company PostgreSQL bulk imports.
     - **10-Character PAN Party Consolidation & Deal Decision Engine (`pan-party-consolidation.ts`, `/api/accounting/pan-ledger`, `PanPartyConsolidationPanel.tsx`):** Every subsidiary retains its own legal profile, GSTIN, PAN, COA, items, and books, while the Holding Group automatically consolidates identical counterparties across subsidiaries using the 10-character PAN embedded in GSTINs (`extractPanFromGstin` / `resolvePanFromInputs`) to compute unified Receivables/Payables, per-subsidiary exposure, Credit Limit / 180-Day Sec 16(2) risk flags, and chronological cross-subsidiary PAN ledger statements.
+
+21. **2026-12-26 — Mandatory 120-Check Permutation Gate on Every Change:**
+    - Whenever any feature, route, master, report, or XML flow changes, re-run full cross-pillar permutation checks (`audit-32-reports.mjs` + `verify-permutations.mjs` + `verify:design`) so XML, UI Screenshots, Statutory Knowledge, and Workflows stay 100% synchronized. Keep optional modules (`costingTracking`, `budgetControl`, `orderProcessing`, etc.) strictly toggle-gated.
+
+22. **2026-12-26 — User Rule Book #1: Dual-Name Architecture (Clean Item `name` vs Verbatim `tally_original_name`):**
+    - Strip ALL special characters (`_`, `@`, `-`, `#`, `/`, `.`, `&`, etc.) from FinLedger Stock Item `name` so the UI and AI semantic matcher operate on clean alphanumeric names.
+    - ALWAYS preserve the exact untouched original Tally name (with special characters intact) in `tally_original_name` on `inventory_items`, `chart_of_accounts`, and `party_profiles`.
+    - During **every** Tally XML export (full or voucher-only), emit `tally_original_name || name` verbatim so TallyPrime re-imports with zero `"Item does not exist"` errors.
+
+23. **2026-12-26 — User Rule Book #2: BOE E-Way JSON vs Tally XML Name Separation:**
+    - In the Import Purchase Utility (`Packing List + Bill of Entry + Commercial Invoice`):
+      - **E-Way Bill JSON** MUST use the **BOE item name** (`rawBoeDescriptions` / `productDesc`) verbatim.
+      - **Tally XML** MUST match incoming items ignoring special characters against that company's live PostgreSQL `inventory_items` to minimize new item creation, emit `tally_original_name` verbatim when matched, and generate Pass-1 `<STOCKITEM ACTION="Create">` / `<LEDGER ACTION="Create">` blocks ONLY for genuinely new items/parties.
+
+24. **2026-12-26 — Batch Multi-Bill Invoice Import (1 to 50+ Bills at Once):**
+    - Allow users to upload 1 bill OR up to 50+ invoices/documents in one batch so each bill is parsed independently, semantically mapped to the company's existing item master (minimizing duplicate items), previewed bill-by-bill, and imported cleanly.
+
+25. **2026-12-26 — Copy-to-VPS Detached 2-Phase Background XML Import (`Phase 1: Masters → Phase 2: Transactions`):**
+    - Stream uploaded XML files onto VPS storage first (never buffering 500 MB+ in RAM), create an `xml_import_jobs` record, return `202 Accepted` immediately, and execute **Phase 1: Create all Masters → Phase 2: Import all Transactions** in the background so users can switch tabs or close their browser without aborting the import.
     - **Voucher-Only XML Master Synthesis & Multi-Subsidiary Import Safety (`tally-xml-importer.ts`, `abc-group-structure.ts`):** Scope `replaceExisting`, `unitMasters`, and `party_profiles` updates strictly by `(tenant_id, entity_id)`, extract `<CMPGSTIN>` -> PAN/State automatically, and synthesize missing Ledgers/Units/Stock Items from `<VOUCHER>` blocks when an XML export contains vouchers without master tags.
 
 21. **2026-12-26 — Permanent Cross-Sync Permutation Gate, Toggle-Only Optional Modules & Multi-GSTIN / Statutory Hub:**

@@ -105,7 +105,23 @@ export function buildTallyExportEnvelope(params: {
   } = params;
 
   const accountById = new Map(accounts.map((a) => [a.id, a]));
-  const partyByName = new Map(parties.map((p) => [p.name.trim().toLowerCase(), p]));
+  const itemById = new Map(items.map((it) => [it.id, it]));
+  const itemByCleanName = new Map<string, InventoryItem>();
+  for (const it of items) {
+    itemByCleanName.set(it.name.trim().toLowerCase(), it);
+    if (it.tally_original_name) itemByCleanName.set(it.tally_original_name.trim().toLowerCase(), it);
+  }
+  const partyByName = new Map<string, PartyProfile>();
+  for (const p of parties) {
+    partyByName.set(p.name.trim().toLowerCase(), p);
+    if (p.tally_original_name) partyByName.set(p.tally_original_name.trim().toLowerCase(), p);
+  }
+  const resolveTallyItemName = (il: VoucherInventoryLine): string => {
+    const matched = (il.item_id ? itemById.get(il.item_id) : undefined) ?? itemByCleanName.get((il.item_name || "").trim().toLowerCase());
+    return matched?.tally_original_name?.trim() || matched?.name || il.item_name;
+  };
+  const resolveTallyLedgerName = (acc: GlAccount | undefined, fallback: string): string =>
+    acc?.tally_original_name?.trim() || acc?.name || fallback;
 
   const jLinesByVch = new Map<string, JournalLineLite[]>();
   for (const jl of journalLines) {
@@ -184,7 +200,10 @@ export function buildTallyExportEnvelope(params: {
     }
 
     for (const acc of accounts) {
-      const party = partyByName.get(acc.name.trim().toLowerCase());
+      const party =
+        partyByName.get(acc.name.trim().toLowerCase()) ??
+        (acc.tally_original_name ? partyByName.get(acc.tally_original_name.trim().toLowerCase()) : undefined);
+      const xmlLedgerName = resolveTallyLedgerName(acc, acc.name);
       const openBal = Number(acc.opening_balance || 0);
       const signedOpen = acc.opening_balance_type === "DR" ? -Math.abs(openBal) : Math.abs(openBal);
       const parentName =
@@ -200,8 +219,8 @@ export function buildTallyExportEnvelope(params: {
                 ? "Sales Accounts"
                 : "Indirect Expenses");
       chunks.push(`    <TALLYMESSAGE xmlns:UDF="TallyUDF">`);
-      chunks.push(`     <LEDGER NAME="${escapeXml(acc.name)}" ACTION="Create">`);
-      chunks.push(`      <NAME>${escapeXml(acc.name)}</NAME>`);
+      chunks.push(`     <LEDGER NAME="${escapeXml(xmlLedgerName)}" ACTION="Create">`);
+      chunks.push(`      <NAME>${escapeXml(xmlLedgerName)}</NAME>`);
       chunks.push(`      <PARENT>${escapeXml(parentName)}</PARENT>`);
       chunks.push(`      <OPENINGBALANCE>${signedOpen.toFixed(2)}</OPENINGBALANCE>`);
       chunks.push(`      <ISBILLWISEON>${acc.is_billwise_on ? "Yes" : "No"}</ISBILLWISEON>`);
@@ -220,9 +239,10 @@ export function buildTallyExportEnvelope(params: {
     }
 
     for (const it of items) {
+      const xmlItemName = it.tally_original_name?.trim() || it.name;
       chunks.push(`    <TALLYMESSAGE xmlns:UDF="TallyUDF">`);
-      chunks.push(`     <STOCKITEM NAME="${escapeXml(it.name)}" ACTION="Create">`);
-      chunks.push(`      <NAME>${escapeXml(it.name)}</NAME>`);
+      chunks.push(`     <STOCKITEM NAME="${escapeXml(xmlItemName)}" ACTION="Create">`);
+      chunks.push(`      <NAME>${escapeXml(xmlItemName)}</NAME>`);
       if (it.stock_group_name) chunks.push(`      <PARENT>${escapeXml(it.stock_group_name)}</PARENT>`);
       if (it.stock_category_name) chunks.push(`      <CATEGORY>${escapeXml(it.stock_category_name)}</CATEGORY>`);
       chunks.push(`      <BASEUNITS>${escapeXml(it.unit || "PCS")}</BASEUNITS>`);
@@ -263,7 +283,11 @@ export function buildTallyExportEnvelope(params: {
     if (v.supplier_invoice_date) {
       chunks.push(`      <REFERENCEDATE>${isoToTallyDate(v.supplier_invoice_date)}</REFERENCEDATE>`);
     }
-    if (v.party_name) chunks.push(`      <PARTYLEDGERNAME>${escapeXml(v.party_name)}</PARTYLEDGERNAME>`);
+    if (v.party_name) {
+      const matchedParty = partyByName.get(v.party_name.trim().toLowerCase());
+      const xmlPartyName = matchedParty?.tally_original_name?.trim() || v.party_name;
+      chunks.push(`      <PARTYLEDGERNAME>${escapeXml(xmlPartyName)}</PARTYLEDGERNAME>`);
+    }
     if (v.party_gstin) chunks.push(`      <PARTYGSTIN>${escapeXml(v.party_gstin)}</PARTYGSTIN>`);
     if (v.place_of_supply) chunks.push(`      <PLACEOFSUPPLY>${escapeXml(v.place_of_supply)}</PLACEOFSUPPLY>`);
     if (v.country_of_residence) chunks.push(`      <COUNTRYOFRESIDENCE>${escapeXml(v.country_of_residence)}</COUNTRYOFRESIDENCE>`);
@@ -281,7 +305,7 @@ export function buildTallyExportEnvelope(params: {
 
     for (const jl of vLines) {
       const acc = accountById.get(jl.account_id);
-      const ledgerName = acc?.name || jl.description || "Suspense A/c";
+      const ledgerName = resolveTallyLedgerName(acc, jl.description || "Suspense A/c");
       const dr = Number(jl.debit || 0);
       const cr = Number(jl.credit || 0);
       // Tally convention: Debit is negative (<0), Credit is positive (>0)
@@ -345,7 +369,7 @@ export function buildTallyExportEnvelope(params: {
         ? `${isIn ? "-" : ""}${Math.abs(Number(il.forex_amount)).toFixed(4)} ${fxSymbol} @ ₹ ${Number(il.exchange_rate || 1).toFixed(4)}/ ${fxSymbol} = ${signedInr < 0 ? "-" : ""}₹ ${Math.abs(signedInr).toFixed(2)}`
         : signedInr.toFixed(2);
       chunks.push(`      <ALLINVENTORYENTRIES.LIST>`);
-      chunks.push(`       <STOCKITEMNAME>${escapeXml(il.item_name)}</STOCKITEMNAME>`);
+      chunks.push(`       <STOCKITEMNAME>${escapeXml(resolveTallyItemName(il))}</STOCKITEMNAME>`);
       if (il.hsn_code) {
         chunks.push(`       <GSTHSNNAME>${escapeXml(il.hsn_code)}</GSTHSNNAME>`);
         chunks.push(`       <GSTOVRDNTAXABILITY>${Number(il.gst_rate || 0) > 0 ? "Taxable" : "Exempt"}</GSTOVRDNTAXABILITY>`);

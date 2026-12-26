@@ -76,6 +76,7 @@ interface EditableEwayRow {
   itemNo: number;
   productName: string;
   productDesc: string;
+  tallyOriginalName?: string;
   hsnCode: string;
   quantity: number;
   qtyUnit: string;
@@ -576,6 +577,7 @@ export function UtilitiesPanel({
         itemNo: idx + 1,
         productName: masterAutoMap ? autoName : rawBoeDesc || l.itemName,
         productDesc: rawBoeDesc || l.itemName,
+        tallyOriginalName: (m?.matchedTallyOriginalName || "").trim() || undefined,
         hsnCode: (l.hsnCode || "8471").replace(/\D/g, "").slice(0, 8),
         quantity: qtyVal,
         qtyUnit: qtyUnitUp,
@@ -1153,9 +1155,10 @@ export function UtilitiesPanel({
     };
     return buildNicBoeEwayBillJson({
       draft: effectiveDraft,
+      // Rule #23: NIC E-Way Bill JSON strictly uses the BOE item description
       itemNamesAndDescs: rows.map((r) => ({
-        productName: r.productName,
-        productDesc: r.productDesc,
+        productName: r.productDesc || r.productName,
+        productDesc: r.productDesc || r.productName,
         hsnCode: r.hsnCode,
         quantity: r.quantity,
         qtyUnit: r.qtyUnit,
@@ -1607,7 +1610,8 @@ export function UtilitiesPanel({
         narration: `Import Purchase BOE ${docNo} | Inv ${invoiceNo || docNo} | ${currencyCode} @ ${exRate}`,
         xmlScope,
         lines: rows.map((r) => ({
-          productName: r.productName,
+          // Rule #22: Tally XML strictly emits verbatim `tally_original_name` when matched
+          productName: (!r.createNewInXml && r.tallyOriginalName) ? r.tallyOriginalName : r.productName,
           productDesc: r.productDesc,
           hsnCode: r.hsnCode,
           quantity: r.quantity,

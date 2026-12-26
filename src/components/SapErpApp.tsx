@@ -77,6 +77,7 @@ import { extractPanFromGstin } from "@/lib/gstin-utils";
 import { useAppDispatch } from "@/store";
 import { notifySaveSuccess } from "@/store/erpSlice";
 import { AdminControlPanel } from "./AdminControlPanel";
+import { BulkXmlImportCard } from "./BulkXmlImportCard";
 import { CorporateHierarchyPanel, type EntityRoleType } from "./CorporateHierarchyPanel";
 import { BudgetsAndCostClassesPanel } from "./BudgetsAndCostClassesPanel";
 import { DeveloperPortalPanel } from "./DeveloperPortalPanel";
@@ -591,16 +592,6 @@ export function SapErpApp({ initialData, initialSealedVouchers }: Props) {
   const [gatewayQuery, setGatewayQuery] = useState("");
   const [showEditLogModal, setShowEditLogModal] = useState(false);
   const [editLogTargetVoucher, setEditLogTargetVoucher] = useState<Voucher | null>(null);
-  const [bulkXmlFile, setBulkXmlFile] = useState<File | null>(null);
-  const [bulkXmlTargetEntityId, setBulkXmlTargetEntityId] = useState<string>("");
-  const [bulkXmlEntityRole, setBulkXmlEntityRole] = useState<EntityRoleType>("SUBSIDIARY");
-  const [bulkXmlParentEntityId, setBulkXmlParentEntityId] = useState<string>("");
-  const [bulkXmlCodeOverride, setBulkXmlCodeOverride] = useState<string>("");
-  const [bulkXmlNameOverride, setBulkXmlNameOverride] = useState<string>("");
-  const [bulkXmlMergeGodowns, setBulkXmlMergeGodowns] = useState(true);
-  const [bulkXmlSyncProfile, setBulkXmlSyncProfile] = useState(true);
-  const [bulkXmlBusy, setBulkXmlBusy] = useState(false);
-  const [bulkXmlSummary, setBulkXmlSummary] = useState<Record<string, unknown> | null>(null);
   const [sheetImportBusy, setSheetImportBusy] = useState(false);
   const [sheetImportFileName, setSheetImportFileName] = useState("");
   const [sheetImportDrafts, setSheetImportDrafts] = useState<NormalizedVoucherDraft[]>([]);
@@ -3964,6 +3955,24 @@ export function SapErpApp({ initialData, initialSealedVouchers }: Props) {
                   onReloadWorkspace={() => void reloadWorkspace(data.activeTenant?.id, selectedEntityId)}
                 />
 
+                <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-xs mt-3">
+                  <span className="font-bold text-slate-800">Choose How to Add a Company:</span>
+                  <div className="flex flex-wrap gap-2">
+                    <span className="rounded-lg bg-white border border-slate-300 px-3 py-1 font-semibold text-slate-900">
+                      Option A: Fill Form Manually Below
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        document.getElementById("bulk-xml-import-card")?.scrollIntoView({ behavior: "smooth" })
+                      }
+                      className="rounded-lg bg-[#4c3cce] px-3 py-1 font-semibold text-white hover:bg-[#3f31b8]"
+                    >
+                      Option B: Auto-Create from Tally XML (2-Phase Queue) ↓
+                    </button>
+                  </div>
+                </div>
+
                 <form onSubmit={handleCreateEntity} className="grid grid-cols-1 sm:grid-cols-3 gap-3 text-xs border-t border-slate-100 pt-4 text-slate-900">
                   <div className="sm:col-span-3 rounded-xl border border-indigo-200 bg-indigo-50/50 p-3 flex flex-wrap items-center justify-between gap-2">
                     <span className="font-bold text-slate-800">
@@ -4552,264 +4561,16 @@ export function SapErpApp({ initialData, initialSealedVouchers }: Props) {
                 </div>
               </div>
 
-              {/* Bulk Tally XML Import/Export & Single-Godown Merge Framework */}
+              {/* Option B: 2-Phase Background Tally XML Import/Export & Single-Godown Merge */}
               {data.activeTenant && (
-                <div className="bg-white border border-indigo-200 rounded-xl p-5 shadow-sm space-y-4">
-                  <div className="flex flex-wrap items-center justify-between gap-2">
-                    <div>
-                      <h3 className="text-sm font-bold text-slate-900">
-                        Bulk Tally XML Import / Export &amp; Godown Consolidation
-                      </h3>
-                      <p className="text-xs text-slate-500">
-                        Upload any Tally XML / XML.GZ file to dry-run verify or post entries straight into a company PostgreSQL ledger, merge all godowns into a single Main Location, or download TallyPrime-compatible XML.
-                      </p>
-                    </div>
-                    <a
-                      href={`/api/accounting/xml-export?tenantId=${encodeURIComponent(data.activeTenant.id)}${
-                        bulkXmlTargetEntityId && bulkXmlTargetEntityId !== "__AUTO_CREATE__"
-                          ? `&entityId=${encodeURIComponent(bulkXmlTargetEntityId)}`
-                          : currentVoucherEntity?.id
-                            ? `&entityId=${encodeURIComponent(currentVoucherEntity.id)}`
-                            : ""
-                      }&includeMasters=true`}
-                      className="rounded-lg bg-indigo-700 px-3.5 py-2 text-xs font-semibold text-white hover:bg-indigo-800"
-                    >
-                      Download Complete Tally XML
-                    </a>
-                  </div>
-
-                  <div className="grid grid-cols-1 sm:grid-cols-4 gap-3 items-end text-xs border-t border-slate-100 pt-3">
-                    <div>
-                      <label className="block font-semibold text-slate-700 mb-1">Target Company / Auto-Add</label>
-                      <select
-                        value={bulkXmlTargetEntityId || currentVoucherEntity?.id || "__AUTO_CREATE__"}
-                        onChange={(e) => setBulkXmlTargetEntityId(e.target.value)}
-                        className="w-full rounded-lg border border-slate-300 px-2.5 py-2 font-semibold"
-                      >
-                        <option value="__AUTO_CREATE__">+ Auto-Create Company from XML (Role below)</option>
-                        {entities.map((ent) => (
-                          <option key={ent.id} value={ent.id}>
-                            {ent.company_code} — {ent.name} ({ent.entity_role})
-                          </option>
-                        ))}
-                      </select>
-                    </div>
-                    <div>
-                      <label className="block font-semibold text-slate-700 mb-1">Company Role</label>
-                      <select
-                        value={bulkXmlEntityRole}
-                        onChange={(e) => setBulkXmlEntityRole(e.target.value as EntityRoleType)}
-                        className="w-full rounded-lg border border-slate-300 px-2.5 py-2 font-semibold"
-                      >
-                        <option value="PARENT_HOLDING">Main Holding Company</option>
-                        <option value="SUBSIDIARY">Subsidiary Company</option>
-                        <option value="MAIN_BRANCH">Main Branch</option>
-                        <option value="BRANCH">Branch</option>
-                        <option value="STANDALONE">Standalone (Independent)</option>
-                      </select>
-                    </div>
-                    <div>
-                      <label className="block font-semibold text-slate-700 mb-1">Parent Holding (Optional)</label>
-                      <select
-                        value={bulkXmlParentEntityId}
-                        onChange={(e) => setBulkXmlParentEntityId(e.target.value)}
-                        disabled={bulkXmlEntityRole === "PARENT_HOLDING" || bulkXmlEntityRole === "STANDALONE"}
-                        className="w-full rounded-lg border border-slate-300 px-2.5 py-2 font-semibold disabled:opacity-50"
-                      >
-                        <option value="">— No Parent / Top-Level —</option>
-                        {entities.map((ent) => (
-                          <option key={ent.id} value={ent.id}>
-                            [{ent.company_code}] {ent.name} ({ent.entity_role})
-                          </option>
-                        ))}
-                      </select>
-                    </div>
-                    <div>
-                      <label className="block font-semibold text-slate-700 mb-1">Tally XML / .xml.gz File</label>
-                      <input
-                        type="file"
-                        accept=".xml,.gz"
-                        onChange={(e) => setBulkXmlFile(e.target.files?.[0] ?? null)}
-                        className="w-full rounded-lg border border-slate-300 px-2.5 py-1.5 bg-slate-50"
-                      />
-                    </div>
-                    {bulkXmlTargetEntityId === "__AUTO_CREATE__" && (
-                      <>
-                        <input
-                          value={bulkXmlCodeOverride}
-                          onChange={(e) => setBulkXmlCodeOverride(e.target.value.toUpperCase())}
-                          placeholder="Optional Code (e.g. ACE)"
-                          className="rounded-lg border border-indigo-300 bg-indigo-50/40 px-2.5 py-2 font-mono uppercase"
-                        />
-                        <input
-                          value={bulkXmlNameOverride}
-                          onChange={(e) => setBulkXmlNameOverride(e.target.value)}
-                          placeholder="Optional Name Override (blank = read from XML)"
-                          className="sm:col-span-2 rounded-lg border border-indigo-300 bg-indigo-50/40 px-2.5 py-2"
-                        />
-                      </>
-                    )}
-                    <label className="inline-flex items-center gap-2 rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 font-semibold text-slate-700 cursor-pointer">
-                      <input
-                        type="checkbox"
-                        checked={bulkXmlMergeGodowns}
-                        onChange={(e) => setBulkXmlMergeGodowns(e.target.checked)}
-                      />
-                      Merge all godowns to 1
-                    </label>
-                    <label className="inline-flex items-center gap-2 rounded-lg border border-indigo-200 bg-indigo-50/40 px-3 py-2 font-semibold text-slate-700 cursor-pointer">
-                      <input
-                        type="checkbox"
-                        checked={bulkXmlSyncProfile}
-                        onChange={(e) => setBulkXmlSyncProfile(e.target.checked)}
-                      />
-                      Sync Company Profile (GSTIN/PAN/Name) from XML
-                    </label>
-                  </div>
-
-                  <div className="flex flex-wrap gap-2 text-xs">
-                    {(["dry_run", "import"] as const).map((mode) => (
-                      <button
-                        key={mode}
-                        type="button"
-                        disabled={bulkXmlBusy || !bulkXmlFile}
-                        onClick={async () => {
-                          if (!bulkXmlFile || !data.activeTenant) return;
-                          const isAutoCreate =
-                            bulkXmlTargetEntityId === "__AUTO_CREATE__" ||
-                            (!bulkXmlTargetEntityId && !currentVoucherEntity?.id);
-                          const targetE = isAutoCreate
-                            ? "__AUTO_CREATE__"
-                            : bulkXmlTargetEntityId || currentVoucherEntity?.id || "";
-                          if (!targetE) return;
-                          setBulkXmlBusy(true);
-                          setErrorBanner(null);
-                          try {
-                            const fd = new FormData();
-                            fd.set("tenantId", data.activeTenant.id);
-                            fd.set("entityId", targetE);
-                            fd.set("autoCreateEntity", String(isAutoCreate));
-                            fd.set("entityRole", bulkXmlEntityRole);
-                            if (bulkXmlParentEntityId) fd.set("parentEntityId", bulkXmlParentEntityId);
-                            if (bulkXmlCodeOverride.trim()) fd.set("companyCodeOverride", bulkXmlCodeOverride.trim());
-                            if (bulkXmlNameOverride.trim()) fd.set("companyNameOverride", bulkXmlNameOverride.trim());
-                            fd.set("mode", mode);
-                            fd.set("mergeGodownsToOne", String(bulkXmlMergeGodowns));
-                            fd.set("syncProfileFromXml", String(bulkXmlSyncProfile));
-                            fd.set("file", bulkXmlFile);
-                            const res = await fetch("/api/accounting/xml-import", { method: "POST", body: fd });
-                            const json = await res.json();
-                            if (!res.ok) throw new Error(json.error || "XML import failed");
-                            setBulkXmlSummary(json.summary ?? json);
-                            setStatusBanner(
-                              mode === "dry_run"
-                                ? `XML Dry-Run Verified: ${json.summary?.vouchersTotalCount ?? 0} vouchers, ${json.summary?.imbalancedVouchersCount ?? 0} imbalanced`
-                                : json.createdEntity
-                                  ? `Auto-Created ${json.createdEntity.name} (${json.createdEntity.entity_role}) & Imported ${json.summary?.vouchersTotalCount ?? 0} vouchers!`
-                                  : `XML Imported to PostgreSQL: ${json.summary?.vouchersTotalCount ?? 0} vouchers processed!`
-                            );
-                            if (mode === "import") {
-                              if (json.createdEntity?.id) setBulkXmlTargetEntityId(json.createdEntity.id);
-                              await reloadWorkspace();
-                            }
-                          } catch (err) {
-                            setErrorBanner(err instanceof Error ? err.message : "XML import error");
-                          } finally {
-                            setBulkXmlBusy(false);
-                          }
-                        }}
-                        className={`rounded-lg px-4 py-2 font-semibold disabled:opacity-50 ${
-                          mode === "dry_run"
-                            ? "border border-[#4c3cce] text-[#4c3cce] bg-indigo-50 hover:bg-indigo-100"
-                            : "bg-[#4c3cce] text-white hover:bg-[#3f31b8]"
-                        }`}
-                      >
-                        {bulkXmlBusy
-                          ? "Processing XML..."
-                          : mode === "dry_run"
-                            ? "1. Verify XML (Dry Run)"
-                            : "2. Import All Entries to Company DB"}
-                      </button>
-                    ))}
-                    <button
-                      type="button"
-                      disabled={bulkXmlBusy}
-                      onClick={async () => {
-                        if (!data.activeTenant) return;
-                        const targetE = bulkXmlTargetEntityId || currentVoucherEntity?.id;
-                        if (!targetE) return;
-                        setBulkXmlBusy(true);
-                        setErrorBanner(null);
-                        try {
-                          const res = await fetch("/api/accounting/godowns", {
-                            method: "POST",
-                            headers: { "Content-Type": "application/json" },
-                            body: JSON.stringify({
-                              kind: "MERGE_GODOWNS",
-                              tenantId: data.activeTenant.id,
-                              entityId: targetE,
-                              name: "Main Location",
-                            }),
-                          });
-                          const json = await res.json();
-                          if (!res.ok) throw new Error(json.error || "Godown merge failed");
-                          setStatusBanner(
-                            `Merged ${json.mergedRemovedCount ?? 0} godown(s) cleanly into single "Main Location".`
-                          );
-                          await reloadWorkspace();
-                        } catch (err) {
-                          setErrorBanner(err instanceof Error ? err.message : "Merge error");
-                        } finally {
-                          setBulkXmlBusy(false);
-                        }
-                      }}
-                      className="rounded-lg border border-teal-600 bg-teal-50 px-4 py-2 font-semibold text-teal-800 hover:bg-teal-100 disabled:opacity-50"
-                    >
-                      Merge All Godowns to &quot;Main Location&quot;
-                    </button>
-                    <button
-                      type="button"
-                      disabled={bulkXmlBusy}
-                      onClick={async () => {
-                        if (!data.activeTenant) return;
-                        const targetE = bulkXmlTargetEntityId || currentVoucherEntity?.id;
-                        setBulkXmlBusy(true);
-                        setErrorBanner(null);
-                        try {
-                          const res = await fetch("/api/accounting/inventory", {
-                            method: "POST",
-                            headers: { "Content-Type": "application/json" },
-                            body: JSON.stringify({
-                              action: "merge_underscore_items",
-                              tenantId: data.activeTenant.id,
-                              ...(targetE ? { entityId: targetE } : {}),
-                            }),
-                          });
-                          const json = await res.json();
-                          if (!res.ok) throw new Error(json.error || "Item merge failed");
-                          setBulkXmlSummary(json);
-                          setStatusBanner(
-                            `Merged ${json.groupsMerged ?? 0} duplicate underscore groups (${json.itemsRemoved ?? 0} redundant items removed, ${json.voucherLinesUpdated ?? 0} bill lines unified to same name ✓)`
-                          );
-                          await reloadWorkspace();
-                        } catch (err) {
-                          setErrorBanner(err instanceof Error ? err.message : "Item merge error");
-                        } finally {
-                          setBulkXmlBusy(false);
-                        }
-                      }}
-                      className="rounded-lg border border-purple-600 bg-purple-50 px-4 py-2 font-semibold text-purple-900 hover:bg-purple-100 disabled:opacity-50"
-                    >
-                      Clean Underscore Item Names (Keep Items Separate)
-                    </button>
-                  </div>
-
-                  {bulkXmlSummary && (
-                    <pre className="rounded-lg bg-slate-900 text-emerald-300 p-3 text-[11px] font-mono overflow-x-auto max-h-48">
-                      {JSON.stringify(bulkXmlSummary, null, 2)}
-                    </pre>
-                  )}
-                </div>
+                <BulkXmlImportCard
+                  tenantId={data.activeTenant.id}
+                  entities={entities}
+                  currentEntityId={currentVoucherEntity?.id}
+                  onReloadWorkspace={() => reloadWorkspace()}
+                  onNotify={setStatusBanner}
+                  onError={setErrorBanner}
+                />
               )}
 
               {/* Easy Multi-Format Import Purchase (BOE / USI Workbooks / EWAY_BILL.json) & Export Sales Sheet Hub */}
@@ -4900,7 +4661,7 @@ export function SapErpApp({ initialData, initialSealedVouchers }: Props) {
                         type="button"
                         disabled={sheetImportBusy}
                         onClick={async () => {
-                          const targetE = bulkXmlTargetEntityId || currentVoucherEntity?.id;
+                          const targetE = currentVoucherEntity?.id;
                           if (!targetE || !data.activeTenant) return;
                           const mainAccs = entityAccounts.length > 0 ? entityAccounts : data.workspace?.chartOfAccounts ?? [];
                           const purAcc = mainAccs.find((a) => a.account_group === "EXPENSE")?.id ?? mainAccs[0]?.id;

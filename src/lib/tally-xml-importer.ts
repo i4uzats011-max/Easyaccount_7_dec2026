@@ -24,6 +24,7 @@ import { extractPanFromGstin, resolvePanFromInputs } from "@/lib/gstin-utils";
 import {
   areUnitsCompatible,
   canonicalizeUnderscoreItemName,
+  stripSpecialCharsClean,
 } from "@/lib/unit-conversion";
 
 function safeFixed4(val: number): string {
@@ -127,6 +128,7 @@ interface ParsedStockItem {
 
 interface ParsedLedger {
   name: string;
+  rawName?: string;
   parentGroup: string;
   gstin: string;
   pan: string;
@@ -518,7 +520,7 @@ function mapLedgerLine(block: string, defaultSignCreditPositive = true): ParsedV
 function mapInvLine(block: string, defaultDir: "IN" | "OUT" | "PHYS"): ParsedVoucherInvLine {
   const top = stripNestedLists(block);
   const rawItemName = extractTag(top, "STOCKITEMNAME");
-  const itemName = canonicalizeUnderscoreItemName(rawItemName) || rawItemName.trim();
+  const itemName = stripSpecialCharsClean(rawItemName) || canonicalizeUnderscoreItemName(rawItemName) || rawItemName.trim();
   const actual = parseTallyQtyExpr(extractTag(top, "ACTUALQTY"));
   const billed = parseTallyQtyExpr(extractTag(top, "BILLEDQTY"));
   const rateParsed = parseTallyRateExpr(extractTag(top, "RATE"));
@@ -596,6 +598,13 @@ export async function parseTallyXmlModel(
     createdBy?: string;
     replaceExisting?: boolean;
     autoSynthesizeMissingMasters?: boolean;
+    onProgress?: (update: {
+      phase: "PHASE_1_MASTERS" | "PHASE_2_TRANSACTIONS" | "FINALIZING";
+      progressPct: number;
+      mastersCount: number;
+      vouchersProcessed: number;
+      imbalancedCount: number;
+    }) => void | Promise<void>;
   }
 ): Promise<TallyParsedSummary> {
   if (!fs.existsSync(filePath)) {
@@ -824,7 +833,12 @@ export async function parseTallyXmlModel(
         .select()
         .from(chartOfAccounts)
         .where(and(eq(chartOfAccounts.tenant_id, tId), eq(chartOfAccounts.entity_id, eId)));
-      for (const a of existingAccs) ledgerIdByName.set(a.name.trim().toLowerCase(), a.id);
+      for (const a of existingAccs) {
+        ledgerIdByName.set(a.name.trim().toLowerCase(), a.id);
+        if (a.tally_original_name) {
+          ledgerIdByName.set(a.tally_original_name.trim().toLowerCase(), a.id);
+        }
+      }
 
       let glIdx = existingAccs.length + 1;
       const existingPartyRows = await tx
@@ -841,11 +855,13 @@ export async function parseTallyXmlModel(
         seenLedgerKeys.add(key);
         const ag = accountGroupsMap.get(l.parentGroup);
         const nature = ag?.nature ?? resolveGroupNature(l.parentGroup, l.parentGroup, false, true);
+        const rawLedgerName = (l.rawName || l.name).trim();
         newAccountsToInsert.push({
           tenant_id: tId,
           entity_id: eId,
           gl_code: inferGlCodePrefix(nature, glIdx++),
           name: l.name,
+          tally_original_name: rawLedgerName,
           account_group: nature,
           sub_group: l.parentGroup,
           opening_balance: Math.abs(l.openingBalance).toFixed(2),
@@ -865,6 +881,7 @@ export async function parseTallyXmlModel(
             party_type: pLower.includes("debtor") ? "CUSTOMER" : pLower.includes("creditor") ? "VENDOR" : "BOTH",
             group_ledger_name: l.parentGroup,
             name: l.name,
+            tally_original_name: rawLedgerName,
             pan: l.pan,
             gstin: l.gstin,
             gst_registration_type: l.gstRegType || "Regular",
@@ -883,8 +900,11 @@ export async function parseTallyXmlModel(
         const inserted = await tx
           .insert(chartOfAccounts)
           .values(slice)
-          .returning({ id: chartOfAccounts.id, name: chartOfAccounts.name });
-        for (const row of inserted) ledgerIdByName.set(row.name.trim().toLowerCase(), row.id);
+          .returning({ id: chartOfAccounts.id, name: chartOfAccounts.name, tally_original_name: chartOfAccounts.tally_original_name });
+        for (const row of inserted) {
+          ledgerIdByName.set(row.name.trim().toLowerCase(), row.id);
+          if (row.tally_original_name) ledgerIdByName.set(row.tally_original_name.trim().toLowerCase(), row.id);
+        }
       }
 
       for (let i = 0; i < newPartiesToInsert.length; i += 250) {
@@ -902,6 +922,7 @@ export async function parseTallyXmlModel(
         .select({
           id: inventoryItems.id,
           name: inventoryItems.name,
+          tally_original_name: inventoryItems.tally_original_name,
           unit: inventoryItems.unit,
           tally_guid: inventoryItems.tally_guid,
           qty_on_hand: inventoryItems.qty_on_hand,
@@ -914,6 +935,10 @@ export async function parseTallyXmlModel(
         itemIdByName.set(unitK, it.id);
         if (!itemIdByName.has(it.name.trim().toLowerCase())) {
           itemIdByName.set(it.name.trim().toLowerCase(), it.id);
+        }
+        if (it.tally_original_name) {
+          const origLow = it.tally_original_name.trim().toLowerCase();
+          if (!itemIdByName.has(origLow)) itemIdByName.set(origLow, it.id);
         }
         itemQtyTrack.set(it.id, Number(it.qty_on_hand || 0));
       }
@@ -949,6 +974,7 @@ export async function parseTallyXmlModel(
           additional_unit_id: addSym ? (unitIdMap.get(addSym) ?? null) : null,
           sku: `XML-${String(skuIdx++).padStart(5, "0")}`,
           name: it.name,
+          tally_original_name: (it.rawName || it.name).trim(),
           stock_group_name: it.parentGroup,
           stock_category_name: it.category,
           hsn_code: it.hsnCode || "8471",
@@ -1037,6 +1063,7 @@ export async function parseTallyXmlModel(
           entity_id: eId,
           gl_code: inferGlCodePrefix(inferred.nature, dynamicGlIdx++),
           name: lName,
+          tally_original_name: lName,
           account_group: inferred.nature,
           sub_group: inferred.parentGroup,
           opening_balance: "0.00",
@@ -1054,6 +1081,7 @@ export async function parseTallyXmlModel(
             party_type: inferred.parentGroup === "Sundry Debtors" ? "CUSTOMER" : "VENDOR",
             group_ledger_name: inferred.parentGroup,
             name: lName,
+            tally_original_name: lName,
             pan: extractPanFromGstin(matchedPartyGstin),
             gstin: matchedPartyGstin,
             gst_registration_type: pv.gstRegType || "Regular",
@@ -1108,8 +1136,9 @@ export async function parseTallyXmlModel(
     for (const pv of pendingBatch) {
       for (const il of pv.invLines) {
         if (!il.itemName || !il.itemName.trim()) continue;
-        const rawKey = (il.rawItemName || il.itemName).trim().toLowerCase();
-        const cleanItemName = canonicalizeUnderscoreItemName(il.itemName) || il.itemName.trim();
+        const rawItemOrig = (il.rawItemName || il.itemName).trim();
+        const rawKey = rawItemOrig.toLowerCase();
+        const cleanItemName = stripSpecialCharsClean(il.itemName) || canonicalizeUnderscoreItemName(il.itemName) || il.itemName.trim();
         const unitSym = (il.unitCode || "NOS").trim().toUpperCase();
         const unitK = `${cleanItemName.toLowerCase()}::${unitSym}`;
         if (
@@ -1126,6 +1155,7 @@ export async function parseTallyXmlModel(
           entity_id: eId,
           sku: `XML-DYN-${String(dynamicSkuIdx++).padStart(5, "0")}`,
           name: cleanItemName,
+          tally_original_name: rawItemOrig,
           stock_group_name: "Primary",
           hsn_code: il.hsnCode || "8471",
           gst_rate: (il.gstRate || 18).toFixed(2),
@@ -1298,7 +1328,7 @@ export async function parseTallyXmlModel(
           const il = pv.invLines[idx];
           if (!il.itemName || !il.itemName.trim()) continue;
           const rawKey = (il.rawItemName || il.itemName).trim().toLowerCase();
-          const cleanItemName = canonicalizeUnderscoreItemName(il.itemName) || il.itemName.trim();
+          const cleanItemName = stripSpecialCharsClean(il.itemName) || canonicalizeUnderscoreItemName(il.itemName) || il.itemName.trim();
           const unitK = `${cleanItemName.toLowerCase()}::${(il.unitCode || "NOS").trim().toUpperCase()}`;
           const iId =
             itemIdByName.get(rawKey) ??
@@ -1513,6 +1543,7 @@ export async function parseTallyXmlModel(
       const cleanGst = resolvedLedgerGstin.trim().toUpperCase();
       ledgersMap.set(name, {
         name,
+        rawName: name.trim(),
         parentGroup: extractTag(block, "PARENT"),
         gstin: cleanGst,
         pan: resolvePanFromInputs(extractTag(block, "INCOMETAXNUMBER"), cleanGst),
@@ -1532,7 +1563,7 @@ export async function parseTallyXmlModel(
     if (tag === "STOCKITEM") {
       const rawName = extractTag(block, "NAME") || attrName;
       if (!rawName) return;
-      const cleanName = canonicalizeUnderscoreItemName(rawName) || rawName.trim();
+      const cleanName = stripSpecialCharsClean(rawName) || canonicalizeUnderscoreItemName(rawName) || rawName.trim();
       const mapKey = rawName.trim().toLowerCase();
       const baseUnit = (extractTag(block, "BASEUNITS") || "NOS").trim().toUpperCase();
       const addUnit = (extractTag(block, "ADDITIONALUNITS") || "").trim().toUpperCase();
@@ -1714,6 +1745,7 @@ export async function parseTallyXmlModel(
             const gVal = isMatchingParty ? vchPartyGstin : "";
             ledgersMap.set(lName, {
               name: lName,
+              rawName: lName.trim(),
               parentGroup: inferred.parentGroup,
               gstin: gVal,
               pan: extractPanFromGstin(gVal),
@@ -1888,6 +1920,21 @@ export async function parseTallyXmlModel(
           linesBuf = [];
           if (flushVouchersOnChunk && !discoverOnlyMode && voucherBatch.length >= 250) {
             await flushVoucherBatch();
+            if (opts.onProgress) {
+              const approxPct = Math.min(89, 35 + Math.floor(vouchersTotalCount / 400));
+              await opts.onProgress({
+                phase: "PHASE_2_TRANSACTIONS",
+                progressPct: approxPct,
+                mastersCount:
+                  accountGroupsMap.size +
+                  unitsMap.size +
+                  godownsMap.size +
+                  ledgersMap.size +
+                  stockItemsMap.size,
+                vouchersProcessed: vouchersTotalCount,
+                imbalancedCount: imbalancedVouchersCount,
+              });
+            }
           }
         }
       }
@@ -1898,6 +1945,15 @@ export async function parseTallyXmlModel(
     await streamXmlTags(trackedTags, false);
   } else {
     // Pass 1: Collect & flush ALL masters cleanly before any voucher maps ledger/item IDs
+    if (opts.onProgress) {
+      await opts.onProgress({
+        phase: "PHASE_1_MASTERS",
+        progressPct: 10,
+        mastersCount: 0,
+        vouchersProcessed: 0,
+        imbalancedCount: 0,
+      });
+    }
     await streamXmlTags(masterTags, false);
     if (ledgersMap.size === 0 && autoSynthesize) {
       // Voucher-only XML export (like hunmiles.xml): synthesize masters from vouchers first, then reset counters for Pass 2
@@ -1921,9 +1977,33 @@ export async function parseTallyXmlModel(
       for (const k of Object.keys(voucherTypeBreakdown)) delete voucherTypeBreakdown[k];
     }
     await flushMastersIfNeeded();
+    const totalMastersCount =
+      accountGroupsMap.size +
+      unitsMap.size +
+      godownsMap.size +
+      ledgersMap.size +
+      stockItemsMap.size;
+    if (opts.onProgress) {
+      await opts.onProgress({
+        phase: "PHASE_2_TRANSACTIONS",
+        progressPct: 35,
+        mastersCount: totalMastersCount,
+        vouchersProcessed: 0,
+        imbalancedCount: 0,
+      });
+    }
     // Pass 2: Stream all vouchers & link to complete masters
     await streamXmlTags(new Set(["VOUCHER"]), true);
     await flushVoucherBatch();
+    if (opts.onProgress) {
+      await opts.onProgress({
+        phase: "FINALIZING",
+        progressPct: 92,
+        mastersCount: totalMastersCount,
+        vouchersProcessed: vouchersTotalCount,
+        imbalancedCount: imbalancedVouchersCount,
+      });
+    }
     if (touchedItemQtys.size > 0) {
       const updates = Array.from(touchedItemQtys.entries());
       for (let i = 0; i < updates.length; i += 250) {

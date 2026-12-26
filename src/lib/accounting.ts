@@ -209,7 +209,15 @@ export async function ensureErpSchemaReady() {
         EXISTS (
           SELECT 1 FROM information_schema.tables
           WHERE table_schema='public' AND table_name='cost_center_classes'
-        ) AS has_cc_classes_tbl
+        ) AS has_cc_classes_tbl,
+        EXISTS (
+          SELECT 1 FROM information_schema.columns
+          WHERE table_schema='public' AND table_name='inventory_items' AND column_name='tally_original_name'
+        ) AS has_tally_orig_name,
+        EXISTS (
+          SELECT 1 FROM information_schema.tables
+          WHERE table_schema='public' AND table_name='xml_import_jobs'
+        ) AS has_xml_jobs_tbl
     `);
     if (
       pre.rows?.[0]?.has_pan_idx &&
@@ -220,7 +228,9 @@ export async function ensureErpSchemaReady() {
       pre.rows?.[0]?.has_multi_gst &&
       pre.rows?.[0]?.has_cin_col &&
       pre.rows?.[0]?.has_budgets_tbl &&
-      pre.rows?.[0]?.has_cc_classes_tbl
+      pre.rows?.[0]?.has_cc_classes_tbl &&
+      pre.rows?.[0]?.has_tally_orig_name &&
+      pre.rows?.[0]?.has_xml_jobs_tbl
     ) {
       erpSchemaEnsured = true;
       return;
@@ -563,6 +573,41 @@ export async function ensureErpSchemaReady() {
       ALTER TABLE party_profiles ADD COLUMN IF NOT EXISTS msme_enterprise_type text NOT NULL DEFAULT 'Unknown';
       ALTER TABLE party_profiles ADD COLUMN IF NOT EXISTS udyam_reg_no text NOT NULL DEFAULT '';
       ALTER TABLE party_profiles ADD COLUMN IF NOT EXISTS msme_activity_type text NOT NULL DEFAULT '';
+      ALTER TABLE party_profiles ADD COLUMN IF NOT EXISTS tally_original_name text NOT NULL DEFAULT '';
+      ALTER TABLE chart_of_accounts ADD COLUMN IF NOT EXISTS tally_original_name text NOT NULL DEFAULT '';
+      ALTER TABLE inventory_items ADD COLUMN IF NOT EXISTS tally_original_name text NOT NULL DEFAULT '';
+
+      CREATE TABLE IF NOT EXISTS xml_import_jobs (
+        id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+        tenant_id uuid NOT NULL REFERENCES tenants(id) ON DELETE CASCADE,
+        entity_id uuid REFERENCES entities(id) ON DELETE SET NULL,
+        target_mode text NOT NULL DEFAULT 'AUTO_CREATE',
+        entity_role text NOT NULL DEFAULT 'SUBSIDIARY',
+        parent_entity_id uuid REFERENCES entities(id) ON DELETE SET NULL,
+        company_name_override text NOT NULL DEFAULT '',
+        company_code_override text NOT NULL DEFAULT '',
+        source_file_name text NOT NULL,
+        file_path text NOT NULL,
+        file_size_bytes bigint NOT NULL DEFAULT 0,
+        delete_file_after boolean NOT NULL DEFAULT false,
+        merge_godowns_to_one boolean NOT NULL DEFAULT true,
+        sync_profile_from_xml boolean NOT NULL DEFAULT true,
+        status text NOT NULL DEFAULT 'QUEUED',
+        phase text NOT NULL DEFAULT 'QUEUED',
+        progress_pct integer NOT NULL DEFAULT 0,
+        masters_count integer NOT NULL DEFAULT 0,
+        vouchers_total integer NOT NULL DEFAULT 0,
+        vouchers_processed integer NOT NULL DEFAULT 0,
+        imbalanced_count integer NOT NULL DEFAULT 0,
+        error_message text NOT NULL DEFAULT '',
+        summary_json text NOT NULL DEFAULT '{}',
+        created_by text NOT NULL DEFAULT '',
+        started_at timestamptz,
+        completed_at timestamptz,
+        updated_at timestamptz NOT NULL DEFAULT now(),
+        created_at timestamptz NOT NULL DEFAULT now()
+      );
+      CREATE INDEX IF NOT EXISTS idx_xml_import_jobs_tenant ON xml_import_jobs(tenant_id, created_at DESC);
 
       CREATE TABLE IF NOT EXISTS gst_portal_records (
         id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
