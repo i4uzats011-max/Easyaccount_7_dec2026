@@ -5,9 +5,13 @@ import {
   BookOpen,
   Building2,
   Calendar,
+  ChevronDown,
+  ChevronRight,
   Download,
   FileBarChart2,
   Filter,
+  Folder,
+  FolderOpen,
   Layers,
   RefreshCw,
   RotateCcw,
@@ -40,58 +44,66 @@ interface ReportNavEntry {
   id: string;
   label: string;
   category: "ACCOUNTING" | "INVENTORY" | "STATUTORY" | "AUDIT";
+  subGroup: string;
   apiMode: string;
   voucherType?: string;
 }
 
 const REPORT_MENU: ReportNavEntry[] = [
-  // Accounting
-  { id: "trial_balance", label: "Trial Balance", category: "ACCOUNTING", apiMode: "trial_balance" },
-  { id: "day_book", label: "Day Book", category: "ACCOUNTING", apiMode: "register_columnar", voucherType: "ALL" },
-  { id: "cash_flow", label: "Cash Flow", category: "ACCOUNTING", apiMode: "cash_flow" },
-  { id: "funds_flow", label: "Funds Flow", category: "ACCOUNTING", apiMode: "funds_flow" },
-  { id: "account_books", label: "Account Books (Cash/Bank, Ledger, Group)", category: "ACCOUNTING", apiMode: "account_books" },
-  { id: "reg_sales", label: "Sales Register (Monthly / Chart)", category: "ACCOUNTING", apiMode: "register_monthly", voucherType: "SALES" },
-  { id: "reg_purchase", label: "Purchase Register (Monthly / Chart)", category: "ACCOUNTING", apiMode: "register_monthly", voucherType: "PURCHASE" },
-  { id: "reg_payment", label: "Payment Register", category: "ACCOUNTING", apiMode: "register_monthly", voucherType: "PAYMENT" },
-  { id: "reg_receipt", label: "Receipt Register", category: "ACCOUNTING", apiMode: "register_monthly", voucherType: "RECEIPT" },
-  { id: "reg_contra", label: "Contra Register", category: "ACCOUNTING", apiMode: "register_monthly", voucherType: "CONTRA" },
-  { id: "reg_journal", label: "Journal Register", category: "ACCOUNTING", apiMode: "register_monthly", voucherType: "JOURNAL" },
-  { id: "outstandings", label: "Outstandings (Recv / Pay / Gross Group)", category: "ACCOUNTING", apiMode: "outstandings" },
-  { id: "statistics", label: "Statistics (Vouchers & Masters Drill-Down)", category: "ACCOUNTING", apiMode: "statistics" },
-  // Inventory
-  { id: "stock_items", label: "Stock Items (GST/HSN/LPC/Monthly)", category: "INVENTORY", apiMode: "inventory_books" },
-  { id: "godown_summary", label: "Godown Summary", category: "INVENTORY", apiMode: "inventory_books" },
-  { id: "stock_group_summary", label: "Stock Group Summary", category: "INVENTORY", apiMode: "inventory_books" },
-  { id: "stock_category_summary", label: "Stock Category Summary", category: "INVENTORY", apiMode: "inventory_books" },
-  { id: "stock_query", label: "Stock Query 360°", category: "INVENTORY", apiMode: "inventory_statements" },
-  { id: "movement_analysis", label: "Movement Analysis (In/Out/Eff. Rate)", category: "INVENTORY", apiMode: "inventory_statements" },
-  { id: "ageing_analysis", label: "Stock Ageing Analysis", category: "INVENTORY", apiMode: "inventory_statements" },
-  { id: "cost_estimation", label: "Cost Estimation", category: "INVENTORY", apiMode: "inventory_statements" },
-  // Statutory GST & MSME
-  { id: "gstr1", label: "GSTR-1 (4A–13 & HSN Table 12)", category: "STATUTORY", apiMode: "gst_suite" },
-  { id: "gstr3b", label: "GSTR-3B (3.1a–6.1 & ITC)", category: "STATUTORY", apiMode: "gst_suite" },
-  { id: "annual_computation", label: "GST Annual Computation (GSTR-9)", category: "STATUTORY", apiMode: "gst_suite" },
-  { id: "eway_bill", label: "e-Way Bill (Missing / Part B)", category: "STATUTORY", apiMode: "gst_suite" },
-  { id: "gst_recon", label: "GSTR-1 / 2A / 2B & IMS Summary", category: "STATUTORY", apiMode: "gst_suite" },
-  { id: "gst_challan_recon", label: "GST Challan Reconciliation (CPIN/CIN)", category: "STATUTORY", apiMode: "gst_suite" },
-  { id: "gst_utilities", label: "GST Utilities (Rate / UQC / GSTIN)", category: "STATUTORY", apiMode: "gst_suite" },
-  { id: "msme_annexure", label: "MSME Form 1 Annexure (45d PAN-wise)", category: "STATUTORY", apiMode: "msme_suite" },
-  { id: "msme_update", label: "Update Party MSME Details", category: "STATUTORY", apiMode: "msme_suite" },
-  // Exceptions & Verification
-  { id: "exceptions", label: "Exception Reports", category: "AUDIT", apiMode: "exceptions" },
-  { id: "data_analysis", label: "Data Analysis (15 Audit Reports)", category: "AUDIT", apiMode: "data_analysis" },
-  { id: "voucher_verification", label: "Voucher Verification & Sampling", category: "AUDIT", apiMode: "voucher_verification" },
+  // Accounting -> Core Statements
+  { id: "trial_balance", label: "Trial Balance", category: "ACCOUNTING", subGroup: "Core Statements", apiMode: "trial_balance" },
+  { id: "day_book", label: "Day Book", category: "ACCOUNTING", subGroup: "Core Statements", apiMode: "register_columnar", voucherType: "ALL" },
+  { id: "cash_flow", label: "Cash Flow", category: "ACCOUNTING", subGroup: "Core Statements", apiMode: "cash_flow" },
+  { id: "funds_flow", label: "Funds Flow", category: "ACCOUNTING", subGroup: "Core Statements", apiMode: "funds_flow" },
+  // Accounting -> Account Books
+  { id: "account_books", label: "Cash / Bank, Ledger & Group", category: "ACCOUNTING", subGroup: "Account Books", apiMode: "account_books" },
+  // Accounting -> Voucher Registers
+  { id: "reg_sales", label: "Sales Register", category: "ACCOUNTING", subGroup: "Voucher Registers", apiMode: "register_monthly", voucherType: "SALES" },
+  { id: "reg_purchase", label: "Purchase Register", category: "ACCOUNTING", subGroup: "Voucher Registers", apiMode: "register_monthly", voucherType: "PURCHASE" },
+  { id: "reg_payment", label: "Payment Register", category: "ACCOUNTING", subGroup: "Voucher Registers", apiMode: "register_monthly", voucherType: "PAYMENT" },
+  { id: "reg_receipt", label: "Receipt Register", category: "ACCOUNTING", subGroup: "Voucher Registers", apiMode: "register_monthly", voucherType: "RECEIPT" },
+  { id: "reg_contra", label: "Contra Register", category: "ACCOUNTING", subGroup: "Voucher Registers", apiMode: "register_monthly", voucherType: "CONTRA" },
+  { id: "reg_journal", label: "Journal Register", category: "ACCOUNTING", subGroup: "Voucher Registers", apiMode: "register_monthly", voucherType: "JOURNAL" },
+  // Accounting -> Outstandings & Statistics
+  { id: "outstandings", label: "Outstandings (Recv / Pay / Group)", category: "ACCOUNTING", subGroup: "Outstandings & Stats", apiMode: "outstandings" },
+  { id: "statistics", label: "Statistics (Vouchers & Masters)", category: "ACCOUNTING", subGroup: "Outstandings & Stats", apiMode: "statistics" },
+  // Inventory -> Inventory Books
+  { id: "stock_items", label: "Stock Items (GST/HSN/LPC)", category: "INVENTORY", subGroup: "Inventory Books", apiMode: "inventory_books" },
+  { id: "godown_summary", label: "Godown Summary", category: "INVENTORY", subGroup: "Inventory Books", apiMode: "inventory_books" },
+  { id: "stock_group_summary", label: "Stock Group Summary", category: "INVENTORY", subGroup: "Inventory Books", apiMode: "inventory_books" },
+  { id: "stock_category_summary", label: "Stock Category Summary", category: "INVENTORY", subGroup: "Inventory Books", apiMode: "inventory_books" },
+  // Inventory -> Statements of Inventory
+  { id: "stock_query", label: "Stock Query 360°", category: "INVENTORY", subGroup: "Statements of Inventory", apiMode: "inventory_statements" },
+  { id: "movement_analysis", label: "Movement Analysis", category: "INVENTORY", subGroup: "Statements of Inventory", apiMode: "inventory_statements" },
+  { id: "ageing_analysis", label: "Stock Ageing Analysis", category: "INVENTORY", subGroup: "Statements of Inventory", apiMode: "inventory_statements" },
+  { id: "cost_estimation", label: "Cost Estimation", category: "INVENTORY", subGroup: "Statements of Inventory", apiMode: "inventory_statements" },
+  // Statutory -> GST Returns & Recon
+  { id: "gstr1", label: "GSTR-1 (4A–13 & HSN)", category: "STATUTORY", subGroup: "GST Reports", apiMode: "gst_suite" },
+  { id: "gstr3b", label: "GSTR-3B (3.1a–6.1 & ITC)", category: "STATUTORY", subGroup: "GST Reports", apiMode: "gst_suite" },
+  { id: "annual_computation", label: "Annual Computation (GSTR-9)", category: "STATUTORY", subGroup: "GST Reports", apiMode: "gst_suite" },
+  { id: "gst_recon", label: "GSTR-1 / 2A / 2B & IMS Recon", category: "STATUTORY", subGroup: "GST Reports", apiMode: "gst_suite" },
+  { id: "gst_challan_recon", label: "GST Challan Recon (CPIN/CIN)", category: "STATUTORY", subGroup: "GST Reports", apiMode: "gst_suite" },
+  { id: "eway_bill", label: "e-Way Bill (Missing / Part B)", category: "STATUTORY", subGroup: "GST Reports", apiMode: "gst_suite" },
+  { id: "gst_utilities", label: "GST Utilities (Rate/UQC/GSTIN)", category: "STATUTORY", subGroup: "GST Reports", apiMode: "gst_suite" },
+  // Statutory -> MSME Compliance
+  { id: "msme_annexure", label: "MSME Form 1 (45d PAN-wise)", category: "STATUTORY", subGroup: "MSME (Sec 43B(h))", apiMode: "msme_suite" },
+  { id: "msme_update", label: "Update Party MSME Details", category: "STATUTORY", subGroup: "MSME (Sec 43B(h))", apiMode: "msme_suite" },
+  // Exceptions & Audit
+  { id: "exceptions", label: "Exception Reports", category: "AUDIT", subGroup: "Audit & Verification", apiMode: "exceptions" },
+  { id: "data_analysis", label: "Data Analysis (15 Checks)", category: "AUDIT", subGroup: "Audit & Verification", apiMode: "data_analysis" },
+  { id: "voucher_verification", label: "Voucher Verification", category: "AUDIT", subGroup: "Audit & Verification", apiMode: "voucher_verification" },
 ];
 
 export function DisplayMoreReportsPanel({
   tenantId,
   entities,
   selectedEntityId,
+  onNavigateTab,
 }: {
   tenantId: string;
   entities: Entity[];
   selectedEntityId?: string;
+  onNavigateTab?: (tab: "master_ledger" | "bank" | "gst" | "statutory" | "entities") => void;
 }) {
   const [activeId, setActiveId] = useState<string>("trial_balance");
   const [apiModeOverride, setApiModeOverride] = useState<string | null>(null);
@@ -119,8 +131,16 @@ export function DisplayMoreReportsPanel({
   const [showCompanyPicker, setShowCompanyPicker] = useState(false);
   const [showExchangeModal, setShowExchangeModal] = useState(false);
   const [showLawDrawer, setShowLawDrawer] = useState(false);
+  const [showF12Config, setShowF12Config] = useState(false);
   const [lawDomainFilter, setLawDomainFilter] = useState<"ALL" | LawDomainId>("ALL");
   const [lawSearch, setLawSearch] = useState("");
+  const [menuSearch, setMenuSearch] = useState("");
+  const [openCategories, setOpenCategories] = useState<Set<string>>(
+    () => new Set(["ACCOUNTING", "INVENTORY", "STATUTORY", "AUDIT"])
+  );
+  const [openSubGroups, setOpenSubGroups] = useState<Set<string>>(
+    () => new Set(["Core Statements", "Account Books", "Voucher Registers", "Outstandings & Stats", "Inventory Books", "Statements of Inventory", "GST Reports", "MSME (Sec 43B(h))", "Audit & Verification"])
+  );
   const [openVoucherId, setOpenVoucherId] = useState<string | null>(null);
   const [statusMsg, setStatusMsg] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
@@ -365,32 +385,156 @@ export function DisplayMoreReportsPanel({
 
       {/* 3-Column Enterprise Workspace: Left Navigation | Main Report Grid | Right Contextual Options Rail */}
       <div className="grid grid-cols-1 lg:grid-cols-[240px_1fr_195px] min-h-[580px]">
-        {/* Left Navigation Tree */}
-        <aside className="border-r border-slate-200 bg-slate-50/80 p-3 space-y-3 overflow-y-auto max-h-[760px]">
+        {/* Left Collapsible Hierarchical Report Tree (Category -> Sub-Group -> Report) */}
+        <aside className="border-r border-slate-200 bg-slate-50/80 p-2.5 space-y-2 overflow-y-auto max-h-[780px]">
+          <div className="space-y-1.5 pb-1.5 border-b border-slate-200">
+            <input
+              value={menuSearch}
+              onChange={(e) => setMenuSearch(e.target.value)}
+              placeholder="Search 33 reports..."
+              className="w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1 text-[11px]"
+            />
+            <div className="flex items-center justify-between text-[10px] font-semibold text-[#4c3cce] px-0.5">
+              <button
+                type="button"
+                onClick={() => {
+                  setOpenCategories(new Set(["ACCOUNTING", "INVENTORY", "STATUTORY", "AUDIT"]));
+                  setOpenSubGroups(new Set(REPORT_MENU.map((m) => m.subGroup)));
+                }}
+                className="hover:underline"
+              >
+                Expand All
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setOpenCategories(new Set([activeEntry.category]));
+                  setOpenSubGroups(new Set([activeEntry.subGroup]));
+                }}
+                className="hover:underline"
+              >
+                Focus Active
+              </button>
+              <button
+                type="button"
+                onClick={() => setOpenSubGroups(new Set())}
+                className="hover:underline text-slate-500"
+              >
+                Collapse
+              </button>
+            </div>
+          </div>
+
+          {onNavigateTab && (
+            <div className="rounded-lg border border-indigo-200/80 bg-indigo-50/50 p-2 space-y-1">
+              <div className="text-[9px] font-bold uppercase tracking-wider text-[#4c3cce]">
+                Core Books &amp; Recon Shortcuts
+              </div>
+              {[
+                { label: "Balance Sheet & P&L A/c", tab: "master_ledger" as const },
+                { label: "Bank Reconciliation (BRS)", tab: "bank" as const },
+                { label: "GST Return Filing & 2B/IMS", tab: "gst" as const },
+                { label: "Income Tax / 3CD / TDS", tab: "statutory" as const },
+                { label: "Entities / Multi-GSTIN / XML", tab: "entities" as const },
+              ].map((lnk) => (
+                <button
+                  key={lnk.tab}
+                  type="button"
+                  onClick={() => onNavigateTab(lnk.tab)}
+                  className="w-full text-left px-2 py-1 rounded text-[11px] font-semibold text-slate-800 bg-white border border-slate-200 hover:border-indigo-300 hover:text-[#4c3cce]"
+                >
+                  ↗ {lnk.label}
+                </button>
+              ))}
+            </div>
+          )}
+
           {categories.map((cat) => {
             const Icon = cat.icon;
-            const entries = REPORT_MENU.filter((m) => m.category === cat.key);
+            const q = menuSearch.trim().toLowerCase();
+            const entries = REPORT_MENU.filter(
+              (m) =>
+                m.category === cat.key &&
+                (!q || m.label.toLowerCase().includes(q) || m.subGroup.toLowerCase().includes(q))
+            );
+            if (entries.length === 0) return null;
+            const isCatOpen = Boolean(q) || openCategories.has(cat.key);
+            const subGroups = Array.from(new Set(entries.map((e) => e.subGroup)));
             return (
-              <div key={cat.key} className="space-y-1">
-                <div className="text-[10px] font-bold uppercase tracking-wider text-slate-500 flex items-center gap-1 px-1.5">
-                  <Icon className="h-3 w-3 text-[#4c3cce]" /> {cat.label}
-                </div>
-                <div className="space-y-0.5">
-                  {entries.map((entry) => (
-                    <button
-                      key={entry.id}
-                      type="button"
-                      onClick={() => selectReport(entry)}
-                      className={`w-full text-left px-2.5 py-1.5 rounded-lg text-[11px] font-medium transition ${
-                        activeId === entry.id
-                          ? "bg-[#4c3cce] text-white font-semibold shadow-sm"
-                          : "text-slate-700 hover:bg-indigo-50 hover:text-[#4c3cce]"
-                      }`}
-                    >
-                      {entry.label}
-                    </button>
-                  ))}
-                </div>
+              <div key={cat.key} className="rounded-lg border border-slate-200/80 bg-white overflow-hidden">
+                <button
+                  type="button"
+                  onClick={() =>
+                    setOpenCategories((prev) => {
+                      const next = new Set(prev);
+                      if (next.has(cat.key)) next.delete(cat.key);
+                      else next.add(cat.key);
+                      return next;
+                    })
+                  }
+                  className="w-full px-2 py-1.5 bg-slate-100/80 hover:bg-indigo-50/70 flex items-center justify-between text-[10px] font-bold uppercase tracking-wider text-slate-700"
+                >
+                  <span className="flex items-center gap-1.5">
+                    {isCatOpen ? <ChevronDown className="h-3 w-3 text-[#4c3cce]" /> : <ChevronRight className="h-3 w-3 text-slate-400" />}
+                    <Icon className="h-3 w-3 text-[#4c3cce]" />
+                    {cat.label}
+                  </span>
+                  <span className="rounded bg-white border border-slate-200 px-1 text-[9px] font-mono text-slate-500">
+                    {entries.length}
+                  </span>
+                </button>
+                {isCatOpen && (
+                  <div className="p-1.5 space-y-1">
+                    {subGroups.map((sg) => {
+                      const sgEntries = entries.filter((e) => e.subGroup === sg);
+                      const isSgOpen = Boolean(q) || openSubGroups.has(sg);
+                      return (
+                        <div key={sg} className="space-y-0.5">
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setOpenSubGroups((prev) => {
+                                const next = new Set(prev);
+                                if (next.has(sg)) next.delete(sg);
+                                else next.add(sg);
+                                return next;
+                              })
+                            }
+                            className="w-full flex items-center justify-between px-1.5 py-1 rounded text-[10px] font-bold text-slate-600 hover:bg-slate-50"
+                          >
+                            <span className="flex items-center gap-1">
+                              {isSgOpen ? (
+                                <FolderOpen className="h-3 w-3 text-amber-500" />
+                              ) : (
+                                <Folder className="h-3 w-3 text-slate-400" />
+                              )}
+                              {sg}
+                            </span>
+                            <span className="text-[9px] font-mono text-slate-400">{sgEntries.length}</span>
+                          </button>
+                          {isSgOpen && (
+                            <div className="pl-3 ml-2 border-l border-indigo-100 space-y-0.5">
+                              {sgEntries.map((entry) => (
+                                <button
+                                  key={entry.id}
+                                  type="button"
+                                  onClick={() => selectReport(entry)}
+                                  className={`w-full text-left px-2 py-1 rounded-md text-[11px] font-medium transition ${
+                                    activeId === entry.id
+                                      ? "bg-[#4c3cce] text-white font-semibold shadow-sm"
+                                      : "text-slate-700 hover:bg-indigo-50 hover:text-[#4c3cce]"
+                                  }`}
+                                >
+                                  {entry.label}
+                                </button>
+                              ))}
+                            </div>
+                          )}
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
               </div>
             );
           })}
@@ -398,6 +542,15 @@ export function DisplayMoreReportsPanel({
 
         {/* Main Report Stage */}
         <main className="p-4 space-y-3 overflow-x-auto">
+          <div className="flex flex-wrap items-center gap-1 text-[10px] font-semibold text-slate-500 bg-slate-50 border border-slate-200 rounded-lg px-2.5 py-1">
+            <span>Display More Reports</span>
+            <ChevronRight className="h-3 w-3" />
+            <span className="text-slate-700">{categories.find((c) => c.key === activeEntry.category)?.label}</span>
+            <ChevronRight className="h-3 w-3" />
+            <span className="text-slate-700">{activeEntry.subGroup}</span>
+            <ChevronRight className="h-3 w-3" />
+            <span className="text-[#4c3cce] font-bold">{activeEntry.label}</span>
+          </div>
           <div className="flex flex-wrap items-center gap-2 text-xs">
             <div className="relative flex-1 min-w-[200px]">
               <Filter className="h-3.5 w-3.5 text-slate-400 absolute left-2.5 top-2" />
@@ -545,8 +698,56 @@ export function DisplayMoreReportsPanel({
           <button type="button" onClick={handleExportCsv} className="w-full text-left px-2.5 py-1.5 rounded border border-indigo-200 bg-indigo-50 text-[#4c3cce] font-semibold flex items-center gap-1">
             <Download className="h-3 w-3" /> Export JSON
           </button>
+          <button
+            type="button"
+            onClick={() => setShowF12Config(true)}
+            className="w-full text-left px-2.5 py-1.5 rounded border border-slate-700 bg-[#1c1f2e] text-white font-semibold flex items-center gap-1"
+          >
+            <Sliders className="h-3 w-3" /> F12: Configure
+          </button>
         </aside>
       </div>
+
+      {showF12Config && (
+        <div className="fixed inset-0 z-[80] flex items-center justify-center bg-slate-950/50 p-4">
+          <div className="w-full max-w-md bg-white rounded-2xl shadow-2xl border border-slate-200 overflow-hidden text-xs">
+            <div className="bg-[#1c1f2e] text-white px-4 py-3 flex items-center justify-between">
+              <span className="font-bold">F12: Configure Report &amp; Default Fields</span>
+              <button type="button" onClick={() => setShowF12Config(false)} className="text-slate-300 hover:text-white">
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+            <div className="p-4 space-y-2.5">
+              <div className="text-[10px] font-bold uppercase text-slate-500">Default ON (Shown Automatically)</div>
+              {[
+                ["Ledger-wise Trial Balance (F5)", ledgerWise, () => setLedgerWise((v) => !v)],
+                ["Monthly Detail Rows (F6)", showMonthly, () => setShowMonthly((v) => !v)],
+                ["Include Optional Vouchers (B)", includeOptional, () => setIncludeOptional((v) => !v)],
+                ["Columnar Register Mode (F8)", columnarEnabled, () => setColumnarEnabled((v) => !v)],
+                ["Show Profit Column (F7)", columnarConfig.showProfit, () => setColumnarConfig((c) => ({ ...c, showProfit: !c.showProfit }))],
+                ["Show Party GSTIN", columnarConfig.showGstin, () => setColumnarConfig((c) => ({ ...c, showGstin: !c.showGstin }))],
+                ["Show Party PAN", columnarConfig.showPan, () => setColumnarConfig((c) => ({ ...c, showPan: !c.showPan }))],
+                ["Show Address / Consignee", columnarConfig.showAddress, () => setColumnarConfig((c) => ({ ...c, showAddress: !c.showAddress }))],
+                ["Show Narration", columnarConfig.showNarration, () => setColumnarConfig((c) => ({ ...c, showNarration: !c.showNarration }))],
+                ["Hide Stock Value (F7)", hideValue, () => setHideValue((v) => !v)],
+              ].map(([lbl, checked, toggle]) => (
+                <label key={lbl as string} className="flex items-center justify-between rounded border border-slate-200 px-3 py-1.5 cursor-pointer hover:bg-slate-50">
+                  <span className="font-medium text-slate-800">{lbl as string}</span>
+                  <input type="checkbox" checked={checked as boolean} onChange={toggle as () => void} />
+                </label>
+              ))}
+              <div className="rounded-lg bg-slate-50 border border-slate-200 p-2.5 text-[10px] text-slate-600">
+                <strong>Voucher Entry Defaults:</strong> Date, Party, Live Current Balance, Item/HSN/GST%/LPC/Qty/Rate/Amount &amp; Narration are <strong>ON by default</strong>. Reference No., Due Date, Dispatch/Ship-To GSTIN, BCD/SWS/IGST Calculator &amp; Standard Rates are <strong>OFF/collapsible by default</strong>.
+              </div>
+              <div className="flex justify-end pt-1">
+                <button type="button" onClick={() => setShowF12Config(false)} className="rounded-lg bg-[#4c3cce] text-white px-4 py-1.5 font-semibold">
+                  Apply &amp; Close
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
 
       {openVoucherId && (
         <VoucherAlterationModal

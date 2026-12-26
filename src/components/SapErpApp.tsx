@@ -1510,7 +1510,7 @@ export function SapErpApp({ initialData, initialSealedVouchers }: Props) {
     {
       title: "2. MASTER CREATION",
       items: [
-        { id: "entities", label: "Companies & F11 Features", icon: Building2 },
+        { id: "entities", label: "Entities / Companies (F11)", icon: Building2 },
         { id: "parties", label: "Parties & Vendors", icon: Users },
         { id: "inventory", label: "Items, Units & Stock", icon: Package },
         { id: "accounting", label: "Ledgers & Opening", icon: BookOpen },
@@ -2309,12 +2309,13 @@ export function SapErpApp({ initialData, initialSealedVouchers }: Props) {
                 setGatewayQuery("");
                 setShowGatewaySearch(true);
               }}
-              className="hidden md:inline-flex items-center gap-2 rounded-lg border border-indigo-200 bg-indigo-50/70 px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-indigo-100"
-              title="Tally Alt+G / SAP Command Bar"
+              className="inline-flex items-center gap-2 rounded-lg border border-indigo-200 bg-indigo-50/70 px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-indigo-100"
+              title="Search Any Option, Report, or Module (Alt+G)"
             >
               <Search className="h-3.5 w-3.5 text-[#4c3cce]" />
-              <span>Go To Module / Report...</span>
-              <kbd className="rounded bg-white px-1.5 py-0.5 text-[10px] font-mono text-[#4c3cce] border border-indigo-200">
+              <span className="hidden sm:inline">Search / Go To...</span>
+              <span className="sm:hidden">Search</span>
+              <kbd className="hidden md:inline rounded bg-white px-1.5 py-0.5 text-[10px] font-mono text-[#4c3cce] border border-indigo-200">
                 Alt+G
               </kbd>
             </button>
@@ -3864,6 +3865,7 @@ export function SapErpApp({ initialData, initialSealedVouchers }: Props) {
                   tenantId={data.activeTenant.id}
                   entities={entities}
                   selectedEntityId={selectedEntityId}
+                  onNavigateTab={(t) => setActiveTab(t)}
                 />
               ) : reportsViewMode === "budgets" && tenantModuleSummary.costingOrBudget ? (
                 <BudgetsAndCostClassesPanel
@@ -5632,7 +5634,11 @@ export function SapErpApp({ initialData, initialSealedVouchers }: Props) {
                 { label: "GST Compliances (Return File, R1/Ledger Recon, E-Way Bill, E-Invoice)", group: "GST", run: () => setActiveTab("gst") },
                 { label: "Income Tax, Balance Sheet, Form 3CD & TDS/TCS", group: "Income Tax", run: () => setActiveTab("statutory") },
                 { label: "Invoice Design, Header Logo & Signature Studio", group: "Invoice Format", run: () => setActiveTab("invoice_design") },
-                { label: "Companies, Master Profile History & F11 Feature Toggles", group: "Setup", run: () => setActiveTab("entities") },
+                { label: "Display More Reports Hub (33 Reports Tree — Alt+D)", group: "Reports Hub", run: () => { setReportsViewMode("hub"); setActiveTab("financials"); } },
+                { label: "Budgets & Cost Center Classes (Toggle-Gated)", group: "Cost & Budget", run: () => { setReportsViewMode("budgets"); setActiveTab("financials"); } },
+                { label: "Multi-State GSTIN & PAN/CIN Registrations Master", group: "Entities / Setup", run: () => setActiveTab("entities") },
+                { label: "Add Subsidiary / Holding / Branch from XML Auto-Create", group: "Entities / XML", run: () => setActiveTab("entities") },
+                { label: "Entities / Companies, Master Profile History & F11 Toggles", group: "Setup", run: () => setActiveTab("entities") },
                 { label: "Employees, Attendance, Payroll & EPFO ECR / ESIC", group: "Opt-In Module", run: () => setActiveTab("payroll") },
                 { label: "BOM, Job Work (ITC-04), Costing & Budgets", group: "Opt-In Module", run: () => setActiveTab("manufacturing") },
                 { label: "TDS / FVU 26Q / 27Q & Challan 281", group: "Opt-In Module", run: () => setActiveTab("statutory") },
