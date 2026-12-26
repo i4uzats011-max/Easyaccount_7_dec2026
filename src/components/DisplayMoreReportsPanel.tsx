@@ -244,6 +244,34 @@ export function DisplayMoreReportsPanel({
   }
 
   function handleExportCsv() {
+    const firstArray = Object.values(data).find(
+      (v): v is Array<Record<string, unknown>> =>
+        Array.isArray(v) && v.length > 0 && typeof v[0] === "object" && v[0] !== null
+    );
+    if (!firstArray) {
+      setStatusMsg("No tabular rows to export as Excel CSV (use Export JSON instead).");
+      return;
+    }
+    const headers = Array.from(new Set(firstArray.flatMap((r) => Object.keys(r))));
+    const csvCell = (val: unknown) => {
+      if (val === null || val === undefined) return "";
+      const s = typeof val === "object" ? JSON.stringify(val) : String(val);
+      return /[",\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
+    };
+    const csv =
+      "\uFEFF" +
+      [headers.join(","), ...firstArray.map((r) => headers.map((h) => csvCell(r[h])).join(","))].join("\n");
+    const blob = new Blob([csv], { type: "text/csv;charset=utf-8" });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = `FinLedger_${activeEntry.id}_${fromDate}_to_${toDate}.csv`;
+    a.click();
+    URL.revokeObjectURL(url);
+    setStatusMsg(`Exported Excel CSV for "${activeEntry.label}" (${fromDate} to ${toDate}).`);
+  }
+
+  function handleExportJson() {
     const blob = new Blob([JSON.stringify(data, null, 2)], { type: "application/json" });
     const url = URL.createObjectURL(blob);
     const a = document.createElement("a");
@@ -251,7 +279,20 @@ export function DisplayMoreReportsPanel({
     a.download = `FinLedger_${activeEntry.id}_${fromDate}_to_${toDate}.json`;
     a.click();
     URL.revokeObjectURL(url);
-    setStatusMsg(`Exported "${activeEntry.label}" data.`);
+    setStatusMsg(`Exported "${activeEntry.label}" JSON.`);
+  }
+
+  function handleExportTallyXml(includeMasters = true) {
+    const qs = new URLSearchParams({
+      tenantId,
+      from: fromDate,
+      to: toDate,
+      includeMasters: String(includeMasters),
+    });
+    if (entityScopeIds.length === 1) qs.set("entityId", entityScopeIds[0]);
+    if (effectiveVoucherType && effectiveVoucherType !== "ALL") qs.set("voucherType", effectiveVoucherType);
+    window.open(`/api/accounting/xml-export?${qs.toString()}`, "_blank");
+    setStatusMsg(`Downloading Tally-compatible XML (${effectiveVoucherType}, ${fromDate} → ${toDate}).`);
   }
 
   const categories: Array<{ key: ReportNavEntry["category"]; label: string; icon: typeof BookOpen }> = [
@@ -695,7 +736,13 @@ export function DisplayMoreReportsPanel({
           <button type="button" onClick={() => setHiddenKeys(new Set())} className="w-full text-left px-2.5 py-1.5 rounded border border-slate-200 bg-white hover:bg-slate-100 font-semibold flex items-center gap-1">
             <RotateCcw className="h-3 w-3" /> U: Restore Lines ({hiddenKeys.size})
           </button>
-          <button type="button" onClick={handleExportCsv} className="w-full text-left px-2.5 py-1.5 rounded border border-indigo-200 bg-indigo-50 text-[#4c3cce] font-semibold flex items-center gap-1">
+          <button type="button" onClick={handleExportCsv} className="w-full text-left px-2.5 py-1.5 rounded border border-emerald-200 bg-emerald-50 text-emerald-800 font-semibold flex items-center gap-1">
+            <Download className="h-3 w-3" /> Export Excel (CSV)
+          </button>
+          <button type="button" onClick={() => handleExportTallyXml(true)} className="w-full text-left px-2.5 py-1.5 rounded border border-indigo-300 bg-indigo-50 text-[#4c3cce] font-semibold flex items-center gap-1">
+            <Download className="h-3 w-3" /> Export Tally XML
+          </button>
+          <button type="button" onClick={handleExportJson} className="w-full text-left px-2.5 py-1.5 rounded border border-slate-200 bg-white text-slate-700 font-semibold flex items-center gap-1">
             <Download className="h-3 w-3" /> Export JSON
           </button>
           <button
