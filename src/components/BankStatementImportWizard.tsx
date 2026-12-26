@@ -28,6 +28,7 @@ import type {
   CandidateLedgerSuggestion,
   LedgerPredictionSource,
 } from "@/lib/bank-ledger-predictor";
+import { auditBankEntryRow } from "@/lib/document-entry-auditor";
 import { filterAndRankFuzzy } from "@/lib/fuzzy-match";
 
 export interface BankAccountOption {
@@ -73,6 +74,21 @@ interface ParsedHeaderMeta {
   fileName: string;
   format: string;
   usedOcr: boolean;
+  extractionMethod?: string;
+  pagesScanned?: number;
+  reconciliation?: {
+    openingBalance: number | null;
+    closingBalance: number | null;
+    computedClosingBalance: number | null;
+    totalWithdrawals: number;
+    totalDeposits: number;
+    expectedWithdrawals: number | null;
+    expectedDeposits: number | null;
+    balanceVerified: boolean;
+    difference: number | null;
+    verifiedRows: number;
+    totalRows: number;
+  } | null;
   warning: string | null;
   detectedBank: string;
   detectedCompanyName: string;
@@ -297,7 +313,7 @@ export function BankStatementImportWizard({
 
   // Filters & search in Step 3
   const [filterMode, setFilterMode] = useState<
-    "ALL" | "PAYMENT" | "RECEIPT" | "CONFIRMED" | "PENDING" | "NEW_LEDGER" | "DUPLICATE"
+    "ALL" | "PAYMENT" | "RECEIPT" | "CONFIRMED" | "PENDING" | "NEW_LEDGER" | "DUPLICATE" | "ISSUES"
   >("ALL");
   const [searchQuery, setSearchQuery] = useState("");
 
@@ -400,6 +416,9 @@ export function BankStatementImportWizard({
         fileName: json.fileName || file.name,
         format: json.format || "CSV_EXCEL",
         usedOcr: Boolean(json.usedOcr),
+        extractionMethod: json.extractionMethod || json.format || "",
+        pagesScanned: json.pagesScanned ?? 1,
+        reconciliation: json.reconciliation ?? null,
         warning: json.warning ?? null,
         detectedBank: json.detectedBank || "Universal Indian Bank",
         detectedCompanyName: json.detectedCompanyName || "",
@@ -709,6 +728,38 @@ export function BankStatementImportWizard({
     return null;
   }
 
+  // Live ML Entry-Correction Audit per row (shows exact Errors & Warnings before confirmation)
+  const auditByRowKey = useMemo(() => {
+    const map = new Map<string, ReturnType<typeof auditBankEntryRow>>();
+    for (const r of rows) {
+      map.set(
+        r.rowKey,
+        auditBankEntryRow({
+          date: r.date,
+          partyName: r.partyName,
+          amount: Number(r.amount) || 0,
+          type: r.type,
+          narration: r.narration,
+          refNo: r.refNo,
+          periodFrom: meta?.periodFrom,
+          periodTo: meta?.periodTo,
+          targetAccountId: r.createNewLedger ? null : r.targetAccountId,
+          confidence: r.confidence,
+          source: r.source,
+          topCandidate: r.topCandidates[0]
+            ? {
+                accountId: r.topCandidates[0].accountId,
+                accountName: r.topCandidates[0].accountName,
+                confidence: r.topCandidates[0].confidence,
+              }
+            : null,
+          possibleDuplicate: r.possibleDuplicate,
+        })
+      );
+    }
+    return map;
+  }, [rows, meta]);
+
   // Totals & confirmation tracking
   const stats = useMemo(() => {
     let totalPayment = 0;
@@ -717,6 +768,9 @@ export function BankStatementImportWizard({
     let invalidCount = 0;
     let newLedgerCount = 0;
     let duplicateCount = 0;
+    let auditErrorCount = 0;
+    let auditWarnCount = 0;
+    let issueRowsCount = 0;
 
     for (const r of rows) {
       const amt = Number(r.amount) || 0;
@@ -726,6 +780,12 @@ export function BankStatementImportWizard({
       if (rowValidationError(r)) invalidCount++;
       if (!r.targetAccountId && r.partyName.trim()) newLedgerCount++;
       if (r.possibleDuplicate) duplicateCount++;
+      const a = auditByRowKey.get(r.rowKey);
+      if (a) {
+        auditErrorCount += a.errorCount;
+        auditWarnCount += a.warnCount;
+        if (a.errorCount > 0 || a.warnCount > 0) issueRowsCount++;
+      }
     }
 
     const confirmPct = rows.length > 0 ? Math.round((confirmedCount / rows.length) * 100) : 0;
@@ -740,6 +800,9 @@ export function BankStatementImportWizard({
       invalidCount,
       newLedgerCount,
       duplicateCount,
+      auditErrorCount,
+      auditWarnCount,
+      issueRowsCount,
       readyToPost:
         companyConfirmed &&
         Boolean(activeBankGl) &&
@@ -747,7 +810,7 @@ export function BankStatementImportWizard({
         confirmedCount === rows.length &&
         invalidCount === 0,
     };
-  }, [rows, companyConfirmed, activeBankGl]);
+  }, [rows, companyConfirmed, activeBankGl, auditByRowKey]);
 
   const filteredRows = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
@@ -758,13 +821,17 @@ export function BankStatementImportWizard({
       if (filterMode === "PENDING" && r.confirmed) return false;
       if (filterMode === "NEW_LEDGER" && r.targetAccountId) return false;
       if (filterMode === "DUPLICATE" && !r.possibleDuplicate) return false;
+      if (filterMode === "ISSUES") {
+        const a = auditByRowKey.get(r.rowKey);
+        if (!a || (a.errorCount === 0 && a.warnCount === 0)) return false;
+      }
       if (q) {
         const hay = `${r.date} ${r.partyName} ${r.amount} ${r.type} ${r.narration} ${r.refNo}`.toLowerCase();
         if (!hay.includes(q)) return false;
       }
       return true;
     });
-  }, [rows, filterMode, searchQuery]);
+  }, [rows, filterMode, searchQuery, auditByRowKey]);
 
   function handleConfirmAllEntries() {
     let skipped = 0;
@@ -941,6 +1008,36 @@ export function BankStatementImportWizard({
     }
   }
 
+  async function handleTrainMlFromHistory() {
+    if (!effectiveEntityId) return;
+    setBusy(true);
+    onError(null);
+    try {
+      const res = await fetch("/api/accounting/bank-import", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          action: "train_from_history",
+          tenantId,
+          entityId: effectiveEntityId,
+        }),
+      });
+      const json = await res.json();
+      if (!res.ok) throw new Error(json.error ?? "Training failed");
+      if (json.bankModelStats) setModelStats(json.bankModelStats as BankModelStatsUi);
+      onNotify(
+        `Bank ML model trained on ${json.trainedCount} posted voucher(s) for ${activeEntity?.name ?? "company"} (v${json.bankModelStats?.version ?? "?"}) ✓`
+      );
+      if (rows.length > 0 && companyConfirmed) {
+        await runRePredict(effectiveEntityId, activeBankGl?.id ?? null, rows);
+      }
+    } catch (err) {
+      onError(err instanceof Error ? err.message : "ML training error");
+    } finally {
+      setBusy(false);
+    }
+  }
+
   // Active picker row data
   const activePickerRow = activePicker ? rows.find((r) => r.rowKey === activePicker.rowKey) ?? null : null;
   const activePickerFilteredGls = useMemo(() => {
@@ -980,6 +1077,15 @@ export function BankStatementImportWizard({
                 {modelStats.entityPartyPatterns + modelStats.entityTokenPatterns} patterns
               </span>
             )}
+            <button
+              type="button"
+              disabled={busy || !effectiveEntityId}
+              onClick={() => void handleTrainMlFromHistory()}
+              className="inline-flex items-center gap-1 rounded-lg border border-violet-300 bg-white px-2.5 py-1.5 text-xs font-semibold text-violet-800 hover:bg-violet-50 disabled:opacity-50"
+              title="Train the Bank Statement ML model from this company's posted vouchers"
+            >
+              <Sparkles className="h-3.5 w-3.5" /> Train ML
+            </button>
             <a
               href="/api/accounting/bank-import?template=true"
               className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50"
@@ -1252,6 +1358,8 @@ export function BankStatementImportWizard({
                   <div className="text-[11px] font-bold uppercase tracking-wide text-[#4c3cce] flex items-center gap-1.5">
                     <Sparkles className="h-3.5 w-3.5" />
                     System Recognition Result ({meta.format}
+                    {meta.extractionMethod ? ` · ${meta.extractionMethod}` : ""}
+                    {meta.pagesScanned && meta.pagesScanned > 1 ? ` · ${meta.pagesScanned} pages` : ""}
                     {meta.usedOcr ? " · OCR" : ""})
                   </div>
                   <div className="text-sm font-bold text-slate-900">{meta.fileName}</div>
@@ -1309,6 +1417,41 @@ export function BankStatementImportWizard({
                   <CheckCircle2 className="h-4 w-4 text-emerald-600 shrink-0" />
                   <span>
                     Matched Company: <strong>{meta.matchedEntity.entityName}</strong> ({meta.matchedEntity.label}) — please verify below before continuing.
+                  </span>
+                </div>
+              )}
+
+              {meta.reconciliation && meta.reconciliation.totalRows > 0 && (
+                <div
+                  className={`rounded-lg border px-3 py-2 text-xs flex flex-wrap items-center gap-2 ${
+                    meta.reconciliation.balanceVerified
+                      ? "border-emerald-300 bg-emerald-50 text-emerald-950"
+                      : "border-amber-300 bg-amber-50 text-amber-950"
+                  }`}
+                >
+                  {meta.reconciliation.balanceVerified ? (
+                    <CheckCircle2 className="h-4 w-4 text-emerald-600 shrink-0" />
+                  ) : (
+                    <AlertTriangle className="h-4 w-4 text-amber-600 shrink-0" />
+                  )}
+                  <span>
+                    <strong>
+                      {meta.reconciliation.balanceVerified
+                        ? "Balance Verified 100% ✓"
+                        : "Balance Check Warning"}
+                    </strong>{" "}
+                    ({meta.reconciliation.verifiedRows}/{meta.reconciliation.totalRows} rows math-verified) · Dr ₹
+                    {fmtInr(meta.reconciliation.totalWithdrawals)} · Cr ₹
+                    {fmtInr(meta.reconciliation.totalDeposits)}
+                    {meta.reconciliation.openingBalance !== null
+                      ? ` · Op ₹${fmtInr(meta.reconciliation.openingBalance)}`
+                      : ""}
+                    {meta.reconciliation.closingBalance !== null
+                      ? ` · Cl ₹${fmtInr(meta.reconciliation.closingBalance)}`
+                      : ""}
+                    {meta.reconciliation.difference !== null && meta.reconciliation.difference > 1
+                      ? ` (Diff ₹${fmtInr(meta.reconciliation.difference)})`
+                      : ""}
                   </span>
                 </div>
               )}
@@ -1558,6 +1701,7 @@ export function BankStatementImportWizard({
                     ["PENDING", `Pending (${stats.pendingCount})`],
                     ...(stats.newLedgerCount > 0 ? [["NEW_LEDGER", `New GL (${stats.newLedgerCount})`]] : []),
                     ...(stats.duplicateCount > 0 ? [["DUPLICATE", `Possible Dup (${stats.duplicateCount})`]] : []),
+                    ...(stats.issueRowsCount > 0 ? [["ISSUES", `Errors / Warnings (${stats.issueRowsCount})`]] : []),
                   ] as Array<[typeof filterMode, string]>
                 ).map(([key, label]) => (
                   <button
@@ -1869,6 +2013,24 @@ export function BankStatementImportWizard({
                                 Dup? {row.possibleDuplicate.voucherNumber}
                               </span>
                             )}
+                            {(auditByRowKey.get(row.rowKey)?.issues ?? [])
+                              .filter((iss) => iss.code !== "POSSIBLE_DUPLICATE" && iss.code !== "NEW_OR_UNMATCHED_LEDGER")
+                              .map((iss) => (
+                                <span
+                                  key={iss.code}
+                                  title={iss.suggestion || iss.message}
+                                  className={`inline-flex items-center gap-0.5 rounded px-1.5 py-0.5 font-semibold break-words max-w-full ${
+                                    iss.severity === "ERROR"
+                                      ? "bg-rose-100 text-rose-800 border border-rose-200"
+                                      : iss.severity === "WARN"
+                                        ? "bg-amber-100 text-amber-900 border border-amber-200"
+                                        : "bg-sky-50 text-sky-800 border border-sky-200"
+                                  }`}
+                                >
+                                  {iss.severity !== "INFO" && <AlertTriangle className="h-2.5 w-2.5 shrink-0" />}
+                                  {iss.message}
+                                </span>
+                              ))}
                           </div>
                         </td>
 

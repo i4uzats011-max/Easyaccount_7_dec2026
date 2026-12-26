@@ -122,12 +122,12 @@ const BANK_DOMAIN_RULES: Array<{
     defaultSubGroup: "Duties & Taxes",
   },
   {
-    keywords: /\b(customs?|icegate|boe\s*duty|import\s*duty|bill\s*of\s*entry)\b/i,
-    accountMatchers: /customs|duty|import|freight|clearing|duties/i,
+    keywords: /\b(customs?|icegate|gib\/.*icegate|boe\s*duty|import\s*duty|bill\s*of\s*entry|beincml)\b/i,
+    accountMatchers: /duty\s*payable|customs?|duty|import|duties/i,
     groups: ["EXPENSE", "ASSET", "LIABILITY"],
     side: "PAYMENT",
     label: "Customs / ICEGATE Duty Rule",
-    defaultSubGroup: "Direct Expenses",
+    defaultSubGroup: "Duties & Taxes",
   },
   {
     keywords: /\b(salary|salaries|wages|payroll|stipend|bonus|staff\s*sal)\b/i,
@@ -258,30 +258,15 @@ function norm(s: string | null | undefined): string {
 
 function tokens(s: string): string[] {
   const stop = new Set([
-    "pvt",
-    "ltd",
-    "llp",
-    "private",
-    "limited",
-    "neft",
-    "rtgs",
-    "imps",
-    "upi",
-    "transfer",
-    "ref",
-    "utr",
-    "cr",
-    "dr",
-    "to",
-    "by",
-    "the",
-    "and",
-    "for",
-    "from",
-    "bank",
-    "india",
-    "payment",
-    "receipt",
+    "pvt", "ltd", "llp", "inc", "corp", "private", "limited", "company",
+    "overseas", "international", "enterprises", "enterprise", "traders",
+    "trading", "solutions", "logistics", "logist", "agencies", "global",
+    "impex", "exports", "export", "imports", "import", "industries",
+    "associates", "services", "corporation", "group", "stores", "store",
+    "developers", "components", "accessories", "lines", "line", "house",
+    "neft", "rtgs", "imps", "upi", "inf", "inft", "mmt", "gib", "bil", "onl",
+    "transfer", "ref", "utr", "cr", "dr", "to", "by", "the", "and", "for",
+    "from", "bank", "india", "payment", "receipt", "bill", "accneftrecsend",
   ]);
   return norm(s)
     .split(" ")
@@ -657,7 +642,8 @@ export function predictBankEntriesForEntity(params: {
       const vNarr = `${v.narration || ""} ${v.party_name || ""}`.toLowerCase();
       const refHit = refLow.length >= 6 && vNarr.includes(refLow);
       const partyHit = qPartyNorm.length >= 4 && norm(v.party_name).includes(qPartyNorm);
-      if (refHit || partyHit || daysApart === 0) {
+      // Strict duplicate guard: require UTR/Ref match OR distinctive party name match (avoid false Dup? flags for unrelated same-day round amounts!)
+      if (refHit || partyHit) {
         possibleDuplicate = {
           voucherId: v.id,
           voucherNumber: v.voucher_number,

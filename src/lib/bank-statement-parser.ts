@@ -4,6 +4,14 @@ import os from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
 import { inflateRawSync, inflateSync } from "node:zlib";
+import {
+  extractImageWordsViaTesseractTsv,
+  extractPdfWordsViaPoppler,
+  extractRichRefAndParty,
+  extractScannedPdfWordsViaTesseractTsv,
+  parseWordBoxesToBankStatement,
+  type BankReconciliationCheck,
+} from "@/lib/bank-pdf-bbox-parser";
 import { extractPdfTextAndOcr } from "@/lib/pdf-ocr-extractor";
 import { readXlsxWorkbookFromBuffer } from "@/lib/xlsx-reader";
 
@@ -49,6 +57,9 @@ export interface ParsedBankStatementResult {
   usedOcr: boolean;
   warning?: string;
   rawHeaderSample: string;
+  extractionMethod?: string;
+  pagesScanned?: number;
+  reconciliation?: BankReconciliationCheck;
 }
 
 export interface KnownEntityHint {
@@ -178,8 +189,13 @@ export function extractBankRefAndParty(
   narration: string,
   explicitRef = ""
 ): { refNo: string; suggestedParty: string; paymentMode: BankPaymentMode } {
+  // First apply rich Indian bank pattern extractor (ICICI GIB/ICEGATE/GST, Bill ID, INF/INFT, MMT/IMPS, RTGS-dash, RTGS-slash)
+  const rich = extractRichRefAndParty(narration, explicitRef);
+  if (rich.suggestedParty && rich.suggestedParty.length >= 2) {
+    return rich;
+  }
   const txt = `${explicitRef} ${narration}`.replace(/\s+/g, " ").trim();
-  let refNo = explicitRef.trim();
+  let refNo = rich.refNo || explicitRef.trim();
   if (/^0+$|^[-–—.]+$/.test(refNo)) refNo = "";
 
   if (!refNo) {
@@ -626,7 +642,10 @@ function isSummaryOrTotalRow(text: string): boolean {
   );
 }
 
-function parseTabularGrid(grid: string[][], bankName: string): { txns: ParsedBankTxn[]; headerText: string } {
+function parseTabularGrid(
+  grid: string[][],
+  bankName: string
+): { txns: ParsedBankTxn[]; headerText: string; reconciliation?: BankReconciliationCheck } {
   const txns: ParsedBankTxn[] = [];
   let dateCol = -1;
   let valueDateCol = -1;
@@ -640,6 +659,11 @@ function parseTabularGrid(grid: string[][], bankName: string): { txns: ParsedBan
   let balCol = -1;
   let headerRowIdx = -1;
   let prevBalance: number | null = null;
+  let openingBalance: number | null = null;
+  let closingBalance: number | null = null;
+  let verifiedRows = 0;
+  let totalDr = 0;
+  let totalCr = 0;
 
   for (let rIdx = 0; rIdx < grid.length; rIdx++) {
     const row = grid[rIdx];
@@ -767,8 +791,29 @@ function parseTabularGrid(grid: string[][], bankName: string): { txns: ParsedBan
       }
     }
 
-    if (rowBalance > 0) prevBalance = rowBalance;
+    if (rowBalance > 0) {
+      const amt = Math.max(debit, credit);
+      if (prevBalance !== null && amt > 0) {
+        const drDiff = Math.abs(prevBalance - amt - rowBalance);
+        const crDiff = Math.abs(prevBalance + amt - rowBalance);
+        if (drDiff <= 0.05 && drDiff <= crDiff) {
+          debit = amt;
+          credit = 0;
+          verifiedRows++;
+        } else if (crDiff <= 0.05 && crDiff < drDiff) {
+          credit = amt;
+          debit = 0;
+          verifiedRows++;
+        }
+      } else if (openingBalance === null && amt > 0) {
+        openingBalance = debit > 0 ? Number((rowBalance + debit).toFixed(2)) : Number((rowBalance - credit).toFixed(2));
+      }
+      prevBalance = rowBalance;
+      closingBalance = rowBalance;
+    }
     if (debit === 0 && credit === 0) continue;
+    totalDr += debit;
+    totalCr += credit;
 
     const rawDesc = descCol >= 0 ? row[descCol] || "" : row.slice(1, 3).join(" ");
     const explicitParty = partyCol >= 0 ? (row[partyCol] || "").trim() : "";
@@ -793,7 +838,31 @@ function parseTabularGrid(grid: string[][], bankName: string): { txns: ParsedBan
 
   const headerRows = grid.slice(0, headerRowIdx >= 0 ? Math.min(headerRowIdx + 1, 35) : 25);
   const headerText = headerRows.map((r) => r.filter(Boolean).join(" | ")).join("\n");
-  return { txns, headerText };
+  const totalDrFixed = Number(totalDr.toFixed(2));
+  const totalCrFixed = Number(totalCr.toFixed(2));
+  const computedClosing =
+    openingBalance !== null ? Number((openingBalance - totalDrFixed + totalCrFixed).toFixed(2)) : null;
+  const diff =
+    computedClosing !== null && closingBalance !== null
+      ? Number(Math.abs(computedClosing - closingBalance).toFixed(2))
+      : null;
+  const reconciliation: BankReconciliationCheck | undefined =
+    balCol >= 0 && txns.length > 0
+      ? {
+          openingBalance,
+          closingBalance,
+          computedClosingBalance: computedClosing,
+          totalWithdrawals: totalDrFixed,
+          totalDeposits: totalCrFixed,
+          expectedWithdrawals: null,
+          expectedDeposits: null,
+          balanceVerified: diff !== null ? diff <= 1.0 : verifiedRows >= txns.length * 0.9,
+          difference: diff,
+          verifiedRows,
+          totalRows: txns.length,
+        }
+      : undefined;
+  return { txns, headerText, reconciliation };
 }
 
 function parseMt940Statement(text: string, bankName: string): ParsedBankTxn[] {
@@ -1042,7 +1111,7 @@ function parsePdfLayoutLines(lines: string[], bankName: string): ParsedBankTxn[]
 async function tryOcrImage(buffer: Buffer, fileName: string): Promise<{ text: string; ok: boolean }> {
   const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), "bank-img-"));
   const safeName = fileName.replace(/[^A-Za-z0-9._-]/g, "_") || "statement.png";
-  const imgPath = path.join(tmpDir, safeName);
+  const imgPath = path.join(/*turbopackIgnore: true*/ tmpDir, safeName);
   try {
     await fs.writeFile(imgPath, buffer);
     const { stdout } = await execFileAsync("tesseract", [imgPath, "stdout", "-l", "eng", "--psm", "6"], {
@@ -1104,26 +1173,36 @@ export function parseUniversalIndianBankStatement(params: {
     let bestTxns: ParsedBankTxn[] = [];
     let bestHeader = "";
     let bestBank = fallbackBank;
+    let bestRecon: BankReconciliationCheck | undefined;
     for (const sh of sheets) {
       const topText = sh.rows.slice(0, 20).flat().join(" ");
       const bName = detectIndianBankName(topText, bankHint);
-      const { txns, headerText } = parseTabularGrid(sh.rows, bName);
+      const { txns, headerText, reconciliation } = parseTabularGrid(sh.rows, bName);
       if (txns.length > bestTxns.length || !bestHeader) {
         bestTxns = txns;
         bestHeader = headerText || topText;
         bestBank = bName;
+        bestRecon = reconciliation;
       }
     }
     if (bestTxns.length === 0) {
       const grid = extractXlsxGridFallback(buffer);
       const topText = grid.slice(0, 20).flat().join(" ");
       const bName = detectIndianBankName(topText, bankHint);
-      const { txns, headerText } = parseTabularGrid(grid, bName);
+      const { txns, headerText, reconciliation } = parseTabularGrid(grid, bName);
       bestTxns = txns;
       bestHeader = headerText || topText;
       bestBank = bName;
+      bestRecon = reconciliation;
     }
-    return finish("CSV_EXCEL", bestBank, bestTxns, bestHeader);
+    const base = finish("CSV_EXCEL", bestBank, bestTxns, bestHeader);
+    return {
+      ...base,
+      extractionMethod: "EXCEL_MULTI_SHEET",
+      reconciliation: bestRecon,
+      openingBalance: bestRecon?.openingBalance ?? base.openingBalance,
+      closingBalance: bestRecon?.closingBalance ?? base.closingBalance,
+    };
   }
 
   if (isJson) {
@@ -1204,8 +1283,80 @@ export async function parseAnyBankStatementFile(params: {
   const isImage = /\.(png|jpe?g|webp|bmp|tiff?)$/i.test(lowerName);
 
   if (isPdf) {
+    // Priority 1: Coordinate-aware Poppler bbox-layout parser (handles ICICI/HDFC/SBI/Axis multi-line wrapped cells & exact running-balance verification!)
+    try {
+      const poppler = await extractPdfWordsViaPoppler(buffer, fileName);
+      if (poppler.words.length >= 15) {
+        const bbox = parseWordBoxesToBankStatement(poppler.words, "PDF_BBOX_LAYOUT", poppler.pages);
+        if (bbox.rows.length > 0) {
+          const fullHeader = `${bbox.headerText}\n${bbox.footerText}`;
+          const bName = detectIndianBankName(fullHeader, bankHint);
+          const meta = extractStatementHeaderMetadata(fullHeader, knownEntities);
+          return {
+            bankName: bName,
+            format: "PDF",
+            transactions: bbox.rows.map((r) => ({
+              txnDate: r.txnDate,
+              valueDate: r.valueDate,
+              refNo: r.refNo,
+              description: r.description,
+              suggestedParty: r.suggestedParty,
+              debit: r.debit,
+              credit: r.credit,
+              paymentMode: r.paymentMode,
+              detectedBank: bName,
+            })),
+            ...meta,
+            openingBalance: bbox.reconciliation.openingBalance ?? meta.openingBalance,
+            closingBalance: bbox.reconciliation.closingBalance ?? meta.closingBalance,
+            usedOcr: false,
+            extractionMethod: "PDF_BBOX_LAYOUT",
+            pagesScanned: bbox.pagesScanned,
+            reconciliation: bbox.reconciliation,
+            rawHeaderSample: bbox.headerText.slice(0, 1200),
+          };
+        }
+      }
+
+      // Priority 2: Scanned PDF (no digital text layer) -> pdftoppm (up to 40 pages) + Tesseract TSV bounding boxes!
+      const scanned = await extractScannedPdfWordsViaTesseractTsv(buffer, fileName, 40);
+      if (scanned.words.length >= 15) {
+        const bboxOcr = parseWordBoxesToBankStatement(scanned.words, "PDF_OCR_TSV", scanned.pages);
+        if (bboxOcr.rows.length > 0) {
+          const fullHeader = `${bboxOcr.headerText}\n${bboxOcr.footerText}`;
+          const bName = detectIndianBankName(fullHeader, bankHint);
+          const meta = extractStatementHeaderMetadata(fullHeader, knownEntities);
+          return {
+            bankName: bName,
+            format: "PDF",
+            transactions: bboxOcr.rows.map((r) => ({
+              txnDate: r.txnDate,
+              valueDate: r.valueDate,
+              refNo: r.refNo,
+              description: r.description,
+              suggestedParty: r.suggestedParty,
+              debit: r.debit,
+              credit: r.credit,
+              paymentMode: r.paymentMode,
+              detectedBank: bName,
+            })),
+            ...meta,
+            openingBalance: bboxOcr.reconciliation.openingBalance ?? meta.openingBalance,
+            closingBalance: bboxOcr.reconciliation.closingBalance ?? meta.closingBalance,
+            usedOcr: true,
+            extractionMethod: "PDF_OCR_TSV",
+            pagesScanned: bboxOcr.pagesScanned,
+            reconciliation: bboxOcr.reconciliation,
+            rawHeaderSample: bboxOcr.headerText.slice(0, 1200),
+          };
+        }
+      }
+    } catch {
+      // Fall through cleanly to line-layout & pure-Node stream parsers
+    }
+
     const syncResult = parseUniversalIndianBankStatement({ fileName, buffer, bankHint, knownEntities });
-    // Always try pdftotext / Tesseract OCR when available for dramatically better column layout & scanned PDFs
+    // Priority 3: Legacy pdftotext -layout / FlateDecode fallback
     try {
       const { text, usedOcr } = await extractPdfTextAndOcr(buffer, fileName);
       if (text && text.trim().length > 20) {
@@ -1224,6 +1375,7 @@ export async function parseAnyBankStatementFile(params: {
             detectedAccountNo: meta.detectedAccountNo || syncResult.detectedAccountNo,
             detectedIfsc: meta.detectedIfsc || syncResult.detectedIfsc,
             usedOcr,
+            extractionMethod: usedOcr ? "PDF_OCR_LINES" : "PDF_TEXT_LINES",
             rawHeaderSample: headerText.slice(0, 1200),
           };
         }
@@ -1237,6 +1389,7 @@ export async function parseAnyBankStatementFile(params: {
             detectedAccountNo: meta.detectedAccountNo || syncResult.detectedAccountNo,
             detectedIfsc: meta.detectedIfsc || syncResult.detectedIfsc,
             usedOcr,
+            extractionMethod: "PDF_STREAM_FALLBACK",
             warning: undefined,
           };
         }
@@ -1248,6 +1401,44 @@ export async function parseAnyBankStatementFile(params: {
   }
 
   if (isImage) {
+    // Priority 1: Coordinate-aware Tesseract TSV bounding boxes for JPG/PNG/WEBP bank statements
+    try {
+      const imgTsv = await extractImageWordsViaTesseractTsv(buffer, fileName);
+      if (imgTsv.words.length >= 10) {
+        const bboxImg = parseWordBoxesToBankStatement(imgTsv.words, "IMAGE_OCR_TSV", imgTsv.pages);
+        if (bboxImg.rows.length > 0) {
+          const fullHeader = `${bboxImg.headerText}\n${bboxImg.footerText}`;
+          const bName = detectIndianBankName(fullHeader, bankHint);
+          const meta = extractStatementHeaderMetadata(fullHeader, knownEntities);
+          return {
+            bankName: bName,
+            format: "IMAGE",
+            transactions: bboxImg.rows.map((r) => ({
+              txnDate: r.txnDate,
+              valueDate: r.valueDate,
+              refNo: r.refNo,
+              description: r.description,
+              suggestedParty: r.suggestedParty,
+              debit: r.debit,
+              credit: r.credit,
+              paymentMode: r.paymentMode,
+              detectedBank: bName,
+            })),
+            ...meta,
+            openingBalance: bboxImg.reconciliation.openingBalance ?? meta.openingBalance,
+            closingBalance: bboxImg.reconciliation.closingBalance ?? meta.closingBalance,
+            usedOcr: true,
+            extractionMethod: "IMAGE_OCR_TSV",
+            pagesScanned: 1,
+            reconciliation: bboxImg.reconciliation,
+            rawHeaderSample: bboxImg.headerText.slice(0, 1200),
+          };
+        }
+      }
+    } catch {
+      // fall through to plain text OCR
+    }
+
     const ocr = await tryOcrImage(buffer, fileName);
     if (ocr.ok && ocr.text.trim().length > 10) {
       const lines = ocr.text.split(/\r?\n/);

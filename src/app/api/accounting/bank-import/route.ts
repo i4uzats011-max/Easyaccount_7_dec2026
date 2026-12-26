@@ -528,6 +528,9 @@ export async function POST(request: Request) {
       fileName: file.name,
       format: parsedStatement.format,
       usedOcr: parsedStatement.usedOcr,
+      extractionMethod: parsedStatement.extractionMethod ?? parsedStatement.format,
+      pagesScanned: parsedStatement.pagesScanned ?? 1,
+      reconciliation: parsedStatement.reconciliation ?? null,
       warning: parsedStatement.warning ?? null,
       detectedBank: parsedStatement.bankName,
       detectedCompanyName: parsedStatement.detectedCompanyName,
@@ -610,6 +613,68 @@ export async function POST(request: Request) {
   // 2) JSON Actions
   const rawBody = (await request.json().catch(() => null)) as Record<string, unknown> | null;
   if (!rawBody) return NextResponse.json({ error: "Invalid JSON body" }, { status: 400 });
+
+  // 2a-bis) Train self-learning bank_statement_ml directly from company's existing posted bank/payment/receipt/journal vouchers
+  if (rawBody.action === "train_from_history") {
+    const tId = String(rawBody.tenantId ?? "");
+    const eId = String(rawBody.entityId ?? "");
+    if (!tId || !eId) {
+      return NextResponse.json({ error: "tenantId and entityId required" }, { status: 400 });
+    }
+    const access = await ensureTenantAccess(tId, user.id, user.email);
+    if (!access) return NextResponse.json({ error: "Forbidden" }, { status: 403 });
+
+    const ctx = await loadEntityPredictionContext(tId, eId);
+    const accMap = new Map(ctx.entAccounts.map((a) => [a.id, a]));
+    const linesByVch = new Map<string, typeof ctx.entLines>();
+    for (const jl of ctx.entLines) {
+      const list = linesByVch.get(jl.voucher_id);
+      if (list) list.push(jl);
+      else linesByVch.set(jl.voucher_id, [jl]);
+    }
+
+    const trainingSamples: Array<{
+      partyName: string;
+      narration: string;
+      ledgerName: string;
+      glCode: string;
+      subGroup: string;
+      txnType: "PAYMENT" | "RECEIPT";
+    }> = [];
+
+    for (const v of ctx.entVouchers) {
+      if (v.status === "CANCELLED") continue;
+      if (!["PAYMENT", "RECEIPT", "BANK", "JOURNAL"].includes(v.voucher_type)) continue;
+      const vLines = linesByVch.get(v.id) ?? [];
+      const nonBankLine = vLines.find((jl) => {
+        const acc = jl.account_id ? accMap.get(jl.account_id) : undefined;
+        return acc && !acc.is_bank_account && !/bank accounts?/i.test(acc.sub_group || "") && acc.gl_code !== "100200";
+      });
+      const acc = nonBankLine?.account_id ? accMap.get(nonBankLine.account_id) : undefined;
+      const ledgerName = acc?.name || v.party_name;
+      if (!ledgerName) continue;
+      const txnType: "PAYMENT" | "RECEIPT" = v.voucher_type === "RECEIPT" ? "RECEIPT" : "PAYMENT";
+      trainingSamples.push({
+        partyName: v.party_name || ledgerName,
+        narration: v.narration || "",
+        ledgerName,
+        glCode: acc?.gl_code || "",
+        subGroup: acc?.sub_group || "",
+        txnType,
+      });
+    }
+
+    const trained = await trainBankModelFromConfirmedEntries({
+      tenantId: tId,
+      entityId: eId,
+      entries: trainingSamples,
+    });
+    return NextResponse.json({
+      ok: true,
+      trainedCount: trained.learnedEntries,
+      bankModelStats: trained.stats,
+    });
+  }
 
   // 2a) Re-predict ledger names after user confirms/switches company or edits rows
   if (rawBody.action === "predict") {

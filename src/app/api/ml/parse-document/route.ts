@@ -2,6 +2,7 @@ import { NextResponse } from "next/server";
 import { requireSessionUser } from "@/lib/auth/server";
 import { orchestrateComplianceIntelligence } from "@/lib/ml-orchestrator";
 import { extractPdfTextAndOcr } from "@/lib/pdf-ocr-extractor";
+import { auditParsedBillDocument } from "@/lib/document-entry-auditor";
 import { detectServiceBillFromContent } from "@/lib/service-bill-detector";
 import { runUnifiedItemAnomalyScan, runUnifiedOrchestrateInsight } from "@/lib/unified-ml-client";
 
@@ -209,6 +210,17 @@ export async function POST(request: Request) {
     fileName: file.name,
     items: parsedItems,
   });
+  const entryAudit = auditParsedBillDocument({
+    partyName: (visionStructured?.partyName || partyMatch?.[1] || "").trim(),
+    partyGstin: resolvedGstin,
+    supplierInvoiceNo: (visionStructured?.supplierInvoiceNo || invMatch?.[1] || "").trim(),
+    invoiceDate: resolvedDate,
+    taxableAmount: visionStructured?.taxableAmount ?? 0,
+    gstAmount: visionStructured?.gstAmount ?? 0,
+    grandTotal: bestAmount,
+    billKind: billClassification.billKind,
+    items: parsedItems,
+  });
 
   return NextResponse.json({
     ok: true,
@@ -219,6 +231,7 @@ export async function POST(request: Request) {
     fileName: file.name,
     billKind: billClassification.billKind,
     serviceDetection: billClassification,
+    entryAudit,
     recommendedVoucherType: billClassification.recommendedVoucherType,
     recommendedSubType: billClassification.recommendedSubType,
     extracted: {

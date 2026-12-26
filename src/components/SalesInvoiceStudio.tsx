@@ -907,6 +907,7 @@ export function SalesInvoiceStudio({
     itemsCount: number;
     billKind?: "SERVICE_BILL" | "GOODS_BILL";
     serviceReason?: string;
+    auditIssues?: Array<{ code: string; severity: "ERROR" | "WARN" | "INFO"; message: string }>;
   } | null>(null);
   const [serviceJvMode, setServiceJvMode] = useState(false);
   const [serviceDetectionReason, setServiceDetectionReason] = useState("");
@@ -5449,6 +5450,7 @@ export function SalesInvoiceStudio({
         itemsCount: mappedRows.length,
         billKind: svcDetect.billKind,
         serviceReason: svcDetect.reason,
+        auditIssues: Array.isArray(json.entryAudit?.issues) ? json.entryAudit.issues : [],
       });
 
       const titleMsg = detectedIsService
@@ -6534,6 +6536,24 @@ export function SalesInvoiceStudio({
             </span>
             {scanDocResult.visionNote && <span className="text-[11px] text-emerald-800">{scanDocResult.visionNote}</span>}
           </div>
+          {scanDocResult.auditIssues && scanDocResult.auditIssues.length > 0 && (
+            <div className="w-full flex flex-wrap gap-1.5 pt-1">
+              {scanDocResult.auditIssues.map((iss) => (
+                <span
+                  key={`${iss.code}-${iss.message}`}
+                  className={`inline-flex items-center gap-1 rounded px-2 py-0.5 text-[10px] font-semibold border ${
+                    iss.severity === "ERROR"
+                      ? "bg-rose-100 text-rose-800 border-rose-300"
+                      : iss.severity === "WARN"
+                        ? "bg-amber-100 text-amber-900 border-amber-300"
+                        : "bg-sky-50 text-sky-800 border-sky-200"
+                  }`}
+                >
+                  {iss.severity}: {iss.message}
+                </span>
+              ))}
+            </div>
+          )}
           <div className="flex items-center gap-2">
             <select
               value={attachDestination}
