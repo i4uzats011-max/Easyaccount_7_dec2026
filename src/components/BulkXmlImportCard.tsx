@@ -437,6 +437,53 @@ export function BulkXmlImportCard({
               ? "2. Start 2-Phase Background Import"
               : "2. Import Now"}
         </button>
+        {sourceMode === "server" && serverFiles.length > 0 && (
+          <button
+            type="button"
+            disabled={busy}
+            onClick={async () => {
+              const targetParent = parentEntityId || currentEntityId || "";
+              const subsidiaryFiles = serverFiles.filter(
+                (f) => f.fileName.toLowerCase() !== "transactions.xml"
+              );
+              if (subsidiaryFiles.length === 0) return;
+              setBusy(true);
+              onError(null);
+              try {
+                let queued = 0;
+                for (const sf of subsidiaryFiles) {
+                  const fd = new FormData();
+                  fd.set("tenantId", tenantId);
+                  fd.set("entityId", "__AUTO_CREATE__");
+                  fd.set("autoCreateEntity", "true");
+                  fd.set("entityRole", "SUBSIDIARY");
+                  if (targetParent) fd.set("parentEntityId", targetParent);
+                  fd.set("mode", "import");
+                  fd.set("mergeGodownsToOne", String(mergeGodowns));
+                  fd.set("syncProfileFromXml", String(syncProfile));
+                  fd.set("runInBackground", "true");
+                  fd.set("serverXmlFile", sf.fileName);
+                  const res = await fetch("/api/accounting/xml-import", { method: "POST", body: fd });
+                  const { ok, json } = await safeParseJsonResponse(res);
+                  if (!ok) throw new Error(`${sf.fileName}: ${String(json.error || "Queue failed")}`);
+                  queued++;
+                }
+                onNotify(
+                  `Queued all ${queued} subsidiary XMLs (excluding Transactions.xml) into serial FIFO background queue! Page stays completely free ✓`
+                );
+                await loadJobsAndServerFiles();
+              } catch (err) {
+                onError(err instanceof Error ? err.message : "Batch queue failed");
+              } finally {
+                setBusy(false);
+              }
+            }}
+            className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-700 text-white hover:bg-emerald-800 px-4 py-2 font-semibold disabled:opacity-50"
+          >
+            <Server className="w-3.5 h-3.5" />
+            Queue All {serverFiles.filter((f) => f.fileName.toLowerCase() !== "transactions.xml").length} Subsidiaries (Serial Background)
+          </button>
+        )}
         <button
           type="button"
           disabled={busy || !exportEntityId}

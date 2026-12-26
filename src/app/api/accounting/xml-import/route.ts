@@ -7,7 +7,7 @@ import { pipeline } from "node:stream/promises";
 import zlib from "node:zlib";
 import { promisify } from "node:util";
 import { NextResponse, connection } from "next/server";
-import { and, desc, eq, ne } from "drizzle-orm";
+import { and, asc, desc, eq, inArray, ne } from "drizzle-orm";
 import {
   db,
   entities,
@@ -168,12 +168,18 @@ async function executeXmlImportPipeline(params: {
         : null;
     if (validParentId) {
       const [parentExists] = await db
-        .select({ id: entities.id })
+        .select({ id: entities.id, entity_role: entities.entity_role })
         .from(entities)
         .where(and(eq(entities.tenant_id, tenantId), eq(entities.id, validParentId)))
         .limit(1);
       if (!parentExists) {
         throw new Error("Selected parent company not found in this organization.");
+      }
+      if (parentExists.entity_role === "STANDALONE") {
+        await db
+          .update(entities)
+          .set({ entity_role: "PARENT_HOLDING" })
+          .where(and(eq(entities.tenant_id, tenantId), eq(entities.id, validParentId)));
       }
     }
 
@@ -409,6 +415,68 @@ async function executeXmlImportPipeline(params: {
   return { effectiveEntityId, createdEntity, summary };
 }
 
+const xmlQueueState = globalThis as typeof globalThis & { __myaccountXmlQueueRunning?: boolean };
+
+/**
+ * Strict single-worker serial FIFO queue runner.
+ * Keeps web UI & APIs 100% responsive with zero concurrent RAM/DB spikes even when 12+ huge XMLs are queued together.
+ */
+function kickXmlImportQueue() {
+  if (xmlQueueState.__myaccountXmlQueueRunning) return;
+  xmlQueueState.__myaccountXmlQueueRunning = true;
+
+  void (async () => {
+    try {
+      while (true) {
+        const [nextJob] = await db
+          .select()
+          .from(xmlImportJobs)
+          .where(eq(xmlImportJobs.status, "QUEUED"))
+          .orderBy(asc(xmlImportJobs.file_size_bytes), asc(xmlImportJobs.created_at))
+          .limit(1);
+
+        if (!nextJob) break;
+
+        try {
+          await executeXmlImportPipeline({
+            filePath: nextJob.file_path,
+            originalFileName: nextJob.source_file_name,
+            tenantId: nextJob.tenant_id,
+            rawEntityId: nextJob.target_mode === "AUTO_CREATE" ? "__AUTO_CREATE__" : nextJob.entity_id || "",
+            autoCreateEntity: nextJob.target_mode === "AUTO_CREATE",
+            entityRole: nextJob.entity_role,
+            parentEntityIdRaw: nextJob.parent_entity_id || "",
+            companyNameOverride: nextJob.company_name_override,
+            companyCodeOverride: nextJob.company_code_override,
+            mergeGodownsToOne: nextJob.merge_godowns_to_one,
+            syncProfileFromXml: nextJob.sync_profile_from_xml,
+            createdBy: nextJob.created_by || "bulk-xml-ui",
+            jobId: nextJob.id,
+          });
+        } catch (err) {
+          await db
+            .update(xmlImportJobs)
+            .set({
+              status: "FAILED",
+              phase: "FAILED",
+              error_message: err instanceof Error ? err.message : "Background XML import failed",
+              completed_at: new Date(),
+              updated_at: new Date(),
+            })
+            .where(eq(xmlImportJobs.id, nextJob.id))
+            .catch(() => {});
+        } finally {
+          if (nextJob.delete_file_after && nextJob.file_path) {
+            await fs.unlink(nextJob.file_path).catch(() => {});
+          }
+        }
+      }
+    } finally {
+      xmlQueueState.__myaccountXmlQueueRunning = false;
+    }
+  })();
+}
+
 export async function GET(request: Request) {
   await connection();
   const user = await requireSessionUser();
@@ -440,7 +508,9 @@ export async function GET(request: Request) {
     .from(xmlImportJobs)
     .where(eq(xmlImportJobs.tenant_id, tenantId))
     .orderBy(desc(xmlImportJobs.created_at))
-    .limit(25);
+    .limit(40);
+
+  if (jobs.some((j) => j.status === "QUEUED")) kickXmlImportQueue();
 
   const serverFiles = listServerFiles && access.permissions.canCreate ? await listSafeServerXmlFiles() : [];
   return NextResponse.json({ ok: true, jobs, serverFiles });
@@ -550,8 +620,33 @@ export async function POST(request: Request) {
       });
     }
 
-    // Detached 2-Phase Background Queue (Rule #25): copy-to-server already complete -> return 202 immediately
+    // Detached 2-Phase Serial Background Queue (Rule #25): copy-to-server already complete -> return 202 immediately
     if (runInBackground || fileSizeBytes > 15 * 1024 * 1024) {
+      const existingActive = await db
+        .select({ id: xmlImportJobs.id, status: xmlImportJobs.status })
+        .from(xmlImportJobs)
+        .where(
+          and(
+            eq(xmlImportJobs.tenant_id, tenantId),
+            eq(xmlImportJobs.source_file_name, originalFileName),
+            inArray(xmlImportJobs.status, ["QUEUED", "RUNNING"])
+          )
+        )
+        .limit(1);
+      if (existingActive.length > 0) {
+        if (deleteFileAfter && workingPath) await fs.unlink(workingPath).catch(() => {});
+        return NextResponse.json(
+          {
+            ok: true,
+            duplicateSkipped: true,
+            background: true,
+            jobId: existingActive[0].id,
+            message: `"${originalFileName}" is already ${existingActive[0].status} in the background queue.`,
+          },
+          { status: 200 }
+        );
+      }
+
       const [job] = await db
         .insert(xmlImportJobs)
         .values({
@@ -572,46 +667,13 @@ export async function POST(request: Request) {
           merge_godowns_to_one: mergeGodownsToOne,
           sync_profile_from_xml: syncProfileFromXml,
           status: "QUEUED",
-          phase: "COPYING_TO_SERVER",
+          phase: "QUEUED",
           progress_pct: 2,
           created_by: user.email || "bulk-xml-ui",
         })
         .returning();
 
-      const jobPath = workingPath;
-      const shouldDelete = deleteFileAfter;
-      // Fire detached background promise (browser can navigate away or close completely!)
-      void executeXmlImportPipeline({
-        filePath: jobPath,
-        originalFileName,
-        tenantId,
-        rawEntityId,
-        autoCreateEntity,
-        entityRole,
-        parentEntityIdRaw,
-        companyNameOverride,
-        companyCodeOverride,
-        mergeGodownsToOne,
-        syncProfileFromXml,
-        createdBy: user.email || "bulk-xml-ui",
-        jobId: job.id,
-      })
-        .catch(async (err) => {
-          await db
-            .update(xmlImportJobs)
-            .set({
-              status: "FAILED",
-              phase: "FAILED",
-              error_message: err instanceof Error ? err.message : "Background XML import failed",
-              completed_at: new Date(),
-              updated_at: new Date(),
-            })
-            .where(eq(xmlImportJobs.id, job.id))
-            .catch(() => {});
-        })
-        .finally(async () => {
-          if (shouldDelete) await fs.unlink(jobPath).catch(() => {});
-        });
+      kickXmlImportQueue();
 
       return NextResponse.json(
         {
@@ -619,7 +681,7 @@ export async function POST(request: Request) {
           background: true,
           jobId: job.id,
           job,
-          message: `Copied "${originalFileName}" to server & queued Phase 1 (Masters) -> Phase 2 (Transactions) in background.`,
+          message: `Copied "${originalFileName}" to server & queued for Phase 1 (Masters) -> Phase 2 (Transactions). Web page stays completely free!`,
         },
         { status: 202 }
       );
