@@ -15,6 +15,7 @@ import {
   Cloud,
   Code2,
   Database,
+  Eye,
   Factory,
   FileSpreadsheet,
   FileText,
@@ -30,6 +31,7 @@ import {
   RefreshCw,
   Search,
   Settings,
+  Settings2,
   ShieldCheck,
   ShoppingBag,
   Sliders,
@@ -103,6 +105,12 @@ import {
   RegulationAuditorPanel,
 } from "./RegulationAndComplianceSuite";
 import { BankStatementImportWizard } from "./BankStatementImportWizard";
+import { GstJournalPaymentConfigModal } from "./GstJournalPaymentConfigModal";
+import {
+  createDefaultGstConfig,
+  type GstComputedEntry,
+  type GstEntryConfig,
+} from "@/lib/gst-journal-payment";
 import { SalesInvoiceStudio } from "./SalesInvoiceStudio";
 import { SmartErpChatbot } from "./SmartErpChatbot";
 import {
@@ -361,7 +369,7 @@ export function SapErpApp({ initialData, initialSealedVouchers }: Props) {
 
   // Voucher Entry States (Quick Payment/Bank/Inter-Branch/Expense + Invoice Studio)
   const [voucherType, setVoucherType] = useState<
-    "SALES" | "PURCHASE" | "BANK" | "JOURNAL" | "EXPENSE" | "INTER_BRANCH" | "PAYROLL" | "MANUFACTURING"
+    "SALES" | "PURCHASE" | "BANK" | "PAYMENT" | "RECEIPT" | "JOURNAL" | "EXPENSE" | "INTER_BRANCH" | "PAYROLL" | "MANUFACTURING"
   >("SALES");
   const [voucherEntityId, setVoucherEntityId] = useState<string>(
     initialData.workspace?.entities[0]?.id ?? ""
@@ -373,6 +381,10 @@ export function SapErpApp({ initialData, initialSealedVouchers }: Props) {
   const [narration, setNarration] = useState("");
   const [debitAccountId, setDebitAccountId] = useState("");
   const [creditAccountId, setCreditAccountId] = useState("");
+  const [payGstMode, setPayGstMode] = useState<"NON_GST" | "GST">("NON_GST");
+  const [payGstModalOpen, setPayGstModalOpen] = useState(false);
+  const [payGstConfig, setPayGstConfig] = useState<GstEntryConfig | null>(null);
+  const [payGstApplied, setPayGstApplied] = useState<GstComputedEntry | null>(null);
   const [alteringVoucher, setAlteringVoucher] = useState<Voucher | null>(null);
   const [fetchedAlterInvLines, setFetchedAlterInvLines] = useState<VoucherInventoryLine[]>([]);
   const [fetchedAlterJournalLines, setFetchedAlterJournalLines] = useState<JournalLine[]>([]);
@@ -1243,12 +1255,36 @@ export function SapErpApp({ initialData, initialSealedVouchers }: Props) {
     }
   }
 
+  function openPayGstConfig(presetNature?: "GST_EXPENSE_PAYMENT" | "PURCHASE_TAX_INVOICE_PAY" | "IMPORT_DUTY_PAYMENT") {
+    setPayGstMode("GST");
+    if (voucherType === "BANK" || voucherType === "EXPENSE" || voucherType === "RECEIPT") {
+      setVoucherType("PAYMENT");
+    }
+    setPayGstConfig((prev) => {
+      if (prev && (!presetNature || prev.nature === presetNature)) return prev;
+      return createDefaultGstConfig({
+        mode: "PAYMENT",
+        accounts: entityAccounts,
+        entityGstin: currentVoucherEntity?.gstin,
+        postingDate,
+        initialNature: presetNature ?? "GST_EXPENSE_PAYMENT",
+        initialPartyName: partyName,
+        initialAmount: taxableAmount,
+        initialNarration: narration,
+      });
+    });
+    setPayGstModalOpen(true);
+  }
+
   async function handleQuickVoucherPost(e: React.FormEvent) {
     e.preventDefault();
-    if (!data.activeTenant || !currentVoucherEntity || !debitAccountId || !creditAccountId) return;
+    if (!data.activeTenant || !currentVoucherEntity) return;
+    const gstMeta = payGstMode === "GST" ? payGstApplied : null;
+    if (!gstMeta && (!debitAccountId || !creditAccountId)) return;
     setBusy(true);
     setErrorBanner(null);
-    const total = Math.max(0, Number(taxableAmount) || 0);
+    const total = gstMeta ? gstMeta.totalDebit : Math.max(0, Number(taxableAmount) || 0);
+    const effectiveVoucherType = gstMeta ? "PAYMENT" : voucherType;
     try {
       const res = await fetch("/api/accounting/vouchers", {
         method: "POST",
@@ -1257,25 +1293,64 @@ export function SapErpApp({ initialData, initialSealedVouchers }: Props) {
           tenantId: data.activeTenant.id,
           entityId: currentVoucherEntity.id,
           counterpartyEntityId:
-            voucherType === "INTER_BRANCH" && counterpartyEntityId ? counterpartyEntityId : null,
-          voucherType,
+            effectiveVoucherType === "INTER_BRANCH" && counterpartyEntityId ? counterpartyEntityId : null,
+          voucherType: effectiveVoucherType,
           postingDate,
           paymentTermsDays: 30,
-          narration,
-          partyName: partyName || voucherType,
-          taxableAmount: total,
-          gstAmount: 0,
+          narration: narration || gstMeta?.autoNarration || "",
+          partyName: (gstMeta ? payGstConfig?.partyName?.trim() : "") || partyName || effectiveVoucherType,
+          ...(gstMeta
+            ? {
+                voucherSubType: gstMeta.voucherSubType,
+                partyGstin: payGstConfig?.partyGstin?.trim() || "",
+                placeOfSupply: payGstConfig?.placeOfSupply || "",
+                supplierInvoiceNo: payGstConfig?.referenceNo?.trim() || "",
+                supplierInvoiceDate: payGstConfig?.referenceDate || postingDate,
+                gstRegistrationType: payGstConfig?.partyGstin?.trim() ? "Regular" : "Unregistered",
+                taxableAmount: gstMeta.taxableAmount,
+                gstAmount: gstMeta.gstAmount,
+                igstAmount: gstMeta.igstAmount,
+                cgstAmount: gstMeta.cgstAmount,
+                sgstAmount: gstMeta.sgstAmount,
+                cessAmount: gstMeta.cessAmount,
+                isImport: gstMeta.isImport,
+                billOfEntryNo: gstMeta.isImport ? payGstConfig?.billOfEntryNo?.trim() || "" : "",
+                billOfEntryDate: gstMeta.isImport ? payGstConfig?.billOfEntryDate || "" : "",
+                portCode: gstMeta.isImport ? payGstConfig?.portCode?.trim().toUpperCase() || "" : "",
+                assessableValue: gstMeta.assessableValue,
+                isRcm: gstMeta.isRcm,
+                isEligibleForItc: payGstConfig?.isEligibleForItc ?? true,
+                gstReturnSection: gstMeta.gstReturnSection,
+                lines: gstMeta.lines.map((l) => ({
+                  accountId: l.accountId,
+                  debit: l.debit,
+                  credit: l.credit,
+                  hsnCode: l.hsnCode,
+                  gstRate: l.gstRate,
+                  isRcm: l.isRcm,
+                  isPartyLedger: l.isPartyLedger,
+                  itemDescription: l.itemDescription,
+                  description: l.description,
+                })),
+              }
+            : {
+                taxableAmount: total,
+                gstAmount: 0,
+                lines: [
+                  { accountId: debitAccountId, debit: total, credit: 0, description: `${effectiveVoucherType}: ${narration || partyName}` },
+                  { accountId: creditAccountId, debit: 0, credit: total, description: `Offset (${effectiveVoucherType})` },
+                ],
+              }),
           tdsAmount: 0,
-          lines: [
-            { accountId: debitAccountId, debit: total, credit: 0, description: `${voucherType}: ${narration || partyName}` },
-            { accountId: creditAccountId, debit: 0, credit: total, description: `Offset (${voucherType})` },
-          ],
         }),
       });
       const json = await res.json();
       if (!res.ok) throw new Error(json.error ?? "Voucher failed");
       setNarration("");
-      setStatusBanner(`Saved ${json.voucher.voucher_number} (₹${fmt(total)})`);
+      setPayGstApplied(null);
+      setPayGstConfig(null);
+      setPayGstMode("NON_GST");
+      setStatusBanner(`Saved ${gstMeta ? (gstMeta.isImport ? "Import GST " : "GST ") : ""}${json.voucher.voucher_number} (₹${fmt(total)})`);
       await reloadWorkspace();
     } catch (err) {
       setErrorBanner(err instanceof Error ? err.message : "Voucher error");
@@ -2831,6 +2906,7 @@ export function SapErpApp({ initialData, initialSealedVouchers }: Props) {
                 setFetchedAlterInvLines([]);
                 setFetchedAlterJournalLines([]);
               }}
+              onViewLedger={(accountId, name) => setLedgerViewer({ kind: "LEDGER", name, accountId })}
               onStepBack={() => {
                 setAlteringVoucher(null);
                 setFetchedAlterInvLines([]);
@@ -3589,13 +3665,113 @@ export function SapErpApp({ initialData, initialSealedVouchers }: Props) {
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <div>
                     <h2 className="text-base font-bold text-slate-900 flex items-center gap-2">
-                      <ArrowLeftRight className="h-4 w-4 text-[#4c3cce]" /> Cash, Bank &amp; Inter-Company Transfer
+                      <ArrowLeftRight className="h-4 w-4 text-[#4c3cce]" /> Cash, Bank, Payment &amp; Inter-Company Transfer
                     </h2>
                     <p className="text-xs text-slate-500">
-                      Post payments, receipts, expenses, or transfer funds seamlessly between linked companies.
+                      Post Non-GST or GST payments, Import BOE / ICEGATE IGST duty, receipts, expenses, or inter-company transfers.
                     </p>
                   </div>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <div className="inline-flex rounded-lg border border-slate-200 bg-slate-50 p-0.5 text-xs font-semibold">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setPayGstMode("NON_GST");
+                          setPayGstApplied(null);
+                        }}
+                        className={`rounded-md px-2.5 py-1 transition ${
+                          payGstMode === "NON_GST" ? "bg-slate-800 text-white shadow-sm" : "text-slate-600 hover:bg-white"
+                        }`}
+                      >
+                        Non-GST
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => openPayGstConfig("GST_EXPENSE_PAYMENT")}
+                        className={`rounded-md px-2.5 py-1 transition ${
+                          payGstMode === "GST" &&
+                          !payGstApplied?.isImport &&
+                          payGstApplied?.spec.id !== "PURCHASE_TAX_INVOICE_PAY" &&
+                          payGstApplied?.spec.id !== "SALES_TAX_INVOICE_PAY"
+                            ? "bg-[#4c3cce] text-white shadow-sm"
+                            : "text-[#4c3cce] hover:bg-indigo-50"
+                        }`}
+                      >
+                        GST Payment
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => openPayGstConfig("PURCHASE_TAX_INVOICE_PAY")}
+                        className={`rounded-md px-2.5 py-1 transition ${
+                          payGstMode === "GST" &&
+                          (payGstApplied?.spec.id === "PURCHASE_TAX_INVOICE_PAY" || payGstApplied?.spec.id === "SALES_TAX_INVOICE_PAY")
+                            ? "bg-emerald-600 text-white shadow-sm"
+                            : "text-emerald-700 hover:bg-emerald-50"
+                        }`}
+                      >
+                        Tax Invoice
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => openPayGstConfig("IMPORT_DUTY_PAYMENT")}
+                        className={`rounded-md px-2.5 py-1 transition ${
+                          payGstMode === "GST" && payGstApplied?.isImport
+                            ? "bg-amber-500 text-white shadow-sm"
+                            : "text-amber-700 hover:bg-amber-50"
+                        }`}
+                      >
+                        Import (IMPG)
+                      </button>
+                    </div>
+                    {payGstMode === "GST" && (
+                      <button
+                        type="button"
+                        onClick={() => openPayGstConfig()}
+                        className="inline-flex items-center gap-1 rounded-lg border border-[#4c3cce] bg-indigo-50 px-2.5 py-1.5 text-xs font-semibold text-[#4c3cce] hover:bg-indigo-100"
+                      >
+                        <Settings2 className="h-3.5 w-3.5" />
+                        GST Config
+                      </button>
+                    )}
+                  </div>
                 </div>
+
+                {payGstMode === "GST" && payGstApplied && (
+                  <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-indigo-200 bg-indigo-50/60 px-3 py-2 text-[11px] text-slate-800">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span className={`rounded-full px-2 py-0.5 font-bold ${payGstApplied.isImport ? "bg-amber-200 text-amber-950" : "bg-[#4c3cce] text-white"}`}>
+                        {payGstApplied.spec.shortLabel}
+                      </span>
+                      <span>HSN/SAC: <strong className="font-mono">{payGstConfig?.hsnSac || "—"}</strong></span>
+                      <span>Rate: <strong>{payGstApplied.gstRate}%</strong></span>
+                      <span>Taxable: <strong>₹{fmt(payGstApplied.taxableAmount)}</strong></span>
+                      {payGstApplied.effectiveSupplyMode === "INTRA" ? (
+                        <span>CGST: <strong>₹{fmt(payGstApplied.cgstAmount)}</strong> • SGST: <strong>₹{fmt(payGstApplied.sgstAmount)}</strong></span>
+                      ) : (
+                        <span>IGST: <strong>₹{fmt(payGstApplied.igstAmount)}</strong></span>
+                      )}
+                      {payGstApplied.isImport && payGstConfig?.billOfEntryNo && (
+                        <span>BOE: <strong className="font-mono">{payGstConfig.billOfEntryNo}</strong>{payGstConfig.portCode ? ` (${payGstConfig.portCode})` : ""}</span>
+                      )}
+                      <span>Total: <strong className="text-[#4c3cce]">₹{fmt(payGstApplied.totalDebit)}</strong></span>
+                    </div>
+                    <div className="flex items-center gap-2">
+                      <button type="button" onClick={() => openPayGstConfig()} className="font-semibold text-[#4c3cce] hover:underline">
+                        Edit Popup
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setPayGstApplied(null);
+                          setPayGstMode("NON_GST");
+                        }}
+                        className="font-semibold text-rose-600 hover:underline"
+                      >
+                        Clear GST
+                      </button>
+                    </div>
+                  </div>
+                )}
 
                 <form onSubmit={handleQuickVoucherPost} className="grid grid-cols-1 sm:grid-cols-3 gap-3 text-xs">
                   <div>
@@ -3620,6 +3796,8 @@ export function SapErpApp({ initialData, initialSealedVouchers }: Props) {
                       className="w-full rounded-lg border border-slate-300 px-2.5 py-2"
                     >
                       <option value="BANK">Bank Payment / Receipt</option>
+                      <option value="PAYMENT">Payment (GST / Non-GST / Import)</option>
+                      <option value="RECEIPT">Receipt</option>
                       <option value="EXPENSE">Cash / Office Expense</option>
                       <option value="INTER_BRANCH">Inter-Company Link Transfer</option>
                       <option value="PAYROLL">Salary / Payroll</option>
@@ -3657,41 +3835,76 @@ export function SapErpApp({ initialData, initialSealedVouchers }: Props) {
                   )}
                   <div>
                     <label className="block font-semibold text-slate-600 mb-1">Debit Ledger (To)</label>
-                    <select
-                      value={debitAccountId}
-                      onChange={(e) => setDebitAccountId(e.target.value)}
-                      className="w-full rounded-lg border border-slate-300 px-2.5 py-2"
-                    >
-                      {entityAccounts.map((a) => (
-                        <option key={a.id} value={a.id}>
-                          {a.name}
-                        </option>
-                      ))}
-                    </select>
+                    <div className="flex items-center gap-1.5">
+                      <select
+                        value={debitAccountId}
+                        onChange={(e) => setDebitAccountId(e.target.value)}
+                        className="flex-1 min-w-0 rounded-lg border border-slate-300 px-2.5 py-2"
+                      >
+                        {entityAccounts.map((a) => (
+                          <option key={a.id} value={a.id}>
+                            {a.name}
+                          </option>
+                        ))}
+                      </select>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const acc = entityAccounts.find((a) => a.id === debitAccountId) ?? entityAccounts[0];
+                          if (acc) setLedgerViewer({ kind: "LEDGER", name: acc.name, accountId: acc.id });
+                        }}
+                        title="See Debit Ledger Statement"
+                        className="shrink-0 inline-flex items-center gap-1 rounded-lg border border-indigo-200 bg-indigo-50 px-2 py-2 text-[11px] font-semibold text-[#4c3cce] hover:bg-indigo-100"
+                      >
+                        <Eye className="h-3.5 w-3.5" />
+                        <span>Ledger</span>
+                      </button>
+                    </div>
                   </div>
                   <div>
                     <label className="block font-semibold text-slate-600 mb-1">Credit Ledger (From)</label>
-                    <select
-                      value={creditAccountId}
-                      onChange={(e) => setCreditAccountId(e.target.value)}
-                      className="w-full rounded-lg border border-slate-300 px-2.5 py-2"
-                    >
-                      {entityAccounts.map((a) => (
-                        <option key={a.id} value={a.id}>
-                          {a.name}
-                        </option>
-                      ))}
-                    </select>
+                    <div className="flex items-center gap-1.5">
+                      <select
+                        value={creditAccountId}
+                        onChange={(e) => setCreditAccountId(e.target.value)}
+                        className="flex-1 min-w-0 rounded-lg border border-slate-300 px-2.5 py-2"
+                      >
+                        {entityAccounts.map((a) => (
+                          <option key={a.id} value={a.id}>
+                            {a.name}
+                          </option>
+                        ))}
+                      </select>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const acc = entityAccounts.find((a) => a.id === creditAccountId) ?? entityAccounts[0];
+                          if (acc) setLedgerViewer({ kind: "LEDGER", name: acc.name, accountId: acc.id });
+                        }}
+                        title="See Credit Ledger Statement"
+                        className="shrink-0 inline-flex items-center gap-1 rounded-lg border border-indigo-200 bg-indigo-50 px-2 py-2 text-[11px] font-semibold text-[#4c3cce] hover:bg-indigo-100"
+                      >
+                        <Eye className="h-3.5 w-3.5" />
+                        <span>Ledger</span>
+                      </button>
+                    </div>
                   </div>
                   <div>
-                    <label className="block font-semibold text-slate-600 mb-1">Amount (₹)</label>
+                    <label className="block font-semibold text-slate-600 mb-1">
+                      {payGstMode === "GST" && payGstApplied ? "Total Payable (₹)" : "Amount (₹)"}
+                    </label>
                     <input
                       required
                       type="number"
                       step="0.01"
-                      value={taxableAmount}
+                      value={payGstMode === "GST" && payGstApplied ? String(payGstApplied.totalDebit) : taxableAmount}
+                      readOnly={Boolean(payGstMode === "GST" && payGstApplied)}
                       onChange={(e) => setTaxableAmount(e.target.value)}
-                      className="w-full rounded-lg border border-slate-300 px-3 py-2 text-right font-mono font-bold"
+                      className={`w-full rounded-lg border px-3 py-2 text-right font-mono font-bold ${
+                        payGstMode === "GST" && payGstApplied
+                          ? "border-indigo-300 bg-indigo-50/50 text-[#4c3cce]"
+                          : "border-slate-300"
+                      }`}
                     />
                   </div>
                   <input
@@ -3703,11 +3916,44 @@ export function SapErpApp({ initialData, initialSealedVouchers }: Props) {
                   <button
                     type="submit"
                     disabled={busy}
-                    className="rounded-lg bg-[#4c3cce] text-white font-semibold py-2 px-4"
+                    className="rounded-lg bg-[#4c3cce] text-white font-semibold py-2 px-4 hover:bg-[#3f31b8] disabled:opacity-50"
                   >
-                    Post Entry
+                    {payGstMode === "GST" && payGstApplied
+                      ? payGstApplied.isImport
+                        ? "Post Import GST Payment"
+                        : "Post GST Payment"
+                      : "Post Entry"}
                   </button>
                 </form>
+                {payGstConfig && (
+                  <GstJournalPaymentConfigModal
+                    open={payGstModalOpen}
+                    mode="PAYMENT"
+                    config={payGstConfig}
+                    accounts={entityAccounts}
+                    entityName={currentVoucherEntity?.name}
+                    entityGstin={currentVoucherEntity?.gstin}
+                    isGstRegistered={Boolean(currentVoucherEntity?.is_gst_registered)}
+                    onChange={setPayGstConfig}
+                    onClose={() => setPayGstModalOpen(false)}
+                    onViewLedger={(accountId, name) => setLedgerViewer({ kind: "LEDGER", name, accountId })}
+                    onApply={(cfg, comp) => {
+                      setPayGstConfig(cfg);
+                      setPayGstApplied(comp);
+                      setPayGstMode("GST");
+                      setVoucherType("PAYMENT");
+                      if (cfg.partyName) setPartyName(cfg.partyName);
+                      if (cfg.primaryLedgerId) setDebitAccountId(cfg.primaryLedgerId);
+                      if (cfg.offsetLedgerId) setCreditAccountId(cfg.offsetLedgerId);
+                      setTaxableAmount(String(comp.totalDebit));
+                      setNarration(cfg.narration.trim() || comp.autoNarration);
+                      setPayGstModalOpen(false);
+                      setStatusBanner(
+                        `Configured ${comp.spec.shortLabel} (${comp.lines.length} balanced lines, Total ₹${fmt(comp.totalDebit)}). Click Post GST Payment to save!`
+                      );
+                    }}
+                  />
+                )}
               </div>
 
               <div className="rounded-xl bg-slate-900 p-4">
@@ -5281,7 +5527,7 @@ export function SapErpApp({ initialData, initialSealedVouchers }: Props) {
         const closingBal = totalDr - totalCr;
         return (
           <div
-            className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 p-4"
+            className="fixed inset-0 z-[70] flex items-center justify-center bg-slate-950/60 p-4"
             onClick={() => setLedgerViewer(null)}
           >
             <div

@@ -1175,10 +1175,16 @@ export async function PATCH(request: Request) {
     supplierInvoiceNo?: string;
     supplierInvoiceDate?: string;
     narration?: string;
+    voucherSubType?: string;
     partyName?: string;
     partyGstin?: string;
     taxableAmount?: number;
     gstAmount?: number;
+    igstAmount?: number;
+    cgstAmount?: number;
+    sgstAmount?: number;
+    cessAmount?: number;
+    isRcm?: boolean;
     tdsAmount?: number;
     paymentTermsDays?: number;
     dueDate?: string;
@@ -1303,10 +1309,16 @@ export async function PATCH(request: Request) {
     }
   }
   if (typeof body.narration === "string") updates.narration = body.narration;
+  if (typeof body.voucherSubType === "string") updates.voucher_sub_type = body.voucherSubType.trim();
   if (typeof body.partyName === "string") updates.party_name = body.partyName;
   if (typeof body.partyGstin === "string") updates.party_gstin = body.partyGstin.toUpperCase();
   if (typeof body.taxableAmount === "number") updates.taxable_amount = body.taxableAmount.toFixed(2);
   if (typeof body.gstAmount === "number") updates.gst_amount = body.gstAmount.toFixed(2);
+  if (typeof body.igstAmount === "number") updates.igst_amount = body.igstAmount.toFixed(2);
+  if (typeof body.cgstAmount === "number") updates.cgst_amount = body.cgstAmount.toFixed(2);
+  if (typeof body.sgstAmount === "number") updates.sgst_amount = body.sgstAmount.toFixed(2);
+  if (typeof body.cessAmount === "number") updates.cess_amount = body.cessAmount.toFixed(2);
+  if (typeof body.isRcm === "boolean") updates.is_rcm = body.isRcm;
   if (typeof body.tdsAmount === "number") updates.tds_amount = body.tdsAmount.toFixed(2);
   if (typeof body.paymentTermsDays === "number") updates.payment_terms_days = body.paymentTermsDays;
   if (typeof body.dueDate === "string") updates.due_date = body.dueDate.trim() || "N/A";

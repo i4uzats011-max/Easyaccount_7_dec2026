@@ -84,6 +84,12 @@ import {
 } from "@/lib/item-history";
 import { GstSmartInput } from "./GstSmartInput";
 import { GstSmartPasteBox } from "./GstSmartPasteBox";
+import { GstJournalPaymentConfigModal } from "./GstJournalPaymentConfigModal";
+import {
+  createDefaultGstConfig,
+  type GstComputedEntry,
+  type GstEntryConfig,
+} from "@/lib/gst-journal-payment";
 import {
   computeEwayValidityDays,
   estimateLocalPinDistanceKm,
@@ -216,6 +222,9 @@ interface JournalDrCrRow {
   accountId: string;
   amount: string;
   refNote: string;
+  hsnCode?: string;
+  gstRate?: number;
+  isRcm?: boolean;
 }
 
 interface StockTransferRow {
@@ -680,6 +689,7 @@ interface SalesInvoiceStudioProps {
   onCancelAlter?: () => void;
   onStepBack?: () => void;
   onOpenVoucherById?: (voucherId: string) => void;
+  onViewLedger?: (accountId: string, name: string) => void;
   pendingContainerBundle?: {
     token: number;
     draft: ContainerBundleDraft;
@@ -714,6 +724,7 @@ export function SalesInvoiceStudio({
   onCancelAlter,
   onStepBack,
   onOpenVoucherById,
+  onViewLedger,
   pendingContainerBundle = null,
   onConsumePendingBundle,
   onReloadWorkspace,
@@ -1656,6 +1667,28 @@ export function SalesInvoiceStudio({
     { id: "jv_1", side: "Dr", accountId: accounts[0]?.id ?? "", amount: "1000", refNote: "" },
     { id: "jv_2", side: "Cr", accountId: accounts[1]?.id ?? accounts[0]?.id ?? "", amount: "1000", refNote: "" },
   ]);
+  const [jvMode, setJvMode] = useState<"NON_GST" | "GST">("NON_GST");
+  const [jvGstModalOpen, setJvGstModalOpen] = useState(false);
+  const [jvGstConfig, setJvGstConfig] = useState<GstEntryConfig | null>(null);
+  const [jvGstApplied, setJvGstApplied] = useState<GstComputedEntry | null>(null);
+
+  const openJvGstConfig = (presetNature?: "ITC_CLAIM" | "PURCHASE_TAX_INVOICE" | "IMPORT_IGST_ADJ") => {
+    setJvMode("GST");
+    setJvGstConfig((prev) => {
+      if (prev && (!presetNature || prev.nature === presetNature)) return prev;
+      return createDefaultGstConfig({
+        mode: "JOURNAL",
+        accounts,
+        entityGstin: currentEntity?.gstin,
+        postingDate,
+        initialNature: presetNature ?? "ITC_CLAIM",
+        initialPartyName: partyName,
+        initialReferenceNo: referenceNo,
+        initialNarration: narration,
+      });
+    });
+    setJvGstModalOpen(true);
+  };
   const [sjSourceRows, setSjSourceRows] = useState<StockTransferRow[]>([
     { id: "sjs_1", itemId: "", itemName: "", godown: "Main Location", qty: "1", rate: "0", unit: "pcs" },
   ]);
@@ -2026,8 +2059,17 @@ export function SalesInvoiceStudio({
           accountId: l.account_id,
           amount: String(Number(l.debit) > 0 ? Number(l.debit) : Number(l.credit)),
           refNote: l.item_description || l.description || "",
+          hsnCode: l.hsn_code || "",
+          gstRate: Number(l.gst_rate || 0),
+          isRcm: Boolean(l.is_rcm),
         }))
       );
+      if (Number(alteringVoucher.gst_amount || 0) > 0 || alteringVoucher.is_import) {
+        setJvMode("GST");
+      } else {
+        setJvMode("NON_GST");
+        setJvGstApplied(null);
+      }
     } else if (alteringInventoryLines.length > 0) {
       const firstLedger = alteringInventoryLines[0]?.accounting_ledger_id;
       if (firstLedger) setMainLedgerId(firstLedger);
@@ -3782,13 +3824,14 @@ export function SalesInvoiceStudio({
     setBusy(true);
     onError(null);
     try {
+      const gstMeta = jvMode === "GST" ? jvGstApplied : null;
       const lines = jvRows.map((r) => ({
         accountId: r.accountId || accounts[0]?.id,
         debit: r.side === "Dr" ? Number(r.amount) || 0 : 0,
         credit: r.side === "Cr" ? Number(r.amount) || 0 : 0,
-        hsnCode: "",
-        gstRate: 0,
-        isRcm: false,
+        hsnCode: r.hsnCode || "",
+        gstRate: Number(r.gstRate || 0),
+        isRcm: Boolean(r.isRcm || gstMeta?.isRcm),
         itemDescription: r.refNote,
         description: r.refNote || narration || "Journal Entry",
       }));
@@ -3801,10 +3844,38 @@ export function SalesInvoiceStudio({
           tenantId,
           entityId: currentEntity.id,
           postingDate,
-          narration: narration || (referenceNo ? `Ref: ${referenceNo}` : "Journal Voucher"),
-          partyName: accounts.find((a) => a.id === jvRows[0]?.accountId)?.name ?? "Journal",
-          taxableAmount: jvTotals.dr,
-          gstAmount: 0,
+          narration: narration || gstMeta?.autoNarration || (referenceNo ? `Ref: ${referenceNo}` : "Journal Voucher"),
+          partyName:
+            gstMeta && jvGstConfig?.partyName?.trim()
+              ? jvGstConfig.partyName.trim()
+              : accounts.find((a) => a.id === jvRows[0]?.accountId)?.name ?? "Journal",
+          ...(gstMeta
+            ? {
+                voucherSubType: gstMeta.voucherSubType,
+                partyGstin: jvGstConfig?.partyGstin?.trim() || "",
+                placeOfSupply: jvGstConfig?.placeOfSupply || "",
+                supplierInvoiceNo: jvGstConfig?.referenceNo?.trim() || referenceNo || "",
+                supplierInvoiceDate: jvGstConfig?.referenceDate || postingDate,
+                gstRegistrationType: jvGstConfig?.partyGstin?.trim() ? "Regular" : "Unregistered",
+                taxableAmount: gstMeta.taxableAmount || jvTotals.dr,
+                gstAmount: gstMeta.gstAmount,
+                igstAmount: gstMeta.igstAmount,
+                cgstAmount: gstMeta.cgstAmount,
+                sgstAmount: gstMeta.sgstAmount,
+                cessAmount: gstMeta.cessAmount,
+                isImport: gstMeta.isImport,
+                billOfEntryNo: gstMeta.isImport ? jvGstConfig?.billOfEntryNo?.trim() || "" : "",
+                billOfEntryDate: gstMeta.isImport ? jvGstConfig?.billOfEntryDate || "" : "",
+                portCode: gstMeta.isImport ? jvGstConfig?.portCode?.trim().toUpperCase() || "" : "",
+                assessableValue: gstMeta.assessableValue,
+                isRcm: gstMeta.isRcm,
+                isEligibleForItc: jvGstConfig?.isEligibleForItc ?? true,
+                gstReturnSection: gstMeta.gstReturnSection,
+              }
+            : {
+                taxableAmount: jvTotals.dr,
+                gstAmount: 0,
+              }),
           tdsAmount: 0,
           lines,
         }),
@@ -3813,8 +3884,11 @@ export function SalesInvoiceStudio({
       if (!res.ok) throw new Error(json.error ?? "Failed to post Journal");
       await postFilesToByos(json.voucher.id);
       setSavedInvoice({ id: json.voucher.id, voucher_number: json.voucher.voucher_number });
+      setJvGstApplied(null);
+      setJvGstConfig(null);
+      setJvMode("NON_GST");
       if (isAlter) onCancelAlter?.();
-      onStatus(`${isAlter ? "Updated" : "Saved"} Journal Voucher ${json.voucher.voucher_number}!`);
+      onStatus(`${isAlter ? "Updated" : "Saved"} ${gstMeta ? (gstMeta.isImport ? "Import GST " : "GST ") : ""}Journal Voucher ${json.voucher.voucher_number}!`);
       await onReloadWorkspace();
     } catch (err) {
       onError(err instanceof Error ? err.message : "Journal error");
@@ -6622,19 +6696,122 @@ export function SalesInvoiceStudio({
                 />
               </div>
             </div>
-            <button
-              type="button"
-              onClick={() => {
-                setEditingAccountId(null);
-                setNewLedgerName("");
-                setNewLedgerGroup("EXPENSE");
-                setShowNewLedgerModal("JV");
-              }}
-              className="rounded-lg border border-[#4c3cce]/30 bg-indigo-50 px-3 py-1.5 text-xs font-semibold text-[#4c3cce] hover:bg-indigo-100"
-            >
-              + Create Ledger
-            </button>
+            <div className="flex flex-wrap items-center gap-2">
+              <div className="inline-flex rounded-lg border border-slate-200 bg-slate-50 p-0.5 text-xs font-semibold">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setJvMode("NON_GST");
+                    setJvGstApplied(null);
+                  }}
+                  className={`rounded-md px-2.5 py-1 transition ${
+                    jvMode === "NON_GST" ? "bg-slate-800 text-white shadow-sm" : "text-slate-600 hover:bg-white"
+                  }`}
+                >
+                  Non-GST Journal
+                </button>
+                <button
+                  type="button"
+                  onClick={() => openJvGstConfig("ITC_CLAIM")}
+                  className={`rounded-md px-2.5 py-1 transition ${
+                    jvMode === "GST" &&
+                    !jvGstApplied?.isImport &&
+                    jvGstApplied?.spec.id !== "PURCHASE_TAX_INVOICE" &&
+                    jvGstApplied?.spec.id !== "SALES_TAX_INVOICE"
+                      ? "bg-[#4c3cce] text-white shadow-sm"
+                      : "text-[#4c3cce] hover:bg-indigo-50"
+                  }`}
+                >
+                  GST Journal
+                </button>
+                <button
+                  type="button"
+                  onClick={() => openJvGstConfig("PURCHASE_TAX_INVOICE")}
+                  className={`rounded-md px-2.5 py-1 transition ${
+                    jvMode === "GST" &&
+                    (jvGstApplied?.spec.id === "PURCHASE_TAX_INVOICE" || jvGstApplied?.spec.id === "SALES_TAX_INVOICE")
+                      ? "bg-emerald-600 text-white shadow-sm"
+                      : "text-emerald-700 hover:bg-emerald-50"
+                  }`}
+                >
+                  Tax Invoice
+                </button>
+                <button
+                  type="button"
+                  onClick={() => openJvGstConfig("IMPORT_IGST_ADJ")}
+                  className={`rounded-md px-2.5 py-1 transition ${
+                    jvMode === "GST" && jvGstApplied?.isImport
+                      ? "bg-amber-500 text-white shadow-sm"
+                      : "text-amber-700 hover:bg-amber-50"
+                  }`}
+                >
+                  Import (IMPG)
+                </button>
+              </div>
+              {jvMode === "GST" && (
+                <button
+                  type="button"
+                  onClick={() => openJvGstConfig()}
+                  className="inline-flex items-center gap-1 rounded-lg border border-[#4c3cce] bg-indigo-50 px-2.5 py-1.5 text-xs font-semibold text-[#4c3cce] hover:bg-indigo-100"
+                >
+                  <Settings2 className="h-3.5 w-3.5" />
+                  GST Config
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={() => {
+                  setEditingAccountId(null);
+                  setNewLedgerName("");
+                  setNewLedgerGroup("EXPENSE");
+                  setShowNewLedgerModal("JV");
+                }}
+                className="rounded-lg border border-[#4c3cce]/30 bg-indigo-50 px-3 py-1.5 text-xs font-semibold text-[#4c3cce] hover:bg-indigo-100"
+              >
+                + Create Ledger
+              </button>
+            </div>
           </div>
+
+          {jvMode === "GST" && jvGstApplied && (
+            <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-indigo-200 bg-indigo-50/60 px-3 py-2 text-[11px] text-slate-800">
+              <div className="flex flex-wrap items-center gap-2">
+                <span className={`rounded-full px-2 py-0.5 font-bold ${jvGstApplied.isImport ? "bg-amber-200 text-amber-950" : "bg-[#4c3cce] text-white"}`}>
+                  {jvGstApplied.spec.shortLabel}
+                </span>
+                <span>HSN/SAC: <strong className="font-mono">{jvGstConfig?.hsnSac || "—"}</strong></span>
+                <span>Rate: <strong>{jvGstApplied.gstRate}%</strong></span>
+                <span>Taxable: <strong>₹{formatInr(jvGstApplied.taxableAmount)}</strong></span>
+                {jvGstApplied.effectiveSupplyMode === "INTRA" ? (
+                  <span>CGST: <strong>₹{formatInr(jvGstApplied.cgstAmount)}</strong> • SGST: <strong>₹{formatInr(jvGstApplied.sgstAmount)}</strong></span>
+                ) : (
+                  <span>IGST: <strong>₹{formatInr(jvGstApplied.igstAmount)}</strong></span>
+                )}
+                {jvGstApplied.isImport && jvGstConfig?.billOfEntryNo && (
+                  <span>BOE: <strong className="font-mono">{jvGstConfig.billOfEntryNo}</strong>{jvGstConfig.portCode ? ` (${jvGstConfig.portCode})` : ""}</span>
+                )}
+              </div>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => openJvGstConfig()}
+                  className="font-semibold text-[#4c3cce] hover:underline"
+                >
+                  Edit Popup
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setJvGstApplied(null);
+                    setJvMode("NON_GST");
+                  }}
+                  className="font-semibold text-rose-600 hover:underline"
+                >
+                  Clear GST
+                </button>
+              </div>
+            </div>
+          )}
 
           <div className="overflow-x-auto">
             <table className="w-full text-sm">
@@ -6665,21 +6842,46 @@ export function SalesInvoiceStudio({
                       </select>
                     </td>
                     <td className="py-2 px-3">
-                      <select
-                        value={jr.accountId || accounts[0]?.id}
-                        onChange={(e) =>
-                          setJvRows((prev) =>
-                            prev.map((x) => (x.id === jr.id ? { ...x, accountId: e.target.value } : x))
-                          )
-                        }
-                        className="w-full rounded-lg border border-slate-200 px-3 py-1.5 text-sm font-medium text-slate-800"
-                      >
-                        {accounts.map((a) => (
-                          <option key={a.id} value={a.id}>
-                            {a.name} ({a.gl_code})
-                          </option>
-                        ))}
-                      </select>
+                      <div className="flex items-center gap-1.5">
+                        <select
+                          value={jr.accountId || accounts[0]?.id}
+                          onChange={(e) =>
+                            setJvRows((prev) =>
+                              prev.map((x) => (x.id === jr.id ? { ...x, accountId: e.target.value } : x))
+                            )
+                          }
+                          className="flex-1 min-w-0 rounded-lg border border-slate-200 px-3 py-1.5 text-sm font-medium text-slate-800"
+                        >
+                          {accounts.map((a) => (
+                            <option key={a.id} value={a.id}>
+                              {a.name} ({a.gl_code})
+                            </option>
+                          ))}
+                        </select>
+                        {onViewLedger && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              const targetId = jr.accountId || accounts[0]?.id;
+                              const acc = accounts.find((a) => a.id === targetId);
+                              if (acc) onViewLedger(acc.id, acc.name);
+                            }}
+                            title="See Ledger Statement"
+                            className="shrink-0 inline-flex items-center gap-1 rounded-lg border border-indigo-200 bg-indigo-50 px-2 py-1.5 text-[11px] font-semibold text-[#4c3cce] hover:bg-indigo-100"
+                          >
+                            <Eye className="h-3.5 w-3.5" />
+                            <span className="hidden xl:inline">Ledger</span>
+                          </button>
+                        )}
+                      </div>
+                      {(jr.hsnCode || (jr.gstRate ?? 0) > 0) && (
+                        <div className="mt-0.5 text-[10px] font-mono text-indigo-700">
+                          {jr.hsnCode ? `HSN/SAC: ${jr.hsnCode}` : ""}
+                          {jr.hsnCode && (jr.gstRate ?? 0) > 0 ? " • " : ""}
+                          {(jr.gstRate ?? 0) > 0 ? `GST: ${jr.gstRate}%` : ""}
+                          {jr.isRcm ? " • RCM" : ""}
+                        </div>
+                      )}
                     </td>
                     <td className="py-2 px-3 text-right">
                       {jr.side === "Dr" ? (
@@ -6768,9 +6970,47 @@ export function SalesInvoiceStudio({
               onClick={() => handleSaveInvoice(false)}
               className="rounded-lg bg-[#4c3cce] px-5 py-2 text-sm font-semibold text-white hover:bg-[#3f31b8] disabled:opacity-50"
             >
-              {busy ? "Saving..." : "Save Journal Voucher"}
+              {busy ? "Saving..." : jvMode === "GST" ? "Save GST Journal Voucher" : "Save Journal Voucher"}
             </button>
           </div>
+
+          {jvGstConfig && (
+            <GstJournalPaymentConfigModal
+              open={jvGstModalOpen}
+              mode="JOURNAL"
+              config={jvGstConfig}
+              accounts={accounts}
+              entityName={currentEntity?.name}
+              entityGstin={currentEntity?.gstin}
+              isGstRegistered={isGstActive}
+              onChange={setJvGstConfig}
+              onClose={() => setJvGstModalOpen(false)}
+              onViewLedger={onViewLedger}
+              onApply={(cfg, comp) => {
+                setJvGstConfig(cfg);
+                setJvGstApplied(comp);
+                setJvMode("GST");
+                if (cfg.referenceNo) setReferenceNo(cfg.referenceNo);
+                if (!narration.trim() || jvGstApplied) {
+                  setNarration(comp.autoNarration);
+                }
+                setJvRows(
+                  comp.lines.map((l, idx) => ({
+                    id: `gst_jv_${Date.now()}_${idx}`,
+                    side: l.side,
+                    accountId: l.accountId,
+                    amount: String(l.side === "Dr" ? l.debit : l.credit),
+                    refNote: l.description,
+                    hsnCode: l.hsnCode,
+                    gstRate: l.gstRate,
+                    isRcm: l.isRcm,
+                  }))
+                );
+                setJvGstModalOpen(false);
+                onStatus(`Applied ${comp.spec.shortLabel} (${comp.lines.length} balanced lines, Total ₹${formatInr(comp.totalDebit)}). Review & click Save!`);
+              }}
+            />
+          )}
         </div>
       ) : isStockJournal ? (
         /* STOCK TRANSFER CLEAN MODE */
