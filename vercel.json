@@ -4,10 +4,11 @@
   "installCommand": "true",
   "buildCommand": "mkdir -p .vercel_proxy && printf proxy > .vercel_proxy/_keep",
   "outputDirectory": ".vercel_proxy",
-  "rewrites": [
+  "redirects": [
     {
       "source": "/(.*)",
-      "destination": "https://erp.easyaccountindia.tech/$1"
+      "destination": "https://erp.easyaccountindia.tech/$1",
+      "statusCode": 307
     }
   ]
 }
