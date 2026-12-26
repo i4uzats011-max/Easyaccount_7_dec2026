@@ -1,23 +1,213 @@
 import { NextResponse, connection } from "next/server";
-import { and, desc, eq, sql } from "drizzle-orm";
-import { bankSuspenseEntries, chartOfAccounts, db, entities, journalLines, vouchers } from "@/db";
-import { ensureTenantAccess } from "@/lib/accounting";
+import { and, desc, eq, inArray, sql } from "drizzle-orm";
+import { z } from "zod";
+import {
+  bankAllocations,
+  bankSuspenseEntries,
+  chartOfAccounts,
+  cloudStorageConnections,
+  db,
+  entities,
+  journalLines,
+  partyProfiles,
+  voucherAttachments,
+  vouchers,
+} from "@/db";
+import { ensureErpSchemaReady, ensureTenantAccess } from "@/lib/accounting";
+import {
+  loadBankMlStateForEntity,
+  trainBankModelFromConfirmedEntries,
+} from "@/lib/bank-ml-model";
+import {
+  saveFileToVpsStorage,
+  uploadFileToCustomerCloud,
+  type AttachmentStorageProvider,
+  type ByosProvider,
+} from "@/lib/byos";
+import {
+  matchBankStatementToEntity,
+  predictBankEntriesForEntity,
+  type BankEntryType,
+  type BankRawTxnInput,
+} from "@/lib/bank-ledger-predictor";
+import {
+  detectPaymentMode,
+  extractBankRefAndParty,
+  parseAnyBankStatementFile,
+  type BankPaymentMode,
+  type ParsedBankTxn,
+} from "@/lib/bank-statement-parser";
 import { requireSessionUser } from "@/lib/auth/server";
-import { parseUniversalIndianBankStatement } from "@/lib/bank-statement-parser";
+
+const MAX_UPLOAD_BYTES = 25 * 1024 * 1024; // 25 MB
+
+const predictRequestSchema = z.object({
+  action: z.literal("predict"),
+  tenantId: z.string().uuid(),
+  entityId: z.string().uuid(),
+  bankAccountId: z.string().uuid().optional().nullable(),
+  transactions: z
+    .array(
+      z.object({
+        id: z.string().optional(),
+        suspenseId: z.string().uuid().optional(),
+        date: z.string().min(4).max(20),
+        partyName: z.string().max(180).optional().default(""),
+        amount: z.number().nonnegative(),
+        type: z.enum(["PAYMENT", "RECEIPT"]),
+        narration: z.string().max(600).optional().default(""),
+        refNo: z.string().max(80).optional().default(""),
+        paymentMode: z.string().max(32).optional(),
+      })
+    )
+    .max(2000),
+});
+
+const stageSuspenseSchema = z.object({
+  action: z.literal("stage_suspense"),
+  tenantId: z.string().uuid(),
+  entityId: z.string().uuid(),
+  sourceFormat: z.string().max(32).optional().default("CSV_EXCEL"),
+  entries: z
+    .array(
+      z.object({
+        date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
+        partyName: z.string().max(180).optional().default(""),
+        amount: z.number().positive(),
+        type: z.enum(["PAYMENT", "RECEIPT"]),
+        narration: z.string().max(500).optional().default(""),
+        refNo: z.string().max(80).optional().default(""),
+      })
+    )
+    .min(1)
+    .max(2000),
+});
+
+const bulkPostEntrySchema = z.object({
+  suspenseId: z.string().uuid().optional().nullable(),
+  date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/, "Valid YYYY-MM-DD date required"),
+  partyName: z.string().trim().min(1, "Party / Ledger name required").max(180),
+  amount: z.number().positive("Amount must be greater than zero"),
+  type: z.enum(["PAYMENT", "RECEIPT"]),
+  narration: z.string().max(600).optional().default(""),
+  refNo: z.string().max(80).optional().default(""),
+  paymentMode: z.string().max(40).optional().default("Bank Transfer"),
+  targetAccountId: z.string().uuid().optional().nullable(),
+  createNewLedger: z.boolean().optional().default(false),
+  newLedgerGroup: z.enum(["ASSET", "LIABILITY", "REVENUE", "EXPENSE"]).optional(),
+  newLedgerSubGroup: z.string().max(80).optional(),
+  confirmed: z.boolean(),
+});
+
+const bulkPostSchema = z.object({
+  action: z.literal("bulk_post"),
+  tenantId: z.string().uuid(),
+  entityId: z.string().uuid(),
+  bankAccountId: z.string().uuid(),
+  sourceFormat: z.string().max(32).optional().default("CSV_EXCEL"),
+  companyConfirmed: z.literal(true),
+  entries: z.array(bulkPostEntrySchema).min(1, "At least one bank entry is required").max(1000),
+});
+
+async function loadEntityPredictionContext(tenantId: string, entityId: string) {
+  const [entAccounts, entParties, entVouchers, mlLoaded] = await Promise.all([
+    db
+      .select()
+      .from(chartOfAccounts)
+      .where(and(eq(chartOfAccounts.tenant_id, tenantId), eq(chartOfAccounts.entity_id, entityId))),
+    db
+      .select()
+      .from(partyProfiles)
+      .where(and(eq(partyProfiles.tenant_id, tenantId), eq(partyProfiles.entity_id, entityId))),
+    db
+      .select()
+      .from(vouchers)
+      .where(and(eq(vouchers.tenant_id, tenantId), eq(vouchers.entity_id, entityId)))
+      .orderBy(desc(vouchers.posting_date), desc(vouchers.created_at))
+      .limit(600),
+    loadBankMlStateForEntity(tenantId, entityId).catch(() => ({
+      state: null,
+      stats: null,
+    })),
+  ]);
+
+  const voucherIds = entVouchers.map((v) => v.id);
+  const entLines =
+    voucherIds.length > 0
+      ? await db
+          .select({
+            id: journalLines.id,
+            voucher_id: journalLines.voucher_id,
+            account_id: journalLines.account_id,
+            debit: journalLines.debit,
+            credit: journalLines.credit,
+            description: journalLines.description,
+          })
+          .from(journalLines)
+          .where(inArray(journalLines.voucher_id, voucherIds))
+      : [];
+
+  return {
+    entAccounts,
+    entParties,
+    entVouchers,
+    entLines,
+    learnedModelState: mlLoaded.state,
+    bankModelStats: mlLoaded.stats,
+  };
+}
+
+function expandParsedTxnsToRawInputs(parsedTxns: ParsedBankTxn[]): BankRawTxnInput[] {
+  const out: BankRawTxnInput[] = [];
+  for (let i = 0; i < parsedTxns.length; i++) {
+    const t = parsedTxns[i];
+    const cleanNarr = t.description.replace(/\[(?:Ref|Party|Bank):[^\]]+\]/gi, "").replace(/\s+/g, " ").trim();
+    if (t.debit > 0) {
+      out.push({
+        id: `p-${i}-dr`,
+        date: t.txnDate,
+        partyName: t.suggestedParty || "",
+        amount: Number(t.debit.toFixed(2)),
+        type: "PAYMENT",
+        narration: cleanNarr,
+        refNo: t.refNo || "",
+        paymentMode: t.paymentMode || detectPaymentMode(cleanNarr),
+      });
+    }
+    if (t.credit > 0) {
+      out.push({
+        id: `p-${i}-cr`,
+        date: t.txnDate,
+        partyName: t.suggestedParty || "",
+        amount: Number(t.credit.toFixed(2)),
+        type: "RECEIPT",
+        narration: cleanNarr,
+        refNo: t.refNo || "",
+        paymentMode: t.paymentMode || detectPaymentMode(cleanNarr),
+      });
+    }
+  }
+  return out;
+}
+
+function normLedgerKey(name: string): string {
+  return name.trim().toLowerCase().replace(/\s+/g, " ");
+}
 
 export async function GET(request: Request) {
   await connection();
   const url = new URL(request.url);
   if (url.searchParams.get("template") === "true") {
     const csv = [
-      "txn_date,description,debit,credit,party_name,voucher_type,hsn_code,gst_rate",
-      "2026-12-06,NEFT Vendor Office Furniture,15000,0,Godrej Interio,PURCHASE,9403,18",
-      "2026-12-06,IMPS Receipt Customer Invoice,0,59000,Acme Corp,SALES,998314,18",
+      "date,party_name,amount,type,narration,ref_no",
+      "2026-12-06,Godrej Interio,15000.00,PAYMENT,NEFT Vendor Office Furniture,HDFCN000123456",
+      "2026-12-06,Acme Corp,59000.00,RECEIPT,IMPS Customer Invoice Receipt,634012345678",
+      "2026-12-07,HDFC Bank Charges,354.00,PAYMENT,NEFT SMS & Account Maintenance Charges,CHG20261207",
     ].join("\n");
     return new NextResponse(csv, {
       headers: {
         "Content-Type": "text/csv; charset=utf-8",
-        "Content-Disposition": 'attachment; filename="sap-bank-import-template.csv"',
+        "Content-Disposition": 'attachment; filename="bank-statement-import-template.csv"',
       },
     });
   }
@@ -26,98 +216,783 @@ export async function GET(request: Request) {
   if (!user) return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
 
   const tenantId = url.searchParams.get("tenantId");
+  const entityId = url.searchParams.get("entityId");
+  const withPredictions = url.searchParams.get("withPredictions") === "true";
   if (!tenantId) return NextResponse.json({ error: "tenantId required" }, { status: 400 });
 
   const access = await ensureTenantAccess(tenantId, user.id, user.email);
   if (!access) return NextResponse.json({ error: "Forbidden" }, { status: 403 });
 
+  await ensureErpSchemaReady();
+
+  const whereCond = entityId
+    ? and(eq(bankSuspenseEntries.tenant_id, tenantId), eq(bankSuspenseEntries.entity_id, entityId))
+    : eq(bankSuspenseEntries.tenant_id, tenantId);
+
   const rows = await db
     .select()
     .from(bankSuspenseEntries)
-    .where(eq(bankSuspenseEntries.tenant_id, tenantId))
+    .where(whereCond)
     .orderBy(desc(bankSuspenseEntries.created_at))
-    .limit(100);
-  return NextResponse.json({ entries: rows });
+    .limit(250);
+
+  if (!withPredictions) {
+    return NextResponse.json({ entries: rows });
+  }
+
+  const pending = rows.filter((r) => r.status === "SUSPENSE");
+  const targetEntId = entityId || pending[0]?.entity_id;
+  if (!targetEntId || pending.length === 0) {
+    return NextResponse.json({ entries: rows, predictedRows: [] });
+  }
+
+  const scopedPending = pending.filter((r) => r.entity_id === targetEntId);
+  const rawInputs: BankRawTxnInput[] = scopedPending.map((r) => {
+    const dr = Number(r.debit || 0);
+    const cr = Number(r.credit || 0);
+    const isReceipt = cr > dr;
+    const partyMatch = r.description.match(/\[Party:\s*([^\]]+)\]/i);
+    const refMatch = r.description.match(/\[Ref:\s*([^\]]+)\]/i);
+    const cleanNarr = r.description.replace(/\[(?:Ref|Party|Bank):[^\]]+\]/gi, "").replace(/\s+/g, " ").trim();
+    const extracted = extractBankRefAndParty(cleanNarr, refMatch?.[1] ?? "");
+    return {
+      id: r.id,
+      suspenseId: r.id,
+      date: r.txn_date,
+      partyName: partyMatch?.[1]?.trim() || extracted.suggestedParty || "",
+      amount: Number(Math.max(dr, cr).toFixed(2)),
+      type: (isReceipt ? "RECEIPT" : "PAYMENT") as BankEntryType,
+      narration: cleanNarr,
+      refNo: refMatch?.[1]?.trim() || extracted.refNo,
+      paymentMode: extracted.paymentMode,
+    };
+  });
+
+  const ctx = await loadEntityPredictionContext(tenantId, targetEntId);
+  const predictedRows = predictBankEntriesForEntity({
+    transactions: rawInputs,
+    accounts: ctx.entAccounts,
+    partyProfiles: ctx.entParties,
+    historicalVouchers: ctx.entVouchers,
+    historicalJournalLines: ctx.entLines,
+    learnedModelState: ctx.learnedModelState,
+  });
+
+  return NextResponse.json({
+    entries: rows,
+    entityId: targetEntId,
+    predictedRows,
+    bankModelStats: ctx.bankModelStats,
+  });
 }
 
 export async function POST(request: Request) {
   const user = await requireSessionUser();
   if (!user) return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
 
+  await ensureErpSchemaReady();
+
   const contentType = request.headers.get("content-type") ?? "";
 
+  // 1) Multipart file upload (Excel / PDF / CSV / Image / MT940 / XML / JSON / any file)
   if (contentType.includes("multipart/form-data")) {
     const form = await request.formData();
-    const tenantId = String(form.get("tenantId") ?? "");
-    const entityId = String(form.get("entityId") ?? "");
+    const tenantId = String(form.get("tenantId") ?? "").trim();
+    const entityId = String(form.get("entityId") ?? "").trim();
     const bankHint = String(form.get("bankHint") ?? "").trim();
+    const mode = String(form.get("mode") ?? "legacy").trim().toLowerCase();
     const file = form.get("file");
-    if (!tenantId || !entityId || !(file instanceof File)) {
-      return NextResponse.json({ error: "tenantId, entityId, file required" }, { status: 400 });
+
+    if (!tenantId || !(file instanceof File)) {
+      return NextResponse.json({ error: "tenantId and file required" }, { status: 400 });
+    }
+    if (file.size === 0) {
+      return NextResponse.json({ error: "Uploaded file is empty" }, { status: 400 });
+    }
+    if (file.size > MAX_UPLOAD_BYTES) {
+      return NextResponse.json({ error: "File exceeds 25 MB limit" }, { status: 400 });
     }
 
     const access = await ensureTenantAccess(tenantId, user.id, user.email);
     if (!access) return NextResponse.json({ error: "Forbidden" }, { status: 403 });
 
+    // Special mode: save source bank statement PDF/Excel/Image ONCE and map it to every posted voucherId
+    if (mode === "attach_source") {
+      const voucherIdsRaw = String(form.get("voucherIds") ?? "[]");
+      const provider = String(form.get("provider") ?? "VPS_SERVER").toUpperCase() as AttachmentStorageProvider;
+      if (!entityId) return NextResponse.json({ error: "entityId required" }, { status: 400 });
+
+      let voucherIds: string[] = [];
+      try {
+        const parsedIds = JSON.parse(voucherIdsRaw);
+        if (Array.isArray(parsedIds)) {
+          voucherIds = parsedIds.filter((x): x is string => typeof x === "string" && x.length > 10);
+        }
+      } catch {
+        voucherIds = [];
+      }
+      if (voucherIds.length === 0) {
+        return NextResponse.json({ error: "voucherIds[] required to map source file" }, { status: 400 });
+      }
+
+      // Verify all voucherIds belong strictly to (tenantId, entityId)
+      const validVoucherRows = await db
+        .select({ id: vouchers.id })
+        .from(vouchers)
+        .where(
+          and(
+            eq(vouchers.tenant_id, tenantId),
+            eq(vouchers.entity_id, entityId),
+            inArray(vouchers.id, voucherIds)
+          )
+        );
+      if (validVoucherRows.length === 0) {
+        return NextResponse.json({ error: "No matching vouchers found for this company" }, { status: 404 });
+      }
+      const verifiedIds = validVoucherRows.map((v) => v.id);
+      const bytes = new Uint8Array(await file.arrayBuffer());
+      const mimeType = file.type || "application/octet-stream";
+
+      if (provider === "VPS_SERVER" || provider === "SHARE_URL") {
+        // Save physical file ONCE inside a batch folder, then map a voucher_attachments record to every voucher
+        const stored = await saveFileToVpsStorage({
+          tenantId,
+          entityId,
+          voucherId: `bank_batch_${Date.now().toString(36)}`,
+          fileName: file.name,
+          bytes,
+        });
+
+        const insertedRows = await db
+          .insert(voucherAttachments)
+          .values(
+            verifiedIds.map((vid) => ({
+              tenant_id: tenantId,
+              entity_id: entityId,
+              voucher_id: vid,
+              provider: "VPS_SERVER",
+              file_id: stored.fileId,
+              file_name: file.name,
+              mime_type: mimeType,
+              file_size: file.size,
+              folder_path: stored.relativePath,
+              web_view_link: "/api/byos/file/pending",
+              verified: true,
+            }))
+          )
+          .returning();
+
+        // Update each row's web_view_link to its own authenticated /api/byos/file/<id> endpoint
+        let sampleViewUrl = "";
+        await db.transaction(async (tx) => {
+          for (let i = 0; i < insertedRows.length; i++) {
+            const url = `/api/byos/file/${insertedRows[i].id}`;
+            if (i === 0) sampleViewUrl = url;
+            await tx
+              .update(voucherAttachments)
+              .set({ web_view_link: url })
+              .where(eq(voucherAttachments.id, insertedRows[i].id));
+          }
+        });
+
+        return NextResponse.json(
+          {
+            ok: true,
+            provider: "VPS_SERVER",
+            fileName: file.name,
+            mappedCount: insertedRows.length,
+            sampleViewUrl,
+          },
+          { status: 201 }
+        );
+      }
+
+      const cloudProvider: ByosProvider =
+        provider === "ONEDRIVE" || provider === "DROPBOX" ? provider : "GOOGLE_DRIVE";
+      const [conn] = await db
+        .select()
+        .from(cloudStorageConnections)
+        .where(
+          and(
+            eq(cloudStorageConnections.tenant_id, tenantId),
+            eq(cloudStorageConnections.provider, cloudProvider)
+          )
+        )
+        .limit(1);
+      if (!conn?.access_token) {
+        return NextResponse.json(
+          {
+            error: `${cloudProvider} OAuth is not linked yet. Switch storage destination to VPS Server to save & map directly.`,
+          },
+          { status: 400 }
+        );
+      }
+
+      const [entInfo] = await db
+        .select({ company_code: entities.company_code })
+        .from(entities)
+        .where(eq(entities.id, entityId))
+        .limit(1);
+      const branchFolder = `${conn.root_folder_path}/${entInfo?.company_code ?? "BANK"}/Bank_Statements`;
+      const uploaded = await uploadFileToCustomerCloud({
+        provider: cloudProvider,
+        accessToken: conn.access_token,
+        folderPath: branchFolder,
+        fileName: file.name,
+        mimeType,
+        bytes,
+      });
+
+      const insertedCloud = await db
+        .insert(voucherAttachments)
+        .values(
+          verifiedIds.map((vid) => ({
+            tenant_id: tenantId,
+            entity_id: entityId,
+            voucher_id: vid,
+            provider: cloudProvider,
+            file_id: uploaded.fileId,
+            file_name: file.name,
+            mime_type: mimeType,
+            file_size: file.size,
+            folder_path: branchFolder,
+            web_view_link: uploaded.webViewLink,
+            verified: uploaded.verified,
+          }))
+        )
+        .returning();
+
+      return NextResponse.json(
+        {
+          ok: true,
+          provider: cloudProvider,
+          fileName: file.name,
+          mappedCount: insertedCloud.length,
+          sampleViewUrl: uploaded.webViewLink,
+        },
+        { status: 201 }
+      );
+    }
+
+    const [tenantEntities, allTenantAccounts] = await Promise.all([
+      db.select().from(entities).where(eq(entities.tenant_id, tenantId)),
+      db.select().from(chartOfAccounts).where(eq(chartOfAccounts.tenant_id, tenantId)),
+    ]);
+
+    if (tenantEntities.length === 0) {
+      return NextResponse.json({ error: "Create at least one company before importing bank statements" }, { status: 400 });
+    }
+
     const buffer = Buffer.from(await file.arrayBuffer());
-    const parsedStatement = parseUniversalIndianBankStatement({
+    const parsedStatement = await parseAnyBankStatementFile({
       fileName: file.name,
       buffer,
       bankHint,
+      knownEntities: tenantEntities.map((e) => ({
+        id: e.id,
+        name: e.name,
+        gstin: e.gstin,
+        pan: e.pan_number,
+      })),
     });
-    const format = parsedStatement.format;
-    const parsedRows = parsedStatement.transactions.map((t) => {
-      const parts = [
-        t.description,
-        t.refNo ? `[Ref: ${t.refNo}]` : "",
-        t.suggestedParty ? `[Party: ${t.suggestedParty}]` : "",
-        t.detectedBank && t.detectedBank !== "Generic Indian Bank" ? `[Bank: ${t.detectedBank}]` : "",
-      ].filter(Boolean);
-      return {
-        txnDate: t.txnDate,
-        description: parts.join(" ").slice(0, 480),
-        debit: t.debit,
-        credit: t.credit,
-      };
+
+    const { matchedEntity, matchedBankAccountId } = matchBankStatementToEntity({
+      entities: tenantEntities,
+      accounts: allTenantAccounts,
+      detectedCompanyName: parsedStatement.detectedCompanyName,
+      detectedGstin: parsedStatement.detectedGstin,
+      detectedPan: parsedStatement.detectedPan,
+      detectedAccountNo: parsedStatement.detectedAccountNo,
+      detectedIfsc: parsedStatement.detectedIfsc,
+      detectedBankName: parsedStatement.bankName,
     });
+
+    const fallbackEntId =
+      matchedEntity?.entityId ||
+      (entityId && tenantEntities.some((e) => e.id === entityId) ? entityId : tenantEntities[0].id);
+
+    const rawInputs = expandParsedTxnsToRawInputs(parsedStatement.transactions);
+    const ctx = await loadEntityPredictionContext(tenantId, fallbackEntId);
+    const predictedRows = predictBankEntriesForEntity({
+      transactions: rawInputs,
+      accounts: ctx.entAccounts,
+      partyProfiles: ctx.entParties,
+      historicalVouchers: ctx.entVouchers,
+      historicalJournalLines: ctx.entLines,
+      selectedBankAccountId: matchedBankAccountId,
+      learnedModelState: ctx.learnedModelState,
+    });
+
+    const sharedMeta = {
+      ok: true,
+      fileName: file.name,
+      format: parsedStatement.format,
+      usedOcr: parsedStatement.usedOcr,
+      warning: parsedStatement.warning ?? null,
+      detectedBank: parsedStatement.bankName,
+      detectedCompanyName: parsedStatement.detectedCompanyName,
+      detectedGstin: parsedStatement.detectedGstin,
+      detectedPan: parsedStatement.detectedPan,
+      detectedAccountNo: parsedStatement.detectedAccountNo,
+      detectedIfsc: parsedStatement.detectedIfsc,
+      periodFrom: parsedStatement.periodFrom,
+      periodTo: parsedStatement.periodTo,
+      openingBalance: parsedStatement.openingBalance,
+      closingBalance: parsedStatement.closingBalance,
+      matchedEntity,
+      matchedBankAccountId,
+      resolvedEntityId: fallbackEntId,
+      rawCount: predictedRows.length,
+      bankModelStats: ctx.bankModelStats,
+    };
+
+    // Preview mode: return rich parsed + predicted rows without mutating DB before user confirms company & entries
+    if (mode === "preview") {
+      return NextResponse.json({
+        ...sharedMeta,
+        mode: "preview",
+        transactions: predictedRows,
+      });
+    }
+
+    // Legacy compatibility mode: stage directly into bank_suspense_entries (safe when 0 rows!)
+    if (!entityId || !tenantEntities.some((e) => e.id === entityId)) {
+      return NextResponse.json({ error: "Valid entityId required for direct suspense staging" }, { status: 400 });
+    }
+
+    if (parsedStatement.transactions.length === 0) {
+      return NextResponse.json(
+        {
+          ...sharedMeta,
+          importedCount: 0,
+          entries: [],
+          transactions: [],
+        },
+        { status: 200 }
+      );
+    }
 
     const inserted = await db
       .insert(bankSuspenseEntries)
       .values(
-        parsedRows.map((r) => ({
-          tenant_id: tenantId,
-          entity_id: entityId,
-          txn_date: r.txnDate,
-          description: r.description,
-          debit: r.debit.toFixed(2),
-          credit: r.credit.toFixed(2),
-          source_format: format,
-          status: "SUSPENSE",
-        }))
+        parsedStatement.transactions.map((t) => {
+          const parts = [
+            t.description,
+            t.refNo && !t.description.includes(t.refNo) ? `[Ref: ${t.refNo}]` : "",
+            t.suggestedParty ? `[Party: ${t.suggestedParty}]` : "",
+            t.detectedBank && t.detectedBank !== "Universal Indian Bank" ? `[Bank: ${t.detectedBank}]` : "",
+          ].filter(Boolean);
+          return {
+            tenant_id: tenantId,
+            entity_id: entityId,
+            txn_date: t.txnDate,
+            description: parts.join(" ").slice(0, 480),
+            debit: t.debit.toFixed(2),
+            credit: t.credit.toFixed(2),
+            source_format: parsedStatement.format,
+            status: "SUSPENSE",
+          };
+        })
       )
       .returning();
 
     return NextResponse.json(
       {
-        ok: true,
-        detectedBank: parsedStatement.bankName,
-        format,
+        ...sharedMeta,
         importedCount: inserted.length,
         entries: inserted,
+        transactions: predictedRows,
       },
       { status: 201 }
     );
   }
 
-  // Reconcile suspense row -> create balanced double-entry voucher into user-selected GL account (or auto-create party GL)
-  const body = (await request.json().catch(() => null)) as {
+  // 2) JSON Actions
+  const rawBody = (await request.json().catch(() => null)) as Record<string, unknown> | null;
+  if (!rawBody) return NextResponse.json({ error: "Invalid JSON body" }, { status: 400 });
+
+  // 2a) Re-predict ledger names after user confirms/switches company or edits rows
+  if (rawBody.action === "predict") {
+    const parsed = predictRequestSchema.safeParse(rawBody);
+    if (!parsed.success) {
+      return NextResponse.json({ error: "Invalid predict payload", details: parsed.error.flatten() }, { status: 400 });
+    }
+    const { tenantId, entityId, bankAccountId, transactions } = parsed.data;
+    const access = await ensureTenantAccess(tenantId, user.id, user.email);
+    if (!access) return NextResponse.json({ error: "Forbidden" }, { status: 403 });
+
+    const [ent] = await db
+      .select({ id: entities.id })
+      .from(entities)
+      .where(and(eq(entities.id, entityId), eq(entities.tenant_id, tenantId)))
+      .limit(1);
+    if (!ent) return NextResponse.json({ error: "Company not found" }, { status: 404 });
+
+    const ctx = await loadEntityPredictionContext(tenantId, entityId);
+    const predictedRows = predictBankEntriesForEntity({
+      transactions: transactions.map((t) => ({
+        ...t,
+        paymentMode: (t.paymentMode as BankPaymentMode | undefined) || detectPaymentMode(t.narration),
+      })),
+      accounts: ctx.entAccounts,
+      partyProfiles: ctx.entParties,
+      historicalVouchers: ctx.entVouchers,
+      historicalJournalLines: ctx.entLines,
+      selectedBankAccountId: bankAccountId ?? null,
+      learnedModelState: ctx.learnedModelState,
+    });
+    return NextResponse.json({
+      ok: true,
+      entityId,
+      transactions: predictedRows,
+      bankModelStats: ctx.bankModelStats,
+    });
+  }
+
+  // 2b) Stage reviewed rows into bank_suspense_entries under confirmed entity
+  if (rawBody.action === "stage_suspense") {
+    const parsed = stageSuspenseSchema.safeParse(rawBody);
+    if (!parsed.success) {
+      return NextResponse.json({ error: "Invalid stage payload", details: parsed.error.flatten() }, { status: 400 });
+    }
+    const { tenantId, entityId, sourceFormat, entries: rows } = parsed.data;
+    const access = await ensureTenantAccess(tenantId, user.id, user.email);
+    if (!access) return NextResponse.json({ error: "Forbidden" }, { status: 403 });
+
+    const [ent] = await db
+      .select({ id: entities.id })
+      .from(entities)
+      .where(and(eq(entities.id, entityId), eq(entities.tenant_id, tenantId)))
+      .limit(1);
+    if (!ent) return NextResponse.json({ error: "Company not found" }, { status: 404 });
+
+    const inserted = await db
+      .insert(bankSuspenseEntries)
+      .values(
+        rows.map((r) => {
+          const parts = [
+            r.narration || `${r.type === "RECEIPT" ? "Receipt" : "Payment"} ${r.partyName}`,
+            r.refNo ? `[Ref: ${r.refNo}]` : "",
+            r.partyName ? `[Party: ${r.partyName}]` : "",
+          ].filter(Boolean);
+          return {
+            tenant_id: tenantId,
+            entity_id: entityId,
+            txn_date: r.date,
+            description: parts.join(" ").slice(0, 480),
+            debit: r.type === "PAYMENT" ? r.amount.toFixed(2) : "0.00",
+            credit: r.type === "RECEIPT" ? r.amount.toFixed(2) : "0.00",
+            source_format: sourceFormat,
+            status: "SUSPENSE",
+          };
+        })
+      )
+      .returning();
+
+    return NextResponse.json({ ok: true, stagedCount: inserted.length, entries: inserted }, { status: 201 });
+  }
+
+  // 2c) Bulk post — STRICT 100% USER CONFIRMATION ENFORCED
+  if (rawBody.action === "bulk_post") {
+    const parsed = bulkPostSchema.safeParse(rawBody);
+    if (!parsed.success) {
+      return NextResponse.json(
+        { error: "Validation failed — confirm company and verify all rows (date, party, amount > 0, Payment/Receipt).", details: parsed.error.flatten() },
+        { status: 400 }
+      );
+    }
+    const { tenantId, entityId, bankAccountId, sourceFormat, entries: rows } = parsed.data;
+
+    // Server-side 100% user confirmation gate
+    const unconfirmedIndexes = rows
+      .map((r, i) => (r.confirmed ? -1 : i + 1))
+      .filter((n) => n > 0);
+    if (unconfirmedIndexes.length > 0) {
+      return NextResponse.json(
+        {
+          error: `All entries must be 100% confirmed by the user before posting. Unconfirmed row(s): ${unconfirmedIndexes.slice(0, 15).join(", ")}.`,
+        },
+        { status: 400 }
+      );
+    }
+
+    const access = await ensureTenantAccess(tenantId, user.id, user.email);
+    if (!access) return NextResponse.json({ error: "Forbidden" }, { status: 403 });
+    if (!access.permissions.canPost) {
+      return NextResponse.json(
+        { error: "RBAC: Posting bank vouchers requires posting authority (Owner/Admin/Manager)" },
+        { status: 403 }
+      );
+    }
+
+    const [entityRow] = await db
+      .select()
+      .from(entities)
+      .where(and(eq(entities.id, entityId), eq(entities.tenant_id, tenantId)))
+      .limit(1);
+    if (!entityRow) return NextResponse.json({ error: "Confirmed company not found" }, { status: 404 });
+
+    const [entAccounts, entParties] = await Promise.all([
+      db
+        .select()
+        .from(chartOfAccounts)
+        .where(and(eq(chartOfAccounts.tenant_id, tenantId), eq(chartOfAccounts.entity_id, entityId))),
+      db
+        .select()
+        .from(partyProfiles)
+        .where(and(eq(partyProfiles.tenant_id, tenantId), eq(partyProfiles.entity_id, entityId))),
+    ]);
+
+    const bankAcc = entAccounts.find((a) => a.id === bankAccountId);
+    if (!bankAcc) {
+      return NextResponse.json({ error: "Selected Bank GL account does not belong to confirmed company" }, { status: 400 });
+    }
+
+    const result = await db.transaction(async (tx) => {
+      const accountById = new Map(entAccounts.map((a) => [a.id, a]));
+      const accountByNormName = new Map(entAccounts.map((a) => [normLedgerKey(a.name), a]));
+      const partyByNormName = new Set(entParties.map((p) => normLedgerKey(p.name)));
+      const createdVouchers: Array<{
+        id: string;
+        voucherNumber: string;
+        type: BankEntryType;
+        date: string;
+        partyName: string;
+        ledgerName: string;
+        amount: number;
+      }> = [];
+
+      let createdLedgersCount = 0;
+      let paymentCount = 0;
+      let receiptCount = 0;
+      let totalPaymentAmount = 0;
+      let totalReceiptAmount = 0;
+      let glSeq = Math.floor(Date.now() % 10000);
+      const batchStamp = Date.now().toString(36).toUpperCase().slice(-5);
+
+      for (let idx = 0; idx < rows.length; idx++) {
+        const r = rows[idx];
+        let targetAcc =
+          r.targetAccountId && accountById.has(r.targetAccountId)
+            ? accountById.get(r.targetAccountId)
+            : undefined;
+
+        // If user selected a different target or typed a new party name directly
+        if (!targetAcc || r.createNewLedger) {
+          const existingByName = accountByNormName.get(normLedgerKey(r.partyName));
+          if (existingByName && !r.createNewLedger) {
+            targetAcc = existingByName;
+          } else if (existingByName) {
+            targetAcc = existingByName;
+          } else {
+            const isReceipt = r.type === "RECEIPT";
+            const grp = r.newLedgerGroup ?? (isReceipt ? "ASSET" : "LIABILITY");
+            const subGrp = r.newLedgerSubGroup?.trim() || (isReceipt ? "Sundry Debtors" : "Sundry Creditors");
+            const prefix = grp === "ASSET" ? "11" : grp === "LIABILITY" ? "20" : grp === "REVENUE" ? "41" : "51";
+            glSeq = (glSeq + 1) % 10000;
+            const [newAcc] = await tx
+              .insert(chartOfAccounts)
+              .values({
+                tenant_id: tenantId,
+                entity_id: entityId,
+                gl_code: `${prefix}${String(glSeq).padStart(4, "0")}`,
+                name: r.partyName.trim(),
+                tally_original_name: r.partyName.trim(),
+                account_group: grp,
+                sub_group: subGrp,
+                opening_balance: "0.00",
+                is_billwise_on: /debtor|creditor/i.test(subGrp),
+                effective_from: entityRow.books_beginning_from || r.date,
+              })
+              .returning();
+
+            accountById.set(newAcc.id, newAcc);
+            accountByNormName.set(normLedgerKey(newAcc.name), newAcc);
+            targetAcc = newAcc;
+            createdLedgersCount++;
+
+            // Also create a Party Profile cleanly (Unregistered — never force GSTIN per User Rule 3.2)
+            if (/debtor|creditor/i.test(subGrp) && !partyByNormName.has(normLedgerKey(newAcc.name))) {
+              await tx.insert(partyProfiles).values({
+                tenant_id: tenantId,
+                entity_id: entityId,
+                party_type: isReceipt ? "CUSTOMER" : "VENDOR",
+                name: newAcc.name,
+                tally_original_name: newAcc.name,
+                gst_registration_type: "Unregistered",
+                country_of_residence: "India",
+                maintain_bill_by_bill: true,
+              });
+              partyByNormName.add(normLedgerKey(newAcc.name));
+            }
+          }
+        }
+
+        if (!targetAcc) {
+          throw new Error(`Row #${idx + 1} (${r.partyName}): Unable to resolve ledger account`);
+        }
+
+        const isReceipt = r.type === "RECEIPT";
+        const amt = Number(r.amount.toFixed(2));
+        const voucherNumber = `${isReceipt ? "RCT" : "PAY"}-BK-${batchStamp}-${String(idx + 1).padStart(3, "0")}`;
+        const narrationClean = (r.narration || "").trim();
+        const refClean = (r.refNo || "").trim();
+        const fullNarr = [
+          narrationClean || `${isReceipt ? "Bank Receipt from" : "Bank Payment to"} ${targetAcc.name}`,
+          refClean && !narrationClean.includes(refClean) ? `[Ref: ${refClean}]` : "",
+        ]
+          .filter(Boolean)
+          .join(" ")
+          .slice(0, 750);
+
+        const isPartyLedger = /debtor|creditor/i.test(targetAcc.sub_group || "");
+        const payMode = r.paymentMode || detectPaymentMode(fullNarr);
+
+        const [created] = await tx
+          .insert(vouchers)
+          .values({
+            tenant_id: tenantId,
+            entity_id: entityId,
+            voucher_number: voucherNumber,
+            voucher_type: isReceipt ? "RECEIPT" : "PAYMENT",
+            voucher_sub_type: isReceipt ? "Bank Receipt (Statement)" : "Bank Payment (Statement)",
+            posting_date: r.date,
+            effective_date: r.date,
+            narration: fullNarr,
+            party_name: targetAcc.name,
+            total_amount: amt.toFixed(2),
+            status: "POSTED",
+            payment_status: "PAID",
+            paid_amount: amt.toFixed(2),
+            created_by: user.email ?? user.id,
+          })
+          .returning({ id: vouchers.id, voucher_number: vouchers.voucher_number });
+
+        await tx.insert(journalLines).values([
+          {
+            voucher_id: created.id,
+            tenant_id: tenantId,
+            entity_id: entityId,
+            account_id: isReceipt ? bankAcc.id : targetAcc.id,
+            line_no: 1,
+            debit: amt.toFixed(2),
+            credit: "0.00",
+            is_party_ledger: !isReceipt && isPartyLedger,
+            description: fullNarr,
+          },
+          {
+            voucher_id: created.id,
+            tenant_id: tenantId,
+            entity_id: entityId,
+            account_id: isReceipt ? targetAcc.id : bankAcc.id,
+            line_no: 2,
+            debit: "0.00",
+            credit: amt.toFixed(2),
+            is_party_ledger: isReceipt && isPartyLedger,
+            description: fullNarr,
+          },
+        ]);
+
+        await tx.insert(bankAllocations).values({
+          voucher_id: created.id,
+          tenant_id: tenantId,
+          entity_id: entityId,
+          bank_account_id: bankAcc.id,
+          transaction_type: payMode,
+          payment_favouring: targetAcc.name,
+          instrument_date: r.date,
+          bankers_date: r.date,
+          utr_ref: refClean,
+          brs_status: "Reconciled",
+          amount: amt.toFixed(2),
+          dr_cr: isReceipt ? "DR" : "CR",
+        });
+
+        if (r.suspenseId) {
+          await tx
+            .update(bankSuspenseEntries)
+            .set({
+              target_account_id: targetAcc.id,
+              reconciled_voucher_id: created.id,
+              status: "RECONCILED",
+            })
+            .where(
+              and(
+                eq(bankSuspenseEntries.id, r.suspenseId),
+                eq(bankSuspenseEntries.tenant_id, tenantId)
+              )
+            );
+        } else {
+          await tx.insert(bankSuspenseEntries).values({
+            tenant_id: tenantId,
+            entity_id: entityId,
+            txn_date: r.date,
+            description: `${fullNarr} [Party: ${targetAcc.name}]`.slice(0, 480),
+            debit: isReceipt ? "0.00" : amt.toFixed(2),
+            credit: isReceipt ? amt.toFixed(2) : "0.00",
+            source_format: sourceFormat,
+            target_account_id: targetAcc.id,
+            reconciled_voucher_id: created.id,
+            status: "RECONCILED",
+          });
+        }
+
+        if (isReceipt) {
+          receiptCount++;
+          totalReceiptAmount += amt;
+        } else {
+          paymentCount++;
+          totalPaymentAmount += amt;
+        }
+
+        createdVouchers.push({
+          id: created.id,
+          voucherNumber: created.voucher_number,
+          type: r.type,
+          date: r.date,
+          partyName: r.partyName,
+          ledgerName: targetAcc.name,
+          amount: amt,
+        });
+      }
+
+      return {
+        postedCount: createdVouchers.length,
+        createdLedgersCount,
+        paymentCount,
+        receiptCount,
+        totalPaymentAmount: Number(totalPaymentAmount.toFixed(2)),
+        totalReceiptAmount: Number(totalReceiptAmount.toFixed(2)),
+        vouchers: createdVouchers,
+      };
+    });
+
+    // Train persistent self-learning bank_statement_ml model from 100% user-confirmed entries
+    const modelLearned = await trainBankModelFromConfirmedEntries({
+      tenantId,
+      entityId,
+      entries: result.vouchers.map((v, i) => ({
+        partyName: rows[i]?.partyName || v.partyName,
+        narration: rows[i]?.narration || "",
+        ledgerName: v.ledgerName,
+        glCode: entAccounts.find((a) => a.name === v.ledgerName)?.gl_code || "",
+        subGroup: entAccounts.find((a) => a.name === v.ledgerName)?.sub_group || "",
+        txnType: v.type,
+      })),
+    }).catch(() => null);
+
+    return NextResponse.json({ ok: true, ...result, modelLearned }, { status: 201 });
+  }
+
+  // 3) Legacy single-row suspense reconcile (used by Auto-BRS in RegulationAndComplianceSuite.tsx)
+  const body = rawBody as {
     tenantId?: string;
     suspenseId?: string;
     bankAccountId?: string;
     targetAccountId?: string;
     createPartyName?: string;
     createAccountGroup?: "ASSET" | "LIABILITY" | "REVENUE" | "EXPENSE";
-  } | null;
+  };
   if (!body?.tenantId || !body.suspenseId || (!body.targetAccountId && !body.createPartyName?.trim())) {
     return NextResponse.json(
       { error: "tenantId, suspenseId, and targetAccountId or createPartyName required" },
@@ -138,7 +1013,7 @@ export async function POST(request: Request) {
   const accounts = await db
     .select()
     .from(chartOfAccounts)
-    .where(eq(chartOfAccounts.entity_id, entry.entity_id));
+    .where(and(eq(chartOfAccounts.tenant_id, body.tenantId), eq(chartOfAccounts.entity_id, entry.entity_id)));
   const bankAcc =
     (body.bankAccountId ? accounts.find((a) => a.id === body.bankAccountId) : undefined) ??
     accounts.find((a) => a.gl_code === "100200") ??
@@ -164,6 +1039,7 @@ export async function POST(request: Request) {
         entity_id: entry.entity_id,
         gl_code: `${prefix}${Date.now().toString().slice(-4)}`,
         name: cleanParty,
+        tally_original_name: cleanParty,
         account_group: group,
         sub_group: isDeposit ? "Sundry Debtors" : "Sundry Creditors",
         opening_balance: "0.00",
@@ -186,8 +1062,8 @@ export async function POST(request: Request) {
       .values({
         tenant_id: body.tenantId!,
         entity_id: entry.entity_id,
-        voucher_number: `BRS-${Date.now().toString().slice(-6)}`,
-        voucher_type: "JOURNAL",
+        voucher_number: `${isDeposit ? "RCT" : "PAY"}-BRS-${Date.now().toString().slice(-6)}`,
+        voucher_type: isDeposit ? "RECEIPT" : "PAYMENT",
         posting_date: entry.txn_date,
         narration: `BRS Reconciled: ${entry.description}`,
         party_name: targetAcc.name,
@@ -197,7 +1073,11 @@ export async function POST(request: Request) {
         paid_amount: amount.toFixed(2),
         created_by: user.email ?? user.id,
       })
-      .returning({ id: vouchers.id, voucher_number: vouchers.voucher_number, txid: sql<string>`pg_current_xact_id()::text` });
+      .returning({
+        id: vouchers.id,
+        voucher_number: vouchers.voucher_number,
+        txid: sql<string>`pg_current_xact_id()::text`,
+      });
 
     await tx.insert(journalLines).values([
       {
@@ -222,6 +1102,20 @@ export async function POST(request: Request) {
       },
     ]);
 
+    await tx.insert(bankAllocations).values({
+      voucher_id: created.id,
+      tenant_id: body.tenantId!,
+      entity_id: entry.entity_id,
+      bank_account_id: bankAcc.id,
+      transaction_type: detectPaymentMode(entry.description),
+      payment_favouring: targetAcc.name,
+      instrument_date: entry.txn_date,
+      bankers_date: entry.txn_date,
+      brs_status: "Reconciled",
+      amount: amount.toFixed(2),
+      dr_cr: isDeposit ? "DR" : "CR",
+    });
+
     await tx
       .update(bankSuspenseEntries)
       .set({
@@ -233,6 +1127,22 @@ export async function POST(request: Request) {
 
     return created;
   });
+
+  // Also reinforce self-learning bank ML model on single-row reconciliation
+  await trainBankModelFromConfirmedEntries({
+    tenantId: body.tenantId,
+    entityId: entry.entity_id,
+    entries: [
+      {
+        partyName: targetAcc.name,
+        narration: entry.description,
+        ledgerName: targetAcc.name,
+        glCode: targetAcc.gl_code,
+        subGroup: targetAcc.sub_group || "",
+        txnType: isDeposit ? "RECEIPT" : "PAYMENT",
+      },
+    ],
+  }).catch(() => null);
 
   return NextResponse.json({ ok: true, voucher });
 }

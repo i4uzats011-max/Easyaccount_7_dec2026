@@ -651,8 +651,12 @@ export function UtilitiesPanel({
         defaultMappings,
         json.ewayJsonPayload as NicEwayBillPayload | undefined
       );
+      const matchedEnt = json.matchedEntity as { id?: string; name?: string; gstin?: string | null; reason?: string } | null | undefined;
+      if (!publicMode && matchedEnt?.id && matchedEnt.id !== currentEntity?.id) {
+        onSelectEntityId?.(matchedEnt.id);
+      }
       notifyOk(
-        `Extracted ${json.draft?.lines?.length || 0} item(s) — fill any highlighted missing transport/profile fields to download JSON ✓`
+        `${!publicMode && matchedEnt?.name ? `Auto-Selected Company: ${matchedEnt.name} (${matchedEnt.reason || matchedEnt.gstin || ""}) • ` : ""}Extracted ${json.draft?.lines?.length || 0} item(s) — fill any highlighted missing transport/profile fields to download JSON ✓`
       );
     } catch (err) {
       notifyErr(err instanceof Error ? err.message : "Failed to parse BOE documents");

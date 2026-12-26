@@ -336,9 +336,9 @@ export function parsePackingListText(layoutText: string): ParsedPackingListPdfDa
   const items: ParsedPackingListPdfData["items"] = [];
 
   for (const ln of lines) {
-    // Pattern: "  1   KLT   FOOD PAN   PCS   3491.60   115   7902.00   7902"
+    // Pattern: "  1   KLT   FOOD PAN   PCS   3491.60   115   7902.00   7902" or "  1   MK   BEARING   KGS   9600.00   8 PLT   9600.00   12095"
     const m = ln.match(
-      /^\s*(\d{1,3})\s+(?:([A-Za-z0-9\-/]{1,18})\s{2,})?(.+?)\s{2,}([A-Za-z.]{2,8})\s+([\d,.]+)\s+(\d+(?:\.\d+)?)\s+([\d,.]+)(?:\s+([\d,.]+))?\s*$/
+      /^\s*(\d{1,3})\s+(?:([A-Za-z0-9\-/]{1,18})\s{2,})?(.+?)\s{2,}([A-Za-z.]{2,8})\s+([\d,.]+)\s+(\d+(?:\.\d+)?(?:\s*[A-Za-z]{2,5})?)\s+([\d,.]+)(?:\s+([\d,.]+))?\s*$/
     );
     if (m) {
       items.push({
@@ -1090,7 +1090,7 @@ export function buildContainerBundleDraft(params: {
     }
   }
 
-  // Group IGST breakdown by slab rate for exact XML slab posting (`INPUT IGST 18%`, `INPUT IGST 5%`, etc.)
+  // Group IGST breakdown by slab rate for exact XML slab posting (`INPUT IGST 18%`, `INPUT IGST 5%`, `INPUT IGST 40%`, etc.)
   const igstSlabMap = new Map<number, number>();
   for (const l of lines) {
     const rate = l.gstRate || 18;
@@ -1101,6 +1101,21 @@ export function buildContainerBundleDraft(params: {
   const igstBreakdownByRate = Array.from(igstSlabMap.entries())
     .sort((a, b) => b[0] - a[0])
     .map(([gstRate, igstAmount]) => ({ gstRate, igstAmount }));
+  // Reconcile minor per-line rounding drift (<= ₹1.00) onto the largest IGST slab so slabs match BOE Part-I challan exactly
+  if (boe?.igstInr && boe.igstInr > 0 && igstBreakdownByRate.length > 0) {
+    const slabSum = Number(igstBreakdownByRate.reduce((s, x) => s + x.igstAmount, 0).toFixed(2));
+    const diff = Number((boe.igstInr - slabSum).toFixed(2));
+    if (Math.abs(diff) > 0 && Math.abs(diff) <= 1.0) {
+      let maxIdx = 0;
+      for (let k = 1; k < igstBreakdownByRate.length; k++) {
+        if (igstBreakdownByRate[k].igstAmount > igstBreakdownByRate[maxIdx].igstAmount) maxIdx = k;
+      }
+      igstBreakdownByRate[maxIdx] = {
+        ...igstBreakdownByRate[maxIdx],
+        igstAmount: Number((igstBreakdownByRate[maxIdx].igstAmount + diff).toFixed(2)),
+      };
+    }
+  }
 
   const totalForex =
     invoice?.totalAmountForex ||

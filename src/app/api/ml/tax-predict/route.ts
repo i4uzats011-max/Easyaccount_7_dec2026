@@ -1,5 +1,6 @@
 import { NextResponse } from "next/server";
 import { requireSessionUser } from "@/lib/auth/server";
+import { runUnifiedTaxPredict } from "@/lib/unified-ml-client";
 
 interface TaxRule {
   regime: "TDS" | "TCS";
@@ -108,8 +109,40 @@ export async function POST(request: Request) {
     })
     .sort((a, b) => b.confidence - a.confidence);
 
+  const unified = await runUnifiedTaxPredict({
+    text,
+    amount,
+    candidates: scored.map((c) => {
+      const rule = TAX_RULES.find((r) => r.section === c.section);
+      return {
+        section: c.section,
+        corpus: `${c.section} ${(rule?.keywords || []).join(" ")} ${c.reason}`,
+        ruleConfidence: c.confidence,
+        aboveThreshold: amount >= (rule?.threshold ?? 0),
+      };
+    }),
+  });
+
+  const enriched = scored
+    .map((c) => {
+      const u = unified?.scores.find((s) => s.section === c.section);
+      const fusedConfidence = u
+        ? Number(Math.min(0.99, c.confidence * 0.5 + u.pytorchProbability * 0.3 + u.sklearnSimilarity * 0.2).toFixed(4))
+        : c.confidence;
+      return {
+        ...c,
+        confidence: fusedConfidence,
+        ruleConfidence: c.confidence,
+        sklearnSimilarity: u?.sklearnSimilarity ?? null,
+        pytorchProbability: u?.pytorchProbability ?? null,
+        tensorflowNormalizedScore: u?.tensorflowNormalizedScore ?? null,
+      };
+    })
+    .sort((a, b) => b.confidence - a.confidence);
+
   return NextResponse.json({
-    topPrediction: scored[0] ?? null,
-    candidates: scored,
+    topPrediction: enriched[0] ?? null,
+    candidates: enriched,
+    unifiedMlFrameworks: unified?.frameworks ?? null,
   });
 }

@@ -62,6 +62,17 @@ import {
   type InvoiceTemplateSpec,
 } from "@/lib/invoice-pdf";
 import { filterAndRankFuzzy } from "@/lib/fuzzy-match";
+import { formatApiError } from "@/lib/format-error";
+import { detectServiceBillFromContent } from "@/lib/service-bill-detector";
+import { matchEntityByDocument } from "@/lib/entity-matcher";
+import {
+  filterTaxLedgersForMode,
+  getDutyEligibleLedgers,
+  parseTaxRateFromLedgerName,
+  pickBestTaxLedgerId,
+} from "@/lib/tax-ledger-selector";
+import { buildStudioTallyXml, type StudioTallyXmlLedgerLeg } from "@/lib/tally-studio-xml";
+import { serializeImportArchive, type ImportArchiveDocument } from "@/lib/import-archive";
 import { useAppDispatch } from "@/store";
 import { notifySaveSuccess, setRecentSavedIds } from "@/store/erpSlice";
 import {
@@ -144,7 +155,15 @@ interface InvoiceItemRow {
   hsnDescription: string;
   supplyType: "Goods" | "Services" | "Capital Goods";
   taxabilityType: "Taxable" | "Exempt" | "Nil Rated" | "Non-GST";
-  natureOfTransaction: "System Inferred" | "Local Sales - Taxable" | "Interstate Sales - Taxable" | "Exports - Zero-Rated" | "RCM Supply";
+  natureOfTransaction:
+    | "System Inferred"
+    | "Local Sales - Taxable"
+    | "Interstate Sales - Taxable"
+    | "Exports - Zero-Rated"
+    | "Local Purchase - Taxable"
+    | "Interstate Purchase - Taxable"
+    | "Imports - Taxable"
+    | "RCM Supply";
   salesLedgerId: string;
   taxLedgerId: string;
   qty: string;
@@ -163,6 +182,10 @@ interface InvoiceItemRow {
   gstRate: string;
   cessRate: string;
   customDutyRate?: string;
+  boeBcdAmt?: number;
+  boeSwsAmt?: number;
+  boeCaidcAmt?: number;
+  boeIgstAmt?: number;
   manualHsn?: boolean;
   isRcm: boolean;
 }
@@ -464,24 +487,15 @@ function resolveTallyImportLedgers(
   const dutyPayableAccId =
     (byName(/^DUTY\s*PAYABLE$/i) || byName(/DUTY\s*PAYABLE/i) || byName(/ICE\s*GATE\s*CUSTOM\s*DUTY/i))?.id || fallbackDutyId;
 
-  const findInputIgstId = (rate: number) => {
-    const exactRate = Math.round(rate);
-    const match =
-      accounts.find(
-        (a) =>
-          /INPUT\s*IGST|CREDIT\s*IGST|^IGST\s*\d/i.test(a.name) &&
-          new RegExp(`\\b${exactRate}\\s*%`, "i").test(a.name)
-      ) ||
-      accounts.find(
-        (a) =>
-          /IGST/i.test(a.name) &&
-          !/OUTPUT|2B|LIBILITY|LIABILITY|RCM|CASH|R1/i.test(a.name) &&
-          new RegExp(`\\b${exactRate}\\b`).test(a.name)
-      ) ||
-      byName(/^INPUT\s*IGST\s*18\s*%$/i) ||
-      byName(/^IGST\s*18\s*%$/i);
-    return match?.id || fallbackGstId;
-  };
+  const findInputIgstId = (rate: number) =>
+    pickBestTaxLedgerId({
+      accounts,
+      isSales: false,
+      isImport: true,
+      isInterState: true,
+      head: "IGST",
+      rate,
+    }) || fallbackGstId;
 
   return {
     purchaseAccId,
@@ -756,6 +770,8 @@ export function SalesInvoiceStudio({
   const [enableImportExport, setEnableImportExport] = useState(() => Boolean(features.importExport));
   const [boeNumber, setBoeNumber] = useState("");
   const [boePortCode, setBoePortCode] = useState("INNSA1");
+  const [importArchiveId, setImportArchiveId] = useState<string | null>(null);
+  const [lastImportVectorMeta, setLastImportVectorMeta] = useState<{ model: string; dims: number } | null>(null);
   const [boeCbicRate, setBoeCbicRate] = useState("85.50");
   const [boeFreightInsInr, setBoeFreightInsInr] = useState("0");
   const [boeBcdPct, setBoeBcdPct] = useState("10");
@@ -889,7 +905,11 @@ export function SalesInvoiceStudio({
     detectedFormat: string;
     visionNote?: string;
     itemsCount: number;
+    billKind?: "SERVICE_BILL" | "GOODS_BILL";
+    serviceReason?: string;
   } | null>(null);
+  const [serviceJvMode, setServiceJvMode] = useState(false);
+  const [serviceDetectionReason, setServiceDetectionReason] = useState("");
 
   useEffect(() => {
     queueMicrotask(() => {
@@ -1110,7 +1130,37 @@ export function SalesInvoiceStudio({
     if (nextId === "pur_import" || nextId === "export_sez") {
       setEnableImportExport(true);
       setSupplyMode("INTER");
+      setGstTaxLedgerId("");
       // Always keep INR by default per user instruction unless user manually chooses Foreign Currency / Double Currency
+    } else if (!alteringVoucher) {
+      // Switching to domestic Indian Purchase / Sales series resets any prior import/BOE state cleanly
+      setEnableImportExport(false);
+      setSupplyMode("AUTO");
+      setShowBoeCalculator(false);
+      setBoeDutySeparateMode(false);
+      setApplyAs2BoeLoading(false);
+      setBoeNumber("");
+      setBoeBcdInr("");
+      setBoeSwsInr("");
+      setBoeCaidcInr("");
+      setBoeFineInr("");
+      setBoeExplicitIgstInr("");
+      setBoeChallanNo("");
+      setActiveCurrencyCode(primaryCurrency.code);
+      setInvoiceExchangeRate("1");
+      setManualFxOverride(false);
+      setAs11RateMeta(null);
+      setGstTaxLedgerId("");
+      if (!isSales) {
+        const curMainName = accounts.find((a) => a.id === mainLedgerId)?.name || "";
+        if (/import/i.test(curMainName)) {
+          const domPurAcc =
+            accounts.find((a) => /^purchase$/i.test(a.name.trim())) ||
+            accounts.find((a) => /local\s*purchase|purchase\s*gst/i.test(a.name)) ||
+            accounts.find((a) => a.account_group === "EXPENSE" && /purchase/i.test(a.name) && !/import/i.test(a.name));
+          if (domPurAcc) setMainLedgerId(domPurAcc.id);
+        }
+      }
     }
     const target = seriesOptions.find((s) => s.id === nextId);
     if (target && !alteringVoucher) {
@@ -1457,15 +1507,84 @@ export function SalesInvoiceStudio({
   const [autoRoundOff, setAutoRoundOff] = useState(true);
   const [manualRoundOff, setManualRoundOff] = useState("0");
 
-  // Tax GL & TDS
+  // Tax GL (Purchase strictly uses Input / Credit GST ledgers; Import strictly uses Input IGST) & TDS
+  const resolvedMainAccNameEarly = (
+    primaryGroupAccounts.find((a) => a.id === resolvedMainLedgerId)?.name || ""
+  ).toLowerCase();
+  const isImportExportContext =
+    enableImportExport ||
+    activeSeries.id === "pur_import" ||
+    activeSeries.id === "export_sez" ||
+    resolvedMainAccNameEarly.includes("export") ||
+    resolvedMainAccNameEarly.includes("import") ||
+    rows.some(
+      (r) =>
+        r.natureOfTransaction === "Exports - Zero-Rated" ||
+        r.natureOfTransaction === "Imports - Taxable" ||
+        (primaryGroupAccounts.find((a) => a.id === r.salesLedgerId)?.name || "").toLowerCase().includes("export") ||
+        (primaryGroupAccounts.find((a) => a.id === r.salesLedgerId)?.name || "").toLowerCase().includes("import")
+    );
+  const ownStateEarly = (currentEntity?.gstin ?? "").slice(0, 2);
+  const partyStateCodeEarly = partyGstin.trim().slice(0, 2);
+  const isInterStateEarly =
+    supplyMode === "INTER"
+      ? true
+      : supplyMode === "INTRA"
+        ? false
+        : Boolean(
+            isImportExportContext ||
+              (ownStateEarly && partyStateCodeEarly && ownStateEarly !== partyStateCodeEarly)
+          );
+  const isImportPurchaseMode = !isSales && isImportExportContext;
+  const dutyLedgers = useMemo(() => getDutyEligibleLedgers(accounts), [accounts]);
   const taxLedgers = useMemo(
-    () => accounts.filter((a) => a.account_group === "LIABILITY" || a.account_group === "ASSET"),
-    [accounts]
+    () => filterTaxLedgersForMode({ accounts, isSales, isImport: isImportPurchaseMode }),
+    [accounts, isSales, isImportPurchaseMode]
+  );
+  const dominantGstRate = useMemo(() => {
+    const firstNonZero = rows.find((r) => Number(r.gstRate) > 0);
+    return firstNonZero ? Number(firstNonZero.gstRate) : Number(boeIgstPct) || 18;
+  }, [rows, boeIgstPct]);
+  const resolvedIgstLedgerId = useMemo(
+    () =>
+      pickBestTaxLedgerId({
+        accounts,
+        isSales,
+        isImport: isImportPurchaseMode,
+        isInterState: true,
+        head: "IGST",
+        rate: dominantGstRate,
+      }),
+    [accounts, isSales, isImportPurchaseMode, dominantGstRate]
+  );
+  const resolvedCgstLedgerId = useMemo(
+    () =>
+      pickBestTaxLedgerId({
+        accounts,
+        isSales,
+        isImport: false,
+        isInterState: false,
+        head: "CGST",
+        rate: dominantGstRate,
+      }),
+    [accounts, isSales, dominantGstRate]
+  );
+  const resolvedSgstLedgerId = useMemo(
+    () =>
+      pickBestTaxLedgerId({
+        accounts,
+        isSales,
+        isImport: false,
+        isInterState: false,
+        head: "SGST",
+        rate: dominantGstRate,
+      }),
+    [accounts, isSales, dominantGstRate]
   );
   const [gstTaxLedgerId, setGstTaxLedgerId] = useState("");
   const resolvedGstLedgerId =
     taxLedgers.find((a) => a.id === gstTaxLedgerId)?.id ??
-    taxLedgers.find((a) => a.name.toLowerCase().includes("gst"))?.id ??
+    (isImportPurchaseMode || isInterStateEarly ? resolvedIgstLedgerId : resolvedCgstLedgerId) ??
     taxLedgers[0]?.id ??
     resolvedMainLedgerId;
   const [tdsRate, setTdsRate] = useState("0");
@@ -2285,7 +2404,19 @@ export function SalesInvoiceStudio({
     const cbicFx = activeCurrency.isSecondary ? (Number(boeCbicRate) || fxRate) : 1;
     const fobInr = Number((itemsSubtotal * fxRate).toFixed(2));
     const freightInsInr = Number((Number(boeFreightInsInr) || 0).toFixed(2));
-    const assessableValueInr = Number((itemsSubtotal * cbicFx + freightInsInr).toFixed(2));
+    const rowCustomAssessableSum = Number(
+      rowDetails
+        .reduce(
+          (s, r) =>
+            s + (r.useCustomTaxable && Number(r.customTaxableValue) > 0 ? Number(r.customTaxableValue) : 0),
+          0
+        )
+        .toFixed(2)
+    );
+    const assessableValueInr =
+      isForeignImportNoGst && rowCustomAssessableSum > 0
+        ? rowCustomAssessableSum
+        : Number((itemsSubtotal * cbicFx + freightInsInr).toFixed(2));
     const bcdAmt =
       boeBcdInr.trim() !== "" && Number(boeBcdInr) >= 0
         ? Number(boeBcdInr)
@@ -2297,11 +2428,27 @@ export function SalesInvoiceStudio({
     const caidcAmt = Number(boeCaidcInr) || 0;
     const fineAmt = Number(boeFineInr) || 0;
     const as2NonCreditableDuty = Number((bcdAmt + swsAmt + caidcAmt).toFixed(2));
-    const igstCustomsBase = Number((assessableValueInr + as2NonCreditableDuty).toFixed(2));
+    // Avoid double-adding BCD+SWS when rowCustomAssessableSum already holds Sec 3(7) Taxable Value (AV+BCD+SWS)
+    const rowAlreadyIncludesDuty =
+      isForeignImportNoGst &&
+      rowDetails.some(
+        (r) =>
+          r.useCustomTaxable &&
+          Number(r.customTaxableValue) > 0 &&
+          (Number(r.boeBcdAmt) || 0) + (Number(r.boeSwsAmt) || 0) > 0
+      );
+    const igstCustomsBase = rowAlreadyIncludesDuty
+      ? assessableValueInr
+      : Number((assessableValueInr + as2NonCreditableDuty).toFixed(2));
+    const rowBoeIgstSum = Number(
+      rowDetails.reduce((s, r) => s + (Number(r.boeIgstAmt) || 0), 0).toFixed(2)
+    );
     const boeIgstItcAmt =
       boeExplicitIgstInr.trim() !== "" && Number(boeExplicitIgstInr) >= 0
         ? Number(boeExplicitIgstInr)
-        : Number(((igstCustomsBase * (Number(boeIgstPct) || 0)) / 100).toFixed(2));
+        : rowBoeIgstSum > 0
+          ? rowBoeIgstSum
+          : Number(((igstCustomsBase * (Number(boeIgstPct) || 0)) / 100).toFixed(2));
     const as2LandedCost = Number((fobInr + freightInsInr + as2NonCreditableDuty).toFixed(2));
     const totalCustomsChallan = Number((as2NonCreditableDuty + boeIgstItcAmt + fineAmt).toFixed(2));
     const customDutyTotal = (boeDutySeparateMode || applyAs2BoeLoading) && !isSales ? totalCustomsChallan : perRowCustomDuty;
@@ -2814,6 +2961,22 @@ export function SalesInvoiceStudio({
       setShowBoeCalculator(false);
     } else if (isSales && selectedSeriesId === "export_sez" && effectiveReg !== "SEZ") {
       setSelectedSeriesId("tax_inv");
+    }
+    if (effectiveReg !== "SEZ" && !alteringVoucher) {
+      setBoeDutySeparateMode(false);
+      setApplyAs2BoeLoading(false);
+      setBoeNumber("");
+      setBoeBcdInr("");
+      setBoeSwsInr("");
+      setBoeCaidcInr("");
+      setBoeFineInr("");
+      setBoeExplicitIgstInr("");
+      setBoeChallanNo("");
+      setActiveCurrencyCode(primaryCurrency.code);
+      setInvoiceExchangeRate("1");
+      setManualFxOverride(false);
+      setAs11RateMeta(null);
+      setGstTaxLedgerId("");
     }
 
     if (effectiveReg === "SEZ") {
@@ -3450,26 +3613,36 @@ export function SalesInvoiceStudio({
     }
   }
 
-  async function postFilesToByos(voucherId: string, overrideFiles?: File[]) {
-    if (!currentEntity) return;
+  async function postFilesToByos(voucherId: string, overrideFiles?: File[]): Promise<{ savedCount: number; names: string[] }> {
+    if (!currentEntity) return { savedCount: 0, names: [] };
     const combinedFiles: File[] = [
       ...(uploadFiles ? Array.from(uploadFiles) : []),
       ...(overrideFiles ?? containerStagedFiles),
     ];
-    if (combinedFiles.length > 0 && (overrideFiles?.length || attachDestination !== "SHARE_URL")) {
+    // Deduplicate by name+size so scanning & manual selection never uploads the same PDF twice
+    const seenKeys = new Set<string>();
+    const uniqueFiles = combinedFiles.filter((f) => {
+      const k = `${f.name}|${f.size}`;
+      if (seenKeys.has(k)) return false;
+      seenKeys.add(k);
+      return true;
+    });
+    if (uniqueFiles.length > 0 && (overrideFiles?.length || attachDestination !== "SHARE_URL")) {
       const fd = new FormData();
       fd.set("tenantId", tenantId);
       fd.set("entityId", currentEntity.id);
       fd.set("voucherId", voucherId);
       fd.set("provider", attachDestination === "SHARE_URL" ? "VPS_SERVER" : attachDestination);
-      combinedFiles.forEach((f) => fd.append("files", f));
+      uniqueFiles.forEach((f) => fd.append("files", f));
       const res = await fetch("/api/byos/attach", { method: "POST", body: fd });
       if (!res.ok) {
         const err = await res.json().catch(() => ({}));
         onError(typeof err.error === "string" ? err.error : "Attachment upload failed");
+        return { savedCount: 0, names: [] };
       } else {
         setUploadFiles(null);
         setContainerStagedFiles([]);
+        return { savedCount: uniqueFiles.length, names: uniqueFiles.map((f) => f.name) };
       }
     } else if (shareDocName && shareDocUrl) {
       await fetch("/api/byos/attach", {
@@ -3489,9 +3662,12 @@ export function SalesInvoiceStudio({
           ],
         }),
       });
+      const label = shareDocName;
       setShareDocName("");
       setShareDocUrl("");
+      return { savedCount: 1, names: [label] };
     }
+    return { savedCount: 0, names: [] };
   }
 
   async function handlePostStockJournal() {
@@ -3778,23 +3954,55 @@ export function SalesInvoiceStudio({
         if (isSeparateTallyImport) {
           const boeLabel = boeNumber.trim() ? ` (BOE ${boeNumber.trim()}${boeChallanNo ? ` | Challan ${boeChallanNo}` : ""})` : "";
           const slabMap = new Map<number, number>();
-          for (const r of computed.rowDetails) {
-            const pct = Number(r.gstPct) || 18;
-            const share = computed.itemsSubtotal > 0 ? r.txValue / computed.itemsSubtotal : 0;
-            if (share > 0 && computed.boeIgstItcAmt > 0) {
-              slabMap.set(pct, Number(((slabMap.get(pct) || 0) + computed.boeIgstItcAmt * share).toFixed(2)));
+          const hasExactRowBoeIgst = computed.rowDetails.some((r) => Number(r.boeIgstAmt || 0) > 0);
+          if (hasExactRowBoeIgst) {
+            for (const r of computed.rowDetails) {
+              const ig = Number(r.boeIgstAmt || 0);
+              if (ig <= 0) continue;
+              const pct = Number(r.gstPct) || 18;
+              slabMap.set(pct, Number(((slabMap.get(pct) || 0) + ig).toFixed(2)));
+            }
+          } else {
+            const hasCustomBase = computed.rowDetails.some((r) => r.useCustomTaxable && Number(r.customTaxableValue) > 0);
+            for (const r of computed.rowDetails) {
+              const pct = Number(r.gstPct) || 18;
+              const share = computed.itemsSubtotal > 0 ? r.txValue / computed.itemsSubtotal : 0;
+              const rowWeight = hasCustomBase
+                ? ((r.taxableValueInr + (Number(r.boeBcdAmt) || 0) + (Number(r.boeSwsAmt) || 0)) * pct) / 100
+                : computed.boeIgstItcAmt * share;
+              if (rowWeight > 0 && computed.boeIgstItcAmt > 0) {
+                slabMap.set(pct, Number(((slabMap.get(pct) || 0) + rowWeight).toFixed(2)));
+              }
             }
           }
+          // Scale/reconcile slab amounts to exact BOE IGST total when user/PDF supplied header total
+          const igstSlabsRaw = Array.from(slabMap.entries()).map(([gstRate, igstAmount]) => ({ gstRate, igstAmount }));
+          const rawSlabSum = igstSlabsRaw.reduce((s, x) => s + x.igstAmount, 0);
           const igstSlabs =
-            slabMap.size > 0
-              ? Array.from(slabMap.entries()).map(([gstRate, igstAmount]) => ({ gstRate, igstAmount }))
+            igstSlabsRaw.length > 0 && computed.boeIgstItcAmt > 0
+              ? Math.abs(computed.boeIgstItcAmt - rawSlabSum) <= 1.0
+                ? (() => {
+                    const adj = igstSlabsRaw.map((x) => ({ ...x }));
+                    let maxIdx = 0;
+                    for (let k = 1; k < adj.length; k++) {
+                      if (adj[k].igstAmount > adj[maxIdx].igstAmount) maxIdx = k;
+                    }
+                    adj[maxIdx].igstAmount = Number(
+                      (adj[maxIdx].igstAmount + (computed.boeIgstItcAmt - rawSlabSum)).toFixed(2)
+                    );
+                    return adj;
+                  })()
+                : igstSlabsRaw.map((x) => ({
+                    gstRate: x.gstRate,
+                    igstAmount: Number(((x.igstAmount / Math.max(0.01, rawSlabSum)) * computed.boeIgstItcAmt).toFixed(2)),
+                  }))
               : computed.boeIgstItcAmt > 0
                 ? [{ gstRate: Number(boeIgstPct) || 18, igstAmount: computed.boeIgstItcAmt }]
                 : [];
           const { dutyLines } = buildTallyXmlCustomsDutyLegs({
             accounts,
             fallbackMainId: resolvedMainLedgerId,
-            fallbackGstId: resolvedGstLedgerId,
+            fallbackGstId: resolvedIgstLedgerId || resolvedGstLedgerId,
             fallbackDutyId: resolvedCustomDutyLedgerId,
             bcdAmt: computed.bcdAmt,
             swsAmt: computed.swsAmt,
@@ -3805,17 +4013,61 @@ export function SalesInvoiceStudio({
           });
           lines.push(...dutyLines);
         } else {
-          const gstTotalBase = Number((computed.invoiceGstTotal * fx).toFixed(2));
-          if (gstTotalBase > 0) {
+          const igstBaseAmt = Number((computed.igstTotal * fx).toFixed(2));
+          const cgstBaseAmt = Number((computed.cgstTotal * fx).toFixed(2));
+          const sgstBaseAmt = Number((computed.sgstTotal * fx).toFixed(2));
+          const cessBaseAmt = Number((computed.cessTotal * fx).toFixed(2));
+          const gstLabelPrefix = isSales ? "Output" : "Input";
+          if (isInterState || isImportPurchaseMode) {
+            const totalInterGst = Number((igstBaseAmt + cgstBaseAmt + sgstBaseAmt).toFixed(2));
+            if (totalInterGst > 0) {
+              lines.push({
+                accountId: resolvedIgstLedgerId || resolvedGstLedgerId,
+                debit: isSales ? 0 : totalInterGst,
+                credit: isSales ? totalInterGst : 0,
+                hsnCode: "",
+                gstRate: dominantGstRate,
+                isRcm: false,
+                itemDescription: `${gstLabelPrefix} IGST`,
+                description: `${gstLabelPrefix} GST (IGST${isImportPurchaseMode ? " - Import Credit" : ""})`,
+              });
+            }
+          } else {
+            if (cgstBaseAmt > 0) {
+              lines.push({
+                accountId: resolvedCgstLedgerId || resolvedGstLedgerId,
+                debit: isSales ? 0 : cgstBaseAmt,
+                credit: isSales ? cgstBaseAmt : 0,
+                hsnCode: "",
+                gstRate: Number((dominantGstRate / 2).toFixed(2)),
+                isRcm: false,
+                itemDescription: `${gstLabelPrefix} CGST`,
+                description: `${gstLabelPrefix} CGST (Intra-State${!isSales ? " Credit" : ""})`,
+              });
+            }
+            if (sgstBaseAmt > 0) {
+              lines.push({
+                accountId: resolvedSgstLedgerId || resolvedGstLedgerId,
+                debit: isSales ? 0 : sgstBaseAmt,
+                credit: isSales ? sgstBaseAmt : 0,
+                hsnCode: "",
+                gstRate: Number((dominantGstRate / 2).toFixed(2)),
+                isRcm: false,
+                itemDescription: `${gstLabelPrefix} SGST`,
+                description: `${gstLabelPrefix} SGST (Intra-State${!isSales ? " Credit" : ""})`,
+              });
+            }
+          }
+          if (cessBaseAmt > 0) {
             lines.push({
               accountId: resolvedGstLedgerId,
-              debit: isSales ? 0 : gstTotalBase,
-              credit: isSales ? gstTotalBase : 0,
+              debit: isSales ? 0 : cessBaseAmt,
+              credit: isSales ? cessBaseAmt : 0,
               hsnCode: "",
               gstRate: 0,
               isRcm: false,
-              itemDescription: isInterState ? "IGST" : "CGST + SGST",
-              description: `${isSales ? "Output" : "Input"} GST (${isInterState ? "IGST" : "CGST+SGST"})`,
+              itemDescription: `${gstLabelPrefix} Cess`,
+              description: `${gstLabelPrefix} GST Cess`,
             });
           }
 
@@ -3865,6 +4117,14 @@ export function SalesInvoiceStudio({
       );
 
       const isAlter = Boolean(alteringVoucher);
+      const isServiceJvPost = !isSales && serviceJvMode;
+      const effectiveVoucherType = isServiceJvPost ? "JOURNAL" : voucherType;
+      const effectiveVoucherSubType = isServiceJvPost ? "Service Bill JV" : activeSeries.name;
+      const effectiveVoucherPrefix = isServiceJvPost ? "SJV" : activeSeries.prefix;
+      const effectiveVoucherNo =
+        isServiceJvPost && customVoucherNo.trim().startsWith(activeSeries.prefix)
+          ? undefined
+          : customVoucherNo.trim() || undefined;
       const res = await fetch("/api/accounting/vouchers", {
         method: isAlter ? "PATCH" : "POST",
         headers: { "Content-Type": "application/json" },
@@ -3872,9 +4132,10 @@ export function SalesInvoiceStudio({
           ...(isAlter
             ? { voucherId: alteringVoucher!.id }
             : {
-                voucherType,
-                voucherPrefix: activeSeries.prefix,
-                voucherNumber: customVoucherNo.trim() || undefined,
+                voucherType: effectiveVoucherType,
+                voucherSubType: effectiveVoucherSubType,
+                voucherPrefix: effectiveVoucherPrefix,
+                voucherNumber: effectiveVoucherNo,
                 generateEwayBill: false,
               }),
           tenantId,
@@ -3885,12 +4146,13 @@ export function SalesInvoiceStudio({
           supplierInvoiceDate: !isSales ? supplierInvoiceDate || postingDate : "",
           paymentTermsDays: paymentTermsDays.trim() && Number(paymentTermsDays) > 0 ? Number(paymentTermsDays) : 0,
           dueDate: resolvedDueDate,
-          narration:
+          narration: (
             (narration ||
-              `${activeSeries.name}${!isSales && supplierInvoiceNo.trim() ? ` | Party Bill: ${supplierInvoiceNo.trim()}` : ""}${!isSales && isImportExportContext && boeNumber ? ` | BOE: ${boeNumber} (${boePortCode})` : ""}${isSales && isImportExportContext && shippingBillNo ? ` | SB: ${shippingBillNo} (${exportTaxMode})` : ""}${referenceNo ? ` | Ref: ${referenceNo}` : ""} — ${computed.rowDetails
+              `${isServiceJvPost ? "Service Bill JV" : activeSeries.name}${!isSales && supplierInvoiceNo.trim() ? ` | Party Bill: ${supplierInvoiceNo.trim()}` : ""}${!isSales && isImportExportContext && boeNumber ? ` | BOE: ${boeNumber} (${boePortCode})` : ""}${isSales && isImportExportContext && shippingBillNo ? ` | SB: ${shippingBillNo} (${exportTaxMode})` : ""}${referenceNo ? ` | Ref: ${referenceNo}` : ""} — ${computed.rowDetails
                 .map((r) => r.description)
                 .filter(Boolean)
-                .join(", ")}`) + fxNote,
+                .join(", ")}`) + fxNote
+          ).slice(0, 7800),
           partyName: partyName || "Cash / Walk-in Customer",
           partyGstin: isGstActive ? partyGstin : "",
           partyPan,
@@ -3903,8 +4165,10 @@ export function SalesInvoiceStudio({
           tdsSection,
           isImport: Boolean(!isSales && (isImportExportContext || activeSeries.id === "pur_import" || Boolean(boeNumber.trim()))),
           billOfEntryNo: !isSales && isImportExportContext ? boeNumber.trim() : "",
+          billOfEntryDate: !isSales && isImportExportContext ? postingDate : "",
           portCode: isImportExportContext ? boePortCode.trim().toUpperCase() : "",
           billOfLadingNo: isSales && isImportExportContext ? shippingBillNo.trim() : "",
+          importArchiveId: importArchiveId || undefined,
           countryOfResidence: isSales && (activeSeries.id === "export_sez" || isImportExportContext) ? "Overseas" : "India",
           gstRegistrationType:
             isSales && (activeSeries.id === "export_sez" || isImportExportContext)
@@ -3921,16 +4185,20 @@ export function SalesInvoiceStudio({
                 : "EXPWOP"
               : !isSales && isImportExportContext
                 ? "IMPG"
-                : "",
+                : isServiceJvPost && isGstActive && partyGstin
+                  ? "B2B"
+                  : "",
           assessableValue:
             !isSales && isImportExportContext
-              ? Number(computed.as2LandedCost.toFixed(2))
+              ? Number((applyAs2BoeLoading ? computed.as2LandedCost : computed.assessableValueInr).toFixed(2))
               : Number((computed.goodsTaxableTotal * fx).toFixed(2)),
           currencyCode: activeCurrency.code,
           exchangeRate: fx,
           forexAmount: activeCurrency.isSecondary ? computed.grandTotal : 0,
           isRcm: computed.rcmGstTotal > 0,
-          inventoryLines: computed.rowDetails
+          inventoryLines: isServiceJvPost
+            ? []
+            : computed.rowDetails
             .filter((r) => Boolean(r.description?.trim()) && r.qtyNum > 0)
             .map((r) => {
               const matchedItem =
@@ -3975,10 +4243,16 @@ export function SalesInvoiceStudio({
         }),
       });
       const json = await res.json();
-      if (!res.ok) throw new Error(json.error ?? "Failed to save invoice");
+      if (!res.ok) throw new Error(formatApiError(json.error, "Failed to save invoice"));
 
       const createdVoucher = json.voucher as { id: string; voucher_number: string };
-      await postFilesToByos(createdVoucher.id);
+      const attachedMeta = await postFilesToByos(createdVoucher.id);
+      if (attachedMeta.savedCount > 0) {
+        setScanDocResult(null);
+        onStatus(
+          `Saved ${createdVoucher.voucher_number} + mapped ${attachedMeta.savedCount} bill file(s) (${attachedMeta.names.join(", ")}) to voucher ✓`
+        );
+      }
 
       if (isAlter) onCancelAlter?.();
       if (resetAfter) {
@@ -4013,25 +4287,42 @@ export function SalesInvoiceStudio({
         setBoeExplicitIgstInr("");
         setBoeChallanNo("");
         setContainerStagedFiles([]);
-        onStatus(`Saved ${createdVoucher.voucher_number}! Next continuous voucher: ${nextNo}`);
+        setServiceJvMode(false);
+        setServiceDetectionReason("");
+        const mappedSuffix =
+          attachedMeta.savedCount > 0
+            ? ` + PDF mapped (${attachedMeta.names.join(", ")}) ✓`
+            : "";
+        const vchLabel = isServiceJvPost ? "Service JV" : "Voucher";
+        onStatus(`Saved ${vchLabel} ${createdVoucher.voucher_number}${mappedSuffix}! Next: ${nextNo}`);
         dispatch(setRecentSavedIds({ voucherId: createdVoucher.id }));
         dispatch(
           notifySaveSuccess({
             kind: "VOUCHER",
             title: `${createdVoucher.voucher_number} Saved Successfully ✓`,
-            subtitle: `Next ready voucher: ${nextNo}`,
+            subtitle: `${isServiceJvPost ? "Service Bill JV (No stock impact) • " : ""}${
+              attachedMeta.savedCount > 0 ? `Mapped ${attachedMeta.names.join(", ")} • ` : ""
+            }Next ready: ${nextNo}`,
             nextStepLabel: "Ready for Next Entry",
           })
         );
       } else {
         setSavedInvoice({ id: createdVoucher.id, voucher_number: createdVoucher.voucher_number });
-        onStatus(`Saved ${createdVoucher.voucher_number} (₹${formatInr(computed.grandTotal)})!`);
+        const mappedSuffix =
+          attachedMeta.savedCount > 0
+            ? ` + PDF mapped (${attachedMeta.names.join(", ")}) ✓`
+            : "";
+        onStatus(
+          `Saved ${isServiceJvPost ? "Service JV " : ""}${createdVoucher.voucher_number} (₹${formatInr(computed.grandTotal)})${mappedSuffix}!`
+        );
         dispatch(setRecentSavedIds({ voucherId: createdVoucher.id }));
         dispatch(
           notifySaveSuccess({
             kind: "VOUCHER",
             title: `${createdVoucher.voucher_number} Saved Successfully ✓`,
-            subtitle: `${partyName || "Walk-in Party"} • Total: ${activeCurrency.symbol}${formatInr(computed.grandTotal)}`,
+            subtitle: `${isServiceJvPost ? "Service Bill JV (No stock impact) • " : ""}${partyName || "Walk-in Party"} • Total: ${activeCurrency.symbol}${formatInr(computed.grandTotal)}${
+              attachedMeta.savedCount > 0 ? ` • PDF: ${attachedMeta.names.join(", ")}` : ""
+            }`,
             nextStepLabel: "Print PDF or Create E-Way Bill",
           })
         );
@@ -4095,7 +4386,7 @@ export function SalesInvoiceStudio({
       fd.set("file", file);
       const res = await fetch("/api/accounting/sheet-import", { method: "POST", body: fd });
       const json = await res.json();
-      if (!res.ok) throw new Error(json.error || "Failed to parse sheet");
+      if (!res.ok) throw new Error(formatApiError(json.error, "Failed to parse sheet"));
       setSheetFileName(file.name);
       setSheetMetaNames(json.detectedSheetNames || []);
       setSheetDrafts(json.drafts || []);
@@ -4122,7 +4413,7 @@ export function SalesInvoiceStudio({
         body: JSON.stringify({ text: sheetPasteText, fileName: "pasted-sheet.csv" }),
       });
       const json = await res.json();
-      if (!res.ok) throw new Error(json.error || "Parse error");
+      if (!res.ok) throw new Error(formatApiError(json.error, "Parse error"));
       setSheetFileName("Pasted Excel / CSV / JSON");
       setSheetMetaNames([]);
       setSheetDrafts(json.drafts || []);
@@ -4146,10 +4437,25 @@ export function SalesInvoiceStudio({
       files.forEach((f) => fd.append("files", f));
       const res = await fetch("/api/accounting/container-import", { method: "POST", body: fd });
       const json = await res.json();
-      if (!res.ok) throw new Error(json.error || "Container PDF bundle parse failed");
+      if (!res.ok) throw new Error(formatApiError(json.error, "Container PDF bundle parse failed"));
 
       const parsedDraft = json.draft as ContainerBundleDraft;
       const mappings = (json.itemMappings || []) as SemanticItemMappingResult[];
+      const autoEnt =
+        (json.matchedEntity as { id?: string; name?: string; gstin?: string | null; reason?: string } | null) || null;
+      const localEntHit = !autoEnt?.id
+        ? matchEntityByDocument({
+            entities,
+            gstin: parsedDraft.consigneeGstin,
+            name: parsedDraft.consigneeName,
+          })
+        : null;
+      const targetEntityId = autoEnt?.id || localEntHit?.entity.id || "";
+      const targetEntityName = autoEnt?.name || localEntHit?.entity.name || "";
+      const targetEntityReason = autoEnt?.reason || localEntHit?.label || "";
+      if (targetEntityId && targetEntityId !== currentEntity?.id) {
+        onSelectEntityId?.(targetEntityId);
+      }
       setSheetFileName(`${files.length} Container Doc(s): ${parsedDraft.invoiceNo || parsedDraft.boeOrShippingBillNo || files[0].name}`);
       setSheetMetaNames([]);
       setSheetDrafts(parsedDraft ? [parsedDraft] : []);
@@ -4167,8 +4473,10 @@ export function SalesInvoiceStudio({
       });
       setContainerMappingChoices(initChoices);
       setContainerStagedFiles(files);
+      setImportArchiveId(typeof json.archiveId === "string" ? json.archiveId : null);
+      setLastImportVectorMeta(json.archiveVectorInfo || null);
       onStatus(
-        `Extracted ${parsedDraft.lines.length} items from ${files.length} container doc(s) (${parsedDraft.currencyCode} ${parsedDraft.totalForex.toFixed(2)} @ ₹${parsedDraft.exchangeRate}) & matched against Master Catalog ✓`
+        `${targetEntityName ? `Auto-Selected Company: ${targetEntityName} (${targetEntityReason}) • ` : ""}Extracted ${parsedDraft.lines.length} items from ${files.length} container doc(s) (${parsedDraft.currencyCode} ${parsedDraft.totalForex.toFixed(2)} @ ₹${parsedDraft.exchangeRate})${json.archiveVectorInfo ? ` • Saved JSON Vector (${json.archiveVectorInfo.model}, ${json.archiveVectorInfo.dims}d)` : ""} ✓`
       );
     } catch (err) {
       onError(err instanceof Error ? err.message : "Container PDF bundle upload error");
@@ -4246,6 +4554,14 @@ export function SalesInvoiceStudio({
       stagedFiles?: File[];
     }
   ) {
+    const autoEntHit = matchEntityByDocument({
+      entities,
+      gstin: d.consigneeGstin,
+      name: d.consigneeName,
+    });
+    if (autoEntHit && autoEntHit.entity.id !== currentEntity?.id) {
+      onSelectEntityId?.(autoEntHit.entity.id);
+    }
     if (d.voucherType === "SALES" && !isSales) onSwitchVoucherType("SALES");
     if (d.voucherType === "PURCHASE" && isSales) onSwitchVoucherType("PURCHASE");
     setEnableImportExport(true);
@@ -4355,40 +4671,83 @@ export function SalesInvoiceStudio({
 
     const mappedLines = resolveMappedDraftLines(d, override?.autoMap, override?.choices);
     void persistConfirmedContainerAliases(matchedParty?.name || supNorm);
+    // Reset any stale manual GST ledger choice so Purchase strictly selects Input IGST Credit Ledger
+    setGstTaxLedgerId("");
+    // Keep exact forex invoice cents on Import BOE (never auto-round $15,198.09 to $15,198.00)
+    if (cur !== primaryCurrency.code) {
+      setAutoRoundOff(false);
+      setManualRoundOff("0");
+    }
 
     setRows(
-      mappedLines.map((l, idx) => ({
-        id: `sheet_row_${idx}_${l.itemName.slice(0, 8).replace(/[^A-Za-z0-9]/g, "")}`,
-        description: l.chosenName,
-        showExtraDesc: Boolean(l.rawSupplierDesc),
-        extraDescription: l.rawSupplierDesc,
-        godown: l.godownName || "Main Location",
-        godowns: [{ id: `sh_gd_${idx}`, godown: l.godownName || "Main Location", qty: String(l.qty), rate: String(cur === primaryCurrency.code ? l.rateInr : l.rateForex), unit: l.unit }],
-        hsnCode: l.hsnCode || "8471",
-        hsnDescription: "",
-        supplyType: "Goods",
-        taxabilityType: d.entryMode === "EXPORT_WOPAY" ? "Exempt" : "Taxable",
-        natureOfTransaction: d.voucherType === "PURCHASE" ? "System Inferred" : "Exports - Zero-Rated",
-        salesLedgerId: (accounts.find((a) => /IMPORT\s*PURCHASE/i.test(a.name))?.id) || resolvedMainLedgerId,
-        taxLedgerId: "",
-        qty: String(l.qty),
-        unit: l.unit || "PCS",
-        unitLocked: false,
-        altQty: l.altQty > 0 ? String(l.altQty) : "",
-        altUnit: l.altUnit || "",
-        rateUnitCode: l.rateUnitCode || l.unit || "PCS",
-        altManualOverride: l.altQty > 0,
-        altSourceLabel: "Container PDF",
-        extraUnitValues: l.altUnit && l.altQty > 0 ? { [l.altUnit]: String(l.altQty) } : {},
-        rate: String(cur === primaryCurrency.code ? l.rateInr : l.rateForex),
-        discountPct: "0",
-        useCustomTaxable: false,
-        customTaxableValue: "",
-        gstRate: String(d.entryMode === "EXPORT_WOPAY" ? 0 : l.gstRate || 18),
-        cessRate: "0",
-        customDutyRate: String(l.customDutyPct || 0),
-        isRcm: false,
-      }))
+      mappedLines.map((l, idx) => {
+        const lineAssessInr = Number(l.assessableValueInr || 0);
+        const lineDutiesInr = Number(
+          (
+            (l.bcdAmountInr || 0) +
+            (l.swsAmountInr || 0) +
+            (l.caidcAmountInr || 0) +
+            (l.otherCustomDutyInr || 0)
+          ).toFixed(2)
+        );
+        // Under Sec 3(7) Customs Tariff Act & TallyPrime Import XML:
+        // GST Taxable Value = BOE Assessable Value + BCD + SWS (+ CAIDC/other customs duty),
+        // so Taxable Value * GST Rate = exact BOE IGST per item!
+        const lineGstTaxableInr = Number((lineAssessInr + lineDutiesInr).toFixed(2));
+        const lineBasicInr = Number(l.basicAmountInr || 0);
+        const hasSeparateBoeAssess =
+          d.voucherType === "PURCHASE" &&
+          lineGstTaxableInr > 0 &&
+          (Math.abs(lineGstTaxableInr - lineBasicInr) > 0.01 || Boolean(d.boeOrShippingBillNo));
+        const rowGstRate = d.entryMode === "EXPORT_WOPAY" ? 0 : l.gstRate || 18;
+        const autoRowTaxLedgerId =
+          d.voucherType === "PURCHASE"
+            ? pickBestTaxLedgerId({
+                accounts,
+                isSales: false,
+                isImport: true,
+                isInterState: true,
+                head: "IGST",
+                rate: rowGstRate,
+              })
+            : "";
+        return {
+          id: `sheet_row_${idx}_${l.itemName.slice(0, 8).replace(/[^A-Za-z0-9]/g, "")}`,
+          description: l.chosenName,
+          showExtraDesc: Boolean(l.rawSupplierDesc),
+          extraDescription: l.rawSupplierDesc,
+          godown: l.godownName || "Main Location",
+          godowns: [{ id: `sh_gd_${idx}`, godown: l.godownName || "Main Location", qty: String(l.qty), rate: String(cur === primaryCurrency.code ? l.rateInr : l.rateForex), unit: l.unit }],
+          hsnCode: l.hsnCode || "8471",
+          hsnDescription: "",
+          supplyType: "Goods",
+          taxabilityType: d.entryMode === "EXPORT_WOPAY" ? "Exempt" : "Taxable",
+          natureOfTransaction: d.voucherType === "PURCHASE" ? "Imports - Taxable" : "Exports - Zero-Rated",
+          salesLedgerId: (accounts.find((a) => /IMPORT\s*PURCHASE/i.test(a.name))?.id) || resolvedMainLedgerId,
+          taxLedgerId: autoRowTaxLedgerId,
+          qty: String(l.qty),
+          unit: l.unit || "PCS",
+          unitLocked: false,
+          altQty: l.altQty > 0 ? String(l.altQty) : "",
+          altUnit: l.altUnit || "",
+          rateUnitCode: l.rateUnitCode || l.unit || "PCS",
+          altManualOverride: l.altQty > 0,
+          altSourceLabel: "Container PDF",
+          extraUnitValues: l.altUnit && l.altQty > 0 ? { [l.altUnit]: String(l.altQty) } : {},
+          rate: String(cur === primaryCurrency.code ? l.rateInr : l.rateForex),
+          discountPct: "0",
+          useCustomTaxable: hasSeparateBoeAssess,
+          customTaxableValue: hasSeparateBoeAssess ? String(lineGstTaxableInr) : "",
+          gstRate: String(rowGstRate),
+          cessRate: "0",
+          customDutyRate: String(l.customDutyPct || 0),
+          boeBcdAmt: Number(l.bcdAmountInr || 0),
+          boeSwsAmt: Number(l.swsAmountInr || 0),
+          boeCaidcAmt: Number((l.caidcAmountInr || 0) + (l.otherCustomDutyInr || 0)),
+          boeIgstAmt: Number(l.gstAmountInr || 0),
+          isRcm: false,
+        };
+      })
     );
 
     const activeFiles = override?.stagedFiles ?? containerStagedFiles;
@@ -4400,7 +4759,7 @@ export function SalesInvoiceStudio({
     }
     setShowSheetImportModal(false);
     onStatus(
-      `Loaded ${mappedLines.length} items (${d.currencyCode} ${d.totalForex.toFixed(2)} @ ₹${ex} = ₹${formatInr(d.totalBasicInr)}) with separate Master Name & BOE/GST Desc + staged ${containerAutoAttach ? activeFiles.length : 0} source doc(s) ✓`
+      `${autoEntHit ? `Company: ${autoEntHit.entity.name} (${autoEntHit.label}) • ` : ""}Loaded ${mappedLines.length} items (${d.currencyCode} ${d.totalForex.toFixed(2)} @ ₹${ex} = ₹${formatInr(d.totalBasicInr)}) with separate Master Name & BOE/GST Desc + staged ${containerAutoAttach ? activeFiles.length : 0} source doc(s) ✓`
     );
   }
 
@@ -4521,7 +4880,17 @@ export function SalesInvoiceStudio({
               ...(igstAmt > 0
                 ? [
                     {
-                      accountId: resolvedGstLedgerId || resolvedMainLedgerId,
+                      accountId:
+                        pickBestTaxLedgerId({
+                          accounts,
+                          isSales: d.voucherType === "SALES",
+                          isImport: d.voucherType === "PURCHASE",
+                          isInterState: true,
+                          head: "IGST",
+                          rate: d.lines[0]?.gstRate || 18,
+                        }) ||
+                        resolvedIgstLedgerId ||
+                        resolvedMainLedgerId,
                       debit: d.voucherType === "PURCHASE" ? igstAmt : 0,
                       credit: d.voucherType === "SALES" ? igstAmt : 0,
                       description: d.voucherType === "PURCHASE" ? "IGST ITC on Import BOE (4A(1))" : "IGST on Export (WPAY)",
@@ -4610,7 +4979,7 @@ export function SalesInvoiceStudio({
           }),
         });
         const j = await res.json();
-        if (!res.ok) throw new Error(j.error || `Failed posting ${d.invoiceNo}`);
+        if (!res.ok) throw new Error(formatApiError(j.error, `Failed posting ${d.invoiceNo}`));
         if (containerAutoAttach && containerStagedFiles.length > 0 && j.voucher?.id) {
           await postFilesToByos(j.voucher.id, containerStagedFiles);
         }
@@ -4652,21 +5021,10 @@ export function SalesInvoiceStudio({
     return null;
   }, [resolvedMainAccObj]);
 
-  const isImportExportContext =
-    enableImportExport ||
-    activeSeries.id === "pur_import" ||
-    activeSeries.id === "export_sez" ||
-    resolvedMainAccName.includes("export") ||
-    resolvedMainAccName.includes("import") ||
-    rows.some(
-      (r) =>
-        r.natureOfTransaction === "Exports - Zero-Rated" ||
-        (primaryGroupAccounts.find((a) => a.id === r.salesLedgerId)?.name || "").toLowerCase().includes("export") ||
-        (primaryGroupAccounts.find((a) => a.id === r.salesLedgerId)?.name || "").toLowerCase().includes("import")
-    );
   const resolvedCustomDutyLedgerId =
-    taxLedgers.find((a) => a.id === customDutyLedgerId)?.id ??
-    taxLedgers.find((a) => a.name.toLowerCase().includes("custom") || a.name.toLowerCase().includes("duty"))?.id ??
+    dutyLedgers.find((a) => a.id === customDutyLedgerId)?.id ??
+    dutyLedgers.find((a) => /duty\s*payable|ice\s*gate\s*custom|custom.*duty/i.test(a.name))?.id ??
+    dutyLedgers[0]?.id ??
     resolvedGstLedgerId;
 
   const parsedTermsDays =
@@ -4726,7 +5084,7 @@ export function SalesInvoiceStudio({
       );
       const json = await res.json();
       if (!res.ok || !json.ok) {
-        if (!options?.silent) onError(json.error ?? "Pin-to-Pin distance calculation failed");
+        if (!options?.silent) onError(formatApiError(json.error, "Pin-to-Pin distance calculation failed"));
         return null;
       }
       setEwbDistanceKm(String(json.distanceKm));
@@ -5055,16 +5413,48 @@ export function SalesInvoiceStudio({
         setNarration((prev) => prev || ext.narrationPreview || "");
       }
 
+      // Automatically stage the uploaded Purchase/Sales Bill PDF/image so saving this voucher stores & maps it!
+      setContainerAutoAttach(true);
+      setContainerStagedFiles((prev) => {
+        const exists = prev.some((pf) => pf.name === file.name && pf.size === file.size);
+        return exists ? prev : [...prev, file];
+      });
+
+      // Auto-detect Service Bill (SAC 99xx or service keywords) -> switch Purchase entry to Service JV (no stock impact)
+      const svcDetect =
+        (json.serviceDetection as {
+          billKind?: "SERVICE_BILL" | "GOODS_BILL";
+          reason?: string;
+          suggestedTds?: { section: string; ratePct: number; label: string } | null;
+        }) ??
+        detectServiceBillFromContent({
+          fileName: file.name,
+          text: `${ext.partyName || ""} ${ext.narrationPreview || ""}`,
+          items: mappedRows.map((r) => ({ description: r.description, hsnCode: r.hsnCode, unit: r.unit })),
+        });
+      const detectedIsService = !isSales && svcDetect.billKind === "SERVICE_BILL";
+      if (!isSales) {
+        setServiceJvMode(detectedIsService);
+        setServiceDetectionReason(detectedIsService ? svcDetect.reason || "Service Bill detected" : "");
+        if (detectedIsService && svcDetect.suggestedTds) {
+          setTdsSection(svcDetect.suggestedTds.section);
+        }
+      }
+
       setScanDocResult({
         fileName: json.fileName || file.name,
         parserMode: json.parserMode || "Scanned",
         detectedFormat: json.detectedFormat || "Auto-Detected",
         visionNote: json.visionNote,
         itemsCount: mappedRows.length,
+        billKind: svcDetect.billKind,
+        serviceReason: svcDetect.reason,
       });
 
-      const titleMsg = `Scanned ${file.name} (${mappedRows.length} items) ✓`;
-      onStatus(`${titleMsg} — Review party/HSN/rates and click Save.`);
+      const titleMsg = detectedIsService
+        ? `Service Bill detected in ${file.name} → Switched to Service JV (No stock) + PDF staged ✓`
+        : `Scanned ${file.name} (${mappedRows.length} items) — PDF staged to auto-save & map on Save ✓`;
+      onStatus(`${titleMsg} Review party/HSN/SAC/rates and click Save.`);
       dispatch(
         notifySaveSuccess({
           kind: "VOUCHER",
@@ -5083,6 +5473,308 @@ export function SalesInvoiceStudio({
   function handleDirectPdfDownload() {
     downloadBeautifulInvoicePdf(buildPdfPayload());
     onStatus("Downloaded beautiful PDF invoice!");
+  }
+
+  function handleDirectXmlDownload() {
+    const validRows = computed.rowDetails.filter((r) => Boolean(r.description?.trim()) && r.qtyNum > 0);
+    if (validRows.length === 0) {
+      onError("Add at least 1 item before downloading Tally XML.");
+      return;
+    }
+    const fx = computed.fxRate;
+    const isImpPur = !isSales && isImportExportContext;
+    const isSepBoe = isImpPur && (boeDutySeparateMode || (!applyAs2BoeLoading && (computed.bcdAmt > 0 || computed.swsAmt > 0 || computed.boeIgstItcAmt > 0)));
+    const accName = (id: string, fallback: string) => accounts.find((a) => a.id === id)?.name || fallback;
+
+    const xmlItems = validRows.map((r) => {
+      const txnInr = Number((r.txValue * fx).toFixed(2));
+      const assessInr =
+        r.useCustomTaxable && Number(r.customTaxableValue) > 0
+          ? Number(Number(r.customTaxableValue).toFixed(2))
+          : txnInr;
+      const itemAccName = accName(
+        r.salesLedgerId || resolvedMainLedgerId,
+        isSales ? "SALES" : isImpPur ? "IMPORT PURCHASE" : "PURCHASE"
+      );
+      return {
+        itemName: r.description.trim(),
+        extraDescription: r.showExtraDesc ? r.extraDescription?.trim() : undefined,
+        hsnCode: r.hsnCode || "",
+        unit: (r.unit || "PCS").toUpperCase(),
+        altUnit: r.altUnit ? r.altUnit.toUpperCase() : undefined,
+        qty: r.qtyNum,
+        altQty: r.altQtyNum || 0,
+        rateForex: r.rateNum,
+        amountForex: activeCurrency.isSecondary ? r.txValue : 0,
+        txnAmountInr: txnInr,
+        assessableValueInr: assessInr,
+        gstRate: r.gstPct || 0,
+        godownName: r.godowns?.[0]?.godown || "Main Location",
+        purchaseOrSalesLedgerName: itemAccName,
+        isTaxable: r.taxabilityType === "Taxable" && r.gstPct > 0,
+        isRcm: Boolean(r.isRcm),
+      };
+    });
+
+    const itemsTxnTotalInr = Number(xmlItems.reduce((s, it) => s + it.txnAmountInr, 0).toFixed(2));
+    const itemsForexTotal = Number(xmlItems.reduce((s, it) => s + Number(it.amountForex || 0), 0).toFixed(4));
+    const partyLabel = partyName.trim() || (isSales ? "Customer" : "Supplier");
+    const ledgerLegs: StudioTallyXmlLedgerLeg[] = [];
+    const missingLedgers: Array<{ name: string; parent: string }> = [];
+    const ensureLedger = (name: string, parent = "Duties & Taxes") => {
+      if (!accounts.some((a) => a.name.trim().toLowerCase() === name.trim().toLowerCase())) {
+        missingLedgers.push({ name, parent });
+      }
+      return name;
+    };
+
+    if (isSepBoe) {
+      // Party Cr = Transactional Value (what we pay the foreign supplier in USD @ FX rate!)
+      ledgerLegs.push({
+        ledgerName: partyLabel,
+        drMinusCr: -itemsTxnTotalInr,
+        forexDrMinusCr: activeCurrency.isSecondary ? -itemsForexTotal : undefined,
+        isPartyLedger: true,
+      });
+
+      const bcdAmt = Number(computed.bcdAmt.toFixed(2));
+      const swsAmt = Number(computed.swsAmt.toFixed(2));
+      const caidcAmt = Number(computed.caidcAmt.toFixed(2));
+      const fineAmt = Number(computed.fineAmt.toFixed(2));
+      if (bcdAmt > 0) ledgerLegs.push({ ledgerName: ensureLedger(accName(accounts.find((a) => /^bcd$/i.test(a.name.trim()))?.id || "", "BCD")), drMinusCr: bcdAmt, isDutyAllocation: true });
+      if (swsAmt > 0) ledgerLegs.push({ ledgerName: ensureLedger(accName(accounts.find((a) => /\bsws\b/i.test(a.name.trim()))?.id || "", "SWS")), drMinusCr: swsAmt, isDutyAllocation: true });
+      if (caidcAmt > 0) ledgerLegs.push({ ledgerName: ensureLedger(accName(accounts.find((a) => /caidc|cus\s*health/i.test(a.name.trim()))?.id || "", "CAIDC")), drMinusCr: caidcAmt, isDutyAllocation: true });
+      if (fineAmt > 0) ledgerLegs.push({ ledgerName: ensureLedger(accName(accounts.find((a) => /^fine$/i.test(a.name.trim()))?.id || "", "FINE")), drMinusCr: fineAmt, isDutyAllocation: true });
+
+      const slabMap = new Map<number, number>();
+      const hasRowIgst = validRows.some((r) => Number(r.boeIgstAmt || 0) > 0);
+      if (hasRowIgst) {
+        for (const r of validRows) {
+          const ig = Number(r.boeIgstAmt || 0);
+          if (ig <= 0) continue;
+          const pct = Number(r.gstPct) || 18;
+          slabMap.set(pct, Number(((slabMap.get(pct) || 0) + ig).toFixed(2)));
+        }
+      } else {
+        for (const r of validRows) {
+          const pct = Number(r.gstPct) || 18;
+          const share = computed.itemsSubtotal > 0 ? r.txValue / computed.itemsSubtotal : 0;
+          if (share > 0 && computed.boeIgstItcAmt > 0) {
+            slabMap.set(pct, Number(((slabMap.get(pct) || 0) + computed.boeIgstItcAmt * share).toFixed(2)));
+          }
+        }
+      }
+      const igstEntries = Array.from(slabMap.entries()).sort((a, b) => b[0] - a[0]);
+      const slabSum = igstEntries.reduce((s, [, a]) => s + a, 0);
+      if (igstEntries.length > 0 && computed.boeIgstItcAmt > 0 && Math.abs(computed.boeIgstItcAmt - slabSum) <= 1.0) {
+        let maxIdx = 0;
+        for (let k = 1; k < igstEntries.length; k++) {
+          if (igstEntries[k][1] > igstEntries[maxIdx][1]) maxIdx = k;
+        }
+        igstEntries[maxIdx] = [igstEntries[maxIdx][0], Number((igstEntries[maxIdx][1] + (computed.boeIgstItcAmt - slabSum)).toFixed(2))];
+      }
+      let igstTotal = 0;
+      for (const [rate, amt] of igstEntries) {
+        if (amt <= 0) continue;
+        igstTotal += amt;
+        const exactMatchId = pickBestTaxLedgerId({ accounts, isSales: false, isImport: true, isInterState: true, head: "IGST", rate });
+        const exactAcc = accounts.find((a) => a.id === exactMatchId);
+        const exactRate = exactAcc ? parseTaxRateFromLedgerName(exactAcc.name) : null;
+        const ledgerName =
+          exactAcc && exactRate !== null && Math.abs(exactRate - rate) < 0.05
+            ? exactAcc.name
+            : ensureLedger(`INPUT IGST ${rate}%`, "Duties & Taxes");
+        ledgerLegs.push({ ledgerName, drMinusCr: amt, gstRate: rate });
+      }
+      const dutySum = Number((bcdAmt + swsAmt + caidcAmt + fineAmt + igstTotal).toFixed(2));
+      const dutyPayableTarget = Math.round(dutySum);
+      const dutyRoundDiff = Number((dutyPayableTarget - dutySum).toFixed(2));
+      if (Math.abs(dutyRoundDiff) > 0.005) {
+        const rndName = accName(accounts.find((a) => /^round\s*off$/i.test(a.name.trim()))?.id || "", "ROUND OFF");
+        ledgerLegs.push({ ledgerName: ensureLedger(rndName, "Indirect Expenses"), drMinusCr: dutyRoundDiff });
+      }
+      if (dutyPayableTarget > 0) {
+        const dpName = accName(accounts.find((a) => /duty\s*payable/i.test(a.name.trim()))?.id || "", "DUTY  PAYABLE");
+        ledgerLegs.push({ ledgerName: ensureLedger(dpName, "Duties & Taxes"), drMinusCr: -dutyPayableTarget });
+      }
+    } else {
+      const igstAmt = Number((computed.igstTotal * fx).toFixed(2));
+      const cgstAmt = Number((computed.cgstTotal * fx).toFixed(2));
+      const sgstAmt = Number((computed.sgstTotal * fx).toFixed(2));
+      const addNet = Number((computed.additionalChargesNet * fx).toFixed(2));
+      const gstNet = isInterState ? igstAmt : Number((cgstAmt + sgstAmt).toFixed(2));
+      const rawGrand = Number((itemsTxnTotalInr + addNet + gstNet).toFixed(2));
+      const partyGrand = autoRoundOff ? Math.round(rawGrand) : rawGrand;
+      const roundDiff = Number((partyGrand - rawGrand).toFixed(2));
+
+      ledgerLegs.push({
+        ledgerName: partyLabel,
+        drMinusCr: isSales ? partyGrand : -partyGrand,
+        forexDrMinusCr: activeCurrency.isSecondary
+          ? isSales
+            ? computed.grandTotal
+            : -computed.grandTotal
+          : undefined,
+        isPartyLedger: true,
+      });
+      if (isInterState && igstAmt > 0) {
+        const lName = accName(resolvedIgstLedgerId || resolvedGstLedgerId, isSales ? `OUTPUT IGST ${dominantGstRate}%` : `INPUT IGST ${dominantGstRate}%`);
+        ledgerLegs.push({ ledgerName: lName, drMinusCr: isSales ? -igstAmt : igstAmt, gstRate: dominantGstRate });
+      } else {
+        if (cgstAmt > 0) {
+          const lName = accName(resolvedCgstLedgerId || resolvedGstLedgerId, isSales ? `OUTPUT CGST ${dominantGstRate / 2}%` : `INPUT CGST ${dominantGstRate / 2}%`);
+          ledgerLegs.push({ ledgerName: lName, drMinusCr: isSales ? -cgstAmt : cgstAmt, gstRate: dominantGstRate / 2 });
+        }
+        if (sgstAmt > 0) {
+          const lName = accName(resolvedSgstLedgerId || resolvedGstLedgerId, isSales ? `OUTPUT SGST ${dominantGstRate / 2}%` : `INPUT SGST ${dominantGstRate / 2}%`);
+          ledgerLegs.push({ ledgerName: lName, drMinusCr: isSales ? -sgstAmt : sgstAmt, gstRate: dominantGstRate / 2 });
+        }
+      }
+      if (Math.abs(roundDiff) > 0.005) {
+        const rndName = accName(accounts.find((a) => /^round\s*off$/i.test(a.name.trim()))?.id || "", "ROUND OFF");
+        ledgerLegs.push({ ledgerName: ensureLedger(rndName, "Indirect Expenses"), drMinusCr: isSales ? -roundDiff : roundDiff });
+      }
+    }
+
+    const vNo = savedInvoice?.voucher_number || customVoucherNo.trim() || boeNumber.trim() || `${activeSeries.prefix}-1`;
+    const xmlStr = buildStudioTallyXml({
+      companyName: currentEntity?.name || "EasyAccount Company",
+      companyGstin: currentEntity?.gstin || "",
+      companyState: GST_STATE_NAMES[(currentEntity?.gstin || "").slice(0, 2)] || "Delhi",
+      voucherType: isSales ? "SALES" : "PURCHASE",
+      voucherNumber: vNo,
+      postingDate,
+      referenceNo: !isSales ? supplierInvoiceNo.trim() : referenceNo.trim(),
+      referenceDate: !isSales ? supplierInvoiceDate || postingDate : postingDate,
+      partyName: partyLabel,
+      partyGstin: isGstActive && !isImpPur ? partyGstin : "",
+      partyAddress: buyerAddress || "",
+      placeOfSupply: placeOfSupplyLabel.replace(/^\d+\s*-\s*/, "") || "Delhi",
+      countryOfResidence: isImpPur ? "China" : "India",
+      isImport: isImpPur,
+      boeNo: isImpPur ? boeNumber.trim() : "",
+      boeDate: isImpPur ? postingDate : "",
+      portCode: isImpPur ? boePortCode.trim().toUpperCase() : "",
+      currencyCode: activeCurrency.code,
+      currencySymbol: activeCurrency.symbol,
+      exchangeRate: fx,
+      narration: (
+        narration ||
+        `${activeSeries.name}${boeNumber.trim() ? ` | BOE ${boeNumber.trim()}${boePortCode ? ` (${boePortCode})` : ""}` : ""}${boeChallanNo ? ` | Challan ${boeChallanNo}` : ""}${activeCurrency.isSecondary ? ` | ${activeCurrency.code} ${computed.itemsSubtotal.toFixed(2)} @ ₹${fx}` : ""}`
+      ).trim(),
+      createMissingLedgers: missingLedgers,
+      items: xmlItems,
+      ledgerLegs,
+    });
+
+    const blob = new Blob([xmlStr], { type: "application/xml;charset=utf-8" });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    const safeSlug = vNo.replace(/[^A-Za-z0-9_-]/g, "_").slice(0, 40);
+    a.download = `tally-${isImpPur ? "import-boe-" : `${voucherType.toLowerCase()}-`}${safeSlug}.xml`;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    URL.revokeObjectURL(url);
+    onStatus(`Downloaded Tally XML (${a.download}) — Ready to import into Tally Prime! ✓`);
+  }
+
+  function handleDirectJsonDownload() {
+    if (importArchiveId && tenantId) {
+      const url = `/api/accounting/import-archives?tenantId=${encodeURIComponent(tenantId)}&id=${encodeURIComponent(importArchiveId)}&download=1`;
+      window.open(url, "_blank", "noopener,noreferrer");
+      onStatus(
+        `Downloading saved reference JSON + Vector archive${lastImportVectorMeta ? ` (${lastImportVectorMeta.model}, ${lastImportVectorMeta.dims}d)` : ""}! ✓`
+      );
+      return;
+    }
+    const validRows = computed.rowDetails.filter((r) => Boolean(r.description?.trim()) && r.qtyNum > 0);
+    const fx = computed.fxRate;
+    const isImpPur = !isSales && isImportExportContext;
+    const doc: ImportArchiveDocument = {
+      schemaVersion: "1.0",
+      referenceOnly: true,
+      savedAt: new Date().toISOString(),
+      source: "STUDIO_DOWNLOAD",
+      docKind: isImpPur ? "CONTAINER_BUNDLE" : "DOMESTIC_INVOICE",
+      company: {
+        id: currentEntity?.id || null,
+        name: currentEntity?.name || "EasyAccount Company",
+        gstin: currentEntity?.gstin || "",
+      },
+      voucher: {
+        voucherType,
+        voucherNumber: savedInvoice?.voucher_number || customVoucherNo.trim() || boeNumber.trim(),
+        postingDate,
+        effectiveDate: effectiveDate || postingDate,
+        dueDate: resolvedDueDate || undefined,
+        supplierInvoiceNo: !isSales ? supplierInvoiceNo.trim() : "",
+        supplierInvoiceDate: !isSales ? supplierInvoiceDate || postingDate : "",
+        currencyCode: activeCurrency.code,
+        exchangeRate: fx,
+        narration,
+      },
+      boe: isImpPur
+        ? {
+            boeNo: boeNumber.trim(),
+            boeDate: postingDate,
+            portCode: boePortCode.trim().toUpperCase(),
+            challanNo: boeChallanNo.trim(),
+            cbicRate: Number(boeCbicRate) || fx,
+            totalAssessableValueInr: computed.assessableValueInr,
+            bcdInr: computed.bcdAmt,
+            swsInr: computed.swsAmt,
+            caidcOrOtherDutyInr: computed.caidcAmt,
+            fineInr: computed.fineAmt,
+            totalIgstInr: computed.boeIgstItcAmt,
+            totalGstTaxableValueInr: Number(
+              validRows.reduce((s, r) => s + (r.taxableValueInr || 0), 0).toFixed(2)
+            ),
+            totalDutyChallanInr: computed.totalCustomsChallan,
+          }
+        : null,
+      invoice: {
+        invoiceNo: !isSales ? supplierInvoiceNo.trim() : customVoucherNo.trim(),
+        invoiceDate: !isSales ? supplierInvoiceDate || postingDate : postingDate,
+        supplierName: partyName,
+        currencyCode: activeCurrency.code,
+        exchangeRate: fx,
+        totalForex: computed.itemsSubtotal,
+        totalBasicInr: Number((computed.itemsSubtotal * fx).toFixed(2)),
+      },
+      items: validRows.map((r, idx) => ({
+        sno: idx + 1,
+        itemName: r.description.trim(),
+        rawBoeDescription: r.showExtraDesc ? r.extraDescription?.trim() : undefined,
+        hsnCode: r.hsnCode || "",
+        qty: r.qtyNum,
+        unit: (r.unit || "PCS").toUpperCase(),
+        altQty: r.altQtyNum || 0,
+        altUnit: r.altUnit || "",
+        rateForex: r.rateNum,
+        amountForex: r.txValue,
+        txnAmountInr: Number((r.txValue * fx).toFixed(2)),
+        bcdAmountInr: Number(r.boeBcdAmt || 0),
+        swsAmountInr: Number(r.boeSwsAmt || 0),
+        caidcOrOtherDutyInr: Number(r.boeCaidcAmt || 0),
+        gstTaxableValueInr: Number((r.taxableValueInr || 0).toFixed(2)),
+        gstRate: r.gstPct || 0,
+        igstOrGstAmountInr: Number((r.boeIgstAmt || r.gstAmt * fx || 0).toFixed(2)),
+        godownName: r.godowns?.[0]?.godown || "Main Location",
+      })),
+    };
+    const blob = new Blob([serializeImportArchive(doc)], { type: "application/json;charset=utf-8" });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    const slug = (boeNumber.trim() || customVoucherNo.trim() || "invoice").replace(/[^A-Za-z0-9_-]/g, "_");
+    a.href = url;
+    a.download = `import-reference-${slug}.json`;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    URL.revokeObjectURL(url);
+    onStatus(`Downloaded reference JSON (${a.download})! ✓`);
   }
 
   async function handleGenerateEwayBill() {
@@ -5705,6 +6397,38 @@ export function SalesInvoiceStudio({
                   }}
                 />
               </label>
+              {!isSales && (
+                <div className="inline-flex rounded-lg border border-slate-300 bg-slate-100 p-0.5 text-[11px] font-bold">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setServiceJvMode(false);
+                      setServiceDetectionReason("");
+                    }}
+                    className={`rounded-md px-2.5 py-1 transition ${
+                      !serviceJvMode ? "bg-white text-slate-900 shadow-xs" : "text-slate-600 hover:text-slate-900"
+                    }`}
+                    title="Post as Purchase Bill with Stock Movement"
+                  >
+                    Goods Purchase
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setServiceJvMode(true);
+                      if (!serviceDetectionReason) {
+                        setServiceDetectionReason("Service Bill JV mode — posts JOURNAL (no stock impact) with ITC & TDS");
+                      }
+                    }}
+                    className={`rounded-md px-2.5 py-1 transition ${
+                      serviceJvMode ? "bg-violet-700 text-white shadow-xs" : "text-slate-600 hover:text-slate-900"
+                    }`}
+                    title="Pass Service JV (JOURNAL, no stock impact) — GST ITC & PDF attachment still mapped!"
+                  >
+                    Service Bill (Pass JV)
+                  </button>
+                </div>
+              )}
               <button
                 type="button"
                 onClick={() => setShowSheetImportModal(true)}
@@ -5762,27 +6486,77 @@ export function SalesInvoiceStudio({
         </div>
       </div>
 
+      {!isSales && serviceJvMode && (
+        <div className="bg-violet-50 border border-violet-300 rounded-lg px-4 py-2 flex flex-wrap items-center justify-between gap-2 text-xs text-violet-950">
+          <div className="flex flex-wrap items-center gap-2">
+            <span className="rounded bg-violet-700 px-2 py-0.5 text-[10px] font-bold text-white uppercase tracking-wide">
+              Service JV Mode
+            </span>
+            <span className="font-semibold">
+              {serviceDetectionReason || "This bill will be posted as a JOURNAL voucher (Service Bill JV) with zero stock movement."}
+            </span>
+            <span className="text-[11px] text-violet-700">
+              (Dr Service Expense + Dr Input GST · Cr Vendor + Cr TDS · PDF Auto-Mapped)
+            </span>
+          </div>
+          <button
+            type="button"
+            onClick={() => {
+              setServiceJvMode(false);
+              setServiceDetectionReason("");
+            }}
+            className="text-violet-700 hover:text-violet-950 font-semibold underline"
+          >
+            Switch to Goods Purchase
+          </button>
+        </div>
+      )}
+
       {scanDocResult && (
         <div className="bg-emerald-50 border border-emerald-200 rounded-lg px-4 py-2 flex flex-wrap items-center justify-between gap-2 text-xs text-emerald-900">
           <div className="flex flex-wrap items-center gap-2">
             <ScanLine className="h-4 w-4 text-emerald-700" />
             <span className="font-bold">AI/OCR Bill Scan:</span>
             <span>{scanDocResult.fileName}</span>
+            {scanDocResult.billKind === "SERVICE_BILL" && (
+              <span className="rounded bg-violet-700 px-2 py-0.5 text-[10px] font-bold text-white">
+                SERVICE BILL → JV
+              </span>
+            )}
             <span className="rounded bg-white px-2 py-0.5 font-mono text-[10px] border border-emerald-200">
               {scanDocResult.parserMode}
             </span>
             <span className="rounded bg-emerald-100 px-2 py-0.5 text-[10px] font-semibold">
               {scanDocResult.detectedFormat} • {scanDocResult.itemsCount} item(s) mapped
             </span>
+            <span className="rounded bg-indigo-100 border border-indigo-200 px-2 py-0.5 text-[10px] font-bold text-[#4c3cce]">
+              PDF staged → Auto-saves &amp; maps to entry on Save ({attachDestination.replace("_", " ")})
+            </span>
             {scanDocResult.visionNote && <span className="text-[11px] text-emerald-800">{scanDocResult.visionNote}</span>}
           </div>
-          <button
-            type="button"
-            onClick={() => setScanDocResult(null)}
-            className="text-emerald-700 hover:text-emerald-950 font-semibold"
-          >
-            Dismiss
-          </button>
+          <div className="flex items-center gap-2">
+            <select
+              value={attachDestination}
+              onChange={(e) => setAttachDestination(e.target.value as typeof attachDestination)}
+              aria-label="Bill attachment storage destination"
+              className="rounded border border-emerald-300 bg-white px-2 py-0.5 text-[10px] font-semibold text-emerald-900"
+            >
+              <option value="VPS_SERVER">VPS Server</option>
+              <option value="GOOGLE_DRIVE">Google Drive</option>
+              <option value="ONEDRIVE">OneDrive</option>
+              <option value="DROPBOX">Dropbox</option>
+            </select>
+            <button
+              type="button"
+              onClick={() => {
+                setContainerStagedFiles((prev) => prev.filter((pf) => pf.name !== scanDocResult.fileName));
+                setScanDocResult(null);
+              }}
+              className="text-emerald-700 hover:text-emerald-950 font-semibold"
+            >
+              Dismiss
+            </button>
+          </div>
         </div>
       )}
 
@@ -7561,9 +8335,9 @@ export function SalesInvoiceStudio({
                           </span>
                           {isGstActive && (
                             <span className="rounded bg-indigo-50 px-1.5 py-0.5 text-[#4c3cce] font-medium">
-                              Tax Ledger:{" "}
+                              {isSales ? "Tax Ledger" : "Credit Ledger"}:{" "}
                               {taxLedgers.find((t) => t.id === (r.taxLedgerId || resolvedGstLedgerId))?.name ||
-                                "Output GST"}
+                                (isSales ? "Output GST" : "Input GST")}
                             </span>
                           )}
                           <label
@@ -8565,7 +9339,7 @@ export function SalesInvoiceStudio({
                   <div className="rounded-lg border border-indigo-100 bg-indigo-50/40 p-2.5 space-y-1.5">
                     <div className="flex flex-col gap-1 text-xs">
                       <span className="font-bold text-[#4c3cce] uppercase text-[10px]">
-                        Tax Ledgers Applied
+                        {isSales ? "Tax Ledgers Applied (Output)" : "Input / Credit Tax Ledger (Purchase ITC Only)"}
                       </span>
                       <select
                         value={resolvedGstLedgerId}
@@ -8582,7 +9356,7 @@ export function SalesInvoiceStudio({
                     {!isSales && activeCurrency.isSecondary && (computed.bcdAmt > 0 || computed.swsAmt > 0 || computed.boeIgstItcAmt > 0) ? (
                       <div className="space-y-1 pt-1 text-[11px]">
                         <div className="flex justify-between text-slate-700">
-                          <span>BOE Assessable Value (INR)</span>
+                          <span>GST Taxable Value (AV+BCD+SWS)</span>
                           <span className="font-mono font-bold">₹{formatInr(computed.rowDetails.reduce((s, x) => s + (x.taxableValueInr || 0), 0) || computed.assessableValueInr)}</span>
                         </div>
                         {computed.bcdAmt > 0 && (
@@ -8609,7 +9383,9 @@ export function SalesInvoiceStudio({
                     ) : isInterState ? (
                       <div className="flex justify-between text-slate-700 text-xs">
                         <span>
-                          {taxLedgers.find((t) => t.id === resolvedGstLedgerId)?.name || "Output IGST"} (IGST)
+                          {accounts.find((t) => t.id === (resolvedIgstLedgerId || resolvedGstLedgerId))?.name ||
+                            (isSales ? "Output IGST" : "Input IGST (Credit)")}{" "}
+                          (IGST)
                         </span>
                         <span className="font-mono font-bold text-slate-900">₹{formatInr(Number((computed.igstTotal * computed.fxRate).toFixed(2)))}</span>
                       </div>
@@ -8617,15 +9393,19 @@ export function SalesInvoiceStudio({
                       <>
                         <div className="flex justify-between text-slate-700 text-xs">
                           <span>
-                            {taxLedgers.find((t) => t.id === resolvedGstLedgerId)?.name || "Output GST"} — CGST
+                            {accounts.find((t) => t.id === (resolvedCgstLedgerId || resolvedGstLedgerId))?.name ||
+                              (isSales ? "Output CGST" : "Input CGST (Credit)")}{" "}
+                            — CGST
                           </span>
-                          <span className="font-mono font-bold text-slate-900">₹{formatInr(computed.cgstTotal)}</span>
+                          <span className="font-mono font-bold text-slate-900">₹{formatInr(Number((computed.cgstTotal * computed.fxRate).toFixed(2)))}</span>
                         </div>
                         <div className="flex justify-between text-slate-700 text-xs">
                           <span>
-                            {taxLedgers.find((t) => t.id === resolvedGstLedgerId)?.name || "Output GST"} — SGST
+                            {accounts.find((t) => t.id === (resolvedSgstLedgerId || resolvedGstLedgerId))?.name ||
+                              (isSales ? "Output SGST" : "Input SGST (Credit)")}{" "}
+                            — SGST
                           </span>
-                          <span className="font-mono font-bold text-slate-900">₹{formatInr(computed.sgstTotal)}</span>
+                          <span className="font-mono font-bold text-slate-900">₹{formatInr(Number((computed.sgstTotal * computed.fxRate).toFixed(2)))}</span>
                         </div>
                       </>
                     )}
@@ -8680,17 +9460,17 @@ export function SalesInvoiceStudio({
 
                 {/* Auto-selected Custom Duty Ledger ONLY when Import/Export enabled & Custom Duty Rate > 0 */}
                 {isImportExportContext && computed.customDutyTotal > 0 && (
-                  <div className="rounded-lg border border-amber-200 bg-amber-50/60 p-2.5 space-y-1.5 text-xs">
-                    <div className="flex items-center justify-between">
+                  <div className="rounded-lg border border-amber-200 bg-amber-50/60 p-2.5 space-y-1.5 text-xs overflow-hidden">
+                    <div className="flex flex-col gap-1">
                       <span className="font-bold text-amber-900 uppercase text-[10px]">
                         Custom Duty Ledger (Auto-Selected)
                       </span>
                       <select
                         value={resolvedCustomDutyLedgerId}
                         onChange={(e) => setCustomDutyLedgerId(e.target.value)}
-                        className="rounded border border-amber-300 bg-white px-2 py-0.5 font-medium text-slate-800"
+                        className="w-full min-w-0 rounded border border-amber-300 bg-white px-2 py-1 font-medium text-slate-800"
                       >
-                        {taxLedgers.map((a) => (
+                        {dutyLedgers.map((a) => (
                           <option key={a.id} value={a.id}>
                             {a.name}
                           </option>
@@ -8760,6 +9540,21 @@ export function SalesInvoiceStudio({
                 >
                   <FileDown className="h-3.5 w-3.5" /> Download PDF
                 </button>
+                <button
+                  type="button"
+                  onClick={handleDirectXmlDownload}
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-emerald-600 bg-emerald-50 px-3.5 py-1.5 text-xs font-semibold text-emerald-800 hover:bg-emerald-100"
+                >
+                  <Download className="h-3.5 w-3.5" /> Download Tally XML
+                </button>
+                <button
+                  type="button"
+                  onClick={handleDirectJsonDownload}
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-slate-50 px-3.5 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-100"
+                  title="Download Reference-Only JSON + Vector Archive"
+                >
+                  <FileDown className="h-3.5 w-3.5" /> Download JSON
+                </button>
                 {isGstActive && (
                   <button
                     type="button"
@@ -8791,6 +9586,21 @@ export function SalesInvoiceStudio({
                 className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3.5 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50"
               >
                 <Printer className="h-3.5 w-3.5" /> Download PDF
+              </button>
+              <button
+                type="button"
+                onClick={handleDirectXmlDownload}
+                className="inline-flex items-center gap-1.5 rounded-lg border border-emerald-600 bg-emerald-50 px-3.5 py-2 text-xs font-semibold text-emerald-800 hover:bg-emerald-100"
+              >
+                <Download className="h-3.5 w-3.5" /> Download Tally XML
+              </button>
+              <button
+                type="button"
+                onClick={handleDirectJsonDownload}
+                className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-slate-50 px-3.5 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-100"
+                title="Download Reference-Only JSON + Vector Archive"
+              >
+                <FileDown className="h-3.5 w-3.5" /> Download JSON
               </button>
               <button
                 type="button"
@@ -9485,6 +10295,21 @@ export function SalesInvoiceStudio({
                   className="inline-flex items-center gap-1.5 rounded-lg bg-[#4c3cce] px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-[#3f31b8]"
                 >
                   <FileDown className="h-3.5 w-3.5" /> Download PDF
+                </button>
+                <button
+                  type="button"
+                  onClick={handleDirectXmlDownload}
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-emerald-600 bg-emerald-50 px-3.5 py-1.5 text-xs font-semibold text-emerald-800 hover:bg-emerald-100"
+                >
+                  <Download className="h-3.5 w-3.5" /> Download Tally XML
+                </button>
+                <button
+                  type="button"
+                  onClick={handleDirectJsonDownload}
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-slate-50 px-3.5 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-100"
+                  title="Download Reference-Only JSON + Vector Archive"
+                >
+                  <FileDown className="h-3.5 w-3.5" /> Download JSON
                 </button>
                 <button
                   type="button"
@@ -10403,14 +11228,34 @@ export function SalesInvoiceStudio({
                   <label className="block font-semibold text-slate-600 mb-1">GST Rate (%)</label>
                   <select
                     value={configRow.gstRate}
-                    onChange={(e) => updateRow(configRow.id, { gstRate: e.target.value })}
+                    onChange={(e) => {
+                      const nextRate = e.target.value;
+                      const nextNum = Number(nextRate);
+                      const autoTaxId =
+                        nextNum > 0
+                          ? pickBestTaxLedgerId({
+                              accounts,
+                              isSales,
+                              isImport: isImportPurchaseMode,
+                              isInterState,
+                              head: isImportPurchaseMode || isInterState ? "IGST" : "CGST",
+                              rate: nextNum,
+                            })
+                          : configRow.taxLedgerId;
+                      updateRow(configRow.id, {
+                        gstRate: nextRate,
+                        ...(autoTaxId ? { taxLedgerId: autoTaxId } : {}),
+                      });
+                    }}
                     className="w-full rounded-lg border border-slate-300 px-2.5 py-1.5 font-mono font-bold"
                   >
                     <option value="0">0%</option>
+                    <option value="3">3%</option>
                     <option value="5">5%</option>
                     <option value="12">12%</option>
                     <option value="18">18%</option>
                     <option value="28">28%</option>
+                    <option value="40">40%</option>
                   </select>
                 </div>
                 <div>
@@ -10425,9 +11270,19 @@ export function SalesInvoiceStudio({
                     className="w-full rounded-lg border border-slate-300 px-2 py-1.5"
                   >
                     <option value="System Inferred">System Inferred</option>
-                    <option value="Local Sales - Taxable">Local Sales - Taxable</option>
-                    <option value="Interstate Sales - Taxable">Interstate Sales - Taxable</option>
-                    <option value="Exports - Zero-Rated">Exports - Zero-Rated</option>
+                    {isSales ? (
+                      <>
+                        <option value="Local Sales - Taxable">Local Sales - Taxable</option>
+                        <option value="Interstate Sales - Taxable">Interstate Sales - Taxable</option>
+                        <option value="Exports - Zero-Rated">Exports - Zero-Rated</option>
+                      </>
+                    ) : (
+                      <>
+                        <option value="Local Purchase - Taxable">Local Purchase - Taxable</option>
+                        <option value="Interstate Purchase - Taxable">Interstate Purchase - Taxable</option>
+                        <option value="Imports - Taxable">Imports - Taxable</option>
+                      </>
+                    )}
                     <option value="RCM Supply">RCM Supply</option>
                   </select>
                 </div>
@@ -10470,13 +11325,24 @@ export function SalesInvoiceStudio({
 
               <div>
                 <div className="flex items-center justify-between mb-1">
-                  <label className="font-semibold text-slate-600">Tax Ledger (Displays in Summary Below)</label>
+                  <label className="font-semibold text-slate-600">
+                    {isSales
+                      ? "Tax Ledger (Displays in Summary Below)"
+                      : isImportPurchaseMode
+                        ? "Input IGST Credit Ledger (Import ITC Only)"
+                        : "Input / Credit Tax Ledger (Purchase ITC Only)"}
+                  </label>
                   <button
                     type="button"
                     onClick={() => {
+                      const rateNum = Number(configRow.gstRate) || 18;
                       setEditingAccountId(null);
-                      setNewLedgerName(`Output GST @ ${configRow.gstRate}%`);
-                      setNewLedgerGroup("LIABILITY");
+                      setNewLedgerName(
+                        isSales
+                          ? `OUTPUT ${isInterState ? "IGST" : "CGST"} ${isInterState ? rateNum : rateNum / 2}%`
+                          : `INPUT ${isImportPurchaseMode || isInterState ? "IGST" : "CGST"} ${isImportPurchaseMode || isInterState ? rateNum : rateNum / 2}%`
+                      );
+                      setNewLedgerGroup(isSales ? "LIABILITY" : "ASSET");
                       setNewLedgerSubGroup("Duties & Taxes");
                       setShowNewLedgerModal("TAX");
                     }}
@@ -10485,20 +11351,53 @@ export function SalesInvoiceStudio({
                     + Create Tax Ledger
                   </button>
                 </div>
-                <select
-                  value={configRow.taxLedgerId || resolvedGstLedgerId}
-                  onChange={(e) => {
-                    updateRow(configRow.id, { taxLedgerId: e.target.value });
-                    setGstTaxLedgerId(e.target.value);
-                  }}
-                  className="w-full rounded-lg border border-slate-300 px-2.5 py-1.5 font-semibold"
-                >
-                  {taxLedgers.map((a) => (
-                    <option key={a.id} value={a.id}>
-                      {a.name} ({a.gl_code})
-                    </option>
-                  ))}
-                </select>
+                {(() => {
+                  const rowRateNum = Number(configRow.gstRate) || 0;
+                  const bestRowLedgerId = pickBestTaxLedgerId({
+                    accounts,
+                    isSales,
+                    isImport: isImportPurchaseMode,
+                    isInterState,
+                    head: isImportPurchaseMode || isInterState ? "IGST" : "CGST",
+                    rate: rowRateNum > 0 ? rowRateNum : null,
+                  });
+                  const activeTaxLedgerId =
+                    taxLedgers.find((a) => a.id === configRow.taxLedgerId)?.id ??
+                    taxLedgers.find((a) => a.id === bestRowLedgerId)?.id ??
+                    resolvedGstLedgerId;
+                  const activeTaxLedger = taxLedgers.find((a) => a.id === activeTaxLedgerId);
+                  const ledgerRate = activeTaxLedger ? parseTaxRateFromLedgerName(activeTaxLedger.name) : null;
+                  const targetLedgerRate =
+                    isImportPurchaseMode || isInterState ? rowRateNum : Number((rowRateNum / 2).toFixed(2));
+                  const rateMismatch =
+                    !isSales &&
+                    rowRateNum > 0 &&
+                    ledgerRate !== null &&
+                    Math.abs(ledgerRate - targetLedgerRate) >= 0.05;
+                  return (
+                    <>
+                      <select
+                        value={activeTaxLedgerId}
+                        onChange={(e) => {
+                          updateRow(configRow.id, { taxLedgerId: e.target.value });
+                          setGstTaxLedgerId(e.target.value);
+                        }}
+                        className="w-full rounded-lg border border-slate-300 px-2.5 py-1.5 font-semibold"
+                      >
+                        {taxLedgers.map((a) => (
+                          <option key={a.id} value={a.id}>
+                            {a.name} ({a.gl_code})
+                          </option>
+                        ))}
+                      </select>
+                      {rateMismatch && (
+                        <div className="mt-1 text-[10px] font-semibold text-amber-700">
+                          Note: No dedicated {isImportPurchaseMode || isInterState ? `INPUT IGST ${rowRateNum}%` : `INPUT CGST ${targetLedgerRate}%`} ledger found — click &quot;+ Create Tax Ledger&quot; to add one.
+                        </div>
+                      )}
+                    </>
+                  );
+                })()}
               </div>
 
               <div className="grid grid-cols-2 gap-3">
@@ -10587,7 +11486,8 @@ export function SalesInvoiceStudio({
                     <div className="text-[10px] text-slate-600 font-mono">
                       Transactional: {activeCurrency.symbol}{formatInr(configRow.txValue)}
                       {activeCurrency.isSecondary ? ` (= ₹${formatInr(Number((configRow.txValue * computed.fxRate).toFixed(2)))})` : ""}
-                      {" "}• Separate Assessable Base: ₹{formatInr(Number(configRow.customTaxableValue || 0))}
+                      {" "}• GST Taxable Value{isImportPurchaseMode ? " (AV+BCD+SWS)" : ""}: ₹{formatInr(Number(configRow.customTaxableValue || 0))}
+                      {Number(configRow.gstRate || 0) > 0 ? ` • GST @ ${configRow.gstRate}% = ₹${formatInr(Number(((Number(configRow.customTaxableValue || 0) * Number(configRow.gstRate || 0)) / 100).toFixed(2)))}` : ""}
                     </div>
                   </div>
                 )}

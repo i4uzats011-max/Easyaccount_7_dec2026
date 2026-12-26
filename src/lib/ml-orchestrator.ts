@@ -21,7 +21,8 @@ export type DomainModelKey =
   | "accounting_pattern_learner"
   | "domain_knowledge_model"
   | "multi_erp_knowledge_executor"
-  | "erp_knowledge_verifier";
+  | "erp_knowledge_verifier"
+  | "bank_statement_ml";
 
 const DEFAULT_MODELS: Array<{
   key: DomainModelKey;
@@ -159,6 +160,14 @@ const DEFAULT_MODELS: Array<{
       rtoRegex: "^[A-Z]{2}[0-9]{1,2}[A-Z]{0,3}[0-9]{4}$",
     },
     accuracy: "0.9390",
+  },
+  {
+    key: "bank_statement_ml",
+    params: {
+      description: "Self-learning Bank Statement Party & Ledger Predictor (Tenant-isolated confirmed mappings)",
+      entityModels: {},
+    },
+    accuracy: "0.9100",
   },
   {
     key: "central_orchestrator",

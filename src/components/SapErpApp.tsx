@@ -1,6 +1,8 @@
 "use client";
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import Link from "next/link";
+import { matchEntityByDocument } from "@/lib/entity-matcher";
 import type { SealedLiveQuery } from "@neon/realtime/client";
 import {
   Activity,
@@ -74,6 +76,7 @@ import {
 } from "@/lib/features";
 import { generateEasySheetTemplateCsv, type NormalizedVoucherDraft } from "@/lib/boe-sheet-importer";
 import { extractPanFromGstin } from "@/lib/gstin-utils";
+import { formatApiError } from "@/lib/format-error";
 import { useAppDispatch } from "@/store";
 import { notifySaveSuccess } from "@/store/erpSlice";
 import { AdminControlPanel } from "./AdminControlPanel";
@@ -99,6 +102,7 @@ import {
   EnterpriseComplianceSuite,
   RegulationAuditorPanel,
 } from "./RegulationAndComplianceSuite";
+import { BankStatementImportWizard } from "./BankStatementImportWizard";
 import { SalesInvoiceStudio } from "./SalesInvoiceStudio";
 import { SmartErpChatbot } from "./SmartErpChatbot";
 import {
@@ -1649,7 +1653,7 @@ export function SapErpApp({ initialData, initialSealedVouchers }: Props) {
             )}
             {errorBanner && (
               <div className="mt-3 rounded-lg bg-rose-50 border border-rose-200 px-3 py-2 text-xs text-rose-700">
-                {errorBanner}
+                {formatApiError(errorBanner, "Unexpected error")}
               </div>
             )}
             <form onSubmit={handleCreateTenant} className="mt-5 grid grid-cols-1 gap-4 sm:grid-cols-2 text-xs text-slate-900">
@@ -2336,6 +2340,14 @@ export function SapErpApp({ initialData, initialSealedVouchers }: Props) {
                 ))}
               </select>
             )}
+            <Link
+              href="/rama1"
+              className="inline-flex items-center gap-1.5 rounded-lg border border-emerald-200 bg-emerald-50 px-3 py-1.5 text-xs font-semibold text-emerald-800 hover:bg-emerald-100"
+              title="Open Rama AI Chat (Gemma 4 & Llama 3)"
+            >
+              <Sparkles className="h-3.5 w-3.5 text-emerald-600" />
+              <span className="hidden sm:inline">Rama AI</span>
+            </Link>
             <button
               type="button"
               onClick={() => openCreateInvoice("PURCHASE")}
@@ -2393,7 +2405,7 @@ export function SapErpApp({ initialData, initialSealedVouchers }: Props) {
               <div className="rounded-xl border border-rose-200 bg-rose-50 px-4 py-2.5 text-xs font-medium text-rose-800 flex items-center justify-between">
                 <span className="flex items-center gap-2">
                   <AlertTriangle className="h-4 w-4 text-rose-600" />
-                  {errorBanner}
+                  {formatApiError(errorBanner, "Unexpected error")}
                 </span>
                 <button type="button" onClick={() => setErrorBanner(null)} className="text-rose-600 font-bold">
                   ✕
@@ -3563,6 +3575,16 @@ export function SapErpApp({ initialData, initialSealedVouchers }: Props) {
           {/* ===================== 6. CASH, BANK & INTER-COMPANY TRANSFERS ===================== */}
           {activeTab === "bank" && (
             <div className="space-y-6">
+              <BankStatementImportWizard
+                tenantId={data.activeTenant.id}
+                entities={entities}
+                defaultEntityId={currentVoucherEntity?.id}
+                accounts={data.workspace?.chartOfAccounts ?? []}
+                onRefresh={() => reloadWorkspace()}
+                onNotify={setStatusBanner}
+                onError={setErrorBanner}
+              />
+
               <div className="bg-white border border-slate-200 rounded-xl p-5 shadow-sm space-y-4">
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <div>
@@ -5104,6 +5126,14 @@ export function SapErpApp({ initialData, initialSealedVouchers }: Props) {
               onSelectEntityId={setVoucherEntityId}
               inventoryItems={data.workspace?.inventoryItems ?? []}
               onOpenCreatePurchaseWithBundle={({ draft, itemMappings, files, masterAutoMap }) => {
+                const entHit = matchEntityByDocument({
+                  entities,
+                  gstin: draft.consigneeGstin,
+                  name: draft.consigneeName,
+                });
+                if (entHit) {
+                  setVoucherEntityId(entHit.entity.id);
+                }
                 setAlteringVoucher(null);
                 setFetchedAlterInvLines([]);
                 setFetchedAlterJournalLines([]);

@@ -569,6 +569,140 @@ export async function ensureErpSchemaReady() {
       ALTER TABLE vouchers ADD COLUMN IF NOT EXISTS audit_status text NOT NULL DEFAULT 'NOT_VERIFIED';
       ALTER TABLE vouchers ADD COLUMN IF NOT EXISTS audit_note text NOT NULL DEFAULT '';
       ALTER TABLE vouchers ADD COLUMN IF NOT EXISTS is_manually_sampled boolean NOT NULL DEFAULT false;
+      CREATE TABLE IF NOT EXISTS import_document_archives (
+        id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+        tenant_id uuid NOT NULL REFERENCES tenants(id) ON DELETE CASCADE,
+        entity_id uuid REFERENCES entities(id) ON DELETE SET NULL,
+        voucher_id uuid REFERENCES vouchers(id) ON DELETE SET NULL,
+        doc_kind text NOT NULL DEFAULT 'CONTAINER_BUNDLE',
+        doc_number text NOT NULL DEFAULT '',
+        doc_date text NOT NULL DEFAULT '',
+        boe_no text NOT NULL DEFAULT '',
+        boe_date text NOT NULL DEFAULT '',
+        invoice_no text NOT NULL DEFAULT '',
+        invoice_date text NOT NULL DEFAULT '',
+        party_name text NOT NULL DEFAULT '',
+        currency_code text NOT NULL DEFAULT 'INR',
+        total_forex numeric(16,4) NOT NULL DEFAULT 0,
+        total_basic_inr numeric(16,2) NOT NULL DEFAULT 0,
+        total_assessable_inr numeric(16,2) NOT NULL DEFAULT 0,
+        total_gst_taxable_inr numeric(16,2) NOT NULL DEFAULT 0,
+        total_igst_inr numeric(16,2) NOT NULL DEFAULT 0,
+        file_names_json text NOT NULL DEFAULT '[]',
+        searchable_text text NOT NULL DEFAULT '',
+        embedding_model text NOT NULL DEFAULT '',
+        embedding_dims integer NOT NULL DEFAULT 0,
+        embedding_json text NOT NULL DEFAULT '[]',
+        payload_json text NOT NULL DEFAULT '{}',
+        created_by text NOT NULL DEFAULT 'system',
+        created_at timestamptz NOT NULL DEFAULT now()
+      );
+      ALTER TABLE import_document_archives ADD COLUMN IF NOT EXISTS searchable_text text NOT NULL DEFAULT '';
+      ALTER TABLE import_document_archives ADD COLUMN IF NOT EXISTS embedding_model text NOT NULL DEFAULT '';
+      ALTER TABLE import_document_archives ADD COLUMN IF NOT EXISTS embedding_dims integer NOT NULL DEFAULT 0;
+      ALTER TABLE import_document_archives ADD COLUMN IF NOT EXISTS embedding_json text NOT NULL DEFAULT '[]';
+      CREATE INDEX IF NOT EXISTS idx_import_doc_archives_tenant_created
+        ON import_document_archives (tenant_id, created_at DESC);
+      CREATE INDEX IF NOT EXISTS idx_import_doc_archives_boe_no
+        ON import_document_archives (tenant_id, boe_no);
+      CREATE INDEX IF NOT EXISTS idx_import_doc_archives_inv_no
+        ON import_document_archives (tenant_id, invoice_no);
+
+      CREATE TABLE IF NOT EXISTS import_archive_boe_details (
+        id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+        archive_id uuid NOT NULL REFERENCES import_document_archives(id) ON DELETE CASCADE,
+        tenant_id uuid NOT NULL REFERENCES tenants(id) ON DELETE CASCADE,
+        boe_no text NOT NULL DEFAULT '',
+        boe_date text NOT NULL DEFAULT '',
+        port_code text NOT NULL DEFAULT '',
+        challan_no text NOT NULL DEFAULT '',
+        cbic_rate numeric(14,6) NOT NULL DEFAULT 0,
+        supplier_name text NOT NULL DEFAULT '',
+        importer_name text NOT NULL DEFAULT '',
+        importer_gstin text NOT NULL DEFAULT '',
+        total_assessable_inr numeric(16,2) NOT NULL DEFAULT 0,
+        bcd_inr numeric(16,2) NOT NULL DEFAULT 0,
+        sws_inr numeric(16,2) NOT NULL DEFAULT 0,
+        caidc_inr numeric(16,2) NOT NULL DEFAULT 0,
+        fine_inr numeric(16,2) NOT NULL DEFAULT 0,
+        total_igst_inr numeric(16,2) NOT NULL DEFAULT 0,
+        total_gst_taxable_inr numeric(16,2) NOT NULL DEFAULT 0,
+        total_duty_challan_inr numeric(16,2) NOT NULL DEFAULT 0,
+        igst_slabs_json text NOT NULL DEFAULT '[]'
+      );
+      CREATE INDEX IF NOT EXISTS idx_import_boe_lookup
+        ON import_archive_boe_details (tenant_id, boe_no, boe_date);
+      CREATE INDEX IF NOT EXISTS idx_import_boe_archive
+        ON import_archive_boe_details (archive_id);
+
+      CREATE TABLE IF NOT EXISTS import_archive_logistics (
+        id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+        archive_id uuid NOT NULL REFERENCES import_document_archives(id) ON DELETE CASCADE,
+        tenant_id uuid NOT NULL REFERENCES tenants(id) ON DELETE CASCADE,
+        invoice_no text NOT NULL DEFAULT '',
+        invoice_date text NOT NULL DEFAULT '',
+        supplier_name text NOT NULL DEFAULT '',
+        country_of_origin text NOT NULL DEFAULT '',
+        container_no text NOT NULL DEFAULT '',
+        bl_no text NOT NULL DEFAULT '',
+        bl_date text NOT NULL DEFAULT '',
+        port_of_discharge text NOT NULL DEFAULT '',
+        final_destination text NOT NULL DEFAULT '',
+        cartons integer NOT NULL DEFAULT 0,
+        gross_weight_kg numeric(14,3) NOT NULL DEFAULT 0,
+        from_pincode text NOT NULL DEFAULT '',
+        to_pincode text NOT NULL DEFAULT '',
+        distance_km integer NOT NULL DEFAULT 0
+      );
+      CREATE INDEX IF NOT EXISTS idx_import_logistics_lookup
+        ON import_archive_logistics (tenant_id, container_no, bl_no, invoice_no);
+      CREATE INDEX IF NOT EXISTS idx_import_logistics_archive
+        ON import_archive_logistics (archive_id);
+
+      CREATE TABLE IF NOT EXISTS import_archive_items (
+        id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+        archive_id uuid NOT NULL REFERENCES import_document_archives(id) ON DELETE CASCADE,
+        tenant_id uuid NOT NULL REFERENCES tenants(id) ON DELETE CASCADE,
+        sno integer NOT NULL DEFAULT 1,
+        item_name text NOT NULL DEFAULT '',
+        raw_boe_description text NOT NULL DEFAULT '',
+        hsn_code text NOT NULL DEFAULT '',
+        qty numeric(16,4) NOT NULL DEFAULT 0,
+        unit text NOT NULL DEFAULT 'PCS',
+        alt_qty numeric(16,4) NOT NULL DEFAULT 0,
+        alt_unit text NOT NULL DEFAULT '',
+        rate_forex numeric(16,6) NOT NULL DEFAULT 0,
+        amount_forex numeric(16,4) NOT NULL DEFAULT 0,
+        txn_amount_inr numeric(16,2) NOT NULL DEFAULT 0,
+        boe_assessable_inr numeric(16,2) NOT NULL DEFAULT 0,
+        bcd_inr numeric(16,2) NOT NULL DEFAULT 0,
+        sws_inr numeric(16,2) NOT NULL DEFAULT 0,
+        caidc_inr numeric(16,2) NOT NULL DEFAULT 0,
+        gst_taxable_inr numeric(16,2) NOT NULL DEFAULT 0,
+        gst_rate numeric(6,2) NOT NULL DEFAULT 0,
+        igst_inr numeric(16,2) NOT NULL DEFAULT 0,
+        godown_name text NOT NULL DEFAULT 'Main Location'
+      );
+      CREATE INDEX IF NOT EXISTS idx_import_items_hsn
+        ON import_archive_items (tenant_id, hsn_code);
+      CREATE INDEX IF NOT EXISTS idx_import_items_name
+        ON import_archive_items (tenant_id, lower(item_name));
+      CREATE INDEX IF NOT EXISTS idx_import_items_archive
+        ON import_archive_items (archive_id);
+
+      CREATE TABLE IF NOT EXISTS import_archive_tensors (
+        id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+        archive_id uuid NOT NULL REFERENCES import_document_archives(id) ON DELETE CASCADE,
+        tenant_id uuid NOT NULL REFERENCES tenants(id) ON DELETE CASCADE,
+        aspect text NOT NULL,
+        framework text NOT NULL DEFAULT 'js-tensor-fallback',
+        dtype text NOT NULL DEFAULT 'float32',
+        shape_json text NOT NULL DEFAULT '[]',
+        tensor_values_json text NOT NULL DEFAULT '[]',
+        created_at timestamptz NOT NULL DEFAULT now()
+      );
+      CREATE INDEX IF NOT EXISTS idx_import_tensors_archive_aspect
+        ON import_archive_tensors (archive_id, aspect);
       ALTER TABLE party_profiles ADD COLUMN IF NOT EXISTS maintain_bill_by_bill boolean NOT NULL DEFAULT true;
       ALTER TABLE party_profiles ADD COLUMN IF NOT EXISTS msme_enterprise_type text NOT NULL DEFAULT 'Unknown';
       ALTER TABLE party_profiles ADD COLUMN IF NOT EXISTS udyam_reg_no text NOT NULL DEFAULT '';

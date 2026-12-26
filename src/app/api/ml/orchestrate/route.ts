@@ -8,6 +8,10 @@ import {
   orchestrateComplianceIntelligence,
   runCentralModelRetraining,
 } from "@/lib/ml-orchestrator";
+import {
+  getUnifiedMlHealth,
+  runUnifiedOrchestrateInsight,
+} from "@/lib/unified-ml-client";
 
 export async function GET() {
   await connection();
@@ -15,8 +19,11 @@ export async function GET() {
   if (!user) return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
 
   await ensureErpSchemaReady();
-  const models = await ensureMlModelsSeeded();
-  return NextResponse.json({ models });
+  const [models, unifiedMlStack] = await Promise.all([
+    ensureMlModelsSeeded(),
+    getUnifiedMlHealth(),
+  ]);
+  return NextResponse.json({ models, unifiedMlStack });
 }
 
 export async function POST(request: Request) {
@@ -26,8 +33,11 @@ export async function POST(request: Request) {
   await ensureErpSchemaReady();
   const body = (await request.json().catch(() => ({}))) as Record<string, unknown>;
   if (body.action === "retrain") {
-    const result = await runCentralModelRetraining("manual_ui_sync");
-    return NextResponse.json(result);
+    const [result, unifiedMlStack] = await Promise.all([
+      runCentralModelRetraining("manual_ui_sync"),
+      getUnifiedMlHealth(),
+    ]);
+    return NextResponse.json({ ...result, unifiedMlStack });
   }
   if (body.action === "run_dual_loop" && typeof body.tenantId === "string") {
     const result = await runClosedLoopExecutorAndVerifier(body.tenantId, {
@@ -37,18 +47,26 @@ export async function POST(request: Request) {
     return NextResponse.json(result);
   }
 
-  const result = await orchestrateComplianceIntelligence({
-    itemOrNarration: String(body.itemOrNarration ?? ""),
-    voucherType: String(body.voucherType ?? "PURCHASE"),
-    amount: Number(body.amount ?? 0),
-    paymentMode: (body.paymentMode as "BANK" | "CASH" | "UPI") ?? "BANK",
-    hasPan: body.hasPan !== false,
-    isGstEntity: body.isGstEntity !== false,
-    isInterState: Boolean(body.isInterState),
-    vehicleNo: typeof body.vehicleNo === "string" ? body.vehicleNo : undefined,
-    cargoWeightKg: body.cargoWeightKg !== undefined ? Number(body.cargoWeightKg) : undefined,
-    cargoCbm: body.cargoCbm !== undefined ? Number(body.cargoCbm) : undefined,
-    insuranceExpiryDate: typeof body.insuranceExpiryDate === "string" ? body.insuranceExpiryDate : undefined,
-  });
-  return NextResponse.json(result);
+  const [result, unifiedMl] = await Promise.all([
+    orchestrateComplianceIntelligence({
+      itemOrNarration: String(body.itemOrNarration ?? ""),
+      voucherType: String(body.voucherType ?? "PURCHASE"),
+      amount: Number(body.amount ?? 0),
+      paymentMode: (body.paymentMode as "BANK" | "CASH" | "UPI") ?? "BANK",
+      hasPan: body.hasPan !== false,
+      isGstEntity: body.isGstEntity !== false,
+      isInterState: Boolean(body.isInterState),
+      vehicleNo: typeof body.vehicleNo === "string" ? body.vehicleNo : undefined,
+      cargoWeightKg: body.cargoWeightKg !== undefined ? Number(body.cargoWeightKg) : undefined,
+      cargoCbm: body.cargoCbm !== undefined ? Number(body.cargoCbm) : undefined,
+      insuranceExpiryDate: typeof body.insuranceExpiryDate === "string" ? body.insuranceExpiryDate : undefined,
+    }),
+    runUnifiedOrchestrateInsight({
+      itemOrNarration: String(body.itemOrNarration ?? ""),
+      amount: Number(body.amount ?? 0),
+      paymentMode: String(body.paymentMode ?? "BANK"),
+      isInterState: Boolean(body.isInterState),
+    }),
+  ]);
+  return NextResponse.json({ ...result, unifiedMl });
 }

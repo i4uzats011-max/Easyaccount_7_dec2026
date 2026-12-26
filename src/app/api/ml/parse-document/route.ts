@@ -1,6 +1,9 @@
 import { NextResponse } from "next/server";
 import { requireSessionUser } from "@/lib/auth/server";
 import { orchestrateComplianceIntelligence } from "@/lib/ml-orchestrator";
+import { extractPdfTextAndOcr } from "@/lib/pdf-ocr-extractor";
+import { detectServiceBillFromContent } from "@/lib/service-bill-detector";
+import { runUnifiedItemAnomalyScan, runUnifiedOrchestrateInsight } from "@/lib/unified-ml-client";
 
 interface ExtractedLineItem {
   description: string;
@@ -107,6 +110,22 @@ export async function POST(request: Request) {
       visionNote =
         "No AI Vision key configured; run `python -m ml.invoice_pytorch.extractor --file ...` for offline scanned OCR or upload text PDF/CSV.";
     }
+  } else if (lowerName.endsWith(".pdf") || file.type === "application/pdf") {
+    const pdfExtract = await extractPdfTextAndOcr(Buffer.from(bytes), file.name).catch(() => ({
+      text: "",
+      usedOcr: false,
+    }));
+    if (pdfExtract.text && pdfExtract.text.trim().length > 20) {
+      extractedText = pdfExtract.text.replace(/\s+/g, " ").slice(0, 16000);
+      if (pdfExtract.usedOcr) {
+        parserMode = "VISION_AI_GATEWAY";
+        visionNote = "Scanned PDF parsed via local Tesseract OCR ✓";
+      }
+    } else {
+      const raw = new TextDecoder("latin1").decode(bytes);
+      const textMatches = raw.match(/[A-Za-z0-9.,:/\-₹\s()]{4,}/g) ?? [];
+      extractedText = textMatches.join(" ").replace(/\s+/g, " ").slice(0, 12000);
+    }
   } else {
     const raw = new TextDecoder("latin1").decode(bytes);
     const textMatches = raw.match(/[A-Za-z0-9.,:/\-₹\s()]{4,}/g) ?? [];
@@ -158,15 +177,39 @@ export async function POST(request: Request) {
     }
   }
 
-  const suggestion = await orchestrateComplianceIntelligence({
-    itemOrNarration: `${file.name} ${extractedText.slice(0, 400)}`,
-    voucherType: "PURCHASE",
-    amount: bestAmount,
-    hasPan: Boolean(panMatch || gstinMatch),
-    isGstEntity: true,
-  });
+  const [suggestion, unifiedMl, itemAnomalies] = await Promise.all([
+    orchestrateComplianceIntelligence({
+      itemOrNarration: `${file.name} ${extractedText.slice(0, 400)}`,
+      voucherType: "PURCHASE",
+      amount: bestAmount,
+      hasPan: Boolean(panMatch || gstinMatch),
+      isGstEntity: true,
+    }),
+    runUnifiedOrchestrateInsight({
+      itemOrNarration: `${file.name} ${extractedText.slice(0, 400)}`,
+      amount: bestAmount,
+      paymentMode: "BANK",
+      isInterState: false,
+    }),
+    runUnifiedItemAnomalyScan(
+      parsedItems.map((it, idx) => ({
+        sno: idx + 1,
+        itemName: it.description,
+        txnAmountInr: it.qty * it.rate,
+        boeAssessableValueInr: it.qty * it.rate,
+        gstTaxableValueInr: it.qty * it.rate,
+        gstRate: it.gstRate,
+      }))
+    ),
+  ]);
 
   const resolvedGstin = (visionStructured?.partyGstin || gstinMatch?.[0] || "").toUpperCase();
+  const billClassification = detectServiceBillFromContent({
+    text: extractedText,
+    fileName: file.name,
+    items: parsedItems,
+  });
+
   return NextResponse.json({
     ok: true,
     suggestOnly: true,
@@ -174,6 +217,10 @@ export async function POST(request: Request) {
     detectedFormat: isImage ? "IMAGE" : isExcelOrCsv ? "EXCEL_CSV" : "PDF_TEXT",
     visionNote,
     fileName: file.name,
+    billKind: billClassification.billKind,
+    serviceDetection: billClassification,
+    recommendedVoucherType: billClassification.recommendedVoucherType,
+    recommendedSubType: billClassification.recommendedSubType,
     extracted: {
       partyName: (visionStructured?.partyName || partyMatch?.[1] || "").trim(),
       partyGstin: resolvedGstin,
@@ -184,8 +231,15 @@ export async function POST(request: Request) {
       gstAmount: visionStructured?.gstAmount ?? 0,
       detectedDate: resolvedDate,
       items: parsedItems,
-      narrationPreview: `Mapped from ${file.name} (${parsedItems.length} item${parsedItems.length === 1 ? "" : "s"})`,
+      billKind: billClassification.billKind,
+      suggestedTds: billClassification.suggestedTds,
+      narrationPreview: `${
+        billClassification.billKind === "SERVICE_BILL" ? "Service Bill JV" : "Mapped"
+      } from ${file.name} (${parsedItems.length} ${
+        billClassification.billKind === "SERVICE_BILL" ? "service line" : "item"
+      }${parsedItems.length === 1 ? "" : "s"})`,
     },
     mlOrchestration: suggestion,
+    unifiedMl: { insight: unifiedMl, itemAnomalies },
   });
 }

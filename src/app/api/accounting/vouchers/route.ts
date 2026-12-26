@@ -12,9 +12,11 @@ import {
   journalLines,
   payrollRuns,
   tdsChallans,
+  voucherAttachments,
   voucherInventoryLines,
   vouchers,
 } from "@/db";
+import { importDocumentArchives } from "@/db/schema";
 import { ensureErpSchemaReady, ensureTenantAccess } from "@/lib/accounting";
 import { areUnitsCompatible, convertQtyToBaseUnit } from "@/lib/unit-conversion";
 import { requireSessionUser } from "@/lib/auth/server";
@@ -31,14 +33,14 @@ const journalLineSchema = z.object({
   currencyCode: z.string().max(8).optional().default("INR"),
   exchangeRate: z.number().positive().optional().default(1),
   forexAmount: z.number().optional().default(0),
-  itemDescription: z.string().max(500).optional().default(""),
-  description: z.string().max(240).optional().default(""),
+  itemDescription: z.string().max(4000).optional().default(""),
+  description: z.string().max(1000).optional().default(""),
 });
 
 const voucherInventoryLineSchema = z.object({
   itemId: z.string().uuid().nullable().optional(),
   accountingLedgerId: z.string().uuid().nullable().optional(),
-  itemName: z.string().min(1).max(200),
+  itemName: z.string().min(1).max(500),
   godownName: z.string().max(120).optional().default("Main Location"),
   destinationGodownName: z.string().max(120).optional().default(""),
   batchName: z.string().max(80).optional().default("Primary Batch"),
@@ -122,8 +124,8 @@ const createVoucherSchema = z.object({
     .regex(/^(\d{4}-\d{2}-\d{2})?$/)
     .optional()
     .default(""),
-  narration: z.string().max(800).optional().default(""),
-  partyName: z.string().max(160).optional().default(""),
+  narration: z.string().max(8000).optional().default(""),
+  partyName: z.string().max(300).optional().default(""),
   partyGstin: z.string().max(20).optional().default(""),
   placeOfSupply: z.string().max(80).optional().default(""),
   gstRegistrationType: z.string().max(40).optional().default("Regular"),
@@ -141,7 +143,7 @@ const createVoucherSchema = z.object({
   paymentTermsDays: z.number().int().min(0).max(365).optional().default(0),
   dueDate: z.string().max(32).optional().default(""),
   voucherPrefix: z.string().max(24).optional(),
-  voucherNumber: z.string().max(48).optional(),
+  voucherNumber: z.string().max(80).optional(),
   // Customs / Import BOE & Multi-Currency Forex
   isImport: z.boolean().optional().default(false),
   billOfEntryNo: z.string().max(64).optional().default(""),
@@ -151,6 +153,7 @@ const createVoucherSchema = z.object({
   billOfLadingDate: z.string().max(20).optional().default(""),
   countryOfResidence: z.string().max(64).optional().default("India"),
   assessableValue: z.number().min(0).optional().default(0),
+  importArchiveId: z.string().uuid().nullable().optional(),
   currencyCode: z.string().max(8).optional().default("INR"),
   exchangeRate: z.number().positive().optional().default(1),
   forexAmount: z.number().optional().default(0),
@@ -204,11 +207,21 @@ export async function GET(request: Request) {
       .limit(1);
     if (!voucher) return NextResponse.json({ error: "Voucher not found" }, { status: 404 });
 
-    const [jLinesRaw, iLines, bills, banks, accRows] = await Promise.all([
+    const [jLinesRaw, iLines, bills, banks, attachRows, accRows] = await Promise.all([
       db.select().from(journalLines).where(eq(journalLines.voucher_id, voucher.id)),
       db.select().from(voucherInventoryLines).where(eq(voucherInventoryLines.voucher_id, voucher.id)),
       db.select().from(billAllocations).where(eq(billAllocations.voucher_id, voucher.id)),
       db.select().from(bankAllocations).where(eq(bankAllocations.voucher_id, voucher.id)),
+      db
+        .select({
+          id: voucherAttachments.id,
+          file_name: voucherAttachments.file_name,
+          mime_type: voucherAttachments.mime_type,
+          provider: voucherAttachments.provider,
+          web_view_link: voucherAttachments.web_view_link,
+        })
+        .from(voucherAttachments)
+        .where(and(eq(voucherAttachments.tenant_id, tenantId), eq(voucherAttachments.voucher_id, voucher.id))),
       db
         .select({ id: chartOfAccounts.id, name: chartOfAccounts.name })
         .from(chartOfAccounts)
@@ -226,6 +239,7 @@ export async function GET(request: Request) {
       inventoryLines: iLines,
       billAllocations: bills,
       bankAllocations: banks,
+      attachments: attachRows,
     });
   }
 
@@ -584,7 +598,17 @@ export async function POST(request: Request) {
   const body = await request.json().catch(() => null);
   const parsed = createVoucherSchema.safeParse(body);
   if (!parsed.success) {
-    return NextResponse.json({ error: parsed.error.flatten() }, { status: 400 });
+    const summary = parsed.error.issues
+      .slice(0, 4)
+      .map((iss) => `${iss.path.length ? iss.path.join(".") : "payload"}: ${iss.message}`)
+      .join(" | ");
+    return NextResponse.json(
+      {
+        error: summary ? `Validation failed — ${summary}` : "Invalid voucher payload",
+        details: parsed.error.flatten(),
+      },
+      { status: 400 }
+    );
   }
 
   const d = parsed.data;
@@ -1003,6 +1027,19 @@ export async function POST(request: Request) {
           dr_cr: b.drCr,
         }))
       );
+    }
+
+    // Cross-link reference-only JSON+Vector import archive once user confirms posting in ACID Postgres
+    if (d.importArchiveId) {
+      await tx
+        .update(importDocumentArchives)
+        .set({ voucher_id: created.id })
+        .where(
+          and(
+            eq(importDocumentArchives.id, d.importArchiveId),
+            eq(importDocumentArchives.tenant_id, d.tenantId)
+          )
+        );
     }
 
     if (d.bankAllocations.length > 0) {

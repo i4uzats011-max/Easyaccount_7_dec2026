@@ -1,4 +1,4 @@
-import { Code2, FileJson } from "lucide-react";
+import { Code2, FileJson, Sparkles } from "lucide-react";
 import { Suspense } from "react";
 import Link from "next/link";
 import { redirect } from "next/navigation";
@@ -100,6 +100,12 @@ async function AuthenticatedWorkspace({
                 className="inline-flex items-center gap-2 rounded-lg border border-emerald-400/50 bg-emerald-500/20 px-4 py-2.5 text-sm font-semibold text-emerald-200 hover:bg-emerald-500/30"
               >
                 TDS Working (CSI &amp; FVU)
+              </Link>
+              <Link
+                href="/rama1"
+                className="inline-flex items-center gap-2 rounded-lg border border-emerald-400/50 bg-gradient-to-r from-emerald-500/20 to-indigo-500/20 px-4 py-2.5 text-sm font-semibold text-emerald-200 hover:brightness-110"
+              >
+                <Sparkles className="h-4 w-4" /> Employee AI Chat (Gemma 4 &amp; Llama 3)
               </Link>
               <Link
                 href="/developer"

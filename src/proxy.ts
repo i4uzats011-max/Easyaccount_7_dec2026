@@ -8,6 +8,7 @@ const baseMiddleware = auth.middleware({
   loginUrl: "/auth/sign-in",
   publicRoutes: [
     "/",
+    "/rama1",
     "/api/health",
     "/developer",
     "/api/developer/portal",

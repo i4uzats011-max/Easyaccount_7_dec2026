@@ -568,6 +568,137 @@ export const voucherAttachments = pgTable("voucher_attachments", {
 });
 
 /**
+ * Reference-Only Formatted JSON Archive for ALL Imported Docs (BOE, Commercial Invoice, Packing List, Other Invoices).
+ * Confirmed accounting entries live in ACID PostgreSQL tables (vouchers, journal_lines, voucher_inventory_lines).
+ */
+export const importDocumentArchives = pgTable("import_document_archives", {
+  id: uuid("id").defaultRandom().primaryKey(),
+  tenant_id: uuid("tenant_id")
+    .notNull()
+    .references(() => tenants.id, { onDelete: "cascade" }),
+  entity_id: uuid("entity_id").references(() => entities.id, { onDelete: "set null" }),
+  voucher_id: uuid("voucher_id").references(() => vouchers.id, { onDelete: "set null" }),
+  doc_kind: text("doc_kind").notNull().default("CONTAINER_BUNDLE"), // CONTAINER_BUNDLE | BOE | INVOICE | PACKING_LIST | OTHER_INVOICE | BATCH_BILL
+  doc_number: text("doc_number").notNull().default(""),
+  doc_date: text("doc_date").notNull().default(""),
+  boe_no: text("boe_no").notNull().default(""),
+  boe_date: text("boe_date").notNull().default(""),
+  invoice_no: text("invoice_no").notNull().default(""),
+  invoice_date: text("invoice_date").notNull().default(""),
+  party_name: text("party_name").notNull().default(""),
+  currency_code: text("currency_code").notNull().default("INR"),
+  total_forex: numeric("total_forex", { precision: 16, scale: 4 }).notNull().default("0"),
+  total_basic_inr: numeric("total_basic_inr", { precision: 16, scale: 2 }).notNull().default("0"),
+  total_assessable_inr: numeric("total_assessable_inr", { precision: 16, scale: 2 }).notNull().default("0"),
+  total_gst_taxable_inr: numeric("total_gst_taxable_inr", { precision: 16, scale: 2 }).notNull().default("0"),
+  total_igst_inr: numeric("total_igst_inr", { precision: 16, scale: 2 }).notNull().default("0"),
+  file_names_json: text("file_names_json").notNull().default("[]"),
+  searchable_text: text("searchable_text").notNull().default(""),
+  embedding_model: text("embedding_model").notNull().default(""),
+  embedding_dims: integer("embedding_dims").notNull().default(0),
+  embedding_json: text("embedding_json").notNull().default("[]"),
+  payload_json: text("payload_json").notNull().default("{}"),
+  created_by: text("created_by").notNull().default("system"),
+  created_at: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+});
+
+export const importArchiveBoeDetails = pgTable("import_archive_boe_details", {
+  id: uuid("id").defaultRandom().primaryKey(),
+  archive_id: uuid("archive_id")
+    .notNull()
+    .references(() => importDocumentArchives.id, { onDelete: "cascade" }),
+  tenant_id: uuid("tenant_id")
+    .notNull()
+    .references(() => tenants.id, { onDelete: "cascade" }),
+  boe_no: text("boe_no").notNull().default(""),
+  boe_date: text("boe_date").notNull().default(""),
+  port_code: text("port_code").notNull().default(""),
+  challan_no: text("challan_no").notNull().default(""),
+  cbic_rate: numeric("cbic_rate", { precision: 14, scale: 6 }).notNull().default("0"),
+  supplier_name: text("supplier_name").notNull().default(""),
+  importer_name: text("importer_name").notNull().default(""),
+  importer_gstin: text("importer_gstin").notNull().default(""),
+  total_assessable_inr: numeric("total_assessable_inr", { precision: 16, scale: 2 }).notNull().default("0"),
+  bcd_inr: numeric("bcd_inr", { precision: 16, scale: 2 }).notNull().default("0"),
+  sws_inr: numeric("sws_inr", { precision: 16, scale: 2 }).notNull().default("0"),
+  caidc_inr: numeric("caidc_inr", { precision: 16, scale: 2 }).notNull().default("0"),
+  fine_inr: numeric("fine_inr", { precision: 16, scale: 2 }).notNull().default("0"),
+  total_igst_inr: numeric("total_igst_inr", { precision: 16, scale: 2 }).notNull().default("0"),
+  total_gst_taxable_inr: numeric("total_gst_taxable_inr", { precision: 16, scale: 2 }).notNull().default("0"),
+  total_duty_challan_inr: numeric("total_duty_challan_inr", { precision: 16, scale: 2 }).notNull().default("0"),
+  igst_slabs_json: text("igst_slabs_json").notNull().default("[]"),
+});
+
+export const importArchiveLogistics = pgTable("import_archive_logistics", {
+  id: uuid("id").defaultRandom().primaryKey(),
+  archive_id: uuid("archive_id")
+    .notNull()
+    .references(() => importDocumentArchives.id, { onDelete: "cascade" }),
+  tenant_id: uuid("tenant_id")
+    .notNull()
+    .references(() => tenants.id, { onDelete: "cascade" }),
+  invoice_no: text("invoice_no").notNull().default(""),
+  invoice_date: text("invoice_date").notNull().default(""),
+  supplier_name: text("supplier_name").notNull().default(""),
+  country_of_origin: text("country_of_origin").notNull().default(""),
+  container_no: text("container_no").notNull().default(""),
+  bl_no: text("bl_no").notNull().default(""),
+  bl_date: text("bl_date").notNull().default(""),
+  port_of_discharge: text("port_of_discharge").notNull().default(""),
+  final_destination: text("final_destination").notNull().default(""),
+  cartons: integer("cartons").notNull().default(0),
+  gross_weight_kg: numeric("gross_weight_kg", { precision: 14, scale: 3 }).notNull().default("0"),
+  from_pincode: text("from_pincode").notNull().default(""),
+  to_pincode: text("to_pincode").notNull().default(""),
+  distance_km: integer("distance_km").notNull().default(0),
+});
+
+export const importArchiveItems = pgTable("import_archive_items", {
+  id: uuid("id").defaultRandom().primaryKey(),
+  archive_id: uuid("archive_id")
+    .notNull()
+    .references(() => importDocumentArchives.id, { onDelete: "cascade" }),
+  tenant_id: uuid("tenant_id")
+    .notNull()
+    .references(() => tenants.id, { onDelete: "cascade" }),
+  sno: integer("sno").notNull().default(1),
+  item_name: text("item_name").notNull().default(""),
+  raw_boe_description: text("raw_boe_description").notNull().default(""),
+  hsn_code: text("hsn_code").notNull().default(""),
+  qty: numeric("qty", { precision: 16, scale: 4 }).notNull().default("0"),
+  unit: text("unit").notNull().default("PCS"),
+  alt_qty: numeric("alt_qty", { precision: 16, scale: 4 }).notNull().default("0"),
+  alt_unit: text("alt_unit").notNull().default(""),
+  rate_forex: numeric("rate_forex", { precision: 16, scale: 6 }).notNull().default("0"),
+  amount_forex: numeric("amount_forex", { precision: 16, scale: 4 }).notNull().default("0"),
+  txn_amount_inr: numeric("txn_amount_inr", { precision: 16, scale: 2 }).notNull().default("0"),
+  boe_assessable_inr: numeric("boe_assessable_inr", { precision: 16, scale: 2 }).notNull().default("0"),
+  bcd_inr: numeric("bcd_inr", { precision: 16, scale: 2 }).notNull().default("0"),
+  sws_inr: numeric("sws_inr", { precision: 16, scale: 2 }).notNull().default("0"),
+  caidc_inr: numeric("caidc_inr", { precision: 16, scale: 2 }).notNull().default("0"),
+  gst_taxable_inr: numeric("gst_taxable_inr", { precision: 16, scale: 2 }).notNull().default("0"),
+  gst_rate: numeric("gst_rate", { precision: 6, scale: 2 }).notNull().default("0"),
+  igst_inr: numeric("igst_inr", { precision: 16, scale: 2 }).notNull().default("0"),
+  godown_name: text("godown_name").notNull().default("Main Location"),
+});
+
+export const importArchiveTensors = pgTable("import_archive_tensors", {
+  id: uuid("id").defaultRandom().primaryKey(),
+  archive_id: uuid("archive_id")
+    .notNull()
+    .references(() => importDocumentArchives.id, { onDelete: "cascade" }),
+  tenant_id: uuid("tenant_id")
+    .notNull()
+    .references(() => tenants.id, { onDelete: "cascade" }),
+  aspect: text("aspect").notNull(), // HEADER_META | BOE_CUSTOMS_DUTIES | LOGISTICS_PACKING | ITEMS_MATRIX
+  framework: text("framework").notNull().default("js-tensor-fallback"),
+  dtype: text("dtype").notNull().default("float32"),
+  shape_json: text("shape_json").notNull().default("[]"),
+  tensor_values_json: text("tensor_values_json").notNull().default("[]"),
+  created_at: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+});
+
+/**
  * TDS / TCS Statutory Register & Challan 281 Tracking
  */
 export const tdsChallans = pgTable("tds_challans", {
@@ -1073,6 +1204,7 @@ export type BankAllocation = typeof bankAllocations.$inferSelect;
 export type GstPortalRecord = typeof gstPortalRecords.$inferSelect;
 export type CloudStorageConnection = typeof cloudStorageConnections.$inferSelect;
 export type VoucherAttachment = typeof voucherAttachments.$inferSelect;
+export type ImportDocumentArchive = typeof importDocumentArchives.$inferSelect;
 export type TdsChallan = typeof tdsChallans.$inferSelect;
 export type Employee = typeof employees.$inferSelect;
 export type AttendanceLog = typeof attendanceLogs.$inferSelect;
