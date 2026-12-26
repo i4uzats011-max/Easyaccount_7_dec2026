@@ -229,17 +229,280 @@ export function AccountingReportsRenderer({
   const [selectedMonthFlow, setSelectedMonthFlow] = useState<number | null>(null);
   const [selectedStatAccountKey, setSelectedStatAccountKey] = useState<string | null>(null);
   const [expandedVchIds, setExpandedVchIds] = useState<Set<string>>(new Set());
+  const [tbViewMode, setTbViewMode] = useState<"TREE" | "FLAT">("TREE");
+  const [expandedTbGroups, setExpandedTbGroups] = useState<Set<string>>(
+    () =>
+      new Set([
+        "Capital Account",
+        "Loans (Liability)",
+        "Current Liabilities",
+        "Fixed Assets",
+        "Current Assets",
+        "Sales Accounts",
+        "Purchase Accounts",
+        "Direct Expenses",
+        "Indirect Expenses",
+      ])
+  );
 
   if (subReport === "trial_balance") {
+    type TbTreeNode = {
+      key: string;
+      name: string;
+      level: number;
+      accountGroup: string;
+      isPrimary: boolean;
+      openingDr: number;
+      openingCr: number;
+      periodDr: number;
+      periodCr: number;
+      closingDr: number;
+      closingCr: number;
+      ledgerCount: number;
+      children: TbTreeNode[];
+      ledgers: Array<{
+        accountId: string;
+        name: string;
+        glCode: string;
+        entityName: string;
+        groupName: string;
+        openingDr: number;
+        openingCr: number;
+        periodDr: number;
+        periodCr: number;
+        closingDr: number;
+        closingCr: number;
+      }>;
+    };
+
     const rows = (ledgerWise ? (data.ledgerRows as Array<Record<string, unknown>>) : (data.groupRows as Array<Record<string, unknown>>)) ?? [];
+    const groupTree = (data.groupTree as TbTreeNode[] | undefined) ?? [];
     const totals = (data.totals as { totalDr: number; totalCr: number; difference: number }) ?? { totalDr: 0, totalCr: 0, difference: 0 };
+    const useTree = !ledgerWise && tbViewMode === "TREE" && groupTree.length > 0;
+
+    const collectAllGroupKeys = (nodes: TbTreeNode[]): string[] => {
+      const out: string[] = [];
+      for (const n of nodes) {
+        out.push(n.key);
+        if (n.children.length > 0) out.push(...collectAllGroupKeys(n.children));
+      }
+      return out;
+    };
+
+    const toggleTbNode = (key: string) => {
+      setExpandedTbGroups((prev) => {
+        const next = new Set(prev);
+        if (next.has(key)) next.delete(key);
+        else next.add(key);
+        return next;
+      });
+    };
+
+    const renderTreeRows = (nodes: TbTreeNode[]): React.ReactNode[] => {
+      const out: React.ReactNode[] = [];
+      for (const node of nodes) {
+        if (hiddenKeys.has(node.key)) continue;
+        const isOpen = expandedTbGroups.has(node.key);
+        const hasExpandable = node.children.length > 0 || node.ledgers.length > 0;
+        const isRoot = node.level === 0;
+        const indentPx = node.level * 22;
+
+        out.push(
+          <tr
+            key={`tb-grp-${node.level}-${node.key}`}
+            onClick={() => {
+              if (hasExpandable) toggleTbNode(node.key);
+              else onDrillGroup(node.name);
+            }}
+            className={`cursor-pointer transition ${
+              isRoot
+                ? "bg-indigo-50/70 hover:bg-indigo-100/70 border-t border-indigo-200/80"
+                : "hover:bg-indigo-50/40"
+            }`}
+          >
+            <td className="py-2 px-3">
+              <div
+                style={{ paddingLeft: `${indentPx}px` }}
+                className={`flex items-center gap-1.5 ${
+                  node.level > 0 ? "border-l-2 border-indigo-200/80 pl-2.5 ml-1" : ""
+                }`}
+              >
+                {hasExpandable ? (
+                  isOpen ? (
+                    <ChevronDown className="h-3.5 w-3.5 text-[#4c3cce] shrink-0" />
+                  ) : (
+                    <ChevronRight className="h-3.5 w-3.5 text-slate-400 shrink-0" />
+                  )
+                ) : (
+                  <span className="w-3.5 shrink-0" />
+                )}
+                <span
+                  className={`${
+                    isRoot
+                      ? "font-bold text-slate-900 text-[12.5px]"
+                      : node.level === 1
+                        ? "font-semibold text-slate-800"
+                        : "font-medium text-slate-700"
+                  }`}
+                >
+                  {node.name}
+                </span>
+                <span
+                  className={`rounded-full px-1.5 py-0.5 text-[10px] font-semibold ${
+                    isRoot ? "bg-indigo-100 text-[#4c3cce]" : "bg-slate-100 text-slate-500"
+                  }`}
+                >
+                  {node.ledgerCount} {node.ledgerCount === 1 ? "ledger" : "ledgers"}
+                </span>
+                {!isRoot && node.ledgers.length > 0 && (
+                  <button
+                    type="button"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      onDrillGroup(node.name);
+                    }}
+                    className="ml-1 rounded px-1.5 py-0.5 text-[10px] font-semibold text-[#4c3cce] hover:bg-indigo-100"
+                    title={`Open full Group Summary for ${node.name}`}
+                  >
+                    Open →
+                  </button>
+                )}
+              </div>
+            </td>
+            {showMonthly && (
+              <td className={`py-2 px-2 text-right font-mono ${isRoot ? "font-bold" : ""}`}>
+                {node.periodDr > 0 ? fmtInr(node.periodDr) : "—"}
+              </td>
+            )}
+            {showMonthly && (
+              <td className={`py-2 px-2 text-right font-mono ${isRoot ? "font-bold" : ""}`}>
+                {node.periodCr > 0 ? fmtInr(node.periodCr) : "—"}
+              </td>
+            )}
+            <td className={`py-2 px-3 text-right font-mono ${isRoot ? "font-bold text-emerald-900" : "text-emerald-700"}`}>
+              {node.closingDr > 0 ? fmtInr(node.closingDr) : "—"}
+            </td>
+            <td className={`py-2 px-3 text-right font-mono ${isRoot ? "font-bold text-rose-900" : "text-rose-700"}`}>
+              {node.closingCr > 0 ? fmtInr(node.closingCr) : "—"}
+            </td>
+            <td className="py-2 px-2 text-center" onClick={(e) => e.stopPropagation()}>
+              <button type="button" onClick={() => onHideKey(node.key)} className="text-[10px] text-slate-400 hover:text-rose-600">×</button>
+            </td>
+          </tr>
+        );
+
+        if (isOpen) {
+          if (node.children.length > 0) {
+            out.push(...renderTreeRows(node.children));
+          }
+          // Render direct leaf ledgers when expanded (capped cleanly at 120 inline; "Open →" drills full list)
+          if (node.ledgers.length > 0 && node.level >= 0) {
+            const visibleLedgers = node.ledgers.slice(0, 120);
+            for (const l of visibleLedgers) {
+              if (hiddenKeys.has(l.accountId)) continue;
+              out.push(
+                <tr
+                  key={`tb-led-${node.key}-${l.accountId}`}
+                  onClick={() => onDrillLedger(l.name, l.accountId)}
+                  className="hover:bg-slate-50 cursor-pointer text-[11.5px]"
+                >
+                  <td className="py-1.5 px-3">
+                    <div
+                      style={{ paddingLeft: `${(node.level + 1) * 22}px` }}
+                      className="flex items-center gap-1.5 border-l-2 border-slate-200 pl-2.5 ml-1 text-slate-700"
+                    >
+                      <span className="h-1.5 w-1.5 rounded-full bg-slate-300 shrink-0" />
+                      <span className="font-medium text-slate-800">{l.name}</span>
+                      {l.glCode && <span className="font-mono text-[10px] text-slate-400">({l.glCode})</span>}
+                    </div>
+                  </td>
+                  {showMonthly && (
+                    <td className="py-1.5 px-2 text-right font-mono text-slate-600">
+                      {l.periodDr > 0 ? fmtInr(l.periodDr) : "—"}
+                    </td>
+                  )}
+                  {showMonthly && (
+                    <td className="py-1.5 px-2 text-right font-mono text-slate-600">
+                      {l.periodCr > 0 ? fmtInr(l.periodCr) : "—"}
+                    </td>
+                  )}
+                  <td className="py-1.5 px-3 text-right font-mono text-emerald-700/90">
+                    {l.closingDr > 0 ? fmtInr(l.closingDr) : "—"}
+                  </td>
+                  <td className="py-1.5 px-3 text-right font-mono text-rose-700/90">
+                    {l.closingCr > 0 ? fmtInr(l.closingCr) : "—"}
+                  </td>
+                  <td className="py-1.5 px-2 text-center" onClick={(e) => e.stopPropagation()}>
+                    <button type="button" onClick={() => onHideKey(l.accountId)} className="text-[10px] text-slate-300 hover:text-rose-600">×</button>
+                  </td>
+                </tr>
+              );
+            }
+          }
+        }
+      }
+      return out;
+    };
+
     return (
       <div className="space-y-3">
+        {!ledgerWise && groupTree.length > 0 && (
+          <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+            <div className="inline-flex rounded-lg border border-slate-300 bg-slate-100 p-0.5 font-semibold">
+              <button
+                type="button"
+                onClick={() => setTbViewMode("TREE")}
+                className={`rounded-md px-3 py-1 transition ${
+                  tbViewMode === "TREE" ? "bg-[#4c3cce] text-white shadow-xs" : "text-slate-700 hover:text-slate-900"
+                }`}
+              >
+                Tree View (Main Groups)
+              </button>
+              <button
+                type="button"
+                onClick={() => setTbViewMode("FLAT")}
+                className={`rounded-md px-3 py-1 transition ${
+                  tbViewMode === "FLAT" ? "bg-white text-slate-900 shadow-xs" : "text-slate-700 hover:text-slate-900"
+                }`}
+              >
+                Flat Groups
+              </button>
+            </div>
+            {useTree && (
+              <div className="flex items-center gap-1.5">
+                <button
+                  type="button"
+                  onClick={() => setExpandedTbGroups(new Set(groupTree.map((g) => g.key)))}
+                  className="rounded-lg border border-slate-200 bg-white px-2.5 py-1 text-[11px] font-semibold text-slate-700 hover:bg-slate-50"
+                >
+                  Main Groups Only
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setExpandedTbGroups(new Set(collectAllGroupKeys(groupTree)))}
+                  className="rounded-lg border border-indigo-200 bg-indigo-50 px-2.5 py-1 text-[11px] font-semibold text-[#4c3cce] hover:bg-indigo-100"
+                >
+                  Expand All
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setExpandedTbGroups(new Set())}
+                  className="rounded-lg border border-slate-200 bg-white px-2.5 py-1 text-[11px] font-semibold text-slate-700 hover:bg-slate-50"
+                >
+                  Collapse All
+                </button>
+              </div>
+            )}
+          </div>
+        )}
+
         <div className="overflow-x-auto rounded-xl border border-slate-200">
           <table className="w-full text-xs">
             <thead className="bg-slate-100 border-b border-slate-200 text-slate-700">
               <tr>
-                <th className="py-2 px-3 text-left">Particulars ({ledgerWise ? "Ledger-wise F5" : "Group Summary"})</th>
+                <th className="py-2 px-3 text-left">
+                  Particulars ({ledgerWise ? "Ledger-wise F5" : useTree ? "Main Group Tree" : "Flat Group Summary"})
+                </th>
                 {showMonthly && <th className="py-2 px-2 text-right">Period Dr</th>}
                 {showMonthly && <th className="py-2 px-2 text-right">Period Cr</th>}
                 <th className="py-2 px-3 text-right">Closing Debit (₹)</th>
@@ -248,33 +511,35 @@ export function AccountingReportsRenderer({
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-100">
-              {rows
-                .filter((r) => !hiddenKeys.has(String(r.accountId || r.groupName)))
-                .map((r, idx) => {
-                  const key = String(r.accountId || r.groupName || idx);
-                  return (
-                    <tr
-                      key={key}
-                      onClick={() => {
-                        if (ledgerWise) onDrillLedger(String(r.name), String(r.accountId || ""));
-                        else onDrillGroup(String(r.groupName));
-                      }}
-                      className="hover:bg-indigo-50/50 cursor-pointer"
-                    >
-                      <td className="py-2 px-3 font-semibold text-slate-900">
-                        {String(ledgerWise ? r.name : r.groupName)}
-                        {!ledgerWise && <span className="ml-2 text-[10px] text-slate-500">({String(r.ledgerCount || 0)} ledgers)</span>}
-                      </td>
-                      {showMonthly && <td className="py-2 px-2 text-right font-mono">{Number(r.periodDr || 0) > 0 ? fmtInr(Number(r.periodDr)) : "—"}</td>}
-                      {showMonthly && <td className="py-2 px-2 text-right font-mono">{Number(r.periodCr || 0) > 0 ? fmtInr(Number(r.periodCr)) : "—"}</td>}
-                      <td className="py-2 px-3 text-right font-mono text-emerald-700">{Number(r.closingDr || 0) > 0 ? fmtInr(Number(r.closingDr)) : "—"}</td>
-                      <td className="py-2 px-3 text-right font-mono text-rose-700">{Number(r.closingCr || 0) > 0 ? fmtInr(Number(r.closingCr)) : "—"}</td>
-                      <td className="py-2 px-2 text-center" onClick={(e) => e.stopPropagation()}>
-                        <button type="button" onClick={() => onHideKey(key)} className="text-[10px] text-slate-400 hover:text-rose-600">×</button>
-                      </td>
-                    </tr>
-                  );
-                })}
+              {useTree
+                ? renderTreeRows(groupTree)
+                : rows
+                    .filter((r) => !hiddenKeys.has(String(r.accountId || r.groupName)))
+                    .map((r, idx) => {
+                      const key = String(r.accountId || r.groupName || idx);
+                      return (
+                        <tr
+                          key={key}
+                          onClick={() => {
+                            if (ledgerWise) onDrillLedger(String(r.name), String(r.accountId || ""));
+                            else onDrillGroup(String(r.groupName));
+                          }}
+                          className="hover:bg-indigo-50/50 cursor-pointer"
+                        >
+                          <td className="py-2 px-3 font-semibold text-slate-900">
+                            {String(ledgerWise ? r.name : r.groupName)}
+                            {!ledgerWise && <span className="ml-2 text-[10px] text-slate-500">({String(r.ledgerCount || 0)} ledgers)</span>}
+                          </td>
+                          {showMonthly && <td className="py-2 px-2 text-right font-mono">{Number(r.periodDr || 0) > 0 ? fmtInr(Number(r.periodDr)) : "—"}</td>}
+                          {showMonthly && <td className="py-2 px-2 text-right font-mono">{Number(r.periodCr || 0) > 0 ? fmtInr(Number(r.periodCr)) : "—"}</td>}
+                          <td className="py-2 px-3 text-right font-mono text-emerald-700">{Number(r.closingDr || 0) > 0 ? fmtInr(Number(r.closingDr)) : "—"}</td>
+                          <td className="py-2 px-3 text-right font-mono text-rose-700">{Number(r.closingCr || 0) > 0 ? fmtInr(Number(r.closingCr)) : "—"}</td>
+                          <td className="py-2 px-2 text-center" onClick={(e) => e.stopPropagation()}>
+                            <button type="button" onClick={() => onHideKey(key)} className="text-[10px] text-slate-400 hover:text-rose-600">×</button>
+                          </td>
+                        </tr>
+                      );
+                    })}
             </tbody>
             <tfoot className="bg-slate-50 border-t-2 border-slate-300 font-bold font-mono">
               <tr>

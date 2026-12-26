@@ -632,13 +632,248 @@ export async function runDisplayReport(mode: string, opts: ReportFilterOptions) 
       grpMap.set(r.groupName, g);
     }
 
+const PRIMARY_GROUP_ORDER = [
+  "Capital Account",
+  "Loans (Liability)",
+  "Current Liabilities",
+  "Fixed Assets",
+  "Investments",
+  "Current Assets",
+  "Branch / Divisions",
+  "Suspense A/c",
+  "Sales Accounts",
+  "Direct Incomes",
+  "Indirect Incomes",
+  "Purchase Accounts",
+  "Direct Expenses",
+  "Indirect Expenses",
+] as const;
+
+const PRIMARY_SET = new Set<string>(PRIMARY_GROUP_ORDER.map((x) => x.toLowerCase()));
+
+function inferCanonicalPrimaryGroup(groupName: string, accountGroup: string): string {
+  const g = groupName.trim().toLowerCase();
+  if (PRIMARY_SET.has(g)) {
+    return PRIMARY_GROUP_ORDER.find((p) => p.toLowerCase() === g) ?? groupName.trim();
+  }
+  if (/capital|reserve|surplus|retaine|equity|drawing|profit\s*&\s*loss/.test(g)) return "Capital Account";
+  if (/secured\s*loan|unsecured\s*loan|bank\s*od|bank\s*occ|overdraft|term\s*loan|cc\s*a\/c|loans?\s*\(liability\)/.test(g)) return "Loans (Liability)";
+  if (/fixed\s*asset|plant|machinery|furniture|vehicle|building|land|computer|equipment|goodwill|intangible|depreciation\s*block/.test(g)) return "Fixed Assets";
+  if (/investment|mutual\s*fund|shares\s*held|fd\b|fixed\s*deposit/.test(g)) return "Investments";
+  if (/inter[-\s]?branch|branch\s*\/?\s*division|inter[-\s]?company/.test(g)) return "Branch / Divisions";
+  if (/suspense/.test(g)) return "Suspense A/c";
+  if (/sundry\s*debtor|bank\s*account|cash[-\s]?in[-\s]?hand|cash\b|stock[-\s]?in[-\s]?hand|closing\s*stock|credit\s*ledd?ger|electronic\s*credit|electronic\s*cash|gst\s*(?:itc|claiming|reversal|rcm\s*credit)|input\s*gst|deposit\s*\(asset\)|loans?\s*&\s*advances|prepaid|receivable/.test(g)) {
+    return accountGroup === "LIABILITY" ? "Current Liabilities" : "Current Assets";
+  }
+  if (/sundry\s*creditor|china|chines|overseas\s*creditor|cha\b|custom\s*housing|setoff|duties?\s*&\s*taxes|provision|tds\b|tcs\b|gst\s*pay|output\s*gst|liability|payable|epf|esi|statutory|payroll/.test(g)) {
+    return accountGroup === "ASSET" ? "Current Assets" : "Current Liabilities";
+  }
+  if (/purchase|cogs|cost\s*of\s*goods/.test(g)) return "Purchase Accounts";
+  if (/sales?\s*account|revenue|turnover|export\s*sales/.test(g)) return "Sales Accounts";
+  if (/direct\s*income/.test(g)) return "Direct Incomes";
+  if (/indirect\s*income|other\s*income|interest\s*income|interest\s*received|discount\s*received/.test(g)) return "Indirect Incomes";
+  if (/direct\s*expense|delivery\s*order|freight|customs?\s*duty|clearing|shipping|cfs\b|thc\b|handling|ocean|air\s*freight|manufacturing|job\s*work|raw\s*material|wages|loading|unloading|cartage|packing/.test(g)) return "Direct Expenses";
+  if (/indirect\s*expense|bank\s*charge|bank\s*fee|rent|salary|salaries|audit|legal|professional|consult|electricity|power|utility|telephone|internet|insurance|repair|maintenance|depreciation|office|admin|conveyance|travel|commission|brokerage|misc/.test(g)) return "Indirect Expenses";
+
+  switch (accountGroup) {
+    case "ASSET": return "Current Assets";
+    case "LIABILITY": return "Current Liabilities";
+    case "EQUITY": return "Capital Account";
+    case "REVENUE": return "Sales Accounts";
+    case "EXPENSE": return "Indirect Expenses";
+    default: return "Current Assets";
+  }
+}
+
+interface TrialBalanceTreeNode {
+  key: string;
+  name: string;
+  level: number;
+  accountGroup: string;
+  isPrimary: boolean;
+  openingDr: number;
+  openingCr: number;
+  periodDr: number;
+  periodCr: number;
+  closingDr: number;
+  closingCr: number;
+  ledgerCount: number;
+  children: TrialBalanceTreeNode[];
+  ledgers: Array<{
+    accountId: string;
+    name: string;
+    glCode: string;
+    entityName: string;
+    groupName: string;
+    openingDr: number;
+    openingCr: number;
+    periodDr: number;
+    periodCr: number;
+    closingDr: number;
+    closingCr: number;
+  }>;
+}
+
+    const activeLedgerRows = ledgerRows.filter((r) => r.openingDr || r.openingCr || r.periodDr || r.periodCr);
     const totalDr = round2(ledgerRows.reduce((s, r) => s + r.closingDr, 0));
     const totalCr = round2(ledgerRows.reduce((s, r) => s + r.closingCr, 0));
+
+    // Build parent lookup from PostgreSQL account_groups (tenant-defined Tally/SAP hierarchy)
+    const parentNameByLower = new Map<string, string>();
+    const natureByLower = new Map<string, string>();
+    const canonicalDisplayByLower = new Map<string, string>();
+    for (const grp of ds.groups) {
+      const gLow = (grp.name || "").trim().toLowerCase();
+      if (!gLow) continue;
+      if (!canonicalDisplayByLower.has(gLow)) canonicalDisplayByLower.set(gLow, grp.name.trim());
+      if (grp.nature) natureByLower.set(gLow, grp.nature);
+      const pName = (grp.parent_group_name || "").trim();
+      if (pName && pName.toLowerCase() !== "primary" && pName.toLowerCase() !== gLow) {
+        parentNameByLower.set(gLow, pName);
+      }
+    }
+
+    const resolveParentName = (groupName: string, accGroup: string): string | null => {
+      const gLow = groupName.trim().toLowerCase();
+      if (PRIMARY_SET.has(gLow)) return null;
+      const dbParent = parentNameByLower.get(gLow);
+      if (dbParent && dbParent.toLowerCase() !== gLow && dbParent.toLowerCase() !== "primary") {
+        return dbParent;
+      }
+      const inferred = inferCanonicalPrimaryGroup(groupName, natureByLower.get(gLow) || accGroup);
+      return inferred.toLowerCase() === gLow ? null : inferred;
+    };
+
+    // Build mutable tree node registry (cycle-safe)
+    const nodeMap = new Map<string, TrialBalanceTreeNode>();
+    const ensureNode = (displayName: string, accGroup: string): TrialBalanceTreeNode => {
+      const key = displayName.trim();
+      const low = key.toLowerCase();
+      const existing = nodeMap.get(low);
+      if (existing) return existing;
+      const niceName =
+        PRIMARY_GROUP_ORDER.find((p) => p.toLowerCase() === low) ??
+        canonicalDisplayByLower.get(low) ??
+        key;
+      const node: TrialBalanceTreeNode = {
+        key: niceName,
+        name: niceName,
+        level: 0,
+        accountGroup: natureByLower.get(low) || accGroup,
+        isPrimary: PRIMARY_SET.has(low),
+        openingDr: 0,
+        openingCr: 0,
+        periodDr: 0,
+        periodCr: 0,
+        closingDr: 0,
+        closingCr: 0,
+        ledgerCount: 0,
+        children: [],
+        ledgers: [],
+      };
+      nodeMap.set(low, node);
+      return node;
+    };
+
+    const childToParent = new Map<string, string>();
+    const linkUpToPrimary = (startName: string, accGroup: string) => {
+      let cur = startName.trim();
+      const visited = new Set<string>();
+      while (cur && !visited.has(cur.toLowerCase())) {
+        visited.add(cur.toLowerCase());
+        ensureNode(cur, accGroup);
+        const parent = resolveParentName(cur, accGroup);
+        if (!parent || visited.has(parent.toLowerCase())) break;
+        ensureNode(parent, accGroup);
+        childToParent.set(cur.toLowerCase(), parent.toLowerCase());
+        cur = parent;
+      }
+    };
+
+    for (const r of activeLedgerRows) {
+      const grpNode = ensureNode(r.groupName, r.accountGroup);
+      grpNode.ledgers.push({
+        accountId: r.accountId,
+        name: r.name,
+        glCode: r.glCode,
+        entityName: r.entityName,
+        groupName: r.groupName,
+        openingDr: r.openingDr,
+        openingCr: r.openingCr,
+        periodDr: r.periodDr,
+        periodCr: r.periodCr,
+        closingDr: r.closingDr,
+        closingCr: r.closingCr,
+      });
+      linkUpToPrimary(r.groupName, r.accountGroup);
+    }
+
+    // Also attach sub-groups whose DB parent is a primary/intermediate group into parent.children
+    const rootLowers: string[] = [];
+    for (const [low, node] of nodeMap.entries()) {
+      const pLow = childToParent.get(low);
+      if (pLow && nodeMap.has(pLow) && pLow !== low) {
+        nodeMap.get(pLow)!.children.push(node);
+      } else {
+        rootLowers.push(low);
+      }
+    }
+
+    // Compute exact rolled-up totals bottom-up (cycle-safe)
+    const rollup = (node: TrialBalanceTreeNode, level: number, seen: Set<string>) => {
+      if (seen.has(node.name.toLowerCase())) return;
+      seen.add(node.name.toLowerCase());
+      node.level = level;
+      let oDr = 0, oCr = 0, pDr = 0, pCr = 0, cDr = 0, cCr = 0, lCnt = node.ledgers.length;
+      for (const l of node.ledgers) {
+        oDr += l.openingDr;
+        oCr += l.openingCr;
+        pDr += l.periodDr;
+        pCr += l.periodCr;
+        cDr += l.closingDr;
+        cCr += l.closingCr;
+      }
+      node.children.sort((a, b) => a.name.localeCompare(b.name));
+      for (const ch of node.children) {
+        rollup(ch, level + 1, seen);
+        oDr += ch.openingDr;
+        oCr += ch.openingCr;
+        pDr += ch.periodDr;
+        pCr += ch.periodCr;
+        cDr += ch.closingDr;
+        cCr += ch.closingCr;
+        lCnt += ch.ledgerCount;
+      }
+      node.openingDr = round2(oDr);
+      node.openingCr = round2(oCr);
+      node.periodDr = round2(pDr);
+      node.periodCr = round2(pCr);
+      node.closingDr = round2(cDr);
+      node.closingCr = round2(cCr);
+      node.ledgerCount = lCnt;
+    };
+
+    const orderIdx = (nm: string) => {
+      const i = PRIMARY_GROUP_ORDER.findIndex((p) => p.toLowerCase() === nm.toLowerCase());
+      return i >= 0 ? i : 99;
+    };
+
+    const groupTree = rootLowers
+      .map((l) => nodeMap.get(l)!)
+      .filter((n) => n && n.ledgerCount > 0)
+      .sort((a, b) => {
+        const oa = orderIdx(a.name);
+        const ob = orderIdx(b.name);
+        return oa !== ob ? oa - ob : a.name.localeCompare(b.name);
+      });
+    const seenRollup = new Set<string>();
+    for (const root of groupTree) rollup(root, 0, seenRollup);
 
     return {
       meta,
       groupRows: Array.from(grpMap.values()).sort((a, b) => a.groupName.localeCompare(b.groupName)),
-      ledgerRows: ledgerRows.filter((r) => r.openingDr || r.openingCr || r.periodDr || r.periodCr),
+      groupTree,
+      ledgerRows: activeLedgerRows,
       totals: {
         totalDr,
         totalCr,
