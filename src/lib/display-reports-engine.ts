@@ -858,16 +858,19 @@ interface TrialBalanceTreeNode {
       return i >= 0 ? i : 99;
     };
 
-    const groupTree = rootLowers
+    const seenRollup = new Set<string>();
+    const rootsAll = rootLowers
       .map((l) => nodeMap.get(l)!)
-      .filter((n) => n && n.ledgerCount > 0)
+      .filter((n): n is TrialBalanceTreeNode => Boolean(n));
+    for (const root of rootsAll) rollup(root, 0, seenRollup);
+
+    const groupTree = rootsAll
+      .filter((n) => n.ledgerCount > 0)
       .sort((a, b) => {
         const oa = orderIdx(a.name);
         const ob = orderIdx(b.name);
         return oa !== ob ? oa - ob : a.name.localeCompare(b.name);
       });
-    const seenRollup = new Set<string>();
-    for (const root of groupTree) rollup(root, 0, seenRollup);
 
     return {
       meta,
