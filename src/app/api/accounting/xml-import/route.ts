@@ -16,7 +16,7 @@ import {
 } from "@/db";
 import { ensureErpSchemaReady, ensureTenantAccess } from "@/lib/accounting";
 import { requireSessionUser } from "@/lib/auth/server";
-import { extractPanFromGstin, getGstStateName, verifyGstinChecksum } from "@/lib/gstin-utils";
+import { detectEntityConstitutionFromPan, extractPanFromGstin, getGstStateName, verifyGstinChecksum } from "@/lib/gstin-utils";
 import { parseTallyXmlModel } from "@/lib/tally-xml-importer";
 
 const gunzip = promisify(zlib.gunzip);
@@ -110,6 +110,21 @@ export async function POST(request: Request) {
       const gstValid = verifyGstinChecksum(cleanGstin);
       const stateCode = (probe.companyStateCode || (gstValid ? cleanGstin.slice(0, 2) : "07")).padStart(2, "0");
       const panNumber = (probe.companyPan || (gstValid ? extractPanFromGstin(cleanGstin) : "")).toUpperCase();
+      const panInfo = detectEntityConstitutionFromPan(panNumber);
+      const defaultFlags = JSON.stringify({
+        gst: Boolean(cleanGstin),
+        ewayBill: Boolean(cleanGstin),
+        tds: false,
+        tcs: false,
+        incomeTax: false,
+        manufacturing: false,
+        bom: false,
+        jobWork: false,
+        batchTracking: false,
+        payroll: false,
+        editLog: panInfo.mandatoryEditLog,
+        legalConstitution: panInfo.constitution,
+      });
 
       const validParentId =
         parentEntityIdRaw && parentEntityIdRaw !== "__NONE__" && parentEntityIdRaw !== "__AUTO_CREATE__"
@@ -139,6 +154,7 @@ export async function POST(request: Request) {
           gstin: cleanGstin,
           state_code: stateCode,
           branch_name: entityRole === "BRANCH" ? cleanName : "Head Office",
+          feature_flags: defaultFlags,
         })
         .returning();
       createdEntity = newEnt;

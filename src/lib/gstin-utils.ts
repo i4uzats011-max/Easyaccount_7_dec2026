@@ -121,6 +121,31 @@ export function getGstStateName(stateCode: string): string {
   return GST_STATE_CODES.find((s) => s.code === stateCode)?.name ?? "";
 }
 
+export interface PanConstitutionInfo {
+  char4: string;
+  label: string;
+  constitution: "PROPRIETORSHIP" | "PARTNERSHIP" | "LLP" | "PRIVATE_LIMITED" | "TRUST" | "OTHER";
+  mandatoryEditLog: boolean;
+}
+
+export function detectEntityConstitutionFromPan(rawPan: string | null | undefined): PanConstitutionInfo {
+  const clean = (rawPan || "").trim().toUpperCase();
+  const c4 = clean.length >= 4 ? clean[3] : "";
+  switch (c4) {
+    case "C": return { char4: "C", label: "Company (Pvt Ltd / Ltd)", constitution: "PRIVATE_LIMITED", mandatoryEditLog: true };
+    case "P": return { char4: "P", label: "Individual / Proprietorship", constitution: "PROPRIETORSHIP", mandatoryEditLog: false };
+    case "F": return { char4: "F", label: "Partnership Firm / LLP", constitution: "PARTNERSHIP", mandatoryEditLog: false };
+    case "H": return { char4: "H", label: "Hindu Undivided Family (HUF)", constitution: "OTHER", mandatoryEditLog: false };
+    case "T": return { char4: "T", label: "Trust", constitution: "TRUST", mandatoryEditLog: false };
+    case "A": return { char4: "A", label: "Association of Persons (AOP)", constitution: "OTHER", mandatoryEditLog: false };
+    case "B": return { char4: "B", label: "Body of Individuals (BOI)", constitution: "OTHER", mandatoryEditLog: false };
+    case "G": return { char4: "G", label: "Government Entity", constitution: "OTHER", mandatoryEditLog: false };
+    case "J": return { char4: "J", label: "Artificial Juridical Person", constitution: "OTHER", mandatoryEditLog: false };
+    case "L": return { char4: "L", label: "Local Authority", constitution: "OTHER", mandatoryEditLog: false };
+    default: return { char4: c4, label: "Unspecified Entity Type", constitution: "PROPRIETORSHIP", mandatoryEditLog: false };
+  }
+}
+
 export interface GstinAutocompleteOutcome {
   value: string;
   autoCompleted: boolean;

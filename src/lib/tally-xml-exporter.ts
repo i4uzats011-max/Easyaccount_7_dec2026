@@ -142,7 +142,7 @@ export function buildTallyExportEnvelope(params: {
   chunks.push(` <BODY>`);
   chunks.push(`  <IMPORTDATA>`);
   chunks.push(`   <REQUESTDESC>`);
-  chunks.push(`    <REPORTNAME>All Masters</REPORTNAME>`);
+  chunks.push(`    <REPORTNAME>${includeMasters ? "All Masters" : "Vouchers"}</REPORTNAME>`);
   chunks.push(
     `    <STATICVARIABLES><SVCURRENTCOMPANY>${escapeXml(companyName)}</SVCURRENTCOMPANY></STATICVARIABLES>`
   );
@@ -266,6 +266,7 @@ export function buildTallyExportEnvelope(params: {
     if (v.party_name) chunks.push(`      <PARTYLEDGERNAME>${escapeXml(v.party_name)}</PARTYLEDGERNAME>`);
     if (v.party_gstin) chunks.push(`      <PARTYGSTIN>${escapeXml(v.party_gstin)}</PARTYGSTIN>`);
     if (v.place_of_supply) chunks.push(`      <PLACEOFSUPPLY>${escapeXml(v.place_of_supply)}</PLACEOFSUPPLY>`);
+    if (v.country_of_residence) chunks.push(`      <COUNTRYOFRESIDENCE>${escapeXml(v.country_of_residence)}</COUNTRYOFRESIDENCE>`);
     if (v.bill_of_entry_no) chunks.push(`      <BILLOFENTRYNO>${escapeXml(v.bill_of_entry_no)}</BILLOFENTRYNO>`);
     if (v.bill_of_entry_date) chunks.push(`      <BILLOFENTRYDATE>${isoToTallyDate(v.bill_of_entry_date)}</BILLOFENTRYDATE>`);
     if (v.port_code) chunks.push(`      <PORTCODE>${escapeXml(v.port_code)}</PORTCODE>`);
@@ -324,15 +325,40 @@ export function buildTallyExportEnvelope(params: {
       const qty = Number(il.qty || 0);
       const billed = Number(il.billed_qty || il.qty || 0);
       const unit = il.unit_code || "PCS";
+      const rateUnit = il.rate_unit_code || unit;
       const altTxt =
         Number(il.alt_qty || 0) > 0 && il.alt_unit_code ? ` = ${Number(il.alt_qty).toFixed(4)} ${il.alt_unit_code}` : "";
       const isIn = il.entry_direction === "IN";
       const isPhys = il.entry_direction === "PHYS";
+      const txnVal = Math.abs(Number(il.taxable_amount || 0));
+      const assessable = Math.abs(Number(il.assessable_value || 0));
+      const hasDistinctAssessable = assessable > 0 && Math.abs(assessable - txnVal) > 0.01;
+      const isForex = il.currency_code && il.currency_code !== "INR" && Number(il.forex_amount || 0) > 0;
+      const fxSymbol = il.currency_code === "USD" ? "$" : il.currency_code;
+      const rateNum = Number(il.rate || 0);
+      const fxRatePerUnit = isForex && billed > 0 ? Math.abs(Number(il.forex_amount)) / billed : 0;
+      const rateTag = isForex
+        ? `${fxRatePerUnit.toFixed(4)} ${fxSymbol} = ₹ ${rateNum.toFixed(2)}/${rateUnit}`
+        : `${rateNum.toFixed(4)}/${rateUnit}`;
+      const signedInr = isIn ? -txnVal : txnVal;
+      const amtTag = isForex
+        ? `${isIn ? "-" : ""}${Math.abs(Number(il.forex_amount)).toFixed(4)} ${fxSymbol} @ ₹ ${Number(il.exchange_rate || 1).toFixed(4)}/ ${fxSymbol} = ${signedInr < 0 ? "-" : ""}₹ ${Math.abs(signedInr).toFixed(2)}`
+        : signedInr.toFixed(2);
       chunks.push(`      <ALLINVENTORYENTRIES.LIST>`);
       chunks.push(`       <STOCKITEMNAME>${escapeXml(il.item_name)}</STOCKITEMNAME>`);
+      if (il.hsn_code) {
+        chunks.push(`       <GSTHSNNAME>${escapeXml(il.hsn_code)}</GSTHSNNAME>`);
+        chunks.push(`       <GSTOVRDNTAXABILITY>${Number(il.gst_rate || 0) > 0 ? "Taxable" : "Exempt"}</GSTOVRDNTAXABILITY>`);
+      }
       chunks.push(`       <ISDEEMEDPOSITIVE>${isIn || isPhys ? "Yes" : "No"}</ISDEEMEDPOSITIVE>`);
-      chunks.push(`       <RATE>${Number(il.rate || 0).toFixed(4)}/${escapeXml(unit)}</RATE>`);
-      chunks.push(`       <AMOUNT>${(isIn ? -Math.abs(Number(il.taxable_amount || 0)) : Math.abs(Number(il.taxable_amount || 0))).toFixed(2)}</AMOUNT>`);
+      if (hasDistinctAssessable) {
+        chunks.push(`       <ISGSTASSESSABLEVALUEOVERRIDDEN>Yes</ISGSTASSESSABLEVALUEOVERRIDDEN>`);
+      }
+      chunks.push(`       <RATE>${escapeXml(rateTag)}</RATE>`);
+      chunks.push(`       <AMOUNT>${escapeXml(amtTag)}</AMOUNT>`);
+      if (hasDistinctAssessable) {
+        chunks.push(`       <GSTOVRDNASSESSABLEVALUE>${(isIn ? -assessable : assessable).toFixed(2)}</GSTOVRDNASSESSABLEVALUE>`);
+      }
       chunks.push(`       <ACTUALQTY>${qty.toFixed(4)} ${escapeXml(unit)}${escapeXml(altTxt)}</ACTUALQTY>`);
       chunks.push(`       <BILLEDQTY>${billed.toFixed(4)} ${escapeXml(unit)}${escapeXml(altTxt)}</BILLEDQTY>`);
       chunks.push(`       <BATCHALLOCATIONS.LIST>`);
@@ -341,7 +367,9 @@ export function buildTallyExportEnvelope(params: {
       if (isPhys && Number(il.phys_diff_qty || 0) !== 0) {
         chunks.push(`        <BATCHPHYSDIFF>${Number(il.phys_diff_qty).toFixed(4)} ${escapeXml(unit)}</BATCHPHYSDIFF>`);
       }
-      chunks.push(`        <AMOUNT>${Number(il.taxable_amount || 0).toFixed(2)}</AMOUNT>`);
+      chunks.push(`        <AMOUNT>${escapeXml(amtTag)}</AMOUNT>`);
+      chunks.push(`        <ACTUALQTY>${qty.toFixed(4)} ${escapeXml(unit)}${escapeXml(altTxt)}</ACTUALQTY>`);
+      chunks.push(`        <BILLEDQTY>${billed.toFixed(4)} ${escapeXml(unit)}${escapeXml(altTxt)}</BILLEDQTY>`);
       chunks.push(`       </BATCHALLOCATIONS.LIST>`);
       chunks.push(`      </ALLINVENTORYENTRIES.LIST>`);
     }

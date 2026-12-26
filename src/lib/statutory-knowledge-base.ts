@@ -253,6 +253,23 @@ export const STATUTORY_KNOWLEDGE_BASE: StatutoryRuleEntry[] = [
     formsOrTables: ["SA 200–720", "CARO 2020", "ICDS I–X", "ICFR / IFC", "Guidance Notes", "FEMA / IBC"],
     erpVerification: "Run Data Analysis (15 Audit Procedures), Voucher Verification & Sampling, Outstandings Confirmations & PAN Consolidation.",
   },
+  {
+    id: "tally-xml-migration-spec",
+    domain: "COST_FINANCE",
+    code: "XML Migration Spec",
+    title: "Tally-Compatible XML Import/Export Specification (Masters-First + BoE/Forex)",
+    effectiveNote: "Round-Trip Migration • Pass-1 Masters → Pass-2 Vouchers",
+    summary: "Ensures every downloaded Sales, Purchase, Import BoE, Payment, Receipt, Contra & Journal XML re-imports cleanly into external accounting software.",
+    keyRequirements: [
+      "Sign convention: Debit = negative (-AMOUNT), ISDEEMEDPOSITIVE=Yes; Credit = positive (+AMOUNT), ISDEEMEDPOSITIVE=No.",
+      "Pass-1 Masters first (Groups, Ledgers, Units, Godowns, Stock Items, Voucher Types) before Pass-2 Vouchers so transactions never fail.",
+      "Import BoE Purchase: keep Transactional Value (<AMOUNT> with FX rate e.g. $ @ ₹84.95) separate from Customs Assessable/Taxable Value (<GSTOVRDNASSESSABLEVALUE> + <ISGSTASSESSABLEVALUEOVERRIDDEN>Yes).",
+      "Always include <PORTCODE>, <BILLOFENTRYNO>, <BILLOFENTRYDATE>, <COUNTRYOFRESIDENCE>, <GSTHSNNAME>, dual <ACTUALQTY>/<BILLEDQTY> & <BATCHALLOCATIONS.LIST>.",
+      "PAN 4th character auto-detects constitution: C=Company (Edit Log mandatory), P=Proprietorship, F=Firm/LLP, H=HUF, T=Trust, J=AJP.",
+    ],
+    formsOrTables: ["ENVELOPE/IMPORTDATA", "ALLLEDGERENTRIES.LIST", "ALLINVENTORYENTRIES.LIST", "BILLALLOCATIONS.LIST", "BATCHALLOCATIONS.LIST"],
+    erpVerification: "Export via Bulk XML Import/Export or Utilities -> Tally XML; verify 0 imbalanced vouchers before importing.",
+  },
 
   // ================= COST ACCOUNTING & FINANCIAL MANAGEMENT =================
   {

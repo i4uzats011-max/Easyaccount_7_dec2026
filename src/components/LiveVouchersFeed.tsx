@@ -118,16 +118,20 @@ function LiveVouchersSubscribed({
             status === "live"
               ? "bg-emerald-500/15 text-emerald-300 border border-emerald-500/30"
               : status === "error"
-              ? "bg-rose-500/15 text-rose-300 border border-rose-500/30"
+              ? "bg-sky-500/15 text-sky-300 border border-sky-500/30"
               : "bg-amber-500/15 text-amber-300 border border-amber-500/30"
           }`}
         >
           <span className="h-1.5 w-1.5 rounded-full bg-current" />
-          {status}
+          {status === "error" ? "VPS Local" : status}
         </span>
       </div>
 
-      {error && <p className="mb-2 text-xs text-rose-300">Realtime notice: {error.message}</p>}
+      {error && (
+        <p className="mb-2 text-[11px] text-sky-300/90">
+          Showing VPS local PostgreSQL ledger snapshot (use Refresh to pull latest entries).
+        </p>
+      )}
       <VoucherTable rows={[...rows]} onSelectVoucher={onSelectVoucher} />
     </div>
   );
