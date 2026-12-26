@@ -14,6 +14,7 @@ import {
   areUnitsCompatible,
   canonicalItemGroupKey,
   canonicalizeUnderscoreItemName,
+  convertQtyToBaseUnit,
   getStandardUnitConversionFactor,
 } from "@/lib/unit-conversion";
 import { requireSessionUser } from "@/lib/auth/server";
@@ -416,21 +417,37 @@ export async function POST(request: Request) {
 
   for (const u of requiredUnits) {
     if (mergedUnitMap[u] === undefined || Number.isNaN(Number(mergedUnitMap[u]))) {
-      return NextResponse.json(
-        {
-          error: `Multi-unit mandatory validation: enter independent value for unit "${u}" (configured units: ${requiredUnits.join(", ")})`,
-        },
-        { status: 400 }
-      );
+      const autoFactor = getStandardUnitConversionFactor(requestedUnitCode, u);
+      if (autoFactor !== null && autoFactor > 0) {
+        mergedUnitMap[u] = Number((d.qty * autoFactor).toFixed(4));
+      } else {
+        return NextResponse.json(
+          {
+            error: `Multi-unit mandatory validation: enter independent value for unit "${u}" (configured units: ${requiredUnits.join(", ")})`,
+          },
+          { status: 400 }
+        );
+      }
     }
   }
 
   const curQty = Number(existing.qty_on_hand);
   const curAvg = Number(existing.avg_cost);
+  const conv = convertQtyToBaseUnit({
+    qty: d.qty,
+    fromUnit: requestedUnitCode,
+    baseUnit,
+    historicalAvgBasePerFrom:
+      Number(existing.conversion_numerator || 0) > 0 && Number(existing.conversion_denominator || 0) > 0
+        ? Number(existing.conversion_numerator) / Number(existing.conversion_denominator)
+        : null,
+  });
+  const effQty = conv.baseQty;
+  const effCost = conv.factorUsed > 0 ? d.unitCost / conv.factorUsed : d.unitCost;
 
   const isOutward = d.movementType === "OUTWARD" || d.movementType === "TRANSFER_OUT";
   const isTransfer = d.movementType === "TRANSFER_IN" || d.movementType === "TRANSFER_OUT";
-  if (isOutward && !isTransfer && curQty < d.qty && !d.allowNegativeStock) {
+  if (isOutward && !isTransfer && curQty < effQty && !d.allowNegativeStock) {
     return NextResponse.json(
       { error: `Insufficient stock: on-hand ${curQty} ${existing.unit}` },
       { status: 400 }
@@ -443,12 +460,12 @@ export async function POST(request: Request) {
       : isTransfer
         ? curQty
         : d.movementType === "INWARD"
-          ? curQty + d.qty
-          : curQty - d.qty;
-  const effectiveUnitCost = d.movementType === "INWARD" ? d.unitCost : curAvg;
+          ? curQty + effQty
+          : curQty - effQty;
+  const effectiveUnitCost = d.movementType === "INWARD" ? effCost : curAvg;
   const newAvgCost =
     d.movementType === "INWARD" && newQty > 0
-      ? (Math.max(0, curQty) * curAvg + d.qty * d.unitCost) / newQty
+      ? (Math.max(0, curQty) * curAvg + effQty * effCost) / newQty
       : curAvg;
 
   await db.transaction(async (tx) => {
