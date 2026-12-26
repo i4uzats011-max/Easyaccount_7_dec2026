@@ -1,0 +1,272 @@
+import { NextResponse, connection } from "next/server";
+import { and, eq, inArray } from "drizzle-orm";
+import { z } from "zod";
+import {
+  bankAllocations,
+  chartOfAccounts,
+  db,
+  inventoryItems,
+  unitMasters,
+  vouchers,
+} from "@/db";
+import { ensureErpSchemaReady, ensureTenantAccess } from "@/lib/accounting";
+import { requireSessionUser } from "@/lib/auth/server";
+import {
+  bulkUpdatePartyMsme,
+  duplicateVoucherById,
+  runDisplayReport,
+  updateVoucherAuditState,
+} from "@/lib/display-reports-engine";
+
+const postActionSchema = z.discriminatedUnion("action", [
+  z.object({
+    action: z.literal("update_msme"),
+    tenantId: z.string().uuid(),
+    updates: z.array(
+      z.object({
+        partyId: z.string().uuid(),
+        enterpriseType: z.string().max(40),
+        udyamRegNo: z.string().max(40).default(""),
+        activityType: z.string().max(40).default(""),
+        defaultCreditPeriod: z.number().int().min(0).max(365).default(30),
+        maintainBillByBill: z.boolean().default(true),
+      })
+    ).min(1),
+  }),
+  z.object({
+    action: z.literal("update_gst_rate"),
+    tenantId: z.string().uuid(),
+    kind: z.enum(["STOCK_ITEM", "LEDGER"]),
+    id: z.string().uuid(),
+    gstRate: z.number().min(0).max(28),
+    hsnSac: z.string().max(24).default(""),
+    effectiveFrom: z.string().max(20).default("2026-04-01"),
+  }),
+  z.object({
+    action: z.literal("update_uqc"),
+    tenantId: z.string().uuid(),
+    unitId: z.string().uuid(),
+    uqcCode: z.string().min(2).max(40),
+  }),
+  z.object({
+    action: z.literal("update_voucher_audit"),
+    tenantId: z.string().uuid(),
+    voucherIds: z.array(z.string().uuid()).min(1),
+    auditStatus: z.enum([
+      "NOT_VERIFIED",
+      "VERIFIED",
+      "INTERNAL_OBS_PENDING",
+      "INTERNAL_OBS_CLARIFIED",
+      "EXTERNAL_CLAR_PENDING",
+      "EXTERNAL_CLAR_CLARIFIED",
+    ]).optional(),
+    auditNote: z.string().max(500).optional(),
+    isManuallySampled: z.boolean().optional(),
+  }),
+  z.object({
+    action: z.literal("update_voucher_status"),
+    tenantId: z.string().uuid(),
+    voucherId: z.string().uuid(),
+    status: z.enum(["POSTED", "DRAFT", "CANCELLED", "OPTIONAL"]).optional(),
+    effectiveDate: z.string().max(20).optional(),
+    gstFilingStatus: z.enum(["NOT_FILED", "READY", "UPLOADED", "FILED"]).optional(),
+    gstArnNo: z.string().max(64).optional(),
+    ewayBillNo: z.string().max(40).optional(),
+    ewayPartBUpdated: z.boolean().optional(),
+    ewayValidUntil: z.string().max(24).optional(),
+    vehicleNo: z.string().max(32).optional(),
+    transporterId: z.string().max(32).optional(),
+  }),
+  z.object({
+    action: z.literal("update_challan"),
+    tenantId: z.string().uuid(),
+    bankAllocId: z.string().uuid(),
+    cpin: z.string().max(40).default(""),
+    cin: z.string().max(40).default(""),
+    brnUtr: z.string().max(64).default(""),
+    bankersDate: z.string().max(20).default(""),
+  }),
+  z.object({
+    action: z.literal("duplicate_voucher"),
+    tenantId: z.string().uuid(),
+    voucherId: z.string().uuid(),
+  }),
+  z.object({
+    action: z.literal("mark_period_filed"),
+    tenantId: z.string().uuid(),
+    voucherIds: z.array(z.string().uuid()).min(1),
+    arnNo: z.string().max(64).default(""),
+  }),
+]);
+
+export async function GET(request: Request) {
+  await connection();
+  const user = await requireSessionUser();
+  if (!user) return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+
+  const url = new URL(request.url);
+  const tenantId = url.searchParams.get("tenantId");
+  const mode = url.searchParams.get("mode") || "trial_balance";
+  if (!tenantId) return NextResponse.json({ error: "tenantId required" }, { status: 400 });
+
+  const access = await ensureTenantAccess(tenantId, user.id, user.email);
+  if (!access) return NextResponse.json({ error: "Forbidden" }, { status: 403 });
+
+  const entityIdsParam = url.searchParams.get("entityIds") || url.searchParams.get("entityId") || "";
+  const entityIds =
+    entityIdsParam && entityIdsParam !== "ALL"
+      ? entityIdsParam.split(",").map((s) => s.trim()).filter(Boolean)
+      : null;
+
+  const ageingParam = url.searchParams.get("ageingBuckets");
+  const ageingBuckets = ageingParam
+    ? ageingParam.split(",").map((n) => Number(n.trim())).filter((n) => Number.isFinite(n) && n > 0)
+    : null;
+
+  const data = await runDisplayReport(mode, {
+    tenantId,
+    entityIds,
+    from: url.searchParams.get("from"),
+    to: url.searchParams.get("to"),
+    search: url.searchParams.get("search"),
+    voucherType: url.searchParams.get("voucherType"),
+    groupName: url.searchParams.get("groupName"),
+    ledgerId: url.searchParams.get("ledgerId"),
+    ledgerName: url.searchParams.get("ledgerName"),
+    stockItemId: url.searchParams.get("stockItemId"),
+    stockItemName: url.searchParams.get("stockItemName"),
+    godownName: url.searchParams.get("godownName"),
+    stockGroupName: url.searchParams.get("stockGroupName"),
+    stockCategoryName: url.searchParams.get("stockCategoryName"),
+    valuationMethod: url.searchParams.get("valuationMethod"),
+    ageingBuckets,
+    hideCancelled: url.searchParams.get("hideCancelled") === "true",
+    includeOptional: url.searchParams.get("includeOptional") === "true",
+    retPeriod: url.searchParams.get("retPeriod"),
+    gstReturnType: url.searchParams.get("gstReturnType"),
+    limit: Number(url.searchParams.get("limit") || "250") || 250,
+  });
+
+  return NextResponse.json({ ok: true, ...data });
+}
+
+export async function POST(request: Request) {
+  const user = await requireSessionUser();
+  if (!user) return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+
+  const body = await request.json().catch(() => null);
+  const parsed = postActionSchema.safeParse(body);
+  if (!parsed.success) {
+    return NextResponse.json({ error: parsed.error.flatten() }, { status: 400 });
+  }
+
+  const d = parsed.data;
+  const access = await ensureTenantAccess(d.tenantId, user.id, user.email);
+  if (!access || (!access.permissions.canPost && access.role !== "MASTER_ADMIN" && access.role !== "AUDITOR")) {
+    return NextResponse.json({ error: "RBAC: permission denied" }, { status: 403 });
+  }
+
+  await ensureErpSchemaReady();
+
+  if (d.action === "update_msme") {
+    const count = await bulkUpdatePartyMsme(d.tenantId, d.updates);
+    return NextResponse.json({ ok: true, updated: count });
+  }
+
+  if (d.action === "update_gst_rate") {
+    if (d.kind === "STOCK_ITEM") {
+      await db
+        .update(inventoryItems)
+        .set({
+          gst_rate: d.gstRate.toFixed(2),
+          hsn_code: d.hsnSac.trim(),
+          effective_from: d.effectiveFrom,
+        })
+        .where(and(eq(inventoryItems.tenant_id, d.tenantId), eq(inventoryItems.id, d.id)));
+    } else {
+      await db
+        .update(chartOfAccounts)
+        .set({
+          gst_applicable: d.gstRate > 0,
+          gst_rate: d.gstRate.toFixed(2),
+          hsn_sac_code: d.hsnSac.trim(),
+          effective_from: d.effectiveFrom,
+        })
+        .where(and(eq(chartOfAccounts.tenant_id, d.tenantId), eq(chartOfAccounts.id, d.id)));
+    }
+    return NextResponse.json({ ok: true });
+  }
+
+  if (d.action === "update_uqc") {
+    await db
+      .update(unitMasters)
+      .set({ uqc_code: d.uqcCode.trim().toUpperCase() })
+      .where(and(eq(unitMasters.tenant_id, d.tenantId), eq(unitMasters.id, d.unitId)));
+    return NextResponse.json({ ok: true });
+  }
+
+  if (d.action === "update_voucher_audit") {
+    const updated = await updateVoucherAuditState(d.tenantId, d.voucherIds, {
+      auditStatus: d.auditStatus,
+      auditNote: d.auditNote,
+      isManuallySampled: d.isManuallySampled,
+    });
+    return NextResponse.json({ ok: true, updated });
+  }
+
+  if (d.action === "update_voucher_status") {
+    const setObj: Partial<typeof vouchers.$inferInsert> = {
+      altered_by: user.email || user.id,
+      altered_on: new Date().toISOString().slice(0, 10),
+    };
+    if (d.status !== undefined) setObj.status = d.status;
+    if (d.effectiveDate !== undefined) setObj.effective_date = d.effectiveDate;
+    if (d.gstFilingStatus !== undefined) setObj.gst_filing_status = d.gstFilingStatus;
+    if (d.gstArnNo !== undefined) setObj.gst_arn_no = d.gstArnNo;
+    if (d.ewayBillNo !== undefined) setObj.eway_bill_no = d.ewayBillNo;
+    if (d.ewayPartBUpdated !== undefined) setObj.eway_part_b_updated = d.ewayPartBUpdated;
+    if (d.ewayValidUntil !== undefined) setObj.eway_valid_until = d.ewayValidUntil;
+    if (d.vehicleNo !== undefined) setObj.vehicle_no = d.vehicleNo;
+    if (d.transporterId !== undefined) setObj.transporter_id = d.transporterId;
+    await db
+      .update(vouchers)
+      .set(setObj)
+      .where(and(eq(vouchers.tenant_id, d.tenantId), eq(vouchers.id, d.voucherId)));
+    return NextResponse.json({ ok: true });
+  }
+
+  if (d.action === "update_challan") {
+    await db
+      .update(bankAllocations)
+      .set({
+        cpin: d.cpin.trim(),
+        cin: d.cin.trim(),
+        utr_ref: d.brnUtr.trim(),
+        bankers_date: d.bankersDate.trim(),
+      })
+      .where(and(eq(bankAllocations.tenant_id, d.tenantId), eq(bankAllocations.id, d.bankAllocId)));
+    return NextResponse.json({ ok: true });
+  }
+
+  if (d.action === "duplicate_voucher") {
+    if (!access.permissions.canCreate && access.role !== "MASTER_ADMIN") {
+      return NextResponse.json({ error: "RBAC: create permission denied" }, { status: 403 });
+    }
+    const created = await duplicateVoucherById(d.tenantId, d.voucherId, user.email || user.id);
+    if (!created) return NextResponse.json({ error: "Voucher not found" }, { status: 404 });
+    return NextResponse.json({ ok: true, voucher: created });
+  }
+
+  if (d.action === "mark_period_filed") {
+    await db
+      .update(vouchers)
+      .set({
+        gst_filing_status: "FILED",
+        gst_arn_no: d.arnNo.trim(),
+      })
+      .where(and(eq(vouchers.tenant_id, d.tenantId), inArray(vouchers.id, d.voucherIds)));
+    return NextResponse.json({ ok: true });
+  }
+
+  return NextResponse.json({ error: "Unsupported action" }, { status: 400 });
+}

@@ -90,6 +90,12 @@ async function AuthenticatedWorkspace({
                 <FileJson className="h-4 w-4" /> BOE E-Way JSON Tool
               </Link>
               <Link
+                href="/utilities/tally-xml"
+                className="inline-flex items-center gap-2 rounded-lg border border-violet-400/50 bg-violet-500/20 px-4 py-2.5 text-sm font-semibold text-violet-200 hover:bg-violet-500/30"
+              >
+                Tally XML + Excel Master
+              </Link>
+              <Link
                 href="/utilities/tds-working"
                 className="inline-flex items-center gap-2 rounded-lg border border-emerald-400/50 bg-emerald-500/20 px-4 py-2.5 text-sm font-semibold text-emerald-200 hover:bg-emerald-500/30"
               >

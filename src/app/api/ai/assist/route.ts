@@ -1,6 +1,8 @@
 import { NextResponse, connection } from "next/server";
+import { ensureTenantAccess } from "@/lib/accounting";
 import { requireSessionUser } from "@/lib/auth/server";
 import { askAccountingCopilotDetailed, listAiGatewayModels } from "@/lib/ai";
+import { getChatbotBootstrapMetadata } from "@/lib/smart-erp-chatbot";
 
 export async function GET() {
   await connection();
@@ -19,16 +21,34 @@ export async function POST(request: Request) {
     prompt?: string;
     modelId?: string;
     contextSummary?: string;
+    tenantId?: string;
+    entityId?: string | null;
   };
   if (!body.prompt?.trim()) {
     return NextResponse.json({ error: "prompt is required" }, { status: 400 });
+  }
+
+  let enrichedContext = body.contextSummary || "";
+  if (body.tenantId) {
+    const access = await ensureTenantAccess(body.tenantId, user.id, user.email).catch(() => null);
+    if (access) {
+      const meta = await getChatbotBootstrapMetadata(body.tenantId, body.entityId ?? null).catch(() => null);
+      if (meta) {
+        enrichedContext = [
+          `Tenant=${meta.tenant?.name || body.tenantId}, Entities=${meta.entities.length}, PostedVouchers=${meta.stats.postedVouchers}, PreTrainedModels=${meta.mlRegistry.totalModels}(samples=${meta.mlRegistry.maxSamplesTrained}, avgAcc=${meta.mlRegistry.avgAccuracyScore})`,
+          enrichedContext,
+        ]
+          .filter(Boolean)
+          .join("\n");
+      }
+    }
   }
 
   try {
     const result = await askAccountingCopilotDetailed(
       body.prompt.trim(),
       body.modelId || undefined,
-      body.contextSummary
+      enrichedContext || undefined
     );
     return NextResponse.json({
       ok: true,

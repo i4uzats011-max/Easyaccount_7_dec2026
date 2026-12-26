@@ -7,7 +7,6 @@ import {
   AlertTriangle,
   ArrowLeftRight,
   BookOpen,
-  Bot,
   Building2,
   CheckCircle2,
   ClipboardList,
@@ -66,6 +65,7 @@ import type {
   VoucherTypeMaster,
 } from "@/db/schema";
 import { authClient } from "@/lib/auth/client";
+import { ChangePasswordControl } from "@/components/ChangePasswordModal";
 import {
   DEFAULT_ENTITY_FEATURE_FLAGS,
   parseEntityFeatures,
@@ -73,11 +73,14 @@ import {
   type LegalConstitutionType,
 } from "@/lib/features";
 import { generateEasySheetTemplateCsv, type NormalizedVoucherDraft } from "@/lib/boe-sheet-importer";
+import { extractPanFromGstin } from "@/lib/gstin-utils";
 import { useAppDispatch } from "@/store";
 import { notifySaveSuccess } from "@/store/erpSlice";
 import { AdminControlPanel } from "./AdminControlPanel";
 import { CorporateHierarchyPanel, type EntityRoleType } from "./CorporateHierarchyPanel";
 import { DeveloperPortalPanel } from "./DeveloperPortalPanel";
+import { DisplayMoreReportsPanel } from "./DisplayMoreReportsPanel";
+import { EntityGstRegistrationsPanel } from "./EntityGstRegistrationsPanel";
 import { FinancialsAndRegistersPanel, type RegisterSubTab } from "./FinancialsAndRegistersPanel";
 import { GstSmartInput } from "./GstSmartInput";
 import { GstSmartPasteBox } from "./GstSmartPasteBox";
@@ -86,6 +89,7 @@ import { IncomeTaxWorkspacePanel, type ItTab } from "./IncomeTaxWorkspacePanel";
 import { InvoiceDesignerPanel } from "./InvoiceDesignerPanel";
 import { UtilitiesPanel } from "./UtilitiesPanel";
 import { LiveVouchersFeed } from "./LiveVouchersFeed";
+import { PanPartyConsolidationPanel } from "./PanPartyConsolidationPanel";
 import { PayrollHrPanel, type PayrollTab } from "./PayrollHrPanel";
 import {
   AccountantKnowledgeCoachPanel,
@@ -94,6 +98,7 @@ import {
   RegulationAuditorPanel,
 } from "./RegulationAndComplianceSuite";
 import { SalesInvoiceStudio } from "./SalesInvoiceStudio";
+import { SmartErpChatbot } from "./SmartErpChatbot";
 import {
   BankSuspenseAndVerifierPanel,
   BranchComparisonPanel,
@@ -247,6 +252,7 @@ export function SapErpApp({ initialData, initialSealedVouchers }: Props) {
   } | null>(null);
   const [gstSubSection, setGstSubSection] = useState<GstSection>("returns");
   const [regSubSection, setRegSubSection] = useState<RegisterSubTab>("all");
+  const [reportsViewMode, setReportsViewMode] = useState<"hub" | "classic">("hub");
   const [itSubSection, setItSubSection] = useState<ItTab>("form_3cd");
   const [payrollSubSection, setPayrollSubSection] = useState<PayrollTab>("employees");
   const [statusBanner, setStatusBanner] = useState<string | null>(null);
@@ -282,6 +288,9 @@ export function SapErpApp({ initialData, initialSealedVouchers }: Props) {
   const [firstFyStart, setFirstFyStart] = useState("2026-04-01");
   const [firstFyEnd, setFirstFyEnd] = useState("2027-03-31");
   const [firstBooksFrom, setFirstBooksFrom] = useState("2026-04-01");
+  const [authorizeSupportCoAdmin, setAuthorizeSupportCoAdmin] = useState(false);
+  const [supportCoAdminEmail, setSupportCoAdminEmail] = useState("");
+  const [supportCoAdminRole, setSupportCoAdminRole] = useState<"MASTER_ADMIN" | "AUDITOR">("MASTER_ADMIN");
 
   // New Company / Linked Branch
   const [newCoCode, setNewCoCode] = useState("CO02");
@@ -338,7 +347,9 @@ export function SapErpApp({ initialData, initialSealedVouchers }: Props) {
 
   // RBAC
   const [memberEmail, setMemberEmail] = useState("");
-  const [memberRole, setMemberRole] = useState<"BRANCH_MANAGER" | "DATA_ENTRY" | "AUDITOR">("DATA_ENTRY");
+  const [memberRole, setMemberRole] = useState<
+    "MASTER_ADMIN" | "BRANCH_MANAGER" | "DATA_ENTRY" | "AUDITOR"
+  >("DATA_ENTRY");
   const [memberEntityId, setMemberEntityId] = useState<string>("");
 
   // Voucher Entry States (Quick Payment/Bank/Inter-Branch/Expense + Invoice Studio)
@@ -489,25 +500,6 @@ export function SapErpApp({ initialData, initialSealedVouchers }: Props) {
   const [fnResult, setFnResult] = useState<Record<string, unknown> | null>(null);
   const [s3Objects, setS3Objects] = useState<Array<{ key: string; size: number; lastModified: string | null }>>([]);
   const [lastS3Url, setLastS3Url] = useState<string | null>(null);
-  const [aiModelsInfo, setAiModelsInfo] = useState<{
-    enabledCount: number;
-    totalModels?: number;
-    ollamaOk?: boolean;
-    ollamaBaseUrl?: string;
-    defaultModel?: string;
-    models?: Array<{ id: string; name?: string; provider?: string }>;
-    billingWarning?: string;
-    recoveryUrl?: string;
-  } | null>(null);
-  const [aiModelId, setAiModelId] = useState<string>("gemma4:e4b");
-  const [aiPrompt, setAiPrompt] = useState("Suggest GST classification & accounting entry for freight charges on a B2B invoice.");
-  const [aiAnswer, setAiAnswer] = useState<string | null>(null);
-  const [aiResponseMeta, setAiResponseMeta] = useState<{
-    modelUsed?: string;
-    providerUsed?: string;
-    latencyMs?: number;
-    failoverTrace?: string[];
-  } | null>(null);
   const tabHistoryRef = useRef<TabId[]>(["dashboard"]);
   const lastTrackedTabRef = useRef<TabId>("dashboard");
   const prevTabForStudioRef = useRef<TabId>("dashboard");
@@ -517,7 +509,9 @@ export function SapErpApp({ initialData, initialSealedVouchers }: Props) {
     accountId?: string;
   } | null>(null);
   const [ledgerViewerData, setLedgerViewerData] = useState<Array<{
-    voucherId: string;
+    id?: string;
+    voucherId?: string;
+    entityId?: string;
     voucherNo: string;
     voucherType: string;
     postingDate: string;
@@ -528,7 +522,8 @@ export function SapErpApp({ initialData, initialSealedVouchers }: Props) {
     forexAmount: string;
     debit: string;
     credit: string;
-    description: string;
+    description?: string;
+    note?: string;
   }>>([]);
   const [ledgerViewerLoading, setLedgerViewerLoading] = useState(false);
 
@@ -546,6 +541,7 @@ export function SapErpApp({ initialData, initialSealedVouchers }: Props) {
       historyName: ledgerViewer.name,
     });
     if (ledgerViewer.accountId) qs.set("historyAccountId", ledgerViewer.accountId);
+    if (selectedEntityId && selectedEntityId !== "ALL") qs.set("entityId", selectedEntityId);
     fetch(`/api/accounting/vouchers?${qs.toString()}`, { cache: "no-store" })
       .then((r) => (r.ok ? r.json() : null))
       .then((json) => {
@@ -561,7 +557,7 @@ export function SapErpApp({ initialData, initialSealedVouchers }: Props) {
     return () => {
       cancelled = true;
     };
-  }, [ledgerViewer, data.activeTenant?.id]);
+  }, [ledgerViewer, data.activeTenant?.id, selectedEntityId]);
 
   useEffect(() => {
     if (activeTab === lastTrackedTabRef.current) return;
@@ -677,15 +673,6 @@ export function SapErpApp({ initialData, initialSealedVouchers }: Props) {
         .then((s) => s && setS3Objects(s.objects ?? []))
         .catch(() => {});
     }
-    fetch("/api/ai/assist")
-      .then((r) => (r.ok ? r.json() : null))
-      .then((a) => {
-        if (a) {
-          setAiModelsInfo(a);
-          if (a.defaultModel) setAiModelId(a.defaultModel);
-        }
-      })
-      .catch(() => {});
   }, [data.activeTenant?.id]);
 
   // Dashboard Metrics
@@ -845,6 +832,9 @@ export function SapErpApp({ initialData, initialSealedVouchers }: Props) {
             symbol: firstCurrencySymbol.trim() || "₹",
             name: firstCurrencyName.trim() || "Indian Rupee",
           },
+          supportCoAdminConsent: authorizeSupportCoAdmin,
+          supportCoAdminEmail: authorizeSupportCoAdmin ? supportCoAdminEmail.trim().toLowerCase() : "",
+          supportCoAdminRole,
         }),
       });
       const json = await res.json();
@@ -853,6 +843,8 @@ export function SapErpApp({ initialData, initialSealedVouchers }: Props) {
       setOrgLegalName("");
       setFirstAddress("");
       setFirstPincode("");
+      setAuthorizeSupportCoAdmin(false);
+      setSupportCoAdminEmail("");
       setStatusBanner(`Created Business "${json.tenant.name}"!`);
       await reloadWorkspace(json.tenant.id, "ALL");
     } catch (err) {
@@ -1369,6 +1361,7 @@ export function SapErpApp({ initialData, initialSealedVouchers }: Props) {
     if (!data.activeTenant) return;
     setBusy(true);
     try {
+      const isMasterOrMgr = memberRole === "MASTER_ADMIN" || memberRole === "BRANCH_MANAGER";
       const res = await fetch("/api/accounting/entities", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -1376,12 +1369,12 @@ export function SapErpApp({ initialData, initialSealedVouchers }: Props) {
           action: "assign_member",
           tenantId: data.activeTenant.id,
           entityId: memberEntityId || null,
-          userEmail: memberEmail,
+          userEmail: memberEmail.trim().toLowerCase(),
           role: memberRole,
           canCreateVoucher: memberRole !== "AUDITOR",
-          canPostVoucher: memberRole === "BRANCH_MANAGER",
-          canDeleteVoucher: false,
-          canViewConsolidated: memberRole === "AUDITOR",
+          canPostVoucher: isMasterOrMgr,
+          canDeleteVoucher: memberRole === "MASTER_ADMIN",
+          canViewConsolidated: memberRole === "MASTER_ADMIN" || memberRole === "AUDITOR",
         }),
       });
       const json = await res.json();
@@ -1391,6 +1384,31 @@ export function SapErpApp({ initialData, initialSealedVouchers }: Props) {
       await reloadWorkspace();
     } catch (err) {
       setErrorBanner(err instanceof Error ? err.message : "RBAC error");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function handleRevokeMember(memberId: string, memberEmailLabel: string) {
+    if (!data.activeTenant) return;
+    setBusy(true);
+    setErrorBanner(null);
+    try {
+      const res = await fetch("/api/accounting/entities", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          action: "revoke_member",
+          tenantId: data.activeTenant.id,
+          memberId,
+        }),
+      });
+      const json = await res.json();
+      if (!res.ok) throw new Error(json.error ?? "Failed to revoke access");
+      setStatusBanner(`Revoked workspace access for ${memberEmailLabel}`);
+      await reloadWorkspace();
+    } catch (err) {
+      setErrorBanner(err instanceof Error ? err.message : "Revoke RBAC error");
     } finally {
       setBusy(false);
     }
@@ -1433,36 +1451,6 @@ export function SapErpApp({ initialData, initialSealedVouchers }: Props) {
         setLastS3Url(json.archivedAsset.viewUrl);
         setStatusBanner(`Archived Audit Pack (${json.archivedAsset.key})`);
         await reloadWorkspace();
-      }
-    } finally {
-      setBusy(false);
-    }
-  }
-
-  async function handleAskAi(e: React.FormEvent) {
-    e.preventDefault();
-    setBusy(true);
-    setAiAnswer(null);
-    setAiResponseMeta(null);
-    try {
-      const excSummary = data.financials?.exceptions?.exceptionSummary;
-      const contextSummary = excSummary
-        ? `Live ERP Exceptions: Total=${excSummary.totalExceptions}, 180d Overdue Bills=${excSummary.gst180DayBreachedCount}, ITC Risk Rs=${excSummary.itcReversalRisk180DaysInr}, Income Tax Risks=${excSummary.incomeTaxRiskCount}, GST Risks=${excSummary.gstComplianceRiskCount}`
-        : undefined;
-      const res = await fetch("/api/ai/assist", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ prompt: aiPrompt, modelId: aiModelId, contextSummary }),
-      });
-      const json = await res.json();
-      setAiAnswer(json.ok ? json.answer : `AI notice: ${json.error}`);
-      if (json.ok) {
-        setAiResponseMeta({
-          modelUsed: json.modelUsed,
-          providerUsed: json.providerUsed,
-          latencyMs: json.latencyMs,
-          failoverTrace: json.failoverTrace,
-        });
       }
     } finally {
       setBusy(false);
@@ -1573,6 +1561,12 @@ export function SapErpApp({ initialData, initialSealedVouchers }: Props) {
         e.preventDefault();
         setGatewayQuery("");
         setShowGatewaySearch((v) => !v);
+        return;
+      }
+      if (e.altKey && e.key.toLowerCase() === "d") {
+        e.preventDefault();
+        setReportsViewMode("hub");
+        setActiveTab("financials");
         return;
       }
       if (e.altKey && e.key.toLowerCase() === "q") {
@@ -2013,6 +2007,50 @@ export function SapErpApp({ initialData, initialSealedVouchers }: Props) {
                   />
                 </div>
               </div>
+              <div className="sm:col-span-2 rounded-xl border border-slate-200 bg-slate-50/90 p-3.5 space-y-2.5">
+                <label className="flex items-start gap-2 cursor-pointer text-xs font-semibold text-slate-800">
+                  <input
+                    type="checkbox"
+                    checked={authorizeSupportCoAdmin}
+                    onChange={(e) => setAuthorizeSupportCoAdmin(e.target.checked)}
+                    className="mt-0.5"
+                  />
+                  <span>
+                    Optional: Authorize Support / Co-Admin Email (RBAC Delegation)
+                    <span className="block font-normal text-[11px] text-slate-500 mt-0.5">
+                      Consent-based access only. They sign in with their own account (passwords are never shared) and you can revoke access anytime under Team Access.
+                    </span>
+                  </span>
+                </label>
+                {authorizeSupportCoAdmin && (
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 pt-1">
+                    <div className="sm:col-span-2">
+                      <label className="block font-semibold text-slate-700 mb-1">
+                        Authorized Support / Co-Admin Email
+                      </label>
+                      <input
+                        required
+                        type="email"
+                        value={supportCoAdminEmail}
+                        onChange={(e) => setSupportCoAdminEmail(e.target.value)}
+                        placeholder="support-admin@company.com"
+                        className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs font-medium text-slate-900"
+                      />
+                    </div>
+                    <div>
+                      <label className="block font-semibold text-slate-700 mb-1">Delegated Role</label>
+                      <select
+                        value={supportCoAdminRole}
+                        onChange={(e) => setSupportCoAdminRole(e.target.value as "MASTER_ADMIN" | "AUDITOR")}
+                        className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs font-semibold text-slate-900"
+                      >
+                        <option value="MASTER_ADMIN">MASTER_ADMIN (Co-Admin)</option>
+                        <option value="AUDITOR">AUDITOR (Read &amp; Audit)</option>
+                      </select>
+                    </div>
+                  </div>
+                )}
+              </div>
               <div className="sm:col-span-2">
                 <button
                   disabled={busy}
@@ -2314,6 +2352,7 @@ export function SapErpApp({ initialData, initialSealedVouchers }: Props) {
             >
               <RefreshCw className="h-3.5 w-3.5" />
             </button>
+            <ChangePasswordControl />
             <button
               type="button"
               onClick={handleSignOut}
@@ -3015,6 +3054,12 @@ export function SapErpApp({ initialData, initialSealedVouchers }: Props) {
           {/* ===================== 4. MASTER COMBINED LEDGER (AUTO CONSOLIDATED COMPANY) ===================== */}
           {activeTab === "master_ledger" && (
             <div className="space-y-6">
+              {data.activeTenant && (
+                <PanPartyConsolidationPanel
+                  tenantId={data.activeTenant.id}
+                  selectedEntityId={selectedEntityId}
+                />
+              )}
               {/* Combined Party Ledger Across Linked Companies */}
               <div className="bg-white border border-slate-200 rounded-xl shadow-sm overflow-hidden">
                 <div className="p-4 border-b border-slate-200 flex flex-wrap items-center justify-between gap-2">
@@ -3646,17 +3691,31 @@ export function SapErpApp({ initialData, initialSealedVouchers }: Props) {
 
           {/* ===================== 7. PARTIES, ITEMS, MANUFACTURING, GST, STATUTORY ===================== */}
           {activeTab === "parties" && (
-            <div className="rounded-xl bg-slate-900 p-4">
-              <PartiesAgingPanel
-                tenantId={data.activeTenant.id}
-                defaultEntityId={currentVoucherEntity?.id}
-                parties={data.workspace?.partyProfiles ?? []}
-                aging={data.financials?.aging}
-                onRefresh={() => reloadWorkspace()}
-                onNotify={setStatusBanner}
-                onError={setErrorBanner}
-                onViewPartyLedger={(name) => setLedgerViewer({ kind: "PARTY", name })}
-              />
+            <div className="space-y-4">
+              <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-indigo-200 bg-indigo-50 px-4 py-3 text-xs">
+                <span className="font-semibold text-indigo-950">
+                  Want to inspect one Party across all Subsidiaries by 10-char PAN (e.g. Hundred Miles + Kumar &amp; Sons together)?
+                </span>
+                <button
+                  type="button"
+                  onClick={() => setActiveTab("master_ledger")}
+                  className="rounded-lg bg-[#4c3cce] px-3 py-1.5 font-semibold text-white hover:bg-[#3f31b8]"
+                >
+                  Open PAN Cross-Subsidiary Ledger →
+                </button>
+              </div>
+              <div className="rounded-xl bg-slate-900 p-4">
+                <PartiesAgingPanel
+                  tenantId={data.activeTenant.id}
+                  defaultEntityId={currentVoucherEntity?.id}
+                  parties={data.workspace?.partyProfiles ?? []}
+                  aging={data.financials?.aging}
+                  onRefresh={() => reloadWorkspace()}
+                  onNotify={setStatusBanner}
+                  onError={setErrorBanner}
+                  onViewPartyLedger={(name) => setLedgerViewer({ kind: "PARTY", name })}
+                />
+              </div>
             </div>
           )}
 
@@ -3748,37 +3807,78 @@ export function SapErpApp({ initialData, initialSealedVouchers }: Props) {
           )}
 
           {(activeTab === "financials" || activeTab === "registers" || activeTab === "stock_costing") && (
-            <FinancialsAndRegistersPanel
-              mode={activeTab}
-              tenantId={data.activeTenant.id}
-              entities={entities}
-              selectedEntityId={selectedEntityId}
-              onSelectEntityId={(id) => {
-                setSelectedEntityId(id);
-                void reloadWorkspace(data.activeTenant?.id, id);
-              }}
-              vouchers={data.workspace?.vouchers ?? []}
-              totalVouchersCount={data.workspace?.totalVouchersCount}
-              accounts={data.workspace?.chartOfAccounts ?? []}
-              items={data.workspace?.inventoryItems ?? []}
-              movements={data.workspace?.inventoryMovements ?? []}
-              netProfit={data.financials?.pnl?.netProfit ?? 0}
-              revenue={data.financials?.pnl?.revenue ?? 0}
-              expenses={data.financials?.pnl?.expenses ?? 0}
-              cashClosing={data.financials?.cashFlow?.netCashClosing ?? 0}
-              editLogEnabled={tenantModuleSummary.editLog}
-              activeRegTab={regSubSection}
-              onChangeRegTab={setRegSubSection}
-              orderProcessingEnabled={tenantModuleSummary.orderProcessing}
-              onEditVoucher={(v) => {
-                void openVoucherInStudio(v);
-              }}
-              onCreatedVoucher={() => {
-                if (data.activeTenant) {
-                  void reloadWorkspace(data.activeTenant.id, selectedEntityId);
-                }
-              }}
-            />
+            <div className="space-y-4">
+              <div className="flex flex-wrap items-center justify-between gap-2 bg-white border border-slate-200 rounded-xl px-3.5 py-2 shadow-sm text-xs">
+                <div className="flex items-center gap-2 font-semibold text-slate-700">
+                  <TrendingUp className="h-4 w-4 text-[#4c3cce]" />
+                  <span>Financial Reporting, Registers &amp; Compliance Suite</span>
+                  <span className="hidden sm:inline rounded bg-indigo-50 border border-indigo-200 px-1.5 py-0.5 text-[10px] font-mono text-[#4c3cce]">Alt+D</span>
+                </div>
+                <div className="flex gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() => setReportsViewMode("hub")}
+                    className={`rounded-lg px-3 py-1 font-semibold border transition ${
+                      reportsViewMode === "hub"
+                        ? "bg-[#4c3cce] text-white border-[#4c3cce]"
+                        : "bg-white text-slate-700 border-slate-300 hover:bg-slate-50"
+                    }`}
+                  >
+                    Display More Reports Hub (32 Reports)
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setReportsViewMode("classic")}
+                    className={`rounded-lg px-3 py-1 font-semibold border transition ${
+                      reportsViewMode === "classic"
+                        ? "bg-[#1c1f2e] text-white border-[#1c1f2e]"
+                        : "bg-white text-slate-700 border-slate-300 hover:bg-slate-50"
+                    }`}
+                  >
+                    Classic Financials &amp; Registers
+                  </button>
+                </div>
+              </div>
+              {reportsViewMode === "hub" ? (
+                <DisplayMoreReportsPanel
+                  tenantId={data.activeTenant.id}
+                  entities={entities}
+                  selectedEntityId={selectedEntityId}
+                />
+              ) : (
+                <FinancialsAndRegistersPanel
+                  mode={activeTab}
+                  tenantId={data.activeTenant.id}
+                  entities={entities}
+                  selectedEntityId={selectedEntityId}
+                  onSelectEntityId={(id) => {
+                    setSelectedEntityId(id);
+                    void reloadWorkspace(data.activeTenant?.id, id);
+                  }}
+                  vouchers={data.workspace?.vouchers ?? []}
+                  totalVouchersCount={data.workspace?.totalVouchersCount}
+                  accounts={data.workspace?.chartOfAccounts ?? []}
+                  items={data.workspace?.inventoryItems ?? []}
+                  movements={data.workspace?.inventoryMovements ?? []}
+                  netProfit={data.financials?.pnl?.netProfit ?? 0}
+                  revenue={data.financials?.pnl?.revenue ?? 0}
+                  expenses={data.financials?.pnl?.expenses ?? 0}
+                  cashClosing={data.financials?.cashFlow?.netCashClosing ?? 0}
+                  editLogEnabled={tenantModuleSummary.editLog}
+                  activeRegTab={regSubSection}
+                  onChangeRegTab={setRegSubSection}
+                  orderProcessingEnabled={tenantModuleSummary.orderProcessing}
+                  onEditVoucher={(v) => {
+                    void openVoucherInStudio(v);
+                  }}
+                  onCreatedVoucher={() => {
+                    if (data.activeTenant) {
+                      void reloadWorkspace(data.activeTenant.id, selectedEntityId);
+                    }
+                  }}
+                />
+              )}
+            </div>
           )}
 
           {activeTab === "payroll" && (
@@ -3825,7 +3925,15 @@ export function SapErpApp({ initialData, initialSealedVouchers }: Props) {
                     setSelectedEntityId(eid);
                     setActiveTab("dashboard");
                   }}
+                  onWorkspaceReload={() => void reloadWorkspace()}
                   busy={busy}
+                />
+
+                <EntityGstRegistrationsPanel
+                  tenantId={data.activeTenant.id}
+                  entities={entities}
+                  defaultEntityId={selectedEntityId}
+                  onReloadWorkspace={() => void reloadWorkspace(data.activeTenant?.id, selectedEntityId)}
                 />
 
                 <form onSubmit={handleCreateEntity} className="grid grid-cols-1 sm:grid-cols-3 gap-3 text-xs border-t border-slate-100 pt-4 text-slate-900">
@@ -3907,6 +4015,8 @@ export function SapErpApp({ initialData, initialSealedVouchers }: Props) {
                             knownParties={data.workspace?.partyProfiles ?? []}
                             onChange={(val, meta) => {
                               setNewGstin(val);
+                              const derivedPan = meta?.pan || extractPanFromGstin(val);
+                              if (derivedPan) setNewPanNumber((prev) => prev || derivedPan);
                               if (meta?.stateName && !newBranchName) setNewBranchName(meta.stateName);
                               if (val.length === 15) {
                                 void handleAutoFetchGstinForNewEntity(val, "local");
@@ -4808,14 +4918,19 @@ export function SapErpApp({ initialData, initialSealedVouchers }: Props) {
 
               {/* Staff / Role Access */}
               <div className="bg-white border border-slate-200 rounded-xl p-5 shadow-sm space-y-3">
-                <h3 className="text-sm font-bold text-slate-900">Team Access (RBAC)</h3>
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <h3 className="text-sm font-bold text-slate-900">Team &amp; Co-Admin Access (RBAC)</h3>
+                  <span className="text-[11px] text-slate-500">
+                    Authorized users sign in with their own credentials; owner can revoke anytime.
+                  </span>
+                </div>
                 <form onSubmit={handleAssignMember} className="grid grid-cols-1 sm:grid-cols-4 gap-2 text-xs">
                   <input
                     required
                     type="email"
                     value={memberEmail}
                     onChange={(e) => setMemberEmail(e.target.value)}
-                    placeholder="Staff email..."
+                    placeholder="Staff / Co-Admin email..."
                     className="rounded-lg border border-slate-300 px-3 py-2"
                   />
                   <select
@@ -4826,6 +4941,7 @@ export function SapErpApp({ initialData, initialSealedVouchers }: Props) {
                     <option value="DATA_ENTRY">Billing / Data Entry</option>
                     <option value="BRANCH_MANAGER">Manager</option>
                     <option value="AUDITOR">Accountant / Auditor</option>
+                    <option value="MASTER_ADMIN">Co-Admin (MASTER_ADMIN)</option>
                   </select>
                   <select
                     value={memberEntityId}
@@ -4840,9 +4956,48 @@ export function SapErpApp({ initialData, initialSealedVouchers }: Props) {
                     ))}
                   </select>
                   <button type="submit" disabled={busy} className="rounded-lg bg-[#4c3cce] text-white font-semibold py-2">
-                    Invite User
+                    Authorize / Update Role
                   </button>
                 </form>
+
+                {(data.workspace?.members ?? []).length > 0 && (
+                  <div className="divide-y divide-slate-100 rounded-lg border border-slate-200 bg-slate-50/60 text-xs">
+                    {(data.workspace?.members ?? []).map((m) => {
+                      const isPrimaryOwner = Boolean(
+                        m.user_id && data.activeTenant && m.user_id === data.activeTenant.owner_user_id
+                      );
+                      const scopedEntity = m.entity_id ? entityMap.get(m.entity_id) : null;
+                      return (
+                        <div key={m.id} className="flex flex-wrap items-center justify-between gap-2 px-3 py-2">
+                          <div className="flex flex-wrap items-center gap-2">
+                            <span className="font-mono font-semibold text-slate-900">{m.user_email}</span>
+                            <span className="rounded bg-indigo-50 border border-indigo-200 px-2 py-0.5 text-[10px] font-semibold text-indigo-800">
+                              {m.role}
+                            </span>
+                            <span className="text-[11px] text-slate-500">
+                              {scopedEntity ? scopedEntity.name : "All Companies"}
+                            </span>
+                            {isPrimaryOwner && (
+                              <span className="rounded bg-emerald-50 border border-emerald-200 px-2 py-0.5 text-[10px] font-semibold text-emerald-700">
+                                Primary Owner
+                              </span>
+                            )}
+                          </div>
+                          {!isPrimaryOwner && data.access?.role === "MASTER_ADMIN" && (
+                            <button
+                              type="button"
+                              disabled={busy}
+                              onClick={() => handleRevokeMember(m.id, m.user_email)}
+                              className="rounded border border-rose-200 bg-white px-2.5 py-1 text-[11px] font-semibold text-rose-700 hover:bg-rose-50"
+                            >
+                              Revoke Access
+                            </button>
+                          )}
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
               </div>
             </div>
           )}
@@ -4997,99 +5152,18 @@ export function SapErpApp({ initialData, initialSealedVouchers }: Props) {
           {/* ===================== 10. AI COPILOT & ML + ADMIN ===================== */}
           {activeTab === "ai" && (
             <div className="space-y-6">
-              <div className="bg-white border border-slate-200 rounded-xl p-5 shadow-sm space-y-4">
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <div>
-                    <h2 className="text-base font-bold text-slate-900 flex items-center gap-2">
-                      <Bot className="h-4 w-4 text-[#4c3cce]" /> AI Accounting &amp; Statutory Copilot (VPS Ollama Gemma 4 + Failover)
-                    </h2>
-                    <p className="text-xs text-slate-500">
-                      Connects directly to shared VPS Ollama ({aiModelsInfo?.ollamaBaseUrl || "127.0.0.1:11434"}) with automatic failover across Gemma 4, Llama 3.1, Qwen 2.5 &amp; Offline CA Rule Engine.
-                    </p>
-                  </div>
-                  {aiModelsInfo && (
-                    <span className={`rounded-full px-3 py-1 text-xs font-semibold ${aiModelsInfo.ollamaOk ? "bg-emerald-50 text-emerald-700 border border-emerald-200" : "bg-amber-50 text-amber-700 border border-amber-200"}`}>
-                      {aiModelsInfo.ollamaOk ? "VPS Ollama Live" : "Failover Engine Active"} • {aiModelsInfo.enabledCount} models ready
-                    </span>
-                  )}
-                </div>
-
-                <div className="flex flex-wrap gap-2 text-xs">
-                  {[
-                    ["180-Day Sec 16(2) Review", "Audit my unpaid supplier bills >180 days under CGST Sec 16(2) Rule 37 and suggest the exact GSTR-3B Table 4(B)(2) ITC reversal journal entry."],
-                    ["Income Tax 40A(3)/43B(h)", "Check Sec 40A(3) cash disallowance (>10k), Sec 269ST (>=2L), Sec 43B(h) MSME 45-day limits, and Sec 194C/194J TDS compliance."],
-                    ["B2B Freight & RCM", "Suggest GST classification, HSN/SAC 9965/9967, Sec 194C TDS, and Debit/Credit GL entry for freight charges on a B2B invoice."],
-                    ["Ind AS vs AS Check", "Summarize key accounting checks under Ind AS 2, Ind AS 115, Ind AS 16, and SA 240 / MCA Rule 11(g) Edit Log."],
-                  ].map(([lbl, q]) => (
-                    <button
-                      key={lbl}
-                      type="button"
-                      onClick={() => setAiPrompt(q)}
-                      className="rounded-lg border border-slate-200 bg-slate-50 hover:bg-indigo-50 hover:border-indigo-300 px-2.5 py-1 font-semibold text-slate-700"
-                    >
-                      {lbl}
-                    </button>
-                  ))}
-                </div>
-
-                <form onSubmit={handleAskAi} className="space-y-3">
-                  <div className="flex flex-wrap items-center gap-2">
-                    <label className="text-xs font-semibold text-slate-600">Model Route:</label>
-                    <select
-                      value={aiModelId}
-                      onChange={(e) => setAiModelId(e.target.value)}
-                      className="rounded-lg border border-slate-300 px-2.5 py-1.5 text-xs bg-white text-slate-900"
-                    >
-                      {(aiModelsInfo?.models ?? []).length > 0 ? (
-                        (aiModelsInfo?.models ?? []).map((m) => (
-                          <option key={m.id} value={m.id}>
-                            {m.name || m.id}
-                          </option>
-                        ))
-                      ) : (
-                        <>
-                          <option value="myaccount-ca-gemma">myaccount-ca-gemma (Dedicated CA Gemma 4)</option>
-                          <option value="gemma4:e4b">gemma4:e4b (Fast Gemma 4 — VPS Ollama)</option>
-                          <option value="gemma4:31b">gemma4:31b (Deep Audit 31B — VPS Ollama)</option>
-                          <option value="llama3.1:8b">llama3.1:8b (VPS Ollama Failover)</option>
-                          <option value="ca-rule-engine-v1">CA Statutory Rule Engine (Offline Safe)</option>
-                        </>
-                      )}
-                    </select>
-                  </div>
-                  <textarea
-                    rows={3}
-                    value={aiPrompt}
-                    onChange={(e) => setAiPrompt(e.target.value)}
-                    className="w-full rounded-lg border border-slate-300 p-3 text-xs"
-                  />
-                  <button
-                    type="submit"
-                    disabled={busy}
-                    className="rounded-lg bg-[#4c3cce] px-4 py-2 text-xs font-semibold text-white"
-                  >
-                    Ask AI Assistant (Zero-Failover)
-                  </button>
-                </form>
-                {aiAnswer && (
-                  <div className="rounded-lg border border-slate-200 bg-slate-50 p-4 text-xs whitespace-pre-wrap space-y-2">
-                    {aiResponseMeta && (
-                      <div className="flex flex-wrap items-center justify-between gap-2 pb-2 border-b border-slate-200 text-[11px] text-slate-500">
-                        <span>
-                          Answered by <strong>{aiResponseMeta.modelUsed}</strong> ({aiResponseMeta.providerUsed})
-                        </span>
-                        <span>
-                          {aiResponseMeta.latencyMs} ms
-                          {aiResponseMeta.failoverTrace && aiResponseMeta.failoverTrace.length > 0
-                            ? ` • Failover: ${aiResponseMeta.failoverTrace.join(" -> ")}`
-                            : ""}
-                        </span>
-                      </div>
-                    )}
-                    <div>{aiAnswer}</div>
-                  </div>
-                )}
-              </div>
+              <SmartErpChatbot
+                mode="embedded"
+                tenantId={data.activeTenant.id}
+                tenantName={data.activeTenant.name}
+                entityId={selectedEntityId}
+                entityLabel={
+                  selectedEntityId === "ALL"
+                    ? `${data.activeTenant.name} — All ${entities.length} Entities`
+                    : (entityMap.get(selectedEntityId)?.name ?? data.activeTenant.name)
+                }
+                onNavigateTab={(t) => setActiveTab(t as TabId)}
+              />
               <div className="rounded-xl bg-slate-900 p-4 space-y-6">
                 <AccountantKnowledgeCoachPanel />
                 <RegulationAuditorPanel tenantId={data.activeTenant.id} />
@@ -5303,13 +5377,27 @@ export function SapErpApp({ initialData, initialSealedVouchers }: Props) {
                       : `${rowsWithBal.length} Vouchers • Total Dr: ₹${fmt(totalDr)} • Total Cr: ₹${fmt(totalCr)} • Closing: ₹${fmt(Math.abs(closingBal))} ${closingBal >= 0 ? "Dr" : "Cr"}`}
                   </div>
                 </div>
-                <button
-                  type="button"
-                  onClick={() => setLedgerViewer(null)}
-                  className="rounded border border-slate-600 px-2.5 py-1 text-[11px] font-semibold hover:bg-white/10"
-                >
-                  Close (Esc)
-                </button>
+                <div className="flex items-center gap-2">
+                  {isParty && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setLedgerViewer(null);
+                        setActiveTab("master_ledger");
+                      }}
+                      className="rounded bg-[#5c4ee5] px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-[#4c3cce]"
+                    >
+                      PAN Multi-Subsidiary View
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => setLedgerViewer(null)}
+                    className="rounded border border-slate-600 px-2.5 py-1 text-[11px] font-semibold hover:bg-white/10"
+                  >
+                    Close (Esc)
+                  </button>
+                </div>
               </div>
               <div className="max-h-[70vh] overflow-y-auto p-4">
                 {displayRows.length === 0 && !ledgerViewerLoading ? (
@@ -5331,13 +5419,21 @@ export function SapErpApp({ initialData, initialSealedVouchers }: Props) {
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-slate-100">
-                      {displayRows.map((row, i) => (
-                        <tr key={`${row.voucherId}_${i}`} className="hover:bg-slate-50">
+                      {displayRows.map((row, i) => {
+                        const targetVchId = row.voucherId || row.id || "";
+                        const rowEnt = row.entityId ? entityMap.get(row.entityId) : undefined;
+                        return (
+                        <tr key={`${targetVchId}_${i}`} className="hover:bg-slate-50">
                           <td className="py-2 px-3 font-mono text-slate-600">{row.postingDate}</td>
-                          <td className="py-2 px-3 font-mono font-bold text-[#4c3cce]">{row.voucherNo}</td>
+                          <td className="py-2 px-3 font-mono font-bold text-[#4c3cce]">
+                            <div>{row.voucherNo}</div>
+                            {rowEnt && (
+                              <div className="text-[10px] font-normal text-slate-500">[{rowEnt.company_code}]</div>
+                            )}
+                          </td>
                           <td className="py-2 px-3">{row.voucherType}</td>
                           <td className="py-2 px-3 text-slate-700">
-                            {row.partyName || row.description || "Ledger Entry"}
+                            {row.partyName || row.note || row.description || "Ledger Entry"}
                             {Number(row.forexAmount || 0) > 0 && row.currencyCode && row.currencyCode !== "INR" && (
                               <span className="ml-1.5 rounded bg-indigo-50 border border-indigo-200 px-1.5 py-0.5 font-mono text-[10px] text-[#4c3cce]">
                                 {row.currencyCode} {fmt(Number(row.forexAmount))} @ ₹{row.exchangeRate}
@@ -5358,16 +5454,16 @@ export function SapErpApp({ initialData, initialSealedVouchers }: Props) {
                               type="button"
                               onClick={() => {
                                 const v =
-                                  (data.workspace?.vouchers ?? []).find((x) => x.id === row.voucherId) ??
-                                  (listVouchers ?? []).find((x) => x.id === row.voucherId) ??
+                                  (data.workspace?.vouchers ?? []).find((x) => x.id === targetVchId) ??
+                                  (listVouchers ?? []).find((x) => x.id === targetVchId) ??
                                   null;
                                 setLedgerViewer(null);
                                 if (v) {
                                   void openVoucherInStudio(v);
-                                } else {
+                                } else if (targetVchId) {
                                   const tId = data.activeTenant?.id;
                                   if (tId) {
-                                    fetch(`/api/accounting/vouchers?tenantId=${encodeURIComponent(tId)}&voucherId=${encodeURIComponent(row.voucherId)}`, { cache: "no-store" })
+                                    fetch(`/api/accounting/vouchers?tenantId=${encodeURIComponent(tId)}&voucherId=${encodeURIComponent(targetVchId)}`, { cache: "no-store" })
                                       .then((r) => (r.ok ? r.json() : null))
                                       .then((j) => {
                                         if (j?.voucher) void openVoucherInStudio(j.voucher as Voucher);
@@ -5382,7 +5478,8 @@ export function SapErpApp({ initialData, initialSealedVouchers }: Props) {
                             </button>
                           </td>
                         </tr>
-                      ))}
+                        );
+                      })}
                     </tbody>
                   </table>
                 )}
@@ -5467,6 +5564,21 @@ export function SapErpApp({ initialData, initialSealedVouchers }: Props) {
             </div>
           </div>
         </div>
+      )}
+
+      {activeTab !== "ai" && (
+        <SmartErpChatbot
+          mode="floating"
+          tenantId={data.activeTenant.id}
+          tenantName={data.activeTenant.name}
+          entityId={selectedEntityId}
+          entityLabel={
+            selectedEntityId === "ALL"
+              ? `${data.activeTenant.name} — All ${entities.length} Entities`
+              : (entityMap.get(selectedEntityId)?.name ?? data.activeTenant.name)
+          }
+          onNavigateTab={(t) => setActiveTab(t as TabId)}
+        />
       )}
     </div>
   );

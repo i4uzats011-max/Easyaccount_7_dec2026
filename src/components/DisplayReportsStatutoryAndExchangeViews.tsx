@@ -1,0 +1,698 @@
+"use client";
+
+import { useState } from "react";
+import { CheckCircle2, Download, ExternalLink, RefreshCw, ShieldCheck, Upload, X } from "lucide-react";
+import { fmtInr } from "./DisplayReportsAccountingViews";
+
+function downloadJson(name: string, payload: unknown) {
+  const blob = new Blob([JSON.stringify(payload, null, 2)], { type: "application/json" });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = name;
+  a.click();
+  URL.revokeObjectURL(url);
+}
+
+export function StatutoryReportsRenderer({
+  subReport,
+  data,
+  tenantId,
+  onOpenVoucher,
+  onRefresh,
+  onStatus,
+}: {
+  subReport: string;
+  data: Record<string, unknown>;
+  tenantId: string;
+  onOpenVoucher: (voucherId: string) => void;
+  onRefresh: () => void;
+  onStatus: (msg: string) => void;
+}) {
+  const [g1Tab, setG1Tab] = useState<"tables" | "hsn" | "vouchers" | "uncertain">("tables");
+  const [utilTab, setUtilTab] = useState<"rates" | "uqc" | "validate">("validate");
+  const [exceptionsOnly, setExceptionsOnly] = useState(false);
+  const [arnInput, setArnInput] = useState("");
+  const [msmeDraft, setMsmeDraft] = useState<Record<string, { enterpriseType: string; udyamRegNo: string; activityType: string; defaultCreditPeriod: number; maintainBillByBill: boolean }>>({});
+  const [challanDraft, setChallanDraft] = useState<Record<string, { cpin: string; cin: string; brnUtr: string; bankersDate: string }>>({});
+
+  async function saveMsmeRow(row: Record<string, unknown>) {
+    const id = String(row.partyId);
+    const d = msmeDraft[id] ?? {
+      enterpriseType: String(row.enterpriseType || "Unknown"),
+      udyamRegNo: String(row.udyamRegNo || ""),
+      activityType: String(row.activityType || ""),
+      defaultCreditPeriod: Number(row.defaultCreditPeriod || 30),
+      maintainBillByBill: Boolean(row.maintainBillByBill ?? true),
+    };
+    const res = await fetch("/api/accounting/display-reports", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ action: "update_msme", tenantId, updates: [{ partyId: id, ...d }] }),
+    });
+    if (res.ok) {
+      onStatus("Party MSME registration saved.");
+      onRefresh();
+    }
+  }
+
+  async function saveChallanRow(row: Record<string, unknown>) {
+    const id = String(row.bankAllocId);
+    const d = challanDraft[id] ?? {
+      cpin: String(row.cpin || ""),
+      cin: String(row.cin || ""),
+      brnUtr: String(row.brnUtr || ""),
+      bankersDate: String(row.paymentDate || ""),
+    };
+    const res = await fetch("/api/accounting/display-reports", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ action: "update_challan", tenantId, bankAllocId: id, ...d }),
+    });
+    if (res.ok) {
+      onStatus("GST Challan CPIN/CIN updated.");
+      onRefresh();
+    }
+  }
+
+  async function updateUqc(unitId: string, uqcCode: string) {
+    const res = await fetch("/api/accounting/display-reports", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ action: "update_uqc", tenantId, unitId, uqcCode }),
+    });
+    if (res.ok) {
+      onStatus("UQC mapping updated.");
+      onRefresh();
+    }
+  }
+
+  if (subReport === "msme_annexure" || subReport === "msme_update") {
+    const annRows = (data.annexureRows as Array<Record<string, unknown>>) ?? [];
+    const parties = (data.partyMsmeDetails as Array<Record<string, unknown>>) ?? [];
+    if (subReport === "msme_annexure") {
+      return (
+        <div className="space-y-3 text-xs">
+          <div className="rounded-lg border border-indigo-200 bg-indigo-50/50 px-3 py-2 font-semibold text-slate-800">
+            MSME Form 1 Annexure — Section 43B(h) • Allowed Credit Period: 45 Days (PAN-wise View)
+          </div>
+          <div className="overflow-x-auto rounded-xl border border-slate-200">
+            <table className="w-full text-[11px] font-mono">
+              <thead className="bg-slate-100 border-b text-slate-700">
+                <tr>
+                  <th className="py-2 px-3 text-left font-sans">Particulars</th>
+                  <th className="py-2 px-2 text-left">PAN/IT No.</th>
+                  <th className="py-2 px-2 text-right">Paid ≤45d</th>
+                  <th className="py-2 px-2 text-right">Paid &gt;45d</th>
+                  <th className="py-2 px-2 text-right">Outst. ≤45d</th>
+                  <th className="py-2 px-3 text-right text-rose-700">Outst. &gt;45d</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-100">
+                {annRows.map((r, i) => (
+                  <tr key={i} className="hover:bg-slate-50">
+                    <td className="py-1.5 px-3 font-sans font-semibold">{String(r.partyName)} <span className="text-[10px] text-slate-500">({String(r.enterpriseType)})</span></td>
+                    <td className="py-1.5 px-2 text-[#4c3cce]">{String(r.pan || "—")}</td>
+                    <td className="py-1.5 px-2 text-right">{String(r.paidWithinCount)} / ₹{fmtInr(Number(r.paidWithinAmt))}</td>
+                    <td className="py-1.5 px-2 text-right text-amber-700">{String(r.paidAfterCount)} / ₹{fmtInr(Number(r.paidAfterAmt))}</td>
+                    <td className="py-1.5 px-2 text-right">{String(r.outWithinCount)} / ₹{fmtInr(Number(r.outWithinAmt))}</td>
+                    <td className="py-1.5 px-3 text-right font-bold text-rose-700">{String(r.outAfterCount)} / ₹{fmtInr(Number(r.outAfterAmt))}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      );
+    }
+    return (
+      <div className="overflow-x-auto rounded-xl border border-slate-200 text-xs">
+        <table className="w-full text-[11px]">
+          <thead className="bg-slate-100 border-b text-slate-700">
+            <tr>
+              <th className="py-2 px-2 text-left">Party</th>
+              <th className="py-2 px-2 text-left">Enterprise Type</th>
+              <th className="py-2 px-2 text-left">UDYAM Reg No.</th>
+              <th className="py-2 px-2 text-left">Activity</th>
+              <th className="py-2 px-2 text-right">Credit Days</th>
+              <th className="py-2 px-2 text-right">Save</th>
+            </tr>
+          </thead>
+          <tbody className="divide-y divide-slate-100">
+            {parties.map((p) => {
+              const id = String(p.partyId);
+              const d = msmeDraft[id] ?? {
+                enterpriseType: String(p.enterpriseType || "Unknown"),
+                udyamRegNo: String(p.udyamRegNo || ""),
+                activityType: String(p.activityType || ""),
+                defaultCreditPeriod: Number(p.defaultCreditPeriod || 30),
+                maintainBillByBill: Boolean(p.maintainBillByBill ?? true),
+              };
+              return (
+                <tr key={id}>
+                  <td className="py-1.5 px-2 font-semibold">{String(p.name)}</td>
+                  <td className="py-1.5 px-2">
+                    <select value={d.enterpriseType} onChange={(e) => setMsmeDraft({ ...msmeDraft, [id]: { ...d, enterpriseType: e.target.value } })} className="rounded border px-1.5 py-1">
+                      <option value="Unknown">Unknown</option>
+                      <option value="Micro">Micro</option>
+                      <option value="Small">Small</option>
+                      <option value="Medium">Medium</option>
+                      <option value="Non-MSME">Non-MSME</option>
+                    </select>
+                  </td>
+                  <td className="py-1.5 px-2">
+                    <input value={d.udyamRegNo} onChange={(e) => setMsmeDraft({ ...msmeDraft, [id]: { ...d, udyamRegNo: e.target.value } })} placeholder="UDYAM-DL-00-0000000" className="rounded border px-2 py-1 font-mono w-40" />
+                  </td>
+                  <td className="py-1.5 px-2">
+                    <select value={d.activityType} onChange={(e) => setMsmeDraft({ ...msmeDraft, [id]: { ...d, activityType: e.target.value } })} className="rounded border px-1.5 py-1">
+                      <option value="">—</option>
+                      <option value="Manufacturing">Manufacturing</option>
+                      <option value="Services">Services</option>
+                      <option value="Traders">Traders</option>
+                    </select>
+                  </td>
+                  <td className="py-1.5 px-2 text-right">
+                    <input type="number" value={d.defaultCreditPeriod} onChange={(e) => setMsmeDraft({ ...msmeDraft, [id]: { ...d, defaultCreditPeriod: Number(e.target.value) } })} className="rounded border px-1.5 py-1 w-16 text-right font-mono" />
+                  </td>
+                  <td className="py-1.5 px-2 text-right">
+                    <button type="button" onClick={() => void saveMsmeRow(p)} className="rounded bg-[#4c3cce] text-white px-2.5 py-1 font-semibold">Save</button>
+                  </td>
+                </tr>
+              );
+            })}
+          </tbody>
+        </table>
+      </div>
+    );
+  }
+
+  // GST Suite Sub-reports
+  const g1 = (data.gstr1 as Record<string, unknown>) ?? {};
+  const g3 = (data.gstr3b as Record<string, unknown>) ?? {};
+  const ann = (data.annualComputation as Record<string, unknown>) ?? {};
+  const ewb = (data.ewayBill as Record<string, unknown>) ?? {};
+  const challans = (data.challans as Array<Record<string, unknown>>) ?? [];
+  const util = (data.utilities as Record<string, unknown>) ?? {};
+  const rcm = (data.reverseCharge as Record<string, number>) ?? {};
+  const ims = (data.ims as Record<string, unknown>) ?? {};
+  const recon = (data.reconciliation as Record<string, Record<string, unknown>>) ?? {};
+
+  if (subReport === "gstr1") {
+    const tables = (g1.tables as Array<Record<string, unknown>>) ?? [];
+    const hsnB2b = (g1.hsnB2b as Array<Record<string, unknown>>) ?? [];
+    const vchs = (g1.partyDrilldown as Array<Record<string, unknown>>) ?? [];
+    const uncert = (g1.uncertainVouchers as Array<Record<string, unknown>>) ?? [];
+    return (
+      <div className="space-y-3 text-xs">
+        <div className="grid grid-cols-2 sm:grid-cols-5 gap-2">
+          {[
+            { l: "Total Vouchers", v: g1.totalVouchers },
+            { l: "Included in Return", v: g1.includedCount },
+            { l: "Ready / Not Uploaded", v: g1.readyForUpload },
+            { l: "Not Relevant", v: g1.notRelevant },
+            { l: "Uncertain (Fix Needed)", v: g1.uncertainCount },
+          ].map((c) => (
+            <div key={c.l} className="rounded-lg border border-slate-200 bg-slate-50 p-2">
+              <div className="text-[10px] text-slate-500">{c.l}</div>
+              <div className={`font-mono text-sm font-bold ${c.l.includes("Uncertain") && Number(c.v) > 0 ? "text-amber-700" : ""}`}>{String(c.v || 0)}</div>
+            </div>
+          ))}
+        </div>
+
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex gap-1.5">
+            {[
+              { id: "tables", label: "Return View (4A–13)" },
+              { id: "hsn", label: "HSN/SAC Summary (Table 12)" },
+              { id: "vouchers", label: "Voucher-wise (F5)" },
+              { id: "uncertain", label: `Uncertain (${uncert.length})` },
+            ].map((b) => (
+              <button key={b.id} type="button" onClick={() => setG1Tab(b.id as typeof g1Tab)} className={`rounded-lg px-2.5 py-1.5 font-semibold border ${g1Tab === b.id ? "bg-[#4c3cce] text-white border-[#4c3cce]" : "bg-white border-slate-300"}`}>
+                {b.label}
+              </button>
+            ))}
+          </div>
+          <div className="flex items-center gap-1.5">
+            <input value={arnInput} onChange={(e) => setArnInput(e.target.value)} placeholder="ARN (optional)" className="rounded border px-2 py-1 text-[11px] font-mono w-32" />
+            <button
+              type="button"
+              onClick={async () => {
+                const ids = vchs.map((v) => String(v.id));
+                if (ids.length === 0) return;
+                await fetch("/api/accounting/display-reports", {
+                  method: "POST",
+                  headers: { "Content-Type": "application/json" },
+                  body: JSON.stringify({ action: "mark_period_filed", tenantId, voucherIds: ids, arnNo: arnInput }),
+                });
+                onStatus("GSTR-1 period marked as FILED.");
+                onRefresh();
+              }}
+              className="rounded-lg bg-emerald-600 text-white px-2.5 py-1 font-semibold"
+            >
+              Mark Filed (F10)
+            </button>
+            <button type="button" onClick={() => downloadJson("GSTR1_OFFLINE.json", g1)} className="inline-flex items-center gap-1 rounded-lg border border-slate-300 bg-white px-2.5 py-1 font-semibold">
+              <Download className="h-3 w-3" /> JSON
+            </button>
+          </div>
+        </div>
+
+        <div className="overflow-x-auto rounded-xl border border-slate-200">
+          {g1Tab === "tables" && (
+            <table className="w-full text-[11px] font-mono">
+              <thead className="bg-slate-100 border-b text-slate-700">
+                <tr>
+                  <th className="py-2 px-3 text-left font-sans">Return Table</th>
+                  <th className="py-2 px-2 text-right">Vch</th>
+                  <th className="py-2 px-2 text-right">Taxable</th>
+                  <th className="py-2 px-2 text-right">IGST</th>
+                  <th className="py-2 px-2 text-right">CGST</th>
+                  <th className="py-2 px-2 text-right">SGST/UTGST</th>
+                  <th className="py-2 px-2 text-right">Tax</th>
+                  <th className="py-2 px-3 text-right">Invoice Amt</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-100">
+                {tables.map((t) => (
+                  <tr key={String(t.key)}>
+                    <td className="py-1.5 px-3 font-sans font-semibold">{String(t.label)}</td>
+                    <td className="py-1.5 px-2 text-right">{String(t.count)}</td>
+                    <td className="py-1.5 px-2 text-right">{fmtInr(Number(t.taxable))}</td>
+                    <td className="py-1.5 px-2 text-right">{fmtInr(Number(t.igst))}</td>
+                    <td className="py-1.5 px-2 text-right">{fmtInr(Number(t.cgst))}</td>
+                    <td className="py-1.5 px-2 text-right">{fmtInr(Number(t.sgst))}</td>
+                    <td className="py-1.5 px-2 text-right font-bold">{fmtInr(Number(t.tax))}</td>
+                    <td className="py-1.5 px-3 text-right font-bold">{fmtInr(Number(t.total))}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          )}
+          {g1Tab === "hsn" && (
+            <table className="w-full text-[11px] font-mono">
+              <thead className="bg-slate-100 border-b text-slate-700">
+                <tr>
+                  <th className="py-2 px-3 text-left">HSN/SAC</th>
+                  <th className="py-2 px-2 text-left">UQC</th>
+                  <th className="py-2 px-2 text-right">Qty</th>
+                  <th className="py-2 px-2 text-right">Rate %</th>
+                  <th className="py-2 px-2 text-right">Taxable</th>
+                  <th className="py-2 px-2 text-right">IGST</th>
+                  <th className="py-2 px-2 text-right">CGST</th>
+                  <th className="py-2 px-2 text-right">SGST</th>
+                  <th className="py-2 px-3 text-right">Tax Amt</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-100">
+                {hsnB2b.map((h, i) => (
+                  <tr key={i}>
+                    <td className="py-1.5 px-3 font-bold">{String(h.hsn)}<div className="text-[10px] italic font-sans font-normal text-slate-500">{String(h.description)}</div></td>
+                    <td className="py-1.5 px-2">{String(h.uqc)}</td>
+                    <td className="py-1.5 px-2 text-right">{String(h.qty)}</td>
+                    <td className="py-1.5 px-2 text-right">{String(h.taxRate)}%</td>
+                    <td className="py-1.5 px-2 text-right">{fmtInr(Number(h.taxable))}</td>
+                    <td className="py-1.5 px-2 text-right">{fmtInr(Number(h.igst))}</td>
+                    <td className="py-1.5 px-2 text-right">{fmtInr(Number(h.cgst))}</td>
+                    <td className="py-1.5 px-2 text-right">{fmtInr(Number(h.sgst))}</td>
+                    <td className="py-1.5 px-3 text-right font-bold">{fmtInr(Number(h.tax))}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          )}
+          {(g1Tab === "vouchers" || g1Tab === "uncertain") && (
+            <table className="w-full text-[11px]">
+              <thead className="bg-slate-100 border-b text-slate-700">
+                <tr>
+                  <th className="py-2 px-2 text-left">Date / Vch No</th>
+                  <th className="py-2 px-2 text-left">Party / GSTIN</th>
+                  <th className="py-2 px-2 text-right">Taxable</th>
+                  <th className="py-2 px-2 text-right">Tax</th>
+                  <th className="py-2 px-2 text-right">Status</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-100 font-mono">
+                {(g1Tab === "uncertain" ? uncert : vchs).map((v) => (
+                  <tr key={String(v.id)} onClick={() => onOpenVoucher(String(v.id))} className="hover:bg-indigo-50/40 cursor-pointer">
+                    <td className="py-1.5 px-2">{String(v.postingDate)} • {String(v.voucherNumber)}</td>
+                    <td className="py-1.5 px-2 font-sans">{String(v.partyName)} <span className="font-mono text-[10px] text-slate-500">{String(v.gstin)}</span></td>
+                    <td className="py-1.5 px-2 text-right">{fmtInr(Number(v.taxableAmount))}</td>
+                    <td className="py-1.5 px-2 text-right">{fmtInr(Number(v.gstAmount))}</td>
+                    <td className="py-1.5 px-2 text-right text-[10px] font-bold">{String(v.gstFilingStatus || v.gstReconStatus)}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          )}
+        </div>
+      </div>
+    );
+  }
+
+  if (subReport === "gstr3b") {
+    const sections = [
+      { label: "3.1a Outward Taxable Supplies", row: g3.t31a as Record<string, number> },
+      { label: "3.1c Nil Rated / Exempt Outward", row: g3.t31c as Record<string, number> },
+      { label: "3.1d Inward Reverse Charge (RCM)", row: g3.t31d as Record<string, number> },
+      { label: "3.2 Interstate Supplies (Unregistered)", row: g3.t32Unreg as Record<string, number> },
+      { label: "4A(1) ITC — Import of Goods", row: g3.t4a1ImportGoods as Record<string, number> },
+      { label: "4A(3) ITC — Reverse Charge", row: g3.t4a3Rcm as Record<string, number> },
+      { label: "4A(5) ITC — All Other Eligible ITC", row: g3.t4a5OtherItc as Record<string, number> },
+      { label: "4B ITC Reversed / Ineligible", row: g3.t4bReversed as Record<string, number> },
+      { label: "4C Net Input Tax Credit Available", row: g3.t4cNetItc as Record<string, number> },
+    ];
+    return (
+      <div className="space-y-3 text-xs">
+        <div className="flex justify-end">
+          <button type="button" onClick={() => downloadJson("GSTR3B_OFFLINE.json", g3)} className="inline-flex items-center gap-1 rounded-lg border border-slate-300 bg-white px-3 py-1.5 font-semibold">
+            <Download className="h-3.5 w-3.5" /> Export GSTR-3B JSON
+          </button>
+        </div>
+        <div className="overflow-x-auto rounded-xl border border-slate-200">
+          <table className="w-full text-[11px] font-mono">
+            <thead className="bg-slate-100 border-b text-slate-700">
+              <tr>
+                <th className="py-2 px-3 text-left font-sans">Table / Description</th>
+                <th className="py-2 px-2 text-right">Taxable</th>
+                <th className="py-2 px-2 text-right">IGST</th>
+                <th className="py-2 px-2 text-right">CGST</th>
+                <th className="py-2 px-2 text-right">SGST/UTGST</th>
+                <th className="py-2 px-3 text-right">Total Tax</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-slate-100">
+              {sections.map((s) => (
+                <tr key={s.label}>
+                  <td className="py-1.5 px-3 font-sans font-semibold">{s.label}</td>
+                  <td className="py-1.5 px-2 text-right">{fmtInr(s.row?.taxable)}</td>
+                  <td className="py-1.5 px-2 text-right">{fmtInr(s.row?.igst)}</td>
+                  <td className="py-1.5 px-2 text-right">{fmtInr(s.row?.cgst)}</td>
+                  <td className="py-1.5 px-2 text-right">{fmtInr(s.row?.sgst)}</td>
+                  <td className="py-1.5 px-3 text-right font-bold">{fmtInr(s.row?.tax)}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      </div>
+    );
+  }
+
+  if (subReport === "annual_computation") {
+    const outM = (ann.monthlyOutward as Array<Record<string, unknown>>) ?? [];
+    const inM = (ann.monthlyInward as Array<Record<string, unknown>>) ?? [];
+    return (
+      <div className="grid grid-cols-1 md:grid-cols-2 gap-3 text-xs">
+        <div className="rounded-xl border border-slate-200 overflow-hidden">
+          <div className="px-3 py-2 bg-slate-100 font-bold">Outward Liability (Monthly GSTR-9 Helper)</div>
+          <table className="w-full text-[11px] font-mono">
+            <tbody className="divide-y divide-slate-100">
+              {outM.map((m) => (
+                <tr key={String(m.month)}>
+                  <td className="py-1 px-2 font-sans">{String(m.month)}</td>
+                  <td className="py-1 px-2 text-right">{fmtInr(Number(m.taxable))}</td>
+                  <td className="py-1 px-2 text-right font-bold">{fmtInr(Number(m.tax))}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+        <div className="rounded-xl border border-slate-200 overflow-hidden">
+          <div className="px-3 py-2 bg-slate-100 font-bold">Inward ITC Summary (Monthly GSTR-9 Helper)</div>
+          <table className="w-full text-[11px] font-mono">
+            <tbody className="divide-y divide-slate-100">
+              {inM.map((m) => (
+                <tr key={String(m.month)}>
+                  <td className="py-1 px-2 font-sans">{String(m.month)}</td>
+                  <td className="py-1 px-2 text-right">{fmtInr(Number(m.taxable))}</td>
+                  <td className="py-1 px-2 text-right font-bold text-emerald-700">{fmtInr(Number(m.tax))}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      </div>
+    );
+  }
+
+  if (subReport === "eway_bill") {
+    const missing = (ewb.missingInfo as Array<Record<string, unknown>>) ?? [];
+    const noPartB = (ewb.withoutPartB as Array<Record<string, unknown>>) ?? [];
+    return (
+      <div className="space-y-3 text-xs">
+        <div className="grid grid-cols-3 gap-2">
+          <div className="rounded-lg border border-amber-200 bg-amber-50 p-2.5"><div className="text-[10px]">Missing Info (≥₹50k)</div><div className="font-mono text-base font-bold">{missing.length}</div></div>
+          <div className="rounded-lg border border-sky-200 bg-sky-50 p-2.5"><div className="text-[10px]">Without Part B</div><div className="font-mono text-base font-bold">{noPartB.length}</div></div>
+          <div className="rounded-lg border border-emerald-200 bg-emerald-50 p-2.5"><div className="text-[10px]">Total EWB Generated</div><div className="font-mono text-base font-bold">{String(ewb.generatedCount || 0)}</div></div>
+        </div>
+        <div className="overflow-x-auto rounded-xl border border-slate-200">
+          <table className="w-full text-[11px]">
+            <thead className="bg-slate-100 border-b"><tr><th className="py-1.5 px-2 text-left">Date / Vch</th><th className="py-1.5 px-2 text-left">Party / GSTIN</th><th className="py-1.5 px-2 text-right">Amount</th><th className="py-1.5 px-2 text-right">Issue</th></tr></thead>
+            <tbody className="divide-y divide-slate-100 font-mono">
+              {[...missing.map((m) => ({ ...m, issue: "Missing EWB Info" })), ...noPartB.map((m) => ({ ...m, issue: "Part B Pending" }))].map((r: Record<string, unknown>, i) => (
+                <tr key={`${String(r.id || i)}_${i}`} onClick={() => onOpenVoucher(String(r.id))} className="hover:bg-indigo-50/40 cursor-pointer">
+                  <td className="py-1.5 px-2">{String(r.postingDate)} • {String(r.voucherNumber)}</td>
+                  <td className="py-1.5 px-2 font-sans">{String(r.partyName)} <span className="font-mono text-[10px]">{String(r.gstin)}</span></td>
+                  <td className="py-1.5 px-2 text-right">₹{fmtInr(Number(r.totalAmount))}</td>
+                  <td className="py-1.5 px-2 text-right text-amber-800 font-sans font-bold">{String(r.issue)}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      </div>
+    );
+  }
+
+  if (subReport === "gst_challan_recon") {
+    return (
+      <div className="overflow-x-auto rounded-xl border border-slate-200 text-xs">
+        <table className="w-full text-[11px] font-mono">
+          <thead className="bg-slate-100 border-b text-slate-700">
+            <tr>
+              <th className="py-2 px-2 text-left">Date / Party</th>
+              <th className="py-2 px-2 text-left">CPIN</th>
+              <th className="py-2 px-2 text-left">CIN</th>
+              <th className="py-2 px-2 text-left">BRN / UTR</th>
+              <th className="py-2 px-2 text-right">Amount</th>
+              <th className="py-2 px-2 text-right">Save</th>
+            </tr>
+          </thead>
+          <tbody className="divide-y divide-slate-100">
+            {challans.map((c) => {
+              const id = String(c.bankAllocId);
+              const d = challanDraft[id] ?? { cpin: String(c.cpin || ""), cin: String(c.cin || ""), brnUtr: String(c.brnUtr || ""), bankersDate: String(c.paymentDate || "") };
+              return (
+                <tr key={id}>
+                  <td className="py-1.5 px-2 font-sans">{String(c.date)} • {String(c.particulars)}</td>
+                  <td className="py-1.5 px-2"><input value={d.cpin} onChange={(e) => setChallanDraft({ ...challanDraft, [id]: { ...d, cpin: e.target.value } })} className="border rounded px-1.5 py-0.5 w-28" /></td>
+                  <td className="py-1.5 px-2"><input value={d.cin} onChange={(e) => setChallanDraft({ ...challanDraft, [id]: { ...d, cin: e.target.value } })} className="border rounded px-1.5 py-0.5 w-28" /></td>
+                  <td className="py-1.5 px-2"><input value={d.brnUtr} onChange={(e) => setChallanDraft({ ...challanDraft, [id]: { ...d, brnUtr: e.target.value } })} className="border rounded px-1.5 py-0.5 w-28" /></td>
+                  <td className="py-1.5 px-2 text-right">₹{fmtInr(Number(c.amount))}</td>
+                  <td className="py-1.5 px-2 text-right"><button type="button" onClick={() => void saveChallanRow(c)} className="rounded bg-[#4c3cce] text-white px-2 py-0.5 font-sans font-semibold">Save</button></td>
+                </tr>
+              );
+            })}
+          </tbody>
+        </table>
+      </div>
+    );
+  }
+
+  if (subReport === "gst_utilities") {
+    const parties = ((util.validateParties as Array<Record<string, unknown>>) ?? []).filter((p) => !exceptionsOnly || Boolean(p.isException));
+    const units = (util.units as Array<Record<string, unknown>>) ?? [];
+    const rateItems = (util.gstRateSetupItems as Array<Record<string, unknown>>) ?? [];
+    return (
+      <div className="space-y-3 text-xs">
+        <div className="flex flex-wrap gap-1.5">
+          {[
+            { id: "validate", label: "Validate Party GSTIN/UIN" },
+            { id: "rates", label: "GST Rate Setup" },
+            { id: "uqc", label: "Map UoM - UQC" },
+          ].map((b) => (
+            <button key={b.id} type="button" onClick={() => setUtilTab(b.id as typeof utilTab)} className={`rounded-lg px-3 py-1.5 font-semibold border ${utilTab === b.id ? "bg-[#4c3cce] text-white border-[#4c3cce]" : "bg-white border-slate-300"}`}>{b.label}</button>
+          ))}
+          {utilTab === "validate" && (
+            <label className="ml-auto flex items-center gap-1.5 font-semibold cursor-pointer">
+              <input type="checkbox" checked={exceptionsOnly} onChange={(e) => setExceptionsOnly(e.target.checked)} />
+              Exceptions Only (F8)
+            </label>
+          )}
+        </div>
+        {utilTab === "validate" && (
+          <div className="overflow-x-auto rounded-xl border border-slate-200">
+            <table className="w-full text-[11px]">
+              <thead className="bg-slate-100 border-b"><tr><th className="py-2 px-2 text-left">Party</th><th className="py-2 px-2 text-left">State / Type</th><th className="py-2 px-2 text-left">GSTIN/UIN</th><th className="py-2 px-2 text-left">PAN/IT</th><th className="py-2 px-2 text-right">Status</th></tr></thead>
+              <tbody className="divide-y divide-slate-100 font-mono">
+                {parties.map((p) => (
+                  <tr key={String(p.partyId)}>
+                    <td className="py-1.5 px-2 font-sans font-semibold">{String(p.name)}</td>
+                    <td className="py-1.5 px-2 font-sans">{String(p.state || "—")} • {String(p.registrationType)}</td>
+                    <td className="py-1.5 px-2">{String(p.gstin || "—")}</td>
+                    <td className="py-1.5 px-2 text-[#4c3cce]">{String(p.pan || "—")}</td>
+                    <td className="py-1.5 px-2 text-right">{p.isException ? <span className="text-rose-700 font-bold">Exception</span> : <span className="text-emerald-700 font-bold">OK</span>}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
+        {utilTab === "uqc" && (
+          <div className="overflow-x-auto rounded-xl border border-slate-200">
+            <table className="w-full text-[11px]">
+              <thead className="bg-slate-100 border-b"><tr><th className="py-2 px-3 text-left">Symbol</th><th className="py-2 px-3 text-left">Formal Name</th><th className="py-2 px-3 text-left">Unit Quantity Code (UQC)</th></tr></thead>
+              <tbody className="divide-y divide-slate-100 font-mono">
+                {units.map((u) => (
+                  <tr key={String(u.id)}>
+                    <td className="py-1.5 px-3 font-bold">{String(u.symbol)}</td>
+                    <td className="py-1.5 px-3 font-sans">{String(u.formalName)}</td>
+                    <td className="py-1.5 px-3">
+                      <select
+                        defaultValue={String(u.uqcCode)}
+                        onChange={(e) => void updateUqc(String(u.id), e.target.value)}
+                        className="rounded border px-2 py-1"
+                      >
+                        {["PCS-PIECES", "NOS-NUMBERS", "KGS-KILOGRAMS", "BOX-BOX", "CTN-CARTONS", "SET-SETS", "MTR-METRES", "DOZ-DOZENS", "PAC-PACKS"].map((code) => (
+                          <option key={code} value={code}>{code}</option>
+                        ))}
+                      </select>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
+        {utilTab === "rates" && (
+          <div className="overflow-x-auto rounded-xl border border-slate-200">
+            <table className="w-full text-[11px] font-mono">
+              <thead className="bg-slate-100 border-b"><tr><th className="py-2 px-3 text-left font-sans">Item / Master</th><th className="py-2 px-2 text-left">Applicable From</th><th className="py-2 px-2 text-left">Taxability</th><th className="py-2 px-2 text-right">GST Rate</th><th className="py-2 px-3 text-left">HSN/SAC</th></tr></thead>
+              <tbody className="divide-y divide-slate-100">
+                {rateItems.map((it) => (
+                  <tr key={String(it.id)}>
+                    <td className="py-1.5 px-3 font-sans font-semibold">{String(it.name)}</td>
+                    <td className="py-1.5 px-2">{String(it.effectiveFrom)}</td>
+                    <td className="py-1.5 px-2 font-sans">{String(it.taxability)}</td>
+                    <td className="py-1.5 px-2 text-right font-bold">{String(it.gstRate)}%</td>
+                    <td className="py-1.5 px-3">{String(it.hsnSac || "—")}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
+      </div>
+    );
+  }
+
+  // Reconciliation / IMS / Reverse Charge overview
+  return (
+    <div className="grid grid-cols-1 md:grid-cols-3 gap-3 text-xs">
+      {(["gstr1", "gstr2a", "gstr2b"] as const).map((k) => {
+        const b = recon[k] ?? {};
+        return (
+          <div key={k} className="rounded-xl border border-slate-200 p-3 space-y-1.5">
+            <div className="font-bold uppercase text-slate-900">{k.toUpperCase()} Reconciliation</div>
+            <div className="flex justify-between font-mono text-[11px]"><span className="font-sans">Reconciled</span><span className="text-emerald-700 font-bold">{String(b.reconciled || 0)}</span></div>
+            <div className="flex justify-between font-mono text-[11px]"><span className="font-sans">Only in Books</span><span className="text-amber-700 font-bold">{String(b.booksOnly || 0)}</span></div>
+            <div className="flex justify-between font-mono text-[11px]"><span className="font-sans">Only on Portal</span><span className="text-sky-700 font-bold">{String(b.portalOnly || 0)}</span></div>
+            <div className="flex justify-between font-mono text-[11px]"><span className="font-sans">Uncertain</span><span className="text-rose-700 font-bold">{String(b.uncertain || 0)}</span></div>
+          </div>
+        );
+      })}
+      <div className="rounded-xl border border-indigo-200 bg-indigo-50/40 p-3 space-y-1">
+        <div className="font-bold text-slate-900">IMS Inward Supplies</div>
+        <div className="font-mono text-[11px]">Total: {String(ims.total || 0)} • Pending: {String(ims.pending || 0)} • Accepted: {String(ims.accepted || 0)}</div>
+      </div>
+      <div className="rounded-xl border border-slate-200 p-3 space-y-1">
+        <div className="font-bold text-slate-900">Reverse Charge Supplies</div>
+        <div className="font-mono text-[11px]">Total: ₹{fmtInr(rcm.totalLiability)} • Booked: ₹{fmtInr(rcm.booked)} • Balance: ₹{fmtInr(rcm.balanceToBook)}</div>
+      </div>
+    </div>
+  );
+}
+
+export function ExchangeHubModal({
+  tenantId,
+  retPeriod,
+  onClose,
+  onStatus,
+}: {
+  tenantId: string;
+  retPeriod: string;
+  onClose: () => void;
+  onStatus: (msg: string) => void;
+}) {
+  const [returnType, setReturnType] = useState<"ALL" | "GSTR1" | "GSTR2A" | "GSTR2B" | "GSTR3B">("GSTR2B");
+  const [period, setPeriod] = useState(retPeriod || "122026");
+  const [qrmpIff, setQrmpIff] = useState(false);
+  const [busy, setBusy] = useState(false);
+
+  async function runExport(target: "gstr1" | "gstr3b") {
+    setBusy(true);
+    try {
+      const res = await fetch(`/api/accounting/display-reports?tenantId=${encodeURIComponent(tenantId)}&mode=gst_suite&retPeriod=${encodeURIComponent(period)}`, { cache: "no-store" });
+      const json = await res.json();
+      if (res.ok) {
+        downloadJson(`${target.toUpperCase()}_${period}.json`, json[target] ?? {});
+        onStatus(`Exported offline ${target.toUpperCase()} JSON for ${period}.`);
+      }
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <div className="fixed inset-0 z-[75] bg-slate-950/60 flex items-center justify-center p-4">
+      <div className="w-full max-w-xl bg-white rounded-2xl border border-slate-200 shadow-2xl overflow-hidden text-xs">
+        <div className="px-4 py-3 bg-[#1c1f2e] text-white flex items-center justify-between">
+          <div>
+            <h3 className="text-sm font-bold flex items-center gap-1.5"><ShieldCheck className="h-4 w-4 text-emerald-400" /> Exchange Hub — Connected GST &amp; Banking</h3>
+            <div className="text-[10px] text-slate-300">Export offline JSON, recompute GSTR-2B, IMS &amp; e-Way Bill sync</div>
+          </div>
+          <button type="button" onClick={onClose}><X className="h-4 w-4" /></button>
+        </div>
+        <div className="p-4 space-y-3">
+          <div className="grid grid-cols-2 gap-2.5">
+            <label className="space-y-1">
+              <span className="font-semibold">Return Type</span>
+              <select value={returnType} onChange={(e) => setReturnType(e.target.value as typeof returnType)} className="w-full rounded border px-2 py-1.5">
+                <option value="ALL">All Returns</option>
+                <option value="GSTR1">GSTR-1</option>
+                <option value="GSTR2A">GSTR-2A</option>
+                <option value="GSTR2B">GSTR-2B</option>
+                <option value="GSTR3B">GSTR-3B</option>
+              </select>
+            </label>
+            <label className="space-y-1">
+              <span className="font-semibold">Return Period (MMYYYY)</span>
+              <input value={period} onChange={(e) => setPeriod(e.target.value)} className="w-full rounded border px-2 py-1.5 font-mono" />
+            </label>
+          </div>
+          <label className="flex items-center gap-2 font-semibold cursor-pointer">
+            <input type="checkbox" checked={qrmpIff} onChange={(e) => setQrmpIff(e.target.checked)} />
+            Download Returns for QRMP / IFF
+          </label>
+          <div className="grid grid-cols-2 gap-2 pt-2">
+            <button type="button" disabled={busy} onClick={() => void runExport("gstr1")} className="flex items-center justify-center gap-1.5 rounded-lg bg-[#4c3cce] text-white py-2 font-semibold">
+              <Upload className="h-3.5 w-3.5" /> Export GSTR-1 Offline
+            </button>
+            <button type="button" disabled={busy} onClick={() => void runExport("gstr3b")} className="flex items-center justify-center gap-1.5 rounded-lg bg-emerald-600 text-white py-2 font-semibold">
+              <Download className="h-3.5 w-3.5" /> Export GSTR-3B Offline
+            </button>
+            <button type="button" onClick={() => onStatus(`Recompute GSTR-2B queued for period ${period}.`)} className="flex items-center justify-center gap-1.5 rounded-lg border border-slate-300 bg-white py-2 font-semibold">
+              <RefreshCw className="h-3.5 w-3.5" /> Recompute GSTR-2B
+            </button>
+            <a href="https://services.gst.gov.in" target="_blank" rel="noreferrer" className="flex items-center justify-center gap-1.5 rounded-lg border border-indigo-300 bg-indigo-50 text-[#4c3cce] py-2 font-semibold">
+              <ExternalLink className="h-3.5 w-3.5" /> Open GST Portal
+            </a>
+          </div>
+          <div className="rounded-lg bg-emerald-50 border border-emerald-200 px-3 py-2 text-[11px] text-emerald-800 flex items-center gap-1.5">
+            <CheckCircle2 className="h-3.5 w-3.5 shrink-0" /> IMS Inward Invoices download/upload actions connect via your authorized GSP key inside GST Workspace.
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+}

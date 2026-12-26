@@ -23,6 +23,7 @@ import {
 import {
   evaluateTdsWorkingWorkspace,
   generateSampleTdsCsv,
+  normalizePan,
   TDS_ACT_KNOWLEDGE_META,
   TDS_SECTION_RULES,
   type ParsedCsiSummary,
@@ -31,11 +32,13 @@ import {
   type TdsQuarter,
   type TdsWorkingInputRow,
 } from "@/lib/tds-working-engine";
+import { extractPanFromGstin } from "@/lib/gstin-utils";
 
 interface TdsWorkingPanelProps {
   publicMode?: boolean;
   defaultTan?: string;
   defaultPan?: string;
+  defaultGstin?: string;
   defaultName?: string;
   onStatus?: (msg: string) => void;
   onError?: (msg: string | null) => void;
@@ -117,6 +120,7 @@ export function TdsWorkingPanel({
   publicMode = false,
   defaultTan = "",
   defaultPan = "",
+  defaultGstin = "",
   defaultName = "",
   onStatus,
   onError,
@@ -129,7 +133,7 @@ export function TdsWorkingPanel({
 
   const [deductor, setDeductor] = useState<TdsEvaluationResult["deductor"]>({
     tan: defaultTan || "DELU12345A",
-    pan: defaultPan || "AAACU1234F",
+    pan: normalizePan(defaultPan) || extractPanFromGstin(defaultGstin) || "AAACU1234F",
     name: defaultName || "ENTERPRISE DEDUCTOR",
     category: "COMPANY",
     financialYear: "2026-27",
@@ -413,7 +417,7 @@ export function TdsWorkingPanel({
           <div className="space-y-0.5 text-xs">
             <div className="font-bold text-slate-900">Step 1: Upload TDS Excel / CSV Working</div>
             <div className="text-[11px] text-slate-600">
-              Supports <code className="bg-white px-1 rounded">.xlsx .xlsm .csv</code> (Deductee, PAN, Section, Gross, TDS, Date)
+              Supports <code className="bg-white px-1 rounded">.xlsx .xlsm .csv</code> (Deductee, PAN or 15-digit GSTIN, Section, Gross, TDS, Date)
             </div>
           </div>
           <div className="flex flex-wrap gap-2">
@@ -481,11 +485,15 @@ export function TdsWorkingPanel({
           />
         </label>
         <label className="space-y-0.5">
-          <span className="text-[10px] font-bold text-slate-500">Deductor PAN</span>
+          <span className="text-[10px] font-bold text-slate-500">Deductor PAN (or paste 15-char GSTIN)</span>
           <input
             value={deductor.pan}
-            maxLength={10}
-            onChange={(e) => setDeductor((p) => ({ ...p, pan: e.target.value.toUpperCase() }))}
+            maxLength={15}
+            onChange={(e) => {
+              const raw = e.target.value.toUpperCase().replace(/[^A-Z0-9]/g, "");
+              const extracted = extractPanFromGstin(raw);
+              setDeductor((p) => ({ ...p, pan: extracted || raw.slice(0, 10) }));
+            }}
             className="w-full rounded-lg border border-slate-300 px-2.5 py-1.5 font-mono uppercase"
           />
         </label>
@@ -679,13 +687,15 @@ export function TdsWorkingPanel({
                       <td className="p-2">
                         <input
                           value={r.pan}
-                          maxLength={10}
-                          onChange={(e) =>
+                          maxLength={15}
+                          onChange={(e) => {
+                            const raw = e.target.value.toUpperCase().replace(/[^A-Z0-9]/g, "");
+                            const extracted = extractPanFromGstin(raw);
                             setRows((prev) =>
-                              prev.map((x, i) => (i === idx ? { ...x, pan: e.target.value.toUpperCase() } : x))
-                            )
-                          }
-                          placeholder="ABCDE1234F"
+                              prev.map((x, i) => (i === idx ? { ...x, pan: extracted || raw.slice(0, 10) } : x))
+                            );
+                          }}
+                          placeholder="PAN / 15d GSTIN"
                           className="w-full rounded border border-slate-300 px-2 py-1 font-mono uppercase"
                         />
                       </td>

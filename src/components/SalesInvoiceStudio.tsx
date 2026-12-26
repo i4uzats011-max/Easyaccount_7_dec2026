@@ -13223,6 +13223,17 @@ export function SalesInvoiceStudio({
                 </div>
 
                 {matchedMasters.length > 0 && (
+                  <div className="rounded-xl border border-slate-200 bg-slate-50 p-3 grid grid-cols-1 sm:grid-cols-2 gap-x-6 gap-y-1 text-[11px] font-mono">
+                    <div><span className="font-sans font-semibold text-slate-500">Part No. / SKU:</span> <strong>{masterItem?.sku || matchedMasters[0]?.sku || "—"}</strong></div>
+                    <div><span className="font-sans font-semibold text-slate-500">Costing Method:</span> <strong>{masterItem?.costing_method || "Avg. Cost"}</strong></div>
+                    <div><span className="font-sans font-semibold text-slate-500">Stock Group:</span> <strong>{masterItem?.stock_group_name || "Primary"}</strong></div>
+                    <div><span className="font-sans font-semibold text-slate-500">Market Valuation:</span> <strong>{masterItem?.valuation_method || "WEIGHTED_AVG"}</strong></div>
+                    <div><span className="font-sans font-semibold text-slate-500">Stock Category:</span> <strong>{masterItem?.stock_category_name || "Primary"}</strong></div>
+                    <div><span className="font-sans font-semibold text-slate-500">Closing Value (Est.):</span> <strong className="text-[#4c3cce]">₹{formatInr(stockOnHand * (avgPurch || Number(masterItem?.avg_cost || matchedMasters[0]?.avg_cost || 0)))}</strong></div>
+                  </div>
+                )}
+
+                {matchedMasters.length > 0 && (
                   <div className="flex flex-wrap gap-2 text-[11px] font-mono">
                     {matchedMasters.map((m) => (
                       <div key={m.id} className="rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1">
@@ -13231,6 +13242,149 @@ export function SalesInvoiceStudio({
                     ))}
                   </div>
                 )}
+
+                {/* 360° Two-Pane Purchases vs Sales (Stock Query Layout) */}
+                <div className="grid grid-cols-1 lg:grid-cols-2 gap-3">
+                  <div className="rounded-xl border border-amber-200 overflow-hidden">
+                    <div className="bg-amber-50 border-b border-amber-200 px-3 py-1.5 flex items-center justify-between text-[11px] font-bold text-amber-900">
+                      <span>Purchases ({purchEntries.length})</span>
+                      <span className="font-mono font-normal">
+                        {purchEntries[0] ? `Last purchased on ${purchEntries[0].date}` : "No purchases yet"}
+                      </span>
+                    </div>
+                    <table className="w-full text-[10px] font-mono">
+                      <thead className="bg-slate-50 text-slate-600 border-b">
+                        <tr>
+                          <th className="py-1.5 px-2 text-left">Date / Party</th>
+                          <th className="py-1.5 px-1.5 text-right">Qty</th>
+                          <th className="py-1.5 px-1.5 text-right">Rate</th>
+                          <th className="py-1.5 px-2 text-right">Amount</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-slate-100">
+                        {purchEntries.slice(0, 8).map((row, i) => (
+                          <tr key={`p_${row.voucherId}_${i}`} className="hover:bg-amber-50/40 cursor-pointer" onClick={() => { if (onOpenVoucherById && row.voucherId) { setItemHistoryModalName(null); onOpenVoucherById(row.voucherId); } }}>
+                            <td className="py-1 px-2 font-sans max-w-[160px] truncate"><span className="font-mono text-slate-500 mr-1">{row.date}</span>{row.partyName}</td>
+                            <td className="py-1 px-1.5 text-right">{row.qty} {row.unit}</td>
+                            <td className="py-1 px-1.5 text-right">₹{formatInr(row.rate)}</td>
+                            <td className="py-1 px-2 text-right font-bold">₹{formatInr(row.totalInr)}</td>
+                          </tr>
+                        ))}
+                        {purchEntries.length === 0 && (
+                          <tr><td colSpan={4} className="py-3 text-center text-slate-400 font-sans">No purchase entries</td></tr>
+                        )}
+                      </tbody>
+                    </table>
+                  </div>
+                  <div className="rounded-xl border border-emerald-200 overflow-hidden">
+                    <div className="bg-emerald-50 border-b border-emerald-200 px-3 py-1.5 flex items-center justify-between text-[11px] font-bold text-emerald-900">
+                      <span>Sales ({salesEntries.length})</span>
+                      <span className="font-mono font-normal">
+                        {salesEntries[0] ? `Last sold on ${salesEntries[0].date}` : "No sales yet"}
+                      </span>
+                    </div>
+                    <table className="w-full text-[10px] font-mono">
+                      <thead className="bg-slate-50 text-slate-600 border-b">
+                        <tr>
+                          <th className="py-1.5 px-2 text-left">Date / Party</th>
+                          <th className="py-1.5 px-1.5 text-right">Qty</th>
+                          <th className="py-1.5 px-1.5 text-right">Rate</th>
+                          <th className="py-1.5 px-2 text-right">Amount</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-slate-100">
+                        {salesEntries.slice(0, 8).map((row, i) => (
+                          <tr key={`s_${row.voucherId}_${i}`} className="hover:bg-emerald-50/40 cursor-pointer" onClick={() => { if (onOpenVoucherById && row.voucherId) { setItemHistoryModalName(null); onOpenVoucherById(row.voucherId); } }}>
+                            <td className="py-1 px-2 font-sans max-w-[160px] truncate"><span className="font-mono text-slate-500 mr-1">{row.date}</span>{row.partyName}</td>
+                            <td className="py-1 px-1.5 text-right">{row.qty} {row.unit}</td>
+                            <td className="py-1 px-1.5 text-right">₹{formatInr(row.rate)}</td>
+                            <td className="py-1 px-2 text-right font-bold">₹{formatInr(row.totalInr)}</td>
+                          </tr>
+                        ))}
+                        {salesEntries.length === 0 && (
+                          <tr><td colSpan={4} className="py-3 text-center text-slate-400 font-sans">No sales entries</td></tr>
+                        )}
+                      </tbody>
+                    </table>
+                  </div>
+                </div>
+
+                {/* 360° Godown / Batch Details & Items of Same Category */}
+                {(() => {
+                  const gMap = new Map<string, { godown: string; inQty: number; outQty: number; batch: string }>();
+                  for (const il of allInventoryLines) {
+                    if ((il.item_name || "").trim().toLowerCase() !== keyLower) continue;
+                    const ilExtra = il as { godown_name?: string; batch_name?: string; entry_direction?: string };
+                    const gName = ilExtra.godown_name || "Main Location";
+                    const batch = ilExtra.batch_name || "Primary Batch";
+                    const v = vMap.get(il.voucher_id || "");
+                    const k = `${gName}::${batch}`;
+                    const cur = gMap.get(k) ?? { godown: gName, inQty: 0, outQty: 0, batch };
+                    const q = Number(il.qty || 0);
+                    if (ilExtra.entry_direction === "OUT" || v?.voucher_type === "SALES" || v?.voucher_type === "DEBIT_NOTE") cur.outQty += q;
+                    else cur.inQty += q;
+                    gMap.set(k, cur);
+                  }
+                  const godownRows = Array.from(gMap.values());
+                  const catName = masterItem?.stock_category_name || "";
+                  const sameCatItems = catName
+                    ? inventoryItems.filter((it) => (it.stock_category_name || "") === catName && it.name.trim().toLowerCase() !== keyLower).slice(0, 6)
+                    : [];
+                  return (
+                    <div className="grid grid-cols-1 lg:grid-cols-2 gap-3">
+                      <div className="rounded-xl border border-slate-200 overflow-hidden">
+                        <div className="bg-slate-100 border-b px-3 py-1.5 text-[11px] font-bold text-slate-700">Godown / Batch Details</div>
+                        <table className="w-full text-[10px] font-mono">
+                          <thead className="bg-slate-50 text-slate-600 border-b">
+                            <tr>
+                              <th className="py-1 px-2 text-left font-sans">Godown</th>
+                              <th className="py-1 px-2 text-left font-sans">Batch</th>
+                              <th className="py-1 px-2 text-right">Net Qty</th>
+                            </tr>
+                          </thead>
+                          <tbody className="divide-y divide-slate-100">
+                            {godownRows.map((g, i) => (
+                              <tr key={i}>
+                                <td className="py-1 px-2 font-sans font-medium">{g.godown}</td>
+                                <td className="py-1 px-2">{g.batch}</td>
+                                <td className="py-1 px-2 text-right font-bold">{(g.inQty - g.outQty).toFixed(2)} {matchedMasters[0]?.unit || "PCS"}</td>
+                              </tr>
+                            ))}
+                            {godownRows.length === 0 && (
+                              <tr><td colSpan={3} className="py-2.5 text-center text-slate-400 font-sans">Primary Godown • Stock on Hand: {stockOnHand}</td></tr>
+                            )}
+                          </tbody>
+                        </table>
+                      </div>
+                      <div className="rounded-xl border border-slate-200 overflow-hidden">
+                        <div className="bg-slate-100 border-b px-3 py-1.5 text-[11px] font-bold text-slate-700">Items of Same Category {catName ? `(${catName})` : ""}</div>
+                        <table className="w-full text-[10px] font-mono">
+                          <thead className="bg-slate-50 text-slate-600 border-b">
+                            <tr>
+                              <th className="py-1 px-2 text-left font-sans">Item Name</th>
+                              <th className="py-1 px-2 text-right">Qty</th>
+                              <th className="py-1 px-2 text-right">Avg Cost</th>
+                              <th className="py-1 px-2 text-right">Sale Price</th>
+                            </tr>
+                          </thead>
+                          <tbody className="divide-y divide-slate-100">
+                            {sameCatItems.map((it) => (
+                              <tr key={it.id}>
+                                <td className="py-1 px-2 font-sans truncate max-w-[160px]">{it.name}</td>
+                                <td className="py-1 px-2 text-right">{Number(it.qty_on_hand || 0)}</td>
+                                <td className="py-1 px-2 text-right">₹{formatInr(Number(it.avg_cost || 0))}</td>
+                                <td className="py-1 px-2 text-right">₹{formatInr(Number((it as unknown as { sale_price?: string | number }).sale_price || it.avg_cost || 0))}</td>
+                              </tr>
+                            ))}
+                            {sameCatItems.length === 0 && (
+                              <tr><td colSpan={4} className="py-2.5 text-center text-slate-400 font-sans">Assign Stock Category to compare sibling items</td></tr>
+                            )}
+                          </tbody>
+                        </table>
+                      </div>
+                    </div>
+                  );
+                })()}
 
                 <div className="overflow-x-auto rounded-xl border border-slate-200">
                   <table className="w-full text-[11px]">

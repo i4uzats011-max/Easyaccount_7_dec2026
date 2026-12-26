@@ -1,0 +1,657 @@
+"use client";
+
+import { useCallback, useEffect, useMemo, useState } from "react";
+import {
+  BookOpen,
+  Building2,
+  Calendar,
+  Download,
+  FileBarChart2,
+  Filter,
+  Layers,
+  RefreshCw,
+  RotateCcw,
+  Save,
+  Scale,
+  ShieldAlert,
+  ShieldCheck,
+  Sliders,
+  X,
+} from "lucide-react";
+import type { Entity } from "@/db/schema";
+import {
+  LAW_DOMAIN_META,
+  STATUTORY_KNOWLEDGE_BASE,
+  type LawDomainId,
+} from "@/lib/statutory-knowledge-base";
+import {
+  AccountingReportsRenderer,
+  DEFAULT_COLUMNAR_CONFIG,
+  type ColumnarConfig,
+} from "./DisplayReportsAccountingViews";
+import { InventoryAndAuditReportsRenderer } from "./DisplayReportsInventoryAndAuditViews";
+import {
+  ExchangeHubModal,
+  StatutoryReportsRenderer,
+} from "./DisplayReportsStatutoryAndExchangeViews";
+import { VoucherAlterationModal } from "./VoucherAlterationModal";
+
+interface ReportNavEntry {
+  id: string;
+  label: string;
+  category: "ACCOUNTING" | "INVENTORY" | "STATUTORY" | "AUDIT";
+  apiMode: string;
+  voucherType?: string;
+}
+
+const REPORT_MENU: ReportNavEntry[] = [
+  // Accounting
+  { id: "trial_balance", label: "Trial Balance", category: "ACCOUNTING", apiMode: "trial_balance" },
+  { id: "day_book", label: "Day Book", category: "ACCOUNTING", apiMode: "register_columnar", voucherType: "ALL" },
+  { id: "cash_flow", label: "Cash Flow", category: "ACCOUNTING", apiMode: "cash_flow" },
+  { id: "funds_flow", label: "Funds Flow", category: "ACCOUNTING", apiMode: "funds_flow" },
+  { id: "account_books", label: "Account Books (Cash/Bank, Ledger, Group)", category: "ACCOUNTING", apiMode: "account_books" },
+  { id: "reg_sales", label: "Sales Register (Monthly / Chart)", category: "ACCOUNTING", apiMode: "register_monthly", voucherType: "SALES" },
+  { id: "reg_purchase", label: "Purchase Register (Monthly / Chart)", category: "ACCOUNTING", apiMode: "register_monthly", voucherType: "PURCHASE" },
+  { id: "reg_payment", label: "Payment Register", category: "ACCOUNTING", apiMode: "register_monthly", voucherType: "PAYMENT" },
+  { id: "reg_receipt", label: "Receipt Register", category: "ACCOUNTING", apiMode: "register_monthly", voucherType: "RECEIPT" },
+  { id: "reg_contra", label: "Contra Register", category: "ACCOUNTING", apiMode: "register_monthly", voucherType: "CONTRA" },
+  { id: "reg_journal", label: "Journal Register", category: "ACCOUNTING", apiMode: "register_monthly", voucherType: "JOURNAL" },
+  { id: "outstandings", label: "Outstandings (Recv / Pay / Gross Group)", category: "ACCOUNTING", apiMode: "outstandings" },
+  { id: "statistics", label: "Statistics (Vouchers & Masters Drill-Down)", category: "ACCOUNTING", apiMode: "statistics" },
+  // Inventory
+  { id: "stock_items", label: "Stock Items (GST/HSN/LPC/Monthly)", category: "INVENTORY", apiMode: "inventory_books" },
+  { id: "godown_summary", label: "Godown Summary", category: "INVENTORY", apiMode: "inventory_books" },
+  { id: "stock_group_summary", label: "Stock Group Summary", category: "INVENTORY", apiMode: "inventory_books" },
+  { id: "stock_category_summary", label: "Stock Category Summary", category: "INVENTORY", apiMode: "inventory_books" },
+  { id: "stock_query", label: "Stock Query 360°", category: "INVENTORY", apiMode: "inventory_statements" },
+  { id: "movement_analysis", label: "Movement Analysis (In/Out/Eff. Rate)", category: "INVENTORY", apiMode: "inventory_statements" },
+  { id: "ageing_analysis", label: "Stock Ageing Analysis", category: "INVENTORY", apiMode: "inventory_statements" },
+  { id: "cost_estimation", label: "Cost Estimation", category: "INVENTORY", apiMode: "inventory_statements" },
+  // Statutory GST & MSME
+  { id: "gstr1", label: "GSTR-1 (4A–13 & HSN Table 12)", category: "STATUTORY", apiMode: "gst_suite" },
+  { id: "gstr3b", label: "GSTR-3B (3.1a–6.1 & ITC)", category: "STATUTORY", apiMode: "gst_suite" },
+  { id: "annual_computation", label: "GST Annual Computation (GSTR-9)", category: "STATUTORY", apiMode: "gst_suite" },
+  { id: "eway_bill", label: "e-Way Bill (Missing / Part B)", category: "STATUTORY", apiMode: "gst_suite" },
+  { id: "gst_recon", label: "GSTR-1 / 2A / 2B & IMS Summary", category: "STATUTORY", apiMode: "gst_suite" },
+  { id: "gst_challan_recon", label: "GST Challan Reconciliation (CPIN/CIN)", category: "STATUTORY", apiMode: "gst_suite" },
+  { id: "gst_utilities", label: "GST Utilities (Rate / UQC / GSTIN)", category: "STATUTORY", apiMode: "gst_suite" },
+  { id: "msme_annexure", label: "MSME Form 1 Annexure (45d PAN-wise)", category: "STATUTORY", apiMode: "msme_suite" },
+  { id: "msme_update", label: "Update Party MSME Details", category: "STATUTORY", apiMode: "msme_suite" },
+  // Exceptions & Verification
+  { id: "exceptions", label: "Exception Reports", category: "AUDIT", apiMode: "exceptions" },
+  { id: "data_analysis", label: "Data Analysis (15 Audit Reports)", category: "AUDIT", apiMode: "data_analysis" },
+  { id: "voucher_verification", label: "Voucher Verification & Sampling", category: "AUDIT", apiMode: "voucher_verification" },
+];
+
+export function DisplayMoreReportsPanel({
+  tenantId,
+  entities,
+  selectedEntityId,
+}: {
+  tenantId: string;
+  entities: Entity[];
+  selectedEntityId?: string;
+}) {
+  const [activeId, setActiveId] = useState<string>("trial_balance");
+  const [apiModeOverride, setApiModeOverride] = useState<string | null>(null);
+  const [voucherTypeOverride, setVoucherTypeOverride] = useState<string | null>(null);
+  const [fromDate, setFromDate] = useState("2026-04-01");
+  const [toDate, setToDate] = useState("2027-03-31");
+  const [search, setSearch] = useState("");
+  const [entityScopeIds, setEntityScopeIds] = useState<string[]>(
+    selectedEntityId && selectedEntityId !== "ALL" ? [selectedEntityId] : []
+  );
+  const [ledgerWise, setLedgerWise] = useState(false);
+  const [showMonthly, setShowMonthly] = useState(false);
+  const [columnarEnabled, setColumnarEnabled] = useState(false);
+  const [columnarConfig, setColumnarConfig] = useState<ColumnarConfig>(DEFAULT_COLUMNAR_CONFIG);
+  const [includeOptional, setIncludeOptional] = useState(false);
+  const [hideValue, setHideValue] = useState(false);
+  const [valuationMethod, setValuationMethod] = useState("AVG_COST");
+  const [hiddenKeys, setHiddenKeys] = useState<Set<string>>(new Set());
+  const [selectedGroupName, setSelectedGroupName] = useState("");
+  const [selectedLedgerId, setSelectedLedgerId] = useState("");
+  const [selectedLedgerName, setSelectedLedgerName] = useState("");
+  const [selectedStockItemId, setSelectedStockItemId] = useState("");
+  const [selectedStockItemName, setSelectedStockItemName] = useState("");
+  const [outstandingsMode, setOutstandingsMode] = useState<"RECEIVABLE" | "PAYABLE" | "DEBTORS_GROUP" | "CREDITORS_GROUP" | "LEDGER">("RECEIVABLE");
+  const [showCompanyPicker, setShowCompanyPicker] = useState(false);
+  const [showExchangeModal, setShowExchangeModal] = useState(false);
+  const [showLawDrawer, setShowLawDrawer] = useState(false);
+  const [lawDomainFilter, setLawDomainFilter] = useState<"ALL" | LawDomainId>("ALL");
+  const [lawSearch, setLawSearch] = useState("");
+  const [openVoucherId, setOpenVoucherId] = useState<string | null>(null);
+  const [statusMsg, setStatusMsg] = useState<string | null>(null);
+  const [loading, setLoading] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [data, setData] = useState<Record<string, unknown>>({});
+  const [refreshTick, setRefreshTick] = useState(0);
+
+  const activeEntry = useMemo(
+    () => REPORT_MENU.find((m) => m.id === activeId) ?? REPORT_MENU[0],
+    [activeId]
+  );
+  const effectiveApiMode = apiModeOverride || activeEntry.apiMode;
+  const effectiveVoucherType = voucherTypeOverride || activeEntry.voucherType || "ALL";
+  const effectiveSubView =
+    apiModeOverride === "register_columnar" ? "register_columnar" : activeEntry.id;
+
+  const fetchReport = useCallback(async () => {
+    if (!tenantId) return;
+    setLoading(true);
+    setError(null);
+    try {
+      const qs = new URLSearchParams({
+        tenantId,
+        mode: effectiveApiMode,
+        from: fromDate,
+        to: toDate,
+        voucherType: effectiveVoucherType,
+        valuationMethod,
+        includeOptional: String(includeOptional),
+      });
+      if (entityScopeIds.length > 0) qs.set("entityIds", entityScopeIds.join(","));
+      if (search.trim()) qs.set("search", search.trim());
+      if (selectedGroupName) qs.set("groupName", selectedGroupName);
+      if (selectedLedgerId) qs.set("ledgerId", selectedLedgerId);
+      if (selectedLedgerName) qs.set("ledgerName", selectedLedgerName);
+      if (selectedStockItemId) qs.set("stockItemId", selectedStockItemId);
+      if (selectedStockItemName) qs.set("stockItemName", selectedStockItemName);
+      const res = await fetch(`/api/accounting/display-reports?${qs.toString()}`, { cache: "no-store" });
+      const json = await res.json();
+      if (!res.ok) throw new Error(json.error || "Failed to load report");
+      setData(json as Record<string, unknown>);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Report fetch failed");
+    } finally {
+      setLoading(false);
+    }
+  }, [
+    tenantId,
+    effectiveApiMode,
+    effectiveVoucherType,
+    fromDate,
+    toDate,
+    entityScopeIds,
+    search,
+    valuationMethod,
+    includeOptional,
+    selectedGroupName,
+    selectedLedgerId,
+    selectedLedgerName,
+    selectedStockItemId,
+    selectedStockItemName,
+  ]);
+
+  useEffect(() => {
+    const t = setTimeout(() => {
+      void fetchReport();
+    }, 100);
+    return () => clearTimeout(t);
+  }, [fetchReport, refreshTick]);
+
+  function selectReport(entry: ReportNavEntry) {
+    setActiveId(entry.id);
+    setApiModeOverride(null);
+    setVoucherTypeOverride(null);
+    setHiddenKeys(new Set());
+    if (entry.id.startsWith("reg_")) {
+      setColumnarEnabled(false);
+    }
+  }
+
+  function handleSaveView() {
+    try {
+      const saved = {
+        activeId,
+        fromDate,
+        toDate,
+        ledgerWise,
+        showMonthly,
+        columnarConfig,
+        valuationMethod,
+      };
+      localStorage.setItem(`finledger_saved_view_${tenantId}_${activeId}`, JSON.stringify(saved));
+      setStatusMsg(`Saved view for "${activeEntry.label}".`);
+    } catch {
+      setStatusMsg("Unable to persist view in browser storage.");
+    }
+  }
+
+  function handleExportCsv() {
+    const blob = new Blob([JSON.stringify(data, null, 2)], { type: "application/json" });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = `FinLedger_${activeEntry.id}_${fromDate}_to_${toDate}.json`;
+    a.click();
+    URL.revokeObjectURL(url);
+    setStatusMsg(`Exported "${activeEntry.label}" data.`);
+  }
+
+  const categories: Array<{ key: ReportNavEntry["category"]; label: string; icon: typeof BookOpen }> = [
+    { key: "ACCOUNTING", label: "Accounting", icon: BookOpen },
+    { key: "INVENTORY", label: "Inventory", icon: Layers },
+    { key: "STATUTORY", label: "Statutory (GST & MSME)", icon: ShieldCheck },
+    { key: "AUDIT", label: "Exceptions & Audit", icon: ShieldAlert },
+  ];
+
+  const isInventoryOrAudit = activeEntry.category === "INVENTORY" || activeEntry.category === "AUDIT";
+  const isStatutory = activeEntry.category === "STATUTORY";
+
+  return (
+    <div className="bg-white border border-slate-200 rounded-2xl shadow-sm overflow-hidden flex flex-col">
+      {/* Top Native FinLedger Command Ribbon */}
+      <div className="px-4 py-3 bg-[#1c1f2e] text-white flex flex-wrap items-center justify-between gap-2 text-xs">
+        <div className="flex items-center gap-2.5">
+          <FileBarChart2 className="h-5 w-5 text-indigo-300" />
+          <div>
+            <h2 className="text-sm font-bold leading-tight">Display More Reports — {activeEntry.label}</h2>
+            <div className="text-[10px] text-slate-300 font-mono">
+              Period: {fromDate} → {toDate} • Scope: {entityScopeIds.length === 0 ? `All ${entities.length} Company(ies)` : `${entityScopeIds.length} Selected`}
+            </div>
+          </div>
+        </div>
+        <div className="flex flex-wrap items-center gap-1.5">
+          <div className="flex items-center gap-1 rounded-lg bg-slate-800 px-2 py-1">
+            <Calendar className="h-3 w-3 text-slate-300" />
+            <input type="date" value={fromDate} onChange={(e) => setFromDate(e.target.value)} className="bg-transparent text-[11px] font-mono text-white outline-none" />
+            <span className="text-slate-400">–</span>
+            <input type="date" value={toDate} onChange={(e) => setToDate(e.target.value)} className="bg-transparent text-[11px] font-mono text-white outline-none" />
+          </div>
+          <button
+            type="button"
+            onClick={() => setShowCompanyPicker((v) => !v)}
+            className="inline-flex items-center gap-1 rounded-lg bg-slate-800 hover:bg-slate-700 px-2.5 py-1.5 font-semibold"
+          >
+            <Building2 className="h-3.5 w-3.5" /> F3: Company
+          </button>
+          <button
+            type="button"
+            onClick={() => setShowLawDrawer(true)}
+            className="inline-flex items-center gap-1 rounded-lg bg-emerald-700 hover:bg-emerald-600 px-2.5 py-1.5 font-semibold"
+          >
+            <Scale className="h-3.5 w-3.5" /> Laws &amp; Forms
+          </button>
+          <button
+            type="button"
+            onClick={() => setShowExchangeModal(true)}
+            className="inline-flex items-center gap-1 rounded-lg bg-[#4c3cce] hover:bg-[#3f31b8] px-2.5 py-1.5 font-semibold"
+          >
+            <ShieldCheck className="h-3.5 w-3.5" /> Z: Exchange
+          </button>
+          <button
+            type="button"
+            onClick={() => setRefreshTick((n) => n + 1)}
+            className="inline-flex items-center gap-1 rounded-lg bg-slate-800 hover:bg-slate-700 px-2.5 py-1.5"
+          >
+            <RefreshCw className={`h-3.5 w-3.5 ${loading ? "animate-spin" : ""}`} />
+          </button>
+        </div>
+      </div>
+
+      {showCompanyPicker && (
+        <div className="px-4 py-2.5 bg-indigo-50 border-b border-indigo-200 flex flex-wrap items-center gap-2 text-xs">
+          <span className="font-bold text-slate-800">Per-Company / Subsidiary Scope:</span>
+          <button
+            type="button"
+            onClick={() => setEntityScopeIds([])}
+            className={`rounded px-2 py-0.5 border font-semibold ${entityScopeIds.length === 0 ? "bg-[#4c3cce] text-white border-[#4c3cce]" : "bg-white border-slate-300"}`}
+          >
+            All Consolidated ({entities.length})
+          </button>
+          {entities.map((ent) => {
+            const active = entityScopeIds.includes(ent.id);
+            return (
+              <button
+                key={ent.id}
+                type="button"
+                onClick={() =>
+                  setEntityScopeIds((prev) =>
+                    prev.includes(ent.id) ? prev.filter((x) => x !== ent.id) : [...prev, ent.id]
+                  )
+                }
+                className={`rounded px-2 py-0.5 border font-semibold ${active ? "bg-[#4c3cce] text-white border-[#4c3cce]" : "bg-white border-slate-300"}`}
+              >
+                [{ent.company_code}] {ent.name} <span className="text-[9px] opacity-75">({ent.entity_role})</span>
+              </button>
+            );
+          })}
+        </div>
+      )}
+
+      {/* Mandatory Date-Wise Quick Selector Bar (for Reports & Date-Wise GST Reconciliation) */}
+      <div className="px-4 py-1.5 bg-slate-50 border-b border-slate-200 flex flex-wrap items-center gap-1.5 text-[10px]">
+        <span className="font-bold text-slate-600 mr-1">Date-Wise Period:</span>
+        {[
+          { label: "Today", fn: () => { const d = new Date().toISOString().slice(0, 10); setFromDate(d); setToDate(d); } },
+          { label: "Dec 2026", fn: () => { setFromDate("2026-12-01"); setToDate("2026-12-31"); } },
+          { label: "Nov 2026", fn: () => { setFromDate("2026-11-01"); setToDate("2026-11-30"); } },
+          { label: "Q1 (Apr–Jun)", fn: () => { setFromDate("2026-04-01"); setToDate("2026-06-30"); } },
+          { label: "Q2 (Jul–Sep)", fn: () => { setFromDate("2026-07-01"); setToDate("2026-09-30"); } },
+          { label: "Q3 (Oct–Dec)", fn: () => { setFromDate("2026-10-01"); setToDate("2026-12-31"); } },
+          { label: "Q4 (Jan–Mar)", fn: () => { setFromDate("2027-01-01"); setToDate("2027-03-31"); } },
+          { label: "FY 2026-27", fn: () => { setFromDate("2026-04-01"); setToDate("2027-03-31"); } },
+          { label: "FY 2025-26", fn: () => { setFromDate("2025-04-01"); setToDate("2026-03-31"); } },
+          { label: "All Years", fn: () => { setFromDate("2017-07-01"); setToDate("2028-03-31"); } },
+        ].map((p) => (
+          <button
+            key={p.label}
+            type="button"
+            onClick={p.fn}
+            className="rounded border border-slate-300 bg-white hover:bg-indigo-50 hover:border-indigo-300 px-2 py-0.5 font-semibold text-slate-700"
+          >
+            {p.label}
+          </button>
+        ))}
+      </div>
+
+      {statusMsg && (
+        <div className="mx-4 mt-2 rounded-lg bg-emerald-50 border border-emerald-200 px-3 py-1.5 text-xs text-emerald-800 flex justify-between">
+          <span>{statusMsg}</span>
+          <button type="button" onClick={() => setStatusMsg(null)} className="font-bold">×</button>
+        </div>
+      )}
+      {error && (
+        <div className="mx-4 mt-2 rounded-lg bg-rose-50 border border-rose-200 px-3 py-1.5 text-xs text-rose-800">
+          {error}
+        </div>
+      )}
+
+      {/* 3-Column Enterprise Workspace: Left Navigation | Main Report Grid | Right Contextual Options Rail */}
+      <div className="grid grid-cols-1 lg:grid-cols-[240px_1fr_195px] min-h-[580px]">
+        {/* Left Navigation Tree */}
+        <aside className="border-r border-slate-200 bg-slate-50/80 p-3 space-y-3 overflow-y-auto max-h-[760px]">
+          {categories.map((cat) => {
+            const Icon = cat.icon;
+            const entries = REPORT_MENU.filter((m) => m.category === cat.key);
+            return (
+              <div key={cat.key} className="space-y-1">
+                <div className="text-[10px] font-bold uppercase tracking-wider text-slate-500 flex items-center gap-1 px-1.5">
+                  <Icon className="h-3 w-3 text-[#4c3cce]" /> {cat.label}
+                </div>
+                <div className="space-y-0.5">
+                  {entries.map((entry) => (
+                    <button
+                      key={entry.id}
+                      type="button"
+                      onClick={() => selectReport(entry)}
+                      className={`w-full text-left px-2.5 py-1.5 rounded-lg text-[11px] font-medium transition ${
+                        activeId === entry.id
+                          ? "bg-[#4c3cce] text-white font-semibold shadow-sm"
+                          : "text-slate-700 hover:bg-indigo-50 hover:text-[#4c3cce]"
+                      }`}
+                    >
+                      {entry.label}
+                    </button>
+                  ))}
+                </div>
+              </div>
+            );
+          })}
+        </aside>
+
+        {/* Main Report Stage */}
+        <main className="p-4 space-y-3 overflow-x-auto">
+          <div className="flex flex-wrap items-center gap-2 text-xs">
+            <div className="relative flex-1 min-w-[200px]">
+              <Filter className="h-3.5 w-3.5 text-slate-400 absolute left-2.5 top-2" />
+              <input
+                value={search}
+                onChange={(e) => setSearch(e.target.value)}
+                placeholder="F: Apply Filter — Search party, voucher, GSTIN, PAN, HSN, item..."
+                className="w-full rounded-lg border border-slate-300 pl-8 pr-3 py-1.5 text-xs"
+              />
+            </div>
+            {apiModeOverride === "register_columnar" && (
+              <button
+                type="button"
+                onClick={() => {
+                  setApiModeOverride(null);
+                  setVoucherTypeOverride(null);
+                }}
+                className="rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 font-semibold text-slate-700"
+              >
+                ← Back to Monthly
+              </button>
+            )}
+          </div>
+
+          {!isInventoryOrAudit && !isStatutory && (
+            <AccountingReportsRenderer
+              subReport={effectiveSubView}
+              data={data}
+              ledgerWise={ledgerWise}
+              showMonthly={showMonthly}
+              columnarEnabled={columnarEnabled}
+              columnarConfig={columnarConfig}
+              onSetColumnarConfig={setColumnarConfig}
+              onCloseColumnar={() => setRefreshTick((n) => n + 1)}
+              hiddenKeys={hiddenKeys}
+              onHideKey={(k) => setHiddenKeys((prev) => new Set([...prev, k]))}
+              onOpenVoucher={(id) => setOpenVoucherId(id)}
+              onDrillGroup={(grp) => {
+                setSelectedGroupName(grp);
+                setActiveId("account_books");
+                setApiModeOverride(null);
+              }}
+              onDrillLedger={(name, id) => {
+                setSelectedLedgerName(name);
+                setSelectedLedgerId(id || "");
+                setActiveId("account_books");
+                setApiModeOverride(null);
+              }}
+              onDrillRegisterMonth={(vType, monthIdx) => {
+                const yr = monthIdx >= 4 ? Number(fromDate.slice(0, 4)) : Number(toDate.slice(0, 4));
+                const mm = String(monthIdx).padStart(2, "0");
+                const last = new Date(yr, monthIdx, 0).getDate();
+                setFromDate(`${yr}-${mm}-01`);
+                setToDate(`${yr}-${mm}-${String(last).padStart(2, "0")}`);
+                setVoucherTypeOverride(vType);
+                setApiModeOverride("register_columnar");
+              }}
+              onDrillStatType={(vType) => {
+                setVoucherTypeOverride(vType);
+                setApiModeOverride("register_columnar");
+              }}
+              outstandingsMode={outstandingsMode}
+              onChangeOutstandingsMode={setOutstandingsMode}
+              activeVoucherType={effectiveVoucherType}
+            />
+          )}
+
+          {isInventoryOrAudit && (
+            <InventoryAndAuditReportsRenderer
+              subReport={activeEntry.id}
+              data={data}
+              tenantId={tenantId}
+              hideValue={hideValue}
+              onSelectStockItem={(id, name) => {
+                setSelectedStockItemId(id);
+                setSelectedStockItemName(name);
+              }}
+              onOpenVoucher={(id) => setOpenVoucherId(id)}
+              onRefresh={() => setRefreshTick((n) => n + 1)}
+              onStatus={(msg) => setStatusMsg(msg)}
+            />
+          )}
+
+          {isStatutory && (
+            <StatutoryReportsRenderer
+              subReport={activeEntry.id}
+              data={data}
+              tenantId={tenantId}
+              onOpenVoucher={(id) => setOpenVoucherId(id)}
+              onRefresh={() => setRefreshTick((n) => n + 1)}
+              onStatus={(msg) => setStatusMsg(msg)}
+            />
+          )}
+        </main>
+
+        {/* Right Contextual Options Rail (F2–F12 / Basis / View / Filter / Columns / Restore / Export) */}
+        <aside className="border-l border-slate-200 bg-slate-50/70 p-2.5 space-y-1.5 text-[11px]">
+          <div className="text-[10px] font-bold uppercase tracking-wider text-slate-500 px-1 flex items-center gap-1">
+            <Sliders className="h-3 w-3" /> Report Options
+          </div>
+          <button type="button" onClick={() => setLedgerWise((v) => !v)} className={`w-full text-left px-2.5 py-1.5 rounded border font-semibold ${ledgerWise ? "bg-indigo-100 border-indigo-300 text-[#4c3cce]" : "bg-white border-slate-200"}`}>
+            F5: {ledgerWise ? "Group-wise" : "Ledger-wise"}
+          </button>
+          <button type="button" onClick={() => setShowMonthly((v) => !v)} className={`w-full text-left px-2.5 py-1.5 rounded border font-semibold ${showMonthly ? "bg-indigo-100 border-indigo-300 text-[#4c3cce]" : "bg-white border-slate-200"}`}>
+            F6: Monthly Detail
+          </button>
+          <button type="button" onClick={() => setColumnarConfig((c) => ({ ...c, showProfit: !c.showProfit }))} className={`w-full text-left px-2.5 py-1.5 rounded border font-semibold ${columnarConfig.showProfit ? "bg-indigo-100 border-indigo-300 text-[#4c3cce]" : "bg-white border-slate-200"}`}>
+            F7: Show Profit
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              setColumnarEnabled((v) => !v);
+              if (activeEntry.id.startsWith("reg_") && apiModeOverride !== "register_columnar") {
+                setApiModeOverride("register_columnar");
+              }
+            }}
+            className={`w-full text-left px-2.5 py-1.5 rounded border font-semibold ${columnarEnabled ? "bg-indigo-100 border-indigo-300 text-[#4c3cce]" : "bg-white border-slate-200"}`}
+          >
+            F8: Columnar Config
+          </button>
+          <button type="button" onClick={() => setHideValue((v) => !v)} className={`w-full text-left px-2.5 py-1.5 rounded border font-semibold ${hideValue ? "bg-amber-100 border-amber-300 text-amber-900" : "bg-white border-slate-200"}`}>
+            F7: {hideValue ? "Show Value" : "Hide Value"}
+          </button>
+          <label className="block pt-1 space-y-1">
+            <span className="text-[10px] font-bold text-slate-500 px-1">Valuation (F8)</span>
+            <select value={valuationMethod} onChange={(e) => setValuationMethod(e.target.value)} className="w-full rounded border border-slate-200 bg-white px-2 py-1 text-[11px]">
+              <option value="AVG_COST">Avg. Cost (औसत)</option>
+              <option value="LAST_PURCHASE">Last Purchase Cost</option>
+              <option value="STANDARD_COST">Standard Cost</option>
+            </select>
+          </label>
+          <button type="button" onClick={() => setIncludeOptional((v) => !v)} className={`w-full text-left px-2.5 py-1.5 rounded border font-semibold ${includeOptional ? "bg-amber-100 border-amber-300 text-amber-900" : "bg-white border-slate-200"}`}>
+            B: {includeOptional ? "Incl. Optional" : "Posted Only"}
+          </button>
+          <button type="button" onClick={() => selectReport(REPORT_MENU.find((m) => m.id === "exceptions")!)} className="w-full text-left px-2.5 py-1.5 rounded border border-slate-200 bg-white hover:bg-rose-50 font-semibold text-rose-700">
+            J: Exception Reports
+          </button>
+          <button type="button" onClick={handleSaveView} className="w-full text-left px-2.5 py-1.5 rounded border border-slate-200 bg-white hover:bg-indigo-50 font-semibold flex items-center gap-1">
+            <Save className="h-3 w-3" /> L: Save View
+          </button>
+          <button type="button" onClick={() => setHiddenKeys(new Set())} className="w-full text-left px-2.5 py-1.5 rounded border border-slate-200 bg-white hover:bg-slate-100 font-semibold flex items-center gap-1">
+            <RotateCcw className="h-3 w-3" /> U: Restore Lines ({hiddenKeys.size})
+          </button>
+          <button type="button" onClick={handleExportCsv} className="w-full text-left px-2.5 py-1.5 rounded border border-indigo-200 bg-indigo-50 text-[#4c3cce] font-semibold flex items-center gap-1">
+            <Download className="h-3 w-3" /> Export JSON
+          </button>
+        </aside>
+      </div>
+
+      {openVoucherId && (
+        <VoucherAlterationModal
+          tenantId={tenantId}
+          voucherId={openVoucherId}
+          onClose={() => setOpenVoucherId(null)}
+          onMutated={(msg) => {
+            setStatusMsg(msg);
+            setRefreshTick((n) => n + 1);
+          }}
+        />
+      )}
+
+      {showExchangeModal && (
+        <ExchangeHubModal
+          tenantId={tenantId}
+          retPeriod={`${fromDate.slice(5, 7)}${fromDate.slice(0, 4)}`}
+          onClose={() => setShowExchangeModal(false)}
+          onStatus={(msg) => setStatusMsg(msg)}
+        />
+      )}
+
+      {showLawDrawer && (
+        <div className="fixed inset-0 z-[80] flex justify-end bg-slate-950/50">
+          <div className="w-full max-w-2xl bg-white h-full shadow-2xl flex flex-col text-xs">
+            <div className="bg-[#1c1f2e] text-white px-5 py-3.5 flex items-center justify-between">
+              <div>
+                <div className="font-bold text-sm flex items-center gap-2">
+                  <Scale className="h-4 w-4 text-emerald-300" />
+                  Indian Statutory Law, Forms &amp; Standards Library
+                </div>
+                <div className="text-[10px] text-slate-300">
+                  GST Rules &amp; Forms • Income-tax Act 2025 / Rules 2026 • Customs Act 1962 • 4 Labour Codes • Factories Act • Companies Act • AS/Ind AS • Cost &amp; FM
+                </div>
+              </div>
+              <button type="button" onClick={() => setShowLawDrawer(false)} className="text-slate-300 hover:text-white">
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+            <div className="p-3 border-b border-slate-200 bg-slate-50 space-y-2">
+              <input
+                value={lawSearch}
+                onChange={(e) => setLawSearch(e.target.value)}
+                placeholder="Search GSTR-9C, RFD-01, Form 26, 43B(h), IGCR, 50% Wage Rule, Gratuity, Ind AS 115..."
+                className="w-full rounded-lg border border-slate-300 bg-white px-3 py-1.5"
+              />
+              <div className="flex flex-wrap gap-1.5">
+                <button
+                  type="button"
+                  onClick={() => setLawDomainFilter("ALL")}
+                  className={`rounded-full px-2.5 py-0.5 border font-semibold ${lawDomainFilter === "ALL" ? "bg-[#4c3cce] text-white border-[#4c3cce]" : "bg-white border-slate-300"}`}
+                >
+                  All Laws ({STATUTORY_KNOWLEDGE_BASE.length})
+                </button>
+                {(Object.keys(LAW_DOMAIN_META) as LawDomainId[]).map((k) => (
+                  <button
+                    key={k}
+                    type="button"
+                    onClick={() => setLawDomainFilter(k)}
+                    className={`rounded-full px-2.5 py-0.5 border font-semibold ${lawDomainFilter === k ? "bg-[#4c3cce] text-white border-[#4c3cce]" : "bg-white border-slate-300"}`}
+                  >
+                    {LAW_DOMAIN_META[k].short}
+                  </button>
+                ))}
+              </div>
+            </div>
+            <div className="flex-1 overflow-y-auto p-4 space-y-3">
+              {STATUTORY_KNOWLEDGE_BASE.filter((r) => {
+                if (lawDomainFilter !== "ALL" && r.domain !== lawDomainFilter) return false;
+                if (!lawSearch.trim()) return true;
+                const q = lawSearch.toLowerCase();
+                return (
+                  r.title.toLowerCase().includes(q) ||
+                  r.code.toLowerCase().includes(q) ||
+                  r.summary.toLowerCase().includes(q) ||
+                  r.keyRequirements.some((x) => x.toLowerCase().includes(q)) ||
+                  r.formsOrTables.some((x) => x.toLowerCase().includes(q))
+                );
+              }).map((r) => (
+                <div key={r.id} className="rounded-xl border border-slate-200 p-3.5 space-y-2">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="font-bold text-slate-900">{r.code} — {r.title}</div>
+                    <span className={`rounded-full border px-2 py-0.5 text-[10px] font-semibold ${LAW_DOMAIN_META[r.domain].colorClass}`}>
+                      {LAW_DOMAIN_META[r.domain].short}
+                    </span>
+                  </div>
+                  <div className="text-[10px] font-mono text-slate-500">{r.effectiveNote}</div>
+                  <p className="text-slate-700">{r.summary}</p>
+                  <ul className="list-disc pl-4 space-y-0.5 text-[11px] text-slate-700">
+                    {r.keyRequirements.map((req, idx) => (
+                      <li key={idx}>{req}</li>
+                    ))}
+                  </ul>
+                  <div className="flex flex-wrap gap-1 pt-1">
+                    {r.formsOrTables.map((f) => (
+                      <span key={f} className="rounded bg-slate-100 border border-slate-200 px-1.5 py-0.5 text-[10px] font-mono font-semibold text-slate-700">
+                        {f}
+                      </span>
+                    ))}
+                  </div>
+                  <div className="rounded-lg bg-emerald-50 border border-emerald-200 px-2.5 py-1.5 text-[11px] text-emerald-900 font-medium">
+                    ERP Cross-Check: {r.erpVerification}
+                  </div>
+                </div>
+              ))}
+            </div>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}

@@ -4,6 +4,7 @@ import { z } from "zod";
 import { chartOfAccounts, db, entities, journalLines, partyProfiles, vouchers } from "@/db";
 import { ensureTenantAccess } from "@/lib/accounting";
 import { requireSessionUser } from "@/lib/auth/server";
+import { resolvePanFromInputs } from "@/lib/gstin-utils";
 
 const createPartySchema = z.object({
   tenantId: z.string().uuid(),
@@ -23,7 +24,7 @@ const createPartySchema = z.object({
   name: z.string().min(2).max(160),
   partyCode: z.string().max(160).optional().default(""),
   groupLedgerName: z.string().max(160).optional().default(""),
-  pan: z.string().max(12).optional().default(""),
+  pan: z.string().max(16).optional().default(""),
   gstin: z.string().max(20).optional().default(""),
   gstRegistrationType: z
     .enum(["Unregistered", "Regular", "Composition", "Consumer", "Overseas", "SEZ"])
@@ -240,6 +241,7 @@ export async function POST(request: Request) {
   const resolvedGstin = d.gstRegistrationType && d.gstRegistrationType !== "Regular" && d.gstRegistrationType !== "Composition" && d.gstRegistrationType !== "SEZ"
     ? ""
     : d.gstin.trim().toUpperCase();
+  const resolvedPan = resolvePanFromInputs(d.pan, resolvedGstin);
   const resolvedRegType =
     d.gstRegistrationType ??
     (resolvedGstin ? "Regular" : d.countryOfResidence.toLowerCase() !== "india" ? "Overseas" : "Unregistered");
@@ -253,7 +255,7 @@ export async function POST(request: Request) {
       party_code: resolvedPartyCode,
       group_ledger_name: d.groupLedgerName.trim(),
       name: d.name.trim(),
-      pan: d.pan.toUpperCase(),
+      pan: resolvedPan,
       gstin: resolvedGstin,
       gst_registration_type: resolvedRegType,
       country_of_residence: d.countryOfResidence.trim() || "India",
@@ -363,8 +365,13 @@ export async function PATCH(request: Request) {
     updates.party_code = nextCode;
   }
   if (d.groupLedgerName !== undefined) updates.group_ledger_name = d.groupLedgerName.trim();
-  if (d.pan !== undefined) updates.pan = d.pan.trim().toUpperCase();
-  if (d.gstin !== undefined) updates.gstin = d.gstin.trim().toUpperCase();
+  if (d.gstin !== undefined) {
+    updates.gstin = d.gstin.trim().toUpperCase();
+  }
+  if (d.pan !== undefined || d.gstin !== undefined) {
+    const resolved = resolvePanFromInputs(d.pan, d.gstin);
+    if (resolved || d.pan !== undefined) updates.pan = resolved;
+  }
   if (d.gstRegistrationType !== undefined) updates.gst_registration_type = d.gstRegistrationType;
   if (d.countryOfResidence !== undefined) updates.country_of_residence = d.countryOfResidence.trim() || "India";
   if (d.email !== undefined) updates.email = d.email.trim();

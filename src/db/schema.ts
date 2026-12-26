@@ -54,6 +54,7 @@ export const entities = pgTable("entities", {
   eway_api_key_enc: text("eway_api_key_enc").default(""),
   eway_password_enc: text("eway_password_enc").default(""),
   tan_number: text("tan_number").default(""),
+  cin_number: text("cin_number").notNull().default(""),
   feature_flags: text("feature_flags")
     .notNull()
     .default(
@@ -320,8 +321,15 @@ export const vouchers = pgTable("vouchers", {
   gst_recon_status: text("gst_recon_status").notNull().default("PENDING"), // RECONCILED | MISMATCHED | BOOKS_ONLY | PORTAL_ONLY | PERIOD_MISMATCH | UNCERTAIN | MASTER_CONFLICT | NOT_APPLICABLE | PENDING
   gst_uncertain_reason: text("gst_uncertain_reason").notNull().default(""),
   gst_portal_period: text("gst_portal_period").notNull().default(""),
+  gst_arn_no: text("gst_arn_no").notNull().default(""),
+  gst_filing_status: text("gst_filing_status").notNull().default("NOT_FILED"),
   // Logistics / E-Way Bill / E-Invoice
   eway_bill_no: text("eway_bill_no").default(""),
+  eway_part_b_updated: boolean("eway_part_b_updated").notNull().default(false),
+  eway_valid_until: text("eway_valid_until").notNull().default(""),
+  audit_status: text("audit_status").notNull().default("NOT_VERIFIED"), // NOT_VERIFIED | VERIFIED | INTERNAL_OBS_PENDING | INTERNAL_OBS_CLARIFIED | EXTERNAL_CLAR_PENDING | EXTERNAL_CLAR_CLARIFIED
+  audit_note: text("audit_note").notNull().default(""),
+  is_manually_sampled: boolean("is_manually_sampled").notNull().default(false),
   from_pincode: text("from_pincode").default(""),
   to_pincode: text("to_pincode").default(""),
   distance_km: integer("distance_km"),
@@ -405,20 +413,20 @@ export const voucherInventoryLines = pgTable("voucher_inventory_lines", {
   entry_direction: text("entry_direction").notNull().default("OUT"), // IN | OUT | PHYS
   hsn_code: text("hsn_code").notNull().default(""),
   gst_rate: numeric("gst_rate", { precision: 5, scale: 2 }).notNull().default("0"),
-  qty: numeric("qty", { precision: 16, scale: 4 }).notNull().default("0"),
-  billed_qty: numeric("billed_qty", { precision: 16, scale: 4 }).notNull().default("0"),
+  qty: numeric("qty", { precision: 22, scale: 4 }).notNull().default("0"),
+  billed_qty: numeric("billed_qty", { precision: 22, scale: 4 }).notNull().default("0"),
   unit_code: text("unit_code").notNull().default("PCS"),
-  alt_qty: numeric("alt_qty", { precision: 16, scale: 4 }).notNull().default("0"),
+  alt_qty: numeric("alt_qty", { precision: 22, scale: 4 }).notNull().default("0"),
   alt_unit_code: text("alt_unit_code").notNull().default(""),
-  phys_diff_qty: numeric("phys_diff_qty", { precision: 16, scale: 4 }).notNull().default("0"),
-  rate: numeric("rate", { precision: 16, scale: 4 }).notNull().default("0"),
+  phys_diff_qty: numeric("phys_diff_qty", { precision: 22, scale: 4 }).notNull().default("0"),
+  rate: numeric("rate", { precision: 22, scale: 4 }).notNull().default("0"),
   rate_unit_code: text("rate_unit_code").notNull().default(""), // Explicit pricing unit e.g. PCS or KGS (Tally /KGS, SAP Order Price Unit)
   discount_pct: numeric("discount_pct", { precision: 6, scale: 2 }).notNull().default("0"),
   taxable_amount: numeric("taxable_amount", { precision: 16, scale: 2 }).notNull().default("0"),
   assessable_value: numeric("assessable_value", { precision: 16, scale: 2 }).notNull().default("0"),
   currency_code: text("currency_code").notNull().default("INR"),
   exchange_rate: numeric("exchange_rate", { precision: 14, scale: 6 }).notNull().default("1"),
-  forex_amount: numeric("forex_amount", { precision: 16, scale: 4 }).notNull().default("0"),
+  forex_amount: numeric("forex_amount", { precision: 22, scale: 4 }).notNull().default("0"),
   created_at: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
 });
 
@@ -470,6 +478,8 @@ export const bankAllocations = pgTable("bank_allocations", {
   instrument_date: text("instrument_date").notNull().default(""),
   bankers_date: text("bankers_date").notNull().default(""),
   utr_ref: text("utr_ref").notNull().default(""),
+  cpin: text("cpin").notNull().default(""),
+  cin: text("cin").notNull().default(""),
   brs_status: text("brs_status").notNull().default("Pending"), // Reconciled | Pending
   amount: numeric("amount", { precision: 16, scale: 2 }).notNull().default("0"),
   dr_cr: text("dr_cr").notNull().default("DR"),
@@ -732,8 +742,8 @@ export const inventoryItems = pgTable("inventory_items", {
   is_batchwise_on: boolean("is_batchwise_on").notNull().default(false),
   costing_method: text("costing_method").notNull().default("Avg. Cost"),
   valuation_method: text("valuation_method").notNull().default("WEIGHTED_AVG"),
-  qty_on_hand: numeric("qty_on_hand", { precision: 16, scale: 4 }).notNull().default("0"),
-  avg_cost: numeric("avg_cost", { precision: 16, scale: 4 }).notNull().default("0"),
+  qty_on_hand: numeric("qty_on_hand", { precision: 22, scale: 4 }).notNull().default("0"),
+  avg_cost: numeric("avg_cost", { precision: 22, scale: 4 }).notNull().default("0"),
   rate_history: text("rate_history").notNull().default("[]"), // [{effectiveFrom:"YYYY-MM-DD", rate:1250, source:"alter|purchase|sales"}]
   reorder_level: numeric("reorder_level", { precision: 14, scale: 2 }).notNull().default("5"),
   effective_from: text("effective_from").notNull().default(""),
@@ -762,17 +772,17 @@ export const inventoryMovements = pgTable("inventory_movements", {
   batch_name: text("batch_name").notNull().default("Primary Batch"),
   movement_type: text("movement_type").notNull(), // INWARD | OUTWARD | TRANSFER_IN | TRANSFER_OUT | PHYSICAL_ADJUST
   unit_code: text("unit_code").notNull().default("NOS"),
-  qty: numeric("qty", { precision: 16, scale: 4 }).notNull(),
-  alt_qty: numeric("alt_qty", { precision: 16, scale: 4 }).notNull().default("0"),
+  qty: numeric("qty", { precision: 22, scale: 4 }).notNull(),
+  alt_qty: numeric("alt_qty", { precision: 22, scale: 4 }).notNull().default("0"),
   alt_unit_code: text("alt_unit_code").notNull().default(""),
-  batch_phys_diff: numeric("batch_phys_diff", { precision: 16, scale: 4 }).notNull().default("0"),
+  batch_phys_diff: numeric("batch_phys_diff", { precision: 22, scale: 4 }).notNull().default("0"),
   unit_quantities: text("unit_quantities").notNull().default("{}"), // JSON map of independent unit values e.g. {"PCS":1,"KG":5}
-  unit_cost: numeric("unit_cost", { precision: 16, scale: 4 }).notNull().default("0"),
+  unit_cost: numeric("unit_cost", { precision: 22, scale: 4 }).notNull().default("0"),
   rate_unit_code: text("rate_unit_code").notNull().default(""),
   total_value: numeric("total_value", { precision: 16, scale: 2 }).notNull().default("0"),
   currency_code: text("currency_code").notNull().default("INR"),
   exchange_rate: numeric("exchange_rate", { precision: 14, scale: 6 }).notNull().default("1"),
-  forex_amount: numeric("forex_amount", { precision: 16, scale: 4 }).notNull().default("0"),
+  forex_amount: numeric("forex_amount", { precision: 22, scale: 4 }).notNull().default("0"),
   assessable_value: numeric("assessable_value", { precision: 16, scale: 2 }).notNull().default("0"),
   movement_date: text("movement_date").notNull(),
   reference_note: text("reference_note").default(""),
@@ -806,6 +816,10 @@ export const partyProfiles = pgTable("party_profiles", {
   bank_ifsc: text("bank_ifsc").default(""),
   credit_limit: numeric("credit_limit", { precision: 16, scale: 2 }).notNull().default("500000"),
   payment_terms_days: integer("payment_terms_days").notNull().default(30),
+  maintain_bill_by_bill: boolean("maintain_bill_by_bill").notNull().default(true),
+  msme_enterprise_type: text("msme_enterprise_type").notNull().default("Unknown"), // Unknown | Micro | Small | Medium | Non-MSME
+  udyam_reg_no: text("udyam_reg_no").notNull().default(""),
+  msme_activity_type: text("msme_activity_type").notNull().default(""), // Manufacturing | Services | Traders
   credit_status: text("credit_status").notNull().default("ACTIVE"), // ACTIVE | HOLD | BLOCKED
   tds_applicable: boolean("tds_applicable").notNull().default(false),
   tcs_applicable: boolean("tcs_applicable").notNull().default(false),
@@ -927,8 +941,40 @@ export const gstinDirectoryCache = pgTable("gstin_directory_cache", {
   updated_at: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
 });
 
+export const entityGstRegistrations = pgTable("entity_gst_registrations", {
+  id: uuid("id").defaultRandom().primaryKey(),
+  tenant_id: uuid("tenant_id")
+    .notNull()
+    .references(() => tenants.id, { onDelete: "cascade" }),
+  entity_id: uuid("entity_id")
+    .notNull()
+    .references(() => entities.id, { onDelete: "cascade" }),
+  label: text("label").notNull().default("Primary Registration"),
+  state_name: text("state_name").notNull().default("Maharashtra"),
+  state_code: text("state_code").notNull().default("27"),
+  address_type: text("address_type").notNull().default("Primary"),
+  registration_type: text("registration_type").notNull().default("Regular"), // Regular | Composition | Regular - SEZ
+  assessee_other_territory: boolean("assessee_other_territory").notNull().default(false),
+  gstin: text("gstin").notNull(),
+  periodicity_gstr1: text("periodicity_gstr1").notNull().default("Monthly"), // Monthly | Quarterly
+  gst_username: text("gst_username").notNull().default(""),
+  filing_mode: text("filing_mode").notNull().default("EVC"), // EVC | DSC
+  einvoice_applicable: boolean("einvoice_applicable").notNull().default(false),
+  eway_applicable: boolean("eway_applicable").notNull().default(true),
+  eway_applicable_from: text("eway_applicable_from").notNull().default("2026-04-01"),
+  eway_intrastate: boolean("eway_intrastate").notNull().default(true),
+  eway_threshold_limit: numeric("eway_threshold_limit", { precision: 14, scale: 2 }).notNull().default("50000"),
+  eway_dispatch_from: text("eway_dispatch_from").notNull().default("Primary"),
+  hsn_min_length: integer("hsn_min_length").notNull().default(4),
+  is_primary: boolean("is_primary").notNull().default(false),
+  status: text("status").notNull().default("Active"), // Active | Inactive | Cancelled
+  created_at: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  updated_at: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+});
+
 export type Tenant = typeof tenants.$inferSelect;
 export type Entity = typeof entities.$inferSelect;
+export type EntityGstRegistration = typeof entityGstRegistrations.$inferSelect;
 export type TenantMember = typeof tenantMembers.$inferSelect;
 export type AccountGroup = typeof accountGroups.$inferSelect;
 export type GlAccount = typeof chartOfAccounts.$inferSelect;

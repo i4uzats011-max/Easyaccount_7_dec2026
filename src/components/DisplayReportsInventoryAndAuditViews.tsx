@@ -1,0 +1,470 @@
+"use client";
+
+import { useState } from "react";
+import { AlertTriangle, CheckCircle2, ShieldAlert } from "lucide-react";
+import { fmtInr, MonthlyBarChart } from "./DisplayReportsAccountingViews";
+
+export function InventoryAndAuditReportsRenderer({
+  subReport,
+  data,
+  tenantId,
+  hideValue,
+  onSelectStockItem,
+  onOpenVoucher,
+  onRefresh,
+  onStatus,
+}: {
+  subReport: string;
+  data: Record<string, unknown>;
+  tenantId: string;
+  hideValue: boolean;
+  onSelectStockItem: (id: string, name: string) => void;
+  onOpenVoucher: (voucherId: string) => void;
+  onRefresh: () => void;
+  onStatus: (msg: string) => void;
+}) {
+  const [selectedProcedure, setSelectedProcedure] = useState("coa_verification");
+  const [auditNoteInput, setAuditNoteInput] = useState("");
+  const [excTab, setExcTab] = useState<"optional" | "cancelled" | "postDated" | "negativeLedgers" | "negativeStock" | "overdueReceivables" | "overduePayables">("negativeStock");
+
+  async function mutateAudit(voucherIds: string[], auditStatus?: string, isManuallySampled?: boolean) {
+    const res = await fetch("/api/accounting/display-reports", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        action: "update_voucher_audit",
+        tenantId,
+        voucherIds,
+        auditStatus,
+        auditNote: auditNoteInput || undefined,
+        isManuallySampled,
+      }),
+    });
+    if (res.ok) {
+      onStatus("Audit verification updated.");
+      setAuditNoteInput("");
+      onRefresh();
+    }
+  }
+
+  if (subReport === "stock_items" || subReport === "stock_group_summary" || subReport === "stock_category_summary" || subReport === "godown_summary") {
+    const items = (data.stockList as Array<Record<string, unknown>>) ?? [];
+    const godowns = (data.godownSummaries as Array<{ godownName: string; itemCount: number; closingValue: number }>) ?? [];
+    const monthly = (data.selectedItemMonthly as Array<Record<string, unknown>>) ?? [];
+    const vchs = (data.selectedItemVouchers as Array<Record<string, unknown>>) ?? [];
+
+    return (
+      <div className="space-y-3">
+        {subReport === "godown_summary" && (
+          <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 text-xs">
+            {godowns.map((g) => (
+              <div key={g.godownName} className="rounded-lg border border-slate-200 bg-slate-50 p-2.5">
+                <div className="font-bold text-slate-900">{g.godownName}</div>
+                <div className="text-[11px] text-slate-600">{g.itemCount} items</div>
+                <div className={`font-mono font-bold ${g.closingValue < 0 ? "text-rose-700" : "text-emerald-700"}`}>
+                  {g.closingValue < 0 ? "(-)" : ""}₹{fmtInr(g.closingValue)}
+                </div>
+              </div>
+            ))}
+          </div>
+        )}
+
+        <div className="overflow-x-auto rounded-xl border border-slate-200">
+          <table className="w-full text-xs">
+            <thead className="bg-slate-100 border-b border-slate-200 text-slate-700">
+              <tr>
+                <th className="py-2 px-3 text-left">Item Name</th>
+                <th className="py-2 px-2 text-left">HSN/SAC</th>
+                <th className="py-2 px-2 text-right">GST %</th>
+                <th className="py-2 px-2 text-right">LPC</th>
+                <th className="py-2 px-2 text-right">Qty On Hand</th>
+                <th className="py-2 px-2 text-right">Avg Cost</th>
+                {!hideValue && <th className="py-2 px-3 text-right">Closing Value (₹)</th>}
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-slate-100 font-mono">
+              {items.map((it) => (
+                <tr
+                  key={String(it.id)}
+                  onClick={() => onSelectStockItem(String(it.id), String(it.name))}
+                  className="hover:bg-indigo-50/50 cursor-pointer"
+                >
+                  <td className="py-1.5 px-3 font-sans font-semibold text-slate-900">{String(it.name)}</td>
+                  <td className="py-1.5 px-2 text-rose-700">{String(it.hsnCode || "—")}</td>
+                  <td className="py-1.5 px-2 text-right">{Number(it.gstRate || 0)}%</td>
+                  <td className="py-1.5 px-2 text-right">{fmtInr(Number(it.lpc || 0))}</td>
+                  <td className={`py-1.5 px-2 text-right font-bold ${Number(it.qtyOnHand) < 0 ? "text-rose-700" : ""}`}>
+                    {Number(it.qtyOnHand) < 0 ? `(-)${Math.abs(Number(it.qtyOnHand))}` : String(it.qtyOnHand)} {String(it.unit)}
+                  </td>
+                  <td className="py-1.5 px-2 text-right">{fmtInr(Number(it.avgCost || 0))}</td>
+                  {!hideValue && (
+                    <td className={`py-1.5 px-3 text-right font-bold ${Number(it.closingValue) < 0 ? "text-rose-700" : "text-slate-900"}`}>
+                      {Number(it.closingValue) < 0 ? `(-)₹${fmtInr(Number(it.closingValue))}` : `₹${fmtInr(Number(it.closingValue))}`}
+                    </td>
+                  )}
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+
+        {monthly.length > 0 && (
+          <div className="space-y-3 rounded-xl border border-indigo-200 bg-indigo-50/20 p-3">
+            <div className="font-bold text-xs text-slate-900">Stock Item Monthly Summary (Inwards vs Outwards)</div>
+            <MonthlyBarChart
+              data={monthly}
+              primaryKey="inQty"
+              secondaryKey="outQty"
+              primaryLabel="Inwards Qty"
+              secondaryLabel="Outwards Qty"
+              primaryColor="#ef4444"
+              secondaryColor="#2563eb"
+            />
+            {vchs.length > 0 && (
+              <div className="overflow-x-auto bg-white rounded-lg border border-slate-200">
+                <table className="w-full text-[11px] font-mono">
+                  <thead className="bg-slate-50 border-b">
+                    <tr>
+                      <th className="py-1.5 px-2 text-left">Date</th>
+                      <th className="py-1.5 px-2 text-left">Party</th>
+                      <th className="py-1.5 px-2 text-left">Type / No</th>
+                      <th className="py-1.5 px-2 text-right">In Qty</th>
+                      <th className="py-1.5 px-2 text-right">Out Qty</th>
+                      <th className="py-1.5 px-2 text-right">Closing Qty</th>
+                      <th className="py-1.5 px-2 text-right">Closing Val</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100">
+                    {vchs.map((v, i) => (
+                      <tr key={i} onClick={() => onOpenVoucher(String(v.voucherId))} className="hover:bg-indigo-50/40 cursor-pointer">
+                        <td className="py-1 px-2">{String(v.date)}</td>
+                        <td className="py-1 px-2 font-sans">{String(v.particulars)}</td>
+                        <td className="py-1 px-2">{String(v.voucherType)} {String(v.voucherNo)}</td>
+                        <td className="py-1 px-2 text-right text-emerald-700">{Number(v.inQty) > 0 ? String(v.inQty) : ""}</td>
+                        <td className="py-1 px-2 text-right text-rose-700">{Number(v.outQty) > 0 ? String(v.outQty) : ""}</td>
+                        <td className={`py-1 px-2 text-right font-bold ${Number(v.closeQty) < 0 ? "text-rose-700" : ""}`}>{String(v.closeQty)}</td>
+                        <td className="py-1 px-2 text-right">₹{fmtInr(Number(v.closeVal))}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
+          </div>
+        )}
+      </div>
+    );
+  }
+
+  if (subReport === "stock_query") {
+    const q = data.stockQuery360 as Record<string, unknown> | null;
+    const items = (data.stockList as Array<Record<string, unknown>>) ?? [];
+    if (!q) {
+      return (
+        <div className="space-y-2 text-xs">
+          <div className="font-semibold text-slate-700">Select a stock item to inspect full 360° Stock Query:</div>
+          <div className="flex flex-wrap gap-1.5">
+            {items.slice(0, 40).map((it) => (
+              <button
+                key={String(it.id)}
+                type="button"
+                onClick={() => onSelectStockItem(String(it.id), String(it.name))}
+                className="rounded-lg border border-slate-300 bg-white hover:border-[#4c3cce] px-2.5 py-1 font-semibold"
+              >
+                {String(it.name)}
+              </button>
+            ))}
+          </div>
+        </div>
+      );
+    }
+    return (
+      <div className="space-y-3 text-xs">
+        <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5 rounded-xl border border-indigo-200 bg-indigo-50/40 p-3">
+          <div><div className="text-[10px] text-slate-500">Item Name</div><div className="font-bold text-slate-900">{String(q.name)}</div></div>
+          <div><div className="text-[10px] text-slate-500">Group / Category</div><div className="font-semibold">{String(q.groupName)} / {String(q.categoryName)}</div></div>
+          <div><div className="text-[10px] text-slate-500">Closing Balance</div><div className="font-mono font-bold">{String(q.qtyOnHand)} {String(q.unit)} • ₹{fmtInr(Number(q.closingValue))}</div></div>
+          <div><div className="text-[10px] text-slate-500">Cost / Selling / Method</div><div className="font-mono">₹{fmtInr(Number(q.avgCost))} / ₹{fmtInr(Number(q.stdSellingPrice))} • {String(q.costingMethod)}</div></div>
+        </div>
+        <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+          <div className="rounded-xl border border-slate-200 p-3 space-y-1">
+            <div className="font-bold text-emerald-800">Purchases History (Last: {String(q.lastPurchDate || "—")} {String(q.lastPurchParty || "")})</div>
+            {((q.purchases as Array<Record<string, unknown>>) ?? []).map((p, i) => (
+              <div key={i} onClick={() => onOpenVoucher(String(p.voucherId))} className="flex justify-between font-mono text-[11px] py-1 border-b border-slate-100 cursor-pointer hover:text-[#4c3cce]">
+                <span className="font-sans">{String(p.date)} {String(p.party)}</span>
+                <span>{String(p.qty)} @ ₹{fmtInr(Number(p.rate))}</span>
+              </div>
+            ))}
+          </div>
+          <div className="rounded-xl border border-slate-200 p-3 space-y-1">
+            <div className="font-bold text-sky-800">Sales History (Last: {String(q.lastSaleDate || "—")} {String(q.lastSaleParty || "")})</div>
+            {((q.sales as Array<Record<string, unknown>>) ?? []).map((s, i) => (
+              <div key={i} onClick={() => onOpenVoucher(String(s.voucherId))} className="flex justify-between font-mono text-[11px] py-1 border-b border-slate-100 cursor-pointer hover:text-[#4c3cce]">
+                <span className="font-sans">{String(s.date)} {String(s.party)}</span>
+                <span>{String(s.qty)} @ ₹{fmtInr(Number(s.rate))}</span>
+              </div>
+            ))}
+          </div>
+        </div>
+        <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+          <div className="rounded-xl border border-slate-200 p-3 space-y-1">
+            <div className="font-bold text-slate-800">Godown / Batch Details</div>
+            {((q.godowns as Array<{ godown: string; batch: string; qty: number }>) ?? []).map((g, i) => (
+              <div key={i} className="flex justify-between font-mono text-[11px]">
+                <span className="font-sans">{g.godown} ({g.batch})</span>
+                <span className="font-bold">{g.qty} {String(q.unit)}</span>
+              </div>
+            ))}
+          </div>
+          <div className="rounded-xl border border-slate-200 p-3 space-y-1">
+            <div className="font-bold text-slate-800">Items of Same Category</div>
+            {((q.sameCategoryItems as Array<Record<string, unknown>>) ?? []).map((sc, i) => (
+              <div key={i} onClick={() => onSelectStockItem(String(sc.id), String(sc.name))} className="flex justify-between font-mono text-[11px] cursor-pointer hover:text-[#4c3cce]">
+                <span className="font-sans truncate">{String(sc.name)}</span>
+                <span>{String(sc.qtyOnHand)} • ₹{fmtInr(Number(sc.avgCost))}</span>
+              </div>
+            ))}
+          </div>
+        </div>
+      </div>
+    );
+  }
+
+  if (subReport === "movement_analysis" || subReport === "ageing_analysis" || subReport === "cost_estimation") {
+    const items = (data.stockList as Array<Record<string, unknown>>) ?? [];
+    if (subReport === "ageing_analysis") {
+      return (
+        <div className="overflow-x-auto rounded-xl border border-slate-200">
+          <table className="w-full text-[11px] font-mono">
+            <thead className="bg-slate-100 border-b text-slate-700">
+              <tr>
+                <th className="py-2 px-3 text-left font-sans">Particulars</th>
+                <th className="py-2 px-2 text-right">Total Qty</th>
+                <th className="py-2 px-2 text-right">&lt; 45 days</th>
+                <th className="py-2 px-2 text-right">45–90 days</th>
+                <th className="py-2 px-2 text-right">90–180 days</th>
+                <th className="py-2 px-2 text-right">&gt; 180 days</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-slate-100">
+              {items.map((it) => {
+                const ag = (it.ageing as Record<string, number>) ?? {};
+                return (
+                  <tr key={String(it.id)} onClick={() => onSelectStockItem(String(it.id), String(it.name))} className="hover:bg-slate-50 cursor-pointer">
+                    <td className="py-1.5 px-3 font-sans font-semibold">{String(it.name)}</td>
+                    <td className={`py-1.5 px-2 text-right font-bold ${Number(it.qtyOnHand) < 0 ? "text-rose-700" : ""}`}>{String(it.qtyOnHand)}</td>
+                    <td className="py-1.5 px-2 text-right">{ag.b0Qty || 0}{!hideValue && ag.b0Val ? ` (₹${fmtInr(ag.b0Val)})` : ""}</td>
+                    <td className="py-1.5 px-2 text-right">{ag.b1Qty || 0}{!hideValue && ag.b1Val ? ` (₹${fmtInr(ag.b1Val)})` : ""}</td>
+                    <td className="py-1.5 px-2 text-right">{ag.b2Qty || 0}{!hideValue && ag.b2Val ? ` (₹${fmtInr(ag.b2Val)})` : ""}</td>
+                    <td className="py-1.5 px-2 text-right text-amber-800">{ag.b3Qty || 0}{!hideValue && ag.b3Val ? ` (₹${fmtInr(ag.b3Val)})` : ""}</td>
+                  </tr>
+                );
+              })}
+            </tbody>
+          </table>
+        </div>
+      );
+    }
+    return (
+      <div className="space-y-3">
+        <div className="overflow-x-auto rounded-xl border border-slate-200">
+          <table className="w-full text-[11px] font-mono">
+            <thead className="bg-slate-100 border-b text-slate-700">
+              <tr>
+                <th className="py-2 px-3 text-left font-sans">Item (HSN / GST%)</th>
+                <th className="py-2 px-2 text-right">In Qty</th>
+                <th className="py-2 px-2 text-right">In Eff. Rate</th>
+                <th className="py-2 px-2 text-right">In Value (₹)</th>
+                <th className="py-2 px-2 text-right">Out Qty</th>
+                <th className="py-2 px-2 text-right">Out Eff. Rate</th>
+                <th className="py-2 px-3 text-right">Out Value (₹)</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-slate-100">
+              {items.map((it) => (
+                <tr key={String(it.id)} onClick={() => onSelectStockItem(String(it.id), String(it.name))} className="hover:bg-slate-50 cursor-pointer">
+                  <td className="py-1.5 px-3 font-sans font-semibold">{String(it.name)} <span className="text-[10px] text-rose-700">{String(it.hsnCode)} • {String(it.gstRate)}%</span></td>
+                  <td className="py-1.5 px-2 text-right">{String(it.inwardQty)}</td>
+                  <td className="py-1.5 px-2 text-right">{fmtInr(Number(it.inwardEffRate))}</td>
+                  <td className="py-1.5 px-2 text-right">{fmtInr(Number(it.inwardVal))}</td>
+                  <td className="py-1.5 px-2 text-right">{String(it.outwardQty)}</td>
+                  <td className="py-1.5 px-2 text-right">{fmtInr(Number(it.outwardEffRate))}</td>
+                  <td className="py-1.5 px-3 text-right font-bold">{fmtInr(Number(it.outwardVal))}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      </div>
+    );
+  }
+
+  if (subReport === "exceptions") {
+    const counts = (data.counts as Record<string, number>) ?? {};
+    const listMap: Record<typeof excTab, Array<Record<string, unknown>>> = {
+      optional: (data.optionalVouchers as Array<Record<string, unknown>>) ?? [],
+      cancelled: (data.cancelledVouchers as Array<Record<string, unknown>>) ?? [],
+      postDated: (data.postDatedVouchers as Array<Record<string, unknown>>) ?? [],
+      negativeLedgers: (data.negativeLedgers as Array<Record<string, unknown>>) ?? [],
+      negativeStock: (data.negativeStock as Array<Record<string, unknown>>) ?? [],
+      overdueReceivables: (data.overdueReceivables as Array<Record<string, unknown>>) ?? [],
+      overduePayables: (data.overduePayables as Array<Record<string, unknown>>) ?? [],
+    };
+    const activeRows = listMap[excTab] ?? [];
+    return (
+      <div className="space-y-3">
+        <div className="flex flex-wrap gap-1.5 text-[11px]">
+          {[
+            { k: "optional", label: `Optional (${counts.optional || 0})` },
+            { k: "cancelled", label: `Cancelled (${counts.cancelled || 0})` },
+            { k: "postDated", label: `Post-Dated (${counts.postDated || 0})` },
+            { k: "negativeLedgers", label: `Negative Ledgers (${counts.negativeLedgers || 0})` },
+            { k: "negativeStock", label: `Negative Stock (${counts.negativeStock || 0})` },
+            { k: "overdueReceivables", label: `Overdue Recv (${counts.overdueReceivables || 0})` },
+            { k: "overduePayables", label: `Overdue Pay (${counts.overduePayables || 0})` },
+          ].map((b) => (
+            <button
+              key={b.k}
+              type="button"
+              onClick={() => setExcTab(b.k as typeof excTab)}
+              className={`rounded-lg px-2.5 py-1.5 font-semibold border ${excTab === b.k ? "bg-rose-600 text-white border-rose-600" : "bg-white text-slate-700 border-slate-300"}`}
+            >
+              {b.label}
+            </button>
+          ))}
+        </div>
+        <div className="overflow-x-auto rounded-xl border border-slate-200">
+          <table className="w-full text-xs">
+            <tbody className="divide-y divide-slate-100">
+              {activeRows.length === 0 ? (
+                <tr><td className="py-8 text-center text-slate-500 flex items-center justify-center gap-1.5"><CheckCircle2 className="h-4 w-4 text-emerald-600" /> Zero exceptions found in this category.</td></tr>
+              ) : (
+                activeRows.map((r, i) => (
+                  <tr
+                    key={i}
+                    onClick={() => { if (r.id) onOpenVoucher(String(r.id)); }}
+                    className="hover:bg-rose-50/40 cursor-pointer"
+                  >
+                    <td className="py-2 px-3 font-semibold">{String(r.partyName || r.name || r.voucherNumber)}</td>
+                    <td className="py-2 px-3 font-mono text-[11px]">{String(r.postingDate || r.hsnCode || r.groupName || "")}</td>
+                    <td className="py-2 px-3 text-right font-mono font-bold text-rose-700">
+                      {r.totalAmount !== undefined ? `₹${fmtInr(Number(r.totalAmount))}` : r.qty !== undefined ? `${r.qty} ${String(r.unit || "")}` : `₹${fmtInr(Number(r.balance || 0))}`}
+                    </td>
+                  </tr>
+                ))
+              )}
+            </tbody>
+          </table>
+        </div>
+      </div>
+    );
+  }
+
+  if (subReport === "data_analysis") {
+    const procedures = (data.procedures as Array<Record<string, unknown>>) ?? [];
+    const active = procedures.find((p) => p.key === selectedProcedure) ?? procedures[0];
+    return (
+      <div className="grid grid-cols-1 md:grid-cols-3 gap-3 text-xs">
+        <div className="rounded-xl border border-slate-200 overflow-hidden">
+          <div className="px-3 py-2 bg-slate-100 font-bold text-slate-800">15 Data Analysis Audit Procedures</div>
+          <div className="divide-y divide-slate-100 max-h-[420px] overflow-y-auto">
+            {procedures.map((p) => (
+              <button
+                key={String(p.key)}
+                type="button"
+                onClick={() => setSelectedProcedure(String(p.key))}
+                className={`w-full px-3 py-2 flex items-center justify-between text-left hover:bg-indigo-50/60 ${active?.key === p.key ? "bg-indigo-50 font-bold text-[#4c3cce]" : ""}`}
+              >
+                <span className="truncate">{String(p.title)}</span>
+                <span className="rounded bg-slate-100 px-1.5 py-0.5 font-mono text-[10px]">{String(p.count || 0)}</span>
+              </button>
+            ))}
+          </div>
+        </div>
+        <div className="md:col-span-2 rounded-xl border border-slate-200 p-3 space-y-2 overflow-auto max-h-[460px]">
+          <div className="font-bold text-slate-900 flex items-center gap-1.5">
+            <ShieldAlert className="h-4 w-4 text-[#4c3cce]" />
+            {String(active?.title || "Select Procedure")}
+          </div>
+          {active?.key === "coa_verification" ? (
+            <div className="space-y-2 text-[11px]">
+              <div><strong>Accounts Squared-Off During Year:</strong> {((active.squaredOff as unknown[]) ?? []).length}</div>
+              <div><strong>Not Used Ledgers:</strong> {((active.notUsed as unknown[]) ?? []).length}</div>
+              <div><strong>Used Only in Current Year:</strong> {((active.usedOnlyCurrent as unknown[]) ?? []).length}</div>
+            </div>
+          ) : (
+            <pre className="text-[11px] bg-slate-50 border border-slate-200 rounded-lg p-2.5 overflow-x-auto max-h-80">
+              {JSON.stringify((active?.rows ?? active?.highest ?? []) as unknown[], null, 2)}
+            </pre>
+          )}
+        </div>
+      </div>
+    );
+  }
+
+  // Voucher Verification
+  const summary = (data.summary as Record<string, number>) ?? {};
+  const vList = (data.vouchers as Array<Record<string, unknown>>) ?? [];
+  return (
+    <div className="space-y-3 text-xs">
+      <div className="grid grid-cols-2 sm:grid-cols-5 gap-2">
+        {[
+          { l: "Total Vouchers", v: summary.total || 0 },
+          { l: "Sampled", v: `${summary.sampled || 0} (${summary.sampledPct || 0}%)` },
+          { l: "Verified", v: summary.verified || 0 },
+          { l: "Internal Obs Pending", v: summary.intPending || 0 },
+          { l: "Altered / Re-verify", v: summary.altered || 0 },
+        ].map((k) => (
+          <div key={k.l} className="rounded-lg border border-slate-200 bg-slate-50 p-2.5">
+            <div className="text-[10px] text-slate-500">{k.l}</div>
+            <div className="font-mono text-sm font-bold">{k.v}</div>
+          </div>
+        ))}
+      </div>
+      <div className="flex items-center gap-2">
+        <input
+          value={auditNoteInput}
+          onChange={(e) => setAuditNoteInput(e.target.value)}
+          placeholder="Optional audit note before clicking Verify / Flag..."
+          className="flex-1 rounded-lg border border-slate-300 px-3 py-1.5 text-xs"
+        />
+      </div>
+      <div className="overflow-x-auto rounded-xl border border-slate-200">
+        <table className="w-full text-[11px]">
+          <thead className="bg-slate-100 border-b text-slate-700">
+            <tr>
+              <th className="py-2 px-2 text-left">Date / No</th>
+              <th className="py-2 px-2 text-left">Party / Type</th>
+              <th className="py-2 px-2 text-right">Amount (₹)</th>
+              <th className="py-2 px-2 text-left">Audit Status</th>
+              <th className="py-2 px-2 text-right">Actions</th>
+            </tr>
+          </thead>
+          <tbody className="divide-y divide-slate-100">
+            {vList.map((v) => (
+              <tr key={String(v.id)} className="hover:bg-slate-50">
+                <td className="py-1.5 px-2 font-mono">{String(v.postingDate)} • {String(v.voucherNumber)}</td>
+                <td className="py-1.5 px-2 font-semibold">{String(v.partyName || v.voucherType)}</td>
+                <td className="py-1.5 px-2 text-right font-mono">{fmtInr(Number(v.totalAmount))}</td>
+                <td className="py-1.5 px-2">
+                  <span className={`rounded px-1.5 py-0.5 text-[10px] font-bold ${v.auditStatus === "VERIFIED" ? "bg-emerald-100 text-emerald-800" : v.auditStatus === "INTERNAL_OBS_PENDING" ? "bg-amber-100 text-amber-800" : "bg-slate-100 text-slate-600"}`}>
+                    {String(v.auditStatus)}
+                  </span>
+                  {v.isManuallySampled ? <span className="ml-1 rounded bg-indigo-100 text-[#4c3cce] px-1 text-[9px] font-bold">SAMPLED</span> : null}
+                </td>
+                <td className="py-1.5 px-2 text-right whitespace-nowrap space-x-1">
+                  <button type="button" onClick={() => void mutateAudit([String(v.id)], "VERIFIED")} className="rounded bg-emerald-600 text-white px-2 py-0.5 font-semibold">Verify</button>
+                  <button type="button" onClick={() => void mutateAudit([String(v.id)], "INTERNAL_OBS_PENDING")} className="rounded bg-amber-500 text-white px-2 py-0.5 font-semibold">Obs</button>
+                  <button type="button" onClick={() => void mutateAudit([String(v.id)], undefined, !v.isManuallySampled)} className="rounded border border-indigo-300 text-[#4c3cce] px-2 py-0.5 font-semibold">{v.isManuallySampled ? "Unsample" : "Sample"}</button>
+                </td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+      {vList.length === 0 && (
+        <div className="text-center text-slate-500 py-4 flex items-center justify-center gap-1"><AlertTriangle className="h-3.5 w-3.5" /> No vouchers found for selected period.</div>
+      )}
+    </div>
+  );
+}

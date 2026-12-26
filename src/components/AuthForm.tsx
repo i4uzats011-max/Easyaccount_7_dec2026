@@ -8,14 +8,159 @@ import { authClient } from "@/lib/auth/client";
 
 export function AuthForm({ mode }: { mode: string }) {
   const isSignUp = mode === "sign-up";
+  const isForgotMode = mode === "forgot-password";
+  const isResetMode = mode === "reset-password";
   const router = useRouter();
 
   const [name, setName] = useState("");
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
+  const [confirmPassword, setConfirmPassword] = useState("");
+  const [otp, setOtp] = useState("");
+  const [resetToken, setResetToken] = useState("");
+  const [recoveryStage, setRecoveryStage] = useState<
+    "none" | "request-otp" | "verify-otp" | "token-reset"
+  >(isForgotMode ? "request-otp" : isResetMode ? "token-reset" : "none");
   const [error, setError] = useState<string | null>(null);
+  const [notice, setNotice] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
   const [httpWarning, setHttpWarning] = useState(false);
+
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    const tokenParam = new URLSearchParams(window.location.search).get("token");
+    if (!tokenParam) return;
+    const id = window.setTimeout(() => {
+      setResetToken(tokenParam);
+      setRecoveryStage("token-reset");
+    }, 0);
+    return () => window.clearTimeout(id);
+  }, []);
+
+  const handleRequestResetOtp = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setError(null);
+    setNotice(null);
+    const trimmedEmail = email.trim();
+    if (!trimmedEmail) {
+      setError("Please enter your registered work email.");
+      return;
+    }
+    setLoading(true);
+    try {
+      const res = await fetch("/api/auth/email-otp/request-password-reset", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ email: trimmedEmail }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        setError(data?.message || data?.error?.message || `Failed to send OTP (HTTP ${res.status}).`);
+        return;
+      }
+      setNotice(
+        `If ${trimmedEmail} has an account, a 6-digit reset OTP has been sent to your email. Check Inbox & Spam.`
+      );
+      setRecoveryStage("verify-otp");
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Network error while requesting OTP.");
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const handleResetWithOtp = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setError(null);
+    setNotice(null);
+    const trimmedEmail = email.trim();
+    const trimmedOtp = otp.trim();
+    if (!trimmedEmail || !trimmedOtp) {
+      setError("Email and 6-digit OTP are required.");
+      return;
+    }
+    if (password.length < 8) {
+      setError("New password must be at least 8 characters.");
+      return;
+    }
+    if (password !== confirmPassword) {
+      setError("New password and confirm password do not match.");
+      return;
+    }
+    setLoading(true);
+    try {
+      const res = await fetch("/api/auth/email-otp/reset-password", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          email: trimmedEmail,
+          otp: trimmedOtp,
+          password,
+        }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        setError(data?.message || data?.error?.message || `Invalid or expired OTP (HTTP ${res.status}).`);
+        return;
+      }
+      setNotice("Password reset successfully! Please sign in with your new password.");
+      setPassword("");
+      setConfirmPassword("");
+      setOtp("");
+      setRecoveryStage("none");
+      if (isForgotMode || isResetMode) {
+        router.push("/auth/sign-in");
+      }
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Network error while resetting password.");
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const handleResetWithToken = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setError(null);
+    setNotice(null);
+    if (!resetToken.trim()) {
+      setError("Missing password reset token. Use Email OTP reset instead.");
+      return;
+    }
+    if (password.length < 8) {
+      setError("New password must be at least 8 characters.");
+      return;
+    }
+    if (password !== confirmPassword) {
+      setError("New password and confirm password do not match.");
+      return;
+    }
+    setLoading(true);
+    try {
+      const res = await fetch("/api/auth/reset-password", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          newPassword: password,
+          token: resetToken.trim(),
+        }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        setError(data?.message || data?.error?.message || `Reset failed (HTTP ${res.status}).`);
+        return;
+      }
+      setNotice("Password updated! Sign in with your new password.");
+      setPassword("");
+      setConfirmPassword("");
+      setResetToken("");
+      setRecoveryStage("none");
+      router.push("/auth/sign-in");
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Network error while resetting password.");
+    } finally {
+      setLoading(false);
+    }
+  };
 
   useEffect(() => {
     if (
@@ -24,7 +169,10 @@ export function AuthForm({ mode }: { mode: string }) {
       window.location.hostname !== "localhost" &&
       window.location.hostname !== "127.0.0.1"
     ) {
-      setHttpWarning(true);
+      const id = window.setTimeout(() => {
+        setHttpWarning(true);
+      }, 0);
+      return () => window.clearTimeout(id);
     }
   }, []);
 
@@ -110,98 +258,390 @@ export function AuthForm({ mode }: { mode: string }) {
           </div>
         )}
 
-        <button
-          type="button"
-          onClick={handleGoogleSignIn}
-          disabled={loading}
-          className="mb-4 w-full rounded-lg border border-slate-700 bg-white px-4 py-2.5 text-sm font-semibold text-slate-900 hover:bg-slate-100 disabled:opacity-50 transition flex items-center justify-center gap-2"
-        >
-          <span>Continue with Google</span>
-        </button>
+        {recoveryStage === "none" ? (
+          <>
+            <button
+              type="button"
+              onClick={handleGoogleSignIn}
+              disabled={loading}
+              className="mb-4 w-full rounded-lg border border-slate-700 bg-white px-4 py-2.5 text-sm font-semibold text-slate-900 hover:bg-slate-100 disabled:opacity-50 transition flex items-center justify-center gap-2"
+            >
+              <span>Continue with Google</span>
+            </button>
 
-        <div className="relative my-4 flex items-center">
-          <div className="flex-grow border-t border-slate-800" />
-          <span className="mx-3 text-[11px] uppercase text-slate-500">or with work email</span>
-          <div className="flex-grow border-t border-slate-800" />
-        </div>
+            <div className="relative my-4 flex items-center">
+              <div className="flex-grow border-t border-slate-800" />
+              <span className="mx-3 text-[11px] uppercase text-slate-500">or with work email</span>
+              <div className="flex-grow border-t border-slate-800" />
+            </div>
 
-        <form onSubmit={handleSubmit} className="space-y-4">
-          {isSignUp && (
+            <form onSubmit={handleSubmit} className="space-y-4">
+              {isSignUp && (
+                <div>
+                  <label className="block text-xs font-medium text-slate-300 mb-1">
+                    Full Name
+                  </label>
+                  <input
+                    type="text"
+                    required
+                    value={name}
+                    onChange={(e) => setName(e.target.value)}
+                    placeholder="e.g. Ram Sharma"
+                    className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-sm text-white focus:border-emerald-500 focus:outline-none"
+                  />
+                </div>
+              )}
+
+              <div>
+                <label className="block text-xs font-medium text-slate-300 mb-1">
+                  Work Email
+                </label>
+                <input
+                  type="email"
+                  required
+                  value={email}
+                  onChange={(e) => setEmail(e.target.value)}
+                  placeholder="ram@company.com"
+                  className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-sm text-white focus:border-emerald-500 focus:outline-none"
+                />
+              </div>
+
+              <div>
+                <div className="mb-1 flex items-center justify-between">
+                  <label className="block text-xs font-medium text-slate-300">
+                    Password
+                  </label>
+                  {!isSignUp && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setError(null);
+                        setNotice(null);
+                        setRecoveryStage("request-otp");
+                      }}
+                      className="text-xs font-medium text-emerald-400 hover:underline"
+                    >
+                      Forgot / Reset Password?
+                    </button>
+                  )}
+                </div>
+                <input
+                  type="password"
+                  required
+                  minLength={8}
+                  value={password}
+                  onChange={(e) => setPassword(e.target.value)}
+                  placeholder="Minimum 8 characters"
+                  className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-sm text-white focus:border-emerald-500 focus:outline-none"
+                />
+              </div>
+
+              {notice && (
+                <div className="rounded-lg border border-emerald-500/40 bg-emerald-500/10 px-3 py-2 text-xs text-emerald-300">
+                  {notice}
+                </div>
+              )}
+
+              {error && (
+                <div className="rounded-lg border border-rose-500/40 bg-rose-500/10 px-3 py-2 text-xs text-rose-300">
+                  {error}
+                </div>
+              )}
+
+              <button
+                type="submit"
+                disabled={loading}
+                className="w-full rounded-lg bg-emerald-500 px-4 py-2.5 text-sm font-semibold text-slate-950 hover:bg-emerald-400 disabled:opacity-50 transition"
+              >
+                {loading ? "Authenticating..." : isSignUp ? "Create Account" : "Sign In"}
+              </button>
+            </form>
+          </>
+        ) : recoveryStage === "request-otp" ? (
+          <form onSubmit={handleRequestResetOtp} className="space-y-4">
+            <div className="rounded-lg border border-slate-800 bg-slate-950/60 px-3 py-2 text-xs text-slate-300">
+              Reset Password via Neon Auth Email OTP. Enter your registered login email (e.g.{" "}
+              <span className="font-mono text-emerald-300">utrakshi@easyaccountindia.tech</span>).
+            </div>
+
             <div>
               <label className="block text-xs font-medium text-slate-300 mb-1">
-                Full Name
+                Registered Work Email
+              </label>
+              <input
+                type="email"
+                required
+                value={email}
+                onChange={(e) => setEmail(e.target.value)}
+                placeholder="utrakshi@easyaccountindia.tech"
+                className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-sm text-white focus:border-emerald-500 focus:outline-none"
+              />
+            </div>
+
+            {notice && (
+              <div className="rounded-lg border border-emerald-500/40 bg-emerald-500/10 px-3 py-2 text-xs text-emerald-300">
+                {notice}
+              </div>
+            )}
+
+            {error && (
+              <div className="rounded-lg border border-rose-500/40 bg-rose-500/10 px-3 py-2 text-xs text-rose-300">
+                {error}
+              </div>
+            )}
+
+            <button
+              type="submit"
+              disabled={loading}
+              className="w-full rounded-lg bg-emerald-500 px-4 py-2.5 text-sm font-semibold text-slate-950 hover:bg-emerald-400 disabled:opacity-50 transition"
+            >
+              {loading ? "Sending OTP..." : "Send 6-Digit Reset OTP"}
+            </button>
+
+            <div className="flex items-center justify-between text-xs text-slate-400">
+              <button
+                type="button"
+                onClick={() => {
+                  setError(null);
+                  setRecoveryStage("verify-otp");
+                }}
+                className="text-emerald-400 hover:underline"
+              >
+                Already have an OTP?
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setError(null);
+                  setNotice(null);
+                  setRecoveryStage("none");
+                }}
+                className="hover:text-slate-200"
+              >
+                Back to Sign In
+              </button>
+            </div>
+          </form>
+        ) : recoveryStage === "verify-otp" ? (
+          <form onSubmit={handleResetWithOtp} className="space-y-4">
+            <div className="rounded-lg border border-slate-800 bg-slate-950/60 px-3 py-2 text-xs text-slate-300">
+              Enter the 6-digit OTP sent to <span className="font-mono text-emerald-300">{email || "your email"}</span> and choose a new password.
+            </div>
+
+            <div>
+              <label className="block text-xs font-medium text-slate-300 mb-1">
+                Work Email
+              </label>
+              <input
+                type="email"
+                required
+                value={email}
+                onChange={(e) => setEmail(e.target.value)}
+                className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-sm text-white focus:border-emerald-500 focus:outline-none"
+              />
+            </div>
+
+            <div>
+              <label className="block text-xs font-medium text-slate-300 mb-1">
+                6-Digit Email OTP
+              </label>
+              <input
+                type="text"
+                inputMode="numeric"
+                required
+                value={otp}
+                onChange={(e) => setOtp(e.target.value)}
+                placeholder="123456"
+                className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 font-mono text-sm tracking-widest text-white focus:border-emerald-500 focus:outline-none"
+              />
+            </div>
+
+            <div>
+              <label className="block text-xs font-medium text-slate-300 mb-1">
+                New Password (min 8 characters)
+              </label>
+              <input
+                type="password"
+                required
+                minLength={8}
+                value={password}
+                onChange={(e) => setPassword(e.target.value)}
+                placeholder="Minimum 8 characters"
+                className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-sm text-white focus:border-emerald-500 focus:outline-none"
+              />
+            </div>
+
+            <div>
+              <label className="block text-xs font-medium text-slate-300 mb-1">
+                Confirm New Password
+              </label>
+              <input
+                type="password"
+                required
+                minLength={8}
+                value={confirmPassword}
+                onChange={(e) => setConfirmPassword(e.target.value)}
+                placeholder="Re-enter new password"
+                className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-sm text-white focus:border-emerald-500 focus:outline-none"
+              />
+            </div>
+
+            {notice && (
+              <div className="rounded-lg border border-emerald-500/40 bg-emerald-500/10 px-3 py-2 text-xs text-emerald-300">
+                {notice}
+              </div>
+            )}
+
+            {error && (
+              <div className="rounded-lg border border-rose-500/40 bg-rose-500/10 px-3 py-2 text-xs text-rose-300">
+                {error}
+              </div>
+            )}
+
+            <button
+              type="submit"
+              disabled={loading}
+              className="w-full rounded-lg bg-emerald-500 px-4 py-2.5 text-sm font-semibold text-slate-950 hover:bg-emerald-400 disabled:opacity-50 transition"
+            >
+              {loading ? "Resetting Password..." : "Verify OTP & Update Password"}
+            </button>
+
+            <div className="flex items-center justify-between text-xs text-slate-400">
+              <button
+                type="button"
+                onClick={() => {
+                  setError(null);
+                  setRecoveryStage("request-otp");
+                }}
+                className="text-emerald-400 hover:underline"
+              >
+                Resend OTP
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setError(null);
+                  setNotice(null);
+                  setRecoveryStage("none");
+                }}
+                className="hover:text-slate-200"
+              >
+                Back to Sign In
+              </button>
+            </div>
+          </form>
+        ) : (
+          <form onSubmit={handleResetWithToken} className="space-y-4">
+            <div className="rounded-lg border border-slate-800 bg-slate-950/60 px-3 py-2 text-xs text-slate-300">
+              Complete Password Reset with token or switch to Email OTP reset.
+            </div>
+
+            <div>
+              <label className="block text-xs font-medium text-slate-300 mb-1">
+                Reset Token
               </label>
               <input
                 type="text"
                 required
-                value={name}
-                onChange={(e) => setName(e.target.value)}
-                placeholder="e.g. Ram Sharma"
+                value={resetToken}
+                onChange={(e) => setResetToken(e.target.value)}
+                placeholder="Paste reset token"
+                className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 font-mono text-xs text-white focus:border-emerald-500 focus:outline-none"
+              />
+            </div>
+
+            <div>
+              <label className="block text-xs font-medium text-slate-300 mb-1">
+                New Password (min 8 characters)
+              </label>
+              <input
+                type="password"
+                required
+                minLength={8}
+                value={password}
+                onChange={(e) => setPassword(e.target.value)}
+                placeholder="Minimum 8 characters"
                 className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-sm text-white focus:border-emerald-500 focus:outline-none"
               />
             </div>
-          )}
 
-          <div>
-            <label className="block text-xs font-medium text-slate-300 mb-1">
-              Work Email
-            </label>
-            <input
-              type="email"
-              required
-              value={email}
-              onChange={(e) => setEmail(e.target.value)}
-              placeholder="ram@company.com"
-              className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-sm text-white focus:border-emerald-500 focus:outline-none"
-            />
-          </div>
-
-          <div>
-            <label className="block text-xs font-medium text-slate-300 mb-1">
-              Password
-            </label>
-            <input
-              type="password"
-              required
-              minLength={8}
-              value={password}
-              onChange={(e) => setPassword(e.target.value)}
-              placeholder="Minimum 8 characters"
-              className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-sm text-white focus:border-emerald-500 focus:outline-none"
-            />
-          </div>
-
-          {error && (
-            <div className="rounded-lg border border-rose-500/40 bg-rose-500/10 px-3 py-2 text-xs text-rose-300">
-              {error}
+            <div>
+              <label className="block text-xs font-medium text-slate-300 mb-1">
+                Confirm New Password
+              </label>
+              <input
+                type="password"
+                required
+                minLength={8}
+                value={confirmPassword}
+                onChange={(e) => setConfirmPassword(e.target.value)}
+                placeholder="Re-enter new password"
+                className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-sm text-white focus:border-emerald-500 focus:outline-none"
+              />
             </div>
-          )}
 
-          <button
-            type="submit"
-            disabled={loading}
-            className="w-full rounded-lg bg-emerald-500 px-4 py-2.5 text-sm font-semibold text-slate-950 hover:bg-emerald-400 disabled:opacity-50 transition"
-          >
-            {loading ? "Authenticating..." : isSignUp ? "Create Account" : "Sign In"}
-          </button>
-        </form>
+            {error && (
+              <div className="rounded-lg border border-rose-500/40 bg-rose-500/10 px-3 py-2 text-xs text-rose-300">
+                {error}
+              </div>
+            )}
 
-        <div className="mt-5 text-center text-xs text-slate-400">
-          {isSignUp ? (
-            <>
-              Already have an account?{" "}
-              <Link href="/auth/sign-in" className="text-emerald-400 hover:underline">
-                Sign in
-              </Link>
-            </>
-          ) : (
-            <>
-              New enterprise user?{" "}
-              <Link href="/auth/sign-up" className="text-emerald-400 hover:underline">
-                Create account
-              </Link>
-            </>
-          )}
+            <button
+              type="submit"
+              disabled={loading}
+              className="w-full rounded-lg bg-emerald-500 px-4 py-2.5 text-sm font-semibold text-slate-950 hover:bg-emerald-400 disabled:opacity-50 transition"
+            >
+              {loading ? "Updating Password..." : "Set New Password"}
+            </button>
+
+            <div className="flex items-center justify-between text-xs text-slate-400">
+              <button
+                type="button"
+                onClick={() => {
+                  setError(null);
+                  setRecoveryStage("request-otp");
+                }}
+                className="text-emerald-400 hover:underline"
+              >
+                Use Email OTP instead
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setError(null);
+                  setRecoveryStage("none");
+                }}
+                className="hover:text-slate-200"
+              >
+                Back to Sign In
+              </button>
+            </div>
+          </form>
+        )}
+
+        <div className="mt-5 space-y-2 text-center text-xs text-slate-400">
+          <div>
+            {isSignUp ? (
+              <>
+                Already have an account?{" "}
+                <Link href="/auth/sign-in" className="text-emerald-400 hover:underline">
+                  Sign in
+                </Link>
+              </>
+            ) : (
+              <>
+                New enterprise user?{" "}
+                <Link href="/auth/sign-up" className="text-emerald-400 hover:underline">
+                  Create account
+                </Link>
+              </>
+            )}
+          </div>
+          <div className="flex items-center justify-center gap-3 text-[11px] text-slate-500">
+            <Link href="/developer" className="hover:text-slate-300 hover:underline">
+              Developer Portal (dev_easyaccount)
+            </Link>
+          </div>
         </div>
       </div>
     </div>

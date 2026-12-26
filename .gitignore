@@ -43,4 +43,7 @@ next-env.d.ts
 # neon & local sensitive accounting exports & uploaded bills
 .neon
 /xml/
+/purchsexml/
 /storage/
+/ml/invoice_pytorch/data/
+/deploy/abc_dry_run_report.json

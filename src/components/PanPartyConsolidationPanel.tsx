@@ -1,0 +1,672 @@
+"use client";
+
+import { useCallback, useEffect, useState } from "react";
+import {
+  AlertTriangle,
+  Building2,
+  CheckCircle2,
+  Download,
+  FileSpreadsheet,
+  Filter,
+  RefreshCw,
+  Search,
+  ShieldAlert,
+  X,
+} from "lucide-react";
+import type {
+  ConsolidatedPanPartyRow,
+  PanPartyStatementEntry,
+  PanSubsidiarySlice,
+} from "@/lib/pan-party-consolidation";
+
+function fmtInr(n: number): string {
+  return Math.abs(n).toLocaleString("en-IN", {
+    minimumFractionDigits: 2,
+    maximumFractionDigits: 2,
+  });
+}
+
+export function PanPartyConsolidationPanel({
+  tenantId,
+  selectedEntityId,
+}: {
+  tenantId: string;
+  selectedEntityId?: string;
+}) {
+  const [search, setSearch] = useState("");
+  const [onlyMulti, setOnlyMulti] = useState(false);
+  const [loading, setLoading] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [summary, setSummary] = useState<{
+    totalPartiesConsolidated: number;
+    panMatchedGroups: number;
+    multiSubsidiaryPartiesCount: number;
+    totalGroupReceivable: number;
+    totalGroupPayable: number;
+    rows: ConsolidatedPanPartyRow[];
+  } | null>(null);
+
+  const [statementModal, setStatementModal] = useState<{
+    groupKey: string;
+    pan: string;
+    canonicalName: string;
+    gstins: string[];
+    subsidiaries: PanSubsidiarySlice[];
+    openingBalance: number;
+    closingBalance: number;
+    entries: PanPartyStatementEntry[];
+  } | null>(null);
+  const [statementLoading, setStatementLoading] = useState(false);
+  const [standardizeTarget, setStandardizeTarget] = useState<ConsolidatedPanPartyRow | null>(null);
+  const [selectedCanonicalName, setSelectedCanonicalName] = useState("");
+  const [standardizeBusy, setStandardizeBusy] = useState(false);
+  const [standardizeNotice, setStandardizeNotice] = useState<string | null>(null);
+
+  async function handleStandardizeSubmit(e: React.FormEvent) {
+    e.preventDefault();
+    if (!standardizeTarget || !selectedCanonicalName.trim()) return;
+    setStandardizeBusy(true);
+    setError(null);
+    setStandardizeNotice(null);
+    try {
+      const res = await fetch("/api/accounting/pan-ledger", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          action: "standardize_name",
+          tenantId,
+          pan: standardizeTarget.pan,
+          groupKey: standardizeTarget.groupKey,
+          canonicalName: selectedCanonicalName.trim(),
+          aliasNames: standardizeTarget.ledgerAliases,
+        }),
+      });
+      const json = await res.json();
+      if (!res.ok) throw new Error(json.error || "Name standardization failed");
+      setStandardizeNotice(
+        `Standardized to "${json.canonicalName}" across subsidiaries (${json.updatedPartyProfiles} parties, ${json.updatedVouchers} vouchers, ${json.updatedChartOfAccounts} ledgers, ${json.updatedBillAllocations} bills updated).`
+      );
+      setStandardizeTarget(null);
+      await loadPanSummary();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Failed to standardize party name");
+    } finally {
+      setStandardizeBusy(false);
+    }
+  }
+
+  const loadPanSummary = useCallback(async () => {
+    if (!tenantId) return;
+    setLoading(true);
+    setError(null);
+    try {
+      const qs = new URLSearchParams({
+        tenantId,
+        onlyMultiSubsidiary: String(onlyMulti),
+        limit: "250",
+      });
+      if (search.trim()) qs.set("search", search.trim());
+      if (selectedEntityId && selectedEntityId !== "ALL") qs.set("entityId", selectedEntityId);
+
+      const res = await fetch(`/api/accounting/pan-ledger?${qs.toString()}`, {
+        cache: "no-store",
+      });
+      const json = await res.json();
+      if (!res.ok) throw new Error(json.error || "Failed to load PAN consolidated ledgers");
+      setSummary(json);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Failed to load PAN ledger data");
+    } finally {
+      setLoading(false);
+    }
+  }, [tenantId, search, onlyMulti, selectedEntityId]);
+
+  useEffect(() => {
+    const t = setTimeout(() => {
+      void loadPanSummary();
+    }, 180);
+    return () => clearTimeout(t);
+  }, [loadPanSummary]);
+
+  async function openCombinedStatement(row: ConsolidatedPanPartyRow) {
+    setStatementLoading(true);
+    try {
+      const qs = new URLSearchParams({
+        tenantId,
+        mode: "statement",
+        groupKey: row.groupKey,
+      });
+      if (row.pan) qs.set("pan", row.pan);
+      const res = await fetch(`/api/accounting/pan-ledger?${qs.toString()}`, {
+        cache: "no-store",
+      });
+      const json = await res.json();
+      if (res.ok && json.statement) {
+        setStatementModal(json.statement);
+      }
+    } finally {
+      setStatementLoading(false);
+    }
+  }
+
+  function downloadStatementCsv() {
+    if (!statementModal) return;
+    const headers = [
+      "Date",
+      "Subsidiary",
+      "Code",
+      "Voucher No",
+      "Type",
+      "Ledger Name",
+      "GSTIN",
+      "Debit",
+      "Credit",
+      "Running Balance",
+      "Dr/Cr",
+      "Narration",
+    ];
+    const lines = [
+      headers.join(","),
+      ...statementModal.entries.map((e) =>
+        [
+          e.postingDate,
+          `"${e.entityName.replace(/"/g, '""')}"`,
+          e.companyCode,
+          `"${e.voucherNumber.replace(/"/g, '""')}"`,
+          e.voucherType,
+          `"${e.partyNameInSub.replace(/"/g, '""')}"`,
+          e.partyGstin,
+          e.debit.toFixed(2),
+          e.credit.toFixed(2),
+          Math.abs(e.runningBalance).toFixed(2),
+          e.runningBalance >= 0 ? "Dr" : "Cr",
+          `"${(e.narration || "").replace(/"/g, '""')}"`,
+        ].join(",")
+      ),
+    ];
+    const blob = new Blob([lines.join("\n")], { type: "text/csv;charset=utf-8" });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = `PAN_LEDGER_${statementModal.pan || statementModal.canonicalName.replace(/\W+/g, "_")}.csv`;
+    a.click();
+    URL.revokeObjectURL(url);
+  }
+
+  const decisionBadge = (row: ConsolidatedPanPartyRow) => {
+    if (row.decisionSignal === "STOP_HOLD_EXPOSURE") {
+      return (
+        <span className="inline-flex items-center gap-1 rounded-full bg-rose-100 border border-rose-300 px-2 py-0.5 text-[10px] font-bold text-rose-800">
+          <ShieldAlert className="h-3 w-3" /> {row.decisionLabel}
+        </span>
+      );
+    }
+    if (row.decisionSignal === "CAUTION_180_DAY_ITC") {
+      return (
+        <span className="inline-flex items-center gap-1 rounded-full bg-amber-100 border border-amber-300 px-2 py-0.5 text-[10px] font-bold text-amber-800">
+          <AlertTriangle className="h-3 w-3" /> {row.decisionLabel}
+        </span>
+      );
+    }
+    if (row.decisionSignal === "MULTI_SUBSIDIARY_WATCH") {
+      return (
+        <span className="inline-flex items-center gap-1 rounded-full bg-indigo-100 border border-indigo-300 px-2 py-0.5 text-[10px] font-bold text-indigo-800">
+          <Building2 className="h-3 w-3" /> {row.decisionLabel}
+        </span>
+      );
+    }
+    return (
+      <span className="inline-flex items-center gap-1 rounded-full bg-emerald-100 border border-emerald-300 px-2 py-0.5 text-[10px] font-bold text-emerald-800">
+        <CheckCircle2 className="h-3 w-3" /> {row.decisionLabel}
+      </span>
+    );
+  };
+
+  return (
+    <div className="bg-white border border-indigo-200 rounded-xl shadow-sm overflow-hidden space-y-0">
+      <div className="p-4 border-b border-indigo-100 bg-gradient-to-r from-indigo-50/80 to-white flex flex-wrap items-center justify-between gap-3">
+        <div>
+          <h2 className="text-base font-bold text-slate-900 flex items-center gap-2">
+            <FileSpreadsheet className="h-4 w-4 text-[#4c3cce]" />
+            PAN-Based Cross-Subsidiary Party Consolidation &amp; Deal Decision Desk
+          </h2>
+          <p className="text-xs text-slate-600">
+            Automatically matches the same party across independent subsidiaries via the 10-character PAN inside GSTIN — aggregate Receivables, Payables, Receipts, Payments &amp; Credit Risk in one view.
+          </p>
+        </div>
+        <button
+          type="button"
+          onClick={() => void loadPanSummary()}
+          disabled={loading}
+          className="inline-flex items-center gap-1.5 rounded-lg border border-indigo-200 bg-white hover:bg-indigo-50 px-3 py-1.5 text-xs font-semibold text-[#4c3cce]"
+        >
+          <RefreshCw className={`h-3.5 w-3.5 ${loading ? "animate-spin" : ""}`} />
+          Refresh PAN Matrix
+        </button>
+      </div>
+
+      {/* KPI Cards */}
+      {summary && (
+        <div className="grid grid-cols-2 sm:grid-cols-5 gap-3 p-4 bg-slate-50/70 border-b border-slate-200 text-xs">
+          <div className="rounded-lg border border-slate-200 bg-white p-2.5">
+            <div className="text-[11px] text-slate-500">Unique Consolidated Parties</div>
+            <div className="text-base font-bold text-slate-900 font-mono">
+              {summary.totalPartiesConsolidated.toLocaleString("en-IN")}
+            </div>
+          </div>
+          <div className="rounded-lg border border-indigo-200 bg-white p-2.5">
+            <div className="text-[11px] text-slate-500">Matched by 10-Char PAN</div>
+            <div className="text-base font-bold text-[#4c3cce] font-mono">
+              {summary.panMatchedGroups.toLocaleString("en-IN")}
+            </div>
+          </div>
+          <div className="rounded-lg border border-amber-200 bg-amber-50/40 p-2.5">
+            <div className="text-[11px] text-amber-800 font-semibold">Shared Across 2+ Subsidiaries</div>
+            <div className="text-base font-bold text-amber-900 font-mono">
+              {summary.multiSubsidiaryPartiesCount.toLocaleString("en-IN")}
+            </div>
+          </div>
+          <div className="rounded-lg border border-emerald-200 bg-white p-2.5">
+            <div className="text-[11px] text-slate-500">Group Total Receivable (Dr)</div>
+            <div className="text-base font-bold text-emerald-700 font-mono">
+              ₹{fmtInr(summary.totalGroupReceivable)}
+            </div>
+          </div>
+          <div className="rounded-lg border border-rose-200 bg-white p-2.5">
+            <div className="text-[11px] text-slate-500">Group Total Payable (Cr)</div>
+            <div className="text-base font-bold text-rose-700 font-mono">
+              ₹{fmtInr(summary.totalGroupPayable)}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Search & Multi-Subsidiary Filter */}
+      <div className="px-4 py-3 border-b border-slate-200 flex flex-wrap items-center justify-between gap-2 text-xs bg-white">
+        <div className="relative flex-1 min-w-[240px]">
+          <Search className="h-3.5 w-3.5 text-slate-400 absolute left-3 top-2.5" />
+          <input
+            value={search}
+            onChange={(e) => setSearch(e.target.value)}
+            placeholder="Search by PAN (e.g. AABCA1234F), GSTIN, Party Name, or Subsidiary..."
+            className="w-full rounded-lg border border-slate-300 pl-8 pr-3 py-2 text-xs"
+          />
+        </div>
+        <label className="inline-flex items-center gap-2 rounded-lg border border-indigo-200 bg-indigo-50/70 px-3 py-2 font-semibold text-[#4c3cce] cursor-pointer">
+          <Filter className="h-3.5 w-3.5" />
+          <input
+            type="checkbox"
+            checked={onlyMulti}
+            onChange={(e) => setOnlyMulti(e.target.checked)}
+          />
+          Only Multi-Subsidiary Parties (2+ Companies)
+        </label>
+      </div>
+
+      {error && (
+        <div className="mx-4 mt-3 rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 text-xs text-rose-700">
+          {error}
+        </div>
+      )}
+      {standardizeNotice && (
+        <div className="mx-4 mt-3 rounded-lg border border-emerald-200 bg-emerald-50 px-3 py-2 text-xs text-emerald-800 flex items-center justify-between gap-2">
+          <span>{standardizeNotice}</span>
+          <button
+            type="button"
+            onClick={() => setStandardizeNotice(null)}
+            className="text-emerald-700 hover:text-emerald-950 font-bold"
+          >
+            ×
+          </button>
+        </div>
+      )}
+
+      <div className="overflow-x-auto">
+        <table className="w-full text-xs">
+          <thead>
+            <tr className="bg-slate-50 border-b border-slate-200 text-slate-600 font-semibold text-left">
+              <th className="py-2.5 px-4">PAN &amp; Consolidated Party</th>
+              <th className="py-2.5 px-4">Subsidiary-Wise Exposure</th>
+              <th className="py-2.5 px-4 text-right">Sales / Receipts</th>
+              <th className="py-2.5 px-4 text-right">Purchases / Payments</th>
+              <th className="py-2.5 px-4 text-right">Combined Net Group Balance</th>
+              <th className="py-2.5 px-4">Decision Signal</th>
+              <th className="py-2.5 px-4 text-right">Combined Ledger</th>
+            </tr>
+          </thead>
+          <tbody className="divide-y divide-slate-100">
+            {(summary?.rows ?? []).map((row) => (
+              <tr key={row.groupKey} className="hover:bg-slate-50/80 align-top">
+                <td className="py-3 px-4 space-y-1">
+                  <div className="font-bold text-slate-900">{row.canonicalName}</div>
+                  <div className="flex flex-wrap gap-1">
+                    {row.pan ? (
+                      <span className="rounded bg-indigo-100 border border-indigo-200 px-1.5 py-0.5 font-mono text-[10px] font-bold text-[#4c3cce]">
+                        PAN: {row.pan}
+                      </span>
+                    ) : (
+                      <span className="rounded bg-slate-100 border border-slate-200 px-1.5 py-0.5 text-[10px] text-slate-600">
+                        Unregistered / No PAN
+                      </span>
+                    )}
+                    {row.gstins.slice(0, 3).map((g) => (
+                      <span
+                        key={g}
+                        className="rounded bg-slate-100 border border-slate-200 px-1.5 py-0.5 font-mono text-[10px] text-slate-700"
+                      >
+                        {g}
+                      </span>
+                    ))}
+                    {row.gstins.length > 3 && (
+                      <span className="text-[10px] text-slate-500">+{row.gstins.length - 3} GSTINs</span>
+                    )}
+                  </div>
+                  {row.ledgerAliases.length > 1 && (
+                    <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
+                      <span className="rounded bg-amber-100 border border-amber-300 px-1.5 py-0.5 text-[10px] font-bold text-amber-900">
+                        {row.ledgerAliases.length} Spellings
+                      </span>
+                      <span className="text-[10px] text-slate-600">
+                        {row.ledgerAliases.join(" • ")}
+                      </span>
+                    </div>
+                  )}
+                </td>
+                <td className="py-3 px-4">
+                  <div className="space-y-1">
+                    {row.subsidiaries.map((sub) => (
+                      <div
+                        key={sub.entityId}
+                        className="flex items-center justify-between gap-2 rounded border border-slate-200 bg-slate-50 px-2 py-1 text-[11px]"
+                      >
+                        <span className="font-semibold text-slate-800 truncate max-w-[170px]" title={sub.entityName}>
+                          [{sub.companyCode}] {sub.entityName}
+                        </span>
+                        <span
+                          className={`font-mono font-bold ${
+                            sub.netBalance >= 0 ? "text-emerald-700" : "text-rose-700"
+                          }`}
+                        >
+                          ₹{fmtInr(sub.netBalance)} {sub.netBalance >= 0 ? "Dr" : "Cr"}
+                        </span>
+                      </div>
+                    ))}
+                  </div>
+                </td>
+                <td className="py-3 px-4 text-right font-mono text-[11px]">
+                  <div className="text-emerald-700 font-semibold">S: ₹{fmtInr(row.totalSales)}</div>
+                  <div className="text-slate-500">R: ₹{fmtInr(row.totalReceipts)}</div>
+                </td>
+                <td className="py-3 px-4 text-right font-mono text-[11px]">
+                  <div className="text-rose-700 font-semibold">P: ₹{fmtInr(row.totalPurchases)}</div>
+                  <div className="text-slate-500">Pay: ₹{fmtInr(row.totalPayments)}</div>
+                </td>
+                <td className="py-3 px-4 text-right font-mono">
+                  <div
+                    className={`text-sm font-bold ${
+                      row.combinedNetBalance >= 0 ? "text-emerald-700" : "text-rose-700"
+                    }`}
+                  >
+                    ₹{fmtInr(row.combinedNetBalance)}
+                  </div>
+                  <div className="text-[10px] font-semibold text-slate-500">
+                    {row.combinedNetBalance >= 0 ? "Dr (Group To Collect)" : "Cr (Group To Pay)"} • {row.totalVouchers} vch
+                  </div>
+                </td>
+                <td className="py-3 px-4 space-y-1 max-w-[210px]">
+                  {decisionBadge(row)}
+                  <div className="text-[10px] text-slate-500 leading-snug">{row.decisionReason}</div>
+                </td>
+                <td className="py-3 px-4 text-right">
+                  <div className="flex flex-col items-end gap-1.5">
+                    <button
+                      type="button"
+                      disabled={statementLoading}
+                      onClick={() => void openCombinedStatement(row)}
+                      className="rounded-lg bg-[#4c3cce] hover:bg-[#3f31b8] px-3 py-1.5 text-[11px] font-semibold text-white whitespace-nowrap"
+                    >
+                      Combined Ledger
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setStandardizeTarget(row);
+                        setSelectedCanonicalName(row.canonicalName);
+                      }}
+                      className={`rounded-lg border px-2.5 py-1 text-[10px] font-semibold whitespace-nowrap ${
+                        row.ledgerAliases.length > 1
+                          ? "border-amber-300 bg-amber-50 text-amber-900 hover:bg-amber-100"
+                          : "border-slate-200 bg-white text-slate-600 hover:bg-slate-50"
+                      }`}
+                    >
+                      {row.ledgerAliases.length > 1 ? "Standardize Spelling" : "Rename Everywhere"}
+                    </button>
+                  </div>
+                </td>
+              </tr>
+            ))}
+            {!loading && (summary?.rows?.length ?? 0) === 0 && (
+              <tr>
+                <td colSpan={7} className="py-8 text-center text-slate-500">
+                  No party ledgers found yet for this filter. Once subsidiary vouchers are imported, matching PANs across companies appear here automatically.
+                </td>
+              </tr>
+            )}
+          </tbody>
+        </table>
+      </div>
+
+      {/* Standardize Same-PAN Party Name Across All Subsidiaries Modal */}
+      {standardizeTarget && (
+        <div className="fixed inset-0 z-[60] bg-slate-950/60 flex items-center justify-center p-4">
+          <form
+            onSubmit={handleStandardizeSubmit}
+            className="bg-white rounded-2xl border border-slate-200 shadow-2xl max-w-lg w-full overflow-hidden text-xs"
+          >
+            <div className="px-4 py-3 bg-[#1c1f2e] text-white flex items-center justify-between">
+              <div>
+                <h3 className="text-sm font-bold">Standardize Same-PAN Party Name</h3>
+                <div className="text-[11px] text-slate-300 font-mono">
+                  {standardizeTarget.pan ? `PAN: ${standardizeTarget.pan}` : "Unregistered / Alias Merge"} •{" "}
+                  {standardizeTarget.subsidiaries.length} Subsidiary(ies)
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setStandardizeTarget(null)}
+                className="text-slate-300 hover:text-white"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+            <div className="p-4 space-y-3">
+              <p className="text-slate-600 leading-relaxed">
+                Pick one exact spelling (e.g., <strong>Ram</strong> or <strong>Rama</strong>) or enter a corrected legal name. It will update atomically across all matching subsidiaries&apos; party profiles, vouchers, party ledgers, and bill allocations.
+              </p>
+              <div className="space-y-1.5">
+                <div className="font-semibold text-slate-700">Detected Spellings Across Companies</div>
+                <div className="flex flex-wrap gap-1.5">
+                  {standardizeTarget.ledgerAliases.map((alias) => (
+                    <button
+                      key={alias}
+                      type="button"
+                      onClick={() => setSelectedCanonicalName(alias)}
+                      className={`rounded-lg border px-2.5 py-1 font-semibold ${
+                        selectedCanonicalName === alias
+                          ? "border-[#4c3cce] bg-indigo-50 text-[#4c3cce]"
+                          : "border-slate-300 bg-white text-slate-700 hover:bg-slate-50"
+                      }`}
+                    >
+                      {alias}
+                    </button>
+                  ))}
+                </div>
+              </div>
+              <label className="block space-y-1">
+                <span className="font-semibold text-slate-700">Canonical Party Name (Exact Spelling)</span>
+                <input
+                  required
+                  minLength={2}
+                  maxLength={160}
+                  value={selectedCanonicalName}
+                  onChange={(e) => setSelectedCanonicalName(e.target.value)}
+                  className="w-full rounded-lg border border-slate-300 px-3 py-2 text-xs font-semibold"
+                />
+              </label>
+              <div className="rounded-lg border border-slate-200 bg-slate-50 p-2.5 space-y-1">
+                <div className="font-semibold text-slate-700">Affected Subsidiaries</div>
+                <div className="flex flex-wrap gap-1">
+                  {standardizeTarget.subsidiaries.map((s) => (
+                    <span
+                      key={s.entityId}
+                      className="rounded bg-white border border-slate-200 px-2 py-0.5 text-[10px] font-medium text-slate-700"
+                    >
+                      [{s.companyCode}] {s.entityName}
+                    </span>
+                  ))}
+                </div>
+              </div>
+            </div>
+            <div className="px-4 py-3 bg-slate-50 border-t border-slate-200 flex items-center justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setStandardizeTarget(null)}
+                className="rounded-lg border border-slate-300 bg-white px-3 py-1.5 font-semibold text-slate-700"
+              >
+                Cancel
+              </button>
+              <button
+                type="submit"
+                disabled={standardizeBusy || selectedCanonicalName.trim().length < 2}
+                className="rounded-lg bg-[#4c3cce] hover:bg-[#3f31b8] disabled:opacity-60 px-4 py-1.5 font-semibold text-white"
+              >
+                {standardizeBusy ? "Updating..." : "Apply Exact Name Everywhere"}
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
+
+      {/* Combined Cross-Subsidiary PAN Ledger Statement Modal */}
+      {statementModal && (
+        <div className="fixed inset-0 z-50 bg-slate-950/60 flex items-center justify-center p-4">
+          <div className="bg-white rounded-2xl border border-slate-200 shadow-2xl max-w-6xl w-full max-h-[88vh] flex flex-col overflow-hidden">
+            <div className="p-4 border-b border-slate-200 bg-slate-50 flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <div className="flex items-center gap-2">
+                  <h3 className="text-base font-bold text-slate-900">{statementModal.canonicalName}</h3>
+                  {statementModal.pan && (
+                    <span className="rounded bg-indigo-100 px-2 py-0.5 font-mono text-xs font-bold text-[#4c3cce]">
+                      PAN: {statementModal.pan}
+                    </span>
+                  )}
+                </div>
+                <div className="text-xs text-slate-600 mt-0.5">
+                  GSTINs: {statementModal.gstins.join(", ") || "Unregistered"} • Combined across{" "}
+                  <strong>{statementModal.subsidiaries.length}</strong> subsidiary company(ies)
+                </div>
+              </div>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={downloadStatementCsv}
+                  className="inline-flex items-center gap-1 rounded-lg border border-slate-300 bg-white hover:bg-slate-100 px-3 py-1.5 text-xs font-semibold text-slate-700"
+                >
+                  <Download className="h-3.5 w-3.5" /> Export CSV
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setStatementModal(null)}
+                  className="rounded-lg border border-slate-300 bg-white hover:bg-slate-100 p-1.5 text-slate-600"
+                >
+                  <X className="h-4 w-4" />
+                </button>
+              </div>
+            </div>
+
+            {/* Per-Subsidiary Breakdown Cards */}
+            <div className="p-4 border-b border-slate-200 bg-indigo-50/40 grid grid-cols-1 sm:grid-cols-3 gap-2.5 text-xs">
+              {statementModal.subsidiaries.map((s) => (
+                <div key={s.entityId} className="rounded-lg border border-indigo-200 bg-white p-2.5 space-y-1">
+                  <div className="font-bold text-slate-900">
+                    [{s.companyCode}] {s.entityName}
+                  </div>
+                  <div className="text-[11px] text-slate-500">
+                    Ledger(s): {s.partyLedgerNames.join(", ")}
+                  </div>
+                  <div className="flex items-center justify-between font-mono text-[11px] pt-1 border-t border-slate-100">
+                    <span>Net Balance:</span>
+                    <span className={`font-bold ${s.netBalance >= 0 ? "text-emerald-700" : "text-rose-700"}`}>
+                      ₹{fmtInr(s.netBalance)} {s.netBalance >= 0 ? "Dr" : "Cr"}
+                    </span>
+                  </div>
+                </div>
+              ))}
+            </div>
+
+            <div className="flex-1 overflow-auto">
+              <table className="w-full text-xs">
+                <thead className="sticky top-0 bg-slate-100 border-b border-slate-200 text-slate-700 font-semibold text-left">
+                  <tr>
+                    <th className="py-2 px-3">Date</th>
+                    <th className="py-2 px-3">Subsidiary</th>
+                    <th className="py-2 px-3">Voucher No</th>
+                    <th className="py-2 px-3">Type</th>
+                    <th className="py-2 px-3">Party Ledger / GSTIN</th>
+                    <th className="py-2 px-3 text-right">Debit (₹)</th>
+                    <th className="py-2 px-3 text-right">Credit (₹)</th>
+                    <th className="py-2 px-3 text-right">Group Running Bal</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100">
+                  <tr className="bg-amber-50/50 font-semibold">
+                    <td colSpan={7} className="py-2 px-3 text-slate-700">
+                      Combined Opening Balance Across {statementModal.subsidiaries.length} Subsidiary(ies)
+                    </td>
+                    <td className="py-2 px-3 text-right font-mono">
+                      ₹{fmtInr(statementModal.openingBalance)}{" "}
+                      {statementModal.openingBalance >= 0 ? "Dr" : "Cr"}
+                    </td>
+                  </tr>
+                  {statementModal.entries.map((e) => (
+                    <tr key={`${e.voucherId}_${e.entityId}`} className="hover:bg-slate-50">
+                      <td className="py-2 px-3 font-mono">{e.postingDate}</td>
+                      <td className="py-2 px-3 font-semibold text-[#4c3cce]">
+                        [{e.companyCode}] {e.entityName}
+                      </td>
+                      <td className="py-2 px-3 font-mono">{e.voucherNumber}</td>
+                      <td className="py-2 px-3">{e.voucherType}</td>
+                      <td className="py-2 px-3">
+                        <div className="font-medium text-slate-800">{e.partyNameInSub}</div>
+                        {e.partyGstin && (
+                          <div className="font-mono text-[10px] text-slate-500">{e.partyGstin}</div>
+                        )}
+                      </td>
+                      <td className="py-2 px-3 text-right font-mono text-emerald-700">
+                        {e.debit > 0 ? fmtInr(e.debit) : "—"}
+                      </td>
+                      <td className="py-2 px-3 text-right font-mono text-rose-700">
+                        {e.credit > 0 ? fmtInr(e.credit) : "—"}
+                      </td>
+                      <td className="py-2 px-3 text-right font-mono font-bold">
+                        ₹{fmtInr(e.runningBalance)} {e.runningBalance >= 0 ? "Dr" : "Cr"}
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+
+            <div className="p-3 border-t border-slate-200 bg-slate-50 flex items-center justify-between text-xs font-bold">
+              <span>Total Entries Shown: {statementModal.entries.length}</span>
+              <span className={statementModal.closingBalance >= 0 ? "text-emerald-700" : "text-rose-700"}>
+                Group Closing Balance: ₹{fmtInr(statementModal.closingBalance)}{" "}
+                {statementModal.closingBalance >= 0 ? "Dr (Receivable)" : "Cr (Payable)"}
+              </span>
+            </div>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}

@@ -56,6 +56,9 @@ const createTenantSchema = z.object({
       annualTurnoverInr: z.number().min(0).optional(),
     })
     .optional(),
+  supportCoAdminConsent: z.boolean().optional().default(false),
+  supportCoAdminEmail: z.string().email().optional().or(z.literal("")),
+  supportCoAdminRole: z.enum(["MASTER_ADMIN", "AUDITOR"]).optional().default("MASTER_ADMIN"),
 });
 
 export async function GET(request: Request) {
@@ -91,7 +94,7 @@ export async function GET(request: Request) {
   }
 
   const [workspace, financials] = await Promise.all([
-    getTenantWorkspaceData(activeTenant.id),
+    getTenantWorkspaceData(activeTenant.id, requestedEntityId || null),
     computeFinancialStatements(activeTenant.id, requestedEntityId || null, {
       fromDate: fromDate || null,
       toDate: toDate || null,
@@ -121,6 +124,15 @@ export async function POST(request: Request) {
   }
 
   const data = parsed.data;
+  const normalizedSupportEmail = (data.supportCoAdminEmail ?? "").trim().toLowerCase();
+  const ownerEmailNorm = (user.email ?? "").trim().toLowerCase();
+  if (data.supportCoAdminConsent && !normalizedSupportEmail) {
+    return NextResponse.json(
+      { error: "Please enter a valid Co-Admin / Support Partner email when delegation is enabled." },
+      { status: 400 }
+    );
+  }
+
   const currency = data.primaryCurrency ?? DEFAULT_PRIMARY_CURRENCY;
   const fyLabel =
     data.fiscalYear && data.fiscalYear !== "FY 2026-27"
@@ -144,13 +156,32 @@ export async function POST(request: Request) {
   await db.insert(tenantMembers).values({
     tenant_id: createdTenant.id,
     user_id: user.id,
-    user_email: (user.email ?? "").toLowerCase(),
+    user_email: ownerEmailNorm,
     role: "MASTER_ADMIN",
     can_create_voucher: true,
     can_post_voucher: true,
     can_delete_voucher: true,
     can_view_consolidated: true,
   });
+
+  if (
+    data.supportCoAdminConsent &&
+    normalizedSupportEmail &&
+    normalizedSupportEmail !== ownerEmailNorm
+  ) {
+    const isCoAdmin = data.supportCoAdminRole === "MASTER_ADMIN";
+    await db.insert(tenantMembers).values({
+      tenant_id: createdTenant.id,
+      entity_id: null,
+      user_id: null,
+      user_email: normalizedSupportEmail,
+      role: data.supportCoAdminRole,
+      can_create_voucher: isCoAdmin,
+      can_post_voucher: isCoAdmin,
+      can_delete_voucher: isCoAdmin,
+      can_view_consolidated: true,
+    });
+  }
 
   const selF = data.selectedFeatures;
   const resolvedTds = selF?.tds ?? data.enableTds;

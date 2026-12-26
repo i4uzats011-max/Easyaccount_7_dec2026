@@ -175,10 +175,43 @@ let erpSchemaEnsured = false;
 export async function ensureErpSchemaReady() {
   if (erpSchemaEnsured) return;
   try {
-    const pre = await pool.query(
-      `SELECT 1 FROM information_schema.columns WHERE table_schema='public' AND table_name='vouchers' AND column_name='gst_return_section' LIMIT 1`
-    );
-    if (pre.rowCount && pre.rowCount > 0) {
+    const pre = await pool.query(`
+      SELECT
+        EXISTS (SELECT 1 FROM pg_indexes WHERE schemaname='public' AND indexname='idx_party_profiles_tenant_pan') AS has_pan_idx,
+        EXISTS (
+          SELECT 1 FROM information_schema.columns
+          WHERE table_schema='public' AND table_name='voucher_inventory_lines' AND column_name='qty' AND numeric_precision >= 22
+        ) AS has_wide_qty,
+        EXISTS (
+          SELECT 1 FROM information_schema.columns
+          WHERE table_schema='public' AND table_name='vouchers' AND column_name='audit_status'
+        ) AS has_audit_status,
+        EXISTS (
+          SELECT 1 FROM information_schema.columns
+          WHERE table_schema='public' AND table_name='party_profiles' AND column_name='udyam_reg_no'
+        ) AS has_msme_cols,
+        EXISTS (
+          SELECT 1 FROM information_schema.columns
+          WHERE table_schema='public' AND table_name='bank_allocations' AND column_name='cpin'
+        ) AS has_challan_cols,
+        EXISTS (
+          SELECT 1 FROM information_schema.tables
+          WHERE table_schema='public' AND table_name='entity_gst_registrations'
+        ) AS has_multi_gst,
+        EXISTS (
+          SELECT 1 FROM information_schema.columns
+          WHERE table_schema='public' AND table_name='entities' AND column_name='cin_number'
+        ) AS has_cin_col
+    `);
+    if (
+      pre.rows?.[0]?.has_pan_idx &&
+      pre.rows?.[0]?.has_wide_qty &&
+      pre.rows?.[0]?.has_audit_status &&
+      pre.rows?.[0]?.has_msme_cols &&
+      pre.rows?.[0]?.has_challan_cols &&
+      pre.rows?.[0]?.has_multi_gst &&
+      pre.rows?.[0]?.has_cin_col
+    ) {
       erpSchemaEnsured = true;
       return;
     }
@@ -270,6 +303,34 @@ export async function ensureErpSchemaReady() {
       ALTER TABLE entities ADD COLUMN IF NOT EXISTS entity_role text NOT NULL DEFAULT 'STANDALONE';
       ALTER TABLE entities ADD COLUMN IF NOT EXISTS pan_number text NOT NULL DEFAULT '';
       ALTER TABLE entities ADD COLUMN IF NOT EXISTS relationship_note text NOT NULL DEFAULT '';
+      ALTER TABLE entities ADD COLUMN IF NOT EXISTS cin_number text NOT NULL DEFAULT '';
+      CREATE TABLE IF NOT EXISTS entity_gst_registrations (
+        id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+        tenant_id uuid NOT NULL REFERENCES tenants(id) ON DELETE CASCADE,
+        entity_id uuid NOT NULL REFERENCES entities(id) ON DELETE CASCADE,
+        label text NOT NULL DEFAULT 'Primary Registration',
+        state_name text NOT NULL DEFAULT 'Maharashtra',
+        state_code text NOT NULL DEFAULT '27',
+        address_type text NOT NULL DEFAULT 'Primary',
+        registration_type text NOT NULL DEFAULT 'Regular',
+        assessee_other_territory boolean NOT NULL DEFAULT false,
+        gstin text NOT NULL,
+        periodicity_gstr1 text NOT NULL DEFAULT 'Monthly',
+        gst_username text NOT NULL DEFAULT '',
+        filing_mode text NOT NULL DEFAULT 'EVC',
+        einvoice_applicable boolean NOT NULL DEFAULT false,
+        eway_applicable boolean NOT NULL DEFAULT true,
+        eway_applicable_from text NOT NULL DEFAULT '2026-04-01',
+        eway_intrastate boolean NOT NULL DEFAULT true,
+        eway_threshold_limit numeric(14,2) NOT NULL DEFAULT 50000,
+        eway_dispatch_from text NOT NULL DEFAULT 'Primary',
+        hsn_min_length integer NOT NULL DEFAULT 4,
+        is_primary boolean NOT NULL DEFAULT false,
+        status text NOT NULL DEFAULT 'Active',
+        created_at timestamptz NOT NULL DEFAULT now(),
+        updated_at timestamptz NOT NULL DEFAULT now()
+      );
+      CREATE INDEX IF NOT EXISTS idx_entity_gst_regs_tenant_entity ON entity_gst_registrations(tenant_id, entity_id);
 
       ALTER TABLE chart_of_accounts ADD COLUMN IF NOT EXISTS group_id uuid REFERENCES account_groups(id) ON DELETE SET NULL;
       ALTER TABLE chart_of_accounts ADD COLUMN IF NOT EXISTS mailing_name text NOT NULL DEFAULT '';
@@ -380,22 +441,36 @@ export async function ensureErpSchemaReady() {
         entry_direction text NOT NULL DEFAULT 'OUT',
         hsn_code text NOT NULL DEFAULT '',
         gst_rate numeric(5,2) NOT NULL DEFAULT 0,
-        qty numeric(16,4) NOT NULL DEFAULT 0,
-        billed_qty numeric(16,4) NOT NULL DEFAULT 0,
+        qty numeric(22,4) NOT NULL DEFAULT 0,
+        billed_qty numeric(22,4) NOT NULL DEFAULT 0,
         unit_code text NOT NULL DEFAULT 'PCS',
-        alt_qty numeric(16,4) NOT NULL DEFAULT 0,
+        alt_qty numeric(22,4) NOT NULL DEFAULT 0,
         alt_unit_code text NOT NULL DEFAULT '',
-        phys_diff_qty numeric(16,4) NOT NULL DEFAULT 0,
-        rate numeric(16,4) NOT NULL DEFAULT 0,
+        phys_diff_qty numeric(22,4) NOT NULL DEFAULT 0,
+        rate numeric(22,4) NOT NULL DEFAULT 0,
         rate_unit_code text NOT NULL DEFAULT '',
         discount_pct numeric(6,2) NOT NULL DEFAULT 0,
         taxable_amount numeric(16,2) NOT NULL DEFAULT 0,
         assessable_value numeric(16,2) NOT NULL DEFAULT 0,
         currency_code text NOT NULL DEFAULT 'INR',
         exchange_rate numeric(14,6) NOT NULL DEFAULT 1,
-        forex_amount numeric(16,4) NOT NULL DEFAULT 0,
+        forex_amount numeric(22,4) NOT NULL DEFAULT 0,
         created_at timestamptz NOT NULL DEFAULT now()
       );
+
+      ALTER TABLE inventory_items ALTER COLUMN qty_on_hand TYPE numeric(22,4);
+      ALTER TABLE inventory_items ALTER COLUMN avg_cost TYPE numeric(22,4);
+      ALTER TABLE inventory_movements ALTER COLUMN qty TYPE numeric(22,4);
+      ALTER TABLE inventory_movements ALTER COLUMN alt_qty TYPE numeric(22,4);
+      ALTER TABLE inventory_movements ALTER COLUMN batch_phys_diff TYPE numeric(22,4);
+      ALTER TABLE inventory_movements ALTER COLUMN unit_cost TYPE numeric(22,4);
+      ALTER TABLE inventory_movements ALTER COLUMN forex_amount TYPE numeric(22,4);
+      ALTER TABLE voucher_inventory_lines ALTER COLUMN qty TYPE numeric(22,4);
+      ALTER TABLE voucher_inventory_lines ALTER COLUMN billed_qty TYPE numeric(22,4);
+      ALTER TABLE voucher_inventory_lines ALTER COLUMN alt_qty TYPE numeric(22,4);
+      ALTER TABLE voucher_inventory_lines ALTER COLUMN phys_diff_qty TYPE numeric(22,4);
+      ALTER TABLE voucher_inventory_lines ALTER COLUMN rate TYPE numeric(22,4);
+      ALTER TABLE voucher_inventory_lines ALTER COLUMN forex_amount TYPE numeric(22,4);
 
       CREATE TABLE IF NOT EXISTS bill_allocations (
         id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
@@ -432,7 +507,20 @@ export async function ensureErpSchemaReady() {
       );
 
       ALTER TABLE bank_allocations ADD COLUMN IF NOT EXISTS dr_cr text NOT NULL DEFAULT 'DR';
+      ALTER TABLE bank_allocations ADD COLUMN IF NOT EXISTS cpin text NOT NULL DEFAULT '';
+      ALTER TABLE bank_allocations ADD COLUMN IF NOT EXISTS cin text NOT NULL DEFAULT '';
       ALTER TABLE voucher_inventory_lines ADD COLUMN IF NOT EXISTS rate_unit_code text NOT NULL DEFAULT '';
+      ALTER TABLE vouchers ADD COLUMN IF NOT EXISTS gst_arn_no text NOT NULL DEFAULT '';
+      ALTER TABLE vouchers ADD COLUMN IF NOT EXISTS gst_filing_status text NOT NULL DEFAULT 'NOT_FILED';
+      ALTER TABLE vouchers ADD COLUMN IF NOT EXISTS eway_part_b_updated boolean NOT NULL DEFAULT false;
+      ALTER TABLE vouchers ADD COLUMN IF NOT EXISTS eway_valid_until text NOT NULL DEFAULT '';
+      ALTER TABLE vouchers ADD COLUMN IF NOT EXISTS audit_status text NOT NULL DEFAULT 'NOT_VERIFIED';
+      ALTER TABLE vouchers ADD COLUMN IF NOT EXISTS audit_note text NOT NULL DEFAULT '';
+      ALTER TABLE vouchers ADD COLUMN IF NOT EXISTS is_manually_sampled boolean NOT NULL DEFAULT false;
+      ALTER TABLE party_profiles ADD COLUMN IF NOT EXISTS maintain_bill_by_bill boolean NOT NULL DEFAULT true;
+      ALTER TABLE party_profiles ADD COLUMN IF NOT EXISTS msme_enterprise_type text NOT NULL DEFAULT 'Unknown';
+      ALTER TABLE party_profiles ADD COLUMN IF NOT EXISTS udyam_reg_no text NOT NULL DEFAULT '';
+      ALTER TABLE party_profiles ADD COLUMN IF NOT EXISTS msme_activity_type text NOT NULL DEFAULT '';
 
       CREATE TABLE IF NOT EXISTS gst_portal_records (
         id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
@@ -471,6 +559,10 @@ export async function ensureErpSchemaReady() {
       CREATE INDEX IF NOT EXISTS idx_vch_inv_voucher ON voucher_inventory_lines(voucher_id);
       CREATE INDEX IF NOT EXISTS idx_vch_inv_item ON voucher_inventory_lines(item_id);
       CREATE INDEX IF NOT EXISTS idx_bill_alloc_tenant_party ON bill_allocations(tenant_id, party_name, bill_name);
+      CREATE INDEX IF NOT EXISTS idx_party_profiles_tenant_pan ON party_profiles(tenant_id, pan) WHERE pan <> '';
+      CREATE INDEX IF NOT EXISTS idx_vouchers_tenant_party_gstin ON vouchers(tenant_id, party_gstin) WHERE party_gstin <> '';
+      CREATE INDEX IF NOT EXISTS idx_vouchers_tenant_entity_date ON vouchers(tenant_id, entity_id, posting_date);
+      CREATE INDEX IF NOT EXISTS idx_entities_tenant_parent ON entities(tenant_id, parent_entity_id);
     `);
     erpSchemaEnsured = true;
   } catch (err) {
@@ -723,8 +815,19 @@ export async function ensurePayrollSchemaReady() {
   }
 }
 
-export async function getTenantWorkspaceData(tenantId: string) {
+export async function getTenantWorkspaceData(tenantId: string, entityId?: string | null) {
   await Promise.all([ensureErpSchemaReady(), ensurePayrollSchemaReady()]);
+  const scopedEntityId = entityId && entityId !== "ALL" ? entityId : null;
+  const vchScope = scopedEntityId
+    ? and(eq(vouchers.tenant_id, tenantId), eq(vouchers.entity_id, scopedEntityId))
+    : eq(vouchers.tenant_id, tenantId);
+  const invScope = scopedEntityId
+    ? and(eq(inventoryItems.tenant_id, tenantId), eq(inventoryItems.entity_id, scopedEntityId))
+    : eq(inventoryItems.tenant_id, tenantId);
+  const movScope = scopedEntityId
+    ? and(eq(inventoryMovements.tenant_id, tenantId), eq(inventoryMovements.entity_id, scopedEntityId))
+    : eq(inventoryMovements.tenant_id, tenantId);
+
   const [
     entityList,
     memberList,
@@ -760,13 +863,13 @@ export async function getTenantWorkspaceData(tenantId: string) {
     db
       .select()
       .from(vouchers)
-      .where(eq(vouchers.tenant_id, tenantId))
+      .where(vchScope)
       .orderBy(desc(vouchers.posting_date), desc(vouchers.created_at))
       .limit(250),
     db
       .select({ cnt: sql<number>`count(*)::int` })
       .from(vouchers)
-      .where(eq(vouchers.tenant_id, tenantId)),
+      .where(vchScope),
     db
       .select()
       .from(tdsChallans)
@@ -783,17 +886,17 @@ export async function getTenantWorkspaceData(tenantId: string) {
     db
       .select()
       .from(inventoryItems)
-      .where(eq(inventoryItems.tenant_id, tenantId))
+      .where(invScope)
       .orderBy(desc(inventoryItems.created_at))
-      .limit(10000),
+      .limit(scopedEntityId ? 10000 : 25000),
     db
       .select({ cnt: sql<number>`count(*)::int` })
       .from(inventoryItems)
-      .where(eq(inventoryItems.tenant_id, tenantId)),
+      .where(invScope),
     db
       .select()
       .from(inventoryMovements)
-      .where(eq(inventoryMovements.tenant_id, tenantId))
+      .where(movScope)
       .orderBy(desc(inventoryMovements.movement_date), desc(inventoryMovements.created_at))
       .limit(250),
     db

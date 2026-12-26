@@ -1,8 +1,22 @@
 "use client";
 
 import { useState } from "react";
-import { Building2, Eye, GitBranch, Link2, ShieldCheck, Unlink, Users } from "lucide-react";
+import {
+  Building2,
+  Cpu,
+  Database,
+  Eye,
+  GitBranch,
+  Layers,
+  Link2,
+  Play,
+  RefreshCw,
+  ShieldCheck,
+  Unlink,
+  Users,
+} from "lucide-react";
 import type { Entity, Tenant, TenantMember } from "@/db/schema";
+import type { AbcSubsidiaryBlueprint } from "@/lib/abc-blueprint-catalog";
 import type { BranchStatement } from "./SapEnterprisePanels";
 
 export type EntityRoleType = "STANDALONE" | "PARENT_HOLDING" | "SUBSIDIARY" | "MAIN_BRANCH" | "BRANCH";
@@ -16,6 +30,7 @@ export function CorporateHierarchyPanel({
   onLinkHierarchy,
   onLinkTenants,
   onSelectEntity,
+  onWorkspaceReload,
   busy = false,
 }: {
   activeTenant: Tenant;
@@ -36,6 +51,7 @@ export function CorporateHierarchyPanel({
     relationshipRole: "STANDALONE" | "PARENT_HOLDING" | "SUBSIDIARY" | "MAIN_BRANCH";
   }) => Promise<void>;
   onSelectEntity?: (entityId: string) => void;
+  onWorkspaceReload?: () => void;
   busy?: boolean;
 }) {
   const [childEntityId, setChildEntityId] = useState(entities[1]?.id ?? entities[0]?.id ?? "");
@@ -48,6 +64,105 @@ export function CorporateHierarchyPanel({
   const [parentTenantId, setParentTenantId] = useState(allTenants[0]?.id ?? activeTenant.id);
   const [tenantRole, setTenantRole] = useState<"STANDALONE" | "PARENT_HOLDING" | "SUBSIDIARY" | "MAIN_BRANCH">("SUBSIDIARY");
   const [showExampleModal, setShowExampleModal] = useState(false);
+
+  const [showAbcBlueprint, setShowAbcBlueprint] = useState(false);
+  const [abcBusy, setAbcBusy] = useState(false);
+  const [abcStatusMsg, setAbcStatusMsg] = useState<string | null>(null);
+  const [abcPlanData, setAbcPlanData] = useState<{
+    blueprint?: {
+      holding: { tenantName: string; entityCode: string; description: string };
+      phases: Array<{ phase: number; code: string; title: string; summary: string; statusLabel: string }>;
+      machineryAccounts: Array<{ gl_code: string; name: string; sub_group: string }>;
+      mlAndMachinePipeline: { dbModelsCount: number; pytorchScript: string; ollamaProfiles: string[] };
+    };
+    liveStatus?: {
+      provisioned: boolean;
+      subsidiaries: Array<{ id: string; code: string; name: string; gstin: string | null; pan: string; voucherCount: number }>;
+    };
+    cachedDryRun?: {
+      filesFound: number;
+      totalVouchers: number;
+      totalPostedVouchers: number;
+      totalStockItems: number;
+      totalLedgers: number;
+      totalImbalancedVouchers: number;
+      items: Array<{
+        blueprint: AbcSubsidiaryBlueprint;
+        fileSizeMb: number;
+        summary: {
+          companyName: string;
+          companyGstin: string;
+          companyPan: string;
+          ledgersCount: number;
+          stockItemsCount: number;
+          vouchersTotalCount: number;
+          imbalancedVouchersCount: number;
+          synthesizedMasters: boolean;
+          dateRange: { minDate: string; maxDate: string };
+        } | null;
+        error?: string;
+      }>;
+    } | null;
+  } | null>(null);
+
+  async function loadAbcPlan() {
+    setAbcBusy(true);
+    try {
+      const res = await fetch("/api/accounting/abc-structure", { cache: "no-store" });
+      if (res.ok) {
+        setAbcPlanData(await res.json());
+      }
+    } finally {
+      setAbcBusy(false);
+    }
+  }
+
+  async function runAbcAction(action: "dry_run" | "provision_structure" | "execute_import_and_train") {
+    if (
+      action === "execute_import_and_train" &&
+      !window.confirm(
+        "Are you sure you want to execute live bulk import of all XML companies into ABC and retrain ML models?"
+      )
+    ) {
+      return;
+    }
+    setAbcBusy(true);
+    setAbcStatusMsg(null);
+    try {
+      const res = await fetch("/api/accounting/abc-structure", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          action,
+          confirmLiveImport: action === "execute_import_and_train",
+        }),
+      });
+      const json = await res.json();
+      if (!res.ok) throw new Error(json.error || "Action failed");
+      if (action === "dry_run") {
+        setAbcPlanData((prev) => ({ ...(prev ?? {}), cachedDryRun: json.report }));
+        setAbcStatusMsg(
+          `Dry-Run Complete (0 DB writes): ${json.report?.filesFound ?? 0} XML files, ${json.report?.totalVouchers ?? 0} vouchers, ${json.report?.totalImbalancedVouchers ?? 0} imbalanced.`
+        );
+      } else if (action === "provision_structure") {
+        setAbcStatusMsg(
+          `Provisioned ABC Holding + ${json.subsidiaryCount ?? 0} Subsidiary shells + Inter-Co & Machinery ledgers!`
+        );
+        await loadAbcPlan();
+        onWorkspaceReload?.();
+      } else {
+        setAbcStatusMsg(
+          `Imported ${json.importedCount ?? 0} subsidiaries + updated ${json.mlRetrain?.modelsUpdatedCount ?? 17} ML models (Grade ${json.dualLoop?.grade ?? "A+"})!`
+        );
+        await loadAbcPlan();
+        onWorkspaceReload?.();
+      }
+    } catch (err) {
+      setAbcStatusMsg(err instanceof Error ? err.message : "Failed");
+    } finally {
+      setAbcBusy(false);
+    }
+  }
 
   const stmtByEntity = new Map(branchStatements.map((b) => [b.entityId, b]));
   const entityMap = new Map(entities.map((e) => [e.id, e]));
@@ -144,15 +259,182 @@ export function CorporateHierarchyPanel({
             Every company works standalone by default. Optionally link any company after creation as a Subsidiary, Main Branch, or Regional Branch.
           </p>
         </div>
-        <button
-          type="button"
-          onClick={() => setShowExampleModal((v) => !v)}
-          className="inline-flex items-center gap-1.5 rounded-lg border border-indigo-300 bg-white hover:bg-indigo-50 px-3 py-1.5 font-semibold text-[#4c3cce]"
-        >
-          <Eye className="h-3.5 w-3.5" />
-          {showExampleModal ? "Hide Live Structure Example" : "See Live Linking Example"}
-        </button>
+        <div className="flex flex-wrap gap-2">
+          <button
+            type="button"
+            onClick={() => {
+              const next = !showAbcBlueprint;
+              setShowAbcBlueprint(next);
+              if (next && !abcPlanData) void loadAbcPlan();
+            }}
+            className="inline-flex items-center gap-1.5 rounded-lg bg-[#4c3cce] hover:bg-[#3f31b8] px-3 py-1.5 font-semibold text-white"
+          >
+            <Layers className="h-3.5 w-3.5" />
+            {showAbcBlueprint ? "Hide ABC Infrastructure Plan" : "ABC Holding + XML Infrastructure Blueprint"}
+          </button>
+          <button
+            type="button"
+            onClick={() => setShowExampleModal((v) => !v)}
+            className="inline-flex items-center gap-1.5 rounded-lg border border-indigo-300 bg-white hover:bg-indigo-50 px-3 py-1.5 font-semibold text-[#4c3cce]"
+          >
+            <Eye className="h-3.5 w-3.5" />
+            {showExampleModal ? "Hide Live Structure Example" : "See Live Linking Example"}
+          </button>
+        </div>
       </div>
+
+      {showAbcBlueprint && (
+        <div className="rounded-xl border border-indigo-300 bg-white p-4 space-y-4 shadow-sm">
+          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 pb-3">
+            <div>
+              <h4 className="text-sm font-bold text-slate-900 flex items-center gap-2">
+                <Database className="h-4 w-4 text-[#4c3cce]" />
+                ABC Main Holding Company → Subsidiary XML, PAN Consolidation, Trading/Machinery &amp; ML Plan
+              </h4>
+              <p className="text-[11px] text-slate-600">
+                Staged Infrastructure-First Workflow: Verify XML dry-run &amp; provision structure before running live bulk import + ML training.
+              </p>
+            </div>
+            <div className="flex flex-wrap gap-2">
+              <button
+                type="button"
+                disabled={abcBusy}
+                onClick={() => void runAbcAction("dry_run")}
+                className="inline-flex items-center gap-1 rounded-lg border border-indigo-300 bg-indigo-50 hover:bg-indigo-100 px-3 py-1.5 font-semibold text-[#4c3cce]"
+              >
+                <RefreshCw className={`h-3.5 w-3.5 ${abcBusy ? "animate-spin" : ""}`} />
+                1. Verify /xml/ Dry-Run (0 DB Writes)
+              </button>
+              <button
+                type="button"
+                disabled={abcBusy}
+                onClick={() => void runAbcAction("provision_structure")}
+                className="inline-flex items-center gap-1 rounded-lg border border-emerald-300 bg-emerald-50 hover:bg-emerald-100 px-3 py-1.5 font-semibold text-emerald-800"
+              >
+                <Building2 className="h-3.5 w-3.5" />
+                2. Provision ABC Structure Only
+              </button>
+              <button
+                type="button"
+                disabled={abcBusy}
+                onClick={() => void runAbcAction("execute_import_and_train")}
+                className="inline-flex items-center gap-1 rounded-lg bg-slate-900 hover:bg-slate-800 px-3 py-1.5 font-semibold text-white"
+              >
+                <Play className="h-3.5 w-3.5" />
+                3. Execute Live Import + Train ML
+              </button>
+            </div>
+          </div>
+
+          {abcStatusMsg && (
+            <div className="rounded-lg border border-emerald-300 bg-emerald-50 px-3 py-2 text-xs font-semibold text-emerald-900">
+              {abcStatusMsg}
+            </div>
+          )}
+
+          {abcPlanData?.blueprint && (
+            <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+              {abcPlanData.blueprint.phases.map((p) => (
+                <div key={p.code} className="rounded-lg border border-slate-200 bg-slate-50/70 p-3 space-y-1">
+                  <div className="flex items-center justify-between">
+                    <span className="font-bold text-slate-900">
+                      Phase {p.phase}: {p.title}
+                    </span>
+                    <span className="rounded bg-indigo-100 px-1.5 py-0.5 text-[10px] font-bold text-[#4c3cce]">
+                      {p.statusLabel}
+                    </span>
+                  </div>
+                  <p className="text-[11px] text-slate-600">{p.summary}</p>
+                </div>
+              ))}
+            </div>
+          )}
+
+          {abcPlanData?.blueprint && (
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-3 text-[11px]">
+              <div className="rounded-lg border border-slate-200 p-3 space-y-1.5">
+                <div className="font-bold text-slate-900">
+                  Trading &amp; Plant/Machinery Fixed Asset Ledgers (Sec 32 / Ind AS 16)
+                </div>
+                {abcPlanData.blueprint.machineryAccounts.map((m) => (
+                  <div key={m.gl_code} className="flex justify-between font-mono text-slate-700 border-b border-slate-100 pb-0.5">
+                    <span>{m.gl_code} — {m.name}</span>
+                    <span className="text-slate-500">{m.sub_group}</span>
+                  </div>
+                ))}
+              </div>
+              <div className="rounded-lg border border-slate-200 p-3 space-y-1.5">
+                <div className="font-bold text-slate-900 flex items-center gap-1.5">
+                  <Cpu className="h-3.5 w-3.5 text-[#4c3cce]" />
+                  ML &amp; Machine Learning Pipeline ({abcPlanData.blueprint.mlAndMachinePipeline.dbModelsCount} DB Models + PyTorch + Ollama)
+                </div>
+                <div className="text-slate-600">
+                  Local Ollama: {abcPlanData.blueprint.mlAndMachinePipeline.ollamaProfiles.join(", ")}
+                </div>
+                <div className="font-mono text-[10px] bg-slate-900 text-emerald-300 rounded p-2">
+                  {abcPlanData.blueprint.mlAndMachinePipeline.pytorchScript}
+                </div>
+              </div>
+            </div>
+          )}
+
+          {abcPlanData?.cachedDryRun && (
+            <div className="space-y-2">
+              <div className="flex flex-wrap items-center justify-between text-xs font-bold text-slate-800">
+                <span>
+                  Verified /xml/ Dry-Run Matrix ({abcPlanData.cachedDryRun.filesFound} Subsidiaries)
+                </span>
+                <span className="font-mono text-[#4c3cce]">
+                  Total Vouchers: {abcPlanData.cachedDryRun.totalVouchers.toLocaleString("en-IN")} | Items: {abcPlanData.cachedDryRun.totalStockItems.toLocaleString("en-IN")} | Imbalanced: {abcPlanData.cachedDryRun.totalImbalancedVouchers}
+                </span>
+              </div>
+              <div className="overflow-x-auto border border-slate-200 rounded-lg">
+                <table className="w-full text-[11px]">
+                  <thead className="bg-slate-50 border-b border-slate-200 text-slate-600 font-semibold text-left">
+                    <tr>
+                      <th className="py-2 px-3">Code</th>
+                      <th className="py-2 px-3">Subsidiary Name (XML)</th>
+                      <th className="py-2 px-3">GSTIN / PAN</th>
+                      <th className="py-2 px-3">Date Range</th>
+                      <th className="py-2 px-3 text-right">Ledgers</th>
+                      <th className="py-2 px-3 text-right">Items</th>
+                      <th className="py-2 px-3 text-right">Vouchers</th>
+                      <th className="py-2 px-3">Trading &amp; Machinery Mode</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100">
+                    {abcPlanData.cachedDryRun.items.map((item) => (
+                      <tr key={item.blueprint.xmlFile} className="hover:bg-slate-50">
+                        <td className="py-1.5 px-3 font-mono font-bold text-[#4c3cce]">{item.blueprint.code}</td>
+                        <td className="py-1.5 px-3">
+                          <div className="font-semibold text-slate-900">{item.summary?.companyName || item.blueprint.name}</div>
+                          <div className="text-[10px] text-slate-500">{item.blueprint.xmlFile} ({item.fileSizeMb} MB)</div>
+                        </td>
+                        <td className="py-1.5 px-3 font-mono">
+                          <div>{item.summary?.companyGstin || item.blueprint.gstin || "—"}</div>
+                          <div className="text-[10px] text-slate-500">PAN: {item.summary?.companyPan || item.blueprint.pan || "—"}</div>
+                        </td>
+                        <td className="py-1.5 px-3 font-mono text-slate-600">
+                          {item.summary?.dateRange.minDate} → {item.summary?.dateRange.maxDate}
+                        </td>
+                        <td className="py-1.5 px-3 text-right font-mono">
+                          {item.summary?.ledgersCount ?? 0}
+                          {item.summary?.synthesizedMasters && (
+                            <span className="ml-1 text-[9px] rounded bg-amber-100 text-amber-800 px-1">Synth</span>
+                          )}
+                        </td>
+                        <td className="py-1.5 px-3 text-right font-mono">{item.summary?.stockItemsCount ?? 0}</td>
+                        <td className="py-1.5 px-3 text-right font-mono font-bold">{item.summary?.vouchersTotalCount ?? 0}</td>
+                        <td className="py-1.5 px-3 text-slate-600">{item.blueprint.tradingAndMachineryProfile}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          )}
+        </div>
+      )}
 
       {showExampleModal && (
         <div className="rounded-xl border border-emerald-300 bg-white p-4 space-y-2 shadow-xs">

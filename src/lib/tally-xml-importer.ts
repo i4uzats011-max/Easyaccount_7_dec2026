@@ -20,16 +20,41 @@ import {
   vouchers,
 } from "@/db";
 import { ensureErpSchemaReady } from "@/lib/accounting";
+import { extractPanFromGstin, resolvePanFromInputs } from "@/lib/gstin-utils";
 import {
   areUnitsCompatible,
-  canonicalItemGroupKey,
   canonicalizeUnderscoreItemName,
 } from "@/lib/unit-conversion";
+
+function safeFixed4(val: number): string {
+  const n = Number.isFinite(val) ? Math.max(-9e16, Math.min(9e16, val)) : 0;
+  return n.toFixed(4);
+}
+
+async function withTransientDbRetry<T>(label: string, fn: () => Promise<T>, maxAttempts = 5): Promise<T> {
+  for (let attempt = 1; ; attempt++) {
+    try {
+      return await fn();
+    } catch (err) {
+      const msg = String((err as Error)?.message || err || "");
+      const code = String((err as { code?: string; cause?: { code?: string } })?.code || (err as { cause?: { code?: string } })?.cause?.code || "");
+      const isTransient = /ENOTFOUND|EAI_AGAIN|ECONNRESET|ETIMEDOUT|EPIPE|57P01|Connection terminated/i.test(`${code} ${msg}`);
+      if (!isTransient || attempt >= maxAttempts) throw err;
+      const delayMs = attempt * 2000;
+      console.warn(`[TallyXML ${label}] Transient DB error (${code || msg.slice(0, 80)}), retrying ${attempt}/${maxAttempts - 1} in ${delayMs}ms...`);
+      await new Promise((r) => setTimeout(r, delayMs));
+    }
+  }
+}
 
 export interface TallyParsedSummary {
   filePath: string;
   dryRun: boolean;
   companyName: string;
+  companyGstin: string;
+  companyPan: string;
+  companyStateCode: string;
+  synthesizedMasters: boolean;
   accountGroupsCount: number;
   unitMastersCount: number;
   godownsCount: number;
@@ -385,6 +410,55 @@ function inferGlCodePrefix(nature: "ASSET" | "LIABILITY" | "EQUITY" | "REVENUE" 
   return String(base + idx);
 }
 
+function inferSynthesizedLedgerMeta(
+  name: string,
+  opts: {
+    isPartyLedger?: boolean;
+    hasBankAlloc?: boolean;
+    voucherTypeMapped?: string;
+    isDebit?: boolean;
+  }
+): { parentGroup: string; nature: "ASSET" | "LIABILITY" | "EQUITY" | "REVENUE" | "EXPENSE"; isBillwiseOn: boolean } {
+  const lower = name.toLowerCase();
+  if (opts.hasBankAlloc || /\b(bank|hdfc|icici|sbi|axis|kotak|yes bank|indusind|canara|pnb|idfc|od a\/c|cc a\/c)\b/i.test(lower)) {
+    return { parentGroup: "Bank Accounts", nature: "ASSET", isBillwiseOn: false };
+  }
+  if (/\bcash\b/i.test(lower) && !opts.isPartyLedger) {
+    return { parentGroup: "Cash-in-Hand", nature: "ASSET", isBillwiseOn: false };
+  }
+  if (/\b(igst|cgst|sgst|cess|tds|tcs|gst payable|duties|tax payable)\b/i.test(lower)) {
+    const isInput = /\binput\b/i.test(lower);
+    return { parentGroup: "Duties & Taxes", nature: isInput ? "ASSET" : "LIABILITY", isBillwiseOn: false };
+  }
+  if (/\bcapital\b/i.test(lower) && !opts.isPartyLedger) {
+    return { parentGroup: "Capital Account", nature: "EQUITY", isBillwiseOn: false };
+  }
+  if (/\b(sales|export sale|revenue)\b/i.test(lower) && !opts.isPartyLedger) {
+    return { parentGroup: "Sales Accounts", nature: "REVENUE", isBillwiseOn: false };
+  }
+  if (/\b(purchase|import purchase)\b/i.test(lower) && !opts.isPartyLedger) {
+    return { parentGroup: "Purchase Accounts", nature: "EXPENSE", isBillwiseOn: false };
+  }
+  if (/\b(car|vehicle|computer|printer|laptop|mobile|furniture|equipment|equpement|machine|machinery|plant)\b/i.test(lower) && !opts.isPartyLedger) {
+    return { parentGroup: "Fixed Assets", nature: "ASSET", isBillwiseOn: false };
+  }
+  if (/\b(shipping|freight|cha|customs|clearing|bcd|sws|transport|cfs|do charge|thc)\b/i.test(lower) && !opts.isPartyLedger) {
+    return { parentGroup: "Direct Expenses", nature: "EXPENSE", isBillwiseOn: false };
+  }
+  if (opts.isPartyLedger) {
+    const isDebtor =
+      opts.voucherTypeMapped === "SALES" ||
+      opts.voucherTypeMapped === "RECEIPT" ||
+      opts.voucherTypeMapped === "CREDIT_NOTE";
+    return isDebtor
+      ? { parentGroup: "Sundry Debtors", nature: "ASSET", isBillwiseOn: true }
+      : { parentGroup: "Sundry Creditors", nature: "LIABILITY", isBillwiseOn: true };
+  }
+  return opts.isDebit !== false
+    ? { parentGroup: "Indirect Expenses", nature: "EXPENSE", isBillwiseOn: false }
+    : { parentGroup: "Indirect Incomes", nature: "REVENUE", isBillwiseOn: false };
+}
+
 function detectFileEncoding(filePath: string): BufferEncoding {
   const fd = fs.openSync(filePath, "r");
   try {
@@ -521,12 +595,14 @@ export async function parseTallyXmlModel(
     entityId?: string;
     createdBy?: string;
     replaceExisting?: boolean;
+    autoSynthesizeMissingMasters?: boolean;
   }
 ): Promise<TallyParsedSummary> {
   if (!fs.existsSync(filePath)) {
     throw new Error(`Tally XML file not found at ${filePath}`);
   }
 
+  const autoSynthesize = opts.autoSynthesizeMissingMasters !== false;
   const encoding = detectFileEncoding(filePath);
   const createLineReader = () =>
     readline.createInterface({
@@ -535,6 +611,8 @@ export async function parseTallyXmlModel(
     });
 
   let companyName = "";
+  let companyGstin = "";
+  let synthesizedMasters = false;
   const accountGroupsMap = new Map<string, ParsedAccountGroup>();
   const unitsMap = new Map<string, ParsedUnit>();
   const godownsMap = new Map<string, ParsedGodown>();
@@ -582,26 +660,33 @@ export async function parseTallyXmlModel(
     const eId = opts.entityId;
 
     if (opts.replaceExisting) {
-      await db.transaction(async (tx) => {
-        await tx.execute(sql`DELETE FROM inventory_movements WHERE tenant_id = ${tId}`);
-        await tx.execute(sql`DELETE FROM voucher_inventory_lines WHERE tenant_id = ${tId}`);
-        await tx.execute(sql`DELETE FROM bill_allocations WHERE tenant_id = ${tId}`);
-        await tx.execute(sql`DELETE FROM bank_allocations WHERE tenant_id = ${tId}`);
-        await tx.execute(sql`DELETE FROM journal_lines WHERE tenant_id = ${tId}`);
-        await tx.execute(sql`DELETE FROM vouchers WHERE tenant_id = ${tId}`);
-        await tx.execute(sql`DELETE FROM inventory_items WHERE tenant_id = ${tId}`);
-        await tx.execute(sql`DELETE FROM party_profiles WHERE tenant_id = ${tId}`);
-        await tx.execute(sql`DELETE FROM chart_of_accounts WHERE tenant_id = ${tId}`);
-        await tx.execute(sql`DELETE FROM godowns WHERE tenant_id = ${tId}`);
-        await tx.execute(sql`DELETE FROM stock_categories WHERE tenant_id = ${tId}`);
-        await tx.execute(sql`DELETE FROM stock_groups WHERE tenant_id = ${tId}`);
-        await tx.execute(sql`DELETE FROM voucher_types WHERE tenant_id = ${tId}`);
-        await tx.execute(sql`DELETE FROM unit_masters WHERE tenant_id = ${tId}`);
-        await tx.execute(sql`DELETE FROM account_groups WHERE tenant_id = ${tId}`);
-      });
+      await withTransientDbRetry("replaceExisting", () =>
+        db.transaction(async (tx) => {
+          await tx.execute(sql`DELETE FROM inventory_movements WHERE tenant_id = ${tId} AND entity_id = ${eId}`);
+          await tx.execute(sql`DELETE FROM voucher_inventory_lines WHERE tenant_id = ${tId} AND entity_id = ${eId}`);
+          await tx.execute(sql`DELETE FROM bill_allocations WHERE tenant_id = ${tId} AND entity_id = ${eId}`);
+          await tx.execute(sql`DELETE FROM bank_allocations WHERE tenant_id = ${tId} AND entity_id = ${eId}`);
+          await tx.execute(sql`DELETE FROM journal_lines WHERE tenant_id = ${tId} AND entity_id = ${eId}`);
+          await tx.execute(sql`DELETE FROM vouchers WHERE tenant_id = ${tId} AND entity_id = ${eId}`);
+          await tx.execute(sql`DELETE FROM inventory_items WHERE tenant_id = ${tId} AND entity_id = ${eId}`);
+          await tx.execute(sql`DELETE FROM party_profiles WHERE tenant_id = ${tId} AND entity_id = ${eId}`);
+          await tx.execute(sql`DELETE FROM chart_of_accounts WHERE tenant_id = ${tId} AND entity_id = ${eId}`);
+          await tx.execute(sql`DELETE FROM godowns WHERE tenant_id = ${tId} AND entity_id = ${eId}`);
+          await tx.execute(sql`DELETE FROM stock_categories WHERE tenant_id = ${tId} AND entity_id = ${eId}`);
+          await tx.execute(sql`DELETE FROM stock_groups WHERE tenant_id = ${tId} AND entity_id = ${eId}`);
+          await tx.execute(sql`DELETE FROM voucher_types WHERE tenant_id = ${tId} AND entity_id = ${eId}`);
+          await tx.execute(sql`DELETE FROM unit_masters WHERE tenant_id = ${tId} AND entity_id = ${eId}`);
+          await tx.execute(sql`DELETE FROM account_groups WHERE tenant_id = ${tId} AND entity_id = ${eId}`);
+        })
+      );
     }
 
-    await db.transaction(async (tx) => {
+    await withTransientDbRetry("flushMasters", async () => {
+      ledgerIdByName.clear();
+      itemIdByName.clear();
+      existingVoucherGuids.clear();
+      itemQtyTrack.clear();
+      await db.transaction(async (tx) => {
       if (accountGroupsMap.size > 0) {
         const exGroups = await tx
           .select({ name: accountGroups.name })
@@ -628,7 +713,7 @@ export async function parseTallyXmlModel(
         const existingUnits = await tx
           .select({ symbol: unitMasters.symbol, id: unitMasters.id })
           .from(unitMasters)
-          .where(eq(unitMasters.tenant_id, tId));
+          .where(and(eq(unitMasters.tenant_id, tId), eq(unitMasters.entity_id, eId)));
         const existingSymSet = new Set(existingUnits.map((u) => u.symbol.toUpperCase()));
         // Also auto-register any Base/Alternate unit symbols used by StockItems so additional_unit_id links cleanly
         for (const it of stockItemsMap.values()) {
@@ -742,11 +827,18 @@ export async function parseTallyXmlModel(
       for (const a of existingAccs) ledgerIdByName.set(a.name.trim().toLowerCase(), a.id);
 
       let glIdx = existingAccs.length + 1;
+      const existingPartyRows = await tx
+        .select({ name: partyProfiles.name })
+        .from(partyProfiles)
+        .where(and(eq(partyProfiles.tenant_id, tId), eq(partyProfiles.entity_id, eId)));
+      const existingPartySet = new Set(existingPartyRows.map((p) => p.name.trim().toLowerCase()));
+      const seenLedgerKeys = new Set<string>();
       const newAccountsToInsert: Array<typeof chartOfAccounts.$inferInsert> = [];
       const newPartiesToInsert: Array<typeof partyProfiles.$inferInsert> = [];
       for (const l of ledgersMap.values()) {
         const key = l.name.trim().toLowerCase();
-        if (ledgerIdByName.has(key)) continue;
+        if (!key || ledgerIdByName.has(key) || seenLedgerKeys.has(key)) continue;
+        seenLedgerKeys.add(key);
         const ag = accountGroupsMap.get(l.parentGroup);
         const nature = ag?.nature ?? resolveGroupNature(l.parentGroup, l.parentGroup, false, true);
         newAccountsToInsert.push({
@@ -765,7 +857,8 @@ export async function parseTallyXmlModel(
         });
 
         const pLower = l.parentGroup.toLowerCase();
-        if (/debtor|creditor|customer|vendor|loan/.test(pLower) || l.gstin) {
+        if ((/debtor|creditor|customer|vendor|loan/.test(pLower) || l.gstin) && !existingPartySet.has(key)) {
+          existingPartySet.add(key);
           newPartiesToInsert.push({
             tenant_id: tId,
             entity_id: eId,
@@ -802,7 +895,7 @@ export async function parseTallyXmlModel(
       const unitRows = await tx
         .select({ id: unitMasters.id, symbol: unitMasters.symbol })
         .from(unitMasters)
-        .where(eq(unitMasters.tenant_id, tId));
+        .where(and(eq(unitMasters.tenant_id, tId), eq(unitMasters.entity_id, eId)));
       const unitIdMap = new Map(unitRows.map((u) => [u.symbol.trim().toUpperCase(), u.id]));
 
       const existingItems = await tx
@@ -869,8 +962,8 @@ export async function parseTallyXmlModel(
           conversion_numerator: it.conversionNumerator.toFixed(4),
           conversion_denominator: it.conversionDenominator.toFixed(4),
           is_unit_locked: it.isUnitLocked,
-          qty_on_hand: it.openingQty.toFixed(4),
-          avg_cost: it.openingRate.toFixed(4),
+          qty_on_hand: safeFixed4(it.openingQty),
+          avg_cost: safeFixed4(it.openingRate),
           tally_guid: it.guid,
         });
       }
@@ -900,6 +993,7 @@ export async function parseTallyXmlModel(
         }
       }
     });
+    });
 
     mastersFlushedToDb = true;
   }
@@ -912,13 +1006,153 @@ export async function parseTallyXmlModel(
     await flushMastersIfNeeded();
     const tId = opts.tenantId!;
     const eId = opts.entityId!;
-    const fallbackLedgerId = Array.from(ledgerIdByName.values())[0];
-    if (!fallbackLedgerId) return;
 
     const pendingBatch = voucherBatch.filter((pv) => !pv.guid || !existingVoucherGuids.has(pv.guid));
     if (pendingBatch.length === 0) {
       voucherBatch.length = 0;
       return;
+    }
+
+    // Lazily register any ledgers/items referenced in Pass-2 vouchers that weren't in Pass-1 XML masters
+    const missingLedgerPayloads: Array<typeof chartOfAccounts.$inferInsert> = [];
+    const missingPartyPayloads: Array<typeof partyProfiles.$inferInsert> = [];
+    const queuedLedgers = new Set<string>();
+    let dynamicGlIdx = ledgerIdByName.size + 1;
+
+    for (const pv of pendingBatch) {
+      for (const l of pv.lines) {
+        const lName = l.ledgerName.trim();
+        if (!lName) continue;
+        const k = lName.toLowerCase();
+        if (ledgerIdByName.has(k) || queuedLedgers.has(k)) continue;
+        queuedLedgers.add(k);
+        const inferred = inferSynthesizedLedgerMeta(lName, {
+          isPartyLedger: l.isPartyLedger,
+          hasBankAlloc: l.bankAllocations.length > 0,
+          voucherTypeMapped: pv.voucherTypeMapped,
+          isDebit: l.debit > l.credit,
+        });
+        missingLedgerPayloads.push({
+          tenant_id: tId,
+          entity_id: eId,
+          gl_code: inferGlCodePrefix(inferred.nature, dynamicGlIdx++),
+          name: lName,
+          account_group: inferred.nature,
+          sub_group: inferred.parentGroup,
+          opening_balance: "0.00",
+          opening_balance_type: "DR",
+          parent_group_name: inferred.parentGroup,
+          is_billwise_on: inferred.isBillwiseOn,
+          is_bank_account: inferred.parentGroup === "Bank Accounts",
+        });
+        const matchedPartyGstin =
+          pv.partyName && pv.partyName.trim().toLowerCase() === k ? pv.partyGstin.trim().toUpperCase() : "";
+        if (l.isPartyLedger || matchedPartyGstin) {
+          missingPartyPayloads.push({
+            tenant_id: tId,
+            entity_id: eId,
+            party_type: inferred.parentGroup === "Sundry Debtors" ? "CUSTOMER" : "VENDOR",
+            group_ledger_name: inferred.parentGroup,
+            name: lName,
+            pan: extractPanFromGstin(matchedPartyGstin),
+            gstin: matchedPartyGstin,
+            gst_registration_type: pv.gstRegType || "Regular",
+            country_of_residence: "India",
+            state: pv.placeOfSupply || "",
+          });
+        }
+      }
+    }
+
+    if (missingLedgerPayloads.length > 0) {
+      for (let i = 0; i < missingLedgerPayloads.length; i += 250) {
+        const inserted = await withTransientDbRetry("missingLedgers", () =>
+          db
+            .insert(chartOfAccounts)
+            .values(missingLedgerPayloads.slice(i, i + 250))
+            .returning({ id: chartOfAccounts.id, name: chartOfAccounts.name })
+        );
+        for (const r of inserted) ledgerIdByName.set(r.name.trim().toLowerCase(), r.id);
+      }
+      for (let i = 0; i < missingPartyPayloads.length; i += 250) {
+        await withTransientDbRetry("missingParties", () =>
+          db.insert(partyProfiles).values(missingPartyPayloads.slice(i, i + 250))
+        );
+      }
+    }
+
+    let fallbackLedgerId = Array.from(ledgerIdByName.values())[0];
+    if (!fallbackLedgerId) {
+      const [createdFallback] = await withTransientDbRetry("fallbackLedger", () =>
+        db
+          .insert(chartOfAccounts)
+          .values({
+            tenant_id: tId,
+            entity_id: eId,
+            gl_code: "199999",
+            name: "General Ledger Control",
+            account_group: "ASSET",
+            sub_group: "Suspense & Control",
+            parent_group_name: "Suspense A/c",
+            opening_balance: "0.00",
+          })
+          .returning({ id: chartOfAccounts.id, name: chartOfAccounts.name })
+      );
+      fallbackLedgerId = createdFallback.id;
+      ledgerIdByName.set(createdFallback.name.toLowerCase(), fallbackLedgerId);
+    }
+
+    const missingItemPayloads: Array<typeof inventoryItems.$inferInsert> = [];
+    const queuedItems = new Set<string>();
+    let dynamicSkuIdx = itemIdByName.size + 1;
+    for (const pv of pendingBatch) {
+      for (const il of pv.invLines) {
+        if (!il.itemName || !il.itemName.trim()) continue;
+        const rawKey = (il.rawItemName || il.itemName).trim().toLowerCase();
+        const cleanItemName = canonicalizeUnderscoreItemName(il.itemName) || il.itemName.trim();
+        const unitSym = (il.unitCode || "NOS").trim().toUpperCase();
+        const unitK = `${cleanItemName.toLowerCase()}::${unitSym}`;
+        if (
+          itemIdByName.has(rawKey) ||
+          itemIdByName.has(unitK) ||
+          itemIdByName.has(cleanItemName.toLowerCase()) ||
+          queuedItems.has(unitK)
+        ) {
+          continue;
+        }
+        queuedItems.add(unitK);
+        missingItemPayloads.push({
+          tenant_id: tId,
+          entity_id: eId,
+          sku: `XML-DYN-${String(dynamicSkuIdx++).padStart(5, "0")}`,
+          name: cleanItemName,
+          stock_group_name: "Primary",
+          hsn_code: il.hsnCode || "8471",
+          gst_rate: (il.gstRate || 18).toFixed(2),
+          unit: unitSym,
+          extra_units: JSON.stringify(il.altUnitCode && il.altUnitCode !== unitSym ? [il.altUnitCode] : []),
+          is_unit_locked: pv.status === "POSTED",
+          qty_on_hand: safeFixed4(il.qty ? 0 : 0),
+          avg_cost: safeFixed4(il.rate || 0),
+        });
+      }
+    }
+    if (missingItemPayloads.length > 0) {
+      for (let i = 0; i < missingItemPayloads.length; i += 250) {
+        const inserted = await withTransientDbRetry("missingItems", () =>
+          db
+            .insert(inventoryItems)
+            .values(missingItemPayloads.slice(i, i + 250))
+            .returning({ id: inventoryItems.id, name: inventoryItems.name, unit: inventoryItems.unit })
+        );
+        for (const r of inserted) {
+          itemIdByName.set(`${r.name.trim().toLowerCase()}::${(r.unit || "NOS").toUpperCase()}`, r.id);
+          if (!itemIdByName.has(r.name.trim().toLowerCase())) {
+            itemIdByName.set(r.name.trim().toLowerCase(), r.id);
+          }
+          itemQtyTrack.set(r.id, 0);
+        }
+      }
     }
 
     const vPayloads: Array<typeof vouchers.$inferInsert> = pendingBatch.map((pv) => {
@@ -984,24 +1218,30 @@ export async function parseTallyXmlModel(
       };
     });
 
-    await db.transaction(async (tx) => {
-      const insertedVouchers = await tx
-        .insert(vouchers)
-        .values(vPayloads)
-        .returning({ id: vouchers.id });
+    let committedBatchQtys = new Map<string, number>();
+    let committedBatchGuids: string[] = [];
 
-      const allJournalRows: Array<typeof journalLines.$inferInsert> = [];
-      const allBillRows: Array<typeof billAllocations.$inferInsert> = [];
-      const allBankRows: Array<typeof bankAllocations.$inferInsert> = [];
-      const allInvLineRows: Array<typeof voucherInventoryLines.$inferInsert> = [];
-      const allMovRows: Array<typeof inventoryMovements.$inferInsert> = [];
-      const lockedItemIds = new Set<string>();
+    await withTransientDbRetry("flushVoucherBatch", async () => {
+      const localQtys = new Map<string, number>();
+      const localGuids: string[] = [];
+      await db.transaction(async (tx) => {
+        const insertedVouchers = await tx
+          .insert(vouchers)
+          .values(vPayloads)
+          .returning({ id: vouchers.id });
 
-      for (let vIdx = 0; vIdx < pendingBatch.length; vIdx++) {
-        const pv = pendingBatch[vIdx];
-        const vId = insertedVouchers[vIdx]?.id;
-        if (!vId) continue;
-        if (pv.guid) existingVoucherGuids.add(pv.guid);
+        const allJournalRows: Array<typeof journalLines.$inferInsert> = [];
+        const allBillRows: Array<typeof billAllocations.$inferInsert> = [];
+        const allBankRows: Array<typeof bankAllocations.$inferInsert> = [];
+        const allInvLineRows: Array<typeof voucherInventoryLines.$inferInsert> = [];
+        const allMovRows: Array<typeof inventoryMovements.$inferInsert> = [];
+        const lockedItemIds = new Set<string>();
+
+        for (let vIdx = 0; vIdx < pendingBatch.length; vIdx++) {
+          const pv = pendingBatch[vIdx];
+          const vId = insertedVouchers[vIdx]?.id;
+          if (!vId) continue;
+          if (pv.guid) localGuids.push(pv.guid);
 
         for (let idx = 0; idx < pv.lines.length; idx++) {
           const l = pv.lines[idx];
@@ -1086,32 +1326,31 @@ export async function parseTallyXmlModel(
             entry_direction: il.entryDirection,
             hsn_code: resolvedHsn,
             gst_rate: resolvedGst.toFixed(2),
-            qty: il.qty.toFixed(4),
-            billed_qty: il.billedQty.toFixed(4),
+            qty: safeFixed4(il.qty),
+            billed_qty: safeFixed4(il.billedQty),
             unit_code: il.unitCode,
-            alt_qty: il.altQty.toFixed(4),
+            alt_qty: safeFixed4(il.altQty),
             alt_unit_code: resolvedAltUnit,
-            rate: il.rate.toFixed(4),
+            rate: safeFixed4(il.rate),
             rate_unit_code: resolvedRateUnit,
             discount_pct: il.discountPct.toFixed(2),
             taxable_amount: il.amount.toFixed(2),
             assessable_value: il.assessableValue.toFixed(2),
             currency_code: il.currencyCode,
             exchange_rate: il.exchangeRate.toFixed(6),
-            forex_amount: il.forexAmount.toFixed(4),
+            forex_amount: safeFixed4(il.forexAmount),
           });
 
           if (pv.status === "POSTED" && iId) {
             lockedItemIds.add(iId);
-            const curQty = itemQtyTrack.get(iId) ?? 0;
+            const curQty = localQtys.has(iId) ? localQtys.get(iId)! : (itemQtyTrack.get(iId) ?? 0);
             const nextQty =
               il.entryDirection === "PHYS"
                 ? il.qty
                 : il.entryDirection === "IN"
                   ? curQty + il.qty
                   : curQty - il.qty;
-            itemQtyTrack.set(iId, nextQty);
-            touchedItemQtys.set(iId, nextQty);
+            localQtys.set(iId, nextQty);
 
             allMovRows.push({
               tenant_id: tId,
@@ -1128,15 +1367,15 @@ export async function parseTallyXmlModel(
                     ? "INWARD"
                     : "OUTWARD",
               unit_code: il.unitCode,
-              qty: il.qty.toFixed(4),
-              alt_qty: il.altQty.toFixed(4),
+              qty: safeFixed4(il.qty),
+              alt_qty: safeFixed4(il.altQty),
               alt_unit_code: resolvedAltUnit,
-              unit_cost: il.rate.toFixed(4),
+              unit_cost: safeFixed4(il.rate),
               rate_unit_code: resolvedRateUnit,
               total_value: il.amount.toFixed(2),
               currency_code: il.currencyCode,
               exchange_rate: il.exchangeRate.toFixed(6),
-              forex_amount: il.forexAmount.toFixed(4),
+              forex_amount: safeFixed4(il.forexAmount),
               assessable_value: il.assessableValue.toFixed(2),
               movement_date: pv.postingDate,
               reference_note: `${pv.voucherNumber} (${pv.partyName})`,
@@ -1169,7 +1408,15 @@ export async function parseTallyXmlModel(
             .where(inArray(inventoryItems.id, lockArr.slice(i, i + 400)));
         }
       }
+      });
+      committedBatchQtys = localQtys;
+      committedBatchGuids = localGuids;
     });
+    for (const [k, v] of committedBatchQtys.entries()) {
+      itemQtyTrack.set(k, v);
+      touchedItemQtys.set(k, v);
+    }
+    for (const g of committedBatchGuids) existingVoucherGuids.add(g);
     voucherBatch.length = 0;
   }
 
@@ -1263,11 +1510,12 @@ export async function parseTallyXmlModel(
         extractTag(block, "PARTYGSTIN") ||
         extractTag(block, "LEDGERGSTIN") ||
         extractTag(block, "GSTIN");
+      const cleanGst = resolvedLedgerGstin.trim().toUpperCase();
       ledgersMap.set(name, {
         name,
         parentGroup: extractTag(block, "PARENT"),
-        gstin: resolvedLedgerGstin.trim().toUpperCase(),
-        pan: extractTag(block, "INCOMETAXNUMBER"),
+        gstin: cleanGst,
+        pan: resolvePanFromInputs(extractTag(block, "INCOMETAXNUMBER"), cleanGst),
         state: extractTag(block, "LEDSTATENAME") || extractTag(block, "PRIORSTATENAME"),
         pincode: extractTag(block, "PINCODE"),
         phone: extractTag(block, "LEDGERPHONE"),
@@ -1407,7 +1655,10 @@ export async function parseTallyXmlModel(
 
       const drSum = Number(parsedLines.reduce((s, l) => s + l.debit, 0).toFixed(2));
       const crSum = Number(parsedLines.reduce((s, l) => s + l.credit, 0).toFixed(2));
-      const isInvOnly = vTypeMapped === "STOCK_JOURNAL" || vTypeMapped === "PHYSICAL_STOCK";
+      const isInvOnly =
+        vTypeMapped === "STOCK_JOURNAL" ||
+        vTypeMapped === "PHYSICAL_STOCK" ||
+        (parsedLines.length === 0 && parsedInvLines.length > 0);
       if (status === "POSTED" && !isInvOnly) {
         totalPostedDebit = Number((totalPostedDebit + drSum).toFixed(2));
         totalPostedCredit = Number((totalPostedCredit + crSum).toFixed(2));
@@ -1424,6 +1675,11 @@ export async function parseTallyXmlModel(
         }
       }
 
+      const cmpGstRaw = extractTag(vTop, "CMPGSTIN").trim().toUpperCase();
+      if (!companyGstin && cmpGstRaw.length >= 15) {
+        companyGstin = cmpGstRaw;
+      }
+
       const boeNo = extractTag(vTop, "BILLOFENTRYNO");
       const portCode = extractTag(vTop, "PORTCODE");
       const fxLine = parsedLines.find((l) => l.currencyCode !== "INR") || parsedInvLines.find((i) => i.currencyCode !== "INR");
@@ -1432,12 +1688,112 @@ export async function parseTallyXmlModel(
 
       const vchPartyName = (extractTag(vTop, "PARTYLEDGERNAME") || extractTag(vTop, "PARTYNAME")).trim();
       const vchPartyGstin = extractTag(vTop, "PARTYGSTIN").trim().toUpperCase();
+      const vchPos = extractTag(vTop, "PLACEOFSUPPLY").trim();
+      const vchGstReg = extractTag(vTop, "GSTREGISTRATIONTYPE").trim() || "Regular";
       if (vchPartyName && vchPartyGstin && vchPartyGstin.length >= 15) {
         const keyP = vchPartyName.toLowerCase();
         if (!voucherPartyGstinMap.has(keyP)) voucherPartyGstinMap.set(keyP, vchPartyGstin);
       }
 
-      if (!opts.dryRun) {
+      // Auto-synthesize masters from vouchers when XML omitted <LEDGER>/<STOCKITEM> master blocks (e.g. hunmiles.xml)
+      if (autoSynthesize) {
+        if (!voucherTypeParentMap.has(vTypeRaw)) {
+          voucherTypeParentMap.set(vTypeRaw, { parent: vTypeMapped, numbering: "Automatic" });
+        }
+        for (const l of parsedLines) {
+          const lName = l.ledgerName.trim();
+          if (!lName) continue;
+          if (!ledgersMap.has(lName)) {
+            const inferred = inferSynthesizedLedgerMeta(lName, {
+              isPartyLedger: l.isPartyLedger,
+              hasBankAlloc: l.bankAllocations.length > 0,
+              voucherTypeMapped: vTypeMapped,
+              isDebit: l.debit > l.credit,
+            });
+            const isMatchingParty = vchPartyName && lName.toLowerCase() === vchPartyName.toLowerCase();
+            const gVal = isMatchingParty ? vchPartyGstin : "";
+            ledgersMap.set(lName, {
+              name: lName,
+              parentGroup: inferred.parentGroup,
+              gstin: gVal,
+              pan: extractPanFromGstin(gVal),
+              state: isMatchingParty ? vchPos : "",
+              pincode: "",
+              phone: "",
+              email: "",
+              gstRegType: isMatchingParty ? vchGstReg : "Regular",
+              country: "India",
+              openingBalance: 0,
+              isBillwiseOn: inferred.isBillwiseOn,
+              guid: "",
+            });
+            if (!accountGroupsMap.has(inferred.parentGroup)) {
+              accountGroupsMap.set(inferred.parentGroup, {
+                name: inferred.parentGroup,
+                parent: "Primary",
+                nature: inferred.nature,
+                affectsGrossProfit: inferred.parentGroup === "Direct Expenses" || inferred.parentGroup === "Sales Accounts" || inferred.parentGroup === "Purchase Accounts",
+                isRevenue: inferred.nature === "REVENUE" || inferred.nature === "EXPENSE",
+                isDeemedPositive: inferred.nature === "ASSET" || inferred.nature === "EXPENSE",
+                guid: "",
+              });
+            }
+            synthesizedMasters = true;
+          } else if (vchPartyName && lName.toLowerCase() === vchPartyName.toLowerCase() && vchPartyGstin.length >= 15) {
+            const exL = ledgersMap.get(lName)!;
+            if (!exL.gstin) {
+              exL.gstin = vchPartyGstin;
+              exL.pan = extractPanFromGstin(vchPartyGstin);
+            }
+            if (!exL.state && vchPos) exL.state = vchPos;
+          }
+        }
+        for (const il of parsedInvLines) {
+          if (il.godownName && !godownsMap.has(il.godownName)) {
+            godownsMap.set(il.godownName, { name: il.godownName, parent: "Primary", guid: "" });
+          }
+          for (const sym of [il.unitCode, il.altUnitCode]) {
+            const cleanSym = (sym || "").trim().toUpperCase();
+            if (cleanSym && !unitsMap.has(cleanSym)) {
+              unitsMap.set(cleanSym, {
+                symbol: cleanSym,
+                formalName: cleanSym,
+                uqcCode: `${cleanSym}-${cleanSym}`,
+                decimalPlaces: 2,
+                isSimpleUnit: true,
+                baseUnitSymbol: "",
+                conversionFactor: 1,
+                guid: "",
+              });
+            }
+          }
+          if (il.itemName) {
+            const rawKey = (il.rawItemName || il.itemName).trim().toLowerCase();
+            if (!stockItemsMap.has(rawKey)) {
+              stockItemsMap.set(rawKey, {
+                name: il.itemName,
+                rawName: il.rawItemName || il.itemName,
+                parentGroup: "Primary",
+                category: "",
+                unit: il.unitCode || "NOS",
+                additionalUnit: il.altUnitCode || "",
+                extraUnits: il.altUnitCode && il.altUnitCode !== il.unitCode ? [il.altUnitCode] : [],
+                conversionNumerator: 1,
+                conversionDenominator: 1,
+                hsnCode: il.hsnCode || "8471",
+                gstRate: il.gstRate || 18,
+                openingQty: 0,
+                openingRate: 0,
+                isUnitLocked: status === "POSTED",
+                guid: "",
+              });
+              synthesizedMasters = true;
+            }
+          }
+        }
+      }
+
+      if (!opts.dryRun && !discoverOnlyMode) {
         const parsedEntryMode =
           extractTag(vTop, "VCHENTRYMODE") || (parsedInvLines.length > 0 ? "Item Invoice" : "Accounting Invoice");
         voucherBatch.push({
@@ -1492,6 +1848,8 @@ export async function parseTallyXmlModel(
     "STOCKITEM",
   ]);
 
+  let discoverOnlyMode = false;
+
   async function streamXmlTags(allowedTags: Set<string>, flushVouchersOnChunk: boolean) {
     let activeTag: string | null = null;
     let activeHead = "";
@@ -1501,7 +1859,11 @@ export async function parseTallyXmlModel(
     for await (const rawLine of reader) {
       const trimmed = rawLine.trim();
       if (!companyName && trimmed.startsWith("<SVCURRENTCOMPANY>")) {
-        companyName = extractTag(trimmed, "SVCURRENTCOMPANY");
+        companyName = extractTag(trimmed, "SVCURRENTCOMPANY").replace(/\s+/g, " ").trim();
+      }
+      if (!companyGstin && trimmed.startsWith("<CMPGSTIN>")) {
+        const cg = extractTag(trimmed, "CMPGSTIN").trim().toUpperCase();
+        if (cg.length >= 15) companyGstin = cg;
       }
 
       if (!activeTag) {
@@ -1524,7 +1886,7 @@ export async function parseTallyXmlModel(
           processEntityBlock(activeTag, activeHead, linesBuf.join("\n"));
           activeTag = null;
           linesBuf = [];
-          if (flushVouchersOnChunk && voucherBatch.length >= 250) {
+          if (flushVouchersOnChunk && !discoverOnlyMode && voucherBatch.length >= 250) {
             await flushVoucherBatch();
           }
         }
@@ -1537,6 +1899,27 @@ export async function parseTallyXmlModel(
   } else {
     // Pass 1: Collect & flush ALL masters cleanly before any voucher maps ledger/item IDs
     await streamXmlTags(masterTags, false);
+    if (ledgersMap.size === 0 && autoSynthesize) {
+      // Voucher-only XML export (like hunmiles.xml): synthesize masters from vouchers first, then reset counters for Pass 2
+      discoverOnlyMode = true;
+      await streamXmlTags(new Set(["VOUCHER"]), false);
+      discoverOnlyMode = false;
+      vouchersTotalCount = 0;
+      vouchersPostedCount = 0;
+      vouchersCancelledCount = 0;
+      vouchersOptionalCount = 0;
+      vouchersDeletedSkipped = 0;
+      imbalancedVouchersCount = 0;
+      imbalancedExamples.length = 0;
+      unitViolationsCount = 0;
+      totalPostedDebit = 0;
+      totalPostedCredit = 0;
+      forexVouchersCount = 0;
+      importBoeVouchersCount = 0;
+      minDate = "";
+      maxDate = "";
+      for (const k of Object.keys(voucherTypeBreakdown)) delete voucherTypeBreakdown[k];
+    }
     await flushMastersIfNeeded();
     // Pass 2: Stream all vouchers & link to complete masters
     await streamXmlTags(new Set(["VOUCHER"]), true);
@@ -1546,26 +1929,36 @@ export async function parseTallyXmlModel(
       for (let i = 0; i < updates.length; i += 250) {
         const chunk = updates.slice(i, i + 250);
         const valueTuples = chunk.map(
-          ([itemId, q]) => sql`(${itemId}::uuid, ${q.toFixed(4)}::numeric)`
+          ([itemId, q]) => sql`(${itemId}::uuid, ${safeFixed4(q)}::numeric)`
         );
-        await db.execute(
-          sql`UPDATE inventory_items AS i SET qty_on_hand = v.qty FROM (VALUES ${sql.join(valueTuples, sql`, `)}) AS v(id, qty) WHERE i.id = v.id`
+        await withTransientDbRetry("updateQtyOnHand", () =>
+          db.execute(
+            sql`UPDATE inventory_items AS i SET qty_on_hand = v.qty FROM (VALUES ${sql.join(valueTuples, sql`, `)}) AS v(id, qty) WHERE i.id = v.id`
+          )
         );
       }
     }
-    if (voucherPartyGstinMap.size > 0 && opts.tenantId) {
+    if (voucherPartyGstinMap.size > 0 && opts.tenantId && opts.entityId) {
       for (const [pLower, pGstin] of voucherPartyGstinMap.entries()) {
-        await db.execute(
-          sql`UPDATE party_profiles SET gstin = ${pGstin}, gst_registration_type = 'Regular' WHERE tenant_id = ${opts.tenantId}::uuid AND lower(trim(name)) = ${pLower} AND coalesce(gstin, '') = ''`
+        const pPan = extractPanFromGstin(pGstin);
+        await withTransientDbRetry("updatePartyGstin", () =>
+          db.execute(
+            sql`UPDATE party_profiles SET gstin = ${pGstin}, pan = CASE WHEN coalesce(pan, '') = '' THEN ${pPan} ELSE pan END, gst_registration_type = 'Regular' WHERE tenant_id = ${opts.tenantId}::uuid AND entity_id = ${opts.entityId}::uuid AND lower(trim(name)) = ${pLower} AND coalesce(gstin, '') = ''`
+          )
         );
       }
     }
   }
 
+  const resolvedCompanyPan = extractPanFromGstin(companyGstin);
   return {
     filePath,
     dryRun: opts.dryRun,
-    companyName: companyName || "Unknown Tally Company",
+    companyName: (companyName || "Unknown Tally Company").replace(/\s+/g, " ").trim(),
+    companyGstin,
+    companyPan: resolvedCompanyPan,
+    companyStateCode: companyGstin.length >= 2 ? companyGstin.slice(0, 2) : "",
+    synthesizedMasters,
     accountGroupsCount: accountGroupsMap.size,
     unitMastersCount: unitsMap.size,
     godownsCount: godownsMap.size,

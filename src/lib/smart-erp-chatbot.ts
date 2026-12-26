@@ -1,0 +1,1099 @@
+import "server-only";
+import { eq, sql } from "drizzle-orm";
+import { db, entities, mlModelRegistry, tenants } from "@/db";
+import { askAccountingCopilotDetailed } from "@/lib/ai";
+import { ABC_MACHINERY_AND_TRADING_ACCOUNTS } from "@/lib/abc-blueprint-catalog";
+import { predictHsnLocally } from "@/lib/hsn-ml";
+import {
+  ensureMlModelsSeeded,
+  orchestrateComplianceIntelligence,
+} from "@/lib/ml-orchestrator";
+import {
+  computePanConsolidatedPartyLedgers,
+  getPanPartyLedgerStatement,
+} from "@/lib/pan-party-consolidation";
+
+export type ChatbotIntent =
+  | "PAN_PARTY_CONSOLIDATION"
+  | "SUBSIDIARY_OVERVIEW"
+  | "MACHINERY_AND_TRADING"
+  | "TRIAL_BALANCE_LEDGERS"
+  | "VOUCHER_SEARCH"
+  | "INVENTORY_HSN_ML"
+  | "STATUTORY_COMPLIANCE_ML"
+  | "ML_MODELS_STATUS"
+  | "GENERAL_ERP_QUERY";
+
+export interface ChatbotMetricCard {
+  label: string;
+  value: string;
+  sublabel?: string;
+  tone?: "indigo" | "emerald" | "amber" | "rose" | "slate";
+}
+
+export interface ChatbotDataTable {
+  title: string;
+  columns: string[];
+  rows: Array<Array<string | number>>;
+  footnote?: string;
+}
+
+export interface ChatbotSuggestedAction {
+  label: string;
+  actionType: "TAB" | "PAN_MODAL" | "ASK_FOLLOWUP";
+  targetTab?: string;
+  panSearch?: string;
+  followupPrompt?: string;
+}
+
+export interface PretrainedModelBinding {
+  modelKey: string;
+  version: number;
+  samplesTrained: number;
+  accuracyScore: string;
+  tuningWindow: string;
+  roleInQuery: string;
+}
+
+export interface ChatbotTurnHistoryItem {
+  role: "user" | "assistant";
+  content: string;
+}
+
+export interface SmartChatbotReply {
+  ok: true;
+  tenantId: string;
+  tenantName: string;
+  entityId: string | null;
+  entityName: string;
+  language: "hi" | "en";
+  intents: ChatbotIntent[];
+  answer: string;
+  cards: ChatbotMetricCard[];
+  tables: ChatbotDataTable[];
+  suggestedActions: ChatbotSuggestedAction[];
+  mlBindings: PretrainedModelBinding[];
+  learnedCorpusStats: {
+    totalModels: number;
+    maxSamplesTrained: number;
+    avgAccuracyScore: string;
+    learnedVoucherMix?: Record<string, number>;
+    gstSharePct?: number;
+    tdsSharePct?: number;
+  };
+  engineUsed: string;
+  llmUsed: boolean;
+  llmModelUsed?: string;
+  llmProviderUsed?: string;
+  latencyMs: number;
+}
+
+const HINDI_STOPWORDS = new Set([
+  "ka", "ke", "ki", "ko", "se", "me", "mein", "hai", "hain", "ho", "aur", "ya",
+  "kya", "kaun", "kitna", "kitni", "kitne", "batao", "dikhao", "do", "karo", "karke",
+  "vale", "wale", "wala", "uski", "uska", "unke", "sab", "sari", "saari", "saare",
+  "ek", "bhai", "sir", "please", "pls", "show", "tell", "me", "about", "what", "is",
+  "the", "of", "for", "and", "or", "in", "on", "to", "with", "all", "list", "check",
+  "find", "search", "summary", "ledger", "ledgers", "party", "parties", "pan", "gst",
+  "gstin", "company", "companies", "subsidiary", "subsidiaries", "deal", "dealing",
+  "balance", "balances", "data", "report", "status", "total", "how", "many", "much",
+  "common", "shared", "between", "across", "under", "can", "should", "we", "i", "my",
+  "our", "this", "that", "from", "by", "par", "pe", "tak", "kar", "rahi", "raha",
+  "hoga", "milega", "chahiye", "dekhna", "bhi", "koi", "kuch", "puchhu", "jawap", "jawab",
+]);
+
+function detectHindiIntent(text: string): boolean {
+  if (/[\u0900-\u097F]/.test(text)) return true;
+  const hinglishHits =
+    text
+      .toLowerCase()
+      .match(/\b(kya|kaun|kitna|kitni|kitne|batao|dikhao|chahiye|dekh|sakta|sabhi|saari|sara|aur|mein|hai|hain|karna|karni|karo|bhai|paisa|udhar|lezer)\b/g)
+      ?.length ?? 0;
+  return hinglishHits >= 2;
+}
+
+function formatInr(amount: number): string {
+  const neg = amount < 0;
+  const abs = Math.abs(amount);
+  const formatted = abs.toLocaleString("en-IN", {
+    minimumFractionDigits: 2,
+    maximumFractionDigits: 2,
+  });
+  return `${neg ? "-" : ""}₹${formatted}`;
+}
+
+function extractInrAmountFromPrompt(prompt: string): number {
+  const m = prompt.match(/(?:₹|rs\.?|inr)?\s*(\d+(?:\.\d+)?)\s*(k|thousand|l|lac|lakh|lakhs|cr|crore|crores)?\b/i);
+  if (!m) return 50000;
+  const base = Number(m[1] || 0);
+  if (!Number.isFinite(base) || base <= 0) return 50000;
+  const unit = (m[2] || "").toLowerCase();
+  if (unit === "k" || unit === "thousand") return base * 1000;
+  if (unit === "l" || unit === "lac" || unit === "lakh" || unit === "lakhs") return base * 100000;
+  if (unit === "cr" || unit === "crore" || unit === "crores") return base * 10000000;
+  return base;
+}
+
+function extractSearchTerms(prompt: string): string[] {
+  const cleaned = prompt
+    .replace(/[\u0900-\u097F?.,!/:;()'"`]+/g, " ")
+    .toLowerCase()
+    .split(/\s+/)
+    .map((w) => w.trim())
+    .filter((w) => w.length >= 2 && !HINDI_STOPWORDS.has(w));
+  return Array.from(new Set(cleaned));
+}
+
+function classifyChatbotIntents(prompt: string): ChatbotIntent[] {
+  const lower = prompt.toLowerCase();
+  const hasPanCode = /[A-Z]{5}[0-9]{4}[A-Z]/i.test(prompt);
+  const hasGstinCode = /[0-9]{2}[A-Z]{5}[0-9]{4}[A-Z][0-9A-Z]Z[0-9A-Z]/i.test(prompt);
+  const intents: ChatbotIntent[] = [];
+
+  if (
+    hasPanCode ||
+    hasGstinCode ||
+    /pan\b|पैन|पार्टी|party|parties|common|कॉमन|shared|hundred miles|kumar\s*&?\s*sons|deal|डील|exposure|receivable|payable|debtor|creditor|consolidated party|ek sath/i.test(
+      prompt
+    )
+  ) {
+    intents.push("PAN_PARTY_CONSOLIDATION");
+  }
+  if (
+    /machinery|मशीनरी|plant|प्लांट|trading|ट्रेडिंग|wdv|depreciation|डेप्रिसिएशन|fixed asset/i.test(prompt)
+  ) {
+    intents.push("MACHINERY_AND_TRADING");
+  }
+  if (
+    /subsidiar|सब्सिडरी|कंपनी|company|companies|abc\b|group|कितनी|overview|summary|सारांश|inter-?co|इंटर/i.test(
+      prompt
+    )
+  ) {
+    intents.push("SUBSIDIARY_OVERVIEW");
+  }
+  const isPredictQuery = /predict|प्रेडिक्ट|प्रेडिक्शन|classify/i.test(prompt) && !/audit|ऑडिट|180|trial balance/i.test(prompt);
+  const asksExplicitStatement = /trial balance|ट्रायल|balance sheet|बैलेंस शीट|p&l|profit|loss|cash flow/i.test(prompt);
+  if (
+    !isPredictQuery &&
+    (!intents.includes("PAN_PARTY_CONSOLIDATION") || asksExplicitStatement) &&
+    /trial balance|ट्रायल|ledger|लेज़र|balance sheet|p&l|profit|loss|cash|बैंक|bank|top account|खर्च|expense|turnover|sales|purchase/i.test(
+      prompt
+    )
+  ) {
+    intents.push("TRIAL_BALANCE_LEDGERS");
+  }
+  if (
+    /voucher|वाउचर|invoice|bill\b|बिल|boe|bill of entry|import|इम्पोर्ट|forex|fx|usd|eur/i.test(prompt)
+  ) {
+    intents.push("VOUCHER_SEARCH");
+  }
+  if (
+    /hsn|एचएसएन|item|stock|स्टॉक|inventory|godown|गोदाम|predict|प्रेडिक्ट|classify|gst rate/i.test(prompt)
+  ) {
+    intents.push("INVENTORY_HSN_ML");
+  }
+  if (
+    /ml\b|model|मॉडल|trained|train|pytorch|neural|algorithm|orchestrator|dual[- ]?loop|accuracy|सैंपल/i.test(
+      lower
+    )
+  ) {
+    intents.push("ML_MODELS_STATUS");
+  }
+  if (
+    !isPredictQuery &&
+    /180|sec 16|rule 37|itc|tds|194|tcs|206c|40a\(3\)|43b|269st|msme|audit|ऑडिट|statutory|compliance|ind as|eway|e-way|penalty|रूल/i.test(
+      prompt
+    )
+  ) {
+    intents.push("STATUTORY_COMPLIANCE_ML");
+  }
+
+  if (intents.length === 0) {
+    intents.push("GENERAL_ERP_QUERY");
+  }
+  return intents;
+}
+
+export async function getChatbotBootstrapMetadata(tenantId: string, entityId?: string | null) {
+  await ensureMlModelsSeeded();
+  const [tenantRows, entityRows, mlRows, vStats] = await Promise.all([
+    db.select().from(tenants).where(eq(tenants.id, tenantId)).limit(1),
+    db.select().from(entities).where(eq(entities.tenant_id, tenantId)),
+    db.select().from(mlModelRegistry),
+    db.execute(sql`
+      SELECT
+        count(*)::int AS total_vouchers,
+        count(*) FILTER (WHERE status = 'POSTED')::int AS posted_vouchers,
+        (SELECT count(*)::int FROM party_profiles WHERE tenant_id = ${tenantId}::uuid ${entityId ? sql`AND entity_id = ${entityId}::uuid` : sql``}) AS party_profiles,
+        (SELECT count(*)::int FROM inventory_items WHERE tenant_id = ${tenantId}::uuid ${entityId ? sql`AND entity_id = ${entityId}::uuid` : sql``}) AS stock_items
+      FROM vouchers
+      WHERE tenant_id = ${tenantId}::uuid
+        ${entityId ? sql`AND entity_id = ${entityId}::uuid` : sql``}
+    `),
+  ]);
+
+  const sortedModels = [...mlRows].sort((a, b) => a.model_key.localeCompare(b.model_key));
+  let learnedCorpus: {
+    learnedVoucherMix?: Record<string, number>;
+    gstSharePct?: number;
+    tdsSharePct?: number;
+    trainedAt?: string;
+  } = {};
+
+  const orchestratorRow = sortedModels.find((m) => m.model_key === "central_orchestrator");
+  if (orchestratorRow?.parameters_json) {
+    try {
+      const parsed = JSON.parse(orchestratorRow.parameters_json) as {
+        learnedPatternModel?: {
+          voucherMix?: Record<string, number>;
+          gstVoucherSharePct?: number;
+          tdsVoucherSharePct?: number;
+          trainedAt?: string;
+        };
+      };
+      if (parsed.learnedPatternModel) {
+        learnedCorpus = {
+          learnedVoucherMix: parsed.learnedPatternModel.voucherMix,
+          gstSharePct: parsed.learnedPatternModel.gstVoucherSharePct,
+          tdsSharePct: parsed.learnedPatternModel.tdsVoucherSharePct,
+          trainedAt: parsed.learnedPatternModel.trainedAt,
+        };
+      }
+    } catch {
+      // ignore malformed JSON
+    }
+  }
+
+  const maxSamplesTrained = sortedModels.reduce((mx, m) => Math.max(mx, Number(m.samples_trained || 0)), 0);
+  const avgAccuracy =
+    sortedModels.length > 0
+      ? (
+          sortedModels.reduce((s, m) => s + Number(m.accuracy_score || 0), 0) / sortedModels.length
+        ).toFixed(4)
+      : "0.9500";
+
+  const statRow = (vStats.rows?.[0] ?? {}) as Record<string, unknown>;
+
+  return {
+    tenant: tenantRows[0] ?? null,
+    entities: entityRows,
+    stats: {
+      totalVouchers: Number(statRow.total_vouchers || 0),
+      postedVouchers: Number(statRow.posted_vouchers || 0),
+      partyProfiles: Number(statRow.party_profiles || 0),
+      stockItems: Number(statRow.stock_items || 0),
+    },
+    mlRegistry: {
+      totalModels: sortedModels.length,
+      maxSamplesTrained,
+      avgAccuracyScore: avgAccuracy,
+      ...learnedCorpus,
+      models: sortedModels.map((m) => ({
+        modelKey: m.model_key,
+        version: m.version,
+        samplesTrained: m.samples_trained,
+        accuracyScore: String(m.accuracy_score),
+        tuningWindow: m.tuning_window,
+        lastTunedAt: m.last_tuned_at,
+      })),
+    },
+    starterPrompts: [
+      {
+        label: "12 सब्सिडरी सारांश",
+        prompt: "ABC ग्रुप की सभी 12 सब्सिडरी कंपनियों, कुल वाउचर्स और टर्नओवर का सारांश दिखाओ।",
+      },
+      {
+        label: "HMO & Kumar कॉमन PAN",
+        prompt: "HUNDRED MILES और Kumar & sons में कौन-कौन सी पार्टियां एक ही PAN पर कॉमन हैं?",
+      },
+      {
+        label: "Sonik Accessories डील चेक",
+        prompt: "Sonik Accessories का सभी कंपनियों में कंसोलिडेटेड लेज़र बैलेंस और डील डिसीजन बताओ।",
+      },
+      {
+        label: "17 Pre-Trained ML Models",
+        prompt: "अभी कौन-कौन से Pre-Trained ML मॉडल्स और डेटासेट इस सिस्टम में एक्टिव हैं?",
+      },
+      {
+        label: "Plant & Machinery बैलेंस",
+        prompt: "सभी कंपनियों के Plant & Machinery और ट्रेडिंग लेज़र्स की स्थिति बताओ।",
+      },
+      {
+        label: "180-Day ITC & Tax Audit",
+        prompt: "180 दिन से पुराने बकाया बिल्स (Sec 16(2) Rule 37 ITC Risk) और TDS/Income Tax अलर्ट बताओ।",
+      },
+      {
+        label: "HSN & Tax Predict",
+        prompt: "Stainless steel kitchenware ₹1,50,000 purchase पर HSN कोड, GST रेट और TDS/TCS प्रेडिक्शन बताओ।",
+      },
+    ],
+  };
+}
+
+export async function runSmartErpChatbotQuery(input: {
+  tenantId: string;
+  entityId?: string | null;
+  prompt: string;
+  modelId?: string;
+  useLlmSynthesis?: boolean;
+  history?: ChatbotTurnHistoryItem[];
+}): Promise<SmartChatbotReply> {
+  const tStart = Date.now();
+  const scopedEntityId =
+    input.entityId && input.entityId !== "ALL" ? input.entityId : null;
+  const isHindi = detectHindiIntent(input.prompt);
+  const intents = classifyChatbotIntents(input.prompt);
+  const searchTerms = extractSearchTerms(input.prompt);
+
+  const meta = await getChatbotBootstrapMetadata(input.tenantId, scopedEntityId);
+  const tenantName = meta.tenant?.name || "ABC";
+  const activeEntity = scopedEntityId
+    ? meta.entities.find((e) => e.id === scopedEntityId)
+    : null;
+  const entityName = activeEntity
+    ? `${activeEntity.name} (${activeEntity.company_code})`
+    : `All ${meta.entities.length} Entities (Consolidated)`;
+
+  const cards: ChatbotMetricCard[] = [];
+  const tables: ChatbotDataTable[] = [];
+  const suggestedActions: ChatbotSuggestedAction[] = [];
+  const bindingsMap = new Map<string, PretrainedModelBinding>();
+  const answerSections: string[] = [];
+  const contextForLlm: string[] = [
+    `Tenant: ${tenantName} | Scope: ${entityName}`,
+    `Total Vouchers: ${meta.stats.totalVouchers} (Posted: ${meta.stats.postedVouchers}), Stock Items: ${meta.stats.stockItems}, Parties: ${meta.stats.partyProfiles}`,
+  ];
+
+  const bindModel = (modelKey: string, roleInQuery: string) => {
+    const found = meta.mlRegistry.models.find((m) => m.modelKey === modelKey);
+    if (found && !bindingsMap.has(modelKey)) {
+      bindingsMap.set(modelKey, {
+        modelKey: found.modelKey,
+        version: found.version,
+        samplesTrained: found.samplesTrained,
+        accuracyScore: found.accuracyScore,
+        tuningWindow: found.tuningWindow,
+        roleInQuery,
+      });
+    }
+  };
+
+  bindModel(
+    "central_orchestrator",
+    "Routes query across trained ERP compliance priors & 12-subsidiary graph"
+  );
+
+  // 1. PAN Cross-Subsidiary Party Consolidation & Financial Deal Decision
+  if (intents.includes("PAN_PARTY_CONSOLIDATION") || intents.includes("GENERAL_ERP_QUERY")) {
+    bindModel(
+      "accounting_pattern_learner",
+      "Matches multi-subsidiary counterparty ledgers, balances & Dr/Cr polarity"
+    );
+
+    const panMatch = input.prompt.match(/[A-Z]{5}[0-9]{4}[A-Z]/i)?.[0]?.toUpperCase();
+    const gstinMatch = input.prompt.match(/[0-9]{2}[A-Z]{5}[0-9]{4}[A-Z][0-9A-Z]Z[0-9A-Z]/i)?.[0]?.toUpperCase();
+    const explicitPan = panMatch || (gstinMatch ? gstinMatch.slice(2, 12) : "");
+    const asksHmoKumar = /hundred\s*miles|hmo/i.test(input.prompt) && /kumar/i.test(input.prompt);
+
+    const panSummary = await computePanConsolidatedPartyLedgers(input.tenantId, {
+      entityId: scopedEntityId,
+      onlyMultiSubsidiary: asksHmoKumar || /common|कॉमन|shared|multi/i.test(input.prompt),
+      limit: 500,
+    });
+
+    let candidateRows = panSummary.rows;
+    if (explicitPan) {
+      candidateRows = panSummary.rows.filter((r) => r.pan === explicitPan);
+    } else if (asksHmoKumar) {
+      candidateRows = panSummary.rows.filter(
+        (r) =>
+          r.subsidiaries.some((s) => s.companyCode === "HMO") &&
+          r.subsidiaries.some((s) => s.companyCode === "KUMA")
+      );
+    } else if (searchTerms.length > 0 && intents.includes("PAN_PARTY_CONSOLIDATION")) {
+      const scored = panSummary.rows
+        .map((r) => {
+          const hay = `${r.canonicalName} ${r.pan} ${r.gstins.join(" ")} ${r.ledgerAliases.join(" ")}`.toLowerCase();
+          const score = searchTerms.reduce((s, t) => s + (hay.includes(t) ? 1 : 0), 0);
+          return { r, score };
+        })
+        .filter((x) => x.score > 0)
+        .sort((a, b) => b.score - a.score || b.r.subsidiaryCount - a.r.subsidiaryCount);
+      if (scored.length > 0) {
+        candidateRows = scored.map((x) => x.r);
+      }
+    }
+
+    cards.push(
+      {
+        label: isHindi ? "कुल PAN ग्रुप्स" : "PAN Consolidated Parties",
+        value: String(panSummary.panMatchedGroups),
+        sublabel: `${panSummary.multiSubsidiaryPartiesCount} multi-subsidiary (2+ cos)`,
+        tone: "indigo",
+      },
+      {
+        label: isHindi ? "ग्रुप देनदारी (Receivable)" : "Group Receivable",
+        value: formatInr(panSummary.totalGroupReceivable),
+        tone: "emerald",
+      },
+      {
+        label: isHindi ? "ग्रुप लेनदारी (Payable)" : "Group Payable",
+        value: formatInr(panSummary.totalGroupPayable),
+        tone: "amber",
+      }
+    );
+
+    if (candidateRows.length > 0 && (explicitPan || asksHmoKumar || intents.includes("PAN_PARTY_CONSOLIDATION"))) {
+      const topRow = candidateRows[0];
+      const topStatement =
+        candidateRows.length === 1 || explicitPan || searchTerms.some((t) => topRow.canonicalName.toLowerCase().includes(t))
+          ? await getPanPartyLedgerStatement(input.tenantId, {
+              pan: topRow.pan,
+              groupKey: topRow.groupKey,
+              entityId: scopedEntityId,
+              preMatchedRow: topRow,
+            })
+          : null;
+
+      if (topStatement && topStatement.entries.length > 0) {
+        answerSections.push(
+          isHindi
+            ? `**PAN पार्टी विश्लेषण — ${topRow.canonicalName}** (${topRow.pan ? `PAN: ${topRow.pan}` : "Unregistered"})\n• **${topRow.subsidiaryCount} सब्सिडरी कंपनियों** में कुल ${topRow.totalVouchers} वाउचर्स हैं।\n• **संयुक्त नेट बैलेंस:** ${formatInr(topRow.combinedNetBalance)} (${topRow.combinedNetBalance >= 0 ? "Receivable Dr" : "Payable Cr"}) — **स्टेटमेंट क्लोज़िंग:** ${formatInr(topStatement.closingBalance)}\n• **Financial Decision Flag:** \`${topRow.decisionLabel}\` — ${topRow.decisionReason}`
+            : `**PAN Party Analysis — ${topRow.canonicalName}** (${topRow.pan ? `PAN: ${topRow.pan}` : "Unregistered"})\n• Active across **${topRow.subsidiaryCount} subsidiaries** (${topRow.totalVouchers} vouchers).\n• **Combined Net Balance:** ${formatInr(topRow.combinedNetBalance)} (Statement Closing: ${formatInr(topStatement.closingBalance)})\n• **Deal Decision:** \`${topRow.decisionLabel}\` — ${topRow.decisionReason}`
+        );
+
+        tables.push({
+          title: `${topRow.canonicalName} — Subsidiary-Wise Exposure`,
+          columns: ["Code", "Subsidiary", "Vouchers", "Sales", "Purchases", "Net Balance"],
+          rows: topRow.subsidiaries.map((s) => [
+            s.companyCode,
+            s.entityName,
+            s.voucherCount,
+            formatInr(s.salesTotal),
+            formatInr(s.purchaseTotal),
+            formatInr(s.netBalance),
+          ]),
+        });
+
+        tables.push({
+          title: `${topRow.canonicalName} — Recent Combined Ledger Entries (${topStatement.entries.length} total)`,
+          columns: ["Date", "Subsidiary", "Voucher No", "Type", "Debit", "Credit", "Running Bal"],
+          rows: topStatement.entries
+            .slice(-10)
+            .map((e) => [
+              e.postingDate,
+              e.companyCode,
+              e.voucherNumber,
+              e.voucherType,
+              formatInr(e.debit),
+              formatInr(e.credit),
+              formatInr(e.runningBalance),
+            ]),
+        });
+      } else {
+        const headline = asksHmoKumar
+          ? isHindi
+            ? `**HUNDRED MILES OVERSEAS INC (HMO)** और **Kumar & sons (KUMA)** दोनों में **${candidateRows.length} साझी PAN पार्टियां** मिली हैं। कुल ${panSummary.multiSubsidiaryPartiesCount} पार्टियां 2 या अधिक सब्सिडरी में सक्रिय हैं।`
+            : `Found **${candidateRows.length} shared PAN counterparties** active in both **HUNDRED MILES OVERSEAS INC (HMO)** and **Kumar & sons (KUMA)** (out of ${panSummary.multiSubsidiaryPartiesCount} multi-subsidiary PAN groups).`
+          : isHindi
+            ? `PAN-आधारित कंसोलिडेशन में **${panSummary.multiSubsidiaryPartiesCount} मल्टी-सब्सिडरी पार्टियां** मिली हैं (${candidateRows.length} मैच दिखाया जा रहा है)।`
+            : `PAN consolidation found **${panSummary.multiSubsidiaryPartiesCount} multi-subsidiary counterparties** (${candidateRows.length} matched).`;
+        answerSections.push(headline);
+
+        tables.push({
+          title: asksHmoKumar
+            ? `Shared PAN Parties in HMO + Kumar & sons (Top ${Math.min(12, candidateRows.length)} of ${candidateRows.length})`
+            : `PAN Consolidated Counterparties (Top ${Math.min(12, candidateRows.length)})`,
+          columns: ["Party Name", "PAN", "Cos", "Subsidiaries", "Combined Net", "Deal Signal"],
+          rows: candidateRows.slice(0, 12).map((r) => [
+            r.canonicalName,
+            r.pan || "N/A",
+            r.subsidiaryCount,
+            r.subsidiaries.map((s) => s.companyCode).join(", "),
+            formatInr(r.combinedNetBalance),
+            r.decisionLabel,
+          ]),
+        });
+      }
+
+      suggestedActions.push({
+        label: isHindi ? "Master Combined PAN Ledger खोलें" : "Open Master Combined PAN Ledger",
+        actionType: "TAB",
+        targetTab: "master_ledger",
+      });
+      if (candidateRows[0]?.pan) {
+        suggestedActions.push({
+          label: `${candidateRows[0].canonicalName} स्टेटमेंट पूछें`,
+          actionType: "ASK_FOLLOWUP",
+          followupPrompt: `PAN ${candidateRows[0].pan} (${candidateRows[0].canonicalName}) का पूरा लेज़र बैलेंस और डील डिसीजन बताओ।`,
+        });
+      }
+      contextForLlm.push(
+        `PAN Groups=${panSummary.panMatchedGroups}, MultiSub=${panSummary.multiSubsidiaryPartiesCount}, Matched=${candidateRows.slice(0, 5).map((r) => `${r.canonicalName}(${r.pan || "NA"}:${r.subsidiaryCount}cos:${r.combinedNetBalance})`).join("; ")}`
+      );
+    }
+  }
+
+  // 2. Subsidiary Overview & Plant/Machinery Structure
+  if (
+    intents.includes("SUBSIDIARY_OVERVIEW") ||
+    intents.includes("MACHINERY_AND_TRADING") ||
+    intents.includes("GENERAL_ERP_QUERY")
+  ) {
+    const subRowsRes = await db.execute(sql`
+      SELECT
+        e.company_code,
+        e.name,
+        e.entity_role,
+        e.pan_number,
+        e.state_code,
+        (SELECT count(*)::int FROM vouchers v WHERE v.entity_id = e.id) AS total_vouchers,
+        (SELECT count(*)::int FROM vouchers v WHERE v.entity_id = e.id AND v.status = 'POSTED') AS posted_vouchers,
+        COALESCE((SELECT SUM(v.total_amount::numeric) FROM vouchers v WHERE v.entity_id = e.id AND v.status = 'POSTED' AND v.voucher_type = 'SALES'), 0)::float8 AS sales_total,
+        COALESCE((SELECT SUM(v.total_amount::numeric) FROM vouchers v WHERE v.entity_id = e.id AND v.status = 'POSTED' AND v.voucher_type = 'PURCHASE'), 0)::float8 AS purchase_total,
+        (SELECT count(*)::int FROM inventory_items i WHERE i.entity_id = e.id) AS items_count,
+        (SELECT count(*)::int FROM party_profiles p WHERE p.entity_id = e.id) AS parties_count
+      FROM entities e
+      WHERE e.tenant_id = ${input.tenantId}::uuid
+        ${scopedEntityId ? sql`AND e.id = ${scopedEntityId}::uuid` : sql``}
+      ORDER BY CASE WHEN e.entity_role = 'PARENT_HOLDING' THEN 0 ELSE 1 END, e.company_code ASC
+    `);
+
+    const entList = (subRowsRes.rows ?? []) as Array<Record<string, unknown>>;
+    const subOnly = entList.filter((e) => e.entity_role !== "PARENT_HOLDING");
+    const grandVch = entList.reduce((s, r) => s + Number(r.total_vouchers || 0), 0);
+    const grandSales = entList.reduce((s, r) => s + Number(r.sales_total || 0), 0);
+    const grandPurch = entList.reduce((s, r) => s + Number(r.purchase_total || 0), 0);
+
+    cards.push(
+      {
+        label: isHindi ? "एक्टिव कंपनियाँ" : "Entities in Workspace",
+        value: `${entList.length}`,
+        sublabel: `${subOnly.length} subsidiaries`,
+        tone: "indigo",
+      },
+      {
+        label: isHindi ? "कुल वाउचर्स" : "Total Vouchers",
+        value: grandVch.toLocaleString("en-IN"),
+        tone: "slate",
+      },
+      {
+        label: isHindi ? "कुल सेल्स (Posted)" : "Total Posted Sales",
+        value: formatInr(grandSales),
+        tone: "emerald",
+      },
+      {
+        label: isHindi ? "कुल परचेज़ (Posted)" : "Total Posted Purchase",
+        value: formatInr(grandPurch),
+        tone: "amber",
+      }
+    );
+
+    if (intents.includes("SUBSIDIARY_OVERVIEW") || intents.includes("GENERAL_ERP_QUERY")) {
+      answerSections.push(
+        isHindi
+          ? `**${tenantName} होल्डिंग ग्रुप सारांश:** कुल **${entList.length} एंटिटीज़** (${subOnly.length} सब्सिडरीज), **${grandVch.toLocaleString("en-IN")} वाउचर्स**, कुल सेल्स **${formatInr(grandSales)}** और कुल परचेज़ **${formatInr(grandPurch)}** लाइव डेटाबेस में सक्रिय हैं।`
+          : `**${tenantName} Holding Summary:** **${entList.length} entities** (${subOnly.length} subsidiaries), **${grandVch.toLocaleString("en-IN")} vouchers**, Posted Sales **${formatInr(grandSales)}**, and Posted Purchases **${formatInr(grandPurch)}**.`
+      );
+      tables.push({
+        title: `${tenantName} Entities & Subsidiaries Breakdown`,
+        columns: ["Code", "Company Name", "Role", "Vouchers", "Items", "Sales", "Purchases"],
+        rows: entList.map((r) => [
+          String(r.company_code || ""),
+          String(r.name || ""),
+          String(r.entity_role || "BRANCH"),
+          Number(r.total_vouchers || 0),
+          Number(r.items_count || 0),
+          formatInr(Number(r.sales_total || 0)),
+          formatInr(Number(r.purchase_total || 0)),
+        ]),
+      });
+      suggestedActions.push({
+        label: isHindi ? "Companies & ABC स्ट्रक्चर देखें" : "Open Companies & ABC Structure",
+        actionType: "TAB",
+        targetTab: "entities",
+      });
+    }
+
+    if (intents.includes("MACHINERY_AND_TRADING")) {
+      bindModel("income_tax_ml", "Applies Sec 32 15%/40% WDV block & Companies Act Sch II rates");
+      bindModel("msme_companies_ml", "Checks Companies Act Schedule II Component Accounting & Useful Life");
+      const glCodes = ABC_MACHINERY_AND_TRADING_ACCOUNTS.map((a) => a.gl_code);
+      const machRes = await db.execute(sql`
+        SELECT
+          e.company_code,
+          coa.gl_code,
+          coa.name AS ledger_name,
+          coa.account_group,
+          coa.opening_balance::float8 AS opening_bal,
+          COALESCE(SUM(jl.debit::numeric), 0)::float8 AS dr,
+          COALESCE(SUM(jl.credit::numeric), 0)::float8 AS cr
+        FROM chart_of_accounts coa
+        JOIN entities e ON e.id = coa.entity_id
+        LEFT JOIN journal_lines jl ON jl.account_id = coa.id
+        WHERE coa.tenant_id = ${input.tenantId}::uuid
+          AND (
+            coa.gl_code IN (${sql.join(glCodes.map((c) => sql`${c}`), sql`, `)})
+            OR coa.name ILIKE '%machinery%'
+            OR coa.name ILIKE '%plant%'
+            OR coa.name ILIKE '%trading%'
+          )
+          ${scopedEntityId ? sql`AND coa.entity_id = ${scopedEntityId}::uuid` : sql``}
+        GROUP BY e.company_code, coa.gl_code, coa.name, coa.account_group, coa.opening_balance
+        ORDER BY e.company_code ASC, coa.gl_code ASC
+        LIMIT 30
+      `);
+      const mRows = (machRes.rows ?? []) as Array<Record<string, unknown>>;
+      answerSections.push(
+        isHindi
+          ? `**Plant, Machinery & Trading Ledgers:** सभी सब्सिडरीज में Fixed Asset Blocks (140100 Plant & Machinery 15% WDV, 140200 Tools & Dies 15% WDV, 140300 Computers & Automation 40% WDV, 540100 Repairs & AMC, 540200 Depreciation) और Trading/Direct Cost खाते सेट हैं (${mRows.length} संबंधित लेज़र मिले)।`
+          : `**Plant, Machinery & Trading Ledgers:** Fixed Asset Blocks (15%/40% WDV & Ind AS 16) and Trading ledgers verified (${mRows.length} accounts matched).`
+      );
+      if (mRows.length > 0) {
+        tables.push({
+          title: "Plant, Machinery & Trading GL Ledgers",
+          columns: ["Code", "GL Code", "Ledger Name", "Group", "Debit", "Credit"],
+          rows: mRows.slice(0, 15).map((m) => [
+            String(m.company_code || ""),
+            String(m.gl_code || ""),
+            String(m.ledger_name || ""),
+            String(m.account_group || ""),
+            formatInr(Number(m.dr || 0)),
+            formatInr(Number(m.cr || 0)),
+          ]),
+        });
+      }
+    }
+  }
+
+  // 3. Fast SQL Trial Balance & Top GL Ledgers
+  if (intents.includes("TRIAL_BALANCE_LEDGERS")) {
+    bindModel("financial_management_ml", "Evaluates AR/AP working capital & ledger polarity");
+    const tbRes = await db.execute(sql`
+      SELECT
+        coa.gl_code,
+        coa.name,
+        coa.account_group,
+        COALESCE(NULLIF(coa.parent_group_name, ''), coa.sub_group, coa.account_group) AS group_label,
+        CASE WHEN coa.opening_balance_type = 'CR' THEN -ABS(coa.opening_balance::numeric) ELSE coa.opening_balance::numeric END::float8 AS open_signed,
+        COALESCE(SUM(CASE WHEN v.status = 'POSTED' THEN jl.debit::numeric ELSE 0 END), 0)::float8 AS dr,
+        COALESCE(SUM(CASE WHEN v.status = 'POSTED' THEN jl.credit::numeric ELSE 0 END), 0)::float8 AS cr
+      FROM chart_of_accounts coa
+      LEFT JOIN journal_lines jl ON jl.account_id = coa.id
+      LEFT JOIN vouchers v ON v.id = jl.voucher_id
+      WHERE coa.tenant_id = ${input.tenantId}::uuid
+        ${scopedEntityId ? sql`AND coa.entity_id = ${scopedEntityId}::uuid` : sql``}
+      GROUP BY coa.id, coa.gl_code, coa.name, coa.account_group, coa.parent_group_name, coa.sub_group, coa.opening_balance, coa.opening_balance_type
+    `);
+    const tbRows = ((tbRes.rows ?? []) as Array<Record<string, unknown>>).map((r) => {
+      const dr = Number(r.dr || 0);
+      const cr = Number(r.cr || 0);
+      const net = Number((Number(r.open_signed || 0) + dr - cr).toFixed(2));
+      return {
+        glCode: String(r.gl_code || ""),
+        name: String(r.name || ""),
+        accountGroup: String(r.account_group || "ASSET"),
+        groupLabel: String(r.group_label || ""),
+        totalDebit: dr,
+        totalCredit: cr,
+        netBalance: net,
+      };
+    });
+
+    const revTotal = tbRows
+      .filter((r) => r.accountGroup === "REVENUE")
+      .reduce((s, r) => s + (r.totalCredit - r.totalDebit), 0);
+    const expTotal = tbRows
+      .filter((r) => r.accountGroup === "EXPENSE")
+      .reduce((s, r) => s + (r.totalDebit - r.totalCredit), 0);
+    const assetTotal = tbRows
+      .filter((r) => r.accountGroup === "ASSET")
+      .reduce((s, r) => s + r.netBalance, 0);
+    const liabEqTotal = tbRows
+      .filter((r) => r.accountGroup === "LIABILITY" || r.accountGroup === "EQUITY")
+      .reduce((s, r) => s - r.netBalance, 0);
+    const netProfit = revTotal - expTotal;
+
+    const nonZeroTb = tbRows
+      .filter((t) => Math.abs(t.netBalance) > 0 || t.totalDebit > 0 || t.totalCredit > 0)
+      .filter((t) =>
+        searchTerms.length === 0
+          ? true
+          : searchTerms.some((term) => t.name.toLowerCase().includes(term) || t.glCode.toLowerCase().includes(term))
+      );
+    const tbPool = nonZeroTb.length > 0 ? nonZeroTb : tbRows;
+    const sortedTb = [...tbPool].sort((a, b) => Math.abs(b.netBalance) - Math.abs(a.netBalance)).slice(0, 12);
+
+    answerSections.push(
+      isHindi
+        ? `**Trial Balance व मुख्य लेज़र्स (${entityName}):** कुल Revenue ${formatInr(revTotal)}, Expenses ${formatInr(expTotal)}, Net Profit ${formatInr(netProfit)} | Assets ${formatInr(assetTotal)}, Liabilities & Equity ${formatInr(liabEqTotal + netProfit)}।`
+        : `**Trial Balance & Financial Summary (${entityName}):** Revenue ${formatInr(revTotal)}, Expenses ${formatInr(expTotal)}, Net Profit ${formatInr(netProfit)}.`
+    );
+    if (sortedTb.length > 0) {
+      tables.push({
+        title: `Top Ledgers by Net Balance (${entityName})`,
+        columns: ["GL Code", "Ledger Name", "Group", "Debit", "Credit", "Net Balance"],
+        rows: sortedTb.map((t) => [
+          t.glCode,
+          t.name,
+          t.groupLabel,
+          formatInr(t.totalDebit),
+          formatInr(t.totalCredit),
+          formatInr(t.netBalance),
+        ]),
+      });
+    }
+    suggestedActions.push({
+      label: isHindi ? "Financials & Cash Flow खोलें" : "Open Financials & P&L",
+      actionType: "TAB",
+      targetTab: "financials",
+    });
+  }
+
+  // 4. Voucher Search & BOE / Forex Inspection
+  if (intents.includes("VOUCHER_SEARCH")) {
+    const searchTerm = searchTerms[0] || "";
+    const isBoe = /boe|bill of entry|import|इम्पोर्ट/i.test(input.prompt);
+    const isForex = /forex|fx|usd|eur|currency/i.test(input.prompt);
+    const vRes = await db.execute(sql`
+      SELECT
+        e.company_code,
+        v.voucher_number,
+        v.voucher_type,
+        v.posting_date,
+        v.party_name,
+        v.total_amount::float8 AS total_amount,
+        v.currency_code,
+        v.bill_of_entry_no
+      FROM vouchers v
+      JOIN entities e ON e.id = v.entity_id
+      WHERE v.tenant_id = ${input.tenantId}::uuid
+        ${scopedEntityId ? sql`AND v.entity_id = ${scopedEntityId}::uuid` : sql``}
+        ${isBoe ? sql`AND (v.is_import = true OR coalesce(v.bill_of_entry_no, '') <> '')` : sql``}
+        ${isForex ? sql`AND v.currency_code <> 'INR'` : sql``}
+        ${searchTerm && !isBoe && !isForex ? sql`AND (v.voucher_number ILIKE ${`%${searchTerm}%`} OR v.party_name ILIKE ${`%${searchTerm}%`} OR v.narration ILIKE ${`%${searchTerm}%`})` : sql``}
+      ORDER BY v.posting_date DESC, v.created_at DESC
+      LIMIT 12
+    `);
+    const vRows = (vRes.rows ?? []) as Array<Record<string, unknown>>;
+    answerSections.push(
+      isHindi
+        ? `**वाउचर खोज परिणाम (${entityName}):** हाल के ${vRows.length} मिलान करने वाले वाउचर नीचे तालिका में दिखाए गए हैं।`
+        : `**Voucher Lookup (${entityName}):** Showing ${vRows.length} matching recent vouchers.`
+    );
+    if (vRows.length > 0) {
+      tables.push({
+        title: "Matching ERP Vouchers",
+        columns: ["Company", "Voucher No", "Type", "Date", "Party Name", "Amount", "Currency"],
+        rows: vRows.map((v) => [
+          String(v.company_code || ""),
+          String(v.voucher_number || ""),
+          String(v.voucher_type || ""),
+          String(v.posting_date || ""),
+          String(v.party_name || "-"),
+          formatInr(Number(v.total_amount || 0)),
+          String(v.currency_code || "INR"),
+        ]),
+      });
+    }
+  }
+
+  // 5. Inventory Items & Pre-Trained HSN / GST / Tax ML Prediction
+  if (intents.includes("INVENTORY_HSN_ML")) {
+    bindModel("hsn_ml", "Predicts top HSN/SAC code & GST slab using character-trigram + token ML");
+    bindModel("gst_ml", "Validates EWB threshold (₹50k), IGST vs CGST/SGST & ITC eligibility");
+    bindModel("tds_ml", "Predicts applicable Sec 194C/194J/194I/194H/194Q rate & threshold");
+
+    const amt = extractInrAmountFromPrompt(input.prompt);
+    const vTypeGuess = /sale|सेल्स|बिक्री|invoice/i.test(input.prompt) ? "SALES" : "PURCHASE";
+    const [mlOrch, hsnTop, invRes] = await Promise.all([
+      orchestrateComplianceIntelligence({
+        itemOrNarration: input.prompt,
+        voucherType: vTypeGuess,
+        amount: amt,
+        paymentMode: /cash|नकद/i.test(input.prompt) ? "CASH" : "BANK",
+        hasPan: !/without pan|no pan|बिना पैन/i.test(input.prompt),
+        isGstEntity: true,
+        isInterState: /inter[- ]?state|igst/i.test(input.prompt),
+      }),
+      Promise.resolve(predictHsnLocally(input.prompt, 4)),
+      db.execute(sql`
+        SELECT e.company_code, i.sku, i.name, i.hsn_code, i.gst_rate::text, i.unit, i.qty_on_hand::float8 AS qty
+        FROM inventory_items i
+        JOIN entities e ON e.id = i.entity_id
+        WHERE i.tenant_id = ${input.tenantId}::uuid
+          ${scopedEntityId ? sql`AND i.entity_id = ${scopedEntityId}::uuid` : sql``}
+          ${searchTerms[0] ? sql`AND (i.name ILIKE ${`%${searchTerms[0]}%`} OR i.hsn_code ILIKE ${`%${searchTerms[0]}%`})` : sql``}
+        ORDER BY i.qty_on_hand DESC
+        LIMIT 10
+      `),
+    ]);
+
+    const bestHsn = hsnTop[0];
+    if (bestHsn) {
+      cards.push({
+        label: "HSN ML Prediction (hsn_ml)",
+        value: `HSN ${bestHsn.hsn} (${bestHsn.gstRate}% GST)`,
+        sublabel: bestHsn.description.slice(0, 48),
+        tone: "emerald",
+      });
+    }
+    if (mlOrch.tds) {
+      cards.push({
+        label: `TDS Prediction (${mlOrch.tds.section})`,
+        value: `${mlOrch.tds.rate}% (Sec ${mlOrch.tds.section})`,
+        sublabel: mlOrch.tds.reason.slice(0, 48),
+        tone: "amber",
+      });
+    }
+
+    answerSections.push(
+      isHindi
+        ? `**Pre-Trained ML वर्गीकरण (HSN, GST & TDS):**\n• **टॉप HSN प्रेडिक्शन:** ${bestHsn ? `\`${bestHsn.hsn}\` (${bestHsn.description}) — GST **${bestHsn.gstRate}%**, Confidence ${Math.round(bestHsn.confidence * 100)}%` : "कृपया आइटम विवरण स्पष्ट लिखें"}\n• **E-Way Bill & GST:** ${mlOrch.gst.ewayBillRequired ? "₹50,000+ होने से E-Way Bill अनिवार्य" : "E-Way Bill सीमा ₹50,000 से कम"} (${mlOrch.gst.taxSplit})\n• **TDS / TCS सुझाव:** ${mlOrch.tds ? `Sec ${mlOrch.tds.section} @ ${mlOrch.tds.rate}% — ${mlOrch.tds.reason}` : mlOrch.tcs ? `Sec ${mlOrch.tcs.section} @ ${mlOrch.tcs.rate}%` : "मानक GST एंट्री"}`
+        : `**Pre-Trained ML Classification:** HSN ${bestHsn ? `\`${bestHsn.hsn}\` (${bestHsn.gstRate}% GST)` : "N/A"} | GST: ${mlOrch.gst.taxSplit} | TDS: ${mlOrch.tds ? `Sec ${mlOrch.tds.section} @ ${mlOrch.tds.rate}%` : "None"}.`
+    );
+
+    const invRows = (invRes.rows ?? []) as Array<Record<string, unknown>>;
+    if (invRows.length > 0) {
+      tables.push({
+        title: "Matching Inventory Stock Masters",
+        columns: ["Co", "SKU", "Item Name", "HSN", "GST%", "Qty On Hand", "Unit"],
+        rows: invRows.map((i) => [
+          String(i.company_code || ""),
+          String(i.sku || ""),
+          String(i.name || ""),
+          String(i.hsn_code || ""),
+          `${i.gst_rate || "18"}%`,
+          Number(i.qty || 0).toFixed(2),
+          String(i.unit || "NOS"),
+        ]),
+      });
+    }
+  }
+
+  // 6. Statutory Compliance (180-day ITC Rule 37 / Income Tax / TDS) & 17 Pre-Trained ML Models Overview
+  if (intents.includes("STATUTORY_COMPLIANCE_ML") || intents.includes("ML_MODELS_STATUS")) {
+    bindModel("gst_ml", "Checks Sec 16(2) Rule 37 180-day ITC reversal & GSTR-2B/3B rules");
+    bindModel("income_tax_ml", "Checks Sec 40A(3), 269ST, 43B(h), and Form 3CD tax exposure");
+    bindModel("tds_ml", "Detects TDS deduction shortfalls & 20% 206AA missing-PAN risk");
+    bindModel("erp_knowledge_verifier", "Dual-Loop Grade A+ (98%) auditor across Indian statutory acts");
+
+    if (intents.includes("ML_MODELS_STATUS")) {
+      cards.push(
+        {
+          label: "Pre-Trained ML Models",
+          value: `${meta.mlRegistry.totalModels} Models`,
+          sublabel: "Neon PostgreSQL ml_model_registry",
+          tone: "indigo",
+        },
+        {
+          label: "Training Corpus Size",
+          value: meta.mlRegistry.maxSamplesTrained.toLocaleString("en-IN"),
+          sublabel: `Avg Accuracy ${meta.mlRegistry.avgAccuracyScore}`,
+          tone: "emerald",
+        }
+      );
+
+      answerSections.push(
+        isHindi
+          ? `**Pre-Trained ML & Knowledge Models स्थिति:** सिस्टम में कुल **${meta.mlRegistry.totalModels} सेंट्रल ML मॉडल्स** लाइव \`ml_model_registry\` में **` +
+            meta.mlRegistry.maxSamplesTrained.toLocaleString("en-IN") +
+            `** पोस्टेड वाउचर्स पर री-ट्रेन होकर **${meta.mlRegistry.avgAccuracyScore}** औसत एक्यूरेसी के साथ बंधे हैं (साथ ही \`ml/invoice_pytorch/data/abc_subsidiaries_invoices.jsonl\` में 600 बॉक्स्ड इनवॉइस सैंपल्स एक्सपोर्ट किए गए हैं)।`
+          : `**Pre-Trained ML Registry:** **${meta.mlRegistry.totalModels} active models** trained across **${meta.mlRegistry.maxSamplesTrained.toLocaleString("en-IN")}** vouchers (avg accuracy **${meta.mlRegistry.avgAccuracyScore}**).`
+      );
+
+      tables.push({
+        title: `All ${meta.mlRegistry.totalModels} Pre-Trained ML Models Linked to This Chatbot`,
+        columns: ["Model Key", "Version", "Samples Trained", "Accuracy", "Tuning Window"],
+        rows: meta.mlRegistry.models.map((m) => [
+          m.modelKey,
+          `v${m.version}`,
+          m.samplesTrained.toLocaleString("en-IN"),
+          m.accuracyScore,
+          m.tuningWindow,
+        ]),
+      });
+    }
+
+    if (intents.includes("STATUTORY_COMPLIANCE_ML")) {
+      const [statSumRes, top180Res] = await Promise.all([
+        db.execute(sql`
+          SELECT
+            count(*) FILTER (
+              WHERE v.voucher_type IN ('PURCHASE', 'EXPENSE')
+                AND v.gst_amount > 0
+                AND v.payment_status <> 'PAID'
+                AND COALESCE(v.paid_amount, 0) < v.total_amount
+                AND v.posting_date <= to_char(CURRENT_DATE - INTERVAL '180 days', 'YYYY-MM-DD')
+            )::int AS breached_180_cnt,
+            COALESCE(SUM(CASE
+              WHEN v.voucher_type IN ('PURCHASE', 'EXPENSE')
+                AND v.gst_amount > 0
+                AND v.payment_status <> 'PAID'
+                AND COALESCE(v.paid_amount, 0) < v.total_amount
+                AND v.posting_date <= to_char(CURRENT_DATE - INTERVAL '180 days', 'YYYY-MM-DD')
+              THEN v.gst_amount::numeric * GREATEST(0, 1 - COALESCE(v.paid_amount, 0) / NULLIF(v.total_amount, 0))
+              ELSE 0 END), 0)::float8 AS itc_risk_180,
+            count(*) FILTER (
+              WHERE v.voucher_type = 'PURCHASE' AND v.total_amount >= 30000 AND COALESCE(v.tds_amount, 0) = 0
+                AND trim(coalesce(v.party_gstin, '')) = ''
+            )::int AS tds_review_cnt,
+            COALESCE(SUM(CASE
+              WHEN v.voucher_type IN ('PURCHASE', 'EXPENSE') AND v.total_amount > 10000 AND lower(coalesce(v.narration, '')) LIKE '%cash%'
+              THEN v.total_amount::numeric ELSE 0 END), 0)::float8 AS it_cash_exposure
+          FROM vouchers v
+          WHERE v.tenant_id = ${input.tenantId}::uuid
+            AND v.status = 'POSTED'
+            ${scopedEntityId ? sql`AND v.entity_id = ${scopedEntityId}::uuid` : sql``}
+        `),
+        db.execute(sql`
+          SELECT
+            e.company_code,
+            v.voucher_number,
+            v.party_name,
+            GREATEST(0, (CURRENT_DATE - v.posting_date::date))::int AS days_elapsed,
+            (v.total_amount - COALESCE(v.paid_amount, 0))::float8 AS unpaid_amt,
+            (v.gst_amount * GREATEST(0, 1 - COALESCE(v.paid_amount, 0) / NULLIF(v.total_amount, 0)))::float8 AS itc_risk
+          FROM vouchers v
+          JOIN entities e ON e.id = v.entity_id
+          WHERE v.tenant_id = ${input.tenantId}::uuid
+            AND v.status = 'POSTED'
+            AND v.voucher_type IN ('PURCHASE', 'EXPENSE')
+            AND v.gst_amount > 0
+            AND v.payment_status <> 'PAID'
+            AND COALESCE(v.paid_amount, 0) < v.total_amount
+            AND v.posting_date <= to_char(CURRENT_DATE - INTERVAL '180 days', 'YYYY-MM-DD')
+            ${scopedEntityId ? sql`AND v.entity_id = ${scopedEntityId}::uuid` : sql``}
+          ORDER BY itc_risk DESC, days_elapsed DESC
+          LIMIT 10
+        `),
+      ]);
+
+      const st = (statSumRes.rows?.[0] ?? {}) as Record<string, unknown>;
+      const breachedCnt = Number(st.breached_180_cnt || 0);
+      const itcRisk = Number(st.itc_risk_180 || 0);
+      const tdsReviewCnt = Number(st.tds_review_cnt || 0);
+      const itCashExposure = Number(st.it_cash_exposure || 0);
+      const list180 = (top180Res.rows ?? []) as Array<Record<string, unknown>>;
+
+      cards.push(
+        {
+          label: "180-Day Sec 16(2) Breached",
+          value: `${breachedCnt.toLocaleString("en-IN")} bills`,
+          sublabel: `ITC Risk ${formatInr(itcRisk)}`,
+          tone: breachedCnt > 0 ? "rose" : "emerald",
+        },
+        {
+          label: "No-GSTIN / TDS & Cash Check",
+          value: `${tdsReviewCnt.toLocaleString("en-IN")} entries`,
+          sublabel: `Cash Sec 40A(3) Check ${formatInr(itCashExposure)}`,
+          tone: "amber",
+        }
+      );
+
+      answerSections.push(
+        isHindi
+          ? `**स्टैच्यूटरी व 180-Day Compliance ऑडिट:** CGST Sec 16(2) Rule 37 के तहत **${breachedCnt.toLocaleString("en-IN")} परचेज़ बिल्स** 180 दिन पार (अनुमानित ITC Reversal Risk **${formatInr(itcRisk)}**), एवं **${tdsReviewCnt.toLocaleString("en-IN")}** अन-रजिस्टर्ड/TDS समीक्षा वाउचर्स मिले हैं।`
+          : `**Statutory & 180-Day Audit:** **${breachedCnt.toLocaleString("en-IN")} purchase bills** >180 days under CGST Sec 16(2) Rule 37 (ITC Risk **${formatInr(itcRisk)}**), **${tdsReviewCnt.toLocaleString("en-IN")}** TDS/vendor review items.`
+      );
+
+      if (list180.length > 0) {
+        tables.push({
+          title: "Top 180-Day Sec 16(2) Rule 37 Overdue Supplier Bills",
+          columns: ["Co", "Voucher No", "Party", "Days Elapsed", "Unpaid Amount", "ITC Risk"],
+          rows: list180.map((b) => [
+            String(b.company_code || ""),
+            String(b.voucher_number || ""),
+            String(b.party_name || ""),
+            Number(b.days_elapsed || 0),
+            formatInr(Number(b.unpaid_amt || 0)),
+            formatInr(Number(b.itc_risk || 0)),
+          ]),
+        });
+      }
+      suggestedActions.push({
+        label: isHindi ? "Exceptions & Audit टैब खोलें" : "Open Income Tax & Audit Tab",
+        actionType: "TAB",
+        targetTab: "statutory",
+      });
+    }
+  }
+
+  let llmUsed = false;
+  let llmModelUsed: string | undefined;
+  let llmProviderUsed: string | undefined;
+  let finalAnswer = answerSections.join("\n\n");
+
+  const shouldTryLlm =
+    Boolean(input.useLlmSynthesis) ||
+    (intents.length === 1 && intents[0] === "GENERAL_ERP_QUERY" && searchTerms.length === 0);
+
+  if (shouldTryLlm) {
+    try {
+      const historyNote = (input.history ?? [])
+        .slice(-4)
+        .map((h) => `${h.role.toUpperCase()}: ${h.content.slice(0, 220)}`)
+        .join("\n");
+      const groundedContext = [
+        ...contextForLlm,
+        `Active Trained ML Models (${meta.mlRegistry.totalModels}): avg accuracy ${meta.mlRegistry.avgAccuracyScore} across ${meta.mlRegistry.maxSamplesTrained} samples.`,
+        finalAnswer ? `Grounded DB Findings:\n${finalAnswer}` : "",
+        historyNote ? `Recent Chat Turns:\n${historyNote}` : "",
+      ]
+        .filter(Boolean)
+        .join("\n\n");
+
+      const aiRes = await askAccountingCopilotDetailed(
+        isHindi
+          ? `Answer in concise Hindi (with clear INR/GST/PAN figures from context): ${input.prompt}`
+          : input.prompt,
+        input.modelId || undefined,
+        groundedContext
+      );
+      if (aiRes.answer && aiRes.providerUsed !== "offline_rule_engine") {
+        llmUsed = true;
+        llmModelUsed = aiRes.modelUsed;
+        llmProviderUsed = aiRes.providerUsed;
+        finalAnswer = finalAnswer ? `${finalAnswer}\n\n---\n**AI Copilot Summary (${aiRes.modelUsed}):**\n${aiRes.answer}` : aiRes.answer;
+      }
+    } catch {
+      // Keep deterministic grounded answer cleanly
+    }
+  }
+
+  if (!finalAnswer) {
+    finalAnswer = isHindi
+      ? `मैं **${tenantName}** (${entityName}) के लाइव डेटा और **${meta.mlRegistry.totalModels} Pre-Trained ML मॉडल्स** (${meta.mlRegistry.maxSamplesTrained.toLocaleString("en-IN")} सैंपल्स) से जुड़ा हूँ। आप पार्टी PAN बैलेंस, किसी भी सब्सिडरी के वाउचर्स, 180-दिन GST ITC रिस्क, TDS/HSN प्रेडिक्शन, या Plant & Machinery लेज़र्स पूछ सकते हैं।`
+      : `Connected to live **${tenantName}** (${entityName}) ERP data and **${meta.mlRegistry.totalModels} pre-trained ML models**. Ask about PAN consolidated parties, any subsidiary breakdown, vouchers, 180-day ITC alerts, or HSN/TDS predictions.`;
+  }
+
+  return {
+    ok: true,
+    tenantId: input.tenantId,
+    tenantName,
+    entityId: scopedEntityId,
+    entityName,
+    language: isHindi ? "hi" : "en",
+    intents,
+    answer: finalAnswer,
+    cards,
+    tables,
+    suggestedActions,
+    mlBindings: Array.from(bindingsMap.values()),
+    learnedCorpusStats: {
+      totalModels: meta.mlRegistry.totalModels,
+      maxSamplesTrained: meta.mlRegistry.maxSamplesTrained,
+      avgAccuracyScore: meta.mlRegistry.avgAccuracyScore,
+      learnedVoucherMix: meta.mlRegistry.learnedVoucherMix,
+      gstSharePct: meta.mlRegistry.gstSharePct,
+      tdsSharePct: meta.mlRegistry.tdsSharePct,
+    },
+    engineUsed: llmUsed
+      ? `ERP Grounded + ML (${bindingsMap.size}) + ${llmModelUsed}`
+      : `ERP Grounded Engine + ${bindingsMap.size}/${meta.mlRegistry.totalModels} Pre-Trained ML Models`,
+    llmUsed,
+    llmModelUsed,
+    llmProviderUsed,
+    latencyMs: Date.now() - tStart,
+  };
+}

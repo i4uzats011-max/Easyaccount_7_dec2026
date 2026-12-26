@@ -3,6 +3,7 @@ import { eq } from "drizzle-orm";
 import { db, entities, tdsChallans, tenants } from "@/db";
 import { ensureTenantAccess } from "@/lib/accounting";
 import { requireSessionUser } from "@/lib/auth/server";
+import { extractPanFromGstin } from "@/lib/gstin-utils";
 import { uploadSystemAsset } from "@/lib/storage";
 
 /**
@@ -33,7 +34,11 @@ export async function GET(request: Request) {
   ]);
 
   const primaryTan = entityRows.find((e) => e.tan_number)?.tan_number || "MUMF12345G";
-  const primaryPan = tenant?.pan || "AAACF1234F";
+  const primaryPan =
+    tenant?.pan ||
+    entityRows.find((e) => e.pan_number)?.pan_number ||
+    extractPanFromGstin(entityRows.find((e) => e.gstin)?.gstin || "") ||
+    "AAACF1234F";
   const relevantRows =
     formType === "27EQ"
       ? challanRows.filter((r) => r.section_code.startsWith("206C"))

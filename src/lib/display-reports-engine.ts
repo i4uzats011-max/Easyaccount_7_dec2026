@@ -1,0 +1,1860 @@
+import "server-only";
+import { and, eq, inArray } from "drizzle-orm";
+import {
+  accountGroups,
+  bankAllocations,
+  billAllocations,
+  chartOfAccounts,
+  db,
+  entities,
+  godowns,
+  gstPortalRecords,
+  inventoryItems,
+  journalLines,
+  partyProfiles,
+  stockCategories,
+  stockGroups,
+  unitMasters,
+  voucherInventoryLines,
+  vouchers,
+  voucherTypes,
+  type AccountGroup,
+  type BankAllocation,
+  type BillAllocation,
+  type Entity,
+  type GlAccount,
+  type InventoryItem,
+  type JournalLine,
+  type PartyProfile,
+  type Voucher,
+  type VoucherInventoryLine,
+} from "@/db";
+import { ensureErpSchemaReady } from "@/lib/accounting";
+import { resolvePanFromInputs } from "@/lib/gstin-utils";
+
+export const INDIAN_FY_MONTHS = [
+  { idx: 4, label: "April", short: "Apr" },
+  { idx: 5, label: "May", short: "May" },
+  { idx: 6, label: "June", short: "Jun" },
+  { idx: 7, label: "July", short: "Jul" },
+  { idx: 8, label: "August", short: "Aug" },
+  { idx: 9, label: "September", short: "Sep" },
+  { idx: 10, label: "October", short: "Oct" },
+  { idx: 11, label: "November", short: "Nov" },
+  { idx: 12, label: "December", short: "Dec" },
+  { idx: 1, label: "January", short: "Jan" },
+  { idx: 2, label: "February", short: "Feb" },
+  { idx: 3, label: "March", short: "Mar" },
+] as const;
+
+const NATIONAL_HOLIDAY_MMDD = new Set(["01-26", "08-15", "10-02", "12-25"]);
+
+function round2(n: number): number {
+  return Number((Number.isFinite(n) ? n : 0).toFixed(2));
+}
+
+function monthNumFromIso(iso: string): number {
+  const m = Number((iso || "").slice(5, 7));
+  return m >= 1 && m <= 12 ? m : 0;
+}
+
+function monthKeyFromIso(iso: string): string {
+  return (iso || "").slice(0, 7);
+}
+
+function fyRangeForDate(from?: string | null, to?: string | null): { from: string; to: string } {
+  if (from && /^\d{4}-\d{2}-\d{2}$/.test(from) && to && /^\d{4}-\d{2}-\d{2}$/.test(to)) {
+    return { from, to };
+  }
+  return { from: "2020-04-01", to: "2030-03-31" };
+}
+
+function daysBetween(olderIso: string, refIso: string): number {
+  const a = Date.parse(olderIso);
+  const b = Date.parse(refIso);
+  if (!Number.isFinite(a) || !Number.isFinite(b)) return 0;
+  return Math.max(0, Math.floor((b - a) / 86_400_000));
+}
+
+function isSundayOrHoliday(iso: string): { hit: boolean; reason: string } {
+  if (!iso || iso.length < 10) return { hit: false, reason: "" };
+  const mmdd = iso.slice(5, 10);
+  if (NATIONAL_HOLIDAY_MMDD.has(mmdd)) return { hit: true, reason: `National Holiday (${mmdd})` };
+  const d = new Date(`${iso}T00:00:00Z`);
+  if (!Number.isNaN(d.getTime()) && d.getUTCDay() === 0) return { hit: true, reason: "Sunday" };
+  return { hit: false, reason: "" };
+}
+
+function uqcForUnit(unit: string, map: Map<string, string>): string {
+  const u = (unit || "PCS").trim().toUpperCase();
+  return map.get(u) || `${u}-${u}`;
+}
+
+export interface ReportFilterOptions {
+  tenantId: string;
+  entityIds?: string[] | null;
+  from?: string | null;
+  to?: string | null;
+  search?: string | null;
+  voucherType?: string | null;
+  groupName?: string | null;
+  ledgerId?: string | null;
+  ledgerName?: string | null;
+  stockItemId?: string | null;
+  stockItemName?: string | null;
+  godownName?: string | null;
+  stockGroupName?: string | null;
+  stockCategoryName?: string | null;
+  valuationMethod?: string | null;
+  ageingBuckets?: number[] | null;
+  hideCancelled?: boolean;
+  includeOptional?: boolean;
+  retPeriod?: string | null;
+  gstReturnType?: string | null;
+  limit?: number;
+}
+
+interface LoadedDataset {
+  entities: Entity[];
+  entityById: Map<string, Entity>;
+  groups: AccountGroup[];
+  accounts: GlAccount[];
+  accountById: Map<string, GlAccount>;
+  vouchers: Voucher[];
+  allVouchers: Voucher[];
+  journalLines: JournalLine[];
+  journalLinesByVoucher: Map<string, JournalLine[]>;
+  invLines: VoucherInventoryLine[];
+  invLinesByVoucher: Map<string, VoucherInventoryLine[]>;
+  bills: BillAllocation[];
+  banks: BankAllocation[];
+  items: InventoryItem[];
+  itemById: Map<string, InventoryItem>;
+  parties: PartyProfile[];
+  partyByKey: Map<string, PartyProfile>;
+  godownRows: Array<typeof godowns.$inferSelect>;
+  stockGroupRows: Array<typeof stockGroups.$inferSelect>;
+  stockCategoryRows: Array<typeof stockCategories.$inferSelect>;
+  unitRows: Array<typeof unitMasters.$inferSelect>;
+  uqcBySymbol: Map<string, string>;
+  voucherTypeRows: Array<typeof voucherTypes.$inferSelect>;
+  portalRows: Array<typeof gstPortalRecords.$inferSelect>;
+  from: string;
+  to: string;
+  asOfDate: string;
+}
+
+async function loadTenantDataset(opts: ReportFilterOptions): Promise<LoadedDataset> {
+  await ensureErpSchemaReady();
+  const { from, to } = fyRangeForDate(opts.from, opts.to);
+  const scopeIds = opts.entityIds?.filter(Boolean) ?? null;
+
+  const [
+    entRows,
+    grpRows,
+    accRows,
+    vchRows,
+    jlRows,
+    viRows,
+    billRows,
+    bankRows,
+    itmRows,
+    ptyRows,
+    gdnRows,
+    sgRows,
+    scRows,
+    uRows,
+    vtRows,
+    portalRows,
+  ] = await Promise.all([
+    db.select().from(entities).where(eq(entities.tenant_id, opts.tenantId)),
+    db.select().from(accountGroups).where(eq(accountGroups.tenant_id, opts.tenantId)),
+    db.select().from(chartOfAccounts).where(eq(chartOfAccounts.tenant_id, opts.tenantId)),
+    db.select().from(vouchers).where(eq(vouchers.tenant_id, opts.tenantId)),
+    db.select().from(journalLines).where(eq(journalLines.tenant_id, opts.tenantId)),
+    db.select().from(voucherInventoryLines).where(eq(voucherInventoryLines.tenant_id, opts.tenantId)),
+    db.select().from(billAllocations).where(eq(billAllocations.tenant_id, opts.tenantId)),
+    db.select().from(bankAllocations).where(eq(bankAllocations.tenant_id, opts.tenantId)),
+    db.select().from(inventoryItems).where(eq(inventoryItems.tenant_id, opts.tenantId)),
+    db.select().from(partyProfiles).where(eq(partyProfiles.tenant_id, opts.tenantId)),
+    db.select().from(godowns).where(eq(godowns.tenant_id, opts.tenantId)),
+    db.select().from(stockGroups).where(eq(stockGroups.tenant_id, opts.tenantId)),
+    db.select().from(stockCategories).where(eq(stockCategories.tenant_id, opts.tenantId)),
+    db.select().from(unitMasters).where(eq(unitMasters.tenant_id, opts.tenantId)),
+    db.select().from(voucherTypes).where(eq(voucherTypes.tenant_id, opts.tenantId)),
+    db.select().from(gstPortalRecords).where(eq(gstPortalRecords.tenant_id, opts.tenantId)),
+  ]);
+
+  const inScope = (eid: string | null | undefined) => !scopeIds || scopeIds.length === 0 || (eid ? scopeIds.includes(eid) : false);
+
+  const scopedEntities = entRows.filter((e) => inScope(e.id));
+  const entityById = new Map(entRows.map((e) => [e.id, e]));
+  const scopedAccounts = accRows.filter((a) => !a.entity_id || inScope(a.entity_id));
+  const accountById = new Map(accRows.map((a) => [a.id, a]));
+  const scopedVouchersAll = vchRows.filter((v) => inScope(v.entity_id));
+  const scopedVouchers = scopedVouchersAll.filter((v) => v.posting_date >= from && v.posting_date <= to);
+
+  const jlByVch = new Map<string, JournalLine[]>();
+  for (const jl of jlRows) {
+    if (!inScope(jl.entity_id)) continue;
+    const list = jlByVch.get(jl.voucher_id) ?? [];
+    list.push(jl);
+    jlByVch.set(jl.voucher_id, list);
+  }
+
+  const viByVch = new Map<string, VoucherInventoryLine[]>();
+  for (const vi of viRows) {
+    if (!inScope(vi.entity_id)) continue;
+    const list = viByVch.get(vi.voucher_id) ?? [];
+    list.push(vi);
+    viByVch.set(vi.voucher_id, list);
+  }
+
+  const partyByKey = new Map<string, PartyProfile>();
+  for (const p of ptyRows) {
+    if (p.entity_id && !inScope(p.entity_id)) continue;
+    partyByKey.set(`${p.entity_id || "TENANT"}::${p.name.trim().toLowerCase()}`, p);
+    if (!partyByKey.has(`ANY::${p.name.trim().toLowerCase()}`)) {
+      partyByKey.set(`ANY::${p.name.trim().toLowerCase()}`, p);
+    }
+  }
+
+  const uqcBySymbol = new Map<string, string>();
+  for (const u of uRows) {
+    uqcBySymbol.set(u.symbol.trim().toUpperCase(), u.uqc_code || `${u.symbol}-${u.symbol}`);
+  }
+
+  const latestPosting = scopedVouchers.reduce((mx, v) => (v.posting_date > mx ? v.posting_date : mx), "");
+  const asOfDate = latestPosting || new Date().toISOString().slice(0, 10);
+
+  return {
+    entities: scopedEntities,
+    entityById,
+    groups: grpRows.filter((g) => !g.entity_id || inScope(g.entity_id)),
+    accounts: scopedAccounts,
+    accountById,
+    vouchers: scopedVouchers,
+    allVouchers: scopedVouchersAll,
+    journalLines: jlRows.filter((j) => inScope(j.entity_id)),
+    journalLinesByVoucher: jlByVch,
+    invLines: viRows.filter((i) => inScope(i.entity_id)),
+    invLinesByVoucher: viByVch,
+    bills: billRows.filter((b) => inScope(b.entity_id)),
+    banks: bankRows.filter((b) => inScope(b.entity_id)),
+    items: itmRows.filter((i) => inScope(i.entity_id)),
+    itemById: new Map(itmRows.map((i) => [i.id, i])),
+    parties: ptyRows.filter((p) => !p.entity_id || inScope(p.entity_id)),
+    partyByKey,
+    godownRows: gdnRows.filter((g) => inScope(g.entity_id)),
+    stockGroupRows: sgRows.filter((g) => inScope(g.entity_id)),
+    stockCategoryRows: scRows.filter((c) => inScope(c.entity_id)),
+    unitRows: uRows.filter((u) => !u.entity_id || inScope(u.entity_id)),
+    uqcBySymbol,
+    voucherTypeRows: vtRows.filter((vt) => inScope(vt.entity_id)),
+    portalRows: portalRows.filter((pr) => inScope(pr.entity_id)),
+    from,
+    to,
+    asOfDate,
+  };
+}
+
+function getEffectiveOpening(acc: GlAccount): number {
+  const amt = Number(acc.opening_balance || 0);
+  return acc.opening_balance_type === "CR" ? -amt : amt;
+}
+
+function getSignedBalance(acc: GlAccount, jlPeriodDr: number, jlPeriodCr: number): number {
+  return round2(getEffectiveOpening(acc) + jlPeriodDr - jlPeriodCr);
+}
+
+function groupLabelOfAccount(acc: GlAccount): string {
+  const sub = (acc.sub_group || acc.parent_group_name || "").trim();
+  if (sub) return sub;
+  switch (acc.account_group) {
+    case "ASSET": return "Current Assets";
+    case "LIABILITY": return "Current Liabilities";
+    case "EQUITY": return "Capital Account";
+    case "REVENUE": return "Sales Accounts";
+    case "EXPENSE": return "Indirect Expenses";
+    default: return "Primary";
+  }
+}
+
+function isBankOrCashAccount(acc: GlAccount): boolean {
+  return Boolean(acc.is_bank_account) || /bank|cash/i.test(`${acc.name} ${acc.sub_group} ${acc.parent_group_name}`);
+}
+
+function isCurrentAssetAccount(acc: GlAccount): boolean {
+  if (acc.account_group !== "ASSET") return false;
+  return !/fixed|plant|machinery|furniture|vehicle|building|land|computer|goodwill|investment/i.test(
+    `${acc.sub_group} ${acc.parent_group_name} ${acc.name}`
+  );
+}
+
+function isCurrentLiabilityAccount(acc: GlAccount): boolean {
+  if (acc.account_group !== "LIABILITY") return false;
+  return !/capital|reserve|secured\s*loan|unsecured\s*loan|long\s*term/i.test(
+    `${acc.sub_group} ${acc.parent_group_name} ${acc.name}`
+  );
+}
+
+function getItemRates(
+  item: InventoryItem | undefined,
+  invLinesForItem: VoucherInventoryLine[],
+  vchMap: Map<string, Voucher>
+): { lpc: number; avgPurchCost: number; avgSalePrice: number; lastPurchDate: string; lastPurchParty: string; lastPurchQty: number; lastSaleDate: string; lastSaleParty: string; lastSaleQty: number } {
+  const purch = invLinesForItem
+    .filter((l) => {
+      const vt = vchMap.get(l.voucher_id)?.voucher_type || "";
+      return vt === "PURCHASE" || (vt === "" && l.entry_direction === "IN");
+    })
+    .sort((a, b) => (vchMap.get(b.voucher_id)?.posting_date || "").localeCompare(vchMap.get(a.voucher_id)?.posting_date || ""));
+  const sales = invLinesForItem
+    .filter((l) => {
+      const vt = vchMap.get(l.voucher_id)?.voucher_type || "";
+      return vt === "SALES" || (vt === "" && l.entry_direction === "OUT");
+    })
+    .sort((a, b) => (vchMap.get(b.voucher_id)?.posting_date || "").localeCompare(vchMap.get(a.voucher_id)?.posting_date || ""));
+
+  const totalPQty = purch.reduce((s, l) => s + Number(l.qty || 0), 0);
+  const totalPVal = purch.reduce((s, l) => s + Math.abs(Number(l.taxable_amount || 0)), 0);
+  const totalSQty = sales.reduce((s, l) => s + Number(l.qty || 0), 0);
+  const totalSVal = sales.reduce((s, l) => s + Math.abs(Number(l.taxable_amount || 0)), 0);
+
+  const lpc = purch[0] ? Number(purch[0].rate || 0) : Number(item?.avg_cost || 0);
+  const avgPurchCost = totalPQty > 0 ? totalPVal / totalPQty : Number(item?.avg_cost || 0);
+  const avgSalePrice = totalSQty > 0 ? totalSVal / totalSQty : 0;
+
+  return {
+    lpc: round2(lpc),
+    avgPurchCost: round2(avgPurchCost),
+    avgSalePrice: round2(avgSalePrice),
+    lastPurchDate: purch[0] ? vchMap.get(purch[0].voucher_id)?.posting_date || "" : "",
+    lastPurchParty: purch[0] ? vchMap.get(purch[0].voucher_id)?.party_name || "" : "",
+    lastPurchQty: purch[0] ? Number(purch[0].qty || 0) : 0,
+    lastSaleDate: sales[0] ? vchMap.get(sales[0].voucher_id)?.posting_date || "" : "",
+    lastSaleParty: sales[0] ? vchMap.get(sales[0].voucher_id)?.party_name || "" : "",
+    lastSaleQty: sales[0] ? Number(sales[0].qty || 0) : 0,
+  };
+}
+
+function enrichVoucherRow(v: Voucher, ds: LoadedDataset) {
+  const ent = ds.entityById.get(v.entity_id);
+  const pty =
+    ds.partyByKey.get(`${v.entity_id}::${(v.party_name || "").trim().toLowerCase()}`) ??
+    ds.partyByKey.get(`ANY::${(v.party_name || "").trim().toLowerCase()}`);
+  const gstin = (v.party_gstin || pty?.gstin || "").trim().toUpperCase();
+  const pan = resolvePanFromInputs(pty?.pan, gstin);
+  const lines = ds.journalLinesByVoucher.get(v.id) ?? [];
+  const invLines = ds.invLinesByVoucher.get(v.id) ?? [];
+  const totalDr = round2(lines.reduce((s, l) => s + Number(l.debit || 0), 0));
+  const totalCr = round2(lines.reduce((s, l) => s + Number(l.credit || 0), 0));
+  const amt = Number(v.total_amount || 0);
+
+  let costEstimate = 0;
+  const stockItems = invLines.map((il) => {
+    const item = il.item_id ? ds.itemById.get(il.item_id) : undefined;
+    const qty = Number(il.qty || 0);
+    const val = Math.abs(Number(il.taxable_amount || 0));
+    const unitCost = Number(item?.avg_cost || 0) || (qty > 0 ? val / qty : 0);
+    const lineCost = round2(qty * unitCost);
+    costEstimate += lineCost;
+    return {
+      itemName: il.item_name,
+      hsnCode: il.hsn_code || item?.hsn_code || "",
+      gstRate: Number(il.gst_rate || item?.gst_rate || 0),
+      qty,
+      billedQty: Number(il.billed_qty || qty),
+      unitCode: il.unit_code || "PCS",
+      altQty: Number(il.alt_qty || 0),
+      altUnitCode: il.alt_unit_code || "",
+      rate: Number(il.rate || 0),
+      taxableAmount: val,
+      godownName: il.godown_name || "Main Location",
+      batchName: il.batch_name || "Primary Batch",
+      unitCost: round2(unitCost),
+      lineProfit: round2(v.voucher_type === "SALES" ? val - lineCost : 0),
+    };
+  });
+
+  const ledgerBreakdown: Record<string, number> = {};
+  for (const jl of lines) {
+    const acc = ds.accountById.get(jl.account_id);
+    if (!acc) continue;
+    const net = round2(Number(jl.debit || 0) - Number(jl.credit || 0));
+    if (net !== 0) {
+      ledgerBreakdown[acc.name] = round2((ledgerBreakdown[acc.name] || 0) + net);
+    }
+  }
+
+  return {
+    id: v.id,
+    entityId: v.entity_id,
+    entityName: ent?.name || "",
+    companyCode: ent?.company_code || "",
+    postingDate: v.posting_date,
+    effectiveDate: v.effective_date || v.posting_date,
+    voucherNumber: v.voucher_number,
+    voucherType: v.voucher_type,
+    voucherSubType: v.voucher_sub_type || "",
+    partyName: v.status === "CANCELLED" ? "(cancelled)" : v.party_name || "",
+    rawPartyName: v.party_name || "",
+    partyAddress: pty?.address || "",
+    consigneeAddress: v.voucher_type === "PURCHASE" ? ent?.address || pty?.address || "" : pty?.address || "",
+    supplierInvoiceNo: v.supplier_invoice_no || "",
+    supplierInvoiceDate: v.supplier_invoice_date || "",
+    gstin,
+    pan,
+    salesTaxNo: "",
+    serviceTaxNo: "",
+    cstNo: "",
+    narration: v.narration || "",
+    taxableAmount: round2(Number(v.taxable_amount || 0)),
+    igstAmount: round2(Number(v.igst_amount || 0)),
+    cgstAmount: round2(Number(v.cgst_amount || 0)),
+    sgstAmount: round2(Number(v.sgst_amount || 0)),
+    cessAmount: round2(Number(v.cess_amount || 0)),
+    gstAmount: round2(Number(v.gst_amount || 0)),
+    totalAmount: round2(amt),
+    debitAmount:
+      ["PAYMENT", "PURCHASE", "DEBIT_NOTE", "EXPENSE"].includes(v.voucher_type)
+        ? round2(amt || totalDr)
+        : 0,
+    creditAmount:
+      ["RECEIPT", "SALES", "CREDIT_NOTE", "CONTRA"].includes(v.voucher_type)
+        ? round2(amt || totalCr)
+        : 0,
+    grossProfit: v.voucher_type === "SALES" ? round2(Number(v.taxable_amount || 0) - costEstimate) : 0,
+    grossCost: round2(costEstimate),
+    status: v.status,
+    auditStatus: v.audit_status || "NOT_VERIFIED",
+    auditNote: v.audit_note || "",
+    isManuallySampled: Boolean(v.is_manually_sampled),
+    ewayBillNo: v.eway_bill_no || "",
+    ewayPartBUpdated: Boolean(v.eway_part_b_updated),
+    ewayValidUntil: v.eway_valid_until || "",
+    transporterId: v.transporter_id || "",
+    vehicleNo: v.vehicle_no || "",
+    gstReconStatus: v.gst_recon_status || "PENDING",
+    gstUncertainReason: v.gst_uncertain_reason || "",
+    gstFilingStatus: v.gst_filing_status || "NOT_FILED",
+    gstArnNo: v.gst_arn_no || "",
+    isRcm: Boolean(v.is_rcm),
+    isEligibleForItc: Boolean(v.is_eligible_for_itc),
+    stockItems,
+    ledgerBreakdown,
+  };
+}
+
+export async function runDisplayReport(mode: string, opts: ReportFilterOptions) {
+  const ds = await loadTenantDataset(opts);
+  const postedVouchers = ds.vouchers.filter((v) =>
+    opts.includeOptional ? v.status === "POSTED" || v.status === "OPTIONAL" : v.status === "POSTED"
+  );
+  const postedIds = new Set(postedVouchers.map((v) => v.id));
+  const vchMap = new Map(ds.allVouchers.map((v) => [v.id, v]));
+
+  // Aggregate per-account debit/credit across posted vouchers in range
+  const drByAcc = new Map<string, number>();
+  const crByAcc = new Map<string, number>();
+  const txnCountByAcc = new Map<string, number>();
+  const drByAccByMonth = new Map<string, Map<number, number>>();
+  const crByAccByMonth = new Map<string, Map<number, number>>();
+
+  for (const jl of ds.journalLines) {
+    if (!postedIds.has(jl.voucher_id)) continue;
+    const v = vchMap.get(jl.voucher_id);
+    const d = Number(jl.debit || 0);
+    const c = Number(jl.credit || 0);
+    drByAcc.set(jl.account_id, (drByAcc.get(jl.account_id) ?? 0) + d);
+    crByAcc.set(jl.account_id, (crByAcc.get(jl.account_id) ?? 0) + c);
+    txnCountByAcc.set(jl.account_id, (txnCountByAcc.get(jl.account_id) ?? 0) + 1);
+    const mn = monthNumFromIso(v?.posting_date || "");
+    if (mn) {
+      const dm = drByAccByMonth.get(jl.account_id) ?? new Map<number, number>();
+      dm.set(mn, (dm.get(mn) ?? 0) + d);
+      drByAccByMonth.set(jl.account_id, dm);
+      const cm = crByAccByMonth.get(jl.account_id) ?? new Map<number, number>();
+      cm.set(mn, (cm.get(mn) ?? 0) + c);
+      crByAccByMonth.set(jl.account_id, cm);
+    }
+  }
+
+  const meta = {
+    mode,
+    from: ds.from,
+    to: ds.to,
+    asOfDate: ds.asOfDate,
+    companyCount: ds.entities.length,
+    companies: ds.entities.map((e) => ({
+      id: e.id,
+      name: e.name,
+      code: e.company_code,
+      gstin: e.gstin || "",
+      pan: e.pan_number || "",
+      stateCode: e.state_code || "",
+    })),
+  };
+
+  if (mode === "trial_balance") {
+    const ledgerRows = ds.accounts.map((acc) => {
+      const op = getEffectiveOpening(acc);
+      const pDr = round2(drByAcc.get(acc.id) ?? 0);
+      const pCr = round2(crByAcc.get(acc.id) ?? 0);
+      const closing = round2(op + pDr - pCr);
+      return {
+        accountId: acc.id,
+        entityId: acc.entity_id || "",
+        entityName: acc.entity_id ? ds.entityById.get(acc.entity_id)?.name || "" : "Consolidated",
+        name: acc.name,
+        glCode: acc.gl_code,
+        accountGroup: acc.account_group,
+        groupName: groupLabelOfAccount(acc),
+        openingDr: op >= 0 ? round2(op) : 0,
+        openingCr: op < 0 ? round2(Math.abs(op)) : 0,
+        periodDr: pDr,
+        periodCr: pCr,
+        closingDr: closing >= 0 ? round2(closing) : 0,
+        closingCr: closing < 0 ? round2(Math.abs(closing)) : 0,
+        closingSigned: closing,
+        monthly: INDIAN_FY_MONTHS.map((m) => ({
+          month: m.label,
+          short: m.short,
+          dr: round2(drByAccByMonth.get(acc.id)?.get(m.idx) ?? 0),
+          cr: round2(crByAccByMonth.get(acc.id)?.get(m.idx) ?? 0),
+        })),
+      };
+    });
+
+    const grpMap = new Map<string, { groupName: string; accountGroup: string; openingDr: number; openingCr: number; periodDr: number; periodCr: number; closingDr: number; closingCr: number; ledgerCount: number }>();
+    for (const r of ledgerRows) {
+      if (r.openingDr === 0 && r.openingCr === 0 && r.periodDr === 0 && r.periodCr === 0) continue;
+      const g = grpMap.get(r.groupName) ?? {
+        groupName: r.groupName,
+        accountGroup: r.accountGroup,
+        openingDr: 0,
+        openingCr: 0,
+        periodDr: 0,
+        periodCr: 0,
+        closingDr: 0,
+        closingCr: 0,
+        ledgerCount: 0,
+      };
+      g.openingDr = round2(g.openingDr + r.openingDr);
+      g.openingCr = round2(g.openingCr + r.openingCr);
+      g.periodDr = round2(g.periodDr + r.periodDr);
+      g.periodCr = round2(g.periodCr + r.periodCr);
+      g.closingDr = round2(g.closingDr + r.closingDr);
+      g.closingCr = round2(g.closingCr + r.closingCr);
+      g.ledgerCount += 1;
+      grpMap.set(r.groupName, g);
+    }
+
+    const totalDr = round2(ledgerRows.reduce((s, r) => s + r.closingDr, 0));
+    const totalCr = round2(ledgerRows.reduce((s, r) => s + r.closingCr, 0));
+
+    return {
+      meta,
+      groupRows: Array.from(grpMap.values()).sort((a, b) => a.groupName.localeCompare(b.groupName)),
+      ledgerRows: ledgerRows.filter((r) => r.openingDr || r.openingCr || r.periodDr || r.periodCr),
+      totals: {
+        totalDr,
+        totalCr,
+        difference: round2(totalDr - totalCr),
+      },
+    };
+  }
+
+  if (mode === "cash_flow" || mode === "funds_flow") {
+    const bankAccIds = new Set(ds.accounts.filter(isBankOrCashAccount).map((a) => a.id));
+    const caAccs = ds.accounts.filter(isCurrentAssetAccount);
+    const clAccs = ds.accounts.filter(isCurrentLiabilityAccount);
+
+    const monthCash = INDIAN_FY_MONTHS.map((m) => ({
+      idx: m.idx,
+      label: m.label,
+      short: m.short,
+      inflow: 0,
+      outflow: 0,
+      nettFlow: 0,
+      inflowByGroup: new Map<string, number>(),
+      outflowByGroup: new Map<string, number>(),
+    }));
+    const mByIdx = new Map<number, (typeof monthCash)[number]>(monthCash.map((x) => [x.idx, x]));
+
+    for (const v of postedVouchers) {
+      const mn = monthNumFromIso(v.posting_date);
+      const bucket = mByIdx.get(mn);
+      if (!bucket) continue;
+      const lines = ds.journalLinesByVoucher.get(v.id) ?? [];
+      let bankNet = 0;
+      for (const jl of lines) {
+        if (bankAccIds.has(jl.account_id)) {
+          bankNet += Number(jl.debit || 0) - Number(jl.credit || 0);
+        }
+      }
+      if (Math.abs(bankNet) < 0.005) continue;
+      const counter = lines.find((jl) => !bankAccIds.has(jl.account_id));
+      const counterAcc = counter ? ds.accountById.get(counter.account_id) : undefined;
+      const grpName = counterAcc ? groupLabelOfAccount(counterAcc) : v.voucher_type;
+      if (bankNet > 0) {
+        bucket.inflow = round2(bucket.inflow + bankNet);
+        bucket.inflowByGroup.set(grpName, round2((bucket.inflowByGroup.get(grpName) ?? 0) + bankNet));
+      } else {
+        const out = Math.abs(bankNet);
+        bucket.outflow = round2(bucket.outflow + out);
+        bucket.outflowByGroup.set(grpName, round2((bucket.outflowByGroup.get(grpName) ?? 0) + out));
+      }
+      bucket.nettFlow = round2(bucket.inflow - bucket.outflow);
+    }
+
+    const totalCAOpening = round2(caAccs.reduce((s, a) => s + getEffectiveOpening(a), 0));
+    const totalCLOpening = round2(clAccs.reduce((s, a) => s + Math.abs(Math.min(0, getEffectiveOpening(a))), 0));
+    let runningWc = round2(totalCAOpening - totalCLOpening);
+
+    const fundsMonthly = monthCash.map((m) => {
+      const caDelta = caAccs.reduce((s, a) => s + (drByAccByMonth.get(a.id)?.get(m.idx) ?? 0) - (crByAccByMonth.get(a.id)?.get(m.idx) ?? 0), 0);
+      const clDelta = clAccs.reduce((s, a) => s + (crByAccByMonth.get(a.id)?.get(m.idx) ?? 0) - (drByAccByMonth.get(a.id)?.get(m.idx) ?? 0), 0);
+      const wcOpen = runningWc;
+      const wcClose = round2(wcOpen + caDelta - clDelta);
+      runningWc = wcClose;
+      const fundsFlow = round2(wcClose - wcOpen);
+      return {
+        month: m.label,
+        short: m.short,
+        idx: m.idx,
+        inflow: m.inflow,
+        outflow: m.outflow,
+        nettFlow: m.nettFlow,
+        inflowBreakdown: Array.from(m.inflowByGroup.entries()).map(([group, amount]) => ({ group, amount })),
+        outflowBreakdown: Array.from(m.outflowByGroup.entries()).map(([group, amount]) => ({ group, amount })),
+        wcOpening: wcOpen,
+        wcClosing: wcClose,
+        fundsFlow,
+      };
+    });
+
+    const totalCA = round2(
+      caAccs.reduce((s, a) => s + Math.max(0, getSignedBalance(a, drByAcc.get(a.id) ?? 0, crByAcc.get(a.id) ?? 0)), 0)
+    );
+    const totalCL = round2(
+      clAccs.reduce((s, a) => s + Math.max(0, -getSignedBalance(a, drByAcc.get(a.id) ?? 0, crByAcc.get(a.id) ?? 0)), 0)
+    );
+
+    const sources = ds.accounts
+      .filter((a) => ["REVENUE", "EQUITY", "LIABILITY"].includes(a.account_group))
+      .map((a) => ({
+        group: groupLabelOfAccount(a),
+        name: a.name,
+        amount: round2(Math.max(0, (crByAcc.get(a.id) ?? 0) - (drByAcc.get(a.id) ?? 0))),
+      }))
+      .filter((x) => x.amount > 0);
+    const applications = ds.accounts
+      .filter((a) => ["EXPENSE", "ASSET"].includes(a.account_group))
+      .map((a) => ({
+        group: groupLabelOfAccount(a),
+        name: a.name,
+        amount: round2(Math.max(0, (drByAcc.get(a.id) ?? 0) - (crByAcc.get(a.id) ?? 0))),
+      }))
+      .filter((x) => x.amount > 0);
+
+    return {
+      meta,
+      monthly: fundsMonthly,
+      totals: {
+        inflow: round2(fundsMonthly.reduce((s, m) => s + m.inflow, 0)),
+        outflow: round2(fundsMonthly.reduce((s, m) => s + m.outflow, 0)),
+        nettFlow: round2(fundsMonthly.reduce((s, m) => s + m.nettFlow, 0)),
+      },
+      workingCapitalSummary: {
+        openingCA: totalCAOpening,
+        openingCL: totalCLOpening,
+        openingWC: round2(totalCAOpening - totalCLOpening),
+        closingCA: totalCA,
+        closingCL: totalCL,
+        closingWC: round2(totalCA - totalCL),
+        increaseInWC: round2(totalCA - totalCL - (totalCAOpening - totalCLOpening)),
+      },
+      sources: sources.slice(0, 40),
+      applications: applications.slice(0, 40),
+    };
+  }
+
+  if (mode === "account_books") {
+    const cashBankSummary = ds.accounts
+      .filter(isBankOrCashAccount)
+      .map((a) => {
+        const op = getEffectiveOpening(a);
+        const dr = round2(drByAcc.get(a.id) ?? 0);
+        const cr = round2(crByAcc.get(a.id) ?? 0);
+        const cl = round2(op + dr - cr);
+        return {
+          accountId: a.id,
+          name: a.name,
+          groupName: groupLabelOfAccount(a),
+          opening: op,
+          debit: dr,
+          credit: cr,
+          closing: cl,
+          closingType: cl >= 0 ? "Dr" : "Cr",
+        };
+      });
+
+    const targetGroup = (opts.groupName || "").trim().toLowerCase();
+    const groupsSummary = new Map<string, { groupName: string; debit: number; credit: number; closingDr: number; closingCr: number; ledgerCount: number }>();
+    for (const a of ds.accounts) {
+      const gn = groupLabelOfAccount(a);
+      const op = getEffectiveOpening(a);
+      const dr = round2(drByAcc.get(a.id) ?? 0);
+      const cr = round2(crByAcc.get(a.id) ?? 0);
+      const cl = round2(op + dr - cr);
+      const g = groupsSummary.get(gn) ?? { groupName: gn, debit: 0, credit: 0, closingDr: 0, closingCr: 0, ledgerCount: 0 };
+      g.debit = round2(g.debit + dr);
+      g.credit = round2(g.credit + cr);
+      g.closingDr = round2(g.closingDr + (cl >= 0 ? cl : 0));
+      g.closingCr = round2(g.closingCr + (cl < 0 ? Math.abs(cl) : 0));
+      g.ledgerCount += 1;
+      groupsSummary.set(gn, g);
+    }
+
+    const groupLedgers = targetGroup
+      ? ds.accounts
+          .filter((a) => groupLabelOfAccount(a).toLowerCase() === targetGroup || a.account_group.toLowerCase() === targetGroup)
+          .map((a) => {
+            const op = getEffectiveOpening(a);
+            const dr = round2(drByAcc.get(a.id) ?? 0);
+            const cr = round2(crByAcc.get(a.id) ?? 0);
+            const cl = round2(op + dr - cr);
+            return {
+              accountId: a.id,
+              name: a.name,
+              groupName: groupLabelOfAccount(a),
+              opening: op,
+              debit: dr,
+              credit: cr,
+              closingDr: cl >= 0 ? cl : 0,
+              closingCr: cl < 0 ? Math.abs(cl) : 0,
+            };
+          })
+      : [];
+
+    let selectedLedgerVouchers: Array<Record<string, unknown>> = [];
+    let selectedLedgerSummary = { name: "", openingBalance: 0, currentDr: 0, currentCr: 0, closingBalance: 0, bills: [] as BillAllocation[] };
+    const matchedLedger = opts.ledgerId
+      ? ds.accountById.get(opts.ledgerId)
+      : opts.ledgerName
+        ? ds.accounts.find((a) => a.name.trim().toLowerCase() === opts.ledgerName!.trim().toLowerCase())
+        : undefined;
+
+    if (matchedLedger) {
+      const op = getEffectiveOpening(matchedLedger);
+      let running = op;
+      const hits = ds.journalLines
+        .filter((jl) => jl.account_id === matchedLedger.id && postedIds.has(jl.voucher_id))
+        .map((jl) => ({ jl, v: vchMap.get(jl.voucher_id)! }))
+        .filter((x) => Boolean(x.v))
+        .sort((a, b) => a.v.posting_date.localeCompare(b.v.posting_date));
+      let cDr = 0;
+      let cCr = 0;
+      selectedLedgerVouchers = hits.map(({ jl, v }) => {
+        const dr = Number(jl.debit || 0);
+        const cr = Number(jl.credit || 0);
+        cDr += dr;
+        cCr += cr;
+        running = round2(running + dr - cr);
+        const other = (ds.journalLinesByVoucher.get(v.id) ?? []).find((o) => o.account_id !== matchedLedger.id);
+        return {
+          voucherId: v.id,
+          postingDate: v.posting_date,
+          particulars: other ? ds.accountById.get(other.account_id)?.name || v.party_name : v.party_name || v.voucher_type,
+          voucherType: v.voucher_type,
+          voucherNumber: v.voucher_number,
+          debit: round2(dr),
+          credit: round2(cr),
+          runningBalance: running,
+          gstin: v.party_gstin || "",
+          reconStatus: v.gst_recon_status || "",
+          narration: v.narration || "",
+        };
+      });
+      selectedLedgerSummary = {
+        name: matchedLedger.name,
+        openingBalance: round2(op),
+        currentDr: round2(cDr),
+        currentCr: round2(cCr),
+        closingBalance: running,
+        bills: ds.bills.filter((b) => b.account_id === matchedLedger.id || b.party_name.trim().toLowerCase() === matchedLedger.name.trim().toLowerCase()),
+      };
+    }
+
+    return {
+      meta,
+      cashBankSummary,
+      groups: Array.from(groupsSummary.values()).sort((a, b) => a.groupName.localeCompare(b.groupName)),
+      groupLedgers,
+      ledgers: ds.accounts.map((a) => ({ id: a.id, name: a.name, groupName: groupLabelOfAccount(a), accountGroup: a.account_group })),
+      selectedLedger: selectedLedgerSummary,
+      selectedLedgerVouchers,
+    };
+  }
+
+  if (mode === "register_monthly" || mode === "register_columnar") {
+    const vType = (opts.voucherType || "ALL").toUpperCase();
+    const q = (opts.search || "").trim().toLowerCase();
+    const typeFiltered = ds.vouchers.filter((v) => {
+      if (vType !== "ALL" && v.voucher_type !== vType) return false;
+      if (opts.hideCancelled && v.status === "CANCELLED") return false;
+      if (q && !`${v.voucher_number} ${v.party_name} ${v.narration} ${v.supplier_invoice_no} ${v.party_gstin}`.toLowerCase().includes(q)) return false;
+      return true;
+    });
+
+    if (mode === "register_monthly") {
+      const isValueMode = vType === "SALES" || vType === "PURCHASE";
+      let runningClose = 0;
+      const monthly = INDIAN_FY_MONTHS.map((m) => {
+        const mVchs = typeFiltered.filter((v) => monthNumFromIso(v.posting_date) === m.idx);
+        const totalCount = mVchs.length;
+        const cancelledCount = mVchs.filter((v) => v.status === "CANCELLED").length;
+        const activeVchs = mVchs.filter((v) => v.status !== "CANCELLED");
+        const drVal = vType === "PURCHASE" ? round2(activeVchs.reduce((s, v) => s + Number(v.total_amount || 0), 0)) : 0;
+        const crVal = vType === "SALES" ? round2(activeVchs.reduce((s, v) => s + Number(v.total_amount || 0), 0)) : 0;
+        runningClose = round2(runningClose + (vType === "SALES" ? crVal : drVal));
+        return {
+          month: m.label,
+          short: m.short,
+          monthIdx: m.idx,
+          totalVouchers: totalCount,
+          cancelledVouchers: cancelledCount,
+          debit: drVal,
+          credit: crVal,
+          closingBalance: runningClose,
+          closingType: vType === "SALES" ? "Cr" : "Dr",
+        };
+      });
+      return {
+        meta,
+        voucherType: vType,
+        displayMode: isValueMode ? "VALUE" : "COUNT",
+        monthly,
+        totals: {
+          totalVouchers: monthly.reduce((s, m) => s + m.totalVouchers, 0),
+          cancelledVouchers: monthly.reduce((s, m) => s + m.cancelledVouchers, 0),
+          debit: round2(monthly.reduce((s, m) => s + m.debit, 0)),
+          credit: round2(monthly.reduce((s, m) => s + m.credit, 0)),
+          closingBalance: runningClose,
+        },
+      };
+    }
+
+    const enriched = typeFiltered
+      .sort((a, b) => a.posting_date.localeCompare(b.posting_date))
+      .slice(0, opts.limit || 250)
+      .map((v) => enrichVoucherRow(v, ds));
+
+    const dynamicLedgerCols = Array.from(
+      new Set(enriched.flatMap((r) => Object.keys(r.ledgerBreakdown)))
+    ).slice(0, 18);
+
+    return {
+      meta,
+      voucherType: vType,
+      rows: enriched,
+      dynamicLedgerCols,
+      totals: {
+        count: enriched.length,
+        debit: round2(enriched.reduce((s, r) => s + r.debitAmount, 0)),
+        credit: round2(enriched.reduce((s, r) => s + r.creditAmount, 0)),
+        taxable: round2(enriched.reduce((s, r) => s + r.taxableAmount, 0)),
+        gst: round2(enriched.reduce((s, r) => s + r.gstAmount, 0)),
+        total: round2(enriched.reduce((s, r) => s + r.totalAmount, 0)),
+        grossProfit: round2(enriched.reduce((s, r) => s + r.grossProfit, 0)),
+      },
+    };
+  }
+
+  if (mode === "outstandings") {
+    const billsReceivable = postedVouchers
+      .filter((v) => v.voucher_type === "SALES" && Number(v.total_amount || 0) - Number(v.paid_amount || 0) > 0.01)
+      .map((v) => {
+        const pending = round2(Number(v.total_amount || 0) - Number(v.paid_amount || 0));
+        const due = v.due_date || v.posting_date;
+        return {
+          voucherId: v.id,
+          date: v.posting_date,
+          refNo: v.voucher_number,
+          partyName: v.party_name || "Customer",
+          openingAmount: round2(Number(v.total_amount || 0)),
+          pendingAmount: pending,
+          dueOn: due,
+          overdueDays: daysBetween(due, ds.asOfDate),
+          entityName: ds.entityById.get(v.entity_id)?.name || "",
+        };
+      });
+
+    const billsPayable = postedVouchers
+      .filter((v) => ["PURCHASE", "EXPENSE"].includes(v.voucher_type) && Number(v.total_amount || 0) - Number(v.paid_amount || 0) > 0.01)
+      .map((v) => {
+        const pending = round2(Number(v.total_amount || 0) - Number(v.paid_amount || 0));
+        const due = v.due_date || v.posting_date;
+        return {
+          voucherId: v.id,
+          date: v.posting_date,
+          refNo: v.supplier_invoice_no || v.voucher_number,
+          partyName: v.party_name || "Vendor",
+          openingAmount: round2(Number(v.total_amount || 0)),
+          pendingAmount: pending,
+          dueOn: due,
+          overdueDays: daysBetween(due, ds.asOfDate),
+          entityName: ds.entityById.get(v.entity_id)?.name || "",
+        };
+      });
+
+    // Gross Debit AND Gross Credit per party (NEVER netted — matching reference Group Outstandings screenshot!)
+    const debtorGross = new Map<string, { partyName: string; debit: number; credit: number; bills: Array<Record<string, unknown>> }>();
+    const creditorGross = new Map<string, { partyName: string; debit: number; credit: number; bills: Array<Record<string, unknown>> }>();
+
+    for (const v of postedVouchers) {
+      const pName = (v.party_name || "").trim();
+      if (!pName) continue;
+      const openAmt = round2(Math.max(0, Number(v.total_amount || 0) - Number(v.paid_amount || 0)));
+      if (v.voucher_type === "SALES" && openAmt > 0) {
+        const row = debtorGross.get(pName) ?? { partyName: pName, debit: 0, credit: 0, bills: [] };
+        row.debit = round2(row.debit + openAmt);
+        row.bills.push({ date: v.posting_date, refNo: v.voucher_number, opening: Number(v.total_amount || 0), pending: openAmt, drCr: "Dr", dueOn: v.due_date || v.posting_date, overdueDays: daysBetween(v.due_date || v.posting_date, ds.asOfDate) });
+        debtorGross.set(pName, row);
+      } else if (v.voucher_type === "RECEIPT" && Number(v.total_amount || 0) > 0) {
+        const row = debtorGross.get(pName) ?? { partyName: pName, debit: 0, credit: 0, bills: [] };
+        const unadj = round2(Math.max(0, Number(v.total_amount || 0) - Number(v.paid_amount || 0)));
+        if (unadj > 0) {
+          row.credit = round2(row.credit + unadj);
+          row.bills.push({ date: v.posting_date, refNo: "On Account", opening: unadj, pending: unadj, drCr: "Cr", dueOn: "", overdueDays: 0 });
+          debtorGross.set(pName, row);
+        }
+      } else if (v.voucher_type === "PURCHASE" && openAmt > 0) {
+        const row = creditorGross.get(pName) ?? { partyName: pName, debit: 0, credit: 0, bills: [] };
+        row.credit = round2(row.credit + openAmt);
+        row.bills.push({ date: v.posting_date, refNo: v.supplier_invoice_no || v.voucher_number, opening: Number(v.total_amount || 0), pending: openAmt, drCr: "Cr", dueOn: v.due_date || v.posting_date, overdueDays: daysBetween(v.due_date || v.posting_date, ds.asOfDate) });
+        creditorGross.set(pName, row);
+      } else if (v.voucher_type === "PAYMENT" && Number(v.total_amount || 0) > 0) {
+        const row = creditorGross.get(pName) ?? { partyName: pName, debit: 0, credit: 0, bills: [] };
+        const unadj = round2(Math.max(0, Number(v.total_amount || 0) - Number(v.paid_amount || 0)));
+        if (unadj > 0) {
+          row.debit = round2(row.debit + unadj);
+          row.bills.push({ date: v.posting_date, refNo: "On Account", opening: unadj, pending: unadj, drCr: "Dr", dueOn: "", overdueDays: 0 });
+          creditorGross.set(pName, row);
+        }
+      }
+    }
+
+    return {
+      meta,
+      billsReceivable,
+      billsPayable,
+      groupOutstandings: {
+        sundryDebtors: Array.from(debtorGross.values()).sort((a, b) => a.partyName.localeCompare(b.partyName)),
+        sundryCreditors: Array.from(creditorGross.values()).sort((a, b) => a.partyName.localeCompare(b.partyName)),
+      },
+      totals: {
+        receivableTotal: round2(billsReceivable.reduce((s, r) => s + r.pendingAmount, 0)),
+        payableTotal: round2(billsPayable.reduce((s, r) => s + r.pendingAmount, 0)),
+        debtorsDr: round2(Array.from(debtorGross.values()).reduce((s, r) => s + r.debit, 0)),
+        debtorsCr: round2(Array.from(debtorGross.values()).reduce((s, r) => s + r.credit, 0)),
+        creditorsDr: round2(Array.from(creditorGross.values()).reduce((s, r) => s + r.debit, 0)),
+        creditorsCr: round2(Array.from(creditorGross.values()).reduce((s, r) => s + r.credit, 0)),
+      },
+    };
+  }
+
+  if (mode === "statistics") {
+    const standardVoucherLabels = [
+      "CONTRA", "CREDIT_NOTE", "DEBIT_NOTE", "JOURNAL", "MANUFACTURING", "PAYMENT",
+      "PHYSICAL_STOCK", "PURCHASE", "PURCHASE_ORDER", "RECEIPT", "SALES", "SALES_ORDER",
+      "STOCK_JOURNAL", "EXPENSE", "BANK", "PAYROLL", "INTER_BRANCH",
+    ];
+    const typeCounts = new Map<string, { voucherType: string; total: number; cancelled: number; optional: number; postDated: number }>();
+    for (const vt of standardVoucherLabels) {
+      typeCounts.set(vt, { voucherType: vt, total: 0, cancelled: 0, optional: 0, postDated: 0 });
+    }
+    const todayIso = new Date().toISOString().slice(0, 10);
+    for (const v of ds.vouchers) {
+      const entry = typeCounts.get(v.voucher_type) ?? { voucherType: v.voucher_type, total: 0, cancelled: 0, optional: 0, postDated: 0 };
+      entry.total += 1;
+      if (v.status === "CANCELLED") entry.cancelled += 1;
+      if (v.status === "OPTIONAL") entry.optional += 1;
+      if (v.posting_date > todayIso) entry.postDated += 1;
+      typeCounts.set(v.voucher_type, entry);
+    }
+
+    const totalVouchers = ds.vouchers.length;
+    const totalCancelled = ds.vouchers.filter((v) => v.status === "CANCELLED").length;
+    const currencies = Array.from(new Set(["INR", ...ds.vouchers.map((v) => (v.currency_code || "INR").toUpperCase())]));
+
+    return {
+      meta,
+      typesOfVouchers: Array.from(typeCounts.values()).sort((a, b) => a.voucherType.localeCompare(b.voucherType)),
+      totalVouchers,
+      totalCancelled,
+      typesOfAccounts: [
+        { key: "groups", label: "Groups", count: ds.groups.length || new Set(ds.accounts.map(groupLabelOfAccount)).size, records: ds.groups.map((g) => ({ name: g.name, sub: g.parent_group_name || g.nature })) },
+        { key: "ledgers", label: "Ledgers", count: ds.accounts.length, records: ds.accounts.map((a) => ({ name: a.name, sub: groupLabelOfAccount(a) })) },
+        { key: "stock_groups", label: "Stock Groups", count: ds.stockGroupRows.length, records: ds.stockGroupRows.map((g) => ({ name: g.name, sub: `HSN ${g.default_hsn_code || "—"} • ${g.default_gst_rate}%` })) },
+        { key: "stock_categories", label: "Stock Categories", count: ds.stockCategoryRows.length, records: ds.stockCategoryRows.map((c) => ({ name: c.name, sub: c.parent_category_name || "Primary" })) },
+        { key: "stock_items", label: "Stock Items", count: ds.items.length, records: ds.items.map((i) => ({ name: i.name, sub: `HSN ${i.hsn_code} • ${i.qty_on_hand} ${i.unit}` })) },
+        { key: "voucher_types", label: "Voucher Types", count: ds.voucherTypeRows.length || standardVoucherLabels.length, records: ds.voucherTypeRows.map((vt) => ({ name: vt.name, sub: vt.parent_type })) },
+        { key: "units", label: "Units", count: ds.unitRows.length, records: ds.unitRows.map((u) => ({ name: u.symbol, sub: u.uqc_code })) },
+        { key: "currencies", label: "Currencies", count: currencies.length, records: currencies.map((c) => ({ name: c, sub: c === "INR" ? "Base Currency" : "Forex" })) },
+      ],
+    };
+  }
+
+  if (mode === "inventory_books" || mode === "inventory_statements") {
+    const linesByItemId = new Map<string, VoucherInventoryLine[]>();
+    const linesByItemName = new Map<string, VoucherInventoryLine[]>();
+    for (const l of ds.invLines) {
+      if (!postedIds.has(l.voucher_id)) continue;
+      if (l.item_id) {
+        const arr = linesByItemId.get(l.item_id) ?? [];
+        arr.push(l);
+        linesByItemId.set(l.item_id, arr);
+      }
+      const key = l.item_name.trim().toLowerCase();
+      const arr2 = linesByItemName.get(key) ?? [];
+      arr2.push(l);
+      linesByItemName.set(key, arr2);
+    }
+
+    const stockList = ds.items.map((it) => {
+      const iLines = linesByItemId.get(it.id) ?? linesByItemName.get(it.name.trim().toLowerCase()) ?? [];
+      const rates = getItemRates(it, iLines, vchMap);
+      const valMethod = (opts.valuationMethod || "AVG_COST").toUpperCase();
+      const qty = Number(it.qty_on_hand || 0);
+      const effCost =
+        valMethod === "LAST_PURCHASE" ? rates.lpc : valMethod === "STANDARD_COST" ? Number(it.avg_cost || 0) : rates.avgPurchCost || Number(it.avg_cost || 0);
+      const inwardQty = iLines.filter((l) => l.entry_direction === "IN").reduce((s, l) => s + Number(l.qty || 0), 0);
+      const inwardVal = iLines.filter((l) => l.entry_direction === "IN").reduce((s, l) => s + Math.abs(Number(l.taxable_amount || 0)), 0);
+      const outwardQty = iLines.filter((l) => l.entry_direction === "OUT").reduce((s, l) => s + Number(l.qty || 0), 0);
+      const outwardVal = iLines.filter((l) => l.entry_direction === "OUT").reduce((s, l) => s + Math.abs(Number(l.taxable_amount || 0)), 0);
+
+      // Ageing bucket calculations from inward vouchers
+      const buckets = opts.ageingBuckets?.length ? opts.ageingBuckets : [45, 90, 180];
+      const bMap = { b0Qty: 0, b0Val: 0, b1Qty: 0, b1Val: 0, b2Qty: 0, b2Val: 0, b3Qty: 0, b3Val: 0 };
+      if (qty > 0) {
+        let remaining = qty;
+        const sortedIn = iLines
+          .filter((l) => l.entry_direction === "IN")
+          .sort((a, b) => (vchMap.get(b.voucher_id)?.posting_date || "").localeCompare(vchMap.get(a.voucher_id)?.posting_date || ""));
+        for (const il of sortedIn) {
+          if (remaining <= 0) break;
+          const take = Math.min(remaining, Number(il.qty || 0));
+          const age = daysBetween(vchMap.get(il.voucher_id)?.posting_date || ds.asOfDate, ds.asOfDate);
+          const v = round2(take * (Number(il.rate || 0) || effCost));
+          if (age < buckets[0]) { bMap.b0Qty += take; bMap.b0Val += v; }
+          else if (age <= buckets[1]) { bMap.b1Qty += take; bMap.b1Val += v; }
+          else if (age <= buckets[2]) { bMap.b2Qty += take; bMap.b2Val += v; }
+          else { bMap.b3Qty += take; bMap.b3Val += v; }
+          remaining -= take;
+        }
+        if (remaining > 0) {
+          bMap.b3Qty += remaining;
+          bMap.b3Val += round2(remaining * effCost);
+        }
+      }
+
+      return {
+        id: it.id,
+        name: it.name,
+        sku: it.sku,
+        hsnCode: it.hsn_code || "",
+        gstRate: Number(it.gst_rate || 0),
+        unit: it.unit || "PCS",
+        groupName: it.stock_group_name || "Primary",
+        categoryName: it.stock_category_name || "Primary",
+        qtyOnHand: qty,
+        avgCost: round2(effCost),
+        lpc: rates.lpc,
+        stdSellingPrice: rates.avgSalePrice,
+        closingValue: round2(qty * effCost),
+        reorderLevel: Number(it.reorder_level || 0),
+        inwardQty: round2(inwardQty),
+        inwardEffRate: inwardQty > 0 ? round2(inwardVal / inwardQty) : 0,
+        inwardVal: round2(inwardVal),
+        outwardQty: round2(outwardQty),
+        outwardEffRate: outwardQty > 0 ? round2(outwardVal / outwardQty) : 0,
+        outwardVal: round2(outwardVal),
+        lastPurchDate: rates.lastPurchDate,
+        lastPurchParty: rates.lastPurchParty,
+        lastPurchQty: rates.lastPurchQty,
+        lastSaleDate: rates.lastSaleDate,
+        lastSaleParty: rates.lastSaleParty,
+        lastSaleQty: rates.lastSaleQty,
+        ageing: {
+          b0Qty: round2(bMap.b0Qty), b0Val: round2(bMap.b0Val),
+          b1Qty: round2(bMap.b1Qty), b1Val: round2(bMap.b1Val),
+          b2Qty: round2(bMap.b2Qty), b2Val: round2(bMap.b2Val),
+          b3Qty: round2(bMap.b3Qty), b3Val: round2(bMap.b3Val),
+        },
+      };
+    });
+
+    const targetItem = opts.stockItemId
+      ? ds.itemById.get(opts.stockItemId)
+      : opts.stockItemName
+        ? ds.items.find((i) => i.name.trim().toLowerCase() === opts.stockItemName!.trim().toLowerCase())
+        : undefined;
+
+    let selectedItemMonthly: Array<Record<string, unknown>> = [];
+    let selectedItemVouchers: Array<Record<string, unknown>> = [];
+    let stockQuery360: Record<string, unknown> | null = null;
+    let itemMovementSuppliers: Array<Record<string, unknown>> = [];
+    let itemMovementBuyers: Array<Record<string, unknown>> = [];
+
+    if (targetItem) {
+      const iLines = (linesByItemId.get(targetItem.id) ?? linesByItemName.get(targetItem.name.trim().toLowerCase()) ?? [])
+        .sort((a, b) => (vchMap.get(a.voucher_id)?.posting_date || "").localeCompare(vchMap.get(b.voucher_id)?.posting_date || ""));
+      let runQty = 0;
+      const effCost = Number(targetItem.avg_cost || 0);
+      selectedItemMonthly = INDIAN_FY_MONTHS.map((m) => {
+        const mLines = iLines.filter((l) => monthNumFromIso(vchMap.get(l.voucher_id)?.posting_date || "") === m.idx);
+        const inQ = mLines.filter((l) => l.entry_direction === "IN").reduce((s, l) => s + Number(l.qty || 0), 0);
+        const inV = mLines.filter((l) => l.entry_direction === "IN").reduce((s, l) => s + Math.abs(Number(l.taxable_amount || 0)), 0);
+        const outQ = mLines.filter((l) => l.entry_direction === "OUT").reduce((s, l) => s + Number(l.qty || 0), 0);
+        const outV = mLines.filter((l) => l.entry_direction === "OUT").reduce((s, l) => s + Math.abs(Number(l.taxable_amount || 0)), 0);
+        runQty = round2(runQty + inQ - outQ);
+        return {
+          month: m.label,
+          short: m.short,
+          inQty: round2(inQ), inVal: round2(inV),
+          outQty: round2(outQ), outVal: round2(outV),
+          closeQty: runQty, closeVal: round2(runQty * effCost),
+        };
+      });
+
+      let vRunQ = 0;
+      selectedItemVouchers = iLines.map((l) => {
+        const v = vchMap.get(l.voucher_id);
+        const inQ = l.entry_direction === "IN" ? Number(l.qty || 0) : 0;
+        const outQ = l.entry_direction === "OUT" ? Number(l.qty || 0) : 0;
+        vRunQ = round2(vRunQ + inQ - outQ);
+        return {
+          voucherId: l.voucher_id,
+          date: v?.posting_date || "",
+          particulars: v?.party_name || v?.voucher_type || "",
+          voucherType: v?.voucher_type || "",
+          voucherNo: v?.voucher_number || "",
+          inQty: inQ, inVal: l.entry_direction === "IN" ? Math.abs(Number(l.taxable_amount || 0)) : 0,
+          outQty: outQ, outVal: l.entry_direction === "OUT" ? Math.abs(Number(l.taxable_amount || 0)) : 0,
+          closeQty: vRunQ, closeVal: round2(vRunQ * effCost),
+          godownName: l.godown_name || "Main Location",
+          batchName: l.batch_name || "Primary Batch",
+          rate: Number(l.rate || 0),
+        };
+      });
+
+      const supMap = new Map<string, { party: string; qty: number; val: number }>();
+      const buyMap = new Map<string, { party: string; qty: number; val: number }>();
+      for (const l of iLines) {
+        const party = vchMap.get(l.voucher_id)?.party_name || "Party";
+        const q = Number(l.qty || 0);
+        const val = Math.abs(Number(l.taxable_amount || 0));
+        if (l.entry_direction === "IN") {
+          const s = supMap.get(party) ?? { party, qty: 0, val: 0 };
+          s.qty = round2(s.qty + q); s.val = round2(s.val + val);
+          supMap.set(party, s);
+        } else if (l.entry_direction === "OUT") {
+          const b = buyMap.get(party) ?? { party, qty: 0, val: 0 };
+          b.qty = round2(b.qty + q); b.val = round2(b.val + val);
+          buyMap.set(party, b);
+        }
+      }
+      itemMovementSuppliers = Array.from(supMap.values()).map((x) => ({ ...x, effRate: x.qty > 0 ? round2(x.val / x.qty) : 0 }));
+      itemMovementBuyers = Array.from(buyMap.values()).map((x) => ({ ...x, effRate: x.qty > 0 ? round2(x.val / x.qty) : 0 }));
+
+      const gdnMap = new Map<string, number>();
+      for (const l of iLines) {
+        const k = `${l.godown_name || "Main Location"}::${l.batch_name || "Primary Batch"}`;
+        gdnMap.set(k, round2((gdnMap.get(k) ?? 0) + (l.entry_direction === "IN" ? Number(l.qty || 0) : -Number(l.qty || 0))));
+      }
+      const sameCat = stockList.filter(
+        (s) => s.id !== targetItem.id && s.categoryName === (targetItem.stock_category_name || "Primary")
+      ).slice(0, 12);
+
+      const metaItem = stockList.find((s) => s.id === targetItem.id);
+      stockQuery360 = {
+        ...metaItem,
+        costingMethod: targetItem.costing_method || "Avg. Cost",
+        marketValuationMethod: "Avg. Price",
+        purchases: iLines.filter((l) => l.entry_direction === "IN").slice(-15).reverse().map((l) => ({
+          date: vchMap.get(l.voucher_id)?.posting_date || "",
+          party: vchMap.get(l.voucher_id)?.party_name || "",
+          qty: Number(l.qty || 0),
+          rate: Number(l.rate || 0),
+          discPct: Number(l.discount_pct || 0),
+          amount: Math.abs(Number(l.taxable_amount || 0)),
+          voucherId: l.voucher_id,
+        })),
+        sales: iLines.filter((l) => l.entry_direction === "OUT").slice(-15).reverse().map((l) => ({
+          date: vchMap.get(l.voucher_id)?.posting_date || "",
+          party: vchMap.get(l.voucher_id)?.party_name || "",
+          qty: Number(l.qty || 0),
+          rate: Number(l.rate || 0),
+          discPct: Number(l.discount_pct || 0),
+          amount: Math.abs(Number(l.taxable_amount || 0)),
+          voucherId: l.voucher_id,
+        })),
+        godowns: Array.from(gdnMap.entries()).map(([k, qty]) => {
+          const [godown, batch] = k.split("::");
+          return { godown, batch, qty };
+        }),
+        sameCategoryItems: sameCat,
+      };
+    }
+
+    const godownSummaries = Array.from(
+      new Set(["Main Location", ...ds.godownRows.map((g) => g.name), ...ds.invLines.map((l) => l.godown_name || "Main Location")])
+    ).map((gName) => {
+      const gLines = ds.invLines.filter((l) => (l.godown_name || "Main Location") === gName && postedIds.has(l.voucher_id));
+      const itemQty = new Map<string, number>();
+      for (const l of gLines) {
+        const key = l.item_id || l.item_name;
+        itemQty.set(key, round2((itemQty.get(key) ?? 0) + (l.entry_direction === "IN" ? Number(l.qty || 0) : -Number(l.qty || 0))));
+      }
+      const value = round2(
+        Array.from(itemQty.entries()).reduce((s, [k, q]) => {
+          const it = ds.itemById.get(k) ?? ds.items.find((x) => x.name === k);
+          return s + q * Number(it?.avg_cost || 0);
+        }, 0)
+      );
+      return { godownName: gName, itemCount: itemQty.size, closingValue: value };
+    });
+
+    const transferJournalLines = ds.invLines.filter((l) => {
+      const v = vchMap.get(l.voucher_id);
+      return v && (v.voucher_type === "STOCK_JOURNAL" || v.voucher_type === "MANUFACTURING") && postedIds.has(v.id);
+    });
+
+    return {
+      meta,
+      stockList,
+      stockGroups: Array.from(new Set(["Primary", ...ds.stockGroupRows.map((g) => g.name), ...stockList.map((s) => s.groupName)])),
+      stockCategories: Array.from(new Set(["Primary", ...ds.stockCategoryRows.map((c) => c.name), ...stockList.map((s) => s.categoryName)])),
+      godownSummaries,
+      selectedItemMonthly,
+      selectedItemVouchers,
+      stockQuery360,
+      itemMovementSuppliers,
+      itemMovementBuyers,
+      transferAnalysis: transferJournalLines.map((l) => ({
+        voucherId: l.voucher_id,
+        itemName: l.item_name,
+        direction: l.entry_direction === "IN" ? "PRODUCTION_IN" : "CONSUMPTION_OUT",
+        qty: Number(l.qty || 0),
+        rate: Number(l.rate || 0),
+        value: Math.abs(Number(l.taxable_amount || 0)),
+        godown: l.godown_name || "Main Location",
+      })),
+      totals: {
+        closingValue: round2(stockList.reduce((s, x) => s + x.closingValue, 0)),
+        inwardVal: round2(stockList.reduce((s, x) => s + x.inwardVal, 0)),
+        outwardVal: round2(stockList.reduce((s, x) => s + x.outwardVal, 0)),
+        negativeCount: stockList.filter((x) => x.qtyOnHand < 0).length,
+      },
+    };
+  }
+
+  if (mode === "gst_suite") {
+    const retPeriod = (opts.retPeriod || "").trim();
+    const gstVchs = ds.vouchers.filter((v) => {
+      if (!retPeriod) return true;
+      const mm = retPeriod.slice(0, 2);
+      const yyyy = retPeriod.slice(2, 6);
+      if (mm.length === 2 && yyyy.length === 4) {
+        return v.posting_date.startsWith(`${yyyy}-${mm}`);
+      }
+      return true;
+    });
+
+    const salesVchs = gstVchs.filter((v) => ["SALES", "CREDIT_NOTE", "DEBIT_NOTE"].includes(v.voucher_type));
+    const purchVchs = gstVchs.filter((v) => ["PURCHASE", "EXPENSE"].includes(v.voucher_type));
+
+    const b2bSales = salesVchs.filter((v) => v.status !== "CANCELLED" && (v.party_gstin || "").trim().length === 15 && v.voucher_type === "SALES");
+    const b2clSales = salesVchs.filter((v) => v.status !== "CANCELLED" && (v.party_gstin || "").trim().length !== 15 && Number(v.total_amount || 0) >= 100000 && v.voucher_type === "SALES");
+    const b2csSales = salesVchs.filter((v) => v.status !== "CANCELLED" && (v.party_gstin || "").trim().length !== 15 && Number(v.total_amount || 0) < 100000 && v.voucher_type === "SALES");
+    const cdnrSales = salesVchs.filter((v) => v.status !== "CANCELLED" && ["CREDIT_NOTE", "DEBIT_NOTE"].includes(v.voucher_type) && (v.party_gstin || "").trim().length === 15);
+    const cdnurSales = salesVchs.filter((v) => v.status !== "CANCELLED" && ["CREDIT_NOTE", "DEBIT_NOTE"].includes(v.voucher_type) && (v.party_gstin || "").trim().length !== 15);
+    const uncertainVchs = gstVchs.filter(
+      (v) =>
+        v.gst_recon_status === "UNCERTAIN" ||
+        (v.voucher_type === "SALES" && v.status !== "CANCELLED" && Number(v.gst_amount || 0) === 0 && Number(v.taxable_amount || 0) > 0 && !v.party_gstin)
+    );
+
+    const sumTax = (arr: Voucher[]) => ({
+      count: arr.length,
+      taxable: round2(arr.reduce((s, v) => s + Number(v.taxable_amount || 0), 0)),
+      igst: round2(arr.reduce((s, v) => s + Number(v.igst_amount || 0), 0)),
+      cgst: round2(arr.reduce((s, v) => s + Number(v.cgst_amount || 0), 0)),
+      sgst: round2(arr.reduce((s, v) => s + Number(v.sgst_amount || 0), 0)),
+      cess: round2(arr.reduce((s, v) => s + Number(v.cess_amount || 0), 0)),
+      tax: round2(arr.reduce((s, v) => s + Number(v.gst_amount || 0), 0)),
+      total: round2(arr.reduce((s, v) => s + Number(v.total_amount || 0), 0)),
+    });
+
+    // Build HSN/SAC Table 12 summary (B2B vs B2C + Outward vs Inward)
+    const buildHsnTable = (targetVchs: Voucher[]) => {
+      const map = new Map<string, { hsn: string; description: string; uqc: string; qty: number; taxRate: number; taxable: number; igst: number; cgst: number; sgst: number; cess: number; tax: number; total: number }>();
+      for (const v of targetVchs) {
+        if (v.status === "CANCELLED") continue;
+        const lines = ds.invLinesByVoucher.get(v.id) ?? [];
+        const vTaxable = Number(v.taxable_amount || 0);
+        for (const l of lines) {
+          const hsn = (l.hsn_code || "UNSPECIFIED").trim();
+          const uqc = uqcForUnit(l.unit_code || "PCS", ds.uqcBySymbol);
+          const rate = Number(l.gst_rate || 0);
+          const key = `${hsn}::${uqc}::${rate}`;
+          const tx = Math.abs(Number(l.taxable_amount || 0));
+          const ratio = vTaxable > 0 ? tx / vTaxable : 0;
+          const row = map.get(key) ?? { hsn, description: l.item_name.slice(0, 60), uqc, qty: 0, taxRate: rate, taxable: 0, igst: 0, cgst: 0, sgst: 0, cess: 0, tax: 0, total: 0 };
+          row.qty = round2(row.qty + Number(l.qty || 0));
+          row.taxable = round2(row.taxable + tx);
+          row.igst = round2(row.igst + Number(v.igst_amount || 0) * ratio);
+          row.cgst = round2(row.cgst + Number(v.cgst_amount || 0) * ratio);
+          row.sgst = round2(row.sgst + Number(v.sgst_amount || 0) * ratio);
+          row.cess = round2(row.cess + Number(v.cess_amount || 0) * ratio);
+          row.tax = round2(row.igst + row.cgst + row.sgst + row.cess);
+          row.total = round2(row.taxable + row.tax);
+          map.set(key, row);
+        }
+      }
+      return Array.from(map.values()).sort((a, b) => a.hsn.localeCompare(b.hsn));
+    };
+
+    const gstr1Tables = [
+      { key: "B2B", label: "B2B Invoices - 4A, 4B, 4C, 6B, 6C", ...sumTax(b2bSales) },
+      { key: "B2CL", label: "B2C (Large) Invoices - 5A, 5B", ...sumTax(b2clSales) },
+      { key: "EXPORTS", label: "Exports Invoices - 6A", count: 0, taxable: 0, igst: 0, cgst: 0, sgst: 0, cess: 0, tax: 0, total: 0 },
+      { key: "CDNR", label: "Credit or Debit Notes (Registered) - 9B", ...sumTax(cdnrSales) },
+      { key: "CDNUR", label: "Credit or Debit Notes (Unregistered) - 9B", ...sumTax(cdnurSales) },
+      { key: "B2CS", label: "B2C (Small) Invoices - 7", ...sumTax(b2csSales) },
+      { key: "NIL", label: "Nil Rated Invoices - 8A, 8B, 8C, 8D", ...sumTax(salesVchs.filter((v) => Number(v.gst_amount || 0) === 0 && v.status !== "CANCELLED")) },
+    ];
+
+    const rcmVchs = purchVchs.filter((v) => v.is_rcm && v.status !== "CANCELLED");
+    const importGoods = purchVchs.filter((v) => v.is_import && v.status !== "CANCELLED");
+    const otherItc = purchVchs.filter((v) => !v.is_import && !v.is_rcm && v.is_eligible_for_itc && v.status !== "CANCELLED");
+    const reversedItc = purchVchs.filter((v) => !v.is_eligible_for_itc && v.status !== "CANCELLED");
+
+    const ewbMissing = salesVchs.filter(
+      (v) => v.status !== "CANCELLED" && Number(v.total_amount || 0) >= 50000 && !v.eway_bill_no
+    );
+    const ewbWithoutPartB = salesVchs.filter(
+      (v) => v.status !== "CANCELLED" && Boolean(v.eway_bill_no) && !v.eway_part_b_updated && !v.vehicle_no
+    );
+
+    // Annual Computation Monthly Outward / Inward
+    const monthlyOutward = INDIAN_FY_MONTHS.map((m) => {
+      const mv = ds.vouchers.filter((v) => v.voucher_type === "SALES" && v.status !== "CANCELLED" && monthNumFromIso(v.posting_date) === m.idx);
+      return { month: m.label, short: m.short, ...sumTax(mv) };
+    });
+    const monthlyInward = INDIAN_FY_MONTHS.map((m) => {
+      const mv = ds.vouchers.filter((v) => v.voucher_type === "PURCHASE" && v.status !== "CANCELLED" && monthNumFromIso(v.posting_date) === m.idx);
+      return { month: m.label, short: m.short, ...sumTax(mv) };
+    });
+
+    // Recon summary using real gst_portal_records
+    const portalB2b = ds.portalRows;
+    const reconSummary = {
+      gstr1: {
+        reconciled: b2bSales.filter((v) => v.gst_recon_status === "RECONCILED").length,
+        booksOnly: b2bSales.filter((v) => v.gst_recon_status !== "RECONCILED").length,
+        portalOnly: portalB2b.filter((p) => p.return_type === "GSTR1" && !p.matched_voucher_id).length,
+        uncertain: uncertainVchs.length,
+        rows: sumTax(b2bSales),
+      },
+      gstr2a: {
+        reconciled: purchVchs.filter((v) => v.gst_recon_status === "RECONCILED").length,
+        booksOnly: purchVchs.filter((v) => v.gst_recon_status !== "RECONCILED").length,
+        portalOnly: portalB2b.filter((p) => p.return_type === "GSTR2A" && !p.matched_voucher_id).length,
+        uncertain: uncertainVchs.length,
+        rows: sumTax(purchVchs),
+      },
+      gstr2b: {
+        reconciled: purchVchs.filter((v) => v.gst_recon_status === "RECONCILED").length,
+        booksOnly: purchVchs.filter((v) => v.gst_recon_status !== "RECONCILED").length,
+        portalOnly: portalB2b.filter((p) => p.return_type === "GSTR2B" && !p.matched_voucher_id).length,
+        uncertain: uncertainVchs.length,
+        rows: sumTax(otherItc),
+      },
+    };
+
+    const gstChallans = ds.banks
+      .filter((b) => {
+        const v = vchMap.get(b.voucher_id);
+        return v && (v.voucher_type === "PAYMENT" || /gst|challan|pmt/i.test(`${v.narration} ${b.utr_ref} ${b.payment_favouring}`));
+      })
+      .map((b) => {
+        const v = vchMap.get(b.voucher_id)!;
+        const acc = b.bank_account_id ? ds.accountById.get(b.bank_account_id) : undefined;
+        return {
+          bankAllocId: b.id,
+          voucherId: v.id,
+          date: v.posting_date,
+          particulars: v.party_name || b.payment_favouring || "GST Payment",
+          voucherType: v.voucher_type,
+          voucherNo: v.voucher_number,
+          taxPaymentType: "GST Challan",
+          periodFrom: v.gst_portal_period || monthKeyFromIso(v.posting_date),
+          periodTo: v.gst_portal_period || monthKeyFromIso(v.posting_date),
+          modeOfPayment: b.transaction_type,
+          bankName: acc?.bank_name || acc?.name || "",
+          cpin: b.cpin || "",
+          cin: b.cin || "",
+          brnUtr: b.utr_ref || "",
+          instrumentNo: b.instrument_no || "",
+          instrumentDate: b.instrument_date || "",
+          paymentDate: b.bankers_date || v.posting_date,
+          amount: Number(b.amount || v.total_amount || 0),
+        };
+      });
+
+    const validateParties = ds.parties.map((p, idx) => {
+      const g = (p.gstin || "").trim().toUpperCase();
+      const validFormat = !g || /^[0-9]{2}[A-Z]{5}[0-9]{4}[A-Z]{1}[1-9A-Z]{1}Z[0-9A-Z]{1}$/.test(g);
+      return {
+        slNo: idx + 1,
+        partyId: p.id,
+        name: p.name,
+        address: p.address || "",
+        state: p.state || "",
+        country: p.country_of_residence || "India",
+        registrationType: p.gst_registration_type || (g ? "Regular" : "Unregistered"),
+        gstin: g,
+        pan: resolvePanFromInputs(p.pan, g),
+        isValidFormat: validFormat,
+        isException: Boolean((p.gst_registration_type === "Regular" && !g) || !validFormat),
+      };
+    });
+
+    return {
+      meta,
+      gstr1: {
+        totalVouchers: gstVchs.length,
+        includedCount: b2bSales.length + b2clSales.length + b2csSales.length + cdnrSales.length + cdnurSales.length,
+        readyForUpload: b2bSales.filter((v) => v.gst_filing_status !== "FILED").length,
+        notRelevant: gstVchs.length - salesVchs.length,
+        uncertainCount: uncertainVchs.length,
+        uncertainVouchers: uncertainVchs.slice(0, 100).map((v) => enrichVoucherRow(v, ds)),
+        tables: gstr1Tables,
+        hsnB2b: buildHsnTable(b2bSales),
+        hsnB2c: buildHsnTable([...b2clSales, ...b2csSales]),
+        docSummary: {
+          issued: salesVchs.length,
+          cancelled: salesVchs.filter((v) => v.status === "CANCELLED").length,
+          netIssued: salesVchs.filter((v) => v.status !== "CANCELLED").length,
+        },
+        partyDrilldown: b2bSales.slice(0, 200).map((v) => enrichVoucherRow(v, ds)),
+      },
+      gstr3b: {
+        totalVouchers: gstVchs.length,
+        includedCount: salesVchs.length + purchVchs.length,
+        notRelevant: Math.max(0, gstVchs.length - salesVchs.length - purchVchs.length),
+        uncertainCount: uncertainVchs.length,
+        t31a: sumTax(salesVchs.filter((v) => Number(v.gst_amount || 0) > 0)),
+        t31b: { count: 0, taxable: 0, igst: 0, cgst: 0, sgst: 0, cess: 0, tax: 0, total: 0 },
+        t31c: sumTax(salesVchs.filter((v) => Number(v.gst_amount || 0) === 0)),
+        t31d: sumTax(rcmVchs),
+        t32Unreg: sumTax([...b2clSales, ...b2csSales]),
+        t4a1ImportGoods: sumTax(importGoods),
+        t4a3Rcm: sumTax(rcmVchs),
+        t4a5OtherItc: sumTax(otherItc),
+        t4bReversed: sumTax(reversedItc),
+        t4cNetItc: sumTax(otherItc),
+        totalLiability: sumTax([...salesVchs, ...rcmVchs]),
+      },
+      annualComputation: {
+        totalLiability: sumTax(ds.vouchers.filter((v) => v.voucher_type === "SALES" && v.status !== "CANCELLED")),
+        totalItc: sumTax(ds.vouchers.filter((v) => v.voucher_type === "PURCHASE" && v.status !== "CANCELLED")),
+        monthlyOutward,
+        monthlyInward,
+        hsnOutward: buildHsnTable(ds.vouchers.filter((v) => v.voucher_type === "SALES")),
+        hsnInward: buildHsnTable(ds.vouchers.filter((v) => v.voucher_type === "PURCHASE")),
+      },
+      ewayBill: {
+        missingInfo: ewbMissing.map((v) => enrichVoucherRow(v, ds)),
+        withoutPartB: ewbWithoutPartB.map((v) => enrichVoucherRow(v, ds)),
+        generatedCount: salesVchs.filter((v) => Boolean(v.eway_bill_no)).length,
+      },
+      reconciliation: reconSummary,
+      challans: gstChallans,
+      ims: {
+        total: ds.portalRows.filter((p) => p.return_type === "IMS" || p.return_type === "GSTR2B").length,
+        pending: ds.portalRows.filter((p) => p.ims_action === "PENDING").length,
+        accepted: ds.portalRows.filter((p) => p.ims_action === "ACCEPT").length,
+        rejected: ds.portalRows.filter((p) => p.ims_action === "REJECT").length,
+        records: ds.portalRows.slice(0, 100),
+      },
+      reverseCharge: {
+        totalLiability: round2(rcmVchs.reduce((s, v) => s + Number(v.gst_amount || 0), 0)),
+        booked: round2(rcmVchs.filter((v) => v.status === "POSTED").reduce((s, v) => s + Number(v.gst_amount || 0), 0)),
+        balanceToBook: 0,
+      },
+      utilities: {
+        gstRateSetupItems: ds.items.map((i) => ({ id: i.id, kind: "STOCK_ITEM", name: i.name, taxability: Number(i.gst_rate || 0) > 0 ? "Taxable" : "Exempt", gstRate: Number(i.gst_rate || 0), hsnSac: i.hsn_code || "", effectiveFrom: i.effective_from || "2026-04-01" })),
+        gstRateSetupLedgers: ds.accounts.map((a) => ({ id: a.id, kind: "LEDGER", name: a.name, taxability: a.gst_applicable ? "Taxable" : "Not Applicable", gstRate: Number(a.gst_rate || 0), hsnSac: a.hsn_sac_code || "", effectiveFrom: a.effective_from || "2026-04-01" })),
+        units: ds.unitRows.map((u) => ({ id: u.id, symbol: u.symbol, formalName: u.formal_name || u.symbol, uqcCode: u.uqc_code || "" })),
+        validateParties,
+      },
+    };
+  }
+
+  if (mode === "msme_suite") {
+    const panMap = new Map<string, {
+      pan: string;
+      partyName: string;
+      udyamRegNo: string;
+      enterpriseType: string;
+      paidWithinCount: number; paidWithinAmt: number;
+      paidAfterCount: number; paidAfterAmt: number;
+      outWithinCount: number; outWithinAmt: number;
+      outAfterCount: number; outAfterAmt: number;
+    }>();
+
+    const pBills = ds.vouchers.filter((v) => v.voucher_type === "PURCHASE" && v.status === "POSTED");
+    for (const v of pBills) {
+      const pty =
+        ds.partyByKey.get(`${v.entity_id}::${(v.party_name || "").trim().toLowerCase()}`) ??
+        ds.partyByKey.get(`ANY::${(v.party_name || "").trim().toLowerCase()}`);
+      const pan = resolvePanFromInputs(pty?.pan, v.party_gstin || pty?.gstin);
+      const key = pan || (v.party_name || "Vendor").toUpperCase();
+      const row = panMap.get(key) ?? {
+        pan,
+        partyName: pty?.name || v.party_name || "Vendor",
+        udyamRegNo: pty?.udyam_reg_no || "",
+        enterpriseType: pty?.msme_enterprise_type || "Unknown",
+        paidWithinCount: 0, paidWithinAmt: 0,
+        paidAfterCount: 0, paidAfterAmt: 0,
+        outWithinCount: 0, outWithinAmt: 0,
+        outAfterCount: 0, outAfterAmt: 0,
+      };
+      const total = Number(v.total_amount || 0);
+      const paid = Number(v.paid_amount || 0);
+      const pending = Math.max(0, total - paid);
+      const age = daysBetween(v.posting_date, ds.asOfDate);
+      if (pending < 0.01) {
+        if (age <= 45) { row.paidWithinCount += 1; row.paidWithinAmt = round2(row.paidWithinAmt + total); }
+        else { row.paidAfterCount += 1; row.paidAfterAmt = round2(row.paidAfterAmt + total); }
+      } else {
+        if (age <= 45) { row.outWithinCount += 1; row.outWithinAmt = round2(row.outWithinAmt + pending); }
+        else { row.outAfterCount += 1; row.outAfterAmt = round2(row.outAfterAmt + pending); }
+      }
+      panMap.set(key, row);
+    }
+
+    return {
+      meta,
+      allowedCreditDays: 45,
+      annexureRows: Array.from(panMap.values()).sort((a, b) => a.partyName.localeCompare(b.partyName)),
+      partyMsmeDetails: ds.parties.map((p, idx) => ({
+        slNo: idx + 1,
+        partyId: p.id,
+        name: p.name,
+        maintainBillByBill: Boolean(p.maintain_bill_by_bill ?? true),
+        defaultCreditPeriod: Number(p.payment_terms_days || 30),
+        state: p.state || "",
+        country: p.country_of_residence || "India",
+        enterpriseType: p.msme_enterprise_type || "Unknown",
+        udyamRegNo: p.udyam_reg_no || "",
+        activityType: p.msme_activity_type || "",
+      })),
+    };
+  }
+
+  if (mode === "exceptions") {
+    const todayIso = new Date().toISOString().slice(0, 10);
+    const optionalVouchers = ds.vouchers.filter((v) => v.status === "OPTIONAL").map((v) => enrichVoucherRow(v, ds));
+    const cancelledVouchers = ds.vouchers.filter((v) => v.status === "CANCELLED").map((v) => enrichVoucherRow(v, ds));
+    const postDatedVouchers = ds.vouchers.filter((v) => v.posting_date > todayIso).map((v) => enrichVoucherRow(v, ds));
+    const negativeLedgers = ds.accounts
+      .map((a) => {
+        const bal = getSignedBalance(a, drByAcc.get(a.id) ?? 0, crByAcc.get(a.id) ?? 0);
+        const unexpected = (a.account_group === "ASSET" && bal < -0.01) || (a.account_group === "LIABILITY" && bal > 0.01);
+        return unexpected ? { accountId: a.id, name: a.name, groupName: groupLabelOfAccount(a), balance: bal } : null;
+      })
+      .filter((x): x is NonNullable<typeof x> => Boolean(x));
+    const negativeStock = ds.items
+      .filter((i) => Number(i.qty_on_hand || 0) < 0)
+      .map((i) => ({ itemId: i.id, name: i.name, hsnCode: i.hsn_code, qty: Number(i.qty_on_hand || 0), unit: i.unit }));
+    const overdueReceivables = postedVouchers
+      .filter((v) => v.voucher_type === "SALES" && Number(v.total_amount || 0) - Number(v.paid_amount || 0) > 0.01 && (v.due_date || v.posting_date) < ds.asOfDate)
+      .map((v) => enrichVoucherRow(v, ds));
+    const overduePayables = postedVouchers
+      .filter((v) => ["PURCHASE", "EXPENSE"].includes(v.voucher_type) && Number(v.total_amount || 0) - Number(v.paid_amount || 0) > 0.01 && (v.due_date || v.posting_date) < ds.asOfDate)
+      .map((v) => enrichVoucherRow(v, ds));
+
+    return {
+      meta,
+      counts: {
+        optional: optionalVouchers.length,
+        cancelled: cancelledVouchers.length,
+        postDated: postDatedVouchers.length,
+        negativeLedgers: negativeLedgers.length,
+        negativeStock: negativeStock.length,
+        overdueReceivables: overdueReceivables.length,
+        overduePayables: overduePayables.length,
+      },
+      optionalVouchers,
+      cancelledVouchers,
+      postDatedVouchers,
+      negativeLedgers,
+      negativeStock,
+      overdueReceivables,
+      overduePayables,
+    };
+  }
+
+  if (mode === "data_analysis") {
+    const squaredOff = ds.accounts.filter((a) => {
+      const dr = drByAcc.get(a.id) ?? 0;
+      const cr = crByAcc.get(a.id) ?? 0;
+      const cl = getSignedBalance(a, dr, cr);
+      return (dr > 0 || cr > 0) && Math.abs(cl) < 0.01;
+    }).map((a) => ({ id: a.id, name: a.name, groupName: groupLabelOfAccount(a), dr: round2(drByAcc.get(a.id) ?? 0), cr: round2(crByAcc.get(a.id) ?? 0), closing: 0 }));
+
+    const notUsed = ds.accounts.filter((a) => (txnCountByAcc.get(a.id) ?? 0) === 0 && getEffectiveOpening(a) === 0)
+      .map((a) => ({ id: a.id, name: a.name, groupName: groupLabelOfAccount(a) }));
+
+    const usedOnlyCurrent = ds.accounts.filter((a) => (txnCountByAcc.get(a.id) ?? 0) > 0 && getEffectiveOpening(a) === 0)
+      .map((a) => ({ id: a.id, name: a.name, groupName: groupLabelOfAccount(a), closing: getSignedBalance(a, drByAcc.get(a.id) ?? 0, crByAcc.get(a.id) ?? 0) }));
+
+    // Repeated transactions: same party + exact amount
+    const dupMap = new Map<string, Voucher[]>();
+    for (const v of postedVouchers) {
+      if (!v.party_name || Number(v.total_amount || 0) <= 0) continue;
+      const key = `${v.voucher_type}::${v.party_name.trim().toLowerCase()}::${round2(Number(v.total_amount))}`;
+      const list = dupMap.get(key) ?? [];
+      list.push(v);
+      dupMap.set(key, list);
+    }
+    const repeated = Array.from(dupMap.values())
+      .filter((arr) => arr.length >= 2)
+      .slice(0, 50)
+      .map((arr) => ({ party: arr[0].party_name, type: arr[0].voucher_type, amount: Number(arr[0].total_amount), count: arr.length, dates: arr.map((x) => x.posting_date) }));
+
+    // RSF (Relative Size Factor) = Max Txn / 2nd Max Txn per party
+    const partyAmts = new Map<string, number[]>();
+    for (const v of postedVouchers) {
+      if (!v.party_name || Number(v.total_amount || 0) <= 0) continue;
+      const arr = partyAmts.get(v.party_name) ?? [];
+      arr.push(Number(v.total_amount));
+      partyAmts.set(v.party_name, arr);
+    }
+    const rsfRows = Array.from(partyAmts.entries())
+      .map(([party, amts]) => {
+        const sorted = [...amts].sort((a, b) => b - a);
+        const max1 = sorted[0] ?? 0;
+        const max2 = sorted[1] ?? 0;
+        const rsf = max2 > 0 ? round2(max1 / max2) : 0;
+        return { party, txnCount: amts.length, maxTxn: round2(max1), secondMax: round2(max2), rsf };
+      })
+      .filter((x) => x.txnCount >= 2 && x.rsf >= 2)
+      .sort((a, b) => b.rsf - a.rsf)
+      .slice(0, 30);
+
+    const holidays = postedVouchers
+      .map((v) => ({ v, h: isSundayOrHoliday(v.posting_date) }))
+      .filter((x) => x.h.hit)
+      .slice(0, 100)
+      .map((x) => ({ voucherId: x.v.id, date: x.v.posting_date, reason: x.h.reason, voucherNo: x.v.voucher_number, type: x.v.voucher_type, party: x.v.party_name, amount: Number(x.v.total_amount || 0) }));
+
+    const cashContra = postedVouchers
+      .filter((v) => v.voucher_type === "CONTRA" || (v.voucher_type === "PAYMENT" && Number(v.total_amount || 0) > 10000 && /cash/i.test(v.narration)))
+      .slice(0, 60)
+      .map((v) => ({ voucherId: v.id, date: v.posting_date, voucherNo: v.voucher_number, type: v.voucher_type, amount: Number(v.total_amount || 0), narration: v.narration }));
+
+    const byValDesc = [...postedVouchers].filter((v) => Number(v.total_amount || 0) > 0).sort((a, b) => Number(b.total_amount) - Number(a.total_amount));
+    const highest = byValDesc.slice(0, 15).map((v) => enrichVoucherRow(v, ds));
+    const lowest = byValDesc.slice(-15).reverse().map((v) => enrichVoucherRow(v, ds));
+    const pendingDocs = postedVouchers.filter((v) => (v.voucher_type === "PURCHASE" && !v.supplier_invoice_no) || (v.voucher_type === "SALES" && Number(v.total_amount || 0) >= 50000 && !v.eway_bill_no)).slice(0, 100).map((v) => enrichVoucherRow(v, ds));
+    const pendingAdvances = ds.bills.filter((b) => b.bill_type === "Advance" || b.bill_type === "On Account").slice(0, 80);
+    const staleCheques = ds.banks.filter((b) => b.brs_status === "Pending" && daysBetween(b.instrument_date || ds.asOfDate, ds.asOfDate) > 90).slice(0, 80);
+
+    return {
+      meta,
+      procedures: [
+        { key: "coa_verification", title: "Verification of Chart of Accounts", count: squaredOff.length + notUsed.length + usedOnlyCurrent.length, squaredOff, notUsed, usedOnlyCurrent },
+        { key: "stock_verification", title: "Verification of Stock Items", count: ds.items.filter((i) => Number(i.qty_on_hand || 0) < 0 || Number(i.gst_rate || 0) === 0).length, rows: ds.items.filter((i) => Number(i.qty_on_hand || 0) < 0 || Number(i.gst_rate || 0) === 0).map((i) => ({ name: i.name, qty: Number(i.qty_on_hand || 0), gstRate: Number(i.gst_rate || 0), hsn: i.hsn_code })) },
+        { key: "balances_verification", title: "Verification of Balances", count: ds.accounts.filter((a) => (a.account_group === "ASSET" && getSignedBalance(a, drByAcc.get(a.id) ?? 0, crByAcc.get(a.id) ?? 0) < 0) || (a.account_group === "LIABILITY" && getSignedBalance(a, drByAcc.get(a.id) ?? 0, crByAcc.get(a.id) ?? 0) > 0)).length },
+        { key: "analytical_procedures", title: "Analytical Procedures", count: ds.accounts.filter((a) => ["REVENUE", "EXPENSE"].includes(a.account_group)).length },
+        { key: "pending_documents", title: "Pending Documents", count: pendingDocs.length, rows: pendingDocs },
+        { key: "periodic_payments", title: "Periodic Payments and Receipts", count: repeated.filter((r) => r.type === "PAYMENT" || r.type === "RECEIPT").length, rows: repeated.filter((r) => r.type === "PAYMENT" || r.type === "RECEIPT") },
+        { key: "repeated_transactions", title: "Repeated Transactions", count: repeated.length, rows: repeated },
+        { key: "rsf", title: "Relative Size Factor (RSF)", count: rsfRows.length, rows: rsfRows },
+        { key: "inter_bank", title: "Inter Bank Transactions", count: postedVouchers.filter((v) => v.voucher_type === "CONTRA").length, rows: cashContra },
+        { key: "cash_withdrawals", title: "Cash Withdrawals / Deposits to Bank", count: cashContra.length, rows: cashContra },
+        { key: "fixed_assets", title: "Fixed Assets Analysis", count: ds.accounts.filter((a) => /fixed|plant|machinery|furniture|vehicle/i.test(`${a.sub_group} ${a.name}`)).length },
+        { key: "holidays", title: "Transactions on Holiday", count: holidays.length, rows: holidays },
+        { key: "high_low", title: "Highest and Lowest Value Transactions", count: highest.length + lowest.length, highest, lowest },
+        { key: "pending_advances", title: "Pending Advances", count: pendingAdvances.length, rows: pendingAdvances },
+        { key: "stale_cheques", title: "Stale Cheques / Instruments", count: staleCheques.length, rows: staleCheques },
+      ],
+    };
+  }
+
+  if (mode === "voucher_verification") {
+    const vTypeFilter = (opts.voucherType || "ALL").toUpperCase();
+    const rows = ds.vouchers.filter((v) => vTypeFilter === "ALL" || v.voucher_type === vTypeFilter);
+    const total = rows.length;
+    const sampled = rows.filter((v) => v.is_manually_sampled).length;
+    const verified = rows.filter((v) => v.audit_status === "VERIFIED").length;
+    const intPending = rows.filter((v) => v.audit_status === "INTERNAL_OBS_PENDING").length;
+    const intClarified = rows.filter((v) => v.audit_status === "INTERNAL_OBS_CLARIFIED").length;
+    const extPending = rows.filter((v) => v.audit_status === "EXTERNAL_CLAR_PENDING").length;
+    const extClarified = rows.filter((v) => v.audit_status === "EXTERNAL_CLAR_CLARIFIED").length;
+    const altered = rows.filter((v) => Boolean(v.altered_on) && v.audit_status !== "VERIFIED").length;
+
+    const byTypeMap = new Map<string, { voucherType: string; total: number; verified: number; sampled: number }>();
+    for (const v of ds.vouchers) {
+      const e = byTypeMap.get(v.voucher_type) ?? { voucherType: v.voucher_type, total: 0, verified: 0, sampled: 0 };
+      e.total += 1;
+      if (v.audit_status === "VERIFIED") e.verified += 1;
+      if (v.is_manually_sampled) e.sampled += 1;
+      byTypeMap.set(v.voucher_type, e);
+    }
+
+    const monthlySampling = INDIAN_FY_MONTHS.map((m) => {
+      const mv = rows.filter((v) => monthNumFromIso(v.posting_date) === m.idx);
+      return {
+        month: m.label,
+        total: mv.length,
+        verified: mv.filter((v) => v.audit_status === "VERIFIED").length,
+        sampled: mv.filter((v) => v.is_manually_sampled).length,
+      };
+    });
+
+    return {
+      meta,
+      summary: {
+        total,
+        sampled,
+        sampledPct: total > 0 ? round2((sampled / total) * 100) : 0,
+        verified,
+        intPending,
+        intClarified,
+        extPending,
+        extClarified,
+        altered,
+      },
+      byType: Array.from(byTypeMap.values()).sort((a, b) => a.voucherType.localeCompare(b.voucherType)),
+      monthlySampling,
+      vouchers: rows.slice(0, 200).map((v) => enrichVoucherRow(v, ds)),
+    };
+  }
+
+  return { meta, error: `Unknown report mode: ${mode}` };
+}
+
+export async function duplicateVoucherById(tenantId: string, voucherId: string, createdBy: string) {
+  await ensureErpSchemaReady();
+  return await db.transaction(async (tx) => {
+    const [orig] = await tx
+      .select()
+      .from(vouchers)
+      .where(and(eq(vouchers.id, voucherId), eq(vouchers.tenant_id, tenantId)))
+      .limit(1);
+    if (!orig) return null;
+
+    const { id: _id, created_at: _c, ...rest } = orig;
+    void _id;
+    void _c;
+    const newNumber = `${orig.voucher_number}-DUP-${Date.now().toString().slice(-4)}`;
+    const [created] = await tx
+      .insert(vouchers)
+      .values({
+        ...rest,
+        voucher_number: newNumber,
+        status: "DRAFT",
+        created_by: createdBy,
+        tally_guid: "",
+        tally_remote_id: "",
+        audit_status: "NOT_VERIFIED",
+        audit_note: `Duplicated from ${orig.voucher_number}`,
+      })
+      .returning();
+
+    const jls = await tx.select().from(journalLines).where(eq(journalLines.voucher_id, orig.id));
+    if (jls.length > 0) {
+      await tx.insert(journalLines).values(
+        jls.map(({ id: _jid, ...jlRest }) => {
+          void _jid;
+          return { ...jlRest, voucher_id: created.id };
+        })
+      );
+    }
+
+    const ils = await tx.select().from(voucherInventoryLines).where(eq(voucherInventoryLines.voucher_id, orig.id));
+    if (ils.length > 0) {
+      await tx.insert(voucherInventoryLines).values(
+        ils.map(({ id: _iid, created_at: _ic, ...ilRest }) => {
+          void _iid;
+          void _ic;
+          return { ...ilRest, voucher_id: created.id };
+        })
+      );
+    }
+
+    return created;
+  });
+}
+
+export async function bulkUpdatePartyMsme(
+  tenantId: string,
+  updates: Array<{
+    partyId: string;
+    enterpriseType: string;
+    udyamRegNo: string;
+    activityType: string;
+    defaultCreditPeriod: number;
+    maintainBillByBill: boolean;
+  }>
+) {
+  await ensureErpSchemaReady();
+  let updated = 0;
+  await db.transaction(async (tx) => {
+    for (const u of updates) {
+      const res = await tx
+        .update(partyProfiles)
+        .set({
+          msme_enterprise_type: u.enterpriseType,
+          udyam_reg_no: u.udyamRegNo.trim().toUpperCase(),
+          msme_activity_type: u.activityType,
+          payment_terms_days: Math.max(0, Math.min(365, Math.round(u.defaultCreditPeriod || 30))),
+          maintain_bill_by_bill: u.maintainBillByBill,
+        })
+        .where(and(eq(partyProfiles.tenant_id, tenantId), eq(partyProfiles.id, u.partyId)))
+        .returning({ id: partyProfiles.id });
+      updated += res.length;
+    }
+  });
+  return updated;
+}
+
+export async function updateVoucherAuditState(
+  tenantId: string,
+  voucherIds: string[],
+  patch: {
+    auditStatus?: string;
+    auditNote?: string;
+    isManuallySampled?: boolean;
+  }
+) {
+  await ensureErpSchemaReady();
+  if (voucherIds.length === 0) return 0;
+  const setObj: Partial<typeof vouchers.$inferInsert> = {};
+  if (patch.auditStatus !== undefined) setObj.audit_status = patch.auditStatus;
+  if (patch.auditNote !== undefined) setObj.audit_note = patch.auditNote;
+  if (patch.isManuallySampled !== undefined) setObj.is_manually_sampled = patch.isManuallySampled;
+  const res = await db
+    .update(vouchers)
+    .set(setObj)
+    .where(and(eq(vouchers.tenant_id, tenantId), inArray(vouchers.id, voucherIds)))
+    .returning({ id: vouchers.id });
+  return res.length;
+}

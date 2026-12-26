@@ -9,6 +9,8 @@
  * Pure stateless processing — persists zero taxpayer data.
  */
 
+import { extractPanFromGstin, resolvePanFromInputs } from "./gstin-utils";
+
 export type TdsFormType = "26Q" | "24Q" | "27Q" | "27EQ";
 export type TdsQuarter = "Q1" | "Q2" | "Q3" | "Q4";
 
@@ -364,10 +366,13 @@ function round2(n: number): number {
 }
 
 export function normalizePan(raw: string): string {
-  return String(raw || "")
+  const clean = String(raw || "")
     .toUpperCase()
-    .replace(/[^A-Z0-9]/g, "")
-    .slice(0, 10);
+    .replace(/[^A-Z0-9]/g, "");
+  if (/^[A-Z]{5}[0-9]{4}[A-Z]$/.test(clean)) return clean;
+  const fromGstin = extractPanFromGstin(clean);
+  if (fromGstin) return fromGstin;
+  return clean.slice(0, 10);
 }
 
 export function isValidPan(pan: string): boolean {
@@ -497,19 +502,20 @@ function parseCsvGrid(text: string): string[][] {
 export function parseTabularRowsToTdsInputs(grid: string[][]): TdsWorkingInputRow[] {
   if (!grid || grid.length === 0) return [];
   const hdrIdx = grid.findIndex((r) =>
-    r.some((c) => /pan|deductee|party|vendor|section|gross|tds|amount/i.test(c))
+    r.some((c) => /pan|gstin|\bgst\b|deductee|party|vendor|section|gross|tds|amount/i.test(c))
   );
   if (hdrIdx < 0) return [];
   const hdr = grid[hdrIdx].map((h) => h.toLowerCase().trim());
   const findCol = (re: RegExp) => hdr.findIndex((h) => re.test(h));
 
-  const nameCol = findCol(/deductee\s*name|party\s*name|vendor|payee|employee|name/);
+  const nameCol = findCol(/deductee\s*name|party\s*name|trade\s*name|legal\s*name|vendor|payee|employee|name/);
   const panCol = findCol(/\bpan\b|pan\s*no/);
+  const gstCol = findCol(/gstin|gst\s*no|gst\s*id|\bgst\b/);
   const secCol = findCol(/section|sec\b|nature/);
   const payDtCol = findCol(/pay.*date|credit.*date|bill.*date|invoice.*date|date/);
   const dedDtCol = findCol(/deduct.*date|tds.*date/);
-  const grossCol = findCol(/gross|amount\s*paid|taxable|base\s*amt|bill\s*amt|payment\s*amt/);
-  const tdsCol = findCol(/tds\s*amt|tds\s*deducted|tax\s*deducted|\btds\b|tax\s*amt/);
+  const grossCol = findCol(/gross|taxable|invoice\s*val|total\s*val|amount\s*paid|base\s*amt|bill\s*amt|payment\s*amt/);
+  const tdsCol = findCol(/tds\s*amt|tds\s*deducted|tax\s*deducted|\btds\b/);
   const depDtCol = findCol(/deposit.*date|challan.*date/);
   const bsrCol = findCol(/bsr/);
   const chNoCol = findCol(/challan\s*(no|serial)|cin/);
@@ -519,10 +525,21 @@ export function parseTabularRowsToTdsInputs(grid: string[][]): TdsWorkingInputRo
   for (let i = hdrIdx + 1; i < grid.length; i++) {
     const r = grid[i];
     const name = String(nameCol >= 0 ? r[nameCol] || "" : r[0] || "").trim();
-    const pan = normalizePan(panCol >= 0 ? r[panCol] || "" : "");
+    const rawPanCell = panCol >= 0 ? r[panCol] || "" : "";
+    const rawGstCell = gstCol >= 0 ? r[gstCol] || "" : "";
+    let pan = resolvePanFromInputs(rawPanCell, rawGstCell);
+    if (!isValidPan(pan)) {
+      for (const cell of r) {
+        const extracted = extractPanFromGstin(cell);
+        if (extracted) {
+          pan = extracted;
+          break;
+        }
+      }
+    }
     const gross = Number(String(grossCol >= 0 ? r[grossCol] || "0" : "0").replace(/[^0-9.\-]/g, "")) || 0;
     const tds = Number(String(tdsCol >= 0 ? r[tdsCol] || "0" : "0").replace(/[^0-9.\-]/g, "")) || 0;
-    if (!name && !pan && gross <= 0) continue;
+    if (!name && !pan && !rawGstCell && gross <= 0) continue;
     if (/^total\b/i.test(name)) continue;
 
     const payDate = normalizeDateIso(payDtCol >= 0 ? r[payDtCol] : "");
@@ -690,7 +707,7 @@ export function evaluateTdsWorkingWorkspace(input: {
   const fy = (input.deductor.financialYear || "2026-27").trim();
   const fyStart = Number(fy.slice(0, 4)) || 2026;
   const tan = (input.deductor.tan || "DELU12345A").toUpperCase().replace(/[^A-Z0-9]/g, "").slice(0, 10) || "DELU12345A";
-  const pan = (input.deductor.pan || "AAACU1234F").toUpperCase().replace(/[^A-Z0-9]/g, "").slice(0, 10) || "AAACU1234F";
+  const pan = normalizePan(input.deductor.pan || "") || "AAACU1234F";
   const category = input.deductor.category || "COMPANY";
   const deductorObj: TdsEvaluationResult["deductor"] = {
     tan,

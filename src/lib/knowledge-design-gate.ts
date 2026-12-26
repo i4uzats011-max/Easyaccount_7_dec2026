@@ -108,6 +108,9 @@ export function evaluateKnowledgeAndDesignGate(projectRoot = process.cwd()): Kno
   const tdsEngineSrc = readRel(projectRoot, "src/lib/tds-working-engine.ts");
   const tallyWorkbookSrc = readRel(projectRoot, "src/lib/tally-workbook-export.ts");
   const tallyMatcherSrc = readRel(projectRoot, "src/lib/tally-stock-matcher.ts");
+  const tallyStorageSrc = readRel(projectRoot, "src/lib/tally-master-storage.ts");
+  const tallyMasterApiSrc = readRel(projectRoot, "src/app/api/public/tally-master-parse/route.ts");
+  const tallyXmlPageSrc = readRel(projectRoot, "src/app/utilities/tally-xml/page.tsx");
   const publicTdsApiSrc = readRel(projectRoot, "src/app/api/public/tds-working/route.ts");
   const tdsPanelSrc = readRel(projectRoot, "src/components/TdsWorkingPanel.tsx");
   const tdsPageSrc = readRel(projectRoot, "src/app/utilities/tds-working/page.tsx");
@@ -115,6 +118,16 @@ export function evaluateKnowledgeAndDesignGate(projectRoot = process.cwd()): Kno
   const pdfOcrSrc = readRel(projectRoot, "src/lib/pdf-ocr-extractor.ts");
   const proxySrc = readRel(projectRoot, "src/proxy.ts");
   const modExecSrc = readRel(projectRoot, "deploy/Modelfile.myaccount-erp-executor");
+  const panConsSrc = readRel(projectRoot, "src/lib/pan-party-consolidation.ts");
+  const panApiSrc = readRel(projectRoot, "src/app/api/accounting/pan-ledger/route.ts");
+  const panPanelSrc = readRel(projectRoot, "src/components/PanPartyConsolidationPanel.tsx");
+  const abcCatSrc = readRel(projectRoot, "src/lib/abc-blueprint-catalog.ts");
+  const abcStructSrc = readRel(projectRoot, "src/lib/abc-group-structure.ts");
+  const abcApiSrc = readRel(projectRoot, "src/app/api/accounting/abc-structure/route.ts");
+  const hierarchySrc = readRel(projectRoot, "src/components/CorporateHierarchyPanel.tsx");
+  const smartChatLibSrc = readRel(projectRoot, "src/lib/smart-erp-chatbot.ts");
+  const smartChatApiSrc = readRel(projectRoot, "src/app/api/ai/chat/route.ts");
+  const smartChatUiSrc = readRel(projectRoot, "src/components/SmartErpChatbot.tsx");
   const modVerSrc = readRel(projectRoot, "deploy/Modelfile.myaccount-erp-verifier");
   const logMd = readRel(projectRoot, "USER_INSTRUCTIONS_LOG.md");
   const pkgJson = readRel(projectRoot, "package.json");
@@ -790,6 +803,59 @@ export function evaluateKnowledgeAndDesignGate(projectRoot = process.cwd()): Kno
       hasAll(tallyMatcherSrc, [/parseTallyMasterUploadText/, /matchBoeLinesToTallyMaster/, /buildTallyImportPurchaseXml/, /TALLY_ODBC_217COL/, /MASTER_NAME_FIRST_CSV/]) &&
       hasAll(utilitiesPanelSrc, [/handleDownloadTallyWorkbookXlsx/, /handleDownloadTallyXml/, /handleTallyMasterFileUpload/, /Tally Sheet2/]),
     detail: "Parses $Name CSV, 217-col Transactions.txt & XML stock masters, reuses matched items despite HSN changes, creates <STOCKITEM> only for unmatched items, and exports V1/V2/V3 Sheet2 .xlsx + balanced Tally Import XML.",
+  });
+  pushCycle({
+    code: "TALLY-EXCEL-5STEP-68",
+    pillar: "TALLY",
+    title: "5-Step Persistent Excel Master (.xlsx/.xlsm) -> BOE/PL/Inv -> XML | JSON | Both (Default Alt Unit: KGS) + Address-Synced Supply Mode",
+    targetFile: "src/components/UtilitiesPanel.tsx",
+    ok:
+      hasAll(tallyMatcherSrc, [/parseTallyMasterSheetRows/, /mergeTallyMasterCatalogs/, /EXCEL_LIST_OF_ITEMS/, /EXCEL_TALLY_SVNATURAL/, /rawAlt \|\| \(uom !== "KGS" \? "KGS" : ""\)/, /DENOMINATOR/]) &&
+      hasAll(tallyMasterApiSrc, [/readXlsxWorkbookFromBuffer/, /mergeTallyMasterCatalogs/, /stateless:\s*true/]) &&
+      hasAll(tallyStorageSrc, [/loadPersistedTallyMaster/, /savePersistedTallyMaster/, /clearPersistedTallyMaster/, /indexedDB/]) &&
+      hasAll(utilitiesPanelSrc, [/tally_xml/, /tallyWizardStep/, /handleDownloadBothXmlAndJson/, /handleClearShipmentOnly/, /tallyMasterMergeInputRef/, /syncCreatedItemsIntoPersistedMaster/, /handleDispatchFieldEdit/, /handleShipAddressEdit/, /computeNextTransType/]) &&
+      hasAll(ewayJsonSrc, [/expectedTransType/, /isDefaultPortDispatch/]) &&
+      hasAll(tallyXmlPageSrc, [/defaultTool="tally_xml"/]) &&
+      hasAll(proxySrc, [/\/utilities\/tally-xml/, /\/api\/public\/tally-master-parse/]),
+    detail: "Step 1 persists & updates Excel Master (auto-adding newly created XML items so Batch 2 avoids duplicate creation); Step 2-5 generate XML/JSON/Both with default KGS alt unit and auto-sync transType (1/2/3/4) on any Dispatch or Ship-To address change.",
+  });
+  pushCycle({
+    code: "ABC-HOLDING-69",
+    pillar: "TALLY",
+    title: "ABC Main Holding -> XML Subsidiary Blueprint, Voucher-Only Master Synthesis & Entity-Scoped Import",
+    targetFile: "src/lib/abc-group-structure.ts",
+    ok:
+      hasAll(abcCatSrc, [/ABC_HOLDING_PROFILE/, /ABC_INFRASTRUCTURE_PHASES/, /ABC_MACHINERY_AND_TRADING_ACCOUNTS/, /ABC_ML_AND_MACHINE_PIPELINE/]) &&
+      hasAll(abcStructSrc, [/inspectAbcXmlDirectory/, /provisionAbcStructureOnly/, /executeAbcGroupLiveImportAndTrain/, /exportPyTorchTrainingJsonlForTenant/]) &&
+      hasAll(abcApiSrc, [/confirmLiveImport/, /provision_structure/, /dry_run/]) &&
+      hasAll(tallyImpSrc, [/autoSynthesizeMissingMasters/, /inferSynthesizedLedgerMeta/, /AND entity_id = \$\{eId\}/]) &&
+      hasAll(hierarchySrc, [/showAbcBlueprint/, /abc-structure/]),
+    detail: "Provides staged Holding ABC -> Subsidiary XML blueprint, entity-scoped XML import safety, auto-synthesized masters for voucher-only exports, Trading/Machinery ledgers, and ML training orchestration.",
+  });
+  pushCycle({
+    code: "PAN-LEDGER-70",
+    pillar: "DOMAINS",
+    title: "10-Character PAN Cross-Subsidiary Party Consolidation & Financial Decision Engine",
+    targetFile: "src/lib/pan-party-consolidation.ts",
+    ok:
+      hasAll(panConsSrc, [/computePanConsolidatedPartyLedgers/, /getPanPartyLedgerStatement/, /resolvePanFromInputs/, /STOP_HOLD_EXPOSURE/, /CAUTION_180_DAY_ITC/]) &&
+      hasAll(panApiSrc, [/computePanConsolidatedPartyLedgers/, /getPanPartyLedgerStatement/]) &&
+      hasAll(panPanelSrc, [/PanPartyConsolidationPanel/, /onlyMulti/, /openCombinedStatement/]) &&
+      hasAll(sapAppSrc, [/PanPartyConsolidationPanel/]) &&
+      hasAll(accountingSrc, [/idx_party_profiles_tenant_pan/, /scopedEntityId/]),
+    detail: "Matches identical parties across independent subsidiaries using 10-char PAN from GSTIN, computes combined Dr/Cr exposure, flags 180-day ITC & credit risk, and serves unified chronological PAN ledger statements.",
+  });
+  pushCycle({
+    code: "AI-CHATBOT-71",
+    pillar: "DOMAINS",
+    title: "Grounded Smart ERP & PAN Query Chatbot (/api/ai/chat) Bound to Live Postgres + 17 Pre-Trained ML Models",
+    targetFile: "src/lib/smart-erp-chatbot.ts",
+    ok:
+      hasAll(smartChatLibSrc, [/runSmartErpChatbotQuery/, /getChatbotBootstrapMetadata/, /mlModelRegistry/, /computePanConsolidatedPartyLedgers/, /orchestrateComplianceIntelligence/, /predictHsnLocally/]) &&
+      hasAll(smartChatApiSrc, [/runSmartErpChatbotQuery/, /getChatbotBootstrapMetadata/, /ensureTenantAccess/, /requireSessionUser/]) &&
+      hasAll(smartChatUiSrc, [/SmartErpChatbot/, /\/api\/ai\/chat/, /mode\s*===\s*"floating"/, /mlBindings/]) &&
+      hasAll(sapAppSrc, [/SmartErpChatbot/]),
+    detail: "Interactive bilingual Hindi/English smart query chatbot available both inline in AI Copilot and as a floating workspace assistant bound to live ABC subsidiary data, PAN ledgers, and all 17 trained ml_model_registry models.",
   });
 
   const passCount = checks.filter((c) => c.status === "PASS").length;

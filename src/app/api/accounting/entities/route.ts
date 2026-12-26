@@ -5,6 +5,7 @@ import { chartOfAccounts, db, entities, tenantMembers, tenants } from "@/db";
 import { ensureFeatureLedgers, ensureTenantAccess, seedEntityDefaults } from "@/lib/accounting";
 import { requireSessionUser } from "@/lib/auth/server";
 import { decryptSecret, encryptSecret, maskSecret } from "@/lib/crypto";
+import { extractPanFromGstin, resolvePanFromInputs } from "@/lib/gstin-utils";
 import {
   DEFAULT_ENTITY_FEATURE_FLAGS,
   DEFAULT_PRIMARY_CURRENCY,
@@ -217,6 +218,11 @@ const assignMemberSchema = z.object({
   canViewConsolidated: z.boolean().default(false),
 });
 
+const revokeMemberSchema = z.object({
+  tenantId: z.string().uuid(),
+  memberId: z.string().uuid(),
+});
+
 const linkHierarchySchema = z.object({
   tenantId: z.string().uuid(),
   childEntityId: z.string().uuid(),
@@ -361,12 +367,40 @@ export async function POST(request: Request) {
     if (!access || access.role !== "MASTER_ADMIN") {
       return NextResponse.json({ error: "Only Master Admin can manage RBAC" }, { status: 403 });
     }
+    const cleanEmail = parsed.data.userEmail.trim().toLowerCase();
+    const [existingMember] = await db
+      .select()
+      .from(tenantMembers)
+      .where(
+        and(
+          eq(tenantMembers.tenant_id, parsed.data.tenantId),
+          eq(tenantMembers.user_email, cleanEmail)
+        )
+      )
+      .limit(1);
+
+    if (existingMember) {
+      const [updatedMember] = await db
+        .update(tenantMembers)
+        .set({
+          entity_id: parsed.data.entityId ?? null,
+          role: parsed.data.role,
+          can_create_voucher: parsed.data.canCreateVoucher,
+          can_post_voucher: parsed.data.canPostVoucher,
+          can_delete_voucher: parsed.data.canDeleteVoucher,
+          can_view_consolidated: parsed.data.canViewConsolidated,
+        })
+        .where(eq(tenantMembers.id, existingMember.id))
+        .returning();
+      return NextResponse.json({ member: updatedMember }, { status: 200 });
+    }
+
     const [member] = await db
       .insert(tenantMembers)
       .values({
         tenant_id: parsed.data.tenantId,
         entity_id: parsed.data.entityId ?? null,
-        user_email: parsed.data.userEmail.toLowerCase(),
+        user_email: cleanEmail,
         role: parsed.data.role,
         can_create_voucher: parsed.data.canCreateVoucher,
         can_post_voucher: parsed.data.canPostVoucher,
@@ -375,6 +409,49 @@ export async function POST(request: Request) {
       })
       .returning();
     return NextResponse.json({ member }, { status: 201 });
+  }
+
+  if (body?.action === "revoke_member") {
+    const parsed = revokeMemberSchema.safeParse(body);
+    if (!parsed.success) return NextResponse.json({ error: parsed.error.flatten() }, { status: 400 });
+    const access = await ensureTenantAccess(parsed.data.tenantId, user.id, user.email);
+    if (!access || access.role !== "MASTER_ADMIN") {
+      return NextResponse.json({ error: "Only Master Admin can revoke RBAC access" }, { status: 403 });
+    }
+
+    const [target] = await db
+      .select()
+      .from(tenantMembers)
+      .where(
+        and(
+          eq(tenantMembers.id, parsed.data.memberId),
+          eq(tenantMembers.tenant_id, parsed.data.tenantId)
+        )
+      )
+      .limit(1);
+
+    if (!target) {
+      return NextResponse.json({ error: "Member not found" }, { status: 404 });
+    }
+    if (target.user_id && target.user_id === access.tenant.owner_user_id) {
+      return NextResponse.json({ error: "Primary workspace owner access cannot be revoked." }, { status: 400 });
+    }
+    if (target.role === "MASTER_ADMIN" && access.tenant.owner_user_id !== user.id) {
+      return NextResponse.json(
+        { error: "Only the primary workspace owner can revoke another Master Admin." },
+        { status: 403 }
+      );
+    }
+
+    await db
+      .delete(tenantMembers)
+      .where(
+        and(
+          eq(tenantMembers.id, parsed.data.memberId),
+          eq(tenantMembers.tenant_id, parsed.data.tenantId)
+        )
+      );
+    return NextResponse.json({ ok: true, revokedId: parsed.data.memberId });
   }
 
   const parsed = createEntitySchema.safeParse(body);
@@ -392,9 +469,10 @@ export async function POST(request: Request) {
   const constitution = d.legalConstitution ?? "PROPRIETORSHIP";
   const mandatoryLog = requiresMandatoryEditLog(constitution);
 
-  const resolvedPan =
-    d.panNumber.trim().toUpperCase() ||
-    (d.isGstRegistered && d.gstin.trim().length >= 12 ? d.gstin.trim().slice(2, 12).toUpperCase() : "");
+  const resolvedPan = resolvePanFromInputs(
+    d.panNumber,
+    d.isGstRegistered ? d.gstin : ""
+  );
 
   const [entity] = await db
     .insert(entities)
@@ -573,7 +651,7 @@ export async function PATCH(request: Request) {
     updateSet.entity_role = d.entityRole;
   }
   if (d.panNumber !== undefined) {
-    updateSet.pan_number = d.panNumber.trim().toUpperCase();
+    updateSet.pan_number = resolvePanFromInputs(d.panNumber, d.gstin ?? existing.gstin);
   }
   if (d.relationshipNote !== undefined) {
     updateSet.relationship_note = d.relationshipNote.trim();
@@ -585,9 +663,14 @@ export async function PATCH(request: Request) {
     updateSet.state_code = d.stateCode.trim().slice(0, 2);
   }
   if (d.gstin !== undefined) {
-    updateSet.gstin = nextIsGst ? d.gstin.trim().toUpperCase() : "";
-    if (d.gstin.trim().length >= 2) {
-      updateSet.state_code = d.gstin.trim().slice(0, 2);
+    const cleanGst = d.gstin.trim().toUpperCase();
+    updateSet.gstin = nextIsGst ? cleanGst : "";
+    if (cleanGst.length >= 2) {
+      updateSet.state_code = cleanGst.slice(0, 2);
+    }
+    if (d.panNumber === undefined && !existing.pan_number && nextIsGst) {
+      const extractedPan = extractPanFromGstin(cleanGst);
+      if (extractedPan) updateSet.pan_number = extractedPan;
     }
   }
   if (d.tanNumber !== undefined) {

@@ -39,10 +39,50 @@ export const GST_STATE_CODES: Array<{ code: string; name: string }> = [
 ];
 
 const GSTIN_CHARSET = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ";
+const PAN_FORMAT_RE = /^[A-Z]{5}[0-9]{4}[A-Z]$/;
 const STATE_PLUS_PAN_RE = /^[0-9]{2}[A-Z]{5}[0-9]{4}[A-Z]$/;
 const STATE_PAN_ENT_RE = /^[0-9]{2}[A-Z]{5}[0-9]{4}[A-Z][1-9A-Z]$/;
 const STATE_PAN_ENT_Z_RE = /^[0-9]{2}[A-Z]{5}[0-9]{4}[A-Z][1-9A-Z]Z$/;
 const FULL_GSTIN_RE = /^[0-9]{2}[A-Z]{5}[0-9]{4}[A-Z][1-9A-Z]Z[0-9A-Z]$/;
+const EMBEDDED_GSTIN_RE = /[0-9]{2}[A-Z]{5}[0-9]{4}[A-Z][0-9A-Z]{3}/;
+
+/**
+ * Extracts the 10-character PAN (positions 3..12) from a 15-character GSTIN when available.
+ */
+export function extractPanFromGstin(rawGstin: string | null | undefined): string {
+  const clean = String(rawGstin || "").toUpperCase().replace(/[^0-9A-Z]/g, "");
+  if (!clean) return "";
+  if (clean.length === 15 && STATE_PLUS_PAN_RE.test(clean.slice(0, 12))) {
+    const pan = clean.slice(2, 12);
+    return PAN_FORMAT_RE.test(pan) ? pan : "";
+  }
+  const embedded = clean.match(EMBEDDED_GSTIN_RE);
+  if (embedded) {
+    const pan = embedded[0].slice(2, 12);
+    return PAN_FORMAT_RE.test(pan) ? pan : "";
+  }
+  if (clean.length >= 12 && STATE_PLUS_PAN_RE.test(clean.slice(0, 12))) {
+    return clean.slice(2, 12);
+  }
+  return "";
+}
+
+/**
+ * Resolves a valid 10-char PAN from explicit PAN input (including if a 15-char GSTIN was pasted in PAN)
+ * or falls back to extracting the 10-char PAN from a 15-char GSTIN.
+ */
+export function resolvePanFromInputs(
+  rawPan?: string | null,
+  rawGstin?: string | null
+): string {
+  const panClean = String(rawPan || "").toUpperCase().replace(/[^0-9A-Z]/g, "");
+  if (PAN_FORMAT_RE.test(panClean)) return panClean;
+  const fromPanField = extractPanFromGstin(panClean);
+  if (fromPanField) return fromPanField;
+  const fromGstin = extractPanFromGstin(rawGstin);
+  if (fromGstin) return fromGstin;
+  return panClean.slice(0, 10);
+}
 
 /**
  * Official GSTN mod-36 Luhn checksum calculation over the first 14 characters of a GSTIN.

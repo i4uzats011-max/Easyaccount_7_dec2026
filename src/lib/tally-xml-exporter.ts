@@ -1,3 +1,4 @@
+import { resolvePanFromInputs } from "@/lib/gstin-utils";
 import type {
   AccountGroup,
   BankAllocation,
@@ -212,7 +213,8 @@ export function buildTallyExportEnvelope(params: {
       if (party?.country_of_residence) {
         chunks.push(`      <COUNTRYOFRESIDENCE>${escapeXml(party.country_of_residence)}</COUNTRYOFRESIDENCE>`);
       }
-      if (party?.pan) chunks.push(`      <INCOMETAXNUMBER>${escapeXml(party.pan)}</INCOMETAXNUMBER>`);
+      const resolvedPan = resolvePanFromInputs(party?.pan, party?.gstin);
+      if (resolvedPan) chunks.push(`      <INCOMETAXNUMBER>${escapeXml(resolvedPan)}</INCOMETAXNUMBER>`);
       chunks.push(`     </LEDGER>`);
       chunks.push(`    </TALLYMESSAGE>`);
     }

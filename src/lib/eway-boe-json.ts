@@ -436,6 +436,11 @@ export function validateNicBoeEwayJson(payload: NicEwayBillPayload): {
   if (!b) return { ok: false, checks: [{ label: "Bill Data", ok: false, detail: "No bill entry present" }] };
   const fromPinState = indianPincodeToState(String(b.fromPincode));
   const toPinState = indianPincodeToState(String(b.toPincode));
+  const isDefaultPortDispatch = /^PORT\s*:/i.test((b.fromAddr1 || "").trim());
+  const shipDiffers = b.actualToStateCode !== b.toStateCode || [2, 4].includes(b.transType);
+  const dispatchDiffers = !isDefaultPortDispatch || [3, 4].includes(b.transType);
+  const expectedTransType =
+    dispatchDiffers && shipDiffers ? 4 : shipDiffers ? 2 : dispatchDiffers ? 3 : 1;
   const checks = [
     {
       label: "Importer GSTIN (15-char)",
@@ -453,7 +458,8 @@ export function validateNicBoeEwayJson(payload: NicEwayBillPayload): {
         /^[1-9]\d{5}$/.test(String(b.fromPincode)) &&
         b.actualFromStateCode >= 1 &&
         (!fromPinState || fromPinState.stateCode === b.actualFromStateCode) &&
-        b.transDistance > 0,
+        b.transDistance > 0 &&
+        (isDefaultPortDispatch || [3, 4].includes(b.transType)),
       detail: `fromState=${b.fromStateCode}, actualFrom=${b.actualFromStateCode} (${fromPinState?.stateName || "Port"}), PIN=${b.fromPincode}, ${b.transDistance} km`,
     },
     {
@@ -463,7 +469,8 @@ export function validateNicBoeEwayJson(payload: NicEwayBillPayload): {
         b.toStateCode >= 1 &&
         b.actualToStateCode >= 1 &&
         (!toPinState || toPinState.stateCode === b.actualToStateCode) &&
-        (b.actualToStateCode === b.toStateCode || [2, 4].includes(b.transType)),
+        (b.actualToStateCode === b.toStateCode || [2, 4].includes(b.transType)) &&
+        b.transType === expectedTransType,
       detail: `PIN=${b.toPincode}, BillState=${b.toStateCode}, ShipState=${b.actualToStateCode} (${toPinState?.stateName || ""}), transType=${b.transType}`,
     },
     {

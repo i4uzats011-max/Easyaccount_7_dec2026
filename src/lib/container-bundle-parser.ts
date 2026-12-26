@@ -752,10 +752,17 @@ export function parseBoeOcrText(ocrText: string): ParsedBoePdfData {
   const impBlockM = text.match(/1\.IMPORTER NAME & ADDRESS([\s\S]{0,260}?)(?:\n\s*2\.|\n\s*3\.SUPPLIER|$)/i);
   const impLines = (impBlockM?.[1] || "")
     .split(/\r?\n/)
-    .map((l) => l.replace(/[|_]+/g, " ").trim())
-    .filter((l) => l.length > 2 && !/^1\.IMPORTER/i.test(l));
-  const impFallbackM = text.match(/1\.IMPORTER NAME & ADDRESS[\s\S]{0,120}?\n\s*([A-Z][A-Z0-9\s.&()\-]{3,60})/);
-  const importerName = impLines[0] || impFallbackM?.[1]?.trim() || "";
+    .map((l) => l.replace(/[|_]+/g, " ").replace(/\s+/g, " ").trim())
+    .filter(
+      (l) =>
+        l.length > 2 &&
+        !/^(?:1\.IMPORTER|DECLARANT|CHA|IMPORTER\s*NAME|CONSIGNEE|IEC\s*NO)\b/i.test(l)
+    );
+  const impFallbackM = text.match(/1\.IMPORTER NAME & ADDRESS[\s\S]{0,120}?\n\s*(?:DECLARANT\s*\n\s*)?([A-Z][A-Z0-9\s.&()\-]{3,60})/);
+  const importerName = (impLines[0] || impFallbackM?.[1] || "")
+    .replace(/^DECLARANT\b[\s:.\-]*/i, "")
+    .replace(/\s+/g, " ")
+    .trim();
   const importerAddress = impLines.slice(1, 5).join(", ").replace(/\s+/g, " ").trim();
 
   let supplierName = "";
@@ -1033,7 +1040,10 @@ export function buildContainerBundleDraft(params: {
       const qty = h.cQty || 1;
       const rateFx = h.unitPriceForex || (qty > 0 && h.amountForex > 0 ? Number((h.amountForex / qty).toFixed(4)) : 0);
       const amtFx = h.amountForex || Number((rateFx * qty).toFixed(2));
-      const basicInr = h.assessableValueInr || Number((amtFx * exRate).toFixed(2));
+      // Keep Transaction Value (Forex * ExRate) strictly separate from Customs Assessable Value
+      const basicInr =
+        amtFx > 0 && exRate > 0 ? Number((amtFx * exRate).toFixed(2)) : h.assessableValueInr;
+      const avInr = h.assessableValueInr || basicInr;
       lines.push({
         itemName: h.description,
         hsnCode: h.hsnCode,
@@ -1046,7 +1056,7 @@ export function buildContainerBundleDraft(params: {
         rateUnitCode: h.cUqc || "PCS",
         amountForex: amtFx,
         basicAmountInr: basicInr,
-        assessableValueInr: basicInr,
+        assessableValueInr: avInr,
         bcdAmountInr: h.bcdAmount,
         swsAmountInr: h.swsAmount,
         caidcAmountInr: h.caidcAmount || 0,
@@ -1058,7 +1068,7 @@ export function buildContainerBundleDraft(params: {
           h.igstAmount ||
           Number(
             (
-              ((basicInr + h.bcdAmount + h.swsAmount + (h.caidcAmount || 0) + (h.otherCustomDutyAmount || 0)) *
+              ((avInr + h.bcdAmount + h.swsAmount + (h.caidcAmount || 0) + (h.otherCustomDutyAmount || 0)) *
                 (h.igstRate || 18)) /
               100
             ).toFixed(2)

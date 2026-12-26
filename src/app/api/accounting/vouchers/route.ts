@@ -330,6 +330,8 @@ export async function GET(request: Request) {
       const pRows = await db
         .select({
           id: vouchers.id,
+          voucherId: vouchers.id,
+          entityId: vouchers.entity_id,
           voucherNo: vouchers.voucher_number,
           voucherType: vouchers.voucher_type,
           postingDate: vouchers.posting_date,
@@ -347,7 +349,7 @@ export async function GET(request: Request) {
         .from(vouchers)
         .where(and(...partyCond))
         .orderBy(desc(vouchers.posting_date), desc(vouchers.created_at))
-        .limit(250);
+        .limit(1000);
 
       return NextResponse.json({
         historyKind: "PARTY",
@@ -367,6 +369,7 @@ export async function GET(request: Request) {
         .select({
           id: journalLines.id,
           voucherId: vouchers.id,
+          entityId: vouchers.entity_id,
           voucherNo: vouchers.voucher_number,
           voucherType: vouchers.voucher_type,
           postingDate: vouchers.posting_date,
@@ -382,7 +385,7 @@ export async function GET(request: Request) {
         .innerJoin(vouchers, eq(journalLines.voucher_id, vouchers.id))
         .where(and(...jCond))
         .orderBy(desc(vouchers.posting_date), desc(vouchers.created_at))
-        .limit(250);
+        .limit(1000);
 
       return NextResponse.json({
         historyKind: "LEDGER",
