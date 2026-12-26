@@ -87,6 +87,7 @@ import { BudgetsAndCostClassesPanel } from "./BudgetsAndCostClassesPanel";
 import { DeveloperPortalPanel } from "./DeveloperPortalPanel";
 import { DisplayMoreReportsPanel } from "./DisplayMoreReportsPanel";
 import { EntityGstRegistrationsPanel } from "./EntityGstRegistrationsPanel";
+import { ExecutiveAnalyticsPanel } from "./ExecutiveAnalyticsPanel";
 import { FinancialsAndRegistersPanel, type RegisterSubTab } from "./FinancialsAndRegistersPanel";
 import { GstSmartInput } from "./GstSmartInput";
 import { GstSmartPasteBox } from "./GstSmartPasteBox";
@@ -95,6 +96,7 @@ import { IncomeTaxWorkspacePanel, type ItTab } from "./IncomeTaxWorkspacePanel";
 import { InvoiceDesignerPanel } from "./InvoiceDesignerPanel";
 import { UtilitiesPanel } from "./UtilitiesPanel";
 import { LiveVouchersFeed } from "./LiveVouchersFeed";
+import { LedgerReconcilePanel } from "./LedgerReconcilePanel";
 import { PanPartyConsolidationPanel } from "./PanPartyConsolidationPanel";
 import { PayrollHrPanel, type PayrollTab } from "./PayrollHrPanel";
 import {
@@ -105,8 +107,14 @@ import {
 } from "./RegulationAndComplianceSuite";
 import { BankStatementImportWizard } from "./BankStatementImportWizard";
 import { GstJournalPaymentConfigModal } from "./GstJournalPaymentConfigModal";
+import { getGstStateName } from "@/lib/gstin-utils";
+import { classifyLedgerTransactionNature, computeLedgerNaturePivot } from "@/lib/ledger-pivot";
 import {
+  applyPartyToGstConfig,
   createDefaultGstConfig,
+  isGstinApplicableForRegType,
+  matchPartyLedgerAccountId,
+  normalizePartyRegType,
   type GstComputedEntry,
   type GstEntryConfig,
 } from "@/lib/gst-journal-payment";
@@ -265,8 +273,31 @@ export function SapErpApp({ initialData, initialSealedVouchers }: Props) {
   } | null>(null);
   const [gstSubSection, setGstSubSection] = useState<GstSection>("returns");
   const [regSubSection, setRegSubSection] = useState<RegisterSubTab>("all");
-  const [reportsViewMode, setReportsViewMode] = useState<"hub" | "classic" | "budgets">("hub");
+  const [reportsViewMode, setReportsViewMode] = useState<"hub" | "classic" | "budgets" | "executive">("hub");
   const [displayReportId, setDisplayReportId] = useState<string>("trial_balance");
+  const [reportFromDate, setReportFromDate] = useState<string>("2026-04-01");
+  const [reportToDate, setReportToDate] = useState<string>("2027-03-31");
+  const [openReportTreeGroups, setOpenReportTreeGroups] = useState<Set<string>>(
+    () => new Set(["Core Statements", "Registers", "Inventory", "Statutory", "Audit"])
+  );
+  const [bank2aMatches, setBank2aMatches] = useState<Array<{
+    matchKey: string;
+    bankVoucherNo: string;
+    bankDate: string;
+    bankGrossAmount: number;
+    gstr2aVoucherNo: string;
+    supplierName: string;
+    taxableAmount: number;
+    bankChargesExpenseAmount: number;
+    nonTaxableDiff: number;
+    cgstAmount: number;
+    sgstAmount: number;
+    igstAmount: number;
+    isInterState: boolean;
+    proposedEntrySummary: string;
+  }> | null>(null);
+  const [bank2aOverrides, setBank2aOverrides] = useState<Record<string, string>>({});
+  const [bank2aBusy, setBank2aBusy] = useState(false);
   const [itSubSection, setItSubSection] = useState<ItTab>("form_3cd");
   const [payrollSubSection, setPayrollSubSection] = useState<PayrollTab>("employees");
   const [statusBanner, setStatusBanner] = useState<string | null>(null);
@@ -384,6 +415,7 @@ export function SapErpApp({ initialData, initialSealedVouchers }: Props) {
   const [payGstModalOpen, setPayGstModalOpen] = useState(false);
   const [payGstConfig, setPayGstConfig] = useState<GstEntryConfig | null>(null);
   const [payGstApplied, setPayGstApplied] = useState<GstComputedEntry | null>(null);
+  const [payPartyDropdownOpen, setPayPartyDropdownOpen] = useState(false);
   const [alteringVoucher, setAlteringVoucher] = useState<Voucher | null>(null);
   const [fetchedAlterInvLines, setFetchedAlterInvLines] = useState<VoucherInventoryLine[]>([]);
   const [fetchedAlterJournalLines, setFetchedAlterJournalLines] = useState<JournalLine[]>([]);
@@ -524,14 +556,21 @@ export function SapErpApp({ initialData, initialSealedVouchers }: Props) {
   const [ledgerViewer, setLedgerViewer] = useState<{
     kind: "PARTY" | "LEDGER";
     name: string;
+    partyName?: string;
     accountId?: string;
   } | null>(null);
+  const [ledgerFilterType, setLedgerFilterType] = useState<string>("ALL");
+  const [ledgerFilterNature, setLedgerFilterNature] = useState<string>("");
+  const [ledgerFilterFrom, setLedgerFilterFrom] = useState<string>("");
+  const [ledgerFilterTo, setLedgerFilterTo] = useState<string>("");
+  const [ledgerFilterSearch, setLedgerFilterSearch] = useState<string>("");
   const [ledgerViewerData, setLedgerViewerData] = useState<Array<{
     id?: string;
     voucherId?: string;
     entityId?: string;
     voucherNo: string;
     voucherType: string;
+    voucherSubType?: string | null;
     postingDate: string;
     partyName: string;
     totalAmount: string;
@@ -540,10 +579,45 @@ export function SapErpApp({ initialData, initialSealedVouchers }: Props) {
     forexAmount: string;
     debit: string;
     credit: string;
+    hasLedgerLine?: boolean;
+    gstReconStatus?: string | null;
+    gstFilingStatus?: string | null;
     description?: string;
     note?: string;
   }>>([]);
   const [ledgerViewerLoading, setLedgerViewerLoading] = useState(false);
+
+  const openPartyLedgerViewer = (targetPartyName: string, explicitAccountId?: string) => {
+    const clean = targetPartyName.trim();
+    if (!clean) return;
+    const matchedProfile = (data.workspace?.partyProfiles ?? []).find(
+      (p) => p.name.trim().toLowerCase() === clean.toLowerCase()
+    );
+    const resolvedAccountId =
+      explicitAccountId ||
+      matchPartyLedgerAccountId(entityAccounts, clean, {
+        partyCode: matchedProfile?.party_code,
+        tallyOriginalName: matchedProfile?.tally_original_name,
+        preferredRole: "ANY",
+      }) ||
+      matchPartyLedgerAccountId(data.workspace?.chartOfAccounts ?? [], clean, {
+        partyCode: matchedProfile?.party_code,
+        tallyOriginalName: matchedProfile?.tally_original_name,
+        preferredRole: "ANY",
+      }) ||
+      undefined;
+    setLedgerFilterType("ALL");
+    setLedgerFilterNature("");
+    setLedgerFilterFrom("");
+    setLedgerFilterTo("");
+    setLedgerFilterSearch("");
+    setLedgerViewer({
+      kind: "PARTY",
+      name: clean,
+      partyName: clean,
+      accountId: resolvedAccountId,
+    });
+  };
 
   useEffect(() => {
     const tId = data.activeTenant?.id;
@@ -645,12 +719,14 @@ export function SapErpApp({ initialData, initialSealedVouchers }: Props) {
   }, [entityAccounts, debitAccountId, creditAccountId]);
 
   const reloadWorkspace = useCallback(
-    async (tenantId?: string, entityFilter?: string) => {
+    async (tenantId?: string, entityFilter?: string, fromOverride?: string, toOverride?: string) => {
       const tId = tenantId ?? data.activeTenant?.id;
       const eId = entityFilter ?? selectedEntityId;
       const params = new URLSearchParams();
       if (tId) params.set("tenantId", tId);
       if (eId && eId !== "ALL") params.set("entityId", eId);
+      if (fromOverride) params.set("fromDate", fromOverride);
+      if (toOverride) params.set("toDate", toOverride);
 
       const res = await fetch(`/api/accounting/bootstrap?${params.toString()}`, { cache: "no-store" });
       if (!res.ok) return;
@@ -1254,19 +1330,32 @@ export function SapErpApp({ initialData, initialSealedVouchers }: Props) {
     }
   }
 
-  function openPayGstConfig(presetNature?: "GST_EXPENSE_PAYMENT" | "PURCHASE_TAX_INVOICE_PAY" | "IMPORT_DUTY_PAYMENT") {
+  function openPayGstConfig(
+    presetNature?:
+      | "GST_EXPENSE_PAYMENT"
+      | "BANK_CHARGES_PAYMENT"
+      | "PURCHASE_TAX_INVOICE_PAY"
+      | "IMPORT_DUTY_PAYMENT"
+  ) {
     setPayGstMode("GST");
     if (voucherType === "BANK" || voucherType === "EXPENSE" || voucherType === "RECEIPT") {
       setVoucherType("PAYMENT");
     }
+    const matchedParty = partyName.trim()
+      ? (data.workspace?.partyProfiles ?? []).find(
+          (p) => p.name.trim().toLowerCase() === partyName.trim().toLowerCase()
+        ) ?? null
+      : null;
     setPayGstConfig((prev) => {
       if (prev && (!presetNature || prev.nature === presetNature)) return prev;
       return createDefaultGstConfig({
         mode: "PAYMENT",
         accounts: entityAccounts,
         entityGstin: currentVoucherEntity?.gstin,
+        entityState: currentVoucherEntity?.state_code ? getGstStateName(currentVoucherEntity.state_code) : null,
         postingDate,
         initialNature: presetNature ?? "GST_EXPENSE_PAYMENT",
+        initialParty: matchedParty,
         initialPartyName: partyName,
         initialAmount: taxableAmount,
         initialNarration: narration,
@@ -1301,11 +1390,15 @@ export function SapErpApp({ initialData, initialSealedVouchers }: Props) {
           ...(gstMeta
             ? {
                 voucherSubType: gstMeta.voucherSubType,
-                partyGstin: payGstConfig?.partyGstin?.trim() || "",
+                partyGstin: isGstinApplicableForRegType(gstMeta.gstRegistrationType)
+                  ? payGstConfig?.partyGstin?.trim() || ""
+                  : "",
                 placeOfSupply: payGstConfig?.placeOfSupply || "",
                 supplierInvoiceNo: payGstConfig?.referenceNo?.trim() || "",
                 supplierInvoiceDate: payGstConfig?.referenceDate || postingDate,
-                gstRegistrationType: payGstConfig?.partyGstin?.trim() ? "Regular" : "Unregistered",
+                gstRegistrationType: gstMeta.gstRegistrationType,
+                countryOfResidence: gstMeta.countryOfResidence,
+                paymentTermsDays: gstMeta.paymentTermsDays,
                 taxableAmount: gstMeta.taxableAmount,
                 gstAmount: gstMeta.gstAmount,
                 igstAmount: gstMeta.igstAmount,
@@ -1318,8 +1411,11 @@ export function SapErpApp({ initialData, initialSealedVouchers }: Props) {
                 portCode: gstMeta.isImport ? payGstConfig?.portCode?.trim().toUpperCase() || "" : "",
                 assessableValue: gstMeta.assessableValue,
                 isRcm: gstMeta.isRcm,
-                isEligibleForItc: payGstConfig?.isEligibleForItc ?? true,
+                isEligibleForItc: gstMeta.isImport || payGstConfig?.isEligibleForItc !== false,
                 gstReturnSection: gstMeta.gstReturnSection,
+                ...(gstMeta.billAllocations.length > 0
+                  ? { billAllocations: gstMeta.billAllocations }
+                  : {}),
                 lines: gstMeta.lines.map((l) => ({
                   accountId: l.accountId,
                   debit: l.debit,
@@ -1332,14 +1428,32 @@ export function SapErpApp({ initialData, initialSealedVouchers }: Props) {
                   description: l.description,
                 })),
               }
-            : {
-                taxableAmount: total,
-                gstAmount: 0,
-                lines: [
-                  { accountId: debitAccountId, debit: total, credit: 0, description: `${effectiveVoucherType}: ${narration || partyName}` },
-                  { accountId: creditAccountId, debit: 0, credit: total, description: `Offset (${effectiveVoucherType})` },
-                ],
-              }),
+            : (() => {
+                const matchedPayParty = partyName.trim()
+                  ? (data.workspace?.partyProfiles ?? []).find(
+                      (p) => p.name.trim().toLowerCase() === partyName.trim().toLowerCase()
+                    )
+                  : undefined;
+                const reg = matchedPayParty
+                  ? normalizePartyRegType(
+                      matchedPayParty.gst_registration_type,
+                      matchedPayParty.gstin,
+                      matchedPayParty.country_of_residence
+                    )
+                  : "Unregistered";
+                return {
+                  partyGstin: matchedPayParty && isGstinApplicableForRegType(reg) ? (matchedPayParty.gstin || "").trim().toUpperCase() : "",
+                  gstRegistrationType: reg,
+                  placeOfSupply: matchedPayParty?.state || "",
+                  countryOfResidence: matchedPayParty?.country_of_residence || "India",
+                  taxableAmount: total,
+                  gstAmount: 0,
+                  lines: [
+                    { accountId: debitAccountId, debit: total, credit: 0, description: `${effectiveVoucherType}: ${narration || partyName}` },
+                    { accountId: creditAccountId, debit: 0, credit: total, description: `Offset (${effectiveVoucherType})` },
+                  ],
+                };
+              })()),
           tdsAmount: 0,
         }),
       });
@@ -2222,18 +2336,6 @@ export function SapErpApp({ initialData, initialSealedVouchers }: Props) {
                 const Icon = item.icon;
                 const active = activeTab === item.id;
                 const subMenus: Record<string, Array<{ key: string; label: string; run: () => void; activeSub: boolean }>> = {
-                  financials: [
-                    { key: "dr_tb", label: "Trial Balance & Day Book", run: () => { setReportsViewMode("hub"); setDisplayReportId("trial_balance"); }, activeSub: reportsViewMode === "hub" && displayReportId === "trial_balance" },
-                    { key: "dr_reg_s", label: "Sales Register (Monthly)", run: () => { setReportsViewMode("hub"); setDisplayReportId("reg_sales"); }, activeSub: reportsViewMode === "hub" && displayReportId === "reg_sales" },
-                    { key: "dr_reg_p", label: "Purchase Register (Monthly)", run: () => { setReportsViewMode("hub"); setDisplayReportId("reg_purchase"); }, activeSub: reportsViewMode === "hub" && displayReportId === "reg_purchase" },
-                    { key: "dr_g1", label: "GSTR-1 (4A–13 Drill-Down)", run: () => { setReportsViewMode("hub"); setDisplayReportId("gstr1"); }, activeSub: reportsViewMode === "hub" && displayReportId === "gstr1" },
-                    { key: "dr_g3", label: "GSTR-3B & ITC", run: () => { setReportsViewMode("hub"); setDisplayReportId("gstr3b"); }, activeSub: reportsViewMode === "hub" && displayReportId === "gstr3b" },
-                    { key: "dr_g9", label: "Annual GSTR-9 Helper", run: () => { setReportsViewMode("hub"); setDisplayReportId("annual_computation"); }, activeSub: reportsViewMode === "hub" && displayReportId === "annual_computation" },
-                    { key: "dr_stk", label: "Stock Query & Ageing", run: () => { setReportsViewMode("hub"); setDisplayReportId("stock_items"); }, activeSub: reportsViewMode === "hub" && displayReportId === "stock_items" },
-                    { key: "dr_msme", label: "MSME Form 1 (45d)", run: () => { setReportsViewMode("hub"); setDisplayReportId("msme_annexure"); }, activeSub: reportsViewMode === "hub" && displayReportId === "msme_annexure" },
-                    { key: "dr_exc", label: "Audit & Exceptions (15)", run: () => { setReportsViewMode("hub"); setDisplayReportId("data_analysis"); }, activeSub: reportsViewMode === "hub" && displayReportId === "data_analysis" },
-                    { key: "classic", label: "Classic P&L / BS / Cash Flow", run: () => setReportsViewMode("classic"), activeSub: reportsViewMode === "classic" },
-                  ],
                   gst: [
                     { key: "returns", label: "Return Filing (M / Q / Annual / IMS)", run: () => setGstSubSection("returns"), activeSub: gstSubSection === "returns" },
                     { key: "reconciliation", label: "GST Reconciliation (Returns & Ledgers)", run: () => setGstSubSection("reconciliation" as const), activeSub: gstSubSection === "reconciliation" || gstSubSection === "ledgers" },
@@ -2257,6 +2359,68 @@ export function SapErpApp({ initialData, initialSealedVouchers }: Props) {
                     { key: "rules", label: "EPF/ESIC Rules & Setup", run: () => setPayrollSubSection("rules"), activeSub: payrollSubSection === "rules" },
                   ],
                 };
+                const reportTreeGroups: Array<{
+                  group: string;
+                  items: Array<{ key: string; label: string; run: () => void; activeSub: boolean }>;
+                }> = item.id === "financials"
+                  ? [
+                      {
+                        group: "Core Statements",
+                        items: [
+                          { key: "trial_balance", label: "Trial Balance", run: () => { setReportsViewMode("hub"); setDisplayReportId("trial_balance"); }, activeSub: reportsViewMode === "hub" && displayReportId === "trial_balance" },
+                          { key: "balance_sheet", label: "Balance Sheet", run: () => setReportsViewMode("classic"), activeSub: reportsViewMode === "classic" },
+                          { key: "pnl_account", label: "Profit & Loss A/c", run: () => setReportsViewMode("classic"), activeSub: reportsViewMode === "classic" },
+                          { key: "cash_flow", label: "Cash Flow Statement", run: () => { setReportsViewMode("hub"); setDisplayReportId("cash_flow"); }, activeSub: reportsViewMode === "hub" && displayReportId === "cash_flow" },
+                          { key: "funds_flow", label: "Funds Flow Statement", run: () => { setReportsViewMode("hub"); setDisplayReportId("funds_flow"); }, activeSub: reportsViewMode === "hub" && displayReportId === "funds_flow" },
+                          { key: "executive", label: "Executive Analytics & Audit", run: () => setReportsViewMode("executive"), activeSub: reportsViewMode === "executive" },
+                          { key: "day_book", label: "Day Book", run: () => { setReportsViewMode("hub"); setDisplayReportId("day_book"); }, activeSub: reportsViewMode === "hub" && displayReportId === "day_book" },
+                          { key: "account_books", label: "Ledger & Group Books", run: () => { setReportsViewMode("hub"); setDisplayReportId("account_books"); }, activeSub: reportsViewMode === "hub" && displayReportId === "account_books" },
+                          { key: "outstandings", label: "Outstandings (Recv / Pay)", run: () => { setReportsViewMode("hub"); setDisplayReportId("outstandings"); }, activeSub: reportsViewMode === "hub" && displayReportId === "outstandings" },
+                          ...(tenantModuleSummary.costingOrBudget
+                            ? [{ key: "budgets", label: "Budgets & Cost Classes", run: () => setReportsViewMode("budgets"), activeSub: reportsViewMode === "budgets" }]
+                            : []),
+                        ],
+                      },
+                      {
+                        group: "Registers",
+                        items: [
+                          { key: "reg_sales", label: "Sales Register", run: () => { setReportsViewMode("hub"); setDisplayReportId("reg_sales"); }, activeSub: reportsViewMode === "hub" && displayReportId === "reg_sales" },
+                          { key: "reg_purchase", label: "Purchase Register", run: () => { setReportsViewMode("hub"); setDisplayReportId("reg_purchase"); }, activeSub: reportsViewMode === "hub" && displayReportId === "reg_purchase" },
+                          { key: "reg_journal", label: "Journal Register", run: () => { setReportsViewMode("hub"); setDisplayReportId("reg_journal"); }, activeSub: reportsViewMode === "hub" && displayReportId === "reg_journal" },
+                          { key: "reg_payment", label: "Payment Register", run: () => { setReportsViewMode("hub"); setDisplayReportId("reg_payment"); }, activeSub: reportsViewMode === "hub" && displayReportId === "reg_payment" },
+                          { key: "reg_receipt", label: "Receipt Register", run: () => { setReportsViewMode("hub"); setDisplayReportId("reg_receipt"); }, activeSub: reportsViewMode === "hub" && displayReportId === "reg_receipt" },
+                          { key: "reg_contra", label: "Contra Register", run: () => { setReportsViewMode("hub"); setDisplayReportId("reg_contra"); }, activeSub: reportsViewMode === "hub" && displayReportId === "reg_contra" },
+                        ],
+                      },
+                      {
+                        group: "Inventory",
+                        items: [
+                          { key: "stock_items", label: "Stock Items & Summary", run: () => { setReportsViewMode("hub"); setDisplayReportId("stock_items"); }, activeSub: reportsViewMode === "hub" && displayReportId === "stock_items" },
+                          { key: "stock_query", label: "Stock Query 360°", run: () => { setReportsViewMode("hub"); setDisplayReportId("stock_query"); }, activeSub: reportsViewMode === "hub" && displayReportId === "stock_query" },
+                          { key: "ageing_analysis", label: "Stock Ageing Analysis", run: () => { setReportsViewMode("hub"); setDisplayReportId("ageing_analysis"); }, activeSub: reportsViewMode === "hub" && displayReportId === "ageing_analysis" },
+                          { key: "godown_summary", label: "Godown Summary", run: () => { setReportsViewMode("hub"); setDisplayReportId("godown_summary"); }, activeSub: reportsViewMode === "hub" && displayReportId === "godown_summary" },
+                        ],
+                      },
+                      {
+                        group: "Statutory",
+                        items: [
+                          { key: "gstr1", label: "GSTR-1 (4A–13)", run: () => { setReportsViewMode("hub"); setDisplayReportId("gstr1"); }, activeSub: reportsViewMode === "hub" && displayReportId === "gstr1" },
+                          { key: "gstr3b", label: "GSTR-3B & ITC", run: () => { setReportsViewMode("hub"); setDisplayReportId("gstr3b"); }, activeSub: reportsViewMode === "hub" && displayReportId === "gstr3b" },
+                          { key: "gst_recon", label: "2A / 2B & IMS Recon", run: () => { setReportsViewMode("hub"); setDisplayReportId("gst_recon"); }, activeSub: reportsViewMode === "hub" && displayReportId === "gst_recon" },
+                          { key: "annual_computation", label: "Annual GSTR-9 Helper", run: () => { setReportsViewMode("hub"); setDisplayReportId("annual_computation"); }, activeSub: reportsViewMode === "hub" && displayReportId === "annual_computation" },
+                          { key: "msme_annexure", label: "MSME Form 1 (45d)", run: () => { setReportsViewMode("hub"); setDisplayReportId("msme_annexure"); }, activeSub: reportsViewMode === "hub" && displayReportId === "msme_annexure" },
+                        ],
+                      },
+                      {
+                        group: "Audit",
+                        items: [
+                          { key: "exceptions", label: "Exception Reports", run: () => { setReportsViewMode("hub"); setDisplayReportId("exceptions"); }, activeSub: reportsViewMode === "hub" && displayReportId === "exceptions" },
+                          { key: "data_analysis", label: "Data Analysis (15 Checks)", run: () => { setReportsViewMode("hub"); setDisplayReportId("data_analysis"); }, activeSub: reportsViewMode === "hub" && displayReportId === "data_analysis" },
+                          { key: "voucher_verification", label: "Voucher Verification", run: () => { setReportsViewMode("hub"); setDisplayReportId("voucher_verification"); }, activeSub: reportsViewMode === "hub" && displayReportId === "voucher_verification" },
+                        ],
+                      },
+                    ]
+                  : [];
                 const children = subMenus[item.id];
                 return (
                   <div key={item.id} className="space-y-0.5">
@@ -2276,10 +2440,58 @@ export function SapErpApp({ initialData, initialSealedVouchers }: Props) {
                         <Icon className="h-4 w-4 shrink-0 text-indigo-300" />
                         <span className="truncate">{item.label}</span>
                       </span>
-                      {children && (
+                      {(children || reportTreeGroups.length > 0) && (
                         <span className="text-[10px] text-indigo-300">{active ? "▾" : "▸"}</span>
                       )}
                     </button>
+                    {reportTreeGroups.length > 0 && active && (
+                      <div className="ml-3 pl-2 border-l border-white/15 space-y-1 py-1">
+                        {reportTreeGroups.map((tg) => {
+                          const isGrpOpen = openReportTreeGroups.has(tg.group);
+                          return (
+                            <div key={tg.group} className="space-y-0.5">
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  setOpenReportTreeGroups((prev) => {
+                                    const next = new Set(prev);
+                                    if (next.has(tg.group)) next.delete(tg.group);
+                                    else next.add(tg.group);
+                                    return next;
+                                  })
+                                }
+                                className="w-full flex items-center justify-between px-2 py-1 rounded text-[10px] font-bold uppercase tracking-wider text-indigo-200 hover:bg-white/5"
+                              >
+                                <span>{tg.group}</span>
+                                <span>{isGrpOpen ? "▾" : "▸"}</span>
+                              </button>
+                              {isGrpOpen && (
+                                <div className="ml-2 pl-2 border-l border-white/10 space-y-0.5">
+                                  {tg.items.map((sub) => (
+                                    <button
+                                      key={sub.key}
+                                      type="button"
+                                      onClick={() => {
+                                        sub.run();
+                                        setActiveTab(item.id);
+                                        setMobileMenuOpen(false);
+                                      }}
+                                      className={`w-full text-left rounded-md px-2 py-1 text-[11px] transition ${
+                                        sub.activeSub
+                                          ? "bg-[#5c4ee5] text-white font-semibold"
+                                          : "text-slate-300 hover:bg-white/5 hover:text-white"
+                                      }`}
+                                    >
+                                      {sub.label}
+                                    </button>
+                                  ))}
+                                </div>
+                              )}
+                            </div>
+                          );
+                        })}
+                      </div>
+                    )}
                     {children && active && (
                       <div className="ml-4 pl-2.5 border-l border-white/15 space-y-0.5 py-0.5">
                         {children.map((sub) => (
@@ -2887,7 +3099,14 @@ export function SapErpApp({ initialData, initialSealedVouchers }: Props) {
                 setFetchedAlterInvLines([]);
                 setFetchedAlterJournalLines([]);
               }}
-              onViewLedger={(accountId, name) => setLedgerViewer({ kind: "LEDGER", name, accountId })}
+              onViewLedger={(accountId, name) => {
+                setLedgerFilterType("ALL");
+                setLedgerFilterFrom("");
+                setLedgerFilterTo("");
+                setLedgerFilterSearch("");
+                setLedgerViewer({ kind: "LEDGER", name, accountId });
+              }}
+              onViewPartyLedger={openPartyLedgerViewer}
               onStepBack={() => {
                 setAlteringVoucher(null);
                 setFetchedAlterInvLines([]);
@@ -3139,6 +3358,16 @@ export function SapErpApp({ initialData, initialSealedVouchers }: Props) {
                 <PanPartyConsolidationPanel
                   tenantId={data.activeTenant.id}
                   selectedEntityId={selectedEntityId}
+                />
+              )}
+              {data.activeTenant && (
+                <LedgerReconcilePanel
+                  tenantId={data.activeTenant.id}
+                  entities={entities}
+                  defaultEntityId={selectedEntityId}
+                  accounts={data.workspace?.chartOfAccounts ?? []}
+                  parties={data.workspace?.partyProfiles ?? []}
+                  defaultMode="PARTY_LEDGER"
                 />
               )}
               {/* Combined Party Ledger Across Linked Companies */}
@@ -3395,6 +3624,147 @@ export function SapErpApp({ initialData, initialSealedVouchers }: Props) {
               })()}
 
               {/* Consolidated GL Trial Balance + Neon Function Engine */}
+              {/* GSTR-2A Auto-Reconciliation & Dynamic Taxable Adjustment for Bank Charges */}
+              <div className="bg-emerald-50/70 border border-emerald-200 rounded-xl p-4 space-y-3 text-xs">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <div className="font-bold text-emerald-950 flex items-center gap-2">
+                      <ShieldCheck className="h-4 w-4 text-emerald-700" />
+                      GSTR-2A ↔ Bank Charges Auto-Reconcile &amp; Split
+                    </div>
+                    <p className="text-[11px] text-emerald-900/80">
+                      Matches unsplit Bank Charges with GSTR-2A GST entries on the same date (±5d). Locks exact 2A CGST/SGST/IGST, puts remaining bank debit into Bank Charges Expense, and lets you adjust Taxable Value so both Bank &amp; GST match 100%.
+                    </p>
+                  </div>
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      disabled={bank2aBusy}
+                      onClick={async () => {
+                        if (!data.activeTenant) return;
+                        setBank2aBusy(true);
+                        setErrorBanner(null);
+                        try {
+                          const res = await fetch("/api/gst/bank-charges-autofix", {
+                            method: "POST",
+                            headers: { "Content-Type": "application/json" },
+                            body: JSON.stringify({
+                              tenantId: data.activeTenant.id,
+                              entityId: currentVoucherEntity?.id,
+                              action: "preview",
+                            }),
+                          });
+                          const j = await res.json();
+                          if (!res.ok) throw new Error(j.error || "2A Bank Charges scan failed");
+                          setBank2aMatches(j.matches ?? []);
+                          setStatusBanner(`Found ${(j.matches ?? []).length} Bank Charge(s) matching GSTR-2A entries.`);
+                        } catch (err) {
+                          setErrorBanner(err instanceof Error ? err.message : "Scan failed");
+                        } finally {
+                          setBank2aBusy(false);
+                        }
+                      }}
+                      className="rounded-lg bg-emerald-700 hover:bg-emerald-800 text-white px-3 py-1.5 font-semibold disabled:opacity-50"
+                    >
+                      {bank2aBusy ? "Scanning..." : "Scan 2A Bank Charges"}
+                    </button>
+                    {bank2aMatches && bank2aMatches.length > 0 && (
+                      <button
+                        type="button"
+                        disabled={bank2aBusy}
+                        onClick={async () => {
+                          if (!data.activeTenant) return;
+                          setBank2aBusy(true);
+                          setErrorBanner(null);
+                          try {
+                            const overrides: Record<string, number> = {};
+                            for (const [k, v] of Object.entries(bank2aOverrides)) {
+                              const num = Number(v);
+                              if (Number.isFinite(num) && num >= 0) overrides[k] = num;
+                            }
+                            const res = await fetch("/api/gst/bank-charges-autofix", {
+                              method: "POST",
+                              headers: { "Content-Type": "application/json" },
+                              body: JSON.stringify({
+                                tenantId: data.activeTenant.id,
+                                entityId: currentVoucherEntity?.id,
+                                action: "apply",
+                                taxableOverrides: overrides,
+                              }),
+                            });
+                            const j = await res.json();
+                            if (!res.ok) throw new Error(j.error || "Auto-split failed");
+                            setStatusBanner(`Auto-corrected ${j.appliedCount ?? 0} Bank Charge entry(ies) with GSTR-2A GST breakup (Reconciled ✓ Green)!`);
+                            setBank2aMatches([]);
+                            setBank2aOverrides({});
+                            await reloadWorkspace();
+                          } catch (err) {
+                            setErrorBanner(err instanceof Error ? err.message : "Apply failed");
+                          } finally {
+                            setBank2aBusy(false);
+                          }
+                        }}
+                        className="rounded-lg bg-[#4c3cce] hover:bg-[#3f31b8] text-white px-3 py-1.5 font-semibold disabled:opacity-50"
+                      >
+                        Auto-Split &amp; Reconcile All ({bank2aMatches.length})
+                      </button>
+                    )}
+                  </div>
+                </div>
+                {bank2aMatches && bank2aMatches.length > 0 && (
+                  <div className="overflow-x-auto bg-white rounded-lg border border-emerald-200">
+                    <table className="w-full text-[11px]">
+                      <thead className="bg-emerald-100/70 text-emerald-950 border-b border-emerald-200">
+                        <tr>
+                          <th className="py-1.5 px-2 text-left">Bank Entry</th>
+                          <th className="py-1.5 px-2 text-left">2A Entry</th>
+                          <th className="py-1.5 px-2 text-right">Bank Debit ₹</th>
+                          <th className="py-1.5 px-2 text-right">Fixed GST (2A)</th>
+                          <th className="py-1.5 px-2 text-right">Bank Chg Dr ₹</th>
+                          <th className="py-1.5 px-2 text-right">Taxable Value ₹</th>
+                          <th className="py-1.5 px-2 text-right">Diff ₹</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-slate-100 font-mono">
+                        {bank2aMatches.map((m) => {
+                          const effTax = Number(bank2aOverrides[m.matchKey] ?? m.taxableAmount);
+                          const diff = Number((m.bankChargesExpenseAmount - effTax).toFixed(2));
+                          return (
+                            <tr key={m.matchKey}>
+                              <td className="py-1.5 px-2 font-sans">
+                                <div className="font-semibold text-slate-900">{m.bankVoucherNo}</div>
+                                <div className="text-[10px] text-slate-500">{m.bankDate}</div>
+                              </td>
+                              <td className="py-1.5 px-2 font-sans">
+                                <div className="font-semibold text-emerald-800">{m.gstr2aVoucherNo}</div>
+                                <div className="text-[10px] text-slate-500">{m.supplierName}</div>
+                              </td>
+                              <td className="py-1.5 px-2 text-right font-bold">₹{fmt(m.bankGrossAmount)}</td>
+                              <td className="py-1.5 px-2 text-right text-indigo-700">
+                                {m.isInterState ? `IGST ₹${fmt(m.igstAmount)}` : `C ₹${fmt(m.cgstAmount)} + S ₹${fmt(m.sgstAmount)}`}
+                              </td>
+                              <td className="py-1.5 px-2 text-right font-bold text-slate-900">₹{fmt(m.bankChargesExpenseAmount)}</td>
+                              <td className="py-1.5 px-2 text-right">
+                                <input
+                                  type="number"
+                                  step="0.01"
+                                  value={bank2aOverrides[m.matchKey] ?? String(m.taxableAmount)}
+                                  onChange={(e) => setBank2aOverrides((prev) => ({ ...prev, [m.matchKey]: e.target.value }))}
+                                  className="w-24 rounded border border-emerald-300 px-1.5 py-0.5 text-right font-mono"
+                                />
+                              </td>
+                              <td className="py-1.5 px-2 text-right text-amber-700">
+                                {Math.abs(diff) >= 0.01 ? `₹${fmt(diff)}` : "0.00"}
+                              </td>
+                            </tr>
+                          );
+                        })}
+                      </tbody>
+                    </table>
+                  </div>
+                )}
+              </div>
+
               <div className="bg-white border border-slate-200 rounded-xl p-5 shadow-sm space-y-4">
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <div>
@@ -3470,6 +3840,147 @@ export function SapErpApp({ initialData, initialSealedVouchers }: Props) {
           {/* ===================== 5. ADDITIONAL LEDGERS & JOURNAL ===================== */}
           {activeTab === "accounting" && (
             <div className="space-y-6">
+              {/* GSTR-2A Auto-Reconciliation & Dynamic Taxable Adjustment for Bank Charges */}
+              <div className="bg-emerald-50/70 border border-emerald-200 rounded-xl p-4 space-y-3 text-xs">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <div className="font-bold text-emerald-950 flex items-center gap-2">
+                      <ShieldCheck className="h-4 w-4 text-emerald-700" />
+                      GSTR-2A ↔ Bank Charges Auto-Reconcile &amp; Split
+                    </div>
+                    <p className="text-[11px] text-emerald-900/80">
+                      Matches unsplit Bank Charges with GSTR-2A GST entries on the same date (±5d). Locks exact 2A CGST/SGST/IGST, puts remaining bank debit into Bank Charges Expense, and lets you adjust Taxable Value so both Bank &amp; GST match 100%.
+                    </p>
+                  </div>
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      disabled={bank2aBusy}
+                      onClick={async () => {
+                        if (!data.activeTenant) return;
+                        setBank2aBusy(true);
+                        setErrorBanner(null);
+                        try {
+                          const res = await fetch("/api/gst/bank-charges-autofix", {
+                            method: "POST",
+                            headers: { "Content-Type": "application/json" },
+                            body: JSON.stringify({
+                              tenantId: data.activeTenant.id,
+                              entityId: currentVoucherEntity?.id,
+                              action: "preview",
+                            }),
+                          });
+                          const j = await res.json();
+                          if (!res.ok) throw new Error(j.error || "2A Bank Charges scan failed");
+                          setBank2aMatches(j.matches ?? []);
+                          setStatusBanner(`Found ${(j.matches ?? []).length} Bank Charge(s) matching GSTR-2A entries.`);
+                        } catch (err) {
+                          setErrorBanner(err instanceof Error ? err.message : "Scan failed");
+                        } finally {
+                          setBank2aBusy(false);
+                        }
+                      }}
+                      className="rounded-lg bg-emerald-700 hover:bg-emerald-800 text-white px-3 py-1.5 font-semibold disabled:opacity-50"
+                    >
+                      {bank2aBusy ? "Scanning..." : "Scan 2A Bank Charges"}
+                    </button>
+                    {bank2aMatches && bank2aMatches.length > 0 && (
+                      <button
+                        type="button"
+                        disabled={bank2aBusy}
+                        onClick={async () => {
+                          if (!data.activeTenant) return;
+                          setBank2aBusy(true);
+                          setErrorBanner(null);
+                          try {
+                            const overrides: Record<string, number> = {};
+                            for (const [k, v] of Object.entries(bank2aOverrides)) {
+                              const num = Number(v);
+                              if (Number.isFinite(num) && num >= 0) overrides[k] = num;
+                            }
+                            const res = await fetch("/api/gst/bank-charges-autofix", {
+                              method: "POST",
+                              headers: { "Content-Type": "application/json" },
+                              body: JSON.stringify({
+                                tenantId: data.activeTenant.id,
+                                entityId: currentVoucherEntity?.id,
+                                action: "apply",
+                                taxableOverrides: overrides,
+                              }),
+                            });
+                            const j = await res.json();
+                            if (!res.ok) throw new Error(j.error || "Auto-split failed");
+                            setStatusBanner(`Auto-corrected ${j.appliedCount ?? 0} Bank Charge entry(ies) with GSTR-2A GST breakup (Reconciled ✓ Green)!`);
+                            setBank2aMatches([]);
+                            setBank2aOverrides({});
+                            await reloadWorkspace();
+                          } catch (err) {
+                            setErrorBanner(err instanceof Error ? err.message : "Apply failed");
+                          } finally {
+                            setBank2aBusy(false);
+                          }
+                        }}
+                        className="rounded-lg bg-[#4c3cce] hover:bg-[#3f31b8] text-white px-3 py-1.5 font-semibold disabled:opacity-50"
+                      >
+                        Auto-Split &amp; Reconcile All ({bank2aMatches.length})
+                      </button>
+                    )}
+                  </div>
+                </div>
+                {bank2aMatches && bank2aMatches.length > 0 && (
+                  <div className="overflow-x-auto bg-white rounded-lg border border-emerald-200">
+                    <table className="w-full text-[11px]">
+                      <thead className="bg-emerald-100/70 text-emerald-950 border-b border-emerald-200">
+                        <tr>
+                          <th className="py-1.5 px-2 text-left">Bank Entry</th>
+                          <th className="py-1.5 px-2 text-left">2A Entry</th>
+                          <th className="py-1.5 px-2 text-right">Bank Debit ₹</th>
+                          <th className="py-1.5 px-2 text-right">Fixed GST (2A)</th>
+                          <th className="py-1.5 px-2 text-right">Bank Chg Dr ₹</th>
+                          <th className="py-1.5 px-2 text-right">Taxable Value ₹</th>
+                          <th className="py-1.5 px-2 text-right">Diff ₹</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-slate-100 font-mono">
+                        {bank2aMatches.map((m) => {
+                          const effTax = Number(bank2aOverrides[m.matchKey] ?? m.taxableAmount);
+                          const diff = Number((m.bankChargesExpenseAmount - effTax).toFixed(2));
+                          return (
+                            <tr key={m.matchKey}>
+                              <td className="py-1.5 px-2 font-sans">
+                                <div className="font-semibold text-slate-900">{m.bankVoucherNo}</div>
+                                <div className="text-[10px] text-slate-500">{m.bankDate}</div>
+                              </td>
+                              <td className="py-1.5 px-2 font-sans">
+                                <div className="font-semibold text-emerald-800">{m.gstr2aVoucherNo}</div>
+                                <div className="text-[10px] text-slate-500">{m.supplierName}</div>
+                              </td>
+                              <td className="py-1.5 px-2 text-right font-bold">₹{fmt(m.bankGrossAmount)}</td>
+                              <td className="py-1.5 px-2 text-right text-indigo-700">
+                                {m.isInterState ? `IGST ₹${fmt(m.igstAmount)}` : `C ₹${fmt(m.cgstAmount)} + S ₹${fmt(m.sgstAmount)}`}
+                              </td>
+                              <td className="py-1.5 px-2 text-right font-bold text-slate-900">₹{fmt(m.bankChargesExpenseAmount)}</td>
+                              <td className="py-1.5 px-2 text-right">
+                                <input
+                                  type="number"
+                                  step="0.01"
+                                  value={bank2aOverrides[m.matchKey] ?? String(m.taxableAmount)}
+                                  onChange={(e) => setBank2aOverrides((prev) => ({ ...prev, [m.matchKey]: e.target.value }))}
+                                  className="w-24 rounded border border-emerald-300 px-1.5 py-0.5 text-right font-mono"
+                                />
+                              </td>
+                              <td className="py-1.5 px-2 text-right text-amber-700">
+                                {Math.abs(diff) >= 0.01 ? `₹${fmt(diff)}` : "0.00"}
+                              </td>
+                            </tr>
+                          );
+                        })}
+                      </tbody>
+                    </table>
+                  </div>
+                )}
+              </div>
+
               <div className="bg-white border border-slate-200 rounded-xl p-5 shadow-sm space-y-4">
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <div>
@@ -3619,7 +4130,10 @@ export function SapErpApp({ initialData, initialSealedVouchers }: Props) {
               </div>
 
               <div className="rounded-xl bg-slate-900 p-4 space-y-6">
-                <ExceptionsPanel exceptions={data.financials?.exceptions} />
+                <ExceptionsPanel
+                  exceptions={data.financials?.exceptions}
+                  onViewPartyLedger={(name) => openPartyLedgerViewer(name)}
+                />
                 <EnterpriseComplianceSuite
                   tenantId={data.activeTenant.id}
                   selectedEntityId={selectedEntityId}
@@ -3641,6 +4155,156 @@ export function SapErpApp({ initialData, initialSealedVouchers }: Props) {
                 onNotify={setStatusBanner}
                 onError={setErrorBanner}
               />
+
+              <LedgerReconcilePanel
+                tenantId={data.activeTenant.id}
+                entities={entities}
+                defaultEntityId={currentVoucherEntity?.id || selectedEntityId}
+                accounts={data.workspace?.chartOfAccounts ?? []}
+                parties={data.workspace?.partyProfiles ?? []}
+                defaultMode="BANK"
+              />
+
+              {/* GSTR-2A Auto-Reconciliation & Dynamic Taxable Adjustment for Bank Charges */}
+              <div className="bg-emerald-50/70 border border-emerald-200 rounded-xl p-4 space-y-3 text-xs">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <div className="font-bold text-emerald-950 flex items-center gap-2">
+                      <ShieldCheck className="h-4 w-4 text-emerald-700" />
+                      GSTR-2A ↔ Bank Charges Auto-Reconcile &amp; Split
+                    </div>
+                    <p className="text-[11px] text-emerald-900/80">
+                      Matches unsplit Bank Charges with GSTR-2A GST entries on the same date (±5d). Locks exact 2A CGST/SGST/IGST, puts remaining bank debit into Bank Charges Expense, and lets you adjust Taxable Value so both Bank &amp; GST match 100%.
+                    </p>
+                  </div>
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      disabled={bank2aBusy}
+                      onClick={async () => {
+                        if (!data.activeTenant) return;
+                        setBank2aBusy(true);
+                        setErrorBanner(null);
+                        try {
+                          const res = await fetch("/api/gst/bank-charges-autofix", {
+                            method: "POST",
+                            headers: { "Content-Type": "application/json" },
+                            body: JSON.stringify({
+                              tenantId: data.activeTenant.id,
+                              entityId: currentVoucherEntity?.id,
+                              action: "preview",
+                            }),
+                          });
+                          const j = await res.json();
+                          if (!res.ok) throw new Error(j.error || "2A Bank Charges scan failed");
+                          setBank2aMatches(j.matches ?? []);
+                          setStatusBanner(`Found ${(j.matches ?? []).length} Bank Charge(s) matching GSTR-2A entries.`);
+                        } catch (err) {
+                          setErrorBanner(err instanceof Error ? err.message : "Scan failed");
+                        } finally {
+                          setBank2aBusy(false);
+                        }
+                      }}
+                      className="rounded-lg bg-emerald-700 hover:bg-emerald-800 text-white px-3 py-1.5 font-semibold disabled:opacity-50"
+                    >
+                      {bank2aBusy ? "Scanning..." : "Scan 2A Bank Charges"}
+                    </button>
+                    {bank2aMatches && bank2aMatches.length > 0 && (
+                      <button
+                        type="button"
+                        disabled={bank2aBusy}
+                        onClick={async () => {
+                          if (!data.activeTenant) return;
+                          setBank2aBusy(true);
+                          setErrorBanner(null);
+                          try {
+                            const overrides: Record<string, number> = {};
+                            for (const [k, v] of Object.entries(bank2aOverrides)) {
+                              const num = Number(v);
+                              if (Number.isFinite(num) && num >= 0) overrides[k] = num;
+                            }
+                            const res = await fetch("/api/gst/bank-charges-autofix", {
+                              method: "POST",
+                              headers: { "Content-Type": "application/json" },
+                              body: JSON.stringify({
+                                tenantId: data.activeTenant.id,
+                                entityId: currentVoucherEntity?.id,
+                                action: "apply",
+                                taxableOverrides: overrides,
+                              }),
+                            });
+                            const j = await res.json();
+                            if (!res.ok) throw new Error(j.error || "Auto-split failed");
+                            setStatusBanner(`Auto-corrected ${j.appliedCount ?? 0} Bank Charge entry(ies) with GSTR-2A GST breakup (Reconciled ✓ Green)!`);
+                            setBank2aMatches([]);
+                            setBank2aOverrides({});
+                            await reloadWorkspace();
+                          } catch (err) {
+                            setErrorBanner(err instanceof Error ? err.message : "Apply failed");
+                          } finally {
+                            setBank2aBusy(false);
+                          }
+                        }}
+                        className="rounded-lg bg-[#4c3cce] hover:bg-[#3f31b8] text-white px-3 py-1.5 font-semibold disabled:opacity-50"
+                      >
+                        Auto-Split &amp; Reconcile All ({bank2aMatches.length})
+                      </button>
+                    )}
+                  </div>
+                </div>
+                {bank2aMatches && bank2aMatches.length > 0 && (
+                  <div className="overflow-x-auto bg-white rounded-lg border border-emerald-200">
+                    <table className="w-full text-[11px]">
+                      <thead className="bg-emerald-100/70 text-emerald-950 border-b border-emerald-200">
+                        <tr>
+                          <th className="py-1.5 px-2 text-left">Bank Entry</th>
+                          <th className="py-1.5 px-2 text-left">2A Entry</th>
+                          <th className="py-1.5 px-2 text-right">Bank Debit ₹</th>
+                          <th className="py-1.5 px-2 text-right">Fixed GST (2A)</th>
+                          <th className="py-1.5 px-2 text-right">Bank Chg Dr ₹</th>
+                          <th className="py-1.5 px-2 text-right">Taxable Value ₹</th>
+                          <th className="py-1.5 px-2 text-right">Diff ₹</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-slate-100 font-mono">
+                        {bank2aMatches.map((m) => {
+                          const effTax = Number(bank2aOverrides[m.matchKey] ?? m.taxableAmount);
+                          const diff = Number((m.bankChargesExpenseAmount - effTax).toFixed(2));
+                          return (
+                            <tr key={m.matchKey}>
+                              <td className="py-1.5 px-2 font-sans">
+                                <div className="font-semibold text-slate-900">{m.bankVoucherNo}</div>
+                                <div className="text-[10px] text-slate-500">{m.bankDate}</div>
+                              </td>
+                              <td className="py-1.5 px-2 font-sans">
+                                <div className="font-semibold text-emerald-800">{m.gstr2aVoucherNo}</div>
+                                <div className="text-[10px] text-slate-500">{m.supplierName}</div>
+                              </td>
+                              <td className="py-1.5 px-2 text-right font-bold">₹{fmt(m.bankGrossAmount)}</td>
+                              <td className="py-1.5 px-2 text-right text-indigo-700">
+                                {m.isInterState ? `IGST ₹${fmt(m.igstAmount)}` : `C ₹${fmt(m.cgstAmount)} + S ₹${fmt(m.sgstAmount)}`}
+                              </td>
+                              <td className="py-1.5 px-2 text-right font-bold text-slate-900">₹{fmt(m.bankChargesExpenseAmount)}</td>
+                              <td className="py-1.5 px-2 text-right">
+                                <input
+                                  type="number"
+                                  step="0.01"
+                                  value={bank2aOverrides[m.matchKey] ?? String(m.taxableAmount)}
+                                  onChange={(e) => setBank2aOverrides((prev) => ({ ...prev, [m.matchKey]: e.target.value }))}
+                                  className="w-24 rounded border border-emerald-300 px-1.5 py-0.5 text-right font-mono"
+                                />
+                              </td>
+                              <td className="py-1.5 px-2 text-right text-amber-700">
+                                {Math.abs(diff) >= 0.01 ? `₹${fmt(diff)}` : "0.00"}
+                              </td>
+                            </tr>
+                          );
+                        })}
+                      </tbody>
+                    </table>
+                  </div>
+                )}
+              </div>
 
               <div className="bg-white border border-slate-200 rounded-xl p-5 shadow-sm space-y-4">
                 <div className="flex flex-wrap items-center justify-between gap-2">
@@ -3672,6 +4336,7 @@ export function SapErpApp({ initialData, initialSealedVouchers }: Props) {
                         className={`rounded-md px-2.5 py-1 transition ${
                           payGstMode === "GST" &&
                           !payGstApplied?.isImport &&
+                          payGstApplied?.spec.id !== "BANK_CHARGES_PAYMENT" &&
                           payGstApplied?.spec.id !== "PURCHASE_TAX_INVOICE_PAY" &&
                           payGstApplied?.spec.id !== "SALES_TAX_INVOICE_PAY"
                             ? "bg-[#4c3cce] text-white shadow-sm"
@@ -3679,6 +4344,17 @@ export function SapErpApp({ initialData, initialSealedVouchers }: Props) {
                         }`}
                       >
                         GST Payment
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => openPayGstConfig("BANK_CHARGES_PAYMENT")}
+                        className={`rounded-md px-2.5 py-1 transition ${
+                          payGstMode === "GST" && payGstApplied?.spec.id === "BANK_CHARGES_PAYMENT"
+                            ? "bg-sky-700 text-white shadow-sm"
+                            : "text-sky-800 hover:bg-sky-50"
+                        }`}
+                      >
+                        Bank Charges
                       </button>
                       <button
                         type="button"
@@ -3723,6 +4399,9 @@ export function SapErpApp({ initialData, initialSealedVouchers }: Props) {
                       <span className={`rounded-full px-2 py-0.5 font-bold ${payGstApplied.isImport ? "bg-amber-200 text-amber-950" : "bg-[#4c3cce] text-white"}`}>
                         {payGstApplied.spec.shortLabel}
                       </span>
+                      {payGstConfig?.partyName && (
+                        <span>Party: <strong>{payGstConfig.partyName}</strong> ({payGstApplied.gstRegistrationType})</span>
+                      )}
                       <span>HSN/SAC: <strong className="font-mono">{payGstConfig?.hsnSac || "—"}</strong></span>
                       <span>Rate: <strong>{payGstApplied.gstRate}%</strong></span>
                       <span>Taxable: <strong>₹{fmt(payGstApplied.taxableAmount)}</strong></span>
@@ -3888,12 +4567,110 @@ export function SapErpApp({ initialData, initialSealedVouchers }: Props) {
                       }`}
                     />
                   </div>
-                  <input
-                    value={partyName}
-                    onChange={(e) => setPartyName(e.target.value)}
-                    placeholder="Party / Description"
-                    className="sm:col-span-2 rounded-lg border border-slate-300 px-3 py-2"
-                  />
+                  <div className="sm:col-span-2 relative flex items-center gap-1.5">
+                    <div className="relative flex-1 min-w-0">
+                      <input
+                        value={partyName}
+                        onFocus={() => setPayPartyDropdownOpen(true)}
+                        onBlur={() => setTimeout(() => setPayPartyDropdownOpen(false), 180)}
+                        onChange={(e) => {
+                          setPartyName(e.target.value);
+                          setPayPartyDropdownOpen(true);
+                        }}
+                        placeholder="Party Master / Description (Search by Name, GSTIN, PAN)"
+                        className="w-full rounded-lg border border-slate-300 px-3 py-2"
+                      />
+                      {payPartyDropdownOpen &&
+                        (() => {
+                          const q = partyName.trim().toLowerCase();
+                          const hits = (data.workspace?.partyProfiles ?? [])
+                            .filter(
+                              (p) =>
+                                !q ||
+                                p.name.toLowerCase().includes(q) ||
+                                (p.gstin || "").toLowerCase().includes(q) ||
+                                (p.pan || "").toLowerCase().includes(q) ||
+                                (p.state || "").toLowerCase().includes(q)
+                            )
+                            .slice(0, 8);
+                          if (hits.length === 0) return null;
+                          return (
+                            <div className="absolute z-40 mt-1 w-full rounded-xl border border-slate-200 bg-white shadow-xl max-h-52 overflow-y-auto">
+                              {hits.map((p) => {
+                                const pReg = normalizePartyRegType(p.gst_registration_type, p.gstin, p.country_of_residence);
+                                return (
+                                  <div
+                                    key={p.id}
+                                    role="option"
+                                    aria-selected={false}
+                                    onMouseDown={(e) => {
+                                      e.preventDefault();
+                                      setPartyName(p.name);
+                                      const matchedId = matchPartyLedgerAccountId(entityAccounts, p.name, {
+                                        partyCode: p.party_code,
+                                        tallyOriginalName: p.tally_original_name,
+                                        preferredRole: "CREDITOR",
+                                      });
+                                      if (matchedId && payGstMode !== "GST") setDebitAccountId(matchedId);
+                                      setPayGstConfig((prev) =>
+                                        prev
+                                          ? applyPartyToGstConfig({
+                                              config: prev,
+                                              party: p,
+                                              accounts: entityAccounts,
+                                              entityGstin: currentVoucherEntity?.gstin,
+                                              entityState: currentVoucherEntity?.state_code ? getGstStateName(currentVoucherEntity.state_code) : null,
+                                            })
+                                          : prev
+                                      );
+                                      setPayPartyDropdownOpen(false);
+                                    }}
+                                    className="w-full px-3 py-1.5 text-left hover:bg-indigo-50 border-b border-slate-100 last:border-b-0 cursor-pointer flex items-center justify-between gap-2"
+                                  >
+                                    <div className="min-w-0 flex-1">
+                                      <div className="flex items-center justify-between gap-2">
+                                        <span className="font-semibold text-slate-900 truncate">{p.name}</span>
+                                        <span className="shrink-0 rounded bg-slate-100 px-1.5 py-0.5 text-[9px] font-bold text-slate-700">
+                                          {pReg}
+                                        </span>
+                                      </div>
+                                      <div className="text-[10px] text-slate-500 font-mono">
+                                        {p.gstin ? `GSTIN: ${p.gstin}` : "No GSTIN"}
+                                        {p.state ? ` • ${p.state}` : ""}
+                                      </div>
+                                    </div>
+                                    <button
+                                      type="button"
+                                      onMouseDown={(e) => {
+                                        e.preventDefault();
+                                        e.stopPropagation();
+                                        openPartyLedgerViewer(p.name);
+                                      }}
+                                      title={`See Party Ledger: ${p.name}`}
+                                      className="shrink-0 inline-flex items-center gap-1 rounded border border-emerald-200 bg-emerald-50 px-1.5 py-1 text-[10px] font-semibold text-emerald-800 hover:bg-emerald-100"
+                                    >
+                                      <Eye className="h-3 w-3" />
+                                      Ledger
+                                    </button>
+                                  </div>
+                                );
+                              })}
+                            </div>
+                          );
+                        })()}
+                    </div>
+                    {partyName.trim() && (
+                      <button
+                        type="button"
+                        onClick={() => openPartyLedgerViewer(partyName, payGstConfig?.partyLedgerId || undefined)}
+                        title={`View Party Ledger: ${partyName.trim()}`}
+                        className="shrink-0 inline-flex items-center gap-1 rounded-lg border border-emerald-300 bg-emerald-50 px-2.5 py-2 text-[11px] font-semibold text-emerald-800 hover:bg-emerald-100"
+                      >
+                        <Eye className="h-3.5 w-3.5" />
+                        <span>Ledger</span>
+                      </button>
+                    )}
+                  </div>
                   <button
                     type="submit"
                     disabled={busy}
@@ -3912,12 +4689,24 @@ export function SapErpApp({ initialData, initialSealedVouchers }: Props) {
                     mode="PAYMENT"
                     config={payGstConfig}
                     accounts={entityAccounts}
+                    parties={data.workspace?.partyProfiles ?? []}
+                    tenantId={data.activeTenant.id}
+                    entityId={currentVoucherEntity?.id}
                     entityName={currentVoucherEntity?.name}
                     entityGstin={currentVoucherEntity?.gstin}
+                    entityState={currentVoucherEntity?.state_code ? getGstStateName(currentVoucherEntity.state_code) : null}
                     isGstRegistered={Boolean(currentVoucherEntity?.is_gst_registered)}
                     onChange={setPayGstConfig}
                     onClose={() => setPayGstModalOpen(false)}
-                    onViewLedger={(accountId, name) => setLedgerViewer({ kind: "LEDGER", name, accountId })}
+                    onViewLedger={(accountId, name) => {
+                      setLedgerFilterType("ALL");
+                      setLedgerFilterFrom("");
+                      setLedgerFilterTo("");
+                      setLedgerFilterSearch("");
+                      setLedgerViewer({ kind: "LEDGER", name, accountId });
+                    }}
+                    onViewPartyLedger={openPartyLedgerViewer}
+                    onReloadWorkspace={reloadWorkspace}
                     onApply={(cfg, comp) => {
                       setPayGstConfig(cfg);
                       setPayGstApplied(comp);
@@ -3974,7 +4763,7 @@ export function SapErpApp({ initialData, initialSealedVouchers }: Props) {
                   onRefresh={() => reloadWorkspace()}
                   onNotify={setStatusBanner}
                   onError={setErrorBanner}
-                  onViewPartyLedger={(name) => setLedgerViewer({ kind: "PARTY", name })}
+                  onViewPartyLedger={(name) => openPartyLedgerViewer(name)}
                 />
               </div>
             </div>
@@ -4069,56 +4858,20 @@ export function SapErpApp({ initialData, initialSealedVouchers }: Props) {
 
           {(activeTab === "financials" || activeTab === "registers" || activeTab === "stock_costing") && (
             <div className="space-y-4">
-              <div className="flex flex-wrap items-center justify-between gap-2 bg-white border border-slate-200 rounded-xl px-3.5 py-2 shadow-sm text-xs">
-                <div className="flex items-center gap-2 font-semibold text-slate-700">
-                  <TrendingUp className="h-4 w-4 text-[#4c3cce]" />
-                  <span>Financial Reporting, Registers &amp; Compliance Suite</span>
-                  <span className="hidden sm:inline rounded bg-indigo-50 border border-indigo-200 px-1.5 py-0.5 text-[10px] font-mono text-[#4c3cce]">Alt+D</span>
-                </div>
-                <div className="flex gap-1.5">
-                  <button
-                    type="button"
-                    onClick={() => setReportsViewMode("hub")}
-                    className={`rounded-lg px-3 py-1 font-semibold border transition ${
-                      reportsViewMode === "hub"
-                        ? "bg-[#4c3cce] text-white border-[#4c3cce]"
-                        : "bg-white text-slate-700 border-slate-300 hover:bg-slate-50"
-                    }`}
-                  >
-                    Display More Reports Hub (33 Reports)
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setReportsViewMode("classic")}
-                    className={`rounded-lg px-3 py-1 font-semibold border transition ${
-                      reportsViewMode === "classic"
-                        ? "bg-[#1c1f2e] text-white border-[#1c1f2e]"
-                        : "bg-white text-slate-700 border-slate-300 hover:bg-slate-50"
-                    }`}
-                  >
-                    Classic Financials &amp; Registers
-                  </button>
-                  {tenantModuleSummary.costingOrBudget && (
-                    <button
-                      type="button"
-                      onClick={() => setReportsViewMode("budgets")}
-                      className={`rounded-lg px-3 py-1 font-semibold border transition ${
-                        reportsViewMode === "budgets"
-                          ? "bg-emerald-700 text-white border-emerald-700"
-                          : "bg-white text-slate-700 border-slate-300 hover:bg-slate-50"
-                      }`}
-                    >
-                      Budgets &amp; Cost Classes
-                    </button>
-                  )}
-                </div>
-              </div>
               {reportsViewMode === "hub" ? (
                 <DisplayMoreReportsPanel
                   tenantId={data.activeTenant.id}
                   entities={entities}
                   selectedEntityId={selectedEntityId}
                   initialReportId={displayReportId}
+                  periodFrom={reportFromDate}
+                  periodTo={reportToDate}
+                  embeddedInMainTree={true}
+                  onChangePeriod={(f, t) => {
+                    setReportFromDate(f);
+                    setReportToDate(t);
+                    void reloadWorkspace(data.activeTenant?.id, selectedEntityId, f, t);
+                  }}
                   onNavigateTab={(t) => setActiveTab(t)}
                   onOpenInStudio={(vid) => {
                     const hit = (data.workspace?.vouchers ?? []).find((v) => v.id === vid);
@@ -4137,6 +4890,18 @@ export function SapErpApp({ initialData, initialSealedVouchers }: Props) {
                     }
                   }}
                 />
+              ) : reportsViewMode === "executive" ? (
+                <ExecutiveAnalyticsPanel
+                  tenantId={data.activeTenant.id}
+                  accounts={data.workspace?.chartOfAccounts ?? []}
+                  vouchers={data.workspace?.vouchers ?? []}
+                  items={data.workspace?.inventoryItems ?? []}
+                  movements={data.workspace?.inventoryMovements ?? []}
+                  revenue={data.financials?.pnl?.revenue ?? 0}
+                  expenses={data.financials?.pnl?.expenses ?? 0}
+                  cashClosing={data.financials?.cashFlow?.netCashClosing ?? 0}
+                  onOpenVoucher={(v) => { void openVoucherInStudio(v); }}
+                />
               ) : reportsViewMode === "budgets" && tenantModuleSummary.costingOrBudget ? (
                 <BudgetsAndCostClassesPanel
                   tenantId={data.activeTenant.id}
@@ -4149,9 +4914,16 @@ export function SapErpApp({ initialData, initialSealedVouchers }: Props) {
                   tenantId={data.activeTenant.id}
                   entities={entities}
                   selectedEntityId={selectedEntityId}
+                  periodFrom={reportFromDate}
+                  periodTo={reportToDate}
+                  onChangePeriod={(f, t) => {
+                    setReportFromDate(f);
+                    setReportToDate(t);
+                    void reloadWorkspace(data.activeTenant?.id, selectedEntityId, f, t);
+                  }}
                   onSelectEntityId={(id) => {
                     setSelectedEntityId(id);
-                    void reloadWorkspace(data.activeTenant?.id, id);
+                    void reloadWorkspace(data.activeTenant?.id, id, reportFromDate, reportToDate);
                   }}
                   vouchers={data.workspace?.vouchers ?? []}
                   totalVouchersCount={data.workspace?.totalVouchersCount}
@@ -4162,10 +4934,27 @@ export function SapErpApp({ initialData, initialSealedVouchers }: Props) {
                   revenue={data.financials?.pnl?.revenue ?? 0}
                   expenses={data.financials?.pnl?.expenses ?? 0}
                   cashClosing={data.financials?.cashFlow?.netCashClosing ?? 0}
+                  balanceSheetAssets={(data.financials?.trialBalance ?? [])
+                    .filter((r) => /asset/i.test(r.accountGroup))
+                    .map((r) => ({ group: r.accountGroup, subGroup: r.subGroup || r.accountGroup, name: r.name, amount: Math.max(0, Number(r.netBalance || r.totalDebit - r.totalCredit)) }))}
+                  balanceSheetLiabilitiesAndEquity={(data.financials?.trialBalance ?? [])
+                    .filter((r) => /liab|equity|capital/i.test(r.accountGroup))
+                    .map((r) => ({ group: r.accountGroup, subGroup: r.subGroup || r.accountGroup, name: r.name, amount: Math.max(0, Number(r.totalCredit - r.totalDebit)) }))}
+                  trialBalance={(data.financials?.trialBalance ?? []).map((r) => ({
+                    accountId: r.accountId,
+                    code: r.glCode,
+                    name: r.name,
+                    group: r.accountGroup,
+                    subGroup: r.subGroup,
+                    debit: Number(r.totalDebit || 0),
+                    credit: Number(r.totalCredit || 0),
+                    closing: Number(r.netBalance || 0),
+                  }))}
                   editLogEnabled={tenantModuleSummary.editLog}
                   activeRegTab={regSubSection}
                   onChangeRegTab={setRegSubSection}
                   orderProcessingEnabled={tenantModuleSummary.orderProcessing}
+                  onViewLedgerAccount={(accName, accId) => openPartyLedgerViewer(accName, accId)}
                   onEditVoucher={(v) => {
                     void openVoucherInStudio(v);
                   }}
@@ -5146,6 +5935,147 @@ export function SapErpApp({ initialData, initialSealedVouchers }: Props) {
           {/* ===================== 9. GOOGLE DRIVE BYOS & CLOUD VAULT ===================== */}
           {activeTab === "byos" && (
             <div className="space-y-6">
+              {/* GSTR-2A Auto-Reconciliation & Dynamic Taxable Adjustment for Bank Charges */}
+              <div className="bg-emerald-50/70 border border-emerald-200 rounded-xl p-4 space-y-3 text-xs">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <div className="font-bold text-emerald-950 flex items-center gap-2">
+                      <ShieldCheck className="h-4 w-4 text-emerald-700" />
+                      GSTR-2A ↔ Bank Charges Auto-Reconcile &amp; Split
+                    </div>
+                    <p className="text-[11px] text-emerald-900/80">
+                      Matches unsplit Bank Charges with GSTR-2A GST entries on the same date (±5d). Locks exact 2A CGST/SGST/IGST, puts remaining bank debit into Bank Charges Expense, and lets you adjust Taxable Value so both Bank &amp; GST match 100%.
+                    </p>
+                  </div>
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      disabled={bank2aBusy}
+                      onClick={async () => {
+                        if (!data.activeTenant) return;
+                        setBank2aBusy(true);
+                        setErrorBanner(null);
+                        try {
+                          const res = await fetch("/api/gst/bank-charges-autofix", {
+                            method: "POST",
+                            headers: { "Content-Type": "application/json" },
+                            body: JSON.stringify({
+                              tenantId: data.activeTenant.id,
+                              entityId: currentVoucherEntity?.id,
+                              action: "preview",
+                            }),
+                          });
+                          const j = await res.json();
+                          if (!res.ok) throw new Error(j.error || "2A Bank Charges scan failed");
+                          setBank2aMatches(j.matches ?? []);
+                          setStatusBanner(`Found ${(j.matches ?? []).length} Bank Charge(s) matching GSTR-2A entries.`);
+                        } catch (err) {
+                          setErrorBanner(err instanceof Error ? err.message : "Scan failed");
+                        } finally {
+                          setBank2aBusy(false);
+                        }
+                      }}
+                      className="rounded-lg bg-emerald-700 hover:bg-emerald-800 text-white px-3 py-1.5 font-semibold disabled:opacity-50"
+                    >
+                      {bank2aBusy ? "Scanning..." : "Scan 2A Bank Charges"}
+                    </button>
+                    {bank2aMatches && bank2aMatches.length > 0 && (
+                      <button
+                        type="button"
+                        disabled={bank2aBusy}
+                        onClick={async () => {
+                          if (!data.activeTenant) return;
+                          setBank2aBusy(true);
+                          setErrorBanner(null);
+                          try {
+                            const overrides: Record<string, number> = {};
+                            for (const [k, v] of Object.entries(bank2aOverrides)) {
+                              const num = Number(v);
+                              if (Number.isFinite(num) && num >= 0) overrides[k] = num;
+                            }
+                            const res = await fetch("/api/gst/bank-charges-autofix", {
+                              method: "POST",
+                              headers: { "Content-Type": "application/json" },
+                              body: JSON.stringify({
+                                tenantId: data.activeTenant.id,
+                                entityId: currentVoucherEntity?.id,
+                                action: "apply",
+                                taxableOverrides: overrides,
+                              }),
+                            });
+                            const j = await res.json();
+                            if (!res.ok) throw new Error(j.error || "Auto-split failed");
+                            setStatusBanner(`Auto-corrected ${j.appliedCount ?? 0} Bank Charge entry(ies) with GSTR-2A GST breakup (Reconciled ✓ Green)!`);
+                            setBank2aMatches([]);
+                            setBank2aOverrides({});
+                            await reloadWorkspace();
+                          } catch (err) {
+                            setErrorBanner(err instanceof Error ? err.message : "Apply failed");
+                          } finally {
+                            setBank2aBusy(false);
+                          }
+                        }}
+                        className="rounded-lg bg-[#4c3cce] hover:bg-[#3f31b8] text-white px-3 py-1.5 font-semibold disabled:opacity-50"
+                      >
+                        Auto-Split &amp; Reconcile All ({bank2aMatches.length})
+                      </button>
+                    )}
+                  </div>
+                </div>
+                {bank2aMatches && bank2aMatches.length > 0 && (
+                  <div className="overflow-x-auto bg-white rounded-lg border border-emerald-200">
+                    <table className="w-full text-[11px]">
+                      <thead className="bg-emerald-100/70 text-emerald-950 border-b border-emerald-200">
+                        <tr>
+                          <th className="py-1.5 px-2 text-left">Bank Entry</th>
+                          <th className="py-1.5 px-2 text-left">2A Entry</th>
+                          <th className="py-1.5 px-2 text-right">Bank Debit ₹</th>
+                          <th className="py-1.5 px-2 text-right">Fixed GST (2A)</th>
+                          <th className="py-1.5 px-2 text-right">Bank Chg Dr ₹</th>
+                          <th className="py-1.5 px-2 text-right">Taxable Value ₹</th>
+                          <th className="py-1.5 px-2 text-right">Diff ₹</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-slate-100 font-mono">
+                        {bank2aMatches.map((m) => {
+                          const effTax = Number(bank2aOverrides[m.matchKey] ?? m.taxableAmount);
+                          const diff = Number((m.bankChargesExpenseAmount - effTax).toFixed(2));
+                          return (
+                            <tr key={m.matchKey}>
+                              <td className="py-1.5 px-2 font-sans">
+                                <div className="font-semibold text-slate-900">{m.bankVoucherNo}</div>
+                                <div className="text-[10px] text-slate-500">{m.bankDate}</div>
+                              </td>
+                              <td className="py-1.5 px-2 font-sans">
+                                <div className="font-semibold text-emerald-800">{m.gstr2aVoucherNo}</div>
+                                <div className="text-[10px] text-slate-500">{m.supplierName}</div>
+                              </td>
+                              <td className="py-1.5 px-2 text-right font-bold">₹{fmt(m.bankGrossAmount)}</td>
+                              <td className="py-1.5 px-2 text-right text-indigo-700">
+                                {m.isInterState ? `IGST ₹${fmt(m.igstAmount)}` : `C ₹${fmt(m.cgstAmount)} + S ₹${fmt(m.sgstAmount)}`}
+                              </td>
+                              <td className="py-1.5 px-2 text-right font-bold text-slate-900">₹{fmt(m.bankChargesExpenseAmount)}</td>
+                              <td className="py-1.5 px-2 text-right">
+                                <input
+                                  type="number"
+                                  step="0.01"
+                                  value={bank2aOverrides[m.matchKey] ?? String(m.taxableAmount)}
+                                  onChange={(e) => setBank2aOverrides((prev) => ({ ...prev, [m.matchKey]: e.target.value }))}
+                                  className="w-24 rounded border border-emerald-300 px-1.5 py-0.5 text-right font-mono"
+                                />
+                              </td>
+                              <td className="py-1.5 px-2 text-right text-amber-700">
+                                {Math.abs(diff) >= 0.01 ? `₹${fmt(diff)}` : "0.00"}
+                              </td>
+                            </tr>
+                          );
+                        })}
+                      </tbody>
+                    </table>
+                  </div>
+                )}
+              </div>
+
               <div className="bg-white border border-slate-200 rounded-xl p-5 shadow-sm space-y-4">
                 <div>
                   <h2 className="text-base font-bold text-slate-900">
@@ -5485,48 +6415,177 @@ export function SapErpApp({ initialData, initialSealedVouchers }: Props) {
       {/* Ledger / Party Statement Modal */}
       {ledgerViewer && (() => {
         const isParty = ledgerViewer.kind === "PARTY";
-        const chronological = [...ledgerViewerData].sort((a, b) =>
+        const effectivePartyName = ledgerViewer.partyName || (isParty ? ledgerViewer.name : "");
+        const matchedProfile = effectivePartyName
+          ? (data.workspace?.partyProfiles ?? []).find(
+              (p) => p.name.trim().toLowerCase() === effectivePartyName.trim().toLowerCase()
+            ) ?? null
+          : null;
+        const resolvedToggleAccountId =
+          ledgerViewer.accountId ||
+          (effectivePartyName
+            ? matchPartyLedgerAccountId(data.workspace?.chartOfAccounts ?? [], effectivePartyName, {
+                partyCode: matchedProfile?.party_code,
+                tallyOriginalName: matchedProfile?.tally_original_name,
+                preferredRole: "ANY",
+              })
+            : "");
+        const qSearch = ledgerFilterSearch.trim().toLowerCase();
+        const isRowGstReconciled = (r: { gstReconStatus?: string | null; gstFilingStatus?: string | null }) =>
+          ["MATCHED", "RECONCILED", "AUTO_MATCHED", "ACCEPTED"].includes(
+            String(r.gstReconStatus || "").toUpperCase()
+          ) || String(r.gstFilingStatus || "").toUpperCase() === "FILED";
+        const baseFiltered = ledgerViewerData.filter((row) => {
+          if (ledgerFilterType !== "ALL" && row.voucherType !== ledgerFilterType) return false;
+          if (ledgerFilterFrom && String(row.postingDate || "") < ledgerFilterFrom) return false;
+          if (ledgerFilterTo && String(row.postingDate || "") > ledgerFilterTo) return false;
+          if (qSearch) {
+            const hay = `${row.voucherNo || ""} ${row.voucherType || ""} ${row.partyName || ""} ${row.note || ""} ${row.description || ""}`.toLowerCase();
+            if (!hay.includes(qSearch)) return false;
+          }
+          return true;
+        });
+        const computeDrCr = (row: (typeof ledgerViewerData)[number]) => {
+          const lineDr = Number(row.debit || 0);
+          const lineCr = Number(row.credit || 0);
+          const useRealGlLine = !isParty || row.hasLedgerLine || lineDr > 0 || lineCr > 0;
+          const isDebitVoucher =
+            row.voucherType === "SALES" || row.voucherType === "DEBIT_NOTE" || row.voucherType === "PAYMENT";
+          return {
+            dr: useRealGlLine ? lineDr : isDebitVoucher ? Number(row.totalAmount || 0) : 0,
+            cr: useRealGlLine ? lineCr : !isDebitVoucher ? Number(row.totalAmount || 0) : 0,
+            useRealGlLine,
+          };
+        };
+        const pivot = computeLedgerNaturePivot(
+          baseFiltered.map((r) => {
+            const { dr, cr } = computeDrCr(r);
+            return {
+              voucherType: r.voucherType,
+              voucherSubType: r.voucherSubType,
+              postingDate: r.postingDate,
+              partyName: r.partyName,
+              note: r.note,
+              description: r.description,
+              dr,
+              cr,
+            };
+          })
+        );
+        const partyFifo = effectivePartyName
+          ? (data.financials?.exceptions?.partyFifoSummaries ?? []).find(
+              (f) => f.partyName.trim().toLowerCase() === effectivePartyName.trim().toLowerCase()
+            ) ?? null
+          : null;
+        const filteredRows = ledgerFilterNature
+          ? baseFiltered.filter((r) => {
+              const { dr, cr } = computeDrCr(r);
+              return (
+                classifyLedgerTransactionNature({
+                  voucherType: r.voucherType,
+                  voucherSubType: r.voucherSubType,
+                  note: r.note,
+                  description: r.description,
+                  dr,
+                  cr,
+                }) === ledgerFilterNature
+              );
+            })
+          : baseFiltered;
+        const chronological = [...filteredRows].sort((a, b) =>
           String(a.postingDate || "").localeCompare(String(b.postingDate || ""))
         );
         let running = 0;
         let totalDr = 0;
         let totalCr = 0;
         const rowsWithBal = chronological.map((row) => {
-          const isSale = row.voucherType === "SALES" || row.voucherType === "DEBIT_NOTE" || row.voucherType === "PAYMENT";
-          const dr = isParty
-            ? (isSale ? Number(row.totalAmount || 0) : 0)
-            : Number(row.debit || 0);
-          const cr = isParty
-            ? (!isSale ? Number(row.totalAmount || 0) : 0)
-            : Number(row.credit || 0);
+          const { dr, cr, useRealGlLine } = computeDrCr(row);
           totalDr += dr;
           totalCr += cr;
           running += dr - cr;
-          return { ...row, dr, cr, running };
+          return { ...row, dr, cr, running, useRealGlLine, gstOk: isRowGstReconciled(row) };
         });
         const displayRows = [...rowsWithBal].reverse();
         const closingBal = totalDr - totalCr;
+        const pRegBadge = matchedProfile
+          ? normalizePartyRegType(
+              matchedProfile.gst_registration_type,
+              matchedProfile.gstin,
+              matchedProfile.country_of_residence
+            )
+          : "";
         return (
           <div
             className="fixed inset-0 z-[70] flex items-center justify-center bg-slate-950/60 p-4"
             onClick={() => setLedgerViewer(null)}
           >
             <div
-              className="w-full max-w-4xl rounded-2xl border border-slate-200 bg-white shadow-2xl overflow-hidden text-xs"
+              className="w-full max-w-5xl rounded-2xl border border-slate-200 bg-white shadow-2xl overflow-hidden text-xs"
               onClick={(e) => e.stopPropagation()}
             >
-              <div className="bg-slate-900 px-5 py-3.5 text-white flex items-center justify-between gap-3">
-                <div>
-                  <div className="font-bold text-sm">
-                    {isParty ? "Party Ledger Statement" : "Account Ledger Statement"} — {ledgerViewer.name}
+              <div className="bg-slate-900 px-5 py-3.5 text-white flex flex-wrap items-center justify-between gap-3">
+                <div className="min-w-0">
+                  <div className="font-bold text-sm flex flex-wrap items-center gap-2">
+                    <span>
+                      {isParty ? "Party Ledger Statement" : "Account Ledger Statement"} — {ledgerViewer.name}
+                    </span>
+                    {matchedProfile && (
+                      <span className="rounded-full bg-emerald-500/20 border border-emerald-400/50 px-2 py-0.5 text-[10px] font-bold text-emerald-200">
+                        {pRegBadge}
+                      </span>
+                    )}
                   </div>
-                  <div className="text-[11px] text-slate-300 font-mono">
+                  <div className="text-[11px] text-slate-300 font-mono mt-0.5">
                     {ledgerViewerLoading
                       ? "Loading live PostgreSQL transactions..."
                       : `${rowsWithBal.length} Vouchers • Total Dr: ₹${fmt(totalDr)} • Total Cr: ₹${fmt(totalCr)} • Closing: ₹${fmt(Math.abs(closingBal))} ${closingBal >= 0 ? "Dr" : "Cr"}`}
                   </div>
+                  {matchedProfile && (
+                    <div className="text-[10px] text-slate-300 mt-1 flex flex-wrap items-center gap-x-3 gap-y-0.5">
+                      {matchedProfile.gstin && <span className="font-mono">GSTIN: {matchedProfile.gstin}</span>}
+                      {matchedProfile.pan && <span className="font-mono">PAN: {matchedProfile.pan}</span>}
+                      {matchedProfile.state && <span>{matchedProfile.state}</span>}
+                      {matchedProfile.payment_terms_days > 0 && <span>{matchedProfile.payment_terms_days}d terms</span>}
+                      {matchedProfile.address && <span className="truncate max-w-xs">{matchedProfile.address}</span>}
+                    </div>
+                  )}
                 </div>
-                <div className="flex items-center gap-2">
+                <div className="flex flex-wrap items-center gap-2">
+                  {effectivePartyName && resolvedToggleAccountId && (
+                    <div className="inline-flex rounded-lg border border-slate-600 bg-slate-800 p-0.5 text-[10px] font-semibold">
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setLedgerViewer({
+                            kind: "PARTY",
+                            name: effectivePartyName,
+                            partyName: effectivePartyName,
+                            accountId: resolvedToggleAccountId,
+                          })
+                        }
+                        className={`rounded px-2 py-1 ${isParty ? "bg-[#5c4ee5] text-white" : "text-slate-300 hover:bg-white/10"}`}
+                      >
+                        All Party Vouchers
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const accName =
+                            (data.workspace?.chartOfAccounts ?? []).find((a) => a.id === resolvedToggleAccountId)?.name ||
+                            effectivePartyName;
+                          setLedgerViewer({
+                            kind: "LEDGER",
+                            name: accName,
+                            partyName: effectivePartyName,
+                            accountId: resolvedToggleAccountId,
+                          });
+                        }}
+                        className={`rounded px-2 py-1 ${!isParty ? "bg-[#5c4ee5] text-white" : "text-slate-300 hover:bg-white/10"}`}
+                      >
+                        GL Account Lines
+                      </button>
+                    </div>
+                  )}
                   {isParty && (
                     <button
                       type="button"
@@ -5548,7 +6607,170 @@ export function SapErpApp({ initialData, initialSealedVouchers }: Props) {
                   </button>
                 </div>
               </div>
-              <div className="max-h-[70vh] overflow-y-auto p-4">
+              {/* Filter Bar */}
+              <div className="bg-slate-50 border-b border-slate-200 px-4 py-2 flex flex-wrap items-center gap-2 text-[11px]">
+                <div className="inline-flex flex-wrap rounded-lg border border-slate-200 bg-white p-0.5">
+                  {["ALL", "SALES", "PURCHASE", "JOURNAL", "PAYMENT", "RECEIPT"].map((vt) => (
+                    <button
+                      key={vt}
+                      type="button"
+                      onClick={() => setLedgerFilterType(vt)}
+                      className={`rounded px-2 py-0.5 font-semibold ${
+                        ledgerFilterType === vt ? "bg-[#4c3cce] text-white" : "text-slate-600 hover:bg-slate-100"
+                      }`}
+                    >
+                      {vt === "ALL" ? "All" : vt.slice(0, 1) + vt.slice(1).toLowerCase()}
+                    </button>
+                  ))}
+                </div>
+                <input
+                  type="date"
+                  value={ledgerFilterFrom}
+                  onChange={(e) => setLedgerFilterFrom(e.target.value)}
+                  className="rounded border border-slate-300 bg-white px-2 py-0.5 font-mono"
+                  title="From Date"
+                />
+                <span className="text-slate-400">to</span>
+                <input
+                  type="date"
+                  value={ledgerFilterTo}
+                  onChange={(e) => setLedgerFilterTo(e.target.value)}
+                  className="rounded border border-slate-300 bg-white px-2 py-0.5 font-mono"
+                  title="To Date"
+                />
+                <input
+                  value={ledgerFilterSearch}
+                  onChange={(e) => setLedgerFilterSearch(e.target.value)}
+                  placeholder="Search Voucher No / Narration..."
+                  className="flex-1 min-w-[160px] rounded border border-slate-300 bg-white px-2.5 py-0.5"
+                />
+                {(ledgerFilterType !== "ALL" || ledgerFilterFrom || ledgerFilterTo || ledgerFilterSearch) && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setLedgerFilterType("ALL");
+                      setLedgerFilterFrom("");
+                      setLedgerFilterTo("");
+                      setLedgerFilterSearch("");
+                    }}
+                    className="font-semibold text-rose-600 hover:underline"
+                  >
+                    Reset
+                  </button>
+                )}
+              </div>
+              <div className="max-h-[65vh] overflow-y-auto p-4 space-y-3">
+                {/* Party FIFO 180-Day Summary Strip */}
+                {partyFifo && (
+                  <div className="rounded-xl border border-indigo-200 bg-indigo-50/50 px-3 py-2 flex flex-wrap items-center justify-between gap-2 text-[11px]">
+                    <span className="font-bold text-indigo-950">
+                      FIFO 180-Day Settlement: Purchase ₹{fmt(partyFifo.totalPurchaseAmount)}
+                      {partyFifo.settledByContraSale > 0 ? ` • Sale Offset ₹${fmt(partyFifo.settledByContraSale)}` : ""}
+                      {partyFifo.settledByPayment > 0 ? ` • Paid ₹${fmt(partyFifo.settledByPayment)}` : ""}
+                      {partyFifo.unadjustedReceiptAmount > 0 ? ` • Unadj. Receipt ₹${fmt(partyFifo.unadjustedReceiptAmount)}` : ""}
+                    </span>
+                    <span className={`font-bold ${partyFifo.breachedOver180Count > 0 ? "text-rose-700" : partyFifo.unpaidPurchaseAmount > 0 ? "text-amber-800" : "text-emerald-700"}`}>
+                      Unpaid Purchase: ₹{fmt(partyFifo.unpaidPurchaseAmount)}
+                      {partyFifo.oldestUnpaidDays > 0 ? ` (Oldest ${partyFifo.oldestUnpaidDays}d)` : ""}
+                    </span>
+                  </div>
+                )}
+
+                {/* Transaction-Nature Pivot Table (Amount & %) */}
+                {pivot.rows.length > 0 && (
+                  <div className="rounded-xl border border-slate-200 bg-slate-50/70 p-3 space-y-2">
+                    <div className="flex flex-wrap items-center justify-between gap-2 text-[11px]">
+                      <span className="font-bold text-slate-800">
+                        Transaction Nature Pivot ({pivot.totalCount} entries • Click row to filter)
+                      </span>
+                      <div className="flex items-center gap-2">
+                        {ledgerFilterNature && (
+                          <button
+                            type="button"
+                            onClick={() => setLedgerFilterNature("")}
+                            className="text-rose-600 font-semibold hover:underline"
+                          >
+                            Clear filter: {ledgerFilterNature} ×
+                          </button>
+                        )}
+                        <span className="inline-flex items-center gap-1 rounded bg-emerald-100 border border-emerald-300 px-1.5 py-0.5 text-[10px] font-semibold text-emerald-800">
+                          Green = GST Reconciled
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            const hdr = ["Date", "Voucher No", "Type", "Particulars", "GST Recon", "Debit", "Credit", "Balance"];
+                            const esc = (x: unknown) => `"${String(x ?? "").replace(/"/g, '""')}"`;
+                            const csv = [
+                              hdr.map(esc).join(","),
+                              ...rowsWithBal.map((r) => [
+                                r.postingDate,
+                                r.voucherNo,
+                                r.voucherType,
+                                r.partyName || r.note || r.description || "",
+                                r.gstOk ? "RECONCILED" : "PENDING",
+                                r.dr.toFixed(2),
+                                r.cr.toFixed(2),
+                                `${Math.abs(r.running).toFixed(2)} ${r.running >= 0 ? "Dr" : "Cr"}`,
+                              ].map(esc).join(",")),
+                            ].join("\n");
+                            const blob = new Blob([csv], { type: "text/csv;charset=utf-8" });
+                            const url = URL.createObjectURL(blob);
+                            const a = document.createElement("a");
+                            a.href = url;
+                            a.download = `Ledger_${ledgerViewer.name.replace(/[^a-zA-Z0-9]+/g, "_")}.csv`;
+                            a.click();
+                            URL.revokeObjectURL(url);
+                          }}
+                          className="rounded border border-emerald-300 bg-white px-2 py-0.5 text-[10px] font-semibold text-emerald-800 hover:bg-emerald-50"
+                        >
+                          Export CSV
+                        </button>
+                      </div>
+                    </div>
+                    <div className="overflow-x-auto bg-white rounded-lg border border-slate-200">
+                      <table className="w-full text-[11px]">
+                        <thead className="bg-slate-100 text-slate-600 border-b border-slate-200">
+                          <tr>
+                            <th className="py-1.5 px-2.5 text-left">Nature of Transaction</th>
+                            <th className="py-1.5 px-2 text-right">Count</th>
+                            <th className="py-1.5 px-2 text-right">Debit (₹)</th>
+                            <th className="py-1.5 px-2 text-right">Credit (₹)</th>
+                            <th className="py-1.5 px-2 text-right">Share (%)</th>
+                            <th className="py-1.5 px-2.5 w-32">Distribution</th>
+                          </tr>
+                        </thead>
+                        <tbody className="divide-y divide-slate-100 font-mono">
+                          {pivot.rows.map((pr) => {
+                            const activeNature = ledgerFilterNature === pr.nature;
+                            return (
+                              <tr
+                                key={pr.nature}
+                                onClick={() => setLedgerFilterNature((prev) => (prev === pr.nature ? "" : pr.nature))}
+                                className={`cursor-pointer ${activeNature ? "bg-indigo-100 font-bold" : "hover:bg-indigo-50/50"}`}
+                              >
+                                <td className="py-1 px-2.5 font-sans font-semibold text-slate-800">{pr.nature}</td>
+                                <td className="py-1 px-2 text-right">{pr.count}</td>
+                                <td className="py-1 px-2 text-right text-emerald-700">{pr.debit > 0 ? `₹${fmt(pr.debit)}` : "—"}</td>
+                                <td className="py-1 px-2 text-right text-rose-700">{pr.credit > 0 ? `₹${fmt(pr.credit)}` : "—"}</td>
+                                <td className="py-1 px-2 text-right font-semibold text-[#4c3cce]">{pr.pctOfTotal.toFixed(1)}%</td>
+                                <td className="py-1 px-2.5">
+                                  <div className="h-2 w-full rounded-full bg-slate-100 overflow-hidden">
+                                    <div
+                                      className="h-full bg-[#4c3cce]"
+                                      style={{ width: `${Math.min(100, Math.max(2, pr.pctOfTotal))}%` }}
+                                    />
+                                  </div>
+                                </td>
+                              </tr>
+                            );
+                          })}
+                        </tbody>
+                      </table>
+                    </div>
+                  </div>
+                )}
+
                 {displayRows.length === 0 && !ledgerViewerLoading ? (
                   <div className="py-10 text-center text-slate-500">
                     No posted vouchers found for {ledgerViewer.name}.
@@ -5572,7 +6794,14 @@ export function SapErpApp({ initialData, initialSealedVouchers }: Props) {
                         const targetVchId = row.voucherId || row.id || "";
                         const rowEnt = row.entityId ? entityMap.get(row.entityId) : undefined;
                         return (
-                        <tr key={`${targetVchId}_${i}`} className="hover:bg-slate-50">
+                        <tr
+                          key={`${targetVchId}_${i}`}
+                          className={
+                            row.gstOk
+                              ? "bg-emerald-50/90 hover:bg-emerald-100/80 border-l-4 border-l-emerald-500"
+                              : "hover:bg-slate-50"
+                          }
+                        >
                           <td className="py-2 px-3 font-mono text-slate-600">{row.postingDate}</td>
                           <td className="py-2 px-3 font-mono font-bold text-[#4c3cce]">
                             <div>{row.voucherNo}</div>
@@ -5580,7 +6809,14 @@ export function SapErpApp({ initialData, initialSealedVouchers }: Props) {
                               <div className="text-[10px] font-normal text-slate-500">[{rowEnt.company_code}]</div>
                             )}
                           </td>
-                          <td className="py-2 px-3">{row.voucherType}</td>
+                          <td className="py-2 px-3">
+                            <div>{row.voucherType}</div>
+                            {row.gstOk && (
+                              <span className="inline-block mt-0.5 rounded bg-emerald-600 px-1.5 py-0.5 text-[9px] font-bold text-white">
+                                GST Reconciled ✓
+                              </span>
+                            )}
+                          </td>
                           <td className="py-2 px-3 text-slate-700">
                             {row.partyName || row.note || row.description || "Ledger Entry"}
                             {Number(row.forexAmount || 0) > 0 && row.currencyCode && row.currencyCode !== "INR" && (

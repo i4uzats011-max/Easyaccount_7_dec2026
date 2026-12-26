@@ -3,11 +3,66 @@ import {
   pickBestTaxLedgerId,
   type TaxLedgerLike,
 } from "./tax-ledger-selector";
-import { extractPanFromGstin, getGstStateName } from "./gstin-utils";
+import {
+  extractPanFromGstin,
+  GST_STATE_CODES,
+  getGstStateName,
+  verifyGstinChecksum,
+} from "./gstin-utils";
 
 export type GstEntryMode = "JOURNAL" | "PAYMENT";
 export type GstSupplyMode = "INTRA" | "INTER" | "IMPORT";
 export type GstPostingShape = "TAXABLE_PLUS_GST" | "GST_ONLY";
+export type PartyGstRegistrationType =
+  | "Regular"
+  | "Composition"
+  | "SEZ"
+  | "Unregistered"
+  | "Consumer"
+  | "Overseas";
+export type GstBillAllocType = "NONE" | "New Ref" | "Agst Ref" | "Advance" | "On Account";
+
+export const PARTY_GST_REG_OPTIONS: Array<{
+  id: PartyGstRegistrationType;
+  label: string;
+  requiresGstin: boolean;
+}> = [
+  { id: "Regular", label: "GST Registered (Regular)", requiresGstin: true },
+  { id: "Composition", label: "Composition Dealer", requiresGstin: true },
+  { id: "SEZ", label: "SEZ Unit / Developer", requiresGstin: true },
+  { id: "Unregistered", label: "Unregistered Party", requiresGstin: false },
+  { id: "Consumer", label: "Consumer (B2C)", requiresGstin: false },
+  { id: "Overseas", label: "Overseas (Foreign)", requiresGstin: false },
+];
+
+export interface PartyConfigLike {
+  id?: string | null;
+  name?: string | null;
+  party_code?: string | null;
+  tally_original_name?: string | null;
+  party_type?: string | null;
+  gstin?: string | null;
+  gst_registration_type?: string | null;
+  pan?: string | null;
+  state?: string | null;
+  address?: string | null;
+  pincode?: string | null;
+  country_of_residence?: string | null;
+  phone?: string | null;
+  email?: string | null;
+  payment_terms_days?: number | null;
+}
+
+export interface ComputedBillAllocation {
+  accountId: string | null;
+  partyName: string;
+  billName: string;
+  billType: "New Ref" | "Agst Ref" | "Advance" | "On Account";
+  billDate: string;
+  dueDate: string;
+  amount: number;
+  drCr: "DR" | "CR";
+}
 
 export type GstJournalNature =
   | "ITC_CLAIM"
@@ -22,6 +77,7 @@ export type GstJournalNature =
 
 export type GstPaymentNature =
   | "GST_EXPENSE_PAYMENT"
+  | "BANK_CHARGES_PAYMENT"
   | "PURCHASE_TAX_INVOICE_PAY"
   | "SALES_TAX_INVOICE_PAY"
   | "GST_ADVANCE_PAYMENT"
@@ -205,6 +261,20 @@ export const GST_NATURE_OPTIONS: Record<GstEntryMode, GstNatureSpec[]> = {
       offsetLabel: "Bank / Cash / Customer Ledger (Dr)",
     },
     {
+      id: "BANK_CHARGES_PAYMENT",
+      label: "Bank Charges Payment (SAC 997159 + Input GST)",
+      shortLabel: "Bank Charges",
+      defaultSupply: "INTRA",
+      defaultShape: "TAXABLE_PLUS_GST",
+      isOutput: false,
+      isRcm: false,
+      isImport: false,
+      description: "Dr Bank Charges (Transactional / Fee) + Dr Input GST on Taxable portion, Cr Bank A/c",
+      returnSection: "GSTR3B_4A5",
+      primaryLabel: "Bank Charges Expense Ledger (Dr)",
+      offsetLabel: "Bank Account Ledger (Cr)",
+    },
+    {
       id: "GST_EXPENSE_PAYMENT",
       label: "Direct GST Expense / Vendor Payment",
       shortLabel: "GST Expense Pay",
@@ -285,8 +355,21 @@ export interface GstEntryConfig {
   isImport: boolean;
   isRcm: boolean;
   isEligibleForItc: boolean;
+  partyId: string;
+  partyLedgerId: string;
   partyName: string;
+  gstRegistrationType: PartyGstRegistrationType;
   partyGstin: string;
+  partyPan: string;
+  partyState: string;
+  partyAddress: string;
+  partyPincode: string;
+  partyPhone: string;
+  partyEmail: string;
+  countryOfResidence: string;
+  paymentTermsDays: string;
+  billAllocType: GstBillAllocType;
+  billRefName: string;
   placeOfSupply: string;
   referenceNo: string;
   referenceDate: string;
@@ -297,7 +380,9 @@ export interface GstEntryConfig {
   bcdAmount: string;
   swsAmount: string;
   hsnSac: string;
+  transactionalValue?: string;
   taxableValue: string;
+  nonTaxableDiffLedgerId?: string;
   gstRate: string;
   cessAmount: string;
   primaryLedgerId: string;
@@ -329,7 +414,10 @@ export interface GstComputedEntry {
   effectiveSupplyMode: GstSupplyMode;
   isImport: boolean;
   isRcm: boolean;
+  transactionalAmount: number;
   taxableAmount: number;
+  nonTaxableDiff: number;
+  hasValueSplit: boolean;
   assessableValue: number;
   gstRate: number;
   cgstAmount: number;
@@ -347,12 +435,124 @@ export interface GstComputedEntry {
   autoNarration: string;
   partyPan: string;
   detectedStateName: string;
+  gstRegistrationType: PartyGstRegistrationType;
+  countryOfResidence: string;
+  partyLedgerId: string;
+  paymentTermsDays: number;
+  billAllocations: ComputedBillAllocation[];
   lines: ComputedGstLine[];
   warnings: string[];
 }
 
 export function round2(n: number): number {
   return Math.round((Number(n) || 0) * 100) / 100;
+}
+
+export function isGstinApplicableForRegType(regType: PartyGstRegistrationType): boolean {
+  return regType === "Regular" || regType === "Composition" || regType === "SEZ";
+}
+
+export function normalizePartyRegType(
+  raw?: string | null,
+  gstin?: string | null,
+  countryOfResidence?: string | null
+): PartyGstRegistrationType {
+  const s = (raw || "").trim().toLowerCase();
+  if (s === "regular") return "Regular";
+  if (s === "composition") return "Composition";
+  if (s === "sez" || s.includes("sez")) return "SEZ";
+  if (s === "consumer") return "Consumer";
+  if (s === "overseas" || s.includes("export") || s.includes("foreign")) return "Overseas";
+  if (s === "unregistered") return "Unregistered";
+  if ((gstin || "").trim().length >= 12) return "Regular";
+  const country = (countryOfResidence || "India").trim().toLowerCase();
+  if (country && country !== "india") return "Overseas";
+  return "Unregistered";
+}
+
+export function findStateCodeByName(stateName?: string | null): string {
+  const clean = (stateName || "").trim().toLowerCase().replace(/[^a-z]/g, "");
+  if (!clean) return "";
+  const hit = GST_STATE_CODES.find(
+    (s) => s.name.toLowerCase().replace(/[^a-z]/g, "") === clean
+  );
+  if (hit) return hit.code;
+  const partial = GST_STATE_CODES.find((s) =>
+    s.name.toLowerCase().replace(/[^a-z]/g, "").includes(clean)
+  );
+  return partial?.code ?? "";
+}
+
+function cleanMatchToken(raw?: string | null): string {
+  return (raw || "").toLowerCase().replace(/[^a-z0-9]/g, "");
+}
+
+export function getPartyLedgerSlot(
+  mode: GstEntryMode,
+  nature: GstNature
+): "offset" | "primary" | "none" {
+  if (nature === "GSTR2B_RECLASS" || nature === "GST_CHALLAN_PAYMENT" || nature === "RCM_TAX_PAYMENT") {
+    return "none";
+  }
+  if (nature === "GST_ADVANCE_PAYMENT") return "primary";
+  if (mode === "PAYMENT") return "none";
+  return "offset";
+}
+
+export function matchPartyLedgerAccountId(
+  accounts: Array<TaxLedgerLike & { tally_original_name?: string | null }>,
+  partyName: string,
+  opts?: {
+    partyCode?: string | null;
+    tallyOriginalName?: string | null;
+    preferredRole?: "CREDITOR" | "DEBTOR" | "ANY";
+  }
+): string {
+  const needles = [partyName, opts?.tallyOriginalName || "", opts?.partyCode || ""]
+    .map((x) => cleanMatchToken(x))
+    .filter((x) => x.length >= 2);
+  if (needles.length === 0) return "";
+
+  const isExcluded = (a: TaxLedgerLike) =>
+    /\b(?:cgst|sgst|igst|utgst|gst\s*pay|tds\s*pay|tcs\s*pay|duty\s*payable|round\s*off)\b/i.test(a.name || "");
+
+  const scoreAcc = (a: TaxLedgerLike & { tally_original_name?: string | null }): number => {
+    if (isExcluded(a)) return -1;
+    const n1 = cleanMatchToken(a.name);
+    const n2 = cleanMatchToken(a.tally_original_name);
+    let score = 0;
+    for (const needle of needles) {
+      if ((n1 && n1 === needle) || (n2 && n2 === needle)) score = Math.max(score, 100);
+      else if ((n1 && n1.startsWith(needle)) || (n2 && n2.startsWith(needle))) score = Math.max(score, 70);
+      else if (needle.length >= 4 && ((n1 && n1.includes(needle)) || (n2 && n2.includes(needle)))) {
+        score = Math.max(score, 45);
+      }
+    }
+    if (score === 0) return -1;
+    const sub = (a.sub_group || "").toLowerCase();
+    const role = opts?.preferredRole ?? "ANY";
+    if (role === "CREDITOR") {
+      if (sub.includes("creditor")) score += 20;
+      else if (a.account_group === "LIABILITY") score += 10;
+    } else if (role === "DEBTOR") {
+      if (sub.includes("debtor")) score += 20;
+      else if (a.account_group === "ASSET") score += 10;
+    } else if (a.account_group === "LIABILITY" || a.account_group === "ASSET") {
+      score += 5;
+    }
+    return score;
+  };
+
+  let bestId = "";
+  let bestScore = -1;
+  for (const a of accounts) {
+    const sc = scoreAcc(a);
+    if (sc > bestScore) {
+      bestScore = sc;
+      bestId = a.id;
+    }
+  }
+  return bestScore > 0 ? bestId : "";
 }
 
 export function getNatureSpec(mode: GstEntryMode, nature: GstNature): GstNatureSpec {
@@ -362,11 +562,20 @@ export function getNatureSpec(mode: GstEntryMode, nature: GstNature): GstNatureS
 
 export function createDefaultGstConfig(params: {
   mode: GstEntryMode;
-  accounts: TaxLedgerLike[];
+  accounts: Array<TaxLedgerLike & { tally_original_name?: string | null }>;
   entityGstin?: string | null;
+  entityState?: string | null;
   postingDate?: string;
   initialNature?: GstNature;
+  initialParty?: PartyConfigLike | null;
   initialPartyName?: string;
+  initialPartyGstin?: string;
+  initialPartyRegType?: string | null;
+  initialPartyState?: string | null;
+  initialPartyAddress?: string | null;
+  initialPartyPincode?: string | null;
+  initialPartyPan?: string | null;
+  initialCountry?: string | null;
   initialAmount?: string;
   initialReferenceNo?: string;
   initialNarration?: string;
@@ -375,6 +584,7 @@ export function createDefaultGstConfig(params: {
     mode,
     accounts,
     postingDate = new Date().toISOString().slice(0, 10),
+    initialParty = null,
     initialPartyName = "",
     initialAmount = "",
     initialReferenceNo = "",
@@ -443,20 +653,79 @@ export function createDefaultGstConfig(params: {
     dutyLedgers.find((a) => /duty\s*payable|custom\s*duty|ice\s*gate/i.test(a.name)) ??
     partyAcc;
 
+  const resolvedName = (initialParty?.name || initialPartyName || "").trim();
+  const resolvedCountry = (initialParty?.country_of_residence || params.initialCountry || (isImport ? "Foreign" : "India")).trim() || "India";
+  const resolvedRawGstin = (initialParty?.gstin || params.initialPartyGstin || "").trim().toUpperCase();
+  const resolvedRegType = normalizePartyRegType(
+    initialParty?.gst_registration_type ?? params.initialPartyRegType,
+    resolvedRawGstin,
+    resolvedCountry
+  );
+  const resolvedGstin = isGstinApplicableForRegType(resolvedRegType) ? resolvedRawGstin : "";
+  const resolvedPan = (initialParty?.pan || params.initialPartyPan || extractPanFromGstin(resolvedGstin) || "").trim().toUpperCase();
+  const resolvedState = (
+    initialParty?.state ||
+    params.initialPartyState ||
+    (/^\d{2}/.test(resolvedGstin) ? getGstStateName(resolvedGstin.slice(0, 2)) : "")
+  ).trim();
+  const resolvedAddress = (initialParty?.address || params.initialPartyAddress || "").trim();
+  const resolvedPincode = (initialParty?.pincode || params.initialPartyPincode || "").trim();
+  const resolvedTerms =
+    initialParty?.payment_terms_days && initialParty.payment_terms_days > 0
+      ? String(initialParty.payment_terms_days)
+      : "30";
+
+  const detected = detectSupplyModeFromParty({
+    partyGstin: resolvedGstin,
+    partyState: resolvedState,
+    countryOfResidence: resolvedCountry,
+    entityGstin: params.entityGstin,
+    entityState: params.entityState,
+    isImport,
+    gstRegistrationType: resolvedRegType,
+  });
   const entityStateCode = (params.entityGstin || "").trim().slice(0, 2);
-  const pos = /^\d{2}$/.test(entityStateCode) ? getGstStateName(entityStateCode) : "";
+  const fallbackEntityPos =
+    params.entityState?.trim() ||
+    (/^\d{2}$/.test(entityStateCode) ? getGstStateName(entityStateCode) : "");
+
+  const matchedPartyLedgerId = resolvedName
+    ? matchPartyLedgerAccountId(accounts, resolvedName, {
+        partyCode: initialParty?.party_code,
+        tallyOriginalName: initialParty?.tally_original_name,
+        preferredRole: isSales ? "DEBTOR" : "CREDITOR",
+      })
+    : "";
+
+  const slot = getPartyLedgerSlot(mode, spec.id);
+  const defaultSupply: GstSupplyMode = isImport
+    ? "IMPORT"
+    : detected.supplyMode ?? spec.defaultSupply;
 
   return {
     mode,
     nature: spec.id,
-    supplyMode: spec.defaultSupply,
+    supplyMode: defaultSupply,
     postingShape: spec.defaultShape,
     isImport,
     isRcm: spec.isRcm,
     isEligibleForItc: !spec.isOutput && spec.id !== "ITC_REVERSAL",
-    partyName: initialPartyName,
-    partyGstin: "",
-    placeOfSupply: isImport ? "Outside India (Import)" : pos,
+    partyId: initialParty?.id || "",
+    partyLedgerId: matchedPartyLedgerId,
+    partyName: resolvedName,
+    gstRegistrationType: resolvedRegType,
+    partyGstin: resolvedGstin,
+    partyPan: resolvedPan,
+    partyState: resolvedState,
+    partyAddress: resolvedAddress,
+    partyPincode: resolvedPincode,
+    partyPhone: (initialParty?.phone || "").trim(),
+    partyEmail: (initialParty?.email || "").trim(),
+    countryOfResidence: resolvedCountry,
+    paymentTermsDays: resolvedTerms,
+    billAllocType: slot === "none" ? "NONE" : spec.id === "GST_ADVANCE_PAYMENT" ? "Advance" : "New Ref",
+    billRefName: initialReferenceNo,
+    placeOfSupply: isImport ? "Outside India (Import)" : detected.stateName || resolvedState || fallbackEntityPos,
     referenceNo: initialReferenceNo,
     referenceDate: postingDate,
     billOfEntryNo: "",
@@ -465,17 +734,28 @@ export function createDefaultGstConfig(params: {
     assessableValue: "",
     bcdAmount: "",
     swsAmount: "",
-    hsnSac: "",
+    hsnSac: spec.id === "BANK_CHARGES_PAYMENT" ? "997159" : "",
+    transactionalValue: initialAmount,
     taxableValue: initialAmount,
+    nonTaxableDiffLedgerId: "",
     gstRate: "18",
     cessAmount: "",
-    primaryLedgerId: spec.isOutput ? incomeAcc?.id ?? "" : expenseAcc?.id ?? "",
+    primaryLedgerId:
+      slot === "primary" && matchedPartyLedgerId
+        ? matchedPartyLedgerId
+        : spec.id === "BANK_CHARGES_PAYMENT"
+          ? accounts.find((a) => /bank\s*charges/i.test(a.name))?.id ?? expenseAcc?.id ?? ""
+          : spec.isOutput
+            ? incomeAcc?.id ?? ""
+            : expenseAcc?.id ?? "",
     offsetLedgerId:
-      mode === "PAYMENT"
-        ? bankAcc?.id ?? ""
-        : isImport
-          ? dutyPayableLedger?.id ?? ""
-          : partyAcc?.id ?? "",
+      slot === "offset" && matchedPartyLedgerId
+        ? matchedPartyLedgerId
+        : mode === "PAYMENT"
+          ? bankAcc?.id ?? ""
+          : isImport
+            ? dutyPayableLedger?.id ?? ""
+            : partyAcc?.id ?? "",
     cgstLedgerId,
     sgstLedgerId,
     igstLedgerId,
@@ -483,6 +763,114 @@ export function createDefaultGstConfig(params: {
     bcdLedgerId,
     swsLedgerId,
     narration: initialNarration,
+  };
+}
+
+export function detectSupplyModeFromParty(params: {
+  partyGstin?: string | null;
+  partyState?: string | null;
+  countryOfResidence?: string | null;
+  entityGstin?: string | null;
+  entityState?: string | null;
+  isImport?: boolean;
+  gstRegistrationType?: PartyGstRegistrationType;
+}): { supplyMode: GstSupplyMode | null; stateName: string; pan: string; stateCode: string } {
+  const cleanParty = (params.partyGstin || "").trim().toUpperCase().replace(/[^0-9A-Z]/g, "");
+  const cleanEntity = (params.entityGstin || "").trim().toUpperCase().replace(/[^0-9A-Z]/g, "");
+  const pan = extractPanFromGstin(cleanParty);
+  const pCode = /^\d{2}$/.test(cleanParty.slice(0, 2))
+    ? cleanParty.slice(0, 2)
+    : findStateCodeByName(params.partyState);
+  const eCode = /^\d{2}$/.test(cleanEntity.slice(0, 2))
+    ? cleanEntity.slice(0, 2)
+    : findStateCodeByName(params.entityState);
+  const stateName = (pCode ? getGstStateName(pCode) : "") || (params.partyState || "").trim();
+
+  const country = (params.countryOfResidence || "India").trim().toLowerCase();
+  if (params.isImport || params.gstRegistrationType === "Overseas" || (country && country !== "india")) {
+    return { supplyMode: "IMPORT", stateName: "Outside India (Import)", pan, stateCode: "" };
+  }
+  if (params.gstRegistrationType === "SEZ") {
+    return { supplyMode: "INTER", stateName, pan, stateCode: pCode };
+  }
+  if (pCode && eCode) {
+    return {
+      supplyMode: pCode === eCode ? "INTRA" : "INTER",
+      stateName,
+      pan,
+      stateCode: pCode,
+    };
+  }
+  return { supplyMode: null, stateName, pan, stateCode: pCode };
+}
+
+export function applyPartyToGstConfig(params: {
+  config: GstEntryConfig;
+  party: PartyConfigLike;
+  accounts: Array<TaxLedgerLike & { tally_original_name?: string | null }>;
+  entityGstin?: string | null;
+  entityState?: string | null;
+  explicitLedgerId?: string;
+}): GstEntryConfig {
+  const { config, party, accounts, entityGstin, entityState, explicitLedgerId } = params;
+  const spec = getNatureSpec(config.mode, config.nature);
+  const slot = getPartyLedgerSlot(config.mode, config.nature);
+  const rawCountry = (party.country_of_residence || "India").trim() || "India";
+  const regType = normalizePartyRegType(party.gst_registration_type, party.gstin, rawCountry);
+  const gstin = isGstinApplicableForRegType(regType) ? (party.gstin || "").trim().toUpperCase() : "";
+  const pan = (party.pan || extractPanFromGstin(gstin) || "").trim().toUpperCase();
+  const state = (
+    party.state ||
+    (/^\d{2}/.test(gstin) ? getGstStateName(gstin.slice(0, 2)) : "")
+  ).trim();
+  const isOverseas = regType === "Overseas" || rawCountry.toLowerCase() !== "india";
+  const det = detectSupplyModeFromParty({
+    partyGstin: gstin,
+    partyState: state,
+    countryOfResidence: rawCountry,
+    entityGstin,
+    entityState,
+    isImport: spec.isImport || (isOverseas && !spec.isOutput),
+    gstRegistrationType: regType,
+  });
+  const matchedLedgerId =
+    explicitLedgerId ||
+    matchPartyLedgerAccountId(accounts, party.name || "", {
+      partyCode: party.party_code,
+      tallyOriginalName: party.tally_original_name,
+      preferredRole: spec.isOutput ? "DEBTOR" : "CREDITOR",
+    });
+  const nextSupply: GstSupplyMode =
+    spec.isImport || (isOverseas && !spec.isOutput)
+      ? "IMPORT"
+      : det.supplyMode ?? config.supplyMode;
+
+  return {
+    ...config,
+    partyId: party.id || "",
+    partyLedgerId: matchedLedgerId || config.partyLedgerId,
+    partyName: (party.name || "").trim(),
+    gstRegistrationType: regType,
+    partyGstin: gstin,
+    partyPan: pan,
+    partyState: state,
+    partyAddress: (party.address || "").trim(),
+    partyPincode: (party.pincode || "").trim(),
+    partyPhone: (party.phone || "").trim(),
+    partyEmail: (party.email || "").trim(),
+    countryOfResidence: rawCountry,
+    paymentTermsDays:
+      party.payment_terms_days && party.payment_terms_days > 0
+        ? String(party.payment_terms_days)
+        : config.paymentTermsDays,
+    placeOfSupply:
+      nextSupply === "IMPORT"
+        ? "Outside India (Import)"
+        : det.stateName || state || config.placeOfSupply,
+    supplyMode: nextSupply,
+    isImport: nextSupply === "IMPORT",
+    primaryLedgerId: slot === "primary" && matchedLedgerId ? matchedLedgerId : config.primaryLedgerId,
+    offsetLedgerId: slot === "offset" && matchedLedgerId ? matchedLedgerId : config.offsetLedgerId,
   };
 }
 
@@ -517,9 +905,24 @@ export function computeGstJournalOrPayment(
   const effectiveSupplyMode: GstSupplyMode = isImport ? "IMPORT" : config.supplyMode;
   const isRcm = Boolean(config.isRcm || spec.isRcm);
 
+  const transactionalInput = Math.max(0, Number(config.transactionalValue) || 0);
   const taxableInput = Math.max(0, Number(config.taxableValue) || 0);
   const assessableInput = Math.max(0, Number(config.assessableValue) || 0);
-  const baseForTax = taxableInput > 0 ? taxableInput : isImport && assessableInput > 0 ? assessableInput : 0;
+  const baseForTax =
+    taxableInput > 0
+      ? taxableInput
+      : isImport && assessableInput > 0
+        ? assessableInput
+        : transactionalInput > 0
+          ? transactionalInput
+          : 0;
+  const transactionalAmount = round2(
+    transactionalInput > 0 ? transactionalInput : taxableInput > 0 ? taxableInput : isImport ? assessableInput : 0
+  );
+  const hasValueSplit =
+    transactionalAmount > 0 && baseForTax > 0 && Math.abs(transactionalAmount - baseForTax) >= 0.01;
+  const nonTaxableDiff = hasValueSplit ? round2(transactionalAmount - baseForTax) : 0;
+  const diffLedgerId = (config.nonTaxableDiffLedgerId || "").trim();
   const rawRate = Number(config.gstRate);
   const gstRate = Number.isFinite(rawRate) && rawRate >= 0 ? Math.min(28, rawRate) : 0;
   const cessAmount = round2(Math.max(0, Number(config.cessAmount) || 0));
@@ -541,6 +944,12 @@ export function computeGstJournalOrPayment(
   const gstAmount = round2(cgstAmount + sgstAmount + igstAmount + cessAmount);
   const hsnClean = (config.hsnSac || "").trim().toUpperCase();
   const findName = (id: string) => accounts.find((a) => a.id === id)?.name || "";
+
+  if (hasValueSplit) {
+    warnings.push(
+      `Transactional Value (₹${transactionalAmount.toFixed(2)}) ≠ GST Taxable Value (₹${baseForTax.toFixed(2)}). GST @${gstRate}% is calculated strictly on ₹${baseForTax.toFixed(2)}.`
+    );
+  }
 
   if (!entityIsGstRegistered && gstAmount > 0) {
     warnings.push(
@@ -646,9 +1055,14 @@ export function computeGstJournalOrPayment(
     }
   } else if (spec.id === "OUTPUT_GST_ADJ" || spec.id === "SALES_TAX_INVOICE" || spec.id === "SALES_TAX_INVOICE_PAY") {
     if (includeTaxable) {
-      const total = round2(baseForTax + gstAmount);
+      const total = round2(transactionalAmount + gstAmount);
       pushLine(offsetId, "Dr", total, `${tagDesc}`, { isPartyLedger: spec.id !== "SALES_TAX_INVOICE_PAY" });
-      pushLine(primaryId, "Cr", baseForTax, `${tagDesc} (Taxable)`);
+      if (hasValueSplit && nonTaxableDiff > 0 && diffLedgerId) {
+        pushLine(primaryId, "Cr", baseForTax, `${tagDesc} (Taxable Base)`);
+        pushLine(diffLedgerId, "Cr", nonTaxableDiff, `${tagDesc} (Non-Taxable Diff)`, { gstRate: 0 });
+      } else {
+        pushLine(primaryId, "Cr", transactionalAmount, hasValueSplit ? `${tagDesc} (Transactional ₹${transactionalAmount.toFixed(2)} | Taxable ₹${baseForTax.toFixed(2)})` : `${tagDesc} (Taxable)`);
+      }
       pushTaxLegs("Cr", primaryId, "Output");
     } else {
       pushLine(offsetId, "Dr", gstAmount, `${tagDesc}`, { isPartyLedger: spec.id !== "SALES_TAX_INVOICE_PAY" });
@@ -656,9 +1070,9 @@ export function computeGstJournalOrPayment(
     }
   } else if (spec.id === "IMPORT_IGST_ADJ" || spec.id === "IMPORT_DUTY_PAYMENT") {
     const dutyFallback = config.primaryLedgerId || offsetId;
-    const total = round2((includeTaxable ? baseForTax : 0) + bcdAmount + swsAmount + gstAmount);
+    const total = round2((includeTaxable ? transactionalAmount : 0) + bcdAmount + swsAmount + gstAmount);
     if (includeTaxable) {
-      pushLine(primaryId, "Dr", baseForTax, `${tagDesc} (Assessable / Base)`);
+      pushLine(primaryId, "Dr", transactionalAmount, hasValueSplit ? `${tagDesc} (Transactional ₹${transactionalAmount.toFixed(2)} | Assessable/Taxable ₹${baseForTax.toFixed(2)})` : `${tagDesc} (Assessable / Base)`);
     }
     if (bcdAmount > 0) {
       pushLine(config.bcdLedgerId || dutyFallback, "Dr", bcdAmount, `Basic Custom Duty (BCD) — ${tagDesc}`, {
@@ -678,10 +1092,15 @@ export function computeGstJournalOrPayment(
     pushTaxLegs("Dr", primaryId, spec.id === "RCM_TAX_PAYMENT" ? "RCM Paid" : "GST Challan");
     pushLine(offsetId, "Cr", gstAmount, `${spec.shortLabel} — ${tagDesc}`);
   } else {
-    // PURCHASE_TAX_INVOICE, PURCHASE_TAX_INVOICE_PAY, ITC_CLAIM, TDS_GST_SERVICE, GST_EXPENSE_PAYMENT, GST_ADVANCE_PAYMENT
-    const total = round2((includeTaxable ? baseForTax : 0) + gstAmount);
+    // PURCHASE_TAX_INVOICE, PURCHASE_TAX_INVOICE_PAY, BANK_CHARGES_PAYMENT, ITC_CLAIM, TDS_GST_SERVICE, GST_EXPENSE_PAYMENT, GST_ADVANCE_PAYMENT
+    const total = round2((includeTaxable ? transactionalAmount : 0) + gstAmount);
     if (includeTaxable) {
-      pushLine(primaryId, "Dr", baseForTax, `${tagDesc} (Taxable)`);
+      if (hasValueSplit && nonTaxableDiff > 0 && diffLedgerId) {
+        pushLine(primaryId, "Dr", baseForTax, `${tagDesc} (Taxable Base)`);
+        pushLine(diffLedgerId, "Dr", nonTaxableDiff, `${tagDesc} (Non-Taxable / Reimb. Diff)`, { gstRate: 0 });
+      } else {
+        pushLine(primaryId, "Dr", transactionalAmount, hasValueSplit ? `${tagDesc} (Transactional ₹${transactionalAmount.toFixed(2)} | Taxable ₹${baseForTax.toFixed(2)})` : `${tagDesc} (Taxable)`);
+      }
     }
     pushTaxLegs("Dr", primaryId, "Input");
     pushLine(offsetId, "Cr", total, `${tagDesc}`, {
@@ -699,12 +1118,81 @@ export function computeGstJournalOrPayment(
   }
 
   const { pan, stateName } = detectSupplyModeFromGstin(config.partyGstin);
+  const resolvedRegType = normalizePartyRegType(
+    config.gstRegistrationType,
+    config.partyGstin,
+    config.countryOfResidence
+  );
+  const resolvedCountry = (config.countryOfResidence || (isImport ? "Foreign" : "India")).trim() || "India";
+  const resolvedPartyPan = (config.partyPan || pan || "").trim().toUpperCase();
+  const resolvedTermsDays = Math.max(0, Math.min(3650, Number.parseInt(config.paymentTermsDays || "30", 10) || 0));
+
+  // Party GST compliance guards
+  const cleanGstin = (config.partyGstin || "").trim().toUpperCase();
+  if (!isGstinApplicableForRegType(resolvedRegType) && cleanGstin) {
+    warnings.push(
+      `Party is marked "${resolvedRegType}", so GSTIN "${cleanGstin}" should be cleared (or change Registration Type to Regular / Composition / SEZ).`
+    );
+  }
+  if (isGstinApplicableForRegType(resolvedRegType) && cleanGstin && (cleanGstin.length !== 15 || !verifyGstinChecksum(cleanGstin))) {
+    warnings.push(`GSTIN "${cleanGstin}" failed 15-character checksum validation — verify before posting.`);
+  }
+  if (resolvedRegType === "Composition" && !spec.isOutput && gstAmount > 0) {
+    warnings.push("Composition supplier cannot charge GST or pass Input Tax Credit (Sec 17(5)(e) / Sec 10). Set GST Rate to 0% if billed under Composition.");
+  }
+  if (resolvedRegType === "SEZ" && effectiveSupplyMode === "INTRA") {
+    warnings.push("SEZ supplies are inter-state under IGST Act Sec 7(5) — switch Supply Type to IGST.");
+  }
+  if (resolvedRegType === "Overseas" && !isImport && !spec.isOutput && gstAmount > 0) {
+    warnings.push("Overseas vendor detected — switch Supply Type to Import (IMPG) so 100% IGST is enforced.");
+  }
+
+  const slot = getPartyLedgerSlot(config.mode, spec.id);
+  const effectivePartyLedgerId =
+    config.partyLedgerId ||
+    (slot === "primary" ? config.primaryLedgerId : slot === "offset" ? config.offsetLedgerId : "");
+
+  const billAllocations: ComputedBillAllocation[] = [];
+  if (config.billAllocType && config.billAllocType !== "NONE" && config.partyName.trim() && totalDebit > 0) {
+    const billDate = (isImport ? config.billOfEntryDate : config.referenceDate) || "";
+    const billDateMs = billDate ? new Date(`${billDate}T00:00:00Z`).getTime() : NaN;
+    const dueDate =
+      resolvedTermsDays > 0 && !Number.isNaN(billDateMs)
+        ? new Date(billDateMs + resolvedTermsDays * 86400000).toISOString().slice(0, 10)
+        : billDate;
+    const billName =
+      (config.billRefName || "").trim() ||
+      (config.referenceNo || "").trim() ||
+      (isImport ? config.billOfEntryNo.trim() : "") ||
+      (config.billAllocType === "On Account" ? "On Account" : "REF-1");
+    const billDrCr: "DR" | "CR" =
+      spec.isOutput || spec.id === "GST_ADVANCE_PAYMENT" || spec.id === "OUTPUT_GST_ADJ"
+        ? "DR"
+        : "CR";
+    const billAmount =
+      spec.id === "RCM_LIABILITY" && includeTaxable
+        ? round2(baseForTax)
+        : totalDebit;
+    if (billAmount > 0) {
+      billAllocations.push({
+        accountId: effectivePartyLedgerId || null,
+        partyName: config.partyName.trim(),
+        billName,
+        billType: config.billAllocType,
+        billDate,
+        dueDate,
+        amount: billAmount,
+        drCr: billDrCr,
+      });
+    }
+  }
+
   const userNarr = config.narration.trim();
   const autoNarration =
     userNarr ||
     [
       spec.label,
-      config.partyName.trim() ? `Party: ${config.partyName.trim()}` : "",
+      config.partyName.trim() ? `Party: ${config.partyName.trim()} (${resolvedRegType})` : "",
       boeTag,
       portTag,
       refTag,
@@ -733,7 +1221,10 @@ export function computeGstJournalOrPayment(
     effectiveSupplyMode,
     isImport,
     isRcm,
+    transactionalAmount,
     taxableAmount: round2(baseForTax),
+    nonTaxableDiff,
+    hasValueSplit,
     assessableValue: round2(isImport ? (assessableInput > 0 ? assessableInput : baseForTax) : 0),
     gstRate,
     cgstAmount,
@@ -749,8 +1240,13 @@ export function computeGstJournalOrPayment(
     voucherSubType: firstAccName ? voucherSubType : voucherSubType,
     gstReturnSection: isImport ? "IMPG" : spec.returnSection,
     autoNarration,
-    partyPan: pan,
-    detectedStateName: stateName,
+    partyPan: resolvedPartyPan,
+    detectedStateName: stateName || config.partyState || "",
+    gstRegistrationType: resolvedRegType,
+    countryOfResidence: resolvedCountry,
+    partyLedgerId: effectivePartyLedgerId,
+    paymentTermsDays: resolvedTermsDays,
+    billAllocations,
     lines,
     warnings,
   };

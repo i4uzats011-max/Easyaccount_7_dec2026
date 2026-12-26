@@ -1,14 +1,72 @@
 import { NextResponse } from "next/server";
 import { and, eq } from "drizzle-orm";
-import { cloudStorageConnections, db, entities, voucherAttachments, vouchers } from "@/db";
+import { chartOfAccounts, cloudStorageConnections, db, entities, journalLines, voucherAttachments, vouchers } from "@/db";
 import { ensureTenantAccess } from "@/lib/accounting";
 import { requireSessionUser } from "@/lib/auth/server";
+import { recordJournalAttachmentPattern } from "@/lib/journal-attachment-ml-store";
 import {
   saveFileToVpsStorage,
   uploadFileToCustomerCloud,
   type AttachmentStorageProvider,
   type ByosProvider,
 } from "@/lib/byos";
+
+async function tryLearnJournalAttachment(params: {
+  tenantId: string;
+  entityId: string;
+  voucherId: string;
+  fileNames: string[];
+}) {
+  try {
+    const [v] = await db
+      .select()
+      .from(vouchers)
+      .where(and(eq(vouchers.id, params.voucherId), eq(vouchers.tenant_id, params.tenantId)))
+      .limit(1);
+    if (!v || v.voucher_type !== "JOURNAL") return;
+    const jLines = await db
+      .select({
+        debit: journalLines.debit,
+        credit: journalLines.credit,
+        gstRate: journalLines.gst_rate,
+        hsnCode: journalLines.hsn_code,
+        ledgerName: chartOfAccounts.name,
+        glCode: chartOfAccounts.gl_code,
+      })
+      .from(journalLines)
+      .innerJoin(chartOfAccounts, eq(journalLines.account_id, chartOfAccounts.id))
+      .where(and(eq(journalLines.voucher_id, v.id), eq(journalLines.tenant_id, params.tenantId)));
+    if (jLines.length === 0) return;
+    for (const fName of params.fileNames) {
+      await recordJournalAttachmentPattern({
+        tenantId: params.tenantId,
+        entityId: params.entityId,
+        voucherId: v.id,
+        fileName: fName,
+        partyName: v.party_name || "",
+        partyGstin: v.party_gstin || "",
+        nature: v.voucher_sub_type || "JOURNAL",
+        supplyMode: v.is_import ? "IMPORT" : Number(v.igst_amount || 0) > 0 ? "INTER" : "INTRA",
+        hsnSac: jLines.find((l) => l.hsnCode)?.hsnCode || "",
+        gstRate: Number(jLines.find((l) => Number(l.gstRate || 0) > 0)?.gstRate || 0),
+        isRcm: Boolean(v.is_rcm),
+        transactionalAmount: Number(v.total_amount || 0) - Number(v.gst_amount || 0),
+        taxableAmount: Number(v.taxable_amount || 0),
+        narration: v.narration || "",
+        lines: jLines.map((l) => ({
+          side: Number(l.debit || 0) > 0 ? "Dr" : "Cr",
+          ledgerName: l.ledgerName,
+          glCode: l.glCode || "",
+          amount: Number(l.debit || 0) > 0 ? Number(l.debit || 0) : Number(l.credit || 0),
+          gstRate: Number(l.gstRate || 0),
+          hsnCode: l.hsnCode || "",
+        })),
+      });
+    }
+  } catch {
+    // Best-effort ML learning must never block attachment upload
+  }
+}
 
 export async function POST(request: Request) {
   const user = await requireSessionUser();
@@ -69,6 +127,12 @@ export async function POST(request: Request) {
           .returning();
         saved.push(updated ?? inserted);
       }
+      await tryLearnJournalAttachment({
+        tenantId,
+        entityId,
+        voucherId,
+        fileNames: saved.map((s) => s.file_name),
+      });
       return NextResponse.json({ ok: true, attachments: saved }, { status: 201 });
     }
 
@@ -129,6 +193,12 @@ export async function POST(request: Request) {
       saved.push(row);
     }
 
+    await tryLearnJournalAttachment({
+      tenantId,
+      entityId,
+      voucherId,
+      fileNames: saved.map((s) => s.file_name),
+    });
     return NextResponse.json({ ok: true, attachments: saved }, { status: 201 });
   }
 
@@ -197,5 +267,11 @@ export async function POST(request: Request) {
     inserted.push(row);
   }
 
+  await tryLearnJournalAttachment({
+    tenantId: body.tenantId,
+    entityId: body.entityId,
+    voucherId: body.voucherId,
+    fileNames: inserted.map((s) => s.file_name),
+  });
   return NextResponse.json({ ok: true, attachments: inserted }, { status: 201 });
 }

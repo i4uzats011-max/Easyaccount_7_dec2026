@@ -40,10 +40,30 @@ export interface ExceptionAuditSummary {
   sec16Summary: Sec16Two180DaySummary;
 }
 
+export interface PartyFifoSettlementSummary {
+  partyName: string;
+  totalPurchaseBills: number;
+  totalPurchaseAmount: number;
+  settledByContraSale: number;
+  settledByDebitNote: number;
+  settledByPayment: number;
+  settledByBillAlloc: number;
+  unpaidPurchaseAmount: number;
+  totalReceiptAmount: number;
+  adjustedAgainstReceipt: number;
+  unadjustedReceiptAmount: number;
+  oldestUnpaidDays: number;
+  unpaidBillCount: number;
+  breachedOver180Count: number;
+  approaching151To180Count: number;
+  itcReversalRiskOver180: number;
+}
+
 export interface EvaluatedExceptionsBundle {
   incomeTaxExceptions: TaxLawExceptionItem[];
   gstComplianceExceptions: TaxLawExceptionItem[];
   gst180DayPaymentExceptions: TaxLawExceptionItem[];
+  partyFifoSummaries: PartyFifoSettlementSummary[];
   exceptionSummary: ExceptionAuditSummary;
   extendedTdsExceptions: Array<{ id: string; voucherNumber: string; partyName: string; amount: number; reason: string }>;
   extendedEwayExceptions: Array<{ id: string; voucherNumber: string; amount: number; reason: string }>;
@@ -170,6 +190,157 @@ export function evaluateStatutoryTaxAnd180DayExceptions(input: {
       billSettledByVoucherId.set(b.voucher_id, (billSettledByVoucherId.get(b.voucher_id) ?? 0) + amt);
     }
   }
+
+  // Pre-compute Purchase-First FIFO Settlement per party:
+  // Rule: SALES + DEBIT_NOTE + PAYMENT settle oldest PURCHASE/EXPENSE bills FIRST (for CGST Sec 16(2) 180-day compliance);
+  //       any remaining debit offsets RECEIPT entries taken from the same party AFTER purchases are cleared.
+  //       Unpaid Purchase bills remain visible in the Exception Report even when a Receipt exists.
+  const partyVouchers = new Map<string, { displayName: string; list: Voucher[] }>();
+  for (const v of postedVouchers) {
+    const rawParty = (v.party_name || "").trim();
+    if (!rawParty) continue;
+    const pKey = rawParty.toLowerCase();
+    const bucket = partyVouchers.get(pKey) ?? { displayName: rawParty, list: [] };
+    bucket.list.push(v);
+    partyVouchers.set(pKey, bucket);
+  }
+
+  const fifoPaidByVoucherId = new Map<string, { total: number; bySale: number; byDn: number; byPay: number; byAlloc: number }>();
+  const partyFifoSummaries: PartyFifoSettlementSummary[] = [];
+
+  for (const [, bucket] of partyVouchers) {
+    const sorted = [...bucket.list].sort((a, b) => {
+      const da = toIsoDate(a.supplier_invoice_date || a.posting_date, a.posting_date);
+      const db = toIsoDate(b.supplier_invoice_date || b.posting_date, b.posting_date);
+      return da.localeCompare(db) || String(a.voucher_number || "").localeCompare(String(b.voucher_number || ""));
+    });
+
+    const purchases = sorted.filter((v) => v.voucher_type === "PURCHASE" || v.voucher_type === "EXPENSE");
+    if (purchases.length === 0) continue;
+
+    const isBankReceipt = (v: Voucher) =>
+      v.voucher_type === "BANK" &&
+      /\b(receipt|recd|received|deposit|neft[-\s]?cr|rtgs[-\s]?cr|imps[-\s]?cr|upi[-\s]?cr|inward|credit)\b/i.test(
+        `${v.voucher_sub_type || ""} ${v.narration || ""}`
+      );
+    const receipts = sorted.filter((v) => v.voucher_type === "RECEIPT" || isBankReceipt(v));
+    let poolSale = sorted
+      .filter((v) => v.voucher_type === "SALES")
+      .reduce((s, v) => s + Math.max(0, Number(v.total_amount || 0)), 0);
+    let poolDn = sorted
+      .filter((v) => v.voucher_type === "DEBIT_NOTE")
+      .reduce((s, v) => s + Math.max(0, Number(v.total_amount || 0)), 0);
+    let poolPay = sorted
+      .filter((v) => v.voucher_type === "PAYMENT" || (v.voucher_type === "BANK" && !isBankReceipt(v)))
+      .reduce((s, v) => s + Math.max(0, Number(v.total_amount || 0)), 0);
+
+    let totalPurchaseAmount = 0;
+    let settledByContraSale = 0;
+    let settledByDebitNote = 0;
+    let settledByPayment = 0;
+    let settledByBillAlloc = 0;
+    let unpaidPurchaseAmount = 0;
+    let oldestUnpaidDays = 0;
+    let unpaidBillCount = 0;
+    let breachedOver180Count = 0;
+    let approaching151To180Count = 0;
+    let itcReversalRiskOver180 = 0;
+
+    for (const pv of purchases) {
+      const tot = Math.max(0, Number(pv.total_amount || 0));
+      totalPurchaseAmount += tot;
+      const bKey = `${(pv.party_name || "").trim().toLowerCase()}::${(pv.supplier_invoice_no || pv.voucher_number || "").trim().toLowerCase()}`;
+      const billEntry = billNetMap.get(bKey);
+      const explicitAlloc = billEntry?.hasSettlement
+        ? Math.min(billEntry.dr, billEntry.cr)
+        : billSettledByVoucherId.get(pv.id) ?? 0;
+      const explicitPaid = pv.payment_status === "PAID" ? tot : Math.min(tot, Math.max(Number(pv.paid_amount || 0), explicitAlloc));
+
+      let rem = Math.max(0, tot - explicitPaid);
+      let usedSale = 0;
+      let usedDn = 0;
+      let usedPay = 0;
+
+      if (rem > 0 && poolSale > 0) {
+        usedSale = Math.min(rem, poolSale);
+        poolSale -= usedSale;
+        rem -= usedSale;
+      }
+      if (rem > 0 && poolDn > 0) {
+        usedDn = Math.min(rem, poolDn);
+        poolDn -= usedDn;
+        rem -= usedDn;
+      }
+      if (rem > 0 && poolPay > 0) {
+        usedPay = Math.min(rem, poolPay);
+        poolPay -= usedPay;
+        rem -= usedPay;
+      }
+
+      const settledTotal = Number((explicitPaid + usedSale + usedDn + usedPay).toFixed(2));
+      fifoPaidByVoucherId.set(pv.id, {
+        total: settledTotal,
+        bySale: Number(usedSale.toFixed(2)),
+        byDn: Number(usedDn.toFixed(2)),
+        byPay: Number(usedPay.toFixed(2)),
+        byAlloc: Number(explicitPaid.toFixed(2)),
+      });
+
+      settledByBillAlloc += explicitPaid;
+      settledByContraSale += usedSale;
+      settledByDebitNote += usedDn;
+      settledByPayment += usedPay;
+
+      const unpaid = Number(Math.max(0, tot - settledTotal).toFixed(2));
+      if (unpaid > 0.01) {
+        unpaidPurchaseAmount += unpaid;
+        unpaidBillCount += 1;
+        const invMs = safeParseDateMs(toIsoDate(pv.supplier_invoice_date || pv.posting_date, pv.posting_date));
+        const dElapsed = invMs !== null ? Math.max(0, Math.floor((asOfMs - invMs) / 86400000)) : 0;
+        if (dElapsed > oldestUnpaidDays) oldestUnpaidDays = dElapsed;
+        const hasItc = Number(pv.gst_amount || 0) > 0 && !pv.is_import && !pv.is_rcm;
+        const propItc = hasItc ? (Number(pv.gst_amount || 0) * unpaid) / Math.max(tot, 1) : 0;
+        if (dElapsed > 180) {
+          breachedOver180Count += 1;
+          itcReversalRiskOver180 += propItc;
+        } else if (dElapsed >= 151) {
+          approaching151To180Count += 1;
+        }
+      }
+    }
+
+    const totalReceiptAmount = receipts.reduce((s, r) => s + Math.max(0, Number(r.total_amount || 0)), 0);
+    const leftoverDebit = poolSale + poolDn + poolPay;
+    const adjustedAgainstReceipt = Math.min(totalReceiptAmount, leftoverDebit);
+    const unadjustedReceiptAmount = Math.max(0, totalReceiptAmount - adjustedAgainstReceipt);
+
+    if (unpaidPurchaseAmount > 0.01 || unadjustedReceiptAmount > 0.01) {
+      partyFifoSummaries.push({
+        partyName: bucket.displayName,
+        totalPurchaseBills: purchases.length,
+        totalPurchaseAmount: Number(totalPurchaseAmount.toFixed(2)),
+        settledByContraSale: Number(settledByContraSale.toFixed(2)),
+        settledByDebitNote: Number(settledByDebitNote.toFixed(2)),
+        settledByPayment: Number(settledByPayment.toFixed(2)),
+        settledByBillAlloc: Number(settledByBillAlloc.toFixed(2)),
+        unpaidPurchaseAmount: Number(unpaidPurchaseAmount.toFixed(2)),
+        totalReceiptAmount: Number(totalReceiptAmount.toFixed(2)),
+        adjustedAgainstReceipt: Number(adjustedAgainstReceipt.toFixed(2)),
+        unadjustedReceiptAmount: Number(unadjustedReceiptAmount.toFixed(2)),
+        oldestUnpaidDays,
+        unpaidBillCount,
+        breachedOver180Count,
+        approaching151To180Count,
+        itcReversalRiskOver180: Number(itcReversalRiskOver180.toFixed(2)),
+      });
+    }
+  }
+  partyFifoSummaries.sort(
+    (a, b) =>
+      b.breachedOver180Count - a.breachedOver180Count ||
+      b.oldestUnpaidDays - a.oldestUnpaidDays ||
+      b.unpaidPurchaseAmount - a.unpaidPurchaseAmount
+  );
 
   // Track duplicates across purchases (party + supplier bill no + taxable amt)
   const seenPurch = new Map<string, string>();
@@ -369,20 +540,30 @@ export function evaluateStatutoryTaxAnd180DayExceptions(input: {
       }
     }
 
-    // ---------------- 3. GST SEC 16(2) 180-DAY PAYMENT + MSME SEC 43B(h) ----------------
+    // ---------------- 3. GST SEC 16(2) 180-DAY PAYMENT (FIFO PURCHASE-FIRST) + MSME SEC 43B(h) ----------------
     if (v.voucher_type === "PURCHASE" || v.voucher_type === "EXPENSE") {
       const invRefDateStr = toIsoDate(v.supplier_invoice_date || v.posting_date, v.posting_date);
       const invMs = safeParseDateMs(invRefDateStr);
       if (invMs === null) continue;
 
+      const fifo = fifoPaidByVoucherId.get(v.id);
       const billKey = `${pName.trim().toLowerCase()}::${(v.supplier_invoice_no || v.voucher_number || "").trim().toLowerCase()}`;
       const billEntry = billNetMap.get(billKey);
       const paidFromAlloc = billEntry?.hasSettlement
         ? Math.min(billEntry.dr, billEntry.cr)
         : billSettledByVoucherId.get(v.id) ?? 0;
-      const paidAmount = v.payment_status === "PAID" ? totalAmt : Math.max(Number(v.paid_amount || 0), paidFromAlloc);
+      const paidAmount = v.payment_status === "PAID"
+        ? totalAmt
+        : Math.max(Number(v.paid_amount || 0), paidFromAlloc, fifo?.total ?? 0);
       const unpaidAmount = Number(Math.max(0, totalAmt - paidAmount).toFixed(2));
       if (unpaidAmount <= 0.01 || v.payment_status === "PAID") continue;
+      const fifoNote = fifo && (fifo.bySale > 0 || fifo.byDn > 0 || fifo.byPay > 0)
+        ? ` [FIFO offset: ${[
+            fifo.bySale > 0 ? `Sale ₹${fifo.bySale.toLocaleString("en-IN")}` : "",
+            fifo.byDn > 0 ? `DN ₹${fifo.byDn.toLocaleString("en-IN")}` : "",
+            fifo.byPay > 0 ? `Pay ₹${fifo.byPay.toLocaleString("en-IN")}` : "",
+          ].filter(Boolean).join(", ")}]`
+        : "";
 
       const daysElapsed = Math.max(0, Math.floor((asOfMs - invMs) / 86400000));
       const daysRemaining = 180 - daysElapsed;
@@ -430,8 +611,8 @@ export function evaluateStatutoryTaxAnd180DayExceptions(input: {
           daysElapsed,
           daysRemaining,
           reason: hasItc
-            ? `Unpaid ₹${unpaidAmount.toLocaleString("en-IN")} for ${daysElapsed} days (>180d limit). Proportionate ITC ₹${proportionateItc.toLocaleString("en-IN")} must be reversed.`
-            : `Purchase/Expense bill unpaid ₹${unpaidAmount.toLocaleString("en-IN")} for ${daysElapsed} days (>180 days).`,
+            ? `Unpaid ₹${unpaidAmount.toLocaleString("en-IN")} for ${daysElapsed} days (>180d limit). Proportionate ITC ₹${proportionateItc.toLocaleString("en-IN")} must be reversed.${fifoNote}`
+            : `Purchase/Expense bill unpaid ₹${unpaidAmount.toLocaleString("en-IN")} for ${daysElapsed} days (>180 days).${fifoNote}`,
           remediation: hasItc
             ? "Reverse ITC in GSTR-3B Table 4(B)(2) + 18% interest u/s 50(3); re-avail in Table 4(A)(5) after supplier payment."
             : "Settle overdue vendor liability / reconcile advance adjustment.",
@@ -454,8 +635,8 @@ export function evaluateStatutoryTaxAnd180DayExceptions(input: {
           daysElapsed,
           daysRemaining,
           reason: hasItc
-            ? `Bill at ${daysElapsed} days (${daysRemaining}d left before 180d deadline). Unpaid ₹${unpaidAmount.toLocaleString("en-IN")} (ITC ₹${proportionateItc.toLocaleString("en-IN")}).`
-            : `Bill at ${daysElapsed} days (${daysRemaining}d left before 180-day payment threshold).`,
+            ? `Bill at ${daysElapsed} days (${daysRemaining}d left before 180d deadline). Unpaid ₹${unpaidAmount.toLocaleString("en-IN")} (ITC ₹${proportionateItc.toLocaleString("en-IN")}).${fifoNote}`
+            : `Bill at ${daysElapsed} days (${daysRemaining}d left before 180-day payment threshold).${fifoNote}`,
           remediation: `Release payment within ${Math.max(1, daysRemaining)} days to protect ITC & supplier standing.`,
         });
       } else if (hasItc) {
@@ -504,6 +685,7 @@ export function evaluateStatutoryTaxAnd180DayExceptions(input: {
     incomeTaxExceptions: incomeTaxAll.slice(0, 150),
     gstComplianceExceptions: gstComplianceAll.slice(0, 150),
     gst180DayPaymentExceptions: gst180DayAll.slice(0, 150),
+    partyFifoSummaries: partyFifoSummaries.slice(0, 150),
     exceptionSummary: {
       totalExceptions: incomeTaxAll.length + gstComplianceAll.length + gst180DayAll.length,
       criticalCount,

@@ -120,6 +120,9 @@ const featureFlagsPatchSchema = z.object({
       "UIN",
     ])
     .optional(),
+  gstPortalUsername: z.string().max(120).optional(),
+  ewaySandboxMode: z.boolean().optional(),
+  ewayDefaultSupplyType: z.enum(["O", "I"]).optional(),
   masterProfileHistory: z
     .array(
       z.object({

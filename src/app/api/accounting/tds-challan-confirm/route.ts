@@ -1,0 +1,268 @@
+import { NextResponse, connection } from "next/server";
+import { and, eq, ne } from "drizzle-orm";
+import { z } from "zod";
+import { chartOfAccounts, db, journalLines, partyProfiles, tdsChallans, vouchers } from "@/db";
+import { ensureTenantAccess } from "@/lib/accounting";
+import { appendTamperEvidentAuditLog } from "@/lib/audit-edit-log";
+import { requireSessionUser } from "@/lib/auth/server";
+import { resolvePanFromInputs } from "@/lib/gstin-utils";
+
+const PAN_RE = /^[A-Z]{5}[0-9]{4}[A-Z]$/;
+
+function inferTdsSectionFromBill(v: {
+  voucher_type: string;
+  party_name?: string | null;
+  narration?: string | null;
+  is_import?: boolean | null;
+  taxable_amount?: string | number | null;
+}): { sectionCode: string; formType: "26Q" | "24Q" | "27Q" | "27EQ"; defaultRate: number } | null {
+  const txt = `${v.party_name || ""} ${v.narration || ""}`;
+  const amt = Math.abs(Number(v.taxable_amount || 0));
+  if (v.is_import && /\b(service|royalty|technical|fee|software|consulting)\b/i.test(txt)) {
+    return { sectionCode: "195", formType: "27Q", defaultRate: 10 };
+  }
+  if (/\b(salary|payroll|wages)\b/i.test(txt)) {
+    return { sectionCode: "192", formType: "24Q", defaultRate: 10 };
+  }
+  if (/\b(rent|lease)\b/i.test(txt)) {
+    return { sectionCode: "194I", formType: "26Q", defaultRate: 10 };
+  }
+  if (/\b(legal|advocate|audit|ca\s*fee|consult|professional|technical|software|architect)\b/i.test(txt)) {
+    return { sectionCode: "194J", formType: "26Q", defaultRate: 10 };
+  }
+  if (/\b(commission|brokerage)\b/i.test(txt)) {
+    return { sectionCode: "194H", formType: "26Q", defaultRate: 2 };
+  }
+  if (/\b(contract|freight|transport|gta|job\s*work|security|manpower)\b/i.test(txt)) {
+    return { sectionCode: "194C", formType: "26Q", defaultRate: 2 };
+  }
+  if (/\b(interest|loan\s*int)\b/i.test(txt)) {
+    return { sectionCode: "194A", formType: "26Q", defaultRate: 10 };
+  }
+  if (v.voucher_type === "PURCHASE" && amt >= 5_000_000) {
+    return { sectionCode: "194Q", formType: "26Q", defaultRate: 0.1 };
+  }
+  return null;
+}
+
+export async function GET(request: Request) {
+  await connection();
+  const user = await requireSessionUser();
+  if (!user) return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+
+  const url = new URL(request.url);
+  const tenantId = url.searchParams.get("tenantId");
+  const entityId = url.searchParams.get("entityId");
+  const month = url.searchParams.get("month") || new Date().toISOString().slice(0, 7);
+  if (!tenantId) return NextResponse.json({ error: "tenantId required" }, { status: 400 });
+
+  const access = await ensureTenantAccess(tenantId, user.id, user.email);
+  if (!access) return NextResponse.json({ error: "Forbidden" }, { status: 403 });
+
+  const vConds = [eq(vouchers.tenant_id, tenantId), ne(vouchers.status, "CANCELLED")];
+  if (entityId && entityId !== "ALL") vConds.push(eq(vouchers.entity_id, entityId));
+
+  const [vRows, pRows, existingChallans] = await Promise.all([
+    db.select().from(vouchers).where(and(...vConds)),
+    db.select().from(partyProfiles).where(eq(partyProfiles.tenant_id, tenantId)),
+    db.select().from(tdsChallans).where(eq(tdsChallans.tenant_id, tenantId)),
+  ]);
+
+  const partyByName = new Map(pRows.map((p) => [p.name.trim().toLowerCase(), p]));
+  const monthVouchers = vRows.filter(
+    (v) =>
+      String(v.posting_date || "").slice(0, 7) === month &&
+      (v.voucher_type === "PURCHASE" || v.voucher_type === "EXPENSE" || v.voucher_type === "JOURNAL" || v.voucher_type === "PAYROLL")
+  );
+
+  const drafts: Array<{
+    voucherId: string;
+    voucherNo: string;
+    postingDate: string;
+    entityId: string;
+    partyName: string;
+    pan: string;
+    panValid: boolean;
+    sectionCode: string;
+    formType: "26Q" | "24Q" | "27Q" | "27EQ";
+    baseAmount: number;
+    tdsRatePct: number;
+    tdsAmount: number;
+    sec206aaTriggered: boolean;
+  }> = [];
+
+  for (const v of monthVouchers) {
+    const inferred = inferTdsSectionFromBill(v);
+    if (!inferred) continue;
+    const baseAmount = Math.abs(Number(v.taxable_amount || v.total_amount || 0));
+    if (baseAmount <= 0) continue;
+    const pName = (v.party_name || "Deductee").trim();
+    const prof = partyByName.get(pName.toLowerCase());
+    const pan = resolvePanFromInputs(prof?.pan || "", v.party_gstin || "");
+    const panValid = PAN_RE.test(pan);
+    // Sec 194C individual (PAN 4th char P/H) = 1%, Company/Firm = 2%; Missing PAN = 20% u/s 206AA
+    let rate = inferred.defaultRate;
+    if (inferred.sectionCode === "194C" && panValid && /^[PH]$/i.test(pan[3])) rate = 1;
+    const sec206aaTriggered = !panValid;
+    if (sec206aaTriggered) rate = 20;
+    const tdsAmount = Number(((baseAmount * rate) / 100).toFixed(2));
+    drafts.push({
+      voucherId: v.id,
+      voucherNo: v.voucher_number,
+      postingDate: v.posting_date,
+      entityId: v.entity_id,
+      partyName: pName,
+      pan,
+      panValid,
+      sectionCode: inferred.sectionCode,
+      formType: inferred.formType,
+      baseAmount,
+      tdsRatePct: rate,
+      tdsAmount,
+      sec206aaTriggered,
+    });
+  }
+
+  return NextResponse.json({
+    ok: true,
+    month,
+    drafts,
+    existingChallans: existingChallans.slice(0, 50),
+  });
+}
+
+const confirmSchema = z.object({
+  tenantId: z.string().uuid(),
+  entityId: z.string().uuid(),
+  month: z.string().regex(/^\d{4}-\d{2}$/),
+  sectionCode: z.string().min(2).max(16),
+  bsrCode: z.string().regex(/^\d{7}$/, "BSR Code must be 7 digits"),
+  challanSerialNo: z.string().min(1).max(20),
+  challanDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
+  items: z
+    .array(
+      z.object({
+        voucherId: z.string().uuid().optional(),
+        partyName: z.string().min(1).max(160),
+        pan: z.string().max(16).optional().default(""),
+        baseAmount: z.number().positive(),
+        tdsRatePct: z.number().min(0).max(40),
+        tdsAmount: z.number().positive(),
+      })
+    )
+    .min(1),
+});
+
+export async function POST(request: Request) {
+  await connection();
+  const user = await requireSessionUser();
+  if (!user) return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+
+  const raw = await request.json().catch(() => null);
+  const parsed = confirmSchema.safeParse(raw);
+  if (!parsed.success) return NextResponse.json({ error: parsed.error.flatten() }, { status: 400 });
+
+  const d = parsed.data;
+  const access = await ensureTenantAccess(d.tenantId, user.id, user.email);
+  if (!access || !access.permissions.canPost) {
+    return NextResponse.json({ error: "Write permission required" }, { status: 403 });
+  }
+
+  const coa = await db
+    .select()
+    .from(chartOfAccounts)
+    .where(and(eq(chartOfAccounts.tenant_id, d.tenantId), eq(chartOfAccounts.entity_id, d.entityId)));
+  if (coa.length === 0) return NextResponse.json({ error: "No GL accounts found for entity" }, { status: 400 });
+
+  const tdsPayableGl =
+    coa.find((a) => new RegExp(`tds.*${d.sectionCode}|${d.sectionCode}`, "i").test(a.name) && a.account_group === "LIABILITY") ??
+    coa.find((a) => /tds\s*payable/i.test(a.name) && a.account_group === "LIABILITY") ??
+    coa.find((a) => a.account_group === "LIABILITY") ??
+    coa[0];
+
+  const postedVouchers: string[] = [];
+
+  await db.transaction(async (tx) => {
+    for (const item of d.items) {
+      await tx.insert(tdsChallans).values({
+        tenant_id: d.tenantId,
+        entity_id: d.entityId,
+        section_code: d.sectionCode,
+        pan: item.pan.toUpperCase(),
+        deductee_name: item.partyName,
+        gross_amount: item.baseAmount.toFixed(2),
+        tds_amount: item.tdsAmount.toFixed(2),
+        challan_no: d.challanSerialNo,
+        bsr_code: d.bsrCode,
+        status: "PAID",
+      });
+
+      const partyGl =
+        coa.find((a) => a.name.trim().toLowerCase() === item.partyName.trim().toLowerCase()) ??
+        coa.find((a) => a.name.toLowerCase().includes(item.partyName.trim().toLowerCase())) ??
+        coa.find((a) => a.account_group === "LIABILITY" && /creditor/i.test(a.sub_group || "")) ??
+        coa[0];
+
+      const vNo = `TDS-${d.sectionCode}-${d.challanSerialNo}-${Math.floor(Math.random() * 900 + 100)}`;
+      const [v] = await tx
+        .insert(vouchers)
+        .values({
+          tenant_id: d.tenantId,
+          entity_id: d.entityId,
+          voucher_number: vNo,
+          voucher_type: "JOURNAL",
+          voucher_sub_type: `TDS_CHALLAN_${d.sectionCode}`,
+          posting_date: d.challanDate,
+          party_name: item.partyName,
+          taxable_amount: item.baseAmount.toFixed(2),
+          tds_amount: item.tdsAmount.toFixed(2),
+          total_amount: item.tdsAmount.toFixed(2),
+          narration: `Auto TDS u/s ${d.sectionCode} @${item.tdsRatePct}% | BSR ${d.bsrCode} | Challan ${d.challanSerialNo} (${d.challanDate}) | Month ${d.month}`,
+          status: "POSTED",
+          created_by: user.id,
+        })
+        .returning();
+
+      await tx.insert(journalLines).values([
+        {
+          tenant_id: d.tenantId,
+          entity_id: d.entityId,
+          voucher_id: v.id,
+          account_id: partyGl.id,
+          line_no: 1,
+          debit: item.tdsAmount.toFixed(2),
+          credit: "0.00",
+          description: `TDS u/s ${d.sectionCode} deducted (${item.partyName}) — Challan ${d.challanSerialNo}`,
+        },
+        {
+          tenant_id: d.tenantId,
+          entity_id: d.entityId,
+          voucher_id: v.id,
+          account_id: tdsPayableGl.id,
+          line_no: 2,
+          debit: "0.00",
+          credit: item.tdsAmount.toFixed(2),
+          description: `TDS Payable ${d.sectionCode} — BSR ${d.bsrCode} / ${d.challanSerialNo}`,
+        },
+      ]);
+      postedVouchers.push(vNo);
+    }
+  });
+
+  await appendTamperEvidentAuditLog({
+    tenantId: d.tenantId,
+    actorUserId: user.id,
+    actorEmail: user.email,
+    action: "TDS_CHALLAN_CONFIRMED_AUTO_POST",
+    resourceType: "TDS_CHALLAN",
+    resourceId: `${d.sectionCode}-${d.bsrCode}-${d.challanSerialNo}`,
+    summary: `Confirmed ${d.sectionCode} Challan ${d.challanSerialNo} (BSR ${d.bsrCode}, ${d.challanDate}) & posted ${postedVouchers.length} party ledger entries.`,
+    after: { month: d.month, sectionCode: d.sectionCode, bsrCode: d.bsrCode, challanSerialNo: d.challanSerialNo, count: postedVouchers.length },
+  });
+
+  return NextResponse.json({
+    ok: true,
+    postedCount: postedVouchers.length,
+    postedVouchers,
+  });
+}

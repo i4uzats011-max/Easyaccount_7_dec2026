@@ -16,19 +16,28 @@ export async function GET(request: Request) {
   const tenantId = url.searchParams.get("tenantId");
   const entityId = url.searchParams.get("entityId");
   const archive = url.searchParams.get("archive") === "true";
+  const fromDate = (url.searchParams.get("fromDate") || url.searchParams.get("from") || "").trim() || null;
+  const toDate = (url.searchParams.get("toDate") || url.searchParams.get("to") || "").trim() || null;
 
   if (!tenantId) return NextResponse.json({ error: "tenantId required" }, { status: 400 });
 
   const access = await ensureTenantAccess(tenantId, user.id, user.email);
   if (!access) return NextResponse.json({ error: "Forbidden" }, { status: 403 });
 
-  const [financials, entityList, voucherList, tdsList, payrollList] = await Promise.all([
-    computeFinancialStatements(tenantId, entityId || null),
+  const [financials, entityList, rawVoucherList, tdsList, payrollList] = await Promise.all([
+    computeFinancialStatements(tenantId, entityId || null, { fromDate, toDate }),
     db.select().from(entities).where(eq(entities.tenant_id, tenantId)),
     db.select().from(vouchers).where(eq(vouchers.tenant_id, tenantId)),
     db.select().from(tdsChallans).where(eq(tdsChallans.tenant_id, tenantId)),
     db.select().from(payrollRuns).where(eq(payrollRuns.tenant_id, tenantId)),
   ]);
+
+  const voucherList = rawVoucherList.filter((v) => {
+    if (entityId && v.entity_id !== entityId) return false;
+    if (fromDate && String(v.posting_date || "") < fromDate) return false;
+    if (toDate && String(v.posting_date || "") > toDate) return false;
+    return true;
+  });
 
   const gstEntities = entityList.filter((e) => e.is_gst_registered);
   const iffMode = url.searchParams.get("iff") === "true";

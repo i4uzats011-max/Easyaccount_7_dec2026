@@ -3,6 +3,7 @@ import { and, eq } from "drizzle-orm";
 import { z } from "zod";
 import { chartOfAccounts, db, entities, journalLines, partyProfiles, vouchers } from "@/db";
 import { ensureTenantAccess } from "@/lib/accounting";
+import { appendTamperEvidentAuditLog } from "@/lib/audit-edit-log";
 import { requireSessionUser } from "@/lib/auth/server";
 import { resolvePanFromInputs } from "@/lib/gstin-utils";
 
@@ -279,7 +280,9 @@ export async function POST(request: Request) {
     })
     .returning();
 
-  // Automatically create dedicated sub-ledger GL Master when requested for Loans / Fixed Assets / Banks / Expenses
+  // Automatically create dedicated sub-ledger GL Master + optional paired Interest / Depreciation Ledger
+  let createdGlAccount: typeof chartOfAccounts.$inferSelect | null = null;
+  let pairedGlAccount: typeof chartOfAccounts.$inferSelect | null = null;
   if (d.createGlAccount) {
     let targetEntityId = d.entityId;
     if (!targetEntityId) {
@@ -306,25 +309,83 @@ export async function POST(request: Request) {
         const isBank = d.partyType === "BANK_ACCOUNT";
         const isLoanAsset = d.partyType === "LOAN_BORROWER";
         const isLoanLiab = d.partyType === "LOAN_LENDER";
-        await db.insert(chartOfAccounts).values({
-          tenant_id: d.tenantId,
-          entity_id: targetEntityId,
-          gl_code: `${meta.codePrefix}${Date.now().toString().slice(-2)}`,
-          name: `${d.name}${d.interestRatePct > 0 ? ` (${d.interestRatePct}% Int.)` : ""}${isBank && d.bankAccountNo ? ` [A/c ..${d.bankAccountNo.slice(-4)}]` : ""}`,
-          account_group: meta.group,
-          sub_group: meta.sub,
-          opening_balance: d.loanPrincipal > 0 ? d.loanPrincipal.toFixed(2) : "0",
-          opening_balance_type: isBank || isLoanAsset ? "DR" : isLoanLiab ? "CR" : "DR",
-          is_bank_account: isBank,
-          bank_name: isBank ? d.bankName : "",
-          bank_account_no: isBank ? d.bankAccountNo : "",
-          bank_ifsc: isBank ? d.bankIfsc.toUpperCase() : "",
-        });
+        const isFixedAsset = d.partyType === "FIXED_ASSET";
+        const suffix = Date.now().toString().slice(-3);
+        const [insertedGl] = await db
+          .insert(chartOfAccounts)
+          .values({
+            tenant_id: d.tenantId,
+            entity_id: targetEntityId,
+            gl_code: `${meta.codePrefix}${suffix}`,
+            name: `${d.name}${d.interestRatePct > 0 ? ` (${d.interestRatePct}% Int.)` : ""}${isBank && d.bankAccountNo ? ` [A/c ..${d.bankAccountNo.slice(-4)}]` : ""}`,
+            account_group: meta.group,
+            sub_group: meta.sub,
+            opening_balance: d.loanPrincipal > 0 ? d.loanPrincipal.toFixed(2) : "0",
+            opening_balance_type: isBank || isLoanAsset ? "DR" : isLoanLiab ? "CR" : "DR",
+            is_bank_account: isBank,
+            bank_name: isBank ? d.bankName : "",
+            bank_account_no: isBank ? d.bankAccountNo : "",
+            bank_ifsc: isBank ? d.bankIfsc.toUpperCase() : "",
+          })
+          .returning();
+        createdGlAccount = insertedGl ?? null;
+
+        // Auto-create paired default Interest Ledger (for Loans) or Depreciation Ledger (for Fixed Assets)
+        if (isLoanLiab || isLoanAsset) {
+          const [paired] = await db
+            .insert(chartOfAccounts)
+            .values({
+              tenant_id: d.tenantId,
+              entity_id: targetEntityId,
+              gl_code: `${isLoanLiab ? "5201" : "4201"}${suffix}`,
+              name: isLoanLiab ? `Interest Paid — ${d.name}` : `Interest Received — ${d.name}`,
+              account_group: isLoanLiab ? "EXPENSE" : "REVENUE",
+              sub_group: isLoanLiab ? "Finance Costs / Interest" : "Indirect Incomes / Interest",
+              opening_balance: "0",
+              opening_balance_type: isLoanLiab ? "DR" : "CR",
+              is_bank_account: false,
+            })
+            .returning();
+          pairedGlAccount = paired ?? null;
+        } else if (isFixedAsset) {
+          const [paired] = await db
+            .insert(chartOfAccounts)
+            .values({
+              tenant_id: d.tenantId,
+              entity_id: targetEntityId,
+              gl_code: `5301${suffix}`,
+              name: `Depreciation — ${d.name}`,
+              account_group: "EXPENSE",
+              sub_group: "Depreciation & Amortisation",
+              opening_balance: "0",
+              opening_balance_type: "DR",
+              is_bank_account: false,
+            })
+            .returning();
+          pairedGlAccount = paired ?? null;
+        }
       }
     }
   }
 
-  return NextResponse.json({ ok: true, party }, { status: 201 });
+  await appendTamperEvidentAuditLog({
+    tenantId: d.tenantId,
+    actorUserId: user.id,
+    actorEmail: user.email,
+    action: "CREATE_PARTY_MASTER",
+    resourceType: "PARTY_PROFILE",
+    resourceId: party.id,
+    summary: `Created ${d.partyType} master "${party.name}"${pairedGlAccount ? ` + paired ledger "${pairedGlAccount.name}"` : ""}`,
+    after: {
+      name: party.name,
+      partyType: party.party_type,
+      interestRatePct: party.interest_rate_pct,
+      loanPrincipal: party.loan_principal,
+      pairedLedger: pairedGlAccount?.name ?? null,
+    },
+  });
+
+  return NextResponse.json({ ok: true, party, glAccount: createdGlAccount, pairedLedger: pairedGlAccount }, { status: 201 });
 }
 
 const updatePartySchema = createPartySchema.partial().extend({
@@ -395,5 +456,15 @@ export async function PATCH(request: Request) {
     .returning();
 
   if (!party) return NextResponse.json({ error: "Party not found" }, { status: 404 });
+  await appendTamperEvidentAuditLog({
+    tenantId: d.tenantId,
+    actorUserId: user.id,
+    actorEmail: user.email,
+    action: "UPDATE_PARTY_MASTER",
+    resourceType: "PARTY_PROFILE",
+    resourceId: party.id,
+    summary: `Updated master "${party.name}"`,
+    after: updates as Record<string, unknown>,
+  });
   return NextResponse.json({ ok: true, party });
 }

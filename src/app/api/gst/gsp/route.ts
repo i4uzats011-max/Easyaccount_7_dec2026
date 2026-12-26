@@ -22,6 +22,7 @@ export async function POST(request: Request) {
   let savedEwayUser = "";
   let savedEwayPass = "";
   let savedEwayApiKey = "";
+  let savedGstPortalUsername = "";
   let savedEntityPincode = "";
   let savedEntityAddress = "";
   if (typeof body.entityId === "string" && body.entityId) {
@@ -37,6 +38,14 @@ export async function POST(request: Request) {
         savedEwayUser = ent.eway_username ?? "";
         savedEwayPass = decryptSecret(ent.eway_password_enc);
         savedEwayApiKey = decryptSecret(ent.eway_api_key_enc);
+        try {
+          const parsedFlags = JSON.parse(ent.feature_flags || "{}") as Record<string, unknown>;
+          if (typeof parsedFlags.gstPortalUsername === "string") {
+            savedGstPortalUsername = parsedFlags.gstPortalUsername.trim();
+          }
+        } catch {
+          savedGstPortalUsername = "";
+        }
         savedEntityPincode = normalizePincode(ent.pincode || extractPincodeFromText(ent.address) || extractPincodeFromText(ent.branch_name));
         savedEntityAddress = ent.address || ent.branch_name || "";
       }
@@ -476,7 +485,9 @@ export async function POST(request: Request) {
     }
 
     case "gst_connect_request_otp": {
-      const gstUsername = String(body.gstUsername ?? body.gstinUsername ?? savedEwayUser ?? "").trim();
+      const gstUsername = String(
+        body.gstUsername ?? body.gstinUsername ?? (savedGstPortalUsername || savedEwayUser || "")
+      ).trim();
       let res = await callGstinApi(
         "/v1/gst/filing/connections",
         "POST",

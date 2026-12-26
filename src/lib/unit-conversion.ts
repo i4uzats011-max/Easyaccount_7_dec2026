@@ -66,6 +66,12 @@ const UNIT_ALIASES: Record<string, string> = {
   CM: "CM",
   MILLIMETER: "MM",
   MM: "MM",
+  IN: "INCH",
+  INCH: "INCH",
+  INCHES: "INCH",
+  FT: "FT",
+  FOOT: "FT",
+  FEET: "FT",
   BOX: "BOX",
   BOXES: "BOX",
   CTN: "CTN",
@@ -97,9 +103,11 @@ const STANDARD_UNIT_FAMILIES: Record<string, UnitFamilyDef> = {
   // Volume family (base = 1 ML)
   ML: { family: "VOLUME", toBaseFactor: 1, canonical: "ML" },
   LTR: { family: "VOLUME", toBaseFactor: 1000, canonical: "LTR" },
-  // Length family (base = 1 MM)
+  // Length family (base = 1 MM) — supports metric + imperial scientific conversion
   MM: { family: "LENGTH", toBaseFactor: 1, canonical: "MM" },
   CM: { family: "LENGTH", toBaseFactor: 10, canonical: "CM" },
+  INCH: { family: "LENGTH", toBaseFactor: 25.4, canonical: "INCH" },
+  FT: { family: "LENGTH", toBaseFactor: 304.8, canonical: "FT" },
   MTR: { family: "LENGTH", toBaseFactor: 1000, canonical: "MTR" },
 };
 
@@ -177,25 +185,30 @@ export function getSuggestedRelatedUnits(baseUnit: string): Array<{ unit: string
 export function areUnitsCompatible(
   candidateUnit: string,
   baseUnit: string,
-  configuredExtraUnits: string[] = []
+  configuredExtraUnits: string[] = [],
+  allowGlobalFamily = true
 ): { compatible: boolean; standardFactorToBase: number | null; matchedNormalized: string } {
   const candNorm = normalizeUnitSymbol(candidateUnit);
   const baseNorm = normalizeUnitSymbol(baseUnit);
   if (!candNorm || !baseNorm) return { compatible: false, standardFactorToBase: null, matchedNormalized: candNorm };
   if (candNorm === baseNorm) return { compatible: true, standardFactorToBase: 1, matchedNormalized: baseNorm };
 
-  const stdFactor = getStandardUnitConversionFactor(candNorm, baseNorm);
-  if (stdFactor !== null) {
-    return { compatible: true, standardFactorToBase: stdFactor, matchedNormalized: candNorm };
+  if (allowGlobalFamily) {
+    const stdFactor = getStandardUnitConversionFactor(candNorm, baseNorm);
+    if (stdFactor !== null) {
+      return { compatible: true, standardFactorToBase: stdFactor, matchedNormalized: candNorm };
+    }
   }
 
   for (const ext of configuredExtraUnits) {
     const extNorm = normalizeUnitSymbol(ext);
     if (!extNorm) continue;
     if (candNorm === extNorm) return { compatible: true, standardFactorToBase: null, matchedNormalized: extNorm };
-    const extFactor = getStandardUnitConversionFactor(candNorm, extNorm);
-    if (extFactor !== null) {
-      return { compatible: true, standardFactorToBase: extFactor, matchedNormalized: candNorm };
+    if (allowGlobalFamily) {
+      const extFactor = getStandardUnitConversionFactor(candNorm, extNorm);
+      if (extFactor !== null) {
+        return { compatible: true, standardFactorToBase: extFactor, matchedNormalized: candNorm };
+      }
     }
   }
   return { compatible: false, standardFactorToBase: null, matchedNormalized: candNorm };

@@ -5,7 +5,7 @@ export interface ConfiguredVoucherSeriesSpec {
   prefix: string;
   separator?: "/" | "-" | "";
   startNumber?: number;
-  docType: "TAX_INVOICE" | "BILL_OF_SUPPLY" | "DELIVERY_CHALLAN" | "SELF_INVOICE";
+  docType: "TAX_INVOICE" | "BILL_OF_SUPPLY" | "DELIVERY_CHALLAN" | "SELF_INVOICE" | "PROFORMA_INVOICE" | "SALES_ORDER" | "PURCHASE_ORDER" | "PURCHASE_REQUIREMENT";
   isDefault?: boolean;
 }
 
@@ -165,6 +165,9 @@ export interface EntityFeatureFlags {
   mixedGoodsPct?: number;
   mixedServicePct?: number;
   goodsSubType?: GoodsSubType;
+  gstPortalUsername?: string;
+  ewaySandboxMode?: boolean;
+  ewayDefaultSupplyType?: "O" | "I";
   masterProfileHistory?: MasterProfileHistoryEntry[];
 }
 

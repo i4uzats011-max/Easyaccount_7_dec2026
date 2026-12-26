@@ -12,6 +12,7 @@ import {
   computePanConsolidatedPartyLedgers,
   getPanPartyLedgerStatement,
 } from "@/lib/pan-party-consolidation";
+import { computeLedgerNaturePivot } from "@/lib/ledger-pivot";
 
 export type ChatbotIntent =
   | "PAN_PARTY_CONSOLIDATION"
@@ -153,7 +154,7 @@ function classifyChatbotIntents(prompt: string): ChatbotIntent[] {
   if (
     hasPanCode ||
     hasGstinCode ||
-    /pan\b|पैन|पार्टी|party|parties|common|कॉमन|shared|hundred miles|kumar\s*&?\s*sons|deal|डील|exposure|receivable|payable|debtor|creditor|consolidated party|ek sath/i.test(
+    /pan\b|पैन|पार्टी|party|parties|common|कॉमन|shared|hundred miles|kumar\s*&?\s*sons|deal|डील|exposure|receivable|payable|debtor|creditor|consolidated party|ek sath|balance|बैलेंस|hisab|हिसाब|baki|बाकी|udhar|उधार|ledger|लेजर|लेज़र|statement|स्टेटमेंट|overseas/i.test(
       prompt
     )
   ) {
@@ -474,6 +475,30 @@ export async function runSmartErpChatbotQuery(input: {
             formatInr(s.netBalance),
           ]),
         });
+
+        const pivot = computeLedgerNaturePivot(
+          topStatement.entries.map((e) => ({
+            voucherType: e.voucherType,
+            postingDate: e.postingDate,
+            partyName: topRow.canonicalName,
+            note: e.narration || "",
+            dr: Number(e.debit || 0),
+            cr: Number(e.credit || 0),
+          }))
+        );
+        if (pivot.rows.length > 0) {
+          tables.push({
+            title: `${topRow.canonicalName} — Nature of Transactions Pivot (Amount & %)`,
+            columns: ["Nature", "Count", "Debit", "Credit", "Share %"],
+            rows: pivot.rows.map((pr) => [
+              pr.nature,
+              pr.count,
+              formatInr(pr.debit),
+              formatInr(pr.credit),
+              `${pr.pctOfTotal.toFixed(1)}%`,
+            ]),
+          });
+        }
 
         tables.push({
           title: `${topRow.canonicalName} — Recent Combined Ledger Entries (${topStatement.entries.length} total)`,

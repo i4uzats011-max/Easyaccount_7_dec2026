@@ -18,6 +18,19 @@ import {
   resolveGstRegistrationStatusForDate,
   type GstTaxpayerProfileType,
 } from "@/lib/features";
+import {
+  EWAY_DOC_TYPES,
+  EWAY_SUB_SUPPLY_TYPES,
+  EWAY_TRANS_MODES,
+  EWAY_VEHICLE_TYPES,
+  buildUniversalNicEwayBillJson,
+} from "@/lib/eway-bill-catalog";
+import {
+  ALL_GST_RETURNS_CATALOG,
+  buildGstr9And9c,
+  simulateGstr3bSetOffAndAlerts,
+} from "@/lib/gst-all-returns-engine";
+import { buildConsolidatedGstPoolSummary } from "@/lib/tax-ledger-selector";
 import { inferSupplyTypeFromHsnAndCompany } from "@/lib/hsn-catalog";
 import { isValidIndianPincode, normalizePincode } from "@/lib/pincode-utils";
 import type { GstComplianceData } from "./SapEnterprisePanels";
@@ -34,7 +47,7 @@ export type GstSection =
   | "verify_rules";
 
 type FilingCycleMode = "MONTHLY" | "QUARTERLY" | "COMPOSITION" | "ANNUAL";
-type ReturnSubTab = "iff" | "gstr1" | "gstr2" | "ims" | "gstr3b" | "return_file" | "other_returns";
+type ReturnSubTab = "iff" | "gstr1" | "gstr2" | "ims" | "gstr3b" | "gstr9" | "gstr9c" | "return_file" | "other_returns";
 type ReconBranch = "RETURN_RECON" | "LEDGER_RECON";
 type ReconSubTab = "gstr1_recon" | "gstr1a_recon" | "gstr2a_recon" | "gstr2b_recon" | "gstr3b_recon" | "ims_recon";
 type R1SubField = "summary" | "invoices" | "hsn_docs";
@@ -282,6 +295,8 @@ export function GstWorkspacePanel({
   const [showNicModal, setShowNicModal] = useState(false);
   const [nicUsername, setNicUsername] = useState(currentEntity?.eway_username ?? "");
   const [nicPassword, setNicPassword] = useState("");
+  const [nicApiKey, setNicApiKey] = useState("");
+  const [itcCompareCsv, setItcCompareCsv] = useState("");
 
   // Separate States per Return & Ledger (ZERO overlap!)
   const [portalGstr1Json, setPortalGstr1Json] = useState("");
@@ -331,6 +346,14 @@ export function GstWorkspacePanel({
   // E-Way Bill / Verification
   const [supplyType, setSupplyType] = useState<"O" | "I">("O");
   const [transactionType, setTransactionType] = useState<"1" | "2" | "3" | "4">("1");
+  const [ewbSubSupplyType, setEwbSubSupplyType] = useState<number>(1);
+  const [ewbSubSupplyDesc, setEwbSubSupplyDesc] = useState("");
+  const [ewbDocType, setEwbDocType] = useState<string>("INV");
+  const [ewbTransMode, setEwbTransMode] = useState<number>(1);
+  const [ewbVehicleType, setEwbVehicleType] = useState<"R" | "O">("R");
+  const [ewbDocNo, setEwbDocNo] = useState("INV-001");
+  const [ewbTaxableVal, setEwbTaxableVal] = useState("50000");
+  const [ewbGstRate, setEwbGstRate] = useState("18");
   const [fromPincode, setFromPincode] = useState(normalizePincode(currentEntity?.pincode) || "110001");
   const [toPincode, setToPincode] = useState("400001");
   const [distanceKm, setDistanceKm] = useState("0");
@@ -773,7 +796,21 @@ export function GstWorkspacePanel({
     setBusy(true);
     onError(null);
     try {
-      const parsedPayload = JSON.parse(jsonText);
+      const trimmed = jsonText.trim();
+      let parsedPayload: unknown;
+      if (trimmed.startsWith("{") || trimmed.startsWith("[")) {
+        parsedPayload = JSON.parse(trimmed);
+      } else {
+        const lines = trimmed.split(/\r?\n/).filter((l) => l.trim());
+        const headers = (lines[0] || "").split(",").map((h) => h.trim().replace(/^"|"$/g, ""));
+        const rows = lines.slice(1).map((line) => {
+          const cols = line.split(",").map((c) => c.trim().replace(/^"|"$/g, ""));
+          const obj: Record<string, string> = {};
+          headers.forEach((h, i) => { obj[h || `col${i}`] = cols[i] ?? ""; });
+          return obj;
+        });
+        parsedPayload = { format: "CSV", period: retPeriod, ledgerType: kind, rows };
+      }
       const res = await fetch("/api/gst/import", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -798,6 +835,70 @@ export function GstWorkspacePanel({
     }
   }
 
+  const consolidatedPool = useMemo(() => {
+    const entAccs = accounts.filter((a) => !currentEntity || a.entity_id === currentEntity.id);
+    return buildConsolidatedGstPoolSummary(entAccs);
+  }, [accounts, currentEntity]);
+
+  const portalCrossCheck = useMemo(() => {
+    const r2a = extractPortalInvoices(portalGstr2aJson);
+    const r2b = extractPortalInvoices(portalGstr2bJson);
+    const sumTax = (arr: PortalInvRow[]) => Number(arr.reduce((s, x) => s + x.tax, 0).toFixed(2));
+    const r2aMap = new Map(r2a.map((x) => [`${x.ctin}::${x.inum}`.toUpperCase(), x]));
+    const r2bMap = new Map(r2b.map((x) => [`${x.ctin}::${x.inum}`.toUpperCase(), x]));
+    let match2a2b = 0;
+    let onlyIn2a = 0;
+    let onlyIn2b = 0;
+    let diff2a2b = 0;
+    for (const [k, row] of r2aMap.entries()) {
+      const b = r2bMap.get(k);
+      if (!b) onlyIn2a += 1;
+      else if (Math.abs(row.tax - b.tax) <= 1) match2a2b += 1;
+      else diff2a2b += 1;
+    }
+    for (const k of r2bMap.keys()) {
+      if (!r2aMap.has(k)) onlyIn2b += 1;
+    }
+    const tax2a = sumTax(r2a);
+    const tax2b = sumTax(r2b);
+    const booksItc = Number(compStats.inGst.toFixed(2));
+    return {
+      r2aCount: r2a.length,
+      r2bCount: r2b.length,
+      match2a2b,
+      onlyIn2a,
+      onlyIn2b,
+      diff2a2b,
+      tax2a,
+      tax2b,
+      booksItc,
+      var3bVs2b: Number((booksItc - tax2b).toFixed(2)),
+    };
+  }, [portalGstr2aJson, portalGstr2bJson, compStats.inGst]);
+
+  async function handleSaveGstPortalUsername() {
+    if (!currentEntity || !gstPortalUsername.trim()) return;
+    setBusy(true);
+    try {
+      const res = await fetch("/api/accounting/entities", {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          tenantId,
+          entityId: currentEntity.id,
+          featureFlags: { gstPortalUsername: gstPortalUsername.trim() },
+        }),
+      });
+      if (!res.ok) throw new Error("Failed to save GST Portal Username");
+      await onRefresh();
+      onStatus(`Saved GST Portal Username (${gstPortalUsername.trim()}) for ${currentEntity.name} ✓`);
+    } catch (err) {
+      onError(err instanceof Error ? err.message : "Save failed");
+    } finally {
+      setBusy(false);
+    }
+  }
+
   async function handleSaveNicCreds(e: React.FormEvent) {
     e.preventDefault();
     if (!currentEntity || !nicUsername.trim()) return;
@@ -811,13 +912,16 @@ export function GstWorkspacePanel({
           entityId: currentEntity.id,
           ewayUsername: nicUsername.trim(),
           ...(nicPassword.trim() ? { ewayPassword: nicPassword.trim() } : {}),
+          ...(nicApiKey.trim() ? { ewayApiKey: nicApiKey.trim() } : {}),
+          featureFlags: { ewaySandboxMode: testMode },
         }),
       });
       if (!res.ok) throw new Error("Failed to save NIC credentials");
       setShowNicModal(false);
       setNicPassword("");
+      setNicApiKey("");
       await onRefresh();
-      onStatus("Saved NIC E-Way Bill / E-Invoice Credentials ✓");
+      onStatus("Saved encrypted E-Way Bill / E-Invoice API Profile ✓");
     } catch (err) {
       onError(err instanceof Error ? err.message : "Save failed");
     } finally {
@@ -999,7 +1103,7 @@ export function GstWorkspacePanel({
             <button
               type="button"
               onClick={() => {
-                setGstPortalUsername(currentEntity?.eway_username ?? "");
+                setGstPortalUsername(entityFeatures.gstPortalUsername || currentEntity?.eway_username || "");
                 setShowOtpModal(true);
               }}
               className={`inline-flex items-center gap-1 rounded-lg border px-3 py-1.5 font-semibold ${
@@ -1106,6 +1210,14 @@ export function GstWorkspacePanel({
                   <button
                     type="button"
                     disabled={busy || !gstPortalUsername.trim()}
+                    onClick={() => void handleSaveGstPortalUsername()}
+                    className="rounded-lg border border-slate-300 px-2.5 py-2 font-semibold text-slate-700 hover:bg-slate-50 whitespace-nowrap disabled:opacity-50"
+                  >
+                    Save
+                  </button>
+                  <button
+                    type="button"
+                    disabled={busy || !gstPortalUsername.trim()}
                     onClick={() => callGsp("gst_connect_request_otp", { gstUsername: gstPortalUsername.trim() })}
                     className="rounded-lg bg-[#4c3cce] px-3 py-2 font-semibold text-white whitespace-nowrap disabled:opacity-50"
                   >
@@ -1135,6 +1247,32 @@ export function GstWorkspacePanel({
                 </div>
               )}
             </div>
+            <div className="rounded-lg border border-slate-200 bg-slate-50 p-2.5 space-y-1.5">
+              <div className="text-[10px] font-bold uppercase text-slate-600">
+                Period-Wise One-Click Import ({retPeriod})
+              </div>
+              <div className="flex flex-wrap gap-1.5">
+                {(
+                  [
+                    ["gstr1_fetch", "GSTR-1"],
+                    ["gstr2a_fetch", "GSTR-2A"],
+                    ["gstr2b_fetch", "GSTR-2B"],
+                    ["gstr3b_fetch", "GSTR-3B"],
+                    ["gst_ledgers_fetch", "Ledgers"],
+                  ] as const
+                ).map(([act, lbl]) => (
+                  <button
+                    key={act}
+                    type="button"
+                    disabled={busy}
+                    onClick={() => void callGsp(act)}
+                    className="rounded border border-indigo-200 bg-white px-2.5 py-1 text-[10px] font-bold text-[#4c3cce] hover:bg-indigo-50 disabled:opacity-50"
+                  >
+                    Import {lbl}
+                  </button>
+                ))}
+              </div>
+            </div>
             <div className="flex justify-between items-center pt-2 border-t border-slate-100">
               <button
                 type="button"
@@ -1159,13 +1297,18 @@ export function GstWorkspacePanel({
       {showNicModal && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 p-4" onClick={() => setShowNicModal(false)}>
           <form onSubmit={handleSaveNicCreds} onClick={(e) => e.stopPropagation()} className="w-full max-w-md rounded-2xl border border-slate-200 bg-white p-5 shadow-2xl space-y-3 text-xs">
-            <h3 className="text-sm font-bold text-slate-900">NIC E-Way Bill / E-Invoice API Credentials</h3>
-            <p className="text-slate-500">Enter the NIC Portal API Username &amp; Password (created on ewaybillgst.gov.in / einvoice1.gst.gov.in under GSP Chartered Information Systems).</p>
-            <input required value={nicUsername} onChange={(e) => setNicUsername(e.target.value)} placeholder="NIC API Username" className="w-full rounded-lg border border-slate-300 px-3 py-2 font-mono" />
-            <input required type="password" value={nicPassword} onChange={(e) => setNicPassword(e.target.value)} placeholder="NIC API Password" className="w-full rounded-lg border border-slate-300 px-3 py-2 font-mono" />
+            <h3 className="text-sm font-bold text-slate-900">E-Way Bill / E-Invoice API Profile (Encrypted)</h3>
+            <p className="text-slate-500">Saved per entity with AES-256-GCM encryption on server. Create API User on ewaybillgst.gov.in / einvoice1.gst.gov.in under your GSP.</p>
+            <input required value={nicUsername} onChange={(e) => setNicUsername(e.target.value)} placeholder="E-Way Bill API Username / ID" className="w-full rounded-lg border border-slate-300 px-3 py-2 font-mono" />
+            <input type="password" value={nicPassword} onChange={(e) => setNicPassword(e.target.value)} placeholder={currentEntity?.eway_password_enc ? "API Password (Saved — leave blank to keep)" : "E-Way Bill API Password"} className="w-full rounded-lg border border-slate-300 px-3 py-2 font-mono" />
+            <input type="password" value={nicApiKey} onChange={(e) => setNicApiKey(e.target.value)} placeholder={currentEntity?.eway_api_key_enc ? "GSP / API Key (Saved — leave blank to keep)" : "GSP / Client API Key (Optional)"} className="w-full rounded-lg border border-slate-300 px-3 py-2 font-mono" />
+            <label className="flex items-center gap-2 text-[11px] font-semibold text-slate-700 cursor-pointer">
+              <input type="checkbox" checked={testMode} onChange={(e) => setTestMode(e.target.checked)} className="accent-[#4c3cce]" />
+              Sandbox Test Mode (Uncheck for Live NIC Portal)
+            </label>
             <div className="flex justify-end gap-2">
               <button type="button" onClick={() => setShowNicModal(false)} className="rounded-lg border border-slate-300 px-3 py-1.5 font-semibold">Cancel</button>
-              <button type="submit" disabled={busy} className="rounded-lg bg-[#4c3cce] px-4 py-1.5 font-semibold text-white">Save NIC Credentials</button>
+              <button type="submit" disabled={busy} className="rounded-lg bg-[#4c3cce] px-4 py-1.5 font-semibold text-white">Save Encrypted Profile</button>
             </div>
           </form>
         </div>
@@ -1259,8 +1402,11 @@ export function GstWorkspacePanel({
                 { id: "gstr1", lbl: "GSTR-1 (Sales)" },
                 { id: "gstr2", lbl: "GSTR-2A / 2B (Inward)" },
                 { id: "ims", lbl: "IMS Actions" },
-                { id: "gstr3b", lbl: "GSTR-3B (Tax)" },
+                { id: "gstr3b", lbl: "GSTR-3B (Tax & Sim)" },
+                { id: "gstr9", lbl: "GSTR-9 Annual" },
+                { id: "gstr9c", lbl: "GSTR-9C Recon" },
                 { id: "return_file", lbl: "Save & File API" },
+                { id: "other_returns", lbl: "All Profile Returns" },
               ]
             : filingCycle === "QUARTERLY"
               ? [
@@ -1268,12 +1414,19 @@ export function GstWorkspacePanel({
                   { id: "gstr1", lbl: "GSTR-1 (Quarterly)" },
                   { id: "gstr2", lbl: "GSTR-2B (QRMP ITC)" },
                   { id: "ims", lbl: "IMS Actions" },
-                  { id: "gstr3b", lbl: "PMT-06 / 3B (Quarterly)" },
+                  { id: "gstr3b", lbl: "PMT-06 / 3B (Sim)" },
+                  { id: "gstr9", lbl: "GSTR-9 Annual" },
+                  { id: "gstr9c", lbl: "GSTR-9C Recon" },
                   { id: "return_file", lbl: "Save & File API" },
+                  { id: "other_returns", lbl: "All Profile Returns" },
                 ]
               : filingCycle === "COMPOSITION"
-                ? [{ id: "other_returns", lbl: "CMP-08 / GSTR-4 / 9A" }]
-                : [{ id: "other_returns", lbl: "GSTR-9 / 9B / 9C Annual" }];
+                ? [{ id: "other_returns", lbl: "CMP-08 / GSTR-4 / All Returns" }]
+                : [
+                    { id: "gstr9", lbl: "GSTR-9 Annual Return" },
+                    { id: "gstr9c", lbl: "GSTR-9C Audit Recon" },
+                    { id: "other_returns", lbl: "All Profile Returns" },
+                  ];
 
         const activeReturnTab = availableTabs.some((t) => t.id === returnTab)
           ? returnTab
@@ -1330,10 +1483,12 @@ export function GstWorkspacePanel({
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <div>
                   <h3 className="text-sm font-bold text-slate-900">
-                    {activeReturnTab === "iff" ? "GSTR-1 IFF Optional M1/M2 B2B Preparation" : "GSTR-1 Return Preparation"} ({retPeriod})
+                    {activeReturnTab === "iff" ? "GSTR-1 IFF Optional M1/M2 B2B Preparation (QRMP)" : "GSTR-1 Return Preparation"} ({retPeriod})
                   </h3>
                   <p className="text-slate-500">
-                    {salesVouchers.length} Invoices ({compStats.b2bCount} B2B • {compStats.exportCount} Table 6A Exports • {compStats.b2cCount} B2C) • GST ₹{fmt(compStats.outGst)}
+                    {activeReturnTab === "iff"
+                      ? `QRMP Month 1/2 IFF Cap: ₹50L B2B invoices • ${compStats.b2bCount} B2B ready • Due 13th of next month`
+                      : `${salesVouchers.length} Invoices (${compStats.b2bCount} B2B • ${compStats.exportCount} Table 6A Exports • ${compStats.b2cCount} B2C) • GST ₹${fmt(compStats.outGst)}`}
                   </p>
                 </div>
                 <div className="flex flex-wrap gap-2">
@@ -1508,43 +1663,172 @@ export function GstWorkspacePanel({
             </div>
           )}
 
+          {activeReturnTab === "gstr9" && (() => {
+            const ann = buildGstr9And9c({ vouchers: entityVouchers });
+            const g9 = ann.gstr9;
+            return (
+              <div className="bg-white border border-slate-200 rounded-xl p-5 shadow-sm space-y-4 text-xs">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <h3 className="text-sm font-bold text-slate-900">GSTR-9 Annual Return (Tables 4–8) — {resolvedRange.from} to {resolvedRange.to}</h3>
+                    <p className="text-[11px] text-slate-500">
+                      Aggregate Turnover: <strong>₹{fmt(g9.annualTurnover)}</strong> •{" "}
+                      <span className={g9.mandatory ? "font-bold text-rose-700" : "font-bold text-emerald-700"}>
+                        {g9.mandatory ? "Mandatory (> ₹2 Cr)" : "Optional (≤ ₹2 Cr turnover exemption)"}
+                      </span>{" "}
+                      • Due: 31st Dec after FY
+                    </p>
+                  </div>
+                  <button type="button" onClick={() => downloadJsonFile(`GSTR9_${retPeriod}.json`, g9)} className="inline-flex items-center gap-1 rounded-lg bg-[#4c3cce] px-3 py-1.5 font-semibold text-white">
+                    <Download className="h-3.5 w-3.5" /> Export GSTR-9 JSON
+                  </button>
+                </div>
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                  <div className="rounded-xl border border-slate-200 p-3 space-y-1.5">
+                    <div className="font-bold text-slate-800 border-b pb-1">Table 4 — Outward &amp; Inward Tax Payable</div>
+                    <div className="flex justify-between"><span>4A B2C Supplies</span><span className="font-mono">₹{fmt(g9.table4.b2cTaxable)}</span></div>
+                    <div className="flex justify-between"><span>4B B2B Supplies</span><span className="font-mono">₹{fmt(g9.table4.b2bTaxable)}</span></div>
+                    <div className="flex justify-between"><span>4G RCM Inward Supplies</span><span className="font-mono">₹{fmt(g9.table4.rcmTaxable)}</span></div>
+                    <div className="flex justify-between text-rose-700"><span>4I Credit Notes (Less)</span><span className="font-mono">-₹{fmt(g9.table4.creditNotesTaxable)}</span></div>
+                    <div className="flex justify-between font-bold border-t pt-1"><span>4N Total Taxable / GST</span><span className="font-mono text-[#4c3cce]">₹{fmt(g9.table4.totalTaxable)} / ₹{fmt(g9.table4.totalGst)}</span></div>
+                    <div className="text-[10px] font-mono text-slate-500">CGST ₹{fmt(g9.table4.cgst)} • SGST ₹{fmt(g9.table4.sgst)} • IGST ₹{fmt(g9.table4.igst)}</div>
+                  </div>
+                  <div className="rounded-xl border border-slate-200 p-3 space-y-1.5">
+                    <div className="font-bold text-slate-800 border-b pb-1">Tables 5–8 — Exempt, ITC Availed &amp; 2B Match</div>
+                    <div className="flex justify-between"><span>Table 5 — Exempt / Nil / Non-GST</span><span className="font-mono">₹{fmt(g9.table5.exemptNilNonGstTaxable)}</span></div>
+                    <div className="flex justify-between"><span>Table 6B — Regular ITC Availed</span><span className="font-mono">₹{fmt(g9.table6.regularItc)}</span></div>
+                    <div className="flex justify-between"><span>Table 6E — Import (IMPG) IGST</span><span className="font-mono">₹{fmt(g9.table6.importImpgIgst)}</span></div>
+                    <div className="flex justify-between text-amber-700"><span>Table 7A — Rule 37 (180d) Reversal</span><span className="font-mono">₹{fmt(g9.table7.rule37Reversal180d)}</span></div>
+                    <div className="flex justify-between font-bold border-t pt-1"><span>Table 8A (2B Matched) vs Books</span><span className={`font-mono ${Math.abs(g9.table8.diff2bVsBooks) < 1 ? "text-emerald-700" : "text-rose-700"}`}>₹{fmt(g9.table8.itcPer2bMatched)} (Δ ₹{fmt(g9.table8.diff2bVsBooks)})</span></div>
+                  </div>
+                </div>
+              </div>
+            );
+          })()}
+
+          {activeReturnTab === "gstr9c" && (() => {
+            const ann = buildGstr9And9c({ vouchers: entityVouchers });
+            const c = ann.gstr9c;
+            const sim3b = simulateGstr3bSetOffAndAlerts({
+              outIgst: ann.gstr9.table4.igst,
+              outCgst: ann.gstr9.table4.cgst,
+              outSgst: ann.gstr9.table4.sgst,
+              inIgst: ann.gstr9.table6.importImpgIgst,
+              inCgst: ann.gstr9.table6.regularItc / 2,
+              inSgst: ann.gstr9.table6.regularItc / 2,
+            });
+            return (
+              <div className="bg-white border border-slate-200 rounded-xl p-5 shadow-sm space-y-4 text-xs">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <h3 className="text-sm font-bold text-slate-900">GSTR-9C Self-Certified Reconciliation Statement (Parts II–V)</h3>
+                    <p className="text-[11px] text-slate-500">
+                      <span className={c.mandatory ? "font-bold text-rose-700" : "font-bold text-emerald-700"}>
+                        {c.mandatory ? "Mandatory (> ₹5 Cr Turnover — Sec 44 / Rule 80(3))" : "Exempt / Optional (≤ ₹5 Cr Turnover)"}
+                      </span>{" "}
+                      • Due: 31st Dec after FY
+                    </p>
+                  </div>
+                  <button type="button" onClick={() => downloadJsonFile(`GSTR9C_${retPeriod}.json`, { gstr9c: c, rule88aSimulation: sim3b })} className="inline-flex items-center gap-1 rounded-lg bg-[#4c3cce] px-3 py-1.5 font-semibold text-white">
+                    <Download className="h-3.5 w-3.5" /> Export GSTR-9C JSON
+                  </button>
+                </div>
+                <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+                  <div className="rounded-xl border border-slate-200 bg-slate-50 p-3 space-y-1">
+                    <div className="font-bold text-slate-800">Part II — Turnover Recon</div>
+                    <div className="flex justify-between"><span>Audited P&amp;L</span><span className="font-mono">₹{fmt(c.part2TurnoverRecon.auditedFinancialsTurnover)}</span></div>
+                    <div className="flex justify-between"><span>GSTR-9 Turnover</span><span className="font-mono">₹{fmt(c.part2TurnoverRecon.gstr9Turnover)}</span></div>
+                    <div className={`font-bold font-mono pt-1 border-t ${c.part2TurnoverRecon.reconciled ? "text-emerald-700" : "text-rose-700"}`}>
+                      {c.part2TurnoverRecon.reconciled ? "Reconciled ✓" : `Diff: ₹${fmt(c.part2TurnoverRecon.unreconciledDiff)}`}
+                    </div>
+                  </div>
+                  <div className="rounded-xl border border-slate-200 bg-slate-50 p-3 space-y-1">
+                    <div className="font-bold text-slate-800">Part III — Tax Paid &amp; Rule 88A Sim</div>
+                    <div className="flex justify-between"><span>Tax Payable (9)</span><span className="font-mono">₹{fmt(c.part3TaxPaidRecon.payablePerGstr9)}</span></div>
+                    <div className="flex justify-between"><span>Sim Cash Payable</span><span className="font-mono text-amber-700">₹{fmt(sim3b.totalCashPayable)}</span></div>
+                    <div className="flex justify-between"><span>Sim Closing ITC</span><span className="font-mono text-emerald-700">₹{fmt(sim3b.totalClosingItc)}</span></div>
+                  </div>
+                  <div className="rounded-xl border border-slate-200 bg-slate-50 p-3 space-y-1">
+                    <div className="font-bold text-slate-800">Part IV &amp; V — ITC &amp; DRC-03</div>
+                    <div className="flex justify-between"><span>ITC per Books</span><span className="font-mono">₹{fmt(c.part4ItcRecon.itcPerAuditedBooks)}</span></div>
+                    <div className="flex justify-between"><span>ITC per GSTR-9</span><span className="font-mono">₹{fmt(c.part4ItcRecon.itcPerGstr9Table7)}</span></div>
+                    <div className={`font-bold font-mono pt-1 border-t ${c.part5RecommendedDrc03 > 0 ? "text-amber-700" : "text-emerald-700"}`}>
+                      DRC-03 Suggested: ₹{fmt(c.part5RecommendedDrc03)}
+                    </div>
+                  </div>
+                </div>
+                <div className="space-y-1">
+                  {sim3b.alerts.map((al, i) => (
+                    <div key={i} className={`rounded-lg border px-3 py-1.5 text-[11px] font-semibold ${al.severity === "CRITICAL" ? "border-rose-300 bg-rose-50 text-rose-800" : al.severity === "WARNING" ? "border-amber-300 bg-amber-50 text-amber-900" : "border-emerald-300 bg-emerald-50 text-emerald-800"}`}>
+                      {al.message}
+                    </div>
+                  ))}
+                </div>
+              </div>
+            );
+          })()}
+
           {activeReturnTab === "other_returns" && (
             <div className="bg-white border border-slate-200 rounded-xl p-5 shadow-sm space-y-3 text-xs">
               <div className="flex flex-wrap items-center justify-between gap-2">
-                <h3 className="text-sm font-bold text-slate-900">Profile Returns (CMP-08, GSTR-4, 5, 6, 7, 8, 9, 9A, 9B, 9C)</h3>
+                <div>
+                  <h3 className="text-sm font-bold text-slate-900">
+                    All GST Returns by Company Profile ({ALL_GST_RETURNS_CATALOG.filter((r) => r.applicableProfiles.includes(taxpayerProfile)).length} applicable of {ALL_GST_RETURNS_CATALOG.length} statutory forms)
+                  </h3>
+                  <p className="text-[11px] text-slate-500">Dynamically filtered for your company&apos;s GST taxpayer registration profile — due dates, sections, and live JSON export.</p>
+                </div>
                 <select value={taxpayerProfile} onChange={(e) => setTaxpayerProfile(e.target.value as GstTaxpayerProfileType)} className="rounded-lg border border-slate-300 bg-slate-50 px-2.5 py-1.5 font-semibold">
-                  <option value="REGULAR">Regular Taxpayer (GSTR-9 / 9C)</option>
-                  <option value="QRMP">QRMP (IFF / 9 / 9C)</option>
+                  <option value="REGULAR">Regular Taxpayer (GSTR-1/2B/3B/9/9C/ITC-04)</option>
+                  <option value="QRMP">QRMP (IFF / PMT-06 / 1 / 3B / 9 / 9C)</option>
                   <option value="COMPOSITION">Composition (CMP-08 / GSTR-4 / 9A)</option>
-                  <option value="TDS_DEDUCTOR">TDS Sec 51 (GSTR-7)</option>
-                  <option value="ECOM_OPERATOR">E-Commerce (GSTR-8 / 9B)</option>
-                  <option value="ISD">ISD (GSTR-6)</option>
-                  <option value="NRTP">NRTP (GSTR-5)</option>
+                  <option value="TDS_DEDUCTOR">TDS Deductor Sec 51 (GSTR-7)</option>
+                  <option value="ECOM_OPERATOR">E-Commerce Operator (GSTR-8 / 9B)</option>
+                  <option value="ISD">Input Service Distributor (GSTR-6)</option>
+                  <option value="NRTP">Non-Resident Taxable Person (GSTR-5)</option>
+                  <option value="OIDAR">OIDAR Provider (GSTR-5A)</option>
+                  <option value="SEZ_UNIT">SEZ Unit / Developer</option>
+                  <option value="UIN">UIN Embassy / UN Body (GSTR-11)</option>
                 </select>
               </div>
-              <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
-                {[
-                  { code: "GSTR9", title: "GSTR-9 Annual Return", profiles: ["REGULAR", "QRMP"], val: compStats.outGst },
-                  { code: "GSTR9C", title: "GSTR-9C Audit Recon", profiles: ["REGULAR", "QRMP"], val: compStats.outTaxable },
-                  { code: "CMP08", title: "CMP-08 Quarterly", profiles: ["COMPOSITION"], val: (compStats.outTaxable * compRatePct) / 400 },
-                  { code: "GSTR4", title: "GSTR-4 Annual", profiles: ["COMPOSITION"], val: (compStats.outTaxable * compRatePct) / 100 },
-                  { code: "GSTR7", title: "GSTR-7 TDS", profiles: ["TDS_DEDUCTOR"], val: compStats.outTaxable * 0.02 },
-                  { code: "GSTR8", title: "GSTR-8 ECO TCS", profiles: ["ECOM_OPERATOR"], val: compStats.outTaxable * 0.005 },
-                  { code: "GSTR6", title: "GSTR-6 ISD", profiles: ["ISD"], val: compStats.inGst },
-                  { code: "GSTR5", title: "GSTR-5 NRTP", profiles: ["NRTP"], val: compStats.outGst },
-                ]
-                  .filter((r) => r.profiles.includes(taxpayerProfile))
-                  .map((r) => (
-                    <div key={r.code} className="rounded-xl border border-slate-200 bg-slate-50 p-3 flex justify-between items-center">
+              <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3">
+                {ALL_GST_RETURNS_CATALOG.filter((r) => r.applicableProfiles.includes(taxpayerProfile)).map((r) => {
+                  const estVal =
+                    r.code === "CMP-08" ? (compStats.outTaxable * compRatePct) / 400
+                      : r.code === "GSTR-4" ? (compStats.outTaxable * compRatePct) / 100
+                      : r.code === "GSTR-7" ? compStats.outTaxable * 0.02
+                      : r.code === "GSTR-8" ? compStats.outTaxable * 0.005
+                      : r.code === "GSTR-6" || r.code === "GSTR-2A" || r.code === "GSTR-2B" ? compStats.inGst
+                      : r.code === "GSTR-9C" ? compStats.outTaxable
+                      : compStats.outGst;
+                  return (
+                    <div key={r.code} className="rounded-xl border border-slate-200 bg-slate-50 p-3 flex flex-col justify-between gap-2">
                       <div>
-                        <div className="font-bold text-slate-900">{r.title}</div>
-                        <div className="font-mono font-bold text-[#4c3cce]">₹{fmt(r.val)}</div>
+                        <div className="flex items-center justify-between gap-1">
+                          <span className="font-mono font-extrabold text-[#4c3cce]">{r.code}</span>
+                          <span className="rounded bg-indigo-100 px-1.5 py-0.5 text-[9px] font-bold text-indigo-800">{r.frequency}</span>
+                        </div>
+                        <div className="font-bold text-slate-900 mt-0.5">{r.title}</div>
+                        <div className="text-[10px] text-slate-600 mt-0.5">{r.description}</div>
+                        <div className="text-[10px] text-slate-500 mt-1">{r.cgstSection} • Due: <strong>{r.dueDateRule}</strong></div>
+                        <div className="text-[10px] text-emerald-700 font-semibold">{r.turnoverRule}</div>
                       </div>
-                      <button type="button" onClick={() => downloadJsonFile(`${r.code}_${retPeriod}.json`, { form: r.code, val: r.val })} className="rounded-lg border border-indigo-200 bg-white px-3 py-1 font-semibold text-[#4c3cce]">
-                        JSON
-                      </button>
+                      <div className="flex items-center justify-between pt-2 border-t border-slate-200">
+                        <span className="font-mono font-bold text-slate-900">₹{fmt(estVal)}</span>
+                        <div className="flex gap-1">
+                          {r.code === "GSTR-9" && (
+                            <button type="button" onClick={() => setReturnTab("gstr9")} className="rounded bg-[#4c3cce] px-2 py-1 text-[10px] font-semibold text-white">Open 9</button>
+                          )}
+                          {r.code === "GSTR-9C" && (
+                            <button type="button" onClick={() => setReturnTab("gstr9c")} className="rounded bg-[#4c3cce] px-2 py-1 text-[10px] font-semibold text-white">Open 9C</button>
+                          )}
+                          <button type="button" onClick={() => downloadJsonFile(`${r.code}_${retPeriod}.json`, { form: r.code, profile: taxpayerProfile, period: retPeriod, section: r.cgstSection, estValue: estVal })} className="rounded border border-indigo-200 bg-white px-2.5 py-1 text-[10px] font-semibold text-[#4c3cce]">
+                            JSON
+                          </button>
+                        </div>
+                      </div>
                     </div>
-                  ))}
+                  );
+                })}
               </div>
             </div>
           )}
@@ -1591,6 +1875,59 @@ export function GstWorkspacePanel({
 
           {activeBranch === "RETURN_RECON" && (
           <div className="space-y-4">
+          <div className="rounded-xl border border-indigo-200 bg-white p-4 shadow-sm text-xs space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <div className="font-bold text-slate-900">
+                  Portal 2A ↔ 2B &amp; 3B ↔ 2B Reconciliation + ITC Comparison Sheet ({retPeriod})
+                </div>
+                <div className="text-[11px] text-slate-500">
+                  Import Portal GSTR-2A, GSTR-2B, or ITC Comparison CSV/JSON to detect timing differences &amp; Table 4 ITC variances automatically.
+                </div>
+              </div>
+              <div className="flex flex-wrap gap-1.5">
+                <label className="cursor-pointer rounded-lg border border-slate-300 bg-slate-50 px-2.5 py-1 font-semibold text-slate-700 hover:bg-slate-100">
+                  Upload 2A JSON
+                  <input type="file" accept=".json" className="hidden" onChange={(e) => { const f = e.target.files?.[0]; if (f) void f.text().then(setPortalGstr2aJson); }} />
+                </label>
+                <label className="cursor-pointer rounded-lg border border-slate-300 bg-slate-50 px-2.5 py-1 font-semibold text-slate-700 hover:bg-slate-100">
+                  Upload 2B JSON
+                  <input type="file" accept=".json" className="hidden" onChange={(e) => { const f = e.target.files?.[0]; if (f) void f.text().then(setPortalGstr2bJson); }} />
+                </label>
+                <label className="cursor-pointer rounded-lg border border-indigo-300 bg-indigo-50 px-2.5 py-1 font-semibold text-[#4c3cce] hover:bg-indigo-100">
+                  Upload ITC Comp CSV
+                  <input type="file" accept=".csv,.txt" className="hidden" onChange={(e) => { const f = e.target.files?.[0]; if (f) void f.text().then((t) => { setItcCompareCsv(t); onStatus(`Loaded ITC Comparison Sheet (${t.split(/\r?\n/).filter(Boolean).length} rows)`); }); }} />
+                </label>
+              </div>
+            </div>
+            <div className="grid grid-cols-2 sm:grid-cols-5 gap-2">
+              <div className="rounded-lg border border-slate-200 bg-slate-50 p-2">
+                <div className="text-[10px] font-bold text-slate-500 uppercase">2A Invoices / Tax</div>
+                <div className="font-mono font-bold text-slate-900">{portalCrossCheck.r2aCount} • ₹{fmt(portalCrossCheck.tax2a)}</div>
+              </div>
+              <div className="rounded-lg border border-slate-200 bg-slate-50 p-2">
+                <div className="text-[10px] font-bold text-slate-500 uppercase">2B Invoices / Tax</div>
+                <div className="font-mono font-bold text-slate-900">{portalCrossCheck.r2bCount} • ₹{fmt(portalCrossCheck.tax2b)}</div>
+              </div>
+              <div className="rounded-lg border border-emerald-200 bg-emerald-50 p-2">
+                <div className="text-[10px] font-bold text-emerald-700 uppercase">2A ↔ 2B Match</div>
+                <div className="font-mono font-bold text-emerald-900">{portalCrossCheck.match2a2b} matched • {portalCrossCheck.diff2a2b} diff</div>
+              </div>
+              <div className="rounded-lg border border-amber-200 bg-amber-50 p-2">
+                <div className="text-[10px] font-bold text-amber-700 uppercase">Only 2A / Only 2B</div>
+                <div className="font-mono font-bold text-amber-900">{portalCrossCheck.onlyIn2a} / {portalCrossCheck.onlyIn2b}</div>
+              </div>
+              <div className={`rounded-lg border p-2 ${Math.abs(portalCrossCheck.var3bVs2b) <= 1 ? "border-emerald-200 bg-emerald-50" : "border-rose-200 bg-rose-50"}`}>
+                <div className="text-[10px] font-bold text-slate-600 uppercase">3B/Books − 2B Var</div>
+                <div className="font-mono font-bold text-slate-900">₹{fmt(portalCrossCheck.var3bVs2b)}</div>
+              </div>
+            </div>
+            {itcCompareCsv && (
+              <div className="rounded-lg border border-emerald-200 bg-emerald-50 px-3 py-1.5 text-[11px] font-semibold text-emerald-900">
+                ITC Comparison Sheet loaded ({itcCompareCsv.split(/\r?\n/).filter(Boolean).length} lines). Open Executive Analytics → ITC Comparison for month-by-month reconciliation.
+              </div>
+            )}
+          </div>
           {currentEntity && (
             <GstReconCockpit
               tenantId={tenantId}
@@ -1992,8 +2329,8 @@ export function GstWorkspacePanel({
 
             <div className="flex flex-wrap gap-2 items-center pt-1">
               <label className="inline-flex cursor-pointer items-center gap-1 rounded-lg border border-slate-300 bg-white px-3 py-1.5 font-semibold">
-                <Upload className="h-3.5 w-3.5 text-[#4c3cce]" /> Upload Portal Ledger JSON
-                <input type="file" accept=".json" className="hidden" onChange={(e) => { const f = e.target.files?.[0]; if (f) void f.text().then(setLedgerJsonText); }} />
+                <Upload className="h-3.5 w-3.5 text-[#4c3cce]" /> Upload Portal Ledger JSON / CSV
+                <input type="file" accept=".json,.csv" className="hidden" onChange={(e) => { const f = e.target.files?.[0]; if (f) void f.text().then(setLedgerJsonText); }} />
               </label>
               <button
                 type="button"
@@ -2007,15 +2344,40 @@ export function GstWorkspacePanel({
             {ledgerImportResult && (
               <pre className="max-h-36 overflow-auto rounded-lg border border-emerald-200 bg-emerald-50 p-2.5 font-mono text-[11px]">{JSON.stringify(ledgerImportResult, null, 2)}</pre>
             )}
-            {accounts.filter((a) => a.entity_id === currentEntity?.id && /gst|credit|cash|liability/i.test(a.name)).length > 0 && (
-              <div className="text-[11px] text-slate-500 pt-1">
-                Mapped GL Ledgers:{" "}
-                {accounts
-                  .filter((a) => a.entity_id === currentEntity?.id && /gst|credit|cash|liability/i.test(a.name))
-                  .map((a) => `${a.gl_code} ${a.name}`)
-                  .join(" • ")}
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-3 pt-2 border-t border-slate-200">
+              <div className="rounded-lg border border-emerald-200 bg-white p-3 space-y-1.5">
+                <div className="text-[11px] font-bold text-emerald-800 uppercase">
+                  Consolidated Credit Ledger Pool — Input ITC ({consolidatedPool.creditLedgers.length} slab ledgers)
+                </div>
+                <div className="flex flex-wrap gap-1">
+                  {consolidatedPool.creditLedgers.length > 0 ? (
+                    consolidatedPool.creditLedgers.map((l) => (
+                      <span key={l.accountId} className="rounded border border-emerald-200 bg-emerald-50 px-2 py-0.5 text-[10px] font-mono text-emerald-900">
+                        {l.name}
+                      </span>
+                    ))
+                  ) : (
+                    <span className="text-[10px] text-slate-400">No Input ITC slab ledgers yet (auto-created on GST purchase/import)</span>
+                  )}
+                </div>
               </div>
-            )}
+              <div className="rounded-lg border border-indigo-200 bg-white p-3 space-y-1.5">
+                <div className="text-[11px] font-bold text-[#4c3cce] uppercase">
+                  Consolidated Liability Ledger Pool — Output GST ({consolidatedPool.liabilityLedgers.length} slab ledgers)
+                </div>
+                <div className="flex flex-wrap gap-1">
+                  {consolidatedPool.liabilityLedgers.length > 0 ? (
+                    consolidatedPool.liabilityLedgers.map((l) => (
+                      <span key={l.accountId} className="rounded border border-indigo-200 bg-indigo-50 px-2 py-0.5 text-[10px] font-mono text-indigo-900">
+                        {l.name}
+                      </span>
+                    ))
+                  ) : (
+                    <span className="text-[10px] text-slate-400">No Output GST slab ledgers yet (auto-created on GST sales)</span>
+                  )}
+                </div>
+              </div>
+            </div>
           </div>
         </div>
           )}
@@ -2031,8 +2393,8 @@ export function GstWorkspacePanel({
               <h3 className="text-sm font-bold text-slate-900">E-Way Bill Workspace (`gstinapi.in`) — {resolvedRange.from} to {resolvedRange.to}</h3>
               <p className="text-slate-500">Outward &amp; Inward Supplies • All 4 Dispatch Combinations • Manage Active EWBs &amp; Rule 138 Consignment Queue.</p>
             </div>
-            <button type="button" onClick={() => setShowNicModal(true)} className="rounded-lg border border-indigo-200 bg-indigo-50 px-3 py-1.5 font-semibold text-[#4c3cce]">
-              NIC EWB Credentials ({currentEntity?.eway_username ? "Set ✓" : "Setup"})
+            <button type="button" onClick={() => { setNicUsername(currentEntity?.eway_username ?? ""); setShowNicModal(true); }} className="rounded-lg border border-indigo-200 bg-indigo-50 px-3 py-1.5 font-semibold text-[#4c3cce]">
+              E-Way API Profile ({currentEntity?.eway_username ? `${currentEntity.eway_username} • ${testMode ? "Sandbox" : "Live"} ✓` : "Setup ID/Pass"})
             </button>
           </div>
           <div className="flex flex-wrap gap-2 bg-slate-100 p-1 rounded-lg w-fit">
@@ -2053,26 +2415,109 @@ export function GstWorkspacePanel({
             <div className="space-y-3">
               <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
                 <select value={supplyType} onChange={(e) => setSupplyType(e.target.value as "O" | "I")} className="rounded-lg border border-slate-300 px-2.5 py-1.5 font-semibold">
-                  <option value="O">Outward (Sales EWB)</option>
-                  <option value="I">Inward (Purchase EWB)</option>
+                  <option value="O">Outward (Sales / Export / Challan EWB)</option>
+                  <option value="I">Inward (Purchase / Import / Return EWB)</option>
+                </select>
+                <select
+                  value={ewbSubSupplyType}
+                  onChange={(e) => {
+                    const id = Number(e.target.value);
+                    setEwbSubSupplyType(id);
+                    const def = EWAY_SUB_SUPPLY_TYPES.find((s) => s.id === id);
+                    if (def) setEwbDocType(def.defaultDoc);
+                  }}
+                  className="rounded-lg border border-indigo-300 bg-indigo-50/40 px-2.5 py-1.5 font-semibold text-indigo-950"
+                >
+                  {EWAY_SUB_SUPPLY_TYPES.map((st) => (
+                    <option key={st.id} value={st.id}>
+                      {st.id}. {st.label} ({st.supplies.join("/")})
+                    </option>
+                  ))}
+                </select>
+                <select value={ewbDocType} onChange={(e) => setEwbDocType(e.target.value)} className="rounded-lg border border-slate-300 px-2.5 py-1.5 font-semibold">
+                  {EWAY_DOC_TYPES.map((dt) => (
+                    <option key={dt.code} value={dt.code}>
+                      {dt.code} — {dt.label}
+                    </option>
+                  ))}
                 </select>
                 <select value={transactionType} onChange={(e) => setTransactionType(e.target.value as typeof transactionType)} className="rounded-lg border border-slate-300 px-2.5 py-1.5 font-semibold">
-                  <option value="1">1 — Regular (Bill From = Dispatch From, Bill To = Ship To)</option>
+                  <option value="1">1 — Regular (Bill From = Dispatch, Bill To = Ship)</option>
                   <option value="2">2 — Bill To / Ship To (Consignee ≠ Buyer)</option>
-                  <option value="3">3 — Bill From / Dispatch From (Factory/Godown Dispatch)</option>
-                  <option value="4">4 — Combined 4-Party (Bill+Dispatch From &amp; Bill+Ship To)</option>
+                  <option value="3">3 — Bill From / Dispatch From (Godown Dispatch)</option>
+                  <option value="4">4 — Combined 4-Party (Bill+Dispatch &amp; Bill+Ship)</option>
                 </select>
+                <select value={ewbTransMode} onChange={(e) => setEwbTransMode(Number(e.target.value))} className="rounded-lg border border-slate-300 px-2.5 py-1.5 font-semibold">
+                  {EWAY_TRANS_MODES.map((tm) => (
+                    <option key={tm.id} value={tm.id}>
+                      Mode: {tm.label}
+                    </option>
+                  ))}
+                </select>
+                <select value={ewbVehicleType} onChange={(e) => setEwbVehicleType(e.target.value as "R" | "O")} className="rounded-lg border border-slate-300 px-2.5 py-1.5 font-semibold">
+                  {EWAY_VEHICLE_TYPES.map((vt) => (
+                    <option key={vt.code} value={vt.code}>
+                      Cargo: {vt.label}
+                    </option>
+                  ))}
+                </select>
+                <input value={ewbDocNo} onChange={(e) => setEwbDocNo(e.target.value)} placeholder="Doc / Invoice / Challan / BOE #" className="rounded-lg border border-slate-300 px-2.5 py-1.5 font-mono" />
                 <input value={vehicleNo} onChange={(e) => setVehicleNo(e.target.value.toUpperCase())} placeholder="Vehicle No (e.g. DL01GC1234)" className="rounded-lg border border-slate-300 px-2.5 py-1.5 font-mono uppercase" />
+                <input value={hsnCode} onChange={(e) => setHsnCode(e.target.value.replace(/\D/g, "").slice(0, 8))} placeholder="HSN Code" className="rounded-lg border border-slate-300 px-2.5 py-1.5 font-mono" />
                 <input value={fromPincode} onChange={(e) => setFromPincode(normalizePincode(e.target.value))} placeholder="From PIN" className="rounded-lg border border-slate-300 px-2.5 py-1.5 font-mono" />
                 <input value={toPincode} onChange={(e) => setToPincode(normalizePincode(e.target.value))} placeholder="To PIN" className="rounded-lg border border-slate-300 px-2.5 py-1.5 font-mono" />
+                <input value={distanceKm} onChange={(e) => setDistanceKm(e.target.value.replace(/\D/g, ""))} placeholder="Distance (km, 0=auto)" className="rounded-lg border border-slate-300 px-2.5 py-1.5 font-mono" />
                 <input value={itemName} onChange={(e) => setItemName(e.target.value)} placeholder="Goods Item Description" className="rounded-lg border border-slate-300 px-2.5 py-1.5" />
+                <input type="number" value={ewbTaxableVal} onChange={(e) => setEwbTaxableVal(e.target.value)} placeholder="Taxable / Consignment Value ₹" className="rounded-lg border border-slate-300 px-2.5 py-1.5 font-mono" />
+                <input type="number" value={ewbGstRate} onChange={(e) => setEwbGstRate(e.target.value)} placeholder="GST % (0 for Bill of Supply)" disabled={ewbDocType === "BIL"} className="rounded-lg border border-slate-300 px-2.5 py-1.5 font-mono disabled:bg-slate-100" />
+                {ewbSubSupplyType === 8 && (
+                  <input value={ewbSubSupplyDesc} onChange={(e) => setEwbSubSupplyDesc(e.target.value)} placeholder="Specify Sub-Supply Reason (Mandatory for Others)" className="sm:col-span-3 rounded-lg border border-amber-300 bg-amber-50/40 px-2.5 py-1.5" />
+                )}
               </div>
               <div className="flex flex-wrap gap-2">
-                <button type="button" disabled={busy || !isValidIndianPincode(fromPincode) || !isValidIndianPincode(toPincode)} onClick={() => callGsp("ewaybill_generate")} className="rounded-lg bg-[#4c3cce] px-4 py-2 font-semibold text-white">
+                <button type="button" disabled={busy || !isValidIndianPincode(fromPincode) || !isValidIndianPincode(toPincode)} onClick={() => callGsp("ewaybill_generate", { subSupplyType: ewbSubSupplyType, subSupplyDesc: ewbSubSupplyDesc, docType: ewbDocType, transMode: ewbTransMode, vehicleType: ewbVehicleType, docNo: ewbDocNo })} className="rounded-lg bg-[#4c3cce] px-4 py-2 font-semibold text-white">
                   Generate E-Way Bill
                 </button>
-                <button type="button" disabled={busy || !isValidIndianPincode(fromPincode) || !isValidIndianPincode(toPincode)} onClick={() => callGsp("ewaybill_validate")} className="rounded-lg border border-emerald-300 bg-emerald-50 px-3.5 py-2 font-semibold text-emerald-800">
+                <button type="button" disabled={busy || !isValidIndianPincode(fromPincode) || !isValidIndianPincode(toPincode)} onClick={() => callGsp("ewaybill_validate", { subSupplyType: ewbSubSupplyType, docType: ewbDocType, transMode: ewbTransMode, vehicleType: ewbVehicleType })} className="rounded-lg border border-emerald-300 bg-emerald-50 px-3.5 py-2 font-semibold text-emerald-800">
                   Validate Payload Only
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    const fromSt = Number((currentEntity?.gstin || "07").slice(0, 2)) || 7;
+                    const rate = ewbDocType === "BIL" ? 0 : Number(ewbGstRate || 0);
+                    const payload = buildUniversalNicEwayBillJson({
+                      userGstin: currentEntity?.gstin || "URP",
+                      supplyType,
+                      subSupplyType: ewbSubSupplyType,
+                      subSupplyDesc: ewbSubSupplyDesc,
+                      docType: ewbDocType,
+                      docNo: ewbDocNo || "DOC-001",
+                      docDateIso: new Date().toISOString().slice(0, 10),
+                      transType: Number(transactionType),
+                      fromGstin: ewbSubSupplyType === 2 ? "URP" : currentEntity?.gstin || "URP",
+                      fromName: currentEntity?.name || "Consignor",
+                      fromAddr1: currentEntity?.address || "India",
+                      fromPlace: currentEntity?.state_code || "India",
+                      fromPincode: Number(fromPincode || 110001),
+                      fromStateCode: fromSt,
+                      toGstin: ewbSubSupplyType === 3 ? "URP" : "URP",
+                      toName: "Consignee / Recipient",
+                      toAddr1: "India",
+                      toPlace: "India",
+                      toPincode: Number(toPincode || 400001),
+                      toStateCode: fromSt,
+                      transMode: ewbTransMode,
+                      transDistanceKm: Number(distanceKm || 0),
+                      vehicleNo,
+                      vehicleType: ewbVehicleType,
+                      items: [{ name: itemName || "Goods", hsnCode: hsnCode || "8471", qty: 1, unit: "PCS", taxableAmount: Number(ewbTaxableVal || 0), igstRate: rate }],
+                    });
+                    downloadJsonFile(`NIC_EWB_${ewbDocType}_${ewbSubSupplyType}_${retPeriod}.json`, payload);
+                  }}
+                  className="inline-flex items-center gap-1 rounded-lg border border-indigo-300 bg-indigo-50 px-3.5 py-2 font-semibold text-[#4c3cce]"
+                >
+                  <Download className="h-3.5 w-3.5" /> Download Universal NIC JSON ({ewbDocType})
                 </button>
                 <button type="button" onClick={() => downloadJsonFile(`EWB_${retPeriod}.json`, [...salesVouchers, ...purchaseVouchers])} className="inline-flex items-center gap-1 rounded-lg border border-slate-300 px-3.5 py-2 font-semibold text-slate-700">
                   <Download className="h-3.5 w-3.5" /> Download Period JSON

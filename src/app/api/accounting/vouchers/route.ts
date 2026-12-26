@@ -367,6 +367,9 @@ export async function GET(request: Request) {
           gstAmount: vouchers.gst_amount,
           totalAmount: vouchers.total_amount,
           billOfEntryNo: vouchers.bill_of_entry_no,
+          voucherSubType: vouchers.voucher_sub_type,
+          gstReconStatus: vouchers.gst_recon_status,
+          gstFilingStatus: vouchers.gst_filing_status,
           narration: vouchers.narration,
         })
         .from(vouchers)
@@ -374,10 +377,54 @@ export async function GET(request: Request) {
         .orderBy(desc(vouchers.posting_date), desc(vouchers.created_at))
         .limit(1000);
 
+      // Attach exact Dr/Cr from the party's matched GL journal lines so JOURNAL/mixed vouchers never misclassify polarity
+      const voucherIds = pRows.map((r) => r.voucherId);
+      const glSums = new Map<string, { dr: number; cr: number; hasLine: boolean }>();
+      if (voucherIds.length > 0) {
+        const lowerName = hName.toLowerCase();
+        const jlCond = [
+          eq(journalLines.tenant_id, tenantId),
+          inArray(journalLines.voucher_id, voucherIds),
+          hAccountId
+            ? eq(journalLines.account_id, hAccountId)
+            : or(
+                sql`lower(trim(${chartOfAccounts.name})) = ${lowerName}`,
+                sql`lower(trim(${chartOfAccounts.tally_original_name})) = ${lowerName}`
+              ),
+        ];
+        const matchedLines = await db
+          .select({
+            voucherId: journalLines.voucher_id,
+            debit: journalLines.debit,
+            credit: journalLines.credit,
+          })
+          .from(journalLines)
+          .innerJoin(chartOfAccounts, eq(journalLines.account_id, chartOfAccounts.id))
+          .where(and(...jlCond));
+        for (const ml of matchedLines) {
+          const prev = glSums.get(ml.voucherId) ?? { dr: 0, cr: 0, hasLine: false };
+          prev.dr += Number(ml.debit || 0);
+          prev.cr += Number(ml.credit || 0);
+          prev.hasLine = true;
+          glSums.set(ml.voucherId, prev);
+        }
+      }
+
+      const enriched = pRows.map((r) => {
+        const gs = glSums.get(r.voucherId);
+        return {
+          ...r,
+          debit: gs?.hasLine ? gs.dr.toFixed(2) : "0.00",
+          credit: gs?.hasLine ? gs.cr.toFixed(2) : "0.00",
+          hasLedgerLine: Boolean(gs?.hasLine),
+          description: r.narration || "",
+        };
+      });
+
       return NextResponse.json({
         historyKind: "PARTY",
         historyName: hName,
-        entries: pRows,
+        entries: enriched,
       });
     }
 
@@ -402,6 +449,9 @@ export async function GET(request: Request) {
           forexAmount: journalLines.forex_amount,
           debit: journalLines.debit,
           credit: journalLines.credit,
+          voucherSubType: vouchers.voucher_sub_type,
+          gstReconStatus: vouchers.gst_recon_status,
+          gstFilingStatus: vouchers.gst_filing_status,
           note: journalLines.description,
         })
         .from(journalLines)

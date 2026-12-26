@@ -26,6 +26,8 @@ export function InventoryAndAuditReportsRenderer({
   const [selectedProcedure, setSelectedProcedure] = useState("coa_verification");
   const [auditNoteInput, setAuditNoteInput] = useState("");
   const [excTab, setExcTab] = useState<"optional" | "cancelled" | "postDated" | "negativeLedgers" | "negativeStock" | "overdueReceivables" | "overduePayables">("negativeStock");
+  const [selectedStockMonth, setSelectedStockMonth] = useState<string | null>(null);
+  const [activeStockItemName, setActiveStockItemName] = useState<string | null>(null);
 
   async function mutateAudit(voucherIds: string[], auditStatus?: string, isManuallySampled?: boolean) {
     const res = await fetch("/api/accounting/display-reports", {
@@ -52,9 +54,62 @@ export function InventoryAndAuditReportsRenderer({
     const godowns = (data.godownSummaries as Array<{ godownName: string; itemCount: number; closingValue: number }>) ?? [];
     const monthly = (data.selectedItemMonthly as Array<Record<string, unknown>>) ?? [];
     const vchs = (data.selectedItemVouchers as Array<Record<string, unknown>>) ?? [];
+    const totalClosingVal = items.reduce((s, it) => s + Math.max(0, Number(it.closingValue || 0)), 0);
+    const monthIndexByShort: Record<string, string> = {
+      Apr: "04", May: "05", Jun: "06", Jul: "07", Aug: "08", Sep: "09",
+      Oct: "10", Nov: "11", Dec: "12", Jan: "01", Feb: "02", Mar: "03",
+    };
+    const filteredVchs = selectedStockMonth
+      ? vchs.filter((v) => {
+          const dt = String(v.date || "");
+          const wantMm = monthIndexByShort[selectedStockMonth] || "";
+          return wantMm ? dt.slice(5, 7) === wantMm : String(v.date || "").includes(selectedStockMonth);
+        })
+      : vchs;
+    const totInQ = vchs.reduce((s, v) => s + Number(v.inQty || 0), 0);
+    const totInV = vchs.reduce((s, v) => s + Number(v.inVal || 0), 0);
+    const totOutQ = vchs.reduce((s, v) => s + Number(v.outQty || 0), 0);
+    const totOutV = vchs.reduce((s, v) => s + Number(v.outVal || 0), 0);
+    const avgBuyRate = totInQ > 0 ? totInV / totInQ : 0;
+    const avgSellRate = totOutQ > 0 ? totOutV / totOutQ : 0;
+    const grossMarginPct = avgSellRate > 0 && avgBuyRate > 0 ? ((avgSellRate - avgBuyRate) / avgSellRate) * 100 : 0;
 
     return (
       <div className="space-y-3">
+        {/* Tally-Style Breadcrumb Trail */}
+        <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-slate-200 bg-slate-50 px-3 py-1.5 text-[11px]">
+          <div className="flex items-center gap-1.5 font-semibold text-slate-700">
+            <button
+              type="button"
+              onClick={() => { setActiveStockItemName(null); setSelectedStockMonth(null); }}
+              className="hover:text-[#4c3cce] underline-offset-2 hover:underline"
+            >
+              Stock Summary ({items.length} Items)
+            </button>
+            {activeStockItemName && (
+              <>
+                <span className="text-slate-400">→</span>
+                <button
+                  type="button"
+                  onClick={() => setSelectedStockMonth(null)}
+                  className="text-[#4c3cce] hover:underline"
+                >
+                  {activeStockItemName}
+                </button>
+              </>
+            )}
+            {selectedStockMonth && (
+              <>
+                <span className="text-slate-400">→</span>
+                <span className="rounded bg-indigo-100 px-1.5 py-0.5 text-[#4c3cce] font-bold">
+                  {selectedStockMonth} ({filteredVchs.length} entries)
+                </span>
+              </>
+            )}
+          </div>
+          <span className="text-[10px] text-slate-500">Click or press Enter to drill down: Item → Month → Voucher</span>
+        </div>
+
         {subReport === "godown_summary" && (
           <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 text-xs">
             {godowns.map((g) => (
@@ -80,68 +135,189 @@ export function InventoryAndAuditReportsRenderer({
                 <th className="py-2 px-2 text-right">Qty On Hand</th>
                 <th className="py-2 px-2 text-right">Avg Cost</th>
                 {!hideValue && <th className="py-2 px-3 text-right">Closing Value (₹)</th>}
+                {!hideValue && <th className="py-2 px-2 text-right">Share % / ABC</th>}
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-100 font-mono">
-              {items.map((it) => (
-                <tr
-                  key={String(it.id)}
-                  onClick={() => onSelectStockItem(String(it.id), String(it.name))}
-                  className="hover:bg-indigo-50/50 cursor-pointer"
-                >
-                  <td className="py-1.5 px-3 font-sans font-semibold text-slate-900">{String(it.name)}</td>
-                  <td className="py-1.5 px-2 text-rose-700">{String(it.hsnCode || "—")}</td>
-                  <td className="py-1.5 px-2 text-right">{Number(it.gstRate || 0)}%</td>
-                  <td className="py-1.5 px-2 text-right">{fmtInr(Number(it.lpc || 0))}</td>
-                  <td className={`py-1.5 px-2 text-right font-bold ${Number(it.qtyOnHand) < 0 ? "text-rose-700" : ""}`}>
-                    {Number(it.qtyOnHand) < 0 ? `(-)${Math.abs(Number(it.qtyOnHand))}` : String(it.qtyOnHand)} {String(it.unit)}
-                  </td>
-                  <td className="py-1.5 px-2 text-right">{fmtInr(Number(it.avgCost || 0))}</td>
-                  {!hideValue && (
-                    <td className={`py-1.5 px-3 text-right font-bold ${Number(it.closingValue) < 0 ? "text-rose-700" : "text-slate-900"}`}>
-                      {Number(it.closingValue) < 0 ? `(-)₹${fmtInr(Number(it.closingValue))}` : `₹${fmtInr(Number(it.closingValue))}`}
+              {items.map((it) => {
+                const cVal = Math.max(0, Number(it.closingValue || 0));
+                const share = totalClosingVal > 0 ? (cVal / totalClosingVal) * 100 : 0;
+                const abc = share >= 20 ? "A" : share >= 5 ? "B" : "C";
+                const selectThis = () => {
+                  setActiveStockItemName(String(it.name));
+                  setSelectedStockMonth(null);
+                  onSelectStockItem(String(it.id), String(it.name));
+                };
+                return (
+                  <tr
+                    key={String(it.id)}
+                    tabIndex={0}
+                    onClick={selectThis}
+                    onKeyDown={(e) => { if (e.key === "Enter") selectThis(); }}
+                    className={`hover:bg-indigo-50/60 focus:bg-indigo-50 focus:outline-none cursor-pointer ${activeStockItemName === String(it.name) ? "bg-indigo-50/80 ring-1 ring-inset ring-indigo-300" : ""}`}
+                  >
+                    <td className="py-1.5 px-3 font-sans font-semibold text-slate-900">{String(it.name)}</td>
+                    <td className="py-1.5 px-2 text-rose-700">{String(it.hsnCode || "—")}</td>
+                    <td className="py-1.5 px-2 text-right">{Number(it.gstRate || 0)}%</td>
+                    <td className="py-1.5 px-2 text-right">{fmtInr(Number(it.lpc || 0))}</td>
+                    <td className={`py-1.5 px-2 text-right font-bold ${Number(it.qtyOnHand) < 0 ? "text-rose-700" : ""}`}>
+                      {Number(it.qtyOnHand) < 0 ? `(-)${Math.abs(Number(it.qtyOnHand))}` : String(it.qtyOnHand)} {String(it.unit)}
                     </td>
-                  )}
-                </tr>
-              ))}
+                    <td className="py-1.5 px-2 text-right">{fmtInr(Number(it.avgCost || 0))}</td>
+                    {!hideValue && (
+                      <td className={`py-1.5 px-3 text-right font-bold ${Number(it.closingValue) < 0 ? "text-rose-700" : "text-slate-900"}`}>
+                        {Number(it.closingValue) < 0 ? `(-)₹${fmtInr(Number(it.closingValue))}` : `₹${fmtInr(Number(it.closingValue))}`}
+                      </td>
+                    )}
+                    {!hideValue && (
+                      <td className="py-1.5 px-2 text-right whitespace-nowrap">
+                        <span className="text-[10px] text-slate-500 mr-1">{share.toFixed(1)}%</span>
+                        <span className={`inline-block rounded px-1.5 py-0.5 text-[9px] font-bold ${abc === "A" ? "bg-emerald-100 text-emerald-800" : abc === "B" ? "bg-amber-100 text-amber-800" : "bg-slate-100 text-slate-600"}`}>{abc}</span>
+                      </td>
+                    )}
+                  </tr>
+                );
+              })}
             </tbody>
           </table>
         </div>
 
         {monthly.length > 0 && (
           <div className="space-y-3 rounded-xl border border-indigo-200 bg-indigo-50/20 p-3">
-            <div className="font-bold text-xs text-slate-900">Stock Item Monthly Summary (Inwards vs Outwards)</div>
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="font-bold text-xs text-slate-900">
+                Stock Item Monthly Summary — {activeStockItemName || "Selected Item"} (Click any Month to filter Voucher Entries)
+              </div>
+              {selectedStockMonth && (
+                <button
+                  type="button"
+                  onClick={() => setSelectedStockMonth(null)}
+                  className="rounded border border-slate-300 bg-white px-2 py-0.5 text-[10px] font-semibold text-slate-700 hover:bg-slate-100"
+                >
+                  Show All Months
+                </button>
+              )}
+            </div>
+
+            {/* Data Science Unit Economics KPI Strip */}
+            <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 text-[11px]">
+              <div className="rounded-lg border border-emerald-200 bg-white px-2.5 py-1.5">
+                <div className="text-[10px] text-slate-500">Total Inward (Purchase)</div>
+                <div className="font-mono font-bold text-emerald-700">{totInQ.toFixed(2)} • ₹{fmtInr(totInV)}</div>
+                <div className="text-[9px] text-slate-400">Avg Buy: ₹{fmtInr(avgBuyRate)}</div>
+              </div>
+              <div className="rounded-lg border border-sky-200 bg-white px-2.5 py-1.5">
+                <div className="text-[10px] text-slate-500">Total Outward (Sale)</div>
+                <div className="font-mono font-bold text-sky-700">{totOutQ.toFixed(2)} • ₹{fmtInr(totOutV)}</div>
+                <div className="text-[9px] text-slate-400">Avg Sale: ₹{fmtInr(avgSellRate)}</div>
+              </div>
+              <div className="rounded-lg border border-indigo-200 bg-white px-2.5 py-1.5">
+                <div className="text-[10px] text-slate-500">Est. Gross Margin</div>
+                <div className={`font-mono font-bold ${grossMarginPct >= 0 ? "text-emerald-700" : "text-rose-700"}`}>
+                  {avgSellRate > 0 && avgBuyRate > 0 ? `${grossMarginPct.toFixed(1)}%` : "—"}
+                </div>
+                <div className="text-[9px] text-slate-400">Unit Spread: ₹{fmtInr(avgSellRate - avgBuyRate)}</div>
+              </div>
+              <div className="rounded-lg border border-slate-200 bg-white px-2.5 py-1.5">
+                <div className="text-[10px] text-slate-500">Stock Entries Found</div>
+                <div className="font-mono font-bold text-slate-900">{vchs.length} Vouchers</div>
+                <div className="text-[9px] text-slate-400">Click row below → Open Source</div>
+              </div>
+            </div>
+
             <MonthlyBarChart
               data={monthly}
               primaryKey="inQty"
               secondaryKey="outQty"
               primaryLabel="Inwards Qty"
               secondaryLabel="Outwards Qty"
-              primaryColor="#ef4444"
+              primaryColor="#10b981"
               secondaryColor="#2563eb"
             />
-            {vchs.length > 0 && (
+
+            {/* Level 2: Clickable Month-wise Summary Table */}
+            <div className="overflow-x-auto bg-white rounded-lg border border-slate-200">
+              <table className="w-full text-[11px] font-mono">
+                <thead className="bg-slate-100 border-b text-slate-700">
+                  <tr>
+                    <th className="py-1.5 px-2.5 text-left">Month</th>
+                    <th className="py-1.5 px-2 text-right">Inward Qty</th>
+                    <th className="py-1.5 px-2 text-right">Inward Val ₹</th>
+                    <th className="py-1.5 px-2 text-right">Outward Qty</th>
+                    <th className="py-1.5 px-2 text-right">Outward Val ₹</th>
+                    <th className="py-1.5 px-2 text-right">Closing Qty</th>
+                    {!hideValue && <th className="py-1.5 px-2.5 text-right">Closing Val ₹</th>}
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100">
+                  {monthly.map((m, idx) => {
+                    const mShort = String(m.short || "");
+                    const hasAct = Number(m.inQty || 0) > 0 || Number(m.outQty || 0) > 0;
+                    const isSel = selectedStockMonth === mShort;
+                    const pick = () => setSelectedStockMonth(isSel ? null : mShort);
+                    return (
+                      <tr
+                        key={idx}
+                        tabIndex={0}
+                        onClick={pick}
+                        onKeyDown={(e) => { if (e.key === "Enter") pick(); }}
+                        className={`cursor-pointer hover:bg-indigo-50/70 focus:bg-indigo-50 focus:outline-none ${isSel ? "bg-indigo-100/80 font-bold" : hasAct ? "" : "text-slate-400"}`}
+                      >
+                        <td className="py-1 px-2.5 font-sans font-semibold">{String(m.month || mShort)}</td>
+                        <td className="py-1 px-2 text-right text-emerald-700">{Number(m.inQty || 0) > 0 ? Number(m.inQty).toFixed(2) : "—"}</td>
+                        <td className="py-1 px-2 text-right text-emerald-700">{Number(m.inVal || 0) > 0 ? `₹${fmtInr(Number(m.inVal))}` : "—"}</td>
+                        <td className="py-1 px-2 text-right text-rose-700">{Number(m.outQty || 0) > 0 ? Number(m.outQty).toFixed(2) : "—"}</td>
+                        <td className="py-1 px-2 text-right text-rose-700">{Number(m.outVal || 0) > 0 ? `₹${fmtInr(Number(m.outVal))}` : "—"}</td>
+                        <td className={`py-1 px-2 text-right font-bold ${Number(m.closeQty) < 0 ? "text-rose-700" : "text-slate-900"}`}>{Number(m.closeQty || 0).toFixed(2)}</td>
+                        {!hideValue && <td className="py-1 px-2.5 text-right">₹{fmtInr(Number(m.closeVal || 0))}</td>}
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+
+            {/* Level 3: Item Ledger Voucher Entries -> Click/Enter opens Level 4 Source Voucher */}
+            {filteredVchs.length > 0 && (
               <div className="overflow-x-auto bg-white rounded-lg border border-slate-200">
+                <div className="bg-slate-50 border-b px-2.5 py-1.5 text-[11px] font-bold text-slate-700 flex justify-between">
+                  <span>
+                    Item Voucher Ledger ({selectedStockMonth ? `Month: ${selectedStockMonth}` : "All Months"}) — Exact Purchase &amp; Sale Dates
+                  </span>
+                  <span className="text-[10px] font-normal text-indigo-700">Click / Enter row → Opens Source Voucher</span>
+                </div>
                 <table className="w-full text-[11px] font-mono">
-                  <thead className="bg-slate-50 border-b">
+                  <thead className="bg-slate-50 border-b text-slate-600">
                     <tr>
                       <th className="py-1.5 px-2 text-left">Date</th>
-                      <th className="py-1.5 px-2 text-left">Party</th>
-                      <th className="py-1.5 px-2 text-left">Type / No</th>
-                      <th className="py-1.5 px-2 text-right">In Qty</th>
-                      <th className="py-1.5 px-2 text-right">Out Qty</th>
+                      <th className="py-1.5 px-2 text-left">Party / Particulars</th>
+                      <th className="py-1.5 px-2 text-left">Type / Voucher #</th>
+                      <th className="py-1.5 px-2 text-right">Rate ₹</th>
+                      <th className="py-1.5 px-2 text-right">In Qty / Val</th>
+                      <th className="py-1.5 px-2 text-right">Out Qty / Val</th>
                       <th className="py-1.5 px-2 text-right">Closing Qty</th>
                       <th className="py-1.5 px-2 text-right">Closing Val</th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-slate-100">
-                    {vchs.map((v, i) => (
-                      <tr key={i} onClick={() => onOpenVoucher(String(v.voucherId))} className="hover:bg-indigo-50/40 cursor-pointer">
-                        <td className="py-1 px-2">{String(v.date)}</td>
+                    {filteredVchs.map((v, i) => (
+                      <tr
+                        key={i}
+                        tabIndex={0}
+                        onClick={() => onOpenVoucher(String(v.voucherId))}
+                        onKeyDown={(e) => { if (e.key === "Enter") onOpenVoucher(String(v.voucherId)); }}
+                        className="hover:bg-indigo-50/70 focus:bg-indigo-50 focus:outline-none cursor-pointer"
+                      >
+                        <td className="py-1 px-2 whitespace-nowrap">{String(v.date)}</td>
                         <td className="py-1 px-2 font-sans">{String(v.particulars)}</td>
-                        <td className="py-1 px-2">{String(v.voucherType)} {String(v.voucherNo)}</td>
-                        <td className="py-1 px-2 text-right text-emerald-700">{Number(v.inQty) > 0 ? String(v.inQty) : ""}</td>
-                        <td className="py-1 px-2 text-right text-rose-700">{Number(v.outQty) > 0 ? String(v.outQty) : ""}</td>
+                        <td className="py-1 px-2 text-[#4c3cce] font-semibold">{String(v.voucherType)} {String(v.voucherNo)}</td>
+                        <td className="py-1 px-2 text-right">₹{fmtInr(Number(v.rate || 0))}</td>
+                        <td className="py-1 px-2 text-right text-emerald-700">
+                          {Number(v.inQty) > 0 ? `${String(v.inQty)} (₹${fmtInr(Number(v.inVal || 0))})` : ""}
+                        </td>
+                        <td className="py-1 px-2 text-right text-rose-700">
+                          {Number(v.outQty) > 0 ? `${String(v.outQty)} (₹${fmtInr(Number(v.outVal || 0))})` : ""}
+                        </td>
                         <td className={`py-1 px-2 text-right font-bold ${Number(v.closeQty) < 0 ? "text-rose-700" : ""}`}>{String(v.closeQty)}</td>
                         <td className="py-1 px-2 text-right">₹{fmtInr(Number(v.closeVal))}</td>
                       </tr>

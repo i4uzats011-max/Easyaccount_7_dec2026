@@ -62,10 +62,17 @@ interface FinancialsAndRegistersPanelProps {
   revenue?: number;
   expenses?: number;
   cashClosing?: number;
+  balanceSheetAssets?: Array<{ group: string; subGroup: string; name: string; amount: number }>;
+  balanceSheetLiabilitiesAndEquity?: Array<{ group: string; subGroup: string; name: string; amount: number }>;
+  trialBalance?: Array<{ accountId: string; code: string; name: string; group: string; subGroup: string; debit: number; credit: number; closing: number }>;
   editLogEnabled?: boolean;
   activeRegTab?: RegisterSubTab;
   onChangeRegTab?: (tab: RegisterSubTab) => void;
+  periodFrom?: string;
+  periodTo?: string;
+  onChangePeriod?: (from: string, to: string) => void;
   orderProcessingEnabled?: boolean;
+  onViewLedgerAccount?: (accountName: string, accountId?: string) => void;
   onEditVoucher?: (v: Voucher) => void;
   onCreatedVoucher?: () => void;
 }
@@ -105,14 +112,22 @@ export function FinancialsAndRegistersPanel({
   revenue = 0,
   expenses = 0,
   cashClosing = 0,
+  balanceSheetAssets = [],
+  balanceSheetLiabilitiesAndEquity = [],
+  trialBalance = [],
   editLogEnabled = true,
   activeRegTab,
   onChangeRegTab,
+  periodFrom,
+  periodTo,
+  onChangePeriod,
   orderProcessingEnabled = false,
+  onViewLedgerAccount,
   onEditVoucher,
   onCreatedVoucher,
 }: FinancialsAndRegistersPanelProps) {
-  const [finTab, setFinTab] = useState<FinancialSubTab>("cashflow");
+  const [finTab, setFinTab] = useState<FinancialSubTab>("pnl_bs");
+  const [selectedCostItemId, setSelectedCostItemId] = useState<string | null>(null);
   const [internalRegTab, setInternalRegTab] = useState<RegisterSubTab>("all");
   const regTab = activeRegTab ?? internalRegTab;
   const setRegTab = (tab: RegisterSubTab) => {
@@ -122,6 +137,17 @@ export function FinancialsAndRegistersPanel({
   const [regSearch, setRegSearch] = useState("");
   const [regSubFilter, setRegSubFilter] = useState<RegisterSubFilter>("");
   const [regMonth, setRegMonth] = useState("");
+  const [localFrom, setLocalFrom] = useState("2026-04-01");
+  const [localTo, setLocalTo] = useState("2027-03-31");
+  const activePeriodFrom = periodFrom ?? localFrom;
+  const activePeriodTo = periodTo ?? localTo;
+  const applyPeriod = (nextFrom: string, nextTo: string) => {
+    setLocalFrom(nextFrom);
+    setLocalTo(nextTo);
+    setRegMonth("");
+    setRegPage(1);
+    onChangePeriod?.(nextFrom, nextTo);
+  };
   const [regPage, setRegPage] = useState(1);
   const [regRefreshSeq, setRegRefreshSeq] = useState(0);
   const [serverRows, setServerRows] = useState<Voucher[] | null>(null);
@@ -221,6 +247,9 @@ export function FinancialsAndRegistersPanel({
       const lastDay = new Date(yy, mm, 0).getDate();
       qs.set("from", `${regMonth}-01`);
       qs.set("to", `${regMonth}-${String(lastDay).padStart(2, "0")}`);
+    } else if (activePeriodFrom || activePeriodTo) {
+      if (activePeriodFrom) qs.set("from", activePeriodFrom);
+      if (activePeriodTo) qs.set("to", activePeriodTo);
     }
     if (regSearch.trim()) qs.set("search", regSearch.trim());
 
@@ -244,7 +273,7 @@ export function FinancialsAndRegistersPanel({
     return () => {
       cancelled = true;
     };
-  }, [tenantId, mode, regTab, regPage, regSubFilter, regMonth, regRefreshSeq, selectedEntityId, regSearch]);
+  }, [tenantId, mode, regTab, regPage, regSubFilter, regMonth, activePeriodFrom, activePeriodTo, regRefreshSeq, selectedEntityId, regSearch]);
 
   async function openVoucherDrilldown(voucherId: string) {
     if (!tenantId) return;
@@ -257,9 +286,13 @@ export function FinancialsAndRegistersPanel({
   }
 
   const entityVouchers = useMemo(() => {
-    if (!selectedEntityId || selectedEntityId === "ALL") return vouchers;
-    return vouchers.filter((v) => v.entity_id === selectedEntityId);
-  }, [vouchers, selectedEntityId]);
+    return vouchers.filter((v) => {
+      if (selectedEntityId && selectedEntityId !== "ALL" && v.entity_id !== selectedEntityId) return false;
+      if (activePeriodFrom && String(v.posting_date || "") < activePeriodFrom) return false;
+      if (activePeriodTo && String(v.posting_date || "") > activePeriodTo) return false;
+      return true;
+    });
+  }, [vouchers, selectedEntityId, activePeriodFrom, activePeriodTo]);
 
   const entityItems = useMemo(() => {
     if (!selectedEntityId || selectedEntityId === "ALL") return items;
@@ -519,18 +552,36 @@ export function FinancialsAndRegistersPanel({
                 : "Item-wise Inward/Outward Velocity, Closing Valuation, Costing Deviations & Margin Analysis"}
           </p>
         </div>
-        <select
-          value={selectedEntityId}
-          onChange={(e) => onSelectEntityId(e.target.value)}
-          className="rounded-lg border border-slate-300 bg-slate-50 px-2.5 py-1.5 text-xs font-semibold text-slate-800"
-        >
-          <option value="ALL">All Linked Companies ({entities.length})</option>
-          {entities.map((e) => (
-            <option key={e.id} value={e.id}>
-              {e.company_code} — {e.name}
-            </option>
-          ))}
-        </select>
+        <div className="flex flex-wrap items-center gap-2">
+          <div className="flex items-center gap-1 rounded-lg border border-slate-300 bg-slate-50 px-2 py-1 text-[11px] font-mono">
+            <span className="font-sans font-semibold text-slate-500">Period:</span>
+            <input
+              type="date"
+              value={activePeriodFrom}
+              onChange={(e) => applyPeriod(e.target.value, activePeriodTo)}
+              className="bg-transparent outline-none"
+            />
+            <span className="text-slate-400">–</span>
+            <input
+              type="date"
+              value={activePeriodTo}
+              onChange={(e) => applyPeriod(activePeriodFrom, e.target.value)}
+              className="bg-transparent outline-none"
+            />
+          </div>
+          <select
+            value={selectedEntityId}
+            onChange={(e) => onSelectEntityId(e.target.value)}
+            className="rounded-lg border border-slate-300 bg-slate-50 px-2.5 py-1.5 text-xs font-semibold text-slate-800"
+          >
+            <option value="ALL">All Linked Companies ({entities.length})</option>
+            {entities.map((e) => (
+              <option key={e.id} value={e.id}>
+                {e.company_code} — {e.name}
+              </option>
+            ))}
+          </select>
+        </div>
       </div>
 
       {/* ==================== 1. FINANCIALS HUB ==================== */}
@@ -608,22 +659,377 @@ export function FinancialsAndRegistersPanel({
             </div>
           )}
 
-          {finTab === "pnl_bs" && (
-            <div className="bg-white border border-slate-200 rounded-xl p-5 shadow-sm grid grid-cols-1 sm:grid-cols-3 gap-4 text-xs">
-              <div className="rounded-xl border border-slate-200 bg-slate-50 p-4">
-                <div className="text-[10px] font-bold text-slate-500 uppercase">Total Revenue / Sales</div>
-                <div className="text-xl font-extrabold font-mono text-slate-900 mt-1">₹{fmt(revenue)}</div>
+          {finTab === "pnl_bs" && (() => {
+            const directIncome = trialBalance.filter((r) => /revenue|income/i.test(r.group) && /sales|direct|trading|turnover/i.test(r.subGroup));
+            const indirectIncome = trialBalance.filter((r) => /revenue|income/i.test(r.group) && !/sales|direct|trading|turnover/i.test(r.subGroup));
+            const directExp = trialBalance.filter((r) => /expense/i.test(r.group) && /direct|purchase|cogs|manufacturing|freight|wages/i.test(r.subGroup));
+            const indirectExp = trialBalance.filter((r) => /expense/i.test(r.group) && !/direct|purchase|cogs|manufacturing|freight|wages/i.test(r.subGroup));
+            const sumDr = (rows: typeof trialBalance) => rows.reduce((s, r) => s + Math.max(0, r.debit - r.credit), 0);
+            const sumCr = (rows: typeof trialBalance) => rows.reduce((s, r) => s + Math.max(0, r.credit - r.debit), 0);
+            const totDirectInc = sumCr(directIncome);
+            const totIndirectInc = sumCr(indirectIncome);
+            const totDirectExp = sumDr(directExp);
+            const totIndirectExp = sumDr(indirectExp);
+            const grossProfit = totDirectInc - totDirectExp;
+            const computedNetProfit = trialBalance.length > 0 ? grossProfit + totIndirectInc - totIndirectExp : netProfit;
+            const totalAssets = balanceSheetAssets.reduce((s, a) => s + a.amount, 0);
+            const totalLiabEqRaw = balanceSheetLiabilitiesAndEquity.reduce((s, l) => s + l.amount, 0);
+            const hasNetProfitRow = balanceSheetLiabilitiesAndEquity.some((l) => /profit|surplus|current period/i.test(`${l.name} ${l.subGroup}`));
+            const totalLiabEq = hasNetProfitRow ? totalLiabEqRaw : totalLiabEqRaw + computedNetProfit;
+            const bsDiff = Math.round((totalAssets - totalLiabEq) * 100) / 100;
+            const isBalanced = Math.abs(bsDiff) < 1;
+            const groupRows = (rows: Array<{ group: string; subGroup: string; name: string; amount: number }>) => {
+              const m = new Map<string, Array<{ name: string; amount: number }>>();
+              for (const r of rows) {
+                const k = r.subGroup || r.group || "Other";
+                if (!m.has(k)) m.set(k, []);
+                m.get(k)!.push({ name: r.name, amount: r.amount });
+              }
+              return Array.from(m.entries());
+            };
+            const liabGroups = groupRows(balanceSheetLiabilitiesAndEquity);
+            const assetGroups = groupRows(balanceSheetAssets);
+            return (
+              <div className="space-y-4 text-xs">
+                {/* Summary KPI Strip */}
+                <div className="grid grid-cols-1 sm:grid-cols-4 gap-3">
+                  <div className="rounded-xl border border-slate-200 bg-white p-3.5 shadow-sm">
+                    <div className="text-[10px] font-bold text-slate-500 uppercase">Revenue / Sales</div>
+                    <div className="text-lg font-extrabold font-mono text-slate-900 mt-1">₹{fmt(revenue)}</div>
+                  </div>
+                  <div className="rounded-xl border border-slate-200 bg-white p-3.5 shadow-sm">
+                    <div className="text-[10px] font-bold text-slate-500 uppercase">Total Expenses</div>
+                    <div className="text-lg font-extrabold font-mono text-rose-700 mt-1">₹{fmt(expenses)}</div>
+                  </div>
+                  <div className="rounded-xl border border-emerald-200 bg-emerald-50 p-3.5 shadow-sm">
+                    <div className="text-[10px] font-bold text-emerald-700 uppercase">Net Profit / (Loss)</div>
+                    <div className="text-lg font-extrabold font-mono text-emerald-800 mt-1">₹{fmt(computedNetProfit)}</div>
+                  </div>
+                  <div className={`rounded-xl border p-3.5 shadow-sm ${isBalanced ? "border-emerald-300 bg-emerald-50" : "border-amber-300 bg-amber-50"}`}>
+                    <div className="text-[10px] font-bold uppercase text-slate-600">Balance Sheet Check</div>
+                    <div className={`text-sm font-extrabold mt-1 flex items-center gap-1.5 ${isBalanced ? "text-emerald-800" : "text-amber-800"}`}>
+                      <CheckCircle2 className="h-4 w-4" />
+                      {isBalanced ? "Balanced ✓" : `Diff ₹${fmt(bsDiff)}`}
+                    </div>
+                  </div>
+                </div>
+
+                {/* Trading & Profit and Loss Account (T-Format) */}
+                <div className="bg-white border border-slate-200 rounded-xl shadow-sm overflow-hidden">
+                  <div className="px-4 py-3 border-b border-slate-200 bg-slate-50 flex flex-wrap items-center justify-between gap-2">
+                    <div>
+                      <h3 className="text-sm font-bold text-slate-900">Trading &amp; Profit and Loss Account (T-Format)</h3>
+                      <p className="text-[11px] text-slate-500">Period: {activePeriodFrom} to {activePeriodTo} • Schedule III / Tally Compatible</p>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => downloadCsv(
+                        `PnL_${activePeriodFrom}_${activePeriodTo}.csv`,
+                        ["Side", "Category", "Particulars", "Amount"],
+                        [
+                          ...directExp.map((r) => ["Dr", "Direct Expense", r.name, Math.max(0, r.debit - r.credit)]),
+                          ...directIncome.map((r) => ["Cr", "Direct Income", r.name, Math.max(0, r.credit - r.debit)]),
+                          ...indirectExp.map((r) => ["Dr", "Indirect Expense", r.name, Math.max(0, r.debit - r.credit)]),
+                          ...indirectIncome.map((r) => ["Cr", "Indirect Income", r.name, Math.max(0, r.credit - r.debit)]),
+                          [computedNetProfit >= 0 ? "Dr" : "Cr", "Result", "Net Profit / (Loss)", Math.abs(computedNetProfit)],
+                        ]
+                      )}
+                      className="inline-flex items-center gap-1 rounded-lg border border-slate-300 bg-white px-2.5 py-1 text-[11px] font-semibold text-slate-700 hover:bg-slate-50"
+                    >
+                      <Download className="h-3.5 w-3.5" /> Export P&amp;L CSV
+                    </button>
+                  </div>
+                  <div className="grid grid-cols-1 md:grid-cols-2 divide-y md:divide-y-0 md:divide-x divide-slate-200">
+                    {/* Debit Side (Expenses) */}
+                    <div className="p-4 space-y-2">
+                      <div className="text-[10px] font-bold uppercase tracking-wider text-rose-700 border-b border-rose-100 pb-1">
+                        Dr. — Expenses &amp; Direct Costs
+                      </div>
+                      {directExp.length > 0 && (
+                        <div className="space-y-1">
+                          <div className="text-[11px] font-bold text-slate-700">Direct Expenses / COGS</div>
+                          {directExp.map((r) => (
+                            <div key={r.accountId} className="flex justify-between gap-2 pl-2 text-slate-700">
+                              <span className="truncate">{r.name}</span>
+                              <span className="font-mono shrink-0">₹{fmt(Math.max(0, r.debit - r.credit))}</span>
+                            </div>
+                          ))}
+                        </div>
+                      )}
+                      <div className="flex justify-between font-bold text-slate-900 border-t border-slate-100 pt-1">
+                        <span>{grossProfit >= 0 ? "Gross Profit c/d" : "Gross Loss (see Cr.)"}</span>
+                        <span className="font-mono">{grossProfit >= 0 ? `₹${fmt(grossProfit)}` : "—"}</span>
+                      </div>
+                      {indirectExp.length > 0 && (
+                        <div className="space-y-1 pt-2 border-t border-slate-100">
+                          <div className="text-[11px] font-bold text-slate-700">Indirect Expenses</div>
+                          {indirectExp.map((r) => (
+                            <div key={r.accountId} className="flex justify-between gap-2 pl-2 text-slate-700">
+                              <span className="truncate">{r.name}</span>
+                              <span className="font-mono shrink-0">₹{fmt(Math.max(0, r.debit - r.credit))}</span>
+                            </div>
+                          ))}
+                        </div>
+                      )}
+                      {directExp.length === 0 && indirectExp.length === 0 && (
+                        <div className="flex justify-between text-slate-600">
+                          <span>Total Direct &amp; Indirect Expenses</span>
+                          <span className="font-mono">₹{fmt(expenses)}</span>
+                        </div>
+                      )}
+                      {computedNetProfit >= 0 && (
+                        <div className="flex justify-between font-extrabold text-emerald-800 bg-emerald-50 rounded px-2 py-1.5 border border-emerald-200">
+                          <span>Net Profit transferred to Balance Sheet</span>
+                          <span className="font-mono">₹{fmt(computedNetProfit)}</span>
+                        </div>
+                      )}
+                    </div>
+                    {/* Credit Side (Income) */}
+                    <div className="p-4 space-y-2">
+                      <div className="text-[10px] font-bold uppercase tracking-wider text-emerald-700 border-b border-emerald-100 pb-1">
+                        Cr. — Revenue &amp; Incomes
+                      </div>
+                      {directIncome.length > 0 && (
+                        <div className="space-y-1">
+                          <div className="text-[11px] font-bold text-slate-700">Sales / Direct Income</div>
+                          {directIncome.map((r) => (
+                            <div key={r.accountId} className="flex justify-between gap-2 pl-2 text-slate-700">
+                              <span className="truncate">{r.name}</span>
+                              <span className="font-mono shrink-0">₹{fmt(Math.max(0, r.credit - r.debit))}</span>
+                            </div>
+                          ))}
+                        </div>
+                      )}
+                      {grossProfit < 0 && (
+                        <div className="flex justify-between font-bold text-rose-700 border-t border-slate-100 pt-1">
+                          <span>Gross Loss c/d</span>
+                          <span className="font-mono">₹{fmt(Math.abs(grossProfit))}</span>
+                        </div>
+                      )}
+                      {indirectIncome.length > 0 && (
+                        <div className="space-y-1 pt-2 border-t border-slate-100">
+                          <div className="text-[11px] font-bold text-slate-700">Indirect Incomes</div>
+                          {indirectIncome.map((r) => (
+                            <div key={r.accountId} className="flex justify-between gap-2 pl-2 text-slate-700">
+                              <span className="truncate">{r.name}</span>
+                              <span className="font-mono shrink-0">₹{fmt(Math.max(0, r.credit - r.debit))}</span>
+                            </div>
+                          ))}
+                        </div>
+                      )}
+                      {directIncome.length === 0 && indirectIncome.length === 0 && (
+                        <div className="flex justify-between text-slate-600">
+                          <span>Total Revenue / Sales</span>
+                          <span className="font-mono">₹{fmt(revenue)}</span>
+                        </div>
+                      )}
+                      {computedNetProfit < 0 && (
+                        <div className="flex justify-between font-extrabold text-rose-800 bg-rose-50 rounded px-2 py-1.5 border border-rose-200">
+                          <span>Net Loss transferred to Balance Sheet</span>
+                          <span className="font-mono">₹{fmt(Math.abs(computedNetProfit))}</span>
+                        </div>
+                      )}
+                    </div>
+                  </div>
+                  <div className="grid grid-cols-1 md:grid-cols-2 divide-x divide-slate-200 bg-slate-900 text-white font-mono font-bold text-xs px-4 py-2">
+                    <div className="flex justify-between pr-4">
+                      <span>Total Dr.</span>
+                      <span>₹{fmt(totDirectExp + totIndirectExp + Math.max(0, computedNetProfit) || expenses + Math.max(0, netProfit))}</span>
+                    </div>
+                    <div className="flex justify-between pl-4">
+                      <span>Total Cr.</span>
+                      <span>₹{fmt(totDirectInc + totIndirectInc + Math.max(0, -computedNetProfit) || revenue + Math.max(0, -netProfit))}</span>
+                    </div>
+                  </div>
+                </div>
+
+                {/* GST Rate × Geography Drill-Down Matrix (Local / Inter-State / Import / Export) + Payroll Summary */}
+                {(() => {
+                  const active = entityVouchers.filter((v) => v.status !== "CANCELLED" && v.status !== "OPTIONAL");
+                  const bucketOf = (v: Voucher): { geo: string; rate: string } => {
+                    const tx = Math.abs(Number(v.taxable_amount || 0));
+                    const gst = Math.abs(Number(v.gst_amount || 0) || Number(v.cgst_amount || 0) + Number(v.sgst_amount || 0) + Number(v.igst_amount || 0));
+                    const rawRate = tx > 0 ? Math.round((gst / tx) * 100) : 0;
+                    const snapRates = [0, 3, 5, 12, 18, 28];
+                    const snapped = snapRates.reduce((best, r) => (Math.abs(r - rawRate) < Math.abs(best - rawRate) ? r : best), 0);
+                    const isImp = Boolean(v.is_import) || v.gst_return_section === "IMPG" || Boolean(v.bill_of_entry_no);
+                    const isExp = /export|sez/i.test(`${v.gst_return_section || ""} ${v.voucher_sub_type || ""}`);
+                    const isInter = Number(v.igst_amount || 0) > 0;
+                    const geo = isImp ? "Import (IMPG)" : isExp ? "Export / SEZ" : isInter ? "Outside State (IGST)" : "Local (Intra-State)";
+                    return { geo, rate: `${snapped}%` };
+                  };
+                  const agg = (kind: "PURCHASE" | "SALES") => {
+                    const map = new Map<string, { geo: string; rate: string; count: number; taxable: number; gst: number }>();
+                    for (const v of active) {
+                      if (v.voucher_type !== kind) continue;
+                      const { geo, rate } = bucketOf(v);
+                      const k = `${geo}::${rate}`;
+                      const cur = map.get(k) ?? { geo, rate, count: 0, taxable: 0, gst: 0 };
+                      cur.count += 1;
+                      cur.taxable += Math.abs(Number(v.taxable_amount || v.total_amount || 0));
+                      cur.gst += Math.abs(Number(v.gst_amount || 0));
+                      map.set(k, cur);
+                    }
+                    return Array.from(map.values()).sort((a, b) => a.geo.localeCompare(b.geo) || parseInt(b.rate) - parseInt(a.rate));
+                  };
+                  const purMatrix = agg("PURCHASE");
+                  const salMatrix = agg("SALES");
+                  const payrollTotal = active
+                    .filter((v) => v.voucher_type === "PAYROLL" || /salary|payroll|wages|epf|esic/i.test(`${v.voucher_sub_type || ""} ${v.narration || ""}`))
+                    .reduce((s, v) => s + Math.abs(Number(v.total_amount || 0)), 0);
+                  return (
+                    <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                      <div className="bg-white border border-slate-200 rounded-xl overflow-hidden shadow-sm">
+                        <div className="px-4 py-2 bg-slate-50 border-b font-bold text-slate-900">Purchase Drill-Down (Local / Inter-State / Import × GST Rate)</div>
+                        <table className="w-full text-[11px] font-mono">
+                          <thead className="bg-slate-50 text-slate-600 border-b"><tr><th className="px-3 py-1.5 text-left">Supply Type</th><th className="px-2 py-1.5 text-center">Rate</th><th className="px-2 py-1.5 text-right">Bills</th><th className="px-2 py-1.5 text-right">Taxable ₹</th><th className="px-3 py-1.5 text-right">Credit ITC ₹</th></tr></thead>
+                          <tbody className="divide-y divide-slate-100">
+                            {purMatrix.length === 0 ? <tr><td colSpan={5} className="px-3 py-3 text-center text-slate-400 font-sans">No purchases in period.</td></tr> : purMatrix.map((r) => (
+                              <tr key={`${r.geo}-${r.rate}`} className="hover:bg-indigo-50/50">
+                                <td className="px-3 py-1 font-sans font-semibold">{r.geo}</td>
+                                <td className="px-2 py-1 text-center"><span className="rounded bg-indigo-100 px-1.5 py-0.5 text-[10px] font-bold text-[#4c3cce]">{r.rate}</span></td>
+                                <td className="px-2 py-1 text-right">{r.count}</td>
+                                <td className="px-2 py-1 text-right">₹{fmt(r.taxable)}</td>
+                                <td className="px-3 py-1 text-right text-emerald-700 font-bold">₹{fmt(r.gst)}</td>
+                              </tr>
+                            ))}
+                          </tbody>
+                        </table>
+                      </div>
+                      <div className="bg-white border border-slate-200 rounded-xl overflow-hidden shadow-sm">
+                        <div className="px-4 py-2 bg-slate-50 border-b font-bold text-slate-900">Sales Drill-Down (Local / Inter-State / Export × GST Rate)</div>
+                        <table className="w-full text-[11px] font-mono">
+                          <thead className="bg-slate-50 text-slate-600 border-b"><tr><th className="px-3 py-1.5 text-left">Supply Type</th><th className="px-2 py-1.5 text-center">Rate</th><th className="px-2 py-1.5 text-right">Bills</th><th className="px-2 py-1.5 text-right">Taxable ₹</th><th className="px-3 py-1.5 text-right">Liability ₹</th></tr></thead>
+                          <tbody className="divide-y divide-slate-100">
+                            {salMatrix.length === 0 ? <tr><td colSpan={5} className="px-3 py-3 text-center text-slate-400 font-sans">No sales in period.</td></tr> : salMatrix.map((r) => (
+                              <tr key={`${r.geo}-${r.rate}`} className="hover:bg-indigo-50/50">
+                                <td className="px-3 py-1 font-sans font-semibold">{r.geo}</td>
+                                <td className="px-2 py-1 text-center"><span className="rounded bg-amber-100 px-1.5 py-0.5 text-[10px] font-bold text-amber-900">{r.rate}</span></td>
+                                <td className="px-2 py-1 text-right">{r.count}</td>
+                                <td className="px-2 py-1 text-right">₹{fmt(r.taxable)}</td>
+                                <td className="px-3 py-1 text-right text-rose-700 font-bold">₹{fmt(r.gst)}</td>
+                              </tr>
+                            ))}
+                          </tbody>
+                        </table>
+                      </div>
+                      {payrollTotal > 0 && (
+                        <div className="md:col-span-2 rounded-xl border border-indigo-200 bg-indigo-50/50 px-4 py-2.5 flex justify-between items-center text-xs">
+                          <span className="font-bold text-indigo-950">Payroll / Employee Salaries &amp; Statutory Expenses Included in P&amp;L</span>
+                          <span className="font-mono font-extrabold text-[#4c3cce]">₹{fmt(payrollTotal)}</span>
+                        </div>
+                      )}
+                    </div>
+                  );
+                })()}
+
+                {/* Proper Balance Sheet (T-Format / Schedule III Groups) */}
+                <div className="bg-white border border-slate-200 rounded-xl shadow-sm overflow-hidden">
+                  <div className="px-4 py-3 border-b border-slate-200 bg-slate-50 flex flex-wrap items-center justify-between gap-2">
+                    <div>
+                      <h3 className="text-sm font-bold text-slate-900">Balance Sheet (as at {activePeriodTo})</h3>
+                      <p className="text-[11px] text-slate-500">Liabilities &amp; Equity vs Assets • Grouped by Sub-Group with Live Net Profit Transfer</p>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => downloadCsv(
+                        `BalanceSheet_${activePeriodTo}.csv`,
+                        ["Side", "Group", "Account", "Amount"],
+                        [
+                          ...balanceSheetLiabilitiesAndEquity.map((r) => ["Liabilities & Equity", r.subGroup, r.name, r.amount]),
+                          ...(!hasNetProfitRow ? [["Liabilities & Equity", "Profit & Loss A/c", "Current Period Net Profit/(Loss)", computedNetProfit]] : []),
+                          ...balanceSheetAssets.map((r) => ["Assets", r.subGroup, r.name, r.amount]),
+                        ]
+                      )}
+                      className="inline-flex items-center gap-1 rounded-lg border border-slate-300 bg-white px-2.5 py-1 text-[11px] font-semibold text-slate-700 hover:bg-slate-50"
+                    >
+                      <Download className="h-3.5 w-3.5" /> Export BS CSV
+                    </button>
+                  </div>
+                  <div className="grid grid-cols-1 md:grid-cols-2 divide-y md:divide-y-0 md:divide-x divide-slate-200">
+                    {/* Liabilities & Equity */}
+                    <div className="p-4 space-y-3">
+                      <div className="text-[10px] font-bold uppercase tracking-wider text-indigo-700 border-b border-indigo-100 pb-1">
+                        Liabilities &amp; Capital / Equity
+                      </div>
+                      {liabGroups.length === 0 && (
+                        <div className="text-slate-500 italic">No posted liability/equity balances in this period.</div>
+                      )}
+                      {liabGroups.map(([sub, rows]) => {
+                        const subTot = rows.reduce((s, r) => s + r.amount, 0);
+                        return (
+                          <div key={sub} className="space-y-1">
+                            <div className="flex justify-between font-bold text-slate-800 bg-slate-50 px-2 py-1 rounded">
+                              <span>{sub}</span>
+                              <span className="font-mono">₹{fmt(subTot)}</span>
+                            </div>
+                            {rows.map((r) => (
+                              <button
+                                key={`${sub}-${r.name}`}
+                                type="button"
+                                onClick={() => onViewLedgerAccount?.(r.name)}
+                                className="w-full flex justify-between gap-2 pl-4 pr-1 py-0.5 rounded text-slate-600 hover:bg-indigo-50 hover:text-[#4c3cce] text-left cursor-pointer"
+                              >
+                                <span className="truncate">{r.name}</span>
+                                <span className="font-mono shrink-0">₹{fmt(r.amount)}</span>
+                              </button>
+                            ))}
+                          </div>
+                        );
+                      })}
+                      {!hasNetProfitRow && (
+                        <div className="flex justify-between font-bold text-emerald-800 bg-emerald-50 px-2 py-1 rounded border border-emerald-200">
+                          <span>Profit &amp; Loss A/c (Current Period)</span>
+                          <span className="font-mono">₹{fmt(computedNetProfit)}</span>
+                        </div>
+                      )}
+                    </div>
+                    {/* Assets */}
+                    <div className="p-4 space-y-3">
+                      <div className="text-[10px] font-bold uppercase tracking-wider text-sky-700 border-b border-sky-100 pb-1">
+                        Assets
+                      </div>
+                      {assetGroups.length === 0 && (
+                        <div className="text-slate-500 italic">No posted asset balances in this period.</div>
+                      )}
+                      {assetGroups.map(([sub, rows]) => {
+                        const subTot = rows.reduce((s, r) => s + r.amount, 0);
+                        return (
+                          <div key={sub} className="space-y-1">
+                            <div className="flex justify-between font-bold text-slate-800 bg-slate-50 px-2 py-1 rounded">
+                              <span>{sub}</span>
+                              <span className="font-mono">₹{fmt(subTot)}</span>
+                            </div>
+                            {rows.map((r) => (
+                              <button
+                                key={`${sub}-${r.name}`}
+                                type="button"
+                                onClick={() => onViewLedgerAccount?.(r.name)}
+                                className="w-full flex justify-between gap-2 pl-4 pr-1 py-0.5 rounded text-slate-600 hover:bg-indigo-50 hover:text-[#4c3cce] text-left cursor-pointer"
+                              >
+                                <span className="truncate">{r.name}</span>
+                                <span className="font-mono shrink-0">₹{fmt(r.amount)}</span>
+                              </button>
+                            ))}
+                          </div>
+                        );
+                      })}
+                    </div>
+                  </div>
+                  <div className="grid grid-cols-1 md:grid-cols-2 divide-x divide-slate-200 bg-slate-900 text-white font-mono font-bold text-xs px-4 py-2">
+                    <div className="flex justify-between pr-4">
+                      <span>Total Liabilities &amp; Equity</span>
+                      <span>₹{fmt(totalLiabEq)}</span>
+                    </div>
+                    <div className="flex justify-between pl-4">
+                      <span>Total Assets</span>
+                      <span>₹{fmt(totalAssets)}</span>
+                    </div>
+                  </div>
+                </div>
               </div>
-              <div className="rounded-xl border border-slate-200 bg-slate-50 p-4">
-                <div className="text-[10px] font-bold text-slate-500 uppercase">Total Direct &amp; Indirect Expenses</div>
-                <div className="text-xl font-extrabold font-mono text-rose-700 mt-1">₹{fmt(expenses)}</div>
-              </div>
-              <div className="rounded-xl border border-emerald-200 bg-emerald-50 p-4">
-                <div className="text-[10px] font-bold text-emerald-700 uppercase">Net Profit / (Loss)</div>
-                <div className="text-xl font-extrabold font-mono text-emerald-800 mt-1">₹{fmt(netProfit)}</div>
-              </div>
-            </div>
-          )}
+            );
+          })()}
 
           {finTab === "standards" && (() => {
             const activeEntity = entities.find((e) => e.id === selectedEntityId) ?? entities[0];
@@ -1545,7 +1951,13 @@ export function FinancialsAndRegistersPanel({
                   const inQty = entityMovements.filter((m) => m.item_id === it.id && m.movement_type === "INWARD").reduce((s, m) => s + Number(m.qty || 0), 0);
                   const outQty = entityMovements.filter((m) => m.item_id === it.id && m.movement_type === "OUTWARD").reduce((s, m) => s + Number(m.qty || 0), 0);
                   return (
-                    <tr key={it.id} className="hover:bg-slate-50">
+                    <tr
+                      key={it.id}
+                      tabIndex={0}
+                      onClick={() => setSelectedCostItemId((prev) => (prev === it.id ? null : it.id))}
+                      onKeyDown={(e) => { if (e.key === "Enter") setSelectedCostItemId((prev) => (prev === it.id ? null : it.id)); }}
+                      className={`hover:bg-indigo-50/60 cursor-pointer ${selectedCostItemId === it.id ? "bg-indigo-50" : ""}`}
+                    >
                       <td className="px-4 py-2.5 font-semibold text-slate-900">
                         <span className="font-mono text-[#4c3cce] mr-1.5">{it.sku}</span> {it.name}
                       </td>
@@ -1567,6 +1979,67 @@ export function FinancialsAndRegistersPanel({
               </tbody>
             </table>
           </div>
+          {selectedCostItemId && (() => {
+            const it = entityItems.find((x) => x.id === selectedCostItemId);
+            if (!it) return null;
+            const itemMoves = entityMovements
+              .filter((m) => m.item_id === it.id)
+              .sort((a, b) => String(a.movement_date || "").localeCompare(String(b.movement_date || "")));
+            let run = 0;
+            return (
+              <div className="rounded-xl border border-indigo-200 bg-indigo-50/30 p-4 space-y-2">
+                <div className="flex items-center justify-between">
+                  <div className="font-bold text-slate-900 text-xs">
+                    Item Movement Ledger — {it.sku} {it.name} ({itemMoves.length} movements)
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setSelectedCostItemId(null)}
+                    className="rounded border border-slate-300 bg-white px-2 py-0.5 text-[10px] font-semibold"
+                  >
+                    Close
+                  </button>
+                </div>
+                <div className="overflow-x-auto bg-white rounded-lg border border-slate-200">
+                  <table className="w-full text-[11px] font-mono">
+                    <thead className="bg-slate-50 text-slate-600 border-b">
+                      <tr>
+                        <th className="px-2.5 py-1.5 text-left">Date</th>
+                        <th className="px-2.5 py-1.5 text-left">Type / Godown</th>
+                        <th className="px-2.5 py-1.5 text-right">Inward</th>
+                        <th className="px-2.5 py-1.5 text-right">Outward</th>
+                        <th className="px-2.5 py-1.5 text-right">Unit Cost ₹</th>
+                        <th className="px-2.5 py-1.5 text-right">Running Qty</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-slate-100">
+                      {itemMoves.length === 0 ? (
+                        <tr><td colSpan={6} className="px-3 py-3 text-center text-slate-400 font-sans">No stock movements recorded for this item in selected period.</td></tr>
+                      ) : itemMoves.map((m) => {
+                        const q = Number(m.qty || 0);
+                        const isIn = m.movement_type === "INWARD";
+                        run += isIn ? q : -q;
+                        return (
+                          <tr
+                            key={m.id}
+                            onClick={() => { if (m.voucher_id) void openVoucherDrilldown(m.voucher_id); }}
+                            className={m.voucher_id ? "cursor-pointer hover:bg-indigo-50" : ""}
+                          >
+                            <td className="px-2.5 py-1">{String(m.movement_date || "").slice(0, 10)}</td>
+                            <td className="px-2.5 py-1 font-sans">{m.movement_type} • {m.godown_name || "Main Location"}</td>
+                            <td className="px-2.5 py-1 text-right text-emerald-700">{isIn ? `${q} ${m.unit_code || it.unit}` : ""}</td>
+                            <td className="px-2.5 py-1 text-right text-rose-700">{!isIn ? `${q} ${m.unit_code || it.unit}` : ""}</td>
+                            <td className="px-2.5 py-1 text-right">₹{fmt(Number(m.unit_cost || 0))}</td>
+                            <td className="px-2.5 py-1 text-right font-bold">{run.toFixed(2)} {it.unit}</td>
+                          </tr>
+                        );
+                      })}
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+            );
+          })()}
         </div>
       )}
       {/* Voucher Full Drilldown Modal (Journal + Inventory + Bill + Bank Allocations) */}

@@ -452,8 +452,9 @@ function inferSynthesizedLedgerMeta(
   if (/\bcash\b/i.test(lower) && !opts.isPartyLedger) {
     return { parentGroup: "Cash-in-Hand", nature: "ASSET", isBillwiseOn: false };
   }
-  if (/\b(igst|cgst|sgst|cess|tds|tcs|gst payable|duties|tax payable)\b/i.test(lower)) {
-    const isInput = /\binput\b/i.test(lower);
+  if (/\b(igst|cgst|sgst|utgst|cess|tds|tcs|gst payable|duties|tax payable|credit ledger|liability ledger)\b/i.test(lower)) {
+    const isOutput = /\boutput\b|\bout\s*(?:gst|igst|cgst|sgst|utgst)\b|\bliability\b|\bpayable\b|\bgstr[-\s]?1\b|\br1\b/i.test(lower);
+    const isInput = !isOutput && /\binput\b|\bcredit\b|\bitc\b|\bimpg\b|\bcl\b/i.test(lower);
     return { parentGroup: "Duties & Taxes", nature: isInput ? "ASSET" : "LIABILITY", isBillwiseOn: false };
   }
   if (/\bcapital\b/i.test(lower) && !opts.isPartyLedger) {

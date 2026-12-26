@@ -1,0 +1,235 @@
+import { NextResponse, connection } from "next/server";
+import { and, eq } from "drizzle-orm";
+import { z } from "zod";
+import { chartOfAccounts, db, entities, journalLines, vouchers } from "@/db";
+import { ensureTenantAccess } from "@/lib/accounting";
+import { appendTamperEvidentAuditLog } from "@/lib/audit-edit-log";
+import { requireSessionUser } from "@/lib/auth/server";
+import { matchBankChargesWithGstr2A } from "@/lib/bank-charges-2a-auto-fix";
+import { pickBestTaxLedgerId } from "@/lib/tax-ledger-selector";
+
+const bodySchema = z.object({
+  tenantId: z.string().uuid(),
+  entityId: z.string().uuid().optional(),
+  action: z.enum(["preview", "apply"]).default("preview"),
+  matchKeys: z.array(z.string()).optional(),
+  taxableOverrides: z.record(z.string(), z.number().nonnegative()).optional(),
+});
+
+export async function POST(request: Request) {
+  await connection();
+  const user = await requireSessionUser();
+  if (!user) return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+
+  const body = await request.json().catch(() => null);
+  const parsed = bodySchema.safeParse(body);
+  if (!parsed.success) return NextResponse.json({ error: parsed.error.flatten() }, { status: 400 });
+
+  const d = parsed.data;
+  const access = await ensureTenantAccess(d.tenantId, user.id, user.email);
+  if (!access) return NextResponse.json({ error: "Forbidden" }, { status: 403 });
+
+  const [entityRows, voucherRows, coaRows] = await Promise.all([
+    db.select().from(entities).where(eq(entities.tenant_id, d.tenantId)),
+    d.entityId
+      ? db
+          .select()
+          .from(vouchers)
+          .where(and(eq(vouchers.tenant_id, d.tenantId), eq(vouchers.entity_id, d.entityId)))
+      : db.select().from(vouchers).where(eq(vouchers.tenant_id, d.tenantId)),
+    d.entityId
+      ? db
+          .select()
+          .from(chartOfAccounts)
+          .where(and(eq(chartOfAccounts.tenant_id, d.tenantId), eq(chartOfAccounts.entity_id, d.entityId)))
+      : db.select().from(chartOfAccounts).where(eq(chartOfAccounts.tenant_id, d.tenantId)),
+  ]);
+
+  const primaryEnt = d.entityId ? entityRows.find((e) => e.id === d.entityId) : entityRows[0];
+  const matches = matchBankChargesWithGstr2A({
+    vouchers: voucherRows,
+    entityGstin: primaryEnt?.gstin,
+  });
+
+  if (d.action === "preview") {
+    return NextResponse.json({ ok: true, matches, totalFound: matches.length });
+  }
+
+  if (!access.permissions.canPost) {
+    return NextResponse.json({ error: "Write permission required" }, { status: 403 });
+  }
+
+  const selectedKeys = d.matchKeys && d.matchKeys.length > 0 ? new Set(d.matchKeys) : null;
+  const toApply = selectedKeys ? matches.filter((m) => selectedKeys.has(m.matchKey)) : matches;
+  const applied: Array<{ bankVoucherNo: string; gstr2aVoucherNo: string; proposedEntrySummary: string }> = [];
+
+  for (const m of toApply) {
+    const bankV = voucherRows.find((v) => v.id === m.bankVoucherId);
+    if (!bankV) continue;
+    const entAccounts = coaRows.filter((a) => a.entity_id === bankV.entity_id);
+    if (entAccounts.length === 0) continue;
+
+    const existingLines = await db
+      .select()
+      .from(journalLines)
+      .where(and(eq(journalLines.voucher_id, bankV.id), eq(journalLines.tenant_id, d.tenantId)));
+
+    // Keep the exact original Credit Bank A/c ledger when present
+    const origCreditBank =
+      existingLines.find((l) => Number(l.credit || 0) > 0)?.account_id ||
+      entAccounts.find((a) => a.account_group === "ASSET" && /\bbank\b/i.test(a.name))?.id ||
+      entAccounts[0].id;
+
+    const bankChargesExpId =
+      entAccounts.find((a) => /bank\s*charges?/i.test(a.name) && a.account_group === "EXPENSE")?.id ||
+      existingLines.find((l) => Number(l.debit || 0) > 0)?.account_id ||
+      entAccounts.find((a) => a.account_group === "EXPENSE")?.id ||
+      entAccounts[0].id;
+
+    const cgstId = pickBestTaxLedgerId({
+      accounts: entAccounts,
+      isSales: false,
+      isImport: false,
+      isInterState: false,
+      head: "CGST",
+      rate: 18,
+    }) || bankChargesExpId;
+    const sgstId = pickBestTaxLedgerId({
+      accounts: entAccounts,
+      isSales: false,
+      isImport: false,
+      isInterState: false,
+      head: "SGST",
+      rate: 18,
+    }) || bankChargesExpId;
+    const igstId = pickBestTaxLedgerId({
+      accounts: entAccounts,
+      isSales: false,
+      isImport: false,
+      isInterState: true,
+      head: "IGST",
+      rate: 18,
+    }) || bankChargesExpId;
+
+    const overrideTaxable = d.taxableOverrides?.[m.matchKey];
+    const effectiveTaxable =
+      typeof overrideTaxable === "number" && Number.isFinite(overrideTaxable) && overrideTaxable >= 0
+        ? Number(overrideTaxable.toFixed(2))
+        : m.taxableAmount;
+    const totalGst = Number((m.cgstAmount + m.sgstAmount + m.igstAmount).toFixed(2));
+    // Dynamic Base Adjustment: GST stays fixed as per 2A; remaining bank debit goes into Bank Charges Expense!
+    const bankChargesDr = Number(Math.max(0, m.bankGrossAmount - totalGst).toFixed(2));
+    const nonTaxDiff = Number((bankChargesDr - effectiveTaxable).toFixed(2));
+
+    const newLines: Array<typeof journalLines.$inferInsert> = [
+      {
+        tenant_id: d.tenantId,
+        entity_id: bankV.entity_id,
+        voucher_id: bankV.id,
+        account_id: bankChargesExpId,
+        line_no: 1,
+        debit: bankChargesDr.toFixed(2),
+        credit: "0.00",
+        hsn_code: m.sacCode,
+        gst_rate: totalGst > 0 ? "18.00" : "0.00",
+        description: `Bank Charges (2A ${m.gstr2aVoucherNo} · Taxable ₹${effectiveTaxable.toFixed(2)}${Math.abs(nonTaxDiff) >= 0.01 ? ` · Balance/Diff ₹${nonTaxDiff.toFixed(2)}` : ""})`,
+      },
+    ];
+    let ln = 2;
+    if (m.isInterState && m.igstAmount > 0) {
+      newLines.push({
+        tenant_id: d.tenantId,
+        entity_id: bankV.entity_id,
+        voucher_id: bankV.id,
+        account_id: igstId,
+        line_no: ln++,
+        debit: m.igstAmount.toFixed(2),
+        credit: "0.00",
+        hsn_code: m.sacCode,
+        gst_rate: "18.00",
+        description: `Input IGST @18% on Bank Charges (2A ${m.gstr2aVoucherNo})`,
+      });
+    } else {
+      if (m.cgstAmount > 0) {
+        newLines.push({
+          tenant_id: d.tenantId,
+          entity_id: bankV.entity_id,
+          voucher_id: bankV.id,
+          account_id: cgstId,
+          line_no: ln++,
+          debit: m.cgstAmount.toFixed(2),
+          credit: "0.00",
+          hsn_code: m.sacCode,
+          gst_rate: "9.00",
+          description: `Input CGST @9% on Bank Charges (2A ${m.gstr2aVoucherNo})`,
+        });
+      }
+      if (m.sgstAmount > 0) {
+        newLines.push({
+          tenant_id: d.tenantId,
+          entity_id: bankV.entity_id,
+          voucher_id: bankV.id,
+          account_id: sgstId,
+          line_no: ln++,
+          debit: m.sgstAmount.toFixed(2),
+          credit: "0.00",
+          hsn_code: m.sacCode,
+          gst_rate: "9.00",
+          description: `Input SGST @9% on Bank Charges (2A ${m.gstr2aVoucherNo})`,
+        });
+      }
+    }
+    const creditTotal = Number((bankChargesDr + totalGst).toFixed(2));
+    newLines.push({
+      tenant_id: d.tenantId,
+      entity_id: bankV.entity_id,
+      voucher_id: bankV.id,
+      account_id: origCreditBank,
+      line_no: ln,
+      debit: "0.00",
+      credit: creditTotal.toFixed(2),
+      description: `To Bank Account (Auto-corrected Bank Charges + GST from 2A ${m.gstr2aVoucherNo})`,
+    });
+
+    await db.transaction(async (tx) => {
+      await tx.delete(journalLines).where(eq(journalLines.voucher_id, bankV.id));
+      await tx.insert(journalLines).values(newLines);
+      await tx
+        .update(vouchers)
+        .set({
+          voucher_sub_type: "BANK_CHARGES_2A_AUTO_SPLIT",
+          party_gstin: m.supplierGstin || bankV.party_gstin,
+          taxable_amount: effectiveTaxable.toFixed(2),
+          gst_amount: totalGst.toFixed(2),
+          cgst_amount: m.cgstAmount.toFixed(2),
+          sgst_amount: m.sgstAmount.toFixed(2),
+          igst_amount: m.igstAmount.toFixed(2),
+          total_amount: creditTotal.toFixed(2),
+          gst_recon_status: "MATCHED",
+          gst_return_section: "GSTR2A_B2B",
+          narration: `${bankV.narration || "Bank Charges"} | 2A ${m.gstr2aVoucherNo} | BankChg ₹${bankChargesDr.toFixed(2)} (Taxable ₹${effectiveTaxable.toFixed(2)}) + GST ₹${totalGst.toFixed(2)} = ₹${creditTotal.toFixed(2)}`.slice(0, 500),
+        })
+        .where(eq(vouchers.id, bankV.id));
+    });
+
+    await appendTamperEvidentAuditLog({
+      tenantId: d.tenantId,
+      actorUserId: user.id,
+      actorEmail: user.email,
+      action: "BANK_CHARGES_2A_AUTO_SPLIT",
+      resourceType: "VOUCHER",
+      resourceId: bankV.id,
+      summary: `2A Auto-Split ${m.bankVoucherNo} ↔ ${m.gstr2aVoucherNo}: BankChg ₹${bankChargesDr.toFixed(2)}, Taxable ₹${effectiveTaxable.toFixed(2)}, GST ₹${totalGst.toFixed(2)}`,
+      before: { totalAmount: bankV.total_amount, reconStatus: bankV.gst_recon_status },
+      after: { bankChargesDr, effectiveTaxable, totalGst, creditTotal, reconStatus: "MATCHED" },
+    });
+
+    applied.push({
+      bankVoucherNo: m.bankVoucherNo,
+      gstr2aVoucherNo: m.gstr2aVoucherNo,
+      proposedEntrySummary: m.proposedEntrySummary,
+    });
+  }
+
+  return NextResponse.json({ ok: true, appliedCount: applied.length, applied });
+}

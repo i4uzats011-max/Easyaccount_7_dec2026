@@ -30,6 +30,13 @@ import {
   type HsnHistoryEntry,
   type RateHistoryEntry,
 } from "@/lib/item-history";
+import {
+  INCOME_TAX_ASSET_BLOCKS,
+  computeFixedAssetDepreciationSchedule,
+  generateLoanSchedule,
+  type DepreciationFramework,
+  type LoanScheduleMethod,
+} from "@/lib/asset-loan-schedules";
 import { computeEwayValidityDays, isValidIndianPincode, normalizePincode } from "@/lib/pincode-utils";
 import { useAppDispatch } from "@/store";
 import { notifySaveSuccess, setRecentSavedIds } from "@/store/erpSlice";
@@ -104,6 +111,24 @@ export interface ExceptionsData {
   incomeTaxExceptions?: TaxLawExceptionRow[];
   gstComplianceExceptions?: TaxLawExceptionRow[];
   gst180DayPaymentExceptions?: TaxLawExceptionRow[];
+  partyFifoSummaries?: Array<{
+    partyName: string;
+    totalPurchaseBills: number;
+    totalPurchaseAmount: number;
+    settledByContraSale: number;
+    settledByDebitNote: number;
+    settledByPayment: number;
+    settledByBillAlloc: number;
+    unpaidPurchaseAmount: number;
+    totalReceiptAmount: number;
+    adjustedAgainstReceipt: number;
+    unadjustedReceiptAmount: number;
+    oldestUnpaidDays: number;
+    unpaidBillCount: number;
+    breachedOver180Count: number;
+    approaching151To180Count: number;
+    itcReversalRiskOver180: number;
+  }>;
   exceptionSummary?: {
     totalExceptions: number;
     criticalCount: number;
@@ -302,6 +327,7 @@ export function InventoryPanel({
   onError: (msg: string) => void;
 }) {
   const dispatch = useAppDispatch();
+  const [invSubTab, setInvSubTab] = useState<"create" | "list" | "movement" | "units">("list");
   const [editingItemId, setEditingItemId] = useState<string | null>(null);
   const [entityId, setEntityId] = useState(entities[0]?.id ?? "");
   const [sku, setSku] = useState("");
@@ -480,6 +506,7 @@ export function InventoryPanel({
   }
 
   function startEditItem(it: InventoryItem) {
+    setInvSubTab("create");
     setEditingItemId(it.id);
     setEntityId(it.entity_id);
     setSku(it.sku);
@@ -635,8 +662,38 @@ export function InventoryPanel({
   }
 
   return (
-    <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
-      <div className="rounded-xl border border-slate-800 bg-slate-900/70 p-5 space-y-4">
+    <div className="space-y-4">
+      <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-slate-800 bg-slate-900/90 p-2">
+        <div className="flex flex-wrap gap-1.5 text-xs">
+          {(
+            [
+              ["list", `Items Register (${totalItemsCount ?? items.length})`],
+              ["create", editingItemId ? "Edit Stock Item" : "+ Create Item Master"],
+              ["movement", "Stock Movement"],
+              ["units", `Units & Scientific Families (${unitMasters.length})`],
+            ] as const
+          ).map(([id, label]) => (
+            <button
+              key={id}
+              type="button"
+              onClick={() => setInvSubTab(id)}
+              className={`rounded-lg px-3 py-1.5 font-semibold transition ${
+                invSubTab === id
+                  ? "bg-emerald-500 text-slate-950"
+                  : "bg-slate-950 text-slate-300 border border-slate-700 hover:border-emerald-500/50"
+              }`}
+            >
+              {label}
+            </button>
+          ))}
+        </div>
+        <span className="text-[10px] text-slate-400 px-2">
+          Focused Master Mode • Scientific Unit Families: PCS↔DOZ↔GROSS • KGS↔GMS↔MT • LTR↔ML • MTR↔CM↔MM↔INCH↔FT
+        </span>
+      </div>
+
+      {invSubTab === "create" && (
+      <div className="rounded-xl border border-slate-800 bg-slate-900/70 p-5 space-y-4 max-w-3xl">
         <h2 className="text-base font-semibold text-white flex items-center gap-2">
           <Package className="h-4 w-4 text-emerald-400" /> MMBE — Rich Item Catalog &amp; ML HSN Predictor
         </h2>
@@ -874,9 +931,10 @@ export function InventoryPanel({
           </div>
         </form>
       </div>
+      )}
 
-      <div className="space-y-4">
-        <div className="rounded-xl border border-slate-800 bg-slate-900/70 p-5 space-y-3">
+      {invSubTab === "movement" && (
+        <div className="rounded-xl border border-slate-800 bg-slate-900/70 p-5 space-y-3 max-w-3xl">
           <div className="flex items-center justify-between gap-2">
             <h3 className="text-sm font-semibold text-white">
               Stock Movement (Strict Unit Lock Enforced)
@@ -979,9 +1037,10 @@ export function InventoryPanel({
             </form>
           )}
         </div>
+      )}
 
-        {/* Global Unit Masters & Auto-Cascade Alterations */}
-        <div className="rounded-xl border border-indigo-500/30 bg-slate-900/80 p-4 space-y-3">
+      {invSubTab === "units" && (
+        <div className="rounded-xl border border-indigo-500/30 bg-slate-900/80 p-4 space-y-3 max-w-3xl">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div>
               <h3 className="text-xs font-bold text-indigo-300 uppercase tracking-wide">
@@ -1159,8 +1218,10 @@ export function InventoryPanel({
             </div>
           )}
         </div>
+      )}
 
-        <div className="rounded-xl border border-slate-800 bg-slate-900/70 p-4 space-y-2 max-h-80 overflow-y-auto">
+      {invSubTab === "list" && (
+        <div className="rounded-xl border border-slate-800 bg-slate-900/70 p-4 space-y-2 max-h-[32rem] overflow-y-auto">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <h3 className="text-xs font-semibold text-slate-300">
               Inventory Valuation Register ({totalItemsCount ?? items.length} SKUs | {movements.length} Movements)
@@ -1250,7 +1311,7 @@ export function InventoryPanel({
               );
             })}
         </div>
-      </div>
+      )}
     </div>
   );
 }
@@ -1311,6 +1372,14 @@ export function PartiesAgingPanel({
   const [chargeInterest, setChargeInterest] = useState(false);
   const [loanPrincipal, setLoanPrincipal] = useState("0");
   const [nextDueDate, setNextDueDate] = useState("");
+  const [loanTenureMonths, setLoanTenureMonths] = useState("12");
+  const [loanSchedMethod, setLoanSchedMethod] = useState<LoanScheduleMethod>("REDUCING_EMI");
+  const [depFramework, setDepFramework] = useState<DepreciationFramework>("INCOME_TAX_ACT");
+  const [depBlockCode, setDepBlockCode] = useState("IT_PM_GEN");
+  const [depRatePct, setDepRatePct] = useState("15");
+  const [depUsefulLife, setDepUsefulLife] = useState("10");
+  const [depResidualPct, setDepResidualPct] = useState("5");
+  const [depPutToUseDate, setDepPutToUseDate] = useState(() => new Date().toISOString().slice(0, 10));
   const [busy, setBusy] = useState(false);
 
   function loadPartyForEdit(p: PartyProfile) {
@@ -1690,8 +1759,172 @@ export function PartiesAgingPanel({
                 checked={chargeInterest}
                 onChange={(e) => setChargeInterest(e.target.checked)}
               />
-              Charge / Accrue Auto-Interest on Overdue or Loan Due Date (Yes/No)
+              Charge / Accrue Auto-Interest on Overdue or Loan Due Date (Optional — paired default Interest Ledger auto-created)
             </label>
+
+            {/* Optional Loan Amortization & Interest Schedule Preview */}
+            {(partyType === "LOAN_LENDER" || partyType === "LOAN_BORROWER") && Number(loanPrincipal) > 0 && Number(interestRatePct) > 0 && (() => {
+              const sched = generateLoanSchedule({
+                principal: Number(loanPrincipal),
+                annualRatePct: Number(interestRatePct),
+                tenureMonths: Number(loanTenureMonths) || 12,
+                startDateIso: nextDueDate || new Date().toISOString().slice(0, 10),
+                method: loanSchedMethod,
+                tdsRatePct: Number(loanTdsRate) || 0,
+              });
+              return (
+                <div className="col-span-2 rounded-lg border border-amber-500/30 bg-slate-950/90 p-3 space-y-2">
+                  <div className="flex flex-wrap items-center justify-between gap-2 text-[11px]">
+                    <span className="font-bold text-amber-300">Auto Loan Schedule Preview (EMI ₹{sched.monthlyEmi.toLocaleString("en-IN")} • Total Int ₹{sched.totalInterest.toLocaleString("en-IN")})</span>
+                    <div className="flex gap-1.5">
+                      <select
+                        value={loanSchedMethod}
+                        onChange={(e) => setLoanSchedMethod(e.target.value as LoanScheduleMethod)}
+                        className="rounded border border-slate-700 bg-slate-900 px-1.5 py-0.5 text-[10px] text-white"
+                      >
+                        <option value="REDUCING_EMI">Reducing EMI</option>
+                        <option value="FLAT_SIMPLE">Flat Simple</option>
+                        <option value="COMPOUND_MONTHLY">Compound Monthly</option>
+                        <option value="COMPOUND_QUARTERLY">Compound Quarterly</option>
+                      </select>
+                      <input
+                        type="number"
+                        min={1}
+                        max={360}
+                        value={loanTenureMonths}
+                        onChange={(e) => setLoanTenureMonths(e.target.value)}
+                        title="Tenure (Months)"
+                        className="w-16 rounded border border-slate-700 bg-slate-900 px-1.5 py-0.5 text-[10px] font-mono text-white"
+                      />
+                    </div>
+                  </div>
+                  <div className="max-h-36 overflow-y-auto rounded border border-slate-800">
+                    <table className="w-full text-[10px] font-mono">
+                      <thead className="bg-slate-900 text-slate-400">
+                        <tr><th className="px-2 py-1 text-left">#</th><th className="px-2 py-1 text-left">Due</th><th className="px-2 py-1 text-right">Principal</th><th className="px-2 py-1 text-right">Interest</th><th className="px-2 py-1 text-right">TDS 194A</th><th className="px-2 py-1 text-right">Closing</th></tr>
+                      </thead>
+                      <tbody className="divide-y divide-slate-800/70">
+                        {sched.rows.slice(0, 12).map((r) => (
+                          <tr key={r.installmentNo}>
+                            <td className="px-2 py-0.5">{r.installmentNo}</td>
+                            <td className="px-2 py-0.5">{r.dueDate}</td>
+                            <td className="px-2 py-0.5 text-right">₹{r.principal.toLocaleString("en-IN")}</td>
+                            <td className="px-2 py-0.5 text-right text-amber-300">₹{r.interest.toLocaleString("en-IN")}</td>
+                            <td className="px-2 py-0.5 text-right text-rose-300">{r.tds194a > 0 ? `₹${r.tds194a.toLocaleString("en-IN")}` : "—"}</td>
+                            <td className="px-2 py-0.5 text-right">₹{r.closingBalance.toLocaleString("en-IN")}</td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                </div>
+              );
+            })()}
+
+            {/* Optional Fixed Asset Depreciation Configurator (Income Tax Act Blocks & Companies Act Schedule II) */}
+            {partyType === "FIXED_ASSET" && (() => {
+              const depRows = Number(loanPrincipal) > 0
+                ? computeFixedAssetDepreciationSchedule({
+                    framework: depFramework,
+                    cost: Number(loanPrincipal),
+                    putToUseDateIso: depPutToUseDate,
+                    blockCode: depBlockCode,
+                    annualRatePct: Number(depRatePct) > 0 ? Number(depRatePct) : undefined,
+                    usefulLifeYears: Number(depUsefulLife) || undefined,
+                    residualValuePct: Number(depResidualPct) || 5,
+                    years: 5,
+                  })
+                : [];
+              return (
+                <div className="col-span-2 rounded-lg border border-sky-500/40 bg-slate-950/90 p-3 space-y-2">
+                  <div className="text-[11px] font-bold text-sky-300">
+                    Fixed Asset Depreciation Setup (Optional — paired &quot;Depreciation — Asset&quot; Ledger auto-created)
+                  </div>
+                  <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+                    <select
+                      value={depFramework}
+                      onChange={(e) => setDepFramework(e.target.value as DepreciationFramework)}
+                      className="col-span-2 rounded border border-slate-700 bg-slate-900 px-2 py-1 text-[11px] text-white"
+                    >
+                      <option value="INCOME_TAX_ACT">Income Tax Act 1961 (Block WDV + 180d Rule)</option>
+                      <option value="COMPANIES_ACT_WDV">Companies Act 2013 Sch II (WDV)</option>
+                      <option value="COMPANIES_ACT_SLM">Companies Act 2013 Sch II (SLM)</option>
+                    </select>
+                    <input
+                      type="date"
+                      value={depPutToUseDate}
+                      onChange={(e) => setDepPutToUseDate(e.target.value)}
+                      title="Date Put to Use"
+                      className="rounded border border-slate-700 bg-slate-900 px-2 py-1 text-[11px] text-white font-mono"
+                    />
+                    <input
+                      type="number"
+                      step="0.1"
+                      value={depRatePct}
+                      onChange={(e) => setDepRatePct(e.target.value)}
+                      placeholder="Dep Rate %"
+                      className="rounded border border-slate-700 bg-slate-900 px-2 py-1 text-[11px] text-white font-mono"
+                    />
+                    {depFramework === "INCOME_TAX_ACT" ? (
+                      <select
+                        value={depBlockCode}
+                        onChange={(e) => {
+                          const code = e.target.value;
+                          setDepBlockCode(code);
+                          const blk = INCOME_TAX_ASSET_BLOCKS.find((b) => b.code === code);
+                          if (blk) setDepRatePct(String(blk.defaultRatePct));
+                        }}
+                        className="col-span-4 rounded border border-slate-700 bg-slate-900 px-2 py-1 text-[11px] text-white"
+                      >
+                        {INCOME_TAX_ASSET_BLOCKS.map((b) => (
+                          <option key={b.code} value={b.code}>
+                            {b.label} — {b.defaultRatePct}% WDV ({b.notes})
+                          </option>
+                        ))}
+                      </select>
+                    ) : (
+                      <>
+                        <input
+                          type="number"
+                          value={depUsefulLife}
+                          onChange={(e) => setDepUsefulLife(e.target.value)}
+                          placeholder="Useful Life (Yrs)"
+                          className="col-span-2 rounded border border-slate-700 bg-slate-900 px-2 py-1 text-[11px] text-white font-mono"
+                        />
+                        <input
+                          type="number"
+                          value={depResidualPct}
+                          onChange={(e) => setDepResidualPct(e.target.value)}
+                          placeholder="Residual %"
+                          className="col-span-2 rounded border border-slate-700 bg-slate-900 px-2 py-1 text-[11px] text-white font-mono"
+                        />
+                      </>
+                    )}
+                  </div>
+                  {depRows.length > 0 && (
+                    <div className="overflow-x-auto rounded border border-slate-800">
+                      <table className="w-full text-[10px] font-mono">
+                        <thead className="bg-slate-900 text-slate-400">
+                          <tr><th className="px-2 py-1 text-left">FY</th><th className="px-2 py-1 text-right">Opening</th><th className="px-2 py-1 text-right">Rate</th><th className="px-2 py-1 text-right">Depreciation</th><th className="px-2 py-1 text-right">Closing WDV</th><th className="px-2 py-1 text-left">Rule</th></tr>
+                        </thead>
+                        <tbody className="divide-y divide-slate-800/70">
+                          {depRows.map((r) => (
+                            <tr key={r.fyLabel}>
+                              <td className="px-2 py-0.5">{r.fyLabel}</td>
+                              <td className="px-2 py-0.5 text-right">₹{(r.openingWdv || r.additionFullYear + r.additionHalfYear).toLocaleString("en-IN")}</td>
+                              <td className="px-2 py-0.5 text-right">{r.effectiveRatePct}%</td>
+                              <td className="px-2 py-0.5 text-right text-sky-300">₹{r.depreciation.toLocaleString("en-IN")}</td>
+                              <td className="px-2 py-0.5 text-right font-bold">₹{r.closingWdv.toLocaleString("en-IN")}</td>
+                              <td className="px-2 py-0.5 text-slate-400 font-sans truncate max-w-[160px]">{r.ruleApplied}</td>
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    </div>
+                  )}
+                </div>
+              );
+            })()}
             <button
               type="submit"
               disabled={busy}
@@ -1831,7 +2064,13 @@ export function PartiesAgingPanel({
   );
 }
 
-export function ExceptionsPanel({ exceptions }: { exceptions: ExceptionsData | undefined }) {
+export function ExceptionsPanel({
+  exceptions,
+  onViewPartyLedger,
+}: {
+  exceptions: ExceptionsData | undefined;
+  onViewPartyLedger?: (partyName: string) => void;
+}) {
   const [filterMode, setFilterMode] = useState<"ALL" | "180D" | "INCOME_TAX" | "GST_LAW" | "LEDGERS_STOCK">("ALL");
   const [aiAuditLoading, setAiAuditLoading] = useState(false);
   const [aiAuditResult, setAiAuditResult] = useState<{
@@ -2081,8 +2320,74 @@ export function ExceptionsPanel({ exceptions }: { exceptions: ExceptionsData | u
         ))}
       </div>
 
-      {/* 180-Day Payment Tracker Table */}
+      {/* 180-Day Payment Tracker & Purchase-First FIFO Settlement */}
       {(filterMode === "ALL" || filterMode === "180D") && (
+        <div className="space-y-4">
+        {(exceptions?.partyFifoSummaries ?? []).length > 0 && (
+          <div className="rounded-xl border border-indigo-500/30 bg-slate-950/80 p-4 space-y-2">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <h4 className="text-xs font-bold text-indigo-300 uppercase tracking-wide">
+                Party-Wise Purchase-First FIFO Settlement &amp; Unpaid Bills ({(exceptions?.partyFifoSummaries ?? []).length})
+              </h4>
+              <span className="text-[11px] text-slate-400">
+                Sales / DN / Payment settle oldest Purchase bills first; Receipts adjust after
+              </span>
+            </div>
+            <div className="overflow-x-auto max-h-64 overflow-y-auto">
+              <table className="w-full text-left text-xs text-slate-200 border-collapse">
+                <thead className="sticky top-0 bg-slate-900 text-slate-400 border-b border-slate-700">
+                  <tr>
+                    <th className="py-2 pr-3">Party</th>
+                    <th className="py-2 pr-3 text-right">Purchase ₹</th>
+                    <th className="py-2 pr-3 text-right">Contra Sale ₹</th>
+                    <th className="py-2 pr-3 text-right">DN ₹</th>
+                    <th className="py-2 pr-3 text-right">Payment ₹</th>
+                    <th className="py-2 pr-3 text-right">Unpaid Purch ₹</th>
+                    <th className="py-2 pr-3 text-right">Unadj. Receipt ₹</th>
+                    <th className="py-2 pr-3 text-right">Oldest Age</th>
+                    <th className="py-2 text-right">Ledger</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-800 font-mono">
+                  {(exceptions?.partyFifoSummaries ?? []).map((pf) => (
+                    <tr key={pf.partyName} className="hover:bg-slate-900/60">
+                      <td className="py-2 pr-3 font-sans font-semibold text-white">
+                        {pf.partyName}
+                        {pf.breachedOver180Count > 0 && (
+                          <span className="ml-1.5 rounded bg-rose-500/20 border border-rose-500/40 px-1.5 py-0.5 text-[9px] text-rose-300">
+                            {pf.breachedOver180Count} &gt;180d
+                          </span>
+                        )}
+                      </td>
+                      <td className="py-2 pr-3 text-right">₹{pf.totalPurchaseAmount.toLocaleString("en-IN")}</td>
+                      <td className="py-2 pr-3 text-right text-sky-300">{pf.settledByContraSale > 0 ? `₹${pf.settledByContraSale.toLocaleString("en-IN")}` : "—"}</td>
+                      <td className="py-2 pr-3 text-right text-indigo-300">{pf.settledByDebitNote > 0 ? `₹${pf.settledByDebitNote.toLocaleString("en-IN")}` : "—"}</td>
+                      <td className="py-2 pr-3 text-right text-emerald-300">{pf.settledByPayment > 0 ? `₹${pf.settledByPayment.toLocaleString("en-IN")}` : "—"}</td>
+                      <td className={`py-2 pr-3 text-right font-bold ${pf.unpaidPurchaseAmount > 0 ? "text-rose-300" : "text-emerald-400"}`}>
+                        ₹{pf.unpaidPurchaseAmount.toLocaleString("en-IN")}
+                      </td>
+                      <td className="py-2 pr-3 text-right text-amber-300">
+                        {pf.unadjustedReceiptAmount > 0 ? `₹${pf.unadjustedReceiptAmount.toLocaleString("en-IN")}` : "—"}
+                      </td>
+                      <td className="py-2 pr-3 text-right text-slate-300">{pf.oldestUnpaidDays}d</td>
+                      <td className="py-2 text-right font-sans">
+                        {onViewPartyLedger && (
+                          <button
+                            type="button"
+                            onClick={() => onViewPartyLedger(pf.partyName)}
+                            className="rounded border border-indigo-400/50 bg-indigo-500/20 px-2 py-0.5 text-[10px] font-semibold text-indigo-200 hover:bg-indigo-500/30"
+                          >
+                            View Ledger →
+                          </button>
+                        )}
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          </div>
+        )}
         <div className="rounded-xl border border-rose-500/30 bg-slate-950/80 p-4 space-y-2">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <h4 className="text-xs font-bold text-rose-300 uppercase tracking-wide">
@@ -2134,6 +2439,7 @@ export function ExceptionsPanel({ exceptions }: { exceptions: ExceptionsData | u
               </table>
             </div>
           )}
+        </div>
         </div>
       )}
 

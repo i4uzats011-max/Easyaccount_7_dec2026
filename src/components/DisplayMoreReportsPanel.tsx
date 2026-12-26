@@ -99,6 +99,10 @@ export function DisplayMoreReportsPanel({
   entities,
   selectedEntityId,
   initialReportId,
+  periodFrom,
+  periodTo,
+  onChangePeriod,
+  embeddedInMainTree = false,
   onNavigateTab,
   onOpenInStudio,
 }: {
@@ -106,14 +110,33 @@ export function DisplayMoreReportsPanel({
   entities: Entity[];
   selectedEntityId?: string;
   initialReportId?: string;
+  periodFrom?: string;
+  periodTo?: string;
+  onChangePeriod?: (from: string, to: string) => void;
+  embeddedInMainTree?: boolean;
   onNavigateTab?: (tab: "master_ledger" | "bank" | "gst" | "statutory" | "entities") => void;
   onOpenInStudio?: (voucherId: string) => void;
 }) {
   const [activeId, setActiveId] = useState<string>(initialReportId || "trial_balance");
   const [apiModeOverride, setApiModeOverride] = useState<string | null>(null);
   const [voucherTypeOverride, setVoucherTypeOverride] = useState<string | null>(null);
-  const [fromDate, setFromDate] = useState("2026-04-01");
-  const [toDate, setToDate] = useState("2027-03-31");
+  const [localFromDate, setLocalFromDate] = useState("2026-04-01");
+  const [localToDate, setLocalToDate] = useState("2027-03-31");
+  const fromDate = periodFrom ?? localFromDate;
+  const toDate = periodTo ?? localToDate;
+  const setFromDate = (next: string) => {
+    setLocalFromDate(next);
+    onChangePeriod?.(next, toDate);
+  };
+  const setToDate = (next: string) => {
+    setLocalToDate(next);
+    onChangePeriod?.(fromDate, next);
+  };
+  const applyPeriodRange = (nextFrom: string, nextTo: string) => {
+    setLocalFromDate(nextFrom);
+    setLocalToDate(nextTo);
+    onChangePeriod?.(nextFrom, nextTo);
+  };
   const [search, setSearch] = useState("");
   const [entityScopeIds, setEntityScopeIds] = useState<string[]>(
     selectedEntityId && selectedEntityId !== "ALL" ? [selectedEntityId] : []
@@ -348,44 +371,49 @@ export function DisplayMoreReportsPanel({
         <div className="flex items-center gap-2.5">
           <FileBarChart2 className="h-5 w-5 text-indigo-300" />
           <div>
-            <h2 className="text-sm font-bold leading-tight">Display More Reports — {activeEntry.label}</h2>
+            <h2 className="text-sm font-bold leading-tight">{activeEntry.label}</h2>
             <div className="text-[10px] text-slate-300 font-mono">
-              Period: {fromDate} → {toDate} • Scope: {entityScopeIds.length === 0 ? `All ${entities.length} Company(ies)` : `${entityScopeIds.length} Selected`}
+              {activeEntry.subGroup} • Period: {fromDate} → {toDate} • Scope: {entityScopeIds.length === 0 ? `All ${entities.length} Company(ies)` : `${entityScopeIds.length} Selected`}
             </div>
           </div>
         </div>
         <div className="flex flex-wrap items-center gap-1.5">
-          <div className="flex items-center gap-1 rounded-lg bg-slate-800 px-2 py-1">
-            <Calendar className="h-3 w-3 text-slate-300" />
-            <input type="date" value={fromDate} onChange={(e) => setFromDate(e.target.value)} className="bg-transparent text-[11px] font-mono text-white outline-none" />
+          <div className="flex items-center gap-1 rounded-lg bg-slate-800 px-2 py-1 border border-slate-700">
+            <Calendar className="h-3 w-3 text-indigo-300" />
+            <input type="date" value={fromDate} onChange={(e) => setFromDate(e.target.value)} className="bg-transparent text-[11px] font-mono text-white outline-none" title="From Date" />
             <span className="text-slate-400">–</span>
-            <input type="date" value={toDate} onChange={(e) => setToDate(e.target.value)} className="bg-transparent text-[11px] font-mono text-white outline-none" />
+            <input type="date" value={toDate} onChange={(e) => setToDate(e.target.value)} className="bg-transparent text-[11px] font-mono text-white outline-none" title="To Date" />
           </div>
           <button
             type="button"
             onClick={() => setShowCompanyPicker((v) => !v)}
             className="inline-flex items-center gap-1 rounded-lg bg-slate-800 hover:bg-slate-700 px-2.5 py-1.5 font-semibold"
           >
-            <Building2 className="h-3.5 w-3.5" /> F3: Company
+            <Building2 className="h-3.5 w-3.5" /> Company
           </button>
-          <button
-            type="button"
-            onClick={() => setShowLawDrawer(true)}
-            className="inline-flex items-center gap-1 rounded-lg bg-emerald-700 hover:bg-emerald-600 px-2.5 py-1.5 font-semibold"
-          >
-            <Scale className="h-3.5 w-3.5" /> Laws &amp; Forms
-          </button>
-          <button
-            type="button"
-            onClick={() => setShowExchangeModal(true)}
-            className="inline-flex items-center gap-1 rounded-lg bg-[#4c3cce] hover:bg-[#3f31b8] px-2.5 py-1.5 font-semibold"
-          >
-            <ShieldCheck className="h-3.5 w-3.5" /> Z: Exchange
-          </button>
+          {(isStatutory || activeEntry.category === "AUDIT") && (
+            <>
+              <button
+                type="button"
+                onClick={() => setShowLawDrawer(true)}
+                className="inline-flex items-center gap-1 rounded-lg bg-emerald-700 hover:bg-emerald-600 px-2.5 py-1.5 font-semibold"
+              >
+                <Scale className="h-3.5 w-3.5" /> Laws
+              </button>
+              <button
+                type="button"
+                onClick={() => setShowExchangeModal(true)}
+                className="inline-flex items-center gap-1 rounded-lg bg-[#4c3cce] hover:bg-[#3f31b8] px-2.5 py-1.5 font-semibold"
+              >
+                <ShieldCheck className="h-3.5 w-3.5" /> GST Exchange
+              </button>
+            </>
+          )}
           <button
             type="button"
             onClick={() => setRefreshTick((n) => n + 1)}
             className="inline-flex items-center gap-1 rounded-lg bg-slate-800 hover:bg-slate-700 px-2.5 py-1.5"
+            title="Refresh Report"
           >
             <RefreshCw className={`h-3.5 w-3.5 ${loading ? "animate-spin" : ""}`} />
           </button>
@@ -422,30 +450,48 @@ export function DisplayMoreReportsPanel({
         </div>
       )}
 
-      {/* Mandatory Date-Wise Quick Selector Bar (for Reports & Date-Wise GST Reconciliation) */}
+      {/* Dynamic Period Quick Selector Bar */}
       <div className="px-4 py-1.5 bg-slate-50 border-b border-slate-200 flex flex-wrap items-center gap-1.5 text-[10px]">
-        <span className="font-bold text-slate-600 mr-1">Date-Wise Period:</span>
-        {[
-          { label: "Today", fn: () => { const d = new Date().toISOString().slice(0, 10); setFromDate(d); setToDate(d); } },
-          { label: "Dec 2026", fn: () => { setFromDate("2026-12-01"); setToDate("2026-12-31"); } },
-          { label: "Nov 2026", fn: () => { setFromDate("2026-11-01"); setToDate("2026-11-30"); } },
-          { label: "Q1 (Apr–Jun)", fn: () => { setFromDate("2026-04-01"); setToDate("2026-06-30"); } },
-          { label: "Q2 (Jul–Sep)", fn: () => { setFromDate("2026-07-01"); setToDate("2026-09-30"); } },
-          { label: "Q3 (Oct–Dec)", fn: () => { setFromDate("2026-10-01"); setToDate("2026-12-31"); } },
-          { label: "Q4 (Jan–Mar)", fn: () => { setFromDate("2027-01-01"); setToDate("2027-03-31"); } },
-          { label: "FY 2026-27", fn: () => { setFromDate("2026-04-01"); setToDate("2027-03-31"); } },
-          { label: "FY 2025-26", fn: () => { setFromDate("2025-04-01"); setToDate("2026-03-31"); } },
-          { label: "All Years", fn: () => { setFromDate("2017-07-01"); setToDate("2028-03-31"); } },
-        ].map((p) => (
-          <button
-            key={p.label}
-            type="button"
-            onClick={p.fn}
-            className="rounded border border-slate-300 bg-white hover:bg-indigo-50 hover:border-indigo-300 px-2 py-0.5 font-semibold text-slate-700"
-          >
-            {p.label}
-          </button>
-        ))}
+        <span className="font-bold text-slate-600 mr-1">Period:</span>
+        {(() => {
+          const now = new Date();
+          const yr = now.getFullYear();
+          const mo = now.getMonth() + 1;
+          const fyStart = mo >= 4 ? yr : yr - 1;
+          const pad = (n: number) => String(n).padStart(2, "0");
+          const lastDay = (y: number, m: number) => pad(new Date(y, m, 0).getDate());
+          const prevMoY = mo === 1 ? yr - 1 : yr;
+          const prevMo = mo === 1 ? 12 : mo - 1;
+          const presets = [
+            { label: "Today", f: `${yr}-${pad(mo)}-${pad(now.getDate())}`, t: `${yr}-${pad(mo)}-${pad(now.getDate())}` },
+            { label: "This Month", f: `${yr}-${pad(mo)}-01`, t: `${yr}-${pad(mo)}-${lastDay(yr, mo)}` },
+            { label: "Last Month", f: `${prevMoY}-${pad(prevMo)}-01`, t: `${prevMoY}-${pad(prevMo)}-${lastDay(prevMoY, prevMo)}` },
+            { label: "Q1 (Apr–Jun)", f: `${fyStart}-04-01`, t: `${fyStart}-06-30` },
+            { label: "Q2 (Jul–Sep)", f: `${fyStart}-07-01`, t: `${fyStart}-09-30` },
+            { label: "Q3 (Oct–Dec)", f: `${fyStart}-10-01`, t: `${fyStart}-12-31` },
+            { label: "Q4 (Jan–Mar)", f: `${fyStart + 1}-01-01`, t: `${fyStart + 1}-03-31` },
+            { label: `FY ${fyStart}-${String(fyStart + 1).slice(-2)}`, f: `${fyStart}-04-01`, t: `${fyStart + 1}-03-31` },
+            { label: `FY ${fyStart - 1}-${String(fyStart).slice(-2)}`, f: `${fyStart - 1}-04-01`, t: `${fyStart}-03-31` },
+            { label: "All Years", f: "2017-07-01", t: `${fyStart + 2}-03-31` },
+          ];
+          return presets.map((p) => {
+            const activePreset = fromDate === p.f && toDate === p.t;
+            return (
+              <button
+                key={p.label}
+                type="button"
+                onClick={() => applyPeriodRange(p.f, p.t)}
+                className={`rounded border px-2 py-0.5 font-semibold transition ${
+                  activePreset
+                    ? "bg-[#4c3cce] text-white border-[#4c3cce]"
+                    : "border-slate-300 bg-white hover:bg-indigo-50 hover:border-indigo-300 text-slate-700"
+                }`}
+              >
+                {p.label}
+              </button>
+            );
+          });
+        })()}
       </div>
 
       {statusMsg && (
@@ -460,9 +506,10 @@ export function DisplayMoreReportsPanel({
         </div>
       )}
 
-      {/* 3-Column Enterprise Workspace: Left Navigation | Main Report Grid | Right Contextual Options Rail */}
-      <div className="grid grid-cols-1 lg:grid-cols-[205px_minmax(0,1fr)] xl:grid-cols-[205px_minmax(0,1fr)_165px] min-h-[580px] w-full max-w-full min-w-0">
-        {/* Left Collapsible Hierarchical Report Tree (Category -> Sub-Group -> Report) */}
+      {/* Clean Full-Width Report Stage (No awkward permanent right rail; no duplicate sidebar when embedded in main tree) */}
+      <div className={embeddedInMainTree ? "w-full max-w-full min-w-0 min-h-[540px]" : "grid grid-cols-1 lg:grid-cols-[215px_minmax(0,1fr)] min-h-[580px] w-full max-w-full min-w-0"}>
+        {/* Optional Inner Collapsible Report Tree (hidden when embedded in main navigation tree) */}
+        {!embeddedInMainTree && (
         <aside className="min-w-0 border-r border-slate-200 bg-slate-50/80 p-2 space-y-2 overflow-y-auto max-h-[780px]">
           <div className="space-y-1.5 pb-1.5 border-b border-slate-200">
             <input
@@ -616,17 +663,121 @@ export function DisplayMoreReportsPanel({
             );
           })}
         </aside>
+        )}
 
         {/* Main Report Stage */}
         <main className="min-w-0 max-w-full p-3 sm:p-4 space-y-3 overflow-x-auto">
-          <div className="flex flex-wrap items-center gap-1 text-[10px] font-semibold text-slate-500 bg-slate-50 border border-slate-200 rounded-lg px-2.5 py-1">
-            <span>Display More Reports</span>
-            <ChevronRight className="h-3 w-3" />
-            <span className="text-slate-700">{categories.find((c) => c.key === activeEntry.category)?.label}</span>
-            <ChevronRight className="h-3 w-3" />
-            <span className="text-slate-700">{activeEntry.subGroup}</span>
-            <ChevronRight className="h-3 w-3" />
-            <span className="text-[#4c3cce] font-bold">{activeEntry.label}</span>
+          {/* Unified Breadcrumb + Strictly Relevant Contextual Controls Toolbar */}
+          <div className="flex flex-wrap items-center justify-between gap-2 bg-slate-50 border border-slate-200 rounded-xl px-3 py-2 text-[11px]">
+            <div className="flex flex-wrap items-center gap-1 font-semibold text-slate-500">
+              <span className="text-slate-700">{categories.find((c) => c.key === activeEntry.category)?.label}</span>
+              <ChevronRight className="h-3 w-3" />
+              <span className="text-slate-700">{activeEntry.subGroup}</span>
+              <ChevronRight className="h-3 w-3" />
+              <span className="text-[#4c3cce] font-bold">{activeEntry.label}</span>
+            </div>
+            <div className="flex flex-wrap items-center gap-1.5">
+              {(activeEntry.id === "trial_balance" || activeEntry.id === "account_books") && (
+                <>
+                  <button
+                    type="button"
+                    onClick={() => setLedgerWise((v) => !v)}
+                    className={`rounded-md border px-2 py-1 font-semibold ${ledgerWise ? "bg-indigo-100 border-indigo-300 text-[#4c3cce]" : "bg-white border-slate-200 text-slate-700"}`}
+                  >
+                    {ledgerWise ? "Group-wise" : "Ledger-wise"}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setShowMonthly((v) => !v)}
+                    className={`rounded-md border px-2 py-1 font-semibold ${showMonthly ? "bg-indigo-100 border-indigo-300 text-[#4c3cce]" : "bg-white border-slate-200 text-slate-700"}`}
+                  >
+                    Monthly Dr/Cr
+                  </button>
+                </>
+              )}
+              {(activeEntry.id === "day_book" || activeEntry.id.startsWith("reg_")) && (
+                <>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setColumnarEnabled((v) => !v);
+                      if (activeEntry.id.startsWith("reg_") && apiModeOverride !== "register_columnar") {
+                        setApiModeOverride("register_columnar");
+                      }
+                    }}
+                    className={`rounded-md border px-2 py-1 font-semibold ${columnarEnabled ? "bg-indigo-100 border-indigo-300 text-[#4c3cce]" : "bg-white border-slate-200 text-slate-700"}`}
+                  >
+                    Columnar
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setColumnarConfig((c) => ({ ...c, showProfit: !c.showProfit }))}
+                    className={`rounded-md border px-2 py-1 font-semibold ${columnarConfig.showProfit ? "bg-indigo-100 border-indigo-300 text-[#4c3cce]" : "bg-white border-slate-200 text-slate-700"}`}
+                  >
+                    Profit
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setIncludeOptional((v) => !v)}
+                    className={`rounded-md border px-2 py-1 font-semibold ${includeOptional ? "bg-amber-100 border-amber-300 text-amber-900" : "bg-white border-slate-200 text-slate-700"}`}
+                  >
+                    {includeOptional ? "Incl. Optional" : "Posted Only"}
+                  </button>
+                </>
+              )}
+              {activeEntry.category === "INVENTORY" && (
+                <>
+                  <button
+                    type="button"
+                    onClick={() => setHideValue((v) => !v)}
+                    className={`rounded-md border px-2 py-1 font-semibold ${hideValue ? "bg-amber-100 border-amber-300 text-amber-900" : "bg-white border-slate-200 text-slate-700"}`}
+                  >
+                    {hideValue ? "Show Value" : "Hide Value"}
+                  </button>
+                  <select
+                    value={valuationMethod}
+                    onChange={(e) => setValuationMethod(e.target.value)}
+                    className="rounded-md border border-slate-200 bg-white px-2 py-1 font-semibold text-slate-700"
+                    title="Stock Valuation Method"
+                  >
+                    <option value="AVG_COST">Avg Cost</option>
+                    <option value="LAST_PURCHASE">Last Purchase</option>
+                    <option value="STANDARD_COST">Standard Cost</option>
+                  </select>
+                </>
+              )}
+              {hiddenKeys.size > 0 && (
+                <button
+                  type="button"
+                  onClick={() => setHiddenKeys(new Set())}
+                  className="rounded-md border border-slate-300 bg-white px-2 py-1 font-semibold text-slate-700 inline-flex items-center gap-1"
+                >
+                  <RotateCcw className="h-3 w-3" /> Restore ({hiddenKeys.size})
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={handleExportCsv}
+                className="rounded-md border border-emerald-200 bg-emerald-50 text-emerald-800 px-2 py-1 font-semibold inline-flex items-center gap-1 hover:bg-emerald-100"
+              >
+                <Download className="h-3 w-3" /> Excel CSV
+              </button>
+              <button
+                type="button"
+                onClick={() => handleExportTallyXml(true)}
+                className="rounded-md border border-indigo-200 bg-indigo-50 text-[#4c3cce] px-2 py-1 font-semibold inline-flex items-center gap-1 hover:bg-indigo-100"
+              >
+                <Download className="h-3 w-3" /> Tally XML
+              </button>
+              <button
+                type="button"
+                onClick={() => setShowF12Config(true)}
+                className="rounded-md border border-slate-300 bg-white text-slate-700 px-2 py-1 font-semibold inline-flex items-center gap-1 hover:bg-slate-100"
+                title="Configure columns, save view & export JSON"
+              >
+                <Sliders className="h-3 w-3" /> Configure
+              </button>
+            </div>
           </div>
           <div className="flex flex-wrap items-center gap-2 text-xs">
             <div className="relative flex-1 min-w-[200px]">
@@ -740,73 +891,6 @@ export function DisplayMoreReportsPanel({
             />
           )}
         </main>
-
-        {/* Right Contextual Options Rail (F2–F12 / Basis / View / Filter / Columns / Restore / Export) */}
-        <aside className="min-w-0 lg:col-span-2 xl:col-span-1 border-t xl:border-t-0 xl:border-l border-slate-200 bg-slate-50/70 p-2.5 pb-16 flex flex-wrap xl:flex-col gap-1.5 items-start xl:items-stretch text-[11px]">
-          <div className="text-[10px] font-bold uppercase tracking-wider text-slate-500 px-1 flex items-center gap-1">
-            <Sliders className="h-3 w-3" /> Report Options
-          </div>
-          <button type="button" onClick={() => setLedgerWise((v) => !v)} className={`w-full text-left px-2.5 py-1.5 rounded border font-semibold ${ledgerWise ? "bg-indigo-100 border-indigo-300 text-[#4c3cce]" : "bg-white border-slate-200"}`}>
-            F5: {ledgerWise ? "Group-wise" : "Ledger-wise"}
-          </button>
-          <button type="button" onClick={() => setShowMonthly((v) => !v)} className={`w-full text-left px-2.5 py-1.5 rounded border font-semibold ${showMonthly ? "bg-indigo-100 border-indigo-300 text-[#4c3cce]" : "bg-white border-slate-200"}`}>
-            F6: Monthly Detail
-          </button>
-          <button type="button" onClick={() => setColumnarConfig((c) => ({ ...c, showProfit: !c.showProfit }))} className={`w-full text-left px-2.5 py-1.5 rounded border font-semibold ${columnarConfig.showProfit ? "bg-indigo-100 border-indigo-300 text-[#4c3cce]" : "bg-white border-slate-200"}`}>
-            F7: Show Profit
-          </button>
-          <button
-            type="button"
-            onClick={() => {
-              setColumnarEnabled((v) => !v);
-              if (activeEntry.id.startsWith("reg_") && apiModeOverride !== "register_columnar") {
-                setApiModeOverride("register_columnar");
-              }
-            }}
-            className={`w-full text-left px-2.5 py-1.5 rounded border font-semibold ${columnarEnabled ? "bg-indigo-100 border-indigo-300 text-[#4c3cce]" : "bg-white border-slate-200"}`}
-          >
-            F8: Columnar Config
-          </button>
-          <button type="button" onClick={() => setHideValue((v) => !v)} className={`w-full text-left px-2.5 py-1.5 rounded border font-semibold ${hideValue ? "bg-amber-100 border-amber-300 text-amber-900" : "bg-white border-slate-200"}`}>
-            V: {hideValue ? "Show Value" : "Hide Value"}
-          </button>
-          <label className="block pt-1 space-y-1">
-            <span className="text-[10px] font-bold text-slate-500 px-1">Valuation (F8)</span>
-            <select value={valuationMethod} onChange={(e) => setValuationMethod(e.target.value)} className="w-full rounded border border-slate-200 bg-white px-2 py-1 text-[11px]">
-              <option value="AVG_COST">Avg. Cost (औसत)</option>
-              <option value="LAST_PURCHASE">Last Purchase Cost</option>
-              <option value="STANDARD_COST">Standard Cost</option>
-            </select>
-          </label>
-          <button type="button" onClick={() => setIncludeOptional((v) => !v)} className={`w-full text-left px-2.5 py-1.5 rounded border font-semibold ${includeOptional ? "bg-amber-100 border-amber-300 text-amber-900" : "bg-white border-slate-200"}`}>
-            B: {includeOptional ? "Incl. Optional" : "Posted Only"}
-          </button>
-          <button type="button" onClick={() => selectReport(REPORT_MENU.find((m) => m.id === "exceptions")!)} className="w-full text-left px-2.5 py-1.5 rounded border border-slate-200 bg-white hover:bg-rose-50 font-semibold text-rose-700">
-            J: Exception Reports
-          </button>
-          <button type="button" onClick={handleSaveView} className="w-full text-left px-2.5 py-1.5 rounded border border-slate-200 bg-white hover:bg-indigo-50 font-semibold flex items-center gap-1">
-            <Save className="h-3 w-3" /> L: Save View
-          </button>
-          <button type="button" onClick={() => setHiddenKeys(new Set())} className="w-full text-left px-2.5 py-1.5 rounded border border-slate-200 bg-white hover:bg-slate-100 font-semibold flex items-center gap-1">
-            <RotateCcw className="h-3 w-3" /> U: Restore Lines ({hiddenKeys.size})
-          </button>
-          <button type="button" onClick={handleExportCsv} className="w-full text-left px-2.5 py-1.5 rounded border border-emerald-200 bg-emerald-50 text-emerald-800 font-semibold flex items-center gap-1">
-            <Download className="h-3 w-3" /> Export Excel (CSV)
-          </button>
-          <button type="button" onClick={() => handleExportTallyXml(true)} className="w-full text-left px-2.5 py-1.5 rounded border border-indigo-300 bg-indigo-50 text-[#4c3cce] font-semibold flex items-center gap-1">
-            <Download className="h-3 w-3" /> Export Tally XML
-          </button>
-          <button type="button" onClick={handleExportJson} className="w-full text-left px-2.5 py-1.5 rounded border border-slate-200 bg-white text-slate-700 font-semibold flex items-center gap-1">
-            <Download className="h-3 w-3" /> Export JSON
-          </button>
-          <button
-            type="button"
-            onClick={() => setShowF12Config(true)}
-            className="w-full text-left px-2.5 py-1.5 rounded border border-slate-700 bg-[#1c1f2e] text-white font-semibold flex items-center gap-1"
-          >
-            <Sliders className="h-3 w-3" /> F12: Configure
-          </button>
-        </aside>
       </div>
 
       {showF12Config && (
@@ -840,7 +924,15 @@ export function DisplayMoreReportsPanel({
               <div className="rounded-lg bg-slate-50 border border-slate-200 p-2.5 text-[10px] text-slate-600">
                 <strong>Voucher Entry Defaults:</strong> Date, Party, Live Current Balance, Item/HSN/GST%/LPC/Qty/Rate/Amount &amp; Narration are <strong>ON by default</strong>. Reference No., Due Date, Dispatch/Ship-To GSTIN, BCD/SWS/IGST Calculator &amp; Standard Rates are <strong>OFF/collapsible by default</strong>.
               </div>
-              <div className="flex justify-end pt-1">
+              <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+                <div className="flex items-center gap-1.5">
+                  <button type="button" onClick={handleSaveView} className="rounded-lg border border-slate-300 bg-white px-2.5 py-1 font-semibold text-slate-700 inline-flex items-center gap-1 hover:bg-slate-50">
+                    <Save className="h-3 w-3" /> Save View
+                  </button>
+                  <button type="button" onClick={handleExportJson} className="rounded-lg border border-slate-300 bg-white px-2.5 py-1 font-semibold text-slate-700 inline-flex items-center gap-1 hover:bg-slate-50">
+                    <Download className="h-3 w-3" /> Export JSON
+                  </button>
+                </div>
                 <button type="button" onClick={() => setShowF12Config(false)} className="rounded-lg bg-[#4c3cce] text-white px-4 py-1.5 font-semibold">
                   Apply &amp; Close
                 </button>

@@ -68,9 +68,16 @@ import { matchEntityByDocument } from "@/lib/entity-matcher";
 import {
   filterTaxLedgersForMode,
   getDutyEligibleLedgers,
+  groupTaxSlabsForAutoRouting,
   parseTaxRateFromLedgerName,
   pickBestTaxLedgerId,
 } from "@/lib/tax-ledger-selector";
+import {
+  ORDER_PIPELINE_SPECS,
+  getUpstreamCandidates,
+  isOrderPipelineEnabled,
+  type OrderPipelineStage,
+} from "@/lib/order-workflow";
 import { buildStudioTallyXml, type StudioTallyXmlLedgerLeg } from "@/lib/tally-studio-xml";
 import { serializeImportArchive, type ImportArchiveDocument } from "@/lib/import-archive";
 import { useAppDispatch } from "@/store";
@@ -85,8 +92,13 @@ import {
 import { GstSmartInput } from "./GstSmartInput";
 import { GstSmartPasteBox } from "./GstSmartPasteBox";
 import { GstJournalPaymentConfigModal } from "./GstJournalPaymentConfigModal";
+import { getGstStateName } from "@/lib/gstin-utils";
 import {
+  applyPartyToGstConfig,
   createDefaultGstConfig,
+  isGstinApplicableForRegType,
+  matchPartyLedgerAccountId,
+  normalizePartyRegType,
   type GstComputedEntry,
   type GstEntryConfig,
 } from "@/lib/gst-journal-payment";
@@ -120,7 +132,7 @@ interface VoucherSeries {
   prefix: string;
   separator?: "/" | "-" | "";
   startNumber?: number;
-  docType: "TAX_INVOICE" | "BILL_OF_SUPPLY" | "DELIVERY_CHALLAN" | "SELF_INVOICE";
+  docType: "TAX_INVOICE" | "BILL_OF_SUPPLY" | "DELIVERY_CHALLAN" | "SELF_INVOICE" | "PROFORMA_INVOICE" | "SALES_ORDER" | "PURCHASE_ORDER" | "PURCHASE_REQUIREMENT";
   isDefault?: boolean;
 }
 
@@ -241,6 +253,7 @@ const DEFAULT_SALES_SERIES: VoucherSeries[] = [
   { id: "tax_inv", voucherType: "SALES", name: "Sales Invoice", prefix: "INV", separator: "-", startNumber: 1, docType: "TAX_INVOICE", isDefault: true },
   { id: "retail_cash", voucherType: "SALES", name: "Retail Cash Memo", prefix: "RET", separator: "-", startNumber: 1, docType: "TAX_INVOICE" },
   { id: "export_sez", voucherType: "SALES", name: "Export / Zero-Rated", prefix: "EXP", separator: "-", startNumber: 1, docType: "BILL_OF_SUPPLY" },
+  { id: "proforma_inv", voucherType: "SALES", name: "Proforma Invoice / Estimate", prefix: "PI", separator: "-", startNumber: 1, docType: "PROFORMA_INVOICE" },
   { id: "delivery_chl", voucherType: "SALES", name: "Delivery Challan", prefix: "CHL", separator: "-", startNumber: 1, docType: "DELIVERY_CHALLAN" },
   { id: "self_rcm", voucherType: "SALES", name: "RCM Self-Invoice", prefix: "RCM", separator: "-", startNumber: 1, docType: "SELF_INVOICE" },
 ];
@@ -690,6 +703,7 @@ interface SalesInvoiceStudioProps {
   onStepBack?: () => void;
   onOpenVoucherById?: (voucherId: string) => void;
   onViewLedger?: (accountId: string, name: string) => void;
+  onViewPartyLedger?: (partyName: string, accountId?: string) => void;
   pendingContainerBundle?: {
     token: number;
     draft: ContainerBundleDraft;
@@ -725,6 +739,7 @@ export function SalesInvoiceStudio({
   onStepBack,
   onOpenVoucherById,
   onViewLedger,
+  onViewPartyLedger,
   pendingContainerBundle = null,
   onConsumePendingBundle,
   onReloadWorkspace,
@@ -955,8 +970,20 @@ export function SalesInvoiceStudio({
     queueMicrotask(() => setConfiguredSeries(merged));
   }, [currentEntity?.id, features.voucherSeries, seriesStorageKey]);
 
+  const orderPipelineOn = isOrderPipelineEnabled(features);
   const seriesOptions = useMemo(() => {
-    const base = isSales ? DEFAULT_SALES_SERIES : DEFAULT_PURCHASE_SERIES;
+    const pipelineSalesExtras: VoucherSeries[] = orderPipelineOn
+      ? [{ id: "sales_ord", voucherType: "SALES", name: "Sales Order (SO — Optional)", prefix: "SO", separator: "-", startNumber: 1, docType: "SALES_ORDER" }]
+      : [];
+    const pipelinePurchaseExtras: VoucherSeries[] = orderPipelineOn
+      ? [
+          { id: "pur_req", voucherType: "PURCHASE", name: "Purchase Requirement (PR — Optional)", prefix: "PR", separator: "-", startNumber: 1, docType: "PURCHASE_REQUIREMENT" },
+          { id: "pur_ord", voucherType: "PURCHASE", name: "Purchase Order (PO — Optional)", prefix: "PO", separator: "-", startNumber: 1, docType: "PURCHASE_ORDER" },
+        ]
+      : [];
+    const base = isSales
+      ? [...DEFAULT_SALES_SERIES, ...pipelineSalesExtras]
+      : [...DEFAULT_PURCHASE_SERIES, ...pipelinePurchaseExtras];
     const modeKey = isSales ? "SALES" : "PURCHASE";
     const overrides = new Map(
       configuredSeries
@@ -968,7 +995,7 @@ export function SalesInvoiceStudio({
       (c) => (!c.voucherType || c.voucherType === modeKey) && !base.some((b) => b.id === c.id)
     );
     return [...mergedBuiltIns, ...extras];
-  }, [isSales, configuredSeries]);
+  }, [isSales, configuredSeries, orderPipelineOn]);
 
   const defaultSeriesIdForMode = useMemo(() => {
     const explicitDef = seriesOptions.find((s) => s.isDefault);
@@ -980,6 +1007,85 @@ export function SalesInvoiceStudio({
     () => seriesOptions.find((s) => s.id === selectedSeriesId) ?? seriesOptions.find((s) => s.isDefault) ?? seriesOptions[0],
     [seriesOptions, selectedSeriesId]
   );
+
+  const currentOrderStage: OrderPipelineStage = useMemo(() => {
+    if (isSales) {
+      if (activeSeries?.docType === "PROFORMA_INVOICE" || activeSeries?.id === "proforma_inv") return "PROFORMA_INVOICE";
+      if (activeSeries?.docType === "SALES_ORDER" || activeSeries?.id === "sales_ord") return "SALES_ORDER";
+      return "SALES_INVOICE";
+    }
+    if (activeSeries?.docType === "PURCHASE_REQUIREMENT" || activeSeries?.id === "pur_req") return "PURCHASE_REQUIREMENT";
+    if (activeSeries?.docType === "PURCHASE_ORDER" || activeSeries?.id === "pur_ord") return "PURCHASE_ORDER";
+    return "PURCHASE_BILL";
+  }, [isSales, activeSeries]);
+
+  const upstreamOrderCandidates = useMemo(
+    () =>
+      orderPipelineOn
+        ? getUpstreamCandidates(allVouchers, currentOrderStage, currentEntity?.id)
+        : [],
+    [orderPipelineOn, allVouchers, currentOrderStage, currentEntity?.id]
+  );
+  const [selectedUpstreamOrderId, setSelectedUpstreamOrderId] = useState("");
+
+  async function handleApplyUpstreamOrder(voucherId: string) {
+    setSelectedUpstreamOrderId(voucherId);
+    if (!voucherId || !tenantId) return;
+    setBusy(true);
+    onError(null);
+    try {
+      const res = await fetch(
+        `/api/accounting/vouchers?tenantId=${encodeURIComponent(tenantId)}&voucherId=${encodeURIComponent(voucherId)}`,
+        { cache: "no-store" }
+      );
+      const json = await res.json();
+      if (!res.ok || !json?.voucher) {
+        throw new Error(json?.error || "Could not load upstream order document");
+      }
+      const src = json.voucher as Voucher;
+      const srcInvLines = Array.isArray(json.inventoryLines)
+        ? (json.inventoryLines as Array<Record<string, unknown>>)
+        : [];
+
+      if (src.party_name) {
+        setPartyName(src.party_name);
+        setPartyQuery(src.party_name);
+        const matchParty = parties.find((p) => p.name.trim().toLowerCase() === src.party_name.trim().toLowerCase());
+        if (matchParty) {
+          setSelectedPartyId(matchParty.id);
+          if (matchParty.gstin) setPartyGstin(matchParty.gstin);
+          if (matchParty.state) setBuyerState(matchParty.state);
+        }
+      }
+      if (src.party_gstin) setPartyGstin(src.party_gstin);
+      if (src.place_of_supply) setBuyerState(src.place_of_supply);
+      if (Number(src.payment_terms_days || 0) > 0) setPaymentTermsDays(String(src.payment_terms_days));
+      setReferenceNo(`${src.voucher_number}`);
+      setNarration(
+        `Converted from ${src.voucher_sub_type || src.voucher_type} #${src.voucher_number} (${src.posting_date})`
+      );
+      if (srcInvLines.length > 0) {
+        setRows(
+          srcInvLines.map((il, idx) => ({
+            ...makeEmptyItemRow(`ord_${Date.now()}_${idx}`),
+            description: String(il.item_name || il.itemName || ""),
+            qty: String(Number(il.qty ?? il.billed_qty ?? 1) || 1),
+            unit: String(il.unit_code || il.unitCode || "PCS"),
+            rate: String(Number(il.rate ?? 0) || 0),
+            discountPct: String(Number(il.discount_pct ?? 0) || 0),
+            hsnCode: String(il.hsn_code || il.hsnCode || ""),
+            gstRate: String(Number(il.gst_rate ?? 18)),
+            salesLedgerId: String(il.accounting_ledger_id || ""),
+          }))
+        );
+      }
+      onStatus(`Auto-filled from ${src.voucher_number} (${srcInvLines.length} item${srcInvLines.length === 1 ? "" : "s"}). Review & Save as ${ORDER_PIPELINE_SPECS[currentOrderStage].label}.`);
+    } catch (err) {
+      onError(err instanceof Error ? err.message : "Failed to load upstream document");
+    } finally {
+      setBusy(false);
+    }
+  }
 
   useEffect(() => {
     if (alteringVoucher || pendingContainerBundle) return;
@@ -1671,18 +1777,94 @@ export function SalesInvoiceStudio({
   const [jvGstModalOpen, setJvGstModalOpen] = useState(false);
   const [jvGstConfig, setJvGstConfig] = useState<GstEntryConfig | null>(null);
   const [jvGstApplied, setJvGstApplied] = useState<GstComputedEntry | null>(null);
+  const [jvPartyDropdownOpen, setJvPartyDropdownOpen] = useState(false);
+  const [jvPartyHighlightIdx, setJvPartyHighlightIdx] = useState(0);
+  const [jvAttachFile, setJvAttachFile] = useState<File | null>(null);
+  const [jvAttachBusy, setJvAttachBusy] = useState(false);
+  const [jvAttachHint, setJvAttachHint] = useState<{
+    status: "MATCH" | "HINT" | "MISMATCH" | "NO_HISTORY";
+    headline: string;
+    issues: string[];
+    pattern?: {
+      partyName?: string;
+      hsnSac?: string;
+      gstRate?: number;
+      supplyMode?: "INTRA" | "INTER" | "IMPORT";
+      lineTemplate?: Array<{ side: "Dr" | "Cr"; ledgerName: string; ratioOfTotal: number; gstRate: number; hsnCode: string }>;
+    } | null;
+  } | null>(null);
 
-  const openJvGstConfig = (presetNature?: "ITC_CLAIM" | "PURCHASE_TAX_INVOICE" | "IMPORT_IGST_ADJ") => {
+  const checkJournalAttachmentMl = async (fileObj: File | null) => {
+    if (!currentEntity || !tenantId) return;
+    if (!fileObj && !partyName.trim() && !narration.trim()) return;
+    setJvAttachBusy(true);
+    try {
+      const draftLines = jvRows.map((r) => ({
+        side: r.side,
+        ledgerName: accounts.find((a) => a.id === r.accountId)?.name || "",
+        gstRate: Number(r.gstRate || 0),
+        hsnCode: r.hsnCode || "",
+      }));
+      const res = await fetch("/api/ml/journal-attachment", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          action: "predict",
+          tenantId,
+          entityId: currentEntity.id,
+          fileName: fileObj?.name || "",
+          partyName: partyName.trim(),
+          narration: narration.trim(),
+          draft: {
+            lines: draftLines,
+            gstRate: jvGstApplied?.gstRate ?? 0,
+            hasValueSplit: Boolean(jvGstApplied?.hasValueSplit),
+            isRcm: Boolean(jvGstApplied?.isRcm),
+          },
+        }),
+      });
+      const json = await res.json();
+      if (res.ok && json.validation) {
+        setJvAttachHint({
+          status: json.validation.status,
+          headline: json.validation.headline,
+          issues: json.validation.issues ?? [],
+          pattern: json.validation.suggestedPattern ?? json.predictions?.[0]?.pattern ?? null,
+        });
+      }
+    } catch {
+      // Non-blocking ML validator
+    } finally {
+      setJvAttachBusy(false);
+    }
+  };
+
+  const openJvGstConfig = (
+    presetNature?: "ITC_CLAIM" | "TDS_GST_SERVICE" | "PURCHASE_TAX_INVOICE" | "IMPORT_IGST_ADJ"
+  ) => {
     setJvMode("GST");
+    const matchedParty =
+      (selectedPartyId ? parties.find((p) => p.id === selectedPartyId) : null) ??
+      (partyName.trim()
+        ? parties.find((p) => p.name.trim().toLowerCase() === partyName.trim().toLowerCase()) ?? null
+        : null);
     setJvGstConfig((prev) => {
       if (prev && (!presetNature || prev.nature === presetNature)) return prev;
       return createDefaultGstConfig({
         mode: "JOURNAL",
         accounts,
         entityGstin: currentEntity?.gstin,
+        entityState: currentEntity?.state_code ? getGstStateName(currentEntity.state_code) : null,
         postingDate,
         initialNature: presetNature ?? "ITC_CLAIM",
+        initialParty: matchedParty,
         initialPartyName: partyName,
+        initialPartyGstin: partyGstin,
+        initialPartyRegType: partyRegType,
+        initialPartyState: buyerState,
+        initialPartyAddress: buyerAddress,
+        initialPartyPincode: partyPincode,
+        initialPartyPan: partyPan,
         initialReferenceNo: referenceNo,
         initialNarration: narration,
       });
@@ -2064,8 +2246,75 @@ export function SalesInvoiceStudio({
           isRcm: Boolean(l.is_rcm),
         }))
       );
-      if (Number(alteringVoucher.gst_amount || 0) > 0 || alteringVoucher.is_import) {
+      if (
+        Number(alteringVoucher.gst_amount || 0) > 0 ||
+        alteringVoucher.is_import ||
+        Boolean(alteringVoucher.bill_of_entry_no)
+      ) {
         setJvMode("GST");
+        const alterIsImport = Boolean(alteringVoucher.is_import || alteringVoucher.bill_of_entry_no);
+        const alterNature = alterIsImport
+          ? "IMPORT_IGST_ADJ"
+          : Number(alteringVoucher.igst_amount || 0) > 0 ||
+              Number(alteringVoucher.cgst_amount || 0) > 0 ||
+              Number(alteringVoucher.sgst_amount || 0) > 0
+            ? alteringVoucher.voucher_sub_type === "SALES_TAX_INVOICE"
+              ? "SALES_TAX_INVOICE"
+              : alteringVoucher.voucher_sub_type === "RCM_LIABILITY"
+                ? "RCM_LIABILITY"
+                : alteringVoucher.voucher_sub_type === "ITC_REVERSAL"
+                  ? "ITC_REVERSAL"
+                  : alteringVoucher.voucher_sub_type === "OUTPUT_GST_ADJ"
+                    ? "OUTPUT_GST_ADJ"
+                    : alteringVoucher.voucher_sub_type === "PURCHASE_TAX_INVOICE"
+                      ? "PURCHASE_TAX_INVOICE"
+                      : "ITC_CLAIM"
+            : "ITC_CLAIM";
+        const seeded = createDefaultGstConfig({
+          mode: "JOURNAL",
+          accounts,
+          entityGstin: currentEntity?.gstin,
+          entityState: currentEntity?.state_code ? getGstStateName(currentEntity.state_code) : null,
+          postingDate: alteringVoucher.posting_date,
+          initialNature: alterNature,
+          initialParty: matchedAlterParty ?? null,
+          initialPartyName: alteringVoucher.party_name || "",
+          initialPartyGstin: resolvedAlterGstin,
+          initialPartyRegType: matchedAlterParty?.gst_registration_type || alteringVoucher.gst_registration_type,
+          initialPartyState: matchedAlterParty?.state || alteringVoucher.place_of_supply || "",
+          initialPartyAddress: matchedAlterParty?.address || "",
+          initialPartyPincode: matchedAlterPin,
+          initialPartyPan: matchedAlterParty?.pan || "",
+          initialCountry: alteringVoucher.country_of_residence || "India",
+          initialAmount: Number(alteringVoucher.taxable_amount || 0) > 0 ? String(Number(alteringVoucher.taxable_amount)) : "",
+          initialReferenceNo: alteringVoucher.supplier_invoice_no || "",
+          initialNarration: alteringVoucher.narration || "",
+        });
+        const firstHsnLine = alteringLines.find((l) => (l.hsn_code || "").trim());
+        const firstRateLine = alteringLines.find((l) => Number(l.gst_rate || 0) > 0);
+        setJvGstConfig({
+          ...seeded,
+          referenceDate: alteringVoucher.supplier_invoice_date || alteringVoucher.posting_date,
+          placeOfSupply: alteringVoucher.place_of_supply || seeded.placeOfSupply,
+          supplyMode: alterIsImport
+            ? "IMPORT"
+            : Number(alteringVoucher.igst_amount || 0) > 0
+              ? "INTER"
+              : "INTRA",
+          isImport: alterIsImport,
+          isRcm: Boolean(alteringVoucher.is_rcm),
+          isEligibleForItc: alteringVoucher.is_eligible_for_itc !== false,
+          billOfEntryNo: alteringVoucher.bill_of_entry_no || "",
+          billOfEntryDate: alteringVoucher.bill_of_entry_date || alteringVoucher.posting_date,
+          portCode: alteringVoucher.port_code || "",
+          assessableValue:
+            Number(alteringVoucher.assessable_value || 0) > 0
+              ? String(Number(alteringVoucher.assessable_value))
+              : "",
+          hsnSac: firstHsnLine?.hsn_code || "",
+          gstRate: firstRateLine ? String(Number(firstRateLine.gst_rate)) : seeded.gstRate,
+          cessAmount: Number(alteringVoucher.cess_amount || 0) > 0 ? String(Number(alteringVoucher.cess_amount)) : "",
+        });
       } else {
         setJvMode("NON_GST");
         setJvGstApplied(null);
@@ -3848,15 +4097,19 @@ export function SalesInvoiceStudio({
           partyName:
             gstMeta && jvGstConfig?.partyName?.trim()
               ? jvGstConfig.partyName.trim()
-              : accounts.find((a) => a.id === jvRows[0]?.accountId)?.name ?? "Journal",
+              : partyName.trim() || accounts.find((a) => a.id === jvRows[0]?.accountId)?.name || "Journal",
           ...(gstMeta
             ? {
                 voucherSubType: gstMeta.voucherSubType,
-                partyGstin: jvGstConfig?.partyGstin?.trim() || "",
+                partyGstin: isGstinApplicableForRegType(gstMeta.gstRegistrationType)
+                  ? jvGstConfig?.partyGstin?.trim() || ""
+                  : "",
                 placeOfSupply: jvGstConfig?.placeOfSupply || "",
                 supplierInvoiceNo: jvGstConfig?.referenceNo?.trim() || referenceNo || "",
                 supplierInvoiceDate: jvGstConfig?.referenceDate || postingDate,
-                gstRegistrationType: jvGstConfig?.partyGstin?.trim() ? "Regular" : "Unregistered",
+                gstRegistrationType: gstMeta.gstRegistrationType,
+                countryOfResidence: gstMeta.countryOfResidence,
+                paymentTermsDays: gstMeta.paymentTermsDays,
                 taxableAmount: gstMeta.taxableAmount || jvTotals.dr,
                 gstAmount: gstMeta.gstAmount,
                 igstAmount: gstMeta.igstAmount,
@@ -3869,10 +4122,23 @@ export function SalesInvoiceStudio({
                 portCode: gstMeta.isImport ? jvGstConfig?.portCode?.trim().toUpperCase() || "" : "",
                 assessableValue: gstMeta.assessableValue,
                 isRcm: gstMeta.isRcm,
-                isEligibleForItc: jvGstConfig?.isEligibleForItc ?? true,
+                isEligibleForItc: gstMeta.isImport || jvGstConfig?.isEligibleForItc !== false,
                 gstReturnSection: gstMeta.gstReturnSection,
+                ...(gstMeta.billAllocations.length > 0
+                  ? { billAllocations: gstMeta.billAllocations }
+                  : {}),
               }
             : {
+                partyGstin: isGstinApplicableForRegType(partyRegType) ? partyGstin.trim().toUpperCase() : "",
+                gstRegistrationType: normalizePartyRegType(
+                  partyRegType,
+                  partyGstin,
+                  partyRegType === "Overseas" ? "Foreign" : "India"
+                ),
+                placeOfSupply: buyerState || "",
+                countryOfResidence: partyRegType === "Overseas" ? "Foreign" : "India",
+                paymentTermsDays: Number(paymentTermsDays) || 0,
+                supplierInvoiceNo: referenceNo.trim(),
                 taxableAmount: jvTotals.dr,
                 gstAmount: 0,
               }),
@@ -3948,8 +4214,14 @@ export function SalesInvoiceStudio({
         description: `${activeSeries.name}: ${partyName || "Walk-in Party"}${fxNote}`,
       });
 
+      let autoHeaderIgst = 0;
+      let autoHeaderCgst = 0;
+      let autoHeaderSgst = 0;
+      let autoHeaderCess = 0;
+
       // Item rows against selected per-item Sales/Purchase ledger (AS-2: Purchase includes Freight + Non-Creditable BCD+SWS when Import BOE mode is active)
       if (!isSales && isImportExportContext && applyAs2BoeLoading && computed.as2LandedCost > 0) {
+        autoHeaderIgst = Number(computed.boeIgstItcAmt.toFixed(2));
         const boeExtra = Number((computed.freightInsInr + computed.as2NonCreditableDuty).toFixed(2));
         lines.push({
           accountId: computed.rowDetails[0]?.salesLedgerId || resolvedMainLedgerId,
@@ -4087,64 +4359,39 @@ export function SalesInvoiceStudio({
             boeLabel,
           });
           lines.push(...dutyLines);
+          autoHeaderIgst = Number(computed.boeIgstItcAmt.toFixed(2));
         } else {
-          const igstBaseAmt = Number((computed.igstTotal * fx).toFixed(2));
-          const cgstBaseAmt = Number((computed.cgstTotal * fx).toFixed(2));
-          const sgstBaseAmt = Number((computed.sgstTotal * fx).toFixed(2));
-          const cessBaseAmt = Number((computed.cessTotal * fx).toFixed(2));
-          const gstLabelPrefix = isSales ? "Output" : "Input";
-          if (isInterState || isImportPurchaseMode) {
-            const totalInterGst = Number((igstBaseAmt + cgstBaseAmt + sgstBaseAmt).toFixed(2));
-            if (totalInterGst > 0) {
-              lines.push({
-                accountId: resolvedIgstLedgerId || resolvedGstLedgerId,
-                debit: isSales ? 0 : totalInterGst,
-                credit: isSales ? totalInterGst : 0,
-                hsnCode: "",
-                gstRate: dominantGstRate,
-                isRcm: false,
-                itemDescription: `${gstLabelPrefix} IGST`,
-                description: `${gstLabelPrefix} GST (IGST${isImportPurchaseMode ? " - Import Credit" : ""})`,
-              });
-            }
-          } else {
-            if (cgstBaseAmt > 0) {
-              lines.push({
-                accountId: resolvedCgstLedgerId || resolvedGstLedgerId,
-                debit: isSales ? 0 : cgstBaseAmt,
-                credit: isSales ? cgstBaseAmt : 0,
-                hsnCode: "",
-                gstRate: Number((dominantGstRate / 2).toFixed(2)),
-                isRcm: false,
-                itemDescription: `${gstLabelPrefix} CGST`,
-                description: `${gstLabelPrefix} CGST (Intra-State${!isSales ? " Credit" : ""})`,
-              });
-            }
-            if (sgstBaseAmt > 0) {
-              lines.push({
-                accountId: resolvedSgstLedgerId || resolvedGstLedgerId,
-                debit: isSales ? 0 : sgstBaseAmt,
-                credit: isSales ? sgstBaseAmt : 0,
-                hsnCode: "",
-                gstRate: Number((dominantGstRate / 2).toFixed(2)),
-                isRcm: false,
-                itemDescription: `${gstLabelPrefix} SGST`,
-                description: `${gstLabelPrefix} SGST (Intra-State${!isSales ? " Credit" : ""})`,
-              });
-            }
-          }
-          if (cessBaseAmt > 0) {
-            lines.push({
-              accountId: resolvedGstLedgerId,
-              debit: isSales ? 0 : cessBaseAmt,
-              credit: isSales ? cessBaseAmt : 0,
-              hsnCode: "",
-              gstRate: 0,
-              isRcm: false,
-              itemDescription: `${gstLabelPrefix} Cess`,
-              description: `${gstLabelPrefix} GST Cess`,
-            });
-          }
+          // Multi-Rate Automatic Slab Routing:
+          // Single invoice with 5% + 12% + 18% items automatically splits tax to Output/Input 5%, 12%, 18% ledgers.
+          const autoSplit = groupTaxSlabsForAutoRouting({
+            accounts,
+            pool: isSales ? "LIABILITY" : "CREDIT",
+            isInterState,
+            isImport: isImportPurchaseMode,
+            fxRate: fx,
+            fallbackLedgerId: resolvedGstLedgerId,
+            fallbackIgstId: resolvedIgstLedgerId,
+            fallbackCgstId: resolvedCgstLedgerId,
+            fallbackSgstId: resolvedSgstLedgerId,
+            rows: computed.rowDetails.map((r) => ({
+              gstRate: r.gstPct,
+              igstAmt: r.igstAmt,
+              cgstAmt: r.cgstAmt,
+              sgstAmt: r.sgstAmt,
+              cessAmt: r.cessAmt,
+              isRcm: r.isRcm,
+              taxLedgerId: r.taxLedgerId,
+            })),
+            additionalCharges: computed.addDetails.map((a) => ({
+              gstRate: a.gstPct,
+              taxAmt: a.taxAmt,
+            })),
+          });
+          lines.push(...autoSplit.lines);
+          autoHeaderIgst = autoSplit.igstTotal;
+          autoHeaderCgst = autoSplit.cgstTotal;
+          autoHeaderSgst = autoSplit.sgstTotal;
+          autoHeaderCess = autoSplit.cessTotal;
 
           if (isImportExportContext && computed.customDutyTotal > 0) {
             lines.push({
@@ -4193,8 +4440,23 @@ export function SalesInvoiceStudio({
 
       const isAlter = Boolean(alteringVoucher);
       const isServiceJvPost = !isSales && serviceJvMode;
-      const effectiveVoucherType = isServiceJvPost ? "JOURNAL" : voucherType;
-      const effectiveVoucherSubType = isServiceJvPost ? "Service Bill JV" : activeSeries.name;
+      const stageSpec = ORDER_PIPELINE_SPECS[currentOrderStage];
+      const isOptionalPipelineDoc =
+        !isServiceJvPost &&
+        (currentOrderStage === "PROFORMA_INVOICE" ||
+          currentOrderStage === "SALES_ORDER" ||
+          currentOrderStage === "PURCHASE_REQUIREMENT" ||
+          currentOrderStage === "PURCHASE_ORDER");
+      const effectiveVoucherType = isServiceJvPost
+        ? "JOURNAL"
+        : isOptionalPipelineDoc
+          ? stageSpec.voucherType
+          : voucherType;
+      const effectiveVoucherSubType = isServiceJvPost
+        ? "Service Bill JV"
+        : isOptionalPipelineDoc
+          ? stageSpec.voucherSubType
+          : activeSeries.name;
       const effectiveVoucherPrefix = isServiceJvPost ? "SJV" : activeSeries.prefix;
       const effectiveVoucherNo =
         isServiceJvPost && customVoucherNo.trim().startsWith(activeSeries.prefix)
@@ -4211,6 +4473,7 @@ export function SalesInvoiceStudio({
                 voucherSubType: effectiveVoucherSubType,
                 voucherPrefix: effectiveVoucherPrefix,
                 voucherNumber: effectiveVoucherNo,
+                ...(isOptionalPipelineDoc ? { status: "OPTIONAL" as const } : {}),
                 generateEwayBill: false,
               }),
           tenantId,
@@ -4236,6 +4499,10 @@ export function SalesInvoiceStudio({
           distanceKm: Number(ewbDistanceKm) > 0 ? Math.round(Number(ewbDistanceKm)) : null,
           taxableAmount: taxableBaseForHeader,
           gstAmount: gstTotalBase,
+          igstAmount: autoHeaderIgst,
+          cgstAmount: autoHeaderCgst,
+          sgstAmount: autoHeaderSgst,
+          cessAmount: autoHeaderCess,
           tdsAmount: Number((computed.tdsVal * fx).toFixed(2)),
           tdsSection,
           isImport: Boolean(!isSales && (isImportExportContext || activeSeries.id === "pur_import" || Boolean(boeNumber.trim()))),
@@ -6716,6 +6983,7 @@ export function SalesInvoiceStudio({
                   className={`rounded-md px-2.5 py-1 transition ${
                     jvMode === "GST" &&
                     !jvGstApplied?.isImport &&
+                    jvGstApplied?.spec.id !== "TDS_GST_SERVICE" &&
                     jvGstApplied?.spec.id !== "PURCHASE_TAX_INVOICE" &&
                     jvGstApplied?.spec.id !== "SALES_TAX_INVOICE"
                       ? "bg-[#4c3cce] text-white shadow-sm"
@@ -6723,6 +6991,17 @@ export function SalesInvoiceStudio({
                   }`}
                 >
                   GST Journal
+                </button>
+                <button
+                  type="button"
+                  onClick={() => openJvGstConfig("TDS_GST_SERVICE")}
+                  className={`rounded-md px-2.5 py-1 transition ${
+                    jvMode === "GST" && jvGstApplied?.spec.id === "TDS_GST_SERVICE"
+                      ? "bg-sky-700 text-white shadow-sm"
+                      : "text-sky-800 hover:bg-sky-50"
+                  }`}
+                >
+                  Service Bill (GST)
                 </button>
                 <button
                   type="button"
@@ -6773,12 +7052,320 @@ export function SalesInvoiceStudio({
             </div>
           </div>
 
+          {/* Journal Party Configuration Bar (Non-GST & GST Journals) */}
+          {(() => {
+            const jvQ = partyName.trim().toLowerCase();
+            const jvPartyMatches = parties
+              .filter(
+                (p) =>
+                  !jvQ ||
+                  p.name.toLowerCase().includes(jvQ) ||
+                  (p.party_code || "").toLowerCase().includes(jvQ) ||
+                  (p.gstin || "").toLowerCase().includes(jvQ) ||
+                  (p.pan || "").toLowerCase().includes(jvQ) ||
+                  (p.state || "").toLowerCase().includes(jvQ)
+              )
+              .slice(0, 10);
+            const activePartyLedgerId =
+              jvGstConfig?.partyLedgerId ||
+              (partyName.trim()
+                ? matchPartyLedgerAccountId(accounts, partyName, { preferredRole: "ANY" })
+                : "");
+            return (
+              <div className="rounded-lg border border-slate-200 bg-slate-50/70 px-3 py-2.5 flex flex-wrap items-center gap-2.5 text-xs">
+                <div className="relative flex-1 min-w-[230px]">
+                  <label className="block text-[10px] font-semibold text-slate-500 mb-0.5">
+                    Journal Party Configuration <span className="font-normal">({parties.length} in Master • Optional for internal JVs)</span>
+                  </label>
+                  <input
+                    value={partyName}
+                    onFocus={() => {
+                      setJvPartyDropdownOpen(true);
+                      setJvPartyHighlightIdx(0);
+                    }}
+                    onBlur={() => setTimeout(() => setJvPartyDropdownOpen(false), 180)}
+                    onChange={(e) => {
+                      const val = e.target.value;
+                      setPartyName(val);
+                      setPartyQuery(val);
+                      setSelectedPartyId("");
+                      setJvPartyDropdownOpen(true);
+                      setJvPartyHighlightIdx(0);
+                      setJvGstConfig((prev) => (prev ? { ...prev, partyName: val, partyId: "" } : prev));
+                    }}
+                    onKeyDown={(e) => {
+                      if (!jvPartyDropdownOpen || jvPartyMatches.length === 0) return;
+                      if (e.key === "ArrowDown") {
+                        e.preventDefault();
+                        setJvPartyHighlightIdx((i) => (i + 1) % jvPartyMatches.length);
+                      } else if (e.key === "ArrowUp") {
+                        e.preventDefault();
+                        setJvPartyHighlightIdx((i) => (i - 1 + jvPartyMatches.length) % jvPartyMatches.length);
+                      } else if (e.key === "Enter") {
+                        const hit = jvPartyMatches[Math.min(jvPartyHighlightIdx, jvPartyMatches.length - 1)];
+                        if (hit) {
+                          e.preventDefault();
+                          selectExistingParty(hit, false);
+                          setJvGstConfig((prev) =>
+                            prev
+                              ? applyPartyToGstConfig({
+                                  config: prev,
+                                  party: hit,
+                                  accounts,
+                                  entityGstin: currentEntity?.gstin,
+                                  entityState: currentEntity?.state_code ? getGstStateName(currentEntity.state_code) : null,
+                                })
+                              : prev
+                          );
+                          setJvPartyDropdownOpen(false);
+                        }
+                      } else if (e.key === "Escape") {
+                        setJvPartyDropdownOpen(false);
+                      }
+                    }}
+                    placeholder="Search Party Master (Name / GSTIN / PAN / State)..."
+                    className="w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs font-medium"
+                  />
+                  {jvPartyDropdownOpen && jvPartyMatches.length > 0 && (
+                    <div className="absolute z-40 mt-1 w-full rounded-xl border border-slate-200 bg-white shadow-xl max-h-56 overflow-y-auto">
+                      {jvPartyMatches.map((p, idx) => {
+                        const pReg = normalizePartyRegType(p.gst_registration_type, p.gstin, p.country_of_residence);
+                        const isHi = idx === Math.min(jvPartyHighlightIdx, jvPartyMatches.length - 1);
+                        return (
+                          <div
+                            key={p.id}
+                            role="option"
+                            aria-selected={isHi}
+                            onMouseDown={(e) => {
+                              e.preventDefault();
+                              selectExistingParty(p, false);
+                              setJvGstConfig((prev) =>
+                                prev
+                                  ? applyPartyToGstConfig({
+                                      config: prev,
+                                      party: p,
+                                      accounts,
+                                      entityGstin: currentEntity?.gstin,
+                                      entityState: currentEntity?.state_code ? getGstStateName(currentEntity.state_code) : null,
+                                    })
+                                  : prev
+                              );
+                              setJvPartyDropdownOpen(false);
+                            }}
+                            className={`w-full px-3 py-1.5 text-left border-b border-slate-100 last:border-b-0 cursor-pointer flex items-center justify-between gap-2 ${
+                              isHi ? "bg-indigo-50" : "hover:bg-slate-50"
+                            }`}
+                          >
+                            <div className="min-w-0 flex-1">
+                              <div className="flex items-center justify-between gap-2">
+                                <span className="font-semibold text-slate-900 truncate">{p.name}</span>
+                                <span className="shrink-0 rounded bg-slate-100 px-1.5 py-0.5 text-[9px] font-bold text-slate-700">
+                                  {pReg}
+                                </span>
+                              </div>
+                              <div className="text-[10px] text-slate-500 font-mono">
+                                {p.gstin ? `GSTIN: ${p.gstin}` : "No GSTIN"}
+                                {p.pan ? ` • PAN: ${p.pan}` : ""}
+                                {p.state ? ` • ${p.state}` : ""}
+                              </div>
+                            </div>
+                            <button
+                              type="button"
+                              onMouseDown={(e) => {
+                                e.preventDefault();
+                                e.stopPropagation();
+                                if (onViewPartyLedger) {
+                                  const lid = matchPartyLedgerAccountId(accounts, p.name, {
+                                    partyCode: p.party_code,
+                                    tallyOriginalName: p.tally_original_name,
+                                    preferredRole: "ANY",
+                                  });
+                                  onViewPartyLedger(p.name, lid || undefined);
+                                } else {
+                                  setEntityHistoryModal({ kind: "PARTY", name: p.name });
+                                }
+                              }}
+                              title={`See Party Ledger: ${p.name}`}
+                              className="shrink-0 inline-flex items-center gap-1 rounded border border-emerald-200 bg-emerald-50 px-1.5 py-1 text-[10px] font-semibold text-emerald-800 hover:bg-emerald-100"
+                            >
+                              <Eye className="h-3 w-3" />
+                              Ledger
+                            </button>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  )}
+                </div>
+
+                <div className="flex flex-wrap items-center gap-1.5 pt-3.5">
+                  {partyName.trim() && (
+                    <span
+                      className={`rounded-full px-2 py-0.5 text-[10px] font-bold ${
+                        isGstinApplicableForRegType(partyRegType)
+                          ? "bg-emerald-100 text-emerald-800"
+                          : partyRegType === "Overseas"
+                            ? "bg-amber-100 text-amber-900"
+                            : "bg-slate-200 text-slate-700"
+                      }`}
+                    >
+                      {partyRegType}
+                      {isGstinApplicableForRegType(partyRegType) && partyGstin ? ` • ${partyGstin}` : ""}
+                      {buyerState ? ` • ${buyerState}` : ""}
+                    </span>
+                  )}
+                  {(partyName.trim() || activePartyLedgerId) && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const trimmedParty = partyName.trim();
+                        if (onViewPartyLedger) {
+                          const accName = activePartyLedgerId
+                            ? accounts.find((a) => a.id === activePartyLedgerId)?.name || ""
+                            : "";
+                          onViewPartyLedger(trimmedParty || accName, activePartyLedgerId || undefined);
+                        } else if (trimmedParty) {
+                          setEntityHistoryModal({ kind: "PARTY", name: trimmedParty });
+                        } else if (onViewLedger && activePartyLedgerId) {
+                          const acc = accounts.find((a) => a.id === activePartyLedgerId);
+                          if (acc) onViewLedger(acc.id, acc.name);
+                        }
+                      }}
+                      title="Open Party Ledger Statement (All Vouchers & GL Lines)"
+                      className="inline-flex items-center gap-1 rounded-lg border border-emerald-300 bg-emerald-50 px-2.5 py-1 text-[10px] font-bold text-emerald-800 hover:bg-emerald-100"
+                    >
+                      <Eye className="h-3 w-3" />
+                      View Party Ledger
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => openJvGstConfig()}
+                    className="inline-flex items-center gap-1 rounded-lg border border-[#4c3cce]/40 bg-white px-2.5 py-1 text-[10px] font-semibold text-[#4c3cce] hover:bg-indigo-50"
+                  >
+                    <Settings2 className="h-3 w-3" />
+                    Configure Party / GST
+                  </button>
+                  {partyName.trim() && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setSelectedPartyId("");
+                        setPartyName("");
+                        setPartyQuery("");
+                        setPartyGstin("");
+                        setPartyPan("");
+                        setJvGstConfig((prev) =>
+                          prev ? { ...prev, partyId: "", partyName: "", partyGstin: "", partyPan: "" } : prev
+                        );
+                      }}
+                      className="text-[10px] font-semibold text-slate-500 hover:text-rose-600 px-1"
+                    >
+                      Clear
+                    </button>
+                  )}
+                </div>
+              </div>
+            );
+          })()}
+
+          {/* Journal PDF / Attachment Self-Learning & Validator */}
+          <div className="rounded-lg border border-indigo-200/80 bg-indigo-50/40 px-3 py-2 flex flex-wrap items-center justify-between gap-2 text-xs">
+            <div className="flex flex-wrap items-center gap-2 min-w-0">
+              <label className="inline-flex items-center gap-1.5 rounded-lg border border-indigo-300 bg-white px-2.5 py-1 font-semibold text-[#4c3cce] cursor-pointer hover:bg-indigo-50 shrink-0">
+                <span>📎 Attach PDF / Bill (Auto-Learn)</span>
+                <input
+                  type="file"
+                  accept=".pdf,.jpg,.jpeg,.png,.webp,.xlsx,.csv"
+                  className="hidden"
+                  onChange={(e) => {
+                    const f = e.target.files?.[0] ?? null;
+                    setJvAttachFile(f);
+                    if (f) {
+                      setContainerStagedFiles((prev) => [...prev, f]);
+                      void checkJournalAttachmentMl(f);
+                    }
+                  }}
+                />
+              </label>
+              {jvAttachFile && (
+                <span className="font-mono text-[10px] text-slate-700 truncate max-w-[200px]">
+                  {jvAttachFile.name}
+                </span>
+              )}
+              <button
+                type="button"
+                disabled={jvAttachBusy}
+                onClick={() => void checkJournalAttachmentMl(jvAttachFile)}
+                className="rounded border border-slate-300 bg-white px-2 py-1 text-[10px] font-semibold text-slate-700 hover:bg-slate-50"
+              >
+                {jvAttachBusy ? "Checking..." : "Validate vs Learned PDFs"}
+              </button>
+            </div>
+            {jvAttachHint && (
+              <div className="flex flex-wrap items-center gap-2 text-[11px]">
+                <span
+                  className={`rounded-full px-2 py-0.5 font-bold ${
+                    jvAttachHint.status === "MATCH"
+                      ? "bg-emerald-100 text-emerald-800"
+                      : jvAttachHint.status === "MISMATCH"
+                        ? "bg-rose-100 text-rose-800"
+                        : jvAttachHint.status === "HINT"
+                          ? "bg-amber-100 text-amber-900"
+                          : "bg-slate-200 text-slate-700"
+                  }`}
+                >
+                  {jvAttachHint.headline}
+                </span>
+                {jvAttachHint.pattern?.lineTemplate && jvAttachHint.pattern.lineTemplate.length >= 2 && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const tpl = jvAttachHint.pattern?.lineTemplate ?? [];
+                      const baseTotal = jvTotals.dr > 0 ? jvTotals.dr : 1000;
+                      setJvRows(
+                        tpl.map((tl, idx) => {
+                          const hitAcc = accounts.find(
+                            (a) => a.name.toLowerCase() === tl.ledgerName.toLowerCase()
+                          );
+                          return {
+                            id: `ml_jv_${Date.now()}_${idx}`,
+                            side: tl.side,
+                            accountId: hitAcc?.id || accounts[0]?.id || "",
+                            amount: String(Math.round(baseTotal * tl.ratioOfTotal * 100) / 100),
+                            refNote: `Learned from PDF pattern (${jvAttachHint.pattern?.partyName || ""})`,
+                            hsnCode: tl.hsnCode || "",
+                            gstRate: tl.gstRate || 0,
+                          };
+                        })
+                      );
+                      onStatus("Applied learned Journal PDF entry template! Review amounts & click Save.");
+                    }}
+                    className="rounded bg-[#4c3cce] px-2 py-0.5 text-[10px] font-semibold text-white hover:bg-[#3f31b8]"
+                  >
+                    Apply Learned Entry
+                  </button>
+                )}
+              </div>
+            )}
+            {jvAttachHint?.issues && jvAttachHint.issues.length > 0 && (
+              <div className="w-full text-[10px] text-rose-800 space-y-0.5 pl-1">
+                {jvAttachHint.issues.map((iss, idx) => (
+                  <div key={idx}>• {iss}</div>
+                ))}
+              </div>
+            )}
+          </div>
+
           {jvMode === "GST" && jvGstApplied && (
             <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-indigo-200 bg-indigo-50/60 px-3 py-2 text-[11px] text-slate-800">
               <div className="flex flex-wrap items-center gap-2">
                 <span className={`rounded-full px-2 py-0.5 font-bold ${jvGstApplied.isImport ? "bg-amber-200 text-amber-950" : "bg-[#4c3cce] text-white"}`}>
                   {jvGstApplied.spec.shortLabel}
                 </span>
+                {jvGstConfig?.partyName && (
+                  <span>Party: <strong>{jvGstConfig.partyName}</strong> ({jvGstApplied.gstRegistrationType})</span>
+                )}
                 <span>HSN/SAC: <strong className="font-mono">{jvGstConfig?.hsnSac || "—"}</strong></span>
                 <span>Rate: <strong>{jvGstApplied.gstRate}%</strong></span>
                 <span>Taxable: <strong>₹{formatInr(jvGstApplied.taxableAmount)}</strong></span>
@@ -6980,16 +7567,35 @@ export function SalesInvoiceStudio({
               mode="JOURNAL"
               config={jvGstConfig}
               accounts={accounts}
+              parties={parties}
+              tenantId={tenantId}
+              entityId={currentEntity?.id}
               entityName={currentEntity?.name}
               entityGstin={currentEntity?.gstin}
+              entityState={currentEntity?.state_code ? getGstStateName(currentEntity.state_code) : null}
               isGstRegistered={isGstActive}
               onChange={setJvGstConfig}
               onClose={() => setJvGstModalOpen(false)}
               onViewLedger={onViewLedger}
+              onViewPartyLedger={onViewPartyLedger}
+              onReloadWorkspace={onReloadWorkspace}
               onApply={(cfg, comp) => {
                 setJvGstConfig(cfg);
                 setJvGstApplied(comp);
                 setJvMode("GST");
+                setSelectedPartyId(cfg.partyId || "");
+                setPartyName(cfg.partyName || "");
+                setPartyQuery(cfg.partyName || "");
+                setPartyRegType(comp.gstRegistrationType);
+                setPartyGstin(isGstinApplicableForRegType(comp.gstRegistrationType) ? cfg.partyGstin || "" : "");
+                setPartyPan(cfg.partyPan || comp.partyPan || "");
+                if (cfg.partyState) setBuyerState(cfg.partyState);
+                else if (cfg.placeOfSupply && cfg.placeOfSupply !== "Outside India (Import)") {
+                  setBuyerState(cfg.placeOfSupply);
+                }
+                if (cfg.partyAddress) setBuyerAddress(cfg.partyAddress);
+                if (cfg.partyPincode) setPartyPincode(cfg.partyPincode);
+                if (cfg.paymentTermsDays) setPaymentTermsDays(cfg.paymentTermsDays);
                 if (cfg.referenceNo) setReferenceNo(cfg.referenceNo);
                 if (!narration.trim() || jvGstApplied) {
                   setNarration(comp.autoNarration);
@@ -7208,6 +7814,67 @@ export function SalesInvoiceStudio({
       ) : (
         /* ===================== TALLY-INSPIRED SIDE-BY-SIDE SALES & PURCHASE BUILDER ===================== */
         <>
+          {orderPipelineOn && (
+            <div className="bg-indigo-50/80 border border-indigo-200 rounded-xl px-4 py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs">
+              <div className="flex flex-wrap items-center gap-1.5">
+                <span className="font-bold text-indigo-900 mr-1">
+                  {isSales ? "Order-to-Cash:" : "Procure-to-Pay:"}
+                </span>
+                {(isSales
+                  ? [
+                      { id: "proforma_inv", label: "1. Proforma (PI)", stage: "PROFORMA_INVOICE" },
+                      { id: "sales_ord", label: "2. Sales Order (SO)", stage: "SALES_ORDER" },
+                      { id: "tax_inv", label: "3. Sales Invoice (INV)", stage: "SALES_INVOICE" },
+                    ]
+                  : [
+                      { id: "pur_req", label: "1. Requirement (PR)", stage: "PURCHASE_REQUIREMENT" },
+                      { id: "pur_ord", label: "2. Purchase Order (PO)", stage: "PURCHASE_ORDER" },
+                      { id: "pur_inv", label: "3. Purchase Bill (PUR)", stage: "PURCHASE_BILL" },
+                    ]
+                ).map((step, i) => (
+                  <span key={step.id} className="inline-flex items-center gap-1">
+                    {i > 0 && <span className="text-indigo-400 font-bold">→</span>}
+                    <button
+                      type="button"
+                      onClick={() => handleSelectSeries(step.id)}
+                      className={`rounded-md px-2 py-1 font-semibold transition ${
+                        currentOrderStage === step.stage
+                          ? "bg-[#4c3cce] text-white shadow-sm"
+                          : "bg-white border border-indigo-200 text-indigo-900 hover:bg-indigo-100"
+                      }`}
+                    >
+                      {step.label}
+                    </button>
+                  </span>
+                ))}
+              </div>
+              {ORDER_PIPELINE_SPECS[currentOrderStage].upstreamStages.length > 0 && (
+                <div className="flex items-center gap-2">
+                  <label className="font-semibold text-indigo-900 whitespace-nowrap">
+                    Auto-Fill From:
+                  </label>
+                  <select
+                    value={selectedUpstreamOrderId}
+                    onChange={(e) => void handleApplyUpstreamOrder(e.target.value)}
+                    disabled={busy}
+                    className="rounded-lg border border-indigo-300 bg-white px-2.5 py-1 text-xs font-medium text-slate-900 max-w-xs"
+                  >
+                    <option value="">
+                      {upstreamOrderCandidates.length > 0
+                        ? `-- Select ${ORDER_PIPELINE_SPECS[currentOrderStage].upstreamStages.map((s) => ORDER_PIPELINE_SPECS[s].shortLabel).join("/")} (${upstreamOrderCandidates.length}) --`
+                        : `No open ${ORDER_PIPELINE_SPECS[currentOrderStage].upstreamStages.map((s) => ORDER_PIPELINE_SPECS[s].shortLabel).join("/")} found`}
+                    </option>
+                    {upstreamOrderCandidates.map((u) => (
+                      <option key={u.id} value={u.id}>
+                        [{ORDER_PIPELINE_SPECS[u.detectedStage].shortLabel}] {u.voucher_number} — {u.party_name} (₹{formatInr(Number(u.total_amount || 0))})
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              )}
+            </div>
+          )}
+
           {/* Card 1: Bill To Party + Invoice Metadata */}
           <div className="bg-white border border-slate-200 rounded-xl shadow-sm grid grid-cols-1 lg:grid-cols-12 divide-y lg:divide-y-0 lg:divide-x divide-slate-200">
             {/* Left: Bill To Party */}
@@ -11431,7 +12098,7 @@ export function SalesInvoiceStudio({
 
       {/* ===================== POPUP 2: GST RATE, HSN & TAX LEDGER CONFIGURATION ===================== */}
       {configRow && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 p-4">
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/75 backdrop-blur-[2px] p-4">
           <div className="w-full max-w-xl bg-white rounded-xl shadow-2xl overflow-hidden text-xs border border-slate-200">
             <div className="bg-[#1c1f2e] text-white px-4 py-3 font-bold flex items-center justify-between">
               <span className="flex items-center gap-1.5">
@@ -11587,10 +12254,10 @@ export function SalesInvoiceStudio({
                 <div className="flex items-center justify-between mb-1">
                   <label className="font-semibold text-slate-600">
                     {isSales
-                      ? "Tax Ledger (Displays in Summary Below)"
+                      ? "Liability Ledger (Output GST — Auto IGST / CGST+SGST)"
                       : isImportPurchaseMode
-                        ? "Input IGST Credit Ledger (Import ITC Only)"
-                        : "Input / Credit Tax Ledger (Purchase ITC Only)"}
+                        ? "Credit Ledger (Import IGST ITC Only)"
+                        : "Credit Ledger (Input ITC — Auto IGST / CGST+SGST)"}
                   </label>
                   <button
                     type="button"
@@ -11636,6 +12303,11 @@ export function SalesInvoiceStudio({
                     Math.abs(ledgerRate - targetLedgerRate) >= 0.05;
                   return (
                     <>
+                      <div className="mb-1.5 rounded-lg border border-indigo-200 bg-indigo-50/60 px-2.5 py-1 text-[10px] font-semibold text-indigo-900">
+                        {isSales
+                          ? `Default Pool: Liability Ledger (Output) → Auto ${isInterState ? `IGST ${rowRateNum}%` : `CGST ${(rowRateNum / 2).toFixed(2)}% + SGST ${(rowRateNum / 2).toFixed(2)}%`} in background`
+                          : `Default Pool: Credit Ledger (Input ITC) → Auto ${isImportPurchaseMode || isInterState ? `IGST ${rowRateNum}%` : `CGST ${(rowRateNum / 2).toFixed(2)}% + SGST ${(rowRateNum / 2).toFixed(2)}%`} in background`}
+                      </div>
                       <select
                         value={activeTaxLedgerId}
                         onChange={(e) => {
@@ -11941,6 +12613,10 @@ export function SalesInvoiceStudio({
                   >
                     <option value="TAX_INVOICE">Tax Invoice / Purchase</option>
                     <option value="BILL_OF_SUPPLY">Bill of Supply / Non-GST</option>
+                    <option value="PROFORMA_INVOICE">Proforma Invoice / Estimate</option>
+                    <option value="SALES_ORDER">Sales Order (SO — Optional)</option>
+                    <option value="PURCHASE_REQUIREMENT">Purchase Requirement (PR — Optional)</option>
+                    <option value="PURCHASE_ORDER">Purchase Order (PO — Optional)</option>
                     <option value="DELIVERY_CHALLAN">Delivery Challan</option>
                     <option value="SELF_INVOICE">Self-Invoice (RCM)</option>
                   </select>

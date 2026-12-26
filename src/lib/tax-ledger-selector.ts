@@ -185,3 +185,366 @@ export function getDutyEligibleLedgers<T extends TaxLedgerLike>(accounts: T[]): 
   const rest = pool.filter((a) => !dutyRx.test(`${a.name || ""} ${a.sub_group || ""}`) && !isOutputGstLedger(a));
   return [...dutyMatches, ...rest];
 }
+
+export type GstLedgerPoolMode = "CREDIT" | "LIABILITY";
+
+/**
+ * Default GST Ledger Pool per Voucher Type:
+ * - PURCHASE / DEBIT_NOTE (purchase return) -> "CREDIT" (Input ITC Credit Ledger)
+ * - SALES / CREDIT_NOTE (sales return)      -> "LIABILITY" (Output Liability Ledger)
+ * - JOURNAL                                 -> "CREDIT" for input/ITC/service, "LIABILITY" for output/RCM payable
+ */
+export function getDefaultGstPoolForVoucher(voucherType: string, isOutputHint = false): GstLedgerPoolMode {
+  const vt = String(voucherType || "").toUpperCase();
+  if (vt === "SALES" || vt === "CREDIT_NOTE") return "LIABILITY";
+  if (vt === "PURCHASE" || vt === "DEBIT_NOTE" || vt === "EXPENSE") return "CREDIT";
+  return isOutputHint ? "LIABILITY" : "CREDIT";
+}
+
+/**
+ * Unified Automatic GST Component Split:
+ * User picks ONLY the pool (`"CREDIT"` or `"LIABILITY"` — auto-defaulted by voucher type).
+ * Distinct Input/Output 5%/12%/18%/28% IGST/CGST/SGST ledgers remain fully searchable & viewable
+ * in Chart of Accounts / Trial Balance / Ledger View while routing runs automatically in the background.
+ */
+export function resolveAutoGstLedgerSplit<T extends TaxLedgerLike>(params: {
+  accounts: T[];
+  pool: GstLedgerPoolMode;
+  isInterState: boolean;
+  isImport?: boolean;
+  rate: number;
+}): {
+  pool: GstLedgerPoolMode;
+  supplyKind: "IGST" | "CGST_SGST";
+  igstLedgerId: string;
+  cgstLedgerId: string;
+  sgstLedgerId: string;
+  summary: string;
+} {
+  const isSales = params.pool === "LIABILITY";
+  const isImport = !isSales && Boolean(params.isImport);
+  const useIgst = params.isInterState || isImport;
+  const igstLedgerId = pickBestTaxLedgerId({
+    accounts: params.accounts,
+    isSales,
+    isImport,
+    isInterState: true,
+    head: "IGST",
+    rate: params.rate,
+  });
+  const cgstLedgerId = useIgst
+    ? ""
+    : pickBestTaxLedgerId({
+        accounts: params.accounts,
+        isSales,
+        isImport: false,
+        isInterState: false,
+        head: "CGST",
+        rate: params.rate,
+      });
+  const sgstLedgerId = useIgst
+    ? ""
+    : pickBestTaxLedgerId({
+        accounts: params.accounts,
+        isSales,
+        isImport: false,
+        isInterState: false,
+        head: "SGST",
+        rate: params.rate,
+      });
+
+  const poolLabel = isSales ? "Liability Ledger (Output)" : "Credit Ledger (Input ITC)";
+  return {
+    pool: params.pool,
+    supplyKind: useIgst ? "IGST" : "CGST_SGST",
+    igstLedgerId,
+    cgstLedgerId,
+    sgstLedgerId,
+    summary: useIgst
+      ? `${poolLabel} → Auto IGST @ ${params.rate}%`
+      : `${poolLabel} → Auto CGST @ ${(params.rate / 2).toFixed(2)}% + SGST @ ${(params.rate / 2).toFixed(2)}%`,
+  };
+}
+
+export interface AutoGstTaxLineDraft {
+  accountId: string;
+  debit: number;
+  credit: number;
+  hsnCode: string;
+  gstRate: number;
+  isRcm: boolean;
+  itemDescription: string;
+  description: string;
+}
+
+/**
+ * Multi-Rate Automatic GST Slab Router:
+ * Groups mixed-rate line items (e.g., 5% + 12% + 18% on the same invoice) by GST slab rate
+ * and automatically routes each slab to its distinct rate ledger (Input IGST/CGST/SGST <rate>%
+ * for Credit Ledger Pool, or Output IGST/CGST/SGST <rate>% for Liability Ledger Pool).
+ * User stays on the default Credit/Liability pool — zero manual slab picking required.
+ */
+export function groupTaxSlabsForAutoRouting<T extends TaxLedgerLike>(params: {
+  accounts: T[];
+  pool: GstLedgerPoolMode;
+  isInterState: boolean;
+  isImport?: boolean;
+  fxRate?: number;
+  fallbackLedgerId: string;
+  fallbackIgstId?: string;
+  fallbackCgstId?: string;
+  fallbackSgstId?: string;
+  rows: Array<{
+    gstRate: number;
+    igstAmt: number;
+    cgstAmt: number;
+    sgstAmt: number;
+    cessAmt?: number;
+    isRcm?: boolean;
+    taxLedgerId?: string;
+  }>;
+  additionalCharges?: Array<{
+    gstRate: number;
+    taxAmt: number;
+  }>;
+}): {
+  lines: AutoGstTaxLineDraft[];
+  igstTotal: number;
+  cgstTotal: number;
+  sgstTotal: number;
+  cessTotal: number;
+  slabBreakdown: Array<{ rate: number; igst: number; cgst: number; sgst: number; total: number }>;
+} {
+  const isSales = params.pool === "LIABILITY";
+  const isImport = !isSales && Boolean(params.isImport);
+  const useIgst = params.isInterState || isImport;
+  const fx = params.fxRate && params.fxRate > 0 ? params.fxRate : 1;
+  const prefix = isSales ? "Output" : "Input";
+  const poolNote = isSales ? "Liability" : "Credit";
+
+  const buckets = new Map<
+    number,
+    { igst: number; cgst: number; sgst: number; cess: number; explicitLedgerId: string }
+  >();
+  const ensure = (rate: number) => {
+    const k = Number((Number.isFinite(rate) ? rate : 0).toFixed(2));
+    let b = buckets.get(k);
+    if (!b) {
+      b = { igst: 0, cgst: 0, sgst: 0, cess: 0, explicitLedgerId: "" };
+      buckets.set(k, b);
+    }
+    return b;
+  };
+
+  for (const r of params.rows) {
+    if (r.isRcm) continue;
+    const rate = Number(r.gstRate) || 0;
+    const ig = Number(r.igstAmt || 0);
+    const cg = Number(r.cgstAmt || 0);
+    const sg = Number(r.sgstAmt || 0);
+    const ce = Number(r.cessAmt || 0);
+    if (ig <= 0 && cg <= 0 && sg <= 0 && ce <= 0) continue;
+    const b = ensure(rate);
+    if (useIgst) {
+      b.igst += ig + cg + sg;
+    } else {
+      b.cgst += cg;
+      b.sgst += sg;
+      if (ig > 0) {
+        b.cgst += ig / 2;
+        b.sgst += ig / 2;
+      }
+    }
+    b.cess += ce;
+    if (!b.explicitLedgerId && r.taxLedgerId) {
+      const matched = params.accounts.find((a) => a.id === r.taxLedgerId);
+      const parsed = matched ? parseTaxRateFromLedgerName(matched.name) : null;
+      const targetRate = useIgst ? rate : Number((rate / 2).toFixed(2));
+      if (parsed !== null && Math.abs(parsed - targetRate) < 0.05) {
+        b.explicitLedgerId = r.taxLedgerId;
+      }
+    }
+  }
+
+  for (const add of params.additionalCharges ?? []) {
+    const t = Number(add.taxAmt || 0);
+    if (Math.abs(t) < 0.001) continue;
+    const rate = Number(add.gstRate) || 0;
+    const b = ensure(rate);
+    if (useIgst) {
+      b.igst += t;
+    } else {
+      b.cgst += t / 2;
+      b.sgst += t / 2;
+    }
+  }
+
+  const lines: AutoGstTaxLineDraft[] = [];
+  const slabBreakdown: Array<{ rate: number; igst: number; cgst: number; sgst: number; total: number }> = [];
+  let igstTotal = 0;
+  let cgstTotal = 0;
+  let sgstTotal = 0;
+  let cessTotal = 0;
+
+  const sortedRates = Array.from(buckets.keys()).sort((a, b) => a - b);
+  for (const rate of sortedRates) {
+    const b = buckets.get(rate)!;
+    const split = resolveAutoGstLedgerSplit({
+      accounts: params.accounts,
+      pool: params.pool,
+      isInterState: params.isInterState,
+      isImport,
+      rate,
+    });
+    const igAmt = Number((b.igst * fx).toFixed(2));
+    const cgAmt = Number((b.cgst * fx).toFixed(2));
+    const sgAmt = Number((b.sgst * fx).toFixed(2));
+    const ceAmt = Number((b.cess * fx).toFixed(2));
+
+    if (useIgst && igAmt > 0) {
+      lines.push({
+        accountId: split.igstLedgerId || b.explicitLedgerId || params.fallbackIgstId || params.fallbackLedgerId,
+        debit: isSales ? 0 : igAmt,
+        credit: isSales ? igAmt : 0,
+        hsnCode: "",
+        gstRate: rate,
+        isRcm: false,
+        itemDescription: `${prefix} IGST ${rate}%`,
+        description: `${prefix} IGST @ ${rate}% (Auto ${poolNote} Pool${isImport ? " - Import" : ""})`,
+      });
+      igstTotal = Number((igstTotal + igAmt).toFixed(2));
+    } else {
+      const halfRate = Number((rate / 2).toFixed(2));
+      if (cgAmt > 0) {
+        lines.push({
+          accountId: split.cgstLedgerId || b.explicitLedgerId || params.fallbackCgstId || params.fallbackLedgerId,
+          debit: isSales ? 0 : cgAmt,
+          credit: isSales ? cgAmt : 0,
+          hsnCode: "",
+          gstRate: halfRate,
+          isRcm: false,
+          itemDescription: `${prefix} CGST ${halfRate}%`,
+          description: `${prefix} CGST @ ${halfRate}% (Auto ${poolNote} Pool)`,
+        });
+        cgstTotal = Number((cgstTotal + cgAmt).toFixed(2));
+      }
+      if (sgAmt > 0) {
+        lines.push({
+          accountId: split.sgstLedgerId || params.fallbackSgstId || params.fallbackLedgerId,
+          debit: isSales ? 0 : sgAmt,
+          credit: isSales ? sgAmt : 0,
+          hsnCode: "",
+          gstRate: halfRate,
+          isRcm: false,
+          itemDescription: `${prefix} SGST ${halfRate}%`,
+          description: `${prefix} SGST @ ${halfRate}% (Auto ${poolNote} Pool)`,
+        });
+        sgstTotal = Number((sgstTotal + sgAmt).toFixed(2));
+      }
+    }
+    if (ceAmt > 0) {
+      lines.push({
+        accountId: params.fallbackLedgerId,
+        debit: isSales ? 0 : ceAmt,
+        credit: isSales ? ceAmt : 0,
+        hsnCode: "",
+        gstRate: 0,
+        isRcm: false,
+        itemDescription: `${prefix} Cess`,
+        description: `${prefix} GST Cess (Auto ${poolNote} Pool)`,
+      });
+      cessTotal = Number((cessTotal + ceAmt).toFixed(2));
+    }
+    if (igAmt + cgAmt + sgAmt > 0) {
+      slabBreakdown.push({
+        rate,
+        igst: igAmt,
+        cgst: cgAmt,
+        sgst: sgAmt,
+        total: Number((igAmt + cgAmt + sgAmt).toFixed(2)),
+      });
+    }
+  }
+
+  return { lines, igstTotal, cgstTotal, sgstTotal, cessTotal, slabBreakdown };
+}
+
+export interface GstPoolLedgerEntry {
+  accountId: string;
+  name: string;
+  glCode: string;
+  head: "IGST" | "CGST" | "SGST" | "CESS" | "OTHER";
+  rate: number | null;
+  debit: number;
+  credit: number;
+  netBalance: number;
+}
+
+/**
+ * Consolidated Credit Ledger (Input ITC) & Liability Ledger (Output GST) rollup:
+ * Individual rate ledgers (5%, 12%, 18%, 28%) stay individually drill-downable while
+ * the master pools display combined totals across all GST slabs.
+ */
+export function buildConsolidatedGstPoolSummary<T extends TaxLedgerLike>(
+  accounts: T[],
+  balancesByAccountId?: Map<string, { debit: number; credit: number }>
+): {
+  creditTotalNet: number;
+  liabilityTotalNet: number;
+  creditLedgers: GstPoolLedgerEntry[];
+  liabilityLedgers: GstPoolLedgerEntry[];
+} {
+  const creditLedgers: GstPoolLedgerEntry[] = [];
+  const liabilityLedgers: GstPoolLedgerEntry[] = [];
+
+  for (const acc of accounts) {
+    if (!isGstTaxLedger(acc) || isNonTransactionalGstLedger(acc)) continue;
+    const bal = balancesByAccountId?.get(acc.id) ?? { debit: 0, credit: 0 };
+    const nm = acc.name || "";
+    const head: GstPoolLedgerEntry["head"] = /\bigst\b/i.test(nm)
+      ? "IGST"
+      : /\bcgst\b/i.test(nm)
+        ? "CGST"
+        : /\bsgst|utgst\b/i.test(nm)
+          ? "SGST"
+          : /\bcess\b/i.test(nm)
+            ? "CESS"
+            : "OTHER";
+    const rate = parseTaxRateFromLedgerName(nm);
+    if (isOutputGstLedger(acc)) {
+      liabilityLedgers.push({
+        accountId: acc.id,
+        name: acc.name,
+        glCode: String(acc.gl_code || ""),
+        head,
+        rate,
+        debit: bal.debit,
+        credit: bal.credit,
+        netBalance: Number((bal.credit - bal.debit).toFixed(2)),
+      });
+    } else if (isExplicitInputCreditGstLedger(acc)) {
+      creditLedgers.push({
+        accountId: acc.id,
+        name: acc.name,
+        glCode: String(acc.gl_code || ""),
+        head,
+        rate,
+        debit: bal.debit,
+        credit: bal.credit,
+        netBalance: Number((bal.debit - bal.credit).toFixed(2)),
+      });
+    }
+  }
+
+  const sortFn = (a: GstPoolLedgerEntry, b: GstPoolLedgerEntry) =>
+    (a.rate ?? 999) - (b.rate ?? 999) || a.name.localeCompare(b.name);
+  creditLedgers.sort(sortFn);
+  liabilityLedgers.sort(sortFn);
+
+  return {
+    creditTotalNet: Number(creditLedgers.reduce((s, l) => s + l.netBalance, 0).toFixed(2)),
+    liabilityTotalNet: Number(liabilityLedgers.reduce((s, l) => s + l.netBalance, 0).toFixed(2)),
+    creditLedgers,
+    liabilityLedgers,
+  };
+}

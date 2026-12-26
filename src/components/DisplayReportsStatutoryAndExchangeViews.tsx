@@ -501,35 +501,89 @@ export function StatutoryReportsRenderer({
   if (subReport === "annual_computation") {
     const outM = (ann.monthlyOutward as Array<Record<string, unknown>>) ?? [];
     const inM = (ann.monthlyInward as Array<Record<string, unknown>>) ?? [];
+    const outTaxableTot = outM.reduce((s, m) => s + Number(m.taxable || 0), 0);
+    const outTaxTot = outM.reduce((s, m) => s + Number(m.tax || 0), 0);
+    const inTaxableTot = inM.reduce((s, m) => s + Number(m.taxable || 0), 0);
+    const inTaxTot = inM.reduce((s, m) => s + Number(m.tax || 0), 0);
+    const netDiff = outTaxTot - inTaxTot;
     return (
-      <div className="grid grid-cols-1 md:grid-cols-2 gap-3 text-xs">
-        <div className="rounded-xl border border-slate-200 overflow-hidden">
-          <div className="px-3 py-2 bg-slate-100 font-bold">Outward Liability (Monthly GSTR-9 Helper)</div>
-          <table className="w-full text-[11px] font-mono">
-            <tbody className="divide-y divide-slate-100">
-              {outM.map((m) => (
-                <tr key={String(m.month)}>
-                  <td className="py-1 px-2 font-sans">{String(m.month)}</td>
-                  <td className="py-1 px-2 text-right">{fmtInr(Number(m.taxable))}</td>
-                  <td className="py-1 px-2 text-right font-bold">{fmtInr(Number(m.tax))}</td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
+      <div className="space-y-3 text-xs">
+        <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+          <div className="rounded-xl border border-slate-200 bg-slate-50 p-3">
+            <div className="text-[10px] font-bold uppercase text-slate-500">Outward Liability (Sales)</div>
+            <div className="font-mono text-base font-extrabold text-slate-900 mt-0.5">₹{fmtInr(outTaxTot)}</div>
+            <div className="text-[10px] text-slate-500 font-mono">Taxable: ₹{fmtInr(outTaxableTot)}</div>
+          </div>
+          <div className="rounded-xl border border-emerald-200 bg-emerald-50 p-3">
+            <div className="text-[10px] font-bold uppercase text-emerald-700">Inward ITC (Purchases)</div>
+            <div className="font-mono text-base font-extrabold text-emerald-800 mt-0.5">₹{fmtInr(inTaxTot)}</div>
+            <div className="text-[10px] text-emerald-700 font-mono">Taxable: ₹{fmtInr(inTaxableTot)}</div>
+          </div>
+          <div className="rounded-xl border border-indigo-200 bg-indigo-50 p-3">
+            <div className="text-[10px] font-bold uppercase text-[#4c3cce]">Net Tax (Liability − ITC)</div>
+            <div className={`font-mono text-base font-extrabold mt-0.5 ${netDiff >= 0 ? "text-[#4c3cce]" : "text-emerald-700"}`}>
+              {netDiff >= 0 ? `Payable ₹${fmtInr(netDiff)}` : `Credit ₹${fmtInr(Math.abs(netDiff))}`}
+            </div>
+            <div className="text-[10px] text-slate-600">GSTR-9 Annual Helper Summary</div>
+          </div>
         </div>
-        <div className="rounded-xl border border-slate-200 overflow-hidden">
-          <div className="px-3 py-2 bg-slate-100 font-bold">Inward ITC Summary (Monthly GSTR-9 Helper)</div>
-          <table className="w-full text-[11px] font-mono">
-            <tbody className="divide-y divide-slate-100">
-              {inM.map((m) => (
-                <tr key={String(m.month)}>
-                  <td className="py-1 px-2 font-sans">{String(m.month)}</td>
-                  <td className="py-1 px-2 text-right">{fmtInr(Number(m.taxable))}</td>
-                  <td className="py-1 px-2 text-right font-bold text-emerald-700">{fmtInr(Number(m.tax))}</td>
+        <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+          <div className="rounded-xl border border-slate-200 overflow-hidden bg-white">
+            <div className="px-3 py-2 bg-slate-100 font-bold border-b border-slate-200">Outward Liability (Monthly GSTR-9 Helper)</div>
+            <table className="w-full text-[11px] font-mono">
+              <thead className="bg-slate-50 border-b text-slate-600">
+                <tr>
+                  <th className="py-1.5 px-2.5 text-left font-sans">Month</th>
+                  <th className="py-1.5 px-2 text-right">Taxable ₹</th>
+                  <th className="py-1.5 px-2.5 text-right">Output GST ₹</th>
                 </tr>
-              ))}
-            </tbody>
-          </table>
+              </thead>
+              <tbody className="divide-y divide-slate-100">
+                {outM.map((m) => (
+                  <tr key={String(m.month)} className="hover:bg-indigo-50/40">
+                    <td className="py-1 px-2.5 font-sans">{String(m.month)}</td>
+                    <td className="py-1 px-2 text-right">₹{fmtInr(Number(m.taxable))}</td>
+                    <td className="py-1 px-2.5 text-right font-bold">₹{fmtInr(Number(m.tax))}</td>
+                  </tr>
+                ))}
+              </tbody>
+              <tfoot className="bg-slate-900 text-white font-bold">
+                <tr>
+                  <td className="py-1.5 px-2.5 font-sans">TOTAL</td>
+                  <td className="py-1.5 px-2 text-right">₹{fmtInr(outTaxableTot)}</td>
+                  <td className="py-1.5 px-2.5 text-right">₹{fmtInr(outTaxTot)}</td>
+                </tr>
+              </tfoot>
+            </table>
+          </div>
+          <div className="rounded-xl border border-slate-200 overflow-hidden bg-white">
+            <div className="px-3 py-2 bg-slate-100 font-bold border-b border-slate-200">Inward ITC Summary (Monthly GSTR-9 Helper)</div>
+            <table className="w-full text-[11px] font-mono">
+              <thead className="bg-slate-50 border-b text-slate-600">
+                <tr>
+                  <th className="py-1.5 px-2.5 text-left font-sans">Month</th>
+                  <th className="py-1.5 px-2 text-right">Taxable ₹</th>
+                  <th className="py-1.5 px-2.5 text-right">Input ITC ₹</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-100">
+                {inM.map((m) => (
+                  <tr key={String(m.month)} className="hover:bg-emerald-50/50">
+                    <td className="py-1 px-2.5 font-sans">{String(m.month)}</td>
+                    <td className="py-1 px-2 text-right">₹{fmtInr(Number(m.taxable))}</td>
+                    <td className="py-1 px-2.5 text-right font-bold text-emerald-700">₹{fmtInr(Number(m.tax))}</td>
+                  </tr>
+                ))}
+              </tbody>
+              <tfoot className="bg-slate-900 text-white font-bold">
+                <tr>
+                  <td className="py-1.5 px-2.5 font-sans">TOTAL</td>
+                  <td className="py-1.5 px-2 text-right">₹{fmtInr(inTaxableTot)}</td>
+                  <td className="py-1.5 px-2.5 text-right text-emerald-300">₹{fmtInr(inTaxTot)}</td>
+                </tr>
+              </tfoot>
+            </table>
+          </div>
         </div>
       </div>
     );
