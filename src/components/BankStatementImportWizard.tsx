@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import {
   AlertTriangle,
   ArrowDownLeft,
@@ -192,6 +192,58 @@ function isBankAcc(a: BankAccountOption): boolean {
     /\b(bank|hdfc|sbi|icici|axis|kotak|pnb|canara|bob|baroda|union|indusind|yes bank|idfc|federal|idbi)\b/i.test(
       `${a.name} ${a.sub_group ?? ""}`
     )
+  );
+}
+
+function AutoWrapTextarea({
+  value,
+  onChange,
+  onFocus,
+  onKeyDown,
+  placeholder,
+  className,
+  minRows = 2,
+}: {
+  value: string;
+  onChange: (value: string, el: HTMLTextAreaElement) => void;
+  onFocus?: (el: HTMLTextAreaElement) => void;
+  onKeyDown?: (e: React.KeyboardEvent<HTMLTextAreaElement>) => void;
+  placeholder?: string;
+  className: string;
+  minRows?: number;
+}) {
+  const ref = useRef<HTMLTextAreaElement | null>(null);
+
+  const syncHeight = () => {
+    const el = ref.current;
+    if (!el) return;
+    el.style.height = "auto";
+    el.style.height = `${el.scrollHeight + 2}px`;
+  };
+
+  useLayoutEffect(() => {
+    syncHeight();
+  }, [value]);
+
+  useEffect(() => {
+    const el = ref.current;
+    if (!el || typeof ResizeObserver === "undefined") return;
+    const ro = new ResizeObserver(() => syncHeight());
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, []);
+
+  return (
+    <textarea
+      ref={ref}
+      rows={minRows}
+      value={value}
+      onFocus={(e) => onFocus?.(e.currentTarget)}
+      onKeyDown={onKeyDown}
+      onChange={(e) => onChange(e.target.value, e.currentTarget)}
+      placeholder={placeholder}
+      className={`overflow-hidden resize-none whitespace-pre-wrap break-words [overflow-wrap:anywhere] leading-snug ${className}`}
+    />
   );
 }
 
@@ -1631,33 +1683,40 @@ export function BankStatementImportWizard({
                           />
                         </td>
 
-                        {/* Party Name / Predicted Ledger with floating fuzzy picker */}
+                        {/* Party Name / Predicted Ledger with floating fuzzy picker (full auto-wrap, never truncated) */}
                         <td className="px-2 py-2 space-y-1">
                           <div className="relative" data-bank-ledger-picker>
-                            <input
+                            <AutoWrapTextarea
+                              minRows={2}
                               value={row.partyName}
-                              onFocus={(e) => openPickerForInput(row.rowKey, e.currentTarget)}
-                              onChange={(e) => {
-                                const val = e.target.value;
+                              onFocus={(el) => openPickerForInput(row.rowKey, el)}
+                              onKeyDown={(e) => {
+                                if (e.key === "Enter") {
+                                  e.preventDefault();
+                                  setActivePicker(null);
+                                }
+                              }}
+                              onChange={(val, el) => {
+                                const cleaned = val.replace(/\r?\n/g, " ");
                                 const exact = entityAccounts.find(
                                   (a) =>
                                     a.id !== activeBankGl?.id &&
-                                    a.name.trim().toLowerCase() === val.trim().toLowerCase()
+                                    a.name.trim().toLowerCase() === cleaned.trim().toLowerCase()
                                 );
                                 updateRow(row.rowKey, {
-                                  partyName: val,
+                                  partyName: cleaned,
                                   targetAccountId: exact ? exact.id : null,
                                   targetAccountName: exact ? exact.name : "",
                                   targetGlCode: exact ? exact.gl_code : "",
-                                  createNewLedger: !exact && Boolean(val.trim()),
+                                  createNewLedger: !exact && Boolean(cleaned.trim()),
                                   source: exact ? "FUZZY_GL" : "NEW_LEDGER",
                                   confirmed: false,
                                   userEditedLedger: true,
                                 });
-                                openPickerForInput(row.rowKey, e.currentTarget);
+                                openPickerForInput(row.rowKey, el);
                               }}
                               placeholder="Type / pick Party or GL Ledger..."
-                              className={`w-full rounded-lg border bg-white pl-2.5 pr-7 py-1.5 text-xs font-semibold focus:outline-none focus:ring-2 ${
+                              className={`w-full min-h-[46px] rounded-lg border bg-white pl-2.5 pr-7 py-1.5 text-xs font-semibold focus:outline-none focus:ring-2 ${
                                 isMatched
                                   ? "border-emerald-300 focus:border-emerald-500 focus:ring-emerald-200"
                                   : row.partyName.trim()
@@ -1672,7 +1731,7 @@ export function BankStatementImportWizard({
                                 const input = e.currentTarget.previousElementSibling as HTMLElement | null;
                                 if (input) openPickerForInput(row.rowKey, input);
                               }}
-                              className="absolute right-1.5 top-1.5 text-slate-400 hover:text-slate-700"
+                              className="absolute right-1.5 top-2 text-slate-400 hover:text-slate-700"
                             >
                               <ChevronDown className="h-4 w-4" />
                             </button>
@@ -1783,24 +1842,14 @@ export function BankStatementImportWizard({
                           </div>
                         </td>
 
-                        {/* Narration (auto-wrapping multi-line so long bank text never clips) */}
+                        {/* Narration (full auto-wrap multi-line, zero hidden text) */}
                         <td className="px-2 py-2 space-y-1">
-                          <textarea
-                            rows={Math.max(2, Math.min(6, Math.ceil((row.narration || "").length / 38)))}
+                          <AutoWrapTextarea
+                            minRows={2}
                             value={row.narration}
-                            onChange={(e) => {
-                              e.currentTarget.style.height = "auto";
-                              e.currentTarget.style.height = `${e.currentTarget.scrollHeight}px`;
-                              updateRow(row.rowKey, { narration: e.target.value, confirmed: false });
-                            }}
-                            ref={(el) => {
-                              if (el && el.scrollHeight > el.clientHeight) {
-                                el.style.height = "auto";
-                                el.style.height = `${el.scrollHeight}px`;
-                              }
-                            }}
+                            onChange={(val) => updateRow(row.rowKey, { narration: val, confirmed: false })}
                             placeholder="Narration / remarks..."
-                            className="w-full min-h-[46px] rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs leading-snug whitespace-pre-wrap break-words [overflow-wrap:anywhere] resize-y focus:border-[#4c3cce] focus:outline-none"
+                            className="w-full min-h-[46px] rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs focus:border-[#4c3cce] focus:outline-none"
                           />
                           <div className="flex flex-wrap gap-1 text-[10px]">
                             <span className="rounded bg-slate-100 px-1.5 py-0.5 font-semibold text-slate-600">
