@@ -1572,13 +1572,13 @@ export function BankStatementImportWizard({
                         className="h-4 w-4 accent-[#4c3cce] cursor-pointer"
                       />
                     </th>
-                    <th className="px-2 py-2.5 text-left w-36 font-bold">Date</th>
-                    <th className="px-2 py-2.5 text-left min-w-[270px] font-bold">
+                    <th className="px-2 py-2.5 text-left w-32 font-bold">Date</th>
+                    <th className="px-2 py-2.5 text-left min-w-[230px] font-bold">
                       Party Name / Predicted Ledger
                     </th>
-                    <th className="px-2 py-2.5 text-right w-36 font-bold">Amount (₹)</th>
-                    <th className="px-2 py-2.5 text-center w-44 font-bold">Type</th>
-                    <th className="px-2 py-2.5 text-left min-w-[250px] font-bold">Narration</th>
+                    <th className="px-2 py-2.5 text-right w-32 font-bold">Amount (₹)</th>
+                    <th className="px-2 py-2.5 text-center w-36 font-bold">Type</th>
+                    <th className="px-2 py-2.5 text-left min-w-[300px] w-[30%] font-bold">Narration</th>
                     <th className="px-2 py-2.5 text-center w-10"></th>
                   </tr>
                 </thead>
@@ -1783,20 +1783,31 @@ export function BankStatementImportWizard({
                           </div>
                         </td>
 
-                        {/* Narration */}
+                        {/* Narration (auto-wrapping multi-line so long bank text never clips) */}
                         <td className="px-2 py-2 space-y-1">
-                          <input
+                          <textarea
+                            rows={Math.max(2, Math.min(6, Math.ceil((row.narration || "").length / 38)))}
                             value={row.narration}
-                            onChange={(e) => updateRow(row.rowKey, { narration: e.target.value, confirmed: false })}
+                            onChange={(e) => {
+                              e.currentTarget.style.height = "auto";
+                              e.currentTarget.style.height = `${e.currentTarget.scrollHeight}px`;
+                              updateRow(row.rowKey, { narration: e.target.value, confirmed: false });
+                            }}
+                            ref={(el) => {
+                              if (el && el.scrollHeight > el.clientHeight) {
+                                el.style.height = "auto";
+                                el.style.height = `${el.scrollHeight}px`;
+                              }
+                            }}
                             placeholder="Narration / remarks..."
-                            className="w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs focus:border-[#4c3cce] focus:outline-none"
+                            className="w-full min-h-[46px] rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs leading-snug whitespace-pre-wrap break-words [overflow-wrap:anywhere] resize-y focus:border-[#4c3cce] focus:outline-none"
                           />
                           <div className="flex flex-wrap gap-1 text-[10px]">
                             <span className="rounded bg-slate-100 px-1.5 py-0.5 font-semibold text-slate-600">
                               {row.paymentMode}
                             </span>
                             {row.refNo && (
-                              <span className="rounded bg-indigo-50 px-1.5 py-0.5 font-mono text-indigo-700">
+                              <span className="rounded bg-indigo-50 px-1.5 py-0.5 font-mono text-indigo-700 break-all [overflow-wrap:anywhere] max-w-full">
                                 Ref: {row.refNo}
                               </span>
                             )}
