@@ -598,6 +598,7 @@ export function SapErpApp({ initialData, initialSealedVouchers }: Props) {
   const [bulkXmlCodeOverride, setBulkXmlCodeOverride] = useState<string>("");
   const [bulkXmlNameOverride, setBulkXmlNameOverride] = useState<string>("");
   const [bulkXmlMergeGodowns, setBulkXmlMergeGodowns] = useState(true);
+  const [bulkXmlSyncProfile, setBulkXmlSyncProfile] = useState(true);
   const [bulkXmlBusy, setBulkXmlBusy] = useState(false);
   const [bulkXmlSummary, setBulkXmlSummary] = useState<Record<string, unknown> | null>(null);
   const [sheetImportBusy, setSheetImportBusy] = useState(false);
@@ -4654,6 +4655,14 @@ export function SapErpApp({ initialData, initialSealedVouchers }: Props) {
                       />
                       Merge all godowns to 1
                     </label>
+                    <label className="inline-flex items-center gap-2 rounded-lg border border-indigo-200 bg-indigo-50/40 px-3 py-2 font-semibold text-slate-700 cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={bulkXmlSyncProfile}
+                        onChange={(e) => setBulkXmlSyncProfile(e.target.checked)}
+                      />
+                      Sync Company Profile (GSTIN/PAN/Name) from XML
+                    </label>
                   </div>
 
                   <div className="flex flex-wrap gap-2 text-xs">
@@ -4684,6 +4693,7 @@ export function SapErpApp({ initialData, initialSealedVouchers }: Props) {
                             if (bulkXmlNameOverride.trim()) fd.set("companyNameOverride", bulkXmlNameOverride.trim());
                             fd.set("mode", mode);
                             fd.set("mergeGodownsToOne", String(bulkXmlMergeGodowns));
+                            fd.set("syncProfileFromXml", String(bulkXmlSyncProfile));
                             fd.set("file", bulkXmlFile);
                             const res = await fetch("/api/accounting/xml-import", { method: "POST", body: fd });
                             const json = await res.json();

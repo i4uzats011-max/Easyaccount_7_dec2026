@@ -54,6 +54,7 @@ export async function POST(request: Request) {
   const companyCodeOverride = String(form.get("companyCodeOverride") ?? "").trim().toUpperCase();
   const mode = String(form.get("mode") ?? "dry_run") === "import" ? "import" : "dry_run";
   const mergeGodownsToOne = String(form.get("mergeGodownsToOne") ?? "true") !== "false";
+  const syncProfileFromXml = String(form.get("syncProfileFromXml") ?? "true") !== "false";
   const file = form.get("file");
 
   if (!tenantId || (!autoCreateEntity && !rawEntityId) || !(file instanceof File)) {
@@ -190,6 +191,68 @@ export async function POST(request: Request) {
       entityId: effectiveEntityId,
       createdBy: user.email || "bulk-xml-ui",
     });
+
+    if (mode === "import" && !autoCreateEntity && syncProfileFromXml) {
+      const xmlGstin = (summary.companyGstin || "").trim().toUpperCase();
+      const gstValid = verifyGstinChecksum(xmlGstin);
+      const xmlState = (summary.companyStateCode || (gstValid ? xmlGstin.slice(0, 2) : "")).padStart(2, "0");
+      const xmlPan = (summary.companyPan || (gstValid ? extractPanFromGstin(xmlGstin) : "")).toUpperCase();
+      const profileUpdate: Partial<typeof entities.$inferInsert> = {};
+      if (companyNameOverride) profileUpdate.name = companyNameOverride;
+      else if (summary.companyName) profileUpdate.name = summary.companyName;
+      if (xmlGstin) {
+        profileUpdate.is_gst_registered = true;
+        profileUpdate.gstin = xmlGstin;
+      }
+      if (xmlPan) profileUpdate.pan_number = xmlPan;
+      if (xmlState && xmlState !== "00") profileUpdate.state_code = xmlState;
+      if (summary.dateRange?.minDate) profileUpdate.books_beginning_from = summary.dateRange.minDate;
+      if (Object.keys(profileUpdate).length > 0) {
+        await db
+          .update(entities)
+          .set(profileUpdate)
+          .where(and(eq(entities.tenant_id, tenantId), eq(entities.id, effectiveEntityId)));
+      }
+      if (gstValid) {
+        const existingReg = await db
+          .select({ id: entityGstRegistrations.id })
+          .from(entityGstRegistrations)
+          .where(
+            and(
+              eq(entityGstRegistrations.tenant_id, tenantId),
+              eq(entityGstRegistrations.entity_id, effectiveEntityId),
+              eq(entityGstRegistrations.gstin, xmlGstin)
+            )
+          )
+          .limit(1);
+        if (existingReg.length === 0) {
+          await db
+            .update(entityGstRegistrations)
+            .set({ is_primary: false })
+            .where(
+              and(
+                eq(entityGstRegistrations.tenant_id, tenantId),
+                eq(entityGstRegistrations.entity_id, effectiveEntityId)
+              )
+            );
+          await db.insert(entityGstRegistrations).values({
+            tenant_id: tenantId,
+            entity_id: effectiveEntityId,
+            label: `${getGstStateName(xmlState) || "Primary"} Registration`,
+            state_name: getGstStateName(xmlState) || "India",
+            state_code: xmlState || "07",
+            address_type: "Primary",
+            registration_type: "Regular",
+            gstin: xmlGstin,
+            periodicity_gstr1: "Monthly",
+            eway_applicable: true,
+            eway_threshold_limit: "50000.00",
+            is_primary: true,
+            status: "Active",
+          });
+        }
+      }
+    }
 
     if (mode === "import" && mergeGodownsToOne) {
       await db.transaction(async (tx) => {
