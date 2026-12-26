@@ -204,12 +204,21 @@ export async function GET(request: Request) {
       .limit(1);
     if (!voucher) return NextResponse.json({ error: "Voucher not found" }, { status: 404 });
 
-    const [jLines, iLines, bills, banks] = await Promise.all([
+    const [jLinesRaw, iLines, bills, banks, accRows] = await Promise.all([
       db.select().from(journalLines).where(eq(journalLines.voucher_id, voucher.id)),
       db.select().from(voucherInventoryLines).where(eq(voucherInventoryLines.voucher_id, voucher.id)),
       db.select().from(billAllocations).where(eq(billAllocations.voucher_id, voucher.id)),
       db.select().from(bankAllocations).where(eq(bankAllocations.voucher_id, voucher.id)),
+      db
+        .select({ id: chartOfAccounts.id, name: chartOfAccounts.name })
+        .from(chartOfAccounts)
+        .where(and(eq(chartOfAccounts.tenant_id, tenantId), eq(chartOfAccounts.entity_id, voucher.entity_id))),
     ]);
+    const accNameMap = new Map(accRows.map((a) => [a.id, a.name]));
+    const jLines = jLinesRaw.map((jl) => ({
+      ...jl,
+      account_name: accNameMap.get(jl.account_id) || jl.description || "",
+    }));
 
     return NextResponse.json({
       voucher,

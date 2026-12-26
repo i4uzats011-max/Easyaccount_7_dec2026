@@ -98,14 +98,18 @@ export function DisplayMoreReportsPanel({
   tenantId,
   entities,
   selectedEntityId,
+  initialReportId,
   onNavigateTab,
+  onOpenInStudio,
 }: {
   tenantId: string;
   entities: Entity[];
   selectedEntityId?: string;
+  initialReportId?: string;
   onNavigateTab?: (tab: "master_ledger" | "bank" | "gst" | "statutory" | "entities") => void;
+  onOpenInStudio?: (voucherId: string) => void;
 }) {
-  const [activeId, setActiveId] = useState<string>("trial_balance");
+  const [activeId, setActiveId] = useState<string>(initialReportId || "trial_balance");
   const [apiModeOverride, setApiModeOverride] = useState<string | null>(null);
   const [voucherTypeOverride, setVoucherTypeOverride] = useState<string | null>(null);
   const [fromDate, setFromDate] = useState("2026-04-01");
@@ -143,6 +147,27 @@ export function DisplayMoreReportsPanel({
   );
   const [openVoucherId, setOpenVoucherId] = useState<string | null>(null);
   const [openVoucherMode, setOpenVoucherMode] = useState<"view" | "alter">("view");
+  useEffect(() => {
+    if (!initialReportId) return;
+    const target = REPORT_MENU.find((m) => m.id === initialReportId);
+    if (!target) return;
+    const t = setTimeout(() => {
+      setActiveId(target.id);
+      setApiModeOverride(null);
+      setVoucherTypeOverride(null);
+      setOpenCategories((prev) => {
+        const next = new Set(prev);
+        next.add(target.category);
+        return next;
+      });
+      setOpenSubGroups((prev) => {
+        const next = new Set(prev);
+        next.add(target.subGroup);
+        return next;
+      });
+    }, 0);
+    return () => clearTimeout(t);
+  }, [initialReportId]);
   const [statusMsg, setStatusMsg] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -184,9 +209,19 @@ export function DisplayMoreReportsPanel({
       if (selectedStockItemId) qs.set("stockItemId", selectedStockItemId);
       if (selectedStockItemName) qs.set("stockItemName", selectedStockItemName);
       const res = await fetch(`/api/accounting/display-reports?${qs.toString()}`, { cache: "no-store" });
-      const json = await res.json();
-      if (!res.ok) throw new Error(json.error || "Failed to load report");
-      setData(json as Record<string, unknown>);
+      const rawText = await res.text();
+      let json: Record<string, unknown>;
+      try {
+        json = JSON.parse(rawText) as Record<string, unknown>;
+      } catch {
+        throw new Error(
+          res.status === 502 || res.status === 504
+            ? `Server busy / restarted while computing large report (HTTP ${res.status}). Click Retry.`
+            : `HTTP ${res.status}: Non-JSON response from report engine.`
+        );
+      }
+      if (!res.ok) throw new Error(String(json.error || "Failed to load report"));
+      setData(json);
     } catch (err) {
       setError(err instanceof Error ? err.message : "Report fetch failed");
     } finally {
@@ -307,7 +342,7 @@ export function DisplayMoreReportsPanel({
   const isStatutory = activeEntry.category === "STATUTORY";
 
   return (
-    <div className="bg-white border border-slate-200 rounded-2xl shadow-sm overflow-hidden flex flex-col">
+    <div className="bg-white border border-slate-200 rounded-2xl shadow-sm overflow-hidden flex flex-col w-full max-w-full min-w-0">
       {/* Top Native FinLedger Command Ribbon */}
       <div className="px-4 py-3 bg-[#1c1f2e] text-white flex flex-wrap items-center justify-between gap-2 text-xs">
         <div className="flex items-center gap-2.5">
@@ -426,9 +461,9 @@ export function DisplayMoreReportsPanel({
       )}
 
       {/* 3-Column Enterprise Workspace: Left Navigation | Main Report Grid | Right Contextual Options Rail */}
-      <div className="grid grid-cols-1 lg:grid-cols-[240px_1fr_195px] min-h-[580px]">
+      <div className="grid grid-cols-1 lg:grid-cols-[205px_minmax(0,1fr)] xl:grid-cols-[205px_minmax(0,1fr)_165px] min-h-[580px] w-full max-w-full min-w-0">
         {/* Left Collapsible Hierarchical Report Tree (Category -> Sub-Group -> Report) */}
-        <aside className="border-r border-slate-200 bg-slate-50/80 p-2.5 space-y-2 overflow-y-auto max-h-[780px]">
+        <aside className="min-w-0 border-r border-slate-200 bg-slate-50/80 p-2 space-y-2 overflow-y-auto max-h-[780px]">
           <div className="space-y-1.5 pb-1.5 border-b border-slate-200">
             <input
               value={menuSearch}
@@ -583,7 +618,7 @@ export function DisplayMoreReportsPanel({
         </aside>
 
         {/* Main Report Stage */}
-        <main className="p-4 space-y-3 overflow-x-auto">
+        <main className="min-w-0 max-w-full p-3 sm:p-4 space-y-3 overflow-x-auto">
           <div className="flex flex-wrap items-center gap-1 text-[10px] font-semibold text-slate-500 bg-slate-50 border border-slate-200 rounded-lg px-2.5 py-1">
             <span>Display More Reports</span>
             <ChevronRight className="h-3 w-3" />
@@ -645,7 +680,16 @@ export function DisplayMoreReportsPanel({
                 setApiModeOverride(null);
               }}
               onDrillRegisterMonth={(vType, monthIdx) => {
-                const yr = monthIdx >= 4 ? Number(fromDate.slice(0, 4)) : Number(toDate.slice(0, 4));
+                const startY = Number(fromDate.slice(0, 4));
+                const endY = Number(toDate.slice(0, 4));
+                const isMultiYear = endY - startY > 1;
+                const yr = isMultiYear
+                  ? monthIdx >= 4
+                    ? Math.min(2026, endY - 1)
+                    : Math.min(2027, endY)
+                  : monthIdx >= 4
+                    ? startY
+                    : endY;
                 const mm = String(monthIdx).padStart(2, "0");
                 const last = new Date(yr, monthIdx, 0).getDate();
                 setFromDate(`${yr}-${mm}-01`);
@@ -698,7 +742,7 @@ export function DisplayMoreReportsPanel({
         </main>
 
         {/* Right Contextual Options Rail (F2–F12 / Basis / View / Filter / Columns / Restore / Export) */}
-        <aside className="border-l border-slate-200 bg-slate-50/70 p-2.5 space-y-1.5 text-[11px]">
+        <aside className="min-w-0 lg:col-span-2 xl:col-span-1 border-t xl:border-t-0 xl:border-l border-slate-200 bg-slate-50/70 p-2.5 pb-16 flex flex-wrap xl:flex-col gap-1.5 items-start xl:items-stretch text-[11px]">
           <div className="text-[10px] font-bold uppercase tracking-wider text-slate-500 px-1 flex items-center gap-1">
             <Sliders className="h-3 w-3" /> Report Options
           </div>
@@ -724,7 +768,7 @@ export function DisplayMoreReportsPanel({
             F8: Columnar Config
           </button>
           <button type="button" onClick={() => setHideValue((v) => !v)} className={`w-full text-left px-2.5 py-1.5 rounded border font-semibold ${hideValue ? "bg-amber-100 border-amber-300 text-amber-900" : "bg-white border-slate-200"}`}>
-            F7: {hideValue ? "Show Value" : "Hide Value"}
+            V: {hideValue ? "Show Value" : "Hide Value"}
           </button>
           <label className="block pt-1 space-y-1">
             <span className="text-[10px] font-bold text-slate-500 px-1">Valuation (F8)</span>
@@ -811,6 +855,7 @@ export function DisplayMoreReportsPanel({
           tenantId={tenantId}
           voucherId={openVoucherId}
           initialMode={openVoucherMode}
+          onOpenInStudio={onOpenInStudio}
           onClose={() => setOpenVoucherId(null)}
           onMutated={(msg) => {
             setStatusMsg(msg);

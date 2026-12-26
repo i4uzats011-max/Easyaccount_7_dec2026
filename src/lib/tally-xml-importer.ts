@@ -292,15 +292,38 @@ export function parseTallyAmountExpr(raw: string): {
     const rhsNumMatch = /\d+(?:\.\d+)?/.exec(rhs || "");
     const absInr = rhsNumMatch ? Number(rhsNumMatch[0]) : 0;
     const inrAmount = rhsIsNeg ? -absInr : absInr;
-    const fxQtyMatch = /(-?\d+(?:\.\d+)?)\s*([$€£]|USD|EUR|GBP)/i.exec(lhs || "");
+    const fxQtyAfter = /(-?\d+(?:\.\d+)?)\s*([$€£¥]|USD|EUR|GBP|CNY|AED|JPY)/i.exec(lhs || "");
+    const fxQtyBefore = /(-?\s*)([$€£¥]|USD|EUR|GBP|CNY|AED|JPY)\s*(-?\d+(?:\.\d+)?)/i.exec(lhs || "");
     const fxRateMatch = /@\s*[^0-9]*(\d+(?:\.\d+)?)/.exec(lhs || "");
-    const sym = fxQtyMatch?.[2] || "USD";
-    const currencyCode = sym === "$" ? "USD" : sym === "€" ? "EUR" : sym === "£" ? "GBP" : sym.toUpperCase();
+    const rawSym = fxQtyAfter?.[2] || fxQtyBefore?.[2] || "USD";
+    const sym = rawSym.toUpperCase();
+    const currencyCode =
+      sym === "$"
+        ? "USD"
+        : sym === "€"
+          ? "EUR"
+          : sym === "£"
+            ? "GBP"
+            : sym === "¥"
+              ? "JPY"
+              : sym;
+    const rawFxNum = fxQtyAfter
+      ? Number(fxQtyAfter[1])
+      : fxQtyBefore
+        ? Number(fxQtyBefore[3]) * (fxQtyBefore[1].includes("-") || fxQtyBefore[3].startsWith("-") ? -1 : 1)
+        : 0;
+    const fxRate = fxRateMatch ? Number(fxRateMatch[1]) || 1 : 1;
+    const computedFx =
+      rawFxNum !== 0
+        ? Math.abs(rawFxNum) * (inrAmount < 0 ? -1 : 1)
+        : fxRate > 1 && Math.abs(inrAmount) > 0
+          ? Number((Math.abs(inrAmount) / fxRate).toFixed(4)) * (inrAmount < 0 ? -1 : 1)
+          : 0;
     return {
       inrAmount: Number.isFinite(inrAmount) ? Number(inrAmount.toFixed(2)) : 0,
       currencyCode,
-      exchangeRate: fxRateMatch ? Number(fxRateMatch[1]) || 1 : 1,
-      forexAmount: fxQtyMatch ? Number(fxQtyMatch[1]) || 0 : 0,
+      exchangeRate: fxRate,
+      forexAmount: Number.isFinite(computedFx) ? computedFx : 0,
     };
   }
 
@@ -581,7 +604,16 @@ function mapInvLine(block: string, defaultDir: "IN" | "OUT" | "PHYS"): ParsedVou
     amount: Math.abs(amtExpr.inrAmount),
     currencyCode: amtExpr.currencyCode !== "INR" ? amtExpr.currencyCode : rateParsed.currencyCode,
     exchangeRate: amtExpr.exchangeRate !== 1 ? amtExpr.exchangeRate : rateParsed.forexRate,
-    forexAmount: amtExpr.forexAmount,
+    forexAmount: (() => {
+      const fxAbs = Math.abs(amtExpr.forexAmount);
+      const effCurr = amtExpr.currencyCode !== "INR" ? amtExpr.currencyCode : rateParsed.currencyCode;
+      const effRate = amtExpr.exchangeRate !== 1 ? amtExpr.exchangeRate : rateParsed.forexRate;
+      if (fxAbs > 0) return Number(fxAbs.toFixed(4));
+      if (effCurr !== "INR" && effRate > 1 && Math.abs(amtExpr.inrAmount) > 0) {
+        return Number((Math.abs(amtExpr.inrAmount) / effRate).toFixed(4));
+      }
+      return 0;
+    })(),
     accountingAllocations,
   };
 }
@@ -1209,7 +1241,9 @@ export async function parseTallyXmlModel(
         0
       );
       const effectiveAssessable = lineAssessableSum > 0 ? lineAssessableSum : pv.assessableValue;
-      const isImportVch = Boolean(pv.isImport || pv.billOfEntryNo || pv.portCode);
+      const isImportVch =
+        pv.voucherTypeMapped === "PURCHASE" &&
+        Boolean(pv.isImport || ((pv.billOfEntryNo || pv.portCode) && (pv.currencyCode !== "INR" || effectiveAssessable > 0 || /import/i.test(pv.voucherTypeRaw))));
       const finalIgst = isImportVch && gstAmt > 0 ? gstAmt : igstAmt;
       const finalCgst = isImportVch && gstAmt > 0 ? 0 : cgstAmt;
       const finalSgst = isImportVch && gstAmt > 0 ? 0 : sgstAmt;
@@ -1748,9 +1782,34 @@ export async function parseTallyXmlModel(
 
       const boeNo = extractTag(vTop, "BILLOFENTRYNO");
       const portCode = extractTag(vTop, "PORTCODE");
-      const fxLine = parsedLines.find((l) => l.currencyCode !== "INR") || parsedInvLines.find((i) => i.currencyCode !== "INR");
-      if (fxLine) forexVouchersCount++;
-      if (boeNo) importBoeVouchersCount++;
+      const invFxLines = parsedInvLines.filter((i) => i.currencyCode !== "INR");
+      const partyFxLine = parsedLines.find((l) => l.currencyCode !== "INR");
+      const fxInvSumAmt = invFxLines.reduce((s, i) => s + Math.abs(i.amount), 0);
+      const fxInvSumForex = invFxLines.reduce((s, i) => s + Math.abs(i.forexAmount), 0);
+      const derivedHdrCurrency = invFxLines[0]?.currencyCode || partyFxLine?.currencyCode || "INR";
+      const derivedHdrRate =
+        fxInvSumForex > 0 && fxInvSumAmt > 0
+          ? Number((fxInvSumAmt / fxInvSumForex).toFixed(6))
+          : invFxLines[0]?.exchangeRate || partyFxLine?.exchangeRate || 1;
+      const derivedHdrForex =
+        fxInvSumForex > 0
+          ? Number(fxInvSumForex.toFixed(4))
+          : partyFxLine
+            ? Math.abs(partyFxLine.forexAmount)
+            : 0;
+      const hasForex = derivedHdrCurrency !== "INR" || derivedHdrRate > 1;
+      if (hasForex) forexVouchersCount++;
+      const parsedHeaderAssessable = Math.abs(
+        parseTallyAmountExpr(
+          extractTag(vTop, "GSTOVRDNASSESSABLEVALUE") || extractTag(block, "GSTOVRDNASSESSABLEVALUE")
+        ).inrAmount
+      );
+      const lineAssessSumCheck = parsedInvLines.reduce((s, i) => s + (i.assessableValue > 0 ? i.assessableValue : 0), 0);
+      const isActualImport =
+        vTypeMapped === "PURCHASE" &&
+        Boolean(boeNo || portCode) &&
+        (hasForex || lineAssessSumCheck > 0 || parsedHeaderAssessable > 0 || /import/i.test(vTypeRaw));
+      if (isActualImport) importBoeVouchersCount++;
 
       const vchPartyName = (extractTag(vTop, "PARTYLEDGERNAME") || extractTag(vTop, "PARTYNAME")).trim();
       const vchPartyGstin = extractTag(vTop, "PARTYGSTIN").trim().toUpperCase();
@@ -1879,18 +1938,14 @@ export async function parseTallyXmlModel(
           gstRegType: extractTag(vTop, "GSTREGISTRATIONTYPE") || "Regular",
           narration: extractTag(vTop, "NARRATION"),
           status,
-          isImport: Boolean(boeNo),
+          isImport: isActualImport,
           billOfEntryNo: boeNo,
           billOfEntryDate: tallyDateToIso(extractTag(vTop, "BILLOFENTRYDATE")),
           portCode,
-          assessableValue: Math.abs(
-            parseTallyAmountExpr(
-              extractTag(vTop, "GSTOVRDNASSESSABLEVALUE") || extractTag(block, "GSTOVRDNASSESSABLEVALUE")
-            ).inrAmount
-          ),
-          currencyCode: fxLine?.currencyCode || "INR",
-          exchangeRate: fxLine?.exchangeRate || 1,
-          forexAmount: fxLine?.forexAmount || 0,
+          assessableValue: parsedHeaderAssessable,
+          currencyCode: derivedHdrCurrency,
+          exchangeRate: derivedHdrRate,
+          forexAmount: derivedHdrForex,
           irnNo: extractTag(vTop, "IRN"),
           ewayBillNo: extractTag(vTop, "EWAYBILLNO"),
           isGstUncertain: extractTag(vTop, "VCHGSTSTATUSISUNCERTAIN").toLowerCase() === "yes",

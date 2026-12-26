@@ -93,6 +93,7 @@ function uqcForUnit(unit: string, map: Map<string, string>): string {
 export interface ReportFilterOptions {
   tenantId: string;
   entityIds?: string[] | null;
+  mode?: string;
   from?: string | null;
   to?: string | null;
   search?: string | null;
@@ -148,6 +149,23 @@ async function loadTenantDataset(opts: ReportFilterOptions): Promise<LoadedDatas
   await ensureErpSchemaReady();
   const { from, to } = fyRangeForDate(opts.from, opts.to);
   const scopeIds = opts.entityIds?.filter(Boolean) ?? null;
+  const hasEntityScope = Boolean(scopeIds && scopeIds.length > 0);
+  const needBankRows =
+    opts.mode === "cash_flow" ||
+    opts.mode === "funds_flow" ||
+    opts.mode === "gst_challan_recon" ||
+    opts.mode === "exceptions" ||
+    opts.mode === "data_analysis" ||
+    opts.mode === "voucher_verification" ||
+    opts.mode === "account_books";
+  const needJlRows = opts.mode !== "register_monthly";
+  const needViRows = opts.mode !== "register_monthly";
+  const needBillRows =
+    opts.mode === "outstandings" ||
+    opts.mode === "msme_annexure" ||
+    opts.mode === "msme_update" ||
+    opts.mode === "exceptions" ||
+    opts.mode === "voucher_verification";
 
   const [
     entRows,
@@ -169,14 +187,78 @@ async function loadTenantDataset(opts: ReportFilterOptions): Promise<LoadedDatas
   ] = await Promise.all([
     db.select().from(entities).where(eq(entities.tenant_id, opts.tenantId)),
     db.select().from(accountGroups).where(eq(accountGroups.tenant_id, opts.tenantId)),
-    db.select().from(chartOfAccounts).where(eq(chartOfAccounts.tenant_id, opts.tenantId)),
-    db.select().from(vouchers).where(eq(vouchers.tenant_id, opts.tenantId)),
-    db.select().from(journalLines).where(eq(journalLines.tenant_id, opts.tenantId)),
-    db.select().from(voucherInventoryLines).where(eq(voucherInventoryLines.tenant_id, opts.tenantId)),
-    db.select().from(billAllocations).where(eq(billAllocations.tenant_id, opts.tenantId)),
-    db.select().from(bankAllocations).where(eq(bankAllocations.tenant_id, opts.tenantId)),
-    db.select().from(inventoryItems).where(eq(inventoryItems.tenant_id, opts.tenantId)),
-    db.select().from(partyProfiles).where(eq(partyProfiles.tenant_id, opts.tenantId)),
+    db
+      .select()
+      .from(chartOfAccounts)
+      .where(
+        hasEntityScope
+          ? and(eq(chartOfAccounts.tenant_id, opts.tenantId), inArray(chartOfAccounts.entity_id, scopeIds!))
+          : eq(chartOfAccounts.tenant_id, opts.tenantId)
+      ),
+    db
+      .select()
+      .from(vouchers)
+      .where(
+        hasEntityScope
+          ? and(eq(vouchers.tenant_id, opts.tenantId), inArray(vouchers.entity_id, scopeIds!))
+          : eq(vouchers.tenant_id, opts.tenantId)
+      ),
+    needJlRows
+      ? db
+          .select()
+          .from(journalLines)
+          .where(
+            hasEntityScope
+              ? and(eq(journalLines.tenant_id, opts.tenantId), inArray(journalLines.entity_id, scopeIds!))
+              : eq(journalLines.tenant_id, opts.tenantId)
+          )
+      : Promise.resolve([]),
+    needViRows
+      ? db
+          .select()
+          .from(voucherInventoryLines)
+          .where(
+            hasEntityScope
+              ? and(eq(voucherInventoryLines.tenant_id, opts.tenantId), inArray(voucherInventoryLines.entity_id, scopeIds!))
+              : eq(voucherInventoryLines.tenant_id, opts.tenantId)
+          )
+      : Promise.resolve([]),
+    needBillRows
+      ? db
+          .select()
+          .from(billAllocations)
+          .where(
+            hasEntityScope
+              ? and(eq(billAllocations.tenant_id, opts.tenantId), inArray(billAllocations.entity_id, scopeIds!))
+              : eq(billAllocations.tenant_id, opts.tenantId)
+          )
+      : Promise.resolve([]),
+    needBankRows
+      ? db
+          .select()
+          .from(bankAllocations)
+          .where(
+            hasEntityScope
+              ? and(eq(bankAllocations.tenant_id, opts.tenantId), inArray(bankAllocations.entity_id, scopeIds!))
+              : eq(bankAllocations.tenant_id, opts.tenantId)
+          )
+      : Promise.resolve([]),
+    db
+      .select()
+      .from(inventoryItems)
+      .where(
+        hasEntityScope
+          ? and(eq(inventoryItems.tenant_id, opts.tenantId), inArray(inventoryItems.entity_id, scopeIds!))
+          : eq(inventoryItems.tenant_id, opts.tenantId)
+      ),
+    db
+      .select()
+      .from(partyProfiles)
+      .where(
+        hasEntityScope
+          ? and(eq(partyProfiles.tenant_id, opts.tenantId), inArray(partyProfiles.entity_id, scopeIds!))
+          : eq(partyProfiles.tenant_id, opts.tenantId)
+      ),
     db.select().from(godowns).where(eq(godowns.tenant_id, opts.tenantId)),
     db.select().from(stockGroups).where(eq(stockGroups.tenant_id, opts.tenantId)),
     db.select().from(stockCategories).where(eq(stockCategories.tenant_id, opts.tenantId)),
@@ -447,7 +529,7 @@ function enrichVoucherRow(v: Voucher, ds: LoadedDataset) {
 }
 
 export async function runDisplayReport(mode: string, opts: ReportFilterOptions) {
-  const ds = await loadTenantDataset(opts);
+  const ds = await loadTenantDataset({ ...opts, mode });
   const postedVouchers = ds.vouchers.filter((v) =>
     opts.includeOptional ? v.status === "POSTED" || v.status === "OPTIONAL" : v.status === "POSTED"
   );
@@ -1275,12 +1357,20 @@ export async function runDisplayReport(mode: string, opts: ReportFilterOptions) 
 
     const salesVchs = gstVchs.filter((v) => ["SALES", "CREDIT_NOTE", "DEBIT_NOTE"].includes(v.voucher_type));
     const purchVchs = gstVchs.filter((v) => ["PURCHASE", "EXPENSE"].includes(v.voucher_type));
+    const isExportSale = (v: Voucher) =>
+      v.voucher_type === "SALES" &&
+      v.status !== "CANCELLED" &&
+      (/overseas|export/i.test(v.gst_registration_type || "") ||
+        (v.currency_code || "INR").toUpperCase() !== "INR" ||
+        /export/i.test(v.gst_return_section || ""));
 
-    const b2bSales = salesVchs.filter((v) => v.status !== "CANCELLED" && (v.party_gstin || "").trim().length === 15 && v.voucher_type === "SALES");
-    const b2clSales = salesVchs.filter((v) => v.status !== "CANCELLED" && (v.party_gstin || "").trim().length !== 15 && Number(v.total_amount || 0) >= 100000 && v.voucher_type === "SALES");
-    const b2csSales = salesVchs.filter((v) => v.status !== "CANCELLED" && (v.party_gstin || "").trim().length !== 15 && Number(v.total_amount || 0) < 100000 && v.voucher_type === "SALES");
+    const exportSales = salesVchs.filter((v) => isExportSale(v));
+    const b2bSales = salesVchs.filter((v) => v.status !== "CANCELLED" && !isExportSale(v) && (v.party_gstin || "").trim().length === 15 && v.voucher_type === "SALES");
+    const b2clSales = salesVchs.filter((v) => v.status !== "CANCELLED" && !isExportSale(v) && (v.party_gstin || "").trim().length !== 15 && Number(v.total_amount || 0) >= 100000 && v.voucher_type === "SALES");
+    const b2csSales = salesVchs.filter((v) => v.status !== "CANCELLED" && !isExportSale(v) && (v.party_gstin || "").trim().length !== 15 && Number(v.total_amount || 0) < 100000 && v.voucher_type === "SALES");
     const cdnrSales = salesVchs.filter((v) => v.status !== "CANCELLED" && ["CREDIT_NOTE", "DEBIT_NOTE"].includes(v.voucher_type) && (v.party_gstin || "").trim().length === 15);
     const cdnurSales = salesVchs.filter((v) => v.status !== "CANCELLED" && ["CREDIT_NOTE", "DEBIT_NOTE"].includes(v.voucher_type) && (v.party_gstin || "").trim().length !== 15);
+    const nilSales = salesVchs.filter((v) => Number(v.gst_amount || 0) === 0 && v.status !== "CANCELLED");
     const uncertainVchs = gstVchs.filter(
       (v) =>
         v.gst_recon_status === "UNCERTAIN" ||
@@ -1330,11 +1420,11 @@ export async function runDisplayReport(mode: string, opts: ReportFilterOptions) 
     const gstr1Tables = [
       { key: "B2B", label: "B2B Invoices - 4A, 4B, 4C, 6B, 6C", ...sumTax(b2bSales) },
       { key: "B2CL", label: "B2C (Large) Invoices - 5A, 5B", ...sumTax(b2clSales) },
-      { key: "EXPORTS", label: "Exports Invoices - 6A", count: 0, taxable: 0, igst: 0, cgst: 0, sgst: 0, cess: 0, tax: 0, total: 0 },
+      { key: "EXPORTS", label: "Exports Invoices - 6A", ...sumTax(exportSales) },
       { key: "CDNR", label: "Credit or Debit Notes (Registered) - 9B", ...sumTax(cdnrSales) },
       { key: "CDNUR", label: "Credit or Debit Notes (Unregistered) - 9B", ...sumTax(cdnurSales) },
       { key: "B2CS", label: "B2C (Small) Invoices - 7", ...sumTax(b2csSales) },
-      { key: "NIL", label: "Nil Rated Invoices - 8A, 8B, 8C, 8D", ...sumTax(salesVchs.filter((v) => Number(v.gst_amount || 0) === 0 && v.status !== "CANCELLED")) },
+      { key: "NIL", label: "Nil Rated Invoices - 8A, 8B, 8C, 8D", ...sumTax(nilSales) },
     ];
 
     const rcmVchs = purchVchs.filter((v) => v.is_rcm && v.status !== "CANCELLED");
@@ -1437,20 +1527,29 @@ export async function runDisplayReport(mode: string, opts: ReportFilterOptions) 
       meta,
       gstr1: {
         totalVouchers: gstVchs.length,
-        includedCount: b2bSales.length + b2clSales.length + b2csSales.length + cdnrSales.length + cdnurSales.length,
+        includedCount: b2bSales.length + b2clSales.length + exportSales.length + b2csSales.length + cdnrSales.length + cdnurSales.length,
         readyForUpload: b2bSales.filter((v) => v.gst_filing_status !== "FILED").length,
         notRelevant: gstVchs.length - salesVchs.length,
         uncertainCount: uncertainVchs.length,
-        uncertainVouchers: uncertainVchs.slice(0, 100).map((v) => enrichVoucherRow(v, ds)),
+        uncertainVouchers: uncertainVchs.slice(0, 200).map((v) => ({ ...enrichVoucherRow(v, ds), sectionKey: "UNCERTAIN" })),
         tables: gstr1Tables,
-        hsnB2b: buildHsnTable(b2bSales),
+        hsnB2b: buildHsnTable([...b2bSales, ...exportSales]),
         hsnB2c: buildHsnTable([...b2clSales, ...b2csSales]),
         docSummary: {
           issued: salesVchs.length,
           cancelled: salesVchs.filter((v) => v.status === "CANCELLED").length,
           netIssued: salesVchs.filter((v) => v.status !== "CANCELLED").length,
         },
-        partyDrilldown: b2bSales.slice(0, 200).map((v) => enrichVoucherRow(v, ds)),
+        partyDrilldown: b2bSales.slice(0, 300).map((v) => ({ ...enrichVoucherRow(v, ds), sectionKey: "B2B" })),
+        allVouchers: [
+          ...b2bSales.map((v) => ({ ...enrichVoucherRow(v, ds), sectionKey: "B2B" })),
+          ...b2clSales.map((v) => ({ ...enrichVoucherRow(v, ds), sectionKey: "B2CL" })),
+          ...exportSales.map((v) => ({ ...enrichVoucherRow(v, ds), sectionKey: "EXPORTS" })),
+          ...cdnrSales.map((v) => ({ ...enrichVoucherRow(v, ds), sectionKey: "CDNR" })),
+          ...cdnurSales.map((v) => ({ ...enrichVoucherRow(v, ds), sectionKey: "CDNUR" })),
+          ...b2csSales.map((v) => ({ ...enrichVoucherRow(v, ds), sectionKey: "B2CS" })),
+        ].slice(0, 1000),
+        nilVouchers: nilSales.slice(0, 300).map((v) => ({ ...enrichVoucherRow(v, ds), sectionKey: "NIL" })),
       },
       gstr3b: {
         totalVouchers: gstVchs.length,

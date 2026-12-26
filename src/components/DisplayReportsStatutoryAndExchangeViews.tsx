@@ -25,11 +25,12 @@ export function StatutoryReportsRenderer({
   subReport: string;
   data: Record<string, unknown>;
   tenantId: string;
-  onOpenVoucher: (voucherId: string) => void;
+  onOpenVoucher: (voucherId: string, mode?: "view" | "alter") => void;
   onRefresh: () => void;
   onStatus: (msg: string) => void;
 }) {
   const [g1Tab, setG1Tab] = useState<"tables" | "hsn" | "vouchers" | "uncertain">("tables");
+  const [g1SectionFilter, setG1SectionFilter] = useState<string>("ALL");
   const [utilTab, setUtilTab] = useState<"rates" | "uqc" | "validate">("validate");
   const [exceptionsOnly, setExceptionsOnly] = useState(false);
   const [arnInput, setArnInput] = useState("");
@@ -200,8 +201,17 @@ export function StatutoryReportsRenderer({
   if (subReport === "gstr1") {
     const tables = (g1.tables as Array<Record<string, unknown>>) ?? [];
     const hsnB2b = (g1.hsnB2b as Array<Record<string, unknown>>) ?? [];
-    const vchs = (g1.partyDrilldown as Array<Record<string, unknown>>) ?? [];
+    const vchs = (g1.allVouchers as Array<Record<string, unknown>>) ?? (g1.partyDrilldown as Array<Record<string, unknown>>) ?? [];
+    const nilVchs = (g1.nilVouchers as Array<Record<string, unknown>>) ?? [];
     const uncert = (g1.uncertainVouchers as Array<Record<string, unknown>>) ?? [];
+    const activeG1List =
+      g1Tab === "uncertain"
+        ? uncert
+        : g1SectionFilter === "NIL"
+          ? nilVchs
+          : g1SectionFilter === "ALL"
+            ? vchs
+            : vchs.filter((v) => String(v.sectionKey || "B2B") === g1SectionFilter);
     return (
       <div className="space-y-3 text-xs">
         <div className="grid grid-cols-2 sm:grid-cols-5 gap-2">
@@ -278,18 +288,38 @@ export function StatutoryReportsRenderer({
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100">
-                {tables.map((t) => (
-                  <tr key={String(t.key)}>
-                    <td className="py-1.5 px-3 font-sans font-semibold">{String(t.label)}</td>
-                    <td className="py-1.5 px-2 text-right">{String(t.count)}</td>
-                    <td className="py-1.5 px-2 text-right">{fmtInr(Number(t.taxable))}</td>
-                    <td className="py-1.5 px-2 text-right">{fmtInr(Number(t.igst))}</td>
-                    <td className="py-1.5 px-2 text-right">{fmtInr(Number(t.cgst))}</td>
-                    <td className="py-1.5 px-2 text-right">{fmtInr(Number(t.sgst))}</td>
-                    <td className="py-1.5 px-2 text-right font-bold">{fmtInr(Number(t.tax))}</td>
-                    <td className="py-1.5 px-3 text-right font-bold">{fmtInr(Number(t.total))}</td>
-                  </tr>
-                ))}
+                {tables.map((t) => {
+                  const cnt = Number(t.count || 0);
+                  const tKey = String(t.key);
+                  return (
+                    <tr
+                      key={tKey}
+                      onClick={() => {
+                        if (cnt > 0) {
+                          setG1SectionFilter(tKey);
+                          setG1Tab("vouchers");
+                        }
+                      }}
+                      className={cnt > 0 ? "hover:bg-indigo-50/60 cursor-pointer" : "opacity-60"}
+                    >
+                      <td className="py-1.5 px-3 font-sans font-semibold text-slate-900">
+                        {String(t.label)}
+                        {cnt > 0 && (
+                          <span className="ml-2 rounded bg-indigo-50 border border-indigo-200 px-1.5 py-0.5 text-[9px] font-bold text-[#4c3cce]">
+                            Drill →
+                          </span>
+                        )}
+                      </td>
+                      <td className="py-1.5 px-2 text-right font-bold">{String(t.count)}</td>
+                      <td className="py-1.5 px-2 text-right">{fmtInr(Number(t.taxable))}</td>
+                      <td className="py-1.5 px-2 text-right">{fmtInr(Number(t.igst))}</td>
+                      <td className="py-1.5 px-2 text-right">{fmtInr(Number(t.cgst))}</td>
+                      <td className="py-1.5 px-2 text-right">{fmtInr(Number(t.sgst))}</td>
+                      <td className="py-1.5 px-2 text-right font-bold">{fmtInr(Number(t.tax))}</td>
+                      <td className="py-1.5 px-3 text-right font-bold">{fmtInr(Number(t.total))}</td>
+                    </tr>
+                  );
+                })}
               </tbody>
             </table>
           )}
@@ -326,28 +356,93 @@ export function StatutoryReportsRenderer({
             </table>
           )}
           {(g1Tab === "vouchers" || g1Tab === "uncertain") && (
-            <table className="w-full text-[11px]">
-              <thead className="bg-slate-100 border-b text-slate-700">
-                <tr>
-                  <th className="py-2 px-2 text-left">Date / Vch No</th>
-                  <th className="py-2 px-2 text-left">Party / GSTIN</th>
-                  <th className="py-2 px-2 text-right">Taxable</th>
-                  <th className="py-2 px-2 text-right">Tax</th>
-                  <th className="py-2 px-2 text-right">Status</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-slate-100 font-mono">
-                {(g1Tab === "uncertain" ? uncert : vchs).map((v) => (
-                  <tr key={String(v.id)} onClick={() => onOpenVoucher(String(v.id))} className="hover:bg-indigo-50/40 cursor-pointer">
-                    <td className="py-1.5 px-2">{String(v.postingDate)} • {String(v.voucherNumber)}</td>
-                    <td className="py-1.5 px-2 font-sans">{String(v.partyName)} <span className="font-mono text-[10px] text-slate-500">{String(v.gstin)}</span></td>
-                    <td className="py-1.5 px-2 text-right">{fmtInr(Number(v.taxableAmount))}</td>
-                    <td className="py-1.5 px-2 text-right">{fmtInr(Number(v.gstAmount))}</td>
-                    <td className="py-1.5 px-2 text-right text-[10px] font-bold">{String(v.gstFilingStatus || v.gstReconStatus)}</td>
+            <div>
+              {g1Tab === "vouchers" && (
+                <div className="px-3 py-1.5 bg-indigo-50/60 border-b border-indigo-100 flex flex-wrap items-center justify-between gap-2 text-[11px]">
+                  <span className="font-semibold text-indigo-950">
+                    Showing {activeG1List.length} vouchers • Table:{" "}
+                    <span className="font-mono font-bold">{g1SectionFilter}</span>
+                  </span>
+                  <div className="flex flex-wrap gap-1">
+                    {["ALL", "B2B", "B2CL", "EXPORTS", "B2CS", "CDNR", "CDNUR", "NIL"].map((sk) => (
+                      <button
+                        key={sk}
+                        type="button"
+                        onClick={() => setG1SectionFilter(sk)}
+                        className={`rounded px-1.5 py-0.5 text-[10px] font-bold border ${
+                          g1SectionFilter === sk
+                            ? "bg-[#4c3cce] text-white border-[#4c3cce]"
+                            : "bg-white text-slate-700 border-slate-300"
+                        }`}
+                      >
+                        {sk}
+                      </button>
+                    ))}
+                    <button
+                      type="button"
+                      onClick={() => setG1Tab("tables")}
+                      className="rounded px-2 py-0.5 text-[10px] font-bold border border-slate-300 bg-white text-slate-700 hover:bg-slate-100"
+                    >
+                      ← Back to Tables
+                    </button>
+                  </div>
+                </div>
+              )}
+              <table className="w-full text-[11px]">
+                <thead className="bg-slate-100 border-b text-slate-700">
+                  <tr>
+                    <th className="py-2 px-2 text-left">Date / Vch No</th>
+                    <th className="py-2 px-2 text-left">Table</th>
+                    <th className="py-2 px-2 text-left">Party / GSTIN</th>
+                    <th className="py-2 px-2 text-right">Taxable</th>
+                    <th className="py-2 px-2 text-right">IGST</th>
+                    <th className="py-2 px-2 text-right">C+S GST</th>
+                    <th className="py-2 px-2 text-right">Status</th>
+                    <th className="py-2 px-2 text-right">Open Entry</th>
                   </tr>
-                ))}
-              </tbody>
-            </table>
+                </thead>
+                <tbody className="divide-y divide-slate-100 font-mono">
+                  {activeG1List.length === 0 ? (
+                    <tr>
+                      <td colSpan={8} className="py-6 text-center font-sans text-slate-500">
+                        No vouchers found in this GSTR-1 table for the selected period.
+                      </td>
+                    </tr>
+                  ) : (
+                    activeG1List.map((v) => (
+                      <tr key={String(v.id)} className="hover:bg-indigo-50/40">
+                        <td className="py-1.5 px-2">{String(v.postingDate)} • {String(v.voucherNumber)}</td>
+                        <td className="py-1.5 px-2 text-[10px] font-bold text-[#4c3cce]">{String(v.sectionKey || "B2B")}</td>
+                        <td className="py-1.5 px-2 font-sans">
+                          {String(v.partyName)}{" "}
+                          <span className="font-mono text-[10px] text-slate-500">{String(v.gstin || "")}</span>
+                        </td>
+                        <td className="py-1.5 px-2 text-right">{fmtInr(Number(v.taxableAmount))}</td>
+                        <td className="py-1.5 px-2 text-right">{fmtInr(Number(v.igstAmount || 0))}</td>
+                        <td className="py-1.5 px-2 text-right">{fmtInr(Number(v.cgstAmount || 0) + Number(v.sgstAmount || 0))}</td>
+                        <td className="py-1.5 px-2 text-right text-[10px] font-bold">{String(v.gstFilingStatus || v.gstReconStatus)}</td>
+                        <td className="py-1.5 px-2 text-right whitespace-nowrap font-sans">
+                          <button
+                            type="button"
+                            onClick={() => onOpenVoucher(String(v.id), "view")}
+                            className="rounded border border-sky-300 bg-sky-50 px-1.5 py-0.5 text-[10px] font-bold text-sky-900 hover:bg-sky-100 mr-1"
+                          >
+                            Read-Only
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => onOpenVoucher(String(v.id), "alter")}
+                            className="rounded border border-amber-300 bg-amber-50 px-1.5 py-0.5 text-[10px] font-bold text-amber-950 hover:bg-amber-100"
+                          >
+                            Alter
+                          </button>
+                        </td>
+                      </tr>
+                    ))
+                  )}
+                </tbody>
+              </table>
+            </div>
           )}
         </div>
       </div>

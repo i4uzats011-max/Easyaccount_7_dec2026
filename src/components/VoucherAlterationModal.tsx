@@ -1,59 +1,120 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import {
   Copy,
+  ExternalLink,
   Eye,
   FileText,
+  Globe,
   Layers,
   Lock,
   Paperclip,
   Pencil,
+  Plus,
   RefreshCw,
   Trash2,
   X,
   XCircle,
 } from "lucide-react";
 
+interface VoucherHeader {
+  id: string;
+  entity_id: string;
+  voucher_number: string;
+  voucher_type: string;
+  voucher_sub_type?: string;
+  posting_date: string;
+  effective_date?: string;
+  supplier_invoice_no?: string;
+  supplier_invoice_date?: string;
+  party_name?: string;
+  party_gstin?: string;
+  place_of_supply?: string;
+  gst_registration_type?: string;
+  taxable_amount: string;
+  igst_amount?: string;
+  cgst_amount?: string;
+  sgst_amount?: string;
+  cess_amount?: string;
+  gst_amount: string;
+  total_amount: string;
+  narration?: string;
+  status: string;
+  eway_bill_no?: string;
+  vehicle_no?: string;
+  transporter_id?: string;
+  audit_status?: string;
+  audit_note?: string;
+  is_import?: boolean;
+  bill_of_entry_no?: string;
+  bill_of_entry_date?: string;
+  port_code?: string;
+  assessable_value?: string;
+  currency_code?: string;
+  exchange_rate?: string;
+  forex_amount?: string;
+}
+
+interface EditableInvLine {
+  item_id?: string | null;
+  accounting_ledger_id?: string | null;
+  item_name: string;
+  godown_name: string;
+  destination_godown_name?: string;
+  batch_name?: string;
+  entry_direction?: "IN" | "OUT" | "PHYS";
+  hsn_code: string;
+  gst_rate: number;
+  qty: number;
+  billed_qty: number;
+  unit_code: string;
+  alt_qty: number;
+  alt_unit_code: string;
+  rate: number;
+  rate_unit_code: string;
+  discount_pct: number;
+  taxable_amount: number;
+  assessable_value: number;
+  currency_code: string;
+  exchange_rate: number;
+  forex_amount: number;
+}
+
+interface EditableJournalLine {
+  account_id: string;
+  account_name: string;
+  debit: number;
+  credit: number;
+  hsn_code?: string;
+  gst_rate?: number;
+  is_rcm?: boolean;
+  description: string;
+}
+
 interface VoucherDetailPayload {
-  voucher: {
-    id: string;
-    entity_id: string;
-    voucher_number: string;
-    voucher_type: string;
-    voucher_sub_type?: string;
-    posting_date: string;
-    effective_date?: string;
-    supplier_invoice_no?: string;
-    supplier_invoice_date?: string;
-    party_name?: string;
-    party_gstin?: string;
-    place_of_supply?: string;
-    taxable_amount: string;
-    igst_amount?: string;
-    cgst_amount?: string;
-    sgst_amount?: string;
-    cess_amount?: string;
-    gst_amount: string;
-    total_amount: string;
-    narration?: string;
-    status: string;
-    eway_bill_no?: string;
-    vehicle_no?: string;
-    transporter_id?: string;
-    audit_status?: string;
-    audit_note?: string;
-  };
+  voucher: VoucherHeader;
   journalLines: Array<{
     account_id: string;
     account_name?: string;
     debit: string;
     credit: string;
+    hsn_code?: string;
+    gst_rate?: string;
+    is_rcm?: boolean;
     description: string;
+    currency_code?: string;
+    exchange_rate?: string;
+    forex_amount?: string;
   }>;
   inventoryLines: Array<{
+    item_id?: string | null;
+    accounting_ledger_id?: string | null;
     item_name: string;
     godown_name: string;
+    destination_godown_name?: string;
+    batch_name?: string;
+    entry_direction?: string;
     hsn_code?: string;
     gst_rate?: string;
     qty: string;
@@ -62,16 +123,31 @@ interface VoucherDetailPayload {
     alt_qty?: string;
     alt_unit_code?: string;
     rate: string;
+    rate_unit_code?: string;
+    discount_pct?: string;
     taxable_amount: string;
+    assessable_value?: string;
+    currency_code?: string;
+    exchange_rate?: string;
+    forex_amount?: string;
   }>;
   billAllocations?: Array<{ bill_name: string; bill_type: string; amount: string; dr_cr: string }>;
   bankAllocations?: Array<{ transaction_type: string; instrument_no: string; brs_status: string; amount: string; cpin?: string; cin?: string }>;
   attachments?: Array<{ id: string; file_name: string; web_view_link: string }>;
 }
 
-function fmt(n: number | string | undefined): string {
+function fmt(n: number | string | undefined, dec = 2): string {
   const v = Number(n || 0);
-  return v.toLocaleString("en-IN", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+  return v.toLocaleString("en-IN", { minimumFractionDigits: dec, maximumFractionDigits: dec });
+}
+
+function currSym(code?: string): string {
+  const c = (code || "INR").toUpperCase();
+  if (c === "USD") return "$";
+  if (c === "EUR") return "€";
+  if (c === "GBP") return "£";
+  if (c === "JPY" || c === "CNY") return "¥";
+  return c === "INR" ? "₹" : `${c} `;
 }
 
 export function VoucherAlterationModal({
@@ -81,6 +157,7 @@ export function VoucherAlterationModal({
   initialMode = "view",
   onClose,
   onMutated,
+  onOpenInStudio,
 }: {
   tenantId: string;
   voucherId: string;
@@ -88,6 +165,7 @@ export function VoucherAlterationModal({
   initialMode?: "view" | "alter";
   onClose: () => void;
   onMutated?: (msg: string) => void;
+  onOpenInStudio?: (voucherId: string) => void;
 }) {
   const [modalMode, setModalMode] = useState<"view" | "alter">(initialMode);
   const isReadOnly = modalMode === "view";
@@ -95,13 +173,37 @@ export function VoucherAlterationModal({
   const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [infoMsg, setInfoMsg] = useState<string | null>(null);
+
+  // Editable Header Fields
+  const [partyName, setPartyName] = useState("");
+  const [partyGstin, setPartyGstin] = useState("");
+  const [postingDate, setPostingDate] = useState("");
   const [effectiveDate, setEffectiveDate] = useState("");
+  const [supplierInvoiceNo, setSupplierInvoiceNo] = useState("");
+  const [supplierInvoiceDate, setSupplierInvoiceDate] = useState("");
+  const [narration, setNarration] = useState("");
   const [status, setStatus] = useState("POSTED");
   const [auditStatus, setAuditStatus] = useState("NOT_VERIFIED");
   const [auditNote, setAuditNote] = useState("");
   const [ewayBillNo, setEwayBillNo] = useState("");
   const [vehicleNo, setVehicleNo] = useState("");
   const [transporterId, setTransporterId] = useState("");
+
+  // Editable Dual-Currency & BOE Fields
+  const [isImport, setIsImport] = useState(false);
+  const [billOfEntryNo, setBillOfEntryNo] = useState("");
+  const [billOfEntryDate, setBillOfEntryDate] = useState("");
+  const [portCode, setPortCode] = useState("");
+  const [currencyCode, setCurrencyCode] = useState("INR");
+  const [exchangeRate, setExchangeRate] = useState(1);
+  const [assessableValue, setAssessableValue] = useState(0);
+
+  // Editable Lines
+  const [invLines, setInvLines] = useState<EditableInvLine[]>([]);
+  const [jLines, setJLines] = useState<EditableJournalLine[]>([]);
+  const [invDirty, setInvDirty] = useState(false);
+  const [jlDirty, setJlDirty] = useState(false);
 
   useEffect(() => {
     let cancelled = false;
@@ -120,14 +222,88 @@ export function VoucherAlterationModal({
             setError(json.error || "Voucher could not be loaded.");
             return;
           }
-          setData(json as VoucherDetailPayload);
-          setEffectiveDate(json.voucher.effective_date || json.voucher.posting_date || "");
-          setStatus(json.voucher.status || "POSTED");
-          setAuditStatus(json.voucher.audit_status || "NOT_VERIFIED");
-          setAuditNote(json.voucher.audit_note || "");
-          setEwayBillNo(json.voucher.eway_bill_no || "");
-          setVehicleNo(json.voucher.vehicle_no || "");
-          setTransporterId(json.voucher.transporter_id || "");
+          const payload = json as VoucherDetailPayload;
+          const v = payload.voucher;
+          setData(payload);
+          setPartyName(v.party_name || "");
+          setPartyGstin(v.party_gstin || "");
+          setPostingDate(v.posting_date || "");
+          setEffectiveDate(v.effective_date || v.posting_date || "");
+          setSupplierInvoiceNo(v.supplier_invoice_no || "");
+          setSupplierInvoiceDate(v.supplier_invoice_date || "");
+          setNarration(v.narration || "");
+          setStatus(v.status || "POSTED");
+          setAuditStatus(v.audit_status || "NOT_VERIFIED");
+          setAuditNote(v.audit_note || "");
+          setEwayBillNo(v.eway_bill_no || "");
+          setVehicleNo(v.vehicle_no || "");
+          setTransporterId(v.transporter_id || "");
+
+          const hdrCurr = (v.currency_code || "INR").toUpperCase();
+          const hdrFx = Math.max(0.0001, Number(v.exchange_rate || 1) || 1);
+          setIsImport(Boolean(v.is_import || (v.voucher_type === "PURCHASE" && v.bill_of_entry_no)));
+          setBillOfEntryNo(v.bill_of_entry_no || "");
+          setBillOfEntryDate(v.bill_of_entry_date || "");
+          setPortCode(v.port_code || "");
+          setCurrencyCode(hdrCurr);
+          setExchangeRate(hdrFx);
+          setAssessableValue(Math.abs(Number(v.assessable_value || 0)));
+
+          setInvLines(
+            (payload.inventoryLines ?? []).map((il) => {
+              const lc = (il.currency_code || hdrCurr || "INR").toUpperCase();
+              const lfx = Number(il.exchange_rate || hdrFx || 1) || 1;
+              const inrAmt = Math.abs(Number(il.taxable_amount || 0));
+              const rawForex = Math.abs(Number(il.forex_amount || 0));
+              const resolvedForex =
+                rawForex > 0
+                  ? rawForex
+                  : lc !== "INR" && lfx > 1 && inrAmt > 0
+                    ? Number((inrAmt / lfx).toFixed(4))
+                    : 0;
+              return {
+                item_id: il.item_id ?? null,
+                accounting_ledger_id: il.accounting_ledger_id ?? null,
+                item_name: il.item_name || "",
+                godown_name: il.godown_name || "Main Location",
+                destination_godown_name: il.destination_godown_name || "",
+                batch_name: il.batch_name || "Primary Batch",
+                entry_direction:
+                  il.entry_direction === "IN" || il.entry_direction === "PHYS" ? il.entry_direction : "OUT",
+                hsn_code: il.hsn_code || "",
+                gst_rate: Number(il.gst_rate || 0),
+                qty: Number(il.qty || 0),
+                billed_qty: Number(il.billed_qty || il.qty || 0),
+                unit_code: (il.unit_code || "PCS").toUpperCase(),
+                alt_qty: Number(il.alt_qty || 0),
+                alt_unit_code: (il.alt_unit_code || "").toUpperCase(),
+                rate: Number(il.rate || 0),
+                rate_unit_code: (il.rate_unit_code || il.unit_code || "PCS").toUpperCase(),
+                discount_pct: Number(il.discount_pct || 0),
+                taxable_amount: inrAmt,
+                assessable_value: Math.abs(Number(il.assessable_value || 0)),
+                currency_code: lc,
+                exchange_rate: lfx,
+                forex_amount: resolvedForex,
+              };
+            })
+          );
+
+          setJLines(
+            (payload.journalLines ?? []).map((jl) => ({
+              account_id: jl.account_id,
+              account_name:
+                jl.account_name || accountNamesById?.get(jl.account_id) || jl.description || jl.account_id.slice(0, 8),
+              debit: Number(jl.debit || 0),
+              credit: Number(jl.credit || 0),
+              hsn_code: jl.hsn_code || "",
+              gst_rate: Number(jl.gst_rate || 0),
+              is_rcm: Boolean(jl.is_rcm),
+              description: jl.description || "",
+            }))
+          );
+          setInvDirty(false);
+          setJlDirty(false);
         })
         .catch((err) => {
           if (!cancelled) setError(err instanceof Error ? err.message : "Network error");
@@ -140,7 +316,57 @@ export function VoucherAlterationModal({
       cancelled = true;
       clearTimeout(t);
     };
-  }, [tenantId, voucherId]);
+  }, [tenantId, voucherId, accountNamesById]);
+
+  const isDualCurrency = useMemo(
+    () =>
+      currencyCode !== "INR" ||
+      isImport ||
+      Boolean(billOfEntryNo.trim()) ||
+      invLines.some((l) => l.currency_code !== "INR" || l.forex_amount > 0),
+    [currencyCode, isImport, billOfEntryNo, invLines]
+  );
+
+  const totalForexSum = useMemo(() => {
+    const lineSum = invLines.reduce((s, l) => s + Math.abs(l.forex_amount || 0), 0);
+    if (lineSum > 0) return Number(lineSum.toFixed(4));
+    return Math.abs(Number(data?.voucher?.forex_amount || 0));
+  }, [invLines, data?.voucher?.forex_amount]);
+
+  const totalInvInrSum = useMemo(
+    () => Number(invLines.reduce((s, l) => s + Math.abs(l.taxable_amount || 0), 0).toFixed(2)),
+    [invLines]
+  );
+  const totalInvAssessSum = useMemo(
+    () => Number(invLines.reduce((s, l) => s + Math.abs(l.assessable_value || 0), 0).toFixed(2)),
+    [invLines]
+  );
+  const totalDr = useMemo(() => Number(jLines.reduce((s, l) => s + Number(l.debit || 0), 0).toFixed(2)), [jLines]);
+  const totalCr = useMemo(() => Number(jLines.reduce((s, l) => s + Number(l.credit || 0), 0).toFixed(2)), [jLines]);
+  const isBalanced = Math.abs(totalDr - totalCr) <= 0.05;
+
+  function applyExchangeRateToAllLines(nextRate: number) {
+    const safeRate = Math.max(0.0001, nextRate || 1);
+    setExchangeRate(safeRate);
+    if (currencyCode === "INR") return;
+    setInvLines((prev) =>
+      prev.map((l) => {
+        const fx = l.forex_amount > 0 ? l.forex_amount : safeRate > 1 ? Number((l.taxable_amount / safeRate).toFixed(4)) : 0;
+        const nextInr = Number((fx * safeRate).toFixed(2));
+        const nextUnitRate = l.qty > 0 ? Number((nextInr / l.qty).toFixed(4)) : l.rate;
+        return {
+          ...l,
+          currency_code: currencyCode,
+          exchange_rate: safeRate,
+          forex_amount: fx,
+          taxable_amount: fx > 0 ? nextInr : l.taxable_amount,
+          rate: fx > 0 ? nextUnitRate : l.rate,
+        };
+      })
+    );
+    setInvDirty(true);
+    setInfoMsg(`Applied exchange rate ₹${safeRate.toFixed(4)}/${currencyCode} to ${invLines.length} item lines.`);
+  }
 
   async function runAction(payload: Record<string, unknown>, msg: string, closeAfter = false) {
     setBusy(true);
@@ -151,12 +377,136 @@ export function VoucherAlterationModal({
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ tenantId, voucherId, ...payload }),
       });
-      const json = await res.json();
+      const raw = await res.text();
+      const json = raw ? JSON.parse(raw) : {};
       if (!res.ok) throw new Error(json.error || "Update failed");
       onMutated?.(msg);
       if (closeAfter) onClose();
     } catch (err) {
       setError(err instanceof Error ? err.message : "Action failed");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function handleSaveFullAlteration() {
+    if (!data?.voucher) return;
+    if (jlDirty && !isBalanced) {
+      setError(`Cannot save unbalanced journal: Debit ₹${fmt(totalDr)} vs Credit ₹${fmt(totalCr)}. Balance lines first.`);
+      return;
+    }
+    setBusy(true);
+    setError(null);
+    setInfoMsg(null);
+    try {
+      const effectiveAssess = totalInvAssessSum > 0 ? totalInvAssessSum : assessableValue;
+      const patchPayload: Record<string, unknown> = {
+        tenantId,
+        voucherId,
+        postingDate: postingDate || undefined,
+        effectiveDate: effectiveDate || undefined,
+        supplierInvoiceNo,
+        supplierInvoiceDate,
+        partyName,
+        partyGstin,
+        narration,
+        status,
+        ewayBillNo,
+        isImport,
+        billOfEntryNo,
+        billOfEntryDate,
+        portCode,
+        currencyCode,
+        exchangeRate,
+        forexAmount: totalForexSum,
+        assessableValue: effectiveAssess,
+      };
+      if (invDirty) {
+        patchPayload.taxableAmount = totalInvInrSum;
+        patchPayload.inventoryLines = invLines.map((l) => ({
+          itemId: l.item_id ?? null,
+          accountingLedgerId: l.accounting_ledger_id ?? null,
+          itemName: l.item_name.trim() || "Stock Item",
+          godownName: l.godown_name || "Main Location",
+          destinationGodownName: l.destination_godown_name || "",
+          batchName: l.batch_name || "Primary Batch",
+          entryDirection: l.entry_direction || "OUT",
+          hsnCode: l.hsn_code || "",
+          gstRate: Number(l.gst_rate || 0),
+          qty: Number(l.qty || 0),
+          billedQty: Number(l.billed_qty || l.qty || 0),
+          unitCode: (l.unit_code || "PCS").toUpperCase(),
+          altQty: Number(l.alt_qty || 0),
+          altUnitCode: (l.alt_unit_code || "").toUpperCase(),
+          rate: Number(l.rate || 0),
+          rateUnitCode: (l.rate_unit_code || l.unit_code || "PCS").toUpperCase(),
+          discountPct: Number(l.discount_pct || 0),
+          taxableAmount: Number(l.taxable_amount || 0),
+          assessableValue: Number(l.assessable_value || 0),
+          currencyCode: (l.currency_code || currencyCode || "INR").toUpperCase(),
+          exchangeRate: Number(l.exchange_rate || exchangeRate || 1),
+          forexAmount: Number(l.forex_amount || 0),
+        }));
+      }
+      if (jlDirty && jLines.length >= 2) {
+        patchPayload.lines = jLines.map((jl) => ({
+          accountId: jl.account_id,
+          debit: Number(jl.debit || 0),
+          credit: Number(jl.credit || 0),
+          hsnCode: jl.hsn_code || "",
+          gstRate: Number(jl.gst_rate || 0),
+          isRcm: Boolean(jl.is_rcm),
+          description: jl.description || "",
+        }));
+      }
+
+      const patchRes = await fetch("/api/accounting/vouchers", {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(patchPayload),
+      });
+      const patchRaw = await patchRes.text();
+      const patchJson = patchRaw ? JSON.parse(patchRaw) : {};
+      if (!patchRes.ok) throw new Error(patchJson.error || "Voucher alteration save failed.");
+
+      // Also persist vehicle / transporter / audit status
+      const auditRes = await fetch("/api/accounting/display-reports", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          action: "update_voucher_status",
+          tenantId,
+          voucherId,
+          status,
+          effectiveDate,
+          ewayBillNo,
+          ewayPartBUpdated: Boolean(vehicleNo.trim()),
+          vehicleNo,
+          transporterId,
+        }),
+      });
+      if (!auditRes.ok) {
+        const aj = await auditRes.json().catch(() => ({}));
+        throw new Error(aj.error || "Failed updating transport/status metadata.");
+      }
+      await fetch("/api/accounting/display-reports", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          action: "update_voucher_audit",
+          tenantId,
+          voucherIds: [voucherId],
+          auditStatus,
+          auditNote,
+        }),
+      });
+
+      setInvDirty(false);
+      setJlDirty(false);
+      onMutated?.("Full voucher alteration saved (header, dual-currency, items & ledgers).");
+      onClose();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Failed saving alteration.");
     } finally {
       setBusy(false);
     }
@@ -183,25 +533,37 @@ export function VoucherAlterationModal({
   }
 
   const v = data?.voucher;
+  const sym = currSym(currencyCode);
 
   return (
-    <div className="fixed inset-0 z-[80] bg-slate-950/65 flex items-center justify-center p-4">
-      <div className="w-full max-w-5xl max-h-[90vh] bg-white rounded-2xl border border-slate-200 shadow-2xl flex flex-col overflow-hidden text-xs">
-        <div className="px-5 py-3 bg-[#1c1f2e] text-white flex items-center justify-between">
-          <div className="flex items-center gap-2.5">
-            <span className="rounded bg-[#4c3cce] px-2 py-0.5 text-[11px] font-bold uppercase">
+    <div className="fixed inset-0 z-[80] bg-slate-950/65 flex items-center justify-center p-3 sm:p-4">
+      <div className="w-full max-w-6xl max-h-[92vh] bg-white rounded-2xl border border-slate-200 shadow-2xl flex flex-col overflow-hidden text-xs">
+        <div className="px-5 py-3 bg-[#1c1f2e] text-white flex flex-wrap items-center justify-between gap-2">
+          <div className="flex items-center gap-2.5 min-w-0">
+            <span className="rounded bg-[#4c3cce] px-2 py-0.5 text-[11px] font-bold uppercase shrink-0">
               {v?.voucher_type || "VOUCHER"}
             </span>
-            <div>
-              <h3 className="text-sm font-bold">
+            <div className="min-w-0">
+              <h3 className="text-sm font-bold truncate">
                 Voucher Inspection &amp; Alteration — {v?.voucher_number || voucherId.slice(0, 8)}
               </h3>
-              <div className="text-[11px] text-slate-300 font-mono">
-                {v?.posting_date || ""} {v?.party_name ? `• ${v.party_name}` : ""} {v?.party_gstin ? `• ${v.party_gstin}` : ""}
+              <div className="text-[11px] text-slate-300 font-mono truncate">
+                {postingDate || v?.posting_date || ""} {partyName ? `• ${partyName}` : ""}{" "}
+                {partyGstin ? `• ${partyGstin}` : ""}
+                {isDualCurrency && currencyCode !== "INR" ? ` • ${currencyCode} @ ₹${exchangeRate.toFixed(4)}` : ""}
               </div>
             </div>
           </div>
           <div className="flex items-center gap-2">
+            {onOpenInStudio && v && (
+              <button
+                type="button"
+                onClick={() => onOpenInStudio(v.id)}
+                className="inline-flex items-center gap-1 rounded-lg border border-indigo-400/50 bg-indigo-500/20 hover:bg-indigo-500/35 px-2.5 py-1 text-[11px] font-semibold text-indigo-100"
+              >
+                <ExternalLink className="h-3 w-3" /> Open Full Studio
+              </button>
+            )}
             <div className="inline-flex rounded-lg border border-slate-600 bg-slate-900/70 p-0.5 text-[11px] font-semibold">
               <button
                 type="button"
@@ -235,83 +597,606 @@ export function VoucherAlterationModal({
         )}
 
         {error && (
-          <div className="mx-5 mt-3 rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 text-rose-700">
+          <div className="mx-5 mt-3 rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 text-rose-700 font-medium">
             {error}
+          </div>
+        )}
+        {infoMsg && (
+          <div className="mx-5 mt-3 rounded-lg border border-emerald-200 bg-emerald-50 px-3 py-2 text-emerald-800 font-medium">
+            {infoMsg}
           </div>
         )}
 
         {!loading && v && (
-          <div className="flex-1 overflow-y-auto p-5 space-y-4">
-            {/* Header Meta Cards */}
-            <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
+          <div className="flex-1 overflow-y-auto p-4 sm:p-5 space-y-4">
+            {/* Summary KPI Cards */}
+            <div className="grid grid-cols-2 sm:grid-cols-5 gap-2.5">
               <div className="rounded-lg border border-slate-200 bg-slate-50 p-2.5">
                 <div className="text-[10px] text-slate-500 font-semibold uppercase">Party / Ref</div>
-                <div className="font-bold text-slate-900 truncate">{v.party_name || "—"}</div>
-                <div className="text-[10px] font-mono text-slate-500">
-                  {v.supplier_invoice_no ? `Inv: ${v.supplier_invoice_no}` : v.place_of_supply || "—"}
+                <div className="font-bold text-slate-900 truncate">{partyName || "—"}</div>
+                <div className="text-[10px] font-mono text-slate-500 truncate">
+                  {supplierInvoiceNo ? `Inv: ${supplierInvoiceNo}` : v.place_of_supply || "—"}
                 </div>
               </div>
               <div className="rounded-lg border border-indigo-200 bg-indigo-50/50 p-2.5">
-                <div className="text-[10px] text-[#4c3cce] font-semibold uppercase">Taxable / GST</div>
-                <div className="font-bold font-mono text-slate-900">₹{fmt(v.taxable_amount)}</div>
-                <div className="text-[10px] font-mono text-slate-600">GST: ₹{fmt(v.gst_amount)}</div>
+                <div className="text-[10px] text-[#4c3cce] font-semibold uppercase">Taxable / Assessable</div>
+                <div className="font-bold font-mono text-slate-900">₹{fmt(invDirty ? totalInvInrSum : v.taxable_amount)}</div>
+                <div className="text-[10px] font-mono text-indigo-800">
+                  Assess: ₹{fmt(totalInvAssessSum > 0 ? totalInvAssessSum : assessableValue)}
+                </div>
+              </div>
+              <div className="rounded-lg border border-amber-200 bg-amber-50/50 p-2.5">
+                <div className="text-[10px] text-amber-800 font-semibold uppercase">Dual Currency (FX)</div>
+                <div className="font-bold font-mono text-amber-950">
+                  {currencyCode !== "INR" ? `${sym}${fmt(totalForexSum, 2)} ${currencyCode}` : "INR Domestic"}
+                </div>
+                <div className="text-[10px] font-mono text-amber-800">
+                  {currencyCode !== "INR" ? `@ ₹${exchangeRate.toFixed(4)} / ${currencyCode}` : "Rate: 1.0000"}
+                </div>
+              </div>
+              <div className="rounded-lg border border-sky-200 bg-sky-50/50 p-2.5">
+                <div className="text-[10px] text-sky-800 font-semibold uppercase">GST Split</div>
+                <div className="font-bold font-mono text-sky-950">₹{fmt(v.gst_amount)}</div>
+                <div className="text-[10px] font-mono text-sky-800">
+                  IGST {fmt(v.igst_amount)} • C {fmt(v.cgst_amount)} • S {fmt(v.sgst_amount)}
+                </div>
               </div>
               <div className="rounded-lg border border-emerald-200 bg-emerald-50/50 p-2.5">
                 <div className="text-[10px] text-emerald-700 font-semibold uppercase">Total Voucher Value</div>
-                <div className="text-sm font-extrabold font-mono text-emerald-900">₹{fmt(v.total_amount)}</div>
-                <div className="text-[10px] font-semibold text-emerald-700">Status: {v.status}</div>
-              </div>
-              <div className="rounded-lg border border-amber-200 bg-amber-50/50 p-2.5">
-                <div className="text-[10px] text-amber-800 font-semibold uppercase">Audit Status</div>
-                <div className="font-bold text-amber-950">{auditStatus}</div>
-                <div className="text-[10px] text-slate-600 truncate">{auditNote || "No audit note"}</div>
+                <div className="text-sm font-extrabold font-mono text-emerald-900">
+                  ₹{fmt(jlDirty ? totalDr : v.total_amount)}
+                </div>
+                <div className="text-[10px] font-semibold text-emerald-700">
+                  {status} • {auditStatus}
+                </div>
               </div>
             </div>
 
-            {/* Inventory Items Grid (Actual vs Billed, HSN, GST %, Rate) */}
-            {(data?.inventoryLines?.length ?? 0) > 0 && (
+            {isReadOnly && (
+              <div className="rounded-lg border border-sky-200 bg-sky-50 px-3 py-1.5 text-[11px] text-sky-900 flex items-center justify-between gap-2">
+                <span className="inline-flex items-center gap-1.5 font-semibold">
+                  <Lock className="h-3.5 w-3.5 text-sky-700" />
+                  Read-Only View — Click Alter Mode to edit party, dual-currency FX rate, BOE, items, or ledgers.
+                </span>
+                <button
+                  type="button"
+                  onClick={() => setModalMode("alter")}
+                  className="rounded bg-amber-500 px-2.5 py-0.5 text-[10px] font-bold text-slate-950 hover:bg-amber-400"
+                >
+                  Switch to Alter Mode
+                </button>
+              </div>
+            )}
+
+            {/* Import BOE & Dual-Currency Control Panel */}
+            {(isDualCurrency || !isReadOnly) && (
+              <fieldset
+                disabled={isReadOnly}
+                className={`rounded-xl border p-3 space-y-2 ${
+                  isReadOnly ? "border-amber-200 bg-amber-50/40" : "border-amber-300 bg-amber-50/60"
+                }`}
+              >
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex items-center gap-2 font-bold text-amber-950">
+                    <Globe className="h-3.5 w-3.5 text-amber-700" />
+                    <span>Import Purchase / Bill of Entry &amp; Dual-Currency Control</span>
+                    <label className="inline-flex items-center gap-1 text-[10px] font-semibold text-slate-700 ml-2">
+                      <input
+                        type="checkbox"
+                        checked={isImport}
+                        onChange={(e) => setIsImport(e.target.checked)}
+                      />
+                      Import Purchase (BOE)
+                    </label>
+                  </div>
+                  {!isReadOnly && currencyCode !== "INR" && (
+                    <button
+                      type="button"
+                      onClick={() => applyExchangeRateToAllLines(exchangeRate)}
+                      className="rounded bg-amber-600 hover:bg-amber-700 text-white px-2.5 py-1 text-[10px] font-bold"
+                    >
+                      Recalc INR from {currencyCode} × {exchangeRate.toFixed(4)}
+                    </button>
+                  )}
+                </div>
+                <div className="grid grid-cols-2 sm:grid-cols-6 gap-2">
+                  <label className="space-y-0.5">
+                    <span className="text-[10px] font-semibold text-slate-600">Currency</span>
+                    <select
+                      value={currencyCode}
+                      onChange={(e) => {
+                        const c = e.target.value;
+                        setCurrencyCode(c);
+                        setInvDirty(true);
+                      }}
+                      className="w-full rounded border border-slate-300 bg-white px-2 py-1 font-mono"
+                    >
+                      <option value="INR">INR (₹)</option>
+                      <option value="USD">USD ($)</option>
+                      <option value="EUR">EUR (€)</option>
+                      <option value="GBP">GBP (£)</option>
+                      <option value="CNY">CNY (¥)</option>
+                    </select>
+                  </label>
+                  <label className="space-y-0.5">
+                    <span className="text-[10px] font-semibold text-slate-600">Exch. Rate (₹/{currencyCode})</span>
+                    <input
+                      type="number"
+                      step="0.0001"
+                      value={exchangeRate}
+                      onChange={(e) => setExchangeRate(Number(e.target.value) || 1)}
+                      className="w-full rounded border border-slate-300 bg-white px-2 py-1 font-mono font-bold text-amber-950"
+                    />
+                  </label>
+                  <label className="space-y-0.5">
+                    <span className="text-[10px] font-semibold text-slate-600">Bill of Entry No</span>
+                    <input
+                      value={billOfEntryNo}
+                      onChange={(e) => setBillOfEntryNo(e.target.value)}
+                      placeholder="BOE No"
+                      className="w-full rounded border border-slate-300 bg-white px-2 py-1 font-mono"
+                    />
+                  </label>
+                  <label className="space-y-0.5">
+                    <span className="text-[10px] font-semibold text-slate-600">BOE Date</span>
+                    <input
+                      type="date"
+                      value={billOfEntryDate}
+                      onChange={(e) => setBillOfEntryDate(e.target.value)}
+                      className="w-full rounded border border-slate-300 bg-white px-2 py-1 font-mono"
+                    />
+                  </label>
+                  <label className="space-y-0.5">
+                    <span className="text-[10px] font-semibold text-slate-600">Port Code</span>
+                    <input
+                      value={portCode}
+                      onChange={(e) => setPortCode(e.target.value.toUpperCase())}
+                      placeholder="e.g. INCML6"
+                      className="w-full rounded border border-slate-300 bg-white px-2 py-1 font-mono uppercase"
+                    />
+                  </label>
+                  <label className="space-y-0.5">
+                    <span className="text-[10px] font-semibold text-slate-600">Header Assessable (₹)</span>
+                    <input
+                      type="number"
+                      step="0.01"
+                      value={assessableValue}
+                      onChange={(e) => setAssessableValue(Number(e.target.value) || 0)}
+                      className="w-full rounded border border-slate-300 bg-white px-2 py-1 font-mono"
+                    />
+                  </label>
+                </div>
+              </fieldset>
+            )}
+
+            {/* Header & Status Alteration Controls */}
+            <fieldset
+              disabled={isReadOnly}
+              className={`rounded-xl border p-3 grid grid-cols-1 sm:grid-cols-4 gap-2.5 ${
+                isReadOnly ? "border-slate-200 bg-slate-50/80 opacity-90" : "border-indigo-200 bg-indigo-50/40"
+              }`}
+            >
+              <label className="sm:col-span-2 space-y-0.5">
+                <span className="text-[10px] font-semibold text-slate-700">Party Name</span>
+                <input value={partyName} onChange={(e) => setPartyName(e.target.value)} className="w-full rounded border border-slate-300 bg-white px-2 py-1 font-semibold" />
+              </label>
+              <label className="space-y-0.5">
+                <span className="text-[10px] font-semibold text-slate-700">Party GSTIN</span>
+                <input value={partyGstin} onChange={(e) => setPartyGstin(e.target.value.toUpperCase())} className="w-full rounded border border-slate-300 bg-white px-2 py-1 font-mono uppercase" />
+              </label>
+              <label className="space-y-0.5">
+                <span className="text-[10px] font-semibold text-slate-700">Posting Date</span>
+                <input type="date" value={postingDate} onChange={(e) => setPostingDate(e.target.value)} className="w-full rounded border border-slate-300 bg-white px-2 py-1 font-mono" />
+              </label>
+              <label className="space-y-0.5">
+                <span className="text-[10px] font-semibold text-slate-700">Supplier Inv No</span>
+                <input value={supplierInvoiceNo} onChange={(e) => setSupplierInvoiceNo(e.target.value)} className="w-full rounded border border-slate-300 bg-white px-2 py-1 font-mono" />
+              </label>
+              <label className="space-y-0.5">
+                <span className="text-[10px] font-semibold text-slate-700">Supplier Inv Date</span>
+                <input type="date" value={supplierInvoiceDate} onChange={(e) => setSupplierInvoiceDate(e.target.value)} className="w-full rounded border border-slate-300 bg-white px-2 py-1 font-mono" />
+              </label>
+              <label className="space-y-0.5">
+                <span className="text-[10px] font-semibold text-slate-700">Effective Date</span>
+                <input type="date" value={effectiveDate} onChange={(e) => setEffectiveDate(e.target.value)} className="w-full rounded border border-slate-300 bg-white px-2 py-1 font-mono" />
+              </label>
+              <label className="space-y-0.5">
+                <span className="text-[10px] font-semibold text-slate-700">Voucher Status</span>
+                <select value={status} onChange={(e) => setStatus(e.target.value)} className="w-full rounded border border-slate-300 bg-white px-2 py-1">
+                  <option value="POSTED">POSTED</option>
+                  <option value="OPTIONAL">OPTIONAL</option>
+                  <option value="DRAFT">DRAFT</option>
+                  <option value="CANCELLED">CANCELLED</option>
+                </select>
+              </label>
+              <label className="space-y-0.5">
+                <span className="text-[10px] font-semibold text-slate-700">e-Way Bill No</span>
+                <input value={ewayBillNo} onChange={(e) => setEwayBillNo(e.target.value)} placeholder="12-digit EWB" className="w-full rounded border border-slate-300 bg-white px-2 py-1 font-mono" />
+              </label>
+              <label className="space-y-0.5">
+                <span className="text-[10px] font-semibold text-slate-700">Vehicle No (Part B)</span>
+                <input value={vehicleNo} onChange={(e) => setVehicleNo(e.target.value)} placeholder="DL01AB1234" className="w-full rounded border border-slate-300 bg-white px-2 py-1 font-mono" />
+              </label>
+              <label className="space-y-0.5">
+                <span className="text-[10px] font-semibold text-slate-700">Transporter ID</span>
+                <input value={transporterId} onChange={(e) => setTransporterId(e.target.value)} placeholder="GSTIN of transporter" className="w-full rounded border border-slate-300 bg-white px-2 py-1 font-mono" />
+              </label>
+              <label className="space-y-0.5">
+                <span className="text-[10px] font-semibold text-slate-700">Audit Verification</span>
+                <select value={auditStatus} onChange={(e) => setAuditStatus(e.target.value)} className="w-full rounded border border-slate-300 bg-white px-2 py-1">
+                  <option value="NOT_VERIFIED">Not Verified</option>
+                  <option value="VERIFIED">Verified</option>
+                  <option value="INTERNAL_OBS_PENDING">Internal Obs (Pending)</option>
+                  <option value="INTERNAL_OBS_CLARIFIED">Internal Obs (Clarified)</option>
+                  <option value="EXTERNAL_CLAR_PENDING">External Clar (Pending)</option>
+                  <option value="EXTERNAL_CLAR_CLARIFIED">External Clar (Clarified)</option>
+                </select>
+              </label>
+              <label className="sm:col-span-2 space-y-0.5">
+                <span className="text-[10px] font-semibold text-slate-700">Narration</span>
+                <input value={narration} onChange={(e) => setNarration(e.target.value)} className="w-full rounded border border-slate-300 bg-white px-2 py-1" />
+              </label>
+              <label className="sm:col-span-2 space-y-0.5">
+                <span className="text-[10px] font-semibold text-slate-700">Auditor Note</span>
+                <input value={auditNote} onChange={(e) => setAuditNote(e.target.value)} placeholder="Auditor remarks or observation note..." className="w-full rounded border border-slate-300 bg-white px-2 py-1" />
+              </label>
+            </fieldset>
+
+            {/* Dual-Currency Inventory Items Table (Editable in Alter Mode!) */}
+            {(invLines.length > 0 || !isReadOnly) && (
               <div className="rounded-xl border border-slate-200 overflow-hidden">
-                <div className="px-3 py-2 bg-slate-100 font-bold text-slate-700 flex items-center gap-1.5">
-                  <Layers className="h-3.5 w-3.5 text-[#4c3cce]" /> Stock Item Allocations ({data.inventoryLines.length})
+                <div className="px-3 py-2 bg-slate-100 font-bold text-slate-700 flex items-center justify-between gap-2">
+                  <span className="flex items-center gap-1.5">
+                    <Layers className="h-3.5 w-3.5 text-[#4c3cce]" />
+                    Stock Item Allocations ({invLines.length})
+                    {isDualCurrency && (
+                      <span className="rounded bg-amber-100 text-amber-900 border border-amber-300 px-1.5 py-0.5 text-[10px] font-mono">
+                        Dual Currency: {currencyCode} ↔ INR
+                      </span>
+                    )}
+                    {invDirty && (
+                      <span className="rounded bg-indigo-600 text-white px-1.5 py-0.5 text-[10px]">Modified</span>
+                    )}
+                  </span>
+                  {!isReadOnly && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setInvLines((prev) => [
+                          ...prev,
+                          {
+                            item_name: "",
+                            godown_name: "Main Location",
+                            hsn_code: "",
+                            gst_rate: 18,
+                            qty: 1,
+                            billed_qty: 1,
+                            unit_code: "PCS",
+                            alt_qty: 0,
+                            alt_unit_code: "",
+                            rate: 0,
+                            rate_unit_code: "PCS",
+                            discount_pct: 0,
+                            taxable_amount: 0,
+                            assessable_value: 0,
+                            currency_code: currencyCode,
+                            exchange_rate: exchangeRate,
+                            forex_amount: 0,
+                          },
+                        ]);
+                        setInvDirty(true);
+                      }}
+                      className="inline-flex items-center gap-1 rounded bg-[#4c3cce] text-white px-2 py-0.5 text-[10px] font-bold"
+                    >
+                      <Plus className="h-3 w-3" /> Add Item
+                    </button>
+                  )}
                 </div>
                 <div className="overflow-x-auto">
                   <table className="w-full text-[11px]">
                     <thead className="bg-slate-50 border-b border-slate-200 text-slate-600">
                       <tr>
-                        <th className="py-1.5 px-2.5 text-left">Item</th>
-                        <th className="py-1.5 px-2 text-left">HSN/SAC</th>
-                        <th className="py-1.5 px-2 text-right">GST %</th>
-                        <th className="py-1.5 px-2 text-right">Actual Qty</th>
-                        <th className="py-1.5 px-2 text-right">Billed Qty</th>
-                        <th className="py-1.5 px-2 text-right">Rate</th>
-                        <th className="py-1.5 px-2.5 text-right">Amount (₹)</th>
+                        <th className="py-1.5 px-2 text-left">Item</th>
+                        <th className="py-1.5 px-1.5 text-left">HSN</th>
+                        <th className="py-1.5 px-1 text-right">GST%</th>
+                        <th className="py-1.5 px-1.5 text-right">Qty</th>
+                        <th className="py-1.5 px-1 text-left">Unit</th>
+                        {isDualCurrency && (
+                          <>
+                            <th className="py-1.5 px-1.5 text-right text-amber-900">FX Rate ({currSym(currencyCode)})</th>
+                            <th className="py-1.5 px-1.5 text-right text-amber-900">FX Amt ({currencyCode})</th>
+                            <th className="py-1.5 px-1.5 text-right text-amber-900">Exch ₹/{currencyCode}</th>
+                          </>
+                        )}
+                        <th className="py-1.5 px-1.5 text-right">Rate (₹)</th>
+                        <th className="py-1.5 px-1.5 text-right">Taxable (₹)</th>
+                        {isDualCurrency && <th className="py-1.5 px-1.5 text-right text-indigo-800">Assessable (₹)</th>}
+                        {!isReadOnly && <th className="py-1.5 px-1 text-center">Del</th>}
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-slate-100 font-mono">
-                      {data.inventoryLines.map((il, idx) => (
-                        <tr key={idx}>
-                          <td className="py-1.5 px-2.5 font-sans font-semibold text-slate-800">
-                            {il.item_name}
-                            <div className="text-[10px] text-slate-500 font-normal">Godown: {il.godown_name}</div>
-                          </td>
-                          <td className="py-1.5 px-2 text-rose-700">{il.hsn_code || "—"}</td>
-                          <td className="py-1.5 px-2 text-right">{Number(il.gst_rate || 0)}%</td>
-                          <td className="py-1.5 px-2 text-right">{Number(il.qty)} {il.unit_code}</td>
-                          <td className="py-1.5 px-2 text-right font-bold">{Number(il.billed_qty || il.qty)} {il.unit_code}</td>
-                          <td className="py-1.5 px-2 text-right">{fmt(il.rate)}</td>
-                          <td className="py-1.5 px-2.5 text-right font-bold">{fmt(il.taxable_amount)}</td>
-                        </tr>
-                      ))}
+                      {invLines.map((il, idx) => {
+                        const lSym = currSym(il.currency_code || currencyCode);
+                        const fxUnitRate =
+                          il.qty > 0 && il.forex_amount > 0 ? il.forex_amount / il.qty : 0;
+                        return (
+                          <tr key={idx} className={isReadOnly ? "" : "bg-white hover:bg-indigo-50/30"}>
+                            <td className="py-1 px-2 font-sans font-semibold text-slate-800 min-w-[180px]">
+                              {isReadOnly ? (
+                                <>
+                                  {il.item_name}
+                                  <div className="text-[10px] text-slate-500 font-normal">
+                                    Godown: {il.godown_name}
+                                    {il.alt_qty > 0 && il.alt_unit_code ? ` • Alt: ${il.alt_qty} ${il.alt_unit_code}` : ""}
+                                  </div>
+                                </>
+                              ) : (
+                                <input
+                                  value={il.item_name}
+                                  onChange={(e) => {
+                                    const val = e.target.value;
+                                    setInvLines((p) => p.map((r, i) => (i === idx ? { ...r, item_name: val } : r)));
+                                    setInvDirty(true);
+                                  }}
+                                  className="w-full rounded border border-slate-300 px-1.5 py-0.5 font-sans text-[11px]"
+                                />
+                              )}
+                            </td>
+                            <td className="py-1 px-1.5 text-rose-700">
+                              {isReadOnly ? (
+                                il.hsn_code || "—"
+                              ) : (
+                                <input
+                                  value={il.hsn_code}
+                                  onChange={(e) => {
+                                    const val = e.target.value;
+                                    setInvLines((p) => p.map((r, i) => (i === idx ? { ...r, hsn_code: val } : r)));
+                                    setInvDirty(true);
+                                  }}
+                                  className="w-20 rounded border border-slate-300 px-1 py-0.5 text-[11px]"
+                                />
+                              )}
+                            </td>
+                            <td className="py-1 px-1 text-right">
+                              {isReadOnly ? (
+                                `${il.gst_rate}%`
+                              ) : (
+                                <input
+                                  type="number"
+                                  value={il.gst_rate}
+                                  onChange={(e) => {
+                                    const val = Number(e.target.value) || 0;
+                                    setInvLines((p) => p.map((r, i) => (i === idx ? { ...r, gst_rate: val } : r)));
+                                    setInvDirty(true);
+                                  }}
+                                  className="w-12 rounded border border-slate-300 px-1 py-0.5 text-right text-[11px]"
+                                />
+                              )}
+                            </td>
+                            <td className="py-1 px-1.5 text-right">
+                              {isReadOnly ? (
+                                il.qty
+                              ) : (
+                                <input
+                                  type="number"
+                                  step="0.0001"
+                                  value={il.qty}
+                                  onChange={(e) => {
+                                    const q = Number(e.target.value) || 0;
+                                    setInvLines((p) =>
+                                      p.map((r, i) => {
+                                        if (i !== idx) return r;
+                                        const fxUnit = r.qty > 0 && r.forex_amount > 0 ? r.forex_amount / r.qty : 0;
+                                        const nextFx = fxUnit > 0 ? Number((q * fxUnit).toFixed(4)) : r.forex_amount;
+                                        const nextInr =
+                                          nextFx > 0 && r.exchange_rate > 1
+                                            ? Number((nextFx * r.exchange_rate).toFixed(2))
+                                            : Number((q * r.rate).toFixed(2));
+                                        return { ...r, qty: q, billed_qty: q, forex_amount: nextFx, taxable_amount: nextInr };
+                                      })
+                                    );
+                                    setInvDirty(true);
+                                  }}
+                                  className="w-20 rounded border border-slate-300 px-1 py-0.5 text-right text-[11px]"
+                                />
+                              )}
+                            </td>
+                            <td className="py-1 px-1">
+                              {isReadOnly ? (
+                                il.unit_code
+                              ) : (
+                                <input
+                                  value={il.unit_code}
+                                  onChange={(e) => {
+                                    const val = e.target.value.toUpperCase();
+                                    setInvLines((p) => p.map((r, i) => (i === idx ? { ...r, unit_code: val } : r)));
+                                    setInvDirty(true);
+                                  }}
+                                  className="w-12 rounded border border-slate-300 px-1 py-0.5 uppercase text-[11px]"
+                                />
+                              )}
+                            </td>
+                            {isDualCurrency && (
+                              <>
+                                <td className="py-1 px-1.5 text-right text-amber-900">
+                                  {fxUnitRate > 0 ? `${lSym}${fxUnitRate.toFixed(4)}` : "—"}
+                                </td>
+                                <td className="py-1 px-1.5 text-right text-amber-900 font-bold">
+                                  {isReadOnly ? (
+                                    il.forex_amount > 0 ? `${lSym}${fmt(il.forex_amount, 2)}` : "—"
+                                  ) : (
+                                    <input
+                                      type="number"
+                                      step="0.01"
+                                      value={il.forex_amount}
+                                      onChange={(e) => {
+                                        const fxAmt = Math.max(0, Number(e.target.value) || 0);
+                                        setInvLines((p) =>
+                                          p.map((r, i) => {
+                                            if (i !== idx) return r;
+                                            const fxRateUse = r.exchange_rate > 1 ? r.exchange_rate : exchangeRate;
+                                            const inrAmt = Number((fxAmt * fxRateUse).toFixed(2));
+                                            const unitInr = r.qty > 0 ? Number((inrAmt / r.qty).toFixed(4)) : r.rate;
+                                            return {
+                                              ...r,
+                                              currency_code: currencyCode !== "INR" ? currencyCode : r.currency_code,
+                                              exchange_rate: fxRateUse,
+                                              forex_amount: fxAmt,
+                                              taxable_amount: inrAmt,
+                                              rate: unitInr,
+                                            };
+                                          })
+                                        );
+                                        setInvDirty(true);
+                                      }}
+                                      className="w-24 rounded border border-amber-300 bg-amber-50/40 px-1 py-0.5 text-right text-[11px]"
+                                    />
+                                  )}
+                                </td>
+                                <td className="py-1 px-1.5 text-right text-amber-800">
+                                  {isReadOnly ? (
+                                    il.exchange_rate > 1 ? il.exchange_rate.toFixed(4) : "—"
+                                  ) : (
+                                    <input
+                                      type="number"
+                                      step="0.0001"
+                                      value={il.exchange_rate}
+                                      onChange={(e) => {
+                                        const fxR = Math.max(0.0001, Number(e.target.value) || 1);
+                                        setInvLines((p) =>
+                                          p.map((r, i) => {
+                                            if (i !== idx) return r;
+                                            const inrAmt = r.forex_amount > 0 ? Number((r.forex_amount * fxR).toFixed(2)) : r.taxable_amount;
+                                            const unitInr = r.qty > 0 && r.forex_amount > 0 ? Number((inrAmt / r.qty).toFixed(4)) : r.rate;
+                                            return { ...r, exchange_rate: fxR, taxable_amount: inrAmt, rate: unitInr };
+                                          })
+                                        );
+                                        setInvDirty(true);
+                                      }}
+                                      className="w-20 rounded border border-amber-300 bg-amber-50/40 px-1 py-0.5 text-right text-[11px]"
+                                    />
+                                  )}
+                                </td>
+                              </>
+                            )}
+                            <td className="py-1 px-1.5 text-right">
+                              {isReadOnly ? (
+                                fmt(il.rate)
+                              ) : (
+                                <input
+                                  type="number"
+                                  step="0.01"
+                                  value={il.rate}
+                                  onChange={(e) => {
+                                    const rt = Number(e.target.value) || 0;
+                                    setInvLines((p) =>
+                                      p.map((r, i) =>
+                                        i === idx ? { ...r, rate: rt, taxable_amount: Number((r.qty * rt).toFixed(2)) } : r
+                                      )
+                                    );
+                                    setInvDirty(true);
+                                  }}
+                                  className="w-20 rounded border border-slate-300 px-1 py-0.5 text-right text-[11px]"
+                                />
+                              )}
+                            </td>
+                            <td className="py-1 px-1.5 text-right font-bold">
+                              {isReadOnly ? (
+                                fmt(il.taxable_amount)
+                              ) : (
+                                <input
+                                  type="number"
+                                  step="0.01"
+                                  value={il.taxable_amount}
+                                  onChange={(e) => {
+                                    const tx = Number(e.target.value) || 0;
+                                    setInvLines((p) => p.map((r, i) => (i === idx ? { ...r, taxable_amount: tx } : r)));
+                                    setInvDirty(true);
+                                  }}
+                                  className="w-24 rounded border border-slate-300 px-1 py-0.5 text-right text-[11px]"
+                                />
+                              )}
+                            </td>
+                            {isDualCurrency && (
+                              <td className="py-1 px-1.5 text-right text-indigo-800 font-semibold">
+                                {isReadOnly ? (
+                                  il.assessable_value > 0 ? fmt(il.assessable_value) : "—"
+                                ) : (
+                                  <input
+                                    type="number"
+                                    step="0.01"
+                                    value={il.assessable_value}
+                                    onChange={(e) => {
+                                      const av = Number(e.target.value) || 0;
+                                      setInvLines((p) => p.map((r, i) => (i === idx ? { ...r, assessable_value: av } : r)));
+                                      setInvDirty(true);
+                                    }}
+                                    className="w-24 rounded border border-indigo-300 bg-indigo-50/40 px-1 py-0.5 text-right text-[11px]"
+                                  />
+                                )}
+                              </td>
+                            )}
+                            {!isReadOnly && (
+                              <td className="py-1 px-1 text-center">
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    setInvLines((p) => p.filter((_, i) => i !== idx));
+                                    setInvDirty(true);
+                                  }}
+                                  className="text-rose-600 hover:text-rose-800 font-bold"
+                                >
+                                  ✕
+                                </button>
+                              </td>
+                            )}
+                          </tr>
+                        );
+                      })}
                     </tbody>
+                    <tfoot className="bg-slate-100 border-t border-slate-200 font-mono font-bold text-[11px]">
+                      <tr>
+                        <td colSpan={isDualCurrency ? 6 : 5} className="py-1.5 px-2 text-right font-sans">
+                          Item Totals:
+                        </td>
+                        {isDualCurrency && (
+                          <>
+                            <td className="py-1.5 px-1.5 text-right text-amber-950">
+                              {sym}{fmt(totalForexSum, 2)}
+                            </td>
+                            <td className="py-1.5 px-1.5 text-right text-amber-800">
+                              @{exchangeRate.toFixed(4)}
+                            </td>
+                          </>
+                        )}
+                        <td className="py-1.5 px-1.5 text-right">—</td>
+                        <td className="py-1.5 px-1.5 text-right">₹{fmt(totalInvInrSum)}</td>
+                        {isDualCurrency && (
+                          <td className="py-1.5 px-1.5 text-right text-indigo-900">
+                            ₹{fmt(totalInvAssessSum)}
+                          </td>
+                        )}
+                        {!isReadOnly && <td />}
+                      </tr>
+                    </tfoot>
                   </table>
                 </div>
               </div>
             )}
 
-            {/* Double-Entry Accounting Lines */}
+            {/* Double-Entry Accounting Ledger Lines */}
             <div className="rounded-xl border border-slate-200 overflow-hidden">
-              <div className="px-3 py-2 bg-slate-100 font-bold text-slate-700 flex items-center gap-1.5">
-                <FileText className="h-3.5 w-3.5 text-[#4c3cce]" /> Accounting Ledger Lines ({data.journalLines.length})
+              <div className="px-3 py-2 bg-slate-100 font-bold text-slate-700 flex flex-wrap items-center justify-between gap-2">
+                <span className="flex items-center gap-1.5">
+                  <FileText className="h-3.5 w-3.5 text-[#4c3cce]" />
+                  Accounting Ledger Lines ({jLines.length})
+                  {jlDirty && (
+                    <span className="rounded bg-indigo-600 text-white px-1.5 py-0.5 text-[10px]">Modified</span>
+                  )}
+                </span>
+                <span className={`font-mono text-[11px] ${isBalanced ? "text-emerald-700" : "text-rose-700"}`}>
+                  Dr: ₹{fmt(totalDr)} • Cr: ₹{fmt(totalCr)} {isBalanced ? "✓ Balanced" : `⚠ Diff: ₹${fmt(Math.abs(totalDr - totalCr))}`}
+                </span>
               </div>
               <table className="w-full text-[11px]">
                 <thead className="bg-slate-50 border-b border-slate-200 text-slate-600">
@@ -323,17 +1208,57 @@ export function VoucherAlterationModal({
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-100">
-                  {data.journalLines.map((jl, idx) => (
+                  {jLines.map((jl, idx) => (
                     <tr key={idx}>
-                      <td className="py-1.5 px-3 font-semibold text-slate-800">
-                        {jl.account_name || accountNamesById?.get(jl.account_id) || jl.account_id.slice(0, 8)}
+                      <td className="py-1.5 px-3 font-semibold text-slate-800">{jl.account_name}</td>
+                      <td className="py-1.5 px-3 text-slate-500">
+                        {isReadOnly ? (
+                          jl.description || "—"
+                        ) : (
+                          <input
+                            value={jl.description}
+                            onChange={(e) => {
+                              const val = e.target.value;
+                              setJLines((p) => p.map((r, i) => (i === idx ? { ...r, description: val } : r)));
+                              setJlDirty(true);
+                            }}
+                            className="w-full rounded border border-slate-300 px-1.5 py-0.5 text-[11px]"
+                          />
+                        )}
                       </td>
-                      <td className="py-1.5 px-3 text-slate-500">{jl.description || "—"}</td>
                       <td className="py-1.5 px-3 text-right font-mono text-emerald-700">
-                        {Number(jl.debit) > 0 ? fmt(jl.debit) : "—"}
+                        {isReadOnly ? (
+                          jl.debit > 0 ? fmt(jl.debit) : "—"
+                        ) : (
+                          <input
+                            type="number"
+                            step="0.01"
+                            value={jl.debit}
+                            onChange={(e) => {
+                              const val = Number(e.target.value) || 0;
+                              setJLines((p) => p.map((r, i) => (i === idx ? { ...r, debit: val } : r)));
+                              setJlDirty(true);
+                            }}
+                            className="w-28 rounded border border-slate-300 px-1.5 py-0.5 text-right text-[11px]"
+                          />
+                        )}
                       </td>
                       <td className="py-1.5 px-3 text-right font-mono text-rose-700">
-                        {Number(jl.credit) > 0 ? fmt(jl.credit) : "—"}
+                        {isReadOnly ? (
+                          jl.credit > 0 ? fmt(jl.credit) : "—"
+                        ) : (
+                          <input
+                            type="number"
+                            step="0.01"
+                            value={jl.credit}
+                            onChange={(e) => {
+                              const val = Number(e.target.value) || 0;
+                              setJLines((p) => p.map((r, i) => (i === idx ? { ...r, credit: val } : r)));
+                              setJlDirty(true);
+                            }}
+                            className="w-28 rounded border border-slate-300 px-1.5 py-0.5 text-right text-[11px]"
+                          />
+                        )}
                       </td>
                     </tr>
                   ))}
@@ -341,94 +1266,29 @@ export function VoucherAlterationModal({
               </table>
             </div>
 
-            {/* Narration & Linked Attachments */}
-            <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
-              <div className="rounded-xl border border-slate-200 p-3 bg-slate-50 space-y-1">
-                <div className="font-bold text-slate-700">Narration</div>
-                <div className="text-slate-600">{v.narration || "No narration recorded."}</div>
+            {/* Linked Attachments */}
+            <div className="rounded-xl border border-slate-200 p-3 bg-slate-50 space-y-1">
+              <div className="font-bold text-slate-700 flex items-center gap-1">
+                <Paperclip className="h-3.5 w-3.5" /> Linked Attachments ({data.attachments?.length ?? 0})
               </div>
-              <div className="rounded-xl border border-slate-200 p-3 bg-slate-50 space-y-1">
-                <div className="font-bold text-slate-700 flex items-center gap-1">
-                  <Paperclip className="h-3.5 w-3.5" /> Linked Attachments ({data.attachments?.length ?? 0})
+              {(data.attachments ?? []).length === 0 ? (
+                <div className="text-slate-500">No linked documents.</div>
+              ) : (
+                <div className="flex flex-wrap gap-1.5">
+                  {(data.attachments ?? []).map((att, i) => (
+                    <a
+                      key={att.id}
+                      href={att.web_view_link}
+                      target="_blank"
+                      rel="noreferrer"
+                      className="rounded border border-indigo-200 bg-white px-2 py-0.5 text-[#4c3cce] font-semibold hover:bg-indigo-50"
+                    >
+                      {i + 1}: {att.file_name}
+                    </a>
+                  ))}
                 </div>
-                {(data.attachments ?? []).length === 0 ? (
-                  <div className="text-slate-500">No linked documents.</div>
-                ) : (
-                  <div className="flex flex-wrap gap-1.5">
-                    {(data.attachments ?? []).map((att, i) => (
-                      <a
-                        key={att.id}
-                        href={att.web_view_link}
-                        target="_blank"
-                        rel="noreferrer"
-                        className="rounded border border-indigo-200 bg-white px-2 py-0.5 text-[#4c3cce] font-semibold hover:bg-indigo-50"
-                      >
-                        {i + 1}: {att.file_name}
-                      </a>
-                    ))}
-                  </div>
-                )}
-              </div>
+              )}
             </div>
-
-            {isReadOnly && (
-              <div className="rounded-lg border border-sky-200 bg-sky-50 px-3 py-1.5 text-[11px] text-sky-900 flex items-center justify-between gap-2">
-                <span className="inline-flex items-center gap-1.5 font-semibold">
-                  <Lock className="h-3.5 w-3.5 text-sky-700" />
-                  Read-Only View — Fields are locked against accidental edits.
-                </span>
-                <button
-                  type="button"
-                  onClick={() => setModalMode("alter")}
-                  className="rounded bg-amber-500 px-2.5 py-0.5 text-[10px] font-bold text-slate-950 hover:bg-amber-400"
-                >
-                  Switch to Alter Mode
-                </button>
-              </div>
-            )}
-            {/* Quick Alteration Controls (Status, Effective Date, EWB, Audit Verification) */}
-            <fieldset disabled={isReadOnly} className={`rounded-xl border p-3 grid grid-cols-1 sm:grid-cols-3 gap-2.5 ${isReadOnly ? "border-slate-200 bg-slate-50/80 opacity-85" : "border-indigo-200 bg-indigo-50/40"}`}>
-              <label className="space-y-1">
-                <span className="font-semibold text-slate-700">Voucher Status (Optional / Active)</span>
-                <select value={status} onChange={(e) => setStatus(e.target.value)} className="w-full rounded border border-slate-300 bg-white px-2 py-1.5">
-                  <option value="POSTED">POSTED</option>
-                  <option value="OPTIONAL">OPTIONAL</option>
-                  <option value="DRAFT">DRAFT</option>
-                  <option value="CANCELLED">CANCELLED</option>
-                </select>
-              </label>
-              <label className="space-y-1">
-                <span className="font-semibold text-slate-700">Effective Date</span>
-                <input type="date" value={effectiveDate} onChange={(e) => setEffectiveDate(e.target.value)} className="w-full rounded border border-slate-300 bg-white px-2 py-1.5" />
-              </label>
-              <label className="space-y-1">
-                <span className="font-semibold text-slate-700">e-Way Bill No</span>
-                <input value={ewayBillNo} onChange={(e) => setEwayBillNo(e.target.value)} placeholder="12-digit EWB" className="w-full rounded border border-slate-300 bg-white px-2 py-1.5 font-mono" />
-              </label>
-              <label className="space-y-1">
-                <span className="font-semibold text-slate-700">Vehicle No (Part B)</span>
-                <input value={vehicleNo} onChange={(e) => setVehicleNo(e.target.value)} placeholder="DL01AB1234" className="w-full rounded border border-slate-300 bg-white px-2 py-1.5 font-mono" />
-              </label>
-              <label className="space-y-1">
-                <span className="font-semibold text-slate-700">Transporter ID</span>
-                <input value={transporterId} onChange={(e) => setTransporterId(e.target.value)} placeholder="GSTIN of transporter" className="w-full rounded border border-slate-300 bg-white px-2 py-1.5 font-mono" />
-              </label>
-              <label className="space-y-1">
-                <span className="font-semibold text-slate-700">Audit Verification</span>
-                <select value={auditStatus} onChange={(e) => setAuditStatus(e.target.value)} className="w-full rounded border border-slate-300 bg-white px-2 py-1.5">
-                  <option value="NOT_VERIFIED">Not Verified</option>
-                  <option value="VERIFIED">Verified</option>
-                  <option value="INTERNAL_OBS_PENDING">Internal Obs (Pending)</option>
-                  <option value="INTERNAL_OBS_CLARIFIED">Internal Obs (Clarified)</option>
-                  <option value="EXTERNAL_CLAR_PENDING">External Clar (Pending)</option>
-                  <option value="EXTERNAL_CLAR_CLARIFIED">External Clar (Clarified)</option>
-                </select>
-              </label>
-              <label className="sm:col-span-3 space-y-1">
-                <span className="font-semibold text-slate-700">Verification Note</span>
-                <input value={auditNote} onChange={(e) => setAuditNote(e.target.value)} placeholder="Auditor remarks or observation note..." className="w-full rounded border border-slate-300 bg-white px-2.5 py-1.5" />
-              </label>
-            </fieldset>
           </div>
         )}
 
@@ -447,7 +1307,9 @@ export function VoucherAlterationModal({
               <button
                 type="button"
                 disabled={busy || !v}
-                onClick={() => void runAction({ action: "update_voucher_status", status: "CANCELLED" }, "Voucher cancelled.", true)}
+                onClick={() =>
+                  void runAction({ action: "update_voucher_status", status: "CANCELLED" }, "Voucher cancelled.", true)
+                }
                 className="inline-flex items-center gap-1 rounded-lg border border-amber-300 bg-amber-50 hover:bg-amber-100 px-3 py-1.5 font-semibold text-amber-900"
               >
                 <XCircle className="h-3.5 w-3.5" /> Cancel Vch
@@ -467,7 +1329,11 @@ export function VoucherAlterationModal({
             </span>
           )}
           <div className="flex items-center gap-2">
-            <button type="button" onClick={onClose} className="rounded-lg border border-slate-300 bg-white px-3 py-1.5 font-semibold text-slate-700">
+            <button
+              type="button"
+              onClick={onClose}
+              className="rounded-lg border border-slate-300 bg-white px-3 py-1.5 font-semibold text-slate-700"
+            >
               {isReadOnly ? "Close" : "Quit"}
             </button>
             {isReadOnly ? (
@@ -481,34 +1347,11 @@ export function VoucherAlterationModal({
             ) : (
               <button
                 type="button"
-                disabled={busy || !v}
-                onClick={async () => {
-                  await runAction(
-                    {
-                      action: "update_voucher_status",
-                      status,
-                      effectiveDate,
-                      ewayBillNo,
-                      ewayPartBUpdated: Boolean(vehicleNo.trim()),
-                      vehicleNo,
-                      transporterId,
-                    },
-                    "Voucher status updated."
-                  );
-                  await runAction(
-                    {
-                      action: "update_voucher_audit",
-                      voucherIds: [voucherId],
-                      auditStatus,
-                      auditNote,
-                    },
-                    "Voucher & audit status saved.",
-                    true
-                  );
-                }}
+                disabled={busy || !v || (jlDirty && !isBalanced)}
+                onClick={() => void handleSaveFullAlteration()}
                 className="rounded-lg bg-[#4c3cce] hover:bg-[#3f31b8] disabled:opacity-60 px-4 py-1.5 font-semibold text-white"
               >
-                {busy ? "Saving..." : "Accept & Save"}
+                {busy ? "Saving..." : "Accept & Save Alteration"}
               </button>
             )}
           </div>

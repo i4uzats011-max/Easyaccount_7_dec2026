@@ -255,6 +255,7 @@ export function SapErpApp({ initialData, initialSealedVouchers }: Props) {
   const [gstSubSection, setGstSubSection] = useState<GstSection>("returns");
   const [regSubSection, setRegSubSection] = useState<RegisterSubTab>("all");
   const [reportsViewMode, setReportsViewMode] = useState<"hub" | "classic" | "budgets">("hub");
+  const [displayReportId, setDisplayReportId] = useState<string>("trial_balance");
   const [itSubSection, setItSubSection] = useState<ItTab>("form_3cd");
   const [payrollSubSection, setPayrollSubSection] = useState<PayrollTab>("employees");
   const [statusBanner, setStatusBanner] = useState<string | null>(null);
@@ -2082,7 +2083,7 @@ export function SapErpApp({ initialData, initialSealedVouchers }: Props) {
               </div>
               <div>
                 <div className="text-sm font-bold text-white leading-tight">EasyAccount</div>
-                <div className="text-[10px] text-indigo-300">Tally • Zoho • SAP India</div>
+                <div className="text-[10px] text-indigo-300">GST • Accounting • Compliance</div>
               </div>
             </div>
             <button type="button" onClick={() => setMobileMenuOpen(false)} className="lg:hidden text-slate-400">
@@ -2110,12 +2111,12 @@ export function SapErpApp({ initialData, initialSealedVouchers }: Props) {
               ))}
             </select>
             {entities.length >= 2 && (
-              <div className="flex items-center justify-between text-[10px] text-emerald-300 px-1">
-                <span>Auto Master Company Active</span>
+              <div className="flex flex-wrap items-center justify-between gap-1 text-[10px] text-emerald-300 px-1 leading-tight">
+                <span className="truncate">Auto Master Active</span>
                 <button
                   type="button"
                   onClick={() => setActiveTab("master_ledger")}
-                  className="underline font-semibold"
+                  className="underline font-semibold whitespace-nowrap shrink-0"
                 >
                   Combined Ledger
                 </button>
@@ -2144,6 +2145,18 @@ export function SapErpApp({ initialData, initialSealedVouchers }: Props) {
                 const Icon = item.icon;
                 const active = activeTab === item.id;
                 const subMenus: Record<string, Array<{ key: string; label: string; run: () => void; activeSub: boolean }>> = {
+                  financials: [
+                    { key: "dr_tb", label: "Trial Balance & Day Book", run: () => { setReportsViewMode("hub"); setDisplayReportId("trial_balance"); }, activeSub: reportsViewMode === "hub" && displayReportId === "trial_balance" },
+                    { key: "dr_reg_s", label: "Sales Register (Monthly)", run: () => { setReportsViewMode("hub"); setDisplayReportId("reg_sales"); }, activeSub: reportsViewMode === "hub" && displayReportId === "reg_sales" },
+                    { key: "dr_reg_p", label: "Purchase Register (Monthly)", run: () => { setReportsViewMode("hub"); setDisplayReportId("reg_purchase"); }, activeSub: reportsViewMode === "hub" && displayReportId === "reg_purchase" },
+                    { key: "dr_g1", label: "GSTR-1 (4A–13 Drill-Down)", run: () => { setReportsViewMode("hub"); setDisplayReportId("gstr1"); }, activeSub: reportsViewMode === "hub" && displayReportId === "gstr1" },
+                    { key: "dr_g3", label: "GSTR-3B & ITC", run: () => { setReportsViewMode("hub"); setDisplayReportId("gstr3b"); }, activeSub: reportsViewMode === "hub" && displayReportId === "gstr3b" },
+                    { key: "dr_g9", label: "Annual GSTR-9 Helper", run: () => { setReportsViewMode("hub"); setDisplayReportId("annual_computation"); }, activeSub: reportsViewMode === "hub" && displayReportId === "annual_computation" },
+                    { key: "dr_stk", label: "Stock Query & Ageing", run: () => { setReportsViewMode("hub"); setDisplayReportId("stock_items"); }, activeSub: reportsViewMode === "hub" && displayReportId === "stock_items" },
+                    { key: "dr_msme", label: "MSME Form 1 (45d)", run: () => { setReportsViewMode("hub"); setDisplayReportId("msme_annexure"); }, activeSub: reportsViewMode === "hub" && displayReportId === "msme_annexure" },
+                    { key: "dr_exc", label: "Audit & Exceptions (15)", run: () => { setReportsViewMode("hub"); setDisplayReportId("data_analysis"); }, activeSub: reportsViewMode === "hub" && displayReportId === "data_analysis" },
+                    { key: "classic", label: "Classic P&L / BS / Cash Flow", run: () => setReportsViewMode("classic"), activeSub: reportsViewMode === "classic" },
+                  ],
                   registers: [
                     { key: "all", label: "Day Book (All)", run: () => setRegSubSection("all"), activeSub: regSubSection === "all" },
                     { key: "purchase", label: "Purchase Register", run: () => setRegSubSection("purchase"), activeSub: regSubSection === "purchase" },
@@ -2249,7 +2262,7 @@ export function SapErpApp({ initialData, initialSealedVouchers }: Props) {
       </aside>
 
       {/* MAIN CONTENT SHELL */}
-      <div className="flex-1 flex flex-col min-w-0">
+      <div className="flex-1 flex flex-col min-w-0 max-w-full overflow-x-clip">
         {/* Top Clean White Header */}
         <header className="bg-white border-b border-slate-200 px-4 lg:px-6 py-3 flex flex-wrap items-center justify-between gap-3 sticky top-0 z-20">
           <div className="flex items-center gap-3">
@@ -3823,7 +3836,7 @@ export function SapErpApp({ initialData, initialSealedVouchers }: Props) {
                         : "bg-white text-slate-700 border-slate-300 hover:bg-slate-50"
                     }`}
                   >
-                    Display More Reports Hub (32 Reports)
+                    Display More Reports Hub (33 Reports)
                   </button>
                   <button
                     type="button"
@@ -3856,7 +3869,24 @@ export function SapErpApp({ initialData, initialSealedVouchers }: Props) {
                   tenantId={data.activeTenant.id}
                   entities={entities}
                   selectedEntityId={selectedEntityId}
+                  initialReportId={displayReportId}
                   onNavigateTab={(t) => setActiveTab(t)}
+                  onOpenInStudio={(vid) => {
+                    const hit = (data.workspace?.vouchers ?? []).find((v) => v.id === vid);
+                    if (hit) {
+                      void openVoucherInStudio(hit);
+                    } else {
+                      void fetch(
+                        `/api/accounting/vouchers?tenantId=${encodeURIComponent(data.activeTenant!.id)}&voucherId=${encodeURIComponent(vid)}`,
+                        { cache: "no-store" }
+                      )
+                        .then((r) => r.json())
+                        .then((j) => {
+                          if (j?.voucher) void openVoucherInStudio(j.voucher as Voucher);
+                        })
+                        .catch(() => {});
+                    }
+                  }}
                 />
               ) : reportsViewMode === "budgets" && tenantModuleSummary.costingOrBudget ? (
                 <BudgetsAndCostClassesPanel

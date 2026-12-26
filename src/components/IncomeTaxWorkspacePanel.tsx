@@ -16,6 +16,7 @@ import {
 } from "lucide-react";
 import type { Entity, GlAccount, Voucher } from "@/db/schema";
 import { TdsFvuPanel } from "./SapEnterprisePanels";
+import { TdsBehaviorAiCard } from "./TdsBehaviorAiCard";
 import { PayrollHrPanel } from "./PayrollHrPanel";
 
 export type ItTab = "it_computation" | "balance_sheet" | "form_3cd" | "tds" | "tcs" | "other_statutory";
@@ -99,17 +100,15 @@ export function IncomeTaxWorkspacePanel({
   ]);
 
   const wdvComputed = useMemo(() => {
-    let totalDep = 0;
-    let totalClosingWdv = 0;
     const rows = wdvBlocks.map((b) => {
       const fullBase = Math.max(0, b.openingWdv + b.addOver180 - b.deletions);
       const halfBase = Math.max(0, b.addUnder180);
       const dep = Number(((fullBase * b.ratePct) / 100 + (halfBase * (b.ratePct / 2)) / 100).toFixed(2));
       const closingWdv = Math.max(0, fullBase + halfBase - dep);
-      totalDep += dep;
-      totalClosingWdv += closingWdv;
       return { ...b, dep, closingWdv };
     });
+    const totalDep = rows.reduce((sum, r) => sum + r.dep, 0);
+    const totalClosingWdv = rows.reduce((sum, r) => sum + r.closingWdv, 0);
     return { rows, totalDep: Number(totalDep.toFixed(2)), totalClosingWdv: Number(totalClosingWdv.toFixed(2)) };
   }, [wdvBlocks]);
 
@@ -717,6 +716,9 @@ export function IncomeTaxWorkspacePanel({
 
       {(itTab === "tds" || itTab === "tcs") && (
         <div className="space-y-4">
+          {itTab === "tds" && (
+            <TdsBehaviorAiCard tenantId={tenantId} selectedEntityId={selectedEntityId} />
+          )}
           <div className="bg-white border border-slate-200 rounded-xl p-4 shadow-sm flex flex-wrap items-center justify-between gap-2 text-xs">
             <div>
               <div className="font-bold text-slate-900">

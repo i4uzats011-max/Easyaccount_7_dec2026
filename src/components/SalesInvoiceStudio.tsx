@@ -3018,6 +3018,79 @@ export function SalesInvoiceStudio({
     }
   }
 
+  async function verifyPopupGstin(
+    target: "bill" | "dispatch" | "ship",
+    rawGstin: string,
+    mode: "local" | "api"
+  ) {
+    const clean = (rawGstin || "").trim().toUpperCase();
+    if (clean.length !== 15) {
+      onError(`Enter a valid 15-character GSTIN for ${target === "bill" ? "Bill To" : target === "dispatch" ? "Dispatch From" : "Ship To"}.`);
+      return;
+    }
+    setBusy(true);
+    onError(null);
+    try {
+      const res = await fetch(`/api/gst/lookup?gstin=${encodeURIComponent(clean)}&mode=${mode}`);
+      const json = await res.json().catch(() => ({}));
+      if (!res.ok || json.ok === false) {
+        onError(String(json.error || "GSTIN verification failed."));
+        return;
+      }
+      const trade = String(json.tradeName || json.legalName || "");
+      const addr = String(json.address || "");
+      const st = String(json.stateName || "");
+      const pin = normalizePincode(String(json.pincode || ""));
+      if (target === "bill") {
+        setPartyGstin(clean);
+        if (json.pan || clean.length >= 12) setPartyPan(String(json.pan || clean.slice(2, 12)));
+        if (trade && (mode === "api" || !partyName.trim())) setPartyName(trade);
+        if (addr) setBuyerAddress(addr);
+        if (st) setBuyerState(st);
+        if (isValidIndianPincode(pin)) setPartyPincode(pin);
+        if (isSales && syncShipWithReg) {
+          if (trade && (mode === "api" || !consigneeName.trim())) setConsigneeName(trade);
+          setConsigneeGstin(clean);
+          if (addr) setConsigneeAddress(addr);
+          if (st) setConsigneeState(st);
+          if (isValidIndianPincode(pin)) {
+            setConsigneePincode(pin);
+            setToPincode(pin);
+          }
+        }
+      } else if (target === "dispatch") {
+        setDispatchFromGstin(clean);
+        if (trade && (mode === "api" || !dispatchFromName.trim())) setDispatchFromName(trade);
+        if (addr) setDispatchFromAddress(addr);
+        if (st) setDispatchFromState(st);
+        if (isValidIndianPincode(pin)) {
+          setDispatchFromPincode(pin);
+          setFromPincode(pin);
+        }
+        setSyncDispatchWithReg(false);
+        setShowDispatchFrom(true);
+      } else {
+        setConsigneeGstin(clean);
+        if (trade && (mode === "api" || !consigneeName.trim())) setConsigneeName(trade);
+        if (addr) setConsigneeAddress(addr);
+        if (st) setConsigneeState(st);
+        if (isValidIndianPincode(pin)) {
+          setConsigneePincode(pin);
+          setToPincode(pin);
+        }
+        setSyncShipWithReg(false);
+        setShowShipTo(true);
+      }
+      onStatus(
+        `${target === "bill" ? "Bill To" : target === "dispatch" ? "Dispatch From" : "Ship To"} GSTIN ${clean} verified (${mode === "api" ? "Live API" : String(json.source || "Cache/Check")})${trade ? ` — ${trade}` : ""}.`
+      );
+    } catch {
+      onError("GSTIN lookup request failed.");
+    } finally {
+      setBusy(false);
+    }
+  }
+
   async function handleCreatePartyInline(e: React.FormEvent) {
     e.preventDefault();
     if (!currentEntity || !newPartyName.trim()) return;
@@ -12476,6 +12549,35 @@ export function SalesInvoiceStudio({
                       placeholder="State+PAN -> auto 1Z/2Z"
                       className="w-full rounded border border-slate-300 bg-white px-2.5 py-1.5 font-mono uppercase font-semibold text-slate-900 text-xs"
                     />
+                    <div className="mt-1 flex flex-wrap items-center gap-1">
+                      <button
+                        type="button"
+                        disabled={busy || partyGstin.trim().length !== 15}
+                        onClick={() => void verifyPopupGstin("bill", partyGstin, "api")}
+                        className="rounded border border-indigo-300 bg-white px-2 py-0.5 text-[10px] font-bold text-[#4c3cce] hover:bg-indigo-50 disabled:opacity-45"
+                        title="Revalidate GSTIN via live API Key & update address"
+                      >
+                        API Revalidate
+                      </button>
+                      <button
+                        type="button"
+                        disabled={busy || partyGstin.trim().length !== 15}
+                        onClick={() => void verifyPopupGstin("bill", partyGstin, "local")}
+                        className="rounded border border-emerald-300 bg-emerald-50 px-2 py-0.5 text-[10px] font-bold text-emerald-800 hover:bg-emerald-100 disabled:opacity-45"
+                        title="Zero-cost DB cache & checksum verify"
+                      >
+                        Web Verify
+                      </button>
+                      <a
+                        href="https://services.gst.gov.in/services/searchtp"
+                        target="_blank"
+                        rel="noreferrer"
+                        className="rounded border border-slate-300 bg-white px-1.5 py-0.5 text-[10px] font-semibold text-slate-700 hover:bg-slate-100"
+                        title="Official GST Portal Taxpayer Search"
+                      >
+                        Portal ↗
+                      </a>
+                    </div>
                   </div>
                   <div className="sm:col-span-3">
                     <label className="block font-semibold text-slate-600 mb-0.5">Registered Address</label>
@@ -12658,6 +12760,32 @@ export function SalesInvoiceStudio({
                       placeholder="Dispatch GSTIN (Optional)"
                       className="rounded border border-slate-300 bg-white px-2 py-1 font-mono uppercase"
                     />
+                    <div className="col-span-2 flex flex-wrap items-center justify-end gap-1">
+                      <button
+                        type="button"
+                        disabled={busy || dispatchFromGstin.trim().length !== 15}
+                        onClick={() => void verifyPopupGstin("dispatch", dispatchFromGstin, "api")}
+                        className="rounded border border-indigo-300 bg-white px-1.5 py-0.5 text-[10px] font-bold text-[#4c3cce] hover:bg-indigo-50 disabled:opacity-45"
+                      >
+                        API Revalidate
+                      </button>
+                      <button
+                        type="button"
+                        disabled={busy || dispatchFromGstin.trim().length !== 15}
+                        onClick={() => void verifyPopupGstin("dispatch", dispatchFromGstin, "local")}
+                        className="rounded border border-emerald-300 bg-emerald-50 px-1.5 py-0.5 text-[10px] font-bold text-emerald-800 hover:bg-emerald-100 disabled:opacity-45"
+                      >
+                        Web Verify
+                      </button>
+                      <a
+                        href="https://services.gst.gov.in/services/searchtp"
+                        target="_blank"
+                        rel="noreferrer"
+                        className="rounded border border-slate-300 bg-white px-1.5 py-0.5 text-[10px] font-semibold text-slate-700 hover:bg-slate-100"
+                      >
+                        Portal ↗
+                      </a>
+                    </div>
                     <textarea
                       rows={2}
                       value={dispatchFromAddress}
@@ -12796,6 +12924,32 @@ export function SalesInvoiceStudio({
                       placeholder="Ship To GSTIN (Optional)"
                       className="rounded border border-slate-300 bg-white px-2 py-1 font-mono uppercase"
                     />
+                    <div className="col-span-2 flex flex-wrap items-center justify-end gap-1">
+                      <button
+                        type="button"
+                        disabled={busy || consigneeGstin.trim().length !== 15}
+                        onClick={() => void verifyPopupGstin("ship", consigneeGstin, "api")}
+                        className="rounded border border-indigo-300 bg-white px-1.5 py-0.5 text-[10px] font-bold text-[#4c3cce] hover:bg-indigo-50 disabled:opacity-45"
+                      >
+                        API Revalidate
+                      </button>
+                      <button
+                        type="button"
+                        disabled={busy || consigneeGstin.trim().length !== 15}
+                        onClick={() => void verifyPopupGstin("ship", consigneeGstin, "local")}
+                        className="rounded border border-emerald-300 bg-emerald-50 px-1.5 py-0.5 text-[10px] font-bold text-emerald-800 hover:bg-emerald-100 disabled:opacity-45"
+                      >
+                        Web Verify
+                      </button>
+                      <a
+                        href="https://services.gst.gov.in/services/searchtp"
+                        target="_blank"
+                        rel="noreferrer"
+                        className="rounded border border-slate-300 bg-white px-1.5 py-0.5 text-[10px] font-semibold text-slate-700 hover:bg-slate-100"
+                      >
+                        Portal ↗
+                      </a>
+                    </div>
                     <textarea
                       rows={2}
                       value={consigneeAddress}
