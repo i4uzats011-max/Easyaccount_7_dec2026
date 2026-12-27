@@ -891,7 +891,7 @@ export async function runSmartErpChatbotQuery(input: {
       const grpRes = await db.execute(sql`
         SELECT
           coa.id, coa.name, e.company_code,
-          (CASE WHEN UPPER(COALESCE(coa.opening_balance_type,'DR'))='CR' THEN -ABS(coa.opening_balance::numeric) ELSE ABS(coa.opening_balance::numeric) END
+          (CASE WHEN COALESCE(coa.opening_balance::numeric, 0) < 0 THEN COALESCE(coa.opening_balance::numeric, 0) WHEN UPPER(COALESCE(coa.opening_balance_type,'DR'))='CR' THEN -COALESCE(coa.opening_balance::numeric, 0) ELSE COALESCE(coa.opening_balance::numeric, 0) END
            + COALESCE((SELECT SUM(jl.debit::numeric - jl.credit::numeric) FROM journal_lines jl JOIN vouchers v ON v.id = jl.voucher_id WHERE jl.account_id = coa.id AND v.status = 'POSTED'), 0))::float8 AS net
         FROM chart_of_accounts coa
         LEFT JOIN entities e ON e.id = coa.entity_id
@@ -1427,7 +1427,7 @@ export async function runSmartErpChatbotQuery(input: {
         coa.name,
         coa.account_group,
         COALESCE(NULLIF(coa.parent_group_name, ''), coa.sub_group, coa.account_group) AS group_label,
-        CASE WHEN UPPER(COALESCE(coa.opening_balance_type, 'DR')) = 'CR' THEN -ABS(coa.opening_balance::numeric) ELSE ABS(coa.opening_balance::numeric) END::float8 AS open_signed,
+        CASE WHEN COALESCE(coa.opening_balance::numeric, 0) < 0 THEN COALESCE(coa.opening_balance::numeric, 0) WHEN UPPER(COALESCE(coa.opening_balance_type, 'DR')) = 'CR' THEN -COALESCE(coa.opening_balance::numeric, 0) ELSE COALESCE(coa.opening_balance::numeric, 0) END::float8 AS open_signed,
         COALESCE(SUM(CASE WHEN v.status = 'POSTED' THEN jl.debit::numeric ELSE 0 END), 0)::float8 AS dr,
         COALESCE(SUM(CASE WHEN v.status = 'POSTED' THEN jl.credit::numeric ELSE 0 END), 0)::float8 AS cr
       FROM chart_of_accounts coa

@@ -49,7 +49,7 @@ export async function runLoanLedgerMlAnalysis(
         coa.name AS ledger_name,
         COALESCE(coa.sub_group, '') AS sub_group,
         COALESCE(coa.parent_group_name, '') AS parent_group_name,
-        (CASE WHEN UPPER(COALESCE(coa.opening_balance_type,'DR'))='CR' THEN -ABS(coa.opening_balance::numeric) ELSE ABS(coa.opening_balance::numeric) END)::float8 AS open_signed,
+        (CASE WHEN COALESCE(coa.opening_balance::numeric, 0) < 0 THEN COALESCE(coa.opening_balance::numeric, 0) WHEN UPPER(COALESCE(coa.opening_balance_type,'DR'))='CR' THEN -COALESCE(coa.opening_balance::numeric, 0) ELSE COALESCE(coa.opening_balance::numeric, 0) END)::float8 AS open_signed,
         COALESCE(SUM(CASE WHEN v.status = 'POSTED' THEN jl.debit::numeric ELSE 0 END), 0)::float8 AS dr_tot,
         COALESCE(SUM(CASE WHEN v.status = 'POSTED' THEN jl.credit::numeric ELSE 0 END), 0)::float8 AS cr_tot,
         COALESCE(SUM(CASE WHEN v.status = 'POSTED' AND LOWER(COALESCE(v.narration,'') || ' ' || COALESCE(v.voucher_sub_type,'')) LIKE '%interest%' THEN jl.credit::numeric ELSE 0 END), 0)::float8 AS int_cr,
@@ -66,7 +66,7 @@ export async function runLoanLedgerMlAnalysis(
         )
       GROUP BY coa.id, e.company_code, coa.name, coa.sub_group, coa.parent_group_name, coa.opening_balance, coa.opening_balance_type
       ORDER BY ABS(
-        (CASE WHEN UPPER(COALESCE(coa.opening_balance_type,'DR'))='CR' THEN -ABS(coa.opening_balance::numeric) ELSE ABS(coa.opening_balance::numeric) END)
+        (CASE WHEN COALESCE(coa.opening_balance::numeric, 0) < 0 THEN COALESCE(coa.opening_balance::numeric, 0) WHEN UPPER(COALESCE(coa.opening_balance_type,'DR'))='CR' THEN -COALESCE(coa.opening_balance::numeric, 0) ELSE COALESCE(coa.opening_balance::numeric, 0) END)
         + COALESCE(SUM(CASE WHEN v.status = 'POSTED' THEN jl.debit::numeric - jl.credit::numeric ELSE 0 END), 0)
       ) DESC
       LIMIT 150

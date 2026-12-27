@@ -395,8 +395,10 @@ export function FinancialsAndRegistersPanel({
     const bankOpening = accounts
       .filter((a) => (!selectedEntityId || selectedEntityId === "ALL" || a.entity_id === selectedEntityId) && a.account_group === "ASSET" && /bank|cash/i.test(`${a.name} ${a.sub_group ?? ""}`))
       .reduce(
-        (s, a) =>
-          s + (a.opening_balance_type === "CR" ? -Math.abs(Number(a.opening_balance || 0)) : Math.abs(Number(a.opening_balance || 0))),
+        (s, a) => {
+          const rawOp = Number(a.opening_balance || 0);
+          return s + (rawOp < 0 ? rawOp : a.opening_balance_type === "CR" ? -rawOp : rawOp);
+        },
         0
       );
 

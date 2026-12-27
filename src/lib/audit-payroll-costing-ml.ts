@@ -103,7 +103,7 @@ export async function runFinancialManagementMl(tenantId: string) {
       coa.account_group,
       coa.sub_group,
       coa.name,
-      (CASE WHEN UPPER(COALESCE(coa.opening_balance_type,'DR'))='CR' THEN -ABS(coa.opening_balance::numeric) ELSE ABS(coa.opening_balance::numeric) END)::float8 AS op,
+      (CASE WHEN COALESCE(coa.opening_balance::numeric, 0) < 0 THEN COALESCE(coa.opening_balance::numeric, 0) WHEN UPPER(COALESCE(coa.opening_balance_type,'DR'))='CR' THEN -COALESCE(coa.opening_balance::numeric, 0) ELSE COALESCE(coa.opening_balance::numeric, 0) END)::float8 AS op,
       COALESCE(SUM(CASE WHEN v.status = 'POSTED' THEN jl.debit::numeric ELSE 0 END), 0)::float8 AS dr,
       COALESCE(SUM(CASE WHEN v.status = 'POSTED' THEN jl.credit::numeric ELSE 0 END), 0)::float8 AS cr
     FROM chart_of_accounts coa

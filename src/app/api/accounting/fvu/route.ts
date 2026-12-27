@@ -118,14 +118,15 @@ export async function GET(request: Request) {
   if (!relevantRows[0]?.bsr_code || !relevantRows[0]?.challan_no) {
     warnings.push("Challan BSR/Serial missing on latest row — fields left blank until confirmed in Challan 281.");
   }
+  const hasChallan = Boolean(relevantRows[0]?.challan_no);
   lines.push(
-    `3^CD^1^1^1^${totalTds.toFixed(2)}^0.00^0.00^${totalTds.toFixed(2)}^281^${fvuSafe(relevantRows[0]?.bsr_code || "")}^${today}^${fvuSafe(relevantRows[0]?.challan_no || "")}^`
+    `3^CD^1^1^1^${totalTds.toFixed(2)}^0.00^0.00^${totalTds.toFixed(2)}^281^${fvuSafe(relevantRows[0]?.bsr_code || "")}^${hasChallan ? today : ""}^${fvuSafe(relevantRows[0]?.challan_no || "")}^`
   );
 
   relevantRows.forEach((row, idx) => {
     const dedDate =
       row.created_at instanceof Date
-        ? row.created_at.toISOString().slice(0, 10)
+        ? new Date(row.created_at.getTime() + 330 * 60_000).toISOString().slice(0, 10)
         : String(row.created_at).slice(0, 10);
     lines.push(
       `${idx + 4}^DD^1^1^${idx + 1}^${fvuSafe(row.pan || "PANNOTAVBL")}^${fvuSafe(row.deductee_name)}^${fvuSafe(row.section_code)}^${dedDate}^${Number(row.gross_amount).toFixed(2)}^${Number(row.tds_amount).toFixed(2)}^${fvuSafe(row.status)}^`

@@ -441,6 +441,18 @@ export async function POST(request: Request) {
     }
 
     case "ewaybill_multivehicle_change": {
+      const ewaybillNo = String(body.ewaybillNo ?? "").trim();
+      const oldVehicleNo = String(body.oldVehicleNo ?? (testMode ? "MH01AB1234" : "")).trim();
+      const newVehicleNo = String(body.newVehicleNo ?? (testMode ? "MH01XY9999" : "")).trim();
+      const fromPlace = String(body.fromPlace ?? (testMode ? "Pune" : "")).trim();
+      const fromStateRaw = body.fromState ?? (testMode ? 27 : undefined);
+      const fromState = Number(fromStateRaw);
+      if (!testMode && (!ewaybillNo || !oldVehicleNo || !newVehicleNo || !fromPlace || !Number.isFinite(fromState) || fromState <= 0)) {
+        return NextResponse.json(
+          { error: "ewaybillNo, oldVehicleNo, newVehicleNo, fromPlace, and valid fromState are required in live mode." },
+          { status: 400 }
+        );
+      }
       const res = await callGstinApi(
         "/v1/ewaybill/multi-vehicle/change",
         "POST",
@@ -448,12 +460,12 @@ export async function POST(request: Request) {
           gstin: effectiveGstin,
           gstin_username: effectiveUser,
           password: effectivePass,
-          ewaybill_no: String(body.ewaybillNo ?? ""),
+          ewaybill_no: ewaybillNo,
           group_no: String(body.groupNo ?? "1"),
-          old_vehicle_no: String(body.oldVehicleNo ?? "MH01AB1234"),
-          new_vehicle_no: String(body.newVehicleNo ?? "MH01XY9999"),
-          from_place: String(body.fromPlace ?? "Pune"),
-          from_state: Number(body.fromState ?? 27),
+          old_vehicle_no: oldVehicleNo,
+          new_vehicle_no: newVehicleNo,
+          from_place: fromPlace,
+          from_state: Number.isFinite(fromState) ? fromState : 0,
           reason_code: String(body.reasonCode ?? "1"),
           reason_remark: String(body.reasonRemark ?? "Vehicle breakdown / transshipment"),
           test_mode: testMode,
