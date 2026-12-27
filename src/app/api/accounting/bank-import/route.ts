@@ -1050,6 +1050,24 @@ export async function POST(request: Request) {
       };
     });
 
+    await appendTamperEvidentAuditLog({
+      tenantId,
+      actorUserId: user.id,
+      actorEmail: user.email,
+      action: "BANK_IMPORT_BATCH_POST",
+      resourceType: "voucher_batch",
+      resourceId: entityId,
+      summary: `Posted ${result.postedCount} bank vouchers (${result.paymentCount} payments ₹${result.totalPaymentAmount}, ${result.receiptCount} receipts ₹${result.totalReceiptAmount}) from ${sourceFormat}`,
+      after: {
+        postedCount: result.postedCount,
+        paymentCount: result.paymentCount,
+        receiptCount: result.receiptCount,
+        totalPaymentAmount: result.totalPaymentAmount,
+        totalReceiptAmount: result.totalReceiptAmount,
+        createdLedgersCount: result.createdLedgersCount,
+      },
+    });
+
     // Train persistent self-learning bank_statement_ml model from 100% user-confirmed entries
     const modelLearned = await trainBankModelFromConfirmedEntries({
       tenantId,

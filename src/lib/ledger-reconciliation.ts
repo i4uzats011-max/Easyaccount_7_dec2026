@@ -99,8 +99,11 @@ export function reconcileStatementAgainstBooks(params: {
   const items: ReconMatchItem[] = [];
 
   for (const ext of params.externalRows) {
-    const extAmt = round2(ext.debit > 0 ? ext.debit : ext.credit);
-    const extSide: "Dr" | "Cr" = ext.debit > 0 ? "Dr" : "Cr";
+    const extDr = Number.isFinite(Number(ext.debit)) ? Math.abs(Number(ext.debit)) : 0;
+    const extCr = Number.isFinite(Number(ext.credit)) ? Math.abs(Number(ext.credit)) : 0;
+    const extAmt = round2(extDr > 0 ? extDr : extCr);
+    if (extAmt <= 0) continue;
+    const extSide: "Dr" | "Cr" = extDr > 0 ? "Dr" : "Cr";
     const eMs = dateMs(ext.date);
 
     let bestIdx = -1;

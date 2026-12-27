@@ -114,19 +114,21 @@ export async function POST(request: Request) {
 
   if (d.action === "map_ledger") {
     const eid = d.entityId ?? null;
-    await db.execute(sql`
-      DELETE FROM bs_ledger_mappings
-      WHERE tenant_id = ${d.tenantId}::uuid
-        AND fy_label = ${d.fyLabel}
-        AND account_id = ${d.accountId}::uuid
-        AND (entity_id IS NOT DISTINCT FROM ${eid}::uuid)
-    `);
-    if (d.headingId || d.statementSide || d.noteRemark.trim()) {
-      await db.execute(sql`
-        INSERT INTO bs_ledger_mappings (tenant_id, entity_id, fy_label, account_id, heading_id, statement_side, note_remark, updated_at)
-        VALUES (${d.tenantId}::uuid, ${eid}::uuid, ${d.fyLabel}, ${d.accountId}::uuid, ${d.headingId ?? null}::uuid, ${d.statementSide}, ${d.noteRemark}, now())
+    await db.transaction(async (tx) => {
+      await tx.execute(sql`
+        DELETE FROM bs_ledger_mappings
+        WHERE tenant_id = ${d.tenantId}::uuid
+          AND fy_label = ${d.fyLabel}
+          AND account_id = ${d.accountId}::uuid
+          AND (entity_id IS NOT DISTINCT FROM ${eid}::uuid)
       `);
-    }
+      if (d.headingId || d.statementSide || d.noteRemark.trim()) {
+        await tx.execute(sql`
+          INSERT INTO bs_ledger_mappings (tenant_id, entity_id, fy_label, account_id, heading_id, statement_side, note_remark, updated_at)
+          VALUES (${d.tenantId}::uuid, ${eid}::uuid, ${d.fyLabel}, ${d.accountId}::uuid, ${d.headingId ?? null}::uuid, ${d.statementSide}, ${d.noteRemark}, now())
+        `);
+      }
+    });
     return NextResponse.json({ ok: true });
   }
 
@@ -144,47 +146,50 @@ export async function POST(request: Request) {
 
   if (d.action === "clone_from_prev_fy") {
     const eid = d.entityId ?? null;
-    const srcHeads = await db.execute(sql`
-      SELECT id, section_type, note_no, heading_name, display_order
-      FROM bs_presentation_headings
-      WHERE tenant_id = ${d.tenantId}::uuid
-        AND fy_label = ${d.sourceFy}
-        AND (entity_id IS NOT DISTINCT FROM ${eid}::uuid)
-    `);
-    const idMap = new Map<string, string>();
-    for (const h of (srcHeads.rows ?? []) as Array<Record<string, unknown>>) {
-      const ins = await db.execute(sql`
-        INSERT INTO bs_presentation_headings (tenant_id, entity_id, fy_label, section_type, note_no, heading_name, display_order)
-        VALUES (${d.tenantId}::uuid, ${eid}::uuid, ${d.targetFy}, ${String(h.section_type)}, ${Number(h.note_no)}, ${String(h.heading_name)}, ${Number(h.display_order)})
-        RETURNING id
-      `);
-      const newId = (ins.rows?.[0] as Record<string, unknown> | undefined)?.id;
-      if (newId) idMap.set(String(h.id), String(newId));
-    }
-    const srcMaps = await db.execute(sql`
-      SELECT account_id, heading_id, statement_side, note_remark
-      FROM bs_ledger_mappings
-      WHERE tenant_id = ${d.tenantId}::uuid
-        AND fy_label = ${d.sourceFy}
-        AND (entity_id IS NOT DISTINCT FROM ${eid}::uuid)
-    `);
-    let clonedMappings = 0;
-    for (const m of (srcMaps.rows ?? []) as Array<Record<string, unknown>>) {
-      const newHid = m.heading_id ? idMap.get(String(m.heading_id)) ?? null : null;
-      await db.execute(sql`
-        DELETE FROM bs_ledger_mappings
+    const { clonedHeadings, clonedMappings } = await db.transaction(async (tx) => {
+      const srcHeads = await tx.execute(sql`
+        SELECT id, section_type, note_no, heading_name, display_order
+        FROM bs_presentation_headings
         WHERE tenant_id = ${d.tenantId}::uuid
-          AND fy_label = ${d.targetFy}
-          AND account_id = ${String(m.account_id)}::uuid
+          AND fy_label = ${d.sourceFy}
           AND (entity_id IS NOT DISTINCT FROM ${eid}::uuid)
       `);
-      await db.execute(sql`
-        INSERT INTO bs_ledger_mappings (tenant_id, entity_id, fy_label, account_id, heading_id, statement_side, note_remark, updated_at)
-        VALUES (${d.tenantId}::uuid, ${eid}::uuid, ${d.targetFy}, ${String(m.account_id)}::uuid, ${newHid}::uuid, ${String(m.statement_side || "")}, ${String(m.note_remark || "")}, now())
+      const idMap = new Map<string, string>();
+      for (const h of (srcHeads.rows ?? []) as Array<Record<string, unknown>>) {
+        const ins = await tx.execute(sql`
+          INSERT INTO bs_presentation_headings (tenant_id, entity_id, fy_label, section_type, note_no, heading_name, display_order)
+          VALUES (${d.tenantId}::uuid, ${eid}::uuid, ${d.targetFy}, ${String(h.section_type)}, ${Number(h.note_no)}, ${String(h.heading_name)}, ${Number(h.display_order)})
+          RETURNING id
+        `);
+        const newId = (ins.rows?.[0] as Record<string, unknown> | undefined)?.id;
+        if (newId) idMap.set(String(h.id), String(newId));
+      }
+      const srcMaps = await tx.execute(sql`
+        SELECT account_id, heading_id, statement_side, note_remark
+        FROM bs_ledger_mappings
+        WHERE tenant_id = ${d.tenantId}::uuid
+          AND fy_label = ${d.sourceFy}
+          AND (entity_id IS NOT DISTINCT FROM ${eid}::uuid)
       `);
-      clonedMappings += 1;
-    }
-    return NextResponse.json({ ok: true, clonedHeadings: idMap.size, clonedMappings });
+      let count = 0;
+      for (const m of (srcMaps.rows ?? []) as Array<Record<string, unknown>>) {
+        const newHid = m.heading_id ? idMap.get(String(m.heading_id)) ?? null : null;
+        await tx.execute(sql`
+          DELETE FROM bs_ledger_mappings
+          WHERE tenant_id = ${d.tenantId}::uuid
+            AND fy_label = ${d.targetFy}
+            AND account_id = ${String(m.account_id)}::uuid
+            AND (entity_id IS NOT DISTINCT FROM ${eid}::uuid)
+        `);
+        await tx.execute(sql`
+          INSERT INTO bs_ledger_mappings (tenant_id, entity_id, fy_label, account_id, heading_id, statement_side, note_remark, updated_at)
+          VALUES (${d.tenantId}::uuid, ${eid}::uuid, ${d.targetFy}, ${String(m.account_id)}::uuid, ${newHid}::uuid, ${String(m.statement_side || "")}, ${String(m.note_remark || "")}, now())
+        `);
+        count += 1;
+      }
+      return { clonedHeadings: idMap.size, clonedMappings: count };
+    });
+    return NextResponse.json({ ok: true, clonedHeadings, clonedMappings });
   }
 
   return NextResponse.json({ error: "Unsupported action" }, { status: 400 });

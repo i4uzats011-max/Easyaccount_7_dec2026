@@ -125,7 +125,7 @@ export function predictJournalFromAttachment(
       if (normParty === pParty) {
         score += 55;
         reasons.push(`Exact party match "${p.partyName}"`);
-      } else if (normParty.includes(pParty) || pParty.includes(normParty)) {
+      } else if (normParty.length >= 3 && pParty.length >= 3 && (normParty.includes(pParty) || pParty.includes(normParty))) {
         score += 36;
         reasons.push(`Similar party "${p.partyName}"`);
       }

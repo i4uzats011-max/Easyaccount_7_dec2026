@@ -1,5 +1,5 @@
 import { NextResponse, connection } from "next/server";
-import { and, eq, ne, sql } from "drizzle-orm";
+import { and, eq, sql } from "drizzle-orm";
 import { z } from "zod";
 import { chartOfAccounts, db, entities, journalLines, vouchers } from "@/db";
 import { ensureTenantAccess } from "@/lib/accounting";
@@ -40,7 +40,7 @@ async function loadBookRows(params: {
     const conds = [
       eq(journalLines.tenant_id, params.tenantId),
       eq(journalLines.account_id, params.accountId),
-      ne(vouchers.status, "CANCELLED"),
+      eq(vouchers.status, "POSTED"),
     ];
     if (params.entityId) conds.push(eq(journalLines.entity_id, params.entityId));
     const rows = await db
@@ -76,7 +76,7 @@ async function loadBookRows(params: {
 
   const vConds = [
     eq(vouchers.tenant_id, params.tenantId),
-    ne(vouchers.status, "CANCELLED"),
+    eq(vouchers.status, "POSTED"),
     sql`lower(trim(${vouchers.party_name})) LIKE ${`%${nameLower}%`}`,
   ];
   if (params.entityId) vConds.push(eq(vouchers.entity_id, params.entityId));

@@ -20,6 +20,7 @@ import {
   xmlImportJobs,
 } from "@/db";
 import { ensureErpSchemaReady, ensureTenantAccess } from "@/lib/accounting";
+import { appendTamperEvidentAuditLog } from "@/lib/audit-edit-log";
 import { requireSessionUser } from "@/lib/auth/server";
 import {
   detectEntityConstitutionFromPan,
@@ -242,10 +243,15 @@ async function executeXmlImportPipeline(params: {
       throw new Error("Target company not found");
     }
     if (entityRole) {
-      const validParentId =
-        parentEntityIdRaw && parentEntityIdRaw !== "__NONE__" && parentEntityIdRaw !== effectiveEntityId
-          ? parentEntityIdRaw
-          : null;
+      let validParentId: string | null = null;
+      if (parentEntityIdRaw && parentEntityIdRaw !== "__NONE__" && parentEntityIdRaw !== effectiveEntityId) {
+        const [pRow] = await db
+          .select({ id: entities.id })
+          .from(entities)
+          .where(and(eq(entities.tenant_id, tenantId), eq(entities.id, parentEntityIdRaw)))
+          .limit(1);
+        validParentId = pRow?.id ?? null;
+      }
       await db
         .update(entities)
         .set({
@@ -447,6 +453,23 @@ async function executeXmlImportPipeline(params: {
     completed_at: new Date(),
   });
 
+  await appendTamperEvidentAuditLog({
+    tenantId,
+    actorUserId: createdBy,
+    actorEmail: createdBy,
+    action: "TALLY_XML_IMPORT_COMPLETED",
+    resourceType: "xml_import",
+    resourceId: effectiveEntityId,
+    summary: `Imported "${originalFileName}" (${summary.vouchersTotalCount} vouchers, ${summary.ledgersCount} ledgers, ${summary.stockItemsCount} stock items, imbalanced: ${summary.imbalancedVouchersCount})`,
+    after: {
+      fileName: originalFileName,
+      vouchersTotalCount: summary.vouchersTotalCount,
+      ledgersCount: summary.ledgersCount,
+      stockItemsCount: summary.stockItemsCount,
+      imbalancedVouchersCount: summary.imbalancedVouchersCount,
+    },
+  });
+
   return { effectiveEntityId, createdEntity, summary };
 }
 
@@ -591,8 +614,21 @@ export async function POST(request: Request) {
   }
 
   const access = await ensureTenantAccess(tenantId, user.id, user.email);
-  if (!access || (mode === "import" && !access.permissions.canCreate)) {
-    return NextResponse.json({ error: "Permission denied" }, { status: 403 });
+  if (!access || (mode === "import" && !access.permissions.canPost)) {
+    return NextResponse.json(
+      { error: "RBAC: Bulk XML import posts vouchers directly and requires posting permission (Owner/Admin/Manager)." },
+      { status: 403 }
+    );
+  }
+  if (!autoCreateEntity && rawEntityId && rawEntityId !== "__AUTO_CREATE__") {
+    const [targetCheck] = await db
+      .select({ id: entities.id })
+      .from(entities)
+      .where(and(eq(entities.tenant_id, tenantId), eq(entities.id, rawEntityId)))
+      .limit(1);
+    if (!targetCheck) {
+      return NextResponse.json({ error: "Target company not found in this tenant." }, { status: 404 });
+    }
   }
 
   await ensureErpSchemaReady();
