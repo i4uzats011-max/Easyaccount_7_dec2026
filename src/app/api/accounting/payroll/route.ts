@@ -99,7 +99,7 @@ const runPayrollSchema = z.object({
   tenantId: z.string().uuid(),
   entityId: z.string().uuid(),
   monthKey: z.string().regex(/^\d{4}-\d{2}$/),
-  postingDate: z.string().optional(),
+  postingDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional(),
   postVoucher: z.boolean().optional().default(true),
   overrides: z
     .array(
@@ -343,7 +343,9 @@ export async function POST(request: Request) {
 
     if (body?.action === "DELETE_EMPLOYEE") {
       const employeeId = String(body.employeeId || "");
-      if (!employeeId) return NextResponse.json({ error: "employeeId required" }, { status: 400 });
+      if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(employeeId)) {
+        return NextResponse.json({ error: "Valid UUID employeeId required" }, { status: 400 });
+      }
       await db
         .delete(employees)
         .where(and(eq(employees.id, employeeId), eq(employees.tenant_id, tenantId), eq(employees.entity_id, entityId)));
@@ -408,16 +410,30 @@ export async function POST(request: Request) {
         return NextResponse.json({ error: "Invalid attendance payload", issues: parsed.error.issues }, { status: 400 });
       }
       const d = parsed.data;
-      const existing = await db
-        .select()
-        .from(attendanceLogs)
-        .where(
-          and(
-            eq(attendanceLogs.tenant_id, d.tenantId),
-            eq(attendanceLogs.entity_id, d.entityId),
-            eq(attendanceLogs.month_key, d.monthKey)
-          )
+      const [validEmps, existing] = await Promise.all([
+        db
+          .select({ id: employees.id })
+          .from(employees)
+          .where(and(eq(employees.tenant_id, d.tenantId), eq(employees.entity_id, d.entityId))),
+        db
+          .select()
+          .from(attendanceLogs)
+          .where(
+            and(
+              eq(attendanceLogs.tenant_id, d.tenantId),
+              eq(attendanceLogs.entity_id, d.entityId),
+              eq(attendanceLogs.month_key, d.monthKey)
+            )
+          ),
+      ]);
+      const validEmpIds = new Set(validEmps.map((e) => e.id));
+      const invalidEmp = d.entries.find((e) => !validEmpIds.has(e.employeeId));
+      if (invalidEmp) {
+        return NextResponse.json(
+          { error: `Employee ${invalidEmp.employeeId} does not belong to this company/entity.` },
+          { status: 400 }
         );
+      }
       const byKey = new Map<string, string>();
       for (const row of existing) {
         byKey.set(`${row.employee_id}::${row.attendance_date}`, row.id);

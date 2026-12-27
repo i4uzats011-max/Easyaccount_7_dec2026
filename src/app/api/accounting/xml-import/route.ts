@@ -39,6 +39,8 @@ const ALLOWED_ROLES = new Set([
   "BRANCH",
 ]);
 
+const UUID_RX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
 function getServerXmlDir(): string {
   return process.env.XML_STORAGE_DIR?.trim() || path.join(/*turbopackIgnore: true*/ process.cwd(), "xml");
 }
@@ -552,6 +554,7 @@ export async function GET(request: Request) {
   await ensureErpSchemaReady();
 
   if (jobId) {
+    if (!UUID_RX.test(jobId)) return NextResponse.json({ error: "Invalid jobId UUID" }, { status: 400 });
     const [job] = await db
       .select()
       .from(xmlImportJobs)
@@ -630,6 +633,9 @@ export async function POST(request: Request) {
     }
   }
   if (!autoCreateEntity && rawEntityId && rawEntityId !== "__AUTO_CREATE__") {
+    if (!UUID_RX.test(rawEntityId)) {
+      return NextResponse.json({ error: "Valid UUID entityId required." }, { status: 400 });
+    }
     const [targetCheck] = await db
       .select({ id: entities.id })
       .from(entities)
