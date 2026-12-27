@@ -38,6 +38,8 @@ import { parseEntityFeatures } from "@/lib/features";
 import { appendTamperEvidentAuditLog } from "@/lib/audit-edit-log";
 import { predictNextInvoiceSeriesNumber } from "@/lib/invoice-series-agent";
 
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
 const journalLineSchema = z.object({
   accountId: z.string().uuid(),
   costCenterId: z.string().uuid().nullable().optional(),
@@ -312,6 +314,9 @@ export async function GET(request: Request) {
 
   // Single-voucher full inspection (drilldown)
   if (voucherId) {
+    if (!UUID_RE.test(voucherId)) {
+      return NextResponse.json({ error: "Valid voucherId UUID required" }, { status: 400 });
+    }
     const [voucher] = await db
       .select()
       .from(vouchers)
@@ -362,7 +367,8 @@ export async function GET(request: Request) {
   const historyKind = (url.searchParams.get("historyKind") || "").trim().toUpperCase();
   if (historyKind === "ITEM" || historyKind === "PARTY" || historyKind === "LEDGER") {
     const hName = (url.searchParams.get("historyName") || "").trim();
-    const hAccountId = (url.searchParams.get("historyAccountId") || "").trim();
+    const rawHAccountId = (url.searchParams.get("historyAccountId") || "").trim();
+    const hAccountId = UUID_RE.test(rawHAccountId) ? rawHAccountId : "";
     if (historyKind === "ITEM" && hName) {
       const cleanLower = hName.toLowerCase();
       const baseCond = [
@@ -545,6 +551,9 @@ export async function GET(request: Request) {
     }
 
     if (historyKind === "LEDGER" && hAccountId) {
+      if (!UUID_RE.test(hAccountId)) {
+        return NextResponse.json({ error: "Valid historyAccountId UUID required" }, { status: 400 });
+      }
       const jCond = [
         eq(journalLines.tenant_id, tenantId),
         eq(journalLines.account_id, hAccountId),
@@ -1925,8 +1934,8 @@ export async function PATCH(request: Request) {
     inventoryLines?: Array<z.infer<typeof voucherInventoryLineSchema>>;
   } | null;
 
-  if (!body?.tenantId || !body?.voucherId) {
-    return NextResponse.json({ error: "tenantId and voucherId required" }, { status: 400 });
+  if (!body?.tenantId || !UUID_RE.test(body.tenantId) || !body?.voucherId || !UUID_RE.test(body.voucherId)) {
+    return NextResponse.json({ error: "Valid tenantId and voucherId UUIDs required" }, { status: 400 });
   }
 
   const access = await ensureTenantAccess(body.tenantId, user.id, user.email);
@@ -2763,8 +2772,8 @@ export async function DELETE(request: Request) {
   const url = new URL(request.url);
   const tenantId = url.searchParams.get("tenantId");
   const voucherId = url.searchParams.get("voucherId");
-  if (!tenantId || !voucherId) {
-    return NextResponse.json({ error: "tenantId and voucherId required" }, { status: 400 });
+  if (!tenantId || !UUID_RE.test(tenantId) || !voucherId || !UUID_RE.test(voucherId)) {
+    return NextResponse.json({ error: "Valid tenantId and voucherId UUIDs required" }, { status: 400 });
   }
 
   const access = await ensureTenantAccess(tenantId, user.id, user.email);
@@ -2817,9 +2826,15 @@ export async function DELETE(request: Request) {
     }
   }
 
-  await db.transaction(async (tx) => {
+  const deletedAtomic = await db.transaction(async (tx) => {
+    const locked = await tx.execute(
+      sql`SELECT id, status FROM vouchers WHERE id = ${voucherId}::uuid AND tenant_id = ${tenantId}::uuid FOR UPDATE`
+    );
+    const lockedRow = locked.rows?.[0] as { id: string; status: string } | undefined;
+    if (!lockedRow) return false;
+
     // Reverse stock quantity impact for POSTED inventory movements before deleting
-    if (existingV.status === "POSTED") {
+    if (lockedRow.status === "POSTED") {
       const prevMovs = await tx
         .select({
           item_id: inventoryMovements.item_id,
@@ -2909,10 +2924,16 @@ export async function DELETE(request: Request) {
       }
     }
 
-    await tx
+    const [del] = await tx
       .delete(vouchers)
-      .where(and(eq(vouchers.id, voucherId), eq(vouchers.tenant_id, tenantId)));
+      .where(and(eq(vouchers.id, voucherId), eq(vouchers.tenant_id, tenantId)))
+      .returning({ id: vouchers.id });
+    return Boolean(del);
   });
+
+  if (!deletedAtomic) {
+    return NextResponse.json({ error: "Voucher already deleted concurrently." }, { status: 404 });
+  }
 
   await appendTamperEvidentAuditLog({
     tenantId,

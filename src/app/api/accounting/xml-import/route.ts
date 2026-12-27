@@ -632,6 +632,14 @@ export async function POST(request: Request) {
       return NextResponse.json({ error: "Branch-restricted user can only import XML into their assigned company." }, { status: 403 });
     }
   }
+  if (
+    parentEntityIdRaw &&
+    parentEntityIdRaw !== "__NONE__" &&
+    parentEntityIdRaw !== "__AUTO_CREATE__" &&
+    !UUID_RX.test(parentEntityIdRaw)
+  ) {
+    return NextResponse.json({ error: "Valid UUID parentEntityId required." }, { status: 400 });
+  }
   if (!autoCreateEntity && rawEntityId && rawEntityId !== "__AUTO_CREATE__") {
     if (!UUID_RX.test(rawEntityId)) {
       return NextResponse.json({ error: "Valid UUID entityId required." }, { status: 400 });

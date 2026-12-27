@@ -117,7 +117,8 @@ export async function GET(request: Request) {
   const url = new URL(request.url);
   const tenantId = url.searchParams.get("tenantId");
   const mode = url.searchParams.get("mode") || "trial_balance";
-  if (!tenantId) return NextResponse.json({ error: "tenantId required" }, { status: 400 });
+  const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+  if (!tenantId || !UUID_RE.test(tenantId)) return NextResponse.json({ error: "Valid tenantId UUID required" }, { status: 400 });
 
   const access = await ensureTenantAccess(tenantId, user.id, user.email);
   if (!access) return NextResponse.json({ error: "Forbidden" }, { status: 403 });
@@ -125,7 +126,7 @@ export async function GET(request: Request) {
   const entityIdsParam = url.searchParams.get("entityIds") || url.searchParams.get("entityId") || "";
   const rawEntityIds =
     entityIdsParam && entityIdsParam !== "ALL"
-      ? entityIdsParam.split(",").map((s) => s.trim()).filter(Boolean)
+      ? entityIdsParam.split(",").map((s) => s.trim()).filter((s) => s && s !== "ALL" && UUID_RE.test(s))
       : null;
   const branchEntityId = access.permissions.entityId;
   if (branchEntityId && rawEntityIds && rawEntityIds.some((id) => id !== branchEntityId)) {
