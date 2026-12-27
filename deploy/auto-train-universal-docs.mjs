@@ -100,6 +100,7 @@ const escapedPayload = payload.replace(/'/g, "''");
 const sql = `
 DO $$
 BEGIN
+  PERFORM pg_advisory_xact_lock(hashtext('universal_document_ml'));
   IF EXISTS (SELECT 1 FROM ml_model_registry WHERE model_key = 'universal_document_ml') THEN
     UPDATE ml_model_registry
     SET parameters_json = '${escapedPayload}',

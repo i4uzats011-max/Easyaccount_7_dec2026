@@ -13471,7 +13471,6 @@ export function SalesInvoiceStudio({
                     <option value="18">18%</option>
                     <option value="28">28%</option>
                     <option value="40">40%</option>
-                    <option value="40">40%</option>
                   </select>
                 </div>
                 <div>
@@ -14856,7 +14855,7 @@ export function SalesInvoiceStudio({
                           <option value="12">12% GST</option>
                           <option value="18">18% GST</option>
                           <option value="28">28% GST</option>
-                                  <option value="40">40% GST (GST 2.0)</option>
+                          <option value="40">40% GST (GST 2.0)</option>
                         </select>
                       </div>
                     </div>
@@ -18371,7 +18370,7 @@ export function SalesInvoiceStudio({
                               <option value="12">12%</option>
                               <option value="18">18%</option>
                               <option value="28">28%</option>
-                    <option value="40">40%</option>
+                              <option value="40">40%</option>
                             </select>
                           </div>
                         </div>

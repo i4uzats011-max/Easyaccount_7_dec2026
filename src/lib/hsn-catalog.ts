@@ -225,8 +225,8 @@ export const HSN_CORPUS: HsnCatalogEntry[] = [
   },
   {
     hsn: "996311",
-    description: "Hotel Accommodation, Lodging & Guest House Services (SAC)",
-    gstRate: 12,
+    description: "Hotel Accommodation, Lodging & Guest House Services (SAC — GST 2.0: 5% w/o ITC <=₹7,500/day; 18% >₹7,500)",
+    gstRate: 5,
     type: "SERVICES",
     keywords: ["hotel", "lodging", "stay", "accommodation", "room tariff", "guest house"],
   },
@@ -253,10 +253,24 @@ export const HSN_CORPUS: HsnCatalogEntry[] = [
   },
   {
     hsn: "996511",
-    description: "Road Freight Transport & Goods Transport Agency (GTA) Services (SAC)",
+    description: "Road Freight Transport & Goods Transport Agency (GTA) Services (SAC — GST 2.0: 5% w/o ITC or 18% w/ ITC)",
     gstRate: 5,
     type: "SERVICES",
     keywords: ["freight", "transport", "logistics", "trucking", "courier", "shipping", "delivery", "gta"],
+  },
+  {
+    hsn: "2202",
+    description: "Aerated, Carbonated, Sweetened & Caffeinated Beverages / Energy Drinks (GST 2.0: 40%)",
+    gstRate: 40,
+    type: "GOODS",
+    keywords: ["aerated", "carbonated", "soda", "cola", "energy drink", "caffeinated", "soft drink", "beverage"],
+  },
+  {
+    hsn: "7113",
+    description: "Gold, Silver & Precious Metal Jewellery Articles (GST 2.0 Special Rate: 3%)",
+    gstRate: 3,
+    type: "GOODS",
+    keywords: ["gold", "jewellery", "jewelry", "silver", "bullion", "ornament", "bangle", "ring", "necklace"],
   },
   {
     hsn: "997212",
@@ -408,12 +422,14 @@ export function resolveMlHsCode(input: {
 }
 
 const HSN_CHAPTER_DESCRIPTIONS: Record<string, { description: string; gstRate: number; type: "GOODS" | "SERVICES" }> = {
+  "22": { description: "Beverages, Spirits & Aerated/Caffeinated Drinks (GST 2.0: 40% demerit)", gstRate: 40, type: "GOODS" },
   "30": { description: "Pharmaceutical Products & Medicaments (GST 2.0: 5%/Nil)", gstRate: 5, type: "GOODS" },
   "39": { description: "Plastics & Articles Thereof (Household, Vases, Containers)", gstRate: 18, type: "GOODS" },
   "44": { description: "Wood & Articles of Wood; Wood Charcoal", gstRate: 18, type: "GOODS" },
   "48": { description: "Paper & Paperboard; Articles of Paper Pulp (Notebooks Nil; Boxes 5%/18%)", gstRate: 5, type: "GOODS" },
   "52": { description: "Cotton, Cotton Yarn & Woven Fabrics", gstRate: 5, type: "GOODS" },
   "68": { description: "Articles of Stone, Plaster, Cement, Mica & Decorative Stone", gstRate: 18, type: "GOODS" },
+  "71": { description: "Natural/Cultured Pearls, Precious Stones, Gold & Silver Jewellery (GST 2.0: 3%)", gstRate: 3, type: "GOODS" },
   "72": { description: "Iron & Steel Primary Forms, Coils & Rods", gstRate: 18, type: "GOODS" },
   "73": { description: "Articles of Iron or Steel (Pipes, Fasteners, Fabrication)", gstRate: 18, type: "GOODS" },
   "83": { description: "Miscellaneous Articles of Base Metal (Locks, Door Fittings, Hardware)", gstRate: 18, type: "GOODS" },
