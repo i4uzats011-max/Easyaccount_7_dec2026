@@ -680,7 +680,24 @@ export function DisplayMoreReportsPanel({
               <ChevronRight className="h-3 w-3" />
               <span className="text-[#4c3cce] font-bold">{activeEntry.label}</span>
             </div>
-            <div className="flex flex-wrap items-center gap-1.5">
+            <div className="flex flex-wrap items-center gap-1.5 print:hidden">
+            <button
+              type="button"
+              onClick={() => {
+                if (typeof window === "undefined") return;
+                const prev = document.title;
+                const coName =
+                  (entityScopeIds.length === 1 ? entities.find((e) => e.id === entityScopeIds[0])?.name : "") ||
+                  "All Consolidated Companies";
+                document.title = `${coName} - ${activeEntry.label} (${fromDate} to ${toDate})`;
+                window.print();
+                setTimeout(() => { document.title = prev; }, 400);
+              }}
+              className="inline-flex items-center gap-1 rounded-lg border border-emerald-300 bg-emerald-50 hover:bg-emerald-100 px-2.5 py-1.5 text-[11px] font-semibold text-emerald-800"
+              title="Download / Print PDF with Company Header"
+            >
+              PDF
+            </button>
               {(activeEntry.id === "trial_balance" || activeEntry.id === "account_books") && (
                 <>
                   <button
@@ -839,6 +856,19 @@ export function DisplayMoreReportsPanel({
             )}
           </div>
 
+          {/* Print-Only Company Header */}
+          <div className="hidden print:block border-b-2 border-slate-900 pb-2 mb-3">
+            <div className="text-base font-extrabold text-slate-900">
+              {(entityScopeIds.length === 1 ? entities.find((e) => e.id === entityScopeIds[0])?.name : "") || "All Consolidated Companies"} — {activeEntry.label}
+            </div>
+            <div className="text-[11px] text-slate-700">
+              Period: {fromDate} → {toDate}
+              {entityScopeIds.length === 1 && entities.find((e) => e.id === entityScopeIds[0])?.gstin
+                ? ` • GSTIN: ${entities.find((e) => e.id === entityScopeIds[0])?.gstin}`
+                : ""}
+              {" "}• Printed: {new Date().toLocaleString("en-IN")}
+            </div>
+          </div>
           {!isInventoryOrAudit && !isStatutory && (
             <AccountingReportsRenderer
               subReport={effectiveSubView}

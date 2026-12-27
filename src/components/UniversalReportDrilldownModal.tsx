@@ -356,11 +356,27 @@ export function UniversalReportDrilldownModal({
     URL.revokeObjectURL(a.href);
   };
 
+  const printReportPdf = () => {
+    if (typeof window === "undefined") return;
+    const prevTitle = document.title;
+    const periodTxt = currentFrame.monthLabel || `${overrideFrom || currentFrame.target.fromDate || ""} to ${overrideTo || currentFrame.target.toDate || ""}`;
+    document.title = `${currentFrame.target.sourceReport} - ${currentFrame.target.title} (${periodTxt})`;
+    window.print();
+    setTimeout(() => { document.title = prevTitle; }, 400);
+  };
+
   return (
-    <div className="fixed inset-0 z-50 flex flex-col bg-[#fafbfe] text-xs overflow-hidden">
-      <div className="w-full h-full flex flex-col overflow-hidden">
+    <div className="fixed inset-0 z-50 flex flex-col bg-[#fafbfe] text-xs overflow-hidden print:static print:inset-auto print:overflow-visible print:bg-white">
+      <div className="w-full h-full flex flex-col overflow-hidden print:h-auto print:overflow-visible">
+        {/* Print-Only Company Header */}
+        <div className="hidden print:block border-b-2 border-slate-900 pb-2 mb-3 px-4 pt-2">
+          <div className="text-base font-extrabold text-slate-900">{currentFrame.target.sourceReport} — {currentFrame.target.title}</div>
+          <div className="text-[11px] text-slate-700">
+            Period: {currentFrame.monthLabel || `${overrideFrom || currentFrame.target.fromDate || "All"} → ${overrideTo || currentFrame.target.toDate || "All"}`} • Generated: {new Date().toLocaleString("en-IN")} • Live PostgreSQL Double-Entry Books
+          </div>
+        </div>
         {/* Full-Page Next-Stage Header + Breadcrumbs */}
-        <div className="bg-[#1c1f2e] text-white px-4 sm:px-6 py-3 flex flex-wrap items-center justify-between gap-2 shrink-0 border-b border-indigo-900">
+        <div className="bg-[#1c1f2e] text-white px-4 sm:px-6 py-3 flex flex-wrap items-center justify-between gap-2 shrink-0 border-b border-indigo-900 print:hidden">
           <div className="min-w-0">
             <div className="flex flex-wrap items-center gap-1 text-[10px] text-indigo-200 font-semibold">
               <Layers className="h-3.5 w-3.5 text-indigo-300" />
@@ -399,6 +415,9 @@ export function UniversalReportDrilldownModal({
             </button>
             <button type="button" onClick={exportCsv} className="inline-flex items-center gap-1 rounded-lg bg-white/10 hover:bg-white/20 px-2.5 py-1.5 font-semibold">
               <Download className="h-3.5 w-3.5" /> CSV
+            </button>
+            <button type="button" onClick={printReportPdf} className="inline-flex items-center gap-1 rounded-lg bg-emerald-500/80 hover:bg-emerald-500 px-2.5 py-1.5 font-semibold text-white">
+              <Download className="h-3.5 w-3.5" /> PDF
             </button>
             <button type="button" onClick={() => void fetchFrame()} className="rounded-lg bg-white/10 hover:bg-white/20 p-1.5" title="Refresh">
               <RefreshCw className={`h-3.5 w-3.5 ${loading ? "animate-spin" : ""}`} />

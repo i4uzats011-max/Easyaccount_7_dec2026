@@ -102,12 +102,6 @@ async function AuthenticatedWorkspace({
                 TDS Working (CSI &amp; FVU)
               </Link>
               <Link
-                href="/rama1"
-                className="inline-flex items-center gap-2 rounded-lg border border-emerald-400/50 bg-gradient-to-r from-emerald-500/20 to-indigo-500/20 px-4 py-2.5 text-sm font-semibold text-emerald-200 hover:brightness-110"
-              >
-                <Sparkles className="h-4 w-4" /> Employee AI Chat (Gemma 4 &amp; Llama 3)
-              </Link>
-              <Link
                 href="/developer"
                 className="inline-flex items-center gap-2 rounded-lg border border-slate-700 bg-slate-800/80 px-4 py-2.5 text-sm font-semibold text-slate-300 hover:bg-slate-700"
                 title="Open PostgreSQL Developer Login"

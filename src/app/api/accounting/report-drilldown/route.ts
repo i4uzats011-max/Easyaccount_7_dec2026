@@ -219,19 +219,46 @@ export async function GET(request: Request) {
   const vById = new Map(matchedVouchers.map((v) => [v.id, v]));
   const voucherIds = matchedVouchers.map((v) => v.id);
 
-  // Pull journal lines for matching vouchers (cap cleanly for fast interactive response)
-  const jLines =
-    voucherIds.length > 0
-      ? await db
-          .select()
-          .from(journalLines)
-          .where(
-            and(
-              eq(journalLines.tenant_id, tenantId),
-              inArray(journalLines.voucher_id, voucherIds.slice(0, 5000))
-            )
+  // Pull journal lines cleanly WITHOUT 5000-voucher truncation when drilling specific account(s)/group(s)!
+  let jLines: Array<typeof journalLines.$inferSelect> = [];
+  if (targetAccountIds && targetAccountIds.length > 0) {
+    const targetLines = await db
+      .select()
+      .from(journalLines)
+      .where(
+        and(
+          eq(journalLines.tenant_id, tenantId),
+          inArray(journalLines.account_id, targetAccountIds)
+        )
+      );
+    const hitVoucherIds = Array.from(
+      new Set(targetLines.map((l) => l.voucher_id).filter((id) => vById.has(id)))
+    );
+    if (month && /^\d{4}-\d{2}$/.test(month) && hitVoucherIds.length > 0) {
+      // In Month Vouchers level, fetch ALL Dr/Cr legs for the matched vouchers so full journal effect displays!
+      jLines = await db
+        .select()
+        .from(journalLines)
+        .where(
+          and(
+            eq(journalLines.tenant_id, tenantId),
+            inArray(journalLines.voucher_id, hitVoucherIds.slice(0, 5000))
           )
-      : [];
+        );
+    } else {
+      jLines = targetLines.filter((l) => vById.has(l.voucher_id));
+    }
+  } else if (voucherIds.length > 0) {
+    jLines = await db
+      .select()
+      .from(journalLines)
+      .where(
+        and(
+          eq(journalLines.tenant_id, tenantId),
+          inArray(journalLines.voucher_id, voucherIds.slice(0, 5000))
+        )
+      );
+  }
 
   // Group ALL journal lines by voucher so users can inspect the exact Dr/Cr effect on every voucher
   const allLegsByVoucher = new Map<
