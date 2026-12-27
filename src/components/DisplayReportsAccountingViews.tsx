@@ -229,7 +229,10 @@ export function AccountingReportsRenderer({
   const [selectedMonthFlow, setSelectedMonthFlow] = useState<number | null>(null);
   const [selectedStatAccountKey, setSelectedStatAccountKey] = useState<string | null>(null);
   const [expandedVchIds, setExpandedVchIds] = useState<Set<string>>(new Set());
-  const [tbViewMode, setTbViewMode] = useState<"TREE" | "FLAT">("TREE");
+  const [tbViewMode, setTbViewMode] = useState<"TREE" | "FLAT" | "LEDGER_DETAIL">("LEDGER_DETAIL");
+  const [tbShowOpening, setTbShowOpening] = useState(true);
+  const [tbShowTxns, setTbShowTxns] = useState(true);
+  const [tbShowClosing, setTbShowClosing] = useState(true);
   const [expandedTbGroups, setExpandedTbGroups] = useState<Set<string>>(
     () =>
       new Set([
@@ -446,29 +449,60 @@ export function AccountingReportsRenderer({
 
     return (
       <div className="space-y-3">
-        {!ledgerWise && groupTree.length > 0 && (
-          <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+        <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+          <div className="flex flex-wrap items-center gap-2">
             <div className="inline-flex rounded-lg border border-slate-300 bg-slate-100 p-0.5 font-semibold">
               <button
                 type="button"
-                onClick={() => setTbViewMode("TREE")}
+                onClick={() => setTbViewMode("LEDGER_DETAIL")}
                 className={`rounded-md px-3 py-1 transition ${
-                  tbViewMode === "TREE" ? "bg-[#4c3cce] text-white shadow-xs" : "text-slate-700 hover:text-slate-900"
+                  tbViewMode === "LEDGER_DETAIL" ? "bg-[#4c3cce] text-white shadow-xs" : "text-slate-700 hover:text-slate-900"
                 }`}
               >
-                Tree View (Main Groups)
+                Ledger | Group | Primary
               </button>
-              <button
-                type="button"
-                onClick={() => setTbViewMode("FLAT")}
-                className={`rounded-md px-3 py-1 transition ${
-                  tbViewMode === "FLAT" ? "bg-white text-slate-900 shadow-xs" : "text-slate-700 hover:text-slate-900"
-                }`}
-              >
-                Flat Groups
-              </button>
+              {!ledgerWise && groupTree.length > 0 && (
+                <>
+                  <button
+                    type="button"
+                    onClick={() => setTbViewMode("TREE")}
+                    className={`rounded-md px-3 py-1 transition ${
+                      tbViewMode === "TREE" ? "bg-[#4c3cce] text-white shadow-xs" : "text-slate-700 hover:text-slate-900"
+                    }`}
+                  >
+                    Tree View
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setTbViewMode("FLAT")}
+                    className={`rounded-md px-3 py-1 transition ${
+                      tbViewMode === "FLAT" ? "bg-white text-slate-900 shadow-xs" : "text-slate-700 hover:text-slate-900"
+                    }`}
+                  >
+                    Flat Groups
+                  </button>
+                </>
+              )}
             </div>
-            {useTree && (
+            <div className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-2 py-1 text-[11px] font-semibold">
+              <label className="inline-flex items-center gap-1 cursor-pointer">
+                <input type="checkbox" checked={tbShowOpening} onChange={(e) => setTbShowOpening(e.target.checked)} className="accent-[#4c3cce]" />
+                Opening
+              </label>
+              <label className="inline-flex items-center gap-1 cursor-pointer ml-1.5">
+                <input type="checkbox" checked={tbShowTxns} onChange={(e) => setTbShowTxns(e.target.checked)} className="accent-[#4c3cce]" />
+                Dr/Cr Txn
+              </label>
+              <label className="inline-flex items-center gap-1 cursor-pointer ml-1.5">
+                <input type="checkbox" checked={tbShowClosing} onChange={(e) => setTbShowClosing(e.target.checked)} className="accent-[#4c3cce]" />
+                Closing
+              </label>
+            </div>
+            <span className="text-[10px] font-mono text-indigo-800 bg-indigo-50 border border-indigo-200 rounded px-2 py-1">
+              Closing = Opening + Debit − Credit (Dr/Cr)
+            </span>
+          </div>
+          {!ledgerWise && useTree && tbViewMode === "TREE" && (
               <div className="flex items-center gap-1.5">
                 <button
                   type="button"
@@ -492,16 +526,97 @@ export function AccountingReportsRenderer({
                   Collapse All
                 </button>
               </div>
-            )}
-          </div>
-        )}
+          )}
+        </div>
 
+        {(tbViewMode === "LEDGER_DETAIL" || ledgerWise) ? (() => {
+          const allLedgers = ((data.ledgerRows as Array<Record<string, unknown>>) ?? []).filter(
+            (r) => !hiddenKeys.has(String(r.accountId || r.name))
+          );
+          const sumOpDr = allLedgers.reduce((s, r) => s + Number(r.openingDr || 0), 0);
+          const sumOpCr = allLedgers.reduce((s, r) => s + Number(r.openingCr || 0), 0);
+          const sumDr = allLedgers.reduce((s, r) => s + Number(r.periodDr || 0), 0);
+          const sumCr = allLedgers.reduce((s, r) => s + Number(r.periodCr || 0), 0);
+          const sumClDr = allLedgers.reduce((s, r) => s + Number(r.closingDr || 0), 0);
+          const sumClCr = allLedgers.reduce((s, r) => s + Number(r.closingCr || 0), 0);
+          return (
+            <div className="overflow-x-auto rounded-xl border border-slate-200">
+              <table className="w-full text-xs">
+                <thead className="bg-slate-100 border-b border-slate-200 text-slate-700">
+                  <tr>
+                    <th className="py-2 px-3 text-left">Ledger Name (Click → Month → Voucher)</th>
+                    <th className="py-2 px-2 text-left">Group</th>
+                    <th className="py-2 px-2 text-left">Primary Group</th>
+                    {tbShowOpening && <th className="py-2 px-2.5 text-right">Opening Balance</th>}
+                    {tbShowTxns && <th className="py-2 px-2.5 text-right">Debit Amount (₹)</th>}
+                    {tbShowTxns && <th className="py-2 px-2.5 text-right">Credit Amount (₹)</th>}
+                    {tbShowClosing && <th className="py-2 px-3 text-right">Closing Balance (Dr/Cr)</th>}
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100">
+                  {allLedgers.length === 0 ? (
+                    <tr><td colSpan={7} className="py-6 text-center text-slate-400">No active ledger balances in selected period.</td></tr>
+                  ) : allLedgers.map((r, idx) => {
+                    const opSigned = Number(r.openingSigned ?? (Number(r.openingDr || 0) - Number(r.openingCr || 0)));
+                    const pDr = Number(r.periodDr || 0);
+                    const pCr = Number(r.periodCr || 0);
+                    const clSigned = Number(r.closingSigned ?? (opSigned + pDr - pCr));
+                    return (
+                      <tr
+                        key={String(r.accountId || idx)}
+                        onClick={() => onDrillLedger(String(r.name), String(r.accountId || ""))}
+                        className="hover:bg-indigo-50/70 cursor-pointer"
+                      >
+                        <td className="py-1.5 px-3 font-semibold text-slate-900 underline decoration-indigo-300 underline-offset-2">{String(r.name)}</td>
+                        <td className="py-1.5 px-2 text-slate-700" onClick={(e) => { e.stopPropagation(); onDrillGroup(String(r.groupName || "")); }}>
+                          <span className="hover:text-[#4c3cce] hover:underline">{String(r.groupName || "—")}</span>
+                        </td>
+                        <td className="py-1.5 px-2 text-slate-600" onClick={(e) => { e.stopPropagation(); onDrillGroup(String(r.primaryGroup || r.accountGroup || "")); }}>
+                          <span className="rounded bg-slate-100 px-1.5 py-0.5 text-[10px] font-semibold hover:bg-indigo-100 hover:text-[#4c3cce]">{String(r.primaryGroup || r.accountGroup || "—")}</span>
+                        </td>
+                        {tbShowOpening && (
+                          <td className="py-1.5 px-2.5 text-right font-mono text-slate-700 whitespace-nowrap">
+                            {Math.abs(opSigned) > 0.005 ? `₹${fmtInr(Math.abs(opSigned))} ${opSigned >= 0 ? "Dr" : "Cr"}` : "—"}
+                          </td>
+                        )}
+                        {tbShowTxns && (
+                          <td className="py-1.5 px-2.5 text-right font-mono text-sky-800 whitespace-nowrap">
+                            {pDr > 0 ? `₹${fmtInr(pDr)}` : "—"}
+                          </td>
+                        )}
+                        {tbShowTxns && (
+                          <td className="py-1.5 px-2.5 text-right font-mono text-emerald-800 whitespace-nowrap">
+                            {pCr > 0 ? `₹${fmtInr(pCr)}` : "—"}
+                          </td>
+                        )}
+                        {tbShowClosing && (
+                          <td className={`py-1.5 px-3 text-right font-mono font-bold whitespace-nowrap ${clSigned >= 0 ? "text-emerald-800" : "text-rose-800"}`}>
+                            {Math.abs(clSigned) > 0.005 ? `₹${fmtInr(Math.abs(clSigned))} ${clSigned >= 0 ? "Dr" : "Cr"}` : "₹0.00"}
+                          </td>
+                        )}
+                      </tr>
+                    );
+                  })}
+                </tbody>
+                <tfoot className="bg-slate-900 text-white font-bold font-mono">
+                  <tr>
+                    <td colSpan={3} className="py-2 px-3 font-sans">TOTAL ({allLedgers.length} Ledgers)</td>
+                    {tbShowOpening && <td className="py-2 px-2.5 text-right whitespace-nowrap">Dr ₹{fmtInr(sumOpDr)} / Cr ₹{fmtInr(sumOpCr)}</td>}
+                    {tbShowTxns && <td className="py-2 px-2.5 text-right whitespace-nowrap">₹{fmtInr(sumDr)}</td>}
+                    {tbShowTxns && <td className="py-2 px-2.5 text-right whitespace-nowrap">₹{fmtInr(sumCr)}</td>}
+                    {tbShowClosing && <td className="py-2 px-3 text-right whitespace-nowrap">Dr ₹{fmtInr(sumClDr)} / Cr ₹{fmtInr(sumClCr)}</td>}
+                  </tr>
+                </tfoot>
+              </table>
+            </div>
+          );
+        })() : (
         <div className="overflow-x-auto rounded-xl border border-slate-200">
           <table className="w-full text-xs">
             <thead className="bg-slate-100 border-b border-slate-200 text-slate-700">
               <tr>
                 <th className="py-2 px-3 text-left">
-                  Particulars ({ledgerWise ? "Ledger-wise F5" : useTree ? "Main Group Tree" : "Flat Group Summary"})
+                  Particulars ({useTree ? "Main Group Tree" : "Flat Group Summary"})
                 </th>
                 {showMonthly && <th className="py-2 px-2 text-right">Period Dr</th>}
                 {showMonthly && <th className="py-2 px-2 text-right">Period Cr</th>}
@@ -551,6 +666,7 @@ export function AccountingReportsRenderer({
             </tfoot>
           </table>
         </div>
+        )}
         {Math.abs(totals.difference) > 0.01 && (
           <div className="text-xs rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-amber-900 font-semibold">
             Difference in Opening/Closing Balances: ₹{fmtInr(totals.difference)} ({totals.difference > 0 ? "Dr" : "Cr"})
@@ -630,19 +746,29 @@ export function AccountingReportsRenderer({
             <div className="rounded-xl border border-emerald-200 bg-emerald-50/30 p-3 space-y-1 text-xs">
               <div className="font-bold text-emerald-900">Inflow Breakdown — {String(drillRow.month)}</div>
               {((drillRow.inflowBreakdown as Array<{ group: string; amount: number }>) ?? []).map((x) => (
-                <div key={x.group} className="flex justify-between font-mono text-[11px]">
-                  <span className="font-sans">{x.group}</span>
+                <button
+                  key={x.group}
+                  type="button"
+                  onClick={() => onDrillGroup(x.group)}
+                  className="w-full flex justify-between font-mono text-[11px] rounded px-1.5 py-0.5 hover:bg-emerald-100 hover:text-emerald-950 cursor-pointer text-left"
+                >
+                  <span className="font-sans underline decoration-emerald-400/70 underline-offset-2">{x.group}</span>
                   <span>₹{fmtInr(x.amount)}</span>
-                </div>
+                </button>
               ))}
             </div>
             <div className="rounded-xl border border-rose-200 bg-rose-50/30 p-3 space-y-1 text-xs">
               <div className="font-bold text-rose-900">Outflow Breakdown — {String(drillRow.month)}</div>
               {((drillRow.outflowBreakdown as Array<{ group: string; amount: number }>) ?? []).map((x) => (
-                <div key={x.group} className="flex justify-between font-mono text-[11px]">
-                  <span className="font-sans">{x.group}</span>
+                <button
+                  key={x.group}
+                  type="button"
+                  onClick={() => onDrillGroup(x.group)}
+                  className="w-full flex justify-between font-mono text-[11px] rounded px-1.5 py-0.5 hover:bg-rose-100 hover:text-rose-950 cursor-pointer text-left"
+                >
+                  <span className="font-sans underline decoration-rose-400/70 underline-offset-2">{x.group}</span>
                   <span>₹{fmtInr(x.amount)}</span>
-                </div>
+                </button>
               ))}
             </div>
           </div>
@@ -653,19 +779,29 @@ export function AccountingReportsRenderer({
             <div className="rounded-xl border border-slate-200 p-3 space-y-1">
               <div className="font-bold text-slate-900">Sources of Funds</div>
               {((data.sources as Array<{ name: string; group: string; amount: number }>) ?? []).slice(0, 12).map((s, i) => (
-                <div key={i} className="flex justify-between font-mono text-[11px]">
-                  <span className="font-sans truncate pr-2">{s.name}</span>
-                  <span className="text-emerald-700">₹{fmtInr(s.amount)}</span>
-                </div>
+                <button
+                  key={i}
+                  type="button"
+                  onClick={() => onDrillLedger(s.name)}
+                  className="w-full flex justify-between font-mono text-[11px] rounded px-1.5 py-0.5 hover:bg-emerald-50 cursor-pointer text-left"
+                >
+                  <span className="font-sans truncate pr-2 underline decoration-emerald-400/70 underline-offset-2">{s.name}</span>
+                  <span className="text-emerald-700 shrink-0">₹{fmtInr(s.amount)}</span>
+                </button>
               ))}
             </div>
             <div className="rounded-xl border border-slate-200 p-3 space-y-1">
               <div className="font-bold text-slate-900">Applications &amp; Working Capital</div>
               {((data.applications as Array<{ name: string; group: string; amount: number }>) ?? []).slice(0, 10).map((s, i) => (
-                <div key={i} className="flex justify-between font-mono text-[11px]">
-                  <span className="font-sans truncate pr-2">{s.name}</span>
-                  <span className="text-rose-700">₹{fmtInr(s.amount)}</span>
-                </div>
+                <button
+                  key={i}
+                  type="button"
+                  onClick={() => onDrillLedger(s.name)}
+                  className="w-full flex justify-between font-mono text-[11px] rounded px-1.5 py-0.5 hover:bg-rose-50 cursor-pointer text-left"
+                >
+                  <span className="font-sans truncate pr-2 underline decoration-rose-400/70 underline-offset-2">{s.name}</span>
+                  <span className="text-rose-700 shrink-0">₹{fmtInr(s.amount)}</span>
+                </button>
               ))}
               <div className="pt-2 border-t border-slate-200 font-mono text-[11px] flex justify-between font-bold">
                 <span>Working Capital (Open / Close)</span>

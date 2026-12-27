@@ -39,6 +39,7 @@ import {
   StatutoryReportsRenderer,
 } from "./DisplayReportsStatutoryAndExchangeViews";
 import { VoucherAlterationModal } from "./VoucherAlterationModal";
+import { UniversalReportDrilldownModal, type DrilldownTarget } from "./UniversalReportDrilldownModal";
 
 interface ReportNavEntry {
   id: string;
@@ -60,6 +61,8 @@ const REPORT_MENU: ReportNavEntry[] = [
   // Accounting -> Voucher Registers
   { id: "reg_sales", label: "Sales Register", category: "ACCOUNTING", subGroup: "Voucher Registers", apiMode: "register_monthly", voucherType: "SALES" },
   { id: "reg_purchase", label: "Purchase Register", category: "ACCOUNTING", subGroup: "Voucher Registers", apiMode: "register_monthly", voucherType: "PURCHASE" },
+  { id: "reg_credit_note", label: "Credit Note Register", category: "ACCOUNTING", subGroup: "Voucher Registers", apiMode: "register_monthly", voucherType: "CREDIT_NOTE" },
+  { id: "reg_debit_note", label: "Debit Note Register", category: "ACCOUNTING", subGroup: "Voucher Registers", apiMode: "register_monthly", voucherType: "DEBIT_NOTE" },
   { id: "reg_payment", label: "Payment Register", category: "ACCOUNTING", subGroup: "Voucher Registers", apiMode: "register_monthly", voucherType: "PAYMENT" },
   { id: "reg_receipt", label: "Receipt Register", category: "ACCOUNTING", subGroup: "Voucher Registers", apiMode: "register_monthly", voucherType: "RECEIPT" },
   { id: "reg_contra", label: "Contra Register", category: "ACCOUNTING", subGroup: "Voucher Registers", apiMode: "register_monthly", voucherType: "CONTRA" },
@@ -118,6 +121,7 @@ export function DisplayMoreReportsPanel({
   onOpenInStudio?: (voucherId: string) => void;
 }) {
   const [activeId, setActiveId] = useState<string>(initialReportId || "trial_balance");
+  const [drillTarget, setDrillTarget] = useState<DrilldownTarget | null>(null);
   const [apiModeOverride, setApiModeOverride] = useState<string | null>(null);
   const [voucherTypeOverride, setVoucherTypeOverride] = useState<string | null>(null);
   const [localFromDate, setLocalFromDate] = useState("2026-04-01");
@@ -757,6 +761,38 @@ export function DisplayMoreReportsPanel({
               )}
               <button
                 type="button"
+                onClick={() =>
+                  setDrillTarget({
+                    sourceReport: activeEntry.label,
+                    title:
+                      activeEntry.id === "day_book"
+                        ? "All Vouchers (Day Book)"
+                        : activeEntry.id === "cash_flow"
+                          ? "Cash & Bank Flow"
+                          : activeEntry.id === "funds_flow"
+                            ? "Funds Flow (Working Capital)"
+                            : activeEntry.label,
+                    mode:
+                      activeEntry.id === "cash_flow"
+                        ? "CASH_FLOW"
+                        : activeEntry.id === "funds_flow"
+                          ? "FUNDS_FLOW"
+                          : activeEntry.voucherType
+                            ? "VOUCHER_TYPE"
+                            : "ALL",
+                    voucherType: activeEntry.voucherType,
+                    fromDate,
+                    toDate,
+                    entityIds: entityScopeIds,
+                  })
+                }
+                className="rounded-md border border-indigo-300 bg-indigo-50 text-[#4c3cce] px-2 py-1 font-bold inline-flex items-center gap-1 hover:bg-indigo-100"
+                title="4-Level Tally Drill-Down: Summary → Month-Wise → Vouchers & Dr/Cr Effect → Source Voucher"
+              >
+                <Layers className="h-3 w-3" /> Drill Down
+              </button>
+              <button
+                type="button"
                 onClick={handleExportCsv}
                 className="rounded-md border border-emerald-200 bg-emerald-50 text-emerald-800 px-2 py-1 font-semibold inline-flex items-center gap-1 hover:bg-emerald-100"
               >
@@ -820,15 +856,27 @@ export function DisplayMoreReportsPanel({
                 setOpenVoucherId(id);
               }}
               onDrillGroup={(grp) => {
-                setSelectedGroupName(grp);
-                setActiveId("account_books");
-                setApiModeOverride(null);
+                setDrillTarget({
+                  sourceReport: activeEntry.label,
+                  title: grp,
+                  mode: activeEntry.id === "cash_flow" ? "CASH_FLOW" : activeEntry.id === "funds_flow" ? "FUNDS_FLOW" : "GROUP",
+                  groupName: grp,
+                  fromDate,
+                  toDate,
+                  entityIds: entityScopeIds,
+                });
               }}
               onDrillLedger={(name, id) => {
-                setSelectedLedgerName(name);
-                setSelectedLedgerId(id || "");
-                setActiveId("account_books");
-                setApiModeOverride(null);
+                setDrillTarget({
+                  sourceReport: activeEntry.label,
+                  title: name,
+                  mode: "ACCOUNT",
+                  accountId: id || undefined,
+                  accountName: name,
+                  fromDate,
+                  toDate,
+                  entityIds: entityScopeIds,
+                });
               }}
               onDrillRegisterMonth={(vType, monthIdx) => {
                 const startY = Number(fromDate.slice(0, 4));
@@ -843,14 +891,26 @@ export function DisplayMoreReportsPanel({
                     : endY;
                 const mm = String(monthIdx).padStart(2, "0");
                 const last = new Date(yr, monthIdx, 0).getDate();
-                setFromDate(`${yr}-${mm}-01`);
-                setToDate(`${yr}-${mm}-${String(last).padStart(2, "0")}`);
-                setVoucherTypeOverride(vType);
-                setApiModeOverride("register_columnar");
+                setDrillTarget({
+                  sourceReport: activeEntry.label,
+                  title: `${vType} Register`,
+                  mode: "VOUCHER_TYPE",
+                  voucherType: vType,
+                  fromDate: `${yr}-${mm}-01`,
+                  toDate: `${yr}-${mm}-${String(last).padStart(2, "0")}`,
+                  entityIds: entityScopeIds,
+                });
               }}
               onDrillStatType={(vType) => {
-                setVoucherTypeOverride(vType);
-                setApiModeOverride("register_columnar");
+                setDrillTarget({
+                  sourceReport: activeEntry.label,
+                  title: `${vType} Vouchers`,
+                  mode: "VOUCHER_TYPE",
+                  voucherType: vType,
+                  fromDate,
+                  toDate,
+                  entityIds: entityScopeIds,
+                });
               }}
               outstandingsMode={outstandingsMode}
               onChangeOutstandingsMode={setOutstandingsMode}
@@ -874,6 +934,15 @@ export function DisplayMoreReportsPanel({
               }}
               onRefresh={() => setRefreshTick((n) => n + 1)}
               onStatus={(msg) => setStatusMsg(msg)}
+              onDrillDown={(opts) =>
+                setDrillTarget({
+                  sourceReport: activeEntry.label,
+                  fromDate,
+                  toDate,
+                  entityIds: entityScopeIds,
+                  ...opts,
+                })
+              }
             />
           )}
 
@@ -882,6 +951,15 @@ export function DisplayMoreReportsPanel({
               subReport={activeEntry.id}
               data={data}
               tenantId={tenantId}
+              onDrillDown={(opts) =>
+                setDrillTarget({
+                  sourceReport: activeEntry.label,
+                  fromDate,
+                  toDate,
+                  entityIds: entityScopeIds,
+                  ...opts,
+                })
+              }
               onOpenVoucher={(id, mode?: "view" | "alter") => {
                 setOpenVoucherMode(mode === "alter" ? "alter" : "view");
                 setOpenVoucherId(id);
@@ -941,6 +1019,16 @@ export function DisplayMoreReportsPanel({
           </div>
         </div>
       )}
+
+      <UniversalReportDrilldownModal
+        tenantId={tenantId}
+        target={drillTarget}
+        onClose={() => setDrillTarget(null)}
+        onOpenVoucherId={(vid) => {
+          setOpenVoucherMode("alter");
+          setOpenVoucherId(vid);
+        }}
+      />
 
       {openVoucherId && (
         <VoucherAlterationModal

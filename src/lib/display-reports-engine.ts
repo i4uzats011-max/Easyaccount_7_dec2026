@@ -714,7 +714,13 @@ interface TrialBalanceTreeNode {
   }>;
 }
 
-    const activeLedgerRows = ledgerRows.filter((r) => r.openingDr || r.openingCr || r.periodDr || r.periodCr);
+    const activeLedgerRows = ledgerRows
+      .filter((r) => r.openingDr || r.openingCr || r.periodDr || r.periodCr)
+      .map((r) => ({
+        ...r,
+        primaryGroup: inferCanonicalPrimaryGroup(r.groupName, r.accountGroup),
+        openingSigned: round2(r.openingDr - r.openingCr),
+      }));
     const totalDr = round2(ledgerRows.reduce((s, r) => s + r.closingDr, 0));
     const totalCr = round2(ledgerRows.reduce((s, r) => s + r.closingCr, 0));
 
@@ -1347,13 +1353,18 @@ interface TrialBalanceTreeNode {
       const iLines = linesByItemId.get(it.id) ?? linesByItemName.get(it.name.trim().toLowerCase()) ?? [];
       const rates = getItemRates(it, iLines, vchMap);
       const valMethod = (opts.valuationMethod || "AVG_COST").toUpperCase();
-      const qty = Number(it.qty_on_hand || 0);
-      const effCost =
-        valMethod === "LAST_PURCHASE" ? rates.lpc : valMethod === "STANDARD_COST" ? Number(it.avg_cost || 0) : rates.avgPurchCost || Number(it.avg_cost || 0);
       const inwardQty = iLines.filter((l) => l.entry_direction === "IN").reduce((s, l) => s + Number(l.qty || 0), 0);
       const inwardVal = iLines.filter((l) => l.entry_direction === "IN").reduce((s, l) => s + Math.abs(Number(l.taxable_amount || 0)), 0);
       const outwardQty = iLines.filter((l) => l.entry_direction === "OUT").reduce((s, l) => s + Number(l.qty || 0), 0);
       const outwardVal = iLines.filter((l) => l.entry_direction === "OUT").reduce((s, l) => s + Math.abs(Number(l.taxable_amount || 0)), 0);
+      const masterQty = Number(it.qty_on_hand || 0);
+      const qty = masterQty !== 0 ? masterQty : round2(inwardQty - outwardQty);
+      const effCost =
+        valMethod === "LAST_PURCHASE"
+          ? rates.lpc || Number(it.avg_cost || 0)
+          : valMethod === "STANDARD_COST"
+            ? Number(it.avg_cost || 0) || rates.avgPurchCost
+            : rates.avgPurchCost || Number(it.avg_cost || 0) || (inwardQty > 0 ? round2(inwardVal / inwardQty) : 0);
 
       // Ageing bucket calculations from inward vouchers
       const buckets = opts.ageingBuckets?.length ? opts.ageingBuckets : [45, 90, 180];
@@ -1534,17 +1545,35 @@ interface TrialBalanceTreeNode {
     ).map((gName) => {
       const gLines = ds.invLines.filter((l) => (l.godown_name || "Main Location") === gName && postedIds.has(l.voucher_id));
       const itemQty = new Map<string, number>();
+      const itemRateFallback = new Map<string, number>();
       for (const l of gLines) {
         const key = l.item_id || l.item_name;
         itemQty.set(key, round2((itemQty.get(key) ?? 0) + (l.entry_direction === "IN" ? Number(l.qty || 0) : -Number(l.qty || 0))));
+        if (!itemRateFallback.has(key) && Number(l.rate || 0) > 0) {
+          itemRateFallback.set(key, Number(l.rate || 0));
+        }
+      }
+      // If Main Location has items with qty_on_hand but no voucher invLines yet, include them accurately
+      if (gName === "Main Location" && itemQty.size === 0) {
+        for (const it of ds.items) {
+          const q = Number(it.qty_on_hand || 0);
+          if (q !== 0) itemQty.set(it.id, q);
+        }
       }
       const value = round2(
         Array.from(itemQty.entries()).reduce((s, [k, q]) => {
           const it = ds.itemById.get(k) ?? ds.items.find((x) => x.name === k);
-          return s + q * Number(it?.avg_cost || 0);
+          const unitCost = Number(it?.avg_cost || 0) || itemRateFallback.get(k) || 0;
+          return s + q * unitCost;
         }, 0)
       );
-      return { godownName: gName, itemCount: itemQty.size, closingValue: value };
+      return {
+        godownName: gName,
+        itemCount: itemQty.size,
+        totalQty: round2(Array.from(itemQty.values()).reduce((s, q) => s + q, 0)),
+        closingValue: value,
+        itemKeys: Array.from(itemQty.keys()),
+      };
     });
 
     const transferJournalLines = ds.invLines.filter((l) => {

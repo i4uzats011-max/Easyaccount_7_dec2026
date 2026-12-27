@@ -19,6 +19,7 @@ import {
   TrendingUp,
   X,
 } from "lucide-react";
+import { UniversalReportDrilldownModal, type DrilldownTarget } from "./UniversalReportDrilldownModal";
 import type { Entity, GlAccount, InventoryItem, InventoryMovement, Voucher } from "@/db/schema";
 import {
   AUDITING_STANDARDS_SA_CATALOG,
@@ -73,6 +74,7 @@ interface FinancialsAndRegistersPanelProps {
   onChangePeriod?: (from: string, to: string) => void;
   orderProcessingEnabled?: boolean;
   onViewLedgerAccount?: (accountName: string, accountId?: string) => void;
+  onOpenVoucherId?: (voucherId: string) => void;
   onEditVoucher?: (v: Voucher) => void;
   onCreatedVoucher?: () => void;
 }
@@ -123,10 +125,15 @@ export function FinancialsAndRegistersPanel({
   onChangePeriod,
   orderProcessingEnabled = false,
   onViewLedgerAccount,
+  onOpenVoucherId,
   onEditVoucher,
   onCreatedVoucher,
 }: FinancialsAndRegistersPanelProps) {
   const [finTab, setFinTab] = useState<FinancialSubTab>("pnl_bs");
+  const [drillTarget, setDrillTarget] = useState<DrilldownTarget | null>(null);
+  const [bsShowOpening, setBsShowOpening] = useState(false);
+  const [bsShowTxns, setBsShowTxns] = useState(true);
+  const [bsShowClosing, setBsShowClosing] = useState(true);
   const [selectedCostItemId, setSelectedCostItemId] = useState<string | null>(null);
   const [internalRegTab, setInternalRegTab] = useState<RegisterSubTab>("all");
   const regTab = activeRegTab ?? internalRegTab;
@@ -747,41 +754,75 @@ export function FinancialsAndRegistersPanel({
                       </div>
                       {directExp.length > 0 && (
                         <div className="space-y-1">
-                          <div className="text-[11px] font-bold text-slate-700">Direct Expenses / COGS</div>
+                          <button
+                            type="button"
+                            onClick={() => setDrillTarget({ sourceReport: "Profit & Loss A/c", title: "Direct Expenses / COGS", mode: "PNL_SECTION", groupName: "direct_expenses", fromDate: activePeriodFrom, toDate: activePeriodTo, entityIds: selectedEntityId ? [selectedEntityId] : [] })}
+                            className="w-full text-left text-[11px] font-bold text-slate-800 hover:text-[#4c3cce] underline decoration-indigo-300 underline-offset-2 cursor-pointer"
+                          >
+                            Direct Expenses / COGS
+                          </button>
                           {directExp.map((r) => (
-                            <div key={r.accountId} className="flex justify-between gap-2 pl-2 text-slate-700">
+                            <button
+                              key={r.accountId}
+                              type="button"
+                              onClick={() => setDrillTarget({ sourceReport: "Profit & Loss A/c", title: r.name, mode: "ACCOUNT", accountId: r.accountId, accountName: r.name, fromDate: activePeriodFrom, toDate: activePeriodTo, entityIds: selectedEntityId ? [selectedEntityId] : [] })}
+                              className="w-full flex justify-between gap-2 pl-2 pr-1 py-0.5 rounded text-slate-700 hover:bg-indigo-50 hover:text-[#4c3cce] cursor-pointer text-left"
+                            >
                               <span className="truncate">{r.name}</span>
                               <span className="font-mono shrink-0">₹{fmt(Math.max(0, r.debit - r.credit))}</span>
-                            </div>
+                            </button>
                           ))}
                         </div>
                       )}
-                      <div className="flex justify-between font-bold text-slate-900 border-t border-slate-100 pt-1">
+                      <button
+                        type="button"
+                        onClick={() => setDrillTarget({ sourceReport: "Trading A/c", title: grossProfit >= 0 ? "Gross Profit c/d" : "Gross Loss", mode: "PNL_SECTION", groupName: "ALL_PNL", fromDate: activePeriodFrom, toDate: activePeriodTo, entityIds: selectedEntityId ? [selectedEntityId] : [] })}
+                        className="w-full flex justify-between font-bold text-slate-900 border-t border-slate-100 pt-1 hover:text-[#4c3cce] cursor-pointer text-left"
+                      >
                         <span>{grossProfit >= 0 ? "Gross Profit c/d" : "Gross Loss (see Cr.)"}</span>
                         <span className="font-mono">{grossProfit >= 0 ? `₹${fmt(grossProfit)}` : "—"}</span>
-                      </div>
+                      </button>
                       {indirectExp.length > 0 && (
                         <div className="space-y-1 pt-2 border-t border-slate-100">
-                          <div className="text-[11px] font-bold text-slate-700">Indirect Expenses</div>
+                          <button
+                            type="button"
+                            onClick={() => setDrillTarget({ sourceReport: "Profit & Loss A/c", title: "Indirect Expenses", mode: "PNL_SECTION", groupName: "indirect_expenses", fromDate: activePeriodFrom, toDate: activePeriodTo, entityIds: selectedEntityId ? [selectedEntityId] : [] })}
+                            className="w-full text-left text-[11px] font-bold text-slate-800 hover:text-[#4c3cce] underline decoration-indigo-300 underline-offset-2 cursor-pointer"
+                          >
+                            Indirect Expenses
+                          </button>
                           {indirectExp.map((r) => (
-                            <div key={r.accountId} className="flex justify-between gap-2 pl-2 text-slate-700">
+                            <button
+                              key={r.accountId}
+                              type="button"
+                              onClick={() => setDrillTarget({ sourceReport: "Profit & Loss A/c", title: r.name, mode: "ACCOUNT", accountId: r.accountId, accountName: r.name, fromDate: activePeriodFrom, toDate: activePeriodTo, entityIds: selectedEntityId ? [selectedEntityId] : [] })}
+                              className="w-full flex justify-between gap-2 pl-2 pr-1 py-0.5 rounded text-slate-700 hover:bg-indigo-50 hover:text-[#4c3cce] cursor-pointer text-left"
+                            >
                               <span className="truncate">{r.name}</span>
                               <span className="font-mono shrink-0">₹{fmt(Math.max(0, r.debit - r.credit))}</span>
-                            </div>
+                            </button>
                           ))}
                         </div>
                       )}
                       {directExp.length === 0 && indirectExp.length === 0 && (
-                        <div className="flex justify-between text-slate-600">
+                        <button
+                          type="button"
+                          onClick={() => setDrillTarget({ sourceReport: "Profit & Loss A/c", title: "Total Expenses", mode: "PNL_SECTION", groupName: "indirect_expenses", fromDate: activePeriodFrom, toDate: activePeriodTo, entityIds: selectedEntityId ? [selectedEntityId] : [] })}
+                          className="w-full flex justify-between text-slate-600 hover:text-[#4c3cce] cursor-pointer text-left"
+                        >
                           <span>Total Direct &amp; Indirect Expenses</span>
                           <span className="font-mono">₹{fmt(expenses)}</span>
-                        </div>
+                        </button>
                       )}
                       {computedNetProfit >= 0 && (
-                        <div className="flex justify-between font-extrabold text-emerald-800 bg-emerald-50 rounded px-2 py-1.5 border border-emerald-200">
+                        <button
+                          type="button"
+                          onClick={() => setDrillTarget({ sourceReport: "Profit & Loss A/c", title: "Net Profit (All Income & Expense)", mode: "PNL_SECTION", groupName: "ALL_PNL", fromDate: activePeriodFrom, toDate: activePeriodTo, entityIds: selectedEntityId ? [selectedEntityId] : [] })}
+                          className="w-full flex justify-between font-extrabold text-emerald-800 bg-emerald-50 rounded px-2 py-1.5 border border-emerald-200 hover:bg-emerald-100 cursor-pointer text-left"
+                        >
                           <span>Net Profit transferred to Balance Sheet</span>
                           <span className="font-mono">₹{fmt(computedNetProfit)}</span>
-                        </div>
+                        </button>
                       )}
                     </div>
                     {/* Credit Side (Income) */}
@@ -791,43 +832,77 @@ export function FinancialsAndRegistersPanel({
                       </div>
                       {directIncome.length > 0 && (
                         <div className="space-y-1">
-                          <div className="text-[11px] font-bold text-slate-700">Sales / Direct Income</div>
+                          <button
+                            type="button"
+                            onClick={() => setDrillTarget({ sourceReport: "Profit & Loss A/c", title: "Sales / Direct Income", mode: "PNL_SECTION", groupName: "direct_income", fromDate: activePeriodFrom, toDate: activePeriodTo, entityIds: selectedEntityId ? [selectedEntityId] : [] })}
+                            className="w-full text-left text-[11px] font-bold text-slate-800 hover:text-[#4c3cce] underline decoration-emerald-300 underline-offset-2 cursor-pointer"
+                          >
+                            Sales / Direct Income
+                          </button>
                           {directIncome.map((r) => (
-                            <div key={r.accountId} className="flex justify-between gap-2 pl-2 text-slate-700">
+                            <button
+                              key={r.accountId}
+                              type="button"
+                              onClick={() => setDrillTarget({ sourceReport: "Profit & Loss A/c", title: r.name, mode: "ACCOUNT", accountId: r.accountId, accountName: r.name, fromDate: activePeriodFrom, toDate: activePeriodTo, entityIds: selectedEntityId ? [selectedEntityId] : [] })}
+                              className="w-full flex justify-between gap-2 pl-2 pr-1 py-0.5 rounded text-slate-700 hover:bg-emerald-50 hover:text-emerald-900 cursor-pointer text-left"
+                            >
                               <span className="truncate">{r.name}</span>
                               <span className="font-mono shrink-0">₹{fmt(Math.max(0, r.credit - r.debit))}</span>
-                            </div>
+                            </button>
                           ))}
                         </div>
                       )}
                       {grossProfit < 0 && (
-                        <div className="flex justify-between font-bold text-rose-700 border-t border-slate-100 pt-1">
+                        <button
+                          type="button"
+                          onClick={() => setDrillTarget({ sourceReport: "Trading A/c", title: "Gross Loss c/d", mode: "PNL_SECTION", groupName: "ALL_PNL", fromDate: activePeriodFrom, toDate: activePeriodTo, entityIds: selectedEntityId ? [selectedEntityId] : [] })}
+                          className="w-full flex justify-between font-bold text-rose-700 border-t border-slate-100 pt-1 hover:underline cursor-pointer text-left"
+                        >
                           <span>Gross Loss c/d</span>
                           <span className="font-mono">₹{fmt(Math.abs(grossProfit))}</span>
-                        </div>
+                        </button>
                       )}
                       {indirectIncome.length > 0 && (
                         <div className="space-y-1 pt-2 border-t border-slate-100">
-                          <div className="text-[11px] font-bold text-slate-700">Indirect Incomes</div>
+                          <button
+                            type="button"
+                            onClick={() => setDrillTarget({ sourceReport: "Profit & Loss A/c", title: "Indirect Incomes", mode: "PNL_SECTION", groupName: "indirect_income", fromDate: activePeriodFrom, toDate: activePeriodTo, entityIds: selectedEntityId ? [selectedEntityId] : [] })}
+                            className="w-full text-left text-[11px] font-bold text-slate-800 hover:text-[#4c3cce] underline decoration-emerald-300 underline-offset-2 cursor-pointer"
+                          >
+                            Indirect Incomes
+                          </button>
                           {indirectIncome.map((r) => (
-                            <div key={r.accountId} className="flex justify-between gap-2 pl-2 text-slate-700">
+                            <button
+                              key={r.accountId}
+                              type="button"
+                              onClick={() => setDrillTarget({ sourceReport: "Profit & Loss A/c", title: r.name, mode: "ACCOUNT", accountId: r.accountId, accountName: r.name, fromDate: activePeriodFrom, toDate: activePeriodTo, entityIds: selectedEntityId ? [selectedEntityId] : [] })}
+                              className="w-full flex justify-between gap-2 pl-2 pr-1 py-0.5 rounded text-slate-700 hover:bg-emerald-50 hover:text-emerald-900 cursor-pointer text-left"
+                            >
                               <span className="truncate">{r.name}</span>
                               <span className="font-mono shrink-0">₹{fmt(Math.max(0, r.credit - r.debit))}</span>
-                            </div>
+                            </button>
                           ))}
                         </div>
                       )}
                       {directIncome.length === 0 && indirectIncome.length === 0 && (
-                        <div className="flex justify-between text-slate-600">
+                        <button
+                          type="button"
+                          onClick={() => setDrillTarget({ sourceReport: "Profit & Loss A/c", title: "Total Revenue / Sales", mode: "VOUCHER_TYPE", voucherType: "SALES", fromDate: activePeriodFrom, toDate: activePeriodTo, entityIds: selectedEntityId ? [selectedEntityId] : [] })}
+                          className="w-full flex justify-between text-slate-600 hover:text-[#4c3cce] cursor-pointer text-left"
+                        >
                           <span>Total Revenue / Sales</span>
                           <span className="font-mono">₹{fmt(revenue)}</span>
-                        </div>
+                        </button>
                       )}
                       {computedNetProfit < 0 && (
-                        <div className="flex justify-between font-extrabold text-rose-800 bg-rose-50 rounded px-2 py-1.5 border border-rose-200">
+                        <button
+                          type="button"
+                          onClick={() => setDrillTarget({ sourceReport: "Profit & Loss A/c", title: "Net Loss (All Income & Expense)", mode: "PNL_SECTION", groupName: "ALL_PNL", fromDate: activePeriodFrom, toDate: activePeriodTo, entityIds: selectedEntityId ? [selectedEntityId] : [] })}
+                          className="w-full flex justify-between font-extrabold text-rose-800 bg-rose-50 rounded px-2 py-1.5 border border-rose-200 hover:bg-rose-100 cursor-pointer text-left"
+                        >
                           <span>Net Loss transferred to Balance Sheet</span>
                           <span className="font-mono">₹{fmt(Math.abs(computedNetProfit))}</span>
-                        </div>
+                        </button>
                       )}
                     </div>
                   </div>
@@ -885,8 +960,12 @@ export function FinancialsAndRegistersPanel({
                           <thead className="bg-slate-50 text-slate-600 border-b"><tr><th className="px-3 py-1.5 text-left">Supply Type</th><th className="px-2 py-1.5 text-center">Rate</th><th className="px-2 py-1.5 text-right">Bills</th><th className="px-2 py-1.5 text-right">Taxable ₹</th><th className="px-3 py-1.5 text-right">Credit ITC ₹</th></tr></thead>
                           <tbody className="divide-y divide-slate-100">
                             {purMatrix.length === 0 ? <tr><td colSpan={5} className="px-3 py-3 text-center text-slate-400 font-sans">No purchases in period.</td></tr> : purMatrix.map((r) => (
-                              <tr key={`${r.geo}-${r.rate}`} className="hover:bg-indigo-50/50">
-                                <td className="px-3 py-1 font-sans font-semibold">{r.geo}</td>
+                              <tr
+                                key={`${r.geo}-${r.rate}`}
+                                onClick={() => setDrillTarget({ sourceReport: "P&L — Purchase Matrix", title: `Purchase: ${r.geo} @ ${r.rate}`, mode: "GST_MATRIX", voucherType: "PURCHASE", supplyGeo: r.geo, gstRate: r.rate, fromDate: activePeriodFrom, toDate: activePeriodTo, entityIds: selectedEntityId ? [selectedEntityId] : [] })}
+                                className="hover:bg-indigo-100/70 cursor-pointer"
+                              >
+                                <td className="px-3 py-1 font-sans font-semibold underline decoration-indigo-300 underline-offset-2">{r.geo}</td>
                                 <td className="px-2 py-1 text-center"><span className="rounded bg-indigo-100 px-1.5 py-0.5 text-[10px] font-bold text-[#4c3cce]">{r.rate}</span></td>
                                 <td className="px-2 py-1 text-right">{r.count}</td>
                                 <td className="px-2 py-1 text-right">₹{fmt(r.taxable)}</td>
@@ -902,8 +981,12 @@ export function FinancialsAndRegistersPanel({
                           <thead className="bg-slate-50 text-slate-600 border-b"><tr><th className="px-3 py-1.5 text-left">Supply Type</th><th className="px-2 py-1.5 text-center">Rate</th><th className="px-2 py-1.5 text-right">Bills</th><th className="px-2 py-1.5 text-right">Taxable ₹</th><th className="px-3 py-1.5 text-right">Liability ₹</th></tr></thead>
                           <tbody className="divide-y divide-slate-100">
                             {salMatrix.length === 0 ? <tr><td colSpan={5} className="px-3 py-3 text-center text-slate-400 font-sans">No sales in period.</td></tr> : salMatrix.map((r) => (
-                              <tr key={`${r.geo}-${r.rate}`} className="hover:bg-indigo-50/50">
-                                <td className="px-3 py-1 font-sans font-semibold">{r.geo}</td>
+                              <tr
+                                key={`${r.geo}-${r.rate}`}
+                                onClick={() => setDrillTarget({ sourceReport: "P&L — Sales Matrix", title: `Sales: ${r.geo} @ ${r.rate}`, mode: "GST_MATRIX", voucherType: "SALES", supplyGeo: r.geo, gstRate: r.rate, fromDate: activePeriodFrom, toDate: activePeriodTo, entityIds: selectedEntityId ? [selectedEntityId] : [] })}
+                                className="hover:bg-indigo-100/70 cursor-pointer"
+                              >
+                                <td className="px-3 py-1 font-sans font-semibold underline decoration-amber-400 underline-offset-2">{r.geo}</td>
                                 <td className="px-2 py-1 text-center"><span className="rounded bg-amber-100 px-1.5 py-0.5 text-[10px] font-bold text-amber-900">{r.rate}</span></td>
                                 <td className="px-2 py-1 text-right">{r.count}</td>
                                 <td className="px-2 py-1 text-right">₹{fmt(r.taxable)}</td>
@@ -914,10 +997,14 @@ export function FinancialsAndRegistersPanel({
                         </table>
                       </div>
                       {payrollTotal > 0 && (
-                        <div className="md:col-span-2 rounded-xl border border-indigo-200 bg-indigo-50/50 px-4 py-2.5 flex justify-between items-center text-xs">
-                          <span className="font-bold text-indigo-950">Payroll / Employee Salaries &amp; Statutory Expenses Included in P&amp;L</span>
+                        <button
+                          type="button"
+                          onClick={() => setDrillTarget({ sourceReport: "Profit & Loss A/c", title: "Payroll / Salaries & Statutory Expenses", mode: "PAYROLL", fromDate: activePeriodFrom, toDate: activePeriodTo, entityIds: selectedEntityId ? [selectedEntityId] : [] })}
+                          className="md:col-span-2 rounded-xl border border-indigo-200 bg-indigo-50/50 hover:bg-indigo-100/70 px-4 py-2.5 flex justify-between items-center text-xs cursor-pointer text-left"
+                        >
+                          <span className="font-bold text-indigo-950 underline decoration-indigo-300 underline-offset-2">Payroll / Employee Salaries &amp; Statutory Expenses Included in P&amp;L</span>
                           <span className="font-mono font-extrabold text-[#4c3cce]">₹{fmt(payrollTotal)}</span>
-                        </div>
+                        </button>
                       )}
                     </div>
                   );
@@ -928,9 +1015,24 @@ export function FinancialsAndRegistersPanel({
                   <div className="px-4 py-3 border-b border-slate-200 bg-slate-50 flex flex-wrap items-center justify-between gap-2">
                     <div>
                       <h3 className="text-sm font-bold text-slate-900">Balance Sheet (as at {activePeriodTo})</h3>
-                      <p className="text-[11px] text-slate-500">Liabilities &amp; Equity vs Assets • Grouped by Sub-Group with Live Net Profit Transfer</p>
+                      <p className="text-[11px] text-slate-500">Liabilities &amp; Equity vs Assets • Click any Group or Account for Month-Wise → Voucher Drill-Down</p>
                     </div>
-                    <button
+                    <div className="flex flex-wrap items-center gap-2">
+                      <div className="inline-flex items-center gap-2 rounded-lg border border-slate-200 bg-white px-2.5 py-1 text-[11px] font-semibold">
+                        <label className="inline-flex items-center gap-1 cursor-pointer">
+                          <input type="checkbox" checked={bsShowOpening} onChange={(e) => setBsShowOpening(e.target.checked)} className="accent-[#4c3cce]" />
+                          Opening
+                        </label>
+                        <label className="inline-flex items-center gap-1 cursor-pointer">
+                          <input type="checkbox" checked={bsShowTxns} onChange={(e) => setBsShowTxns(e.target.checked)} className="accent-[#4c3cce]" />
+                          Dr/Cr Txn
+                        </label>
+                        <label className="inline-flex items-center gap-1 cursor-pointer">
+                          <input type="checkbox" checked={bsShowClosing} onChange={(e) => setBsShowClosing(e.target.checked)} className="accent-[#4c3cce]" />
+                          Closing
+                        </label>
+                      </div>
+                      <button
                       type="button"
                       onClick={() => downloadCsv(
                         `BalanceSheet_${activePeriodTo}.csv`,
@@ -945,6 +1047,7 @@ export function FinancialsAndRegistersPanel({
                     >
                       <Download className="h-3.5 w-3.5" /> Export BS CSV
                     </button>
+                    </div>
                   </div>
                   <div className="grid grid-cols-1 md:grid-cols-2 divide-y md:divide-y-0 md:divide-x divide-slate-200">
                     {/* Liabilities & Equity */}
@@ -959,29 +1062,50 @@ export function FinancialsAndRegistersPanel({
                         const subTot = rows.reduce((s, r) => s + r.amount, 0);
                         return (
                           <div key={sub} className="space-y-1">
-                            <div className="flex justify-between font-bold text-slate-800 bg-slate-50 px-2 py-1 rounded">
-                              <span>{sub}</span>
+                            <button
+                              type="button"
+                              onClick={() => setDrillTarget({ sourceReport: "Balance Sheet", title: sub, mode: "GROUP", groupName: sub, fromDate: activePeriodFrom, toDate: activePeriodTo, entityIds: selectedEntityId ? [selectedEntityId] : [] })}
+                              className="w-full flex justify-between font-bold text-slate-800 bg-slate-50 hover:bg-indigo-50 hover:text-[#4c3cce] px-2 py-1 rounded cursor-pointer text-left"
+                            >
+                              <span className="underline decoration-indigo-300 underline-offset-2">{sub}</span>
                               <span className="font-mono">₹{fmt(subTot)}</span>
-                            </div>
-                            {rows.map((r) => (
-                              <button
-                                key={`${sub}-${r.name}`}
-                                type="button"
-                                onClick={() => onViewLedgerAccount?.(r.name)}
-                                className="w-full flex justify-between gap-2 pl-4 pr-1 py-0.5 rounded text-slate-600 hover:bg-indigo-50 hover:text-[#4c3cce] text-left cursor-pointer"
-                              >
-                                <span className="truncate">{r.name}</span>
-                                <span className="font-mono shrink-0">₹{fmt(r.amount)}</span>
-                              </button>
-                            ))}
+                            </button>
+                            {rows.map((r) => {
+                              const tbRow = trialBalance.find((t) => t.name === r.name);
+                              const drVal = Number(tbRow?.debit || 0);
+                              const crVal = Number(tbRow?.credit || 0);
+                              const clVal = Number(tbRow?.closing ?? r.amount);
+                              const opVal = Number((clVal - drVal + crVal).toFixed(2));
+                              return (
+                                <button
+                                  key={`${sub}-${r.name}`}
+                                  type="button"
+                                  onClick={() => setDrillTarget({ sourceReport: "Balance Sheet", title: r.name, mode: "ACCOUNT", accountName: r.name, fromDate: activePeriodFrom, toDate: activePeriodTo, entityIds: selectedEntityId ? [selectedEntityId] : [] })}
+                                  className="w-full flex flex-wrap justify-between gap-2 pl-4 pr-1 py-0.5 rounded text-slate-600 hover:bg-indigo-50 hover:text-[#4c3cce] text-left cursor-pointer"
+                                >
+                                  <span className="truncate">{r.name}</span>
+                                  <span className="font-mono shrink-0 flex items-center gap-2 text-[10px]">
+                                    {bsShowOpening && <span className="text-slate-500">Op: ₹{fmt(Math.abs(opVal))}{opVal >= 0 ? "Dr" : "Cr"}</span>}
+                                    {bsShowTxns && (drVal > 0 || crVal > 0) && (
+                                      <span className="text-sky-700">Dr ₹{fmt(drVal)} / <span className="text-emerald-700">Cr ₹{fmt(crVal)}</span></span>
+                                    )}
+                                    {bsShowClosing && <span className="text-xs font-semibold text-slate-900">₹{fmt(r.amount)}</span>}
+                                  </span>
+                                </button>
+                              );
+                            })}
                           </div>
                         );
                       })}
                       {!hasNetProfitRow && (
-                        <div className="flex justify-between font-bold text-emerald-800 bg-emerald-50 px-2 py-1 rounded border border-emerald-200">
-                          <span>Profit &amp; Loss A/c (Current Period)</span>
+                        <button
+                          type="button"
+                          onClick={() => setDrillTarget({ sourceReport: "Balance Sheet", title: "Profit & Loss A/c (Current Period)", mode: "PNL_SECTION", groupName: "ALL_PNL", fromDate: activePeriodFrom, toDate: activePeriodTo, entityIds: selectedEntityId ? [selectedEntityId] : [] })}
+                          className="w-full flex justify-between font-bold text-emerald-800 bg-emerald-50 hover:bg-emerald-100 px-2 py-1 rounded border border-emerald-200 cursor-pointer text-left"
+                        >
+                          <span className="underline decoration-emerald-400 underline-offset-2">Profit &amp; Loss A/c (Current Period)</span>
                           <span className="font-mono">₹{fmt(computedNetProfit)}</span>
-                        </div>
+                        </button>
                       )}
                     </div>
                     {/* Assets */}
@@ -996,21 +1120,38 @@ export function FinancialsAndRegistersPanel({
                         const subTot = rows.reduce((s, r) => s + r.amount, 0);
                         return (
                           <div key={sub} className="space-y-1">
-                            <div className="flex justify-between font-bold text-slate-800 bg-slate-50 px-2 py-1 rounded">
-                              <span>{sub}</span>
+                            <button
+                              type="button"
+                              onClick={() => setDrillTarget({ sourceReport: "Balance Sheet", title: sub, mode: "GROUP", groupName: sub, fromDate: activePeriodFrom, toDate: activePeriodTo, entityIds: selectedEntityId ? [selectedEntityId] : [] })}
+                              className="w-full flex justify-between font-bold text-slate-800 bg-slate-50 hover:bg-sky-50 hover:text-sky-900 px-2 py-1 rounded cursor-pointer text-left"
+                            >
+                              <span className="underline decoration-sky-300 underline-offset-2">{sub}</span>
                               <span className="font-mono">₹{fmt(subTot)}</span>
-                            </div>
-                            {rows.map((r) => (
-                              <button
-                                key={`${sub}-${r.name}`}
-                                type="button"
-                                onClick={() => onViewLedgerAccount?.(r.name)}
-                                className="w-full flex justify-between gap-2 pl-4 pr-1 py-0.5 rounded text-slate-600 hover:bg-indigo-50 hover:text-[#4c3cce] text-left cursor-pointer"
-                              >
-                                <span className="truncate">{r.name}</span>
-                                <span className="font-mono shrink-0">₹{fmt(r.amount)}</span>
-                              </button>
-                            ))}
+                            </button>
+                            {rows.map((r) => {
+                              const tbRow = trialBalance.find((t) => t.name === r.name);
+                              const drVal = Number(tbRow?.debit || 0);
+                              const crVal = Number(tbRow?.credit || 0);
+                              const clVal = Number(tbRow?.closing ?? r.amount);
+                              const opVal = Number((clVal - drVal + crVal).toFixed(2));
+                              return (
+                                <button
+                                  key={`${sub}-${r.name}`}
+                                  type="button"
+                                  onClick={() => setDrillTarget({ sourceReport: "Balance Sheet", title: r.name, mode: "ACCOUNT", accountName: r.name, fromDate: activePeriodFrom, toDate: activePeriodTo, entityIds: selectedEntityId ? [selectedEntityId] : [] })}
+                                  className="w-full flex flex-wrap justify-between gap-2 pl-4 pr-1 py-0.5 rounded text-slate-600 hover:bg-indigo-50 hover:text-[#4c3cce] text-left cursor-pointer"
+                                >
+                                  <span className="truncate">{r.name}</span>
+                                  <span className="font-mono shrink-0 flex items-center gap-2 text-[10px]">
+                                    {bsShowOpening && <span className="text-slate-500">Op: ₹{fmt(Math.abs(opVal))}{opVal >= 0 ? "Dr" : "Cr"}</span>}
+                                    {bsShowTxns && (drVal > 0 || crVal > 0) && (
+                                      <span className="text-sky-700">Dr ₹{fmt(drVal)} / <span className="text-emerald-700">Cr ₹{fmt(crVal)}</span></span>
+                                    )}
+                                    {bsShowClosing && <span className="text-xs font-semibold text-slate-900">₹{fmt(r.amount)}</span>}
+                                  </span>
+                                </button>
+                              );
+                            })}
                           </div>
                         );
                       })}
@@ -2155,6 +2296,15 @@ export function FinancialsAndRegistersPanel({
           </div>
         </div>
       )}
+      <UniversalReportDrilldownModal
+        tenantId={tenantId || ""}
+        target={drillTarget}
+        onClose={() => setDrillTarget(null)}
+        onOpenVoucherId={(vid) => {
+          if (onOpenVoucherId) onOpenVoucherId(vid);
+          else void openVoucherDrilldown(vid);
+        }}
+      />
     </div>
   );
 }

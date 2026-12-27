@@ -13,6 +13,7 @@ export function InventoryAndAuditReportsRenderer({
   onOpenVoucher,
   onRefresh,
   onStatus,
+  onDrillDown,
 }: {
   subReport: string;
   data: Record<string, unknown>;
@@ -22,12 +23,14 @@ export function InventoryAndAuditReportsRenderer({
   onOpenVoucher: (voucherId: string) => void;
   onRefresh: () => void;
   onStatus: (msg: string) => void;
+  onDrillDown?: (opts: { title: string; mode: "ACCOUNT" | "GROUP" | "VOUCHER_TYPE" | "ALL"; accountName?: string; accountId?: string; groupName?: string; voucherType?: string }) => void;
 }) {
   const [selectedProcedure, setSelectedProcedure] = useState("coa_verification");
   const [auditNoteInput, setAuditNoteInput] = useState("");
   const [excTab, setExcTab] = useState<"optional" | "cancelled" | "postDated" | "negativeLedgers" | "negativeStock" | "overdueReceivables" | "overduePayables">("negativeStock");
   const [selectedStockMonth, setSelectedStockMonth] = useState<string | null>(null);
   const [activeStockItemName, setActiveStockItemName] = useState<string | null>(null);
+  const [selectedGodown, setSelectedGodown] = useState<string | null>(null);
 
   async function mutateAudit(voucherIds: string[], auditStatus?: string, isManuallySampled?: boolean) {
     const res = await fetch("/api/accounting/display-reports", {
@@ -51,7 +54,11 @@ export function InventoryAndAuditReportsRenderer({
 
   if (subReport === "stock_items" || subReport === "stock_group_summary" || subReport === "stock_category_summary" || subReport === "godown_summary") {
     const items = (data.stockList as Array<Record<string, unknown>>) ?? [];
-    const godowns = (data.godownSummaries as Array<{ godownName: string; itemCount: number; closingValue: number }>) ?? [];
+    const godowns = (data.godownSummaries as Array<{ godownName: string; itemCount: number; closingValue: number; totalQty?: number; itemKeys?: string[] }>) ?? [];
+    const activeGodownObj = selectedGodown ? godowns.find((g) => g.godownName === selectedGodown) : null;
+    const filteredByGodownItems = activeGodownObj?.itemKeys?.length
+      ? items.filter((it) => activeGodownObj.itemKeys!.includes(String(it.id)) || activeGodownObj.itemKeys!.includes(String(it.name)))
+      : items;
     const monthly = (data.selectedItemMonthly as Array<Record<string, unknown>>) ?? [];
     const vchs = (data.selectedItemVouchers as Array<Record<string, unknown>>) ?? [];
     const totalClosingVal = items.reduce((s, it) => s + Math.max(0, Number(it.closingValue || 0)), 0);
@@ -111,16 +118,27 @@ export function InventoryAndAuditReportsRenderer({
         </div>
 
         {subReport === "godown_summary" && (
-          <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 text-xs">
-            {godowns.map((g) => (
-              <div key={g.godownName} className="rounded-lg border border-slate-200 bg-slate-50 p-2.5">
-                <div className="font-bold text-slate-900">{g.godownName}</div>
-                <div className="text-[11px] text-slate-600">{g.itemCount} items</div>
-                <div className={`font-mono font-bold ${g.closingValue < 0 ? "text-rose-700" : "text-emerald-700"}`}>
-                  {g.closingValue < 0 ? "(-)" : ""}₹{fmtInr(g.closingValue)}
-                </div>
-              </div>
-            ))}
+          <div className="space-y-2">
+            <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 text-xs">
+              {godowns.map((g) => (
+                <button
+                  key={g.godownName}
+                  type="button"
+                  onClick={() => setSelectedGodown((prev) => (prev === g.godownName ? null : g.godownName))}
+                  className={`rounded-lg border p-2.5 text-left cursor-pointer transition ${
+                    selectedGodown === g.godownName
+                      ? "border-[#4c3cce] bg-indigo-50 ring-1 ring-indigo-300"
+                      : "border-slate-200 bg-slate-50 hover:border-[#4c3cce] hover:bg-indigo-50/50"
+                  }`}
+                >
+                  <div className="font-bold text-slate-900">{g.godownName}</div>
+                  <div className="text-[11px] text-slate-600">{g.itemCount} items{typeof g.totalQty === "number" ? ` • ${g.totalQty} qty` : ""}</div>
+                  <div className={`font-mono font-bold ${g.closingValue < 0 ? "text-rose-700" : "text-emerald-700"}`}>
+                    {g.closingValue < 0 ? "(-)" : ""}₹{fmtInr(g.closingValue)}
+                  </div>
+                </button>
+              ))}
+            </div>
           </div>
         )}
 
@@ -139,7 +157,7 @@ export function InventoryAndAuditReportsRenderer({
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-100 font-mono">
-              {items.map((it) => {
+              {filteredByGodownItems.map((it) => {
                 const cVal = Math.max(0, Number(it.closingValue || 0));
                 const share = totalClosingVal > 0 ? (cVal / totalClosingVal) * 100 : 0;
                 const abc = share >= 20 ? "A" : share >= 5 ? "B" : "C";
@@ -338,24 +356,47 @@ export function InventoryAndAuditReportsRenderer({
     if (!q) {
       return (
         <div className="space-y-2 text-xs">
-          <div className="font-semibold text-slate-700">Select a stock item to inspect full 360° Stock Query:</div>
-          <div className="flex flex-wrap gap-1.5">
-            {items.slice(0, 40).map((it) => (
-              <button
-                key={String(it.id)}
-                type="button"
-                onClick={() => onSelectStockItem(String(it.id), String(it.name))}
-                className="rounded-lg border border-slate-300 bg-white hover:border-[#4c3cce] px-2.5 py-1 font-semibold"
-              >
-                {String(it.name)}
-              </button>
-            ))}
-          </div>
+          <div className="font-semibold text-slate-700">Select a stock item to inspect full 360° Stock Query ({items.length} items):</div>
+          {items.length === 0 ? (
+            <div className="rounded-lg border border-amber-200 bg-amber-50 p-4 text-amber-900">
+              No stock items found in selected entity/period. Ensure an item exists in Stock Master or widen the From–To period dates.
+            </div>
+          ) : (
+            <div className="flex flex-wrap gap-1.5">
+              {items.slice(0, 60).map((it) => (
+                <button
+                  key={String(it.id)}
+                  type="button"
+                  onClick={() => onSelectStockItem(String(it.id), String(it.name))}
+                  className="rounded-lg border border-slate-300 bg-white hover:border-[#4c3cce] px-2.5 py-1 font-semibold"
+                >
+                  {String(it.name)} ({String(it.qtyOnHand ?? 0)} {String(it.unit ?? "")})
+                </button>
+              ))}
+            </div>
+          )}
         </div>
       );
     }
     return (
       <div className="space-y-3 text-xs">
+        <div className="flex flex-wrap items-center gap-2">
+          <label className="font-semibold text-slate-600">Switch Item:</label>
+          <select
+            value={String(q.id || "")}
+            onChange={(e) => {
+              const found = items.find((x) => String(x.id) === e.target.value);
+              if (found) onSelectStockItem(String(found.id), String(found.name));
+            }}
+            className="rounded-lg border border-slate-300 bg-white px-2.5 py-1 font-semibold"
+          >
+            {items.map((it) => (
+              <option key={String(it.id)} value={String(it.id)}>
+                {String(it.name)} ({String(it.qtyOnHand ?? 0)} {String(it.unit ?? "")})
+              </option>
+            ))}
+          </select>
+        </div>
         <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5 rounded-xl border border-indigo-200 bg-indigo-50/40 p-3">
           <div><div className="text-[10px] text-slate-500">Item Name</div><div className="font-bold text-slate-900">{String(q.name)}</div></div>
           <div><div className="text-[10px] text-slate-500">Group / Category</div><div className="font-semibold">{String(q.groupName)} / {String(q.categoryName)}</div></div>
@@ -423,7 +464,9 @@ export function InventoryAndAuditReportsRenderer({
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-100">
-              {items.map((it) => {
+              {items.length === 0 ? (
+                <tr><td colSpan={6} className="py-6 text-center text-slate-400 font-sans">No stock items found in selected entity/period.</td></tr>
+              ) : items.map((it) => {
                 const ag = (it.ageing as Record<string, number>) ?? {};
                 return (
                   <tr key={String(it.id)} onClick={() => onSelectStockItem(String(it.id), String(it.name))} className="hover:bg-slate-50 cursor-pointer">
@@ -437,6 +480,18 @@ export function InventoryAndAuditReportsRenderer({
                 );
               })}
             </tbody>
+            {items.length > 0 && (
+              <tfoot className="bg-slate-900 text-white font-bold">
+                <tr>
+                  <td className="py-2 px-3 font-sans">TOTAL ({items.length} Items)</td>
+                  <td className="py-2 px-2 text-right">{items.reduce((s, it) => s + Number(it.qtyOnHand || 0), 0).toFixed(2)}</td>
+                  <td className="py-2 px-2 text-right">{items.reduce((s, it) => s + Number(((it.ageing as Record<string, number>)?.b0Qty) || 0), 0).toFixed(2)}</td>
+                  <td className="py-2 px-2 text-right">{items.reduce((s, it) => s + Number(((it.ageing as Record<string, number>)?.b1Qty) || 0), 0).toFixed(2)}</td>
+                  <td className="py-2 px-2 text-right">{items.reduce((s, it) => s + Number(((it.ageing as Record<string, number>)?.b2Qty) || 0), 0).toFixed(2)}</td>
+                  <td className="py-2 px-2 text-right">{items.reduce((s, it) => s + Number(((it.ageing as Record<string, number>)?.b3Qty) || 0), 0).toFixed(2)}</td>
+                </tr>
+              </tfoot>
+            )}
           </table>
         </div>
       );
@@ -518,10 +573,20 @@ export function InventoryAndAuditReportsRenderer({
                 activeRows.map((r, i) => (
                   <tr
                     key={i}
-                    onClick={() => { if (r.id) onOpenVoucher(String(r.id)); }}
+                    onClick={() => {
+                      if (excTab === "negativeStock") {
+                        onSelectStockItem(String(r.id || ""), String(r.name || ""));
+                      } else if (excTab === "negativeLedgers" && onDrillDown) {
+                        onDrillDown({ title: String(r.name || "Ledger"), mode: "ACCOUNT", accountId: r.id ? String(r.id) : undefined, accountName: String(r.name || "") });
+                      } else if (r.id) {
+                        onOpenVoucher(String(r.id));
+                      } else if (r.partyName && onDrillDown) {
+                        onDrillDown({ title: String(r.partyName), mode: "ACCOUNT", accountName: String(r.partyName) });
+                      }
+                    }}
                     className="hover:bg-rose-50/40 cursor-pointer"
                   >
-                    <td className="py-2 px-3 font-semibold">{String(r.partyName || r.name || r.voucherNumber)}</td>
+                    <td className="py-2 px-3 font-semibold underline decoration-rose-300 underline-offset-2">{String(r.partyName || r.name || r.voucherNumber)}</td>
                     <td className="py-2 px-3 font-mono text-[11px]">{String(r.postingDate || r.hsnCode || r.groupName || "")}</td>
                     <td className="py-2 px-3 text-right font-mono font-bold text-rose-700">
                       {r.totalAmount !== undefined ? `₹${fmtInr(Number(r.totalAmount))}` : r.qty !== undefined ? `${r.qty} ${String(r.unit || "")}` : `₹${fmtInr(Number(r.balance || 0))}`}

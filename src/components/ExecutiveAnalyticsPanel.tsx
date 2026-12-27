@@ -28,6 +28,7 @@ import { computePredictiveCashFlowForecast } from "@/lib/predictive-cashflow";
 import { computeComprehensiveRatioAnalysis } from "@/lib/ratio-analysis-suite";
 import { scanTaxAuditRedFlags } from "@/lib/tax-audit-redflags";
 import { optimizeWorkingCapital } from "@/lib/working-capital-optimizer";
+import { UniversalReportDrilldownModal, type DrilldownTarget } from "./UniversalReportDrilldownModal";
 
 function fmt(n: number) {
   return Number(n || 0).toLocaleString("en-IN", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
@@ -57,6 +58,7 @@ export function ExecutiveAnalyticsPanel({
   onOpenVoucher?: (v: Voucher) => void;
 }) {
   const [subTab, setSubTab] = useState<ExecTab>("overview");
+  const [drillTarget, setDrillTarget] = useState<DrilldownTarget | null>(null);
   const [usdSpot, setUsdSpot] = useState("85");
   const [eurSpot, setEurSpot] = useState("92");
   const [portalCsvText, setPortalCsvText] = useState("");
@@ -504,26 +506,42 @@ export function ExecutiveAnalyticsPanel({
       {subTab === "overview" && (
         <div className="space-y-4">
           <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
-            <div className="rounded-xl border border-indigo-200 bg-indigo-50/70 p-3.5">
-              <div className="text-[10px] font-bold uppercase text-[#4c3cce]">Cash Conversion Cycle</div>
+            <button
+              type="button"
+              onClick={() => setDrillTarget({ sourceReport: "Executive Analytics", title: "All Working Capital & Cash Ledgers", mode: "CASH_FLOW" })}
+              className="rounded-xl border border-indigo-200 bg-indigo-50/70 hover:border-[#4c3cce] p-3.5 text-left cursor-pointer"
+            >
+              <div className="text-[10px] font-bold uppercase text-[#4c3cce]">Cash Conversion Cycle ↗</div>
               <div className="text-xl font-extrabold font-mono text-[#4c3cce] mt-1">{wc.cashConversionCycleDays}d</div>
               <div className="text-[10px] text-slate-600">DIO {wc.dioDays}d + DSO {wc.dsoDays}d − DPO {wc.dpoDays}d</div>
-            </div>
-            <div className="rounded-xl border border-emerald-200 bg-emerald-50/70 p-3.5">
-              <div className="text-[10px] font-bold uppercase text-emerald-700">Cash Unlockable</div>
+            </button>
+            <button
+              type="button"
+              onClick={() => setDrillTarget({ sourceReport: "Executive Analytics", title: "Sundry Debtors (Receivables)", mode: "GROUP", groupName: "Sundry Debtors" })}
+              className="rounded-xl border border-emerald-200 bg-emerald-50/70 hover:border-emerald-400 p-3.5 text-left cursor-pointer"
+            >
+              <div className="text-[10px] font-bold uppercase text-emerald-700">Cash Unlockable ↗</div>
               <div className="text-xl font-extrabold font-mono text-emerald-800 mt-1">₹{fmt(wc.trappedCashTotal)}</div>
-              <div className="text-[10px] text-slate-600">Via realistic DSO/DIO/DPO tuning</div>
-            </div>
-            <div className="rounded-xl border border-slate-200 bg-white p-3.5">
-              <div className="text-[10px] font-bold uppercase text-slate-500">Avg Monthly In / Out</div>
+              <div className="text-[10px] text-slate-600">Click to drill Debtors → Month → Voucher</div>
+            </button>
+            <button
+              type="button"
+              onClick={() => setDrillTarget({ sourceReport: "Executive Analytics", title: "Cash & Bank Inflow / Outflow", mode: "CASH_FLOW" })}
+              className="rounded-xl border border-slate-200 bg-white hover:border-[#4c3cce] p-3.5 text-left cursor-pointer"
+            >
+              <div className="text-[10px] font-bold uppercase text-slate-500">Avg Monthly In / Out ↗</div>
               <div className="text-sm font-extrabold font-mono text-slate-900 mt-1">₹{fmt(forecast.avgMonthlyInflow)} / ₹{fmt(forecast.avgMonthlyOutflow)}</div>
               <div className="text-[10px] text-slate-500">Burn: ₹{fmt(forecast.burnRateMonthly)}/mo</div>
-            </div>
-            <div className="rounded-xl border border-amber-200 bg-amber-50/70 p-3.5">
-              <div className="text-[10px] font-bold uppercase text-amber-800">Audit Red Flags</div>
+            </button>
+            <button
+              type="button"
+              onClick={() => setDrillTarget({ sourceReport: "Executive Analytics", title: "All Vouchers (Audit Scope)", mode: "ALL" })}
+              className="rounded-xl border border-amber-200 bg-amber-50/70 hover:border-amber-400 p-3.5 text-left cursor-pointer"
+            >
+              <div className="text-[10px] font-bold uppercase text-amber-800">Audit Red Flags ↗</div>
               <div className="text-xl font-extrabold font-mono text-amber-900 mt-1">{redFlags.criticalCount} Critical / {redFlags.highCount} High</div>
               <div className="text-[10px] text-slate-600">Exposure: ₹{fmt(redFlags.totalExposureInr)}</div>
-            </div>
+            </button>
           </div>
 
           <div className="bg-white border border-slate-200 rounded-xl p-4 shadow-sm space-y-2">
@@ -1220,6 +1238,15 @@ export function ExecutiveAnalyticsPanel({
           )}
         </div>
       )}
+      <UniversalReportDrilldownModal
+        tenantId={tenantId}
+        target={drillTarget}
+        onClose={() => setDrillTarget(null)}
+        onOpenVoucherId={(vid) => {
+          const hit = vouchers.find((v) => v.id === vid);
+          if (hit && onOpenVoucher) onOpenVoucher(hit);
+        }}
+      />
     </div>
   );
 }

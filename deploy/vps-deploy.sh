@@ -31,6 +31,9 @@ echo "=== 4. Writing isolated Nginx server block for ${SUBDOMAIN} ==="
 sed "s/erp\.easyaccountindia\.tech/${SUBDOMAIN}/g" "${APP_DIR}/deploy/nginx-subdomain.conf" \
   > "/etc/nginx/sites-available/${SUBDOMAIN}"
 ln -sf "/etc/nginx/sites-available/${SUBDOMAIN}" "/etc/nginx/sites-enabled/${SUBDOMAIN}"
+if [ -d "/etc/letsencrypt/live/${SUBDOMAIN}" ] && command -v certbot >/dev/null 2>&1; then
+  certbot --nginx --reinstall --redirect --non-interactive -d "${SUBDOMAIN}" || true
+fi
 
 nginx -t
 systemctl reload nginx

@@ -2386,6 +2386,8 @@ export function SapErpApp({ initialData, initialSealedVouchers }: Props) {
                         items: [
                           { key: "reg_sales", label: "Sales Register", run: () => { setReportsViewMode("hub"); setDisplayReportId("reg_sales"); }, activeSub: reportsViewMode === "hub" && displayReportId === "reg_sales" },
                           { key: "reg_purchase", label: "Purchase Register", run: () => { setReportsViewMode("hub"); setDisplayReportId("reg_purchase"); }, activeSub: reportsViewMode === "hub" && displayReportId === "reg_purchase" },
+                          { key: "reg_credit_note", label: "Credit Note Register", run: () => { setReportsViewMode("hub"); setDisplayReportId("reg_credit_note"); }, activeSub: reportsViewMode === "hub" && displayReportId === "reg_credit_note" },
+                          { key: "reg_debit_note", label: "Debit Note Register", run: () => { setReportsViewMode("hub"); setDisplayReportId("reg_debit_note"); }, activeSub: reportsViewMode === "hub" && displayReportId === "reg_debit_note" },
                           { key: "reg_journal", label: "Journal Register", run: () => { setReportsViewMode("hub"); setDisplayReportId("reg_journal"); }, activeSub: reportsViewMode === "hub" && displayReportId === "reg_journal" },
                           { key: "reg_payment", label: "Payment Register", run: () => { setReportsViewMode("hub"); setDisplayReportId("reg_payment"); }, activeSub: reportsViewMode === "hub" && displayReportId === "reg_payment" },
                           { key: "reg_receipt", label: "Receipt Register", run: () => { setReportsViewMode("hub"); setDisplayReportId("reg_receipt"); }, activeSub: reportsViewMode === "hub" && displayReportId === "reg_receipt" },
@@ -4955,6 +4957,22 @@ export function SapErpApp({ initialData, initialSealedVouchers }: Props) {
                   onChangeRegTab={setRegSubSection}
                   orderProcessingEnabled={tenantModuleSummary.orderProcessing}
                   onViewLedgerAccount={(accName, accId) => openPartyLedgerViewer(accName, accId)}
+                  onOpenVoucherId={(vid) => {
+                    const hit = (data.workspace?.vouchers ?? []).find((v) => v.id === vid);
+                    if (hit) {
+                      void openVoucherInStudio(hit);
+                    } else {
+                      void fetch(
+                        `/api/accounting/vouchers?tenantId=${encodeURIComponent(data.activeTenant!.id)}&voucherId=${encodeURIComponent(vid)}`,
+                        { cache: "no-store" }
+                      )
+                        .then((r) => r.json())
+                        .then((j) => {
+                          if (j?.voucher) void openVoucherInStudio(j.voucher as Voucher);
+                        })
+                        .catch(() => {});
+                    }
+                  }}
                   onEditVoucher={(v) => {
                     void openVoucherInStudio(v);
                   }}

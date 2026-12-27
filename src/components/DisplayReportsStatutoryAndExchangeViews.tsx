@@ -3,6 +3,7 @@
 import { useState } from "react";
 import { CheckCircle2, Download, ExternalLink, RefreshCw, ShieldCheck, Upload, X } from "lucide-react";
 import { fmtInr } from "./DisplayReportsAccountingViews";
+import type { DrilldownTarget } from "./UniversalReportDrilldownModal";
 
 function downloadJson(name: string, payload: unknown) {
   const blob = new Blob([JSON.stringify(payload, null, 2)], { type: "application/json" });
@@ -18,6 +19,7 @@ export function StatutoryReportsRenderer({
   subReport,
   data,
   tenantId,
+  onDrillDown,
   onOpenVoucher,
   onRefresh,
   onStatus,
@@ -25,6 +27,7 @@ export function StatutoryReportsRenderer({
   subReport: string;
   data: Record<string, unknown>;
   tenantId: string;
+  onDrillDown?: (opts: Omit<DrilldownTarget, "sourceReport">) => void;
   onOpenVoucher: (voucherId: string, mode?: "view" | "alter") => void;
   onRefresh: () => void;
   onStatus: (msg: string) => void;
@@ -111,8 +114,18 @@ export function StatutoryReportsRenderer({
               </thead>
               <tbody className="divide-y divide-slate-100">
                 {annRows.map((r, i) => (
-                  <tr key={i} className="hover:bg-slate-50">
-                    <td className="py-1.5 px-3 font-sans font-semibold">{String(r.partyName)} <span className="text-[10px] text-slate-500">({String(r.enterpriseType)})</span></td>
+                  <tr
+                    key={i}
+                    onClick={() =>
+                      onDrillDown?.({
+                        title: `MSME Supplier: ${String(r.partyName)}`,
+                        mode: "ACCOUNT",
+                        accountName: String(r.partyName),
+                      })
+                    }
+                    className="hover:bg-indigo-50/70 cursor-pointer"
+                  >
+                    <td className="py-1.5 px-3 font-sans font-semibold underline decoration-indigo-300 underline-offset-2">{String(r.partyName)} <span className="text-[10px] text-slate-500">({String(r.enterpriseType)})</span></td>
                     <td className="py-1.5 px-2 text-[#4c3cce]">{String(r.pan || "—")}</td>
                     <td className="py-1.5 px-2 text-right">{String(r.paidWithinCount)} / ₹{fmtInr(Number(r.paidWithinAmt))}</td>
                     <td className="py-1.5 px-2 text-right text-amber-700">{String(r.paidAfterCount)} / ₹{fmtInr(Number(r.paidAfterAmt))}</td>
@@ -481,16 +494,32 @@ export function StatutoryReportsRenderer({
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-100">
-              {sections.map((s) => (
-                <tr key={s.label}>
-                  <td className="py-1.5 px-3 font-sans font-semibold">{s.label}</td>
-                  <td className="py-1.5 px-2 text-right">{fmtInr(s.row?.taxable)}</td>
-                  <td className="py-1.5 px-2 text-right">{fmtInr(s.row?.igst)}</td>
-                  <td className="py-1.5 px-2 text-right">{fmtInr(s.row?.cgst)}</td>
-                  <td className="py-1.5 px-2 text-right">{fmtInr(s.row?.sgst)}</td>
-                  <td className="py-1.5 px-3 text-right font-bold">{fmtInr(s.row?.tax)}</td>
-                </tr>
-              ))}
+              {sections.map((s) => {
+                const isItc = s.label.startsWith("4");
+                const isRcm = s.label.includes("RCM") || s.label.includes("Reverse Charge");
+                return (
+                  <tr
+                    key={s.label}
+                    onClick={() =>
+                      onDrillDown?.({
+                        title: `GSTR-3B: ${s.label}`,
+                        mode: isItc ? "GROUP" : "VOUCHER_TYPE",
+                        ...(isItc
+                          ? { groupName: isRcm ? "Duties & Taxes" : "Credit Ledger" }
+                          : { voucherType: isRcm ? "PURCHASE" : "SALES" }),
+                      })
+                    }
+                    className="hover:bg-indigo-50/70 cursor-pointer"
+                  >
+                    <td className="py-1.5 px-3 font-sans font-semibold underline decoration-indigo-300 underline-offset-2">{s.label}</td>
+                    <td className="py-1.5 px-2 text-right">{fmtInr(s.row?.taxable)}</td>
+                    <td className="py-1.5 px-2 text-right">{fmtInr(s.row?.igst)}</td>
+                    <td className="py-1.5 px-2 text-right">{fmtInr(s.row?.cgst)}</td>
+                    <td className="py-1.5 px-2 text-right">{fmtInr(s.row?.sgst)}</td>
+                    <td className="py-1.5 px-3 text-right font-bold">{fmtInr(s.row?.tax)}</td>
+                  </tr>
+                );
+              })}
             </tbody>
           </table>
         </div>
@@ -509,27 +538,39 @@ export function StatutoryReportsRenderer({
     return (
       <div className="space-y-3 text-xs">
         <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
-          <div className="rounded-xl border border-slate-200 bg-slate-50 p-3">
-            <div className="text-[10px] font-bold uppercase text-slate-500">Outward Liability (Sales)</div>
+          <button
+            type="button"
+            onClick={() => onDrillDown?.({ title: "GSTR-9 Outward Liability (Sales)", mode: "VOUCHER_TYPE", voucherType: "SALES" })}
+            className="rounded-xl border border-slate-200 bg-slate-50 hover:border-[#4c3cce] hover:bg-indigo-50/40 p-3 text-left cursor-pointer"
+          >
+            <div className="text-[10px] font-bold uppercase text-slate-500">Outward Liability (Sales) ↗</div>
             <div className="font-mono text-base font-extrabold text-slate-900 mt-0.5">₹{fmtInr(outTaxTot)}</div>
             <div className="text-[10px] text-slate-500 font-mono">Taxable: ₹{fmtInr(outTaxableTot)}</div>
-          </div>
-          <div className="rounded-xl border border-emerald-200 bg-emerald-50 p-3">
-            <div className="text-[10px] font-bold uppercase text-emerald-700">Inward ITC (Purchases)</div>
+          </button>
+          <button
+            type="button"
+            onClick={() => onDrillDown?.({ title: "GSTR-9 Inward ITC (Purchases)", mode: "VOUCHER_TYPE", voucherType: "PURCHASE" })}
+            className="rounded-xl border border-emerald-200 bg-emerald-50 hover:border-emerald-400 hover:bg-emerald-100/70 p-3 text-left cursor-pointer"
+          >
+            <div className="text-[10px] font-bold uppercase text-emerald-700">Inward ITC (Purchases) ↗</div>
             <div className="font-mono text-base font-extrabold text-emerald-800 mt-0.5">₹{fmtInr(inTaxTot)}</div>
             <div className="text-[10px] text-emerald-700 font-mono">Taxable: ₹{fmtInr(inTaxableTot)}</div>
-          </div>
-          <div className="rounded-xl border border-indigo-200 bg-indigo-50 p-3">
-            <div className="text-[10px] font-bold uppercase text-[#4c3cce]">Net Tax (Liability − ITC)</div>
+          </button>
+          <button
+            type="button"
+            onClick={() => onDrillDown?.({ title: "GSTR-9 Net Tax (Liability vs ITC)", mode: "GROUP", groupName: "Duties & Taxes" })}
+            className="rounded-xl border border-indigo-200 bg-indigo-50 hover:border-[#4c3cce] hover:bg-indigo-100/70 p-3 text-left cursor-pointer"
+          >
+            <div className="text-[10px] font-bold uppercase text-[#4c3cce]">Net Tax (Liability − ITC) ↗</div>
             <div className={`font-mono text-base font-extrabold mt-0.5 ${netDiff >= 0 ? "text-[#4c3cce]" : "text-emerald-700"}`}>
               {netDiff >= 0 ? `Payable ₹${fmtInr(netDiff)}` : `Credit ₹${fmtInr(Math.abs(netDiff))}`}
             </div>
-            <div className="text-[10px] text-slate-600">GSTR-9 Annual Helper Summary</div>
-          </div>
+            <div className="text-[10px] text-slate-600">Click to drill Duties &amp; Taxes → Months → Vouchers</div>
+          </button>
         </div>
         <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
           <div className="rounded-xl border border-slate-200 overflow-hidden bg-white">
-            <div className="px-3 py-2 bg-slate-100 font-bold border-b border-slate-200">Outward Liability (Monthly GSTR-9 Helper)</div>
+            <div className="px-3 py-2 bg-slate-100 font-bold border-b border-slate-200">Outward Liability (Monthly GSTR-9 Helper — Click Month)</div>
             <table className="w-full text-[11px] font-mono">
               <thead className="bg-slate-50 border-b text-slate-600">
                 <tr>
@@ -540,16 +581,20 @@ export function StatutoryReportsRenderer({
               </thead>
               <tbody className="divide-y divide-slate-100">
                 {outM.map((m) => (
-                  <tr key={String(m.month)} className="hover:bg-indigo-50/40">
-                    <td className="py-1 px-2.5 font-sans">{String(m.month)}</td>
+                  <tr
+                    key={String(m.month)}
+                    onClick={() => onDrillDown?.({ title: `GSTR-9 Outward — ${String(m.month)}`, mode: "VOUCHER_TYPE", voucherType: "SALES" })}
+                    className="hover:bg-indigo-50/70 cursor-pointer"
+                  >
+                    <td className="py-1 px-2.5 font-sans underline decoration-indigo-300 underline-offset-2">{String(m.month)}</td>
                     <td className="py-1 px-2 text-right">₹{fmtInr(Number(m.taxable))}</td>
                     <td className="py-1 px-2.5 text-right font-bold">₹{fmtInr(Number(m.tax))}</td>
                   </tr>
                 ))}
               </tbody>
-              <tfoot className="bg-slate-900 text-white font-bold">
+              <tfoot className="bg-slate-900 text-white font-bold cursor-pointer" onClick={() => onDrillDown?.({ title: "GSTR-9 Total Outward Sales", mode: "VOUCHER_TYPE", voucherType: "SALES" })}>
                 <tr>
-                  <td className="py-1.5 px-2.5 font-sans">TOTAL</td>
+                  <td className="py-1.5 px-2.5 font-sans">TOTAL (Click to Drill)</td>
                   <td className="py-1.5 px-2 text-right">₹{fmtInr(outTaxableTot)}</td>
                   <td className="py-1.5 px-2.5 text-right">₹{fmtInr(outTaxTot)}</td>
                 </tr>
@@ -557,7 +602,7 @@ export function StatutoryReportsRenderer({
             </table>
           </div>
           <div className="rounded-xl border border-slate-200 overflow-hidden bg-white">
-            <div className="px-3 py-2 bg-slate-100 font-bold border-b border-slate-200">Inward ITC Summary (Monthly GSTR-9 Helper)</div>
+            <div className="px-3 py-2 bg-slate-100 font-bold border-b border-slate-200">Inward ITC Summary (Monthly GSTR-9 Helper — Click Month)</div>
             <table className="w-full text-[11px] font-mono">
               <thead className="bg-slate-50 border-b text-slate-600">
                 <tr>
@@ -568,16 +613,20 @@ export function StatutoryReportsRenderer({
               </thead>
               <tbody className="divide-y divide-slate-100">
                 {inM.map((m) => (
-                  <tr key={String(m.month)} className="hover:bg-emerald-50/50">
-                    <td className="py-1 px-2.5 font-sans">{String(m.month)}</td>
+                  <tr
+                    key={String(m.month)}
+                    onClick={() => onDrillDown?.({ title: `GSTR-9 Inward — ${String(m.month)}`, mode: "VOUCHER_TYPE", voucherType: "PURCHASE" })}
+                    className="hover:bg-emerald-50/70 cursor-pointer"
+                  >
+                    <td className="py-1 px-2.5 font-sans underline decoration-emerald-400 underline-offset-2">{String(m.month)}</td>
                     <td className="py-1 px-2 text-right">₹{fmtInr(Number(m.taxable))}</td>
                     <td className="py-1 px-2.5 text-right font-bold text-emerald-700">₹{fmtInr(Number(m.tax))}</td>
                   </tr>
                 ))}
               </tbody>
-              <tfoot className="bg-slate-900 text-white font-bold">
+              <tfoot className="bg-slate-900 text-white font-bold cursor-pointer" onClick={() => onDrillDown?.({ title: "GSTR-9 Total Inward Purchases", mode: "VOUCHER_TYPE", voucherType: "PURCHASE" })}>
                 <tr>
-                  <td className="py-1.5 px-2.5 font-sans">TOTAL</td>
+                  <td className="py-1.5 px-2.5 font-sans">TOTAL (Click to Drill)</td>
                   <td className="py-1.5 px-2 text-right">₹{fmtInr(inTaxableTot)}</td>
                   <td className="py-1.5 px-2.5 text-right text-emerald-300">₹{fmtInr(inTaxTot)}</td>
                 </tr>
