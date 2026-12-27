@@ -120,7 +120,7 @@ const STOP_WORDS = new Set([
 export function tokenizeBusinessText(input: string): string[] {
   const cleaned = input
     .toLowerCase()
-    .replace(/[\u0900-\u097F?.,!/:;()'"`\-_]+/g, " ")
+    .replace(/[?.,!/:;()'"`\-_।॥]+/g, " ")
     .split(/\s+/)
     .map((w) => w.trim())
     .filter((w) => w.length >= 2 && !STOP_WORDS.has(w));

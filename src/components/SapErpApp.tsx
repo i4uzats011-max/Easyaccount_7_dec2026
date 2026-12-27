@@ -2897,6 +2897,7 @@ export function SapErpApp({ initialData, initialSealedVouchers }: Props) {
                 itemCount={data.workspace?.totalItemsCount ?? (data.workspace?.inventoryItems?.length ?? 0)}
                 ledgerCount={data.financials?.trialBalance?.length ?? 0}
                 netProfit={data.financials?.pnl.netProfit ?? 0}
+                fyRevenue={data.financials?.pnl.revenue ?? 0}
                 onOpenPartyLedger={(partyName) => setLedgerViewer({ kind: "PARTY", name: partyName })}
                 onNavigateTab={(t) => setActiveTab(t)}
               />

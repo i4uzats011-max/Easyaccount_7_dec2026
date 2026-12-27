@@ -23,6 +23,7 @@ export function DashboardBusinessStats({
   itemCount,
   ledgerCount,
   netProfit,
+  fyRevenue,
   onOpenPartyLedger,
   onNavigateTab,
 }: {
@@ -32,6 +33,8 @@ export function DashboardBusinessStats({
   itemCount: number;
   ledgerCount: number;
   netProfit: number;
+  /** Full-FY GL revenue matching `netProfit`; prevents dividing full-FY profit by the loaded sample slice. */
+  fyRevenue?: number;
   onOpenPartyLedger: (partyName: string) => void;
   onNavigateTab: (tab: "sales_list" | "purchases_list" | "parties" | "inventory" | "bank" | "financials" | "news") => void;
 }) {
@@ -109,7 +112,8 @@ export function DashboardBusinessStats({
 
     const collectionRate = salesGross > 0 ? Math.min(100, (salesPaid / salesGross) * 100) : 0;
     const payoutRate = purchGross > 0 ? Math.min(100, (purchPaid / purchGross) * 100) : 0;
-    const marginPct = salesTaxable > 0 ? (netProfit / salesTaxable) * 100 : 0;
+    const marginBase = typeof fyRevenue === "number" ? fyRevenue : salesTaxable;
+    const marginPct = marginBase > 0 ? (netProfit / marginBase) * 100 : 0;
 
     return {
       postedCount: posted.length,
@@ -125,11 +129,12 @@ export function DashboardBusinessStats({
       journalCount,
       collectionRate,
       payoutRate,
+      marginBase,
       marginPct,
       custMax: Math.max(1, customers[0]?.total || 1),
       vendMax: Math.max(1, vendors[0]?.total || 1),
     };
-  }, [vouchers, netProfit]);
+  }, [vouchers, netProfit, fyRevenue]);
 
   const loadedCaption =
     totalVouchersCount && totalVouchersCount > stats.postedCount
@@ -178,10 +183,17 @@ export function DashboardBusinessStats({
             <div className="text-[10px] font-semibold text-slate-500 uppercase">Journal Entries</div>
             <div className="text-base font-extrabold font-mono text-slate-900 tabular-nums">{stats.journalCount}</div>
           </div>
-          <div className="rounded-lg border border-indigo-200 bg-indigo-50/70 p-2.5 min-w-0">
+          <div
+            className="rounded-lg border border-indigo-200 bg-indigo-50/70 p-2.5 min-w-0"
+            title={
+              typeof fyRevenue === "number"
+                ? `Full-FY Net Profit (₹${fmtInr(netProfit)}) ÷ Full-FY GL Revenue (₹${fmtInr(fyRevenue)})`
+                : `Net Profit ÷ Loaded Sales Taxable (₹${fmtInr(stats.marginBase)})`
+            }
+          >
             <div className="text-[10px] font-semibold text-[#4c3cce] uppercase">FY Net Margin</div>
             <div className={`text-base font-extrabold font-mono tabular-nums ${stats.marginPct >= 0 ? "text-emerald-700" : "text-rose-700"}`}>
-              {stats.salesGross > 0 ? `${stats.marginPct.toFixed(1)}%` : "—"}
+              {stats.marginBase > 0 ? `${stats.marginPct.toFixed(1)}%` : "—"}
             </div>
           </div>
         </div>

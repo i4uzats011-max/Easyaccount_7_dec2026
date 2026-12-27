@@ -300,8 +300,8 @@ export function computeEmployeeSalaryBreakdown(
   let esiEmployee = 0;
   let esiEmployer = 0;
   if (esiApplicableEffective && grossEarned > 0) {
-    esiEmployee = Math.ceil((grossEarned * cfg.esiEeRate) / 100);
-    esiEmployer = Math.ceil((grossEarned * cfg.esiErRate) / 100);
+    esiEmployee = Math.ceil(Number(((grossEarned * cfg.esiEeRate) / 100).toFixed(6)));
+    esiEmployer = Math.ceil(Number(((grossEarned * cfg.esiErRate) / 100).toFixed(6)));
   }
 
   const professionalTax = paidDays > 0 && emp.pt_applicable ? Math.round(Number(emp.pt_amount || 0)) : 0;
