@@ -26,6 +26,11 @@ const VALID_FORMS = new Set<ItNoticeFormType>([
   "143(1)", "143(2)", "142(1)", "148A(b)", "148", "154", "156", "245", "270A", "271AAC", "TRACES_200A", "TDS_201", "OTHER",
 ]);
 const VALID_TONES = new Set<ItReplyTone>(["CONCISE", "LEGAL_DETAILED", "RECTIFICATION_154"]);
+const VALID_IT_STATUSES = new Set<ItNoticeStatus>(["OPEN", "IN_REVIEW", "REPLIED", "PAID_CHALLAN", "APPEAL_CIT", "CLOSED"]);
+const VALID_IT_SOURCES = new Set<ItNoticeRecord["source"]>(["PORTAL_IMPORT", "MANUAL", "BOOKS_AUTO_RISK"]);
+const VALID_IT_MINOR_HEADS = new Set<ItChallanRecord["minorHead"]>(["100_ADVANCE_TAX", "300_SELF_ASSESSMENT", "400_REGULAR_DEMAND", "200_TDS_PAYABLE", "400_TDS_DEMAND"]);
+const VALID_IT_RETURN_FORMS = new Set<ItReturnTrackerRecord["formCode"]>(["ITR-1", "ITR-2", "ITR-3", "ITR-4", "ITR-5", "ITR-6", "ITR-7", "FORM-3CD", "24Q", "26Q", "27Q", "27EQ"]);
+const VALID_IT_RETURN_STATUSES = new Set<ItReturnTrackerRecord["status"]>(["DRAFT", "FILED", "E_VERIFIED", "PROCESSED_143_1", "REFUND_ISSUED", "DEFECTIVE_139_9"]);
 
 function hubKey(t: string, e: string) {
   return `it_portal_hub:${t}:${e}`;
@@ -194,6 +199,9 @@ export async function POST(request: Request) {
   if (!access.permissions.canPost && access.role !== "MASTER_ADMIN") {
     return NextResponse.json({ error: "RBAC: posting authority required" }, { status: 403 });
   }
+  if (body.action === "delete_notice" && !access.permissions.canDelete && access.role !== "MASTER_ADMIN") {
+    return NextResponse.json({ error: "RBAC: delete permission required" }, { status: 403 });
+  }
 
   switch (body.action) {
     case "upsert_notice": {
@@ -211,9 +219,9 @@ export async function POST(request: Request) {
         taxDemand: safeAmt(rec.taxDemand),
         interestDemand: safeAmt(rec.interestDemand),
         penaltyDemand: safeAmt(rec.penaltyDemand),
-        status: (cleanStr(rec.status, 20) || "OPEN") as ItNoticeStatus,
+        status: (VALID_IT_STATUSES.has(cleanStr(rec.status, 20) as ItNoticeStatus) ? cleanStr(rec.status, 20) : "OPEN") as ItNoticeStatus,
         subject: cleanStr(rec.subject, 240) || `${rawForm} Notice`,
-        source: (cleanStr(rec.source, 20) || "MANUAL") as ItNoticeRecord["source"],
+        source: (VALID_IT_SOURCES.has(cleanStr(rec.source, 20) as ItNoticeRecord["source"]) ? cleanStr(rec.source, 20) : "MANUAL") as ItNoticeRecord["source"],
         updatedAt: nowIso,
       };
       const idx = store.notices.findIndex((n) => n.din.toUpperCase() === din.toUpperCase());
@@ -247,16 +255,20 @@ export async function POST(request: Request) {
           ...cur.byForm,
           [formType]: { samples: prevForm.samples + 1, approved: prevForm.approved + (outcome === "REPLIED" ? 1 : 0), preferredTone: tone },
         },
-        precedents: {
-          ...cur.precedents,
-          [`${tenantId}::${formType}::${cleanStr(body.subject, 36).toLowerCase().replace(/[^a-z0-9]+/g, "_") || "gen"}`]: {
-            formType,
-            keywordSig: cleanStr(body.subject, 120),
-            snippet: replyText.slice(0, 260),
-            outcome,
-            updatedAt: nowIso,
-          },
-        },
+        precedents: Object.fromEntries(
+          Object.entries({
+            ...cur.precedents,
+            [`${tenantId}::${formType}::${cleanStr(body.subject, 36).toLowerCase().replace(/[^a-z0-9]+/g, "_") || "gen"}`]: {
+              formType,
+              keywordSig: cleanStr(body.subject, 120),
+              snippet: replyText.slice(0, 260),
+              outcome,
+              updatedAt: nowIso,
+            },
+          })
+            .sort((a, b) => String(b[1]?.updatedAt || "").localeCompare(String(a[1]?.updatedAt || "")))
+            .slice(0, 500)
+        ),
       };
       await upsertMlRegistryLocked({
         modelKey: IT_ML_KEY,
@@ -291,7 +303,7 @@ export async function POST(request: Request) {
       const ch: ItChallanRecord = {
         id: `itc_${crypto.randomUUID().slice(0, 8)}`,
         challanType: rec.challanType === "281" ? "281" : "280",
-        minorHead: (cleanStr(rec.minorHead, 30) || "100_ADVANCE_TAX") as ItChallanRecord["minorHead"],
+        minorHead: (VALID_IT_MINOR_HEADS.has(cleanStr(rec.minorHead, 30) as ItChallanRecord["minorHead"]) ? cleanStr(rec.minorHead, 30) : "100_ADVANCE_TAX") as ItChallanRecord["minorHead"],
         assessmentYear: cleanStr(rec.assessmentYear, 16) || "2026-27",
         sectionCode: cleanStr(rec.sectionCode, 16) || undefined,
         bsrCode: cleanStr(rec.bsrCode, 12) || undefined,
@@ -316,11 +328,11 @@ export async function POST(request: Request) {
       const rec = (body.returnRec as Record<string, unknown> | undefined) ?? {};
       const r: ItReturnTrackerRecord = {
         id: `itr_${crypto.randomUUID().slice(0, 8)}`,
-        formCode: (cleanStr(rec.formCode, 16) || "ITR-6") as ItReturnTrackerRecord["formCode"],
+        formCode: (VALID_IT_RETURN_FORMS.has(cleanStr(rec.formCode, 16) as ItReturnTrackerRecord["formCode"]) ? cleanStr(rec.formCode, 16) : "ITR-6") as ItReturnTrackerRecord["formCode"],
         assessmentYear: cleanStr(rec.assessmentYear, 16) || "2026-27",
         ackNo: cleanStr(rec.ackNo, 32) || undefined,
         filedDate: cleanStr(rec.filedDate, 12) || undefined,
-        status: (cleanStr(rec.status, 24) || "DRAFT") as ItReturnTrackerRecord["status"],
+        status: (VALID_IT_RETURN_STATUSES.has(cleanStr(rec.status, 24) as ItReturnTrackerRecord["status"]) ? cleanStr(rec.status, 24) : "DRAFT") as ItReturnTrackerRecord["status"],
         refundClaimed: safeAmt(rec.refundClaimed),
         createdAt: nowIso,
       };

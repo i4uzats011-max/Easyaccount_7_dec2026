@@ -18,6 +18,23 @@ import {
 } from "@/lib/gst-portal-hub";
 
 const UUID_RX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const VALID_NOTICE_FORMS = new Set(["ASMT-10", "DRC-01", "DRC-01A", "DRC-01B", "DRC-01C", "DRC-07", "REG-17", "ADT-01", "RFD-08", "SCN", "OTHER"]);
+const VALID_NOTICE_STATUSES = new Set(["OPEN", "IN_REVIEW", "REPLIED", "PAID_DRC03", "CLOSED"]);
+const VALID_NOTICE_SOURCES = new Set(["PORTAL_API", "MANUAL", "BOOKS_AUTO_RISK"]);
+const VALID_CHALLAN_REASONS = new Set(["ANY_OTHER", "QRMP_MONTHLY", "DEMAND", "DRC_03"]);
+const VALID_CHALLAN_MODES = new Set(["EPAYMENT", "NEFT_RTGS", "OTC"]);
+const VALID_CHALLAN_STATUSES = new Set(["DRAFT", "CPIN_GENERATED", "PAID", "EXPIRED"]);
+const VALID_MAJORS = new Set(["IGST", "CGST", "SGST", "CESS"]);
+const VALID_MINORS = new Set(["tax", "interest", "penalty", "fee", "other"]);
+const VALID_DRC03_CAUSES = new Set(["VOLUNTARY", "SCN", "AUDIT", "INVESTIGATION", "SEC_73", "SEC_74", "SEC_74A", "ANNUAL_RETURN", "DRC_01B", "DRC_01C"]);
+const VALID_DRC03_MODES = new Set(["CASH_LEDGER", "CREDIT_LEDGER", "MIXED"]);
+const VALID_REFUND_CATS = new Set(["EXPWOP", "EXPWP", "IDS", "EXCESS_CASH", "DEEMED_EXPORT", "SEZ_WOP", "SEZ_WP", "ASSESSMENT_ORDER", "OTHER"]);
+const VALID_REFUND_STATUSES = new Set(["DRAFT", "ARN_GENERATED", "RFD-02_ACK", "RFD-03_DEFICIENCY", "RFD-04_PROVISIONAL", "RFD-06_SANCTIONED", "RFD-05_CREDITED", "REJECTED"]);
+const VALID_REVERSAL_TYPES = new Set(["REVERSAL_TABLE_4B2", "RULE_37_180D", "RULE_42_43", "RECLAIM_TABLE_4D1"]);
+function pickEnum<T extends string>(allowed: Set<string>, raw: unknown, fallback: T): T {
+  const s = cleanStr(raw, 32);
+  return (allowed.has(s) ? s : fallback) as T;
+}
 
 function hubKey(tenantId: string, entityId: string) {
   return `gst_portal_hub:${tenantId}:${entityId}`;
@@ -124,6 +141,13 @@ export async function POST(request: Request) {
   if (!access.permissions.canPost && access.role !== "MASTER_ADMIN") {
     return NextResponse.json({ error: "RBAC: posting authority required to modify GST Portal Hub records" }, { status: 403 });
   }
+  if (
+    (body.action === "delete_notice" || body.action === "delete_challan" || body.action === "delete_refund") &&
+    !access.permissions.canDelete &&
+    access.role !== "MASTER_ADMIN"
+  ) {
+    return NextResponse.json({ error: "RBAC: delete permission required to remove GST Portal Hub records" }, { status: 403 });
+  }
 
   const [ent] = await db
     .select({ id: entities.id })
@@ -145,7 +169,7 @@ export async function POST(request: Request) {
         id,
         refNo,
         din: cleanStr(rec.din, 48) || undefined,
-        formType: (cleanStr(rec.formType, 20) || "ASMT-10") as GstNoticeRecord["formType"],
+        formType: pickEnum<GstNoticeRecord["formType"]>(VALID_NOTICE_FORMS, rec.formType, "ASMT-10"),
         section: cleanStr(rec.section, 40) || undefined,
         period: cleanStr(rec.period, 20) || "",
         issueDate: cleanStr(rec.issueDate, 12) || nowIso.slice(0, 10),
@@ -153,12 +177,12 @@ export async function POST(request: Request) {
         taxDemand: safeAmt(rec.taxDemand),
         interestDemand: safeAmt(rec.interestDemand),
         penaltyDemand: safeAmt(rec.penaltyDemand),
-        status: (cleanStr(rec.status, 20) || "OPEN") as GstNoticeRecord["status"],
+        status: pickEnum<GstNoticeRecord["status"]>(VALID_NOTICE_STATUSES, rec.status, "OPEN"),
         replyForm: cleanStr(rec.replyForm, 20) || undefined,
         replyArn: cleanStr(rec.replyArn, 32) || undefined,
         subject: cleanStr(rec.subject, 240) || `${cleanStr(rec.formType, 20)} Notice`,
         notes: cleanStr(rec.notes, 800) || undefined,
-        source: (cleanStr(rec.source, 20) || "MANUAL") as GstNoticeRecord["source"],
+        source: pickEnum<GstNoticeRecord["source"]>(VALID_NOTICE_SOURCES, rec.source, "MANUAL"),
         updatedAt: nowIso,
       };
       const idx = store.notices.findIndex((n) => n.id === id || n.refNo.toUpperCase() === refNo.toUpperCase());
@@ -200,15 +224,15 @@ export async function POST(request: Request) {
         cpin: cleanStr(rec.cpin, 24) || undefined,
         cin: cleanStr(rec.cin, 32) || undefined,
         challanType: "PMT-06",
-        reason: (cleanStr(rec.reason, 20) || "ANY_OTHER") as GstChallanRecord["reason"],
-        paymentMode: (cleanStr(rec.paymentMode, 20) || "EPAYMENT") as GstChallanRecord["paymentMode"],
+        reason: pickEnum<GstChallanRecord["reason"]>(VALID_CHALLAN_REASONS, rec.reason, "ANY_OTHER"),
+        paymentMode: pickEnum<GstChallanRecord["paymentMode"]>(VALID_CHALLAN_MODES, rec.paymentMode, "EPAYMENT"),
         retPeriod: cleanStr(rec.retPeriod, 12),
         igst,
         cgst,
         sgst,
         cess,
         totalAmount,
-        status: (cleanStr(rec.status, 20) || "DRAFT") as GstChallanRecord["status"],
+        status: pickEnum<GstChallanRecord["status"]>(VALID_CHALLAN_STATUSES, rec.status, "DRAFT"),
         createdAt: nowIso,
         expiryDate: cleanStr(rec.expiryDate, 12) || undefined,
         notes: cleanStr(rec.notes, 400) || undefined,
@@ -231,10 +255,10 @@ export async function POST(request: Request) {
       const rec = (body.transfer as Record<string, unknown> | undefined) ?? {};
       const amount = safeAmt(rec.amount);
       if (amount <= 0) return NextResponse.json({ error: "PMT-09 transfer amount must be > 0" }, { status: 400 });
-      const fromMajor = (cleanStr(rec.fromMajor, 10) || "CGST") as GstPmt09TransferRecord["fromMajor"];
-      const fromMinor = (cleanStr(rec.fromMinor, 12) || "tax") as GstPmt09TransferRecord["fromMinor"];
-      const toMajor = (cleanStr(rec.toMajor, 10) || "IGST") as GstPmt09TransferRecord["toMajor"];
-      const toMinor = (cleanStr(rec.toMinor, 12) || "tax") as GstPmt09TransferRecord["toMinor"];
+      const fromMajor = pickEnum<GstPmt09TransferRecord["fromMajor"]>(VALID_MAJORS, rec.fromMajor, "CGST");
+      const fromMinor = pickEnum<GstPmt09TransferRecord["fromMinor"]>(VALID_MINORS, rec.fromMinor, "tax");
+      const toMajor = pickEnum<GstPmt09TransferRecord["toMajor"]>(VALID_MAJORS, rec.toMajor, "IGST");
+      const toMinor = pickEnum<GstPmt09TransferRecord["toMinor"]>(VALID_MINORS, rec.toMinor, "tax");
       if (fromMajor === toMajor && fromMinor === toMinor) {
         return NextResponse.json({ error: "Source and destination heads must be different for PMT-09" }, { status: 400 });
       }
@@ -274,11 +298,11 @@ export async function POST(request: Request) {
       const item: GstDrc03Record = {
         id: `drc03_${crypto.randomUUID().slice(0, 8)}`,
         arn: cleanStr(rec.arn, 32) || undefined,
-        cause: (cleanStr(rec.cause, 20) || "VOLUNTARY") as GstDrc03Record["cause"],
+        cause: pickEnum<GstDrc03Record["cause"]>(VALID_DRC03_CAUSES, rec.cause, "VOLUNTARY"),
         linkedNoticeRef: cleanStr(rec.linkedNoticeRef, 64) || undefined,
         periodFrom: cleanStr(rec.periodFrom, 12) || nowIso.slice(0, 10),
         periodTo: cleanStr(rec.periodTo, 12) || nowIso.slice(0, 10),
-        payMode: (cleanStr(rec.payMode, 16) || "CASH_LEDGER") as GstDrc03Record["payMode"],
+        payMode: pickEnum<GstDrc03Record["payMode"]>(VALID_DRC03_MODES, rec.payMode, "CASH_LEDGER"),
         taxAmount,
         interestAmount,
         penaltyAmount,
@@ -308,7 +332,7 @@ export async function POST(request: Request) {
       const item: GstRefundClaimRecord = {
         id,
         arn: cleanStr(rec.arn, 32) || undefined,
-        category: (cleanStr(rec.category, 24) || "EXPWOP") as GstRefundClaimRecord["category"],
+        category: pickEnum<GstRefundClaimRecord["category"]>(VALID_REFUND_CATS, rec.category, "EXPWOP"),
         periodFrom: cleanStr(rec.periodFrom, 12) || nowIso.slice(0, 10),
         periodTo: cleanStr(rec.periodTo, 12) || nowIso.slice(0, 10),
         claimedIgst,
@@ -319,7 +343,7 @@ export async function POST(request: Request) {
         bankAccountNo: cleanStr(rec.bankAccountNo, 34) || undefined,
         bankIfsc: cleanStr(rec.bankIfsc, 16).toUpperCase() || undefined,
         undertakingAccepted: true,
-        status: (cleanStr(rec.status, 24) || "DRAFT") as GstRefundClaimRecord["status"],
+        status: pickEnum<GstRefundClaimRecord["status"]>(VALID_REFUND_STATUSES, rec.status, "DRAFT"),
         portalStatusNote: cleanStr(rec.portalStatusNote, 240) || undefined,
         createdAt: nowIso,
         updatedAt: nowIso,
@@ -337,7 +361,13 @@ export async function POST(request: Request) {
       const target = store.refunds.find((r) => r.id === id);
       if (!target) return NextResponse.json({ error: "Refund claim not found" }, { status: 404 });
       if (body.arn !== undefined) target.arn = cleanStr(body.arn, 32) || target.arn;
-      if (body.status) target.status = cleanStr(body.status, 24) as GstRefundClaimRecord["status"];
+      if (body.status) {
+        const nextStatus = cleanStr(body.status, 24);
+        if (!VALID_REFUND_STATUSES.has(nextStatus)) {
+          return NextResponse.json({ error: `Invalid refund status: ${nextStatus}` }, { status: 400 });
+        }
+        target.status = nextStatus as GstRefundClaimRecord["status"];
+      }
       if (body.portalStatusNote !== undefined) target.portalStatusNote = cleanStr(body.portalStatusNote, 240);
       target.lastCheckedAt = nowIso;
       target.updatedAt = nowIso;
@@ -362,7 +392,7 @@ export async function POST(request: Request) {
       const item: GstReversalStatementEntry = {
         id: `rev_${crypto.randomUUID().slice(0, 8)}`,
         period: cleanStr(rec.period, 12) || "",
-        entryType: (cleanStr(rec.entryType, 24) || "REVERSAL_TABLE_4B2") as GstReversalStatementEntry["entryType"],
+        entryType: pickEnum<GstReversalStatementEntry["entryType"]>(VALID_REVERSAL_TYPES, rec.entryType, "REVERSAL_TABLE_4B2"),
         igst,
         cgst,
         sgst,

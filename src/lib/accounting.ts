@@ -1949,14 +1949,14 @@ export async function computeFinancialStatements(
       if (!ent?.is_gst_registered) return false;
       if (v.voucher_type !== "SALES" && v.voucher_type !== "PURCHASE") return false;
       const gst = Number(v.gst_amount);
-      return (gst > 0 && !v.party_gstin && !v.is_import) || (v.party_gstin && v.party_gstin.length !== 15);
+      return (gst > 0 && !v.party_gstin && !v.is_import) || (Boolean(v.party_gstin) && v.party_gstin!.trim().length !== 15);
     })
     .slice(0, 100)
     .map((v) => ({
       id: v.id,
       voucherNumber: v.voucher_number,
       reason:
-        v.party_gstin && v.party_gstin.length !== 15
+        v.party_gstin && v.party_gstin.trim().length !== 15
           ? `GSTR-1/3B JSON Error: Invalid GSTIN length (${v.party_gstin})`
           : "GSTR-1 B2B / GSTR-2B Match Warning: Missing Party GSTIN on taxable invoice",
     }));
@@ -2009,10 +2009,17 @@ export async function computeFinancialStatements(
     ).toFixed(2)
   );
   const eligiblePurchases = purchaseVouchers.filter(
-    (v) => v.is_import || Boolean(v.party_gstin && v.party_gstin.trim().length === 15)
+    (v) => v.is_eligible_for_itc !== false && (v.is_import || Boolean(v.party_gstin && v.party_gstin.trim().length === 15))
+  );
+  const eligibleDebitNotes = debitNotes.filter(
+    (v) => v.is_eligible_for_itc !== false && (v.is_import || Boolean(v.party_gstin && v.party_gstin.trim().length === 15))
   );
   const gstr2bEligibleItcTotal = Number(
-    eligiblePurchases.reduce((s, v) => s + Number(v.gst_amount), 0).toFixed(2)
+    Math.max(
+      0,
+      eligiblePurchases.reduce((s, v) => s + Number(v.gst_amount), 0) -
+        eligibleDebitNotes.reduce((s, v) => s + Number(v.gst_amount), 0)
+    ).toFixed(2)
   );
 
   const seenPurchKeys = new Map<string, { voucherNumber: string; gst: number }>();

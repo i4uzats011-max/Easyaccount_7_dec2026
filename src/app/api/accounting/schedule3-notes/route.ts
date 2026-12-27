@@ -9,6 +9,8 @@ import {
   generateSchedule3BalanceSheetAndNotes,
 } from "@/lib/schedule3-notes-ml";
 
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
 const postSchema = z.discriminatedUnion("action", [
   z.object({
     action: z.literal("create_heading"),
@@ -58,11 +60,14 @@ export async function GET(request: Request) {
 
   const url = new URL(request.url);
   const tenantId = url.searchParams.get("tenantId");
-  if (!tenantId) return NextResponse.json({ error: "tenantId required" }, { status: 400 });
+  if (!tenantId || !UUID_RE.test(tenantId)) return NextResponse.json({ error: "Valid tenantId UUID required" }, { status: 400 });
 
   const access = await ensureTenantAccess(tenantId, user.id, user.email);
   if (!access) return NextResponse.json({ error: "Forbidden" }, { status: 403 });
   const reqEntityId = url.searchParams.get("entityId");
+  if (reqEntityId && reqEntityId !== "ALL" && !UUID_RE.test(reqEntityId)) {
+    return NextResponse.json({ error: "Valid entityId UUID required" }, { status: 400 });
+  }
   if (access.permissions.entityId && reqEntityId && reqEntityId !== "ALL" && access.permissions.entityId !== reqEntityId) {
     return NextResponse.json({ error: "RBAC: user restricted to another branch" }, { status: 403 });
   }
@@ -103,6 +108,15 @@ export async function POST(request: Request) {
   }
 
   const branchEntityId = access.permissions.entityId;
+  const scopedReqEntityId = "entityId" in d ? (d.entityId ?? null) : null;
+  if (scopedReqEntityId) {
+    const entCheck = await db.execute(sql`
+      SELECT id FROM entities WHERE id = ${scopedReqEntityId}::uuid AND tenant_id = ${d.tenantId}::uuid LIMIT 1
+    `);
+    if (!entCheck.rows || entCheck.rows.length === 0) {
+      return NextResponse.json({ error: "Entity not found in tenant" }, { status: 404 });
+    }
+  }
   await ensureSchedule3MappingTables();
 
   if (d.action === "create_heading") {
