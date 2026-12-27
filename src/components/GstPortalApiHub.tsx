@@ -27,6 +27,8 @@ import {
   computeBooksSixGstLedgers,
   computeGstRefundEligibility,
   emptyPortalHubStore,
+  parsePortalLedgerBalances,
+  scanBooksForNoticeRisks,
   sumMinorHead,
   type GstChallanRecord,
   type GstDrc03Record,
@@ -37,6 +39,7 @@ import {
   type GstRefundCategory,
   type GstRefundStatus,
   type GstReversalStatementEntry,
+  type ParsedPortalLedgerBalances,
 } from "@/lib/gst-portal-hub";
 
 type HubTab = "ledgers" | "notices" | "challans" | "refunds" | "apis";
@@ -92,6 +95,7 @@ export function GstPortalApiHub({
   const [loading, setLoading] = useState(false);
   const [busy, setBusy] = useState(false);
   const [apiResult, setApiResult] = useState<{ label: string; data: Record<string, unknown> } | null>(null);
+  const [portalBalances, setPortalBalances] = useState<ParsedPortalLedgerBalances | null>(null);
 
   // Notice form state
   const [nRef, setNRef] = useState("");
@@ -235,19 +239,48 @@ export function GstPortalApiHub({
       setBusy(true);
       try {
         const resp = await onCallGsp(action, { retPeriod, ...extra });
-        if (resp) setApiResult({ label, data: resp });
+        if (resp) {
+          setApiResult({ label, data: resp });
+          if (action === "gstr3b_ledgers") {
+            const parsed = parsePortalLedgerBalances(resp);
+            if (parsed) {
+              setPortalBalances(parsed);
+              onStatus(`Live Portal Ledgers parsed — Credit ₹${fmt(parsed.credit.total)}, Cash ₹${fmt(parsed.cash.total)} ✓`);
+            }
+          }
+        }
       } finally {
         setBusy(false);
       }
     },
-    [onCallGsp, retPeriod]
+    [onCallGsp, onStatus, retPeriod]
   );
+
+  const handleUploadPortalLedgerJson = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = "";
+    if (!file) return;
+    try {
+      const text = await file.text();
+      const parsed = parsePortalLedgerBalances(text);
+      if (!parsed) {
+        onError("Uploaded JSON did not contain recognizable GST Credit/Cash/Liability ledger balances.");
+        return;
+      }
+      setPortalBalances(parsed);
+      onError(null);
+      onStatus(`Imported ${file.name} — Credit ₹${fmt(parsed.credit.total)}, Cash ₹${fmt(parsed.cash.total)} ✓`);
+    } catch {
+      onError("Could not read uploaded JSON file.");
+    }
+  };
 
   const entityVouchers = useMemo(
     () => vouchers.filter((v) => !entityId || v.entity_id === entityId),
     [vouchers, entityId]
   );
   const sixLedgers = useMemo(() => computeBooksSixGstLedgers(entityVouchers, store), [entityVouchers, store]);
+  const noticeRisks = useMemo(() => scanBooksForNoticeRisks(entityVouchers), [entityVouchers]);
 
   const refundEligibility = useMemo(() => {
     const expAuto = entityVouchers
@@ -376,7 +409,7 @@ export function GstPortalApiHub({
   );
 
   return (
-    <div className="space-y-4 text-xs">
+    <div className="space-y-4 pb-20 text-xs">
       {/* Header + Sub-tabs */}
       <div className="bg-white border border-slate-200 rounded-xl p-4 shadow-sm space-y-3">
         <div className="flex flex-wrap items-center justify-between gap-2">
@@ -574,6 +607,71 @@ export function GstPortalApiHub({
             </div>
           </div>
 
+          {/* Portal JSON Import + Books vs Portal Variance */}
+          <div className="bg-white border border-indigo-200 rounded-xl p-4 shadow-sm space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <h4 className="font-bold text-slate-900">Books vs GST Portal Ledger Reconciliation</h4>
+                <p className="text-[11px] text-slate-500">Auto-populated from Live API (<code className="font-mono">/v1/gstr3b/ledgers</code>) or upload an official GST Portal Ledger JSON export.</p>
+              </div>
+              <label className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-indigo-300 bg-indigo-50 px-3 py-1.5 text-[11px] font-semibold text-[#4c3cce] hover:bg-indigo-100">
+                <Download className="h-3.5 w-3.5 rotate-180" />
+                Upload Portal Ledger JSON
+                <input
+                  type="file"
+                  accept=".json,application/json"
+                  onChange={(e) => void handleUploadPortalLedgerJson(e)}
+                  aria-label="Upload official GST Portal ledger JSON"
+                  className="hidden"
+                />
+              </label>
+            </div>
+            {portalBalances ? (
+              <div className="overflow-x-auto">
+                <table className="w-full text-[11px]">
+                  <thead className="bg-slate-50 text-slate-600">
+                    <tr>
+                      <th className="py-1.5 px-2 text-left">Ledger / Tax Head</th>
+                      <th className="py-1.5 px-2 text-right">Books (₹)</th>
+                      <th className="py-1.5 px-2 text-right">Portal ({portalBalances.sourceLabel})</th>
+                      <th className="py-1.5 px-2 text-right">Variance (Books − Portal)</th>
+                    </tr>
+                  </thead>
+                  <tbody className="font-mono">
+                    {(
+                      [
+                        ["Credit IGST", sixLedgers.creditLedger.igst, portalBalances.credit.igst],
+                        ["Credit CGST", sixLedgers.creditLedger.cgst, portalBalances.credit.cgst],
+                        ["Credit SGST", sixLedgers.creditLedger.sgst, portalBalances.credit.sgst],
+                        ["Credit CESS", sixLedgers.creditLedger.cess, portalBalances.credit.cess],
+                        ["Credit TOTAL", sixLedgers.creditLedger.total, portalBalances.credit.total],
+                        ["Cash TOTAL (Est vs Portal)", sixLedgers.cashLedgerEstimate.totalCashRequired, portalBalances.cash.total],
+                        ["Liability TOTAL", sixLedgers.liabilityRegister.totalLiability, portalBalances.liabilityTotal],
+                      ] as const
+                    ).map(([lbl, bk, pt]) => {
+                      const diff = Math.round((bk - pt) * 100) / 100;
+                      const isTot = lbl.includes("TOTAL");
+                      return (
+                        <tr key={lbl} className={`border-t border-slate-100 ${isTot ? "bg-indigo-50/40 font-bold" : ""}`}>
+                          <td className="py-1.5 px-2 font-sans text-slate-800">{lbl}</td>
+                          <td className="py-1.5 px-2 text-right">₹{fmt(bk)}</td>
+                          <td className="py-1.5 px-2 text-right">₹{fmt(pt)}</td>
+                          <td className={`py-1.5 px-2 text-right font-bold ${Math.abs(diff) < 1 ? "text-emerald-700" : "text-rose-700"}`}>
+                            {diff > 0 ? "+" : ""}₹{fmt(diff)}
+                          </td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
+            ) : (
+              <div className="rounded-lg border border-dashed border-slate-200 bg-slate-50 px-3 py-2 text-[11px] text-slate-500">
+                Click &ldquo;Fetch Live Credit &amp; Cash (API)&rdquo; or upload a GST Portal ledger JSON file to compare exact head-wise IGST/CGST/SGST/CESS balances against books.
+              </div>
+            )}
+          </div>
+
           {/* Log Reversal / Reclaim Statement Entry */}
           <div className="bg-white border border-slate-200 rounded-xl p-4 shadow-sm space-y-2.5">
             <h4 className="font-bold text-slate-900">Log Credit Reversal / Reclaim Statement Entry (Rule 37 / 42 / 43 / Table 4B2 / 4D1)</h4>
@@ -678,6 +776,72 @@ export function GstPortalApiHub({
                 <Download className="h-3 w-3" /> Export JSON
               </button>
             </div>
+          </div>
+
+          {/* Proactive Books Notice-Risk Scanner */}
+          <div className="bg-white border border-amber-200 rounded-xl p-4 shadow-sm space-y-2.5">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <h4 className="font-bold text-slate-900 flex items-center gap-1.5">
+                  <AlertTriangle className="h-4 w-4 text-amber-600" />
+                  Proactive Notice-Risk Scanner (POSTED Books)
+                </h4>
+                <p className="text-[11px] text-slate-500">
+                  Detects real triggers for ASMT-10, DRC-01, DRC-01C, Rule 37 (&gt;180d unpaid ITC) &amp; Rule 138 (&ge;₹50k missing E-Way Bill).
+                </p>
+              </div>
+              <span className={`rounded-full px-2.5 py-0.5 text-[10px] font-bold ${noticeRisks.length > 0 ? "bg-amber-100 text-amber-900" : "bg-emerald-100 text-emerald-800"}`}>
+                {noticeRisks.length > 0 ? `${noticeRisks.length} Risk Trigger${noticeRisks.length === 1 ? "" : "s"}` : "Clean Books ✓"}
+              </span>
+            </div>
+            {noticeRisks.length > 0 && (
+              <div className="overflow-x-auto max-h-56">
+                <table className="w-full text-[11px]">
+                  <thead className="bg-amber-50/70 text-amber-950">
+                    <tr>
+                      <th className="py-1.5 px-2 text-left">Likely Form</th>
+                      <th className="py-1.5 px-2 text-left">Voucher / Period</th>
+                      <th className="py-1.5 px-2 text-left">Risk Summary</th>
+                      <th className="py-1.5 px-2 text-right">Exposure ₹</th>
+                      <th className="py-1.5 px-2 text-center">Action</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {noticeRisks.map((rk) => (
+                      <tr key={rk.id} className="border-t border-slate-100 hover:bg-amber-50/30">
+                        <td className="py-1.5 px-2 font-mono font-bold">
+                          <span className={`rounded px-1.5 py-0.5 text-[10px] ${rk.severity === "HIGH" ? "bg-rose-100 text-rose-800" : "bg-amber-100 text-amber-900"}`}>
+                            {rk.likelyNoticeForm}
+                          </span>
+                        </td>
+                        <td className="py-1.5 px-2 font-mono text-slate-700">
+                          {rk.voucherNumber}
+                          <div className="text-[9px] text-slate-400">{rk.period || "—"}</div>
+                        </td>
+                        <td className="py-1.5 px-2 text-slate-700">{rk.summary}</td>
+                        <td className="py-1.5 px-2 text-right font-mono font-bold">₹{fmt(rk.riskAmount)}</td>
+                        <td className="py-1.5 px-2 text-center">
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setNRef(`RISK-${rk.voucherNumber}`);
+                              setNForm(rk.likelyNoticeForm);
+                              if (rk.period) setNPeriod(rk.period);
+                              setNTax(String(rk.riskAmount || ""));
+                              setNSubj(rk.summary.slice(0, 140));
+                              onStatus(`Prefilled ${rk.likelyNoticeForm} notice form for ${rk.voucherNumber} — review & save.`);
+                            }}
+                            className="rounded border border-indigo-200 bg-indigo-50 px-2 py-0.5 text-[10px] font-semibold text-[#4c3cce] hover:bg-indigo-100 whitespace-nowrap"
+                          >
+                            Track as Notice
+                          </button>
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
           </div>
 
           <form onSubmit={handleSaveNotice} className="bg-white border border-slate-200 rounded-xl p-4 shadow-sm space-y-2.5">
@@ -996,13 +1160,31 @@ export function GstPortalApiHub({
               <h4 className="font-bold text-slate-900">Refund Eligibility Calculator — Rule 89(4) EXPWOP &amp; Rule 89(5) Inverted Duty (Notif. 14/2022-CT)</h4>
               <span className="font-mono font-extrabold text-sm text-[#4c3cce]">Indicative Max: ₹{fmt(refundEligibility.totalIndicativeMax)}</span>
             </div>
-            <div className="grid grid-cols-2 sm:grid-cols-6 gap-2">
-              <input type="number" min={0} placeholder="Export Zero-Rated T/O" value={calcExpT} onChange={(e) => setCalcExpT(e.target.value)} className="rounded-lg border border-slate-300 px-2 py-1.5 font-mono" />
-              <input type="number" min={0} placeholder="Inverted Rated T/O" value={calcInvT} onChange={(e) => setCalcInvT(e.target.value)} className="rounded-lg border border-slate-300 px-2 py-1.5 font-mono" />
-              <input type="number" min={0} placeholder="Adjusted Total T/O" value={calcAdjT} onChange={(e) => setCalcAdjT(e.target.value)} className="rounded-lg border border-slate-300 px-2 py-1.5 font-mono" />
-              <input type="number" min={0} placeholder="Output Tax on IDS" value={calcOutInv} onChange={(e) => setCalcOutInv(e.target.value)} className="rounded-lg border border-slate-300 px-2 py-1.5 font-mono" />
-              <input type="number" min={0} placeholder="Net ITC (Inputs Goods)" value={calcItcGoods} onChange={(e) => setCalcItcGoods(e.target.value)} className="rounded-lg border border-slate-300 px-2 py-1.5 font-mono" />
-              <input type="number" min={0} placeholder="Net ITC (Input Svc)" value={calcItcSvc} onChange={(e) => setCalcItcSvc(e.target.value)} className="rounded-lg border border-slate-300 px-2 py-1.5 font-mono" />
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
+              <label className="space-y-1">
+                <span className="text-[10px] font-semibold text-slate-600">Export Zero-Rated Turnover (₹)</span>
+                <input type="number" min={0} placeholder="Auto from export sales" value={calcExpT} onChange={(e) => setCalcExpT(e.target.value)} className="w-full rounded-lg border border-slate-300 px-2.5 py-1.5 font-mono" />
+              </label>
+              <label className="space-y-1">
+                <span className="text-[10px] font-semibold text-slate-600">Inverted-Rated Turnover (₹)</span>
+                <input type="number" min={0} placeholder="e.g. 500000" value={calcInvT} onChange={(e) => setCalcInvT(e.target.value)} className="w-full rounded-lg border border-slate-300 px-2.5 py-1.5 font-mono" />
+              </label>
+              <label className="space-y-1">
+                <span className="text-[10px] font-semibold text-slate-600">Adjusted Total Turnover (₹)</span>
+                <input type="number" min={0} placeholder="Auto from posted sales" value={calcAdjT} onChange={(e) => setCalcAdjT(e.target.value)} className="w-full rounded-lg border border-slate-300 px-2.5 py-1.5 font-mono" />
+              </label>
+              <label className="space-y-1">
+                <span className="text-[10px] font-semibold text-slate-600">Output Tax on Inverted Supply (₹)</span>
+                <input type="number" min={0} placeholder="Tax on IDS sales" value={calcOutInv} onChange={(e) => setCalcOutInv(e.target.value)} className="w-full rounded-lg border border-slate-300 px-2.5 py-1.5 font-mono" />
+              </label>
+              <label className="space-y-1">
+                <span className="text-[10px] font-semibold text-slate-600">Net ITC — Inputs Goods (₹)</span>
+                <input type="number" min={0} placeholder="Auto from PMT-02 credit" value={calcItcGoods} onChange={(e) => setCalcItcGoods(e.target.value)} className="w-full rounded-lg border border-slate-300 px-2.5 py-1.5 font-mono" />
+              </label>
+              <label className="space-y-1">
+                <span className="text-[10px] font-semibold text-slate-600">Net ITC — Input Services (₹)</span>
+                <input type="number" min={0} placeholder="For Rule 89(5) ratio" value={calcItcSvc} onChange={(e) => setCalcItcSvc(e.target.value)} className="w-full rounded-lg border border-slate-300 px-2.5 py-1.5 font-mono" />
+              </label>
             </div>
             <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 font-mono text-[11px]">
               <div className="rounded-lg bg-emerald-50 border border-emerald-200 px-3 py-2">Rule 89(4) EXPWOP (LUT): <strong>₹{fmt(refundEligibility.rule89_4ExpWopRefund)}</strong></div>
@@ -1065,8 +1247,8 @@ export function GstPortalApiHub({
               >
                 Submit via GSP API
               </button>
-              <div className="ml-auto flex items-center gap-1.5">
-                <input value={arnLookup} onChange={(e) => setArnLookup(e.target.value.toUpperCase())} placeholder="15-char ARN to track" className="w-40 rounded-lg border border-slate-300 px-2.5 py-1.5 font-mono uppercase" />
+              <div className="sm:ml-auto flex flex-wrap items-center gap-1.5">
+                <input value={arnLookup} onChange={(e) => setArnLookup(e.target.value.toUpperCase())} placeholder="15-char ARN to track" aria-label="15-char Refund ARN" className="w-52 rounded-lg border border-slate-300 px-2.5 py-1.5 font-mono uppercase" />
                 <button
                   type="button"
                   disabled={busy || !arnLookup.trim()}

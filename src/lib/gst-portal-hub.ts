@@ -489,3 +489,209 @@ export const GST_API_CAPABILITY_MATRIX: GstApiCapabilityRow[] = [
   { module: "E-Invoice & E-Way", operation: "IRN Generate/Cancel/Details + EWB Generate/Extend/PDF/Close", providerStatus: "LIVE_GSTINAPI", gspAction: "ewaybill_generate", endpointNote: "Live NIC IRP/EWB with encrypted entity vault" },
   { module: "Master & Recon", operation: "GSTIN Profile, PAN→GSTINs, Udyam, MCA CIN, HSN, Watchlists, Webhooks", providerStatus: "LIVE_GSTINAPI", gspAction: "gstin_complete_profile", endpointNote: "Live gstinapi.in v1.2.0 tools" },
 ];
+
+export interface ParsedPortalLedgerBalances {
+  credit: GstTaxHeadMatrix & { total: number };
+  cash: GstTaxHeadMatrix & { total: number };
+  liabilityTotal: number;
+  sourceLabel: string;
+}
+
+function readHeadAmount(obj: unknown): number {
+  if (typeof obj === "number") return Number.isFinite(obj) ? round2(obj) : 0;
+  if (typeof obj === "string") {
+    const n = Number(obj.replace(/,/g, ""));
+    return Number.isFinite(n) ? round2(n) : 0;
+  }
+  if (obj && typeof obj === "object") {
+    const r = obj as Record<string, unknown>;
+    const hasParts =
+      r.tx !== undefined ||
+      r.tax !== undefined ||
+      r.intr !== undefined ||
+      r.interest !== undefined ||
+      r.pen !== undefined ||
+      r.penalty !== undefined ||
+      r.fee !== undefined ||
+      r.oth !== undefined ||
+      r.other !== undefined;
+    if (hasParts) {
+      return round2(
+        readHeadAmount(r.tx ?? r.tax ?? 0) +
+          readHeadAmount(r.intr ?? r.interest ?? 0) +
+          readHeadAmount(r.pen ?? r.penalty ?? 0) +
+          readHeadAmount(r.fee ?? 0) +
+          readHeadAmount(r.oth ?? r.other ?? 0)
+      );
+    }
+    return readHeadAmount(r.tot ?? r.total ?? 0);
+  }
+  return 0;
+}
+
+function parseTaxHeads(node: unknown): GstTaxHeadMatrix & { total: number } {
+  const o = (node && typeof node === "object" ? node : {}) as Record<string, unknown>;
+  const igst = readHeadAmount(o.igst ?? o.igst_bal ?? o.iamt ?? o.igstBal);
+  const cgst = readHeadAmount(o.cgst ?? o.cgst_bal ?? o.camt ?? o.cgstBal);
+  const sgst = readHeadAmount(o.sgst ?? o.sgst_bal ?? o.samt ?? o.sgstBal);
+  const cess = readHeadAmount(o.cess ?? o.cess_bal ?? o.csamt ?? o.cessBal);
+  return { igst, cgst, sgst, cess, total: round2(igst + cgst + sgst + cess) };
+}
+
+/**
+ * Extracts real Electronic Credit, Cash & Liability balances from either:
+ * - gstinapi.in POST /v1/gstr3b/ledgers JSON response
+ * - Official GST Portal downloaded JSON exports
+ */
+export function parsePortalLedgerBalances(rawInput: unknown): ParsedPortalLedgerBalances | null {
+  let obj: Record<string, unknown> | null = null;
+  if (typeof rawInput === "string") {
+    try {
+      const p = JSON.parse(rawInput);
+      if (p && typeof p === "object") obj = p as Record<string, unknown>;
+    } catch {
+      return null;
+    }
+  } else if (rawInput && typeof rawInput === "object") {
+    obj = rawInput as Record<string, unknown>;
+  }
+  if (!obj) return null;
+
+  const gspResp = (obj.gspResponse && typeof obj.gspResponse === "object" ? obj.gspResponse : obj) as Record<string, unknown>;
+  const cashCredRoot = (gspResp.cashAndCreditLedgers && typeof gspResp.cashAndCreditLedgers === "object"
+    ? gspResp.cashAndCreditLedgers
+    : gspResp) as Record<string, unknown>;
+  const data = (cashCredRoot.data && typeof cashCredRoot.data === "object"
+    ? cashCredRoot.data
+    : cashCredRoot.result && typeof cashCredRoot.result === "object"
+      ? cashCredRoot.result
+      : cashCredRoot) as Record<string, unknown>;
+
+  const creditNode = data.itc_bal ?? data.credit_ledger ?? data.cl_bal ?? data.creditBalance ?? data.itcBal ?? null;
+  const cashNode = data.cash_bal ?? data.cash_ledger ?? data.cashBalance ?? data.cashBal ?? null;
+  const liabNode = data.liab_bal ?? data.liability_ledger ?? data.liabilityBalance ?? data.totalLiability ?? null;
+
+  const credit = parseTaxHeads(creditNode);
+  const cash = parseTaxHeads(cashNode);
+  const liabilityTotal =
+    typeof liabNode === "number" || typeof liabNode === "string"
+      ? readHeadAmount(liabNode)
+      : liabNode && typeof liabNode === "object"
+        ? parseTaxHeads(liabNode).total
+        : 0;
+
+  if (credit.total === 0 && cash.total === 0 && liabilityTotal === 0) return null;
+  return {
+    credit,
+    cash,
+    liabilityTotal,
+    sourceLabel: cashNode || creditNode ? "GST Portal / GSP Ledger JSON" : "Custom JSON",
+  };
+}
+
+export interface NoticeRiskTrigger {
+  id: string;
+  likelyNoticeForm: GstNoticeFormType;
+  severity: "HIGH" | "MEDIUM";
+  voucherNumber: string;
+  period: string;
+  riskAmount: number;
+  summary: string;
+}
+
+/**
+ * Scans POSTED vouchers to proactively flag real books risks that commonly trigger
+ * ASMT-10 / DRC-01B / DRC-01C / Rule 37 / Rule 138 GST notices.
+ */
+export function scanBooksForNoticeRisks(
+  vouchers: Array<VoucherLikeForGstHub & { voucher_number?: string; party_gstin?: string | null; eway_bill_no?: string | null; payment_status?: string | null }>,
+  asOfIso = new Date().toISOString().slice(0, 10)
+): NoticeRiskTrigger[] {
+  const asOfMs = Date.parse(`${asOfIso.slice(0, 10)}T00:00:00Z`) || Date.now();
+  const triggers: NoticeRiskTrigger[] = [];
+
+  for (const v of vouchers) {
+    if (v.status !== "POSTED") continue;
+    const gstAmt = round2(Number(v.gst_amount || 0) || Number(v.igst_amount || 0) + Number(v.cgst_amount || 0) + Number(v.sgst_amount || 0));
+    const totAmt = round2(Number(v.total_amount || 0));
+    const pGstin = String(v.party_gstin || "").trim().toUpperCase();
+    const mm = String(v.posting_date || "").slice(5, 7);
+    const yyyy = String(v.posting_date || "").slice(0, 4);
+    const period = mm && yyyy ? `${mm}${yyyy}` : "";
+    const vNo = v.voucher_number || v.id.slice(0, 8);
+
+    // 1. Invalid GSTIN format on B2B taxable invoice -> ASMT-10 / DRC-01C ITC risk
+    if (pGstin && !/^[0-9]{2}[A-Z]{5}[0-9]{4}[A-Z][1-9A-Z]Z[0-9A-Z]$/.test(pGstin) && gstAmt > 0) {
+      triggers.push({
+        id: `risk-gstin-${v.id}`,
+        likelyNoticeForm: v.voucher_type === "PURCHASE" ? "DRC-01C" : "ASMT-10",
+        severity: "HIGH",
+        voucherNumber: vNo,
+        period,
+        riskAmount: gstAmt,
+        summary: `Invalid GSTIN format "${pGstin}" on taxable ${v.voucher_type} — risks ITC disallowance or ASMT-10 scrutiny.`,
+      });
+    }
+
+    // 2. Unpaid purchase > 180 days with ITC -> Rule 37 / DRC-01C reversal risk
+    if (
+      (v.voucher_type === "PURCHASE" || v.voucher_type === "EXPENSE") &&
+      v.is_eligible_for_itc !== false &&
+      gstAmt > 0 &&
+      !v.is_import &&
+      !v.is_rcm &&
+      String(v.payment_status || "").toUpperCase() !== "PAID"
+    ) {
+      const postMs = Date.parse(`${String(v.posting_date || "").slice(0, 10)}T00:00:00Z`);
+      if (Number.isFinite(postMs)) {
+        const ageDays = Math.floor((asOfMs - postMs) / 86400000);
+        if (ageDays > 180) {
+          triggers.push({
+            id: `risk-r37-${v.id}`,
+            likelyNoticeForm: "DRC-01C",
+            severity: "HIGH",
+            voucherNumber: vNo,
+            period,
+            riskAmount: gstAmt,
+            summary: `Rule 37: Purchase unpaid for ${ageDays} days (>180d) — reverse ITC ₹${gstAmt.toLocaleString("en-IN")} with Sec 50 interest.`,
+          });
+        }
+      }
+    }
+
+    // 3. Taxable purchase missing supplier GSTIN -> DRC-01C (GSTR-2B absent)
+    if (v.voucher_type === "PURCHASE" && gstAmt > 0 && !v.is_import && !v.is_rcm && !pGstin) {
+      triggers.push({
+        id: `risk-nogstin-${v.id}`,
+        likelyNoticeForm: "DRC-01C",
+        severity: "MEDIUM",
+        voucherNumber: vNo,
+        period,
+        riskAmount: gstAmt,
+        summary: `Taxable Purchase missing Supplier GSTIN — cannot appear in GSTR-2B (DRC-01C mismatch trigger).`,
+      });
+    }
+
+    // 4. Rule 138 E-Way Bill check: Goods Sales >= ₹50,000 missing EWB number (MOV-07 / Sec 129 detention risk)
+    if (
+      v.voucher_type === "SALES" &&
+      totAmt >= 50000 &&
+      !v.eway_bill_no &&
+      gstAmt > 0
+    ) {
+      triggers.push({
+        id: `risk-ewb-${v.id}`,
+        likelyNoticeForm: "DRC-01",
+        severity: "MEDIUM",
+        voucherNumber: vNo,
+        period,
+        riskAmount: totAmt,
+        summary: `Rule 138: Taxable Sale ₹${totAmt.toLocaleString("en-IN")} >= ₹50,000 without E-Way Bill No. (verify goods vs service supply).`,
+      });
+    }
+
+    if (triggers.length >= 25) break;
+  }
+
+  return triggers;
+}
