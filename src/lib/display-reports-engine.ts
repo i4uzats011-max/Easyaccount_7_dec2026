@@ -1614,7 +1614,7 @@ interface TrialBalanceTreeNode {
         avgCost: round2(effCost),
         lpc: rates.lpc,
         stdSellingPrice: rates.avgSalePrice,
-        closingValue: round2(qty * effCost),
+        closingValue: qty > 0 && effCost > 0 ? round2(qty * effCost) : 0,
         closingAltQty,
         reorderLevel: Number(it.reorder_level || 0),
         inwardQty: round2(inwardQty),
@@ -1777,7 +1777,7 @@ interface TrialBalanceTreeNode {
         Array.from(itemQty.entries()).reduce((s, [k, q]) => {
           const it = ds.itemById.get(k) ?? ds.items.find((x) => x.name === k);
           const unitCost = Number(it?.avg_cost || 0) || itemRateFallback.get(k) || 0;
-          return s + q * unitCost;
+          return s + (q > 0 && unitCost > 0 ? q * unitCost : 0);
         }, 0)
       );
       return {

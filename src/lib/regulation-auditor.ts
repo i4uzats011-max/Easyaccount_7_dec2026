@@ -252,7 +252,7 @@ export async function runRegulationComplianceAudit(
     {
       code: "REG-07",
       title: "Income Tax Act Controls (40A(3), 269ST, 43B(h), TDS)",
-      regulationSource: "Income Tax Act 1961",
+      regulationSource: "Income-tax Act, 2025 / 1961",
       status: statutory.exceptionSummary.incomeTaxRiskCount === 0 ? "PASS" : "WARN",
       score: statutory.exceptionSummary.incomeTaxRiskCount === 0 ? 100 : 75,
       summary: `${statutory.exceptionSummary.incomeTaxRiskCount} Income Tax / TDS flags surfaced (Exposure ₹${statutory.exceptionSummary.incomeTaxExposureInr.toLocaleString("en-IN")}) for CA triage.`,

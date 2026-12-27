@@ -342,9 +342,11 @@ export async function orchestrateComplianceIntelligence(input: {
 
   // 1. Income Tax ML Rules (Cash limits & Depreciation / Advance Tax)
   const incomeTaxAlerts: string[] = [];
-  if (isCash && input.voucherType !== "SALES" && amt > 10000) {
+  const isGoodsCarriage = /\b(gta|goods\s*carriage|transport|freight|lorry|truck\s*hire|bilty)\b/.test(text);
+  const cashLimit40a3 = isGoodsCarriage ? 35000 : 10000;
+  if (isCash && input.voucherType !== "SALES" && amt > cashLimit40a3) {
     incomeTaxAlerts.push(
-      `Sec 40A(3) Disallowance Risk: Cash payment ₹${amt} exceeds ₹10,000/day limit; entire expense disallowed under Income Tax Act.`
+      `Sec 40A(3) / ITA 2025 Sec 36(4) Disallowance Risk: Cash payment ₹${amt} exceeds ₹${cashLimit40a3.toLocaleString("en-IN")}/day limit${isGoodsCarriage ? " (goods carriage/GTA)" : ""}; entire expense disallowed.`
     );
   }
   if (isCash && input.voucherType === "SALES" && amt >= 200000) {

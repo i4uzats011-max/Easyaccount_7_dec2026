@@ -442,11 +442,11 @@ export function PanPartyConsolidationPanel({
         <table className="w-full text-[11px]">
           <thead>
             <tr className="bg-slate-50 border-b border-slate-200 text-slate-600 font-semibold text-left">
-              <th className="py-2 px-2 sticky left-0 z-10 bg-slate-50">PAN &amp; Consolidated Party</th>
+              <th className="py-2 px-2 sticky left-0 z-10 bg-slate-50 max-w-[200px]">PAN &amp; Party</th>
               <th className="py-2 px-2">Subsidiary Exposure</th>
-              <th className="py-2 px-2 text-right whitespace-nowrap">Sales / Receipts</th>
-              <th className="py-2 px-2 text-right whitespace-nowrap">Purchases / Payments</th>
-              <th className="py-2 px-2 text-right">Net Group Bal</th>
+              <th className="py-2 px-2 text-right whitespace-nowrap">Sales / Rcpt</th>
+              <th className="py-2 px-2 text-right whitespace-nowrap">Purch / Pay</th>
+              <th className="py-2 px-2 text-right whitespace-nowrap">Net Bal</th>
               <th className="py-2 px-2">Signal</th>
               <th className="py-2 px-2 text-right">Ledger</th>
             </tr>
@@ -454,7 +454,7 @@ export function PanPartyConsolidationPanel({
           <tbody className="divide-y divide-slate-100">
             {(summary?.rows ?? []).map((row) => (
               <tr key={row.groupKey} className="hover:bg-slate-50/80 align-top">
-                <td className="py-2.5 px-2 space-y-1 sticky left-0 z-10 bg-white min-w-[175px] border-r border-slate-100">
+                <td className="py-2.5 px-2 space-y-1 sticky left-0 z-10 bg-white min-w-[155px] max-w-[200px] border-r border-slate-100 break-words">
                   <div className="font-bold text-slate-900">{row.canonicalName}</div>
                   <div className="flex flex-wrap gap-1">
                     {row.pan ? (
@@ -489,18 +489,18 @@ export function PanPartyConsolidationPanel({
                     </div>
                   )}
                 </td>
-                <td className="py-3 px-4">
+                <td className="py-2.5 px-2">
                   <div className="space-y-1">
                     {row.subsidiaries.map((sub) => (
                       <div
                         key={sub.entityId}
-                        className="flex items-center justify-between gap-2 rounded border border-slate-200 bg-slate-50 px-2 py-1 text-[11px]"
+                        className="flex items-center justify-between gap-1.5 rounded border border-slate-200 bg-slate-50 px-1.5 py-0.5 text-[10px]"
                       >
-                        <span className="font-semibold text-slate-800 truncate max-w-[170px]" title={sub.entityName}>
+                        <span className="font-semibold text-slate-800 truncate max-w-[120px]" title={sub.entityName}>
                           [{sub.companyCode}] {sub.entityName}
                         </span>
                         <span
-                          className={`font-mono font-bold ${
+                          className={`font-mono font-bold whitespace-nowrap ${
                             sub.netBalance >= 0 ? "text-emerald-700" : "text-rose-700"
                           }`}
                         >
@@ -510,37 +510,37 @@ export function PanPartyConsolidationPanel({
                     ))}
                   </div>
                 </td>
-                <td className="py-3 px-4 text-right font-mono text-[11px] whitespace-nowrap">
+                <td className="py-2.5 px-2 text-right font-mono text-[10.5px] whitespace-nowrap">
                   <div className="text-emerald-700 font-semibold">S: ₹{fmtInr(row.totalSales)}</div>
                   <div className="text-slate-500">R: ₹{fmtInr(row.totalReceipts)}</div>
                 </td>
-                <td className="py-3 px-4 text-right font-mono text-[11px] whitespace-nowrap">
+                <td className="py-2.5 px-2 text-right font-mono text-[10.5px] whitespace-nowrap">
                   <div className="text-rose-700 font-semibold">P: ₹{fmtInr(row.totalPurchases)}</div>
                   <div className="text-slate-500">Pay: ₹{fmtInr(row.totalPayments)}</div>
                 </td>
-                <td className="py-3 px-4 text-right font-mono">
+                <td className="py-2.5 px-2 text-right font-mono whitespace-nowrap">
                   <div
-                    className={`text-sm font-bold ${
+                    className={`text-xs font-bold ${
                       row.combinedNetBalance >= 0 ? "text-emerald-700" : "text-rose-700"
                     }`}
                   >
                     ₹{fmtInr(row.combinedNetBalance)}
                   </div>
                   <div className="text-[10px] font-semibold text-slate-500">
-                    {row.combinedNetBalance >= 0 ? "Dr (Group To Collect)" : "Cr (Group To Pay)"} • {row.totalVouchers} vch
+                    {row.combinedNetBalance >= 0 ? "Dr (Collect)" : "Cr (Pay)"} • {row.totalVouchers} vch
                   </div>
                 </td>
-                <td className="py-3 px-4 space-y-1 max-w-[210px]">
+                <td className="py-2.5 px-2 space-y-1 max-w-[140px]">
                   {decisionBadge(row)}
-                  <div className="text-[10px] text-slate-500 leading-snug">{row.decisionReason}</div>
+                  <div className="text-[10px] text-slate-500 leading-snug break-words">{row.decisionReason}</div>
                 </td>
-                <td className="py-3 px-4 text-right">
-                  <div className="flex flex-col items-end gap-1.5">
+                <td className="py-2.5 px-2 text-right">
+                  <div className="flex flex-col items-end gap-1">
                     <button
                       type="button"
                       disabled={statementLoading}
                       onClick={() => void openCombinedStatement(row)}
-                      className="rounded-lg bg-[#4c3cce] hover:bg-[#3f31b8] px-3 py-1.5 text-[11px] font-semibold text-white whitespace-nowrap"
+                      className="rounded-lg bg-[#4c3cce] hover:bg-[#3f31b8] px-2 py-1 text-[10px] font-semibold text-white whitespace-nowrap"
                     >
                       Combined Ledger
                     </button>
@@ -550,13 +550,13 @@ export function PanPartyConsolidationPanel({
                         setStandardizeTarget(row);
                         setSelectedCanonicalName(row.canonicalName);
                       }}
-                      className={`rounded-lg border px-2.5 py-1 text-[10px] font-semibold whitespace-nowrap ${
+                      className={`rounded-lg border px-2 py-0.5 text-[9.5px] font-semibold whitespace-nowrap ${
                         row.ledgerAliases.length > 1
                           ? "border-amber-300 bg-amber-50 text-amber-900 hover:bg-amber-100"
                           : "border-slate-200 bg-white text-slate-600 hover:bg-slate-50"
                       }`}
                     >
-                      {row.ledgerAliases.length > 1 ? "Standardize Spelling" : "Rename Everywhere"}
+                      {row.ledgerAliases.length > 1 ? "Fix Spelling" : "Rename All"}
                     </button>
                   </div>
                 </td>

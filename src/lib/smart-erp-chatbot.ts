@@ -1163,12 +1163,12 @@ export async function runSmartErpChatbotQuery(input: {
         tone: "indigo",
       },
       {
-        label: isHindi ? "ग्रुप देनदारी (Receivable)" : "Group Receivable",
+        label: isHindi ? "ग्रुप लेनदारी (Receivable)" : "Group Receivable",
         value: formatInr(panSummary.totalGroupReceivable),
         tone: "emerald",
       },
       {
-        label: isHindi ? "ग्रुप लेनदारी (Payable)" : "Group Payable",
+        label: isHindi ? "ग्रुप देनदारी (Payable)" : "Group Payable",
         value: formatInr(panSummary.totalGroupPayable),
         tone: "amber",
       }

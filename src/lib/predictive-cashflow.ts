@@ -85,9 +85,13 @@ export function computePredictiveCashFlowForecast(input: {
   const slopeIn = round2(linearSlope(inflows));
   const slopeOut = round2(linearSlope(outflows));
 
-  const asOfMs = input.asOfDateIso && /^\d{4}-\d{2}-\d{2}/.test(input.asOfDateIso)
-    ? Date.parse(`${input.asOfDateIso.slice(0, 10)}T00:00:00Z`)
-    : Date.now();
+  const istNow = new Date(Date.now() + 330 * 60_000);
+  const istTodayMs = Date.UTC(istNow.getUTCFullYear(), istNow.getUTCMonth(), istNow.getUTCDate());
+  const parsedAsOf =
+    input.asOfDateIso && /^\d{4}-\d{2}-\d{2}/.test(input.asOfDateIso)
+      ? Date.parse(`${input.asOfDateIso.slice(0, 10)}T00:00:00Z`)
+      : NaN;
+  const asOfMs = Number.isFinite(parsedAsOf) ? parsedAsOf : istTodayMs;
   const obligations = input.openObligations ?? [];
 
   const horizons = [
