@@ -208,7 +208,7 @@ export function partyNameSimilarity(a: string, b: string): number {
   const tb = normalizedAlphaTokens(b);
 
   // Handle single-word joined forms vs spaced forms ("HMMSHIPPING" vs "HMM SHIPPING", "CMACGM" vs "CMA CGM")
-  // and trailing-word typos ("HUNDRED MILES OVERSEAS" vs "HUNDRED MILES OVERSES"),
+  // and trailing-word typos ("ALPHA OVERSEAS" vs "ALPHA OVERSES"),
   // WITHOUT falsely merging distinct short-initial companies ("A S OVERSEAS" vs "B S OVERSEAS").
   const compactDist = levenshtein(ca, cb);
   const maxCompact = Math.max(ca.length, cb.length);

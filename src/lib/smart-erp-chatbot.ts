@@ -861,23 +861,17 @@ export async function runSmartErpChatbotQuery(input: {
     const panMatch = input.prompt.match(/[A-Z]{5}[0-9]{4}[A-Z]/i)?.[0]?.toUpperCase();
     const gstinMatch = input.prompt.match(/[0-9]{2}[A-Z]{5}[0-9]{4}[A-Z][0-9A-Z]Z[0-9A-Z]/i)?.[0]?.toUpperCase();
     const explicitPan = panMatch || (gstinMatch ? gstinMatch.slice(2, 12) : "");
-    const asksHmoKumar = /hundred\s*miles|hmo/i.test(input.prompt) && /kumar/i.test(input.prompt);
+    const asksMultiSub = /common|कॉमन|shared|multi[- ]?sub/i.test(input.prompt);
 
     const panSummary = await computePanConsolidatedPartyLedgers(input.tenantId, {
       entityId: scopedEntityId,
-      onlyMultiSubsidiary: asksHmoKumar || /common|कॉमन|shared|multi/i.test(input.prompt),
+      onlyMultiSubsidiary: asksMultiSub,
       limit: 500,
     });
 
     let candidateRows = panSummary.rows;
     if (explicitPan) {
       candidateRows = panSummary.rows.filter((r) => r.pan === explicitPan);
-    } else if (asksHmoKumar) {
-      candidateRows = panSummary.rows.filter(
-        (r) =>
-          r.subsidiaries.some((s) => s.companyCode === "HMO") &&
-          r.subsidiaries.some((s) => s.companyCode === "KUMA")
-      );
     } else if (searchTerms.length > 0 && intents.includes("PAN_PARTY_CONSOLIDATION")) {
       const scored = panSummary.rows
         .map((r) => {
@@ -911,7 +905,7 @@ export async function runSmartErpChatbotQuery(input: {
       }
     );
 
-    if (candidateRows.length > 0 && (explicitPan || asksHmoKumar || intents.includes("PAN_PARTY_CONSOLIDATION"))) {
+    if (candidateRows.length > 0 && (explicitPan || asksMultiSub || intents.includes("PAN_PARTY_CONSOLIDATION"))) {
       const topRow = candidateRows[0];
       const topStatement =
         candidateRows.length === 1 || explicitPan || searchTerms.some((t) => topRow.canonicalName.toLowerCase().includes(t))
@@ -983,19 +977,13 @@ export async function runSmartErpChatbotQuery(input: {
             ]),
         });
       } else {
-        const headline = asksHmoKumar
-          ? isHindi
-            ? `**HUNDRED MILES OVERSEAS INC (HMO)** और **Kumar & sons (KUMA)** दोनों में **${candidateRows.length} साझी PAN पार्टियां** मिली हैं। कुल ${panSummary.multiSubsidiaryPartiesCount} पार्टियां 2 या अधिक सब्सिडरी में सक्रिय हैं।`
-            : `Found **${candidateRows.length} shared PAN counterparties** active in both **HUNDRED MILES OVERSEAS INC (HMO)** and **Kumar & sons (KUMA)** (out of ${panSummary.multiSubsidiaryPartiesCount} multi-subsidiary PAN groups).`
-          : isHindi
-            ? `PAN-आधारित कंसोलिडेशन में **${panSummary.multiSubsidiaryPartiesCount} मल्टी-सब्सिडरी पार्टियां** मिली हैं (${candidateRows.length} मैच दिखाया जा रहा है)।`
-            : `PAN consolidation found **${panSummary.multiSubsidiaryPartiesCount} multi-subsidiary counterparties** (${candidateRows.length} matched).`;
+        const headline = isHindi
+          ? `PAN-आधारित कंसोलिडेशन में **${panSummary.multiSubsidiaryPartiesCount} मल्टी-सब्सिडरी पार्टियां** मिली हैं (${candidateRows.length} मैच दिखाया जा रहा है)।`
+          : `PAN consolidation found **${panSummary.multiSubsidiaryPartiesCount} multi-subsidiary counterparties** (${candidateRows.length} matched).`;
         answerSections.push(headline);
 
         tables.push({
-          title: asksHmoKumar
-            ? `Shared PAN Parties in HMO + Kumar & sons (Top ${Math.min(12, candidateRows.length)} of ${candidateRows.length})`
-            : `PAN Consolidated Counterparties (Top ${Math.min(12, candidateRows.length)})`,
+          title: `PAN Consolidated Counterparties (Top ${Math.min(12, candidateRows.length)})`,
           columns: ["Party Name", "PAN", "Cos", "Subsidiaries", "Combined Net", "Deal Signal"],
           rows: candidateRows.slice(0, 12).map((r) => [
             r.canonicalName,

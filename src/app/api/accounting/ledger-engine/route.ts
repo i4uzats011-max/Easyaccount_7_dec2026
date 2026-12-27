@@ -17,6 +17,9 @@ export async function GET(request: Request) {
 
   const access = await ensureTenantAccess(tenantId, user.id, user.email);
   if (!access) return NextResponse.json({ error: "Forbidden" }, { status: 403 });
+  if (access.permissions.entityId) {
+    return NextResponse.json({ error: "Workspace-wide access required for consolidated ledger engine." }, { status: 403 });
+  }
 
   const tokenClient = auth as unknown as {
     token: () => Promise<{

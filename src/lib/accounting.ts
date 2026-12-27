@@ -1537,7 +1537,8 @@ export async function computeFinancialStatements(
   const postedVouchers = tenantVouchers.filter((v) => v.status === "POSTED");
   const invAggMap = new Map(invAggRows.map((r) => [r.entityId, r]));
 
-  const branchStatements = entityRows.map((ent) => {
+  const scopedEntityRows = entityId ? entityRows.filter((e) => e.id === entityId) : entityRows;
+  const branchStatements = scopedEntityRows.map((ent) => {
     const branchAccounts = trialBalance.filter((r) => r.entityId === ent.id);
     const rev = Number(
       branchAccounts

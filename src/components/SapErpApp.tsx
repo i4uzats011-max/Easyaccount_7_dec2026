@@ -5000,7 +5000,7 @@ export function SapErpApp({ initialData, initialSealedVouchers }: Props) {
             <div className="space-y-4">
               <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-indigo-200 bg-indigo-50 px-4 py-3 text-xs">
                 <span className="font-semibold text-indigo-950">
-                  Want to inspect one Party across all Subsidiaries by 10-char PAN (e.g. Hundred Miles + Kumar &amp; Sons together)?
+                  Want to inspect one Party across all Subsidiaries by 10-char PAN (e.g. combining linked entities together)?
                 </span>
                 <button
                   type="button"
