@@ -215,9 +215,21 @@ const createEntitySchema = z.object({
   stateCode: z.string().max(4).optional().default("27"),
   ewayUsername: z.string().max(80).optional().default(""),
   tanNumber: z.string().max(20).optional().default(""),
-  booksBeginningFrom: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional().default("2026-04-01"),
-  financialYearStart: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional().default("2026-04-01"),
-  financialYearEnd: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional().default("2027-03-31"),
+  booksBeginningFrom: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional().default(() => {
+    const n = new Date();
+    const sy = n.getMonth() >= 3 ? n.getFullYear() : n.getFullYear() - 1;
+    return `${sy}-04-01`;
+  }),
+  financialYearStart: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional().default(() => {
+    const n = new Date();
+    const sy = n.getMonth() >= 3 ? n.getFullYear() : n.getFullYear() - 1;
+    return `${sy}-04-01`;
+  }),
+  financialYearEnd: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional().default(() => {
+    const n = new Date();
+    const sy = n.getMonth() >= 3 ? n.getFullYear() : n.getFullYear() - 1;
+    return `${sy + 1}-03-31`;
+  }),
   primaryCurrency: currencySchema.optional(),
   legalConstitution: z
     .enum(["PROPRIETORSHIP", "PARTNERSHIP", "LLP", "PRIVATE_LIMITED", "PUBLIC_LIMITED", "OPC", "HUF", "TRUST"])

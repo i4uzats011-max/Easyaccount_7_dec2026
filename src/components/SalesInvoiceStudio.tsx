@@ -434,13 +434,17 @@ function parseSmartTallyDate(
 
 function computeNextSeriesVoucherNumber(
   prefix: string,
-  vouchers: Array<{ voucher_number: string; voucher_type?: string | null; posting_date?: string | null }>,
+  vouchers: Array<{ entity_id?: string | null; voucher_number: string; voucher_type?: string | null; posting_date?: string | null }>,
   separator: "/" | "-" | "" = "-",
   startNumber = 1,
-  voucherType?: string
+  voucherType?: string,
+  entityId?: string
 ): string {
+  const scoped = entityId
+    ? vouchers.filter((v) => !v.entity_id || v.entity_id === entityId)
+    : vouchers;
   return predictNextInvoiceSeriesNumber({
-    vouchers,
+    vouchers: scoped,
     voucherType,
     preferredPrefix: prefix,
     separator,
@@ -1155,10 +1159,10 @@ export function SalesInvoiceStudio({
     makeEmptyPackingList(isSales ? "DISPATCH" : "RECEIVE")
   );
   const [customVoucherNo, setCustomVoucherNo] = useState(() =>
-    computeNextSeriesVoucherNumber(isSales ? "INV" : "PUR", allVouchers, "-", 1, voucherType)
+    computeNextSeriesVoucherNumber(isSales ? "INV" : "PUR", allVouchers, "-", 1, voucherType, currentEntity?.id || selectedEntityId)
   );
   const [supplierInvoiceNo, setSupplierInvoiceNo] = useState(() =>
-    isSales ? "" : computeNextSeriesVoucherNumber("PUR", allVouchers, "-", 1, voucherType)
+    isSales ? "" : computeNextSeriesVoucherNumber("PUR", allVouchers, "-", 1, voucherType, currentEntity?.id || selectedEntityId)
   );
   const [supplierBillNoCustomized, setSupplierBillNoCustomized] = useState(false);
   const [suggestedPartyBillNo, setSuggestedPartyBillNo] = useState<string | null>(null);
@@ -1338,7 +1342,8 @@ export function SalesInvoiceStudio({
         allVouchers,
         target.separator ?? "-",
         target.startNumber ?? 1,
-        voucherType
+        voucherType,
+        currentEntity?.id || selectedEntityId
       );
       setVoucherNoCustomized(false);
       setCustomVoucherNo(nextNo);
@@ -2228,7 +2233,14 @@ export function SalesInvoiceStudio({
     const prefix = activeSeries?.prefix || (isSales ? "INV" : "PUR");
     const sep = activeSeries?.separator ?? "-";
     const startNo = activeSeries?.startNumber ?? 1;
-    const nextNo = computeNextSeriesVoucherNumber(prefix, allVouchers, sep, startNo, voucherType);
+    const nextNo = computeNextSeriesVoucherNumber(
+      prefix,
+      allVouchers,
+      sep,
+      startNo,
+      voucherType,
+      currentEntity?.id || selectedEntityId
+    );
     queueMicrotask(() => {
       setCustomVoucherNo((cur) => (cur === nextNo ? cur : nextNo));
       if (!isSales && !supplierBillNoCustomized) {
@@ -4807,10 +4819,11 @@ export function SalesInvoiceStudio({
       if (resetAfter) {
         const nextNo = computeNextSeriesVoucherNumber(
           activeSeries.prefix,
-          [...allVouchers, { voucher_number: createdVoucher.voucher_number, voucher_type: voucherType }],
+          [...allVouchers, { entity_id: currentEntity?.id || selectedEntityId, voucher_number: createdVoucher.voucher_number, voucher_type: voucherType }],
           activeSeries.separator ?? "-",
           activeSeries.startNumber ?? 1,
-          voucherType
+          voucherType,
+          currentEntity?.id || selectedEntityId
         );
         setVoucherNoCustomized(false);
         setCustomVoucherNo(nextNo);
@@ -4919,10 +4932,11 @@ export function SalesInvoiceStudio({
           onSecondary: () => {
             const nextNo = computeNextSeriesVoucherNumber(
               activeSeries.prefix,
-              [...allVouchers, { voucher_number: createdVoucher.voucher_number, voucher_type: voucherType }],
+              [...allVouchers, { entity_id: currentEntity?.id || selectedEntityId, voucher_number: createdVoucher.voucher_number, voucher_type: voucherType }],
               activeSeries.separator ?? "-",
               activeSeries.startNumber ?? 1,
-              voucherType
+              voucherType,
+              currentEntity?.id || selectedEntityId
             );
             setVoucherNoCustomized(false);
             setCustomVoucherNo(nextNo);
@@ -8948,10 +8962,11 @@ export function SalesInvoiceStudio({
                   onClick={() => {
                     const nextNo = computeNextSeriesVoucherNumber(
                       activeSeries.prefix,
-                      [...allVouchers, { voucher_number: savedInvoice.voucher_number, voucher_type: voucherType }],
+                      [...allVouchers, { entity_id: currentEntity?.id || selectedEntityId, voucher_number: savedInvoice.voucher_number, voucher_type: voucherType }],
                       activeSeries.separator ?? "-",
                       activeSeries.startNumber ?? 1,
-                      voucherType
+                      voucherType,
+                      currentEntity?.id || selectedEntityId
                     );
                     setSavedInvoice(null);
                     setVoucherNoCustomized(false);
@@ -13760,7 +13775,9 @@ export function SalesInvoiceStudio({
                   updatedSpec.prefix,
                   allVouchers,
                   updatedSpec.separator ?? "-",
-                  updatedSpec.startNumber ?? 1
+                  updatedSpec.startNumber ?? 1,
+                  voucherType,
+                  currentEntity?.id || selectedEntityId
                 );
                 setCustomVoucherNo(nextNo);
                 if (!isSales && !supplierBillNoCustomized) setSupplierInvoiceNo(nextNo);

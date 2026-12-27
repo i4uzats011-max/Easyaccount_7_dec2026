@@ -292,7 +292,7 @@ export async function buildEnterpriseCompliancePack(tenantId: string, entityId?:
       daysElapsed: 0,
       unpaidAmount: gstFlag.amount,
       itcAtRisk: gstFlag.taxOrRiskAmount,
-      whatsappText: `Namaste ${gstFlag.partyName}, kripya Invoice ${gstFlag.voucherNumber} ke liye apna valid 15-digit GSTIN & GSTR-1 filing status share karein taaki GSTR-2B ITC (₹${gstFlag.taxOrRiskAmount.toLocaleString("en-IN")}) match ho सके।`,
+      whatsappText: `Namaste ${gstFlag.partyName}, kripya Invoice ${gstFlag.voucherNumber} ke liye apna valid 15-digit GSTIN & GSTR-1 filing status share karein taaki GSTR-2B ITC (₹${gstFlag.taxOrRiskAmount.toLocaleString("en-IN")}) match ho sake.`,
       emailSubject: `Missing GSTIN / GSTR-2B Sync Request — ${gstFlag.voucherNumber}`,
       emailBody: `Dear ${gstFlag.partyName},\n\nPlease share your 15-digit GSTIN and GSTR-1 filing details for ${gstFlag.voucherNumber} (Taxable/Total ₹${gstFlag.amount.toLocaleString("en-IN")}, GST ₹${gstFlag.taxOrRiskAmount.toLocaleString("en-IN")}).`,
     });
@@ -301,7 +301,9 @@ export async function buildEnterpriseCompliancePack(tenantId: string, entityId?:
   // 4. Form 3CD Tax Audit Pack + Clause 44 Breakup
   const clause40a3 = statutory.incomeTaxExceptions.filter((x) => x.section.includes("40A(3)"));
   const clause43bh = statutory.incomeTaxExceptions.filter((x) => x.section.includes("43B(h)"));
-  const clauseTds = statutory.incomeTaxExceptions.filter((x) => x.section.startsWith("Sec 194"));
+  const clauseTds = statutory.incomeTaxExceptions.filter((x) =>
+    /^(Sec 194|Sec 393|ITA 2025 Sec 393)/i.test(x.section)
+  );
   const clause269st = statutory.incomeTaxExceptions.filter((x) => x.section.includes("269ST"));
 
   const inwardVouchers = postedVouchers.filter((v) => v.voucher_type === "PURCHASE" || v.voucher_type === "EXPENSE");
@@ -351,7 +353,7 @@ export async function buildEnterpriseCompliancePack(tenantId: string, entityId?:
       {
         clauseNo: "Clause 34(a)",
         heading: "Tax Deducted at Source (TDS) Compliance & Challan 281",
-        statutorySection: "Sec 194C / 194J / 194I / 194H / 194Q",
+        statutorySection: "Sec 194C / 194J / 194I / 194H / 194Q / 194T (ITA 2025 Sec 393)",
         flaggedCount: clauseTds.length,
         amountInvolved: Number(clauseTds.reduce((s, x) => s + x.taxOrRiskAmount, 0).toFixed(2)),
         status: clauseTds.length > 0 ? "REVIEW_REQUIRED" : "CLEAN",

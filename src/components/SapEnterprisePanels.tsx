@@ -397,7 +397,7 @@ export function InventoryPanel({
               }
             })(),
           ]
-            .map((u) => u.trim().toUpperCase())
+            .map((u) => String(u ?? "").replace(/[\u0000-\u001F\u007F]+/g, "").replace(/\bnot applicable\b/gi, "").trim().toUpperCase())
             .filter(Boolean)
         )
       )
@@ -517,10 +517,16 @@ export function InventoryPanel({
     setGstRate(String(Number(it.gst_rate || 18)));
     setDescription(it.description || "");
     setImageUrl(it.image_url || "");
-    setUnit(it.unit || "PCS");
+    setUnit(String(it.unit || "").replace(/[\u0000-\u001F\u007F]+/g, "").replace(/\bnot applicable\b/gi, "").trim() || "PCS");
     try {
       const ex = JSON.parse(it.extra_units || "[]") as string[];
-      setExtraUnitsText(ex.slice(0, 3).join(", "));
+      setExtraUnitsText(
+        ex
+          .map((u) => String(u ?? "").replace(/[\u0000-\u001F\u007F]+/g, "").replace(/\bnot applicable\b/gi, "").trim())
+          .filter(Boolean)
+          .slice(0, 3)
+          .join(", ")
+      );
     } catch {
       setExtraUnitsText("");
     }
