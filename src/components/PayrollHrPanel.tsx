@@ -20,6 +20,7 @@ import {
   Users,
 } from "lucide-react";
 import type { Entity } from "@/db/schema";
+import { UniversalReportDrilldownModal, type DrilldownTarget } from "./UniversalReportDrilldownModal";
 import { parseEntityFeatures, type StatutoryPayrollConfig } from "@/lib/features";
 import {
   computeEmployeeSalaryBreakdown,
@@ -655,6 +656,8 @@ export function PayrollHrPanel({
     modalBasicDa + (Number(hra) || 0) + (Number(conveyance) || 0) + (Number(specialAllow) || 0);
   const modalBasicPct = modalGross > 0 ? Math.round((modalBasicDa / modalGross) * 100) : 100;
 
+  const [drillTarget, setDrillTarget] = useState<DrilldownTarget | null>(null);
+
   return (
     <div className="space-y-4">
       {/* Header Bar */}
@@ -683,6 +686,13 @@ export function PayrollHrPanel({
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            onClick={() => setDrillTarget({ sourceReport: "Payroll / EPF / ESI", title: "Payroll, Salaries & Statutory Contributions", mode: "PAYROLL", entityIds: currentEntity ? [currentEntity.id] : [] })}
+            className="rounded-lg border border-indigo-300 bg-indigo-50 px-2.5 py-1.5 text-xs font-bold text-[#4c3cce] hover:bg-indigo-100"
+          >
+            Drill Down (Month → Voucher)
+          </button>
           <input
             type="month"
             value={monthKey}
@@ -1723,6 +1733,11 @@ export function PayrollHrPanel({
           </div>
         </div>
       )}
+      <UniversalReportDrilldownModal
+        tenantId={tenantId}
+        target={drillTarget}
+        onClose={() => setDrillTarget(null)}
+      />
     </div>
   );
 }

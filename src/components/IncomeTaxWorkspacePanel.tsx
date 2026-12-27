@@ -18,6 +18,7 @@ import type { Entity, GlAccount, Voucher } from "@/db/schema";
 import { TdsFvuPanel } from "./SapEnterprisePanels";
 import { TdsBehaviorAiCard } from "./TdsBehaviorAiCard";
 import { PayrollHrPanel } from "./PayrollHrPanel";
+import { UniversalReportDrilldownModal, type DrilldownTarget } from "./UniversalReportDrilldownModal";
 
 export type ItTab = "it_computation" | "balance_sheet" | "form_3cd" | "tds" | "tcs" | "other_statutory";
 
@@ -378,6 +379,8 @@ export function IncomeTaxWorkspacePanel({
     onStatus(`Downloaded Form 3CD Utility JSON (${activeRange.ay}) ✓`);
   }
 
+  const [drillTarget, setDrillTarget] = useState<DrilldownTarget | null>(null);
+
   return (
     <div className="space-y-4">
       <div className="bg-white border border-slate-200 rounded-xl p-4 shadow-sm space-y-3">
@@ -392,17 +395,26 @@ export function IncomeTaxWorkspacePanel({
               <span className="font-mono font-semibold text-slate-700">{activeRange.to}</span> • {entityVouchers.length} Vouchers Filtered
             </p>
           </div>
-          <select
-            value={selectedEntityId}
-            onChange={(e) => onSelectEntityId(e.target.value)}
-            className="rounded-lg border border-slate-300 bg-slate-50 px-2.5 py-1.5 text-xs font-semibold text-slate-800"
-          >
-            {entities.map((e) => (
-              <option key={e.id} value={e.id}>
-                {e.company_code} — {e.name} (PAN: {e.gstin && e.gstin.length >= 12 ? e.gstin.slice(2, 12) : "—"} | TAN: {e.tan_number || "—"})
-              </option>
-            ))}
-          </select>
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              onClick={() => setDrillTarget({ sourceReport: "Income Tax & 3CD", title: "All Income Tax / P&L Ledgers", mode: "PNL_SECTION", groupName: "ALL_PNL", fromDate: activeRange.from, toDate: activeRange.to, entityIds: selectedEntityId ? [selectedEntityId] : [] })}
+              className="rounded-lg border border-indigo-300 bg-indigo-50 px-3 py-1.5 text-xs font-bold text-[#4c3cce] hover:bg-indigo-100"
+            >
+              Drill Down (Month → Voucher)
+            </button>
+            <select
+              value={selectedEntityId}
+              onChange={(e) => onSelectEntityId(e.target.value)}
+              className="rounded-lg border border-slate-300 bg-slate-50 px-2.5 py-1.5 text-xs font-semibold text-slate-800"
+            >
+              {entities.map((e) => (
+                <option key={e.id} value={e.id}>
+                  {e.company_code} — {e.name} (PAN: {e.gstin && e.gstin.length >= 12 ? e.gstin.slice(2, 12) : "—"} | TAN: {e.tan_number || "—"})
+                </option>
+              ))}
+            </select>
+          </div>
         </div>
 
         {/* Period / FY Filter Bar */}
@@ -763,6 +775,11 @@ export function IncomeTaxWorkspacePanel({
           />
         </div>
       )}
+      <UniversalReportDrilldownModal
+        tenantId={tenantId}
+        target={drillTarget}
+        onClose={() => setDrillTarget(null)}
+      />
     </div>
   );
 }

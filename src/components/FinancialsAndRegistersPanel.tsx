@@ -685,6 +685,30 @@ export function FinancialsAndRegistersPanel({
             const totalLiabEq = hasNetProfitRow ? totalLiabEqRaw : totalLiabEqRaw + computedNetProfit;
             const bsDiff = Math.round((totalAssets - totalLiabEq) * 100) / 100;
             const isBalanced = Math.abs(bsDiff) < 1;
+            const diffOnAssets = bsDiff < -0.01;
+            const diffOnLiab = bsDiff > 0.01;
+            const diffAbs = Math.abs(bsDiff);
+            const matchedTotalAssets = diffOnAssets ? totalAssets + diffAbs : totalAssets;
+            const matchedTotalLiabEq = diffOnLiab ? totalLiabEq + diffAbs : totalLiabEq;
+            const createDiffLedger = async () => {
+              const targetEnt = selectedEntityId || entities[0]?.id;
+              if (!tenantId || !targetEnt) return;
+              const res = await fetch("/api/accounting/accounts", {
+                method: "POST",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify({
+                  tenantId,
+                  entityId: targetEnt,
+                  name: "Difference in Opening Balances",
+                  glCode: "DIFF-OP",
+                  accountGroup: diffOnAssets ? "ASSET" : "LIABILITY",
+                  subGroup: "Suspense A/c",
+                  openingBalance: diffAbs,
+                  openingBalanceType: diffOnAssets ? "DR" : "CR",
+                }),
+              });
+              if (res.ok) onCreatedVoucher?.();
+            };
             const groupRows = (rows: Array<{ group: string; subGroup: string; name: string; amount: number }>) => {
               const m = new Map<string, Array<{ name: string; amount: number }>>();
               for (const r of rows) {
@@ -1107,6 +1131,17 @@ export function FinancialsAndRegistersPanel({
                           <span className="font-mono">₹{fmt(computedNetProfit)}</span>
                         </button>
                       )}
+                      {diffOnLiab && (
+                        <div className="flex flex-wrap items-center justify-between gap-2 font-bold text-amber-900 bg-amber-50 px-2 py-1.5 rounded border border-amber-300">
+                          <span>Difference in Opening Balances (Cr)</span>
+                          <span className="flex items-center gap-2 font-mono">
+                            ₹{fmt(diffAbs)}
+                            <button type="button" onClick={() => void createDiffLedger()} className="rounded bg-amber-600 px-1.5 py-0.5 text-[9px] font-sans font-bold text-white hover:bg-amber-700">
+                              Save Ledger
+                            </button>
+                          </span>
+                        </div>
+                      )}
                     </div>
                     {/* Assets */}
                     <div className="p-4 space-y-3">
@@ -1155,16 +1190,27 @@ export function FinancialsAndRegistersPanel({
                           </div>
                         );
                       })}
+                      {diffOnAssets && (
+                        <div className="flex flex-wrap items-center justify-between gap-2 font-bold text-amber-900 bg-amber-50 px-2 py-1.5 rounded border border-amber-300">
+                          <span>Difference in Opening Balances (Dr)</span>
+                          <span className="flex items-center gap-2 font-mono">
+                            ₹{fmt(diffAbs)}
+                            <button type="button" onClick={() => void createDiffLedger()} className="rounded bg-amber-600 px-1.5 py-0.5 text-[9px] font-sans font-bold text-white hover:bg-amber-700">
+                              Save Ledger
+                            </button>
+                          </span>
+                        </div>
+                      )}
                     </div>
                   </div>
                   <div className="grid grid-cols-1 md:grid-cols-2 divide-x divide-slate-200 bg-slate-900 text-white font-mono font-bold text-xs px-4 py-2">
                     <div className="flex justify-between pr-4">
                       <span>Total Liabilities &amp; Equity</span>
-                      <span>₹{fmt(totalLiabEq)}</span>
+                      <span>₹{fmt(matchedTotalLiabEq)}</span>
                     </div>
                     <div className="flex justify-between pl-4">
                       <span>Total Assets</span>
-                      <span>₹{fmt(totalAssets)}</span>
+                      <span>₹{fmt(matchedTotalAssets)}</span>
                     </div>
                   </div>
                 </div>

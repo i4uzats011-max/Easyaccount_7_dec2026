@@ -36,6 +36,7 @@ import { isValidIndianPincode, normalizePincode } from "@/lib/pincode-utils";
 import type { GstComplianceData } from "./SapEnterprisePanels";
 import { GstReconCockpit } from "./GstReconCockpit";
 import { GstSmartInput } from "./GstSmartInput";
+import { UniversalReportDrilldownModal, type DrilldownTarget } from "./UniversalReportDrilldownModal";
 
 export type GstSection =
   | "computation"
@@ -283,6 +284,7 @@ export function GstWorkspacePanel({
   const [testMode, setTestMode] = useState(false); // Uses live server GSTIN_API_KEY by default!
   const [busy, setBusy] = useState(false);
   const [showRawDebug, setShowRawDebug] = useState(false);
+  const [drillTarget, setDrillTarget] = useState<DrilldownTarget | null>(null);
   const [apiFeedback, setApiFeedback] = useState<Record<string, unknown> | null>(null);
 
   // gstinapi.in Official OTP Session & NIC Credential Modal
@@ -1685,21 +1687,21 @@ export function GstWorkspacePanel({
                 </div>
                 <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
                   <div className="rounded-xl border border-slate-200 p-3 space-y-1.5">
-                    <div className="font-bold text-slate-800 border-b pb-1">Table 4 — Outward &amp; Inward Tax Payable</div>
-                    <div className="flex justify-between"><span>4A B2C Supplies</span><span className="font-mono">₹{fmt(g9.table4.b2cTaxable)}</span></div>
-                    <div className="flex justify-between"><span>4B B2B Supplies</span><span className="font-mono">₹{fmt(g9.table4.b2bTaxable)}</span></div>
-                    <div className="flex justify-between"><span>4G RCM Inward Supplies</span><span className="font-mono">₹{fmt(g9.table4.rcmTaxable)}</span></div>
-                    <div className="flex justify-between text-rose-700"><span>4I Credit Notes (Less)</span><span className="font-mono">-₹{fmt(g9.table4.creditNotesTaxable)}</span></div>
-                    <div className="flex justify-between font-bold border-t pt-1"><span>4N Total Taxable / GST</span><span className="font-mono text-[#4c3cce]">₹{fmt(g9.table4.totalTaxable)} / ₹{fmt(g9.table4.totalGst)}</span></div>
+                    <div className="font-bold text-slate-800 border-b pb-1">Table 4 — Outward &amp; Inward Tax Payable (Click row to drill)</div>
+                    <button type="button" onClick={() => setDrillTarget({ sourceReport: "GSTR-9 Table 4A", title: "B2C Outward Sales", mode: "VOUCHER_TYPE", voucherType: "SALES", fromDate: resolvedRange.from, toDate: resolvedRange.to, entityIds: currentEntity ? [currentEntity.id] : [] })} className="w-full flex justify-between rounded px-1 py-0.5 hover:bg-indigo-50 cursor-pointer text-left"><span className="underline decoration-indigo-300 underline-offset-2">4A B2C Supplies</span><span className="font-mono">₹{fmt(g9.table4.b2cTaxable)}</span></button>
+                    <button type="button" onClick={() => setDrillTarget({ sourceReport: "GSTR-9 Table 4B", title: "B2B Outward Sales", mode: "VOUCHER_TYPE", voucherType: "SALES", fromDate: resolvedRange.from, toDate: resolvedRange.to, entityIds: currentEntity ? [currentEntity.id] : [] })} className="w-full flex justify-between rounded px-1 py-0.5 hover:bg-indigo-50 cursor-pointer text-left"><span className="underline decoration-indigo-300 underline-offset-2">4B B2B Supplies</span><span className="font-mono">₹{fmt(g9.table4.b2bTaxable)}</span></button>
+                    <button type="button" onClick={() => setDrillTarget({ sourceReport: "GSTR-9 Table 4G", title: "RCM Inward Supplies", mode: "VOUCHER_TYPE", voucherType: "PURCHASE", fromDate: resolvedRange.from, toDate: resolvedRange.to, entityIds: currentEntity ? [currentEntity.id] : [] })} className="w-full flex justify-between rounded px-1 py-0.5 hover:bg-indigo-50 cursor-pointer text-left"><span className="underline decoration-indigo-300 underline-offset-2">4G RCM Inward Supplies</span><span className="font-mono">₹{fmt(g9.table4.rcmTaxable)}</span></button>
+                    <button type="button" onClick={() => setDrillTarget({ sourceReport: "GSTR-9 Table 4I", title: "Credit Notes (Sales Return / Value Adj)", mode: "VOUCHER_TYPE", voucherType: "CREDIT_NOTE", fromDate: resolvedRange.from, toDate: resolvedRange.to, entityIds: currentEntity ? [currentEntity.id] : [] })} className="w-full flex justify-between rounded px-1 py-0.5 hover:bg-rose-50 text-rose-700 cursor-pointer text-left"><span className="underline decoration-rose-300 underline-offset-2">4I Credit Notes (Less)</span><span className="font-mono">-₹{fmt(g9.table4.creditNotesTaxable)}</span></button>
+                    <button type="button" onClick={() => setDrillTarget({ sourceReport: "GSTR-9 Table 4N", title: "Output Liability Ledgers", mode: "GROUP", groupName: "Duties & Taxes", fromDate: resolvedRange.from, toDate: resolvedRange.to, entityIds: currentEntity ? [currentEntity.id] : [] })} className="w-full flex justify-between font-bold border-t pt-1 hover:bg-indigo-50 rounded px-1 cursor-pointer text-left"><span className="underline decoration-indigo-300 underline-offset-2">4N Total Taxable / GST</span><span className="font-mono text-[#4c3cce]">₹{fmt(g9.table4.totalTaxable)} / ₹{fmt(g9.table4.totalGst)}</span></button>
                     <div className="text-[10px] font-mono text-slate-500">CGST ₹{fmt(g9.table4.cgst)} • SGST ₹{fmt(g9.table4.sgst)} • IGST ₹{fmt(g9.table4.igst)}</div>
                   </div>
                   <div className="rounded-xl border border-slate-200 p-3 space-y-1.5">
-                    <div className="font-bold text-slate-800 border-b pb-1">Tables 5–8 — Exempt, ITC Availed &amp; 2B Match</div>
-                    <div className="flex justify-between"><span>Table 5 — Exempt / Nil / Non-GST</span><span className="font-mono">₹{fmt(g9.table5.exemptNilNonGstTaxable)}</span></div>
-                    <div className="flex justify-between"><span>Table 6B — Regular ITC Availed</span><span className="font-mono">₹{fmt(g9.table6.regularItc)}</span></div>
-                    <div className="flex justify-between"><span>Table 6E — Import (IMPG) IGST</span><span className="font-mono">₹{fmt(g9.table6.importImpgIgst)}</span></div>
-                    <div className="flex justify-between text-amber-700"><span>Table 7A — Rule 37 (180d) Reversal</span><span className="font-mono">₹{fmt(g9.table7.rule37Reversal180d)}</span></div>
-                    <div className="flex justify-between font-bold border-t pt-1"><span>Table 8A (2B Matched) vs Books</span><span className={`font-mono ${Math.abs(g9.table8.diff2bVsBooks) < 1 ? "text-emerald-700" : "text-rose-700"}`}>₹{fmt(g9.table8.itcPer2bMatched)} (Δ ₹{fmt(g9.table8.diff2bVsBooks)})</span></div>
+                    <div className="font-bold text-slate-800 border-b pb-1">Tables 5–8 — Exempt, ITC Availed &amp; 2B Match (Click row to drill)</div>
+                    <button type="button" onClick={() => setDrillTarget({ sourceReport: "GSTR-9 Table 5", title: "Exempt / Nil / Non-GST Sales", mode: "VOUCHER_TYPE", voucherType: "SALES", fromDate: resolvedRange.from, toDate: resolvedRange.to, entityIds: currentEntity ? [currentEntity.id] : [] })} className="w-full flex justify-between rounded px-1 py-0.5 hover:bg-indigo-50 cursor-pointer text-left"><span className="underline decoration-indigo-300 underline-offset-2">Table 5 — Exempt / Nil / Non-GST</span><span className="font-mono">₹{fmt(g9.table5.exemptNilNonGstTaxable)}</span></button>
+                    <button type="button" onClick={() => setDrillTarget({ sourceReport: "GSTR-9 Table 6B", title: "Regular ITC (Purchases)", mode: "VOUCHER_TYPE", voucherType: "PURCHASE", fromDate: resolvedRange.from, toDate: resolvedRange.to, entityIds: currentEntity ? [currentEntity.id] : [] })} className="w-full flex justify-between rounded px-1 py-0.5 hover:bg-emerald-50 cursor-pointer text-left"><span className="underline decoration-emerald-300 underline-offset-2">Table 6B — Regular ITC Availed</span><span className="font-mono">₹{fmt(g9.table6.regularItc)}</span></button>
+                    <button type="button" onClick={() => setDrillTarget({ sourceReport: "GSTR-9 Table 6E", title: "Import (IMPG) IGST ITC", mode: "GST_MATRIX", voucherType: "PURCHASE", supplyGeo: "Import (IMPG)", fromDate: resolvedRange.from, toDate: resolvedRange.to, entityIds: currentEntity ? [currentEntity.id] : [] })} className="w-full flex justify-between rounded px-1 py-0.5 hover:bg-emerald-50 cursor-pointer text-left"><span className="underline decoration-emerald-300 underline-offset-2">Table 6E — Import (IMPG) IGST</span><span className="font-mono">₹{fmt(g9.table6.importImpgIgst)}</span></button>
+                    <button type="button" onClick={() => setDrillTarget({ sourceReport: "GSTR-9 Table 7A", title: "Rule 37 (180d) Creditors", mode: "GROUP", groupName: "Sundry Creditors", fromDate: resolvedRange.from, toDate: resolvedRange.to, entityIds: currentEntity ? [currentEntity.id] : [] })} className="w-full flex justify-between rounded px-1 py-0.5 hover:bg-amber-50 text-amber-700 cursor-pointer text-left"><span className="underline decoration-amber-300 underline-offset-2">Table 7A — Rule 37 (180d) Reversal</span><span className="font-mono">₹{fmt(g9.table7.rule37Reversal180d)}</span></button>
+                    <button type="button" onClick={() => setDrillTarget({ sourceReport: "GSTR-9 Table 8A", title: "2B / Credit Ledger Drill-Down", mode: "VOUCHER_TYPE", voucherType: "PURCHASE", fromDate: resolvedRange.from, toDate: resolvedRange.to, entityIds: currentEntity ? [currentEntity.id] : [] })} className="w-full flex justify-between font-bold border-t pt-1 hover:bg-emerald-50 rounded px-1 cursor-pointer text-left"><span className="underline decoration-emerald-300 underline-offset-2">Table 8A (2B Matched) vs Books</span><span className={`font-mono ${Math.abs(g9.table8.diff2bVsBooks) < 1 ? "text-emerald-700" : "text-rose-700"}`}>₹{fmt(g9.table8.itcPer2bMatched)} (Δ ₹{fmt(g9.table8.diff2bVsBooks)})</span></button>
                   </div>
                 </div>
               </div>
@@ -1734,28 +1736,28 @@ export function GstWorkspacePanel({
                   </button>
                 </div>
                 <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
-                  <div className="rounded-xl border border-slate-200 bg-slate-50 p-3 space-y-1">
-                    <div className="font-bold text-slate-800">Part II — Turnover Recon</div>
+                  <button type="button" onClick={() => setDrillTarget({ sourceReport: "GSTR-9C Part II", title: "Sales / Turnover Recon", mode: "VOUCHER_TYPE", voucherType: "SALES", fromDate: resolvedRange.from, toDate: resolvedRange.to, entityIds: currentEntity ? [currentEntity.id] : [] })} className="rounded-xl border border-slate-200 bg-slate-50 hover:border-[#4c3cce] p-3 space-y-1 text-left cursor-pointer">
+                    <div className="font-bold text-slate-800 underline decoration-indigo-300 underline-offset-2">Part II — Turnover Recon ↗</div>
                     <div className="flex justify-between"><span>Audited P&amp;L</span><span className="font-mono">₹{fmt(c.part2TurnoverRecon.auditedFinancialsTurnover)}</span></div>
                     <div className="flex justify-between"><span>GSTR-9 Turnover</span><span className="font-mono">₹{fmt(c.part2TurnoverRecon.gstr9Turnover)}</span></div>
                     <div className={`font-bold font-mono pt-1 border-t ${c.part2TurnoverRecon.reconciled ? "text-emerald-700" : "text-rose-700"}`}>
                       {c.part2TurnoverRecon.reconciled ? "Reconciled ✓" : `Diff: ₹${fmt(c.part2TurnoverRecon.unreconciledDiff)}`}
                     </div>
-                  </div>
-                  <div className="rounded-xl border border-slate-200 bg-slate-50 p-3 space-y-1">
-                    <div className="font-bold text-slate-800">Part III — Tax Paid &amp; Rule 88A Sim</div>
+                  </button>
+                  <button type="button" onClick={() => setDrillTarget({ sourceReport: "GSTR-9C Part III", title: "Duties & Taxes Payable / Paid", mode: "GROUP", groupName: "Duties & Taxes", fromDate: resolvedRange.from, toDate: resolvedRange.to, entityIds: currentEntity ? [currentEntity.id] : [] })} className="rounded-xl border border-slate-200 bg-slate-50 hover:border-[#4c3cce] p-3 space-y-1 text-left cursor-pointer">
+                    <div className="font-bold text-slate-800 underline decoration-indigo-300 underline-offset-2">Part III — Tax Paid &amp; Rule 88A Sim ↗</div>
                     <div className="flex justify-between"><span>Tax Payable (9)</span><span className="font-mono">₹{fmt(c.part3TaxPaidRecon.payablePerGstr9)}</span></div>
                     <div className="flex justify-between"><span>Sim Cash Payable</span><span className="font-mono text-amber-700">₹{fmt(sim3b.totalCashPayable)}</span></div>
                     <div className="flex justify-between"><span>Sim Closing ITC</span><span className="font-mono text-emerald-700">₹{fmt(sim3b.totalClosingItc)}</span></div>
-                  </div>
-                  <div className="rounded-xl border border-slate-200 bg-slate-50 p-3 space-y-1">
-                    <div className="font-bold text-slate-800">Part IV &amp; V — ITC &amp; DRC-03</div>
+                  </button>
+                  <button type="button" onClick={() => setDrillTarget({ sourceReport: "GSTR-9C Part IV", title: "ITC per Audited Books (Purchases)", mode: "VOUCHER_TYPE", voucherType: "PURCHASE", fromDate: resolvedRange.from, toDate: resolvedRange.to, entityIds: currentEntity ? [currentEntity.id] : [] })} className="rounded-xl border border-slate-200 bg-slate-50 hover:border-[#4c3cce] p-3 space-y-1 text-left cursor-pointer">
+                    <div className="font-bold text-slate-800 underline decoration-indigo-300 underline-offset-2">Part IV &amp; V — ITC &amp; DRC-03 ↗</div>
                     <div className="flex justify-between"><span>ITC per Books</span><span className="font-mono">₹{fmt(c.part4ItcRecon.itcPerAuditedBooks)}</span></div>
                     <div className="flex justify-between"><span>ITC per GSTR-9</span><span className="font-mono">₹{fmt(c.part4ItcRecon.itcPerGstr9Table7)}</span></div>
                     <div className={`font-bold font-mono pt-1 border-t ${c.part5RecommendedDrc03 > 0 ? "text-amber-700" : "text-emerald-700"}`}>
                       DRC-03 Suggested: ₹{fmt(c.part5RecommendedDrc03)}
                     </div>
-                  </div>
+                  </button>
                 </div>
                 <div className="space-y-1">
                   {sim3b.alerts.map((al, i) => (
@@ -2694,6 +2696,11 @@ export function GstWorkspacePanel({
           )}
         </div>
       )}
+      <UniversalReportDrilldownModal
+        tenantId={tenantId}
+        target={drillTarget}
+        onClose={() => setDrillTarget(null)}
+      />
     </div>
   );
 }

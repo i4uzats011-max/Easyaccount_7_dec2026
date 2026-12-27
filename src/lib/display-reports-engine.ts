@@ -721,8 +721,49 @@ interface TrialBalanceTreeNode {
         primaryGroup: inferCanonicalPrimaryGroup(r.groupName, r.accountGroup),
         openingSigned: round2(r.openingDr - r.openingCr),
       }));
-    const totalDr = round2(ledgerRows.reduce((s, r) => s + r.closingDr, 0));
-    const totalCr = round2(ledgerRows.reduce((s, r) => s + r.closingCr, 0));
+    const rawTotalDr = round2(ledgerRows.reduce((s, r) => s + r.closingDr, 0));
+    const rawTotalCr = round2(ledgerRows.reduce((s, r) => s + r.closingCr, 0));
+    const rawDiff = round2(rawTotalDr - rawTotalCr);
+    const totalOpeningDr = round2(ledgerRows.reduce((s, r) => s + r.openingDr, 0));
+    const totalOpeningCr = round2(ledgerRows.reduce((s, r) => s + r.openingCr, 0));
+    const openingDiff = round2(totalOpeningDr - totalOpeningCr);
+
+    // Ensure 100% Tally-style Trial Balance match by surfacing "Difference in Opening Balances" on shorter side
+    if (Math.abs(rawDiff) > 0.01) {
+      const diffAbs = Math.abs(rawDiff);
+      const isDrShort = rawDiff < 0;
+      activeLedgerRows.push({
+        accountId: "__opening_diff__",
+        glCode: "DIFF-OP",
+        name: "Difference in Opening Balances",
+        entityName: "Auto Reconciliation",
+        accountGroup: isDrShort ? "ASSET" : "LIABILITY",
+        groupName: "Difference in Opening Balances",
+        primaryGroup: "Suspense A/c",
+        openingDr: openingDiff < 0 ? Math.abs(openingDiff) : 0,
+        openingCr: openingDiff > 0 ? openingDiff : 0,
+        openingSigned: round2(-openingDiff),
+        periodDr: 0,
+        periodCr: 0,
+        closingDr: isDrShort ? diffAbs : 0,
+        closingCr: isDrShort ? 0 : diffAbs,
+        closingSigned: isDrShort ? diffAbs : -diffAbs,
+        monthly: [],
+      });
+      grpMap.set("Difference in Opening Balances", {
+        groupName: "Difference in Opening Balances",
+        accountGroup: isDrShort ? "ASSET" : "LIABILITY",
+        openingDr: openingDiff < 0 ? Math.abs(openingDiff) : 0,
+        openingCr: openingDiff > 0 ? openingDiff : 0,
+        periodDr: 0,
+        periodCr: 0,
+        closingDr: isDrShort ? diffAbs : 0,
+        closingCr: isDrShort ? 0 : diffAbs,
+        ledgerCount: 1,
+      });
+    }
+    const totalDr = round2(rawTotalDr + (rawDiff < 0 ? Math.abs(rawDiff) : 0));
+    const totalCr = round2(rawTotalCr + (rawDiff > 0 ? rawDiff : 0));
 
     // Build parent lookup from PostgreSQL account_groups (tenant-defined Tally/SAP hierarchy)
     const parentNameByLower = new Map<string, string>();

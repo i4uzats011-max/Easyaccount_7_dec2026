@@ -13,6 +13,7 @@ const createAccountSchema = z.object({
   accountGroup: z.enum(["ASSET", "LIABILITY", "EQUITY", "REVENUE", "EXPENSE"]).default("REVENUE"),
   subGroup: z.string().max(80).optional().default("General"),
   openingBalance: z.number().optional().default(0),
+  openingBalanceType: z.enum(["DR", "CR"]).optional().default("DR"),
   effectiveFrom: z.string().regex(/^(\d{4}-\d{2}-\d{2})?$/).optional().default(""),
 });
 
@@ -63,12 +64,30 @@ export async function POST(request: Request) {
       name: d.name.trim(),
       account_group: d.accountGroup,
       sub_group: d.subGroup.trim() || "General",
-      opening_balance: d.openingBalance.toFixed(2),
+      opening_balance: Math.abs(d.openingBalance).toFixed(2),
+      opening_balance_type: d.openingBalance < 0 ? "CR" : d.openingBalanceType,
       effective_from: effectiveFrom,
     })
     .returning();
 
-  return NextResponse.json({ ok: true, account }, { status: 201 });
+  const allEntityAccs = await db
+    .select({ op: chartOfAccounts.opening_balance, typ: chartOfAccounts.opening_balance_type })
+    .from(chartOfAccounts)
+    .where(and(eq(chartOfAccounts.tenant_id, d.tenantId), eq(chartOfAccounts.entity_id, d.entityId)));
+  const totalOpeningDr = Number(allEntityAccs.reduce((s, a) => s + ((a.typ || "DR").toUpperCase() === "CR" ? 0 : Math.abs(Number(a.op || 0))), 0).toFixed(2));
+  const totalOpeningCr = Number(allEntityAccs.reduce((s, a) => s + ((a.typ || "DR").toUpperCase() === "CR" ? Math.abs(Number(a.op || 0)) : 0), 0).toFixed(2));
+  const opDiff = Number((totalOpeningDr - totalOpeningCr).toFixed(2));
+
+  return NextResponse.json({
+    ok: true,
+    account,
+    openingSummary: {
+      totalOpeningDr,
+      totalOpeningCr,
+      difference: Math.abs(opDiff),
+      diffSide: opDiff > 0 ? "CR" : opDiff < 0 ? "DR" : "BALANCED",
+    },
+  }, { status: 201 });
 }
 
 const updateAccountSchema = z.object({
@@ -79,6 +98,7 @@ const updateAccountSchema = z.object({
   accountGroup: z.enum(["ASSET", "LIABILITY", "EQUITY", "REVENUE", "EXPENSE"]).optional(),
   subGroup: z.string().max(80).optional(),
   openingBalance: z.number().optional(),
+  openingBalanceType: z.enum(["DR", "CR"]).optional(),
   effectiveFrom: z.string().regex(/^(\d{4}-\d{2}-\d{2})?$/).optional(),
 });
 
@@ -101,7 +121,13 @@ export async function PATCH(request: Request) {
   if (d.glCode !== undefined && d.glCode.trim()) updates.gl_code = d.glCode.trim();
   if (d.accountGroup !== undefined) updates.account_group = d.accountGroup;
   if (d.subGroup !== undefined) updates.sub_group = d.subGroup.trim();
-  if (d.openingBalance !== undefined) updates.opening_balance = d.openingBalance.toFixed(2);
+  if (d.openingBalance !== undefined) {
+    updates.opening_balance = Math.abs(d.openingBalance).toFixed(2);
+    if (d.openingBalance < 0) updates.opening_balance_type = "CR";
+  }
+  if (d.openingBalanceType !== undefined && (d.openingBalance === undefined || d.openingBalance >= 0)) {
+    updates.opening_balance_type = d.openingBalanceType;
+  }
   if (d.effectiveFrom && /^\d{4}-\d{2}-\d{2}$/.test(d.effectiveFrom)) {
     updates.effective_from = d.effectiveFrom;
   }
