@@ -18,6 +18,7 @@ export interface GstMonitorVoucherLike {
   taxable_amount?: string | number | null;
   gst_amount?: string | number | null;
   is_rcm?: boolean | null;
+  is_eligible_for_itc?: boolean | null;
   irn_no?: string | null;
   party_gstin?: string | null;
   status?: string | null;
@@ -37,7 +38,7 @@ export function runGstComplianceMonitor(input: {
   annualTurnoverOverride?: number;
   todayIso?: string;
 }) {
-  const active = input.vouchers.filter((v) => v.status !== "CANCELLED" && v.status !== "OPTIONAL");
+  const active = input.vouchers.filter((v) => !v.status || v.status === "POSTED");
   const alerts: GstComplianceAlert[] = [];
 
   const annualTurnover =
@@ -102,6 +103,7 @@ export function runGstComplianceMonitor(input: {
   const BLOCKED_RE = /\b(motor\s*car|passenger\s*vehicle|catering|food|restaurant|club\s*membership|gym|gift|diwali\s*gift|personal\s*expense|health\s*club|life\s*insurance)\b/i;
   for (const v of active) {
     if (v.voucher_type !== "PURCHASE" && v.voucher_type !== "EXPENSE" && v.voucher_type !== "JOURNAL") continue;
+    if (v.is_eligible_for_itc === false) continue;
     const gst = Number(v.gst_amount || 0);
     if (gst <= 0) continue;
     if (BLOCKED_RE.test(`${v.party_name || ""} ${v.narration || ""}`)) {

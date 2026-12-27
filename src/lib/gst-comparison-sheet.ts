@@ -66,7 +66,7 @@ export function buildGstMonthlyComparisonSheet(input: {
     creditMatchedMonths: number;
   };
 } {
-  const active = input.vouchers.filter((v) => v.status !== "CANCELLED" && v.status !== "OPTIONAL");
+  const active = input.vouchers.filter((v) => !v.status || v.status === "POSTED");
   const booksByMonth = new Map<string, { liab: number; cred: number; matchedCred: number }>();
 
   for (const v of active) {

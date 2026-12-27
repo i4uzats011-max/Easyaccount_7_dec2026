@@ -57,7 +57,7 @@ export function scanTaxAuditRedFlags(vouchers: AuditRedFlagVoucherLike[]): {
   totalExposureInr: number;
   flags: TaxAuditRedFlag[];
 } {
-  const active = vouchers.filter((v) => v.status !== "CANCELLED" && v.status !== "OPTIONAL");
+  const active = vouchers.filter((v) => !v.status || v.status === "POSTED");
   const flags: TaxAuditRedFlag[] = [];
   const seenInv = new Map<string, string>();
   let totalExposureInr = 0;

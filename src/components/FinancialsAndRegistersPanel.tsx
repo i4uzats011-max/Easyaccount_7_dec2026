@@ -989,7 +989,7 @@ export function FinancialsAndRegistersPanel({
 
                 {/* GST Rate × Geography Drill-Down Matrix (Local / Inter-State / Import / Export) + Payroll Summary */}
                 {(() => {
-                  const active = entityVouchers.filter((v) => v.status !== "CANCELLED" && v.status !== "OPTIONAL");
+                  const active = entityVouchers.filter((v) => !v.status || v.status === "POSTED");
                   const bucketOf = (v: Voucher): { geo: string; rate: string } => {
                     const tx = Math.abs(Number(v.taxable_amount || 0));
                     const gst = Math.abs(Number(v.gst_amount || 0) || Number(v.cgst_amount || 0) + Number(v.sgst_amount || 0) + Number(v.igst_amount || 0));
