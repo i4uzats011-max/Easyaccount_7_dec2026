@@ -94,7 +94,7 @@ export function PublicBoeHomeSection() {
               3. TDS Working — Challan 281, CSI &amp; NSDL RPU / FVU
             </h3>
             <p className="text-xs text-slate-300 leading-relaxed">
-              Upload TDS Excel/CSV sheet → updated Sec 393/397(2)/399/427 (194C/J/I/H/Q/T/206AA) audit, exact Challan 281 guidance, `.csi` OLTAS matching → Download NSDL FVU Input `.txt` &amp; Pre-filled RPU Excel CSVs.
+              Upload TDS Excel/CSV sheet → updated Sec 393/397(2)/399/427 (194C/J/I/H/Q/T/206AA) audit, exact Challan 281 guidance, <code className="bg-slate-800/80 px-1 rounded font-mono text-emerald-200">.csi</code> OLTAS matching → Download NSDL FVU Input <code className="bg-slate-800/80 px-1 rounded font-mono text-emerald-200">.txt</code> &amp; Pre-filled RPU Excel CSVs.
             </p>
           </div>
           <div className="inline-flex items-center gap-1.5 text-xs font-bold text-emerald-300 group-hover:translate-x-0.5 transition">

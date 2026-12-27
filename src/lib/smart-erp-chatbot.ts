@@ -226,6 +226,13 @@ function classifyChatbotIntents(prompt: string): ChatbotIntent[] {
     intents.push("LOAN_LEDGER_ML");
   }
   if (
+    /sec\s*16\(2\)|rule\s*37|180[- ]?day|sec\s*17\(5\)|blocked credit|rcm\b|reverse charge|gstr[-\s]?2b|gstr[-\s]?3b|gstr[-\s]?1\b|missing e[- ]?way|eway bill|e-way bill|जीएसटी ऑडिट|इंपुट टैक्स|आईटीसी/i.test(
+      prompt
+    )
+  ) {
+    intents.push("GST_KNOWLEDGE_AUDIT");
+  }
+  if (
     /income tax|40a\(3\)|269st|43b\(h\)|advance tax|इनकम टैक्स|3cd/i.test(prompt)
   ) {
     intents.push("INCOME_TAX_ML");

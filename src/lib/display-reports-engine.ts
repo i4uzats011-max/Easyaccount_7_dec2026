@@ -251,20 +251,62 @@ async function loadTenantDataset(opts: ReportFilterOptions): Promise<LoadedDatas
           : eq(partyProfiles.tenant_id, opts.tenantId)
       ),
     mode === "inventory_books" || mode === "inventory_statements" || mode === "statistics"
-      ? db.select().from(godowns).where(eq(godowns.tenant_id, opts.tenantId))
+      ? db
+          .select()
+          .from(godowns)
+          .where(
+            hasEntityScope
+              ? and(eq(godowns.tenant_id, opts.tenantId), inArray(godowns.entity_id, scopeIds!))
+              : eq(godowns.tenant_id, opts.tenantId)
+          )
       : Promise.resolve([]),
     mode === "inventory_books" || mode === "inventory_statements"
-      ? db.select().from(stockGroups).where(eq(stockGroups.tenant_id, opts.tenantId))
+      ? db
+          .select()
+          .from(stockGroups)
+          .where(
+            hasEntityScope
+              ? and(eq(stockGroups.tenant_id, opts.tenantId), inArray(stockGroups.entity_id, scopeIds!))
+              : eq(stockGroups.tenant_id, opts.tenantId)
+          )
       : Promise.resolve([]),
     mode === "inventory_books" || mode === "inventory_statements"
-      ? db.select().from(stockCategories).where(eq(stockCategories.tenant_id, opts.tenantId))
+      ? db
+          .select()
+          .from(stockCategories)
+          .where(
+            hasEntityScope
+              ? and(eq(stockCategories.tenant_id, opts.tenantId), inArray(stockCategories.entity_id, scopeIds!))
+              : eq(stockCategories.tenant_id, opts.tenantId)
+          )
       : Promise.resolve([]),
-    db.select().from(unitMasters).where(eq(unitMasters.tenant_id, opts.tenantId)),
+    db
+      .select()
+      .from(unitMasters)
+      .where(
+        hasEntityScope
+          ? and(eq(unitMasters.tenant_id, opts.tenantId), inArray(unitMasters.entity_id, scopeIds!))
+          : eq(unitMasters.tenant_id, opts.tenantId)
+      ),
     mode === "statistics"
-      ? db.select().from(voucherTypes).where(eq(voucherTypes.tenant_id, opts.tenantId))
+      ? db
+          .select()
+          .from(voucherTypes)
+          .where(
+            hasEntityScope
+              ? and(eq(voucherTypes.tenant_id, opts.tenantId), inArray(voucherTypes.entity_id, scopeIds!))
+              : eq(voucherTypes.tenant_id, opts.tenantId)
+          )
       : Promise.resolve([]),
     mode === "gst_suite"
-      ? db.select().from(gstPortalRecords).where(eq(gstPortalRecords.tenant_id, opts.tenantId))
+      ? db
+          .select()
+          .from(gstPortalRecords)
+          .where(
+            hasEntityScope
+              ? and(eq(gstPortalRecords.tenant_id, opts.tenantId), inArray(gstPortalRecords.entity_id, scopeIds!))
+              : eq(gstPortalRecords.tenant_id, opts.tenantId)
+          )
       : Promise.resolve([]),
   ]);
 
@@ -1499,6 +1541,7 @@ interface TrialBalanceTreeNode {
       linesByItemName.set(key, arr2);
     }
 
+    const unitById = new Map(ds.unitRows.map((u) => [u.id, u.symbol || ""]));
     const stockList = ds.items.map((it) => {
       const iLines = linesByItemId.get(it.id) ?? linesByItemName.get(it.name.trim().toLowerCase()) ?? [];
       const rates = getItemRates(it, iLines, vchMap);
@@ -1543,7 +1586,6 @@ interface TrialBalanceTreeNode {
 
       const inwardAltQty = iLines.filter((l) => l.entry_direction === "IN").reduce((s, l) => s + Number(l.alt_qty || 0), 0);
       const outwardAltQty = iLines.filter((l) => l.entry_direction === "OUT").reduce((s, l) => s + Number(l.alt_qty || 0), 0);
-      const unitById = new Map(ds.unitRows.map((u) => [u.id, u.symbol || ""]));
       const altUnitLabel =
         iLines.find((l) => (l.alt_unit_code || "").trim())?.alt_unit_code?.trim() ||
         (it.additional_unit_id ? unitById.get(it.additional_unit_id) || "" : "");
@@ -2199,7 +2241,7 @@ interface TrialBalanceTreeNode {
     const dupMap = new Map<string, Voucher[]>();
     for (const v of postedVouchers) {
       if (!v.party_name || Number(v.total_amount || 0) <= 0) continue;
-      const key = `${v.voucher_type}::${v.party_name.trim().toLowerCase()}::${round2(Number(v.total_amount))}`;
+      const key = `${v.entity_id}::${v.voucher_type}::${v.party_name.trim().toLowerCase()}::${round2(Number(v.total_amount))}`;
       const list = dupMap.get(key) ?? [];
       list.push(v);
       dupMap.set(key, list);
@@ -2209,16 +2251,17 @@ interface TrialBalanceTreeNode {
       .slice(0, 50)
       .map((arr) => ({ party: arr[0].party_name, type: arr[0].voucher_type, amount: Number(arr[0].total_amount), count: arr.length, dates: arr.map((x) => x.posting_date) }));
 
-    // RSF (Relative Size Factor) = Max Txn / 2nd Max Txn per party
-    const partyAmts = new Map<string, number[]>();
+    // RSF (Relative Size Factor) = Max Txn / 2nd Max Txn per party per entity
+    const partyAmts = new Map<string, { party: string; amts: number[] }>();
     for (const v of postedVouchers) {
       if (!v.party_name || Number(v.total_amount || 0) <= 0) continue;
-      const arr = partyAmts.get(v.party_name) ?? [];
-      arr.push(Number(v.total_amount));
-      partyAmts.set(v.party_name, arr);
+      const pk = `${v.entity_id}::${v.party_name.trim().toLowerCase()}`;
+      const bucket = partyAmts.get(pk) ?? { party: v.party_name, amts: [] };
+      bucket.amts.push(Number(v.total_amount));
+      partyAmts.set(pk, bucket);
     }
-    const rsfRows = Array.from(partyAmts.entries())
-      .map(([party, amts]) => {
+    const rsfRows = Array.from(partyAmts.values())
+      .map(({ party, amts }) => {
         const sorted = [...amts].sort((a, b) => b - a);
         const max1 = sorted[0] ?? 0;
         const max2 = sorted[1] ?? 0;

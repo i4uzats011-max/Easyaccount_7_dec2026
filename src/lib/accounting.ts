@@ -1579,7 +1579,8 @@ export async function computeFinancialStatements(
   });
 
   // AR / AP Payment Aging (prefers bill_allocations when present, falls back to open vouchers)
-  const todayMs = Date.now();
+  const asOfRefMs = opts?.toDate ? new Date(`${opts.toDate}T00:00:00Z`).getTime() : NaN;
+  const todayMs = Number.isFinite(asOfRefMs) ? asOfRefMs : Date.now();
   const agingBuckets = { current0to30: 0, days31to60: 0, days61to90: 0, over90: 0 };
   const openReceivables: Array<{
     voucherId: string;
@@ -1654,7 +1655,8 @@ export async function computeFinancialStatements(
       if (balance <= 0) continue;
 
       const refDate = v.due_date && v.due_date !== "N/A" ? v.due_date : v.posting_date;
-      const ageDays = Math.max(0, Math.floor((todayMs - new Date(refDate).getTime()) / 86400000));
+      const refMs = new Date(refDate).getTime();
+      const ageDays = Number.isFinite(refMs) ? Math.max(0, Math.floor((todayMs - refMs) / 86400000)) : 0;
       if (ageDays <= 30) agingBuckets.current0to30 += balance;
       else if (ageDays <= 60) agingBuckets.days31to60 += balance;
       else if (ageDays <= 90) agingBuckets.days61to90 += balance;
@@ -1678,11 +1680,14 @@ export async function computeFinancialStatements(
     }
   }
 
+  const scopedInvAggRows = entityId
+    ? invAggRows.filter((r) => r.entityId === entityId)
+    : invAggRows;
   const totalInventoryValue = Number(
-    invAggRows.reduce((s, r) => s + Number(r.totalVal ?? 0), 0).toFixed(2)
+    scopedInvAggRows.reduce((s, r) => s + Number(r.totalVal ?? 0), 0).toFixed(2)
   );
-  const totalSkusCount = invAggRows.reduce((s, r) => s + Number(r.totalSkus ?? 0), 0);
-  const lowStockCount = invAggRows.reduce((s, r) => s + Number(r.lowStockCount ?? 0), 0);
+  const totalSkusCount = scopedInvAggRows.reduce((s, r) => s + Number(r.totalSkus ?? 0), 0);
+  const lowStockCount = scopedInvAggRows.reduce((s, r) => s + Number(r.lowStockCount ?? 0), 0);
 
   const negativeStockRows = await db
     .select({
@@ -1889,7 +1894,7 @@ export async function computeFinancialStatements(
   for (const v of purchaseVouchers) {
     const invKey = (v.supplier_invoice_no || v.voucher_number || "").trim().toLowerCase();
     const partyKey = (v.party_gstin || v.party_name || "").trim().toLowerCase();
-    const composite = `${partyKey}::${invKey}::${Number(v.taxable_amount).toFixed(2)}`;
+    const composite = `${v.entity_id}::${partyKey}::${invKey}::${Number(v.taxable_amount).toFixed(2)}`;
     if (invKey && seenPurchKeys.has(composite)) {
       duplicatePurchaseWarnings.push({
         voucherNumber: v.voucher_number,
@@ -1912,15 +1917,27 @@ export async function computeFinancialStatements(
         calcTotal,
         storedTotal,
         diff,
+        isImport: Boolean(v.is_import),
       };
     })
-    .filter((x) => Math.abs(x.diff) > 1.0 && !purchaseVouchers.find((pv) => pv.voucher_number === x.voucherNumber)?.is_import)
+    .filter((x) => Math.abs(x.diff) > 1.0 && !x.isImport)
+    .map(({ isImport: _omit, ...rest }) => {
+      void _omit;
+      return rest;
+    })
     .slice(0, 100);
 
   const glBalanceByCode = (code: string) => {
-    const row = trialBalance.find((t) => t.glCode === code);
-    if (!row) return 0;
-    return row.accountGroup === "ASSET" ? row.netBalance : Number((row.totalCredit - row.totalDebit).toFixed(2));
+    const rows = trialBalance.filter((t) => t.glCode === code);
+    if (rows.length === 0) return 0;
+    return Number(
+      rows
+        .reduce(
+          (s, row) => s + (row.accountGroup === "ASSET" ? row.netBalance : row.totalCredit - row.totalDebit),
+          0
+        )
+        .toFixed(2)
+    );
   };
 
   const gstCompliance = {
@@ -1985,6 +2002,15 @@ export async function computeFinancialStatements(
       },
       rateWiseProjectReport: [0, 3, 5, 12, 18, 28, 40].map((slab) => {
         const slabVouchers = postedVouchers.filter((v) => {
+          if (
+            v.voucher_type !== "SALES" &&
+            v.voucher_type !== "PURCHASE" &&
+            v.voucher_type !== "EXPENSE" &&
+            v.voucher_type !== "CREDIT_NOTE" &&
+            v.voucher_type !== "DEBIT_NOTE"
+          ) {
+            return false;
+          }
           const base = Number(v.taxable_amount);
           const gst = Number(v.gst_amount);
           if (base <= 0) return slab === 0;
@@ -2025,7 +2051,9 @@ export async function computeFinancialStatements(
   const directPurchases = Math.max(0, directPurchasesAndExpenses || netByPrefix(["5001"], "DEBIT"));
   const closingStock = totalInventoryValue;
   const grossProfit = Number((salesRevenue + closingStock - (directPurchases + costOfProduction)).toFixed(2));
-  const operatingExpenses = Number((totals.expenses - directPurchases - costOfProduction).toFixed(2));
+  const operatingExpenses = Number(
+    Math.max(0, totals.expenses - directPurchases - (rawMaterialConsumed + jobWorkAndConversion)).toFixed(2)
+  );
   const cashBankNet = Number(
     trialBalance
       .filter((r) => r.glCode.startsWith("1001") || r.glCode.startsWith("1002") || /bank|cash/i.test(r.subGroup))

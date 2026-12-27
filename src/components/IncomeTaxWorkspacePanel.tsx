@@ -793,7 +793,7 @@ export function IncomeTaxWorkspacePanel({
                   : "TCS Compliance — Section 206C(1)/206C(1F) & Form 27EQ (206C(1H) omitted w.e.f. 01-Apr-2025)"}
               </div>
               <div className="text-slate-500">
-                Generate TIN-NSDL / Protean FVU input `.txt` file below and upload on TRACES / Income Tax e-Filing portal.
+                Generate TIN-NSDL / Protean FVU input <code className="bg-slate-100 px-1 rounded font-mono text-slate-700">.txt</code> file below and upload on TRACES / Income Tax e-Filing portal.
               </div>
             </div>
             <a

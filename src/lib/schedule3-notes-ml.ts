@@ -673,7 +673,7 @@ export async function generateSchedule3BalanceSheetAndNotes(opts: {
   ];
 
   const targetEntFlags = targetEnt ? parseEntityFeatures(targetEnt.feature_flags, targetEnt.is_gst_registered) : null;
-  const constitution = (targetEntFlags as { constitution?: string } | null)?.constitution || "PROPRIETORSHIP";
+  const constitution = targetEntFlags?.legalConstitution || "PROPRIETORSHIP";
   const isCompany = /PVT|PRIVATE|PUBLIC|LIMITED|OPC|SECTION_8/i.test(constitution);
   const isLlp = /LLP/i.test(constitution);
 
@@ -698,7 +698,7 @@ export async function generateSchedule3BalanceSheetAndNotes(opts: {
       companyName: targetEnt ? targetEnt.name : `All Consolidated Companies (${entRows.length})`,
       gstin: targetEnt?.gstin || "CONSOLIDATED",
       pan: targetEnt?.pan_number || (targetEnt?.gstin && targetEnt.gstin.length >= 12 ? targetEnt.gstin.slice(2, 12) : "—"),
-      cin: "—",
+      cin: targetEnt?.cin_number || "—",
       periodFrom: from,
       periodTo: to,
     },

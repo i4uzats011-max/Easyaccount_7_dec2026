@@ -648,7 +648,7 @@ export async function POST(request: Request) {
     }> = [];
 
     for (const v of ctx.entVouchers) {
-      if (v.status === "CANCELLED") continue;
+      if (v.status && v.status !== "POSTED") continue;
       if (!["PAYMENT", "RECEIPT", "BANK", "JOURNAL"].includes(v.voucher_type)) continue;
       const vLines = linesByVch.get(v.id) ?? [];
       const nonBankLine = vLines.find((jl) => {

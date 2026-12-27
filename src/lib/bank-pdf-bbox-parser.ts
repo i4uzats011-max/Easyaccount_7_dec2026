@@ -131,9 +131,9 @@ export function parseWrappedMoney(tokens: string[]): number | null {
   if (tokens.length === 0) return null;
   const joined = tokens
     .map((t) => cleanPdfGlyphs(t))
-    .join("")
-    .replace(/[₹,\sRsINR()]/gi, "")
-    .replace(/\b(?:CR|DR)\b/gi, "");
+    .join(" ")
+    .replace(/\b(?:Rs\.?|INR|CR|DR)\b\.?/gi, "")
+    .replace(/[₹,\s()]/g, "");
   if (!joined || joined === "-" || joined === "." || !/\d/.test(joined)) return null;
   // Match canonical monetary amount (prefer ending .XX)
   const m = joined.match(/-?\d+\.\d{2}/) ?? joined.match(/-?\d+\.\d{1}/) ?? joined.match(/^-?\d+$/);

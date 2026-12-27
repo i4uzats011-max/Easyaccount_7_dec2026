@@ -943,7 +943,6 @@ export function computeGstJournalOrPayment(
 
   const gstAmount = round2(cgstAmount + sgstAmount + igstAmount + cessAmount);
   const hsnClean = (config.hsnSac || "").trim().toUpperCase();
-  const findName = (id: string) => accounts.find((a) => a.id === id)?.name || "";
 
   if (hasValueSplit) {
     warnings.push(
@@ -1019,7 +1018,12 @@ export function computeGstJournalOrPayment(
       }
     }
     if (cessAmount > 0) {
-      pushLine(config.igstLedgerId || fallbackId, side, cessAmount, `${labelPrefix} Cess (${tagDesc})`, {
+      const cessLedgerId =
+        accounts.find((a) => /\bcess\b/i.test(a.name) && (spec.isOutput ? /out|pay/i.test(a.name) : /in|itc/i.test(a.name)))?.id ||
+        accounts.find((a) => /\bcess\b/i.test(a.name))?.id ||
+        config.igstLedgerId ||
+        fallbackId;
+      pushLine(cessLedgerId, side, cessAmount, `${labelPrefix} Cess (${tagDesc})`, {
         gstRate: 0,
       });
     }
@@ -1209,7 +1213,6 @@ export function computeGstJournalOrPayment(
       .filter(Boolean)
       .join(" | ");
 
-  const firstAccName = findName(primaryId);
   const voucherSubType = isImport
     ? config.mode === "PAYMENT"
       ? "IMPORT_DUTY_PAYMENT"
@@ -1237,7 +1240,7 @@ export function computeGstJournalOrPayment(
     totalDebit,
     totalCredit,
     balanced,
-    voucherSubType: firstAccName ? voucherSubType : voucherSubType,
+    voucherSubType,
     gstReturnSection: isImport ? "IMPG" : spec.returnSection,
     autoNarration,
     partyPan: resolvedPartyPan,

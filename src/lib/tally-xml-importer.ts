@@ -234,7 +234,18 @@ function decodeXmlEntities(str: string): string {
     .replace(/&gt;/g, ">")
     .replace(/&quot;/g, '"')
     .replace(/&apos;/g, "'")
-    .replace(/&#(\d+);/g, (_, n) => String.fromCharCode(Number(n)))
+    .replace(/&#(\d+);/g, (_, n) => {
+      const cp = Number(n);
+      if (!Number.isInteger(cp) || cp < 0 || cp > 0x10ffff) return "";
+      if ((cp < 0x20 && cp !== 9 && cp !== 10 && cp !== 13) || cp === 0x7f) return "";
+      return String.fromCodePoint(cp);
+    })
+    .replace(/&#x([0-9a-fA-F]+);/g, (_, h) => {
+      const cp = parseInt(h, 16);
+      if (!Number.isInteger(cp) || cp < 0 || cp > 0x10ffff) return "";
+      if ((cp < 0x20 && cp !== 9 && cp !== 10 && cp !== 13) || cp === 0x7f) return "";
+      return String.fromCodePoint(cp);
+    })
     .trim();
 }
 
@@ -1809,7 +1820,13 @@ export async function parseTallyXmlModel(
       for (const il of parsedInvLines) {
         if (status === "POSTED" && il.itemName) {
           const rawKey = (il.rawItemName || il.itemName).trim().toLowerCase();
-          const masterItem = stockItemsMap.get(rawKey) ?? stockItemsMap.get((canonicalizeUnderscoreItemName(il.itemName) || il.itemName).trim().toLowerCase());
+          const aliasedKey = stockAliasMap.get(rawKey) ?? "";
+          const canonK = `${canonicalStockMergeKey(il.itemName)}::${(il.unitCode || "NOS").trim().toUpperCase()}`;
+          const masterItem =
+            (aliasedKey ? stockItemsMap.get(aliasedKey) : undefined) ??
+            stockItemsMap.get(canonK) ??
+            stockItemsMap.get(rawKey) ??
+            stockItemsMap.get((canonicalizeUnderscoreItemName(il.itemName) || il.itemName).trim().toLowerCase());
           if (masterItem) {
             masterItem.isUnitLocked = true;
             const allowedExtras = Array.from(
@@ -2075,7 +2092,7 @@ export async function parseTallyXmlModel(
             activeTag = t;
             activeHead = trimmed;
             linesBuf = [rawLine];
-            if (trimmed.includes(`</${t}>`)) {
+            if (trimmed.includes(`</${t}>`) || trimmed.endsWith("/>")) {
               processEntityBlock(activeTag, activeHead, linesBuf.join("\n"));
               activeTag = null;
               linesBuf = [];

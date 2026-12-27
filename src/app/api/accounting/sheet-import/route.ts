@@ -79,7 +79,7 @@ export async function POST(request: Request) {
       } else {
         const txt = buf.toString("utf8");
         const trimmed = txt.trim();
-        if (trimmed.startsWith("{")) {
+        if (trimmed.startsWith("{") || trimmed.startsWith("[")) {
           drafts = parseEwayBillJsonText(trimmed);
         } else {
           drafts = parseTabularSheetRows(parseDelimitedRows(trimmed));

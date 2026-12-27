@@ -263,7 +263,15 @@ export async function ensureMlModelsSeeded() {
           tuning_window: "24x7 Continuous (30m)",
         });
       } else {
-        const curParams = JSON.parse(row.parameters_json || "{}") as Record<string, unknown>;
+        let curParams: Record<string, unknown> = {};
+        try {
+          const parsed = JSON.parse(row.parameters_json || "{}");
+          if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+            curParams = parsed as Record<string, unknown>;
+          }
+        } catch {
+          curParams = {};
+        }
         const missingParam = Object.keys(def.params).some((k) => !(k in curParams));
         if (missingParam || row.tuning_window !== "24x7 Continuous (30m)") {
           await tx

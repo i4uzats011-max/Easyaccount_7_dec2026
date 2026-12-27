@@ -1115,7 +1115,7 @@ export function ExecutiveAnalyticsPanel({
         <div className="bg-white border border-slate-200 rounded-xl p-4 shadow-sm space-y-3">
           <div>
             <div className="font-bold text-slate-900">GST Portal Comparison Sheet — Books Electronic Credit Ledger (Purchase) &amp; Liability Ledger (Sales)</div>
-            <p className="text-[11px] text-slate-500">Purchase entries feed Credit Ledger (vs 2A/2B/3B) • Sales entries feed Liability Ledger (vs GSTR-1/3B). Paste CSV (`YYYY-MM,gstr1,gstr3bLiab,gstr2a,gstr2b,gstr3bItc`) below to compare live.</p>
+            <p className="text-[11px] text-slate-500">Purchase entries feed Credit Ledger (vs 2A/2B/3B) • Sales entries feed Liability Ledger (vs GSTR-1/3B). Paste CSV (<code className="bg-slate-100 px-1 rounded font-mono text-slate-700">YYYY-MM,gstr1,gstr3bLiab,gstr2a,gstr2b,gstr3bItc</code>) below to compare live.</p>
           </div>
           <textarea
             value={portalCsvText}

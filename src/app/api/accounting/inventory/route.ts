@@ -83,7 +83,13 @@ async function resolveOrCreateUnitMaster(
   const [found] = await executor
     .select({ id: unitMasters.id, symbol: unitMasters.symbol })
     .from(unitMasters)
-    .where(and(eq(unitMasters.tenant_id, tenantId), eq(unitMasters.symbol, symbol)))
+    .where(
+      and(
+        eq(unitMasters.tenant_id, tenantId),
+        eq(unitMasters.entity_id, entityId),
+        eq(unitMasters.symbol, symbol)
+      )
+    )
     .limit(1);
   if (found) return found;
   const [created] = await executor
@@ -682,7 +688,7 @@ export async function PATCH(request: Request) {
     }
   }
   if (typeof body.qtyOnHand === "number" && Number.isFinite(body.qtyOnHand)) {
-    updates.qty_on_hand = body.qtyOnHand.toFixed(2);
+    updates.qty_on_hand = body.qtyOnHand.toFixed(4);
   }
   if (typeof body.reorderLevel === "number" && Number.isFinite(body.reorderLevel)) {
     updates.reorder_level = Math.max(0, body.reorderLevel).toFixed(2);
@@ -739,12 +745,12 @@ export async function PATCH(request: Request) {
       .sort((a, b) => a.effectiveFrom.localeCompare(b.effectiveFrom));
     if (cleaned.length > 0) {
       updates.rate_history = JSON.stringify(cleaned);
-      updates.avg_cost = Number(cleaned[cleaned.length - 1].rate).toFixed(2);
+      updates.avg_cost = Number(cleaned[cleaned.length - 1].rate).toFixed(4);
     }
   } else if (typeof body.unitCost === "number" && Number.isFinite(body.unitCost)) {
-    const nextCost = Number(Math.max(0, body.unitCost).toFixed(2));
+    const nextCost = Number(Math.max(0, body.unitCost).toFixed(4));
     const prevCost = Number(item.avg_cost || 0);
-    updates.avg_cost = nextCost.toFixed(2);
+    updates.avg_cost = nextCost.toFixed(4);
     let rateHistory: Array<{ effectiveFrom: string; rate: number; source?: string }> = [];
     try {
       rateHistory = JSON.parse(item.rate_history || "[]");

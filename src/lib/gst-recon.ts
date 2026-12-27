@@ -185,7 +185,9 @@ function classifyInwardSection(v: Voucher): string {
   if (v.gst_return_section) return v.gst_return_section;
   if (v.is_import || Boolean(v.bill_of_entry_no)) return "IMPG";
   if (v.is_eligible_for_itc === false) return "PARTB_REVERSAL";
-  if (v.voucher_type === "DEBIT_NOTE") return "CDNR";
+  if (v.voucher_type === "DEBIT_NOTE") {
+    return (v.party_gstin || "").trim() ? "CDNR" : "CDNUR";
+  }
   if (v.is_rcm) return "RCM";
   if ((v.gst_registration_type || "").toUpperCase().includes("ISD")) return "ISD";
   return "B2B";
@@ -612,9 +614,10 @@ export function buildGstr9And9cArchitecture(input: {
     (v) => v.is_import || Boolean(v.bill_of_entry_no)
   );
 
+  const eligibleDebitNotes = debitNotes.filter((v) => v.is_eligible_for_itc !== false);
   const itcBooksClaimed =
     eligiblePurchases.reduce((s, v) => s + num(v.gst_amount), 0) -
-    debitNotes.reduce((s, v) => s + num(v.gst_amount), 0);
+    eligibleDebitNotes.reduce((s, v) => s + num(v.gst_amount), 0);
   const part3ImportIgstBoe = importBoePurchases.reduce((s, v) => s + num(v.gst_amount), 0);
   const part3IneligibleItcPartB = ineligiblePurchases.reduce((s, v) => s + num(v.gst_amount), 0);
 

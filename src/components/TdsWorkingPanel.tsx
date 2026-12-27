@@ -895,7 +895,7 @@ export function TdsWorkingPanel({
         <div className="bg-white border border-slate-200 rounded-2xl p-5 space-y-4 text-xs shadow-sm">
           <div className="space-y-1">
             <h3 className="text-sm font-bold text-slate-900">
-              Protean / TIN-NSDL RPU Pre-filled Import Pack &amp; FVU Input Statement (`.txt`)
+              Protean / TIN-NSDL RPU Pre-filled Import Pack &amp; FVU Input Statement (<code className="bg-slate-100 px-1 rounded font-mono text-slate-700">.txt</code>)
             </h3>
             <p className="text-slate-600">
               Per NSDL / Income Tax guidelines, final cryptographically signed <code className="bg-slate-100 px-1 rounded">.fvu</code> files are validated inside Protean&apos;s RPU/FVU Java Utility with your bank-issued <code className="bg-slate-100 px-1 rounded">.csi</code>. Download the pre-filled files below and import directly into RPU with one click!

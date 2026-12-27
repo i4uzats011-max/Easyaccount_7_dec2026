@@ -1264,8 +1264,8 @@ export function GstPortalApiHub({
                 <input type="number" min={0} value={d3Igst} onChange={(e) => setD3Igst(e.target.value)} placeholder="Tax IGST ₹" className="rounded-lg border border-slate-300 px-2 py-1.5 font-mono" />
                 <input type="number" min={0} value={d3Cgst} onChange={(e) => setD3Cgst(e.target.value)} placeholder="Tax CGST ₹" className="rounded-lg border border-slate-300 px-2 py-1.5 font-mono" />
                 <input type="number" min={0} value={d3Sgst} onChange={(e) => setD3Sgst(e.target.value)} placeholder="Tax SGST ₹" className="rounded-lg border border-slate-300 px-2 py-1.5 font-mono" />
-                <input type="number" min={0} value={d3Int} onChange={(e) => setD3Int(e.target.value)} placeholder="Interest ₹" className="rounded-lg border border-slate-300 px-2 py-1.5 font-mono" />
-                <input type="number" min={0} value={d3Pen} onChange={(e) => setD3Pen(e.target.value)} placeholder="Penalty ₹" className="rounded-lg border border-slate-300 px-2 py-1.5 font-mono" />
+                <input type="number" min={0} value={d3Int} onChange={(e) => setD3Int(e.target.value)} placeholder="Interest ₹ (IGST head)" title="Booked under IGST head; split CGST/SGST on GST portal before filing if intra-state" className="rounded-lg border border-slate-300 px-2 py-1.5 font-mono" />
+                <input type="number" min={0} value={d3Pen} onChange={(e) => setD3Pen(e.target.value)} placeholder="Penalty ₹ (IGST head)" title="Booked under IGST head; split CGST/SGST on GST portal before filing if intra-state" className="rounded-lg border border-slate-300 px-2 py-1.5 font-mono" />
                 <input value={d3Remarks} onChange={(e) => setD3Remarks(e.target.value)} placeholder="Remarks" className="rounded-lg border border-slate-300 px-2 py-1.5" />
               </div>
               <div className="flex gap-2">

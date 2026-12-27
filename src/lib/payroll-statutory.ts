@@ -370,7 +370,7 @@ export function computeEpfoChallanSummary(lines: ComputedPayrollLine[], config?:
   const active = lines.filter((l) => l.pfWages > 0 || l.epfEmployee > 0);
   const totalPfWages = active.reduce((s, l) => s + l.pfWages, 0);
   const totalEpsWages = active.reduce((s, l) => s + l.epsWages, 0);
-  const totalEdliWages = active.reduce((s, l) => s + Math.min(l.epsWages, cfg.pfWageCeiling), 0);
+  const totalEdliWages = active.reduce((s, l) => s + Math.min(l.pfWages, cfg.pfWageCeiling), 0);
   const ac1Ee = active.reduce((s, l) => s + l.epfEmployee, 0);
   const ac1ErDiff = active.reduce((s, l) => s + l.epfEmployerDiff, 0);
   const ac10Eps = active.reduce((s, l) => s + l.epsEmployer, 0);
@@ -405,7 +405,7 @@ export function generateEpfoEcrText(
     .map((l) => {
       const cleanName = l.employeeName.toUpperCase().replace(/[^A-Z0-9 .]/g, "").trim() || "MEMBER";
       const uan = l.uanNumber.replace(/\D/g, "").padEnd(12, "0").slice(0, 12);
-      const edliWages = Math.min(l.epsWages, cfg.pfWageCeiling);
+      const edliWages = Math.min(l.pfWages, cfg.pfWageCeiling);
       return [
         uan,
         cleanName,

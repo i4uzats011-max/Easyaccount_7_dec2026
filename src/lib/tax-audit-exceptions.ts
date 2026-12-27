@@ -201,11 +201,11 @@ export function evaluateStatutoryTaxAnd180DayExceptions(input: {
   const gstComplianceAll: TaxLawExceptionItem[] = [];
   const gst180DayAll: TaxLawExceptionItem[] = [];
 
-  // Map settled bill allocations per voucher_id and per (party_name::bill_name)
+  // Map settled bill allocations per voucher_id and per (entity_id::party_name::bill_name)
   const billSettledByVoucherId = new Map<string, number>();
   const billNetMap = new Map<string, { dr: number; cr: number; hasSettlement: boolean }>();
   for (const b of billRows) {
-    const k = `${(b.party_name || "").trim().toLowerCase()}::${(b.bill_name || "").trim().toLowerCase()}`;
+    const k = `${b.entity_id}::${(b.party_name || "").trim().toLowerCase()}::${(b.bill_name || "").trim().toLowerCase()}`;
     const cur = billNetMap.get(k) ?? { dr: 0, cr: 0, hasSettlement: false };
     const amt = Math.abs(Number(b.amount || 0));
     if (b.dr_cr === "DR") cur.dr += amt;
@@ -226,7 +226,7 @@ export function evaluateStatutoryTaxAnd180DayExceptions(input: {
   for (const v of postedVouchers) {
     const rawParty = (v.party_name || "").trim();
     if (!rawParty) continue;
-    const pKey = rawParty.toLowerCase();
+    const pKey = `${v.entity_id}::${rawParty.toLowerCase()}`;
     const bucket = partyVouchers.get(pKey) ?? { displayName: rawParty, list: [] };
     bucket.list.push(v);
     partyVouchers.set(pKey, bucket);
@@ -276,7 +276,7 @@ export function evaluateStatutoryTaxAnd180DayExceptions(input: {
     for (const pv of purchases) {
       const tot = Math.max(0, Number(pv.total_amount || 0));
       totalPurchaseAmount += tot;
-      const bKey = `${(pv.party_name || "").trim().toLowerCase()}::${(pv.supplier_invoice_no || pv.voucher_number || "").trim().toLowerCase()}`;
+      const bKey = `${pv.entity_id}::${(pv.party_name || "").trim().toLowerCase()}::${(pv.supplier_invoice_no || pv.voucher_number || "").trim().toLowerCase()}`;
       const billEntry = billNetMap.get(bKey);
       const explicitAlloc = billEntry?.hasSettlement
         ? Math.min(billEntry.dr, billEntry.cr)
@@ -384,6 +384,7 @@ export function evaluateStatutoryTaxAnd180DayExceptions(input: {
     }
   >();
   const contractorRe = /\b(contractor|freight|cha\b|clearing|forwarding|transportation|transport|job work|labour|catering|subcontract)\b/i;
+  let msme43bhCount = 0;
   const sec16Summary: Sec16Two180DaySummary = {
     totalTrackedPurchaseBills: 0,
     within180DaysSafeCount: 0,
@@ -483,7 +484,7 @@ export function evaluateStatutoryTaxAnd180DayExceptions(input: {
         const dt = new Date(`${toIsoDate(v.posting_date, asOfIso)}T00:00:00Z`);
         const fyStart = dt.getUTCMonth() >= 3 ? dt.getUTCFullYear() : dt.getUTCFullYear() - 1;
         const fyLbl = `FY${fyStart}-${String((fyStart + 1) % 100).padStart(2, "0")}`;
-        const cKey = `${pName.trim().toLowerCase()}::${fyLbl}`;
+        const cKey = `${v.entity_id}::${pName.trim().toLowerCase()}::${fyLbl}`;
         const bucket = contractor194cFyTotals.get(cKey) ?? {
           partyName: pName,
           fy: fyLbl,
@@ -617,7 +618,7 @@ export function evaluateStatutoryTaxAnd180DayExceptions(input: {
 
       if (v.voucher_type === "PURCHASE" && (v.supplier_invoice_no || v.voucher_number)) {
         const invKey = (v.supplier_invoice_no || v.voucher_number).trim().toLowerCase();
-        const pk = `${(gstin || pName).toLowerCase()}::${invKey}::${taxableAmt.toFixed(2)}`;
+        const pk = `${v.entity_id}::${(gstin || pName).toLowerCase()}::${invKey}::${taxableAmt.toFixed(2)}`;
         const prev = seenPurch.get(pk);
         if (prev && gstAmt > 0) {
           gstComplianceAll.push({
@@ -646,7 +647,7 @@ export function evaluateStatutoryTaxAnd180DayExceptions(input: {
       if (invMs === null) continue;
 
       const fifo = fifoPaidByVoucherId.get(v.id);
-      const billKey = `${pName.trim().toLowerCase()}::${(v.supplier_invoice_no || v.voucher_number || "").trim().toLowerCase()}`;
+      const billKey = `${v.entity_id}::${pName.trim().toLowerCase()}::${(v.supplier_invoice_no || v.voucher_number || "").trim().toLowerCase()}`;
       const billEntry = billNetMap.get(billKey);
       const paidFromAlloc = billEntry?.hasSettlement
         ? Math.min(billEntry.dr, billEntry.cr)
@@ -674,7 +675,8 @@ export function evaluateStatutoryTaxAnd180DayExceptions(input: {
       }
 
       // Sec 43B(h) 45-day unpaid warning (Income Tax MSME rule)
-      if (daysElapsed > 45 && daysElapsed <= 180 && unpaidAmount > 0 && incomeTaxAll.length < 300) {
+      if (daysElapsed > 45 && daysElapsed <= 180 && unpaidAmount > 0 && msme43bhCount < 150) {
+        msme43bhCount += 1;
         incomeTaxAll.push({
           id: `it-43bh-${v.id}`,
           category: "INCOME_TAX",
@@ -791,7 +793,7 @@ export function evaluateStatutoryTaxAnd180DayExceptions(input: {
   gstComplianceAll.sort(byRiskDesc);
   gst180DayAll.sort((a, b) => (b.daysElapsed ?? 0) - (a.daysElapsed ?? 0) || b.taxOrRiskAmount - a.taxOrRiskAmount);
 
-  const tdsItems = incomeTaxAll.filter((x) => x.section.includes("194"));
+  const tdsItems = incomeTaxAll.filter((x) => x.section.includes("194") || x.section.includes("Sec 393(1)"));
   const criticalCount =
     incomeTaxAll.filter((x) => x.severity === "CRITICAL").length +
     gstComplianceAll.filter((x) => x.severity === "CRITICAL").length +

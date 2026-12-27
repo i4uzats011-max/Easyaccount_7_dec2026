@@ -164,6 +164,7 @@ export async function POST(request: Request) {
       coa.find((a) => a.gl_code === "400100") ??
       coa[0];
     const tdsPayableGl =
+      coa.find((a) => a.gl_code === "220100") ??
       coa.find((a) => /194a|tds payable/i.test(a.name) && a.account_group === "LIABILITY") ??
       coa.find((a) => a.gl_code === "200100") ??
       coa[0];
@@ -479,7 +480,12 @@ export async function PATCH(request: Request) {
     const resolved = resolvePanFromInputs(d.pan, d.gstin);
     if (resolved || d.pan !== undefined) updates.pan = resolved;
   }
-  if (d.gstRegistrationType !== undefined) updates.gst_registration_type = d.gstRegistrationType;
+  if (d.gstRegistrationType !== undefined) {
+    updates.gst_registration_type = d.gstRegistrationType;
+    if (!["Regular", "Composition", "SEZ"].includes(d.gstRegistrationType)) {
+      updates.gstin = "";
+    }
+  }
   if (d.countryOfResidence !== undefined) updates.country_of_residence = d.countryOfResidence.trim() || "India";
   if (d.email !== undefined) updates.email = d.email.trim();
   if (d.phone !== undefined) updates.phone = d.phone.trim();

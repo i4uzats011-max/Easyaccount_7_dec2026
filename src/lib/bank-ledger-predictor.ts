@@ -526,7 +526,8 @@ export function predictBankEntriesForEntity(params: {
         !exactPartyHit &&
         qPartyNorm.length >= 4 &&
         vParty.length >= 4 &&
-        (vParty.includes(qPartyNorm) || qPartyNorm.includes(vParty));
+        (vParty.includes(qPartyNorm) || qPartyNorm.includes(vParty)) &&
+        Math.min(qPartyNorm.length, vParty.length) / Math.max(qPartyNorm.length, vParty.length) >= 0.55;
 
       const vNarrTokens = tokens(`${v.party_name || ""} ${v.narration || ""}`);
       let overlap = 0;

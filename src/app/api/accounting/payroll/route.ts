@@ -203,6 +203,9 @@ export async function POST(request: Request) {
     if (body?.action === "DELETE_EMPLOYEE" && !access.permissions.canDelete) {
       return NextResponse.json({ error: "RBAC: delete employee permission denied" }, { status: 403 });
     }
+    if (body?.action === "SYNC_RULES" && !access.permissions.canPost && access.role !== "MASTER_ADMIN") {
+      return NextResponse.json({ error: "RBAC: posting/admin permission required to update statutory payroll rules" }, { status: 403 });
+    }
     if (body?.action !== "SYNC_RULES" && !access.permissions.canCreate && !access.permissions.canPost) {
       return NextResponse.json({ error: "RBAC: payroll write permission denied" }, { status: 403 });
     }
@@ -298,11 +301,14 @@ export async function POST(request: Request) {
         const [existingEmp] = await db
           .select()
           .from(employees)
-          .where(and(eq(employees.id, d.employeeId), eq(employees.tenant_id, d.tenantId)))
+          .where(and(eq(employees.id, d.employeeId), eq(employees.tenant_id, d.tenantId), eq(employees.entity_id, d.entityId)))
           .limit(1);
+        if (!existingEmp) {
+          return NextResponse.json({ error: "Employee not found in this company" }, { status: 404 });
+        }
         let prevHist: unknown[] = [];
         try {
-          prevHist = JSON.parse(existingEmp?.profile_history || "[]") as unknown[];
+          prevHist = JSON.parse(existingEmp.profile_history || "[]") as unknown[];
           if (!Array.isArray(prevHist)) prevHist = [];
         } catch {
           prevHist = [];
@@ -313,7 +319,7 @@ export async function POST(request: Request) {
             ...values,
             profile_history: JSON.stringify([newHistEntry, ...prevHist].slice(0, 40)),
           })
-          .where(and(eq(employees.id, d.employeeId), eq(employees.tenant_id, d.tenantId)))
+          .where(and(eq(employees.id, d.employeeId), eq(employees.tenant_id, d.tenantId), eq(employees.entity_id, d.entityId)))
           .returning();
         saved = updated;
       } else {
