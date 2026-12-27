@@ -1,5 +1,5 @@
 import { NextResponse, connection } from "next/server";
-import { and, eq, gte, inArray, lte } from "drizzle-orm";
+import { and, eq, gte, inArray, isNull, lte, or } from "drizzle-orm";
 import { z } from "zod";
 import { chartOfAccounts, db, entities, journalLines, partyProfiles, tdsChallans, vouchers } from "@/db";
 import { ensureTenantAccess } from "@/lib/accounting";
@@ -82,7 +82,14 @@ export async function GET(request: Request) {
 
   const [monthVouchers, pRows, existingChallans] = await Promise.all([
     db.select().from(vouchers).where(and(...vConds)),
-    db.select().from(partyProfiles).where(eq(partyProfiles.tenant_id, tenantId)),
+    db
+      .select()
+      .from(partyProfiles)
+      .where(
+        scopedEntityId
+          ? and(eq(partyProfiles.tenant_id, tenantId), or(eq(partyProfiles.entity_id, scopedEntityId), isNull(partyProfiles.entity_id)))
+          : eq(partyProfiles.tenant_id, tenantId)
+      ),
     db
       .select()
       .from(tdsChallans)

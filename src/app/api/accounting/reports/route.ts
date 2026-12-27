@@ -43,7 +43,10 @@ export async function GET(request: Request) {
 
   const [financials, entityList, voucherList, tdsList, payrollList] = await Promise.all([
     computeFinancialStatements(tenantId, effectiveEntityId, { fromDate, toDate }),
-    db.select().from(entities).where(eq(entities.tenant_id, tenantId)),
+    db
+      .select()
+      .from(entities)
+      .where(effectiveEntityId ? and(eq(entities.tenant_id, tenantId), eq(entities.id, effectiveEntityId)) : eq(entities.tenant_id, tenantId)),
     db.select().from(vouchers).where(and(...vchConds)),
     db.select().from(tdsChallans).where(and(...tdsConds)),
     db.select().from(payrollRuns).where(and(...payConds)),
@@ -63,7 +66,7 @@ export async function GET(request: Request) {
   });
 
   const gstEntities = entityList.filter(
-    (e) => e.is_gst_registered && (!entityId || e.id === entityId)
+    (e) => e.is_gst_registered && (!effectiveEntityId || e.id === effectiveEntityId)
   );
   const iffMode = url.searchParams.get("iff") === "true";
   const nowD = new Date();

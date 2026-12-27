@@ -16,7 +16,7 @@ export default function NotFound() {
         </div>
         <div className="p-6 space-y-5">
           <div className="space-y-1.5">
-            <h2 className="text-lg font-bold text-slate-900">Yeh page available nahi hai</h2>
+            <h2 className="text-lg font-bold text-slate-900">This page is not available</h2>
             <p className="text-xs text-slate-600 leading-relaxed">
               The link you opened may have moved, expired, or been mistyped. Jump back to your ERP workspace or open one of the free statutory utilities below.
             </p>

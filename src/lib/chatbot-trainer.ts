@@ -263,49 +263,100 @@ export async function trainBusinessChatbotModel(params: {
       GROUP BY coa.account_group, COALESCE(coa.sub_group, ''), COALESCE(coa.gl_code, ''), COALESCE(coa.is_bank_account, false)
     `),
     db.execute(sql`
+      WITH dn_dir AS (
+        SELECT v.id,
+          CASE
+            WHEN COALESCE(SUM(CASE WHEN coa.account_group = 'REVENUE' THEN jl.credit ELSE 0 END), 0) > 0 THEN 'OUTWARD'
+            WHEN COALESCE(SUM(CASE WHEN coa.account_group = 'EXPENSE' THEN jl.credit ELSE 0 END), 0) > 0 THEN 'INWARD'
+            ELSE 'OTHER'
+          END AS dir
+        FROM vouchers v
+        INNER JOIN journal_lines jl ON jl.voucher_id = v.id
+        INNER JOIN chart_of_accounts coa ON coa.id = jl.account_id
+        WHERE v.tenant_id = ${tenantId}::uuid
+          AND v.status = 'POSTED'
+          AND v.voucher_type = 'DEBIT_NOTE'
+          ${scopedEntityId ? sql`AND v.entity_id = ${scopedEntityId}::uuid` : sql``}
+        GROUP BY v.id
+      )
       SELECT
-        SUBSTRING(posting_date, 1, 7) AS ym,
+        SUBSTRING(v.posting_date, 1, 7) AS ym,
         COUNT(*)::int AS cnt,
-        COALESCE(SUM(CASE WHEN voucher_type = 'SALES' THEN total_amount WHEN voucher_type = 'CREDIT_NOTE' THEN -total_amount WHEN voucher_type = 'DEBIT_NOTE' THEN total_amount ELSE 0 END), 0)::float8 AS sales,
-        COALESCE(SUM(CASE WHEN voucher_type = 'PURCHASE' THEN total_amount ELSE 0 END), 0)::float8 AS purchases,
-        COALESCE(SUM(CASE WHEN voucher_type = 'EXPENSE' THEN total_amount ELSE 0 END), 0)::float8 AS expenses,
-        COALESCE(SUM(CASE WHEN voucher_type = 'RECEIPT' THEN total_amount WHEN voucher_type = 'PAYMENT' THEN -total_amount ELSE 0 END), 0)::float8 AS cash_delta
-      FROM vouchers
-      WHERE tenant_id = ${tenantId}::uuid
-        AND status = 'POSTED'
-        AND posting_date ~ '^[0-9]{4}-[0-9]{2}'
-        ${scopedEntityId ? sql`AND entity_id = ${scopedEntityId}::uuid` : sql``}
-      GROUP BY SUBSTRING(posting_date, 1, 7)
+        COALESCE(SUM(CASE WHEN v.voucher_type = 'SALES' THEN v.total_amount WHEN v.voucher_type = 'CREDIT_NOTE' THEN -v.total_amount WHEN v.voucher_type = 'DEBIT_NOTE' AND dn.dir = 'OUTWARD' THEN v.total_amount ELSE 0 END), 0)::float8 AS sales,
+        COALESCE(SUM(CASE WHEN v.voucher_type = 'PURCHASE' THEN v.total_amount WHEN v.voucher_type = 'DEBIT_NOTE' AND dn.dir = 'INWARD' THEN -v.total_amount ELSE 0 END), 0)::float8 AS purchases,
+        COALESCE(SUM(CASE WHEN v.voucher_type = 'EXPENSE' THEN v.total_amount ELSE 0 END), 0)::float8 AS expenses,
+        COALESCE(SUM(CASE WHEN v.voucher_type = 'RECEIPT' THEN v.total_amount WHEN v.voucher_type = 'PAYMENT' THEN -v.total_amount ELSE 0 END), 0)::float8 AS cash_delta
+      FROM vouchers v
+      LEFT JOIN dn_dir dn ON dn.id = v.id
+      WHERE v.tenant_id = ${tenantId}::uuid
+        AND v.status = 'POSTED'
+        AND v.posting_date ~ '^[0-9]{4}-[0-9]{2}'
+        ${scopedEntityId ? sql`AND v.entity_id = ${scopedEntityId}::uuid` : sql``}
+      GROUP BY SUBSTRING(v.posting_date, 1, 7)
       ORDER BY ym DESC
       LIMIT 12
     `),
     db.execute(sql`
+      WITH dn_dir AS (
+        SELECT v.id,
+          CASE
+            WHEN COALESCE(SUM(CASE WHEN coa.account_group = 'REVENUE' THEN jl.credit ELSE 0 END), 0) > 0 THEN 'OUTWARD'
+            WHEN COALESCE(SUM(CASE WHEN coa.account_group = 'EXPENSE' THEN jl.credit ELSE 0 END), 0) > 0 THEN 'INWARD'
+            ELSE 'OTHER'
+          END AS dir
+        FROM vouchers v
+        INNER JOIN journal_lines jl ON jl.voucher_id = v.id
+        INNER JOIN chart_of_accounts coa ON coa.id = jl.account_id
+        WHERE v.tenant_id = ${tenantId}::uuid
+          AND v.status = 'POSTED'
+          AND v.voucher_type = 'DEBIT_NOTE'
+          ${scopedEntityId ? sql`AND v.entity_id = ${scopedEntityId}::uuid` : sql``}
+        GROUP BY v.id
+      )
       SELECT
-        COALESCE(NULLIF(TRIM(party_name), ''), 'Walk-In / Cash Customer') AS party_name,
-        MAX(COALESCE(party_gstin, '')) AS party_gstin,
+        COALESCE(NULLIF(TRIM(v.party_name), ''), 'Walk-In / Cash Customer') AS party_name,
+        MAX(COALESCE(v.party_gstin, '')) AS party_gstin,
         COUNT(*)::int AS cnt,
-        COALESCE(SUM(CASE WHEN voucher_type = 'CREDIT_NOTE' THEN -total_amount ELSE total_amount END), 0)::float8 AS total_amt
-      FROM vouchers
-      WHERE tenant_id = ${tenantId}::uuid
-        AND status = 'POSTED'
-        AND voucher_type IN ('SALES', 'CREDIT_NOTE', 'DEBIT_NOTE')
-        ${scopedEntityId ? sql`AND entity_id = ${scopedEntityId}::uuid` : sql``}
-      GROUP BY COALESCE(NULLIF(TRIM(party_name), ''), 'Walk-In / Cash Customer')
+        COALESCE(SUM(CASE WHEN v.voucher_type = 'CREDIT_NOTE' THEN -v.total_amount ELSE v.total_amount END), 0)::float8 AS total_amt
+      FROM vouchers v
+      LEFT JOIN dn_dir dn ON dn.id = v.id
+      WHERE v.tenant_id = ${tenantId}::uuid
+        AND v.status = 'POSTED'
+        AND (v.voucher_type IN ('SALES', 'CREDIT_NOTE') OR (v.voucher_type = 'DEBIT_NOTE' AND dn.dir = 'OUTWARD'))
+        ${scopedEntityId ? sql`AND v.entity_id = ${scopedEntityId}::uuid` : sql``}
+      GROUP BY COALESCE(NULLIF(TRIM(v.party_name), ''), 'Walk-In / Cash Customer')
       ORDER BY total_amt DESC
       LIMIT 12
     `),
     db.execute(sql`
+      WITH dn_dir AS (
+        SELECT v.id,
+          CASE
+            WHEN COALESCE(SUM(CASE WHEN coa.account_group = 'REVENUE' THEN jl.credit ELSE 0 END), 0) > 0 THEN 'OUTWARD'
+            WHEN COALESCE(SUM(CASE WHEN coa.account_group = 'EXPENSE' THEN jl.credit ELSE 0 END), 0) > 0 THEN 'INWARD'
+            ELSE 'OTHER'
+          END AS dir
+        FROM vouchers v
+        INNER JOIN journal_lines jl ON jl.voucher_id = v.id
+        INNER JOIN chart_of_accounts coa ON coa.id = jl.account_id
+        WHERE v.tenant_id = ${tenantId}::uuid
+          AND v.status = 'POSTED'
+          AND v.voucher_type = 'DEBIT_NOTE'
+          ${scopedEntityId ? sql`AND v.entity_id = ${scopedEntityId}::uuid` : sql``}
+        GROUP BY v.id
+      )
       SELECT
-        COALESCE(NULLIF(TRIM(party_name), ''), 'General Supplier') AS party_name,
-        MAX(COALESCE(party_gstin, '')) AS party_gstin,
+        COALESCE(NULLIF(TRIM(v.party_name), ''), 'General Supplier') AS party_name,
+        MAX(COALESCE(v.party_gstin, '')) AS party_gstin,
         COUNT(*)::int AS cnt,
-        COALESCE(SUM(total_amount), 0)::float8 AS total_amt
-      FROM vouchers
-      WHERE tenant_id = ${tenantId}::uuid
-        AND status = 'POSTED'
-        AND voucher_type IN ('PURCHASE', 'EXPENSE')
-        ${scopedEntityId ? sql`AND entity_id = ${scopedEntityId}::uuid` : sql``}
-      GROUP BY COALESCE(NULLIF(TRIM(party_name), ''), 'General Supplier')
+        COALESCE(SUM(CASE WHEN v.voucher_type = 'DEBIT_NOTE' THEN -v.total_amount ELSE v.total_amount END), 0)::float8 AS total_amt
+      FROM vouchers v
+      LEFT JOIN dn_dir dn ON dn.id = v.id
+      WHERE v.tenant_id = ${tenantId}::uuid
+        AND v.status = 'POSTED'
+        AND (v.voucher_type IN ('PURCHASE', 'EXPENSE') OR (v.voucher_type = 'DEBIT_NOTE' AND dn.dir = 'INWARD'))
+        ${scopedEntityId ? sql`AND v.entity_id = ${scopedEntityId}::uuid` : sql``}
+      GROUP BY COALESCE(NULLIF(TRIM(v.party_name), ''), 'General Supplier')
       ORDER BY total_amt DESC
       LIMIT 12
     `),

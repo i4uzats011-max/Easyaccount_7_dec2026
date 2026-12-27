@@ -1,5 +1,5 @@
 import { NextResponse, connection } from "next/server";
-import { and, eq } from "drizzle-orm";
+import { and, eq, sql } from "drizzle-orm";
 import { db, entities, mlModelRegistry, vouchers } from "@/db";
 import { ensureTenantAccess } from "@/lib/accounting";
 import { askAccountingCopilotDetailed } from "@/lib/ai";
@@ -60,27 +60,50 @@ async function loadMlState(): Promise<GstNoticeReplyMlState> {
 }
 
 async function buildBooksContext(tenantId: string, entityId: string, period: string): Promise<NoticeReplyBooksContext> {
-  const rows = await db
-    .select({
-      id: vouchers.id,
-      voucher_number: vouchers.voucher_number,
-      voucher_type: vouchers.voucher_type,
-      posting_date: vouchers.posting_date,
-      gst_amount: vouchers.gst_amount,
-      igst_amount: vouchers.igst_amount,
-      cgst_amount: vouchers.cgst_amount,
-      sgst_amount: vouchers.sgst_amount,
-      total_amount: vouchers.total_amount,
-      party_gstin: vouchers.party_gstin,
-      eway_bill_no: vouchers.eway_bill_no,
-      payment_status: vouchers.payment_status,
-      is_rcm: vouchers.is_rcm,
-      is_import: vouchers.is_import,
-      is_eligible_for_itc: vouchers.is_eligible_for_itc,
-      status: vouchers.status,
-    })
-    .from(vouchers)
-    .where(and(eq(vouchers.tenant_id, tenantId), eq(vouchers.entity_id, entityId), eq(vouchers.status, "POSTED")));
+  const [rows, dnDirRes] = await Promise.all([
+    db
+      .select({
+        id: vouchers.id,
+        voucher_number: vouchers.voucher_number,
+        voucher_type: vouchers.voucher_type,
+        posting_date: vouchers.posting_date,
+        gst_amount: vouchers.gst_amount,
+        igst_amount: vouchers.igst_amount,
+        cgst_amount: vouchers.cgst_amount,
+        sgst_amount: vouchers.sgst_amount,
+        total_amount: vouchers.total_amount,
+        party_gstin: vouchers.party_gstin,
+        eway_bill_no: vouchers.eway_bill_no,
+        payment_status: vouchers.payment_status,
+        is_rcm: vouchers.is_rcm,
+        is_import: vouchers.is_import,
+        is_eligible_for_itc: vouchers.is_eligible_for_itc,
+        status: vouchers.status,
+      })
+      .from(vouchers)
+      .where(and(eq(vouchers.tenant_id, tenantId), eq(vouchers.entity_id, entityId), eq(vouchers.status, "POSTED"))),
+    db
+      .execute(sql`
+        SELECT v.id,
+          CASE
+            WHEN COALESCE(SUM(CASE WHEN coa.account_group = 'REVENUE' THEN jl.credit ELSE 0 END), 0) > 0 THEN 'OUTWARD'
+            WHEN COALESCE(SUM(CASE WHEN coa.account_group = 'EXPENSE' THEN jl.credit ELSE 0 END), 0) > 0 THEN 'INWARD'
+            ELSE 'OTHER'
+          END AS dir
+        FROM vouchers v
+        INNER JOIN journal_lines jl ON jl.voucher_id = v.id
+        INNER JOIN chart_of_accounts coa ON coa.id = jl.account_id
+        WHERE v.tenant_id = ${tenantId}::uuid
+          AND v.entity_id = ${entityId}::uuid
+          AND v.status = 'POSTED'
+          AND v.voucher_type = 'DEBIT_NOTE'
+        GROUP BY v.id
+      `)
+      .catch(() => ({ rows: [] })),
+  ]);
+  const dnDirMap = new Map<string, string>(
+    ((dnDirRes.rows ?? []) as Array<{ id: string; dir: string }>).map((r) => [String(r.id), String(r.dir)])
+  );
 
   const mm = /^\d{6}$/.test(period) ? period.slice(0, 2) : "";
   const yyyy = /^\d{6}$/.test(period) ? period.slice(2, 6) : "";
@@ -100,7 +123,9 @@ async function buildBooksContext(tenantId: string, entityId: string, period: str
     } else if (v.voucher_type === "CREDIT_NOTE") {
       outputTaxTotal -= g;
     } else if (v.voucher_type === "DEBIT_NOTE") {
-      outputTaxTotal += g;
+      const dir = dnDirMap.get(v.id);
+      if (dir === "OUTWARD") outputTaxTotal += g;
+      else if (dir === "INWARD" && v.is_eligible_for_itc !== false) itcClaimedTotal -= g;
     } else if (v.voucher_type === "PURCHASE" || v.voucher_type === "EXPENSE") {
       purchaseCount++;
       if (v.is_rcm) rcmTaxTotal += g;
@@ -113,7 +138,7 @@ async function buildBooksContext(tenantId: string, entityId: string, period: str
     salesCount,
     purchaseCount,
     outputTaxTotal: round2(Math.max(0, outputTaxTotal)),
-    itcClaimedTotal: round2(itcClaimedTotal),
+    itcClaimedTotal: round2(Math.max(0, itcClaimedTotal)),
     rcmTaxTotal: round2(rcmTaxTotal),
     ewbMissingCount: risks.filter((r) => r.summary.includes("Rule 138")).length,
     invalidGstinCount: risks.filter((r) => r.summary.includes("Invalid GSTIN")).length,
