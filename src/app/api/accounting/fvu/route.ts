@@ -18,8 +18,13 @@ export async function GET(request: Request) {
 
   const url = new URL(request.url);
   const tenantId = url.searchParams.get("tenantId");
-  const formType = (url.searchParams.get("form") ?? "26Q").toUpperCase(); // 26Q | 27Q | 27EQ
+  const formType = (url.searchParams.get("form") ?? "26Q").toUpperCase(); // 26Q/140 | 24Q/138 | 27Q/144 | 27EQ
   const quarter = (url.searchParams.get("quarter") ?? "Q3").toUpperCase();
+  const taxYear = (url.searchParams.get("taxYear") ?? "2026-27").trim();
+  const isNewItAct2025 = taxYear >= "2026-27";
+  const fvuTrack = isNewItAct2025
+    ? { version: "FVU v1.1 (Tax Year 2026-27+ / Income-tax Act, 2025)", mappedForm: formType === "24Q" ? "Form 138" : formType === "26Q" ? "Form 140" : formType === "27Q" ? "Form 144" : formType }
+    : { version: "FVU v9.5 (Up to FY 2025-26 / Income-tax Act, 1961)", mappedForm: formType };
   const download = url.searchParams.get("download") === "true";
   const archive = url.searchParams.get("archive") === "true";
 
@@ -99,6 +104,8 @@ export async function GET(request: Request) {
   return NextResponse.json({
     ok: true,
     formType,
+    taxYear,
+    fvuTrack,
     quarter,
     tan: primaryTan,
     pan: primaryPan,
@@ -109,5 +116,6 @@ export async function GET(request: Request) {
     archivedS3Key,
     warnings,
     fvuPreview: fvuContent,
+    note: "Input .txt generated in caret-delimited FH/BH/CD/DD layout. Run through Protean official FVU utility matching fvuTrack.version to produce final signed .fvu file.",
   });
 }

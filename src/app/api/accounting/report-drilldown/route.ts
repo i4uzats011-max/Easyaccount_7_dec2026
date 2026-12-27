@@ -363,8 +363,8 @@ export async function GET(request: Request) {
       level: "MONTH_VOUCHERS",
       month,
       monthLabel: formatMonthLabel(month),
-      totalDebit: Number(voucherRows.reduce((s, r) => s + r.debit, 0).toFixed(2)),
-      totalCredit: Number(voucherRows.reduce((s, r) => s + r.credit, 0).toFixed(2)),
+      totalDebit: Number(voucherRows.filter((r) => r.status === "POSTED").reduce((s, r) => s + r.debit, 0).toFixed(2)),
+      totalCredit: Number(voucherRows.filter((r) => r.status === "POSTED").reduce((s, r) => s + r.credit, 0).toFixed(2)),
       voucherCount: voucherRows.length,
       vouchers: voucherRows,
     });
@@ -383,9 +383,12 @@ export async function GET(request: Request) {
   for (const rl of relevantLines) {
     const mk = (rl.voucher.posting_date || "").slice(0, 7);
     if (!/^\d{4}-\d{2}$/.test(mk)) continue;
+    const isPosted = rl.voucher.status === "POSTED";
     const mc = monthAgg.get(mk) ?? { debit: 0, credit: 0, voucherIds: new Set<string>(), txnCount: 0 };
-    mc.debit = Number((mc.debit + rl.debit).toFixed(2));
-    mc.credit = Number((mc.credit + rl.credit).toFixed(2));
+    if (isPosted) {
+      mc.debit = Number((mc.debit + rl.debit).toFixed(2));
+      mc.credit = Number((mc.credit + rl.credit).toFixed(2));
+    }
     mc.voucherIds.add(rl.voucher.id);
     mc.txnCount += 1;
     monthAgg.set(mk, mc);
@@ -399,8 +402,10 @@ export async function GET(request: Request) {
         credit: 0,
         voucherIds: new Set<string>(),
       };
-      lc.debit = Number((lc.debit + rl.debit).toFixed(2));
-      lc.credit = Number((lc.credit + rl.credit).toFixed(2));
+      if (isPosted) {
+        lc.debit = Number((lc.debit + rl.debit).toFixed(2));
+        lc.credit = Number((lc.credit + rl.credit).toFixed(2));
+      }
       lc.voucherIds.add(rl.voucher.id);
       ledgerAgg.set(rl.accountId, lc);
     }

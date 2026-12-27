@@ -510,18 +510,30 @@ export function UniversalReportDrilldownModal({
                     ) : (
                       monthVouchers.vouchers.map((v, idx) => {
                         const isExpanded = expandedVoucherId === v.voucherId;
+                        const isUnconfirmed = v.status === "DRAFT" || v.status === "OPTIONAL";
                         return (
                           <tr
                             key={v.voucherId}
                             onMouseEnter={() => setSelectedIdx(idx)}
-                            className={`transition ${idx === selectedIdx ? "bg-indigo-50/90" : "hover:bg-slate-50"}`}
+                            className={`transition ${
+                              isUnconfirmed
+                                ? "bg-yellow-100/90 border-l-4 border-l-yellow-500 hover:bg-yellow-100"
+                                : idx === selectedIdx
+                                  ? "bg-indigo-50/90"
+                                  : "hover:bg-slate-50"
+                            }`}
                           >
                             <td className="px-2.5 py-2 font-mono whitespace-nowrap align-top">{v.postingDate}</td>
                             <td className="px-2.5 py-2 font-mono font-bold text-[#4c3cce] whitespace-nowrap align-top">{v.voucherNumber}</td>
-                            <td className="px-2 py-2 align-top">
+                            <td className="px-2 py-2 align-top space-y-1">
                               <span className="rounded bg-slate-100 border border-slate-200 px-1.5 py-0.5 text-[10px] font-bold text-slate-700 whitespace-nowrap">
                                 {v.voucherType}
                               </span>
+                              {isUnconfirmed && (
+                                <div className="rounded bg-yellow-300 border border-yellow-500 px-1 py-0.5 text-[9px] font-bold text-amber-950 whitespace-nowrap">
+                                  {v.status} — Hold
+                                </div>
+                              )}
                             </td>
                             <td className="px-2.5 py-2 align-top">
                               <div className="font-semibold text-slate-900">{v.partyName || v.matchedLedgers.join(", ") || "—"}</div>

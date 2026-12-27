@@ -24,7 +24,8 @@ export type DomainModelKey =
   | "erp_knowledge_verifier"
   | "bank_statement_ml"
   | "dr_cr_balance_ml"
-  | "pdf_entry_anomaly_ml";
+  | "pdf_entry_anomaly_ml"
+  | "universal_document_ml";
 
 const DEFAULT_MODELS: Array<{
   key: DomainModelKey;
