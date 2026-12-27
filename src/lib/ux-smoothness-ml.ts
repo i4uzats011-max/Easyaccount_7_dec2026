@@ -1,6 +1,4 @@
 import "server-only";
-import { eq } from "drizzle-orm";
-import { db, mlModelRegistry } from "@/db";
 
 export interface UxRouteRecommendation {
   route: string;
@@ -58,27 +56,14 @@ export async function runUxSmoothnessMl(tenantId: string) {
   const scorePct = Number(((smoothCount / checks.length) * 100).toFixed(1));
 
   const json = JSON.stringify({ lastTenantId: tenantId, scorePct, checksCount: checks.length, checkedAt: new Date().toISOString() });
-  const [existing] = await db
-    .select({ id: mlModelRegistry.id, version: mlModelRegistry.version })
-    .from(mlModelRegistry)
-    .where(eq(mlModelRegistry.model_key, "ux_smoothness_ml"))
-    .limit(1);
-  if (existing) {
-    await db
-      .update(mlModelRegistry)
-      .set({ parameters_json: json, accuracy_score: (scorePct / 100).toFixed(4), samples_trained: checks.length, last_tuned_at: new Date(), version: (existing.version || 1) + 1 })
-      .where(eq(mlModelRegistry.id, existing.id));
-  } else {
-    await db.insert(mlModelRegistry).values({
-      model_key: "ux_smoothness_ml",
-      version: 1,
-      parameters_json: json,
-      accuracy_score: (scorePct / 100).toFixed(4),
-      samples_trained: checks.length,
-      last_tuned_at: new Date(),
-      tuning_window: "UX_NAVIGATION_AND_LATENCY_GUARD",
-    });
-  }
+  const { upsertMlRegistryLocked } = await import("@/lib/ml-registry-upsert");
+  await upsertMlRegistryLocked({
+    modelKey: "ux_smoothness_ml",
+    parametersJson: json,
+    accuracyScore: (scorePct / 100).toFixed(4),
+    samplesTrained: checks.length,
+    tuningWindow: "UX_NAVIGATION_AND_LATENCY_GUARD",
+  });
 
   return { modelKey: "ux_smoothness_ml" as const, scorePct, smoothCount, totalChecks: checks.length, checks };
 }

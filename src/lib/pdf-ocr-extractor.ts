@@ -72,7 +72,7 @@ export async function extractPdfPagesWithOcr(
 ): Promise<{ pages: PdfExtractedPage[]; usedOcr: boolean; totalPagesDetected: number }> {
   const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), "erp-pdf-"));
   const safePdfName = fileName.replace(/[^A-Za-z0-9._-]/g, "_").replace(/^\.+/, "") || "document.pdf";
-  const pdfPath = path.join(tmpDir, safePdfName);
+  const pdfPath = path.join(/*turbopackIgnore: true*/ tmpDir, safePdfName);
   try {
     await fs.writeFile(pdfPath, buf);
     let rawStdout = "";

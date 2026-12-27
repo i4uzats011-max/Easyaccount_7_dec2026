@@ -115,7 +115,16 @@ function inferTdsRule(v: Voucher): { section: string; ita2025: string; ratePct: 
       reason: `${is2025Act ? "ITA 2025 Sec 393(1) / 194I" : "Sec 194I"}: Rent >= ₹50,000/mo without TDS (10% / 2%)`,
     };
   }
-  if (/\b(consulting|professional|audit|legal|advocate|architect|technical|software|ca fees)\b/.test(text) && amt >= 50000) {
+  if (/\b(partner\s*(?:remuneration|salary|bonus|commission|interest)|remuneration to partner)\b/.test(text) && amt >= 20000 && String(v.posting_date || "") >= "2025-04-01") {
+    return {
+      section: "Sec 194T",
+      ita2025: "Sec 393(1) / 194T",
+      ratePct: 10,
+      threshold: 20000,
+      reason: `${is2025Act ? "ITA 2025 Sec 393(1) / 194T" : "Sec 194T"}: Partner remuneration/interest >= ₹20,000 without 10% TDS`,
+    };
+  }
+  if (/\b(consulting|professional|audit|legal|advocate|architect|technical|software|ca fees|royalty|director\s*fee|sitting\s*fee)\b/.test(text) && amt >= 50000) {
     return {
       section: "Sec 194J",
       ita2025: "Sec 393(1) Sl. 6(iii)",

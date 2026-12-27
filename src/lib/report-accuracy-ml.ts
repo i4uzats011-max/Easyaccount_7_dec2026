@@ -1,6 +1,6 @@
 import "server-only";
-import { eq, sql } from "drizzle-orm";
-import { db, mlModelRegistry } from "@/db";
+import { sql } from "drizzle-orm";
+import { db } from "@/db";
 
 export interface ReportAccuracyCheck {
   report: string;
@@ -122,27 +122,14 @@ export async function runReportAccuracyMl(tenantId: string) {
   const accuracyPct = Number((((accurateCnt + checks.filter((c) => c.status === "WARNING").length * 0.7) / checks.length) * 100).toFixed(1));
 
   const json = JSON.stringify({ lastTenantId: tenantId, accuracyPct, accurateCnt, mismatchCnt, checkedAt: new Date().toISOString() });
-  const [existing] = await db
-    .select({ id: mlModelRegistry.id, version: mlModelRegistry.version })
-    .from(mlModelRegistry)
-    .where(eq(mlModelRegistry.model_key, "report_accuracy_ml"))
-    .limit(1);
-  if (existing) {
-    await db
-      .update(mlModelRegistry)
-      .set({ parameters_json: json, accuracy_score: (accuracyPct / 100).toFixed(4), samples_trained: checks.length, last_tuned_at: new Date(), version: (existing.version || 1) + 1 })
-      .where(eq(mlModelRegistry.id, existing.id));
-  } else {
-    await db.insert(mlModelRegistry).values({
-      model_key: "report_accuracy_ml",
-      version: 1,
-      parameters_json: json,
-      accuracy_score: (accuracyPct / 100).toFixed(4),
-      samples_trained: checks.length,
-      last_tuned_at: new Date(),
-      tuning_window: "CROSS_REPORT_GROUND_TRUTH_VERIFIER",
-    });
-  }
+  const { upsertMlRegistryLocked } = await import("@/lib/ml-registry-upsert");
+  await upsertMlRegistryLocked({
+    modelKey: "report_accuracy_ml",
+    parametersJson: json,
+    accuracyScore: (accuracyPct / 100).toFixed(4),
+    samplesTrained: checks.length,
+    tuningWindow: "CROSS_REPORT_GROUND_TRUTH_VERIFIER",
+  });
 
   return { modelKey: "report_accuracy_ml" as const, accuracyPct, accurateCnt, mismatchCnt, checks };
 }

@@ -1392,11 +1392,13 @@ export async function downloadBeautifulInvoicePdf(data: PdfInvoiceData): Promise
   const totalItemTax = data.items.reduce((s, it) => s + Number(it.taxAmt || 0), 0);
   const totalItemAmt = data.items.reduce((s, it) => s + Number(it.total || 0), 0);
 
+  const cleanPdfUnit = (u: string | undefined) =>
+    String(u ?? "").replace(/[\u0000-\u001F\u007F]+/g, "").replace(/\bnot applicable\b/gi, "").trim();
   const tableRows = data.items.map((it, idx) => [
     String(idx + 1),
-    it.name,
+    String(it.name ?? "").replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F]+/g, ""),
     data.isGstActive ? it.hsnCode || "-" : "-",
-    `${it.qty} ${it.unit}`,
+    `${it.qty} ${cleanPdfUnit(it.unit)}`.trim(),
     `${fmt(it.rate)}`,
     data.isGstActive ? `${fmt(it.taxAmt)}\n(${it.gstPct}%)` : "0%",
     `${fmt(it.total)}`,
@@ -1712,10 +1714,11 @@ function generateThermalReceiptPdf(
 
   for (const it of data.items) {
     doc.setFont("helvetica", "bold");
-    doc.text(it.name.slice(0, 32), 4, y);
+    doc.text(String(it.name ?? "").replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F]+/g, "").slice(0, 32), 4, y);
     y += 3.5;
     doc.setFont("helvetica", "normal");
-    doc.text(`${it.qty} ${it.unit} x ${fmt(it.rate)}`, 4, y);
+    const safeUnit = String(it.unit ?? "").replace(/[\u0000-\u001F\u007F]+/g, "").replace(/\bnot applicable\b/gi, "").trim();
+    doc.text(`${it.qty} ${safeUnit}`.trim() + ` x ${fmt(it.rate)}`, 4, y);
     doc.text(`${cur}${fmt(it.total)}`, 76, y, { align: "right" });
     y += 4.5;
   }

@@ -94,6 +94,13 @@ function fmtInr(n: number): string {
   return Number(n || 0).toLocaleString("en-IN", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 }
 
+function cleanUnitText(raw?: string): string {
+  return String(raw ?? "")
+    .replace(/[\u0000-\u001F\u007F]+/g, "")
+    .replace(/\bnot applicable\b/gi, "")
+    .trim();
+}
+
 /**
  * myBillBook-inspired WYSIWYG Interactive Invoice Entry Canvas.
  * Renders directly in the user's chosen/designed invoice format (colors, borders, logo, copy badge, bank, signature).
@@ -483,9 +490,9 @@ export function MyBillBookInvoiceCanvas({
                           <td className="px-2 py-2 font-mono text-slate-700">{it.hsnCode || "—"}</td>
                         )}
                         <td className="px-2 py-2 text-right font-mono tabular-nums whitespace-nowrap">
-                          {it.qty} {it.unit}
-                          {it.altQty && it.altUnit ? (
-                            <div className="text-[9px] text-slate-400">{it.altQty} {it.altUnit}</div>
+                          {it.qty} {cleanUnitText(it.unit)}
+                          {it.altQty && cleanUnitText(it.altUnit) ? (
+                            <div className="text-[9px] text-slate-400">{it.altQty} {cleanUnitText(it.altUnit)}</div>
                           ) : null}
                         </td>
                         <td className="px-2 py-2 text-right font-mono tabular-nums whitespace-nowrap">

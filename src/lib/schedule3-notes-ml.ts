@@ -7,7 +7,6 @@ import {
   entities,
   inventoryItems,
   journalLines,
-  mlModelRegistry,
   partyProfiles,
   vouchers,
 } from "@/db";
@@ -209,32 +208,15 @@ async function upsertSchedule3MlRegistry(samplesCount: number, notesCount: numbe
       standards: ["Schedule III Div I/II", "AS-1", "AS-2", "AS-9", "AS-10", "AS-11", "AS-18", "AS-22", "Sec 43B(h)"],
     });
     const acc = openingDiff === 0 ? "0.9600" : "0.9450";
-    const existing = await db
-      .select({ id: mlModelRegistry.id, version: mlModelRegistry.version })
-      .from(mlModelRegistry)
-      .where(eq(mlModelRegistry.model_key, "schedule3_notes_ml"))
-      .limit(1);
-    if (existing[0]) {
-      await db
-        .update(mlModelRegistry)
-        .set({
-          version: Math.min(Number(existing[0].version || 1) + 1, 50),
-          parameters_json: params,
-          accuracy_score: acc,
-          samples_trained: samplesCount,
-          last_tuned_at: new Date(),
-        })
-        .where(eq(mlModelRegistry.id, existing[0].id));
-    } else {
-      await db.insert(mlModelRegistry).values({
-        model_key: "schedule3_notes_ml",
-        version: 1,
-        parameters_json: params,
-        accuracy_score: acc,
-        samples_trained: samplesCount,
-        tuning_window: "ON_DEMAND_USER_TRIGGER",
-      });
-    }
+    const { upsertMlRegistryLocked } = await import("@/lib/ml-registry-upsert");
+    await upsertMlRegistryLocked({
+      modelKey: "schedule3_notes_ml",
+      parametersJson: params,
+      accuracyScore: acc,
+      samplesTrained: samplesCount,
+      tuningWindow: "ON_DEMAND_USER_TRIGGER",
+      maxVersion: 50,
+    });
   } catch {
     // Non-fatal
   }

@@ -1,6 +1,4 @@
 import { NextResponse } from "next/server";
-import { eq } from "drizzle-orm";
-import { db, mlModelRegistry } from "@/db";
 
 interface TopicRef {
   flatIdx: number;
@@ -132,11 +130,6 @@ export async function POST(request: Request) {
 
   // Non-blocking ML telemetry persisted to PostgreSQL ml_model_registry
   try {
-    const [existing] = await db
-      .select({ id: mlModelRegistry.id, samples_trained: mlModelRegistry.samples_trained })
-      .from(mlModelRegistry)
-      .where(eq(mlModelRegistry.model_key, "academy_qa_ml"))
-      .limit(1);
     const params = JSON.stringify({
       lastTopicTag: best.topicTag,
       lastSynthesisMode: synthesisMode,
@@ -144,26 +137,15 @@ export async function POST(request: Request) {
       topScore: ranked[0]?.score ?? 0,
       updatedAt: new Date().toISOString(),
     });
-    if (existing) {
-      await db
-        .update(mlModelRegistry)
-        .set({
-          parameters_json: params,
-          samples_trained: Number(existing.samples_trained || 0) + 1,
-          last_tuned_at: new Date(),
-        })
-        .where(eq(mlModelRegistry.id, existing.id));
-    } else {
-      await db.insert(mlModelRegistry).values({
-        model_key: "academy_qa_ml",
-        version: 1,
-        parameters_json: params,
-        accuracy_score: "0.9550",
-        samples_trained: topics.length + 1,
-        last_tuned_at: new Date(),
-        tuning_window: "PPT_ACADEMY_VOICE_QA_BM25_OLLAMA",
-      });
-    }
+    const { upsertMlRegistryLocked } = await import("@/lib/ml-registry-upsert");
+    await upsertMlRegistryLocked({
+      modelKey: "academy_qa_ml",
+      parametersJson: params,
+      accuracyScore: "0.9550",
+      samplesTrained: 1,
+      incrementSamples: true,
+      tuningWindow: "PPT_ACADEMY_VOICE_QA_BM25_OLLAMA",
+    });
   } catch {
     // non-blocking
   }

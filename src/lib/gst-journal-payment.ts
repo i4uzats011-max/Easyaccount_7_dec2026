@@ -924,7 +924,7 @@ export function computeGstJournalOrPayment(
   const nonTaxableDiff = hasValueSplit ? round2(transactionalAmount - baseForTax) : 0;
   const diffLedgerId = (config.nonTaxableDiffLedgerId || "").trim();
   const rawRate = Number(config.gstRate);
-  const gstRate = Number.isFinite(rawRate) && rawRate >= 0 ? Math.min(28, rawRate) : 0;
+  const gstRate = Number.isFinite(rawRate) && rawRate >= 0 ? Math.min(40, rawRate) : 0;
   const cessAmount = round2(Math.max(0, Number(config.cessAmount) || 0));
   const bcdAmount = isImport ? round2(Math.max(0, Number(config.bcdAmount) || 0)) : 0;
   const swsAmount = isImport ? round2(Math.max(0, Number(config.swsAmount) || 0)) : 0;

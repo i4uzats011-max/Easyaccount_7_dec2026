@@ -1,6 +1,6 @@
 import "server-only";
-import { eq, sql } from "drizzle-orm";
-import { db, mlModelRegistry } from "@/db";
+import { sql } from "drizzle-orm";
+import { db } from "@/db";
 
 export interface EntityBalanceCheck {
   entityId: string;
@@ -254,33 +254,14 @@ export async function runDrCrBalanceMlCheck(
       consolidatedOpenDiff: report.consolidatedOpenDiff,
     });
     const accuracyScore = (Math.max(0.5, healthScorePct / 100)).toFixed(4);
-    const [existing] = await db
-      .select({ id: mlModelRegistry.id, version: mlModelRegistry.version })
-      .from(mlModelRegistry)
-      .where(eq(mlModelRegistry.model_key, modelKey))
-      .limit(1);
-    if (existing) {
-      await db
-        .update(mlModelRegistry)
-        .set({
-          parameters_json: paramsJson,
-          accuracy_score: accuracyScore,
-          samples_trained: entityChecks.length,
-          last_tuned_at: new Date(),
-          version: (existing.version || 1) + 1,
-        })
-        .where(eq(mlModelRegistry.id, existing.id));
-    } else {
-      await db.insert(mlModelRegistry).values({
-        model_key: modelKey,
-        version: 1,
-        parameters_json: paramsJson,
-        accuracy_score: accuracyScore,
-        samples_trained: entityChecks.length,
-        last_tuned_at: new Date(),
-        tuning_window: "CONTINUOUS_DOUBLE_ENTRY_GUARD",
-      });
-    }
+    const { upsertMlRegistryLocked } = await import("@/lib/ml-registry-upsert");
+    await upsertMlRegistryLocked({
+      modelKey,
+      parametersJson: paramsJson,
+      accuracyScore,
+      samplesTrained: entityChecks.length,
+      tuningWindow: "CONTINUOUS_DOUBLE_ENTRY_GUARD",
+    });
   }
 
   return report;

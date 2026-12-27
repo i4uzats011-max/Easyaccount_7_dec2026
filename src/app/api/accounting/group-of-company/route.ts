@@ -31,33 +31,14 @@ async function loadTagMap(tenantId: string): Promise<GroupTagMap> {
 }
 
 async function saveTagMap(tenantId: string, map: GroupTagMap) {
-  const json = JSON.stringify(map);
-  const count = Object.keys(map.byKey).length;
-  const [existing] = await db
-    .select({ id: mlModelRegistry.id })
-    .from(mlModelRegistry)
-    .where(eq(mlModelRegistry.model_key, modelKey(tenantId)))
-    .limit(1);
-  if (existing) {
-    await db
-      .update(mlModelRegistry)
-      .set({
-        parameters_json: json,
-        samples_trained: count,
-        last_tuned_at: new Date(),
-      })
-      .where(eq(mlModelRegistry.id, existing.id));
-  } else {
-    await db.insert(mlModelRegistry).values({
-      model_key: modelKey(tenantId),
-      version: 1,
-      parameters_json: json,
-      accuracy_score: "1.0000",
-      samples_trained: count,
-      last_tuned_at: new Date(),
-      tuning_window: "TENANT_GROUP_OF_COMPANY_MAP",
-    });
-  }
+  const { upsertMlRegistryLocked } = await import("@/lib/ml-registry-upsert");
+  await upsertMlRegistryLocked({
+    modelKey: modelKey(tenantId),
+    parametersJson: JSON.stringify(map),
+    accuracyScore: "1.0000",
+    samplesTrained: Object.keys(map.byKey).length,
+    tuningWindow: "TENANT_GROUP_OF_COMPANY_MAP",
+  });
 }
 
 /**

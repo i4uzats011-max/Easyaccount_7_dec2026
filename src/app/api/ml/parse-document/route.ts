@@ -10,7 +10,7 @@ import { detectServiceBillFromContent } from "@/lib/service-bill-detector";
 import { runUnifiedItemAnomalyScan, runUnifiedOrchestrateInsight } from "@/lib/unified-ml-client";
 import { classifyUniversalDocument, UNIVERSAL_FORMAT_TRAINING_MATRIX } from "@/lib/universal-document-ml";
 import { eq } from "drizzle-orm";
-import { db, entities, mlModelRegistry } from "@/db";
+import { db, entities } from "@/db";
 import { ensureTenantAccess } from "@/lib/accounting";
 import {
   markDuplicateInvoices,
@@ -437,11 +437,6 @@ export async function POST(request: Request) {
 
   // Non-blocking ML telemetry persisted to PostgreSQL ml_model_registry
   try {
-    const [existingModel] = await db
-      .select({ id: mlModelRegistry.id, samples_trained: mlModelRegistry.samples_trained })
-      .from(mlModelRegistry)
-      .where(eq(mlModelRegistry.model_key, "universal_document_ml"))
-      .limit(1);
     const metaJson = JSON.stringify({
       supportedSoftwares: UNIVERSAL_FORMAT_TRAINING_MATRIX.map((r) => r.software),
       lastSoftwareDetected: universalDoc.detectedSoftware,
@@ -451,26 +446,15 @@ export async function POST(request: Request) {
       confidencePct: universalDoc.confidencePct,
       updatedAt: new Date().toISOString(),
     });
-    if (existingModel) {
-      await db
-        .update(mlModelRegistry)
-        .set({
-          parameters_json: metaJson,
-          samples_trained: Number(existingModel.samples_trained || 0) + invoices.length,
-          last_tuned_at: new Date(),
-        })
-        .where(eq(mlModelRegistry.id, existingModel.id));
-    } else {
-      await db.insert(mlModelRegistry).values({
-        model_key: "universal_document_ml",
-        version: 1,
-        parameters_json: metaJson,
-        accuracy_score: "0.9450",
-        samples_trained: UNIVERSAL_FORMAT_TRAINING_MATRIX.length + invoices.length,
-        last_tuned_at: new Date(),
-        tuning_window: "MULTI_ERP_INVOICE_LOAN_LEDGER_HANDWRITTEN",
-      });
-    }
+    const { upsertMlRegistryLocked } = await import("@/lib/ml-registry-upsert");
+    await upsertMlRegistryLocked({
+      modelKey: "universal_document_ml",
+      parametersJson: metaJson,
+      accuracyScore: "0.9450",
+      samplesTrained: invoices.length,
+      incrementSamples: true,
+      tuningWindow: "MULTI_ERP_INVOICE_LOAN_LEDGER_HANDWRITTEN",
+    });
   } catch {
     // non-blocking telemetry
   }

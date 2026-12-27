@@ -1,6 +1,6 @@
 import "server-only";
-import { eq, sql } from "drizzle-orm";
-import { db, mlModelRegistry } from "@/db";
+import { sql } from "drizzle-orm";
+import { db } from "@/db";
 
 export interface LoanLedgerFinding {
   accountId: string;
@@ -156,27 +156,14 @@ export async function runLoanLedgerMlAnalysis(
       tds194aReviewCount,
       checkedAt: report.checkedAt,
     });
-    const [existing] = await db
-      .select({ id: mlModelRegistry.id, version: mlModelRegistry.version })
-      .from(mlModelRegistry)
-      .where(eq(mlModelRegistry.model_key, "loan_ledger_ml"))
-      .limit(1);
-    if (existing) {
-      await db
-        .update(mlModelRegistry)
-        .set({ parameters_json: json, samples_trained: Math.max(ledgers.length, 1), accuracy_score: "0.9450", last_tuned_at: new Date(), version: (existing.version || 1) + 1 })
-        .where(eq(mlModelRegistry.id, existing.id));
-    } else {
-      await db.insert(mlModelRegistry).values({
-        model_key: "loan_ledger_ml",
-        version: 1,
-        parameters_json: json,
-        accuracy_score: "0.9450",
-        samples_trained: Math.max(ledgers.length, 1),
-        last_tuned_at: new Date(),
-        tuning_window: "LOAN_LEDGER_AMORTIZATION_AND_TAX_CHECK",
-      });
-    }
+    const { upsertMlRegistryLocked } = await import("@/lib/ml-registry-upsert");
+    await upsertMlRegistryLocked({
+      modelKey: "loan_ledger_ml",
+      parametersJson: json,
+      accuracyScore: "0.9450",
+      samplesTrained: Math.max(ledgers.length, 1),
+      tuningWindow: "LOAN_LEDGER_AMORTIZATION_AND_TAX_CHECK",
+    });
   }
 
   return report;

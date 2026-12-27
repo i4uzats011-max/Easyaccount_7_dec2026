@@ -1,30 +1,16 @@
 import "server-only";
-import { eq, sql } from "drizzle-orm";
+import { sql } from "drizzle-orm";
 import { db, mlModelRegistry } from "@/db";
+import { upsertMlRegistryLocked } from "@/lib/ml-registry-upsert";
 
 async function upsertMl(modelKey: string, accuracy: string, samples: number, window: string, params: Record<string, unknown>) {
-  const json = JSON.stringify(params);
-  const [existing] = await db
-    .select({ id: mlModelRegistry.id, version: mlModelRegistry.version })
-    .from(mlModelRegistry)
-    .where(eq(mlModelRegistry.model_key, modelKey))
-    .limit(1);
-  if (existing) {
-    await db
-      .update(mlModelRegistry)
-      .set({ parameters_json: json, accuracy_score: accuracy, samples_trained: Math.max(samples, 1), last_tuned_at: new Date(), version: (existing.version || 1) + 1 })
-      .where(eq(mlModelRegistry.id, existing.id));
-  } else {
-    await db.insert(mlModelRegistry).values({
-      model_key: modelKey,
-      version: 1,
-      parameters_json: json,
-      accuracy_score: accuracy,
-      samples_trained: Math.max(samples, 1),
-      last_tuned_at: new Date(),
-      tuning_window: window,
-    });
-  }
+  await upsertMlRegistryLocked({
+    modelKey,
+    parametersJson: JSON.stringify(params),
+    accuracyScore: accuracy,
+    samplesTrained: Math.max(samples, 1),
+    tuningWindow: window,
+  });
 }
 
 /**

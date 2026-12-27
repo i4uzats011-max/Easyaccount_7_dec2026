@@ -66,22 +66,14 @@ async function loadRegistry(tenantId: string): Promise<{ rowId: string | null; s
   };
 }
 
-async function saveRegistry(tenantId: string, rowId: string | null, state: StoredRegistry) {
-  const payload = JSON.stringify(state);
-  if (rowId) {
-    await db
-      .update(mlModelRegistry)
-      .set({ parameters_json: payload, samples_trained: state.packs.length, last_tuned_at: new Date() })
-      .where(eq(mlModelRegistry.id, rowId));
-  } else {
-    await db.insert(mlModelRegistry).values({
-      model_key: `${RULE_SYNC_KEY}:${tenantId}`,
-      parameters_json: payload,
-      samples_trained: state.packs.length,
-      last_tuned_at: new Date(),
-      tuning_window: "REGULATORY_RULES",
-    });
-  }
+async function saveRegistry(tenantId: string, _rowId: string | null, state: StoredRegistry) {
+  const { upsertMlRegistryLocked } = await import("@/lib/ml-registry-upsert");
+  await upsertMlRegistryLocked({
+    modelKey: `${RULE_SYNC_KEY}:${tenantId}`,
+    parametersJson: JSON.stringify(state),
+    samplesTrained: state.packs.length,
+    tuningWindow: "REGULATORY_RULES",
+  });
 }
 
 export async function GET(request: Request) {

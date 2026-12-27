@@ -66,6 +66,7 @@ export interface StudioTallyXmlInput {
 
 function xmlEsc(v: unknown): string {
   return String(v ?? "")
+    .replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F]+/g, "")
     .replace(/&/g, "&amp;")
     .replace(/</g, "&lt;")
     .replace(/>/g, "&gt;")
@@ -74,7 +75,11 @@ function xmlEsc(v: unknown): string {
 }
 
 function toTallyDate(iso?: string): string {
-  if (!iso || !/^\d{4}-\d{2}-\d{2}/.test(iso)) return "20260401";
+  if (!iso || !/^\d{4}-\d{2}-\d{2}/.test(iso)) {
+    const now = new Date();
+    const sy = now.getMonth() >= 3 ? now.getFullYear() : now.getFullYear() - 1;
+    return `${sy}0401`;
+  }
   return iso.slice(0, 10).replace(/-/g, "");
 }
 
