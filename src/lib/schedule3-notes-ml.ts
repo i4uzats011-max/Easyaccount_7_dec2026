@@ -478,14 +478,46 @@ export async function generateSchedule3BalanceSheetAndNotes(opts: {
     round2(enriched.filter(pred).reduce((s, a) => s + (flipToCr ? -a.netDr : a.netDr), 0));
 
   // Notice: Reporting view respects user's FY effectiveSide override (WITHOUT touching GL master!)
-  const isEffCap = (a: EnrichedAcc) => !a.mappedHeadingId && a.effectiveSide === "EQUITY" && /capital|share/i.test(`${a.subGroup} ${a.name}`);
+  // Classify by subGroup/primaryParent first so party names like "ABC Computers" or "TDS Payable" never leak into PPE / Trade Payables!
+  const grpCtx = (a: EnrichedAcc) => `${a.primaryParent} ${a.secondaryParents} ${a.subGroup}`.toLowerCase();
+  const isStatutoryOrNonTradePay = (a: EnrichedAcc) =>
+    /\b(gst|cgst|sgst|igst|utgst|cess|tds|tcs|tax|duty|duties|epf|esi|esic|pf|pt|salary|salaries|wages|bonus|dividend|interest|rent|audit|statutory)\b/i.test(
+      `${a.subGroup} ${a.name}`
+    );
+  const isEffCap = (a: EnrichedAcc) => !a.mappedHeadingId && a.effectiveSide === "EQUITY" && /\b(capital|share)\b/i.test(`${grpCtx(a)} ${a.name}`);
   const isEffRes = (a: EnrichedAcc) => !a.mappedHeadingId && a.effectiveSide === "EQUITY" && !isEffCap(a);
-  const isEffLtLoan = (a: EnrichedAcc) => !a.mappedHeadingId && a.effectiveSide === "LIABILITY" && /loan|borrow|term/i.test(`${a.subGroup} ${a.name}`);
-  const isEffCreditor = (a: EnrichedAcc) => !a.mappedHeadingId && a.effectiveSide === "LIABILITY" && /creditor|payable|supplier/i.test(`${a.subGroup} ${a.name}`);
+  const isEffLtLoan = (a: EnrichedAcc) =>
+    !a.mappedHeadingId &&
+    a.effectiveSide === "LIABILITY" &&
+    (/\b(loan|loans|borrow|borrowing|borrowings|secured|unsecured|overdraft|od|cc|term\s*loan|debenture)\b/i.test(grpCtx(a)) ||
+      (!/creditor|payable|duties|tax|provision/i.test(grpCtx(a)) && /\b(loan|borrow|term\s*loan|debenture|overdraft)\b/i.test(a.name)));
+  const isEffCreditor = (a: EnrichedAcc) =>
+    !a.mappedHeadingId &&
+    a.effectiveSide === "LIABILITY" &&
+    !isEffLtLoan(a) &&
+    !isStatutoryOrNonTradePay(a) &&
+    (/\b(sundry\s*creditors?|trade\s*payables?|accounts?\s*payables?|suppliers?)\b/i.test(grpCtx(a)) ||
+      (!/duties|tax|provision|loan|borrow/i.test(grpCtx(a)) && /\b(creditor|supplier|trade\s*payable)\b/i.test(a.name)));
   const isEffOtherLiab = (a: EnrichedAcc) => !a.mappedHeadingId && a.effectiveSide === "LIABILITY" && !isEffLtLoan(a) && !isEffCreditor(a);
-  const isEffPpe = (a: EnrichedAcc) => !a.mappedHeadingId && a.effectiveSide === "ASSET" && /fixed|plant|machin|furnit|vehic|build|land|comput|equip/i.test(`${a.subGroup} ${a.name}`);
-  const isEffCashBank = (a: EnrichedAcc) => !a.mappedHeadingId && a.effectiveSide === "ASSET" && /cash|bank/i.test(`${a.subGroup} ${a.name}`);
-  const isEffDebtor = (a: EnrichedAcc) => !a.mappedHeadingId && a.effectiveSide === "ASSET" && /debtor|receiv/i.test(`${a.subGroup} ${a.name}`);
+  const isEffCashBank = (a: EnrichedAcc) =>
+    !a.mappedHeadingId &&
+    a.effectiveSide === "ASSET" &&
+    (/\b(cash|bank|banks|cash-in-hand|cash\s*in\s*hand|bank\s*accounts?|bank\s*od)\b/i.test(grpCtx(a)) ||
+      (!/debtor|receiv|fixed|asset|loan|advance|deposit|investment|stock/i.test(grpCtx(a)) && /\b(cash|bank\s*a\/c|current\s*a\/c|savings\s*a\/c)\b/i.test(a.name)));
+  const isEffDebtor = (a: EnrichedAcc) =>
+    !a.mappedHeadingId &&
+    a.effectiveSide === "ASSET" &&
+    !isEffCashBank(a) &&
+    (/\b(sundry\s*debtors?|trade\s*receivables?|accounts?\s*receivables?)\b/i.test(grpCtx(a)) ||
+      (!/fixed|asset|loan|advance|deposit|investment|duties|tax|gst|tds/i.test(grpCtx(a)) && /\b(debtor|receivable)\b/i.test(a.name)));
+  const isEffPpe = (a: EnrichedAcc) =>
+    !a.mappedHeadingId &&
+    a.effectiveSide === "ASSET" &&
+    !isEffCashBank(a) &&
+    !isEffDebtor(a) &&
+    (/\b(fixed\s*assets?|ppe|property|plant|machinery|furniture|vehicle|building|land|computer|equipment)\b/i.test(grpCtx(a)) ||
+      (!/debtor|receiv|current\s*assets?|loan|advance|deposit|investment|stock|duties|tax/i.test(grpCtx(a)) &&
+        /\b(plant|machinery|furniture|vehicle|building|land|computer|equipment)\b/i.test(a.name)));
   const isEffOtherAsset = (a: EnrichedAcc) => !a.mappedHeadingId && a.effectiveSide === "ASSET" && !isEffPpe(a) && !isEffCashBank(a) && !isEffDebtor(a);
 
   const revenueNet = sumPred((a) => a.effectiveSide === "PNL_INCOME", true);

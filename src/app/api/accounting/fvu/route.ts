@@ -65,13 +65,15 @@ export async function GET(request: Request) {
 
   const scopedEntities = scopedEntityId ? entityRows.filter((e) => e.id === scopedEntityId) : entityRows;
   const scopedChallans = scopedEntityId ? challanRows.filter((r) => r.entity_id === scopedEntityId) : challanRows;
-  const detectedTan = scopedEntities.find((e) => e.tan_number)?.tan_number;
-  const primaryTan = detectedTan || "MUMF12345G";
-  const detectedPan =
+  const detectedTan = (scopedEntities.find((e) => e.tan_number)?.tan_number || "").trim().toUpperCase();
+  const primaryTan = detectedTan;
+  const detectedPan = (
     scopedEntities.find((e) => e.pan_number)?.pan_number ||
     tenant?.pan ||
-    extractPanFromGstin(scopedEntities.find((e) => e.gstin)?.gstin || "");
-  const primaryPan = detectedPan || "AAACF1234F";
+    extractPanFromGstin(scopedEntities.find((e) => e.gstin)?.gstin || "") ||
+    ""
+  ).trim().toUpperCase();
+  const primaryPan = detectedPan;
   const relevantRows =
     formType === "27EQ"
       ? scopedChallans.filter((r) => r.section_code.toUpperCase().startsWith("206C"))
@@ -86,10 +88,10 @@ export async function GET(request: Request) {
 
   const warnings: string[] = [];
   if (!detectedTan) {
-    warnings.push("TAN missing on active entities — using placeholder MUMF12345G until updated in OB52.");
+    warnings.push("TAN missing on active entities — field left blank until updated in OB52.");
   }
   if (!detectedPan) {
-    warnings.push("PAN missing on tenant/entities — using placeholder AAACF1234F until updated in company master.");
+    warnings.push("PAN missing on tenant/entities — field left blank until updated in company master.");
   }
   const fvuFormCode = isNewItAct2025 ? fvuTrack.mappedForm.replace(/^Form\s+/i, "") : formType;
   if (isNewItAct2025 && fvuFormCode !== formType) {
@@ -114,10 +116,10 @@ export async function GET(request: Request) {
     `2^BH^1^1^${fvuSafe(fvuFormCode)}^${quarter}^${fyCode}^${fvuSafe(primaryTan)}^${fvuSafe(primaryPan)}^${fvuSafe(tenant?.name ?? "ENTERPRISE")}^${relevantRows.length}^${totalBase.toFixed(2)}^${totalTds.toFixed(2)}^`
   );
   if (!relevantRows[0]?.bsr_code || !relevantRows[0]?.challan_no) {
-    warnings.push("Challan BSR/Serial missing on latest row — using placeholder 0510001/00123 until confirmed in Challan 281.");
+    warnings.push("Challan BSR/Serial missing on latest row — fields left blank until confirmed in Challan 281.");
   }
   lines.push(
-    `3^CD^1^1^1^${totalTds.toFixed(2)}^0.00^0.00^${totalTds.toFixed(2)}^281^${fvuSafe(relevantRows[0]?.bsr_code || "0510001")}^${today}^${fvuSafe(relevantRows[0]?.challan_no || "00123")}^`
+    `3^CD^1^1^1^${totalTds.toFixed(2)}^0.00^0.00^${totalTds.toFixed(2)}^281^${fvuSafe(relevantRows[0]?.bsr_code || "")}^${today}^${fvuSafe(relevantRows[0]?.challan_no || "")}^`
   );
 
   relevantRows.forEach((row, idx) => {

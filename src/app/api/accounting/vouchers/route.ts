@@ -1177,7 +1177,7 @@ export async function POST(request: Request) {
 
         const skuSlug = rawName.replace(/[^A-Za-z0-9]/g, "").slice(0, 6).toUpperCase() || "ITM";
         const autoSku = `AUTO-${skuSlug}-${Date.now().toString(36).slice(-4).toUpperCase()}${i}`;
-        const effHsn = cleanHsn || "8471";
+        const effHsn = cleanHsn;
         const [newItem] = await tx
           .insert(inventoryItems)
           .values({
@@ -1187,7 +1187,7 @@ export async function POST(request: Request) {
             sku: autoSku,
             name: rawName,
             hsn_code: effHsn,
-            hsn_history: JSON.stringify([{ effectiveFrom: d.postingDate, hsnCode: effHsn }]),
+            hsn_history: effHsn ? JSON.stringify([{ effectiveFrom: d.postingDate, hsnCode: effHsn }]) : "[]",
             gst_rate: gstNum.toFixed(2),
             gst_rate_history: JSON.stringify([{ effectiveFrom: d.postingDate, gstRate: gstNum }]),
             unit: cleanUnit,

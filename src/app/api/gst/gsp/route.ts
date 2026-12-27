@@ -779,7 +779,14 @@ export async function POST(request: Request) {
       const igstAmt = isInterState ? gstAmt : 0;
       const rawTot = Number(body.totInvValue ?? taxableVal + gstAmt);
       const totInvVal = Number((Number.isFinite(rawTot) && rawTot > 0 ? rawTot : taxableVal + gstAmt).toFixed(2));
-      const eInvFromPin = normalizePincode(body.fromPincode as string | number | undefined) || savedEntityPincode || "110001";
+      const eInvFromPin = normalizePincode(body.fromPincode as string | number | undefined) || savedEntityPincode || "";
+      const eInvToPin = normalizePincode(body.toPincode as string | number | undefined) || "";
+      if (!testMode && (!/^[1-9]\d{5}$/.test(eInvFromPin) || !/^[1-9]\d{5}$/.test(eInvToPin))) {
+        return NextResponse.json(
+          { error: "Valid 6-digit Seller and Buyer pincodes are required for live E-Invoice IRN generation." },
+          { status: 400 }
+        );
+      }
       const eInvPayload = {
         Version: "1.1",
         TranDtls: {
@@ -796,18 +803,18 @@ export async function POST(request: Request) {
         SellerDtls: {
           Gstin: effectiveGstin,
           LglNm: String(body.fromTrdName ?? "Seller Business"),
-          Addr1: String(body.fromAddr1 ?? savedEntityAddress ?? "Main Street"),
-          Loc: String(body.fromPlace ?? "Delhi"),
-          Pin: Number(eInvFromPin),
+          Addr1: String(body.fromAddr1 ?? savedEntityAddress ?? ""),
+          Loc: String(body.fromPlace ?? ""),
+          Pin: Number(eInvFromPin) || 0,
           Stcd: fromStateStcd,
         },
         BuyerDtls: {
           Gstin: String(body.toGstin ?? effectiveGstin),
           LglNm: String(body.toTrdName ?? "Buyer Business"),
           Pos: toStateStcd,
-          Addr1: String(body.toAddr1 ?? "Buyer Address"),
-          Loc: String(body.toPlace ?? "Delhi"),
-          Pin: Number(normalizePincode(body.toPincode as string | number | undefined) || 110001),
+          Addr1: String(body.toAddr1 ?? ""),
+          Loc: String(body.toPlace ?? ""),
+          Pin: Number(eInvToPin) || 0,
           Stcd: toStateStcd,
         },
         ItemList: Array.isArray(body.itemList) && body.itemList.length > 0
@@ -817,7 +824,7 @@ export async function POST(request: Request) {
                 SlNo: "1",
                 PrdDesc: String(body.itemName ?? "Goods / Services"),
                 IsServc: "N",
-                HsnCd: String(body.hsnCode ?? "8471"),
+                HsnCd: String(body.hsnCode ?? ""),
                 Qty: Number(body.quantity ?? 1),
                 Unit: String(body.unit ?? "NOS").toUpperCase().slice(0, 3),
                 UnitPrice: taxableVal,

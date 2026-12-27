@@ -211,11 +211,43 @@ export async function POST(request: Request) {
 
   if (d.action === "update_gst_rate") {
     if (d.kind === "STOCK_ITEM") {
+      const [existingItem] = await db
+        .select({
+          hsn_code: inventoryItems.hsn_code,
+          hsn_history: inventoryItems.hsn_history,
+          gst_rate: inventoryItems.gst_rate,
+          gst_rate_history: inventoryItems.gst_rate_history,
+          effective_from: inventoryItems.effective_from,
+        })
+        .from(inventoryItems)
+        .where(and(eq(inventoryItems.tenant_id, d.tenantId), eq(inventoryItems.id, d.id)))
+        .limit(1);
+      if (!existingItem) return NextResponse.json({ error: "Stock item not found" }, { status: 404 });
+      const nextHsn = d.hsnSac.trim();
+      const baseEff = existingItem.effective_from || d.effectiveFrom;
+      let gstHist: Array<{ effectiveFrom: string; gstRate: number }> = [];
+      let hsnHist: Array<{ effectiveFrom: string; hsnCode: string }> = [];
+      try { gstHist = JSON.parse(existingItem.gst_rate_history || "[]"); } catch { gstHist = []; }
+      try { hsnHist = JSON.parse(existingItem.hsn_history || "[]"); } catch { hsnHist = []; }
+      if (gstHist.length === 0) gstHist.push({ effectiveFrom: baseEff, gstRate: Number(existingItem.gst_rate || 0) });
+      gstHist = gstHist.filter((h) => h.effectiveFrom !== d.effectiveFrom);
+      gstHist.push({ effectiveFrom: d.effectiveFrom, gstRate: d.gstRate });
+      gstHist.sort((a, b) => a.effectiveFrom.localeCompare(b.effectiveFrom));
+      if (nextHsn) {
+        if (hsnHist.length === 0 && existingItem.hsn_code?.trim()) {
+          hsnHist.push({ effectiveFrom: baseEff, hsnCode: existingItem.hsn_code.trim() });
+        }
+        hsnHist = hsnHist.filter((h) => h.effectiveFrom !== d.effectiveFrom);
+        hsnHist.push({ effectiveFrom: d.effectiveFrom, hsnCode: nextHsn });
+        hsnHist.sort((a, b) => a.effectiveFrom.localeCompare(b.effectiveFrom));
+      }
       await db
         .update(inventoryItems)
         .set({
           gst_rate: d.gstRate.toFixed(2),
-          hsn_code: d.hsnSac.trim(),
+          gst_rate_history: JSON.stringify(gstHist),
+          hsn_code: nextHsn,
+          ...(nextHsn ? { hsn_history: JSON.stringify(hsnHist) } : {}),
           effective_from: d.effectiveFrom,
         })
         .where(and(eq(inventoryItems.tenant_id, d.tenantId), eq(inventoryItems.id, d.id)));

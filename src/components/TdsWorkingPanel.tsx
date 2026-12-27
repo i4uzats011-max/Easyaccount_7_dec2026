@@ -721,7 +721,7 @@ export function TdsWorkingPanel({
               </thead>
               <tbody className="divide-y divide-slate-100">
                 {rows.map((r, idx) => {
-                  const ev = evaluation.rows[idx];
+                  const ev = evaluation.rows.find((er) => er.id === r.id);
                   return (
                     <tr key={r.id} className="hover:bg-slate-50">
                       <td className="p-2">
@@ -818,10 +818,12 @@ export function TdsWorkingPanel({
                               </div>
                             ))}
                           </div>
-                        ) : (
+                        ) : ev ? (
                           <span className="inline-flex items-center gap-1 text-emerald-700 font-semibold">
-                            <CheckCircle2 className="h-3.5 w-3.5" /> Compliant ({ev?.deducteeType})
+                            <CheckCircle2 className="h-3.5 w-3.5" /> Compliant ({ev.deducteeType})
                           </span>
+                        ) : (
+                          <span className="text-slate-400">—</span>
                         )}
                       </td>
                       <td className="p-2 text-center">

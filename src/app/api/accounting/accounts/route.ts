@@ -71,7 +71,12 @@ export async function POST(request: Request) {
       account_group: d.accountGroup,
       sub_group: d.subGroup.trim() || "General",
       opening_balance: Math.abs(d.openingBalance).toFixed(2),
-      opening_balance_type: d.openingBalance < 0 ? "CR" : d.openingBalanceType,
+      opening_balance_type:
+        d.openingBalance < 0
+          ? d.openingBalanceType === "CR"
+            ? "DR"
+            : "CR"
+          : d.openingBalanceType,
       effective_from: effectiveFrom,
     })
     .returning();
@@ -138,10 +143,11 @@ export async function PATCH(request: Request) {
   if (d.accountGroup !== undefined) updates.account_group = d.accountGroup;
   if (d.subGroup !== undefined) updates.sub_group = d.subGroup.trim();
   if (d.openingBalance !== undefined) {
+    const baseType = d.openingBalanceType ?? before.opening_balance_type ?? "DR";
     updates.opening_balance = Math.abs(d.openingBalance).toFixed(2);
-    if (d.openingBalance < 0) updates.opening_balance_type = "CR";
-  }
-  if (d.openingBalanceType !== undefined && (d.openingBalance === undefined || d.openingBalance >= 0)) {
+    updates.opening_balance_type =
+      d.openingBalance < 0 ? (baseType === "CR" ? "DR" : "CR") : baseType;
+  } else if (d.openingBalanceType !== undefined) {
     updates.opening_balance_type = d.openingBalanceType;
   }
   if (d.effectiveFrom && /^\d{4}-\d{2}-\d{2}$/.test(d.effectiveFrom)) {
