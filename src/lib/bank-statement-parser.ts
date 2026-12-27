@@ -738,14 +738,20 @@ function parseTabularGrid(
       refCol = lower.findIndex(
         (c) => c.includes("chq") || c.includes("ref") || c.includes("utr") || c.includes("cheque") || c.includes("instrument") || c.includes("rrn")
       );
+      const isNonAmountSideCol = (c: string) =>
+        /\b(card|indicator|flag|mode|code|status)\b/.test(c) ||
+        /debit\s*[/\\-]\s*credit|credit\s*[/\\-]\s*debit|dr\s*[/\\-]\s*cr|cr\s*[/\\-]\s*dr/.test(c) ||
+        c === "type" ||
+        c === "txn type";
       drCol = lower.findIndex(
         (c) =>
-          c.includes("debit") ||
-          c.includes("withdrawal") ||
-          c.includes("withdrawl") ||
-          c === "dr" ||
-          c.includes("paid out") ||
-          c.includes("outflow")
+          !isNonAmountSideCol(c) &&
+          (c.includes("debit") ||
+            c.includes("withdrawal") ||
+            c.includes("withdrawl") ||
+            c === "dr" ||
+            c.includes("paid out") ||
+            c.includes("outflow"))
       );
       if (drCol < 0) {
         drCol = lower.findIndex(
@@ -754,11 +760,12 @@ function parseTabularGrid(
       }
       crCol = lower.findIndex(
         (c) =>
-          c.includes("credit") ||
-          c.includes("deposit") ||
-          c === "cr" ||
-          c.includes("paid in") ||
-          c.includes("inflow")
+          !isNonAmountSideCol(c) &&
+          (c.includes("credit") ||
+            c.includes("deposit") ||
+            c === "cr" ||
+            c.includes("paid in") ||
+            c.includes("inflow"))
       );
       if (crCol < 0) {
         crCol = lower.findIndex(
@@ -1282,22 +1289,34 @@ export function parseUniversalIndianBankStatement(params: {
   if (/<tr[\s>]/i.test(utfText)) {
     const grid = extractHtmlTableGrid(utfText);
     const bName = detectIndianBankName(utfText.slice(0, 5000), bankHint);
-    const { txns, headerText } = parseTabularGrid(grid, bName);
-    return finish("CSV_EXCEL", bName, txns, headerText);
+    const { txns, headerText, reconciliation } = parseTabularGrid(grid, bName);
+    const base = finish("CSV_EXCEL", bName, txns, headerText);
+    return {
+      ...base,
+      reconciliation,
+      openingBalance: reconciliation?.openingBalance ?? base.openingBalance,
+      closingBalance: reconciliation?.closingBalance ?? base.closingBalance,
+    };
   }
 
   const rawLines = utfText.split(/\r?\n/).filter((l) => l.trim().length > 0);
   const delim = detectDelimiter(rawLines);
   const grid = rawLines.map((l) => splitDelimitedLine(l, delim));
   const bName = detectIndianBankName(utfText.slice(0, 5000), bankHint);
-  const { txns, headerText } = parseTabularGrid(grid, bName);
+  const { txns, headerText, reconciliation } = parseTabularGrid(grid, bName);
   const format: BankStatementFormat = /\.(csv|tsv|xls)$/i.test(lowerName) ? "CSV_EXCEL" : "TEXT";
-  return finish(
+  const base = finish(
     format,
     bName,
     txns.length > 0 ? txns : parsePdfLayoutLines(rawLines, bName),
     headerText || rawLines.slice(0, 25).join("\n")
   );
+  return {
+    ...base,
+    reconciliation: txns.length > 0 ? reconciliation : undefined,
+    openingBalance: (txns.length > 0 ? reconciliation?.openingBalance : null) ?? base.openingBalance,
+    closingBalance: (txns.length > 0 ? reconciliation?.closingBalance : null) ?? base.closingBalance,
+  };
 }
 
 /**

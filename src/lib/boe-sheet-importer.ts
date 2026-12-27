@@ -361,10 +361,31 @@ export function parseTabularSheetRows(rows: string[][]): NormalizedVoucherDraft[
     }
   }
 
-  const hdrs = rows[hdrIdx].map(normColName);
+  const rawHdrs = rows[hdrIdx].map((h) => String(h || "").trim().toLowerCase());
+  const hdrs = rawHdrs.map(normColName);
   const colIdx = (...aliases: string[]) => {
     for (const al of aliases) {
-      const idx = hdrs.findIndex((h) => h === al || h.includes(al));
+      const exact = hdrs.findIndex((h) => h === al);
+      if (exact >= 0) return exact;
+    }
+    for (const al of aliases) {
+      const idx = hdrs.findIndex((h) => h.includes(al));
+      if (idx >= 0) return idx;
+    }
+    return -1;
+  };
+  const colIdxSafe = (aliases: string[], excludeTokens: string[], rejectPctSymbol = false) => {
+    const isAllowed = (i: number) => {
+      if (rejectPctSymbol && rawHdrs[i]?.includes("%")) return false;
+      const h = hdrs[i] || "";
+      return !excludeTokens.some((tok) => h.includes(tok));
+    };
+    for (const al of aliases) {
+      const exact = hdrs.findIndex((h, i) => h === al && isAllowed(i));
+      if (exact >= 0) return exact;
+    }
+    for (const al of aliases) {
+      const idx = hdrs.findIndex((h, i) => h.includes(al) && isAllowed(i));
       if (idx >= 0) return idx;
     }
     return -1;
@@ -387,9 +408,9 @@ export function parseTabularSheetRows(rows: string[][]): NormalizedVoucherDraft[
   const cBoe = colIdx("boesbno", "boeno", "billofentry", "shippingbillno", "sbno");
   const cBoeDt = colIdx("boesbdate", "boedate", "sbdate");
   const cPort = colIdx("portcode", "port");
-  const cParty = colIdx("partyname", "supplier", "buyer", "customer", "mark");
+  const cParty = colIdxSafe(["partyname", "supplier", "buyer", "customer", "mark"], ["remark", "remarks"]);
   const cGstin = colIdx("partygstin", "lut", "gstin");
-  const cCur = colIdx("currency", "currencycode", "cur");
+  const cCur = colIdxSafe(["currencycode", "currency", "cur"], ["security", "current"]);
   const cExRate = colIdx("exchangerate", "exrate", "fxrate");
   const cCbic = colIdx("cbicrate", "customsrate");
   const cFreight = colIdx("freightinr", "freight");
@@ -402,9 +423,16 @@ export function parseTabularSheetRows(rows: string[][]): NormalizedVoucherDraft[
   const cAltUom = colIdx("altunit", "altuom", "boeehanarate", "weightunit");
   const cRateFx = colIdx("rateforex", "unitpriceusd", "perunit", "clerencerate", "clearancerate", "rate");
   const cAmtFx = colIdx("amountforex", "amountusd", "amtsusd", "amount");
-  const cGstPct = colIdx("gstrate", "igstpct", "igst");
+  const cGstPct = colIdxSafe(
+    ["gstrate", "igstpct", "igstrate", "gstpct", "gstpercent", "igst"],
+    ["inr", "amt", "amount", "val", "value", "gstin"]
+  );
   const cAssVal = colIdx("assessableinr", "assessablevalue", "assablevlue", "amoutin", "taxable");
-  const cGstAmt = colIdx("igstinr", "gstamt", "gst", "igst");
+  const cGstAmt = colIdxSafe(
+    ["igstinr", "gstamt", "gstamount", "igstamt", "igstamount", "gst", "igst"],
+    ["rate", "pct", "percent", "gstin"],
+    true
+  );
   const cBasicInr = colIdx("amoutout", "basicinr");
   const cBcdAmt = colIdx("bcdinr", "bcd", "customduty");
   const cBcdPct = colIdx("bcdpct");
@@ -528,7 +556,9 @@ export function parseTabularSheetRows(rows: string[][]): NormalizedVoucherDraft[
     const gstRate =
       carryMode === "EXPORT_WOPAY"
         ? 0
-        : (cGstPct >= 0 && row[cGstPct] ? safeNum(row[cGstPct]) : 18);
+        : cGstPct >= 0 && String(row[cGstPct] ?? "").trim() !== ""
+          ? safeNum(row[cGstPct])
+          : 18;
     const gstAmountInr =
       (cGstAmt >= 0 && safeNum(row[cGstAmt]) > 0)
         ? safeNum(row[cGstAmt])

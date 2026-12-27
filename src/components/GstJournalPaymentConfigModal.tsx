@@ -1598,8 +1598,8 @@ export function GstJournalPaymentConfigModal({
 
               <div className="lg:col-span-3">
                 <label className="block font-semibold text-slate-700 mb-1">GST Rate (%)</label>
-                <div className="flex items-center gap-1">
-                  <div className="flex rounded-lg border border-slate-300 bg-white overflow-hidden shrink-0">
+                <div className="flex flex-wrap items-center gap-1">
+                  <div className="flex flex-wrap rounded-lg border border-slate-300 bg-white overflow-hidden">
                     {RATE_PRESETS.map((r) => (
                       <button
                         key={r}

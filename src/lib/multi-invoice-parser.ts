@@ -769,8 +769,11 @@ export function buildComplianceFlags(inv: Omit<ParsedBatchInvoice, "gstComplianc
   const flags: string[] = [];
   if (!inv.invoiceNo) flags.push("Missing Invoice/Bill No.");
   if (!inv.partyName) flags.push("Missing Party Name — verify manually");
-  if (inv.voucherType === "SALES" && inv.grandTotal > 100000 && !inv.partyGstin) {
-    flags.push("B2C Large check: >₹1L without Buyer GSTIN (inter-state GSTR-1 Table 5A)");
+  const b2clThreshold = inv.invoiceDate && inv.invoiceDate < "2024-11-01" ? 250000 : 100000;
+  if (inv.voucherType === "SALES" && inv.grandTotal > b2clThreshold && !inv.partyGstin) {
+    flags.push(
+      `B2C Large check: >₹${b2clThreshold === 250000 ? "2.5L" : "1L"} without Buyer GSTIN (inter-state GSTR-1 Table 5A)`
+    );
   }
   if (inv.partyGstin && !/^[0-9]{2}[A-Z]{5}[0-9]{4}[A-Z][1-9A-Z]Z[0-9A-Z]$/.test(inv.partyGstin)) {
     flags.push("Invalid Party GSTIN checksum/format");
@@ -1034,11 +1037,14 @@ export function parseExcelOrCsvInvoices(opts: {
   const cRate = findCol(headers, [/\brate\b|price/]);
   const cTaxable = findCol(headers, [/taxable|sub\s*total|assessable/]);
   const cGstPct = findCol(headers, [/gst\s*%|tax\s*%|tax\s*rate|gst\s*rate/]);
-  const cCgst = findCol(headers, [/cgst/]);
-  const cSgst = findCol(headers, [/sgst/]);
-  const cIgst = findCol(headers, [/igst/]);
+  const cCgst = findCol(headers, [/cgst.*(?:amt|amount|inr|val)|^cgst$/, /cgst(?!.*(?:%|rate|pct|percent))/]);
+  const cSgst = findCol(headers, [/sgst.*(?:amt|amount|inr|val)|^sgst$/, /sgst(?!.*(?:%|rate|pct|percent))/]);
+  const cIgst = findCol(headers, [/igst.*(?:amt|amount|inr|val)|^igst$/, /igst(?!.*(?:%|rate|pct|percent))/]);
   const cTax = findCol(headers, [/total\s*tax|tax\s*amt|gst\s*amt/]);
-  const cTotal = findCol(headers, [/grand\s*total|invoice\s*val|total\s*amount|\btotal\b|net\s*amount/]);
+  const cTotal = findCol(headers, [
+    /grand\s*total|invoice\s*val|total\s*amount|net\s*amount/,
+    /^(?!.*sub\s*-?\s*total)(?!.*total\s*(?:tax|gst|qty)).*\btotal\b/,
+  ]);
   const cVeh = findCol(headers, [/vehic|truck/]);
 
   const groups = new Map<string, ParsedBatchInvoice>();
@@ -1081,14 +1087,17 @@ export function parseExcelOrCsvInvoices(opts: {
     const lineTax = round2(cgst + sgst + igst || (cTax >= 0 ? parseNum(row[cTax]) : 0));
     const lineTaxable = round2(taxable || qty * rate);
     const lineTotal = round2((cTotal >= 0 ? parseNum(row[cTotal]) : 0) || lineTaxable + lineTax);
-    const gstRate = cGstPct >= 0 && parseNum(row[cGstPct]) >= 0
-      ? parseNum(row[cGstPct])
-      : lineTaxable > 0 && lineTax > 0
-        ? [0, 3, 5, 12, 18, 28, 40].reduce(
-            (best, rt) => (Math.abs(rt - (lineTax / lineTaxable) * 100) < Math.abs(best - (lineTax / lineTaxable) * 100) ? rt : best),
-            18
-          )
-        : 18;
+    const rawGstCell = cGstPct >= 0 ? String(row[cGstPct] ?? "").trim() : "";
+    const parsedGstPct = rawGstCell !== "" ? parseNum(rawGstCell) : Number.NaN;
+    const gstRate =
+      Number.isFinite(parsedGstPct) && parsedGstPct >= 0 && parsedGstPct <= 40
+        ? parsedGstPct
+        : lineTaxable > 0 && lineTax > 0
+          ? [0, 3, 5, 12, 18, 28, 40].reduce(
+              (best, rt) => (Math.abs(rt - (lineTax / lineTaxable) * 100) < Math.abs(best - (lineTax / lineTaxable) * 100) ? rt : best),
+              18
+            )
+          : 18;
 
     const item: ParsedInvoiceItem = {
       description: (cItem >= 0 ? String(row[cItem] || "").trim() : "") || `${party || "Sheet"} Supply`,

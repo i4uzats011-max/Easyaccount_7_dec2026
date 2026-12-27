@@ -1515,10 +1515,10 @@ export async function downloadBeautifulInvoicePdf(data: PdfInvoiceData): Promise
     nextY = ((doc as unknown as { lastAutoTable?: { finalY: number } }).lastAutoTable?.finalY ?? nextY) + 4;
   }
 
-  // Page break safety guard
+  // Page break safety guard (totals + bank/words + balance lines + optional 4-QR strip + signature box)
   const footerQrs = [...footerLeftQrs, ...footerCenterQrs, ...footerRightQrs];
   const needFooterQrH = footerQrs.length > 0 ? qrSizeMm + 14 : 0;
-  if (nextY + 56 + needFooterQrH > pageHeight - 10) {
+  if (nextY + 72 + needFooterQrH > pageHeight - 10) {
     doc.addPage();
     drawPageBackgroundAndBorder(doc, pageWidth, pageHeight, data, accent, soft, borderColor, bgTheme, borderStyle);
     nextY = 16;
@@ -1634,6 +1634,11 @@ export async function downloadBeautifulInvoicePdf(data: PdfInvoiceData): Promise
   }
 
   // ==================== TERMS & AUTHORIZED SIGNATORY BOX ====================
+  if (sectionBottom + 24 > pageHeight - 8) {
+    doc.addPage();
+    drawPageBackgroundAndBorder(doc, pageWidth, pageHeight, data, accent, soft, borderColor, bgTheme, borderStyle);
+    sectionBottom = 16;
+  }
   const sigY = Math.min(Math.max(sectionBottom + 2, 248), pageHeight - 31);
   doc.setFont("helvetica", "normal");
   doc.setFontSize(6.6);
