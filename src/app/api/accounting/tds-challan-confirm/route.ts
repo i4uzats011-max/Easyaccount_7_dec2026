@@ -1,10 +1,11 @@
 import { NextResponse, connection } from "next/server";
 import { and, eq, ne } from "drizzle-orm";
 import { z } from "zod";
-import { chartOfAccounts, db, journalLines, partyProfiles, tdsChallans, vouchers } from "@/db";
+import { chartOfAccounts, db, entities, journalLines, partyProfiles, tdsChallans, vouchers } from "@/db";
 import { ensureTenantAccess } from "@/lib/accounting";
 import { appendTamperEvidentAuditLog } from "@/lib/audit-edit-log";
 import { requireSessionUser } from "@/lib/auth/server";
+import { parseEntityFeatures } from "@/lib/features";
 import { resolvePanFromInputs } from "@/lib/gstin-utils";
 
 const PAN_RE = /^[A-Z]{5}[0-9]{4}[A-Z]$/;
@@ -168,6 +169,21 @@ export async function POST(request: Request) {
     return NextResponse.json({ error: "Write permission required" }, { status: 403 });
   }
 
+  const [entRow] = await db
+    .select({ name: entities.name, feature_flags: entities.feature_flags, is_gst_registered: entities.is_gst_registered })
+    .from(entities)
+    .where(and(eq(entities.id, d.entityId), eq(entities.tenant_id, d.tenantId)))
+    .limit(1);
+  if (entRow) {
+    const ef = parseEntityFeatures(entRow.feature_flags, entRow.is_gst_registered);
+    if (ef.booksLockedUntil && /^\d{4}-\d{2}-\d{2}$/.test(ef.booksLockedUntil) && d.challanDate <= ef.booksLockedUntil) {
+      return NextResponse.json(
+        { error: `SAP OB52 Period Lock: Books for ${entRow.name} are frozen up to ${ef.booksLockedUntil}. Unlock in OB52 before posting TDS challan dated ${d.challanDate}.` },
+        { status: 403 }
+      );
+    }
+  }
+
   const coa = await db
     .select()
     .from(chartOfAccounts)
@@ -183,7 +199,8 @@ export async function POST(request: Request) {
   const postedVouchers: string[] = [];
 
   await db.transaction(async (tx) => {
-    for (const item of d.items) {
+    for (let itemIdx = 0; itemIdx < d.items.length; itemIdx++) {
+      const item = d.items[itemIdx];
       await tx.insert(tdsChallans).values({
         tenant_id: d.tenantId,
         entity_id: d.entityId,
@@ -203,7 +220,8 @@ export async function POST(request: Request) {
         coa.find((a) => a.account_group === "LIABILITY" && /creditor/i.test(a.sub_group || "")) ??
         coa[0];
 
-      const vNo = `TDS-${d.sectionCode}-${d.challanSerialNo}-${Math.floor(Math.random() * 900 + 100)}`;
+      const tsSuffix = `${Date.now().toString(36).slice(-4).toUpperCase()}${itemIdx + 1}`;
+      const vNo = `TDS-${d.sectionCode}-${d.challanSerialNo}-${tsSuffix}`;
       const [v] = await tx
         .insert(vouchers)
         .values({

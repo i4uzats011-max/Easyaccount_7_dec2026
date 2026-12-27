@@ -1,6 +1,6 @@
 {
   "schemaVersion": "2.0",
-  "generatedAt": "2026-12-27T13:48:34.837Z",
+  "generatedAt": "2026-12-27T13:49:52.358Z",
   "dataMode": "SYNTHETIC_DUMMY_DATA_ONLY",
   "liveCodebaseStats": {
     "apiRoutes": 70,
@@ -10,9 +10,7 @@
     "securityGuardEnabled": true,
     "robotsTxtEnabled": true
   },
-  "changedModules": [
-    "finalization"
-  ],
+  "changedModules": [],
   "modules": {
     "overview": {
       "hash": "6452173d8991",
@@ -47,7 +45,7 @@
     "finalization": {
       "hash": "47b50a5cba52",
       "trackedFiles": 3,
-      "changedSinceLastSync": true,
+      "changedSinceLastSync": false,
       "lastSyncedAt": "2026-12-27"
     },
     "gst": {

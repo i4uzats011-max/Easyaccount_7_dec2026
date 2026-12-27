@@ -5,6 +5,7 @@ import { chartOfAccounts, db, entities, journalLines, vouchers } from "@/db";
 import { ensureTenantAccess } from "@/lib/accounting";
 import { appendTamperEvidentAuditLog } from "@/lib/audit-edit-log";
 import { requireSessionUser } from "@/lib/auth/server";
+import { parseEntityFeatures } from "@/lib/features";
 import { matchBankChargesWithGstr2A } from "@/lib/bank-charges-2a-auto-fix";
 import { pickBestTaxLedgerId } from "@/lib/tax-ledger-selector";
 
@@ -61,6 +62,23 @@ export async function POST(request: Request) {
 
   const selectedKeys = d.matchKeys && d.matchKeys.length > 0 ? new Set(d.matchKeys) : null;
   const toApply = selectedKeys ? matches.filter((m) => selectedKeys.has(m.matchKey)) : matches;
+
+  // Enforce SAP OB52 Period Lock across every targeted bank voucher before mutating GL lines
+  for (const m of toApply) {
+    const bankV = voucherRows.find((v) => v.id === m.bankVoucherId);
+    if (!bankV) continue;
+    const ent = entityRows.find((e) => e.id === bankV.entity_id);
+    if (!ent) continue;
+    const ef = parseEntityFeatures(ent.feature_flags, ent.is_gst_registered);
+    if (ef.booksLockedUntil && /^\d{4}-\d{2}-\d{2}$/.test(ef.booksLockedUntil) && bankV.posting_date <= ef.booksLockedUntil) {
+      return NextResponse.json(
+        {
+          error: `SAP OB52 Period Lock: Books for ${ent.name} are frozen up to ${ef.booksLockedUntil}. Bank voucher ${bankV.voucher_number} (${bankV.posting_date}) cannot be altered.`,
+        },
+        { status: 403 }
+      );
+    }
+  }
   const applied: Array<{ bankVoucherNo: string; gstr2aVoucherNo: string; proposedEntrySummary: string }> = [];
 
   for (const m of toApply) {
