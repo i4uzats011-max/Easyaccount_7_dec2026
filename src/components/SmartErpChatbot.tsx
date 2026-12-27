@@ -179,7 +179,7 @@ export function SmartErpChatbot({
   const [trainStatus, setTrainStatus] = useState<string | null>(null);
   const [teachingMsgId, setTeachingMsgId] = useState<string | null>(null);
   const [teachingText, setTeachingText] = useState("");
-  const [useLlmSynthesis, setUseLlmSynthesis] = useState(true);
+  const [useLlmSynthesis, setUseLlmSynthesis] = useState(false);
   const [selectedModelId, setSelectedModelId] = useState("auto");
   const [messages, setMessages] = useState<ChatMessage[]>([
     {

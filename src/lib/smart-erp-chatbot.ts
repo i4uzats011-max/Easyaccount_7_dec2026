@@ -356,10 +356,11 @@ function classifyChatbotIntents(prompt: string): ChatbotIntent[] {
   ) {
     intents.push("MACHINERY_AND_TRADING");
   }
+  const hasExplicitEntityWord =
+    /subsidiar|सब्सिडरी|कंपनी|company|companies|branch|entity|entities|inter-?co|इंटर/i.test(prompt);
   if (
-    /subsidiar|सब्सिडरी|कंपनी|company|companies|abc\b|group|कितनी|overview|summary|सारांश|inter-?co|इंटर/i.test(
-      prompt
-    )
+    hasExplicitEntityWord ||
+    (/overview|summary|सारांश|group|कितनी/i.test(prompt) && intents.length === 0)
   ) {
     intents.push("SUBSIDIARY_OVERVIEW");
   }
@@ -1764,8 +1765,8 @@ export async function runSmartErpChatbotQuery(input: {
   let finalAnswer = answerSections.join("\n\n");
 
   const shouldTryLlm =
-    input.useLlmSynthesis !== false ||
-    (intents.length === 1 && intents[0] === "GENERAL_ERP_QUERY");
+    input.useLlmSynthesis === true ||
+    (input.useLlmSynthesis !== false && intents.length === 1 && intents[0] === "GENERAL_ERP_QUERY");
 
   if (shouldTryLlm) {
     try {
@@ -1785,7 +1786,7 @@ export async function runSmartErpChatbotQuery(input: {
             SELECT entity_id,
               SUM(CASE WHEN UPPER(COALESCE(opening_balance_type,'DR'))='CR' THEN 0 ELSE ABS(opening_balance) END) AS op_dr,
               SUM(CASE WHEN UPPER(COALESCE(opening_balance_type,'DR'))='CR' THEN ABS(opening_balance) ELSE 0 END) AS op_cr
-            FROM chart_of_accounts WHERE tenant_id = ${input.tenantId}::uuid GROUP BY entity_id
+            FROM chart_of_accounts WHERE tenant_id = ${input.tenantId}::uuid ${scopedEntityId ? sql`AND entity_id = ${scopedEntityId}::uuid` : sql``} GROUP BY entity_id
           ) op ON op.entity_id = e.id
           LEFT JOIN (
             SELECT jl_inner.entity_id, SUM(jl_inner.debit) AS j_dr, SUM(jl_inner.credit) AS j_cr
@@ -1834,12 +1835,15 @@ export async function runSmartErpChatbotQuery(input: {
         .filter(Boolean)
         .join("\n\n");
 
-      const aiRes = await askAccountingCopilotDetailed(
-        `CRITICAL GOVERNANCE & LANGUAGE RULES:\n1. Reply in the EXACT SAME language & script as the user's question (Hindi Devanagari -> Hindi Devanagari, Hinglish -> Hinglish, English -> English, Tamil/Telugu/Bengali/Gujarati/Marathi/etc. -> that exact language).\n2. Ground every number strictly in the LIVE POSTGRESQL RAG SNAPSHOT — never invent figures.\n3. AI IMMUTABILITY LAW: Once a user confirms/posts any entry, AI can NEVER alter it. AI may only passively HIGHLIGHT validity, anomalies, and indicative interest (e.g. MSME/GST/TDS/overdue interest) separately — the human user performs all entries and edits.\n\nUSER QUESTION: ${input.prompt}`,
-        input.modelId || undefined,
-        groundedContext
-      );
-      if (aiRes.answer && aiRes.providerUsed !== "offline_rule_engine") {
+      const aiRes = await Promise.race([
+        askAccountingCopilotDetailed(
+          `CRITICAL GOVERNANCE & LANGUAGE RULES:\n1. Reply in the EXACT SAME language & script as the user's question (Hindi Devanagari -> Hindi Devanagari, Hinglish -> Hinglish, English -> English, Tamil/Telugu/Bengali/Gujarati/Marathi/etc. -> that exact language).\n2. Ground every number strictly in the LIVE POSTGRESQL RAG SNAPSHOT — never invent figures.\n3. AI IMMUTABILITY LAW: Once a user confirms/posts any entry, AI can NEVER alter it. AI may only passively HIGHLIGHT validity, anomalies, and indicative interest (e.g. MSME/GST/TDS/overdue interest) separately — the human user performs all entries and edits.\n\nUSER QUESTION: ${input.prompt}`,
+          input.modelId || undefined,
+          groundedContext
+        ),
+        new Promise<null>((resolve) => setTimeout(() => resolve(null), 10000)),
+      ]);
+      if (aiRes && aiRes.answer && aiRes.providerUsed !== "offline_rule_engine") {
         llmUsed = true;
         llmModelUsed = aiRes.modelUsed;
         llmProviderUsed = aiRes.providerUsed;

@@ -12,7 +12,7 @@ export interface PackingListEntry {
   itemName: string;
   /** e.g. "CTN 1–500" or "Pouch Lot A" */
   cartonRange?: string;
-  /** Physical warehouse/bin/rack location ("कौन सा कहाँ है") */
+  /** Physical warehouse, bin, or rack location */
   locationBin?: string;
   /** Arbitrary n × n × n × ... hierarchy from outermost container down to base unit. */
   levels: PackingHierarchyLevel[];
@@ -64,11 +64,11 @@ export const PACKING_PRESETS: PackingListPreset[] = [
   {
     id: "ctn_pkt_pcs",
     name: "Carton → Packet → Pcs",
-    example: "500 × 46 × 400",
+    example: "10 × 12 × 24",
     levels: [
-      { label: "Carton", count: 500 },
-      { label: "Packet", count: 46 },
-      { label: "Pcs", count: 400 },
+      { label: "Carton", count: 10 },
+      { label: "Packet", count: 12 },
+      { label: "Pcs", count: 24 },
     ],
   },
   {

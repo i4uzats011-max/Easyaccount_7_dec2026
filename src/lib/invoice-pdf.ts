@@ -75,7 +75,7 @@ export const INVOICE_TEMPLATE_CATALOG: InvoiceTemplateSpec[] = [
     id: "billbook_classic_grid",
     name: "Traditional GST Bill Book Grid",
     industry: "Manufacturing & Industrial",
-    badge: "BillBook",
+    badge: "Classic Grid",
     layoutStyle: "billbook_grid",
     accentRgb: [51, 65, 85],
     darkRgb: [15, 23, 42],
