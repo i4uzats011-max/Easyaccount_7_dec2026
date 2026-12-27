@@ -1291,7 +1291,7 @@ interface TrialBalanceTreeNode {
         const mVchs = typeFiltered.filter((v) => monthNumFromIso(v.posting_date) === m.idx);
         const totalCount = mVchs.length;
         const cancelledCount = mVchs.filter((v) => v.status === "CANCELLED").length;
-        const activeVchs = mVchs.filter((v) => v.status !== "CANCELLED");
+        const activeVchs = mVchs.filter((v) => postedIds.has(v.id));
         const drVal = vType === "PURCHASE" ? round2(activeVchs.reduce((s, v) => s + Number(v.total_amount || 0), 0)) : 0;
         const crVal = vType === "SALES" ? round2(activeVchs.reduce((s, v) => s + Number(v.total_amount || 0), 0)) : 0;
         runningClose = round2(runningClose + (vType === "SALES" ? crVal : drVal));
@@ -1936,7 +1936,7 @@ interface TrialBalanceTreeNode {
     const gstChallans = ds.banks
       .filter((b) => {
         const v = vchMap.get(b.voucher_id);
-        return v && (v.voucher_type === "PAYMENT" || /gst|challan|pmt/i.test(`${v.narration} ${b.utr_ref} ${b.payment_favouring}`));
+        return v && v.status === "POSTED" && (v.voucher_type === "PAYMENT" || /gst|challan|pmt/i.test(`${v.narration} ${b.utr_ref} ${b.payment_favouring}`));
       })
       .map((b) => {
         const v = vchMap.get(b.voucher_id)!;
@@ -1994,9 +1994,9 @@ interface TrialBalanceTreeNode {
         hsnB2b: buildHsnTable([...b2bSales, ...exportSales]),
         hsnB2c: buildHsnTable([...b2clSales, ...b2csSales]),
         docSummary: {
-          issued: salesVchs.length,
+          issued: salesVchs.filter((v) => v.status === "POSTED" || v.status === "CANCELLED").length,
           cancelled: salesVchs.filter((v) => v.status === "CANCELLED").length,
-          netIssued: salesVchs.filter((v) => v.status !== "CANCELLED").length,
+          netIssued: salesVchs.filter((v) => v.status === "POSTED").length,
         },
         partyDrilldown: b2bSales.slice(0, 300).map((v) => ({ ...enrichVoucherRow(v, ds), sectionKey: "B2B" })),
         allVouchers: [
@@ -2011,8 +2011,8 @@ interface TrialBalanceTreeNode {
       },
       gstr3b: {
         totalVouchers: gstVchs.length,
-        includedCount: salesVchs.length + purchVchs.length,
-        notRelevant: Math.max(0, gstVchs.length - salesVchs.length - purchVchs.length),
+        includedCount: postedSalesVchs.length + purchVchs.length,
+        notRelevant: Math.max(0, gstVchs.length - postedSalesVchs.length - purchVchs.length),
         uncertainCount: uncertainVchs.length,
         t31a: sumTaxSigned(postedSalesVchs.filter((v) => Number(v.gst_amount || 0) > 0)),
         t31b: { count: 0, taxable: 0, igst: 0, cgst: 0, sgst: 0, cess: 0, tax: 0, total: 0 },
@@ -2041,7 +2041,7 @@ interface TrialBalanceTreeNode {
       ewayBill: {
         missingInfo: ewbMissing.map((v) => enrichVoucherRow(v, ds)),
         withoutPartB: ewbWithoutPartB.map((v) => enrichVoucherRow(v, ds)),
-        generatedCount: salesVchs.filter((v) => Boolean(v.eway_bill_no)).length,
+        generatedCount: postedSalesVchs.filter((v) => Boolean(v.eway_bill_no)).length,
       },
       reconciliation: reconSummary,
       challans: gstChallans,
@@ -2242,8 +2242,14 @@ interface TrialBalanceTreeNode {
     const highest = byValDesc.slice(0, 15).map((v) => enrichVoucherRow(v, ds));
     const lowest = byValDesc.slice(-15).reverse().map((v) => enrichVoucherRow(v, ds));
     const pendingDocs = postedVouchers.filter((v) => (v.voucher_type === "PURCHASE" && !v.supplier_invoice_no) || (v.voucher_type === "SALES" && Number(v.total_amount || 0) >= 50000 && !v.eway_bill_no)).slice(0, 100).map((v) => enrichVoucherRow(v, ds));
-    const pendingAdvances = ds.bills.filter((b) => b.bill_type === "Advance" || b.bill_type === "On Account").slice(0, 80);
-    const staleCheques = ds.banks.filter((b) => b.brs_status === "Pending" && daysBetween(b.instrument_date || ds.asOfDate, ds.asOfDate) > 90).slice(0, 80);
+    const pendingAdvances = ds.bills.filter((b) => {
+      const v = b.voucher_id ? vchMap.get(b.voucher_id) : undefined;
+      return (!v || v.status === "POSTED") && (b.bill_type === "Advance" || b.bill_type === "On Account");
+    }).slice(0, 80);
+    const staleCheques = ds.banks.filter((b) => {
+      const v = vchMap.get(b.voucher_id);
+      return (!v || v.status === "POSTED") && b.brs_status === "Pending" && daysBetween(b.instrument_date || ds.asOfDate, ds.asOfDate) > 90;
+    }).slice(0, 80);
 
     return {
       meta,

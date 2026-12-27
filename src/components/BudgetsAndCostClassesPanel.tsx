@@ -1,8 +1,9 @@
 "use client";
 
 import { useCallback, useEffect, useState } from "react";
-import { AlertTriangle, Calculator, Layers, Plus, Target, Trash2 } from "lucide-react";
+import { AlertTriangle, Calculator, Download, Layers, Plus, Target, Trash2 } from "lucide-react";
 import type { Entity } from "@/db/schema";
+import { csvSafeCell } from "@/lib/csv-safe";
 
 interface BudgetRow {
   id: string;
@@ -95,7 +96,9 @@ export function BudgetsAndCostClassesPanel({
   const [catNonRev, setCatNonRev] = useState(false);
 
   // Cost Center form
-  const [ccEntityId, setCcEntityId] = useState(entities[0]?.id ?? "");
+  const [ccEntityId, setCcEntityId] = useState(
+    selectedEntityId && selectedEntityId !== "ALL" ? selectedEntityId : entities[0]?.id ?? ""
+  );
   const [ccCode, setCcCode] = useState("");
   const [ccName, setCcName] = useState("");
   const [ccDept, setCcDept] = useState("Operations");
@@ -259,6 +262,33 @@ export function BudgetsAndCostClassesPanel({
                 </button>
               </div>
             </form>
+
+            <div className="flex items-center justify-end">
+              <button
+                type="button"
+                disabled={budgets.length === 0}
+                onClick={() => {
+                  const hdr = ["Budget Name", "From", "To", "Target Type", "Target", "Scope", "Budget (INR)", "Actual (INR)", "Variance (INR)", "Utilization %", "Status"].map(csvSafeCell).join(",");
+                  const rows = budgets.map((b) => {
+                    const ent = entities.find((e) => e.id === b.entity_id);
+                    return [b.name, b.from_date, b.to_date, b.target_type, b.target_name, ent ? ent.name : "All Consolidated", b.budgetAmountNum.toFixed(2), b.actualAmount.toFixed(2), b.varianceAmount.toFixed(2), b.utilizationPct.toFixed(1), b.status].map(csvSafeCell).join(",");
+                  });
+                  const blob = new Blob([[hdr, ...rows].join("\n")], { type: "text/csv;charset=utf-8" });
+                  const url = URL.createObjectURL(blob);
+                  const a = document.createElement("a");
+                  a.href = url;
+                  a.download = `Budgets_Variance_${new Date().toISOString().slice(0, 10)}.csv`;
+                  document.body.appendChild(a);
+                  a.click();
+                  a.remove();
+                  URL.revokeObjectURL(url);
+                  setMsg(`Exported ${budgets.length} budgets CSV ✓`);
+                }}
+                className="inline-flex items-center gap-1 rounded-lg border border-slate-300 bg-white hover:bg-slate-50 px-2.5 py-1 text-[11px] font-semibold text-slate-700 disabled:opacity-40"
+              >
+                <Download className="h-3.5 w-3.5" /> Export CSV
+              </button>
+            </div>
 
             <div className="overflow-x-auto rounded-xl border border-slate-200">
               <table className="w-full text-[11px]">
@@ -427,7 +457,7 @@ export function BudgetsAndCostClassesPanel({
               </div>
               <div className="space-y-1.5">
                 {allocRows.map((row, idx) => (
-                  <div key={idx} className="flex items-center gap-2">
+                  <div key={idx} className="flex flex-wrap sm:flex-nowrap items-center gap-2">
                     <input
                       required
                       list="cc-name-list"

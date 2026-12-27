@@ -146,11 +146,11 @@ export function ExecutiveAnalyticsPanel({
   const [auditErr, setAuditErr] = useState<string | null>(null);
 
   const receivables = useMemo(
-    () => vouchers.filter((v) => v.voucher_type === "SALES" && v.status !== "CANCELLED").reduce((s, v) => s + Math.max(0, Number(v.total_amount || 0) - Number(v.paid_amount || 0)), 0),
+    () => vouchers.filter((v) => v.voucher_type === "SALES" && (!v.status || v.status === "POSTED")).reduce((s, v) => s + Math.max(0, Number(v.total_amount || 0) - Number(v.paid_amount || 0)), 0),
     [vouchers]
   );
   const payables = useMemo(
-    () => vouchers.filter((v) => (v.voucher_type === "PURCHASE" || v.voucher_type === "EXPENSE") && v.status !== "CANCELLED").reduce((s, v) => s + Math.max(0, Number(v.total_amount || 0) - Number(v.paid_amount || 0)), 0),
+    () => vouchers.filter((v) => (v.voucher_type === "PURCHASE" || v.voucher_type === "EXPENSE") && (!v.status || v.status === "POSTED")).reduce((s, v) => s + Math.max(0, Number(v.total_amount || 0) - Number(v.paid_amount || 0)), 0),
     [vouchers]
   );
   const inventoryVal = useMemo(
@@ -171,15 +171,21 @@ export function ExecutiveAnalyticsPanel({
   );
 
   const forecast = useMemo(() => {
+    const posted = vouchers.filter((v) => !v.status || v.status === "POSTED");
+    const hasBankCashFlow = posted.some((v) => v.voucher_type === "RECEIPT" || v.voucher_type === "PAYMENT");
     const byMonth = new Map<string, { inflow: number; outflow: number }>();
-    for (const v of vouchers) {
-      if (v.status === "CANCELLED" || v.status === "OPTIONAL") continue;
+    for (const v of posted) {
       const m = String(v.posting_date || "").slice(0, 7);
       if (!/^\d{4}-\d{2}$/.test(m)) continue;
       const amt = Math.abs(Number(v.total_amount || 0));
       const cur = byMonth.get(m) ?? { inflow: 0, outflow: 0 };
-      if (v.voucher_type === "SALES" || v.voucher_type === "RECEIPT") cur.inflow += amt;
-      else if (v.voucher_type === "PURCHASE" || v.voucher_type === "PAYMENT" || v.voucher_type === "EXPENSE") cur.outflow += amt;
+      if (hasBankCashFlow) {
+        if (v.voucher_type === "RECEIPT") cur.inflow += amt;
+        else if (v.voucher_type === "PAYMENT") cur.outflow += amt;
+      } else {
+        if (v.voucher_type === "SALES") cur.inflow += amt;
+        else if (v.voucher_type === "PURCHASE" || v.voucher_type === "EXPENSE") cur.outflow += amt;
+      }
       byMonth.set(m, cur);
     }
     const history = Array.from(byMonth.entries()).map(([month, x]) => ({ month, inflow: x.inflow, outflow: x.outflow }));

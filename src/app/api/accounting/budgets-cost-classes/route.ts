@@ -135,11 +135,16 @@ export async function GET(request: Request) {
           if (!acc) continue;
           const dr = Number(r.dr || 0);
           const cr = Number(r.cr || 0);
-          actual += acc.account_group === "REVENUE" ? cr - dr : dr - cr;
+          actual +=
+            acc.account_group === "REVENUE" ||
+            acc.account_group === "LIABILITY" ||
+            acc.account_group === "EQUITY"
+              ? cr - dr
+              : dr - cr;
         }
       }
       const budgetAmt = Number(b.budget_amount || 0);
-      const actualRounded = Number(Math.abs(actual).toFixed(2));
+      const actualRounded = Number(actual.toFixed(2));
       const variance = Number((budgetAmt - actualRounded).toFixed(2));
       const utilPct = budgetAmt > 0 ? Number(((actualRounded / budgetAmt) * 100).toFixed(1)) : 0;
       const threshold = Number(b.alert_threshold_pct || 90);

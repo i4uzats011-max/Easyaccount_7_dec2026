@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect, useState } from "react";
 import { CheckCircle2, Copy, Download, ExternalLink, FileText, Plus, Printer, RefreshCw, ShieldCheck, Trash2 } from "lucide-react";
+import { csvSafeCell } from "@/lib/csv-safe";
 
 interface NoteLine { label: string; amount: number; subGroup?: string; detail?: string }
 interface NoteBlock {
@@ -493,11 +494,36 @@ export function Schedule3NotesStudio({
         const expRows = data.ledgerMappings.filter(
           (r) => r.statementSide === "PNL_EXPENSE" || (!r.statementSide && r.erpGroup === "EXPENSE")
         );
-        const totalInc = incRows.reduce((s, r) => s + Math.max(0, r.creditBalance - r.debitBalance), 0);
-        const totalExp = expRows.reduce((s, r) => s + Math.max(0, r.debitBalance - r.creditBalance), 0);
+        // Signed balances preserve contra-revenue (Sales Returns/CN) and contra-expense (Purchase Returns/Rebates)
+        const totalInc = incRows.reduce((s, r) => s + (r.creditBalance - r.debitBalance), 0);
+        const totalExp = expRows.reduce((s, r) => s + (r.debitBalance - r.creditBalance), 0);
         const netDiff = totalInc - totalExp;
         return (
           <div className="space-y-3">
+            <div className="flex items-center justify-end print:hidden">
+              <button
+                type="button"
+                onClick={() => {
+                  const hdr = ["Side", "Ledger Name", "Primary Parent", "Amount (INR)"].map(csvSafeCell).join(",");
+                  const incCsv = incRows.map((r) => ["INCOME", r.accountName, r.primaryParent, (r.creditBalance - r.debitBalance).toFixed(2)].map(csvSafeCell).join(","));
+                  const expCsv = expRows.map((r) => ["EXPENSE", r.accountName, r.primaryParent, (r.debitBalance - r.creditBalance).toFixed(2)].map(csvSafeCell).join(","));
+                  const foot = ["NET_SURPLUS", `Net Surplus / (Deficit) FY ${fyLabel}`, "", netDiff.toFixed(2)].map(csvSafeCell).join(",");
+                  const blob = new Blob([[hdr, ...incCsv, ...expCsv, foot].join("\n")], { type: "text/csv;charset=utf-8" });
+                  const url = URL.createObjectURL(blob);
+                  const a = document.createElement("a");
+                  a.href = url;
+                  a.download = `Profit_Loss_Summary_FY_${fyLabel}.csv`;
+                  document.body.appendChild(a);
+                  a.click();
+                  a.remove();
+                  URL.revokeObjectURL(url);
+                  onStatus?.(`Exported P&L Summary CSV (FY ${fyLabel}) ✓`);
+                }}
+                className="rounded-lg border border-slate-300 bg-white hover:bg-slate-50 px-2.5 py-1 text-[11px] font-semibold text-slate-700"
+              >
+                Export P&amp;L CSV ↓
+              </button>
+            </div>
             <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
               <div className="rounded-lg border border-emerald-200 bg-emerald-50 p-3">
                 <div className="text-[10px] font-bold uppercase text-emerald-700">Total P&amp;L Income (Period)</div>
@@ -545,7 +571,31 @@ export function Schedule3NotesStudio({
         <div className="rounded-xl border border-slate-200 overflow-hidden">
           <div className="bg-[#1c1f2e] text-white px-4 py-2.5 flex flex-wrap items-center justify-between gap-2">
             <span className="font-bold">Financial Statements &amp; Notes to Accounts — Index (FY {fyLabel})</span>
-            <span className="text-[10px] font-mono text-indigo-200">{framework === "IND_AS" ? "Schedule III Div II (Ind AS)" : "Schedule III Div I (AS)"}</span>
+            <div className="flex items-center gap-2">
+              <span className="text-[10px] font-mono text-indigo-200">{framework === "IND_AS" ? "Schedule III Div II (Ind AS)" : "Schedule III Div I (AS)"}</span>
+              <button
+                type="button"
+                onClick={() => {
+                  const hdr = ["Note #", "Title", "Category", "AS / Ind AS Ref", "Amount (INR)"].map(csvSafeCell).join(",");
+                  const rows = data.notes.map((n) =>
+                    [`Note ${n.noteNo}`, n.title, n.category, n.standardRef, n.total !== null ? n.total.toFixed(2) : "Policy"].map(csvSafeCell).join(",")
+                  );
+                  const blob = new Blob([[hdr, ...rows].join("\n")], { type: "text/csv;charset=utf-8" });
+                  const url = URL.createObjectURL(blob);
+                  const a = document.createElement("a");
+                  a.href = url;
+                  a.download = `Notes_Index_FY_${fyLabel}.csv`;
+                  document.body.appendChild(a);
+                  a.click();
+                  a.remove();
+                  URL.revokeObjectURL(url);
+                  onStatus?.(`Exported Notes Index CSV (FY ${fyLabel}) ✓`);
+                }}
+                className="rounded border border-white/25 bg-white/10 hover:bg-white/20 px-2 py-0.5 text-[10px] font-semibold print:hidden"
+              >
+                Export CSV ↓
+              </button>
+            </div>
           </div>
           <div className="overflow-x-auto">
             <table className="w-full text-xs">

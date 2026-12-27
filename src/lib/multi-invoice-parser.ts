@@ -61,6 +61,8 @@ export interface ParsedBatchInvoice {
   invoiceNo: string;
   invoiceDate: string; // YYYY-MM-DD
   dueDate?: string;
+  serviceFromDate?: string;
+  serviceToDate?: string;
   placeOfSupply?: string;
   vehicleNo?: string;
   ewayBillNo?: string;
@@ -875,6 +877,13 @@ export function parseInvoiceTextSegment(opts: {
   const dueDateMatch = text.match(/Due\s*Date\s*[:\-.]?\s*\r?\n?\s*(\d{1,2}[-/.\s](?:\d{1,2}|[A-Za-z]{3,9})[-/.\s](?:20)?\d{2}|20\d{2}[-/]\d{2}[-/]\d{2})/i);
   const dueDate = dueDateMatch ? normalizeInvoiceDate(dueDateMatch[1]) : undefined;
 
+  // Service / Billing Period extraction (e.g., "Service Period: 01-Apr-2026 to 30-Apr-2026", "Billing Period: 01/11/2026 - 30/11/2026")
+  const svcPeriodMatch = text.match(
+    /(?:service\s*period|billing\s*period|for\s+the\s+period|period\s*covered|subscription\s*period|rental\s*period|amc\s*period)\s*[:\-.]?\s*(?:from\s*)?(\d{1,2}[-/.\s](?:\d{1,2}|[A-Za-z]{3,9})[-/.\s](?:20)?\d{2}|20\d{2}[-/]\d{2}[-/]\d{2})\s*(?:to|–|—|-|till|until)\s*(\d{1,2}[-/.\s](?:\d{1,2}|[A-Za-z]{3,9})[-/.\s](?:20)?\d{2}|20\d{2}[-/]\d{2}[-/]\d{2})/i
+  );
+  const serviceFromDate = svcPeriodMatch ? normalizeInvoiceDate(svcPeriodMatch[1]) : undefined;
+  const serviceToDate = svcPeriodMatch ? normalizeInvoiceDate(svcPeriodMatch[2]) : undefined;
+
   // Handle common typo "Vehichle No." in myBillBook PDFs
   const vehMatch = text.match(/Vehic(?:h)?le\s*No\.?\s*[:\-.]?\s*\r?\n?\s*([A-Z]{2}\s*\d{1,2}\s*[A-Z]{0,3}\s*\d{4})/i);
   const vehicleNo = (vs?.vehicleNo || vehMatch?.[1] || "").replace(/\s+/g, "").toUpperCase() || undefined;
@@ -936,6 +945,8 @@ export function parseInvoiceTextSegment(opts: {
     invoiceNo,
     invoiceDate,
     dueDate,
+    serviceFromDate,
+    serviceToDate,
     placeOfSupply: vs?.placeOfSupply || billTo.placeOfSupply || undefined,
     vehicleNo,
     ewayBillNo,

@@ -360,7 +360,11 @@ export function BankStatementImportWizard({
   useEffect(() => {
     if (!activePicker) return;
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") setActivePicker(null);
+      if (e.key === "Escape") {
+        e.preventDefault();
+        e.stopImmediatePropagation();
+        setActivePicker(null);
+      }
     };
     const onOutside = (e: MouseEvent) => {
       const target = e.target as HTMLElement | null;
@@ -368,11 +372,11 @@ export function BankStatementImportWizard({
       setActivePicker(null);
     };
     const onResize = () => setActivePicker(null);
-    window.addEventListener("keydown", onKey);
+    window.addEventListener("keydown", onKey, { capture: true });
     window.addEventListener("mousedown", onOutside);
     window.addEventListener("resize", onResize);
     return () => {
-      window.removeEventListener("keydown", onKey);
+      window.removeEventListener("keydown", onKey, { capture: true });
       window.removeEventListener("mousedown", onOutside);
       window.removeEventListener("resize", onResize);
     };

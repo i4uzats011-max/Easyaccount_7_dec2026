@@ -1,6 +1,6 @@
 "use client";
 
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import {
   AlertTriangle,
   Building2,
@@ -197,6 +197,19 @@ export function GstJournalPaymentConfigModal({
     () => mergedParties.find((p) => p.id && p.id === config.partyId) ?? null,
     [mergedParties, config.partyId]
   );
+
+  useEffect(() => {
+    if (!open) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        e.preventDefault();
+        e.stopImmediatePropagation();
+        onClose();
+      }
+    };
+    window.addEventListener("keydown", onKey, { capture: true });
+    return () => window.removeEventListener("keydown", onKey, { capture: true });
+  }, [open, onClose]);
 
   if (!open) return null;
 
@@ -598,6 +611,8 @@ export function GstJournalPaymentConfigModal({
   return (
     <div
       className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 p-3 sm:p-4 overflow-y-auto"
+      role="dialog"
+      aria-modal="true"
       onClick={onClose}
     >
       <div

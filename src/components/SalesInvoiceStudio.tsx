@@ -5999,6 +5999,12 @@ export function SalesInvoiceStudio({
     if (inv.dueDate && /^\d{4}-\d{2}-\d{2}$/.test(inv.dueDate)) {
       setManualDueDate(inv.dueDate);
     }
+    if (inv.serviceFromDate && /^\d{4}-\d{2}-\d{2}$/.test(inv.serviceFromDate)) {
+      setServiceFromDate(inv.serviceFromDate);
+    }
+    if (inv.serviceToDate && /^\d{4}-\d{2}-\d{2}$/.test(inv.serviceToDate)) {
+      setServiceToDate(inv.serviceToDate);
+    }
     if (inv.placeOfSupply) {
       setBuyerState(inv.placeOfSupply);
     }

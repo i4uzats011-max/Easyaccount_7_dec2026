@@ -20,13 +20,13 @@ export default function DeveloperPage() {
         <div className="flex items-center gap-2">
           <Link
             href="/auth/sign-in"
-            className="rounded-lg border border-white/20 bg-white/10 px-3 py-1.5 text-xs font-semibold hover:bg-white/20"
+            className="whitespace-nowrap rounded-lg border border-white/20 bg-white/10 px-3 py-1.5 text-xs font-semibold hover:bg-white/20"
           >
             User Login
           </Link>
           <Link
             href="/"
-            className="inline-flex items-center gap-1.5 rounded-lg bg-[#4c3cce] px-3 py-1.5 text-xs font-semibold hover:bg-[#3f31b8]"
+            className="whitespace-nowrap inline-flex items-center gap-1.5 rounded-lg bg-[#4c3cce] px-3 py-1.5 text-xs font-semibold hover:bg-[#3f31b8]"
           >
             <ArrowLeft className="h-3.5 w-3.5" /> Workspace
           </Link>

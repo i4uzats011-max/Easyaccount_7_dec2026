@@ -102,7 +102,7 @@ const DEFAULT_REFACTOR_ITEMS: RefactorItem[] = [
   },
   {
     id: "ref_2",
-    module: "Vercel Build & Neon Auth",
+    module: "Build & Auth Hardening",
     priority: "P0",
     summary: "Lazy Realtime initialization + *.vercel.app Trusted Domain allowlist",
     status: "Done",
@@ -205,7 +205,10 @@ export function DeveloperPortalPanel({
   }, [tenantId, onError]);
 
   useEffect(() => {
-    void loadPortal();
+    const t = setTimeout(() => {
+      void loadPortal();
+    }, 0);
+    return () => clearTimeout(t);
   }, [loadPortal]);
 
   async function handleLogin(e: React.FormEvent) {
@@ -403,7 +406,7 @@ export function DeveloperPortalPanel({
             </h2>
             <p className="text-xs text-slate-500">
               {hasAnyDeveloper
-                ? "Credentials are stored and verified securely inside Neon PostgreSQL (developer_credentials)."
+                ? "Credentials are stored and verified securely inside PostgreSQL (developer_credentials)."
                 : "No developer credentials found in database yet. Create the master developer ID & password below."}
             </p>
           </div>
@@ -439,7 +442,7 @@ export function DeveloperPortalPanel({
               required
               value={loginPassword}
               onChange={(e) => setLoginPassword(e.target.value)}
-              placeholder="Enter password stored in Postgres"
+              placeholder="Postgres password"
               className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm font-mono text-slate-900"
             />
           </div>
@@ -605,7 +608,7 @@ export function DeveloperPortalPanel({
                 <Trash2 className="h-4 w-4 text-rose-600" /> Database Cleanup &amp; Redo Console
               </h3>
               <p className="text-xs text-slate-500">
-                Inspect &amp; delete test tenants, linked companies, or vouchers directly from Neon PostgreSQL while rebuilding.
+                Inspect &amp; delete test tenants, linked companies, or vouchers directly from PostgreSQL while rebuilding.
               </p>
             </div>
           </div>
