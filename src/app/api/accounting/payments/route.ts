@@ -29,10 +29,13 @@ export async function POST(request: Request) {
     .where(and(eq(vouchers.id, d.voucherId), eq(vouchers.tenant_id, d.tenantId)))
     .limit(1);
   if (!voucher) return NextResponse.json({ error: "Voucher not found" }, { status: 404 });
+  if (voucher.status === "CANCELLED") {
+    return NextResponse.json({ error: "Cannot record payment against a CANCELLED voucher." }, { status: 400 });
+  }
 
   const total = Number(voucher.total_amount);
-  const nextPaid = Math.min(total, Number(voucher.paid_amount ?? 0) + d.amount);
-  const nextStatus = nextPaid >= total ? "PAID" : nextPaid > 0 ? "PARTIAL" : "OPEN";
+  const nextPaid = Math.min(total, Number((Number(voucher.paid_amount ?? 0) + d.amount).toFixed(2)));
+  const nextStatus = nextPaid >= total - 0.01 ? "PAID" : nextPaid > 0 ? "PARTIAL" : "OPEN";
 
   const [updated] = await db
     .update(vouchers)

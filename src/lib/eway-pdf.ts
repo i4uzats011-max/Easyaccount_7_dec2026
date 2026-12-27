@@ -57,6 +57,7 @@ export interface EwayBillPdfData {
   transDocDate?: string;
   mode?: "Road" | "Rail" | "Air" | "Ship";
   vehicleNo?: string;
+  driverMobile?: string;
   enteredDate?: string;
   enteredBy?: string;
   cewbNo?: string;
@@ -206,7 +207,11 @@ export async function downloadEwayBillPdf(data: EwayBillPdfData): Promise<void> 
     doc.setFontSize(9.2);
     doc.text("Part - B", margin, afterPartA);
 
-    const vehDoc = [data.vehicleNo, data.transDocNo ? `${data.transDocNo}${data.transDocDate ? ` Dt ${data.transDocDate}` : ""}` : ""]
+    const vehDoc = [
+      data.vehicleNo,
+      data.transDocNo ? `${data.transDocNo}${data.transDocDate ? ` Dt ${data.transDocDate}` : ""}` : "",
+      data.driverMobile ? `Mob: ${data.driverMobile}` : "",
+    ]
       .filter(Boolean)
       .join(" / ");
 
@@ -469,6 +474,10 @@ export async function downloadEwayBillPdf(data: EwayBillPdfData): Promise<void> 
     y += 5;
     drawKV(margin, y, "Transporter ID & Name : ", [data.transporterId, data.transporterName].filter(Boolean).join(" / ") || "-");
     drawKV(pageWidth / 2 + 4, y, "Transporter Doc. No & Date : ", [data.transDocNo, data.transDocDate].filter(Boolean).join(" & ") || "&");
+    if (data.driverMobile) {
+      y += 4.5;
+      drawKV(margin, y, "Driver Mobile No. : ", data.driverMobile);
+    }
     y += 7;
 
     doc.setFont("helvetica", "bold");

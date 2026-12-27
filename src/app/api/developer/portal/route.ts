@@ -27,15 +27,25 @@ import {
 import { ensureTenantAccess } from "@/lib/accounting";
 import { requireSessionUser } from "@/lib/auth/server";
 import { parseEntityFeatures } from "@/lib/features";
+import {
+  checkLoginLockout,
+  clearLoginFailures,
+  getClientIp,
+  recordLoginFailure,
+} from "@/lib/security-guard";
 
 const DEV_COOKIE_NAME = "__finledger_dev_session";
 const SESSION_MAX_AGE_SEC = 12 * 60 * 60; // 12 hours
+const EPHEMERAL_DEV_FALLBACK = crypto.randomBytes(32).toString("hex");
 
 function getSigningKey(): Buffer {
   const raw =
     process.env.NEON_AUTH_COOKIE_SECRET ||
     process.env.DATABASE_URL ||
-    "finledger-dev-portal-hmac-fallback";
+    (process.env.NODE_ENV === "production" ? "" : EPHEMERAL_DEV_FALLBACK);
+  if (!raw) {
+    throw new Error("Missing NEON_AUTH_COOKIE_SECRET / DATABASE_URL for developer session signing.");
+  }
   return crypto.createHash("sha256").update(`dev-portal:${raw}`).digest();
 }
 
@@ -355,6 +365,16 @@ export async function POST(request: Request) {
       return NextResponse.json({ error: "Developer ID and password are required." }, { status: 400 });
     }
 
+    const ip = getClientIp(request);
+    const lockKey = `devlogin:${ip}:${devId.toLowerCase()}`;
+    const lockStatus = checkLoginLockout(lockKey);
+    if (lockStatus.locked) {
+      return NextResponse.json(
+        { error: `Too many failed attempts. Locked for ${Math.ceil(lockStatus.retryAfterSec / 60)} min.` },
+        { status: 429, headers: { "Retry-After": String(lockStatus.retryAfterSec) } }
+      );
+    }
+
     const [record] = await db
       .select()
       .from(developerCredentials)
@@ -362,11 +382,13 @@ export async function POST(request: Request) {
       .limit(1);
 
     if (!record || !record.is_active || !verifyDeveloperPassword(password, record.password_hash)) {
+      recordLoginFailure(lockKey, 5, 15 * 60_000);
       return NextResponse.json(
         { error: "Invalid Developer ID or Password (verified against database)." },
         { status: 401 }
       );
     }
+    clearLoginFailures(lockKey);
 
     await db
       .update(developerCredentials)

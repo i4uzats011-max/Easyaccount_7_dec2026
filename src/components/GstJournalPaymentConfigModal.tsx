@@ -1821,6 +1821,7 @@ export function GstJournalPaymentConfigModal({
                 </span>
               </div>
             </div>
+            <div className="overflow-x-auto">
             <table className="w-full text-[11px]">
               <thead>
                 <tr className="border-b border-slate-100 text-left text-slate-500 bg-white">
@@ -1863,6 +1864,7 @@ export function GstJournalPaymentConfigModal({
                 )}
               </tbody>
             </table>
+            </div>
           </div>
         </div>
 

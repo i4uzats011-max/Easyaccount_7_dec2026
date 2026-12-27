@@ -48,7 +48,10 @@ const postOrderSchema = z.object({
   outputQty: z.number().positive().default(1),
   rawMaterialCost: z.number().positive(),
   conversionCost: z.number().min(0).default(0),
-  postingDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).default("2026-12-06"),
+  postingDate: z
+    .string()
+    .regex(/^\d{4}-\d{2}-\d{2}$/)
+    .default(() => new Date().toISOString().slice(0, 10)),
 });
 
 export async function GET(request: Request) {
@@ -173,77 +176,90 @@ export async function POST(request: Request) {
     const fgAcc = entityAccounts.find((a) => a.gl_code === "130200") ?? entityAccounts[0];
     const rmAcc = entityAccounts.find((a) => a.gl_code === "530100") ?? entityAccounts[0];
     const jobAcc = entityAccounts.find((a) => a.gl_code === "530200") ?? rmAcc;
-    const totalProducedValue = Number((d.rawMaterialCost + d.conversionCost).toFixed(2));
+    const rawRounded = Number(d.rawMaterialCost.toFixed(2));
+    const convRounded = Number(d.conversionCost.toFixed(2));
+    const totalProducedValue = Number((rawRounded + convRounded).toFixed(2));
+    const totalCreditCheck = Number((rawRounded + convRounded).toFixed(2));
+    if (totalProducedValue <= 0 || Math.abs(totalProducedValue - totalCreditCheck) > 0.009) {
+      return NextResponse.json(
+        { error: `Double-entry imbalance on Manufacturing order: Dr (${totalProducedValue}) != Cr (${totalCreditCheck})` },
+        { status: 400 }
+      );
+    }
     const orderNo = d.orderNo?.trim() || `MFG-${Date.now().toString().slice(-6)}`;
 
-    const [voucher] = await db
-      .insert(vouchers)
-      .values({
-        tenant_id: d.tenantId,
-        entity_id: d.entityId,
-        voucher_number: orderNo,
-        voucher_type: "MANUFACTURING",
-        posting_date: d.postingDate,
-        narration: `[${d.orderMode}] Stage: ${d.processStage}${d.batchNo ? ` • Batch: ${d.batchNo}` : ""}${d.jobWorkerName ? ` • JobWorker: ${d.jobWorkerName}` : ""}`,
-        party_name: d.jobWorkerName || "In-House Production",
-        taxable_amount: totalProducedValue.toFixed(2),
-        total_amount: totalProducedValue.toFixed(2),
-        status: "POSTED",
-        created_by: user.id,
-      })
-      .returning();
+    const { order, voucher } = await db.transaction(async (tx) => {
+      const [insertedVoucher] = await tx
+        .insert(vouchers)
+        .values({
+          tenant_id: d.tenantId,
+          entity_id: d.entityId,
+          voucher_number: orderNo,
+          voucher_type: "MANUFACTURING",
+          posting_date: d.postingDate,
+          narration: `[${d.orderMode}] Stage: ${d.processStage}${d.batchNo ? ` • Batch: ${d.batchNo}` : ""}${d.jobWorkerName ? ` • JobWorker: ${d.jobWorkerName}` : ""}`,
+          party_name: d.jobWorkerName || "In-House Production",
+          taxable_amount: totalProducedValue.toFixed(2),
+          total_amount: totalProducedValue.toFixed(2),
+          status: "POSTED",
+          created_by: user.id,
+        })
+        .returning();
 
-    const journalValues: Array<typeof journalLines.$inferInsert> = [
-      {
-        tenant_id: d.tenantId,
-        entity_id: d.entityId,
-        voucher_id: voucher.id,
-        account_id: fgAcc.id,
-        debit: totalProducedValue.toFixed(2),
-        credit: "0.00",
-        description: `FG WIP Produced (${d.outputQty} qty)`,
-      },
-      {
-        tenant_id: d.tenantId,
-        entity_id: d.entityId,
-        voucher_id: voucher.id,
-        account_id: rmAcc.id,
-        debit: "0.00",
-        credit: d.rawMaterialCost.toFixed(2),
-        description: "Raw Material Consumption (BOM)",
-      },
-    ];
-    if (d.conversionCost > 0) {
-      journalValues.push({
-        tenant_id: d.tenantId,
-        entity_id: d.entityId,
-        voucher_id: voucher.id,
-        account_id: jobAcc.id,
-        debit: "0.00",
-        credit: d.conversionCost.toFixed(2),
-        description: d.orderMode === "JOB_WORK" ? "Job Work Charges" : "Process Conversion Cost",
-      });
-    }
-    await db.insert(journalLines).values(journalValues);
+      const journalValues: Array<typeof journalLines.$inferInsert> = [
+        {
+          tenant_id: d.tenantId,
+          entity_id: d.entityId,
+          voucher_id: insertedVoucher.id,
+          account_id: fgAcc.id,
+          debit: totalProducedValue.toFixed(2),
+          credit: "0.00",
+          description: `FG WIP Produced (${d.outputQty} qty)`,
+        },
+        {
+          tenant_id: d.tenantId,
+          entity_id: d.entityId,
+          voucher_id: insertedVoucher.id,
+          account_id: rmAcc.id,
+          debit: "0.00",
+          credit: rawRounded.toFixed(2),
+          description: "Raw Material Consumption (BOM)",
+        },
+      ];
+      if (convRounded > 0) {
+        journalValues.push({
+          tenant_id: d.tenantId,
+          entity_id: d.entityId,
+          voucher_id: insertedVoucher.id,
+          account_id: jobAcc.id,
+          debit: "0.00",
+          credit: convRounded.toFixed(2),
+          description: d.orderMode === "JOB_WORK" ? "Job Work Charges" : "Process Conversion Cost",
+        });
+      }
+      await tx.insert(journalLines).values(journalValues);
 
-    const [order] = await db
-      .insert(manufacturingOrders)
-      .values({
-        tenant_id: d.tenantId,
-        entity_id: d.entityId,
-        bom_id: d.bomId ?? null,
-        order_no: orderNo,
-        order_mode: d.orderMode,
-        batch_no: d.batchNo,
-        job_worker_name: d.jobWorkerName,
-        process_stage: d.processStage,
-        output_qty: d.outputQty.toFixed(3),
-        raw_material_cost: d.rawMaterialCost.toFixed(2),
-        conversion_cost: d.conversionCost.toFixed(2),
-        status: "POSTED",
-        voucher_id: voucher.id,
-      })
-      .returning();
+      const [insertedOrder] = await tx
+        .insert(manufacturingOrders)
+        .values({
+          tenant_id: d.tenantId,
+          entity_id: d.entityId,
+          bom_id: d.bomId ?? null,
+          order_no: orderNo,
+          order_mode: d.orderMode,
+          batch_no: d.batchNo,
+          job_worker_name: d.jobWorkerName,
+          process_stage: d.processStage,
+          output_qty: d.outputQty.toFixed(3),
+          raw_material_cost: rawRounded.toFixed(2),
+          conversion_cost: convRounded.toFixed(2),
+          status: "POSTED",
+          voucher_id: insertedVoucher.id,
+        })
+        .returning();
+
+      return { order: insertedOrder, voucher: insertedVoucher };
+    });
 
     void recordDocumentFeedbackSample({
       docType: "MANUFACTURING_JOURNAL",

@@ -566,7 +566,7 @@ export function UniversalReportDrilldownModal({
               )}
 
               {activeTab === "months" ? (
-                <div className="border border-slate-200 rounded-xl overflow-hidden">
+                <div className="border border-slate-200 rounded-xl overflow-x-auto">
                   <table className="w-full text-xs">
                     <thead className="bg-slate-100 text-slate-700 border-b border-slate-200">
                       <tr>
@@ -623,7 +623,7 @@ export function UniversalReportDrilldownModal({
                   </table>
                 </div>
               ) : (
-                <div className="border border-slate-200 rounded-xl overflow-hidden">
+                <div className="border border-slate-200 rounded-xl overflow-x-auto">
                   <table className="w-full text-xs">
                     <thead className="bg-slate-100 text-slate-700 border-b border-slate-200">
                       <tr>

@@ -1766,6 +1766,7 @@ export function SalesInvoiceStudio({
   const [showTransportBox, setShowTransportBox] = useState(false);
   const [showDriveBox, setShowDriveBox] = useState(false);
   const [ewbVehicleNo, setEwbVehicleNo] = useState("");
+  const [ewbDriverMobile, setEwbDriverMobile] = useState("");
   const [ewbTransporterId, setEwbTransporterId] = useState("");
   const [ewbTransporterName, setEwbTransporterName] = useState("");
   const [ewbVehicleType, setEwbVehicleType] = useState<"R" | "O">("R");
@@ -4834,6 +4835,7 @@ export function SalesInvoiceStudio({
         setServiceFromDate("");
         setServiceToDate("");
         setEwbVehicleNo("");
+        setEwbDriverMobile("");
         setEwbTransporterId("");
         setEwbTransporterName("");
         setScannedEwayBillNo("");
@@ -5818,6 +5820,7 @@ export function SalesInvoiceStudio({
       transporterName: ewbTransporterName.trim() || undefined,
       transporterId: ewbTransporterId.trim().toUpperCase() || undefined,
       vehicleNo: ewbVehicleNo.replace(/\s+/g, "").toUpperCase(),
+      driverMobile: ewbDriverMobile.replace(/\D/g, "").slice(0, 10) || undefined,
       lrNo,
       fromPincode: normalizePincode(fromPincode) || undefined,
       toPincode: normalizePincode(toPincode) || undefined,
@@ -6378,7 +6381,11 @@ export function SalesInvoiceStudio({
         sgstRate: p.isInterState ? 0 : it.gstPct / 2,
         igstRate: p.isInterState ? it.gstPct : 0,
       })),
+      transporterId: p.transporterId,
+      transporterName: p.transporterName,
+      transDocNo: p.lrNo,
       vehicleNo: p.vehicleNo,
+      driverMobile: p.driverMobile,
       ewayQrPayload: savedInvoice?.eway_qr_payload,
     });
     onStatus(`Downloaded E-Way Bill PDF (${(format ?? "nic_portal") === "nic_portal" ? "NIC Part-A/B" : "Detailed 5-Section"})!`);
@@ -7017,6 +7024,7 @@ export function SalesInvoiceStudio({
           tenantId,
           ewayBillNo: scannedEwayBillNo.trim() || savedInvoice?.eway_bill_no || undefined,
           vehicleNo: cleanVehSave,
+          driverMobile: ewbDriverMobile.replace(/\D/g, "").slice(0, 10) || undefined,
           transporterName: ewbTransporterName.trim(),
           transporterId: ewbTransporterId.trim().toUpperCase(),
           ewayPartBUpdated: Boolean(cleanVehSave),
@@ -8910,6 +8918,7 @@ export function SalesInvoiceStudio({
                     setRows([makeEmptyItemRow()]);
                     setAdditionalLedgers([]);
                     setEwbVehicleNo("");
+                    setEwbDriverMobile("");
                     setEwbTransporterId("");
                     setEwbTransporterName("");
                     setScannedEwayBillNo("");
@@ -8969,6 +8978,7 @@ export function SalesInvoiceStudio({
             dispatchFromPincode={dispatchFromPincode || fromPincode}
             poRefNo={referenceNo}
             vehicleNo={ewbVehicleNo}
+            driverMobile={ewbDriverMobile}
             lrNo={lrNo}
             ewayBillNo={scannedEwayBillNo}
             seriesName={activeSeries.name}
@@ -17399,6 +17409,8 @@ export function SalesInvoiceStudio({
         onChangeVehicleType={setEwbVehicleType}
         lrNo={lrNo}
         onChangeLrNo={setLrNo}
+        driverMobile={ewbDriverMobile}
+        onChangeDriverMobile={setEwbDriverMobile}
         cargoWeightKg={cargoWeightKg}
         onChangeCargoWeightKg={setCargoWeightKg}
         cargoCbm={cargoCbm}

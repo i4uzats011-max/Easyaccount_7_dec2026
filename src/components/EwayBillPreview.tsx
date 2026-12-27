@@ -67,6 +67,7 @@ export function EwayBillPreview({ data }: { data: EwayBillPdfData }) {
           )}
         </div>
 
+        <div className="overflow-x-auto">
         <table className="w-full border-collapse border border-slate-400 text-[11px]">
           <tbody>
             {[
@@ -109,6 +110,7 @@ export function EwayBillPreview({ data }: { data: EwayBillPdfData }) {
             ))}
           </tbody>
         </table>
+        </div>
 
         <div className="font-bold mt-3 mb-1">Part - B</div>
         <div className="overflow-x-auto">
@@ -197,6 +199,7 @@ export function EwayBillPreview({ data }: { data: EwayBillPdfData }) {
 
       <div>
         <div className="font-bold mb-1">3. Goods Details</div>
+        <div className="overflow-x-auto">
         <table className="w-full border-collapse border border-slate-400 text-[10px]">
           <thead className="bg-slate-50">
             <tr>
@@ -221,6 +224,7 @@ export function EwayBillPreview({ data }: { data: EwayBillPdfData }) {
             ))}
           </tbody>
         </table>
+        </div>
         <div className="grid grid-cols-4 sm:grid-cols-8 border-x border-b border-slate-400 text-[9px] text-center font-mono">
           {[
             ["Taxable", fmt(data.taxableValue)],
@@ -245,11 +249,15 @@ export function EwayBillPreview({ data }: { data: EwayBillPdfData }) {
         <div className="flex flex-wrap justify-between gap-2 text-[10px]">
           <span>Transporter ID &amp; Name: <strong>{[data.transporterId, data.transporterName].filter(Boolean).join(" / ") || "-"}</strong></span>
           <span>Transporter Doc No &amp; Dt: <strong>{[data.transDocNo, data.transDocDate].filter(Boolean).join(" & ") || "&"}</strong></span>
+          {data.driverMobile && (
+            <span>Driver Mobile: <strong className="font-mono">{data.driverMobile}</strong></span>
+          )}
         </div>
       </div>
 
       <div>
         <div className="font-bold mb-1">5. Vehicle Details</div>
+        <div className="overflow-x-auto">
         <table className="w-full border-collapse border border-slate-400 text-[10px]">
           <thead className="bg-slate-50">
             <tr>
@@ -270,6 +278,7 @@ export function EwayBillPreview({ data }: { data: EwayBillPdfData }) {
             </tr>
           </tbody>
         </table>
+        </div>
       </div>
 
       <div className="flex justify-center pt-2">

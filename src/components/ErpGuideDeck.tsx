@@ -23,6 +23,8 @@ import {
   Volume2,
   VolumeX,
 } from "lucide-react";
+import { TutorialModulePreview } from "@/components/TutorialModulePreview";
+import tutorialManifest from "@/data/tutorial-manifest.json";
 
 interface DemoRow {
   label: string;
@@ -1475,7 +1477,13 @@ export function ErpGuideDeck({
             </span>
           </div>
         </div>
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
+          <span
+            className="rounded-full bg-emerald-500/15 border border-emerald-400/40 px-2.5 py-1 text-[10px] font-mono font-bold text-emerald-200"
+            title={`Auto-synced via npm run refresh:tutorials at ${tutorialManifest.generatedAt}`}
+          >
+            AUTO-SYNCED: {tutorialManifest.liveCodebaseStats.apiRoutes} APIs • {tutorialManifest.liveCodebaseStats.invoiceTemplates} Templates
+          </span>
           <span className="rounded-full bg-amber-500/20 border border-amber-300/40 px-2.5 py-1 text-[10px] font-mono font-bold text-amber-200">
             100% DUMMY DATA DEMO
           </span>
@@ -1694,8 +1702,8 @@ export function ErpGuideDeck({
                   ))}
                 </div>
 
-                {/* Split Frame: Bullet Rules (Left) + Live Dummy-Data Demo Table (Right) */}
-                <div className="grid grid-cols-1 xl:grid-cols-[1.05fr_1fr] gap-4 items-start">
+                {/* Split Frame: Bullet Rules (Left) + Distinct Module UI Mockup & Demo Table (Right) */}
+                <div className="grid grid-cols-1 xl:grid-cols-[1.02fr_1.08fr] gap-4 items-start">
                   <ul className="space-y-2 text-xs sm:text-sm text-white/95">
                     {slide.bullets.map((b, i) => (
                       <li
@@ -1710,7 +1718,13 @@ export function ErpGuideDeck({
                     ))}
                   </ul>
 
-                  <div className="rounded-xl border border-indigo-200/30 bg-slate-950/75 overflow-hidden shadow-lg">
+                  <div className="space-y-3">
+                    <TutorialModulePreview
+                      moduleId={deck.id}
+                      slideIdx={currentItem.localIdx}
+                      activeStepIdx={Math.floor((slidePct / 100) * 3)}
+                    />
+                    <div className="rounded-xl border border-indigo-200/30 bg-slate-950/75 overflow-hidden shadow-lg">
                     <div className="px-3 py-2 bg-black/50 border-b border-white/10 flex items-center justify-between text-[10px] font-bold uppercase tracking-wide">
                       <span className="text-emerald-300">{slide.demoTitle}</span>
                       <span className="text-amber-300 font-mono">SYNTHETIC DEMO</span>
@@ -1737,6 +1751,7 @@ export function ErpGuideDeck({
                         </tbody>
                       </table>
                     </div>
+                  </div>
                   </div>
                 </div>
 

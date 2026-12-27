@@ -71,6 +71,8 @@ export interface EwayBillPopupModalProps {
   onChangeVehicleType: (v: "R" | "O") => void;
   lrNo: string;
   onChangeLrNo: (v: string) => void;
+  driverMobile?: string;
+  onChangeDriverMobile?: (v: string) => void;
   cargoWeightKg: string;
   onChangeCargoWeightKg: (v: string) => void;
   cargoCbm: string;
@@ -147,6 +149,8 @@ export function EwayBillPopupModal(props: EwayBillPopupModalProps) {
   }
 
   const cleanVeh = props.vehicleNo.replace(/\s+/g, "").toUpperCase();
+  const cleanDriverMob = (props.driverMobile || "").replace(/\D/g, "").slice(0, 10);
+  const driverMobValid = !cleanDriverMob || /^[6-9]\d{9}$/.test(cleanDriverMob);
   const vehFormatValid = !cleanVeh || VEHICLE_RX.test(cleanVeh);
   const vehInfo = cleanVeh
     ? evaluateVehicleCapacityAndInsurance(
@@ -203,6 +207,7 @@ export function EwayBillPopupModal(props: EwayBillPopupModalProps) {
       transDocNo: props.lrNo.trim(),
       vehicleNo: cleanVeh,
       vehicleType: props.vehicleType,
+      driverMobile: cleanDriverMob || undefined,
       ewayBillNo: props.ewayBillNo.trim(),
     };
     void navigator.clipboard?.writeText(JSON.stringify(payload, null, 2));
@@ -610,6 +615,49 @@ export function EwayBillPopupModal(props: EwayBillPopupModalProps) {
                 />
               </div>
             </div>
+
+            {props.onChangeDriverMobile && (
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+                <div>
+                  <label className="block text-[10px] font-bold text-slate-700 mb-0.5">
+                    Driver Mobile No. (ड्राइवर मोबाइल नं.)
+                  </label>
+                  <div className="flex gap-1.5">
+                    <input
+                      type="tel"
+                      value={props.driverMobile || ""}
+                      maxLength={10}
+                      onChange={(e) =>
+                        props.onChangeDriverMobile?.(e.target.value.replace(/\D/g, "").slice(0, 10))
+                      }
+                      placeholder="10-digit mobile (e.g. 9876543210)"
+                      className={`flex-1 rounded-lg border px-2.5 py-1.5 font-mono text-xs font-bold ${
+                        driverMobValid ? "border-slate-300 bg-white" : "border-rose-400 bg-rose-50"
+                      }`}
+                    />
+                    {driverMobValid && cleanDriverMob.length === 10 && (
+                      <a
+                        href={`tel:${cleanDriverMob}`}
+                        className="inline-flex items-center rounded-lg border border-emerald-300 bg-emerald-50 px-2.5 py-1 text-[10px] font-bold text-emerald-800 hover:bg-emerald-100"
+                        title="Call Driver"
+                      >
+                        Call
+                      </a>
+                    )}
+                  </div>
+                  {!driverMobValid && (
+                    <div className="text-[10px] text-rose-600 font-semibold mt-0.5">
+                      Enter valid 10-digit Indian mobile number
+                    </div>
+                  )}
+                </div>
+                <div className="sm:col-span-2 flex items-end pb-1">
+                  <div className="text-[10.5px] text-slate-500">
+                    Saved securely with E-Way Bill Part-B, printed on E-Way / Invoice transport copy, and ready for instant driver contact during transit.
+                  </div>
+                </div>
+              </div>
+            )}
 
             <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
               <input

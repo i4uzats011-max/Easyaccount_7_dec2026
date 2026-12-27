@@ -38,7 +38,7 @@ export interface AdvanceTaxResult {
 }
 
 function calcNewRegimeIndividualTax(income: number): number {
-  // FY 2025-26 / 2026-27 New Regime Sec 115BAC slabs
+  // FY 2025-26 / 2026-27 New Regime Sec 115BAC slabs + Sec 87A Marginal Relief above ₹12L
   const inc = Math.max(0, income);
   if (inc <= 1_200_000) return 0; // Sec 87A rebate up to ₹12L
   let tax = 0;
@@ -58,7 +58,17 @@ function calcNewRegimeIndividualTax(income: number): number {
     rem -= slice;
     if (rem <= 0) break;
   }
+  // Sec 87A Marginal Relief: tax payable cannot exceed income above ₹12,00,000
+  const excessOverRebate = inc - 1_200_000;
+  if (tax > excessOverRebate) {
+    tax = excessOverRebate;
+  }
   return round2(tax);
+}
+
+/** Rule 119A of Income Tax Rules: round shortfall/base DOWN to nearest ₹100 before computing interest. */
+function roundDown100(n: number): number {
+  return Math.max(0, Math.floor((Number(n) || 0) / 100) * 100);
 }
 
 export function computeAdvanceTaxSchedule(input: {
@@ -120,10 +130,11 @@ export function computeAdvanceTaxSchedule(input: {
     prevReq = cumReq;
     const shortfall = round2(Math.max(0, cumReq - s.paidCum));
     const safeMin = round2((netPayable * s.safePct) / 100);
-    // Sec 234C relief for Q1 (12%) & Q2 (36%)
+    // Sec 234C relief for Q1 (12%) & Q2 (36%) + Rule 119A ₹100 rounding
+    const roundedShortfall = roundDown100(shortfall);
     const interest =
       applicable && s.paidCum < safeMin
-        ? round2(shortfall * 0.01 * s.months)
+        ? round2(roundedShortfall * 0.01 * s.months)
         : 0;
     total234c = round2(total234c + interest);
     return {
@@ -139,7 +150,7 @@ export function computeAdvanceTaxSchedule(input: {
   });
 
   const sec234bApplicable = applicable && p4 < netPayable * 0.9;
-  const sec234bShortfall = Math.max(0, netPayable - p4);
+  const sec234bShortfall = roundDown100(Math.max(0, netPayable - p4));
   const sec234bEst = sec234bApplicable ? round2(sec234bShortfall * 0.01 * 3) : 0; // Apr–Jun est. 3 mo
 
   return {

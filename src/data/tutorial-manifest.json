@@ -1,0 +1,78 @@
+{
+  "schemaVersion": "2.0",
+  "generatedAt": "2026-12-27T13:06:06.353Z",
+  "dataMode": "SYNTHETIC_DUMMY_DATA_ONLY",
+  "liveCodebaseStats": {
+    "apiRoutes": 70,
+    "uiComponents": 55,
+    "invoiceTemplates": 56,
+    "appPages": 9,
+    "securityGuardEnabled": true,
+    "robotsTxtEnabled": true
+  },
+  "changedModules": [
+    "vouchers"
+  ],
+  "modules": {
+    "overview": {
+      "hash": "6f1347c176a3",
+      "trackedFiles": 4,
+      "changedSinceLastSync": false,
+      "lastSyncedAt": "2026-12-27"
+    },
+    "masters": {
+      "hash": "d6dde2a161f9",
+      "trackedFiles": 4,
+      "changedSinceLastSync": false,
+      "lastSyncedAt": "2026-12-27"
+    },
+    "vouchers": {
+      "hash": "d2dfc1493534",
+      "trackedFiles": 7,
+      "changedSinceLastSync": true,
+      "lastSyncedAt": "2026-12-27"
+    },
+    "reports": {
+      "hash": "da85f959004f",
+      "trackedFiles": 4,
+      "changedSinceLastSync": false,
+      "lastSyncedAt": "2026-12-27"
+    },
+    "inventory": {
+      "hash": "4ff6caecd0f0",
+      "trackedFiles": 3,
+      "changedSinceLastSync": false,
+      "lastSyncedAt": "2026-12-27"
+    },
+    "finalization": {
+      "hash": "e5b03daf88a6",
+      "trackedFiles": 3,
+      "changedSinceLastSync": false,
+      "lastSyncedAt": "2026-12-27"
+    },
+    "gst": {
+      "hash": "40659b7d9820",
+      "trackedFiles": 5,
+      "changedSinceLastSync": false,
+      "lastSyncedAt": "2026-12-27"
+    },
+    "incometax_tds": {
+      "hash": "6b56a5437704",
+      "trackedFiles": 4,
+      "changedSinceLastSync": false,
+      "lastSyncedAt": "2026-12-27"
+    },
+    "epfo_esic_mca": {
+      "hash": "7b446d46f9cf",
+      "trackedFiles": 3,
+      "changedSinceLastSync": false,
+      "lastSyncedAt": "2026-12-27"
+    },
+    "recon_ai": {
+      "hash": "489c699545b5",
+      "trackedFiles": 5,
+      "changedSinceLastSync": false,
+      "lastSyncedAt": "2026-12-27"
+    }
+  }
+}

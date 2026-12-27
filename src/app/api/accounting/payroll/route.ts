@@ -434,149 +434,173 @@ export async function POST(request: Request) {
         });
       });
 
-      const totalGross = computedLines.reduce((s, r) => s + r.grossEarned, 0);
-      const totalEpfEe = computedLines.reduce((s, r) => s + r.epfEmployee, 0);
-      const totalEpfEr = computedLines.reduce((s, r) => s + r.epfEmployerTotal, 0);
-      const totalEpfAdmin = computedLines.reduce((s, r) => s + r.epfAdminCharges, 0);
-      const totalEsiEe = computedLines.reduce((s, r) => s + r.esiEmployee, 0);
-      const totalEsiEr = computedLines.reduce((s, r) => s + r.esiEmployer, 0);
-      const totalPtTds = computedLines.reduce((s, r) => s + r.professionalTax + r.tdsDeducted, 0);
-      const totalNet = computedLines.reduce((s, r) => s + r.netPay, 0);
-      const totalEmployerExpense = totalGross + totalEpfEr + totalEpfAdmin + totalEsiEr;
-      const totalStatutoryPayable = totalEpfEe + totalEpfEr + totalEpfAdmin + totalEsiEe + totalEsiEr + totalPtTds;
+      const totalGross = Number(computedLines.reduce((s, r) => s + r.grossEarned, 0).toFixed(2));
+      const totalEpfEe = Number(computedLines.reduce((s, r) => s + r.epfEmployee, 0).toFixed(2));
+      const totalEpfEr = Number(computedLines.reduce((s, r) => s + r.epfEmployerTotal, 0).toFixed(2));
+      const totalEpfAdmin = Number(computedLines.reduce((s, r) => s + r.epfAdminCharges, 0).toFixed(2));
+      const totalEsiEe = Number(computedLines.reduce((s, r) => s + r.esiEmployee, 0).toFixed(2));
+      const totalEsiEr = Number(computedLines.reduce((s, r) => s + r.esiEmployer, 0).toFixed(2));
+      const totalPtTds = Number(computedLines.reduce((s, r) => s + r.professionalTax + r.tdsDeducted, 0).toFixed(2));
+      let totalNet = Number(computedLines.reduce((s, r) => s + r.netPay, 0).toFixed(2));
+      const totalEmployerExpense = Number((totalGross + totalEpfEr + totalEpfAdmin + totalEsiEr).toFixed(2));
+      const totalStatutoryPayable = Number(
+        (totalEpfEe + totalEpfEr + totalEpfAdmin + totalEsiEe + totalEsiEr + totalPtTds).toFixed(2)
+      );
+      // Strictly guarantee Debit === Credit to the exact paisa (absorb tiny per-employee rounding drift <= ₹1.00)
+      const roundDrift = Number((totalEmployerExpense - (totalNet + totalStatutoryPayable)).toFixed(2));
+      if (Math.abs(roundDrift) > 0 && Math.abs(roundDrift) <= 1.0) {
+        totalNet = Number((totalNet + roundDrift).toFixed(2));
+      } else if (Math.abs(roundDrift) > 1.0) {
+        return NextResponse.json(
+          {
+            error: `Payroll double-entry imbalance detected: Dr (${totalEmployerExpense}) != Cr (${Number(
+              (totalNet + totalStatutoryPayable).toFixed(2)
+            )}). Review employee statutory overrides.`,
+          },
+          { status: 400 }
+        );
+      }
 
       let postedVoucherId: string | null = null;
       let postedVoucherNo: string | null = null;
 
+      let coaForPost: Array<typeof chartOfAccounts.$inferSelect> = [];
       if (d.postVoucher && totalEmployerExpense > 0) {
         await ensureFeatureLedgers(d.tenantId, d.entityId, { ...flags, payroll: true });
-        const coa = await db
+        coaForPost = await db
           .select()
           .from(chartOfAccounts)
           .where(and(eq(chartOfAccounts.tenant_id, d.tenantId), eq(chartOfAccounts.entity_id, d.entityId)));
-
-        const expenseAcc =
-          coa.find((a) => a.gl_code === "520100") ||
-          coa.find((a) => a.account_group === "EXPENSE");
-        const salaryPayAcc =
-          coa.find((a) => a.gl_code === "220100") ||
-          coa.find((a) => a.name.toLowerCase().includes("salary") && a.account_group === "LIABILITY") ||
-          coa.find((a) => a.account_group === "LIABILITY");
-        const statPayAcc =
-          coa.find((a) => a.gl_code === "220200") ||
-          coa.find((a) => a.name.toLowerCase().includes("epf")) ||
-          salaryPayAcc;
-
-        if (expenseAcc && salaryPayAcc && statPayAcc) {
-          const postDate = d.postingDate || `${d.monthKey}-${String(monthDays).padStart(2, "0")}`;
-          const voucherNumber = `PAY-${d.monthKey.replace("-", "")}-${String(Math.floor(100 + Math.random() * 900))}`;
-
-          const [vInserted] = await db
-            .insert(vouchers)
-            .values({
-              tenant_id: d.tenantId,
-              entity_id: d.entityId,
-              voucher_number: voucherNumber,
-              voucher_type: "PAYROLL",
-              posting_date: postDate,
-              effective_date: postDate,
-              narration: `Monthly Payroll & Statutory EPF/ESI Provision for ${monthLabel} (${computedLines.length} employees)`,
-              party_name: `Payroll Staff (${monthLabel})`,
-              taxable_amount: totalEmployerExpense.toFixed(2),
-              gst_amount: "0",
-              tds_amount: computedLines.reduce((s, r) => s + r.tdsDeducted, 0).toFixed(2),
-              total_amount: totalEmployerExpense.toFixed(2),
-              status: "POSTED",
-              created_by: user.id,
-            })
-            .returning();
-
-          postedVoucherId = vInserted.id;
-          postedVoucherNo = vInserted.voucher_number;
-
-          await db.insert(journalLines).values([
-            {
-              voucher_id: vInserted.id,
-              tenant_id: d.tenantId,
-              entity_id: d.entityId,
-              account_id: expenseAcc.id,
-              line_no: 1,
-              debit: totalEmployerExpense.toFixed(2),
-              credit: "0",
-              item_description: `Salary + Employer EPF/ESIC (${monthLabel})`,
-              description: `Salary Expense + Employer EPF (Rs.${totalEpfEr + totalEpfAdmin}) + ESI (Rs.${totalEsiEr})`,
-            },
-            {
-              voucher_id: vInserted.id,
-              tenant_id: d.tenantId,
-              entity_id: d.entityId,
-              account_id: salaryPayAcc.id,
-              line_no: 2,
-              debit: "0",
-              credit: totalNet.toFixed(2),
-              item_description: `Net Salary Payable (${monthLabel})`,
-              description: `Net Take-Home Payable for ${computedLines.length} staff`,
-            },
-            {
-              voucher_id: vInserted.id,
-              tenant_id: d.tenantId,
-              entity_id: d.entityId,
-              account_id: statPayAcc.id,
-              line_no: 3,
-              debit: "0",
-              credit: totalStatutoryPayable.toFixed(2),
-              item_description: `EPF + ESIC + PT + TDS Statutory Payable (${monthLabel})`,
-              description: `EPF EE/ER Rs.${totalEpfEe + totalEpfEr + totalEpfAdmin} | ESIC EE/ER Rs.${totalEsiEe + totalEsiEr} | PT/TDS Rs.${totalPtTds}`,
-            },
-          ]);
-        }
       }
 
-      // Remove prior run rows for same entity & monthKey so re-runs stay idempotent & clean
-      await db
-        .delete(payrollRuns)
-        .where(
-          and(
-            eq(payrollRuns.tenant_id, d.tenantId),
-            eq(payrollRuns.entity_id, d.entityId),
-            eq(payrollRuns.month_key, d.monthKey)
-          )
-        );
+      const insertedRuns = await db.transaction(async (tx) => {
+        if (d.postVoucher && totalEmployerExpense > 0 && coaForPost.length > 0) {
+          const expenseAcc =
+            coaForPost.find((a) => a.gl_code === "520100") ||
+            coaForPost.find((a) => a.account_group === "EXPENSE");
+          const salaryPayAcc =
+            coaForPost.find((a) => a.gl_code === "220100") ||
+            coaForPost.find((a) => a.name.toLowerCase().includes("salary") && a.account_group === "LIABILITY") ||
+            coaForPost.find((a) => a.account_group === "LIABILITY");
+          const statPayAcc =
+            coaForPost.find((a) => a.gl_code === "220200") ||
+            coaForPost.find((a) => a.name.toLowerCase().includes("epf")) ||
+            salaryPayAcc;
 
-      const insertedRuns = await db
-        .insert(payrollRuns)
-        .values(
-          computedLines.map((line) => ({
-            tenant_id: d.tenantId,
-            entity_id: d.entityId,
-            employee_id: line.employeeId,
-            month_label: monthLabel,
-            month_key: d.monthKey,
-            employee_name: line.employeeName,
-            uan_number: line.uanNumber,
-            esic_ip_number: line.esicIpNumber,
-            working_days: String(line.workingDays),
-            paid_days: String(line.paidDays),
-            ncp_days: String(line.ncpDays),
-            basic_earned: line.basicEarned.toFixed(2),
-            hra_earned: line.hraEarned.toFixed(2),
-            other_earned: line.otherEarned.toFixed(2),
-            overtime_pay: line.overtimePay.toFixed(2),
-            gross_salary: line.grossEarned.toFixed(2),
-            epf_employee: line.epfEmployee.toFixed(2),
-            epf_employer: line.epfEmployerTotal.toFixed(2),
-            eps_employer: line.epsEmployer.toFixed(2),
-            epf_admin_charges: line.epfAdminCharges.toFixed(2),
-            esi_employee: line.esiEmployee.toFixed(2),
-            esi_employer: line.esiEmployer.toFixed(2),
-            professional_tax: line.professionalTax.toFixed(2),
-            tds_deducted: line.tdsDeducted.toFixed(2),
-            net_pay: line.netPay.toFixed(2),
-            challan_status: "ECR_READY",
-            voucher_id: postedVoucherId,
-          }))
-        )
-        .returning();
+          if (expenseAcc && salaryPayAcc && statPayAcc) {
+            const postDate = d.postingDate || `${d.monthKey}-${String(monthDays).padStart(2, "0")}`;
+            const suffix = Date.now().toString(36).slice(-4).toUpperCase();
+            const voucherNumber = `PAY-${d.monthKey.replace("-", "")}-${suffix}`;
+
+            const [vInserted] = await tx
+              .insert(vouchers)
+              .values({
+                tenant_id: d.tenantId,
+                entity_id: d.entityId,
+                voucher_number: voucherNumber,
+                voucher_type: "PAYROLL",
+                posting_date: postDate,
+                effective_date: postDate,
+                narration: `Monthly Payroll & Statutory EPF/ESI Provision for ${monthLabel} (${computedLines.length} employees)${
+                  roundDrift !== 0 ? ` [Round-off: ${roundDrift > 0 ? "+" : ""}${roundDrift.toFixed(2)}]` : ""
+                }`,
+                party_name: `Payroll Staff (${monthLabel})`,
+                taxable_amount: totalEmployerExpense.toFixed(2),
+                gst_amount: "0",
+                tds_amount: computedLines.reduce((s, r) => s + r.tdsDeducted, 0).toFixed(2),
+                total_amount: totalEmployerExpense.toFixed(2),
+                status: "POSTED",
+                created_by: user.id,
+              })
+              .returning();
+
+            postedVoucherId = vInserted.id;
+            postedVoucherNo = vInserted.voucher_number;
+
+            await tx.insert(journalLines).values([
+              {
+                voucher_id: vInserted.id,
+                tenant_id: d.tenantId,
+                entity_id: d.entityId,
+                account_id: expenseAcc.id,
+                line_no: 1,
+                debit: totalEmployerExpense.toFixed(2),
+                credit: "0.00",
+                item_description: `Salary + Employer EPF/ESIC (${monthLabel})`,
+                description: `Salary Expense + Employer EPF (Rs.${totalEpfEr + totalEpfAdmin}) + ESI (Rs.${totalEsiEr})`,
+              },
+              {
+                voucher_id: vInserted.id,
+                tenant_id: d.tenantId,
+                entity_id: d.entityId,
+                account_id: salaryPayAcc.id,
+                line_no: 2,
+                debit: "0.00",
+                credit: totalNet.toFixed(2),
+                item_description: `Net Salary Payable (${monthLabel})`,
+                description: `Net Take-Home Payable for ${computedLines.length} staff`,
+              },
+              {
+                voucher_id: vInserted.id,
+                tenant_id: d.tenantId,
+                entity_id: d.entityId,
+                account_id: statPayAcc.id,
+                line_no: 3,
+                debit: "0.00",
+                credit: totalStatutoryPayable.toFixed(2),
+                item_description: `EPF + ESIC + PT + TDS Statutory Payable (${monthLabel})`,
+                description: `EPF EE/ER Rs.${totalEpfEe + totalEpfEr + totalEpfAdmin} | ESIC EE/ER Rs.${totalEsiEe + totalEsiEr} | PT/TDS Rs.${totalPtTds}`,
+              },
+            ]);
+          }
+        }
+
+        // Remove prior run rows for same entity & monthKey so re-runs stay idempotent & atomic
+        await tx
+          .delete(payrollRuns)
+          .where(
+            and(
+              eq(payrollRuns.tenant_id, d.tenantId),
+              eq(payrollRuns.entity_id, d.entityId),
+              eq(payrollRuns.month_key, d.monthKey)
+            )
+          );
+
+        return tx
+          .insert(payrollRuns)
+          .values(
+            computedLines.map((line) => ({
+              tenant_id: d.tenantId,
+              entity_id: d.entityId,
+              employee_id: line.employeeId,
+              month_label: monthLabel,
+              month_key: d.monthKey,
+              employee_name: line.employeeName,
+              uan_number: line.uanNumber,
+              esic_ip_number: line.esicIpNumber,
+              working_days: String(line.workingDays),
+              paid_days: String(line.paidDays),
+              ncp_days: String(line.ncpDays),
+              basic_earned: line.basicEarned.toFixed(2),
+              hra_earned: line.hraEarned.toFixed(2),
+              other_earned: line.otherEarned.toFixed(2),
+              overtime_pay: line.overtimePay.toFixed(2),
+              gross_salary: line.grossEarned.toFixed(2),
+              epf_employee: line.epfEmployee.toFixed(2),
+              epf_employer: line.epfEmployerTotal.toFixed(2),
+              eps_employer: line.epsEmployer.toFixed(2),
+              epf_admin_charges: line.epfAdminCharges.toFixed(2),
+              esi_employee: line.esiEmployee.toFixed(2),
+              esi_employer: line.esiEmployer.toFixed(2),
+              professional_tax: line.professionalTax.toFixed(2),
+              tds_deducted: line.tdsDeducted.toFixed(2),
+              net_pay: line.netPay.toFixed(2),
+              challan_status: "ECR_READY",
+              voucher_id: postedVoucherId,
+            }))
+          )
+          .returning();
+      });
 
       const empMap = new Map(activeEmps.map((e) => [e.id, e]));
       return NextResponse.json({

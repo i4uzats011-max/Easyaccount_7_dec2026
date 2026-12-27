@@ -64,6 +64,7 @@ export interface MyBillBookInvoiceCanvasProps {
   dispatchFromPincode?: string;
   poRefNo?: string;
   vehicleNo?: string;
+  driverMobile?: string;
   lrNo?: string;
   ewayBillNo?: string;
   seriesName?: string;
@@ -117,6 +118,7 @@ export function MyBillBookInvoiceCanvas({
   dispatchFromPincode,
   poRefNo,
   vehicleNo,
+  driverMobile,
   lrNo,
   ewayBillNo,
   seriesName,
@@ -201,6 +203,17 @@ export function MyBillBookInvoiceCanvas({
           </span>
         </div>
         <div className="flex flex-wrap items-center gap-1.5">
+          {onOpenEwayBill && (
+            <button
+              type="button"
+              onClick={onOpenEwayBill}
+              className="inline-flex items-center gap-1 rounded-md border border-amber-400 bg-amber-50 px-2.5 py-1 text-[10px] font-bold text-amber-950 hover:bg-amber-100"
+              title="Open E-Way Bill Part-A & Part-B (Dispatch From, Ship To, Vehicle No., Driver Mobile)"
+            >
+              <Truck className="h-3 w-3" />
+              {ewayBillNo ? `E-Way: ${ewayBillNo}` : "E-Way Bill (Part-A/B)"}
+            </button>
+          )}
           {onEditPackingList && (
             <button
               type="button"
@@ -395,10 +408,13 @@ export function MyBillBookInvoiceCanvas({
                   </div>
                 </div>
                 <div>
-                  <div className="text-[9.5px] font-bold uppercase text-slate-500">LR / E-Way</div>
+                  <div className="text-[9.5px] font-bold uppercase text-slate-500">LR / E-Way / Driver</div>
                   <div className="font-mono text-slate-700 truncate">
-                    {ewayBillNo || lrNo || "Optional"}
+                    {ewayBillNo || lrNo || (driverMobile ? `Mob: ${driverMobile}` : "Optional")}
                   </div>
+                  {driverMobile && (ewayBillNo || lrNo) && (
+                    <div className="font-mono text-[9.5px] text-emerald-700">Driver: {driverMobile}</div>
+                  )}
                 </div>
                 {isGstActive && (
                   <>

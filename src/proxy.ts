@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { auth } from "@/lib/auth/server";
+import { applySecurityHeaders, inspectSecurityGuard } from "@/lib/security-guard";
 
 const HTTP_COOKIE_PREFIX = "http-neon-auth.";
 const SECURE_COOKIE_PREFIX = "__Secure-neon-auth.";
@@ -9,6 +10,8 @@ const baseMiddleware = auth.middleware({
   publicRoutes: [
     "/",
     "/guide",
+    "/robots.txt",
+    "/sitemap.xml",
     "/api/ml/academy-qa",
     "/api/health",
     "/developer",
@@ -27,8 +30,16 @@ const baseMiddleware = auth.middleware({
 
 export default async function proxy(req: NextRequest) {
   const pathname = req.nextUrl.pathname;
+
+  // Run defensive anti-bot, anti-scraping, scanner, CSRF & rate-limit guard first
+  const blocked = inspectSecurityGuard(req);
+  if (blocked) return blocked;
+
+  if (pathname === "/robots.txt" || pathname === "/sitemap.xml") {
+    return applySecurityHeaders(NextResponse.next(), pathname);
+  }
   if (pathname.startsWith("/i/") || pathname.startsWith("/api/public/invoice/")) {
-    return NextResponse.next();
+    return applySecurityHeaders(NextResponse.next(), pathname);
   }
   const proto = req.headers.get("x-forwarded-proto") || req.nextUrl.protocol.replace(":", "");
   const host = (req.headers.get("host") || req.nextUrl.hostname || "").split(":")[0];
@@ -36,7 +47,15 @@ export default async function proxy(req: NextRequest) {
 
   const rawCookie = req.headers.get("cookie") || "";
   if (!isPlainHttp || !rawCookie.includes(HTTP_COOKIE_PREFIX)) {
-    return baseMiddleware(req);
+    const res = await baseMiddleware(req);
+    // For API endpoints, return clean JSON 401 instead of HTML login redirect (better REST & anti-bot behavior)
+    if (pathname.startsWith("/api/") && res.status >= 300 && res.status < 400) {
+      return applySecurityHeaders(
+        NextResponse.json({ error: "Unauthorized" }, { status: 401 }),
+        pathname
+      );
+    }
+    return applySecurityHeaders(res, pathname);
   }
 
   const extra: string[] = [];
@@ -52,7 +71,14 @@ export default async function proxy(req: NextRequest) {
   }
 
   if (extra.length === 0) {
-    return baseMiddleware(req);
+    const res = await baseMiddleware(req);
+    if (pathname.startsWith("/api/") && res.status >= 300 && res.status < 400) {
+      return applySecurityHeaders(
+        NextResponse.json({ error: "Unauthorized" }, { status: 401 }),
+        pathname
+      );
+    }
+    return applySecurityHeaders(res, pathname);
   }
 
   const patchedHeaders = new Headers(req.headers);
@@ -61,7 +87,13 @@ export default async function proxy(req: NextRequest) {
 
   const mwRes = await baseMiddleware(patchedReq);
   if (mwRes.status >= 300 && mwRes.status < 400) {
-    return mwRes;
+    if (pathname.startsWith("/api/")) {
+      return applySecurityHeaders(
+        NextResponse.json({ error: "Unauthorized" }, { status: 401 }),
+        pathname
+      );
+    }
+    return applySecurityHeaders(mwRes, pathname);
   }
 
   // Forward patched cookie header down to Server Components & Route Handlers
@@ -78,7 +110,7 @@ export default async function proxy(req: NextRequest) {
       nextRes.headers.append("set-cookie", sc);
     }
   }
-  return nextRes;
+  return applySecurityHeaders(nextRes, pathname);
 }
 
 export const config = {

@@ -568,14 +568,30 @@ export function InvoiceLivePreview({ data }: { data: PdfInvoiceData }) {
                 <div className="text-[9px] font-mono text-slate-700">GSTIN: {data.partyGstin || "Unregistered"}</div>
               )}
               <div className="text-[9px] text-slate-600">Place of Supply: {data.placeOfSupply}</div>
+              {(data.partyPhone || data.partyEmail) && (
+                <div className="text-[9px] font-mono text-slate-700">
+                  {[data.partyPhone ? `Ph: ${data.partyPhone}` : "", data.partyEmail || ""].filter(Boolean).join(" • ")}
+                </div>
+              )}
+              {data.isGstActive && (
+                <div className="text-[8.5px] font-mono text-slate-600">
+                  Reverse Charge: {data.isRcm ? "YES" : "NO"}
+                </div>
+              )}
             </div>
             <div className="space-y-0.5 px-2">
               <div className="text-[9px] font-bold uppercase" style={{ color: accentCss }}>Ship To</div>
               <div className="font-bold text-slate-900">{data.shipToName || data.partyName}</div>
               <div className="text-[9px] text-slate-600">{data.shipToAddress || data.partyAddress || "Same as Billing Address"}</div>
-              {(data.vehicleNo || data.ewayBillNo) && (
+              {(data.vehicleNo || data.ewayBillNo || data.driverMobile) && (
                 <div className="text-[9px] font-mono text-slate-700">
-                  {data.ewayBillNo ? `EWB: ${data.ewayBillNo}` : ""}{data.ewayBillNo && data.vehicleNo ? " • " : ""}{data.vehicleNo ? `Veh: ${data.vehicleNo}` : ""}
+                  {[
+                    data.ewayBillNo ? `EWB: ${data.ewayBillNo}` : "",
+                    data.vehicleNo ? `Veh: ${data.vehicleNo}` : "",
+                    data.driverMobile ? `Driver: ${data.driverMobile}` : "",
+                  ]
+                    .filter(Boolean)
+                    .join(" • ")}
                 </div>
               )}
               {data.irnNo && (
@@ -604,6 +620,7 @@ export function InvoiceLivePreview({ data }: { data: PdfInvoiceData }) {
           </div>
 
           {/* Items Table */}
+          <div className="overflow-x-auto">
           <table className={`w-full text-left border-collapse ${tpl.layoutStyle === "billbook_grid" ? "border border-slate-700" : ""}`}>
             <thead
               style={{
@@ -653,6 +670,7 @@ export function InvoiceLivePreview({ data }: { data: PdfInvoiceData }) {
               </tr>
             </tfoot>
           </table>
+          </div>
 
           {/* HSN Summary */}
           {data.isGstActive && data.showHsnSummary !== false && data.items.length > 0 && (

@@ -25,6 +25,7 @@ export function computeComprehensiveRatioAnalysis(input: {
   revenue: number;
   directExpenses: number;
   indirectExpenses: number;
+  indirectIncludesInterest?: boolean;
   interestExpense: number;
   depreciation: number;
   fixedCosts?: number;
@@ -55,9 +56,14 @@ export function computeComprehensiveRatioAnalysis(input: {
   const avgStk = openStk > 0 ? (openStk + closeStk) / 2 : closeStk;
   const cogs = Math.max(0, input.directExpenses + openStk - closeStk);
   const grossProfit = Number((input.revenue - cogs).toFixed(2));
-  const ebit = Number((grossProfit - input.indirectExpenses).toFixed(2));
-  const ebitda = Number((ebit + input.depreciation + input.interestExpense).toFixed(2));
-  const netProfit = Number((ebit - input.interestExpense).toFixed(2));
+  const indIncludesInt = input.indirectIncludesInterest ?? true;
+  const netProfit = indIncludesInt
+    ? Number((grossProfit - input.indirectExpenses).toFixed(2))
+    : Number((grossProfit - input.indirectExpenses - input.interestExpense).toFixed(2));
+  const ebit = indIncludesInt
+    ? Number((netProfit + input.interestExpense).toFixed(2))
+    : Number((grossProfit - input.indirectExpenses).toFixed(2));
+  const ebitda = Number((ebit + input.depreciation).toFixed(2));
   const debtService = Math.max(0, input.interestExpense + (input.annualPrincipalRepayment ?? 0));
   const quickAssets = Math.max(0, input.currentAssets - closeStk);
   const fcf = Number((input.operatingCashFlow - Math.max(0, input.capex ?? 0)).toFixed(2));

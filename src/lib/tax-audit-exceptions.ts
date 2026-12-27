@@ -134,13 +134,13 @@ function inferTdsRule(v: Voucher): { section: string; ita2025: string; ratePct: 
       reason: `${is2025Act ? "ITA 2025 Sec 393(1) / 194H" : "Sec 194H"}: Commission/Brokerage >= ₹20,000 without TDS (${hRate}%)`,
     };
   }
-  if (/\b(contractor|freight|cha\b|clearing|forwarding|transportation|transport|job work|labour|catering|subcontract)\b/.test(text) && amt >= 30000) {
+  if (/\b(contractor|freight|cha\b|clearing|forwarding|transportation|transport|job work|labour|catering|subcontract)\b/.test(text) && amt > 30000) {
     return {
       section: "Sec 194C",
       ita2025: "Sec 393(1) Sl. 6(i)",
       ratePct: 2,
       threshold: 30000,
-      reason: `${is2025Act ? "ITA 2025 Sec 393(1) / 194C" : "Sec 194C"}: Contractual/GTA/CHA freight >= ₹30,000 without TDS (1%/2%)`,
+      reason: `${is2025Act ? "ITA 2025 Sec 393(1) / 194C" : "Sec 194C"}: Contractual/GTA/CHA freight > ₹30,000 single bill without TDS (1%/2%)`,
     };
   }
   if (v.voucher_type === "PURCHASE" && amt >= 5000000 && !v.is_import) {
@@ -364,7 +364,11 @@ export function evaluateStatutoryTaxAnd180DayExceptions(input: {
     const pName = v.party_name || "Counterparty";
 
     // ---------------- 1. INCOME TAX LAW EXCEPTIONS ----------------
-    if (isCash && (v.voucher_type === "PURCHASE" || v.voucher_type === "EXPENSE" || v.voucher_type === "PAYMENT") && totalAmt > 10000) {
+    const isGoodsCarriageFreight = /\b(gta|goods\s*carriage|transport|freight|lorry|truck\s*hire|bilty)\b/i.test(
+      `${v.narration || ""} ${v.party_name || ""}`
+    );
+    const cashLimit40a3 = isGoodsCarriageFreight ? 35000 : 10000;
+    if (isCash && (v.voucher_type === "PURCHASE" || v.voucher_type === "EXPENSE" || v.voucher_type === "PAYMENT") && totalAmt > cashLimit40a3) {
       const is2025Act = String(v.posting_date || "") >= "2026-04-01";
       incomeTaxAll.push({
         id: `it-40a3-${v.id}`,
@@ -376,7 +380,7 @@ export function evaluateStatutoryTaxAnd180DayExceptions(input: {
         partyName: pName,
         amount: totalAmt,
         taxOrRiskAmount: totalAmt,
-        reason: `Cash expenditure ₹${totalAmt.toLocaleString("en-IN")} exceeds ₹10,000/day statutory ceiling.`,
+        reason: `Cash expenditure ₹${totalAmt.toLocaleString("en-IN")} exceeds ₹${cashLimit40a3.toLocaleString("en-IN")}/day statutory ceiling${isGoodsCarriageFreight ? " (goods carriage limit)" : ""}.`,
         remediation: "100% expenditure disallowance in Tax Audit Form 3CD Clause 21(d). Switch payment to NEFT/RTGS/UPI.",
       });
     }

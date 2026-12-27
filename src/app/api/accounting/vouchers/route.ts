@@ -1794,6 +1794,7 @@ export async function PATCH(request: Request) {
     ewayPartBUpdated?: boolean;
     ewayQrPayload?: string;
     vehicleNo?: string;
+    driverMobile?: string;
     transporterName?: string;
     transporterId?: string;
     fromPincode?: string;
@@ -1872,6 +1873,20 @@ export async function PATCH(request: Request) {
   if (typeof body.ewayPartBUpdated === "boolean") updates.eway_part_b_updated = body.ewayPartBUpdated;
   if (typeof body.ewayQrPayload === "string") updates.eway_qr_payload = body.ewayQrPayload.trim().slice(0, 4000);
   if (typeof body.vehicleNo === "string") updates.vehicle_no = body.vehicleNo.trim().toUpperCase();
+  if (typeof body.driverMobile === "string") {
+    const cleanMob = body.driverMobile.replace(/\D/g, "").slice(0, 10);
+    const [curV] = await db
+      .select({ narration: vouchers.narration })
+      .from(vouchers)
+      .where(and(eq(vouchers.id, body.voucherId), eq(vouchers.tenant_id, body.tenantId)))
+      .limit(1);
+    const stripped = String(curV?.narration || "").replace(/\s*\[DriverMob:\s*\d{0,12}\]/gi, "").trim();
+    if (cleanMob) {
+      updates.narration = stripped ? `${stripped} [DriverMob: ${cleanMob}]` : `[DriverMob: ${cleanMob}]`;
+    } else if (curV?.narration && stripped !== curV.narration) {
+      updates.narration = stripped;
+    }
+  }
   if (typeof body.transporterName === "string") updates.transporter_name = body.transporterName.trim();
   if (typeof body.transporterId === "string") updates.transporter_id = body.transporterId.trim().toUpperCase();
   if (typeof body.fromPincode === "string") {

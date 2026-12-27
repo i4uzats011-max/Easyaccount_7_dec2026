@@ -61,6 +61,18 @@ export function runGstComplianceMonitor(input: {
     });
   }
 
+  // 1b. Rule 46 / Notification 78/2020 HSN 6-digit mandate (> ₹5 Cr AATO)
+  if (annualTurnover > 50_000_000) {
+    alerts.push({
+      id: "rule46-hsn6",
+      severity: "INFO",
+      rule: "Rule 46 HSN (6-Digit)",
+      title: "Turnover > ₹5 Cr — 6-digit HSN/SAC mandatory on all B2B & B2C invoices",
+      detail: "Verify all item masters and GSTR-1 Table 12 HSN summary carry valid 6-digit HSN codes (8-digit for exports/imports).",
+      exposureInr: 0,
+    });
+  }
+
   // 2. Rule 86B check (> ₹50L taxable sales in any single month)
   const salesByMonth = new Map<string, number>();
   for (const v of active) {
@@ -117,9 +129,10 @@ export function runGstComplianceMonitor(input: {
     }
   }
 
-  // 5. Upcoming Statutory Filing Calendar (relative to today)
+  // 5. Upcoming Statutory Filing Calendar (exact days in current month, no hardcoded 30-day drift)
   const today = input.todayIso ? new Date(`${input.todayIso.slice(0, 10)}T00:00:00Z`) : new Date();
   const day = today.getUTCDate();
+  const daysInCurMonth = new Date(Date.UTC(today.getUTCFullYear(), today.getUTCMonth() + 1, 0)).getUTCDate();
   const calendar = [
     { form: "GSTR-7 / GSTR-8", dueDay: 10, note: "TDS / TCS monthly deposit" },
     { form: "GSTR-1", dueDay: 11, note: "Outward supplies (Monthly)" },
@@ -128,7 +141,7 @@ export function runGstComplianceMonitor(input: {
     { form: "GSTR-3B", dueDay: 20, note: "Summary return & cash tax payment" },
   ].map((c) => ({
     ...c,
-    daysLeft: c.dueDay >= day ? c.dueDay - day : c.dueDay + (30 - day),
+    daysLeft: c.dueDay >= day ? c.dueDay - day : c.dueDay + (daysInCurMonth - day),
   }));
 
   return {

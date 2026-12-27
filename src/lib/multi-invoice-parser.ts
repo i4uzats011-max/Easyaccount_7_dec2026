@@ -152,17 +152,17 @@ function isPlausibleInvoiceNo(candidate: string): boolean {
 
 function quickExtractInvoiceNo(text: string): string {
   const patterns: RegExp[] = [
-    // 1. Standard inline (excluding Shipping Bill / E-Way Bill): "Invoice No.: ABC/26-27/042", "Inv No 706", "Tax Invoice # 095"
-    /(?<!shipping\s+)(?<!e-?way\s+)\b(?:tax\s+invoice|invoice|inv\.?|bill|credit\s*note|debit\s*note|vch\.?|voucher|doc\.?|memo|challan)(?:\s*\/\s*(?:bill|inv\.?|ref\.?))?\s*(?:no\.?|num\.?|number|#|id)?\s*[:\-.#]\s*([A-Z0-9][A-Z0-9/\-_.]{0,31})/gi,
-    // 2. Inline without colon: "Invoice No 706" or "Bill No 123/A"
-    /(?<!shipping\s+)(?<!e-?way\s+)\b(?:invoice|inv\.?|bill|credit\s*note|debit\s*note|vch\.?|voucher|doc\.?)\s*(?:no\.?|num\.?|number|#)\s+([A-Z0-9][A-Z0-9/\-_.]{0,31})/gi,
+    // 1. Standard inline (excluding Shipping Bill / E-Way Bill): "Invoice No.: ABC/26-27/042", "Tax Inv # 095", "Supplier Inv No: 123"
+    /(?<!shipping\s+)(?<!e-?way\s+)\b(?:supplier\s+inv(?:oice)?|tax\s+invoice|tax\s+inv\.?|invoice|inv\.?|bill|cash\s*memo|credit\s*note|debit\s*note|vch\.?|voucher|doc\.?|ref\.?|memo|challan)(?:\s*\/\s*(?:bill|inv\.?|ref\.?))?\s*(?:no\.?|num\.?|number|#|id)?\s*[:\-.#]\s*([A-Z0-9][A-Z0-9/\-_.]{0,31})/gi,
+    // 2. Inline without colon: "Invoice No 706" or "Bill No 123/A" or "Supplier Ref 44/26-27"
+    /(?<!shipping\s+)(?<!e-?way\s+)\b(?:invoice|inv\.?|bill|credit\s*note|debit\s*note|vch\.?|voucher|doc\.?|supplier\s+ref\.?|challan)\s*(?:no\.?|num\.?|number|#)\s+([A-Z0-9][A-Z0-9/\-_.]{0,31})/gi,
     // 3. Tally / BUSY / myBillBook stacked table header:
     //    "Invoice No.      Dated\n   INV/26-27/0042   12-Dec-2026"
-    /\b(?:invoice|inv\.?|bill|credit\s*note|debit\s*note|vch\.?|voucher|doc\.?)\s*(?:no\.?|num\.?|number|#)?[^\r\n]{0,40}\r?\n\s*([A-Z0-9][A-Z0-9/\-_.]{0,31})/gi,
-    // 4. Label followed by 1 skipped line (e.g. "(Original)") then value
-    /\b(?:invoice|inv\.?|bill)\s*(?:no\.?|number|#)\s*[:\-.]?\s*\r?\n[^\r\n]{0,40}\r?\n\s*([A-Z0-9][A-Z0-9/\-_.]{0,31})/gi,
-    // 5. Fallback: common Indian invoice prefix patterns near top of page (INV-001, SI/26-27/09, GST/001)
-    /\b((?:INV|SI|TAX|SL|SALE|BILL|TI|CN|DN|GST|EX|EXP|RET|PUR|PO|SO|DC)[/\-_][A-Z0-9/\-_.]{1,24})/gi,
+    /\b(?:invoice|inv\.?|bill|credit\s*note|debit\s*note|vch\.?|voucher|doc\.?)\s*(?:no\.?|num\.?|number|#)?[^\r\n]{0,50}\r?\n\s*([A-Z0-9][A-Z0-9/\-_.]{0,31})/gi,
+    // 4. Label followed by 1 skipped line (e.g. "(Original)" / "Dated") then value
+    /\b(?:invoice|inv\.?|bill)\s*(?:no\.?|number|#)\s*[:\-.]?\s*\r?\n[^\r\n]{0,50}\r?\n\s*([A-Z0-9][A-Z0-9/\-_.]{0,31})/gi,
+    // 5. Prefix slash/hyphen pattern with optional FY ("TC/26-27/080", "2026-27/014", "INV-001", "FY26/42")
+    /\b((?:INV|SI|TAX|SL|SALE|BILL|TI|CN|DN|GST|EX|EXP|RET|PUR|PO|SO|DC|FY\d{2}|20\d{2}-\d{2}|\d{2}-\d{2})[/\-_][A-Z0-9/\-_.]{1,24})/gi,
   ];
 
   for (const re of patterns) {

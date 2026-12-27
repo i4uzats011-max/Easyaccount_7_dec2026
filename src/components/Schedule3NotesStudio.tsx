@@ -427,6 +427,7 @@ export function Schedule3NotesStudio({
         <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
           <div className="rounded-xl border border-slate-200 overflow-hidden">
             <div className="bg-[#1c1f2e] text-white px-3 py-2 font-bold">I. Equity &amp; Liabilities (FY {fyLabel})</div>
+            <div className="overflow-x-auto">
             <table className="w-full text-xs">
               <tbody className="divide-y divide-slate-100">
                 {data.finalBalanceSheet.equityAndLiabilitiesRows.map((r, i) => (
@@ -444,9 +445,11 @@ export function Schedule3NotesStudio({
                 </tr>
               </tfoot>
             </table>
+            </div>
           </div>
           <div className="rounded-xl border border-slate-200 overflow-hidden">
             <div className="bg-[#1c1f2e] text-white px-3 py-2 font-bold">II. Assets (FY {fyLabel})</div>
+            <div className="overflow-x-auto">
             <table className="w-full text-xs">
               <tbody className="divide-y divide-slate-100">
                 {data.finalBalanceSheet.assetsRows.map((r, i) => (
@@ -471,6 +474,7 @@ export function Schedule3NotesStudio({
                 </tr>
               </tfoot>
             </table>
+            </div>
           </div>
         </div>
       )}
