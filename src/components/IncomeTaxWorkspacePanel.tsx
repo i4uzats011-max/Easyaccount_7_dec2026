@@ -414,6 +414,18 @@ export function IncomeTaxWorkspacePanel({
                 </option>
               ))}
             </select>
+            {currentEntity && !currentEntity.is_gst_registered && entityVouchers.length === 0 && (() => {
+              const firstActive = entities.find((e) => e.is_gst_registered && (e.gstin || "").trim());
+              return firstActive ? (
+                <button
+                  type="button"
+                  onClick={() => onSelectEntityId(firstActive.id)}
+                  className="rounded-lg border border-amber-300 bg-amber-50 hover:bg-amber-100 px-2.5 py-1.5 text-xs font-semibold text-amber-900"
+                >
+                  Switch to {firstActive.company_code} →
+                </button>
+              ) : null;
+            })()}
           </div>
         </div>
 

@@ -2439,7 +2439,9 @@ export function SapErpApp({ initialData, initialSealedVouchers }: Props) {
                         items: [
                           { key: "stock_items", label: "Stock Items & Summary", run: () => { setReportsViewMode("hub"); setDisplayReportId("stock_items"); }, activeSub: reportsViewMode === "hub" && displayReportId === "stock_items" },
                           { key: "stock_query", label: "Stock Query 360°", run: () => { setReportsViewMode("hub"); setDisplayReportId("stock_query"); }, activeSub: reportsViewMode === "hub" && displayReportId === "stock_query" },
+                          { key: "movement_analysis", label: "Movement Analysis", run: () => { setReportsViewMode("hub"); setDisplayReportId("movement_analysis"); }, activeSub: reportsViewMode === "hub" && displayReportId === "movement_analysis" },
                           { key: "ageing_analysis", label: "Stock Ageing Analysis", run: () => { setReportsViewMode("hub"); setDisplayReportId("ageing_analysis"); }, activeSub: reportsViewMode === "hub" && displayReportId === "ageing_analysis" },
+                          { key: "cost_estimation", label: "Cost Estimation", run: () => { setReportsViewMode("hub"); setDisplayReportId("cost_estimation"); }, activeSub: reportsViewMode === "hub" && displayReportId === "cost_estimation" },
                           { key: "godown_summary", label: "Godown Summary", run: () => { setReportsViewMode("hub"); setDisplayReportId("godown_summary"); }, activeSub: reportsViewMode === "hub" && displayReportId === "godown_summary" },
                         ],
                       },
@@ -2450,6 +2452,7 @@ export function SapErpApp({ initialData, initialSealedVouchers }: Props) {
                           { key: "gstr3b", label: "GSTR-3B & ITC", run: () => { setReportsViewMode("hub"); setDisplayReportId("gstr3b"); }, activeSub: reportsViewMode === "hub" && displayReportId === "gstr3b" },
                           { key: "gst_recon", label: "2A / 2B & IMS Recon", run: () => { setReportsViewMode("hub"); setDisplayReportId("gst_recon"); }, activeSub: reportsViewMode === "hub" && displayReportId === "gst_recon" },
                           { key: "annual_computation", label: "Annual GSTR-9 Helper", run: () => { setReportsViewMode("hub"); setDisplayReportId("annual_computation"); }, activeSub: reportsViewMode === "hub" && displayReportId === "annual_computation" },
+                          { key: "gst_utilities", label: "GST Utilities (Rate/UQC/GSTIN)", run: () => { setReportsViewMode("hub"); setDisplayReportId("gst_utilities"); }, activeSub: reportsViewMode === "hub" && displayReportId === "gst_utilities" },
                           { key: "msme_annexure", label: "MSME Form 1 (45d)", run: () => { setReportsViewMode("hub"); setDisplayReportId("msme_annexure"); }, activeSub: reportsViewMode === "hub" && displayReportId === "msme_annexure" },
                         ],
                       },

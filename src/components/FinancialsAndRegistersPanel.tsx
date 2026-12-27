@@ -683,8 +683,8 @@ export function FinancialsAndRegistersPanel({
             const indirectIncome = trialBalance.filter((r) => /revenue|income/i.test(r.group) && !/sales|direct|trading|turnover/i.test(r.subGroup));
             const directExp = trialBalance.filter((r) => /expense/i.test(r.group) && /direct|purchase|cogs|manufacturing|freight|wages/i.test(r.subGroup));
             const indirectExp = trialBalance.filter((r) => /expense/i.test(r.group) && !/direct|purchase|cogs|manufacturing|freight|wages/i.test(r.subGroup));
-            const sumDr = (rows: typeof trialBalance) => rows.reduce((s, r) => s + Math.max(0, r.debit - r.credit), 0);
-            const sumCr = (rows: typeof trialBalance) => rows.reduce((s, r) => s + Math.max(0, r.credit - r.debit), 0);
+            const sumDr = (rows: typeof trialBalance) => rows.reduce((s, r) => s + (r.debit - r.credit), 0);
+            const sumCr = (rows: typeof trialBalance) => rows.reduce((s, r) => s + (r.credit - r.debit), 0);
             const totDirectInc = sumCr(directIncome);
             const totIndirectInc = sumCr(indirectIncome);
             const totDirectExp = sumDr(directExp);
@@ -693,7 +693,12 @@ export function FinancialsAndRegistersPanel({
             const computedNetProfit = trialBalance.length > 0 ? grossProfit + totIndirectInc - totIndirectExp : netProfit;
             const totalAssets = balanceSheetAssets.reduce((s, a) => s + a.amount, 0);
             const totalLiabEqRaw = balanceSheetLiabilitiesAndEquity.reduce((s, l) => s + l.amount, 0);
-            const hasNetProfitRow = balanceSheetLiabilitiesAndEquity.some((l) => /profit|surplus|current period/i.test(`${l.name} ${l.subGroup}`));
+            const hasNetProfitRow = balanceSheetLiabilitiesAndEquity.some(
+              (l) =>
+                /equity|capital/i.test(l.group) &&
+                /^profit\s*&\s*loss(\s*a\/?c(count)?)?$|^current\s*period\s*(net\s*)?(profit|loss)/i.test(l.name.trim()) &&
+                Math.abs(l.amount) > 0.01
+            );
             const totalLiabEq = hasNetProfitRow ? totalLiabEqRaw : totalLiabEqRaw + computedNetProfit;
             const bsDiff = Math.round((totalAssets - totalLiabEq) * 100) / 100;
             const isBalanced = Math.abs(bsDiff) < 1;

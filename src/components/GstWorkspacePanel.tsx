@@ -1995,7 +1995,7 @@ export function GstWorkspacePanel({
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <div>
                   <h3 className="text-sm font-bold text-slate-900">GSTR-1 Books vs Portal Reconciliation ({retPeriod})</h3>
-                  <p className="text-slate-500">Compare Sales Register against GSTN Filing Status &amp; ARNs via `GET /v1/gstin/{'{gstin}'}/returns` or uploaded GSTR-1 JSON.</p>
+                  <p className="text-slate-500">Compare Sales Register against GSTN Filing Status &amp; ARNs via <code className="font-mono text-[11px] bg-slate-100 px-1 rounded">GET /v1/gstin/{'{gstin}'}/returns</code> or uploaded GSTR-1 JSON.</p>
                 </div>
                 <div className="flex flex-wrap gap-2">
                   <button type="button" disabled={busy} onClick={() => callGsp("gstin_returns_history")} className="inline-flex items-center gap-1 rounded-lg bg-[#4c3cce] px-3 py-1.5 font-semibold text-white">
@@ -2648,7 +2648,7 @@ export function GstWorkspacePanel({
       {section === "verify_rules" && (
         <div className="grid grid-cols-1 lg:grid-cols-2 gap-4 text-xs">
           <div className="bg-white border border-slate-200 rounded-xl p-5 shadow-sm space-y-3">
-            <h3 className="text-sm font-bold text-slate-900">GSTIN Verification (`GET /v1/gstin/{'{gstin}'}`)</h3>
+            <h3 className="text-sm font-bold text-slate-900">GSTIN Verification (<code className="font-mono text-xs bg-slate-100 px-1 rounded">GET /v1/gstin/{'{gstin}'}</code>)</h3>
             <div className="flex gap-2">
               <div className="flex-1">
                 <GstSmartInput value={gstinVerifyInput} knownParties={parties} onChange={(v) => setGstinVerifyInput(v)} placeholder="Type State+PAN (auto 1Z/2Z+Check)" className="w-full rounded-lg border border-slate-300 px-3 py-2 font-mono uppercase text-xs" />
