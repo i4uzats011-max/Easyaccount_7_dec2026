@@ -1,8 +1,9 @@
 import { NextResponse, connection } from "next/server";
-import { and, eq } from "drizzle-orm";
+import { and, eq, sql } from "drizzle-orm";
 import { z } from "zod";
 import { chartOfAccounts, db, entities, journalLines, mlModelRegistry, vouchers } from "@/db";
 import { ensureTenantAccess } from "@/lib/accounting";
+import { appendTamperEvidentAuditLog } from "@/lib/audit-edit-log";
 import { requireSessionUser } from "@/lib/auth/server";
 
 function modelKey(tenantId: string) {
@@ -76,17 +77,24 @@ export async function GET(request: Request) {
   const access = await ensureTenantAccess(tenantId, user.id, user.email);
   if (!access) return NextResponse.json({ error: "Forbidden" }, { status: 403 });
 
-  const [tagMap, entRows, accRows, vchRows, jlRows] = await Promise.all([
+  const [tagMap, entRows, accRows, jlAggRows] = await Promise.all([
     loadTagMap(tenantId),
     db.select().from(entities).where(eq(entities.tenant_id, tenantId)),
     db.select().from(chartOfAccounts).where(eq(chartOfAccounts.tenant_id, tenantId)),
-    // Strictly include only POSTED vouchers (exclude DRAFT, OPTIONAL, CANCELLED memos) in Group Lena/Dena balances
-    db.select().from(vouchers).where(and(eq(vouchers.tenant_id, tenantId), eq(vouchers.status, "POSTED"))),
-    db.select().from(journalLines).where(eq(journalLines.tenant_id, tenantId)),
+    // Aggregate strictly POSTED vouchers inside PostgreSQL (avoids loading 185k+ journal_lines into RAM)
+    db
+      .select({
+        accountId: journalLines.account_id,
+        totalDr: sql<string>`COALESCE(SUM(${journalLines.debit}), 0)::numeric(18,2)`,
+        totalCr: sql<string>`COALESCE(SUM(${journalLines.credit}), 0)::numeric(18,2)`,
+      })
+      .from(journalLines)
+      .innerJoin(vouchers, eq(journalLines.voucher_id, vouchers.id))
+      .where(and(eq(journalLines.tenant_id, tenantId), eq(vouchers.status, "POSTED")))
+      .groupBy(journalLines.account_id),
   ]);
 
   const entById = new Map(entRows.map((e) => [e.id, e]));
-  const activeVchIds = new Set(vchRows.map((v) => v.id));
 
   // Net Dr(+) / Cr(-) per accountId
   const netByAcc = new Map<string, number>();
@@ -94,10 +102,9 @@ export async function GET(request: Request) {
     const op = Math.abs(Number(a.opening_balance || 0));
     netByAcc.set(a.id, String(a.opening_balance_type || "DR").toUpperCase() === "CR" ? -op : op);
   }
-  for (const jl of jlRows) {
-    if (!activeVchIds.has(jl.voucher_id)) continue;
-    const prev = netByAcc.get(jl.account_id) ?? 0;
-    netByAcc.set(jl.account_id, prev + Number(jl.debit || 0) - Number(jl.credit || 0));
+  for (const row of jlAggRows) {
+    const prev = netByAcc.get(row.accountId) ?? 0;
+    netByAcc.set(row.accountId, prev + Number(row.totalDr || 0) - Number(row.totalCr || 0));
   }
 
   // Group balances by Group of Company Name (or ledger name match if untagged!)
@@ -224,6 +231,17 @@ export async function POST(request: Request) {
     map.byKey[key] = d.groupOfCompany.trim();
   }
   await saveTagMap(d.tenantId, map);
+  await appendTamperEvidentAuditLog({
+    tenantId: d.tenantId,
+    actorUserId: user.id,
+    actorEmail: user.email,
+    action: "GROUP_OF_COMPANY_TAG_UPDATED",
+    resourceType: "GROUP_TAG",
+    resourceId: key,
+    summary: d.groupOfCompany.trim()
+      ? `Mapped "${key}" -> Group "${d.groupOfCompany.trim()}"`
+      : `Removed Group mapping for "${key}"`,
+  });
 
   return NextResponse.json({ ok: true, key, groupOfCompany: d.groupOfCompany.trim(), totalTags: Object.keys(map.byKey).length });
 }

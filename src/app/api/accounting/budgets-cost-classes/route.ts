@@ -1,5 +1,5 @@
 import { NextResponse, connection } from "next/server";
-import { and, asc, eq } from "drizzle-orm";
+import { and, asc, eq, sql } from "drizzle-orm";
 import { z } from "zod";
 import {
   chartOfAccounts,
@@ -79,64 +79,82 @@ export async function GET(request: Request) {
 
   await ensureErpSchemaReady();
 
-  const [budgetRows, catRows, classRows, ccRows, accRows, vchRows, jlRows] = await Promise.all([
+  const scopeEntityId = entityId && entityId !== "ALL" ? entityId : null;
+  const [budgetRows, catRows, classRows, ccRows, accRows] = await Promise.all([
     db.select().from(companyBudgets).where(eq(companyBudgets.tenant_id, tenantId)).orderBy(asc(companyBudgets.name)),
     db.select().from(costCategories).where(eq(costCategories.tenant_id, tenantId)).orderBy(asc(costCategories.name)),
     db.select().from(costCenterClasses).where(eq(costCenterClasses.tenant_id, tenantId)).orderBy(asc(costCenterClasses.class_name)),
     db.select().from(costCenters).where(eq(costCenters.tenant_id, tenantId)).orderBy(asc(costCenters.name)),
     db.select().from(chartOfAccounts).where(eq(chartOfAccounts.tenant_id, tenantId)),
-    db.select({ id: vouchers.id, entity_id: vouchers.entity_id, posting_date: vouchers.posting_date, status: vouchers.status })
-      .from(vouchers)
-      .where(eq(vouchers.tenant_id, tenantId)),
-    db.select().from(journalLines).where(eq(journalLines.tenant_id, tenantId)),
   ]);
 
-  const scopeEntityId = entityId && entityId !== "ALL" ? entityId : null;
   const accById = new Map(accRows.map((a) => [a.id, a]));
-  const vchById = new Map(vchRows.map((v) => [v.id, v]));
-
   const scopedBudgets = scopeEntityId
     ? budgetRows.filter((b) => !b.entity_id || b.entity_id === scopeEntityId)
     : budgetRows;
 
-  const enrichedBudgets = scopedBudgets.map((b) => {
-    const targetLower = b.target_name.trim().toLowerCase();
-    let actual = 0;
-    for (const jl of jlRows) {
-      const v = vchById.get(jl.voucher_id);
-      if (!v || v.status !== "POSTED") continue;
-      if (v.posting_date < b.from_date || v.posting_date > b.to_date) continue;
-      if (b.entity_id && v.entity_id !== b.entity_id) continue;
-      if (scopeEntityId && !b.entity_id && v.entity_id !== scopeEntityId) continue;
-      const acc = accById.get(jl.account_id);
-      if (!acc) continue;
-      const hit =
-        b.target_type === "LEDGER"
-          ? acc.name.trim().toLowerCase() === targetLower
-          : (acc.parent_group_name || "").trim().toLowerCase() === targetLower ||
-            (acc.sub_group || "").trim().toLowerCase() === targetLower ||
-            acc.account_group.trim().toLowerCase() === targetLower;
-      if (!hit) continue;
-      const dr = Number(jl.debit || 0);
-      const cr = Number(jl.credit || 0);
-      actual += acc.account_group === "REVENUE" ? cr - dr : dr - cr;
-    }
-    const budgetAmt = Number(b.budget_amount || 0);
-    const actualRounded = Number(Math.abs(actual).toFixed(2));
-    const variance = Number((budgetAmt - actualRounded).toFixed(2));
-    const utilPct = budgetAmt > 0 ? Number(((actualRounded / budgetAmt) * 100).toFixed(1)) : 0;
-    const threshold = Number(b.alert_threshold_pct || 90);
-    const status =
-      utilPct > 100 ? "EXCEEDED" : utilPct >= threshold ? "NEAR_LIMIT" : "ON_TRACK";
-    return {
-      ...b,
-      budgetAmountNum: budgetAmt,
-      actualAmount: actualRounded,
-      varianceAmount: variance,
-      utilizationPct: utilPct,
-      status,
-    };
-  });
+  // Compute each budget's actuals via indexed PostgreSQL SUM (avoids loading 185k+ journal_lines into RAM)
+  const enrichedBudgets = await Promise.all(
+    scopedBudgets.map(async (b) => {
+      const targetLower = b.target_name.trim().toLowerCase();
+      const matchingAccIds = accRows
+        .filter((acc) =>
+          b.target_type === "LEDGER"
+            ? acc.name.trim().toLowerCase() === targetLower
+            : (acc.parent_group_name || "").trim().toLowerCase() === targetLower ||
+              (acc.sub_group || "").trim().toLowerCase() === targetLower ||
+              acc.account_group.trim().toLowerCase() === targetLower
+        )
+        .map((a) => a.id);
+
+      let actual = 0;
+      if (matchingAccIds.length > 0) {
+        const effEntityId = b.entity_id || scopeEntityId;
+        const agg = await db
+          .select({
+            accountId: journalLines.account_id,
+            dr: sql<string>`COALESCE(SUM(${journalLines.debit}), 0)::numeric(18,2)`,
+            cr: sql<string>`COALESCE(SUM(${journalLines.credit}), 0)::numeric(18,2)`,
+          })
+          .from(journalLines)
+          .innerJoin(vouchers, eq(journalLines.voucher_id, vouchers.id))
+          .where(
+            and(
+              eq(journalLines.tenant_id, tenantId),
+              eq(vouchers.status, "POSTED"),
+              sql`${vouchers.posting_date} >= ${b.from_date}`,
+              sql`${vouchers.posting_date} <= ${b.to_date}`,
+              ...(effEntityId ? [eq(vouchers.entity_id, effEntityId)] : []),
+              sql`${journalLines.account_id} = ANY(${matchingAccIds}::uuid[])`
+            )
+          )
+          .groupBy(journalLines.account_id);
+
+        for (const r of agg) {
+          const acc = accById.get(r.accountId);
+          if (!acc) continue;
+          const dr = Number(r.dr || 0);
+          const cr = Number(r.cr || 0);
+          actual += acc.account_group === "REVENUE" ? cr - dr : dr - cr;
+        }
+      }
+      const budgetAmt = Number(b.budget_amount || 0);
+      const actualRounded = Number(Math.abs(actual).toFixed(2));
+      const variance = Number((budgetAmt - actualRounded).toFixed(2));
+      const utilPct = budgetAmt > 0 ? Number(((actualRounded / budgetAmt) * 100).toFixed(1)) : 0;
+      const threshold = Number(b.alert_threshold_pct || 90);
+      const status =
+        utilPct > 100 ? "EXCEEDED" : utilPct >= threshold ? "NEAR_LIMIT" : "ON_TRACK";
+      return {
+        ...b,
+        budgetAmountNum: budgetAmt,
+        actualAmount: actualRounded,
+        varianceAmount: variance,
+        utilizationPct: utilPct,
+        status,
+      };
+    })
+  );
 
   const groupNames = Array.from(
     new Set(

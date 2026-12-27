@@ -1,6 +1,6 @@
 import { NextResponse } from "next/server";
 import { connection } from "next/server";
-import { eq } from "drizzle-orm";
+import { and, eq, gte, lte } from "drizzle-orm";
 import { db, entities, payrollRuns, tdsChallans, vouchers } from "@/db";
 import { computeFinancialStatements, ensureTenantAccess } from "@/lib/accounting";
 import { requireSessionUser } from "@/lib/auth/server";
@@ -24,23 +24,26 @@ export async function GET(request: Request) {
   const access = await ensureTenantAccess(tenantId, user.id, user.email);
   if (!access) return NextResponse.json({ error: "Forbidden" }, { status: 403 });
 
-  const [financials, entityList, rawVoucherList, tdsList, payrollList] = await Promise.all([
+  const vchConds = [eq(vouchers.tenant_id, tenantId)];
+  if (entityId) vchConds.push(eq(vouchers.entity_id, entityId));
+  if (fromDate && /^\d{4}-\d{2}-\d{2}$/.test(fromDate)) vchConds.push(gte(vouchers.posting_date, fromDate));
+  if (toDate && /^\d{4}-\d{2}-\d{2}$/.test(toDate)) vchConds.push(lte(vouchers.posting_date, toDate));
+
+  const tdsConds = [eq(tdsChallans.tenant_id, tenantId)];
+  if (entityId) tdsConds.push(eq(tdsChallans.entity_id, entityId));
+
+  const payConds = [eq(payrollRuns.tenant_id, tenantId)];
+  if (entityId) payConds.push(eq(payrollRuns.entity_id, entityId));
+
+  const [financials, entityList, voucherList, tdsList, payrollList] = await Promise.all([
     computeFinancialStatements(tenantId, entityId || null, { fromDate, toDate }),
     db.select().from(entities).where(eq(entities.tenant_id, tenantId)),
-    db.select().from(vouchers).where(eq(vouchers.tenant_id, tenantId)),
-    db.select().from(tdsChallans).where(eq(tdsChallans.tenant_id, tenantId)),
-    db.select().from(payrollRuns).where(eq(payrollRuns.tenant_id, tenantId)),
+    db.select().from(vouchers).where(and(...vchConds)),
+    db.select().from(tdsChallans).where(and(...tdsConds)),
+    db.select().from(payrollRuns).where(and(...payConds)),
   ]);
 
-  const voucherList = rawVoucherList.filter((v) => {
-    if (entityId && v.entity_id !== entityId) return false;
-    if (fromDate && String(v.posting_date || "") < fromDate) return false;
-    if (toDate && String(v.posting_date || "") > toDate) return false;
-    return true;
-  });
-
   const filteredTdsList = tdsList.filter((t) => {
-    if (entityId && t.entity_id !== entityId) return false;
     const dStr = t.created_at instanceof Date ? t.created_at.toISOString().slice(0, 10) : String(t.created_at || "").slice(0, 10);
     if (fromDate && dStr && dStr < fromDate) return false;
     if (toDate && dStr && dStr > toDate) return false;
@@ -48,7 +51,6 @@ export async function GET(request: Request) {
   });
 
   const filteredPayrollList = payrollList.filter((p) => {
-    if (entityId && p.entity_id !== entityId) return false;
     if (fromDate && p.month_key && `${p.month_key}-31` < fromDate) return false;
     if (toDate && p.month_key && `${p.month_key}-01` > toDate) return false;
     return true;
@@ -85,6 +87,9 @@ export async function GET(request: Request) {
 
   let archivedAsset: { bucket: string; key: string; viewUrl: string } | null = null;
   if (archive) {
+    if (!access.permissions.canCreate && access.role !== "MASTER_ADMIN") {
+      return NextResponse.json({ error: "Write permission required to archive audit packs." }, { status: 403 });
+    }
     const key = `reports/${tenantId}/audit-pack-${Date.now()}.json`;
     archivedAsset = await uploadSystemAsset(
       key,

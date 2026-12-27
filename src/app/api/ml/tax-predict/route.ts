@@ -5,8 +5,11 @@ import { runUnifiedTaxPredict } from "@/lib/unified-ml-client";
 interface TaxRule {
   regime: "TDS" | "TCS";
   section: string;
+  ita2025Section: string;
   rate: number;
+  missingPanRate: number;
   threshold: number;
+  omitted?: boolean;
   keywords: string[];
   reason: string;
 }
@@ -15,58 +18,93 @@ const TAX_RULES: TaxRule[] = [
   {
     regime: "TDS",
     section: "194J",
+    ita2025Section: "Sec 393(1) Sl. 6(iii)",
     rate: 10,
-    threshold: 30000,
+    missingPanRate: 20,
+    threshold: 50000,
     keywords: ["consulting", "software", "audit", "ca", "legal", "technical", "professional", "architect", "fee"],
-    reason: "Professional / Technical services above Rs 30,000 attract Sec 194J @ 10%.",
+    reason: "Professional / Technical services above Rs 50,000 p.a. attract Sec 194J / ITA 2025 Sec 393(1) Sl. 6(iii) (2% technical / 10% professional; threshold raised from Rs 30k w.e.f. 01-Apr-2025).",
   },
   {
     regime: "TDS",
     section: "194C",
+    ita2025Section: "Sec 393(1) Sl. 6(i)",
     rate: 2,
+    missingPanRate: 20,
     threshold: 30000,
     keywords: ["contractor", "freight", "transport", "labour", "maintenance", "printing", "advertising", "job work"],
-    reason: "Contractual / GTA / Job Work payments attract Sec 194C (1% Ind / 2% Co).",
+    reason: "Contractual / GTA / Job Work (>Rs 30,000 single or >Rs 1,00,000 FY aggregate) attracts Sec 194C / ITA 2025 Sec 393(1) Sl. 6(i) (1% Ind/HUF, 2% Co/Firm).",
   },
   {
     regime: "TDS",
     section: "194I",
+    ita2025Section: "Sec 393(1) Sl. 2(ii)",
     rate: 10,
-    threshold: 240000,
+    missingPanRate: 20,
+    threshold: 50000,
     keywords: ["rent", "lease", "office", "warehouse", "godown", "building"],
-    reason: "Land/Building rent above Rs 2,40,000 p.a. attracts Sec 194I(b) @ 10%.",
+    reason: "Land/Building rent exceeding Rs 50,000/month (changed from Rs 2.4L p.a. w.e.f. 01-Apr-2025) attracts Sec 194I(b) / ITA 2025 Sec 393(1) Sl. 2(ii) @ 10% (2% Plant & Machinery).",
   },
   {
     regime: "TDS",
     section: "194H",
-    rate: 5,
-    threshold: 15000,
+    ita2025Section: "Sec 393(1) Sl. 1(ii)",
+    rate: 2,
+    missingPanRate: 20,
+    threshold: 20000,
     keywords: ["commission", "brokerage", "agent"],
-    reason: "Commission or brokerage above Rs 15,000 attracts Sec 194H @ 5%.",
+    reason: "Commission or brokerage above Rs 20,000 p.a. attracts Sec 194H / ITA 2025 Sec 393(1) Sl. 1(ii) @ 2% (reduced from 5% w.e.f. 01-Oct-2024; threshold raised from Rs 15k w.e.f. 01-Apr-2025).",
+  },
+  {
+    regime: "TDS",
+    section: "194A",
+    ita2025Section: "Sec 393(1) Sl. 5",
+    rate: 10,
+    missingPanRate: 20,
+    threshold: 10000,
+    keywords: ["interest", "loan interest", "unsecured loan", "fd interest", "deposit interest"],
+    reason: "Interest other than securities (>Rs 10,000 non-bank / >Rs 50,000 bank / >Rs 1L sr. citizen) attracts Sec 194A / ITA 2025 Sec 393(1) Sl. 5 @ 10%.",
+  },
+  {
+    regime: "TDS",
+    section: "194T",
+    ita2025Section: "Sec 393(1) Partner",
+    rate: 10,
+    missingPanRate: 20,
+    threshold: 20000,
+    keywords: ["partner salary", "remuneration", "partner commission", "partner interest"],
+    reason: "Firm payments to partners (salary/remuneration/commission/interest >Rs 20,000 p.a.) attract Sec 194T / ITA 2025 Sec 393(1) @ 10% w.e.f. 01-Apr-2025.",
   },
   {
     regime: "TDS",
     section: "194Q",
+    ita2025Section: "Sec 393(1) Goods",
     rate: 0.1,
+    missingPanRate: 5,
     threshold: 5000000,
     keywords: ["purchase", "goods", "raw material", "inventory", "stock"],
-    reason: "Purchase of goods exceeding Rs 50L from resident seller attracts Sec 194Q @ 0.1%.",
+    reason: "Purchase of goods exceeding Rs 50L from resident seller attracts Sec 194Q / ITA 2025 Sec 393(1) @ 0.1% (No-PAN capped at 5% u/s 206AA / 397(2)).",
   },
   {
     regime: "TCS",
     section: "206C(1)",
+    ita2025Section: "Sec 394",
     rate: 1,
+    missingPanRate: 5,
     threshold: 0,
     keywords: ["scrap", "timber", "mineral", "coal", "tendu"],
-    reason: "Sale of Scrap / specified goods attracts TCS u/s 206C(1) @ 1%.",
+    reason: "Sale of Scrap / specified goods attracts TCS u/s 206C(1) / ITA 2025 Sec 394 @ 1%.",
   },
   {
     regime: "TCS",
     section: "206C(1H)",
-    rate: 0.1,
+    ita2025Section: "Omitted w.e.f. 01-Apr-2025",
+    rate: 0,
+    missingPanRate: 0,
     threshold: 5000000,
+    omitted: true,
     keywords: ["sales", "sale", "customer", "supply", "invoice", "motor vehicle"],
-    reason: "Receipt on sale of goods above Rs 50L (or luxury car > 10L u/s 206C(1F)) may attract TCS.",
+    reason: "Sec 206C(1H) TCS on sale of goods >Rs 50L was OMITTED w.e.f. 01-Apr-2025 (only buyer Sec 194Q TDS applies; check 206C(1F) 1% solely for motor vehicles >Rs 10L).",
   },
 ];
 
@@ -92,19 +130,28 @@ export async function POST(request: Request) {
     .map((rule) => {
       const hits = rule.keywords.filter((kw) => text.includes(kw)).length;
       const thresholdHit = amount >= rule.threshold ? 1 : 0.35;
-      const score = Math.min(0.98, Number(((hits * 0.28 + 0.15) * thresholdHit).toFixed(2)));
-      const effectiveRate = !hasPan && rule.regime === "TDS" ? Math.max(rule.rate, 20) : rule.rate;
+      const score = rule.omitted
+        ? 0.05
+        : Math.min(0.98, Number(((hits * 0.28 + 0.15) * thresholdHit).toFixed(2)));
+      const effectiveRate =
+        rule.omitted
+          ? 0
+          : !hasPan && rule.regime === "TDS"
+            ? Math.max(rule.rate, rule.missingPanRate)
+            : rule.rate;
       return {
         regime: rule.regime,
         section: rule.section,
+        ita2025Section: rule.ita2025Section,
         rate: effectiveRate,
-        panPenaltyApplied: !hasPan && rule.regime === "TDS",
-        applicable: amount >= rule.threshold && hits > 0,
+        panPenaltyApplied: !rule.omitted && !hasPan && rule.regime === "TDS",
+        applicable: !rule.omitted && amount >= rule.threshold && hits > 0,
         confidence: score,
         estimatedTax: Number(((amount * effectiveRate) / 100).toFixed(2)),
-        reason: !hasPan && rule.regime === "TDS"
-          ? `${rule.reason} Missing PAN triggers Sec 206AA @ 20% higher TDS.`
-          : rule.reason,
+        reason:
+          !rule.omitted && !hasPan && rule.regime === "TDS"
+            ? `${rule.reason} Missing PAN triggers Sec 206AA / ITA 2025 Sec 397(2) @ ${rule.missingPanRate}% higher TDS.`
+            : rule.reason,
       };
     })
     .sort((a, b) => b.confidence - a.confidence);
