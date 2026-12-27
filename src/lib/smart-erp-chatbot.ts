@@ -32,6 +32,7 @@ import {
   runPayrollMl,
   runStandardsOnAuditMl,
 } from "@/lib/audit-payroll-costing-ml";
+import { runUxSmoothnessMl } from "@/lib/ux-smoothness-ml";
 
 export type ChatbotIntent =
   | "PAN_PARTY_CONSOLIDATION"
@@ -821,6 +822,15 @@ export async function runSmartErpChatbotQuery(input: {
     const metaSync = await runCentralOrchestratorMetaSync();
     answerSections.push(
       `**Central ML Meta-Orchestrator & Overfit Watchdog (\`central_orchestrator\`):** Total **${metaSync.totalModelsMonitored} models** | Healthy: **${metaSync.healthyCount}** | Overfit Watch: **${metaSync.overfitWatchCount}** | Stale (>30d): **${metaSync.staleCount}** | Regulatory Updates: Approval-gated via \`/api/accounting/regulatory-sync\`.`
+    );
+  }
+
+  // 0r. UX Smoothness Monitor ML (`ux_smoothness_ml`)
+  if (/ux|smooth|interface|slow|popup|navigation|स्मूथ|इंटरफेस/i.test(input.prompt)) {
+    const ux = await runUxSmoothnessMl(input.tenantId);
+    answerSections.push(
+      `**Interface & UX Smoothness ML (\`ux_smoothness_ml\`):** Score **${ux.scorePct}% (${ux.smoothCount}/${ux.totalChecks} smooth)**\n` +
+        ux.checks.map((c) => `• [${c.status}] **${c.route} (${c.check}):** ${c.recommendation}`).join("\n")
     );
   }
 

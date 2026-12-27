@@ -92,20 +92,27 @@ export async function GET(request: Request) {
   if (!user) return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
 
   const url = new URL(request.url);
+  const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
   const tenantId = url.searchParams.get("tenantId") || "";
-  if (!tenantId) return NextResponse.json({ error: "tenantId is required" }, { status: 400 });
+  if (!tenantId || !UUID_RE.test(tenantId)) {
+    return NextResponse.json({ error: "Valid tenantId UUID is required" }, { status: 400 });
+  }
 
   const access = await ensureTenantAccess(tenantId, user.id, user.email);
   if (!access) return NextResponse.json({ error: "Forbidden" }, { status: 403 });
 
   const entityIdsParam = (url.searchParams.get("entityIds") || "").trim();
   const entityIds = entityIdsParam
-    ? entityIdsParam.split(",").map((s) => s.trim()).filter(Boolean)
+    ? entityIdsParam
+        .split(",")
+        .map((s) => s.trim())
+        .filter((s) => s && s.toUpperCase() !== "ALL" && UUID_RE.test(s))
     : [];
   const fromDate = (url.searchParams.get("fromDate") || "").trim();
   const toDate = (url.searchParams.get("toDate") || "").trim();
   const mode = (url.searchParams.get("mode") || "GROUP").toUpperCase();
-  const accountId = (url.searchParams.get("accountId") || "").trim();
+  const accountIdRaw = (url.searchParams.get("accountId") || "").trim();
+  const accountId = UUID_RE.test(accountIdRaw) ? accountIdRaw : "";
   const accountName = (url.searchParams.get("accountName") || "").trim();
   const groupName = (url.searchParams.get("groupName") || "").trim();
   const voucherType = (url.searchParams.get("voucherType") || "").trim().toUpperCase();
@@ -113,6 +120,8 @@ export async function GET(request: Request) {
   const gstRateParam = url.searchParams.get("gstRate");
   const gstRateNum = gstRateParam !== null && gstRateParam !== "" ? Number(gstRateParam.replace(/[^0-9.]/g, "")) : null;
   const month = (url.searchParams.get("month") || "").trim(); // YYYY-MM
+
+  try {
 
   const accConds = [eq(chartOfAccounts.tenant_id, tenantId)];
   if (entityIds.length > 0) accConds.push(inArray(chartOfAccounts.entity_id, entityIds));
@@ -453,4 +462,11 @@ export async function GET(request: Request) {
     monthlyRows,
     ledgerBreakdown,
   });
+  } catch (err) {
+    console.error("[report-drilldown]", err);
+    return NextResponse.json(
+      { error: err instanceof Error ? err.message : "Drill-down query failed" },
+      { status: 500 }
+    );
+  }
 }

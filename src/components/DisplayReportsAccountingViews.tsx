@@ -202,6 +202,7 @@ export function AccountingReportsRenderer({
   onDrillGroup,
   onDrillLedger,
   onDrillRegisterMonth,
+  onDrillFlowMonth,
   onDrillStatType,
   outstandingsMode,
   onChangeOutstandingsMode,
@@ -221,6 +222,7 @@ export function AccountingReportsRenderer({
   onDrillGroup: (groupName: string) => void;
   onDrillLedger: (ledgerName: string, ledgerId?: string) => void;
   onDrillRegisterMonth: (voucherType: string, monthIdx: number) => void;
+  onDrillFlowMonth?: (flowKind: "CASH_FLOW" | "FUNDS_FLOW", monthIdx: number, flowDir: "inflow" | "outflow" | "all", monthLabel: string) => void;
   onDrillStatType: (voucherType: string) => void;
   outstandingsMode: "RECEIVABLE" | "PAYABLE" | "DEBTORS_GROUP" | "CREDITORS_GROUP" | "LEDGER";
   onChangeOutstandingsMode: (m: "RECEIVABLE" | "PAYABLE" | "DEBTORS_GROUP" | "CREDITORS_GROUP" | "LEDGER") => void;
@@ -711,18 +713,102 @@ export function AccountingReportsRenderer({
                   onClick={() => setSelectedMonthFlow(Number(m.idx))}
                   className={`cursor-pointer hover:bg-indigo-50/50 ${selectedMonthFlow === Number(m.idx) ? "bg-indigo-50 font-bold" : ""}`}
                 >
-                  <td className="py-1.5 px-3 font-sans font-semibold">{String(m.month)}</td>
+                  <td className="py-1.5 px-3 font-sans font-semibold">
+                    <button
+                      type="button"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        setSelectedMonthFlow(Number(m.idx));
+                        if (onDrillFlowMonth) onDrillFlowMonth(isCash ? "CASH_FLOW" : "FUNDS_FLOW", Number(m.idx), "all", String(m.month));
+                      }}
+                      className="underline decoration-indigo-300 underline-offset-2 hover:text-[#4c3cce] cursor-pointer text-left"
+                    >
+                      {String(m.month)}
+                    </button>
+                  </td>
                   {isCash ? (
                     <>
-                      <td className="py-1.5 px-3 text-right text-emerald-700">{fmtInr(Number(m.inflow))}</td>
-                      <td className="py-1.5 px-3 text-right text-rose-700">{fmtInr(Number(m.outflow))}</td>
-                      <td className="py-1.5 px-3 text-right font-bold">{fmtInr(Number(m.nettFlow))} {Number(m.nettFlow) >= 0 ? "In" : "Out"}</td>
+                      <td className="py-1.5 px-3 text-right text-emerald-700">
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            setSelectedMonthFlow(Number(m.idx));
+                            if (onDrillFlowMonth) onDrillFlowMonth("CASH_FLOW", Number(m.idx), "inflow", String(m.month));
+                          }}
+                          className="underline decoration-emerald-400/70 underline-offset-2 hover:text-emerald-950 cursor-pointer"
+                        >
+                          {fmtInr(Number(m.inflow))}
+                        </button>
+                      </td>
+                      <td className="py-1.5 px-3 text-right text-rose-700">
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            setSelectedMonthFlow(Number(m.idx));
+                            if (onDrillFlowMonth) onDrillFlowMonth("CASH_FLOW", Number(m.idx), "outflow", String(m.month));
+                          }}
+                          className="underline decoration-rose-400/70 underline-offset-2 hover:text-rose-950 cursor-pointer"
+                        >
+                          {fmtInr(Number(m.outflow))}
+                        </button>
+                      </td>
+                      <td className="py-1.5 px-3 text-right font-bold">
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            setSelectedMonthFlow(Number(m.idx));
+                            if (onDrillFlowMonth) onDrillFlowMonth("CASH_FLOW", Number(m.idx), "all", String(m.month));
+                          }}
+                          className="underline decoration-slate-400/70 underline-offset-2 hover:text-[#4c3cce] cursor-pointer"
+                        >
+                          {fmtInr(Number(m.nettFlow))} {Number(m.nettFlow) >= 0 ? "In" : "Out"}
+                        </button>
+                      </td>
                     </>
                   ) : (
                     <>
-                      <td className="py-1.5 px-3 text-right">{fmtInr(Number(m.wcOpening))}</td>
-                      <td className="py-1.5 px-3 text-right">{fmtInr(Number(m.wcClosing))}</td>
-                      <td className="py-1.5 px-3 text-right font-bold">{fmtInr(Number(m.fundsFlow))}</td>
+                      <td className="py-1.5 px-3 text-right">
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            setSelectedMonthFlow(Number(m.idx));
+                            if (onDrillFlowMonth) onDrillFlowMonth("FUNDS_FLOW", Number(m.idx), "all", String(m.month));
+                          }}
+                          className="underline decoration-slate-300 underline-offset-2 hover:text-[#4c3cce] cursor-pointer"
+                        >
+                          {fmtInr(Number(m.wcOpening))}
+                        </button>
+                      </td>
+                      <td className="py-1.5 px-3 text-right">
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            setSelectedMonthFlow(Number(m.idx));
+                            if (onDrillFlowMonth) onDrillFlowMonth("FUNDS_FLOW", Number(m.idx), "all", String(m.month));
+                          }}
+                          className="underline decoration-slate-300 underline-offset-2 hover:text-[#4c3cce] cursor-pointer"
+                        >
+                          {fmtInr(Number(m.wcClosing))}
+                        </button>
+                      </td>
+                      <td className="py-1.5 px-3 text-right font-bold">
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            setSelectedMonthFlow(Number(m.idx));
+                            if (onDrillFlowMonth) onDrillFlowMonth("FUNDS_FLOW", Number(m.idx), "all", String(m.month));
+                          }}
+                          className="underline decoration-indigo-400 underline-offset-2 hover:text-[#4c3cce] cursor-pointer"
+                        >
+                          {fmtInr(Number(m.fundsFlow))}
+                        </button>
+                      </td>
                     </>
                   )}
                 </tr>

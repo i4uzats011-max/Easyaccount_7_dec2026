@@ -901,6 +901,29 @@ export function DisplayMoreReportsPanel({
                   entityIds: entityScopeIds,
                 });
               }}
+              onDrillFlowMonth={(flowKind, monthIdx, flowDir, monthLabel) => {
+                const startY = Number(fromDate.slice(0, 4));
+                const endY = Number(toDate.slice(0, 4));
+                const isMultiYear = endY - startY > 1;
+                const yr = isMultiYear
+                  ? monthIdx >= 4
+                    ? Math.min(2026, endY - 1)
+                    : Math.min(2027, endY)
+                  : monthIdx >= 4
+                    ? startY
+                    : endY;
+                const mm = String(monthIdx).padStart(2, "0");
+                const last = new Date(yr, monthIdx, 0).getDate();
+                setDrillTarget({
+                  sourceReport: activeEntry.label,
+                  title: `${activeEntry.label} — ${monthLabel}${flowDir === "inflow" ? " (Inflow)" : flowDir === "outflow" ? " (Outflow)" : ""}`,
+                  mode: flowKind,
+                  groupName: flowDir === "inflow" ? "inflow" : flowDir === "outflow" ? "outflow" : undefined,
+                  fromDate: `${yr}-${mm}-01`,
+                  toDate: `${yr}-${mm}-${String(last).padStart(2, "0")}`,
+                  entityIds: entityScopeIds,
+                });
+              }}
               onDrillStatType={(vType) => {
                 setDrillTarget({
                   sourceReport: activeEntry.label,

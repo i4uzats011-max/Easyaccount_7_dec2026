@@ -115,10 +115,15 @@ export function UniversalReportDrilldownModal({
     vouchers: DrillVoucherRow[];
   } | null>(null);
 
+  const [overrideFrom, setOverrideFrom] = useState<string>("");
+  const [overrideTo, setOverrideTo] = useState<string>("");
+
   useEffect(() => {
     queueMicrotask(() => {
       if (target) {
         setStack([{ target }]);
+        setOverrideFrom(target.fromDate || "");
+        setOverrideTo(target.toDate || "");
         setActiveTab("months");
         setSelectedIdx(0);
         setExpandedVoucherId(null);
@@ -129,6 +134,40 @@ export function UniversalReportDrilldownModal({
   }, [target]);
 
   const currentFrame = stack[stack.length - 1] ?? null;
+
+  const shiftMonthKey = (ym: string, delta: number): string => {
+    const [yy, mm] = ym.split("-").map(Number);
+    if (!yy || !mm) return ym;
+    const d = new Date(yy, mm - 1 + delta, 1);
+    return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}`;
+  };
+
+  const formatYmLabel = (ym: string): string => {
+    const [yy, mm] = ym.split("-").map(Number);
+    const names = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+    return yy && mm >= 1 && mm <= 12 ? `${names[mm - 1]} ${yy}` : ym;
+  };
+
+  const stepCurrentMonth = (delta: number) => {
+    if (!currentFrame?.month) return;
+    const nextYm = shiftMonthKey(currentFrame.month, delta);
+    const nextLbl = formatYmLabel(nextYm);
+    setStack((prev) =>
+      prev.map((fr, idx) =>
+        idx === prev.length - 1 ? { ...fr, month: nextYm, monthLabel: nextLbl } : fr
+      )
+    );
+    setExpandedVoucherId(null);
+  };
+
+  const shiftRangeYear = (delta: number) => {
+    const f = overrideFrom || currentFrame?.target.fromDate || "2026-04-01";
+    const t = overrideTo || currentFrame?.target.toDate || "2027-03-31";
+    const fy = Number(f.slice(0, 4)) + delta;
+    const ty = Number(t.slice(0, 4)) + delta;
+    setOverrideFrom(`${fy}${f.slice(4)}`);
+    setOverrideTo(`${ty}${t.slice(4)}`);
+  };
 
   const fetchFrame = useCallback(async () => {
     if (!currentFrame || !tenantId) return;
@@ -143,19 +182,32 @@ export function UniversalReportDrilldownModal({
       if (t.voucherType) qs.set("voucherType", t.voucherType);
       if (t.supplyGeo) qs.set("supplyGeo", t.supplyGeo);
       if (t.gstRate !== undefined && t.gstRate !== "") qs.set("gstRate", String(t.gstRate));
-      if (t.fromDate) qs.set("fromDate", t.fromDate);
-      if (t.toDate) qs.set("toDate", t.toDate);
-      if (t.entityIds && t.entityIds.length > 0) qs.set("entityIds", t.entityIds.join(","));
+      const effFrom = overrideFrom || t.fromDate || "";
+      const effTo = overrideTo || t.toDate || "";
+      if (effFrom && !currentFrame.month) qs.set("fromDate", effFrom);
+      if (effTo && !currentFrame.month) qs.set("toDate", effTo);
+      if (t.entityIds && t.entityIds.length > 0) {
+        const cleanEntityIds = t.entityIds.filter((id) => Boolean(id) && id.toUpperCase() !== "ALL");
+        if (cleanEntityIds.length > 0) qs.set("entityIds", cleanEntityIds.join(","));
+      }
       if (currentFrame.month) qs.set("month", currentFrame.month);
 
       const res = await fetch(`/api/accounting/report-drilldown?${qs.toString()}`, { cache: "no-store" });
-      const json = await res.json();
-      if (!res.ok) throw new Error(json?.error || "Drill-down query failed");
+      const rawText = await res.text();
+      let json: Record<string, unknown> | null = null;
+      try {
+        json = rawText ? (JSON.parse(rawText) as Record<string, unknown>) : null;
+      } catch {
+        json = null;
+      }
+      if (!res.ok || !json) {
+        throw new Error(String(json?.error || `Drill-down request failed (HTTP ${res.status})`));
+      }
       if (json.level === "MONTH_VOUCHERS") {
-        setMonthVouchers(json);
+        setMonthVouchers(json as unknown as NonNullable<typeof monthVouchers>);
         setMonthSummary(null);
       } else {
-        setMonthSummary(json);
+        setMonthSummary(json as unknown as NonNullable<typeof monthSummary>);
         setMonthVouchers(null);
       }
       setSelectedIdx(0);
@@ -164,7 +216,7 @@ export function UniversalReportDrilldownModal({
     } finally {
       setLoading(false);
     }
-  }, [currentFrame, tenantId]);
+  }, [currentFrame, tenantId, overrideFrom, overrideTo]);
 
   useEffect(() => {
     const id = setTimeout(() => {
@@ -280,13 +332,10 @@ export function UniversalReportDrilldownModal({
   };
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/70 backdrop-blur-[2px] p-3 sm:p-5" onClick={onClose}>
-      <div
-        onClick={(e) => e.stopPropagation()}
-        className="w-full max-w-5xl max-h-[88vh] flex flex-col rounded-2xl border border-slate-200 bg-white shadow-2xl overflow-hidden text-xs"
-      >
-        {/* Header + Breadcrumbs */}
-        <div className="bg-[#1c1f2e] text-white px-4 py-3 flex items-center justify-between gap-2 shrink-0">
+    <div className="fixed inset-0 z-50 flex flex-col bg-[#fafbfe] text-xs overflow-hidden">
+      <div className="w-full h-full flex flex-col overflow-hidden">
+        {/* Full-Page Next-Stage Header + Breadcrumbs */}
+        <div className="bg-[#1c1f2e] text-white px-4 sm:px-6 py-3 flex flex-wrap items-center justify-between gap-2 shrink-0 border-b border-indigo-900">
           <div className="min-w-0">
             <div className="flex flex-wrap items-center gap-1 text-[10px] text-indigo-200 font-semibold">
               <Layers className="h-3.5 w-3.5 text-indigo-300" />
@@ -304,15 +353,15 @@ export function UniversalReportDrilldownModal({
                 </span>
               ))}
             </div>
-            <div className="text-sm font-bold truncate mt-0.5">
+            <div className="text-sm sm:text-base font-bold truncate mt-0.5">
               {currentFrame.monthLabel
                 ? `${currentFrame.target.title} — ${currentFrame.monthLabel} Transactions & Dr/Cr Effect`
                 : `${currentFrame.target.title} — Month-Wise Summary (Enter / Click to Drill)`}
             </div>
           </div>
-          <div className="flex items-center gap-1.5 shrink-0">
+          <div className="flex flex-wrap items-center gap-1.5 shrink-0">
             <button type="button" onClick={goBack} className="inline-flex items-center gap-1 rounded-lg bg-white/10 hover:bg-white/20 px-2.5 py-1.5 font-semibold">
-              <ArrowLeft className="h-3.5 w-3.5" /> {stack.length > 1 ? "Back" : "Close"} (Esc)
+              <ArrowLeft className="h-3.5 w-3.5" /> {stack.length > 1 ? "Back" : "Return to Report"} (Esc)
             </button>
             <button type="button" onClick={exportCsv} className="inline-flex items-center gap-1 rounded-lg bg-white/10 hover:bg-white/20 px-2.5 py-1.5 font-semibold">
               <Download className="h-3.5 w-3.5" /> CSV
@@ -326,8 +375,90 @@ export function UniversalReportDrilldownModal({
           </div>
         </div>
 
+        {/* In-Place Period / Month Stepper Bar */}
+        <div className="bg-white border-b border-slate-200 px-4 sm:px-6 py-2 flex flex-wrap items-center justify-between gap-2 shrink-0">
+          {currentFrame.month ? (
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                onClick={() => stepCurrentMonth(-1)}
+                className="rounded-lg border border-indigo-200 bg-indigo-50 hover:bg-indigo-100 px-2.5 py-1 font-semibold text-[#4c3cce]"
+              >
+                ← Prev Month
+              </button>
+              <span className="font-bold text-slate-900 px-2">{currentFrame.monthLabel}</span>
+              <button
+                type="button"
+                onClick={() => stepCurrentMonth(1)}
+                className="rounded-lg border border-indigo-200 bg-indigo-50 hover:bg-indigo-100 px-2.5 py-1 font-semibold text-[#4c3cce]"
+              >
+                Next Month →
+              </button>
+            </div>
+          ) : (
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                onClick={() => shiftRangeYear(-1)}
+                className="rounded-lg border border-slate-300 bg-slate-50 hover:bg-slate-100 px-2 py-1 font-semibold text-slate-700"
+              >
+                ← Prev FY
+              </button>
+              <label className="inline-flex items-center gap-1 text-[11px] font-semibold text-slate-600">
+                From
+                <input
+                  type="date"
+                  value={overrideFrom}
+                  onChange={(e) => setOverrideFrom(e.target.value)}
+                  className="rounded border border-slate-300 px-2 py-0.5 font-mono text-[11px]"
+                />
+              </label>
+              <label className="inline-flex items-center gap-1 text-[11px] font-semibold text-slate-600">
+                To
+                <input
+                  type="date"
+                  value={overrideTo}
+                  onChange={(e) => setOverrideTo(e.target.value)}
+                  className="rounded border border-slate-300 px-2 py-0.5 font-mono text-[11px]"
+                />
+              </label>
+              <button
+                type="button"
+                onClick={() => shiftRangeYear(1)}
+                className="rounded-lg border border-slate-300 bg-slate-50 hover:bg-slate-100 px-2 py-1 font-semibold text-slate-700"
+              >
+                Next FY →
+              </button>
+              <button
+                type="button"
+                onClick={() => { setOverrideFrom("2025-04-01"); setOverrideTo("2026-03-31"); }}
+                className="rounded border border-indigo-200 bg-indigo-50 hover:bg-indigo-100 px-2 py-1 text-[10px] font-semibold text-[#4c3cce]"
+              >
+                FY 25-26
+              </button>
+              <button
+                type="button"
+                onClick={() => { setOverrideFrom("2026-04-01"); setOverrideTo("2027-03-31"); }}
+                className="rounded border border-indigo-200 bg-indigo-50 hover:bg-indigo-100 px-2 py-1 text-[10px] font-semibold text-[#4c3cce]"
+              >
+                FY 26-27
+              </button>
+              <button
+                type="button"
+                onClick={() => { setOverrideFrom("2018-04-01"); setOverrideTo("2027-03-31"); }}
+                className="rounded border border-slate-300 bg-white hover:bg-slate-50 px-2 py-1 text-[10px] font-semibold text-slate-700"
+              >
+                All Years
+              </button>
+            </div>
+          )}
+          <span className="text-[10px] text-slate-500">
+            Full-Page Stage View • Change period directly in-place • Keyboard: ↑/↓ Enter Esc
+          </span>
+        </div>
+
         {/* Body */}
-        <div className="flex-1 overflow-auto p-4 space-y-3">
+        <div className="flex-1 overflow-auto p-4 sm:p-6 space-y-3">
           {error && (
             <div className="rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 text-rose-800 font-semibold">{error}</div>
           )}
