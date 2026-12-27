@@ -285,7 +285,11 @@ export async function GET(request: Request) {
   await connection();
   await ensureDeveloperTableExists();
   const url = new URL(request.url);
-  const tenantId = url.searchParams.get("tenantId") || null;
+  const rawTenantId = url.searchParams.get("tenantId") || null;
+  const tenantId = rawTenantId && DEV_UUID_RX.test(rawTenantId) ? rawTenantId : null;
+  if (rawTenantId && !tenantId) {
+    return NextResponse.json({ error: "Valid tenantId UUID required" }, { status: 400 });
+  }
 
   const dev = await getAuthenticatedDeveloper();
   const user = await requireSessionUser().catch(() => null);
@@ -725,6 +729,9 @@ export async function POST(request: Request) {
 
   if (body.action === "export_tenant_json") {
     const exportTenantId = body.tenantId;
+    if (exportTenantId && !DEV_UUID_RX.test(exportTenantId)) {
+      return NextResponse.json({ error: "Invalid tenant UUID." }, { status: 400 });
+    }
     const [entRows, coaRows, partyRows, itemRows, voucherRows, jlRows] = await Promise.all([
       exportTenantId
         ? db.select().from(entities).where(eq(entities.tenant_id, exportTenantId))

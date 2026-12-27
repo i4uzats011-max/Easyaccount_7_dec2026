@@ -19,6 +19,9 @@ export async function GET(request: Request) {
 
   const access = await ensureTenantAccess(tenantId, user.id, user.email);
   if (!access) return NextResponse.json({ error: "Forbidden" }, { status: 403 });
+  if (access.permissions.entityId && access.role !== "MASTER_ADMIN" && access.role !== "AUDITOR") {
+    return NextResponse.json({ error: "Workspace-wide or Auditor access required for tenant-wide report accuracy metrics." }, { status: 403 });
+  }
 
   const report = await runReportAccuracyMl(tenantId);
   return NextResponse.json({ ok: true, ...report });

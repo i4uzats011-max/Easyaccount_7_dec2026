@@ -106,8 +106,9 @@ export async function POST(request: Request) {
     const tenantId = String(form?.get("tenantId") || "");
     const voucherId = String(form?.get("voucherId") || "");
     const file = form?.get("file");
-    if (!tenantId || !voucherId || !(file instanceof File)) {
-      return NextResponse.json({ error: "tenantId, voucherId, and PDF/image file are required" }, { status: 400 });
+    const uuidRe = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+    if (!tenantId || !uuidRe.test(tenantId) || !voucherId || !uuidRe.test(voucherId) || !(file instanceof File)) {
+      return NextResponse.json({ error: "Valid tenantId UUID, voucherId UUID, and PDF/image file are required" }, { status: 400 });
     }
     if (!(file instanceof File) || file.size > 25 * 1024 * 1024) {
       return NextResponse.json({ error: "PDF/image file exceeds 25 MB limit." }, { status: 400 });

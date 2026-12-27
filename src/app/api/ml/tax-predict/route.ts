@@ -108,6 +108,11 @@ const TAX_RULES: TaxRule[] = [
   },
 ];
 
+function matchesKeywordBoundary(haystack: string, kw: string): boolean {
+  const escaped = kw.replace(/[.*+?^${}()|[\]\\]/g, "\\$&").replace(/\s+/g, "\\s+");
+  return new RegExp(`\\b${escaped}\\b`, "i").test(haystack);
+}
+
 export async function POST(request: Request) {
   const user = await requireSessionUser();
   if (!user) return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
@@ -129,8 +134,9 @@ export async function POST(request: Request) {
 
   const scored = TAX_RULES.filter((r) => (isSale ? r.regime === "TCS" : r.regime === "TDS"))
     .map((rule) => {
-      const hits = rule.keywords.filter((kw) => text.includes(kw)).length;
-      const thresholdHit = amount >= rule.threshold ? 1 : 0.35;
+      const hits = rule.keywords.filter((kw) => matchesKeywordBoundary(text, kw)).length;
+      const meetsThreshold = rule.threshold > 0 ? amount > rule.threshold : amount >= 0;
+      const thresholdHit = meetsThreshold ? 1 : 0.35;
       const score = rule.omitted
         ? 0.05
         : Math.min(0.98, Number(((hits * 0.28 + 0.15) * thresholdHit).toFixed(2)));
@@ -146,7 +152,7 @@ export async function POST(request: Request) {
         ita2025Section: rule.ita2025Section,
         rate: effectiveRate,
         panPenaltyApplied: !rule.omitted && !hasPan && rule.regime === "TDS",
-        applicable: !rule.omitted && amount >= rule.threshold && hits > 0,
+        applicable: !rule.omitted && meetsThreshold && hits > 0,
         confidence: score,
         estimatedTax: Number(((amount * effectiveRate) / 100).toFixed(2)),
         reason:
@@ -166,7 +172,7 @@ export async function POST(request: Request) {
         section: c.section,
         corpus: `${c.section} ${(rule?.keywords || []).join(" ")} ${c.reason}`,
         ruleConfidence: c.confidence,
-        aboveThreshold: amount >= (rule?.threshold ?? 0),
+        aboveThreshold: rule && rule.threshold > 0 ? amount > rule.threshold : amount >= 0,
       };
     }),
   });

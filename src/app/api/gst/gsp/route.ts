@@ -44,6 +44,9 @@ export async function POST(request: Request) {
 
   let loadedAuthorizedEntity = false;
   if (typeof body.entityId === "string" && body.entityId) {
+    if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(body.entityId)) {
+      return NextResponse.json({ error: "Valid entityId UUID required" }, { status: 400 });
+    }
     const [ent] = await db
       .select()
       .from(entities)

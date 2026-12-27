@@ -24,6 +24,8 @@ function toIsoDate(raw: unknown, fallback: string): string {
   return fallback;
 }
 
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
 function num(val: unknown): number {
   const n = Number(val ?? 0);
   return Number.isFinite(n) ? Number(n.toFixed(2)) : 0;
@@ -41,9 +43,9 @@ export async function POST(request: Request) {
     payload?: unknown;
   } | null;
 
-  if (!body?.tenantId || !body?.entityId || !body?.importType || !body?.payload) {
+  if (!body?.tenantId || !UUID_RE.test(body.tenantId) || !body?.entityId || !UUID_RE.test(body.entityId) || !body?.importType || !body?.payload) {
     return NextResponse.json(
-      { error: "tenantId, entityId, importType, and GST JSON payload are required" },
+      { error: "Valid tenantId UUID, entityId UUID, importType, and GST JSON payload are required" },
       { status: 400 }
     );
   }
@@ -144,6 +146,10 @@ export async function POST(request: Request) {
       val: number;
       txval: number;
       gst: number;
+      igst: number;
+      cgst: number;
+      sgst: number;
+      cess: number;
     }> = [];
 
     for (const grp of b2bList) {
@@ -154,12 +160,19 @@ export async function POST(request: Request) {
         if (flatInvoices.length >= 5000) break;
         const itms = (inv.itms as Array<Record<string, unknown>> | undefined) ?? [];
         let tx = 0;
-        let gst = 0;
+        let igst = 0;
+        let cgst = 0;
+        let sgst = 0;
+        let cess = 0;
         for (const it of itms) {
           const det = (it.itm_det as Record<string, unknown> | undefined) ?? it;
           tx += Math.max(0, num(det.txval));
-          gst += Math.max(0, num(det.iamt) + num(det.camt) + num(det.samt) + num(det.csamt));
+          igst += Math.max(0, num(det.iamt));
+          cgst += Math.max(0, num(det.camt));
+          sgst += Math.max(0, num(det.samt));
+          cess += Math.max(0, num(det.csamt));
         }
+        const gst = igst + cgst + sgst + cess;
         const total = num(inv.val) || Number((tx + gst).toFixed(2));
         if (tx === 0 && gst === 0 && total > 0) tx = total;
         flatInvoices.push({
@@ -169,6 +182,10 @@ export async function POST(request: Request) {
           val: total,
           txval: Number(tx.toFixed(2)),
           gst: Number(gst.toFixed(2)),
+          igst: Number(igst.toFixed(2)),
+          cgst: Number(cgst.toFixed(2)),
+          sgst: Number(sgst.toFixed(2)),
+          cess: Number(cess.toFixed(2)),
         });
       }
     }
@@ -232,6 +249,10 @@ export async function POST(request: Request) {
                     party_gstin: item.ctin,
                     taxable_amount: balancedTxval.toFixed(2),
                     gst_amount: item.gst.toFixed(2),
+                    igst_amount: item.igst.toFixed(2),
+                    cgst_amount: item.cgst.toFixed(2),
+                    sgst_amount: item.sgst.toFixed(2),
+                    cess_amount: item.cess.toFixed(2),
                     total_amount: item.val.toFixed(2),
                     status: "POSTED",
                     created_by: user.email ?? user.id,
@@ -251,6 +272,7 @@ export async function POST(request: Request) {
                     line_no: 1,
                     debit: isSalesImport ? item.val.toFixed(2) : "0",
                     credit: isSalesImport ? "0" : item.val.toFixed(2),
+                    is_party_ledger: true,
                     description: `${body.importType} Party ${item.ctin}`,
                   },
                   {

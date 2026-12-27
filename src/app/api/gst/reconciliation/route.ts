@@ -123,6 +123,8 @@ function extractPortalRowsFromPayload(raw: unknown): PortalInvoiceRow[] {
   return out;
 }
 
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
 export async function GET(request: Request) {
   await connection();
   const user = await requireSessionUser();
@@ -136,13 +138,16 @@ export async function GET(request: Request) {
   const to = url.searchParams.get("to") || "";
   const periodLabel = url.searchParams.get("period") || "";
 
-  if (!tenantId) return NextResponse.json({ error: "tenantId required" }, { status: 400 });
+  if (!tenantId || !UUID_RE.test(tenantId)) return NextResponse.json({ error: "Valid tenantId UUID required" }, { status: 400 });
+  if (entityId && entityId !== "ALL" && !UUID_RE.test(entityId)) {
+    return NextResponse.json({ error: "Valid entityId UUID required" }, { status: 400 });
+  }
   const access = await ensureTenantAccess(tenantId, user.id, user.email);
   if (!access) return NextResponse.json({ error: "Forbidden" }, { status: 403 });
-  if (access.permissions.entityId && entityId && access.permissions.entityId !== entityId) {
+  if (access.permissions.entityId && entityId && entityId !== "ALL" && access.permissions.entityId !== entityId) {
     return NextResponse.json({ error: "RBAC: user restricted to another branch" }, { status: 403 });
   }
-  const scopedEntityId = access.permissions.entityId || entityId;
+  const scopedEntityId = access.permissions.entityId || (entityId && entityId !== "ALL" ? entityId : null);
 
   await ensureErpSchemaReady();
 
@@ -232,8 +237,8 @@ export async function POST(request: Request) {
   const body = (await request.json().catch(() => null)) as Record<string, unknown> | null;
   const tenantId = typeof body?.tenantId === "string" ? body.tenantId : "";
   const entityId = typeof body?.entityId === "string" ? body.entityId : "";
-  if (!tenantId || !entityId) {
-    return NextResponse.json({ error: "tenantId and entityId required" }, { status: 400 });
+  if (!tenantId || !UUID_RE.test(tenantId) || !entityId || !UUID_RE.test(entityId)) {
+    return NextResponse.json({ error: "Valid tenantId and entityId UUIDs required" }, { status: 400 });
   }
 
   const access = await ensureTenantAccess(tenantId, user.id, user.email);

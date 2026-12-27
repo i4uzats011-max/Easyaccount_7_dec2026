@@ -20,6 +20,9 @@ export async function GET(request: Request) {
 
   const access = await ensureTenantAccess(tenantId, user.id, user.email);
   if (!access) return NextResponse.json({ error: "Forbidden" }, { status: 403 });
+  if (access.permissions.entityId && access.role !== "MASTER_ADMIN" && access.role !== "AUDITOR") {
+    return NextResponse.json({ error: "Workspace-wide or Auditor access required for compliance audit reports." }, { status: 403 });
+  }
 
   const [report, dualModelReport] = await Promise.all([
     runRegulationComplianceAudit(tenantId, { includeAiVerdict: false }),
@@ -48,7 +51,9 @@ export async function POST(request: Request) {
   if (!body.tenantId) return NextResponse.json({ error: "tenantId required" }, { status: 400 });
 
   const access = await ensureTenantAccess(body.tenantId, user.id, user.email);
-  if (!access) return NextResponse.json({ error: "Forbidden" }, { status: 403 });
+  if (!access || (access.role !== "MASTER_ADMIN" && access.role !== "AUDITOR")) {
+    return NextResponse.json({ error: "Master Admin or Auditor role required to run compliance audit loops." }, { status: 403 });
+  }
 
   const designGateReport = evaluateKnowledgeAndDesignGate(process.cwd());
 
