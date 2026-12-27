@@ -931,7 +931,8 @@ function parseMt940Statement(text: string, bankName: string): ParsedBankTxn[] {
     const mm = m61[1].slice(2, 4);
     const dd = m61[1].slice(4, 6);
     if (Number(mm) < 1 || Number(mm) > 12 || Number(dd) < 1 || Number(dd) > 31) continue;
-    const txnDate = `${yy >= 70 ? 1900 + yy : 2000 + yy}-${mm}-${dd}`;
+    const txnDate = formatValidUtcIso(yy >= 70 ? 1900 + yy : 2000 + yy, Number(mm), Number(dd));
+    if (!txnDate) continue;
     const isCredit = m61[2] === "C" || m61[2] === "RD";
     const amt = Number(m61[3].replace(",", "."));
     if (!amt || !Number.isFinite(amt)) continue;
@@ -1116,10 +1117,17 @@ function parsePdfLayoutLines(lines: string[], bankName: string): ParsedBankTxn[]
           credit = nonBal[1].val;
         }
       } else if (nonBal.length === 1) {
-        const distDr = Math.abs(nonBal[0].pos - drPos);
-        const distCr = Math.abs(nonBal[0].pos - crPos);
-        if (distCr < distDr) credit = nonBal[0].val;
-        else debit = nonBal[0].val;
+        const amt = nonBal[0].val;
+        if (rowBal !== null && prevBalance !== null && Math.abs(prevBalance - amt - rowBal) <= 0.05) {
+          debit = amt;
+        } else if (rowBal !== null && prevBalance !== null && Math.abs(prevBalance + amt - rowBal) <= 0.05) {
+          credit = amt;
+        } else {
+          const distDr = Math.abs(nonBal[0].pos - drPos);
+          const distCr = Math.abs(nonBal[0].pos - crPos);
+          if (distCr < distDr) credit = amt;
+          else debit = amt;
+        }
       }
     } else {
       const amts = moneyMatches.map((m) => m.val);

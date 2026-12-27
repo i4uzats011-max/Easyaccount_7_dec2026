@@ -952,10 +952,10 @@ export function parseInvoiceTextSegment(opts: {
   const taxableDeclared =
     vs?.taxableAmount ||
     grabAmt(/(?:Taxable\s*(?:Amount|Value)|Total\s*(?:Amount\s*)?Before\s*(?:GST|Tax)|Sub\s*-?\s*Total)\s*[:\-()]*\s*(?:(?:Rs\.?|INR|[₹£$])\s*[:\-()]*\s*)?([\d,]+(?:\.\d{1,2})?)(?:\/-)?/i);
-  const cgstAmount = round2(vs?.cgstAmount ?? grabAmt(/(?:\(\+\)\s*)?CGST\s*(?:@?\s*[\d.]+%?)?\s*[:\-()]*\s*(?:(?:Rs\.?|INR|₹)\s*[:\-()]*\s*)?([\d,]+(?:\.\d{1,2})?)(?:\/-)?/i));
-  const sgstAmount = round2(vs?.sgstAmount ?? grabAmt(/(?:\(\+\)\s*)?SGST\s*(?:@?\s*[\d.]+%?)?\s*[:\-()]*\s*(?:(?:Rs\.?|INR|₹)\s*[:\-()]*\s*)?([\d,]+(?:\.\d{1,2})?)(?:\/-)?/i));
-  const igstAmount = round2(vs?.igstAmount ?? grabAmt(/(?:\(\+\)\s*)?IGST\s*(?:@?\s*[\d.]+%?)?\s*[:\-()]*\s*(?:(?:Rs\.?|INR|₹)\s*[:\-()]*\s*)?([\d,]+(?:\.\d{1,2})?)(?:\/-)?/i));
-  const vatAmount = round2(grabAmt(/\bVAT\s*(?:@?\s*[\d.]+%?)?\s*[:\-()]*\s*(?:(?:Rs\.?|INR|[₹£$])\s*[:\-()]*\s*)?([\d,]+(?:\.\d{1,2})?)(?:\/-)?/i));
+  const cgstAmount = round2(vs?.cgstAmount ?? grabAmt(/(?:\(\+\)\s*)?CGST(?:\s*(?:\(\s*@?\s*\d+(?:\.\d+)?\s*%\s*\)|@?\s*\d+(?:\.\d+)?\s*%))?\s*[:\-()]*\s*(?:(?:Rs\.?|INR|₹)\s*[:\-()]*\s*)?([\d,]+(?:\.\d{1,2})?)(?![%\d]|\.\d)(?:\/-)?/i));
+  const sgstAmount = round2(vs?.sgstAmount ?? grabAmt(/(?:\(\+\)\s*)?SGST(?:\s*(?:\(\s*@?\s*\d+(?:\.\d+)?\s*%\s*\)|@?\s*\d+(?:\.\d+)?\s*%))?\s*[:\-()]*\s*(?:(?:Rs\.?|INR|₹)\s*[:\-()]*\s*)?([\d,]+(?:\.\d{1,2})?)(?![%\d]|\.\d)(?:\/-)?/i));
+  const igstAmount = round2(vs?.igstAmount ?? grabAmt(/(?:\(\+\)\s*)?IGST(?:\s*(?:\(\s*@?\s*\d+(?:\.\d+)?\s*%\s*\)|@?\s*\d+(?:\.\d+)?\s*%))?\s*[:\-()]*\s*(?:(?:Rs\.?|INR|₹)\s*[:\-()]*\s*)?([\d,]+(?:\.\d{1,2})?)(?![%\d]|\.\d)(?:\/-)?/i));
+  const vatAmount = round2(grabAmt(/\bVAT(?:\s*(?:\(\s*@?\s*\d+(?:\.\d+)?\s*%\s*\)|@?\s*\d+(?:\.\d+)?\s*%))?\s*[:\-()]*\s*(?:(?:Rs\.?|INR|[₹£$])\s*[:\-()]*\s*)?([\d,]+(?:\.\d{1,2})?)(?![%\d]|\.\d)(?:\/-)?/i));
   const freightAmount = round2(vs?.freightAmount ?? grabAmt(/Freight\s*[:\-()]*\s*(?:(?:Rs\.?|INR|₹)\s*[:\-()]*\s*)?([\d,]+(?:\.\d{1,2})?)(?:\/-)?/i));
   const roundOffMatch = text.match(/Round\s*Off\s*[:\-()]*\s*(-|\(\s*-\s*\))?\s*(?:(?:Rs\.?|INR|₹)\s*)?(-?[\d,]+(?:\.\d{1,2})?)\s*(\(-\)|-\))?/i);
   const roundOffRaw = roundOffMatch ? parseNum(roundOffMatch[2]) : 0;

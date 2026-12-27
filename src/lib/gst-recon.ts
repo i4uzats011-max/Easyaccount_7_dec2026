@@ -582,6 +582,7 @@ export interface Gstr9And9cSummary {
     part2CreditNotesNet: number;
     part2TotalOutputTax: number;
     part3ItcBooksClaimed: number;
+    hasPortal2b: boolean;
     part3ItcPortal2bTable8A: number;
     part3ItcDifference8D: number;
     part3ImportIgstBoe: number;
@@ -598,7 +599,7 @@ export interface Gstr9And9cSummary {
     auditedBooksItc: number;
     gstr9ClaimedItc: number;
     itcVarianceTable12F: number;
-    status: "RECONCILED" | "VARIANCE_DETECTED";
+    status: "RECONCILED" | "VARIANCE_DETECTED" | "AWAITING_2B";
   };
 }
 
@@ -656,15 +657,17 @@ export function buildGstr9And9cArchitecture(input: {
   const part3IneligibleItcPartB = ineligiblePurchases.reduce((s, v) => s + num(v.gst_amount), 0);
 
   const portal2bRecords = input.portalRecords.filter((p) => p.return_type === "GSTR2B");
-  const part3ItcPortal2bTable8A =
-    portal2bRecords.length > 0
-      ? portal2bRecords.reduce(
-          (s, p) => s + num(p.iamt) + num(p.camt) + num(p.samt) + num(p.csamt),
-          0
-        )
-      : itcBooksClaimed;
+  const hasPortal2b = portal2bRecords.length > 0;
+  const part3ItcPortal2bTable8A = hasPortal2b
+    ? portal2bRecords.reduce(
+        (s, p) => s + num(p.iamt) + num(p.camt) + num(p.samt) + num(p.csamt),
+        0
+      )
+    : 0;
 
-  const part3ItcDifference8D = Number((part3ItcPortal2bTable8A - itcBooksClaimed).toFixed(2));
+  const part3ItcDifference8D = hasPortal2b
+    ? Number((part3ItcPortal2bTable8A - itcBooksClaimed).toFixed(2))
+    : 0;
   const netOutTurnover = Number((salesTaxable + outwardDnTaxable - cnTaxable).toFixed(2));
 
   const gstr9Applicability =
@@ -691,6 +694,7 @@ export function buildGstr9And9cArchitecture(input: {
       part2CreditNotesNet: Number((-cnTaxable).toFixed(2)),
       part2TotalOutputTax: Number(outTax.toFixed(2)),
       part3ItcBooksClaimed: auditedItc,
+      hasPortal2b,
       part3ItcPortal2bTable8A: Number(part3ItcPortal2bTable8A.toFixed(2)),
       part3ItcDifference8D,
       part3ImportIgstBoe: Number(part3ImportIgstBoe.toFixed(2)),
@@ -706,8 +710,12 @@ export function buildGstr9And9cArchitecture(input: {
       taxVarianceTable9R: 0,
       auditedBooksItc: auditedItc,
       gstr9ClaimedItc: auditedItc,
-      itcVarianceTable12F: Math.abs(part3ItcDifference8D),
-      status: Math.abs(part3ItcDifference8D) <= 1 ? "RECONCILED" : "VARIANCE_DETECTED",
+      itcVarianceTable12F: hasPortal2b ? Math.abs(part3ItcDifference8D) : 0,
+      status: !hasPortal2b
+        ? "AWAITING_2B"
+        : Math.abs(part3ItcDifference8D) <= 1
+          ? "RECONCILED"
+          : "VARIANCE_DETECTED",
     },
   };
 }

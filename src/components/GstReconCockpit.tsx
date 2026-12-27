@@ -460,10 +460,12 @@ export function GstReconCockpit({
               className={`rounded-full px-3 py-1 font-bold border ${
                 gstr9And9c.gstr9c.status === "RECONCILED"
                   ? "bg-emerald-50 text-emerald-800 border-emerald-200"
-                  : "bg-amber-50 text-amber-800 border-amber-200"
+                  : gstr9And9c.gstr9c.status === "AWAITING_2B"
+                    ? "bg-slate-100 text-slate-700 border-slate-300"
+                    : "bg-amber-50 text-amber-800 border-amber-200"
               }`}
             >
-              GSTR-9C: {gstr9And9c.gstr9c.status}
+              GSTR-9C: {gstr9And9c.gstr9c.status === "AWAITING_2B" ? "AWAITING GSTR-2B" : gstr9And9c.gstr9c.status}
             </span>
           </div>
 
@@ -483,7 +485,9 @@ export function GstReconCockpit({
                 ₹{fmtInr(gstr9And9c.gstr9.part3ItcBooksClaimed)}
               </div>
               <div className="text-[11px] text-emerald-700 mt-0.5">
-                8A Portal: ₹{fmtInr(gstr9And9c.gstr9.part3ItcPortal2bTable8A)} (Diff: ₹{fmtInr(gstr9And9c.gstr9.part3ItcDifference8D)})
+                {gstr9And9c.gstr9.hasPortal2b
+                  ? `8A Portal: ₹${fmtInr(gstr9And9c.gstr9.part3ItcPortal2bTable8A)} (Diff: ₹${fmtInr(gstr9And9c.gstr9.part3ItcDifference8D)})`
+                  : "8A Portal: — (Sync/Import GSTR-2B)"}
               </div>
             </div>
             <div className="rounded-xl border border-sky-200 bg-sky-50/70 p-3.5">
@@ -501,7 +505,9 @@ export function GstReconCockpit({
                 Var ₹{fmtInr(gstr9And9c.gstr9c.turnoverVarianceTable5R)}
               </div>
               <div className="text-[11px] text-indigo-800 mt-0.5">
-                ITC Diff (12F): ₹{fmtInr(gstr9And9c.gstr9c.itcVarianceTable12F)}
+                {gstr9And9c.gstr9.hasPortal2b
+                  ? `ITC Diff (12F): ₹${fmtInr(gstr9And9c.gstr9c.itcVarianceTable12F)}`
+                  : "ITC Diff (12F): — (Load GSTR-2B)"}
               </div>
             </div>
           </div>

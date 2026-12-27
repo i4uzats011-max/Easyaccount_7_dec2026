@@ -1694,6 +1694,7 @@ export async function runSmartErpChatbotQuery(input: {
               WHEN v.voucher_type IN ('PURCHASE', 'EXPENSE')
                 AND v.total_amount > 10000
                 AND lower(coalesce(v.narration, '')) LIKE '%cash%'
+                AND lower(coalesce(v.narration, '')) NOT LIKE '%cash discount%'
                 AND lower(coalesce(v.narration, '')) !~ '\\m(neft|rtgs|imps|upi|online|card|cheque|chq|bank|hdfc|icici|sbi|axis|kotak|pnb|bob|canara|union bank)\\M'
               THEN v.total_amount::numeric ELSE 0 END), 0)::float8 AS it_cash_exposure
           FROM vouchers v
@@ -1817,7 +1818,7 @@ export async function runSmartErpChatbotQuery(input: {
           LIMIT 25
         `),
         db.execute(sql`
-          SELECT COUNT(*)::int AS items_cnt, ROUND(COALESCE(SUM(qty_on_hand * avg_cost),0)::numeric, 2)::float8 AS stock_val
+          SELECT COUNT(*)::int AS items_cnt, ROUND(COALESCE(SUM(CASE WHEN qty_on_hand > 0 AND avg_cost > 0 THEN qty_on_hand * avg_cost ELSE 0 END), 0)::numeric, 2)::float8 AS stock_val
           FROM inventory_items
           WHERE tenant_id = ${input.tenantId}::uuid
           ${scopedEntityId ? sql`AND entity_id = ${scopedEntityId}::uuid` : sql``}

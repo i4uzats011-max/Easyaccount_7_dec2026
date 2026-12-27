@@ -862,9 +862,9 @@ export function SalesInvoiceStudio({
   const [exportTaxMode, setExportTaxMode] = useState<"LUT_ZERO" | "WITH_IGST">("LUT_ZERO");
   const [shippingBillNo, setShippingBillNo] = useState("");
   const [customsDateTime, setCustomsDateTime] = useState(() => {
-    const now = new Date();
+    const ist = new Date(Date.now() + 330 * 60_000);
     const pad = (n: number) => String(n).padStart(2, "0");
-    return `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())}T${pad(now.getHours())}:${pad(now.getMinutes())}`;
+    return `${ist.getUTCFullYear()}-${pad(ist.getUTCMonth() + 1)}-${pad(ist.getUTCDate())}T${pad(ist.getUTCHours())}:${pad(ist.getUTCMinutes())}`;
   });
   const [customDutyLedgerId, setCustomDutyLedgerId] = useState("");
   const [newItemCustomsEnabled, setNewItemCustomsEnabled] = useState(false);

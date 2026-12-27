@@ -495,7 +495,7 @@ async function loadTenantDataset(opts: ReportFilterOptions): Promise<LoadedDatas
 
 function getEffectiveOpening(acc: GlAccount): number {
   const amt = Number(acc.opening_balance || 0);
-  return acc.opening_balance_type === "CR" ? -amt : amt;
+  return acc.opening_balance_type === "CR" ? -Math.abs(amt) : amt;
 }
 
 function getSignedBalance(acc: GlAccount, jlPeriodDr: number, jlPeriodCr: number): number {
@@ -1958,13 +1958,22 @@ interface TrialBalanceTreeNode {
         if (v.status !== "POSTED") continue;
         const lines = ds.invLinesByVoucher.get(v.id) ?? [];
         const vTaxable = Number(v.taxable_amount || 0);
+        const rateWeightTotal = lines.reduce(
+          (s, ln) => s + (Math.abs(Number(ln.taxable_amount || 0)) * Number(ln.gst_rate || 0)) / 100,
+          0
+        );
         for (const l of lines) {
           const hsn = (l.hsn_code || "UNSPECIFIED").trim();
           const uqc = uqcForUnit(l.unit_code || "PCS", ds.uqcBySymbol);
           const rate = Number(l.gst_rate || 0);
           const key = `${hsn}::${uqc}::${rate}`;
           const tx = Math.abs(Number(l.taxable_amount || 0));
-          const ratio = vTaxable > 0 ? tx / vTaxable : 0;
+          const ratio =
+            rateWeightTotal > 0
+              ? ((tx * rate) / 100) / rateWeightTotal
+              : vTaxable > 0
+                ? tx / vTaxable
+                : 0;
           const row = map.get(key) ?? { hsn, description: l.item_name.slice(0, 60), uqc, qty: 0, taxRate: rate, taxable: 0, igst: 0, cgst: 0, sgst: 0, cess: 0, tax: 0, total: 0 };
           row.qty = round2(row.qty + Number(l.qty || 0));
           row.taxable = round2(row.taxable + tx);
@@ -2227,7 +2236,7 @@ interface TrialBalanceTreeNode {
       const total = Number(v.total_amount || 0);
       const paid = Number(v.paid_amount || 0);
       const pending = Math.max(0, total - paid);
-      const age = daysBetween(v.posting_date, ds.asOfDate);
+      const age = daysBetween(v.supplier_invoice_date || v.posting_date, ds.asOfDate);
       if (pending < 0.01) {
         if (age <= 45) { row.paidWithinCount += 1; row.paidWithinAmt = round2(row.paidWithinAmt + total); }
         else { row.paidAfterCount += 1; row.paidAfterAmt = round2(row.paidAfterAmt + total); }

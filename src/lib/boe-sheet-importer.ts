@@ -434,8 +434,16 @@ export function parseTabularSheetRows(rows: string[][]): NormalizedVoucherDraft[
   const cUom = colIdx("unit", "uom", "uqc");
   const cAltQty = colIdx("altqty", "weightqty", "net", "billing");
   const cAltUom = colIdx("altunit", "altuom", "boeehanarate", "weightunit");
-  const cRateFx = colIdx("rateforex", "unitpriceusd", "perunit", "clerencerate", "clearancerate", "rate");
-  const cAmtFx = colIdx("amountforex", "amountusd", "amtsusd", "amount");
+  const cRateFx = colIdxSafe(
+    ["rateforex", "unitpriceusd", "perunit", "clerencerate", "clearancerate", "rate"],
+    ["gst", "igst", "cgst", "sgst", "tax", "bcd", "sws", "duty", "exchange", "exrate", "fxrate", "cbic", "customs"],
+    true
+  );
+  const cAmtFx = colIdxSafe(
+    ["amountforex", "amountusd", "amtsusd", "amount"],
+    ["igst", "cgst", "sgst", "gst", "tax", "bcd", "sws", "duty", "assessable", "basic", "inr"],
+    true
+  );
   const cGstPct = colIdxSafe(
     ["gstrate", "igstpct", "igstrate", "gstpct", "gstpercent", "igst"],
     ["inr", "amt", "amount", "val", "value", "gstin"]
@@ -447,9 +455,15 @@ export function parseTabularSheetRows(rows: string[][]): NormalizedVoucherDraft[
     true
   );
   const cBasicInr = colIdx("amoutout", "basicinr");
-  const cBcdAmt = colIdx("bcdinr", "bcd", "customduty");
-  const cBcdPct = colIdx("bcdpct");
-  const cSwsPct = colIdx("swspct");
+  const cBcdAmt = colIdxSafe(["bcdinr", "bcdamt", "bcdamount", "bcd", "customduty"], ["pct", "percent", "rate"], true);
+  const cBcdPct =
+    colIdx("bcdpct", "bcdpercent", "bcdrate") >= 0
+      ? colIdx("bcdpct", "bcdpercent", "bcdrate")
+      : hdrs.findIndex((h, i) => h.includes("bcd") && rawHdrs[i]?.includes("%"));
+  const cSwsPct =
+    colIdx("swspct", "swspercent", "swsrate") >= 0
+      ? colIdx("swspct", "swspercent", "swsrate")
+      : hdrs.findIndex((h, i) => h.includes("sws") && rawHdrs[i]?.includes("%"));
   const cGodown = colIdx("godown", "warehouse");
 
   if (cItem < 0) return [];
@@ -543,7 +557,8 @@ export function parseTabularSheetRows(rows: string[][]): NormalizedVoucherDraft[
 
     const assValCol = cAssVal >= 0 ? safeNum(row[cAssVal]) : 0;
     const bcdPctVal = cBcdPct >= 0 ? safeNum(row[cBcdPct]) : 0;
-    const swsPctVal = cSwsPct >= 0 ? safeNum(row[cSwsPct]) : 10;
+    const swsPctVal =
+      cSwsPct >= 0 && String(row[cSwsPct] ?? "").trim() !== "" ? safeNum(row[cSwsPct]) : 10;
     const explicitBcd = cBcdAmt >= 0 ? safeNum(row[cBcdAmt]) : 0;
 
     const assessableValueInr =
@@ -552,7 +567,7 @@ export function parseTabularSheetRows(rows: string[][]): NormalizedVoucherDraft[
         : Number(
             (
               basicInr +
-              (bcdPctVal > 0 ? basicInr * (bcdPctVal / 100) * (1 + swsPctVal / 100) : explicitBcd)
+              (bcdPctVal > 0 ? basicInr * (bcdPctVal / 100) * (1 + Math.max(0, swsPctVal) / 100) : explicitBcd)
             ).toFixed(2)
           );
 
@@ -560,11 +575,15 @@ export function parseTabularSheetRows(rows: string[][]): NormalizedVoucherDraft[
       explicitBcd > 0
         ? explicitBcd
         : Math.max(0, Number((assessableValueInr - basicInr).toFixed(2)));
+    const bcdBase = assValCol > 0 ? assValCol : basicInr;
     const bcdAmountInr =
       bcdPctVal > 0
-        ? Number((basicInr * (bcdPctVal / 100)).toFixed(2))
+        ? Number((bcdBase * (bcdPctVal / 100)).toFixed(2))
         : Number((bcdPlusSwsTotal / (1 + Math.max(0, swsPctVal) / 100)).toFixed(2));
-    const swsAmountInr = Math.max(0, Number((bcdPlusSwsTotal - bcdAmountInr).toFixed(2)));
+    const swsAmountInr =
+      bcdPctVal > 0 && explicitBcd <= 0
+        ? Number((bcdAmountInr * (Math.max(0, swsPctVal) / 100)).toFixed(2))
+        : Math.max(0, Number((bcdPlusSwsTotal - bcdAmountInr).toFixed(2)));
 
     const gstRate =
       carryMode === "EXPORT_WOPAY"

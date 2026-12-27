@@ -525,7 +525,7 @@ export function resolveMlHsCode(input: {
       }
       return { hsn: "8479", gstRate: 18, confidence: 0.5, fromSource: "DEFAULT" };
     }
-    return { hsn: cleanExplicit, gstRate: topItem?.gstRate ?? topHead?.gstRate ?? 18, confidence: 1, fromSource: "EXPLICIT" };
+    return { hsn: cleanExplicit, gstRate: lookupHsnByCode(cleanExplicit)?.gstRate ?? topItem?.gstRate ?? topHead?.gstRate ?? 18, confidence: 1, fromSource: "EXPLICIT" };
   }
 
   if (topItem && topItem.confidence >= 0.35) {
@@ -535,7 +535,7 @@ export function resolveMlHsCode(input: {
     return { hsn: extractCleanHsCode(topHead.hsn), gstRate: topHead.gstRate, confidence: topHead.confidence, fromSource: "SALES_HEAD_ML" };
   }
   if (cleanExplicit) {
-    return { hsn: cleanExplicit, gstRate: 18, confidence: 0.7, fromSource: "EXPLICIT" };
+    return { hsn: cleanExplicit, gstRate: lookupHsnByCode(cleanExplicit)?.gstRate ?? 18, confidence: 0.7, fromSource: "EXPLICIT" };
   }
   return { hsn: "8471", gstRate: 18, confidence: 0.25, fromSource: "DEFAULT" };
 }

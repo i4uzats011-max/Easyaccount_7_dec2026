@@ -616,7 +616,7 @@ export function parseEmployeeBulkCsv(csvText: string): {
       pan,
       uanNumber,
       esicIpNumber,
-      basicSalary: basicSalary || 15000,
+      basicSalary: gross > 0 ? basicSalary : 15000,
       daSalary,
       hra,
       conveyanceAllowance,

@@ -973,10 +973,11 @@ export function evaluateTdsWorkingWorkspace(input: {
       : challanGuidance.reduce((s, c) => s + c.matchedCsiAmount, 0)
   );
 
+  const totalChallanTds = round2(challanGuidance.reduce((s, c) => s + c.tdsTaxAmount, 0));
   const fvuLines: string[] = [];
   fvuLines.push(`1^FH^NS1^R^${todayYmd}^1^D^${fvuField(tan)}^EASYACCOUNT-TDS-UTILITY^`);
   fvuLines.push(
-    `2^BH^1^${challanGuidance.length || 1}^${formType}^${quarter}^${fyStart}${String((fyStart + 1) % 100).padStart(2, "0")}^${fvuField(tan)}^${fvuField(pan)}^${fvuField(deductorObj.name)}^${category === "COMPANY" ? "K" : "M"}^${fvuField(deductorObj.address)}^${fvuField(deductorObj.stateName)}^${fvuField(deductorObj.pincode)}^${fvuField(deductorObj.responsibleName)}^${fvuField(deductorObj.responsibleDesignation)}^${totalGross.toFixed(2)}^${totalExpectedTds.toFixed(2)}^`
+    `2^BH^1^${challanGuidance.length || 1}^${formType}^${quarter}^${fyStart}${String((fyStart + 1) % 100).padStart(2, "0")}^${fvuField(tan)}^${fvuField(pan)}^${fvuField(deductorObj.name)}^${category === "COMPANY" ? "K" : "M"}^${fvuField(deductorObj.address)}^${fvuField(deductorObj.stateName)}^${fvuField(deductorObj.pincode)}^${fvuField(deductorObj.responsibleName)}^${fvuField(deductorObj.responsibleDesignation)}^${totalGross.toFixed(2)}^${totalChallanTds.toFixed(2)}^`
   );
 
   let lineSeq = 3;

@@ -205,9 +205,9 @@ export function extractFieldsFromPdfText(text: string): ExtractedPdfFields {
   const grandTotal = numOf(/(?:grand\s*total|net\s*payable|invoice\s*total|total\s*amount|amount\s*payable)\s*[:\-₹rs.]*\s*([0-9,]+(?:\.[0-9]{1,2})?)/gi)
     || numOf(/(?:total|₹|inr)\s*[:\-]?\s*([0-9,]+(?:\.[0-9]{1,2})?)/gi);
   const taxableAmount = numOf(/(?:taxable\s*(?:value|amount)|sub\s*total|assessable\s*value)\s*[:\-₹rs.]*\s*([0-9,]+(?:\.[0-9]{1,2})?)/gi);
-  const igst = numOf(/(?:igst)\s*(?:@\s*\d+(?:\.\d+)?%)?\s*[:\-₹rs.]*\s*([0-9,]+(?:\.[0-9]{1,2})?)/gi);
-  const cgst = numOf(/(?:cgst)\s*(?:@\s*\d+(?:\.\d+)?%)?\s*[:\-₹rs.]*\s*([0-9,]+(?:\.[0-9]{1,2})?)/gi);
-  const sgst = numOf(/(?:sgst|utgst)\s*(?:@\s*\d+(?:\.\d+)?%)?\s*[:\-₹rs.]*\s*([0-9,]+(?:\.[0-9]{1,2})?)/gi);
+  const igst = numOf(/(?:igst)(?:\s*(?:\(\s*@?\s*\d+(?:\.\d+)?\s*%\s*\)|@?\s*\d+(?:\.\d+)?\s*%))?\s*[:\-₹rs.]*\s*([0-9,]+(?:\.[0-9]{1,2})?)(?![%\d]|\.\d)/gi);
+  const cgst = numOf(/(?:cgst)(?:\s*(?:\(\s*@?\s*\d+(?:\.\d+)?\s*%\s*\)|@?\s*\d+(?:\.\d+)?\s*%))?\s*[:\-₹rs.]*\s*([0-9,]+(?:\.[0-9]{1,2})?)(?![%\d]|\.\d)/gi);
+  const sgst = numOf(/(?:sgst|utgst)(?:\s*(?:\(\s*@?\s*\d+(?:\.\d+)?\s*%\s*\)|@?\s*\d+(?:\.\d+)?\s*%))?\s*[:\-₹rs.]*\s*([0-9,]+(?:\.[0-9]{1,2})?)(?![%\d]|\.\d)/gi);
   const gstAmount = Number((igst + cgst + sgst).toFixed(2))
     || numOf(/(?:total\s*gst|tax\s*amount|total\s*tax)\s*[:\-₹rs.]*\s*([0-9,]+(?:\.[0-9]{1,2})?)/gi);
 

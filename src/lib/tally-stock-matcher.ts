@@ -248,8 +248,14 @@ export function parseTallyMasterSheetRows(rows: string[][]): TallyMasterParseRep
         const rawHsn = pickFirst(r, hsnCols);
         const hsnCode = rawHsn.replace(/\D/g, "").slice(0, 8);
         const rawGst = pickFirst(r, gstCols);
-        const parsedGst = Number(rawGst.replace(/[^\d.]/g, ""));
-        const gstRate = Number.isFinite(parsedGst) && rawGst !== "" ? parsedGst : 18;
+        const cleanedGst = rawGst.replace(/[^\d.]/g, "");
+        const parsedGst = cleanedGst ? Number(cleanedGst) : Number.NaN;
+        const gstRate =
+          Number.isFinite(parsedGst) && parsedGst >= 0 && parsedGst <= 100
+            ? parsedGst
+            : /\b(?:exempt|nil|zero)\b/i.test(rawGst)
+              ? 0
+              : 18;
 
         const key = `${name.toUpperCase()}::${baseUnit}`;
         if (seen.has(key)) continue;
@@ -327,8 +333,14 @@ export function parseTallyMasterSheetRows(rows: string[][]): TallyMasterParseRep
       const additionalUnit = cAltUnit >= 0 ? cleanUnitName(r[cAltUnit] || "") : "";
       const hsnCode = cHsn >= 0 ? (r[cHsn] || "").replace(/\D/g, "").slice(0, 8) : "";
       const rawGst = cGst >= 0 ? String(r[cGst] || "") : "";
-      const parsedGst = Number(rawGst.replace(/[^\d.]/g, ""));
-      const gstRate = cGst >= 0 && rawGst !== "" && Number.isFinite(parsedGst) ? parsedGst : 18;
+      const cleanedGst = rawGst.replace(/[^\d.]/g, "");
+      const parsedGst = cleanedGst ? Number(cleanedGst) : Number.NaN;
+      const gstRate =
+        cGst >= 0 && Number.isFinite(parsedGst) && parsedGst >= 0 && parsedGst <= 100
+          ? parsedGst
+          : /\b(?:exempt|nil|zero)\b/i.test(rawGst)
+            ? 0
+            : 18;
 
       const key = `${name.toUpperCase()}::${baseUnit}`;
       if (seen.has(key)) continue;
@@ -1290,7 +1302,7 @@ export function parseTallySampleVoucherXml(
         continue;
       }
 
-      if (/igst/i.test(ledgerName) || Boolean(rateTaxRaw)) {
+      if (/\bi\s*gst(?:\b|\d|%)/i.test(ledgerName) || Boolean(rateTaxRaw)) {
         const rateFromName = ledgerName.match(/(\d+(?:\.\d+)?)\s*%/)?.[1];
         const rateNum = Number(rateTaxRaw || rateFromName || 0);
         const prio = igstNamePriority(ledgerName);
@@ -1466,7 +1478,7 @@ export function matchTallyPartyLedgerName(
   const partySet = new Set(knownPartyLedgers.map((x) => x.toLowerCase()));
 
   const scored = pool
-    .filter((name) => !/\b(igst|cgst|sgst|bcd|sws|duty\s*payable|import\s*purchase|round\s*off)\b/i.test(name))
+    .filter((name) => !/\b(?:i\s*gst|c\s*gst|s\s*gst|ut\s*gst|bcd|sws|duty\s*payable|import\s*purchase|round\s*off)\b/i.test(name))
     .map((name) => {
       const cNorm = normalizeCorp(name) || name.toLowerCase();
       const cTokens = new Set(cNorm.split(" ").filter((t) => t.length >= 2));

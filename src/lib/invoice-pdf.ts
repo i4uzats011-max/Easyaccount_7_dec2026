@@ -1035,11 +1035,11 @@ export async function downloadBeautifulInvoicePdf(data: PdfInvoiceData): Promise
     doc.setTextColor(15, 23, 42);
     doc.text(data.docTitle.toUpperCase(), rightEdge, 15.5, { align: "right" });
     if (copyBadge) {
-      const bw = Math.min(44, doc.getTextWidth(copyBadge) * 0.65 + 6);
+      doc.setFontSize(5.6);
+      const bw = Math.min(44, doc.getTextWidth(copyBadge) + 6);
       doc.setDrawColor(148, 163, 184);
       doc.setFillColor(255, 255, 255);
       doc.roundedRect(rightEdge - bw, 18, bw, 5.2, 0.8, 0.8, "FD");
-      doc.setFontSize(5.6);
       doc.setTextColor(51, 65, 85);
       doc.text(copyBadge.slice(0, 26), rightEdge - bw / 2, 21.5, { align: "center" });
     }

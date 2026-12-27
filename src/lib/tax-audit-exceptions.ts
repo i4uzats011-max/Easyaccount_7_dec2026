@@ -215,6 +215,7 @@ export function evaluateStatutoryTaxAnd180DayExceptions(input: {
 
   // Map settled bill allocations per voucher_id and per (entity_id::party_name::bill_name)
   const billSettledByVoucherId = new Map<string, number>();
+  const drAgstAllocByVoucherId = new Map<string, number>();
   const billNetMap = new Map<string, { dr: number; cr: number; hasSettlement: boolean }>();
   for (const b of billRows) {
     const k = `${b.entity_id}::${(b.party_name || "").trim().toLowerCase()}::${(b.bill_name || "").trim().toLowerCase()}`;
@@ -227,6 +228,9 @@ export function evaluateStatutoryTaxAnd180DayExceptions(input: {
 
     if (b.dr_cr === "DR" && amt > 0) {
       billSettledByVoucherId.set(b.voucher_id, (billSettledByVoucherId.get(b.voucher_id) ?? 0) + amt);
+      if ((b.bill_type || "").trim().toLowerCase() === "agst ref") {
+        drAgstAllocByVoucherId.set(b.voucher_id, (drAgstAllocByVoucherId.get(b.voucher_id) ?? 0) + amt);
+      }
     }
   }
 
@@ -266,12 +270,35 @@ export function evaluateStatutoryTaxAnd180DayExceptions(input: {
     let poolSale = sorted
       .filter((v) => v.voucher_type === "SALES")
       .reduce((s, v) => s + Math.max(0, Number(v.total_amount || 0)), 0);
+    // Exclude amounts already explicitly allocated via "Agst Ref" so one payment/DN never settles two bills
     let poolDn = sorted
       .filter((v) => v.voucher_type === "DEBIT_NOTE")
-      .reduce((s, v) => s + Math.max(0, Number(v.total_amount || 0)), 0);
+      .reduce((s, v) => s + Math.max(0, Number(v.total_amount || 0) - (drAgstAllocByVoucherId.get(v.id) ?? 0)), 0);
     let poolPay = sorted
       .filter((v) => v.voucher_type === "PAYMENT" || (v.voucher_type === "BANK" && !isBankReceipt(v)))
-      .reduce((s, v) => s + Math.max(0, Number(v.total_amount || 0)), 0);
+      .reduce((s, v) => s + Math.max(0, Number(v.total_amount || 0) - (drAgstAllocByVoucherId.get(v.id) ?? 0)), 0);
+    // Also deduct purchase paid_amount / PAID status not already backed by bill_allocations from unallocated pool
+    let unbackedExplicitPaid = 0;
+    for (const pv of purchases) {
+      const tot = Math.max(0, Number(pv.total_amount || 0));
+      const bKey = `${pv.entity_id}::${(pv.party_name || "").trim().toLowerCase()}::${(pv.supplier_invoice_no || pv.voucher_number || "").trim().toLowerCase()}`;
+      const billEntry = billNetMap.get(bKey);
+      const explicitAlloc = billEntry?.hasSettlement
+        ? Math.min(billEntry.dr, billEntry.cr)
+        : billSettledByVoucherId.get(pv.id) ?? 0;
+      const explicitPaid = pv.payment_status === "PAID" ? tot : Math.min(tot, Math.max(Number(pv.paid_amount || 0), explicitAlloc));
+      if (explicitPaid > explicitAlloc) {
+        unbackedExplicitPaid += explicitPaid - explicitAlloc;
+      }
+    }
+    if (unbackedExplicitPaid > 0) {
+      const deductPay = Math.min(poolPay, unbackedExplicitPaid);
+      poolPay -= deductPay;
+      unbackedExplicitPaid -= deductPay;
+      if (unbackedExplicitPaid > 0) {
+        poolDn = Math.max(0, poolDn - unbackedExplicitPaid);
+      }
+    }
 
     let totalPurchaseAmount = 0;
     let settledByContraSale = 0;
