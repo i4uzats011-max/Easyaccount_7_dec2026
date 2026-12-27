@@ -23,7 +23,7 @@ const jsonSchema = z.object({
       debit: z.number().nonnegative().default(0),
       credit: z.number().nonnegative().default(0),
     })
-  ),
+  ).max(10000),
 });
 
 async function loadBookRows(params: {

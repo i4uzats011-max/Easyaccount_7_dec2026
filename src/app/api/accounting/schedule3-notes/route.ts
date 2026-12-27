@@ -102,10 +102,14 @@ export async function POST(request: Request) {
     return NextResponse.json({ error: "RBAC: Schedule III note editing permission denied" }, { status: 403 });
   }
 
+  const branchEntityId = access.permissions.entityId;
   await ensureSchedule3MappingTables();
 
   if (d.action === "create_heading") {
     const eid = d.entityId ?? null;
+    if (branchEntityId && eid !== branchEntityId) {
+      return NextResponse.json({ error: "RBAC: branch users can only manage headings for their assigned branch" }, { status: 403 });
+    }
     const inserted = await db.execute(sql`
       INSERT INTO bs_presentation_headings (tenant_id, entity_id, fy_label, section_type, note_no, heading_name, display_order)
       VALUES (${d.tenantId}::uuid, ${eid}::uuid, ${d.fyLabel}, ${d.sectionType}, ${d.noteNo}, ${d.headingName.trim()}, ${d.displayOrder})
@@ -115,22 +119,48 @@ export async function POST(request: Request) {
   }
 
   if (d.action === "delete_heading") {
+    if (branchEntityId) {
+      const hCheck = await db.execute(sql`
+        SELECT id FROM bs_presentation_headings
+        WHERE id = ${d.headingId}::uuid AND tenant_id = ${d.tenantId}::uuid AND entity_id = ${branchEntityId}::uuid
+        LIMIT 1
+      `);
+      if (!hCheck.rows || hCheck.rows.length === 0) {
+        return NextResponse.json({ error: "RBAC: heading not found in your assigned branch" }, { status: 403 });
+      }
+    }
     await db.execute(sql`
       DELETE FROM bs_presentation_headings
       WHERE id = ${d.headingId}::uuid AND tenant_id = ${d.tenantId}::uuid
+        ${branchEntityId ? sql`AND entity_id = ${branchEntityId}::uuid` : sql``}
     `);
     return NextResponse.json({ ok: true });
   }
 
   if (d.action === "map_ledger") {
     const eid = d.entityId ?? null;
+    if (branchEntityId && eid !== branchEntityId) {
+      return NextResponse.json({ error: "RBAC: branch users can only map ledgers for their assigned branch" }, { status: 403 });
+    }
     const accCheck = await db.execute(sql`
-      SELECT id FROM chart_of_accounts
+      SELECT id, entity_id FROM chart_of_accounts
       WHERE id = ${d.accountId}::uuid AND tenant_id = ${d.tenantId}::uuid
+        ${branchEntityId ? sql`AND entity_id = ${branchEntityId}::uuid` : sql``}
       LIMIT 1
     `);
     if (!accCheck.rows || accCheck.rows.length === 0) {
-      return NextResponse.json({ error: "Account not found in tenant" }, { status: 404 });
+      return NextResponse.json({ error: "Account not found in tenant/branch" }, { status: 404 });
+    }
+    if (d.headingId) {
+      const headCheck = await db.execute(sql`
+        SELECT id FROM bs_presentation_headings
+        WHERE id = ${d.headingId}::uuid AND tenant_id = ${d.tenantId}::uuid
+          ${branchEntityId ? sql`AND (entity_id IS NULL OR entity_id = ${branchEntityId}::uuid)` : sql``}
+        LIMIT 1
+      `);
+      if (!headCheck.rows || headCheck.rows.length === 0) {
+        return NextResponse.json({ error: "Heading not found in tenant/branch" }, { status: 404 });
+      }
     }
     await db.transaction(async (tx) => {
       await tx.execute(sql`
@@ -152,6 +182,9 @@ export async function POST(request: Request) {
 
   if (d.action === "unmap_ledger") {
     const eid = d.entityId ?? null;
+    if (branchEntityId && eid !== branchEntityId) {
+      return NextResponse.json({ error: "RBAC: branch users can only unmap ledgers for their assigned branch" }, { status: 403 });
+    }
     await db.execute(sql`
       DELETE FROM bs_ledger_mappings
       WHERE tenant_id = ${d.tenantId}::uuid
@@ -164,6 +197,9 @@ export async function POST(request: Request) {
 
   if (d.action === "clone_from_prev_fy") {
     const eid = d.entityId ?? null;
+    if (branchEntityId && eid !== branchEntityId) {
+      return NextResponse.json({ error: "RBAC: branch users can only clone headings for their assigned branch" }, { status: 403 });
+    }
     const { clonedHeadings, clonedMappings } = await db.transaction(async (tx) => {
       const [srcHeads, existingTargetHeads] = await Promise.all([
         tx.execute(sql`

@@ -102,7 +102,7 @@ export async function GET(request: Request) {
       hasSavedEwayCreds: Boolean(e.eway_username && e.eway_password_enc),
       flags: parseEntityFeatures(e.feature_flags, e.is_gst_registered),
     })),
-    mlModels: models.length > 0 ? models : await db.select().from(mlModelRegistry),
+    mlModels: models,
     auditChain: {
       ...auditChain,
       totalRecorded: auditRow?.samples_trained ?? auditEntries.length,

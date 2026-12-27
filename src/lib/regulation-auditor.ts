@@ -1,5 +1,5 @@
 import "server-only";
-import { and, eq, sql } from "drizzle-orm";
+import { and, eq, notLike, sql } from "drizzle-orm";
 import {
   billAllocations,
   chartOfAccounts,
@@ -121,7 +121,7 @@ export async function runRegulationComplianceAudit(
     db.select({ cnt: sql<number>`count(*)::int` }).from(godowns).where(eq(godowns.tenant_id, tenantId)),
     db.select({ cnt: sql<number>`count(*)::int` }).from(unitMasters).where(eq(unitMasters.tenant_id, tenantId)),
     db.select({ cnt: sql<number>`count(*)::int` }).from(chartOfAccounts).where(eq(chartOfAccounts.tenant_id, tenantId)),
-    db.select().from(mlModelRegistry),
+    db.select().from(mlModelRegistry).where(notLike(mlModelRegistry.model_key, "%:%")),
     listAiGatewayModels().catch(() => ({
       ok: false,
       ollamaOk: false,

@@ -1,5 +1,5 @@
 import "server-only";
-import { eq, sql } from "drizzle-orm";
+import { eq, notLike, sql } from "drizzle-orm";
 import { chartOfAccounts, db, journalLines, mlModelRegistry, vouchers } from "@/db";
 import { evaluateVehicleCapacityAndInsurance } from "./domain-knowledge-model";
 import { predictHsnLocally } from "./hsn-ml";
@@ -245,10 +245,15 @@ const DEFAULT_MODELS: Array<{
   },
 ];
 
+const DEFAULT_MODEL_KEYS = new Set<string>(DEFAULT_MODELS.map((d) => d.key));
+
 export async function ensureMlModelsSeeded() {
   return db.transaction(async (tx) => {
     await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtext('ml_models_seed'))`);
-    const existing = await tx.select().from(mlModelRegistry);
+    const existing = await tx
+      .select()
+      .from(mlModelRegistry)
+      .where(notLike(mlModelRegistry.model_key, "%:%"));
     const existingMap = new Map(existing.map((m) => [m.model_key, m]));
 
     for (const def of DEFAULT_MODELS) {
@@ -285,7 +290,10 @@ export async function ensureMlModelsSeeded() {
       }
     }
 
-    return tx.select().from(mlModelRegistry);
+    return tx
+      .select()
+      .from(mlModelRegistry)
+      .where(notLike(mlModelRegistry.model_key, "%:%"));
   });
 }
 
@@ -671,6 +679,7 @@ export async function runCentralModelRetraining(source = "manual") {
 
   const updated = [];
   for (const m of models) {
+    if (!DEFAULT_MODEL_KEYS.has(m.model_key)) continue;
     let curParams: Record<string, unknown> = {};
     try {
       const parsed = JSON.parse(m.parameters_json || "{}");

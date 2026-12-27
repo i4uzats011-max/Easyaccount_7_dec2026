@@ -1,5 +1,5 @@
 import "server-only";
-import { eq, sql } from "drizzle-orm";
+import { eq, notLike, sql } from "drizzle-orm";
 import { db, entities, mlModelRegistry, tenants } from "@/db";
 import { askAccountingCopilotDetailed } from "@/lib/ai";
 import { ABC_MACHINERY_AND_TRADING_ACCOUNTS } from "@/lib/abc-blueprint-catalog";
@@ -412,7 +412,7 @@ export async function getChatbotBootstrapMetadata(tenantId: string, entityId?: s
   const [tenantRows, entityRows, mlRows, vStats, businessModelState] = await Promise.all([
     db.select().from(tenants).where(eq(tenants.id, tenantId)).limit(1),
     db.select().from(entities).where(eq(entities.tenant_id, tenantId)),
-    db.select().from(mlModelRegistry),
+    db.select().from(mlModelRegistry).where(notLike(mlModelRegistry.model_key, "%:%")),
     db.execute(sql`
       SELECT
         count(*)::int AS total_vouchers,

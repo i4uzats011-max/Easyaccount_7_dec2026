@@ -1,4 +1,6 @@
 import { NextResponse, connection } from "next/server";
+import { and, eq } from "drizzle-orm";
+import { db, vouchers } from "@/db";
 import { ensureTenantAccess } from "@/lib/accounting";
 import { requireSessionUser } from "@/lib/auth/server";
 import {
@@ -53,6 +55,17 @@ export async function POST(request: Request) {
     if (!body.voucherId || !body.decision) {
       return NextResponse.json({ error: "voucherId and decision required" }, { status: 400 });
     }
+    if (access.permissions.entityId) {
+      const [vCheck] = await db
+        .select({ entity_id: vouchers.entity_id })
+        .from(vouchers)
+        .where(and(eq(vouchers.id, body.voucherId), eq(vouchers.tenant_id, body.tenantId)))
+        .limit(1);
+      if (!vCheck) return NextResponse.json({ error: "Voucher not found" }, { status: 404 });
+      if (vCheck.entity_id !== access.permissions.entityId) {
+        return NextResponse.json({ error: "RBAC: user restricted to another branch" }, { status: 403 });
+      }
+    }
     let updated;
     try {
       updated = await decideVoucherApproval({
@@ -75,6 +88,16 @@ export async function POST(request: Request) {
   if (body.action === "LOG_VENDOR_ALERT") {
     if (!access.permissions.canCreate && access.role !== "MASTER_ADMIN") {
       return NextResponse.json({ error: "RBAC: permission denied to dispatch vendor alerts" }, { status: 403 });
+    }
+    if (access.permissions.entityId && body.voucherId) {
+      const [vCheck] = await db
+        .select({ entity_id: vouchers.entity_id })
+        .from(vouchers)
+        .where(and(eq(vouchers.id, body.voucherId), eq(vouchers.tenant_id, body.tenantId)))
+        .limit(1);
+      if (vCheck && vCheck.entity_id !== access.permissions.entityId) {
+        return NextResponse.json({ error: "RBAC: user restricted to another branch" }, { status: 403 });
+      }
     }
     await recordComplianceAuditEvent({
       tenantId: body.tenantId,

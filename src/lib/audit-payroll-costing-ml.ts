@@ -1,5 +1,5 @@
 import "server-only";
-import { sql } from "drizzle-orm";
+import { notLike, sql } from "drizzle-orm";
 import { db, mlModelRegistry } from "@/db";
 import { upsertMlRegistryLocked } from "@/lib/ml-registry-upsert";
 
@@ -352,7 +352,10 @@ export async function runCustomsLawMl(tenantId: string) {
  *  - Regulatory Sync alignment (links to approval-gated /api/accounting/regulatory-sync)
  */
 export async function runCentralOrchestratorMetaSync() {
-  const rows = await db.select().from(mlModelRegistry);
+  const rows = await db
+    .select()
+    .from(mlModelRegistry)
+    .where(notLike(mlModelRegistry.model_key, "%:%"));
   const nowMs = Date.now();
   const models = rows.map((r) => {
     const acc = Number(r.accuracy_score || 0);

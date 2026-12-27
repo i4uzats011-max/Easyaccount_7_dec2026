@@ -417,6 +417,16 @@ export async function POST(request: Request) {
     if (d.parentEntityId && d.parentEntityId === d.childEntityId) {
       return NextResponse.json({ error: "A company cannot be linked as its own parent." }, { status: 400 });
     }
+    if (d.parentEntityId) {
+      const [validParent] = await db
+        .select({ id: entities.id })
+        .from(entities)
+        .where(and(eq(entities.id, d.parentEntityId), eq(entities.tenant_id, d.tenantId)))
+        .limit(1);
+      if (!validParent) {
+        return NextResponse.json({ error: "Parent company not found in this workspace." }, { status: 404 });
+      }
+    }
 
     const updated = await db.transaction(async (tx) => {
       const [row] = await tx
@@ -489,6 +499,16 @@ export async function POST(request: Request) {
     const access = await ensureTenantAccess(parsed.data.tenantId, user.id, user.email);
     if (!access || access.role !== "MASTER_ADMIN") {
       return NextResponse.json({ error: "Only Master Admin can manage RBAC" }, { status: 403 });
+    }
+    if (parsed.data.entityId) {
+      const [validEnt] = await db
+        .select({ id: entities.id })
+        .from(entities)
+        .where(and(eq(entities.id, parsed.data.entityId), eq(entities.tenant_id, parsed.data.tenantId)))
+        .limit(1);
+      if (!validEnt) {
+        return NextResponse.json({ error: "Assigned company/branch not found in this workspace." }, { status: 404 });
+      }
     }
     const cleanEmail = parsed.data.userEmail.trim().toLowerCase();
     const [existingMember] = await db

@@ -174,7 +174,13 @@ export async function GET(request: Request) {
   ).sort();
   const ledgerNames = Array.from(new Set(accRows.map((a) => a.name.trim()).filter(Boolean))).sort();
 
-  const parsedClasses = classRows.map((c) => {
+  const scopedCatRows = scopeEntityId
+    ? catRows.filter((c) => !c.entity_id || c.entity_id === scopeEntityId)
+    : catRows;
+  const scopedClassRows = scopeEntityId
+    ? classRows.filter((c) => !c.entity_id || c.entity_id === scopeEntityId)
+    : classRows;
+  const parsedClasses = scopedClassRows.map((c) => {
     let allocations: Array<{ costCenterId?: string; costCenterName: string; pct: number }> = [];
     try {
       const p = JSON.parse(c.allocations_json);
@@ -188,7 +194,7 @@ export async function GET(request: Request) {
   return NextResponse.json({
     ok: true,
     budgets: enrichedBudgets,
-    costCategories: catRows,
+    costCategories: scopedCatRows,
     costCenters: scopeEntityId ? ccRows.filter((c) => c.entity_id === scopeEntityId) : ccRows,
     costCenterClasses: parsedClasses,
     groupNames,
@@ -325,19 +331,47 @@ export async function DELETE(request: Request) {
   if (!tenantId || !kind || !id) {
     return NextResponse.json({ error: "tenantId, kind, and id required" }, { status: 400 });
   }
+  if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(id)) {
+    return NextResponse.json({ error: "Valid UUID id required" }, { status: 400 });
+  }
 
   const access = await ensureTenantAccess(tenantId, user.id, user.email);
   if (!access || (!access.permissions.canDelete && access.role !== "MASTER_ADMIN")) {
     return NextResponse.json({ error: "RBAC: delete permission required" }, { status: 403 });
   }
+  const branchEntId = access.permissions.entityId;
 
   await ensureErpSchemaReady();
   if (kind === "budget") {
-    await db.delete(companyBudgets).where(and(eq(companyBudgets.tenant_id, tenantId), eq(companyBudgets.id, id)));
+    await db
+      .delete(companyBudgets)
+      .where(
+        and(
+          eq(companyBudgets.tenant_id, tenantId),
+          eq(companyBudgets.id, id),
+          ...(branchEntId ? [eq(companyBudgets.entity_id, branchEntId)] : [])
+        )
+      );
   } else if (kind === "category") {
-    await db.delete(costCategories).where(and(eq(costCategories.tenant_id, tenantId), eq(costCategories.id, id)));
+    await db
+      .delete(costCategories)
+      .where(
+        and(
+          eq(costCategories.tenant_id, tenantId),
+          eq(costCategories.id, id),
+          ...(branchEntId ? [eq(costCategories.entity_id, branchEntId)] : [])
+        )
+      );
   } else if (kind === "class") {
-    await db.delete(costCenterClasses).where(and(eq(costCenterClasses.tenant_id, tenantId), eq(costCenterClasses.id, id)));
+    await db
+      .delete(costCenterClasses)
+      .where(
+        and(
+          eq(costCenterClasses.tenant_id, tenantId),
+          eq(costCenterClasses.id, id),
+          ...(branchEntId ? [eq(costCenterClasses.entity_id, branchEntId)] : [])
+        )
+      );
   } else {
     return NextResponse.json({ error: "Invalid kind" }, { status: 400 });
   }
