@@ -1610,7 +1610,7 @@ export function ErpGuideDeck({
             <div className="space-y-1">
               {filteredChapters.length === 0 ? (
                 <div className="rounded-lg border border-white/10 bg-black/20 p-3 text-[11px] text-slate-400 text-center">
-                  No matching topic tag found. Clear search to view all 40 chapters.
+                  No matching topic tag found. Clear search to view all {flatSlides.length} chapters.
                 </div>
               ) : (
                 filteredChapters.map((fs) => {

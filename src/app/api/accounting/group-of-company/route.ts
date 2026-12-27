@@ -5,6 +5,7 @@ import { chartOfAccounts, db, entities, journalLines, mlModelRegistry, vouchers 
 import { ensureTenantAccess } from "@/lib/accounting";
 import { appendTamperEvidentAuditLog } from "@/lib/audit-edit-log";
 import { requireSessionUser } from "@/lib/auth/server";
+import { mutateMlRegistryJsonLocked } from "@/lib/ml-registry-upsert";
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
@@ -17,30 +18,23 @@ interface GroupTagMap {
   byKey: Record<string, string>;
 }
 
-async function loadTagMap(tenantId: string): Promise<GroupTagMap> {
-  const [row] = await db
-    .select()
-    .from(mlModelRegistry)
-    .where(eq(mlModelRegistry.model_key, modelKey(tenantId)))
-    .limit(1);
-  if (!row?.parameters_json) return { byKey: {} };
+function parseTagMap(raw: string | null | undefined): GroupTagMap {
+  if (!raw) return { byKey: {} };
   try {
-    const parsed = JSON.parse(row.parameters_json) as GroupTagMap;
+    const parsed = JSON.parse(raw) as GroupTagMap;
     return { byKey: parsed.byKey ?? {} };
   } catch {
     return { byKey: {} };
   }
 }
 
-async function saveTagMap(tenantId: string, map: GroupTagMap) {
-  const { upsertMlRegistryLocked } = await import("@/lib/ml-registry-upsert");
-  await upsertMlRegistryLocked({
-    modelKey: modelKey(tenantId),
-    parametersJson: JSON.stringify(map),
-    accuracyScore: "1.0000",
-    samplesTrained: Object.keys(map.byKey).length,
-    tuningWindow: "TENANT_GROUP_OF_COMPANY_MAP",
-  });
+async function loadTagMap(tenantId: string): Promise<GroupTagMap> {
+  const [row] = await db
+    .select({ parameters_json: mlModelRegistry.parameters_json })
+    .from(mlModelRegistry)
+    .where(eq(mlModelRegistry.model_key, modelKey(tenantId)))
+    .limit(1);
+  return parseTagMap(row?.parameters_json);
 }
 
 /**
@@ -228,13 +222,27 @@ export async function POST(request: Request) {
     }
   }
 
-  const map = await loadTagMap(d.tenantId);
-  if (!d.groupOfCompany.trim()) {
-    delete map.byKey[key];
-  } else {
-    map.byKey[key] = d.groupOfCompany.trim();
-  }
-  await saveTagMap(d.tenantId, map);
+  const totalTags = await mutateMlRegistryJsonLocked({
+    modelKey: modelKey(d.tenantId),
+    tuningWindow: "TENANT_GROUP_OF_COMPANY_MAP",
+    defaultAccuracyScore: "1.0000",
+    parse: parseTagMap,
+    mutate: (map) => {
+      const nextByKey = { ...map.byKey };
+      if (!d.groupOfCompany.trim()) {
+        delete nextByKey[key];
+      } else {
+        nextByKey[key] = d.groupOfCompany.trim();
+      }
+      const next: GroupTagMap = { byKey: nextByKey };
+      return {
+        next,
+        accuracyScore: "1.0000",
+        samplesTrained: Object.keys(nextByKey).length,
+        result: Object.keys(nextByKey).length,
+      };
+    },
+  });
   await appendTamperEvidentAuditLog({
     tenantId: d.tenantId,
     actorUserId: user.id,
@@ -247,5 +255,5 @@ export async function POST(request: Request) {
       : `Removed Group mapping for "${key}"`,
   });
 
-  return NextResponse.json({ ok: true, key, groupOfCompany: d.groupOfCompany.trim(), totalTags: Object.keys(map.byKey).length });
+  return NextResponse.json({ ok: true, key, groupOfCompany: d.groupOfCompany.trim(), totalTags });
 }

@@ -83,6 +83,10 @@ export function DashboardBusinessStats({
         salesPaid += Math.min(amt, paid);
         const pn = (v.party_name || "").trim();
         if (pn && !/^cash/i.test(pn)) topCust.set(pn, (topCust.get(pn) || 0) + amt);
+      } else if (vt === "CREDIT_NOTE") {
+        const cnTax = Number(v.taxable_amount || 0) > 0 ? Number(v.taxable_amount) : amt;
+        salesGross -= amt;
+        salesTaxable -= cnTax;
       } else if (vt === "PURCHASE" || vt === "EXPENSE") {
         purchGross += amt;
         purchPaid += Math.min(amt, paid);
@@ -116,9 +120,11 @@ export function DashboardBusinessStats({
       .slice(0, 5)
       .map(([name, total]) => ({ name, total }));
 
-    const collectionRate = salesGross > 0 ? Math.min(100, (salesPaid / salesGross) * 100) : 0;
+    const netSalesGross = Math.max(0, salesGross);
+    const netSalesTaxable = Math.max(0, salesTaxable);
+    const collectionRate = netSalesGross > 0 ? Math.min(100, (salesPaid / netSalesGross) * 100) : 0;
     const payoutRate = purchGross > 0 ? Math.min(100, (purchPaid / purchGross) * 100) : 0;
-    const marginBase = typeof fyRevenue === "number" ? fyRevenue : salesTaxable;
+    const marginBase = typeof fyRevenue === "number" ? fyRevenue : netSalesTaxable;
     const marginPct = marginBase > 0 ? (netProfit / marginBase) * 100 : 0;
 
     return {
@@ -129,7 +135,7 @@ export function DashboardBusinessStats({
       maxMixCount,
       customers,
       vendors,
-      salesGross,
+      salesGross: netSalesGross,
       purchGross,
       bankFlows,
       journalCount,

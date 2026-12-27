@@ -143,8 +143,8 @@ export function UniversalReportDrilldownModal({
   const shiftMonthKey = (ym: string, delta: number): string => {
     const [yy, mm] = ym.split("-").map(Number);
     if (!yy || !mm) return ym;
-    const d = new Date(yy, mm - 1 + delta, 1);
-    return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}`;
+    const d = new Date(Date.UTC(yy, mm - 1 + delta, 1));
+    return `${d.getUTCFullYear()}-${String(d.getUTCMonth() + 1).padStart(2, "0")}`;
   };
 
   const formatYmLabel = (ym: string): string => {
@@ -169,10 +169,16 @@ export function UniversalReportDrilldownModal({
     const defSy = todayIst.getUTCMonth() >= 3 ? todayIst.getUTCFullYear() : todayIst.getUTCFullYear() - 1;
     const f = overrideFrom || currentFrame?.target.fromDate || `${defSy}-04-01`;
     const t = overrideTo || currentFrame?.target.toDate || `${defSy + 1}-03-31`;
-    const fy = Number(f.slice(0, 4)) + delta;
-    const ty = Number(t.slice(0, 4)) + delta;
-    setOverrideFrom(`${fy}${f.slice(4)}`);
-    setOverrideTo(`${ty}${t.slice(4)}`);
+    const shiftDate = (iso: string) => {
+      const yr = Number(iso.slice(0, 4)) + delta;
+      const mm = Number(iso.slice(5, 7));
+      const dd = Number(iso.slice(8, 10));
+      if (!yr || !mm || !dd) return `${yr}${iso.slice(4)}`;
+      const maxDay = new Date(Date.UTC(yr, mm, 0)).getUTCDate();
+      return `${yr}-${String(mm).padStart(2, "0")}-${String(Math.min(dd, maxDay)).padStart(2, "0")}`;
+    };
+    setOverrideFrom(shiftDate(f));
+    setOverrideTo(shiftDate(t));
   };
 
   const fetchFrame = useCallback(async () => {
@@ -696,7 +702,7 @@ export function UniversalReportDrilldownModal({
                   Click / Enter on any voucher to open source voucher in Studio (Alt: click &quot;Show Effect&quot; for full Dr/Cr legs)
                 </div>
               </div>
-              <div className="border border-slate-200 rounded-xl overflow-hidden">
+              <div className="border border-slate-200 rounded-xl overflow-x-auto">
                 <table className="w-full text-xs">
                   <thead className="bg-slate-100 text-slate-700 border-b border-slate-200">
                     <tr>

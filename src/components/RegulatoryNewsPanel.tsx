@@ -79,12 +79,17 @@ export function RegulatoryNewsPanel({
   const [sourcesFailed, setSourcesFailed] = useState<string[]>([]);
   const [fetchedAt, setFetchedAt] = useState("");
   const [loading, setLoading] = useState(false);
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
   const load = useCallback(async (cat: string, force = false) => {
     setLoading(true);
+    setErrorMsg(null);
     try {
       const res = await fetch(`/api/news/regulatory?category=${encodeURIComponent(cat)}&force=${force ? "1" : "0"}`, { cache: "no-store" });
-      if (!res.ok) return;
+      if (!res.ok) {
+        setErrorMsg(`Feed unavailable (HTTP ${res.status})`);
+        return;
+      }
       const j = (await res.json().catch(() => ({}))) as {
         ok?: boolean;
         items?: NewsItem[];
@@ -99,7 +104,7 @@ export function RegulatoryNewsPanel({
         setFetchedAt(j.fetchedAt ?? "");
       }
     } catch {
-      // Keep previous cached items visible on transient RSS/network errors
+      setErrorMsg("Could not reach live regulatory RSS feed right now.");
     } finally {
       setLoading(false);
     }
@@ -278,6 +283,12 @@ export function RegulatoryNewsPanel({
           )}
         </div>
       </div>
+
+      {errorMsg && (
+        <div className="rounded-lg border border-amber-200 bg-amber-50 px-3 py-1.5 text-[11px] font-medium text-amber-900">
+          {errorMsg}
+        </div>
+      )}
 
       {visibleItems.length === 0 ? (
         <div className="rounded-lg border border-slate-200 bg-slate-50 p-6 text-center text-slate-500 text-[11px]">

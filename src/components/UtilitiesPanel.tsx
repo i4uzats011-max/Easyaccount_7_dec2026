@@ -4441,7 +4441,9 @@ export function UtilitiesPanel({
                             </select>
                             {(r.altUnit || (r.qtyUnit !== "KGS" ? "KGS" : "NONE")) !== "NONE" && (
                               <div className="text-[9px] font-mono text-violet-700 text-center">
-                                1 {r.qtyUnit || "PCS"} = 1 {r.altUnit || "KGS"}
+                                {r.quantity > 0 && r.altQty > 0
+                                  ? `1 ${r.qtyUnit || "PCS"} ≈ ${Number((r.altQty / r.quantity).toFixed(4))} ${r.altUnit || "KGS"}`
+                                  : `1 ${r.qtyUnit || "PCS"} = 1 ${r.altUnit || "KGS"}`}
                               </div>
                             )}
                           </td>

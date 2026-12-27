@@ -150,6 +150,12 @@ export function GstReconCockpit({
   useEffect(() => {
     if (!tenantId || !entityId) return;
     let cancelled = false;
+    queueMicrotask(() => {
+      if (!cancelled) {
+        setReport(null);
+        setGstr9And9c(null);
+      }
+    });
     const qs = new URLSearchParams({
       tenantId,
       entityId,
@@ -158,21 +164,23 @@ export function GstReconCockpit({
       to: toDate,
     });
     fetch(`/api/gst/reconciliation?${qs.toString()}`)
-      .then((res) => res.json().catch(() => ({})).then((json) => ({ ok: res.ok, json })))
-      .then(({ ok, json }) => {
+      .then((res) => res.json().catch(() => ({})).then((json) => ({ ok: res.ok, status: res.status, json })))
+      .then(({ ok, status, json }) => {
         if (cancelled) return;
         if (ok) {
           setReport(json.report);
           setGstr9And9c(json.gstr9And9c ?? null);
+        } else {
+          onError(typeof json.error === "string" ? json.error : `GST reconciliation failed (HTTP ${status})`);
         }
       })
-      .catch(() => {
-        // Ignore silent mount error; manual Refresh surfaces message
+      .catch((err) => {
+        if (!cancelled) onError(err instanceof Error ? err.message : "GST reconciliation load error");
       });
     return () => {
       cancelled = true;
     };
-  }, [tenantId, entityId, activeApiReturnType, fromDate, toDate]);
+  }, [tenantId, entityId, activeApiReturnType, fromDate, toDate, onError]);
 
   const filteredRows = useMemo(() => {
     if (!report) return [];
@@ -339,6 +347,7 @@ export function GstReconCockpit({
               className="hidden"
               onChange={(e) => {
                 const file = e.target.files?.[0];
+                e.target.value = "";
                 if (file) void handleUploadPortalJson(file);
               }}
             />
@@ -402,18 +411,23 @@ export function GstReconCockpit({
             </div>
             <button
               type="button"
-              onClick={() =>
-                void onCallGsp(
-                  exchangeCycle === "GSTR2A"
-                    ? "gstr2a_fetch_all"
-                    : exchangeCycle === "GSTR2B"
-                      ? "gstr2b_fetch"
-                      : exchangeCycle === "GSTR3B"
-                        ? "gstr3b_fetch"
-                        : "gstr1_fetch",
-                  { retPeriod: exchangeToPeriod }
-                )
-              }
+              onClick={() => {
+                void (async () => {
+                  const actions =
+                    exchangeCycle === "ALL"
+                      ? ["gstr1_fetch", "gstr2a_fetch_all", "gstr2b_fetch", "gstr3b_fetch"]
+                      : exchangeCycle === "GSTR2A"
+                        ? ["gstr2a_fetch_all"]
+                        : exchangeCycle === "GSTR2B"
+                          ? ["gstr2b_fetch"]
+                          : exchangeCycle === "GSTR3B"
+                            ? ["gstr3b_fetch"]
+                            : ["gstr1_fetch"];
+                  for (const act of actions) {
+                    await onCallGsp(act, { retPeriod: exchangeToPeriod });
+                  }
+                })();
+              }}
               className="rounded-lg bg-[#4c3cce] px-3 py-1.5 font-semibold text-white"
             >
               Download Selected

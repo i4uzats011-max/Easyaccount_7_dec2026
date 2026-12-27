@@ -34,14 +34,33 @@ async function readStore(tenantId: string, entityId: string): Promise<ResourceHu
   };
 }
 
-async function writeStore(tenantId: string, entityId: string, store: ResourceHubStore) {
+async function withLockedResourceStore<T>(
+  tenantId: string,
+  entityId: string,
+  fn: (store: ResourceHubStore, save: (next: ResourceHubStore) => Promise<void>) => Promise<T>
+): Promise<T> {
   await ensureKvTable();
-  const serialized = JSON.stringify(store);
-  await db.execute(sql`
-    INSERT INTO erp_json_store (store_key, payload, updated_at)
-    VALUES (${hubKey(tenantId, entityId)}, ${serialized}::jsonb, NOW())
-    ON CONFLICT (store_key) DO UPDATE SET payload = EXCLUDED.payload, updated_at = NOW()
-  `);
+  const key = hubKey(tenantId, entityId);
+  return db.transaction(async (tx) => {
+    await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtext(${key}))`);
+    const res = await tx.execute(
+      sql`SELECT payload FROM erp_json_store WHERE store_key = ${key} LIMIT 1 FOR UPDATE`
+    );
+    const row = (res.rows?.[0] as { payload?: Partial<ResourceHubStore> } | undefined)?.payload;
+    const store: ResourceHubStore = {
+      resources: Array.isArray(row?.resources) ? row.resources : [],
+      allocations: Array.isArray(row?.allocations) ? row.allocations : [],
+    };
+    const save = async (next: ResourceHubStore) => {
+      const serialized = JSON.stringify(next);
+      await tx.execute(sql`
+        INSERT INTO erp_json_store (store_key, payload, updated_at)
+        VALUES (${key}, ${serialized}::jsonb, NOW())
+        ON CONFLICT (store_key) DO UPDATE SET payload = EXCLUDED.payload, updated_at = NOW()
+      `);
+    };
+    return fn(store, save);
+  });
 }
 
 const resourceSchema = z.object({
@@ -123,10 +142,10 @@ export async function POST(request: Request) {
     }
 
     const action = String(body?.action || "");
-    if (action.startsWith("DELETE_") && !access.permissions.canDelete) {
+    if (action.startsWith("DELETE_") && !access.permissions.canDelete && access.role !== "MASTER_ADMIN") {
       return NextResponse.json({ error: "RBAC: delete permission denied" }, { status: 403 });
     }
-    if (!action.startsWith("DELETE_") && !access.permissions.canCreate && !access.permissions.canPost) {
+    if (!action.startsWith("DELETE_") && !access.permissions.canCreate && !access.permissions.canPost && access.role !== "MASTER_ADMIN") {
       return NextResponse.json({ error: "RBAC: write permission denied" }, { status: 403 });
     }
 
@@ -137,8 +156,9 @@ export async function POST(request: Request) {
       .limit(1);
     if (!ent) return NextResponse.json({ error: "Entity not found" }, { status: 404 });
 
-    const store = await readStore(tenantId, entityId) ?? emptyResourceHubStore();
     const nowIso = new Date().toISOString();
+    return await withLockedResourceStore(tenantId, entityId, async (rawStore, saveStore) => {
+    const store = rawStore ?? emptyResourceHubStore();
 
     if (action === "UPSERT_RESOURCE") {
       const parsed = resourceSchema.safeParse(body?.resource);
@@ -157,7 +177,7 @@ export async function POST(request: Request) {
       const idx = store.resources.findIndex((r) => r.id === id);
       if (idx >= 0) store.resources[idx] = rec;
       else store.resources.unshift(rec);
-      await writeStore(tenantId, entityId, store);
+      await saveStore(store);
       return NextResponse.json({ ok: true, store, resource: rec });
     }
 
@@ -165,7 +185,7 @@ export async function POST(request: Request) {
       const id = String(body?.id || "");
       store.resources = store.resources.filter((r) => r.id !== id);
       store.allocations = store.allocations.filter((a) => a.resourceId !== id);
-      await writeStore(tenantId, entityId, store);
+      await saveStore(store);
       return NextResponse.json({ ok: true, store });
     }
 
@@ -190,18 +210,19 @@ export async function POST(request: Request) {
       const idx = store.allocations.findIndex((a) => a.id === id);
       if (idx >= 0) store.allocations[idx] = rec;
       else store.allocations.unshift(rec);
-      await writeStore(tenantId, entityId, store);
+      await saveStore(store);
       return NextResponse.json({ ok: true, store, allocation: rec });
     }
 
     if (action === "DELETE_ALLOCATION") {
       const id = String(body?.id || "");
       store.allocations = store.allocations.filter((a) => a.id !== id);
-      await writeStore(tenantId, entityId, store);
+      await saveStore(store);
       return NextResponse.json({ ok: true, store });
     }
 
     return NextResponse.json({ error: "Unsupported resource action" }, { status: 400 });
+    });
   } catch (err) {
     console.error("[resources POST error]", err);
     return NextResponse.json({ error: err instanceof Error ? err.message : "Resource update failed" }, { status: 500 });

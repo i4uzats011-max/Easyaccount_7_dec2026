@@ -5,6 +5,7 @@ import { db, mlModelRegistry } from "@/db";
 import { ensureTenantAccess } from "@/lib/accounting";
 import { appendTamperEvidentAuditLog } from "@/lib/audit-edit-log";
 import { requireSessionUser } from "@/lib/auth/server";
+import { mutateMlRegistryJsonLocked } from "@/lib/ml-registry-upsert";
 import {
   BASELINE_REGULATORY_PACKS,
   computeRulePackHash,
@@ -31,49 +32,36 @@ interface StoredRegistry {
   bundleHash: string;
 }
 
-async function loadRegistry(tenantId: string): Promise<{ rowId: string | null; state: StoredRegistry }> {
-  const [row] = await db
-    .select()
-    .from(mlModelRegistry)
-    .where(eq(mlModelRegistry.model_key, `${RULE_SYNC_KEY}:${tenantId}`))
-    .limit(1);
-
-  if (row?.parameters_json) {
+function parseRegistryState(raw: string | null | undefined): StoredRegistry {
+  if (raw) {
     try {
-      const parsed = JSON.parse(row.parameters_json) as Partial<StoredRegistry>;
+      const parsed = JSON.parse(raw) as Partial<StoredRegistry>;
       const packs = Array.isArray(parsed.packs) && parsed.packs.length > 0 ? parsed.packs : BASELINE_REGULATORY_PACKS;
       return {
-        rowId: row.id,
-        state: {
-          packs,
-          pendingProposals: Array.isArray(parsed.pendingProposals) ? parsed.pendingProposals : [],
-          lastSyncedAt: parsed.lastSyncedAt ?? null,
-          bundleHash: computeRulePackHash(packs),
-        },
+        packs,
+        pendingProposals: Array.isArray(parsed.pendingProposals) ? parsed.pendingProposals : [],
+        lastSyncedAt: parsed.lastSyncedAt ?? null,
+        bundleHash: computeRulePackHash(packs),
       };
     } catch {
       // fall through
     }
   }
   return {
-    rowId: row?.id ?? null,
-    state: {
-      packs: BASELINE_REGULATORY_PACKS,
-      pendingProposals: [],
-      lastSyncedAt: null,
-      bundleHash: computeRulePackHash(BASELINE_REGULATORY_PACKS),
-    },
+    packs: BASELINE_REGULATORY_PACKS,
+    pendingProposals: [],
+    lastSyncedAt: null,
+    bundleHash: computeRulePackHash(BASELINE_REGULATORY_PACKS),
   };
 }
 
-async function saveRegistry(tenantId: string, _rowId: string | null, state: StoredRegistry) {
-  const { upsertMlRegistryLocked } = await import("@/lib/ml-registry-upsert");
-  await upsertMlRegistryLocked({
-    modelKey: `${RULE_SYNC_KEY}:${tenantId}`,
-    parametersJson: JSON.stringify(state),
-    samplesTrained: state.packs.length,
-    tuningWindow: "REGULATORY_RULES",
-  });
+async function loadRegistry(tenantId: string): Promise<{ state: StoredRegistry }> {
+  const [row] = await db
+    .select({ parameters_json: mlModelRegistry.parameters_json })
+    .from(mlModelRegistry)
+    .where(eq(mlModelRegistry.model_key, `${RULE_SYNC_KEY}:${tenantId}`))
+    .limit(1);
+  return { state: parseRegistryState(row?.parameters_json) };
 }
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -129,75 +117,104 @@ export async function POST(request: Request) {
     );
   }
 
-  const { rowId, state } = await loadRegistry(d.tenantId);
-
   if (d.action === "propose") {
     if (!d.domain || !d.customOverride || Object.keys(d.customOverride).length === 0) {
       return NextResponse.json({ error: "domain and customOverride are required to propose a rule update" }, { status: 400 });
     }
-    const targetPack = state.packs.find((p) => p.domain === d.domain);
-    const diffs = Object.entries(d.customOverride).map(([key, newVal]) => ({
-      key,
-      oldVal: targetPack?.keyRules[key] ?? null,
-      newVal,
-    }));
-    const proposal: PendingRuleProposal = {
-      proposalId: `prop-${Date.now()}`,
-      domain: d.domain,
-      notificationRef:
-        d.notificationRef ||
-        `Manual / Notification Update (${new Date(Date.now() + 330 * 60_000).toISOString().slice(0, 10)})`,
-      effectiveFrom:
-        d.effectiveFrom && /^\d{4}-\d{2}-\d{2}$/.test(d.effectiveFrom)
-          ? d.effectiveFrom
-          : new Date(Date.now() + 330 * 60_000).toISOString().slice(0, 10),
-      proposedAt: new Date().toISOString(),
-      proposedBy: user.email || user.id,
-      diffs,
-      customOverride: d.customOverride,
-    };
-    state.pendingProposals = [proposal, ...state.pendingProposals];
-    await saveRegistry(d.tenantId, rowId, state);
+    const { proposal, state } = await mutateMlRegistryJsonLocked({
+      modelKey: `${RULE_SYNC_KEY}:${d.tenantId}`,
+      tuningWindow: "REGULATORY_RULES",
+      parse: parseRegistryState,
+      mutate: (cur) => {
+        const targetPack = cur.packs.find((p) => p.domain === d.domain);
+        const diffs = Object.entries(d.customOverride!).map(([key, newVal]) => ({
+          key,
+          oldVal: targetPack?.keyRules[key] ?? null,
+          newVal,
+        }));
+        const nextProposal: PendingRuleProposal = {
+          proposalId: `prop-${Date.now()}`,
+          domain: d.domain!,
+          notificationRef:
+            d.notificationRef ||
+            `Manual / Notification Update (${new Date(Date.now() + 330 * 60_000).toISOString().slice(0, 10)})`,
+          effectiveFrom:
+            d.effectiveFrom && /^\d{4}-\d{2}-\d{2}$/.test(d.effectiveFrom)
+              ? d.effectiveFrom
+              : new Date(Date.now() + 330 * 60_000).toISOString().slice(0, 10),
+          proposedAt: new Date().toISOString(),
+          proposedBy: user.email || user.id,
+          diffs,
+          customOverride: d.customOverride!,
+        };
+        const next: StoredRegistry = {
+          ...cur,
+          pendingProposals: [nextProposal, ...cur.pendingProposals],
+        };
+        return {
+          next,
+          samplesTrained: next.packs.length,
+          result: { proposal: nextProposal, state: next },
+        };
+      },
+    });
     return NextResponse.json({ ok: true, status: "AWAITING_USER_CONFIRMATION", proposal, ...state });
   }
 
   if (!d.proposalId) {
     return NextResponse.json({ error: "proposalId required for approve/reject" }, { status: 400 });
   }
-  const idx = state.pendingProposals.findIndex((p) => p.proposalId === d.proposalId);
-  if (idx === -1) return NextResponse.json({ error: "Pending proposal not found" }, { status: 404 });
+  const outcome = await mutateMlRegistryJsonLocked<
+    StoredRegistry,
+    { proposal: PendingRuleProposal; state: StoredRegistry; rejected: boolean } | null
+  >({
+    modelKey: `${RULE_SYNC_KEY}:${d.tenantId}`,
+    tuningWindow: "REGULATORY_RULES",
+    parse: parseRegistryState,
+    mutate: (cur) => {
+      const idx = cur.pendingProposals.findIndex((p) => p.proposalId === d.proposalId);
+      if (idx === -1) return { skipWrite: true, result: null };
+      const pending = [...cur.pendingProposals];
+      const [proposal] = pending.splice(idx, 1);
+      if (d.action === "reject") {
+        const next: StoredRegistry = { ...cur, pendingProposals: pending };
+        return { next, samplesTrained: next.packs.length, result: { proposal, state: next, rejected: true } };
+      }
+      const nextPacks = cur.packs.map((p) =>
+        p.domain === proposal.domain
+          ? {
+              ...p,
+              version: `${p.domain}-${proposal.effectiveFrom}`,
+              effectiveFrom: proposal.effectiveFrom,
+              notificationRef: proposal.notificationRef,
+              keyRules: { ...p.keyRules, ...proposal.customOverride },
+            }
+          : p
+      );
+      const next: StoredRegistry = {
+        ...cur,
+        packs: nextPacks,
+        pendingProposals: pending,
+        lastSyncedAt: new Date().toISOString(),
+        bundleHash: computeRulePackHash(nextPacks),
+      };
+      return { next, samplesTrained: next.packs.length, result: { proposal, state: next, rejected: false as const } };
+    },
+  });
+  if (!outcome) return NextResponse.json({ error: "Pending proposal not found" }, { status: 404 });
 
-  const [proposal] = state.pendingProposals.splice(idx, 1);
-
-  if (d.action === "reject") {
-    await saveRegistry(d.tenantId, rowId, state);
+  if (outcome.rejected) {
     await appendTamperEvidentAuditLog({
       tenantId: d.tenantId,
       actorUserId: user.id,
       actorEmail: user.email,
       action: "REGULATORY_PROPOSAL_REJECTED",
       resourceType: "RULE_PACK",
-      resourceId: proposal.proposalId,
-      summary: `Rejected proposed ${proposal.domain} rule update (${proposal.notificationRef})`,
+      resourceId: outcome.proposal.proposalId,
+      summary: `Rejected proposed ${outcome.proposal.domain} rule update (${outcome.proposal.notificationRef})`,
     });
-    return NextResponse.json({ ok: true, status: "REJECTED", ...state });
+    return NextResponse.json({ ok: true, status: "REJECTED", ...outcome.state });
   }
-
-  // action === "approve" — explicitly confirmed by user!
-  state.packs = state.packs.map((p) =>
-    p.domain === proposal.domain
-      ? {
-          ...p,
-          version: `${p.domain}-${proposal.effectiveFrom}`,
-          effectiveFrom: proposal.effectiveFrom,
-          notificationRef: proposal.notificationRef,
-          keyRules: { ...p.keyRules, ...proposal.customOverride },
-        }
-      : p
-  );
-  state.lastSyncedAt = new Date().toISOString();
-  state.bundleHash = computeRulePackHash(state.packs);
-  await saveRegistry(d.tenantId, rowId, state);
 
   await appendTamperEvidentAuditLog({
     tenantId: d.tenantId,
@@ -205,11 +222,11 @@ export async function POST(request: Request) {
     actorEmail: user.email,
     action: "REGULATORY_PROPOSAL_APPROVED",
     resourceType: "RULE_PACK",
-    resourceId: proposal.proposalId,
-    summary: `User confirmed & applied ${proposal.domain} update (${proposal.notificationRef}) eff. ${proposal.effectiveFrom}`,
-    before: Object.fromEntries(proposal.diffs.map((x) => [x.key, x.oldVal])),
-    after: Object.fromEntries(proposal.diffs.map((x) => [x.key, x.newVal])),
+    resourceId: outcome.proposal.proposalId,
+    summary: `User confirmed & applied ${outcome.proposal.domain} update (${outcome.proposal.notificationRef}) eff. ${outcome.proposal.effectiveFrom}`,
+    before: Object.fromEntries(outcome.proposal.diffs.map((x) => [x.key, x.oldVal])),
+    after: Object.fromEntries(outcome.proposal.diffs.map((x) => [x.key, x.newVal])),
   });
 
-  return NextResponse.json({ ok: true, status: "APPROVED_AND_APPLIED", ...state });
+  return NextResponse.json({ ok: true, status: "APPROVED_AND_APPLIED", ...outcome.state });
 }

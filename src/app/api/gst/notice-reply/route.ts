@@ -5,7 +5,6 @@ import { ensureTenantAccess } from "@/lib/accounting";
 import { askAccountingCopilotDetailed } from "@/lib/ai";
 import { requireSessionUser } from "@/lib/auth/server";
 import {
-  emptyPortalHubStore,
   round2,
   scanBooksForNoticeRisks,
   type GstNoticeFormType,
@@ -22,7 +21,7 @@ import {
   type NoticeReplyBooksContext,
   type NoticeReplyTone,
 } from "@/lib/gst-notice-reply-ml";
-import { upsertMlRegistryLocked } from "@/lib/ml-registry-upsert";
+import { mutateMlRegistryJsonLocked } from "@/lib/ml-registry-upsert";
 
 const UUID_RX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const VALID_FORMS = new Set<GstNoticeFormType>([
@@ -38,15 +37,10 @@ function cleanStr(v: unknown, maxLen = 240): string {
   return String(v ?? "").replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F]+/g, " ").trim().slice(0, maxLen);
 }
 
-async function loadMlState(): Promise<GstNoticeReplyMlState> {
-  const [row] = await db
-    .select({ parameters_json: mlModelRegistry.parameters_json })
-    .from(mlModelRegistry)
-    .where(eq(mlModelRegistry.model_key, GST_NOTICE_REPLY_MODEL_KEY))
-    .limit(1);
-  if (!row?.parameters_json) return emptyNoticeReplyMlState();
+function parseMlState(raw: string | null | undefined): GstNoticeReplyMlState {
+  if (!raw) return emptyNoticeReplyMlState();
   try {
-    const parsed = JSON.parse(row.parameters_json) as Partial<GstNoticeReplyMlState>;
+    const parsed = JSON.parse(raw) as Partial<GstNoticeReplyMlState>;
     return {
       version: Number(parsed.version || 1),
       totalSamples: Number(parsed.totalSamples || 0),
@@ -57,6 +51,15 @@ async function loadMlState(): Promise<GstNoticeReplyMlState> {
   } catch {
     return emptyNoticeReplyMlState();
   }
+}
+
+async function loadMlState(): Promise<GstNoticeReplyMlState> {
+  const [row] = await db
+    .select({ parameters_json: mlModelRegistry.parameters_json })
+    .from(mlModelRegistry)
+    .where(eq(mlModelRegistry.model_key, GST_NOTICE_REPLY_MODEL_KEY))
+    .limit(1);
+  return parseMlState(row?.parameters_json);
 }
 
 async function buildBooksContext(tenantId: string, entityId: string, period: string): Promise<NoticeReplyBooksContext> {
@@ -273,22 +276,31 @@ export async function POST(request: Request) {
     }
 
     const learnedSnippet = cleanStr(body.learnedSnippet, 320) || replyText.slice(0, 260);
-    const currentMl = await loadMlState();
-    const updatedMl = applyNoticeReplyFeedback(currentMl, {
-      tenantId,
-      formType,
-      subject: cleanStr(body.subject, 240),
-      learnedSnippet,
-      toneUsed,
-      outcome,
-    });
-    const acc = updatedMl.totalSamples > 0 ? Math.min(0.98, 0.72 + Math.min(0.24, updatedMl.totalSamples * 0.01)).toFixed(4) : "0.7200";
-    await upsertMlRegistryLocked({
+    const updatedMl = await mutateMlRegistryJsonLocked({
       modelKey: GST_NOTICE_REPLY_MODEL_KEY,
-      parametersJson: JSON.stringify(updatedMl),
-      accuracyScore: acc,
-      samplesTrained: updatedMl.totalSamples,
       tuningWindow: "GST_NOTICE_REPLY_ONLINE_ML",
+      defaultAccuracyScore: "0.7200",
+      parse: parseMlState,
+      mutate: (currentMl) => {
+        const nextMl = applyNoticeReplyFeedback(currentMl, {
+          tenantId,
+          formType,
+          subject: cleanStr(body.subject, 240),
+          learnedSnippet,
+          toneUsed,
+          outcome,
+        });
+        const acc =
+          nextMl.totalSamples > 0
+            ? Math.min(0.98, 0.72 + Math.min(0.24, nextMl.totalSamples * 0.01)).toFixed(4)
+            : "0.7200";
+        return {
+          next: nextMl,
+          accuracyScore: acc,
+          samplesTrained: nextMl.totalSamples,
+          result: nextMl,
+        };
+      },
     });
 
     // Optionally persist reply draft right onto the notice record inside gst_portal_hub
@@ -296,48 +308,51 @@ export async function POST(request: Request) {
     const noticeId = cleanStr(body.noticeId, 64);
     const replyForm = cleanStr(body.replyForm, 32);
     if (noticeId) {
-      const [hubRow] = await db
-        .select({ parameters_json: mlModelRegistry.parameters_json })
-        .from(mlModelRegistry)
-        .where(eq(mlModelRegistry.model_key, hubKey(tenantId, entityId)))
-        .limit(1);
-      if (hubRow?.parameters_json) {
-        try {
-          const store = JSON.parse(hubRow.parameters_json) as GstPortalHubStore;
-          const idx = Array.isArray(store.notices) ? store.notices.findIndex((n) => n.id === noticeId) : -1;
-          if (idx >= 0) {
-            const nextStatus: GstNoticeStatus =
-              outcome === "REPLIED" ? "REPLIED" : outcome === "CLOSED_FAVORABLE" ? "CLOSED" : store.notices[idx].status;
-            store.notices[idx] = {
-              ...store.notices[idx],
-              replyForm: replyForm || store.notices[idx].replyForm,
-              replyDraft: replyText,
-              replyUpdatedAt: new Date().toISOString(),
-              status: nextStatus,
-              updatedAt: new Date().toISOString(),
-            };
-            const totalRecords =
-              store.notices.length +
-              (store.challans?.length || 0) +
-              (store.pmt09Transfers?.length || 0) +
-              (store.drc03Payments?.length || 0) +
-              (store.refunds?.length || 0) +
-              (store.reversals?.length || 0);
-            await upsertMlRegistryLocked({
-              modelKey: hubKey(tenantId, entityId),
-              parametersJson: JSON.stringify(store),
-              accuracyScore: "1.0000",
-              samplesTrained: totalRecords,
-              tuningWindow: "GST_PORTAL_HUB_STATE",
-            });
-            updatedStore = store;
-          } else {
-            updatedStore = emptyPortalHubStore();
+      updatedStore = await mutateMlRegistryJsonLocked({
+        modelKey: hubKey(tenantId, entityId),
+        tuningWindow: "GST_PORTAL_HUB_STATE",
+        defaultAccuracyScore: "1.0000",
+        parse: (raw): GstPortalHubStore | null => {
+          if (!raw) return null;
+          try {
+            return JSON.parse(raw) as GstPortalHubStore;
+          } catch {
+            return null;
           }
-        } catch {
-          updatedStore = null;
-        }
-      }
+        },
+        mutate: (store) => {
+          if (!store || !Array.isArray(store.notices)) {
+            return { skipWrite: true, result: null };
+          }
+          const idx = store.notices.findIndex((n) => n.id === noticeId);
+          if (idx < 0) {
+            return { skipWrite: true, result: null };
+          }
+          const nextStatus: GstNoticeStatus =
+            outcome === "REPLIED" ? "REPLIED" : outcome === "CLOSED_FAVORABLE" ? "CLOSED" : store.notices[idx].status;
+          store.notices[idx] = {
+            ...store.notices[idx],
+            replyForm: replyForm || store.notices[idx].replyForm,
+            replyDraft: replyText,
+            replyUpdatedAt: new Date().toISOString(),
+            status: nextStatus,
+            updatedAt: new Date().toISOString(),
+          };
+          const totalRecords =
+            store.notices.length +
+            (store.challans?.length || 0) +
+            (store.pmt09Transfers?.length || 0) +
+            (store.drc03Payments?.length || 0) +
+            (store.refunds?.length || 0) +
+            (store.reversals?.length || 0);
+          return {
+            next: store,
+            accuracyScore: "1.0000",
+            samplesTrained: totalRecords,
+            result: store,
+          };
+        },
+      });
     }
 
     return NextResponse.json({

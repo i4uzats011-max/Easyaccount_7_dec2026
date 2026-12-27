@@ -115,6 +115,12 @@ export function IncomeTaxPortalApiHub({
     if (!tenantId || !entityId) return;
     let cancelled = false;
     const ctrl = new AbortController();
+    queueMicrotask(() => {
+      if (!cancelled) {
+        setStore(emptyItPortalHubStore());
+        setMlSamples(0);
+      }
+    });
     fetch(`/api/incometax/portal-hub?tenantId=${encodeURIComponent(tenantId)}&entityId=${encodeURIComponent(entityId)}`, {
       cache: "no-store",
       signal: ctrl.signal,
@@ -231,7 +237,17 @@ export function IncomeTaxPortalApiHub({
   const entityVouchers = useMemo(() => vouchers.filter((v) => !entityId || v.entity_id === entityId), [vouchers, entityId]);
   const itRisks = useMemo(() => scanBooksForItNoticeRisks(entityVouchers), [entityVouchers]);
   const booksTurnover = useMemo(
-    () => entityVouchers.filter((v) => (!v.status || v.status === "POSTED") && v.voucher_type === "SALES").reduce((s, v) => s + Number(v.taxable_amount || v.total_amount || 0), 0),
+    () =>
+      Math.max(
+        0,
+        entityVouchers.reduce((s, v) => {
+          if (v.status && v.status !== "POSTED") return s;
+          const val = Math.abs(Number(v.taxable_amount || v.total_amount || 0));
+          if (v.voucher_type === "SALES") return s + val;
+          if (v.voucher_type === "CREDIT_NOTE") return s - val;
+          return s;
+        }, 0)
+      ),
     [entityVouchers]
   );
   const booksTds = useMemo(
@@ -459,7 +475,7 @@ export function IncomeTaxPortalApiHub({
               <input value={chBsr} onChange={(e) => setChBsr(e.target.value)} placeholder="BSR Code (Opt)" className="rounded-lg border border-slate-300 px-2.5 py-1.5 font-mono" />
               <input value={chCin} onChange={(e) => setChCin(e.target.value)} placeholder="CIN / CRN (Opt)" className="rounded-lg border border-slate-300 px-2.5 py-1.5 font-mono" />
             </div>
-            <button type="button" disabled={busy} onClick={() => void mutate({ action: "save_challan", challan: { challanType: chType, minorHead: chHead, assessmentYear: chAy, taxAmount: Number(chTax || 0), interest: Number(chInt || 0), penalty: Number(chPen || 0), bsrCode: chBsr, cin: chCin, status: chCin ? "PAID" : "DRAFT" } }, `Challan ${chType} saved ✓`).then((ok) => { if (ok) { setChTax(""); setChInt(""); setChPen(""); setChCin(""); } })} className="rounded-lg bg-[#4c3cce] px-4 py-1.5 font-semibold text-white">Save Challan Draft</button>
+            <button type="button" disabled={busy || Number(chTax || 0) + Number(chInt || 0) + Number(chPen || 0) <= 0} onClick={() => void mutate({ action: "save_challan", challan: { challanType: chType, minorHead: chHead, assessmentYear: chAy, taxAmount: Math.max(0, Number(chTax || 0)), interest: Math.max(0, Number(chInt || 0)), penalty: Math.max(0, Number(chPen || 0)), bsrCode: chBsr, cin: chCin, status: chCin ? "PAID" : "DRAFT" } }, `Challan ${chType} saved ✓`).then((ok) => { if (ok) { setChTax(""); setChInt(""); setChPen(""); setChCin(""); } })} className="rounded-lg bg-[#4c3cce] px-4 py-1.5 font-semibold text-white disabled:opacity-50">Save Challan Draft</button>
             {store.challans.length > 0 && (
               <div className="space-y-1 pt-2 border-t border-slate-100">
                 {store.challans.slice(0, 8).map((c) => (

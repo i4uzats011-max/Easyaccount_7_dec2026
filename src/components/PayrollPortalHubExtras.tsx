@@ -124,10 +124,15 @@ export function PayrollBulkCsvImportBox({
 
   async function handleFile(file: File | null) {
     if (!file) return;
-    const text = await file.text();
-    const res = parseEmployeeBulkCsv(text);
-    setParsed(res.rows);
-    setParseErr(res.errors);
+    try {
+      const text = await file.text();
+      const res = parseEmployeeBulkCsv(text);
+      setParsed(res.rows);
+      setParseErr(res.errors);
+    } catch (err) {
+      setParsed([]);
+      setParseErr([err instanceof Error ? err.message : "Could not read CSV file"]);
+    }
   }
 
   function downloadTemplate() {
@@ -286,19 +291,24 @@ export function PayrollPortalChallansAndNotices({
 
   const load = useCallback(async () => {
     if (!tenantId || !entityId) return;
+    setChallans([]);
+    setNotices([]);
     try {
       const res = await fetch(
         `/api/payroll/portal-hub?tenantId=${encodeURIComponent(tenantId)}&entityId=${encodeURIComponent(entityId)}`,
         { cache: "no-store" }
       );
-      if (!res.ok) return;
       const j = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        onError(typeof j.error === "string" ? j.error : `Failed to load payroll portal hub (HTTP ${res.status})`);
+        return;
+      }
       setChallans(j.store?.challans || []);
       setNotices(j.store?.notices || []);
-    } catch {
-      // silent
+    } catch (err) {
+      onError(err instanceof Error ? err.message : "Failed to load payroll portal hub");
     }
-  }, [tenantId, entityId]);
+  }, [tenantId, entityId, onError]);
 
   useEffect(() => {
     const t = setTimeout(() => {

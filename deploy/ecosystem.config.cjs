@@ -33,7 +33,7 @@ module.exports = {
       instances: 1,
       exec_mode: "fork",
       autorestart: true,
-      max_memory_restart: "1G",
+      max_memory_restart: "3G",
       env: {
         ...fileEnv,
         NODE_ENV: "production",

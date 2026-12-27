@@ -4,7 +4,7 @@ import { db, entities, mlModelRegistry, vouchers } from "@/db";
 import { ensureTenantAccess } from "@/lib/accounting";
 import { askAccountingCopilotDetailed } from "@/lib/ai";
 import { requireSessionUser } from "@/lib/auth/server";
-import { upsertMlRegistryLocked } from "@/lib/ml-registry-upsert";
+import { mutateMlRegistryJsonLocked } from "@/lib/ml-registry-upsert";
 import {
   emptyItNoticeReplyMlState,
   emptyItPortalHubStore,
@@ -45,15 +45,10 @@ function safeAmt(v: unknown): number {
   return Number.isFinite(n) && n >= 0 ? round2(n) : 0;
 }
 
-async function loadItStore(t: string, e: string): Promise<ItPortalHubStore> {
-  const [row] = await db
-    .select({ parameters_json: mlModelRegistry.parameters_json })
-    .from(mlModelRegistry)
-    .where(eq(mlModelRegistry.model_key, hubKey(t, e)))
-    .limit(1);
-  if (!row?.parameters_json) return emptyItPortalHubStore();
+function parseItStore(raw: string | null | undefined): ItPortalHubStore {
+  if (!raw) return emptyItPortalHubStore();
   try {
-    const p = JSON.parse(row.parameters_json) as Partial<ItPortalHubStore>;
+    const p = JSON.parse(raw) as Partial<ItPortalHubStore>;
     return {
       notices: Array.isArray(p.notices) ? p.notices : [],
       challans: Array.isArray(p.challans) ? p.challans : [],
@@ -65,26 +60,10 @@ async function loadItStore(t: string, e: string): Promise<ItPortalHubStore> {
   }
 }
 
-async function saveItStore(t: string, e: string, store: ItPortalHubStore) {
-  const total = store.notices.length + store.challans.length + store.returns.length;
-  await upsertMlRegistryLocked({
-    modelKey: hubKey(t, e),
-    parametersJson: JSON.stringify(store),
-    accuracyScore: "1.0000",
-    samplesTrained: total,
-    tuningWindow: "IT_PORTAL_HUB_STATE",
-  });
-}
-
-async function loadItMlState(): Promise<ItNoticeReplyMlState> {
-  const [row] = await db
-    .select({ parameters_json: mlModelRegistry.parameters_json })
-    .from(mlModelRegistry)
-    .where(eq(mlModelRegistry.model_key, IT_ML_KEY))
-    .limit(1);
-  if (!row?.parameters_json) return emptyItNoticeReplyMlState();
+function parseItMlState(raw: string | null | undefined): ItNoticeReplyMlState {
+  if (!raw) return emptyItNoticeReplyMlState();
   try {
-    const p = JSON.parse(row.parameters_json) as Partial<ItNoticeReplyMlState>;
+    const p = JSON.parse(raw) as Partial<ItNoticeReplyMlState>;
     return {
       version: Number(p.version || 1),
       totalSamples: Number(p.totalSamples || 0),
@@ -95,6 +74,46 @@ async function loadItMlState(): Promise<ItNoticeReplyMlState> {
   } catch {
     return emptyItNoticeReplyMlState();
   }
+}
+
+async function loadItStore(t: string, e: string): Promise<ItPortalHubStore> {
+  const [row] = await db
+    .select({ parameters_json: mlModelRegistry.parameters_json })
+    .from(mlModelRegistry)
+    .where(eq(mlModelRegistry.model_key, hubKey(t, e)))
+    .limit(1);
+  return parseItStore(row?.parameters_json);
+}
+
+async function mutateItStore<R>(
+  t: string,
+  e: string,
+  fn: (store: ItPortalHubStore) => { next?: ItPortalHubStore; skipWrite?: boolean; result: R }
+): Promise<R> {
+  return mutateMlRegistryJsonLocked({
+    modelKey: hubKey(t, e),
+    tuningWindow: "IT_PORTAL_HUB_STATE",
+    defaultAccuracyScore: "1.0000",
+    parse: parseItStore,
+    mutate: (cur) => {
+      const out = fn(cur);
+      const s = out.next;
+      return {
+        ...out,
+        accuracyScore: "1.0000",
+        samplesTrained: s ? s.notices.length + s.challans.length + s.returns.length : undefined,
+      };
+    },
+  });
+}
+
+async function loadItMlState(): Promise<ItNoticeReplyMlState> {
+  const [row] = await db
+    .select({ parameters_json: mlModelRegistry.parameters_json })
+    .from(mlModelRegistry)
+    .where(eq(mlModelRegistry.model_key, IT_ML_KEY))
+    .limit(1);
+  return parseItMlState(row?.parameters_json);
 }
 
 export async function GET(request: Request) {
@@ -149,7 +168,6 @@ export async function POST(request: Request) {
     .limit(1);
   if (!ent) return NextResponse.json({ error: "Entity not found in tenant" }, { status: 404 });
 
-  const store = await loadItStore(tenantId, entityId);
   const nowIso = new Date().toISOString();
   const todayIstIso = new Date(Date.now() + 330 * 60_000).toISOString().slice(0, 10);
 
@@ -226,16 +244,22 @@ export async function POST(request: Request) {
         source: (VALID_IT_SOURCES.has(cleanStr(rec.source, 20) as ItNoticeRecord["source"]) ? cleanStr(rec.source, 20) : "MANUAL") as ItNoticeRecord["source"],
         updatedAt: nowIso,
       };
-      const idx = store.notices.findIndex((n) => n.din.toUpperCase() === din.toUpperCase());
-      if (idx >= 0) store.notices[idx] = { ...store.notices[idx], ...item, id: store.notices[idx].id };
-      else store.notices.unshift(item);
-      store.notices = store.notices.slice(0, 200);
-      await saveItStore(tenantId, entityId, store);
+      const store = await mutateItStore(tenantId, entityId, (cur) => {
+        const notices = [...cur.notices];
+        const idx = notices.findIndex((n) => n.din.toUpperCase() === din.toUpperCase());
+        if (idx >= 0) notices[idx] = { ...notices[idx], ...item, id: notices[idx].id };
+        else notices.unshift(item);
+        const next = { ...cur, notices: notices.slice(0, 200) };
+        return { next, result: next };
+      });
       return NextResponse.json({ ok: true, store });
     }
     case "delete_notice": {
-      store.notices = store.notices.filter((n) => n.id !== cleanStr(body.id, 64));
-      await saveItStore(tenantId, entityId, store);
+      const targetId = cleanStr(body.id, 64);
+      const store = await mutateItStore(tenantId, entityId, (cur) => {
+        const next = { ...cur, notices: cur.notices.filter((n) => n.id !== targetId) };
+        return { next, result: next };
+      });
       return NextResponse.json({ ok: true, store });
     }
     case "save_reply_feedback": {
@@ -247,50 +271,59 @@ export async function POST(request: Request) {
       const tone = VALID_TONES.has(rawTone) ? rawTone : "LEGAL_DETAILED";
       const outcome = body.outcome === "REPLIED" ? "REPLIED" : "DRAFT_SAVED";
 
-      const cur = await loadItMlState();
-      const prevForm = cur.byForm[formType] ?? { samples: 0, approved: 0, preferredTone: tone };
-      const nextMl: ItNoticeReplyMlState = {
-        version: cur.version + 1,
-        totalSamples: cur.totalSamples + 1,
-        updatedAt: nowIso,
-        byForm: {
-          ...cur.byForm,
-          [formType]: { samples: prevForm.samples + 1, approved: prevForm.approved + (outcome === "REPLIED" ? 1 : 0), preferredTone: tone },
-        },
-        precedents: Object.fromEntries(
-          Object.entries({
-            ...cur.precedents,
-            [`${tenantId}::${formType}::${cleanStr(body.subject, 36).toLowerCase().replace(/[^a-z0-9]+/g, "_") || "gen"}`]: {
-              formType,
-              keywordSig: cleanStr(body.subject, 120),
-              snippet: replyText.slice(0, 260),
-              outcome,
-              updatedAt: nowIso,
-            },
-          })
-            .sort((a, b) => String(b[1]?.updatedAt || "").localeCompare(String(a[1]?.updatedAt || "")))
-            .slice(0, 500)
-        ),
-      };
-      await upsertMlRegistryLocked({
+      const nextMl = await mutateMlRegistryJsonLocked({
         modelKey: IT_ML_KEY,
-        parametersJson: JSON.stringify(nextMl),
-        accuracyScore: Math.min(0.98, 0.74 + Math.min(0.22, nextMl.totalSamples * 0.01)).toFixed(4),
-        samplesTrained: nextMl.totalSamples,
         tuningWindow: "IT_NOTICE_REPLY_ONLINE_ML",
+        defaultAccuracyScore: "0.7400",
+        parse: parseItMlState,
+        mutate: (cur) => {
+          const prevForm = cur.byForm[formType] ?? { samples: 0, approved: 0, preferredTone: tone };
+          const updated: ItNoticeReplyMlState = {
+            version: cur.version + 1,
+            totalSamples: cur.totalSamples + 1,
+            updatedAt: nowIso,
+            byForm: {
+              ...cur.byForm,
+              [formType]: { samples: prevForm.samples + 1, approved: prevForm.approved + (outcome === "REPLIED" ? 1 : 0), preferredTone: tone },
+            },
+            precedents: Object.fromEntries(
+              Object.entries({
+                ...cur.precedents,
+                [`${tenantId}::${formType}::${cleanStr(body.subject, 36).toLowerCase().replace(/[^a-z0-9]+/g, "_") || "gen"}`]: {
+                  formType,
+                  keywordSig: cleanStr(body.subject, 120),
+                  snippet: replyText.slice(0, 260),
+                  outcome,
+                  updatedAt: nowIso,
+                },
+              })
+                .sort((a, b) => String(b[1]?.updatedAt || "").localeCompare(String(a[1]?.updatedAt || "")))
+                .slice(0, 500)
+            ),
+          };
+          return {
+            next: updated,
+            accuracyScore: Math.min(0.98, 0.74 + Math.min(0.22, updated.totalSamples * 0.01)).toFixed(4),
+            samplesTrained: updated.totalSamples,
+            result: updated,
+          };
+        },
       });
       const nId = cleanStr(body.noticeId, 64);
-      const idx = nId ? store.notices.findIndex((n) => n.id === nId) : -1;
-      if (idx >= 0) {
-        store.notices[idx] = {
-          ...store.notices[idx],
+      const store = await mutateItStore(tenantId, entityId, (cur) => {
+        const idx = nId ? cur.notices.findIndex((n) => n.id === nId) : -1;
+        if (idx < 0) return { skipWrite: true, result: cur };
+        const notices = [...cur.notices];
+        notices[idx] = {
+          ...notices[idx],
           replyDraft: replyText,
           replyUpdatedAt: nowIso,
-          status: outcome === "REPLIED" ? "REPLIED" : store.notices[idx].status,
+          status: outcome === "REPLIED" ? "REPLIED" : notices[idx].status,
           updatedAt: nowIso,
         };
-        await saveItStore(tenantId, entityId, store);
-      }
+        const next = { ...cur, notices };
+        return { next, result: next };
+      });
       return NextResponse.json({ ok: true, store, mlSamplesTrained: nextMl.totalSamples });
     }
     case "save_challan": {
@@ -321,9 +354,10 @@ export async function POST(request: Request) {
         status: rec.status === "PAID" ? "PAID" : "DRAFT",
         createdAt: nowIso,
       };
-      store.challans.unshift(ch);
-      store.challans = store.challans.slice(0, 200);
-      await saveItStore(tenantId, entityId, store);
+      const store = await mutateItStore(tenantId, entityId, (cur) => {
+        const next = { ...cur, challans: [ch, ...cur.challans].slice(0, 200) };
+        return { next, result: next };
+      });
       return NextResponse.json({ ok: true, store });
     }
     case "save_return": {
@@ -338,19 +372,23 @@ export async function POST(request: Request) {
         refundClaimed: safeAmt(rec.refundClaimed),
         createdAt: nowIso,
       };
-      store.returns.unshift(r);
-      store.returns = store.returns.slice(0, 100);
-      await saveItStore(tenantId, entityId, store);
+      const store = await mutateItStore(tenantId, entityId, (cur) => {
+        const next = { ...cur, returns: [r, ...cur.returns].slice(0, 100) };
+        return { next, result: next };
+      });
       return NextResponse.json({ ok: true, store });
     }
     case "save_ais_summary": {
-      store.aisImported = {
+      const aisImported = {
         totalIncomeReported: safeAmt(body.totalIncomeReported),
         totalTdsCredit: safeAmt(body.totalTdsCredit),
         sourceLabel: cleanStr(body.sourceLabel, 60) || "AIS/26AS",
         importedAt: nowIso,
       };
-      await saveItStore(tenantId, entityId, store);
+      const store = await mutateItStore(tenantId, entityId, (cur) => {
+        const next = { ...cur, aisImported };
+        return { next, result: next };
+      });
       return NextResponse.json({ ok: true, store });
     }
     default: {

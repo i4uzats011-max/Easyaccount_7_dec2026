@@ -62,13 +62,32 @@ async function readStore(tenantId: string, entityId: string): Promise<PayrollPor
   };
 }
 
-async function writeStore(tenantId: string, entityId: string, store: PayrollPortalHubStore) {
+async function withLockedPayrollStore<T>(
+  tenantId: string,
+  entityId: string,
+  fn: (store: PayrollPortalHubStore, save: (next: PayrollPortalHubStore) => Promise<void>) => Promise<T>
+): Promise<T> {
   await ensureKv();
-  await db.execute(sql`
-    INSERT INTO erp_json_store (store_key, payload, updated_at)
-    VALUES (${storeKey(tenantId, entityId)}, ${JSON.stringify(store)}::jsonb, NOW())
-    ON CONFLICT (store_key) DO UPDATE SET payload = EXCLUDED.payload, updated_at = NOW()
-  `);
+  const key = storeKey(tenantId, entityId);
+  return db.transaction(async (tx) => {
+    await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtext(${key}))`);
+    const res = await tx.execute(
+      sql`SELECT payload FROM erp_json_store WHERE store_key = ${key} LIMIT 1 FOR UPDATE`
+    );
+    const raw = (res.rows?.[0] as { payload?: Partial<PayrollPortalHubStore> } | undefined)?.payload;
+    const store: PayrollPortalHubStore = {
+      challans: Array.isArray(raw?.challans) ? raw.challans : [],
+      notices: Array.isArray(raw?.notices) ? raw.notices : [],
+    };
+    const save = async (next: PayrollPortalHubStore) => {
+      await tx.execute(sql`
+        INSERT INTO erp_json_store (store_key, payload, updated_at)
+        VALUES (${key}, ${JSON.stringify(next)}::jsonb, NOW())
+        ON CONFLICT (store_key) DO UPDATE SET payload = EXCLUDED.payload, updated_at = NOW()
+      `);
+    };
+    return fn(store, save);
+  });
 }
 
 const challanSchema = z.object({
@@ -156,51 +175,6 @@ export async function POST(request: Request) {
       .limit(1);
     if (!ent) return NextResponse.json({ error: "Entity not found" }, { status: 404 });
 
-    const store = await readStore(tenantId, entityId);
-    const nowIso = new Date().toISOString();
-
-    if (action === "UPSERT_CHALLAN") {
-      const parsed = challanSchema.safeParse(body?.challan);
-      if (!parsed.success) return NextResponse.json({ error: "Invalid challan payload", issues: parsed.error.issues }, { status: 400 });
-      const d = parsed.data;
-      const id = d.id || `pch_${crypto.randomUUID().slice(0, 8)}`;
-      const rec: PayrollChallanRecord = { ...d, id, challanRef: d.challanRef.trim().toUpperCase() };
-      const idx = store.challans.findIndex((c) => c.id === id);
-      if (idx >= 0) store.challans[idx] = rec;
-      else store.challans.unshift(rec);
-      store.challans = store.challans.slice(0, 200);
-      await writeStore(tenantId, entityId, store);
-      return NextResponse.json({ ok: true, store });
-    }
-
-    if (action === "DELETE_CHALLAN") {
-      const id = String(body?.id || "");
-      store.challans = store.challans.filter((c) => c.id !== id);
-      await writeStore(tenantId, entityId, store);
-      return NextResponse.json({ ok: true, store });
-    }
-
-    if (action === "UPSERT_NOTICE") {
-      const parsed = noticeSchema.safeParse(body?.notice);
-      if (!parsed.success) return NextResponse.json({ error: "Invalid notice payload", issues: parsed.error.issues }, { status: 400 });
-      const d = parsed.data;
-      const id = d.id || `pnt_${crypto.randomUUID().slice(0, 8)}`;
-      const rec: PayrollNoticeRecord = { ...d, id, updatedAt: nowIso };
-      const idx = store.notices.findIndex((n) => n.id === id);
-      if (idx >= 0) store.notices[idx] = rec;
-      else store.notices.unshift(rec);
-      store.notices = store.notices.slice(0, 200);
-      await writeStore(tenantId, entityId, store);
-      return NextResponse.json({ ok: true, store });
-    }
-
-    if (action === "DELETE_NOTICE") {
-      const id = String(body?.id || "");
-      store.notices = store.notices.filter((n) => n.id !== id);
-      await writeStore(tenantId, entityId, store);
-      return NextResponse.json({ ok: true, store });
-    }
-
     if (action === "DRAFT_NOTICE_REPLY") {
       const draft = generateEpfoEsicNoticeReplyDraft({
         formType: String(body?.formType || "EPFO_7A") as PayrollNoticeForm,
@@ -214,7 +188,52 @@ export async function POST(request: Request) {
       return NextResponse.json({ ok: true, draft });
     }
 
+    const nowIso = new Date().toISOString();
+    return await withLockedPayrollStore(tenantId, entityId, async (store, saveStore) => {
+    if (action === "UPSERT_CHALLAN") {
+      const parsed = challanSchema.safeParse(body?.challan);
+      if (!parsed.success) return NextResponse.json({ error: "Invalid challan payload", issues: parsed.error.issues }, { status: 400 });
+      const d = parsed.data;
+      const id = d.id || `pch_${crypto.randomUUID().slice(0, 8)}`;
+      const rec: PayrollChallanRecord = { ...d, id, challanRef: d.challanRef.trim().toUpperCase() };
+      const idx = store.challans.findIndex((c) => c.id === id);
+      if (idx >= 0) store.challans[idx] = rec;
+      else store.challans.unshift(rec);
+      store.challans = store.challans.slice(0, 200);
+      await saveStore(store);
+      return NextResponse.json({ ok: true, store });
+    }
+
+    if (action === "DELETE_CHALLAN") {
+      const id = String(body?.id || "");
+      store.challans = store.challans.filter((c) => c.id !== id);
+      await saveStore(store);
+      return NextResponse.json({ ok: true, store });
+    }
+
+    if (action === "UPSERT_NOTICE") {
+      const parsed = noticeSchema.safeParse(body?.notice);
+      if (!parsed.success) return NextResponse.json({ error: "Invalid notice payload", issues: parsed.error.issues }, { status: 400 });
+      const d = parsed.data;
+      const id = d.id || `pnt_${crypto.randomUUID().slice(0, 8)}`;
+      const rec: PayrollNoticeRecord = { ...d, id, updatedAt: nowIso };
+      const idx = store.notices.findIndex((n) => n.id === id);
+      if (idx >= 0) store.notices[idx] = rec;
+      else store.notices.unshift(rec);
+      store.notices = store.notices.slice(0, 200);
+      await saveStore(store);
+      return NextResponse.json({ ok: true, store });
+    }
+
+    if (action === "DELETE_NOTICE") {
+      const id = String(body?.id || "");
+      store.notices = store.notices.filter((n) => n.id !== id);
+      await saveStore(store);
+      return NextResponse.json({ ok: true, store });
+    }
+
     return NextResponse.json({ error: "Unsupported payroll portal hub action" }, { status: 400 });
+    });
   } catch (err) {
     return NextResponse.json({ error: err instanceof Error ? err.message : "Operation failed" }, { status: 500 });
   }

@@ -1,9 +1,8 @@
 import { NextResponse, connection } from "next/server";
-import { and, eq } from "drizzle-orm";
+import { and, eq, sql } from "drizzle-orm";
 import { db, entities, mlModelRegistry } from "@/db";
 import { ensureTenantAccess } from "@/lib/accounting";
 import { requireSessionUser } from "@/lib/auth/server";
-import { upsertMlRegistryLocked } from "@/lib/ml-registry-upsert";
 import {
   emptyPortalHubStore,
   sumMinorHead,
@@ -40,8 +39,12 @@ function hubKey(tenantId: string, entityId: string) {
   return `gst_portal_hub:${tenantId}:${entityId}`;
 }
 
-async function loadHubStore(tenantId: string, entityId: string): Promise<GstPortalHubStore> {
-  const [row] = await db
+async function loadHubStoreTx(
+  tx: Pick<typeof db, "select">,
+  tenantId: string,
+  entityId: string
+): Promise<GstPortalHubStore> {
+  const [row] = await tx
     .select({ parameters_json: mlModelRegistry.parameters_json })
     .from(mlModelRegistry)
     .where(eq(mlModelRegistry.model_key, hubKey(tenantId, entityId)))
@@ -63,20 +66,56 @@ async function loadHubStore(tenantId: string, entityId: string): Promise<GstPort
   }
 }
 
-async function saveHubStore(tenantId: string, entityId: string, store: GstPortalHubStore) {
-  const totalRecords =
-    store.notices.length +
-    store.challans.length +
-    store.pmt09Transfers.length +
-    store.drc03Payments.length +
-    store.refunds.length +
-    store.reversals.length;
-  await upsertMlRegistryLocked({
-    modelKey: hubKey(tenantId, entityId),
-    parametersJson: JSON.stringify(store),
-    accuracyScore: "1.0000",
-    samplesTrained: totalRecords,
-    tuningWindow: "GST_PORTAL_HUB_STATE",
+async function loadHubStore(tenantId: string, entityId: string): Promise<GstPortalHubStore> {
+  return loadHubStoreTx(db, tenantId, entityId);
+}
+
+async function withLockedGstHubStore<T>(
+  tenantId: string,
+  entityId: string,
+  fn: (store: GstPortalHubStore, save: (next: GstPortalHubStore) => Promise<void>) => Promise<T>
+): Promise<T> {
+  const key = hubKey(tenantId, entityId);
+  return db.transaction(async (tx) => {
+    await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtext(${key}))`);
+    const store = await loadHubStoreTx(tx, tenantId, entityId);
+    const save = async (next: GstPortalHubStore) => {
+      const totalRecords =
+        next.notices.length +
+        next.challans.length +
+        next.pmt09Transfers.length +
+        next.drc03Payments.length +
+        next.refunds.length +
+        next.reversals.length;
+      const [existing] = await tx
+        .select({ id: mlModelRegistry.id, version: mlModelRegistry.version })
+        .from(mlModelRegistry)
+        .where(eq(mlModelRegistry.model_key, key))
+        .limit(1);
+      if (existing) {
+        await tx
+          .update(mlModelRegistry)
+          .set({
+            version: Number(existing.version || 1) + 1,
+            parameters_json: JSON.stringify(next),
+            accuracy_score: "1.0000",
+            samples_trained: totalRecords,
+            last_tuned_at: new Date(),
+          })
+          .where(eq(mlModelRegistry.id, existing.id));
+      } else {
+        await tx.insert(mlModelRegistry).values({
+          model_key: key,
+          version: 1,
+          parameters_json: JSON.stringify(next),
+          accuracy_score: "1.0000",
+          samples_trained: totalRecords,
+          last_tuned_at: new Date(),
+          tuning_window: "GST_PORTAL_HUB_STATE",
+        });
+      }
+    };
+    return fn(store, save);
   });
 }
 
@@ -156,10 +195,10 @@ export async function POST(request: Request) {
     .limit(1);
   if (!ent) return NextResponse.json({ error: "Entity not found in tenant" }, { status: 404 });
 
-  const store = await loadHubStore(tenantId, entityId);
   const nowIso = new Date().toISOString();
   const todayIstIso = new Date(Date.now() + 330 * 60_000).toISOString().slice(0, 10);
 
+  return withLockedGstHubStore(tenantId, entityId, async (store, saveHubStoreTx) => {
   switch (body.action) {
     case "upsert_notice": {
       const rec = (body.notice as Record<string, unknown> | undefined) ?? {};
@@ -190,14 +229,14 @@ export async function POST(request: Request) {
       if (idx >= 0) store.notices[idx] = { ...store.notices[idx], ...item, id: store.notices[idx].id };
       else store.notices.unshift(item);
       store.notices = store.notices.slice(0, 300);
-      await saveHubStore(tenantId, entityId, store);
+      await saveHubStoreTx(store);
       return NextResponse.json({ ok: true, store });
     }
 
     case "delete_notice": {
       const id = cleanStr(body.id, 64);
       store.notices = store.notices.filter((n) => n.id !== id);
-      await saveHubStore(tenantId, entityId, store);
+      await saveHubStoreTx(store);
       return NextResponse.json({ ok: true, store });
     }
 
@@ -242,13 +281,13 @@ export async function POST(request: Request) {
       if (idx >= 0) store.challans[idx] = item;
       else store.challans.unshift(item);
       store.challans = store.challans.slice(0, 200);
-      await saveHubStore(tenantId, entityId, store);
+      await saveHubStoreTx(store);
       return NextResponse.json({ ok: true, store, savedChallan: item });
     }
 
     case "delete_challan": {
       store.challans = store.challans.filter((c) => c.id !== cleanStr(body.id, 64));
-      await saveHubStore(tenantId, entityId, store);
+      await saveHubStoreTx(store);
       return NextResponse.json({ ok: true, store });
     }
 
@@ -277,7 +316,7 @@ export async function POST(request: Request) {
       };
       store.pmt09Transfers.unshift(item);
       store.pmt09Transfers = store.pmt09Transfers.slice(0, 150);
-      await saveHubStore(tenantId, entityId, store);
+      await saveHubStoreTx(store);
       return NextResponse.json({ ok: true, store, savedTransfer: item });
     }
 
@@ -314,7 +353,7 @@ export async function POST(request: Request) {
       };
       store.drc03Payments.unshift(item);
       store.drc03Payments = store.drc03Payments.slice(0, 150);
-      await saveHubStore(tenantId, entityId, store);
+      await saveHubStoreTx(store);
       return NextResponse.json({ ok: true, store, savedDrc03: item });
     }
 
@@ -353,7 +392,7 @@ export async function POST(request: Request) {
       if (idx >= 0) store.refunds[idx] = { ...store.refunds[idx], ...item, createdAt: store.refunds[idx].createdAt };
       else store.refunds.unshift(item);
       store.refunds = store.refunds.slice(0, 150);
-      await saveHubStore(tenantId, entityId, store);
+      await saveHubStoreTx(store);
       return NextResponse.json({ ok: true, store, savedRefund: item });
     }
 
@@ -372,13 +411,13 @@ export async function POST(request: Request) {
       if (body.portalStatusNote !== undefined) target.portalStatusNote = cleanStr(body.portalStatusNote, 240);
       target.lastCheckedAt = nowIso;
       target.updatedAt = nowIso;
-      await saveHubStore(tenantId, entityId, store);
+      await saveHubStoreTx(store);
       return NextResponse.json({ ok: true, store });
     }
 
     case "delete_refund": {
       store.refunds = store.refunds.filter((r) => r.id !== cleanStr(body.id, 64));
-      await saveHubStore(tenantId, entityId, store);
+      await saveHubStoreTx(store);
       return NextResponse.json({ ok: true, store });
     }
 
@@ -404,11 +443,12 @@ export async function POST(request: Request) {
       };
       store.reversals.unshift(item);
       store.reversals = store.reversals.slice(0, 300);
-      await saveHubStore(tenantId, entityId, store);
+      await saveHubStoreTx(store);
       return NextResponse.json({ ok: true, store });
     }
 
     default:
       return NextResponse.json({ error: `Unsupported portal-hub action: ${body.action}` }, { status: 400 });
   }
+  });
 }

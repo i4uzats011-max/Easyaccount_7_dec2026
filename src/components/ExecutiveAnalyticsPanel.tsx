@@ -332,9 +332,10 @@ export function ExecutiveAnalyticsPanel({
     const moveRows = movements.map((m) => {
       const it = itemById.get(m.item_id);
       const vch = m.voucher_id ? voucherById.get(m.voucher_id) : undefined;
+      const isUuid = /^[0-9a-f]{8}-[0-9a-f]{4}-/i.test(String(m.item_id || ""));
       return {
         itemId: m.item_id,
-        itemName: it?.name || m.item_id,
+        itemName: it?.name || (isUuid ? `Item #${String(m.item_id).slice(0, 8)}` : m.item_id),
         unit: m.unit_code || it?.unit || "PCS",
         partyName: vch?.party_name || "Stock Adjustment / Walk-in",
         direction: m.movement_type === "INWARD" ? ("IN" as const) : ("OUT" as const),
@@ -1025,11 +1026,11 @@ export function ExecutiveAnalyticsPanel({
 
       {subTab === "ratios" && (
         <div className="space-y-4">
-          <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
-            <div className="rounded-xl border border-emerald-200 bg-emerald-50 p-3"><div className="text-[10px] font-bold uppercase text-emerald-700">Gross Profit</div><div className="text-lg font-extrabold font-mono text-emerald-800">₹{fmt(ratioSuite.grossProfit)}</div></div>
-            <div className="rounded-xl border border-indigo-200 bg-indigo-50 p-3"><div className="text-[10px] font-bold uppercase text-[#4c3cce]">EBITDA</div><div className="text-lg font-extrabold font-mono text-[#4c3cce]">₹{fmt(ratioSuite.ebitda)}</div></div>
-            <div className="rounded-xl border border-sky-200 bg-sky-50 p-3"><div className="text-[10px] font-bold uppercase text-sky-700">EBIT</div><div className="text-lg font-extrabold font-mono text-sky-800">₹{fmt(ratioSuite.ebit)}</div></div>
-            <div className="rounded-xl border border-slate-200 bg-white p-3"><div className="text-[10px] font-bold uppercase text-slate-500">Net Profit</div><div className="text-lg font-extrabold font-mono text-slate-900">₹{fmt(ratioSuite.netProfit)}</div></div>
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+            <div className="min-w-0 overflow-hidden rounded-xl border border-emerald-200 bg-emerald-50 p-3"><div className="text-[10px] font-bold uppercase text-emerald-700">Gross Profit</div><div className="text-base xl:text-lg font-extrabold font-mono tabular-nums break-words text-emerald-800">₹{fmt(ratioSuite.grossProfit)}</div></div>
+            <div className="min-w-0 overflow-hidden rounded-xl border border-indigo-200 bg-indigo-50 p-3"><div className="text-[10px] font-bold uppercase text-[#4c3cce]">EBITDA</div><div className="text-base xl:text-lg font-extrabold font-mono tabular-nums break-words text-[#4c3cce]">₹{fmt(ratioSuite.ebitda)}</div></div>
+            <div className="min-w-0 overflow-hidden rounded-xl border border-sky-200 bg-sky-50 p-3"><div className="text-[10px] font-bold uppercase text-sky-700">EBIT</div><div className="text-base xl:text-lg font-extrabold font-mono tabular-nums break-words text-sky-800">₹{fmt(ratioSuite.ebit)}</div></div>
+            <div className="min-w-0 overflow-hidden rounded-xl border border-slate-200 bg-white p-3"><div className="text-[10px] font-bold uppercase text-slate-500">Net Profit</div><div className="text-base xl:text-lg font-extrabold font-mono tabular-nums break-words text-slate-900">₹{fmt(ratioSuite.netProfit)}</div></div>
           </div>
           <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
             {ratioSuite.categories.map((cat) => (

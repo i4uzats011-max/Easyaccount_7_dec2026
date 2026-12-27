@@ -78,6 +78,7 @@ export function ResourceManagementPanel({
   const load = useCallback(async () => {
     if (!tenantId || !entityId) return;
     setBusy(true);
+    setStore(emptyResourceHubStore());
     try {
       const res = await fetch(
         `/api/resources/hub?tenantId=${encodeURIComponent(tenantId)}&entityId=${encodeURIComponent(entityId)}`,
@@ -388,7 +389,10 @@ export function ResourceManagementPanel({
                       <td className="px-3 py-2 text-right">
                         <button
                           type="button"
-                          onClick={() => void mutate({ action: "DELETE_RESOURCE", id: r.id }, `Deleted ${r.code}`)}
+                          onClick={() => {
+                            if (typeof window !== "undefined" && !window.confirm(`Delete resource ${r.code} and all its allocations?`)) return;
+                            void mutate({ action: "DELETE_RESOURCE", id: r.id }, `Deleted ${r.code}`);
+                          }}
                           className="text-rose-600 hover:text-rose-800 p-1"
                           title="Delete resource"
                           aria-label={`Delete ${r.code}`}
@@ -479,7 +483,13 @@ export function ResourceManagementPanel({
                         <td className="px-3 py-2 text-right font-mono font-bold text-[#4c3cce]">₹{Number(a.totalEstimatedCost || 0).toLocaleString("en-IN")}</td>
                         <td className="px-3 py-2"><span className="rounded-full bg-indigo-50 px-2 py-0.5 text-[10px] font-bold text-[#4c3cce]">{a.status}</span></td>
                         <td className="px-3 py-2 text-right">
-                          <button type="button" onClick={() => void mutate({ action: "DELETE_ALLOCATION", id: a.id }, "Deleted allocation")} className="text-rose-600 hover:text-rose-800 p-1" title="Delete allocation" aria-label={`Delete allocation ${a.projectOrCostCenter}`}>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              if (typeof window !== "undefined" && !window.confirm(`Delete allocation for "${a.projectOrCostCenter}"?`)) return;
+                              void mutate({ action: "DELETE_ALLOCATION", id: a.id }, "Deleted allocation");
+                            }}
+                            className="text-rose-600 hover:text-rose-800 p-1" title="Delete allocation" aria-label={`Delete allocation ${a.projectOrCostCenter}`}>
                             <Trash2 className="h-3.5 w-3.5" />
                           </button>
                         </td>
