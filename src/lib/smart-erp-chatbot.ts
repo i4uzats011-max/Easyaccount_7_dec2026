@@ -188,7 +188,7 @@ function extractInrAmountFromPrompt(prompt: string): number {
 
 function extractSearchTerms(prompt: string): string[] {
   const cleaned = prompt
-    .replace(/[\u0900-\u097F?.,!/:;()'"`]+/g, " ")
+    .replace(/[?.,!/:;()'"`।॥]+/g, " ")
     .toLowerCase()
     .split(/\s+/)
     .map((w) => w.trim())
@@ -238,7 +238,7 @@ function classifyChatbotIntents(prompt: string): ChatbotIntent[] {
     intents.push("COMPANY_PROFILE");
   }
   if (
-    /gst\s*notice|pending\s*notice|open\s*notice|refund\s*status|pending\s*refund|rfd[-\s]?01|drc[-\s]?03|pmt[-\s]?09|gst\s*challan|pmt[-\s]?06|portal\s*hub/i.test(
+    /gst\s*notice|pending\s*notice|open\s*notice|refund\s*status|pending\s*refund|rfd[-\s]?01|drc[-\s]?03|pmt[-\s]?09|gst\s*challan|pmt[-\s]?06|portal\s*hub|जीएसटी\s*नोटिस|रिफंड|चालान/i.test(
       prompt
     )
   ) {
@@ -262,7 +262,7 @@ function classifyChatbotIntents(prompt: string): ChatbotIntent[] {
     intents.push("PAN_PARTY_CONSOLIDATION");
   }
   if (
-    /group of compan|grp of co|lena\s*\/?\s*dena|lena dena|लेना\s*देना|कितना लेना|कितना देना|corporate group/i.test(
+    /group of compan|grp of co|lena\s*\/?\s*dena|lena dena|लेना\s*\/?\s*देना|कितना लेना|कितना देना|corporate group/i.test(
       prompt
     )
   ) {
@@ -290,7 +290,7 @@ function classifyChatbotIntents(prompt: string): ChatbotIntent[] {
     intents.push("LOAN_LEDGER_ML");
   }
   if (
-    /sec\s*16\(2\)|rule\s*37|180[- ]?day|sec\s*17\(5\)|blocked credit|rcm\b|reverse charge|gstr[-\s]?2b|gstr[-\s]?3b|gstr[-\s]?1\b|missing e[- ]?way|eway bill|e-way bill|जीएसटी ऑडिट|इंपुट टैक्स|आईटीसी/i.test(
+    /sec\s*16\(2\)|rule\s*37|180[- ]?day|sec\s*17\(5\)|blocked credit|rcm\b|reverse charge|gstr[-\s]?2b|gstr[-\s]?3b|gstr[-\s]?1\b|missing e[- ]?way|eway bill|e-way bill|\bgst\s*(?:balance|ledger|credit|liability|payable|itc|status|summary|dues?)\b|credit\s*ledger|liability\s*ledger|जीएसटी|क्रेडिट\s*लेजर|लायबिलिटी\s*लेजर|इनपुट\s*टैक्स|इंपुट टैक्स|आईटीसी/i.test(
       prompt
     )
   ) {

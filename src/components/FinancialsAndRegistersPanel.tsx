@@ -59,6 +59,7 @@ interface FinancialsAndRegistersPanelProps {
   totalVouchersCount?: number;
   accounts: GlAccount[];
   items: InventoryItem[];
+  totalInventoryValue?: number;
   movements: InventoryMovement[];
   netProfit?: number;
   revenue?: number;
@@ -109,6 +110,7 @@ export function FinancialsAndRegistersPanel({
   totalVouchersCount,
   accounts,
   items,
+  totalInventoryValue,
   movements,
   netProfit = 0,
   revenue = 0,
@@ -332,24 +334,71 @@ export function FinancialsAndRegistersPanel({
   }, [movements, selectedEntityId]);
 
   const finStats = useMemo(() => {
-    const salesTotal = entityVouchers.filter((v) => v.voucher_type === "SALES").reduce((s, v) => s + Number(v.total_amount || 0), 0);
-    const purchTotal = entityVouchers.filter((v) => v.voucher_type === "PURCHASE").reduce((s, v) => s + Number(v.total_amount || 0), 0);
-    const receivables = entityVouchers
-      .filter((v) => v.voucher_type === "SALES")
-      .reduce((s, v) => s + Math.max(0, Number(v.total_amount || 0) - Number(v.paid_amount || 0)), 0);
-    const payables = entityVouchers
-      .filter((v) => v.voucher_type === "PURCHASE" || v.voucher_type === "EXPENSE")
-      .reduce((s, v) => s + Math.max(0, Number(v.total_amount || 0) - Number(v.paid_amount || 0)), 0);
-    const stockValuation = entityItems.reduce((s, i) => s + Number(i.qty_on_hand || 0) * Number(i.avg_cost || 0), 0);
+    const postedV = entityVouchers.filter((v) => !v.status || v.status === "POSTED");
+    const hasTb = trialBalance.length > 0;
+    const salesTotal = hasTb && revenue > 0
+      ? revenue
+      : postedV.filter((v) => v.voucher_type === "SALES").reduce((s, v) => s + Number(v.total_amount || 0), 0);
+    const purchTotal = hasTb
+      ? Math.max(
+          0,
+          trialBalance
+            .filter(
+              (r) =>
+                /expense/i.test(r.group) &&
+                /purchase|direct\s*exp|direct\s*cost|cogs|raw\s*material|freight|customs|clearing|wages|manufacturing/i.test(
+                  `${r.subGroup} ${r.name}`
+                )
+            )
+            .reduce((s, r) => s + (Number(r.debit || 0) - Number(r.credit || 0)), 0)
+        )
+      : postedV.filter((v) => v.voucher_type === "PURCHASE").reduce((s, v) => s + Number(v.total_amount || 0), 0);
+
+    let receivables = 0;
+    let payables = 0;
+    if (hasTb) {
+      for (const r of trialBalance) {
+        const sub = (r.subGroup || "").toLowerCase();
+        const code = r.code || "";
+        const net = Number(r.closing || 0);
+        if (sub.includes("debtor") || code.startsWith("1101") || code.startsWith("1102")) {
+          if (net > 0) receivables += net;
+          else payables += Math.abs(net);
+        } else if (sub.includes("creditor") || code.startsWith("2001") || code.startsWith("2002")) {
+          if (net < 0) payables += Math.abs(net);
+          else receivables += net;
+        }
+      }
+      receivables = Number(receivables.toFixed(2));
+      payables = Number(payables.toFixed(2));
+    } else {
+      receivables = postedV
+        .filter((v) => v.voucher_type === "SALES")
+        .reduce((s, v) => s + Math.max(0, Number(v.total_amount || 0) - Number(v.paid_amount || 0)), 0);
+      payables = postedV
+        .filter((v) => v.voucher_type === "PURCHASE" || v.voucher_type === "EXPENSE")
+        .reduce((s, v) => s + Math.max(0, Number(v.total_amount || 0) - Number(v.paid_amount || 0)), 0);
+    }
+
+    const stockValuation =
+      typeof totalInventoryValue === "number"
+        ? totalInventoryValue
+        : entityItems.reduce((s, i) => s + Number(i.qty_on_hand || 0) * Number(i.avg_cost || 0), 0);
     const bankOpening = accounts
       .filter((a) => (!selectedEntityId || selectedEntityId === "ALL" || a.entity_id === selectedEntityId) && a.account_group === "ASSET" && /bank|cash/i.test(`${a.name} ${a.sub_group ?? ""}`))
-      .reduce((s, a) => s + Number(a.opening_balance || 0), 0);
+      .reduce(
+        (s, a) =>
+          s + (a.opening_balance_type === "CR" ? -Math.abs(Number(a.opening_balance || 0)) : Math.abs(Number(a.opening_balance || 0))),
+        0
+      );
 
-    const operatingInflow = salesTotal - receivables;
-    const operatingOutflow = purchTotal - payables;
+    const operatingInflow = Math.max(0, salesTotal - receivables);
+    const operatingOutflow = Math.max(0, purchTotal - payables);
     const netOperatingCash = operatingInflow - operatingOutflow;
-    const workingCapital = receivables + stockValuation + Math.max(0, bankOpening + cashClosing) - payables;
-    const currentRatio = payables > 0 ? (receivables + stockValuation + Math.max(0, bankOpening + cashClosing)) / payables : 2.5;
+    const cashPos = Math.max(0, bankOpening + cashClosing);
+    const currentAssets = receivables + stockValuation + cashPos;
+    const workingCapital = currentAssets - payables;
+    const currentRatio = payables > 0 ? currentAssets / payables : 0;
     const dsoDays = salesTotal > 0 ? Math.round((receivables / salesTotal) * 365) : 0;
     const dpoDays = purchTotal > 0 ? Math.round((payables / purchTotal) * 365) : 0;
 
@@ -368,7 +417,7 @@ export function FinancialsAndRegistersPanel({
       dsoDays,
       dpoDays,
     };
-  }, [entityVouchers, entityItems, accounts, selectedEntityId, cashClosing]);
+  }, [entityVouchers, entityItems, totalInventoryValue, trialBalance, revenue, accounts, selectedEntityId, cashClosing]);
 
   const regFiltered = useMemo(() => {
     if (tenantId && serverRows) return serverRows;

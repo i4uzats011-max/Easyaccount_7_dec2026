@@ -5194,6 +5194,7 @@ export function SapErpApp({ initialData, initialSealedVouchers }: Props) {
                   totalVouchersCount={data.workspace?.totalVouchersCount}
                   accounts={data.workspace?.chartOfAccounts ?? []}
                   items={data.workspace?.inventoryItems ?? []}
+                  totalInventoryValue={data.financials?.inventorySummary?.totalValuation}
                   movements={data.workspace?.inventoryMovements ?? []}
                   netProfit={data.financials?.pnl?.netProfit ?? 0}
                   revenue={data.financials?.pnl?.revenue ?? 0}
