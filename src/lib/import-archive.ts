@@ -2,14 +2,31 @@ export interface ImportArchiveVector {
   model: string;
   dims: number;
   values: number[];
+  /** Guaranteed 256-dim L2-normalized vector for HNSW-indexed pgvector search across all rows. */
+  vec256?: number[];
+  /** Optional 768-dim semantic vector when Ollama `nomic-embed-text:latest` is reachable. */
+  vec768?: number[] | null;
 }
 
 export interface ImportArchiveDocument {
-  schemaVersion: "1.0";
+  schemaVersion: "1.0" | "2.0-jsonb-vector";
   referenceOnly: true;
   savedAt: string;
-  source: "CONTAINER_IMPORT_API" | "STUDIO_VOUCHER_SAVE" | "STUDIO_DOWNLOAD";
-  docKind: "CONTAINER_BUNDLE" | "BOE" | "INVOICE" | "PACKING_LIST" | "OTHER_INVOICE" | "BATCH_BILL" | "DOMESTIC_INVOICE";
+  source: "CONTAINER_IMPORT_API" | "PARSE_DOCUMENT_API" | "STUDIO_VOUCHER_SAVE" | "STUDIO_DOWNLOAD";
+  docKind:
+    | "CONTAINER_BUNDLE"
+    | "BOE"
+    | "INVOICE"
+    | "PACKING_LIST"
+    | "OTHER_INVOICE"
+    | "BATCH_BILL"
+    | "DOMESTIC_INVOICE"
+    | "SALES_INVOICE_UPLOAD"
+    | "PURCHASE_INVOICE_UPLOAD"
+    | "CREDIT_NOTE_UPLOAD"
+    | "DEBIT_NOTE_UPLOAD"
+    | "JOURNAL_UPLOAD"
+    | "EXCEL_BATCH";
   vector?: ImportArchiveVector;
   company: {
     id?: string | null;
@@ -109,6 +126,8 @@ export interface ImportArchiveDocument {
     invoiceMeta?: Record<string, unknown> | null;
     packingMeta?: Record<string, unknown> | null;
   };
+  /** All extra / non-accounting PDF/image/Excel data retained in PostgreSQL jsonb for ML training. */
+  extraUnstructured?: Record<string, unknown>;
 }
 
 export function serializeImportArchive(doc: ImportArchiveDocument): string {
@@ -191,6 +210,7 @@ export function cosineSimilarity(a: number[], b: number[]): number {
  * falling back cleanly to a deterministic 256-dim L2-normalized local hash vector if Ollama is unreachable.
  */
 export async function embedImportArchiveText(text: string): Promise<ImportArchiveVector> {
+  const vec256 = computeLocalHashVector(text, 256);
   const ollamaUrl = (process.env.OLLAMA_BASE_URL || "http://127.0.0.1:11434").replace(/\/+$/, "");
   const model = process.env.OLLAMA_EMBED_MODEL || "nomic-embed-text:latest";
   try {
@@ -205,16 +225,18 @@ export async function embedImportArchiveText(text: string): Promise<ImportArchiv
     if (res.ok) {
       const json = (await res.json()) as { embedding?: number[] };
       if (Array.isArray(json.embedding) && json.embedding.length >= 64) {
+        const rounded = json.embedding.map((x) => Number(Number(x).toFixed(6)));
         return {
           model,
-          dims: json.embedding.length,
-          values: json.embedding.map((x) => Number(Number(x).toFixed(6))),
+          dims: rounded.length,
+          values: rounded,
+          vec256,
+          vec768: rounded.length === 768 ? rounded : null,
         };
       }
     }
   } catch {
     // Fallback below keeps import fast & non-blocking
   }
-  const fallback = computeLocalHashVector(text, 256);
-  return { model: "local-hash-256", dims: fallback.length, values: fallback };
+  return { model: "local-hash-256", dims: vec256.length, values: vec256, vec256, vec768: null };
 }

@@ -10,19 +10,30 @@ import {
   inventoryItems,
   inventoryMovements,
   journalLines,
+  partyProfiles,
   payrollRuns,
   tdsChallans,
+  unitMasters,
   voucherAttachments,
   voucherInventoryLines,
   vouchers,
 } from "@/db";
 import { importDocumentArchives } from "@/db/schema";
 import { ensureErpSchemaReady, ensureTenantAccess } from "@/lib/accounting";
+import { generateUlid } from "@/lib/nanoid";
+import { computePrepaidExpenseSplit } from "@/lib/prepaid-expense";
+import {
+  learnFromArchiveVoucherConfirmation,
+  mapVoucherTypeToLearnableDocType,
+  recordDocumentFeedbackSample,
+} from "@/lib/document-learning-ml";
 import {
   areUnitsCompatible,
   resolveDualUnitDeduction,
 } from "@/lib/unit-conversion";
 import { requireSessionUser } from "@/lib/auth/server";
+import { computePackingSummary, type PackingListData } from "@/lib/packing-list";
+import { saveUnstructuredArchive } from "@/lib/unstructured-store";
 
 const journalLineSchema = z.object({
   accountId: z.string().uuid(),
@@ -157,20 +168,73 @@ const createVoucherSchema = z.object({
   countryOfResidence: z.string().max(64).optional().default("India"),
   assessableValue: z.number().min(0).optional().default(0),
   importArchiveId: z.string().uuid().nullable().optional(),
+  autoCreateMasters: z.boolean().optional().default(true),
+  serviceFromDate: z
+    .string()
+    .regex(/^(\d{4}-\d{2}-\d{2})?$/)
+    .optional()
+    .default(""),
+  serviceToDate: z
+    .string()
+    .regex(/^(\d{4}-\d{2}-\d{2})?$/)
+    .optional()
+    .default(""),
+  packingList: z
+    .object({
+      enabled: z.boolean(),
+      direction: z.enum(["DISPATCH", "RECEIVE"]),
+      remarks: z.string().max(1000).optional().default(""),
+      entries: z
+        .array(
+          z.object({
+            id: z.string().max(80),
+            invoiceRowId: z.string().max(80).optional(),
+            itemName: z.string().max(300).optional().default(""),
+            cartonRange: z.string().max(120).optional().default(""),
+            locationBin: z.string().max(160).optional().default(""),
+            levels: z
+              .array(
+                z.object({
+                  label: z.string().max(60),
+                  count: z.number().min(0),
+                })
+              )
+              .min(1)
+              .max(10),
+            grossWeightKg: z.number().min(0).optional().default(0),
+            netWeightKg: z.number().min(0).optional().default(0),
+            cbm: z.number().min(0).optional().default(0),
+            notes: z.string().max(500).optional().default(""),
+          })
+        )
+        .max(200)
+        .default([]),
+    })
+    .optional(),
   currencyCode: z.string().max(8).optional().default("INR"),
   exchangeRate: z.number().positive().optional().default(1),
   forexAmount: z.number().optional().default(0),
   isRcm: z.boolean().optional().default(false),
   isEligibleForItc: z.boolean().optional().default(true),
   gstReturnSection: z.string().max(24).optional().default(""),
-  // Logistics / E-Way Bill
+  // Logistics / E-Way Bill & E-Invoice
   generateEwayBill: z.boolean().optional().default(false),
+  ewayBillNo: z.string().max(32).optional().default(""),
+  ewayDate: z.string().max(40).optional().default(""),
+  ewayValidUntil: z.string().max(40).optional().default(""),
+  ewayPartBUpdated: z.boolean().optional().default(false),
+  ewayQrPayload: z.string().max(4000).optional().default(""),
   fromPincode: z.string().max(12).optional().default(""),
   toPincode: z.string().max(12).optional().default(""),
   distanceKm: z.number().int().min(0).max(50000).nullable().optional(),
   vehicleNo: z.string().max(32).optional().default(""),
   transporterName: z.string().max(120).optional().default(""),
   transporterId: z.string().max(32).optional().default(""),
+  irnNo: z.string().max(100).optional().default(""),
+  irnAckNo: z.string().max(40).optional().default(""),
+  irnAckDate: z.string().max(40).optional().default(""),
+  irnStatus: z.string().max(32).optional().default(""),
+  irnSignedQr: z.string().max(250000).optional().default(""),
   payrollEmployee: z
     .object({
       employeeName: z.string().min(1),
@@ -855,6 +919,269 @@ export async function POST(request: Request) {
   const voucherTotalAmount = totalDebit > 0 ? totalDebit : inventoryTotalValue;
 
   const result = await db.transaction(async (tx) => {
+    // 1. Auto-match / Auto-create Party Master (Customer for Sales/CN, Vendor for Purchase/DN/Journal/Expense)
+    let autoCreatedParty: { id: string; name: string; partyType: string } | null = null;
+    const cleanPartyName = d.partyName.trim();
+    const isCashGenericParty = /^(cash|walk-in|cash\s*\/\s*walk-in\s*customer)$/i.test(cleanPartyName);
+    if (
+      d.autoCreateMasters &&
+      !isNonPosting &&
+      cleanPartyName.length >= 2 &&
+      !isCashGenericParty &&
+      ["SALES", "PURCHASE", "CREDIT_NOTE", "DEBIT_NOTE", "JOURNAL", "EXPENSE"].includes(d.voucherType)
+    ) {
+      const cleanGstin = (d.partyGstin || "").trim().toUpperCase();
+      const existingPartyByGstin =
+        cleanGstin.length === 15
+          ? (
+              await tx
+                .select({ id: partyProfiles.id, name: partyProfiles.name })
+                .from(partyProfiles)
+                .where(
+                  and(
+                    eq(partyProfiles.tenant_id, d.tenantId),
+                    eq(partyProfiles.entity_id, d.entityId),
+                    sql`upper(trim(coalesce(${partyProfiles.gstin}, ''))) = ${cleanGstin}`
+                  )
+                )
+                .limit(1)
+            )[0]
+          : undefined;
+      const existingPartyByName = existingPartyByGstin
+        ? undefined
+        : (
+            await tx
+              .select({ id: partyProfiles.id, name: partyProfiles.name })
+              .from(partyProfiles)
+              .where(
+                and(
+                  eq(partyProfiles.tenant_id, d.tenantId),
+                  eq(partyProfiles.entity_id, d.entityId),
+                  sql`lower(trim(${partyProfiles.name})) = ${cleanPartyName.toLowerCase()}`
+                )
+              )
+              .limit(1)
+          )[0];
+      if (!existingPartyByGstin && !existingPartyByName) {
+        const inferredType =
+          d.voucherType === "SALES" || d.voucherType === "CREDIT_NOTE" ? "CUSTOMER" : "VENDOR";
+        const codeSlug = cleanPartyName.replace(/[^A-Za-z0-9]/g, "").slice(0, 6).toUpperCase() || "PTY";
+        const [newParty] = await tx
+          .insert(partyProfiles)
+          .values({
+            tenant_id: d.tenantId,
+            entity_id: d.entityId,
+            party_type: inferredType,
+            party_code: `${inferredType === "CUSTOMER" ? "C" : "V"}-${codeSlug}-${Date.now().toString(36).slice(-4).toUpperCase()}`,
+            group_ledger_name: inferredType === "CUSTOMER" ? "Sundry Debtors" : "Sundry Creditors",
+            name: cleanPartyName,
+            gstin: cleanGstin,
+            pan: (d.partyPan || (cleanGstin.length === 15 ? cleanGstin.slice(2, 12) : "")).toUpperCase(),
+            gst_registration_type: cleanGstin.length === 15 ? "Regular" : "Unregistered",
+            country_of_residence: d.countryOfResidence || "India",
+            state: d.placeOfSupply || "",
+            payment_terms_days: d.paymentTermsDays || 30,
+          })
+          .returning({ id: partyProfiles.id, name: partyProfiles.name, party_type: partyProfiles.party_type });
+        if (newParty) {
+          autoCreatedParty = { id: newParty.id, name: newParty.name, partyType: newParty.party_type };
+        }
+      }
+    }
+
+    // 2. Auto-match / Auto-create Inventory Items (HSN, GST Rate, Unit, Rate) when line.itemId is missing
+    const autoCreatedItems: Array<{ id: string; name: string; sku: string; hsnCode: string; gstRate: string; unit: string }> = [];
+    const resolvedLineItemIds: Array<string | null> = d.inventoryLines.map((l) => l.itemId ?? null);
+    if (
+      d.autoCreateMasters &&
+      d.inventoryLines.length > 0 &&
+      !isNonPosting &&
+      ["SALES", "PURCHASE", "CREDIT_NOTE", "DEBIT_NOTE", "STOCK_JOURNAL", "MANUFACTURING"].includes(d.voucherType)
+    ) {
+      for (let i = 0; i < d.inventoryLines.length; i++) {
+        if (resolvedLineItemIds[i]) continue;
+        const line = d.inventoryLines[i];
+        const rawName = (line.itemName || "").trim();
+        if (!rawName) continue;
+        const cleanUnit = (line.unitCode || "PCS").trim().toUpperCase().slice(0, 16) || "PCS";
+        const cleanHsn = (line.hsnCode || "").replace(/[^0-9A-Za-z]/g, "").slice(0, 12);
+        const gstNum = Math.max(0, Math.min(28, Number(line.gstRate || 0)));
+
+        const [matched] = await tx
+          .select()
+          .from(inventoryItems)
+          .where(
+            and(
+              eq(inventoryItems.tenant_id, d.tenantId),
+              eq(inventoryItems.entity_id, d.entityId),
+              sql`lower(trim(${inventoryItems.name})) = ${rawName.toLowerCase()}`
+            )
+          )
+          .limit(1);
+
+        if (matched) {
+          resolvedLineItemIds[i] = matched.id;
+          linkedItemsMap.set(matched.id, matched);
+          if ((!matched.hsn_code || matched.hsn_code === "8471") && cleanHsn && cleanHsn.length >= 4) {
+            await tx
+              .update(inventoryItems)
+              .set({
+                hsn_code: cleanHsn,
+                gst_rate: gstNum > 0 ? gstNum.toFixed(2) : matched.gst_rate,
+              })
+              .where(eq(inventoryItems.id, matched.id));
+          }
+          continue;
+        }
+
+        const [existingUnit] = await tx
+          .select({ id: unitMasters.id })
+          .from(unitMasters)
+          .where(
+            and(
+              eq(unitMasters.tenant_id, d.tenantId),
+              eq(unitMasters.entity_id, d.entityId),
+              sql`upper(trim(${unitMasters.symbol})) = ${cleanUnit}`
+            )
+          )
+          .limit(1);
+        let unitId = existingUnit?.id ?? null;
+        if (!unitId) {
+          const [createdUnit] = await tx
+            .insert(unitMasters)
+            .values({
+              tenant_id: d.tenantId,
+              entity_id: d.entityId,
+              symbol: cleanUnit,
+              formal_name: cleanUnit,
+              uqc_code: `${cleanUnit}-${cleanUnit}`,
+              decimal_places: ["KGS", "KG", "LTR", "MTR", "MT", "GMS", "SQF", "SQM"].includes(cleanUnit) ? 3 : 2,
+            })
+            .returning({ id: unitMasters.id });
+          unitId = createdUnit?.id ?? null;
+        }
+
+        const skuSlug = rawName.replace(/[^A-Za-z0-9]/g, "").slice(0, 6).toUpperCase() || "ITM";
+        const autoSku = `AUTO-${skuSlug}-${Date.now().toString(36).slice(-4).toUpperCase()}${i}`;
+        const effHsn = cleanHsn || "8471";
+        const [newItem] = await tx
+          .insert(inventoryItems)
+          .values({
+            tenant_id: d.tenantId,
+            entity_id: d.entityId,
+            unit_id: unitId,
+            sku: autoSku,
+            name: rawName,
+            hsn_code: effHsn,
+            hsn_history: JSON.stringify([{ effectiveFrom: d.postingDate, hsnCode: effHsn }]),
+            gst_rate: gstNum.toFixed(2),
+            gst_rate_history: JSON.stringify([{ effectiveFrom: d.postingDate, gstRate: gstNum }]),
+            unit: cleanUnit,
+            qty_on_hand: "0",
+            avg_cost: Math.max(0, Number(line.rate || 0)).toFixed(4),
+            rate_history: JSON.stringify([
+              { effectiveFrom: d.postingDate, rate: Math.max(0, Number(line.rate || 0)), source: d.voucherType === "SALES" ? "sales" : "purchase" },
+            ]),
+            effective_from: d.postingDate,
+            tally_original_name: rawName,
+          })
+          .returning();
+        if (newItem) {
+          resolvedLineItemIds[i] = newItem.id;
+          linkedItemsMap.set(newItem.id, newItem);
+          autoCreatedItems.push({
+            id: newItem.id,
+            name: newItem.name,
+            sku: newItem.sku,
+            hsnCode: newItem.hsn_code,
+            gstRate: newItem.gst_rate,
+            unit: newItem.unit,
+          });
+        }
+      }
+    }
+
+    // 3. Optional Service Duration Prepaid Expense Split (Matching Concept: AS / Ind AS)
+    const canApplyPrepaid =
+      !isNonPosting &&
+      Boolean(d.serviceFromDate && d.serviceToDate) &&
+      (d.voucherType === "PURCHASE" || d.voucherType === "EXPENSE" || d.voucherType === "JOURNAL") &&
+      d.lines.length >= 2;
+    const prepaidSplit = canApplyPrepaid
+      ? computePrepaidExpenseSplit({
+          serviceFromDate: d.serviceFromDate,
+          serviceToDate: d.serviceToDate,
+          taxableAmount: d.taxableAmount > 0 ? d.taxableAmount : totalDebit,
+          currentFyEnd: inFyWindow.end,
+          postingDate: d.postingDate,
+        })
+      : null;
+
+    let effectiveJournalLines = [...d.lines];
+    let prepaidAccountId: string | null = null;
+    let splitExpenseAccountId: string | null = null;
+    if (prepaidSplit?.valid && prepaidSplit.needsSplit && prepaidSplit.prepaidTotal > 0.01) {
+      const entityAccts = await tx
+        .select()
+        .from(chartOfAccounts)
+        .where(and(eq(chartOfAccounts.tenant_id, d.tenantId), eq(chartOfAccounts.entity_id, d.entityId)));
+      const acctById = new Map(entityAccts.map((a) => [a.id, a]));
+      const expIdx = effectiveJournalLines.findIndex((ln) => {
+        if (ln.debit <= 0.01 || ln.isPartyLedger) return false;
+        const acc = acctById.get(ln.accountId);
+        if (!acc) return false;
+        if (acc.gst_duty_head && acc.gst_duty_head !== "NONE") return false;
+        if (/cgst|sgst|igst|cess|gst\s*input|duties/i.test(acc.name)) return false;
+        return acc.account_group === "EXPENSE" || !/cash|bank|debtor|creditor/i.test(acc.name);
+      });
+      if (expIdx >= 0) {
+        const expLine = effectiveJournalLines[expIdx];
+        const targetAmt = Math.min(prepaidSplit.prepaidTotal, Number((expLine.debit - 0.01).toFixed(2)));
+        if (targetAmt > 0.01) {
+          let prepaidAcct = entityAccts.find(
+            (a) => a.account_group === "ASSET" && /prepaid\s*expense/i.test(a.name)
+          );
+          if (!prepaidAcct) {
+            const [createdPrepaid] = await tx
+              .insert(chartOfAccounts)
+              .values({
+                tenant_id: d.tenantId,
+                entity_id: d.entityId,
+                gl_code: "130500",
+                name: "Prepaid Expenses",
+                account_group: "ASSET",
+                sub_group: "Current Assets",
+                parent_group_name: "Loans & Advances (Asset)",
+              })
+              .returning();
+            prepaidAcct = createdPrepaid;
+          }
+          if (prepaidAcct) {
+            prepaidAccountId = prepaidAcct.id;
+            splitExpenseAccountId = expLine.accountId;
+            const currentPortion = Number((expLine.debit - targetAmt).toFixed(2));
+            effectiveJournalLines = [
+              ...effectiveJournalLines.slice(0, expIdx),
+              {
+                ...expLine,
+                debit: currentPortion,
+                description: `${expLine.description} [Current FY P&L: ${d.serviceFromDate}..${prepaidSplit.currentFyEnd}]`,
+              },
+              {
+                ...expLine,
+                accountId: prepaidAcct.id,
+                debit: targetAmt,
+                credit: 0,
+                gstRate: 0,
+                description: `Prepaid Expense (Asset) — Service ${d.serviceFromDate} to ${d.serviceToDate} (amortized next FY)`,
+              },
+              ...effectiveJournalLines.slice(expIdx + 1),
+            ];
+          }
+        }
+      }
+    }
+
     const [created] = await tx
       .insert(vouchers)
       .values({
@@ -875,7 +1202,7 @@ export async function POST(request: Request) {
         payment_terms_days: termsDays,
         paid_amount: "0.00",
         payment_status: "OPEN",
-        narration: d.narration,
+        narration: `${d.narration}${prepaidSplit?.valid && prepaidSplit.needsSplit ? ` | [Service Duration ${d.serviceFromDate} to ${d.serviceToDate}: ${prepaidSplit.summary}]` : ""}${d.packingList?.enabled && d.packingList.entries.length > 0 ? ` | [Packing (${d.packingList.direction}): ${computePackingSummary(d.packingList as PackingListData).badgeText}]` : ""}`.slice(0, 7950),
         party_name: d.partyName,
         party_gstin: entity.is_gst_registered ? d.partyGstin.toUpperCase() : "",
         place_of_supply: d.placeOfSupply,
@@ -904,26 +1231,36 @@ export async function POST(request: Request) {
         is_rcm: d.isRcm,
         is_eligible_for_itc: d.isEligibleForItc,
         gst_return_section: d.gstReturnSection.trim(),
-        eway_bill_no: ewayNo,
+        eway_bill_no: ewayNo || d.ewayBillNo.trim(),
+        eway_date: d.ewayDate.trim(),
+        eway_valid_until: d.ewayValidUntil.trim(),
+        eway_part_b_updated: Boolean(d.ewayPartBUpdated || d.vehicleNo.trim()),
+        eway_qr_payload: d.ewayQrPayload.trim(),
         from_pincode: (d.fromPincode ?? "").replace(/\D/g, "").slice(0, 6),
         to_pincode: (d.toPincode ?? "").replace(/\D/g, "").slice(0, 6),
         distance_km: d.distanceKm ?? null,
         vehicle_no: d.vehicleNo.trim().toUpperCase(),
         transporter_name: d.transporterName.trim(),
         transporter_id: d.transporterId.trim().toUpperCase(),
-        irn_no: irnNo,
+        irn_no: irnNo || d.irnNo.trim(),
+        irn_ack_no: d.irnAckNo.trim(),
+        irn_ack_date: d.irnAckDate.trim(),
+        irn_status: d.irnStatus.trim() || (irnNo || d.irnNo.trim() ? "GENERATED" : ""),
+        irn_signed_qr: d.irnSignedQr.trim(),
+        public_share_id: generateUlid(),
         status: resolvedStatus,
         created_by: user.email ?? user.id,
       })
       .returning({
         id: vouchers.id,
         voucher_number: vouchers.voucher_number,
+        public_share_id: vouchers.public_share_id,
         txid: sql<string>`pg_current_xact_id()::text`,
       });
 
-    if (d.lines.length > 0) {
+    if (effectiveJournalLines.length > 0) {
       await tx.insert(journalLines).values(
-        d.lines.map((line, index) => ({
+        effectiveJournalLines.map((line, index) => ({
           voucher_id: created.id,
           tenant_id: d.tenantId,
           entity_id: d.entityId,
@@ -984,12 +1321,13 @@ export async function POST(request: Request) {
       const invRows: Array<typeof voucherInventoryLines.$inferInsert> = [];
       for (let idx = 0; idx < d.inventoryLines.length; idx++) {
         const line = d.inventoryLines[idx];
+        const effectiveItemId = resolvedLineItemIds[idx] ?? line.itemId ?? null;
         const dir =
           d.voucherType === "STOCK_JOURNAL" || d.voucherType === "MANUFACTURING"
             ? line.entryDirection
             : defaultDir;
         let physDiff = line.physDiffQty;
-        const linkedMeta = line.itemId ? linkedItemsMap.get(line.itemId) : undefined;
+        const linkedMeta = effectiveItemId ? linkedItemsMap.get(effectiveItemId) : undefined;
         const linkedExtras = (() => {
           if (!linkedMeta?.extra_units) return [] as string[];
           try {
@@ -1020,8 +1358,8 @@ export async function POST(request: Request) {
               altSource: "NONE" as const,
             };
 
-        if (resolvedStatus === "POSTED" && line.itemId) {
-          const cur = runningStock.get(line.itemId) ?? { qty: 0, avg: 0 };
+        if (resolvedStatus === "POSTED" && effectiveItemId) {
+          const cur = runningStock.get(effectiveItemId) ?? { qty: 0, avg: 0 };
           const effQty = dual.baseQty;
           const effUnitCost = dual.factorUsed > 0 ? line.rate / dual.factorUsed : line.rate;
           let nextQty = cur.qty;
@@ -1037,7 +1375,7 @@ export async function POST(request: Request) {
           } else {
             nextQty = cur.qty - effQty;
           }
-          runningStock.set(line.itemId, { qty: nextQty, avg: Math.max(0, nextAvg) });
+          runningStock.set(effectiveItemId, { qty: nextQty, avg: Math.max(0, nextAvg) });
 
           await tx
             .update(inventoryItems)
@@ -1046,12 +1384,12 @@ export async function POST(request: Request) {
               avg_cost: Math.max(0, nextAvg).toFixed(4),
               is_unit_locked: true,
             })
-            .where(eq(inventoryItems.id, line.itemId));
+            .where(eq(inventoryItems.id, effectiveItemId));
 
           await tx.insert(inventoryMovements).values({
             tenant_id: d.tenantId,
             entity_id: d.entityId,
-            item_id: line.itemId,
+            item_id: effectiveItemId,
             voucher_id: created.id,
             godown_name: line.godownName || "Main Location",
             destination_godown_name: line.destinationGodownName || "",
@@ -1085,7 +1423,7 @@ export async function POST(request: Request) {
           voucher_id: created.id,
           tenant_id: d.tenantId,
           entity_id: d.entityId,
-          item_id: line.itemId ?? null,
+          item_id: effectiveItemId,
           accounting_ledger_id: line.accountingLedgerId ?? null,
           line_no: idx + 1,
           item_name: line.itemName,
@@ -1132,17 +1470,84 @@ export async function POST(request: Request) {
       );
     }
 
-    // Cross-link reference-only JSON+Vector import archive once user confirms posting in ACID Postgres
+    // Cross-link reference-only JSONB+Vector import archive once user confirms posting in ACID Postgres
     if (d.importArchiveId) {
+      const extraPatch: Record<string, unknown> = {};
+      if (prepaidSplit?.valid && prepaidSplit.needsSplit) {
+        extraPatch.serviceDurationSplit = prepaidSplit;
+      }
+      if (d.packingList?.enabled && d.packingList.entries.length > 0) {
+        extraPatch.packingList = d.packingList;
+        extraPatch.packingListSummary = computePackingSummary(d.packingList as PackingListData);
+      }
       await tx
         .update(importDocumentArchives)
-        .set({ voucher_id: created.id })
+        .set({
+          voucher_id: created.id,
+          ...(Object.keys(extraPatch).length > 0
+            ? {
+                extra_unstructured_jsonb: sql`coalesce(${importDocumentArchives.extra_unstructured_jsonb}, '{}'::jsonb) || ${JSON.stringify(extraPatch)}::jsonb`,
+              }
+            : {}),
+        })
         .where(
           and(
             eq(importDocumentArchives.id, d.importArchiveId),
             eq(importDocumentArchives.tenant_id, d.tenantId)
           )
         );
+    }
+
+    // 4. Create future-FY Prepaid Expense Amortization Journal Voucher(s) so next year utilizes the exact asset portion
+    const amortizationVoucherNumbers: string[] = [];
+    if (prepaidSplit?.valid && prepaidSplit.needsSplit && prepaidAccountId && splitExpenseAccountId) {
+      for (let bi = 0; bi < prepaidSplit.futureAmortizations.length; bi++) {
+        const bkt = prepaidSplit.futureAmortizations[bi];
+        const amortNo = `${voucherNumber}-PP${bi + 1}`;
+        const [amortV] = await tx
+          .insert(vouchers)
+          .values({
+            tenant_id: d.tenantId,
+            entity_id: d.entityId,
+            voucher_number: amortNo,
+            voucher_type: "JOURNAL",
+            voucher_sub_type: "Prepaid Amortization",
+            posting_date: bkt.fromDate,
+            effective_date: bkt.fromDate,
+            narration: `Auto-scheduled Prepaid Expense amortization from ${voucherNumber} (${d.partyName || "Service Bill"}) for ${bkt.fyLabel}: ${bkt.fromDate} to ${bkt.toDate} (${bkt.days}/${prepaidSplit.totalDays} days)`,
+            party_name: d.partyName || "",
+            taxable_amount: bkt.amount.toFixed(2),
+            total_amount: bkt.amount.toFixed(2),
+            status: "POSTED",
+            created_by: user.email ?? user.id,
+          })
+          .returning({ id: vouchers.id, voucher_number: vouchers.voucher_number });
+        if (amortV) {
+          amortizationVoucherNumbers.push(amortV.voucher_number);
+          await tx.insert(journalLines).values([
+            {
+              voucher_id: amortV.id,
+              tenant_id: d.tenantId,
+              entity_id: d.entityId,
+              account_id: splitExpenseAccountId,
+              line_no: 1,
+              debit: bkt.amount.toFixed(2),
+              credit: "0.00",
+              description: `Service Expense utilized in ${bkt.fyLabel} (${bkt.fromDate}..${bkt.toDate}) from ${voucherNumber}`,
+            },
+            {
+              voucher_id: amortV.id,
+              tenant_id: d.tenantId,
+              entity_id: d.entityId,
+              account_id: prepaidAccountId,
+              line_no: 2,
+              debit: "0.00",
+              credit: bkt.amount.toFixed(2),
+              description: `Utilize Prepaid Expenses Asset from ${voucherNumber}`,
+            },
+          ]);
+        }
+      }
     }
 
     if (d.bankAllocations.length > 0) {
@@ -1255,10 +1660,125 @@ export async function POST(request: Request) {
       }
     }
 
-    return created;
+    return {
+      voucher: created,
+      autoCreatedParty,
+      autoCreatedItems,
+      prepaidSchedule:
+        prepaidSplit?.valid && prepaidSplit.needsSplit
+          ? { ...prepaidSplit, amortizationVoucherNumbers }
+          : null,
+    };
   });
 
-  return NextResponse.json({ ok: true, voucher: result }, { status: 201 });
+  // Persist standalone nested Packing List in PostgreSQL JSONB+pgvector archive when enabled without an uploaded PDF
+  if (!d.importArchiveId && d.packingList?.enabled && d.packingList.entries.length > 0) {
+    const pkSummary = computePackingSummary(d.packingList as PackingListData);
+    void saveUnstructuredArchive({
+      tenantId: d.tenantId,
+      entityId: d.entityId,
+      voucherId: result.voucher.id,
+      docKind: "PACKING_LIST",
+      docNumber: `${result.voucher.voucher_number}-PL`,
+      docDate: d.postingDate,
+      invoiceNo: result.voucher.voucher_number,
+      invoiceDate: d.postingDate,
+      partyName: d.partyName,
+      currencyCode: d.currencyCode,
+      fileNames: [],
+      archiveDoc: {
+        schemaVersion: "2.0-jsonb-vector",
+        referenceOnly: true,
+        docKind: "PACKING_LIST",
+        savedAt: new Date().toISOString(),
+        source: "STUDIO_VOUCHER_SAVE",
+        company: {
+          id: d.entityId,
+          name: entity.name,
+          gstin: entity.gstin || "",
+        },
+        packingList: {
+          cartons: Math.round(pkSummary.totalOuterUnits),
+          grossWeightKg: pkSummary.totalGrossWeightKg,
+        },
+        filesSummary: [],
+        items: d.packingList.entries.map((e, i) => ({
+          sno: i + 1,
+          itemName: e.itemName || `Packing Group ${i + 1}`,
+          hsnCode: "",
+          qty: Number(e.levels.reduce((acc, l) => acc * (Number(l.count) || 0), 1)) || 0,
+          unit: e.levels[e.levels.length - 1]?.label || "PCS",
+          rateForex: 0,
+          amountForex: 0,
+          txnAmountInr: 0,
+          gstRate: 0,
+        })),
+      },
+      extraUnstructured: {
+        packingList: d.packingList,
+        packingListSummary: pkSummary,
+      },
+      extraSearchText: `${d.packingList.direction} PACKING LIST ${pkSummary.badgeText} ${pkSummary.locations.join(" ")}`,
+      logistics: {
+        invoiceNo: result.voucher.voucher_number,
+        invoiceDate: d.postingDate,
+        supplierName: d.partyName,
+        cartons: Math.round(pkSummary.totalOuterUnits),
+        grossWeightKg: pkSummary.totalGrossWeightKg,
+      },
+      createdBy: user.email ?? user.id,
+    }).catch(() => undefined);
+  }
+
+  // Non-blocking online ML feedback loop across ALL 21 voucher & document categories
+  // (trading, manufacturing, BOM, stock register/journal/transfer, service, adjustments, statutory, capital, payroll, inter-branch, bank, etc.)
+  if (!isNonPosting) {
+    if (d.importArchiveId) {
+      void learnFromArchiveVoucherConfirmation({
+        tenantId: d.tenantId,
+        archiveId: d.importArchiveId,
+        voucherType: d.voucherType,
+        voucherSubType: `${d.voucherSubType || ""} ${d.narration || ""}`.trim(),
+        invoiceNo: d.supplierInvoiceNo || d.voucherNumber || result.voucher.voucher_number,
+        partyName: d.partyName,
+        partyGstin: d.partyGstin,
+        postingDate: d.postingDate,
+        grandTotal: voucherTotalAmount,
+        vehicleNo: d.vehicleNo,
+        items: d.inventoryLines.map((l) => ({ itemName: l.itemName, hsnCode: l.hsnCode })),
+      }).catch(() => undefined);
+    } else {
+      const learnedDt = mapVoucherTypeToLearnableDocType(d.voucherType, `${d.voucherSubType || ""} ${d.narration || ""}`);
+      void recordDocumentFeedbackSample({
+        docType: learnedDt,
+        layoutKey: d.partyGstin || d.partyName || learnedDt,
+        predicted: {
+          voucherType: d.voucherType,
+        },
+        confirmed: {
+          invoiceNo: d.supplierInvoiceNo || d.voucherNumber || result.voucher.voucher_number,
+          partyName: d.partyName,
+          partyGstin: d.partyGstin,
+          invoiceDate: d.postingDate,
+          grandTotal: voucherTotalAmount,
+          voucherType: d.voucherType,
+          vehicleNo: d.vehicleNo,
+          items: d.inventoryLines.map((l) => ({ itemName: l.itemName, hsnCode: l.hsnCode })),
+        },
+      }).catch(() => undefined);
+    }
+  }
+
+  return NextResponse.json(
+    {
+      ok: true,
+      voucher: result.voucher,
+      autoCreatedParty: result.autoCreatedParty,
+      autoCreatedItems: result.autoCreatedItems,
+      prepaidSchedule: result.prepaidSchedule,
+    },
+    { status: 201 }
+  );
 }
 
 export async function PATCH(request: Request) {
@@ -1269,10 +1789,21 @@ export async function PATCH(request: Request) {
     tenantId?: string;
     voucherId?: string;
     ewayBillNo?: string;
+    ewayDate?: string;
+    ewayValidUntil?: string;
+    ewayPartBUpdated?: boolean;
+    ewayQrPayload?: string;
+    vehicleNo?: string;
+    transporterName?: string;
+    transporterId?: string;
     fromPincode?: string;
     toPincode?: string;
     distanceKm?: number | null;
     irnNo?: string;
+    irnAckNo?: string;
+    irnAckDate?: string;
+    irnStatus?: string;
+    irnSignedQr?: string;
     postingDate?: string;
     effectiveDate?: string;
     supplierInvoiceNo?: string;
@@ -1333,9 +1864,16 @@ export async function PATCH(request: Request) {
   }
 
   const updates: Partial<typeof vouchers.$inferInsert> = {};
-  if (typeof body.ewayBillNo === "string" && body.ewayBillNo.trim()) {
-    updates.eway_bill_no = body.ewayBillNo.trim();
+  if (typeof body.ewayBillNo === "string") {
+    if (body.ewayBillNo.trim() || body.ewayBillNo === "") updates.eway_bill_no = body.ewayBillNo.trim();
   }
+  if (typeof body.ewayDate === "string") updates.eway_date = body.ewayDate.trim();
+  if (typeof body.ewayValidUntil === "string") updates.eway_valid_until = body.ewayValidUntil.trim();
+  if (typeof body.ewayPartBUpdated === "boolean") updates.eway_part_b_updated = body.ewayPartBUpdated;
+  if (typeof body.ewayQrPayload === "string") updates.eway_qr_payload = body.ewayQrPayload.trim().slice(0, 4000);
+  if (typeof body.vehicleNo === "string") updates.vehicle_no = body.vehicleNo.trim().toUpperCase();
+  if (typeof body.transporterName === "string") updates.transporter_name = body.transporterName.trim();
+  if (typeof body.transporterId === "string") updates.transporter_id = body.transporterId.trim().toUpperCase();
   if (typeof body.fromPincode === "string") {
     updates.from_pincode = body.fromPincode.replace(/\D/g, "").slice(0, 6);
   }
@@ -1345,9 +1883,13 @@ export async function PATCH(request: Request) {
   if (typeof body.distanceKm === "number" && Number.isFinite(body.distanceKm)) {
     updates.distance_km = Math.max(0, Math.round(body.distanceKm));
   }
-  if (typeof body.irnNo === "string" && body.irnNo.trim()) {
-    updates.irn_no = body.irnNo.trim();
+  if (typeof body.irnNo === "string") {
+    if (body.irnNo.trim() || body.irnNo === "") updates.irn_no = body.irnNo.trim();
   }
+  if (typeof body.irnAckNo === "string") updates.irn_ack_no = body.irnAckNo.trim();
+  if (typeof body.irnAckDate === "string") updates.irn_ack_date = body.irnAckDate.trim();
+  if (typeof body.irnStatus === "string") updates.irn_status = body.irnStatus.trim();
+  if (typeof body.irnSignedQr === "string") updates.irn_signed_qr = body.irnSignedQr.trim().slice(0, 250000);
   if (typeof body.postingDate === "string" && /^\d{4}-\d{2}-\d{2}$/.test(body.postingDate)) {
     updates.posting_date = body.postingDate;
   }

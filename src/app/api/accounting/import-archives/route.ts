@@ -10,8 +10,9 @@ import {
 } from "@/db/schema";
 import { ensureErpSchemaReady, ensureTenantAccess } from "@/lib/accounting";
 import { requireSessionUser } from "@/lib/auth/server";
-import { cosineSimilarity } from "@/lib/import-archive";
+import { computeLocalHashVector, cosineSimilarity } from "@/lib/import-archive";
 import { generateQueryTensor } from "@/lib/tf-archive-client";
+import { queryArchiveSimilaritiesPgVector } from "@/lib/unstructured-store";
 
 /**
  * Multi-Table Reference Archive API (strictly separate from ACID accounting tables).
@@ -65,9 +66,16 @@ export async function GET(request: Request) {
         .replace(/[^A-Za-z0-9_-]/g, "_")
         .slice(0, 48);
       const bundle = {
-        schemaVersion: "2.0-multi-table-tf",
+        schemaVersion: "2.0-jsonb-pgvector",
         referenceOnly: true,
-        header: { ...header, payload_json: undefined, embedding_json: undefined },
+        header: {
+          ...header,
+          payload_json: undefined,
+          embedding_json: undefined,
+          embedding_vector: undefined,
+          embedding_vec_256: undefined,
+          embedding_vec_768: undefined,
+        },
         boeDetails: boeRows[0] || null,
         logistics: logRows[0] || null,
         items: itemRows,
@@ -75,8 +83,8 @@ export async function GET(request: Request) {
           aspect: t.aspect,
           framework: t.framework,
           dtype: t.dtype,
-          shape: JSON.parse(t.shape_json || "[]"),
-          values: JSON.parse(t.tensor_values_json || "[]"),
+          shape: t.shape_jsonb ?? JSON.parse(t.shape_json || "[]"),
+          values: t.tensor_values_jsonb ?? JSON.parse(t.tensor_values_json || "[]"),
         })),
       };
       return new NextResponse(JSON.stringify(bundle, null, 2), {
@@ -168,8 +176,43 @@ export async function GET(request: Request) {
     .limit(searchQuery ? 250 : 100);
 
   if (searchQuery && rows.length > 0) {
-    const allowedAspect = ["HEADER_META", "BOE_CUSTOMS_DUTIES", "LOGISTICS_PACKING"].includes(aspect) ? aspect : "HEADER_META";
-    const qTensor = await generateQueryTensor(searchQuery, 128);
+    const allowedAspect = ["HEADER_META", "BOE_CUSTOMS_DUTIES", "LOGISTICS_PACKING", "FULL_DOC_256"].includes(aspect)
+      ? (aspect as "HEADER_META" | "BOE_CUSTOMS_DUTIES" | "LOGISTICS_PACKING" | "FULL_DOC_256")
+      : "HEADER_META";
+
+    // Prefer native PostgreSQL pgvector HNSW cosine similarity search
+    const pgQueryVec =
+      allowedAspect === "FULL_DOC_256"
+        ? computeLocalHashVector(searchQuery, 256)
+        : (await generateQueryTensor(searchQuery, 128)).values;
+    const pgHits = await queryArchiveSimilaritiesPgVector({
+      tenantId,
+      entityId: entityId && entityId !== "ALL" ? entityId : null,
+      aspect: allowedAspect,
+      queryVec: pgQueryVec,
+      limit: 50,
+    });
+    if (pgHits && pgHits.length > 0) {
+      const rowById = new Map(rows.map((r) => [r.id, r]));
+      const rankedPg = pgHits
+        .map((hit) => {
+          const rec = rowById.get(hit.archive_id);
+          return rec ? { ...rec, similarity: hit.similarity, tensorAspect: allowedAspect, tensorFramework: hit.framework } : null;
+        })
+        .filter((x): x is NonNullable<typeof x> => Boolean(x));
+      if (rankedPg.length > 0) {
+        return NextResponse.json({
+          ok: true,
+          query: searchQuery,
+          aspect: allowedAspect,
+          engine: "pgvector-hnsw",
+          archives: rankedPg,
+        });
+      }
+    }
+
+    const qTensor = allowedAspect === "FULL_DOC_256" ? await generateQueryTensor(searchQuery, 128) : { values: pgQueryVec, framework: "js-tensor-fallback" };
+    const fallbackAspect = allowedAspect === "FULL_DOC_256" ? "HEADER_META" : allowedAspect;
     const tRows = await db
       .select({
         archive_id: importArchiveTensors.archive_id,
@@ -178,7 +221,7 @@ export async function GET(request: Request) {
         tensor_values_json: importArchiveTensors.tensor_values_json,
       })
       .from(importArchiveTensors)
-      .where(and(inArray(importArchiveTensors.archive_id, rows.map((r) => r.id)), eq(importArchiveTensors.aspect, allowedAspect)));
+      .where(and(inArray(importArchiveTensors.archive_id, rows.map((r) => r.id)), eq(importArchiveTensors.aspect, fallbackAspect)));
     const tById = new Map(tRows.map((t) => [t.archive_id, t]));
     const ranked = rows
       .map((r) => {
@@ -192,11 +235,11 @@ export async function GET(request: Request) {
             sim = 0;
           }
         }
-        return { ...r, similarity: Number(sim.toFixed(4)), tensorAspect: allowedAspect, tensorFramework: tr?.framework || qTensor.framework };
+        return { ...r, similarity: Number(sim.toFixed(4)), tensorAspect: fallbackAspect, tensorFramework: tr?.framework || qTensor.framework };
       })
       .sort((a, b) => b.similarity - a.similarity)
       .slice(0, 50);
-    return NextResponse.json({ ok: true, query: searchQuery, aspect: allowedAspect, framework: qTensor.framework, archives: ranked });
+    return NextResponse.json({ ok: true, query: searchQuery, aspect: fallbackAspect, engine: "js-cosine-fallback", framework: qTensor.framework, archives: ranked });
   }
 
   return NextResponse.json({ ok: true, archives: rows });

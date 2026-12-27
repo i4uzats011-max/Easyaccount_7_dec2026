@@ -1,0 +1,563 @@
+"use client";
+
+import { useState } from "react";
+import {
+  CheckCircle2,
+  Copy,
+  FileDown,
+  MapPin,
+  RefreshCw,
+  ShieldCheck,
+  Truck,
+  X,
+} from "lucide-react";
+import { evaluateVehicleCapacityAndInsurance } from "@/lib/domain-knowledge-model";
+import {
+  computeEwayValidityDays,
+  isValidIndianPincode,
+  normalizePincode,
+} from "@/lib/pincode-utils";
+
+export interface EwayBillPopupModalProps {
+  open: boolean;
+  isSales: boolean;
+  invoiceNumber: string;
+  invoiceDate: string;
+  grandTotal: number;
+  taxableTotal: number;
+  hasSavedVoucher: boolean;
+  busy?: boolean;
+  distanceBusy?: boolean;
+  ewbResult?: string | null;
+  ewayBillNo: string;
+  onChangeEwayBillNo: (v: string) => void;
+  // Part-A: Dispatch From
+  dispatchFromName: string;
+  onChangeDispatchFromName: (v: string) => void;
+  dispatchFromGstin: string;
+  onChangeDispatchFromGstin: (v: string) => void;
+  dispatchFromAddress: string;
+  onChangeDispatchFromAddress: (v: string) => void;
+  dispatchFromState: string;
+  onChangeDispatchFromState: (v: string) => void;
+  fromPincode: string;
+  onChangeFromPincode: (v: string) => void;
+  // Part-A: Ship To
+  shipToName: string;
+  onChangeShipToName: (v: string) => void;
+  shipToGstin: string;
+  onChangeShipToGstin: (v: string) => void;
+  shipToAddress: string;
+  onChangeShipToAddress: (v: string) => void;
+  shipToState: string;
+  onChangeShipToState: (v: string) => void;
+  toPincode: string;
+  onChangeToPincode: (v: string) => void;
+  // Part-A Distance
+  distanceKm: string;
+  onChangeDistanceKm: (v: string) => void;
+  pinDistanceMeta: { fromPlace: string; toPlace: string; validityDays: number; source: string } | null;
+  onRecalculateDistance: () => void;
+  // Part-B: Transport & Vehicle
+  transMode: "1" | "2" | "3" | "4";
+  onChangeTransMode: (v: "1" | "2" | "3" | "4") => void;
+  transporterId: string;
+  onChangeTransporterId: (v: string) => void;
+  transporterName: string;
+  onChangeTransporterName: (v: string) => void;
+  vehicleNo: string;
+  onChangeVehicleNo: (v: string) => void;
+  vehicleType: "R" | "O";
+  onChangeVehicleType: (v: "R" | "O") => void;
+  lrNo: string;
+  onChangeLrNo: (v: string) => void;
+  cargoWeightKg: string;
+  onChangeCargoWeightKg: (v: string) => void;
+  cargoCbm: string;
+  onChangeCargoCbm: (v: string) => void;
+  vehicleInsExpiry: string;
+  onChangeVehicleInsExpiry: (v: string) => void;
+  // Actions
+  onVerifyGstin: (target: "dispatch" | "ship" | "transporter", gstin: string) => Promise<void>;
+  onSavePartAB: () => void;
+  onGenerateEway: () => void;
+  onDownloadNicPdf: () => void;
+  onDownloadDetailedPdf: () => void;
+  onClose: () => void;
+}
+
+const VEHICLE_RX = /^[A-Z]{2}\d{1,2}[A-Z]{0,3}\d{4}$/;
+
+export function EwayBillPopupModal(props: EwayBillPopupModalProps) {
+  const [verifyingTarget, setVerifyingTarget] = useState<"dispatch" | "ship" | "transporter" | null>(null);
+  const [copiedJson, setCopiedJson] = useState(false);
+
+  if (!props.open) return null;
+
+  const cleanVeh = props.vehicleNo.replace(/\s+/g, "").toUpperCase();
+  const vehFormatValid = !cleanVeh || VEHICLE_RX.test(cleanVeh);
+  const vehInfo = cleanVeh
+    ? evaluateVehicleCapacityAndInsurance(
+        cleanVeh,
+        Number(props.cargoWeightKg || 0),
+        Number(props.cargoCbm || 0),
+        props.vehicleInsExpiry
+      )
+    : null;
+
+  const distNum = Number(props.distanceKm || 0);
+  const validityDays =
+    distNum > 0
+      ? computeEwayValidityDays(distNum, props.vehicleType === "O")
+      : props.pinDistanceMeta?.validityDays || 1;
+
+  const partAReady =
+    isValidIndianPincode(props.fromPincode) &&
+    isValidIndianPincode(props.toPincode) &&
+    Boolean(props.dispatchFromAddress.trim()) &&
+    Boolean(props.shipToAddress.trim());
+  const partBReady = Boolean(props.transporterId.trim() || (cleanVeh && vehFormatValid));
+
+  async function triggerVerify(target: "dispatch" | "ship" | "transporter", gstin: string) {
+    setVerifyingTarget(target);
+    try {
+      await props.onVerifyGstin(target, gstin);
+    } finally {
+      setVerifyingTarget(null);
+    }
+  }
+
+  function handleCopyNicJson() {
+    const payload = {
+      version: "1.0.0621",
+      supplyType: props.isSales ? "O" : "I",
+      docType: "INV",
+      docNo: props.invoiceNumber,
+      docDate: props.invoiceDate,
+      fromGstin: props.dispatchFromGstin.trim().toUpperCase(),
+      fromTrdName: props.dispatchFromName.trim(),
+      fromAddr1: props.dispatchFromAddress.trim(),
+      fromPincode: Number(normalizePincode(props.fromPincode) || 0),
+      toGstin: props.shipToGstin.trim().toUpperCase(),
+      toTrdName: props.shipToName.trim(),
+      toAddr1: props.shipToAddress.trim(),
+      toPincode: Number(normalizePincode(props.toPincode) || 0),
+      totalValue: Number(props.taxableTotal.toFixed(2)),
+      totInvValue: Number(props.grandTotal.toFixed(2)),
+      transMode: props.transMode,
+      transDistance: String(Math.max(0, Math.round(distNum))),
+      transporterId: props.transporterId.trim().toUpperCase(),
+      transporterName: props.transporterName.trim(),
+      transDocNo: props.lrNo.trim(),
+      vehicleNo: cleanVeh,
+      vehicleType: props.vehicleType,
+      ewayBillNo: props.ewayBillNo.trim(),
+    };
+    void navigator.clipboard?.writeText(JSON.stringify(payload, null, 2));
+    setCopiedJson(true);
+    setTimeout(() => setCopiedJson(false), 2000);
+  }
+
+  return (
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/60 p-3 backdrop-blur-[1px]">
+      <div className="w-full max-w-4xl max-h-[92vh] flex flex-col rounded-2xl border border-slate-200 bg-white shadow-2xl overflow-hidden">
+        {/* Header */}
+        <div className="px-5 py-3.5 bg-gradient-to-r from-amber-500 to-amber-400 text-slate-950 flex flex-wrap items-center justify-between gap-2 shrink-0">
+          <div className="flex items-center gap-2.5">
+            <div className="rounded-lg bg-slate-950/10 p-1.5">
+              <Truck className="h-5 w-5" />
+            </div>
+            <div>
+              <div className="text-sm font-black tracking-tight">
+                E-Way Bill Manager — Part-A &amp; Part-B
+              </div>
+              <div className="text-[11px] font-medium text-slate-900/80">
+                {props.isSales ? "Outward Supply" : "Inward Supply"} • Inv #{props.invoiceNumber} • ₹
+                {props.grandTotal.toLocaleString("en-IN", { minimumFractionDigits: 2 })} • Validity:{" "}
+                <strong>{validityDays} day{validityDays === 1 ? "" : "s"}</strong>
+              </div>
+            </div>
+          </div>
+          <div className="flex items-center gap-2">
+            <span
+              className={`rounded-full px-2.5 py-0.5 text-[10px] font-bold border ${
+                partAReady
+                  ? "bg-emerald-900 text-white border-emerald-950"
+                  : "bg-white/80 text-amber-950 border-amber-700/40"
+              }`}
+            >
+              Part-A {partAReady ? "Ready ✓" : "Incomplete"}
+            </span>
+            <span
+              className={`rounded-full px-2.5 py-0.5 text-[10px] font-bold border ${
+                partBReady
+                  ? "bg-emerald-900 text-white border-emerald-950"
+                  : "bg-white/80 text-amber-950 border-amber-700/40"
+              }`}
+            >
+              Part-B {partBReady ? "Ready ✓" : "Add Vehicle/Trans ID"}
+            </span>
+            <button
+              type="button"
+              onClick={props.onClose}
+              className="rounded-lg bg-white/80 p-1.5 hover:bg-white text-slate-900"
+              title="Close"
+            >
+              <X className="h-4 w-4" />
+            </button>
+          </div>
+        </div>
+
+        {/* Body */}
+        <div className="p-5 overflow-y-auto space-y-4 text-xs">
+          {/* Status / EWB No Bar */}
+          <div className="rounded-xl border border-amber-200 bg-amber-50/70 p-3 flex flex-wrap items-center justify-between gap-3">
+            <div className="flex flex-wrap items-center gap-2">
+              <label className="text-[11px] font-bold text-amber-950">E-Way Bill No. (12-digit):</label>
+              <input
+                value={props.ewayBillNo}
+                onChange={(e) => props.onChangeEwayBillNo(e.target.value.replace(/[^0-9A-Za-z-]/g, "").slice(0, 20))}
+                placeholder="Auto after Generate or enter manually"
+                className="w-56 rounded-lg border border-amber-300 bg-white px-2.5 py-1.5 font-mono text-xs font-bold text-slate-900"
+              />
+            </div>
+            {props.ewbResult && (
+              <div className="inline-flex items-center gap-1 text-[11px] font-bold text-emerald-800">
+                <CheckCircle2 className="h-3.5 w-3.5" /> {props.ewbResult}
+              </div>
+            )}
+          </div>
+
+          {/* PART-A: DISPATCH FROM & SHIP TO */}
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+            {/* Dispatch From */}
+            <div className="rounded-xl border border-slate-200 bg-slate-50/60 p-3.5 space-y-2">
+              <div className="flex items-center justify-between">
+                <span className="text-[11px] font-extrabold uppercase tracking-wider text-indigo-900 flex items-center gap-1">
+                  <MapPin className="h-3.5 w-3.5 text-[#4c3cce]" /> Part-A · Dispatch From
+                </span>
+              </div>
+              <input
+                value={props.dispatchFromName}
+                onChange={(e) => props.onChangeDispatchFromName(e.target.value)}
+                placeholder="Dispatch Legal / Trade Name"
+                className="w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs font-semibold"
+              />
+              <div className="flex gap-1.5">
+                <input
+                  value={props.dispatchFromGstin}
+                  onChange={(e) => props.onChangeDispatchFromGstin(e.target.value.toUpperCase())}
+                  placeholder="Dispatch GSTIN (15-char)"
+                  maxLength={15}
+                  className="flex-1 rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 font-mono text-xs uppercase"
+                />
+                <button
+                  type="button"
+                  disabled={verifyingTarget === "dispatch" || props.dispatchFromGstin.trim().length < 15}
+                  onClick={() => void triggerVerify("dispatch", props.dispatchFromGstin)}
+                  className="inline-flex items-center gap-1 rounded-lg border border-indigo-300 bg-indigo-50 px-2.5 py-1 text-[10.5px] font-bold text-[#4c3cce] hover:bg-indigo-100 disabled:opacity-40"
+                >
+                  <ShieldCheck className="h-3 w-3" />
+                  {verifyingTarget === "dispatch" ? "..." : "Verify"}
+                </button>
+              </div>
+              <textarea
+                rows={2}
+                value={props.dispatchFromAddress}
+                onChange={(e) => props.onChangeDispatchFromAddress(e.target.value)}
+                placeholder="Complete Dispatch From Street Address, Area, City"
+                className="w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs"
+              />
+              <div className="grid grid-cols-2 gap-2">
+                <input
+                  value={props.dispatchFromState}
+                  onChange={(e) => props.onChangeDispatchFromState(e.target.value)}
+                  placeholder="State"
+                  className="rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs"
+                />
+                <input
+                  value={props.fromPincode}
+                  maxLength={6}
+                  onChange={(e) => props.onChangeFromPincode(normalizePincode(e.target.value))}
+                  placeholder="From PIN (6-digit)"
+                  className="rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 font-mono text-xs font-bold"
+                />
+              </div>
+            </div>
+
+            {/* Ship To */}
+            <div className="rounded-xl border border-slate-200 bg-slate-50/60 p-3.5 space-y-2">
+              <div className="flex items-center justify-between">
+                <span className="text-[11px] font-extrabold uppercase tracking-wider text-emerald-900 flex items-center gap-1">
+                  <MapPin className="h-3.5 w-3.5 text-emerald-700" /> Part-A · Ship To (Delivery)
+                </span>
+              </div>
+              <input
+                value={props.shipToName}
+                onChange={(e) => props.onChangeShipToName(e.target.value)}
+                placeholder="Ship To / Consignee Name"
+                className="w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs font-semibold"
+              />
+              <div className="flex gap-1.5">
+                <input
+                  value={props.shipToGstin}
+                  onChange={(e) => props.onChangeShipToGstin(e.target.value.toUpperCase())}
+                  placeholder="Ship To GSTIN (15-char)"
+                  maxLength={15}
+                  className="flex-1 rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 font-mono text-xs uppercase"
+                />
+                <button
+                  type="button"
+                  disabled={verifyingTarget === "ship" || props.shipToGstin.trim().length < 15}
+                  onClick={() => void triggerVerify("ship", props.shipToGstin)}
+                  className="inline-flex items-center gap-1 rounded-lg border border-emerald-300 bg-emerald-50 px-2.5 py-1 text-[10.5px] font-bold text-emerald-800 hover:bg-emerald-100 disabled:opacity-40"
+                >
+                  <ShieldCheck className="h-3 w-3" />
+                  {verifyingTarget === "ship" ? "..." : "Verify"}
+                </button>
+              </div>
+              <textarea
+                rows={2}
+                value={props.shipToAddress}
+                onChange={(e) => props.onChangeShipToAddress(e.target.value)}
+                placeholder="Complete Delivery / Ship To Street Address, Area, City"
+                className="w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs"
+              />
+              <div className="grid grid-cols-2 gap-2">
+                <input
+                  value={props.shipToState}
+                  onChange={(e) => props.onChangeShipToState(e.target.value)}
+                  placeholder="State"
+                  className="rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs"
+                />
+                <input
+                  value={props.toPincode}
+                  maxLength={6}
+                  onChange={(e) => props.onChangeToPincode(normalizePincode(e.target.value))}
+                  placeholder="To PIN (6-digit)"
+                  className="rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 font-mono text-xs font-bold"
+                />
+              </div>
+            </div>
+          </div>
+
+          {/* Distance Strip */}
+          <div className="rounded-xl border border-indigo-200 bg-indigo-50/50 px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2">
+            <div className="flex flex-wrap items-center gap-2 text-xs">
+              <span className="font-bold text-indigo-950">PIN Distance:</span>
+              <span className="font-mono">{props.fromPincode || "—"}</span>
+              <span>→</span>
+              <span className="font-mono">{props.toPincode || "—"}</span>
+              <input
+                type="number"
+                min={0}
+                value={props.distanceKm}
+                onChange={(e) => props.onChangeDistanceKm(e.target.value)}
+                placeholder="KM"
+                className="w-24 rounded-lg border border-indigo-300 bg-white px-2 py-1 text-right font-mono font-bold"
+              />
+              <span className="text-[11px] text-slate-600">km</span>
+              {props.pinDistanceMeta && (
+                <span className="text-[10.5px] text-indigo-800">
+                  ({props.pinDistanceMeta.fromPlace} → {props.pinDistanceMeta.toPlace} • {props.pinDistanceMeta.source})
+                </span>
+              )}
+            </div>
+            <button
+              type="button"
+              disabled={props.distanceBusy}
+              onClick={props.onRecalculateDistance}
+              className="inline-flex items-center gap-1 rounded-lg bg-[#4c3cce] px-3 py-1 text-[11px] font-bold text-white hover:bg-[#3f31b8] disabled:opacity-50"
+            >
+              <RefreshCw className={`h-3 w-3 ${props.distanceBusy ? "animate-spin" : ""}`} />
+              Auto-Calculate Distance
+            </button>
+          </div>
+
+          {/* PART-B: TRANSPORTER & VEHICLE DETAILS */}
+          <div className="rounded-xl border border-slate-200 bg-white p-3.5 space-y-3">
+            <div className="text-[11px] font-extrabold uppercase tracking-wider text-slate-900 flex items-center gap-1.5">
+              <Truck className="h-3.5 w-3.5 text-amber-600" /> Part-B · Transporter &amp; Vehicle Details
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+              <div>
+                <label className="block text-[10px] font-bold text-slate-500 mb-0.5">Transport Mode</label>
+                <select
+                  value={props.transMode}
+                  onChange={(e) => props.onChangeTransMode(e.target.value as "1" | "2" | "3" | "4")}
+                  className="w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs font-semibold"
+                >
+                  <option value="1">1 — Road</option>
+                  <option value="2">2 — Rail</option>
+                  <option value="3">3 — Air</option>
+                  <option value="4">4 — Ship</option>
+                </select>
+              </div>
+              <div>
+                <label className="block text-[10px] font-bold text-slate-500 mb-0.5">Transporter ID / GSTIN</label>
+                <div className="flex gap-1">
+                  <input
+                    value={props.transporterId}
+                    onChange={(e) => props.onChangeTransporterId(e.target.value.toUpperCase())}
+                    placeholder="15-char GSTIN / TRANSIN"
+                    maxLength={15}
+                    className="flex-1 rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 font-mono text-xs uppercase"
+                  />
+                  <button
+                    type="button"
+                    disabled={verifyingTarget === "transporter" || props.transporterId.trim().length < 15}
+                    onClick={() => void triggerVerify("transporter", props.transporterId)}
+                    className="inline-flex items-center rounded-lg border border-amber-300 bg-amber-50 px-2 py-1 text-[10px] font-bold text-amber-950 hover:bg-amber-100 disabled:opacity-40"
+                    title="Verify Transporter GSTIN"
+                  >
+                    {verifyingTarget === "transporter" ? "..." : "Verify"}
+                  </button>
+                </div>
+              </div>
+              <div>
+                <label className="block text-[10px] font-bold text-slate-500 mb-0.5">Transporter Name</label>
+                <input
+                  value={props.transporterName}
+                  onChange={(e) => props.onChangeTransporterName(e.target.value)}
+                  placeholder="e.g. VRL / SafeExpress / Self"
+                  className="w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs"
+                />
+              </div>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+              <div>
+                <label className="block text-[10px] font-bold text-slate-500 mb-0.5">Vehicle No. (गाड़ी नं.)</label>
+                <input
+                  value={props.vehicleNo}
+                  onChange={(e) => props.onChangeVehicleNo(e.target.value.toUpperCase())}
+                  placeholder="e.g. DL01AB1234"
+                  className={`w-full rounded-lg border px-2.5 py-1.5 font-mono text-xs font-bold uppercase ${
+                    vehFormatValid ? "border-slate-300 bg-white" : "border-rose-400 bg-rose-50"
+                  }`}
+                />
+                {!vehFormatValid && (
+                  <div className="text-[10px] text-rose-600 font-semibold mt-0.5">
+                    Expected format: DL01AB1234 (no spaces)
+                  </div>
+                )}
+              </div>
+              <div>
+                <label className="block text-[10px] font-bold text-slate-500 mb-0.5">Vehicle Type</label>
+                <select
+                  value={props.vehicleType}
+                  onChange={(e) => props.onChangeVehicleType(e.target.value as "R" | "O")}
+                  className="w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs"
+                >
+                  <option value="R">Regular (200 km / day)</option>
+                  <option value="O">Over Dimensional Cargo — ODC (20 km / day)</option>
+                </select>
+              </div>
+              <div>
+                <label className="block text-[10px] font-bold text-slate-500 mb-0.5">LR / GR / Transport Doc No.</label>
+                <input
+                  value={props.lrNo}
+                  onChange={(e) => props.onChangeLrNo(e.target.value)}
+                  placeholder="LR / Bilty / Airway No."
+                  className="w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 font-mono text-xs"
+                />
+              </div>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+              <input
+                type="number"
+                min={0}
+                value={props.cargoWeightKg}
+                onChange={(e) => props.onChangeCargoWeightKg(e.target.value)}
+                placeholder="Cargo Weight (kg)"
+                className="rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1.5 font-mono text-xs"
+              />
+              <input
+                type="number"
+                min={0}
+                step="0.1"
+                value={props.cargoCbm}
+                onChange={(e) => props.onChangeCargoCbm(e.target.value)}
+                placeholder="Volume (CBM m³)"
+                className="rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1.5 font-mono text-xs"
+              />
+              <input
+                type="date"
+                value={props.vehicleInsExpiry}
+                onChange={(e) => props.onChangeVehicleInsExpiry(e.target.value)}
+                title="Vehicle Insurance Expiry Date"
+                className="rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1.5 font-mono text-xs"
+              />
+            </div>
+
+            {vehInfo && (
+              <div className="rounded-lg border border-sky-200 bg-sky-50 px-3 py-2 text-[11px] space-y-0.5 text-slate-800">
+                <div className="font-bold text-sky-900">
+                  {vehInfo.vehicleClass} ({vehInfo.rtoState || vehInfo.vehicleNo})
+                </div>
+                <div>
+                  Rated Capacity: <strong>{vehInfo.estimatedPayloadTons ?? 0} MT</strong> ({vehInfo.estimatedPayloadKg} kg) •{" "}
+                  <strong>{vehInfo.estimatedMaxCbm} CBM</strong> • Size: {vehInfo.typicalDimensionsFt}
+                </div>
+                <div className={vehInfo.insuranceStatus === "EXPIRED" ? "text-rose-700 font-bold" : "text-slate-700"}>
+                  Insurance ({vehInfo.insuranceStatus}): {vehInfo.insuranceMessage}
+                </div>
+                {(vehInfo.multiVehicleSuggested || vehInfo.overVolumeSuggested) && (
+                  <div className="text-rose-700 font-bold">{vehInfo.note}</div>
+                )}
+              </div>
+            )}
+          </div>
+        </div>
+
+        {/* Footer Actions */}
+        <div className="px-5 py-3 bg-slate-50 border-t border-slate-200 flex flex-wrap items-center justify-between gap-2 shrink-0">
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              onClick={handleCopyNicJson}
+              className="inline-flex items-center gap-1 rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-[11px] font-semibold text-slate-700 hover:bg-slate-100"
+            >
+              <Copy className="h-3.5 w-3.5" /> {copiedJson ? "Copied JSON ✓" : "Copy NIC JSON"}
+            </button>
+            <button
+              type="button"
+              onClick={props.onDownloadNicPdf}
+              className="inline-flex items-center gap-1 rounded-lg border border-amber-400 bg-amber-50 px-2.5 py-1.5 text-[11px] font-semibold text-amber-950 hover:bg-amber-100"
+            >
+              <FileDown className="h-3.5 w-3.5" /> NIC Portal PDF
+            </button>
+            <button
+              type="button"
+              onClick={props.onDownloadDetailedPdf}
+              className="inline-flex items-center gap-1 rounded-lg border border-amber-300 bg-white px-2.5 py-1.5 text-[11px] font-semibold text-amber-900 hover:bg-amber-50"
+            >
+              Detailed EWB PDF
+            </button>
+          </div>
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              disabled={props.busy}
+              onClick={props.onSavePartAB}
+              className="rounded-lg border border-[#4c3cce] bg-indigo-50 px-3.5 py-1.5 text-xs font-bold text-[#4c3cce] hover:bg-indigo-100 disabled:opacity-50"
+            >
+              {props.hasSavedVoucher ? "Update Part-A / Part-B on Saved Bill" : "Apply to Invoice"}
+            </button>
+            <button
+              type="button"
+              disabled={props.busy || !vehFormatValid}
+              onClick={props.onGenerateEway}
+              className="inline-flex items-center gap-1.5 rounded-lg bg-amber-500 px-4 py-1.5 text-xs font-extrabold text-slate-950 hover:bg-amber-400 disabled:opacity-50"
+            >
+              <Truck className="h-3.5 w-3.5" />
+              {props.busy ? "Generating..." : "Generate E-Way Bill"}
+            </button>
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+}

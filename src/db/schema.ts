@@ -1,13 +1,33 @@
 import {
   bigint,
   boolean,
+  customType,
   integer,
+  jsonb,
   numeric,
   pgTable,
   text,
   timestamp,
   uuid,
+  vector,
 } from "drizzle-orm/pg-core";
+
+/** Untyped pgvector column for variable-dimension embeddings (e.g. 256-dim hash or 768-dim Ollama). */
+const pgVectorAny = customType<{ data: number[] | null; driverData: string | null }>({
+  dataType() {
+    return "vector";
+  },
+  toDriver(value) {
+    if (!value || !Array.isArray(value) || value.length === 0) return null;
+    return `[${value.map((n) => (Number.isFinite(n) ? Number(Number(n).toFixed(6)) : 0)).join(",")}]`;
+  },
+  fromDriver(raw) {
+    if (!raw || typeof raw !== "string") return null;
+    const trimmed = raw.trim().replace(/^\[|\]$/g, "");
+    if (!trimmed) return [];
+    return trimmed.split(",").map((s) => Number(s) || 0);
+  },
+});
 
 /**
  * Level 1: Client / Tenant Account (Master Organization)
@@ -326,8 +346,10 @@ export const vouchers = pgTable("vouchers", {
   gst_filing_status: text("gst_filing_status").notNull().default("NOT_FILED"),
   // Logistics / E-Way Bill / E-Invoice
   eway_bill_no: text("eway_bill_no").default(""),
+  eway_date: text("eway_date").notNull().default(""),
   eway_part_b_updated: boolean("eway_part_b_updated").notNull().default(false),
   eway_valid_until: text("eway_valid_until").notNull().default(""),
+  eway_qr_payload: text("eway_qr_payload").notNull().default(""),
   audit_status: text("audit_status").notNull().default("NOT_VERIFIED"), // NOT_VERIFIED | VERIFIED | INTERNAL_OBS_PENDING | INTERNAL_OBS_CLARIFIED | EXTERNAL_CLAR_PENDING | EXTERNAL_CLAR_CLARIFIED
   audit_note: text("audit_note").notNull().default(""),
   is_manually_sampled: boolean("is_manually_sampled").notNull().default(false),
@@ -341,6 +363,8 @@ export const vouchers = pgTable("vouchers", {
   irn_ack_no: text("irn_ack_no").notNull().default(""),
   irn_ack_date: text("irn_ack_date").notNull().default(""),
   irn_status: text("irn_status").notNull().default(""),
+  irn_signed_qr: text("irn_signed_qr").notNull().default(""),
+  public_share_id: text("public_share_id").notNull().default(""),
   due_date: text("due_date").default(""),
   payment_terms_days: integer("payment_terms_days").notNull().default(30),
   paid_amount: numeric("paid_amount", { precision: 16, scale: 2 }).notNull().default("0"),
@@ -520,6 +544,7 @@ export const gstPortalRecords = pgTable("gst_portal_records", {
   recon_status: text("recon_status").notNull().default("PORTAL_ONLY"), // RECONCILED | MISMATCHED | PORTAL_ONLY | PERIOD_MISMATCH
   ims_action: text("ims_action").notNull().default("PENDING"), // ACCEPT | REJECT | PENDING
   raw_json: text("raw_json").notNull().default("{}"),
+  raw_jsonb: jsonb("raw_jsonb").$type<Record<string, unknown>>().notNull().default({}),
   updated_at: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
 });
 
@@ -593,11 +618,17 @@ export const importDocumentArchives = pgTable("import_document_archives", {
   total_gst_taxable_inr: numeric("total_gst_taxable_inr", { precision: 16, scale: 2 }).notNull().default("0"),
   total_igst_inr: numeric("total_igst_inr", { precision: 16, scale: 2 }).notNull().default("0"),
   file_names_json: text("file_names_json").notNull().default("[]"),
+  file_names_jsonb: jsonb("file_names_jsonb").$type<string[]>().notNull().default([]),
   searchable_text: text("searchable_text").notNull().default(""),
   embedding_model: text("embedding_model").notNull().default(""),
   embedding_dims: integer("embedding_dims").notNull().default(0),
   embedding_json: text("embedding_json").notNull().default("[]"),
+  embedding_vector: pgVectorAny("embedding_vector"),
+  embedding_vec_256: vector("embedding_vec_256", { dimensions: 256 }),
+  embedding_vec_768: vector("embedding_vec_768", { dimensions: 768 }),
   payload_json: text("payload_json").notNull().default("{}"),
+  payload_jsonb: jsonb("payload_jsonb").$type<Record<string, unknown>>().notNull().default({}),
+  extra_unstructured_jsonb: jsonb("extra_unstructured_jsonb").$type<Record<string, unknown>>().notNull().default({}),
   created_by: text("created_by").notNull().default("system"),
   created_at: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
 });
@@ -627,6 +658,7 @@ export const importArchiveBoeDetails = pgTable("import_archive_boe_details", {
   total_gst_taxable_inr: numeric("total_gst_taxable_inr", { precision: 16, scale: 2 }).notNull().default("0"),
   total_duty_challan_inr: numeric("total_duty_challan_inr", { precision: 16, scale: 2 }).notNull().default("0"),
   igst_slabs_json: text("igst_slabs_json").notNull().default("[]"),
+  igst_slabs_jsonb: jsonb("igst_slabs_jsonb").$type<Array<{ gstRate: number; igstAmount: number }>>().notNull().default([]),
 });
 
 export const importArchiveLogistics = pgTable("import_archive_logistics", {
@@ -694,7 +726,10 @@ export const importArchiveTensors = pgTable("import_archive_tensors", {
   framework: text("framework").notNull().default("js-tensor-fallback"),
   dtype: text("dtype").notNull().default("float32"),
   shape_json: text("shape_json").notNull().default("[]"),
+  shape_jsonb: jsonb("shape_jsonb").$type<number[]>().notNull().default([]),
   tensor_values_json: text("tensor_values_json").notNull().default("[]"),
+  tensor_values_jsonb: jsonb("tensor_values_jsonb").$type<number[][]>().notNull().default([]),
+  embedding_vec_128: vector("embedding_vec_128", { dimensions: 128 }),
   created_at: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
 });
 
@@ -973,6 +1008,7 @@ export const mlModelRegistry = pgTable("ml_model_registry", {
   model_key: text("model_key").notNull(), // income_tax_ml | gst_ml | tds_ml | tcs_ml | hsn_ml | central_orchestrator
   version: integer("version").notNull().default(1),
   parameters_json: text("parameters_json").notNull().default("{}"),
+  parameters_jsonb: jsonb("parameters_jsonb").$type<Record<string, unknown>>().notNull().default({}),
   accuracy_score: numeric("accuracy_score", { precision: 5, scale: 4 }).notNull().default("0.9200"),
   samples_trained: integer("samples_trained").notNull().default(0),
   last_tuned_at: timestamp("last_tuned_at", { withTimezone: true }).notNull().defaultNow(),
@@ -1173,6 +1209,7 @@ export const xmlImportJobs = pgTable("xml_import_jobs", {
   imbalanced_count: integer("imbalanced_count").notNull().default(0),
   error_message: text("error_message").notNull().default(""),
   summary_json: text("summary_json").notNull().default("{}"),
+  summary_jsonb: jsonb("summary_jsonb").$type<Record<string, unknown>>().notNull().default({}),
   created_by: text("created_by").notNull().default(""),
   started_at: timestamp("started_at", { withTimezone: true }),
   completed_at: timestamp("completed_at", { withTimezone: true }),

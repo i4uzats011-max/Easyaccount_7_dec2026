@@ -19,11 +19,17 @@ const baseMiddleware = auth.middleware({
     "/api/public/boe-eway-json",
     "/api/public/tds-working",
     "/api/public/tally-master-parse",
+    "/api/public/invoice",
+    "/i",
     "/api/gst/distance",
   ],
 });
 
 export default async function proxy(req: NextRequest) {
+  const pathname = req.nextUrl.pathname;
+  if (pathname.startsWith("/i/") || pathname.startsWith("/api/public/invoice/")) {
+    return NextResponse.next();
+  }
   const proto = req.headers.get("x-forwarded-proto") || req.nextUrl.protocol.replace(":", "");
   const host = (req.headers.get("host") || req.nextUrl.hostname || "").split(":")[0];
   const isPlainHttp = proto !== "https" && host !== "localhost" && host !== "127.0.0.1";

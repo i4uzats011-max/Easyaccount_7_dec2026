@@ -3,6 +3,7 @@
 import { useEffect, useMemo, useState } from "react";
 import {
   Copy,
+  Download,
   ExternalLink,
   Eye,
   FileText,
@@ -17,6 +18,7 @@ import {
   X,
   XCircle,
 } from "lucide-react";
+import { downloadEwayBillPdf } from "@/lib/eway-pdf";
 
 interface VoucherHeader {
   id: string;
@@ -42,8 +44,20 @@ interface VoucherHeader {
   narration?: string;
   status: string;
   eway_bill_no?: string;
+  eway_date?: string;
+  eway_valid_until?: string;
+  eway_qr_payload?: string;
   vehicle_no?: string;
+  transporter_name?: string;
   transporter_id?: string;
+  from_pincode?: string;
+  to_pincode?: string;
+  distance_km?: number | null;
+  irn_no?: string;
+  irn_ack_no?: string;
+  irn_ack_date?: string;
+  irn_signed_qr?: string;
+  public_share_id?: string;
   audit_status?: string;
   audit_note?: string;
   is_import?: boolean;
@@ -187,8 +201,17 @@ export function VoucherAlterationModal({
   const [auditStatus, setAuditStatus] = useState("NOT_VERIFIED");
   const [auditNote, setAuditNote] = useState("");
   const [ewayBillNo, setEwayBillNo] = useState("");
+  const [ewayDate, setEwayDate] = useState("");
+  const [ewayValidUntil, setEwayValidUntil] = useState("");
+  const [ewayQrPayload, setEwayQrPayload] = useState("");
   const [vehicleNo, setVehicleNo] = useState("");
+  const [transporterName, setTransporterName] = useState("");
   const [transporterId, setTransporterId] = useState("");
+  const [irnNo, setIrnNo] = useState("");
+  const [irnAckNo, setIrnAckNo] = useState("");
+  const [irnAckDate, setIrnAckDate] = useState("");
+  const [irnSignedQr, setIrnSignedQr] = useState("");
+  const [publicShareId, setPublicShareId] = useState("");
 
   // Editable Dual-Currency & BOE Fields
   const [isImport, setIsImport] = useState(false);
@@ -236,8 +259,17 @@ export function VoucherAlterationModal({
           setAuditStatus(v.audit_status || "NOT_VERIFIED");
           setAuditNote(v.audit_note || "");
           setEwayBillNo(v.eway_bill_no || "");
+          setEwayDate(v.eway_date || "");
+          setEwayValidUntil(v.eway_valid_until || "");
+          setEwayQrPayload(v.eway_qr_payload || "");
           setVehicleNo(v.vehicle_no || "");
+          setTransporterName(v.transporter_name || "");
           setTransporterId(v.transporter_id || "");
+          setIrnNo(v.irn_no || "");
+          setIrnAckNo(v.irn_ack_no || "");
+          setIrnAckDate(v.irn_ack_date || "");
+          setIrnSignedQr(v.irn_signed_qr || "");
+          setPublicShareId(v.public_share_id || "");
 
           const hdrCurr = (v.currency_code || "INR").toUpperCase();
           const hdrFx = Math.max(0.0001, Number(v.exchange_rate || 1) || 1);
@@ -412,6 +444,16 @@ export function VoucherAlterationModal({
         narration,
         status,
         ewayBillNo,
+        ewayDate,
+        ewayValidUntil,
+        ewayQrPayload,
+        vehicleNo,
+        transporterName,
+        transporterId,
+        irnNo,
+        irnAckNo,
+        irnAckDate,
+        irnSignedQr,
         isImport,
         billOfEntryNo,
         billOfEntryDate,
@@ -821,6 +863,53 @@ export function VoucherAlterationModal({
                 <span className="text-[10px] font-semibold text-slate-700">Transporter ID</span>
                 <input value={transporterId} onChange={(e) => setTransporterId(e.target.value)} placeholder="GSTIN of transporter" className="w-full rounded border border-slate-300 bg-white px-2 py-1 font-mono" />
               </label>
+              <label className="space-y-0.5">
+                <span className="text-[10px] font-semibold text-slate-700">Transporter Name</span>
+                <input value={transporterName} onChange={(e) => setTransporterName(e.target.value)} placeholder="Transporter name" className="w-full rounded border border-slate-300 bg-white px-2 py-1" />
+              </label>
+              <label className="space-y-0.5">
+                <span className="text-[10px] font-semibold text-slate-700">EWB Date</span>
+                <input value={ewayDate} onChange={(e) => setEwayDate(e.target.value)} placeholder="DD/MM/YYYY HH:MM" className="w-full rounded border border-slate-300 bg-white px-2 py-1 font-mono" />
+              </label>
+              <label className="space-y-0.5">
+                <span className="text-[10px] font-semibold text-slate-700">EWB Valid Until</span>
+                <input value={ewayValidUntil} onChange={(e) => setEwayValidUntil(e.target.value)} placeholder="DD/MM/YYYY" className="w-full rounded border border-slate-300 bg-white px-2 py-1 font-mono" />
+              </label>
+              <label className="sm:col-span-2 space-y-0.5">
+                <span className="text-[10px] font-semibold text-slate-700">e-Invoice IRN (64-char)</span>
+                <input value={irnNo} onChange={(e) => setIrnNo(e.target.value)} placeholder="Paste IRP IRN hash" className="w-full rounded border border-slate-300 bg-white px-2 py-1 font-mono text-[10px]" />
+              </label>
+              <label className="space-y-0.5">
+                <span className="text-[10px] font-semibold text-slate-700">IRN Ack No</span>
+                <input value={irnAckNo} onChange={(e) => setIrnAckNo(e.target.value)} placeholder="Ack No" className="w-full rounded border border-slate-300 bg-white px-2 py-1 font-mono" />
+              </label>
+              <label className="space-y-0.5">
+                <span className="text-[10px] font-semibold text-slate-700">IRN Ack Date</span>
+                <input value={irnAckDate} onChange={(e) => setIrnAckDate(e.target.value)} placeholder="DD-MM-YYYY" className="w-full rounded border border-slate-300 bg-white px-2 py-1 font-mono" />
+              </label>
+              <label className="sm:col-span-2 space-y-0.5">
+                <span className="text-[10px] font-semibold text-slate-700">Signed e-Invoice QR Payload (or Image Data URL)</span>
+                <input value={irnSignedQr} onChange={(e) => setIrnSignedQr(e.target.value)} placeholder="Official IRP Signed QR JWT string" className="w-full rounded border border-slate-300 bg-white px-2 py-1 font-mono text-[10px]" />
+              </label>
+              <label className="sm:col-span-2 space-y-0.5">
+                <span className="text-[10px] font-semibold text-slate-700">E-Way Bill QR Payload (Optional)</span>
+                <input value={ewayQrPayload} onChange={(e) => setEwayQrPayload(e.target.value)} placeholder="EWBNO/GSTIN/DATE" className="w-full rounded border border-slate-300 bg-white px-2 py-1 font-mono text-[10px]" />
+              </label>
+              {publicShareId && (
+                <div className="sm:col-span-4 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-emerald-200 bg-emerald-50 px-2.5 py-1.5 text-[10.5px]">
+                  <span className="font-mono text-emerald-900">
+                    Public Smart Invoice ULID: <strong>{publicShareId}</strong>
+                  </span>
+                  <a
+                    href={`/i/${encodeURIComponent(publicShareId)}`}
+                    target="_blank"
+                    rel="noreferrer"
+                    className="inline-flex items-center gap-1 font-bold text-[#4c3cce] hover:underline"
+                  >
+                    <ExternalLink className="h-3 w-3" /> Open Public Link / Re-Download
+                  </a>
+                </div>
+              )}
               <label className="space-y-0.5">
                 <span className="text-[10px] font-semibold text-slate-700">Audit Verification</span>
                 <select value={auditStatus} onChange={(e) => setAuditStatus(e.target.value)} className="w-full rounded border border-slate-300 bg-white px-2 py-1">
@@ -1329,6 +1418,70 @@ export function VoucherAlterationModal({
             </span>
           )}
           <div className="flex items-center gap-2">
+            {ewayBillNo && (
+              <button
+                type="button"
+                onClick={() => {
+                  const vHdr = data?.voucher;
+                  if (!vHdr) return;
+                  void downloadEwayBillPdf({
+                    format: "nic_portal",
+                    ewayBillNo,
+                    ewayDate: ewayDate || vHdr.posting_date,
+                    generatedBy: vHdr.party_gstin || "ERP",
+                    validUntil: ewayValidUntil || vHdr.posting_date,
+                    distanceKm: vHdr.distance_km ?? 0,
+                    docNo: vHdr.voucher_number,
+                    docDate: vHdr.posting_date,
+                    supplierGstin: vHdr.voucher_type === "SALES" ? "SELLER" : vHdr.party_gstin || "URP",
+                    supplierName: vHdr.voucher_type === "SALES" ? "Issuer Company" : vHdr.party_name || "Supplier",
+                    dispatchFromAddress: vHdr.place_of_supply || "",
+                    dispatchPlace: vHdr.place_of_supply || "",
+                    dispatchPincode: vHdr.from_pincode || "",
+                    recipientGstin: vHdr.voucher_type === "SALES" ? vHdr.party_gstin || "URP" : "BUYER",
+                    recipientName: vHdr.party_name || "Recipient",
+                    shipToAddress: vHdr.place_of_supply || "",
+                    deliveryPlace: vHdr.place_of_supply || "",
+                    deliveryPincode: vHdr.to_pincode || "",
+                    taxableValue: Number(vHdr.taxable_amount || 0),
+                    cgstAmt: Number(vHdr.cgst_amount || 0),
+                    sgstAmt: Number(vHdr.sgst_amount || 0),
+                    igstAmt: Number(vHdr.igst_amount || 0),
+                    cessAmt: Number(vHdr.cess_amount || 0),
+                    totalValue: Number(vHdr.total_amount || 0),
+                    mainHsnCode: invLines[0]?.hsn_code || "",
+                    mainHsnDesc: invLines[0]?.item_name || "",
+                    items: invLines.map((il) => ({
+                      hsnCode: il.hsn_code,
+                      name: il.item_name,
+                      qty: il.qty,
+                      unit: il.unit_code,
+                      taxableAmount: il.taxable_amount,
+                      cgstRate: Number(vHdr.igst_amount || 0) > 0 ? 0 : il.gst_rate / 2,
+                      sgstRate: Number(vHdr.igst_amount || 0) > 0 ? 0 : il.gst_rate / 2,
+                      igstRate: Number(vHdr.igst_amount || 0) > 0 ? il.gst_rate : 0,
+                    })),
+                    transporterId,
+                    transporterName,
+                    vehicleNo,
+                    ewayQrPayload,
+                  });
+                }}
+                className="inline-flex items-center gap-1 rounded-lg border border-amber-300 bg-amber-50 hover:bg-amber-100 px-3 py-1.5 font-semibold text-amber-900"
+              >
+                <Download className="h-3.5 w-3.5" /> E-Way PDF
+              </button>
+            )}
+            {publicShareId && (
+              <a
+                href={`/i/${encodeURIComponent(publicShareId)}`}
+                target="_blank"
+                rel="noreferrer"
+                className="inline-flex items-center gap-1 rounded-lg border border-emerald-300 bg-emerald-50 hover:bg-emerald-100 px-3 py-1.5 font-semibold text-emerald-800"
+              >
+                <ExternalLink className="h-3.5 w-3.5" /> Invoice Link
+              </a>
+            )}
             <button
               type="button"
               onClick={onClose}

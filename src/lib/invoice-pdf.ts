@@ -1,13 +1,20 @@
 import jsPDF from "jspdf";
 import autoTable from "jspdf-autotable";
+import type {
+  InvoiceBackgroundTheme,
+  InvoiceBorderStyle,
+  InvoiceLayoutArchetype,
+  QrSlotPosition,
+} from "@/lib/features";
+import {
+  buildEInvoiceQrPayload,
+  buildEwayBillQrPayload,
+  buildUniversalCompanyInvoiceQrPayload,
+  buildUpiPaymentUri,
+  generateQrDataUrl,
+} from "@/lib/invoice-qr";
 
-export type LayoutArchetype =
-  | "banner"
-  | "tally_boxed"
-  | "sidebar_accent"
-  | "minimal_clean"
-  | "export_customs"
-  | "thermal_pos";
+export type LayoutArchetype = InvoiceLayoutArchetype;
 
 export interface InvoiceTemplateSpec {
   id: string;
@@ -18,9 +25,105 @@ export interface InvoiceTemplateSpec {
   accentRgb: [number, number, number];
   darkRgb: [number, number, number];
   softBgRgb: [number, number, number];
+  defaultBorderStyle?: InvoiceBorderStyle;
+  defaultBackgroundTheme?: InvoiceBackgroundTheme;
+  defaultBorderHex?: string;
 }
 
 export const INVOICE_TEMPLATE_CATALOG: InvoiceTemplateSpec[] = [
+  // 0. Flagship Showcase Designs (Inspired by MyBillBook Ornate, Traditional BillBook, Zoho, Vyapar, Razorpay)
+  {
+    id: "ornate_gold_mybill",
+    name: "Ornate Gold Classic Frame",
+    industry: "General Business",
+    badge: "Flagship",
+    layoutStyle: "mybillbook_ornate",
+    accentRgb: [161, 136, 44],
+    darkRgb: [30, 41, 59],
+    softBgRgb: [252, 248, 227],
+    defaultBorderStyle: "ornate_gold",
+    defaultBackgroundTheme: "ornate_corner_frame",
+    defaultBorderHex: "#c9a84c",
+  },
+  {
+    id: "ornate_emerald_mybill",
+    name: "Ornate Emerald Industrial",
+    industry: "Manufacturing & Industrial",
+    badge: "Ornate",
+    layoutStyle: "mybillbook_ornate",
+    accentRgb: [21, 128, 61],
+    darkRgb: [15, 23, 42],
+    softBgRgb: [220, 252, 231],
+    defaultBorderStyle: "ornate_gold",
+    defaultBackgroundTheme: "ornate_corner_frame",
+    defaultBorderHex: "#d4af37",
+  },
+  {
+    id: "ornate_indigo_mybill",
+    name: "Ornate Indigo Royal",
+    industry: "General Business",
+    badge: "Royal",
+    layoutStyle: "mybillbook_ornate",
+    accentRgb: [76, 60, 206],
+    darkRgb: [30, 27, 75],
+    softBgRgb: [238, 242, 255],
+    defaultBorderStyle: "double_frame",
+    defaultBackgroundTheme: "ornate_corner_frame",
+    defaultBorderHex: "#4c3cce",
+  },
+  {
+    id: "billbook_classic_grid",
+    name: "Traditional GST Bill Book Grid",
+    industry: "Manufacturing & Industrial",
+    badge: "BillBook",
+    layoutStyle: "billbook_grid",
+    accentRgb: [51, 65, 85],
+    darkRgb: [15, 23, 42],
+    softBgRgb: [241, 245, 249],
+    defaultBorderStyle: "classic_grid",
+    defaultBackgroundTheme: "ruled_ledger",
+    defaultBorderHex: "#334155",
+  },
+  {
+    id: "zoho_corporate_slate",
+    name: "Executive Corporate SaaS",
+    industry: "IT, SaaS & Consulting",
+    badge: "Executive",
+    layoutStyle: "minimal_clean",
+    accentRgb: [30, 58, 138],
+    darkRgb: [15, 23, 42],
+    softBgRgb: [239, 246, 255],
+    defaultBorderStyle: "thin_solid",
+    defaultBackgroundTheme: "clean_white",
+    defaultBorderHex: "#cbd5e1",
+  },
+  {
+    id: "vyapar_gst_pro",
+    name: "GST Pro Accent Stripe",
+    industry: "Retail & FMCG",
+    badge: "GST Pro",
+    layoutStyle: "sidebar_accent",
+    accentRgb: [220, 38, 38],
+    darkRgb: [15, 23, 42],
+    softBgRgb: [254, 242, 242],
+    defaultBorderStyle: "corner_brackets",
+    defaultBackgroundTheme: "tinted_frame",
+    defaultBorderHex: "#dc2626",
+  },
+  {
+    id: "razorpay_modern_clean",
+    name: "Modern Fintech Gradient Header",
+    industry: "IT, SaaS & Consulting",
+    badge: "Fintech",
+    layoutStyle: "banner",
+    accentRgb: [15, 23, 42],
+    darkRgb: [15, 23, 42],
+    softBgRgb: [241, 245, 249],
+    defaultBorderStyle: "thin_solid",
+    defaultBackgroundTheme: "tinted_frame",
+    defaultBorderHex: "#94a3b8",
+  },
+
   // 1. Core / General (4)
   { id: "modern", name: "Indigo Modern SaaS", industry: "General Business", badge: "Default", layoutStyle: "banner", accentRgb: [76, 60, 206], darkRgb: [30, 27, 75], softBgRgb: [238, 242, 255] },
   { id: "classic", name: "Royal GST Tally Box", industry: "General Business", badge: "Tally A4", layoutStyle: "tally_boxed", accentRgb: [30, 58, 138], darkRgb: [15, 23, 42], softBgRgb: [239, 246, 255] },
@@ -37,7 +140,7 @@ export const INVOICE_TEMPLATE_CATALOG: InvoiceTemplateSpec[] = [
   // 3. Manufacturing & Industrial (5)
   { id: "mfg_precision", name: "Precision Engineering & CNC", industry: "Manufacturing & Industrial", badge: "Engineering", layoutStyle: "tally_boxed", accentRgb: [15, 118, 110], darkRgb: [19, 78, 74], softBgRgb: [240, 253, 250] },
   { id: "mfg_steel", name: "Steel, Metal & Fabrication", industry: "Manufacturing & Industrial", badge: "Metal", layoutStyle: "sidebar_accent", accentRgb: [51, 65, 85], darkRgb: [15, 23, 42], softBgRgb: [241, 245, 249] },
-  { id: "mfg_packaging", name: "Packaging, Cartons & Polybag", industry: "Manufacturing & Industrial", badge: "Packaging", layoutStyle: "banner", accentRgb: [180, 83, 9], darkRgb: [120, 53, 15], softBgRgb: [255, 247, 237] },
+  { id: "mfg_packaging", name: "Packaging, Cartons & Polybag", industry: "Manufacturing & Industrial", badge: "Packaging", layoutStyle: "billbook_grid", accentRgb: [180, 83, 9], darkRgb: [120, 53, 15], softBgRgb: [255, 247, 237] },
   { id: "mfg_machinery", name: "Industrial Machinery & Plant", industry: "Manufacturing & Industrial", badge: "Machinery", layoutStyle: "tally_boxed", accentRgb: [29, 78, 216], darkRgb: [30, 58, 138], softBgRgb: [239, 246, 255] },
   { id: "mfg_polymers", name: "Plastics, Moulding & Polymers", industry: "Manufacturing & Industrial", badge: "Polymers", layoutStyle: "minimal_clean", accentRgb: [14, 116, 144], darkRgb: [22, 78, 99], softBgRgb: [236, 254, 255] },
 
@@ -61,14 +164,14 @@ export const INVOICE_TEMPLATE_CATALOG: InvoiceTemplateSpec[] = [
 
   // 7. Textiles, Apparel & Footwear (4)
   { id: "tex_boutique", name: "Fashion & Boutique Studio", industry: "Textiles, Apparel & Footwear", badge: "Boutique", layoutStyle: "sidebar_accent", accentRgb: [190, 24, 93], darkRgb: [131, 24, 67], softBgRgb: [253, 242, 248] },
-  { id: "tex_wholesale", name: "Surat / Ludhiana Wholesale Textile", industry: "Textiles, Apparel & Footwear", badge: "Textile", layoutStyle: "tally_boxed", accentRgb: [126, 34, 206], darkRgb: [88, 28, 135], softBgRgb: [250, 245, 255] },
+  { id: "tex_wholesale", name: "Surat / Ludhiana Wholesale Textile", industry: "Textiles, Apparel & Footwear", badge: "Textile", layoutStyle: "mybillbook_ornate", accentRgb: [126, 34, 206], darkRgb: [88, 28, 135], softBgRgb: [250, 245, 255], defaultBorderStyle: "ornate_gold", defaultBackgroundTheme: "ornate_corner_frame" },
   { id: "tex_garments", name: "Apparel, Knitwear & Hosiery", industry: "Textiles, Apparel & Footwear", badge: "Apparel", layoutStyle: "banner", accentRgb: [225, 29, 72], darkRgb: [136, 19, 55], softBgRgb: [255, 241, 242] },
   { id: "tex_footwear", name: "Footwear & Leather Goods GST", industry: "Textiles, Apparel & Footwear", badge: "Footwear", layoutStyle: "minimal_clean", accentRgb: [120, 53, 15], darkRgb: [69, 26, 3], softBgRgb: [255, 251, 235] },
 
   // 8. Construction, Hardware & Electrical (4)
   { id: "const_tiles", name: "Tiles, Sanitaryware & Marble", industry: "Construction, Hardware & Electrical", badge: "Tiles", layoutStyle: "tally_boxed", accentRgb: [87, 83, 78], darkRgb: [41, 37, 36], softBgRgb: [245, 245, 244] },
   { id: "const_electrical", name: "Cables, Switchgear & LED", industry: "Construction, Hardware & Electrical", badge: "Electrical", layoutStyle: "banner", accentRgb: [234, 88, 12], darkRgb: [124, 45, 18], softBgRgb: [255, 247, 237] },
-  { id: "const_cement", name: "Cement, TMT Steel & Aggregates", industry: "Construction, Hardware & Electrical", badge: "Infra", layoutStyle: "sidebar_accent", accentRgb: [71, 85, 105], darkRgb: [30, 41, 59], softBgRgb: [248, 250, 252] },
+  { id: "const_cement", name: "Cement, TMT Steel & Aggregates", industry: "Construction, Hardware & Electrical", badge: "Infra", layoutStyle: "billbook_grid", accentRgb: [71, 85, 105], darkRgb: [30, 41, 59], softBgRgb: [248, 250, 252] },
   { id: "const_boq", name: "Contractor & Turnkey BOQ Bill", industry: "Construction, Hardware & Electrical", badge: "BOQ", layoutStyle: "minimal_clean", accentRgb: [185, 28, 28], darkRgb: [127, 29, 29], softBgRgb: [254, 242, 242] },
 
   // 9. Automotive & Spare Parts (4)
@@ -82,9 +185,14 @@ export const INVOICE_TEMPLATE_CATALOG: InvoiceTemplateSpec[] = [
   { id: "log_warehouse", name: "3PL Cold Storage & Warehouse", industry: "Logistics, Hospitality & Specialty", badge: "3PL", layoutStyle: "banner", accentRgb: [30, 64, 175], darkRgb: [30, 58, 138], softBgRgb: [239, 246, 255] },
   { id: "log_courier", name: "Courier, Cargo & Airway Bill", industry: "Logistics, Hospitality & Specialty", badge: "Cargo", layoutStyle: "sidebar_accent", accentRgb: [194, 65, 12], darkRgb: [124, 45, 18], softBgRgb: [255, 247, 237] },
   { id: "hosp_hotel", name: "Hotel, Banquet & Catering GST", industry: "Logistics, Hospitality & Specialty", badge: "Hotel", layoutStyle: "minimal_clean", accentRgb: [180, 83, 9], darkRgb: [120, 53, 15], softBgRgb: [255, 251, 235] },
-  { id: "hosp_jewels", name: "Jewellery & Hallmarked Bullion", industry: "Logistics, Hospitality & Specialty", badge: "Jewels", layoutStyle: "sidebar_accent", accentRgb: [161, 98, 7], darkRgb: [113, 63, 18], softBgRgb: [254, 252, 232] },
+  { id: "hosp_jewels", name: "Jewellery & Hallmarked Bullion", industry: "Logistics, Hospitality & Specialty", badge: "Jewels", layoutStyle: "mybillbook_ornate", accentRgb: [161, 98, 7], darkRgb: [113, 63, 18], softBgRgb: [254, 252, 232], defaultBorderStyle: "ornate_gold", defaultBackgroundTheme: "ornate_corner_frame" },
   { id: "hosp_solar", name: "Solar EPC & Renewable Energy", industry: "Logistics, Hospitality & Specialty", badge: "Solar", layoutStyle: "banner", accentRgb: [21, 128, 61], darkRgb: [20, 83, 45], softBgRgb: [240, 253, 244] },
-  { id: "hosp_agri", name: "Agri, Seeds, Fertilizer & Mandi", industry: "Logistics, Hospitality & Specialty", badge: "Agri", layoutStyle: "tally_boxed", accentRgb: [63, 98, 18], darkRgb: [54, 83, 20], softBgRgb: [247, 254, 231] },
+  { id: "hosp_agri", name: "Agri, Seeds, Fertilizer & Mandi", industry: "Logistics, Hospitality & Specialty", badge: "Agri", layoutStyle: "billbook_grid", accentRgb: [63, 98, 18], darkRgb: [54, 83, 20], softBgRgb: [247, 254, 231] },
+  // 11. Universal Printed & Handwritten Billbook Formats (Added from Google Format Survey)
+  { id: "handwritten_cash_memo", name: "Indian Cash Memo / Red BillBook Slip", industry: "General Business", badge: "Cash Memo", layoutStyle: "billbook_grid", accentRgb: [185, 28, 28], darkRgb: [127, 29, 29], softBgRgb: [254, 242, 242], defaultBorderStyle: "double_frame", defaultBackgroundTheme: "ruled_ledger", defaultBorderHex: "#b91c1c" },
+  { id: "contractor_carbon_pad", name: "Contractor / Trade Carbon Pad (F.O.B.)", industry: "Construction, Hardware & Electrical", badge: "Trade Pad", layoutStyle: "tally_boxed", accentRgb: [37, 99, 235], darkRgb: [30, 58, 138], softBgRgb: [239, 246, 255], defaultBorderStyle: "classic_grid", defaultBackgroundTheme: "clean_white", defaultBorderHex: "#2563eb" },
+  { id: "global_remittance_saas", name: "Corporate Bill+Ship & Remittance Stub", industry: "IT, SaaS & Consulting", badge: "Global", layoutStyle: "minimal_clean", accentRgb: [15, 118, 110], darkRgb: [19, 78, 74], softBgRgb: [240, 253, 250], defaultBorderStyle: "thin_solid", defaultBackgroundTheme: "clean_white", defaultBorderHex: "#0f766e" },
+  { id: "handwritten_gst_slip", name: "Handwritten GST Tax Invoice Book", industry: "Retail & FMCG", badge: "GST Book", layoutStyle: "billbook_grid", accentRgb: [55, 48, 163], darkRgb: [30, 27, 75], softBgRgb: [238, 242, 255], defaultBorderStyle: "classic_grid", defaultBackgroundTheme: "ruled_ledger", defaultBorderHex: "#3730a3" },
 ];
 
 export type InvoiceFormatId = string;
@@ -96,6 +204,7 @@ export function getInvoiceTemplate(formatId: string): InvoiceTemplateSpec {
 export interface PdfInvoiceData {
   format: InvoiceFormatId;
   docTitle: string;
+  copyBadge?: string;
   invoiceNumber: string;
   invoiceDate: string;
   effectiveDate?: string;
@@ -104,14 +213,25 @@ export interface PdfInvoiceData {
   dueDate: string;
   currencyCode?: string;
   currencyPrefix?: string;
+  exchangeRate?: number;
   sellerName: string;
   sellerCode: string;
+  sellerTagline?: string;
   sellerAddress?: string;
   sellerGstin?: string | null;
+  sellerPan?: string;
+  sellerState?: string;
+  sellerPincode?: string;
+  sellerPhone?: string;
+  sellerEmail?: string;
+  sellerWebsite?: string;
+  sellerUdyamNo?: string;
   isGstActive: boolean;
+  isRcm?: boolean;
   partyName: string;
   partyRegType?: string;
   partyGstin?: string;
+  partyPan?: string;
   partyPhone?: string;
   partyEmail?: string;
   partyAddress?: string;
@@ -156,35 +276,110 @@ export interface PdfInvoiceData {
   cgstTotal: number;
   sgstTotal: number;
   igstTotal: number;
+  cessTotal?: number;
   roundOff: number;
   grandTotal: number;
+  receivedAmount?: number;
+  previousBalance?: number;
   amountInWords: string;
+  referenceNo?: string;
   notes?: string;
   vehicleNo?: string;
   lrNo?: string;
+  transporterName?: string;
+  transporterId?: string;
   fromPincode?: string;
   toPincode?: string;
   distanceKm?: number | null;
   ewayBillNo?: string;
+  ewayDate?: string;
+  ewayValidUntil?: string;
+  ewayQrPayload?: string;
+  irnNo?: string;
+  irnAckNo?: string;
+  irnAckDate?: string;
+  irnSignedQr?: string;
+  publicShareId?: string;
+  publicShareBaseUrl?: string;
   bankDetails?: string;
+  bankHolderName?: string;
+  bankName?: string;
+  bankAccountNo?: string;
+  bankIfsc?: string;
+  bankBranch?: string;
   terms?: string;
   logoDataUrl?: string;
   logoPosition?: "LEFT" | "CENTER" | "RIGHT";
+  logoSizePx?: number;
+  showLogo?: boolean;
   signatureDataUrl?: string;
   showHsnSummary?: boolean;
   showBankDetails?: boolean;
+  showSignature?: boolean;
+  showBalanceLines?: boolean;
+  showReverseChargeLine?: boolean;
   headerSubTitle?: string;
   footerDeclaration?: string;
+  // Background, Colors, Watermark & Borders
+  accentHex?: string;
+  darkHex?: string;
+  softBgHex?: string;
+  pageBgHex?: string;
+  borderColorHex?: string;
+  backgroundTheme?: InvoiceBackgroundTheme;
+  backgroundImageDataUrl?: string;
+  backgroundImageOpacity?: number;
+  watermarkText?: string;
+  watermarkOpacity?: number;
+  watermarkUseLogo?: boolean;
+  borderStyle?: InvoiceBorderStyle;
+  // 4-QR Suite (individual On/Off + custom position + size)
+  showQrEinvoice?: boolean;
+  showQrEway?: boolean;
+  showQrPayment?: boolean;
+  showQrCompanyInfo?: boolean;
+  qrPosEinvoice?: QrSlotPosition;
+  qrPosEway?: QrSlotPosition;
+  qrPosPayment?: QrSlotPosition;
+  qrPosCompanyInfo?: QrSlotPosition;
+  qrSizeMm?: number;
+  upiId?: string;
+  upiPayeeName?: string;
+  upiLockInvoiceAmount?: boolean;
+  upiNotePrefix?: string;
+  companyQrIncludeContact?: boolean;
+  companyQrIncludeBank?: boolean;
+  companyQrIncludeUpi?: boolean;
+  companyQrIncludeItems?: boolean;
+  companyQrMode?: "smart_public_url" | "erp_json";
   customTemplateSpec?: InvoiceTemplateSpec;
 }
 
-export function hexToRgbTuple(hex: string, fallback: [number, number, number] = [76, 60, 206]): [number, number, number] {
+interface ResolvedQrItem {
+  key: "einvoice" | "eway" | "payment" | "company";
+  indexNo: number;
+  label: string;
+  captionLine1: string;
+  captionLine2: string;
+  position: QrSlotPosition;
+  dataUrl: string;
+}
+
+export function hexToRgbTuple(hex: string | undefined, fallback: [number, number, number] = [76, 60, 206]): [number, number, number] {
   const clean = (hex || "").replace("#", "").trim();
   if (!/^[0-9a-fA-F]{6}$/.test(clean)) return fallback;
   return [
     parseInt(clean.slice(0, 2), 16),
     parseInt(clean.slice(2, 4), 16),
     parseInt(clean.slice(4, 6), 16),
+  ];
+}
+
+function lightenRgb(rgb: [number, number, number], factor = 0.88): [number, number, number] {
+  return [
+    Math.round(rgb[0] + (255 - rgb[0]) * factor),
+    Math.round(rgb[1] + (255 - rgb[1]) * factor),
+    Math.round(rgb[2] + (255 - rgb[2]) * factor),
   ];
 }
 
@@ -198,158 +393,849 @@ function pdfCurPrefix(data: PdfInvoiceData): string {
   return `${code} `;
 }
 
-export function downloadBeautifulInvoicePdf(data: PdfInvoiceData) {
+function inferImageFormat(dataUrl: string): "PNG" | "JPEG" | "WEBP" {
+  if (dataUrl.includes("image/png")) return "PNG";
+  if (dataUrl.includes("image/webp")) return "WEBP";
+  return "JPEG";
+}
+
+function drawCornerFlourish(
+  doc: jsPDF,
+  cx: number,
+  cy: number,
+  sx: 1 | -1,
+  sy: 1 | -1,
+  color: [number, number, number]
+) {
+  doc.setDrawColor(color[0], color[1], color[2]);
+  doc.setFillColor(color[0], color[1], color[2]);
+  doc.setLineWidth(0.35);
+  // Decorative L-scroll matching classic ornate invoice borders
+  doc.line(cx, cy, cx + sx * 12, cy);
+  doc.line(cx, cy, cx, cy + sy * 12);
+  doc.line(cx + sx * 2.2, cy + sy * 2.2, cx + sx * 9, cy + sy * 2.2);
+  doc.line(cx + sx * 2.2, cy + sy * 2.2, cx + sx * 2.2, cy + sy * 9);
+  doc.circle(cx + sx * 12.6, cy, 0.7, "F");
+  doc.circle(cx, cy + sy * 12.6, 0.7, "F");
+  doc.circle(cx + sx * 2.2, cy + sy * 2.2, 0.9, "S");
+  doc.circle(cx + sx * 5.2, cy + sy * 5.2, 0.55, "F");
+}
+
+function drawPageBackgroundAndBorder(
+  doc: jsPDF,
+  pageW: number,
+  pageH: number,
+  data: PdfInvoiceData,
+  accent: [number, number, number],
+  soft: [number, number, number],
+  borderColor: [number, number, number],
+  bgTheme: InvoiceBackgroundTheme,
+  borderStyle: InvoiceBorderStyle
+) {
+  // 1. Page background fill
+  if (data.pageBgHex && /^#?[0-9a-fA-F]{6}$/.test(data.pageBgHex.trim())) {
+    const bg = hexToRgbTuple(data.pageBgHex, [255, 255, 255]);
+    doc.setFillColor(bg[0], bg[1], bg[2]);
+    doc.rect(0, 0, pageW, pageH, "F");
+  } else if (bgTheme === "tinted_frame") {
+    const ultraSoft = lightenRgb(soft, 0.55);
+    doc.setFillColor(ultraSoft[0], ultraSoft[1], ultraSoft[2]);
+    doc.rect(0, 0, pageW, pageH, "F");
+    doc.setFillColor(255, 255, 255);
+    doc.rect(8, 8, pageW - 16, pageH - 16, "F");
+  }
+
+  // 2. Subtle ruled ledger lines across body
+  if (bgTheme === "ruled_ledger") {
+    doc.setDrawColor(236, 240, 245);
+    doc.setLineWidth(0.15);
+    for (let yy = 52; yy < pageH - 22; yy += 8) {
+      doc.line(10, yy, pageW - 10, yy);
+    }
+  }
+
+  // 3. Custom uploaded background image / letterhead theme
+  if (bgTheme === "custom_image" && data.backgroundImageDataUrl?.startsWith("data:image/")) {
+    try {
+      const gState = (doc as unknown as { GState?: new (opts: { opacity: number }) => unknown }).GState;
+      const setGState = (doc as unknown as { setGState?: (s: unknown) => void }).setGState;
+      const op = Math.max(0.03, Math.min(0.45, data.backgroundImageOpacity ?? 0.12));
+      if (gState && setGState) setGState.call(doc, new gState({ opacity: op }));
+      doc.addImage(
+        data.backgroundImageDataUrl,
+        inferImageFormat(data.backgroundImageDataUrl),
+        0,
+        0,
+        pageW,
+        pageH
+      );
+      if (gState && setGState) setGState.call(doc, new gState({ opacity: 1 }));
+    } catch {
+      // ignore malformed background image
+    }
+  }
+
+  // 4. Watermark (text or logo)
+  const wmText = (data.watermarkText || (bgTheme === "subtle_watermark" ? data.sellerName : "")).trim();
+  if (wmText || (data.watermarkUseLogo && data.logoDataUrl?.startsWith("data:image/"))) {
+    try {
+      const gState = (doc as unknown as { GState?: new (opts: { opacity: number }) => unknown }).GState;
+      const setGState = (doc as unknown as { setGState?: (s: unknown) => void }).setGState;
+      const op = Math.max(0.03, Math.min(0.22, data.watermarkOpacity ?? 0.08));
+      if (gState && setGState) setGState.call(doc, new gState({ opacity: op }));
+
+      if (data.watermarkUseLogo && data.logoDataUrl?.startsWith("data:image/")) {
+        doc.addImage(
+          data.logoDataUrl,
+          inferImageFormat(data.logoDataUrl),
+          pageW / 2 - 38,
+          pageH / 2 - 38,
+          76,
+          76
+        );
+      } else if (wmText) {
+        doc.setTextColor(accent[0], accent[1], accent[2]);
+        doc.setFont("helvetica", "bold");
+        doc.setFontSize(34);
+        doc.text(wmText.slice(0, 26).toUpperCase(), pageW / 2, pageH / 2 + 12, {
+          align: "center",
+          angle: 35,
+        });
+      }
+      if (gState && setGState) setGState.call(doc, new gState({ opacity: 1 }));
+    } catch {
+      // GState optional fallback
+    }
+  }
+
+  // 5. Industry Border Style
+  const m = 6.5;
+  if (borderStyle === "thin_solid") {
+    doc.setDrawColor(borderColor[0], borderColor[1], borderColor[2]);
+    doc.setLineWidth(0.35);
+    doc.rect(m, m, pageW - m * 2, pageH - m * 2);
+  } else if (borderStyle === "double_frame") {
+    doc.setDrawColor(borderColor[0], borderColor[1], borderColor[2]);
+    doc.setLineWidth(0.45);
+    doc.rect(m, m, pageW - m * 2, pageH - m * 2);
+    doc.setLineWidth(0.2);
+    doc.rect(m + 2, m + 2, pageW - (m + 2) * 2, pageH - (m + 2) * 2);
+  } else if (borderStyle === "ornate_gold") {
+    const gold: [number, number, number] = data.borderColorHex
+      ? hexToRgbTuple(data.borderColorHex, [196, 162, 76])
+      : [196, 162, 76];
+    doc.setDrawColor(gold[0], gold[1], gold[2]);
+    doc.setLineWidth(0.3);
+    doc.rect(m, m, pageW - m * 2, pageH - m * 2);
+    doc.setLineWidth(0.18);
+    doc.rect(m + 1.8, m + 1.8, pageW - (m + 1.8) * 2, pageH - (m + 1.8) * 2);
+    drawCornerFlourish(doc, m, m, 1, 1, gold);
+    drawCornerFlourish(doc, pageW - m, m, -1, 1, gold);
+    drawCornerFlourish(doc, m, pageH - m, 1, -1, gold);
+    drawCornerFlourish(doc, pageW - m, pageH - m, -1, -1, gold);
+  } else if (borderStyle === "corner_brackets") {
+    doc.setDrawColor(borderColor[0], borderColor[1], borderColor[2]);
+    doc.setLineWidth(0.9);
+    const L = 14;
+    // Top-left
+    doc.line(m, m, m + L, m);
+    doc.line(m, m, m, m + L);
+    // Top-right
+    doc.line(pageW - m, m, pageW - m - L, m);
+    doc.line(pageW - m, m, pageW - m, m + L);
+    // Bottom-left
+    doc.line(m, pageH - m, m + L, pageH - m);
+    doc.line(m, pageH - m, m, pageH - m - L);
+    // Bottom-right
+    doc.line(pageW - m, pageH - m, pageW - m - L, pageH - m);
+    doc.line(pageW - m, pageH - m, pageW - m, pageH - m - L);
+  } else if (borderStyle === "classic_grid") {
+    doc.setDrawColor(borderColor[0], borderColor[1], borderColor[2]);
+    doc.setLineWidth(0.55);
+    doc.rect(8, 8, pageW - 16, pageH - 16);
+  }
+  doc.setLineWidth(0.2);
+}
+
+async function resolveAllQrItems(data: PdfInvoiceData): Promise<{
+  qrs: ResolvedQrItem[];
+  universalPayload: string;
+}> {
+  const showEinv = data.showQrEinvoice ?? Boolean(data.irnNo || data.irnSignedQr);
+  const showEway = data.showQrEway ?? Boolean(data.ewayBillNo || data.ewayQrPayload);
+  const showPay = data.showQrPayment ?? Boolean(data.upiId);
+  const showComp = data.showQrCompanyInfo ?? true;
+
+  const universalPayload = buildUniversalCompanyInvoiceQrPayload({
+    sellerName: data.sellerName,
+    sellerGstin: data.sellerGstin,
+    sellerPan: data.sellerPan,
+    sellerAddress: data.sellerAddress,
+    sellerState: data.sellerState,
+    sellerPincode: data.sellerPincode,
+    sellerPhone: data.sellerPhone,
+    sellerEmail: data.sellerEmail,
+    sellerWebsite: data.sellerWebsite,
+    sellerUdyamNo: data.sellerUdyamNo,
+    bankHolderName: data.bankHolderName,
+    bankName: data.bankName,
+    bankAccountNo: data.bankAccountNo,
+    bankIfsc: data.bankIfsc,
+    bankBranch: data.bankBranch,
+    upiId: data.upiId,
+    upiPayeeName: data.upiPayeeName || data.sellerName,
+    includeContact: data.companyQrIncludeContact,
+    includeBank: data.companyQrIncludeBank,
+    includeUpi: data.companyQrIncludeUpi,
+    includeItems: data.companyQrIncludeItems,
+    publicShareId: data.publicShareId,
+    publicShareBaseUrl: data.publicShareBaseUrl,
+    companyQrMode: data.companyQrMode,
+    invoiceNumber: data.invoiceNumber,
+    invoiceDate: data.invoiceDate,
+    dueDate: data.dueDate,
+    placeOfSupply: data.placeOfSupply,
+    currencyCode: data.currencyCode,
+    exchangeRate: data.exchangeRate,
+    subtotal: data.subtotal,
+    cgstTotal: data.cgstTotal,
+    sgstTotal: data.sgstTotal,
+    igstTotal: data.igstTotal,
+    cessTotal: data.cessTotal,
+    roundOff: data.roundOff,
+    grandTotal: data.grandTotal,
+    ewayBillNo: data.ewayBillNo,
+    irnNo: data.irnNo,
+    items: data.items,
+  });
+
+  // Always compute compact ERP JSON payload for PDF metadata embedding (zero-OCR re-import!)
+  const erpMetadataPayload =
+    universalPayload.startsWith("MYACC1:")
+      ? universalPayload
+      : buildUniversalCompanyInvoiceQrPayload({
+          sellerName: data.sellerName,
+          sellerGstin: data.sellerGstin,
+          sellerPan: data.sellerPan,
+          sellerAddress: data.sellerAddress,
+          sellerState: data.sellerState,
+          sellerPincode: data.sellerPincode,
+          sellerPhone: data.sellerPhone,
+          sellerEmail: data.sellerEmail,
+          sellerWebsite: data.sellerWebsite,
+          sellerUdyamNo: data.sellerUdyamNo,
+          bankHolderName: data.bankHolderName,
+          bankName: data.bankName,
+          bankAccountNo: data.bankAccountNo,
+          bankIfsc: data.bankIfsc,
+          bankBranch: data.bankBranch,
+          upiId: data.upiId,
+          upiPayeeName: data.upiPayeeName || data.sellerName,
+          publicShareId: data.publicShareId,
+          companyQrMode: "erp_json",
+          invoiceNumber: data.invoiceNumber,
+          invoiceDate: data.invoiceDate,
+          dueDate: data.dueDate,
+          placeOfSupply: data.placeOfSupply,
+          currencyCode: data.currencyCode,
+          exchangeRate: data.exchangeRate,
+          subtotal: data.subtotal,
+          cgstTotal: data.cgstTotal,
+          sgstTotal: data.sgstTotal,
+          igstTotal: data.igstTotal,
+          cessTotal: data.cessTotal,
+          roundOff: data.roundOff,
+          grandTotal: data.grandTotal,
+          ewayBillNo: data.ewayBillNo,
+          irnNo: data.irnNo,
+          items: data.items,
+        });
+
+  const qrs: ResolvedQrItem[] = [];
+
+  if (showEinv && (data.irnNo || data.irnSignedQr)) {
+    const einv = buildEInvoiceQrPayload({
+      irnNo: data.irnNo,
+      irnSignedQr: data.irnSignedQr,
+      irnAckNo: data.irnAckNo,
+      irnAckDate: data.irnAckDate,
+      sellerGstin: data.sellerGstin,
+      buyerGstin: data.partyGstin,
+      invoiceNumber: data.invoiceNumber,
+      invoiceDate: data.invoiceDate,
+      grandTotal: data.grandTotal,
+      mainHsn: data.items[0]?.hsnCode,
+      itemCount: data.items.length,
+    });
+    const img = einv.payload ? await generateQrDataUrl(einv.payload, { width: 220, margin: 1 }) : "";
+    if (img) {
+      qrs.push({
+        key: "einvoice",
+        indexNo: 1,
+        label: "1. e-Invoice IRN QR",
+        captionLine1: data.irnNo ? `IRN: ${data.irnNo.slice(0, 14)}...` : "IRP Signed QR",
+        captionLine2: data.irnAckNo ? `Ack: ${data.irnAckNo}` : data.irnAckDate || "GST Rule 48(4)",
+        position: data.qrPosEinvoice ?? "TOP_RIGHT",
+        dataUrl: img,
+      });
+    }
+  }
+
+  if (showEway && (data.ewayBillNo || data.ewayQrPayload)) {
+    const ewb = buildEwayBillQrPayload({
+      ewayBillNo: data.ewayBillNo,
+      ewayQrPayload: data.ewayQrPayload,
+      sellerGstin: data.sellerGstin,
+      ewayDate: data.ewayDate || data.invoiceDate,
+      validUntil: data.ewayValidUntil,
+      vehicleNo: data.vehicleNo,
+      docNo: data.invoiceNumber,
+      distanceKm: data.distanceKm,
+    });
+    const img = ewb.payload ? await generateQrDataUrl(ewb.payload, { width: 220, margin: 1 }) : "";
+    if (img) {
+      qrs.push({
+        key: "eway",
+        indexNo: 2,
+        label: "2. e-Way Bill QR",
+        captionLine1: `EWB: ${data.ewayBillNo || "Linked"}`,
+        captionLine2: data.ewayValidUntil
+          ? `Valid: ${data.ewayValidUntil}`
+          : data.vehicleNo
+            ? `Veh: ${data.vehicleNo}`
+            : "NIC Rule 138",
+        position: data.qrPosEway ?? "FOOTER_LEFT",
+        dataUrl: img,
+      });
+    }
+  }
+
+  if (showPay && data.upiId && data.upiId.includes("@")) {
+    const upiUri = buildUpiPaymentUri({
+      upiId: data.upiId,
+      payeeName: data.upiPayeeName || data.sellerName,
+      amount: data.grandTotal,
+      lockAmount: data.upiLockInvoiceAmount !== false,
+      invoiceNumber: data.invoiceNumber,
+      notePrefix: data.upiNotePrefix || "Inv",
+      currencyCode: data.currencyCode,
+    });
+    const img = upiUri ? await generateQrDataUrl(upiUri, { width: 220, margin: 1 }) : "";
+    if (img) {
+      qrs.push({
+        key: "payment",
+        indexNo: 3,
+        label: "3. Pay via UPI QR",
+        captionLine1: data.upiId.slice(0, 22),
+        captionLine2:
+          data.upiLockInvoiceAmount !== false
+            ? `${pdfCurPrefix(data)}${data.grandTotal.toLocaleString("en-IN", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`
+            : "PhonePe / GPay / Paytm",
+        position: data.qrPosPayment ?? "FOOTER_CENTER",
+        dataUrl: img,
+      });
+    }
+  }
+
+  if (showComp && universalPayload) {
+    const img = await generateQrDataUrl(universalPayload, { width: 260, margin: 1 });
+    if (img) {
+      qrs.push({
+        key: "company",
+        indexNo: 4,
+        label: "4. Company & ERP QR",
+        captionLine1: data.publicShareId ? `ID: ${data.publicShareId}` : data.sellerGstin || data.sellerCode,
+        captionLine2: data.publicShareId ? "Scan: View / Download / Pay" : "Upload to Auto-Enter",
+        position: data.qrPosCompanyInfo ?? "FOOTER_RIGHT",
+        dataUrl: img,
+      });
+    }
+  }
+
+  return { qrs, universalPayload: erpMetadataPayload };
+}
+
+function drawQrCard(
+  doc: jsPDF,
+  qr: ResolvedQrItem,
+  x: number,
+  y: number,
+  sizeMm: number,
+  accent: [number, number, number]
+) {
+  const pad = 1.6;
+  const cardW = sizeMm + pad * 2 + 4;
+  const cardH = sizeMm + 11.5;
+
+  doc.setFillColor(255, 255, 255);
+  doc.setDrawColor(203, 213, 225);
+  doc.setLineWidth(0.25);
+  doc.roundedRect(x, y, cardW, cardH, 1.2, 1.2, "FD");
+
+  doc.setFont("helvetica", "bold");
+  doc.setFontSize(5.5);
+  doc.setTextColor(accent[0], accent[1], accent[2]);
+  doc.text(qr.label, x + cardW / 2, y + 3, { align: "center", maxWidth: cardW - 2 });
+
+  try {
+    doc.addImage(qr.dataUrl, "PNG", x + (cardW - sizeMm) / 2, y + 4.1, sizeMm, sizeMm);
+  } catch {
+    // skip invalid QR image
+  }
+
+  doc.setFont("helvetica", "bold");
+  doc.setFontSize(5.3);
+  doc.setTextColor(15, 23, 42);
+  doc.text(qr.captionLine1.slice(0, 24), x + cardW / 2, y + sizeMm + 6.9, {
+    align: "center",
+    maxWidth: cardW - 2,
+  });
+  doc.setFont("helvetica", "normal");
+  doc.setFontSize(4.9);
+  doc.setTextColor(71, 85, 105);
+  doc.text(qr.captionLine2.slice(0, 28), x + cardW / 2, y + sizeMm + 9.8, {
+    align: "center",
+    maxWidth: cardW - 2,
+  });
+
+  return { width: cardW, height: cardH };
+}
+
+function buildBankLines(data: PdfInvoiceData): string[] {
+  const lines: string[] = [];
+  if (data.bankHolderName || data.bankName || data.bankAccountNo || data.bankIfsc) {
+    if (data.bankHolderName) lines.push(`Name: ${data.bankHolderName}`);
+    if (data.bankIfsc) lines.push(`IFSC: ${data.bankIfsc}`);
+    if (data.bankAccountNo) lines.push(`Account No: ${data.bankAccountNo}`);
+    if (data.bankName) lines.push(`Bank: ${data.bankName}${data.bankBranch ? `, ${data.bankBranch}` : ""}`);
+  } else if (data.bankDetails) {
+    lines.push(...data.bankDetails.split(/\s*•\s*|\n/).filter(Boolean));
+  }
+  return lines;
+}
+
+/**
+ * Generates & downloads a fully styled Invoice PDF with custom background themes, borders,
+ * watermarks, logo, digital signature, Bank details, all 8 real layout archetypes, AND the
+ * configurable 4-QR suite (e-Invoice IRN QR, E-Way Bill QR, UPI Payment QR, Universal Company + NanoID QR).
+ * Embeds `MYACC1:` payload in PDF Keywords metadata for instant zero-OCR re-import!
+ */
+export async function downloadBeautifulInvoicePdf(data: PdfInvoiceData): Promise<void> {
   const tpl = data.customTemplateSpec ?? getInvoiceTemplate(data.format);
+  const { qrs, universalPayload } = await resolveAllQrItems(data);
+
   if (tpl.layoutStyle === "thermal_pos") {
-    generateThermalReceiptPdf(data);
+    generateThermalReceiptPdf(data, qrs, universalPayload);
     return;
   }
 
   const doc = new jsPDF({ orientation: "portrait", unit: "mm", format: "a4" });
-  const accent = tpl.accentRgb;
-  const dark = tpl.darkRgb;
-  const soft = tpl.softBgRgb;
+  const accent = data.accentHex ? hexToRgbTuple(data.accentHex, tpl.accentRgb) : tpl.accentRgb;
+  const dark = data.darkHex ? hexToRgbTuple(data.darkHex, tpl.darkRgb) : tpl.darkRgb;
+  const soft = data.softBgHex ? hexToRgbTuple(data.softBgHex, tpl.softBgRgb) : tpl.softBgRgb;
+  const borderColor = data.borderColorHex
+    ? hexToRgbTuple(data.borderColorHex, accent)
+    : tpl.defaultBorderHex
+      ? hexToRgbTuple(tpl.defaultBorderHex, accent)
+      : accent;
+  const bgTheme: InvoiceBackgroundTheme =
+    data.backgroundTheme ?? tpl.defaultBackgroundTheme ?? "clean_white";
+  const borderStyle: InvoiceBorderStyle =
+    data.borderStyle ??
+    tpl.defaultBorderStyle ??
+    (tpl.layoutStyle === "tally_boxed" || tpl.layoutStyle === "export_customs"
+      ? "double_frame"
+      : tpl.layoutStyle === "billbook_grid"
+        ? "classic_grid"
+        : tpl.layoutStyle === "mybillbook_ornate"
+          ? "ornate_gold"
+          : "none");
+
+  // Embed compact MYACC1 ERP payload in PDF metadata for instant zero-OCR re-import
+  try {
+    doc.setProperties({
+      title: `${data.docTitle} ${data.invoiceNumber}`,
+      subject: data.publicShareId ? `Invoice NanoID: ${data.publicShareId}` : data.sellerName,
+      author: data.sellerName,
+      keywords: universalPayload,
+      creator: "MyAccount Cloud ERP",
+    });
+  } catch {
+    // ignore metadata issues
+  }
+
   const cur = pdfCurPrefix(data);
   const pageWidth = doc.internal.pageSize.getWidth();
-  const margin = 13;
+  const pageHeight = doc.internal.pageSize.getHeight();
+  const margin = 12.5;
   const contentWidth = pageWidth - margin * 2;
   const fmt = (n: number) =>
     n.toLocaleString("en-IN", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 
-  // Outer document frame for formal Tally Boxed / Export templates
-  if (tpl.layoutStyle === "tally_boxed" || tpl.layoutStyle === "export_customs") {
-    doc.setDrawColor(accent[0], accent[1], accent[2]);
-    doc.setLineWidth(0.45);
-    doc.rect(margin - 2, 8, contentWidth + 4, 281);
-    doc.setLineWidth(0.2);
-  }
+  drawPageBackgroundAndBorder(doc, pageWidth, pageHeight, data, accent, soft, borderColor, bgTheme, borderStyle);
+
+  // Header Logo Helper
+  const hasLogo = data.showLogo !== false && Boolean(data.logoDataUrl && data.logoDataUrl.startsWith("data:image/"));
+  const logoPos = data.logoPosition ?? "LEFT";
+  const logoMm = Math.max(12, Math.min(26, ((data.logoSizePx ?? 64) / 64) * 18));
+  const drawHeaderLogo = (x: number, y: number, size = logoMm) => {
+    if (!hasLogo || !data.logoDataUrl) return;
+    try {
+      doc.setFillColor(255, 255, 255);
+      doc.roundedRect(x - 0.6, y - 0.6, size + 1.2, size + 1.2, 1.2, 1.2, "F");
+      doc.addImage(data.logoDataUrl, inferImageFormat(data.logoDataUrl), x, y, size, size);
+    } catch {
+      // ignore invalid logo image
+    }
+  };
+
+  // Separate QRs placed in Header vs Footer
+  const topLeftQrs = qrs.filter((q) => q.position === "TOP_LEFT");
+  const topRightQrs = qrs.filter((q) => q.position === "TOP_RIGHT");
+  const footerLeftQrs = qrs.filter((q) => q.position === "FOOTER_LEFT");
+  const footerCenterQrs = qrs.filter((q) => q.position === "FOOTER_CENTER");
+  const footerRightQrs = qrs.filter((q) => q.position === "FOOTER_RIGHT");
+
+  const qrSizeMm = Math.max(14, Math.min(34, data.qrSizeMm ?? 19));
+  const topQrSizeMm = Math.min(qrSizeMm, 17);
+  const copyBadge = (data.copyBadge ?? "ORIGINAL FOR RECIPIENT").trim();
 
   let cursorY = 12;
 
-  // Header Block by Archetype
-  const hasLogo = Boolean(data.logoDataUrl && data.logoDataUrl.startsWith("data:image/"));
-  const logoPos = data.logoPosition ?? "LEFT";
-  const drawHeaderLogo = (x: number, y: number, w = 16, h = 16) => {
-    if (!hasLogo || !data.logoDataUrl) return;
-    try {
-      const imgType = data.logoDataUrl.includes("image/png") ? "PNG" : "JPEG";
-      doc.setFillColor(255, 255, 255);
-      doc.roundedRect(x - 0.5, y - 0.5, w + 1, h + 1, 1, 1, "F");
-      doc.addImage(data.logoDataUrl, imgType, x, y, w, h);
-    } catch {
-      // ignore malformed image data
-    }
-  };
-  const leftLogoOffset = hasLogo && logoPos === "LEFT" ? 19 : 0;
-  const rightLogoOffset = hasLogo && logoPos === "RIGHT" ? 19 : 0;
-  const centerLogoX = pageWidth / 2 - 8;
-
+  // ==================== HEADER BY LAYOUT ARCHETYPE ====================
   if (tpl.layoutStyle === "banner") {
+    const bannerH = topLeftQrs.length || topRightQrs.length ? 38 : 34;
     doc.setFillColor(accent[0], accent[1], accent[2]);
-    doc.rect(0, 0, pageWidth, 34, "F");
+    doc.rect(0, 0, pageWidth, bannerH, "F");
+    // subtle accent bottom trim
+    doc.setFillColor(dark[0], dark[1], dark[2]);
+    doc.rect(0, bannerH - 1.3, pageWidth, 1.3, "F");
 
-    if (hasLogo && logoPos === "LEFT") drawHeaderLogo(margin, 8);
-    if (hasLogo && logoPos === "CENTER") drawHeaderLogo(centerLogoX, 4, 15, 15);
-    if (hasLogo && logoPos === "RIGHT") drawHeaderLogo(pageWidth - margin - 16, 8);
+    let leftX = margin;
+    if (topLeftQrs.length > 0) {
+      drawQrCard(doc, topLeftQrs[0], margin, 4.5, topQrSizeMm, accent);
+      leftX += topQrSizeMm + 8;
+    } else if (hasLogo && logoPos === "LEFT") {
+      drawHeaderLogo(margin, 8, Math.min(logoMm, 17));
+      leftX += Math.min(logoMm, 17) + 3.5;
+    }
+    if (hasLogo && logoPos === "CENTER") drawHeaderLogo(pageWidth / 2 - 8, 4, 15);
+
+    let rightEdge = pageWidth - margin;
+    if (topRightQrs.length > 0) {
+      const cardW = topQrSizeMm + 7.2;
+      drawQrCard(doc, topRightQrs[0], rightEdge - cardW, 4.5, topQrSizeMm, accent);
+      rightEdge -= cardW + 3;
+    } else if (hasLogo && logoPos === "RIGHT") {
+      drawHeaderLogo(rightEdge - 16, 8, 16);
+      rightEdge -= 19;
+    }
 
     doc.setTextColor(255, 255, 255);
     doc.setFont("helvetica", "bold");
     doc.setFontSize(15);
-    doc.text((data.sellerName || "Business Enterprise").slice(0, 42), margin + leftLogoOffset, 12);
+    doc.text((data.sellerName || "Business Enterprise").slice(0, 40), leftX, 12);
 
     doc.setFont("helvetica", "normal");
-    doc.setFontSize(8);
-    const sellerAddrLines = doc.splitTextToSize(
-      [
-        data.isGstActive
-          ? `GSTIN: ${data.sellerGstin || "Active"}  |  Code: ${data.sellerCode}`
-          : `Non-GST Regular Business  |  Code: ${data.sellerCode}`,
-        data.sellerAddress || "",
-      ]
-        .filter(Boolean)
-        .join("\n"),
-      105 - leftLogoOffset
-    );
-    doc.text(sellerAddrLines.slice(0, 3), margin + leftLogoOffset, 18);
+    doc.setFontSize(7.6);
+    const metaLines = [
+      data.sellerTagline || "",
+      data.isGstActive
+        ? `GSTIN: ${data.sellerGstin || "Active"}${data.sellerPan ? ` | PAN: ${data.sellerPan}` : ""}`
+        : `Non-GST Business | Code: ${data.sellerCode}`,
+      [data.sellerPhone ? `Ph: ${data.sellerPhone}` : "", data.sellerEmail || ""].filter(Boolean).join(" | "),
+      data.sellerAddress || "",
+    ].filter(Boolean);
+    doc.text(doc.splitTextToSize(metaLines.join("\n"), Math.max(58, rightEdge - leftX - 48)).slice(0, 4), leftX, 17);
 
     doc.setFont("helvetica", "bold");
-    doc.setFontSize(13);
-    doc.text(data.docTitle.toUpperCase(), pageWidth - margin - rightLogoOffset, 12, { align: "right" });
-    doc.setFont("helvetica", "normal");
-    doc.setFontSize(8.5);
-    doc.text(`Invoice No: ${data.invoiceNumber}`, pageWidth - margin - rightLogoOffset, 18.5, { align: "right" });
-    doc.text(`Date: ${data.invoiceDate}   |   Due: ${data.dueDate}`, pageWidth - margin - rightLogoOffset, 24, {
-      align: "right",
-    });
-    if (data.partyBillNo) {
-      doc.text(
-        `Party Bill: ${data.partyBillNo}${data.partyBillDate ? ` (${data.partyBillDate})` : ""}`,
-        pageWidth - margin - rightLogoOffset,
-        29.5,
-        { align: "right" }
-      );
+    doc.setFontSize(12.5);
+    doc.text(data.docTitle.toUpperCase(), rightEdge, 11.5, { align: "right" });
+    if (copyBadge) {
+      doc.setFontSize(6.2);
+      doc.setFont("helvetica", "normal");
+      doc.text(copyBadge, rightEdge, 15.8, { align: "right" });
     }
-    cursorY = 39;
+    doc.setFont("helvetica", "bold");
+    doc.setFontSize(8.2);
+    doc.text(`No: ${data.invoiceNumber}`, rightEdge, 21, { align: "right" });
+    doc.setFont("helvetica", "normal");
+    doc.setFontSize(7.6);
+    doc.text(`Date: ${data.invoiceDate} | Due: ${data.dueDate}`, rightEdge, 25.8, { align: "right" });
+    if (data.partyBillNo) {
+      doc.text(`Party Bill: ${data.partyBillNo}`, rightEdge, 30.2, { align: "right" });
+    }
+    cursorY = bannerH + 5;
+  } else if (tpl.layoutStyle === "mybillbook_ornate") {
+    // === SIGNATURE MYBILLBOOK ORNATE LAYOUT (Matches reference PDFs in myother works!) ===
+    let leftX = margin;
+    if (topLeftQrs.length > 0) {
+      drawQrCard(doc, topLeftQrs[0], margin, 10.5, topQrSizeMm, accent);
+      leftX += topQrSizeMm + 8.5;
+    } else if (hasLogo && logoPos !== "RIGHT") {
+      drawHeaderLogo(margin, 11, Math.min(logoMm, 23));
+      leftX += Math.min(logoMm, 23) + 4.5;
+    }
+
+    let rightEdge = pageWidth - margin;
+    if (topRightQrs.length > 0) {
+      const cardW = topQrSizeMm + 7.2;
+      drawQrCard(doc, topRightQrs[0], rightEdge - cardW, 10.5, topQrSizeMm, accent);
+      rightEdge -= cardW + 3;
+    } else if (hasLogo && logoPos === "RIGHT") {
+      drawHeaderLogo(rightEdge - 21, 11, 21);
+      rightEdge -= 25;
+    }
+
+    doc.setTextColor(dark[0], dark[1], dark[2]);
+    doc.setFont("times", "bold");
+    doc.setFontSize(17);
+    doc.text((data.sellerName || "Business Enterprise").slice(0, 38), leftX, 17);
+
+    doc.setFont("helvetica", "normal");
+    doc.setFontSize(7.5);
+    doc.setTextColor(71, 85, 105);
+    let sy = 21.5;
+    if (data.sellerTagline) {
+      doc.text(data.sellerTagline.slice(0, 68), leftX, sy);
+      sy += 3.8;
+    }
+    const taxLine = [
+      data.sellerPan ? `PAN: ${data.sellerPan}` : "",
+      data.isGstActive ? `GSTIN: ${data.sellerGstin || "Active"}` : "Non-GST Business",
+    ]
+      .filter(Boolean)
+      .join("   ");
+    doc.setFont("helvetica", "bold");
+    doc.setTextColor(15, 23, 42);
+    doc.text(taxLine, leftX, sy);
+    sy += 3.8;
+    doc.setFont("helvetica", "normal");
+    doc.setTextColor(71, 85, 105);
+    if (data.sellerPhone || data.sellerEmail) {
+      doc.text(
+        [data.sellerPhone ? `Ph: ${data.sellerPhone}` : "", data.sellerEmail || ""].filter(Boolean).join("   "),
+        leftX,
+        sy
+      );
+      sy += 3.8;
+    }
+    if (data.sellerAddress) {
+      const addrLines = doc.splitTextToSize(data.sellerAddress, Math.max(60, rightEdge - leftX - 44));
+      doc.text(addrLines.slice(0, 2), leftX, sy);
+      sy += addrLines.slice(0, 2).length * 3.5;
+    }
+
+    // Top-right Title + Boxed Copy Badge
+    doc.setFont("helvetica", "bold");
+    doc.setFontSize(11.5);
+    doc.setTextColor(15, 23, 42);
+    doc.text(data.docTitle.toUpperCase(), rightEdge, 15.5, { align: "right" });
+    if (copyBadge) {
+      const bw = Math.min(44, doc.getTextWidth(copyBadge) * 0.65 + 6);
+      doc.setDrawColor(148, 163, 184);
+      doc.setFillColor(255, 255, 255);
+      doc.roundedRect(rightEdge - bw, 18, bw, 5.2, 0.8, 0.8, "FD");
+      doc.setFontSize(5.6);
+      doc.setTextColor(51, 65, 85);
+      doc.text(copyBadge.slice(0, 26), rightEdge - bw / 2, 21.5, { align: "center" });
+    }
+
+    cursorY = Math.max(sy + 3, 39);
+
+    // Accent Horizontal Rule + Clean Meta Strip (Invoice No, Date, Due, E-Way Bill, Vehicle No)
+    doc.setDrawColor(borderColor[0], borderColor[1], borderColor[2]);
+    doc.setLineWidth(0.55);
+    doc.line(margin, cursorY, pageWidth - margin, cursorY);
+    cursorY += 4.5;
+
+    const metaCols: Array<{ k: string; v: string }> = [
+      { k: "Invoice No.", v: data.invoiceNumber },
+      { k: "Invoice Date", v: data.invoiceDate },
+      { k: "Due Date", v: data.dueDate },
+    ];
+    if (data.ewayBillNo) metaCols.push({ k: "E-Way Bill", v: data.ewayBillNo });
+    if (data.vehicleNo) metaCols.push({ k: "Vehicle No.", v: data.vehicleNo });
+    if (data.showReverseChargeLine) metaCols.push({ k: "Reverse Charge", v: data.isRcm ? "Yes" : "No" });
+    const colW = contentWidth / metaCols.length;
+    metaCols.forEach((m, i) => {
+      const cx = margin + i * colW;
+      doc.setFont("helvetica", "bold");
+      doc.setFontSize(6.8);
+      doc.setTextColor(71, 85, 105);
+      doc.text(m.k, cx, cursorY);
+      doc.setFont("helvetica", "normal");
+      doc.setFontSize(8.2);
+      doc.setTextColor(15, 23, 42);
+      doc.text((m.v || "-").slice(0, 20), cx, cursorY + 4);
+    });
+    cursorY += 7;
+    doc.setDrawColor(borderColor[0], borderColor[1], borderColor[2]);
+    doc.setLineWidth(0.3);
+    doc.line(margin, cursorY, pageWidth - margin, cursorY);
+    cursorY += 3.5;
+  } else if (tpl.layoutStyle === "billbook_grid") {
+    // === TRADITIONAL INDIAN BILL BOOK GRID (Inspired by Sahij Industries bill book) ===
+    doc.setDrawColor(borderColor[0], borderColor[1], borderColor[2]);
+    doc.setLineWidth(0.35);
+    doc.rect(margin - 1, 10, contentWidth + 2, 26);
+
+    doc.setFont("helvetica", "bold");
+    doc.setFontSize(7);
+    doc.setTextColor(15, 23, 42);
+    doc.text(data.isGstActive ? `GSTIN: ${data.sellerGstin || "Active"}` : "BILL OF SUPPLY", margin + 1, 14);
+    doc.text(data.docTitle.toUpperCase(), pageWidth / 2, 14, { align: "center" });
+    doc.text(data.sellerPhone ? `Ph: ${data.sellerPhone}` : copyBadge.slice(0, 24), pageWidth - margin - 1, 14, { align: "right" });
+    doc.line(margin - 1, 15.8, pageWidth - margin + 1, 15.8);
+
+    if (hasLogo) drawHeaderLogo(margin + 1.5, 17.5, 16);
+    doc.setFont("helvetica", "bold");
+    doc.setFontSize(17);
+    doc.setTextColor(dark[0], dark[1], dark[2]);
+    doc.text((data.sellerName || "Business Enterprise").slice(0, 34), pageWidth / 2, 23.5, { align: "center" });
+    doc.setFont("helvetica", "normal");
+    doc.setFontSize(7.5);
+    doc.setTextColor(51, 65, 85);
+    if (data.sellerTagline) doc.text(data.sellerTagline.slice(0, 76), pageWidth / 2, 28, { align: "center" });
+    if (data.sellerAddress) doc.text(data.sellerAddress.slice(0, 88), pageWidth / 2, 32.5, { align: "center" });
+
+    cursorY = 36;
+    doc.setFillColor(soft[0], soft[1], soft[2]);
+    doc.rect(margin - 1, cursorY, contentWidth + 2, 6.5, "FD");
+    doc.setFont("helvetica", "bold");
+    doc.setFontSize(7.6);
+    doc.setTextColor(15, 23, 42);
+    doc.text(`Inv. No.: ${data.invoiceNumber}`, margin + 1, cursorY + 4.3);
+    doc.text(`Reverse Charge (Y/N): ${data.isRcm ? "YES" : "NO"}`, pageWidth / 2, cursorY + 4.3, { align: "center" });
+    doc.text(`Date: ${data.invoiceDate}`, pageWidth - margin - 1, cursorY + 4.3, { align: "right" });
+    cursorY += 8.5;
   } else if (tpl.layoutStyle === "sidebar_accent") {
     doc.setFillColor(accent[0], accent[1], accent[2]);
-    doc.rect(0, 0, 5.5, 297, "F");
+    doc.rect(0, 0, 5.5, pageHeight, "F");
     doc.setFillColor(soft[0], soft[1], soft[2]);
-    doc.rect(5.5, 0, pageWidth - 5.5, 34, "F");
+    doc.rect(5.5, 0, pageWidth - 5.5, 35, "F");
 
-    if (hasLogo && logoPos === "LEFT") drawHeaderLogo(margin, 8);
-    if (hasLogo && logoPos === "CENTER") drawHeaderLogo(centerLogoX, 4, 15, 15);
-    if (hasLogo && logoPos === "RIGHT") drawHeaderLogo(pageWidth - margin - 16, 8);
+    let leftX = margin;
+    if (hasLogo && logoPos === "LEFT") {
+      drawHeaderLogo(margin, 8, Math.min(logoMm, 16));
+      leftX += Math.min(logoMm, 16) + 3.5;
+    }
+    let rightEdge = pageWidth - margin;
+    if (topRightQrs.length > 0) {
+      const cardW = topQrSizeMm + 7.2;
+      drawQrCard(doc, topRightQrs[0], rightEdge - cardW, 4.5, topQrSizeMm, accent);
+      rightEdge -= cardW + 3;
+    } else if (hasLogo && logoPos === "RIGHT") {
+      drawHeaderLogo(rightEdge - 16, 8, 16);
+      rightEdge -= 19;
+    }
 
     doc.setTextColor(dark[0], dark[1], dark[2]);
     doc.setFont("helvetica", "bold");
     doc.setFontSize(15);
-    doc.text((data.sellerName || "Business Enterprise").slice(0, 42), margin + leftLogoOffset, 12.5);
-
+    doc.text((data.sellerName || "Business Enterprise").slice(0, 40), leftX, 12.5);
     doc.setFont("helvetica", "normal");
-    doc.setFontSize(8);
+    doc.setFontSize(7.6);
     doc.setTextColor(71, 85, 105);
     doc.text(
       doc.splitTextToSize(
         [
           data.isGstActive ? `GSTIN: ${data.sellerGstin || "Active"} | ${data.sellerCode}` : `Code: ${data.sellerCode}`,
+          [data.sellerPhone ? `Ph: ${data.sellerPhone}` : "", data.sellerEmail || ""].filter(Boolean).join(" | "),
+          data.sellerAddress || "",
+        ]
+          .filter(Boolean)
+          .join("\n"),
+        Math.max(60, rightEdge - leftX - 46)
+      ).slice(0, 3),
+      leftX,
+      17.5
+    );
+    doc.setFont("helvetica", "bold");
+    doc.setFontSize(12.5);
+    doc.setTextColor(accent[0], accent[1], accent[2]);
+    doc.text(data.docTitle.toUpperCase(), rightEdge, 12.5, { align: "right" });
+    doc.setFont("helvetica", "normal");
+    doc.setFontSize(8);
+    doc.setTextColor(30, 41, 59);
+    doc.text(`No: ${data.invoiceNumber}`, rightEdge, 18.5, { align: "right" });
+    doc.text(`Date: ${data.invoiceDate} | Due: ${data.dueDate}`, rightEdge, 23.5, { align: "right" });
+    if (copyBadge) doc.text(copyBadge, rightEdge, 28, { align: "right" });
+    cursorY = 40;
+  } else if (tpl.layoutStyle === "minimal_clean") {
+    let leftX = margin;
+    if (hasLogo && logoPos === "LEFT") {
+      drawHeaderLogo(margin, 10, Math.min(logoMm, 16));
+      leftX += Math.min(logoMm, 16) + 3.5;
+    }
+    let rightEdge = pageWidth - margin;
+    if (topRightQrs.length > 0) {
+      const cardW = topQrSizeMm + 7.2;
+      drawQrCard(doc, topRightQrs[0], rightEdge - cardW, 9.5, topQrSizeMm, accent);
+      rightEdge -= cardW + 3;
+    }
+
+    doc.setFont("helvetica", "bold");
+    doc.setFontSize(16);
+    doc.setTextColor(dark[0], dark[1], dark[2]);
+    doc.text((data.sellerName || "Business Enterprise").slice(0, 42), leftX, 15);
+    doc.setFont("helvetica", "normal");
+    doc.setFontSize(7.6);
+    doc.setTextColor(100, 116, 139);
+    doc.text(
+      doc.splitTextToSize(
+        [
+          data.isGstActive ? `GSTIN: ${data.sellerGstin || "Active"}` : "Non-GST",
+          data.sellerPhone ? `Ph: ${data.sellerPhone}` : "",
           data.sellerAddress || "",
         ]
           .filter(Boolean)
           .join(" • "),
-        106 - leftLogoOffset
-      ),
-      margin + leftLogoOffset,
-      18
+        Math.max(65, rightEdge - leftX - 42)
+      ).slice(0, 2),
+      leftX,
+      20
     );
 
     doc.setFont("helvetica", "bold");
-    doc.setFontSize(13);
+    doc.setFontSize(12);
     doc.setTextColor(accent[0], accent[1], accent[2]);
-    doc.text(data.docTitle.toUpperCase(), pageWidth - margin - rightLogoOffset, 12.5, { align: "right" });
+    doc.text(data.docTitle.toUpperCase(), rightEdge, 14.5, { align: "right" });
     doc.setFont("helvetica", "normal");
-    doc.setFontSize(8.5);
-    doc.setTextColor(30, 41, 59);
-    doc.text(`No: ${data.invoiceNumber}`, pageWidth - margin - rightLogoOffset, 18.5, { align: "right" });
-    doc.text(`Date: ${data.invoiceDate} | Due: ${data.dueDate}`, pageWidth - margin - rightLogoOffset, 24, { align: "right" });
-    cursorY = 39;
-  } else {
-    // Tally Boxed / Export Customs / Clean Minimal
-    doc.setFillColor(soft[0], soft[1], soft[2]);
-    doc.rect(margin - 2, 8, contentWidth + 4, 27, "F");
+    doc.setFontSize(8);
+    doc.setTextColor(51, 65, 85);
+    doc.text(`#${data.invoiceNumber}  |  ${data.invoiceDate}`, rightEdge, 20, { align: "right" });
+    doc.text(`Due: ${data.dueDate}`, rightEdge, 24.5, { align: "right" });
     doc.setDrawColor(accent[0], accent[1], accent[2]);
-    doc.line(margin - 2, 35, pageWidth - margin + 2, 35);
+    doc.setLineWidth(0.6);
+    doc.line(margin, 32, pageWidth - margin, 32);
+    doc.setLineWidth(0.2);
+    cursorY = 37;
+  } else {
+    // Tally Boxed / Export Customs
+    doc.setFillColor(soft[0], soft[1], soft[2]);
+    doc.rect(margin - 1, 10, contentWidth + 2, 26, "F");
+    doc.setDrawColor(accent[0], accent[1], accent[2]);
+    doc.line(margin - 1, 36, pageWidth - margin + 1, 36);
 
-    if (hasLogo && logoPos === "LEFT") drawHeaderLogo(margin + 1, 11);
-    if (hasLogo && logoPos === "CENTER") drawHeaderLogo(centerLogoX, 10, 15, 15);
-    if (hasLogo && logoPos === "RIGHT") drawHeaderLogo(pageWidth - margin - 17, 11);
+    let leftX = margin + 1;
+    if (hasLogo && logoPos === "LEFT") {
+      drawHeaderLogo(margin + 1, 12.5, Math.min(logoMm, 17));
+      leftX += Math.min(logoMm, 17) + 3.5;
+    }
+    let rightEdge = pageWidth - margin - 1;
+    if (topRightQrs.length > 0) {
+      const cardW = topQrSizeMm + 7.2;
+      drawQrCard(doc, topRightQrs[0], rightEdge - cardW, 10.5, topQrSizeMm, accent);
+      rightEdge -= cardW + 3;
+    }
 
     doc.setTextColor(dark[0], dark[1], dark[2]);
     doc.setFont("helvetica", "bold");
     doc.setFontSize(14);
-    doc.text((data.sellerName || "Business Enterprise").slice(0, 44), margin + 1 + leftLogoOffset, 16);
-
+    doc.text((data.sellerName || "Business Enterprise").slice(0, 40), leftX, 16.5);
     doc.setFont("helvetica", "normal");
-    doc.setFontSize(8);
+    doc.setFontSize(7.6);
     doc.setTextColor(51, 65, 85);
     doc.text(
       doc.splitTextToSize(
@@ -359,68 +1245,42 @@ export function downloadBeautifulInvoicePdf(data: PdfInvoiceData) {
         ]
           .filter(Boolean)
           .join("\n"),
-        104 - leftLogoOffset
+        Math.max(60, rightEdge - leftX - 42)
       ).slice(0, 3),
-      margin + 1 + leftLogoOffset,
-      21
+      leftX,
+      21.5
     );
-
     doc.setFont("helvetica", "bold");
-    doc.setFontSize(12);
+    doc.setFontSize(11.5);
     doc.setTextColor(accent[0], accent[1], accent[2]);
-    doc.text(`${data.docTitle.toUpperCase()}`, pageWidth - margin - 1 - rightLogoOffset, 15.5, { align: "right" });
-    doc.setFontSize(8.5);
+    doc.text(data.docTitle.toUpperCase(), rightEdge, 16, { align: "right" });
+    doc.setFontSize(8.2);
     doc.setTextColor(15, 23, 42);
-    doc.text(`Voucher No: ${data.invoiceNumber}`, pageWidth - margin - 1 - rightLogoOffset, 21.5, { align: "right" });
+    doc.text(`Voucher No: ${data.invoiceNumber}`, rightEdge, 21.5, { align: "right" });
     doc.setFont("helvetica", "normal");
-    doc.text(
-      `Date: ${data.invoiceDate}${data.effectiveDate && data.effectiveDate !== data.invoiceDate ? ` (Eff: ${data.effectiveDate})` : ""}`,
-      pageWidth - margin - 1 - rightLogoOffset,
-      26.5,
-      { align: "right" }
-    );
-    if (data.partyBillNo) {
-      doc.text(
-        `Supplier Bill: ${data.partyBillNo}${data.partyBillDate ? ` Dt ${data.partyBillDate}` : ""}`,
-        pageWidth - margin - 1 - rightLogoOffset,
-        31.5,
-        { align: "right" }
-      );
-    } else {
-      doc.text(`Template: ${tpl.industry} — ${tpl.badge}`, pageWidth - margin - 1 - rightLogoOffset, 31.5, { align: "right" });
-    }
-    cursorY = 39;
+    doc.text(`Date: ${data.invoiceDate} | Due: ${data.dueDate}`, rightEdge, 26.5, { align: "right" });
+    if (copyBadge) doc.text(copyBadge, rightEdge, 31.5, { align: "right" });
+    cursorY = 40;
   }
 
-  // Party & Dispatch Info Cards (Bill To/From, Ship To, Dispatch From + Custom Fields)
+  // ==================== PARTY INFO CARDS (Bill To / Ship To) ====================
   const cardWidth = (contentWidth - 4) / 2;
   const rightCardX = margin + cardWidth + 4;
   const billMetaRaw = [
-    data.isGstActive
-      ? `${data.partyRegType ? `${data.partyRegType} | ` : ""}GSTIN: ${data.partyGstin || "Unregistered"}`
-      : data.partyRegType || "Regular Party Account",
     data.partyAddress || "",
-    [
-      data.partyState ? `State: ${data.partyState}` : "",
-      data.partyPincode ? `PIN: ${data.partyPincode}` : "",
-    ]
+    [data.partyState ? `State: ${data.partyState}` : "", data.partyPincode ? `PIN: ${data.partyPincode}` : ""]
       .filter(Boolean)
       .join(" | "),
-    [
-      data.partyPhone ? `Ph/Mob: ${data.partyPhone}` : "",
-      data.partyEmail ? `Email: ${data.partyEmail}` : "",
-    ]
-      .filter(Boolean)
-      .join(" | "),
-    ...(data.billCustomFields || [])
-      .filter((f) => f.label.trim() && f.value.trim())
-      .map((f) => `${f.label.trim()}: ${f.value.trim()}`),
+    data.isGstActive
+      ? `GSTIN: ${data.partyGstin || "Unregistered"}${data.partyPan ? ` | PAN: ${data.partyPan}` : ""}`
+      : data.partyRegType || "Regular Party",
+    `Place of Supply: ${data.placeOfSupply}`,
+    [data.partyPhone ? `Ph: ${data.partyPhone}` : "", data.partyEmail || ""].filter(Boolean).join(" | "),
+    ...(data.billCustomFields || []).filter((f) => f.label.trim() && f.value.trim()).map((f) => `${f.label}: ${f.value}`),
   ].filter(Boolean);
-  const billMetaLines = doc.splitTextToSize(billMetaRaw.join("\n"), cardWidth - 7);
+  const billMetaLines = doc.splitTextToSize(billMetaRaw.join("\n"), cardWidth - 6);
 
   const shipMetaRaw = [
-    `Place of Supply: ${data.placeOfSupply}`,
-    data.shipToGstin ? `Ship GSTIN: ${data.shipToGstin}` : "",
     data.shipToAddress || data.partyAddress || "Same as Registered Address",
     [
       data.shipToState ? `State: ${data.shipToState}` : "",
@@ -429,127 +1289,137 @@ export function downloadBeautifulInvoicePdf(data: PdfInvoiceData) {
     ]
       .filter(Boolean)
       .join(" | "),
-    ...(data.shipToCustomFields || [])
-      .filter((f) => f.label.trim() && f.value.trim())
-      .map((f) => `${f.label.trim()}: ${f.value.trim()}`),
-    data.dispatchFromAddress || data.dispatchFromName
-      ? `--- DISPATCH FROM ---\n${data.dispatchFromName || "Origin"}${data.dispatchFromGstin ? ` (GSTIN: ${data.dispatchFromGstin})` : ""}\n${[
-          data.dispatchFromAddress || "",
-          [
-            data.dispatchFromState ? `State: ${data.dispatchFromState}` : "",
-            data.dispatchFromPincode ? `PIN: ${data.dispatchFromPincode}` : "",
-            data.dispatchFromPhone ? `Ph: ${data.dispatchFromPhone}` : "",
-          ]
-            .filter(Boolean)
-            .join(" | "),
-        ]
-          .filter(Boolean)
-          .join("\n")}`
-      : "",
-    ...(data.dispatchCustomFields || [])
-      .filter((f) => f.label.trim() && f.value.trim())
-      .map((f) => `${f.label.trim()}: ${f.value.trim()}`),
+    data.shipToGstin ? `Ship GSTIN: ${data.shipToGstin}` : "",
     [
-      data.fromPincode && data.toPincode
-        ? `Route PIN: ${data.fromPincode}->${data.toPincode}${data.distanceKm ? ` (${data.distanceKm} km)` : ""}`
-        : "",
       data.vehicleNo ? `Veh: ${data.vehicleNo}` : "",
       data.ewayBillNo ? `EWB: ${data.ewayBillNo}` : "",
+      data.distanceKm ? `${data.distanceKm} km` : "",
     ]
       .filter(Boolean)
       .join(" | "),
+    data.irnNo ? `IRN: ${data.irnNo.slice(0, 32)}...` : "",
   ].filter(Boolean);
-  const shipMetaLines = doc.splitTextToSize(shipMetaRaw.join("\n"), cardWidth - 7);
+  const shipMetaLines = doc.splitTextToSize(shipMetaRaw.join("\n"), cardWidth - 6);
 
   const maxCardLines = Math.max(billMetaLines.length, shipMetaLines.length, 3);
-  const cardHeight = Math.max(34, 17 + maxCardLines * 3.6);
-  doc.setDrawColor(203, 213, 225);
-  doc.setFillColor(248, 250, 252);
-  doc.roundedRect(margin, cursorY, cardWidth, cardHeight, 1.5, 1.5, "FD");
-  doc.roundedRect(rightCardX, cursorY, cardWidth, cardHeight, 1.5, 1.5, "FD");
+  const cardHeight = Math.max(29, 15 + maxCardLines * 3.4);
+
+  if (tpl.layoutStyle === "mybillbook_ornate") {
+    // Clean borderless left/right with crisp vertical accent divider (like MyBillBook)
+    doc.setDrawColor(accent[0], accent[1], accent[2]);
+    doc.setLineWidth(0.5);
+    doc.line(pageWidth / 2, cursorY + 1, pageWidth / 2, cursorY + cardHeight - 2);
+    doc.setLineWidth(0.2);
+  } else {
+    doc.setDrawColor(203, 213, 225);
+    doc.setFillColor(248, 250, 252);
+    doc.roundedRect(margin, cursorY, cardWidth, cardHeight, 1.2, 1.2, "FD");
+    doc.roundedRect(rightCardX, cursorY, cardWidth, cardHeight, 1.2, 1.2, "FD");
+  }
 
   doc.setFont("helvetica", "bold");
-  doc.setFontSize(7.5);
+  doc.setFontSize(7.2);
   doc.setTextColor(accent[0], accent[1], accent[2]);
-  doc.text("BILL TO / BILL FROM (REGISTERED)", margin + 3.5, cursorY + 5);
-  doc.text("SHIP TO & DISPATCH FROM", rightCardX + 3.5, cursorY + 5);
+  doc.text("Bill To", margin + 2.5, cursorY + 4.5);
+  doc.text("Ship To", rightCardX + 2.5, cursorY + 4.5);
 
   doc.setTextColor(15, 23, 42);
-  doc.setFontSize(9.5);
-  doc.text((data.partyName || "Cash / Walk-in Party").slice(0, 42), margin + 3.5, cursorY + 10.5);
+  doc.setFontSize(9.2);
+  doc.text((data.partyName || "Cash / Walk-in Party").slice(0, 42), margin + 2.5, cursorY + 9.2);
   doc.setFont("helvetica", "normal");
-  doc.setFontSize(7.8);
-  doc.text(billMetaLines, margin + 3.5, cursorY + 15);
+  doc.setFontSize(7.4);
+  doc.text(billMetaLines, margin + 2.5, cursorY + 13.4);
 
   doc.setFont("helvetica", "bold");
-  doc.setFontSize(9);
-  doc.text((data.shipToName || data.partyName || "Same as Buyer").slice(0, 40), rightCardX + 3.5, cursorY + 10.5);
+  doc.setFontSize(8.8);
+  doc.text((data.shipToName || data.partyName || "Same as Buyer").slice(0, 40), rightCardX + 2.5, cursorY + 9.2);
   doc.setFont("helvetica", "normal");
-  doc.setFontSize(7.8);
-  doc.text(shipMetaLines, rightCardX + 3.5, cursorY + 15);
+  doc.setFontSize(7.4);
+  doc.text(shipMetaLines, rightCardX + 2.5, cursorY + 13.4);
 
-  cursorY += cardHeight + 4;
+  cursorY += cardHeight + 3;
 
-  // Main Itemized Table
+  // ==================== ITEMIZED TABLE ====================
+  const totalQty = data.items.reduce((s, it) => s + Number(it.qty || 0), 0);
+  const totalItemTax = data.items.reduce((s, it) => s + Number(it.taxAmt || 0), 0);
+  const totalItemAmt = data.items.reduce((s, it) => s + Number(it.total || 0), 0);
+
   const tableRows = data.items.map((it, idx) => [
     String(idx + 1),
-    it.name + (it.hsnCode && data.isGstActive ? `\nHSN/SAC: ${it.hsnCode}` : ""),
+    it.name,
+    data.isGstActive ? it.hsnCode || "-" : "-",
     `${it.qty} ${it.unit}`,
-    `${cur}${fmt(it.rate)}`,
-    `${cur}${fmt(it.taxable)}`,
-    data.isGstActive ? `${it.gstPct}%\n(${cur}${fmt(it.taxAmt)})` : "0%",
-    `${cur}${fmt(it.total)}`,
+    `${fmt(it.rate)}`,
+    data.isGstActive ? `${fmt(it.taxAmt)}\n(${it.gstPct}%)` : "0%",
+    `${fmt(it.total)}`,
   ]);
 
   for (const add of data.additionalLedgers) {
     const sign = add.kind === "DISCOUNT" ? "-" : "+";
     tableRows.push([
       "-",
-      `${add.name} (${add.kind === "DISCOUNT" ? "Discount" : "Additional Charge"})`,
+      `${add.name} (${add.kind === "DISCOUNT" ? "Discount" : "Charge"})`,
+      "-",
       "1",
-      `${sign}${cur}${fmt(add.amount)}`,
-      `${sign}${cur}${fmt(add.amount)}`,
-      data.isGstActive && add.gstPct > 0 ? `${add.gstPct}%\n(${cur}${fmt(add.taxAmt)})` : "-",
-      `${sign}${cur}${fmt(add.amount + add.taxAmt)}`,
+      `${sign}${fmt(add.amount)}`,
+      data.isGstActive && add.gstPct > 0 ? `${fmt(add.taxAmt)}\n(${add.gstPct}%)` : "-",
+      `${sign}${fmt(add.amount + add.taxAmt)}`,
     ]);
   }
 
+  const useSoftHead = tpl.layoutStyle === "mybillbook_ornate" || tpl.layoutStyle === "billbook_grid";
   autoTable(doc, {
     startY: cursorY,
-    head: [["#", "Description of Goods / Services", "Qty", "Rate", "Taxable", "GST", "Total"]],
+    head: [["No", "Items / Description", "HSN", "Qty.", "Rate", "Tax", `Total (${cur})`]],
     body: tableRows,
-    theme: "grid",
+    foot: [[
+      "",
+      "SUBTOTAL",
+      "",
+      `${Number(totalQty.toFixed(2))}`,
+      "",
+      `${cur}${fmt(totalItemTax)}`,
+      `${cur}${fmt(totalItemAmt)}`,
+    ]],
+    theme: tpl.layoutStyle === "minimal_clean" ? "plain" : tpl.layoutStyle === "billbook_grid" ? "grid" : "striped",
     headStyles: {
-      fillColor: accent,
-      textColor: [255, 255, 255],
+      fillColor: useSoftHead ? soft : accent,
+      textColor: useSoftHead ? dark : [255, 255, 255],
       fontStyle: "bold",
-      fontSize: 8,
-      cellPadding: 2.5,
+      fontSize: 7.6,
+      cellPadding: 2.2,
+    },
+    footStyles: {
+      fillColor: soft,
+      textColor: dark,
+      fontStyle: "bold",
+      fontSize: 7.6,
+      cellPadding: 2.1,
     },
     alternateRowStyles: {
-      fillColor: [248, 250, 252],
+      fillColor: [250, 251, 253],
     },
     bodyStyles: {
-      fontSize: 8,
+      fontSize: 7.6,
       textColor: [30, 41, 59],
-      cellPadding: 2.4,
+      cellPadding: 2.1,
       valign: "top",
     },
     columnStyles: {
       0: { halign: "center", cellWidth: 9 },
       1: { halign: "left", cellWidth: 66 },
-      2: { halign: "right", cellWidth: 20 },
-      3: { halign: "right", cellWidth: 22 },
-      4: { halign: "right", cellWidth: 23 },
-      5: { halign: "right", cellWidth: 20 },
-      6: { halign: "right", cellWidth: 24, fontStyle: "bold" },
+      2: { halign: "center", cellWidth: 19 },
+      3: { halign: "right", cellWidth: 21 },
+      4: { halign: "right", cellWidth: 22 },
+      5: { halign: "right", cellWidth: 22 },
+      6: { halign: "right", cellWidth: 26, fontStyle: "bold" },
     },
     margin: { left: margin, right: margin },
   });
 
-  let nextY = ((doc as unknown as { lastAutoTable?: { finalY: number } }).lastAutoTable?.finalY ?? 120) + 5;
+  let nextY = ((doc as unknown as { lastAutoTable?: { finalY: number } }).lastAutoTable?.finalY ?? 120) + 4;
 
-  // HSN-Wise Tax Summary Table when GST is active
+  // ==================== HSN SUMMARY ====================
   if (data.isGstActive && data.items.length > 0 && data.showHsnSummary !== false) {
     const hsnMap = new Map<string, { hsn: string; taxable: number; tax: number; rate: number }>();
     for (const it of data.items) {
@@ -571,18 +1441,8 @@ export function downloadBeautifulInvoicePdf(data: PdfInvoiceData) {
       head: [["HSN / SAC", "Taxable Value", data.isInterState ? "IGST %" : "CGST + SGST %", "Total Tax", "HSN Total"]],
       body: hsnRows,
       theme: "plain",
-      headStyles: {
-        fillColor: soft,
-        textColor: dark,
-        fontStyle: "bold",
-        fontSize: 7.5,
-        cellPadding: 1.8,
-      },
-      bodyStyles: {
-        fontSize: 7.5,
-        textColor: [51, 65, 85],
-        cellPadding: 1.6,
-      },
+      headStyles: { fillColor: soft, textColor: dark, fontStyle: "bold", fontSize: 6.9, cellPadding: 1.4 },
+      bodyStyles: { fontSize: 6.9, textColor: [51, 65, 85], cellPadding: 1.3 },
       columnStyles: {
         0: { halign: "left" },
         1: { halign: "right" },
@@ -592,69 +1452,68 @@ export function downloadBeautifulInvoicePdf(data: PdfInvoiceData) {
       },
       margin: { left: margin, right: margin },
     });
-    nextY = ((doc as unknown as { lastAutoTable?: { finalY: number } }).lastAutoTable?.finalY ?? nextY) + 5;
+    nextY = ((doc as unknown as { lastAutoTable?: { finalY: number } }).lastAutoTable?.finalY ?? nextY) + 4;
   }
 
-  // Page overflow guard so Summary & Signatory box never clip
-  if (nextY > 232) {
+  // Page break safety guard
+  const footerQrs = [...footerLeftQrs, ...footerCenterQrs, ...footerRightQrs];
+  const needFooterQrH = footerQrs.length > 0 ? qrSizeMm + 14 : 0;
+  if (nextY + 56 + needFooterQrH > pageHeight - 10) {
     doc.addPage();
-    nextY = 18;
+    drawPageBackgroundAndBorder(doc, pageWidth, pageHeight, data, accent, soft, borderColor, bgTheme, borderStyle);
+    nextY = 16;
   }
 
-  // Bottom 2 Columns: Amount in Words + Terms (Left) | Summary Totals (Right)
-  const leftW = 104;
+  // ==================== BANK DETAILS / AMOUNT WORDS / TOTALS ====================
+  const leftW = 98;
   const rightW = contentWidth - leftW - 4;
   const rightX = margin + leftW + 4;
-  const boxH = 44;
-
-  doc.setFillColor(248, 250, 252);
-  doc.setDrawColor(203, 213, 225);
-  doc.roundedRect(margin, nextY, leftW, boxH, 1.5, 1.5, "FD");
-  doc.roundedRect(rightX, nextY, rightW, boxH, 1.5, 1.5, "FD");
+  const bankLines = data.showBankDetails !== false ? buildBankLines(data) : [];
 
   doc.setFont("helvetica", "bold");
   doc.setFontSize(7.5);
-  doc.setTextColor(accent[0], accent[1], accent[2]);
-  doc.text("AMOUNT CHARGEABLE (IN WORDS)", margin + 3.5, nextY + 5.5);
-  doc.setFont("helvetica", "bold");
-  doc.setFontSize(8.5);
   doc.setTextColor(15, 23, 42);
-  doc.text(doc.splitTextToSize(data.amountInWords, leftW - 7).slice(0, 2), margin + 3.5, nextY + 10.5);
-
-  if (data.notes || data.bankDetails) {
+  let ly = nextY + 3;
+  if (bankLines.length > 0) {
+    doc.text("Bank Details", margin, ly);
+    ly += 4;
     doc.setFont("helvetica", "normal");
-    doc.setFontSize(7.5);
+    doc.setFontSize(7.2);
     doc.setTextColor(51, 65, 85);
-    const metaNote = [data.notes ? `Note: ${data.notes}` : "", data.bankDetails || ""]
-      .filter(Boolean)
-      .join(" | ");
-    doc.text(doc.splitTextToSize(metaNote, leftW - 7).slice(0, 2), margin + 3.5, nextY + 21);
+    doc.text(bankLines.slice(0, 5), margin, ly);
+    ly += Math.min(bankLines.length, 5) * 3.4 + 2;
+  }
+  doc.setFont("helvetica", "bold");
+  doc.setFontSize(7);
+  doc.setTextColor(accent[0], accent[1], accent[2]);
+  doc.text("Total Amount (in words)", margin, ly + 1);
+  doc.setFont("helvetica", "normal");
+  doc.setFontSize(7.4);
+  doc.setTextColor(15, 23, 42);
+  const wordLines = doc.splitTextToSize(data.amountInWords, leftW - 2);
+  doc.text(wordLines.slice(0, 2), margin, ly + 5);
+
+  if (data.notes) {
+    doc.setFontSize(6.8);
+    doc.setTextColor(71, 85, 105);
+    doc.text(doc.splitTextToSize(`Note: ${data.notes}`, leftW - 2).slice(0, 2), margin, ly + 12.5);
   }
 
-  doc.setFont("helvetica", "normal");
-  doc.setFontSize(7);
-  doc.setTextColor(100, 116, 139);
-  doc.text(
-    doc.splitTextToSize(
-      `Terms: ${data.terms || "1. Goods once sold will not be taken back. 2. Subject to local jurisdiction."}`,
-      leftW - 7
-    ).slice(0, 2),
-    margin + 3.5,
-    nextY + 34
-  );
-
-  // Right Totals Card
-  let ry = nextY + 7;
-  const drawTotalRow = (label: string, val: string, bold = false) => {
+  let ry = nextY + 3;
+  const drawTotalRow = (label: string, val: string, bold = false, shaded = false) => {
+    if (shaded) {
+      doc.setFillColor(soft[0], soft[1], soft[2]);
+      doc.rect(rightX, ry - 3.6, rightW, 5.5, "F");
+    }
     doc.setFont("helvetica", bold ? "bold" : "normal");
-    doc.setFontSize(bold ? 10 : 8.5);
-    doc.setTextColor(bold ? accent[0] : 51, bold ? accent[1] : 65, bold ? accent[2] : 85);
-    doc.text(label, rightX + 4, ry);
-    doc.text(val, pageWidth - margin - 4, ry, { align: "right" });
-    ry += bold ? 6.5 : 5.2;
+    doc.setFontSize(bold ? 9 : 7.6);
+    doc.setTextColor(bold ? dark[0] : 51, bold ? dark[1] : 65, bold ? dark[2] : 85);
+    doc.text(label, rightX + 2, ry);
+    doc.text(val, pageWidth - margin - 2, ry, { align: "right" });
+    ry += bold ? 6 : 4.4;
   };
 
-  drawTotalRow("Taxable Value", `${cur}${fmt(data.subtotal)}`);
+  drawTotalRow("Taxable Amount", `${cur}${fmt(data.subtotal)}`);
   if (data.isGstActive) {
     if (data.isInterState) {
       drawTotalRow("IGST", `${cur}${fmt(data.igstTotal)}`);
@@ -662,50 +1521,122 @@ export function downloadBeautifulInvoicePdf(data: PdfInvoiceData) {
       drawTotalRow("CGST", `${cur}${fmt(data.cgstTotal)}`);
       drawTotalRow("SGST", `${cur}${fmt(data.sgstTotal)}`);
     }
+    if ((data.cessTotal ?? 0) > 0) {
+      drawTotalRow("CESS", `${cur}${fmt(data.cessTotal ?? 0)}`);
+    }
   }
   if (Math.abs(data.roundOff) > 0.001) {
     drawTotalRow("Round Off", `${cur}${data.roundOff.toFixed(2)}`);
   }
-  doc.setDrawColor(203, 213, 225);
-  doc.line(rightX + 4, ry - 1.5, pageWidth - margin - 4, ry - 1.5);
-  ry += 3.5;
-  drawTotalRow("GRAND TOTAL", `${cur}${fmt(data.grandTotal)}`, true);
-
-  // Signatory Footer
-  const sigY = Math.min(nextY + boxH + 8, 276);
-  doc.setDrawColor(226, 232, 240);
-  doc.line(margin, sigY - 3, pageWidth - margin, sigY - 3);
-  doc.setFont("helvetica", "normal");
-  doc.setFontSize(7.5);
-  doc.setTextColor(100, 116, 139);
-  doc.text(`Layout: ${tpl.industry} • ${tpl.name} | EasyAccount Cloud ERP`, margin, sigY + 6);
-  doc.setFont("helvetica", "bold");
-  doc.setFontSize(8.5);
-  doc.setTextColor(15, 23, 42);
-  doc.text(`For ${data.sellerName}`, pageWidth - margin, sigY + 1, { align: "right" });
-  if (data.signatureDataUrl && data.signatureDataUrl.startsWith("data:image/")) {
-    try {
-      const imgType = data.signatureDataUrl.includes("image/png") ? "PNG" : "JPEG";
-      doc.addImage(data.signatureDataUrl, imgType, pageWidth - margin - 34, sigY + 2, 32, 11);
-    } catch {
-      // ignore invalid image signature data
-    }
+  drawTotalRow("Total Amount", `${cur}${fmt(data.grandTotal)}`, true, true);
+  if (data.showBalanceLines) {
+    const rec = Number(data.receivedAmount ?? 0);
+    const prev = Number(data.previousBalance ?? 0);
+    drawTotalRow("Received Amount", `${cur}${fmt(rec)}`);
+    drawTotalRow("Previous Balance", `${cur}${fmt(prev)}`);
+    drawTotalRow("Current Balance", `${cur}${fmt(prev + data.grandTotal - rec)}`, true);
   }
+
+  let sectionBottom = Math.max(ly + 16, ry + 2);
+
+  // ==================== 4-QR CODE SUITE + SIGNATURE ROW ====================
+  if (footerQrs.length > 0) {
+    doc.setDrawColor(226, 232, 240);
+    doc.line(margin, sectionBottom, pageWidth - margin, sectionBottom);
+    sectionBottom += 3;
+
+    const qrRowY = sectionBottom;
+    // Left cluster
+    let fx = margin;
+    for (const qr of footerLeftQrs) {
+      const sz = drawQrCard(doc, qr, fx, qrRowY, qrSizeMm, accent);
+      fx += sz.width + 2.5;
+    }
+    // Center cluster
+    const centerCardW = qrSizeMm + 7.2;
+    const centerStartX = pageWidth / 2 - (footerCenterQrs.length * (centerCardW + 2.5)) / 2;
+    let cx = Math.max(fx + 2, centerStartX);
+    for (const qr of footerCenterQrs) {
+      const sz = drawQrCard(doc, qr, cx, qrRowY, qrSizeMm, accent);
+      cx += sz.width + 2.5;
+    }
+    // Right cluster (aligned right)
+    let rx = pageWidth - margin;
+    for (let i = footerRightQrs.length - 1; i >= 0; i--) {
+      const qr = footerRightQrs[i];
+      const cw = qrSizeMm + 7.2;
+      rx -= cw;
+      drawQrCard(doc, qr, rx, qrRowY, qrSizeMm, accent);
+      rx -= 2.5;
+    }
+
+    sectionBottom = qrRowY + qrSizeMm + 14;
+  }
+
+  // ==================== TERMS & AUTHORIZED SIGNATORY BOX ====================
+  const sigY = Math.min(Math.max(sectionBottom + 2, 248), pageHeight - 31);
   doc.setFont("helvetica", "normal");
-  doc.setFontSize(7.5);
-  doc.text("Authorized Signatory", pageWidth - margin, sigY + 16, { align: "right" });
-  if (data.footerDeclaration) {
-    doc.setFontSize(7);
-    doc.setTextColor(100, 116, 139);
-    doc.text(data.footerDeclaration.slice(0, 120), margin, sigY + 12);
+  doc.setFontSize(6.6);
+  doc.setTextColor(71, 85, 105);
+  const termsText = data.footerDeclaration || data.terms || "Subject to local jurisdiction. Goods once sold will not be taken back.";
+  doc.text(doc.splitTextToSize(termsText, 108).slice(0, 3), margin, sigY + 6);
+  if (data.publicShareId) {
+    doc.setFont("helvetica", "bold");
+    doc.setTextColor(accent[0], accent[1], accent[2]);
+    doc.text(`Smart Invoice ID: ${data.publicShareId}`, margin, sigY + 17);
+  }
+  if (tpl.layoutStyle === "billbook_grid") {
+    doc.setFont("helvetica", "bold");
+    doc.setFontSize(6.2);
+    doc.setTextColor(51, 65, 85);
+    doc.text("White-Original   •   Yellow-Duplicate   •   Pink-Triplicate", margin, sigY + 21);
+  }
+
+  if (data.showSignature !== false) {
+    const sigBoxW = 62;
+    const sigBoxX = pageWidth - margin - sigBoxW;
+    doc.setDrawColor(borderColor[0], borderColor[1], borderColor[2]);
+    doc.setLineWidth(0.3);
+    doc.roundedRect(sigBoxX, sigY, sigBoxW, 20, 2, 2, "S");
+    if (data.signatureDataUrl?.startsWith("data:image/")) {
+      try {
+        doc.addImage(
+          data.signatureDataUrl,
+          inferImageFormat(data.signatureDataUrl),
+          sigBoxX + 15,
+          sigY + 1.5,
+          32,
+          10.5
+        );
+      } catch {
+        // ignore invalid signature image
+      }
+    }
+    doc.setFont("helvetica", "bold");
+    doc.setFontSize(6.8);
+    doc.setTextColor(15, 23, 42);
+    doc.text("Authorized Signatory", sigBoxX + sigBoxW / 2, sigY + 14.8, { align: "center" });
+    doc.setFont("helvetica", "normal");
+    doc.setFontSize(6.4);
+    doc.setTextColor(71, 85, 105);
+    doc.text(`For ${data.sellerName}`.slice(0, 36), sigBoxX + sigBoxW / 2, sigY + 18.2, { align: "center" });
   }
 
   const safeNum = (data.invoiceNumber || "INVOICE").replace(/[^a-zA-Z0-9_-]/g, "_");
   doc.save(`${safeNum}.pdf`);
 }
 
-function generateThermalReceiptPdf(data: PdfInvoiceData) {
-  const doc = new jsPDF({ orientation: "portrait", unit: "mm", format: [80, 220] });
+function generateThermalReceiptPdf(
+  data: PdfInvoiceData,
+  qrs: ResolvedQrItem[],
+  universalPayload: string
+) {
+  const doc = new jsPDF({ orientation: "portrait", unit: "mm", format: [80, 240] });
+  try {
+    doc.setProperties({ title: `${data.docTitle} ${data.invoiceNumber}`, keywords: universalPayload });
+  } catch {
+    // ignore
+  }
   const fmt = (n: number) => n.toLocaleString("en-IN", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
   const cur = pdfCurPrefix(data);
   let y = 10;
@@ -715,7 +1646,7 @@ function generateThermalReceiptPdf(data: PdfInvoiceData) {
   doc.text(data.sellerName, 40, y, { align: "center", maxWidth: 72 });
   y += 5;
   doc.setFont("helvetica", "normal");
-  doc.setFontSize(7.5);
+  doc.setFontSize(7.2);
   if (data.sellerAddress) {
     doc.text(data.sellerAddress.slice(0, 48), 40, y, { align: "center", maxWidth: 72 });
     y += 4;
@@ -727,15 +1658,6 @@ function generateThermalReceiptPdf(data: PdfInvoiceData) {
   doc.text(`${data.docTitle} • ${data.invoiceNumber}`, 40, y, { align: "center" });
   y += 4;
   doc.text(`Date: ${data.invoiceDate} | Party: ${data.partyName}`, 40, y, { align: "center", maxWidth: 72 });
-  if (data.fromPincode && data.toPincode) {
-    y += 4;
-    doc.text(
-      `PIN: ${data.fromPincode} -> ${data.toPincode} (${data.distanceKm || 0} km)`,
-      40,
-      y,
-      { align: "center", maxWidth: 72 }
-    );
-  }
   y += 5;
   doc.line(4, y, 76, y);
   y += 4;
@@ -773,9 +1695,31 @@ function generateThermalReceiptPdf(data: PdfInvoiceData) {
   doc.setFontSize(10);
   doc.text("TOTAL", 4, y);
   doc.text(`${cur}${fmt(data.grandTotal)}`, 76, y, { align: "right" });
-  y += 8;
+  y += 6;
+
+  // Compact QR codes on 80mm thermal receipt (Payment UPI + Company/NanoID)
+  const thermalQrs = qrs.filter((q) => q.key === "payment" || q.key === "company").slice(0, 2);
+  if (thermalQrs.length > 0) {
+    const qSize = 22;
+    const gap = thermalQrs.length === 2 ? 6 : 0;
+    const totalW = thermalQrs.length * qSize + gap;
+    let qx = (80 - totalW) / 2;
+    for (const q of thermalQrs) {
+      try {
+        doc.addImage(q.dataUrl, "PNG", qx, y, qSize, qSize);
+        doc.setFont("helvetica", "bold");
+        doc.setFontSize(5.5);
+        doc.text(q.key === "payment" ? "Scan to Pay UPI" : "Smart Bill QR", qx + qSize / 2, y + qSize + 2.8, { align: "center" });
+      } catch {
+        // ignore
+      }
+      qx += qSize + gap;
+    }
+    y += qSize + 7;
+  }
+
   doc.setFont("helvetica", "normal");
-  doc.setFontSize(7.5);
+  doc.setFontSize(7.2);
   doc.text("Thank you for your business!", 40, y, { align: "center" });
 
   const safeNum = (data.invoiceNumber || "POS-BILL").replace(/[^a-zA-Z0-9_-]/g, "_");

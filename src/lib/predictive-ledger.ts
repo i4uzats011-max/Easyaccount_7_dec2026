@@ -145,16 +145,58 @@ const DOMAIN_LEDGER_RULES: Array<{
   },
 ];
 
+const GENERIC_PARTY_STOPWORDS = new Set([
+  "private",
+  "limited",
+  "pvt",
+  "ltd",
+  "india",
+  "indian",
+  "international",
+  "company",
+  "llp",
+  "inc",
+  "corp",
+  "corporation",
+  "enterprises",
+  "enterprise",
+  "trading",
+  "traders",
+  "industries",
+  "services",
+  "solutions",
+  "global",
+  "group",
+  "and",
+  "the",
+  "of",
+  "co",
+  "mr",
+  "ms",
+  "dr",
+]);
+
 function tokenize(text: string): string[] {
   return text
     .toLowerCase()
     .replace(/[^a-z0-9\s]/g, " ")
     .split(/\s+/)
-    .filter((w) => w.length >= 2);
+    .filter((w) => w.length >= 2 && !GENERIC_PARTY_STOPWORDS.has(w));
 }
 
 function isTaxOrCashControlAccount(acc: GlAccount): boolean {
   return /\b(cgst|sgst|igst|cess|tds|tcs|round off)\b/i.test(acc.name);
+}
+
+function isPurchaseOnlyAccount(acc: GlAccount): boolean {
+  return (
+    acc.account_group === "EXPENSE" &&
+    (/\bpurchase\b/i.test(acc.name) || /\bcogs\b/i.test(acc.name) || /import\s*purchase/i.test(acc.name))
+  );
+}
+
+function isSalesOnlyAccount(acc: GlAccount): boolean {
+  return acc.account_group === "REVENUE" && /\bsale(s)?\b/i.test(acc.name);
 }
 
 export function predictLedgerMappings(params: {
@@ -240,15 +282,20 @@ export function predictLedgerMappings(params: {
     }
 
     const typeMatch = v.voucher_type === voucherType;
+    // Never let Purchase/Expense vouchers pollute Sales Revenue predictions (or vice versa)
+    if (voucherType === "SALES" && (v.voucher_type === "PURCHASE" || v.voucher_type === "EXPENSE")) continue;
+    if (voucherType === "PURCHASE" && v.voucher_type === "SALES") continue;
     if (!partyMatch && overlap === 0 && !typeMatch) continue;
 
-    const relevance = (partyMatch ? 4.5 : 0) + overlap * 1.1 + (typeMatch ? 0.5 : 0);
+    const relevance = (partyMatch ? 4.5 : 0) + overlap * 1.1 + (typeMatch ? 1.2 : 0);
     if (relevance < 1.0) continue;
 
     const vLines = linesByVoucher.get(v.id) ?? [];
     for (const line of vLines) {
       const acc = line.account_id ? accountById.get(line.account_id) : undefined;
       if (!acc || isTaxOrCashControlAccount(acc)) continue;
+      if (voucherType === "SALES" && (isPurchaseOnlyAccount(acc) || acc.account_group === "EXPENSE")) continue;
+      if (voucherType === "PURCHASE" && isSalesOnlyAccount(acc)) continue;
       // Skip the party personal control ledger itself when predicting expense/revenue/offset GL
       if (partyNorm && acc.name.toLowerCase().includes(partyNorm) && voucherType !== "JOURNAL") continue;
       const side: "Dr" | "Cr" = Number(line.debit || 0) >= Number(line.credit || 0) ? "Dr" : "Cr";
@@ -262,12 +309,16 @@ export function predictLedgerMappings(params: {
   // 2. Semantic accounting rule scoring (even before historical entries exist!)
   for (const rule of DOMAIN_LEDGER_RULES) {
     if (!rule.keywords.test(combinedQuery)) continue;
+    // For Sales invoices, only allow Revenue/Income accounts from freight/service rules — never suggest Purchase/Expense heads
+    if (voucherType === "SALES" && rule.preferredGroup.every((g) => g === "EXPENSE")) continue;
     const preferredSide =
       rule.sideByVoucher?.[voucherType] ?? (voucherType === "SALES" ? "Cr" : "Dr");
     const matchingAccounts = accounts.filter(
       (a) =>
         rule.accountMatchers.test(`${a.name} ${a.sub_group || ""}`) &&
-        (rule.preferredGroup.includes(a.account_group) || rule.preferredGroup.length === 0)
+        (rule.preferredGroup.includes(a.account_group) || rule.preferredGroup.length === 0) &&
+        !(voucherType === "SALES" && (isPurchaseOnlyAccount(a) || a.account_group === "EXPENSE")) &&
+        !(voucherType === "PURCHASE" && isSalesOnlyAccount(a))
     );
     for (const acc of matchingAccounts) {
       bump(acc.id, preferredSide, 3.2, rule.label, "DOMAIN_RULE");

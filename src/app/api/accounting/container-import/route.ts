@@ -1,21 +1,9 @@
 import { NextResponse } from "next/server";
 import { and, eq } from "drizzle-orm";
 import { db, entities, inventoryItems } from "@/db";
-import {
-  importArchiveBoeDetails,
-  importArchiveItems,
-  importArchiveLogistics,
-  importArchiveTensors,
-  importDocumentArchives,
-} from "@/db/schema";
 import { ensureErpSchemaReady, ensureTenantAccess } from "@/lib/accounting";
-import {
-  buildArchiveSearchableText,
-  embedImportArchiveText,
-  serializeImportArchive,
-  type ImportArchiveDocument,
-} from "@/lib/import-archive";
-import { generateMultiTableTensors } from "@/lib/tf-archive-client";
+import type { ImportArchiveDocument } from "@/lib/import-archive";
+import { saveUnstructuredArchive } from "@/lib/unstructured-store";
 import { runUnifiedItemAnomalyScan } from "@/lib/unified-ml-client";
 import { requireSessionUser } from "@/lib/auth/server";
 import { parseEntityFeatures } from "@/lib/features";
@@ -357,120 +345,77 @@ export async function POST(request: Request) {
             })),
             filesSummary: parsed.filesSummary,
           };
-          const searchTxt = buildArchiveSearchableText(archiveDoc);
-          const vector = await embedImportArchiveText(searchTxt);
-          archiveDoc.vector = vector;
-          archiveVectorInfo = { model: vector.model, dims: vector.dims };
-          const [saved] = await db
-            .insert(importDocumentArchives)
-            .values({
-              tenant_id: tenantId,
-              entity_id: entHit?.entity.id || (requestedEntityId !== "ALL" && requestedEntityId ? requestedEntityId : null),
-              doc_kind: "BATCH_BILL",
-              doc_number: parsed.draft.boeOrShippingBillNo || parsed.draft.invoiceNo || singleFile.name,
-              doc_date: parsed.draft.postingDate || "",
-              boe_no: parsed.draft.boeOrShippingBillNo || "",
-              boe_date: parsed.draft.boeOrShippingBillDate || "",
-              invoice_no: parsed.draft.invoiceNo || "",
-              invoice_date: parsed.invoice?.invoiceDate || parsed.draft.postingDate || "",
-              party_name: parsed.draft.partyName || "",
-              currency_code: parsed.draft.currencyCode || "INR",
-              total_forex: Number(parsed.draft.totalForex || 0).toFixed(4),
-              total_basic_inr: Number(parsed.draft.totalBasicInr || 0).toFixed(2),
-              total_assessable_inr: Number(parsed.draft.totalAssessableInr || 0).toFixed(2),
-              total_gst_taxable_inr: gstTaxableSum.toFixed(2),
-              total_igst_inr: Number(parsed.draft.totalIgstInr || 0).toFixed(2),
-              file_names_json: JSON.stringify([singleFile.name]),
-              searchable_text: searchTxt,
-              embedding_model: vector.model,
-              embedding_dims: vector.dims,
-              embedding_json: JSON.stringify(vector.values),
-              payload_json: serializeImportArchive(archiveDoc),
-              created_by: user.email ?? user.id,
-            })
-            .returning({ id: importDocumentArchives.id });
-          archiveId = saved?.id ?? null;
-          if (archiveId) {
-            const tfBundle = await generateMultiTableTensors(archiveDoc);
-            await Promise.all([
-              db.insert(importArchiveBoeDetails).values({
-                archive_id: archiveId,
-                tenant_id: tenantId,
-                boe_no: parsed.boe?.boeNo || parsed.draft.boeOrShippingBillNo || "",
-                boe_date: parsed.boe?.boeDate || parsed.draft.boeOrShippingBillDate || "",
-                port_code: parsed.boe?.portCode || parsed.draft.portCode || "",
-                challan_no: parsed.boe?.challanNo || "",
-                cbic_rate: Number(parsed.boe?.exchangeRate || parsed.draft.exchangeRate || 0).toFixed(6),
-                supplier_name: parsed.boe?.supplierName || parsed.draft.partyName || "",
-                importer_name: parsed.boe?.importerName || parsed.draft.consigneeName || "",
-                importer_gstin: parsed.boe?.importerGstin || parsed.draft.consigneeGstin || "",
-                total_assessable_inr: Number(parsed.draft.totalAssessableInr || 0).toFixed(2),
-                bcd_inr: Number(parsed.boe?.bcdInr || 0).toFixed(2),
-                sws_inr: Number(parsed.boe?.swsInr || 0).toFixed(2),
-                caidc_inr: Number(parsed.boe?.caidcOrOtherDutyInr || 0).toFixed(2),
-                fine_inr: Number(parsed.boe?.fineInr || 0).toFixed(2),
-                total_igst_inr: Number(parsed.draft.totalIgstInr || 0).toFixed(2),
-                total_gst_taxable_inr: gstTaxableSum.toFixed(2),
-                total_duty_challan_inr: Number(parsed.boe?.totalDutyInr || 0).toFixed(2),
-                igst_slabs_json: JSON.stringify(parsed.draft.igstBreakdownByRate || []),
-              }),
-              db.insert(importArchiveLogistics).values({
-                archive_id: archiveId,
-                tenant_id: tenantId,
-                invoice_no: parsed.draft.invoiceNo || "",
-                invoice_date: parsed.invoice?.invoiceDate || parsed.draft.postingDate || "",
-                supplier_name: parsed.draft.partyName || "",
-                country_of_origin: parsed.invoice?.countryOfOrigin || parsed.draft.countryOfOrigin || "",
-                container_no: parsed.draft.containerNo || "",
-                bl_no: parsed.draft.blNo || "",
-                port_of_discharge: parsed.draft.portOfDischarge || "",
-                final_destination: parsed.draft.finalDestination || "",
-                cartons: Math.round(Number(parsed.draft.cartons || 0)),
-                gross_weight_kg: Number(parsed.draft.grossWeightKg || 0).toFixed(3),
-                from_pincode: parsed.draft.fromPincode || "",
-                to_pincode: parsed.draft.toPincode || "",
-                distance_km: Math.round(Number(parsed.draft.distanceKm || 0)),
-              }),
-              archiveDoc.items.length > 0
-                ? db.insert(importArchiveItems).values(
-                    archiveDoc.items.map((it) => ({
-                      archive_id: archiveId!,
-                      tenant_id: tenantId,
-                      sno: it.sno,
-                      item_name: it.itemName,
-                      raw_boe_description: it.rawBoeDescription || "",
-                      hsn_code: it.hsnCode,
-                      qty: Number(it.qty || 0).toFixed(4),
-                      unit: it.unit,
-                      alt_qty: Number(it.altQty || 0).toFixed(4),
-                      alt_unit: it.altUnit || "",
-                      rate_forex: Number(it.rateForex || 0).toFixed(6),
-                      amount_forex: Number(it.amountForex || 0).toFixed(4),
-                      txn_amount_inr: Number(it.txnAmountInr || 0).toFixed(2),
-                      boe_assessable_inr: Number(it.boeAssessableValueInr || 0).toFixed(2),
-                      bcd_inr: Number(it.bcdAmountInr || 0).toFixed(2),
-                      sws_inr: Number(it.swsAmountInr || 0).toFixed(2),
-                      caidc_inr: Number(it.caidcOrOtherDutyInr || 0).toFixed(2),
-                      gst_taxable_inr: Number(it.gstTaxableValueInr || 0).toFixed(2),
-                      gst_rate: Number(it.gstRate || 0).toFixed(2),
-                      igst_inr: Number(it.igstOrGstAmountInr || 0).toFixed(2),
-                      godown_name: it.godownName || "Main Location",
-                    }))
-                  )
-                : Promise.resolve(),
-              db.insert(importArchiveTensors).values(
-                tfBundle.tensors.map((t) => ({
-                  archive_id: archiveId!,
-                  tenant_id: tenantId,
-                  aspect: t.aspect,
-                  framework: t.framework,
-                  dtype: t.dtype,
-                  shape_json: JSON.stringify(t.shape),
-                  tensor_values_json: JSON.stringify(t.values),
-                }))
-              ),
-            ]);
-          }
+          const savedArc = await saveUnstructuredArchive({
+            tenantId,
+            entityId: entHit?.entity.id || (requestedEntityId !== "ALL" && requestedEntityId ? requestedEntityId : null),
+            docKind: "BATCH_BILL",
+            docNumber: parsed.draft.boeOrShippingBillNo || parsed.draft.invoiceNo || singleFile.name,
+            docDate: parsed.draft.postingDate || "",
+            boeNo: parsed.draft.boeOrShippingBillNo || "",
+            boeDate: parsed.draft.boeOrShippingBillDate || "",
+            invoiceNo: parsed.draft.invoiceNo || "",
+            invoiceDate: parsed.invoice?.invoiceDate || parsed.draft.postingDate || "",
+            partyName: parsed.draft.partyName || "",
+            currencyCode: parsed.draft.currencyCode || "INR",
+            totalForex: Number(parsed.draft.totalForex || 0),
+            totalBasicInr: Number(parsed.draft.totalBasicInr || 0),
+            totalAssessableInr: Number(parsed.draft.totalAssessableInr || 0),
+            totalGstTaxableInr: gstTaxableSum,
+            totalIgstInr: Number(parsed.draft.totalIgstInr || 0),
+            fileNames: [singleFile.name],
+            archiveDoc,
+            extraUnstructured: {
+              storageStandard: "postgresql-jsonb+pgvector",
+              source: "container-import-batch",
+              rawBoeMeta: parsed.boe ?? null,
+              rawInvoiceMeta: parsed.invoice ?? null,
+              rawPackingMeta: parsed.packing ?? null,
+              rawBoeDescriptions: parsed.draft.rawBoeDescriptions || [],
+              itemMappings: mappings,
+              filesSummary: parsed.filesSummary,
+              matchedEntity: entHit ?? null,
+            },
+            boeDetails: {
+              boeNo: parsed.boe?.boeNo || parsed.draft.boeOrShippingBillNo || "",
+              boeDate: parsed.boe?.boeDate || parsed.draft.boeOrShippingBillDate || "",
+              portCode: parsed.boe?.portCode || parsed.draft.portCode || "",
+              challanNo: parsed.boe?.challanNo || "",
+              cbicRate: Number(parsed.boe?.exchangeRate || parsed.draft.exchangeRate || 0),
+              supplierName: parsed.boe?.supplierName || parsed.draft.partyName || "",
+              importerName: parsed.boe?.importerName || parsed.draft.consigneeName || "",
+              importerGstin: parsed.boe?.importerGstin || parsed.draft.consigneeGstin || "",
+              totalAssessableInr: Number(parsed.draft.totalAssessableInr || 0),
+              bcdInr: Number(parsed.boe?.bcdInr || 0),
+              swsInr: Number(parsed.boe?.swsInr || 0),
+              caidcInr: Number(parsed.boe?.caidcOrOtherDutyInr || 0),
+              fineInr: Number(parsed.boe?.fineInr || 0),
+              totalIgstInr: Number(parsed.draft.totalIgstInr || 0),
+              totalGstTaxableInr: gstTaxableSum,
+              totalDutyChallanInr: Number(parsed.boe?.totalDutyInr || 0),
+              igstSlabs: parsed.draft.igstBreakdownByRate || [],
+            },
+            logistics: {
+              invoiceNo: parsed.draft.invoiceNo || "",
+              invoiceDate: parsed.invoice?.invoiceDate || parsed.draft.postingDate || "",
+              supplierName: parsed.draft.partyName || "",
+              countryOfOrigin: parsed.invoice?.countryOfOrigin || parsed.draft.countryOfOrigin || "",
+              containerNo: parsed.draft.containerNo || "",
+              blNo: parsed.draft.blNo || "",
+              portOfDischarge: parsed.draft.portOfDischarge || "",
+              finalDestination: parsed.draft.finalDestination || "",
+              cartons: Math.round(Number(parsed.draft.cartons || 0)),
+              grossWeightKg: Number(parsed.draft.grossWeightKg || 0),
+              fromPincode: parsed.draft.fromPincode || "",
+              toPincode: parsed.draft.toPincode || "",
+              distanceKm: Math.round(Number(parsed.draft.distanceKm || 0)),
+            },
+            createdBy: user.email ?? user.id,
+          });
+          archiveId = savedArc.archiveId;
+          archiveVectorInfo = {
+            model: savedArc.storedWithPgVector ? `${savedArc.vector.model}+pgvector` : savedArc.vector.model,
+            dims: savedArc.vector.dims,
+          };
         } catch {
           // Reference JSON+vector archive failure never blocks bill parsing
         }
@@ -730,133 +675,86 @@ export async function POST(request: Request) {
         })),
         filesSummary,
       };
-      const searchTxt = buildArchiveSearchableText(archiveDoc);
-      const vector = await embedImportArchiveText(searchTxt);
-      archiveDoc.vector = vector;
-      archiveVectorInfo = { model: vector.model, dims: vector.dims };
-      const [saved] = await db
-        .insert(importDocumentArchives)
-        .values({
-          tenant_id: tenantId,
-          entity_id: effectiveEntityId || null,
-          doc_kind: "CONTAINER_BUNDLE",
-          doc_number: draft.boeOrShippingBillNo || draft.invoiceNo || "",
-          doc_date: draft.postingDate || "",
-          boe_no: draft.boeOrShippingBillNo || "",
-          boe_date: boe?.boeDate || draft.boeOrShippingBillDate || "",
-          invoice_no: draft.invoiceNo || "",
-          invoice_date: invoice?.invoiceDate || draft.postingDate || "",
-          party_name: draft.partyName || "",
-          currency_code: draft.currencyCode || "INR",
-          total_forex: Number(draft.totalForex || 0).toFixed(4),
-          total_basic_inr: Number(draft.totalBasicInr || 0).toFixed(2),
-          total_assessable_inr: Number(draft.totalAssessableInr || 0).toFixed(2),
-          total_gst_taxable_inr: gstTaxableTotalInr.toFixed(2),
-          total_igst_inr: Number(draft.totalIgstInr || 0).toFixed(2),
-          file_names_json: JSON.stringify(filesSummary.map((f) => f.fileName)),
-          searchable_text: searchTxt,
-          embedding_model: vector.model,
-          embedding_dims: vector.dims,
-          embedding_json: JSON.stringify(vector.values),
-          payload_json: serializeImportArchive(archiveDoc),
-          created_by: user.email ?? user.id,
-        })
-        .returning({ id: importDocumentArchives.id });
-      archiveId = saved?.id ?? null;
-      if (archiveId) {
-        const [tfBundle, anomalyScan] = await Promise.all([
-          generateMultiTableTensors(archiveDoc),
-          runUnifiedItemAnomalyScan(archiveDoc.items),
-        ]);
-        if (anomalyScan) {
-          unifiedMlMeta = {
-            frameworks: anomalyScan.frameworks as unknown as Record<string, unknown>,
-            anomalies: anomalyScan.anomalies,
-          };
-        }
-        archiveVectorInfo = {
-          model: `${tfBundle.framework} + PyTorch + sklearn (4 tensors)`,
-          dims: tfBundle.tensors.find((t) => t.aspect === "ITEMS_MATRIX")?.shape?.[0] || 1,
-        };
-        await Promise.all([
-          db.insert(importArchiveBoeDetails).values({
-            archive_id: archiveId,
-            tenant_id: tenantId,
-            boe_no: boe?.boeNo || draft.boeOrShippingBillNo || "",
-            boe_date: boe?.boeDate || draft.boeOrShippingBillDate || "",
-            port_code: boe?.portCode || draft.portCode || "",
-            challan_no: boe?.challanNo || "",
-            cbic_rate: Number(boe?.exchangeRate || draft.exchangeRate || 0).toFixed(6),
-            supplier_name: boe?.supplierName || draft.partyName || "",
-            importer_name: boe?.importerName || draft.consigneeName || "",
-            importer_gstin: boe?.importerGstin || draft.consigneeGstin || "",
-            total_assessable_inr: Number(boe?.totalAssessableValueInr || draft.totalAssessableInr || 0).toFixed(2),
-            bcd_inr: Number(boe?.bcdInr || 0).toFixed(2),
-            sws_inr: Number(boe?.swsInr || 0).toFixed(2),
-            caidc_inr: Number(boe?.caidcOrOtherDutyInr || 0).toFixed(2),
-            fine_inr: Number(boe?.fineInr || 0).toFixed(2),
-            total_igst_inr: Number(boe?.igstInr || draft.totalIgstInr || 0).toFixed(2),
-            total_gst_taxable_inr: gstTaxableTotalInr.toFixed(2),
-            total_duty_challan_inr: Number(boe?.totalDutyInr || 0).toFixed(2),
-            igst_slabs_json: JSON.stringify(draft.igstBreakdownByRate || []),
-          }),
-          db.insert(importArchiveLogistics).values({
-            archive_id: archiveId,
-            tenant_id: tenantId,
-            invoice_no: draft.invoiceNo || "",
-            invoice_date: invoice?.invoiceDate || draft.postingDate || "",
-            supplier_name: draft.partyName || "",
-            country_of_origin: invoice?.countryOfOrigin || draft.countryOfOrigin || "",
-            container_no: draft.containerNo || "",
-            bl_no: draft.blNo || "",
-            port_of_discharge: draft.portOfDischarge || "",
-            final_destination: draft.finalDestination || "",
+      const [savedArc, anomalyScan] = await Promise.all([
+        saveUnstructuredArchive({
+          tenantId,
+          entityId: effectiveEntityId || null,
+          docKind: "CONTAINER_BUNDLE",
+          docNumber: draft.boeOrShippingBillNo || draft.invoiceNo || "",
+          docDate: draft.postingDate || "",
+          boeNo: draft.boeOrShippingBillNo || "",
+          boeDate: boe?.boeDate || draft.boeOrShippingBillDate || "",
+          invoiceNo: draft.invoiceNo || "",
+          invoiceDate: invoice?.invoiceDate || draft.postingDate || "",
+          partyName: draft.partyName || "",
+          currencyCode: draft.currencyCode || "INR",
+          totalForex: Number(draft.totalForex || 0),
+          totalBasicInr: Number(draft.totalBasicInr || 0),
+          totalAssessableInr: Number(draft.totalAssessableInr || 0),
+          totalGstTaxableInr: gstTaxableTotalInr,
+          totalIgstInr: Number(draft.totalIgstInr || 0),
+          fileNames: filesSummary.map((f) => f.fileName),
+          archiveDoc,
+          extraUnstructured: {
+            storageStandard: "postgresql-jsonb+pgvector",
+            source: "container-import-bundle",
+            rawBoeMeta: boe ?? null,
+            rawInvoiceMeta: invoice ?? null,
+            rawPackingMeta: packing ?? null,
+            rawBoeDescriptions: draft.rawBoeDescriptions || [],
+            itemMappings,
+            filesSummary,
+            matchedEntity,
+          },
+          boeDetails: {
+            boeNo: boe?.boeNo || draft.boeOrShippingBillNo || "",
+            boeDate: boe?.boeDate || draft.boeOrShippingBillDate || "",
+            portCode: boe?.portCode || draft.portCode || "",
+            challanNo: boe?.challanNo || "",
+            cbicRate: Number(boe?.exchangeRate || draft.exchangeRate || 0),
+            supplierName: boe?.supplierName || draft.partyName || "",
+            importerName: boe?.importerName || draft.consigneeName || "",
+            importerGstin: boe?.importerGstin || draft.consigneeGstin || "",
+            totalAssessableInr: Number(boe?.totalAssessableValueInr || draft.totalAssessableInr || 0),
+            bcdInr: Number(boe?.bcdInr || 0),
+            swsInr: Number(boe?.swsInr || 0),
+            caidcInr: Number(boe?.caidcOrOtherDutyInr || 0),
+            fineInr: Number(boe?.fineInr || 0),
+            totalIgstInr: Number(boe?.igstInr || draft.totalIgstInr || 0),
+            totalGstTaxableInr: gstTaxableTotalInr,
+            totalDutyChallanInr: Number(boe?.totalDutyInr || 0),
+            igstSlabs: draft.igstBreakdownByRate || [],
+          },
+          logistics: {
+            invoiceNo: draft.invoiceNo || "",
+            invoiceDate: invoice?.invoiceDate || draft.postingDate || "",
+            supplierName: draft.partyName || "",
+            countryOfOrigin: invoice?.countryOfOrigin || draft.countryOfOrigin || "",
+            containerNo: draft.containerNo || "",
+            blNo: draft.blNo || "",
+            portOfDischarge: draft.portOfDischarge || "",
+            finalDestination: draft.finalDestination || "",
             cartons: Math.round(Number(packing?.cartons || draft.cartons || 0)),
-            gross_weight_kg: Number(packing?.grossWeightKg || draft.grossWeightKg || 0).toFixed(3),
-            from_pincode: draft.fromPincode || "",
-            to_pincode: draft.toPincode || "",
-            distance_km: Math.round(Number(draft.distanceKm || 0)),
-          }),
-          archiveDoc.items.length > 0
-            ? db.insert(importArchiveItems).values(
-                archiveDoc.items.map((it) => ({
-                  archive_id: archiveId!,
-                  tenant_id: tenantId,
-                  sno: it.sno,
-                  item_name: it.itemName,
-                  raw_boe_description: it.rawBoeDescription || "",
-                  hsn_code: it.hsnCode,
-                  qty: Number(it.qty || 0).toFixed(4),
-                  unit: it.unit,
-                  alt_qty: Number(it.altQty || 0).toFixed(4),
-                  alt_unit: it.altUnit || "",
-                  rate_forex: Number(it.rateForex || 0).toFixed(6),
-                  amount_forex: Number(it.amountForex || 0).toFixed(4),
-                  txn_amount_inr: Number(it.txnAmountInr || 0).toFixed(2),
-                  boe_assessable_inr: Number(it.boeAssessableValueInr || 0).toFixed(2),
-                  bcd_inr: Number(it.bcdAmountInr || 0).toFixed(2),
-                  sws_inr: Number(it.swsAmountInr || 0).toFixed(2),
-                  caidc_inr: Number(it.caidcOrOtherDutyInr || 0).toFixed(2),
-                  gst_taxable_inr: Number(it.gstTaxableValueInr || 0).toFixed(2),
-                  gst_rate: Number(it.gstRate || 0).toFixed(2),
-                  igst_inr: Number(it.igstOrGstAmountInr || 0).toFixed(2),
-                  godown_name: it.godownName || "Main Location",
-                }))
-              )
-            : Promise.resolve(),
-          db.insert(importArchiveTensors).values(
-            tfBundle.tensors.map((t) => ({
-              archive_id: archiveId!,
-              tenant_id: tenantId,
-              aspect: t.aspect,
-              framework: t.framework,
-              dtype: t.dtype,
-              shape_json: JSON.stringify(t.shape),
-              tensor_values_json: JSON.stringify(t.values),
-            }))
-          ),
-        ]);
+            grossWeightKg: Number(packing?.grossWeightKg || draft.grossWeightKg || 0),
+            fromPincode: draft.fromPincode || "",
+            toPincode: draft.toPincode || "",
+            distanceKm: Math.round(Number(draft.distanceKm || 0)),
+          },
+          createdBy: user.email ?? user.id,
+        }),
+        runUnifiedItemAnomalyScan(archiveDoc.items),
+      ]);
+      archiveId = savedArc.archiveId;
+      if (anomalyScan) {
+        unifiedMlMeta = {
+          frameworks: anomalyScan.frameworks as unknown as Record<string, unknown>,
+          anomalies: anomalyScan.anomalies,
+        };
       }
+      archiveVectorInfo = {
+        model: `${savedArc.tfBundle.framework}${savedArc.storedWithPgVector ? " + pgvector" : ""} + PyTorch + sklearn (4 tensors)`,
+        dims: savedArc.tfBundle.tensors.find((t) => t.aspect === "ITEMS_MATRIX")?.shape?.[0] || 1,
+      };
     } catch {
       // Never block import parsing if reference JSON+vector archive fails
     }

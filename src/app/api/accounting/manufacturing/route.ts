@@ -13,6 +13,7 @@ import {
 import { ensureFeatureLedgers, ensureTenantAccess } from "@/lib/accounting";
 import { requireSessionUser } from "@/lib/auth/server";
 import { parseEntityFeatures } from "@/lib/features";
+import { recordDocumentFeedbackSample } from "@/lib/document-learning-ml";
 
 const createBomSchema = z.object({
   action: z.literal("create_bom"),
@@ -123,6 +124,19 @@ export async function POST(request: Request) {
       })
       .returning();
 
+    void recordDocumentFeedbackSample({
+      docType: "BOM",
+      layoutKey: `bom_${d.bomCode.toUpperCase()}`,
+      predicted: { voucherType: "BOM" },
+      confirmed: {
+        invoiceNo: d.bomCode.toUpperCase(),
+        partyName: d.finishedProductName,
+        invoiceDate: new Date().toISOString().slice(0, 10),
+        voucherType: "BOM",
+        items: d.components.map((c) => ({ itemName: c.itemName })),
+      },
+    }).catch(() => undefined);
+
     return NextResponse.json({ bom }, { status: 201 });
   }
 
@@ -230,6 +244,19 @@ export async function POST(request: Request) {
         voucher_id: voucher.id,
       })
       .returning();
+
+    void recordDocumentFeedbackSample({
+      docType: "MANUFACTURING_JOURNAL",
+      layoutKey: `mfg_${d.orderMode}_${d.processStage}`,
+      predicted: { voucherType: "MANUFACTURING" },
+      confirmed: {
+        invoiceNo: orderNo,
+        partyName: d.jobWorkerName || d.processStage || "Manufacturing",
+        invoiceDate: new Date().toISOString().slice(0, 10),
+        grandTotal: d.rawMaterialCost + d.conversionCost,
+        voucherType: "MANUFACTURING",
+      },
+    }).catch(() => undefined);
 
     return NextResponse.json({ order, voucher }, { status: 201 });
   }

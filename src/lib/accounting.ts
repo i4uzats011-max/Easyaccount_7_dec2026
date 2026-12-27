@@ -217,7 +217,14 @@ export async function ensureErpSchemaReady() {
         EXISTS (
           SELECT 1 FROM information_schema.tables
           WHERE table_schema='public' AND table_name='xml_import_jobs'
-        ) AS has_xml_jobs_tbl
+        ) AS has_xml_jobs_tbl,
+        EXISTS (
+          SELECT 1 FROM pg_indexes WHERE schemaname='public' AND indexname='idx_vouchers_public_share_id'
+        ) AS has_invoice_qr_idx,
+        EXISTS (
+          SELECT 1 FROM information_schema.columns
+          WHERE table_schema='public' AND table_name='vouchers' AND column_name='eway_date'
+        ) AS has_invoice_qr_cols
     `);
     if (
       pre.rows?.[0]?.has_pan_idx &&
@@ -230,7 +237,9 @@ export async function ensureErpSchemaReady() {
       pre.rows?.[0]?.has_budgets_tbl &&
       pre.rows?.[0]?.has_cc_classes_tbl &&
       pre.rows?.[0]?.has_tally_orig_name &&
-      pre.rows?.[0]?.has_xml_jobs_tbl
+      pre.rows?.[0]?.has_xml_jobs_tbl &&
+      pre.rows?.[0]?.has_invoice_qr_idx &&
+      pre.rows?.[0]?.has_invoice_qr_cols
     ) {
       erpSchemaEnsured = true;
       return;
@@ -566,6 +575,11 @@ export async function ensureErpSchemaReady() {
       ALTER TABLE vouchers ADD COLUMN IF NOT EXISTS gst_filing_status text NOT NULL DEFAULT 'NOT_FILED';
       ALTER TABLE vouchers ADD COLUMN IF NOT EXISTS eway_part_b_updated boolean NOT NULL DEFAULT false;
       ALTER TABLE vouchers ADD COLUMN IF NOT EXISTS eway_valid_until text NOT NULL DEFAULT '';
+      ALTER TABLE vouchers ADD COLUMN IF NOT EXISTS eway_date text NOT NULL DEFAULT '';
+      ALTER TABLE vouchers ADD COLUMN IF NOT EXISTS eway_qr_payload text NOT NULL DEFAULT '';
+      ALTER TABLE vouchers ADD COLUMN IF NOT EXISTS irn_signed_qr text NOT NULL DEFAULT '';
+      ALTER TABLE vouchers ADD COLUMN IF NOT EXISTS public_share_id text NOT NULL DEFAULT '';
+      CREATE UNIQUE INDEX IF NOT EXISTS idx_vouchers_public_share_id ON vouchers (public_share_id) WHERE public_share_id <> '';
       ALTER TABLE vouchers ADD COLUMN IF NOT EXISTS audit_status text NOT NULL DEFAULT 'NOT_VERIFIED';
       ALTER TABLE vouchers ADD COLUMN IF NOT EXISTS audit_note text NOT NULL DEFAULT '';
       ALTER TABLE vouchers ADD COLUMN IF NOT EXISTS is_manually_sampled boolean NOT NULL DEFAULT false;
@@ -784,7 +798,170 @@ export async function ensureErpSchemaReady() {
       CREATE INDEX IF NOT EXISTS idx_vouchers_tenant_party_gstin ON vouchers(tenant_id, party_gstin) WHERE party_gstin <> '';
       CREATE INDEX IF NOT EXISTS idx_vouchers_tenant_entity_date ON vouchers(tenant_id, entity_id, posting_date);
       CREATE INDEX IF NOT EXISTS idx_entities_tenant_parent ON entities(tenant_id, parent_entity_id);
+
+      -- Safe text -> jsonb parser for non-accounting unstructured/ML/archive tables ONLY (core accounting SQL tables untouched)
+      CREATE OR REPLACE FUNCTION safe_parse_jsonb(raw text, fallback jsonb)
+      RETURNS jsonb LANGUAGE plpgsql IMMUTABLE AS $$
+      BEGIN
+        IF raw IS NULL OR btrim(raw) = '' THEN
+          RETURN fallback;
+        END IF;
+        RETURN raw::jsonb;
+      EXCEPTION WHEN OTHERS THEN
+        RETURN fallback;
+      END;
+      $$;
+
+      -- Native PostgreSQL jsonb columns on non-accounting / unstructured document / ML / portal / import-job tables
+      ALTER TABLE import_document_archives ADD COLUMN IF NOT EXISTS file_names_jsonb jsonb NOT NULL DEFAULT '[]'::jsonb;
+      ALTER TABLE import_document_archives ADD COLUMN IF NOT EXISTS payload_jsonb jsonb NOT NULL DEFAULT '{}'::jsonb;
+      ALTER TABLE import_document_archives ADD COLUMN IF NOT EXISTS extra_unstructured_jsonb jsonb NOT NULL DEFAULT '{}'::jsonb;
+      ALTER TABLE import_archive_boe_details ADD COLUMN IF NOT EXISTS igst_slabs_jsonb jsonb NOT NULL DEFAULT '[]'::jsonb;
+      ALTER TABLE import_archive_tensors ADD COLUMN IF NOT EXISTS shape_jsonb jsonb NOT NULL DEFAULT '[]'::jsonb;
+      ALTER TABLE import_archive_tensors ADD COLUMN IF NOT EXISTS tensor_values_jsonb jsonb NOT NULL DEFAULT '[]'::jsonb;
+      ALTER TABLE gst_portal_records ADD COLUMN IF NOT EXISTS raw_jsonb jsonb NOT NULL DEFAULT '{}'::jsonb;
+      ALTER TABLE ml_model_registry ADD COLUMN IF NOT EXISTS parameters_jsonb jsonb NOT NULL DEFAULT '{}'::jsonb;
+      ALTER TABLE xml_import_jobs ADD COLUMN IF NOT EXISTS summary_jsonb jsonb NOT NULL DEFAULT '{}'::jsonb;
+
+      -- GIN indexes for fast ML & unstructured JSONB queries
+      CREATE INDEX IF NOT EXISTS idx_import_doc_archives_payload_gin
+        ON import_document_archives USING gin (payload_jsonb jsonb_path_ops);
+      CREATE INDEX IF NOT EXISTS idx_import_doc_archives_extra_gin
+        ON import_document_archives USING gin (extra_unstructured_jsonb jsonb_path_ops);
+      CREATE INDEX IF NOT EXISTS idx_import_doc_archives_files_gin
+        ON import_document_archives USING gin (file_names_jsonb);
+      CREATE INDEX IF NOT EXISTS idx_import_boe_slabs_gin
+        ON import_archive_boe_details USING gin (igst_slabs_jsonb);
+      CREATE INDEX IF NOT EXISTS idx_import_tensors_vals_gin
+        ON import_archive_tensors USING gin (tensor_values_jsonb);
+      CREATE INDEX IF NOT EXISTS idx_gst_portal_raw_gin
+        ON gst_portal_records USING gin (raw_jsonb jsonb_path_ops);
+      CREATE INDEX IF NOT EXISTS idx_ml_model_params_gin
+        ON ml_model_registry USING gin (parameters_jsonb jsonb_path_ops);
+      CREATE INDEX IF NOT EXISTS idx_xml_import_summary_gin
+        ON xml_import_jobs USING gin (summary_jsonb jsonb_path_ops);
+
+      -- Auto-sync triggers so legacy text JSON writes (e.g. raw SQL / Python / cron scripts) always populate jsonb
+      CREATE OR REPLACE FUNCTION trg_sync_import_doc_archives_jsonb()
+      RETURNS trigger LANGUAGE plpgsql AS $$
+      BEGIN
+        IF (TG_OP = 'INSERT' AND (NEW.payload_jsonb = '{}'::jsonb AND NEW.payload_json NOT IN ('', '{}')))
+           OR (TG_OP = 'UPDATE' AND NEW.payload_json IS DISTINCT FROM OLD.payload_json AND NEW.payload_jsonb IS NOT DISTINCT FROM OLD.payload_jsonb) THEN
+          NEW.payload_jsonb := safe_parse_jsonb(NEW.payload_json, '{}'::jsonb);
+        END IF;
+        IF (TG_OP = 'INSERT' AND (NEW.file_names_jsonb = '[]'::jsonb AND NEW.file_names_json NOT IN ('', '[]')))
+           OR (TG_OP = 'UPDATE' AND NEW.file_names_json IS DISTINCT FROM OLD.file_names_json AND NEW.file_names_jsonb IS NOT DISTINCT FROM OLD.file_names_jsonb) THEN
+          NEW.file_names_jsonb := safe_parse_jsonb(NEW.file_names_json, '[]'::jsonb);
+        END IF;
+        RETURN NEW;
+      END;
+      $$;
+      DROP TRIGGER IF EXISTS sync_import_doc_archives_jsonb ON import_document_archives;
+      CREATE TRIGGER sync_import_doc_archives_jsonb
+        BEFORE INSERT OR UPDATE ON import_document_archives
+        FOR EACH ROW EXECUTE FUNCTION trg_sync_import_doc_archives_jsonb();
+
+      CREATE OR REPLACE FUNCTION trg_sync_boe_slabs_jsonb()
+      RETURNS trigger LANGUAGE plpgsql AS $$
+      BEGIN
+        IF (TG_OP = 'INSERT' AND (NEW.igst_slabs_jsonb = '[]'::jsonb AND NEW.igst_slabs_json NOT IN ('', '[]')))
+           OR (TG_OP = 'UPDATE' AND NEW.igst_slabs_json IS DISTINCT FROM OLD.igst_slabs_json AND NEW.igst_slabs_jsonb IS NOT DISTINCT FROM OLD.igst_slabs_jsonb) THEN
+          NEW.igst_slabs_jsonb := safe_parse_jsonb(NEW.igst_slabs_json, '[]'::jsonb);
+        END IF;
+        RETURN NEW;
+      END;
+      $$;
+      DROP TRIGGER IF EXISTS sync_boe_slabs_jsonb ON import_archive_boe_details;
+      CREATE TRIGGER sync_boe_slabs_jsonb
+        BEFORE INSERT OR UPDATE ON import_archive_boe_details
+        FOR EACH ROW EXECUTE FUNCTION trg_sync_boe_slabs_jsonb();
+
+      CREATE OR REPLACE FUNCTION trg_sync_archive_tensors_jsonb()
+      RETURNS trigger LANGUAGE plpgsql AS $$
+      BEGIN
+        IF (TG_OP = 'INSERT' AND (NEW.shape_jsonb = '[]'::jsonb AND NEW.shape_json NOT IN ('', '[]')))
+           OR (TG_OP = 'UPDATE' AND NEW.shape_json IS DISTINCT FROM OLD.shape_json AND NEW.shape_jsonb IS NOT DISTINCT FROM OLD.shape_jsonb) THEN
+          NEW.shape_jsonb := safe_parse_jsonb(NEW.shape_json, '[]'::jsonb);
+        END IF;
+        IF (TG_OP = 'INSERT' AND (NEW.tensor_values_jsonb = '[]'::jsonb AND NEW.tensor_values_json NOT IN ('', '[]')))
+           OR (TG_OP = 'UPDATE' AND NEW.tensor_values_json IS DISTINCT FROM OLD.tensor_values_json AND NEW.tensor_values_jsonb IS NOT DISTINCT FROM OLD.tensor_values_jsonb) THEN
+          NEW.tensor_values_jsonb := safe_parse_jsonb(NEW.tensor_values_json, '[]'::jsonb);
+        END IF;
+        RETURN NEW;
+      END;
+      $$;
+      DROP TRIGGER IF EXISTS sync_archive_tensors_jsonb ON import_archive_tensors;
+      CREATE TRIGGER sync_archive_tensors_jsonb
+        BEFORE INSERT OR UPDATE ON import_archive_tensors
+        FOR EACH ROW EXECUTE FUNCTION trg_sync_archive_tensors_jsonb();
+
+      CREATE OR REPLACE FUNCTION trg_sync_gst_portal_raw_jsonb()
+      RETURNS trigger LANGUAGE plpgsql AS $$
+      BEGIN
+        IF (TG_OP = 'INSERT' AND (NEW.raw_jsonb = '{}'::jsonb AND NEW.raw_json NOT IN ('', '{}')))
+           OR (TG_OP = 'UPDATE' AND NEW.raw_json IS DISTINCT FROM OLD.raw_json AND NEW.raw_jsonb IS NOT DISTINCT FROM OLD.raw_jsonb) THEN
+          NEW.raw_jsonb := safe_parse_jsonb(NEW.raw_json, '{}'::jsonb);
+        END IF;
+        RETURN NEW;
+      END;
+      $$;
+      DROP TRIGGER IF EXISTS sync_gst_portal_raw_jsonb ON gst_portal_records;
+      CREATE TRIGGER sync_gst_portal_raw_jsonb
+        BEFORE INSERT OR UPDATE ON gst_portal_records
+        FOR EACH ROW EXECUTE FUNCTION trg_sync_gst_portal_raw_jsonb();
+
+      CREATE OR REPLACE FUNCTION trg_sync_ml_registry_params_jsonb()
+      RETURNS trigger LANGUAGE plpgsql AS $$
+      BEGIN
+        IF (TG_OP = 'INSERT' AND (NEW.parameters_jsonb = '{}'::jsonb AND NEW.parameters_json NOT IN ('', '{}')))
+           OR (TG_OP = 'UPDATE' AND NEW.parameters_json IS DISTINCT FROM OLD.parameters_json AND NEW.parameters_jsonb IS NOT DISTINCT FROM OLD.parameters_jsonb) THEN
+          NEW.parameters_jsonb := safe_parse_jsonb(NEW.parameters_json, '{}'::jsonb);
+        END IF;
+        RETURN NEW;
+      END;
+      $$;
+      DROP TRIGGER IF EXISTS sync_ml_registry_params_jsonb ON ml_model_registry;
+      CREATE TRIGGER sync_ml_registry_params_jsonb
+        BEFORE INSERT OR UPDATE ON ml_model_registry
+        FOR EACH ROW EXECUTE FUNCTION trg_sync_ml_registry_params_jsonb();
+
+      CREATE OR REPLACE FUNCTION trg_sync_xml_jobs_summary_jsonb()
+      RETURNS trigger LANGUAGE plpgsql AS $$
+      BEGIN
+        IF (TG_OP = 'INSERT' AND (NEW.summary_jsonb = '{}'::jsonb AND NEW.summary_json NOT IN ('', '{}')))
+           OR (TG_OP = 'UPDATE' AND NEW.summary_json IS DISTINCT FROM OLD.summary_json AND NEW.summary_jsonb IS NOT DISTINCT FROM OLD.summary_jsonb) THEN
+          NEW.summary_jsonb := safe_parse_jsonb(NEW.summary_json, '{}'::jsonb);
+        END IF;
+        RETURN NEW;
+      END;
+      $$;
+      DROP TRIGGER IF EXISTS sync_xml_jobs_summary_jsonb ON xml_import_jobs;
+      CREATE TRIGGER sync_xml_jobs_summary_jsonb
+        BEFORE INSERT OR UPDATE ON xml_import_jobs
+        FOR EACH ROW EXECUTE FUNCTION trg_sync_xml_jobs_summary_jsonb();
     `);
+
+    // Best-effort pgvector extension + HNSW cosine vector indexes (gracefully skipped if OS package isn't installed on a host)
+    try {
+      await pool.query(`
+        CREATE EXTENSION IF NOT EXISTS vector;
+        ALTER TABLE import_document_archives ADD COLUMN IF NOT EXISTS embedding_vector vector;
+        ALTER TABLE import_document_archives ADD COLUMN IF NOT EXISTS embedding_vec_256 vector(256);
+        ALTER TABLE import_document_archives ADD COLUMN IF NOT EXISTS embedding_vec_768 vector(768);
+        ALTER TABLE import_archive_tensors ADD COLUMN IF NOT EXISTS embedding_vec_128 vector(128);
+        CREATE INDEX IF NOT EXISTS idx_import_doc_archives_vec256_hnsw
+          ON import_document_archives USING hnsw (embedding_vec_256 vector_cosine_ops);
+        CREATE INDEX IF NOT EXISTS idx_import_doc_archives_vec768_hnsw
+          ON import_document_archives USING hnsw (embedding_vec_768 vector_cosine_ops)
+          WHERE embedding_vec_768 IS NOT NULL;
+        CREATE INDEX IF NOT EXISTS idx_import_tensors_vec128_hnsw
+          ON import_archive_tensors USING hnsw (embedding_vec_128 vector_cosine_ops)
+          WHERE embedding_vec_128 IS NOT NULL;
+      `);
+    } catch (vecErr) {
+      console.warn("[ensureErpSchemaReady pgvector optional skip]", vecErr instanceof Error ? vecErr.message : vecErr);
+    }
+
     erpSchemaEnsured = true;
   } catch (err) {
     console.error("[ensureErpSchemaReady warning]", err);

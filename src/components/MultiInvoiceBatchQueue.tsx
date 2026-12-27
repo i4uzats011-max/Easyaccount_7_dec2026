@@ -282,6 +282,24 @@ export function MultiInvoiceBatchQueue({
                         }`}>
                           Conf {inv.confidencePct}%
                         </span>
+                        {inv.entityMatch && (
+                          <span
+                            className={`inline-block rounded px-1.5 py-0.5 text-[9px] font-bold ${
+                              inv.entityMatch.ownershipMismatch
+                                ? "bg-rose-100 text-rose-900 border border-rose-300"
+                                : "bg-sky-100 text-sky-900 border border-sky-300"
+                            }`}
+                          >
+                            {inv.entityMatch.ownershipMismatch
+                              ? `Switch -> ${inv.entityMatch.matchedEntityName} (${inv.entityMatch.recommendedVoucherType})`
+                              : `Header -> ${inv.entityMatch.matchedEntityName} (${inv.entityMatch.role === "ISSUER_SELLER" ? "SALES" : "PURCHASE"})`}
+                          </span>
+                        )}
+                        {inv.archiveId && (
+                          <span className="inline-block rounded bg-indigo-100 text-indigo-900 px-1.5 py-0.5 text-[9px] font-mono font-semibold">
+                            JSONB+Vec
+                          </span>
+                        )}
                         {inv.gstComplianceFlags.slice(0, 2).map((fl) => (
                           <div key={fl} className="flex items-start gap-1 text-[9px] text-amber-900 leading-tight">
                             <AlertTriangle className="h-2.5 w-2.5 shrink-0 mt-0.5 text-amber-700" />

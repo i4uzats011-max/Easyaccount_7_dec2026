@@ -3,6 +3,7 @@ import { eq } from "drizzle-orm";
 import { db, entities, gstinDirectoryCache, partyProfiles } from "@/db";
 import { requireSessionUser } from "@/lib/auth/server";
 import { lookupGstin, validateGstinOrPanZeroToken } from "@/lib/gst";
+import { verifyGstinCacheFirst } from "@/lib/gstin-cache-verifier";
 
 export async function GET(request: Request) {
   await connection();
@@ -96,7 +97,26 @@ export async function GET(request: Request) {
     );
   }
 
-  // Explicit API Key mode (uses GSTIN_API_KEY and caches result into gstin_directory_cache)
+  // Cache-first check so repeat GSTIN lookups NEVER waste paid API calls!
+  const forceRefresh = url.searchParams.get("forceRefresh") === "1";
+  if (!forceRefresh && gstin.length === 15) {
+    const cached = await verifyGstinCacheFirst({ gstin, allowPaidApi: false });
+    if (
+      cached.ok &&
+      (cached.source === "GSTIN_CACHE_DB" ||
+        cached.source === "PARTY_PROFILE_DB" ||
+        cached.source === "ENTITY_DB")
+    ) {
+      return NextResponse.json({
+        ...offline,
+        ...cached,
+        ok: true,
+        source: cached.source === "ENTITY_DB" ? "DB_ENTITY_CACHE" : "DB_CACHE",
+      });
+    }
+  }
+
+  // Explicit API Key mode (uses GSTIN_API_KEY only on a DB cache miss and saves permanently into gstin_directory_cache)
   const result = await lookupGstin(gstin);
   if (result.ok) {
     try {

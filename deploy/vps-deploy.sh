@@ -14,6 +14,16 @@ echo "=== 2. Installing dependencies & building Next.js production app ==="
 npm install --legacy-peer-deps
 npm run build
 
+echo "=== 2b. Upgrading local VPS PostgreSQL non-accounting tables to jsonb + pgvector ==="
+if [ -f "${APP_DIR}/deploy/migrate-jsonb-vector.mjs" ]; then
+  if command -v apt-get >/dev/null 2>&1 && ! dpkg -s postgresql-18-pgvector >/dev/null 2>&1; then
+    echo "Installing postgresql-18-pgvector for local VPS pgvector HNSW search..."
+    DEBIAN_FRONTEND=noninteractive apt-get update -qq >/dev/null 2>&1 || true
+    DEBIAN_FRONTEND=noninteractive apt-get install -y -qq postgresql-18-pgvector >/dev/null 2>&1 || true
+  fi
+  node "${APP_DIR}/deploy/migrate-jsonb-vector.mjs" || echo "WARN: migrate-jsonb-vector.mjs skipped (check DATABASE_URL / pgvector)"
+fi
+
 echo "=== 3. Starting / Reloading isolated PM2 process (myaccount-v2 on 127.0.0.1:3001) ==="
 pm2 delete myaccount-v2 >/dev/null 2>&1 || true
 pm2 start "${APP_DIR}/deploy/ecosystem.config.cjs" --update-env

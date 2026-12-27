@@ -21,15 +21,95 @@ export const DEFAULT_PRIMARY_CURRENCY: CurrencySpec = {
   name: "Indian Rupee",
 };
 
+export type InvoiceBackgroundTheme =
+  | "clean_white"
+  | "tinted_frame"
+  | "ornate_corner_frame"
+  | "subtle_watermark"
+  | "ruled_ledger"
+  | "custom_image";
+
+export type InvoiceBorderStyle =
+  | "none"
+  | "thin_solid"
+  | "double_frame"
+  | "ornate_gold"
+  | "corner_brackets"
+  | "classic_grid";
+
+export type InvoiceQrPlacement = "footer_grid" | "compact_strip" | "header_and_footer";
+
+export type QrSlotPosition =
+  | "TOP_LEFT"
+  | "TOP_RIGHT"
+  | "FOOTER_LEFT"
+  | "FOOTER_CENTER"
+  | "FOOTER_RIGHT";
+
+export type EwayBillPrintFormat = "nic_portal" | "nic_detailed";
+
 export interface InvoiceFormatConfig {
   defaultTemplateId?: string;
   showHsnSummary?: boolean;
   showBankDetails?: boolean;
   showSignature?: boolean;
+  showLogo?: boolean;
+  showBalanceLines?: boolean;
+  showReverseChargeLine?: boolean;
   headerSubTitle?: string;
+  copyBadge?: string;
   footerDeclaration?: string;
   logoDataUrl?: string;
   logoPosition?: "LEFT" | "CENTER" | "RIGHT";
+  logoSizePx?: number;
+  // Color coding, Background & Border customization
+  accentHex?: string;
+  darkHex?: string;
+  softBgHex?: string;
+  pageBgHex?: string;
+  borderColorHex?: string;
+  backgroundTheme?: InvoiceBackgroundTheme;
+  backgroundImageDataUrl?: string;
+  backgroundImageOpacity?: number;
+  watermarkText?: string;
+  watermarkOpacity?: number;
+  watermarkUseLogo?: boolean;
+  borderStyle?: InvoiceBorderStyle;
+  // Company details & Bank info shown on invoice + embedded in Universal QR
+  companyTagline?: string;
+  companyPhone?: string;
+  companyEmail?: string;
+  companyWebsite?: string;
+  companyUdyamNo?: string;
+  companyPan?: string;
+  bankHolderName?: string;
+  bankName?: string;
+  bankAccountNo?: string;
+  bankIfsc?: string;
+  bankBranch?: string;
+  // 4-QR Code Suite (individual On/Off + custom position + size)
+  showQrEinvoice?: boolean;
+  showQrEway?: boolean;
+  showQrPayment?: boolean;
+  showQrCompanyInfo?: boolean;
+  qrPlacement?: InvoiceQrPlacement;
+  qrPosEinvoice?: QrSlotPosition;
+  qrPosEway?: QrSlotPosition;
+  qrPosPayment?: QrSlotPosition;
+  qrPosCompanyInfo?: QrSlotPosition;
+  qrSizeMm?: number;
+  upiId?: string;
+  upiPayeeName?: string;
+  upiLockInvoiceAmount?: boolean;
+  upiNotePrefix?: string;
+  companyQrIncludeContact?: boolean;
+  companyQrIncludeBank?: boolean;
+  companyQrIncludeUpi?: boolean;
+  companyQrIncludeItems?: boolean;
+  companyQrMode?: "smart_public_url" | "erp_json";
+  publicShareBaseUrl?: string;
+  // E-Way Bill print format compatibility
+  defaultEwayFormat?: EwayBillPrintFormat;
 }
 
 export interface StatutoryPayrollConfig {
@@ -68,13 +148,26 @@ export interface MasterProfileHistoryEntry {
   snapshot: Record<string, string | boolean>;
 }
 
+export type InvoiceLayoutArchetype =
+  | "banner"
+  | "mybillbook_ornate"
+  | "tally_boxed"
+  | "billbook_grid"
+  | "sidebar_accent"
+  | "minimal_clean"
+  | "export_customs"
+  | "thermal_pos";
+
 export interface CustomInvoiceTemplateConfig {
   id: string;
   name: string;
   industry: string;
-  layoutStyle: "banner" | "tally_boxed" | "sidebar_accent" | "minimal_clean" | "export_customs" | "thermal_pos";
+  layoutStyle: InvoiceLayoutArchetype;
   accentHex: string;
   darkHex: string;
+  softBgHex?: string;
+  borderStyle?: InvoiceBorderStyle;
+  backgroundTheme?: InvoiceBackgroundTheme;
   headerSubTitle?: string;
   footerDeclaration?: string;
   showHsnSummary?: boolean;
