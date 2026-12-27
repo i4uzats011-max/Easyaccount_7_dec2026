@@ -29,9 +29,13 @@ const execFileAsync = promisify(execFile);
 export function extractPdfStreamsFallback(buf: Buffer): string {
   const b = buf.toString("latin1");
   const out: string[] = [];
+  let totalDecoded = 0;
   for (const m of b.matchAll(/stream\r?\n([\s\S]*?)\r?\nendstream/g)) {
+    if (totalDecoded >= 64 * 1024 * 1024) break;
     try {
-      const u = zlib.inflateSync(Buffer.from(m[1], "latin1")).toString("latin1");
+      const uBuf = zlib.inflateSync(Buffer.from(m[1], "latin1"), { maxOutputLength: 32 * 1024 * 1024 });
+      totalDecoded += uBuf.length;
+      const u = uBuf.toString("latin1");
       for (const s of u.matchAll(/\[([^\]]+)\]\s*TJ|\(([^()]*)\)\s*Tj/g)) {
         const raw = s[1] || s[2] || "";
         const pieces = [...raw.matchAll(/\(([^()]*)\)/g)].map((x) => x[1]).join("");

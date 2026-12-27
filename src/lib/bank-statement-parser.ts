@@ -507,6 +507,9 @@ function splitDelimitedLine(line: string, preferredDelim?: string): string[] {
 }
 
 function extractXlsxGridFallback(buffer: Buffer): string[][] {
+  const MAX_ENTRY_BYTES = 64 * 1024 * 1024;
+  const MAX_TOTAL_BYTES = 128 * 1024 * 1024;
+  let totalUncompressed = 0;
   const entries = new Map<string, Buffer>();
   let pos = 0;
   while (pos + 30 < buffer.length) {
@@ -516,14 +519,20 @@ function extractXlsxGridFallback(buffer: Buffer): string[][] {
     const nameLen = buffer.readUInt16LE(pos + 26);
     const extraLen = buffer.readUInt16LE(pos + 28);
     const nameStart = pos + 30;
+    if (nameStart + nameLen > buffer.length) break;
     const dataStart = nameStart + nameLen + extraLen;
     const name = buffer.toString("utf8", nameStart, nameStart + nameLen);
-    if (compSize > 0 && dataStart + compSize <= buffer.length) {
+    if (compSize > 0 && dataStart + compSize <= buffer.length && totalUncompressed < MAX_TOTAL_BYTES) {
       const slice = buffer.subarray(dataStart, dataStart + compSize);
       try {
-        entries.set(name, method === 8 ? inflateRawSync(slice) : slice);
+        const remaining = Math.min(MAX_ENTRY_BYTES, MAX_TOTAL_BYTES - totalUncompressed);
+        const inflated = method === 8 ? inflateRawSync(slice, { maxOutputLength: remaining }) : slice;
+        if (inflated.length <= remaining) {
+          totalUncompressed += inflated.length;
+          entries.set(name, inflated);
+        }
       } catch {
-        // skip
+        // skip unreadable or zip-bomb oversized entry
       }
       pos = dataStart + compSize;
     } else {
@@ -585,7 +594,7 @@ function extractPdfTextLines(buffer: Buffer): string[] {
     let decoded = bodyLatin;
     if (/\/FlateDecode/.test(dict)) {
       try {
-        decoded = inflateSync(Buffer.from(bodyLatin, "latin1")).toString("latin1");
+        decoded = inflateSync(Buffer.from(bodyLatin, "latin1"), { maxOutputLength: 32 * 1024 * 1024 }).toString("latin1");
       } catch {
         continue;
       }

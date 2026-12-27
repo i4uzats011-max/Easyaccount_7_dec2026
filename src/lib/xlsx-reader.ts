@@ -50,6 +50,10 @@ function readZipEntries(buffer: Buffer): Map<string, Buffer> {
   const cdOffset = buffer.readUInt32LE(eocdOffset + 16);
   let ptr = cdOffset;
 
+  const MAX_ENTRY_BYTES = 64 * 1024 * 1024;
+  const MAX_TOTAL_BYTES = 128 * 1024 * 1024;
+  let totalUncompressed = 0;
+
   for (let e = 0; e < cdEntries && ptr + 46 <= buffer.length; e++) {
     if (buffer.readUInt32LE(ptr) !== 0x02014b50) break;
     const method = buffer.readUInt16LE(ptr + 10);
@@ -58,13 +62,15 @@ function readZipEntries(buffer: Buffer): Map<string, Buffer> {
     const extraLen = buffer.readUInt16LE(ptr + 30);
     const commentLen = buffer.readUInt16LE(ptr + 32);
     const localHeaderOffset = buffer.readUInt32LE(ptr + 42);
+    if (ptr + 46 + nameLen > buffer.length) break;
     const fileName = buffer.toString("utf8", ptr + 46, ptr + 46 + nameLen);
     ptr += 46 + nameLen + extraLen + commentLen;
 
     if (
       fileName.endsWith("/") ||
       localHeaderOffset + 30 > buffer.length ||
-      buffer.readUInt32LE(localHeaderOffset) !== 0x04034b50
+      buffer.readUInt32LE(localHeaderOffset) !== 0x04034b50 ||
+      totalUncompressed >= MAX_TOTAL_BYTES
     ) {
       continue;
     }
@@ -76,13 +82,19 @@ function readZipEntries(buffer: Buffer): Map<string, Buffer> {
 
     const slice = buffer.subarray(dataStart, dataStart + compSize);
     try {
+      const remaining = Math.min(MAX_ENTRY_BYTES, MAX_TOTAL_BYTES - totalUncompressed);
       if (method === 0) {
-        files.set(fileName, Buffer.from(slice));
+        if (slice.length <= remaining) {
+          totalUncompressed += slice.length;
+          files.set(fileName, Buffer.from(slice));
+        }
       } else if (method === 8) {
-        files.set(fileName, zlib.inflateRawSync(slice));
+        const inflated = zlib.inflateRawSync(slice, { maxOutputLength: remaining });
+        totalUncompressed += inflated.length;
+        files.set(fileName, inflated);
       }
     } catch {
-      // Skip unreadable entry rather than failing entire workbook
+      // Skip unreadable or zip-bomb oversized entry rather than crashing process
     }
   }
   return files;
