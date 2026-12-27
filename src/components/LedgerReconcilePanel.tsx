@@ -160,8 +160,14 @@ export function LedgerReconcilePanel({
               className="w-full rounded-lg border border-slate-300 px-2.5 py-2"
             />
             <datalist id="recon-party-list">
-              {parties.map((p) => (
-                <option key={p.id} value={p.name} />
+              {Array.from(
+                new Set(
+                  parties
+                    .filter((p) => entityId === "ALL" || p.entity_id === entityId)
+                    .map((p) => p.name)
+                )
+              ).map((name) => (
+                <option key={name} value={name} />
               ))}
             </datalist>
           </div>

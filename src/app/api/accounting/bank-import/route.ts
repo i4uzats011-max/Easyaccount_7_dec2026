@@ -1270,43 +1270,15 @@ export async function POST(request: Request) {
     accounts.find((a) => /bank/i.test(a.name)) ??
     accounts[0];
 
-  let targetAcc = body.targetAccountId ? accounts.find((a) => a.id === body.targetAccountId) : undefined;
+  const initialTargetAcc = body.targetAccountId ? accounts.find((a) => a.id === body.targetAccountId) : undefined;
+  const cleanCreateParty = (body.createPartyName || "").trim();
+  const matchedExistingByName =
+    !initialTargetAcc && cleanCreateParty
+      ? accounts.find((a) => normLedgerKey(a.name) === normLedgerKey(cleanCreateParty))
+      : undefined;
+  const preResolvedTarget = initialTargetAcc ?? matchedExistingByName;
 
-  if (!targetAcc && body.createPartyName?.trim()) {
-    const cleanParty = body.createPartyName.trim();
-    const isDeposit = Number(entry.credit) > Number(entry.debit);
-    const group = body.createAccountGroup ?? (isDeposit ? "ASSET" : "LIABILITY");
-    const [entRow] = await db
-      .select({ books_beginning_from: entities.books_beginning_from })
-      .from(entities)
-      .where(and(eq(entities.id, entry.entity_id), eq(entities.tenant_id, body.tenantId)))
-      .limit(1);
-    const prefix = group === "ASSET" ? "11" : group === "LIABILITY" ? "20" : group === "REVENUE" ? "41" : "51";
-    const [createdAcc] = await db
-      .insert(chartOfAccounts)
-      .values({
-        tenant_id: body.tenantId,
-        entity_id: entry.entity_id,
-        gl_code: `${prefix}${Date.now().toString().slice(-4)}`,
-        name: cleanParty,
-        tally_original_name: cleanParty,
-        account_group: group,
-        sub_group: isDeposit ? "Sundry Debtors" : "Sundry Creditors",
-        opening_balance: "0.00",
-        effective_from:
-          entRow?.books_beginning_from ||
-          entry.txn_date ||
-          (() => {
-            const n = new Date(Date.now() + 330 * 60_000);
-            const sy = n.getUTCMonth() >= 3 ? n.getUTCFullYear() : n.getUTCFullYear() - 1;
-            return `${sy}-04-01`;
-          })(),
-      })
-      .returning();
-    targetAcc = createdAcc;
-  }
-
-  if (!bankAcc || !targetAcc) {
+  if (!bankAcc || (!preResolvedTarget && !cleanCreateParty)) {
     return NextResponse.json({ error: "Target or Bank GL account not found" }, { status: 404 });
   }
 
@@ -1315,14 +1287,13 @@ export async function POST(request: Request) {
     return NextResponse.json({ error: "Suspense entry amount must be a finite positive number." }, { status: 400 });
   }
   const isDeposit = Number(entry.credit) > Number(entry.debit);
-  const isTargetParty = /debtor|creditor/i.test(targetAcc.sub_group || "");
 
   let alreadyCleared = false;
+  let resolvedTargetAcc = preResolvedTarget ?? null;
   const voucher = await db.transaction(async (tx) => {
     const [claimed] = await tx
       .update(bankSuspenseEntries)
       .set({
-        target_account_id: targetAcc.id,
         status: "RECONCILED",
       })
       .where(
@@ -1338,6 +1309,42 @@ export async function POST(request: Request) {
       return null;
     }
 
+    let targetAcc = preResolvedTarget;
+    if (!targetAcc && cleanCreateParty) {
+      const group = body.createAccountGroup ?? (isDeposit ? "ASSET" : "LIABILITY");
+      const [entRow] = await tx
+        .select({ books_beginning_from: entities.books_beginning_from })
+        .from(entities)
+        .where(and(eq(entities.id, entry.entity_id), eq(entities.tenant_id, body.tenantId!)))
+        .limit(1);
+      const prefix = group === "ASSET" ? "11" : group === "LIABILITY" ? "20" : group === "REVENUE" ? "41" : "51";
+      const [createdAcc] = await tx
+        .insert(chartOfAccounts)
+        .values({
+          tenant_id: body.tenantId!,
+          entity_id: entry.entity_id,
+          gl_code: `${prefix}${Date.now().toString().slice(-4)}`,
+          name: cleanCreateParty,
+          tally_original_name: cleanCreateParty,
+          account_group: group,
+          sub_group: isDeposit ? "Sundry Debtors" : "Sundry Creditors",
+          opening_balance: "0.00",
+          effective_from:
+            entRow?.books_beginning_from ||
+            entry.txn_date ||
+            (() => {
+              const n = new Date(Date.now() + 330 * 60_000);
+              const sy = n.getUTCMonth() >= 3 ? n.getUTCFullYear() : n.getUTCFullYear() - 1;
+              return `${sy}-04-01`;
+            })(),
+        })
+        .returning();
+      targetAcc = createdAcc;
+    }
+
+    resolvedTargetAcc = targetAcc!;
+    const isTargetParty = /debtor|creditor/i.test(targetAcc!.sub_group || "");
+
     const [created] = await tx
       .insert(vouchers)
       .values({
@@ -1347,7 +1354,7 @@ export async function POST(request: Request) {
         voucher_type: isDeposit ? "RECEIPT" : "PAYMENT",
         posting_date: entry.txn_date,
         narration: `BRS Reconciled: ${entry.description}`,
-        party_name: targetAcc.name,
+        party_name: targetAcc!.name,
         total_amount: amount.toFixed(2),
         status: "POSTED",
         payment_status: "PAID",
@@ -1365,7 +1372,7 @@ export async function POST(request: Request) {
         voucher_id: created.id,
         tenant_id: body.tenantId!,
         entity_id: entry.entity_id,
-        account_id: isDeposit ? bankAcc.id : targetAcc.id,
+        account_id: isDeposit ? bankAcc.id : targetAcc!.id,
         line_no: 1,
         debit: amount.toFixed(2),
         credit: "0.00",
@@ -1376,7 +1383,7 @@ export async function POST(request: Request) {
         voucher_id: created.id,
         tenant_id: body.tenantId!,
         entity_id: entry.entity_id,
-        account_id: isDeposit ? targetAcc.id : bankAcc.id,
+        account_id: isDeposit ? targetAcc!.id : bankAcc.id,
         line_no: 2,
         debit: "0.00",
         credit: amount.toFixed(2),
@@ -1391,7 +1398,7 @@ export async function POST(request: Request) {
       entity_id: entry.entity_id,
       bank_account_id: bankAcc.id,
       transaction_type: detectPaymentMode(entry.description),
-      payment_favouring: targetAcc.name,
+      payment_favouring: targetAcc!.name,
       instrument_date: entry.txn_date,
       bankers_date: entry.txn_date,
       brs_status: "Reconciled",
@@ -1401,15 +1408,16 @@ export async function POST(request: Request) {
 
     await tx
       .update(bankSuspenseEntries)
-      .set({ reconciled_voucher_id: created.id })
+      .set({ target_account_id: targetAcc!.id, reconciled_voucher_id: created.id })
       .where(eq(bankSuspenseEntries.id, entry.id));
 
     return created;
   });
 
-  if (alreadyCleared || !voucher) {
+  if (alreadyCleared || !voucher || !resolvedTargetAcc) {
     return NextResponse.json({ error: "This bank suspense entry was already reconciled concurrently." }, { status: 409 });
   }
+  const targetAcc = resolvedTargetAcc;
 
   // Also reinforce self-learning bank ML model on single-row reconciliation
   await trainBankModelFromConfirmedEntries({

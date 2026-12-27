@@ -42,7 +42,7 @@ export async function GET() {
   if (!user) return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
 
   const canReadServerReport = await isMasterAdminOrOwner(user.id, user.email);
-  const liveStatus = await getAbcLiveStatus(user.email || "");
+  const liveStatus = canReadServerReport ? await getAbcLiveStatus(user.email || "") : null;
 
   let cachedDryRun: unknown = null;
   const cachedPath = path.join(/*turbopackIgnore: true*/ process.cwd(), "xml", "_abc_dry_run_report.json");

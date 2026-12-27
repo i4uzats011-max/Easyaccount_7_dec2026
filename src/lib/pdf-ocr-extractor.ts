@@ -107,7 +107,7 @@ export async function extractPdfPagesWithOcr(
             ["-png", "-f", String(i + 1), "-l", String(i + 1), "-r", "180", pdfPath, prefix],
             { timeout: 20000 }
           );
-          const pngFile = (await fs.readdir(tmpDir)).find((n) => n.startsWith(`pg_${i + 1}`) && n.endsWith(".png"));
+          const pngFile = (await fs.readdir(tmpDir)).find((n) => n.startsWith(`pg_${i + 1}-`) && n.endsWith(".png"));
           if (pngFile) {
             const { stdout } = await execFileAsync(
               "tesseract",

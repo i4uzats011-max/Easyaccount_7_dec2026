@@ -392,22 +392,19 @@ export function GstReconCockpit({
               </select>
             </div>
             <div>
-              <label className="block text-[10px] font-bold text-slate-500 uppercase mb-1">From Period (MMYYYY)</label>
-              <input
-                value={exchangeFromPeriod}
-                onChange={(e) => setExchangeFromPeriod(e.target.value)}
-                placeholder="042026"
-                className="w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 font-mono"
-              />
-            </div>
-            <div>
-              <label className="block text-[10px] font-bold text-slate-500 uppercase mb-1">To Period (MMYYYY)</label>
+              <label className="block text-[10px] font-bold text-slate-500 uppercase mb-1">Active Return Period (MMYYYY)</label>
               <input
                 value={exchangeToPeriod}
-                onChange={(e) => setExchangeToPeriod(e.target.value)}
+                onChange={(e) => {
+                  setExchangeToPeriod(e.target.value);
+                  setExchangeFromPeriod(e.target.value);
+                }}
                 placeholder={currentMmYyyy}
                 className="w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 font-mono"
               />
+            </div>
+            <div className="text-[10.5px] text-slate-500 pb-1.5 leading-snug">
+              Range Start: <span className="font-mono font-semibold text-slate-700">{exchangeFromPeriod || currentFyStart}</span> (downloads active period via GSP; use JSON import for bulk history).
             </div>
             <button
               type="button"

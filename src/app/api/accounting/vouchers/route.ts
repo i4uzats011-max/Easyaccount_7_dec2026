@@ -682,10 +682,10 @@ export async function GET(request: Request) {
       .select({
         monthKey: monthExpr,
         count: sql<number>`count(*)::int`,
-        taxable: sql<string>`coalesce(sum(${vouchers.taxable_amount}), 0)::text`,
-        gst: sql<string>`coalesce(sum(${vouchers.gst_amount}), 0)::text`,
-        tds: sql<string>`coalesce(sum(${vouchers.tds_amount}), 0)::text`,
-        total: sql<string>`coalesce(sum(${vouchers.total_amount}), 0)::text`,
+        taxable: sql<string>`coalesce(sum(CASE WHEN ${vouchers.status} = 'POSTED' THEN ${vouchers.taxable_amount} ELSE 0 END), 0)::text`,
+        gst: sql<string>`coalesce(sum(CASE WHEN ${vouchers.status} = 'POSTED' THEN ${vouchers.gst_amount} ELSE 0 END), 0)::text`,
+        tds: sql<string>`coalesce(sum(CASE WHEN ${vouchers.status} = 'POSTED' THEN ${vouchers.tds_amount} ELSE 0 END), 0)::text`,
+        total: sql<string>`coalesce(sum(CASE WHEN ${vouchers.status} = 'POSTED' THEN ${vouchers.total_amount} ELSE 0 END), 0)::text`,
       })
       .from(vouchers)
       .where(whereClause)
@@ -2019,10 +2019,20 @@ export async function PATCH(request: Request) {
     Array.isArray(body.inventoryLines) ||
     typeof body.postingDate === "string" ||
     typeof body.effectiveDate === "string" ||
+    typeof body.voucherSubType === "string" ||
     typeof body.supplierInvoiceNo === "string" ||
     typeof body.supplierInvoiceDate === "string" ||
     typeof body.partyName === "string" ||
     typeof body.partyGstin === "string" ||
+    typeof body.placeOfSupply === "string" ||
+    typeof body.currencyCode === "string" ||
+    typeof body.exchangeRate === "number" ||
+    typeof body.forexAmount === "number" ||
+    typeof body.isImport === "boolean" ||
+    typeof body.billOfEntryNo === "string" ||
+    typeof body.billOfEntryDate === "string" ||
+    typeof body.portCode === "string" ||
+    typeof body.assessableValue === "number" ||
     typeof body.taxableAmount === "number" ||
     typeof body.gstAmount === "number" ||
     typeof body.igstAmount === "number" ||
@@ -2232,6 +2242,12 @@ export async function PATCH(request: Request) {
   if (typeof body.gstUncertainReason === "string") updates.gst_uncertain_reason = body.gstUncertainReason.trim();
   if (typeof body.gstPortalPeriod === "string") updates.gst_portal_period = body.gstPortalPeriod.trim();
 
+  if (Array.isArray(body.lines) && body.lines.length > 0 && body.lines.length < 2) {
+    return NextResponse.json(
+      { error: "Double-entry vouchers require at least 2 journal lines." },
+      { status: 400 }
+    );
+  }
   if (Array.isArray(body.lines) && body.lines.length >= 2) {
     if (
       body.lines.some((l) => {
@@ -2389,6 +2405,13 @@ export async function PATCH(request: Request) {
   }
 
   const updated = await db.transaction(async (tx) => {
+    const lockedRes = await tx.execute(
+      sql`SELECT status FROM vouchers WHERE id = ${body.voucherId!}::uuid AND tenant_id = ${body.tenantId!}::uuid FOR UPDATE`
+    );
+    const lockedPrior = lockedRes.rows?.[0] as { status?: string } | undefined;
+    if (!lockedPrior) return null;
+    const priorStatus = String(lockedPrior.status || existingV.status);
+
     const [row] =
       Object.keys(updates).length > 0
         ? await tx
@@ -2639,10 +2662,10 @@ export async function PATCH(request: Request) {
             .where(and(eq(inventoryItems.id, it.id), eq(inventoryItems.tenant_id, body.tenantId!)));
         }
       }
-    } else if (existingV.status !== row.status) {
+    } else if (priorStatus !== row.status) {
       // Status-only transition (e.g. POSTED -> CANCELLED/DRAFT or DRAFT -> POSTED) without resending inventoryLines:
       // keep inventoryMovements and qty_on_hand perfectly synchronized!
-      if (existingV.status === "POSTED" && row.status !== "POSTED") {
+      if (priorStatus === "POSTED" && row.status !== "POSTED") {
         const prevMovs = await tx
           .select()
           .from(inventoryMovements)
@@ -2721,7 +2744,7 @@ export async function PATCH(request: Request) {
             }
           }
         }
-      } else if (existingV.status !== "POSTED" && row.status === "POSTED") {
+      } else if (priorStatus !== "POSTED" && row.status === "POSTED") {
         const storedLines = await tx
           .select()
           .from(voucherInventoryLines)

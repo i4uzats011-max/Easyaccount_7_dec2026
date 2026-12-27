@@ -50,7 +50,7 @@ function downloadJson(name: string, data: unknown) {
 function getDefaultAssessmentYear(): string {
   const ist = new Date(Date.now() + 5.5 * 3600 * 1000);
   const sy = ist.getUTCMonth() >= 3 ? ist.getUTCFullYear() : ist.getUTCFullYear() - 1;
-  return `${sy}-${String((sy + 1) % 100).padStart(2, "0")}`;
+  return `${sy + 1}-${String((sy + 2) % 100).padStart(2, "0")}`;
 }
 
 export function IncomeTaxPortalApiHub({
@@ -387,7 +387,7 @@ export function IncomeTaxPortalApiHub({
               <select value={nForm} onChange={(e) => setNForm(e.target.value as ItNoticeFormType)} className="rounded-lg border border-slate-300 px-2 py-1.5 bg-white font-semibold">
                 {["143(1)", "143(2)", "142(1)", "148A(b)", "148", "154", "156", "245", "270A", "271AAC", "TRACES_200A", "TDS_201", "OTHER"].map((f) => <option key={f} value={f}>{f}</option>)}
               </select>
-              <input value={nAy} onChange={(e) => setNAy(e.target.value)} placeholder="AY (e.g. 2026-27)" className="rounded-lg border border-slate-300 px-2.5 py-1.5 font-mono" />
+              <input value={nAy} onChange={(e) => setNAy(e.target.value)} placeholder="AY (e.g. 2027-28)" className="rounded-lg border border-slate-300 px-2.5 py-1.5 font-mono" />
               <input type="date" value={nDue} onChange={(e) => setNDue(e.target.value)} aria-label="IT Notice Due Date" className="rounded-lg border border-slate-300 px-2.5 py-1.5 font-mono" />
               <input type="number" min={0} value={nTax} onChange={(e) => setNTax(e.target.value)} placeholder="Tax Demand ₹" className="rounded-lg border border-slate-300 px-2.5 py-1.5 font-mono" />
               <input type="number" min={0} value={nInt} onChange={(e) => setNInt(e.target.value)} placeholder="Interest ₹" className="rounded-lg border border-slate-300 px-2.5 py-1.5 font-mono" />
@@ -456,9 +456,9 @@ export function IncomeTaxPortalApiHub({
             </div>
             <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2 font-mono text-[11px]">
               <div className="rounded-lg bg-slate-50 border border-slate-200 p-2.5"><div className="text-[10px] font-sans text-slate-500">Books Sales (POSTED)</div><div className="font-bold text-slate-900">₹{fmt(booksTurnover)}</div></div>
-              <div className="rounded-lg bg-slate-50 border border-slate-200 p-2.5"><div className="text-[10px] font-sans text-slate-500">AIS/26AS Gross Reported</div><div className="font-bold text-[#4c3cce]">₹{fmt(store.aisImported?.totalIncomeReported ?? 0)}</div></div>
+              <div className="rounded-lg bg-slate-50 border border-slate-200 p-2.5"><div className="text-[10px] font-sans text-slate-500">AIS/26AS Gross Reported</div><div className="font-bold text-[#4c3cce]">{store.aisImported ? `₹${fmt(store.aisImported.totalIncomeReported)}` : "— (Upload AIS)"}</div></div>
               <div className="rounded-lg bg-slate-50 border border-slate-200 p-2.5"><div className="text-[10px] font-sans text-slate-500">Books TDS Deducted</div><div className="font-bold text-slate-900">₹{fmt(booksTds)}</div></div>
-              <div className="rounded-lg bg-slate-50 border border-slate-200 p-2.5"><div className="text-[10px] font-sans text-slate-500">26AS TDS Credit</div><div className="font-bold text-emerald-700">₹{fmt(store.aisImported?.totalTdsCredit ?? 0)}</div></div>
+              <div className="rounded-lg bg-slate-50 border border-slate-200 p-2.5"><div className="text-[10px] font-sans text-slate-500">26AS TDS Credit</div><div className="font-bold text-emerald-700">{store.aisImported ? `₹${fmt(store.aisImported.totalTdsCredit)}` : "— (Upload 26AS)"}</div></div>
             </div>
           </div>
 
@@ -468,7 +468,7 @@ export function IncomeTaxPortalApiHub({
             <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2">
               <select value={chType} onChange={(e) => setChType(e.target.value as "280" | "281")} className="rounded-lg border border-slate-300 px-2 py-1.5 bg-white font-semibold"><option value="280">Challan 280 (IT)</option><option value="281">Challan 281 (TDS/TCS)</option></select>
               <select value={chHead} onChange={(e) => setChHead(e.target.value as ItChallanRecord["minorHead"])} className="rounded-lg border border-slate-300 px-2 py-1.5 bg-white"><option value="100_ADVANCE_TAX">100 Advance Tax</option><option value="300_SELF_ASSESSMENT">300 Self-Assessment</option><option value="400_REGULAR_DEMAND">400 Regular Demand</option><option value="200_TDS_PAYABLE">200 TDS Payable</option><option value="400_TDS_DEMAND">400 TDS Demand</option></select>
-              <input value={chAy} onChange={(e) => setChAy(e.target.value)} placeholder="AY (2026-27)" className="rounded-lg border border-slate-300 px-2.5 py-1.5 font-mono" />
+              <input value={chAy} onChange={(e) => setChAy(e.target.value)} placeholder="AY (2027-28)" className="rounded-lg border border-slate-300 px-2.5 py-1.5 font-mono" />
               <input type="number" min={0} value={chTax} onChange={(e) => setChTax(e.target.value)} placeholder="Tax ₹" className="rounded-lg border border-slate-300 px-2.5 py-1.5 font-mono" />
               <input type="number" min={0} value={chInt} onChange={(e) => setChInt(e.target.value)} placeholder="Interest ₹" className="rounded-lg border border-slate-300 px-2.5 py-1.5 font-mono" />
               <input type="number" min={0} value={chPen} onChange={(e) => setChPen(e.target.value)} placeholder="Penalty/Fee ₹" className="rounded-lg border border-slate-300 px-2.5 py-1.5 font-mono" />
@@ -497,7 +497,7 @@ export function IncomeTaxPortalApiHub({
             <select value={rtForm} onChange={(e) => setRtForm(e.target.value as ItReturnTrackerRecord["formCode"])} className="rounded-lg border border-slate-300 px-2 py-1.5 bg-white font-semibold">
               {["ITR-1", "ITR-2", "ITR-3", "ITR-4", "ITR-5", "ITR-6", "ITR-7", "FORM-3CD", "24Q", "26Q", "27Q", "27EQ"].map((f) => <option key={f} value={f}>{f}</option>)}
             </select>
-            <input value={rtAy} onChange={(e) => setRtAy(e.target.value)} placeholder="AY (2026-27)" className="rounded-lg border border-slate-300 px-2.5 py-1.5 font-mono" />
+            <input value={rtAy} onChange={(e) => setRtAy(e.target.value)} placeholder="AY (2027-28)" className="rounded-lg border border-slate-300 px-2.5 py-1.5 font-mono" />
             <input value={rtAck} onChange={(e) => setRtAck(e.target.value)} placeholder="Ack / Token No" className="rounded-lg border border-slate-300 px-2.5 py-1.5 font-mono" />
             <select value={rtStatus} onChange={(e) => setRtStatus(e.target.value as ItReturnTrackerRecord["status"])} className="rounded-lg border border-slate-300 px-2 py-1.5 bg-white">
               {["DRAFT", "FILED", "E_VERIFIED", "PROCESSED_143_1", "REFUND_ISSUED", "DEFECTIVE_139_9"].map((s) => <option key={s} value={s}>{s}</option>)}

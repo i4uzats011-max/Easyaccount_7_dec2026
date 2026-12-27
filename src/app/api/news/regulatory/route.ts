@@ -34,7 +34,6 @@ function decodeXml(s: string): string {
   return s
     .replace(/<!\[CDATA\[([\s\S]*?)\]\]>/g, "$1")
     .replace(/<[^>]+>/g, " ")
-    .replace(/&amp;/g, "&")
     .replace(/&lt;/g, "<")
     .replace(/&gt;/g, ">")
     .replace(/&quot;/g, '"')
@@ -49,6 +48,7 @@ function decodeXml(s: string): string {
       const cp = parseInt(h, 16);
       return cp >= 32 && cp <= 0x10ffff ? String.fromCodePoint(cp) : "";
     })
+    .replace(/&amp;/g, "&")
     .replace(/\s+/g, " ")
     .trim();
 }

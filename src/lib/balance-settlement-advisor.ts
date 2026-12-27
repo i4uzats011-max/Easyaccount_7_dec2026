@@ -118,7 +118,9 @@ export function buildBalanceSettlementAdvisor(params: {
     const daysOpen = Number.isFinite(postMs) ? Math.max(0, Math.floor((asOfMs - postMs) / 86400000)) : 0;
     const party = String(v.party_name || "Party");
     const pLow = party.trim().toLowerCase();
-    const isInterCo = knownEntityNames.some((en) => en.length >= 4 && (pLow.includes(en) || en.includes(pLow)));
+    const isInterCo =
+      pLow.length >= 4 &&
+      knownEntityNames.some((en) => en.length >= 4 && (pLow.includes(en) || en.includes(pLow)));
 
     if (v.voucher_type === "PURCHASE" || v.voucher_type === "EXPENSE") {
       totalPayablesToClear += rem;

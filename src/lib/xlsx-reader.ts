@@ -196,9 +196,10 @@ function parseWorksheetRows(xml: string, sharedStrings: string[], maxRows = 400)
       if (cGt < 0) break;
       const attrs = rowInner.slice(cStart + 2, cGt);
       if (rowInner.charCodeAt(cGt - 1) === 47) {
-        // Self-closing empty <c .../> cell: advance cursor without consuming next populated cell
+        // Self-closing empty <c .../> cell: advance cursor and preserve explicit column ref (e.g. D2)
+        const emptyRef = attrs.match(/\br="([A-Z]+)\d+"/);
+        fallbackCol = emptyRef ? colLettersToIndex(emptyRef[1]) + 1 : fallbackCol + 1;
         cPos = cGt + 1;
-        fallbackCol++;
         continue;
       }
       const cEnd = rowInner.indexOf("</c>", cGt + 1);

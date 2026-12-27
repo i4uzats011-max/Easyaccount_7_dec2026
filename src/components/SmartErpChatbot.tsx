@@ -769,7 +769,10 @@ export function SmartErpChatbot({
           <div className="flex justify-start">
             <div className="inline-flex items-center gap-2 rounded-2xl border border-indigo-200 bg-white px-3.5 py-2.5 text-xs text-[#4c3cce] shadow-xs">
               <Loader2 className="h-3.5 w-3.5 animate-spin" />
-              <span>Preparing response from live Postgres &amp; {totalModels} pre-trained ML models...</span>
+              <span>
+                Preparing response from live Postgres
+                {totalModels !== null ? ` & ${totalModels} pre-trained ML models` : " & pre-trained ML models"}...
+              </span>
             </div>
           </div>
         )}

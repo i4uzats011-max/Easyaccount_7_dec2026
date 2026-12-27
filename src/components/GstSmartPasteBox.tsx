@@ -96,10 +96,12 @@ export function GstSmartPasteBox({ gstin, compact = false, onParsed, onStatus }:
             rows={compact ? 2 : 3}
             value={pasteText}
             onChange={(e) => {
-              const v = e.target.value;
-              setPasteText(v);
-              if (v.length > 25) {
-                void processAndSave(v);
+              setPasteText(e.target.value);
+            }}
+            onPaste={(e) => {
+              const pasted = e.clipboardData.getData("text");
+              if (pasted && pasted.trim().length > 25) {
+                setTimeout(() => void processAndSave(pasted), 0);
               }
             }}
             placeholder="Paste copied GST portal taxpayer details here (Legal Name, Trade Name, Principal Place of Business...)"

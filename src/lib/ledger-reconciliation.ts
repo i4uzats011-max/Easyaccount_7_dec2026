@@ -48,8 +48,10 @@ function dateMs(iso?: string | null): number | null {
     norm = `${y}-${m}-${d}`;
   }
   if (!/^\d{4}-\d{2}-\d{2}/.test(norm)) return null;
-  const ms = Date.parse(`${norm.slice(0, 10)}T00:00:00Z`);
-  return Number.isFinite(ms) ? ms : null;
+  const isoDay = norm.slice(0, 10);
+  const ms = Date.parse(`${isoDay}T00:00:00Z`);
+  if (!Number.isFinite(ms)) return null;
+  return new Date(ms).toISOString().slice(0, 10) === isoDay ? ms : null;
 }
 
 function tokenOverlap(a: string, b: string): string[] {
