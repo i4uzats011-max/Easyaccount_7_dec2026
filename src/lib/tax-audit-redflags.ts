@@ -110,8 +110,8 @@ export function scanTaxAuditRedFlags(vouchers: AuditRedFlagVoucherLike[]): {
       });
     }
 
-    // 3. Sec 269ST: Cash receipt ≥ ₹2,00,000
-    if (cash && v.voucher_type === "RECEIPT" && amt >= 200000) {
+    // 3. Sec 269ST: Cash receipt or cash sale >= ₹2,00,000
+    if (cash && (v.voucher_type === "RECEIPT" || v.voucher_type === "SALES") && amt >= 200000) {
       totalExposureInr += amt;
       flags.push({
         id: `269st-${v.id}`,
@@ -122,7 +122,7 @@ export function scanTaxAuditRedFlags(vouchers: AuditRedFlagVoucherLike[]): {
         clauseRef: "Sec 269ST / Sec 271DA",
         severity: "CRITICAL",
         amount: amt,
-        title: `Cash receipt ₹${amt.toLocaleString("en-IN")} ≥ ₹2,00,000 single-day/event limit`,
+        title: `Cash ${v.voucher_type === "SALES" ? "sale" : "receipt"} ₹${amt.toLocaleString("en-IN")} ≥ ₹2,00,000 single-day/event limit`,
         remediation: "100% penalty risk on receiver; verify split receipts against same event/bill.",
       });
     }

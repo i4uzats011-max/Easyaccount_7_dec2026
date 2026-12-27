@@ -41,9 +41,9 @@ export function optimizeWorkingCapital(input: {
   const dailyRev = input.annualRevenue > 0 ? input.annualRevenue / days : 0;
   const dailyCogs = input.annualCogsOrExpenses > 0 ? input.annualCogsOrExpenses / days : 0;
 
-  const dso = dailyRev > 0 ? round2(input.receivables / dailyRev) : 0;
-  const dpo = dailyCogs > 0 ? round2(input.payables / dailyCogs) : 0;
-  const dio = dailyCogs > 0 ? round2(input.inventoryValue / dailyCogs) : 0;
+  const dso = dailyRev > 0 ? round2(Math.max(0, input.receivables) / dailyRev) : 0;
+  const dpo = dailyCogs > 0 ? round2(Math.max(0, input.payables) / dailyCogs) : 0;
+  const dio = dailyCogs > 0 ? round2(Math.max(0, input.inventoryValue) / dailyCogs) : 0;
   const ccc = round2(dio + dso - dpo);
   const nwc = round2(input.receivables + input.inventoryValue - input.payables);
 
