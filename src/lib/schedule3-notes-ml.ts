@@ -376,7 +376,7 @@ export async function generateSchedule3BalanceSheetAndNotes(opts: {
     const tot = allTimeMap.get(a.id) ?? { dr: 0, cr: 0 };
     const per = periodMap.get(a.id) ?? { dr: 0, cr: 0 };
     const opAmt = Number(a.opening_balance || 0);
-    const opSigned = a.opening_balance_type === "CR" ? -Math.abs(opAmt) : opAmt;
+    const opSigned = String(a.opening_balance_type || "DR").toUpperCase() === "CR" ? -Math.abs(opAmt) : opAmt;
     const mp = mappingByAcc.get(a.id);
     const imm = (a.sub_group || a.parent_group_name || "").trim();
     const { primaryParent, secondaryParents } = resolveParentChain(imm, a.account_group, parentByName);

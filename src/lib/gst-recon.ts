@@ -170,7 +170,9 @@ function classifyOutwardSection(v: Voucher, ownStateCode: string): string {
     return g ? "CDNR" : "CDNUR";
   }
   if (
-    (v.country_of_residence || "India").toLowerCase() !== "india" ||
+    ((v.country_of_residence || "India").trim().toLowerCase() !== "india" &&
+      (v.country_of_residence || "").trim().toLowerCase() !== "in" &&
+      (v.country_of_residence || "").trim() !== "") ||
     (v.gst_registration_type || "").toLowerCase().includes("export")
   ) {
     return "EXP";
@@ -627,7 +629,10 @@ export function buildGstr9And9cArchitecture(input: {
   const exportsAndNil = sales
     .filter(
       (v) =>
-        (v.country_of_residence || "India").toLowerCase() !== "india" ||
+        /^EXP/i.test(v.gst_return_section || "") ||
+        ((v.country_of_residence || "India").trim().toLowerCase() !== "india" &&
+          (v.country_of_residence || "").trim().toLowerCase() !== "in" &&
+          (v.country_of_residence || "").trim() !== "") ||
         num(v.gst_amount) === 0
     )
     .reduce((s, v) => s + num(v.taxable_amount), 0);

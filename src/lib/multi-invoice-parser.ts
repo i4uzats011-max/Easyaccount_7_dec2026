@@ -1133,6 +1133,10 @@ export function parseExcelOrCsvInvoices(opts: {
     const lineTotal = round2((cTotal >= 0 ? parseNum(row[cTotal]) : 0) || lineTaxable + lineTax);
     const rawGstCell = cGstPct >= 0 ? String(row[cGstPct] ?? "").trim() : "";
     const parsedGstPct = rawGstCell !== "" ? parseNum(rawGstCell.replace(/%/g, "")) : Number.NaN;
+    const hasTaxCols = cCgst >= 0 || cSgst >= 0 || cIgst >= 0 || cTax >= 0;
+    const explicitZeroTax =
+      lineTax === 0 &&
+      ((lineTaxable > 0 && lineTotal > 0 && Math.abs(lineTotal - lineTaxable) <= 1) || hasTaxCols);
     const gstRate =
       Number.isFinite(parsedGstPct) && parsedGstPct >= 0 && parsedGstPct <= 40
         ? parsedGstPct
@@ -1141,7 +1145,9 @@ export function parseExcelOrCsvInvoices(opts: {
               (best, rt) => (Math.abs(rt - (lineTax / lineTaxable) * 100) < Math.abs(best - (lineTax / lineTaxable) * 100) ? rt : best),
               18
             )
-          : 18;
+          : explicitZeroTax
+            ? 0
+            : 18;
 
     const item: ParsedInvoiceItem = {
       description: (cItem >= 0 ? String(row[cItem] || "").trim() : "") || `${party || "Sheet"} Supply`,

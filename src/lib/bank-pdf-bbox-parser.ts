@@ -782,7 +782,7 @@ export function parseWordBoxesToBankStatement(
     computedClosingBalance: null,
     totalWithdrawals: 0,
     totalDeposits: 0,
-    expectedWithdrawals: extractSummaryMoney(footerText, /(?:withdrawl?s?|total\s*debit)[:\-\s]*(?:(?:Rs\.?|INR|₹)[:\-\s]*)?([0-9,]+\.[0-9]{2})/i),
+    expectedWithdrawals: extractSummaryMoney(footerText, /(?:withdraw(?:al|l)?s?|total\s*debit)[:\-\s]*(?:(?:Rs\.?|INR|₹)[:\-\s]*)?([0-9,]+\.[0-9]{2})/i),
     expectedDeposits: extractSummaryMoney(footerText, /(?:deposits?|total\s*credit)[:\-\s]*(?:(?:Rs\.?|INR|₹)[:\-\s]*)?([0-9,]+\.[0-9]{2})/i),
     balanceVerified: false,
     difference: null,

@@ -17,6 +17,7 @@ export interface ComparisonVoucherLike {
   sgst_amount?: string | number | null;
   igst_amount?: string | number | null;
   is_rcm?: boolean | null;
+  is_eligible_for_itc?: boolean | null;
   gst_recon_status?: string | null;
   status?: string | null;
   debitNoteDirection?: "INWARD" | "OUTWARD" | "OTHER" | null;
@@ -85,14 +86,16 @@ export function buildGstMonthlyComparisonSheet(input: {
     } else if (v.voucher_type === "CREDIT_NOTE") {
       cur.liab -= gst;
     } else if (v.voucher_type === "PURCHASE" || v.voucher_type === "EXPENSE") {
-      cur.cred += gst;
-      if (v.is_rcm) cur.liab += gst;
-      if (/^(MATCHED|RECONCILED|AUTO_MATCHED|ACCEPTED)$/i.test(String(v.gst_recon_status || ""))) {
-        cur.matchedCred += gst;
+      if (v.is_eligible_for_itc !== false) {
+        cur.cred += gst;
+        if (/^(MATCHED|RECONCILED|AUTO_MATCHED|ACCEPTED)$/i.test(String(v.gst_recon_status || ""))) {
+          cur.matchedCred += gst;
+        }
       }
+      if (v.is_rcm) cur.liab += gst;
     } else if (v.voucher_type === "DEBIT_NOTE") {
       if (v.debitNoteDirection === "OUTWARD") cur.liab += gst;
-      else if (v.debitNoteDirection !== "OTHER") cur.cred -= gst;
+      else if (v.debitNoteDirection !== "OTHER" && v.is_eligible_for_itc !== false) cur.cred -= gst;
     }
     booksByMonth.set(m, cur);
   }

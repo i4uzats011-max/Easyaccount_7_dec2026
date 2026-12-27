@@ -415,7 +415,7 @@ export function extractStatementHeaderMetadata(
         /\b(PVT\.?\s*LTD\.?|PRIVATE\s*LIMITED|LIMITED|LTD\.?|LLP|ENTERPRISES?|TRADERS?|TRADING|INDUSTRIES|EXPORTS?|IMPORTS?|CORPORATION|SERVICES|SOLUTIONS|ASSOCIATES|HOLDINGS?|GROUP)\b/i.test(
           line
         ) &&
-        !/\b(BANK|BRANCH|LIMITED LIABILITY|RBI|NPCI|SEBI|INCOME TAX|GSTN|STATEMENT)\b/i.test(line) &&
+        !/\b(BANK|BRANCH|LIMITED LIABILITY(?!\s+PARTNERSHIP)|RBI|NPCI|SEBI|INCOME TAX|GSTN|STATEMENT)\b/i.test(line) &&
         line.length >= 4 &&
         line.length <= 90
       ) {
@@ -797,7 +797,16 @@ function parseTabularGrid(
     if (isSummaryOrTotalRow(rowJoined)) {
       if (balCol >= 0) {
         const b = parseSignedMoney(row[balCol]);
-        if (b.present && prevBalance === null) prevBalance = b.amount;
+        if (b.present) {
+          if (/\b(opening\s*balance|brought\s*forward|balance\s*b\/f)\b/i.test(rowJoined)) {
+            if (openingBalance === null) openingBalance = b.amount;
+            if (prevBalance === null) prevBalance = b.amount;
+          } else if (/\b(closing\s*balance|carried\s*forward|balance\s*c\/f)\b/i.test(rowJoined)) {
+            closingBalance = b.amount;
+          } else if (prevBalance === null) {
+            prevBalance = b.amount;
+          }
+        }
       }
       continue;
     }

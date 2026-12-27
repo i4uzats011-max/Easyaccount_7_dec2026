@@ -449,7 +449,7 @@ export function evaluateStatutoryTaxAnd180DayExceptions(input: {
         partyName: pName,
         amount: totalAmt,
         taxOrRiskAmount: totalAmt,
-        reason: `Cash receipt ₹${totalAmt.toLocaleString("en-IN")} is >= ₹2,00,000 limit.`,
+        reason: `Cash ${v.voucher_type === "SALES" ? "sale" : "receipt"} ₹${totalAmt.toLocaleString("en-IN")} is >= ₹2,00,000 limit.`,
         remediation: "Attracts 100% penalty u/s 271DA. Reconcile bank transfer trail immediately.",
       });
     }

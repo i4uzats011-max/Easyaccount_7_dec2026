@@ -158,7 +158,7 @@ export function buildUniversalNicEwayBillJson(input: GenericEwayBuildInput): Nic
     fromPincode: Number(input.fromPincode || 0),
     fromStateCode: Number(input.fromStateCode || 0),
     actualFromStateCode: Number(input.fromStateCode || 0),
-    toGstin: (input.toGstin || (input.subSupplyType === 3 ? "URP" : "URP")).toUpperCase(),
+    toGstin: (input.toGstin || "URP").toUpperCase(),
     toTrdName: input.toName.slice(0, 100),
     toAddr1: input.toAddr1.slice(0, 120),
     toAddr2: (input.toAddr2 || "").slice(0, 120),

@@ -80,7 +80,7 @@ export async function runIncomeTaxAuditMl(tenantId: string): Promise<IncomeTaxMl
             AND LOWER(COALESCE(narration,'')) LIKE '%cash%'
           THEN total_amount::numeric ELSE 0 END), 0)::float8 AS amt40a3,
         COUNT(*) FILTER (
-          WHERE voucher_type = 'RECEIPT' AND total_amount >= 200000
+          WHERE voucher_type IN ('RECEIPT','SALES') AND total_amount >= 200000
             AND LOWER(COALESCE(narration,'')) LIKE '%cash%'
         )::int AS c269st,
         COUNT(*) FILTER (

@@ -358,6 +358,7 @@ export async function runTenantAnomalyScan(tenantId: string): Promise<StoredQueu
         AND v.status = 'POSTED'
         AND v.gst_amount > 0
         AND v.taxable_amount > 0
+        AND COALESCE(v.is_import, false) = false
         AND ABS((v.taxable_amount + v.gst_amount) - v.total_amount) > GREATEST(5, v.total_amount * 0.02)
       ORDER BY ABS((v.taxable_amount + v.gst_amount) - v.total_amount) DESC
       LIMIT 30
