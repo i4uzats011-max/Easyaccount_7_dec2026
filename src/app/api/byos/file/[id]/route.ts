@@ -32,11 +32,16 @@ export async function GET(
     return NextResponse.json({ error: "File missing on VPS disk" }, { status: 404 });
   }
 
+  const rawMime = (att.mime_type || "application/octet-stream").toLowerCase().trim();
+  const safeInline = /^(application\/pdf|image\/(png|jpe?g|webp|gif)|text\/plain)$/.test(rawMime);
+  const safeFileName = att.file_name.replace(/[\r\n"\\]/g, "_");
   return new NextResponse(new Uint8Array(bytes), {
     status: 200,
     headers: {
-      "Content-Type": att.mime_type || "application/octet-stream",
-      "Content-Disposition": `inline; filename="${att.file_name.replace(/"/g, "")}"`,
+      "Content-Type": safeInline ? rawMime : "application/octet-stream",
+      "Content-Disposition": `${safeInline ? "inline" : "attachment"}; filename="${safeFileName}"`,
+      "X-Content-Type-Options": "nosniff",
+      "Content-Security-Policy": "sandbox",
       "Cache-Control": "private, max-age=3600",
     },
   });

@@ -185,6 +185,12 @@ export async function POST(request: Request) {
 
   for (let fi = 0; fi < filesToProcess.length; fi++) {
     const file = filesToProcess[fi];
+    if (file.size > 30 * 1024 * 1024) {
+      return NextResponse.json(
+        { error: `File "${file.name}" exceeds the 30 MB per-document upload limit.` },
+        { status: 413 }
+      );
+    }
     const buf = Buffer.from(await file.arrayBuffer());
     const bytes = new Uint8Array(buf);
     const lowerName = file.name.toLowerCase();

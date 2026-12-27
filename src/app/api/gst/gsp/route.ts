@@ -44,22 +44,30 @@ export async function POST(request: Request) {
       .limit(1);
     if (ent) {
       const access = await ensureTenantAccess(ent.tenant_id, user.id, user.email);
-      if (access) {
-        savedGstin = ent.gstin ?? "";
-        savedEwayUser = ent.eway_username ?? "";
-        savedEwayPass = decryptSecret(ent.eway_password_enc);
-        savedEwayApiKey = decryptSecret(ent.eway_api_key_enc);
-        try {
-          const parsedFlags = JSON.parse(ent.feature_flags || "{}") as Record<string, unknown>;
-          if (typeof parsedFlags.gstPortalUsername === "string") {
-            savedGstPortalUsername = parsedFlags.gstPortalUsername.trim();
-          }
-        } catch {
-          savedGstPortalUsername = "";
-        }
-        savedEntityPincode = normalizePincode(ent.pincode || extractPincodeFromText(ent.address) || extractPincodeFromText(ent.branch_name));
-        savedEntityAddress = ent.address || ent.branch_name || "";
+      if (!access) {
+        return NextResponse.json({ error: "Forbidden: no access to requested entity" }, { status: 403 });
       }
+      const isMutatingGspAction = /(file|save|cancel|generate|offset|evc|reset|disconnect|update_part)/i.test(body.action);
+      if (isMutatingGspAction && !access.permissions.canPost && access.role !== "MASTER_ADMIN") {
+        return NextResponse.json(
+          { error: "RBAC: posting authority required for GST/E-Way Portal filing or cancellation actions" },
+          { status: 403 }
+        );
+      }
+      savedGstin = ent.gstin ?? "";
+      savedEwayUser = ent.eway_username ?? "";
+      savedEwayPass = decryptSecret(ent.eway_password_enc);
+      savedEwayApiKey = decryptSecret(ent.eway_api_key_enc);
+      try {
+        const parsedFlags = JSON.parse(ent.feature_flags || "{}") as Record<string, unknown>;
+        if (typeof parsedFlags.gstPortalUsername === "string") {
+          savedGstPortalUsername = parsedFlags.gstPortalUsername.trim();
+        }
+      } catch {
+        savedGstPortalUsername = "";
+      }
+      savedEntityPincode = normalizePincode(ent.pincode || extractPincodeFromText(ent.address) || extractPincodeFromText(ent.branch_name));
+      savedEntityAddress = ent.address || ent.branch_name || "";
     }
   }
 

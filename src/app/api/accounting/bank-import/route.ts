@@ -14,6 +14,7 @@ import {
   vouchers,
 } from "@/db";
 import { ensureErpSchemaReady, ensureTenantAccess } from "@/lib/accounting";
+import { parseEntityFeatures } from "@/lib/features";
 import {
   loadBankMlStateForEntity,
   trainBankModelFromConfirmedEntries,
@@ -800,6 +801,19 @@ export async function POST(request: Request) {
       .limit(1);
     if (!entityRow) return NextResponse.json({ error: "Confirmed company not found" }, { status: 404 });
 
+    const entFlags = parseEntityFeatures(entityRow.feature_flags, entityRow.is_gst_registered);
+    if (entFlags.booksLockedUntil && /^\d{4}-\d{2}-\d{2}$/.test(entFlags.booksLockedUntil)) {
+      const lockedRow = rows.find((r) => r.date <= entFlags.booksLockedUntil!);
+      if (lockedRow) {
+        return NextResponse.json(
+          {
+            error: `SAP OB52 Period Lock: Books for ${entityRow.name} are frozen up to ${entFlags.booksLockedUntil}. Row dated ${lockedRow.date} cannot be posted. Unlock in Company Setup (OB52) or filter out frozen dates.`,
+          },
+          { status: 403 }
+        );
+      }
+    }
+
     const [entAccounts, entParties] = await Promise.all([
       db
         .select()
@@ -1069,7 +1083,9 @@ export async function POST(request: Request) {
   }
 
   const access = await ensureTenantAccess(body.tenantId, user.id, user.email);
-  if (!access) return NextResponse.json({ error: "Forbidden" }, { status: 403 });
+  if (!access || !access.permissions.canPost) {
+    return NextResponse.json({ error: "RBAC: posting authority required to clear suspense entries" }, { status: 403 });
+  }
 
   const [entry] = await db
     .select()
@@ -1077,6 +1093,21 @@ export async function POST(request: Request) {
     .where(and(eq(bankSuspenseEntries.id, body.suspenseId), eq(bankSuspenseEntries.tenant_id, body.tenantId)))
     .limit(1);
   if (!entry) return NextResponse.json({ error: "Suspense entry not found" }, { status: 404 });
+
+  const [suspEnt] = await db
+    .select({ name: entities.name, feature_flags: entities.feature_flags, is_gst_registered: entities.is_gst_registered })
+    .from(entities)
+    .where(and(eq(entities.id, entry.entity_id), eq(entities.tenant_id, body.tenantId)))
+    .limit(1);
+  if (suspEnt) {
+    const sf = parseEntityFeatures(suspEnt.feature_flags, suspEnt.is_gst_registered);
+    if (sf.booksLockedUntil && /^\d{4}-\d{2}-\d{2}$/.test(sf.booksLockedUntil) && entry.txn_date <= sf.booksLockedUntil) {
+      return NextResponse.json(
+        { error: `SAP OB52 Period Lock: Books for ${suspEnt.name} are frozen up to ${sf.booksLockedUntil}. Unlock in Company Setup (OB52) before clearing suspense entry dated ${entry.txn_date}.` },
+        { status: 403 }
+      );
+    }
+  }
 
   const accounts = await db
     .select()
@@ -1111,7 +1142,7 @@ export async function POST(request: Request) {
         account_group: group,
         sub_group: isDeposit ? "Sundry Debtors" : "Sundry Creditors",
         opening_balance: "0.00",
-        effective_from: entRow?.books_beginning_from || entry.txn_date || "2026-04-01",
+        effective_from: entRow?.books_beginning_from || entry.txn_date || `${new Date().getMonth() >= 3 ? new Date().getFullYear() : new Date().getFullYear() - 1}-04-01`,
       })
       .returning();
     targetAcc = createdAcc;

@@ -90,7 +90,14 @@ export async function POST(request: Request) {
     }
 
     const access = await ensureTenantAccess(tenantId, user.id, user.email);
-    if (!access) return NextResponse.json({ error: "Forbidden" }, { status: 403 });
+    if (!access || !access.permissions.canCreate) {
+      return NextResponse.json({ error: "RBAC: attachment upload permission denied" }, { status: 403 });
+    }
+    for (const f of files) {
+      if (f.size > 25 * 1024 * 1024) {
+        return NextResponse.json({ error: `File "${f.name}" exceeds 25 MB limit.` }, { status: 413 });
+      }
+    }
 
     // User chose to store directly on our VPS Server local vault
     if (provider === "VPS_SERVER") {
@@ -226,7 +233,9 @@ export async function POST(request: Request) {
   }
 
   const access = await ensureTenantAccess(body.tenantId, user.id, user.email);
-  if (!access) return NextResponse.json({ error: "Forbidden" }, { status: 403 });
+  if (!access || !access.permissions.canCreate) {
+    return NextResponse.json({ error: "RBAC: attachment link permission denied" }, { status: 403 });
+  }
 
   const [voucher] = await db
     .select()

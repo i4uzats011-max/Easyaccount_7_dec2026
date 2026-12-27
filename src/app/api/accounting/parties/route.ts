@@ -219,7 +219,9 @@ export async function POST(request: Request) {
 
   const d = parsed.data;
   const access = await ensureTenantAccess(d.tenantId, user.id, user.email);
-  if (!access) return NextResponse.json({ error: "Forbidden" }, { status: 403 });
+  if (!access || !access.permissions.canCreate) {
+    return NextResponse.json({ error: "RBAC: party create permission denied" }, { status: 403 });
+  }
 
   const resolvedPartyCode = (d.partyCode.trim() || d.name.trim());
   const existingParties = await db
@@ -403,7 +405,9 @@ export async function PATCH(request: Request) {
 
   const d = parsed.data;
   const access = await ensureTenantAccess(d.tenantId, user.id, user.email);
-  if (!access) return NextResponse.json({ error: "Forbidden" }, { status: 403 });
+  if (!access || !access.permissions.canCreate) {
+    return NextResponse.json({ error: "RBAC: party update permission denied" }, { status: 403 });
+  }
 
   const updates: Partial<typeof partyProfiles.$inferInsert> = {};
   if (d.partyType !== undefined) updates.party_type = d.partyType;

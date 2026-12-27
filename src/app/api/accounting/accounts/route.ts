@@ -50,10 +50,12 @@ export async function POST(request: Request) {
 
   const glCode =
     d.glCode.trim() || `${GROUP_PREFIX[d.accountGroup] ?? "49"}${Date.now().toString().slice(-4)}`;
+  const nowD = new Date();
+  const defFyStart = `${nowD.getMonth() >= 3 ? nowD.getFullYear() : nowD.getFullYear() - 1}-04-01`;
   const effectiveFrom =
     d.effectiveFrom && /^\d{4}-\d{2}-\d{2}$/.test(d.effectiveFrom)
       ? d.effectiveFrom
-      : entity.books_beginning_from || "2026-04-01";
+      : entity.books_beginning_from || defFyStart;
 
   const [account] = await db
     .insert(chartOfAccounts)

@@ -4,6 +4,7 @@ import { z } from "zod";
 import { cloudStorageConnections, db } from "@/db";
 import { ensureTenantAccess } from "@/lib/accounting";
 import { requireSessionUser } from "@/lib/auth/server";
+import { encryptSecret } from "@/lib/crypto";
 import { buildOAuthAuthorizeUrl, getProviderOAuthConfig, getPublicOrigin, type ByosProvider } from "@/lib/byos";
 
 const connectSchema = z.object({
@@ -78,7 +79,9 @@ export async function POST(request: Request) {
 
   const d = parsed.data;
   const access = await ensureTenantAccess(d.tenantId, user.id, user.email);
-  if (!access) return NextResponse.json({ error: "Forbidden" }, { status: 403 });
+  if (!access || (!access.permissions.canCreate && access.role !== "MASTER_ADMIN")) {
+    return NextResponse.json({ error: "RBAC: cloud storage configuration denied" }, { status: 403 });
+  }
 
   if (d.mode === "oauth_url") {
     const origin = getPublicOrigin(request);
@@ -86,10 +89,15 @@ export async function POST(request: Request) {
       d.provider === "GOOGLE_DRIVE"
         ? process.env.GOOGLE_OAUTH_REDIRECT_URI ?? origin
         : `${origin}/api/byos/callback/${d.provider.toLowerCase()}`;
-    const payloadB64 = Buffer.from(
-      JSON.stringify({ tenantId: d.tenantId, userId: user.id, folder: d.rootFolderPath ?? "/Accounting_Docs/FY_2026-27" })
-    ).toString("base64url");
-    const state = d.provider === "GOOGLE_DRIVE" ? `byos_google_drive:${payloadB64}` : payloadB64;
+    const sealedState = encryptSecret(
+      JSON.stringify({
+        tenantId: d.tenantId,
+        userId: user.id,
+        folder: d.rootFolderPath ?? "/Accounting_Docs/FY_2026-27",
+        iat: Date.now(),
+      })
+    );
+    const state = d.provider === "GOOGLE_DRIVE" ? `byos_google_drive:${sealedState}` : sealedState;
     const authUrl = buildOAuthAuthorizeUrl(d.provider, redirectUri, state);
     if (!authUrl) {
       return NextResponse.json(

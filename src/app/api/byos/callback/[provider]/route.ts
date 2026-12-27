@@ -1,7 +1,9 @@
 import { NextResponse, connection } from "next/server";
 import { and, eq } from "drizzle-orm";
 import { cloudStorageConnections, db } from "@/db";
+import { ensureTenantAccess } from "@/lib/accounting";
 import { requireSessionUser } from "@/lib/auth/server";
+import { decryptSecret } from "@/lib/crypto";
 import { getProviderOAuthConfig, getPublicOrigin, type ByosProvider } from "@/lib/byos";
 
 const PROVIDER_MAP: Record<string, ByosProvider> = {
@@ -29,18 +31,30 @@ export async function GET(
     return NextResponse.redirect(new URL("/?byos=missing_code", request.url));
   }
 
-  let state: { tenantId: string; userId: string; folder?: string };
+  let state: { tenantId: string; userId: string; folder?: string; iat?: number };
   try {
     const cleaned = stateRaw.startsWith("byos_google_drive:")
       ? stateRaw.slice("byos_google_drive:".length)
       : stateRaw;
-    state = JSON.parse(Buffer.from(cleaned, "base64url").toString("utf8"));
+    const decrypted = decryptSecret(cleaned);
+    if (!decrypted) {
+      return NextResponse.redirect(new URL("/?byos=invalid_state", request.url));
+    }
+    state = JSON.parse(decrypted);
   } catch {
     return NextResponse.redirect(new URL("/?byos=invalid_state", request.url));
   }
 
-  if (state.userId !== user.id) {
+  if (state.userId !== user.id || !state.tenantId) {
     return NextResponse.redirect(new URL("/?byos=user_mismatch", request.url));
+  }
+  if (state.iat && Date.now() - state.iat > 15 * 60_000) {
+    return NextResponse.redirect(new URL("/?byos=state_expired", request.url));
+  }
+
+  const access = await ensureTenantAccess(state.tenantId, user.id, user.email);
+  if (!access || (!access.permissions.canCreate && access.role !== "MASTER_ADMIN")) {
+    return NextResponse.redirect(new URL("/?byos=forbidden_tenant", request.url));
   }
 
   const cfg = getProviderOAuthConfig(provider);
