@@ -15,12 +15,42 @@ import {
 import { computeLedgerNaturePivot } from "@/lib/ledger-pivot";
 import { runDrCrBalanceMlCheck } from "@/lib/dr-cr-balance-ml";
 import { loadVoucherAnomalyQueue } from "@/lib/pdf-entry-anomaly-ml";
+import { runGstKnowledgeAuditMl, runLoanLedgerMlAnalysis } from "@/lib/loan-ledger-ml";
+import {
+  runAccountingStandardsAuditMl,
+  runFinancialStatementsMl,
+  runIncomeTaxAuditMl,
+} from "@/lib/financial-suite-ml";
+import {
+  runCentralOrchestratorMetaSync,
+  runCompaniesActMl,
+  runCostAccountingMl,
+  runCustomsLawMl,
+  runFinancialManagementMl,
+  runForexFemaMl,
+  runLabourLawMl,
+  runPayrollMl,
+  runStandardsOnAuditMl,
+} from "@/lib/audit-payroll-costing-ml";
 
 export type ChatbotIntent =
   | "PAN_PARTY_CONSOLIDATION"
   | "GROUP_OF_COMPANY"
   | "DR_CR_EQUALITY"
   | "PDF_ANOMALY_STATUS"
+  | "LOAN_LEDGER_ML"
+  | "GST_KNOWLEDGE_AUDIT"
+  | "INCOME_TAX_ML"
+  | "FINANCIAL_STATEMENTS_ML"
+  | "ACCOUNTING_STANDARDS_ML"
+  | "STANDARDS_ON_AUDIT_ML"
+  | "PAYROLL_ML"
+  | "FINANCIAL_MGMT_ML"
+  | "COST_ACCOUNTING_ML"
+  | "COMPANIES_ACT_ML"
+  | "LABOUR_LAW_ML"
+  | "FOREX_FEMA_ML"
+  | "CUSTOMS_LAW_ML"
   | "SUBSIDIARY_OVERVIEW"
   | "MACHINERY_AND_TRADING"
   | "TRIAL_BALANCE_LEDGERS"
@@ -185,6 +215,68 @@ function classifyChatbotIntents(prompt: string): ChatbotIntent[] {
     )
   ) {
     intents.push("PDF_ANOMALY_STATUS");
+  }
+  if (
+    /loan|लोन|emi|ब्याज|interest.*loan|269ss|269t|194a|bajaj|finserv|borrowing|od a\/c|cc a\/c/i.test(
+      prompt
+    )
+  ) {
+    intents.push("LOAN_LEDGER_ML");
+  }
+  if (
+    /income tax|40a\(3\)|269st|43b\(h\)|advance tax|इनकम टैक्स|3cd/i.test(prompt)
+  ) {
+    intents.push("INCOME_TAX_ML");
+  }
+  if (
+    /balance sheet|p&l|profit and loss|net margin|gross profit|बैलेंस शीट|प्रॉफिट/i.test(prompt)
+  ) {
+    intents.push("FINANCIAL_STATEMENTS_ML");
+  }
+  if (
+    /standards? on audit|\bsa\s*230\b|\bsa\s*240\b|\bsa\s*320\b|\bsa\s*505\b|\bsa\s*530\b|materiality|ऑडिट स्टैंडर्ड/i.test(prompt)
+  ) {
+    intents.push("STANDARDS_ON_AUDIT_ML");
+  }
+  if (
+    /payroll|salary|epf|esi|esic|पेरोल|सैलरी/i.test(prompt)
+  ) {
+    intents.push("PAYROLL_ML");
+  }
+  if (
+    /ratio|current ratio|debt equity|working capital|cash flow|रेश्यो|कैश फ्लो/i.test(prompt)
+  ) {
+    intents.push("FINANCIAL_MGMT_ML");
+  }
+  if (
+    /customs?\s*law|customs?\s*act|custom\s*duty|icegate|\bbcd\b|\bsws\b|rodtep|drawback|bill of entry|कस्टम लॉ|कस्टम एक्ट/i.test(prompt)
+  ) {
+    intents.push("CUSTOMS_LAW_ML");
+  }
+  if (
+    /labour law|labor law|minimum wage|gratuity|bonus act|lwf|लेबर लॉ/i.test(prompt)
+  ) {
+    intents.push("LABOUR_LAW_ML");
+  }
+  if (
+    /foreign exchange|fema|edpms|idpms|forex|as\s*11|fx reval|फॉरेन एक्सचेंज/i.test(prompt)
+  ) {
+    intents.push("FOREX_FEMA_ML");
+  }
+  if (
+    /companies act|sec\s*185|sec\s*186|rule\s*11\(g\)|schedule\s*ii|msme form|कंपनीज एक्ट/i.test(prompt)
+  ) {
+    intents.push("COMPANIES_ACT_ML");
+  }
+  if (
+    /costing|cost accounting|cost management|cas[- ]?4|bom|overhead|कॉस्टिंग/i.test(prompt)
+  ) {
+    intents.push("COST_ACCOUNTING_ML");
+  }
+  if (
+    /accounting standard|ind\s*as|\bas\s*2\b|\bas\s*10\b|\bas\s*11\b|\bas\s*16\b|\bas\s*22\b|अकाउंटिंग स्टैंडर्ड/i.test(prompt)
+  ) {
+    intents.push("ACCOUNTING_STANDARDS_ML");
   }
   if (
     /machinery|मशीनरी|plant|प्लांट|trading|ट्रेडिंग|wdv|depreciation|डेप्रिसिएशन|fixed asset/i.test(prompt)
@@ -556,6 +648,180 @@ export async function runSmartErpChatbotQuery(input: {
       }
       contextForLlm.push(`Group of Company tagged groups: ${Array.from(agg.entries()).map(([k, v]) => `${k}: Lena ₹${v.lena}, Dena ₹${v.dena}`).join("; ")}`);
     }
+  }
+
+  // 0d. Live Loan Ledger & Transaction ML (`loan_ledger_ml`)
+  if (intents.includes("LOAN_LEDGER_ML")) {
+    bindModel("loan_ledger_ml", "Tracks secured/unsecured/NBFC/OD loans, Sec 269SS/269T & Sec 194A TDS alerts");
+    const loan = await runLoanLedgerMlAnalysis(input.tenantId, true);
+    cards.push(
+      { label: "Loan Ledgers", value: String(loan.totalLoanLedgers), tone: "indigo" },
+      { label: "Loan Liability", value: formatInr(loan.totalClosingLiability), tone: "amber" },
+      { label: "Interest Posted", value: formatInr(loan.totalInterestPosted), tone: "slate" },
+      { label: "269SS / 194A Flags", value: `${loan.sec269ssRiskCount} / ${loan.tds194aReviewCount}`, tone: loan.sec269ssRiskCount + loan.tds194aReviewCount > 0 ? "rose" : "emerald" }
+    );
+    answerSections.push(
+      isHindi
+        ? `**Loan Ledger ML (\`loan_ledger_ml\`):** कुल **${loan.totalLoanLedgers} लोन/OD/CC/NBFC लेज़र्स**, कुल लोन देनदारी **${formatInr(loan.totalClosingLiability)}**, पोस्टेड ब्याज **${formatInr(loan.totalInterestPosted)}** | Sec 269SS/269T रिस्क: **${loan.sec269ssRiskCount}**, Sec 194A TDS रिव्यू: **${loan.tds194aReviewCount}**।`
+        : `**Loan Ledger ML (\`loan_ledger_ml\`):** **${loan.totalLoanLedgers} loan ledgers**, total liability **${formatInr(loan.totalClosingLiability)}**, posted interest **${formatInr(loan.totalInterestPosted)}** | Sec 269SS: **${loan.sec269ssRiskCount}**, Sec 194A: **${loan.tds194aReviewCount}**.`
+    );
+    if (loan.ledgers.length > 0) {
+      tables.push({
+        title: "Loan Ledgers & Compliance Highlights (Top 15)",
+        columns: ["Co", "Ledger", "Category", "Closing Bal", "Interest", "Highlight"],
+        rows: loan.ledgers.slice(0, 15).map((l) => [
+          l.companyCode,
+          l.ledgerName,
+          l.loanCategory,
+          formatInr(l.closingBalance),
+          formatInr(l.interestPosted),
+          l.highlightNote,
+        ]),
+      });
+    }
+    contextForLlm.push(`Loan Ledger ML: ${loan.totalLoanLedgers} ledgers, liability=₹${loan.totalClosingLiability}, 269SS=${loan.sec269ssRiskCount}, 194A=${loan.tds194aReviewCount}.`);
+  }
+
+  // 0e. Live GST Knowledge Compliance Audit (`gst_ml`)
+  if (intents.includes("GST_KNOWLEDGE_AUDIT")) {
+    bindModel("gst_ml", "Audits Sec 16(2) 180d ITC, Sec 17(5) blocked credits, E-Way Bill ₹50k, RCM & HSN");
+    const gst = await runGstKnowledgeAuditMl(input.tenantId);
+    cards.push(
+      { label: "GST Health Score", value: `${gst.complianceHealthPct}%`, tone: gst.complianceHealthPct >= 85 ? "emerald" : "amber" },
+      { label: "180d ITC Risk", value: `${gst.breached180dCount} bills`, sublabel: formatInr(gst.itcRisk180dInr), tone: gst.breached180dCount > 0 ? "rose" : "emerald" },
+      { label: "Missing EWB ≥50k", value: String(gst.missingEwb50kCount), tone: gst.missingEwb50kCount > 0 ? "amber" : "emerald" },
+      { label: "Sec 17(5) / Zero HSN", value: `${gst.sec17_5BlockedKeywordsCount} / ${gst.zeroHsnItemsCount}`, tone: "indigo" }
+    );
+    answerSections.push(
+      isHindi
+        ? `**GST Knowledge Compliance Audit (\`gst_ml\`):** Health **${gst.complianceHealthPct}%** | 180-दिन ITC रिस्क: **${gst.breached180dCount} बिल्स (${formatInr(gst.itcRisk180dInr)})** | Missing E-Way Bill (≥₹50k): **${gst.missingEwb50kCount}** | RCM वाउचर्स: **${gst.rcmCount}** | Sec 17(5) रिव्यू: **${gst.sec17_5BlockedKeywordsCount}** | Missing HSN आइटम्स: **${gst.zeroHsnItemsCount}**।`
+        : `**GST Knowledge Compliance Audit (\`gst_ml\`):** Health **${gst.complianceHealthPct}%** | 180d ITC: **${gst.breached180dCount} (${formatInr(gst.itcRisk180dInr)})** | Missing EWB: **${gst.missingEwb50kCount}** | RCM: **${gst.rcmCount}** | Sec 17(5): **${gst.sec17_5BlockedKeywordsCount}** | Zero HSN: **${gst.zeroHsnItemsCount}**.`
+    );
+    contextForLlm.push(`GST ML Audit: health=${gst.complianceHealthPct}%, 180d=${gst.breached180dCount} (₹${gst.itcRisk180dInr}), missingEwb=${gst.missingEwb50kCount}, rcm=${gst.rcmCount}, sec17_5=${gst.sec17_5BlockedKeywordsCount}, zeroHsn=${gst.zeroHsnItemsCount}.`);
+  }
+
+  // 0f. Live Income Tax ML (`income_tax_ml`)
+  if (intents.includes("INCOME_TAX_ML")) {
+    bindModel("income_tax_ml", "Checks Sec 40A(3), 269ST, 43B(h) MSME, and Sec 32 Fixed Asset WDV");
+    const it = await runIncomeTaxAuditMl(input.tenantId);
+    cards.push(
+      { label: "IT Health", value: `${it.taxHealthPct}%`, tone: it.taxHealthPct >= 85 ? "emerald" : "amber" },
+      { label: "Sec 40A(3) Cash >10k", value: `${it.sec40a3CashExpCount} txns`, sublabel: formatInr(it.sec40a3CashExpInr), tone: it.sec40a3CashExpCount > 0 ? "rose" : "emerald" },
+      { label: "Sec 269ST Cash ≥2L", value: String(it.sec269stCashRcptCount), tone: it.sec269stCashRcptCount > 0 ? "rose" : "emerald" },
+      { label: "Sec 43B(h) >45d", value: `${it.sec43bhMsmeOverdueCount}`, sublabel: formatInr(it.sec43bhMsmeOverdueInr), tone: "amber" }
+    );
+    answerSections.push(
+      isHindi
+        ? `**Income Tax Compliance ML (\`income_tax_ml\`):** Health **${it.taxHealthPct}%** | Sec 40A(3) नकद खर्च (>₹10k): **${it.sec40a3CashExpCount} (${formatInr(it.sec40a3CashExpInr)})** | Sec 269ST (≥₹2L): **${it.sec269stCashRcptCount}** | Sec 43B(h) (>45d): **${it.sec43bhMsmeOverdueCount} (${formatInr(it.sec43bhMsmeOverdueInr)})** | Fixed Assets WDV: **${formatInr(it.fixedAssetsWdvInr)}**।`
+        : `**Income Tax Compliance ML (\`income_tax_ml\`):** Health **${it.taxHealthPct}%** | 40A(3): **${it.sec40a3CashExpCount}** | 269ST: **${it.sec269stCashRcptCount}** | 43B(h): **${it.sec43bhMsmeOverdueCount}** | Fixed Assets: **${formatInr(it.fixedAssetsWdvInr)}**.`
+    );
+  }
+
+  // 0g. Live Balance Sheet & P&L Guard ML (`financial_statements_ml`)
+  if (intents.includes("FINANCIAL_STATEMENTS_ML")) {
+    bindModel("financial_statements_ml", "Monitors Balance Sheet equality, Net Profit margin, negative cash & unpriced stock");
+    const fsMl = await runFinancialStatementsMl(input.tenantId);
+    cards.push(
+      { label: "Revenue", value: formatInr(fsMl.totalRevenue), tone: "emerald" },
+      { label: "Net Profit", value: formatInr(fsMl.netProfit), sublabel: `Margin ${fsMl.netMarginPct}%`, tone: fsMl.netProfit >= 0 ? "emerald" : "rose" },
+      { label: "BS Diff", value: formatInr(fsMl.balanceSheetDiff), sublabel: fsMl.status, tone: fsMl.status === "BALANCED" ? "emerald" : "amber" },
+      { label: "Opening Diff", value: formatInr(fsMl.openingDiff), tone: Math.abs(fsMl.openingDiff) <= 0.01 ? "emerald" : "amber" }
+    );
+    answerSections.push(
+      isHindi
+        ? `**Balance Sheet & P&L ML Guard (\`financial_statements_ml\`):** स्थिति **${fsMl.status}** | Revenue **${formatInr(fsMl.totalRevenue)}**, Expenses **${formatInr(fsMl.totalExpenses)}**, Net Profit **${formatInr(fsMl.netProfit)} (${fsMl.netMarginPct}%)** | Assets **${formatInr(fsMl.totalAssets)}** vs Liab+Eq **${formatInr(fsMl.totalLiabEquity)}** (Opening Diff: **${formatInr(fsMl.openingDiff)}**, Negative Cash Ledgers: **${fsMl.negativeCashLedgersCount}**, Unpriced Stock: **${fsMl.unpricedStockItemsCount}**)।`
+        : `**Balance Sheet & P&L ML Guard (\`financial_statements_ml\`):** **${fsMl.status}** | Rev **${formatInr(fsMl.totalRevenue)}**, Exp **${formatInr(fsMl.totalExpenses)}**, NP **${formatInr(fsMl.netProfit)} (${fsMl.netMarginPct}%)** | Assets **${formatInr(fsMl.totalAssets)}** vs L+E **${formatInr(fsMl.totalLiabEquity)}**.`
+    );
+  }
+
+  // 0h. Live Accounting Standards (AS / Ind AS) ML (`ind_as_ml`)
+  if (intents.includes("ACCOUNTING_STANDARDS_ML")) {
+    bindModel("ind_as_ml", "Checks AS 2/10/11/16/22 & Ind AS 2/12/16/21/23 applicability and gaps");
+    const std = await runAccountingStandardsAuditMl(input.tenantId);
+    answerSections.push(
+      `**Accounting Standards ML (\`ind_as_ml\` — ${std.applicableFramework}):**\n` +
+        std.highlights.map((h) => `• ${h}`).join("\n")
+    );
+  }
+
+  // 0i. Live Standards on Audit ML (`standards_on_audit_ml`)
+  if (intents.includes("STANDARDS_ON_AUDIT_ML")) {
+    bindModel("standards_on_audit_ml", "Computes SA 320 materiality, SA 240 fraud flags, SA 500 evidence & SA 530 samples");
+    const sa = await runStandardsOnAuditMl(input.tenantId);
+    answerSections.push(
+      `**Standards on Audit ML (\`standards_on_audit_ml\`):** SA 320 Materiality **${formatInr(sa.overallMaterialityInr)}** (Perf: ${formatInr(sa.performanceMaterialityInr)}) | Posted Vouchers: **${sa.totalPostedVouchers}**, Verified: **${sa.verifiedVouchersCount}**, Sampled: **${sa.sa530ManuallySampled}**, Evidence Attached: **${sa.sa500AttachedEvidenceCount}** | SA 240 Sunday ≥1L: **${sa.sa240SundayHighValue}**, Round-Sum ≥50k: **${sa.sa240RoundSumEntries}**.`
+    );
+  }
+
+  // 0j. Live Payroll ML (`esi_epf_ml`)
+  if (intents.includes("PAYROLL_ML")) {
+    bindModel("esi_epf_ml", "Tracks employees, EPF ₹15k ceiling, ESI ₹21k eligibility & payroll runs");
+    const pr = await runPayrollMl(input.tenantId);
+    answerSections.push(
+      `**Payroll & ESI/EPF ML (\`esi_epf_ml\`):** Employees **${pr.employeeCount}** | Above EPF ₹15k Cap: **${pr.aboveEpf15kCeiling}** | ESI Eligible (≤₹21k): **${pr.esiEligibleUnder21k}** | Monthly Gross: **${formatInr(pr.monthlyGrossPayrollInr)}** | Payroll Runs: **${pr.payrollRunsCount}** (Net Paid: ${formatInr(pr.totalNetPaidInr)}).`
+    );
+  }
+
+  // 0k. Live Financial Management / Ratios / Cash Flow ML (`financial_management_ml`)
+  if (intents.includes("FINANCIAL_MGMT_ML")) {
+    bindModel("financial_management_ml", "Computes Current Ratio, Debt-Equity, Working Capital, Cash/Bank & Net Margin");
+    const fm = await runFinancialManagementMl(input.tenantId);
+    answerSections.push(
+      `**Financial Management ML (\`financial_management_ml\`):** Current Ratio **${fm.currentRatio}x** | Debt/Equity **${fm.debtEquityRatio}x** | Working Capital **${formatInr(fm.workingCapitalInr)}** | Cash & Bank **${formatInr(fm.cashAndBankInr)}** | Net Margin **${fm.netMarginPct}%**.`
+    );
+  }
+
+  // 0l. Live Cost Accounting ML (`cost_accounting_ml`)
+  if (intents.includes("COST_ACCOUNTING_ML")) {
+    bindModel("cost_accounting_ml", "Computes CAS-4 Gross Margin %, Overheads %, BOM count & Manufacturing Journals");
+    const ca = await runCostAccountingMl(input.tenantId);
+    answerSections.push(
+      `**Cost Accounting ML (\`cost_accounting_ml\`):** Gross Margin **${ca.grossMarginPct}%** (Sales ${formatInr(ca.salesBaseInr)} vs Direct Purch ${formatInr(ca.directPurchaseInr)}) | Overheads **${formatInr(ca.overheadExpensesInr)} (${ca.overheadToSalesPct}%)** | BOMs **${ca.bomCount}** | Stock/Mfg Journals **${ca.mfgAndStockJournals}**.`
+    );
+  }
+
+  // 0m. Live Companies Act 2013 & MSME ML (`msme_companies_ml`)
+  if (intents.includes("COMPANIES_ACT_ML")) {
+    bindModel("msme_companies_ml", "Checks Sec 185/186 loans, Schedule II PPE, Rule 11(g) audit trail & MSME Form 1");
+    const co = await runCompaniesActMl(input.tenantId);
+    answerSections.push(
+      `**Companies Act 2013 & MSME ML (\`msme_companies_ml\`):** Entities **${co.entitiesInGroup}** | Sec 185 Director Loans: **${co.sec185DirectorLoanLedgers}** | Sec 186 Inter-Co Check: **${co.sec186InterCoCheckRequired ? "Required" : "N/A"}** | Schedule II PPE Ledgers: **${co.schedule2FixedAssetLedgers}** | MSME Form 1 (>45d): **${co.msmeForm1Overdue45dCount} bills (${formatInr(co.msmeForm1Overdue45dInr)})** | Rule 11(g) Edit Log: **Active ✓**.`
+    );
+  }
+
+  // 0n. Live Labour Law ML (`labour_law_ml`)
+  if (intents.includes("LABOUR_LAW_ML")) {
+    bindModel("labour_law_ml", "Checks Code on Wages, EPF/ESI applicability thresholds, Bonus & Gratuity provisions");
+    const ll = await runLabourLawMl(input.tenantId);
+    answerSections.push(
+      `**Labour Law & Codes ML (\`labour_law_ml\`):** Employees **${ll.employeesCount}** | EPF (≥20): **${ll.epfThresholdApplicable ? "Applicable" : "Below"}** | ESI (≥10): **${ll.esiThresholdApplicable ? "Applicable" : "Below"}** (${ll.esiEligibleEmployees} eligible) | Est. Bonus: **${formatInr(ll.estMonthlyStatutoryBonusInr)}/mo** | Est. Gratuity: **${formatInr(ll.estMonthlyGratuityProvisionInr)}/mo**.`
+    );
+  }
+
+  // 0o. Live Foreign Exchange & FEMA ML (`forex_fema_ml`)
+  if (intents.includes("FOREX_FEMA_ML")) {
+    bindModel("forex_fema_ml", "Tracks multi-currency exposure, AS 11, EDPMS 9m & IDPMS 6m FEMA compliance");
+    const fx = await runForexFemaMl(input.tenantId);
+    answerSections.push(
+      `**Foreign Exchange & FEMA ML (\`forex_fema_ml\`):** FX/Import Vouchers **${fx.totalFxAndImportVouchers}** | Currencies: **${fx.currenciesActive.join(", ") || "INR only"}** | EDPMS (>9m Export Overdue): **${fx.edpms9mOverdueExports}** | IDPMS (>6m Import Overdue): **${fx.idpms6mOverdueImports}**.`
+    );
+  }
+
+  // 0p. Live Customs Act, 1962 & ICEGATE BOE ML (`customs_law_ml`)
+  if (intents.includes("CUSTOMS_LAW_ML")) {
+    bindModel("customs_law_ml", "Checks Bill of Entry completeness, Assessable Value, BCD/SWS & Sec 3(7) IGST ITC");
+    const cu = await runCustomsLawMl(input.tenantId);
+    answerSections.push(
+      `**Customs Act 1962 ML (\`customs_law_ml\`):** Import/BOE Vouchers **${cu.totalImportAndBoeVouchers}** | Missing BOE No: **${cu.missingBoeNumberCount}** | Assessable Value: **${formatInr(cu.totalAssessableValueInr)}** | Recoverable IGST ITC (Sec 3(7)): **${formatInr(cu.totalCustomsIgstItcInr)}** | Total Import Value: **${formatInr(cu.totalImportValueInr)}**.`
+    );
+  }
+
+  // 0q. Central ML Meta-Orchestrator & Overfit/Drift Watchdog
+  if (/overfit|drift|meta.*sync|all.*ml.*model|sync.*model|ओवरफिट|सिंक/i.test(input.prompt)) {
+    const metaSync = await runCentralOrchestratorMetaSync();
+    answerSections.push(
+      `**Central ML Meta-Orchestrator & Overfit Watchdog (\`central_orchestrator\`):** Total **${metaSync.totalModelsMonitored} models** | Healthy: **${metaSync.healthyCount}** | Overfit Watch: **${metaSync.overfitWatchCount}** | Stale (>30d): **${metaSync.staleCount}** | Regulatory Updates: Approval-gated via \`/api/accounting/regulatory-sync\`.`
+    );
   }
 
   // 1. PAN Cross-Subsidiary Party Consolidation & Financial Deal Decision

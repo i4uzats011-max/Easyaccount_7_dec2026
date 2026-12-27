@@ -25,7 +25,13 @@ export type DomainModelKey =
   | "bank_statement_ml"
   | "dr_cr_balance_ml"
   | "pdf_entry_anomaly_ml"
-  | "universal_document_ml";
+  | "universal_document_ml"
+  | "loan_ledger_ml"
+  | "financial_statements_ml"
+  | "standards_on_audit_ml"
+  | "labour_law_ml"
+  | "forex_fema_ml"
+  | "customs_law_ml";
 
 const DEFAULT_MODELS: Array<{
   key: DomainModelKey;

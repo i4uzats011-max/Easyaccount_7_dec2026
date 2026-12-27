@@ -121,6 +121,7 @@ import {
 import { SalesInvoiceStudio } from "./SalesInvoiceStudio";
 import { SmartErpChatbot } from "./SmartErpChatbot";
 import { DualAnomalyMonitorPanel } from "./DualAnomalyMonitorPanel";
+import { RegulatoryNewsPanel } from "./RegulatoryNewsPanel";
 import {
   BankSuspenseAndVerifierPanel,
   BranchComparisonPanel,
@@ -2804,6 +2805,9 @@ export function SapErpApp({ initialData, initialSealedVouchers }: Props) {
                   }}
                 />
               )}
+
+              {/* Live Regulatory, GST Portal, Tax & Court-Law News Panel */}
+              <RegulatoryNewsPanel />
 
               {/* Top 4 Zoho + Tally + GST Pulse KPI Cards */}
               <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4">
