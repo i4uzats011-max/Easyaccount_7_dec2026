@@ -132,31 +132,64 @@ const BRS_KEYWORD_RULES: Array<{ pattern: RegExp; glKeywords: RegExp; ruleName: 
 
 export async function buildEnterpriseCompliancePack(tenantId: string, entityId?: string | null) {
   await ensureComplianceAuditTrailTable();
+  const scopedEntityId = entityId && entityId !== "ALL" ? entityId : null;
   const [entityRows, allVouchers, suspenseRows, accounts, billRows, tdsRows, auditEventsRes] = await Promise.all([
     db.select().from(entities).where(eq(entities.tenant_id, tenantId)),
     db
       .select()
       .from(vouchers)
       .where(
-        entityId && entityId !== "ALL"
-          ? and(eq(vouchers.tenant_id, tenantId), eq(vouchers.entity_id, entityId))
+        scopedEntityId
+          ? and(eq(vouchers.tenant_id, tenantId), eq(vouchers.entity_id, scopedEntityId))
           : eq(vouchers.tenant_id, tenantId)
       )
       .orderBy(desc(vouchers.posting_date)),
     db
       .select()
       .from(bankSuspenseEntries)
-      .where(eq(bankSuspenseEntries.tenant_id, tenantId))
+      .where(
+        scopedEntityId
+          ? and(eq(bankSuspenseEntries.tenant_id, tenantId), eq(bankSuspenseEntries.entity_id, scopedEntityId))
+          : eq(bankSuspenseEntries.tenant_id, tenantId)
+      )
       .orderBy(desc(bankSuspenseEntries.created_at))
       .limit(100),
-    db.select().from(chartOfAccounts).where(eq(chartOfAccounts.tenant_id, tenantId)),
-    db.select().from(billAllocations).where(eq(billAllocations.tenant_id, tenantId)).catch(() => []),
-    db.select().from(tdsChallans).where(eq(tdsChallans.tenant_id, tenantId)),
-    pool.query(
-      `SELECT id, voucher_id, action_type, actor_email, previous_state, new_state, remarks, created_at
-       FROM erp_audit_trail WHERE tenant_id = $1 ORDER BY created_at DESC LIMIT 40`,
-      [tenantId]
-    ),
+    db
+      .select()
+      .from(chartOfAccounts)
+      .where(
+        scopedEntityId
+          ? and(eq(chartOfAccounts.tenant_id, tenantId), eq(chartOfAccounts.entity_id, scopedEntityId))
+          : eq(chartOfAccounts.tenant_id, tenantId)
+      ),
+    db
+      .select()
+      .from(billAllocations)
+      .where(
+        scopedEntityId
+          ? and(eq(billAllocations.tenant_id, tenantId), eq(billAllocations.entity_id, scopedEntityId))
+          : eq(billAllocations.tenant_id, tenantId)
+      )
+      .catch(() => []),
+    db
+      .select()
+      .from(tdsChallans)
+      .where(
+        scopedEntityId
+          ? and(eq(tdsChallans.tenant_id, tenantId), eq(tdsChallans.entity_id, scopedEntityId))
+          : eq(tdsChallans.tenant_id, tenantId)
+      ),
+    scopedEntityId
+      ? pool.query(
+          `SELECT id, voucher_id, action_type, actor_email, previous_state, new_state, remarks, created_at
+           FROM erp_audit_trail WHERE tenant_id = $1 AND entity_id = $2 ORDER BY created_at DESC LIMIT 40`,
+          [tenantId, scopedEntityId]
+        )
+      : pool.query(
+          `SELECT id, voucher_id, action_type, actor_email, previous_state, new_state, remarks, created_at
+           FROM erp_audit_trail WHERE tenant_id = $1 ORDER BY created_at DESC LIMIT 40`,
+          [tenantId]
+        ),
   ]);
 
   const postedVouchers = allVouchers.filter((v) => v.status === "POSTED");
@@ -277,7 +310,7 @@ export async function buildEnterpriseCompliancePack(tenantId: string, entityId?:
       daysElapsed: item.daysElapsed ?? 0,
       unpaidAmount: item.amount,
       itcAtRisk: item.taxOrRiskAmount,
-      whatsappText: `Namaste ${item.partyName}, GST Sec 16(2) Notice: Invoice ${item.voucherNumber} (dt ${item.postingDate}) par ₹${item.amount.toLocaleString("en-IN")} balance ${item.daysElapsed} din se pending hai (180-day Rule 37 ITC risk ₹${item.taxOrRiskAmount.toLocaleString("en-IN")}). Kripya payment reconciliation confirm karein.`,
+      whatsappText: `GST Sec 16(2) Notice — Dear ${item.partyName}, Invoice ${item.voucherNumber} (dated ${item.postingDate}) has an unpaid balance of ₹${item.amount.toLocaleString("en-IN")} pending for ${item.daysElapsed} days (Rule 37 ITC risk: ₹${item.taxOrRiskAmount.toLocaleString("en-IN")}). Kindly confirm payment reconciliation status.`,
       emailSubject: `[Action Required] 180-Day GST Rule 37 Reconciliation — Inv ${item.voucherNumber}`,
       emailBody: `Dear ${item.partyName},\n\nInvoice ${item.voucherNumber} dated ${item.postingDate} shows unpaid balance ₹${item.amount.toLocaleString("en-IN")} aged ${item.daysElapsed} days (Rule 37 ITC impact ₹${item.taxOrRiskAmount.toLocaleString("en-IN")}). Kindly confirm settlement / credit note status.\n\nRegards,\nAccounts Compliance Team`,
     });
@@ -292,7 +325,7 @@ export async function buildEnterpriseCompliancePack(tenantId: string, entityId?:
       daysElapsed: 0,
       unpaidAmount: gstFlag.amount,
       itcAtRisk: gstFlag.taxOrRiskAmount,
-      whatsappText: `Namaste ${gstFlag.partyName}, kripya Invoice ${gstFlag.voucherNumber} ke liye apna valid 15-digit GSTIN & GSTR-1 filing status share karein taaki GSTR-2B ITC (₹${gstFlag.taxOrRiskAmount.toLocaleString("en-IN")}) match ho sake.`,
+      whatsappText: `Dear ${gstFlag.partyName}, please share your valid 15-digit GSTIN and GSTR-1 filing status for Invoice ${gstFlag.voucherNumber} so that GSTR-2B ITC (₹${gstFlag.taxOrRiskAmount.toLocaleString("en-IN")}) can be reconciled promptly.`,
       emailSubject: `Missing GSTIN / GSTR-2B Sync Request — ${gstFlag.voucherNumber}`,
       emailBody: `Dear ${gstFlag.partyName},\n\nPlease share your 15-digit GSTIN and GSTR-1 filing details for ${gstFlag.voucherNumber} (Taxable/Total ₹${gstFlag.amount.toLocaleString("en-IN")}, GST ₹${gstFlag.taxOrRiskAmount.toLocaleString("en-IN")}).`,
     });

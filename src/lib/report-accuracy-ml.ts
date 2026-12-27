@@ -121,7 +121,7 @@ export async function runReportAccuracyMl(tenantId: string) {
   const mismatchCnt = checks.filter((c) => c.status === "MISMATCH").length;
   const accuracyPct = Number((((accurateCnt + checks.filter((c) => c.status === "WARNING").length * 0.7) / checks.length) * 100).toFixed(1));
 
-  const json = JSON.stringify({ lastTenantId: tenantId, accuracyPct, accurateCnt, mismatchCnt, checkedAt: new Date().toISOString() });
+  const json = JSON.stringify({ lastCheckedTenantScoped: true, accuracyPct, accurateCnt, mismatchCnt, checkedAt: new Date().toISOString() });
   const { upsertMlRegistryLocked } = await import("@/lib/ml-registry-upsert");
   await upsertMlRegistryLocked({
     modelKey: "report_accuracy_ml",

@@ -1,5 +1,5 @@
 import "server-only";
-import { and, eq, notLike, sql } from "drizzle-orm";
+import { and, eq, ne, notLike, sql } from "drizzle-orm";
 import {
   billAllocations,
   chartOfAccounts,
@@ -127,7 +127,8 @@ export async function runRegulationComplianceAudit(
       .where(
         and(
           notLike(mlModelRegistry.model_key, "%:%"),
-          notLike(mlModelRegistry.model_key, "%_notice_reply_ml")
+          notLike(mlModelRegistry.model_key, "%_notice_reply_ml"),
+          ne(mlModelRegistry.model_key, "document_extraction_learner")
         )
       ),
     listAiGatewayModels().catch(() => ({

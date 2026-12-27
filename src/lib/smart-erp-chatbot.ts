@@ -1,5 +1,5 @@
 import "server-only";
-import { and, eq, notLike, sql } from "drizzle-orm";
+import { and, eq, ne, notLike, sql } from "drizzle-orm";
 import { db, entities, mlModelRegistry, tenants } from "@/db";
 import { askAccountingCopilotDetailed } from "@/lib/ai";
 import { ABC_MACHINERY_AND_TRADING_ACCOUNTS } from "@/lib/abc-blueprint-catalog";
@@ -418,7 +418,8 @@ export async function getChatbotBootstrapMetadata(tenantId: string, entityId?: s
       .where(
         and(
           notLike(mlModelRegistry.model_key, "%:%"),
-          notLike(mlModelRegistry.model_key, "%_notice_reply_ml")
+          notLike(mlModelRegistry.model_key, "%_notice_reply_ml"),
+          ne(mlModelRegistry.model_key, "document_extraction_learner")
         )
       ),
     db.execute(sql`
