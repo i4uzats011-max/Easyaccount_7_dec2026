@@ -85,21 +85,61 @@ export function computeAdvanceTaxSchedule(input: {
   let baseTax = 0;
   let surcharge = 0;
 
+  const applySurchargeWithMarginalRelief = (
+    inc: number,
+    baseFn: (x: number) => number,
+    tiers: Array<{ threshold: number; rate: number }>
+  ): number => {
+    const base = baseFn(inc);
+    let activeTier: { threshold: number; rate: number } | null = null;
+    for (const tier of tiers) {
+      if (inc > tier.threshold) {
+        activeTier = tier;
+        break;
+      }
+    }
+    if (!activeTier) return 0;
+    const rawSurcharge = round2(base * activeTier.rate);
+    const totalWithSurcharge = base + rawSurcharge;
+    // Prior threshold base + prior tier surcharge
+    const prevTier = tiers.find((t) => t.threshold < activeTier!.threshold);
+    const prevBase = baseFn(activeTier.threshold);
+    const prevTotal = prevBase + (prevTier ? round2(prevBase * prevTier.rate) : 0);
+    const maxAllowed = prevTotal + (inc - activeTier.threshold);
+    if (totalWithSurcharge > maxAllowed) {
+      return round2(Math.max(0, maxAllowed - base));
+    }
+    return rawSurcharge;
+  };
+
   if (input.constitution === "COMPANY_115BAA") {
     baseTax = round2(income * 0.22);
     surcharge = round2(baseTax * 0.1);
   } else if (input.constitution === "COMPANY_25") {
-    baseTax = round2(income * 0.25);
-    surcharge = income > 100_000_000 ? round2(baseTax * 0.12) : income > 10_000_000 ? round2(baseTax * 0.07) : 0;
+    const fn = (x: number) => round2(x * 0.25);
+    baseTax = fn(income);
+    surcharge = applySurchargeWithMarginalRelief(income, fn, [
+      { threshold: 100_000_000, rate: 0.12 },
+      { threshold: 10_000_000, rate: 0.07 },
+    ]);
   } else if (input.constitution === "COMPANY_30") {
-    baseTax = round2(income * 0.3);
-    surcharge = income > 100_000_000 ? round2(baseTax * 0.12) : income > 10_000_000 ? round2(baseTax * 0.07) : 0;
+    const fn = (x: number) => round2(x * 0.3);
+    baseTax = fn(income);
+    surcharge = applySurchargeWithMarginalRelief(income, fn, [
+      { threshold: 100_000_000, rate: 0.12 },
+      { threshold: 10_000_000, rate: 0.07 },
+    ]);
   } else if (input.constitution === "LLP_FIRM") {
-    baseTax = round2(income * 0.3);
-    surcharge = income > 10_000_000 ? round2(baseTax * 0.12) : 0;
+    const fn = (x: number) => round2(x * 0.3);
+    baseTax = fn(income);
+    surcharge = applySurchargeWithMarginalRelief(income, fn, [{ threshold: 10_000_000, rate: 0.12 }]);
   } else {
     baseTax = calcNewRegimeIndividualTax(income);
-    surcharge = income > 20_000_000 ? round2(baseTax * 0.25) : income > 10_000_000 ? round2(baseTax * 0.15) : income > 5_000_000 ? round2(baseTax * 0.1) : 0;
+    surcharge = applySurchargeWithMarginalRelief(income, calcNewRegimeIndividualTax, [
+      { threshold: 20_000_000, rate: 0.25 },
+      { threshold: 10_000_000, rate: 0.15 },
+      { threshold: 5_000_000, rate: 0.1 },
+    ]);
   }
 
   const cess = round2((baseTax + surcharge) * 0.04);

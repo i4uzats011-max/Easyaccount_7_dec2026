@@ -19,8 +19,9 @@ function round2(n: number): number {
 }
 
 export function fyLabelFromFromDate(fromIso: string): string {
-  const y = Number((fromIso || "2026-04-01").slice(0, 4)) || 2026;
-  const m = Number((fromIso || "2026-04-01").slice(5, 7)) || 4;
+  const now = new Date();
+  const y = Number((fromIso || "").slice(0, 4)) || now.getFullYear();
+  const m = Number((fromIso || "").slice(5, 7)) || now.getMonth() + 1;
   const start = m >= 4 ? y : y - 1;
   return `${start}-${String(start + 1).slice(-2)}`;
 }
@@ -251,8 +252,10 @@ export async function generateSchedule3BalanceSheetAndNotes(opts: {
   await ensureSchedule3MappingTables();
 
   const scopeId = opts.entityId && opts.entityId !== "ALL" ? opts.entityId : null;
-  const from = opts.from && /^\d{4}-\d{2}-\d{2}$/.test(opts.from) ? opts.from : "2026-04-01";
-  const to = opts.to && /^\d{4}-\d{2}-\d{2}$/.test(opts.to) ? opts.to : "2027-03-31";
+  const nowD = new Date();
+  const defFyStart = nowD.getMonth() >= 3 ? nowD.getFullYear() : nowD.getFullYear() - 1;
+  const from = opts.from && /^\d{4}-\d{2}-\d{2}$/.test(opts.from) ? opts.from : `${defFyStart}-04-01`;
+  const to = opts.to && /^\d{4}-\d{2}-\d{2}$/.test(opts.to) ? opts.to : `${defFyStart + 1}-03-31`;
   const fyLabel = (opts.fyLabel || "").trim() || fyLabelFromFromDate(from);
 
   const [entRows, grpRows, accRows, partyRows, itemRows, allTimeSums, periodSums, vchTypeRows, headingRes, mapRes] =

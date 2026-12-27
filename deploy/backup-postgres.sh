@@ -54,16 +54,19 @@ fi
 DUMP_FILE="${BACKUP_DIR}/myaccount_${TS}.dump"
 SQL_LATEST="${BACKUP_DIR}/latest_myaccount.sql.gz"
 
+# Strip PG17/18-only GUCs and public schema drop/recreate (Neon keeps pgvector extension anchored in schema public)
+FILTER_RX='^SET (transaction_timeout|idle_session_timeout)|^(DROP|CREATE) SCHEMA (IF EXISTS )?public;'
+
 echo "[$(date -Is)] Dumping Primary PostgreSQL -> ${DUMP_FILE}"
 "${PG_DUMP_BIN}" "${DATABASE_URL}" --schema=public --no-owner --no-privileges --format=custom --compress=9 --file="${DUMP_FILE}"
-"${PG_DUMP_BIN}" "${DATABASE_URL}" --schema=public --no-owner --no-privileges --clean --if-exists | grep -vE '^SET (transaction_timeout|idle_session_timeout)' | gzip > "${SQL_LATEST}"
+"${PG_DUMP_BIN}" "${DATABASE_URL}" --schema=public --no-owner --no-privileges --clean --if-exists | grep -vE "${FILTER_RX}" | gzip > "${SQL_LATEST}"
 
 if [ -n "${BACKUP_DATABASE_URL:-}" ]; then
   # PgBouncer (-pooler) rejects pg_dump session parameters and bulk COPY; use Neon direct endpoint automatically
   BACKUP_DIRECT_URL="${BACKUP_DATABASE_URL/-pooler./.}"
   echo "[$(date -Is)] Replicating snapshot to Remote Neon Backup DB (direct endpoint)..."
   "${PG_DUMP_BIN}" "${DATABASE_URL}" --schema=public --no-owner --no-privileges --clean --if-exists \
-    | grep -vE '^SET (transaction_timeout|idle_session_timeout)' \
+    | grep -vE "${FILTER_RX}" \
     | "${PSQL_BIN}" "${BACKUP_DIRECT_URL}" -q -v ON_ERROR_STOP=1 >/dev/null
   echo "[$(date -Is)] Remote Neon Backup sync complete!"
 else

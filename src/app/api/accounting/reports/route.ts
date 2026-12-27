@@ -39,6 +39,21 @@ export async function GET(request: Request) {
     return true;
   });
 
+  const filteredTdsList = tdsList.filter((t) => {
+    if (entityId && t.entity_id !== entityId) return false;
+    const dStr = t.created_at instanceof Date ? t.created_at.toISOString().slice(0, 10) : String(t.created_at || "").slice(0, 10);
+    if (fromDate && dStr && dStr < fromDate) return false;
+    if (toDate && dStr && dStr > toDate) return false;
+    return true;
+  });
+
+  const filteredPayrollList = payrollList.filter((p) => {
+    if (entityId && p.entity_id !== entityId) return false;
+    if (fromDate && p.month_key && `${p.month_key}-31` < fromDate) return false;
+    if (toDate && p.month_key && `${p.month_key}-01` > toDate) return false;
+    return true;
+  });
+
   const gstEntities = entityList.filter((e) => e.is_gst_registered);
   const iffMode = url.searchParams.get("iff") === "true";
   const nowD = new Date();
@@ -57,14 +72,14 @@ export async function GET(request: Request) {
     gstr2b,
     gstr3b,
     tdsSummary: {
-      totalDeducted: tdsList.reduce((s, t) => s + Number(t.tds_amount), 0),
-      challans: tdsList,
+      totalDeducted: filteredTdsList.reduce((s, t) => s + Number(t.tds_amount), 0),
+      challans: filteredTdsList,
     },
     payrollSummary: {
-      totalGross: payrollList.reduce((s, p) => s + Number(p.gross_salary), 0),
-      totalEpf: payrollList.reduce((s, p) => s + Number(p.epf_employee) + Number(p.epf_employer), 0),
-      totalEsi: payrollList.reduce((s, p) => s + Number(p.esi_employee) + Number(p.esi_employer), 0),
-      runs: payrollList,
+      totalGross: filteredPayrollList.reduce((s, p) => s + Number(p.gross_salary), 0),
+      totalEpf: filteredPayrollList.reduce((s, p) => s + Number(p.epf_employee) + Number(p.epf_employer), 0),
+      totalEsi: filteredPayrollList.reduce((s, p) => s + Number(p.esi_employee) + Number(p.esi_employer), 0),
+      runs: filteredPayrollList,
     },
   };
 

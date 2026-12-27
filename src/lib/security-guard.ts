@@ -38,13 +38,15 @@ function cleanupMap(map: Map<string, RateBucket>, now: number) {
 }
 
 export function getClientIp(req: Request | NextRequest): string {
-  const xff = req.headers.get("x-forwarded-for");
-  if (xff) {
-    const first = xff.split(",")[0]?.trim();
-    if (first) return first.slice(0, 64);
-  }
+  // Prefer X-Real-IP (overwritten by Nginx to $remote_addr) so spoofed X-Forwarded-For cannot bypass rate limits
   const realIp = req.headers.get("x-real-ip");
   if (realIp) return realIp.trim().slice(0, 64);
+  const xff = req.headers.get("x-forwarded-for");
+  if (xff) {
+    const parts = xff.split(",").map((s) => s.trim()).filter(Boolean);
+    const last = parts[parts.length - 1];
+    if (last) return last.slice(0, 64);
+  }
   return "unknown";
 }
 

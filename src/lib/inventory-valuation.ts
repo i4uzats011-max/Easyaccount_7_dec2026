@@ -20,6 +20,8 @@ export interface MethodValuationSummary {
   closingValue: number;
   effectiveUnitCost: number;
   cogsValue: number;
+  statutoryAllowed: boolean;
+  standardNote: string;
 }
 
 export function compareInventoryValuationMethods(moves: StockValuationMove[]): {
@@ -98,6 +100,8 @@ export function compareInventoryValuationMethods(moves: StockValuationMove[]): {
       closingValue: fifoVal,
       effectiveUnitCost: fifoQty > 0 ? round2(fifoVal / fifoQty) : 0,
       cogsValue: round2(fifoCogs),
+      statutoryAllowed: true,
+      standardNote: "Permitted under AS 2, Ind AS 2 & Income Tax ICDS II (value at lower of Cost or NRV).",
     },
     lifo: {
       method: "LIFO",
@@ -105,6 +109,8 @@ export function compareInventoryValuationMethods(moves: StockValuationMove[]): {
       closingValue: lifoVal,
       effectiveUnitCost: lifoQty > 0 ? round2(lifoVal / lifoQty) : 0,
       cogsValue: round2(lifoCogs),
+      statutoryAllowed: false,
+      standardNote: "Reference only — LIFO is NOT permitted under AS 2, Ind AS 2, or ICDS II for Indian statutory reporting.",
     },
     weightedAverage: {
       method: "WEIGHTED_AVERAGE",
@@ -112,6 +118,8 @@ export function compareInventoryValuationMethods(moves: StockValuationMove[]): {
       closingValue: waVal,
       effectiveUnitCost: waQty > 0 ? round2(waVal / waQty) : 0,
       cogsValue: round2(waCogs),
+      statutoryAllowed: true,
+      standardNote: "Permitted under AS 2, Ind AS 2 & Income Tax ICDS II (value at lower of Cost or NRV).",
     },
   };
 }

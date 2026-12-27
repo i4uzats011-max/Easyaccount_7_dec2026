@@ -1887,7 +1887,13 @@ export async function computeFinancialStatements(
         ? "MANDATORY Self-Certified Reconciliation (> Rs 5 Cr)"
         : "EXEMPT (Turnover <= Rs 5 Cr)",
     preparedGstr9: {
-      fy: "2026-27",
+      fy: (() => {
+        const ref = opts?.fromDate || new Date().toISOString().slice(0, 10);
+        const y = Number(ref.slice(0, 4)) || new Date().getFullYear();
+        const m = Number(ref.slice(5, 7)) || (new Date().getMonth() + 1);
+        const sy = m >= 4 ? y : y - 1;
+        return `${sy}-${String((sy + 1) % 100).padStart(2, "0")}`;
+      })(),
       table4_outwardTaxable: gstSalesTurnover,
       table4_outputTax: outputGstTotal,
       table6_itcAvailed: gstr2bEligibleItcTotal,
@@ -1898,7 +1904,13 @@ export async function computeFinancialStatements(
       table9_netTaxPayable: Number(Math.max(0, outputGstTotal - gstr2bEligibleItcTotal).toFixed(2)),
     },
     preparedGstr9c: {
-      fy: "2026-27",
+      fy: (() => {
+        const ref = opts?.fromDate || new Date().toISOString().slice(0, 10);
+        const y = Number(ref.slice(0, 4)) || new Date().getFullYear();
+        const m = Number(ref.slice(5, 7)) || (new Date().getMonth() + 1);
+        const sy = m >= 4 ? y : y - 1;
+        return `${sy}-${String((sy + 1) % 100).padStart(2, "0")}`;
+      })(),
       table5_auditedBookTurnover: totals.revenue,
       table5_gstr9Turnover: gstSalesTurnover,
       table5_unreconciledDiff: Number((totals.revenue - gstSalesTurnover).toFixed(2)),

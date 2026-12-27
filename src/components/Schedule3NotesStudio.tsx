@@ -90,10 +90,14 @@ export function Schedule3NotesStudio({
   showOpenNewTab?: boolean;
   onStatus?: (msg: string) => void;
 }) {
+  const defaultFyStartYr = (() => {
+    const d = new Date();
+    return d.getMonth() >= 3 ? d.getFullYear() : d.getFullYear() - 1;
+  })();
   const [framework, setFramework] = useState<"AS" | "IND_AS">("AS");
-  const [fyLabel, setFyLabel] = useState("2026-27");
-  const [periodFrom, setPeriodFrom] = useState(fromDate || "2026-04-01");
-  const [periodTo, setPeriodTo] = useState(toDate || "2027-03-31");
+  const [fyLabel, setFyLabel] = useState(`${defaultFyStartYr}-${String((defaultFyStartYr + 1) % 100).padStart(2, "0")}`);
+  const [periodFrom, setPeriodFrom] = useState(fromDate || `${defaultFyStartYr}-04-01`);
+  const [periodTo, setPeriodTo] = useState(toDate || `${defaultFyStartYr + 1}-03-31`);
   const [viewTab, setViewTab] = useState<"mapper" | "balance_sheet" | "notes" | "readiness">("mapper");
   const [data, setData] = useState<Sch3Payload | null>(null);
   const [loading, setLoading] = useState(false);

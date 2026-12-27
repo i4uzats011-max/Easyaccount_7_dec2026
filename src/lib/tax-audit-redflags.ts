@@ -59,8 +59,12 @@ export function scanTaxAuditRedFlags(vouchers: AuditRedFlagVoucherLike[]): {
     const pName = (v.party_name || "Counterparty").trim();
     const cash = isCashLike(v);
 
-    // 1. Sec 40A(3) / Form 3CD Clause 21(d): Cash expenditure > ₹10,000
-    if (cash && (v.voucher_type === "PAYMENT" || v.voucher_type === "EXPENSE" || v.voucher_type === "PURCHASE") && amt > 10000) {
+    // 1. Sec 40A(3) / Form 3CD Clause 21(d): Cash expenditure > ₹10,000 (₹35,000 for goods carriage freight)
+    const isGoodsCarriage = /\b(gta|goods\s*carriage|transport|freight|lorry|truck\s*hire|bilty)\b/i.test(
+      `${v.narration || ""} ${pName}`
+    );
+    const limit40a3 = isGoodsCarriage ? 35000 : 10000;
+    if (cash && (v.voucher_type === "PAYMENT" || v.voucher_type === "EXPENSE" || v.voucher_type === "PURCHASE") && amt > limit40a3) {
       totalExposureInr += amt;
       flags.push({
         id: `40a3-${v.id}`,
@@ -71,7 +75,7 @@ export function scanTaxAuditRedFlags(vouchers: AuditRedFlagVoucherLike[]): {
         clauseRef: "Form 3CD Cl. 21(d) / Sec 40A(3)",
         severity: "CRITICAL",
         amount: amt,
-        title: `Cash payment/expense ₹${amt.toLocaleString("en-IN")} exceeds ₹10,000 limit`,
+        title: `Cash payment/expense ₹${amt.toLocaleString("en-IN")} exceeds ₹${limit40a3.toLocaleString("en-IN")} limit${isGoodsCarriage ? " (goods carriage)" : ""}`,
         remediation: "100% disallowance risk unless covered by Rule 6DD exception; route future payments via bank/UPI.",
       });
     }

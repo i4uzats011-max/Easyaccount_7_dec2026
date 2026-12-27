@@ -117,7 +117,9 @@ export function simulateGstr3bSetOffAndAlerts(input: {
   const totalCashTax = round2(remOutI + remOutC + remOutS + rcmCash);
   const daysLate = Math.max(0, Math.round(input.daysLate ?? 0));
   const dailyFee = input.isNilReturn ? 20 : 50;
-  const estimatedLateFee = daysLate > 0 ? Math.min(10000, daysLate * dailyFee) : 0;
+  // Sec 47 CGST rationalized late fee cap: ₹500 max for Nil return (₹250 CGST + ₹250 SGST); ₹10,000 max regular
+  const lateFeeCap = input.isNilReturn ? 500 : 10000;
+  const estimatedLateFee = daysLate > 0 ? Math.min(lateFeeCap, daysLate * dailyFee) : 0;
   const estimatedInterest18Pct = daysLate > 0 ? round2((totalCashTax * 0.18 * daysLate) / 365) : 0;
 
   const alerts: Gstr3bSimulationResult["alerts"] = [];
