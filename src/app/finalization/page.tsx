@@ -1,3 +1,4 @@
+import { Suspense } from "react";
 import { connection } from "next/server";
 import { redirect } from "next/navigation";
 import { eq } from "drizzle-orm";
@@ -6,7 +7,7 @@ import { ensureTenantAccess, getUserTenants } from "@/lib/accounting";
 import { requireSessionUser } from "@/lib/auth/server";
 import { FinalizationWorkspaceClient } from "@/components/FinalizationWorkspaceClient";
 
-export default async function FinalizationPage({
+async function FinalizationLoader({
   searchParams,
 }: {
   searchParams: Promise<{ tenantId?: string; entityId?: string; from?: string; to?: string }>;
@@ -40,5 +41,21 @@ export default async function FinalizationPage({
       initialFrom={sp.from || "2026-04-01"}
       initialTo={sp.to || "2027-03-31"}
     />
+  );
+}
+
+export default function FinalizationPage(props: {
+  searchParams: Promise<{ tenantId?: string; entityId?: string; from?: string; to?: string }>;
+}) {
+  return (
+    <Suspense
+      fallback={
+        <div className="min-h-screen bg-slate-100 flex items-center justify-center text-sm font-semibold text-slate-600">
+          Loading Balance Sheet Finalization &amp; Notes Studio...
+        </div>
+      }
+    >
+      <FinalizationLoader searchParams={props.searchParams} />
+    </Suspense>
   );
 }
