@@ -1,5 +1,5 @@
 import { NextResponse, connection } from "next/server";
-import { and, desc, eq, gte, inArray, lte } from "drizzle-orm";
+import { and, desc, eq, gte, inArray, isNull, lte, or } from "drizzle-orm";
 import {
   accountGroups,
   bankAllocations,
@@ -86,7 +86,10 @@ export async function GET(request: Request) {
         .from(partyProfiles)
         .where(
           scopedEntityId
-            ? and(eq(partyProfiles.tenant_id, tenantId), eq(partyProfiles.entity_id, scopedEntityId))
+            ? and(
+                eq(partyProfiles.tenant_id, tenantId),
+                or(eq(partyProfiles.entity_id, scopedEntityId), isNull(partyProfiles.entity_id))
+              )
             : eq(partyProfiles.tenant_id, tenantId)
         ),
       db
@@ -111,7 +114,7 @@ export async function GET(request: Request) {
       : [[], [], [], []];
 
   const targetEntity =
-    entityList.find((e) => e.id === entityId) ?? entityList[0];
+    entityList.find((e) => e.id === scopedEntityId) ?? entityList[0];
   const companyName = targetEntity?.name || access.tenant.name || "EasyAccount Company";
 
   const xml = buildTallyExportEnvelope({

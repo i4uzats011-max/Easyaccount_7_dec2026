@@ -861,7 +861,7 @@ export async function downloadBeautifulInvoicePdf(data: PdfInvoiceData): Promise
       subject: data.publicShareId ? `Invoice NanoID: ${data.publicShareId}` : data.sellerName,
       author: data.sellerName,
       keywords: universalPayload,
-      creator: "MyAccount Cloud ERP",
+      creator: "EasyAccount Cloud ERP",
     });
   } catch {
     // ignore metadata issues

@@ -1504,7 +1504,7 @@ export async function computeFinancialStatements(
     .where(and(...asOfConds));
 
   // Query voucher summaries & inventory valuations via SQL
-  const [entityRows, tenantVouchers, invAggRows, billRows] = await Promise.all([
+  const [entityRows, tenantVouchers, invAggRows, billRows, dnDirRes] = await Promise.all([
     db.select().from(entities).where(eq(entities.tenant_id, tenantId)),
     db
       .select()
@@ -1532,6 +1532,24 @@ export async function computeFinancialStatements(
         )
       )
       .catch(() => []),
+    db
+      .execute(sql`
+        SELECT v.id,
+          CASE
+            WHEN COALESCE(SUM(CASE WHEN coa.account_group = 'REVENUE' THEN jl.credit ELSE 0 END), 0) > 0 THEN 'OUTWARD'
+            WHEN COALESCE(SUM(CASE WHEN coa.account_group = 'EXPENSE' THEN jl.credit ELSE 0 END), 0) > 0 THEN 'INWARD'
+            ELSE 'OTHER'
+          END AS dir
+        FROM vouchers v
+        INNER JOIN journal_lines jl ON jl.voucher_id = v.id
+        INNER JOIN chart_of_accounts coa ON coa.id = jl.account_id
+        WHERE v.tenant_id = ${tenantId}::uuid
+          AND v.status = 'POSTED'
+          AND v.voucher_type = 'DEBIT_NOTE'
+          ${entityId ? sql`AND v.entity_id = ${entityId}::uuid` : sql``}
+        GROUP BY v.id
+      `)
+      .catch(() => ({ rows: [] })),
   ]);
 
   const postedVouchers = tenantVouchers.filter((v) => v.status === "POSTED");
@@ -1852,35 +1870,51 @@ export async function computeFinancialStatements(
           : "GSTR-1 B2B / GSTR-2B Match Warning: Missing Party GSTIN on taxable invoice",
     }));
 
-  // GSTR-9 / GSTR-9C & Annual Compliance Engine (accounts for Credit Notes & Imports)
+  // GSTR-9 / GSTR-9C & Annual Compliance Engine (accounts for Credit Notes, GL-classified Debit Notes & Imports on GST-registered entities only)
+  const dnDirMap = new Map<string, string>(
+    ((dnDirRes.rows ?? []) as Array<{ id: string; dir: string }>).map((r) => [String(r.id), String(r.dir)])
+  );
+  const gstPostedVouchers = postedVouchers.filter((v) => Boolean(entityMap.get(v.entity_id)?.is_gst_registered));
+  const outwardDebitNotes = gstPostedVouchers.filter(
+    (v) => v.voucher_type === "DEBIT_NOTE" && dnDirMap.get(v.id) === "OUTWARD"
+  );
+  const inwardDebitNotes = gstPostedVouchers.filter(
+    (v) => v.voucher_type === "DEBIT_NOTE" && dnDirMap.get(v.id) !== "OUTWARD" && dnDirMap.get(v.id) !== "OTHER"
+  );
   const gstSalesTurnover = Number(
     (
-      postedVouchers
-        .filter((v) => Boolean(entityMap.get(v.entity_id)?.is_gst_registered) && v.voucher_type === "SALES")
-        .reduce((s, v) => s + Number(v.taxable_amount || v.total_amount), 0) -
-      postedVouchers
-        .filter((v) => Boolean(entityMap.get(v.entity_id)?.is_gst_registered) && v.voucher_type === "CREDIT_NOTE")
+      gstPostedVouchers
+        .filter((v) => v.voucher_type === "SALES")
+        .reduce((s, v) => s + Number(v.taxable_amount || v.total_amount), 0) +
+      outwardDebitNotes.reduce((s, v) => s + Number(v.taxable_amount || v.total_amount), 0) -
+      gstPostedVouchers
+        .filter((v) => v.voucher_type === "CREDIT_NOTE")
         .reduce((s, v) => s + Number(v.taxable_amount || v.total_amount), 0)
     ).toFixed(2)
   );
   const outputGstTotal = Number(
     (
-      postedVouchers
+      gstPostedVouchers
         .filter((v) => v.voucher_type === "SALES")
-        .reduce((s, v) => s + Number(v.gst_amount), 0) -
-      postedVouchers
+        .reduce((s, v) => s + Number(v.gst_amount), 0) +
+      outwardDebitNotes.reduce((s, v) => s + Number(v.gst_amount), 0) -
+      gstPostedVouchers
         .filter((v) => v.voucher_type === "CREDIT_NOTE")
         .reduce((s, v) => s + Number(v.gst_amount), 0)
     ).toFixed(2)
   );
-  const purchaseVouchers = postedVouchers.filter(
-    (v) => v.voucher_type === "PURCHASE" || (v.voucher_type === "JOURNAL" && /gst journal/i.test(v.voucher_sub_type || ""))
+  const purchaseVouchers = gstPostedVouchers.filter(
+    (v) =>
+      v.voucher_type === "PURCHASE" ||
+      (v.voucher_type === "EXPENSE" && Number(v.gst_amount || 0) > 0) ||
+      (v.voucher_type === "JOURNAL" && /gst journal/i.test(v.voucher_sub_type || ""))
   );
-  const debitNotes = postedVouchers.filter((v) => v.voucher_type === "DEBIT_NOTE");
+  const debitNotes = inwardDebitNotes;
   const inputItcTotal = Number(
-    (
+    Math.max(
+      0,
       purchaseVouchers.reduce((s, v) => s + Number(v.gst_amount), 0) -
-      debitNotes.reduce((s, v) => s + Number(v.gst_amount), 0)
+        debitNotes.reduce((s, v) => s + Number(v.gst_amount), 0)
     ).toFixed(2)
   );
   const eligiblePurchases = purchaseVouchers.filter(

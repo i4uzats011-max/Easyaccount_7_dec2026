@@ -29,6 +29,9 @@ export async function POST(request: Request) {
     if (!raw) {
       return NextResponse.json({ error: "Provide spreadsheet/CSV/JSON content to parse." }, { status: 400 });
     }
+    if (raw.length > 10 * 1024 * 1024) {
+      return NextResponse.json({ error: "Pasted content too large (max 10 MB)." }, { status: 413 });
+    }
     if (raw.startsWith("{") || raw.startsWith("[")) {
       try {
         drafts = parseEwayBillJsonText(raw);

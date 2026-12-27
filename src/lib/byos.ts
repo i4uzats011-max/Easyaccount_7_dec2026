@@ -12,7 +12,7 @@ export function getVpsStorageRoot(): string {
 }
 
 function sanitizeSegment(seg: string): string {
-  return seg.replace(/[^a-zA-Z0-9._-]/g, "_").replace(/\.+/g, ".").slice(0, 80) || "file";
+  return seg.replace(/[^a-zA-Z0-9._-]/g, "_").replace(/\.+/g, ".").replace(/^\.+/, "").slice(0, 80) || "file";
 }
 
 export async function saveFileToVpsStorage(params: {
@@ -33,7 +33,7 @@ export async function saveFileToVpsStorage(params: {
   const absDir = path.resolve(/*turbopackIgnore: true*/ root, safeTenant, safeEntity, safeVoucher);
   const absFile = path.resolve(/*turbopackIgnore: true*/ absDir, diskFileName);
 
-  if (!absFile.startsWith(root)) {
+  if (!absFile.startsWith(root + path.sep)) {
     throw new Error("Invalid VPS storage path");
   }
   await fs.mkdir(absDir, { recursive: true });
@@ -45,7 +45,7 @@ export async function readFileFromVpsStorage(relativePath: string): Promise<Buff
   const root = getVpsStorageRoot();
   const cleaned = relativePath.replace(/^\/+/, "");
   const absFile = path.resolve(/*turbopackIgnore: true*/ root, ...cleaned.split("/"));
-  if (!absFile.startsWith(root)) return null;
+  if (!absFile.startsWith(root + path.sep)) return null;
   try {
     return await fs.readFile(absFile);
   } catch {
@@ -192,8 +192,9 @@ export async function uploadFileToCustomerCloud(params: {
 
   if (provider === "ONEDRIVE") {
     const cleanPath = `${folderPath}/${fileName}`.replace(/^\/+/, "");
+    const encodedPath = cleanPath.split("/").map(encodeURIComponent).join("/");
     const res = await fetch(
-      `https://graph.microsoft.com/v1.0/me/drive/root:/${encodeURI(cleanPath)}:/content`,
+      `https://graph.microsoft.com/v1.0/me/drive/root:/${encodedPath}:/content`,
       {
         method: "PUT",
         signal: AbortSignal.timeout(30000),

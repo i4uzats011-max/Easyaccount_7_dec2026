@@ -165,6 +165,8 @@ export interface Gstr9VoucherLike {
   gst_recon_status?: string | null;
   gst_return_section?: string | null;
   status?: string | null;
+  /** Optional double-entry direction for DEBIT_NOTE: OUTWARD (sales addition -> Table 4) vs INWARD (purchase return -> reduces Table 6 ITC). Defaults to OUTWARD when omitted. */
+  note_direction?: "OUTWARD" | "INWARD" | "OTHER" | null;
 }
 
 export function buildGstr9And9c(input: {
@@ -177,6 +179,8 @@ export function buildGstr9And9c(input: {
   const sales = active.filter((v) => v.voucher_type === "SALES");
   const crNotes = active.filter((v) => v.voucher_type === "CREDIT_NOTE");
   const drNotes = active.filter((v) => v.voucher_type === "DEBIT_NOTE");
+  const outwardDrNotes = drNotes.filter((v) => v.note_direction !== "INWARD" && v.note_direction !== "OTHER");
+  const inwardDrNotes = drNotes.filter((v) => v.note_direction === "INWARD");
   const purch = active.filter((v) => v.voucher_type === "PURCHASE" || v.voucher_type === "EXPENSE");
 
   const sumTaxable = (arr: Gstr9VoucherLike[]) => round2(arr.reduce((s, v) => s + Number(v.taxable_amount || 0), 0));
@@ -213,13 +217,13 @@ export function buildGstr9And9c(input: {
   const t4B2bTaxable = sumTaxable(b2bSales);
   const t4B2cTaxable = sumTaxable(b2cSales);
   const t4CrNotesTaxable = sumTaxable(crNotes);
-  const t4DrNotesTaxable = sumTaxable(drNotes);
+  const t4DrNotesTaxable = sumTaxable(outwardDrNotes);
   const t4RcmTaxable = sumTaxable(rcmPurch);
   const t4TotalTaxable = round2(t4B2bTaxable + t4B2cTaxable + t4DrNotesTaxable - t4CrNotesTaxable + t4RcmTaxable);
-  const t4TotalGst = round2(sumGst(b2bSales) + sumGst(b2cSales) + sumGst(drNotes) - sumGst(crNotes) + sumGst(rcmPurch));
+  const t4TotalGst = round2(sumGst(b2bSales) + sumGst(b2cSales) + sumGst(outwardDrNotes) - sumGst(crNotes) + sumGst(rcmPurch));
   const t5ExemptTaxable = sumTaxable(exemptSales);
 
-  const t6RegularItc = sumGst(regularItcPurch);
+  const t6RegularItc = round2(Math.max(0, sumGst(regularItcPurch) - sumGst(inwardDrNotes)));
   const t6ImportIgst = sumImportIgst(importPurch);
   const t6TotalItc = round2(t6RegularItc + t6ImportIgst);
   const t7Reversal180d = round2(Math.max(0, input.itcReversal180Days ?? 0));
@@ -253,9 +257,9 @@ export function buildGstr9And9c(input: {
         rcmTaxable: t4RcmTaxable,
         totalTaxable: t4TotalTaxable,
         totalGst: t4TotalGst,
-        cgst: round2(sumC(b2bSales) + sumC(b2cSales) + sumC(drNotes) - sumC(crNotes) + sumC(rcmPurch)),
-        sgst: round2(sumS(b2bSales) + sumS(b2cSales) + sumS(drNotes) - sumS(crNotes) + sumS(rcmPurch)),
-        igst: round2(sumI(b2bSales) + sumI(b2cSales) + sumI(drNotes) - sumI(crNotes) + sumI(rcmPurch)),
+        cgst: round2(sumC(b2bSales) + sumC(b2cSales) + sumC(outwardDrNotes) - sumC(crNotes) + sumC(rcmPurch)),
+        sgst: round2(sumS(b2bSales) + sumS(b2cSales) + sumS(outwardDrNotes) - sumS(crNotes) + sumS(rcmPurch)),
+        igst: round2(sumI(b2bSales) + sumI(b2cSales) + sumI(outwardDrNotes) - sumI(crNotes) + sumI(rcmPurch)),
       },
       table5: { exemptNilNonGstTaxable: t5ExemptTaxable },
       table6: { regularItc: t6RegularItc, importImpgIgst: t6ImportIgst, totalItcAvailed: t6TotalItc },
