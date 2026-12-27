@@ -310,7 +310,12 @@ export async function POST(request: Request) {
 
   // 1) Multipart file upload (Excel / PDF / CSV / Image / MT940 / XML / JSON / any file)
   if (contentType.includes("multipart/form-data")) {
-    const form = await request.formData();
+    let form: FormData;
+    try {
+      form = await request.formData();
+    } catch {
+      return NextResponse.json({ error: "Invalid multipart form-data upload." }, { status: 400 });
+    }
     const tenantId = String(form.get("tenantId") ?? "").trim();
     const entityId = String(form.get("entityId") ?? "").trim();
     const bankHint = String(form.get("bankHint") ?? "").trim();
@@ -462,14 +467,22 @@ export async function POST(request: Request) {
         .where(and(eq(entities.id, entityId), eq(entities.tenant_id, tenantId)))
         .limit(1);
       const branchFolder = `${conn.root_folder_path}/${entInfo?.company_code ?? "BANK"}/Bank_Statements`;
-      const uploaded = await uploadFileToCustomerCloud({
-        provider: cloudProvider,
-        accessToken: cloudAccessToken,
-        folderPath: branchFolder,
-        fileName: file.name,
-        mimeType,
-        bytes,
-      });
+      let uploaded: Awaited<ReturnType<typeof uploadFileToCustomerCloud>>;
+      try {
+        uploaded = await uploadFileToCustomerCloud({
+          provider: cloudProvider,
+          accessToken: cloudAccessToken,
+          folderPath: branchFolder,
+          fileName: file.name,
+          mimeType,
+          bytes,
+        });
+      } catch (err) {
+        return NextResponse.json(
+          { error: err instanceof Error ? `Cloud storage upload failed: ${err.message}` : "Cloud storage upload failed." },
+          { status: 502 }
+        );
+      }
 
       const insertedCloud = await db
         .insert(voucherAttachments)
@@ -526,19 +539,27 @@ export async function POST(request: Request) {
       return NextResponse.json({ error: "Create at least one company before importing bank statements" }, { status: 400 });
     }
 
-    const buffer = Buffer.from(await file.arrayBuffer());
-    const parsedStatement = await parseAnyBankStatementFile({
-      fileName: file.name,
-      buffer,
-      bankHint,
-      password: pdfPassword,
-      knownEntities: tenantEntities.map((e) => ({
-        id: e.id,
-        name: e.name,
-        gstin: e.gstin,
-        pan: e.pan_number,
-      })),
-    });
+    let parsedStatement: Awaited<ReturnType<typeof parseAnyBankStatementFile>>;
+    try {
+      const buffer = Buffer.from(await file.arrayBuffer());
+      parsedStatement = await parseAnyBankStatementFile({
+        fileName: file.name,
+        buffer,
+        bankHint,
+        password: pdfPassword,
+        knownEntities: tenantEntities.map((e) => ({
+          id: e.id,
+          name: e.name,
+          gstin: e.gstin,
+          pan: e.pan_number,
+        })),
+      });
+    } catch (err) {
+      return NextResponse.json(
+        { error: err instanceof Error ? `Could not parse bank statement: ${err.message}` : "Could not parse uploaded bank statement file." },
+        { status: 422 }
+      );
+    }
 
     const { matchedEntity, matchedBankAccountId } = matchBankStatementToEntity({
       entities: tenantEntities,

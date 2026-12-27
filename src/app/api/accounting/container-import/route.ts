@@ -240,8 +240,18 @@ export async function POST(request: Request) {
     const capFiles = uploaded.slice(0, 60);
     const defaultCat = await loadCatalogForEntity(requestedEntityId);
     const batchBills = [];
+    const failedFiles: Array<{ fileName: string; error: string }> = [];
     for (const singleFile of capFiles) {
-      const parsed = await parseContainerFilesToBundle([singleFile]);
+      let parsed: Awaited<ReturnType<typeof parseContainerFilesToBundle>>;
+      try {
+        parsed = await parseContainerFilesToBundle([singleFile]);
+      } catch (err) {
+        failedFiles.push({
+          fileName: singleFile.name,
+          error: err instanceof Error ? err.message : "Could not parse uploaded file",
+        });
+        continue;
+      }
       const entHit = matchEntityByDocument({
         entities: tenantEntities,
         gstin: parsed.draft.consigneeGstin || parsed.boe?.importerGstin,
@@ -486,12 +496,22 @@ export async function POST(request: Request) {
       ok: true,
       mode: "batch",
       totalBills: batchBills.length,
+      failedFiles,
       truncatedFrom: uploaded.length > 60 ? uploaded.length : 0,
       batchBills,
     });
   }
 
-  const { draft, invoice, packing, boe, filesSummary, missingSignals } = await parseContainerFilesToBundle(uploaded);
+  let bundled: Awaited<ReturnType<typeof parseContainerFilesToBundle>>;
+  try {
+    bundled = await parseContainerFilesToBundle(uploaded);
+  } catch (err) {
+    return NextResponse.json(
+      { error: err instanceof Error ? `Could not parse container bundle: ${err.message}` : "Could not parse uploaded container bundle files." },
+      { status: 422 }
+    );
+  }
+  const { draft, invoice, packing, boe, filesSummary, missingSignals } = bundled;
   // Auto-detect which company in this tenant owns the uploaded BOE / Invoice / Packing List
   const matchedEntHit = matchEntityByDocument({
     entities: tenantEntities,

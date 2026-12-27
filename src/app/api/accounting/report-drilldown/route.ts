@@ -186,8 +186,8 @@ export async function GET(request: Request) {
     vConds.push(gte(vouchers.posting_date, `${month}-01`));
     vConds.push(lte(vouchers.posting_date, `${month}-${String(lastDay).padStart(2, "0")}`));
   } else {
-    if (fromDate) vConds.push(gte(vouchers.posting_date, fromDate));
-    if (toDate) vConds.push(lte(vouchers.posting_date, toDate));
+    if (fromDate && /^\d{4}-(0[1-9]|1[0-2])-(0[1-9]|[12]\d|3[01])$/.test(fromDate)) vConds.push(gte(vouchers.posting_date, fromDate));
+    if (toDate && /^\d{4}-(0[1-9]|1[0-2])-(0[1-9]|[12]\d|3[01])$/.test(toDate)) vConds.push(lte(vouchers.posting_date, toDate));
   }
   if (voucherType && voucherType !== "ALL") {
     vConds.push(eq(vouchers.voucher_type, voucherType));

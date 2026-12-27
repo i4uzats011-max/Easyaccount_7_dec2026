@@ -109,7 +109,12 @@ export async function POST(request: Request) {
 
   const contentType = request.headers.get("content-type") || "";
   if (contentType.includes("multipart/form-data")) {
-    const form = await request.formData();
+    let form: FormData;
+    try {
+      form = await request.formData();
+    } catch {
+      return NextResponse.json({ error: "Invalid multipart form-data upload." }, { status: 400 });
+    }
     const tenantId = String(form.get("tenantId") || "");
     const entityId = String(form.get("entityId") || "") || null;
     const mode = (String(form.get("mode") || "PARTY_LEDGER") === "BANK" ? "BANK" : "PARTY_LEDGER") as
@@ -137,8 +142,16 @@ export async function POST(request: Request) {
     }
     const branchForcedEntityId = access.permissions.entityId || (entityId && entityId !== "ALL" ? entityId : null);
 
-    const buf = Buffer.from(await file.arrayBuffer());
-    const parsedFile = await parseAnyBankStatementFile({ fileName: file.name, buffer: buf });
+    let parsedFile: Awaited<ReturnType<typeof parseAnyBankStatementFile>>;
+    try {
+      const buf = Buffer.from(await file.arrayBuffer());
+      parsedFile = await parseAnyBankStatementFile({ fileName: file.name, buffer: buf });
+    } catch (err) {
+      return NextResponse.json(
+        { error: err instanceof Error ? `Could not parse statement file: ${err.message}` : "Could not parse uploaded statement file." },
+        { status: 422 }
+      );
+    }
     const externalRows: ReconRowInput[] = (parsedFile.transactions ?? []).map((r) => ({
       date: r.txnDate,
       narration: r.description || r.suggestedParty || "",
