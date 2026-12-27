@@ -162,9 +162,9 @@ export function DisplayMoreReportsPanel({
   const [hideValue, setHideValue] = useState(false);
   const [valuationMethod, setValuationMethod] = useState("AVG_COST");
   const [hiddenKeys, setHiddenKeys] = useState<Set<string>>(new Set());
-  const [selectedGroupName, setSelectedGroupName] = useState("");
-  const [selectedLedgerId, setSelectedLedgerId] = useState("");
-  const [selectedLedgerName, setSelectedLedgerName] = useState("");
+  const [selectedGroupName] = useState("");
+  const [selectedLedgerId] = useState("");
+  const [selectedLedgerName] = useState("");
   const [selectedStockItemId, setSelectedStockItemId] = useState("");
   const [selectedStockItemName, setSelectedStockItemName] = useState("");
   const [outstandingsMode, setOutstandingsMode] = useState<"RECEIVABLE" | "PAYABLE" | "DEBTORS_GROUP" | "CREDITORS_GROUP" | "LEDGER">("RECEIVABLE");

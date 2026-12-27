@@ -1,5 +1,5 @@
 import { NextResponse, connection } from "next/server";
-import { and, desc, eq, gte, isNull, lte } from "drizzle-orm";
+import { and, desc, eq, gte, isNull, lte, or } from "drizzle-orm";
 import {
   chartOfAccounts,
   db,
@@ -161,7 +161,17 @@ export async function GET(request: Request) {
   const [vRows, portalRows, parties, entityRows] = await Promise.all([
     db.select().from(vouchers).where(and(...vConds)).orderBy(desc(vouchers.posting_date)),
     db.select().from(gstPortalRecords).where(and(...pConds)),
-    db.select().from(partyProfiles).where(eq(partyProfiles.tenant_id, tenantId)),
+    db
+      .select()
+      .from(partyProfiles)
+      .where(
+        scopedEntityId
+          ? and(
+              eq(partyProfiles.tenant_id, tenantId),
+              or(eq(partyProfiles.entity_id, scopedEntityId), isNull(partyProfiles.entity_id))
+            )
+          : eq(partyProfiles.tenant_id, tenantId)
+      ),
     db.select().from(entities).where(and(...eConds)),
   ]);
 
@@ -213,13 +223,16 @@ export async function POST(request: Request) {
     const retPeriod = String(body.retPeriod || toMmYyyy(new Date().toISOString().slice(0, 10)));
     let rawJsonPayload = body.portalJson;
     if (typeof rawJsonPayload === "string") {
+      if (rawJsonPayload.length > 10 * 1024 * 1024) {
+        return NextResponse.json({ error: "Portal JSON payload exceeds 10 MB limit." }, { status: 413 });
+      }
       try {
         rawJsonPayload = JSON.parse(rawJsonPayload);
       } catch {
         return NextResponse.json({ error: "Invalid portal JSON format." }, { status: 400 });
       }
     }
-    const extracted = extractPortalRowsFromPayload(rawJsonPayload);
+    const extracted = extractPortalRowsFromPayload(rawJsonPayload).slice(0, 5000);
     if (extracted.length === 0) {
       return NextResponse.json(
         { error: "No B2B/CDNR/IMPG invoice rows found in portal JSON payload." },
@@ -316,7 +329,9 @@ export async function POST(request: Request) {
 
   if (body?.action === "resolve_uncertain") {
     const voucherId = String(body.voucherId || "");
-    if (!voucherId) return NextResponse.json({ error: "voucherId required" }, { status: 400 });
+    if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(voucherId)) {
+      return NextResponse.json({ error: "Valid voucherId UUID required" }, { status: 400 });
+    }
 
     const updates: Partial<typeof vouchers.$inferInsert> = {
       gst_uncertain_reason: "",
@@ -349,7 +364,9 @@ export async function POST(request: Request) {
     const portalRecordId = String(body.portalRecordId || "");
     const imsAction = String(body.imsAction || "ACCEPT").toUpperCase();
     const acceptAndCreateVoucher = Boolean(body.acceptAndCreateVoucher);
-    if (!portalRecordId) return NextResponse.json({ error: "portalRecordId required" }, { status: 400 });
+    if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(portalRecordId)) {
+      return NextResponse.json({ error: "Valid portalRecordId UUID required" }, { status: 400 });
+    }
     if (acceptAndCreateVoucher && !access.permissions.canPost && access.role !== "MASTER_ADMIN") {
       return NextResponse.json(
         { error: "RBAC: posting authority required to auto-book IMS portal invoices into books." },
@@ -380,7 +397,9 @@ export async function POST(request: Request) {
         .limit(1);
       const isoDate = /^\d{2}-\d{2}-\d{4}$/.test(rec.idt)
         ? `${rec.idt.slice(6, 10)}-${rec.idt.slice(3, 5)}-${rec.idt.slice(0, 2)}`
-        : new Date().toISOString().slice(0, 10);
+        : /^\d{4}-\d{2}-\d{2}$/.test(rec.idt)
+          ? rec.idt
+          : new Date().toISOString().slice(0, 10);
       if (ent) {
         const ef = parseEntityFeatures(ent.feature_flags, ent.is_gst_registered);
         if (ef.booksLockedUntil && /^\d{4}-\d{2}-\d{2}$/.test(ef.booksLockedUntil) && isoDate <= ef.booksLockedUntil) {

@@ -265,17 +265,22 @@ export async function GET(request: Request) {
   if (!tenantId) return NextResponse.json({ error: "tenantId required" }, { status: 400 });
   const access = await ensureTenantAccess(tenantId, user.id, user.email);
   if (!access) return NextResponse.json({ error: "Forbidden" }, { status: 403 });
+  const branchEntityId = access.permissions.entityId;
+  if (branchEntityId && entityId && entityId !== "ALL" && entityId !== branchEntityId) {
+    return NextResponse.json({ error: "RBAC: user restricted to another branch" }, { status: 403 });
+  }
+  const scopedEntityId = branchEntityId || (entityId && entityId !== "ALL" ? entityId : null);
 
   await ensureErpSchemaReady();
 
   // Fast live per-entity invoice series predictor (works across all 57k+ vouchers even outside bootstrap's top-250 slice)
-  if (url.searchParams.get("nextSeries") === "true" && entityId) {
+  if (url.searchParams.get("nextSeries") === "true" && scopedEntityId) {
     const vTypeParam = (url.searchParams.get("voucherType") || "SALES").toUpperCase();
     const prefixParam = url.searchParams.get("prefix") || (vTypeParam === "SALES" ? "INV" : "PUR");
     const sepRaw = url.searchParams.get("separator");
     const sepParam: "/" | "-" | "" = sepRaw === "/" ? "/" : sepRaw === "" ? "" : "-";
     const startNoParam = Math.max(1, Number(url.searchParams.get("startNumber") || 1) || 1);
-    if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(entityId)) {
+    if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(scopedEntityId)) {
       return NextResponse.json({ error: "Invalid entityId" }, { status: 400 });
     }
     const recentRows = await db
@@ -288,7 +293,7 @@ export async function GET(request: Request) {
       .where(
         and(
           eq(vouchers.tenant_id, tenantId),
-          eq(vouchers.entity_id, entityId),
+          eq(vouchers.entity_id, scopedEntityId),
           eq(vouchers.voucher_type, vTypeParam),
           ne(vouchers.status, "CANCELLED")
         )
@@ -302,7 +307,7 @@ export async function GET(request: Request) {
       separator: sepParam,
       startNumber: startNoParam,
     });
-    return NextResponse.json({ ok: true, entityId, voucherType: vTypeParam, ...pred });
+    return NextResponse.json({ ok: true, entityId: scopedEntityId, voucherType: vTypeParam, ...pred });
   }
 
   // Single-voucher full inspection (drilldown)
@@ -313,6 +318,9 @@ export async function GET(request: Request) {
       .where(and(eq(vouchers.tenant_id, tenantId), eq(vouchers.id, voucherId)))
       .limit(1);
     if (!voucher) return NextResponse.json({ error: "Voucher not found" }, { status: 404 });
+    if (branchEntityId && voucher.entity_id !== branchEntityId) {
+      return NextResponse.json({ error: "RBAC: user restricted to another branch" }, { status: 403 });
+    }
 
     const [jLinesRaw, iLines, bills, banks, attachRows, accRows] = await Promise.all([
       db.select().from(journalLines).where(eq(journalLines.voucher_id, voucher.id)),
@@ -361,7 +369,7 @@ export async function GET(request: Request) {
         eq(voucherInventoryLines.tenant_id, tenantId),
         ne(vouchers.status, "CANCELLED"),
       ];
-      if (entityId) baseCond.push(eq(voucherInventoryLines.entity_id, entityId));
+      if (scopedEntityId) baseCond.push(eq(voucherInventoryLines.entity_id, scopedEntityId));
       let invHist = await db
         .select({
           lineId: voucherInventoryLines.id,
@@ -437,6 +445,7 @@ export async function GET(request: Request) {
         .where(
           and(
             eq(inventoryItems.tenant_id, tenantId),
+            ...(scopedEntityId ? [eq(inventoryItems.entity_id, scopedEntityId)] : []),
             sql`lower(trim(${inventoryItems.name})) = ${cleanLower}`
           )
         )
@@ -456,7 +465,7 @@ export async function GET(request: Request) {
         ne(vouchers.status, "CANCELLED"),
         sql`lower(trim(${vouchers.party_name})) = ${hName.toLowerCase()}`,
       ];
-      if (entityId) partyCond.push(eq(vouchers.entity_id, entityId));
+      if (scopedEntityId) partyCond.push(eq(vouchers.entity_id, scopedEntityId));
       const pRows = await db
         .select({
           id: vouchers.id,
@@ -541,7 +550,7 @@ export async function GET(request: Request) {
         eq(journalLines.account_id, hAccountId),
         ne(vouchers.status, "CANCELLED"),
       ];
-      if (entityId) jCond.push(eq(journalLines.entity_id, entityId));
+      if (scopedEntityId) jCond.push(eq(journalLines.entity_id, scopedEntityId));
       const lRows = await db
         .select({
           id: journalLines.id,
@@ -587,7 +596,7 @@ export async function GET(request: Request) {
   const limit = Math.min(5000, Math.max(1, Number(url.searchParams.get("limit") || "50") || 50));
 
   const conditions = [eq(vouchers.tenant_id, tenantId)];
-  if (entityId) conditions.push(eq(vouchers.entity_id, entityId));
+  if (scopedEntityId) conditions.push(eq(vouchers.entity_id, scopedEntityId));
   if (voucherType && voucherType !== "ALL") {
     conditions.push(eq(vouchers.voucher_type, voucherType));
   }
