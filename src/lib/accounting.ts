@@ -1540,10 +1540,11 @@ export async function computeFinancialStatements(
     const s = sumMap.get(acc.id);
     const debit = s?.debit ?? 0;
     const credit = s?.credit ?? 0;
+    const rawOpening = Number(acc.opening_balance ?? 0);
     const openingSigned =
-      acc.opening_balance_type === "CR"
-        ? -Math.abs(Number(acc.opening_balance ?? 0))
-        : Number(acc.opening_balance ?? 0);
+      String(acc.opening_balance_type || "DR").toUpperCase() === "CR"
+        ? -Math.abs(rawOpening)
+        : Math.abs(rawOpening);
     const net = Number((openingSigned + debit - credit).toFixed(2));
     const grpMeta = groupByName.get((acc.parent_group_name || acc.sub_group || "").toLowerCase());
     return {
@@ -2140,7 +2141,8 @@ export async function computeFinancialStatements(
     reconciliationTables: {
       gstr1OutwardTax: outputGstTotal,
       gstr3bOutputDeclared: outputGstTotal,
-      gstr1Vs3bDiff: 0,
+      gstr1Vs3bDiff: null as number | null,
+      gstr1Vs3bStatus: "AWAITING_PORTAL_DATA" as const,
       booksPurchaseItc: inputItcTotal,
       gstr2bEligibleItc: gstr2bEligibleItcTotal,
       imsPendingCount: purchaseVouchers.filter((v) => !v.party_gstin && !v.is_import).length,

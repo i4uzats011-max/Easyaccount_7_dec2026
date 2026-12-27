@@ -1286,17 +1286,21 @@ export function ExecutiveAnalyticsPanel({
                   <tr key={r.month}>
                     <td className="px-2 py-1 font-bold">{r.month}</td>
                     <td className="px-2 py-1 text-right">₹{fmt(r.booksLiability)}</td>
-                    <td className="px-2 py-1 text-right">₹{fmt(r.gstr1Liability)}</td>
-                    <td className="px-2 py-1 text-right">₹{fmt(r.gstr3bLiability)}</td>
+                    <td className="px-2 py-1 text-right">{r.gstr1Liability !== null ? `₹${fmt(r.gstr1Liability)}` : "—"}</td>
+                    <td className="px-2 py-1 text-right">{r.gstr3bLiability !== null ? `₹${fmt(r.gstr3bLiability)}` : "—"}</td>
                     <td className="px-2 py-1 text-center font-sans">
-                      <span className={`rounded px-1.5 py-0.5 text-[9px] font-bold ${r.liabilityStatus === "MATCHED" ? "bg-emerald-100 text-emerald-800" : "bg-rose-100 text-rose-800"}`}>{r.liabilityStatus}</span>
+                      <span className={`rounded px-1.5 py-0.5 text-[9px] font-bold ${r.liabilityStatus === "MATCHED" ? "bg-emerald-100 text-emerald-800" : r.liabilityStatus === "AWAITING_PORTAL" ? "bg-slate-100 text-slate-600" : "bg-rose-100 text-rose-800"}`}>
+                        {r.liabilityStatus === "AWAITING_PORTAL" ? "AWAITING" : r.liabilityStatus}
+                      </span>
                     </td>
                     <td className="px-2 py-1 text-right">₹{fmt(r.booksCredit)}</td>
-                    <td className="px-2 py-1 text-right">₹{fmt(r.gstr2aItc)}</td>
-                    <td className="px-2 py-1 text-right">₹{fmt(r.gstr2bItc)}</td>
-                    <td className="px-2 py-1 text-right">₹{fmt(r.gstr3bItc)}</td>
+                    <td className="px-2 py-1 text-right">{r.gstr2aItc !== null ? `₹${fmt(r.gstr2aItc)}` : "—"}</td>
+                    <td className="px-2 py-1 text-right">{r.gstr2bItc !== null ? `₹${fmt(r.gstr2bItc)}` : "—"}</td>
+                    <td className="px-2 py-1 text-right">{r.gstr3bItc !== null ? `₹${fmt(r.gstr3bItc)}` : "—"}</td>
                     <td className="px-2 py-1 text-center font-sans">
-                      <span className={`rounded px-1.5 py-0.5 text-[9px] font-bold ${r.creditStatus === "MATCHED" ? "bg-emerald-100 text-emerald-800" : "bg-rose-100 text-rose-800"}`}>{r.creditStatus}</span>
+                      <span className={`rounded px-1.5 py-0.5 text-[9px] font-bold ${r.creditStatus === "MATCHED" ? "bg-emerald-100 text-emerald-800" : r.creditStatus === "AWAITING_PORTAL" ? "bg-slate-100 text-slate-600" : "bg-rose-100 text-rose-800"}`}>
+                        {r.creditStatus === "AWAITING_PORTAL" ? "AWAITING" : r.creditStatus}
+                      </span>
                     </td>
                   </tr>
                 ))}
@@ -1305,14 +1309,14 @@ export function ExecutiveAnalyticsPanel({
                 <tr>
                   <td className="px-2 py-1.5">TOTAL</td>
                   <td className="px-2 py-1.5 text-right">₹{fmt(gstComparison.totals.booksLiability)}</td>
-                  <td className="px-2 py-1.5 text-right">₹{fmt(gstComparison.totals.gstr1Liability)}</td>
-                  <td className="px-2 py-1.5 text-right">₹{fmt(gstComparison.totals.gstr3bLiability)}</td>
-                  <td className="px-2 py-1.5 text-center font-sans text-[10px]">{gstComparison.totals.liabilityMatchedMonths}/{gstComparison.rows.length}</td>
+                  <td className="px-2 py-1.5 text-right">{gstComparison.totals.liabilityComparedMonths > 0 ? `₹${fmt(gstComparison.totals.gstr1Liability)}` : "—"}</td>
+                  <td className="px-2 py-1.5 text-right">{gstComparison.totals.liabilityComparedMonths > 0 ? `₹${fmt(gstComparison.totals.gstr3bLiability)}` : "—"}</td>
+                  <td className="px-2 py-1.5 text-center font-sans text-[10px]">{gstComparison.totals.liabilityComparedMonths > 0 ? `${gstComparison.totals.liabilityMatchedMonths}/${gstComparison.totals.liabilityComparedMonths}` : "—"}</td>
                   <td className="px-2 py-1.5 text-right">₹{fmt(gstComparison.totals.booksCredit)}</td>
-                  <td className="px-2 py-1.5 text-right">₹{fmt(gstComparison.totals.gstr2aItc)}</td>
-                  <td className="px-2 py-1.5 text-right">₹{fmt(gstComparison.totals.gstr2bItc)}</td>
-                  <td className="px-2 py-1.5 text-right">₹{fmt(gstComparison.totals.gstr3bItc)}</td>
-                  <td className="px-2 py-1.5 text-center font-sans text-[10px]">{gstComparison.totals.creditMatchedMonths}/{gstComparison.rows.length}</td>
+                  <td className="px-2 py-1.5 text-right">{gstComparison.totals.creditComparedMonths > 0 ? `₹${fmt(gstComparison.totals.gstr2aItc)}` : "—"}</td>
+                  <td className="px-2 py-1.5 text-right">{gstComparison.totals.creditComparedMonths > 0 ? `₹${fmt(gstComparison.totals.gstr2bItc)}` : "—"}</td>
+                  <td className="px-2 py-1.5 text-right">{gstComparison.totals.creditComparedMonths > 0 ? `₹${fmt(gstComparison.totals.gstr3bItc)}` : "—"}</td>
+                  <td className="px-2 py-1.5 text-center font-sans text-[10px]">{gstComparison.totals.creditComparedMonths > 0 ? `${gstComparison.totals.creditMatchedMonths}/${gstComparison.totals.creditComparedMonths}` : "—"}</td>
                 </tr>
               </tfoot>
             </table>

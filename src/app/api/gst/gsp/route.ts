@@ -143,7 +143,7 @@ export async function POST(request: Request) {
           subSupplyType: String(body.subSupplyType ?? "1"),
           docType: (body.docType as "INV" | "CHL" | "BIL" | "BOE") ?? "INV",
           docNo: String(body.docNo ?? `INV-${Date.now().toString().slice(-5)}`),
-          docDate: String(body.docDate ?? "06/12/2026"),
+          docDate: String(body.docDate ?? todayDmyIst()),
           fromGstin: String(body.fromGstin ?? effectiveGstin),
           fromTrdName: String(body.fromTrdName ?? "Sender Enterprise"),
           fromAddr1:

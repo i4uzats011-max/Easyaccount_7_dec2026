@@ -495,7 +495,7 @@ async function loadTenantDataset(opts: ReportFilterOptions): Promise<LoadedDatas
 
 function getEffectiveOpening(acc: GlAccount): number {
   const amt = Number(acc.opening_balance || 0);
-  return acc.opening_balance_type === "CR" ? -Math.abs(amt) : amt;
+  return String(acc.opening_balance_type || "DR").toUpperCase() === "CR" ? -Math.abs(amt) : Math.abs(amt);
 }
 
 function getSignedBalance(acc: GlAccount, jlPeriodDr: number, jlPeriodCr: number): number {

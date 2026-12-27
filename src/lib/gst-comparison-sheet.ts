@@ -36,19 +36,19 @@ export interface MonthlyGstComparisonRow {
   month: string;
   // Liability Ledger (Sales / Outward + RCM Payable)
   booksLiability: number;
-  gstr1Liability: number;
-  gstr3bLiability: number;
-  liabilityDiffBooksVs1: number;
-  liabilityDiffBooksVs3b: number;
-  liabilityStatus: "MATCHED" | "DIFF";
+  gstr1Liability: number | null;
+  gstr3bLiability: number | null;
+  liabilityDiffBooksVs1: number | null;
+  liabilityDiffBooksVs3b: number | null;
+  liabilityStatus: "MATCHED" | "DIFF" | "AWAITING_PORTAL";
   // Credit Ledger (Purchases / Input ITC)
   booksCredit: number;
-  gstr2aItc: number;
-  gstr2bItc: number;
-  gstr3bItc: number;
-  creditDiffBooksVs2b: number;
-  creditDiffBooksVs3b: number;
-  creditStatus: "MATCHED" | "DIFF";
+  gstr2aItc: number | null;
+  gstr2bItc: number | null;
+  gstr3bItc: number | null;
+  creditDiffBooksVs2b: number | null;
+  creditDiffBooksVs3b: number | null;
+  creditStatus: "MATCHED" | "DIFF" | "AWAITING_PORTAL";
 }
 
 export function buildGstMonthlyComparisonSheet(input: {
@@ -64,7 +64,9 @@ export function buildGstMonthlyComparisonSheet(input: {
     gstr2aItc: number;
     gstr2bItc: number;
     gstr3bItc: number;
+    liabilityComparedMonths: number;
     liabilityMatchedMonths: number;
+    creditComparedMonths: number;
     creditMatchedMonths: number;
   };
 } {
@@ -111,17 +113,30 @@ export function buildGstMonthlyComparisonSheet(input: {
     const p = portalMap.get(month);
 
     const booksLiab = round2(b.liab);
-    const g1Liab = round2(p?.gstr1Liability ?? booksLiab);
-    const g3bLiab = round2(p?.gstr3bLiability ?? g1Liab);
-    const lDiff1 = round2(booksLiab - g1Liab);
-    const lDiff3b = round2(booksLiab - g3bLiab);
+    const hasPortalLiab = p?.gstr1Liability !== undefined || p?.gstr3bLiability !== undefined;
+    const g1Liab = p?.gstr1Liability !== undefined ? round2(p.gstr1Liability) : null;
+    const g3bLiab = p?.gstr3bLiability !== undefined ? round2(p.gstr3bLiability) : null;
+    const lDiff1 = g1Liab !== null ? round2(booksLiab - g1Liab) : null;
+    const lDiff3b = g3bLiab !== null ? round2(booksLiab - g3bLiab) : null;
+    const liabilityStatus: MonthlyGstComparisonRow["liabilityStatus"] = !hasPortalLiab
+      ? "AWAITING_PORTAL"
+      : (lDiff1 === null || Math.abs(lDiff1) <= 1) && (lDiff3b === null || Math.abs(lDiff3b) <= 1)
+        ? "MATCHED"
+        : "DIFF";
 
     const booksCred = round2(b.cred);
-    const g2a = round2(p?.gstr2aItc ?? b.matchedCred);
-    const g2b = round2(p?.gstr2bItc ?? b.matchedCred);
-    const g3bItc = round2(p?.gstr3bItc ?? g2b);
-    const cDiff2b = round2(booksCred - g2b);
-    const cDiff3b = round2(booksCred - g3bItc);
+    const hasPortalCred =
+      p?.gstr2aItc !== undefined || p?.gstr2bItc !== undefined || p?.gstr3bItc !== undefined || b.matchedCred > 0;
+    const g2a = p?.gstr2aItc !== undefined ? round2(p.gstr2aItc) : b.matchedCred > 0 ? round2(b.matchedCred) : null;
+    const g2b = p?.gstr2bItc !== undefined ? round2(p.gstr2bItc) : b.matchedCred > 0 ? round2(b.matchedCred) : null;
+    const g3bItc = p?.gstr3bItc !== undefined ? round2(p.gstr3bItc) : null;
+    const cDiff2b = g2b !== null ? round2(booksCred - g2b) : null;
+    const cDiff3b = g3bItc !== null ? round2(booksCred - g3bItc) : null;
+    const creditStatus: MonthlyGstComparisonRow["creditStatus"] = !hasPortalCred
+      ? "AWAITING_PORTAL"
+      : (cDiff2b === null || Math.abs(cDiff2b) <= 1) && (cDiff3b === null || Math.abs(cDiff3b) <= 1)
+        ? "MATCHED"
+        : "DIFF";
 
     return {
       month,
@@ -130,14 +145,14 @@ export function buildGstMonthlyComparisonSheet(input: {
       gstr3bLiability: g3bLiab,
       liabilityDiffBooksVs1: lDiff1,
       liabilityDiffBooksVs3b: lDiff3b,
-      liabilityStatus: Math.abs(lDiff1) <= 1 && Math.abs(lDiff3b) <= 1 ? "MATCHED" : "DIFF",
+      liabilityStatus,
       booksCredit: booksCred,
       gstr2aItc: g2a,
       gstr2bItc: g2b,
       gstr3bItc: g3bItc,
       creditDiffBooksVs2b: cDiff2b,
       creditDiffBooksVs3b: cDiff3b,
-      creditStatus: Math.abs(cDiff2b) <= 1 && Math.abs(cDiff3b) <= 1 ? "MATCHED" : "DIFF",
+      creditStatus,
     };
   });
 
@@ -145,13 +160,15 @@ export function buildGstMonthlyComparisonSheet(input: {
     rows,
     totals: {
       booksLiability: round2(rows.reduce((s, r) => s + r.booksLiability, 0)),
-      gstr1Liability: round2(rows.reduce((s, r) => s + r.gstr1Liability, 0)),
-      gstr3bLiability: round2(rows.reduce((s, r) => s + r.gstr3bLiability, 0)),
+      gstr1Liability: round2(rows.reduce((s, r) => s + (r.gstr1Liability ?? 0), 0)),
+      gstr3bLiability: round2(rows.reduce((s, r) => s + (r.gstr3bLiability ?? 0), 0)),
       booksCredit: round2(rows.reduce((s, r) => s + r.booksCredit, 0)),
-      gstr2aItc: round2(rows.reduce((s, r) => s + r.gstr2aItc, 0)),
-      gstr2bItc: round2(rows.reduce((s, r) => s + r.gstr2bItc, 0)),
-      gstr3bItc: round2(rows.reduce((s, r) => s + r.gstr3bItc, 0)),
+      gstr2aItc: round2(rows.reduce((s, r) => s + (r.gstr2aItc ?? 0), 0)),
+      gstr2bItc: round2(rows.reduce((s, r) => s + (r.gstr2bItc ?? 0), 0)),
+      gstr3bItc: round2(rows.reduce((s, r) => s + (r.gstr3bItc ?? 0), 0)),
+      liabilityComparedMonths: rows.filter((r) => r.liabilityStatus !== "AWAITING_PORTAL").length,
       liabilityMatchedMonths: rows.filter((r) => r.liabilityStatus === "MATCHED").length,
+      creditComparedMonths: rows.filter((r) => r.creditStatus !== "AWAITING_PORTAL").length,
       creditMatchedMonths: rows.filter((r) => r.creditStatus === "MATCHED").length,
     },
   };

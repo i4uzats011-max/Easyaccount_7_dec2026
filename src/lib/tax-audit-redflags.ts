@@ -6,6 +6,7 @@
 
 export interface AuditRedFlagVoucherLike {
   id: string;
+  entity_id?: string | null;
   voucher_number: string;
   voucher_type: string;
   posting_date: string;
@@ -127,9 +128,10 @@ export function scanTaxAuditRedFlags(vouchers: AuditRedFlagVoucherLike[]): {
       });
     }
 
-    // 4. Duplicate Supplier Bill No
+    // 4. Duplicate Supplier Bill No (scoped per entity so two subsidiaries sharing a vendor bill no don't false-flag)
     if (v.voucher_type === "PURCHASE" && v.supplier_invoice_no?.trim()) {
-      const k = `${pName.toLowerCase()}::${v.supplier_invoice_no.trim().toLowerCase()}`;
+      const entityScope = (v.entity_id || "").trim().toLowerCase();
+      const k = `${entityScope}::${pName.toLowerCase()}::${v.supplier_invoice_no.trim().toLowerCase()}`;
       if (seenInv.has(k)) {
         totalExposureInr += amt;
         flags.push({

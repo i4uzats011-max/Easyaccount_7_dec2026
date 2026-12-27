@@ -33,8 +33,12 @@ export async function GET(request: Request) {
   const url = new URL(request.url);
   const tenantId = url.searchParams.get("tenantId") || "";
   const entityId = url.searchParams.get("entityId") || "";
-  if (!tenantId || !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(tenantId)) {
+  const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+  if (!tenantId || !UUID_RE.test(tenantId)) {
     return NextResponse.json({ error: "Valid tenantId UUID required" }, { status: 400 });
+  }
+  if (entityId && entityId !== "ALL" && !UUID_RE.test(entityId)) {
+    return NextResponse.json({ error: "Valid entityId UUID required" }, { status: 400 });
   }
 
   const access = await ensureTenantAccess(tenantId, user.id, user.email);
@@ -78,6 +82,9 @@ export async function POST(request: Request) {
   const access = await ensureTenantAccess(d.tenantId, user.id, user.email);
   if (!access) return NextResponse.json({ ok: false, error: "Forbidden" }, { status: 403 });
   const branchEntityId = access.permissions.entityId;
+  if (d.entityId && d.entityId !== "ALL" && !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(d.entityId)) {
+    return NextResponse.json({ ok: false, error: "Valid entityId UUID required" }, { status: 400 });
+  }
   if (branchEntityId && d.entityId && d.entityId !== "ALL" && d.entityId !== branchEntityId) {
     return NextResponse.json({ ok: false, error: "Forbidden for this branch/entity." }, { status: 403 });
   }

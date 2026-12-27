@@ -29,7 +29,7 @@ export function isNonTransactionalGstLedger(acc: TaxLedgerLike): boolean {
   const name = (acc.name || "").toLowerCase();
   const sub = (acc.sub_group || "").toLowerCase();
   return (
-    /\bgst\s*pay\b|\b(?:igst|cgst|sgst)\s*(?:cash|pay|r1|2b|3b)\b|\b(?:3b|2b)\s*(?:igst|cgst|sgst)\b|\brcm\b|\breimb|\bcalimed\b|\bclaimed\b/i.test(
+    /\bgst\s*pay\b|\b(?:i\s*gst|c\s*gst|s\s*gst|ut\s*gst|u\s*tgst)\s*(?:cash|pay|r1|2b|3b)\b|\b(?:3b|2b)\s*(?:i\s*gst|c\s*gst|s\s*gst|ut\s*gst|u\s*tgst)\b|\brcm\b|\breimb|\bcalimed\b|\bclaimed\b/i.test(
       `${name} ${sub}`
     ) || /\b(?:gstr1|gst cash|3b|2b vs 3b)\b/i.test(sub)
   );
@@ -134,17 +134,17 @@ export function pickBestTaxLedgerId<T extends TaxLedgerLike>(params: {
       if (isOutputGstLedger(acc)) s -= 1000;
       if (isExplicitInputCreditGstLedger(acc)) s += 200;
       if (/\bbook\b/i.test(nm)) s -= 100;
-      if (/^input\s+(?:igst|cgst|sgst)/i.test(nm.trim())) s += 40;
+      if (/^input\s+(?:i\s*gst|c\s*gst|s\s*gst|ut\s*gst|u\s*tgst)/i.test(nm.trim())) s += 40;
       if (/\bcredit\s+ledger\b|\bitc\b/i.test(normMeta(acc))) s += 30;
     } else {
       if (isExplicitInputCreditGstLedger(acc)) s -= 1000;
       if (isOutputGstLedger(acc)) s += 200;
       if (/\bbook\b/i.test(nm)) s -= 100;
-      if (/^output\s+(?:igst|cgst|sgst)/i.test(nm.trim())) s += 40;
+      if (/^output\s+(?:i\s*gst|c\s*gst|s\s*gst|ut\s*gst|u\s*tgst)/i.test(nm.trim())) s += 40;
     }
 
     if (matchesDutyHead(nm, effHead)) s += 150;
-    else if (/\b(?:igst|cgst|sgst)\b/i.test(nm)) s -= 80;
+    else if (/\b(?:i\s*gst|c\s*gst|s\s*gst|ut\s*gst|u\s*tgst)(?:\b|\d|%)/i.test(nm)) s -= 80;
 
     if (targetRate !== null && parsedRate !== null) {
       if (Math.abs(parsedRate - targetRate) < 0.05) s += 320;

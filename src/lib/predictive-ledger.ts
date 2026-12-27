@@ -93,7 +93,7 @@ const DOMAIN_LEDGER_RULES: Array<{
     tdsRatePct: 10,
   },
   {
-    keywords: /\b(gst|igst|cgst|sgst|rcm|itc reversal|gst journal)\b/i,
+    keywords: /\b(?:gst|i\s*gst|c\s*gst|s\s*gst|ut\s*gst|u\s*tgst|rcm|itc reversal|gst journal)\b/i,
     accountMatchers: /gst|igst|cgst|sgst|input tax|output tax|duties/i,
     preferredGroup: ["ASSET", "LIABILITY", "EXPENSE"],
     sideByVoucher: { JOURNAL: "Dr" },
@@ -203,7 +203,7 @@ function tokenize(text: string): string[] {
 }
 
 function isTaxOrCashControlAccount(acc: GlAccount): boolean {
-  return /\b(cgst|sgst|igst|cess|tds|tcs|round off)\b/i.test(acc.name);
+  return /\b(?:(?:i|c|s)\s*gst|ut\s*gst|u\s*tgst|cess|tds|tcs|round\s*off)(?:\b|\d|%)/i.test(acc.name);
 }
 
 function isPurchaseOnlyAccount(acc: GlAccount): boolean {

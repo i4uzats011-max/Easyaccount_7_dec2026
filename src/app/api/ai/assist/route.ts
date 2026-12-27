@@ -39,6 +39,9 @@ export async function POST(request: Request) {
       return NextResponse.json({ error: "Forbidden: no access to tenant" }, { status: 403 });
     }
     const branchEntId = access.permissions.entityId;
+    if (body.entityId && body.entityId !== "ALL" && !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(body.entityId)) {
+      return NextResponse.json({ error: "Valid entityId UUID required" }, { status: 400 });
+    }
     if (branchEntId && body.entityId && body.entityId !== "ALL" && body.entityId !== branchEntId) {
       return NextResponse.json({ error: "RBAC: user restricted to another branch" }, { status: 403 });
     }

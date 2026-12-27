@@ -217,7 +217,7 @@ export function computeGstRefundEligibility(input: {
       ? Math.min(netInputs, (invTurn / att) * netInputs)
       : 0;
   // Proportionate tax payable per Notif. 14/2022-CT (ratio capped at 1)
-  const inputShare = netBoth > 0 && netInputs > 0 ? Math.min(1, netInputs / netBoth) : 1;
+  const inputShare = netBoth > 0 ? Math.min(1, netInputs / netBoth) : netInputs > 0 ? 1 : 0;
   const adjustedOutputTax = Math.max(0, Number(input.taxPayableOnInvertedSupply || 0)) * inputShare;
   const invertedRefund = round2(Math.max(0, invertedGross - adjustedOutputTax));
   return {

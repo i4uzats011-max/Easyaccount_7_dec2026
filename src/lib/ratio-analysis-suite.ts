@@ -138,7 +138,7 @@ export function computeComprehensiveRatioAnalysis(input: {
         ratios: [
           { name: "Operating Cash Flow Ratio", formula: "OCF / Current Liabilities", value: safeDiv(input.operatingCashFlow, input.currentLiabilities), unit: "x", benchmark: "≥ 1.0x", health: hMin(safeDiv(input.operatingCashFlow, input.currentLiabilities), 1.0, 0.5) },
           { name: "Cash Flow to Debt", formula: "OCF / Total Debt", value: safeDiv(input.operatingCashFlow, input.totalDebt, 100), unit: "%", benchmark: "≥ 25%", health: hMin(safeDiv(input.operatingCashFlow, input.totalDebt, 100), 25, 10) },
-          { name: "Free Cash Flow (FCF)", formula: "OCF − Capex", value: fcf, unit: "₹", benchmark: "> ₹0", health: fcf > 0 ? "GOOD" : "RISK" },
+          { name: "Free Cash Flow (FCF)", formula: "OCF − Capex", value: fcf, unit: "₹", benchmark: "> ₹0", health: fcf === 0 && input.operatingCashFlow === 0 ? "NA" : fcf > 0 ? "GOOD" : "RISK" },
         ],
       },
       {

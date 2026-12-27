@@ -195,7 +195,7 @@ export function inspectSecurityGuard(req: NextRequest): NextResponse | null {
     if (origin && host) {
       try {
         const originHost = new URL(origin).host;
-        if (originHost && originHost.toLowerCase() !== host.toLowerCase()) {
+        if (!originHost || originHost.toLowerCase() !== host.toLowerCase()) {
           return applySecurityHeaders(
             NextResponse.json({ error: "Cross-origin request rejected (CSRF guard)" }, { status: 403 }),
             pathname

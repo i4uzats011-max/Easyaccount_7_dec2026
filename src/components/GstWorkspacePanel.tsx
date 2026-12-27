@@ -166,7 +166,6 @@ export function GstWorkspacePanel({
   vouchers,
   parties,
   accounts = [],
-  compliance,
   lastS3Url,
   activeSection,
   onChangeSection,
@@ -1980,17 +1979,23 @@ export function GstWorkspacePanel({
                 <div className="text-[10px] font-bold text-slate-500 uppercase">2B Invoices / Tax</div>
                 <div className="font-mono font-bold text-slate-900">{portalCrossCheck.r2bCount} • ₹{fmt(portalCrossCheck.tax2b)}</div>
               </div>
-              <div className="rounded-lg border border-emerald-200 bg-emerald-50 p-2">
-                <div className="text-[10px] font-bold text-emerald-700 uppercase">2A ↔ 2B Match</div>
-                <div className="font-mono font-bold text-emerald-900">{portalCrossCheck.match2a2b} matched • {portalCrossCheck.diff2a2b} diff</div>
+              <div className={`rounded-lg border p-2 ${portalCrossCheck.r2aCount === 0 && portalCrossCheck.r2bCount === 0 ? "border-slate-200 bg-slate-50" : portalCrossCheck.diff2a2b === 0 ? "border-emerald-200 bg-emerald-50" : "border-amber-200 bg-amber-50"}`}>
+                <div className={`text-[10px] font-bold uppercase ${portalCrossCheck.r2aCount === 0 && portalCrossCheck.r2bCount === 0 ? "text-slate-500" : "text-emerald-700"}`}>2A ↔ 2B Match</div>
+                <div className="font-mono font-bold text-slate-900">
+                  {portalCrossCheck.r2aCount === 0 && portalCrossCheck.r2bCount === 0
+                    ? "— (Load 2A/2B)"
+                    : `${portalCrossCheck.match2a2b} matched • ${portalCrossCheck.diff2a2b} diff`}
+                </div>
               </div>
               <div className="rounded-lg border border-amber-200 bg-amber-50 p-2">
                 <div className="text-[10px] font-bold text-amber-700 uppercase">Only 2A / Only 2B</div>
                 <div className="font-mono font-bold text-amber-900">{portalCrossCheck.onlyIn2a} / {portalCrossCheck.onlyIn2b}</div>
               </div>
-              <div className={`rounded-lg border p-2 ${Math.abs(portalCrossCheck.var3bVs2b) <= 1 ? "border-emerald-200 bg-emerald-50" : "border-rose-200 bg-rose-50"}`}>
+              <div className={`rounded-lg border p-2 ${portalCrossCheck.r2bCount === 0 ? "border-slate-200 bg-slate-50" : Math.abs(portalCrossCheck.var3bVs2b) <= 1 ? "border-emerald-200 bg-emerald-50" : "border-rose-200 bg-rose-50"}`}>
                 <div className="text-[10px] font-bold text-slate-600 uppercase">3B/Books − 2B Var</div>
-                <div className="font-mono font-bold text-slate-900">₹{fmt(portalCrossCheck.var3bVs2b)}</div>
+                <div className="font-mono font-bold text-slate-900">
+                  {portalCrossCheck.r2bCount === 0 ? "— (Load 2B)" : `₹${fmt(portalCrossCheck.var3bVs2b)}`}
+                </div>
               </div>
             </div>
             {itcCompareCsv && (
@@ -2102,7 +2107,8 @@ export function GstWorkspacePanel({
                     </div>
                     <div className="rounded-xl border border-amber-200 bg-amber-50 p-3.5">
                       <div className="text-[10px] font-bold text-amber-800 uppercase">1 vs 3B Difference</div>
-                      <div className="text-lg font-extrabold font-mono text-amber-900">₹{fmt(Number(compliance?.preparedGstr9?.gstr1Vs3bDiff ?? 0))}</div>
+                      <div className="text-lg font-extrabold font-mono text-amber-900">—</div>
+                      <div className="text-[10px] font-semibold text-amber-800/80 mt-0.5">Sync GSTR-1 &amp; 3B portal data</div>
                     </div>
                   </div>
                   {gstr1History && (

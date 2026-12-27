@@ -78,6 +78,9 @@ export async function POST(request: Request) {
   const access = await ensureTenantAccess(parsed.data.tenantId, user.id, user.email);
   if (!access) return NextResponse.json({ ok: false, error: "Forbidden" }, { status: 403 });
   const branchEntityId = access.permissions.entityId;
+  if (parsed.data.entityId && parsed.data.entityId !== "ALL" && !UUID_RE.test(parsed.data.entityId)) {
+    return NextResponse.json({ ok: false, error: "Valid entityId UUID required" }, { status: 400 });
+  }
   if (branchEntityId && parsed.data.entityId && parsed.data.entityId !== "ALL" && parsed.data.entityId !== branchEntityId) {
     return NextResponse.json({ ok: false, error: "Forbidden for this branch/entity." }, { status: 403 });
   }
