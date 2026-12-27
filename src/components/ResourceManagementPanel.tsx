@@ -245,26 +245,26 @@ export function ResourceManagementPanel({
 
       {/* Live KPI Cards */}
       <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
-        <div className="rounded-xl border border-slate-200 bg-white p-3.5 shadow-sm">
+        <div className="min-w-0 overflow-hidden rounded-xl border border-slate-200 bg-white p-3.5 shadow-sm">
           <div className="text-[10px] font-bold uppercase text-slate-500">Active Resources</div>
-          <div className="text-xl font-extrabold font-mono text-slate-900 mt-1 tabular-nums">{summary.totalResources}</div>
+          <div className="text-lg sm:text-xl font-extrabold font-mono text-slate-900 mt-1 tabular-nums">{summary.totalResources}</div>
           <div className="text-[10px] text-slate-500">{summary.availableCount} Available • {summary.inUseCount} In Use</div>
         </div>
-        <div className="rounded-xl border border-indigo-200 bg-indigo-50/70 p-3.5 shadow-sm">
+        <div className="min-w-0 overflow-hidden rounded-xl border border-indigo-200 bg-indigo-50/70 p-3.5 shadow-sm">
           <div className="text-[10px] font-bold uppercase text-[#4c3cce]">Utilisation Rate</div>
-          <div className="text-xl font-extrabold font-mono text-[#4c3cce] mt-1 tabular-nums">{summary.utilisationPct}%</div>
+          <div className="text-lg sm:text-xl font-extrabold font-mono text-[#4c3cce] mt-1 tabular-nums">{summary.utilisationPct}%</div>
           <div className="text-[10px] text-indigo-700">{summary.activeAllocationsCount} Active Allocations</div>
         </div>
-        <div className="rounded-xl border border-emerald-200 bg-emerald-50/70 p-3.5 shadow-sm">
+        <div className="min-w-0 overflow-hidden rounded-xl border border-emerald-200 bg-emerald-50/70 p-3.5 shadow-sm">
           <div className="text-[10px] font-bold uppercase text-emerald-700">Allocated Budget</div>
-          <div className="text-xl font-extrabold font-mono text-emerald-800 mt-1 tabular-nums">
+          <div className="text-base sm:text-xl font-extrabold font-mono text-emerald-800 mt-1 tabular-nums break-words">
             ₹{summary.totalAllocatedBudget.toLocaleString("en-IN")}
           </div>
           <div className="text-[10px] text-emerald-700">Planned + Active Cost</div>
         </div>
-        <div className={`rounded-xl border p-3.5 shadow-sm ${summary.overdueMaintenanceCount > 0 || summary.conflicts.length > 0 ? "border-rose-300 bg-rose-50" : "border-slate-200 bg-white"}`}>
+        <div className={`min-w-0 overflow-hidden rounded-xl border p-3.5 shadow-sm ${summary.overdueMaintenanceCount > 0 || summary.conflicts.length > 0 ? "border-rose-300 bg-rose-50" : "border-slate-200 bg-white"}`}>
           <div className="text-[10px] font-bold uppercase text-rose-700">Alerts &amp; Conflicts</div>
-          <div className="text-xl font-extrabold font-mono text-rose-800 mt-1 tabular-nums">
+          <div className="text-lg sm:text-xl font-extrabold font-mono text-rose-800 mt-1 tabular-nums">
             {summary.overdueMaintenanceCount + summary.conflicts.length}
           </div>
           <div className="text-[10px] text-slate-600">{summary.overdueMaintenanceCount} Maint. • {summary.conflicts.length} Overlaps</div>

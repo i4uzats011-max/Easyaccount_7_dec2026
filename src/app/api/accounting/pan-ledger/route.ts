@@ -4,8 +4,10 @@ import { ensureTenantAccess } from "@/lib/accounting";
 import { requireSessionUser } from "@/lib/auth/server";
 import { appendTamperEvidentAuditLog } from "@/lib/audit-edit-log";
 import {
+  applySameGstinNameMatches,
   computePanConsolidatedPartyLedgers,
   getPanPartyLedgerStatement,
+  previewSameGstinNameMatches,
   standardizePanPartyName,
 } from "@/lib/pan-party-consolidation";
 
@@ -18,6 +20,20 @@ const standardizeSchema = z.object({
   aliasNames: z.array(z.string().max(160)).optional().default([]),
   entityIds: z.array(z.string().uuid()).optional(),
 });
+
+const matchSameGstinSchema = z.object({
+  action: z.literal("match_same_gstin_names"),
+  tenantId: z.string().uuid(),
+  gstins: z.array(z.string().min(15).max(15)).min(1).max(200),
+  overrides: z.record(z.string(), z.string().min(2).max(160)).optional(),
+  entityIds: z.array(z.string().uuid()).optional(),
+  apply: z.boolean().optional().default(false),
+});
+
+const postSchema = z.discriminatedUnion("action", [
+  standardizeSchema,
+  matchSameGstinSchema,
+]);
 
 export async function GET(request: Request) {
   await connection();
@@ -36,6 +52,12 @@ export async function GET(request: Request) {
   const partyName = url.searchParams.get("partyName") || "";
   const entityId = url.searchParams.get("entityId");
   const mode = url.searchParams.get("mode") || "summary";
+
+  if (mode === "gstin_match_preview") {
+    const scopeIds = entityId && entityId !== "ALL" ? [entityId] : undefined;
+    const preview = await previewSameGstinNameMatches(tenantId, { entityIds: scopeIds });
+    return NextResponse.json({ ok: true, ...preview });
+  }
 
   if (mode === "statement" || pan || groupKey || partyName) {
     const statement = await getPanPartyLedgerStatement(tenantId, {
@@ -69,7 +91,7 @@ export async function POST(request: Request) {
   if (!user) return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
 
   const body = await request.json().catch(() => null);
-  const parsed = standardizeSchema.safeParse(body);
+  const parsed = postSchema.safeParse(body);
   if (!parsed.success) {
     return NextResponse.json({ error: parsed.error.flatten() }, { status: 400 });
   }
@@ -78,6 +100,43 @@ export async function POST(request: Request) {
   const access = await ensureTenantAccess(d.tenantId, user.id, user.email);
   if (!access || (!access.permissions.canPost && access.role !== "MASTER_ADMIN")) {
     return NextResponse.json({ error: "RBAC: permission denied to standardize names" }, { status: 403 });
+  }
+
+  if (d.action === "match_same_gstin_names") {
+    try {
+      if (!d.apply) {
+        const preview = await previewSameGstinNameMatches(d.tenantId, { entityIds: d.entityIds });
+        const wanted = new Set(d.gstins.map((g) => g.trim().toUpperCase()));
+        return NextResponse.json({
+          ok: true,
+          dryRun: true,
+          safeClusters: preview.safeClusters.filter((c) => wanted.has(c.gstin)),
+          collisionClusters: preview.collisionClusters.filter((c) => wanted.has(c.gstin)),
+        });
+      }
+      const result = await applySameGstinNameMatches(d.tenantId, {
+        gstins: d.gstins,
+        overrides: d.overrides,
+        entityIds: d.entityIds,
+      });
+      await appendTamperEvidentAuditLog({
+        tenantId: d.tenantId,
+        actorUserId: user.id,
+        actorEmail: user.email || undefined,
+        action: "SAME_GSTIN_NAMES_STANDARDIZED",
+        resourceType: "GSTIN_CLUSTER_BATCH",
+        resourceId: `${result.totals.gstinsApplied}_gstins`,
+        summary: `Matched ${result.totals.gstinsApplied} safe GSTIN cluster(s) across subsidiaries (${result.totals.updatedVouchers} vch, ${result.totals.updatedPartyProfiles} profiles, ${result.skippedCollisions.length} collision(s) protected)`,
+        before: { requestedGstins: d.gstins.slice(0, 50) },
+        after: { totals: result.totals, skippedCollisions: result.skippedCollisions.slice(0, 30) },
+      });
+      return NextResponse.json(result);
+    } catch (err) {
+      return NextResponse.json(
+        { error: err instanceof Error ? err.message : "Same-GSTIN standardization failed" },
+        { status: 400 }
+      );
+    }
   }
 
   try {

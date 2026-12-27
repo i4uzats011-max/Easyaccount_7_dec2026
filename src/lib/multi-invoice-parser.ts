@@ -471,7 +471,7 @@ function extractLineItemsFromText(text: string, isOcr = false): ParsedInvoiceIte
     // Pattern 1: myBillBook / Vyapar / Busy row:
     // "1   packing material   39239090   2967 PCS   26   13,885.56   91,027.56"
     const mMyBill = line.match(
-      /^\d{1,3}[.)]?\s+([A-Za-z0-9][A-Za-z0-9\s\-/&,.()]{1,65}?)\s+(\d{4,8})\s+([\d,.]+)\s*(PCS|NOS|KGS|KG|BOX|CTN|MTR|LTR|SET|PKT|BAG|UNT|UNIT|DOZ|ROL|SQF|GMS|MT)?\s+([\d,.]+)(?:\s+([\d,.]+)(?:\s*\(?(\d{1,2}(?:\.\d{1,2})?)%?\)?)?)?\s+([\d,.]+)(?:\/-)?$/i
+      /^\d{1,3}[.)]?\s+([A-Za-z0-9][A-Za-z0-9\s\-/&,.()]{1,65}?)\s+(\d{4,8})\s+([\d,.]+)\s*(PCS|NOS|KGS|KG|BOX|CTN|MTR|LTR|SET|PKT|BAG|UNT|UNIT|DOZ|GRS|PAC|BTL|CAN|DRM|ROL|SQF|SQM|RMT|GMS|QTL|TON|MT|HRS|HR|MON|DAY|JOB|LOT)?\s+([\d,.]+)(?:\s+([\d,.]+)(?:\s*\(?(\d{1,2}(?:\.\d{1,2})?)%?\)?)?)?\s+([\d,.]+)(?:\/-)?$/i
     );
     if (mMyBill) {
       const desc = mMyBill[1].trim();
@@ -519,7 +519,7 @@ function extractLineItemsFromText(text: string, isOcr = false): ParsedInvoiceIte
 
     // Pattern 1b: Export/GST row with explicit GST% BEFORE taxAmt ("1  Fabric  5208  200 MTR  12.00  0%  0.00  2400.00")
     const mUnitPct = line.match(
-      /^\d{1,3}[.)]?\s+([A-Za-z0-9][A-Za-z0-9\s\-/&,.()]{1,65}?)\s+(\d{4,8})\s+([\d,.]+)\s*(PCS|NOS|KGS|KG|BOX|CTN|MTR|LTR|SET|PKT|BAG|UNT|UNIT|DOZ|ROL|SQF|GMS|MT)\s+([\d,.]+)\s+(\d{1,2}(?:\.\d{1,2})?)\s*%(?:\s+([\d,.]+))?\s+([\d,.]+)(?:\/-)?$/i
+      /^\d{1,3}[.)]?\s+([A-Za-z0-9][A-Za-z0-9\s\-/&,.()]{1,65}?)\s+(\d{4,8})\s+([\d,.]+)\s*(PCS|NOS|KGS|KG|BOX|CTN|MTR|LTR|SET|PKT|BAG|UNT|UNIT|DOZ|GRS|PAC|BTL|CAN|DRM|ROL|SQF|SQM|RMT|GMS|QTL|TON|MT|HRS|HR|MON|DAY|JOB|LOT)\s+([\d,.]+)\s+(\d{1,2}(?:\.\d{1,2})?)\s*%(?:\s+([\d,.]+))?\s+([\d,.]+)(?:\/-)?$/i
     );
     if (mUnitPct) {
       const desc = mUnitPct[1].trim();
@@ -549,7 +549,7 @@ function extractLineItemsFromText(text: string, isOcr = false): ParsedInvoiceIte
     // Pattern 2: Tally Prime GST invoice row with repeated "per" unit & optional discount %:
     // "1  Steel Pipe  7306  10 NOS  500.00  NOS  5%  4,750.00" OR "1  Steel Pipe  7306  10 NOS  500.00  NOS  5,000.00"
     const mTally = line.match(
-      /^\d{1,3}[.)]?\s+([A-Za-z0-9][A-Za-z0-9\s\-/&,.()]{1,60}?)\s+(\d{4,8})\s+([\d,.]+)\s+(PCS|NOS|KGS|KG|BOX|CTN|MTR|LTR|SET|PKT|BAG|UNT|UNIT|DOZ|ROL|SQF|GMS|MT)\s+([\d,.]+)\s+(?:PCS|NOS|KGS|KG|BOX|CTN|MTR|LTR|SET|PKT|BAG|UNT|UNIT|DOZ|ROL|SQF|GMS|MT)(?:\s+([\d.]+)\s*%)?\s+([\d,.]+)(?:\/-)?$/i
+      /^\d{1,3}[.)]?\s+([A-Za-z0-9][A-Za-z0-9\s\-/&,.()]{1,60}?)\s+(\d{4,8})\s+([\d,.]+)\s+(PCS|NOS|KGS|KG|BOX|CTN|MTR|LTR|SET|PKT|BAG|UNT|UNIT|DOZ|GRS|PAC|BTL|CAN|DRM|ROL|SQF|SQM|RMT|GMS|QTL|TON|MT|HRS|HR|MON|DAY|JOB|LOT)\s+([\d,.]+)\s+(?:PCS|NOS|KGS|KG|BOX|CTN|MTR|LTR|SET|PKT|BAG|UNT|UNIT|DOZ|GRS|PAC|BTL|CAN|DRM|ROL|SQF|SQM|RMT|GMS|QTL|TON|MT|HRS|HR|MON|DAY|JOB|LOT)(?:\s+([\d.]+)\s*%)?\s+([\d,.]+)(?:\/-)?$/i
     );
     if (mTally) {
       const desc = mTally[1].trim();
@@ -788,8 +788,14 @@ export function buildComplianceFlags(inv: Omit<ParsedBatchInvoice, "gstComplianc
       flags.push(`Total math check: expected ₹${expectedGrand.toFixed(2)} vs ₹${inv.grandTotal.toFixed(2)}`);
     }
   }
-  const counterpartyState = inv.voucherType === "PURCHASE" || inv.voucherType === "DEBIT_NOTE" ? inv.sellerGstin.slice(0, 2) : inv.partyGstin.slice(0, 2);
-  const selfState = inv.voucherType === "PURCHASE" || inv.voucherType === "DEBIT_NOTE" ? "" : inv.sellerGstin.slice(0, 2);
+  const counterpartyState =
+    inv.voucherType === "PURCHASE" || inv.voucherType === "DEBIT_NOTE"
+      ? (inv.sellerGstin || "").slice(0, 2)
+      : (inv.partyGstin || "").slice(0, 2);
+  const selfState =
+    inv.voucherType === "PURCHASE" || inv.voucherType === "DEBIT_NOTE"
+      ? (inv.buyerGstin || "").slice(0, 2)
+      : (inv.sellerGstin || "").slice(0, 2);
   if (selfState && counterpartyState && selfState !== counterpartyState) {
     if (inv.cgstAmount > 0 || inv.sgstAmount > 0) flags.push("Inter-state GSTINs but CGST/SGST present (expect IGST)");
   } else if (selfState && counterpartyState && selfState === counterpartyState) {

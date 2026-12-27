@@ -1146,7 +1146,15 @@ export function buildContainerBundleDraft(params: {
     boe && (bcdInr > 0 || swsInr > 0 || caidcOrOtherDutyInr > 0)
       ? Number((bcdInr + swsInr + caidcOrOtherDutyInr).toFixed(2))
       : baseSheet?.totalCustomDutyInr ||
-        Number(lines.reduce((s, l) => s + l.bcdAmountInr + l.swsAmountInr, 0).toFixed(2));
+        Number(
+          lines
+            .reduce(
+              (s, l) =>
+                s + l.bcdAmountInr + l.swsAmountInr + (l.caidcAmountInr || 0) + (l.otherCustomDutyInr || 0),
+              0
+            )
+            .toFixed(2)
+        );
   const totalIgstInr =
     boe?.igstInr ||
     baseSheet?.totalIgstInr ||

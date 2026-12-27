@@ -84,12 +84,12 @@ export async function runIncomeTaxAuditMl(tenantId: string): Promise<IncomeTaxMl
             AND LOWER(COALESCE(narration,'')) LIKE '%cash%'
         )::int AS c269st,
         COUNT(*) FILTER (
-          WHERE voucher_type IN ('PURCHASE','EXPENSE') AND payment_status <> 'PAID'
+          WHERE voucher_type IN ('PURCHASE','EXPENSE') AND COALESCE(payment_status, 'OPEN') <> 'PAID'
             AND COALESCE(paid_amount,0) < total_amount
             AND posting_date <= to_char(CURRENT_DATE - INTERVAL '45 days', 'YYYY-MM-DD')
         )::int AS c43bh,
         COALESCE(SUM(CASE
-          WHEN voucher_type IN ('PURCHASE','EXPENSE') AND payment_status <> 'PAID'
+          WHEN voucher_type IN ('PURCHASE','EXPENSE') AND COALESCE(payment_status, 'OPEN') <> 'PAID'
             AND COALESCE(paid_amount,0) < total_amount
             AND posting_date <= to_char(CURRENT_DATE - INTERVAL '45 days', 'YYYY-MM-DD')
           THEN (total_amount - COALESCE(paid_amount,0))::numeric ELSE 0 END), 0)::float8 AS amt43bh

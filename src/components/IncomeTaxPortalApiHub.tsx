@@ -402,7 +402,7 @@ export function IncomeTaxPortalApiHub({
                       <td className="py-2 px-2 text-center font-bold">{n.status}</td>
                       <td className="py-2 px-2 text-center">
                         <div className="inline-flex gap-1 items-center">
-                          <button type="button" onClick={() => n.replyDraft ? (setReplyTarget(n), setReplyText(n.replyDraft)) : void generateReply(n)} className="inline-flex items-center gap-1 rounded bg-emerald-600 px-2 py-0.5 text-[10px] font-semibold text-white">
+                          <button type="button" onClick={() => n.replyDraft ? (setReplyTarget(n), setReplyText(n.replyDraft), setReplySections([]), setReplyAnnexures([]), setReplyEngine("Saved Draft")) : void generateReply(n)} className="inline-flex items-center gap-1 rounded bg-emerald-600 px-2 py-0.5 text-[10px] font-semibold text-white">
                             <Sparkles className="h-2.5 w-2.5" /> {n.replyDraft ? "View Reply" : "ML Reply"}
                           </button>
                           <button type="button" aria-label={`Delete notice ${n.din}`} onClick={() => void mutate({ action: "delete_notice", id: n.id }, "Notice deleted")} className="text-rose-500 p-0.5"><Trash2 className="h-3.5 w-3.5" /></button>
@@ -546,7 +546,7 @@ export function IncomeTaxPortalApiHub({
               <div className="flex flex-wrap justify-between gap-2 pt-2 border-t border-slate-100">
                 <div className="flex gap-2">
                   <button type="button" onClick={() => { void navigator.clipboard?.writeText(replyText); onStatus("IT reply copied ✓"); }} className="inline-flex items-center gap-1 rounded-lg border border-slate-300 bg-white px-3 py-1.5 font-semibold"><Copy className="h-3.5 w-3.5" /> Copy</button>
-                  <button type="button" onClick={() => { const b = new Blob([replyText], { type: "text/plain" }); const u = URL.createObjectURL(b); const a = document.createElement("a"); a.href = u; a.download = `IT_REPLY_${replyTarget.din}.txt`; document.body.appendChild(a); a.click(); a.remove(); URL.revokeObjectURL(u); }} className="inline-flex items-center gap-1 rounded-lg border border-slate-300 bg-white px-3 py-1.5 font-semibold"><Download className="h-3.5 w-3.5" /> Download .txt</button>
+                  <button type="button" onClick={() => { const b = new Blob([replyText], { type: "text/plain" }); const u = URL.createObjectURL(b); const a = document.createElement("a"); a.href = u; a.download = `IT_REPLY_${replyTarget.din.replace(/[^a-zA-Z0-9_-]/g, "_")}.txt`; document.body.appendChild(a); a.click(); a.remove(); URL.revokeObjectURL(u); }} className="inline-flex items-center gap-1 rounded-lg border border-slate-300 bg-white px-3 py-1.5 font-semibold"><Download className="h-3.5 w-3.5" /> Download .txt</button>
                 </div>
                 <div className="flex gap-2">
                   <button type="button" disabled={busy} onClick={() => void mutate({ action: "save_reply_feedback", noticeId: replyTarget.id || "", formType: replyTarget.formType, subject: replyTarget.subject || "", tone: replyTone, outcome: "DRAFT_SAVED", replyText }, "IT Reply saved & ML trained ✓")} className="rounded-lg border border-indigo-300 bg-indigo-50 px-3 py-1.5 font-semibold text-[#4c3cce]">Save Draft &amp; Train ML</button>

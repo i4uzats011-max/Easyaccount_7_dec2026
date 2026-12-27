@@ -85,7 +85,7 @@ export async function runDrCrBalanceMlCheck(
         SELECT jl.entity_id, SUM(jl.debit::numeric) AS j_dr, SUM(jl.credit::numeric) AS j_cr
         FROM journal_lines jl
         JOIN vouchers v ON v.id = jl.voucher_id
-        WHERE jl.tenant_id = ${tenantId}::uuid AND v.status <> 'CANCELLED'
+        WHERE jl.tenant_id = ${tenantId}::uuid AND v.status = 'POSTED'
         GROUP BY jl.entity_id
       ) jl ON jl.entity_id = e.id
       LEFT JOIN (
@@ -95,7 +95,7 @@ export async function runDrCrBalanceMlCheck(
                  SUM(jl.debit::numeric) AS d, SUM(jl.credit::numeric) AS c
           FROM journal_lines jl
           JOIN vouchers v ON v.id = jl.voucher_id
-          WHERE jl.tenant_id = ${tenantId}::uuid AND v.status <> 'CANCELLED'
+          WHERE jl.tenant_id = ${tenantId}::uuid AND v.status = 'POSTED'
           GROUP BY jl.voucher_id, jl.entity_id
           HAVING ABS(SUM(jl.debit::numeric) - SUM(jl.credit::numeric)) > 0.01
         ) v
@@ -119,7 +119,7 @@ export async function runDrCrBalanceMlCheck(
       FROM journal_lines jl
       JOIN vouchers v ON v.id = jl.voucher_id
       JOIN entities e ON e.id = v.entity_id
-      WHERE jl.tenant_id = ${tenantId}::uuid AND v.status <> 'CANCELLED'
+      WHERE jl.tenant_id = ${tenantId}::uuid AND v.status = 'POSTED'
       GROUP BY v.id, v.entity_id, e.company_code, v.voucher_number, v.voucher_type, v.posting_date, v.party_name, v.created_by
       HAVING ABS(SUM(jl.debit::numeric) - SUM(jl.credit::numeric)) > 0.01
       ORDER BY ABS(SUM(jl.debit::numeric) - SUM(jl.credit::numeric)) DESC

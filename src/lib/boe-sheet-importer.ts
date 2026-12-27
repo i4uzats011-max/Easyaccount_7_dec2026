@@ -84,10 +84,20 @@ export function normalizeSheetDate(raw: unknown): string {
   if (/^\d{4}-\d{2}-\d{2}$/.test(s)) return s;
   const dmy = s.match(/^(\d{1,2})[./-](\d{1,2})[./-](\d{2,4})$/);
   if (dmy) {
-    const dd = dmy[1].padStart(2, "0");
-    const mm = dmy[2].padStart(2, "0");
-    const yr = dmy[3].length === 2 ? `20${dmy[3]}` : dmy[3];
-    return `${yr}-${mm}-${dd}`;
+    let dNum = Number(dmy[1]);
+    let mNum = Number(dmy[2]);
+    if (mNum > 12 && dNum >= 1 && dNum <= 12) {
+      // Swap obvious MM/DD/YYYY export dates safely
+      const tmp = dNum;
+      dNum = mNum;
+      mNum = tmp;
+    }
+    if (dNum >= 1 && dNum <= 31 && mNum >= 1 && mNum <= 12) {
+      const dd = String(dNum).padStart(2, "0");
+      const mm = String(mNum).padStart(2, "0");
+      const yr = dmy[3].length === 2 ? `20${dmy[3]}` : dmy[3];
+      return `${yr}-${mm}-${dd}`;
+    }
   }
   const numVal = Number(s);
   if (Number.isFinite(numVal) && numVal > 30000 && numVal < 70000) {
@@ -512,7 +522,7 @@ export function parseTabularSheetRows(rows: string[][]): NormalizedVoucherDraft[
     const bcdAmountInr =
       bcdPctVal > 0
         ? Number((basicInr * (bcdPctVal / 100)).toFixed(2))
-        : Number((bcdPlusSwsTotal / 1.1).toFixed(2));
+        : Number((bcdPlusSwsTotal / (1 + Math.max(0, swsPctVal) / 100)).toFixed(2));
     const swsAmountInr = Number((bcdPlusSwsTotal - bcdAmountInr).toFixed(2));
 
     const gstRate =

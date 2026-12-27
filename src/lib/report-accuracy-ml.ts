@@ -24,7 +24,7 @@ export async function runReportAccuracyMl(tenantId: string) {
         ROUND(COALESCE(SUM(jl.debit::numeric),0), 2)::float8 AS dr,
         ROUND(COALESCE(SUM(jl.credit::numeric),0), 2)::float8 AS cr
       FROM journal_lines jl JOIN vouchers v ON v.id = jl.voucher_id
-      WHERE jl.tenant_id = ${tenantId}::uuid AND v.status <> 'CANCELLED'
+      WHERE jl.tenant_id = ${tenantId}::uuid AND v.status = 'POSTED'
     `),
     db.execute(sql`
       SELECT
@@ -58,7 +58,7 @@ export async function runReportAccuracyMl(tenantId: string) {
       SELECT COUNT(*)::int AS imb_cnt FROM (
         SELECT jl.voucher_id
         FROM journal_lines jl JOIN vouchers v ON v.id = jl.voucher_id
-        WHERE jl.tenant_id = ${tenantId}::uuid AND v.status <> 'CANCELLED'
+        WHERE jl.tenant_id = ${tenantId}::uuid AND v.status = 'POSTED'
         GROUP BY jl.voucher_id
         HAVING ABS(SUM(jl.debit::numeric) - SUM(jl.credit::numeric)) > 0.01
       ) t

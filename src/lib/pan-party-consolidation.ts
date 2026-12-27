@@ -1,8 +1,22 @@
 import "server-only";
 import { and, eq, inArray, sql } from "drizzle-orm";
-import { billAllocations, chartOfAccounts, db, entities, partyProfiles, vouchers } from "@/db";
+import {
+  billAllocations,
+  chartOfAccounts,
+  db,
+  entities,
+  gstinDirectoryCache,
+  partyProfiles,
+  vouchers,
+} from "@/db";
 import { ensureErpSchemaReady } from "@/lib/accounting";
 import { extractPanFromGstin, resolvePanFromInputs } from "@/lib/gstin-utils";
+import {
+  FULL_GSTIN_REGEX,
+  classifySameGstinCluster,
+  type GstinMatchCluster,
+  type GstinNameVariantInput,
+} from "@/lib/same-gstin-matcher";
 
 export type FinancialDecisionSignal =
   | "STOP_HOLD_EXPOSURE"
@@ -836,6 +850,441 @@ export async function standardizePanPartyName(
       updatedVouchers,
       updatedChartOfAccounts,
       updatedBillAllocations,
+    };
+  });
+}
+
+export interface SameGstinMatchPreview {
+  totalGstinsScanned: number;
+  safeClusters: GstinMatchCluster[];
+  collisionClusters: GstinMatchCluster[];
+  alreadyUniformCount: number;
+}
+
+/**
+ * Scans all entities/subsidiaries in a tenant by exact 15-char GSTIN and splits
+ * multi-spelling groups into SAFE clusters (auto-matchable) vs PROTECTED COLLISIONS
+ * (bank GSTINs, own-company GSTINs, generic ledgers, or unrelated vendors).
+ */
+export async function previewSameGstinNameMatches(
+  tenantId: string,
+  opts?: { entityIds?: string[] }
+): Promise<SameGstinMatchPreview> {
+  await ensureErpSchemaReady();
+  const scopeIds = Array.isArray(opts?.entityIds) && opts.entityIds.length > 0 ? opts.entityIds : null;
+
+  const [entityList, profileAggRes, vchAggRes] = await Promise.all([
+    db
+      .select({ id: entities.id, company_code: entities.company_code, gstin: entities.gstin })
+      .from(entities)
+      .where(eq(entities.tenant_id, tenantId)),
+    db.execute(sql`
+      SELECT
+        upper(trim(coalesce(p.gstin, ''))) AS gstin,
+        p.entity_id,
+        trim(p.name) AS party_name,
+        COUNT(*)::int AS profile_count
+      FROM party_profiles p
+      WHERE p.tenant_id = ${tenantId}::uuid
+        AND length(trim(coalesce(p.gstin, ''))) = 15
+        AND trim(coalesce(p.name, '')) <> ''
+        ${scopeIds ? sql`AND p.entity_id IN (${sql.join(scopeIds.map((id) => sql`${id}::uuid`), sql`, `)})` : sql``}
+      GROUP BY upper(trim(coalesce(p.gstin, ''))), p.entity_id, trim(p.name)
+    `),
+    db.execute(sql`
+      SELECT
+        upper(trim(coalesce(v.party_gstin, ''))) AS gstin,
+        v.entity_id,
+        trim(v.party_name) AS party_name,
+        COUNT(*)::int AS voucher_count
+      FROM vouchers v
+      WHERE v.tenant_id = ${tenantId}::uuid
+        AND v.status = 'POSTED'
+        AND length(trim(coalesce(v.party_gstin, ''))) = 15
+        AND trim(coalesce(v.party_name, '')) <> ''
+        ${scopeIds ? sql`AND v.entity_id IN (${sql.join(scopeIds.map((id) => sql`${id}::uuid`), sql`, `)})` : sql``}
+      GROUP BY upper(trim(coalesce(v.party_gstin, ''))), v.entity_id, trim(v.party_name)
+    `),
+  ]);
+
+  const ownEntityGstins = new Set<string>();
+  const entityCodeMap = new Map<string, string>();
+  for (const e of entityList) {
+    entityCodeMap.set(e.id, e.company_code || e.id.slice(0, 6));
+    const g = (e.gstin || "").trim().toUpperCase();
+    if (FULL_GSTIN_REGEX.test(g)) ownEntityGstins.add(g);
+  }
+
+  type VariantAcc = {
+    name: string;
+    voucherCount: number;
+    profileCount: number;
+    entityIds: Set<string>;
+    entityCodes: Set<string>;
+  };
+  const byGstin = new Map<string, Map<string, VariantAcc>>();
+
+  const addEntry = (gstin: string, entityId: string, name: string, vCount: number, pCount: number) => {
+    if (!gstin || !name) return;
+    let map = byGstin.get(gstin);
+    if (!map) {
+      map = new Map<string, VariantAcc>();
+      byGstin.set(gstin, map);
+    }
+    let acc = map.get(name);
+    if (!acc) {
+      acc = { name, voucherCount: 0, profileCount: 0, entityIds: new Set(), entityCodes: new Set() };
+      map.set(name, acc);
+    }
+    acc.voucherCount += vCount;
+    acc.profileCount += pCount;
+    if (entityId) {
+      acc.entityIds.add(entityId);
+      const ec = entityCodeMap.get(entityId);
+      if (ec) acc.entityCodes.add(ec);
+    }
+  };
+
+  for (const r of (profileAggRes.rows ?? []) as Array<Record<string, unknown>>) {
+    addEntry(
+      String(r.gstin || "").trim().toUpperCase(),
+      String(r.entity_id || ""),
+      String(r.party_name || "").trim(),
+      0,
+      Number(r.profile_count || 0)
+    );
+  }
+  for (const r of (vchAggRes.rows ?? []) as Array<Record<string, unknown>>) {
+    addEntry(
+      String(r.gstin || "").trim().toUpperCase(),
+      String(r.entity_id || ""),
+      String(r.party_name || "").trim(),
+      Number(r.voucher_count || 0),
+      0
+    );
+  }
+
+  const gstinKeys = Array.from(byGstin.keys());
+  const cacheMap = new Map<string, string>();
+  if (gstinKeys.length > 0) {
+    const validLookup = gstinKeys.filter((g) => FULL_GSTIN_REGEX.test(g));
+    for (let i = 0; i < validLookup.length; i += 500) {
+      const chunk = validLookup.slice(i, i + 500);
+      const rows = await db
+        .select({
+          gstin: gstinDirectoryCache.gstin,
+          trade_name: gstinDirectoryCache.trade_name,
+          legal_name: gstinDirectoryCache.legal_name,
+        })
+        .from(gstinDirectoryCache)
+        .where(inArray(gstinDirectoryCache.gstin, chunk));
+      for (const row of rows) {
+        const best = (row.trade_name || row.legal_name || "").trim();
+        if (best) cacheMap.set(row.gstin.trim().toUpperCase(), best);
+      }
+    }
+  }
+
+  const safeClusters: GstinMatchCluster[] = [];
+  const collisionClusters: GstinMatchCluster[] = [];
+  let alreadyUniformCount = 0;
+
+  for (const [gstin, variantMap] of byGstin.entries()) {
+    const variants: GstinNameVariantInput[] = Array.from(variantMap.values()).map((v) => ({
+      name: v.name,
+      voucherCount: v.voucherCount,
+      profileCount: v.profileCount,
+      entityIds: Array.from(v.entityIds),
+      entityCodes: Array.from(v.entityCodes).sort(),
+    }));
+    const cluster = classifySameGstinCluster({
+      gstin,
+      variants,
+      cacheName: cacheMap.get(gstin) ?? null,
+      ownEntityGstins,
+    });
+    if (cluster.status === "SAFE") safeClusters.push(cluster);
+    else if (cluster.status === "COLLISION") collisionClusters.push(cluster);
+    else alreadyUniformCount++;
+  }
+
+  safeClusters.sort((a, b) => b.entityCount - a.entityCount || b.totalVouchers - a.totalVouchers);
+  collisionClusters.sort(
+    (a, b) => b.totalVouchers - a.totalVouchers || b.distinctVariantCount - a.distinctVariantCount
+  );
+
+  return {
+    totalGstinsScanned: byGstin.size,
+    safeClusters,
+    collisionClusters,
+    alreadyUniformCount,
+  };
+}
+
+/**
+ * Safely applies standardized party names strictly by exact 15-char GSTIN across subsidiaries.
+ * Strictly SKIPS any GSTIN classified as a collision (Bank GSTIN, own-company GSTIN,
+ * generic ledger, or unrelated multi-party reuse) and protects shared COA/bill names.
+ */
+export async function applySameGstinNameMatches(
+  tenantId: string,
+  input: {
+    gstins: string[];
+    overrides?: Record<string, string>;
+    entityIds?: string[];
+  }
+): Promise<{
+  ok: boolean;
+  appliedGstins: Array<{
+    gstin: string;
+    canonicalName: string;
+    updatedPartyProfiles: number;
+    updatedVouchers: number;
+    updatedChartOfAccounts: number;
+    updatedBillAllocations: number;
+  }>;
+  skippedCollisions: Array<{
+    gstin: string;
+    reason: string;
+    label: string;
+  }>;
+  totals: {
+    gstinsApplied: number;
+    updatedPartyProfiles: number;
+    updatedVouchers: number;
+    updatedChartOfAccounts: number;
+    updatedBillAllocations: number;
+  };
+}> {
+  const preview = await previewSameGstinNameMatches(tenantId, { entityIds: input.entityIds });
+  const safeMap = new Map(preview.safeClusters.map((c) => [c.gstin, c]));
+  const collisionMap = new Map(preview.collisionClusters.map((c) => [c.gstin, c]));
+
+  const requestedGstins = Array.from(
+    new Set(input.gstins.map((g) => String(g || "").trim().toUpperCase()).filter(Boolean))
+  );
+
+  const skippedCollisions: Array<{ gstin: string; reason: string; label: string }> = [];
+  const toApply: Array<{ gstin: string; canonicalName: string; oldNamesLower: Set<string>; targetEntityIds: Set<string> }> = [];
+
+  for (const g of requestedGstins) {
+    const col = collisionMap.get(g);
+    if (col) {
+      skippedCollisions.push({
+        gstin: g,
+        reason: col.collisionReason,
+        label: col.collisionLabel,
+      });
+      continue;
+    }
+    const safe = safeMap.get(g);
+    if (!safe) continue;
+    const override = (input.overrides?.[g] || "").replace(/[\x00-\x1F\x7F]+/g, " ").trim();
+    const canonicalName = override.length >= 2 ? override : safe.suggestedCanonicalName;
+    if (!canonicalName || canonicalName.length < 2) continue;
+    toApply.push({
+      gstin: g,
+      canonicalName,
+      oldNamesLower: new Set(safe.variants.map((v) => v.name.trim().toLowerCase()).filter(Boolean)),
+      targetEntityIds: new Set(safe.variants.flatMap((v) => v.entityIds).filter(Boolean)),
+    });
+  }
+
+  if (toApply.length === 0) {
+    return {
+      ok: true,
+      appliedGstins: [],
+      skippedCollisions,
+      totals: {
+        gstinsApplied: 0,
+        updatedPartyProfiles: 0,
+        updatedVouchers: 0,
+        updatedChartOfAccounts: 0,
+        updatedBillAllocations: 0,
+      },
+    };
+  }
+
+  const scopeEntityIds =
+    Array.isArray(input.entityIds) && input.entityIds.length > 0 ? input.entityIds : null;
+
+  // Build exclusive ownership index so COA / bill_allocations are NEVER renamed if another GSTIN shares the same (entity_id, name)
+  const [nameOwnersP, nameOwnersV] = await Promise.all([
+    db.execute(sql`
+      SELECT entity_id, lower(trim(name)) AS nkey,
+        ARRAY_REMOVE(ARRAY_AGG(DISTINCT NULLIF(upper(trim(coalesce(gstin, ''))), '')), NULL) AS gstins
+      FROM party_profiles
+      WHERE tenant_id = ${tenantId}::uuid
+        AND trim(coalesce(name, '')) <> ''
+      GROUP BY entity_id, lower(trim(name))
+    `),
+    db.execute(sql`
+      SELECT entity_id, lower(trim(party_name)) AS nkey,
+        ARRAY_REMOVE(ARRAY_AGG(DISTINCT NULLIF(upper(trim(coalesce(party_gstin, ''))), '')), NULL) AS gstins
+      FROM vouchers
+      WHERE tenant_id = ${tenantId}::uuid
+        AND status = 'POSTED'
+        AND trim(coalesce(party_name, '')) <> ''
+      GROUP BY entity_id, lower(trim(party_name))
+    `),
+  ]);
+
+  const ownerGstins = new Map<string, Set<string>>();
+  for (const r of [
+    ...((nameOwnersP.rows ?? []) as Array<Record<string, unknown>>),
+    ...((nameOwnersV.rows ?? []) as Array<Record<string, unknown>>),
+  ]) {
+    const eid = String(r.entity_id || "");
+    const nk = String(r.nkey || "");
+    if (!nk) continue;
+    const key = `${eid}::${nk}`;
+    let set = ownerGstins.get(key);
+    if (!set) {
+      set = new Set<string>();
+      ownerGstins.set(key, set);
+    }
+    const arr = Array.isArray(r.gstins) ? (r.gstins as unknown[]) : [];
+    for (const item of arr) {
+      const gg = String(item || "").trim().toUpperCase();
+      if (gg) set.add(gg);
+    }
+  }
+
+  const isExclusiveToGstin = (entityId: string | null, nameLower: string, gstin: string): boolean => {
+    const set = ownerGstins.get(`${entityId || ""}::${nameLower}`);
+    if (!set || set.size === 0) return false;
+    return set.size === 1 && set.has(gstin);
+  };
+
+  return await db.transaction(async (tx) => {
+    const appliedGstins: Array<{
+      gstin: string;
+      canonicalName: string;
+      updatedPartyProfiles: number;
+      updatedVouchers: number;
+      updatedChartOfAccounts: number;
+      updatedBillAllocations: number;
+    }> = [];
+
+    const scopeSqlP = scopeEntityIds
+      ? sql`AND entity_id IN (${sql.join(scopeEntityIds.map((id) => sql`${id}::uuid`), sql`, `)})`
+      : sql``;
+
+    const allCoa = await tx
+      .select({
+        id: chartOfAccounts.id,
+        entity_id: chartOfAccounts.entity_id,
+        name: chartOfAccounts.name,
+        sub_group: chartOfAccounts.sub_group,
+        parent_group_name: chartOfAccounts.parent_group_name,
+        is_bank_account: chartOfAccounts.is_bank_account,
+      })
+      .from(chartOfAccounts)
+      .where(eq(chartOfAccounts.tenant_id, tenantId));
+
+    let totalProfiles = 0;
+    let totalVouchers = 0;
+    let totalCoa = 0;
+    let totalBills = 0;
+
+    for (const item of toApply) {
+      const updPRes = await tx.execute(sql`
+        UPDATE party_profiles
+        SET name = ${item.canonicalName}
+        WHERE tenant_id = ${tenantId}::uuid
+          AND upper(trim(coalesce(gstin, ''))) = ${item.gstin}
+          AND trim(name) <> ${item.canonicalName}
+          ${scopeSqlP}
+        RETURNING id
+      `);
+      const updatedPartyProfiles = (updPRes.rows ?? []).length;
+
+      const updVRes = await tx.execute(sql`
+        UPDATE vouchers
+        SET party_name = ${item.canonicalName}
+        WHERE tenant_id = ${tenantId}::uuid
+          AND upper(trim(coalesce(party_gstin, ''))) = ${item.gstin}
+          AND status <> 'CANCELLED'
+          AND trim(coalesce(party_name, '')) <> ${item.canonicalName}
+          ${scopeSqlP}
+        RETURNING id
+      `);
+      const updatedVoucherIds = ((updVRes.rows ?? []) as Array<Record<string, unknown>>).map((r) =>
+        String(r.id)
+      );
+      const updatedVouchers = updatedVoucherIds.length;
+
+      const matchedCoaIds = allCoa
+        .filter((c) => {
+          if (c.is_bank_account) return false;
+          if (scopeEntityIds && c.entity_id && !scopeEntityIds.includes(c.entity_id)) return false;
+          if (!item.targetEntityIds.has(c.entity_id || "")) return false;
+          const nmLower = c.name.trim().toLowerCase();
+          if (!item.oldNamesLower.has(nmLower)) return false;
+          if (c.name.trim() === item.canonicalName) return false;
+          if (!isExclusiveToGstin(c.entity_id, nmLower, item.gstin)) return false;
+          const grp = `${c.sub_group || ""} ${c.parent_group_name || ""}`.toLowerCase();
+          return (
+            /debtor|creditor|party|supplier|customer|vendor|receivable|payable|loan|branch|division/i.test(grp) &&
+            !/gst|cgst|sgst|igst|utgst|cess|tds|tcs|tax|duty|sales|purchase|bank|cash|capital|round|expense|income/i.test(
+              grp
+            )
+          );
+        })
+        .map((c) => c.id);
+
+      let updatedChartOfAccounts = 0;
+      if (matchedCoaIds.length > 0) {
+        const updC = await tx
+          .update(chartOfAccounts)
+          .set({ name: item.canonicalName })
+          .where(and(eq(chartOfAccounts.tenant_id, tenantId), inArray(chartOfAccounts.id, matchedCoaIds)))
+          .returning({ id: chartOfAccounts.id });
+        updatedChartOfAccounts = updC.length;
+      }
+
+      // Update bill_allocations strictly linked to vouchers of THIS exact GSTIN
+      const updBRes = await tx.execute(sql`
+        UPDATE bill_allocations b
+        SET party_name = ${item.canonicalName}
+        FROM vouchers v
+        WHERE b.voucher_id = v.id
+          AND b.tenant_id = ${tenantId}::uuid
+          AND v.tenant_id = ${tenantId}::uuid
+          AND upper(trim(coalesce(v.party_gstin, ''))) = ${item.gstin}
+          AND v.status <> 'CANCELLED'
+          AND trim(coalesce(b.party_name, '')) <> ${item.canonicalName}
+          ${scopeEntityIds ? sql`AND b.entity_id IN (${sql.join(scopeEntityIds.map((id) => sql`${id}::uuid`), sql`, `)})` : sql``}
+        RETURNING b.id
+      `);
+      const updatedBillAllocations = (updBRes.rows ?? []).length;
+
+      appliedGstins.push({
+        gstin: item.gstin,
+        canonicalName: item.canonicalName,
+        updatedPartyProfiles,
+        updatedVouchers,
+        updatedChartOfAccounts,
+        updatedBillAllocations,
+      });
+
+      totalProfiles += updatedPartyProfiles;
+      totalVouchers += updatedVouchers;
+      totalCoa += updatedChartOfAccounts;
+      totalBills += updatedBillAllocations;
+    }
+
+    return {
+      ok: true,
+      appliedGstins,
+      skippedCollisions,
+      totals: {
+        gstinsApplied: appliedGstins.length,
+        updatedPartyProfiles: totalProfiles,
+        updatedVouchers: totalVouchers,
+        updatedChartOfAccounts: totalCoa,
+        updatedBillAllocations: totalBills,
+      },
     };
   });
 }

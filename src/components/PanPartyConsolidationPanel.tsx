@@ -9,15 +9,18 @@ import {
   Download,
   FileSpreadsheet,
   Filter,
+  GitMerge,
   RefreshCw,
   Search,
   ShieldAlert,
+  ShieldCheck,
   X,
 } from "lucide-react";
 import type {
   ConsolidatedPanPartyRow,
   PanPartyStatementEntry,
   PanSubsidiarySlice,
+  SameGstinMatchPreview,
 } from "@/lib/pan-party-consolidation";
 
 function fmtInr(n: number): string {
@@ -59,23 +62,103 @@ export function PanPartyConsolidationPanel({
   } | null>(null);
   const [statementLoading, setStatementLoading] = useState(false);
   const [standardizeTarget, setStandardizeTarget] = useState<ConsolidatedPanPartyRow | null>(null);
+  const [gstinModalOpen, setGstinModalOpen] = useState(false);
+  const [gstinPreviewLoading, setGstinPreviewLoading] = useState(false);
+  const [gstinPreview, setGstinPreview] = useState<SameGstinMatchPreview | null>(null);
+  const [selectedGstins, setSelectedGstins] = useState<Record<string, boolean>>({});
+  const [gstinOverrides, setGstinOverrides] = useState<Record<string, string>>({});
+  const [gstinApplyBusy, setGstinApplyBusy] = useState(false);
 
   useEffect(() => {
-    if (!standardizeTarget && !statementModal) return;
+    if (!standardizeTarget && !statementModal && !gstinModalOpen) return;
     const onKey = (e: KeyboardEvent) => {
       if (e.key === "Escape") {
         e.preventDefault();
         e.stopImmediatePropagation();
         if (standardizeTarget) setStandardizeTarget(null);
+        else if (gstinModalOpen) setGstinModalOpen(false);
         else setStatementModal(null);
       }
     };
     window.addEventListener("keydown", onKey, { capture: true });
     return () => window.removeEventListener("keydown", onKey, { capture: true });
-  }, [standardizeTarget, statementModal]);
+  }, [standardizeTarget, statementModal, gstinModalOpen]);
   const [selectedCanonicalName, setSelectedCanonicalName] = useState("");
   const [standardizeBusy, setStandardizeBusy] = useState(false);
   const [standardizeNotice, setStandardizeNotice] = useState<string | null>(null);
+
+  async function openSameGstinMatcher() {
+    if (!tenantId) return;
+    setGstinModalOpen(true);
+    setGstinPreviewLoading(true);
+    setError(null);
+    try {
+      const qs = new URLSearchParams({
+        tenantId,
+        mode: "gstin_match_preview",
+      });
+      const res = await fetch(`/api/accounting/pan-ledger?${qs.toString()}`, {
+        cache: "no-store",
+      });
+      const json = await res.json();
+      if (!res.ok) throw new Error(json.error || "Failed to scan same-GSTIN duplicates");
+      setGstinPreview({
+        totalGstinsScanned: Number(json.totalGstinsScanned || 0),
+        safeClusters: Array.isArray(json.safeClusters) ? json.safeClusters : [],
+        collisionClusters: Array.isArray(json.collisionClusters) ? json.collisionClusters : [],
+        alreadyUniformCount: Number(json.alreadyUniformCount || 0),
+      });
+      const initialSel: Record<string, boolean> = {};
+      const initialOvr: Record<string, string> = {};
+      for (const c of (json.safeClusters ?? []) as SameGstinMatchPreview["safeClusters"]) {
+        initialSel[c.gstin] = true;
+        initialOvr[c.gstin] = c.suggestedCanonicalName;
+      }
+      setSelectedGstins(initialSel);
+      setGstinOverrides(initialOvr);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Failed to load same-GSTIN preview");
+      setGstinModalOpen(false);
+    } finally {
+      setGstinPreviewLoading(false);
+    }
+  }
+
+  async function applySelectedSameGstinMatches() {
+    const gstins = Object.entries(selectedGstins)
+      .filter(([, checked]) => checked)
+      .map(([g]) => g);
+    if (gstins.length === 0) return;
+    setGstinApplyBusy(true);
+    setError(null);
+    setStandardizeNotice(null);
+    try {
+      const res = await fetch("/api/accounting/pan-ledger", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          action: "match_same_gstin_names",
+          tenantId,
+          gstins,
+          overrides: gstinOverrides,
+          apply: true,
+        }),
+      });
+      const json = await res.json();
+      if (!res.ok) throw new Error(json.error || "Same-GSTIN standardization failed");
+      const t = json.totals ?? {};
+      const skippedCount = Array.isArray(json.skippedCollisions) ? json.skippedCollisions.length : 0;
+      setStandardizeNotice(
+        `Matched ${t.gstinsApplied || 0} safe GSTIN cluster(s) across subsidiaries (${t.updatedPartyProfiles || 0} parties, ${t.updatedVouchers || 0} vouchers, ${t.updatedChartOfAccounts || 0} ledgers, ${t.updatedBillAllocations || 0} bills updated${skippedCount ? `; ${skippedCount} collision(s) protected` : ""}).`
+      );
+      setGstinModalOpen(false);
+      await loadPanSummary();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Failed to apply same-GSTIN matches");
+    } finally {
+      setGstinApplyBusy(false);
+    }
+  }
 
   async function handleStandardizeSubmit(e: React.FormEvent) {
     e.preventDefault();
@@ -255,15 +338,26 @@ export function PanPartyConsolidationPanel({
             Automatically matches the same party across independent subsidiaries via the 10-character PAN inside GSTIN — aggregate Receivables, Payables, Receipts, Payments &amp; Credit Risk in one view.
           </p>
         </div>
-        <button
-          type="button"
-          onClick={() => void loadPanSummary()}
-          disabled={loading}
-          className="inline-flex items-center gap-1.5 rounded-lg border border-indigo-200 bg-white hover:bg-indigo-50 px-3 py-1.5 text-xs font-semibold text-[#4c3cce]"
-        >
-          <RefreshCw className={`h-3.5 w-3.5 ${loading ? "animate-spin" : ""}`} />
-          Refresh PAN Matrix
-        </button>
+        <div className="flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            onClick={() => void openSameGstinMatcher()}
+            disabled={loading || gstinPreviewLoading}
+            className="inline-flex items-center gap-1.5 rounded-lg border border-amber-300 bg-amber-50 hover:bg-amber-100 px-3 py-1.5 text-xs font-semibold text-amber-900"
+          >
+            <GitMerge className="h-3.5 w-3.5" />
+            Match Same-GSTIN Names
+          </button>
+          <button
+            type="button"
+            onClick={() => void loadPanSummary()}
+            disabled={loading}
+            className="inline-flex items-center gap-1.5 rounded-lg border border-indigo-200 bg-white hover:bg-indigo-50 px-3 py-1.5 text-xs font-semibold text-[#4c3cce]"
+          >
+            <RefreshCw className={`h-3.5 w-3.5 ${loading ? "animate-spin" : ""}`} />
+            Refresh PAN Matrix
+          </button>
+        </div>
       </div>
 
       {/* KPI Cards */}
@@ -346,19 +440,19 @@ export function PanPartyConsolidationPanel({
         <table className="w-full text-xs">
           <thead>
             <tr className="bg-slate-50 border-b border-slate-200 text-slate-600 font-semibold text-left">
-              <th className="py-2.5 px-4">PAN &amp; Consolidated Party</th>
-              <th className="py-2.5 px-4">Subsidiary-Wise Exposure</th>
-              <th className="py-2.5 px-4 text-right">Sales / Receipts</th>
-              <th className="py-2.5 px-4 text-right">Purchases / Payments</th>
-              <th className="py-2.5 px-4 text-right">Combined Net Group Balance</th>
-              <th className="py-2.5 px-4">Decision Signal</th>
-              <th className="py-2.5 px-4 text-right">Combined Ledger</th>
+              <th className="py-2.5 px-3 sticky left-0 z-10 bg-slate-50">PAN &amp; Consolidated Party</th>
+              <th className="py-2.5 px-2.5">Subsidiary-Wise Exposure</th>
+              <th className="py-2.5 px-2.5 text-right whitespace-nowrap">Sales / Receipts</th>
+              <th className="py-2.5 px-2.5 text-right whitespace-nowrap">Purchases / Payments</th>
+              <th className="py-2.5 px-2.5 text-right">Combined Net Group Balance</th>
+              <th className="py-2.5 px-2.5">Decision Signal</th>
+              <th className="py-2.5 px-3 text-right">Combined Ledger</th>
             </tr>
           </thead>
           <tbody className="divide-y divide-slate-100">
             {(summary?.rows ?? []).map((row) => (
               <tr key={row.groupKey} className="hover:bg-slate-50/80 align-top">
-                <td className="py-3 px-4 space-y-1">
+                <td className="py-3 px-3 space-y-1 sticky left-0 z-10 bg-white min-w-[200px] border-r border-slate-100">
                   <div className="font-bold text-slate-900">{row.canonicalName}</div>
                   <div className="flex flex-wrap gap-1">
                     {row.pan ? (
@@ -476,6 +570,278 @@ export function PanPartyConsolidationPanel({
           </tbody>
         </table>
       </div>
+
+      {/* Bank/Collision-Protected Same-GSTIN Name Matcher Modal */}
+      {gstinModalOpen && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label="Match Same-GSTIN Party Names Across Subsidiaries"
+          className="fixed inset-0 z-[60] bg-slate-950/60 flex items-center justify-center p-4"
+        >
+          <div className="bg-white rounded-2xl border border-slate-200 shadow-2xl max-w-5xl w-full max-h-[88vh] flex flex-col overflow-hidden text-xs">
+            <div className="px-4 py-3 bg-[#1c1f2e] text-white flex items-center justify-between gap-3">
+              <div>
+                <h3 className="text-sm font-bold flex items-center gap-2">
+                  <GitMerge className="h-4 w-4 text-amber-300" />
+                  Same-GSTIN Name Matcher (All Subsidiaries)
+                </h3>
+                <div className="text-[11px] text-slate-300">
+                  Matches spelling variants sharing the exact 15-character GSTIN across all companies. Bank &amp; multi-party collisions are automatically protected and never overwritten.
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setGstinModalOpen(false)}
+                className="text-slate-300 hover:text-white p-1"
+                aria-label="Close modal"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+
+            {gstinPreviewLoading ? (
+              <div className="p-10 text-center text-slate-600 flex items-center justify-center gap-2">
+                <RefreshCw className="h-4 w-4 animate-spin text-[#4c3cce]" />
+                Scanning GSTINs across all subsidiaries &amp; protecting bank/vendor collisions...
+              </div>
+            ) : gstinPreview ? (
+              <>
+                <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5 p-3 bg-slate-50 border-b border-slate-200">
+                  <div className="rounded-lg border border-slate-200 bg-white p-2">
+                    <div className="text-[10px] text-slate-500">GSTINs Scanned</div>
+                    <div className="text-sm font-bold font-mono text-slate-900">
+                      {gstinPreview.totalGstinsScanned.toLocaleString("en-IN")}
+                    </div>
+                  </div>
+                  <div className="rounded-lg border border-emerald-200 bg-emerald-50/50 p-2">
+                    <div className="text-[10px] text-emerald-800 font-semibold">Safe Spelling Matches</div>
+                    <div className="text-sm font-bold font-mono text-emerald-900">
+                      {gstinPreview.safeClusters.length.toLocaleString("en-IN")}
+                    </div>
+                  </div>
+                  <div className="rounded-lg border border-amber-200 bg-amber-50/60 p-2">
+                    <div className="text-[10px] text-amber-800 font-semibold">Protected Collisions</div>
+                    <div className="text-sm font-bold font-mono text-amber-900">
+                      {gstinPreview.collisionClusters.length.toLocaleString("en-IN")}
+                    </div>
+                  </div>
+                  <div className="rounded-lg border border-slate-200 bg-white p-2">
+                    <div className="text-[10px] text-slate-500">Already Uniform</div>
+                    <div className="text-sm font-bold font-mono text-slate-700">
+                      {gstinPreview.alreadyUniformCount.toLocaleString("en-IN")}
+                    </div>
+                  </div>
+                </div>
+
+                <div className="flex-1 overflow-auto p-4 space-y-5">
+                  {/* Safe Clusters */}
+                  <section className="space-y-2">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <h4 className="font-bold text-emerald-900 flex items-center gap-1.5">
+                        <ShieldCheck className="h-4 w-4 text-emerald-600" />
+                        Safe to Standardize ({gstinPreview.safeClusters.length})
+                      </h4>
+                      {gstinPreview.safeClusters.length > 0 && (
+                        <div className="flex items-center gap-2 text-[11px]">
+                          <button
+                            type="button"
+                            onClick={() => {
+                              const next: Record<string, boolean> = {};
+                              for (const c of gstinPreview.safeClusters) next[c.gstin] = true;
+                              setSelectedGstins(next);
+                            }}
+                            className="text-[#4c3cce] hover:underline font-semibold"
+                          >
+                            Select All
+                          </button>
+                          <span className="text-slate-300">|</span>
+                          <button
+                            type="button"
+                            onClick={() => setSelectedGstins({})}
+                            className="text-slate-600 hover:underline font-semibold"
+                          >
+                            Clear
+                          </button>
+                        </div>
+                      )}
+                    </div>
+
+                    {gstinPreview.safeClusters.length === 0 ? (
+                      <div className="rounded-lg border border-emerald-200 bg-emerald-50/40 p-3 text-emerald-800">
+                        All safe same-GSTIN party names are already uniform across subsidiaries.
+                      </div>
+                    ) : (
+                      <div className="space-y-2">
+                        {gstinPreview.safeClusters.map((c) => {
+                          const checked = Boolean(selectedGstins[c.gstin]);
+                          const ovr = gstinOverrides[c.gstin] ?? c.suggestedCanonicalName;
+                          return (
+                            <div
+                              key={c.gstin}
+                              className={`rounded-xl border p-3 space-y-2 transition ${
+                                checked ? "border-emerald-300 bg-emerald-50/20" : "border-slate-200 bg-white"
+                              }`}
+                            >
+                              <div className="flex flex-wrap items-start justify-between gap-2">
+                                <label className="flex items-center gap-2 cursor-pointer">
+                                  <input
+                                    type="checkbox"
+                                    checked={checked}
+                                    onChange={(e) =>
+                                      setSelectedGstins((prev) => ({
+                                        ...prev,
+                                        [c.gstin]: e.target.checked,
+                                      }))
+                                    }
+                                  />
+                                  <span className="font-mono font-bold text-[#4c3cce] bg-indigo-50 border border-indigo-200 rounded px-1.5 py-0.5">
+                                    {c.gstin}
+                                  </span>
+                                  <span className="text-[11px] font-semibold text-slate-600">
+                                    {c.entityCount} sub(s) • {c.totalVouchers.toLocaleString("en-IN")} vch
+                                  </span>
+                                  <span className="rounded bg-emerald-100 text-emerald-800 px-1.5 py-0.5 text-[10px] font-bold">
+                                    {c.canonicalSource === "GSTIN_DIRECTORY_CACHE"
+                                      ? "GSTIN Portal Cache"
+                                      : "Best Clean Variant"}
+                                  </span>
+                                </label>
+                                <div className="flex flex-wrap gap-1">
+                                  {c.entityCodes.map((ec) => (
+                                    <span
+                                      key={ec}
+                                      className="rounded bg-slate-100 border border-slate-200 px-1.5 py-0.5 font-mono text-[10px] text-slate-700"
+                                    >
+                                      {ec}
+                                    </span>
+                                  ))}
+                                </div>
+                              </div>
+
+                              <div className="flex flex-wrap gap-1.5">
+                                {c.variants.map((v) => (
+                                  <button
+                                    key={v.name}
+                                    type="button"
+                                    onClick={() =>
+                                      setGstinOverrides((prev) => ({ ...prev, [c.gstin]: v.name }))
+                                    }
+                                    className="rounded-lg border border-slate-200 bg-white hover:border-indigo-300 px-2 py-0.5 text-[11px] text-slate-700"
+                                    title="Click to use this exact spelling"
+                                  >
+                                    {v.name}{" "}
+                                    <span className="text-slate-400 font-mono">({v.voucherCount})</span>
+                                  </button>
+                                ))}
+                              </div>
+
+                              <label className="block">
+                                <span className="text-[10px] font-semibold text-slate-600">
+                                  Exact Name to Apply Across Matching Subsidiaries
+                                </span>
+                                <input
+                                  value={ovr}
+                                  onChange={(e) =>
+                                    setGstinOverrides((prev) => ({ ...prev, [c.gstin]: e.target.value }))
+                                  }
+                                  className="mt-1 w-full rounded-lg border border-slate-300 px-2.5 py-1.5 text-xs font-semibold"
+                                />
+                              </label>
+                            </div>
+                          );
+                        })}
+                      </div>
+                    )}
+                  </section>
+
+                  {/* Protected Collisions (Read-Only) */}
+                  {gstinPreview.collisionClusters.length > 0 && (
+                    <section className="space-y-2">
+                      <h4 className="font-bold text-amber-900 flex items-center gap-1.5">
+                        <ShieldAlert className="h-4 w-4 text-amber-600" />
+                        Protected Collision GSTINs — Auto-Skipped ({gstinPreview.collisionClusters.length})
+                      </h4>
+                      <p className="text-[11px] text-amber-800 bg-amber-50 border border-amber-200 rounded-lg px-3 py-2">
+                        These GSTINs appear on bank charges, own subsidiary vouchers, or unrelated vendor names (commonly from legacy Tally XML exports). They are <strong>intentionally blocked</strong> from bulk renaming so no vendor ledger is corrupted.
+                      </p>
+                      <div className="space-y-2">
+                        {gstinPreview.collisionClusters.map((c) => (
+                          <div
+                            key={c.gstin}
+                            className="rounded-xl border border-amber-200 bg-amber-50/30 p-3 space-y-1.5"
+                          >
+                            <div className="flex flex-wrap items-center justify-between gap-2">
+                              <div className="flex flex-wrap items-center gap-2">
+                                <span className="font-mono font-bold text-amber-950 bg-white border border-amber-300 rounded px-1.5 py-0.5">
+                                  {c.gstin}
+                                </span>
+                                <span className="rounded bg-amber-200/80 text-amber-950 px-1.5 py-0.5 text-[10px] font-bold">
+                                  {c.collisionLabel}
+                                </span>
+                              </div>
+                              <span className="font-mono text-[10px] text-amber-900">
+                                {c.distinctVariantCount} names • {c.totalVouchers.toLocaleString("en-IN")} vch
+                              </span>
+                            </div>
+                            <div className="flex flex-wrap gap-1">
+                              {c.variants.slice(0, 10).map((v) => (
+                                <span
+                                  key={v.name}
+                                  className="rounded bg-white border border-amber-200 px-1.5 py-0.5 text-[10px] text-slate-700"
+                                >
+                                  {v.name} ({v.voucherCount})
+                                </span>
+                              ))}
+                              {c.variants.length > 10 && (
+                                <span className="text-[10px] text-amber-800 px-1 py-0.5">
+                                  +{c.variants.length - 10} more
+                                </span>
+                              )}
+                            </div>
+                          </div>
+                        ))}
+                      </div>
+                    </section>
+                  )}
+                </div>
+
+                <div className="px-4 py-3 bg-slate-50 border-t border-slate-200 flex flex-wrap items-center justify-between gap-2">
+                  <div className="text-[11px] text-slate-600">
+                    Selected:{" "}
+                    <strong>
+                      {Object.values(selectedGstins).filter(Boolean).length}
+                    </strong>{" "}
+                    safe GSTIN cluster(s)
+                  </div>
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => setGstinModalOpen(false)}
+                      className="rounded-lg border border-slate-300 bg-white px-3 py-1.5 font-semibold text-slate-700"
+                    >
+                      Close
+                    </button>
+                    <button
+                      type="button"
+                      disabled={
+                        gstinApplyBusy ||
+                        Object.values(selectedGstins).filter(Boolean).length === 0
+                      }
+                      onClick={() => void applySelectedSameGstinMatches()}
+                      className="rounded-lg bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 px-4 py-1.5 font-semibold text-white"
+                    >
+                      {gstinApplyBusy
+                        ? "Applying..."
+                        : `Apply Selected Safe Matches (${Object.values(selectedGstins).filter(Boolean).length})`}
+                    </button>
+                  </div>
+                </div>
+              </>
+            ) : null}
+          </div>
+        </div>
+      )}
 
       {/* Standardize Same-PAN Party Name Across All Subsidiaries Modal */}
       {standardizeTarget && (

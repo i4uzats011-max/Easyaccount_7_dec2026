@@ -327,7 +327,7 @@ export function buildTallyExportEnvelope(params: {
       const dr = Number(jl.debit || 0);
       const cr = Number(jl.credit || 0);
       // Tally convention: Debit is negative (<0), Credit is positive (>0)
-      const tallySigned = cr > 0 ? cr : -dr;
+      const tallySigned = Number((cr - dr).toFixed(2));
       const deemedPositive = dr >= cr;
       const fxSuffix =
         jl.currency_code && jl.currency_code !== "INR" && Number(jl.forex_amount || 0) !== 0

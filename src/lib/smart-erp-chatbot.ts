@@ -614,7 +614,7 @@ export async function runSmartErpChatbotQuery(input: {
         SELECT
           coa.id, coa.name, e.company_code,
           (CASE WHEN UPPER(COALESCE(coa.opening_balance_type,'DR'))='CR' THEN -ABS(coa.opening_balance::numeric) ELSE ABS(coa.opening_balance::numeric) END
-           + COALESCE((SELECT SUM(jl.debit::numeric - jl.credit::numeric) FROM journal_lines jl JOIN vouchers v ON v.id = jl.voucher_id WHERE jl.account_id = coa.id AND v.status <> 'CANCELLED'), 0))::float8 AS net
+           + COALESCE((SELECT SUM(jl.debit::numeric - jl.credit::numeric) FROM journal_lines jl JOIN vouchers v ON v.id = jl.voucher_id WHERE jl.account_id = coa.id AND v.status = 'POSTED'), 0))::float8 AS net
         FROM chart_of_accounts coa
         LEFT JOIN entities e ON e.id = coa.entity_id
         WHERE coa.tenant_id = ${input.tenantId}::uuid
@@ -1407,14 +1407,14 @@ export async function runSmartErpChatbotQuery(input: {
             count(*) FILTER (
               WHERE v.voucher_type IN ('PURCHASE', 'EXPENSE')
                 AND v.gst_amount > 0
-                AND v.payment_status <> 'PAID'
+                AND COALESCE(v.payment_status, 'OPEN') <> 'PAID'
                 AND COALESCE(v.paid_amount, 0) < v.total_amount
                 AND v.posting_date <= to_char(CURRENT_DATE - INTERVAL '180 days', 'YYYY-MM-DD')
             )::int AS breached_180_cnt,
             COALESCE(SUM(CASE
               WHEN v.voucher_type IN ('PURCHASE', 'EXPENSE')
                 AND v.gst_amount > 0
-                AND v.payment_status <> 'PAID'
+                AND COALESCE(v.payment_status, 'OPEN') <> 'PAID'
                 AND COALESCE(v.paid_amount, 0) < v.total_amount
                 AND v.posting_date <= to_char(CURRENT_DATE - INTERVAL '180 days', 'YYYY-MM-DD')
               THEN v.gst_amount::numeric * GREATEST(0, 1 - COALESCE(v.paid_amount, 0) / NULLIF(v.total_amount, 0))
@@ -1445,7 +1445,7 @@ export async function runSmartErpChatbotQuery(input: {
             AND v.status = 'POSTED'
             AND v.voucher_type IN ('PURCHASE', 'EXPENSE')
             AND v.gst_amount > 0
-            AND v.payment_status <> 'PAID'
+            AND COALESCE(v.payment_status, 'OPEN') <> 'PAID'
             AND COALESCE(v.paid_amount, 0) < v.total_amount
             AND v.posting_date <= to_char(CURRENT_DATE - INTERVAL '180 days', 'YYYY-MM-DD')
             ${scopedEntityId ? sql`AND v.entity_id = ${scopedEntityId}::uuid` : sql``}
@@ -1534,8 +1534,11 @@ export async function runSmartErpChatbotQuery(input: {
             FROM chart_of_accounts WHERE tenant_id = ${input.tenantId}::uuid GROUP BY entity_id
           ) op ON op.entity_id = e.id
           LEFT JOIN (
-            SELECT entity_id, SUM(debit) AS j_dr, SUM(credit) AS j_cr
-            FROM journal_lines WHERE tenant_id = ${input.tenantId}::uuid GROUP BY entity_id
+            SELECT jl_inner.entity_id, SUM(jl_inner.debit) AS j_dr, SUM(jl_inner.credit) AS j_cr
+            FROM journal_lines jl_inner
+            INNER JOIN vouchers v_inner ON v_inner.id = jl_inner.voucher_id AND v_inner.status = 'POSTED'
+            WHERE jl_inner.tenant_id = ${input.tenantId}::uuid
+            GROUP BY jl_inner.entity_id
           ) jl ON jl.entity_id = e.id
           WHERE e.tenant_id = ${input.tenantId}::uuid
           ORDER BY e.company_code

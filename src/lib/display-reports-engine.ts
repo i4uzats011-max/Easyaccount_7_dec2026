@@ -1406,7 +1406,7 @@ interface TrialBalanceTreeNode {
           row.bills.push({ date: v.posting_date, refNo: "On Account", opening: unadj, pending: unadj, drCr: "Cr", dueOn: "", overdueDays: 0 });
           debtorGross.set(pName, row);
         }
-      } else if (v.voucher_type === "PURCHASE" && openAmt > 0) {
+      } else if ((v.voucher_type === "PURCHASE" || v.voucher_type === "EXPENSE") && openAmt > 0) {
         const row = creditorGross.get(pName) ?? { partyName: pName, debit: 0, credit: 0, bills: [] };
         row.credit = round2(row.credit + openAmt);
         row.bills.push({ date: v.posting_date, refNo: v.supplier_invoice_no || v.voucher_number, opening: Number(v.total_amount || 0), pending: openAmt, drCr: "Cr", dueOn: v.due_date || v.posting_date, overdueDays: daysBetween(v.due_date || v.posting_date, ds.asOfDate) });
@@ -2140,7 +2140,9 @@ interface TrialBalanceTreeNode {
     const todayIso = new Date().toISOString().slice(0, 10);
     const optionalVouchers = ds.vouchers.filter((v) => v.status === "OPTIONAL").map((v) => enrichVoucherRow(v, ds));
     const cancelledVouchers = ds.vouchers.filter((v) => v.status === "CANCELLED").map((v) => enrichVoucherRow(v, ds));
-    const postDatedVouchers = ds.vouchers.filter((v) => v.posting_date > todayIso).map((v) => enrichVoucherRow(v, ds));
+    const postDatedVouchers = ds.vouchers
+      .filter((v) => v.status !== "CANCELLED" && v.posting_date > todayIso)
+      .map((v) => enrichVoucherRow(v, ds));
     const negativeLedgers = ds.accounts
       .map((a) => {
         const bal = getSignedBalance(a, drByAcc.get(a.id) ?? 0, crByAcc.get(a.id) ?? 0);

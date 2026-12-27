@@ -32,7 +32,7 @@ import {
 } from "@/lib/gst-all-returns-engine";
 import { buildConsolidatedGstPoolSummary } from "@/lib/tax-ledger-selector";
 import { inferSupplyTypeFromHsnAndCompany } from "@/lib/hsn-catalog";
-import { isValidIndianPincode, normalizePincode } from "@/lib/pincode-utils";
+import { indianPincodeToState, isValidIndianPincode, normalizePincode } from "@/lib/pincode-utils";
 import type { GstComplianceData } from "./SapEnterprisePanels";
 import { GstReconCockpit } from "./GstReconCockpit";
 import { GstPortalApiHub } from "./GstPortalApiHub";
@@ -399,6 +399,7 @@ export function GstWorkspacePanel({
     const source = livePeriodVouchers ?? vouchers;
     const byEntity = currentEntity ? source.filter((v) => v.entity_id === currentEntity.id) : source;
     return byEntity.filter((v) => {
+      if (v.status && v.status !== "POSTED") return false;
       const d = (v.supplier_invoice_date || v.posting_date || "").slice(0, 10);
       return (!resolvedRange.from || d >= resolvedRange.from) && (!resolvedRange.to || d <= resolvedRange.to);
     });
@@ -2436,7 +2437,7 @@ export function GstWorkspacePanel({
         <div className="bg-white border border-slate-200 rounded-xl p-5 shadow-sm space-y-4 text-xs">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div>
-              <h3 className="text-sm font-bold text-slate-900">E-Way Bill Workspace (`gstinapi.in`) — {resolvedRange.from} to {resolvedRange.to}</h3>
+              <h3 className="text-sm font-bold text-slate-900">E-Way Bill Workspace (gstinapi.in) — {resolvedRange.from} to {resolvedRange.to}</h3>
               <p className="text-slate-500">Outward &amp; Inward Supplies • All 4 Dispatch Combinations • Manage Active EWBs &amp; Rule 138 Consignment Queue.</p>
             </div>
             <button type="button" onClick={() => { setNicUsername(currentEntity?.eway_username ?? ""); setShowNicModal(true); }} className="rounded-lg border border-indigo-200 bg-indigo-50 px-3 py-1.5 font-semibold text-[#4c3cce]">
@@ -2552,7 +2553,7 @@ export function GstWorkspacePanel({
                       toAddr1: "India",
                       toPlace: "India",
                       toPincode: Number(toPincode || 400001),
-                      toStateCode: fromSt,
+                      toStateCode: indianPincodeToState(toPincode)?.stateCode ?? fromSt,
                       transMode: ewbTransMode,
                       transDistanceKm: Number(distanceKm || 0),
                       vehicleNo,

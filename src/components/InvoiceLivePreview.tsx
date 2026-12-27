@@ -685,7 +685,7 @@ export function InvoiceLivePreview({ data }: { data: PdfInvoiceData }) {
           {data.isGstActive && data.showHsnSummary !== false && data.items.length > 0 && (
             <div className="rounded border border-slate-200 bg-slate-50 px-2.5 py-1.5 text-[9px] font-mono text-slate-600 flex flex-wrap justify-between gap-2">
               <span>HSN Summary: {Array.from(new Set(data.items.map((i) => i.hsnCode).filter(Boolean))).join(", ") || "NA"}</span>
-              <span>Taxable: {curSymbol}{fmtInr(data.subtotal)} • Total GST: {curSymbol}{fmtInr(data.cgstTotal + data.sgstTotal + data.igstTotal)}</span>
+              <span>Taxable: {curSymbol}{fmtInr(data.subtotal)} • Total GST: {curSymbol}{fmtInr(data.cgstTotal + data.sgstTotal + data.igstTotal + (data.cessTotal ?? 0))}</span>
             </div>
           )}
 
@@ -734,6 +734,12 @@ export function InvoiceLivePreview({ data }: { data: PdfInvoiceData }) {
                     </div>
                   </>
                 )
+              )}
+              {data.isGstActive && (data.cessTotal ?? 0) > 0.001 && (
+                <div className="flex justify-between">
+                  <span className="font-sans text-slate-600">Compensation Cess</span>
+                  <span>{curSymbol}{fmtInr(data.cessTotal ?? 0)}</span>
+                </div>
               )}
               {Math.abs(data.roundOff) > 0.001 && (
                 <div className="flex justify-between">

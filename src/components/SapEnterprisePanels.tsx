@@ -5078,7 +5078,7 @@ export function ManufacturingPanel({
             <h4 className="text-xs font-semibold text-white">Production, BOM &amp; Job Work Ledger ({orders.length})</h4>
             <div className="space-y-1.5 max-h-56 overflow-y-auto text-xs">
               {orders.map((o) => (
-                <div key={o.id} className="rounded border border-slate-800 bg-slate-950 px-3 py-2 flex justify-between">
+                <div key={o.id} className="rounded border border-slate-800 bg-slate-950 px-3 py-2 flex flex-wrap justify-between gap-2">
                   <div>
                     <span className="font-mono text-emerald-300">{o.order_no}</span> [{o.order_mode}] • {o.process_stage}
                     {o.batch_no ? ` • Batch: ${o.batch_no}` : ""}
@@ -5098,8 +5098,9 @@ export function ManufacturingPanel({
 }
 
 export function TdsFvuPanel({ tenantId }: { tenantId: string }) {
-  const [formType, setFormType] = useState<"26Q" | "27Q" | "27EQ">("26Q");
+  const [formType, setFormType] = useState<"24Q" | "26Q" | "27Q" | "27EQ">("26Q");
   const [quarter, setQuarter] = useState<"Q1" | "Q2" | "Q3" | "Q4">("Q3");
+  const [fvuError, setFvuError] = useState<string | null>(null);
   const [result, setResult] = useState<{
     fileName?: string;
     fvuPreview?: string;
@@ -5112,10 +5113,19 @@ export function TdsFvuPanel({ tenantId }: { tenantId: string }) {
 
   async function generateFvu(archive = false) {
     setBusy(true);
+    setFvuError(null);
     try {
       const res = await fetch(`/api/accounting/fvu?tenantId=${tenantId}&form=${formType}&quarter=${quarter}&archive=${archive}`);
-      const json = await res.json();
+      const json = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        setFvuError(typeof json.error === "string" ? json.error : `FVU generation failed (${res.status})`);
+        setResult(null);
+        return;
+      }
       setResult(json);
+    } catch (err) {
+      setFvuError(err instanceof Error ? err.message : "Network error generating FVU");
+      setResult(null);
     } finally {
       setBusy(false);
     }
@@ -5126,7 +5136,7 @@ export function TdsFvuPanel({ tenantId }: { tenantId: string }) {
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div>
           <h3 className="text-sm font-semibold text-white flex items-center gap-2">
-            <Shield className="h-4 w-4 text-amber-400" /> Direct TDS / TCS FVU File Generator (Form 26Q / 27Q / 27EQ)
+            <Shield className="h-4 w-4 text-amber-400" /> Direct TDS / TCS FVU File Generator (Form 24Q / 26Q / 27Q / 27EQ)
           </h3>
           <p className="text-slate-400">
             Generates Protean / TIN-NSDL pipe-delimited FVU input file directly from Challan 281 records for portal upload.
@@ -5134,6 +5144,7 @@ export function TdsFvuPanel({ tenantId }: { tenantId: string }) {
         </div>
         <div className="flex flex-wrap items-center gap-2">
           <select value={formType} onChange={(e) => setFormType(e.target.value as typeof formType)} className="rounded border border-slate-700 bg-slate-950 px-2.5 py-1.5 text-white">
+            <option value="24Q">Form 24Q (TDS Salary 192)</option>
             <option value="26Q">Form 26Q (TDS Domestic)</option>
             <option value="27Q">Form 27Q (TDS NRI)</option>
             <option value="27EQ">Form 27EQ (TCS)</option>
@@ -5155,6 +5166,11 @@ export function TdsFvuPanel({ tenantId }: { tenantId: string }) {
           </a>
         </div>
       </div>
+      {fvuError && (
+        <div className="rounded bg-rose-500/10 border border-rose-500/30 px-2.5 py-1.5 text-rose-200">
+          {fvuError}
+        </div>
+      )}
       {result && (
         <div className="space-y-2">
           <div className="text-emerald-300">

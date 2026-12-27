@@ -122,6 +122,8 @@ export function scoreBankEntryWithMlState(params: {
   if (normParty.length >= 4 && !state.partyPatterns[normParty]) {
     for (const [k, bucket] of Object.entries(state.partyPatterns)) {
       if (k.length < 4) continue;
+      const lenRatio = Math.min(k.length, normParty.length) / Math.max(k.length, normParty.length);
+      if (lenRatio < 0.55) continue;
       if (k.includes(normParty) || normParty.includes(k)) {
         const best = Object.values(bucket).sort((a, b) => b.hits - a.hits)[0];
         if (best) {
