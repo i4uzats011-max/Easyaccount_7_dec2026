@@ -1,5 +1,5 @@
 import { NextResponse, connection } from "next/server";
-import { and, eq, ne } from "drizzle-orm";
+import { and, eq } from "drizzle-orm";
 import { z } from "zod";
 import { chartOfAccounts, db, entities, journalLines, mlModelRegistry, vouchers } from "@/db";
 import { ensureTenantAccess } from "@/lib/accounting";
@@ -80,7 +80,8 @@ export async function GET(request: Request) {
     loadTagMap(tenantId),
     db.select().from(entities).where(eq(entities.tenant_id, tenantId)),
     db.select().from(chartOfAccounts).where(eq(chartOfAccounts.tenant_id, tenantId)),
-    db.select().from(vouchers).where(and(eq(vouchers.tenant_id, tenantId), ne(vouchers.status, "CANCELLED"))),
+    // Strictly include only POSTED vouchers (exclude DRAFT, OPTIONAL, CANCELLED memos) in Group Lena/Dena balances
+    db.select().from(vouchers).where(and(eq(vouchers.tenant_id, tenantId), eq(vouchers.status, "POSTED"))),
     db.select().from(journalLines).where(eq(journalLines.tenant_id, tenantId)),
   ]);
 

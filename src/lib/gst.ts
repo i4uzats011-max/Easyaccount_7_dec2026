@@ -293,7 +293,7 @@ export function buildNicEwayBillPayload(input: {
   const fallbackRate = input.gstRate ?? 18;
   const fallbackGst = Number(((baseTaxable * fallbackRate) / 100).toFixed(2));
   const cgstValue = input.cgstValue ?? (isInterState ? 0 : Number((fallbackGst / 2).toFixed(2)));
-  const sgstValue = input.sgstValue ?? (isInterState ? 0 : Number((fallbackGst / 2).toFixed(2)));
+  const sgstValue = input.sgstValue ?? (isInterState ? 0 : Number((fallbackGst - cgstValue).toFixed(2)));
   const igstValue = input.igstValue ?? (isInterState ? fallbackGst : 0);
   const totInvValue =
     input.totInvValue ?? Number((baseTaxable + cgstValue + sgstValue + igstValue).toFixed(2));
@@ -350,7 +350,8 @@ export function buildNicEwayBillPayload(input: {
   const parsedDistance = Number(input.transDistance);
   const safeDistance =
     Number.isFinite(parsedDistance) && parsedDistance >= 0 ? String(Math.round(parsedDistance)) : "0";
-  const cleanVehicle = (input.vehicleNo || (input.transMode === "1" ? "MH01AB1234" : ""))
+  // Never invent a fake vehicle number for Part-A-only E-Way Bills — leave blank until Part-B update
+  const cleanVehicle = (input.vehicleNo || "")
     .replace(/[\s-]/g, "")
     .toUpperCase();
 
@@ -398,7 +399,8 @@ function splitGstAmounts(gstin: string | null | undefined, partyGstin: string | 
   const isInterState = Boolean(ownState && partyState && ownState !== partyState);
   const iamt = isInterState ? Number(gstAmt.toFixed(2)) : 0;
   const half = isInterState ? 0 : Number((gstAmt / 2).toFixed(2));
-  return { isInterState, pos: partyState || ownState || "27", iamt, camt: half, samt: half, csamt: 0 };
+  const samt = isInterState ? 0 : Number((gstAmt - half).toFixed(2));
+  return { isInterState, pos: partyState || ownState || "27", iamt, camt: half, samt, csamt: 0 };
 }
 
 /** Build structured GSTR-1, GSTR-2A, GSTR-2B, and GSTR-3B JSON payloads from posted ledger vouchers. */

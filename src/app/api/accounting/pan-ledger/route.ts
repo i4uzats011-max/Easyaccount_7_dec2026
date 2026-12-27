@@ -2,6 +2,7 @@ import { NextResponse, connection } from "next/server";
 import { z } from "zod";
 import { ensureTenantAccess } from "@/lib/accounting";
 import { requireSessionUser } from "@/lib/auth/server";
+import { appendTamperEvidentAuditLog } from "@/lib/audit-edit-log";
 import {
   computePanConsolidatedPartyLedgers,
   getPanPartyLedgerStatement,
@@ -86,6 +87,17 @@ export async function POST(request: Request) {
       canonicalName: d.canonicalName,
       aliasNames: d.aliasNames,
       entityIds: d.entityIds,
+    });
+    await appendTamperEvidentAuditLog({
+      tenantId: d.tenantId,
+      actorUserId: user.id,
+      actorEmail: user.email || undefined,
+      action: "PARTY_NAME_STANDARDIZED",
+      resourceType: "PARTY_GROUP",
+      resourceId: d.pan || d.groupKey || d.canonicalName,
+      summary: `Standardized ${d.aliasNames.length} alias(es) -> "${d.canonicalName}" (PAN: ${d.pan || "N/A"})`,
+      before: { aliases: d.aliasNames.slice(0, 20) },
+      after: { canonicalName: d.canonicalName },
     });
     return NextResponse.json(result);
   } catch (err) {
