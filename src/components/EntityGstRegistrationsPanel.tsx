@@ -244,6 +244,7 @@ export function EntityGstRegistrationsPanel({
       }
       setNotice("GST registration removed.");
       await loadRegs();
+      onReloadWorkspace?.();
     } catch (e) {
       setErr(e instanceof Error ? e.message : "Network error");
     }

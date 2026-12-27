@@ -529,8 +529,8 @@ function inferSynthesizedLedgerMeta(
   if (/\bcash\b/i.test(lower) && !opts.isPartyLedger) {
     return { parentGroup: "Cash-in-Hand", nature: "ASSET", isBillwiseOn: false };
   }
-  if (/\b(igst|cgst|sgst|utgst|cess|tds|tcs|gst payable|duties|tax payable|credit ledger|liability ledger)\b/i.test(lower)) {
-    const isOutput = /\boutput\b|\bout\s*(?:gst|igst|cgst|sgst|utgst)\b|\bliability\b|\bpayable\b|\bgstr[-\s]?1\b|\br1\b/i.test(lower);
+  if (/\b(?:(?:i|c|s)\s*gst|ut\s*gst|u\s*tgst|cess|tds|tcs|gst\s*payable|duties|tax\s*payable|credit\s*ledger|liability\s*ledger)(?:\b|\d|%)/i.test(lower)) {
+    const isOutput = /\boutput\b|\bout\s*(?:gst|(?:i|c|s)\s*gst|ut\s*gst|u\s*tgst)(?:\b|\d|%)|\bliability\b|\bpayable\b|\bgstr[-\s]?1\b|\br1\b/i.test(lower);
     const isInput = !isOutput && /\binput\b|\bcredit\b|\bitc\b|\bimpg\b|\bcl\b/i.test(lower);
     return { parentGroup: "Duties & Taxes", nature: isInput ? "ASSET" : "LIABILITY", isBillwiseOn: false };
   }
@@ -1331,9 +1331,9 @@ export async function parseTallyXmlModel(
       let tdsAmt = 0;
       for (const l of pv.lines) {
         const net = Math.abs(l.debit - l.credit);
-        if (/\bigst\b/i.test(l.ledgerName)) igstAmt += net;
-        else if (/\bcgst\b/i.test(l.ledgerName)) cgstAmt += net;
-        else if (/\b(?:sgst|utgst)\b/i.test(l.ledgerName)) sgstAmt += net;
+        if (/\bi\s*gst(?:\b|\d|%)/i.test(l.ledgerName)) igstAmt += net;
+        else if (/\bc\s*gst(?:\b|\d|%)/i.test(l.ledgerName)) cgstAmt += net;
+        else if (/\b(?:s\s*gst|u\s*tgst|ut\s*gst)(?:\b|\d|%)/i.test(l.ledgerName)) sgstAmt += net;
         else if (/\btds\b/i.test(l.ledgerName)) tdsAmt += net;
       }
       const gstAmt = igstAmt + cgstAmt + sgstAmt;

@@ -10,7 +10,12 @@ import { buildOAuthAuthorizeUrl, getProviderOAuthConfig, getPublicOrigin, type B
 const connectSchema = z.object({
   tenantId: z.string().uuid(),
   provider: z.enum(["GOOGLE_DRIVE", "ONEDRIVE", "DROPBOX"]),
-  rootFolderPath: z.string().min(1).max(200).optional(),
+  rootFolderPath: z
+    .string()
+    .min(1)
+    .max(200)
+    .refine((p) => !p.split(/[/\\]+/).includes(".."), "Folder path cannot contain '..' traversal segments")
+    .optional(),
   accountEmail: z.string().email().optional(),
   mode: z.enum(["oauth_url", "save_folder"]).default("oauth_url"),
 });
@@ -81,8 +86,14 @@ export async function POST(request: Request) {
 
   const d = parsed.data;
   const access = await ensureTenantAccess(d.tenantId, user.id, user.email);
-  if (!access || (!access.permissions.canCreate && access.role !== "MASTER_ADMIN")) {
-    return NextResponse.json({ error: "RBAC: cloud storage configuration denied" }, { status: 403 });
+  const canConfigureTenantCloud =
+    Boolean(access) &&
+    (access!.role === "MASTER_ADMIN" || (access!.permissions.canCreate && !access!.permissions.entityId));
+  if (!canConfigureTenantCloud) {
+    return NextResponse.json(
+      { error: "RBAC: workspace-wide create or Master Admin authority required for cloud storage configuration" },
+      { status: 403 }
+    );
   }
 
   if (d.mode === "oauth_url") {

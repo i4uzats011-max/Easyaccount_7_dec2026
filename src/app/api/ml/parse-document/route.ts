@@ -250,7 +250,11 @@ export async function POST(request: Request) {
         primaryIsImage = true;
         primaryDetectedFormat = "IMAGE";
       }
-      const mime = file.type || "image/jpeg";
+      const mime = /^image\/(png|jpeg|jpg|webp|gif)$/i.test(file.type || "")
+        ? file.type.toLowerCase() === "image/jpg"
+          ? "image/jpeg"
+          : file.type.toLowerCase()
+        : "image/jpeg";
       const vision = await tryVisionOcrImage(bytes, mime);
       let imgText = vision.text;
       let usedLocalOcr = false;
@@ -522,7 +526,7 @@ export async function POST(request: Request) {
         const res = await verifyGstinCacheFirst({
           gstin: g,
           tenantId: canPersistArchive && tenantId ? tenantId : undefined,
-          allowPaidApi: true,
+          allowPaidApi: canPersistArchive,
         });
         verifiedGstinMap.set(g, res);
       })

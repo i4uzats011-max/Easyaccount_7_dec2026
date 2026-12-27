@@ -140,14 +140,14 @@ export function extractSafeAlterAdditionalLedgers(params: {
         boeDutyPayableSum += cr > 0 ? cr : amtInr;
         continue;
       }
-      if (/\bigst\b/i.test(accName)) {
+      if (/\bi\s*gst(?:\b|\d|%)/i.test(accName)) {
         boeIgstSum += dr > 0 ? dr : amtInr;
         continue;
       }
     }
 
     // 6. Skip GST, Cess, TDS, TCS, Round Off & Duties & Taxes control ledgers
-    if (/\b(cgst|sgst|igst|utgst|cess|round\s*off|tds|tcs)\b/i.test(accName)) continue;
+    if (/\b(?:c\s*gst|s\s*gst|i\s*gst|ut\s*gst|u\s*tgst|cess|round\s*off|tds|tcs)(?:\b|\d|%)/i.test(accName)) continue;
     if (/duties?\s*&\s*taxes|tax\s*payable/i.test(`${acc.sub_group || ""} ${acc.parent_group_name || ""}`)) continue;
 
     // 7. When inventory lines lacked accounting_ledger_id, skip the primary Purchase/Sales taxable line once

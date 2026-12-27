@@ -114,7 +114,14 @@ export function LedgerReconcilePanel({
           <label className="block font-semibold text-slate-600 mb-1">Company Scope</label>
           <select
             value={entityId}
-            onChange={(e) => setEntityId(e.target.value)}
+            onChange={(e) => {
+              const nextEnt = e.target.value;
+              setEntityId(nextEnt);
+              if (mode === "BANK") {
+                setAccountId("");
+                setTargetName("");
+              }
+            }}
             className="w-full rounded-lg border border-slate-300 bg-white px-2.5 py-2"
           >
             <option value="ALL">All Companies ({entities.length})</option>

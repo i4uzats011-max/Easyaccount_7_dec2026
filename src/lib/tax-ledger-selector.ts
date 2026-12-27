@@ -22,7 +22,7 @@ export function parseTaxRateFromLedgerName(name: string): number | null {
 
 export function isOutputGstLedger(acc: TaxLedgerLike): boolean {
   const meta = normMeta(acc);
-  return /\boutput\b|\bout\s*(?:gst|igst|cgst|sgst|utgst)\b|\bgstr[-\s]?1\b|\b(?:igst|cgst|sgst)\s*r1\b/i.test(meta);
+  return /\boutput\b|\bout\s*(?:gst|(?:i|c|s)\s*gst|ut\s*gst|u\s*tgst)(?:\b|\d|%)|\bgstr[-\s]?1\b|\b(?:i|c|s)\s*gst\s*r1\b/i.test(meta);
 }
 
 export function isNonTransactionalGstLedger(acc: TaxLedgerLike): boolean {
@@ -43,14 +43,14 @@ export function isExplicitInputCreditGstLedger(acc: TaxLedgerLike): boolean {
 
 export function isGstTaxLedger(acc: TaxLedgerLike): boolean {
   if (acc.account_group !== "ASSET" && acc.account_group !== "LIABILITY") return false;
-  return /\b(?:i|c|s|u)?gst\b/i.test(acc.name || "");
+  return /\b(?:(?:i|c|s)\s*gst|ut\s*gst|u\s*tgst|gst)(?:\b|\d|%)/i.test(acc.name || "");
 }
 
 function matchesDutyHead(name: string, head: GstDutyHead): boolean {
   if (head === "ANY") return true;
-  if (head === "IGST") return /\bigst\b/i.test(name);
-  if (head === "CGST") return /\bcgst\b/i.test(name);
-  return /\bsgst|utgst\b/i.test(name);
+  if (head === "IGST") return /\bi\s*gst(?:\b|\d|%)/i.test(name);
+  if (head === "CGST") return /\bc\s*gst(?:\b|\d|%)/i.test(name);
+  return /\b(?:s\s*gst|u\s*tgst|ut\s*gst)(?:\b|\d|%)/i.test(name);
 }
 
 /**
@@ -73,14 +73,14 @@ export function filterTaxLedgersForMode<T extends TaxLedgerLike>(params: {
   if (!isSales) {
     const explicitInputAll = gstOnly.filter((a) => isExplicitInputCreditGstLedger(a));
     if (isImport) {
-      const explicitInputIgst = explicitInputAll.filter((a) => /\bigst\b/i.test(a.name));
+      const explicitInputIgst = explicitInputAll.filter((a) => /\bi\s*gst(?:\b|\d|%)/i.test(a.name));
       if (explicitInputIgst.length > 0) return explicitInputIgst;
-      const neutralIgst = gstOnly.filter((a) => !isOutputGstLedger(a) && /\bigst\b/i.test(a.name));
+      const neutralIgst = gstOnly.filter((a) => !isOutputGstLedger(a) && /\bi\s*gst(?:\b|\d|%)/i.test(a.name));
       if (neutralIgst.length > 0) return neutralIgst;
     }
     if (explicitInputAll.length > 0) {
       const neutralDomestic = !isImport
-        ? gstOnly.filter((a) => !isOutputGstLedger(a) && !isExplicitInputCreditGstLedger(a) && /\b(?:cgst|sgst|igst)\b/i.test(a.name))
+        ? gstOnly.filter((a) => !isOutputGstLedger(a) && !isExplicitInputCreditGstLedger(a) && /\b(?:c\s*gst|s\s*gst|i\s*gst|ut\s*gst|u\s*tgst)(?:\b|\d|%)/i.test(a.name))
         : [];
       return [...explicitInputAll, ...neutralDomestic];
     }
@@ -501,11 +501,11 @@ export function buildConsolidatedGstPoolSummary<T extends TaxLedgerLike>(
     if (!isGstTaxLedger(acc) || isNonTransactionalGstLedger(acc)) continue;
     const bal = balancesByAccountId?.get(acc.id) ?? { debit: 0, credit: 0 };
     const nm = acc.name || "";
-    const head: GstPoolLedgerEntry["head"] = /\bigst\b/i.test(nm)
+    const head: GstPoolLedgerEntry["head"] = /\bi\s*gst(?:\b|\d|%)/i.test(nm)
       ? "IGST"
-      : /\bcgst\b/i.test(nm)
+      : /\bc\s*gst(?:\b|\d|%)/i.test(nm)
         ? "CGST"
-        : /\bsgst|utgst\b/i.test(nm)
+        : /\b(?:s\s*gst|u\s*tgst|ut\s*gst)(?:\b|\d|%)/i.test(nm)
           ? "SGST"
           : /\bcess\b/i.test(nm)
             ? "CESS"

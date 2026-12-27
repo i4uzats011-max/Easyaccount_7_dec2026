@@ -157,12 +157,13 @@ export async function uploadFileToCustomerCloud(params: {
   if (provider === "GOOGLE_DRIVE") {
     // Multipart upload to Google Drive v3 API
     const boundary = `sap_byos_${Date.now()}`;
+    const safeMime = (mimeType || "application/octet-stream").replace(/[\r\n]+/g, "").trim() || "application/octet-stream";
     const metadata = JSON.stringify({
-      name: fileName,
-      description: `Accounting folder: ${folderPath}`,
+      name: fileName.replace(/[\r\n]+/g, " ").trim() || "document",
+      description: `Accounting folder: ${folderPath.replace(/[\r\n]+/g, " ")}`,
     });
     const prefix = Buffer.from(
-      `--${boundary}\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n${metadata}\r\n--${boundary}\r\nContent-Type: ${mimeType}\r\n\r\n`
+      `--${boundary}\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n${metadata}\r\n--${boundary}\r\nContent-Type: ${safeMime}\r\n\r\n`
     );
     const suffix = Buffer.from(`\r\n--${boundary}--`);
     const body = Buffer.concat([prefix, Buffer.from(bytes), suffix]);
@@ -192,8 +193,13 @@ export async function uploadFileToCustomerCloud(params: {
   }
 
   if (provider === "ONEDRIVE") {
-    const cleanPath = `${folderPath}/${fileName}`.replace(/^\/+/, "");
-    const encodedPath = cleanPath.split("/").map(encodeURIComponent).join("/");
+    const safeSegments = `${folderPath}/${fileName}`
+      .replace(/\\/g, "/")
+      .split("/")
+      .map((s) => s.replace(/[\r\n]+/g, "").trim())
+      .filter((s) => s && s !== "." && s !== "..");
+    const encodedPath = safeSegments.map(encodeURIComponent).join("/");
+    const safeMime = (mimeType || "application/octet-stream").replace(/[\r\n]+/g, "").trim() || "application/octet-stream";
     const res = await fetch(
       `https://graph.microsoft.com/v1.0/me/drive/root:/${encodedPath}:/content`,
       {
@@ -201,7 +207,7 @@ export async function uploadFileToCustomerCloud(params: {
         signal: AbortSignal.timeout(30000),
         headers: {
           Authorization: `Bearer ${accessToken}`,
-          "Content-Type": mimeType,
+          "Content-Type": safeMime,
         },
         body: Buffer.from(bytes),
       }
@@ -219,21 +225,24 @@ export async function uploadFileToCustomerCloud(params: {
   }
 
   // DROPBOX
-  const dropboxPath = `${folderPath.startsWith("/") ? "" : "/"}${folderPath}/${fileName}`.replace(
-    /\/+/g,
-    "/"
-  );
+  const safeDropboxSegments = `${folderPath}/${fileName}`
+    .replace(/\\/g, "/")
+    .split("/")
+    .map((s) => s.replace(/[\r\n]+/g, "").trim())
+    .filter((s) => s && s !== "." && s !== "..");
+  const dropboxPath = `/${safeDropboxSegments.join("/")}`;
+  const dropboxApiArg = JSON.stringify({
+    path: dropboxPath,
+    mode: "add",
+    autorename: true,
+  }).replace(/[\u007f-\uffff]/g, (ch) => `\\u${ch.charCodeAt(0).toString(16).padStart(4, "0")}`);
   const res = await fetch("https://content.dropboxapi.com/2/files/upload", {
     method: "POST",
     signal: AbortSignal.timeout(30000),
     headers: {
       Authorization: `Bearer ${accessToken}`,
       "Content-Type": "application/octet-stream",
-      "Dropbox-API-Arg": JSON.stringify({
-        path: dropboxPath,
-        mode: "add",
-        autorename: true,
-      }),
+      "Dropbox-API-Arg": dropboxApiArg,
     },
     body: Buffer.from(bytes),
   });

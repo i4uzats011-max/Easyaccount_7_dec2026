@@ -1,6 +1,6 @@
 import { NextResponse, connection } from "next/server";
-import { and, eq } from "drizzle-orm";
-import { db, entities, gstinDirectoryCache, partyProfiles } from "@/db";
+import { and, eq, or } from "drizzle-orm";
+import { db, entities, gstinDirectoryCache, partyProfiles, tenantMembers, tenants } from "@/db";
 import { ensureTenantAccess } from "@/lib/accounting";
 import { requireSessionUser } from "@/lib/auth/server";
 import { lookupGstin, validateGstinOrPanZeroToken } from "@/lib/gst";
@@ -197,6 +197,7 @@ export async function POST(request: Request) {
   if (!user) return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
 
   const body = (await request.json().catch(() => null)) as {
+    tenantId?: string;
     gstin?: string;
     tradeName?: string;
     legalName?: string;
@@ -208,6 +209,44 @@ export async function POST(request: Request) {
     status?: string;
     taxpayerType?: string;
   } | null;
+
+  // Authorize global GSTIN directory cache updates so read-only viewers cannot alter shared records
+  if (body?.tenantId) {
+    if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(body.tenantId)) {
+      return NextResponse.json({ error: "Valid tenantId UUID required" }, { status: 400 });
+    }
+    const access = await ensureTenantAccess(body.tenantId, user.id, user.email).catch(() => null);
+    if (!access || (!access.permissions.canCreate && access.role !== "MASTER_ADMIN")) {
+      return NextResponse.json({ error: "Write permission required to update GSTIN directory cache." }, { status: 403 });
+    }
+  } else {
+    const ownsAny = await db
+      .select({ id: tenants.id })
+      .from(tenants)
+      .where(eq(tenants.owner_user_id, user.id))
+      .limit(1);
+    if (ownsAny.length === 0) {
+      const memberships = await db
+        .select({ role: tenantMembers.role, can_create_voucher: tenantMembers.can_create_voucher })
+        .from(tenantMembers)
+        .where(
+          user.email
+            ? or(eq(tenantMembers.user_id, user.id), eq(tenantMembers.user_email, user.email))
+            : eq(tenantMembers.user_id, user.id)
+        )
+        .limit(20);
+      const canWrite = memberships.some(
+        (m) =>
+          m.role === "MASTER_ADMIN" ||
+          m.role === "ACCOUNTANT" ||
+          m.role === "MANAGER" ||
+          Boolean(m.can_create_voucher)
+      );
+      if (!canWrite) {
+        return NextResponse.json({ error: "Write permission required to update GSTIN directory cache." }, { status: 403 });
+      }
+    }
+  }
 
   const gstin = (body?.gstin ?? "").trim().toUpperCase();
   const offline = validateGstinOrPanZeroToken(gstin);
@@ -227,35 +266,51 @@ export async function POST(request: Request) {
   const stateName = clean(body?.stateName ?? offline.stateName, 80);
   const pincode = (body?.pincode ?? "").replace(/\D/g, "").slice(0, 6);
   const pan = (body?.pan ?? gstin.slice(2, 12)).trim().toUpperCase().slice(0, 10);
-  const status = clean(body?.status ?? "Active", 40) || "Active";
+  const status = clean(body?.status, 40);
   const taxpayerType = clean(body?.taxpayerType, 80);
+
+  const [existing] = await db
+    .select()
+    .from(gstinDirectoryCache)
+    .where(eq(gstinDirectoryCache.gstin, gstin))
+    .limit(1);
+
+  const mergedTrade = tradeName || legalName || existing?.trade_name || existing?.legal_name || "";
+  const mergedLegal = legalName || tradeName || existing?.legal_name || existing?.trade_name || "";
+  const mergedAddress = address || existing?.address || "";
+  const mergedStateCode = stateCode || existing?.state_code || gstin.slice(0, 2);
+  const mergedStateName = stateName || existing?.state_name || offline.stateName || "";
+  const mergedPincode = pincode || existing?.pincode || "";
+  const mergedPan = pan || existing?.pan || gstin.slice(2, 12);
+  const mergedStatus = status || existing?.status || "Active";
+  const mergedType = taxpayerType || existing?.taxpayer_type || "";
 
   await db
     .insert(gstinDirectoryCache)
     .values({
       gstin,
-      trade_name: tradeName || legalName,
-      legal_name: legalName || tradeName,
-      address,
-      state_code: stateCode,
-      state_name: stateName,
-      pincode,
-      pan,
-      status,
-      taxpayer_type: taxpayerType,
+      trade_name: mergedTrade,
+      legal_name: mergedLegal,
+      address: mergedAddress,
+      state_code: mergedStateCode,
+      state_name: mergedStateName,
+      pincode: mergedPincode,
+      pan: mergedPan,
+      status: mergedStatus,
+      taxpayer_type: mergedType,
     })
     .onConflictDoUpdate({
       target: gstinDirectoryCache.gstin,
       set: {
-        trade_name: tradeName || legalName,
-        legal_name: legalName || tradeName,
-        address,
-        state_code: stateCode,
-        state_name: stateName,
-        pincode,
-        pan,
-        status,
-        taxpayer_type: taxpayerType,
+        trade_name: mergedTrade,
+        legal_name: mergedLegal,
+        address: mergedAddress,
+        state_code: mergedStateCode,
+        state_name: mergedStateName,
+        pincode: mergedPincode,
+        pan: mergedPan,
+        status: mergedStatus,
+        taxpayer_type: mergedType,
         updated_at: new Date(),
       },
     });
@@ -265,14 +320,14 @@ export async function POST(request: Request) {
     ok: true,
     source: "PORTAL_SMART_PASTE",
     gstin,
-    tradeName: tradeName || legalName,
-    legalName: legalName || tradeName,
-    address,
-    stateCode,
-    stateName,
-    pincode,
-    pan,
-    status,
-    taxpayerType,
+    tradeName: mergedTrade,
+    legalName: mergedLegal,
+    address: mergedAddress,
+    stateCode: mergedStateCode,
+    stateName: mergedStateName,
+    pincode: mergedPincode,
+    pan: mergedPan,
+    status: mergedStatus,
+    taxpayerType: mergedType,
   });
 }

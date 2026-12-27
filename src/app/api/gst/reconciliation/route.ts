@@ -373,6 +373,30 @@ export async function POST(request: Request) {
       return NextResponse.json({ error: "Valid voucherId UUID required" }, { status: 400 });
     }
 
+    const [targetVch] = await db
+      .select({ id: vouchers.id, posting_date: vouchers.posting_date })
+      .from(vouchers)
+      .where(and(eq(vouchers.id, voucherId), eq(vouchers.tenant_id, tenantId), eq(vouchers.entity_id, entityId)))
+      .limit(1);
+    if (!targetVch) return NextResponse.json({ error: "Voucher not found" }, { status: 404 });
+
+    const [ent] = await db
+      .select()
+      .from(entities)
+      .where(and(eq(entities.id, entityId), eq(entities.tenant_id, tenantId)))
+      .limit(1);
+    if (ent) {
+      const ef = parseEntityFeatures(ent.feature_flags, ent.is_gst_registered);
+      if (ef.booksLockedUntil && /^\d{4}-\d{2}-\d{2}$/.test(ef.booksLockedUntil) && targetVch.posting_date <= ef.booksLockedUntil) {
+        return NextResponse.json(
+          {
+            error: `SAP OB52 Period Lock: Books for ${ent.name} are frozen up to ${ef.booksLockedUntil}. Cannot modify GST metadata on voucher dated ${targetVch.posting_date}.`,
+          },
+          { status: 403 }
+        );
+      }
+    }
+
     const updates: Partial<typeof vouchers.$inferInsert> = {
       gst_uncertain_reason: "",
       gst_recon_status: "PENDING",
@@ -438,7 +462,7 @@ export async function POST(request: Request) {
         .from(entities)
         .where(and(eq(entities.id, entityId), eq(entities.tenant_id, tenantId)))
         .limit(1);
-      const candidateIso = /^\d{2}-\d{2}-\d{4}$/.test(rec.idt)
+      const candidateIso = /^\d{2}[-/]\d{2}[-/]\d{4}$/.test(rec.idt)
         ? `${rec.idt.slice(6, 10)}-${rec.idt.slice(3, 5)}-${rec.idt.slice(0, 2)}`
         : /^\d{4}-\d{2}-\d{2}$/.test(rec.idt)
           ? rec.idt

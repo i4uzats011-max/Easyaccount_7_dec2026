@@ -42,7 +42,7 @@ export async function POST(request: Request) {
   let savedEntityPincode = "";
   let savedEntityAddress = "";
   const isMutatingGspAction =
-    /(file|save|cancel|generate|offset|evc|reset|disconnect|update_part|update_vehicle|update_transporter|multivehicle|extend|reject|close|verify_otp|request_otp|add_entries|create|submit|apply|transfer)/i.test(
+    /(file|save|cancel|generate|from_irn|reconcile_start|offset|evc|reset|disconnect|update_part|update_vehicle|update_transporter|multivehicle|extend|reject|close|verify_otp|request_otp|add_entries|create|submit|apply|transfer)/i.test(
       body.action
     );
   const testMode = body.testMode !== false; // true = sandbox test mode; pass false explicitly for live GSTN portal
@@ -89,7 +89,7 @@ export async function POST(request: Request) {
     savedEntityPincode = normalizePincode(ent.pincode || extractPincodeFromText(ent.address) || extractPincodeFromText(ent.branch_name));
     savedEntityAddress = ent.address || ent.branch_name || "";
   }
-  if (!testMode && isMutatingGspAction && !loadedAuthorizedEntity) {
+  if (!testMode && !loadedAuthorizedEntity) {
     return NextResponse.json(
       { error: "Valid authorized entityId is required for live GSTN / E-Way portal actions." },
       { status: 400 }

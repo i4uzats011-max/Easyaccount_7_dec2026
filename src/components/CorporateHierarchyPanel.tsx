@@ -492,7 +492,13 @@ export function CorporateHierarchyPanel({
             <label className="block text-[11px] font-semibold text-slate-600 mb-1">1. Company to Link</label>
             <select
               value={childEntityId}
-              onChange={(e) => setChildEntityId(e.target.value)}
+              onChange={(e) => {
+                const nextChild = e.target.value;
+                setChildEntityId(nextChild);
+                if (parentEntityId === nextChild) {
+                  setParentEntityId(entities.find((ent) => ent.id !== nextChild)?.id ?? "");
+                }
+              }}
               className="w-full rounded-lg border border-slate-300 px-2 py-1.5 text-slate-900 bg-white"
             >
               {entities.map((ent) => (
@@ -586,7 +592,13 @@ export function CorporateHierarchyPanel({
           <div className="grid grid-cols-1 sm:grid-cols-4 gap-2">
             <select
               value={childTenantId}
-              onChange={(e) => setChildTenantId(e.target.value)}
+              onChange={(e) => {
+                const nextChild = e.target.value;
+                setChildTenantId(nextChild);
+                if (parentTenantId === nextChild) {
+                  setParentTenantId(allTenants.find((t) => t.id !== nextChild)?.id ?? "");
+                }
+              }}
               className="rounded-lg border border-slate-300 px-2 py-1.5 text-slate-900"
             >
               {allTenants.map((t) => (

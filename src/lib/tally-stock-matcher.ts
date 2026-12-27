@@ -1247,8 +1247,8 @@ export function parseTallySampleVoucherXml(
   const igstNamePriority = (name: string): number => {
     const low = name.toLowerCase();
     if (/^input\s*igst\b/.test(low)) return 4;
-    if (/\binput\b.*\bigst\b/.test(low)) return 3;
-    if (/\bigst\b/.test(low) && !/\b(credit|rcm|rev|adj)\b/.test(low)) return 2;
+    if (/\binput\b.*\bi\s*gst(?:\b|\d|%)/.test(low)) return 3;
+    if (/\bi\s*gst(?:\b|\d|%)/.test(low) && !/\b(credit|rcm|rev|adj)\b/.test(low)) return 2;
     return 1;
   };
 

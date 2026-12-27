@@ -481,6 +481,8 @@ export function MultiInvoiceBatchQueue({
                       <option value="CREDIT_NOTE">CREDIT NOTE</option>
                       <option value="DEBIT_NOTE">DEBIT NOTE</option>
                       <option value="JOURNAL">JOURNAL</option>
+                      <option value="PURCHASE_ORDER">PURCHASE ORDER</option>
+                      <option value="PURCHASE_REQUISITION">PURCHASE REQ</option>
                     </select>
                   </div>
 
@@ -644,6 +646,8 @@ export function MultiInvoiceBatchQueue({
                           <option value="CREDIT_NOTE">CN</option>
                           <option value="DEBIT_NOTE">DN</option>
                           <option value="JOURNAL">JRNL</option>
+                          <option value="PURCHASE_ORDER">PO</option>
+                          <option value="PURCHASE_REQUISITION">PR</option>
                         </select>
                       </td>
                       <td className="px-2 py-2">
