@@ -391,7 +391,7 @@ export function FinancialsAndRegistersPanel({
     const stockValuation =
       typeof totalInventoryValue === "number"
         ? totalInventoryValue
-        : entityItems.reduce((s, i) => s + Number(i.qty_on_hand || 0) * Number(i.avg_cost || 0), 0);
+        : entityItems.reduce((s, i) => s + Math.max(0, Number(i.qty_on_hand || 0) * Number(i.avg_cost || 0)), 0);
     const bankOpening = accounts
       .filter((a) => (!selectedEntityId || selectedEntityId === "ALL" || a.entity_id === selectedEntityId) && a.account_group === "ASSET" && /bank|cash/i.test(`${a.name} ${a.sub_group ?? ""}`))
       .reduce(
@@ -1027,7 +1027,7 @@ export function FinancialsAndRegistersPanel({
                         className="w-full flex justify-between font-semibold text-sky-900 bg-sky-50 hover:bg-sky-100 rounded px-2 py-1 border border-sky-200 cursor-pointer text-left"
                       >
                         <span className="underline decoration-sky-400 underline-offset-2">Closing Stock (Click to Drill Opening / In / Out / Closing)</span>
-                        <span className="font-mono">₹{fmt(entityItems.reduce((s, it) => s + Math.max(0, Number(it.qty_on_hand || 0) * Number(it.avg_cost || 0)), 0))}</span>
+                        <span className="font-mono">₹{fmt(finStats.stockValuation)}</span>
                       </button>
                       {directIncome.length === 0 && indirectIncome.length === 0 && (
                         <button
@@ -1327,8 +1327,8 @@ export function FinancialsAndRegistersPanel({
                         onClick={() => setDrillTarget({ sourceReport: "Balance Sheet — Closing Stock", title: "Stock-in-Hand / Inventory", mode: "GROUP", groupName: "Stock-in-Hand", fromDate: activePeriodFrom, toDate: activePeriodTo, entityIds: selectedEntityId && selectedEntityId !== "ALL" ? [selectedEntityId] : [] })}
                         className="w-full flex justify-between items-center text-[11px] font-semibold text-sky-900 bg-sky-50 hover:bg-sky-100 border border-sky-200 px-2 py-1.5 rounded cursor-pointer text-left"
                       >
-                        <span className="underline decoration-sky-400 underline-offset-2">Inspect Closing Stock Calculation (Open / In / Out / Close)</span>
-                        <span className="font-mono text-[10px]">Drill →</span>
+                        <span className="underline decoration-sky-400 underline-offset-2">Inspect Closing Stock Calculation (Inward / Outward / Master Value)</span>
+                        <span className="font-mono text-[10px]">₹{fmt(finStats.stockValuation)} • Drill →</span>
                       </button>
                     </div>
                   </div>

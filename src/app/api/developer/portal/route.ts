@@ -171,6 +171,7 @@ async function collectSystemDiagnostics(tenantId: string | null) {
         ROUND(COALESCE(SUM(jl.credit), 0), 2) AS total_cr
       FROM vouchers v
       LEFT JOIN journal_lines jl ON jl.voucher_id = v.id
+      WHERE v.status = 'POSTED'
       GROUP BY v.id, v.voucher_number, v.voucher_type
       HAVING ABS(COALESCE(SUM(jl.debit), 0) - COALESCE(SUM(jl.credit), 0)) > 0.05
       LIMIT 20
@@ -485,6 +486,9 @@ export async function POST(request: Request) {
     if (!DEV_UUID_RX.test(targetId)) {
       return NextResponse.json({ error: "Invalid target developer UUID." }, { status: 400 });
     }
+    if (targetId !== dev.id && dev.role !== "LEAD_DEVELOPER") {
+      return NextResponse.json({ error: "Lead Developer role required to rotate another account." }, { status: 403 });
+    }
     const nextDevId = (body.newDevId ?? "").trim();
     const nextPassword = body.newPassword ?? "";
     const nextDisplayName = (body.displayName ?? "").trim();
@@ -506,19 +510,34 @@ export async function POST(request: Request) {
     if (nextDisplayName) patch.display_name = nextDisplayName;
     if (nextPassword) patch.password_hash = hashDeveloperPassword(nextPassword);
 
-    const [updated] = await db
-      .update(developerCredentials)
-      .set(patch)
-      .where(eq(developerCredentials.id, targetId))
-      .returning({
-        id: developerCredentials.id,
-        dev_id: developerCredentials.dev_id,
-        display_name: developerCredentials.display_name,
-        role: developerCredentials.role,
-      });
+    let updated:
+      | { id: string; dev_id: string; display_name: string; role: string }
+      | undefined;
+    try {
+      const rows = await db
+        .update(developerCredentials)
+        .set(patch)
+        .where(eq(developerCredentials.id, targetId))
+        .returning({
+          id: developerCredentials.id,
+          dev_id: developerCredentials.dev_id,
+          display_name: developerCredentials.display_name,
+          role: developerCredentials.role,
+        });
+      updated = rows[0];
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : "";
+      if (msg.includes("23505") || /duplicate|unique/i.test(msg)) {
+        return NextResponse.json({ error: "Developer ID already exists." }, { status: 409 });
+      }
+      return NextResponse.json({ error: "Failed to update developer credentials." }, { status: 500 });
+    }
+    if (!updated) {
+      return NextResponse.json({ error: "Developer account not found." }, { status: 404 });
+    }
 
     const res = NextResponse.json({ ok: true, developer: updated });
-    if (updated && updated.id === dev.id) {
+    if (updated.id === dev.id) {
       const token = signDevToken({
         id: updated.id,
         devId: updated.dev_id,
@@ -535,38 +554,59 @@ export async function POST(request: Request) {
     return res;
   }
 
+  const ALLOWED_DEV_ROLES = new Set(["LEAD_DEVELOPER", "DEVELOPER", "READ_ONLY"]);
+  const requireLeadDev = () =>
+    dev.role !== "LEAD_DEVELOPER"
+      ? NextResponse.json({ error: "Lead Developer role required for this action." }, { status: 403 })
+      : null;
+
   if (body.action === "create_developer") {
+    const denied = requireLeadDev();
+    if (denied) return denied;
     const devId = (body.newDevId ?? "").trim();
     const password = body.newPassword ?? "";
     const displayName = (body.displayName ?? "Developer").trim();
-    const role = (body.role ?? "DEVELOPER").trim();
+    const roleRaw = (body.role ?? "DEVELOPER").trim().toUpperCase();
+    if (!ALLOWED_DEV_ROLES.has(roleRaw)) {
+      return NextResponse.json({ error: "Invalid developer role." }, { status: 400 });
+    }
     if (devId.length < 3 || password.length < 8) {
       return NextResponse.json(
         { error: "Developer ID (>=3 chars) and Password (>=8 chars) required." },
         { status: 400 }
       );
     }
-    const [created] = await db
-      .insert(developerCredentials)
-      .values({
-        dev_id: devId,
-        display_name: displayName,
-        password_hash: hashDeveloperPassword(password),
-        role,
-        is_active: true,
-      })
-      .returning({
-        id: developerCredentials.id,
-        dev_id: developerCredentials.dev_id,
-        display_name: developerCredentials.display_name,
-        role: developerCredentials.role,
-        is_active: developerCredentials.is_active,
-        created_at: developerCredentials.created_at,
-      });
-    return NextResponse.json({ ok: true, created }, { status: 201 });
+    try {
+      const [created] = await db
+        .insert(developerCredentials)
+        .values({
+          dev_id: devId,
+          display_name: displayName,
+          password_hash: hashDeveloperPassword(password),
+          role: roleRaw,
+          is_active: true,
+        })
+        .returning({
+          id: developerCredentials.id,
+          dev_id: developerCredentials.dev_id,
+          display_name: developerCredentials.display_name,
+          role: developerCredentials.role,
+          is_active: developerCredentials.is_active,
+          created_at: developerCredentials.created_at,
+        });
+      return NextResponse.json({ ok: true, created }, { status: 201 });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : "";
+      if (msg.includes("23505") || /duplicate|unique/i.test(msg)) {
+        return NextResponse.json({ error: "Developer ID already exists." }, { status: 409 });
+      }
+      return NextResponse.json({ error: "Failed to create developer account." }, { status: 500 });
+    }
   }
 
   if (body.action === "toggle_developer" && body.targetId) {
+    const denied = requireLeadDev();
+    if (denied) return denied;
     if (!DEV_UUID_RX.test(body.targetId)) {
       return NextResponse.json({ error: "Invalid target developer UUID." }, { status: 400 });
     }
@@ -582,10 +622,13 @@ export async function POST(request: Request) {
         dev_id: developerCredentials.dev_id,
         is_active: developerCredentials.is_active,
       });
+    if (!updated) return NextResponse.json({ error: "Developer account not found." }, { status: 404 });
     return NextResponse.json({ ok: true, updated });
   }
 
   if (body.action === "delete_voucher" && body.targetId) {
+    const denied = requireLeadDev();
+    if (denied) return denied;
     if (!DEV_UUID_RX.test(body.targetId)) {
       return NextResponse.json({ error: "Invalid voucher UUID." }, { status: 400 });
     }
@@ -615,6 +658,7 @@ export async function POST(request: Request) {
           .returning({ id: vouchers.id, voucher_number: vouchers.voucher_number });
         return v;
       });
+      if (!deleted) return NextResponse.json({ error: "Voucher not found." }, { status: 404 });
       return NextResponse.json({ ok: true, deleted });
     } catch (err) {
       return NextResponse.json(
@@ -625,6 +669,8 @@ export async function POST(request: Request) {
   }
 
   if (body.action === "delete_entity" && body.targetId) {
+    const denied = requireLeadDev();
+    if (denied) return denied;
     if (!DEV_UUID_RX.test(body.targetId)) {
       return NextResponse.json({ error: "Invalid company UUID." }, { status: 400 });
     }
@@ -663,6 +709,7 @@ export async function POST(request: Request) {
           .returning({ id: entities.id, name: entities.name });
         return ent;
       });
+      if (!deleted) return NextResponse.json({ error: "Company entity not found." }, { status: 404 });
       return NextResponse.json({ ok: true, deleted });
     } catch (err) {
       return NextResponse.json(
@@ -673,6 +720,8 @@ export async function POST(request: Request) {
   }
 
   if (body.action === "delete_tenant" && body.targetId) {
+    const denied = requireLeadDev();
+    if (denied) return denied;
     if (!DEV_UUID_RX.test(body.targetId)) {
       return NextResponse.json({ error: "Invalid tenant UUID." }, { status: 400 });
     }
@@ -701,6 +750,7 @@ export async function POST(request: Request) {
           .returning({ id: tenants.id, name: tenants.name });
         return ten;
       });
+      if (!deleted) return NextResponse.json({ error: "Tenant group not found." }, { status: 404 });
       return NextResponse.json({ ok: true, deleted });
     } catch (err) {
       return NextResponse.json(
@@ -711,8 +761,13 @@ export async function POST(request: Request) {
   }
 
   if (body.action === "delete_auth_user" && body.targetId) {
+    const denied = requireLeadDev();
+    if (denied) return denied;
+    const targetUserId = body.targetId.trim();
+    if (!targetUserId || targetUserId.length > 128) {
+      return NextResponse.json({ error: "Invalid user id." }, { status: 400 });
+    }
     try {
-      const targetUserId = body.targetId;
       await db.transaction(async (tx) => {
         await tx.delete(tenantMembers).where(eq(tenantMembers.user_id, targetUserId));
         await tx.execute(sql`DELETE FROM neon_auth.session WHERE "userId"::text = ${targetUserId}`);
@@ -729,6 +784,8 @@ export async function POST(request: Request) {
   }
 
   if (body.action === "export_tenant_json") {
+    const denied = requireLeadDev();
+    if (denied) return denied;
     const exportTenantId = body.tenantId;
     if (exportTenantId && !DEV_UUID_RX.test(exportTenantId)) {
       return NextResponse.json({ error: "Invalid tenant UUID." }, { status: 400 });

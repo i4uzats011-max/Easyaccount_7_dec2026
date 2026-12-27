@@ -221,6 +221,7 @@ export async function GET(request: Request) {
         .sort((a, b) => a.postingDate.localeCompare(b.postingDate) || a.voucherNumber.localeCompare(b.voucherNumber));
       return NextResponse.json({
         level: "MONTH_VOUCHERS",
+        isInventoryFlow: true,
         month,
         monthLabel: formatMonthLabel(month),
         totalDebit: Number(voucherRows.reduce((s, r) => s + r.debit, 0).toFixed(2)),
@@ -230,14 +231,12 @@ export async function GET(request: Request) {
       });
     }
 
-    let stockOpening = 0;
     const mAgg = new Map<string, { debit: number; credit: number; vIds: Set<string>; txnCount: number }>();
     const skuAgg = new Map<string, { name: string; sku: string; dr: number; cr: number; vIds: Set<string>; closingVal: number }>();
     const hasFrom = Boolean(fromDate && /^\d{4}-(0[1-9]|1[0-2])-(0[1-9]|[12]\d|3[01])$/.test(fromDate));
     for (const m of validMovs) {
       const { dr, cr } = movSigned(m);
       if (hasFrom && m.movement_date < fromDate) {
-        stockOpening = Number((stockOpening + dr - cr).toFixed(2));
         continue;
       }
       const mk = (m.movement_date || "").slice(0, 7);
@@ -264,25 +263,23 @@ export async function GET(request: Request) {
       skuAgg.set(m.item_id, sc);
     }
 
-    // Use inventory_items closing valuation (qty_on_hand * avg_cost) directly so it reconciles 1:1 with Balance Sheet / Trading A/c
+    // Use inventory_items closing valuation (qty_on_hand * avg_cost) directly so it reconciles 1:1 with Balance Sheet / Trading A/c.
+    // Do NOT compute running opening/closing balance from (INWARD - OUTWARD) because historical OUTWARD total_value records sales bill value, not FIFO cost.
     const masterClosingVal = Number(
       items.reduce((s, it) => s + Math.max(0, Number(it.qty_on_hand || 0) * Number(it.avg_cost || 0)), 0).toFixed(2)
     );
     const totalIn = Number(Array.from(mAgg.values()).reduce((s, r) => s + r.debit, 0).toFixed(2));
     const totalOut = Number(Array.from(mAgg.values()).reduce((s, r) => s + r.credit, 0).toFixed(2));
-    let runningStk = stockOpening;
     const monthlyRows = Array.from(mAgg.keys()).sort().map((mk) => {
       const m = mAgg.get(mk)!;
-      const opening = Number(runningStk.toFixed(2));
-      runningStk = Number((runningStk + m.debit - m.credit).toFixed(2));
       return {
         monthKey: mk,
         monthLabel: formatMonthLabel(mk),
-        openingBalance: opening,
+        openingBalance: 0,
         debit: m.debit,
         credit: m.credit,
         netEffect: Number((m.debit - m.credit).toFixed(2)),
-        closingBalance: runningStk,
+        closingBalance: 0,
         voucherCount: m.vIds.size,
         txnCount: m.txnCount,
       };
@@ -302,7 +299,8 @@ export async function GET(request: Request) {
 
     return NextResponse.json({
       level: "MONTH_SUMMARY",
-      openingBalance: stockOpening,
+      isInventoryFlow: true,
+      openingBalance: 0,
       totalDebit: totalIn,
       totalCredit: totalOut,
       closingBalance: masterClosingVal,

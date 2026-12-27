@@ -715,7 +715,7 @@ export function evaluateStatutoryTaxAnd180DayExceptions(input: {
 
       const daysElapsed = Math.max(0, Math.floor((asOfMs - invMs) / 86400000));
       const daysRemaining = 180 - daysElapsed;
-      const hasItc = gstAmt > 0 && !v.is_import && !v.is_rcm;
+      const hasItc = isGstEntity && gstAmt > 0 && !v.is_import && !v.is_rcm;
       const proportionateItc = hasItc ? Number(((gstAmt * unpaidAmount) / Math.max(totalAmt, 1)).toFixed(2)) : 0;
 
       if (hasItc) {

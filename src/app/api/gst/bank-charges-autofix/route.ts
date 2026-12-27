@@ -117,7 +117,7 @@ export async function POST(request: Request) {
       isInterState: false,
       head: "CGST",
       rate: 18,
-    }) || bankChargesExpId;
+    });
     const sgstId = pickBestTaxLedgerId({
       accounts: entAccounts,
       isSales: false,
@@ -125,7 +125,7 @@ export async function POST(request: Request) {
       isInterState: false,
       head: "SGST",
       rate: 18,
-    }) || bankChargesExpId;
+    });
     const igstId = pickBestTaxLedgerId({
       accounts: entAccounts,
       isSales: false,
@@ -133,7 +133,7 @@ export async function POST(request: Request) {
       isInterState: true,
       head: "IGST",
       rate: 18,
-    }) || bankChargesExpId;
+    });
 
     const overrideTaxable = d.taxableOverrides?.[m.matchKey];
     const effectiveTaxable =
@@ -144,6 +144,19 @@ export async function POST(request: Request) {
     const cgstAmt = Number(Number(m.cgstAmount || 0).toFixed(2));
     const sgstAmt = Number(Number(m.sgstAmount || 0).toFixed(2));
     const totalGst = Number((cgstAmt + sgstAmt + igstAmt).toFixed(2));
+    if ((igstAmt > 0 && !igstId) || (cgstAmt > 0 && !cgstId) || (sgstAmt > 0 && !sgstId)) {
+      const missingHeads = [
+        igstAmt > 0 && !igstId ? "Input IGST" : "",
+        cgstAmt > 0 && !cgstId ? "Input CGST" : "",
+        sgstAmt > 0 && !sgstId ? "Input SGST" : "",
+      ].filter(Boolean).join(", ");
+      skipped.push({
+        bankVoucherNo: m.bankVoucherNo,
+        gstr2aVoucherNo: m.gstr2aVoucherNo,
+        reason: `Missing dedicated ${missingHeads} ledger; skipped rather than booking GST into Bank Charges Expense.`,
+      });
+      continue;
+    }
     // BRS Safety Guard: never inflate the bank statement credit amount if a ±₹50 tolerance match has GST > bank debit
     if (totalGst > m.bankGrossAmount + 0.005) {
       skipped.push({

@@ -87,7 +87,7 @@ export async function GET(request: Request) {
   // Net Dr(+) / Cr(-) per accountId
   const netByAcc = new Map<string, number>();
   for (const a of accRows) {
-    const op = Math.abs(Number(a.opening_balance || 0));
+    const op = Number(a.opening_balance || 0);
     netByAcc.set(a.id, String(a.opening_balance_type || "DR").toUpperCase() === "CR" ? -op : op);
   }
   for (const row of jlAggRows) {

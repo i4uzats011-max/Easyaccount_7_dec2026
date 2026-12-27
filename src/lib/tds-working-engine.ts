@@ -647,7 +647,10 @@ export function parseCsiFileText(rawText: string, fileName = "challan.csi"): Par
     const dateIdx = parts.findIndex(
       (p) => /^\d{2}[\/\-]\d{2}[\/\-]20\d{2}$/.test(p) || /^\d{8}$/.test(p)
     );
-    const serialIdx = parts.findIndex((p, idx) => idx !== bsrIdx && /^\d{4,6}$/.test(p));
+    const exact5Idx = parts.findIndex((p, idx) => idx !== bsrIdx && idx < parts.length - 1 && /^\d{5}$/.test(p));
+    const serialIdx = exact5Idx >= 0
+      ? exact5Idx
+      : parts.findIndex((p, idx) => idx !== bsrIdx && idx < parts.length - 1 && /^\d{4,6}$/.test(p));
     const nums = parts
       .map((p) => (/^\d+(?:\.\d{1,2})?$/.test(p) ? Number(p) : NaN))
       .filter((n) => Number.isFinite(n));
@@ -800,6 +803,9 @@ export function evaluateTdsWorkingWorkspace(input: {
     if (rule.legacyRatePctBeforeOct2024 && dedIso && dedIso < "2024-10-01") {
       statutoryRatePct = rule.legacyRatePctBeforeOct2024;
     }
+    if (rule.sectionCode === "206C(1)" && dedIso && dedIso < "2026-04-01") {
+      statutoryRatePct = 1;
+    }
     if (!cls.valid && row.grossAmount > 0 && rule.sectionCode !== "192") {
       statutoryRatePct = Math.max(statutoryRatePct, rule.missingPanRatePct);
     }
@@ -918,7 +924,9 @@ export function evaluateTdsWorkingWorkspace(input: {
       let csiIdx = csiChallans.findIndex(
         (c, i) =>
           !usedCsiIndices.has(i) &&
-          ((sampleRow?.challanNo && c.challanSerialNo === sampleRow.challanNo) ||
+          ((sampleRow?.challanNo &&
+            c.challanSerialNo === sampleRow.challanNo &&
+            (!sampleRow.bsrCode || c.bsrCode === sampleRow.bsrCode)) ||
             (c.sectionCode === nsdlSec && Math.abs(c.totalAmount - totalChallanPayable) <= 5))
       );
       if (csiIdx < 0) {
@@ -933,7 +941,7 @@ export function evaluateTdsWorkingWorkspace(input: {
       const challanDate =
         csiMatch?.depositDateIso ||
         sampleRow?.depositDate ||
-        dueDate;
+        "";
 
       const matchedCsiAmount = csiMatch ? csiMatch.totalAmount : 0;
       const csiStatus: ChallanGuidanceGroup["csiStatus"] =
@@ -1042,9 +1050,9 @@ export function evaluateTdsWorkingWorkspace(input: {
     const chGroupRows = evaluatedRows.filter(
       (r) => `${r.monthKey}::${r.nsdlSectionCode}::${r.deducteeType === "COMPANY" ? "0020" : "0021"}` === ch.groupKey
     );
-    const chDateSlash = toDmySlash(ch.challanDate);
-    const chDateCompact = ch.challanDate.replace(/-/g, "");
-    const serialOut = ch.challanSerialNo || String(chSerialIdx).padStart(5, "0");
+    const chDateSlash = ch.challanDate ? toDmySlash(ch.challanDate) : "";
+    const chDateCompact = ch.challanDate ? ch.challanDate.replace(/-/g, "") : "";
+    const serialOut = ch.challanSerialNo || "";
 
     fvuLines.push(
       `${lineSeq++}^CD^1^${chSerialIdx}^${chGroupRows.length}^${ch.tdsTaxAmount.toFixed(2)}^0.00^0.00^${ch.interestAmount.toFixed(2)}^${ch.lateFee234E.toFixed(2)}^0.00^${ch.totalChallanPayable.toFixed(2)}^${ch.nsdlSectionCode}^${ch.bsrCode}^${chDateCompact}^${serialOut}^${ch.minorHead}^N^`

@@ -99,6 +99,7 @@ export function UniversalReportDrilldownModal({
   const [expandedVoucherId, setExpandedVoucherId] = useState<string | null>(null);
 
   const [monthSummary, setMonthSummary] = useState<{
+    isInventoryFlow?: boolean;
     openingBalance: number;
     totalDebit: number;
     totalCredit: number;
@@ -359,13 +360,24 @@ export function UniversalReportDrilldownModal({
         );
       }
     } else if (monthSummary) {
-      rows.push("Month,Vouchers,Opening,Debit,Credit,Closing");
-      for (const m of monthSummary.monthlyRows) {
-        rows.push(
-          [m.monthLabel, m.voucherCount, m.openingBalance, m.debit, m.credit, m.closingBalance]
-            .map(csvSafeCell)
-            .join(",")
-        );
+      if (monthSummary.isInventoryFlow) {
+        rows.push("Month,Vouchers,Inward Cost,Outward Bill Value,Gross Diff (In - Out)");
+        for (const m of monthSummary.monthlyRows) {
+          rows.push(
+            [m.monthLabel, m.voucherCount, m.debit, m.credit, m.netEffect]
+              .map(csvSafeCell)
+              .join(",")
+          );
+        }
+      } else {
+        rows.push("Month,Vouchers,Opening,Debit,Credit,Closing");
+        for (const m of monthSummary.monthlyRows) {
+          rows.push(
+            [m.monthLabel, m.voucherCount, m.openingBalance, m.debit, m.credit, m.closingBalance]
+              .map(csvSafeCell)
+              .join(",")
+          );
+        }
       }
     }
     const blob = new Blob(["\uFEFF" + rows.join("\n")], { type: "text/csv;charset=utf-8;" });
@@ -560,26 +572,43 @@ export function UniversalReportDrilldownModal({
             <>
               <div className="grid grid-cols-2 sm:grid-cols-5 gap-2">
                 <div className="rounded-lg border border-slate-200 bg-slate-50 p-2.5">
-                  <div className="text-[10px] font-bold uppercase text-slate-500">Opening Bal</div>
-                  <div className="font-mono font-bold text-slate-900 mt-0.5">{fmtDrCr(monthSummary.openingBalance)}</div>
+                  <div className="text-[10px] font-bold uppercase text-slate-500">
+                    {monthSummary.isInventoryFlow ? "Valuation Basis" : "Opening Bal"}
+                  </div>
+                  <div className="font-mono font-bold text-slate-900 mt-0.5">
+                    {monthSummary.isInventoryFlow ? "Qty × Avg Cost" : fmtDrCr(monthSummary.openingBalance)}
+                  </div>
                 </div>
                 <div className="rounded-lg border border-sky-200 bg-sky-50 p-2.5">
-                  <div className="text-[10px] font-bold uppercase text-sky-700">Total Debit</div>
+                  <div className="text-[10px] font-bold uppercase text-sky-700">
+                    {monthSummary.isInventoryFlow ? "Inward (Cost Flow)" : "Total Debit"}
+                  </div>
                   <div className="font-mono font-bold text-sky-900 mt-0.5">₹{fmt(monthSummary.totalDebit)}</div>
                 </div>
                 <div className="rounded-lg border border-emerald-200 bg-emerald-50 p-2.5">
-                  <div className="text-[10px] font-bold uppercase text-emerald-700">Total Credit</div>
+                  <div className="text-[10px] font-bold uppercase text-emerald-700">
+                    {monthSummary.isInventoryFlow ? "Outward (Bill Value)" : "Total Credit"}
+                  </div>
                   <div className="font-mono font-bold text-emerald-900 mt-0.5">₹{fmt(monthSummary.totalCredit)}</div>
                 </div>
                 <div className="rounded-lg border border-indigo-200 bg-indigo-50 p-2.5">
-                  <div className="text-[10px] font-bold uppercase text-[#4c3cce]">Closing Bal</div>
-                  <div className="font-mono font-bold text-[#4c3cce] mt-0.5">{fmtDrCr(monthSummary.closingBalance)}</div>
+                  <div className="text-[10px] font-bold uppercase text-[#4c3cce]">
+                    {monthSummary.isInventoryFlow ? "Master Stock Value" : "Closing Bal"}
+                  </div>
+                  <div className="font-mono font-bold text-[#4c3cce] mt-0.5">
+                    {monthSummary.isInventoryFlow ? `₹${fmt(monthSummary.closingBalance)}` : fmtDrCr(monthSummary.closingBalance)}
+                  </div>
                 </div>
                 <div className="rounded-lg border border-slate-200 bg-slate-50 p-2.5">
                   <div className="text-[10px] font-bold uppercase text-slate-500">Vouchers</div>
                   <div className="font-mono font-bold text-slate-900 mt-0.5">{monthSummary.totalVouchers}</div>
                 </div>
               </div>
+              {monthSummary.isInventoryFlow && (
+                <div className="rounded-lg border border-sky-200 bg-sky-50/80 px-3 py-1.5 text-[11px] text-sky-900">
+                  Historical <strong>Outward</strong> movement values reflect sales bill amounts rather than FIFO/avg cost. Master Stock Value reconciles 1:1 with Trading A/c &amp; Balance Sheet using <code>inventory_items (qty_on_hand × avg_cost)</code>.
+                </div>
+              )}
 
               {monthSummary.ledgerBreakdown.length > 1 && (
                 <div className="flex items-center gap-2 bg-slate-100 p-1 rounded-lg w-fit">
@@ -595,7 +624,7 @@ export function UniversalReportDrilldownModal({
                     onClick={() => { setActiveTab("ledgers"); setSelectedIdx(0); }}
                     className={`rounded-md px-3 py-1 font-semibold ${activeTab === "ledgers" ? "bg-white text-[#4c3cce] shadow-sm" : "text-slate-600"}`}
                   >
-                    Ledgers in Group ({monthSummary.ledgerBreakdown.length})
+                    {monthSummary.isInventoryFlow ? `SKUs in Group (${monthSummary.ledgerBreakdown.length})` : `Ledgers in Group (${monthSummary.ledgerBreakdown.length})`}
                   </button>
                 </div>
               )}
@@ -607,16 +636,16 @@ export function UniversalReportDrilldownModal({
                       <tr>
                         <th className="px-3 py-2 text-left font-bold">Month</th>
                         <th className="px-2 py-2 text-right font-bold">Vouchers</th>
-                        <th className="px-3 py-2 text-right font-bold">Opening (₹)</th>
-                        <th className="px-3 py-2 text-right font-bold">Debit (₹)</th>
-                        <th className="px-3 py-2 text-right font-bold">Credit (₹)</th>
-                        <th className="px-3 py-2 text-right font-bold">Closing (₹)</th>
+                        {!monthSummary.isInventoryFlow && <th className="px-3 py-2 text-right font-bold">Opening (₹)</th>}
+                        <th className="px-3 py-2 text-right font-bold">{monthSummary.isInventoryFlow ? "Inward Cost (₹)" : "Debit (₹)"}</th>
+                        <th className="px-3 py-2 text-right font-bold">{monthSummary.isInventoryFlow ? "Outward Bill (₹)" : "Credit (₹)"}</th>
+                        <th className="px-3 py-2 text-right font-bold">{monthSummary.isInventoryFlow ? "In − Out Flow (₹)" : "Closing (₹)"}</th>
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-slate-100">
                       {monthSummary.monthlyRows.length === 0 ? (
                         <tr>
-                          <td colSpan={6} className="px-4 py-8 text-center text-slate-500">
+                          <td colSpan={monthSummary.isInventoryFlow ? 5 : 6} className="px-4 py-8 text-center text-slate-500">
                             No posted transactions found for this item in the selected period.
                           </td>
                         </tr>
@@ -635,10 +664,16 @@ export function UniversalReportDrilldownModal({
                               {m.monthLabel}
                             </td>
                             <td className="px-2 py-2 text-right font-mono">{m.voucherCount}</td>
-                            <td className="px-3 py-2 text-right font-mono">{fmtDrCr(m.openingBalance)}</td>
+                            {!monthSummary.isInventoryFlow && (
+                              <td className="px-3 py-2 text-right font-mono">{fmtDrCr(m.openingBalance)}</td>
+                            )}
                             <td className="px-3 py-2 text-right font-mono text-sky-800">{m.debit > 0 ? `₹${fmt(m.debit)}` : "—"}</td>
                             <td className="px-3 py-2 text-right font-mono text-emerald-800">{m.credit > 0 ? `₹${fmt(m.credit)}` : "—"}</td>
-                            <td className="px-3 py-2 text-right font-mono font-bold">{fmtDrCr(m.closingBalance)}</td>
+                            <td className="px-3 py-2 text-right font-mono font-bold">
+                              {monthSummary.isInventoryFlow
+                                ? `${m.netEffect < 0 ? "−" : ""}₹${fmt(m.netEffect)}`
+                                : fmtDrCr(m.closingBalance)}
+                            </td>
                           </tr>
                         ))
                       )}
@@ -648,10 +683,16 @@ export function UniversalReportDrilldownModal({
                         <tr>
                           <td className="px-3 py-2 font-sans">TOTAL ({monthSummary.monthlyRows.length} Months)</td>
                           <td className="px-2 py-2 text-right">{monthSummary.totalVouchers}</td>
-                          <td className="px-3 py-2 text-right">{fmtDrCr(monthSummary.openingBalance)}</td>
+                          {!monthSummary.isInventoryFlow && (
+                            <td className="px-3 py-2 text-right">{fmtDrCr(monthSummary.openingBalance)}</td>
+                          )}
                           <td className="px-3 py-2 text-right">₹{fmt(monthSummary.totalDebit)}</td>
                           <td className="px-3 py-2 text-right">₹{fmt(monthSummary.totalCredit)}</td>
-                          <td className="px-3 py-2 text-right">{fmtDrCr(monthSummary.closingBalance)}</td>
+                          <td className="px-3 py-2 text-right">
+                            {monthSummary.isInventoryFlow
+                              ? `Stock ₹${fmt(monthSummary.closingBalance)}`
+                              : fmtDrCr(monthSummary.closingBalance)}
+                          </td>
                         </tr>
                       </tfoot>
                     )}
@@ -662,32 +703,34 @@ export function UniversalReportDrilldownModal({
                   <table className="w-full text-xs">
                     <thead className="bg-slate-100 text-slate-700 border-b border-slate-200">
                       <tr>
-                        <th className="px-3 py-2 text-left font-bold">GL Code</th>
-                        <th className="px-3 py-2 text-left font-bold">Ledger Name (Enter to view Months)</th>
+                        <th className="px-3 py-2 text-left font-bold">{monthSummary.isInventoryFlow ? "SKU" : "GL Code"}</th>
+                        <th className="px-3 py-2 text-left font-bold">{monthSummary.isInventoryFlow ? "Item Name" : "Ledger Name (Enter to view Months)"}</th>
                         <th className="px-2 py-2 text-right font-bold">Vouchers</th>
-                        <th className="px-3 py-2 text-right font-bold">Debit (₹)</th>
-                        <th className="px-3 py-2 text-right font-bold">Credit (₹)</th>
-                        <th className="px-3 py-2 text-right font-bold">Net (₹)</th>
+                        <th className="px-3 py-2 text-right font-bold">{monthSummary.isInventoryFlow ? "Inward Cost (₹)" : "Debit (₹)"}</th>
+                        <th className="px-3 py-2 text-right font-bold">{monthSummary.isInventoryFlow ? "Outward Bill (₹)" : "Credit (₹)"}</th>
+                        <th className="px-3 py-2 text-right font-bold">{monthSummary.isInventoryFlow ? "Stock Value (₹)" : "Net (₹)"}</th>
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-slate-100">
                       {monthSummary.ledgerBreakdown.map((l, idx) => (
                         <tr
                           key={l.accountId}
-                          onClick={() => drillIntoLedger(l)}
+                          onClick={() => { if (!monthSummary.isInventoryFlow) drillIntoLedger(l); }}
                           onMouseEnter={() => setSelectedIdx(idx)}
-                          className={`cursor-pointer ${
-                            idx === selectedIdx ? "bg-indigo-100 text-indigo-950 font-semibold" : "hover:bg-indigo-50/60"
+                          className={`${monthSummary.isInventoryFlow ? "hover:bg-slate-50" : "cursor-pointer hover:bg-indigo-50/60"} ${
+                            idx === selectedIdx ? "bg-indigo-100 text-indigo-950 font-semibold" : ""
                           }`}
                         >
                           <td className="px-3 py-2 font-mono text-slate-500">{l.glCode}</td>
                           <td className="px-3 py-2 font-semibold flex items-center gap-1">
-                            <ChevronRight className="h-3.5 w-3.5 text-[#4c3cce]" /> {l.accountName}
+                            {!monthSummary.isInventoryFlow && <ChevronRight className="h-3.5 w-3.5 text-[#4c3cce]" />} {l.accountName}
                           </td>
                           <td className="px-2 py-2 text-right font-mono">{l.voucherCount}</td>
                           <td className="px-3 py-2 text-right font-mono">{l.debit > 0 ? `₹${fmt(l.debit)}` : "—"}</td>
                           <td className="px-3 py-2 text-right font-mono">{l.credit > 0 ? `₹${fmt(l.credit)}` : "—"}</td>
-                          <td className="px-3 py-2 text-right font-mono font-bold">{fmtDrCr(l.netBalance)}</td>
+                          <td className="px-3 py-2 text-right font-mono font-bold">
+                            {monthSummary.isInventoryFlow ? `₹${fmt(l.netBalance)}` : fmtDrCr(l.netBalance)}
+                          </td>
                         </tr>
                       ))}
                     </tbody>
