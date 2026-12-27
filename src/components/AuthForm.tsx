@@ -286,7 +286,7 @@ export function AuthForm({ mode }: { mode: string }) {
                     required
                     value={name}
                     onChange={(e) => setName(e.target.value)}
-                    placeholder="e.g. Ram Sharma"
+                    placeholder="e.g. Full Name"
                     className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-sm text-white focus:border-emerald-500 focus:outline-none"
                   />
                 </div>
@@ -361,7 +361,7 @@ export function AuthForm({ mode }: { mode: string }) {
           <form onSubmit={handleRequestResetOtp} className="space-y-4">
             <div className="rounded-lg border border-slate-800 bg-slate-950/60 px-3 py-2 text-xs text-slate-300">
               Reset Password via Neon Auth Email OTP. Enter your registered login email (e.g.{" "}
-              <span className="font-mono text-emerald-300">utrakshi@easyaccountindia.tech</span>).
+              <span className="font-mono text-emerald-300">you@company.com</span>).
             </div>
 
             <div>
@@ -373,7 +373,7 @@ export function AuthForm({ mode }: { mode: string }) {
                 required
                 value={email}
                 onChange={(e) => setEmail(e.target.value)}
-                placeholder="utrakshi@easyaccountindia.tech"
+                placeholder="you@company.com"
                 className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-sm text-white focus:border-emerald-500 focus:outline-none"
               />
             </div>

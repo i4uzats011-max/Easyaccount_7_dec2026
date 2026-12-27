@@ -81,9 +81,7 @@ export const ICD_ROUTE_DISTANCE_KM: Record<string, number> = {
   "301704->110083": 127,
 };
 
-export const KNOWN_BOE_TRANSPORTERS: Array<{ name: string; gstin: string }> = [
-  { name: "AAYU LOGISTICS PRIVATE LIMITED", gstin: "06AAOCA6667J1Z4" },
-];
+export const KNOWN_BOE_TRANSPORTERS: Array<{ name: string; gstin: string }> = [];
 
 export const ICD_PORT_DIRECTORY: Record<string, PortLocationMeta> = {
   INCML6: {
@@ -227,7 +225,7 @@ export function computeDefaultBoeLineTaxableAmounts(draft: ContainerBundleDraft)
 
 /**
  * Generates an official NIC E-Way Bill Portal bulk import JSON (`version: "1.0.0621"`)
- * matching UTRAKSHI OVERSEAS / INFINITY `EWAY_BILL.json` structure strictly:
+ * matching standard NIC `EWAY_BILL.json` structure strictly:
  * - Item taxableAmount = Assessable Value + BCD + SWS + CAIDC (Customs GST valuation base)
  * - Keeps distinct `productName` (Master Books Name) and `productDesc` (Exact BOE / Invoice GST Text)
  */

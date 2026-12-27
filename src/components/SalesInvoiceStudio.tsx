@@ -35,6 +35,8 @@ import {
 } from "lucide-react";
 import { generateEasySheetTemplateCsv } from "@/lib/boe-sheet-importer";
 import type { ContainerBundleDraft } from "@/lib/container-bundle-parser";
+import type { ParsedBatchInvoice } from "@/lib/multi-invoice-parser";
+import { MultiInvoiceBatchQueue, type QueuedParsedVoucher } from "@/components/MultiInvoiceBatchQueue";
 import type { SemanticItemMappingResult } from "@/lib/item-semantic-mapper";
 import type { Entity, GlAccount, InventoryItem, PartyProfile, Voucher } from "@/db/schema";
 import {
@@ -823,6 +825,9 @@ export function SalesInvoiceStudio({
 
   // Easy Multi-Format Container PDF (BOE + Invoice + Packing List) & Sheet Importer Modal
   const [showSheetImportModal, setShowSheetImportModal] = useState(false);
+  const [showMultiQueue, setShowMultiQueue] = useState(false);
+  const [multiQueue, setMultiQueue] = useState<QueuedParsedVoucher[]>([]);
+  const [multiQueueNotes, setMultiQueueNotes] = useState<string[]>([]);
   const [sheetBusy, setSheetBusy] = useState(false);
   const [sheetFileName, setSheetFileName] = useState("");
   const [sheetPasteText, setSheetPasteText] = useState("");
@@ -5624,12 +5629,148 @@ export function SalesInvoiceStudio({
     });
   }
 
+  function applyParsedInvoiceToStudio(inv: ParsedBatchInvoice, sourceFile?: File | null) {
+    if (inv.voucherType === "SALES" && voucherType !== "SALES") onSwitchVoucherType("SALES");
+    else if (inv.voucherType === "PURCHASE" && voucherType !== "PURCHASE") onSwitchVoucherType("PURCHASE");
+    else if (inv.voucherType === "JOURNAL" && voucherType !== "JOURNAL") onSwitchVoucherType("JOURNAL");
+
+    // 1. Auto-match Party by GSTIN first, then fuzzy name
+    let matchedParty: PartyProfile | undefined;
+    if (inv.partyGstin) {
+      const normGstin = inv.partyGstin.trim().toUpperCase();
+      matchedParty = parties.find((p) => (p.gstin || "").trim().toUpperCase() === normGstin);
+    }
+    if (!matchedParty && inv.partyName) {
+      const ranked = filterAndRankFuzzy(parties, inv.partyName, (p) => [p.name, p.gstin || "", p.party_code || ""]);
+      if (ranked[0]) matchedParty = ranked[0];
+    }
+    if (matchedParty) {
+      selectExistingParty(matchedParty, false);
+    } else {
+      if (inv.partyName) {
+        setPartyName(inv.partyName);
+        setPartyQuery(inv.partyName);
+      }
+      if (inv.partyGstin) {
+        setPartyGstin(inv.partyGstin);
+        setPartyPan(inv.partyPan || inv.partyGstin.slice(2, 12));
+      } else if (inv.partyPan) {
+        setPartyPan(inv.partyPan);
+      }
+    }
+
+    // 2. Date & Bill / Reference Number
+    if (inv.invoiceDate && /^\d{4}-\d{2}-\d{2}$/.test(inv.invoiceDate)) {
+      syncDateFromIso(inv.invoiceDate);
+      syncSupplierDateFromIso(inv.invoiceDate);
+    }
+    if (inv.invoiceNo) {
+      if (inv.voucherType === "PURCHASE" || inv.voucherType === "DEBIT_NOTE") {
+        setSupplierInvoiceNo(inv.invoiceNo);
+        setSupplierBillNoCustomized(true);
+      } else {
+        setReferenceNo(inv.invoiceNo);
+      }
+    }
+
+    // 3. Map Items to Voucher Lines
+    let mappedRows: InvoiceItemRow[] = [];
+    if (inv.items.length > 0) {
+      mappedRows = inv.items.map((it, idx) => {
+        const base = makeEmptyItemRow(`scan_${Date.now()}_${idx}`);
+        const desc = (it.description || "").trim();
+        const hsnClean = extractCleanHsCode(it.hsnCode || "");
+        const invMatch =
+          (hsnClean && inventoryItems.find((iv) => extractCleanHsCode(iv.hsn_code) === hsnClean)) ||
+          (desc ? filterAndRankFuzzy(inventoryItems, desc, (iv) => [iv.name, iv.sku, iv.hsn_code])[0] : undefined);
+        const qtyVal = Number(it.qty) > 0 ? Number(it.qty) : 1;
+        const rateVal = Number(it.rate) > 0 ? Number(it.rate) : Number(invMatch?.avg_cost || 0);
+        const gstVal = typeof it.gstRate === "number" && it.gstRate >= 0 ? it.gstRate : Number(invMatch?.gst_rate ?? 18);
+        const finalHsn = hsnClean || extractCleanHsCode(invMatch?.hsn_code || "");
+        const finalUnit = invMatch?.unit || (it.unit || "pcs");
+        return {
+          ...base,
+          inventoryItemId: invMatch?.id,
+          description: invMatch?.name || desc || "Imported Line Item",
+          hsnCode: finalHsn,
+          hsnDescription: finalHsn ? lookupHsnByCode(finalHsn)?.description || "" : "",
+          qty: String(qtyVal),
+          unit: finalUnit,
+          lockedUnit: Boolean(invMatch?.unit),
+          rate: rateVal > 0 ? String(rateVal) : "",
+          gstRate: String(gstVal),
+          godowns: [{ id: `gd_scan_${idx}`, godown: "Main Location", qty: String(qtyVal), rate: rateVal > 0 ? String(rateVal) : "", unit: finalUnit }],
+        };
+      });
+    } else if (inv.taxableAmount > 0 || inv.grandTotal > 0) {
+      const taxable = inv.taxableAmount > 0 ? inv.taxableAmount : inv.grandTotal;
+      const inferredGst =
+        inv.gstAmount > 0 && taxable > 0
+          ? [0, 5, 12, 18, 28].reduce((best, r) => (Math.abs(r - (inv.gstAmount / taxable) * 100) < Math.abs(best - (inv.gstAmount / taxable) * 100) ? r : best), 18)
+          : 18;
+      const single = makeEmptyItemRow(`scan_${Date.now()}_0`);
+      single.description = inv.partyName ? `${inv.partyName} — ${inv.voucherType} Supply` : "Imported Invoice Supply";
+      single.qty = "1";
+      single.rate = String(taxable.toFixed(2));
+      single.gstRate = String(inferredGst);
+      mappedRows = [single];
+    }
+    if (mappedRows.length > 0) setRows([...mappedRows, makeEmptyItemRow()]);
+    const cnDnNote = inv.voucherType === "CREDIT_NOTE" || inv.voucherType === "DEBIT_NOTE" ? `[${inv.voucherType.replace("_", " ")}] ` : "";
+    setNarration(`${cnDnNote}Imported ${inv.invoiceNo ? `#${inv.invoiceNo} ` : ""}from ${inv.sourceFileName} (${inv.pageRange})${inv.vehicleNo ? ` • Veh ${inv.vehicleNo}` : ""}`);
+
+    if (sourceFile) {
+      setContainerAutoAttach(true);
+      setContainerStagedFiles((prev) => (prev.some((pf) => pf.name === sourceFile.name && pf.size === sourceFile.size) ? prev : [...prev, sourceFile]));
+    }
+    onStatus(`Loaded ${inv.voucherType} ${inv.invoiceNo || inv.sourceFileName} into Studio — verify party/HSN/GST/Override and click Save.`);
+  }
+
+  async function handleMultiBatchUpload(files: File[]) {
+    if (files.length === 0) return;
+    setScanDocBusy(true);
+    setShowMultiQueue(true);
+    onError(null);
+    try {
+      const fd = new FormData();
+      files.forEach((f) => fd.append("files", f));
+      if (currentEntity?.gstin) fd.append("entityGstin", currentEntity.gstin);
+      fd.append("voucherTypeHint", voucherType);
+      const existingBills = allVouchers
+        .map((v) => String(v.supplier_invoice_no || v.voucher_number || "").trim())
+        .filter(Boolean)
+        .slice(0, 500);
+      fd.append("existingBillNos", JSON.stringify(existingBills));
+
+      const res = await fetch("/api/ml/parse-document", { method: "POST", body: fd });
+      const json = await res.json();
+      if (!res.ok || !json.ok) {
+        throw new Error(json.error || "Failed to parse uploaded invoice batch");
+      }
+
+      const parsedList = Array.isArray(json.invoices) ? (json.invoices as ParsedBatchInvoice[]) : [];
+      const incoming: QueuedParsedVoucher[] = parsedList.map((inv) => {
+        const matchedFile = files.find((f) => f.name === inv.sourceFileName) ?? files[0] ?? null;
+        return { invoice: inv, sourceFile: matchedFile, status: "PENDING" };
+      });
+      setMultiQueue((prev) => [...incoming, ...prev]);
+      setMultiQueueNotes(Array.isArray(json.notes) ? (json.notes as string[]) : []);
+      onStatus(`Detected ${incoming.length} separate voucher(s) across ${files.length} file(s) in Yellow Staging Queue — open & verify each before saving.`);
+    } catch (err) {
+      onError(err instanceof Error ? err.message : "Batch invoice upload failed");
+    } finally {
+      setScanDocBusy(false);
+    }
+  }
+
   async function handleScanBillUpload(file: File) {
     setScanDocBusy(true);
     onError(null);
     try {
       const fd = new FormData();
       fd.append("file", file);
+      if (currentEntity?.gstin) fd.append("entityGstin", currentEntity.gstin);
+      fd.append("voucherTypeHint", voucherType);
       const res = await fetch("/api/ml/parse-document", {
         method: "POST",
         body: fd,
@@ -5637,6 +5778,18 @@ export function SalesInvoiceStudio({
       const json = await res.json();
       if (!res.ok || !json.ok) {
         throw new Error(json.error || "Failed to scan invoice document");
+      }
+
+      const batchList = Array.isArray(json.invoices) ? (json.invoices as ParsedBatchInvoice[]) : [];
+      if (batchList.length > 1) {
+        setMultiQueue((prev) => [
+          ...batchList.map((inv) => ({ invoice: inv, sourceFile: file, status: "PENDING" as const })),
+          ...prev,
+        ]);
+        setMultiQueueNotes(Array.isArray(json.notes) ? (json.notes as string[]) : []);
+        setShowMultiQueue(true);
+        onStatus(`Multi-invoice file split into ${batchList.length} separate vouchers in Yellow Staging Queue ✓ Open & verify each entry.`);
+        return;
       }
 
       const ext = (json.extracted || {}) as {
@@ -6716,6 +6869,20 @@ export function SalesInvoiceStudio({
             ))}
           </div>
 
+          <button
+            type="button"
+            onClick={() => setShowMultiQueue((v) => !v)}
+            className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-xs font-bold transition ${
+              showMultiQueue || multiQueue.some((q) => q.status !== "DONE")
+                ? "border-amber-400 bg-amber-100 text-amber-950 shadow-xs"
+                : "border-amber-300 bg-amber-50 text-amber-900 hover:bg-amber-100"
+            }`}
+            title="Upload multi-invoice PDFs, handwritten bill images, or Excel (.xlsx/.csv) into unified yellow verification queue"
+          >
+            <Upload className="h-3.5 w-3.5" />
+            Batch Queue ({multiQueue.filter((q) => q.status !== "DONE").length})
+          </button>
+
           {!isJournal && !isStockJournal && (
             <>
               <label
@@ -6724,18 +6891,20 @@ export function SalesInvoiceStudio({
                     ? "border-amber-300 bg-amber-50 text-amber-800"
                     : "border-emerald-300 bg-emerald-50 text-emerald-800 hover:bg-emerald-100"
                 }`}
-                title="Upload scanned PDF, JPG, PNG or CSV invoice to auto-read & fill entry"
+                title="Upload PDF, Excel (.xlsx/.csv), or handwritten/printed bill photo(s) — auto-splits multi-invoice PDFs!"
               >
                 <ScanLine className="h-3.5 w-3.5" />
-                {scanDocBusy ? "Scanning Bill..." : "Scan PDF / Image"}
+                {scanDocBusy ? "Scanning..." : "Upload PDF / Img / Excel"}
                 <input
                   type="file"
-                  accept=".pdf,.png,.jpg,.jpeg,.webp,.csv,.txt"
+                  multiple
+                  accept=".pdf,.png,.jpg,.jpeg,.webp,.xlsx,.xlsm,.xls,.csv,.tsv,.txt"
                   className="hidden"
                   disabled={scanDocBusy}
                   onChange={(e) => {
-                    const f = e.target.files?.[0];
-                    if (f) handleScanBillUpload(f);
+                    const list = Array.from(e.target.files ?? []);
+                    if (list.length > 1) void handleMultiBatchUpload(list);
+                    else if (list[0]) void handleScanBillUpload(list[0]);
                     e.currentTarget.value = "";
                   }}
                 />
@@ -6828,6 +6997,35 @@ export function SalesInvoiceStudio({
           )}
         </div>
       </div>
+
+      {showMultiQueue && (
+        <MultiInvoiceBatchQueue
+          queue={multiQueue}
+          busy={scanDocBusy}
+          notes={multiQueueNotes}
+          onUploadFiles={(files) => void handleMultiBatchUpload(files)}
+          onUpdateItem={(id, patch) =>
+            setMultiQueue((prev) =>
+              prev.map((q) => (q.invoice.id === id ? { ...q, invoice: { ...q.invoice, ...patch } } : q))
+            )
+          }
+          onRemoveItem={(id) => setMultiQueue((prev) => prev.filter((q) => q.invoice.id !== id))}
+          onMarkDone={(id) =>
+            setMultiQueue((prev) => prev.map((q) => (q.invoice.id === id ? { ...q, status: "DONE" } : q)))
+          }
+          onOpenInStudio={(entry) => {
+            applyParsedInvoiceToStudio(entry.invoice, entry.sourceFile);
+            setMultiQueue((prev) =>
+              prev.map((q) => (q.invoice.id === entry.invoice.id ? { ...q, status: "OPENED" } : q))
+            );
+          }}
+          onClearQueue={() => {
+            setMultiQueue([]);
+            setMultiQueueNotes([]);
+          }}
+          onClose={() => setShowMultiQueue(false)}
+        />
+      )}
 
       {!isSales && serviceJvMode && (
         <div className="bg-violet-50 border border-violet-300 rounded-lg px-4 py-2 flex flex-wrap items-center justify-between gap-2 text-xs text-violet-950">
@@ -12861,7 +13059,7 @@ export function SalesInvoiceStudio({
                         void handleFetchPartyByGstin(val, "local");
                       }
                     }}
-                    placeholder="Enter State+PAN (e.g. 07BILPS2505J -> auto 1Z+Check)"
+                    placeholder="Enter State+PAN (e.g. 07AAACA0000A -> auto 1Z+Check)"
                     className="w-full rounded-lg border border-indigo-300 bg-white px-3 py-2 font-mono text-sm uppercase font-semibold"
                   />
                 </div>

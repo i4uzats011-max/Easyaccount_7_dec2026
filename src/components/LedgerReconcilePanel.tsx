@@ -149,7 +149,7 @@ export function LedgerReconcilePanel({
               list="recon-party-list"
               value={targetName}
               onChange={(e) => setTargetName(e.target.value)}
-              placeholder="e.g. Radhe Overseas / Mohan Traders"
+              placeholder="e.g. Demo Vendor Pvt Ltd"
               className="w-full rounded-lg border border-slate-300 px-2.5 py-2"
             />
             <datalist id="recon-party-list">

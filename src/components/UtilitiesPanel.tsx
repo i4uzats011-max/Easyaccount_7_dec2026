@@ -36,7 +36,6 @@ import {
   computeDefaultBoeLineTaxableAmounts,
   ICD_PORT_DIRECTORY,
   ICD_ROUTE_DISTANCE_KM,
-  KNOWN_BOE_TRANSPORTERS,
   validateNicBoeEwayJson,
   type NicEwayBillPayload,
 } from "@/lib/eway-boe-json";
@@ -2722,7 +2721,7 @@ export function UtilitiesPanel({
                       </span>
                       <input
                         value={userGstin}
-                        placeholder="e.g. 07DPMPK5946D1ZM"
+                        placeholder="e.g. 27AAACA0000A1Z5"
                         onChange={(e) => {
                           const g = e.target.value.toUpperCase();
                           setUserGstin(g);
@@ -2740,7 +2739,7 @@ export function UtilitiesPanel({
                       <span className="font-bold text-slate-700">Purchaser Trade Name (toTrdName)*</span>
                       <input
                         value={consigneeName}
-                        placeholder="e.g. UTRAKSHI OVERSEAS INC"
+                        placeholder="e.g. Demo Importer Pvt Ltd"
                         onChange={(e) => setConsigneeName(e.target.value)}
                         className="w-full rounded-lg border border-slate-300 px-3 py-2 font-semibold"
                       />
@@ -2765,21 +2764,10 @@ export function UtilitiesPanel({
                     <label className="space-y-1">
                       <span className="font-bold text-slate-700 flex items-center justify-between">
                         <span>Transporter GSTIN / ID</span>
-                        <button
-                          type="button"
-                          onClick={() => {
-                            const preset = KNOWN_BOE_TRANSPORTERS[0];
-                            setTransporterName(preset.name);
-                            setTransporterId(preset.gstin);
-                          }}
-                          className="text-[10px] font-bold text-[#4c3cce] hover:underline"
-                        >
-                          Use AAYU LOGISTICS
-                        </button>
                       </span>
                       <input
                         value={transporterId}
-                        placeholder="e.g. 06AAOCA6667J1Z4"
+                        placeholder="e.g. 27AAACT0000T1Z5"
                         onChange={(e) => setTransporterId(e.target.value.toUpperCase())}
                         className="w-full rounded-lg border border-slate-300 px-3 py-2 font-mono uppercase"
                       />
@@ -2788,7 +2776,7 @@ export function UtilitiesPanel({
                       <span className="font-bold text-slate-700">Transporter Name</span>
                       <input
                         value={transporterName}
-                        placeholder="e.g. AAYU LOGISTICS PRIVATE LIMITED"
+                        placeholder="e.g. Demo Logistics Pvt Ltd"
                         onChange={(e) => setTransporterName(e.target.value)}
                         className="w-full rounded-lg border border-slate-300 px-3 py-2"
                       />
@@ -4711,7 +4699,7 @@ export function UtilitiesPanel({
                       <input
                         value={consigneeName}
                         onChange={(e) => setConsigneeName(e.target.value)}
-                        placeholder="e.g. RADHE OVERSEAS"
+                        placeholder="e.g. Demo Buyer Pvt Ltd"
                         className="w-2/3 rounded-lg border border-slate-300 px-3 py-2 font-semibold"
                       />
                     </div>

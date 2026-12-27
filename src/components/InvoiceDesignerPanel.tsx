@@ -155,10 +155,10 @@ export function InvoiceDesignerPanel({
       sellerName: currentEntity?.name || "Your Enterprise Pvt Ltd",
       sellerCode: currentEntity?.company_code || "HQ",
       sellerAddress: currentEntity?.address || "Plot 42, Industrial Area Phase II, New Delhi 110020",
-      sellerGstin: currentEntity?.gstin || "07AAACH7409R1Z3",
+      sellerGstin: currentEntity?.gstin || "27AAACA0000A1Z5",
       isGstActive: currentEntity?.is_gst_registered ?? true,
-      partyName: "Apex Infrastructure Traders",
-      partyGstin: "07AAACB1234F1Z2",
+      partyName: "Sample Buyer Pvt Ltd",
+      partyGstin: "06AAACB0000B1Z5",
       partyAddress: "Sector 18, Gurugram, Haryana 122015",
       placeOfSupply: "06-Haryana",
       isInterState: true,
@@ -445,7 +445,7 @@ export function InvoiceDesignerPanel({
                       {currentEntity?.address || "Plot 42, Industrial Estate, New Delhi 110020"}
                     </div>
                     <div className="font-mono text-[10px] mt-0.5">
-                      GSTIN: {currentEntity?.gstin || "07AAACH7409R1Z3"}
+                      GSTIN: {currentEntity?.gstin || "27AAACA0000A1Z5"}
                     </div>
                   </div>
                 </div>
@@ -470,8 +470,8 @@ export function InvoiceDesignerPanel({
                 <div className="grid grid-cols-2 gap-3 rounded-lg p-2.5" style={{ backgroundColor: softBgCss }}>
                   <div>
                     <div className="text-[9px] font-bold uppercase text-slate-500">Bill To</div>
-                    <div className="font-bold text-slate-900">Apex Infrastructure Traders</div>
-                    <div className="text-[10px] text-slate-600">GSTIN: 06AAACB1234F1Z2 • Haryana</div>
+                    <div className="font-bold text-slate-900">Sample Buyer Pvt Ltd</div>
+                    <div className="text-[10px] text-slate-600">GSTIN: 06AAACB0000B1Z5 • Haryana</div>
                   </div>
                   <div className="text-right">
                     <div className="text-[9px] font-bold uppercase text-slate-500">Template Style</div>

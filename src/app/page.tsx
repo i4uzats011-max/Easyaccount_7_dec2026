@@ -48,7 +48,7 @@ async function AuthenticatedWorkspace({
                 rel="noreferrer"
                 className="inline-flex items-center gap-1.5 rounded-full border border-emerald-400/40 bg-emerald-500/20 px-3.5 py-1 text-xs font-bold text-emerald-200 hover:bg-emerald-500/30"
               >
-                <Sparkles className="h-3.5 w-3.5" /> 10-Slide PPT ERP Guide ↗
+                <Sparkles className="h-3.5 w-3.5" /> Video PPT Academy (10 Modules • 41 Topics) ↗
               </Link>
             </div>
             <h1 className="text-3xl font-bold tracking-tight text-white">
@@ -116,6 +116,51 @@ async function AuthenticatedWorkspace({
               >
                 <Code2 className="h-4 w-4" /> Developer Login
               </Link>
+            </div>
+          </div>
+
+          <div className="rounded-2xl border border-indigo-500/30 bg-gradient-to-r from-[#1c1f2e] via-indigo-950/90 to-slate-900 p-5 sm:p-6 shadow-xl space-y-4">
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div className="space-y-1">
+                <div className="inline-flex items-center gap-2 rounded-full border border-emerald-400/30 bg-emerald-500/15 px-3 py-0.5 text-[11px] font-mono font-bold text-emerald-300">
+                  VIDEO-STYLE PPT ACADEMY • 10 MODULES • 41 TIMESTAMPED TOPICS • 100% DUMMY DATA
+                </div>
+                <h2 className="text-xl font-bold text-white">
+                  Learn Every ERP Module End-to-End (Jump by Topic Timestamp)
+                </h2>
+                <p className="text-xs text-slate-300">
+                  Interactive cinema timeline with Play/Pause, speed control, optional voice narration, topic-tag search, and synthetic dummy-data workflow tables.
+                </p>
+              </div>
+              <Link
+                href="/guide"
+                className="inline-flex items-center gap-2 rounded-xl bg-emerald-500 hover:bg-emerald-400 px-4 py-2.5 text-sm font-extrabold text-slate-950 shrink-0"
+              >
+                Watch Video Academy →
+              </Link>
+            </div>
+            <div className="grid grid-cols-2 sm:grid-cols-5 gap-2 text-xs">
+              {[
+                ["overview", "1. Overview & Rules", "00:00"],
+                ["masters", "2. Companies & Masters", "01:16"],
+                ["vouchers", "3. Vouchers & AI Import", "02:36"],
+                ["reports", "4. Core Reports & Drill", "04:22"],
+                ["inventory", "5. Inventory & Matrix", "05:38"],
+                ["finalization", "6. BS Finalization", "06:52"],
+                ["gst", "7. GST (70 Live APIs)", "08:12"],
+                ["incometax_tds", "8. IT, 3CD & TDS", "09:34"],
+                ["epfo_esic_mca", "9. EPFO, ESIC & MCA", "10:50"],
+                ["recon_ai", "10. Recon, AI & News", "12:06"],
+              ].map(([id, label, ts]) => (
+                <Link
+                  key={id}
+                  href={`/guide?module=${encodeURIComponent(id)}`}
+                  className="rounded-lg border border-white/10 bg-white/5 hover:bg-indigo-500/25 px-3 py-2 flex items-center justify-between gap-2 text-slate-100 font-medium"
+                >
+                  <span className="truncate">{label}</span>
+                  <span className="font-mono text-[10px] text-emerald-300 shrink-0">{ts}</span>
+                </Link>
+              ))}
             </div>
           </div>
 

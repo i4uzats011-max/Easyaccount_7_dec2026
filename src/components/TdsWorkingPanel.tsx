@@ -60,8 +60,8 @@ const EMPTY_ROW = (idx: number, seed = "init"): TdsWorkingInputRow => ({
 const DEMO_ROWS: TdsWorkingInputRow[] = [
   {
     id: "demo_1",
-    deducteeName: "AAYU LOGISTICS PRIVATE LIMITED",
-    pan: "06AAOCA6667J1Z4".slice(2, 12),
+    deducteeName: "DEMO LOGISTICS PVT LTD",
+    pan: "AAACA0001A",
     sectionCode: "194C",
     paymentDate: "2026-12-10",
     deductionDate: "2026-12-10",
@@ -73,8 +73,8 @@ const DEMO_ROWS: TdsWorkingInputRow[] = [
   },
   {
     id: "demo_2",
-    deducteeName: "RAMESH SHARMA & CO (CHARTERED ACCOUNTANT)",
-    pan: "ABCPS4821K",
+    deducteeName: "DEMO CA ASSOCIATES",
+    pan: "AAACA0002B",
     sectionCode: "194J(b)",
     paymentDate: "2026-12-15",
     deductionDate: "2026-12-15",
@@ -86,8 +86,8 @@ const DEMO_ROWS: TdsWorkingInputRow[] = [
   },
   {
     id: "demo_3",
-    deducteeName: "METRO GODOWN WAREHOUSE LLP",
-    pan: "AABFM7123L",
+    deducteeName: "DEMO WAREHOUSE LLP",
+    pan: "AAACA0003C",
     sectionCode: "194I(b)",
     paymentDate: "2026-12-05",
     deductionDate: "2026-12-05",

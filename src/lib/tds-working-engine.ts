@@ -674,10 +674,10 @@ export function generateSampleTdsCsv(): string {
     "Remarks",
   ];
   const sampleRows = [
-    ["AAYU LOGISTICS PRIVATE LIMITED", "AAOCA6667J", "194C", "2026-12-10", "2026-12-10", 85000, 1700, "0510001", "2027-01-05", "00142", "Freight & Container Transport"],
-    ["RAMESH SHARMA & CO (CA)", "ABCPS4821K", "194J(b)", "2026-12-15", "2026-12-15", 60000, 6000, "0510001", "2027-01-05", "00142", "Statutory Audit Fees"],
-    ["METRO GODOWN ENTERPRISES", "AABFM7123L", "194I(b)", "2026-12-05", "2026-12-05", 75000, 7500, "", "", "", "Warehouse Rent (>Rs 50k/mo)"],
-    ["UNREGISTERED AGENT", "", "194H", "2026-12-18", "2026-12-18", 25000, 500, "", "", "", "No PAN - triggers Sec 206AA 20% check"],
+    ["DEMO LOGISTICS PVT LTD", "AAACA0001A", "194C", "2026-12-10", "2026-12-10", 85000, 1700, "0510001", "2027-01-05", "00142", "Freight & Container Transport"],
+    ["DEMO CA ASSOCIATES", "AAACA0002B", "194J(b)", "2026-12-15", "2026-12-15", 60000, 6000, "0510001", "2027-01-05", "00142", "Statutory Audit Fees"],
+    ["DEMO WAREHOUSE LLP", "AAACA0003C", "194I(b)", "2026-12-05", "2026-12-05", 75000, 7500, "", "", "", "Warehouse Rent (>Rs 50k/mo)"],
+    ["DEMO AGENT (NO PAN)", "", "194H", "2026-12-18", "2026-12-18", 25000, 500, "", "", "", "No PAN - triggers Sec 206AA 20% check"],
   ];
   return [hdr.map(esc).join(","), ...sampleRows.map((r) => r.map(esc).join(","))].join("\n") + "\n";
 }

@@ -2838,36 +2838,63 @@ export function SapErpApp({ initialData, initialSealedVouchers }: Props) {
               {/* Live Regulatory, GST Portal, Tax & Court-Law News Panel */}
               <RegulatoryNewsPanel />
 
-              {/* Hosted End-to-End ERP Walkthrough PPT Deck + Dedicated Finalization Studio Banner */}
-              <div className="rounded-xl bg-gradient-to-r from-[#1c1f2e] via-indigo-950 to-[#4c3cce] text-white p-4 shadow-sm flex flex-wrap items-center justify-between gap-3">
-                <div className="space-y-1 min-w-0">
-                  <div className="text-xs font-bold flex items-center gap-2">
-                    <span className="rounded-full bg-emerald-400/20 border border-emerald-300/40 px-2 py-0.5 text-[10px] font-mono text-emerald-200">
-                      10-SLIDE PPT GUIDE • HOSTED
-                    </span>
-                    <span>Complete EasyAccount ERP Walkthrough, Safety Rules &amp; 5-Portal Filing Guide</span>
+              {/* Hosted Video-Style Module-Wise PPT Academy (10 Modules • 40 Timestamped Topics • Dummy Data) */}
+              <div className="rounded-xl bg-gradient-to-r from-[#1c1f2e] via-indigo-950 to-[#4c3cce] text-white p-4 shadow-sm space-y-3">
+                <div className="flex flex-wrap items-center justify-between gap-3">
+                  <div className="space-y-1 min-w-0">
+                    <div className="text-xs font-bold flex flex-wrap items-center gap-2">
+                      <span className="rounded-full bg-emerald-400/20 border border-emerald-300/40 px-2 py-0.5 text-[10px] font-mono text-emerald-200">
+                        VIDEO PPT ACADEMY • 10 MODULES • 41 TOPICS
+                      </span>
+                      <span>End-to-End Working, Reporting &amp; Filing Tutorials (100% Dummy Data)</span>
+                    </div>
+                    <p className="text-[11px] text-indigo-100/90">
+                      Topic-Wise Timestamped Video Player • Speed &amp; Voice Narration • Dummy Data Demos Only • Click any module to jump straight to its timestamp:
+                    </p>
                   </div>
-                  <p className="text-[11px] text-indigo-100/90">
-                    Learn Company Setup → Vouchers (Entry-First Lock) → 4-Level Drill-Down → Balance Sheet Finalization (/finalization) → GST v1.2.0 / IT / TDS / EPFO ECR v2 / ESIC / MCA V3.
-                  </p>
+                  <div className="flex flex-wrap items-center gap-2 shrink-0">
+                    <a
+                      href="/guide"
+                      target="_blank"
+                      rel="noreferrer"
+                      className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-500 hover:bg-emerald-400 text-slate-950 px-3 py-2 text-xs font-extrabold"
+                    >
+                      Play Video Academy ↗
+                    </a>
+                    <a
+                      href={`/finalization?tenantId=${encodeURIComponent(data.activeTenant?.id || "")}&entityId=${encodeURIComponent(selectedEntityId || "ALL")}`}
+                      target="_blank"
+                      rel="noreferrer"
+                      className="inline-flex items-center gap-1.5 rounded-lg bg-white/15 hover:bg-white/25 border border-white/25 text-white px-3 py-2 text-xs font-bold"
+                    >
+                      BS Finalization Studio ↗
+                    </a>
+                  </div>
                 </div>
-                <div className="flex flex-wrap items-center gap-2 shrink-0">
-                  <a
-                    href="/guide"
-                    target="_blank"
-                    rel="noreferrer"
-                    className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-500 hover:bg-emerald-400 text-slate-950 px-3 py-2 text-xs font-extrabold"
-                  >
-                    Open Interactive PPT Guide ↗
-                  </a>
-                  <a
-                    href={`/finalization?tenantId=${encodeURIComponent(data.activeTenant?.id || "")}&entityId=${encodeURIComponent(selectedEntityId || "ALL")}`}
-                    target="_blank"
-                    rel="noreferrer"
-                    className="inline-flex items-center gap-1.5 rounded-lg bg-white/15 hover:bg-white/25 border border-white/25 text-white px-3 py-2 text-xs font-bold"
-                  >
-                    BS Finalization Studio ↗
-                  </a>
+                <div className="grid grid-cols-2 sm:grid-cols-5 gap-1.5 text-[11px]">
+                  {[
+                    ["overview", "1. Overview & Rules", "00:00"],
+                    ["masters", "2. Companies & Masters", "01:16"],
+                    ["vouchers", "3. Vouchers & AI Import", "02:36"],
+                    ["reports", "4. Core Reports & Drill", "04:22"],
+                    ["inventory", "5. Inventory & Matrix", "05:38"],
+                    ["finalization", "6. BS Finalization", "06:52"],
+                    ["gst", "7. GST (70 Live APIs)", "08:12"],
+                    ["incometax_tds", "8. IT, 3CD & TDS", "09:34"],
+                    ["epfo_esic_mca", "9. EPFO, ESIC & MCA", "10:50"],
+                    ["recon_ai", "10. Recon, AI & News", "12:06"],
+                  ].map(([id, label, ts]) => (
+                    <a
+                      key={id}
+                      href={`/guide?module=${encodeURIComponent(id)}`}
+                      target="_blank"
+                      rel="noreferrer"
+                      className="rounded-lg border border-white/15 bg-white/10 hover:bg-white/20 px-2.5 py-1.5 font-semibold text-white truncate flex items-center justify-between gap-1"
+                    >
+                      <span className="truncate">{label}</span>
+                      <span className="font-mono text-[9px] text-emerald-300 shrink-0">{ts} ↗</span>
+                    </a>
+                  ))}
                 </div>
               </div>
 
@@ -4160,7 +4187,7 @@ export function SapErpApp({ initialData, initialSealedVouchers }: Props) {
                     <input
                       value={ledgerGroupOfCompany}
                       onChange={(e) => setLedgerGroupOfCompany(e.target.value)}
-                      placeholder="e.g. Mohan Group"
+                      placeholder="e.g. Alpha Group"
                       className="w-full rounded-lg border border-indigo-200 bg-indigo-50/40 px-2.5 py-2"
                     />
                   </div>

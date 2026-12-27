@@ -617,7 +617,7 @@ export function SmartErpChatbot({
               void sendPrompt(input);
             }
           }}
-          placeholder="हिंदी / Hinglish / English / किसी भी भाषा में पूछें — e.g. 'Mohan Group का लेना देना बताओ' या 'Is Debit = Credit balanced?'..."
+          placeholder="हिंदी / Hinglish / English / किसी भी भाषा में पूछें — e.g. 'Alpha Group का लेना देना बताओ' या 'Is Debit = Credit balanced?'..."
           className="flex-1 resize-none rounded-xl border border-slate-300 px-3 py-2 text-xs text-slate-900 focus:outline-none focus:border-[#4c3cce]"
         />
         <button

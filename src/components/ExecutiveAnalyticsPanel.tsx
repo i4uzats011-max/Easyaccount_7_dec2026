@@ -555,7 +555,7 @@ export function ExecutiveAnalyticsPanel({
               <div>
                 <h3 className="text-sm font-bold text-slate-900">Group of Company Cross-Entity &quot;Lena / Dena&quot; Consolidation</h3>
                 <p className="text-[11px] text-slate-500">
-                  Link parties with different PANs across all 12+ subsidiaries under one Group Name (e.g. &quot;Mohan Group&quot;) to view total Lena (Dr) vs Dena (Cr) company-wise.
+                  Link parties with different PANs across all linked subsidiaries under one Group Name (e.g. &quot;Alpha Group&quot;) to view total Lena (Dr) vs Dena (Cr) company-wise.
                 </p>
               </div>
               <button type="button" onClick={() => void loadGroupOfCompany()} className="inline-flex items-center gap-1 rounded-lg border border-indigo-200 bg-indigo-50 px-3 py-1.5 font-semibold text-[#4c3cce]">
@@ -567,7 +567,7 @@ export function ExecutiveAnalyticsPanel({
                 list="group-party-list"
                 value={tagLedgerName}
                 onChange={(e) => setTagLedgerName(e.target.value)}
-                placeholder="Party / Ledger Name (e.g. Mohan Traders)"
+                placeholder="Party / Ledger Name (e.g. Alpha Demo Traders)"
                 className="flex-1 min-w-[200px] rounded-lg border border-slate-300 px-3 py-1.5"
               />
               <datalist id="group-party-list">
@@ -578,7 +578,7 @@ export function ExecutiveAnalyticsPanel({
               <input
                 value={tagGroupName}
                 onChange={(e) => setTagGroupName(e.target.value)}
-                placeholder="Group of Company Name (e.g. Mohan Group)"
+                placeholder="Group of Company Name (e.g. Alpha Group)"
                 className="flex-1 min-w-[200px] rounded-lg border border-slate-300 px-3 py-1.5"
               />
               <button type="button" onClick={() => void saveGroupOfCompanyTag()} className="rounded-lg bg-[#4c3cce] px-4 py-1.5 font-bold text-white">
@@ -588,7 +588,7 @@ export function ExecutiveAnalyticsPanel({
             {groupMsg && <div className="text-[11px] font-semibold text-emerald-700">{groupMsg}</div>}
             {(groupCoData?.groups ?? []).length === 0 ? (
               <div className="rounded-lg border border-slate-200 bg-slate-50 p-4 text-center text-slate-500">
-                No Group of Company tags yet. Assign any party ledger above (e.g., &quot;Mohan Exports&quot; &amp; &quot;Mohan Pvt Ltd&quot; → &quot;Mohan Group&quot;) to see combined Lena / Dena across all subsidiaries.
+                No Group of Company tags yet. Assign any party ledger above (e.g., &quot;Alpha Demo Exports&quot; &amp; &quot;Alpha Demo Pvt Ltd&quot; → &quot;Alpha Group&quot;) to see combined Lena / Dena across all subsidiaries.
               </div>
             ) : (
               <div className="space-y-3">

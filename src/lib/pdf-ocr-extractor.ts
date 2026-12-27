@@ -46,48 +46,105 @@ export function extractPdfStreamsFallback(buf: Buffer): string {
 }
 
 export async function extractPdfTextAndOcr(buf: Buffer, fileName: string): Promise<{ text: string; usedOcr: boolean }> {
+  const res = await extractPdfPagesWithOcr(buf, fileName, 8);
+  return { text: res.pages.map((p) => p.text).join("\n\f\n").trim(), usedOcr: res.usedOcr };
+}
+
+export interface PdfExtractedPage {
+  pageNo: number;
+  text: string;
+  usedOcr: boolean;
+}
+
+/**
+ * Extracts text per page while preserving form-feed (`\f`) page boundaries so
+ * multi-invoice PDFs can be split accurately into individual vouchers.
+ * Any sparse/scanned page (<180 meaningful chars) automatically triggers per-page Tesseract OCR.
+ */
+export async function extractPdfPagesWithOcr(
+  buf: Buffer,
+  fileName: string,
+  maxPages = 16
+): Promise<{ pages: PdfExtractedPage[]; usedOcr: boolean; totalPagesDetected: number }> {
   const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), "erp-pdf-"));
   const pdfPath = path.join(tmpDir, fileName.replace(/[^A-Za-z0-9._-]/g, "_"));
   try {
     await fs.writeFile(pdfPath, buf);
-    let text = "";
+    let rawStdout = "";
     try {
       const { stdout } = await execFileAsync("pdftotext", ["-layout", pdfPath, "-"], {
-        timeout: 12000,
-        maxBuffer: 6 * 1024 * 1024,
+        timeout: 18000,
+        maxBuffer: 10 * 1024 * 1024,
       });
-      text = stdout || "";
+      rawStdout = stdout || "";
     } catch {
-      text = extractPdfStreamsFallback(buf);
+      rawStdout = extractPdfStreamsFallback(buf);
     }
 
-    // Scanned BOE PDFs (no embedded text layer) -> render up to 8 pages via Poppler + OCR via Tesseract
-    const meaningfulLen = text.replace(/Signature Not Verified|CENTRAL BOARD|CUSTOMS|\s+/gi, "").length;
-    if (meaningfulLen < 300) {
-      try {
-        const prefix = path.join(tmpDir, "pg");
-        await execFileAsync("pdftoppm", ["-png", "-f", "1", "-l", "8", "-r", "180", pdfPath, prefix], {
-          timeout: 30000,
-        });
-        const entries = (await fs.readdir(tmpDir)).filter((n) => n.startsWith("pg") && n.endsWith(".png")).sort();
-        const ocrParts: string[] = [];
-        for (const pg of entries) {
-          const { stdout } = await execFileAsync(
-            "tesseract",
-            [path.join(tmpDir, pg), "stdout", "-l", "eng", "--psm", "6"],
-            { timeout: 15000, maxBuffer: 2 * 1024 * 1024 }
-          ).catch(() => ({ stdout: "" }));
-          if (stdout) ocrParts.push(stdout);
-        }
-        const ocrText = ocrParts.join("\n").trim();
-        if (ocrText.length > text.length) {
-          return { text: ocrText, usedOcr: true };
-        }
-      } catch {
-        // pdftoppm/tesseract not available locally
-      }
+    const rawPages = rawStdout.split("\f");
+    // pdftotext appends a trailing empty entry after the final \f
+    if (rawPages.length > 1 && rawPages[rawPages.length - 1].trim() === "") {
+      rawPages.pop();
     }
-    return { text, usedOcr: false };
+
+    const totalPagesDetected = Math.max(1, Math.min(maxPages, rawPages.length || 1));
+    let anyOcr = false;
+    const pages: PdfExtractedPage[] = [];
+
+    for (let i = 0; i < totalPagesDetected; i++) {
+      const pText = rawPages[i] ?? "";
+      const meaningfulLen = pText.replace(/Signature Not Verified|CENTRAL BOARD|CUSTOMS|\s+/gi, "").length;
+      if (meaningfulLen < 180) {
+        try {
+          const prefix = path.join(tmpDir, `pg_${i + 1}`);
+          await execFileAsync(
+            "pdftoppm",
+            ["-png", "-f", String(i + 1), "-l", String(i + 1), "-r", "180", pdfPath, prefix],
+            { timeout: 20000 }
+          );
+          const pngFile = (await fs.readdir(tmpDir)).find((n) => n.startsWith(`pg_${i + 1}`) && n.endsWith(".png"));
+          if (pngFile) {
+            const { stdout } = await execFileAsync(
+              "tesseract",
+              [path.join(tmpDir, pngFile), "stdout", "-l", "eng", "--psm", "6"],
+              { timeout: 18000, maxBuffer: 2 * 1024 * 1024 }
+            ).catch(() => ({ stdout: "" }));
+            if (stdout && stdout.trim().length > pText.trim().length) {
+              pages.push({ pageNo: i + 1, text: stdout.trim(), usedOcr: true });
+              anyOcr = true;
+              continue;
+            }
+          }
+        } catch {
+          // pdftoppm/tesseract unavailable in this runtime
+        }
+      }
+      pages.push({ pageNo: i + 1, text: pText, usedOcr: false });
+    }
+
+    return { pages, usedOcr: anyOcr, totalPagesDetected };
+  } finally {
+    await fs.rm(tmpDir, { recursive: true, force: true }).catch(() => {});
+  }
+}
+
+/**
+ * Local Tesseract OCR helper for uploaded standalone images (JPG/PNG/WEBP),
+ * including printed billbooks and handwritten sales bills.
+ */
+export async function extractImageTextWithTesseract(buf: Buffer, fileName: string): Promise<string> {
+  const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), "erp-img-"));
+  const safeName = fileName.replace(/[^A-Za-z0-9._-]/g, "_") || "bill.jpg";
+  const imgPath = path.join(tmpDir, safeName);
+  try {
+    await fs.writeFile(imgPath, buf);
+    const { stdout } = await execFileAsync("tesseract", [imgPath, "stdout", "-l", "eng", "--psm", "6"], {
+      timeout: 22000,
+      maxBuffer: 2 * 1024 * 1024,
+    });
+    return (stdout || "").trim();
+  } catch {
+    return "";
   } finally {
     await fs.rm(tmpDir, { recursive: true, force: true }).catch(() => {});
   }
