@@ -79,7 +79,7 @@ const BEHAVIOR_TDS_RULES: TdsSectionRule[] = [
     section: "194A",
     label: "Interest (Non-Bank / Unsecured Loan)",
     singleThreshold: 0,
-    annualThreshold: 5000,
+    annualThreshold: 10000,
     rateInd: 10,
     rateOther: 10,
     keywords: /\b(interest\s*on\s*loan|unsecured\s*loan\s*int|interest\s*paid|interest\s*exp)/i,
@@ -194,6 +194,7 @@ function getDateAwareRule(rule: TdsSectionRule, fyFrom: string): TdsSectionRule 
       };
     }
     if (rule.section === "194I(b)") return { ...rule, singleThreshold: 0, annualThreshold: 240000 };
+    if (rule.section === "194A") return { ...rule, annualThreshold: 5000 };
   }
   return rule;
 }
