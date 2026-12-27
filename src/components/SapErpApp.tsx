@@ -5157,6 +5157,8 @@ export function SapErpApp({ initialData, initialSealedVouchers }: Props) {
                 <ExecutiveAnalyticsPanel
                   tenantId={data.activeTenant.id}
                   accounts={data.workspace?.chartOfAccounts ?? []}
+                  trialBalance={data.financials?.trialBalance ?? []}
+                  inventoryValuation={data.financials?.inventorySummary?.totalValuation}
                   vouchers={data.workspace?.vouchers ?? []}
                   items={data.workspace?.inventoryItems ?? []}
                   movements={data.workspace?.inventoryMovements ?? []}

@@ -40,6 +40,8 @@ type ExecTab = "overview" | "settlement" | "a2z" | "alerts" | "stockparty" | "ra
 export function ExecutiveAnalyticsPanel({
   tenantId,
   accounts = [],
+  trialBalance = [],
+  inventoryValuation,
   vouchers,
   items,
   movements,
@@ -50,6 +52,16 @@ export function ExecutiveAnalyticsPanel({
 }: {
   tenantId: string;
   accounts?: GlAccount[];
+  trialBalance?: Array<{
+    glCode?: string;
+    name: string;
+    accountGroup: string;
+    subGroup: string;
+    totalDebit: number;
+    totalCredit: number;
+    netBalance: number;
+  }>;
+  inventoryValuation?: number;
   vouchers: Voucher[];
   items: InventoryItem[];
   movements: InventoryMovement[];
@@ -145,17 +157,35 @@ export function ExecutiveAnalyticsPanel({
   const [auditBusy, setAuditBusy] = useState(false);
   const [auditErr, setAuditErr] = useState<string | null>(null);
 
-  const receivables = useMemo(
-    () => vouchers.filter((v) => v.voucher_type === "SALES" && (!v.status || v.status === "POSTED")).reduce((s, v) => s + Math.max(0, Number(v.total_amount || 0) - Number(v.paid_amount || 0)), 0),
-    [vouchers]
-  );
-  const payables = useMemo(
-    () => vouchers.filter((v) => (v.voucher_type === "PURCHASE" || v.voucher_type === "EXPENSE") && (!v.status || v.status === "POSTED")).reduce((s, v) => s + Math.max(0, Number(v.total_amount || 0) - Number(v.paid_amount || 0)), 0),
-    [vouchers]
-  );
+  const { receivables, payables } = useMemo(() => {
+    if (trialBalance.length > 0) {
+      let rec = 0;
+      let pay = 0;
+      for (const row of trialBalance) {
+        const sub = (row.subGroup || "").toLowerCase();
+        const gl = row.glCode || "";
+        const net = Number(row.netBalance || 0);
+        if (sub.includes("debtor") || gl.startsWith("1101") || gl.startsWith("1102")) {
+          if (net > 0) rec += net;
+          else pay += Math.abs(net);
+        } else if (sub.includes("creditor") || gl.startsWith("2001") || gl.startsWith("2002")) {
+          if (net < 0) pay += Math.abs(net);
+          else rec += net;
+        }
+      }
+      return { receivables: Number(rec.toFixed(2)), payables: Number(pay.toFixed(2)) };
+    }
+    return {
+      receivables: vouchers.filter((v) => v.voucher_type === "SALES" && (!v.status || v.status === "POSTED")).reduce((s, v) => s + Math.max(0, Number(v.total_amount || 0) - Number(v.paid_amount || 0)), 0),
+      payables: vouchers.filter((v) => (v.voucher_type === "PURCHASE" || v.voucher_type === "EXPENSE") && (!v.status || v.status === "POSTED")).reduce((s, v) => s + Math.max(0, Number(v.total_amount || 0) - Number(v.paid_amount || 0)), 0),
+    };
+  }, [trialBalance, vouchers]);
   const inventoryVal = useMemo(
-    () => items.reduce((s, it) => s + Math.max(0, Number(it.qty_on_hand || 0) * Number(it.avg_cost || 0)), 0),
-    [items]
+    () =>
+      typeof inventoryValuation === "number"
+        ? inventoryValuation
+        : items.reduce((s, it) => s + Math.max(0, Number(it.qty_on_hand || 0) * Number(it.avg_cost || 0)), 0),
+    [inventoryValuation, items]
   );
 
   const wc = useMemo(
@@ -211,7 +241,7 @@ export function ExecutiveAnalyticsPanel({
   );
 
   const benford = useMemo(
-    () => runBenfordFirstDigitAudit(vouchers.filter((v) => v.status !== "CANCELLED").map((v) => Number(v.total_amount || 0))),
+    () => runBenfordFirstDigitAudit(vouchers.filter((v) => !v.status || v.status === "POSTED").map((v) => Number(v.total_amount || 0))),
     [vouchers]
   );
 
@@ -219,7 +249,7 @@ export function ExecutiveAnalyticsPanel({
     () =>
       detectZScoreOutliers(
         vouchers
-          .filter((v) => v.status !== "CANCELLED")
+          .filter((v) => !v.status || v.status === "POSTED")
           .map((v) => ({ id: v.id, label: `${v.voucher_type} ${v.voucher_number} (${v.party_name || "—"})`, amount: Math.abs(Number(v.total_amount || 0)) }))
       ),
     [vouchers]
@@ -230,7 +260,7 @@ export function ExecutiveAnalyticsPanel({
       computeForexRevaluation({
         closingRates: { USD: Number(usdSpot) || 85, EUR: Number(eurSpot) || 92 },
         items: vouchers
-          .filter((v) => v.status !== "CANCELLED" && v.currency_code && v.currency_code !== "INR")
+          .filter((v) => (!v.status || v.status === "POSTED") && v.currency_code && v.currency_code !== "INR")
           .map((v) => ({
             voucherId: v.id,
             voucherNo: v.voucher_number,
@@ -301,9 +331,14 @@ export function ExecutiveAnalyticsPanel({
     });
   }, [items, movements]);
   const gstRefundEst = useMemo(() => {
-    const totSales = vouchers.filter((v) => v.voucher_type === "SALES" && v.status !== "CANCELLED").reduce((s, v) => s + Math.abs(Number(v.taxable_amount || 0)), 0);
-    const expSales = vouchers.filter((v) => v.voucher_type === "SALES" && v.status !== "CANCELLED" && /export|sez/i.test(`${v.gst_return_section || ""} ${v.voucher_sub_type || ""}`)).reduce((s, v) => s + Math.abs(Number(v.taxable_amount || 0)), 0);
-    const netItc = vouchers.filter((v) => (v.voucher_type === "PURCHASE" || v.voucher_type === "EXPENSE") && v.status !== "CANCELLED").reduce((s, v) => s + Math.abs(Number(v.gst_amount || 0)), 0);
+    const posted = vouchers.filter((v) => !v.status || v.status === "POSTED");
+    const totSales = Math.max(
+      0,
+      posted.filter((v) => v.voucher_type === "SALES").reduce((s, v) => s + Math.abs(Number(v.taxable_amount || 0)), 0) -
+        posted.filter((v) => v.voucher_type === "CREDIT_NOTE").reduce((s, v) => s + Math.abs(Number(v.taxable_amount || 0)), 0)
+    );
+    const expSales = posted.filter((v) => v.voucher_type === "SALES" && /export|sez/i.test(`${v.gst_return_section || ""} ${v.voucher_sub_type || ""}`)).reduce((s, v) => s + Math.abs(Number(v.taxable_amount || 0)), 0);
+    const netItc = posted.filter((v) => (v.voucher_type === "PURCHASE" || v.voucher_type === "EXPENSE") && v.is_eligible_for_itc !== false).reduce((s, v) => s + Math.abs(Number(v.gst_amount || 0)), 0);
     return computeGstRefundEligibility({
       adjustedTotalTurnover: totSales,
       exportZeroRatedTurnover: expSales,
@@ -338,25 +373,76 @@ export function ExecutiveAnalyticsPanel({
   );
 
   const ratioSuite = useMemo(() => {
-    const directExp = vouchers
-      .filter((v) => v.status !== "CANCELLED" && v.voucher_type === "PURCHASE")
-      .reduce((s, v) => s + Math.abs(Number(v.taxable_amount || v.total_amount || 0)), 0);
+    const hasTb = trialBalance.length > 0;
+    const postedVchs = vouchers.filter((v) => !v.status || v.status === "POSTED");
+    const directExp = hasTb
+      ? Math.max(
+          0,
+          trialBalance
+            .filter(
+              (r) =>
+                r.accountGroup === "EXPENSE" &&
+                /purchase|direct\s*exp|direct\s*cost|cogs|raw\s*material|freight|customs|clearing|wages|manufacturing/i.test(
+                  `${r.subGroup} ${r.name}`
+                )
+            )
+            .reduce((s, r) => s + (Number(r.totalDebit || 0) - Number(r.totalCredit || 0)), 0)
+        )
+      : postedVchs
+          .filter((v) => v.voucher_type === "PURCHASE")
+          .reduce((s, v) => s + Math.abs(Number(v.taxable_amount || v.total_amount || 0)), 0);
     const indirectExp = Math.max(0, expenses - directExp);
-    const intExp = vouchers
-      .filter((v) => v.status !== "CANCELLED" && /interest/i.test(`${v.voucher_sub_type || ""} ${v.narration || ""}`))
-      .reduce((s, v) => s + Math.abs(Number(v.total_amount || 0)), 0);
-    const depExp = vouchers
-      .filter((v) => v.status !== "CANCELLED" && /depreciation/i.test(`${v.voucher_sub_type || ""} ${v.narration || ""}`))
-      .reduce((s, v) => s + Math.abs(Number(v.total_amount || 0)), 0);
-    const totalDebt = accounts
-      .filter((a) => /loan|borrowing/i.test(`${a.sub_group || ""} ${a.name || ""}`))
-      .reduce((s, a) => s + Math.abs(Number(a.opening_balance || 0)), 0);
-    const equity = accounts
-      .filter((a) => /capital|equity|reserve/i.test(`${a.account_group || ""} ${a.sub_group || ""}`))
-      .reduce((s, a) => s + Math.abs(Number(a.opening_balance || 0)), 0) || Math.max(1, revenue - expenses);
+    const intExp = hasTb
+      ? Math.max(
+          0,
+          trialBalance
+            .filter((r) => r.accountGroup === "EXPENSE" && /\binterest\b/i.test(`${r.subGroup} ${r.name}`))
+            .reduce((s, r) => s + (Number(r.totalDebit || 0) - Number(r.totalCredit || 0)), 0)
+        )
+      : postedVchs
+          .filter((v) => /\binterest\b/i.test(`${v.voucher_sub_type || ""} ${v.narration || ""}`))
+          .reduce((s, v) => s + Math.abs(Number(v.total_amount || 0)), 0);
+    const depExp = hasTb
+      ? Math.max(
+          0,
+          trialBalance
+            .filter((r) => r.accountGroup === "EXPENSE" && /depreciation|amortiz/i.test(`${r.subGroup} ${r.name}`))
+            .reduce((s, r) => s + (Number(r.totalDebit || 0) - Number(r.totalCredit || 0)), 0)
+        )
+      : postedVchs
+          .filter((v) => /depreciation/i.test(`${v.voucher_sub_type || ""} ${v.narration || ""}`))
+          .reduce((s, v) => s + Math.abs(Number(v.total_amount || 0)), 0);
+    const totalDebt = hasTb
+      ? trialBalance
+          .filter(
+            (r) =>
+              r.accountGroup === "LIABILITY" &&
+              /loan|borrowing|overdraft|\bod\b|\bocc\b|secured|unsecured/i.test(`${r.subGroup} ${r.name}`)
+          )
+          .reduce((s, r) => s + Math.max(0, -Number(r.netBalance || 0)), 0)
+      : accounts
+          .filter((a) => /loan|borrowing/i.test(`${a.sub_group || ""} ${a.name || ""}`))
+          .reduce((s, a) => s + Math.abs(Number(a.opening_balance || 0)), 0);
+    const tbBaseEquity = hasTb
+      ? trialBalance
+          .filter(
+            (r) =>
+              r.accountGroup === "EQUITY" ||
+              (r.accountGroup === "LIABILITY" && /capital|reserve|surplus/i.test(`${r.subGroup} ${r.name}`))
+          )
+          .reduce((s, r) => s + -Number(r.netBalance || 0), 0) + (revenue - expenses)
+      : accounts
+          .filter((a) => /capital|equity|reserve/i.test(`${a.account_group || ""} ${a.sub_group || ""}`))
+          .reduce((s, a) => s + Math.abs(Number(a.opening_balance || 0)), 0);
+    const equity = tbBaseEquity > 0 ? tbBaseEquity : Math.max(1, revenue - expenses);
     const currentAssets = Math.max(0, cashClosing + receivables + inventoryVal);
     const currentLiabilities = Math.max(0, payables);
-    const totalAssets = Math.max(currentAssets, equity + totalDebt + currentLiabilities);
+    const tbAssets = hasTb
+      ? trialBalance
+          .filter((r) => r.accountGroup === "ASSET")
+          .reduce((s, r) => s + Number(r.netBalance || 0), 0)
+      : 0;
+    const totalAssets = Math.max(currentAssets, tbAssets, equity + totalDebt + currentLiabilities);
     return computeComprehensiveRatioAnalysis({
       revenue: Math.max(0, revenue),
       directExpenses: directExp,
@@ -374,7 +460,7 @@ export function ExecutiveAnalyticsPanel({
       totalAssets,
       operatingCashFlow: Math.max(0, revenue - expenses + depExp),
     });
-  }, [vouchers, accounts, revenue, expenses, cashClosing, receivables, payables, inventoryVal]);
+  }, [trialBalance, vouchers, accounts, revenue, expenses, cashClosing, receivables, payables, inventoryVal]);
 
   const advanceTaxRes = useMemo(
     () =>
