@@ -1,4 +1,4 @@
-import { NextResponse } from "next/server";
+import { NextResponse, connection } from "next/server";
 import { and, desc, eq, lte, ne, sql } from "drizzle-orm";
 import { db } from "@/db";
 import { vouchers } from "@/db/schema";
@@ -21,6 +21,7 @@ function normalizeDate(raw: string | null): string {
 }
 
 export async function GET(request: Request) {
+  await connection();
   const user = await requireSessionUser();
   if (!user) return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
 

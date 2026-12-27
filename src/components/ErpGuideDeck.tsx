@@ -271,7 +271,7 @@ const MODULE_DECKS: ModuleDeck[] = [
     slides: [
       {
         no: 1,
-        title: "Sales (F5), Purchase (F9) & Override Taxable Value",
+        title: "Sales (F8), Purchase (F9) & Override Taxable Value",
         subtitle: "Auto item-wise GST check with full manual override control",
         durationSec: 22,
         topicTag: "Override GST",

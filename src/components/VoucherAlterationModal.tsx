@@ -1287,6 +1287,7 @@ export function VoucherAlterationModal({
                   Dr: ₹{fmt(totalDr)} • Cr: ₹{fmt(totalCr)} {isBalanced ? "✓ Balanced" : `⚠ Diff: ₹${fmt(Math.abs(totalDr - totalCr))}`}
                 </span>
               </div>
+              <div className="overflow-x-auto">
               <table className="w-full text-[11px]">
                 <thead className="bg-slate-50 border-b border-slate-200 text-slate-600">
                   <tr>
@@ -1353,6 +1354,7 @@ export function VoucherAlterationModal({
                   ))}
                 </tbody>
               </table>
+              </div>
             </div>
 
             {/* Linked Attachments */}

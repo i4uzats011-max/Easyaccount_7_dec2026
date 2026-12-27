@@ -448,7 +448,7 @@ export function TdsWorkingPanel({
 
         <div className="rounded-2xl border-2 border-dashed border-indigo-300 bg-indigo-50/40 p-4 flex flex-wrap items-center justify-between gap-3">
           <div className="space-y-0.5 text-xs">
-            <div className="font-bold text-slate-900">Step 2: Upload TIN-NSDL / Protean `.CSI` File</div>
+            <div className="font-bold text-slate-900">Step 2: Upload TIN-NSDL / Protean <code className="rounded bg-slate-100 px-1 font-mono text-[11px]">.CSI</code> File</div>
             <div className="text-[11px] text-slate-600">
               Reconciles BSR Code, Date &amp; Challan Serial with Challan 281 before FVU/RPU generation
             </div>
@@ -841,7 +841,7 @@ export function TdsWorkingPanel({
             <div>
               <h3 className="font-bold text-slate-900">CSI (Challan Status Inquiry) Verification</h3>
               <p className="text-slate-600">
-                Upload `.csi` from Income Tax e-Filing / Protean OLTAS or enter your paid BSR Code + Challan Serial No. on Deductee rows.
+                Upload <code className="rounded bg-slate-100 px-1 font-mono">.csi</code> from Income Tax e-Filing / Protean OLTAS or enter your paid BSR Code + Challan Serial No. on Deductee rows.
               </p>
             </div>
             <button
@@ -858,7 +858,8 @@ export function TdsWorkingPanel({
                 <strong>{csiSummary.fileName}</strong> ({csiSummary.format}): {csiSummary.notes.join(" ")}
               </div>
               {csiSummary.challans.length > 0 && (
-                <table className="w-full text-xs border border-slate-200 rounded-lg overflow-hidden">
+                <div className="overflow-x-auto rounded-lg border border-slate-200">
+                <table className="w-full text-xs">
                   <thead className="bg-slate-100 text-[10px] uppercase">
                     <tr>
                       <th className="p-2 text-left">BSR Code</th>
@@ -880,10 +881,11 @@ export function TdsWorkingPanel({
                     ))}
                   </tbody>
                 </table>
+                </div>
               )}
             </div>
           ) : (
-            <div className="text-slate-500 italic">No `.csi` uploaded yet — use Step 2 above to attach your `.csi` file.</div>
+            <div className="text-slate-500 italic">No <code className="rounded bg-slate-100 px-1 font-mono">.csi</code> uploaded yet — use Step 2 above to attach your <code className="rounded bg-slate-100 px-1 font-mono">.csi</code> file.</div>
           )}
         </div>
       )}

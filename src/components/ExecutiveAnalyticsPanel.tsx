@@ -786,7 +786,8 @@ export function ExecutiveAnalyticsPanel({
           </div>
           <div className="bg-white border border-slate-200 rounded-xl p-4 shadow-sm space-y-2">
             <h3 className="font-bold text-slate-900">Form 3CD Clause-by-Clause Coverage Map (Sec 44AB)</h3>
-            <table className="w-full text-[11px] border rounded">
+            <div className="overflow-x-auto rounded border border-slate-200">
+            <table className="w-full text-[11px]">
               <thead className="bg-slate-50 border-b"><tr><th className="px-2.5 py-1.5 text-left">Clause</th><th className="px-2.5 py-1.5 text-left">Requirement</th><th className="px-2.5 py-1.5 text-left">FinLedger Source Module</th></tr></thead>
               <tbody className="divide-y divide-slate-100">
                 {FORM_3CD_CLAUSES_SUMMARY.map((c) => (
@@ -794,6 +795,7 @@ export function ExecutiveAnalyticsPanel({
                 ))}
               </tbody>
             </table>
+            </div>
           </div>
         </div>
       )}
@@ -885,7 +887,7 @@ export function ExecutiveAnalyticsPanel({
           </div>
           <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
             {ratioSuite.categories.map((cat) => (
-              <div key={cat.category} className="bg-white border border-slate-200 rounded-xl overflow-hidden shadow-sm">
+              <div key={cat.category} className="bg-white border border-slate-200 rounded-xl overflow-x-auto shadow-sm">
                 <div className="px-3.5 py-2 bg-slate-50 border-b font-bold text-slate-900">{cat.category}</div>
                 <table className="w-full text-[11px]">
                   <tbody className="divide-y divide-slate-100">
@@ -935,7 +937,8 @@ export function ExecutiveAnalyticsPanel({
             <label className="text-slate-600">Paid Q3 (Dec) ₹<input type="number" value={advPaidQ3} onChange={(e) => setAdvPaidQ3(e.target.value)} className="mt-0.5 w-full rounded border px-2 py-1" /></label>
             <label className="text-slate-600">Paid Q4 (Mar) ₹<input type="number" value={advPaidQ4} onChange={(e) => setAdvPaidQ4(e.target.value)} className="mt-0.5 w-full rounded border px-2 py-1" /></label>
           </div>
-          <table className="w-full text-[11px] font-mono border rounded">
+          <div className="overflow-x-auto rounded border border-slate-200">
+          <table className="w-full text-[11px] font-mono">
             <thead className="bg-slate-100 border-b text-slate-700">
               <tr><th className="px-2.5 py-1.5 text-left">Installment</th><th className="px-2.5 py-1.5 text-left">Due Date</th><th className="px-2.5 py-1.5 text-right">Cum. Req ₹</th><th className="px-2.5 py-1.5 text-right">Paid Cum. ₹</th><th className="px-2.5 py-1.5 text-right">Shortfall ₹</th><th className="px-2.5 py-1.5 text-right">Sec 234C Int. ₹</th></tr>
             </thead>
@@ -952,6 +955,7 @@ export function ExecutiveAnalyticsPanel({
               ))}
             </tbody>
           </table>
+          </div>
           <div className="flex flex-wrap gap-4 text-[11px] font-semibold">
             <span>Net Advance Tax Payable: <strong className="font-mono text-[#4c3cce]">₹{fmt(advanceTaxRes.netAdvanceTaxPayable)}</strong></span>
             <span>Sec 234C Total: <strong className="font-mono text-amber-800">₹{fmt(advanceTaxRes.sec234cTotalInterest)}</strong></span>
@@ -998,6 +1002,7 @@ export function ExecutiveAnalyticsPanel({
                           Confirm {sec} Challan &amp; Auto-Post Ledgers
                         </button>
                       </div>
+                      <div className="overflow-x-auto">
                       <table className="w-full text-[11px] font-mono">
                         <tbody className="divide-y divide-slate-100">
                           {rows.map((r) => (
@@ -1012,6 +1017,7 @@ export function ExecutiveAnalyticsPanel({
                           ))}
                         </tbody>
                       </table>
+                      </div>
                     </div>
                   );
                 })}
@@ -1277,6 +1283,7 @@ export function ExecutiveAnalyticsPanel({
               <span className="font-bold text-slate-900">Benford&apos;s Law First-Digit Check</span>
               <span className="rounded bg-indigo-100 px-2 py-0.5 text-[10px] font-bold text-[#4c3cce]">{benford.conformity} (MAD {benford.madPct}%)</span>
             </div>
+            <div className="overflow-x-auto">
             <table className="w-full text-[11px] font-mono">
               <thead className="bg-slate-50 border-b"><tr><th className="py-1 px-2 text-left">Digit</th><th className="py-1 px-2 text-right">Count</th><th className="py-1 px-2 text-right">Actual %</th><th className="py-1 px-2 text-right">Expected %</th><th className="py-1 px-2 text-right">Δ %</th></tr></thead>
               <tbody className="divide-y divide-slate-100">
@@ -1291,6 +1298,7 @@ export function ExecutiveAnalyticsPanel({
                 ))}
               </tbody>
             </table>
+            </div>
           </div>
           <div className="bg-white border border-slate-200 rounded-xl p-4 shadow-sm space-y-2">
             <div className="font-bold text-slate-900">Z-Score Outlier Transactions (Mean ₹{fmt(outliers.mean)}, SD ₹{fmt(outliers.stdDev)})</div>
@@ -1328,7 +1336,8 @@ export function ExecutiveAnalyticsPanel({
                 <span className="text-rose-700 font-bold">Total Loss: ₹{fmt(fxReval.totalLoss)}</span>
                 <span className="text-[#4c3cce] font-bold">Net: ₹{fmt(fxReval.netFxGainOrLoss)}</span>
               </div>
-              <table className="w-full text-[11px] font-mono border rounded">
+              <div className="overflow-x-auto rounded border border-slate-200">
+              <table className="w-full text-[11px] font-mono">
                 <thead className="bg-slate-50 border-b"><tr><th className="py-1 px-2 text-left">Voucher / Party</th><th className="py-1 px-2 text-right">FX Amt</th><th className="py-1 px-2 text-right">Booked → Spot</th><th className="py-1 px-2 text-right">FX Diff ₹</th></tr></thead>
                 <tbody className="divide-y divide-slate-100">
                   {fxReval.rows.map((r) => (
@@ -1341,6 +1350,7 @@ export function ExecutiveAnalyticsPanel({
                   ))}
                 </tbody>
               </table>
+              </div>
             </div>
           )}
         </div>
