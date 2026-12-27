@@ -129,6 +129,9 @@ export async function POST(request: Request) {
       .where(and(eq(partyProfiles.id, d.partyId), eq(partyProfiles.tenant_id, d.tenantId)))
       .limit(1);
     if (!party) return NextResponse.json({ error: "Party / Loan master not found" }, { status: 404 });
+    if (access.permissions.entityId && party.entity_id && party.entity_id !== access.permissions.entityId) {
+      return NextResponse.json({ error: "Forbidden for this branch/entity." }, { status: 403 });
+    }
 
     const rate = Number(party.interest_rate_pct);
     if (!party.charge_interest || rate <= 0) {
@@ -461,6 +464,16 @@ export async function PATCH(request: Request) {
   const access = await ensureTenantAccess(d.tenantId, user.id, user.email);
   if (!access || !access.permissions.canCreate) {
     return NextResponse.json({ error: "RBAC: party update permission denied" }, { status: 403 });
+  }
+
+  const [existingParty] = await db
+    .select({ id: partyProfiles.id, entity_id: partyProfiles.entity_id })
+    .from(partyProfiles)
+    .where(and(eq(partyProfiles.id, d.partyId), eq(partyProfiles.tenant_id, d.tenantId)))
+    .limit(1);
+  if (!existingParty) return NextResponse.json({ error: "Party not found" }, { status: 404 });
+  if (access.permissions.entityId && existingParty.entity_id !== access.permissions.entityId) {
+    return NextResponse.json({ error: "Forbidden for this branch/entity." }, { status: 403 });
   }
 
   const updates: Partial<typeof partyProfiles.$inferInsert> = {};

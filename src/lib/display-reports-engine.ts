@@ -1832,8 +1832,34 @@ interface TrialBalanceTreeNode {
       return true;
     });
 
-    const salesVchs = gstVchs.filter((v) => ["SALES", "CREDIT_NOTE", "DEBIT_NOTE"].includes(v.voucher_type));
+    // Classify DEBIT_NOTE direction from double-entry journal lines (zero extra DB queries):
+    // REVENUE Cr => OUTWARD (sales addition); EXPENSE Cr => INWARD (purchase return reducing ITC); else OTHER.
+    const classifyDebitNoteDirection = (v: Voucher): "OUTWARD" | "INWARD" | "OTHER" => {
+      if (v.voucher_type !== "DEBIT_NOTE") return "OUTWARD";
+      const lines = ds.journalLinesByVoucher.get(v.id) ?? [];
+      let revCr = 0;
+      let expCr = 0;
+      for (const jl of lines) {
+        const cr = Number(jl.credit || 0);
+        if (cr <= 0) continue;
+        const acc = jl.account_id ? ds.accountById.get(jl.account_id) : undefined;
+        if (acc?.account_group === "REVENUE") revCr += cr;
+        else if (acc?.account_group === "EXPENSE") expCr += cr;
+      }
+      if (revCr > 0) return "OUTWARD";
+      if (expCr > 0) return "INWARD";
+      return "OTHER";
+    };
+    const isOutwardSupplyVch = (v: Voucher) =>
+      v.voucher_type === "SALES" ||
+      v.voucher_type === "CREDIT_NOTE" ||
+      (v.voucher_type === "DEBIT_NOTE" && classifyDebitNoteDirection(v) === "OUTWARD");
+    const isInwardDebitNote = (v: Voucher) =>
+      v.status === "POSTED" && v.voucher_type === "DEBIT_NOTE" && classifyDebitNoteDirection(v) === "INWARD";
+
+    const salesVchs = gstVchs.filter(isOutwardSupplyVch);
     const postedSalesVchs = salesVchs.filter((v) => v.status === "POSTED");
+    const inwardDebitNoteVchs = gstVchs.filter(isInwardDebitNote);
     const purchVchs = gstVchs.filter((v) => ["PURCHASE", "EXPENSE"].includes(v.voucher_type) && v.status === "POSTED");
     const isExportSale = (v: Voucher) =>
       v.voucher_type === "SALES" &&
@@ -1871,7 +1897,7 @@ interface TrialBalanceTreeNode {
       tax: round2(arr.reduce((s, v) => s + Number(v.gst_amount || 0), 0)),
       total: round2(arr.reduce((s, v) => s + Number(v.total_amount || 0), 0)),
     });
-    // Signed net outward supply per Sec 34 / GSTR-3B & GSTR-9: SALES + DEBIT_NOTE - CREDIT_NOTE
+    // Signed net outward supply per Sec 34 / GSTR-3B & GSTR-9: SALES + OUTWARD DEBIT_NOTE - CREDIT_NOTE
     const sumTaxSigned = (arr: Voucher[]) => {
       const signOf = (v: Voucher) => (v.voucher_type === "CREDIT_NOTE" ? -1 : 1);
       return {
@@ -1883,6 +1909,19 @@ interface TrialBalanceTreeNode {
         cess: round2(arr.reduce((s, v) => s + signOf(v) * Number(v.cess_amount || 0), 0)),
         tax: round2(arr.reduce((s, v) => s + signOf(v) * Number(v.gst_amount || 0), 0)),
         total: round2(arr.reduce((s, v) => s + signOf(v) * Number(v.total_amount || 0), 0)),
+      };
+    };
+    const subtractTax = (base: ReturnType<typeof sumTax>, minusArr: Voucher[]) => {
+      const minus = sumTax(minusArr);
+      return {
+        count: base.count,
+        taxable: round2(Math.max(0, base.taxable - minus.taxable)),
+        igst: round2(Math.max(0, base.igst - minus.igst)),
+        cgst: round2(Math.max(0, base.cgst - minus.cgst)),
+        sgst: round2(Math.max(0, base.sgst - minus.sgst)),
+        cess: round2(Math.max(0, base.cess - minus.cess)),
+        tax: round2(Math.max(0, base.tax - minus.tax)),
+        total: round2(Math.max(0, base.total - minus.total)),
       };
     };
 
@@ -1937,11 +1976,11 @@ interface TrialBalanceTreeNode {
       (v) => Boolean(v.eway_bill_no) && !v.eway_part_b_updated && !v.vehicle_no
     );
 
-    // Annual Computation Monthly Outward (Net: Sales + Debit Notes - Credit Notes) / Inward
+    // Annual Computation Monthly Outward (Net: Sales + Outward Debit Notes - Credit Notes) / Inward (Net of Inward Purchase Return Debit Notes)
     const monthlyOutward = INDIAN_FY_MONTHS.map((m) => {
       const mv = ds.vouchers.filter(
         (v) =>
-          ["SALES", "CREDIT_NOTE", "DEBIT_NOTE"].includes(v.voucher_type) &&
+          isOutwardSupplyVch(v) &&
           v.status === "POSTED" &&
           monthNumFromIso(v.posting_date) === m.idx
       );
@@ -1952,7 +1991,8 @@ interface TrialBalanceTreeNode {
       (v.voucher_type === "PURCHASE" || (v.voucher_type === "EXPENSE" && Number(v.gst_amount || 0) > 0));
     const monthlyInward = INDIAN_FY_MONTHS.map((m) => {
       const mv = ds.vouchers.filter((v) => isGstInward(v) && monthNumFromIso(v.posting_date) === m.idx);
-      return { month: m.label, short: m.short, ...sumTax(mv) };
+      const mdn = ds.vouchers.filter((v) => isInwardDebitNote(v) && monthNumFromIso(v.posting_date) === m.idx);
+      return { month: m.label, short: m.short, ...subtractTax(sumTax(mv), mdn) };
     });
 
     // Recon summary using real gst_portal_records
@@ -2071,16 +2111,20 @@ interface TrialBalanceTreeNode {
         t4a3Rcm: sumTax(rcmVchs),
         t4a5OtherItc: sumTax(otherItc),
         t4bReversed: sumTax(reversedItc),
-        t4cNetItc: sumTax(otherItc),
+        t4cNetItc: subtractTax(sumTax(otherItc), inwardDebitNoteVchs),
         totalLiability: sumTaxSigned([...postedSalesVchs, ...rcmVchs]),
         creditNotesSubtracted: sumTax(postedSalesVchs.filter((v) => v.voucher_type === "CREDIT_NOTE")),
         debitNotesAdded: sumTax(postedSalesVchs.filter((v) => v.voucher_type === "DEBIT_NOTE")),
+        inwardDebitNotesReduced: sumTax(inwardDebitNoteVchs),
       },
       annualComputation: {
         totalLiability: sumTaxSigned(
-          ds.vouchers.filter((v) => ["SALES", "CREDIT_NOTE", "DEBIT_NOTE"].includes(v.voucher_type) && v.status === "POSTED")
+          ds.vouchers.filter((v) => isOutwardSupplyVch(v) && v.status === "POSTED")
         ),
-        totalItc: sumTax(ds.vouchers.filter((v) => isGstInward(v) && v.is_eligible_for_itc !== false)),
+        totalItc: subtractTax(
+          sumTax(ds.vouchers.filter((v) => isGstInward(v) && v.is_eligible_for_itc !== false)),
+          ds.vouchers.filter(isInwardDebitNote)
+        ),
         monthlyOutward,
         monthlyInward,
         hsnOutward: buildHsnTable(ds.vouchers.filter((v) => v.voucher_type === "SALES")),

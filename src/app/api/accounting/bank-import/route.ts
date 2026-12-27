@@ -248,7 +248,7 @@ export async function GET(request: Request) {
   }
 
   const pending = rows.filter((r) => r.status === "SUSPENSE");
-  const targetEntId = entityId || pending[0]?.entity_id;
+  const targetEntId = effectiveEntityId || pending[0]?.entity_id;
   if (!targetEntId || pending.length === 0) {
     return NextResponse.json({ entries: rows, predictedRows: [] });
   }
@@ -328,6 +328,9 @@ export async function POST(request: Request) {
     }
     if (access.permissions.entityId && mode === "attach_source" && entityId !== access.permissions.entityId) {
       return NextResponse.json({ error: "Forbidden for this branch/entity." }, { status: 403 });
+    }
+    if (mode !== "preview" && !access.permissions.canCreate) {
+      return NextResponse.json({ error: "RBAC: create permission required for bank upload/staging." }, { status: 403 });
     }
 
     // Special mode: save source bank statement PDF/Excel/Image ONCE and map it to every posted voucherId
@@ -488,9 +491,24 @@ export async function POST(request: Request) {
       );
     }
 
+    const branchEntityId = access.permissions.entityId;
     const [tenantEntities, allTenantAccounts] = await Promise.all([
-      db.select().from(entities).where(eq(entities.tenant_id, tenantId)),
-      db.select().from(chartOfAccounts).where(eq(chartOfAccounts.tenant_id, tenantId)),
+      db
+        .select()
+        .from(entities)
+        .where(
+          branchEntityId
+            ? and(eq(entities.tenant_id, tenantId), eq(entities.id, branchEntityId))
+            : eq(entities.tenant_id, tenantId)
+        ),
+      db
+        .select()
+        .from(chartOfAccounts)
+        .where(
+          branchEntityId
+            ? and(eq(chartOfAccounts.tenant_id, tenantId), eq(chartOfAccounts.entity_id, branchEntityId))
+            : eq(chartOfAccounts.tenant_id, tenantId)
+        ),
     ]);
 
     if (tenantEntities.length === 0) {
@@ -639,6 +657,9 @@ export async function POST(request: Request) {
     }
     const access = await ensureTenantAccess(tId, user.id, user.email);
     if (!access) return NextResponse.json({ error: "Forbidden" }, { status: 403 });
+    if (!access.permissions.canCreate && access.role !== "MASTER_ADMIN") {
+      return NextResponse.json({ error: "Write permission required to retrain bank ML model." }, { status: 403 });
+    }
     if (access.permissions.entityId && access.permissions.entityId !== eId) {
       return NextResponse.json({ error: "Forbidden for this branch/entity." }, { status: 403 });
     }
@@ -744,7 +765,7 @@ export async function POST(request: Request) {
     }
     const { tenantId, entityId, sourceFormat, entries: rows } = parsed.data;
     const access = await ensureTenantAccess(tenantId, user.id, user.email);
-    if (!access) return NextResponse.json({ error: "Forbidden" }, { status: 403 });
+    if (!access || !access.permissions.canCreate) return NextResponse.json({ error: "Forbidden" }, { status: 403 });
     if (access.permissions.entityId && access.permissions.entityId !== entityId) {
       return NextResponse.json({ error: "Forbidden for this branch/entity." }, { status: 403 });
     }
@@ -1025,7 +1046,8 @@ export async function POST(request: Request) {
             .where(
               and(
                 eq(bankSuspenseEntries.id, r.suspenseId),
-                eq(bankSuspenseEntries.tenant_id, tenantId)
+                eq(bankSuspenseEntries.tenant_id, tenantId),
+                eq(bankSuspenseEntries.entity_id, entityId)
               )
             );
         } else {

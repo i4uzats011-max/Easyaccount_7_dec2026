@@ -77,11 +77,12 @@ export async function POST(request: Request) {
   if (!body.docType || !ALL_LEARNABLE_DOC_TYPES.includes(body.docType)) {
     return NextResponse.json({ error: "Valid docType required" }, { status: 400 });
   }
-  if (body.tenantId) {
-    const access = await ensureTenantAccess(body.tenantId, user.id, user.email);
-    if (!access || (!access.permissions.canCreate && access.role !== "MASTER_ADMIN")) {
-      return NextResponse.json({ error: "Write permission required to submit extraction feedback." }, { status: 403 });
-    }
+  if (!body.tenantId) {
+    return NextResponse.json({ error: "tenantId required to submit extraction feedback." }, { status: 400 });
+  }
+  const access = await ensureTenantAccess(body.tenantId, user.id, user.email);
+  if (!access || (!access.permissions.canCreate && access.role !== "MASTER_ADMIN")) {
+    return NextResponse.json({ error: "Write permission required to submit extraction feedback." }, { status: 403 });
   }
   const updated = await recordDocumentFeedbackSample({
     tenantId: body.tenantId,

@@ -48,6 +48,7 @@ export async function GET(request: Request) {
   const access = await ensureTenantAccess(tenantId, user.id, user.email);
   if (!access) return NextResponse.json({ error: "Forbidden" }, { status: 403 });
 
+  const branchEntityId = access.permissions.entityId;
   await ensureErpSchemaReady();
   const [units, itemCounts] = await Promise.all([
     db.select().from(unitMasters).where(eq(unitMasters.tenant_id, tenantId)),
@@ -58,7 +59,11 @@ export async function GET(request: Request) {
         lockedCount: sql<number>`count(*) FILTER (WHERE ${inventoryItems.is_unit_locked} = true)::int`,
       })
       .from(inventoryItems)
-      .where(eq(inventoryItems.tenant_id, tenantId))
+      .where(
+        branchEntityId
+          ? and(eq(inventoryItems.tenant_id, tenantId), eq(inventoryItems.entity_id, branchEntityId))
+          : eq(inventoryItems.tenant_id, tenantId)
+      )
       .groupBy(inventoryItems.unit),
   ]);
 
@@ -157,6 +162,12 @@ export async function PATCH(request: Request) {
 
   const oldSymbol = existing.symbol.trim().toUpperCase();
   const nextSymbol = d.symbol ? d.symbol.replace(/[\u0000-\u001F\u007F]+/g, "").trim().toUpperCase() : oldSymbol;
+  if (d.cascadeToItemsAndEntries && nextSymbol !== oldSymbol && access.permissions.entityId) {
+    return NextResponse.json(
+      { error: "Tenant-wide administrator access is required to rename unit symbols across items and vouchers." },
+      { status: 403 }
+    );
+  }
   if (!nextSymbol || /^(NONE|NOT APPLICABLE)$/i.test(nextSymbol)) {
     return NextResponse.json({ error: "Provide a valid unit symbol (e.g. PCS, KGS, BOX)." }, { status: 400 });
   }

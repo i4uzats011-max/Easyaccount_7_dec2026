@@ -190,7 +190,29 @@ export async function POST(request: Request) {
 
     const fgAcc = entityAccounts.find((a) => a.gl_code === "130200") ?? entityAccounts[0];
     const rmAcc = entityAccounts.find((a) => a.gl_code === "530100") ?? entityAccounts[0];
+    if (!fgAcc || !rmAcc) {
+      return NextResponse.json(
+        { error: "Chart of Accounts is missing required Finished Goods / Raw Material ledgers for this entity." },
+        { status: 400 }
+      );
+    }
     const jobAcc = entityAccounts.find((a) => a.gl_code === "530200") ?? rmAcc;
+    if (d.bomId) {
+      const [bomRow] = await db
+        .select({ id: manufacturingBoms.id })
+        .from(manufacturingBoms)
+        .where(
+          and(
+            eq(manufacturingBoms.id, d.bomId),
+            eq(manufacturingBoms.tenant_id, d.tenantId),
+            eq(manufacturingBoms.entity_id, d.entityId)
+          )
+        )
+        .limit(1);
+      if (!bomRow) {
+        return NextResponse.json({ error: "Selected BOM not found for this company/entity." }, { status: 404 });
+      }
+    }
     const rawRounded = Number(d.rawMaterialCost.toFixed(2));
     const convRounded = Number(d.conversionCost.toFixed(2));
     const totalProducedValue = Number((rawRounded + convRounded).toFixed(2));
@@ -227,6 +249,7 @@ export async function POST(request: Request) {
           entity_id: d.entityId,
           voucher_id: insertedVoucher.id,
           account_id: fgAcc.id,
+          line_no: 1,
           debit: totalProducedValue.toFixed(2),
           credit: "0.00",
           description: `FG WIP Produced (${d.outputQty} qty)`,
@@ -236,6 +259,7 @@ export async function POST(request: Request) {
           entity_id: d.entityId,
           voucher_id: insertedVoucher.id,
           account_id: rmAcc.id,
+          line_no: 2,
           debit: "0.00",
           credit: rawRounded.toFixed(2),
           description: "Raw Material Consumption (BOM)",
@@ -247,6 +271,7 @@ export async function POST(request: Request) {
           entity_id: d.entityId,
           voucher_id: insertedVoucher.id,
           account_id: jobAcc.id,
+          line_no: 3,
           debit: "0.00",
           credit: convRounded.toFixed(2),
           description: d.orderMode === "JOB_WORK" ? "Job Work Charges" : "Process Conversion Cost",
@@ -284,7 +309,7 @@ export async function POST(request: Request) {
       confirmed: {
         invoiceNo: orderNo,
         partyName: d.jobWorkerName || d.processStage || "Manufacturing",
-        invoiceDate: new Date().toISOString().slice(0, 10),
+        invoiceDate: d.postingDate,
         grandTotal: d.rawMaterialCost + d.conversionCost,
         voucherType: "MANUFACTURING",
       },
