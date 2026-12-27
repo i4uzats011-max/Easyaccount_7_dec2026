@@ -442,7 +442,7 @@ export function PanPartyConsolidationPanel({
         <table className="w-full text-[11px]">
           <thead>
             <tr className="bg-slate-50 border-b border-slate-200 text-slate-600 font-semibold text-left">
-              <th className="py-2 px-2 sticky left-0 z-10 bg-slate-50 max-w-[200px]">PAN &amp; Party</th>
+              <th className="py-2 px-2 sticky left-0 z-10 bg-slate-50 max-w-[185px]">PAN &amp; Party</th>
               <th className="py-2 px-2">Subsidiary Exposure</th>
               <th className="py-2 px-2 text-right whitespace-nowrap">Sales / Rcpt</th>
               <th className="py-2 px-2 text-right whitespace-nowrap">Purch / Pay</th>
@@ -454,7 +454,7 @@ export function PanPartyConsolidationPanel({
           <tbody className="divide-y divide-slate-100">
             {(summary?.rows ?? []).map((row) => (
               <tr key={row.groupKey} className="hover:bg-slate-50/80 align-top">
-                <td className="py-2.5 px-2 space-y-1 sticky left-0 z-10 bg-white min-w-[155px] max-w-[200px] border-r border-slate-100 break-words">
+                <td className="py-2.5 px-2 space-y-1 sticky left-0 z-10 bg-white min-w-[145px] max-w-[185px] border-r border-slate-100 break-words">
                   <div className="font-bold text-slate-900">{row.canonicalName}</div>
                   <div className="flex flex-wrap gap-1">
                     {row.pan ? (
@@ -530,7 +530,7 @@ export function PanPartyConsolidationPanel({
                     {row.combinedNetBalance >= 0 ? "Dr (Collect)" : "Cr (Pay)"} • {row.totalVouchers} vch
                   </div>
                 </td>
-                <td className="py-2.5 px-2 space-y-1 max-w-[140px]">
+                <td className="py-2.5 px-2 space-y-1 max-w-[130px]">
                   {decisionBadge(row)}
                   <div className="text-[10px] text-slate-500 leading-snug break-words">{row.decisionReason}</div>
                 </td>

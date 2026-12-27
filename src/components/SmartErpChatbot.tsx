@@ -615,16 +615,16 @@ export function SmartErpChatbot({
 
               {/* KPI Summary Cards */}
               {msg.cards && msg.cards.length > 0 && (
-                <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+                <div className={mode === "floating" ? "grid grid-cols-2 gap-2" : "grid grid-cols-2 sm:grid-cols-4 gap-2"}>
                   {msg.cards.map((c, idx) => (
                     <div
                       key={idx}
-                      className={`rounded-xl border px-2.5 py-2 ${TONE_CLS[c.tone || "slate"]}`}
+                      className={`rounded-xl border px-2.5 py-2 min-w-0 ${TONE_CLS[c.tone || "slate"]}`}
                     >
-                      <div className="text-[10px] font-semibold opacity-75">{c.label}</div>
-                      <div className="text-xs sm:text-sm font-bold truncate">{c.value}</div>
+                      <div className="text-[10px] font-semibold opacity-75 leading-snug">{c.label}</div>
+                      <div title={c.value} className="text-xs font-bold tabular-nums break-words leading-tight mt-0.5">{c.value}</div>
                       {c.sublabel && (
-                        <div className="text-[10px] opacity-75 truncate">{c.sublabel}</div>
+                        <div title={c.sublabel} className="text-[10px] opacity-75 break-words leading-snug mt-0.5">{c.sublabel}</div>
                       )}
                     </div>
                   ))}

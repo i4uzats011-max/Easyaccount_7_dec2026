@@ -156,10 +156,12 @@ const HINDI_STOPWORDS = new Set([
 
 function detectHindiIntent(text: string): boolean {
   if (/[\u0900-\u097F]/.test(text)) return true;
+  const lower = text.toLowerCase();
+  if (/\b(batao|dikhao|bataiye|dijiye|samjhao|batana|kitna|kitni|kitne|kaun|kaisa|kaisi)\b/.test(lower)) {
+    return true;
+  }
   const hinglishHits =
-    text
-      .toLowerCase()
-      .match(/\b(kya|kaun|kitna|kitni|kitne|batao|dikhao|chahiye|dekh|sakta|sabhi|saari|sara|aur|mein|hai|hain|karna|karni|karo|bhai|paisa|udhar|lezer)\b/g)
+    lower.match(/\b(kya|chahiye|dekh|sakta|sabhi|saari|sara|aur|mein|hai|hain|karna|karni|karo|bhai|paisa|udhar|lezer)\b/g)
       ?.length ?? 0;
   return hinglishHits >= 2;
 }
