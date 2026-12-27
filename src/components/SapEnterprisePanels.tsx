@@ -520,7 +520,7 @@ export function InventoryPanel({
     setName(it.name);
     setStockGroupName(it.stock_group_name || "");
     setHsnCode(it.hsn_code || "");
-    setGstRate(String(Number(it.gst_rate || 18)));
+    setGstRate(String(it.gst_rate !== null && it.gst_rate !== undefined && String(it.gst_rate).trim() !== "" ? Number(it.gst_rate) : 0));
     setDescription(it.description || "");
     setImageUrl(it.image_url || "");
     setUnit(String(it.unit || "").replace(/[\u0000-\u001F\u007F]+/g, "").replace(/\bnot applicable\b/gi, "").trim() || "PCS");

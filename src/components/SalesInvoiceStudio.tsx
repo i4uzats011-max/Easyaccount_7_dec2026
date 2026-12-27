@@ -3270,9 +3270,9 @@ export function SalesInvoiceStudio({
     setNewItemDesc(it.description || "");
     setNewItemHsn(it.hsn_code || "");
     setOrigItemHsn(it.hsn_code || "");
-    setOrigItemGstRate(String(Number(it.gst_rate || 18)));
+    setOrigItemGstRate(it.gst_rate !== null && it.gst_rate !== undefined && String(it.gst_rate).trim() !== "" ? String(Number(it.gst_rate)) : "0");
     setNewItemHsnDesc(it.description || "");
-    setNewItemGstRate(String(Number(it.gst_rate || 18)));
+    setNewItemGstRate(it.gst_rate !== null && it.gst_rate !== undefined && String(it.gst_rate).trim() !== "" ? String(Number(it.gst_rate)) : "0");
     setNewItemUnit(it.unit || "pcs");
     setNewItemCustomUnit("");
     const existingAlts = getItemAltSpecs(it.name, it.unit || "pcs")
@@ -3338,7 +3338,7 @@ export function SalesInvoiceStudio({
     const effectiveGstEntry = resolveEffectiveEntry<GstHistoryEntry>(
       parseHistoryArray<GstHistoryEntry>(it.gst_rate_history),
       asOfDate,
-      { effectiveFrom: it.effective_from || asOfDate, gstRate: Number(it.gst_rate || 18) }
+      { effectiveFrom: it.effective_from || asOfDate, gstRate: Number(it.gst_rate ?? 0) }
     );
     const effectiveHsnEntry = resolveEffectiveEntry<HsnHistoryEntry>(
       parseHistoryArray<HsnHistoryEntry>(it.hsn_history),
@@ -3358,7 +3358,7 @@ export function SalesInvoiceStudio({
           ? String(resolvedFromMaster)
           : existingPositiveRate;
     const resolvedHsn = extractCleanHsCode(effectiveHsnEntry.hsnCode || it.hsn_code || "");
-    const resolvedGst = String(effectiveGstEntry.gstRate ?? Number(it.gst_rate || 18));
+    const resolvedGst = String(effectiveGstEntry.gstRate ?? Number(it.gst_rate ?? 0));
     const resolvedSupplyType = inferSupplyTypeFromHsnAndCompany(resolvedHsn, features);
     const duty =
       itemCustomDutyMap[it.name]?.rate ??
@@ -5304,7 +5304,7 @@ export function SalesInvoiceStudio({
           d.voucherType === "PURCHASE" &&
           lineGstTaxableInr > 0 &&
           (Math.abs(lineGstTaxableInr - lineBasicInr) > 0.01 || Boolean(d.boeOrShippingBillNo));
-        const rowGstRate = d.entryMode === "EXPORT_WOPAY" ? 0 : l.gstRate || 18;
+        const rowGstRate = d.entryMode === "EXPORT_WOPAY" ? 0 : typeof l.gstRate === "number" && Number.isFinite(l.gstRate) ? l.gstRate : 0;
         const autoRowTaxLedgerId =
           d.voucherType === "PURCHASE"
             ? pickBestTaxLedgerId({

@@ -319,7 +319,7 @@ export async function POST(request: Request) {
                           line_no: 3,
                           debit: isSalesImport ? "0" : item.gst.toFixed(2),
                           credit: isSalesImport ? item.gst.toFixed(2) : "0",
-                          gst_rate: balancedTxval > 0 ? ((item.gst / balancedTxval) * 100).toFixed(2) : "18",
+                          gst_rate: balancedTxval > 0 ? ((item.gst / balancedTxval) * 100).toFixed(2) : "0",
                           description: `${body.importType} GST`,
                         },
                       ]

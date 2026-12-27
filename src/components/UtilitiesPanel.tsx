@@ -369,7 +369,7 @@ export function UtilitiesPanel({
           baseUnit: cleanUnit(it.unit || "", "PCS"),
           additionalUnit: extraAlt,
           hsnCode: (it.hsn_code || "").replace(/\D/g, ""),
-          gstRate: Number(it.gst_rate || 18),
+          gstRate: it.gst_rate !== null && it.gst_rate !== undefined && String(it.gst_rate).trim() !== "" ? Number(it.gst_rate) : 0,
         };
       });
     }
@@ -597,7 +597,7 @@ export function UtilitiesPanel({
         caidcAmountInr: Number(Number(l.caidcAmountInr || 0).toFixed(2)),
         otherCustomDutyInr: Number(Number(l.otherCustomDutyInr || 0).toFixed(2)),
         taxableAmount: Number(Number(taxable).toFixed(2)),
-        igstRate: Number(l.gstRate || 18),
+        igstRate: typeof l.gstRate === "number" && Number.isFinite(l.gstRate) ? l.gstRate : 0,
         godownName: (l.godownName || godownName || "Main Location").trim(),
         matchedMasterId: tm?.matchedCandidate?.id || m?.matchedMasterItemId || null,
         confidence: tm?.matchedCandidate ? tm.confidence : m?.confidence || 0,
@@ -1858,7 +1858,7 @@ export function UtilitiesPanel({
         baseUnit: uom,
         additionalUnit: effAlt === uom ? "" : effAlt,
         hsnCode: (r.hsnCode || "").replace(/\D/g, "").slice(0, 8),
-        gstRate: Number(r.igstRate || 18),
+        gstRate: typeof r.igstRate === "number" && Number.isFinite(r.igstRate) ? r.igstRate : 0,
       };
     });
 

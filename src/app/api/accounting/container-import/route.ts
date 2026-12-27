@@ -71,7 +71,7 @@ function buildQuickTallyImportXml(params: {
     if (createdNames.has(key)) continue;
     createdNames.add(key);
     out.push(
-      `   <TALLYMESSAGE xmlns:UDF="TallyUDF"><STOCKITEM NAME="${xmlEsc(l.tallyItemName)}" ACTION="Create"><NAME>${xmlEsc(l.tallyItemName)}</NAME><PARENT>Primary</PARENT><BASEUNITS>${xmlEsc(l.unit || "PCS")}</BASEUNITS>${l.hsnCode ? `<HSNDETAILS.LIST><APPLICABLEFROM>20200401</APPLICABLEFROM><HSNCODE>${xmlEsc(l.hsnCode)}</HSNCODE></HSNDETAILS.LIST>` : ""}<GSTDETAILS.LIST><APPLICABLEFROM>20200401</APPLICABLEFROM><STATEWISEDETAILS.LIST><STATENAME>&#4; Any</STATENAME><RATEDETAILS.LIST><GSTRATEDUTYHEAD>IGST</GSTRATEDUTYHEAD><GSTRATE>${Number(l.gstRate || 18).toFixed(2)}</GSTRATE></RATEDETAILS.LIST></STATEWISEDETAILS.LIST></GSTDETAILS.LIST></STOCKITEM></TALLYMESSAGE>`
+      `   <TALLYMESSAGE xmlns:UDF="TallyUDF"><STOCKITEM NAME="${xmlEsc(l.tallyItemName)}" ACTION="Create"><NAME>${xmlEsc(l.tallyItemName)}</NAME><PARENT>Primary</PARENT><BASEUNITS>${xmlEsc(l.unit || "PCS")}</BASEUNITS>${l.hsnCode ? `<HSNDETAILS.LIST><APPLICABLEFROM>20200401</APPLICABLEFROM><HSNCODE>${xmlEsc(l.hsnCode)}</HSNCODE></HSNDETAILS.LIST>` : ""}<GSTDETAILS.LIST><APPLICABLEFROM>20200401</APPLICABLEFROM><STATEWISEDETAILS.LIST><STATENAME>&#4; Any</STATENAME><RATEDETAILS.LIST><GSTRATEDUTYHEAD>IGST</GSTRATEDUTYHEAD><GSTRATE>${(typeof l.gstRate === "number" && Number.isFinite(l.gstRate) ? l.gstRate : 0).toFixed(2)}</GSTRATE></RATEDETAILS.LIST></STATEWISEDETAILS.LIST></GSTDETAILS.LIST></STOCKITEM></TALLYMESSAGE>`
     );
   }
   const safeParty = params.partyName || "Import Supplier";
@@ -612,7 +612,7 @@ export async function POST(request: Request) {
         hsnCode: l.hsnCode,
         unit: l.unit,
         qty: l.qty,
-        gstRate: l.gstRate || 18,
+        gstRate: typeof l.gstRate === "number" && Number.isFinite(l.gstRate) ? l.gstRate : 0,
         taxableAmount: l.basicAmountInr || l.assessableValueInr || 0,
         // Sec 3(7) Customs Tariff Act / TallyPrime Import XML: Taxable Value = AV + BCD + SWS (+ CAIDC/other duty)
         assessableValue: Number(
