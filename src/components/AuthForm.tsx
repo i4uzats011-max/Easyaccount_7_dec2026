@@ -243,7 +243,7 @@ export function AuthForm({ mode }: { mode: string }) {
             </Link>
           </div>
           <h1 className="mt-3 text-2xl font-semibold text-white">
-            {isSignUp ? "Create Enterprise Account" : "Sign in to FinLedger SAP"}
+            {isSignUp ? "Create Enterprise Account" : "Sign in to EasyAccount ERP"}
           </h1>
           <p className="mt-1 text-sm text-slate-400">
             {isSignUp

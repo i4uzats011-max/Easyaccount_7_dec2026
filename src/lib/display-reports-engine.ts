@@ -1846,8 +1846,11 @@ interface TrialBalanceTreeNode {
 
     const exportSales = postedSalesVchs.filter((v) => isExportSale(v));
     const b2bSales = postedSalesVchs.filter((v) => !isExportSale(v) && (v.party_gstin || "").trim().length === 15 && v.voucher_type === "SALES");
-    const b2clSales = postedSalesVchs.filter((v) => !isExportSale(v) && (v.party_gstin || "").trim().length !== 15 && Number(v.total_amount || 0) >= b2clLimitForDate(v.posting_date) && v.voucher_type === "SALES");
-    const b2csSales = postedSalesVchs.filter((v) => !isExportSale(v) && (v.party_gstin || "").trim().length !== 15 && Number(v.total_amount || 0) < b2clLimitForDate(v.posting_date) && v.voucher_type === "SALES");
+    // GSTR-1 Table 5 (B2CL) covers strictly INTER-STATE unregistered supplies > ₹1L (w.e.f. 01-Nov-2024) / > ₹2.5L (prior).
+    const isB2cl = (v: Voucher) =>
+      Number(v.igst_amount || 0) > 0 && Number(v.total_amount || 0) > b2clLimitForDate(v.posting_date);
+    const b2clSales = postedSalesVchs.filter((v) => !isExportSale(v) && (v.party_gstin || "").trim().length !== 15 && v.voucher_type === "SALES" && isB2cl(v));
+    const b2csSales = postedSalesVchs.filter((v) => !isExportSale(v) && (v.party_gstin || "").trim().length !== 15 && v.voucher_type === "SALES" && !isB2cl(v));
     const cdnrSales = postedSalesVchs.filter((v) => ["CREDIT_NOTE", "DEBIT_NOTE"].includes(v.voucher_type) && (v.party_gstin || "").trim().length === 15);
     const cdnurSales = postedSalesVchs.filter((v) => ["CREDIT_NOTE", "DEBIT_NOTE"].includes(v.voucher_type) && (v.party_gstin || "").trim().length !== 15);
     const nilSales = postedSalesVchs.filter((v) => Number(v.gst_amount || 0) === 0);
@@ -1944,8 +1947,11 @@ interface TrialBalanceTreeNode {
       );
       return { month: m.label, short: m.short, ...sumTaxSigned(mv) };
     });
+    const isGstInward = (v: Voucher) =>
+      v.status === "POSTED" &&
+      (v.voucher_type === "PURCHASE" || (v.voucher_type === "EXPENSE" && Number(v.gst_amount || 0) > 0));
     const monthlyInward = INDIAN_FY_MONTHS.map((m) => {
-      const mv = ds.vouchers.filter((v) => v.voucher_type === "PURCHASE" && v.status === "POSTED" && monthNumFromIso(v.posting_date) === m.idx);
+      const mv = ds.vouchers.filter((v) => isGstInward(v) && monthNumFromIso(v.posting_date) === m.idx);
       return { month: m.label, short: m.short, ...sumTax(mv) };
     });
 
@@ -2074,11 +2080,11 @@ interface TrialBalanceTreeNode {
         totalLiability: sumTaxSigned(
           ds.vouchers.filter((v) => ["SALES", "CREDIT_NOTE", "DEBIT_NOTE"].includes(v.voucher_type) && v.status === "POSTED")
         ),
-        totalItc: sumTax(ds.vouchers.filter((v) => v.voucher_type === "PURCHASE" && v.status === "POSTED")),
+        totalItc: sumTax(ds.vouchers.filter((v) => isGstInward(v) && v.is_eligible_for_itc !== false)),
         monthlyOutward,
         monthlyInward,
         hsnOutward: buildHsnTable(ds.vouchers.filter((v) => v.voucher_type === "SALES")),
-        hsnInward: buildHsnTable(ds.vouchers.filter((v) => v.voucher_type === "PURCHASE")),
+        hsnInward: buildHsnTable(ds.vouchers.filter((v) => isGstInward(v))),
       },
       ewayBill: {
         missingInfo: ewbMissing.map((v) => enrichVoucherRow(v, ds)),

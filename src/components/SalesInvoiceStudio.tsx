@@ -405,7 +405,7 @@ function parseSmartTallyDate(
     return buildValid(baseYear, Number(dmOnly[2]) - 1, Number(dmOnly[1]));
   }
 
-  // "9jul26", "12 OCT 26", "12 Oct 2026", "12-Nov-26", "12 December"
+  // "9 Jul 26", "12 OCT 26", "12 Oct 2026", "12-Nov-26", "12 December"
   const monthTextMatch = clean.match(/^(\d{1,2})[\s-]*([a-zA-Z]+)(?:[\s-]*(\d{2,4}))?$/);
   if (monthTextMatch) {
     const day = Number(monthTextMatch[1]);
@@ -14127,7 +14127,7 @@ export function SalesInvoiceStudio({
             <div className="bg-indigo-50/70 border-b border-indigo-100 p-4 space-y-2.5">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <label className="font-bold text-slate-800 text-[11px]">
-                  Step 1: Party Tax / GST Registration Status (बिना GST वाले ग्राहक भी बना सकते हैं)
+                  Step 1: Party Tax / GST Registration Status (Supports GST &amp; Non-GST)
                 </label>
                 <div className="flex flex-wrap gap-1.5">
                   {(
@@ -14493,7 +14493,7 @@ export function SalesInvoiceStudio({
         </div>
       )}
 
-      {/* ===================== STOCK ITEM CREATION MODAL (TALLY INSPIRED + ML HSN + MYBILLBOOK CLEAN) ===================== */}
+      {/* ===================== STOCK ITEM CREATION MODAL (CLEAN LAYOUT + ML HSN) ===================== */}
       {showNewStockItemModal && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 p-4 overflow-y-auto">
           <form
@@ -17097,7 +17097,7 @@ export function SalesInvoiceStudio({
                     <strong>PDF Container Bundle (BOE PDF + Commercial Invoice PDF + Packing List PDF):</strong> Auto-reads BOE Port/BE No/Date, 8-digit CTH HSN, CBIC Rate, BCD/SWS/CAIDC/IGST/Challan via ICEGATE layout + Poppler+Tesseract OCR, Invoice USD rates &amp; Packing List Net Wt / Total PCS.
                   </li>
                   <li>
-                    <strong>Semantic Master Item Mapping (Zero-Mistake Guarantee):</strong> Strips codes/suffixes (<code>AUTO PARTS-1234</code> → <code>AUTO PARTS</code>), normalizes spelling/trade synonyms + HSN match + local Ollama AI disambiguation, with human verification &amp; <em>Remember Alias</em>!
+                    <strong>Semantic Master Item Mapping (Assisted Review):</strong> Strips codes/suffixes (<code>AUTO PARTS-1234</code> → <code>AUTO PARTS</code>), normalizes spelling/trade synonyms + HSN match + local Ollama AI disambiguation, with human verification &amp; <em>Remember Alias</em>!
                   </li>
                   <li>
                     <strong>Excel / E-Way JSON / CSV Support:</strong> Works seamlessly with <code>.xlsx</code>, <code>.xlsm</code>, <code>EWAY_BILL.json</code> &amp; Export CSV registers, and auto-attaches all source PDFs to the voucher.

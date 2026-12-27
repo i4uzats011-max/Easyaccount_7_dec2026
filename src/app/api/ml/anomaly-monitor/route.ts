@@ -119,7 +119,14 @@ export async function POST(request: Request) {
       .where(and(eq(vouchers.id, voucherId), eq(vouchers.tenant_id, tenantId)))
       .limit(1);
     if (!vch) return NextResponse.json({ error: "Voucher not found" }, { status: 404 });
-    const [ent] = await db.select().from(entities).where(eq(entities.id, vch.entity_id)).limit(1);
+    if (access.permissions.entityId && access.permissions.entityId !== vch.entity_id) {
+      return NextResponse.json({ error: "Forbidden for this branch/entity." }, { status: 403 });
+    }
+    const [ent] = await db
+      .select()
+      .from(entities)
+      .where(and(eq(entities.id, vch.entity_id), eq(entities.tenant_id, tenantId)))
+      .limit(1);
 
     const bytes = Buffer.from(await file.arrayBuffer());
     const extracted = await extractPdfTextAndOcr(bytes, file.name).catch(() => ({ text: "", usedOcr: false }));

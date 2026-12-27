@@ -142,10 +142,13 @@ export async function POST(request: Request) {
       const access = await ensureTenantAccess(tenantId, user.id, user.email);
       if (access) {
         canPersistArchive = true;
-        tenantEntities = await db
+        const allEntities = await db
           .select({ id: entities.id, name: entities.name, gstin: entities.gstin })
           .from(entities)
           .where(eq(entities.tenant_id, tenantId));
+        tenantEntities = access.permissions.entityId
+          ? allEntities.filter((e) => e.id === access.permissions.entityId)
+          : allEntities;
       }
     } catch {
       canPersistArchive = false;

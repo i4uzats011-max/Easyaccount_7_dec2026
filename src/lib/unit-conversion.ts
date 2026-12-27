@@ -193,7 +193,7 @@ export function canonicalizeUnderscoreItemName(raw: string): string {
 /**
  * Rule #1 (Clean Display Name vs Verbatim Tally Name):
  * Strips ALL special characters (_, @, -, #, /, ., &, *, (, ), etc.) from item names
- * so FinLedger UI and AI matching use crisp alphanumeric names, while `tally_original_name`
+ * so EasyAccount UI and AI matching use crisp alphanumeric names, while `tally_original_name`
  * retains the untouched original string verbatim for smooth Tally XML re-import.
  */
 export function stripSpecialCharsClean(raw: string): string {

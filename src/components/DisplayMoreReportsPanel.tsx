@@ -346,7 +346,7 @@ export function DisplayMoreReportsPanel({
     const url = URL.createObjectURL(blob);
     const a = document.createElement("a");
     a.href = url;
-    a.download = `FinLedger_${activeEntry.id}_${fromDate}_to_${toDate}.csv`;
+    a.download = `EasyAccount_${activeEntry.id}_${fromDate}_to_${toDate}.csv`;
     a.click();
     URL.revokeObjectURL(url);
     setStatusMsg(`Exported Excel CSV for "${activeEntry.label}" (${fromDate} to ${toDate}).`);
@@ -357,7 +357,7 @@ export function DisplayMoreReportsPanel({
     const url = URL.createObjectURL(blob);
     const a = document.createElement("a");
     a.href = url;
-    a.download = `FinLedger_${activeEntry.id}_${fromDate}_to_${toDate}.json`;
+    a.download = `EasyAccount_${activeEntry.id}_${fromDate}_to_${toDate}.json`;
     a.click();
     URL.revokeObjectURL(url);
     setStatusMsg(`Exported "${activeEntry.label}" JSON.`);
@@ -388,7 +388,7 @@ export function DisplayMoreReportsPanel({
 
   return (
     <div className="bg-white border border-slate-200 rounded-2xl shadow-sm overflow-hidden flex flex-col w-full max-w-full min-w-0">
-      {/* Top Native FinLedger Command Ribbon */}
+      {/* Top Native EasyAccount Command Ribbon */}
       <div className="px-4 py-3 bg-[#1c1f2e] text-white flex flex-wrap items-center justify-between gap-2 text-xs">
         <div className="flex items-center gap-2.5">
           <FileBarChart2 className="h-5 w-5 text-indigo-300" />

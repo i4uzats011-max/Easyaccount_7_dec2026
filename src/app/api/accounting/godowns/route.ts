@@ -41,11 +41,24 @@ export async function GET(request: Request) {
   if (!access) return NextResponse.json({ error: "Forbidden" }, { status: 403 });
 
   await ensureErpSchemaReady();
+  const branchEntityId = access.permissions.entityId;
   const [gdList, sgList, scList, agList] = await Promise.all([
-    db.select().from(godowns).where(eq(godowns.tenant_id, tenantId)),
-    db.select().from(stockGroups).where(eq(stockGroups.tenant_id, tenantId)),
-    db.select().from(stockCategories).where(eq(stockCategories.tenant_id, tenantId)),
-    db.select().from(accountGroups).where(eq(accountGroups.tenant_id, tenantId)),
+    db
+      .select()
+      .from(godowns)
+      .where(branchEntityId ? and(eq(godowns.tenant_id, tenantId), eq(godowns.entity_id, branchEntityId)) : eq(godowns.tenant_id, tenantId)),
+    db
+      .select()
+      .from(stockGroups)
+      .where(branchEntityId ? and(eq(stockGroups.tenant_id, tenantId), eq(stockGroups.entity_id, branchEntityId)) : eq(stockGroups.tenant_id, tenantId)),
+    db
+      .select()
+      .from(stockCategories)
+      .where(branchEntityId ? and(eq(stockCategories.tenant_id, tenantId), eq(stockCategories.entity_id, branchEntityId)) : eq(stockCategories.tenant_id, tenantId)),
+    db
+      .select()
+      .from(accountGroups)
+      .where(branchEntityId ? and(eq(accountGroups.tenant_id, tenantId), eq(accountGroups.entity_id, branchEntityId)) : eq(accountGroups.tenant_id, tenantId)),
   ]);
 
   return NextResponse.json({
@@ -68,6 +81,9 @@ export async function POST(request: Request) {
   const access = await ensureTenantAccess(d.tenantId, user.id, user.email);
   if (!access || !access.permissions.canCreate) {
     return NextResponse.json({ error: "Forbidden" }, { status: 403 });
+  }
+  if (access.permissions.entityId && access.permissions.entityId !== d.entityId) {
+    return NextResponse.json({ error: "Forbidden for this branch/entity." }, { status: 403 });
   }
 
   await ensureErpSchemaReady();

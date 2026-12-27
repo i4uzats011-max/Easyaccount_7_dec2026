@@ -66,6 +66,11 @@ export async function GET(request: Request) {
   const monthStart = `${validMonth}-01`;
   const monthEnd = `${validMonth}-${String(lastDay).padStart(2, "0")}`;
 
+  const branchEntityId = access.permissions.entityId;
+  if (branchEntityId && entityId && entityId !== "ALL" && entityId !== branchEntityId) {
+    return NextResponse.json({ error: "Forbidden for this branch/entity." }, { status: 403 });
+  }
+  const scopedEntityId = branchEntityId || (entityId && entityId !== "ALL" ? entityId : "");
   const vConds = [
     eq(vouchers.tenant_id, tenantId),
     eq(vouchers.status, "POSTED"),
@@ -73,12 +78,15 @@ export async function GET(request: Request) {
     lte(vouchers.posting_date, monthEnd),
     inArray(vouchers.voucher_type, ["PURCHASE", "EXPENSE", "JOURNAL", "PAYROLL"]),
   ];
-  if (entityId && entityId !== "ALL") vConds.push(eq(vouchers.entity_id, entityId));
+  if (scopedEntityId) vConds.push(eq(vouchers.entity_id, scopedEntityId));
 
   const [monthVouchers, pRows, existingChallans] = await Promise.all([
     db.select().from(vouchers).where(and(...vConds)),
     db.select().from(partyProfiles).where(eq(partyProfiles.tenant_id, tenantId)),
-    db.select().from(tdsChallans).where(eq(tdsChallans.tenant_id, tenantId)),
+    db
+      .select()
+      .from(tdsChallans)
+      .where(scopedEntityId ? and(eq(tdsChallans.tenant_id, tenantId), eq(tdsChallans.entity_id, scopedEntityId)) : eq(tdsChallans.tenant_id, tenantId)),
   ]);
 
   const partyByName = new Map(pRows.map((p) => [p.name.trim().toLowerCase(), p]));
@@ -174,6 +182,12 @@ export async function POST(request: Request) {
   const access = await ensureTenantAccess(d.tenantId, user.id, user.email);
   if (!access || !access.permissions.canPost) {
     return NextResponse.json({ error: "Write permission required" }, { status: 403 });
+  }
+  if (access.permissions.entityId && access.permissions.entityId !== d.entityId) {
+    return NextResponse.json({ error: "Forbidden for this branch/entity." }, { status: 403 });
+  }
+  if (d.items.some((it) => it.tdsAmount > it.baseAmount)) {
+    return NextResponse.json({ error: "TDS amount cannot exceed base amount." }, { status: 400 });
   }
 
   const [entRow] = await db

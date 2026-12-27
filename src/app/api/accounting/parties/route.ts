@@ -1,5 +1,5 @@
 import { NextResponse, connection } from "next/server";
-import { and, eq } from "drizzle-orm";
+import { and, eq, isNull, or } from "drizzle-orm";
 import { z } from "zod";
 import { chartOfAccounts, db, entities, journalLines, partyProfiles, vouchers } from "@/db";
 import { ensureFeatureLedgers, ensureTenantAccess } from "@/lib/accounting";
@@ -76,10 +76,15 @@ export async function GET(request: Request) {
   const access = await ensureTenantAccess(tenantId, user.id, user.email);
   if (!access) return NextResponse.json({ error: "Forbidden" }, { status: 403 });
 
+  const branchEntityId = access.permissions.entityId;
   const rows = await db
     .select()
     .from(partyProfiles)
-    .where(eq(partyProfiles.tenant_id, tenantId));
+    .where(
+      branchEntityId
+        ? and(eq(partyProfiles.tenant_id, tenantId), or(eq(partyProfiles.entity_id, branchEntityId), isNull(partyProfiles.entity_id)))
+        : eq(partyProfiles.tenant_id, tenantId)
+    );
   return NextResponse.json({ parties: rows });
 }
 
@@ -98,6 +103,9 @@ export async function POST(request: Request) {
     const access = await ensureTenantAccess(d.tenantId, user.id, user.email);
     if (!access || !access.permissions.canPost) {
       return NextResponse.json({ error: "Forbidden" }, { status: 403 });
+    }
+    if (access.permissions.entityId && access.permissions.entityId !== d.entityId) {
+      return NextResponse.json({ error: "Forbidden for this branch/entity." }, { status: 403 });
     }
 
     const [entityRow] = await db
@@ -264,6 +272,9 @@ export async function POST(request: Request) {
   const access = await ensureTenantAccess(d.tenantId, user.id, user.email);
   if (!access || !access.permissions.canCreate) {
     return NextResponse.json({ error: "RBAC: party create permission denied" }, { status: 403 });
+  }
+  if (access.permissions.entityId && (!d.entityId || access.permissions.entityId !== d.entityId)) {
+    return NextResponse.json({ error: "Branch-restricted user must create parties inside their assigned entity." }, { status: 403 });
   }
 
   const resolvedPartyCode = (d.partyCode.trim() || d.name.trim());

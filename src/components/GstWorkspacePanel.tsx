@@ -1293,7 +1293,7 @@ export function GstWorkspacePanel({
             </div>
             <div className="rounded-lg border border-slate-200 bg-slate-50 p-2.5 space-y-1.5">
               <div className="text-[10px] font-bold uppercase text-slate-600">
-                Period-Wise One-Click Import ({retPeriod})
+                Period-Wise Import ({retPeriod})
               </div>
               <div className="flex flex-wrap gap-1.5">
                 {(

@@ -44,6 +44,9 @@ export async function POST(request: Request) {
         }
       | undefined;
     if (!voucher) return { kind: "not_found" as const };
+    if (access.permissions.entityId && access.permissions.entityId !== voucher.entity_id) {
+      return { kind: "forbidden" as const };
+    }
     if (voucher.status !== "POSTED") {
       return {
         kind: "bad_status" as const,
@@ -91,6 +94,9 @@ export async function POST(request: Request) {
 
   if (txResult.kind === "not_found") {
     return NextResponse.json({ error: "Voucher not found" }, { status: 404 });
+  }
+  if (txResult.kind === "forbidden") {
+    return NextResponse.json({ error: "Forbidden for this branch/entity." }, { status: 403 });
   }
   if (txResult.kind === "bad_status" || txResult.kind === "overpay") {
     return NextResponse.json({ error: txResult.error }, { status: 400 });

@@ -67,16 +67,17 @@ export async function GET(request: Request) {
   const access = await ensureTenantAccess(tenantId, user.id, user.email);
   if (!access) return NextResponse.json({ error: "Forbidden" }, { status: 403 });
 
+  const branchEntityId = access.permissions.entityId;
   const [boms, orders] = await Promise.all([
     db
       .select()
       .from(manufacturingBoms)
-      .where(eq(manufacturingBoms.tenant_id, tenantId))
+      .where(branchEntityId ? and(eq(manufacturingBoms.tenant_id, tenantId), eq(manufacturingBoms.entity_id, branchEntityId)) : eq(manufacturingBoms.tenant_id, tenantId))
       .orderBy(desc(manufacturingBoms.created_at)),
     db
       .select()
       .from(manufacturingOrders)
-      .where(eq(manufacturingOrders.tenant_id, tenantId))
+      .where(branchEntityId ? and(eq(manufacturingOrders.tenant_id, tenantId), eq(manufacturingOrders.entity_id, branchEntityId)) : eq(manufacturingOrders.tenant_id, tenantId))
       .orderBy(desc(manufacturingOrders.created_at))
       .limit(100),
   ]);
@@ -98,6 +99,9 @@ export async function POST(request: Request) {
     const access = await ensureTenantAccess(d.tenantId, user.id, user.email);
     if (!access || !access.permissions.canCreate) {
       return NextResponse.json({ error: "Forbidden" }, { status: 403 });
+    }
+    if (access.permissions.entityId && access.permissions.entityId !== d.entityId) {
+      return NextResponse.json({ error: "Forbidden for this branch/entity." }, { status: 403 });
     }
 
     const [entity] = await db
@@ -152,6 +156,9 @@ export async function POST(request: Request) {
     const access = await ensureTenantAccess(d.tenantId, user.id, user.email);
     if (!access || !access.permissions.canPost) {
       return NextResponse.json({ error: "Forbidden" }, { status: 403 });
+    }
+    if (access.permissions.entityId && access.permissions.entityId !== d.entityId) {
+      return NextResponse.json({ error: "Forbidden for this branch/entity." }, { status: 403 });
     }
 
     const [entity] = await db

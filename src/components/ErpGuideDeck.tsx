@@ -227,15 +227,15 @@ const MODULE_DECKS: ModuleDeck[] = [
         bullets: [
           "Tag any party ledger with a common Group of Company name (e.g. Alpha Group).",
           "View combined Receivables & Payables across all linked subsidiaries in one report.",
-          "Plan inter-company settlement entries clearly: kis company se lena hai, kisme dena hai.",
+          "Plan inter-company settlement entries clearly across receivable and payable entities.",
         ],
-        demoTitle: "Cross-Entity Lena / Dena Summary (Dummy Data)",
+        demoTitle: "Cross-Entity Receivables & Payables Summary (Demo Data)",
         demoRows: [
-          { label: "Acme Demo Traders", input: "Alpha Demo Sales (Dr)", rule: "Group: Alpha Group", output: "Lena: ₹5,00,000 Dr" },
-          { label: "Beta Demo LLP", input: "Alpha Demo Supply (Cr)", rule: "Group: Alpha Group", output: "Dena: ₹3,00,000 Cr" },
+          { label: "Acme Demo Traders", input: "Alpha Demo Sales (Dr)", rule: "Group: Alpha Group", output: "Receivable: ₹5,00,000 Dr" },
+          { label: "Beta Demo LLP", input: "Alpha Demo Supply (Cr)", rule: "Group: Alpha Group", output: "Payable: ₹3,00,000 Cr" },
           { label: "Combined Group Net", input: "Dr ₹5L − Cr ₹3L", rule: "Net Group Position", output: "Net ₹2,00,000 Dr" },
         ],
-        flow: ["Tag Group of Company", "Consolidate Entities", "View Lena/Dena", "Plan Settlement Entry"],
+        flow: ["Tag Group of Company", "Consolidate Entities", "View Balances", "Plan Settlement Entry"],
         narration: "Alag-alag PAN hone par bhi Group of Company tag se aap sabhi related partiyon ka ek sath lena aur dena dekh sakte hain.",
       },
       {

@@ -240,7 +240,7 @@ export function SmartErpChatbot({
           {
             id: `err-${Date.now()}`,
             role: "assistant",
-            content: `क्षमा करें, क्वेरी प्रोसेस नहीं हो सकी: ${json.error || `HTTP ${res.status}`}`,
+            content: `Unable to process query: ${json.error || `HTTP ${res.status}`}`,
             timestamp: new Date().toISOString(),
           },
         ]);
@@ -268,7 +268,7 @@ export function SmartErpChatbot({
         {
           id: `err-${Date.now()}`,
           role: "assistant",
-          content: `नेटवर्क त्रुटि: ${err instanceof Error ? err.message : "Request failed"}`,
+          content: `Network error: ${err instanceof Error ? err.message : "Request failed"}`,
           timestamp: new Date().toISOString(),
         },
       ]);
@@ -282,19 +282,19 @@ export function SmartErpChatbot({
       {
         id: `welcome-${Date.now()}`,
         role: "assistant",
-        content: `नई चैट शुरू की गई (**${tenantName}** • Scope: **${entityLabel}**)। नीचे दिए सुझाव चुनें या अपना प्रश्न लिखें।`,
+        content: `Started a new chat (**${tenantName}** • Scope: **${entityLabel}**). Choose a quick prompt below or type your question.`,
         timestamp: new Date().toISOString(),
       },
     ]);
   }
 
-  const totalModels = bootstrap?.mlRegistry?.totalModels ?? 17;
+  const totalModels = bootstrap?.mlRegistry?.totalModels ?? 23;
   const maxSamples = bootstrap?.mlRegistry?.maxSamplesTrained ?? 76942;
   const avgAcc = bootstrap?.mlRegistry?.avgAccuracyScore ?? "0.9950";
   const starters = bootstrap?.starterPrompts ?? [
     {
       label: "Dr = Cr Check",
-      prompt: "क्या सभी कंपनियों और वाउचर्स में Debit और Credit बैलेंस 100% बराबर है? Opening Difference बताओ।",
+      prompt: "Verify whether Debit and Credit balances are 100% equal across all linked companies and vouchers, and report any Opening Difference.",
     },
     {
       label: "Group Balances",
@@ -310,7 +310,7 @@ export function SmartErpChatbot({
     },
     {
       label: "180-Day ITC Risk",
-      prompt: "180 दिन से पुराने बकाया बिल्स (Sec 16(2) Rule 37 ITC Risk) और TDS अलर्ट बताओ।",
+      prompt: "Show overdue bills older than 180 days (Sec 16(2) Rule 37 ITC risk) and active TDS compliance alerts.",
     },
   ];
 
@@ -593,7 +593,7 @@ export function SmartErpChatbot({
           <div className="flex justify-start">
             <div className="inline-flex items-center gap-2 rounded-2xl border border-indigo-200 bg-white px-3.5 py-2.5 text-xs text-[#4c3cce] shadow-xs">
               <Loader2 className="h-3.5 w-3.5 animate-spin" />
-              <span>डेटाबेस और 17 Pre-Trained ML मॉडल्स से जवाब तैयार हो रहा है...</span>
+              <span>Preparing response from live Postgres &amp; {totalModels} pre-trained ML models...</span>
             </div>
           </div>
         )}
@@ -626,7 +626,7 @@ export function SmartErpChatbot({
           className="inline-flex items-center gap-1.5 rounded-xl bg-[#4c3cce] hover:bg-[#3f31b8] disabled:opacity-50 px-4 py-2.5 text-xs font-bold text-white shadow-sm shrink-0"
         >
           <Send className="h-3.5 w-3.5" />
-          पूछें
+          Send
         </button>
       </form>
     </div>

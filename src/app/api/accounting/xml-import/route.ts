@@ -558,13 +558,17 @@ export async function GET(request: Request) {
       .where(and(eq(xmlImportJobs.tenant_id, tenantId), eq(xmlImportJobs.id, jobId)))
       .limit(1);
     if (!job) return NextResponse.json({ error: "Import job not found" }, { status: 404 });
+    if (access.permissions.entityId && job.entity_id && access.permissions.entityId !== job.entity_id) {
+      return NextResponse.json({ error: "Forbidden for this branch/entity." }, { status: 403 });
+    }
     return NextResponse.json({ ok: true, job });
   }
 
+  const branchEntityId = access.permissions.entityId;
   const jobs = await db
     .select()
     .from(xmlImportJobs)
-    .where(eq(xmlImportJobs.tenant_id, tenantId))
+    .where(branchEntityId ? and(eq(xmlImportJobs.tenant_id, tenantId), eq(xmlImportJobs.entity_id, branchEntityId)) : eq(xmlImportJobs.tenant_id, tenantId))
     .orderBy(desc(xmlImportJobs.created_at))
     .limit(40);
 
@@ -619,6 +623,11 @@ export async function POST(request: Request) {
       { error: "RBAC: Bulk XML import posts vouchers directly and requires posting permission (Owner/Admin/Manager)." },
       { status: 403 }
     );
+  }
+  if (access.permissions.entityId) {
+    if (autoCreateEntity || !rawEntityId || rawEntityId !== access.permissions.entityId) {
+      return NextResponse.json({ error: "Branch-restricted user can only import XML into their assigned company." }, { status: 403 });
+    }
   }
   if (!autoCreateEntity && rawEntityId && rawEntityId !== "__AUTO_CREATE__") {
     const [targetCheck] = await db

@@ -34,7 +34,7 @@ async function AuthenticatedWorkspace({
           <div className="rounded-2xl border border-slate-800 bg-slate-900/90 p-6 sm:p-8 shadow-2xl space-y-5">
             <div className="flex flex-wrap items-center justify-between gap-3">
               <div className="inline-flex items-center gap-2 rounded-full border border-emerald-500/30 bg-emerald-500/10 px-3 py-1 text-xs font-medium text-emerald-300">
-                FinLedger EasyAccount Enterprise Cloud • Public GST &amp; Customs Utilities
+                EasyAccount Enterprise Cloud • Public GST &amp; Customs Utilities
               </div>
               <a
                 href="#public-utilities"
@@ -52,7 +52,7 @@ async function AuthenticatedWorkspace({
               </Link>
             </div>
             <h1 className="text-3xl font-bold tracking-tight text-white">
-              FinLedger SAP — Multi-Company Accounting, BOE &amp; GST Compliance
+              EasyAccount Cloud ERP — Multi-Company Accounting, BOE &amp; GST Compliance
             </h1>
             <p className="text-sm text-slate-300 leading-relaxed max-w-3xl">
               Enterprise double-entry accounting for multi-branch groups and CA firms. Create isolated
@@ -123,7 +123,7 @@ async function AuthenticatedWorkspace({
             <div className="flex flex-wrap items-center justify-between gap-3">
               <div className="space-y-1">
                 <div className="inline-flex items-center gap-2 rounded-full border border-emerald-400/30 bg-emerald-500/15 px-3 py-0.5 text-[11px] font-mono font-bold text-emerald-300">
-                  VIDEO-STYLE PPT ACADEMY • 10 MODULES • 41 TIMESTAMPED TOPICS • 100% DUMMY DATA
+                  VIDEO-STYLE ACADEMY • 10 MODULES • 41 TIMESTAMPED TOPICS • SAMPLE DATA
                 </div>
                 <h2 className="text-xl font-bold text-white">
                   Learn Every ERP Module End-to-End (Jump by Topic Timestamp)
@@ -224,7 +224,7 @@ export default function HomePage({
     <Suspense
       fallback={
         <div className="min-h-screen bg-slate-950 text-slate-400 flex items-center justify-center text-sm">
-          Loading FinLedger SAP Cloud...
+          Loading EasyAccount Cloud ERP...
         </div>
       }
     >

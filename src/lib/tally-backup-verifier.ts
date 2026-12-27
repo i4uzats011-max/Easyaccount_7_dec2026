@@ -29,7 +29,7 @@ function round2(n: number): number {
 }
 
 /**
- * Verifies Tally Backup/XML vs FinLedger PostgreSQL parity across masters, vouchers, and Trial Balance Dr/Cr totals.
+ * Verifies Tally Backup/XML vs EasyAccount PostgreSQL parity across masters, vouchers, and Trial Balance Dr/Cr totals.
  */
 export function verifyTallyMigrationParity(
   source: MigrationManifest,

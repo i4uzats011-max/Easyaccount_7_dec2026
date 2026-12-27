@@ -124,9 +124,10 @@ export async function GET(request: Request) {
     return NextResponse.json({ error: "Forbidden" }, { status: 403 });
   }
 
+  const scopedEntityId = access.permissions.entityId || requestedEntityId || null;
   const [workspace, financials] = await Promise.all([
-    getTenantWorkspaceData(activeTenant.id, requestedEntityId || null),
-    computeFinancialStatements(activeTenant.id, requestedEntityId || null, {
+    getTenantWorkspaceData(activeTenant.id, scopedEntityId),
+    computeFinancialStatements(activeTenant.id, scopedEntityId, {
       fromDate: fromDate || null,
       toDate: toDate || null,
     }),

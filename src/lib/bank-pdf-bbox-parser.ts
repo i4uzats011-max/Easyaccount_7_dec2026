@@ -770,13 +770,13 @@ export function parseWordBoxesToBankStatement(
     .join("\n");
 
   const emptyRecon: BankReconciliationCheck = {
-    openingBalance: extractSummaryMoney(headerText + "\n" + footerText, /(?:opening\s*bal(?:ance)?|balance\s*b\/f)\s*[:\-₹RsINR\s]*([0-9,]+\.[0-9]{2})/i),
-    closingBalance: extractSummaryMoney(footerText, /(?:closing\s*bal(?:ance)?|balance\s*c\/f)\s*[:\-₹RsINR\s]*([0-9,]+\.[0-9]{2})/i),
+    openingBalance: extractSummaryMoney(headerText + "\n" + footerText, /(?:opening\s*bal(?:ance)?|balance\s*b\/f)[:\-\s]*(?:(?:Rs\.?|INR|₹)[:\-\s]*)?([0-9,]+\.[0-9]{2})/i),
+    closingBalance: extractSummaryMoney(footerText, /(?:closing\s*bal(?:ance)?|balance\s*c\/f)[:\-\s]*(?:(?:Rs\.?|INR|₹)[:\-\s]*)?([0-9,]+\.[0-9]{2})/i),
     computedClosingBalance: null,
     totalWithdrawals: 0,
     totalDeposits: 0,
-    expectedWithdrawals: extractSummaryMoney(footerText, /(?:withdrawl?s?|total\s*debit)\s*[:\-₹RsINR\s]*([0-9,]+\.[0-9]{2})/i),
-    expectedDeposits: extractSummaryMoney(footerText, /(?:deposits?|total\s*credit)\s*[:\-₹RsINR\s]*([0-9,]+\.[0-9]{2})/i),
+    expectedWithdrawals: extractSummaryMoney(footerText, /(?:withdrawl?s?|total\s*debit)[:\-\s]*(?:(?:Rs\.?|INR|₹)[:\-\s]*)?([0-9,]+\.[0-9]{2})/i),
+    expectedDeposits: extractSummaryMoney(footerText, /(?:deposits?|total\s*credit)[:\-\s]*(?:(?:Rs\.?|INR|₹)[:\-\s]*)?([0-9,]+\.[0-9]{2})/i),
     balanceVerified: false,
     difference: null,
     verifiedRows: 0,

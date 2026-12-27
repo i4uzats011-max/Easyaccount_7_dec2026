@@ -227,8 +227,13 @@ export async function GET(request: Request) {
 
   await ensureErpSchemaReady();
 
-  const whereCond = entityId
-    ? and(eq(bankSuspenseEntries.tenant_id, tenantId), eq(bankSuspenseEntries.entity_id, entityId))
+  const branchEntityId = access.permissions.entityId;
+  if (branchEntityId && entityId && entityId !== "ALL" && entityId !== branchEntityId) {
+    return NextResponse.json({ error: "Forbidden for this branch/entity." }, { status: 403 });
+  }
+  const effectiveEntityId = branchEntityId || (entityId && entityId !== "ALL" ? entityId : "");
+  const whereCond = effectiveEntityId
+    ? and(eq(bankSuspenseEntries.tenant_id, tenantId), eq(bankSuspenseEntries.entity_id, effectiveEntityId))
     : eq(bankSuspenseEntries.tenant_id, tenantId);
 
   const rows = await db

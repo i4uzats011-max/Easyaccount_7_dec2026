@@ -25,7 +25,9 @@ async function FinalizationLoader({
   if (!access) redirect("/");
 
   const [tenantRow] = await db.select().from(tenants).where(eq(tenants.id, candidateTenantId)).limit(1);
-  const entRows = await db.select().from(entities).where(eq(entities.tenant_id, candidateTenantId));
+  const allEntRows = await db.select().from(entities).where(eq(entities.tenant_id, candidateTenantId));
+  const branchEntityId = access.permissions.entityId;
+  const entRows = branchEntityId ? allEntRows.filter((e) => e.id === branchEntityId) : allEntRows;
 
   const fyNow = new Date();
   const fyStartYr = fyNow.getMonth() >= 3 ? fyNow.getFullYear() : fyNow.getFullYear() - 1;
@@ -42,7 +44,7 @@ async function FinalizationLoader({
         name: e.name,
         gstin: e.gstin,
       }))}
-      initialEntityId={sp.entityId || "ALL"}
+      initialEntityId={branchEntityId || sp.entityId || "ALL"}
       initialFrom={sp.from || defFrom}
       initialTo={sp.to || defTo}
     />

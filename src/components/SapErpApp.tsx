@@ -1914,7 +1914,7 @@ export function SapErpApp({ initialData, initialSealedVouchers }: Props) {
               <div className="sm:col-span-2 rounded-xl border border-indigo-200 bg-indigo-50/60 p-3.5 space-y-2.5">
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <label className="font-bold text-slate-800 text-xs">
-                    Step 1: Do you have a GST Registration? (क्या इस कंपनी के पास GST नंबर है?)
+                    Step 1: Is this business GST registered?
                   </label>
                   <div className="flex gap-1.5">
                     <button
@@ -2325,7 +2325,7 @@ export function SapErpApp({ initialData, initialSealedVouchers }: Props) {
 
   return (
     <div className="min-h-screen bg-[#f5f7fb] text-slate-800 flex">
-      {/* LEFT SIDEBAR — Clean myBillBook Charcoal-Indigo Sidebar (Hideable!) */}
+      {/* LEFT SIDEBAR — Clean Charcoal-Indigo Sidebar (Collapsible) */}
       <aside
         className={`fixed inset-y-0 left-0 z-40 w-64 bg-[#1c1f2e] text-slate-200 flex-col transition-all ${
           mobileMenuOpen ? "flex translate-x-0" : "-translate-x-full"
@@ -2381,7 +2381,7 @@ export function SapErpApp({ initialData, initialSealedVouchers }: Props) {
             )}
           </div>
 
-          {/* Prominent myBillBook + Create Sales Invoice CTA */}
+          {/* Primary Create Sales Invoice CTA */}
           <button
             type="button"
             onClick={() => openCreateInvoice("SALES")}
@@ -2901,7 +2901,7 @@ export function SapErpApp({ initialData, initialSealedVouchers }: Props) {
                 onNavigateTab={(t) => setActiveTab(t)}
               />
 
-              {/* Hosted Video-Style Module-Wise PPT Academy (10 Modules • 40 Timestamped Topics • Dummy Data) */}
+              {/* Hosted Video-Style Module-Wise Academy (10 Modules • 41 Timestamped Topics • Sample Data) */}
               <div className="rounded-xl bg-gradient-to-r from-[#1c1f2e] via-indigo-950 to-[#4c3cce] text-white p-4 shadow-sm space-y-3">
                 <div className="flex flex-wrap items-center justify-between gap-3">
                   <div className="space-y-1 min-w-0">
@@ -2909,10 +2909,10 @@ export function SapErpApp({ initialData, initialSealedVouchers }: Props) {
                       <span className="rounded-full bg-emerald-400/20 border border-emerald-300/40 px-2 py-0.5 text-[10px] font-mono text-emerald-200">
                         VIDEO PPT ACADEMY • 10 MODULES • 41 TOPICS
                       </span>
-                      <span>End-to-End Working, Reporting &amp; Filing Tutorials (100% Dummy Data)</span>
+                      <span>End-to-End Working, Reporting &amp; Filing Tutorials (Sample Data)</span>
                     </div>
                     <p className="text-[11px] text-indigo-100/90">
-                      Topic-Wise Timestamped Video Player • Speed &amp; Voice Narration • Dummy Data Demos Only • Click any module to jump straight to its timestamp:
+                      Topic-Wise Timestamped Video Player • Speed &amp; Voice Narration • Sample Data Demos Only • Click any module to jump straight to its timestamp:
                     </p>
                   </div>
                   <div className="flex flex-wrap items-center gap-2 shrink-0">
@@ -7250,7 +7250,7 @@ export function SapErpApp({ initialData, initialSealedVouchers }: Props) {
                 { label: "CS01 / CO01 • BOM, Job Work (ITC-04), Manufacturing & Costing", group: "Opt-In Module", run: () => setActiveTab("manufacturing") },
                 { label: "J1IN • TDS / FVU 26Q / 24Q / 27Q & Challan 281", group: "Opt-In Module", run: () => setActiveTab("statutory") },
                 { label: "FIN • Schedule III BS Finalization Studio (/finalization)", group: "Finalization", run: () => { window.open("/finalization", "_blank", "noopener,noreferrer"); } },
-                { label: "ACAD • Video Tutorial Academy (10 Modules, Dummy Data)", group: "Training", run: () => { window.open("/guide", "_blank", "noopener,noreferrer"); } },
+                { label: "ACAD • Video Tutorial Academy (10 Modules, Sample Data)", group: "Training", run: () => { window.open("/guide", "_blank", "noopener,noreferrer"); } },
                 { label: "SU01 • Developer Portal & Audit", group: "System", run: () => setActiveTab("developer") },
               ]
                 .filter(

@@ -56,6 +56,9 @@ export async function POST(request: Request) {
     if (!access) {
       return NextResponse.json({ error: "Forbidden: no access to requested entity" }, { status: 403 });
     }
+    if (access.permissions.entityId && access.permissions.entityId !== ent.id) {
+      return NextResponse.json({ error: "Forbidden for this branch/entity." }, { status: 403 });
+    }
     if (isMutatingGspAction && !access.permissions.canPost && access.role !== "MASTER_ADMIN") {
       return NextResponse.json(
         { error: "RBAC: posting authority required for GST/E-Way Portal filing or cancellation actions" },

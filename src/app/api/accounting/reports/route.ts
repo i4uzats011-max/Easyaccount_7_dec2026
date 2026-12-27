@@ -24,19 +24,25 @@ export async function GET(request: Request) {
   const access = await ensureTenantAccess(tenantId, user.id, user.email);
   if (!access) return NextResponse.json({ error: "Forbidden" }, { status: 403 });
 
+  const branchEntityId = access.permissions.entityId;
+  if (branchEntityId && entityId && entityId !== "ALL" && entityId !== branchEntityId) {
+    return NextResponse.json({ error: "Forbidden for this branch/entity." }, { status: 403 });
+  }
+  const effectiveEntityId = branchEntityId || (entityId && entityId !== "ALL" ? entityId : null);
+
   const vchConds = [eq(vouchers.tenant_id, tenantId)];
-  if (entityId) vchConds.push(eq(vouchers.entity_id, entityId));
+  if (effectiveEntityId) vchConds.push(eq(vouchers.entity_id, effectiveEntityId));
   if (fromDate && /^\d{4}-\d{2}-\d{2}$/.test(fromDate)) vchConds.push(gte(vouchers.posting_date, fromDate));
   if (toDate && /^\d{4}-\d{2}-\d{2}$/.test(toDate)) vchConds.push(lte(vouchers.posting_date, toDate));
 
   const tdsConds = [eq(tdsChallans.tenant_id, tenantId)];
-  if (entityId) tdsConds.push(eq(tdsChallans.entity_id, entityId));
+  if (effectiveEntityId) tdsConds.push(eq(tdsChallans.entity_id, effectiveEntityId));
 
   const payConds = [eq(payrollRuns.tenant_id, tenantId)];
-  if (entityId) payConds.push(eq(payrollRuns.entity_id, entityId));
+  if (effectiveEntityId) payConds.push(eq(payrollRuns.entity_id, effectiveEntityId));
 
   const [financials, entityList, voucherList, tdsList, payrollList] = await Promise.all([
-    computeFinancialStatements(tenantId, entityId || null, { fromDate, toDate }),
+    computeFinancialStatements(tenantId, effectiveEntityId, { fromDate, toDate }),
     db.select().from(entities).where(eq(entities.tenant_id, tenantId)),
     db.select().from(vouchers).where(and(...vchConds)),
     db.select().from(tdsChallans).where(and(...tdsConds)),

@@ -191,14 +191,14 @@ function classifyChatbotIntents(prompt: string): ChatbotIntent[] {
   if (
     hasPanCode ||
     hasGstinCode ||
-    /pan\b|पैन|पार्टी|party|parties|common|कॉमन|shared|hundred miles|kumar\s*&?\s*sons|deal|डील|exposure|receivable|payable|debtor|creditor|consolidated party|ek sath|balance|बैलेंस|hisab|हिसाब|baki|बाकी|udhar|उधार|ledger|लेजर|लेज़र|statement|स्टेटमेंट|overseas/i.test(
+    /pan\b|पैन|पार्टी|party|parties|common|कॉमन|shared|deal|डील|exposure|receivable|payable|debtor|creditor|consolidated party|ek sath|balance|बैलेंस|hisab|हिसाब|baki|बाकी|udhar|उधार|ledger|लेजर|लेज़र|statement|स्टेटमेंट|overseas/i.test(
       prompt
     )
   ) {
     intents.push("PAN_PARTY_CONSOLIDATION");
   }
   if (
-    /group of compan|grp of co|lena\s*\/?\s*dena|lena dena|लेना\s*देना|कितना लेना|कितना देना|mohan group|corporate group/i.test(
+    /group of compan|grp of co|lena\s*\/?\s*dena|lena dena|लेना\s*देना|कितना लेना|कितना देना|corporate group/i.test(
       prompt
     )
   ) {

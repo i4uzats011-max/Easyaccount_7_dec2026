@@ -125,7 +125,7 @@ const DEFAULT_REFACTOR_ITEMS: RefactorItem[] = [
     id: "ref_5",
     module: "GSTR-1 & E-Way Bill JSON Suite",
     priority: "P1",
-    summary: "B2B/B2CL/B2CS/HSN strict portal schema export + one-click validation",
+    summary: "B2B/B2CL/B2CS/HSN strict portal schema export + automated validation",
     status: "Queued",
   },
 ];

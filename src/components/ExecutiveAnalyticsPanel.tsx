@@ -559,9 +559,9 @@ export function ExecutiveAnalyticsPanel({
           <div className="bg-white border border-slate-200 rounded-xl p-4 shadow-sm space-y-3">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div>
-                <h3 className="text-sm font-bold text-slate-900">Group of Company Cross-Entity &quot;Lena / Dena&quot; Consolidation</h3>
+                <h3 className="text-sm font-bold text-slate-900">Group of Company Cross-Entity Receivables &amp; Payables Consolidation</h3>
                 <p className="text-[11px] text-slate-500">
-                  Link parties with different PANs across all linked subsidiaries under one Group Name (e.g. &quot;Alpha Group&quot;) to view total Lena (Dr) vs Dena (Cr) company-wise.
+                  Link parties with different PANs across all linked subsidiaries under one Group Name (e.g. &quot;Alpha Group&quot;) to view total Receivables (Dr) vs Payables (Cr) company-wise.
                 </p>
               </div>
               <button type="button" onClick={() => void loadGroupOfCompany()} className="inline-flex items-center gap-1 rounded-lg border border-indigo-200 bg-indigo-50 px-3 py-1.5 font-semibold text-[#4c3cce]">
@@ -594,7 +594,7 @@ export function ExecutiveAnalyticsPanel({
             {groupMsg && <div className="text-[11px] font-semibold text-emerald-700">{groupMsg}</div>}
             {(groupCoData?.groups ?? []).length === 0 ? (
               <div className="rounded-lg border border-slate-200 bg-slate-50 p-4 text-center text-slate-500">
-                No Group of Company tags yet. Assign any party ledger above (e.g., &quot;Alpha Demo Exports&quot; &amp; &quot;Alpha Demo Pvt Ltd&quot; → &quot;Alpha Group&quot;) to see combined Lena / Dena across all subsidiaries.
+                No Group of Company tags yet. Assign any party ledger above (e.g., &quot;Alpha Demo Exports&quot; &amp; &quot;Alpha Demo Pvt Ltd&quot; → &quot;Alpha Group&quot;) to see combined Receivables / Payables across all subsidiaries.
               </div>
             ) : (
               <div className="space-y-3">
@@ -794,7 +794,7 @@ export function ExecutiveAnalyticsPanel({
             <h3 className="font-bold text-slate-900">Form 3CD Clause-by-Clause Coverage Map (Sec 44AB)</h3>
             <div className="overflow-x-auto rounded border border-slate-200">
             <table className="w-full text-[11px]">
-              <thead className="bg-slate-50 border-b"><tr><th className="px-2.5 py-1.5 text-left">Clause</th><th className="px-2.5 py-1.5 text-left">Requirement</th><th className="px-2.5 py-1.5 text-left">FinLedger Source Module</th></tr></thead>
+              <thead className="bg-slate-50 border-b"><tr><th className="px-2.5 py-1.5 text-left">Clause</th><th className="px-2.5 py-1.5 text-left">Requirement</th><th className="px-2.5 py-1.5 text-left">EasyAccount Source Module</th></tr></thead>
               <tbody className="divide-y divide-slate-100">
                 {FORM_3CD_CLAUSES_SUMMARY.map((c) => (
                   <tr key={c.clause}><td className="px-2.5 py-1 font-mono font-bold text-[#4c3cce]">{c.clause}</td><td className="px-2.5 py-1">{c.title}</td><td className="px-2.5 py-1 text-emerald-700 font-semibold">{c.mappedTo}</td></tr>

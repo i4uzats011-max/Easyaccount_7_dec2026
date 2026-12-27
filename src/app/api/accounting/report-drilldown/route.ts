@@ -102,12 +102,17 @@ export async function GET(request: Request) {
   if (!access) return NextResponse.json({ error: "Forbidden" }, { status: 403 });
 
   const entityIdsParam = (url.searchParams.get("entityIds") || "").trim();
-  const entityIds = entityIdsParam
+  const rawEntityIds = entityIdsParam
     ? entityIdsParam
         .split(",")
         .map((s) => s.trim())
         .filter((s) => s && s.toUpperCase() !== "ALL" && UUID_RE.test(s))
     : [];
+  const branchEntityId = access.permissions.entityId;
+  if (branchEntityId && rawEntityIds.some((id) => id !== branchEntityId)) {
+    return NextResponse.json({ error: "Forbidden for requested branch/entity." }, { status: 403 });
+  }
+  const entityIds = branchEntityId ? [branchEntityId] : rawEntityIds;
   const fromDate = (url.searchParams.get("fromDate") || "").trim();
   const toDate = (url.searchParams.get("toDate") || "").trim();
   const mode = (url.searchParams.get("mode") || "GROUP").toUpperCase();

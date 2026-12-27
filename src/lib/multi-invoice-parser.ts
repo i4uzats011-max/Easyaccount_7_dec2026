@@ -907,18 +907,18 @@ export function parseInvoiceTextSegment(opts: {
 
   const taxableDeclared =
     vs?.taxableAmount ||
-    grabAmt(/(?:Taxable\s*(?:Amount|Value)|Total\s*(?:Amount\s*)?Before\s*(?:GST|Tax)|Sub\s*-?\s*Total)\s*[:\-₹Rs.INR£$]*\s*([\d,]+(?:\.\d{1,2})?)(?:\/-)?/i);
-  const cgstAmount = round2(vs?.cgstAmount ?? grabAmt(/(?:\(\+\)\s*)?CGST\s*(?:@?\s*[\d.]+%?)?\s*[:\-₹Rs.INR]*\s*([\d,]+(?:\.\d{1,2})?)(?:\/-)?/i));
-  const sgstAmount = round2(vs?.sgstAmount ?? grabAmt(/(?:\(\+\)\s*)?SGST\s*(?:@?\s*[\d.]+%?)?\s*[:\-₹Rs.INR]*\s*([\d,]+(?:\.\d{1,2})?)(?:\/-)?/i));
-  const igstAmount = round2(vs?.igstAmount ?? grabAmt(/(?:\(\+\)\s*)?IGST\s*(?:@?\s*[\d.]+%?)?\s*[:\-₹Rs.INR]*\s*([\d,]+(?:\.\d{1,2})?)(?:\/-)?/i));
-  const vatAmount = round2(grabAmt(/\bVAT\s*(?:@?\s*[\d.]+%?)?\s*[:\-₹Rs.INR£$]*\s*([\d,]+(?:\.\d{1,2})?)(?:\/-)?/i));
-  const freightAmount = round2(vs?.freightAmount ?? grabAmt(/Freight\s*[:\-₹Rs.INR]*\s*([\d,]+(?:\.\d{1,2})?)(?:\/-)?/i));
-  const roundOffMatch = text.match(/Round\s*Off\s*[:\-₹Rs.INR]*\s*(-?[\d,]+(?:\.\d{1,2})?)/i);
+    grabAmt(/(?:Taxable\s*(?:Amount|Value)|Total\s*(?:Amount\s*)?Before\s*(?:GST|Tax)|Sub\s*-?\s*Total)\s*[:\-()]*\s*(?:(?:Rs\.?|INR|[₹£$])\s*[:\-()]*\s*)?([\d,]+(?:\.\d{1,2})?)(?:\/-)?/i);
+  const cgstAmount = round2(vs?.cgstAmount ?? grabAmt(/(?:\(\+\)\s*)?CGST\s*(?:@?\s*[\d.]+%?)?\s*[:\-()]*\s*(?:(?:Rs\.?|INR|₹)\s*[:\-()]*\s*)?([\d,]+(?:\.\d{1,2})?)(?:\/-)?/i));
+  const sgstAmount = round2(vs?.sgstAmount ?? grabAmt(/(?:\(\+\)\s*)?SGST\s*(?:@?\s*[\d.]+%?)?\s*[:\-()]*\s*(?:(?:Rs\.?|INR|₹)\s*[:\-()]*\s*)?([\d,]+(?:\.\d{1,2})?)(?:\/-)?/i));
+  const igstAmount = round2(vs?.igstAmount ?? grabAmt(/(?:\(\+\)\s*)?IGST\s*(?:@?\s*[\d.]+%?)?\s*[:\-()]*\s*(?:(?:Rs\.?|INR|₹)\s*[:\-()]*\s*)?([\d,]+(?:\.\d{1,2})?)(?:\/-)?/i));
+  const vatAmount = round2(grabAmt(/\bVAT\s*(?:@?\s*[\d.]+%?)?\s*[:\-()]*\s*(?:(?:Rs\.?|INR|[₹£$])\s*[:\-()]*\s*)?([\d,]+(?:\.\d{1,2})?)(?:\/-)?/i));
+  const freightAmount = round2(vs?.freightAmount ?? grabAmt(/Freight\s*[:\-()]*\s*(?:(?:Rs\.?|INR|₹)\s*[:\-()]*\s*)?([\d,]+(?:\.\d{1,2})?)(?:\/-)?/i));
+  const roundOffMatch = text.match(/Round\s*Off\s*[:\-()]*\s*(?:(?:Rs\.?|INR|₹)\s*[:\-()]*\s*)?(-?[\d,]+(?:\.\d{1,2})?)/i);
   const roundOff = round2(vs?.roundOff ?? (roundOffMatch ? parseNum(roundOffMatch[1]) : 0));
   const totalDeclared =
     vs?.grandTotal ||
-    grabAmt(/(?:Grand\s*Total|G\.?\s*Total|Total\s*Amount\s*After\s*(?:GST|Tax)|Net\s*Total|Net\s*Payable|Invoice\s*Total|Amount\s*Payable|Balance\s*Due|Total\s*Rs\.?)\s*[:\-₹Rs.INR£$()]*\s*([\d,]+(?:\.\d{1,2})?)(?:\/-)?/i) ||
-    grabAmt(/(?:^|\r?\n)\s*(?:TOTAL|Total\s*Amount)\s*[:\-₹Rs.INR£$()]*\s*([\d,]+(?:\.\d{1,2})?)(?:\/-)?/i);
+    grabAmt(/(?:Grand\s*Total|G\.?\s*Total|Total\s*Amount\s*After\s*(?:GST|Tax)|Net\s*Total|Net\s*Payable|Invoice\s*Total|Amount\s*Payable|Balance\s*Due|Total\s*Rs\.?)\s*[:\-()]*\s*(?:(?:Rs\.?|INR|[₹£$])\s*[:\-()]*\s*)?([\d,]+(?:\.\d{1,2})?)(?:\/-)?/i) ||
+    grabAmt(/(?:^|\r?\n)\s*(?:TOTAL|Total\s*Amount)\s*[:\-()]*\s*(?:(?:Rs\.?|INR|[₹£$])\s*[:\-()]*\s*)?([\d,]+(?:\.\d{1,2})?)(?:\/-)?/i);
 
   const taxableAmount = round2(taxableDeclared || itemsTaxableSum);
   const gstAmount = round2(vs?.gstAmount ?? (cgstAmount + sgstAmount + igstAmount + vatAmount || itemsTaxSum));

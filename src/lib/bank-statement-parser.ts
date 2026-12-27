@@ -362,8 +362,8 @@ export function extractStatementHeaderMetadata(
   }
 
   // Opening / Closing balances
-  const obMatch = top.match(/(?:OPENING\s*BALANCE|BALANCE\s*B\/F|OP\.?\s*BAL)\s*[:\-₹RsINR\s]*([0-9,]+\.[0-9]{2})/i);
-  const cbMatch = headerText.match(/(?:CLOSING\s*BALANCE|BALANCE\s*C\/F|CL\.?\s*BAL)\s*[:\-₹RsINR\s]*([0-9,]+\.[0-9]{2})/i);
+  const obMatch = top.match(/(?:OPENING\s*BALANCE|BALANCE\s*B\/F|OP\.?\s*BAL)[:\-\s]*(?:(?:Rs\.?|INR|₹)[:\-\s]*)?([0-9,]+\.[0-9]{2})/i);
+  const cbMatch = headerText.match(/(?:CLOSING\s*BALANCE|BALANCE\s*C\/F|CL\.?\s*BAL)[:\-\s]*(?:(?:Rs\.?|INR|₹)[:\-\s]*)?([0-9,]+\.[0-9]{2})/i);
   const openingBalance = obMatch ? Number(obMatch[1].replace(/,/g, "")) : null;
   const closingBalance = cbMatch ? Number(cbMatch[1].replace(/,/g, "")) : null;
 

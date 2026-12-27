@@ -1,5 +1,5 @@
 import { NextResponse, connection } from "next/server";
-import { eq } from "drizzle-orm";
+import { and, eq } from "drizzle-orm";
 import { bankSuspenseEntries, db } from "@/db";
 import { computeFinancialStatements, ensureTenantAccess } from "@/lib/accounting";
 import { requireSessionUser } from "@/lib/auth/server";
@@ -22,9 +22,13 @@ export async function GET(request: Request) {
   const access = await ensureTenantAccess(tenantId, user.id, user.email);
   if (!access) return NextResponse.json({ error: "Forbidden" }, { status: 403 });
 
+  const branchEntityId = access.permissions.entityId;
   const [financials, suspenseRows, mlModels] = await Promise.all([
-    computeFinancialStatements(tenantId, null),
-    db.select().from(bankSuspenseEntries).where(eq(bankSuspenseEntries.tenant_id, tenantId)),
+    computeFinancialStatements(tenantId, branchEntityId || null),
+    db
+      .select()
+      .from(bankSuspenseEntries)
+      .where(branchEntityId ? and(eq(bankSuspenseEntries.tenant_id, tenantId), eq(bankSuspenseEntries.entity_id, branchEntityId)) : eq(bankSuspenseEntries.tenant_id, tenantId)),
     ensureMlModelsSeeded(),
   ]);
 

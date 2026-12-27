@@ -86,6 +86,9 @@ export async function GET(request: Request) {
 
   const access = await ensureTenantAccess(tenantId, user.id, user.email);
   if (!access) return NextResponse.json({ error: "Forbidden" }, { status: 403 });
+  if (access.permissions.entityId && access.permissions.entityId !== entityId) {
+    return NextResponse.json({ error: "Forbidden for this branch/entity." }, { status: 403 });
+  }
 
   const [ent] = await db
     .select({ id: entities.id })
@@ -115,6 +118,9 @@ export async function POST(request: Request) {
 
   const access = await ensureTenantAccess(tenantId, user.id, user.email);
   if (!access) return NextResponse.json({ error: "Forbidden" }, { status: 403 });
+  if (access.permissions.entityId && access.permissions.entityId !== entityId) {
+    return NextResponse.json({ error: "Forbidden for this branch/entity." }, { status: 403 });
+  }
   if (!access.permissions.canPost && access.role !== "MASTER_ADMIN") {
     return NextResponse.json({ error: "RBAC: posting authority required to modify GST Portal Hub records" }, { status: 403 });
   }

@@ -52,6 +52,9 @@ export async function POST(request: Request) {
   if (!access || !access.permissions.canCreate) {
     return NextResponse.json({ error: "Forbidden" }, { status: 403 });
   }
+  if (access.permissions.entityId && access.permissions.entityId !== body.entityId) {
+    return NextResponse.json({ error: "Forbidden for this branch/entity." }, { status: 403 });
+  }
   if (body.postMissingToBooks && !access.permissions.canPost && access.role !== "MASTER_ADMIN") {
     return NextResponse.json(
       { error: "Posting permission required to import missing GST portal entries directly into books." },

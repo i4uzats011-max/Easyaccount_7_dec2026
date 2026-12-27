@@ -129,6 +129,9 @@ export async function GET(request: Request) {
 
     const access = await ensureTenantAccess(tenantId, user.id, user.email);
     if (!access) return NextResponse.json({ error: "Forbidden" }, { status: 403 });
+    if (access.permissions.entityId && access.permissions.entityId !== entityId) {
+      return NextResponse.json({ error: "Forbidden for this branch/entity." }, { status: 403 });
+    }
 
     const [entity] = await db
       .select()
@@ -200,6 +203,9 @@ export async function POST(request: Request) {
 
     const access = await ensureTenantAccess(tenantId, user.id, user.email);
     if (!access) return NextResponse.json({ error: "Forbidden" }, { status: 403 });
+    if (access.permissions.entityId && access.permissions.entityId !== entityId) {
+      return NextResponse.json({ error: "Forbidden for this branch/entity." }, { status: 403 });
+    }
     if (body?.action === "DELETE_EMPLOYEE" && !access.permissions.canDelete) {
       return NextResponse.json({ error: "RBAC: delete employee permission denied" }, { status: 403 });
     }

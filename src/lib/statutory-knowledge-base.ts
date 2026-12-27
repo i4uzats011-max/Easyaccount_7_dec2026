@@ -306,6 +306,6 @@ export const STATUTORY_KNOWLEDGE_BASE: StatutoryRuleEntry[] = [
       "Key CAS: CAS-1 Classification, CAS-4 Captive Consumption, CAS-6 Material, CAS-7 Employee Cost, CAS-10 Direct Exp, CAS-22 Mfg Cost.",
     ],
     formsOrTables: ["Cost Center Summary", "Budget Variance", "BOM / Job Cost", "Process Loss", "CRA-1 Cost Records"],
-    erpVerification: "Assign Cost Centers & Manufacturing BOMs in FinLedger ERP; verify indirect expense variance via Trial Balance / P&L / Monthly Registers.",
+    erpVerification: "Assign Cost Centers & Manufacturing BOMs in EasyAccount ERP; verify indirect expense variance via Trial Balance / P&L / Monthly Registers.",
   },
 ];

@@ -102,7 +102,7 @@ function cleanUnitText(raw?: string): string {
 }
 
 /**
- * myBillBook-inspired WYSIWYG Interactive Invoice Entry Canvas.
+ * WYSIWYG Interactive Invoice Entry Canvas.
  * Renders directly in the user's chosen/designed invoice format (colors, borders, logo, copy badge, bank, signature).
  * Clicking any zone (Party, Bill Details, Item row, Charges, Bank/Terms/Vehicle) opens its structured editor popup,
  * keeping the canvas clean like real printed invoice paper while preserving 100% of ERP power features.

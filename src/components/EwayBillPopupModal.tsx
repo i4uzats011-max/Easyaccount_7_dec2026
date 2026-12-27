@@ -639,7 +639,7 @@ export function EwayBillPopupModal(props: EwayBillPopupModalProps) {
               <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
                 <div>
                   <label className="block text-[10px] font-bold text-slate-700 mb-0.5">
-                    Driver Mobile No. (ड्राइवर मोबाइल नं.)
+                    Driver Mobile No.
                   </label>
                   <div className="flex gap-1.5">
                     <input

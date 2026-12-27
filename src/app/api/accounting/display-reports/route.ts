@@ -123,10 +123,15 @@ export async function GET(request: Request) {
   if (!access) return NextResponse.json({ error: "Forbidden" }, { status: 403 });
 
   const entityIdsParam = url.searchParams.get("entityIds") || url.searchParams.get("entityId") || "";
-  const entityIds =
+  const rawEntityIds =
     entityIdsParam && entityIdsParam !== "ALL"
       ? entityIdsParam.split(",").map((s) => s.trim()).filter(Boolean)
       : null;
+  const branchEntityId = access.permissions.entityId;
+  if (branchEntityId && rawEntityIds && rawEntityIds.some((id) => id !== branchEntityId)) {
+    return NextResponse.json({ error: "Forbidden for requested branch/entity." }, { status: 403 });
+  }
+  const entityIds = branchEntityId ? [branchEntityId] : rawEntityIds;
 
   const ageingParam = url.searchParams.get("ageingBuckets");
   const ageingBuckets = ageingParam
@@ -180,6 +185,15 @@ export async function POST(request: Request) {
   if (!canAuditOnly && !access.permissions.canPost && access.role !== "MASTER_ADMIN") {
     return NextResponse.json(
       { error: `RBAC: posting authority required for "${d.action}" (AUDITOR may only update audit verification notes).` },
+      { status: 403 }
+    );
+  }
+  if (
+    access.permissions.entityId &&
+    d.action !== "update_voucher_status"
+  ) {
+    return NextResponse.json(
+      { error: "Workspace-wide access required for this batch reporting action." },
       { status: 403 }
     );
   }
@@ -255,6 +269,9 @@ export async function POST(request: Request) {
       .where(and(eq(vouchers.tenant_id, d.tenantId), eq(vouchers.id, d.voucherId)))
       .limit(1);
     if (!existingV) return NextResponse.json({ error: "Voucher not found" }, { status: 404 });
+    if (access.permissions.entityId && access.permissions.entityId !== existingV.entity_id) {
+      return NextResponse.json({ error: "Forbidden for this branch/entity." }, { status: 403 });
+    }
 
     if (d.status !== undefined || d.effectiveDate !== undefined) {
       const [entRow] = await db

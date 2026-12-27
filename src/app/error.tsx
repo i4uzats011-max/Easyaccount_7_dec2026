@@ -41,7 +41,7 @@ export default function GlobalRouteError({
         </h2>
         <p className="text-xs text-slate-600 leading-relaxed">
           {isStaleChunkOrDeployment
-            ? "सर्वर पर नया अपडेट डिप्लॉय हुआ है। कृपया नीचे दिए गए Reload बटन पर क्लिक करें ताकि नया वर्ज़न साफ लोड हो जाए।"
+            ? "A new update has been deployed to the server. Click Reload below to load the latest version cleanly."
             : msg}
         </p>
         <div className="flex items-center justify-center gap-2.5 pt-1">

@@ -2958,11 +2958,11 @@ export function MlOrchestratorPanel() {
         <div className="text-amber-100/90 leading-relaxed">
           {models.length > 0 && models.every((m) => Number(m.accuracy_score) >= 0.88) ? (
             <span>
-              <strong>अब मशीन लर्निंग रोक दो — इतनी लर्निंग पर्याप्त है।</strong> सभी सक्रिय मॉडलों की सटीकता ~{(models.reduce((a, b) => a + Number(b.accuracy_score || 0), 0) / models.length * 100).toFixed(1)}% पर स्थिर हो चुकी है; बिना नए वाउचर/बिल डेटा के बार-बार Re-Tune करने से overfitting बढ़ सकती है।
+              <strong>Model Convergence Reached — Sufficient Training.</strong> Active models average ~{(models.reduce((a, b) => a + Number(b.accuracy_score || 0), 0) / models.length * 100).toFixed(1)}% accuracy. Avoid repeated re-tuning without new voucher or party data to prevent overfitting.
             </span>
           ) : (
             <span>
-              नया वाउचर/पार्टी डेटा जुड़ने पर ही Re-Tune चलाएँ। जब Train vs Validation स्कोर ~88%+ पर स्थिर हो जाए तब <strong>&ldquo;अब मशीन लर्निंग रोक दो, इतनी लर्निंग पर्याप्त है&rdquo;</strong> अलर्ट सक्रिय मानें।
+              Run Re-Tune only after adding new voucher or party records. Once train vs validation accuracy stabilizes above ~88%, pause retraining to prevent overfitting.
             </span>
           )}
         </div>
@@ -3662,7 +3662,7 @@ export function GspEwayConsole({
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div>
           <h2 className="text-base font-semibold text-white flex items-center gap-2">
-            <Truck className="h-4 w-4 text-sky-400" /> One-Click E-Way Bill &amp; GSTR-1/2A/2B/3B
+            <Truck className="h-4 w-4 text-sky-400" /> E-Way Bill &amp; GSTR-1/2A/2B/3B
           </h2>
           <p className="text-xs text-slate-400">
             Connected to <code>gstinapi.in</code> GSP API (<code>test_mode: true</code>). {savedEwaySummary ? `Saved Credentials Active: ${savedEwaySummary}` : "Save E-Way API Key & NIC User/Password in Company Setup (OB52) for direct generation."}

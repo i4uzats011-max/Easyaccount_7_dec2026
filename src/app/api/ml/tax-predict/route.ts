@@ -121,7 +121,8 @@ export async function POST(request: Request) {
   };
 
   const text = `${body.voucherType ?? ""} ${body.narration ?? ""} ${body.partyName ?? ""}`.toLowerCase();
-  const amount = Number(body.amount ?? 0);
+  const rawAmt = Number(body.amount ?? 0);
+  const amount = Number.isFinite(rawAmt) && rawAmt >= 0 ? rawAmt : 0;
   const hasPan = body.hasPan !== false;
 
   const isSale = (body.voucherType ?? "").toUpperCase() === "SALES";

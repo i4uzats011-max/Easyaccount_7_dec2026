@@ -3152,7 +3152,7 @@ export function UtilitiesPanel({
                       <div className="rounded-xl border border-indigo-200 bg-indigo-50/40 p-3 space-y-2">
                         <div className="flex flex-wrap items-center justify-between gap-1.5">
                           <span className="font-bold text-[#4c3cce]">
-                            B. Ship To — Delivery Location (जहाँ माल भेजना है)
+                            B. Ship To — Delivery Location
                           </span>
                           <label className="inline-flex items-center gap-1.5 text-[11px] font-semibold text-slate-700 cursor-pointer">
                             <input

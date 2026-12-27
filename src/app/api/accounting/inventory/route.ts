@@ -126,8 +126,13 @@ export async function GET(request: Request) {
 
   await ensureErpSchemaReady();
 
+  const branchEntityId = access.permissions.entityId;
+  if (branchEntityId && entityId && entityId !== "ALL" && entityId !== branchEntityId) {
+    return NextResponse.json({ error: "Forbidden for this branch/entity." }, { status: 403 });
+  }
+  const effectiveEntityId = branchEntityId || (entityId && entityId !== "ALL" ? entityId : "");
   const conditions = [eq(inventoryItems.tenant_id, tenantId)];
-  if (entityId) conditions.push(eq(inventoryItems.entity_id, entityId));
+  if (effectiveEntityId) conditions.push(eq(inventoryItems.entity_id, effectiveEntityId));
   if (stockGroup && stockGroup !== "ALL") {
     conditions.push(eq(inventoryItems.stock_group_name, stockGroup));
   }
@@ -187,6 +192,9 @@ export async function POST(request: Request) {
     const access = await ensureTenantAccess(md.tenantId, user.id, user.email);
     if (!access || (!access.permissions.canCreate && access.role !== "MASTER_ADMIN")) {
       return NextResponse.json({ error: "RBAC: inventory merge permission denied" }, { status: 403 });
+    }
+    if (access.permissions.entityId && (!md.entityId || md.entityId !== access.permissions.entityId)) {
+      return NextResponse.json({ error: "Forbidden for this branch/entity." }, { status: 403 });
     }
 
     const allItems = await db
@@ -260,6 +268,9 @@ export async function POST(request: Request) {
     const access = await ensureTenantAccess(d.tenantId, user.id, user.email);
     if (!access || !access.permissions.canCreate) {
       return NextResponse.json({ error: "RBAC: inventory create permission denied" }, { status: 403 });
+    }
+    if (access.permissions.entityId && access.permissions.entityId !== d.entityId) {
+      return NextResponse.json({ error: "Forbidden for this branch/entity." }, { status: 403 });
     }
 
     const cleanExtra = Array.from(
@@ -396,6 +407,9 @@ export async function POST(request: Request) {
     .where(and(eq(inventoryItems.id, d.itemId), eq(inventoryItems.tenant_id, d.tenantId)))
     .limit(1);
   if (!existing) return NextResponse.json({ error: "SKU not found" }, { status: 404 });
+  if (access.permissions.entityId && access.permissions.entityId !== existing.entity_id) {
+    return NextResponse.json({ error: "Forbidden for this branch/entity." }, { status: 403 });
+  }
 
   // Enforce SAP OB52 Period Lock on direct stock movements
   const [entRow] = await db

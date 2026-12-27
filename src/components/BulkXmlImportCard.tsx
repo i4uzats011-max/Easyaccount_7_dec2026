@@ -261,7 +261,7 @@ export function BulkXmlImportCard({
           <strong className="text-indigo-900">Standalone vs Subsidiary:</strong> <em>Standalone</em> has no parent holding link. <em>Subsidiary</em> keeps its own GST/PAN/books while linking under a Parent Holding for consolidated reports.
         </div>
         <div>
-          <strong className="text-indigo-900">Dual-Name Rule (#1):</strong> FinLedger strips special characters (<code>_ @ -</code>) from display item names while preserving the exact verbatim Tally name for zero-error XML re-exports.
+          <strong className="text-indigo-900">Dual-Name Rule (#1):</strong> EasyAccount strips special characters (<code>_ @ -</code>) from display item names while preserving the exact verbatim Tally name for zero-error XML re-exports.
         </div>
       </div>
 

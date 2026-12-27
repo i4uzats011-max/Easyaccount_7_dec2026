@@ -53,6 +53,9 @@ export async function GET(request: Request) {
       .where(and(eq(importDocumentArchives.id, archiveId), eq(importDocumentArchives.tenant_id, tenantId)))
       .limit(1);
     if (!header) return NextResponse.json({ error: "Archive not found" }, { status: 404 });
+    if (access.permissions.entityId && header.entity_id && access.permissions.entityId !== header.entity_id) {
+      return NextResponse.json({ error: "Forbidden for this branch/entity." }, { status: 403 });
+    }
 
     const [boeRows, logRows, itemRows, tensorRows] = await Promise.all([
       db.select().from(importArchiveBoeDetails).where(eq(importArchiveBoeDetails.archive_id, archiveId)),
@@ -146,8 +149,13 @@ export async function GET(request: Request) {
     return NextResponse.json({ ok: true, archives: [] });
   }
 
+  const branchEntityId = access.permissions.entityId;
+  if (branchEntityId && entityId && entityId !== "ALL" && entityId !== branchEntityId) {
+    return NextResponse.json({ error: "Forbidden for this branch/entity." }, { status: 403 });
+  }
+  const effectiveEntityId = branchEntityId || (entityId && entityId !== "ALL" ? entityId : "");
   const conditions = [eq(importDocumentArchives.tenant_id, tenantId)];
-  if (entityId && entityId !== "ALL") conditions.push(eq(importDocumentArchives.entity_id, entityId));
+  if (effectiveEntityId) conditions.push(eq(importDocumentArchives.entity_id, effectiveEntityId));
   if (boeNo) conditions.push(ilike(importDocumentArchives.boe_no, `${boeNo}%`));
   if (invoiceNo) conditions.push(ilike(importDocumentArchives.invoice_no, `${invoiceNo}%`));
   if (fromDate && /^\d{4}-\d{2}-\d{2}$/.test(fromDate)) conditions.push(gte(importDocumentArchives.doc_date, fromDate));
@@ -196,7 +204,7 @@ export async function GET(request: Request) {
         : (await generateQueryTensor(searchQuery, 128)).values;
     const pgHits = await queryArchiveSimilaritiesPgVector({
       tenantId,
-      entityId: entityId && entityId !== "ALL" ? entityId : null,
+      entityId: effectiveEntityId || null,
       aspect: allowedAspect,
       queryVec: pgQueryVec,
       limit: 50,

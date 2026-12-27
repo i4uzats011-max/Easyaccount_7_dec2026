@@ -88,6 +88,9 @@ export async function POST(request: Request) {
   if (!access || !access.permissions.canCreate) {
     return NextResponse.json({ error: "Forbidden" }, { status: 403 });
   }
+  if (access.permissions.entityId && (!d.entityId || access.permissions.entityId !== d.entityId)) {
+    return NextResponse.json({ error: "Branch-restricted user must create units inside their assigned entity." }, { status: 403 });
+  }
 
   await ensureErpSchemaReady();
   const cleanSymbol = d.symbol.replace(/[\u0000-\u001F\u007F]+/g, "").trim().toUpperCase();
@@ -148,6 +151,9 @@ export async function PATCH(request: Request) {
     .limit(1);
 
   if (!existing) return NextResponse.json({ error: "Unit master not found" }, { status: 404 });
+  if (access.permissions.entityId && (!existing.entity_id || existing.entity_id !== access.permissions.entityId)) {
+    return NextResponse.json({ error: "Forbidden for this branch/entity." }, { status: 403 });
+  }
 
   const oldSymbol = existing.symbol.trim().toUpperCase();
   const nextSymbol = d.symbol ? d.symbol.replace(/[\u0000-\u001F\u007F]+/g, "").trim().toUpperCase() : oldSymbol;
