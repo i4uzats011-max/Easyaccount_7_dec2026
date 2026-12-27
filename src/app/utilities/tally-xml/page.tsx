@@ -10,7 +10,7 @@ export default function PublicTallyXmlPage() {
           <div className="flex items-center gap-2">
             <FileCode2 className="h-5 w-5 text-violet-700" />
             <span className="font-bold text-slate-900">
-              FinLedger EasyAccount — Tally Import Purchase XML + E-Way JSON Utility (Stateless)
+              EasyAccount — Tally Import Purchase XML + E-Way JSON Utility (Stateless)
             </span>
           </div>
           <div className="flex flex-wrap items-center gap-2">

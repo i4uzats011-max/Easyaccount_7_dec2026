@@ -16,6 +16,9 @@ export async function GET(request: Request) {
 
   const access = await ensureTenantAccess(tenantId, user.id, user.email);
   if (!access) return NextResponse.json({ error: "Forbidden" }, { status: 403 });
+  if (access.permissions.entityId && access.role !== "MASTER_ADMIN" && access.role !== "AUDITOR") {
+    return NextResponse.json({ error: "Workspace-wide or Auditor access required to inspect tenant audit logs." }, { status: 403 });
+  }
 
   const [row] = await db
     .select()

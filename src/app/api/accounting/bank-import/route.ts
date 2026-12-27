@@ -323,6 +323,12 @@ export async function POST(request: Request) {
 
     const access = await ensureTenantAccess(tenantId, user.id, user.email);
     if (!access) return NextResponse.json({ error: "Forbidden" }, { status: 403 });
+    if (access.permissions.entityId && entityId && entityId !== "ALL" && entityId !== access.permissions.entityId) {
+      return NextResponse.json({ error: "Forbidden for this branch/entity." }, { status: 403 });
+    }
+    if (access.permissions.entityId && mode === "attach_source" && entityId !== access.permissions.entityId) {
+      return NextResponse.json({ error: "Forbidden for this branch/entity." }, { status: 403 });
+    }
 
     // Special mode: save source bank statement PDF/Excel/Image ONCE and map it to every posted voucherId
     if (mode === "attach_source") {
@@ -633,6 +639,9 @@ export async function POST(request: Request) {
     }
     const access = await ensureTenantAccess(tId, user.id, user.email);
     if (!access) return NextResponse.json({ error: "Forbidden" }, { status: 403 });
+    if (access.permissions.entityId && access.permissions.entityId !== eId) {
+      return NextResponse.json({ error: "Forbidden for this branch/entity." }, { status: 403 });
+    }
 
     const ctx = await loadEntityPredictionContext(tId, eId);
     const accMap = new Map(ctx.entAccounts.map((a) => [a.id, a]));
@@ -695,6 +704,9 @@ export async function POST(request: Request) {
     const { tenantId, entityId, bankAccountId, transactions } = parsed.data;
     const access = await ensureTenantAccess(tenantId, user.id, user.email);
     if (!access) return NextResponse.json({ error: "Forbidden" }, { status: 403 });
+    if (access.permissions.entityId && access.permissions.entityId !== entityId) {
+      return NextResponse.json({ error: "Forbidden for this branch/entity." }, { status: 403 });
+    }
 
     const [ent] = await db
       .select({ id: entities.id })
@@ -733,6 +745,9 @@ export async function POST(request: Request) {
     const { tenantId, entityId, sourceFormat, entries: rows } = parsed.data;
     const access = await ensureTenantAccess(tenantId, user.id, user.email);
     if (!access) return NextResponse.json({ error: "Forbidden" }, { status: 403 });
+    if (access.permissions.entityId && access.permissions.entityId !== entityId) {
+      return NextResponse.json({ error: "Forbidden for this branch/entity." }, { status: 403 });
+    }
 
     const [ent] = await db
       .select({ id: entities.id })
@@ -793,6 +808,9 @@ export async function POST(request: Request) {
 
     const access = await ensureTenantAccess(tenantId, user.id, user.email);
     if (!access) return NextResponse.json({ error: "Forbidden" }, { status: 403 });
+    if (access.permissions.entityId && access.permissions.entityId !== entityId) {
+      return NextResponse.json({ error: "Forbidden for this branch/entity." }, { status: 403 });
+    }
     if (!access.permissions.canPost) {
       return NextResponse.json(
         { error: "RBAC: Posting bank vouchers requires posting authority (Owner/Admin/Manager)" },
@@ -1117,6 +1135,9 @@ export async function POST(request: Request) {
     .where(and(eq(bankSuspenseEntries.id, body.suspenseId), eq(bankSuspenseEntries.tenant_id, body.tenantId)))
     .limit(1);
   if (!entry) return NextResponse.json({ error: "Suspense entry not found" }, { status: 404 });
+  if (access.permissions.entityId && access.permissions.entityId !== entry.entity_id) {
+    return NextResponse.json({ error: "Forbidden for this branch/entity." }, { status: 403 });
+  }
 
   const [suspEnt] = await db
     .select({ name: entities.name, feature_flags: entities.feature_flags, is_gst_registered: entities.is_gst_registered })

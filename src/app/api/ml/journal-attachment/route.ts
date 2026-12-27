@@ -79,6 +79,9 @@ export async function GET(request: Request) {
   }
   const access = await ensureTenantAccess(tenantId, user.id, user.email);
   if (!access) return NextResponse.json({ error: "Forbidden" }, { status: 403 });
+  if (access.permissions.entityId && access.permissions.entityId !== entityId) {
+    return NextResponse.json({ error: "Forbidden for this branch/entity." }, { status: 403 });
+  }
 
   const { state, totalSamples, version } = await loadJournalAttachmentMlState(tenantId, entityId);
   return NextResponse.json({
@@ -104,6 +107,9 @@ export async function POST(request: Request) {
     const d = parsed.data;
     const access = await ensureTenantAccess(d.tenantId, user.id, user.email);
     if (!access) return NextResponse.json({ error: "Forbidden" }, { status: 403 });
+    if (access.permissions.entityId && access.permissions.entityId !== d.entityId) {
+      return NextResponse.json({ error: "Forbidden for this branch/entity." }, { status: 403 });
+    }
 
     const { state, totalSamples } = await loadJournalAttachmentMlState(d.tenantId, d.entityId);
     const predictions = predictJournalFromAttachment(state, {
@@ -140,6 +146,9 @@ export async function POST(request: Request) {
     const d = parsed.data;
     const access = await ensureTenantAccess(d.tenantId, user.id, user.email);
     if (!access) return NextResponse.json({ error: "Forbidden" }, { status: 403 });
+    if (access.permissions.entityId && access.permissions.entityId !== d.entityId) {
+      return NextResponse.json({ error: "Forbidden for this branch/entity." }, { status: 403 });
+    }
     if (!access.permissions.canCreate && access.role !== "MASTER_ADMIN") {
       return NextResponse.json({ error: "Write permission required to train journal attachment ML." }, { status: 403 });
     }

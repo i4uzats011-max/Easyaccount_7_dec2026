@@ -9,7 +9,7 @@ export default function PublicTdsWorkingPage() {
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div className="flex items-center gap-2">
             <Landmark className="h-5 w-5 text-emerald-600" />
-            <span className="font-bold text-slate-900">FinLedger EasyAccount — Public TDS Working &amp; FVU/RPU Utility (Stateless)</span>
+            <span className="font-bold text-slate-900">EasyAccount — Public TDS Working &amp; FVU/RPU Utility (Stateless)</span>
           </div>
           <div className="flex flex-wrap items-center gap-2">
             <Link

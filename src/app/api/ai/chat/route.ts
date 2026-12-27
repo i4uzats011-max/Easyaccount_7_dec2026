@@ -39,9 +39,14 @@ export async function GET(request: Request) {
 
   const access = await ensureTenantAccess(tenantId, user.id, user.email);
   if (!access) return NextResponse.json({ error: "Forbidden" }, { status: 403 });
+  const branchEntityId = access.permissions.entityId;
+  if (branchEntityId && entityId && entityId !== "ALL" && entityId !== branchEntityId) {
+    return NextResponse.json({ error: "Forbidden for this branch/entity." }, { status: 403 });
+  }
+  const effectiveEntityId = branchEntityId || (entityId && entityId !== "ALL" ? entityId : null);
 
   const [meta, aiCatalog] = await Promise.all([
-    getChatbotBootstrapMetadata(tenantId, entityId && entityId !== "ALL" ? entityId : null),
+    getChatbotBootstrapMetadata(tenantId, effectiveEntityId),
     listAiGatewayModels().catch(() => null),
   ]);
 
@@ -67,11 +72,16 @@ export async function POST(request: Request) {
 
   const access = await ensureTenantAccess(parsed.data.tenantId, user.id, user.email);
   if (!access) return NextResponse.json({ ok: false, error: "Forbidden" }, { status: 403 });
+  const branchEntityId = access.permissions.entityId;
+  if (branchEntityId && parsed.data.entityId && parsed.data.entityId !== "ALL" && parsed.data.entityId !== branchEntityId) {
+    return NextResponse.json({ ok: false, error: "Forbidden for this branch/entity." }, { status: 403 });
+  }
+  const effectiveEntityId = branchEntityId || parsed.data.entityId || null;
 
   try {
     const reply = await runSmartErpChatbotQuery({
       tenantId: parsed.data.tenantId,
-      entityId: parsed.data.entityId ?? null,
+      entityId: effectiveEntityId,
       prompt: parsed.data.prompt,
       modelId: parsed.data.modelId,
       useLlmSynthesis: parsed.data.useLlmSynthesis,

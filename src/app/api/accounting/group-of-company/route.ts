@@ -58,10 +58,17 @@ export async function GET(request: Request) {
   const access = await ensureTenantAccess(tenantId, user.id, user.email);
   if (!access) return NextResponse.json({ error: "Forbidden" }, { status: 403 });
 
+  const branchEntityId = access.permissions.entityId;
   const [tagMap, entRows, accRows, jlAggRows] = await Promise.all([
     loadTagMap(tenantId),
-    db.select().from(entities).where(eq(entities.tenant_id, tenantId)),
-    db.select().from(chartOfAccounts).where(eq(chartOfAccounts.tenant_id, tenantId)),
+    db
+      .select()
+      .from(entities)
+      .where(branchEntityId ? and(eq(entities.tenant_id, tenantId), eq(entities.id, branchEntityId)) : eq(entities.tenant_id, tenantId)),
+    db
+      .select()
+      .from(chartOfAccounts)
+      .where(branchEntityId ? and(eq(chartOfAccounts.tenant_id, tenantId), eq(chartOfAccounts.entity_id, branchEntityId)) : eq(chartOfAccounts.tenant_id, tenantId)),
     // Aggregate strictly POSTED vouchers inside PostgreSQL (avoids loading 185k+ journal_lines into RAM)
     db
       .select({
@@ -71,7 +78,11 @@ export async function GET(request: Request) {
       })
       .from(journalLines)
       .innerJoin(vouchers, eq(journalLines.voucher_id, vouchers.id))
-      .where(and(eq(journalLines.tenant_id, tenantId), eq(vouchers.status, "POSTED")))
+      .where(
+        branchEntityId
+          ? and(eq(journalLines.tenant_id, tenantId), eq(journalLines.entity_id, branchEntityId), eq(vouchers.status, "POSTED"))
+          : and(eq(journalLines.tenant_id, tenantId), eq(vouchers.status, "POSTED"))
+      )
       .groupBy(journalLines.account_id),
   ]);
 
@@ -198,8 +209,8 @@ export async function POST(request: Request) {
 
   const d = parsed.data;
   const access = await ensureTenantAccess(d.tenantId, user.id, user.email);
-  if (!access || !access.permissions.canCreate) {
-    return NextResponse.json({ error: "Permission denied" }, { status: 403 });
+  if (!access || !access.permissions.canCreate || access.permissions.entityId) {
+    return NextResponse.json({ error: "Workspace-wide write access required to modify Group of Company tags." }, { status: 403 });
   }
 
   const key = d.accountId || (d.ledgerName ? d.ledgerName.toLowerCase() : "");

@@ -144,7 +144,7 @@ export async function POST(request: Request) {
       const access = await ensureTenantAccess(tenantId, user.id, user.email);
       if (access) {
         hasTenantAccess = true;
-        tenantEntities = await db
+        const allEnts = await db
           .select({
             id: entities.id,
             name: entities.name,
@@ -155,6 +155,9 @@ export async function POST(request: Request) {
           })
           .from(entities)
           .where(eq(entities.tenant_id, tenantId));
+        tenantEntities = access.permissions.entityId
+          ? allEnts.filter((e) => e.id === access.permissions.entityId)
+          : allEnts;
       }
     } catch {
       // Proceed gracefully with raw extracted names
