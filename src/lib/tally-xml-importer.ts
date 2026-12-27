@@ -7,6 +7,7 @@ import {
   billAllocations,
   chartOfAccounts,
   db,
+  entities,
   godowns,
   inventoryItems,
   inventoryMovements,
@@ -20,6 +21,7 @@ import {
   vouchers,
 } from "@/db";
 import { ensureErpSchemaReady } from "@/lib/accounting";
+import { parseEntityFeatures } from "@/lib/features";
 import { extractPanFromGstin, resolvePanFromInputs } from "@/lib/gstin-utils";
 import {
   areUnitsCompatible,
@@ -281,12 +283,71 @@ function extractAllBlocks(block: string, tag: string): string[] {
   return block.match(re) ?? [];
 }
 
-function tallyDateToIso(raw: string): string {
-  const clean = raw.trim();
+export function tallyDateToIso(raw: string): string {
+  const clean = (raw || "").trim();
   if (/^\d{8}$/.test(clean)) {
+    const y = Number(clean.slice(0, 4));
+    const m = Number(clean.slice(4, 6));
+    const d = Number(clean.slice(6, 8));
+    if (y < 1900 || y > 2200 || m < 1 || m > 12 || d < 1 || d > 31) return "";
+    const dt = new Date(Date.UTC(y, m - 1, d));
+    if (dt.getUTCFullYear() !== y || dt.getUTCMonth() !== m - 1 || dt.getUTCDate() !== d) return "";
     return `${clean.slice(0, 4)}-${clean.slice(4, 6)}-${clean.slice(6, 8)}`;
   }
   return clean;
+}
+
+export function resolveStockItemGstRate(gstDetailsBlock: string): number {
+  const rateBlocks = extractAllBlocks(gstDetailsBlock, "RATEDETAILS.LIST");
+  if (rateBlocks.length === 0) return 18;
+  const igstRateBlock = rateBlocks.find((rb) =>
+    /igst|integrated/i.test(extractTag(rb, "GSTRATEDUTYHEAD"))
+  );
+  if (igstRateBlock) {
+    const raw = extractTag(igstRateBlock, "GSTRATE");
+    const n = raw !== "" ? Number(raw) : 18;
+    return Number.isFinite(n) && n >= 0 && n <= 100 ? n : 18;
+  }
+  const cgstRateBlock = rateBlocks.find((rb) =>
+    /\bcgst\b/i.test(extractTag(rb, "GSTRATEDUTYHEAD"))
+  );
+  const sgstRateBlock = rateBlocks.find((rb) =>
+    /\b(?:sgst|utgst)\b/i.test(extractTag(rb, "GSTRATEDUTYHEAD"))
+  );
+  if (cgstRateBlock || sgstRateBlock) {
+    const c = Number(extractTag(cgstRateBlock || "", "GSTRATE") || "0");
+    const s = Number(extractTag(sgstRateBlock || "", "GSTRATE") || "0");
+    const sum = (Number.isFinite(c) && c >= 0 ? c : 0) + (Number.isFinite(s) && s >= 0 ? s : 0);
+    return sum >= 0 && sum <= 100 ? sum : 18;
+  }
+  return 18;
+}
+
+export function buildMultiCurrencyAutoEnablePatch(
+  rawFeatureFlags: string | null | undefined,
+  isGstRegistered?: boolean
+): { changed: boolean; nextJson: string } {
+  const current = parseEntityFeatures(rawFeatureFlags, isGstRegistered);
+  if (current.multiCurrencyEnabled) {
+    return { changed: false, nextJson: rawFeatureFlags || JSON.stringify(current) };
+  }
+  let baseObj: Record<string, unknown> = {};
+  if (rawFeatureFlags) {
+    try {
+      const parsed = JSON.parse(rawFeatureFlags);
+      if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+        baseObj = parsed as Record<string, unknown>;
+      }
+    } catch {
+      baseObj = { ...current };
+    }
+  } else {
+    baseObj = { ...current };
+  }
+  return {
+    changed: true,
+    nextJson: JSON.stringify({ ...baseObj, multiCurrencyEnabled: true }),
+  };
 }
 
 /**
@@ -1236,7 +1297,7 @@ export async function parseTallyXmlModel(
           unit: unitSym,
           extra_units: JSON.stringify(il.altUnitCode && il.altUnitCode !== unitSym ? [il.altUnitCode] : []),
           is_unit_locked: pv.status === "POSTED",
-          qty_on_hand: safeFixed4(il.qty ? 0 : 0),
+          qty_on_hand: "0.0000",
           avg_cost: safeFixed4(il.rate || 0),
         });
       }
@@ -1303,7 +1364,10 @@ export async function parseTallyXmlModel(
         supplier_invoice_date: pv.supplierInvoiceDate,
         narration: pv.narration,
         party_name: pv.partyName,
-        party_gstin: pv.partyGstin || partyLedgerMeta?.gstin || "",
+        party_gstin:
+          pv.partyGstin ||
+          partyLedgerMeta?.gstin ||
+          (pv.partyName ? voucherPartyGstinMap.get(pv.partyName.trim().toLowerCase()) || "" : ""),
         place_of_supply: pv.placeOfSupply,
         gst_registration_type: pv.gstRegType || partyLedgerMeta?.gstRegType || "Regular",
         taxable_amount: taxableAmt.toFixed(2),
@@ -1596,10 +1660,16 @@ export async function parseTallyXmlModel(
         symbol,
         formalName: extractTag(block, "ORIGINALNAME") || extractTag(block, "FORMALNAME") || symbol,
         uqcCode: extractTag(block, "REPORTINGUQCNAME") || `${symbol}-${symbol}`,
-        decimalPlaces: Number(extractTag(block, "DECIMALPLACES") || "2") || 2,
+        decimalPlaces: (() => {
+          const rawDp = Number(extractTag(block, "DECIMALPLACES") || "2");
+          return Number.isFinite(rawDp) ? Math.max(0, Math.min(6, Math.round(rawDp))) : 2;
+        })(),
         isSimpleUnit: extractTag(block, "ISSIMPLEUNIT").toLowerCase() !== "no",
         baseUnitSymbol: cleanXmlUnit(extractTag(block, "BASEUNITS")),
-        conversionFactor: Number(extractTag(block, "CONVERSION") || "1") || 1,
+        conversionFactor: (() => {
+          const rawCf = Number(extractTag(block, "CONVERSION") || "1");
+          return Number.isFinite(rawCf) && rawCf > 0 ? rawCf : 1;
+        })(),
         guid: extractTag(block, "GUID"),
       });
       return;
@@ -1704,10 +1774,7 @@ export async function parseTallyXmlModel(
       const qty = openQtyExpr.qty;
       const gstDetailsBlock = extractAllBlocks(block, "GSTDETAILS.LIST").pop() || "";
       const hsnDetailsBlock = extractAllBlocks(block, "HSNDETAILS.LIST").pop() || "";
-      const igstRateBlock = extractAllBlocks(gstDetailsBlock, "RATEDETAILS.LIST").find((rb) =>
-        /igst|integrated/i.test(extractTag(rb, "GSTRATEDUTYHEAD"))
-      );
-      const parsedGstRate = igstRateBlock ? Number(extractTag(igstRateBlock, "GSTRATE") || "18") : 18;
+      const parsedGstRate = resolveStockItemGstRate(gstDetailsBlock);
       const initialExtras = Array.from(new Set([addUnit].filter((u) => Boolean(u && u !== baseUnit))));
       const canonKey = `${canonicalStockMergeKey(rawName)}::${baseUnit}`;
       const existingCanon = stockItemsMap.get(canonKey);
@@ -1733,8 +1800,14 @@ export async function parseTallyXmlModel(
         unit: baseUnit,
         additionalUnit: addUnit,
         extraUnits: initialExtras,
-        conversionNumerator: Number(extractTag(block, "CONVERSION") || "1") || 1,
-        conversionDenominator: Number(extractTag(block, "DENOMINATOR") || "1") || 1,
+        conversionNumerator: (() => {
+          const n = Number(extractTag(block, "CONVERSION") || "1");
+          return Number.isFinite(n) && n > 0 ? n : 1;
+        })(),
+        conversionDenominator: (() => {
+          const d = Number(extractTag(block, "DENOMINATOR") || "1");
+          return Number.isFinite(d) && d > 0 ? d : 1;
+        })(),
         hsnCode: extractTag(hsnDetailsBlock, "HSNCODE") || "8471",
         gstRate: Number.isFinite(parsedGstRate) ? parsedGstRate : 18,
         openingQty: qty,
@@ -2214,6 +2287,26 @@ export async function parseTallyXmlModel(
             sql`UPDATE party_profiles SET gstin = ${pGstin}, pan = CASE WHEN coalesce(pan, '') = '' THEN ${pPan} ELSE pan END, gst_registration_type = 'Regular' WHERE tenant_id = ${opts.tenantId}::uuid AND entity_id = ${opts.entityId}::uuid AND lower(trim(name)) = ${pLower} AND coalesce(gstin, '') = ''`
           )
         );
+      }
+    }
+    if (forexVouchersCount > 0 && opts.tenantId && opts.entityId) {
+      const entRows = await withTransientDbRetry("readEntityFlagsForFx", () =>
+        db
+          .select({ feature_flags: entities.feature_flags, is_gst_registered: entities.is_gst_registered })
+          .from(entities)
+          .where(and(eq(entities.id, opts.entityId!), eq(entities.tenant_id, opts.tenantId!)))
+          .limit(1)
+      );
+      if (entRows[0]) {
+        const patch = buildMultiCurrencyAutoEnablePatch(entRows[0].feature_flags, entRows[0].is_gst_registered);
+        if (patch.changed) {
+          await withTransientDbRetry("autoEnableMultiCurrency", () =>
+            db
+              .update(entities)
+              .set({ feature_flags: patch.nextJson })
+              .where(and(eq(entities.id, opts.entityId!), eq(entities.tenant_id, opts.tenantId!)))
+          );
+        }
       }
     }
   }

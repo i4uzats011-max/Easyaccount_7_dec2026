@@ -972,7 +972,7 @@ export async function runSmartErpChatbotQuery(input: {
     );
     answerSections.push(
       isHindi
-        ? `**GST Knowledge Compliance Audit (\`gst_ml\`):** Health **${gst.complianceHealthPct}%** | 180-दिन ITC रिस्क: **${gst.breached180dCount} बिल्स (${formatInr(gst.itcRisk180dInr)})** | Missing E-Way Bill (≥₹50k): **${gst.missingEwb50kCount}** | RCM वाउचर्स: **${gst.rcmCount}** | Sec 17(5) रिव्यू: **${gst.sec17_5BlockedKeywordsCount}** | Missing HSN आइटम्स: **${gst.zeroHsnItemsCount}**।`
+        ? `**GST Knowledge Compliance Audit (\`gst_ml\`):** Health **${gst.complianceHealthPct}%** | 180-दिन ITC रिस्क: **${gst.breached180dCount} बिल्स (${formatInr(gst.itcRisk180dInr)})** | Missing E-Way Bill (>₹50k): **${gst.missingEwb50kCount}** | RCM वाउचर्स: **${gst.rcmCount}** | Sec 17(5) रिव्यू: **${gst.sec17_5BlockedKeywordsCount}** | Missing HSN आइटम्स: **${gst.zeroHsnItemsCount}**।`
         : `**GST Knowledge Compliance Audit (\`gst_ml\`):** Health **${gst.complianceHealthPct}%** | 180d ITC: **${gst.breached180dCount} (${formatInr(gst.itcRisk180dInr)})** | Missing EWB: **${gst.missingEwb50kCount}** | RCM: **${gst.rcmCount}** | Sec 17(5): **${gst.sec17_5BlockedKeywordsCount}** | Zero HSN: **${gst.zeroHsnItemsCount}**.`
     );
     contextForLlm.push(`GST ML Audit: health=${gst.complianceHealthPct}%, 180d=${gst.breached180dCount} (₹${gst.itcRisk180dInr}), missingEwb=${gst.missingEwb50kCount}, rcm=${gst.rcmCount}, sec17_5=${gst.sec17_5BlockedKeywordsCount}, zeroHsn=${gst.zeroHsnItemsCount}.`);
@@ -1599,7 +1599,7 @@ export async function runSmartErpChatbotQuery(input: {
 
     answerSections.push(
       isHindi
-        ? `**Pre-Trained ML वर्गीकरण (HSN, GST & TDS):**\n• **टॉप HSN प्रेडिक्शन:** ${bestHsn ? `\`${bestHsn.hsn}\` (${bestHsn.description}) — GST **${bestHsn.gstRate}%**, Confidence ${Math.round(bestHsn.confidence * 100)}%` : "कृपया आइटम विवरण स्पष्ट लिखें"}\n• **E-Way Bill & GST:** ${mlOrch.gst.ewayBillRequired ? "₹50,000+ होने से E-Way Bill अनिवार्य" : "E-Way Bill सीमा ₹50,000 से कम"} (${mlOrch.gst.taxSplit})\n• **TDS / TCS सुझाव:** ${mlOrch.tds ? `Sec ${mlOrch.tds.section} @ ${mlOrch.tds.rate}% — ${mlOrch.tds.reason}` : mlOrch.tcs ? `Sec ${mlOrch.tcs.section} @ ${mlOrch.tcs.rate}%` : "मानक GST एंट्री"}`
+        ? `**Pre-Trained ML वर्गीकरण (HSN, GST & TDS):**\n• **टॉप HSN प्रेडिक्शन:** ${bestHsn ? `\`${bestHsn.hsn}\` (${bestHsn.description}) — GST **${bestHsn.gstRate}%**, Confidence ${Math.round(bestHsn.confidence * 100)}%` : "कृपया आइटम विवरण स्पष्ट लिखें"}\n• **E-Way Bill & GST:** ${mlOrch.gst.ewayBillRequired ? "₹50,000 से अधिक होने पर E-Way Bill अनिवार्य" : "E-Way Bill सीमा ₹50,000 तक"} (${mlOrch.gst.taxSplit})\n• **TDS / TCS सुझाव:** ${mlOrch.tds ? `Sec ${mlOrch.tds.section} @ ${mlOrch.tds.rate}% — ${mlOrch.tds.reason}` : mlOrch.tcs ? `Sec ${mlOrch.tcs.section} @ ${mlOrch.tcs.rate}%` : "मानक GST एंट्री"}`
         : `**Pre-Trained ML Classification:** HSN ${bestHsn ? `\`${bestHsn.hsn}\` (${bestHsn.gstRate}% GST)` : "N/A"} | GST: ${mlOrch.gst.taxSplit} | TDS: ${mlOrch.tds ? `Sec ${mlOrch.tds.section} @ ${mlOrch.tds.rate}%` : "None"}.`
     );
 

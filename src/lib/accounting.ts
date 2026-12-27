@@ -29,6 +29,7 @@ import {
 } from "@/db";
 import { decryptSecret, maskSecret } from "@/lib/crypto";
 import type { EntityFeatureFlags } from "@/lib/features";
+import { verifyGstinChecksum } from "@/lib/gstin-utils";
 import { evaluateStatutoryTaxAnd180DayExceptions } from "@/lib/tax-audit-exceptions";
 
 export const CORE_SAP_GL_ACCOUNTS = [
@@ -1960,15 +1961,15 @@ export async function computeFinancialStatements(
       if (!ent?.is_gst_registered) return false;
       if (v.voucher_type !== "SALES" && v.voucher_type !== "PURCHASE") return false;
       const gst = Number(v.gst_amount);
-      return (gst > 0 && !v.party_gstin && !v.is_import) || (Boolean(v.party_gstin) && v.party_gstin!.trim().length !== 15);
+      return (gst > 0 && !v.party_gstin && !v.is_import) || (Boolean(v.party_gstin) && !verifyGstinChecksum(v.party_gstin!));
     })
     .slice(0, 100)
     .map((v) => ({
       id: v.id,
       voucherNumber: v.voucher_number,
       reason:
-        v.party_gstin && v.party_gstin.trim().length !== 15
-          ? `GSTR-1/3B JSON Error: Invalid GSTIN length (${v.party_gstin})`
+        v.party_gstin && !verifyGstinChecksum(v.party_gstin)
+          ? `GSTR-1/3B JSON Error: Invalid GSTIN format/checksum (${v.party_gstin})`
           : "GSTR-1 B2B / GSTR-2B Match Warning: Missing Party GSTIN on taxable invoice",
     }));
 

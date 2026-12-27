@@ -965,7 +965,14 @@ function escXml(v: unknown): string {
 
 function isoToYmd(iso: string): string {
   const m = (iso || "").trim().match(/^(\d{4})-(\d{2})-(\d{2})/);
-  return m ? `${m[1]}${m[2]}${m[3]}` : "20260401";
+  if (!m) return "20260401";
+  const y = Number(m[1]);
+  const mo = Number(m[2]);
+  const d = Number(m[3]);
+  if (y < 1900 || y > 2200 || mo < 1 || mo > 12 || d < 1 || d > 31) return "20260401";
+  const dt = new Date(Date.UTC(y, mo - 1, d));
+  if (dt.getUTCFullYear() !== y || dt.getUTCMonth() !== mo - 1 || dt.getUTCDate() !== d) return "20260401";
+  return `${m[1]}${m[2]}${m[3]}`;
 }
 
 function fmtSym(code: string): string {

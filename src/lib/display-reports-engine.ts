@@ -1,5 +1,5 @@
 import "server-only";
-import { and, asc, eq, gte, inArray, lte, ne } from "drizzle-orm";
+import { and, asc, eq, gte, inArray, isNull, lte, ne, or } from "drizzle-orm";
 import {
   accountGroups,
   bankAllocations,
@@ -247,7 +247,10 @@ async function loadTenantDataset(opts: ReportFilterOptions): Promise<LoadedDatas
       .from(partyProfiles)
       .where(
         hasEntityScope
-          ? and(eq(partyProfiles.tenant_id, opts.tenantId), inArray(partyProfiles.entity_id, scopeIds!))
+          ? and(
+              eq(partyProfiles.tenant_id, opts.tenantId),
+              or(inArray(partyProfiles.entity_id, scopeIds!), isNull(partyProfiles.entity_id))
+            )
           : eq(partyProfiles.tenant_id, opts.tenantId)
       ),
     mode === "inventory_books" || mode === "inventory_statements" || mode === "statistics"
