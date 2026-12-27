@@ -658,14 +658,14 @@ export function parseCsiFileText(rawText: string, fileName = "challan.csi"): Par
     if (bsrIdx >= 0 && (dateIdx >= 0 || nums.length >= 2)) {
       const iso = dateIdx >= 0 ? normalizeDateIso(parts[dateIdx]) : new Date(Date.now() + 5.5 * 3600 * 1000).toISOString().slice(0, 10);
       const bsrCode = parts[bsrIdx];
-      const challanSerialNo = serialIdx >= 0 ? parts[serialIdx].padStart(5, "0").slice(-5) : "00001";
+      const challanSerialNo = serialIdx >= 0 ? parts[serialIdx].padStart(5, "0").slice(-5) : "";
       const amtNums = parts
         .slice(Math.max(bsrIdx, dateIdx, serialIdx) + 1)
         .filter((p) => /^\d+(?:\.\d{1,2})?$/.test(p) && Number(p) > 0)
         .map(Number);
       const totalAmount = amtNums.length > 0 ? amtNums[amtNums.length - 1] : 0;
       const taxAmount = amtNums.length >= 2 ? amtNums[0] : totalAmount;
-      const secMatch = parts.find((p) => /^(92[AB]|94[A-Z]|195|6CA)$/i.test(p)) || "94C";
+      const secMatch = parts.find((p) => /^(92[AB]|94[A-Z]|195|6CA)$/i.test(p)) || "";
       const minorHead: "200" | "400" = parts.includes("400") ? "400" : "200";
       if (totalAmount > 0) {
         challans.push({
