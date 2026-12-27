@@ -265,7 +265,7 @@ export function computeBooksSixGstLedgers(
   vouchers: VoucherLikeForGstHub[],
   store: GstPortalHubStore
 ): SixGstLedgersSummary {
-  const posted = vouchers.filter((v) => v.status === "POSTED");
+  const posted = vouchers.filter((v) => !v.status || v.status === "POSTED");
   let crI = 0, crC = 0, crS = 0, crCs = 0;
   let outTotal = 0, outCess = 0, cnTotal = 0, cnCess = 0;
   let rcmI = 0, rcmC = 0, rcmS = 0, rcmItc = 0;
@@ -290,7 +290,7 @@ export function computeBooksSixGstLedgers(
         rcmI += t.igst;
         rcmC += t.cgst;
         rcmS += t.sgst;
-        if (v.is_eligible_for_itc !== false) rcmItc += sum;
+        if (v.is_eligible_for_itc !== false) rcmItc += t.igst + t.cgst + t.sgst;
       }
     } else if (v.voucher_type === "DEBIT_NOTE") {
       if (v.is_eligible_for_itc !== false) {
@@ -624,7 +624,7 @@ export function scanBooksForNoticeRisks(
   const triggers: NoticeRiskTrigger[] = [];
 
   for (const v of vouchers) {
-    if (v.status !== "POSTED") continue;
+    if (v.status && v.status !== "POSTED") continue;
     const gstAmt = round2(Number(v.gst_amount || 0) || Number(v.igst_amount || 0) + Number(v.cgst_amount || 0) + Number(v.sgst_amount || 0));
     const totAmt = round2(Number(v.total_amount || 0));
     const pGstin = String(v.party_gstin || "").trim().toUpperCase();

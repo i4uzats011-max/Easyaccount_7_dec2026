@@ -92,26 +92,35 @@ export function ExecutiveAnalyticsPanel({
   );
 
   async function loadGroupOfCompany() {
-    const res = await fetch(`/api/accounting/group-of-company?tenantId=${encodeURIComponent(tenantId)}`, { cache: "no-store" });
-    const j = await res.json();
-    if (res.ok && j.ok) setGroupCoData({ groups: j.groups ?? [], availablePartyLedgers: j.availablePartyLedgers ?? [] });
+    try {
+      const res = await fetch(`/api/accounting/group-of-company?tenantId=${encodeURIComponent(tenantId)}`, { cache: "no-store" });
+      const j = await res.json().catch(() => ({}));
+      if (res.ok && j.ok) setGroupCoData({ groups: j.groups ?? [], availablePartyLedgers: j.availablePartyLedgers ?? [] });
+      else setGroupMsg(String(j.error || "Failed to load group balances"));
+    } catch (err) {
+      setGroupMsg(err instanceof Error ? err.message : "Network error loading group balances");
+    }
   }
 
   async function saveGroupOfCompanyTag() {
     if (!tagLedgerName.trim() || !tagGroupName.trim()) return;
     setGroupMsg(null);
-    const res = await fetch("/api/accounting/group-of-company", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ tenantId, ledgerName: tagLedgerName.trim(), groupOfCompany: tagGroupName.trim() }),
-    });
-    const j = await res.json();
-    if (res.ok) {
-      setGroupMsg(`Tagged "${tagLedgerName.trim()}" → "${tagGroupName.trim()}" ✓`);
-      setTagLedgerName("");
-      await loadGroupOfCompany();
-    } else {
-      setGroupMsg(String(j.error || "Save failed"));
+    try {
+      const res = await fetch("/api/accounting/group-of-company", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ tenantId, ledgerName: tagLedgerName.trim(), groupOfCompany: tagGroupName.trim() }),
+      });
+      const j = await res.json().catch(() => ({}));
+      if (res.ok) {
+        setGroupMsg(`Tagged "${tagLedgerName.trim()}" → "${tagGroupName.trim()}" ✓`);
+        setTagLedgerName("");
+        await loadGroupOfCompany();
+      } else {
+        setGroupMsg(String(j.error || "Save failed"));
+      }
+    } catch (err) {
+      setGroupMsg(err instanceof Error ? err.message : "Network error saving group tag");
     }
   }
   const [usdSpot, setUsdSpot] = useState("85");
@@ -128,7 +137,8 @@ export function ExecutiveAnalyticsPanel({
   const [advPaidQ2, setAdvPaidQ2] = useState("0");
   const [advPaidQ3, setAdvPaidQ3] = useState("0");
   const [advPaidQ4, setAdvPaidQ4] = useState("0");
-  const [tdsMonth, setTdsMonth] = useState(() => new Date().toISOString().slice(0, 7));
+  const todayIstIso = () => new Date(Date.now() + 5.5 * 3600 * 1000).toISOString().slice(0, 10);
+  const [tdsMonth, setTdsMonth] = useState(() => todayIstIso().slice(0, 7));
   const [tdsDrafts, setTdsDrafts] = useState<Array<{
     voucherId: string; voucherNo: string; postingDate: string; entityId: string; partyName: string;
     pan: string; panValid: boolean; sectionCode: string; formType: string; baseAmount: number;
@@ -137,7 +147,7 @@ export function ExecutiveAnalyticsPanel({
   const [tdsSelected, setTdsSelected] = useState<Set<string>>(new Set());
   const [tdsBsr, setTdsBsr] = useState("");
   const [tdsChallanNo, setTdsChallanNo] = useState("");
-  const [tdsChallanDate, setTdsChallanDate] = useState(() => new Date().toISOString().slice(0, 10));
+  const [tdsChallanDate, setTdsChallanDate] = useState(() => new Date(Date.now() + 5.5 * 3600 * 1000).toISOString().slice(0, 10));
   const [tdsBusy, setTdsBusy] = useState(false);
   const [tdsMsg, setTdsMsg] = useState<string | null>(null);
   const [ruleState, setRuleState] = useState<{
@@ -206,7 +216,7 @@ export function ExecutiveAnalyticsPanel({
     const byMonth = new Map<string, { inflow: number; outflow: number }>();
     for (const v of posted) {
       const m = String(v.posting_date || "").slice(0, 7);
-      if (!/^\d{4}-\d{2}$/.test(m)) continue;
+      if (!/^(?:19|20)\d{2}-(?:0[1-9]|1[0-2])$/.test(m)) continue;
       const amt = Math.abs(Number(v.total_amount || 0));
       const cur = byMonth.get(m) ?? { inflow: 0, outflow: 0 };
       if (hasBankCashFlow) {
@@ -258,18 +268,29 @@ export function ExecutiveAnalyticsPanel({
   const fxReval = useMemo(
     () =>
       computeForexRevaluation({
-        closingRates: { USD: Number(usdSpot) || 85, EUR: Number(eurSpot) || 92 },
+        closingRates: {
+          USD: Number(usdSpot) > 0 ? Number(usdSpot) : 0,
+          EUR: Number(eurSpot) > 0 ? Number(eurSpot) : 0,
+        },
         items: vouchers
-          .filter((v) => (!v.status || v.status === "POSTED") && v.currency_code && v.currency_code !== "INR")
-          .map((v) => ({
-            voucherId: v.id,
-            voucherNo: v.voucher_number,
-            partyName: v.party_name || "Overseas Party",
-            side: v.voucher_type === "SALES" ? ("RECEIVABLE_AR" as const) : ("PAYABLE_AP" as const),
-            currency: v.currency_code || "USD",
-            foreignAmount: Math.abs(Number(v.total_amount || 0)) / Math.max(0.0001, Number(v.exchange_rate || 1)),
-            bookedRateInr: Number(v.exchange_rate || 83),
-          })),
+          .filter((v) => {
+            if (v.status && v.status !== "POSTED") return false;
+            if (!v.currency_code || v.currency_code === "INR") return false;
+            const rate = Number(v.exchange_rate || 0);
+            return Number.isFinite(rate) && rate > 0;
+          })
+          .map((v) => {
+            const bookedRate = Number(v.exchange_rate);
+            return {
+              voucherId: v.id,
+              voucherNo: v.voucher_number,
+              partyName: v.party_name || "Overseas Party",
+              side: v.voucher_type === "SALES" ? ("RECEIVABLE_AR" as const) : ("PAYABLE_AP" as const),
+              currency: v.currency_code || "USD",
+              foreignAmount: Math.abs(Number(v.total_amount || 0)) / bookedRate,
+              bookedRateInr: bookedRate,
+            };
+          }),
       }),
     [vouchers, usdSpot, eurSpot]
   );
@@ -462,19 +483,24 @@ export function ExecutiveAnalyticsPanel({
     });
   }, [trialBalance, vouchers, accounts, revenue, expenses, cashClosing, receivables, payables, inventoryVal]);
 
+  const [currentFyStartYear] = useState(() => {
+    const ist = new Date(Date.now() + 5.5 * 3600 * 1000);
+    return ist.getUTCMonth() >= 3 ? ist.getUTCFullYear() : ist.getUTCFullYear() - 1;
+  });
+
   const advanceTaxRes = useMemo(
     () =>
       computeAdvanceTaxSchedule({
         constitution: taxConst,
-        fyStartYear: 2026,
+        fyStartYear: currentFyStartYear,
         estimatedTaxableIncome: Math.max(0, revenue - expenses),
-        tdsTcsCredit: Number(tdsCreditPaid) || 0,
-        paidQ1Jun: Number(advPaidQ1) || 0,
-        paidQ2Sep: Number(advPaidQ2) || 0,
-        paidQ3Dec: Number(advPaidQ3) || 0,
-        paidQ4Mar: Number(advPaidQ4) || 0,
+        tdsTcsCredit: Math.max(0, Number(tdsCreditPaid) || 0),
+        paidQ1Jun: Math.max(0, Number(advPaidQ1) || 0),
+        paidQ2Sep: Math.max(0, Number(advPaidQ2) || 0),
+        paidQ3Dec: Math.max(0, Number(advPaidQ3) || 0),
+        paidQ4Mar: Math.max(0, Number(advPaidQ4) || 0),
       }),
-    [taxConst, revenue, expenses, tdsCreditPaid, advPaidQ1, advPaidQ2, advPaidQ3, advPaidQ4]
+    [taxConst, currentFyStartYear, revenue, expenses, tdsCreditPaid, advPaidQ1, advPaidQ2, advPaidQ3, advPaidQ4]
   );
 
   async function loadTdsDrafts(m: string) {
@@ -523,6 +549,13 @@ export function ExecutiveAnalyticsPanel({
       });
       const j = await res.json();
       if (!res.ok) throw new Error(typeof j.error === "string" ? j.error : "Confirm failed (check 7-digit BSR & Challan No)");
+      const postedIds = new Set(picked.map((p) => p.voucherId));
+      setTdsDrafts((prev) => prev.filter((d) => !postedIds.has(d.voucherId)));
+      setTdsSelected((prev) => {
+        const next = new Set(prev);
+        for (const id of postedIds) next.delete(id);
+        return next;
+      });
       setTdsMsg(`Confirmed ${sectionCode} Challan ${tdsChallanNo} & posted ${j.postedCount} party ledger entries ✓`);
     } catch (err) {
       setTdsMsg(err instanceof Error ? err.message : "Confirm error");
@@ -706,7 +739,7 @@ export function ExecutiveAnalyticsPanel({
                         {g.entries.map((en) => (
                           <tr
                             key={en.accountId}
-                            onClick={() => setDrillTarget({ sourceReport: g.groupName, title: `${en.companyCode} — ${en.ledgerName}`, mode: "ACCOUNT", accountId: en.accountId, accountName: en.ledgerName, entityIds: en.entityId ? [en.entityId] : [] })}
+                            onClick={() => setDrillTarget({ sourceReport: g.groupName, title: `${en.companyCode} — ${en.ledgerName}`, mode: "ACCOUNT", accountId: en.accountId, accountName: en.ledgerName, entityIds: en.entityId && en.entityId !== "ALL" ? [en.entityId] : [] })}
                             className="hover:bg-indigo-50/70 cursor-pointer"
                           >
                             <td className="px-3 py-1 font-sans font-semibold">{en.companyCode} — {en.companyName}</td>
@@ -745,7 +778,7 @@ export function ExecutiveAnalyticsPanel({
                   {settlementAdvisor.recommendations.map((rec) => (
                     <tr
                       key={rec.id}
-                      onClick={() => setDrillTarget({ sourceReport: "Settlement Advisor", title: rec.partyOrAccount, mode: rec.category === "OPENING_BALANCE_RECON" ? "ALL" : "ACCOUNT", accountName: rec.partyOrAccount, entityIds: rec.entityId ? [rec.entityId] : [] })}
+                      onClick={() => setDrillTarget({ sourceReport: "Settlement Advisor", title: rec.partyOrAccount, mode: rec.category === "OPENING_BALANCE_RECON" ? "ALL" : "ACCOUNT", accountName: rec.partyOrAccount, entityIds: rec.entityId && rec.entityId !== "ALL" ? [rec.entityId] : [] })}
                       className="hover:bg-indigo-50/60 cursor-pointer"
                     >
                       <td className="px-2.5 py-1.5">
@@ -1094,7 +1127,7 @@ export function ExecutiveAnalyticsPanel({
                     <div key={sec} className="rounded-lg border border-slate-200 overflow-hidden">
                       <div className="bg-slate-50 px-3 py-2 flex flex-wrap justify-between items-center gap-2 border-b">
                         <span className="font-bold text-slate-900">Sec {sec} ({rows[0]?.formType}) — Base ₹{fmt(sumBase)} • TDS ₹{fmt(sumTds)}</span>
-                        <button type="button" disabled={tdsBusy || tdsBsr.length !== 7 || !tdsChallanNo.trim()} onClick={() => void confirmTdsChallan(sec)} className="rounded bg-emerald-700 hover:bg-emerald-800 px-3 py-1 text-[10px] font-bold text-white disabled:opacity-40">
+                        <button type="button" disabled={tdsBusy || tdsBsr.length !== 7 || !tdsChallanNo.trim() || !tdsChallanDate} onClick={() => void confirmTdsChallan(sec)} className="rounded bg-emerald-700 hover:bg-emerald-800 px-3 py-1 text-[10px] font-bold text-white disabled:opacity-40">
                           Confirm {sec} Challan &amp; Auto-Post Ledgers
                         </button>
                       </div>

@@ -92,14 +92,21 @@ export function cleanPdfGlyphs(text: string): string {
     .trim();
 }
 
+function isValidUtcIso(y: number, m: number, d: number): boolean {
+  if (y < 1990 || y > 2100 || m < 1 || m > 12 || d < 1 || d > 31) return false;
+  const dt = new Date(Date.UTC(y, m - 1, d));
+  return dt.getUTCFullYear() === y && dt.getUTCMonth() + 1 === m && dt.getUTCDate() === d;
+}
+
 function normalizeDateToken(raw: string): string {
   const s = cleanPdfGlyphs(raw).replace(/\s+/g, "");
   if (!s) return "";
   const iso = s.match(/^(\d{4})[-/.](\d{1,2})[-/.](\d{1,2})/);
   if (iso) {
+    const yr = Number(iso[1]);
     const mo = Number(iso[2]);
     const da = Number(iso[3]);
-    if (mo >= 1 && mo <= 12 && da >= 1 && da <= 31) {
+    if (isValidUtcIso(yr, mo, da)) {
       return `${iso[1]}-${iso[2].padStart(2, "0")}-${iso[3].padStart(2, "0")}`;
     }
   }
@@ -108,7 +115,7 @@ function normalizeDateToken(raw: string): string {
     const yr = dmyNum[3].length === 2 ? `20${dmyNum[3]}` : dmyNum[3];
     const mo = Number(dmyNum[2]);
     const da = Number(dmyNum[1]);
-    if (mo >= 1 && mo <= 12 && da >= 1 && da <= 31 && Number(yr) >= 1990 && Number(yr) <= 2100) {
+    if (isValidUtcIso(Number(yr), mo, da)) {
       return `${yr}-${dmyNum[2].padStart(2, "0")}-${dmyNum[1].padStart(2, "0")}`;
     }
   }
@@ -118,7 +125,7 @@ function normalizeDateToken(raw: string): string {
     if (m) {
       const yr = dmyText[3].length === 2 ? `20${dmyText[3]}` : dmyText[3];
       const da = Number(dmyText[1]);
-      if (da >= 1 && da <= 31 && Number(yr) >= 1990 && Number(yr) <= 2100) {
+      if (isValidUtcIso(Number(yr), Number(m), da)) {
         return `${yr}-${m}-${dmyText[1].padStart(2, "0")}`;
       }
     }
@@ -837,7 +844,7 @@ export function parseWordBoxesToBankStatement(
       const isNewSlRow =
         hasSlNo &&
         slNum > 0 &&
-        slNum >= lastSlNo &&
+        slNum > lastSlNo &&
         slNum <= lastSlNo + 10 &&
         (buckets.has("txndate") || buckets.has("valuedate") || buckets.has("tranid") || buckets.has("remarks") || buckets.has("debit") || buckets.has("credit"));
 

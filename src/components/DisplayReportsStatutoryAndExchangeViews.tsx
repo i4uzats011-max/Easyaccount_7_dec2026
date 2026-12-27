@@ -885,11 +885,15 @@ export function ExchangeHubModal({
     setBusy(true);
     try {
       const res = await fetch(`/api/accounting/display-reports?tenantId=${encodeURIComponent(tenantId)}&mode=gst_suite&retPeriod=${encodeURIComponent(period)}`, { cache: "no-store" });
-      const json = await res.json();
+      const json = await res.json().catch(() => ({}));
       if (res.ok) {
         downloadJson(`${target.toUpperCase()}_${period}.json`, json[target] ?? {});
         onStatus(`Exported offline ${target.toUpperCase()} JSON for ${period}.`);
+      } else {
+        onStatus(`Export failed (${res.status}): ${String(json.error || "Report unavailable")}`);
       }
+    } catch (err) {
+      onStatus(`Export failed: ${err instanceof Error ? err.message : "Network error"}`);
     } finally {
       setBusy(false);
     }
@@ -933,7 +937,7 @@ export function ExchangeHubModal({
             <button type="button" disabled={busy} onClick={() => void runExport("gstr3b")} className="flex items-center justify-center gap-1.5 rounded-lg bg-emerald-600 text-white py-2 font-semibold">
               <Download className="h-3.5 w-3.5" /> Export GSTR-3B Offline
             </button>
-            <button type="button" onClick={() => onStatus(`Recompute GSTR-2B queued for period ${period}.`)} className="flex items-center justify-center gap-1.5 rounded-lg border border-slate-300 bg-white py-2 font-semibold">
+            <button type="button" onClick={() => onStatus(`Open GST Workspace → GSTR-2B / IMS tab to recompute ${period} via connected GSP.`)} className="flex items-center justify-center gap-1.5 rounded-lg border border-slate-300 bg-white py-2 font-semibold">
               <RefreshCw className="h-3.5 w-3.5" /> Recompute GSTR-2B
             </button>
             <a href="https://services.gst.gov.in" target="_blank" rel="noreferrer" className="flex items-center justify-center gap-1.5 rounded-lg border border-indigo-300 bg-indigo-50 text-[#4c3cce] py-2 font-semibold">

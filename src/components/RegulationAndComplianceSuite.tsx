@@ -519,10 +519,12 @@ export function EnterpriseComplianceSuite({
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ tenantId, action: "MAKER_CHECKER_DECISION", voucherId, decision }),
       });
-      const json = await res.json();
-      setMsg(res.ok ? `Voucher ${decision === "APPROVE_POST" ? "Approved & Posted" : "Cancelled"} (Audit trail recorded).` : json.error);
+      const json = await res.json().catch(() => ({}));
+      setMsg(res.ok ? `Voucher ${decision === "APPROVE_POST" ? "Approved & Posted" : "Cancelled"} (Audit trail recorded).` : json.error || "Decision failed");
       await loadPack();
       onChanged?.();
+    } catch (err) {
+      setMsg(err instanceof Error ? err.message : "Network error processing decision");
     } finally {
       setBusyId(null);
     }
@@ -538,10 +540,12 @@ export function EnterpriseComplianceSuite({
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ tenantId, suspenseId, targetAccountId }),
       });
-      const json = await res.json();
-      setMsg(res.ok ? `Auto-BRS Voucher Created: ${json.voucher?.voucher_number}` : json.error);
+      const json = await res.json().catch(() => ({}));
+      setMsg(res.ok ? `Auto-BRS Voucher Created: ${json.voucher?.voucher_number}` : json.error || "Auto-reconcile failed");
       await loadPack();
       onChanged?.();
+    } catch (err) {
+      setMsg(err instanceof Error ? err.message : "Network error reconciling bank entry");
     } finally {
       setBusyId(null);
     }
@@ -553,9 +557,11 @@ export function EnterpriseComplianceSuite({
     const url = URL.createObjectURL(blob);
     const a = document.createElement("a");
     a.href = url;
-    a.download = `form-3cd-audit-pack-${new Date().toISOString().slice(0, 10)}.json`;
+    a.download = `form-3cd-audit-pack-${new Date(Date.now() + 5.5 * 3600 * 1000).toISOString().slice(0, 10)}.json`;
+    document.body.appendChild(a);
     a.click();
-    URL.revokeObjectURL(url);
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
   }
 
   if (!pack) return null;
@@ -796,8 +802,8 @@ export function AccountantKnowledgeCoachPanel() {
   const rules = queryAccountantPreventiveKnowledge({ domain, search: query });
   const vehReport = evaluateVehicleCapacityAndInsurance(
     vehNo,
-    Number(vehWeight || 0),
-    Number(vehCbm || 0),
+    Math.max(0, Number(vehWeight || 0)),
+    Math.max(0, Number(vehCbm || 0)),
     vehInsExp
   );
 
@@ -980,7 +986,7 @@ export function ContextualKnowledgeBar({
             onClick={onOpenFullCoach}
             className="rounded bg-[#4c3cce] px-2.5 py-0.5 text-[11px] font-semibold text-white hover:bg-[#3f31b8]"
           >
-            13-Domain Coach &amp; Vehicle Check
+            14-Domain Coach &amp; Vehicle Check
           </button>
         </div>
       </div>

@@ -302,7 +302,7 @@ export function VoucherAlterationModal({
               const resolvedForex =
                 rawForex > 0
                   ? rawForex
-                  : lc !== "INR" && lfx > 1 && inrAmt > 0
+                  : lc !== "INR" && lfx > 0 && inrAmt > 0
                     ? Number((inrAmt / lfx).toFixed(4))
                     : 0;
               return {
@@ -395,7 +395,7 @@ export function VoucherAlterationModal({
     if (currencyCode === "INR") return;
     setInvLines((prev) =>
       prev.map((l) => {
-        const fx = l.forex_amount > 0 ? l.forex_amount : safeRate > 1 ? Number((l.taxable_amount / safeRate).toFixed(4)) : 0;
+        const fx = l.forex_amount > 0 ? l.forex_amount : safeRate > 0 ? Number((l.taxable_amount / safeRate).toFixed(4)) : 0;
         const nextInr = Number((fx * safeRate).toFixed(2));
         const nextUnitRate = l.qty > 0 ? Number((nextInr / l.qty).toFixed(4)) : l.rate;
         return {
@@ -422,8 +422,13 @@ export function VoucherAlterationModal({
         body: JSON.stringify({ tenantId, voucherId, ...payload }),
       });
       const raw = await res.text();
-      const json = raw ? JSON.parse(raw) : {};
-      if (!res.ok) throw new Error(json.error || "Update failed");
+      let json: { error?: string } = {};
+      try {
+        json = raw ? (JSON.parse(raw) as { error?: string }) : {};
+      } catch {
+        json = {};
+      }
+      if (!res.ok) throw new Error(json.error || `Update failed (${res.status})`);
       onMutated?.(msg);
       if (closeAfter) onClose();
     } catch (err) {
@@ -520,8 +525,13 @@ export function VoucherAlterationModal({
         body: JSON.stringify(patchPayload),
       });
       const patchRaw = await patchRes.text();
-      const patchJson = patchRaw ? JSON.parse(patchRaw) : {};
-      if (!patchRes.ok) throw new Error(patchJson.error || "Voucher alteration save failed.");
+      let patchJson: { error?: string } = {};
+      try {
+        patchJson = patchRaw ? (JSON.parse(patchRaw) as { error?: string }) : {};
+      } catch {
+        patchJson = {};
+      }
+      if (!patchRes.ok) throw new Error(patchJson.error || `Voucher alteration save failed (${patchRes.status}).`);
 
       // Also persist vehicle / transporter / audit status
       const auditRes = await fetch("/api/accounting/display-reports", {
@@ -543,20 +553,25 @@ export function VoucherAlterationModal({
         const aj = await auditRes.json().catch(() => ({}));
         throw new Error(aj.error || "Failed updating transport/status metadata.");
       }
-      const auditNoteRes = await fetch("/api/accounting/display-reports", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          action: "update_voucher_audit",
-          tenantId,
-          voucherIds: [voucherId],
-          auditStatus,
-          auditNote,
-        }),
-      });
-      if (!auditNoteRes.ok) {
-        const anj = await auditNoteRes.json().catch(() => ({}));
-        throw new Error(anj.error || "Failed updating voucher audit verification note.");
+      const auditChanged =
+        auditStatus !== (data.voucher.audit_status || "NOT_VERIFIED") ||
+        auditNote !== (data.voucher.audit_note || "");
+      if (auditChanged) {
+        const auditNoteRes = await fetch("/api/accounting/display-reports", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            action: "update_voucher_audit",
+            tenantId,
+            voucherIds: [voucherId],
+            auditStatus,
+            auditNote,
+          }),
+        });
+        if (!auditNoteRes.ok) {
+          const anj = await auditNoteRes.json().catch(() => ({}));
+          throw new Error(anj.error || "Voucher saved, but failed updating audit verification note.");
+        }
       }
 
       setInvDirty(false);
@@ -1104,7 +1119,7 @@ export function VoucherAlterationModal({
                                         const fxUnit = r.qty > 0 && r.forex_amount > 0 ? r.forex_amount / r.qty : 0;
                                         const nextFx = fxUnit > 0 ? Number((q * fxUnit).toFixed(4)) : r.forex_amount;
                                         const nextInr =
-                                          nextFx > 0 && r.exchange_rate > 1
+                                          nextFx > 0 && r.exchange_rate > 0 && r.currency_code !== "INR"
                                             ? Number((nextFx * r.exchange_rate).toFixed(2))
                                             : Number((q * r.rate).toFixed(2));
                                         return { ...r, qty: q, billed_qty: q, forex_amount: nextFx, taxable_amount: nextInr };
@@ -1149,7 +1164,7 @@ export function VoucherAlterationModal({
                                         setInvLines((p) =>
                                           p.map((r, i) => {
                                             if (i !== idx) return r;
-                                            const fxRateUse = r.exchange_rate > 1 ? r.exchange_rate : exchangeRate;
+                                            const fxRateUse = r.exchange_rate > 0 && r.currency_code !== "INR" ? r.exchange_rate : exchangeRate;
                                             const inrAmt = Number((fxAmt * fxRateUse).toFixed(2));
                                             const unitInr = r.qty > 0 ? Number((inrAmt / r.qty).toFixed(4)) : r.rate;
                                             return {
@@ -1170,7 +1185,7 @@ export function VoucherAlterationModal({
                                 </td>
                                 <td className="py-1 px-1.5 text-right text-amber-800">
                                   {isReadOnly ? (
-                                    il.exchange_rate > 1 ? il.exchange_rate.toFixed(4) : "—"
+                                    il.exchange_rate > 0 && (il.currency_code || currencyCode) !== "INR" ? il.exchange_rate.toFixed(4) : "—"
                                   ) : (
                                     <input
                                       type="number"

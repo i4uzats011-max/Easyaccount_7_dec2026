@@ -149,8 +149,16 @@ export function classifyStockMovementVelocity(input: {
     const val = round2(qty * Math.max(0, Number(it.avgCost || 0)));
     const outQ = Math.max(0, Number(it.outwardQtyPeriod || 0));
     const turnover = qty > 0 ? round2(outQ / qty) : outQ > 0 ? 99 : 0;
-    const lastMs = it.lastSaleDate && /^\d{4}-\d{2}-\d{2}/.test(it.lastSaleDate) ? Date.parse(`${it.lastSaleDate.slice(0, 10)}T00:00:00Z`) : null;
-    const daysSinceLast = lastMs !== null ? Math.max(0, Math.floor((asOfMs - lastMs) / 86400000)) : null;
+    let lastMs: number | null = null;
+    if (it.lastSaleDate && /^\d{4}-\d{2}-\d{2}/.test(it.lastSaleDate)) {
+      const dStr = it.lastSaleDate.slice(0, 10);
+      const [yy, mm, dd] = dStr.split("-").map(Number);
+      const dt = new Date(Date.UTC(yy, mm - 1, dd));
+      if (dt.getUTCFullYear() === yy && dt.getUTCMonth() + 1 === mm && dt.getUTCDate() === dd) {
+        lastMs = dt.getTime();
+      }
+    }
+    const daysSinceLast = lastMs !== null && Number.isFinite(asOfMs) ? Math.max(0, Math.floor((asOfMs - lastMs) / 86400000)) : null;
 
     let band: VelocityBand;
     if (outQ <= 0 && qty > 0) band = "DEAD_STOCK";

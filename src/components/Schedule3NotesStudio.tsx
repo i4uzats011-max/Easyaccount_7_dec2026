@@ -217,8 +217,10 @@ export function Schedule3NotesStudio({
               const a = document.createElement("a");
               a.href = url;
               a.download = `Finalization_SchIII_${fyLabel}.json`;
+              document.body.appendChild(a);
               a.click();
-              URL.revokeObjectURL(url);
+              a.remove();
+              setTimeout(() => URL.revokeObjectURL(url), 1000);
             }}
             className="rounded-lg bg-[#4c3cce] px-2.5 py-1 font-semibold text-white inline-flex items-center gap-1 disabled:opacity-50"
           >
@@ -296,7 +298,7 @@ export function Schedule3NotesStudio({
             </label>
             <label className="space-y-1">
               <span className="font-bold text-slate-700">Note #</span>
-              <input type="number" value={newNoteNo} onChange={(e) => setNewNoteNo(Number(e.target.value) || 15)} className="w-16 rounded-lg border border-slate-300 bg-white px-2 py-1.5 font-mono" />
+              <input type="number" min={1} value={newNoteNo} onChange={(e) => setNewNoteNo(Math.max(1, Number(e.target.value) || 15))} className="w-16 rounded-lg border border-slate-300 bg-white px-2 py-1.5 font-mono" />
             </label>
             <button
               type="button"
@@ -315,7 +317,9 @@ export function Schedule3NotesStudio({
             <button
               type="button"
               onClick={() => {
-                const startY = Number(fyLabel.slice(0, 4)) || 2026;
+                const ist = new Date(Date.now() + 5.5 * 3600 * 1000);
+                const fallbackFy = ist.getUTCMonth() >= 3 ? ist.getUTCFullYear() : ist.getUTCFullYear() - 1;
+                const startY = Number(fyLabel.slice(0, 4)) || fallbackFy;
                 const prevFy = `${startY - 1}-${String(startY).slice(-2)}`;
                 void mutate({ action: "clone_from_prev_fy", sourceFy: prevFy, targetFy: fyLabel }, `Cloned FY ${prevFy} headings & mappings into FY ${fyLabel}.`);
               }}
@@ -334,7 +338,15 @@ export function Schedule3NotesStudio({
                     <div className="text-[10px] text-slate-500">{ch.sectionType} • {ch.mappedCount} ledgers</div>
                     <div className="font-mono font-bold text-[#4c3cce] mt-0.5">{ch.totalAmount < 0 ? "(-)" : ""}₹{fmt(ch.totalAmount)}</div>
                   </div>
-                  <button type="button" onClick={() => void mutate({ action: "delete_heading", headingId: ch.id }, "Deleted custom heading.")} className="text-rose-600 hover:bg-rose-50 rounded p-1">
+                  <button
+                    type="button"
+                    aria-label={`Delete custom heading ${ch.headingName}`}
+                    onClick={() => {
+                      if (typeof window !== "undefined" && !window.confirm(`Delete custom heading "Note ${ch.noteNo}: ${ch.headingName}"?`)) return;
+                      void mutate({ action: "delete_heading", headingId: ch.id }, "Deleted custom heading.");
+                    }}
+                    className="text-rose-600 hover:bg-rose-50 rounded p-1"
+                  >
                     <Trash2 className="h-3.5 w-3.5" />
                   </button>
                 </div>
@@ -516,7 +528,7 @@ export function Schedule3NotesStudio({
                   document.body.appendChild(a);
                   a.click();
                   a.remove();
-                  URL.revokeObjectURL(url);
+                  setTimeout(() => URL.revokeObjectURL(url), 1000);
                   onStatus?.(`Exported P&L Summary CSV (FY ${fyLabel}) ✓`);
                 }}
                 className="rounded-lg border border-slate-300 bg-white hover:bg-slate-50 px-2.5 py-1 text-[11px] font-semibold text-slate-700"
@@ -588,7 +600,7 @@ export function Schedule3NotesStudio({
                   document.body.appendChild(a);
                   a.click();
                   a.remove();
-                  URL.revokeObjectURL(url);
+                  setTimeout(() => URL.revokeObjectURL(url), 1000);
                   onStatus?.(`Exported Notes Index CSV (FY ${fyLabel}) ✓`);
                 }}
                 className="rounded border border-white/25 bg-white/10 hover:bg-white/20 px-2 py-0.5 text-[10px] font-semibold print:hidden"

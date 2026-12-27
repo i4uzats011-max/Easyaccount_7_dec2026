@@ -418,17 +418,17 @@ export function PayrollHrPanel({
           bankName,
           bankAccountNo: bankAcc,
           bankIfsc,
-          basicSalary: Number(basicSalary) || 0,
-          daSalary: Number(daSalary) || 0,
-          hra: Number(hra) || 0,
-          conveyanceAllowance: Number(conveyance) || 0,
-          specialAllowance: Number(specialAllow) || 0,
+          basicSalary: Math.max(0, Number(basicSalary) || 0),
+          daSalary: Math.max(0, Number(daSalary) || 0),
+          hra: Math.max(0, Number(hra) || 0),
+          conveyanceAllowance: Math.max(0, Number(conveyance) || 0),
+          specialAllowance: Math.max(0, Number(specialAllow) || 0),
           epfApplicable,
           epfCap15k,
           esiApplicable,
           ptApplicable,
-          ptAmount: Number(ptAmount) || 0,
-          tdsMonthly: Number(tdsMonthly) || 0,
+          ptAmount: Math.max(0, Number(ptAmount) || 0),
+          tdsMonthly: Math.max(0, Number(tdsMonthly) || 0),
           status: empStatus,
           effectiveFrom: empEffectiveFrom,
           changeNote: empChangeNote,
@@ -456,6 +456,7 @@ export function PayrollHrPanel({
 
   async function handleDeleteEmployee(emp: ApiEmployee) {
     if (!currentEntity) return;
+    if (typeof window !== "undefined" && !window.confirm(`Remove employee ${emp.full_name} (${emp.emp_code})?`)) return;
     setBusy(true);
     try {
       const res = await fetch("/api/accounting/payroll", {
@@ -468,7 +469,10 @@ export function PayrollHrPanel({
           employeeId: emp.id,
         }),
       });
-      if (!res.ok) throw new Error("Failed to remove employee");
+      if (!res.ok) {
+        const j = await res.json().catch(() => ({}));
+        throw new Error(j.error || "Failed to remove employee");
+      }
       await loadPayrollData();
       onStatus(`Removed employee ${emp.full_name}`);
     } catch (err) {
@@ -1056,6 +1060,7 @@ export function PayrollHrPanel({
                                 <button
                                   key={st}
                                   type="button"
+                                  disabled={busy}
                                   onClick={() =>
                                     handleMarkAttendance([
                                       {
@@ -1077,6 +1082,7 @@ export function PayrollHrPanel({
                               ))}
                               <button
                                 type="button"
+                                disabled={busy}
                                 onClick={() =>
                                   handleMarkAttendance([
                                     {
@@ -1179,7 +1185,8 @@ export function PayrollHrPanel({
                   </thead>
                   <tbody className="divide-y divide-slate-100">
                     {computedPreviewLines.map((line) => {
-                      const emp = activeEmployees.find((e) => e.id === line.employeeId)!;
+                      const emp = activeEmployees.find((e) => e.id === line.employeeId);
+                      if (!emp) return null;
                       return (
                         <tr key={line.employeeId} className="hover:bg-slate-50">
                           <td className="px-2.5 py-2">
@@ -1486,8 +1493,9 @@ export function PayrollHrPanel({
                     <label className="block font-semibold text-slate-700 mb-1">EPF Wage Ceiling (Rs)</label>
                     <input
                       type="number"
+                      min={0}
                       value={configForm.pfWageCeiling}
-                      onChange={(e) => setConfigForm((p) => ({ ...p, pfWageCeiling: Number(e.target.value) || 0 }))}
+                      onChange={(e) => setConfigForm((p) => ({ ...p, pfWageCeiling: Math.max(0, Number(e.target.value) || 0) }))}
                       className="w-full rounded border border-slate-300 px-2.5 py-1.5 font-mono"
                     />
                   </div>
@@ -1495,8 +1503,9 @@ export function PayrollHrPanel({
                     <label className="block font-semibold text-slate-700 mb-1">ESIC Gross Ceiling (Rs)</label>
                     <input
                       type="number"
+                      min={0}
                       value={configForm.esiWageCeiling}
-                      onChange={(e) => setConfigForm((p) => ({ ...p, esiWageCeiling: Number(e.target.value) || 0 }))}
+                      onChange={(e) => setConfigForm((p) => ({ ...p, esiWageCeiling: Math.max(0, Number(e.target.value) || 0) }))}
                       className="w-full rounded border border-slate-300 px-2.5 py-1.5 font-mono"
                     />
                   </div>

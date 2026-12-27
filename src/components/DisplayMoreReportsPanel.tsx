@@ -347,8 +347,10 @@ export function DisplayMoreReportsPanel({
     const a = document.createElement("a");
     a.href = url;
     a.download = `EasyAccount_${activeEntry.id}_${fromDate}_to_${toDate}.csv`;
+    document.body.appendChild(a);
     a.click();
-    URL.revokeObjectURL(url);
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
     setStatusMsg(`Exported Excel CSV for "${activeEntry.label}" (${fromDate} to ${toDate}).`);
   }
 
@@ -358,8 +360,10 @@ export function DisplayMoreReportsPanel({
     const a = document.createElement("a");
     a.href = url;
     a.download = `EasyAccount_${activeEntry.id}_${fromDate}_to_${toDate}.json`;
+    document.body.appendChild(a);
     a.click();
-    URL.revokeObjectURL(url);
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
     setStatusMsg(`Exported "${activeEntry.label}" JSON.`);
   }
 
@@ -932,8 +936,8 @@ export function DisplayMoreReportsPanel({
                 const isMultiYear = endY - startY > 1;
                 const yr = isMultiYear
                   ? monthIdx >= 4
-                    ? Math.min(2026, endY - 1)
-                    : Math.min(2027, endY)
+                    ? endY - 1
+                    : endY
                   : monthIdx >= 4
                     ? startY
                     : endY;
@@ -955,8 +959,8 @@ export function DisplayMoreReportsPanel({
                 const isMultiYear = endY - startY > 1;
                 const yr = isMultiYear
                   ? monthIdx >= 4
-                    ? Math.min(2026, endY - 1)
-                    : Math.min(2027, endY)
+                    ? endY - 1
+                    : endY
                   : monthIdx >= 4
                     ? startY
                     : endY;

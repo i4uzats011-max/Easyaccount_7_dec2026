@@ -713,7 +713,7 @@ export function InventoryAndAuditReportsRenderer({
           <table className="w-full text-xs">
             <tbody className="divide-y divide-slate-100">
               {activeRows.length === 0 ? (
-                <tr><td className="py-8 text-center text-slate-500 flex items-center justify-center gap-1.5"><CheckCircle2 className="h-4 w-4 text-emerald-600" /> Zero exceptions found in this category.</td></tr>
+                <tr><td colSpan={3} className="py-8 text-center text-slate-500"><div className="inline-flex items-center justify-center gap-1.5"><CheckCircle2 className="h-4 w-4 text-emerald-600" /> Zero exceptions found in this category.</div></td></tr>
               ) : (
                 activeRows.map((r, i) => (
                   <tr

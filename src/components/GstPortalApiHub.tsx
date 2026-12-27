@@ -819,16 +819,23 @@ export function GstPortalApiHub({
               <button
                 type="button"
                 disabled={busy}
-                onClick={() =>
+                onClick={() => {
+                  const ig = Math.max(0, Number(revIgst || 0));
+                  const cg = Math.max(0, Number(revCgst || 0));
+                  const sg = Math.max(0, Number(revSgst || 0));
+                  if (ig + cg + sg <= 0) {
+                    onError("Enter a positive IGST, CGST, or SGST amount to record.");
+                    return;
+                  }
                   void mutateHub(
                     {
                       action: "save_reversal",
                       entry: {
                         period: retPeriod,
                         entryType: revType,
-                        igst: Number(revIgst || 0),
-                        cgst: Number(revCgst || 0),
-                        sgst: Number(revSgst || 0),
+                        igst: ig,
+                        cgst: cg,
+                        sgst: sg,
                         reason: revReason,
                       },
                     },
@@ -840,8 +847,8 @@ export function GstPortalApiHub({
                       setRevSgst("");
                       setRevReason("");
                     }
-                  })
-                }
+                  });
+                }}
                 className="rounded-lg bg-[#4c3cce] px-3 py-1.5 font-semibold text-white disabled:opacity-50"
               >
                 + Record
@@ -1216,7 +1223,7 @@ export function GstPortalApiHub({
               <div className="flex gap-2">
                 <button
                   type="button"
-                  disabled={busy}
+                  disabled={busy || !(Number(p9Amt) > 0) || (p9FromMaj === p9ToMaj && p9FromMin === p9ToMin)}
                   onClick={() =>
                     void mutateHub(
                       { action: "save_pmt09", transfer: { fromMajor: p9FromMaj, fromMinor: p9FromMin, toMajor: p9ToMaj, toMinor: p9ToMin, amount: Number(p9Amt || 0), reason: p9Reason } },
@@ -1229,13 +1236,13 @@ export function GstPortalApiHub({
                 </button>
                 <button
                   type="button"
-                  disabled={busy}
+                  disabled={busy || !(Number(p9Amt) > 0) || (p9FromMaj === p9ToMaj && p9FromMin === p9ToMin)}
                   onClick={() =>
                     void runGspProbe("gst_pmt09_transfer", "Submit PMT-09 Transfer (GSP)", {
                       payload: { fromMajor: p9FromMaj, fromMinor: p9FromMin, toMajor: p9ToMaj, toMinor: p9ToMin, amount: Number(p9Amt || 0) },
                     })
                   }
-                  className="rounded-lg border border-indigo-300 bg-indigo-50 px-3 py-1.5 font-semibold text-[#4c3cce]"
+                  className="rounded-lg border border-indigo-300 bg-indigo-50 px-3 py-1.5 font-semibold text-[#4c3cce] disabled:opacity-50"
                 >
                   Push GSP API
                 </button>
@@ -1271,7 +1278,7 @@ export function GstPortalApiHub({
               <div className="flex gap-2">
                 <button
                   type="button"
-                  disabled={busy}
+                  disabled={busy || (Math.max(0, Number(d3Igst || 0)) + Math.max(0, Number(d3Cgst || 0)) + Math.max(0, Number(d3Sgst || 0)) + Math.max(0, Number(d3Int || 0)) + Math.max(0, Number(d3Pen || 0)) <= 0)}
                   onClick={() =>
                     void mutateHub(
                       {
@@ -1280,9 +1287,9 @@ export function GstPortalApiHub({
                           cause: d3Cause,
                           linkedNoticeRef: d3NoticeRef,
                           payMode: d3Mode,
-                          taxAmount: { igst: Number(d3Igst || 0), cgst: Number(d3Cgst || 0), sgst: Number(d3Sgst || 0), cess: 0 },
-                          interestAmount: { igst: Number(d3Int || 0), cgst: 0, sgst: 0, cess: 0 },
-                          penaltyAmount: { igst: Number(d3Pen || 0), cgst: 0, sgst: 0, cess: 0 },
+                          taxAmount: { igst: Math.max(0, Number(d3Igst || 0)), cgst: Math.max(0, Number(d3Cgst || 0)), sgst: Math.max(0, Number(d3Sgst || 0)), cess: 0 },
+                          interestAmount: { igst: Math.max(0, Number(d3Int || 0)), cgst: 0, sgst: 0, cess: 0 },
+                          penaltyAmount: { igst: Math.max(0, Number(d3Pen || 0)), cgst: 0, sgst: 0, cess: 0 },
                           remarks: d3Remarks,
                         },
                       },
@@ -1646,8 +1653,15 @@ export function GstPortalApiHub({
                   <button
                     type="button"
                     onClick={() => {
-                      void navigator.clipboard?.writeText(replyText);
-                      onStatus("Notice reply copied to clipboard ✓");
+                      const clip = navigator.clipboard?.writeText(replyText);
+                      if (clip) {
+                        clip.then(
+                          () => onStatus("Notice reply copied to clipboard ✓"),
+                          () => onError("Clipboard permission denied — copy text manually.")
+                        );
+                      } else {
+                        onError("Clipboard API unavailable — copy text manually.");
+                      }
                     }}
                     className="inline-flex items-center gap-1 rounded-lg border border-slate-300 bg-white px-3 py-1.5 font-semibold text-slate-700 hover:bg-slate-50"
                   >

@@ -147,6 +147,7 @@ export function IncomeTaxWorkspacePanel({
   const entityVouchers = useMemo(() => {
     const byEnt = currentEntity ? vouchers.filter((v) => v.entity_id === currentEntity.id) : vouchers;
     return byEnt.filter((v) => {
+      if (v.status && v.status !== "POSTED") return false;
       const d = (v.posting_date || "").slice(0, 10);
       return (!activeRange.from || d >= activeRange.from) && (!activeRange.to || d <= activeRange.to);
     });
@@ -201,19 +202,24 @@ export function IncomeTaxWorkspacePanel({
     const totalSources = capitalReserves + netProfit + loans + currentLiabilities + unpaidPayables;
     const totalApplication = netFixedAssets + investments + currentAssets + unpaidReceivables + bankCash;
 
+    const bankModeRx = /\b(neft|rtgs|imps|upi|cheque|chq|dd|online|card|bank\s*transfer)\b/i;
+    const isCashTxn = (txt: string) => /\bcash\b/i.test(txt) && !bankModeRx.test(txt);
     const cashOver10kCount = entityVouchers.filter(
-      (v) => (v.voucher_type === "PURCHASE" || v.voucher_type === "EXPENSE") && /cash/i.test(`${v.narration} ${v.party_name}`) && Number(v.total_amount || 0) > 10000
+      (v) => (v.voucher_type === "PURCHASE" || v.voucher_type === "EXPENSE" || v.voucher_type === "PAYMENT") && isCashTxn(`${v.narration || ""} ${v.party_name || ""}`) && Number(v.total_amount || 0) > 10000
     ).length;
     const cashReceipt269StCount = entityVouchers.filter(
-      (v) => v.voucher_type === "SALES" && /cash/i.test(`${v.narration}`) && Number(v.total_amount || 0) >= 200000
+      (v) => (v.voucher_type === "SALES" || v.voucher_type === "RECEIPT") && isCashTxn(v.narration || "") && Number(v.total_amount || 0) >= 200000
     ).length;
     const cashLoan269SsCount = entityVouchers.filter(
-      (v) => /loan/i.test(`${v.narration} ${v.party_name}`) && /cash/i.test(v.narration || "") && Number(v.total_amount || 0) >= 20000
+      (v) => (v.voucher_type === "RECEIPT" || v.voucher_type === "PAYMENT") && /\bloan\b/i.test(`${v.narration || ""} ${v.party_name || ""}`) && isCashTxn(v.narration || "") && Number(v.total_amount || 0) >= 20000
     ).length;
     const regSupplierSpend = entityVouchers
       .filter((v) => v.voucher_type === "PURCHASE" && (v.party_gstin || "").trim().length === 15)
-      .reduce((s, v) => s + Number(v.taxable_amount || 0), 0);
-    const unregSupplierSpend = Math.max(0, purchTotal - regSupplierSpend);
+      .reduce((s, v) => s + Number(v.taxable_amount || v.total_amount || 0), 0);
+    const purchExGstTotal = entityVouchers
+      .filter((v) => v.voucher_type === "PURCHASE")
+      .reduce((s, v) => s + Number(v.taxable_amount || v.total_amount || 0), 0);
+    const unregSupplierSpend = Math.max(0, purchExGstTotal - regSupplierSpend);
 
     return {
       fixedAssets,
@@ -256,7 +262,7 @@ export function IncomeTaxWorkspacePanel({
     };
     const sched = computeAdvanceTaxSchedule({
       constitution: constitutionMap[regime],
-      fyStartYear: fyNow.curStartYear,
+      fyStartYear: itPeriodMode === "PREV_FY" ? fyNow.prevStartYear : fyNow.curStartYear,
       estimatedTaxableIncome: taxableBusinessIncome,
     });
     return {
@@ -265,10 +271,11 @@ export function IncomeTaxWorkspacePanel({
       cess: sched.healthEducationCess,
       totalTax: sched.grossTaxLiability,
     };
-  }, [regime, taxableBusinessIncome, fyNow.curStartYear]);
+  }, [regime, taxableBusinessIncome, itPeriodMode, fyNow.prevStartYear, fyNow.curStartYear]);
 
   const currentPan =
-    currentEntity?.gstin && currentEntity.gstin.length >= 12 ? currentEntity.gstin.slice(2, 12).toUpperCase() : "Not Set";
+    (currentEntity?.pan_number || "").trim().toUpperCase() ||
+    (currentEntity?.gstin && currentEntity.gstin.length >= 12 ? currentEntity.gstin.slice(2, 12).toUpperCase() : "Not Set");
 
   const form3cdClauses = [
     {
@@ -301,13 +308,13 @@ export function IncomeTaxWorkspacePanel({
     },
     {
       clause: "Clause 20(b)",
-      section: "Employee EPF / ESIC Deposited Before Statutory Due Date u/s 36(1)(va)",
+      section: "Employee EPF / ESIC Deposited On or Before Statutory Due Date u/s 36(1)(va)",
       booksMetric: payrollEnabled ? "EPFO ECR / ESIC 15th Due Tracker Active" : "Payroll Module Inactive",
       status: "No Permanent Disallowance Flagged ✓",
       ok: true,
     },
     {
-      clause: "Clause 21(a)/(b)",
+      clause: "Clause 21(b)/(d)",
       section: "Sec 40(a)(ia) 30% TDS Default & Sec 40A(3) Cash Spend >₹10,000",
       booksMetric: `${bsData.cashOver10kCount} Cash Expenses >₹10k • 40A(3) Add-back ₹${fmt(Number(disallowances40a3) || 0)} • 40(a)(ia) ₹${fmt(Number(disallowances40aia) || 0)}`,
       status: bsData.cashOver10kCount === 0 ? "ZERO 40A(3) VIOLATION ✓" : "DISALLOWANCE REVIEW NEEDED",
@@ -410,7 +417,7 @@ export function IncomeTaxWorkspacePanel({
             </a>
             <button
               type="button"
-              onClick={() => setDrillTarget({ sourceReport: "Income Tax & 3CD", title: "All Income Tax / P&L Ledgers", mode: "PNL_SECTION", groupName: "ALL_PNL", fromDate: activeRange.from, toDate: activeRange.to, entityIds: selectedEntityId ? [selectedEntityId] : [] })}
+              onClick={() => setDrillTarget({ sourceReport: "Income Tax & 3CD", title: "All Income Tax / P&L Ledgers", mode: "PNL_SECTION", groupName: "ALL_PNL", fromDate: activeRange.from, toDate: activeRange.to, entityIds: selectedEntityId && selectedEntityId !== "ALL" ? [selectedEntityId] : [] })}
               className="rounded-lg border border-indigo-300 bg-indigo-50 px-3 py-1.5 text-xs font-bold text-[#4c3cce] hover:bg-indigo-100"
             >
               Drill Down (Month → Voucher)
@@ -422,7 +429,7 @@ export function IncomeTaxWorkspacePanel({
             >
               {entities.map((e) => (
                 <option key={e.id} value={e.id}>
-                  {e.company_code} — {e.name} (PAN: {e.gstin && e.gstin.length >= 12 ? e.gstin.slice(2, 12) : "—"} | TAN: {e.tan_number || "—"})
+                  {e.company_code} — {e.name} (PAN: {e.gstin && e.gstin.length >= 12 ? e.gstin.slice(2, 12) : e.pan_number || "—"} | TAN: {e.tan_number || "—"})
                 </option>
               ))}
             </select>
@@ -508,7 +515,7 @@ export function IncomeTaxWorkspacePanel({
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div>
                 <h3 className="text-sm font-bold text-slate-900">Income Tax Computation ({activeRange.ay} • PGBP Adjustments)</h3>
-                <p className="text-slate-500">Live Profit adjusted for Books vs Sec 32 WDV Dep, Sec 40A(3), 40(a)(ia), &amp; 43B(h) ({vouchersCount} total vouchers)</p>
+                <p className="text-slate-500">Live Profit adjusted for Books vs Sec 32 WDV Dep, Sec 40A(3), 40(a)(ia), &amp; 43B(h) ({entityVouchers.length} posted vouchers in period / {vouchersCount} total)</p>
               </div>
               <select
                 value={regime}
@@ -657,7 +664,7 @@ export function IncomeTaxWorkspacePanel({
 
           <Schedule3NotesStudio
             tenantId={tenantId}
-            entityId={selectedEntityId || "ALL"}
+            entityId={currentEntity?.id || selectedEntityId || "ALL"}
             fromDate={activeRange.from}
             toDate={activeRange.to}
             showOpenNewTab={true}
@@ -698,9 +705,11 @@ export function IncomeTaxWorkspacePanel({
                         <td key={field} className="px-2 py-1.5 text-right">
                           <input
                             type="number"
+                            min={0}
                             value={row[field]}
                             onChange={(e) => {
-                              const val = Number(e.target.value) || 0;
+                              const raw = Number(e.target.value);
+                              const val = Number.isFinite(raw) ? Math.max(0, raw) : 0;
                               setWdvBlocks((prev) => prev.map((b, i) => (i === idx ? { ...b, [field]: val } : b)));
                             }}
                             className="w-24 rounded border border-slate-300 px-2 py-1 text-right font-mono"
