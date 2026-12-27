@@ -21,7 +21,13 @@ const regSchema = z.object({
   filingMode: z.enum(["EVC", "DSC"]).default("EVC"),
   einvoiceApplicable: z.boolean().default(false),
   ewayApplicable: z.boolean().default(true),
-  ewayApplicableFrom: z.string().max(20).default("2026-04-01"),
+  ewayApplicableFrom: z
+    .string()
+    .max(20)
+    .default(() => {
+      const d = new Date();
+      return `${d.getMonth() >= 3 ? d.getFullYear() : d.getFullYear() - 1}-04-01`;
+    }),
   ewayIntrastate: z.boolean().default(true),
   ewayThresholdLimit: z.number().min(0).max(10_000_000).default(50000),
   ewayDispatchFrom: z.string().max(60).default("Primary"),

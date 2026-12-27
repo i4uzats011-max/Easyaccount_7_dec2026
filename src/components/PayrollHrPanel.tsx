@@ -167,7 +167,7 @@ export function PayrollHrPanel({
   const [dob, setDob] = useState("1996-01-01");
   const [gender, setGender] = useState<"M" | "F" | "T">("M");
   const [maritalStatus, setMaritalStatus] = useState<"SINGLE" | "MARRIED">("SINGLE");
-  const [doj, setDoj] = useState(() => currentEntity?.books_beginning_from || "2026-04-01");
+  const [doj, setDoj] = useState(() => currentEntity?.books_beginning_from || new Date().toISOString().slice(0, 10));
   const [doe, setDoe] = useState("");
   const [exitReason, setExitReason] = useState("");
   const [designation, setDesignation] = useState("Executive");
@@ -247,7 +247,7 @@ export function PayrollHrPanel({
     setDob("1996-01-01");
     setGender("M");
     setMaritalStatus("SINGLE");
-    setDoj(currentEntity?.books_beginning_from || "2026-04-01");
+    setDoj(currentEntity?.books_beginning_from || new Date().toISOString().slice(0, 10));
     setDoe("");
     setExitReason("");
     setDesignation("Executive");
@@ -292,7 +292,7 @@ export function PayrollHrPanel({
     setDob(emp.date_of_birth || "");
     setGender(emp.gender === "F" ? "F" : emp.gender === "T" ? "T" : "M");
     setMaritalStatus(emp.marital_status === "MARRIED" ? "MARRIED" : "SINGLE");
-    setDoj(emp.date_of_joining || "2026-04-01");
+    setDoj(emp.date_of_joining || new Date().toISOString().slice(0, 10));
     setDoe(emp.date_of_exit || "");
     setExitReason(emp.exit_reason || "");
     setDesignation(emp.designation || "");

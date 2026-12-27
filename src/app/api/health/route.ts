@@ -1,8 +1,10 @@
 import { NextResponse, connection } from "next/server";
 import { sql } from "drizzle-orm";
 import { db } from "@/db";
+import { requireSessionUser } from "@/lib/auth/server";
 import { listAiGatewayModels } from "@/lib/ai";
 import { getProviderOAuthConfig, getVpsStorageRoot } from "@/lib/byos";
+import { getClientIp } from "@/lib/security-guard";
 
 function extractSafeHost(rawUrl: string | undefined): string | null {
   if (!rawUrl) return null;
@@ -13,7 +15,7 @@ function extractSafeHost(rawUrl: string | undefined): string | null {
   }
 }
 
-export async function GET() {
+export async function GET(request: Request) {
   await connection();
   let dbOk = false;
   let dbName = "";
@@ -23,6 +25,17 @@ export async function GET() {
     dbName = String((res.rows[0] as { db?: string } | undefined)?.db ?? "neondb");
   } catch {
     dbOk = false;
+  }
+
+  // Prevent infrastructure fingerprinting (DB host, Neon branch ID, disk paths, AI URLs) on public internet requests
+  const ip = getClientIp(request);
+  const isLoopback = ip === "127.0.0.1" || ip === "::1" || ip === "::ffff:127.0.0.1";
+  const user = isLoopback ? null : await requireSessionUser().catch(() => null);
+  if (!isLoopback && !user) {
+    return NextResponse.json(
+      { ok: dbOk, status: dbOk ? "healthy" : "degraded" },
+      { status: dbOk ? 200 : 503 }
+    );
   }
 
   const ai = await listAiGatewayModels().catch(() => ({

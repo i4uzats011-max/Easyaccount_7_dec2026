@@ -275,11 +275,11 @@ const MODULE_DECKS: ModuleDeck[] = [
         subtitle: "Auto item-wise GST check with full manual override control",
         durationSec: 22,
         topicTag: "Override GST",
-        keywords: ["sales", "purchase", "f5", "f9", "override taxable", "cgst", "sgst", "igst"],
+        keywords: ["sales", "purchase", "f8", "f9", "override taxable", "cgst", "sgst", "igst"],
         bullets: [
           "System compares transactional value against item-wise HSN × GST% master calculation.",
           "If they differ, the Override Taxable Value panel shows exact difference & Reset to Transactional button.",
-          "Automatic CGST/SGST (intra-state) vs IGST (inter-state/import) ledger splitting.",
+          "Automatic CGST/SGST (exact paisa split) vs IGST (inter-state/import) ledger splitting, plus OB52 Period Lock & Rule 11(g) SHA-256 edit log.",
         ],
         demoTitle: "Item-Wise GST Check & Override (Dummy Data)",
         demoRows: [

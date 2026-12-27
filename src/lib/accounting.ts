@@ -2,7 +2,6 @@ import "server-only";
 import { and, desc, eq, gte, inArray, lte, or, sql } from "drizzle-orm";
 import {
   accountGroups,
-  bankAllocations,
   billAllocations,
   chartOfAccounts,
   costCenters,
