@@ -506,51 +506,61 @@ export function IncomeTaxWorkspacePanel({
                 <option value="SLAB_115BAC">Individual / HUF New Regime u/s 115BAC (Sec 87A ≤ ₹12L + Marginal Relief)</option>
               </select>
             </div>
-            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-7 gap-3">
-              <div className="rounded-xl border border-slate-200 bg-slate-50 p-3">
-                <div className="text-[10px] font-bold text-slate-500 uppercase">Books Net Profit</div>
-                <div className="text-base font-extrabold font-mono text-slate-900 mt-1">₹{fmt(netProfit)}</div>
+            <div className="space-y-3">
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                <div className="rounded-xl border border-slate-200 bg-slate-50 p-3 min-w-0">
+                  <div className="text-[10px] font-bold text-slate-500 uppercase">Books Net Profit</div>
+                  <div className="text-sm xl:text-base font-extrabold font-mono tabular-nums text-slate-900 mt-1 break-all" title={`₹${fmt(netProfit)}`}>
+                    ₹{fmt(netProfit)}
+                  </div>
+                </div>
+                <div className="rounded-xl border border-emerald-200 bg-emerald-50 p-3 min-w-0">
+                  <div className="text-[10px] font-bold text-emerald-700 uppercase">Less: IT Sec 32 WDV</div>
+                  <div className="text-sm xl:text-base font-extrabold font-mono tabular-nums text-emerald-800 mt-1 break-all" title={`₹${fmt(wdvComputed.totalDep)}`}>
+                    ₹{fmt(wdvComputed.totalDep)}
+                  </div>
+                </div>
+                <div className="rounded-xl border border-indigo-200 bg-indigo-50 p-3 min-w-0">
+                  <div className="text-[10px] font-bold text-[#4c3cce] uppercase">Taxable Income</div>
+                  <div className="text-sm xl:text-base font-extrabold font-mono tabular-nums text-[#4c3cce] mt-1 break-all" title={`₹${fmt(taxableBusinessIncome)}`}>
+                    ₹{fmt(taxableBusinessIncome)}
+                  </div>
+                </div>
               </div>
-              <div>
-                <label className="block font-semibold text-slate-700 mb-1">Add: Books Dep (₹)</label>
-                <input type="number" value={booksDepreciation} onChange={(e) => setBooksDepreciation(e.target.value)} className="w-full rounded-lg border border-slate-300 px-3 py-2 font-mono" />
-              </div>
-              <div className="rounded-xl border border-emerald-200 bg-emerald-50 p-3">
-                <div className="text-[10px] font-bold text-emerald-700 uppercase">Less: IT Sec 32 WDV</div>
-                <div className="text-base font-extrabold font-mono text-emerald-800 mt-1">₹{fmt(wdvComputed.totalDep)}</div>
-              </div>
-              <div>
-                <label className="block font-semibold text-slate-700 mb-1">Add: 40A(3) Cash</label>
-                <input
-                  type="number"
-                  value={disallowances40a3}
-                  onChange={(e) => setDisallowances40a3(e.target.value)}
-                  placeholder="0"
-                  className="w-full rounded-lg border border-slate-300 px-3 py-2 font-mono"
-                />
-              </div>
-              <div>
-                <label className="block font-semibold text-slate-700 mb-1">Add: 40(a)(ia) TDS</label>
-                <input
-                  type="number"
-                  value={disallowances40aia}
-                  onChange={(e) => setDisallowances40aia(e.target.value)}
-                  placeholder="0"
-                  className="w-full rounded-lg border border-slate-300 px-3 py-2 font-mono"
-                />
-              </div>
-              <div>
-                <label className="block font-semibold text-slate-700 mb-1">Add: 43B(h) MSME</label>
-                <input
-                  type="number"
-                  value={msme43bhDisallowance}
-                  onChange={(e) => setMsme43bhDisallowance(e.target.value)}
-                  className="w-full rounded-lg border border-slate-300 px-3 py-2 font-mono"
-                />
-              </div>
-              <div className="rounded-xl border border-indigo-200 bg-indigo-50 p-3">
-                <div className="text-[10px] font-bold text-[#4c3cce] uppercase">Taxable Income</div>
-                <div className="text-base font-extrabold font-mono text-[#4c3cce] mt-1">₹{fmt(taxableBusinessIncome)}</div>
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+                <div className="min-w-0">
+                  <label className="block font-semibold text-slate-700 mb-1">Add: Books Dep (₹)</label>
+                  <input type="number" value={booksDepreciation} onChange={(e) => setBooksDepreciation(e.target.value)} className="w-full rounded-lg border border-slate-300 px-3 py-2 font-mono tabular-nums" />
+                </div>
+                <div className="min-w-0">
+                  <label className="block font-semibold text-slate-700 mb-1">Add: 40A(3) Cash</label>
+                  <input
+                    type="number"
+                    value={disallowances40a3}
+                    onChange={(e) => setDisallowances40a3(e.target.value)}
+                    placeholder="0"
+                    className="w-full rounded-lg border border-slate-300 px-3 py-2 font-mono tabular-nums"
+                  />
+                </div>
+                <div className="min-w-0">
+                  <label className="block font-semibold text-slate-700 mb-1">Add: 40(a)(ia) TDS</label>
+                  <input
+                    type="number"
+                    value={disallowances40aia}
+                    onChange={(e) => setDisallowances40aia(e.target.value)}
+                    placeholder="0"
+                    className="w-full rounded-lg border border-slate-300 px-3 py-2 font-mono tabular-nums"
+                  />
+                </div>
+                <div className="min-w-0">
+                  <label className="block font-semibold text-slate-700 mb-1">Add: 43B(h) MSME</label>
+                  <input
+                    type="number"
+                    value={msme43bhDisallowance}
+                    onChange={(e) => setMsme43bhDisallowance(e.target.value)}
+                    className="w-full rounded-lg border border-slate-300 px-3 py-2 font-mono tabular-nums"
+                  />
+                </div>
               </div>
             </div>
 

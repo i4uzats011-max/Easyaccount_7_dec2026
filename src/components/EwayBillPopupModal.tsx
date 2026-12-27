@@ -257,8 +257,9 @@ export function EwayBillPopupModal(props: EwayBillPopupModalProps) {
             <button
               type="button"
               onClick={props.onClose}
+              aria-label="Close E-Way Bill popup"
+              title="Close (Esc)"
               className="rounded-lg bg-white/80 p-1.5 hover:bg-white text-slate-900"
-              title="Close"
             >
               <X className="h-4 w-4" />
             </button>

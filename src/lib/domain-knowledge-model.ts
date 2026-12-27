@@ -118,7 +118,7 @@ export const ENTERPRISE_KNOWLEDGE_BASE: DomainKnowledgeRule[] = [
     doThis:
       "Map Cash > Rs 10k to Sec 36(4) [40A(3)], MSME 45-day rule to Sec 37(2)(g) [43B(h)], Resident TDS to Sec 393(1) tables, Non-Resident TDS to Sec 393(2), TCS to Sec 394, No-PAN 20% to Sec 397(2), Interest to Sec 399, Late Fee Rs 200/day to Sec 427.",
     avoidMistake:
-      "Do not mix Tax Year >= 2026-27 filings with outdated pre-2024 194H 5% rate or old Rs 30k 194J / Rs 2.4L 194I thresholds.",
+      "Do not mix Tax Year >= 2026-27 filings with outdated pre-2024 194H 5% rate, old Rs 30k 194J / Rs 2.4L 194I thresholds, omitted TCS 206C(1H), or old 1% scrap TCS (revised to 2% u/s 394 w.e.f. 01-Apr-2026). GST 2.0 slabs (0%/5%/18%/40%) apply w.e.f. 22-Sep-2025.",
     journalHint: "Challan 281 Tax Head 0020 (Co)/0021 (Non-Co) + Nature Code (94C/94J/94I/94H/94Q/94T) -> Reconcile CSI -> Export RPU / FVU.",
     keywords: ["income tax act 2025", "tax year", "393", "397", "399", "427", "36(4)", "37(2)(g)", "form 140", "csi", "rpu", "fvu"],
   },

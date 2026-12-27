@@ -7,6 +7,7 @@ import {
   db,
   entities,
   inventoryItems,
+  journalLines,
   unitMasters,
   vouchers,
 } from "@/db";
@@ -41,7 +42,7 @@ const postActionSchema = z.discriminatedUnion("action", [
     tenantId: z.string().uuid(),
     kind: z.enum(["STOCK_ITEM", "LEDGER"]),
     id: z.string().uuid(),
-    gstRate: z.number().min(0).max(28),
+    gstRate: z.number().min(0).max(40),
     hsnSac: z.string().max(24).default(""),
     effectiveFrom: z
       .string()
@@ -211,6 +212,16 @@ export async function POST(request: Request) {
         })
         .where(and(eq(chartOfAccounts.tenant_id, d.tenantId), eq(chartOfAccounts.id, d.id)));
     }
+    await appendTamperEvidentAuditLog({
+      tenantId: d.tenantId,
+      actorUserId: user.id,
+      actorEmail: user.email || undefined,
+      action: "GST_RATE_UPDATED",
+      resourceType: d.kind === "STOCK_ITEM" ? "INVENTORY_ITEM" : "ACCOUNT",
+      resourceId: d.id,
+      summary: `${d.kind} GST rate updated to ${d.gstRate.toFixed(2)}% (HSN/SAC ${d.hsnSac.trim() || "—"}, w.e.f. ${d.effectiveFrom})`,
+      after: { gstRate: d.gstRate, hsnSac: d.hsnSac.trim(), effectiveFrom: d.effectiveFrom },
+    });
     return NextResponse.json({ ok: true });
   }
 
@@ -259,6 +270,21 @@ export async function POST(request: Request) {
             { status: 403 }
           );
         }
+      }
+    }
+
+    if (d.status === "POSTED" && existingV.status !== "POSTED") {
+      const jlRows = await db
+        .select({ debit: journalLines.debit, credit: journalLines.credit })
+        .from(journalLines)
+        .where(and(eq(journalLines.tenant_id, d.tenantId), eq(journalLines.voucher_id, existingV.id)));
+      const totalDr = Number(jlRows.reduce((s, l) => s + Number(l.debit || 0), 0).toFixed(2));
+      const totalCr = Number(jlRows.reduce((s, l) => s + Number(l.credit || 0), 0).toFixed(2));
+      if (jlRows.length === 0 || Math.abs(totalDr - totalCr) > 0.01) {
+        return NextResponse.json(
+          { error: `Cannot POST voucher ${existingV.voucher_number}: double-entry imbalance (Dr ₹${totalDr.toFixed(2)} ≠ Cr ₹${totalCr.toFixed(2)}).` },
+          { status: 400 }
+        );
       }
     }
 
@@ -325,6 +351,16 @@ export async function POST(request: Request) {
         gst_arn_no: d.arnNo.trim(),
       })
       .where(and(eq(vouchers.tenant_id, d.tenantId), inArray(vouchers.id, d.voucherIds)));
+    await appendTamperEvidentAuditLog({
+      tenantId: d.tenantId,
+      actorUserId: user.id,
+      actorEmail: user.email || undefined,
+      action: "GST_PERIOD_MARKED_FILED",
+      resourceType: "VOUCHER_BATCH",
+      resourceId: d.voucherIds[0],
+      summary: `Marked ${d.voucherIds.length} voucher(s) as GST FILED (ARN: ${d.arnNo.trim() || "—"})`,
+      after: { count: d.voucherIds.length, arnNo: d.arnNo.trim() },
+    });
     return NextResponse.json({ ok: true });
   }
 

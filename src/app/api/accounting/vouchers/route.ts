@@ -43,7 +43,7 @@ const journalLineSchema = z.object({
   debit: z.number().min(0),
   credit: z.number().min(0),
   hsnCode: z.string().max(16).optional().default(""),
-  gstRate: z.number().min(0).max(28).optional().default(0),
+  gstRate: z.number().min(0).max(40).optional().default(0),
   isRcm: z.boolean().optional().default(false),
   isPartyLedger: z.boolean().optional().default(false),
   currencyCode: z.string().max(8).optional().default("INR"),
@@ -62,7 +62,7 @@ const voucherInventoryLineSchema = z.object({
   batchName: z.string().max(80).optional().default("Primary Batch"),
   entryDirection: z.enum(["IN", "OUT", "PHYS"]).optional().default("OUT"),
   hsnCode: z.string().max(16).optional().default(""),
-  gstRate: z.number().min(0).max(28).optional().default(0),
+  gstRate: z.number().min(0).max(40).optional().default(0),
   qty: z.number().nonnegative().default(0),
   billedQty: z.number().nonnegative().optional(),
   unitCode: z.string().min(1).max(16).default("PCS"),
@@ -903,17 +903,9 @@ export async function POST(request: Request) {
     `${cleanPrefix || `${entity.company_code}-${d.voucherType.slice(0, 3)}`}-${Date.now()
       .toString()
       .slice(-6)}`;
-  const ewayNo =
-    entity.is_gst_registered && d.generateEwayBill
-      ? `EWB${Math.floor(100000000000 + Math.random() * 899999999999)}`
-      : "";
-  const irnNo =
-    !isNonPosting &&
-    entity.is_gst_registered &&
-    (d.voucherType === "SALES" || d.voucherType === "CREDIT_NOTE") &&
-    resolvedGstAmount > 0
-      ? `IRN${crypto.randomUUID().replace(/-/g, "").slice(0, 24).toUpperCase()}`
-      : "";
+  // Never fabricate fake statutory E-Way Bill or IRN numbers — persist ONLY genuine GSP/IRP or user-supplied values
+  const ewayNo = "";
+  const irnNo = "";
 
   const postingMs = new Date(d.postingDate).getTime();
   const resolvedSupplierDate =

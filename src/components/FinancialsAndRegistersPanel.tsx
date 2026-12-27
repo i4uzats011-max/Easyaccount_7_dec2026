@@ -771,7 +771,7 @@ export function FinancialsAndRegistersPanel({
                 </div>
 
                 {/* Trading & Profit and Loss Account (T-Format) */}
-                <div className="bg-white border border-slate-200 rounded-xl shadow-sm overflow-hidden">
+                <div id="pnl-account-section" className="scroll-mt-4 bg-white border border-slate-200 rounded-xl shadow-sm overflow-hidden">
                   <div className="px-4 py-3 border-b border-slate-200 bg-slate-50 flex flex-wrap items-center justify-between gap-2">
                     <div>
                       <h3 className="text-sm font-bold text-slate-900">Trading &amp; Profit and Loss Account (T-Format)</h3>
@@ -1068,7 +1068,7 @@ export function FinancialsAndRegistersPanel({
                 })()}
 
                 {/* Proper Balance Sheet (T-Format / Schedule III Groups) */}
-                <div className="bg-white border border-slate-200 rounded-xl shadow-sm overflow-hidden">
+                <div id="balance-sheet-section" className="scroll-mt-4 bg-white border border-slate-200 rounded-xl shadow-sm overflow-hidden">
                   <div className="px-4 py-3 border-b border-slate-200 bg-slate-50 flex flex-wrap items-center justify-between gap-2">
                     <div>
                       <h3 className="text-sm font-bold text-slate-900">Balance Sheet (as at {activePeriodTo})</h3>

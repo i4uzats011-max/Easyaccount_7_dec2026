@@ -6961,14 +6961,19 @@ export function SalesInvoiceStudio({
         }
         throw new Error(msg);
       }
-      const ewbNo = String(
+      const rawEwbNo =
         json.ewayBillNo ??
-          json.gspResponse?.data?.ewayBillNo ??
-          json.gspResponse?.ewayBillNo ??
-          json.result?.ewayBillNo ??
-          json.ewbNo ??
-          `EWB-${Date.now().toString().slice(-10)}`
-      );
+        json.gspResponse?.data?.ewayBillNo ??
+        json.gspResponse?.ewayBillNo ??
+        json.result?.ewayBillNo ??
+        json.ewbNo ??
+        "";
+      const ewbNo = String(rawEwbNo).trim();
+      if (!ewbNo) {
+        throw new Error(
+          "GSP portal responded without an E-Way Bill number. Verify GSP credentials / Part-A details and retry — no fake EWB number was saved."
+        );
+      }
       setEwbResult(`E-Way Bill Generated: ${ewbNo}${json.resolvedDistanceKm ? ` (${json.resolvedDistanceKm} km)` : ""}`);
 
       const targetId = savedInvoice?.id ?? lastPostedVoucher?.id;
@@ -7244,12 +7249,25 @@ export function SalesInvoiceStudio({
 
       if (e.key !== "Escape") return;
       e.preventDefault();
+      e.stopPropagation();
       if (entityHistoryModal) {
         setEntityHistoryModal(null);
       } else if (itemHistoryModalName) {
         setItemHistoryModalName(null);
       } else if (nextWindowCard) {
         setNextWindowCard(null);
+      } else if (showEwayPopup) {
+        setShowEwayPopup(false);
+      } else if (showPackingModal) {
+        setShowPackingModal(false);
+      } else if (showOtherBillDetails) {
+        setShowOtherBillDetails(false);
+      } else if (showMultiQueue) {
+        setShowMultiQueue(false);
+      } else if (showBoeCalculator) {
+        setShowBoeCalculator(false);
+      } else if (showPinDistBox) {
+        setShowPinDistBox(false);
       } else if (showSheetImportModal) {
         setShowSheetImportModal(false);
       } else if (showPreviewModal) {
@@ -7293,6 +7311,12 @@ export function SalesInvoiceStudio({
     entityHistoryModal,
     itemHistoryModalName,
     nextWindowCard,
+    showEwayPopup,
+    showPackingModal,
+    showOtherBillDetails,
+    showMultiQueue,
+    showBoeCalculator,
+    showPinDistBox,
     showSheetImportModal,
     showPreviewModal,
     showFormatSigModal,
@@ -7924,8 +7948,8 @@ export function SalesInvoiceStudio({
           onKeyDown={!isJournal && !isStockJournal ? handleTallyFormEnterNav : undefined}
           className={
             !isJournal && !isStockJournal && invoiceUiMode === "VISUAL"
-              ? "lg:col-span-12 space-y-4"
-              : "lg:col-span-8 xl:col-span-9 space-y-4"
+              ? "lg:col-span-12 min-w-0 space-y-4"
+              : "lg:col-span-8 xl:col-span-9 min-w-0 space-y-4"
           }
         >
       {/* JOURNAL VOUCHER CLEAN MODE */}
@@ -10431,20 +10455,20 @@ export function SalesInvoiceStudio({
               <table className="w-full text-[11px]">
                 <thead>
                   <tr className="bg-slate-50 border-b border-slate-200 text-[10px] font-semibold text-slate-600">
-                    <th className="py-2 px-1 text-center w-7">#</th>
-                    <th className="py-2 px-1.5 text-left min-w-[140px]">ITEMS / SERVICES</th>
-                    {isGstActive && <th className="py-2 px-1 text-center w-16">HSN</th>}
-                    {isGstActive && <th className="py-2 px-1 text-center w-12">GST%</th>}
-                    <th className="py-2 px-1 text-right text-rose-700 w-12" title={isSales ? "Last Selling Price" : "Last Purchase Cost"}>
+                    <th className="py-2 px-1 text-center w-6">#</th>
+                    <th className="py-2 px-1 text-left min-w-[125px]">ITEMS / SERVICES</th>
+                    {isGstActive && <th className="py-2 px-1 text-center w-14">HSN</th>}
+                    {isGstActive && <th className="py-2 px-1 text-center w-11">GST%</th>}
+                    <th className="py-2 px-1 text-right text-rose-700 w-11" title={isSales ? "Last Selling Price" : "Last Purchase Cost"}>
                       {isSales ? "LSP" : "LPC"}
                     </th>
-                    <th className="py-2 px-1 text-right text-rose-700 w-14" title="Current Landed Rate in Primary Currency">
+                    <th className="py-2 px-1 text-right text-rose-700 w-12" title="Current Landed Rate in Primary Currency">
                       CR ({primaryCurrency.symbol})
                     </th>
-                    <th className="py-2 px-1 text-right w-24">QTY &amp; UNIT</th>
-                    <th className="py-2 px-1 text-right w-20">RATE ({activeCurrency.symbol})</th>
-                    <th className="py-2 px-1.5 text-right w-24">AMT ({activeCurrency.symbol})</th>
-                    <th className="py-2 px-1 w-9"></th>
+                    <th className="py-2 px-1 text-right w-20">QTY &amp; UNIT</th>
+                    <th className="py-2 px-1 text-right w-18">RATE ({activeCurrency.symbol})</th>
+                    <th className="py-2 px-1 text-right w-20">AMT ({activeCurrency.symbol})</th>
+                    <th className="py-2 px-0.5 w-8"></th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-100">
@@ -10458,12 +10482,12 @@ export function SalesInvoiceStudio({
                         activeItemPickerRowId === r.id ? "bg-indigo-50/25" : ""
                       }`}
                     >
-                      <td className="py-3 px-2 text-center text-xs font-semibold text-slate-400">
+                      <td className="py-2.5 px-1 text-center text-[11px] font-semibold text-slate-400">
                         {index + 1}
                       </td>
-                      <td className="py-2 px-1.5 relative min-w-[150px]">
+                      <td className="py-2 px-1 relative min-w-[125px]">
                         <div className="flex items-start gap-1 relative">
-                          <div className="relative flex-1 min-w-[130px]">
+                          <div className="relative flex-1 min-w-[105px]">
                             <textarea
                               rows={2}
                               value={r.description}
@@ -10770,7 +10794,10 @@ export function SalesInvoiceStudio({
                             ? altSpecs.find((s) => normalizeUnitSymbol(s.unit) === normalizeUnitSymbol(r.altUnit || ""))
                             : undefined) ??
                           altSpecs.find((s) => normalizeUnitSymbol(s.unit) !== normalizeUnitSymbol(r.unit));
-                        const altUnitDisplay = (r.altUnit || firstAlt?.unit || "").trim();
+                        const cleanAltRaw = (r.altUnit || firstAlt?.unit || "")
+                          .replace(/[\u0000-\u001F\u007F]+/g, "")
+                          .trim();
+                        const altUnitDisplay = /^(NONE|NOT APPLICABLE)$/i.test(cleanAltRaw) ? "" : cleanAltRaw;
                         const autoAltVal = altUnitDisplay
                           ? computeAutoAltForQty({
                               itemName: r.description,
@@ -10786,14 +10813,14 @@ export function SalesInvoiceStudio({
                           <>
                             <td
                               onClick={() => setAllocRowId(r.id)}
-                              className="py-3 px-2 text-right font-mono text-xs font-semibold text-rose-700 whitespace-nowrap cursor-pointer hover:underline"
+                              className="py-2.5 px-1 text-right font-mono text-[11px] font-semibold text-rose-700 whitespace-nowrap cursor-pointer hover:underline"
                               title="Click to view Party Rate History Drilldown"
                             >
                               {lastRateVal > 0 ? formatInr(lastRateVal) : "—"}
                             </td>
                             <td
                               onClick={() => setAllocRowId(r.id)}
-                              className="py-3 px-2 text-right font-mono text-xs font-semibold text-rose-700 whitespace-nowrap cursor-pointer"
+                              className="py-2.5 px-1 text-right font-mono text-[11px] font-semibold text-rose-700 whitespace-nowrap cursor-pointer"
                               title="Current Landed Rate in Primary Currency"
                             >
                               {formatInr(currentRateBase)}
@@ -10803,8 +10830,8 @@ export function SalesInvoiceStudio({
                                 </div>
                               )}
                             </td>
-                            <td className="py-2 px-2 text-right font-mono text-sm font-semibold text-slate-900 whitespace-nowrap">
-                              <div className="inline-flex items-center justify-end gap-1">
+                            <td className="py-2 px-1 text-right font-mono text-xs font-semibold text-slate-900 whitespace-nowrap">
+                              <div className="inline-flex items-center justify-end gap-0.5">
                                 <input
                                   type="number"
                                   step="0.0001"
@@ -10834,7 +10861,7 @@ export function SalesInvoiceStudio({
                                     });
                                   }}
                                   aria-label="Row Quantity"
-                                  className="w-20 rounded border border-slate-300 bg-white px-1.5 py-1 text-right font-mono text-xs font-bold text-slate-900 focus:border-[#4c3cce] focus:outline-none"
+                                  className="w-16 rounded border border-slate-300 bg-white px-1 py-1 text-right font-mono text-[11px] font-bold text-slate-900 focus:border-[#4c3cce] focus:outline-none"
                                 />
                                 <button
                                   type="button"
@@ -10966,7 +10993,7 @@ export function SalesInvoiceStudio({
                         )}
                       </td>
 
-                      <td className="py-2 px-2 text-right font-mono text-sm font-bold text-slate-900 whitespace-nowrap">
+                      <td className="py-2 px-1 text-right font-mono text-xs font-bold text-slate-900 whitespace-nowrap">
                         {(() => {
                           const billQ = r.pricedPerAlt ? r.altQtyNum : r.qtyNum;
                           const safeQ = billQ > 0 ? billQ : 1;
@@ -11017,7 +11044,7 @@ export function SalesInvoiceStudio({
                                   }}
                                   aria-label={`Amount in ${activeCurrency.code}`}
                                   title={`Total goods value in ${activeCurrency.code} (auto-updates rate & INR)`}
-                                  className="w-24 rounded border border-slate-300 bg-white px-1.5 py-1 text-right font-mono text-xs font-bold text-slate-900 focus:border-[#4c3cce] focus:outline-none"
+                                  className="w-[74px] rounded border border-slate-300 bg-white px-1 py-1 text-right font-mono text-[11px] font-bold text-slate-900 focus:border-[#4c3cce] focus:outline-none"
                                 />
                               </div>
                               {activeCurrency.isSecondary && (
@@ -13725,7 +13752,7 @@ export function SalesInvoiceStudio({
               <span>
                 {editingSeriesId ? `Configure Prefix Series (${isSales ? "Sales" : "Purchase"})` : `Create / Configure ${isSales ? "Sales" : "Purchase"} Prefix Series`}
               </span>
-              <button type="button" onClick={() => setShowNewSeriesModal(false)}>
+              <button type="button" onClick={() => setShowNewSeriesModal(false)} aria-label="Close series modal" title="Close (Esc)">
                 <X className="h-4 w-4" />
               </button>
             </div>
@@ -13965,7 +13992,7 @@ export function SalesInvoiceStudio({
               <span>
                 {editingPartyId ? "Alter Party & Ledger Details" : "Party / Client / Vendor Master Creation (GST & Non-GST)"}
               </span>
-              <button type="button" onClick={() => { setModalError(null); setShowNewPartyModal(false); }}>
+              <button type="button" onClick={() => { setModalError(null); setShowNewPartyModal(false); }} aria-label="Close party modal" title="Close (Esc)">
                 <X className="h-4 w-4" />
               </button>
             </div>
@@ -14358,7 +14385,7 @@ export function SalesInvoiceStudio({
                   ? "Alter Stock Item (Edit SKU / HSN / GST / Effective Date)"
                   : "Stock Item Creation (ML Auto HSN & GST Statutory Master)"}
               </span>
-              <button type="button" onClick={() => { setModalError(null); setShowNewStockItemModal(false); }}>
+              <button type="button" onClick={() => { setModalError(null); setShowNewStockItemModal(false); }} aria-label="Close stock item modal" title="Close (Esc)">
                 <X className="h-4 w-4" />
               </button>
             </div>
@@ -15054,7 +15081,7 @@ export function SalesInvoiceStudio({
               <span className="flex items-center gap-1.5">
                 <Coins className="h-4 w-4 text-indigo-300" /> Currency Master (Primary Company Currency &amp; Secondary FX)
               </span>
-              <button type="button" onClick={() => setShowCurrencyModal(false)}>
+              <button type="button" onClick={() => setShowCurrencyModal(false)} aria-label="Close currency modal" title="Close (Esc)">
                 <X className="h-4 w-4" />
               </button>
             </div>
@@ -15249,7 +15276,7 @@ export function SalesInvoiceStudio({
                 >
                   2. Design Your Own Bill + Signature
                 </button>
-                <button type="button" onClick={() => setShowFormatSigModal(false)} className="ml-2 text-slate-300 hover:text-white">
+                <button type="button" onClick={() => setShowFormatSigModal(false)} aria-label="Close format and signature modal" title="Close (Esc)" className="ml-2 text-slate-300 hover:text-white">
                   <X className="h-4 w-4" />
                 </button>
               </div>
@@ -15610,7 +15637,7 @@ export function SalesInvoiceStudio({
               <span>
                 Party Registered Details, Dispatch From, Ship To &amp; Custom Print Fields ({isSales ? "Customer" : "Supplier"})
               </span>
-              <button type="button" onClick={() => setShowPartyDetailsPopup(false)}>
+              <button type="button" onClick={() => setShowPartyDetailsPopup(false)} aria-label="Close party details modal" title="Close (Esc)">
                 <X className="h-4 w-4" />
               </button>
             </div>

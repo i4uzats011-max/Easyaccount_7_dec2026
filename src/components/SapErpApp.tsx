@@ -2414,6 +2414,7 @@ export function SapErpApp({ initialData, initialSealedVouchers }: Props) {
                     { key: "form_3cd", label: "Form 3CD (All Clauses)", run: () => setItSubSection("form_3cd"), activeSub: itSubSection === "form_3cd" },
                     { key: "tds", label: "TDS (26Q/27Q/24Q)", run: () => setItSubSection("tds"), activeSub: itSubSection === "tds" },
                     { key: "tcs", label: "TCS (27EQ)", run: () => setItSubSection("tcs"), activeSub: itSubSection === "tcs" },
+                    { key: "other_statutory", label: "Other (EPF / ESIC / PT)", run: () => setItSubSection("other_statutory"), activeSub: itSubSection === "other_statutory" },
                   ],
                   payroll: [
                     { key: "employees", label: "Employees & KYC", run: () => setPayrollSubSection("employees"), activeSub: payrollSubSection === "employees" },
@@ -2432,9 +2433,9 @@ export function SapErpApp({ initialData, initialSealedVouchers }: Props) {
                         group: "Core Statements",
                         items: [
                           { key: "trial_balance", label: "Trial Balance", run: () => { setReportsViewMode("hub"); setDisplayReportId("trial_balance"); }, activeSub: reportsViewMode === "hub" && displayReportId === "trial_balance" },
-                          { key: "balance_sheet", label: "Balance Sheet", run: () => setReportsViewMode("classic"), activeSub: reportsViewMode === "classic" },
+                          { key: "balance_sheet", label: "Balance Sheet", run: () => { setReportsViewMode("classic"); setTimeout(() => document.getElementById("balance-sheet-section")?.scrollIntoView({ behavior: "smooth", block: "start" }), 80); }, activeSub: reportsViewMode === "classic" },
                           { key: "finalization_tab", label: "BS Finalization & Notes ↗", run: () => { if (typeof window !== "undefined") window.open(`/finalization?tenantId=${encodeURIComponent(data.activeTenant?.id || "")}&entityId=${encodeURIComponent(selectedEntityId || "ALL")}`, "_blank", "noopener,noreferrer"); }, activeSub: false },
-                          { key: "pnl_account", label: "Profit & Loss A/c", run: () => setReportsViewMode("classic"), activeSub: reportsViewMode === "classic" },
+                          { key: "pnl_account", label: "Profit & Loss A/c", run: () => { setReportsViewMode("classic"); setTimeout(() => document.getElementById("pnl-account-section")?.scrollIntoView({ behavior: "smooth", block: "start" }), 80); }, activeSub: reportsViewMode === "classic" },
                           { key: "cash_flow", label: "Cash Flow Statement", run: () => { setReportsViewMode("hub"); setDisplayReportId("cash_flow"); }, activeSub: reportsViewMode === "hub" && displayReportId === "cash_flow" },
                           { key: "funds_flow", label: "Funds Flow Statement", run: () => { setReportsViewMode("hub"); setDisplayReportId("funds_flow"); }, activeSub: reportsViewMode === "hub" && displayReportId === "funds_flow" },
                           { key: "executive", label: "Executive Analytics & Audit", run: () => setReportsViewMode("executive"), activeSub: reportsViewMode === "executive" },
@@ -2826,7 +2827,7 @@ export function SapErpApp({ initialData, initialSealedVouchers }: Props) {
         />
 
         {/* MAIN WORKSPACE CONTENT */}
-        <main className="flex-1 p-4 lg:p-6 space-y-6 overflow-y-auto">
+        <main className="flex-1 p-4 lg:p-6 pb-20 space-y-6 overflow-y-auto">
           {/* ===================== 1. DASHBOARD ===================== */}
           {activeTab === "dashboard" && (
             <div className="space-y-5">
@@ -5047,7 +5048,7 @@ export function SapErpApp({ initialData, initialSealedVouchers }: Props) {
 
           {(activeTab === "financials" || activeTab === "registers" || activeTab === "stock_costing") && (
             <div className="space-y-4">
-              {reportsViewMode === "hub" ? (
+              {activeTab === "financials" && reportsViewMode === "hub" ? (
                 <DisplayMoreReportsPanel
                   tenantId={data.activeTenant.id}
                   entities={entities}
@@ -5079,7 +5080,7 @@ export function SapErpApp({ initialData, initialSealedVouchers }: Props) {
                     }
                   }}
                 />
-              ) : reportsViewMode === "executive" ? (
+              ) : activeTab === "financials" && reportsViewMode === "executive" ? (
                 <ExecutiveAnalyticsPanel
                   tenantId={data.activeTenant.id}
                   accounts={data.workspace?.chartOfAccounts ?? []}
@@ -5091,7 +5092,7 @@ export function SapErpApp({ initialData, initialSealedVouchers }: Props) {
                   cashClosing={data.financials?.cashFlow?.netCashClosing ?? 0}
                   onOpenVoucher={(v) => { void openVoucherInStudio(v); }}
                 />
-              ) : reportsViewMode === "budgets" && tenantModuleSummary.costingOrBudget ? (
+              ) : activeTab === "financials" && reportsViewMode === "budgets" && tenantModuleSummary.costingOrBudget ? (
                 <BudgetsAndCostClassesPanel
                   tenantId={data.activeTenant.id}
                   entities={entities}

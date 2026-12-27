@@ -18,7 +18,8 @@ export async function GET(request: Request) {
 
   const url = new URL(request.url);
   const tenantId = url.searchParams.get("tenantId");
-  const formType = (url.searchParams.get("form") ?? "26Q").toUpperCase(); // 26Q/140 | 24Q/138 | 27Q/144 | 27EQ
+  const rawForm = (url.searchParams.get("form") ?? "26Q").toUpperCase().replace(/[^A-Z0-9]/g, "");
+  const formType = ["24Q", "26Q", "27Q", "27EQ", "138", "140", "144"].includes(rawForm) ? rawForm : "26Q";
   const now = new Date();
   const fyStartYr = now.getMonth() >= 3 ? now.getFullYear() : now.getFullYear() - 1;
   const defaultTaxYear = `${fyStartYr}-${String((fyStartYr + 1) % 100).padStart(2, "0")}`;
@@ -30,7 +31,8 @@ export async function GET(request: Request) {
         : now.getMonth() >= 9 && now.getMonth() <= 11
           ? "Q3"
           : "Q4";
-  const quarter = (url.searchParams.get("quarter") ?? defaultQuarter).toUpperCase();
+  const rawQuarter = (url.searchParams.get("quarter") ?? defaultQuarter).toUpperCase().replace(/[^A-Z0-9]/g, "");
+  const quarter = ["Q1", "Q2", "Q3", "Q4"].includes(rawQuarter) ? rawQuarter : defaultQuarter;
   const taxYear = (url.searchParams.get("taxYear") ?? defaultTaxYear).trim();
   const isNewItAct2025 = taxYear >= "2026-27";
   const fvuTrack = isNewItAct2025
@@ -96,7 +98,8 @@ export async function GET(request: Request) {
   });
 
   const fvuContent = lines.join("\n") + "\n";
-  const fileName = `FVU_${formType}_${quarter}_${primaryTan}.txt`;
+  const safeTanFile = String(primaryTan).replace(/[^A-Za-z0-9]/g, "").slice(0, 16) || "TANMISSING";
+  const fileName = `FVU_${formType}_${quarter}_${safeTanFile}.txt`;
 
   let archivedS3Key: string | null = null;
   if (archive) {

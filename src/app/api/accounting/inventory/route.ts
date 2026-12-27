@@ -28,7 +28,7 @@ const createItemSchema = z.object({
   stockGroupName: z.string().max(120).optional().default(""),
   stockCategoryName: z.string().max(120).optional().default(""),
   hsnCode: z.string().min(2).max(12).default("8471"),
-  gstRate: z.number().min(0).max(28).default(18),
+  gstRate: z.number().min(0).max(40).default(18),
   description: z.string().max(1000).optional().default(""),
   imageUrl: z.string().max(500).optional().default(""),
   unit: z.string().min(1).max(16).default("NOS"),
@@ -257,7 +257,11 @@ export async function POST(request: Request) {
     }
 
     const cleanExtra = Array.from(
-      new Set(d.extraUnits.map((u) => u.trim().toUpperCase()).filter((u) => u && u !== d.unit.toUpperCase()))
+      new Set(
+        d.extraUnits
+          .map((u) => String(u || "").replace(/[\u0000-\u001F\u007F]+/g, "").trim().toUpperCase())
+          .filter((u) => u && u !== d.unit.replace(/[\u0000-\u001F\u007F]+/g, "").trim().toUpperCase() && !/^(NONE|NOT APPLICABLE)$/i.test(u))
+      )
     );
     const normalizedSku = d.sku.trim().toUpperCase();
 
@@ -283,13 +287,15 @@ export async function POST(request: Request) {
       .from(entities)
       .where(and(eq(entities.id, d.entityId), eq(entities.tenant_id, d.tenantId)))
       .limit(1);
+    const _now = new Date();
+    const _fyYr = _now.getMonth() >= 3 ? _now.getFullYear() : _now.getFullYear() - 1;
     const initialEffectiveFrom =
       d.effectiveFrom && /^\d{4}-\d{2}-\d{2}$/.test(d.effectiveFrom)
         ? d.effectiveFrom
-        : entityRow?.books_beginning_from || "2026-04-01";
+        : entityRow?.books_beginning_from || `${_fyYr}-04-01`;
 
     const item = await db.transaction(async (tx) => {
-      const normalizedUnit = d.unit.trim().toUpperCase();
+      const normalizedUnit = d.unit.replace(/[\u0000-\u001F\u007F]+/g, "").trim().toUpperCase() || "PCS";
       const unitMaster = await resolveOrCreateUnitMaster(tx, d.tenantId, d.entityId, normalizedUnit);
       const additionalUnitMaster =
         cleanExtra.length > 0
@@ -632,8 +638,8 @@ export async function PATCH(request: Request) {
     ? Array.from(
         new Set(
           body.extraUnits
-            .map((u) => u.trim().toUpperCase())
-            .filter((u) => u && u !== nextBaseUnitCandidate)
+            .map((u) => String(u || "").replace(/[\u0000-\u001F\u007F]+/g, "").trim().toUpperCase())
+            .filter((u) => u && u !== nextBaseUnitCandidate && !/^(NONE|NOT APPLICABLE)$/i.test(u))
         )
       )
     : prevExtraNormalized;

@@ -960,12 +960,12 @@ export function ContextualKnowledgeBar({
   return (
     <div className="mx-4 lg:mx-6 mt-3 rounded-xl border border-amber-200 bg-amber-50/70 px-3.5 py-2 text-xs text-amber-950">
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <div className="flex items-center gap-2 min-w-0">
+        <div className="flex flex-wrap items-center gap-2 min-w-0 flex-1">
           <span className="shrink-0 rounded bg-amber-500/20 px-2 py-0.5 text-[10px] font-bold uppercase text-amber-900">
             Knowledge Coach • {tip.domain}
           </span>
-          <span className="truncate font-semibold">{tip.title}</span>
-          <span className="hidden xl:inline text-[11px] text-amber-800 truncate">— {tip.avoidMistake}</span>
+          <span className="font-semibold leading-snug">{tip.title}</span>
+          <span className="hidden 2xl:inline text-[11px] text-amber-800">— {tip.avoidMistake}</span>
         </div>
         <div className="flex items-center gap-2 shrink-0">
           <button

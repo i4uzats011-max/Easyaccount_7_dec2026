@@ -48,7 +48,7 @@ const learnSchema = z.object({
   nature: z.string().max(64).optional().default("JOURNAL"),
   supplyMode: z.enum(["INTRA", "INTER", "IMPORT"]).optional().default("INTRA"),
   hsnSac: z.string().max(20).optional().default(""),
-  gstRate: z.number().min(0).max(28).optional().default(0),
+  gstRate: z.number().min(0).max(40).optional().default(0),
   isRcm: z.boolean().optional().default(false),
   transactionalAmount: z.number().nonnegative().optional().default(0),
   taxableAmount: z.number().nonnegative().optional().default(0),

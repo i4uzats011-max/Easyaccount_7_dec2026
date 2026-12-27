@@ -1270,8 +1270,22 @@ export function InventoryPanel({
                     )}
                   </div>
                   <div className="text-[11px] text-slate-400">
-                    HSN {it.hsn_code} ({it.gst_rate}% GST) • Rate ₹{Number(it.avg_cost || 0).toFixed(2)} • Units: {it.unit}
-                    {it.extra_units !== "[]" ? `, ${(JSON.parse(it.extra_units) as string[]).join(", ")}` : ""}
+                    HSN {it.hsn_code} ({it.gst_rate}% GST) • Rate ₹{Number(it.avg_cost || 0).toFixed(2)} • Units:{" "}
+                    {(() => {
+                      const cleanU = (s: string) =>
+                        String(s || "")
+                          .replace(/[\u0000-\u001F\u007F]+/g, "")
+                          .trim();
+                      const extras = (() => {
+                        try {
+                          const arr = JSON.parse(it.extra_units || "[]");
+                          return Array.isArray(arr) ? arr.map(cleanU).filter((u) => u && !/^not applicable$/i.test(u)) : [];
+                        } catch {
+                          return [];
+                        }
+                      })();
+                      return [cleanU(it.unit), ...extras].filter(Boolean).join(", ");
+                    })()}
                     {" • "}Effective:{" "}
                     <span className="font-mono text-sky-300">
                       {it.effective_from || (it.created_at ? new Date(it.created_at).toISOString().slice(0, 10) : companyBooksStart)}

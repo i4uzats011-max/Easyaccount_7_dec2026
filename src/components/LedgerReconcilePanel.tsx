@@ -84,7 +84,7 @@ export function LedgerReconcilePanel({
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
           <h3 className="text-sm font-bold text-slate-900 flex items-center gap-2">
-            <ShieldCheck className="h-4 w-4 text-emerald-600" />
+            <ShieldCheck className="h-4 w-4 shrink-0 text-emerald-600" />
             AI Ledger &amp; Bank Reconciliation Mode (Read-Only Check — No Auto-Posting)
           </h3>
           <p className="text-[11px] text-slate-500">

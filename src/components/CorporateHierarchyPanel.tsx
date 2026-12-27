@@ -252,7 +252,7 @@ export function CorporateHierarchyPanel({
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div>
           <h3 className="text-sm font-bold text-slate-900 flex items-center gap-2">
-            <GitBranch className="h-4 w-4 text-[#4c3cce]" />
+            <GitBranch className="h-4 w-4 shrink-0 text-[#4c3cce]" />
             Optional Corporate Architecture: Independent ↔ Holding ↔ Subsidiaries (Own PAN / GST / Books / Mgmt) ↔ Branches
           </h3>
           <p className="text-[11px] text-slate-600">

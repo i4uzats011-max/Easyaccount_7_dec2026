@@ -239,7 +239,7 @@ export function AdminControlPanel({
             <div className="text-slate-300 flex items-center gap-1">
               <Globe className="h-3.5 w-3.5" /> Active Origin Security
             </div>
-            <div className="mt-1 text-xs font-mono font-semibold text-white truncate">
+            <div className="mt-1 text-xs font-mono font-semibold text-white break-all leading-snug" title={originInfo.origin || ""}>
               {originInfo.origin || "http://..."}
             </div>
             <div className="text-[10px] text-amber-200 mt-1">
@@ -374,7 +374,7 @@ export function AdminControlPanel({
       {overview && (
         <div className="rounded-xl border border-slate-800 bg-slate-900/70 p-5 space-y-3">
           <h3 className="text-sm font-semibold text-white flex items-center gap-2">
-            <Activity className="h-4 w-4 text-sky-400" /> GitHub Actions Auto-Deploy Pipeline (`Easyaccount_7_dec2026`)
+            <Activity className="h-4 w-4 shrink-0 text-sky-400" /> GitHub Actions Auto-Deploy Pipeline (Easyaccount_7_dec2026)
           </h3>
           <div className="space-y-1.5 text-xs">
             {overview.workflowRuns.length === 0 ? (

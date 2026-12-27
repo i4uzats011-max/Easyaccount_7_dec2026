@@ -255,9 +255,9 @@ export function computePackingSummary(list: PackingListData): PackingListSummary
     totalBaseUnits += bCount;
     outerByUnit.set(oUnit, (outerByUnit.get(oUnit) || 0) + oCount);
     baseByUnit.set(bUnit, (baseByUnit.get(bUnit) || 0) + bCount);
-    totalGrossWeightKg += Number(e.grossWeightKg || 0);
-    totalNetWeightKg += Number(e.netWeightKg || 0);
-    totalCbm += Number(e.cbm || 0);
+    totalGrossWeightKg += Number.isFinite(Number(e.grossWeightKg)) ? Math.max(0, Number(e.grossWeightKg)) : 0;
+    totalNetWeightKg += Number.isFinite(Number(e.netWeightKg)) ? Math.max(0, Number(e.netWeightKg)) : 0;
+    totalCbm += Number.isFinite(Number(e.cbm)) ? Math.max(0, Number(e.cbm)) : 0;
     if (e.locationBin?.trim()) locSet.add(e.locationBin.trim());
   }
 

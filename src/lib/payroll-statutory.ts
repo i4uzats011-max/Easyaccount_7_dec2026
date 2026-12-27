@@ -252,9 +252,11 @@ export function computeEmployeeSalaryBreakdown(
 ): ComputedPayrollLine {
   const cfg = mergeStatutoryConfig(params.config);
   const workingDays = getDaysInMonth(params.monthKey);
-  const paidDays = Math.max(0, Math.min(workingDays, Number(params.paidDays ?? workingDays)));
+  const rawPaid = Number(params.paidDays);
+  const paidDays = Math.max(0, Math.min(workingDays, Number.isFinite(rawPaid) ? rawPaid : workingDays));
   const ncpDays = Number(Math.max(0, workingDays - paidDays).toFixed(2));
-  const otHours = Math.max(0, Number(params.overtimeHours || 0));
+  const rawOt = Number(params.overtimeHours);
+  const otHours = Math.max(0, Number.isFinite(rawOt) ? rawOt : 0);
   const factor = workingDays > 0 ? paidDays / workingDays : 0;
 
   const baseBasic = Number(emp.basic_salary || 0) + Number(emp.da_salary || 0);
