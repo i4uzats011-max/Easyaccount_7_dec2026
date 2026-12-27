@@ -290,7 +290,9 @@ export function computeEmployeeSalaryBreakdown(
       Math.round((epsWages * cfg.epsErRate) / 100)
     );
     epfEmployerDiff = Math.max(0, epfEmployerTotal - epsEmployer);
-    epfAdminCharges = Math.round((pfWages * (cfg.epfAdminRate + cfg.epfEdliRate)) / 100);
+    // EPF A/c 2 Admin (0.5%) applies on full PF wages; A/c 21 EDLI (0.5%) is strictly capped at statutory ₹15,000 ceiling.
+    const edliWages = Math.min(basicEarned, cfg.pfWageCeiling);
+    epfAdminCharges = Math.round((pfWages * cfg.epfAdminRate + edliWages * cfg.epfEdliRate) / 100);
   }
 
   // ESIC Statutory Computation (0.75% EE + 3.25% ER rounded UP to next rupee when fixed gross <= ceiling)
@@ -452,13 +454,13 @@ export function generateForm5JoinersCsv(emps: EmployeePayInput[], monthKey: stri
       return [
         csvSafeCell(e.emp_code),
         csvSafeCell(e.full_name),
-        e.uan_number || "",
-        e.esic_ip_number || "",
-        e.date_of_joining || "",
+        csvSafeCell(e.uan_number || ""),
+        csvSafeCell(e.esic_ip_number || ""),
+        csvSafeCell(e.date_of_joining || ""),
         basicDa,
         gross,
-        e.bank_account_no || "",
-        e.bank_ifsc || "",
+        csvSafeCell(e.bank_account_no || ""),
+        csvSafeCell(e.bank_ifsc || ""),
       ].join(",");
     });
   return [header, ...rows].join("\n");

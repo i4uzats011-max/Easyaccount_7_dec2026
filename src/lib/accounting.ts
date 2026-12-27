@@ -796,7 +796,16 @@ export async function ensureErpSchemaReady() {
       CREATE INDEX IF NOT EXISTS idx_vch_inv_item ON voucher_inventory_lines(item_id);
       CREATE INDEX IF NOT EXISTS idx_bill_alloc_tenant_party ON bill_allocations(tenant_id, party_name, bill_name);
       CREATE INDEX IF NOT EXISTS idx_bill_alloc_voucher ON bill_allocations(voucher_id);
+      CREATE INDEX IF NOT EXISTS idx_bill_alloc_tenant_entity ON bill_allocations(tenant_id, entity_id);
       CREATE INDEX IF NOT EXISTS idx_bank_alloc_voucher ON bank_allocations(voucher_id);
+      CREATE INDEX IF NOT EXISTS idx_bank_alloc_tenant_entity_brs ON bank_allocations(tenant_id, entity_id, brs_status);
+      CREATE INDEX IF NOT EXISTS idx_bank_alloc_tenant_account ON bank_allocations(tenant_id, bank_account_id);
+      CREATE INDEX IF NOT EXISTS idx_coa_tenant_entity ON chart_of_accounts(tenant_id, entity_id);
+      CREATE INDEX IF NOT EXISTS idx_inv_items_tenant_entity ON inventory_items(tenant_id, entity_id);
+      CREATE INDEX IF NOT EXISTS idx_ml_model_registry_key ON ml_model_registry(model_key);
+      CREATE INDEX IF NOT EXISTS idx_unit_masters_tenant_entity ON unit_masters(tenant_id, entity_id);
+      CREATE INDEX IF NOT EXISTS idx_account_groups_tenant_entity ON account_groups(tenant_id, entity_id);
+      CREATE INDEX IF NOT EXISTS idx_voucher_types_tenant_entity ON voucher_types(tenant_id, entity_id);
       CREATE INDEX IF NOT EXISTS idx_party_profiles_tenant_pan ON party_profiles(tenant_id, pan) WHERE pan <> '';
       CREATE INDEX IF NOT EXISTS idx_party_profiles_tenant_entity ON party_profiles(tenant_id, entity_id);
       CREATE INDEX IF NOT EXISTS idx_party_profiles_tenant_gstin ON party_profiles(tenant_id, gstin);

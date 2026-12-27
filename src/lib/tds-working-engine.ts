@@ -846,7 +846,11 @@ export function evaluateTdsWorkingWorkspace(input: {
     asOfIso > returnDueIso
       ? Math.max(0, Math.round((Date.parse(asOfIso) - Date.parse(returnDueIso)) / 86400000))
       : 0;
-  let remaining234EFeeAssigned = false;
+  const totalQuarterlyTdsCap = round2(
+    evaluatedRows.reduce((s, r) => s + Math.max(r.deductedTds, r.expectedTds), 0)
+  );
+  let remaining234EFee =
+    lateReturnDays > 0 ? Math.min(totalQuarterlyTdsCap, lateReturnDays * 200) : 0;
   const challanGuidance: ChallanGuidanceGroup[] = [];
 
   Array.from(groupMap.entries())
@@ -855,11 +859,8 @@ export function evaluateTdsWorkingWorkspace(input: {
       const [monthKey, nsdlSec] = gk.split("::");
       const tdsTaxAmount = round2(grp.reduce((s, r) => s + Math.max(r.deductedTds, r.expectedTds), 0));
       const interestAmount = round2(grp.reduce((s, r) => s + r.interest201_1A, 0));
-      const fee234E =
-        !remaining234EFeeAssigned && lateReturnDays > 0
-          ? Math.min(tdsTaxAmount, lateReturnDays * 200)
-          : 0;
-      if (fee234E > 0) remaining234EFeeAssigned = true;
+      const fee234E = remaining234EFee > 0 ? round2(Math.min(tdsTaxAmount, remaining234EFee)) : 0;
+      if (fee234E > 0) remaining234EFee = round2(Math.max(0, remaining234EFee - fee234E));
       const totalChallanPayable = round2(tdsTaxAmount + interestAmount + fee234E);
       const dueDate = computeChallanDueDateIso(`${monthKey}-15`);
       const sampleRow = grp.find((x) => x.bsrCode || x.challanNo);

@@ -261,8 +261,10 @@ export function computeFixedAssetDepreciationSchedule(input: {
       const isHalfYear = isFirst && daysUsed < 180;
       const addFull = isFirst && !isHalfYear ? cost : 0;
       const addHalf = isFirst && isHalfYear ? cost : 0;
-      const netBaseFull = Math.max(0, round2(opening + addFull - (isHalfYear ? 0 : disposal)));
-      const netBaseHalf = Math.max(0, round2(addHalf - (isHalfYear ? disposal : 0)));
+      // Per Sec 32 IT Act: moneys payable on disposal reduce opening/full-rate block FIRST; only overflow reduces <180d additions.
+      const netBaseFull = Math.max(0, round2(opening + addFull - disposal));
+      const disposalOverflow = Math.max(0, round2(disposal - (opening + addFull)));
+      const netBaseHalf = Math.max(0, round2(addHalf - disposalOverflow));
       const depFull = round2((netBaseFull * ratePct) / 100);
       const depHalf = round2((netBaseHalf * (ratePct / 2)) / 100);
       const dep = round2(depFull + depHalf);
