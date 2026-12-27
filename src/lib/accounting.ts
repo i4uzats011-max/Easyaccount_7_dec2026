@@ -1247,6 +1247,12 @@ export async function getTenantWorkspaceData(
   const movScope = scopedEntityId
     ? and(eq(inventoryMovements.tenant_id, tenantId), eq(inventoryMovements.entity_id, scopedEntityId))
     : eq(inventoryMovements.tenant_id, tenantId);
+  const partyScope = strictBranchId
+    ? and(
+        eq(partyProfiles.tenant_id, tenantId),
+        or(eq(partyProfiles.entity_id, strictBranchId), isNull(partyProfiles.entity_id))
+      )
+    : eq(partyProfiles.tenant_id, tenantId);
 
   const [
     entityList,
@@ -1267,6 +1273,7 @@ export async function getTenantWorkspaceData(
     invCountRes,
     invMovements,
     parties,
+    partyCountRes,
     mfgBoms,
     mfgOrders,
   ] = await Promise.all([
@@ -1347,7 +1354,11 @@ export async function getTenantWorkspaceData(
       .orderBy(desc(vouchers.posting_date), desc(vouchers.created_at))
       .limit(250),
     db
-      .select({ cnt: sql<number>`count(*)::int` })
+      .select({
+        cnt: sql<number>`count(*)::int`,
+        journalsCnt: sql<number>`count(*) FILTER (WHERE ${vouchers.voucher_type} = 'JOURNAL' AND ${vouchers.status} = 'POSTED')::int`,
+        bankTurnover: sql<string>`COALESCE(SUM(${vouchers.total_amount}) FILTER (WHERE ${vouchers.voucher_type} IN ('RECEIPT', 'PAYMENT', 'CONTRA', 'BANK') AND ${vouchers.status} = 'POSTED'), 0)::numeric(18,2)`,
+      })
       .from(vouchers)
       .where(vchScope),
     db
@@ -1390,16 +1401,13 @@ export async function getTenantWorkspaceData(
     db
       .select()
       .from(partyProfiles)
-      .where(
-        strictBranchId
-          ? and(
-              eq(partyProfiles.tenant_id, tenantId),
-              or(eq(partyProfiles.entity_id, strictBranchId), isNull(partyProfiles.entity_id))
-            )
-          : eq(partyProfiles.tenant_id, tenantId)
-      )
+      .where(partyScope)
       .orderBy(desc(partyProfiles.created_at))
       .limit(1500),
+    db
+      .select({ cnt: sql<number>`count(*)::int` })
+      .from(partyProfiles)
+      .where(partyScope),
     db
       .select()
       .from(manufacturingBoms)
@@ -1457,6 +1465,8 @@ export async function getTenantWorkspaceData(
     voucherTypes: voucherTypeList,
     vouchers: voucherList,
     totalVouchersCount: Number(voucherCountRes[0]?.cnt ?? voucherList.length),
+    totalJournalsCount: Number(voucherCountRes[0]?.journalsCnt ?? 0),
+    totalBankTurnover: Number(voucherCountRes[0]?.bankTurnover ?? 0),
     journalLines: lines,
     voucherInventoryLines: invLines,
     attachments,
@@ -1466,6 +1476,7 @@ export async function getTenantWorkspaceData(
     totalItemsCount: Number(invCountRes[0]?.cnt ?? invItems.length),
     inventoryMovements: invMovements,
     partyProfiles: parties,
+    totalPartiesCount: Number(partyCountRes[0]?.cnt ?? parties.length),
     manufacturingBoms: mfgBoms,
     manufacturingOrders: mfgOrders,
   };

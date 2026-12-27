@@ -193,6 +193,8 @@ interface WorkspacePayload {
     voucherTypes?: VoucherTypeMaster[];
     vouchers: Voucher[];
     totalVouchersCount?: number;
+    totalJournalsCount?: number;
+    totalBankTurnover?: number;
     journalLines: JournalLine[];
     voucherInventoryLines?: VoucherInventoryLine[];
     attachments: VoucherAttachment[];
@@ -202,6 +204,7 @@ interface WorkspacePayload {
     totalItemsCount?: number;
     inventoryMovements?: InventoryMovement[];
     partyProfiles?: PartyProfile[];
+    totalPartiesCount?: number;
     manufacturingBoms?: ManufacturingBom[];
     manufacturingOrders?: ManufacturingOrder[];
   } | null;
@@ -2894,6 +2897,9 @@ export function SapErpApp({ initialData, initialSealedVouchers }: Props) {
                 vouchers={data.workspace?.vouchers ?? []}
                 parties={data.workspace?.partyProfiles ?? []}
                 totalVouchersCount={data.workspace?.totalVouchersCount}
+                totalPartiesCount={data.workspace?.totalPartiesCount}
+                totalJournalsCount={data.workspace?.totalJournalsCount}
+                totalBankTurnover={data.workspace?.totalBankTurnover}
                 itemCount={data.workspace?.totalItemsCount ?? (data.workspace?.inventoryItems?.length ?? 0)}
                 ledgerCount={data.financials?.trialBalance?.length ?? 0}
                 netProfit={data.financials?.pnl.netProfit ?? 0}

@@ -20,6 +20,9 @@ export function DashboardBusinessStats({
   vouchers,
   parties,
   totalVouchersCount,
+  totalPartiesCount,
+  totalJournalsCount,
+  totalBankTurnover,
   itemCount,
   ledgerCount,
   netProfit,
@@ -30,6 +33,9 @@ export function DashboardBusinessStats({
   vouchers: Voucher[];
   parties: PartyProfile[];
   totalVouchersCount?: number;
+  totalPartiesCount?: number;
+  totalJournalsCount?: number;
+  totalBankTurnover?: number;
   itemCount: number;
   ledgerCount: number;
   netProfit: number;
@@ -165,23 +171,23 @@ export function DashboardBusinessStats({
         <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-2.5 text-xs">
           <button type="button" onClick={() => onNavigateTab("parties")} className="rounded-lg border border-slate-200 bg-slate-50 hover:border-[#4c3cce] p-2.5 text-left min-w-0">
             <div className="text-[10px] font-semibold text-slate-500 uppercase">Parties</div>
-            <div className="text-base font-extrabold font-mono text-slate-900 tabular-nums">{parties.length}</div>
+            <div className="text-base font-extrabold font-mono text-slate-900 tabular-nums">{(totalPartiesCount ?? parties.length).toLocaleString("en-IN")}</div>
           </button>
           <button type="button" onClick={() => onNavigateTab("inventory")} className="rounded-lg border border-slate-200 bg-slate-50 hover:border-[#4c3cce] p-2.5 text-left min-w-0">
             <div className="text-[10px] font-semibold text-slate-500 uppercase">Stock Items</div>
-            <div className="text-base font-extrabold font-mono text-slate-900 tabular-nums">{itemCount}</div>
+            <div className="text-base font-extrabold font-mono text-slate-900 tabular-nums">{itemCount.toLocaleString("en-IN")}</div>
           </button>
           <button type="button" onClick={() => onNavigateTab("financials")} className="rounded-lg border border-slate-200 bg-slate-50 hover:border-[#4c3cce] p-2.5 text-left min-w-0">
             <div className="text-[10px] font-semibold text-slate-500 uppercase">GL Ledgers</div>
-            <div className="text-base font-extrabold font-mono text-slate-900 tabular-nums">{ledgerCount}</div>
+            <div className="text-base font-extrabold font-mono text-slate-900 tabular-nums">{ledgerCount.toLocaleString("en-IN")}</div>
           </button>
           <button type="button" onClick={() => onNavigateTab("bank")} className="rounded-lg border border-slate-200 bg-slate-50 hover:border-[#4c3cce] p-2.5 text-left min-w-0">
             <div className="text-[10px] font-semibold text-slate-500 uppercase">Bank Turnover</div>
-            <div className="text-base font-extrabold font-mono text-emerald-700 tabular-nums">{fmtShort(stats.bankFlows)}</div>
+            <div className="text-base font-extrabold font-mono text-emerald-700 tabular-nums">{fmtShort(totalBankTurnover ?? stats.bankFlows)}</div>
           </button>
           <div className="rounded-lg border border-slate-200 bg-slate-50 p-2.5 min-w-0">
             <div className="text-[10px] font-semibold text-slate-500 uppercase">Journal Entries</div>
-            <div className="text-base font-extrabold font-mono text-slate-900 tabular-nums">{stats.journalCount}</div>
+            <div className="text-base font-extrabold font-mono text-slate-900 tabular-nums">{(totalJournalsCount ?? stats.journalCount).toLocaleString("en-IN")}</div>
           </div>
           <div
             className="rounded-lg border border-indigo-200 bg-indigo-50/70 p-2.5 min-w-0"
