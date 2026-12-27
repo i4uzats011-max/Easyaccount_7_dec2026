@@ -48,7 +48,7 @@ export async function GET(
   if (state.userId !== user.id || !state.tenantId) {
     return NextResponse.redirect(new URL("/?byos=user_mismatch", request.url));
   }
-  if (state.iat && Date.now() - state.iat > 15 * 60_000) {
+  if (typeof state.iat !== "number" || Date.now() - state.iat > 15 * 60_000) {
     return NextResponse.redirect(new URL("/?byos=state_expired", request.url));
   }
 

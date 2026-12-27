@@ -36,39 +36,50 @@ export async function POST(request: Request) {
   let savedGstPortalUsername = "";
   let savedEntityPincode = "";
   let savedEntityAddress = "";
+  const isMutatingGspAction = /(file|save|cancel|generate|offset|evc|reset|disconnect|update_part)/i.test(body.action);
+  const testMode = body.testMode !== false; // true = sandbox test mode; pass false explicitly for live GSTN portal
+
+  let loadedAuthorizedEntity = false;
   if (typeof body.entityId === "string" && body.entityId) {
     const [ent] = await db
       .select()
       .from(entities)
       .where(eq(entities.id, body.entityId))
       .limit(1);
-    if (ent) {
-      const access = await ensureTenantAccess(ent.tenant_id, user.id, user.email);
-      if (!access) {
-        return NextResponse.json({ error: "Forbidden: no access to requested entity" }, { status: 403 });
-      }
-      const isMutatingGspAction = /(file|save|cancel|generate|offset|evc|reset|disconnect|update_part)/i.test(body.action);
-      if (isMutatingGspAction && !access.permissions.canPost && access.role !== "MASTER_ADMIN") {
-        return NextResponse.json(
-          { error: "RBAC: posting authority required for GST/E-Way Portal filing or cancellation actions" },
-          { status: 403 }
-        );
-      }
-      savedGstin = ent.gstin ?? "";
-      savedEwayUser = ent.eway_username ?? "";
-      savedEwayPass = decryptSecret(ent.eway_password_enc);
-      savedEwayApiKey = decryptSecret(ent.eway_api_key_enc);
-      try {
-        const parsedFlags = JSON.parse(ent.feature_flags || "{}") as Record<string, unknown>;
-        if (typeof parsedFlags.gstPortalUsername === "string") {
-          savedGstPortalUsername = parsedFlags.gstPortalUsername.trim();
-        }
-      } catch {
-        savedGstPortalUsername = "";
-      }
-      savedEntityPincode = normalizePincode(ent.pincode || extractPincodeFromText(ent.address) || extractPincodeFromText(ent.branch_name));
-      savedEntityAddress = ent.address || ent.branch_name || "";
+    if (!ent) {
+      return NextResponse.json({ error: "Requested entity not found" }, { status: 404 });
     }
+    const access = await ensureTenantAccess(ent.tenant_id, user.id, user.email);
+    if (!access) {
+      return NextResponse.json({ error: "Forbidden: no access to requested entity" }, { status: 403 });
+    }
+    if (isMutatingGspAction && !access.permissions.canPost && access.role !== "MASTER_ADMIN") {
+      return NextResponse.json(
+        { error: "RBAC: posting authority required for GST/E-Way Portal filing or cancellation actions" },
+        { status: 403 }
+      );
+    }
+    loadedAuthorizedEntity = true;
+    savedGstin = ent.gstin ?? "";
+    savedEwayUser = ent.eway_username ?? "";
+    savedEwayPass = decryptSecret(ent.eway_password_enc);
+    savedEwayApiKey = decryptSecret(ent.eway_api_key_enc);
+    try {
+      const parsedFlags = JSON.parse(ent.feature_flags || "{}") as Record<string, unknown>;
+      if (typeof parsedFlags.gstPortalUsername === "string") {
+        savedGstPortalUsername = parsedFlags.gstPortalUsername.trim();
+      }
+    } catch {
+      savedGstPortalUsername = "";
+    }
+    savedEntityPincode = normalizePincode(ent.pincode || extractPincodeFromText(ent.address) || extractPincodeFromText(ent.branch_name));
+    savedEntityAddress = ent.address || ent.branch_name || "";
+  }
+  if (!testMode && isMutatingGspAction && !loadedAuthorizedEntity) {
+    return NextResponse.json(
+      { error: "Valid authorized entityId is required for live GSTN / E-Way portal actions." },
+      { status: 400 }
+    );
   }
 
   const effectiveGstin = String(body.gstin ?? body.fromGstin ?? (savedGstin || "00AAAAA0000A1ZT"));
@@ -79,8 +90,6 @@ export async function POST(request: Request) {
       ? body.ewayApiKey.trim()
       : savedEwayApiKey || undefined;
   const usedSavedCredentials = Boolean(savedEwayUser || savedEwayPass || savedEwayApiKey);
-
-  const testMode = body.testMode !== false; // true = sandbox test mode; pass false explicitly for live GSTN portal
 
   switch (body.action) {
     case "ewaybill_generate": {
