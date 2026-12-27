@@ -37,10 +37,15 @@ const featureFlagsPatchSchema = z.object({
   indAsStandards: z.boolean().optional(),
   accountingStandardMode: z.enum(["IND_AS_IFRS", "ICAI_AS", "DUAL_MAP"]).optional(),
   gstr9AnnualEnabled: z.boolean().optional(),
+  annualTurnoverInr: z.number().min(0).optional(),
+  legalConstitution: z
+    .enum(["PROPRIETORSHIP", "PARTNERSHIP", "LLP", "PRIVATE_LIMITED", "PUBLIC_LIMITED", "OPC", "HUF", "TRUST"])
+    .optional(),
   budgetControl: z.boolean().optional(),
   importExport: z.boolean().optional(),
   multiCurrencyEnabled: z.boolean().optional(),
   form3cdAudit: z.boolean().optional(),
+  editLog: z.boolean().optional(),
   payroll: z.boolean().optional(),
   booksLockedUntil: z.string().regex(/^(\d{4}-\d{2}-\d{2})?$/).optional(),
   legalName: z.string().max(120).optional(),
@@ -168,7 +173,7 @@ const featureFlagsPatchSchema = z.object({
       esiErRate: z.number().min(0).max(20).optional(),
       epfDueDay: z.number().min(1).max(31).optional(),
       esiDueDay: z.number().min(1).max(31).optional(),
-      ruleVersion: z.string().max(40).optional(),
+      ruleVersion: z.string().max(120).optional(),
       lastRuleSyncAt: z.string().max(64).optional(),
     })
     .optional(),
@@ -187,6 +192,42 @@ const featureFlagsPatchSchema = z.object({
     ])
     .optional(),
   gstPortalUsername: z.string().max(120).optional(),
+  gstFilingHistory: z
+    .array(
+      z.object({
+        effectiveFrom: z.string().max(32),
+        effectiveTo: z.string().max(32).optional(),
+        frequency: z.enum(["MONTHLY", "QUARTERLY", "COMPOSITION"]),
+        scheme: z.enum([
+          "REGULAR",
+          "COMPOSITION",
+          "QRMP",
+          "ECOM_OPERATOR",
+          "NRTP",
+          "OIDAR",
+          "ISD",
+          "TDS_DEDUCTOR",
+          "SEZ_UNIT",
+          "UIN",
+        ]),
+        note: z.string().max(240).optional(),
+      })
+    )
+    .optional(),
+  gstStatusHistory: z
+    .array(
+      z.object({
+        effectiveFrom: z.string().max(32),
+        effectiveTo: z.string().max(32).optional(),
+        status: z.enum(["ACTIVE", "SUSPENDED", "CANCELLED"]),
+        reason: z.string().max(240).optional(),
+      })
+    )
+    .optional(),
+  businessNature: z.enum(["GOODS", "SERVICES", "MIXED"]).optional(),
+  mixedGoodsPct: z.number().min(0).max(100).optional(),
+  mixedServicePct: z.number().min(0).max(100).optional(),
+  goodsSubType: z.enum(["MANUFACTURING", "TRADING", "WHOLESALER", "RETAIL_SHOP", "DISTRIBUTOR"]).optional(),
   ewaySandboxMode: z.boolean().optional(),
   ewayDefaultSupplyType: z.enum(["O", "I"]).optional(),
   masterProfileHistory: z

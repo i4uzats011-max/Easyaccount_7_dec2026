@@ -227,6 +227,12 @@ export async function POST(request: Request) {
   }
 
   if (d.action === "create_budget") {
+    if (d.toDate < d.fromDate) {
+      return NextResponse.json({ error: "Budget To Date must be on or after From Date." }, { status: 400 });
+    }
+    if (d.entityId && !entRows.some((e) => e.id === d.entityId)) {
+      return NextResponse.json({ error: "Company not found in this workspace." }, { status: 404 });
+    }
     const [row] = await db
       .insert(companyBudgets)
       .values({
@@ -246,6 +252,9 @@ export async function POST(request: Request) {
   }
 
   if (d.action === "create_cost_category") {
+    if (d.entityId && !entRows.some((e) => e.id === d.entityId)) {
+      return NextResponse.json({ error: "Company not found in this workspace." }, { status: 404 });
+    }
     const [row] = await db
       .insert(costCategories)
       .values({
@@ -260,6 +269,9 @@ export async function POST(request: Request) {
   }
 
   if (d.action === "create_cost_center") {
+    if (!entRows.some((e) => e.id === d.entityId)) {
+      return NextResponse.json({ error: "Company not found in this workspace." }, { status: 404 });
+    }
     const [row] = await db
       .insert(costCenters)
       .values({
@@ -273,6 +285,9 @@ export async function POST(request: Request) {
     return NextResponse.json({ ok: true, costCenter: row }, { status: 201 });
   }
 
+  if (d.entityId && !entRows.some((e) => e.id === d.entityId)) {
+    return NextResponse.json({ error: "Company not found in this workspace." }, { status: 404 });
+  }
   const totalPct = d.allocations.reduce((s, a) => s + a.pct, 0);
   if (Math.abs(totalPct - 100) > 0.01) {
     return NextResponse.json(

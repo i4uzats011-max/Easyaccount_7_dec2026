@@ -60,11 +60,39 @@ export async function GET(request: Request) {
         ? db.select().from(unitMasters).where(eq(unitMasters.tenant_id, tenantId))
         : Promise.resolve([]),
       includeMasters
-        ? db.select().from(godowns).where(eq(godowns.tenant_id, tenantId))
+        ? db
+            .select()
+            .from(godowns)
+            .where(
+              entityId && entityId !== "ALL"
+                ? and(eq(godowns.tenant_id, tenantId), eq(godowns.entity_id, entityId))
+                : eq(godowns.tenant_id, tenantId)
+            )
         : Promise.resolve([]),
-      db.select().from(chartOfAccounts).where(eq(chartOfAccounts.tenant_id, tenantId)),
-      db.select().from(partyProfiles).where(eq(partyProfiles.tenant_id, tenantId)),
-      db.select().from(inventoryItems).where(eq(inventoryItems.tenant_id, tenantId)),
+      db
+        .select()
+        .from(chartOfAccounts)
+        .where(
+          entityId && entityId !== "ALL"
+            ? and(eq(chartOfAccounts.tenant_id, tenantId), eq(chartOfAccounts.entity_id, entityId))
+            : eq(chartOfAccounts.tenant_id, tenantId)
+        ),
+      db
+        .select()
+        .from(partyProfiles)
+        .where(
+          entityId && entityId !== "ALL"
+            ? and(eq(partyProfiles.tenant_id, tenantId), eq(partyProfiles.entity_id, entityId))
+            : eq(partyProfiles.tenant_id, tenantId)
+        ),
+      db
+        .select()
+        .from(inventoryItems)
+        .where(
+          entityId && entityId !== "ALL"
+            ? and(eq(inventoryItems.tenant_id, tenantId), eq(inventoryItems.entity_id, entityId))
+            : eq(inventoryItems.tenant_id, tenantId)
+        ),
     ]);
 
   const vIds = vRows.map((v) => v.id);
