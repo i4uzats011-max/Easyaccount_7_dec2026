@@ -407,6 +407,9 @@ export async function POST(request: Request) {
     .where(and(eq(inventoryItems.id, d.itemId), eq(inventoryItems.tenant_id, d.tenantId)))
     .limit(1);
   if (!existing) return NextResponse.json({ error: "SKU not found" }, { status: 404 });
+  if (existing.entity_id !== d.entityId) {
+    return NextResponse.json({ error: "Item does not belong to the selected entity." }, { status: 400 });
+  }
   if (access.permissions.entityId && access.permissions.entityId !== existing.entity_id) {
     return NextResponse.json({ error: "Forbidden for this branch/entity." }, { status: 403 });
   }
@@ -613,6 +616,9 @@ export async function PATCH(request: Request) {
     .where(and(eq(inventoryItems.id, body.itemId), eq(inventoryItems.tenant_id, body.tenantId)))
     .limit(1);
   if (!item) return NextResponse.json({ error: "Item not found" }, { status: 404 });
+  if (access.permissions.entityId && access.permissions.entityId !== item.entity_id) {
+    return NextResponse.json({ error: "Forbidden for this branch/entity." }, { status: 403 });
+  }
 
   const updates: Partial<typeof inventoryItems.$inferInsert> = {};
   if (typeof body.sku === "string" && body.sku.trim()) {
@@ -784,6 +790,9 @@ export async function PATCH(request: Request) {
 
   if (body.gstRate !== undefined && Number.isFinite(Number(body.gstRate))) {
     const nextRate = Number(Number(body.gstRate).toFixed(2));
+    if (nextRate < 0 || nextRate > 40) {
+      return NextResponse.json({ error: "GST rate must be between 0% and 40%." }, { status: 400 });
+    }
     const prevRate = Number(item.gst_rate || 0);
     updates.gst_rate = nextRate.toFixed(2);
     let gstHistory: Array<{ effectiveFrom: string; gstRate: number }> = [];

@@ -1,5 +1,5 @@
 import { NextResponse, connection } from "next/server";
-import { and, desc, eq, gte, isNull, lte, or } from "drizzle-orm";
+import { and, desc, eq, gte, isNull, lte, or, sql } from "drizzle-orm";
 import {
   chartOfAccounts,
   db,
@@ -158,7 +158,7 @@ export async function GET(request: Request) {
   const eConds = [eq(entities.tenant_id, tenantId)];
   if (scopedEntityId) eConds.push(eq(entities.id, scopedEntityId));
 
-  const [vRows, portalRows, parties, entityRows] = await Promise.all([
+  const [vRows, portalRows, parties, entityRows, dnDirRes] = await Promise.all([
     db.select().from(vouchers).where(and(...vConds)).orderBy(desc(vouchers.posting_date)),
     db.select().from(gstPortalRecords).where(and(...pConds)),
     db
@@ -173,7 +173,31 @@ export async function GET(request: Request) {
           : eq(partyProfiles.tenant_id, tenantId)
       ),
     db.select().from(entities).where(and(...eConds)),
+    db
+      .execute(sql`
+        SELECT v.id,
+          CASE
+            WHEN COALESCE(SUM(CASE WHEN coa.account_group = 'REVENUE' THEN jl.credit ELSE 0 END), 0) > 0 THEN 'OUTWARD'
+            WHEN COALESCE(SUM(CASE WHEN coa.account_group = 'EXPENSE' THEN jl.credit ELSE 0 END), 0) > 0 THEN 'INWARD'
+            ELSE 'OTHER'
+          END AS dir
+        FROM vouchers v
+        INNER JOIN journal_lines jl ON jl.voucher_id = v.id
+        INNER JOIN chart_of_accounts coa ON coa.id = jl.account_id
+        WHERE v.tenant_id = ${tenantId}::uuid
+          AND v.status = 'POSTED'
+          AND v.voucher_type = 'DEBIT_NOTE'
+          ${scopedEntityId ? sql`AND v.entity_id = ${scopedEntityId}::uuid` : sql``}
+        GROUP BY v.id
+      `)
+      .catch(() => ({ rows: [] })),
   ]);
+
+  const dnDirMap = new Map<string, "OUTWARD" | "INWARD" | "OTHER">();
+  for (const r of (dnDirRes.rows ?? []) as Array<{ id: string; dir: string }>) {
+    const dir = r.dir === "OUTWARD" || r.dir === "INWARD" ? r.dir : "OTHER";
+    dnDirMap.set(String(r.id), dir);
+  }
 
   const ownGstin = entityRows[0]?.gstin ?? null;
   const report = buildGstReconReport({
@@ -183,11 +207,13 @@ export async function GET(request: Request) {
     vouchers: vRows,
     portalRecords: portalRows,
     partyProfiles: parties,
+    debitNoteDirections: dnDirMap,
   });
 
   const gstr9And9c = buildGstr9And9cArchitecture({
     vouchers: vRows,
     portalRecords: portalRows,
+    debitNoteDirections: dnDirMap,
   });
 
   return NextResponse.json({

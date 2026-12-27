@@ -225,21 +225,30 @@ export function buildGstReconReport(input: {
   vouchers: Voucher[];
   portalRecords: GstPortalRecord[];
   partyProfiles: PartyProfile[];
+  /** Optional GL-side DEBIT_NOTE direction map keyed by voucher.id; defaults to INWARD when absent. */
+  debitNoteDirections?: Map<string, "OUTWARD" | "INWARD" | "OTHER">;
 }): GstReconSummaryReport {
-  const { returnType, vouchers, portalRecords, partyProfiles } = input;
+  const { returnType, vouchers, portalRecords, partyProfiles, debitNoteDirections } = input;
+  const dnDirOf = (v: Voucher): "OUTWARD" | "INWARD" | "OTHER" =>
+    debitNoteDirections?.get(v.id) ?? "INWARD";
   const ownStateCode = (input.ownGstin || "").slice(0, 2);
   const partyMap = new Map(
     partyProfiles.map((p) => [p.name.trim().toUpperCase(), p])
   );
 
   const isOutward = returnType === "GSTR1" || returnType === "GSTR1A";
-  const relevantTypes = isOutward
-    ? new Set(["SALES", "CREDIT_NOTE"])
-    : returnType === "GSTR3B"
-      ? new Set(["SALES", "CREDIT_NOTE", "PURCHASE", "EXPENSE", "DEBIT_NOTE"])
-      : new Set(["PURCHASE", "EXPENSE", "DEBIT_NOTE"]);
-
-  const scopedVouchers = vouchers.filter((v) => relevantTypes.has(v.voucher_type));
+  const scopedVouchers = vouchers.filter((v) => {
+    if (v.voucher_type === "DEBIT_NOTE") {
+      const dir = dnDirOf(v);
+      if (dir === "OTHER") return false;
+      if (isOutward) return dir === "OUTWARD";
+      if (returnType === "GSTR3B") return true;
+      return dir === "INWARD";
+    }
+    if (isOutward) return v.voucher_type === "SALES" || v.voucher_type === "CREDIT_NOTE";
+    if (returnType === "GSTR3B") return ["SALES", "CREDIT_NOTE", "PURCHASE", "EXPENSE"].includes(v.voucher_type);
+    return v.voucher_type === "PURCHASE" || (v.voucher_type === "EXPENSE" && num(v.gst_amount) > 0);
+  });
   const activeVouchers = scopedVouchers.filter((v) => v.status === "POSTED");
   const excludedCount = scopedVouchers.length - activeVouchers.length;
 
@@ -311,8 +320,9 @@ export function buildGstReconReport(input: {
   };
 
   for (const v of activeVouchers) {
-    const vIsOutward = v.voucher_type === "SALES" || v.voucher_type === "CREDIT_NOTE";
-    const sign = v.voucher_type === "CREDIT_NOTE" || v.voucher_type === "DEBIT_NOTE" ? -1 : 1;
+    const isOutwardDn = v.voucher_type === "DEBIT_NOTE" && dnDirOf(v) === "OUTWARD";
+    const vIsOutward = v.voucher_type === "SALES" || v.voucher_type === "CREDIT_NOTE" || isOutwardDn;
+    const sign = v.voucher_type === "CREDIT_NOTE" || (v.voucher_type === "DEBIT_NOTE" && !isOutwardDn) ? -1 : 1;
     const secCode = vIsOutward
       ? classifyOutwardSection(v, ownStateCode)
       : classifyInwardSection(v);
@@ -585,16 +595,26 @@ export interface Gstr9And9cSummary {
 export function buildGstr9And9cArchitecture(input: {
   vouchers: Voucher[];
   portalRecords: GstPortalRecord[];
+  /** Optional GL-side DEBIT_NOTE direction map keyed by voucher.id; defaults to INWARD when absent. */
+  debitNoteDirections?: Map<string, "OUTWARD" | "INWARD" | "OTHER">;
 }): Gstr9And9cSummary {
   const active = input.vouchers.filter((v) => v.status === "POSTED");
+  const dnDirOf = (v: Voucher): "OUTWARD" | "INWARD" | "OTHER" =>
+    input.debitNoteDirections?.get(v.id) ?? "INWARD";
   const sales = active.filter((v) => v.voucher_type === "SALES");
   const creditNotes = active.filter((v) => v.voucher_type === "CREDIT_NOTE");
-  const purchases = active.filter(
-    (v) => v.voucher_type === "PURCHASE" || v.voucher_type === "EXPENSE"
+  const outwardDebitNotes = active.filter(
+    (v) => v.voucher_type === "DEBIT_NOTE" && dnDirOf(v) === "OUTWARD"
   );
-  const debitNotes = active.filter((v) => v.voucher_type === "DEBIT_NOTE");
+  const purchases = active.filter(
+    (v) => v.voucher_type === "PURCHASE" || (v.voucher_type === "EXPENSE" && num(v.gst_amount) > 0)
+  );
+  const debitNotes = active.filter(
+    (v) => v.voucher_type === "DEBIT_NOTE" && dnDirOf(v) === "INWARD"
+  );
 
   const salesTaxable = sales.reduce((s, v) => s + num(v.taxable_amount), 0);
+  const outwardDnTaxable = outwardDebitNotes.reduce((s, v) => s + num(v.taxable_amount), 0);
   const cnTaxable = creditNotes.reduce((s, v) => s + num(v.taxable_amount), 0);
   const exportsAndNil = sales
     .filter(
@@ -605,7 +625,8 @@ export function buildGstr9And9cArchitecture(input: {
     .reduce((s, v) => s + num(v.taxable_amount), 0);
 
   const outTax =
-    sales.reduce((s, v) => s + num(v.gst_amount), 0) -
+    sales.reduce((s, v) => s + num(v.gst_amount), 0) +
+    outwardDebitNotes.reduce((s, v) => s + num(v.gst_amount), 0) -
     creditNotes.reduce((s, v) => s + num(v.gst_amount), 0);
 
   const eligiblePurchases = purchases.filter((v) => v.is_eligible_for_itc !== false);
@@ -631,7 +652,7 @@ export function buildGstr9And9cArchitecture(input: {
       : itcBooksClaimed;
 
   const part3ItcDifference8D = Number((part3ItcPortal2bTable8A - itcBooksClaimed).toFixed(2));
-  const netOutTurnover = Number((salesTaxable - cnTaxable).toFixed(2));
+  const netOutTurnover = Number((salesTaxable + outwardDnTaxable - cnTaxable).toFixed(2));
 
   const gstr9Applicability =
     netOutTurnover > 20000000
