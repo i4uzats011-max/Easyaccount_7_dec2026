@@ -1120,12 +1120,13 @@ export function VoucherAlterationModal({
                                     setInvLines((p) =>
                                       p.map((r, i) => {
                                         if (i !== idx) return r;
+                                        const discFactor = Math.max(0, 1 - Number(r.discount_pct || 0) / 100);
                                         const fxUnit = r.qty > 0 && r.forex_amount > 0 ? r.forex_amount / r.qty : 0;
                                         const nextFx = fxUnit > 0 ? Number((q * fxUnit).toFixed(4)) : r.forex_amount;
                                         const nextInr =
                                           nextFx > 0 && r.exchange_rate > 0 && r.currency_code !== "INR"
                                             ? Number((nextFx * r.exchange_rate).toFixed(2))
-                                            : Number((q * r.rate).toFixed(2));
+                                            : Number((q * r.rate * discFactor).toFixed(2));
                                         return { ...r, qty: q, billed_qty: q, forex_amount: nextFx, taxable_amount: nextInr };
                                       })
                                     );
@@ -1224,9 +1225,16 @@ export function VoucherAlterationModal({
                                   onChange={(e) => {
                                     const rt = Number(e.target.value) || 0;
                                     setInvLines((p) =>
-                                      p.map((r, i) =>
-                                        i === idx ? { ...r, rate: rt, taxable_amount: Number((r.qty * rt).toFixed(2)) } : r
-                                      )
+                                      p.map((r, i) => {
+                                        if (i !== idx) return r;
+                                        const discFactor = Math.max(0, 1 - Number(r.discount_pct || 0) / 100);
+                                        const nextTaxable = Number((r.qty * rt * discFactor).toFixed(2));
+                                        const nextForex =
+                                          r.currency_code && r.currency_code !== "INR" && r.exchange_rate > 0
+                                            ? Number((nextTaxable / r.exchange_rate).toFixed(4))
+                                            : r.forex_amount;
+                                        return { ...r, rate: rt, taxable_amount: nextTaxable, forex_amount: nextForex };
+                                      })
                                     );
                                     setInvDirty(true);
                                   }}

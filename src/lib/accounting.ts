@@ -1848,7 +1848,7 @@ export async function computeFinancialStatements(
   const negativeLedgers = trialBalance
     .filter((r) => {
       if (r.accountGroup === "ASSET" || r.accountGroup === "EXPENSE") return r.netBalance < 0;
-      return r.totalCredit - r.totalDebit < 0;
+      return -r.netBalance < 0;
     })
     .slice(0, 100)
     .map((r) => ({
@@ -1859,7 +1859,7 @@ export async function computeFinancialStatements(
       balance:
         r.accountGroup === "ASSET" || r.accountGroup === "EXPENSE"
           ? r.netBalance
-          : Number((r.totalCredit - r.totalDebit).toFixed(2)),
+          : Number((-r.netBalance).toFixed(2)),
     }));
 
   const entityMap = new Map(entityRows.map((e) => [e.id, e]));
@@ -2086,7 +2086,7 @@ export async function computeFinancialStatements(
     return Number(
       rows
         .reduce(
-          (s, row) => s + (row.accountGroup === "ASSET" ? row.netBalance : row.totalCredit - row.totalDebit),
+          (s, row) => s + (row.accountGroup === "ASSET" ? row.netBalance : -row.netBalance),
           0
         )
         .toFixed(2)
@@ -2136,7 +2136,7 @@ export async function computeFinancialStatements(
       table5_auditedBookTurnover: totals.revenue,
       table5_gstr9Turnover: gstSalesTurnover,
       table5_unreconciledDiff: Number((totals.revenue - gstSalesTurnover).toFixed(2)),
-      table9_netPayableAsPerAudit: outputGstTotal,
+      table9_netPayableAsPerAudit: Number(Math.max(0, outputGstTotal - gstr2bEligibleItcTotal).toFixed(2)),
     },
     reconciliationTables: {
       gstr1OutwardTax: outputGstTotal,

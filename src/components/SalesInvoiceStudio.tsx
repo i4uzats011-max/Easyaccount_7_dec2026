@@ -2394,7 +2394,7 @@ export function SalesInvoiceStudio({
       setInvoiceExchangeRate("1");
     }
     setBoeNumber(alteringVoucher.bill_of_entry_no || "");
-    setBoePortCode(alteringVoucher.port_code || "INNSA1");
+    setBoePortCode(alteringVoucher.port_code || "");
     if (alteringVoucher.voucher_type === "PURCHASE" && (alteringVoucher.is_import || alteringVoucher.bill_of_entry_no || alterIsForeign)) {
       setSelectedSeriesId("pur_import");
     } else if (alteringVoucher.voucher_type === "SALES" && alterIsExp) {
@@ -2604,7 +2604,7 @@ export function SalesInvoiceStudio({
                 unit: unitCode,
               },
             ],
-            hsnCode: il.hsn_code || "8471",
+            hsnCode: il.hsn_code || "",
             hsnDescription: "",
             supplyType: "Goods",
             taxabilityType: Number(il.gst_rate || 0) > 0 ? "Taxable" : "Exempt",
@@ -2669,7 +2669,7 @@ export function SalesInvoiceStudio({
                   unit: "pcs",
                 },
               ],
-              hsnCode: l.hsn_code || "8471",
+              hsnCode: l.hsn_code || "",
               hsnDescription: "",
               supplyType: "Goods",
               taxabilityType: Number(l.gst_rate) > 0 ? "Taxable" : "Exempt",
@@ -3268,8 +3268,8 @@ export function SalesInvoiceStudio({
     setNewItemSku(it.sku);
     setNewItemName(it.name);
     setNewItemDesc(it.description || "");
-    setNewItemHsn(it.hsn_code || "8471");
-    setOrigItemHsn(it.hsn_code || "8471");
+    setNewItemHsn(it.hsn_code || "");
+    setOrigItemHsn(it.hsn_code || "");
     setOrigItemGstRate(String(Number(it.gst_rate || 18)));
     setNewItemHsnDesc(it.description || "");
     setNewItemGstRate(String(Number(it.gst_rate || 18)));
@@ -3343,7 +3343,7 @@ export function SalesInvoiceStudio({
     const effectiveHsnEntry = resolveEffectiveEntry<HsnHistoryEntry>(
       parseHistoryArray<HsnHistoryEntry>(it.hsn_history),
       asOfDate,
-      { effectiveFrom: it.effective_from || asOfDate, hsnCode: it.hsn_code || "8471" }
+      { effectiveFrom: it.effective_from || asOfDate, hsnCode: it.hsn_code || "" }
     );
     const resolvedFromMaster = Number(effectiveRateEntry.rate ?? it.avg_cost ?? 0);
     const sameExistingItem =
@@ -3357,7 +3357,7 @@ export function SalesInvoiceStudio({
         : resolvedFromMaster > 0
           ? String(resolvedFromMaster)
           : existingPositiveRate;
-    const resolvedHsn = extractCleanHsCode(effectiveHsnEntry.hsnCode || it.hsn_code || "8471") || "8471";
+    const resolvedHsn = extractCleanHsCode(effectiveHsnEntry.hsnCode || it.hsn_code || "");
     const resolvedGst = String(effectiveGstEntry.gstRate ?? Number(it.gst_rate || 18));
     const resolvedSupplyType = inferSupplyTypeFromHsnAndCompany(resolvedHsn, features);
     const duty =
@@ -3599,17 +3599,17 @@ export function SalesInvoiceStudio({
       const json = await res.json();
       const top = json.suggestions?.[0] ?? json.suggestion;
       if (top) {
-        const hsn = extractCleanHsCode(String(top.hsn ?? top.hsnCode ?? "8471")) || "8471";
+        const hsn = extractCleanHsCode(String(top.hsn ?? top.hsnCode ?? ""));
         const gst = String(top.gstRate ?? 18);
         const duty = suggestCustomDutyRateByHsn(hsn, queryText);
         updateRow(row.id, {
-          hsnCode: hsn,
+          ...(hsn ? { hsnCode: hsn } : {}),
           hsnDescription: String(top.description ?? top.category ?? row.hsnDescription),
           gstRate: gst,
           customDutyRate: String(duty.rate),
           manualHsn: false,
         });
-        onStatus(`${mode === "api" ? "API Key" : "Auto-Fetch"} HSN ${hsn} (${gst}% GST, Custom Duty ${duty.rate}%)`);
+        onStatus(`${mode === "api" ? "API Key" : "Auto-Fetch"} HSN ${hsn || "N/A"} (${gst}% GST, Custom Duty ${duty.rate}%)`);
       }
     } catch {
       const local = resolveMlHsCode({ itemDescription: queryText, salesHeadName: queryText });
@@ -3939,8 +3939,8 @@ export function SalesInvoiceStudio({
         newItemSku.trim().toUpperCase() ||
         `${newItemName.trim().slice(0, 6).replace(/[^A-Z0-9]/gi, "").toUpperCase() || "SKU"}-${Date.now().toString().slice(-4)}`;
       if (sku.length < 2) sku = `${sku || "SK"}-01`;
-      const cleanHsnToSave = extractCleanHsCode(newItemHsn) || "8471";
-      const safeHsn = cleanHsnToSave.length >= 2 ? cleanHsnToSave.slice(0, 12) : "8471";
+      const cleanHsnToSave = extractCleanHsCode(newItemHsn);
+      const safeHsn = cleanHsnToSave.length >= 2 ? cleanHsnToSave.slice(0, 12) : "";
       const normalizedSchedule = enableStandardRates
         ? newItemRatePeriods
             .filter((p) => p.effectiveFrom)
@@ -3977,7 +3977,7 @@ export function SalesInvoiceStudio({
                 hsnCode: newItemGstApplicable === "Applicable" ? safeHsn : "9999",
                 gstRate:
                   newItemGstApplicable === "Applicable" && newItemTaxability === "Taxable"
-                    ? Number(newItemGstRate) || 18
+                    ? newItemGstRate.trim() === "" ? 18 : Math.max(0, Number(newItemGstRate) || 0)
                     : 0,
                 extraUnits: extraUnitSymbols,
                 conversionNumerator: convNumerator,
@@ -4000,7 +4000,7 @@ export function SalesInvoiceStudio({
                 hsnCode: newItemGstApplicable === "Applicable" ? safeHsn : "9999",
                 gstRate:
                   newItemGstApplicable === "Applicable" && newItemTaxability === "Taxable"
-                    ? Number(newItemGstRate) || 18
+                    ? newItemGstRate.trim() === "" ? 18 : Math.max(0, Number(newItemGstRate) || 0)
                     : 0,
                 unit: chosenUnit,
                 extraUnits: extraUnitSymbols,
@@ -4080,7 +4080,7 @@ export function SalesInvoiceStudio({
         notifySaveSuccess({
           kind: "ITEM",
           title: `${itemTitle} ✓`,
-          subtitle: `SKU: ${sku} • HSN: ${newItemHsn || "8471"} • GST: ${newItemGstRate}% • Rate: ₹${rateStr}`,
+          subtitle: `SKU: ${sku} • HSN: ${newItemHsn || "N/A"} • GST: ${newItemGstRate}% • Rate: ₹${rateStr}`,
           nextStepLabel: targetRow ? "Next: Set Qty & Godown Allocation" : "Added to Stock Catalog",
         })
       );
@@ -4089,7 +4089,7 @@ export function SalesInvoiceStudio({
         title: `${itemTitle} ✓`,
         subtitle: "Stock Item saved with effective-dated HSN, GST % & Rate history.",
         details: [
-          `SKU: ${sku} • HSN: ${newItemHsn || "8471"} (${newItemGstRate}% GST)`,
+          `SKU: ${sku} • HSN: ${newItemHsn || "N/A"} (${newItemGstRate}% GST)`,
           `Rate / Cost: ₹${rateStr} per ${chosenUnit} • Effective From: ${newItemEffectiveFrom || defaultBooksDate}`,
         ],
         primaryLabel: targetRow
@@ -5192,7 +5192,7 @@ export function SalesInvoiceStudio({
       setSupplierBillNoCustomized(true);
       syncSupplierDateFromIso(d.boeOrShippingBillDate || d.postingDate);
       setBoeNumber(d.boeOrShippingBillNo || "");
-      setBoePortCode(d.portCode || "INCML6");
+      setBoePortCode(d.portCode || "");
       setBoeFreightInsInr(String((d.freightInr || 0) + (d.insuranceInr || 0)));
       const useSeparateTally = containerDutyMode === "TALLY_XML_SEPARATE";
       setBoeDutySeparateMode(useSeparateTally);
@@ -5213,7 +5213,7 @@ export function SalesInvoiceStudio({
     } else {
       setSelectedSeriesId("export_sez");
       setShippingBillNo(d.boeOrShippingBillNo || "");
-      setBoePortCode(d.portCode || "INNSA1");
+      setBoePortCode(d.portCode || "");
       setExportTaxMode(d.entryMode === "EXPORT_WPAY" ? "WITH_IGST" : "LUT_ZERO");
     }
     if (d.boeOrShippingBillNo && d.voucherType === "PURCHASE") {
@@ -5224,10 +5224,10 @@ export function SalesInvoiceStudio({
 
     const supNorm = (d.partyName || "Overseas Supplier").trim();
     const matchedParty = parties.find(
-      (p) => p.name.trim().toLowerCase() === supNorm.toLowerCase() || (p.name.toLowerCase().includes("unibest") && /unibest/i.test(supNorm))
+      (p) => p.name.trim().toLowerCase() === supNorm.toLowerCase()
     );
     const matchedPartyGl = accounts.find(
-      (a) => a.account_group === "LIABILITY" && (a.name.trim().toLowerCase() === supNorm.toLowerCase() || (a.name.toLowerCase().includes("unibest") && /unibest/i.test(supNorm)))
+      (a) => a.account_group === "LIABILITY" && a.name.trim().toLowerCase() === supNorm.toLowerCase()
     );
     if (matchedParty) {
       setSelectedPartyId(matchedParty.id);
@@ -5323,7 +5323,7 @@ export function SalesInvoiceStudio({
           extraDescription: l.rawSupplierDesc,
           godown: l.godownName || "Main Location",
           godowns: [{ id: `sh_gd_${idx}`, godown: l.godownName || "Main Location", qty: String(l.qty), rate: String(cur === primaryCurrency.code ? l.rateInr : l.rateForex), unit: l.unit }],
-          hsnCode: l.hsnCode || "8471",
+          hsnCode: l.hsnCode || "",
           hsnDescription: "",
           supplyType: "Goods",
           taxabilityType: d.entryMode === "EXPORT_WOPAY" ? "Exempt" : "Taxable",
@@ -5410,7 +5410,7 @@ export function SalesInvoiceStudio({
         const fx = d.currencyCode !== "INR" ? d.exchangeRate || 85.5 : 1;
         const supNorm = (d.partyName || "Overseas Supplier").trim();
         const matchedPartyGl = accounts.find(
-          (a) => a.account_group === "LIABILITY" && (a.name.trim().toLowerCase() === supNorm.toLowerCase() || (a.name.toLowerCase().includes("unibest") && /unibest/i.test(supNorm)))
+          (a) => a.account_group === "LIABILITY" && a.name.trim().toLowerCase() === supNorm.toLowerCase()
         );
         const partyCreditGl = matchedPartyGl?.id || resolvedPartyGlId;
         const mappedLines = resolveMappedDraftLines(d);
@@ -5566,7 +5566,7 @@ export function SalesInvoiceStudio({
               itemName: l.chosenName,
               godownName: l.godownName || "Main Location",
               entryDirection: d.voucherType === "SALES" ? "OUT" : "IN",
-              hsnCode: l.hsnCode || "8471",
+              hsnCode: l.hsnCode || "",
               gstRate: l.gstRate,
               qty: l.qty,
               billedQty: l.qty,

@@ -841,7 +841,13 @@ export function InventoryAndAuditReportsRenderer({
           <tbody className="divide-y divide-slate-100">
             {vList.map((v) => (
               <tr key={String(v.id)} className="hover:bg-slate-50">
-                <td className="py-1.5 px-2 font-mono">{String(v.postingDate)} • {String(v.voucherNumber)}</td>
+                <td
+                  onClick={() => onOpenVoucher(String(v.id))}
+                  className="py-1.5 px-2 font-mono text-[#4c3cce] hover:underline cursor-pointer"
+                  title="Open Voucher"
+                >
+                  {String(v.postingDate)} • {String(v.voucherNumber)}
+                </td>
                 <td className="py-1.5 px-2 font-semibold">{String(v.partyName || v.voucherType)}</td>
                 <td className="py-1.5 px-2 text-right font-mono">{fmtInr(Number(v.totalAmount))}</td>
                 <td className="py-1.5 px-2">

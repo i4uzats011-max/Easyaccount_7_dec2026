@@ -806,8 +806,8 @@ export async function standardizePanPartyName(
           if (scopeEntitySet && c.entity_id && !scopeEntitySet.has(c.entity_id)) return false;
           const grp = `${c.sub_group || ""} ${c.parent_group_name || ""}`.toLowerCase();
           const isPartyGroup =
-            /debtor|creditor|party|supplier|customer|vendor|receivable|payable|loan|branch|division/i.test(grp) ||
-            !/gst|cgst|sgst|igst|cess|tds|tcs|tax|duty|sales|purchase|bank|cash|capital|round|expense|income/i.test(
+            /debtor|creditor|party|supplier|customer|vendor|receivable|payable|loan|branch|division/i.test(grp) &&
+            !/gst|cgst|sgst|igst|utgst|cess|tds|tcs|tax|duty|sales|purchase|bank|cash|capital|round|expense|income/i.test(
               grp
             );
           return isPartyGroup && aliasLowerSet.has(c.name.trim().toLowerCase());

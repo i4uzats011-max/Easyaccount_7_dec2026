@@ -449,8 +449,8 @@ export function UtilitiesPanel({
     defaultPayload?: NicEwayBillPayload
   ) {
     const b = defaultPayload?.billLists?.[0];
-    const pk = (parsedDraft.portCode || "INCML6").trim().toUpperCase();
-    const portMeta = ICD_PORT_DIRECTORY[pk] || ICD_PORT_DIRECTORY.INCML6;
+    const pk = (parsedDraft.portCode || "").trim().toUpperCase();
+    const portMeta = ICD_PORT_DIRECTORY[pk];
     const saved = readSavedPublicProfile();
 
     setDraft(parsedDraft);
@@ -467,14 +467,14 @@ export function UtilitiesPanel({
     setDocDateIso(parsedDraft.boeOrShippingBillDate || parsedDraft.postingDate || "");
     setTransDocDateIso(parsedDraft.postingDate || parsedDraft.boeOrShippingBillDate || "");
     setPortCode(pk);
-    setFromAddr1(b?.fromAddr1 || parsedDraft.portHeaderAddress || portMeta.addr1);
+    setFromAddr1(b?.fromAddr1 || parsedDraft.portHeaderAddress || portMeta?.addr1 || "");
     setFromAddr2(b?.fromAddr2 || "0");
-    setFromPlace(b?.fromPlace || parsedDraft.portPlace || portMeta.place);
-    const resolvedFromPin = String(b?.fromPincode || parsedDraft.fromPincode || portMeta.pincode);
+    setFromPlace(b?.fromPlace || parsedDraft.portPlace || portMeta?.place || "");
+    const resolvedFromPin = String(b?.fromPincode || parsedDraft.fromPincode || portMeta?.pincode || "");
     setFromPincode(resolvedFromPin);
     setFromStateCode(b?.fromStateCode || 99);
     const fromPinSt = indianPincodeToState(resolvedFromPin);
-    setActualFromStateCode(b?.actualFromStateCode || fromPinSt?.stateCode || portMeta.stateCode);
+    setActualFromStateCode(b?.actualFromStateCode || fromPinSt?.stateCode || portMeta?.stateCode || 0);
     setFromGstin(b?.fromGstin || "URP");
     setSupplierName(parsedDraft.partyName || b?.fromTrdName || "");
 
@@ -490,7 +490,7 @@ export function UtilitiesPanel({
     );
     const resolvedRegAddr1 = b?.toAddr1 || saved.regAddr1 || parsedDraft.consigneeAddress || currentEntity?.address || "";
     const resolvedRegAddr2 = b?.toAddr2 && b.toAddr2 !== "0" ? b.toAddr2 : saved.regAddr2 || "";
-    const resolvedRegPlace = b?.toPlace || saved.regPlace || extractCityFromPinHint(resolvedRegPin) || "NEW DELHI";
+    const resolvedRegPlace = b?.toPlace || saved.regPlace || extractCityFromPinHint(resolvedRegPin) || "";
 
     const gstStNum = /^[0-9]{2}/.test(gst) ? Number(gst.slice(0, 2)) : 0;
     const regPinSt = indianPincodeToState(resolvedRegPin);

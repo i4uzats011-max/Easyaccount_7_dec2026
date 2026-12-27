@@ -173,6 +173,7 @@ export function DisplayMoreReportsPanel({
   const [showExchangeModal, setShowExchangeModal] = useState(false);
   const [showLawDrawer, setShowLawDrawer] = useState(false);
   const [showF12Config, setShowF12Config] = useState(false);
+  const [printStamp, setPrintStamp] = useState("");
 
   useEffect(() => {
     if (!showF12Config && !showLawDrawer) return;
@@ -724,6 +725,7 @@ export function DisplayMoreReportsPanel({
                   (entityScopeIds.length === 1 ? entities.find((e) => e.id === entityScopeIds[0])?.name : "") ||
                   "All Consolidated Companies";
                 document.title = `${coName} - ${activeEntry.label} (${fromDate} to ${toDate})`;
+                setPrintStamp(new Date().toLocaleString("en-IN"));
                 window.print();
                 setTimeout(() => { document.title = prev; }, 400);
               }}
@@ -901,7 +903,7 @@ export function DisplayMoreReportsPanel({
               {entityScopeIds.length === 1 && entities.find((e) => e.id === entityScopeIds[0])?.gstin
                 ? ` • GSTIN: ${entities.find((e) => e.id === entityScopeIds[0])?.gstin}`
                 : ""}
-              {" "}• Printed: {new Date().toLocaleString("en-IN")}
+              {printStamp ? ` • Printed: ${printStamp}` : ""}
             </div>
           </div>
           {!isInventoryOrAudit && !isStatutory && (

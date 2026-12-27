@@ -1156,10 +1156,10 @@ interface TrialBalanceTreeNode {
     });
 
     const totalCA = round2(
-      caAccs.reduce((s, a) => s + Math.max(0, getSignedBalance(a, drByAcc.get(a.id) ?? 0, crByAcc.get(a.id) ?? 0)), 0)
+      caAccs.reduce((s, a) => s + getSignedBalance(a, drByAcc.get(a.id) ?? 0, crByAcc.get(a.id) ?? 0), 0)
     );
     const totalCL = round2(
-      clAccs.reduce((s, a) => s + Math.max(0, -getSignedBalance(a, drByAcc.get(a.id) ?? 0, crByAcc.get(a.id) ?? 0)), 0)
+      clAccs.reduce((s, a) => s + -getSignedBalance(a, drByAcc.get(a.id) ?? 0, crByAcc.get(a.id) ?? 0), 0)
     );
 
     const sources = ds.accounts

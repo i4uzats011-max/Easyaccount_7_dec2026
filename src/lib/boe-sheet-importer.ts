@@ -281,7 +281,7 @@ export function parseEwayBillJsonText(rawText: string): NormalizedVoucherDraft[]
     const portHint =
       (b.fromAddr1 || "").match(/ICD\s+([A-Z0-9]+)/i)?.[0]?.toUpperCase() ||
       (b.fromPlace || "").toUpperCase().slice(0, 12) ||
-      "INNSA1";
+      "";
     const lines: NormalizedSheetLine[] = (b.itemList ?? []).map((it) => {
       const qty = Math.max(0.0001, Number(it.quantity || 1));
       const taxable = Number(it.taxableAmount || 0);
@@ -296,7 +296,7 @@ export function parseEwayBillJsonText(rawText: string): NormalizedVoucherDraft[]
       const rateInr = Number((taxable / qty).toFixed(4));
       return {
         itemName: canonicalizeUnderscoreItemName(it.productName || it.productDesc || "Imported Item") || "Imported Item",
-        hsnCode: String(it.hsnCode || "8471"),
+        hsnCode: String(it.hsnCode || ""),
         qty,
         unit,
         altQty: 0,
@@ -630,7 +630,7 @@ export function parseTabularSheetRows(rows: string[][]): NormalizedVoucherDraft[
 
     existing.lines.push({
       itemName,
-      hsnCode: (cHsn >= 0 ? row[cHsn] : "")?.replace(/\D/g, "").slice(0, 8) || "8471",
+      hsnCode: (cHsn >= 0 ? row[cHsn] : "")?.replace(/\D/g, "").slice(0, 8) || "",
       qty,
       unit,
       altQty,

@@ -134,19 +134,22 @@ function normalizeDateToken(raw: string): string {
 }
 
 /** Stitch wrapped currency tokens like ["25,00,000", ".00"] or ["5,23,903.", "59"] or ["1,00,000", ".", "00"]. */
-export function parseWrappedMoney(tokens: string[]): number | null {
+export function parseWrappedMoney(tokens: string[], allowSigned = false): number | null {
   if (tokens.length === 0) return null;
-  const joined = tokens
-    .map((t) => cleanPdfGlyphs(t))
-    .join(" ")
+  const rawJoined = tokens.map((t) => cleanPdfGlyphs(t)).join(" ");
+  const isDrSuffix = /\bDR\b\.?|\(\s*\d[\d,.]*\s*\)|^\s*-/i.test(rawJoined.trim());
+  const isCrSuffix = /\bCR\b\.?/i.test(rawJoined);
+  const joined = rawJoined
     .replace(/\b(?:Rs\.?|INR|CR|DR)\b\.?/gi, "")
     .replace(/[₹,\s()]/g, "");
   if (!joined || joined === "-" || joined === "." || !/\d/.test(joined)) return null;
   // Match canonical monetary amount (prefer ending .XX)
   const m = joined.match(/-?\d+\.\d{2}/) ?? joined.match(/-?\d+\.\d{1}/) ?? joined.match(/^-?\d+$/);
   if (!m) return null;
-  const val = Math.abs(Number(m[0]));
-  return Number.isFinite(val) ? Number(val.toFixed(2)) : null;
+  const absVal = Math.abs(Number(m[0]));
+  if (!Number.isFinite(absVal)) return null;
+  const signedVal = allowSigned && isDrSuffix && !isCrSuffix ? -absVal : absVal;
+  return Number(signedVal.toFixed(2));
 }
 
 function detectModeFromRemarks(raw: string): BboxParsedBankRow["paymentMode"] {
@@ -164,7 +167,7 @@ function detectModeFromRemarks(raw: string): BboxParsedBankRow["paymentMode"] {
 /**
  * Reconstruct wrapped bank remarks cleanly:
  * - Joins mid-word line breaks inside Indian bank identifiers (e.g. "ICICR4202612" + "0100520850",
- *   "UTRAKSHIOV" + "ERSEAS" -> "UTRAKSHIOVERSEAS", "HUNDREDMILE" + "SOVE" -> "HUNDREDMILESOVE")
+ *   "ACMEOVERSE" + "AS" -> "ACMEOVERSEAS", "GLOBALTRAD" + "INGCO" -> "GLOBALTRADINGCO")
  * - Preserves spaces between regular English words ("S V" + "OVERSEAS INC", "CMA CGM" + "AGENCIES")
  */
 export function stitchRemarkLines(lines: string[]): string {
@@ -214,7 +217,7 @@ export function extractRichRefAndParty(
     return { refNo, suggestedParty, paymentMode };
   }
 
-  // 2. ICICI Bill ID: [6298NMDC0354827]:UNIBEST GZ INT L LOGISTI
+  // 2. ICICI Bill ID: [6298NMDC0354827]:EXAMPLE INT L LOGISTICS
   const billId = clean.match(/Bill\s*ID\s*:\s*\[([A-Z0-9]+)\]\s*:\s*(.+)$/i);
   if (billId) {
     refNo = refNo || billId[1].toUpperCase();
@@ -880,7 +883,7 @@ export function parseWordBoxesToBankStatement(
     const remarks = stitchRemarkLines(r.remarkLines);
     const debitVal = parseWrappedMoney(r.debit) ?? 0;
     const creditVal = parseWrappedMoney(r.credit) ?? 0;
-    const balanceVal = parseWrappedMoney(r.balance);
+    const balanceVal = parseWrappedMoney(r.balance, true);
     const amount = debitVal > 0 ? debitVal : creditVal;
     if (amount <= 0) continue;
 

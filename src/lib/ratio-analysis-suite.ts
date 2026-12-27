@@ -101,7 +101,7 @@ export function computeComprehensiveRatioAnalysis(input: {
           { name: "Gross Profit Margin", formula: "(Revenue − COGS) / Revenue", value: gmPct, unit: "%", benchmark: "≥ 20%", health: hMin(gmPct, 20, 10) },
           { name: "EBITDA Margin", formula: "EBITDA / Revenue", value: safeDiv(ebitda, input.revenue, 100), unit: "%", benchmark: "≥ 15%", health: hMin(safeDiv(ebitda, input.revenue, 100), 15, 8) },
           { name: "Net Profit Margin", formula: "Net Profit / Revenue", value: nmPct, unit: "%", benchmark: "≥ 10%", health: hMin(nmPct, 10, 4) },
-          { name: "Return on Equity (ROE)", formula: "Net Profit / Equity", value: safeDiv(netProfit, input.equity, 100), unit: "%", benchmark: "≥ 15%", health: hMin(safeDiv(netProfit, input.equity, 100), 15, 8) },
+          { name: "Return on Equity (ROE)", formula: "Net Profit / Equity", value: input.equity > 0 ? safeDiv(netProfit, input.equity, 100) : 0, unit: "%", benchmark: "≥ 15%", health: input.equity < 0 ? "RISK" : hMin(safeDiv(netProfit, input.equity, 100), 15, 8) },
           { name: "Return on Assets (ROA)", formula: "Net Profit / Total Assets", value: safeDiv(netProfit, input.totalAssets, 100), unit: "%", benchmark: "≥ 8%", health: hMin(safeDiv(netProfit, input.totalAssets, 100), 8, 3) },
         ],
       },

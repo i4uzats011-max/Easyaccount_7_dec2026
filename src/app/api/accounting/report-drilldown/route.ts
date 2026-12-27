@@ -1,6 +1,6 @@
 import { NextResponse, connection } from "next/server";
 import { and, asc, eq, gte, inArray, lte } from "drizzle-orm";
-import { chartOfAccounts, db, journalLines, vouchers } from "@/db";
+import { chartOfAccounts, db, inventoryItems, inventoryMovements, journalLines, vouchers } from "@/db";
 import { ensureTenantAccess } from "@/lib/accounting";
 import { requireSessionUser } from "@/lib/auth/server";
 
@@ -128,6 +128,190 @@ export async function GET(request: Request) {
   const month = (url.searchParams.get("month") || "").trim(); // YYYY-MM
 
   try {
+  // Dedicated Stock-in-Hand / Closing Stock valuation drilldown backed by inventory_items & inventory_movements
+  // (avoids falling through to voucher totals when no GL group is named "Stock-in-Hand")
+  const normGroupKey = norm(groupName);
+  if (
+    mode === "GROUP" &&
+    (normGroupKey === "stock-in-hand" || normGroupKey === "stock_in_hand" || normGroupKey === "closing stock" || normGroupKey === "inventory")
+  ) {
+    const itemConds = [eq(inventoryItems.tenant_id, tenantId)];
+    if (entityIds.length > 0) itemConds.push(inArray(inventoryItems.entity_id, entityIds));
+    const items = await db.select().from(inventoryItems).where(and(...itemConds));
+    const itemById = new Map(items.map((it) => [it.id, it]));
+
+    const movConds = [eq(inventoryMovements.tenant_id, tenantId)];
+    if (entityIds.length > 0) movConds.push(inArray(inventoryMovements.entity_id, entityIds));
+    const isMonthMode = Boolean(month && /^(?:19|20)\d{2}-(?:0[1-9]|1[0-2])$/.test(month));
+    if (isMonthMode) {
+      const [yy, mm] = month.split("-").map(Number);
+      const lastDay = new Date(Date.UTC(yy, mm, 0)).getUTCDate();
+      movConds.push(gte(inventoryMovements.movement_date, `${month}-01`));
+      movConds.push(lte(inventoryMovements.movement_date, `${month}-${String(lastDay).padStart(2, "0")}`));
+    } else if (toDate && /^\d{4}-(0[1-9]|1[0-2])-(0[1-9]|[12]\d|3[01])$/.test(toDate)) {
+      movConds.push(lte(inventoryMovements.movement_date, toDate));
+    }
+    const movs = await db
+      .select()
+      .from(inventoryMovements)
+      .where(and(...movConds))
+      .orderBy(asc(inventoryMovements.movement_date));
+
+    const vIds = Array.from(new Set(movs.map((m) => m.voucher_id).filter((id): id is string => Boolean(id))));
+    const vMap = new Map<string, typeof vouchers.$inferSelect>();
+    for (let i = 0; i < vIds.length; i += 2000) {
+      const chunk = await db
+        .select()
+        .from(vouchers)
+        .where(and(eq(vouchers.tenant_id, tenantId), inArray(vouchers.id, vIds.slice(i, i + 2000))));
+      for (const v of chunk) vMap.set(v.id, v);
+    }
+
+    const movSigned = (m: typeof inventoryMovements.$inferSelect) => {
+      const rawVal = Math.abs(Number(m.total_value || 0)) || Math.abs(Number(m.qty || 0) * Number(m.unit_cost || 0));
+      const mt = String(m.movement_type || "").toUpperCase();
+      if (mt === "OUTWARD" || mt === "TRANSFER_OUT") return { dr: 0, cr: rawVal };
+      if (mt === "PHYSICAL_ADJUST") return Number(m.qty || 0) < 0 ? { dr: 0, cr: rawVal } : { dr: rawVal, cr: 0 };
+      return { dr: rawVal, cr: 0 };
+    };
+
+    const validMovs = movs.filter((m) => {
+      if (!m.voucher_id) return true;
+      const v = vMap.get(m.voucher_id);
+      return !v || v.status === "POSTED";
+    });
+
+    if (isMonthMode) {
+      const byKey = new Map<string, { v: typeof vouchers.$inferSelect | null; key: string; date: string; debit: number; credit: number; items: Set<string>; count: number }>();
+      for (const m of validMovs) {
+        const v = m.voucher_id ? vMap.get(m.voucher_id) ?? null : null;
+        const k = v ? v.id : `mov-${m.id}`;
+        const cur = byKey.get(k) ?? { v, key: k, date: v?.posting_date || m.movement_date, debit: 0, credit: 0, items: new Set<string>(), count: 0 };
+        const { dr, cr } = movSigned(m);
+        cur.debit = Number((cur.debit + dr).toFixed(2));
+        cur.credit = Number((cur.credit + cr).toFixed(2));
+        const it = itemById.get(m.item_id);
+        if (it?.name) cur.items.add(it.name);
+        cur.count += 1;
+        byKey.set(k, cur);
+      }
+      const voucherRows = Array.from(byKey.values())
+        .map((r) => ({
+          voucherId: r.v ? r.v.id : "",
+          voucherNumber: r.v?.voucher_number || "STK-ADJ",
+          voucherType: r.v?.voucher_type || "STOCK_JOURNAL",
+          voucherSubType: r.v?.voucher_sub_type || `${r.count} line(s)`,
+          postingDate: r.date,
+          partyName: r.v?.party_name || Array.from(r.items).slice(0, 2).join(", "),
+          narration: r.v?.narration || `Inventory movement: ${Array.from(r.items).slice(0, 3).join(", ")}`,
+          status: r.v?.status || "POSTED",
+          taxableAmount: Number(r.v?.taxable_amount || r.debit || r.credit),
+          gstAmount: Number(r.v?.gst_amount || 0),
+          totalAmount: Number(r.v?.total_amount || Math.max(r.debit, r.credit)),
+          debit: r.debit,
+          credit: r.credit,
+          netEffect: Number((r.debit - r.credit).toFixed(2)),
+          matchedLedgers: Array.from(r.items).slice(0, 5),
+          effectSummary: [
+            r.debit > 0 ? `Inward ₹${r.debit.toLocaleString("en-IN")}` : "",
+            r.credit > 0 ? `Outward ₹${r.credit.toLocaleString("en-IN")}` : "",
+          ].filter(Boolean).join("  ⇄  "),
+          allLegs: [],
+        }))
+        .sort((a, b) => a.postingDate.localeCompare(b.postingDate) || a.voucherNumber.localeCompare(b.voucherNumber));
+      return NextResponse.json({
+        level: "MONTH_VOUCHERS",
+        month,
+        monthLabel: formatMonthLabel(month),
+        totalDebit: Number(voucherRows.reduce((s, r) => s + r.debit, 0).toFixed(2)),
+        totalCredit: Number(voucherRows.reduce((s, r) => s + r.credit, 0).toFixed(2)),
+        voucherCount: voucherRows.length,
+        vouchers: voucherRows,
+      });
+    }
+
+    let stockOpening = 0;
+    const mAgg = new Map<string, { debit: number; credit: number; vIds: Set<string>; txnCount: number }>();
+    const skuAgg = new Map<string, { name: string; sku: string; dr: number; cr: number; vIds: Set<string>; closingVal: number }>();
+    const hasFrom = Boolean(fromDate && /^\d{4}-(0[1-9]|1[0-2])-(0[1-9]|[12]\d|3[01])$/.test(fromDate));
+    for (const m of validMovs) {
+      const { dr, cr } = movSigned(m);
+      if (hasFrom && m.movement_date < fromDate) {
+        stockOpening = Number((stockOpening + dr - cr).toFixed(2));
+        continue;
+      }
+      const mk = (m.movement_date || "").slice(0, 7);
+      if (!/^(?:19|20)\d{2}-(?:0[1-9]|1[0-2])$/.test(mk)) continue;
+      const mc = mAgg.get(mk) ?? { debit: 0, credit: 0, vIds: new Set<string>(), txnCount: 0 };
+      mc.debit = Number((mc.debit + dr).toFixed(2));
+      mc.credit = Number((mc.credit + cr).toFixed(2));
+      mc.vIds.add(m.voucher_id || `mov-${m.id}`);
+      mc.txnCount += 1;
+      mAgg.set(mk, mc);
+
+      const it = itemById.get(m.item_id);
+      const sc = skuAgg.get(m.item_id) ?? {
+        name: it?.name || "Unknown Item",
+        sku: it?.sku || "",
+        dr: 0,
+        cr: 0,
+        vIds: new Set<string>(),
+        closingVal: it ? Number(Math.max(0, Number(it.qty_on_hand || 0) * Number(it.avg_cost || 0)).toFixed(2)) : 0,
+      };
+      sc.dr = Number((sc.dr + dr).toFixed(2));
+      sc.cr = Number((sc.cr + cr).toFixed(2));
+      sc.vIds.add(m.voucher_id || `mov-${m.id}`);
+      skuAgg.set(m.item_id, sc);
+    }
+
+    // Use inventory_items closing valuation (qty_on_hand * avg_cost) directly so it reconciles 1:1 with Balance Sheet / Trading A/c
+    const masterClosingVal = Number(
+      items.reduce((s, it) => s + Math.max(0, Number(it.qty_on_hand || 0) * Number(it.avg_cost || 0)), 0).toFixed(2)
+    );
+    const totalIn = Number(Array.from(mAgg.values()).reduce((s, r) => s + r.debit, 0).toFixed(2));
+    const totalOut = Number(Array.from(mAgg.values()).reduce((s, r) => s + r.credit, 0).toFixed(2));
+    let runningStk = stockOpening;
+    const monthlyRows = Array.from(mAgg.keys()).sort().map((mk) => {
+      const m = mAgg.get(mk)!;
+      const opening = Number(runningStk.toFixed(2));
+      runningStk = Number((runningStk + m.debit - m.credit).toFixed(2));
+      return {
+        monthKey: mk,
+        monthLabel: formatMonthLabel(mk),
+        openingBalance: opening,
+        debit: m.debit,
+        credit: m.credit,
+        netEffect: Number((m.debit - m.credit).toFixed(2)),
+        closingBalance: runningStk,
+        voucherCount: m.vIds.size,
+        txnCount: m.txnCount,
+      };
+    });
+    const ledgerBreakdown = Array.from(skuAgg.entries())
+      .map(([id, s]) => ({
+        accountId: id,
+        accountName: s.name,
+        glCode: s.sku,
+        debit: s.dr,
+        credit: s.cr,
+        netBalance: s.closingVal,
+        voucherCount: s.vIds.size,
+      }))
+      .sort((a, b) => b.netBalance - a.netBalance || b.debit - a.debit)
+      .slice(0, 150);
+
+    return NextResponse.json({
+      level: "MONTH_SUMMARY",
+      openingBalance: stockOpening,
+      totalDebit: totalIn,
+      totalCredit: totalOut,
+      closingBalance: masterClosingVal,
+      totalVouchers: new Set(validMovs.filter((m) => !hasFrom || m.movement_date >= fromDate).map((m) => m.voucher_id || `mov-${m.id}`)).size,
+      matchedAccountsCount: items.length,
+      monthlyRows,
+      ledgerBreakdown,
+    });
+  }
 
   const accConds = [eq(chartOfAccounts.tenant_id, tenantId)];
   if (entityIds.length > 0) accConds.push(inArray(chartOfAccounts.entity_id, entityIds));
@@ -153,6 +337,9 @@ export async function GET(request: Request) {
         const op = Number(a.opening_balance || 0);
         return s + (String(a.opening_balance_type || "DR").toUpperCase() === "CR" ? -op : op);
       }, 0);
+    } else {
+      // Explicitly empty so missing account never falls through to summing ALL vouchers
+      targetAccountIds = [];
     }
   } else if (
     mode === "GROUP" ||
@@ -299,23 +486,25 @@ export async function GET(request: Request) {
     credit: number;
   }> = [];
 
-  if (targetSet !== null && targetSet.size > 0) {
-    for (const jl of jLines) {
-      if (!targetSet.has(jl.account_id)) continue;
-      const v = vById.get(jl.voucher_id);
-      if (!v) continue;
-      const dr = Number(jl.debit || 0);
-      const cr = Number(jl.credit || 0);
-      if (onlyInflow && dr <= 0) continue;
-      if (onlyOutflow && cr <= 0) continue;
-      const acc = accById.get(jl.account_id);
-      relevantLines.push({
-        voucher: v,
-        accountId: jl.account_id,
-        accountName: acc?.name || "Ledger",
-        debit: dr,
-        credit: cr,
-      });
+  if (targetSet !== null) {
+    if (targetSet.size > 0) {
+      for (const jl of jLines) {
+        if (!targetSet.has(jl.account_id)) continue;
+        const v = vById.get(jl.voucher_id);
+        if (!v) continue;
+        const dr = Number(jl.debit || 0);
+        const cr = Number(jl.credit || 0);
+        if (onlyInflow && dr <= 0) continue;
+        if (onlyOutflow && cr <= 0) continue;
+        const acc = accById.get(jl.account_id);
+        relevantLines.push({
+          voucher: v,
+          accountId: jl.account_id,
+          accountName: acc?.name || "Ledger",
+          debit: dr,
+          credit: cr,
+        });
+      }
     }
   } else {
     // Voucher-level fallback (e.g., GST matrix, Payroll, Register, or voucher without matched GL)

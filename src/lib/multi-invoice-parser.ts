@@ -957,7 +957,7 @@ export function parseInvoiceTextSegment(opts: {
   const igstAmount = round2(vs?.igstAmount ?? grabAmt(/(?:\(\+\)\s*)?IGST(?:\s*(?:\(\s*@?\s*\d+(?:\.\d+)?\s*%\s*\)|@?\s*\d+(?:\.\d+)?\s*%))?\s*[:\-()]*\s*(?:(?:Rs\.?|INR|₹)\s*[:\-()]*\s*)?([\d,]+(?:\.\d{1,2})?)(?![%\d]|\.\d)(?:\/-)?/i));
   const vatAmount = round2(grabAmt(/\bVAT(?:\s*(?:\(\s*@?\s*\d+(?:\.\d+)?\s*%\s*\)|@?\s*\d+(?:\.\d+)?\s*%))?\s*[:\-()]*\s*(?:(?:Rs\.?|INR|[₹£$])\s*[:\-()]*\s*)?([\d,]+(?:\.\d{1,2})?)(?![%\d]|\.\d)(?:\/-)?/i));
   const freightAmount = round2(vs?.freightAmount ?? grabAmt(/Freight\s*[:\-()]*\s*(?:(?:Rs\.?|INR|₹)\s*[:\-()]*\s*)?([\d,]+(?:\.\d{1,2})?)(?:\/-)?/i));
-  const roundOffMatch = text.match(/Round\s*Off\s*[:\-()]*\s*(-|\(\s*-\s*\))?\s*(?:(?:Rs\.?|INR|₹)\s*)?(-?[\d,]+(?:\.\d{1,2})?)\s*(\(-\)|-\))?/i);
+  const roundOffMatch = text.match(/Round\s*Off\s*[:.]?\s*(?:(\(\s*-\s*\)|-)\s*)?(?:(?:Rs\.?|INR|₹)\s*)?(-?[\d,]+(?:\.\d{1,2})?)\s*(\(-\)|-\))?/i);
   const roundOffRaw = roundOffMatch ? parseNum(roundOffMatch[2]) : 0;
   const roundOffNeg = Boolean(roundOffMatch && (roundOffMatch[1] || roundOffMatch[3]));
   const roundOff = round2(vs?.roundOff ?? (roundOffNeg && roundOffRaw > 0 ? -roundOffRaw : roundOffRaw));
@@ -1216,7 +1216,7 @@ export function markDuplicateInvoices(
   const seen = new Set(existingBillNos.map((n) => n.trim().toUpperCase()).filter(Boolean));
   return invoices.map((inv) => {
     const key = inv.invoiceNo ? inv.invoiceNo.trim().toUpperCase() : "";
-    const partyKey = `${inv.partyGstin || inv.partyName.toUpperCase()}::${key}`;
+    const partyKey = `${(inv.partyGstin || inv.partyName).trim().toUpperCase()}::${key}`;
     const isDup = Boolean(key && (seen.has(key) || seen.has(partyKey)));
     if (key) {
       seen.add(partyKey);

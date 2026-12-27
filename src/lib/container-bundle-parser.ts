@@ -224,7 +224,7 @@ export function parseCommercialInvoiceText(layoutText: string): ParsedInvoicePdf
     full.match(/Final Destination\s+([A-Za-z0-9,\s()\-]{3,50}?)(?:\s{2,}|GROSS|\r?\n|$)/i)?.[1]?.trim() || "";
   const countryOfOrigin =
     full.match(/Country of Origi\w*\s+([A-Za-z\s]{3,25}?)(?:\s{2,}|Pre Carriage|\r?\n|$)/i)?.[1]?.trim().toUpperCase() ||
-    "CHINA";
+    "";
 
   const cartons = numVal(full.match(/Number of Cartons\s*[:\-]?\s*(\d+)/i)?.[1]);
   const grossWeightKg = numVal(full.match(/GROSS WEIGHT\s*[:\-]?\s*([\d,.]+)/i)?.[1]);
@@ -673,7 +673,7 @@ export function parseBoeOcrText(ocrText: string): ParsedBoePdfData {
     text.match(/\b(IN[A-Z0-9]{3,4})\s+\|?\s*(\d{6,8})\s*[|\s_]+(\d{1,2}[\/\-]\d{1,2}[\/\-]20\d{2})/i) ||
     text.match(/BE\s*No[\s\S]{0,80}?\b(IN[A-Z0-9]{3,4})\s+(\d{6,8})\s+(\d{2}[\/\-]\d{2}[\/\-]20\d{2})/i);
 
-  const portCode = (beHdr?.[1] || text.match(/\b(IN[A-Z]{3}\d)\b/)?.[1] || "INCML6").toUpperCase();
+  const portCode = (beHdr?.[1] || text.match(/\b(IN[A-Z]{3}\d)\b/)?.[1] || "").toUpperCase();
   const boeNo = beHdr?.[2] || text.match(/\bBE0?(\d{7})/)?.[1] || text.match(/E-Way[^\d]*(\d{7})/)?.[1] || "";
   const boeDate = toIsoDate(beHdr?.[3] || "") || "";
 
@@ -809,7 +809,7 @@ export function parseBoeOcrText(ocrText: string): ParsedBoePdfData {
           amountForex: p2.amountForex,
           assessableValueInr: exchangeRate > 0 ? Number((p2.amountForex * exchangeRate).toFixed(2)) : 0,
           totalDutyInr: 0,
-          bcdRate: 10,
+          bcdRate: 0,
           bcdAmount: 0,
           swsAmount: 0,
           igstRate: 18,
@@ -941,7 +941,7 @@ export function buildContainerBundleDraft(params: {
   const invoiceNo = invoice?.invoiceNo || boe?.invoiceNo || baseSheet?.invoiceNo || "";
   const boeNo = boe?.boeNo || baseSheet?.boeOrShippingBillNo || ewayDraft?.boeOrShippingBillNo || "";
   const boeDate = boe?.boeDate || baseSheet?.boeOrShippingBillDate || "";
-  const portCode = boe?.portCode || baseSheet?.portCode || ewayDraft?.portCode || "INCML6";
+  const portCode = boe?.portCode || baseSheet?.portCode || ewayDraft?.portCode || "";
   const postingDate =
     boeDate ||
     invoice?.invoiceDate ||
@@ -1220,7 +1220,7 @@ export function buildContainerBundleDraft(params: {
     toPincode: consigneePin,
     distanceKm: ewayDraft?.distanceKm || baseSheet?.distanceKm || 0,
     exporterAddress: invoice?.exporterAddress || boe?.supplierAddress || "",
-    countryOfOrigin: invoice?.countryOfOrigin || boe?.countryOfOrigin || "CHINA",
+    countryOfOrigin: invoice?.countryOfOrigin || boe?.countryOfOrigin || "",
     consigneeName: invoice?.consigneeName || boe?.importerName || "",
     consigneeGstin: invoice?.consigneeGstin || boe?.importerGstin || "",
     consigneeAddress: invoice?.consigneeAddress || boe?.importerAddress || "",

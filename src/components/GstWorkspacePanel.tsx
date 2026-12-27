@@ -392,11 +392,11 @@ export function GstWorkspacePanel({
   const [ewbDocNo, setEwbDocNo] = useState("INV-001");
   const [ewbTaxableVal, setEwbTaxableVal] = useState("50000");
   const [ewbGstRate, setEwbGstRate] = useState("18");
-  const [fromPincode, setFromPincode] = useState(normalizePincode(currentEntity?.pincode) || "110001");
-  const [toPincode, setToPincode] = useState("400001");
+  const [fromPincode, setFromPincode] = useState(normalizePincode(currentEntity?.pincode) || "");
+  const [toPincode, setToPincode] = useState("");
   const [distanceKm, setDistanceKm] = useState("0");
-  const [vehicleNo, setVehicleNo] = useState("DL01GC1234");
-  const [hsnCode, setHsnCode] = useState("8471");
+  const [vehicleNo, setVehicleNo] = useState("");
+  const [hsnCode, setHsnCode] = useState("");
   const [itemName, setItemName] = useState("Goods / Equipment");
   const [gstinVerifyInput, setGstinVerifyInput] = useState("");
   const [gstinVerifyResult, setGstinVerifyResult] = useState<Record<string, unknown> | null>(null);
@@ -2655,19 +2655,19 @@ export function GstWorkspacePanel({
                       fromName: currentEntity?.name || "Consignor",
                       fromAddr1: currentEntity?.address || "India",
                       fromPlace: currentEntity?.state_code || "India",
-                      fromPincode: Number(fromPincode || 110001),
+                      fromPincode: Number(fromPincode || 0),
                       fromStateCode: fromSt,
                       toGstin: ewbSubSupplyType === 3 ? "URP" : "URP",
                       toName: "Consignee / Recipient",
                       toAddr1: "India",
                       toPlace: "India",
-                      toPincode: Number(toPincode || 400001),
+                      toPincode: Number(toPincode || 0),
                       toStateCode: indianPincodeToState(toPincode)?.stateCode ?? fromSt,
                       transMode: ewbTransMode,
                       transDistanceKm: Number(distanceKm || 0),
                       vehicleNo,
                       vehicleType: ewbVehicleType,
-                      items: [{ name: itemName || "Goods", hsnCode: hsnCode || "8471", qty: 1, unit: "PCS", taxableAmount: Number(ewbTaxableVal || 0), igstRate: rate }],
+                      items: [{ name: itemName || "Goods", hsnCode: hsnCode || "", qty: 1, unit: "PCS", taxableAmount: Number(ewbTaxableVal || 0), igstRate: rate }],
                     });
                     downloadJsonFile(`NIC_EWB_${ewbDocType}_${ewbSubSupplyType}_${retPeriod}.json`, payload);
                   }}

@@ -556,7 +556,7 @@ export function buildGstReturnsPack(input: {
         inum: v.voucher_number,
         idt: v.posting_date,
         val,
-        sbpcode: (v.port_code || "INNSA1").toUpperCase(),
+        sbpcode: (v.port_code || "").toUpperCase(),
         sbnum: v.bill_of_lading_no || v.bill_of_entry_no || v.voucher_number,
         sbdt: v.bill_of_lading_date || v.bill_of_entry_date || v.posting_date,
         itms: [{ txval, rt: isWpay ? rt : 0, iamt: isWpay ? iamt : 0, csamt: 0 }],
@@ -775,7 +775,7 @@ export function buildGstReturnsPack(input: {
     if (v.is_import || Boolean(v.bill_of_entry_no)) {
       impgI += signedI;
       impgList.push({
-        portcd: (v.port_code || "INNSA1").toUpperCase(),
+        portcd: (v.port_code || "").toUpperCase(),
         boenum: v.bill_of_entry_no || v.voucher_number,
         boedt: v.bill_of_entry_date || v.posting_date,
         txval,

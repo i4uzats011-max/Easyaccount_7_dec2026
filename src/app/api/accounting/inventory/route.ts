@@ -29,7 +29,7 @@ const createItemSchema = z.object({
   name: z.string().min(2).max(160),
   stockGroupName: z.string().max(120).optional().default(""),
   stockCategoryName: z.string().max(120).optional().default(""),
-  hsnCode: z.string().min(2).max(12).default("8471"),
+  hsnCode: z.string().max(12).optional().default(""),
   gstRate: z.number().min(0).max(40).default(18),
   description: z.string().max(1000).optional().default(""),
   imageUrl: z.string().max(500).optional().default(""),
@@ -334,10 +334,12 @@ export async function POST(request: Request) {
           name: canonicalizeUnderscoreItemName(d.name) || d.name.trim(),
           stock_group_name: d.stockGroupName.trim(),
           stock_category_name: d.stockCategoryName.trim(),
-          hsn_code: d.hsnCode,
-          hsn_history: JSON.stringify([
-            { effectiveFrom: initialEffectiveFrom, hsnCode: d.hsnCode },
-          ]),
+          hsn_code: d.hsnCode.trim(),
+          hsn_history: d.hsnCode.trim()
+            ? JSON.stringify([
+                { effectiveFrom: initialEffectiveFrom, hsnCode: d.hsnCode.trim() },
+              ])
+            : "[]",
           gst_rate: d.gstRate.toFixed(2),
           gst_rate_history: JSON.stringify([
             { effectiveFrom: initialEffectiveFrom, gstRate: d.gstRate },

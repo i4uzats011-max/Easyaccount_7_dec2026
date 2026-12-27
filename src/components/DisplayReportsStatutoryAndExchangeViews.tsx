@@ -536,7 +536,7 @@ export function StatutoryReportsRenderer({
                         title: `GSTR-3B: ${s.label}`,
                         mode: isItc ? "GROUP" : "VOUCHER_TYPE",
                         ...(isItc
-                          ? { groupName: isRcm ? "Duties & Taxes" : "Credit Ledger" }
+                          ? { groupName: isRcm ? "Duties & Taxes" : "Duties & Taxes" }
                           : { voucherType: isRcm ? "PURCHASE" : "SALES" }),
                       })
                     }
@@ -825,7 +825,7 @@ export function StatutoryReportsRenderer({
                     <td className="py-1.5 px-3 font-sans">{String(u.formalName)}</td>
                     <td className="py-1.5 px-3">
                       <select
-                        defaultValue={String(u.uqcCode || "")}
+                        value={String(u.uqcCode || "")}
                         onChange={(e) => void updateUqc(String(u.id), e.target.value)}
                         className="rounded border px-2 py-1"
                       >

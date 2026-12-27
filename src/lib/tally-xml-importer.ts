@@ -1105,7 +1105,7 @@ export async function parseTallyXmlModel(
           tally_original_name: (it.rawName || it.name).trim(),
           stock_group_name: it.parentGroup,
           stock_category_name: it.category,
-          hsn_code: it.hsnCode || "8471",
+          hsn_code: it.hsnCode || "",
           gst_rate: it.gstRate.toFixed(2),
           unit: unitSym,
           extra_units: JSON.stringify(
@@ -1292,7 +1292,7 @@ export async function parseTallyXmlModel(
           name: cleanItemName,
           tally_original_name: rawItemOrig,
           stock_group_name: "Primary",
-          hsn_code: il.hsnCode || "8471",
+          hsn_code: il.hsnCode || "",
           gst_rate: (typeof il.gstRate === "number" && Number.isFinite(il.gstRate) ? il.gstRate : 18).toFixed(2),
           unit: unitSym,
           extra_units: JSON.stringify(il.altUnitCode && il.altUnitCode !== unitSym ? [il.altUnitCode] : []),
@@ -1785,7 +1785,7 @@ export async function parseTallyXmlModel(
         existingCanon.openingQty = totQty;
         existingCanon.openingRate = totQty > 0 ? Number((totVal / totQty).toFixed(4)) : existingCanon.openingRate;
         existingCanon.extraUnits = Array.from(new Set([...existingCanon.extraUnits, ...initialExtras]));
-        if ((!existingCanon.hsnCode || existingCanon.hsnCode === "8471") && extractTag(hsnDetailsBlock, "HSNCODE")) {
+        if (!existingCanon.hsnCode && extractTag(hsnDetailsBlock, "HSNCODE")) {
           existingCanon.hsnCode = extractTag(hsnDetailsBlock, "HSNCODE");
         }
         // Alias raw key to merged canonical entry so voucher lines resolve 100% seamlessly
@@ -1808,7 +1808,7 @@ export async function parseTallyXmlModel(
           const d = Number(extractTag(block, "DENOMINATOR") || "1");
           return Number.isFinite(d) && d > 0 ? d : 1;
         })(),
-        hsnCode: extractTag(hsnDetailsBlock, "HSNCODE") || "8471",
+        hsnCode: extractTag(hsnDetailsBlock, "HSNCODE") || "",
         gstRate: Number.isFinite(parsedGstRate) ? parsedGstRate : 18,
         openingQty: qty,
         openingRate: qty > 0 ? Number((openVal / qty).toFixed(4)) : 0,
@@ -2070,7 +2070,7 @@ export async function parseTallyXmlModel(
                 extraUnits: il.altUnitCode && il.altUnitCode !== synthUnit ? [il.altUnitCode] : [],
                 conversionNumerator: 1,
                 conversionDenominator: 1,
-                hsnCode: il.hsnCode || "8471",
+                hsnCode: il.hsnCode || "",
                 gstRate: typeof il.gstRate === "number" && Number.isFinite(il.gstRate) ? il.gstRate : 18,
                 openingQty: 0,
                 openingRate: 0,

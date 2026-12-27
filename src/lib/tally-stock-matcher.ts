@@ -1623,7 +1623,7 @@ export function buildTallyImportPurchaseXml(params: TallyXmlPurchaseBuildParams)
   const applyUnitStyle = (u: string) => unitStyleMap[u.toUpperCase()] || u;
   const resolveIgstLedger = (ratePct: number) =>
     igstRateMap[String(ratePct)] || (ratePct > 0 ? `${igstPrefix} ${ratePct}%` : igstPrefix);
-  const stateName = normalizeSingleLine(params.buyerStateName || tpl?.buyerState || "Delhi") || "Delhi";
+  const stateName = normalizeSingleLine(params.buyerStateName || tpl?.buyerState || "");
   const partyName = normalizeSingleLine(params.partyName || "Overseas Supplier") || "Overseas Supplier";
   const buyerName = normalizeSingleLine(params.buyerName || tpl?.buyerName || company || "Importer") || "Importer";
   const invoiceNo = normalizeSingleLine(params.invoiceNo || params.boeNo || "INV") || "INV";
@@ -1734,10 +1734,11 @@ export function buildTallyImportPurchaseXml(params: TallyXmlPurchaseBuildParams)
     };
 
     if (autoSupplier && partyName) {
+      const cleanCountry = normalizeSingleLine(params.supplierCountry || "");
       queueMissingLedger({
         name: partyName,
         parent: params.supplierParentGroup?.trim() || "Sundry Creditors",
-        country: normalizeSingleLine(params.supplierCountry || "China") || "China",
+        ...(cleanCountry ? { country: cleanCountry } : {}),
         billwise: true,
       });
     }
@@ -1910,8 +1911,13 @@ export function buildTallyImportPurchaseXml(params: TallyXmlPurchaseBuildParams)
       chunks.push(`      <BILLOFENTRYNO>${escXml(boeNo)}</BILLOFENTRYNO>`);
       chunks.push(`      <BILLOFENTRYDATE>${boeDate}</BILLOFENTRYDATE>`);
     }
-    chunks.push(`      <COUNTRYOFRESIDENCE>${escXml(normalizeSingleLine(params.supplierCountry || "China") || "China")}</COUNTRYOFRESIDENCE>`);
-    chunks.push(`      <PLACEOFSUPPLY>${escXml(stateName)}</PLACEOFSUPPLY>`);
+    const cleanVoucherCountry = normalizeSingleLine(params.supplierCountry || "");
+    if (cleanVoucherCountry) {
+      chunks.push(`      <COUNTRYOFRESIDENCE>${escXml(cleanVoucherCountry)}</COUNTRYOFRESIDENCE>`);
+    }
+    if (stateName) {
+      chunks.push(`      <PLACEOFSUPPLY>${escXml(stateName)}</PLACEOFSUPPLY>`);
+    }
     chunks.push(`      <PARTYNAME>${escXml(partyName)}</PARTYNAME>`);
     chunks.push(`      <PARTYLEDGERNAME>${escXml(partyName)}</PARTYLEDGERNAME>`);
     chunks.push(`      <PARTYMAILINGNAME>${escXml(partyName)}</PARTYMAILINGNAME>`);
@@ -1924,8 +1930,10 @@ export function buildTallyImportPurchaseXml(params: TallyXmlPurchaseBuildParams)
     }
     chunks.push(`      <CONSIGNEEMAILINGNAME>${escXml(buyerName)}</CONSIGNEEMAILINGNAME>`);
     if (params.buyerPincode) chunks.push(`      <CONSIGNEEPINCODE>${escXml(cleanTallyControlChars(params.buyerPincode))}</CONSIGNEEPINCODE>`);
-    chunks.push(`      <CONSIGNEESTATENAME>${escXml(stateName)}</CONSIGNEESTATENAME>`);
-    chunks.push(`      <CMPGSTSTATE>${escXml(stateName)}</CMPGSTSTATE>`);
+    if (stateName) {
+      chunks.push(`      <CONSIGNEESTATENAME>${escXml(stateName)}</CONSIGNEESTATENAME>`);
+      chunks.push(`      <CMPGSTSTATE>${escXml(stateName)}</CMPGSTSTATE>`);
+    }
     chunks.push(`      <CONSIGNEECOUNTRYNAME>India</CONSIGNEECOUNTRYNAME>`);
     chunks.push(`      <VCHENTRYMODE>Item Invoice</VCHENTRYMODE>`);
     chunks.push(`      <PERSISTEDVIEW>Invoice Voucher View</PERSISTEDVIEW>`);

@@ -519,7 +519,7 @@ export function InventoryPanel({
     setSku(it.sku);
     setName(it.name);
     setStockGroupName(it.stock_group_name || "");
-    setHsnCode(it.hsn_code || "8471");
+    setHsnCode(it.hsn_code || "");
     setGstRate(String(Number(it.gst_rate || 18)));
     setDescription(it.description || "");
     setImageUrl(it.image_url || "");
@@ -3520,19 +3520,19 @@ export function GspEwayConsole({
   const [supplyType, setSupplyType] = useState<"O" | "I">("O");
   const [subSupplyType, setSubSupplyType] = useState("1");
   const [transactionType, setTransactionType] = useState<"1" | "2" | "3" | "4">("1");
-  const [vehicleNo, setVehicleNo] = useState("MH01GC1234");
+  const [vehicleNo, setVehicleNo] = useState("");
   const [cargoWeightKg, setCargoWeightKg] = useState("12000");
-  const [fromPincode, setFromPincode] = useState(normalizePincode(entityPincode) || "400001");
+  const [fromPincode, setFromPincode] = useState(normalizePincode(entityPincode) || "");
   useEffect(() => {
     const pin = normalizePincode(entityPincode);
     if (pin) queueMicrotask(() => setFromPincode(pin));
   }, [entityId, entityPincode]);
-  const [toPincode, setToPincode] = useState("110001");
+  const [toPincode, setToPincode] = useState("");
   const [transDistanceKm, setTransDistanceKm] = useState("0");
   const [distanceNote, setDistanceNote] = useState<string | null>(null);
   const [ewbNo, setEwbNo] = useState("");
   const [itemName, setItemName] = useState("Industrial Equipment");
-  const [hsnCode, setHsnCode] = useState("8479");
+  const [hsnCode, setHsnCode] = useState("");
   const [retPeriod, setRetPeriod] = useState(() => {
     const d = new Date(Date.now() + 330 * 60_000);
     d.setUTCDate(1);

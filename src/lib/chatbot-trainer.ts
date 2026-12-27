@@ -434,10 +434,21 @@ export async function trainBusinessChatbotModel(params: {
     if (isBank || gl.startsWith("1001") || gl.startsWith("1002") || /\b(cash|bank)\b/.test(sub)) {
       cashAndBankBalance += net;
     }
-    if (sub.includes("debtor") || gl.startsWith("1101") || gl.startsWith("1102")) {
+    const isTaxOrDutySub = /\b(gst|cgst|sgst|igst|utgst|cess|tds|tcs|tax|duty)\b/.test(sub);
+    if (
+      sub.includes("debtor") ||
+      (!isTaxOrDutySub && (sub.includes("trade receivable") || sub.includes("accounts receivable"))) ||
+      gl.startsWith("1101") ||
+      gl.startsWith("1102")
+    ) {
       if (net > 0) receivablesDr += net;
       else payablesCr += Math.abs(net);
-    } else if (sub.includes("creditor") || gl.startsWith("2001") || gl.startsWith("2002")) {
+    } else if (
+      sub.includes("creditor") ||
+      (!isTaxOrDutySub && (sub.includes("trade payable") || sub.includes("accounts payable"))) ||
+      gl.startsWith("2001") ||
+      gl.startsWith("2002")
+    ) {
       if (net < 0) payablesCr += Math.abs(net);
       else receivablesDr += net;
     }

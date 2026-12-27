@@ -6196,7 +6196,7 @@ export function SapErpApp({ initialData, initialSealedVouchers }: Props) {
                                     itemName: l.itemName,
                                     godownName: l.godownName || "Main Location",
                                     entryDirection: isSale ? "OUT" : "IN",
-                                    hsnCode: l.hsnCode || "8471",
+                                    hsnCode: l.hsnCode || "",
                                     gstRate: l.gstRate,
                                     qty: l.qty,
                                     billedQty: l.qty,

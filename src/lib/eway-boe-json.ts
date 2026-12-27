@@ -203,13 +203,13 @@ function gstinToStateCodeInt(gstin: string, fallback = 7): number {
 
 function splitConsigneeAddress(addr: string): { addr1: string; addr2: string; place: string } {
   const clean = (addr || "").replace(/\s+/g, " ").trim();
-  if (!clean) return { addr1: "", addr2: "", place: "NEW DELHI" };
+  if (!clean) return { addr1: "", addr2: "", place: "" };
   const parts = clean.split(",").map((x) => x.trim()).filter(Boolean);
   const addr1 = parts.slice(0, Math.min(2, Math.ceil(parts.length / 2))).join(", ").slice(0, 100);
   const rest = parts.slice(Math.min(2, Math.ceil(parts.length / 2)));
   const addr2 = rest.slice(0, Math.max(1, rest.length - 2)).join(", ").slice(0, 100);
   const cityCand = rest.find((p) => /DELHI|MUMBAI|GURUGRAM|NOIDA|ALWAR|JAIPUR|AHMEDABAD|SURAT|LUDHIANA|BENGALURU/i.test(p));
-  const place = (cityCand || parts[parts.length - 2] || "NEW DELHI").replace(/\d{6}/g, "").trim().slice(0, 50) || "NEW DELHI";
+  const place = (cityCand || parts[parts.length - 2] || "").replace(/\d{6}/g, "").trim().slice(0, 50);
   return { addr1, addr2, place };
 }
 
@@ -289,29 +289,31 @@ export function buildNicBoeEwayBillJson(params: {
   preserveBoeIgstTotal?: boolean;
 }): NicEwayBillPayload {
   const { draft, itemNamesAndDescs } = params;
-  const portKey = (draft.portCode || "INCML6").trim().toUpperCase();
+  const portKey = (draft.portCode || "").trim().toUpperCase();
   const isCustomNaPort = portKey === "NA" || portKey === "NONE";
   const portMeta = isCustomNaPort
-    ? { code: "NA", addr1: "", place: "", pincode: 110001, stateCode: 7 }
-    : ICD_PORT_DIRECTORY[portKey] || ICD_PORT_DIRECTORY.INCML6;
+    ? { code: "NA", addr1: "", place: "", pincode: 0, stateCode: 0 }
+    : ICD_PORT_DIRECTORY[portKey] || { code: portKey, addr1: "", place: "", pincode: 0, stateCode: 0 };
 
   const toGstin = (params.userGstinOverride || draft.consigneeGstin || draft.partyGstinOrLut || "").trim().toUpperCase();
   const toTrdName = (params.entityNameOverride || draft.consigneeName || "").trim();
   const rawConsAddr = params.entityAddressOverride || draft.consigneeAddress || "";
   const splitAddr = splitConsigneeAddress(rawConsAddr);
   const toPinStr = normalizePincode(params.entityPincodeOverride || draft.toPincode || extractPincodeFromText(rawConsAddr) || "");
-  const toPinInt = Number(toPinStr) || 110042;
-  const toPinState = indianPincodeToState(String(toPinInt));
-  const toState = params.toStateCodeOverride || gstinToStateCodeInt(toGstin, toPinState?.stateCode ?? 7);
+  const toPinInt = Number(toPinStr) || 0;
+  const toPinState = toPinInt > 0 ? indianPincodeToState(String(toPinInt)) : null;
+  const toState = params.toStateCodeOverride || gstinToStateCodeInt(toGstin, toPinState?.stateCode ?? 0);
   const actualToState = params.actualToStateCodeOverride || toPinState?.stateCode || toState;
 
   const fromPinStr = normalizePincode(params.fromPincodeOverride !== undefined ? params.fromPincodeOverride : draft.fromPincode || "");
   const fromPinInt = Number(fromPinStr) || (isCustomNaPort ? toPinInt : portMeta.pincode);
-  const fromPinState = indianPincodeToState(String(fromPinInt));
+  const fromPinState = fromPinInt > 0 ? indianPincodeToState(String(fromPinInt)) : null;
   const actualFromState = params.actualFromStateCodeOverride || fromPinState?.stateCode || portMeta.stateCode;
   const routeKey = `${fromPinInt}->${toPinInt}`;
   const defaultRouteDist =
-    ICD_ROUTE_DISTANCE_KM[routeKey] || estimateLocalPinDistanceKm(String(fromPinInt), String(toPinInt)) || 169;
+    fromPinInt > 0 && toPinInt > 0
+      ? ICD_ROUTE_DISTANCE_KM[routeKey] || estimateLocalPinDistanceKm(String(fromPinInt), String(toPinInt)) || 0
+      : 0;
   const rawHdrAddr =
     params.fromAddr1Override !== undefined ? params.fromAddr1Override : draft.portHeaderAddress || "";
   const sanitizedHdrAddr =
@@ -321,7 +323,7 @@ export function buildNicBoeEwayBillJson(params: {
   const fromPlace = (
     (params.fromPlaceOverride !== undefined ? params.fromPlaceOverride : draft.portPlace) ||
     (isCustomNaPort ? "" : portMeta.place) ||
-    "INDIA"
+    ""
   ).slice(0, 50);
 
   const lineTaxableBases = computeDefaultBoeLineTaxableAmounts(draft);
@@ -332,7 +334,7 @@ export function buildNicBoeEwayBillJson(params: {
 
     const prodName = (custom?.productName || l.itemName || "IMPORTED GOODS").trim().slice(0, 100);
     const prodDesc = (custom?.productDesc || draft.rawBoeDescriptions?.[idx] || l.itemName || prodName).trim().slice(0, 100);
-    const hsn = (custom?.hsnCode || l.hsnCode || "8471").replace(/\D/g, "").slice(0, 8) || "8471";
+    const hsn = (custom?.hsnCode || l.hsnCode || "").replace(/\D/g, "").slice(0, 8);
     const qty = Number(custom?.quantity ?? l.qty) || 1;
     const qtyUnit = (custom?.qtyUnit || l.unit || "PCS").toUpperCase();
     const taxableAmount = Number((custom?.taxableAmount ?? defaultTaxable).toFixed(2));
@@ -373,13 +375,13 @@ export function buildNicBoeEwayBillJson(params: {
   const othValue = Number((draft.fineInr || 0).toFixed(2));
   const totInvValue = Number((totalValue + igstValue + othValue).toFixed(2));
 
-  const realHsnItems = itemList.filter((it) => it.hsnCode !== "8471" || draft.lines[it.itemNo - 1]?.hsnCode === "8471");
+  const realHsnItems = itemList.filter((it) => it.hsnCode.length >= 2);
   const topPool = realHsnItems.length > 0 ? realHsnItems : itemList;
   const topItem = topPool.reduce(
     (best, cur) => (cur.taxableAmount > (best?.taxableAmount ?? -1) ? cur : best),
     topPool[0]
   );
-  const mainHsnCode = Number(topItem?.hsnCode || 8471) || 8471;
+  const mainHsnCode = Number(topItem?.hsnCode || 0) || 0;
 
   const docDateDmy = toDmyDate(draft.boeOrShippingBillDate || draft.postingDate);
   const transDocDateDmy = toDmyDate(draft.postingDate || draft.boeOrShippingBillDate);
@@ -414,7 +416,7 @@ export function buildNicBoeEwayBillJson(params: {
         toTrdName: toTrdName || "IMPORTER COMPANY",
         toAddr1: (params.entityAddr1Override || splitAddr.addr1 || "Registered Office").trim(),
         toAddr2: (params.entityAddr2Override || splitAddr.addr2 || "0").trim() || "0",
-        toPlace: (params.entityPlaceOverride || splitAddr.place || "NEW DELHI").trim(),
+        toPlace: (params.entityPlaceOverride || splitAddr.place || "").trim(),
         toPincode: toPinInt,
         toStateCode: toState,
         actualToStateCode: actualToState,

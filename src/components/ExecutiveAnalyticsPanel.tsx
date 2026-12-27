@@ -287,7 +287,10 @@ export function ExecutiveAnalyticsPanel({
               partyName: v.party_name || "Overseas Party",
               side: v.voucher_type === "SALES" ? ("RECEIVABLE_AR" as const) : ("PAYABLE_AP" as const),
               currency: v.currency_code || "USD",
-              foreignAmount: Math.abs(Number(v.total_amount || 0)) / bookedRate,
+              foreignAmount:
+                Number(v.forex_amount || 0) > 0
+                  ? Math.abs(Number(v.forex_amount))
+                  : Math.abs(Number(v.total_amount || 0)) / bookedRate,
               bookedRateInr: bookedRate,
             };
           }),
@@ -473,7 +476,11 @@ export function ExecutiveAnalyticsPanel({
       : accounts
           .filter((a) => /capital|equity|reserve/i.test(`${a.account_group || ""} ${a.sub_group || ""}`))
           .reduce((s, a) => s + Math.abs(Number(a.opening_balance || 0)), 0);
-    const equity = tbBaseEquity > 0 ? tbBaseEquity : Math.max(1, revenue - expenses);
+    const equity = hasTb
+      ? tbBaseEquity
+      : tbBaseEquity !== 0
+        ? tbBaseEquity
+        : revenue - expenses;
     const currentAssets = Math.max(0, cashClosing + receivables + inventoryVal);
     const currentLiabilities = Math.max(0, payables);
     const tbAssets = hasTb
@@ -481,7 +488,7 @@ export function ExecutiveAnalyticsPanel({
           .filter((r) => r.accountGroup === "ASSET")
           .reduce((s, r) => s + Number(r.netBalance || 0), 0)
       : 0;
-    const totalAssets = Math.max(currentAssets, tbAssets, equity + totalDebt + currentLiabilities);
+    const totalAssets = Math.max(currentAssets, tbAssets, Math.max(0, equity) + totalDebt + currentLiabilities);
     return computeComprehensiveRatioAnalysis({
       revenue: Math.max(0, revenue),
       directExpenses: directExp,
@@ -497,7 +504,7 @@ export function ExecutiveAnalyticsPanel({
       totalDebt,
       equity,
       totalAssets,
-      operatingCashFlow: Math.max(0, revenue - expenses + depExp),
+      operatingCashFlow: revenue - expenses + depExp,
     });
   }, [trialBalance, vouchers, accounts, revenue, expenses, cashClosing, receivables, payables, inventoryVal]);
 

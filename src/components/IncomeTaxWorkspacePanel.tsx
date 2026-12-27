@@ -168,10 +168,15 @@ export function IncomeTaxWorkspacePanel({
     let currentLiabilities = 0;
 
     for (const acc of entityAccounts) {
-      const bal = Number(acc.opening_balance || 0);
+      const rawOpening = Number(acc.opening_balance || 0);
+      const openingSigned =
+        String(acc.opening_balance_type || "DR").toUpperCase() === "CR"
+          ? -Math.abs(rawOpening)
+          : Math.abs(rawOpening);
       const sub = (acc.sub_group || "").toLowerCase();
       const name = acc.name.toLowerCase();
       if (acc.account_group === "ASSET") {
+        const bal = openingSigned;
         if (sub.includes("fixed") || name.includes("machinery") || name.includes("furniture") || name.includes("computer")) {
           fixedAssets += bal;
         } else if (sub.includes("invest")) {
@@ -182,10 +187,10 @@ export function IncomeTaxWorkspacePanel({
           currentAssets += bal;
         }
       } else if (acc.account_group === "EQUITY") {
-        capitalReserves += bal;
+        capitalReserves += -openingSigned;
       } else if (acc.account_group === "LIABILITY") {
-        if (sub.includes("loan") || name.includes("loan")) loans += bal;
-        else currentLiabilities += bal;
+        if (sub.includes("loan") || name.includes("loan")) loans += -openingSigned;
+        else currentLiabilities += -openingSigned;
       }
     }
 

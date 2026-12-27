@@ -1406,7 +1406,10 @@ export async function downloadBeautifulInvoicePdf(data: PdfInvoiceData): Promise
     0
   );
   const addAmtSigned = data.additionalLedgers.reduce(
-    (s, add) => s + (add.kind === "DISCOUNT" ? -1 : 1) * (Number(add.amount || 0) + Number(add.taxAmt || 0)),
+    (s, add) => {
+      const effTax = data.isGstActive && add.gstPct > 0 ? Number(add.taxAmt || 0) : 0;
+      return s + (add.kind === "DISCOUNT" ? -1 : 1) * (Number(add.amount || 0) + effTax);
+    },
     0
   );
   const tableFootTax = totalItemTax + addTaxSigned;
