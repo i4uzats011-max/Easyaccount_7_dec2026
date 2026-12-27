@@ -252,10 +252,32 @@ export function parseAisTis26AsText(rawText: string): {
       return null;
     }
   }
-  // CSV / TSV fallback: sum columns matching amount/gross/paid & tds/tax
+  // CSV / TSV / caret-delimited fallback (quote-aware so "1,25,000.00" is not split across columns)
   const lines = txt.split(/\r?\n/).filter((l) => l.trim());
   if (lines.length < 2) return null;
-  const split = (line: string) => line.split(/[\t,^]/).map((c) => c.replace(/^"|"$/g, "").trim());
+  const sample = lines[0];
+  const delim = sample.includes("\t") ? "\t" : sample.includes("^") && !sample.includes(",") ? "^" : ",";
+  const split = (line: string): string[] => {
+    const out: string[] = [];
+    let cur = "";
+    let inQuotes = false;
+    for (let i = 0; i < line.length; i++) {
+      const ch = line[i];
+      if (ch === '"' && line[i + 1] === '"') {
+        cur += '"';
+        i += 1;
+      } else if (ch === '"') {
+        inQuotes = !inQuotes;
+      } else if (ch === delim && !inQuotes) {
+        out.push(cur.trim());
+        cur = "";
+      } else {
+        cur += ch;
+      }
+    }
+    out.push(cur.trim());
+    return out;
+  };
   const hdr = split(lines[0]).map((h) => h.toLowerCase());
   const iAmt = hdr.findIndex((h) => /amount|gross|paid|credited|receipt/.test(h) && !/tds|tax/.test(h));
   const iTds = hdr.findIndex((h) => /tds|tax\s*deduct|total\s*tax/.test(h));

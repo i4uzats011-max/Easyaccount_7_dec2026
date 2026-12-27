@@ -825,6 +825,7 @@ export function IncomeTaxWorkspacePanel({
           tenantId={tenantId}
           entity={currentEntity}
           vouchers={entityVouchers}
+          periodLabel={`${activeRange.from} to ${activeRange.to}`}
           onStatus={onStatus}
           onError={onError}
         />

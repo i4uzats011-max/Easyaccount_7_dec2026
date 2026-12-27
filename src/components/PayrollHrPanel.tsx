@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import {
   AlertTriangle,
   BookOpen,
@@ -107,7 +107,8 @@ interface PayrollHrPanelProps {
 }
 
 function downloadTextBlob(filename: string, content: string, mime = "text/plain;charset=utf-8") {
-  const blob = new Blob([content], { type: mime });
+  const payload = mime.startsWith("text/csv") && !content.startsWith("\uFEFF") ? `\uFEFF${content}` : content;
+  const blob = new Blob([payload], { type: mime });
   const url = URL.createObjectURL(blob);
   const a = document.createElement("a");
   a.href = url;
@@ -237,8 +238,12 @@ export function PayrollHrPanel({
     new Date(Date.now() + 330 * 60_000).toISOString().slice(0, 10)
   );
 
+  const loadSeqRef = useRef(0);
+  const lastEntityIdRef = useRef<string | null>(null);
+
   async function loadPayrollData() {
     if (!currentEntity) return;
+    const seq = ++loadSeqRef.current;
     setBusy(true);
     try {
       const res = await fetch(
@@ -247,22 +252,33 @@ export function PayrollHrPanel({
         )}&monthKey=${encodeURIComponent(monthKey)}`
       );
       const json = await res.json().catch(() => ({}));
+      if (seq !== loadSeqRef.current) return;
       if (!res.ok) throw new Error(json.error || "Failed to load payroll data");
       setEmployees(json.employees || []);
       setAttendanceLogs(json.attendanceLogs || []);
       if (Array.isArray(json.rulebook)) setRulebook(json.rulebook);
       if (json.statutoryConfig) setConfigForm(mergeStatutoryConfig(json.statutoryConfig));
     } catch (err) {
+      if (seq !== loadSeqRef.current) return;
       onError(err instanceof Error ? err.message : "Failed to load payroll");
     } finally {
-      setBusy(false);
+      if (seq === loadSeqRef.current) setBusy(false);
     }
   }
 
   useEffect(() => {
     const nextCfg = mergeStatutoryConfig(entityFeatures.payrollConfig);
+    const entityChanged = lastEntityIdRef.current !== null && lastEntityIdRef.current !== (currentEntity?.id ?? null);
+    lastEntityIdRef.current = currentEntity?.id ?? null;
     queueMicrotask(() => {
       setConfigForm(nextCfg);
+      setPaidDaysOverride({});
+      setOtOverride({});
+      setLastVoucherNo(null);
+      if (entityChanged) {
+        setEmployees([]);
+        setAttendanceLogs([]);
+      }
       void loadPayrollData();
     });
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -1414,7 +1430,7 @@ export function PayrollHrPanel({
                       onClick={() =>
                         downloadTextBlob(
                           `Form5_Joiners_${monthKey}.csv`,
-                          generateForm5JoinersCsv(employees, ""),
+                          generateForm5JoinersCsv(employees, monthKey),
                           "text/csv;charset=utf-8"
                         )
                       }
@@ -1427,7 +1443,7 @@ export function PayrollHrPanel({
                       onClick={() =>
                         downloadTextBlob(
                           `Form10_Exits_${monthKey}.csv`,
-                          generateForm10ExitsCsv(employees, ""),
+                          generateForm10ExitsCsv(employees, monthKey),
                           "text/csv;charset=utf-8"
                         )
                       }

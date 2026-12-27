@@ -402,14 +402,27 @@ export function GstWorkspacePanel({
 
   useEffect(() => {
     const t = setTimeout(() => {
-      setGstPortalUsername(currentEntity?.eway_username ?? "");
+      const f = parseEntityFeatures(currentEntity?.feature_flags, currentEntity?.is_gst_registered);
+      setGstPortalUsername(f.gstPortalUsername || currentEntity?.eway_username || "");
       setNicUsername(currentEntity?.eway_username ?? "");
       setFromPincode(normalizePincode(currentEntity?.pincode) || "110001");
       setApiFeedback(null);
       setGstinVerifyResult(null);
+      setPortalGstr1Json("");
+      setGstr1History(null);
+      setPortalGstr2aJson("");
+      setPortalGstr2bJson("");
+      setGstr2bImportSummary(null);
+      setLedgerImportResult(null);
+      setLivePeriodVouchers(null);
+      setPortalSessionActive(false);
+      setOtpRequested(false);
+      setFilingCycleOverride(null);
+      setTaxpayerProfile(f.gstTaxpayerProfile || "REGULAR");
+      setImsDecisions({});
     }, 0);
     return () => clearTimeout(t);
-  }, [currentEntity?.id, currentEntity?.eway_username, currentEntity?.pincode]);
+  }, [currentEntity?.id, currentEntity?.eway_username, currentEntity?.pincode, currentEntity?.feature_flags, currentEntity?.is_gst_registered]);
 
   // Period-Filtered Books Vouchers (uses live SQL fetch so ALL vouchers back to 2017-04-01 load!)
   const entityVouchers = useMemo(() => {
@@ -455,13 +468,20 @@ export function GstWorkspacePanel({
       const g = Number(v.gst_amount || 0);
       const tx = Number(v.taxable_amount || 0);
       const pg = (v.party_gstin || "").trim();
+      const vI = Number(v.igst_amount || 0);
+      const vC = Number(v.cgst_amount || 0);
+      const vS = Number(v.sgst_amount || 0);
       if (isExp(v)) {
         outZeroRatedTaxable += tx;
         outZeroRatedIgst += g;
         outIgst += g;
         if (g > 0 || (v.gst_return_section || "").toUpperCase() === "EXPWP") expWpayCount += 1;
         else expWopayCount += 1;
-      } else if (Number(v.igst_amount || 0) > 0 || (pg.length >= 2 && pg.slice(0, 2) !== ownState)) {
+      } else if (vI > 0 || vC > 0 || vS > 0) {
+        outIgst += vI;
+        outCgst += vC;
+        outSgst += vS;
+      } else if (pg.length >= 2 && pg.slice(0, 2) !== ownState) {
         outIgst += g;
       } else {
         outCgst += g / 2;
@@ -471,15 +491,25 @@ export function GstWorkspacePanel({
 
     let inIgst = 0, inCgst = 0, inSgst = 0, inImpgTaxable = 0, inImpgIgst = 0, impgCount = 0;
     for (const v of purchaseVouchers) {
+      const isItcEligible = v.is_eligible_for_itc !== false;
       const g = Number(v.gst_amount || 0);
       const tx = Number(v.taxable_amount || 0);
       const pg = (v.party_gstin || "").trim();
+      const vI = Number(v.igst_amount || 0);
+      const vC = Number(v.cgst_amount || 0);
+      const vS = Number(v.sgst_amount || 0);
       if (v.is_import || Boolean(v.bill_of_entry_no) || (v.gst_return_section || "").toUpperCase() === "IMPG") {
-        inIgst += g;
-        inImpgIgst += g;
+        if (isItcEligible) inIgst += vI > 0 || vC > 0 || vS > 0 ? vI : g;
+        inImpgIgst += vI > 0 || vC > 0 || vS > 0 ? vI : g;
         inImpgTaxable += tx;
         impgCount += 1;
-      } else if (Number(v.igst_amount || 0) > 0 || (pg.length >= 2 && pg.slice(0, 2) !== ownState)) {
+      } else if (!isItcEligible) {
+        continue;
+      } else if (vI > 0 || vC > 0 || vS > 0) {
+        inIgst += vI;
+        inCgst += vC;
+        inSgst += vS;
+      } else if (pg.length >= 2 && pg.slice(0, 2) !== ownState) {
         inIgst += g;
       } else {
         inCgst += g / 2;
@@ -487,14 +517,21 @@ export function GstWorkspacePanel({
       }
     }
 
-    const igstUsedForIgst = Math.min(outIgst, inIgst);
-    const remIgst = Math.max(0, inIgst - igstUsedForIgst);
-    const igstUsedForCgst = Math.min(outCgst, remIgst);
-    const igstUsedForSgst = Math.min(outSgst, Math.max(0, remIgst - igstUsedForCgst));
-
-    const cashIgst = Math.max(0, outIgst - igstUsedForIgst);
-    const cashCgst = Math.max(0, outCgst - igstUsedForCgst - inCgst);
-    const cashSgst = Math.max(0, outSgst - igstUsedForSgst - inSgst);
+    const rcmGst = purchaseVouchers
+      .filter((v) => Boolean(v.is_rcm))
+      .reduce((s, v) => s + Number(v.gst_amount || 0), 0);
+    const setOffSim = simulateGstr3bSetOffAndAlerts({
+      outIgst,
+      outCgst,
+      outSgst,
+      rcmGst,
+      inIgst,
+      inCgst,
+      inSgst,
+    });
+    const cashIgst = setOffSim.cashPayableIgst;
+    const cashCgst = setOffSim.cashPayableCgst;
+    const cashSgst = setOffSim.cashPayableSgst;
 
     const hsnMap = new Map<
       string,
@@ -502,8 +539,8 @@ export function GstWorkspacePanel({
     >();
     for (const v of salesVouchers) {
       const m = (v.narration || "").match(/hsn[:\s-]*(\d{4,8})/i);
-      const hsn = m ? m[1] : "8471";
-      const supplyClass = inferSupplyTypeFromHsnAndCompany(hsn, entityFeatures);
+      const hsn = m ? m[1] : "UNSPECIFIED";
+      const supplyClass = m ? inferSupplyTypeFromHsnAndCompany(hsn, entityFeatures) : (entityFeatures.businessNature === "SERVICES" ? "Services" : "Goods");
       const row = hsnMap.get(hsn) ?? { hsn, supplyClass, count: 0, taxable: 0, igst: 0, cgst: 0, sgst: 0 };
       const pg = (v.party_gstin || "").trim();
       const g = Number(v.gst_amount || 0);
@@ -547,7 +584,7 @@ export function GstWorkspacePanel({
       ) {
         category = "SERVICES";
       }
-      const eligible = vStatus === "ACTIVE";
+      const eligible = vStatus === "ACTIVE" && v.is_eligible_for_itc !== false;
       if (!eligible) {
         itcBlockedSuspended += gAmt;
       } else if (category === "CAPITAL_GOODS") {
@@ -724,7 +761,7 @@ export function GstWorkspacePanel({
           inum: v.voucher_number,
           idt,
           val: Number(v.total_amount || 0),
-          sbpcode: (v.port_code || "INNSA1").toUpperCase(),
+          sbpcode: (v.port_code || "").toUpperCase(),
           sbnum: v.bill_of_lading_no || v.bill_of_entry_no || v.voucher_number,
           txval: Number(v.taxable_amount || 0),
           iamt: gAmt,
@@ -851,9 +888,30 @@ export function GstWorkspacePanel({
         parsedPayload = JSON.parse(trimmed);
       } else {
         const lines = trimmed.split(/\r?\n/).filter((l) => l.trim());
-        const headers = (lines[0] || "").split(",").map((h) => h.trim().replace(/^"|"$/g, ""));
+        const splitCsv = (line: string): string[] => {
+          const out: string[] = [];
+          let cur = "";
+          let inQuotes = false;
+          for (let i = 0; i < line.length; i++) {
+            const ch = line[i];
+            if (ch === '"' && line[i + 1] === '"') {
+              cur += '"';
+              i += 1;
+            } else if (ch === '"') {
+              inQuotes = !inQuotes;
+            } else if (ch === "," && !inQuotes) {
+              out.push(cur.trim());
+              cur = "";
+            } else {
+              cur += ch;
+            }
+          }
+          out.push(cur.trim());
+          return out;
+        };
+        const headers = splitCsv(lines[0] || "");
         const rows = lines.slice(1).map((line) => {
-          const cols = line.split(",").map((c) => c.trim().replace(/^"|"$/g, ""));
+          const cols = splitCsv(line);
           const obj: Record<string, string> = {};
           headers.forEach((h, i) => { obj[h || `col${i}`] = cols[i] ?? ""; });
           return obj;
@@ -1219,7 +1277,7 @@ export function GstWorkspacePanel({
               onChange={(e) => setSelectedFyStart(Number(e.target.value))}
               className="rounded-lg border border-slate-300 bg-slate-50 px-2.5 py-1 font-mono font-semibold"
             >
-              {[2017, 2018, 2019, 2020, 2021, 2022, 2023, 2024, 2025, 2026].map((y) => (
+              {Array.from({ length: Math.max(10, currentFyStartYr - 2016) }, (_, i) => 2017 + i).map((y) => (
                 <option key={y} value={y}>
                   FY {y}-{String(y + 1).slice(2)}
                 </option>
@@ -1783,9 +1841,10 @@ export function GstWorkspacePanel({
               outIgst: ann.gstr9.table4.igst,
               outCgst: ann.gstr9.table4.cgst,
               outSgst: ann.gstr9.table4.sgst,
-              inIgst: ann.gstr9.table6.importImpgIgst,
-              inCgst: ann.gstr9.table6.regularItc / 2,
-              inSgst: ann.gstr9.table6.regularItc / 2,
+              rcmGst: ann.gstr9c.part3TaxPaidRecon.rcmPayable,
+              inIgst: compStats.inIgst,
+              inCgst: compStats.inCgst,
+              inSgst: compStats.inSgst,
             });
             return (
               <div className="bg-white border border-slate-200 rounded-xl p-5 shadow-sm space-y-4 text-xs">
@@ -2263,15 +2322,15 @@ export function GstWorkspacePanel({
                   </tr>
                   <tr>
                     <td className="px-4 py-2.5 font-sans font-semibold">Input ITC Claim (4(A) vs GSTR-2B)</td>
-                    <td className="px-4 py-2.5 text-right text-emerald-700">₹{fmt(compStats.inGst)}</td>
+                    <td className="px-4 py-2.5 text-right text-emerald-700">₹{fmt(compStats.itcGoods + compStats.itcServices + compStats.itcCapitalGoods)}</td>
                     <td className="px-4 py-2.5 text-right">{portalCrossCheck.r2bCount > 0 ? `₹${fmt(portalCrossCheck.tax2b)}` : "—"}</td>
                     <td className="px-4 py-2.5 text-center font-sans">
                       {portalCrossCheck.r2bCount === 0 ? (
                         <span className="rounded-full bg-slate-100 px-2.5 py-0.5 text-[10px] font-bold text-slate-600">LOAD 2B TO CHECK</span>
-                      ) : Math.abs(compStats.inGst - portalCrossCheck.tax2b) <= 1 ? (
+                      ) : Math.abs((compStats.itcGoods + compStats.itcServices + compStats.itcCapitalGoods) - portalCrossCheck.tax2b) <= 1 ? (
                         <span className="rounded-full bg-emerald-100 px-2.5 py-0.5 text-[10px] font-bold text-emerald-800">ALIGNED (NO DRC-01C) ✓</span>
                       ) : (
-                        <span className="rounded-full bg-amber-100 px-2.5 py-0.5 text-[10px] font-bold text-amber-900">DIFF ₹{fmt(Math.abs(compStats.inGst - portalCrossCheck.tax2b))}</span>
+                        <span className="rounded-full bg-amber-100 px-2.5 py-0.5 text-[10px] font-bold text-amber-900">DIFF ₹{fmt(Math.abs((compStats.itcGoods + compStats.itcServices + compStats.itcCapitalGoods) - portalCrossCheck.tax2b))}</span>
                       )}
                     </td>
                   </tr>
@@ -2377,7 +2436,7 @@ export function GstWorkspacePanel({
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div className="font-bold text-slate-900">
                 {ledgerTab === "CREDIT_LEDGER"
-                  ? `Electronic Credit Ledger (Books ITC: ₹${fmt(compStats.inGst)})`
+                  ? `Electronic Credit Ledger (Eligible ITC: ₹${fmt(compStats.itcGoods + compStats.itcServices + compStats.itcCapitalGoods)})`
                   : ledgerTab === "CASH_LEDGER"
                     ? `Electronic Cash Ledger (Books Net Cash: ₹${fmt(Math.max(0, compStats.netPayable))})`
                     : `Electronic Liability Register (Books Output: ₹${fmt(compStats.outGst)})`}
@@ -2408,7 +2467,7 @@ export function GstWorkspacePanel({
               <div className="rounded-lg border border-slate-200 bg-white p-3">
                 <div className="text-[10px] font-bold text-slate-500 uppercase">Books GL Balance</div>
                 <div className="text-base font-extrabold font-mono text-slate-900 mt-0.5">
-                  ₹{fmt(ledgerTab === "CREDIT_LEDGER" ? compStats.inGst : ledgerTab === "CASH_LEDGER" ? Math.max(0, compStats.netPayable) : compStats.outGst)}
+                  ₹{fmt(ledgerTab === "CREDIT_LEDGER" ? (compStats.itcGoods + compStats.itcServices + compStats.itcCapitalGoods) : ledgerTab === "CASH_LEDGER" ? Math.max(0, compStats.netPayable) : compStats.outGst)}
                 </div>
               </div>
               <div className="rounded-lg border border-indigo-200 bg-indigo-50 p-3">
@@ -2416,7 +2475,7 @@ export function GstWorkspacePanel({
                 <div className="text-base font-extrabold font-mono text-[#4c3cce] mt-0.5">
                   ₹
                   {fmt(
-                    (ledgerTab === "CREDIT_LEDGER" ? compStats.inGst : ledgerTab === "CASH_LEDGER" ? Math.max(0, compStats.netPayable) : compStats.outGst) -
+                    (ledgerTab === "CREDIT_LEDGER" ? (compStats.itcGoods + compStats.itcServices + compStats.itcCapitalGoods) : ledgerTab === "CASH_LEDGER" ? Math.max(0, compStats.netPayable) : compStats.outGst) -
                       (Number(ledgerTab === "CREDIT_LEDGER" ? portalCreditBal : ledgerTab === "CASH_LEDGER" ? portalCashBal : portalLiabBal) || 0)
                   )}
                 </div>

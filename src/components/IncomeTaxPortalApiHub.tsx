@@ -57,12 +57,14 @@ export function IncomeTaxPortalApiHub({
   tenantId,
   entity,
   vouchers,
+  periodLabel,
   onStatus,
   onError,
 }: {
   tenantId: string;
   entity: Entity | null;
   vouchers: Voucher[];
+  periodLabel?: string;
   onStatus: (msg: string) => void;
   onError: (msg: string | null) => void;
 }) {
@@ -455,9 +457,9 @@ export function IncomeTaxPortalApiHub({
               </label>
             </div>
             <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2 font-mono text-[11px]">
-              <div className="rounded-lg bg-slate-50 border border-slate-200 p-2.5"><div className="text-[10px] font-sans text-slate-500">Books Sales (POSTED)</div><div className="font-bold text-slate-900">₹{fmt(booksTurnover)}</div></div>
+              <div className="rounded-lg bg-slate-50 border border-slate-200 p-2.5"><div className="text-[10px] font-sans text-slate-500">Books Sales ({periodLabel || "POSTED"})</div><div className="font-bold text-slate-900">₹{fmt(booksTurnover)}</div></div>
               <div className="rounded-lg bg-slate-50 border border-slate-200 p-2.5"><div className="text-[10px] font-sans text-slate-500">AIS/26AS Gross Reported</div><div className="font-bold text-[#4c3cce]">{store.aisImported ? `₹${fmt(store.aisImported.totalIncomeReported)}` : "— (Upload AIS)"}</div></div>
-              <div className="rounded-lg bg-slate-50 border border-slate-200 p-2.5"><div className="text-[10px] font-sans text-slate-500">Books TDS Deducted</div><div className="font-bold text-slate-900">₹{fmt(booksTds)}</div></div>
+              <div className="rounded-lg bg-slate-50 border border-slate-200 p-2.5"><div className="text-[10px] font-sans text-slate-500">Books TDS ({periodLabel || "POSTED"})</div><div className="font-bold text-slate-900">₹{fmt(booksTds)}</div></div>
               <div className="rounded-lg bg-slate-50 border border-slate-200 p-2.5"><div className="text-[10px] font-sans text-slate-500">26AS TDS Credit</div><div className="font-bold text-emerald-700">{store.aisImported ? `₹${fmt(store.aisImported.totalTdsCredit)}` : "— (Upload 26AS)"}</div></div>
             </div>
           </div>

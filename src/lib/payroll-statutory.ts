@@ -237,8 +237,8 @@ export function formatMonthLabel(monthKey: string): string {
   const y = Number(yStr);
   const m = Number(mStr);
   if (!y || !m) return monthKey;
-  const dt = new Date(y, m - 1, 1);
-  return dt.toLocaleDateString("en-IN", { month: "short", year: "numeric" });
+  const dt = new Date(Date.UTC(y, m - 1, 15));
+  return dt.toLocaleDateString("en-IN", { month: "short", year: "numeric", timeZone: "UTC" });
 }
 
 export function computeEmployeeSalaryBreakdown(
@@ -404,7 +404,8 @@ export function generateEpfoEcrText(
     .filter((l) => l.uanNumber || l.epfEmployee > 0)
     .map((l) => {
       const cleanName = l.employeeName.toUpperCase().replace(/[^A-Z0-9 .]/g, "").trim() || "MEMBER";
-      const uan = l.uanNumber.replace(/\D/g, "").padEnd(12, "0").slice(0, 12);
+      const uanDigits = l.uanNumber.replace(/\D/g, "");
+      const uan = uanDigits.length === 12 ? uanDigits : uanDigits || "MISSING_UAN";
       const edliWages = Math.min(l.pfWages, cfg.pfWageCeiling);
       return [
         uan,
@@ -609,6 +610,7 @@ export function parseEmployeeBulkCsv(csvText: string): {
     if (esicIpNumber && esicIpNumber.length !== 10) warnings.push("ESIC IP should be 10 digits");
     if (bankIfsc && !/^[A-Z]{4}0[A-Z0-9]{6}$/.test(bankIfsc)) warnings.push("IFSC format mismatch");
     if (gross > 0 && basicSalary + daSalary < gross * 0.5) warnings.push("Basic+DA < 50% of Gross (Wage Code)");
+    if (gross <= 0) warnings.push("No salary columns found — defaulted Basic to Rs.15,000");
 
     rows.push({
       empCode,

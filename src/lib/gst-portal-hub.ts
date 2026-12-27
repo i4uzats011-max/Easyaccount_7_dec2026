@@ -205,6 +205,7 @@ export interface VoucherLikeForGstHub {
   is_eligible_for_itc?: boolean | null;
   gst_registration_type?: string | null;
   country_of_residence?: string | null;
+  note_direction?: "OUTWARD" | "INWARD" | "OTHER" | null;
 }
 
 export interface SixGstLedgersSummary {
@@ -301,7 +302,12 @@ export function computeBooksSixGstLedgers(
         if (v.is_eligible_for_itc !== false) rcmItc += t.igst + t.cgst + t.sgst;
       }
     } else if (v.voucher_type === "DEBIT_NOTE") {
-      if (v.is_eligible_for_itc !== false) {
+      if (v.note_direction === "OUTWARD") {
+        outI += t.igst;
+        outC += t.cgst;
+        outS += t.sgst;
+        outCess += t.cess;
+      } else if (v.note_direction !== "OTHER" && v.is_eligible_for_itc !== false) {
         crI -= t.igst;
         crC -= t.cgst;
         crS -= t.sgst;
@@ -329,27 +335,27 @@ export function computeBooksSixGstLedgers(
   let remCrC = Math.max(0, crC);
   let remCrS = Math.max(0, crS);
 
-  // Step 1: IGST ITC vs IGST output
+  // Step 1: Exhaust IGST ITC completely first (IGST -> IGST, then CGST, then SGST) per Rule 88A & Circular 98/17/2019-GST
   const igstOnIgst = Math.min(remCrI, remOutI);
   remCrI -= igstOnIgst;
   remOutI -= igstOnIgst;
-  // Step 2: Own-head CGST/SGST credits first to preserve flexibility, then excess IGST ITC against shortfalls
-  const cgstOnCgst = Math.min(remCrC, remOutC);
-  remCrC -= cgstOnCgst;
-  remOutC -= cgstOnCgst;
-  const sgstOnSgst = Math.min(remCrS, remOutS);
-  remCrS -= sgstOnSgst;
-  remOutS -= sgstOnSgst;
   const igstOnCgst = Math.min(remCrI, remOutC);
   remCrI -= igstOnCgst;
   remOutC -= igstOnCgst;
   const igstOnSgst = Math.min(remCrI, remOutS);
   remCrI -= igstOnSgst;
   remOutS -= igstOnSgst;
-  // Step 3: Remaining CGST/SGST credits offset any remaining IGST output (never cross-offset each other!)
+  // Step 2: CGST ITC -> remaining CGST output, then remaining IGST output (NEVER SGST!)
+  const cgstOnCgst = Math.min(remCrC, remOutC);
+  remCrC -= cgstOnCgst;
+  remOutC -= cgstOnCgst;
   const cgstOnIgst = Math.min(remCrC, remOutI);
   remCrC -= cgstOnIgst;
   remOutI -= cgstOnIgst;
+  // Step 3: SGST ITC -> remaining SGST output, then remaining IGST output (NEVER CGST!)
+  const sgstOnSgst = Math.min(remCrS, remOutS);
+  remCrS -= sgstOnSgst;
+  remOutS -= sgstOnSgst;
   const sgstOnIgst = Math.min(remCrS, remOutI);
   remCrS -= sgstOnIgst;
   remOutI -= sgstOnIgst;

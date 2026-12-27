@@ -143,6 +143,17 @@ export function GstJournalPaymentConfigModal({
   const [newPartyPhone, setNewPartyPhone] = useState("");
   const [newPartyEmail, setNewPartyEmail] = useState("");
 
+  useEffect(() => {
+    queueMicrotask(() => {
+      setCreatedParties([]);
+      setCreatedAccounts([]);
+      setGstVerifyMsg(null);
+      setNewPartyError(null);
+      setShowCreateParty(false);
+      setHsnHint("");
+    });
+  }, [entityId, tenantId]);
+
   const mergedAccounts = useMemo(() => {
     if (createdAccounts.length === 0) return accounts;
     const seen = new Set(accounts.map((a) => a.id));

@@ -1,6 +1,6 @@
 "use client";
 
-import { useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import {
   AlertTriangle,
   BookOpen,
@@ -44,6 +44,13 @@ interface TdsWorkingPanelProps {
   onError?: (msg: string | null) => void;
 }
 
+const STATIC_TDS_DEFAULTS = {
+  todayIso: "",
+  curFy: "2026-27",
+  fyOpts: ["2026-27", "2025-26", "2024-25"],
+  curQuarter: "Q3" as TdsQuarter,
+};
+
 function getIstDefaults() {
   const ist = new Date(Date.now() + 5.5 * 3600 * 1000);
   const m = ist.getUTCMonth();
@@ -58,15 +65,14 @@ function getIstDefaults() {
   };
 }
 
-const EMPTY_ROW = (idx: number, seed = "init"): TdsWorkingInputRow => {
-  const d = getIstDefaults().todayIso;
+const EMPTY_ROW = (idx: number, seed = "init", todayIso = ""): TdsWorkingInputRow => {
   return {
     id: `tds_row_${idx}_${seed}`,
     deducteeName: "",
     pan: "",
     sectionCode: "194C",
-    paymentDate: d,
-    deductionDate: d,
+    paymentDate: todayIso,
+    deductionDate: todayIso,
     grossAmount: 0,
     deductedTds: 0,
     bsrCode: "",
@@ -148,14 +154,14 @@ export function TdsWorkingPanel({
   const [localStatus, setLocalStatus] = useState<string | null>(null);
   const [localError, setLocalError] = useState<string | null>(null);
 
-  const [istDefaults] = useState(getIstDefaults);
+  const [istDefaults, setIstDefaults] = useState(STATIC_TDS_DEFAULTS);
   const [deductor, setDeductor] = useState<TdsEvaluationResult["deductor"]>(() => ({
     tan: defaultTan || "",
     pan: normalizePan(defaultPan) || extractPanFromGstin(defaultGstin) || "",
     name: defaultName || "",
     category: "COMPANY",
-    financialYear: istDefaults.curFy,
-    quarter: istDefaults.curQuarter,
+    financialYear: STATIC_TDS_DEFAULTS.curFy,
+    quarter: STATIC_TDS_DEFAULTS.curQuarter,
     formType: "26Q",
     address: "",
     stateName: "",
@@ -164,9 +170,29 @@ export function TdsWorkingPanel({
     responsibleDesignation: "",
     email: "",
   }));
-  const [rows, setRows] = useState<TdsWorkingInputRow[]>(() => [EMPTY_ROW(1)]);
+  const [rows, setRows] = useState<TdsWorkingInputRow[]>(() => [EMPTY_ROW(1, "init", "")]);
   const [csiSummary, setCsiSummary] = useState<ParsedCsiSummary | null>(null);
-  const [asOfDate, setAsOfDate] = useState(() => istDefaults.todayIso);
+  const [asOfDate, setAsOfDate] = useState("");
+
+  useEffect(() => {
+    const next = getIstDefaults();
+    queueMicrotask(() => {
+      setIstDefaults(next);
+      setDeductor((prev) => ({
+        ...prev,
+        financialYear: prev.financialYear === STATIC_TDS_DEFAULTS.curFy ? next.curFy : prev.financialYear,
+        quarter: prev.quarter === STATIC_TDS_DEFAULTS.curQuarter ? next.curQuarter : prev.quarter,
+      }));
+      setAsOfDate((prev) => prev || next.todayIso);
+      setRows((prev) =>
+        prev.map((r) =>
+          r.id === "tds_row_1_init" && !r.paymentDate && !r.deductionDate
+            ? { ...r, paymentDate: next.todayIso, deductionDate: next.todayIso }
+            : r
+        )
+      );
+    });
+  }, []);
 
   // Full Undo / Redo history stack
   const [undoStack, setUndoStack] = useState<TdsSnapshot[]>([]);
@@ -216,7 +242,7 @@ export function TdsWorkingPanel({
 
   function handleClearAll() {
     pushUndoSnapshot();
-    setRows([EMPTY_ROW(1, String(Date.now()))]);
+    setRows([EMPTY_ROW(1, String(Date.now()), istDefaults.todayIso || getIstDefaults().todayIso)]);
     setCsiSummary(null);
     setStepTab("working");
     notifyOk("Cleared all TDS rows & CSI data — ready to start fresh (zero server storage) ✓");
@@ -671,7 +697,7 @@ export function TdsWorkingPanel({
               type="button"
               onClick={() => {
                 pushUndoSnapshot();
-                setRows((prev) => [...prev, EMPTY_ROW(prev.length + 1, String(Date.now()))]);
+                setRows((prev) => [...prev, EMPTY_ROW(prev.length + 1, String(Date.now()), istDefaults.todayIso || getIstDefaults().todayIso)]);
               }}
               className="inline-flex items-center gap-1 rounded-lg bg-[#4c3cce] px-3 py-1.5 text-xs font-bold text-white hover:bg-[#3f31b8]"
             >
@@ -803,7 +829,7 @@ export function TdsWorkingPanel({
                           type="button"
                           onClick={() => {
                             pushUndoSnapshot();
-                            setRows((prev) => (prev.length > 1 ? prev.filter((_, i) => i !== idx) : [EMPTY_ROW(1, String(Date.now()))]));
+                            setRows((prev) => (prev.length > 1 ? prev.filter((_, i) => i !== idx) : [EMPTY_ROW(1, String(Date.now()), istDefaults.todayIso || getIstDefaults().todayIso)]));
                           }}
                           className="text-rose-600 hover:text-rose-800"
                           title="Delete row"

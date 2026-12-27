@@ -279,8 +279,10 @@ export function InvoiceDesignerPanel({
         const png = canvas.toDataURL("image/png");
         onReady(png.length <= 450_000 ? png : canvas.toDataURL("image/jpeg", 0.78));
       };
+      img.onerror = () => onError("Could not decode image file. Please try another PNG/JPEG/WebP.");
       img.src = String(reader.result || "");
     };
+    reader.onerror = () => onError("Failed to read uploaded image file.");
     reader.readAsDataURL(file);
   }
 
@@ -436,6 +438,11 @@ export function InvoiceDesignerPanel({
 
   async function handleSaveDesign() {
     if (!currentEntity) return;
+    const trimmedShareUrl = publicShareBaseUrl.trim();
+    if (trimmedShareUrl && !/^https?:\/\//i.test(trimmedShareUrl)) {
+      onError("Public Share Base URL must start with https:// or http:// (or leave blank).");
+      return;
+    }
     setBusy(true);
     onError(null);
     try {
