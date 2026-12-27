@@ -163,7 +163,7 @@ export function Schedule3NotesStudio({
   const openNewTabHref = `/finalization?tenantId=${encodeURIComponent(tenantId)}&entityId=${encodeURIComponent(entityId || "ALL")}&from=${encodeURIComponent(periodFrom)}&to=${encodeURIComponent(periodTo)}`;
 
   return (
-    <div className="bg-white border border-slate-200 rounded-xl shadow-sm p-4 space-y-4 text-xs">
+    <div className="bg-white border border-slate-200 rounded-xl shadow-sm p-4 space-y-4 text-xs text-slate-900">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
           <h3 className="text-sm font-bold text-slate-900 flex items-center gap-2">
@@ -243,22 +243,22 @@ export function Schedule3NotesStudio({
       {err && <div className="rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 text-rose-800">{err}</div>}
 
       {data && (
-        <div className="grid grid-cols-1 sm:grid-cols-4 gap-2.5">
-          <div className="rounded-lg border border-slate-200 bg-slate-50 p-2.5 min-w-0">
-            <div className="text-[10px] font-bold uppercase text-slate-500">Equity &amp; Liabilities</div>
-            <div className="font-mono font-extrabold text-sm break-all">₹{fmt(data.balanceSheetSummary.equityAndLiabilities)}</div>
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2.5">
+          <div className="rounded-lg border border-slate-200 bg-slate-50 p-3 min-w-0">
+            <div className="text-[10px] font-bold uppercase text-slate-600">Equity &amp; Liabilities</div>
+            <div className="font-mono font-extrabold text-sm text-slate-900 mt-0.5 tabular-nums">₹{fmt(data.balanceSheetSummary.equityAndLiabilities)}</div>
           </div>
-          <div className="rounded-lg border border-slate-200 bg-slate-50 p-2.5 min-w-0">
-            <div className="text-[10px] font-bold uppercase text-slate-500">Total Assets</div>
-            <div className="font-mono font-extrabold text-sm break-all">₹{fmt(data.balanceSheetSummary.assets)}</div>
+          <div className="rounded-lg border border-slate-200 bg-slate-50 p-3 min-w-0">
+            <div className="text-[10px] font-bold uppercase text-slate-600">Total Assets</div>
+            <div className="font-mono font-extrabold text-sm text-slate-900 mt-0.5 tabular-nums">₹{fmt(data.balanceSheetSummary.assets)}</div>
           </div>
-          <div className="rounded-lg border border-emerald-200 bg-emerald-50 p-2.5 min-w-0">
-            <div className="text-[10px] font-bold uppercase text-emerald-700">Net Profit / (Loss)</div>
-            <div className="font-mono font-extrabold text-sm text-emerald-800 break-all">{data.balanceSheetSummary.netProfit < 0 ? "-" : ""}₹{fmt(data.balanceSheetSummary.netProfit)}</div>
+          <div className="rounded-lg border border-emerald-200 bg-emerald-50 p-3 min-w-0">
+            <div className="text-[10px] font-bold uppercase text-emerald-800">Net Profit / (Loss)</div>
+            <div className="font-mono font-extrabold text-sm text-emerald-900 mt-0.5 tabular-nums">{data.balanceSheetSummary.netProfit < 0 ? "-" : ""}₹{fmt(data.balanceSheetSummary.netProfit)}</div>
           </div>
-          <div className={`rounded-lg border p-2.5 min-w-0 ${data.balanceSheetSummary.isMatched ? "border-emerald-300 bg-emerald-50" : "border-amber-300 bg-amber-50"}`}>
-            <div className="text-[10px] font-bold uppercase text-slate-600">Opening Balance Diff</div>
-            <div className="font-mono font-extrabold text-sm break-all">
+          <div className={`rounded-lg border p-3 min-w-0 ${data.balanceSheetSummary.isMatched ? "border-emerald-300 bg-emerald-50" : "border-amber-300 bg-amber-50"}`}>
+            <div className="text-[10px] font-bold uppercase text-slate-700">Opening Balance Diff</div>
+            <div className={`font-mono font-extrabold text-sm mt-0.5 tabular-nums ${data.balanceSheetSummary.isMatched ? "text-emerald-900" : "text-amber-950"}`}>
               {data.balanceSheetSummary.isMatched ? "Matched ✓" : `Dr Short ₹${fmt(data.balanceSheetSummary.openingBalanceDiffDrShortfall)}`}
             </div>
           </div>
