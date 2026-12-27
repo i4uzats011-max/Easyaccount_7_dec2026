@@ -78,7 +78,12 @@ export async function POST(request: Request) {
   const contentType = request.headers.get("content-type") ?? "";
 
   if (contentType.includes("multipart/form-data")) {
-    const form = await request.formData();
+    let form: FormData;
+    try {
+      form = await request.formData();
+    } catch {
+      return NextResponse.json({ error: "Invalid multipart form-data upload." }, { status: 400 });
+    }
     const tenantId = String(form.get("tenantId") ?? "");
     const entityId = String(form.get("entityId") ?? "");
     const voucherId = String(form.get("voucherId") ?? "");
@@ -191,14 +196,22 @@ export async function POST(request: Request) {
     const saved = [];
     for (const file of files) {
       const bytes = new Uint8Array(await file.arrayBuffer());
-      const uploaded = await uploadFileToCustomerCloud({
-        provider: cloudProvider,
-        accessToken: cloudAccessToken,
-        folderPath: branchFolder,
-        fileName: file.name,
-        mimeType: file.type || "application/octet-stream",
-        bytes,
-      });
+      let uploaded: Awaited<ReturnType<typeof uploadFileToCustomerCloud>>;
+      try {
+        uploaded = await uploadFileToCustomerCloud({
+          provider: cloudProvider,
+          accessToken: cloudAccessToken,
+          folderPath: branchFolder,
+          fileName: file.name,
+          mimeType: file.type || "application/octet-stream",
+          bytes,
+        });
+      } catch (err) {
+        return NextResponse.json(
+          { error: err instanceof Error ? `Cloud upload failed for "${file.name}": ${err.message}` : `Cloud upload failed for "${file.name}".` },
+          { status: 502 }
+        );
+      }
 
       const [row] = await db
         .insert(voucherAttachments)

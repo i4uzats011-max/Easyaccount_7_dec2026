@@ -644,7 +644,7 @@ export function GstPortalApiHub({
               </div>
               <div className="text-lg font-extrabold font-mono text-sky-950">₹{fmt(sixLedgers.cashLedgerEstimate.totalCashRequired)}</div>
               <div className="text-[10px] text-slate-600 space-y-0.5 font-mono">
-                <div>Net Output Cash: ₹{fmt(sixLedgers.cashLedgerEstimate.netCashPayable)}</div>
+                <div>Net Output Cash (Rule 88A / Sec 49(5)): ₹{fmt(sixLedgers.cashLedgerEstimate.netCashPayable)}</div>
                 <div>RCM Cash Req: ₹{fmt(sixLedgers.cashLedgerEstimate.rcmCashLiability)}</div>
               </div>
               <button

@@ -39,22 +39,29 @@ export function InventoryAndAuditReportsRenderer({
   const STOCK_PAGE_SIZE = 50;
 
   async function mutateAudit(voucherIds: string[], auditStatus?: string, isManuallySampled?: boolean) {
-    const res = await fetch("/api/accounting/display-reports", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        action: "update_voucher_audit",
-        tenantId,
-        voucherIds,
-        auditStatus,
-        auditNote: auditNoteInput || undefined,
-        isManuallySampled,
-      }),
-    });
-    if (res.ok) {
-      onStatus("Audit verification updated.");
-      setAuditNoteInput("");
-      onRefresh();
+    try {
+      const res = await fetch("/api/accounting/display-reports", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          action: "update_voucher_audit",
+          tenantId,
+          voucherIds,
+          auditStatus,
+          auditNote: auditNoteInput || undefined,
+          isManuallySampled,
+        }),
+      });
+      if (res.ok) {
+        onStatus("Audit verification updated.");
+        setAuditNoteInput("");
+        onRefresh();
+      } else {
+        const j = await res.json().catch(() => ({}));
+        onStatus(`Audit update failed (${res.status}): ${String(j.error || "Permission denied or error")}`);
+      }
+    } catch (err) {
+      onStatus(`Audit update error: ${err instanceof Error ? err.message : "Network error"}`);
     }
   }
 
