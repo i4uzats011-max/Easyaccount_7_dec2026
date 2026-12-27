@@ -147,11 +147,17 @@ export async function GET(
         const taxable = Number(il.taxable_amount || 0);
         const gstPct = Number(il.gst_rate || 0);
         const taxAmt = Number(((taxable * gstPct) / 100).toFixed(2));
+        const cleanName = String(il.item_name || "").replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F]+/g, "").trim();
+        const cleanUnit =
+          String(il.unit_code || "")
+            .replace(/[\u0000-\u001F\u007F]+/g, "")
+            .replace(/\bnot applicable\b/gi, "")
+            .trim() || "NOS";
         return {
-          name: il.item_name,
+          name: cleanName,
           hsnCode: il.hsn_code || "",
           qty: Number(il.qty || 0),
-          unit: il.unit_code || "NOS",
+          unit: cleanUnit,
           rate: Number(il.rate || 0),
           gstPct,
           taxable,

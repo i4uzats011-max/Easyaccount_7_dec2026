@@ -11,7 +11,9 @@ export async function GET(request: Request) {
 
   const url = new URL(request.url);
   const tenantId = url.searchParams.get("tenantId");
-  if (!tenantId) return NextResponse.json({ error: "tenantId required" }, { status: 400 });
+  if (!tenantId || !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(tenantId)) {
+    return NextResponse.json({ error: "Valid UUID tenantId required" }, { status: 400 });
+  }
 
   const access = await ensureTenantAccess(tenantId, user.id, user.email);
   if (!access) return NextResponse.json({ error: "Forbidden" }, { status: 403 });
@@ -31,9 +33,10 @@ export async function GET(request: Request) {
   }
 
   const ledgerFnUrl = functionBaseUrl("ledger");
-  const res = await fetch(`${ledgerFnUrl}/consolidated/${tenantId}`, {
+  const res = await fetch(`${ledgerFnUrl}/consolidated/${encodeURIComponent(tenantId)}`, {
     headers: { Authorization: `Bearer ${tokenData.token}` },
     cache: "no-store",
+    signal: AbortSignal.timeout(10000),
   });
   const data = await res.json().catch(() => ({}));
   return NextResponse.json(

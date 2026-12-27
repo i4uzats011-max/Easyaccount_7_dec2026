@@ -71,7 +71,7 @@ export function FinalizationWorkspaceClient({
         {statusMsg && (
           <div className="rounded-lg border border-emerald-200 bg-emerald-50 px-3 py-2 text-xs text-emerald-900 flex items-center justify-between print:hidden">
             <span>{statusMsg}</span>
-            <button type="button" onClick={() => setStatusMsg(null)} className="font-bold">×</button>
+            <button type="button" onClick={() => setStatusMsg(null)} aria-label="Dismiss status message" className="font-bold">×</button>
           </div>
         )}
         <Schedule3NotesStudio

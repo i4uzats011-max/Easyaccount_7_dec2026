@@ -36,6 +36,7 @@ import { computePackingSummary, type PackingListData } from "@/lib/packing-list"
 import { saveUnstructuredArchive } from "@/lib/unstructured-store";
 import { parseEntityFeatures } from "@/lib/features";
 import { appendTamperEvidentAuditLog } from "@/lib/audit-edit-log";
+import { predictNextInvoiceSeriesNumber } from "@/lib/invoice-series-agent";
 
 const journalLineSchema = z.object({
   accountId: z.string().uuid(),
@@ -266,6 +267,43 @@ export async function GET(request: Request) {
   if (!access) return NextResponse.json({ error: "Forbidden" }, { status: 403 });
 
   await ensureErpSchemaReady();
+
+  // Fast live per-entity invoice series predictor (works across all 57k+ vouchers even outside bootstrap's top-250 slice)
+  if (url.searchParams.get("nextSeries") === "true" && entityId) {
+    const vTypeParam = (url.searchParams.get("voucherType") || "SALES").toUpperCase();
+    const prefixParam = url.searchParams.get("prefix") || (vTypeParam === "SALES" ? "INV" : "PUR");
+    const sepRaw = url.searchParams.get("separator");
+    const sepParam: "/" | "-" | "" = sepRaw === "/" ? "/" : sepRaw === "" ? "" : "-";
+    const startNoParam = Math.max(1, Number(url.searchParams.get("startNumber") || 1) || 1);
+    if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(entityId)) {
+      return NextResponse.json({ error: "Invalid entityId" }, { status: 400 });
+    }
+    const recentRows = await db
+      .select({
+        voucher_number: vouchers.voucher_number,
+        voucher_type: vouchers.voucher_type,
+        posting_date: vouchers.posting_date,
+      })
+      .from(vouchers)
+      .where(
+        and(
+          eq(vouchers.tenant_id, tenantId),
+          eq(vouchers.entity_id, entityId),
+          eq(vouchers.voucher_type, vTypeParam),
+          ne(vouchers.status, "CANCELLED")
+        )
+      )
+      .orderBy(desc(vouchers.posting_date), desc(vouchers.created_at))
+      .limit(80);
+    const pred = predictNextInvoiceSeriesNumber({
+      vouchers: recentRows,
+      voucherType: vTypeParam,
+      preferredPrefix: prefixParam,
+      separator: sepParam,
+      startNumber: startNoParam,
+    });
+    return NextResponse.json({ ok: true, entityId, voucherType: vTypeParam, ...pred });
+  }
 
   // Single-voucher full inspection (drilldown)
   if (voucherId) {

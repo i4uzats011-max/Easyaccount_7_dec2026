@@ -2247,8 +2247,38 @@ export function SalesInvoiceStudio({
         setSupplierInvoiceNo((cur) => (cur === nextNo ? cur : nextNo));
       }
     });
+
+    const targetEntityId = currentEntity?.id || selectedEntityId;
+    if (!tenantId || !targetEntityId) return;
+    const ctrl = new AbortController();
+    const qs = new URLSearchParams({
+      tenantId,
+      entityId: targetEntityId,
+      nextSeries: "true",
+      voucherType,
+      prefix,
+      separator: sep,
+      startNumber: String(startNo),
+    });
+    fetch(`/api/accounting/vouchers?${qs.toString()}`, { signal: ctrl.signal, cache: "no-store" })
+      .then((r) => (r.ok ? r.json() : null))
+      .then((json: { ok?: boolean; nextNumber?: string } | null) => {
+        if (!ctrl.signal.aborted && json?.ok && json.nextNumber) {
+          const liveNext = json.nextNumber;
+          setCustomVoucherNo((cur) => (cur === liveNext ? cur : liveNext));
+          if (!isSales && !supplierBillNoCustomized) {
+            setSupplierInvoiceNo((cur) => (cur === liveNext ? cur : liveNext));
+          }
+        }
+      })
+      .catch(() => {
+        // fallback already set from local allVouchers slice
+      });
+    return () => ctrl.abort();
   }, [
     allVouchers,
+    tenantId,
+    selectedEntityId,
     currentEntity?.id,
     activeSeries?.prefix,
     activeSeries?.separator,
@@ -10489,19 +10519,19 @@ export function SalesInvoiceStudio({
                 <thead>
                   <tr className="bg-slate-50 border-b border-slate-200 text-[10px] font-semibold text-slate-600">
                     <th className="py-2 px-1 text-center w-6">#</th>
-                    <th className="py-2 px-1 text-left min-w-[125px]">ITEMS / SERVICES</th>
-                    {isGstActive && <th className="py-2 px-1 text-center w-14">HSN</th>}
-                    {isGstActive && <th className="py-2 px-1 text-center w-11">GST%</th>}
-                    <th className="py-2 px-1 text-right text-rose-700 w-11" title={isSales ? "Last Selling Price" : "Last Purchase Cost"}>
+                    <th className="py-2 px-1 text-left min-w-[160px]">ITEMS / SERVICES</th>
+                    {isGstActive && <th className="py-2 px-1 text-center w-12">HSN</th>}
+                    {isGstActive && <th className="py-2 px-1 text-center w-10">GST%</th>}
+                    <th className="py-2 px-1 text-right text-rose-700 w-10" title={isSales ? "Last Selling Price" : "Last Purchase Cost"}>
                       {isSales ? "LSP" : "LPC"}
                     </th>
-                    <th className="py-2 px-1 text-right text-rose-700 w-12" title="Current Landed Rate in Primary Currency">
+                    <th className="py-2 px-1 text-right text-rose-700 w-11" title="Current Landed Rate in Primary Currency">
                       CR ({primaryCurrency.symbol})
                     </th>
-                    <th className="py-2 px-1 text-right w-20">QTY &amp; UNIT</th>
-                    <th className="py-2 px-1 text-right w-18">RATE ({activeCurrency.symbol})</th>
-                    <th className="py-2 px-1 text-right w-20">AMT ({activeCurrency.symbol})</th>
-                    <th className="py-2 px-0.5 w-8"></th>
+                    <th className="py-2 px-1 text-right w-18">QTY &amp; UNIT</th>
+                    <th className="py-2 px-1 text-right w-16">RATE ({activeCurrency.symbol})</th>
+                    <th className="py-2 px-1 text-right w-18">AMT ({activeCurrency.symbol})</th>
+                    <th className="py-2 px-0.5 w-7"></th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-100">
@@ -10518,9 +10548,9 @@ export function SalesInvoiceStudio({
                       <td className="py-2.5 px-1 text-center text-[11px] font-semibold text-slate-400">
                         {index + 1}
                       </td>
-                      <td className="py-2 px-1 relative min-w-[125px]">
+                      <td className="py-2 px-1 relative min-w-[160px]">
                         <div className="flex items-start gap-1 relative">
-                          <div className="relative flex-1 min-w-[105px]">
+                          <div className="relative flex-1 min-w-[130px]">
                             <textarea
                               rows={2}
                               value={r.description}
