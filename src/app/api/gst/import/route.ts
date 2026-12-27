@@ -77,6 +77,12 @@ export async function POST(request: Request) {
     .from(chartOfAccounts)
     .where(and(eq(chartOfAccounts.tenant_id, body.tenantId), eq(chartOfAccounts.entity_id, body.entityId)));
 
+  if (accRows.length === 0) {
+    return NextResponse.json(
+      { error: "Chart of Accounts is empty for this company/entity. Seed or import ledgers first." },
+      { status: 400 }
+    );
+  }
   const accByCode = new Map(accRows.map((a) => [a.gl_code, a]));
   const salesAcc = accRows.find((a) => a.account_group === "REVENUE") ?? accRows[0];
   const purchAcc = accRows.find((a) => a.gl_code.startsWith("5001") || a.account_group === "EXPENSE") ?? accRows[0];
@@ -100,6 +106,9 @@ export async function POST(request: Request) {
       ? entFlags.booksLockedUntil
       : "";
   let data: Record<string, unknown>;
+  if (typeof body.payload === "string" && body.payload.length > 10 * 1024 * 1024) {
+    return NextResponse.json({ error: "GST JSON payload exceeds 10 MB limit." }, { status: 413 });
+  }
   try {
     data = (typeof body.payload === "string"
       ? JSON.parse(body.payload)
@@ -138,16 +147,18 @@ export async function POST(request: Request) {
     }> = [];
 
     for (const grp of b2bList) {
+      if (flatInvoices.length >= 5000) break;
       const ctin = String(grp.ctin ?? "").toUpperCase();
       const invs = (grp.inv as Array<Record<string, unknown>> | undefined) ?? [];
       for (const inv of invs) {
+        if (flatInvoices.length >= 5000) break;
         const itms = (inv.itms as Array<Record<string, unknown>> | undefined) ?? [];
         let tx = 0;
         let gst = 0;
         for (const it of itms) {
           const det = (it.itm_det as Record<string, unknown> | undefined) ?? it;
-          tx += num(det.txval);
-          gst += num(det.iamt) + num(det.camt) + num(det.samt) + num(det.csamt);
+          tx += Math.max(0, num(det.txval));
+          gst += Math.max(0, num(det.iamt) + num(det.camt) + num(det.samt) + num(det.csamt));
         }
         const total = num(inv.val) || Number((tx + gst).toFixed(2));
         if (tx === 0 && gst === 0 && total > 0) tx = total;
@@ -237,6 +248,7 @@ export async function POST(request: Request) {
                     entity_id: body.entityId!,
                     voucher_id: vch.id,
                     account_id: partyAcc.id,
+                    line_no: 1,
                     debit: isSalesImport ? item.val.toFixed(2) : "0",
                     credit: isSalesImport ? "0" : item.val.toFixed(2),
                     description: `${body.importType} Party ${item.ctin}`,
@@ -246,6 +258,7 @@ export async function POST(request: Request) {
                     entity_id: body.entityId!,
                     voucher_id: vch.id,
                     account_id: headAcc.id,
+                    line_no: 2,
                     debit: isSalesImport ? "0" : balancedTxval.toFixed(2),
                     credit: isSalesImport ? balancedTxval.toFixed(2) : "0",
                     description: `${body.importType} Taxable`,
@@ -257,6 +270,7 @@ export async function POST(request: Request) {
                           entity_id: body.entityId!,
                           voucher_id: vch.id,
                           account_id: taxAcc.id,
+                          line_no: 3,
                           debit: isSalesImport ? "0" : item.gst.toFixed(2),
                           credit: isSalesImport ? item.gst.toFixed(2) : "0",
                           gst_rate: balancedTxval > 0 ? ((item.gst / balancedTxval) * 100).toFixed(2) : "18",
@@ -270,6 +284,7 @@ export async function POST(request: Request) {
 
               if (created) {
                 report.importedVouchersCount += 1;
+                report.importedJournalAmount = num(report.importedJournalAmount + item.val);
                 importedVoucherNo = created.voucher_number;
                 rowStatus = "IMPORTED_TO_BOOKS";
               }
@@ -361,6 +376,7 @@ export async function POST(request: Request) {
           entity_id: body.entityId!,
           voucher_id: vch.id,
           account_id: debitAcc.id,
+          line_no: 1,
           debit: portalAmount.toFixed(2),
           credit: "0",
           description: `${body.importType} Portal Sync (${refNo})`,
@@ -370,6 +386,7 @@ export async function POST(request: Request) {
           entity_id: body.entityId!,
           voucher_id: vch.id,
           account_id: creditAcc.id,
+          line_no: 2,
           debit: "0",
           credit: portalAmount.toFixed(2),
           description: `${body.importType} Contra Offset (${refNo})`,

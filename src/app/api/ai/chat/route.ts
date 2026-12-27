@@ -76,7 +76,7 @@ export async function POST(request: Request) {
   if (branchEntityId && parsed.data.entityId && parsed.data.entityId !== "ALL" && parsed.data.entityId !== branchEntityId) {
     return NextResponse.json({ ok: false, error: "Forbidden for this branch/entity." }, { status: 403 });
   }
-  const effectiveEntityId = branchEntityId || parsed.data.entityId || null;
+  const effectiveEntityId = branchEntityId || (parsed.data.entityId && parsed.data.entityId !== "ALL" ? parsed.data.entityId : null);
 
   try {
     const reply = await runSmartErpChatbotQuery({

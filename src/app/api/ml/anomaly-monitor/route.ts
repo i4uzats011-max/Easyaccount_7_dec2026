@@ -43,7 +43,12 @@ export async function GET(request: Request) {
   const userIdent = (user.email || user.id || "").toLowerCase();
   const userIdStr = (user.id || "").toLowerCase();
 
-  let records = queue.records;
+  const branchEntityId = access.permissions.entityId;
+  const scopedRecords = branchEntityId
+    ? queue.records.filter((r) => r.entityId === branchEntityId)
+    : queue.records;
+
+  let records = scopedRecords;
   if (scope === "user") {
     // Creator's entries (or all entries if creator field is blank/legacy import so user can still verify)
     const own = records.filter((r) => {
@@ -54,10 +59,10 @@ export async function GET(request: Request) {
   }
 
   const activeRecords = includeVerified ? records : records.filter((r) => !r.fullyVerified);
-  const pendingBoth = queue.records.filter((r) => !r.userVerifiedAt && !r.auditVerifiedAt).length;
-  const awaitingAudit = queue.records.filter((r) => Boolean(r.userVerifiedAt) && !r.auditVerifiedAt).length;
-  const awaitingUser = queue.records.filter((r) => !r.userVerifiedAt && Boolean(r.auditVerifiedAt)).length;
-  const fullyVerified = queue.records.filter((r) => r.fullyVerified).length;
+  const pendingBoth = scopedRecords.filter((r) => !r.userVerifiedAt && !r.auditVerifiedAt).length;
+  const awaitingAudit = scopedRecords.filter((r) => Boolean(r.userVerifiedAt) && !r.auditVerifiedAt).length;
+  const awaitingUser = scopedRecords.filter((r) => !r.userVerifiedAt && Boolean(r.auditVerifiedAt)).length;
+  const fullyVerified = scopedRecords.filter((r) => r.fullyVerified).length;
 
   return NextResponse.json({
     ok: true,
@@ -66,7 +71,7 @@ export async function GET(request: Request) {
       modelKey: "pdf_entry_anomaly_ml",
       lastScanAt: queue.lastScanAt,
       counts: {
-        totalActive: queue.records.filter((r) => !r.fullyVerified).length,
+        totalActive: scopedRecords.filter((r) => !r.fullyVerified).length,
         pendingBoth,
         awaitingAudit,
         awaitingUser,
@@ -201,6 +206,12 @@ export async function POST(request: Request) {
   if (!access) return NextResponse.json({ error: "Forbidden" }, { status: 403 });
 
   if (d.action === "run_full_scan") {
+    if (!access.permissions.canCreate && access.role !== "MASTER_ADMIN" && access.role !== "AUDITOR") {
+      return NextResponse.json({ error: "Write or Auditor permission required to run full anomaly scan." }, { status: 403 });
+    }
+    if (access.permissions.entityId) {
+      return NextResponse.json({ error: "Workspace-wide access required to run tenant-wide anomaly scan." }, { status: 403 });
+    }
     const [drCrModel, queue] = await Promise.all([
       runDrCrBalanceMlCheck(d.tenantId, true),
       runTenantAnomalyScan(d.tenantId),
@@ -211,6 +222,15 @@ export async function POST(request: Request) {
       totalActive: queue.records.filter((r) => !r.fullyVerified).length,
       lastScanAt: queue.lastScanAt,
     });
+  }
+
+  if (access.permissions.entityId) {
+    const queue = await loadVoucherAnomalyQueue(d.tenantId);
+    const targetRec = queue.records.find((r) => r.id === d.anomalyId);
+    if (!targetRec) return NextResponse.json({ error: "Anomaly record not found" }, { status: 404 });
+    if (targetRec.entityId !== access.permissions.entityId) {
+      return NextResponse.json({ error: "Forbidden for this branch/entity." }, { status: 403 });
+    }
   }
 
   if (d.role === "AUDIT" && access.role !== "MASTER_ADMIN" && access.role !== "AUDITOR") {
