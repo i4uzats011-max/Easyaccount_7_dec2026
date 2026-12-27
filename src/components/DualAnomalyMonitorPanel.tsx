@@ -141,11 +141,15 @@ export function DualAnomalyMonitorPanel({
         includeVerified: includeVerified ? "1" : "0",
       });
       const res = await fetch(`/api/ml/anomaly-monitor?${qs.toString()}`, { cache: "no-store" });
-      if (!res.ok) return;
+      if (!res.ok) {
+        const errJson = (await res.json().catch(() => ({}))) as { error?: string };
+        setStatusMsg(errJson.error || `Failed to load anomaly monitor (HTTP ${res.status})`);
+        return;
+      }
       const json = (await res.json().catch(() => ({}))) as AnomalyApiResponse;
       if (json.ok) setData(json);
-    } catch {
-      // Transient fetch failure; next manual scan surfaces error
+    } catch (err) {
+      setStatusMsg(err instanceof Error ? err.message : "Failed to load anomaly monitor");
     } finally {
       setLoading(false);
     }

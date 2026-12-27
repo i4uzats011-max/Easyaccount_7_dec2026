@@ -469,7 +469,10 @@ export function PackingListModal({
                               min={0}
                               step="any"
                               value={lvl.count}
-                              onChange={(e) => updateLevel(entry, li, { count: Number(e.target.value) })}
+                              onChange={(e) => {
+                                const n = Number(e.target.value);
+                                updateLevel(entry, li, { count: Number.isFinite(n) ? Math.max(0, n) : 0 });
+                              }}
                               aria-label={`Level ${li + 1} count`}
                               className="w-20 rounded border border-slate-200 px-1.5 py-1 text-right font-mono text-xs font-bold text-slate-900 focus:border-[#4c3cce] focus:outline-none"
                             />

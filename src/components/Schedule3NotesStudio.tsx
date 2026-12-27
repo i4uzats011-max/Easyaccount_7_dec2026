@@ -145,17 +145,21 @@ export function Schedule3NotesStudio({
   }, [load]);
 
   async function mutate(payload: Record<string, unknown>, okMsg: string) {
-    const res = await fetch("/api/accounting/schedule3-notes", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ tenantId, entityId: entityId && entityId !== "ALL" ? entityId : null, fyLabel, ...payload }),
-    });
-    if (res.ok) {
-      onStatus?.(okMsg);
-      await load();
-    } else {
-      const j = await res.json().catch(() => ({}));
-      setErr(typeof j.error === "string" ? j.error : "Save failed");
+    try {
+      const res = await fetch("/api/accounting/schedule3-notes", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ tenantId, entityId: entityId && entityId !== "ALL" ? entityId : null, fyLabel, ...payload }),
+      });
+      if (res.ok) {
+        onStatus?.(okMsg);
+        await load();
+      } else {
+        const j = await res.json().catch(() => ({}));
+        setErr(typeof j.error === "string" ? j.error : "Save failed");
+      }
+    } catch (e) {
+      setErr(e instanceof Error ? e.message : "Network error while saving");
     }
   }
 

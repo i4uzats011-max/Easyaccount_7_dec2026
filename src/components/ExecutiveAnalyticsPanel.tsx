@@ -295,19 +295,29 @@ export function ExecutiveAnalyticsPanel({
     [vouchers, usdSpot, eurSpot]
   );
 
+  const itemById = useMemo(() => new Map(items.map((it) => [it.id, it])), [items]);
+  const voucherById = useMemo(() => new Map(vouchers.map((v) => [v.id, v])), [vouchers]);
+  const movementsByItem = useMemo(() => {
+    const map = new Map<string, typeof movements>();
+    for (const m of movements) {
+      const arr = map.get(m.item_id);
+      if (arr) arr.push(m);
+      else map.set(m.item_id, [m]);
+    }
+    return map;
+  }, [movements]);
+
   const itemValComparisons = useMemo(() => {
     return items.slice(0, 30).map((it) => {
-      const mvs = movements
-        .filter((m) => m.item_id === it.id)
-        .map((m) => ({
-          date: String(m.movement_date || ""),
-          direction: m.movement_type === "INWARD" ? ("IN" as const) : ("OUT" as const),
-          qty: Number(m.qty || 0),
-          unitCost: Number(m.unit_cost || it.avg_cost || 0),
-        }));
+      const mvs = (movementsByItem.get(it.id) || []).map((m) => ({
+        date: String(m.movement_date || ""),
+        direction: m.movement_type === "INWARD" ? ("IN" as const) : ("OUT" as const),
+        qty: Number(m.qty || 0),
+        unitCost: Number(m.unit_cost || it.avg_cost || 0),
+      }));
       return { item: it, cmp: compareInventoryValuationMethods(mvs) };
     });
-  }, [items, movements]);
+  }, [items, movementsByItem]);
 
   const gstMonitor = useMemo(() => runGstComplianceMonitor({ vouchers }), [vouchers]);
   const unifiedAlerts = useMemo(
@@ -320,8 +330,8 @@ export function ExecutiveAnalyticsPanel({
   );
   const stockPartyCross = useMemo(() => {
     const moveRows = movements.map((m) => {
-      const it = items.find((x) => x.id === m.item_id);
-      const vch = m.voucher_id ? vouchers.find((v) => v.id === m.voucher_id) : undefined;
+      const it = itemById.get(m.item_id);
+      const vch = m.voucher_id ? voucherById.get(m.voucher_id) : undefined;
       return {
         itemId: m.item_id,
         itemName: it?.name || m.item_id,
@@ -335,22 +345,29 @@ export function ExecutiveAnalyticsPanel({
       };
     });
     return buildPartyAndStockCrossAnalysis(moveRows);
-  }, [movements, items, vouchers]);
+  }, [movements, itemById, voucherById]);
   const stockVelocity = useMemo(() => {
     return classifyStockMovementVelocity({
       items: items.map((it) => {
-        const outs = movements.filter((m) => m.item_id === it.id && m.movement_type === "OUTWARD");
-        const lastSaleDate = outs.map((m) => String(m.movement_date || "")).sort().pop() || null;
+        const itemMoves = movementsByItem.get(it.id) || [];
+        let outwardQtyPeriod = 0;
+        let lastSaleDate: string | null = null;
+        for (const m of itemMoves) {
+          if (m.movement_type !== "OUTWARD") continue;
+          outwardQtyPeriod += Number(m.qty || 0);
+          const d = String(m.movement_date || "");
+          if (d && (!lastSaleDate || d > lastSaleDate)) lastSaleDate = d;
+        }
         return {
           id: it.id, sku: it.sku, name: it.name,
           qtyOnHand: Number(it.qty_on_hand || 0),
           avgCost: Number(it.avg_cost || 0),
-          outwardQtyPeriod: outs.reduce((s, m) => s + Number(m.qty || 0), 0),
+          outwardQtyPeriod,
           lastSaleDate,
         };
       }),
     });
-  }, [items, movements]);
+  }, [items, movementsByItem]);
   const gstRefundEst = useMemo(() => {
     const posted = vouchers.filter((v) => !v.status || v.status === "POSTED");
     const totSales = Math.max(

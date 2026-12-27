@@ -421,7 +421,12 @@ export function GstPortalApiHub({
 
   const refundEligibility = useMemo(() => {
     const expAuto = entityVouchers
-      .filter((v) => v.status === "POSTED" && v.voucher_type === "SALES" && (v.country_of_residence || "India").toLowerCase() !== "india")
+      .filter((v) => {
+        if (v.status !== "POSTED" || v.voucher_type !== "SALES") return false;
+        const nonIndia = Boolean(v.country_of_residence && v.country_of_residence.toLowerCase() !== "india");
+        const taggedExport = /export|sez/i.test(`${v.gst_return_section || ""} ${v.voucher_sub_type || ""}`);
+        return nonIndia || taggedExport;
+      })
       .reduce((s, v) => s + Number(v.taxable_amount || v.total_amount || 0), 0);
     const totalSalesAuto = entityVouchers
       .filter((v) => v.status === "POSTED" && v.voucher_type === "SALES")
@@ -650,8 +655,11 @@ export function GstPortalApiHub({
               <button
                 type="button"
                 onClick={() => {
-                  const net = sixLedgers.cashLedgerEstimate.totalCashRequired;
-                  setChIgst({ ...zeroMinor(), tax: net });
+                  const est = sixLedgers.cashLedgerEstimate;
+                  setChIgst({ ...zeroMinor(), tax: est.igst });
+                  setChCgst({ ...zeroMinor(), tax: est.cgst });
+                  setChSgst({ ...zeroMinor(), tax: est.sgst });
+                  setChCess({ ...zeroMinor(), tax: est.cess });
                   setHubTab("challans");
                 }}
                 className="w-full rounded-lg bg-sky-700 hover:bg-sky-800 py-1.5 font-semibold text-white"
@@ -1309,9 +1317,21 @@ export function GstPortalApiHub({
                 </button>
                 <button
                   type="button"
-                  disabled={busy}
-                  onClick={() => void runGspProbe("gst_drc03_submit", "Submit DRC-03 (GSP)", { payload: { cause: d3Cause, linkedNoticeRef: d3NoticeRef, payMode: d3Mode } })}
-                  className="rounded-lg border border-amber-300 bg-amber-50 px-3 py-1.5 font-semibold text-amber-900"
+                  disabled={busy || (Math.max(0, Number(d3Igst || 0)) + Math.max(0, Number(d3Cgst || 0)) + Math.max(0, Number(d3Sgst || 0)) + Math.max(0, Number(d3Int || 0)) + Math.max(0, Number(d3Pen || 0)) <= 0)}
+                  onClick={() =>
+                    void runGspProbe("gst_drc03_submit", "Submit DRC-03 (GSP)", {
+                      payload: {
+                        cause: d3Cause,
+                        linkedNoticeRef: d3NoticeRef,
+                        payMode: d3Mode,
+                        taxAmount: { igst: Math.max(0, Number(d3Igst || 0)), cgst: Math.max(0, Number(d3Cgst || 0)), sgst: Math.max(0, Number(d3Sgst || 0)), cess: 0 },
+                        interestAmount: { igst: Math.max(0, Number(d3Int || 0)), cgst: 0, sgst: 0, cess: 0 },
+                        penaltyAmount: { igst: Math.max(0, Number(d3Pen || 0)), cgst: 0, sgst: 0, cess: 0 },
+                        remarks: d3Remarks,
+                      },
+                    })
+                  }
+                  className="rounded-lg border border-amber-300 bg-amber-50 px-3 py-1.5 font-semibold text-amber-900 disabled:opacity-50"
                 >
                   Push GSP API
                 </button>
@@ -1413,10 +1433,25 @@ export function GstPortalApiHub({
               </button>
               <button
                 type="button"
-                disabled={busy || !rfUndertaking}
+                disabled={
+                  busy ||
+                  !rfUndertaking ||
+                  Math.max(0, Number(rfIgst || 0)) + Math.max(0, Number(rfCgst || 0)) + Math.max(0, Number(rfSgst || 0)) + Math.max(0, Number(rfCess || 0)) <= 0
+                }
                 onClick={() =>
                   void runGspProbe("gst_refund_apply", "Submit RFD-01 Refund Application (GSP)", {
-                    payload: { category: rfCat, periodFrom: rfFrom, periodTo: rfTo, igst: Number(rfIgst || 0), cgst: Number(rfCgst || 0), sgst: Number(rfSgst || 0), cess: Number(rfCess || 0), bankAccountNo: rfBank, bankIfsc: rfIfsc },
+                    payload: {
+                      category: rfCat,
+                      periodFrom: rfFrom,
+                      periodTo: rfTo,
+                      igst: Math.max(0, Number(rfIgst || 0)),
+                      cgst: Math.max(0, Number(rfCgst || 0)),
+                      sgst: Math.max(0, Number(rfSgst || 0)),
+                      cess: Math.max(0, Number(rfCess || 0)),
+                      bankAccountNo: rfBank,
+                      bankIfsc: rfIfsc,
+                      undertakingAccepted: rfUndertaking,
+                    },
                   })
                 }
                 className="rounded-lg border border-indigo-300 bg-indigo-50 px-3 py-1.5 font-semibold text-[#4c3cce] disabled:opacity-50"

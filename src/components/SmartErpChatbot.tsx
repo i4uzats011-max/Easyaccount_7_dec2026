@@ -384,9 +384,9 @@ export function SmartErpChatbot({
     ]);
   }
 
-  const totalModels = bootstrap?.mlRegistry?.totalModels ?? 23;
-  const maxSamples = bootstrap?.mlRegistry?.maxSamplesTrained ?? 76942;
-  const avgAcc = bootstrap?.mlRegistry?.avgAccuracyScore ?? "0.9950";
+  const totalModels = bootstrap?.mlRegistry?.totalModels ?? null;
+  const maxSamples = bootstrap?.mlRegistry?.maxSamplesTrained ?? null;
+  const avgAcc = bootstrap?.mlRegistry?.avgAccuracyScore ?? null;
   const starters = bootstrap?.starterPrompts ?? [
     {
       label: "Dr = Cr Check",
@@ -462,7 +462,9 @@ export function SmartErpChatbot({
               title="Inspect pre-trained ML model registry bindings"
             >
               <Cpu className="h-3 w-3 text-emerald-300" />
-              {totalModels} ML Models • {(Number(avgAcc) * 100).toFixed(1)}%
+              {totalModels !== null && avgAcc !== null
+                ? `${totalModels} ML Models • ${(Number(avgAcc) * 100).toFixed(1)}%`
+                : "ML Models Loading…"}
               {showModelsDrawer ? (
                 <ChevronUp className="h-3 w-3" />
               ) : (
@@ -505,8 +507,9 @@ export function SmartErpChatbot({
           <div className="rounded-xl bg-slate-950/75 border border-white/15 p-3 text-[11px] space-y-2">
             <div className="flex flex-wrap items-center justify-between gap-2 text-indigo-200">
               <span className="font-semibold">
-                Active Trained Model Registry ({totalModels} Models •{" "}
-                {maxSamples.toLocaleString("en-IN")} Vouchers Trained)
+                Active Trained Model Registry (
+                {totalModels !== null ? `${totalModels} Models` : "— Models"} •{" "}
+                {maxSamples !== null ? `${maxSamples.toLocaleString("en-IN")} Vouchers Trained` : "Syncing…"})
               </span>
               <label className="inline-flex items-center gap-1.5 cursor-pointer text-[10px] bg-white/10 px-2 py-0.5 rounded">
                 <input

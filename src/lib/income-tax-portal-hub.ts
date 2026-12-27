@@ -408,7 +408,7 @@ export function generateItNoticeReplyDraft(params: {
     ``,
     `Subject: Response to Notice / Intimation u/s ${notice.formType} | DIN: ${notice.din} | AY ${notice.assessmentYear} | PAN: ${pan || "[Insert PAN]"}${tan ? ` | TAN: ${tan}` : ""}`,
     `Assessee: ${entityName} | Demand Involved: ₹${fmtInr(tot)} (Tax: ₹${fmtInr(notice.taxDemand)}, Interest: ₹${fmtInr(notice.interestDemand)}, Penalty: ₹${fmtInr(notice.penaltyDemand)})`,
-    notice.dueDate ? `Compliance Due Date: ${notice.dueDate}` : "",
+    ...(notice.dueDate ? [`Compliance Due Date: ${notice.dueDate}`] : []),
     ``,
     `Respected Sir / Madam,`,
     ``,
@@ -438,7 +438,7 @@ export function generateItNoticeReplyDraft(params: {
     ``,
     `---`,
     `[CA Review Notice: Verify all [Insert ...] placeholders & attach actual PDFs on incometax.gov.in / TRACES before submission.]`,
-  ].filter((x) => x !== "");
+  ];
 
   return {
     replyText: lines.join("\n"),

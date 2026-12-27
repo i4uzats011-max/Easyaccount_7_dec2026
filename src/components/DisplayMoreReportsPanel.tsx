@@ -743,9 +743,10 @@ export function DisplayMoreReportsPanel({
                   <button
                     type="button"
                     onClick={() => {
-                      setColumnarEnabled((v) => !v);
-                      if (activeEntry.id.startsWith("reg_") && apiModeOverride !== "register_columnar") {
-                        setApiModeOverride("register_columnar");
+                      const next = !columnarEnabled;
+                      setColumnarEnabled(next);
+                      if (activeEntry.id.startsWith("reg_")) {
+                        setApiModeOverride(next ? "register_columnar" : null);
                       }
                     }}
                     className={`rounded-md border px-2 py-1 font-semibold ${columnarEnabled ? "bg-indigo-100 border-indigo-300 text-[#4c3cce]" : "bg-white border-slate-200 text-slate-700"}`}
@@ -942,7 +943,7 @@ export function DisplayMoreReportsPanel({
                     ? startY
                     : endY;
                 const mm = String(monthIdx).padStart(2, "0");
-                const last = new Date(yr, monthIdx, 0).getDate();
+                const last = new Date(Date.UTC(yr, monthIdx, 0)).getUTCDate();
                 setDrillTarget({
                   sourceReport: activeEntry.label,
                   title: `${vType} Register`,
@@ -965,7 +966,7 @@ export function DisplayMoreReportsPanel({
                     ? startY
                     : endY;
                 const mm = String(monthIdx).padStart(2, "0");
-                const last = new Date(yr, monthIdx, 0).getDate();
+                const last = new Date(Date.UTC(yr, monthIdx, 0)).getUTCDate();
                 setDrillTarget({
                   sourceReport: activeEntry.label,
                   title: `${activeEntry.label} — ${monthLabel}${flowDir === "inflow" ? " (Inflow)" : flowDir === "outflow" ? " (Outflow)" : ""}`,
@@ -1061,7 +1062,13 @@ export function DisplayMoreReportsPanel({
                 ["Ledger-wise Trial Balance (F5)", ledgerWise, () => setLedgerWise((v) => !v)],
                 ["Monthly Detail Rows (F6)", showMonthly, () => setShowMonthly((v) => !v)],
                 ["Include Optional Vouchers (B)", includeOptional, () => setIncludeOptional((v) => !v)],
-                ["Columnar Register Mode (F8)", columnarEnabled, () => setColumnarEnabled((v) => !v)],
+                ["Columnar Register Mode (F8)", columnarEnabled, () => {
+                  const next = !columnarEnabled;
+                  setColumnarEnabled(next);
+                  if (activeEntry.id.startsWith("reg_")) {
+                    setApiModeOverride(next ? "register_columnar" : null);
+                  }
+                }],
                 ["Show Profit Column (F7)", columnarConfig.showProfit, () => setColumnarConfig((c) => ({ ...c, showProfit: !c.showProfit }))],
                 ["Show Party GSTIN", columnarConfig.showGstin, () => setColumnarConfig((c) => ({ ...c, showGstin: !c.showGstin }))],
                 ["Show Party PAN", columnarConfig.showPan, () => setColumnarConfig((c) => ({ ...c, showPan: !c.showPan }))],

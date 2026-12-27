@@ -53,17 +53,21 @@ export function StatutoryReportsRenderer({
       defaultCreditPeriod: Number(row.defaultCreditPeriod || 30),
       maintainBillByBill: Boolean(row.maintainBillByBill ?? true),
     };
-    const res = await fetch("/api/accounting/display-reports", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ action: "update_msme", tenantId, updates: [{ partyId: id, ...d }] }),
-    });
-    if (res.ok) {
-      onStatus("Party MSME registration saved.");
-      onRefresh();
-    } else {
-      const errJson = (await res.json().catch(() => ({}))) as { error?: string };
-      onStatus(`Could not save MSME registration: ${errJson.error || res.statusText}`);
+    try {
+      const res = await fetch("/api/accounting/display-reports", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ action: "update_msme", tenantId, updates: [{ partyId: id, ...d }] }),
+      });
+      if (res.ok) {
+        onStatus("Party MSME registration saved.");
+        onRefresh();
+      } else {
+        const errJson = (await res.json().catch(() => ({}))) as { error?: string };
+        onStatus(`Could not save MSME registration: ${errJson.error || res.statusText}`);
+      }
+    } catch (e) {
+      onStatus(`Could not save MSME registration: ${e instanceof Error ? e.message : "Network error"}`);
     }
   }
 
@@ -75,32 +79,40 @@ export function StatutoryReportsRenderer({
       brnUtr: String(row.brnUtr || ""),
       bankersDate: String(row.paymentDate || ""),
     };
-    const res = await fetch("/api/accounting/display-reports", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ action: "update_challan", tenantId, bankAllocId: id, ...d }),
-    });
-    if (res.ok) {
-      onStatus("GST Challan CPIN/CIN updated.");
-      onRefresh();
-    } else {
-      const errJson = (await res.json().catch(() => ({}))) as { error?: string };
-      onStatus(`Could not save challan: ${errJson.error || res.statusText}`);
+    try {
+      const res = await fetch("/api/accounting/display-reports", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ action: "update_challan", tenantId, bankAllocId: id, ...d }),
+      });
+      if (res.ok) {
+        onStatus("GST Challan CPIN/CIN updated.");
+        onRefresh();
+      } else {
+        const errJson = (await res.json().catch(() => ({}))) as { error?: string };
+        onStatus(`Could not save challan: ${errJson.error || res.statusText}`);
+      }
+    } catch (e) {
+      onStatus(`Could not save challan: ${e instanceof Error ? e.message : "Network error"}`);
     }
   }
 
   async function updateUqc(unitId: string, uqcCode: string) {
-    const res = await fetch("/api/accounting/display-reports", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ action: "update_uqc", tenantId, unitId, uqcCode }),
-    });
-    if (res.ok) {
-      onStatus("UQC mapping updated.");
-      onRefresh();
-    } else {
-      const errJson = (await res.json().catch(() => ({}))) as { error?: string };
-      onStatus(`Could not update UQC: ${errJson.error || res.statusText}`);
+    try {
+      const res = await fetch("/api/accounting/display-reports", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ action: "update_uqc", tenantId, unitId, uqcCode }),
+      });
+      if (res.ok) {
+        onStatus("UQC mapping updated.");
+        onRefresh();
+      } else {
+        const errJson = (await res.json().catch(() => ({}))) as { error?: string };
+        onStatus(`Could not update UQC: ${errJson.error || res.statusText}`);
+      }
+    } catch (e) {
+      onStatus(`Could not update UQC: ${e instanceof Error ? e.message : "Network error"}`);
     }
   }
 
@@ -275,18 +287,23 @@ export function StatutoryReportsRenderer({
               onClick={async () => {
                 const ids = vchs.map((v) => String(v.id));
                 if (ids.length === 0) return;
-                const res = await fetch("/api/accounting/display-reports", {
-                  method: "POST",
-                  headers: { "Content-Type": "application/json" },
-                  body: JSON.stringify({ action: "mark_period_filed", tenantId, voucherIds: ids, arnNo: arnInput }),
-                });
-                const json = await res.json().catch(() => ({}));
-                if (!res.ok) {
-                  onStatus(`Failed to mark filed: ${typeof json.error === "string" ? json.error : res.statusText}`);
-                  return;
+                if (typeof window !== "undefined" && !window.confirm(`Mark ${ids.length} GSTR-1 voucher(s) as FILED${arnInput.trim() ? ` (ARN: ${arnInput.trim()})` : ""}?`)) return;
+                try {
+                  const res = await fetch("/api/accounting/display-reports", {
+                    method: "POST",
+                    headers: { "Content-Type": "application/json" },
+                    body: JSON.stringify({ action: "mark_period_filed", tenantId, voucherIds: ids, arnNo: arnInput }),
+                  });
+                  const json = await res.json().catch(() => ({}));
+                  if (!res.ok) {
+                    onStatus(`Failed to mark filed: ${typeof json.error === "string" ? json.error : res.statusText}`);
+                    return;
+                  }
+                  onStatus("GSTR-1 period marked as FILED.");
+                  onRefresh();
+                } catch (e) {
+                  onStatus(`Failed to mark filed: ${e instanceof Error ? e.message : "Network error"}`);
                 }
-                onStatus("GSTR-1 period marked as FILED.");
-                onRefresh();
               }}
               className="rounded-lg bg-emerald-600 text-white px-2.5 py-1 font-semibold"
             >

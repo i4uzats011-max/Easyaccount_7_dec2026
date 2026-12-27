@@ -80,12 +80,17 @@ export function computeResourceSummary(
     const sorted = [...list].sort((x, y) => x.startDate.localeCompare(y.startDate));
     for (let i = 0; i < sorted.length; i++) {
       for (let j = i + 1; j < sorted.length; j++) {
-        if (sorted[j].startDate <= sorted[i].endDate && sorted[j].endDate >= sorted[i].startDate) {
+    const startDate = String(sorted[j].startDate || "").trim();
+    const prevEnd = String(sorted[i].endDate || "").trim();
+    const curEnd = String(sorted[j].endDate || "").trim();
+    const prevStart = String(sorted[i].startDate || "").trim();
+    if (!startDate || !prevEnd || !curEnd || !prevStart) continue;
+    if (startDate <= prevEnd && curEnd >= prevStart) {
           conflicts.push({
             resourceId,
             firstProject: sorted[i].projectOrCostCenter,
             secondProject: sorted[j].projectOrCostCenter,
-            overlapRange: `${sorted[j].startDate} to ${sorted[i].endDate < sorted[j].endDate ? sorted[i].endDate : sorted[j].endDate}`,
+            overlapRange: `${startDate} to ${prevEnd < curEnd ? prevEnd : curEnd}`,
           });
         }
       }

@@ -165,7 +165,10 @@ export function MyBillBookInvoiceCanvas({
   const softCss = `rgb(${softRgb.join(",")})`;
   const borderCss = `rgb(${borderRgb.join(",")})`;
 
-  const nonEmptyItems = items.filter((it) => it.description.trim() || it.rate > 0 || it.taxableValue > 0);
+  const nonEmptyItemsWithIndex = items
+    .map((it, originalIndex) => ({ it, originalIndex }))
+    .filter(({ it }) => it.description.trim() || it.rate > 0 || it.taxableValue > 0);
+  const nonEmptyItems = nonEmptyItemsWithIndex.map((x) => x.it);
   const hasParty = Boolean(pdfData.partyName && pdfData.partyName.trim() && pdfData.partyName !== "Cash / Walk-in Customer");
   const totalQty = nonEmptyItems.reduce((s, r) => s + r.qty, 0);
   const totalTax = pdfData.cgstTotal + pdfData.sgstTotal + pdfData.igstTotal;
@@ -469,10 +472,10 @@ export function MyBillBookInvoiceCanvas({
                       </td>
                     </tr>
                   ) : (
-                    nonEmptyItems.map((it, idx) => (
+                    nonEmptyItemsWithIndex.map(({ it, originalIndex }, idx) => (
                       <tr
                         key={it.id}
-                        onClick={() => onEditItem(idx)}
+                        onClick={() => onEditItem(originalIndex)}
                         className="hover:bg-indigo-50/50 cursor-pointer transition group"
                         title="Click row to edit Item, Rate, Qty, Discount, HSN, GST or Godown"
                       >
@@ -535,7 +538,7 @@ export function MyBillBookInvoiceCanvas({
                         <Plus className="h-3 w-3" /> Add Item / Service
                       </button>
                     </td>
-                    <td className="px-2 py-2 text-right font-mono tabular-nums text-slate-700">{totalQty}</td>
+                    <td className="px-2 py-2 text-right font-mono tabular-nums text-slate-700">{Number(totalQty.toFixed(4))}</td>
                     <td className="px-2 py-2 text-right text-[10px] text-slate-500">Taxable: {fmtInr(pdfData.subtotal)}</td>
                     {isGstActive && (
                       <td className="px-2 py-2 text-right font-mono tabular-nums text-slate-800">

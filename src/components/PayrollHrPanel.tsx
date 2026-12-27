@@ -566,14 +566,16 @@ export function PayrollHrPanel({
       const inferredPaid = att
         ? Math.max(0, workingDays - att.lopAbsent - att.halfDay * 0.5)
         : workingDays;
-      const paidDays =
+      const rawPaid =
         paidDaysOverride[emp.id] !== undefined && paidDaysOverride[emp.id] !== ""
           ? Number(paidDaysOverride[emp.id])
           : inferredPaid;
-      const otHours =
+      const paidDays = Number.isFinite(rawPaid) ? Math.min(workingDays, Math.max(0, rawPaid)) : inferredPaid;
+      const rawOt =
         otOverride[emp.id] !== undefined && otOverride[emp.id] !== ""
           ? Number(otOverride[emp.id])
           : att?.otHours || 0;
+      const otHours = Number.isFinite(rawOt) ? Math.max(0, rawOt) : att?.otHours || 0;
       return computeEmployeeSalaryBreakdown(emp, {
         monthKey,
         paidDays,
@@ -771,7 +773,15 @@ export function PayrollHrPanel({
           <input
             type="month"
             value={monthKey}
-            onChange={(e) => setMonthKey(e.target.value)}
+            onChange={(e) => {
+              const next = e.target.value;
+              setMonthKey(next);
+              if (/^\d{4}-\d{2}$/.test(next) && !selectedAttDate.startsWith(next)) {
+                const maxDay = getDaysInMonth(next);
+                const curDay = Math.min(maxDay, Math.max(1, Number(selectedAttDate.slice(8, 10)) || 1));
+                setSelectedAttDate(`${next}-${String(curDay).padStart(2, "0")}`);
+              }
+            }}
             className="rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs font-mono font-semibold text-slate-800"
           />
           <button
@@ -1304,7 +1314,7 @@ export function PayrollHrPanel({
                   <div className="text-slate-700">
                     Missing 12-Digit UAN:{" "}
                     <span className="font-bold text-rose-700">
-                      {employees.filter((e) => e.epf_applicable && (!e.uan_number || e.uan_number.replace(/\D/g, "").length < 12)).length}
+                      {activeEmployees.filter((e) => e.epf_applicable && (!e.uan_number || e.uan_number.replace(/\D/g, "").length !== 12)).length}
                     </span>{" "}
                     | Due Date: <span className="font-semibold">{configForm.epfDueDay}th of next month</span>
                   </div>
@@ -1322,9 +1332,18 @@ export function PayrollHrPanel({
                     )}
                   </div>
                   <div className="text-slate-700">
-                    Missing 10-Digit IP No (Gross ≤ ₹21,000):{" "}
+                    Missing 10-Digit IP No (Gross ≤ ₹{configForm.esiWageCeiling.toLocaleString("en-IN")}):{" "}
                     <span className="font-bold text-rose-700">
-                      {employees.filter((e) => e.esi_applicable && (!e.esic_ip_number || e.esic_ip_number.replace(/\D/g, "").length < 10)).length}
+                      {activeEmployees.filter((e) => {
+                        if (!e.esi_applicable) return false;
+                        const gross =
+                          (Number(e.basic_salary) || 0) +
+                          (Number(e.da_salary) || 0) +
+                          (Number(e.hra) || 0) +
+                          (Number(e.conveyance_allowance) || 0) +
+                          (Number(e.special_allowance) || 0);
+                        return gross <= configForm.esiWageCeiling && (!e.esic_ip_number || e.esic_ip_number.replace(/\D/g, "").length !== 10);
+                      }).length}
                     </span>{" "}
                     | Half-Yearly Return: <span className="font-semibold">Apr–Sep (11 Nov) / Oct–Mar (11 May)</span>
                   </div>

@@ -216,6 +216,10 @@ export interface SixGstLedgersSummary {
     total: number;
   };
   cashLedgerEstimate: {
+    igst: number;
+    cgst: number;
+    sgst: number;
+    cess: number;
     netCashPayable: number;
     rcmCashLiability: number;
     totalCashRequired: number;
@@ -381,6 +385,10 @@ export function computeBooksSixGstLedgers(
       total: crTotal,
     },
     cashLedgerEstimate: {
+      igst: round2(remOutI + rcmI),
+      cgst: round2(remOutC + rcmC),
+      sgst: round2(remOutS + rcmS),
+      cess: round2(Math.max(0, netOutCess - cessCr)),
       netCashPayable: netCash,
       rcmCashLiability: rcmTotal,
       totalCashRequired: round2(netCash + rcmTotal),
