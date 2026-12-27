@@ -35,6 +35,7 @@ import { inferSupplyTypeFromHsnAndCompany } from "@/lib/hsn-catalog";
 import { isValidIndianPincode, normalizePincode } from "@/lib/pincode-utils";
 import type { GstComplianceData } from "./SapEnterprisePanels";
 import { GstReconCockpit } from "./GstReconCockpit";
+import { GstPortalApiHub } from "./GstPortalApiHub";
 import { GstSmartInput } from "./GstSmartInput";
 import { UniversalReportDrilldownModal, type DrilldownTarget } from "./UniversalReportDrilldownModal";
 
@@ -43,6 +44,7 @@ export type GstSection =
   | "returns"
   | "reconciliation"
   | "ledgers"
+  | "portal_hub"
   | "eway"
   | "einvoice"
   | "verify_rules";
@@ -2657,6 +2659,20 @@ export function GstWorkspacePanel({
             </div>
           )}
         </div>
+      )}
+
+      {/* ==================== 6B. PORTAL API HUB (NOTICES | ALL 6 LEDGERS | CHALLANS | REFUNDS) ==================== */}
+      {section === "portal_hub" && (
+        <GstPortalApiHub
+          tenantId={tenantId}
+          entity={currentEntity}
+          vouchers={vouchers}
+          retPeriod={retPeriod}
+          testMode={testMode}
+          onCallGsp={callGsp}
+          onStatus={onStatus}
+          onError={onError}
+        />
       )}
 
       {/* ==================== 7. OTHER UTILITIES ==================== */}

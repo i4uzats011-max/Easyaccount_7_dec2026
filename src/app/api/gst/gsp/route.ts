@@ -36,7 +36,7 @@ export async function POST(request: Request) {
   let savedGstPortalUsername = "";
   let savedEntityPincode = "";
   let savedEntityAddress = "";
-  const isMutatingGspAction = /(file|save|cancel|generate|offset|evc|reset|disconnect|update_part)/i.test(body.action);
+  const isMutatingGspAction = /(file|save|cancel|generate|offset|evc|reset|disconnect|update_part|create|submit|apply|transfer)/i.test(body.action);
   const testMode = body.testMode !== false; // true = sandbox test mode; pass false explicitly for live GSTN portal
 
   let loadedAuthorizedEntity = false;
@@ -1334,6 +1334,114 @@ export async function POST(request: Request) {
       if (!url) return NextResponse.json({ error: "Webhook url required" }, { status: 400 });
       const res = await callGstinApi("/v1/webhooks", "POST", { url }, effectiveApiKey);
       return NextResponse.json({ action: body.action, gspResponse: res.data, status: res.status }, { status: res.ok ? 200 : res.status });
+    }
+
+    case "gst_liability_ledger_fetch":
+    case "gst_reversal_ledger_fetch":
+    case "gst_rcm_ledger_fetch":
+    case "gst_notices_fetch":
+    case "gst_challan_create":
+    case "gst_challan_status":
+    case "gst_pmt09_transfer":
+    case "gst_drc03_submit":
+    case "gst_refund_apply":
+    case "gst_refund_status": {
+      const retPeriod = String(body.retPeriod ?? body.returnPeriod ?? currentGstRetPeriod());
+      const epMap: Record<string, { path: string; method: "GET" | "POST"; label: string; portalPath: string }> = {
+        gst_liability_ledger_fetch: {
+          path: "/v1/gst/ledgers/liability",
+          method: "POST",
+          label: "Electronic Liability Register (PMT-01)",
+          portalPath: "Services → Ledgers → Electronic Liability Register",
+        },
+        gst_reversal_ledger_fetch: {
+          path: "/v1/gst/ledgers/reversal",
+          method: "POST",
+          label: "Electronic Credit Reversal & Reclaim Statement (Table 4B2 / 4D1)",
+          portalPath: "Services → Ledgers → Electronic Credit Reversal and Re-claimed Statement",
+        },
+        gst_rcm_ledger_fetch: {
+          path: "/v1/gst/ledgers/rcm",
+          method: "POST",
+          label: "RCM Liability & ITC Statement (Sec 9(3) / 9(4))",
+          portalPath: "Services → Ledgers → RCM Liability/ITC Statement",
+        },
+        gst_notices_fetch: {
+          path: "/v1/gst/notices",
+          method: "POST",
+          label: "GST Notices & Orders (ASMT-10 / DRC-01 / DRC-01B / DRC-01C / DRC-07)",
+          portalPath: "Services → User Services → View Notices and Orders",
+        },
+        gst_challan_create: {
+          path: "/v1/gst/challan/create",
+          method: "POST",
+          label: "Generate Payment Challan (PMT-06)",
+          portalPath: "Services → Payments → Create Challan",
+        },
+        gst_challan_status: {
+          path: "/v1/gst/challan/status",
+          method: "POST",
+          label: "Check CPIN / CIN Challan Status",
+          portalPath: "Services → Payments → Challan History",
+        },
+        gst_pmt09_transfer: {
+          path: "/v1/gst/pmt09/transfer",
+          method: "POST",
+          label: "Cash Ledger Head Transfer (PMT-09)",
+          portalPath: "Services → Ledgers → Electronic Cash Ledger → File GST PMT-09",
+        },
+        gst_drc03_submit: {
+          path: "/v1/gst/drc03/submit",
+          method: "POST",
+          label: "Voluntary / Notice Payment (DRC-03)",
+          portalPath: "Services → User Services → My Applications → DRC-03",
+        },
+        gst_refund_apply: {
+          path: "/v1/gst/refunds/apply",
+          method: "POST",
+          label: "Submit Refund Application (RFD-01)",
+          portalPath: "Services → Refunds → Application for Refund (RFD-01)",
+        },
+        gst_refund_status: {
+          path: "/v1/gst/refunds/status",
+          method: "POST",
+          label: "Track Refund Application Status (ARN)",
+          portalPath: "Services → Refunds → Track Application Status",
+        },
+      };
+      const meta = epMap[body.action];
+      const reqPayload: Record<string, unknown> = {
+        gstin: effectiveGstin,
+        ret_period: retPeriod,
+        test_mode: testMode,
+        ...(body.arn ? { arn: String(body.arn).trim().toUpperCase() } : {}),
+        ...(body.cpin ? { cpin: String(body.cpin).trim() } : {}),
+        ...(body.payload && typeof body.payload === "object" ? { payload: body.payload } : {}),
+        ...(body.fromDate ? { from_date: String(body.fromDate) } : {}),
+        ...(body.toDate ? { to_date: String(body.toDate) } : {}),
+      };
+      const res = await callGstinApi(meta.path, meta.method, reqPayload, effectiveApiKey);
+      const unsupportedOnProvider = res.status === 404 || res.status === 405 || res.status === 501;
+      return NextResponse.json(
+        {
+          action: body.action,
+          label: meta.label,
+          gstin: effectiveGstin,
+          retPeriod,
+          testMode,
+          providerUnsupported: unsupportedOnProvider,
+          portalUrl: "https://services.gst.gov.in/services/login",
+          portalPath: meta.portalPath,
+          note: unsupportedOnProvider
+            ? `${meta.label} endpoint (${meta.path}) is not currently active on gstinapi.in v1.2.0. Never fabricated — use the official JSON draft export + GST Portal (${meta.portalPath}) or configure a direct GSTN GSP.`
+            : res.ok
+              ? `Live response received for ${meta.label}.`
+              : `GSP returned HTTP ${res.status} for ${meta.label}.`,
+          gspResponse: res.data,
+          status: res.status,
+        },
+        { status: res.ok ? 200 : unsupportedOnProvider ? 200 : res.status }
+      );
     }
 
     default:

@@ -1,0 +1,1224 @@
+"use client";
+
+import { useCallback, useEffect, useMemo, useState } from "react";
+import {
+  AlertTriangle,
+  ArrowLeftRight,
+  Banknote,
+  CheckCircle2,
+  Download,
+  ExternalLink,
+  FileWarning,
+  Landmark,
+  Layers,
+  Plus,
+  RefreshCw,
+  Search,
+  ShieldCheck,
+  Trash2,
+} from "lucide-react";
+import type { Entity, Voucher } from "@/db/schema";
+import {
+  GST_API_CAPABILITY_MATRIX,
+  buildDrc03PayloadJson,
+  buildPmt06ChallanJson,
+  buildPmt09TransferJson,
+  buildRfd01RefundJson,
+  computeBooksSixGstLedgers,
+  computeGstRefundEligibility,
+  emptyPortalHubStore,
+  sumMinorHead,
+  type GstChallanRecord,
+  type GstDrc03Record,
+  type GstMinorHeadMatrix,
+  type GstNoticeFormType,
+  type GstNoticeStatus,
+  type GstPortalHubStore,
+  type GstRefundCategory,
+  type GstRefundStatus,
+  type GstReversalStatementEntry,
+} from "@/lib/gst-portal-hub";
+
+type HubTab = "ledgers" | "notices" | "challans" | "refunds" | "apis";
+
+function fmt(n: number) {
+  return (Number(n) || 0).toLocaleString("en-IN", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+}
+
+function downloadJson(filename: string, data: unknown) {
+  const blob = new Blob([JSON.stringify(data, null, 2)], { type: "application/json" });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = filename;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  URL.revokeObjectURL(url);
+}
+
+function zeroMinor(): GstMinorHeadMatrix {
+  return { tax: 0, interest: 0, penalty: 0, fee: 0, other: 0 };
+}
+
+function daysUntil(isoDate: string): number | null {
+  if (!isoDate || !/^\d{4}-\d{2}-\d{2}/.test(isoDate)) return null;
+  const ms = Date.parse(`${isoDate.slice(0, 10)}T00:00:00Z`);
+  if (!Number.isFinite(ms)) return null;
+  return Math.ceil((ms - Date.now()) / 86400000);
+}
+
+export function GstPortalApiHub({
+  tenantId,
+  entity,
+  vouchers,
+  retPeriod,
+  testMode,
+  onCallGsp,
+  onStatus,
+  onError,
+}: {
+  tenantId: string;
+  entity: Entity | null;
+  vouchers: Voucher[];
+  retPeriod: string;
+  testMode: boolean;
+  onCallGsp: (action: string, extra?: Record<string, unknown>) => Promise<Record<string, unknown> | null>;
+  onStatus: (msg: string) => void;
+  onError: (msg: string | null) => void;
+}) {
+  const [hubTab, setHubTab] = useState<HubTab>("ledgers");
+  const [store, setStore] = useState<GstPortalHubStore>(emptyPortalHubStore);
+  const [loading, setLoading] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [apiResult, setApiResult] = useState<{ label: string; data: Record<string, unknown> } | null>(null);
+
+  // Notice form state
+  const [nRef, setNRef] = useState("");
+  const [nDin, setNDin] = useState("");
+  const [nForm, setNForm] = useState<GstNoticeFormType>("ASMT-10");
+  const [nPeriod, setNPeriod] = useState(retPeriod);
+  const [nDue, setNDue] = useState(() => new Date(Date.now() + 15 * 86400000).toISOString().slice(0, 10));
+  const [nTax, setNTax] = useState("");
+  const [nInt, setNInt] = useState("");
+  const [nPen, setNPen] = useState("");
+  const [nSubj, setNSubj] = useState("");
+  const [nStatus, setNStatus] = useState<GstNoticeStatus>("OPEN");
+
+  // Reversal / Reclaim entry state
+  const [revType, setRevType] = useState<GstReversalStatementEntry["entryType"]>("REVERSAL_TABLE_4B2");
+  const [revIgst, setRevIgst] = useState("");
+  const [revCgst, setRevCgst] = useState("");
+  const [revSgst, setRevSgst] = useState("");
+  const [revReason, setRevReason] = useState("");
+
+  // PMT-06 Challan state
+  const [chReason, setChReason] = useState<GstChallanRecord["reason"]>("ANY_OTHER");
+  const [chMode, setChMode] = useState<GstChallanRecord["paymentMode"]>("EPAYMENT");
+  const [chIgst, setChIgst] = useState<GstMinorHeadMatrix>(zeroMinor);
+  const [chCgst, setChCgst] = useState<GstMinorHeadMatrix>(zeroMinor);
+  const [chSgst, setChSgst] = useState<GstMinorHeadMatrix>(zeroMinor);
+  const [chCess, setChCess] = useState<GstMinorHeadMatrix>(zeroMinor);
+  const [cpinLookup, setCpinLookup] = useState("");
+
+  // PMT-09 Transfer state
+  const [p9FromMaj, setP9FromMaj] = useState<"IGST" | "CGST" | "SGST" | "CESS">("CGST");
+  const [p9FromMin, setP9FromMin] = useState<"tax" | "interest" | "penalty" | "fee" | "other">("tax");
+  const [p9ToMaj, setP9ToMaj] = useState<"IGST" | "CGST" | "SGST" | "CESS">("IGST");
+  const [p9ToMin, setP9ToMin] = useState<"tax" | "interest" | "penalty" | "fee" | "other">("tax");
+  const [p9Amt, setP9Amt] = useState("");
+  const [p9Reason, setP9Reason] = useState("");
+
+  // DRC-03 state
+  const [d3Cause, setD3Cause] = useState<GstDrc03Record["cause"]>("VOLUNTARY");
+  const [d3NoticeRef, setD3NoticeRef] = useState("");
+  const [d3Mode, setD3Mode] = useState<GstDrc03Record["payMode"]>("CASH_LEDGER");
+  const [d3Igst, setD3Igst] = useState("");
+  const [d3Cgst, setD3Cgst] = useState("");
+  const [d3Sgst, setD3Sgst] = useState("");
+  const [d3Int, setD3Int] = useState("");
+  const [d3Pen, setD3Pen] = useState("");
+  const [d3Remarks, setD3Remarks] = useState("");
+
+  // Refund RFD-01 state
+  const [rfCat, setRfCat] = useState<GstRefundCategory>("EXPWOP");
+  const [rfFrom, setRfFrom] = useState(() => `${new Date().getFullYear()}-${String(new Date().getMonth() + 1).padStart(2, "0")}-01`);
+  const [rfTo, setRfTo] = useState(() => new Date().toISOString().slice(0, 10));
+  const [rfIgst, setRfIgst] = useState("");
+  const [rfCgst, setRfCgst] = useState("");
+  const [rfSgst, setRfSgst] = useState("");
+  const [rfCess, setRfCess] = useState("");
+  const [rfBank, setRfBank] = useState("");
+  const [rfIfsc, setRfIfsc] = useState("");
+  const [rfUndertaking, setRfUndertaking] = useState(false);
+  const [arnLookup, setArnLookup] = useState("");
+  // Rule 89(4)/89(5) live calculator inputs
+  const [calcExpT, setCalcExpT] = useState("");
+  const [calcInvT, setCalcInvT] = useState("");
+  const [calcAdjT, setCalcAdjT] = useState("");
+  const [calcOutInv, setCalcOutInv] = useState("");
+  const [calcItcGoods, setCalcItcGoods] = useState("");
+  const [calcItcSvc, setCalcItcSvc] = useState("");
+
+  const entityId = entity?.id || "";
+  const gstin = entity?.gstin || "";
+
+  const loadStore = useCallback(async () => {
+    if (!tenantId || !entityId) return;
+    setLoading(true);
+    try {
+      const res = await fetch(
+        `/api/gst/portal-hub?tenantId=${encodeURIComponent(tenantId)}&entityId=${encodeURIComponent(entityId)}`,
+        { cache: "no-store" }
+      );
+      const json = (await res.json().catch(() => null)) as { ok?: boolean; store?: GstPortalHubStore } | null;
+      if (res.ok && json?.ok && json.store) setStore(json.store);
+    } catch {
+      // ignore transient load errors
+    } finally {
+      setLoading(false);
+    }
+  }, [tenantId, entityId]);
+
+  useEffect(() => {
+    if (!tenantId || !entityId) return;
+    let cancelled = false;
+    const ctrl = new AbortController();
+    fetch(
+      `/api/gst/portal-hub?tenantId=${encodeURIComponent(tenantId)}&entityId=${encodeURIComponent(entityId)}`,
+      { cache: "no-store", signal: ctrl.signal }
+    )
+      .then((res) => (res.ok ? res.json() : null))
+      .then((json: { ok?: boolean; store?: GstPortalHubStore } | null) => {
+        if (!cancelled && json?.ok && json.store) setStore(json.store);
+      })
+      .catch(() => {
+        // ignore abort / transient load errors
+      });
+    return () => {
+      cancelled = true;
+      ctrl.abort();
+    };
+  }, [tenantId, entityId]);
+
+  const mutateHub = useCallback(
+    async (payload: Record<string, unknown>, okMsg: string) => {
+      if (!tenantId || !entityId) return false;
+      setBusy(true);
+      onError(null);
+      try {
+        const res = await fetch("/api/gst/portal-hub", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ tenantId, entityId, ...payload }),
+        });
+        const json = (await res.json().catch(() => ({}))) as { ok?: boolean; store?: GstPortalHubStore; error?: string };
+        if (!res.ok || !json.ok) {
+          onError(json.error || `Request failed (${res.status})`);
+          return false;
+        }
+        if (json.store) setStore(json.store);
+        onStatus(okMsg);
+        return true;
+      } catch (err) {
+        onError(err instanceof Error ? err.message : "Network error");
+        return false;
+      } finally {
+        setBusy(false);
+      }
+    },
+    [tenantId, entityId, onError, onStatus]
+  );
+
+  const runGspProbe = useCallback(
+    async (action: string, label: string, extra?: Record<string, unknown>) => {
+      setBusy(true);
+      try {
+        const resp = await onCallGsp(action, { retPeriod, ...extra });
+        if (resp) setApiResult({ label, data: resp });
+      } finally {
+        setBusy(false);
+      }
+    },
+    [onCallGsp, retPeriod]
+  );
+
+  const entityVouchers = useMemo(
+    () => vouchers.filter((v) => !entityId || v.entity_id === entityId),
+    [vouchers, entityId]
+  );
+  const sixLedgers = useMemo(() => computeBooksSixGstLedgers(entityVouchers, store), [entityVouchers, store]);
+
+  const refundEligibility = useMemo(() => {
+    const expAuto = entityVouchers
+      .filter((v) => v.status === "POSTED" && v.voucher_type === "SALES" && (v.country_of_residence || "India").toLowerCase() !== "india")
+      .reduce((s, v) => s + Number(v.taxable_amount || v.total_amount || 0), 0);
+    const totalSalesAuto = entityVouchers
+      .filter((v) => v.status === "POSTED" && v.voucher_type === "SALES")
+      .reduce((s, v) => s + Number(v.taxable_amount || v.total_amount || 0), 0);
+    return computeGstRefundEligibility({
+      exportZeroRatedTurnover: calcExpT !== "" ? Number(calcExpT) : expAuto,
+      invertedRatedTurnover: Number(calcInvT || 0),
+      adjustedTotalTurnover: calcAdjT !== "" ? Number(calcAdjT) : totalSalesAuto,
+      outputTaxOnInverted: Number(calcOutInv || 0),
+      netItcInputsGoods: calcItcGoods !== "" ? Number(calcItcGoods) : sixLedgers.creditLedger.total,
+      netItcInputServices: Number(calcItcSvc || 0),
+    });
+  }, [entityVouchers, calcExpT, calcInvT, calcAdjT, calcOutInv, calcItcGoods, calcItcSvc, sixLedgers.creditLedger.total]);
+
+  const challanTotal =
+    sumMinorHead(chIgst) + sumMinorHead(chCgst) + sumMinorHead(chSgst) + sumMinorHead(chCess);
+
+  const handleSaveNotice = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const ok = await mutateHub(
+      {
+        action: "upsert_notice",
+        notice: {
+          refNo: nRef,
+          din: nDin,
+          formType: nForm,
+          period: nPeriod,
+          dueDate: nDue,
+          taxDemand: Number(nTax || 0),
+          interestDemand: Number(nInt || 0),
+          penaltyDemand: Number(nPen || 0),
+          subject: nSubj || `${nForm} Notice`,
+          status: nStatus,
+          source: "MANUAL",
+        },
+      },
+      `Notice ${nRef} saved to GST Register ✓`
+    );
+    if (ok) {
+      setNRef("");
+      setNDin("");
+      setNTax("");
+      setNInt("");
+      setNPen("");
+      setNSubj("");
+    }
+  };
+
+  const handleSaveChallan = async () => {
+    const ok = await mutateHub(
+      {
+        action: "save_challan",
+        challan: {
+          reason: chReason,
+          paymentMode: chMode,
+          retPeriod,
+          igst: chIgst,
+          cgst: chCgst,
+          sgst: chSgst,
+          cess: chCess,
+        },
+      },
+      "PMT-06 Challan saved & JSON ready ✓"
+    );
+    if (ok) {
+      setChIgst(zeroMinor());
+      setChCgst(zeroMinor());
+      setChSgst(zeroMinor());
+      setChCess(zeroMinor());
+    }
+  };
+
+  const handleSaveRefund = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const ok = await mutateHub(
+      {
+        action: "save_refund",
+        refund: {
+          category: rfCat,
+          periodFrom: rfFrom,
+          periodTo: rfTo,
+          claimedIgst: Number(rfIgst || 0),
+          claimedCgst: Number(rfCgst || 0),
+          claimedSgst: Number(rfSgst || 0),
+          claimedCess: Number(rfCess || 0),
+          bankAccountNo: rfBank,
+          bankIfsc: rfIfsc,
+          undertakingAccepted: rfUndertaking,
+          status: "DRAFT",
+        },
+      },
+      "RFD-01 Refund Claim saved to PostgreSQL ✓"
+    );
+    if (ok) {
+      setRfIgst("");
+      setRfCgst("");
+      setRfSgst("");
+      setRfCess("");
+      setRfUndertaking(false);
+    }
+  };
+
+  const renderMinorInputs = (label: string, val: GstMinorHeadMatrix, setVal: (v: GstMinorHeadMatrix) => void) => (
+    <tr className="border-t border-slate-100">
+      <td className="py-1.5 px-2 font-bold text-slate-800">{label}</td>
+      {(["tax", "interest", "penalty", "fee", "other"] as const).map((k) => (
+        <td key={k} className="py-1 px-1">
+          <input
+            type="number"
+            min={0}
+            step="0.01"
+            value={val[k] || ""}
+            onChange={(e) => setVal({ ...val, [k]: Math.max(0, Number(e.target.value) || 0) })}
+            placeholder="0"
+            aria-label={`${label} ${k}`}
+            className="w-full rounded border border-slate-300 bg-white px-2 py-1 text-right font-mono text-[11px]"
+          />
+        </td>
+      ))}
+      <td className="py-1.5 px-2 text-right font-mono font-bold text-[#4c3cce]">₹{fmt(sumMinorHead(val))}</td>
+    </tr>
+  );
+
+  return (
+    <div className="space-y-4 text-xs">
+      {/* Header + Sub-tabs */}
+      <div className="bg-white border border-slate-200 rounded-xl p-4 shadow-sm space-y-3">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <h3 className="text-sm font-bold text-slate-900 flex items-center gap-2">
+              <ShieldCheck className="h-4 w-4 text-[#4c3cce]" />
+              GST Portal API Hub — Notices, All 6 Ledgers, Challans &amp; Refunds
+            </h3>
+            <p className="text-[11px] text-slate-500 mt-0.5">
+              Entity: <strong className="text-slate-700">{entity?.name || "Select Company"}</strong> ({gstin || "No GSTIN"}) • Mode:{" "}
+              <strong className={testMode ? "text-amber-700" : "text-emerald-700"}>
+                {testMode ? "Sandbox Test Mode" : "Live GSP Mode"}
+              </strong>{" "}
+              • Honest API status (no fabricated notices/CPINs/ARNs)
+            </p>
+          </div>
+          <div className="flex flex-wrap items-center gap-2">
+            <a
+              href="https://services.gst.gov.in/services/login"
+              target="_blank"
+              rel="noreferrer"
+              className="inline-flex items-center gap-1 rounded-lg border border-indigo-200 bg-indigo-50 px-2.5 py-1.5 text-[11px] font-semibold text-[#4c3cce]"
+            >
+              Open GST Portal <ExternalLink className="h-3 w-3" />
+            </a>
+            <button
+              type="button"
+              onClick={() => void loadStore()}
+              disabled={loading}
+              aria-label="Refresh GST Portal Hub"
+              className="inline-flex items-center gap-1 rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-[11px] font-semibold text-slate-700 hover:bg-slate-50"
+            >
+              <RefreshCw className={`h-3 w-3 ${loading ? "animate-spin" : ""}`} /> Refresh
+            </button>
+          </div>
+        </div>
+
+        <div className="flex flex-wrap gap-1.5 bg-slate-100 p-1 rounded-lg">
+          {(
+            [
+              ["ledgers", "All 6 Electronic Ledgers", Layers],
+              ["notices", `Notices & Orders (${store.notices.length})`, FileWarning],
+              ["challans", `Challans PMT-06 / 09 / DRC-03 (${store.challans.length + store.drc03Payments.length})`, Banknote],
+              ["refunds", `Refunds RFD-01 & ARN (${store.refunds.length})`, Landmark],
+              ["apis", "All GSP APIs Console", Search],
+            ] as const
+          ).map(([id, lbl, Icon]) => (
+            <button
+              key={id}
+              type="button"
+              onClick={() => setHubTab(id)}
+              className={`inline-flex items-center gap-1.5 rounded-md px-3 py-1.5 font-semibold transition ${
+                hubTab === id ? "bg-white text-[#4c3cce] shadow-sm" : "text-slate-600 hover:text-slate-900"
+              }`}
+            >
+              <Icon className="h-3.5 w-3.5 shrink-0" />
+              <span>{lbl}</span>
+            </button>
+          ))}
+        </div>
+      </div>
+
+      {/* ==================== TAB 1: ALL 6 ELECTRONIC LEDGERS ==================== */}
+      {hubTab === "ledgers" && (
+        <div className="space-y-4">
+          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3">
+            {/* 1. Credit Ledger PMT-02 */}
+            <div className="bg-white border border-emerald-200 rounded-xl p-4 shadow-sm space-y-2">
+              <div className="flex items-center justify-between">
+                <span className="text-[10px] font-bold uppercase text-emerald-700">1. Electronic Credit Ledger (PMT-02)</span>
+                <span className="rounded bg-emerald-100 px-1.5 py-0.5 text-[9px] font-bold text-emerald-800">LIVE API</span>
+              </div>
+              <div className="text-lg font-extrabold font-mono text-emerald-950">₹{fmt(sixLedgers.creditLedger.total)}</div>
+              <div className="grid grid-cols-2 gap-1 text-[10px] font-mono text-slate-600">
+                <span>IGST: ₹{fmt(sixLedgers.creditLedger.igst)}</span>
+                <span>CGST: ₹{fmt(sixLedgers.creditLedger.cgst)}</span>
+                <span>SGST: ₹{fmt(sixLedgers.creditLedger.sgst)}</span>
+                <span>CESS: ₹{fmt(sixLedgers.creditLedger.cess)}</span>
+              </div>
+              <button
+                type="button"
+                disabled={busy}
+                onClick={() => void runGspProbe("gstr3b_ledgers", "Cash & Credit Ledgers (/v1/gstr3b/ledgers)")}
+                className="w-full rounded-lg bg-emerald-700 hover:bg-emerald-800 py-1.5 font-semibold text-white disabled:opacity-50"
+              >
+                Fetch Live Credit &amp; Cash (API)
+              </button>
+            </div>
+
+            {/* 2. Cash Ledger PMT-05 */}
+            <div className="bg-white border border-sky-200 rounded-xl p-4 shadow-sm space-y-2">
+              <div className="flex items-center justify-between">
+                <span className="text-[10px] font-bold uppercase text-sky-700">2. Electronic Cash Ledger (PMT-05)</span>
+                <span className="rounded bg-sky-100 px-1.5 py-0.5 text-[9px] font-bold text-sky-800">LIVE API</span>
+              </div>
+              <div className="text-lg font-extrabold font-mono text-sky-950">₹{fmt(sixLedgers.cashLedgerEstimate.totalCashRequired)}</div>
+              <div className="text-[10px] text-slate-600 space-y-0.5 font-mono">
+                <div>Net Output Cash: ₹{fmt(sixLedgers.cashLedgerEstimate.netCashPayable)}</div>
+                <div>RCM Cash Req: ₹{fmt(sixLedgers.cashLedgerEstimate.rcmCashLiability)}</div>
+              </div>
+              <button
+                type="button"
+                onClick={() => {
+                  const net = sixLedgers.cashLedgerEstimate.totalCashRequired;
+                  setChIgst({ ...zeroMinor(), tax: net });
+                  setHubTab("challans");
+                }}
+                className="w-full rounded-lg bg-sky-700 hover:bg-sky-800 py-1.5 font-semibold text-white"
+              >
+                Prefill PMT-06 Cash Challan →
+              </button>
+            </div>
+
+            {/* 3. Liability Register PMT-01 */}
+            <div className="bg-white border border-indigo-200 rounded-xl p-4 shadow-sm space-y-2">
+              <div className="flex items-center justify-between">
+                <span className="text-[10px] font-bold uppercase text-[#4c3cce]">3. Liability Register (PMT-01)</span>
+                <span className="rounded bg-amber-100 px-1.5 py-0.5 text-[9px] font-bold text-amber-800">GSP BRIDGE</span>
+              </div>
+              <div className="text-lg font-extrabold font-mono text-slate-900">₹{fmt(sixLedgers.liabilityRegister.totalLiability)}</div>
+              <div className="text-[10px] text-slate-600 space-y-0.5 font-mono">
+                <div>Part I (Returns): ₹{fmt(sixLedgers.liabilityRegister.part1ReturnOutput)}</div>
+                <div>Part II (Demands): ₹{fmt(sixLedgers.liabilityRegister.part2OpenNoticesDemand)}</div>
+              </div>
+              <button
+                type="button"
+                disabled={busy}
+                onClick={() => void runGspProbe("gst_liability_ledger_fetch", "Liability Register (PMT-01)")}
+                className="w-full rounded-lg border border-indigo-300 bg-indigo-50 hover:bg-indigo-100 py-1.5 font-semibold text-[#4c3cce]"
+              >
+                Try Live Fetch (GSP Bridge)
+              </button>
+            </div>
+
+            {/* 4. Credit Reversal & Reclaim Statement */}
+            <div className="bg-white border border-amber-200 rounded-xl p-4 shadow-sm space-y-2">
+              <div className="flex items-center justify-between">
+                <span className="text-[10px] font-bold uppercase text-amber-800">4. Credit Reversal &amp; Reclaim</span>
+                <span className="rounded bg-amber-100 px-1.5 py-0.5 text-[9px] font-bold text-amber-800">4(B)(2) / 4(D)(1)</span>
+              </div>
+              <div className="text-lg font-extrabold font-mono text-amber-950">₹{fmt(sixLedgers.reversalAndReclaim.netReclaimableBalance)}</div>
+              <div className="text-[10px] text-slate-600 space-y-0.5 font-mono">
+                <div>Reversed: ₹{fmt(sixLedgers.reversalAndReclaim.totalReversed)}</div>
+                <div>Reclaimed: ₹{fmt(sixLedgers.reversalAndReclaim.totalReclaimed)}</div>
+              </div>
+              <button
+                type="button"
+                disabled={busy}
+                onClick={() => void runGspProbe("gst_reversal_ledger_fetch", "Credit Reversal & Reclaim Statement")}
+                className="w-full rounded-lg border border-amber-300 bg-amber-50 hover:bg-amber-100 py-1.5 font-semibold text-amber-900"
+              >
+                Sync Reversal Ledger (GSP)
+              </button>
+            </div>
+
+            {/* 5. RCM Liability & ITC Statement */}
+            <div className="bg-white border border-purple-200 rounded-xl p-4 shadow-sm space-y-2">
+              <div className="flex items-center justify-between">
+                <span className="text-[10px] font-bold uppercase text-purple-800">5. RCM Liability &amp; ITC Ledger</span>
+                <span className="rounded bg-purple-100 px-1.5 py-0.5 text-[9px] font-bold text-purple-800">SEC 9(3)/9(4)</span>
+              </div>
+              <div className="text-lg font-extrabold font-mono text-purple-950">₹{fmt(sixLedgers.rcmStatement.rcmLiabilityTotal)}</div>
+              <div className="text-[10px] text-slate-600 space-y-0.5 font-mono">
+                <div>IGST: ₹{fmt(sixLedgers.rcmStatement.rcmIgst)} | C+S: ₹{fmt(sixLedgers.rcmStatement.rcmCgst + sixLedgers.rcmStatement.rcmSgst)}</div>
+                <div>Eligible RCM ITC: ₹{fmt(sixLedgers.rcmStatement.rcmEligibleItcTotal)}</div>
+              </div>
+              <button
+                type="button"
+                disabled={busy}
+                onClick={() => void runGspProbe("gst_rcm_ledger_fetch", "RCM Liability & ITC Statement")}
+                className="w-full rounded-lg border border-purple-300 bg-purple-50 hover:bg-purple-100 py-1.5 font-semibold text-purple-900"
+              >
+                Sync RCM Statement (GSP)
+              </button>
+            </div>
+
+            {/* 6. Negative Liability Statement */}
+            <div className="bg-white border border-slate-200 rounded-xl p-4 shadow-sm space-y-2">
+              <div className="flex items-center justify-between">
+                <span className="text-[10px] font-bold uppercase text-slate-700">6. Negative Liability Statement</span>
+                <span className="rounded bg-slate-100 px-1.5 py-0.5 text-[9px] font-bold text-slate-700">AUTO BOOKS</span>
+              </div>
+              <div className="text-lg font-extrabold font-mono text-slate-900">₹{fmt(sixLedgers.negativeLiabilityStatement.carryForwardNegative)}</div>
+              <div className="text-[10px] text-slate-600 space-y-0.5 font-mono">
+                <div>Sales Output: ₹{fmt(sixLedgers.negativeLiabilityStatement.salesOutput)}</div>
+                <div>CN Excess C/F: ₹{fmt(sixLedgers.negativeLiabilityStatement.creditNoteExcess)}</div>
+              </div>
+              <button
+                type="button"
+                onClick={() => downloadJson(`ALL_6_GST_LEDGERS_${gstin || "CO"}_${retPeriod}.json`, { gstin, retPeriod, ledgers: sixLedgers, reversals: store.reversals })}
+                className="w-full inline-flex items-center justify-center gap-1 rounded-lg border border-slate-300 bg-slate-50 hover:bg-slate-100 py-1.5 font-semibold text-slate-800"
+              >
+                <Download className="h-3 w-3" /> Export All 6 Ledgers JSON
+              </button>
+            </div>
+          </div>
+
+          {/* Log Reversal / Reclaim Statement Entry */}
+          <div className="bg-white border border-slate-200 rounded-xl p-4 shadow-sm space-y-2.5">
+            <h4 className="font-bold text-slate-900">Log Credit Reversal / Reclaim Statement Entry (Rule 37 / 42 / 43 / Table 4B2 / 4D1)</h4>
+            <div className="grid grid-cols-2 sm:grid-cols-6 gap-2">
+              <select value={revType} onChange={(e) => setRevType(e.target.value as GstReversalStatementEntry["entryType"])} className="rounded-lg border border-slate-300 px-2 py-1.5 bg-white font-semibold">
+                <option value="REVERSAL_TABLE_4B2">Reversal 4(B)(2)</option>
+                <option value="RULE_37_180D">Rule 37 (180d)</option>
+                <option value="RULE_42_43">Rule 42 / 43</option>
+                <option value="RECLAIM_TABLE_4D1">Reclaim 4(D)(1)</option>
+              </select>
+              <input type="number" min={0} placeholder="IGST ₹" value={revIgst} onChange={(e) => setRevIgst(e.target.value)} className="rounded-lg border border-slate-300 px-2 py-1.5 font-mono" />
+              <input type="number" min={0} placeholder="CGST ₹" value={revCgst} onChange={(e) => setRevCgst(e.target.value)} className="rounded-lg border border-slate-300 px-2 py-1.5 font-mono" />
+              <input type="number" min={0} placeholder="SGST ₹" value={revSgst} onChange={(e) => setRevSgst(e.target.value)} className="rounded-lg border border-slate-300 px-2 py-1.5 font-mono" />
+              <input placeholder="Reason / Invoice Ref" value={revReason} onChange={(e) => setRevReason(e.target.value)} className="rounded-lg border border-slate-300 px-2 py-1.5" />
+              <button
+                type="button"
+                disabled={busy}
+                onClick={() =>
+                  void mutateHub(
+                    {
+                      action: "save_reversal",
+                      entry: {
+                        period: retPeriod,
+                        entryType: revType,
+                        igst: Number(revIgst || 0),
+                        cgst: Number(revCgst || 0),
+                        sgst: Number(revSgst || 0),
+                        reason: revReason,
+                      },
+                    },
+                    "Reversal / Reclaim statement entry recorded ✓"
+                  ).then((ok) => {
+                    if (ok) {
+                      setRevIgst("");
+                      setRevCgst("");
+                      setRevSgst("");
+                      setRevReason("");
+                    }
+                  })
+                }
+                className="rounded-lg bg-[#4c3cce] px-3 py-1.5 font-semibold text-white disabled:opacity-50"
+              >
+                + Record
+              </button>
+            </div>
+            {store.reversals.length > 0 && (
+              <div className="overflow-x-auto max-h-40">
+                <table className="w-full text-[11px]">
+                  <thead className="bg-slate-50 text-slate-600">
+                    <tr>
+                      <th className="py-1.5 px-2 text-left">Period</th>
+                      <th className="py-1.5 px-2 text-left">Type</th>
+                      <th className="py-1.5 px-2 text-right">IGST</th>
+                      <th className="py-1.5 px-2 text-right">CGST</th>
+                      <th className="py-1.5 px-2 text-right">SGST</th>
+                      <th className="py-1.5 px-2 text-right">Total</th>
+                      <th className="py-1.5 px-2 text-left">Reason</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {store.reversals.map((r) => (
+                      <tr key={r.id} className="border-t border-slate-100 font-mono">
+                        <td className="py-1 px-2">{r.period}</td>
+                        <td className="py-1 px-2 font-sans font-semibold">{r.entryType}</td>
+                        <td className="py-1 px-2 text-right">{fmt(r.igst)}</td>
+                        <td className="py-1 px-2 text-right">{fmt(r.cgst)}</td>
+                        <td className="py-1 px-2 text-right">{fmt(r.sgst)}</td>
+                        <td className="py-1 px-2 text-right font-bold">{fmt(r.total)}</td>
+                        <td className="py-1 px-2 font-sans text-slate-600">{r.reason}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
+          </div>
+        </div>
+      )}
+
+      {/* ==================== TAB 2: NOTICES & ORDERS ==================== */}
+      {hubTab === "notices" && (
+        <div className="space-y-4">
+          <div className="bg-white border border-slate-200 rounded-xl p-4 shadow-sm flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <h4 className="font-bold text-slate-900">GST Notices &amp; Demand Orders Register</h4>
+              <p className="text-[11px] text-slate-500">Track ASMT-10, DRC-01, DRC-01B, DRC-01C, DRC-07, SCN, REG-17, ADT-01 &amp; RFD-08 with live due-date countdown.</p>
+            </div>
+            <div className="flex flex-wrap gap-2">
+              <button
+                type="button"
+                disabled={busy}
+                onClick={() => void runGspProbe("gst_notices_fetch", "Fetch GST Notices & Orders (GSP)")}
+                className="rounded-lg bg-[#4c3cce] px-3 py-1.5 font-semibold text-white disabled:opacity-50"
+              >
+                Fetch Notices from Portal (API)
+              </button>
+              <button
+                type="button"
+                onClick={() => downloadJson(`GST_NOTICES_${gstin || "CO"}.json`, { gstin, notices: store.notices })}
+                className="inline-flex items-center gap-1 rounded-lg border border-slate-300 bg-white px-3 py-1.5 font-semibold text-slate-700"
+              >
+                <Download className="h-3 w-3" /> Export JSON
+              </button>
+            </div>
+          </div>
+
+          <form onSubmit={handleSaveNotice} className="bg-white border border-slate-200 rounded-xl p-4 shadow-sm space-y-2.5">
+            <div className="font-bold text-slate-800 flex items-center gap-1.5"><Plus className="h-3.5 w-3.5 text-[#4c3cce]" /> Add / Log Portal Notice</div>
+            <div className="grid grid-cols-2 sm:grid-cols-5 gap-2">
+              <input required value={nRef} onChange={(e) => setNRef(e.target.value)} placeholder="Notice Ref No *" className="rounded-lg border border-slate-300 px-2.5 py-1.5 font-mono" />
+              <input value={nDin} onChange={(e) => setNDin(e.target.value)} placeholder="DIN (Optional)" className="rounded-lg border border-slate-300 px-2.5 py-1.5 font-mono" />
+              <select value={nForm} onChange={(e) => setNForm(e.target.value as GstNoticeFormType)} className="rounded-lg border border-slate-300 px-2 py-1.5 bg-white font-semibold">
+                {["ASMT-10", "DRC-01", "DRC-01A", "DRC-01B", "DRC-01C", "DRC-07", "REG-17", "ADT-01", "RFD-08", "SCN", "OTHER"].map((f) => (
+                  <option key={f} value={f}>{f}</option>
+                ))}
+              </select>
+              <input value={nPeriod} onChange={(e) => setNPeriod(e.target.value)} placeholder="Period (MMYYYY)" className="rounded-lg border border-slate-300 px-2.5 py-1.5 font-mono" />
+              <input type="date" value={nDue} onChange={(e) => setNDue(e.target.value)} aria-label="Notice Due Date" className="rounded-lg border border-slate-300 px-2.5 py-1.5 font-mono" />
+              <input type="number" min={0} value={nTax} onChange={(e) => setNTax(e.target.value)} placeholder="Tax Demand ₹" className="rounded-lg border border-slate-300 px-2.5 py-1.5 font-mono" />
+              <input type="number" min={0} value={nInt} onChange={(e) => setNInt(e.target.value)} placeholder="Interest ₹" className="rounded-lg border border-slate-300 px-2.5 py-1.5 font-mono" />
+              <input type="number" min={0} value={nPen} onChange={(e) => setNPen(e.target.value)} placeholder="Penalty ₹" className="rounded-lg border border-slate-300 px-2.5 py-1.5 font-mono" />
+              <select value={nStatus} onChange={(e) => setNStatus(e.target.value as GstNoticeStatus)} className="rounded-lg border border-slate-300 px-2 py-1.5 bg-white font-semibold">
+                {["OPEN", "IN_REVIEW", "REPLIED", "PAID_DRC03", "CLOSED"].map((s) => (
+                  <option key={s} value={s}>{s}</option>
+                ))}
+              </select>
+              <input value={nSubj} onChange={(e) => setNSubj(e.target.value)} placeholder="Subject / Discrepancy" className="rounded-lg border border-slate-300 px-2.5 py-1.5" />
+            </div>
+            <button type="submit" disabled={busy} className="rounded-lg bg-[#4c3cce] px-4 py-1.5 font-semibold text-white disabled:opacity-50">
+              Save Notice to Register
+            </button>
+          </form>
+
+          <div className="bg-white border border-slate-200 rounded-xl shadow-sm overflow-x-auto">
+            <table className="w-full text-[11px]">
+              <thead className="bg-slate-50 text-slate-600">
+                <tr>
+                  <th className="py-2 px-3 text-left">Form / Ref</th>
+                  <th className="py-2 px-2 text-left">Period</th>
+                  <th className="py-2 px-2 text-left">Subject</th>
+                  <th className="py-2 px-2 text-right">Total Demand</th>
+                  <th className="py-2 px-2 text-center">Due Date</th>
+                  <th className="py-2 px-2 text-center">Status</th>
+                  <th className="py-2 px-2 text-center">Action</th>
+                </tr>
+              </thead>
+              <tbody>
+                {store.notices.length === 0 ? (
+                  <tr>
+                    <td colSpan={7} className="py-8 text-center text-slate-400">
+                      No notices logged yet. Click &ldquo;Fetch Notices from Portal (API)&rdquo; or add a portal notice above.
+                    </td>
+                  </tr>
+                ) : (
+                  store.notices.map((n) => {
+                    const du = daysUntil(n.dueDate);
+                    const totalDem = n.taxDemand + n.interestDemand + n.penaltyDemand;
+                    const urgent = n.status !== "CLOSED" && n.status !== "PAID_DRC03" && du !== null && du <= 7;
+                    return (
+                      <tr key={n.id} className="border-t border-slate-100 hover:bg-slate-50">
+                        <td className="py-2 px-3 font-mono font-bold text-slate-900">
+                          {n.formType} <span className="text-[#4c3cce]">{n.refNo}</span>
+                          {n.din && <div className="text-[9px] text-slate-400">DIN: {n.din}</div>}
+                        </td>
+                        <td className="py-2 px-2 font-mono">{n.period || "—"}</td>
+                        <td className="py-2 px-2 text-slate-700">{n.subject}</td>
+                        <td className="py-2 px-2 text-right font-mono font-bold">₹{fmt(totalDem)}</td>
+                        <td className="py-2 px-2 text-center font-mono">
+                          <span className={`rounded px-1.5 py-0.5 text-[10px] font-bold ${urgent ? "bg-rose-100 text-rose-800" : "bg-slate-100 text-slate-700"}`}>
+                            {n.dueDate} {du !== null ? `(${du < 0 ? `${Math.abs(du)}d overdue` : `${du}d left`})` : ""}
+                          </span>
+                        </td>
+                        <td className="py-2 px-2 text-center font-bold">{n.status}</td>
+                        <td className="py-2 px-2 text-center">
+                          <div className="inline-flex items-center gap-1.5">
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setD3NoticeRef(n.refNo);
+                                setD3Igst(String(n.taxDemand || ""));
+                                setD3Int(String(n.interestDemand || ""));
+                                setD3Pen(String(n.penaltyDemand || ""));
+                                setHubTab("challans");
+                              }}
+                              className="rounded bg-indigo-50 px-2 py-0.5 text-[10px] font-semibold text-[#4c3cce] hover:bg-indigo-100"
+                            >
+                              Pay DRC-03
+                            </button>
+                            <button
+                              type="button"
+                              aria-label={`Delete notice ${n.refNo}`}
+                              onClick={() => void mutateHub({ action: "delete_notice", id: n.id }, "Notice deleted")}
+                              className="text-rose-500 hover:text-rose-700 p-0.5"
+                            >
+                              <Trash2 className="h-3.5 w-3.5" />
+                            </button>
+                          </div>
+                        </td>
+                      </tr>
+                    );
+                  })
+                )}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      )}
+
+      {/* ==================== TAB 3: CHALLANS (PMT-06 | PMT-09 | DRC-03) ==================== */}
+      {hubTab === "challans" && (
+        <div className="space-y-4">
+          {/* PMT-06 Challan */}
+          <div className="bg-white border border-slate-200 rounded-xl p-4 shadow-sm space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <h4 className="font-bold text-slate-900">PMT-06 Payment Challan Builder (Major × Minor Head)</h4>
+              <div className="flex flex-wrap gap-2">
+                <select value={chReason} onChange={(e) => setChReason(e.target.value as GstChallanRecord["reason"])} className="rounded-lg border border-slate-300 px-2 py-1 bg-white font-semibold">
+                  <option value="ANY_OTHER">Any Other Payment</option>
+                  <option value="QRMP_MONTHLY">Monthly Payment (QRMP)</option>
+                  <option value="DEMAND">Demand / Order</option>
+                  <option value="DRC_03">DRC-03 Payment</option>
+                </select>
+                <select value={chMode} onChange={(e) => setChMode(e.target.value as GstChallanRecord["paymentMode"])} className="rounded-lg border border-slate-300 px-2 py-1 bg-white font-semibold">
+                  <option value="EPAYMENT">E-Payment (NetBanking)</option>
+                  <option value="NEFT_RTGS">NEFT / RTGS</option>
+                  <option value="OTC">Over the Counter (≤₹10k)</option>
+                </select>
+              </div>
+            </div>
+            <div className="overflow-x-auto">
+              <table className="w-full text-[11px]">
+                <thead className="bg-slate-50 text-slate-600">
+                  <tr>
+                    <th className="py-1.5 px-2 text-left">Major Head</th>
+                    <th className="py-1.5 px-2 text-right">Tax (₹)</th>
+                    <th className="py-1.5 px-2 text-right">Interest (₹)</th>
+                    <th className="py-1.5 px-2 text-right">Penalty (₹)</th>
+                    <th className="py-1.5 px-2 text-right">Fee (₹)</th>
+                    <th className="py-1.5 px-2 text-right">Other (₹)</th>
+                    <th className="py-1.5 px-2 text-right">Total</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {renderMinorInputs("IGST", chIgst, setChIgst)}
+                  {renderMinorInputs("CGST", chCgst, setChCgst)}
+                  {renderMinorInputs("SGST", chSgst, setChSgst)}
+                  {renderMinorInputs("CESS", chCess, setChCess)}
+                </tbody>
+              </table>
+            </div>
+            <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-slate-100">
+              <div className="font-mono font-extrabold text-sm text-slate-900">Grand Total Challan: ₹{fmt(challanTotal)}</div>
+              <div className="flex flex-wrap gap-2">
+                <button type="button" disabled={busy || challanTotal <= 0} onClick={() => void handleSaveChallan()} className="rounded-lg bg-[#4c3cce] px-3.5 py-1.5 font-semibold text-white disabled:opacity-50">
+                  Save PMT-06 Draft
+                </button>
+                <button
+                  type="button"
+                  disabled={busy || challanTotal <= 0}
+                  onClick={() =>
+                    void runGspProbe("gst_challan_create", "Generate PMT-06 Challan (GSP)", {
+                      payload: { reason: chReason, mode: chMode, igst: chIgst, cgst: chCgst, sgst: chSgst, cess: chCess, total: challanTotal },
+                    })
+                  }
+                  className="rounded-lg border border-indigo-300 bg-indigo-50 px-3 py-1.5 font-semibold text-[#4c3cce] disabled:opacity-50"
+                >
+                  Push via GSP API
+                </button>
+                <input value={cpinLookup} onChange={(e) => setCpinLookup(e.target.value)} placeholder="14-digit CPIN" className="w-32 rounded-lg border border-slate-300 px-2 py-1 font-mono" />
+                <button
+                  type="button"
+                  disabled={busy || !cpinLookup.trim()}
+                  onClick={() => void runGspProbe("gst_challan_status", "Challan CPIN/CIN Status", { cpin: cpinLookup.trim() })}
+                  className="rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 font-semibold text-slate-700 disabled:opacity-50"
+                >
+                  Check CPIN
+                </button>
+              </div>
+            </div>
+            {store.challans.length > 0 && (
+              <div className="pt-2 border-t border-slate-100 space-y-1">
+                {store.challans.slice(0, 6).map((c) => (
+                  <div key={c.id} className="flex flex-wrap items-center justify-between gap-2 rounded-lg bg-slate-50 px-3 py-1.5 font-mono text-[11px]">
+                    <span><strong>{c.reason}</strong> • {c.paymentMode} • ₹{fmt(c.totalAmount)} ({c.status})</span>
+                    <button type="button" onClick={() => downloadJson(`PMT06_${c.id}.json`, buildPmt06ChallanJson(gstin, c))} className="text-[#4c3cce] font-sans font-semibold hover:underline">
+                      Download JSON
+                    </button>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+
+          <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+            {/* PMT-09 */}
+            <div className="bg-white border border-slate-200 rounded-xl p-4 shadow-sm space-y-2.5">
+              <h4 className="font-bold text-slate-900 flex items-center gap-1.5"><ArrowLeftRight className="h-3.5 w-3.5 text-[#4c3cce]" /> PMT-09 Cash Ledger Head Transfer</h4>
+              <div className="grid grid-cols-2 gap-2">
+                <select value={p9FromMaj} onChange={(e) => setP9FromMaj(e.target.value as typeof p9FromMaj)} className="rounded-lg border border-slate-300 px-2 py-1.5 bg-white">
+                  {["IGST", "CGST", "SGST", "CESS"].map((h) => <option key={h} value={h}>From: {h}</option>)}
+                </select>
+                <select value={p9FromMin} onChange={(e) => setP9FromMin(e.target.value as typeof p9FromMin)} className="rounded-lg border border-slate-300 px-2 py-1.5 bg-white">
+                  {["tax", "interest", "penalty", "fee", "other"].map((h) => <option key={h} value={h}>From Minor: {h}</option>)}
+                </select>
+                <select value={p9ToMaj} onChange={(e) => setP9ToMaj(e.target.value as typeof p9ToMaj)} className="rounded-lg border border-slate-300 px-2 py-1.5 bg-white">
+                  {["IGST", "CGST", "SGST", "CESS"].map((h) => <option key={h} value={h}>To: {h}</option>)}
+                </select>
+                <select value={p9ToMin} onChange={(e) => setP9ToMin(e.target.value as typeof p9ToMin)} className="rounded-lg border border-slate-300 px-2 py-1.5 bg-white">
+                  {["tax", "interest", "penalty", "fee", "other"].map((h) => <option key={h} value={h}>To Minor: {h}</option>)}
+                </select>
+                <input type="number" min={0} value={p9Amt} onChange={(e) => setP9Amt(e.target.value)} placeholder="Transfer Amount ₹" className="rounded-lg border border-slate-300 px-2.5 py-1.5 font-mono" />
+                <input value={p9Reason} onChange={(e) => setP9Reason(e.target.value)} placeholder="Reason / Note" className="rounded-lg border border-slate-300 px-2.5 py-1.5" />
+              </div>
+              <div className="flex gap-2">
+                <button
+                  type="button"
+                  disabled={busy}
+                  onClick={() =>
+                    void mutateHub(
+                      { action: "save_pmt09", transfer: { fromMajor: p9FromMaj, fromMinor: p9FromMin, toMajor: p9ToMaj, toMinor: p9ToMin, amount: Number(p9Amt || 0), reason: p9Reason } },
+                      "PMT-09 Transfer draft saved ✓"
+                    ).then((ok) => { if (ok) { setP9Amt(""); setP9Reason(""); } })
+                  }
+                  className="rounded-lg bg-[#4c3cce] px-3 py-1.5 font-semibold text-white disabled:opacity-50"
+                >
+                  Save PMT-09 Draft
+                </button>
+                <button
+                  type="button"
+                  disabled={busy}
+                  onClick={() =>
+                    void runGspProbe("gst_pmt09_transfer", "Submit PMT-09 Transfer (GSP)", {
+                      payload: { fromMajor: p9FromMaj, fromMinor: p9FromMin, toMajor: p9ToMaj, toMinor: p9ToMin, amount: Number(p9Amt || 0) },
+                    })
+                  }
+                  className="rounded-lg border border-indigo-300 bg-indigo-50 px-3 py-1.5 font-semibold text-[#4c3cce]"
+                >
+                  Push GSP API
+                </button>
+              </div>
+              {store.pmt09Transfers.slice(0, 3).map((t) => (
+                <div key={t.id} className="flex items-center justify-between text-[10px] font-mono bg-slate-50 rounded px-2 py-1">
+                  <span>{t.fromMajor}/{t.fromMinor} → {t.toMajor}/{t.toMinor}: ₹{fmt(t.amount)}</span>
+                  <button type="button" onClick={() => downloadJson(`PMT09_${t.id}.json`, buildPmt09TransferJson(gstin, t))} className="text-[#4c3cce] font-sans font-semibold hover:underline">JSON</button>
+                </div>
+              ))}
+            </div>
+
+            {/* DRC-03 */}
+            <div className="bg-white border border-slate-200 rounded-xl p-4 shadow-sm space-y-2.5">
+              <h4 className="font-bold text-slate-900 flex items-center gap-1.5"><AlertTriangle className="h-3.5 w-3.5 text-amber-600" /> DRC-03 Voluntary / Notice Payment</h4>
+              <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
+                <select value={d3Cause} onChange={(e) => setD3Cause(e.target.value as GstDrc03Record["cause"])} className="rounded-lg border border-slate-300 px-2 py-1.5 bg-white">
+                  {["VOLUNTARY", "SCN", "AUDIT", "INVESTIGATION", "SEC_73", "SEC_74", "SEC_74A", "ANNUAL_RETURN", "DRC_01B", "DRC_01C"].map((c) => <option key={c} value={c}>{c}</option>)}
+                </select>
+                <input value={d3NoticeRef} onChange={(e) => setD3NoticeRef(e.target.value)} placeholder="Notice Ref (Opt)" className="rounded-lg border border-slate-300 px-2 py-1.5 font-mono" />
+                <select value={d3Mode} onChange={(e) => setD3Mode(e.target.value as GstDrc03Record["payMode"])} className="rounded-lg border border-slate-300 px-2 py-1.5 bg-white">
+                  <option value="CASH_LEDGER">Cash Ledger</option>
+                  <option value="CREDIT_LEDGER">Credit Ledger</option>
+                  <option value="MIXED">Mixed</option>
+                </select>
+                <input type="number" min={0} value={d3Igst} onChange={(e) => setD3Igst(e.target.value)} placeholder="Tax IGST ₹" className="rounded-lg border border-slate-300 px-2 py-1.5 font-mono" />
+                <input type="number" min={0} value={d3Cgst} onChange={(e) => setD3Cgst(e.target.value)} placeholder="Tax CGST ₹" className="rounded-lg border border-slate-300 px-2 py-1.5 font-mono" />
+                <input type="number" min={0} value={d3Sgst} onChange={(e) => setD3Sgst(e.target.value)} placeholder="Tax SGST ₹" className="rounded-lg border border-slate-300 px-2 py-1.5 font-mono" />
+                <input type="number" min={0} value={d3Int} onChange={(e) => setD3Int(e.target.value)} placeholder="Interest ₹" className="rounded-lg border border-slate-300 px-2 py-1.5 font-mono" />
+                <input type="number" min={0} value={d3Pen} onChange={(e) => setD3Pen(e.target.value)} placeholder="Penalty ₹" className="rounded-lg border border-slate-300 px-2 py-1.5 font-mono" />
+                <input value={d3Remarks} onChange={(e) => setD3Remarks(e.target.value)} placeholder="Remarks" className="rounded-lg border border-slate-300 px-2 py-1.5" />
+              </div>
+              <div className="flex gap-2">
+                <button
+                  type="button"
+                  disabled={busy}
+                  onClick={() =>
+                    void mutateHub(
+                      {
+                        action: "save_drc03",
+                        drc03: {
+                          cause: d3Cause,
+                          linkedNoticeRef: d3NoticeRef,
+                          payMode: d3Mode,
+                          taxAmount: { igst: Number(d3Igst || 0), cgst: Number(d3Cgst || 0), sgst: Number(d3Sgst || 0), cess: 0 },
+                          interestAmount: { igst: Number(d3Int || 0), cgst: 0, sgst: 0, cess: 0 },
+                          penaltyAmount: { igst: Number(d3Pen || 0), cgst: 0, sgst: 0, cess: 0 },
+                          remarks: d3Remarks,
+                        },
+                      },
+                      "DRC-03 Payment draft saved ✓"
+                    )
+                  }
+                  className="rounded-lg bg-amber-600 hover:bg-amber-700 px-3 py-1.5 font-semibold text-white disabled:opacity-50"
+                >
+                  Save DRC-03 Draft
+                </button>
+                <button
+                  type="button"
+                  disabled={busy}
+                  onClick={() => void runGspProbe("gst_drc03_submit", "Submit DRC-03 (GSP)", { payload: { cause: d3Cause, linkedNoticeRef: d3NoticeRef, payMode: d3Mode } })}
+                  className="rounded-lg border border-amber-300 bg-amber-50 px-3 py-1.5 font-semibold text-amber-900"
+                >
+                  Push GSP API
+                </button>
+              </div>
+              {store.drc03Payments.slice(0, 3).map((d) => (
+                <div key={d.id} className="flex items-center justify-between text-[10px] font-mono bg-amber-50/70 rounded px-2 py-1">
+                  <span>{d.cause} {d.linkedNoticeRef ? `(${d.linkedNoticeRef})` : ""} • ₹{fmt(d.totalAmount)}</span>
+                  <button type="button" onClick={() => downloadJson(`DRC03_${d.id}.json`, buildDrc03PayloadJson(gstin, d))} className="text-amber-900 font-sans font-semibold hover:underline">JSON</button>
+                </div>
+              ))}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* ==================== TAB 4: REFUNDS (RFD-01 APPLY + ARN TRACKER) ==================== */}
+      {hubTab === "refunds" && (
+        <div className="space-y-4">
+          {/* Rule 89(4) / 89(5) Calculator */}
+          <div className="bg-white border border-indigo-200 rounded-xl p-4 shadow-sm space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <h4 className="font-bold text-slate-900">Refund Eligibility Calculator — Rule 89(4) EXPWOP &amp; Rule 89(5) Inverted Duty (Notif. 14/2022-CT)</h4>
+              <span className="font-mono font-extrabold text-sm text-[#4c3cce]">Indicative Max: ₹{fmt(refundEligibility.totalIndicativeMax)}</span>
+            </div>
+            <div className="grid grid-cols-2 sm:grid-cols-6 gap-2">
+              <input type="number" min={0} placeholder="Export Zero-Rated T/O" value={calcExpT} onChange={(e) => setCalcExpT(e.target.value)} className="rounded-lg border border-slate-300 px-2 py-1.5 font-mono" />
+              <input type="number" min={0} placeholder="Inverted Rated T/O" value={calcInvT} onChange={(e) => setCalcInvT(e.target.value)} className="rounded-lg border border-slate-300 px-2 py-1.5 font-mono" />
+              <input type="number" min={0} placeholder="Adjusted Total T/O" value={calcAdjT} onChange={(e) => setCalcAdjT(e.target.value)} className="rounded-lg border border-slate-300 px-2 py-1.5 font-mono" />
+              <input type="number" min={0} placeholder="Output Tax on IDS" value={calcOutInv} onChange={(e) => setCalcOutInv(e.target.value)} className="rounded-lg border border-slate-300 px-2 py-1.5 font-mono" />
+              <input type="number" min={0} placeholder="Net ITC (Inputs Goods)" value={calcItcGoods} onChange={(e) => setCalcItcGoods(e.target.value)} className="rounded-lg border border-slate-300 px-2 py-1.5 font-mono" />
+              <input type="number" min={0} placeholder="Net ITC (Input Svc)" value={calcItcSvc} onChange={(e) => setCalcItcSvc(e.target.value)} className="rounded-lg border border-slate-300 px-2 py-1.5 font-mono" />
+            </div>
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 font-mono text-[11px]">
+              <div className="rounded-lg bg-emerald-50 border border-emerald-200 px-3 py-2">Rule 89(4) EXPWOP (LUT): <strong>₹{fmt(refundEligibility.rule89_4ExpWopRefund)}</strong></div>
+              <div className="rounded-lg bg-indigo-50 border border-indigo-200 px-3 py-2">Rule 89(5) Inverted Duty: <strong>₹{fmt(refundEligibility.rule89_5InvertedRefund)}</strong> <span className="text-[10px] text-slate-500">({refundEligibility.goodsShareRatioPct}% goods ratio)</span></div>
+              <button
+                type="button"
+                onClick={() => {
+                  const val = Math.max(refundEligibility.rule89_4ExpWopRefund, refundEligibility.rule89_5InvertedRefund);
+                  setRfIgst(String(val));
+                  setRfCat(refundEligibility.rule89_5InvertedRefund > refundEligibility.rule89_4ExpWopRefund ? "IDS" : "EXPWOP");
+                }}
+                className="rounded-lg bg-[#4c3cce] text-white font-sans font-semibold px-3 py-2 hover:bg-[#3f31b8]"
+              >
+                Use Computed Amount in RFD-01 ↓
+              </button>
+            </div>
+          </div>
+
+          {/* Apply RFD-01 */}
+          <form onSubmit={handleSaveRefund} className="bg-white border border-slate-200 rounded-xl p-4 shadow-sm space-y-2.5">
+            <h4 className="font-bold text-slate-900">Apply / Draft Refund Application (GST RFD-01)</h4>
+            <div className="grid grid-cols-2 sm:grid-cols-5 gap-2">
+              <select value={rfCat} onChange={(e) => setRfCat(e.target.value as GstRefundCategory)} className="rounded-lg border border-slate-300 px-2 py-1.5 bg-white font-semibold">
+                <option value="EXPWOP">Export w/o Payment (LUT)</option>
+                <option value="EXPWP">Export w/ Payment (IGST)</option>
+                <option value="IDS">Inverted Duty Structure</option>
+                <option value="EXCESS_CASH">Excess Cash Ledger Balance</option>
+                <option value="SEZ_WOP">SEZ w/o Payment</option>
+                <option value="SEZ_WP">SEZ w/ Payment</option>
+                <option value="DEEMED_EXPORT">Deemed Export</option>
+                <option value="ASSESSMENT_ORDER">Assessment / Order</option>
+                <option value="OTHER">Other Refund</option>
+              </select>
+              <input type="date" value={rfFrom} onChange={(e) => setRfFrom(e.target.value)} aria-label="Refund Period From" className="rounded-lg border border-slate-300 px-2 py-1.5 font-mono" />
+              <input type="date" value={rfTo} onChange={(e) => setRfTo(e.target.value)} aria-label="Refund Period To" className="rounded-lg border border-slate-300 px-2 py-1.5 font-mono" />
+              <input value={rfBank} onChange={(e) => setRfBank(e.target.value)} placeholder="Bank Account No" className="rounded-lg border border-slate-300 px-2 py-1.5 font-mono" />
+              <input value={rfIfsc} onChange={(e) => setRfIfsc(e.target.value.toUpperCase())} placeholder="IFSC Code" className="rounded-lg border border-slate-300 px-2 py-1.5 font-mono uppercase" />
+              <input type="number" min={0} value={rfIgst} onChange={(e) => setRfIgst(e.target.value)} placeholder="IGST Claim ₹" className="rounded-lg border border-slate-300 px-2 py-1.5 font-mono" />
+              <input type="number" min={0} value={rfCgst} onChange={(e) => setRfCgst(e.target.value)} placeholder="CGST Claim ₹" className="rounded-lg border border-slate-300 px-2 py-1.5 font-mono" />
+              <input type="number" min={0} value={rfSgst} onChange={(e) => setRfSgst(e.target.value)} placeholder="SGST Claim ₹" className="rounded-lg border border-slate-300 px-2 py-1.5 font-mono" />
+              <input type="number" min={0} value={rfCess} onChange={(e) => setRfCess(e.target.value)} placeholder="CESS Claim ₹" className="rounded-lg border border-slate-300 px-2 py-1.5 font-mono" />
+            </div>
+            <label className="inline-flex items-center gap-2 text-[11px] font-semibold text-slate-700 cursor-pointer">
+              <input type="checkbox" checked={rfUndertaking} onChange={(e) => setRfUndertaking(e.target.checked)} className="accent-[#4c3cce]" />
+              I declare that incidence of tax has not been passed on (Unjust Enrichment undertaking u/s 54(4) / Rule 89).
+            </label>
+            <div className="flex flex-wrap gap-2 items-center">
+              <button type="submit" disabled={busy} className="rounded-lg bg-[#4c3cce] px-4 py-1.5 font-semibold text-white disabled:opacity-50">
+                Save RFD-01 Claim Draft
+              </button>
+              <button
+                type="button"
+                disabled={busy || !rfUndertaking}
+                onClick={() =>
+                  void runGspProbe("gst_refund_apply", "Submit RFD-01 Refund Application (GSP)", {
+                    payload: { category: rfCat, periodFrom: rfFrom, periodTo: rfTo, igst: Number(rfIgst || 0), cgst: Number(rfCgst || 0), sgst: Number(rfSgst || 0), cess: Number(rfCess || 0), bankAccountNo: rfBank, bankIfsc: rfIfsc },
+                  })
+                }
+                className="rounded-lg border border-indigo-300 bg-indigo-50 px-3 py-1.5 font-semibold text-[#4c3cce] disabled:opacity-50"
+              >
+                Submit via GSP API
+              </button>
+              <div className="ml-auto flex items-center gap-1.5">
+                <input value={arnLookup} onChange={(e) => setArnLookup(e.target.value.toUpperCase())} placeholder="15-char ARN to track" className="w-40 rounded-lg border border-slate-300 px-2.5 py-1.5 font-mono uppercase" />
+                <button
+                  type="button"
+                  disabled={busy || !arnLookup.trim()}
+                  onClick={() => void runGspProbe("gst_refund_status", `Track Refund ARN ${arnLookup.trim()}`, { arn: arnLookup.trim() })}
+                  className="rounded-lg bg-emerald-700 hover:bg-emerald-800 px-3 py-1.5 font-semibold text-white disabled:opacity-50"
+                >
+                  Track ARN Status (API)
+                </button>
+              </div>
+            </div>
+          </form>
+
+          {/* Refund Claims Table */}
+          <div className="bg-white border border-slate-200 rounded-xl shadow-sm overflow-x-auto">
+            <table className="w-full text-[11px]">
+              <thead className="bg-slate-50 text-slate-600">
+                <tr>
+                  <th className="py-2 px-3 text-left">Category / Period</th>
+                  <th className="py-2 px-2 text-left">ARN</th>
+                  <th className="py-2 px-2 text-right">Claimed Total</th>
+                  <th className="py-2 px-2 text-center">Status Stage</th>
+                  <th className="py-2 px-2 text-center">Actions</th>
+                </tr>
+              </thead>
+              <tbody>
+                {store.refunds.length === 0 ? (
+                  <tr>
+                    <td colSpan={5} className="py-8 text-center text-slate-400">
+                      No refund claims saved yet. Use the calculator &amp; RFD-01 form above.
+                    </td>
+                  </tr>
+                ) : (
+                  store.refunds.map((r) => (
+                    <tr key={r.id} className="border-t border-slate-100">
+                      <td className="py-2 px-3">
+                        <strong className="text-slate-900">{r.category}</strong>
+                        <div className="text-[10px] font-mono text-slate-500">{r.periodFrom} → {r.periodTo}</div>
+                      </td>
+                      <td className="py-2 px-2 font-mono">{r.arn || "Pending ARN"}</td>
+                      <td className="py-2 px-2 text-right font-mono font-bold">₹{fmt(r.totalClaimed)}</td>
+                      <td className="py-2 px-2 text-center">
+                        <select
+                          aria-label={`Refund status for ${r.category}`}
+                          value={r.status}
+                          onChange={(e) =>
+                            void mutateHub({ action: "update_refund_status", id: r.id, status: e.target.value as GstRefundStatus }, "Refund status updated ✓")
+                          }
+                          className="rounded border border-slate-300 bg-white px-2 py-0.5 text-[10px] font-semibold"
+                        >
+                          {["DRAFT", "ARN_GENERATED", "RFD-02_ACK", "RFD-03_DEFICIENCY", "RFD-04_PROVISIONAL", "RFD-06_SANCTIONED", "RFD-05_CREDITED", "REJECTED"].map((st) => (
+                            <option key={st} value={st}>{st}</option>
+                          ))}
+                        </select>
+                      </td>
+                      <td className="py-2 px-2 text-center">
+                        <div className="inline-flex items-center gap-1.5">
+                          <button type="button" onClick={() => downloadJson(`RFD01_${r.id}.json`, buildRfd01RefundJson(gstin, r))} className="text-[#4c3cce] font-semibold hover:underline">
+                            RFD-01 JSON
+                          </button>
+                          {r.arn && (
+                            <button type="button" onClick={() => void runGspProbe("gst_refund_status", `Track ${r.arn}`, { arn: r.arn })} className="text-emerald-700 font-semibold hover:underline">
+                              Check API
+                            </button>
+                          )}
+                          <button type="button" aria-label={`Delete refund ${r.id}`} onClick={() => void mutateHub({ action: "delete_refund", id: r.id }, "Refund claim removed")} className="text-rose-500 p-0.5">
+                            <Trash2 className="h-3.5 w-3.5" />
+                          </button>
+                        </div>
+                      </td>
+                    </tr>
+                  ))
+                )}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      )}
+
+      {/* ==================== TAB 5: ALL GSP APIs CONSOLE ==================== */}
+      {hubTab === "apis" && (
+        <div className="bg-white border border-slate-200 rounded-xl shadow-sm overflow-x-auto">
+          <div className="p-4 border-b border-slate-100">
+            <h4 className="font-bold text-slate-900">Complete GST API Capability Matrix (Honest Provider Coverage)</h4>
+            <p className="text-[11px] text-slate-500 mt-0.5">
+              Every live <code className="font-mono">gstinapi.in v1.2.0</code> endpoint fires immediately; endpoints requiring a direct GSTN GSP (Notices, Liability/Reversal/RCM details, Challans, Refunds) report honestly without fake data and provide ready official JSON drafts.
+            </p>
+          </div>
+          <table className="w-full text-[11px]">
+            <thead className="bg-slate-50 text-slate-600">
+              <tr>
+                <th className="py-2 px-3 text-left">Module</th>
+                <th className="py-2 px-2 text-left">Capability</th>
+                <th className="py-2 px-2 text-center">API Coverage</th>
+                <th className="py-2 px-2 text-left">Endpoint / Note</th>
+                <th className="py-2 px-3 text-center">Run</th>
+              </tr>
+            </thead>
+            <tbody>
+              {GST_API_CAPABILITY_MATRIX.map((row) => (
+                <tr key={row.gspAction + row.operation} className="border-t border-slate-100 hover:bg-slate-50">
+                  <td className="py-2 px-3 font-bold text-slate-800">{row.module}</td>
+                  <td className="py-2 px-2 text-slate-700">{row.operation}</td>
+                  <td className="py-2 px-2 text-center">
+                    <span
+                      className={`rounded-full px-2 py-0.5 text-[9px] font-bold ${
+                        row.providerStatus === "LIVE_GSTINAPI"
+                          ? "bg-emerald-100 text-emerald-800"
+                          : "bg-amber-100 text-amber-800"
+                      }`}
+                    >
+                      {row.providerStatus === "LIVE_GSTINAPI" ? "LIVE GSP ✓" : "DIRECT GSP / JSON"}
+                    </span>
+                  </td>
+                  <td className="py-2 px-2 font-mono text-[10px] text-slate-500">{row.endpointNote}</td>
+                  <td className="py-2 px-3 text-center">
+                    <button
+                      type="button"
+                      disabled={busy}
+                      onClick={() => void runGspProbe(row.gspAction, row.operation)}
+                      className="rounded border border-indigo-200 bg-indigo-50 px-2.5 py-1 text-[10px] font-bold text-[#4c3cce] hover:bg-indigo-100 disabled:opacity-50"
+                    >
+                      Run
+                    </button>
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      )}
+
+      {/* Live Response Inspector */}
+      {apiResult && (
+        <div className="bg-white border border-slate-200 rounded-xl p-4 shadow-sm space-y-2">
+          <div className="flex items-center justify-between">
+            <span className="font-bold text-slate-900 flex items-center gap-1.5">
+              <CheckCircle2 className="h-4 w-4 text-[#4c3cce]" /> {apiResult.label}
+            </span>
+            <button type="button" aria-label="Close API response panel" onClick={() => setApiResult(null)} className="text-slate-400 hover:text-slate-700 font-bold text-xs">
+              Close ✕
+            </button>
+          </div>
+          {Boolean(apiResult.data.note) && (
+            <div className={`rounded-lg px-3 py-2 text-[11px] font-medium ${apiResult.data.providerUnsupported ? "border border-amber-200 bg-amber-50 text-amber-900" : "border border-emerald-200 bg-emerald-50 text-emerald-900"}`}>
+              {String(apiResult.data.note)}
+            </div>
+          )}
+          <pre className="max-h-56 overflow-auto rounded-lg bg-slate-950 p-3 text-[10px] font-mono text-emerald-300">
+            {JSON.stringify(apiResult.data, null, 2)}
+          </pre>
+        </div>
+      )}
+    </div>
+  );
+}

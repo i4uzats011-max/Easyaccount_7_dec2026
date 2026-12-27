@@ -1,0 +1,491 @@
+export type GstNoticeFormType =
+  | "ASMT-10"
+  | "DRC-01"
+  | "DRC-01A"
+  | "DRC-01B"
+  | "DRC-01C"
+  | "DRC-07"
+  | "REG-17"
+  | "ADT-01"
+  | "RFD-08"
+  | "SCN"
+  | "OTHER";
+
+export type GstNoticeStatus = "OPEN" | "IN_REVIEW" | "REPLIED" | "PAID_DRC03" | "CLOSED";
+
+export interface GstNoticeRecord {
+  id: string;
+  refNo: string;
+  din?: string;
+  formType: GstNoticeFormType;
+  section?: string;
+  period: string;
+  issueDate: string;
+  dueDate: string;
+  taxDemand: number;
+  interestDemand: number;
+  penaltyDemand: number;
+  status: GstNoticeStatus;
+  replyForm?: string;
+  replyArn?: string;
+  subject: string;
+  notes?: string;
+  source: "PORTAL_API" | "MANUAL" | "BOOKS_AUTO_RISK";
+  updatedAt: string;
+}
+
+export interface GstTaxHeadMatrix {
+  igst: number;
+  cgst: number;
+  sgst: number;
+  cess: number;
+}
+
+export interface GstMinorHeadMatrix {
+  tax: number;
+  interest: number;
+  penalty: number;
+  fee: number;
+  other: number;
+}
+
+export interface GstChallanRecord {
+  id: string;
+  cpin?: string;
+  cin?: string;
+  challanType: "PMT-06";
+  reason: "ANY_OTHER" | "QRMP_MONTHLY" | "DEMAND" | "DRC_03";
+  paymentMode: "EPAYMENT" | "NEFT_RTGS" | "OTC";
+  retPeriod: string;
+  igst: GstMinorHeadMatrix;
+  cgst: GstMinorHeadMatrix;
+  sgst: GstMinorHeadMatrix;
+  cess: GstMinorHeadMatrix;
+  totalAmount: number;
+  status: "DRAFT" | "CPIN_GENERATED" | "PAID" | "EXPIRED";
+  createdAt: string;
+  expiryDate?: string;
+  notes?: string;
+}
+
+export interface GstPmt09TransferRecord {
+  id: string;
+  arn?: string;
+  fromMajor: "IGST" | "CGST" | "SGST" | "CESS";
+  fromMinor: "tax" | "interest" | "penalty" | "fee" | "other";
+  toMajor: "IGST" | "CGST" | "SGST" | "CESS";
+  toMinor: "tax" | "interest" | "penalty" | "fee" | "other";
+  amount: number;
+  reason?: string;
+  status: "DRAFT" | "SUBMITTED" | "FILED";
+  createdAt: string;
+}
+
+export interface GstDrc03Record {
+  id: string;
+  arn?: string;
+  cause: "VOLUNTARY" | "SCN" | "AUDIT" | "INVESTIGATION" | "SEC_73" | "SEC_74" | "SEC_74A" | "ANNUAL_RETURN" | "DRC_01B" | "DRC_01C";
+  linkedNoticeRef?: string;
+  periodFrom: string;
+  periodTo: string;
+  payMode: "CASH_LEDGER" | "CREDIT_LEDGER" | "MIXED";
+  taxAmount: GstTaxHeadMatrix;
+  interestAmount: GstTaxHeadMatrix;
+  penaltyAmount: GstTaxHeadMatrix;
+  totalAmount: number;
+  status: "DRAFT" | "SUBMITTED" | "FILED";
+  createdAt: string;
+  remarks?: string;
+}
+
+export type GstRefundCategory =
+  | "EXPWOP"
+  | "EXPWP"
+  | "IDS"
+  | "EXCESS_CASH"
+  | "DEEMED_EXPORT"
+  | "SEZ_WOP"
+  | "SEZ_WP"
+  | "ASSESSMENT_ORDER"
+  | "OTHER";
+
+export type GstRefundStatus =
+  | "DRAFT"
+  | "ARN_GENERATED"
+  | "RFD-02_ACK"
+  | "RFD-03_DEFICIENCY"
+  | "RFD-04_PROVISIONAL"
+  | "RFD-06_SANCTIONED"
+  | "RFD-05_CREDITED"
+  | "REJECTED";
+
+export interface GstRefundClaimRecord {
+  id: string;
+  arn?: string;
+  category: GstRefundCategory;
+  periodFrom: string;
+  periodTo: string;
+  claimedIgst: number;
+  claimedCgst: number;
+  claimedSgst: number;
+  claimedCess: number;
+  totalClaimed: number;
+  bankAccountNo?: string;
+  bankIfsc?: string;
+  undertakingAccepted: boolean;
+  status: GstRefundStatus;
+  lastCheckedAt?: string;
+  portalStatusNote?: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface GstReversalStatementEntry {
+  id: string;
+  period: string;
+  entryType: "REVERSAL_TABLE_4B2" | "RULE_37_180D" | "RULE_42_43" | "RECLAIM_TABLE_4D1";
+  igst: number;
+  cgst: number;
+  sgst: number;
+  cess: number;
+  total: number;
+  reason: string;
+  createdAt: string;
+}
+
+export interface GstPortalHubStore {
+  notices: GstNoticeRecord[];
+  challans: GstChallanRecord[];
+  pmt09Transfers: GstPmt09TransferRecord[];
+  drc03Payments: GstDrc03Record[];
+  refunds: GstRefundClaimRecord[];
+  reversals: GstReversalStatementEntry[];
+  lastGspSyncAt?: string;
+  customGspNoticeEndpoint?: string;
+}
+
+export function emptyPortalHubStore(): GstPortalHubStore {
+  return {
+    notices: [],
+    challans: [],
+    pmt09Transfers: [],
+    drc03Payments: [],
+    refunds: [],
+    reversals: [],
+  };
+}
+
+export function sumMinorHead(h: GstMinorHeadMatrix): number {
+  const n = (v: number) => (Number.isFinite(Number(v)) ? Math.max(0, Number(v)) : 0);
+  return round2(n(h.tax) + n(h.interest) + n(h.penalty) + n(h.fee) + n(h.other));
+}
+
+export function round2(n: number): number {
+  return Number.isFinite(Number(n)) ? Math.round(Number(n) * 100) / 100 : 0;
+}
+
+export interface VoucherLikeForGstHub {
+  id: string;
+  voucher_type: string;
+  status: string;
+  posting_date: string;
+  taxable_amount?: string | number | null;
+  gst_amount?: string | number | null;
+  igst_amount?: string | number | null;
+  cgst_amount?: string | number | null;
+  sgst_amount?: string | number | null;
+  cess_amount?: string | number | null;
+  total_amount?: string | number | null;
+  is_rcm?: boolean | null;
+  is_import?: boolean | null;
+  is_eligible_for_itc?: boolean | null;
+  gst_registration_type?: string | null;
+  country_of_residence?: string | null;
+}
+
+export interface SixGstLedgersSummary {
+  creditLedger: {
+    igst: number;
+    cgst: number;
+    sgst: number;
+    cess: number;
+    total: number;
+  };
+  cashLedgerEstimate: {
+    netCashPayable: number;
+    rcmCashLiability: number;
+    totalCashRequired: number;
+  };
+  liabilityRegister: {
+    part1ReturnOutput: number;
+    part2OpenNoticesDemand: number;
+    totalLiability: number;
+  };
+  reversalAndReclaim: {
+    totalReversed: number;
+    totalReclaimed: number;
+    netReclaimableBalance: number;
+  };
+  rcmStatement: {
+    rcmLiabilityTotal: number;
+    rcmEligibleItcTotal: number;
+    rcmIgst: number;
+    rcmCgst: number;
+    rcmSgst: number;
+  };
+  negativeLiabilityStatement: {
+    creditNoteExcess: number;
+    salesOutput: number;
+    carryForwardNegative: number;
+  };
+}
+
+function splitVoucherTax(v: VoucherLikeForGstHub): GstTaxHeadMatrix {
+  const igst = Math.max(0, Number(v.igst_amount || 0) || 0);
+  const cgst = Math.max(0, Number(v.cgst_amount || 0) || 0);
+  const sgst = Math.max(0, Number(v.sgst_amount || 0) || 0);
+  const cess = Math.max(0, Number(v.cess_amount || 0) || 0);
+  if (igst > 0 || cgst > 0 || sgst > 0 || cess > 0) {
+    return { igst: round2(igst), cgst: round2(cgst), sgst: round2(sgst), cess: round2(cess) };
+  }
+  const tot = Math.max(0, Number(v.gst_amount || 0) || 0);
+  if (v.is_import) return { igst: round2(tot), cgst: 0, sgst: 0, cess: 0 };
+  const half = round2(tot / 2);
+  return { igst: 0, cgst: half, sgst: round2(tot - half), cess: 0 };
+}
+
+/**
+ * Computes all 6 GST electronic ledger estimates strictly from POSTED vouchers + persisted hub store.
+ */
+export function computeBooksSixGstLedgers(
+  vouchers: VoucherLikeForGstHub[],
+  store: GstPortalHubStore
+): SixGstLedgersSummary {
+  const posted = vouchers.filter((v) => v.status === "POSTED");
+  let crI = 0, crC = 0, crS = 0, crCs = 0;
+  let outTotal = 0, cnTotal = 0;
+  let rcmI = 0, rcmC = 0, rcmS = 0, rcmItc = 0;
+
+  for (const v of posted) {
+    const t = splitVoucherTax(v);
+    const sum = t.igst + t.cgst + t.sgst + t.cess;
+    if (v.voucher_type === "SALES") {
+      outTotal += sum;
+    } else if (v.voucher_type === "CREDIT_NOTE") {
+      cnTotal += sum;
+    } else if (v.voucher_type === "PURCHASE" || v.voucher_type === "EXPENSE") {
+      if (v.is_eligible_for_itc !== false) {
+        crI += t.igst;
+        crC += t.cgst;
+        crS += t.sgst;
+        crCs += t.cess;
+      }
+      if (v.is_rcm) {
+        rcmI += t.igst;
+        rcmC += t.cgst;
+        rcmS += t.sgst;
+        if (v.is_eligible_for_itc !== false) rcmItc += sum;
+      }
+    } else if (v.voucher_type === "DEBIT_NOTE") {
+      crI -= t.igst;
+      crC -= t.cgst;
+      crS -= t.sgst;
+      crCs -= t.cess;
+    }
+  }
+
+  const crTotal = round2(Math.max(0, crI) + Math.max(0, crC) + Math.max(0, crS) + Math.max(0, crCs));
+  const netOut = round2(Math.max(0, outTotal - cnTotal));
+  const rcmTotal = round2(rcmI + rcmC + rcmS);
+  const netCash = round2(Math.max(0, netOut - crTotal));
+  const openDemand = round2(
+    store.notices
+      .filter((n) => n.status !== "CLOSED" && n.status !== "PAID_DRC03")
+      .reduce((s, n) => s + Math.max(0, n.taxDemand + n.interestDemand + n.penaltyDemand), 0)
+  );
+  const totalReversed = round2(
+    store.reversals
+      .filter((r) => r.entryType !== "RECLAIM_TABLE_4D1")
+      .reduce((s, r) => s + Math.max(0, r.total), 0)
+  );
+  const totalReclaimed = round2(
+    store.reversals
+      .filter((r) => r.entryType === "RECLAIM_TABLE_4D1")
+      .reduce((s, r) => s + Math.max(0, r.total), 0)
+  );
+
+  return {
+    creditLedger: {
+      igst: round2(Math.max(0, crI)),
+      cgst: round2(Math.max(0, crC)),
+      sgst: round2(Math.max(0, crS)),
+      cess: round2(Math.max(0, crCs)),
+      total: crTotal,
+    },
+    cashLedgerEstimate: {
+      netCashPayable: netCash,
+      rcmCashLiability: rcmTotal,
+      totalCashRequired: round2(netCash + rcmTotal),
+    },
+    liabilityRegister: {
+      part1ReturnOutput: netOut,
+      part2OpenNoticesDemand: openDemand,
+      totalLiability: round2(netOut + openDemand + rcmTotal),
+    },
+    reversalAndReclaim: {
+      totalReversed,
+      totalReclaimed,
+      netReclaimableBalance: round2(Math.max(0, totalReversed - totalReclaimed)),
+    },
+    rcmStatement: {
+      rcmLiabilityTotal: rcmTotal,
+      rcmEligibleItcTotal: round2(rcmItc),
+      rcmIgst: round2(rcmI),
+      rcmCgst: round2(rcmC),
+      rcmSgst: round2(rcmS),
+    },
+    negativeLiabilityStatement: {
+      creditNoteExcess: round2(Math.max(0, cnTotal - outTotal)),
+      salesOutput: round2(outTotal),
+      carryForwardNegative: round2(Math.max(0, cnTotal - outTotal)),
+    },
+  };
+}
+
+/**
+ * Computes exact GST Refund Eligibility under:
+ * - Rule 89(4): Exports without payment (LUT — EXPWOP)
+ * - Rule 89(5) Notif. 14/2022-CT: Inverted Duty Structure (proportionate Net ITC ratio)
+ */
+export function computeGstRefundEligibility(params: {
+  exportZeroRatedTurnover: number;
+  invertedRatedTurnover: number;
+  adjustedTotalTurnover: number;
+  outputTaxOnInverted: number;
+  netItcInputsGoods: number;
+  netItcInputServices: number;
+  excessCashLedgerBalance?: number;
+}) {
+  const safe = (v: number) => (Number.isFinite(Number(v)) ? Math.max(0, Number(v)) : 0);
+  const expT = safe(params.exportZeroRatedTurnover);
+  const invT = safe(params.invertedRatedTurnover);
+  const adjT = Math.max(safe(params.adjustedTotalTurnover), expT + invT);
+  const outInv = safe(params.outputTaxOnInverted);
+  const itcGoods = safe(params.netItcInputsGoods);
+  const itcServices = safe(params.netItcInputServices);
+  const totalItc = itcGoods + itcServices;
+
+  const rule89_4ExpWopRefund = adjT > 0 ? round2((expT * totalItc) / adjT) : 0;
+  // Notif. 14/2022-CT: subtract OutputTax * (Net ITC Inputs / (Net ITC Inputs + Input Services ITC))
+  const goodsShareRatio = totalItc > 0 ? itcGoods / totalItc : 1;
+  const rule89_5Raw = adjT > 0 ? (invT * itcGoods) / adjT - outInv * goodsShareRatio : 0;
+  const rule89_5InvertedRefund = round2(Math.max(0, rule89_5Raw));
+  const excessCashRefund = round2(safe(params.excessCashLedgerBalance ?? 0));
+
+  return {
+    rule89_4ExpWopRefund,
+    rule89_5InvertedRefund,
+    goodsShareRatioPct: round2(goodsShareRatio * 100),
+    excessCashRefund,
+    totalIndicativeMax: round2(rule89_4ExpWopRefund + rule89_5InvertedRefund + excessCashRefund),
+  };
+}
+
+export function buildPmt06ChallanJson(gstin: string, c: GstChallanRecord) {
+  return {
+    form: "GST PMT-06",
+    gstin,
+    reason: c.reason,
+    paymentMode: c.paymentMode,
+    retPeriod: c.retPeriod,
+    cpin: c.cpin || null,
+    cin: c.cin || null,
+    taxDetails: {
+      igst: c.igst,
+      cgst: c.cgst,
+      sgst: c.sgst,
+      cess: c.cess,
+      total: c.totalAmount,
+    },
+    generatedAt: c.createdAt,
+  };
+}
+
+export function buildPmt09TransferJson(gstin: string, t: GstPmt09TransferRecord) {
+  return {
+    form: "GST PMT-09",
+    gstin,
+    arn: t.arn || null,
+    transferFrom: { majorHead: t.fromMajor, minorHead: t.fromMinor },
+    transferTo: { majorHead: t.toMajor, minorHead: t.toMinor },
+    amount: t.amount,
+    reason: t.reason || "Intra/Inter-head Cash Ledger reallocation",
+    createdAt: t.createdAt,
+  };
+}
+
+export function buildDrc03PayloadJson(gstin: string, d: GstDrc03Record) {
+  return {
+    form: "GST DRC-03",
+    gstin,
+    causeOfPayment: d.cause,
+    linkedNoticeRef: d.linkedNoticeRef || null,
+    taxPeriod: { from: d.periodFrom, to: d.periodTo },
+    paymentMode: d.payMode,
+    breakup: {
+      tax: d.taxAmount,
+      interest: d.interestAmount,
+      penalty: d.penaltyAmount,
+      total: d.totalAmount,
+    },
+    remarks: d.remarks || "",
+    createdAt: d.createdAt,
+  };
+}
+
+export function buildRfd01RefundJson(gstin: string, r: GstRefundClaimRecord) {
+  return {
+    form: "GST RFD-01",
+    gstin,
+    arn: r.arn || null,
+    refundCategory: r.category,
+    taxPeriod: { from: r.periodFrom, to: r.periodTo },
+    claimedAmounts: {
+      igst: r.claimedIgst,
+      cgst: r.claimedCgst,
+      sgst: r.claimedSgst,
+      cess: r.claimedCess,
+      total: r.totalClaimed,
+    },
+    bankDetails: {
+      accountNo: r.bankAccountNo || "",
+      ifsc: r.bankIfsc || "",
+    },
+    declarationAccepted: r.undertakingAccepted,
+    status: r.status,
+    generatedAt: r.createdAt,
+  };
+}
+
+export interface GstApiCapabilityRow {
+  module: string;
+  operation: string;
+  providerStatus: "LIVE_GSTINAPI" | "DIRECT_GSP_BRIDGE" | "JSON_AND_PORTAL_SYNC";
+  gspAction: string;
+  endpointNote: string;
+}
+
+export const GST_API_CAPABILITY_MATRIX: GstApiCapabilityRow[] = [
+  { module: "Auth & Session", operation: "6h Portal OTP Request / Verify / Connections / Disconnect", providerStatus: "LIVE_GSTINAPI", gspAction: "gst_connect_request_otp", endpointNote: "POST /v1/gst/filing/connections" },
+  { module: "Electronic Ledgers", operation: "Cash & Credit Ledger Balances (IGST/CGST/SGST/CESS)", providerStatus: "LIVE_GSTINAPI", gspAction: "gstr3b_ledgers", endpointNote: "POST /v1/gstr3b/ledgers" },
+  { module: "Electronic Ledgers", operation: "Liability Register (PMT-01) Detailed Statement", providerStatus: "DIRECT_GSP_BRIDGE", gspAction: "gst_liability_ledger_fetch", endpointNote: "Requires Direct GSTN GSP (or Portal JSON import)" },
+  { module: "Electronic Ledgers", operation: "Credit Reversal & Reclaim Statement (Table 4B2/4D1)", providerStatus: "DIRECT_GSP_BRIDGE", gspAction: "gst_reversal_ledger_fetch", endpointNote: "Requires Direct GSTN GSP + Local Rule 37/42/43 Tracker" },
+  { module: "Electronic Ledgers", operation: "RCM Liability & ITC Statement (Sec 9(3)/9(4))", providerStatus: "DIRECT_GSP_BRIDGE", gspAction: "gst_rcm_ledger_fetch", endpointNote: "Requires Direct GSTN GSP + Books RCM Ledger" },
+  { module: "Notices & Orders", operation: "Fetch ASMT-10 / DRC-01 / DRC-01B / DRC-01C / DRC-07 / SCN", providerStatus: "DIRECT_GSP_BRIDGE", gspAction: "gst_notices_fetch", endpointNote: "Direct GSTN GSP or Register + JSON Draft Export" },
+  { module: "Payments & Challans", operation: "Create PMT-06 Challan / Check CPIN-CIN Status", providerStatus: "DIRECT_GSP_BRIDGE", gspAction: "gst_challan_create", endpointNote: "Direct GSTN GSP + Official PMT-06 JSON Builder" },
+  { module: "Payments & Challans", operation: "PMT-09 Cash Ledger Transfer & DRC-03 Voluntary Payment", providerStatus: "DIRECT_GSP_BRIDGE", gspAction: "gst_pmt09_transfer", endpointNote: "Direct GSTN GSP + Official JSON Draft" },
+  { module: "Refunds", operation: "Apply RFD-01 Refund & Track 15-Char ARN Status", providerStatus: "DIRECT_GSP_BRIDGE", gspAction: "gst_refund_apply", endpointNote: "Rule 89(4)/89(5) Auto-Calc + RFD-01 JSON + GSP Submit" },
+  { module: "Returns & IMS", operation: "GSTR-1 / 1A / 2A / 2B / 3B Fetch, Save, Offset, EVC File & IMS", providerStatus: "LIVE_GSTINAPI", gspAction: "gstr1_fetch", endpointNote: "Full gstinapi.in v1.2.0 lifecycle" },
+  { module: "E-Invoice & E-Way", operation: "IRN Generate/Cancel/Details + EWB Generate/Extend/PDF/Close", providerStatus: "LIVE_GSTINAPI", gspAction: "ewaybill_generate", endpointNote: "Live NIC IRP/EWB with encrypted entity vault" },
+  { module: "Master & Recon", operation: "GSTIN Profile, PAN→GSTINs, Udyam, MCA CIN, HSN, Watchlists, Webhooks", providerStatus: "LIVE_GSTINAPI", gspAction: "gstin_complete_profile", endpointNote: "Live gstinapi.in v1.2.0 tools" },
+];
