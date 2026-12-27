@@ -673,7 +673,7 @@ export function buildGstr9And9cArchitecture(input: {
     gstr9Applicability,
     gstr9cApplicability,
     gstr9: {
-      part2OutwardTaxable: Number((salesTaxable - exportsAndNil).toFixed(2)),
+      part2OutwardTaxable: Number((salesTaxable + outwardDnTaxable - exportsAndNil).toFixed(2)),
       part2ExportsAndNil: Number(exportsAndNil.toFixed(2)),
       part2CreditNotesNet: Number((-cnTaxable).toFixed(2)),
       part2TotalOutputTax: Number(outTax.toFixed(2)),
