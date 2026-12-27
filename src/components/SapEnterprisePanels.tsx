@@ -1,6 +1,6 @@
 "use client";
 
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { csvSafeCell } from "@/lib/csv-safe";
 import { AlertTriangle, BookOpen, Download, ExternalLink, Factory, FileSpreadsheet, History, Lock, Package, Plus, RefreshCw, Shield, Sparkles, Trash2, Truck, Unlock, Users } from "lucide-react";
 import type {
@@ -1511,7 +1511,11 @@ export function PartiesAgingPanel({
       onError("Create an entity first before posting interest.");
       return;
     }
-    const principal = Number(party.loan_principal) > 0 ? Number(party.loan_principal) : 100000;
+    const principal = Number(party.loan_principal);
+    if (!Number.isFinite(principal) || principal <= 0) {
+      onError(`Set a positive Loan Principal on ${party.name} before posting interest.`);
+      return;
+    }
     setBusy(true);
     try {
       const res = await fetch("/api/accounting/parties", {
@@ -1994,7 +1998,7 @@ export function PartiesAgingPanel({
           <div className="space-y-1.5 pt-2 max-h-48 overflow-y-auto">
             {parties.map((p) => {
               const rate = Number(p.interest_rate_pct ?? 0);
-              const principal = Number(p.loan_principal ?? 0) || 100000;
+              const principal = Number(p.loan_principal ?? 0);
               const monthlyInterest = (principal * rate) / 1200;
               const isGain = p.party_type === "CUSTOMER" || p.party_type === "LOAN_BORROWER";
               return (
@@ -2606,7 +2610,7 @@ export function Gstr9CompliancePanel({
   if (!compliance) return null;
 
   const selectedParty = parties.find((p) => p.id === selectedProfilePartyId);
-  const activeGstin = selectedParty?.gstin || entityGstin || "00AAAAA0000A1Z5";
+  const activeGstin = selectedParty?.gstin || entityGstin || "";
   const activeName = selectedParty?.name || entityName;
   const turnover = Number(compliance.aggregateTurnover || 0);
   const taxableVal = Number(
@@ -3182,9 +3186,14 @@ export function BankSuspenseAndVerifierPanel({
     }
   }
 
-  async function handleReconcile(suspenseId: string, rowEntityId: string, createNewParty = false) {
+  async function handleReconcile(
+    suspenseId: string,
+    rowEntityId: string,
+    createNewParty = false,
+    customPartyOverride?: string
+  ) {
     const rowAccounts = accounts.filter((a) => a.entity_id === rowEntityId);
-    const customParty = (newPartyInputs[suspenseId] ?? "").trim();
+    const customParty = (customPartyOverride ?? newPartyInputs[suspenseId] ?? "").trim();
     const targetAccountId =
       !createNewParty
         ? selectedGl[suspenseId] ??
@@ -3443,10 +3452,8 @@ export function BankSuspenseAndVerifierPanel({
                         type="button"
                         disabled={busy}
                         onClick={() => {
-                          if (!newPartyInputs[row.id] && partyHintMatch?.[1]) {
-                            newPartyInputs[row.id] = partyHintMatch[1];
-                          }
-                          void handleReconcile(row.id, row.entity_id, true);
+                          const nameToUse = (newPartyInputs[row.id] ?? partyHintMatch?.[1] ?? "").trim();
+                          void handleReconcile(row.id, row.entity_id, true, nameToUse);
                         }}
                         className="rounded bg-indigo-500 px-2.5 py-1 text-[11px] font-semibold text-white whitespace-nowrap"
                       >
@@ -3516,6 +3523,10 @@ export function GspEwayConsole({
   const [vehicleNo, setVehicleNo] = useState("MH01GC1234");
   const [cargoWeightKg, setCargoWeightKg] = useState("12000");
   const [fromPincode, setFromPincode] = useState(normalizePincode(entityPincode) || "400001");
+  useEffect(() => {
+    const pin = normalizePincode(entityPincode);
+    if (pin) queueMicrotask(() => setFromPincode(pin));
+  }, [entityId, entityPincode]);
   const [toPincode, setToPincode] = useState("110001");
   const [transDistanceKm, setTransDistanceKm] = useState("0");
   const [distanceNote, setDistanceNote] = useState<string | null>(null);
@@ -3562,7 +3573,13 @@ export function GspEwayConsole({
       );
       const json = await res.json().catch(() => ({}));
       const targetPayload = json[kind];
-      if (!res.ok || !targetPayload) return;
+      if (!res.ok || !targetPayload) {
+        setGspResult({
+          ok: false,
+          error: typeof json?.error === "string" ? json.error : `Could not generate ${kind.toUpperCase()} JSON (HTTP ${res.status})`,
+        });
+        return;
+      }
       const blob = new Blob([JSON.stringify(targetPayload, null, 2)], { type: "application/json" });
       const url = URL.createObjectURL(blob);
       const a = document.createElement("a");
@@ -3576,7 +3593,7 @@ export function GspEwayConsole({
       dispatch(
         notifySaveSuccess({
           kind: "GENERAL",
-          title: `Generated & Downloaded ${suffix} JSON (${retPeriod}) ✓`,
+          title: `Generated & Downloaded ${suffix} JSON (${safePeriod}) ✓`,
           subtitle: `Ready for GSTN Portal / IMS reconciliation`,
           nextStepLabel: "Portal-Ready JSON Generated",
         })
@@ -3678,6 +3695,13 @@ export function GspEwayConsole({
   }
 
   async function runGsp(action: string, extra: Record<string, unknown> = {}) {
+    if (
+      ["ewaybill_cancel", "ewaybill_extend", "ewaybill_multivehicle_initiate", "ewaybill_multivehicle_add"].includes(action) &&
+      !ewbNo.trim()
+    ) {
+      setGspResult({ ok: false, error: "Enter a valid 12-digit E-Way Bill Number before running this action." });
+      return;
+    }
     setBusy(true);
     try {
       const mlPicked = resolveMlHsCode({
@@ -3685,7 +3709,8 @@ export function GspEwayConsole({
         itemDescription: itemName,
         forGoodsEway: true,
       });
-      const cleanHsn = Number(extractCleanHsCode(mlPicked.hsn)) || 8479;
+      const cleanHsnDigits = extractCleanHsCode(mlPicked.hsn);
+      const cleanHsn = cleanHsnDigits ? Number(cleanHsnDigits) : 0;
       const res = await fetch("/api/gst/gsp", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -3700,9 +3725,9 @@ export function GspEwayConsole({
           fromPincode: normalizePincode(fromPincode),
           toPincode: normalizePincode(toPincode),
           transDistance: Number(transDistanceKm) || 0,
-          ewaybillNo: ewbNo || "101000000001",
+          ewaybillNo: ewbNo.trim(),
           itemName,
-          hsnCode: cleanHsn,
+          hsnCode: cleanHsn || undefined,
           retPeriod,
           ...extra,
         }),
@@ -4909,7 +4934,7 @@ export function ManufacturingPanel({
         .map((c) => csvSafeCell(c))
         .join(",")
     );
-    const blob = new Blob([[header, ...rows].join("\n")], { type: "text/csv;charset=utf-8" });
+    const blob = new Blob(["\uFEFF" + [header, ...rows].join("\n")], { type: "text/csv;charset=utf-8" });
     const url = URL.createObjectURL(blob);
     const a = document.createElement("a");
     a.href = url;

@@ -6011,6 +6011,7 @@ export function SapErpApp({ initialData, initialSealedVouchers }: Props) {
                       )}
                       <div className="rounded-lg bg-slate-900 p-2">
                         <EntityModulesConfigCard
+                          key={ent.id}
                           tenantId={data.activeTenant!.id}
                           entity={ent}
                           onSaved={() => reloadWorkspace()}

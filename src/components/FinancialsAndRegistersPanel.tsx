@@ -311,7 +311,10 @@ export function FinancialsAndRegistersPanel({
       const res = await fetch(
         `/api/accounting/vouchers?tenantId=${encodeURIComponent(tenantId)}&voucherId=${encodeURIComponent(voucherId)}`
       );
-      if (!res.ok) return;
+      if (!res.ok) {
+        setBsActionErr(`Could not load voucher details (HTTP ${res.status}).`);
+        return;
+      }
       const json = await res.json().catch(() => ({}));
       if (json.voucher) setDrillVoucher(json);
     } catch {
@@ -1321,7 +1324,7 @@ export function FinancialsAndRegistersPanel({
                       )}
                       <button
                         type="button"
-                        onClick={() => setDrillTarget({ sourceReport: "Balance Sheet — Closing Stock", title: "Closing Stock / Inventory Calculation (Opening + In − Out)", mode: "VOUCHER_TYPE", voucherType: "PURCHASE", fromDate: activePeriodFrom, toDate: activePeriodTo, entityIds: selectedEntityId && selectedEntityId !== "ALL" ? [selectedEntityId] : [] })}
+                        onClick={() => setDrillTarget({ sourceReport: "Balance Sheet — Closing Stock", title: "Stock-in-Hand / Inventory", mode: "GROUP", groupName: "Stock-in-Hand", fromDate: activePeriodFrom, toDate: activePeriodTo, entityIds: selectedEntityId && selectedEntityId !== "ALL" ? [selectedEntityId] : [] })}
                         className="w-full flex justify-between items-center text-[11px] font-semibold text-sky-900 bg-sky-50 hover:bg-sky-100 border border-sky-200 px-2 py-1.5 rounded cursor-pointer text-left"
                       >
                         <span className="underline decoration-sky-400 underline-offset-2">Inspect Closing Stock Calculation (Open / In / Out / Close)</span>
@@ -1343,24 +1346,32 @@ export function FinancialsAndRegistersPanel({
                   {(() => {
                     const unconfirmedVch = entityVouchers.filter((v) => v.status === "DRAFT" || v.status === "OPTIONAL");
                     const unconfirmedAmt = unconfirmedVch.reduce((s, v) => s + Number(v.total_amount || 0), 0);
-                    const overduePayableAmt = entityVouchers
-                      .filter((v) => (!v.status || v.status === "POSTED") && (v.voucher_type === "PURCHASE" || v.voucher_type === "EXPENSE") && Number(v.paid_amount || 0) < Number(v.total_amount || 0))
-                      .reduce((s, v) => {
-                        const t = new Date(v.posting_date).getTime();
-                        if (!Number.isFinite(t)) return s;
-                        const age = Math.max(0, Math.floor((Date.now() - t) / 86400000));
-                        return age > 45 ? s + (Number(v.total_amount || 0) - Number(v.paid_amount || 0)) : s;
-                      }, 0);
-                    const estMsmeInterest = Number(((overduePayableAmt * 0.195 * 45) / 365).toFixed(2));
-                    const overdueRecvAmt = entityVouchers
-                      .filter((v) => (!v.status || v.status === "POSTED") && v.voucher_type === "SALES" && Number(v.paid_amount || 0) < Number(v.total_amount || 0))
-                      .reduce((s, v) => {
-                        const t = new Date(v.posting_date).getTime();
-                        if (!Number.isFinite(t)) return s;
-                        const age = Math.max(0, Math.floor((Date.now() - t) / 86400000));
-                        return age > 45 ? s + (Number(v.total_amount || 0) - Number(v.paid_amount || 0)) : s;
-                      }, 0);
-                    const estRecvInterest = Number(((overdueRecvAmt * 0.18 * 45) / 365).toFixed(2));
+                    const estMsmeInterest = Number(
+                      entityVouchers
+                        .filter((v) => (!v.status || v.status === "POSTED") && (v.voucher_type === "PURCHASE" || v.voucher_type === "EXPENSE") && Number(v.paid_amount || 0) < Number(v.total_amount || 0))
+                        .reduce((s, v) => {
+                          const t = new Date(v.posting_date).getTime();
+                          if (!Number.isFinite(t)) return s;
+                          const age = Math.max(0, Math.floor((Date.now() - t) / 86400000));
+                          if (age <= 45) return s;
+                          const unpaid = Math.max(0, Number(v.total_amount || 0) - Number(v.paid_amount || 0));
+                          return s + (unpaid * 0.195 * (age - 45)) / 365;
+                        }, 0)
+                        .toFixed(2)
+                    );
+                    const estRecvInterest = Number(
+                      entityVouchers
+                        .filter((v) => (!v.status || v.status === "POSTED") && v.voucher_type === "SALES" && Number(v.paid_amount || 0) < Number(v.total_amount || 0))
+                        .reduce((s, v) => {
+                          const t = new Date(v.posting_date).getTime();
+                          if (!Number.isFinite(t)) return s;
+                          const age = Math.max(0, Math.floor((Date.now() - t) / 86400000));
+                          if (age <= 45) return s;
+                          const unpaid = Math.max(0, Number(v.total_amount || 0) - Number(v.paid_amount || 0));
+                          return s + (unpaid * 0.18 * (age - 45)) / 365;
+                        }, 0)
+                        .toFixed(2)
+                    );
                     return (
                       <div className="border-t border-yellow-300 bg-yellow-50/90 px-4 py-2.5 space-y-1.5 text-[11px] text-amber-950">
                         <div className="flex flex-wrap items-center justify-between gap-2">
@@ -1499,7 +1510,17 @@ export function FinancialsAndRegistersPanel({
               bankLedgersCount: stdAccounts.filter((a) => a.is_bank_account || /bank/i.test(`${a.name} ${a.sub_group}`)).length,
               creditNotesCount: postedVch.filter((v) => v.voucher_type === "CREDIT_NOTE").length,
               uncertainGstCount: postedVch.filter((v) => v.gst_recon_status === "UNCERTAIN").length,
-              overdue90PlusAmount: 0,
+              overdue90PlusAmount: Number(
+                postedVch
+                  .filter((v) => v.voucher_type === "SALES" && Number(v.paid_amount || 0) < Number(v.total_amount || 0))
+                  .reduce((s, v) => {
+                    const t = new Date(v.posting_date).getTime();
+                    if (!Number.isFinite(t)) return s;
+                    const age = Math.max(0, Math.floor((Date.now() - t) / 86400000));
+                    return age > 90 ? s + Math.max(0, Number(v.total_amount || 0) - Number(v.paid_amount || 0)) : s;
+                  }, 0)
+                  .toFixed(2)
+              ),
             });
             return (
               <div className="space-y-4 text-xs">

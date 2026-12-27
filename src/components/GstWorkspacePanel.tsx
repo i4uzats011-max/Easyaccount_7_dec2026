@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect, useMemo, useState } from "react";
 import {
+  AlertTriangle,
   Calendar,
   CheckCircle2,
   Download,
@@ -405,7 +406,7 @@ export function GstWorkspacePanel({
       const f = parseEntityFeatures(currentEntity?.feature_flags, currentEntity?.is_gst_registered);
       setGstPortalUsername(f.gstPortalUsername || currentEntity?.eway_username || "");
       setNicUsername(currentEntity?.eway_username ?? "");
-      setFromPincode(normalizePincode(currentEntity?.pincode) || "110001");
+      setFromPincode(normalizePincode(currentEntity?.pincode) || "");
       setApiFeedback(null);
       setGstinVerifyResult(null);
       setPortalGstr1Json("");
@@ -2799,7 +2800,7 @@ export function GstWorkspacePanel({
         <GstPortalApiHub
           tenantId={tenantId}
           entity={currentEntity}
-          vouchers={vouchers}
+          vouchers={livePeriodVouchers ?? vouchers}
           retPeriod={retPeriod}
           testMode={testMode}
           onCallGsp={callGsp}
@@ -2833,7 +2834,7 @@ export function GstWorkspacePanel({
               <button type="button" disabled={busy} onClick={() => callGsp("gstin_complete_profile", { gstin: gstinVerifyInput || currentEntity?.gstin })} className="rounded-lg border border-indigo-200 bg-indigo-50 px-2.5 py-2 font-semibold text-[#4c3cce] text-left">
                 Complete Profile Bundle
               </button>
-              <button type="button" disabled={busy} onClick={() => callGsp("pan_gstins", { pan: (currentEntity?.gstin || "").slice(2, 12) })} className="rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-2 font-semibold text-slate-800 text-left">
+              <button type="button" disabled={busy} onClick={() => callGsp("pan_gstins", { pan: currentEntity?.pan_number || (currentEntity?.gstin || "").slice(2, 12) })} className="rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-2 font-semibold text-slate-800 text-left">
                 PAN → All GSTINs
               </button>
               <button type="button" disabled={busy} onClick={() => callGsp("api_stats")} className="rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-2 font-semibold text-slate-800 text-left">
@@ -2922,23 +2923,37 @@ export function GstWorkspacePanel({
         </div>
       )}
 
-      {apiFeedback && (
-        <div className="bg-white border border-slate-200 rounded-xl p-3 text-xs">
-          <div className="flex items-center justify-between">
-            <span className="font-semibold text-emerald-700 flex items-center gap-1.5">
-              <CheckCircle2 className="h-4 w-4" /> Latest API Response Ready
-            </span>
-            <button type="button" onClick={() => setShowRawDebug((v) => !v)} className="text-[#4c3cce] font-semibold hover:underline">
-              {showRawDebug ? "Hide API JSON" : "View API JSON"}
-            </button>
+      {apiFeedback && (() => {
+        const isApiErr = Boolean(
+          apiFeedback.ok === false ||
+            (typeof apiFeedback.error === "string" && apiFeedback.error.trim().length > 0) ||
+            (apiFeedback.error && typeof apiFeedback.error === "object")
+        );
+        return (
+          <div className={`rounded-xl border p-3 text-xs ${isApiErr ? "bg-rose-50 border-rose-300" : "bg-white border-slate-200"}`}>
+            <div className="flex items-center justify-between gap-2">
+              <span className={`font-semibold flex items-center gap-1.5 ${isApiErr ? "text-rose-800" : "text-emerald-700"}`}>
+                {isApiErr ? <AlertTriangle className="h-4 w-4" /> : <CheckCircle2 className="h-4 w-4" />}
+                {isApiErr
+                  ? `API Error: ${String(
+                      typeof apiFeedback.error === "string"
+                        ? apiFeedback.error
+                        : (apiFeedback.gspResponse as Record<string, unknown> | undefined)?.message || "Request failed"
+                    )}`
+                  : "Latest API Response Ready"}
+              </span>
+              <button type="button" onClick={() => setShowRawDebug((v) => !v)} className="text-[#4c3cce] font-semibold hover:underline shrink-0">
+                {showRawDebug ? "Hide API JSON" : "View API JSON"}
+              </button>
+            </div>
+            {showRawDebug && (
+              <pre className={`mt-2 max-h-48 overflow-auto rounded-lg bg-slate-900 p-3 text-[11px] ${isApiErr ? "text-rose-300" : "text-emerald-300"}`}>
+                {JSON.stringify(apiFeedback, null, 2)}
+              </pre>
+            )}
           </div>
-          {showRawDebug && (
-            <pre className="mt-2 max-h-48 overflow-auto rounded-lg bg-slate-900 p-3 text-[11px] text-emerald-300">
-              {JSON.stringify(apiFeedback, null, 2)}
-            </pre>
-          )}
-        </div>
-      )}
+        );
+      })()}
       <UniversalReportDrilldownModal
         tenantId={tenantId}
         target={drillTarget}

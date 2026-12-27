@@ -424,17 +424,21 @@ function isValidUtcIso(y: number, m: number, d: number): boolean {
 
 export function normalizeDateIso(
   raw?: string | number | null,
-  fallbackIso = new Date(Date.now() + 5.5 * 3600 * 1000).toISOString().slice(0, 10)
+  fallbackIso?: string
 ): string {
+  const resolveFallback = () =>
+    fallbackIso !== undefined
+      ? fallbackIso
+      : new Date(Date.now() + 5.5 * 3600 * 1000).toISOString().slice(0, 10);
   const s = String(raw ?? "").trim();
-  if (!s) return fallbackIso;
+  if (!s) return resolveFallback();
   const isoM = s.match(/^(\d{4})-(\d{2})-(\d{2})/);
   if (isoM) {
     const yr = Number(isoM[1]);
     const mo = Number(isoM[2]);
     const dy = Number(isoM[3]);
     if (isValidUtcIso(yr, mo, dy)) return `${isoM[1]}-${isoM[2]}-${isoM[3]}`;
-    return fallbackIso;
+    return resolveFallback();
   }
   const dmy = s.match(/^(\d{1,2})[\/.\-](\d{1,2})[\/.\-](\d{2,4})$/);
   if (dmy) {
@@ -451,7 +455,7 @@ export function normalizeDateIso(
       const mm = String(mNum).padStart(2, "0");
       return `${yyyy}-${mm}-${dd}`;
     }
-    return fallbackIso;
+    return resolveFallback();
   }
   const ddmmyyyy = s.match(/^(\d{2})(\d{2})(20\d{2})$/);
   if (ddmmyyyy) {
@@ -461,7 +465,7 @@ export function normalizeDateIso(
     if (isValidUtcIso(yNum, mNum, dNum)) {
       return `${ddmmyyyy[3]}-${ddmmyyyy[2]}-${ddmmyyyy[1]}`;
     }
-    return fallbackIso;
+    return resolveFallback();
   }
   // Excel serial number (1900 epoch)
   if (/^\d{5}(?:\.\d+)?$/.test(s)) {
@@ -472,17 +476,19 @@ export function normalizeDateIso(
       return epoch.toISOString().slice(0, 10);
     }
   }
-  return fallbackIso;
+  return resolveFallback();
 }
 
 function toDmySlash(iso: string): string {
-  const m = normalizeDateIso(iso).match(/^(\d{4})-(\d{2})-(\d{2})$/);
+  if (!iso) return "";
+  const m = normalizeDateIso(iso, "").match(/^(\d{4})-(\d{2})-(\d{2})$/);
   return m ? `${m[3]}/${m[2]}/${m[1]}` : iso;
 }
 
 /** Due date for Challan 281 deposit: 7th of next month (30th April for March deductions). */
 export function computeChallanDueDateIso(deductionDateIso: string): string {
-  const iso = normalizeDateIso(deductionDateIso);
+  const iso = normalizeDateIso(deductionDateIso, "");
+  if (!iso) return "";
   const y = Number(iso.slice(0, 4));
   const m = Number(iso.slice(5, 7));
   if (m === 3) return `${y}-04-30`;
@@ -742,20 +748,22 @@ export function evaluateTdsWorkingWorkspace(input: {
   csiSummary?: ParsedCsiSummary | null;
   asOfDate?: string;
 }): TdsEvaluationResult {
-  const getNowDefaults = () => {
-    const now = new Date(Date.now() + 5.5 * 3600 * 1000);
-    const curFyStart = now.getUTCMonth() >= 3 ? now.getUTCFullYear() : now.getUTCFullYear() - 1;
-    const m = now.getUTCMonth();
-    const q: TdsQuarter = m >= 3 && m <= 5 ? "Q1" : m >= 6 && m <= 8 ? "Q2" : m >= 9 && m <= 11 ? "Q3" : "Q4";
-    return {
-      todayIso: now.toISOString().slice(0, 10),
-      curFyStart,
-      defaultFy: `${curFyStart}-${String(curFyStart + 1).slice(-2)}`,
-      defaultQuarter: q,
-    };
-  };
-  const nowDefaults = getNowDefaults();
-  const asOfIso = normalizeDateIso(input.asOfDate || nowDefaults.todayIso, nowDefaults.todayIso);
+  const needsClock = input.asOfDate === undefined || !input.deductor.quarter || !input.deductor.financialYear;
+  const nowDefaults = needsClock
+    ? (() => {
+        const now = new Date(Date.now() + 5.5 * 3600 * 1000);
+        const curFyStart = now.getUTCMonth() >= 3 ? now.getUTCFullYear() : now.getUTCFullYear() - 1;
+        const m = now.getUTCMonth();
+        const q: TdsQuarter = m >= 3 && m <= 5 ? "Q1" : m >= 6 && m <= 8 ? "Q2" : m >= 9 && m <= 11 ? "Q3" : "Q4";
+        return {
+          todayIso: now.toISOString().slice(0, 10),
+          curFyStart,
+          defaultFy: `${curFyStart}-${String(curFyStart + 1).slice(-2)}`,
+          defaultQuarter: q,
+        };
+      })()
+    : { todayIso: "", curFyStart: Number((input.deductor.financialYear || "2026-27").slice(0, 4)) || 2026, defaultFy: "2026-27", defaultQuarter: "Q3" as TdsQuarter };
+  const asOfIso = input.asOfDate === "" ? "" : normalizeDateIso(input.asOfDate || nowDefaults.todayIso, nowDefaults.todayIso);
   const formType: TdsFormType = input.deductor.formType || "26Q";
   const quarter: TdsQuarter = input.deductor.quarter || nowDefaults.defaultQuarter;
   const fy = (input.deductor.financialYear || nowDefaults.defaultFy).trim();
@@ -784,12 +792,12 @@ export function evaluateTdsWorkingWorkspace(input: {
     const panClean = normalizePan(row.pan);
     const cls = classifyPanEntity(panClean);
     const rule = findTdsSectionRule(row.sectionCode);
-    const payIso = normalizeDateIso(row.paymentDate);
-    const dedIso = normalizeDateIso(row.deductionDate || payIso);
-    const dueIso = computeChallanDueDateIso(dedIso);
+    const payIso = normalizeDateIso(row.paymentDate, asOfIso);
+    const dedIso = normalizeDateIso(row.deductionDate || payIso, payIso);
+    const dueIso = dedIso ? computeChallanDueDateIso(dedIso) : "";
 
     let statutoryRatePct = cls.entity === "IND_HUF" ? rule.individualRatePct : rule.companyOtherRatePct;
-    if (rule.legacyRatePctBeforeOct2024 && dedIso < "2024-10-01") {
+    if (rule.legacyRatePctBeforeOct2024 && dedIso && dedIso < "2024-10-01") {
       statutoryRatePct = rule.legacyRatePctBeforeOct2024;
     }
     if (!cls.valid && row.grossAmount > 0 && rule.sectionCode !== "192") {
@@ -802,13 +810,17 @@ export function evaluateTdsWorkingWorkspace(input: {
     const appliedRatePct = row.grossAmount > 0 ? round2((row.deductedTds * 100) / row.grossAmount) : statutoryRatePct;
     const shortDeduction = round2(Math.max(0, expectedTds - row.deductedTds));
 
-    const depositRefIso = row.depositDate ? normalizeDateIso(row.depositDate) : asOfIso > dueIso ? asOfIso : dueIso;
+    const depositRefIso = row.depositDate
+      ? normalizeDateIso(row.depositDate, asOfIso)
+      : dueIso && asOfIso > dueIso
+        ? asOfIso
+        : dueIso;
     const lateDeductionMonths =
-      dedIso > payIso && expectedTds > 0 ? countRule119AMonths(payIso, dedIso) : 0;
+      payIso && dedIso && dedIso > payIso && expectedTds > 0 ? countRule119AMonths(payIso, dedIso) : 0;
     const lateDepositMonths =
-      depositRefIso > dueIso && row.deductedTds > 0 ? countRule119AMonths(dedIso, depositRefIso) : 0;
+      dedIso && dueIso && depositRefIso > dueIso && row.deductedTds > 0 ? countRule119AMonths(dedIso, depositRefIso) : 0;
 
-    const shortIntMonths = asOfIso > payIso ? countRule119AMonths(payIso, asOfIso) : 0;
+    const shortIntMonths = payIso && asOfIso && asOfIso > payIso ? countRule119AMonths(payIso, asOfIso) : 0;
     const interest1Pct =
       shortDeduction > 0
         ? round2(shortDeduction * 0.01 * shortIntMonths)
@@ -901,7 +913,7 @@ export function evaluateTdsWorkingWorkspace(input: {
       const fee234E = remaining234EFee > 0 ? round2(Math.min(tdsTaxAmount, remaining234EFee)) : 0;
       if (fee234E > 0) remaining234EFee = round2(Math.max(0, remaining234EFee - fee234E));
       const totalChallanPayable = round2(tdsTaxAmount + interestAmount + fee234E);
-      const dueDate = computeChallanDueDateIso(`${monthKey}-15`);
+      const dueDate = monthKey ? computeChallanDueDateIso(`${monthKey}-15`) : "";
       const sampleRow = grp.find((x) => x.bsrCode || x.challanNo);
       let csiIdx = csiChallans.findIndex(
         (c, i) =>
