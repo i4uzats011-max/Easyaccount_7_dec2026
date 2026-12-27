@@ -413,11 +413,15 @@ export function SmartErpChatbot({
   const chatBody = (
     <div
       className={`flex flex-col bg-white border border-slate-200 shadow-sm overflow-hidden ${
-        mode === "floating" ? "rounded-2xl h-[610px] max-h-[82vh]" : "rounded-xl min-h-[540px]"
+        mode === "floating" ? "rounded-2xl h-[640px] max-h-[86vh]" : "rounded-xl min-h-[540px]"
       }`}
     >
       {/* Header + Live Pre-Trained ML Model Ribbon */}
-      <div className="bg-gradient-to-r from-[#1c1f2e] via-[#2b2657] to-[#4c3cce] text-white px-4 py-3 space-y-2">
+      <div
+        className={`bg-gradient-to-r from-[#1c1f2e] via-[#2b2657] to-[#4c3cce] text-white ${
+          mode === "floating" ? "px-3 py-2 space-y-1.5" : "px-4 py-3 space-y-2"
+        }`}
+      >
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="flex items-center gap-2.5">
             <div className="h-8 w-8 rounded-lg bg-white/15 flex items-center justify-center">
@@ -557,14 +561,22 @@ export function SmartErpChatbot({
       </div>
 
       {/* Quick Starter Chips */}
-      <div className="bg-slate-50 border-b border-slate-200 px-3 py-2 flex flex-wrap gap-1.5">
+      <div
+        className={`bg-slate-50 border-b border-slate-200 px-3 ${
+          mode === "floating"
+            ? "py-1.5 flex flex-nowrap overflow-x-auto gap-1.5"
+            : "py-2 flex flex-wrap gap-1.5"
+        }`}
+      >
         {starters.map((s) => (
           <button
             key={s.label}
             type="button"
             disabled={loading}
             onClick={() => void sendPrompt(s.prompt)}
-            className="rounded-full border border-indigo-200 bg-white hover:bg-indigo-50 px-2.5 py-1 text-[11px] font-semibold text-[#4c3cce] transition disabled:opacity-50"
+            className={`rounded-full border border-indigo-200 bg-white hover:bg-indigo-50 px-2.5 py-1 text-[11px] font-semibold text-[#4c3cce] transition disabled:opacity-50 ${
+              mode === "floating" ? "shrink-0 whitespace-nowrap" : ""
+            }`}
           >
             {s.label}
           </button>
@@ -787,7 +799,7 @@ export function SmartErpChatbot({
         className="border-t border-slate-200 bg-white p-3 flex items-end gap-2"
       >
         <textarea
-          rows={mode === "floating" ? 2 : 2}
+          rows={mode === "floating" ? 1 : 2}
           value={input}
           onChange={(e) => setInput(e.target.value)}
           onKeyDown={(e) => {
@@ -818,7 +830,7 @@ export function SmartErpChatbot({
   return (
     <div className="fixed bottom-3 right-3 z-30">
       {isFloatingOpen ? (
-        <div className="w-[440px] max-w-[94vw] shadow-2xl rounded-2xl">{chatBody}</div>
+        <div className="w-[460px] max-w-[94vw] shadow-2xl rounded-2xl">{chatBody}</div>
       ) : (
         <button
           type="button"
