@@ -1,6 +1,7 @@
 "use client";
 
 import { useMemo, useState } from "react";
+import { csvSafeCell } from "@/lib/csv-safe";
 import { AlertTriangle, BookOpen, Download, ExternalLink, Factory, FileSpreadsheet, History, Lock, Package, Plus, RefreshCw, Shield, Sparkles, Trash2, Truck, Unlock, Users } from "lucide-react";
 import type {
   Entity,
@@ -2147,7 +2148,7 @@ export function ExceptionsPanel({
       ...listGstLaw.map((x) => ["GST Compliance", x.severity, x.section, x.voucherNumber, x.postingDate, x.partyName, x.amount, x.taxOrRiskAmount, "", x.reason, x.remediation]),
     ];
     const csv = rows
-      .map((r) => r.map((v) => `"${String(v ?? "").replace(/"/g, '""')}"`).join(","))
+      .map((r) => r.map((v) => csvSafeCell(v)).join(","))
       .join("\n");
     const blob = new Blob([csv], { type: "text/csv;charset=utf-8;" });
     const url = URL.createObjectURL(blob);
@@ -4805,7 +4806,9 @@ export function ManufacturingPanel({
     const jwOrders = orders.filter((o) => o.order_mode === "JOB_WORK");
     const header = "Order No,Worker & Challan Details,Stage,Output Qty,Raw Material Value,Job Charges,Date";
     const rows = jwOrders.map((o) =>
-      [o.order_no, `"${(o.job_worker_name || "").replace(/"/g, '""')}"`, o.process_stage, o.output_qty, o.raw_material_cost, o.conversion_cost, new Date(o.created_at).toISOString().slice(0, 10)].join(",")
+      [o.order_no, o.job_worker_name || "", o.process_stage, o.output_qty, o.raw_material_cost, o.conversion_cost, new Date(o.created_at).toISOString().slice(0, 10)]
+        .map((c) => csvSafeCell(c))
+        .join(",")
     );
     const blob = new Blob([[header, ...rows].join("\n")], { type: "text/csv;charset=utf-8" });
     const url = URL.createObjectURL(blob);

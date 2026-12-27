@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
 import { matchEntityByDocument } from "@/lib/entity-matcher";
+import { csvSafeCell } from "@/lib/csv-safe";
 import type { SealedLiveQuery } from "@neon/realtime/client";
 import {
   Activity,
@@ -6938,7 +6939,7 @@ export function SapErpApp({ initialData, initialSealedVouchers }: Props) {
                           type="button"
                           onClick={() => {
                             const hdr = ["Date", "Voucher No", "Type", "Particulars", "GST Recon", "Debit", "Credit", "Balance"];
-                            const esc = (x: unknown) => `"${String(x ?? "").replace(/"/g, '""')}"`;
+                            const esc = (x: unknown) => csvSafeCell(x);
                             const csv = [
                               hdr.map(esc).join(","),
                               ...rowsWithBal.map((r) => [

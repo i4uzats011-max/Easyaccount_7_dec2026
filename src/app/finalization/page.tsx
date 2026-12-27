@@ -27,6 +27,11 @@ async function FinalizationLoader({
   const [tenantRow] = await db.select().from(tenants).where(eq(tenants.id, candidateTenantId)).limit(1);
   const entRows = await db.select().from(entities).where(eq(entities.tenant_id, candidateTenantId));
 
+  const fyNow = new Date();
+  const fyStartYr = fyNow.getMonth() >= 3 ? fyNow.getFullYear() : fyNow.getFullYear() - 1;
+  const defFrom = `${fyStartYr}-04-01`;
+  const defTo = `${fyStartYr + 1}-03-31`;
+
   return (
     <FinalizationWorkspaceClient
       tenantId={candidateTenantId}
@@ -38,8 +43,8 @@ async function FinalizationLoader({
         gstin: e.gstin,
       }))}
       initialEntityId={sp.entityId || "ALL"}
-      initialFrom={sp.from || "2026-04-01"}
-      initialTo={sp.to || "2027-03-31"}
+      initialFrom={sp.from || defFrom}
+      initialTo={sp.to || defTo}
     />
   );
 }
