@@ -79,13 +79,18 @@ export async function GET(request: Request) {
         boeDetails: boeRows[0] || null,
         logistics: logRows[0] || null,
         items: itemRows,
-        tensors: tensorRows.map((t) => ({
-          aspect: t.aspect,
-          framework: t.framework,
-          dtype: t.dtype,
-          shape: t.shape_jsonb ?? JSON.parse(t.shape_json || "[]"),
-          values: t.tensor_values_jsonb ?? JSON.parse(t.tensor_values_json || "[]"),
-        })),
+        tensors: tensorRows.map((t) => {
+          const safeParse = (s: string | null | undefined) => {
+            try { return JSON.parse(s || "[]"); } catch { return []; }
+          };
+          return {
+            aspect: t.aspect,
+            framework: t.framework,
+            dtype: t.dtype,
+            shape: t.shape_jsonb ?? safeParse(t.shape_json),
+            values: t.tensor_values_jsonb ?? safeParse(t.tensor_values_json),
+          };
+        }),
       };
       return new NextResponse(JSON.stringify(bundle, null, 2), {
         status: 200,
@@ -102,12 +107,16 @@ export async function GET(request: Request) {
       boeDetails: boeRows[0] || null,
       logistics: logRows[0] || null,
       items: itemRows,
-      tensors: tensorRows.map((t) => ({
-        aspect: t.aspect,
-        framework: t.framework,
-        dtype: t.dtype,
-        shape: JSON.parse(t.shape_json || "[]"),
-      })),
+      tensors: tensorRows.map((t) => {
+        let shape: unknown = [];
+        try { shape = JSON.parse(t.shape_json || "[]"); } catch { shape = []; }
+        return {
+          aspect: t.aspect,
+          framework: t.framework,
+          dtype: t.dtype,
+          shape,
+        };
+      }),
     });
   }
 

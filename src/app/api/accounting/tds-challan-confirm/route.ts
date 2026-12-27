@@ -1,5 +1,5 @@
 import { NextResponse, connection } from "next/server";
-import { and, eq, ne } from "drizzle-orm";
+import { and, eq, gte, inArray, lte } from "drizzle-orm";
 import { z } from "zod";
 import { chartOfAccounts, db, entities, journalLines, partyProfiles, tdsChallans, vouchers } from "@/db";
 import { ensureTenantAccess } from "@/lib/accounting";
@@ -60,21 +60,28 @@ export async function GET(request: Request) {
   const access = await ensureTenantAccess(tenantId, user.id, user.email);
   if (!access) return NextResponse.json({ error: "Forbidden" }, { status: 403 });
 
-  const vConds = [eq(vouchers.tenant_id, tenantId), ne(vouchers.status, "CANCELLED")];
+  const validMonth = /^\d{4}-(0[1-9]|1[0-2])$/.test(month) ? month : new Date().toISOString().slice(0, 7);
+  const [yrStr, moStr] = validMonth.split("-");
+  const lastDay = new Date(Number(yrStr), Number(moStr), 0).getDate();
+  const monthStart = `${validMonth}-01`;
+  const monthEnd = `${validMonth}-${String(lastDay).padStart(2, "0")}`;
+
+  const vConds = [
+    eq(vouchers.tenant_id, tenantId),
+    eq(vouchers.status, "POSTED"),
+    gte(vouchers.posting_date, monthStart),
+    lte(vouchers.posting_date, monthEnd),
+    inArray(vouchers.voucher_type, ["PURCHASE", "EXPENSE", "JOURNAL", "PAYROLL"]),
+  ];
   if (entityId && entityId !== "ALL") vConds.push(eq(vouchers.entity_id, entityId));
 
-  const [vRows, pRows, existingChallans] = await Promise.all([
+  const [monthVouchers, pRows, existingChallans] = await Promise.all([
     db.select().from(vouchers).where(and(...vConds)),
     db.select().from(partyProfiles).where(eq(partyProfiles.tenant_id, tenantId)),
     db.select().from(tdsChallans).where(eq(tdsChallans.tenant_id, tenantId)),
   ]);
 
   const partyByName = new Map(pRows.map((p) => [p.name.trim().toLowerCase(), p]));
-  const monthVouchers = vRows.filter(
-    (v) =>
-      String(v.posting_date || "").slice(0, 7) === month &&
-      (v.voucher_type === "PURCHASE" || v.voucher_type === "EXPENSE" || v.voucher_type === "JOURNAL" || v.voucher_type === "PAYROLL")
-  );
 
   const drafts: Array<{
     voucherId: string;
@@ -101,11 +108,11 @@ export async function GET(request: Request) {
     const prof = partyByName.get(pName.toLowerCase());
     const pan = resolvePanFromInputs(prof?.pan || "", v.party_gstin || "");
     const panValid = PAN_RE.test(pan);
-    // Sec 194C individual (PAN 4th char P/H) = 1%, Company/Firm = 2%; Missing PAN = 20% u/s 206AA
+    // Sec 194C individual (PAN 4th char P/H) = 1%, Company/Firm = 2%; Missing PAN = 20% u/s 206AA / 397(2) (5% cap u/s 194Q)
     let rate = inferred.defaultRate;
     if (inferred.sectionCode === "194C" && panValid && /^[PH]$/i.test(pan[3])) rate = 1;
     const sec206aaTriggered = !panValid;
-    if (sec206aaTriggered) rate = 20;
+    if (sec206aaTriggered) rate = inferred.sectionCode === "194Q" ? 5 : 20;
     const tdsAmount = Number(((baseAmount * rate) / 100).toFixed(2));
     drafts.push({
       voucherId: v.id,
@@ -174,14 +181,15 @@ export async function POST(request: Request) {
     .from(entities)
     .where(and(eq(entities.id, d.entityId), eq(entities.tenant_id, d.tenantId)))
     .limit(1);
-  if (entRow) {
-    const ef = parseEntityFeatures(entRow.feature_flags, entRow.is_gst_registered);
-    if (ef.booksLockedUntil && /^\d{4}-\d{2}-\d{2}$/.test(ef.booksLockedUntil) && d.challanDate <= ef.booksLockedUntil) {
-      return NextResponse.json(
-        { error: `SAP OB52 Period Lock: Books for ${entRow.name} are frozen up to ${ef.booksLockedUntil}. Unlock in OB52 before posting TDS challan dated ${d.challanDate}.` },
-        { status: 403 }
-      );
-    }
+  if (!entRow) {
+    return NextResponse.json({ error: "Entity not found in tenant" }, { status: 404 });
+  }
+  const ef = parseEntityFeatures(entRow.feature_flags, entRow.is_gst_registered);
+  if (ef.booksLockedUntil && /^\d{4}-\d{2}-\d{2}$/.test(ef.booksLockedUntil) && d.challanDate <= ef.booksLockedUntil) {
+    return NextResponse.json(
+      { error: `SAP OB52 Period Lock: Books for ${entRow.name} are frozen up to ${ef.booksLockedUntil}. Unlock in OB52 before posting TDS challan dated ${d.challanDate}.` },
+      { status: 403 }
+    );
   }
 
   const coa = await db

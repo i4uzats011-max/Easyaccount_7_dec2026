@@ -52,37 +52,44 @@ export async function POST(request: Request) {
     const lower = file.name.toLowerCase();
     const buf = Buffer.from(await file.arrayBuffer());
 
-    if (lower.endsWith(".json")) {
-      drafts = parseEwayBillJsonText(buf.toString("utf8"));
-    } else if (lower.endsWith(".xlsx") || lower.endsWith(".xlsm")) {
-      const sheets = readXlsxWorkbookFromBuffer(buf, 500);
-      detectedSheetNames = sheets.map((s) => `${s.name} (${s.rows.length} rows)`);
-      // Prefer processed Book1 / Sheet2 format first, then fallback across any matching sheet
-      const ordered = [...sheets].sort((a, b) => {
-        const score = (s: typeof a) => {
-          const top = (s.rows[0] ?? []).join(" ").toLowerCase();
-          if (top.includes("assable vlue") || top.includes("unit price usd")) return 3;
-          if (top.includes("clerence rate") || top.includes("clearance rate")) return 2;
-          if (top.includes("item name") || top.includes("product name")) return 1;
-          return 0;
-        };
-        return score(b) - score(a);
-      });
-      for (const sh of ordered) {
-        const parsed = parseTabularSheetRows(sh.rows);
-        if (parsed.length > 0 && parsed.some((d) => d.lines.length > 0)) {
-          drafts = parsed;
-          break;
+    try {
+      if (lower.endsWith(".json")) {
+        drafts = parseEwayBillJsonText(buf.toString("utf8"));
+      } else if (lower.endsWith(".xlsx") || lower.endsWith(".xlsm")) {
+        const sheets = readXlsxWorkbookFromBuffer(buf, 500);
+        detectedSheetNames = sheets.map((s) => `${s.name} (${s.rows.length} rows)`);
+        // Prefer processed Book1 / Sheet2 format first, then fallback across any matching sheet
+        const ordered = [...sheets].sort((a, b) => {
+          const score = (s: typeof a) => {
+            const top = (s.rows[0] ?? []).join(" ").toLowerCase();
+            if (top.includes("assable vlue") || top.includes("unit price usd")) return 3;
+            if (top.includes("clerence rate") || top.includes("clearance rate")) return 2;
+            if (top.includes("item name") || top.includes("product name")) return 1;
+            return 0;
+          };
+          return score(b) - score(a);
+        });
+        for (const sh of ordered) {
+          const parsed = parseTabularSheetRows(sh.rows);
+          if (parsed.length > 0 && parsed.some((d) => d.lines.length > 0)) {
+            drafts = parsed;
+            break;
+          }
+        }
+      } else {
+        const txt = buf.toString("utf8");
+        const trimmed = txt.trim();
+        if (trimmed.startsWith("{")) {
+          drafts = parseEwayBillJsonText(trimmed);
+        } else {
+          drafts = parseTabularSheetRows(parseDelimitedRows(trimmed));
         }
       }
-    } else {
-      const txt = buf.toString("utf8");
-      const trimmed = txt.trim();
-      if (trimmed.startsWith("{")) {
-        drafts = parseEwayBillJsonText(trimmed);
-      } else {
-        drafts = parseTabularSheetRows(parseDelimitedRows(trimmed));
-      }
+    } catch (err) {
+      return NextResponse.json(
+        { error: err instanceof Error ? err.message : "Could not parse uploaded spreadsheet/JSON file." },
+        { status: 400 }
+      );
     }
   }
 

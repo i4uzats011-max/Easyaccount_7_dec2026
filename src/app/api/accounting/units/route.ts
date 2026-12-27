@@ -90,7 +90,10 @@ export async function POST(request: Request) {
   }
 
   await ensureErpSchemaReady();
-  const cleanSymbol = d.symbol.trim().toUpperCase();
+  const cleanSymbol = d.symbol.replace(/[\u0000-\u001F\u007F]+/g, "").trim().toUpperCase();
+  if (!cleanSymbol || /^(NONE|NOT APPLICABLE)$/i.test(cleanSymbol)) {
+    return NextResponse.json({ error: "Provide a valid unit symbol (e.g. PCS, KGS, BOX)." }, { status: 400 });
+  }
   const existing = await db
     .select()
     .from(unitMasters)
@@ -147,7 +150,10 @@ export async function PATCH(request: Request) {
   if (!existing) return NextResponse.json({ error: "Unit master not found" }, { status: 404 });
 
   const oldSymbol = existing.symbol.trim().toUpperCase();
-  const nextSymbol = d.symbol ? d.symbol.trim().toUpperCase() : oldSymbol;
+  const nextSymbol = d.symbol ? d.symbol.replace(/[\u0000-\u001F\u007F]+/g, "").trim().toUpperCase() : oldSymbol;
+  if (!nextSymbol || /^(NONE|NOT APPLICABLE)$/i.test(nextSymbol)) {
+    return NextResponse.json({ error: "Provide a valid unit symbol (e.g. PCS, KGS, BOX)." }, { status: 400 });
+  }
 
   if (nextSymbol !== oldSymbol) {
     const conflict = await db

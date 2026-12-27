@@ -5,6 +5,7 @@ import { chartOfAccounts, db, entities, journalLines, partyProfiles, vouchers } 
 import { ensureTenantAccess } from "@/lib/accounting";
 import { appendTamperEvidentAuditLog } from "@/lib/audit-edit-log";
 import { requireSessionUser } from "@/lib/auth/server";
+import { parseEntityFeatures } from "@/lib/features";
 import { resolvePanFromInputs } from "@/lib/gstin-utils";
 
 const createPartySchema = z.object({
@@ -99,6 +100,21 @@ export async function POST(request: Request) {
       return NextResponse.json({ error: "Forbidden" }, { status: 403 });
     }
 
+    const [entityRow] = await db
+      .select()
+      .from(entities)
+      .where(and(eq(entities.id, d.entityId), eq(entities.tenant_id, d.tenantId)))
+      .limit(1);
+    if (!entityRow) return NextResponse.json({ error: "Entity not found in tenant" }, { status: 404 });
+
+    const entFlags = parseEntityFeatures(entityRow.feature_flags, entityRow.is_gst_registered);
+    if (entFlags.booksLockedUntil && /^\d{4}-\d{2}-\d{2}$/.test(entFlags.booksLockedUntil) && d.postingDate <= entFlags.booksLockedUntil) {
+      return NextResponse.json(
+        { error: `SAP OB52 Period Lock: Books for ${entityRow.name} are frozen up to ${entFlags.booksLockedUntil}. Unlock in OB52 before posting interest.` },
+        { status: 403 }
+      );
+    }
+
     const [party] = await db
       .select()
       .from(partyProfiles)
@@ -155,63 +171,86 @@ export async function POST(request: Request) {
     const crAccount = isReceivable
       ? interestIncomeGl
       : matchedPartyGl ?? coa.find((a) => a.gl_code === "200100") ?? coa[0];
-
-    const [voucher] = await db
-      .insert(vouchers)
-      .values({
-        tenant_id: d.tenantId,
-        entity_id: d.entityId,
-        voucher_number: `INT-${Date.now().toString().slice(-6)}`,
-        voucher_type: "JOURNAL",
-        voucher_sub_type: "Loan Interest Accrual (Ind AS 23 / 109)",
-        posting_date: d.postingDate,
-        narration: `Auto ${d.interestMethod} Interest @ ${rate}% p.a. (${d.daysOverdue}d) on Rs ${d.principal} (${party.name})${tdsDeducted > 0 ? ` | TDS @ ${d.tdsRatePct}%: Rs ${tdsDeducted}` : ""}`,
-        party_name: party.name,
-        taxable_amount: interestAmount.toFixed(2),
-        tds_amount: tdsDeducted.toFixed(2),
-        total_amount: interestAmount.toFixed(2),
-        status: "POSTED",
-        created_by: user.id,
-      })
-      .returning();
-
-    const jLines: Array<typeof journalLines.$inferInsert> = [
-      {
-        tenant_id: d.tenantId,
-        entity_id: d.entityId,
-        voucher_id: voucher.id,
-        account_id: drAccount.id,
-        line_no: 1,
-        debit: interestAmount.toFixed(2),
-        credit: "0.00",
-        description: isReceivable ? `Interest Receivable — ${party.name}` : `Loan Interest Expense @ ${rate}% p.a. — ${party.name}`,
-      },
-      {
-        tenant_id: d.tenantId,
-        entity_id: d.entityId,
-        voucher_id: voucher.id,
-        account_id: crAccount.id,
-        line_no: 2,
-        debit: "0.00",
-        credit: (isReceivable ? interestAmount : netInterestPayable).toFixed(2),
-        description: isReceivable ? `Interest Income @ ${rate}% p.a.` : `Loan Interest Payable — ${party.name}`,
-      },
-    ];
-    if (!isReceivable && tdsDeducted > 0 && tdsPayableGl) {
-      jLines.push({
-        tenant_id: d.tenantId,
-        entity_id: d.entityId,
-        voucher_id: voucher.id,
-        account_id: tdsPayableGl.id,
-        line_no: 3,
-        debit: "0.00",
-        credit: tdsDeducted.toFixed(2),
-        description: `TDS u/s 194A Payable @ ${d.tdsRatePct}% (${party.name})`,
-      });
+    if (!drAccount || !crAccount) {
+      return NextResponse.json({ error: "Chart of Accounts missing required Dr/Cr ledgers for interest posting." }, { status: 400 });
     }
-    await db.insert(journalLines).values(jLines);
+    const creditPartyAmt = !isReceivable && tdsDeducted > 0 && tdsPayableGl ? netInterestPayable : interestAmount;
+    const applyTdsLine = !isReceivable && tdsDeducted > 0 && Boolean(tdsPayableGl);
+    const totalCrCheck = Number((creditPartyAmt + (applyTdsLine ? tdsDeducted : 0)).toFixed(2));
+    if (Math.abs(interestAmount - totalCrCheck) > 0.009) {
+      return NextResponse.json({ error: `Interest journal imbalance: Dr ₹${interestAmount} ≠ Cr ₹${totalCrCheck}` }, { status: 400 });
+    }
 
-    return NextResponse.json({ ok: true, interestAmount, tdsDeducted, netInterestPayable, voucher }, { status: 201 });
+    const voucher = await db.transaction(async (tx) => {
+      const [created] = await tx
+        .insert(vouchers)
+        .values({
+          tenant_id: d.tenantId,
+          entity_id: d.entityId,
+          voucher_number: `INT-${Date.now().toString().slice(-6)}`,
+          voucher_type: "JOURNAL",
+          voucher_sub_type: "Loan Interest Accrual (Ind AS 23 / 109)",
+          posting_date: d.postingDate,
+          narration: `Auto ${d.interestMethod} Interest @ ${rate}% p.a. (${d.daysOverdue}d) on Rs ${d.principal} (${party.name})${applyTdsLine ? ` | TDS @ ${d.tdsRatePct}%: Rs ${tdsDeducted}` : ""}`,
+          party_name: party.name,
+          taxable_amount: interestAmount.toFixed(2),
+          tds_amount: (applyTdsLine ? tdsDeducted : 0).toFixed(2),
+          total_amount: interestAmount.toFixed(2),
+          status: "POSTED",
+          created_by: user.id,
+        })
+        .returning();
+
+      const jLines: Array<typeof journalLines.$inferInsert> = [
+        {
+          tenant_id: d.tenantId,
+          entity_id: d.entityId,
+          voucher_id: created.id,
+          account_id: drAccount.id,
+          line_no: 1,
+          debit: interestAmount.toFixed(2),
+          credit: "0.00",
+          description: isReceivable ? `Interest Receivable — ${party.name}` : `Loan Interest Expense @ ${rate}% p.a. — ${party.name}`,
+        },
+        {
+          tenant_id: d.tenantId,
+          entity_id: d.entityId,
+          voucher_id: created.id,
+          account_id: crAccount.id,
+          line_no: 2,
+          debit: "0.00",
+          credit: creditPartyAmt.toFixed(2),
+          description: isReceivable ? `Interest Income @ ${rate}% p.a.` : `Loan Interest Payable — ${party.name}`,
+        },
+      ];
+      if (applyTdsLine && tdsPayableGl) {
+        jLines.push({
+          tenant_id: d.tenantId,
+          entity_id: d.entityId,
+          voucher_id: created.id,
+          account_id: tdsPayableGl.id,
+          line_no: 3,
+          debit: "0.00",
+          credit: tdsDeducted.toFixed(2),
+          description: `TDS u/s 194A Payable @ ${d.tdsRatePct}% (${party.name})`,
+        });
+      }
+      await tx.insert(journalLines).values(jLines);
+      return created;
+    });
+
+    await appendTamperEvidentAuditLog({
+      tenantId: d.tenantId,
+      actorUserId: user.id,
+      actorEmail: user.email || undefined,
+      action: "INTEREST_VOUCHER_POSTED",
+      resourceType: "VOUCHER",
+      resourceId: voucher.id,
+      summary: `Posted ${voucher.voucher_number} interest ₹${interestAmount.toFixed(2)} for ${party.name} (TDS ₹${(applyTdsLine ? tdsDeducted : 0).toFixed(2)})`,
+      after: { interestAmount, tdsDeducted: applyTdsLine ? tdsDeducted : 0, partyId: party.id },
+    });
+
+    return NextResponse.json({ ok: true, interestAmount, tdsDeducted: applyTdsLine ? tdsDeducted : 0, netInterestPayable, voucher }, { status: 201 });
   }
 
   const parsed = createPartySchema.safeParse(body);

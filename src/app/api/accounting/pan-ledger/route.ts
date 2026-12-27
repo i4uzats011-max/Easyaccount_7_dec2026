@@ -52,7 +52,7 @@ export async function GET(request: Request) {
 
   const search = url.searchParams.get("search") || "";
   const onlyMultiSubsidiary = url.searchParams.get("onlyMultiSubsidiary") === "true";
-  const limit = Number(url.searchParams.get("limit") || "200") || 200;
+  const limit = Math.min(1000, Math.max(1, Number(url.searchParams.get("limit") || "200") || 200));
 
   const consolidation = await computePanConsolidatedPartyLedgers(tenantId, {
     search,

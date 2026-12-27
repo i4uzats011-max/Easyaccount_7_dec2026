@@ -39,7 +39,11 @@ export async function POST(request: Request) {
     return NextResponse.json({ error: "Content payload exceeds 10 MB limit" }, { status: 413 });
   }
 
-  const safeName = (body.fileName ?? `system-export-${Date.now()}.json`).replace(/[^a-zA-Z0-9._-]/g, "_");
+  const safeName = (body.fileName ?? `system-export-${Date.now()}.json`)
+    .replace(/[^a-zA-Z0-9._-]/g, "_")
+    .replace(/\.{2,}/g, "_")
+    .replace(/^\.+/, "")
+    .slice(0, 120) || `system-export-${Date.now()}.json`;
   const key = `reports/${body.tenantId}/${safeName}`;
   const uploaded = await uploadSystemAsset(
     key,
