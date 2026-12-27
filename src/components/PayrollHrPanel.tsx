@@ -24,6 +24,7 @@ import { UniversalReportDrilldownModal, type DrilldownTarget } from "./Universal
 import { parseEntityFeatures, type StatutoryPayrollConfig } from "@/lib/features";
 import {
   computeEmployeeSalaryBreakdown,
+  computeEpfoChallanSummary,
   DEFAULT_STATUTORY_PAYROLL_CONFIG,
   downloadEmployeePayslipPdf,
   EPF_FIELD_HINTS,
@@ -229,8 +230,11 @@ export function PayrollHrPanel({
   }
 
   useEffect(() => {
-    setConfigForm(mergeStatutoryConfig(entityFeatures.payrollConfig));
-    loadPayrollData();
+    const nextCfg = mergeStatutoryConfig(entityFeatures.payrollConfig);
+    queueMicrotask(() => {
+      setConfigForm(nextCfg);
+      void loadPayrollData();
+    });
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [currentEntity?.id, monthKey]);
 
@@ -558,6 +562,10 @@ export function PayrollHrPanel({
   }, [computedPreviewLines]);
 
   const ecrTextPreview = useMemo(() => generateEpfoEcrText(computedPreviewLines), [computedPreviewLines]);
+  const epfoChallan = useMemo(
+    () => computeEpfoChallanSummary(computedPreviewLines, configForm),
+    [computedPreviewLines, configForm]
+  );
   const esicCsvPreview = useMemo(() => {
     const empMap = new Map(activeEmployees.map((e) => [e.id, e]));
     return generateEsicMcCsv(computedPreviewLines, empMap);
@@ -1227,11 +1235,11 @@ export function PayrollHrPanel({
               <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
                 {/* EPFO ECR Card */}
                 <div className="bg-white border border-slate-200 rounded-xl p-4 shadow-sm space-y-3">
-                  <div className="flex items-center justify-between">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
                     <div>
                       <h4 className="text-sm font-bold text-slate-900">EPFO Unified Portal — ECR 2.0 File (#~#)</h4>
                       <p className="text-[11px] text-slate-500">
-                        Establishment Code: <span className="font-mono font-semibold">{configForm.epfEstablishmentCode || "Set in Tab 5"}</span> • A/c 1: ₹{totals.epfEe + totals.epfErDiff} • A/c 10 EPS: ₹{totals.epsEr} • A/c 2+21: ₹{totals.epfAdmin}
+                        Est. Code: <span className="font-mono font-semibold">{configForm.epfEstablishmentCode || "Set in Tab 5"}</span> • A/c 1: ₹{epfoChallan.ac1Employee + epfoChallan.ac1EmployerDiff} • A/c 10 EPS: ₹{epfoChallan.ac10Pension} • A/c 2 Admin: ₹{epfoChallan.ac2Admin}{epfoChallan.ac2MinApplied ? " (min)" : ""} • A/c 21 EDLI: ₹{epfoChallan.ac21Edli} • <strong>TRRN: ₹{epfoChallan.totalPayable}</strong>
                       </p>
                     </div>
                     <button
@@ -1252,7 +1260,7 @@ export function PayrollHrPanel({
 
                 {/* ESIC MC CSV Card */}
                 <div className="bg-white border border-slate-200 rounded-xl p-4 shadow-sm space-y-3">
-                  <div className="flex items-center justify-between">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
                     <div>
                       <h4 className="text-sm font-bold text-slate-900">ESIC Portal — Monthly Contribution (MC) CSV</h4>
                       <p className="text-[11px] text-slate-500">

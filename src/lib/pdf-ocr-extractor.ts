@@ -135,7 +135,7 @@ export async function extractPdfPagesWithOcr(
 export async function extractImageTextWithTesseract(buf: Buffer, fileName: string): Promise<string> {
   const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), "erp-img-"));
   const safeName = fileName.replace(/[^A-Za-z0-9._-]/g, "_") || "bill.jpg";
-  const imgPath = path.join(tmpDir, safeName);
+  const imgPath = path.join(/*turbopackIgnore: true*/ tmpDir, safeName);
   try {
     await fs.writeFile(imgPath, buf);
     const { stdout } = await execFileAsync("tesseract", [imgPath, "stdout", "-l", "eng", "--psm", "6"], {

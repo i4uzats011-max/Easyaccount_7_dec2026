@@ -1,7 +1,7 @@
 import { NextResponse } from "next/server";
 import { connection } from "next/server";
 import { requireSessionUser } from "@/lib/auth/server";
-import { ensureErpSchemaReady } from "@/lib/accounting";
+import { ensureErpSchemaReady, ensureTenantAccess } from "@/lib/accounting";
 import { runClosedLoopExecutorAndVerifier } from "@/lib/multi-erp-knowledge";
 import {
   ensureMlModelsSeeded,
@@ -40,8 +40,10 @@ export async function POST(request: Request) {
     return NextResponse.json({ ...result, unifiedMlStack });
   }
   if (body.action === "run_dual_loop" && typeof body.tenantId === "string") {
+    const access = await ensureTenantAccess(body.tenantId, user.id, user.email);
+    if (!access) return NextResponse.json({ error: "Forbidden" }, { status: 403 });
     const result = await runClosedLoopExecutorAndVerifier(body.tenantId, {
-      maxIterations: Number(body.maxIterations ?? 3),
+      maxIterations: Math.min(5, Math.max(1, Number(body.maxIterations ?? 3))),
       includeOllamaReview: Boolean(body.includeOllamaReview),
     });
     return NextResponse.json(result);

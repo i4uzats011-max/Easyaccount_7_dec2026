@@ -65,8 +65,9 @@ export async function GET(request: Request) {
   // NSDL/Protean FVU Pipe/Caret delimited regular statement layout
   const lines: string[] = [];
   lines.push(`1^FH^NS1^R^${today}^1^D^${primaryTan}^FINLEDGER-ERP^`);
+  const fyCode = taxYear.replace(/[^0-9]/g, "").slice(0, 6) || "202627";
   lines.push(
-    `2^BH^1^1^${formType}^${quarter}^202627^${primaryTan}^${primaryPan}^${tenant?.name ?? "ENTERPRISE"}^${relevantRows.length}^${totalBase.toFixed(2)}^${totalTds.toFixed(2)}^`
+    `2^BH^1^1^${formType}^${quarter}^${fyCode}^${primaryTan}^${primaryPan}^${tenant?.name ?? "ENTERPRISE"}^${relevantRows.length}^${totalBase.toFixed(2)}^${totalTds.toFixed(2)}^`
   );
   lines.push(
     `3^CD^1^1^1^${totalTds.toFixed(2)}^0.00^0.00^${totalTds.toFixed(2)}^281^${relevantRows[0]?.bsr_code || "0510001"}^${today}^${relevantRows[0]?.challan_no || "00123"}^`

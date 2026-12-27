@@ -360,6 +360,36 @@ export function computeEmployeeSalaryBreakdown(
  * Generates EPFO Unified Portal ECR 2.0 File (#~# separator) ready for direct portal upload.
  * Format: UAN#~#Member Name#~#Gross Wages#~#EPF Wages#~#EPS Wages#~#EDLI Wages#~#EPF Contr EE#~#EPS Contr ER#~#EPF-EPS Diff#~#NCP Days#~#Refund of Advances
  */
+export function computeEpfoChallanSummary(lines: ComputedPayrollLine[], config?: StatutoryPayrollConfig | null) {
+  const cfg = mergeStatutoryConfig(config);
+  const active = lines.filter((l) => l.pfWages > 0 || l.epfEmployee > 0);
+  const totalPfWages = active.reduce((s, l) => s + l.pfWages, 0);
+  const totalEpsWages = active.reduce((s, l) => s + l.epsWages, 0);
+  const totalEdliWages = active.reduce((s, l) => s + Math.min(l.epsWages, cfg.pfWageCeiling), 0);
+  const ac1Ee = active.reduce((s, l) => s + l.epfEmployee, 0);
+  const ac1ErDiff = active.reduce((s, l) => s + l.epfEmployerDiff, 0);
+  const ac10Eps = active.reduce((s, l) => s + l.epsEmployer, 0);
+  const rawAc2Admin = Math.round((totalPfWages * cfg.epfAdminRate) / 100);
+  // Statutory EPFO rule: A/c 2 Admin minimum ₹500/month for live return (₹75 for nil return)
+  const ac2Admin = active.length > 0 ? Math.max(500, rawAc2Admin) : 75;
+  const ac21Edli = Math.round((totalEdliWages * cfg.epfEdliRate) / 100);
+  const ac22Admin = 0; // Waived
+  return {
+    memberCount: active.length,
+    totalPfWages,
+    totalEpsWages,
+    totalEdliWages,
+    ac1Employee: ac1Ee,
+    ac1EmployerDiff: ac1ErDiff,
+    ac10Pension: ac10Eps,
+    ac2Admin,
+    ac2MinApplied: active.length > 0 ? rawAc2Admin < 500 : true,
+    ac21Edli,
+    ac22Admin,
+    totalPayable: ac1Ee + ac1ErDiff + ac10Eps + ac2Admin + ac21Edli + ac22Admin,
+  };
+}
+
 export function generateEpfoEcrText(lines: ComputedPayrollLine[]): string {
   return lines
     .filter((l) => l.uanNumber || l.epfEmployee > 0)

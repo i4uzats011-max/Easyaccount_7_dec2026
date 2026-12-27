@@ -2,6 +2,8 @@ import { NextResponse } from "next/server";
 import { and, desc, eq, lte, ne, sql } from "drizzle-orm";
 import { db } from "@/db";
 import { vouchers } from "@/db/schema";
+import { ensureTenantAccess } from "@/lib/accounting";
+import { requireSessionUser } from "@/lib/auth/server";
 
 interface CachedRate {
   rate: number;
@@ -19,11 +21,21 @@ function normalizeDate(raw: string | null): string {
 }
 
 export async function GET(request: Request) {
+  const user = await requireSessionUser();
+  if (!user) return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+
   const url = new URL(request.url);
   const from = (url.searchParams.get("from") || "USD").trim().toUpperCase();
   const to = (url.searchParams.get("to") || "INR").trim().toUpperCase();
+  if (!/^[A-Z]{3}$/.test(from) || !/^[A-Z]{3}$/.test(to)) {
+    return NextResponse.json({ error: "Currency codes must be 3-letter ISO-4217 codes" }, { status: 400 });
+  }
   const requestedDate = normalizeDate(url.searchParams.get("date"));
   const tenantId = url.searchParams.get("tenantId")?.trim() || "";
+  if (tenantId) {
+    const access = await ensureTenantAccess(tenantId, user.id, user.email);
+    if (!access) return NextResponse.json({ error: "Forbidden" }, { status: 403 });
+  }
 
   if (from === to) {
     return NextResponse.json({

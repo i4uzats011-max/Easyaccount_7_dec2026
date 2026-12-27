@@ -41,10 +41,12 @@ export async function GET(request: Request) {
 
   const gstEntities = entityList.filter((e) => e.is_gst_registered);
   const iffMode = url.searchParams.get("iff") === "true";
+  const nowD = new Date();
+  const defaultRetPeriod = `${String(nowD.getMonth() + 1).padStart(2, "0")}${nowD.getFullYear()}`;
   const { gstr1, gstr2a, gstr2b, gstr3b } = buildGstReturnsPack({
     gstEntities,
     vouchers: voucherList,
-    retPeriod: url.searchParams.get("retPeriod") || "122026",
+    retPeriod: url.searchParams.get("retPeriod") || defaultRetPeriod,
     iffMode,
   });
 

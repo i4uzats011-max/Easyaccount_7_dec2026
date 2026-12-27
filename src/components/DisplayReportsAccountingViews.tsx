@@ -1212,7 +1212,7 @@ export function AccountingReportsRenderer({
     return (
       <div className="space-y-3">
         <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
-          <div className="rounded-xl border border-slate-200 overflow-hidden">
+          <div className="rounded-xl border border-slate-200 overflow-x-auto">
             <div className="px-3 py-2 bg-slate-100 font-bold text-slate-800 text-xs flex justify-between">
               <span>Types of Vouchers (Click to Drill Down)</span>
               <span className="font-mono">{String(data.totalVouchers || 0)} ({String(data.totalCancelled || 0)} cancelled)</span>
@@ -1232,7 +1232,7 @@ export function AccountingReportsRenderer({
             </table>
           </div>
 
-          <div className="rounded-xl border border-slate-200 overflow-hidden">
+          <div className="rounded-xl border border-slate-200 overflow-x-auto">
             <div className="px-3 py-2 bg-slate-100 font-bold text-slate-800 text-xs">Types of Accounts &amp; Masters (Click to Inspect)</div>
             <table className="w-full text-xs">
               <tbody className="divide-y divide-slate-100">
