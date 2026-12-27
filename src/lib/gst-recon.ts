@@ -1,4 +1,15 @@
 import type { GstPortalRecord, PartyProfile, Voucher } from "@/db/schema";
+import { GST_STATE_CODES } from "./gstin-utils";
+
+function resolvePosStateCode(raw: string | null | undefined): string {
+  const s = (raw || "").trim();
+  if (!s) return "";
+  const leading = s.match(/^(\d{2})\b/);
+  if (leading) return leading[1];
+  const lower = s.toLowerCase();
+  const hit = GST_STATE_CODES.find((st) => st.name.toLowerCase() === lower || lower.includes(st.name.toLowerCase()));
+  return hit ? hit.code : "";
+}
 
 export type GstReturnKind = "GSTR1" | "GSTR1A" | "GSTR2A" | "GSTR2B" | "GSTR3B";
 
@@ -160,7 +171,7 @@ function classifyOutwardSection(v: Voucher, ownStateCode: string): string {
     return "EXP";
   }
   if (g) return "B2B";
-  const partyState = (v.place_of_supply || "").slice(0, 2);
+  const partyState = resolvePosStateCode(v.place_of_supply);
   const total = num(v.total_amount);
   if (ownStateCode && partyState && ownStateCode !== partyState && total > 100000) return "B2CL";
   if (num(v.gst_amount) === 0 && num(v.taxable_amount) > 0) return "NIL";

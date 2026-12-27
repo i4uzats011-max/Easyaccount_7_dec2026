@@ -1,6 +1,6 @@
 import { NextResponse, connection } from "next/server";
-import { sql } from "drizzle-orm";
-import { db } from "@/db";
+import { eq, or, sql } from "drizzle-orm";
+import { db, tenantMembers, tenants } from "@/db";
 import { requireSessionUser } from "@/lib/auth/server";
 import { listAiGatewayModels } from "@/lib/ai";
 import { getProviderOAuthConfig, getVpsStorageRoot } from "@/lib/byos";
@@ -27,11 +27,37 @@ export async function GET(request: Request) {
     dbOk = false;
   }
 
-  // Prevent infrastructure fingerprinting (DB host, Neon branch ID, disk paths, AI URLs) on public internet requests
+  // Prevent infrastructure fingerprinting (DB host, Neon branch ID, disk paths, AI URLs) on public or non-admin requests
   const ip = getClientIp(request);
   const isLoopback = ip === "127.0.0.1" || ip === "::1" || ip === "::ffff:127.0.0.1";
-  const user = isLoopback ? null : await requireSessionUser().catch(() => null);
-  if (!isLoopback && !user) {
+  let isMasterAdmin = false;
+  if (!isLoopback) {
+    const user = await requireSessionUser().catch(() => null);
+    if (user) {
+      const owns = await db
+        .select({ id: tenants.id })
+        .from(tenants)
+        .where(eq(tenants.owner_user_id, user.id))
+        .limit(1)
+        .catch(() => []);
+      if (owns.length > 0) {
+        isMasterAdmin = true;
+      } else {
+        const members = await db
+          .select({ role: tenantMembers.role })
+          .from(tenantMembers)
+          .where(
+            user.email
+              ? or(eq(tenantMembers.user_id, user.id), eq(tenantMembers.user_email, user.email))
+              : eq(tenantMembers.user_id, user.id)
+          )
+          .limit(20)
+          .catch(() => []);
+        isMasterAdmin = members.some((m) => m.role === "MASTER_ADMIN");
+      }
+    }
+  }
+  if (!isLoopback && !isMasterAdmin) {
     return NextResponse.json(
       { ok: dbOk, status: dbOk ? "healthy" : "degraded" },
       { status: dbOk ? 200 : 503 }

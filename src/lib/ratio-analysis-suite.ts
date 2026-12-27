@@ -86,8 +86,8 @@ export function computeComprehensiveRatioAnalysis(input: {
 
   const hMin = (v: number, good: number, watch: number): RatioItem["health"] =>
     v === 0 ? "NA" : v >= good ? "GOOD" : v >= watch ? "WATCH" : "RISK";
-  const hMax = (v: number, good: number, watch: number): RatioItem["health"] =>
-    v === 0 ? "NA" : v <= good ? "GOOD" : v <= watch ? "WATCH" : "RISK";
+  const hMax = (v: number, good: number, watch: number, negativeIsRisk = false): RatioItem["health"] =>
+    v === 0 ? "NA" : negativeIsRisk && v < 0 ? "RISK" : v <= good ? "GOOD" : v <= watch ? "WATCH" : "RISK";
 
   return {
     grossProfit,
@@ -117,8 +117,8 @@ export function computeComprehensiveRatioAnalysis(input: {
       {
         category: "Loan & Solvency Ratios",
         ratios: [
-          { name: "Debt-to-Equity (D/E)", formula: "Total Debt / Equity", value: deRatio, unit: "x", benchmark: "≤ 1.5x", health: hMax(deRatio, 1.5, 2.5) },
-          { name: "Debt Ratio", formula: "Total Debt / Total Assets", value: safeDiv(input.totalDebt, input.totalAssets, 100), unit: "%", benchmark: "≤ 50%", health: hMax(safeDiv(input.totalDebt, input.totalAssets, 100), 50, 70) },
+          { name: "Debt-to-Equity (D/E)", formula: "Total Debt / Equity", value: deRatio, unit: "x", benchmark: "≤ 1.5x", health: hMax(deRatio, 1.5, 2.5, true) },
+          { name: "Debt Ratio", formula: "Total Debt / Total Assets", value: safeDiv(input.totalDebt, input.totalAssets, 100), unit: "%", benchmark: "≤ 50%", health: hMax(safeDiv(input.totalDebt, input.totalAssets, 100), 50, 70, true) },
           { name: "Interest Coverage (ICR)", formula: "EBIT / Interest Expense", value: icr, unit: "x", benchmark: "≥ 3.0x", health: hMin(icr, 3.0, 1.5) },
           { name: "DSCR (Bank Loan)", formula: "EBITDA / (Interest + Principal)", value: dscr, unit: "x", benchmark: "≥ 1.25x", health: hMin(dscr, 1.25, 1.0) },
         ],
@@ -127,10 +127,10 @@ export function computeComprehensiveRatioAnalysis(input: {
         category: "Costing & Efficiency",
         ratios: [
           { name: "Inventory Turnover", formula: "COGS / Avg Inventory", value: safeDiv(cogs, avgStk), unit: "x", benchmark: "≥ 6.0x", health: hMin(safeDiv(cogs, avgStk), 6, 3) },
-          { name: "Debtor Days (DSO)", formula: "(AR / Revenue) × Days", value: dso, unit: "days", benchmark: "≤ 45d", health: hMax(dso, 45, 75) },
-          { name: "Inventory Days (DIO)", formula: "(Avg Stock / COGS) × Days", value: dio, unit: "days", benchmark: "≤ 60d", health: hMax(dio, 60, 90) },
-          { name: "Creditor Days (DPO)", formula: "(AP / COGS) × Days", value: dpo, unit: "days", benchmark: "30–45d (MSME)", health: hMax(dpo, 45, 60) },
-          { name: "Cash Conversion Cycle", formula: "DIO + DSO − DPO", value: ccc, unit: "days", benchmark: "≤ 45d", health: hMax(ccc, 45, 90) },
+          { name: "Debtor Days (DSO)", formula: "(AR / Revenue) × Days", value: dso, unit: "days", benchmark: "≤ 45d", health: hMax(dso, 45, 75, true) },
+          { name: "Inventory Days (DIO)", formula: "(Avg Stock / COGS) × Days", value: dio, unit: "days", benchmark: "≤ 60d", health: hMax(dio, 60, 90, true) },
+          { name: "Creditor Days (DPO)", formula: "(AP / COGS) × Days", value: dpo, unit: "days", benchmark: "30–45d (MSME)", health: hMax(dpo, 45, 60, true) },
+          { name: "Cash Conversion Cycle", formula: "DIO + DSO − DPO", value: ccc, unit: "days", benchmark: "≤ 45d", health: hMax(ccc, 45, 90, false) },
         ],
       },
       {

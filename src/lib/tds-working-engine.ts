@@ -86,9 +86,9 @@ export const TDS_SECTION_RULES: TdsSectionRule[] = [
     individualRatePct: 2,
     companyOtherRatePct: 2,
     thresholdSingleInr: 50000,
-    thresholdAnnualInr: 50000,
+    thresholdAnnualInr: 600000,
     missingPanRatePct: 20,
-    lawNote: "ITA 2025 Sec 393(1) Sl. 2(ii) [1961: 194I(a)]: 2% when rent > ₹50,000/month.",
+    lawNote: "ITA 2025 Sec 393(1) Sl. 2(ii) [1961: 194I(a)]: 2% when rent > ₹50,000/month (₹6,00,000/yr equiv.).",
   },
   {
     sectionCode: "194I(b)",
@@ -99,9 +99,9 @@ export const TDS_SECTION_RULES: TdsSectionRule[] = [
     individualRatePct: 10,
     companyOtherRatePct: 10,
     thresholdSingleInr: 50000,
-    thresholdAnnualInr: 50000,
+    thresholdAnnualInr: 600000,
     missingPanRatePct: 20,
-    lawNote: "ITA 2025 Sec 393(1) Sl. 2(ii) [1961: 194I(b)]: 10% when building/godown rent > ₹50,000/month.",
+    lawNote: "ITA 2025 Sec 393(1) Sl. 2(ii) [1961: 194I(b)]: 10% when building/godown rent > ₹50,000/month (₹6,00,000/yr equiv.).",
   },
   {
     sectionCode: "194H",
@@ -701,11 +701,17 @@ export function evaluateTdsWorkingWorkspace(input: {
   csiSummary?: ParsedCsiSummary | null;
   asOfDate?: string;
 }): TdsEvaluationResult {
-  const asOfIso = normalizeDateIso(input.asOfDate || "2027-01-10", "2027-01-10");
+  const now = new Date();
+  const todayIso = now.toISOString().slice(0, 10);
+  const curFyStart = now.getMonth() >= 3 ? now.getFullYear() : now.getFullYear() - 1;
+  const defaultFy = `${curFyStart}-${String(curFyStart + 1).slice(-2)}`;
+  const m = now.getMonth();
+  const defaultQuarter: TdsQuarter = m >= 3 && m <= 5 ? "Q1" : m >= 6 && m <= 8 ? "Q2" : m >= 9 && m <= 11 ? "Q3" : "Q4";
+  const asOfIso = normalizeDateIso(input.asOfDate || todayIso, todayIso);
   const formType: TdsFormType = input.deductor.formType || "26Q";
-  const quarter: TdsQuarter = input.deductor.quarter || "Q3";
-  const fy = (input.deductor.financialYear || "2026-27").trim();
-  const fyStart = Number(fy.slice(0, 4)) || 2026;
+  const quarter: TdsQuarter = input.deductor.quarter || defaultQuarter;
+  const fy = (input.deductor.financialYear || defaultFy).trim();
+  const fyStart = Number(fy.slice(0, 4)) || curFyStart;
   const tan = (input.deductor.tan || "DELU12345A").toUpperCase().replace(/[^A-Z0-9]/g, "").slice(0, 10) || "DELU12345A";
   const pan = normalizePan(input.deductor.pan || "") || "AAACU1234F";
   const category = input.deductor.category || "COMPANY";

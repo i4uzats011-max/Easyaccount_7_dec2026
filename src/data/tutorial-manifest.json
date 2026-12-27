@@ -1,6 +1,6 @@
 {
   "schemaVersion": "2.0",
-  "generatedAt": "2026-12-27T14:03:55.965Z",
+  "generatedAt": "2026-12-27T14:08:00.612Z",
   "dataMode": "SYNTHETIC_DUMMY_DATA_ONLY",
   "liveCodebaseStats": {
     "apiRoutes": 70,
@@ -10,12 +10,7 @@
     "securityGuardEnabled": true,
     "robotsTxtEnabled": true
   },
-  "changedModules": [
-    "inventory",
-    "finalization",
-    "epfo_esic_mca",
-    "recon_ai"
-  ],
+  "changedModules": [],
   "modules": {
     "overview": {
       "hash": "92ecdeef6f5e",
@@ -44,13 +39,13 @@
     "inventory": {
       "hash": "23bd9f46a9d2",
       "trackedFiles": 3,
-      "changedSinceLastSync": true,
+      "changedSinceLastSync": false,
       "lastSyncedAt": "2026-12-27"
     },
     "finalization": {
       "hash": "a18c0b2acb37",
       "trackedFiles": 3,
-      "changedSinceLastSync": true,
+      "changedSinceLastSync": false,
       "lastSyncedAt": "2026-12-27"
     },
     "gst": {
@@ -68,13 +63,13 @@
     "epfo_esic_mca": {
       "hash": "6782233e344f",
       "trackedFiles": 3,
-      "changedSinceLastSync": true,
+      "changedSinceLastSync": false,
       "lastSyncedAt": "2026-12-27"
     },
     "recon_ai": {
       "hash": "9d3b4420d3e4",
       "trackedFiles": 5,
-      "changedSinceLastSync": true,
+      "changedSinceLastSync": false,
       "lastSyncedAt": "2026-12-27"
     }
   }
