@@ -92,7 +92,9 @@ function LiveVouchersSubscribed({
       body: JSON.stringify({ tenantId }),
     });
     if (!res.ok) throw new Error(`Realtime renewal failed (${res.status})`);
-    return (await res.json()) as SealedLiveQuery<Voucher>;
+    const parsed = (await res.json().catch(() => null)) as SealedLiveQuery<Voucher> | null;
+    if (!parsed) throw new Error("Realtime returned an invalid JSON payload");
+    return parsed;
   }, [tenantId]);
 
   const { data, status, error } = useLiveQuery(query, {

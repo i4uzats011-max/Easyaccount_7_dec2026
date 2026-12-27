@@ -74,6 +74,7 @@ import {
   type LegalConstitutionType,
 } from "@/lib/features";
 import { generateEasySheetTemplateCsv, type NormalizedVoucherDraft } from "@/lib/boe-sheet-importer";
+import { pickBestTaxLedgerId } from "@/lib/tax-ledger-selector";
 import { extractPanFromGstin } from "@/lib/gstin-utils";
 import { formatApiError } from "@/lib/format-error";
 import { useAppDispatch } from "@/store";
@@ -539,7 +540,7 @@ export function SapErpApp({ initialData, initialSealedVouchers }: Props) {
           { cache: "no-store" }
         );
         if (!res.ok) return;
-        const json = await res.json();
+        const json = await res.json().catch(() => ({}));
         if (Array.isArray(json.inventoryLines)) {
           setFetchedAlterInvLines(json.inventoryLines as VoucherInventoryLine[]);
         }
@@ -792,7 +793,8 @@ export function SapErpApp({ initialData, initialSealedVouchers }: Props) {
 
       const res = await fetch(`/api/accounting/bootstrap?${params.toString()}`, { cache: "no-store" });
       if (!res.ok) return;
-      const next = (await res.json()) as WorkspacePayload;
+      const next = (await res.json().catch(() => null)) as WorkspacePayload | null;
+      if (!next) return;
       setData(next);
 
       if (next.activeTenant) {
@@ -805,9 +807,18 @@ export function SapErpApp({ initialData, initialSealedVouchers }: Props) {
           fetch(`/api/byos/connections?tenantId=${next.activeTenant.id}`),
           fetch(`/api/accounting/storage?tenantId=${next.activeTenant.id}`),
         ]);
-        if (liveRes.ok) setSealedVouchers(await liveRes.json());
-        if (byosRes.ok) setByosProviders((await byosRes.json()).providers ?? []);
-        if (s3Res.ok) setS3Objects((await s3Res.json()).objects ?? []);
+        if (liveRes.ok) {
+          const liveJson = await liveRes.json().catch(() => null);
+          if (liveJson) setSealedVouchers(liveJson);
+        }
+        if (byosRes.ok) {
+          const byosJson = await byosRes.json().catch(() => null);
+          if (byosJson) setByosProviders(byosJson.providers ?? []);
+        }
+        if (s3Res.ok) {
+          const s3Json = await s3Res.json().catch(() => null);
+          if (s3Json) setS3Objects(s3Json.objects ?? []);
+        }
       }
     },
     [data.activeTenant?.id, selectedEntityId]
@@ -988,7 +999,7 @@ export function SapErpApp({ initialData, initialSealedVouchers }: Props) {
           supportCoAdminRole,
         }),
       });
-      const json = await res.json();
+      const json = await res.json().catch(() => ({}));
       if (!res.ok) throw new Error(json.error ?? "Failed to create business");
       setOrgName("");
       setOrgLegalName("");
@@ -1021,7 +1032,7 @@ export function SapErpApp({ initialData, initialSealedVouchers }: Props) {
       const res = await fetch(
         `/api/gst/lookup?gstin=${encodeURIComponent(cleanGstin)}&mode=${mode}${tParam}`
       );
-      const json = await res.json();
+      const json = await res.json().catch(() => ({}));
       if (json.pan) setOrgPan(String(json.pan));
       if (json.stateName) setFirstBranchName(String(json.stateName));
 
@@ -1074,7 +1085,7 @@ export function SapErpApp({ initialData, initialSealedVouchers }: Props) {
       const res = await fetch(
         `/api/gst/lookup?gstin=${encodeURIComponent(cleanGstin)}&mode=${mode}${tParam}`
       );
-      const json = await res.json();
+      const json = await res.json().catch(() => ({}));
       if (json.stateName) setNewBranchName(String(json.stateName));
       if (json.ok) {
         const companyName = String(json.tradeName || json.legalName || "").trim();
@@ -1151,7 +1162,7 @@ export function SapErpApp({ initialData, initialSealedVouchers }: Props) {
           },
         }),
       });
-      const json = await res.json();
+      const json = await res.json().catch(() => ({}));
       if (!res.ok) throw new Error(json.error ?? "Failed to add company");
       setNewCoName("");
       setNewCoLegalName("");
@@ -1202,7 +1213,7 @@ export function SapErpApp({ initialData, initialSealedVouchers }: Props) {
           ...payload,
         }),
       });
-      const json = await res.json();
+      const json = await res.json().catch(() => ({}));
       if (!res.ok) throw new Error(json.error ?? "Failed to update hierarchy link");
       setStatusBanner(
         `Updated corporate link for "${json.entity?.name || "Company"}" -> ${payload.entityRole}.`
@@ -1228,7 +1239,7 @@ export function SapErpApp({ initialData, initialSealedVouchers }: Props) {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ action: "link_tenants", ...payload }),
       });
-      const json = await res.json();
+      const json = await res.json().catch(() => ({}));
       if (!res.ok) throw new Error(json.error ?? "Failed to link organizations");
       setStatusBanner(`Updated group organization link (${payload.relationshipRole}).`);
       await reloadWorkspace();
@@ -1300,7 +1311,7 @@ export function SapErpApp({ initialData, initialSealedVouchers }: Props) {
           },
         }),
       });
-      const json = await res.json();
+      const json = await res.json().catch(() => ({}));
       if (!res.ok) throw new Error(json.error ?? "Failed to update Company Master");
       const syncedCount = Number(json.syncedLedgersCount || 0);
       const editMsg = `Updated Company Master "${editCoName}" (FY ${editFyStart} to ${editFyEnd}, Books From ${editBooksFrom})${
@@ -1372,7 +1383,7 @@ export function SapErpApp({ initialData, initialSealedVouchers }: Props) {
           effectiveFrom: ledgerEffectiveFrom || defaultBooksDate,
         }),
       });
-      const json = await res.json();
+      const json = await res.json().catch(() => ({}));
       if (!res.ok) throw new Error(json.error ?? "Failed to save ledger");
       // Persist optional Group of Company tag (links parties across different PANs/subsidiaries)
       const gName = ledgerGroupOfCompany.trim();
@@ -1543,7 +1554,7 @@ export function SapErpApp({ initialData, initialSealedVouchers }: Props) {
           tdsAmount: 0,
         }),
       });
-      const json = await res.json();
+      const json = await res.json().catch(() => ({}));
       if (!res.ok) throw new Error(json.error ?? "Voucher failed");
       setNarration("");
       setPayGstApplied(null);
@@ -1662,7 +1673,7 @@ export function SapErpApp({ initialData, initialSealedVouchers }: Props) {
           canViewConsolidated: memberRole === "MASTER_ADMIN" || memberRole === "AUDITOR",
         }),
       });
-      const json = await res.json();
+      const json = await res.json().catch(() => ({}));
       if (!res.ok) throw new Error(json.error ?? "Failed to invite user");
       setMemberEmail("");
       setStatusBanner(`Assigned ${memberRole} access to ${json.member.user_email}`);
@@ -1688,7 +1699,7 @@ export function SapErpApp({ initialData, initialSealedVouchers }: Props) {
           memberId,
         }),
       });
-      const json = await res.json();
+      const json = await res.json().catch(() => ({}));
       if (!res.ok) throw new Error(json.error ?? "Failed to revoke access");
       setStatusBanner(`Revoked workspace access for ${memberEmailLabel}`);
       await reloadWorkspace();
@@ -1704,7 +1715,7 @@ export function SapErpApp({ initialData, initialSealedVouchers }: Props) {
     setBusy(true);
     try {
       const res = await fetch(`/api/accounting/ledger-engine?tenantId=${data.activeTenant.id}`);
-      const json = await res.json();
+      const json = await res.json().catch(() => ({}));
       setFnResult(json);
       if (res.ok) setStatusBanner("Consolidated Master Ledger refreshed via Neon Function!");
     } finally {
@@ -3904,7 +3915,7 @@ export function SapErpApp({ initialData, initialSealedVouchers }: Props) {
                               action: "preview",
                             }),
                           });
-                          const j = await res.json();
+                          const j = await res.json().catch(() => ({}));
                           if (!res.ok) throw new Error(j.error || "2A Bank Charges scan failed");
                           setBank2aMatches(j.matches ?? []);
                           setStatusBanner(`Found ${(j.matches ?? []).length} Bank Charge(s) matching GSTR-2A entries.`);
@@ -3942,7 +3953,7 @@ export function SapErpApp({ initialData, initialSealedVouchers }: Props) {
                                 taxableOverrides: overrides,
                               }),
                             });
-                            const j = await res.json();
+                            const j = await res.json().catch(() => ({}));
                             if (!res.ok) throw new Error(j.error || "Auto-split failed");
                             setStatusBanner(`Auto-corrected ${j.appliedCount ?? 0} Bank Charge entry(ies) with GSTR-2A GST breakup (Reconciled ✓ Green)!`);
                             setBank2aMatches([]);
@@ -4120,7 +4131,7 @@ export function SapErpApp({ initialData, initialSealedVouchers }: Props) {
                               action: "preview",
                             }),
                           });
-                          const j = await res.json();
+                          const j = await res.json().catch(() => ({}));
                           if (!res.ok) throw new Error(j.error || "2A Bank Charges scan failed");
                           setBank2aMatches(j.matches ?? []);
                           setStatusBanner(`Found ${(j.matches ?? []).length} Bank Charge(s) matching GSTR-2A entries.`);
@@ -4158,7 +4169,7 @@ export function SapErpApp({ initialData, initialSealedVouchers }: Props) {
                                 taxableOverrides: overrides,
                               }),
                             });
-                            const j = await res.json();
+                            const j = await res.json().catch(() => ({}));
                             if (!res.ok) throw new Error(j.error || "Auto-split failed");
                             setStatusBanner(`Auto-corrected ${j.appliedCount ?? 0} Bank Charge entry(ies) with GSTR-2A GST breakup (Reconciled ✓ Green)!`);
                             setBank2aMatches([]);
@@ -4482,7 +4493,7 @@ export function SapErpApp({ initialData, initialSealedVouchers }: Props) {
                               action: "preview",
                             }),
                           });
-                          const j = await res.json();
+                          const j = await res.json().catch(() => ({}));
                           if (!res.ok) throw new Error(j.error || "2A Bank Charges scan failed");
                           setBank2aMatches(j.matches ?? []);
                           setStatusBanner(`Found ${(j.matches ?? []).length} Bank Charge(s) matching GSTR-2A entries.`);
@@ -4520,7 +4531,7 @@ export function SapErpApp({ initialData, initialSealedVouchers }: Props) {
                                 taxableOverrides: overrides,
                               }),
                             });
-                            const j = await res.json();
+                            const j = await res.json().catch(() => ({}));
                             if (!res.ok) throw new Error(j.error || "Auto-split failed");
                             setStatusBanner(`Auto-corrected ${j.appliedCount ?? 0} Bank Charge entry(ies) with GSTR-2A GST breakup (Reconciled ✓ Green)!`);
                             setBank2aMatches([]);
@@ -6070,7 +6081,7 @@ export function SapErpApp({ initialData, initialSealedVouchers }: Props) {
                             const fd = new FormData();
                             fd.set("file", f);
                             const res = await fetch("/api/accounting/sheet-import", { method: "POST", body: fd });
-                            const json = await res.json();
+                            const json = await res.json().catch(() => ({}));
                             if (!res.ok) throw new Error(json.error || "Failed parsing sheet");
                             setSheetImportFileName(f.name);
                             setSheetImportDrafts(json.drafts || []);
@@ -6095,7 +6106,7 @@ export function SapErpApp({ initialData, initialSealedVouchers }: Props) {
                           const revAcc = mainAccs.find((a) => a.account_group === "REVENUE")?.id ?? mainAccs[0]?.id;
                           const partyGl = mainAccs.find((a) => a.account_group === "LIABILITY")?.id ?? mainAccs[0]?.id;
                           const partyArGl = mainAccs.find((a) => a.account_group === "ASSET")?.id ?? mainAccs[0]?.id;
-                          const taxGl = mainAccs.find((a) => a.name.toLowerCase().includes("igst") || a.name.toLowerCase().includes("gst"))?.id ?? purAcc;
+                          const fallbackTaxGl = mainAccs.find((a) => a.name.toLowerCase().includes("igst") || a.name.toLowerCase().includes("gst"))?.id ?? purAcc;
                           if (!purAcc || !partyGl) return;
                           setSheetImportBusy(true);
                           setErrorBanner(null);
@@ -6110,6 +6121,14 @@ export function SapErpApp({ initialData, initialSealedVouchers }: Props) {
                               const partyAmt = Number((mainAmt + gstAmt).toFixed(2));
                               const mainLedger = isSale ? revAcc || purAcc : purAcc;
                               const counterLedger = isSale ? partyArGl || partyGl : partyGl;
+                              const taxGl =
+                                pickBestTaxLedgerId({
+                                  accounts: mainAccs,
+                                  isSales: isSale,
+                                  isImport: !isSale,
+                                  isInterState: true,
+                                  head: "IGST",
+                                }) || fallbackTaxGl;
                               const res = await fetch("/api/accounting/vouchers", {
                                 method: "POST",
                                 headers: { "Content-Type": "application/json" },
@@ -6168,7 +6187,7 @@ export function SapErpApp({ initialData, initialSealedVouchers }: Props) {
                                   })),
                                 }),
                               });
-                              const j = await res.json();
+                              const j = await res.json().catch(() => ({}));
                               if (!res.ok) throw new Error(j.error || `Failed ${d.invoiceNo}`);
                               posted++;
                             }
@@ -6324,7 +6343,7 @@ export function SapErpApp({ initialData, initialSealedVouchers }: Props) {
                               action: "preview",
                             }),
                           });
-                          const j = await res.json();
+                          const j = await res.json().catch(() => ({}));
                           if (!res.ok) throw new Error(j.error || "2A Bank Charges scan failed");
                           setBank2aMatches(j.matches ?? []);
                           setStatusBanner(`Found ${(j.matches ?? []).length} Bank Charge(s) matching GSTR-2A entries.`);
@@ -6362,7 +6381,7 @@ export function SapErpApp({ initialData, initialSealedVouchers }: Props) {
                                 taxableOverrides: overrides,
                               }),
                             });
-                            const j = await res.json();
+                            const j = await res.json().catch(() => ({}));
                             if (!res.ok) throw new Error(j.error || "Auto-split failed");
                             setStatusBanner(`Auto-corrected ${j.appliedCount ?? 0} Bank Charge entry(ies) with GSTR-2A GST breakup (Reconciled ✓ Green)!`);
                             setBank2aMatches([]);
