@@ -1,5 +1,5 @@
 import type { GstPortalRecord, PartyProfile, Voucher } from "@/db/schema";
-import { GST_STATE_CODES } from "./gstin-utils";
+import { GST_STATE_CODES, verifyGstinChecksum } from "./gstin-utils";
 
 function resolvePosStateCode(raw: string | null | undefined): string {
   const s = (raw || "").trim();
@@ -109,8 +109,6 @@ export interface GstReconSummaryReport {
   sections: GstReconSectionRow[];
   rows: GstReconItemRow[];
 }
-
-const GSTIN_REGEX = /^[0-9]{2}[A-Z]{5}[0-9]{4}[A-Z]{1}[1-9A-Z]{1}Z[0-9A-Z]{1}$/;
 
 export function toMmYyyy(isoDate: string): string {
   const s = (isoDate || "").trim();
@@ -294,7 +292,7 @@ export function buildGstReconReport(input: {
   const scopedPortal = portalRecords.filter(
     (p) => p.return_type === returnType || (returnType === "GSTR2B" && p.return_type === "IMS")
   );
-  const portalByComposite = new Map<string, GstPortalRecord>();
+  const portalByComposite = new Map<string, GstPortalRecord[]>();
   const matchedPortalIds = new Set<string>();
 
   for (const p of scopedPortal) {
@@ -305,7 +303,9 @@ export function buildGstReconReport(input: {
         : p.section === "CDNR" || p.section === "CDNUR"
           ? `CDN:${ctin}:${normalizeInvKey(p.inum)}`
           : `${ctin}:${normalizeInvKey(p.inum)}`;
-    portalByComposite.set(key, p);
+    const bucket = portalByComposite.get(key) || [];
+    bucket.push(p);
+    portalByComposite.set(key, bucket);
   }
 
   const rows: GstReconItemRow[] = [];
@@ -356,8 +356,8 @@ export function buildGstReconReport(input: {
     let uncertainReason = v.gst_uncertain_reason || "";
     if (!uncertainReason && v.is_import && !v.bill_of_entry_no) {
       uncertainReason = "Missing Bill of Entry (BOE) No for Customs Import";
-    } else if (!uncertainReason && g && !GSTIN_REGEX.test(g)) {
-      uncertainReason = `Invalid GSTIN format (${g})`;
+    } else if (!uncertainReason && g && !verifyGstinChecksum(g)) {
+      uncertainReason = `Invalid GSTIN format/checksum (${g})`;
     } else if (!uncertainReason && !vIsOutward && !v.is_import && bTax > 0 && !g) {
       uncertainReason = "Taxable purchase missing Supplier GSTIN (B2B vs Unregistered)";
     } else if (!uncertainReason && v.gst_recon_status === "UNCERTAIN") {
@@ -372,7 +372,10 @@ export function buildGstReconReport(input: {
         : secCode === "CDNR" || secCode === "CDNUR"
           ? `CDN:${g}:${normalizeInvKey(invNo)}`
           : `${g}:${normalizeInvKey(invNo)}`;
-    const matchedPortal = portalByComposite.get(lookupKey);
+    const portalCandidates = portalByComposite.get(lookupKey) || [];
+    const matchedPortal =
+      portalCandidates.find((p) => !matchedPortalIds.has(p.id) && (toMmYyyy(p.ret_period || "") || p.ret_period || "") === postingPeriod) ||
+      portalCandidates.find((p) => !matchedPortalIds.has(p.id));
 
     let bucket: ReconBucket = "BOOKS_ONLY";
     let pTaxable = 0, pTax = 0, pIgst = 0, pCgst = 0, pSgst = 0, pTot = 0;

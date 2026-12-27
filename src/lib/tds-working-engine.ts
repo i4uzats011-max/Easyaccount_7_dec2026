@@ -753,7 +753,7 @@ export function evaluateTdsWorkingWorkspace(input: {
     const dedIso = normalizeDateIso(row.deductionDate || payIso);
     const dueIso = computeChallanDueDateIso(dedIso);
 
-    let statutoryRatePct = cls.entity === "COMPANY" ? rule.companyOtherRatePct : rule.individualRatePct;
+    let statutoryRatePct = cls.entity === "IND_HUF" ? rule.individualRatePct : rule.companyOtherRatePct;
     if (rule.legacyRatePctBeforeOct2024 && dedIso < "2024-10-01") {
       statutoryRatePct = rule.legacyRatePctBeforeOct2024;
     }
@@ -773,9 +773,10 @@ export function evaluateTdsWorkingWorkspace(input: {
     const lateDepositMonths =
       depositRefIso > dueIso && row.deductedTds > 0 ? countRule119AMonths(dedIso, depositRefIso) : 0;
 
+    const shortIntMonths = asOfIso > payIso ? countRule119AMonths(payIso, asOfIso) : 0;
     const interest1Pct =
       shortDeduction > 0
-        ? round2(shortDeduction * 0.01 * Math.max(1, countRule119AMonths(payIso, asOfIso)))
+        ? round2(shortDeduction * 0.01 * shortIntMonths)
         : lateDeductionMonths > 0
           ? round2(expectedTds * 0.01 * lateDeductionMonths)
           : 0;
@@ -832,10 +833,11 @@ export function evaluateTdsWorkingWorkspace(input: {
     };
   });
 
-  // Group into Monthly + Section Challan 281 Payment Batches
+  // Group into Monthly + Section + Deductee Major Head (0020 Company / 0021 Non-Company) Challan 281 Payment Batches
   const groupMap = new Map<string, EvaluatedTdsRow[]>();
   for (const r of evaluatedRows) {
-    const gk = `${r.monthKey}::${r.nsdlSectionCode}`;
+    const deducteeMajor: "0020" | "0021" = r.deducteeType === "COMPANY" ? "0020" : "0021";
+    const gk = `${r.monthKey}::${r.nsdlSectionCode}::${deducteeMajor}`;
     const arr = groupMap.get(gk) || [];
     arr.push(r);
     groupMap.set(gk, arr);
@@ -851,12 +853,14 @@ export function evaluateTdsWorkingWorkspace(input: {
   );
   let remaining234EFee =
     lateReturnDays > 0 ? Math.min(totalQuarterlyTdsCap, lateReturnDays * 200) : 0;
+  const usedCsiIndices = new Set<number>();
   const challanGuidance: ChallanGuidanceGroup[] = [];
 
   Array.from(groupMap.entries())
     .sort((a, b) => a[0].localeCompare(b[0]))
     .forEach(([gk, grp]) => {
-      const [monthKey, nsdlSec] = gk.split("::");
+      const [monthKey, nsdlSec, majorHeadToken] = gk.split("::");
+      const majorHead: "0020" | "0021" = majorHeadToken === "0020" ? "0020" : "0021";
       const tdsTaxAmount = round2(grp.reduce((s, r) => s + Math.max(r.deductedTds, r.expectedTds), 0));
       const interestAmount = round2(grp.reduce((s, r) => s + r.interest201_1A, 0));
       const fee234E = remaining234EFee > 0 ? round2(Math.min(tdsTaxAmount, remaining234EFee)) : 0;
@@ -864,16 +868,19 @@ export function evaluateTdsWorkingWorkspace(input: {
       const totalChallanPayable = round2(tdsTaxAmount + interestAmount + fee234E);
       const dueDate = computeChallanDueDateIso(`${monthKey}-15`);
       const sampleRow = grp.find((x) => x.bsrCode || x.challanNo);
-      const csiMatch =
-        csiChallans.find(
-          (c) =>
-            (sampleRow?.challanNo && c.challanSerialNo === sampleRow.challanNo) ||
-            (c.sectionCode === nsdlSec && Math.abs(c.totalAmount - totalChallanPayable) <= 5)
-        ) ||
-        csiChallans.find((c) => Math.abs(c.totalAmount - totalChallanPayable) <= 5) ||
-        null;
-
-      const majorHead: "0020" | "0021" = category === "COMPANY" ? "0020" : "0021";
+      let csiIdx = csiChallans.findIndex(
+        (c, i) =>
+          !usedCsiIndices.has(i) &&
+          ((sampleRow?.challanNo && c.challanSerialNo === sampleRow.challanNo) ||
+            (c.sectionCode === nsdlSec && Math.abs(c.totalAmount - totalChallanPayable) <= 5))
+      );
+      if (csiIdx < 0) {
+        csiIdx = csiChallans.findIndex(
+          (c, i) => !usedCsiIndices.has(i) && Math.abs(c.totalAmount - totalChallanPayable) <= 5
+        );
+      }
+      const csiMatch = csiIdx >= 0 ? csiChallans[csiIdx] : null;
+      if (csiIdx >= 0) usedCsiIndices.add(csiIdx);
       const bsrCode = csiMatch?.bsrCode || sampleRow?.bsrCode || "0510001";
       const challanSerialNo = csiMatch?.challanSerialNo || sampleRow?.challanNo || "";
       const challanDate =
@@ -984,7 +991,9 @@ export function evaluateTdsWorkingWorkspace(input: {
 
   challanGuidance.forEach((ch, chIdx) => {
     const chSerialIdx = chIdx + 1;
-    const chGroupRows = evaluatedRows.filter((r) => `${r.monthKey}::${r.nsdlSectionCode}` === ch.groupKey);
+    const chGroupRows = evaluatedRows.filter(
+      (r) => `${r.monthKey}::${r.nsdlSectionCode}::${r.deducteeType === "COMPANY" ? "0020" : "0021"}` === ch.groupKey
+    );
     const chDateSlash = toDmySlash(ch.challanDate);
     const chDateCompact = ch.challanDate.replace(/-/g, "");
     const serialOut = ch.challanSerialNo || String(chSerialIdx).padStart(5, "0");

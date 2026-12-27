@@ -1,5 +1,6 @@
 import { parseDelimitedRows } from "@/lib/boe-sheet-importer";
 import { matchEntityByDocument, type MatchableEntity } from "@/lib/entity-matcher";
+import { verifyGstinChecksum } from "@/lib/gstin-utils";
 import { readXlsxWorkbookFromBuffer } from "@/lib/xlsx-reader";
 import type { PdfExtractedPage } from "@/lib/pdf-ocr-extractor";
 
@@ -775,7 +776,7 @@ export function buildComplianceFlags(inv: Omit<ParsedBatchInvoice, "gstComplianc
       `B2C Large check: >₹${b2clThreshold === 250000 ? "2.5L" : "1L"} without Buyer GSTIN (inter-state GSTR-1 Table 5A)`
     );
   }
-  if (inv.partyGstin && !/^[0-9]{2}[A-Z]{5}[0-9]{4}[A-Z][1-9A-Z]Z[0-9A-Z]$/.test(inv.partyGstin)) {
+  if (inv.partyGstin && !verifyGstinChecksum(inv.partyGstin)) {
     flags.push("Invalid Party GSTIN checksum/format");
   }
   if (inv.items.some((it) => !it.hsnCode)) {
