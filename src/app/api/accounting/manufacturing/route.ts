@@ -11,6 +11,7 @@ import {
   vouchers,
 } from "@/db";
 import { ensureFeatureLedgers, ensureTenantAccess } from "@/lib/accounting";
+import { appendTamperEvidentAuditLog } from "@/lib/audit-edit-log";
 import { requireSessionUser } from "@/lib/auth/server";
 import { parseEntityFeatures } from "@/lib/features";
 import { recordDocumentFeedbackSample } from "@/lib/document-learning-ml";
@@ -279,6 +280,16 @@ export async function POST(request: Request) {
         voucherType: "MANUFACTURING",
       },
     }).catch(() => undefined);
+
+    await appendTamperEvidentAuditLog({
+      tenantId: d.tenantId,
+      actorUserId: user.id,
+      actorEmail: user.email,
+      action: "MANUFACTURING_VOUCHER_POSTED",
+      resourceType: "voucher",
+      resourceId: voucher.id,
+      summary: `Posted ${orderNo} (${d.orderMode}, qty ${d.outputQty}, RM ₹${d.rawMaterialCost.toFixed(2)} + Conv ₹${d.conversionCost.toFixed(2)})`,
+    });
 
     return NextResponse.json({ order, voucher }, { status: 201 });
   }

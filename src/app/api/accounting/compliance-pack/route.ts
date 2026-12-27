@@ -50,13 +50,21 @@ export async function POST(request: Request) {
     if (!body.voucherId || !body.decision) {
       return NextResponse.json({ error: "voucherId and decision required" }, { status: 400 });
     }
-    const updated = await decideVoucherApproval({
-      tenantId: body.tenantId,
-      voucherId: body.voucherId,
-      decision: body.decision,
-      actorEmail: user.email || user.id,
-      remarks: body.remarks,
-    });
+    let updated;
+    try {
+      updated = await decideVoucherApproval({
+        tenantId: body.tenantId,
+        voucherId: body.voucherId,
+        decision: body.decision,
+        actorUserId: user.id,
+        actorEmail: user.email || user.id,
+        remarks: body.remarks,
+      });
+    } catch (err) {
+      const statusCode = (err as { statusCode?: number })?.statusCode || 400;
+      const msg = err instanceof Error ? err.message : "Approval failed";
+      return NextResponse.json({ error: msg }, { status: statusCode });
+    }
     if (!updated) return NextResponse.json({ error: "Voucher not found" }, { status: 404 });
     return NextResponse.json({ ok: true, voucher: updated });
   }

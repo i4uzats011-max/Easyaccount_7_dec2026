@@ -6,10 +6,13 @@ import {
   chartOfAccounts,
   db,
   entities,
+  journalLines,
   pool,
   tdsChallans,
   vouchers,
 } from "@/db";
+import { appendTamperEvidentAuditLog } from "@/lib/audit-edit-log";
+import { parseEntityFeatures } from "@/lib/features";
 import { evaluateStatutoryTaxAnd180DayExceptions } from "@/lib/tax-audit-exceptions";
 
 export interface AutoBrsRuleSuggestion {
@@ -312,9 +315,11 @@ export async function buildEnterpriseCompliancePack(tenantId: string, entityId?:
     .filter((v) => !v.is_import && (!v.party_gstin || v.party_gstin.trim().length !== 15))
     .reduce((s, v) => s + Number(v.taxable_amount || v.total_amount || 0), 0);
 
+  const fyNow = new Date();
+  const fyStartYr = fyNow.getMonth() >= 3 ? fyNow.getFullYear() : fyNow.getFullYear() - 1;
   const form3cdPack: Form3cdPackReport = {
-    generatedAt: new Date().toISOString(),
-    financialYear: "FY 2026-27",
+    generatedAt: fyNow.toISOString(),
+    financialYear: `FY ${fyStartYr}-${String(fyStartYr + 1).slice(-2)}`,
     clauses: [
       {
         clauseNo: "Clause 21(d)",
@@ -383,6 +388,7 @@ export async function decideVoucherApproval(input: {
   tenantId: string;
   voucherId: string;
   decision: "APPROVE_POST" | "REJECT_CANCEL";
+  actorUserId?: string;
   actorEmail: string;
   remarks?: string;
 }) {
@@ -393,6 +399,46 @@ export async function decideVoucherApproval(input: {
     .where(and(eq(vouchers.id, input.voucherId), eq(vouchers.tenant_id, input.tenantId)))
     .limit(1);
   if (!existing) return null;
+
+  // Enforce SAP OB52 Period Lock before Maker-Checker sign-off
+  const [ent] = await db
+    .select({ feature_flags: entities.feature_flags, is_gst_registered: entities.is_gst_registered })
+    .from(entities)
+    .where(and(eq(entities.id, existing.entity_id), eq(entities.tenant_id, input.tenantId)))
+    .limit(1);
+  if (ent) {
+    const flags = parseEntityFeatures(ent.feature_flags, ent.is_gst_registered);
+    if (
+      flags.booksLockedUntil &&
+      /^\d{4}-\d{2}-\d{2}$/.test(flags.booksLockedUntil) &&
+      existing.posting_date <= flags.booksLockedUntil
+    ) {
+      throw Object.assign(
+        new Error(
+          `SAP OB52 Period Lock: Books are frozen up to ${flags.booksLockedUntil}. Cannot approve/reject voucher ${existing.voucher_number} dated ${existing.posting_date}.`
+        ),
+        { statusCode: 403 }
+      );
+    }
+  }
+
+  // Enforce strict double-entry Dr === Cr before flipping status to POSTED
+  if (input.decision === "APPROVE_POST") {
+    const lines = await db
+      .select({ debit: journalLines.debit, credit: journalLines.credit })
+      .from(journalLines)
+      .where(and(eq(journalLines.voucher_id, existing.id), eq(journalLines.tenant_id, input.tenantId)));
+    const totalDr = Number(lines.reduce((s, l) => s + Number(l.debit || 0), 0).toFixed(2));
+    const totalCr = Number(lines.reduce((s, l) => s + Number(l.credit || 0), 0).toFixed(2));
+    if (lines.length === 0 || Math.abs(totalDr - totalCr) > 0.01) {
+      throw Object.assign(
+        new Error(
+          `Cannot POST voucher ${existing.voucher_number}: Double-entry imbalanced (Dr ₹${totalDr.toFixed(2)} ≠ Cr ₹${totalCr.toFixed(2)}).`
+        ),
+        { statusCode: 400 }
+      );
+    }
+  }
 
   const targetStatus = input.decision === "APPROVE_POST" ? "POSTED" : "CANCELLED";
   const nowIso = new Date().toISOString();
@@ -420,6 +466,17 @@ export async function decideVoucherApproval(input: {
       previousState: existing.status,
       newState: targetStatus,
       remarks: input.remarks || `${existing.voucher_number} signed off by ${input.actorEmail}`,
+    });
+    await appendTamperEvidentAuditLog({
+      tenantId: input.tenantId,
+      actorUserId: input.actorUserId || input.actorEmail,
+      actorEmail: input.actorEmail,
+      action: `MAKER_CHECKER_${input.decision}`,
+      resourceType: "voucher",
+      resourceId: existing.id,
+      summary: `${existing.voucher_number}: ${existing.status} -> ${targetStatus} (${input.remarks || "Maker-Checker sign-off"})`,
+      before: { status: existing.status },
+      after: { status: targetStatus },
     });
   }
 

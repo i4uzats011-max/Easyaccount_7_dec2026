@@ -1,5 +1,5 @@
 import { NextResponse, connection } from "next/server";
-import { and, asc, eq, ilike, inArray, or, sql } from "drizzle-orm";
+import { and, asc, eq, ilike, or, sql } from "drizzle-orm";
 import { z } from "zod";
 import {
   db,
@@ -10,9 +10,9 @@ import {
   voucherInventoryLines,
 } from "@/db";
 import { ensureErpSchemaReady, ensureTenantAccess } from "@/lib/accounting";
+import { parseEntityFeatures } from "@/lib/features";
 import {
   areUnitsCompatible,
-  canonicalItemGroupKey,
   canonicalizeUnderscoreItemName,
   convertQtyToBaseUnit,
   getStandardUnitConversionFactor,
@@ -385,10 +385,38 @@ export async function POST(request: Request) {
     .limit(1);
   if (!existing) return NextResponse.json({ error: "SKU not found" }, { status: 404 });
 
+  // Enforce SAP OB52 Period Lock on direct stock movements
+  const [entRow] = await db
+    .select({ feature_flags: entities.feature_flags, is_gst_registered: entities.is_gst_registered })
+    .from(entities)
+    .where(and(eq(entities.id, existing.entity_id), eq(entities.tenant_id, d.tenantId)))
+    .limit(1);
+  if (entRow) {
+    const flags = parseEntityFeatures(entRow.feature_flags, entRow.is_gst_registered);
+    if (
+      flags.booksLockedUntil &&
+      /^\d{4}-\d{2}-\d{2}$/.test(flags.booksLockedUntil) &&
+      d.movementDate <= flags.booksLockedUntil
+    ) {
+      return NextResponse.json(
+        {
+          error: `SAP OB52 Period Lock: Books are frozen up to ${flags.booksLockedUntil}. Cannot post stock movement dated ${d.movementDate}.`,
+        },
+        { status: 403 }
+      );
+    }
+  }
+
   const baseUnit = existing.unit.trim().toUpperCase();
-  const extraUnits: string[] = (JSON.parse(existing.extra_units || "[]") as string[]).map((u) =>
-    u.trim().toUpperCase()
-  );
+  let extraUnits: string[] = [];
+  try {
+    const parsedExtra = JSON.parse(existing.extra_units || "[]");
+    if (Array.isArray(parsedExtra)) {
+      extraUnits = parsedExtra.map((u) => String(u).trim().toUpperCase());
+    }
+  } catch {
+    extraUnits = [];
+  }
   const allowedUnits = new Set([baseUnit, ...extraUnits].filter(Boolean));
   const requestedUnitCode = (d.unitCode ? d.unitCode.trim().toUpperCase() : baseUnit);
 

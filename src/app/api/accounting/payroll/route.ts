@@ -12,6 +12,7 @@ import {
   vouchers,
 } from "@/db";
 import { ensureFeatureLedgers, ensurePayrollSchemaReady, ensureTenantAccess } from "@/lib/accounting";
+import { appendTamperEvidentAuditLog } from "@/lib/audit-edit-log";
 import { requireSessionUser } from "@/lib/auth/server";
 import { parseEntityFeatures } from "@/lib/features";
 import {
@@ -625,6 +626,17 @@ export async function POST(request: Request) {
       });
 
       const empMap = new Map(activeEmps.map((e) => [e.id, e]));
+      if (postedVoucherId) {
+        await appendTamperEvidentAuditLog({
+          tenantId,
+          actorUserId: user.id,
+          actorEmail: user.email,
+          action: "PAYROLL_VOUCHER_POSTED",
+          resourceType: "voucher",
+          resourceId: postedVoucherId,
+          summary: `Posted ${monthLabel} payroll ${postedVoucherNo} (${computedLines.length} employee(s))`,
+        });
+      }
       return NextResponse.json({
         ok: true,
         monthKey: d.monthKey,

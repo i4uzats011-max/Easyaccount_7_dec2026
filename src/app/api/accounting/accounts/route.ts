@@ -3,6 +3,7 @@ import { and, eq } from "drizzle-orm";
 import { z } from "zod";
 import { chartOfAccounts, db, entities } from "@/db";
 import { ensureTenantAccess } from "@/lib/accounting";
+import { appendTamperEvidentAuditLog } from "@/lib/audit-edit-log";
 import { requireSessionUser } from "@/lib/auth/server";
 
 const createAccountSchema = z.object({
@@ -118,6 +119,13 @@ export async function PATCH(request: Request) {
     return NextResponse.json({ error: "Permission denied" }, { status: 403 });
   }
 
+  const [before] = await db
+    .select()
+    .from(chartOfAccounts)
+    .where(and(eq(chartOfAccounts.id, d.accountId), eq(chartOfAccounts.tenant_id, d.tenantId)))
+    .limit(1);
+  if (!before) return NextResponse.json({ error: "Ledger account not found" }, { status: 404 });
+
   const updates: Partial<typeof chartOfAccounts.$inferInsert> = {};
   if (d.name !== undefined) updates.name = d.name.trim();
   if (d.glCode !== undefined && d.glCode.trim()) updates.gl_code = d.glCode.trim();
@@ -141,5 +149,28 @@ export async function PATCH(request: Request) {
     .returning();
 
   if (!account) return NextResponse.json({ error: "Ledger account not found" }, { status: 404 });
+  await appendTamperEvidentAuditLog({
+    tenantId: d.tenantId,
+    actorUserId: user.id,
+    actorEmail: user.email,
+    action: "LEDGER_MASTER_ALTERED",
+    resourceType: "chart_of_accounts",
+    resourceId: account.id,
+    summary: `Altered GL "${account.name}" (${account.gl_code})`,
+    before: {
+      name: before.name,
+      account_group: before.account_group,
+      opening_balance: before.opening_balance,
+      opening_balance_type: before.opening_balance_type,
+      effective_from: before.effective_from,
+    },
+    after: {
+      name: account.name,
+      account_group: account.account_group,
+      opening_balance: account.opening_balance,
+      opening_balance_type: account.opening_balance_type,
+      effective_from: account.effective_from,
+    },
+  });
   return NextResponse.json({ ok: true, account });
 }

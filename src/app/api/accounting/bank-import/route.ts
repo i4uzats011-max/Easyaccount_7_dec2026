@@ -14,6 +14,7 @@ import {
   vouchers,
 } from "@/db";
 import { ensureErpSchemaReady, ensureTenantAccess } from "@/lib/accounting";
+import { appendTamperEvidentAuditLog } from "@/lib/audit-edit-log";
 import { parseEntityFeatures } from "@/lib/features";
 import {
   loadBankMlStateForEntity,
@@ -1242,6 +1243,16 @@ export async function POST(request: Request) {
       },
     ],
   }).catch(() => null);
+
+  await appendTamperEvidentAuditLog({
+    tenantId: body.tenantId,
+    actorUserId: user.id,
+    actorEmail: user.email,
+    action: "BANK_SUSPENSE_CLEARED",
+    resourceType: "voucher",
+    resourceId: voucher.id,
+    summary: `Cleared bank suspense ₹${amount.toFixed(2)} (${isDeposit ? "RECEIPT" : "PAYMENT"}) -> ${targetAcc.name}`,
+  });
 
   return NextResponse.json({ ok: true, voucher });
 }
