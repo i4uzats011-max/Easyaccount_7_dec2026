@@ -460,7 +460,10 @@ export function buildGstReturnsPack(input: {
   const gstSales = activeVouchers.filter((v) => v.voucher_type === "SALES");
   const gstCreditNotes = activeVouchers.filter((v) => v.voucher_type === "CREDIT_NOTE");
   const gstPurchases = activeVouchers.filter(
-    (v) => v.voucher_type === "PURCHASE" || v.voucher_type === "DEBIT_NOTE"
+    (v) =>
+      v.voucher_type === "PURCHASE" ||
+      v.voucher_type === "DEBIT_NOTE" ||
+      (v.voucher_type === "EXPENSE" && Number(v.gst_amount || 0) > 0)
   );
 
   const b2bGroup = new Map<string, Array<Record<string, unknown>>>();
@@ -568,7 +571,7 @@ export function buildGstReturnsPack(input: {
         const arr = b2bGroup.get(v.party_gstin) ?? [];
         arr.push(invObj);
         b2bGroup.set(v.party_gstin, arr);
-      } else if (isInterState && val > 100000) {
+      } else if (isInterState && val > ((v.posting_date || "") < "2024-11-01" ? 250000 : 100000)) {
         const arr = b2clGroup.get(pos) ?? [];
         arr.push({ inum: v.voucher_number, idt: v.posting_date, val, itms: [{ num: 1, itm_det: { txval, rt, iamt, csamt } }] });
         b2clGroup.set(pos, arr);
@@ -695,7 +698,11 @@ export function buildGstReturnsPack(input: {
           ewb: v.eway_bill_no,
         })),
         outputTaxTotal,
-        inputTaxCreditTotal: Number(gstPurchases.reduce((s, v) => s + Number(v.gst_amount), 0).toFixed(2)),
+        inputTaxCreditTotal: Number(
+          gstPurchases
+            .reduce((s, v) => s + (v.voucher_type === "DEBIT_NOTE" ? -1 : 1) * Number(v.gst_amount || 0), 0)
+            .toFixed(2)
+        ),
       };
 
   // GSTR-2A & GSTR-2B JSON structures from inward purchase/debit-note/import/RCM register
@@ -891,8 +898,14 @@ export function buildGstReturnsPack(input: {
     },
     tax_payable_summary: {
       outputTax: outputTaxTotal,
+      rcmCashLiability: Number((rcmI + rcmC + rcmS).toFixed(2)),
       eligibleItc: Number((elgI + elgC + elgS + impgI + rcmI + rcmC + rcmS).toFixed(2)),
-      netCashPayable: Number(Math.max(0, outputTaxTotal - (elgI + elgC + elgS + impgI)).toFixed(2)),
+      netCashPayable: Number(
+        (
+          Math.max(0, rcmI + rcmC + rcmS) +
+          Math.max(0, outputTaxTotal - (elgI + elgC + elgS + impgI + rcmI + rcmC + rcmS))
+        ).toFixed(2)
+      ),
     },
   };
 

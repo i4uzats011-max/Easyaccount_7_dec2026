@@ -1860,7 +1860,10 @@ interface TrialBalanceTreeNode {
     const salesVchs = gstVchs.filter(isOutwardSupplyVch);
     const postedSalesVchs = salesVchs.filter((v) => v.status === "POSTED");
     const inwardDebitNoteVchs = gstVchs.filter(isInwardDebitNote);
-    const purchVchs = gstVchs.filter((v) => ["PURCHASE", "EXPENSE"].includes(v.voucher_type) && v.status === "POSTED");
+    const isGstInward = (v: Voucher) =>
+      v.status === "POSTED" &&
+      (v.voucher_type === "PURCHASE" || (v.voucher_type === "EXPENSE" && Number(v.gst_amount || 0) > 0));
+    const purchVchs = gstVchs.filter(isGstInward);
     const isExportSale = (v: Voucher) =>
       v.voucher_type === "SALES" &&
       v.status === "POSTED" &&
@@ -1968,6 +1971,9 @@ interface TrialBalanceTreeNode {
     const importGoods = purchVchs.filter((v) => v.is_import);
     const otherItc = purchVchs.filter((v) => !v.is_import && !v.is_rcm && v.is_eligible_for_itc);
     const reversedItc = purchVchs.filter((v) => !v.is_eligible_for_itc);
+    const eligible4aVchs = Array.from(
+      new Set([...importGoods, ...rcmVchs, ...otherItc].filter((v) => v.is_eligible_for_itc !== false))
+    );
 
     const ewbMissing = postedSalesVchs.filter(
       (v) => v.voucher_type === "SALES" && Number(v.total_amount || 0) >= 50000 && !v.eway_bill_no
@@ -1986,9 +1992,6 @@ interface TrialBalanceTreeNode {
       );
       return { month: m.label, short: m.short, ...sumTaxSigned(mv) };
     });
-    const isGstInward = (v: Voucher) =>
-      v.status === "POSTED" &&
-      (v.voucher_type === "PURCHASE" || (v.voucher_type === "EXPENSE" && Number(v.gst_amount || 0) > 0));
     const monthlyInward = INDIAN_FY_MONTHS.map((m) => {
       const mv = ds.vouchers.filter((v) => isGstInward(v) && monthNumFromIso(v.posting_date) === m.idx);
       const mdn = ds.vouchers.filter((v) => isInwardDebitNote(v) && monthNumFromIso(v.posting_date) === m.idx);
@@ -2111,7 +2114,7 @@ interface TrialBalanceTreeNode {
         t4a3Rcm: sumTax(rcmVchs),
         t4a5OtherItc: sumTax(otherItc),
         t4bReversed: sumTax(reversedItc),
-        t4cNetItc: subtractTax(sumTax(otherItc), inwardDebitNoteVchs),
+        t4cNetItc: subtractTax(sumTax(eligible4aVchs), inwardDebitNoteVchs),
         totalLiability: sumTaxSigned([...postedSalesVchs, ...rcmVchs]),
         creditNotesSubtracted: sumTax(postedSalesVchs.filter((v) => v.voucher_type === "CREDIT_NOTE")),
         debitNotesAdded: sumTax(postedSalesVchs.filter((v) => v.voucher_type === "DEBIT_NOTE")),
