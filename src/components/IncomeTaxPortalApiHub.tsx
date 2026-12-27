@@ -119,7 +119,7 @@ export function IncomeTaxPortalApiHub({
       cache: "no-store",
       signal: ctrl.signal,
     })
-      .then((r) => (r.ok ? r.json() : null))
+      .then((r) => (r.ok ? r.json().catch(() => null) : null))
       .then((j: { ok?: boolean; store?: ItPortalHubStore; mlSamplesTrained?: number } | null) => {
         if (!cancelled && j?.ok && j.store) {
           setStore(j.store);
@@ -256,7 +256,7 @@ export function IncomeTaxPortalApiHub({
   };
 
   return (
-    <div className="space-y-4 pb-20 text-xs">
+    <div className="space-y-4 pb-24 text-xs">
       <div className="bg-white border border-slate-200 rounded-xl p-4 shadow-sm space-y-3">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div>

@@ -179,7 +179,7 @@ export function EntityGstRegistrationsPanel({
           ewayApplicable: eway,
           ewayApplicableFrom: ewayFrom,
           ewayIntrastate: ewayIntra,
-          ewayThresholdLimit: Math.max(0, Number(ewayThreshold || 50000)),
+          ewayThresholdLimit: Math.max(0, Number.isFinite(Number(ewayThreshold)) && ewayThreshold.trim() !== "" ? Number(ewayThreshold) : 50000),
           ewayDispatchFrom: dispatchFrom,
           hsnMinLength: hsnMinLen,
           isPrimary: isPrimary || regs.length === 0,

@@ -201,6 +201,13 @@ export function GstWorkspacePanel({
   const [einvoiceSubTab, setEinvoiceSubTab] = useState<EinvoiceSubTab>("generate");
   const [ewbNoInput, setEwbNoInput] = useState("");
   const [irnCancelInput, setIrnCancelInput] = useState("");
+  const [toolPrompt, setToolPrompt] = useState<{
+    action: "udyam_verify" | "company_cin_verify" | "hsn_lookup";
+    label: string;
+    field: "regNo" | "cin" | "code";
+    placeholder: string;
+  } | null>(null);
+  const [toolPromptValue, setToolPromptValue] = useState("");
   const [imsDecisions, setImsDecisions] = useState<Record<string, "ACCEPT" | "REJECT" | "PENDING">>({});
 
   // Period / Custom Date Filter (Default ALL_GST since 2017-04-01 so every historical voucher shows immediately!)
@@ -2675,7 +2682,7 @@ export function GstWorkspacePanel({
                         <td className="px-3 py-2 font-semibold">{v.party_name} <span className="font-mono text-[10px] text-slate-500">{v.party_gstin}</span></td>
                         <td className="px-3 py-2 text-right font-mono font-bold">₹{fmt(Number(v.total_amount || 0))}</td>
                         <td className="px-3 py-2 text-right">
-                          <button type="button" disabled={busy} onClick={() => callGsp("einvoice_generate", { docNo: v.voucher_number, docDate: v.posting_date.split("-").reverse().join("/"), toGstin: v.party_gstin || currentEntity?.gstin, toTrdName: v.party_name, taxableAmount: Number(v.taxable_amount || 0), totInvValue: Number(v.total_amount || 0) })} className="rounded bg-emerald-600 px-2.5 py-1 text-[11px] font-semibold text-white">
+                          <button type="button" disabled={busy} onClick={() => callGsp("einvoice_generate", { docNo: v.voucher_number, docDate: String(v.posting_date || "").slice(0, 10).split("-").reverse().join("/"), toGstin: v.party_gstin || currentEntity?.gstin, toTrdName: v.party_name, taxableAmount: Number(v.taxable_amount || 0), totInvValue: Number(v.total_amount || 0) })} className="rounded bg-emerald-600 px-2.5 py-1 text-[11px] font-semibold text-white">
                             Generate IRN
                           </button>
                         </td>
@@ -2744,24 +2751,60 @@ export function GstWorkspacePanel({
                 Fetch GSTR-1A
               </button>
               <button type="button" disabled={busy} onClick={() => {
-                const regNo = typeof window !== "undefined" ? window.prompt("Enter Udyam Reg No (e.g. UDYAM-DL-01-0001234):") : "";
-                if (regNo) void callGsp("udyam_verify", { regNo });
+                setToolPrompt({ action: "udyam_verify", label: "Verify Udyam MSME Registration No.", field: "regNo", placeholder: "e.g. UDYAM-DL-01-0001234" });
+                setToolPromptValue("");
               }} className="rounded-lg border border-purple-200 bg-purple-50 px-2.5 py-2 font-semibold text-purple-900 text-left">
                 Verify Udyam MSME
               </button>
               <button type="button" disabled={busy} onClick={() => {
-                const cin = typeof window !== "undefined" ? window.prompt("Enter MCA CIN (e.g. U72900DL2020PTC123456):") : "";
-                if (cin) void callGsp("company_cin_verify", { cin });
+                setToolPrompt({ action: "company_cin_verify", label: "Verify MCA CIN", field: "cin", placeholder: "e.g. U72900DL2020PTC123456" });
+                setToolPromptValue("");
               }} className="rounded-lg border border-slate-300 bg-white px-2.5 py-2 font-semibold text-slate-900 text-left">
                 Verify MCA CIN
               </button>
               <button type="button" disabled={busy} onClick={() => {
-                const code = typeof window !== "undefined" ? window.prompt("Enter HSN / SAC code (e.g. 8471):") : "";
-                if (code) void callGsp("hsn_lookup", { code });
+                setToolPrompt({ action: "hsn_lookup", label: "Lookup HSN / SAC Code", field: "code", placeholder: "e.g. 8471" });
+                setToolPromptValue("");
               }} className="rounded-lg border border-slate-300 bg-white px-2.5 py-2 font-semibold text-slate-900 text-left">
                 Lookup HSN / SAC
               </button>
             </div>
+            {toolPrompt && (
+              <form
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  const val = toolPromptValue.trim();
+                  if (!val) return;
+                  void callGsp(toolPrompt.action, { [toolPrompt.field]: val });
+                  setToolPrompt(null);
+                  setToolPromptValue("");
+                }}
+                className="flex flex-wrap items-center gap-2 rounded-lg border border-indigo-200 bg-indigo-50/70 p-2.5"
+              >
+                <span className="text-[11px] font-semibold text-slate-800">{toolPrompt.label}</span>
+                <input
+                  autoFocus
+                  value={toolPromptValue}
+                  onChange={(e) => setToolPromptValue(e.target.value.toUpperCase())}
+                  placeholder={toolPrompt.placeholder}
+                  className="flex-1 min-w-[180px] rounded border border-slate-300 bg-white px-2.5 py-1.5 font-mono uppercase text-[11px]"
+                />
+                <button
+                  type="submit"
+                  disabled={busy || !toolPromptValue.trim()}
+                  className="rounded bg-[#4c3cce] px-3 py-1.5 text-[11px] font-semibold text-white disabled:opacity-50"
+                >
+                  Run Lookup
+                </button>
+                <button
+                  type="button"
+                  onClick={() => { setToolPrompt(null); setToolPromptValue(""); }}
+                  className="rounded border border-slate-300 bg-white px-2.5 py-1.5 text-[11px] font-semibold text-slate-600"
+                >
+                  Cancel
+                </button>
+              </form>
+            )}
             <div className="pt-2 border-t border-slate-100 flex flex-wrap gap-2">
               {[
                 { name: "GST Portal", url: "https://services.gst.gov.in/services/login" },

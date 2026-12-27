@@ -352,14 +352,22 @@ export function PayrollPortalChallansAndNotices({
         }),
       });
       const j = await res.json().catch(() => ({}));
-      if (res.ok && j.draft?.letterText) setReplyText(j.draft.letterText);
+      if (res.ok && j.draft?.letterText) {
+        setReplyText(j.draft.letterText);
+      } else {
+        setReplyText(
+          typeof j.error === "string" && j.error
+            ? `Could not generate draft: ${j.error}`
+            : `Unable to generate reply draft (HTTP ${res.status}).`
+        );
+      }
     } catch {
       setReplyText("Unable to draft reply.");
     }
   }
 
   return (
-    <div className="grid grid-cols-1 lg:grid-cols-2 gap-4 text-xs pb-16">
+    <div className="grid grid-cols-1 lg:grid-cols-2 gap-4 text-xs pb-24">
       {/* Challan Payment Register */}
       <div className="bg-white border border-slate-200 rounded-xl p-4 shadow-sm space-y-3">
         <div className="flex items-center justify-between">

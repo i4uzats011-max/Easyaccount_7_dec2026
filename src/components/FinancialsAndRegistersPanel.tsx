@@ -135,6 +135,7 @@ export function FinancialsAndRegistersPanel({
   const [bsShowOpening, setBsShowOpening] = useState(false);
   const [bsShowTxns, setBsShowTxns] = useState(true);
   const [bsShowClosing, setBsShowClosing] = useState(true);
+  const [bsActionErr, setBsActionErr] = useState<string | null>(null);
   const [selectedCostItemId, setSelectedCostItemId] = useState<string | null>(null);
   const [internalRegTab, setInternalRegTab] = useState<RegisterSubTab>("all");
   const regTab = activeRegTab ?? internalRegTab;
@@ -787,6 +788,7 @@ export function FinancialsAndRegistersPanel({
             const createDiffLedger = async () => {
               const targetEnt = selectedEntityId && selectedEntityId !== "ALL" ? selectedEntityId : entities[0]?.id;
               if (!tenantId || !targetEnt) return;
+              setBsActionErr(null);
               try {
                 const res = await fetch("/api/accounting/accounts", {
                   method: "POST",
@@ -805,10 +807,10 @@ export function FinancialsAndRegistersPanel({
                 if (res.ok) onCreatedVoucher?.();
                 else {
                   const j = await res.json().catch(() => ({}));
-                  if (typeof window !== "undefined") window.alert(j.error || "Could not create Difference in Opening Balances ledger.");
+                  setBsActionErr(typeof j.error === "string" && j.error ? j.error : "Could not create Difference in Opening Balances ledger.");
                 }
               } catch (err) {
-                if (typeof window !== "undefined") window.alert(err instanceof Error ? err.message : "Network error creating ledger.");
+                setBsActionErr(err instanceof Error ? err.message : "Network error creating ledger.");
               }
             };
             const groupRows = (rows: Array<{ group: string; subGroup: string; name: string; amount: number }>) => {
@@ -846,6 +848,12 @@ export function FinancialsAndRegistersPanel({
                     </div>
                   </div>
                 </div>
+                {bsActionErr && (
+                  <div className="flex items-center justify-between gap-2 rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 text-xs text-rose-800">
+                    <span>{bsActionErr}</span>
+                    <button type="button" onClick={() => setBsActionErr(null)} className="font-semibold underline shrink-0">Dismiss</button>
+                  </div>
+                )}
 
                 {/* Trading & Profit and Loss Account (T-Format) */}
                 <div id="pnl-account-section" className="scroll-mt-4 bg-white border border-slate-200 rounded-xl shadow-sm overflow-hidden">

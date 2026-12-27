@@ -227,7 +227,7 @@ export function GstPortalApiHub({
       `/api/gst/portal-hub?tenantId=${encodeURIComponent(tenantId)}&entityId=${encodeURIComponent(entityId)}`,
       { cache: "no-store", signal: ctrl.signal }
     )
-      .then((res) => (res.ok ? res.json() : null))
+      .then((res) => (res.ok ? res.json().catch(() => null) : null))
       .then((json: { ok?: boolean; store?: GstPortalHubStore } | null) => {
         if (!cancelled && json?.ok && json.store) setStore(json.store);
       })
@@ -546,7 +546,7 @@ export function GstPortalApiHub({
   );
 
   return (
-    <div className="space-y-4 pb-20 text-xs">
+    <div className="space-y-4 pb-24 text-xs">
       {/* Header + Sub-tabs */}
       <div className="bg-white border border-slate-200 rounded-xl p-4 shadow-sm space-y-3">
         <div className="flex flex-wrap items-center justify-between gap-2">

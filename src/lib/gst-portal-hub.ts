@@ -267,17 +267,21 @@ export function computeBooksSixGstLedgers(
 ): SixGstLedgersSummary {
   const posted = vouchers.filter((v) => !v.status || v.status === "POSTED");
   let crI = 0, crC = 0, crS = 0, crCs = 0;
-  let outTotal = 0, outCess = 0, cnTotal = 0, cnCess = 0;
+  let outI = 0, outC = 0, outS = 0, outCess = 0;
+  let cnI = 0, cnC = 0, cnS = 0, cnCess = 0;
   let rcmI = 0, rcmC = 0, rcmS = 0, rcmItc = 0;
 
   for (const v of posted) {
     const t = splitVoucherTax(v);
-    const sum = t.igst + t.cgst + t.sgst + t.cess;
     if (v.voucher_type === "SALES") {
-      outTotal += sum;
+      outI += t.igst;
+      outC += t.cgst;
+      outS += t.sgst;
       outCess += t.cess;
     } else if (v.voucher_type === "CREDIT_NOTE") {
-      cnTotal += sum;
+      cnI += t.igst;
+      cnC += t.cgst;
+      cnS += t.sgst;
       cnCess += t.cess;
     } else if (v.voucher_type === "PURCHASE" || v.voucher_type === "EXPENSE") {
       if (v.is_eligible_for_itc !== false) {
@@ -302,15 +306,56 @@ export function computeBooksSixGstLedgers(
     }
   }
 
-  // Ring-fence Compensation Cess ITC (Sec 11 Cess Act / Rule 88A): Cess credit can ONLY offset Cess output.
+  // Exact Sec 49(5) + Rule 88A + CBIC Circular 98/17/2019-GST utilization:
+  // - IGST ITC must first offset IGST output; remaining IGST ITC offsets CGST/SGST shortfalls in any proportion.
+  // - CGST ITC offsets CGST output then remaining IGST output (NEVER SGST output).
+  // - SGST ITC offsets SGST output then remaining IGST output (NEVER CGST output).
+  // - Compensation Cess ITC is strictly ring-fenced to Cess output (Sec 11 Cess Act).
+  const outTotal = outI + outC + outS + outCess;
+  const cnTotal = cnI + cnC + cnS + cnCess;
+  const netOutI = Math.max(0, outI - cnI);
+  const netOutC = Math.max(0, outC - cnC);
+  const netOutS = Math.max(0, outS - cnS);
+  const netOutCess = Math.max(0, outCess - cnCess);
+
+  let remOutI = netOutI;
+  let remOutC = netOutC;
+  let remOutS = netOutS;
+  let remCrI = Math.max(0, crI);
+  let remCrC = Math.max(0, crC);
+  let remCrS = Math.max(0, crS);
+
+  // Step 1: IGST ITC vs IGST output
+  const igstOnIgst = Math.min(remCrI, remOutI);
+  remCrI -= igstOnIgst;
+  remOutI -= igstOnIgst;
+  // Step 2: Own-head CGST/SGST credits first to preserve flexibility, then excess IGST ITC against shortfalls
+  const cgstOnCgst = Math.min(remCrC, remOutC);
+  remCrC -= cgstOnCgst;
+  remOutC -= cgstOnCgst;
+  const sgstOnSgst = Math.min(remCrS, remOutS);
+  remCrS -= sgstOnSgst;
+  remOutS -= sgstOnSgst;
+  const igstOnCgst = Math.min(remCrI, remOutC);
+  remCrI -= igstOnCgst;
+  remOutC -= igstOnCgst;
+  const igstOnSgst = Math.min(remCrI, remOutS);
+  remCrI -= igstOnSgst;
+  remOutS -= igstOnSgst;
+  // Step 3: Remaining CGST/SGST credits offset any remaining IGST output (never cross-offset each other!)
+  const cgstOnIgst = Math.min(remCrC, remOutI);
+  remCrC -= cgstOnIgst;
+  remOutI -= cgstOnIgst;
+  const sgstOnIgst = Math.min(remCrS, remOutI);
+  remCrS -= sgstOnIgst;
+  remOutI -= sgstOnIgst;
+
   const nonCessCr = round2(Math.max(0, crI) + Math.max(0, crC) + Math.max(0, crS));
   const cessCr = round2(Math.max(0, crCs));
   const crTotal = round2(nonCessCr + cessCr);
-  const nonCessOut = round2(Math.max(0, outTotal - outCess - (cnTotal - cnCess)));
-  const cessOut = round2(Math.max(0, outCess - cnCess));
-  const netOut = round2(nonCessOut + cessOut);
+  const netOut = round2(netOutI + netOutC + netOutS + netOutCess);
   const rcmTotal = round2(rcmI + rcmC + rcmS);
-  const netCash = round2(Math.max(0, nonCessOut - nonCessCr) + Math.max(0, cessOut - cessCr));
+  const netCash = round2(remOutI + remOutC + remOutS + Math.max(0, netOutCess - cessCr));
   const openDemand = round2(
     store.notices
       .filter((n) => n.status !== "CLOSED" && n.status !== "PAID_DRC03")

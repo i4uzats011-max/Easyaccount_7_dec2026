@@ -144,19 +144,24 @@ export function BudgetsAndCostClassesPanel({
   async function postJson(payload: Record<string, unknown>, okMsg: string) {
     setErr(null);
     setMsg(null);
-    const res = await fetch("/api/accounting/budgets-cost-classes", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ tenantId, ...payload }),
-    });
-    const json = await res.json().catch(() => ({}));
-    if (!res.ok) {
-      setErr(typeof json.error === "string" ? json.error : "Action failed — verify fields.");
+    try {
+      const res = await fetch("/api/accounting/budgets-cost-classes", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ tenantId, ...payload }),
+      });
+      const json = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        setErr(typeof json.error === "string" ? json.error : "Action failed — verify fields.");
+        return false;
+      }
+      setMsg(okMsg);
+      await loadAll();
+      return true;
+    } catch (e) {
+      setErr(e instanceof Error ? e.message : "Network error — please try again.");
       return false;
     }
-    setMsg(okMsg);
-    await loadAll();
-    return true;
   }
 
   async function removeItem(kind: "budget" | "category" | "class", id: string) {
@@ -493,7 +498,7 @@ export function BudgetsAndCostClassesPanel({
                       className="w-24 rounded border border-slate-300 bg-white px-2 py-1 font-mono text-right"
                     />
                     <span className="w-28 text-right font-mono text-[11px] text-[#4c3cce]">
-                      ₹{fmt((Number(previewAmt || 0) * Number(row.pct || 0)) / 100)}
+                      ₹{fmt(((Number.isFinite(Number(previewAmt)) ? Number(previewAmt) : 0) * (Number.isFinite(Number(row.pct)) ? Number(row.pct) : 0)) / 100)}
                     </span>
                     <button type="button" disabled={allocRows.length <= 1} onClick={() => setAllocRows((p) => p.filter((_, i) => i !== idx))} className="text-rose-500 disabled:opacity-30">
                       <Trash2 className="h-3.5 w-3.5" />

@@ -124,9 +124,19 @@ function fmt(n: number) {
   return Number(n || 0).toLocaleString("en-IN", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 }
 
+function currSym(code?: string) {
+  const c = (code || "INR").toUpperCase();
+  if (c === "INR") return "₹";
+  if (c === "USD") return "$";
+  if (c === "EUR") return "€";
+  if (c === "GBP") return "£";
+  return `${c} `;
+}
+
 export function PublicInvoiceViewer({ nanoId }: { nanoId: string }) {
   const [data, setData] = useState<PublicInvoiceResponse | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [pdfError, setPdfError] = useState<string | null>(null);
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
   const [busyPdf, setBusyPdf] = useState(false);
 
@@ -208,7 +218,7 @@ export function PublicInvoiceViewer({ nanoId }: { nanoId: string }) {
         roundOff: inv.roundOffAmount,
         grandTotal: inv.totalAmount,
         receivedAmount: inv.paidAmount,
-        amountInWords: `INR ${fmt(inv.totalAmount)} Only`,
+        amountInWords: `${(inv.currencyCode || "INR").toUpperCase()} ${fmt(inv.totalAmount)} Only`,
         vehicleNo: inv.vehicleNo,
         transporterName: inv.transporterName,
         transporterId: inv.transporterId,
@@ -267,7 +277,10 @@ export function PublicInvoiceViewer({ nanoId }: { nanoId: string }) {
         upiLockInvoiceAmount: c.upiLockInvoiceAmount,
         upiNotePrefix: c.upiNotePrefix,
       };
+      setPdfError(null);
       await downloadBeautifulInvoicePdf(payload);
+    } catch (err) {
+      setPdfError(err instanceof Error ? err.message : "Could not generate invoice PDF.");
     } finally {
       setBusyPdf(false);
     }
@@ -398,7 +411,7 @@ export function PublicInvoiceViewer({ nanoId }: { nanoId: string }) {
             </div>
             <div className="text-right">
               <div className="text-xs text-slate-300">Invoice #{data.invoice.invoiceNumber}</div>
-              <div className="text-2xl font-extrabold font-mono">₹{fmt(data.invoice.totalAmount)}</div>
+              <div className="text-2xl font-extrabold font-mono">{currSym(data.invoice.currencyCode)}{fmt(data.invoice.totalAmount)}</div>
               <div className="text-[11px] text-slate-300">
                 Date: {data.invoice.invoiceDate} • Due: {data.invoice.dueDate}
               </div>
@@ -441,6 +454,11 @@ export function PublicInvoiceViewer({ nanoId }: { nanoId: string }) {
               {copiedKey === "erp" ? "Copied ERP Data!" : "Copy ERP Auto-Import"}
             </button>
           </div>
+          {pdfError && (
+            <div className="mx-4 mt-3 rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 text-xs text-rose-800">
+              {pdfError}
+            </div>
+          )}
 
           {/* Company & Bank Details */}
           <div className="p-5 grid grid-cols-1 md:grid-cols-2 gap-4 text-xs">
@@ -528,9 +546,9 @@ export function PublicInvoiceViewer({ nanoId }: { nanoId: string }) {
                     <td className="p-2 font-sans font-semibold text-slate-900">{it.name}</td>
                     <td className="p-2 text-center">{it.hsnCode || "-"}</td>
                     <td className="p-2 text-right">{it.qty} {it.unit}</td>
-                    <td className="p-2 text-right">₹{fmt(it.rate)}</td>
+                    <td className="p-2 text-right">{currSym(data.invoice.currencyCode)}{fmt(it.rate)}</td>
                     <td className="p-2 text-right">{it.gstPct}%</td>
-                    <td className="p-2 text-right font-bold">₹{fmt(it.total)}</td>
+                    <td className="p-2 text-right font-bold">{currSym(data.invoice.currencyCode)}{fmt(it.total)}</td>
                   </tr>
                 ))}
               </tbody>
