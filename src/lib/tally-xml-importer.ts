@@ -1958,15 +1958,18 @@ export async function parseTallyXmlModel(
           }
           if (il.itemName) {
             const rawKey = (il.rawItemName || il.itemName).trim().toLowerCase();
-            if (!stockItemsMap.has(rawKey)) {
-              stockItemsMap.set(rawKey, {
-                name: il.itemName,
+            const cleanSynthName = normalizeStockItemCanonicalName(il.itemName) || il.itemName.trim();
+            const synthUnit = (il.unitCode || "NOS").trim().toUpperCase();
+            const canonKey = `${canonicalStockMergeKey(il.itemName)}::${synthUnit}`;
+            if (!stockItemsMap.has(canonKey)) {
+              stockItemsMap.set(canonKey, {
+                name: cleanSynthName,
                 rawName: il.rawItemName || il.itemName,
                 parentGroup: "Primary",
                 category: "",
-                unit: il.unitCode || "NOS",
+                unit: synthUnit,
                 additionalUnit: il.altUnitCode || "",
-                extraUnits: il.altUnitCode && il.altUnitCode !== il.unitCode ? [il.altUnitCode] : [],
+                extraUnits: il.altUnitCode && il.altUnitCode !== synthUnit ? [il.altUnitCode] : [],
                 conversionNumerator: 1,
                 conversionDenominator: 1,
                 hsnCode: il.hsnCode || "8471",
@@ -1978,6 +1981,7 @@ export async function parseTallyXmlModel(
               });
               synthesizedMasters = true;
             }
+            stockAliasMap.set(rawKey, canonKey);
           }
         }
       }
