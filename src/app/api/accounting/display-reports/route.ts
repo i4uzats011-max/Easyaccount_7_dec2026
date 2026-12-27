@@ -5,12 +5,15 @@ import {
   bankAllocations,
   chartOfAccounts,
   db,
+  entities,
   inventoryItems,
   unitMasters,
   vouchers,
 } from "@/db";
 import { ensureErpSchemaReady, ensureTenantAccess } from "@/lib/accounting";
 import { requireSessionUser } from "@/lib/auth/server";
+import { parseEntityFeatures } from "@/lib/features";
+import { appendTamperEvidentAuditLog } from "@/lib/audit-edit-log";
 import {
   bulkUpdatePartyMsme,
   duplicateVoucherById,
@@ -40,7 +43,13 @@ const postActionSchema = z.discriminatedUnion("action", [
     id: z.string().uuid(),
     gstRate: z.number().min(0).max(28),
     hsnSac: z.string().max(24).default(""),
-    effectiveFrom: z.string().max(20).default("2026-04-01"),
+    effectiveFrom: z
+      .string()
+      .max(20)
+      .default(() => {
+        const d = new Date();
+        return `${d.getMonth() >= 3 ? d.getFullYear() : d.getFullYear() - 1}-04-01`;
+      }),
   }),
   z.object({
     action: z.literal("update_uqc"),
@@ -162,8 +171,16 @@ export async function POST(request: Request) {
 
   const d = parsed.data;
   const access = await ensureTenantAccess(d.tenantId, user.id, user.email);
-  if (!access || (!access.permissions.canPost && access.role !== "MASTER_ADMIN" && access.role !== "AUDITOR")) {
+  if (!access) {
     return NextResponse.json({ error: "RBAC: permission denied" }, { status: 403 });
+  }
+  // External AUDITOR role is strictly limited to audit verification notes; all accounting/master mutations require posting authority
+  const canAuditOnly = d.action === "update_voucher_audit" && access.role === "AUDITOR";
+  if (!canAuditOnly && !access.permissions.canPost && access.role !== "MASTER_ADMIN") {
+    return NextResponse.json(
+      { error: `RBAC: posting authority required for "${d.action}" (AUDITOR may only update audit verification notes).` },
+      { status: 403 }
+    );
   }
 
   await ensureErpSchemaReady();
@@ -215,6 +232,36 @@ export async function POST(request: Request) {
   }
 
   if (d.action === "update_voucher_status") {
+    const [existingV] = await db
+      .select({
+        id: vouchers.id,
+        entity_id: vouchers.entity_id,
+        voucher_number: vouchers.voucher_number,
+        posting_date: vouchers.posting_date,
+        status: vouchers.status,
+      })
+      .from(vouchers)
+      .where(and(eq(vouchers.tenant_id, d.tenantId), eq(vouchers.id, d.voucherId)))
+      .limit(1);
+    if (!existingV) return NextResponse.json({ error: "Voucher not found" }, { status: 404 });
+
+    if (d.status !== undefined || d.effectiveDate !== undefined) {
+      const [entRow] = await db
+        .select({ name: entities.name, feature_flags: entities.feature_flags, is_gst_registered: entities.is_gst_registered })
+        .from(entities)
+        .where(and(eq(entities.id, existingV.entity_id), eq(entities.tenant_id, d.tenantId)))
+        .limit(1);
+      if (entRow) {
+        const ef = parseEntityFeatures(entRow.feature_flags, entRow.is_gst_registered);
+        if (ef.booksLockedUntil && /^\d{4}-\d{2}-\d{2}$/.test(ef.booksLockedUntil) && existingV.posting_date <= ef.booksLockedUntil) {
+          return NextResponse.json(
+            { error: `SAP OB52 Period Lock: Books for ${entRow.name} are frozen up to ${ef.booksLockedUntil}. Unlock in OB52 before altering ${existingV.voucher_number}.` },
+            { status: 403 }
+          );
+        }
+      }
+    }
+
     const setObj: Partial<typeof vouchers.$inferInsert> = {
       altered_by: user.email || user.id,
       altered_on: new Date().toISOString().slice(0, 10),
@@ -232,6 +279,19 @@ export async function POST(request: Request) {
       .update(vouchers)
       .set(setObj)
       .where(and(eq(vouchers.tenant_id, d.tenantId), eq(vouchers.id, d.voucherId)));
+    if (d.status !== undefined && d.status !== existingV.status) {
+      await appendTamperEvidentAuditLog({
+        tenantId: d.tenantId,
+        actorUserId: user.id,
+        actorEmail: user.email || undefined,
+        action: "VOUCHER_STATUS_CHANGED",
+        resourceType: "VOUCHER",
+        resourceId: existingV.id,
+        summary: `${existingV.voucher_number} status ${existingV.status} → ${d.status}`,
+        before: { status: existingV.status },
+        after: { status: d.status },
+      });
+    }
     return NextResponse.json({ ok: true });
   }
 

@@ -1,6 +1,6 @@
 {
   "schemaVersion": "2.0",
-  "generatedAt": "2026-12-27T13:46:52.712Z",
+  "generatedAt": "2026-12-27T13:48:34.837Z",
   "dataMode": "SYNTHETIC_DUMMY_DATA_ONLY",
   "liveCodebaseStats": {
     "apiRoutes": 70,
@@ -11,8 +11,7 @@
     "robotsTxtEnabled": true
   },
   "changedModules": [
-    "masters",
-    "epfo_esic_mca"
+    "finalization"
   ],
   "modules": {
     "overview": {
@@ -24,7 +23,7 @@
     "masters": {
       "hash": "c2249dffcc1d",
       "trackedFiles": 4,
-      "changedSinceLastSync": true,
+      "changedSinceLastSync": false,
       "lastSyncedAt": "2026-12-27"
     },
     "vouchers": {
@@ -46,9 +45,9 @@
       "lastSyncedAt": "2026-12-27"
     },
     "finalization": {
-      "hash": "262a5c437611",
+      "hash": "47b50a5cba52",
       "trackedFiles": 3,
-      "changedSinceLastSync": false,
+      "changedSinceLastSync": true,
       "lastSyncedAt": "2026-12-27"
     },
     "gst": {
@@ -66,7 +65,7 @@
     "epfo_esic_mca": {
       "hash": "27fe478329ee",
       "trackedFiles": 3,
-      "changedSinceLastSync": true,
+      "changedSinceLastSync": false,
       "lastSyncedAt": "2026-12-27"
     },
     "recon_ai": {

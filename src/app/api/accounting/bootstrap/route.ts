@@ -22,10 +22,41 @@ const createTenantSchema = z.object({
   legalName: z.string().max(120).optional().default(""),
   code: z.string().min(2).max(16).default("1000"),
   pan: z.string().max(16).optional().default(""),
-  fiscalYear: z.string().min(4).max(20).optional().default("FY 2026-27"),
-  booksBeginningFrom: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional().default("2026-04-01"),
-  financialYearStart: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional().default("2026-04-01"),
-  financialYearEnd: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional().default("2027-03-31"),
+  fiscalYear: z
+    .string()
+    .min(4)
+    .max(20)
+    .optional()
+    .default(() => {
+      const d = new Date();
+      const sy = d.getMonth() >= 3 ? d.getFullYear() : d.getFullYear() - 1;
+      return `FY ${sy}-${String((sy + 1) % 100).padStart(2, "0")}`;
+    }),
+  booksBeginningFrom: z
+    .string()
+    .regex(/^\d{4}-\d{2}-\d{2}$/)
+    .optional()
+    .default(() => {
+      const d = new Date();
+      return `${d.getMonth() >= 3 ? d.getFullYear() : d.getFullYear() - 1}-04-01`;
+    }),
+  financialYearStart: z
+    .string()
+    .regex(/^\d{4}-\d{2}-\d{2}$/)
+    .optional()
+    .default(() => {
+      const d = new Date();
+      return `${d.getMonth() >= 3 ? d.getFullYear() : d.getFullYear() - 1}-04-01`;
+    }),
+  financialYearEnd: z
+    .string()
+    .regex(/^\d{4}-\d{2}-\d{2}$/)
+    .optional()
+    .default(() => {
+      const d = new Date();
+      const sy = d.getMonth() >= 3 ? d.getFullYear() : d.getFullYear() - 1;
+      return `${sy + 1}-03-31`;
+    }),
   initialEntityName: z.string().min(2).max(120).optional(),
   initialBranchName: z.string().min(2).max(120).optional(),
   address: z.string().max(300).optional().default(""),

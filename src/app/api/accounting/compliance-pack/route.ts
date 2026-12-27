@@ -62,6 +62,9 @@ export async function POST(request: Request) {
   }
 
   if (body.action === "LOG_VENDOR_ALERT") {
+    if (!access.permissions.canCreate && access.role !== "MASTER_ADMIN") {
+      return NextResponse.json({ error: "RBAC: permission denied to dispatch vendor alerts" }, { status: 403 });
+    }
     await recordComplianceAuditEvent({
       tenantId: body.tenantId,
       voucherId: body.voucherId ?? null,
