@@ -412,7 +412,8 @@ export function InventoryPanel({
     setBusy(true);
     try {
       const res = await fetch(`/api/gst/hsn-suggest?q=${encodeURIComponent(name)}`);
-      const json = await res.json();
+      const json = await res.json().catch(() => ({}));
+      if (!res.ok) return;
       setHsnSuggestions(json.suggestions ?? []);
       if (json.suggestions?.[0]) {
         setHsnCode(json.suggestions[0].hsn);
@@ -2929,8 +2930,10 @@ export function MlOrchestratorPanel() {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ action: "retrain" }),
       });
-      const json = await res.json();
-      setModels(json.modelsUpdated ?? []);
+      const json = await res.json().catch(() => ({}));
+      if (res.ok && Array.isArray(json.modelsUpdated)) {
+        setModels(json.modelsUpdated);
+      }
     } finally {
       setBusy(false);
     }
@@ -2944,7 +2947,7 @@ export function MlOrchestratorPanel() {
             <Sparkles className="h-4 w-4 text-emerald-400" /> Centralized Multi-Domain ML Orchestrator
           </h3>
           <p className="text-xs text-slate-400">
-            Coordinates Income Tax, GST, TDS, TCS &amp; HSN models + Nightly Retraining (00:00–08:00 IST via Neon Function Cron).
+            Coordinates Income Tax, GST, TDS, TCS &amp; HSN models + Nightly Retraining (00:00–02:00 IST via VPS PostgreSQL Cron).
           </p>
         </div>
         <div className="flex gap-2 text-xs">
@@ -3189,7 +3192,8 @@ export function BankSuspenseAndVerifierPanel({
     setBusy(true);
     try {
       const res = await fetch(`/api/agent/verify?tenantId=${tenantId}`);
-      setAuditReport(await res.json());
+      const json = await res.json().catch(() => null);
+      if (res.ok && json) setAuditReport(json);
     } finally {
       setBusy(false);
     }

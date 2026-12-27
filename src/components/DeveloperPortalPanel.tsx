@@ -226,7 +226,7 @@ export function DeveloperPortalPanel({
           displayName: bootstrapName,
         }),
       });
-      const json = await res.json();
+      const json = await res.json().catch(() => ({}));
       if (!res.ok) throw new Error(json.error ?? "Developer authentication failed");
       setLoginPassword("");
       onNotify("Developer Portal unlocked using PostgreSQL credentials.");
@@ -269,7 +269,7 @@ export function DeveloperPortalPanel({
           newPassword: rotNewPassword,
         }),
       });
-      const json = await res.json();
+      const json = await res.json().catch(() => ({}));
       if (!res.ok) throw new Error(json.error ?? "Failed to update developer credentials");
       setRotNewPassword("");
       onNotify(`Saved updated Developer credentials (${json.developer.dev_id}) in database!`);

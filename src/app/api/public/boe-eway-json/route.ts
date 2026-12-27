@@ -25,7 +25,16 @@ export async function POST(request: Request) {
     return NextResponse.json({ error: "Total upload size exceeds 30 MB limit." }, { status: 400 });
   }
 
-  const { draft, invoice, boe, filesSummary, missingSignals } = await parseContainerFilesToBundle(uploaded);
+  let parsed: Awaited<ReturnType<typeof parseContainerFilesToBundle>>;
+  try {
+    parsed = await parseContainerFilesToBundle(uploaded);
+  } catch (err) {
+    return NextResponse.json(
+      { error: err instanceof Error ? `Could not parse uploaded file(s): ${err.message}` : "Malformed PDF/Excel upload." },
+      { status: 422 }
+    );
+  }
+  const { draft, invoice, boe, filesSummary, missingSignals } = parsed;
   const ewayJsonPayload = buildNicBoeEwayBillJson({
     draft,
     itemNamesAndDescs: draft.lines.map((l, idx) => ({

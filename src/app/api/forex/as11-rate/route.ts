@@ -165,7 +165,7 @@ export async function GET(request: Request) {
             eq(vouchers.currency_code, from),
             eq(vouchers.status, "POSTED"),
             lte(vouchers.posting_date, fetchDate),
-            sql`CAST(${vouchers.exchange_rate} AS NUMERIC) > 1`
+            sql`CAST(${vouchers.exchange_rate} AS NUMERIC) > 0 AND ABS(CAST(${vouchers.exchange_rate} AS NUMERIC) - 1) > 0.000001`
           )
         )
         .orderBy(desc(vouchers.posting_date))
@@ -197,10 +197,30 @@ export async function GET(request: Request) {
     GBP: 108.5,
     CNY: 11.85,
     AED: 23.28,
+    JPY: 0.56,
+    SGD: 63.8,
+    AUD: 54.5,
+    CAD: 60.2,
+    CHF: 96.8,
+    HKD: 11.0,
+    SAR: 22.8,
+    THB: 2.5,
   };
-  const fromInr = staticDefaults[from] ?? 85.5;
-  const toInr = staticDefaults[to] ?? (to === "INR" ? 1 : 0);
-  const fallbackRate = toInr > 0 ? Number((fromInr / toInr).toFixed(4)) : 1;
+  const fromInr = staticDefaults[from];
+  const toInr = staticDefaults[to];
+  if (!fromInr || !toInr) {
+    return NextResponse.json({
+      ok: true,
+      from,
+      to,
+      requestedDate,
+      effectiveRateDate: fetchDate,
+      rate: 0,
+      source: "Live FX unavailable — enter spot rate manually (AS-11)",
+      accountingStandard: "AS-11 / Ind AS 21 (Transaction Date Spot Rate)",
+    });
+  }
+  const fallbackRate = Number((fromInr / toInr).toFixed(4));
   return NextResponse.json({
     ok: true,
     from,

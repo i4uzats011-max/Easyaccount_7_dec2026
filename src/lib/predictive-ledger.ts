@@ -479,7 +479,7 @@ export function evaluateRealTimeEntryAutomation(params: {
         (rule.tdsSection === "194J" && params.grandTotalInr > 50000) ||
         (rule.tdsSection === "194I" && params.grandTotalInr > 50000) ||
         (rule.tdsSection === "194H" && params.grandTotalInr > 20000) ||
-        (rule.tdsSection === "194A" && params.grandTotalInr > 5000) ||
+        (rule.tdsSection === "194A" && params.grandTotalInr > 10000) ||
         (rule.tdsSection === "194T" && params.grandTotalInr > 20000) ||
         (rule.tdsSection === "194Q" && params.grandTotalInr > 5000000) ||
         (!["194C", "194J(ba)", "194J", "194I", "194H", "194A", "194T", "194Q"].includes(rule.tdsSection) && params.grandTotalInr > 20000)

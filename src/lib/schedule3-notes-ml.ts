@@ -81,6 +81,7 @@ export type StatementSide = "" | "ASSET" | "LIABILITY" | "EQUITY" | "PNL_INCOME"
 export interface LedgerMappingRow {
   accountId: string;
   accountName: string;
+  entityCode: string;
   glCode: string;
   erpGroup: string;
   erpSubGroup: string;
@@ -146,6 +147,7 @@ export interface Schedule3ReportPayload {
     assets: number;
     netProfit: number;
     openingBalanceDiffDrShortfall: number;
+    openingBalanceDiffCrShortfall: number;
     isMatched: boolean;
   };
   finalBalanceSheet: {
@@ -328,6 +330,7 @@ export async function generateSchedule3BalanceSheetAndNotes(opts: {
     ]);
 
   const targetEnt = scopeId ? entRows.find((e) => e.id === scopeId) : null;
+  const entCodeById = new Map(entRows.map((e) => [e.id, e.company_code || e.name.slice(0, 6).toUpperCase()]));
   const allTimeMap = new Map(allTimeSums.map((s) => [s.accountId, { dr: Number(s.dr || 0), cr: Number(s.cr || 0) }]));
   const periodMap = new Map(periodSums.map((s) => [s.accountId, { dr: Number(s.dr || 0), cr: Number(s.cr || 0) }]));
   const parentByName = new Map<string, string>();
@@ -353,6 +356,7 @@ export async function generateSchedule3BalanceSheetAndNotes(opts: {
 
   type EnrichedAcc = {
     id: string;
+    entityCode: string;
     glCode: string;
     name: string;
     group: string;
@@ -396,6 +400,7 @@ export async function generateSchedule3BalanceSheetAndNotes(opts: {
 
     return {
       id: a.id,
+      entityCode: a.entity_id ? (entCodeById.get(a.entity_id) || "") : "",
       glCode: a.gl_code,
       name: a.name,
       group: a.account_group,
@@ -440,6 +445,7 @@ export async function generateSchedule3BalanceSheetAndNotes(opts: {
     .map((a) => ({
       accountId: a.id,
       accountName: a.name,
+      entityCode: a.entityCode,
       glCode: a.glCode,
       erpGroup: a.group,
       erpSubGroup: a.subGroup,
@@ -714,6 +720,7 @@ export async function generateSchedule3BalanceSheetAndNotes(opts: {
       assets: totAssets,
       netProfit,
       openingBalanceDiffDrShortfall: openingDiffDrMinusCr < 0 ? Math.abs(openingDiffDrMinusCr) : 0,
+      openingBalanceDiffCrShortfall: openingDiffDrMinusCr > 0 ? Math.abs(openingDiffDrMinusCr) : 0,
       isMatched: Math.abs(totAssets - totLiabEq) < 1,
     },
     finalBalanceSheet: {

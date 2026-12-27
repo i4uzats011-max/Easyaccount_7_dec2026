@@ -36,14 +36,21 @@ export async function GET(request: Request) {
   }
 
   const ledgerFnUrl = functionBaseUrl("ledger");
-  const res = await fetch(`${ledgerFnUrl}/consolidated/${encodeURIComponent(tenantId)}`, {
-    headers: { Authorization: `Bearer ${tokenData.token}` },
-    cache: "no-store",
-    signal: AbortSignal.timeout(10000),
-  });
-  const data = await res.json().catch(() => ({}));
-  return NextResponse.json(
-    { functionUrl: ledgerFnUrl, status: res.status, data },
-    { status: res.ok ? 200 : res.status }
-  );
+  try {
+    const res = await fetch(`${ledgerFnUrl}/consolidated/${encodeURIComponent(tenantId)}`, {
+      headers: { Authorization: `Bearer ${tokenData.token}` },
+      cache: "no-store",
+      signal: AbortSignal.timeout(10000),
+    });
+    const data = await res.json().catch(() => ({}));
+    return NextResponse.json(
+      { functionUrl: ledgerFnUrl, status: res.status, data },
+      { status: res.ok ? 200 : res.status }
+    );
+  } catch (err) {
+    return NextResponse.json(
+      { error: err instanceof Error ? err.message : "Ledger engine function unreachable" },
+      { status: 502 }
+    );
+  }
 }

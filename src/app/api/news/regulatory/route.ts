@@ -129,9 +129,13 @@ export async function GET(request: Request) {
       }
     }
 
+    const safeTs = (s: string) => {
+      const t = Date.parse(s || "");
+      return Number.isFinite(t) ? t : 0;
+    };
     cache = {
       fetchedAt: Date.now(),
-      items: merged.sort((a, b) => Date.parse(b.pubDate || "0") - Date.parse(a.pubDate || "0")).slice(0, 45),
+      items: merged.sort((a, b) => safeTs(b.pubDate) - safeTs(a.pubDate)).slice(0, 45),
       sourcesOk: results.filter((r) => r.ok && r.items.length > 0).map((r) => r.name),
       sourcesFailed: results.filter((r) => !r.ok || r.items.length === 0).map((r) => r.name),
     };

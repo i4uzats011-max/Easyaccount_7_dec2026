@@ -221,7 +221,11 @@ export function DualAnomalyMonitorPanel({
         body: fd,
       });
       const json = await res.json().catch(() => ({}));
-      setStatusMsg(json.message || json.error || "PDF compared.");
+      if (!res.ok) {
+        setStatusMsg(json.error || `PDF comparison failed (HTTP ${res.status})`);
+        return;
+      }
+      setStatusMsg(json.message || "PDF compared.");
       setUploadVoucherId("");
       await load();
     } catch (err) {

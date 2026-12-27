@@ -106,7 +106,15 @@ export async function POST(request: Request) {
             : `Signed CSI uploaded (${buf.byteLength} bytes)`,
       });
     } else if (lower.endsWith(".xlsx") || lower.endsWith(".xlsm") || lower.endsWith(".csv") || lower.endsWith(".txt")) {
-      const sheetRows = await parseTdsWorkingFileBuffer(buf, f.name);
+      let sheetRows: TdsWorkingInputRow[];
+      try {
+        sheetRows = await parseTdsWorkingFileBuffer(buf, f.name);
+      } catch {
+        return NextResponse.json(
+          { error: `"${f.name}" could not be parsed as a valid TDS Excel/CSV sheet.` },
+          { status: 422 }
+        );
+      }
       parsedRows = parsedRows.concat(sheetRows);
       filesSummary.push({
         fileName: f.name,

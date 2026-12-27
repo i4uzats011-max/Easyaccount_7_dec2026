@@ -180,9 +180,12 @@ export async function POST(request: Request) {
   const enriched = scored
     .map((c) => {
       const u = unified?.scores.find((s) => s.section === c.section);
-      const fusedConfidence = u
-        ? Number(Math.min(0.99, c.confidence * 0.5 + u.pytorchProbability * 0.3 + u.sklearnSimilarity * 0.2).toFixed(4))
-        : c.confidence;
+      const fusedConfidence =
+        c.rate === 0 && !c.applicable && c.confidence === 0.05
+          ? 0.05
+          : u
+            ? Number(Math.min(0.99, c.confidence * 0.5 + u.pytorchProbability * 0.3 + u.sklearnSimilarity * 0.2).toFixed(4))
+            : c.confidence;
       return {
         ...c,
         confidence: fusedConfidence,

@@ -439,22 +439,22 @@ export function PanPartyConsolidationPanel({
       )}
 
       <div className="overflow-x-auto">
-        <table className="w-full text-xs">
+        <table className="w-full text-[11px]">
           <thead>
             <tr className="bg-slate-50 border-b border-slate-200 text-slate-600 font-semibold text-left">
-              <th className="py-2.5 px-3 sticky left-0 z-10 bg-slate-50">PAN &amp; Consolidated Party</th>
-              <th className="py-2.5 px-2.5">Subsidiary-Wise Exposure</th>
-              <th className="py-2.5 px-2.5 text-right whitespace-nowrap">Sales / Receipts</th>
-              <th className="py-2.5 px-2.5 text-right whitespace-nowrap">Purchases / Payments</th>
-              <th className="py-2.5 px-2.5 text-right">Combined Net Group Balance</th>
-              <th className="py-2.5 px-2.5">Decision Signal</th>
-              <th className="py-2.5 px-3 text-right">Combined Ledger</th>
+              <th className="py-2 px-2 sticky left-0 z-10 bg-slate-50">PAN &amp; Consolidated Party</th>
+              <th className="py-2 px-2">Subsidiary Exposure</th>
+              <th className="py-2 px-2 text-right whitespace-nowrap">Sales / Receipts</th>
+              <th className="py-2 px-2 text-right whitespace-nowrap">Purchases / Payments</th>
+              <th className="py-2 px-2 text-right">Net Group Bal</th>
+              <th className="py-2 px-2">Signal</th>
+              <th className="py-2 px-2 text-right">Ledger</th>
             </tr>
           </thead>
           <tbody className="divide-y divide-slate-100">
             {(summary?.rows ?? []).map((row) => (
               <tr key={row.groupKey} className="hover:bg-slate-50/80 align-top">
-                <td className="py-3 px-3 space-y-1 sticky left-0 z-10 bg-white min-w-[200px] border-r border-slate-100">
+                <td className="py-2.5 px-2 space-y-1 sticky left-0 z-10 bg-white min-w-[175px] border-r border-slate-100">
                   <div className="font-bold text-slate-900">{row.canonicalName}</div>
                   <div className="flex flex-wrap gap-1">
                     {row.pan ? (

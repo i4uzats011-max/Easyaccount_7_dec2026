@@ -33,7 +33,7 @@ export interface LoanLedgerMlReport {
  * Dedicated Loan Ledger & Transaction Intelligence ML (`loan_ledger_ml`).
  * Identifies all loan/OD/CC/NBFC/director loan ledgers & transactions, checks:
  *  - Sec 269SS / 269T (₹20,000 cash loan receipt/repayment limit)
- *  - Sec 194A TDS (10% interest TDS on non-bank/NBFC loans > ₹5,000/yr)
+ *  - Sec 194A TDS (10% interest TDS on non-bank/NBFC loans > ₹10,000/yr; ₹5,000 pre-Apr 2025)
  *  - Principal vs Interest split & AS 16 / Ind AS 23 borrowing cost indicator
  * Highlight-Only: NEVER modifies confirmed/posted user entries.
  */

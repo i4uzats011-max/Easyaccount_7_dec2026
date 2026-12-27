@@ -1563,11 +1563,15 @@ export function SapErpApp({ initialData, initialSealedVouchers }: Props) {
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ tenantId: data.activeTenant.id, provider, mode: "oauth_url" }),
     });
-    const json = await res.json();
+    const json = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      setErrorBanner(json.error ?? `Cloud storage connection failed (HTTP ${res.status})`);
+      return;
+    }
     if (json.authUrl) {
       window.location.assign(json.authUrl);
     } else {
-      await fetch("/api/byos/connections", {
+      const saveRes = await fetch("/api/byos/connections", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
@@ -1577,7 +1581,12 @@ export function SapErpApp({ initialData, initialSealedVouchers }: Props) {
           rootFolderPath: "/Accounting_Docs/FY_2026-27",
         }),
       });
-      setStatusBanner(json.message);
+      if (!saveRes.ok) {
+        const sj = await saveRes.json().catch(() => ({}));
+        setErrorBanner(sj.error ?? `Could not configure ${provider} folder (HTTP ${saveRes.status})`);
+        return;
+      }
+      setStatusBanner(json.message ?? `${provider} folder configured.`);
       await reloadWorkspace();
     }
   }
@@ -1701,7 +1710,11 @@ export function SapErpApp({ initialData, initialSealedVouchers }: Props) {
     setBusy(true);
     try {
       const res = await fetch(`/api/accounting/reports?tenantId=${data.activeTenant.id}&archive=true`);
-      const json = await res.json();
+      const json = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        setErrorBanner(json.error ?? `Archive failed (HTTP ${res.status})`);
+        return;
+      }
       if (json.archivedAsset?.viewUrl) {
         setLastS3Url(json.archivedAsset.viewUrl);
         setStatusBanner(`Archived Audit Pack (${json.archivedAsset.key})`);
@@ -5278,7 +5291,7 @@ export function SapErpApp({ initialData, initialSealedVouchers }: Props) {
           )}
 
           {activeTab === "news" && (
-            <div className="space-y-4 pb-20">
+            <div className="space-y-4 pb-28">
               <RegulatoryNewsPanel fullPage showOpenNewTab entityId={selectedEntityId || "ALL"} />
             </div>
           )}

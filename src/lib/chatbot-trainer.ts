@@ -378,7 +378,7 @@ export async function trainBusinessChatbotModel(params: {
       LIMIT 15
     `),
     db.execute(sql`
-      SELECT name, COALESCE(hsn_code, '') AS hsn_code, qty_on_hand::float8 AS qty, unit, avg_cost::float8 AS avg_cost, (qty_on_hand * avg_cost)::float8 AS val, reorder_level::float8 AS reorder_level
+      SELECT name, COALESCE(hsn_code, '') AS hsn_code, qty_on_hand::float8 AS qty, unit, avg_cost::float8 AS avg_cost, (CASE WHEN qty_on_hand > 0 AND avg_cost > 0 THEN qty_on_hand * avg_cost ELSE 0 END)::float8 AS val, reorder_level::float8 AS reorder_level
       FROM inventory_items
       WHERE tenant_id = ${tenantId}::uuid
         AND qty_on_hand <= reorder_level

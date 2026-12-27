@@ -30,6 +30,7 @@ type StatementSide = "" | "ASSET" | "LIABILITY" | "EQUITY" | "PNL_INCOME" | "PNL
 interface LedgerMapRow {
   accountId: string;
   accountName: string;
+  entityCode?: string;
   glCode: string;
   erpGroup: string;
   erpSubGroup: string;
@@ -57,6 +58,7 @@ interface Sch3Payload {
     assets: number;
     netProfit: number;
     openingBalanceDiffDrShortfall: number;
+    openingBalanceDiffCrShortfall?: number;
     isMatched: boolean;
   };
   finalBalanceSheet: { equityAndLiabilitiesRows: FinalBsRow[]; assetsRows: FinalBsRow[] };
@@ -159,7 +161,7 @@ export function Schedule3NotesStudio({
 
   const filteredLedgers = (data?.ledgerMappings ?? []).filter((r) => {
     const q = ledgerSearch.trim().toLowerCase();
-    return !q || `${r.accountName} ${r.primaryParent} ${r.secondaryParents} ${r.erpSubGroup} ${r.mappedHeadingName || ""}`.toLowerCase().includes(q);
+    return !q || `${r.accountName} ${r.entityCode || ""} ${r.primaryParent} ${r.secondaryParents} ${r.erpSubGroup} ${r.mappedHeadingName || ""}`.toLowerCase().includes(q);
   });
   const totalMapPages = Math.max(1, Math.ceil(filteredLedgers.length / MAP_PAGE));
   const safeMapPage = Math.min(mapPage, totalMapPages - 1);
@@ -268,7 +270,13 @@ export function Schedule3NotesStudio({
           <div className={`rounded-lg border p-3 min-w-0 ${data.balanceSheetSummary.isMatched ? "border-emerald-300 bg-emerald-50" : "border-amber-300 bg-amber-50"}`}>
             <div className="text-[10px] font-bold uppercase text-slate-700">Opening Balance Diff</div>
             <div className={`font-mono font-extrabold text-sm mt-0.5 tabular-nums ${data.balanceSheetSummary.isMatched ? "text-emerald-900" : "text-amber-950"}`}>
-              {data.balanceSheetSummary.isMatched ? "Matched ✓" : `Dr Short ₹${fmt(data.balanceSheetSummary.openingBalanceDiffDrShortfall)}`}
+              {data.balanceSheetSummary.isMatched
+                ? "Matched ✓"
+                : data.balanceSheetSummary.openingBalanceDiffDrShortfall > 0
+                  ? `Dr Short ₹${fmt(data.balanceSheetSummary.openingBalanceDiffDrShortfall)}`
+                  : (data.balanceSheetSummary.openingBalanceDiffCrShortfall ?? 0) > 0
+                    ? `Cr Short ₹${fmt(data.balanceSheetSummary.openingBalanceDiffCrShortfall ?? 0)}`
+                    : `Diff ₹${fmt(Math.abs(data.balanceSheetSummary.equityAndLiabilities - data.balanceSheetSummary.assets))}`}
             </div>
           </div>
         </div>
@@ -385,7 +393,16 @@ export function Schedule3NotesStudio({
               <tbody className="divide-y divide-slate-100">
                 {pagedLedgers.map((row) => (
                   <tr key={row.accountId} className={row.mappedHeadingId || row.statementSide ? "bg-indigo-50/40" : "hover:bg-slate-50"}>
-                    <td className="py-1.5 px-2.5 font-semibold text-slate-900">{row.accountName}</td>
+                    <td className="py-1.5 px-2.5 font-semibold text-slate-900">
+                      <span className="inline-flex flex-wrap items-center gap-1.5">
+                        <span>{row.accountName}</span>
+                        {data.entityScope.gstin === "CONSOLIDATED" && row.entityCode && (
+                          <span className="rounded bg-slate-100 border border-slate-200 px-1 py-0.5 font-mono text-[9px] font-bold text-slate-600">
+                            {row.entityCode}
+                          </span>
+                        )}
+                      </span>
+                    </td>
                     <td className="py-1.5 px-2 text-slate-700 font-medium">{row.primaryParent}</td>
                     <td className="py-1.5 px-2 text-slate-500 text-[10px]">{row.secondaryParents || "—"}</td>
                     <td className="py-1.5 px-2 text-right font-mono">{row.debitBalance > 0 ? fmt(row.debitBalance) : "—"}</td>

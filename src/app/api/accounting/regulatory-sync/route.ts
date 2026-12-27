@@ -147,7 +147,10 @@ export async function POST(request: Request) {
       notificationRef:
         d.notificationRef ||
         `Manual / Notification Update (${new Date(Date.now() + 330 * 60_000).toISOString().slice(0, 10)})`,
-      effectiveFrom: d.effectiveFrom || new Date(Date.now() + 330 * 60_000).toISOString().slice(0, 10),
+      effectiveFrom:
+        d.effectiveFrom && /^\d{4}-\d{2}-\d{2}$/.test(d.effectiveFrom)
+          ? d.effectiveFrom
+          : new Date(Date.now() + 330 * 60_000).toISOString().slice(0, 10),
       proposedAt: new Date().toISOString(),
       proposedBy: user.email || user.id,
       diffs,

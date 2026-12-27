@@ -53,7 +53,15 @@ export async function POST(request: Request) {
     const buf = Buffer.from(await file.arrayBuffer());
 
     if (lower.endsWith(".xlsx") || lower.endsWith(".xlsm")) {
-      const sheets = readXlsxWorkbookFromBuffer(buf, 100000);
+      let sheets: ReturnType<typeof readXlsxWorkbookFromBuffer>;
+      try {
+        sheets = readXlsxWorkbookFromBuffer(buf, 100000);
+      } catch {
+        return NextResponse.json(
+          { error: `"${file.name}" could not be read as a valid Excel (.xlsx/.xlsm) workbook.` },
+          { status: 422 }
+        );
+      }
       if (sheets.length === 0) {
         fileReports.push({
           fileName: file.name,

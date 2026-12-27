@@ -342,7 +342,9 @@ export function evaluateVehicleCapacityAndInsurance(
     const isValidExp = expDt.getUTCFullYear() === ey && expDt.getUTCMonth() === em - 1 && expDt.getUTCDate() === ed;
     if (isValidExp) {
       const expMs = expDt.getTime();
-      const daysLeft = Math.floor((expMs - Date.now()) / 86400000);
+      const istNow = new Date(Date.now() + 330 * 60_000);
+      const istTodayMs = Date.UTC(istNow.getUTCFullYear(), istNow.getUTCMonth(), istNow.getUTCDate());
+      const daysLeft = Math.floor((expMs - istTodayMs) / 86400000);
       if (daysLeft < 0) {
         insuranceStatus = "EXPIRED";
         insuranceMessage = `EXPIRED ${Math.abs(daysLeft)} days ago (${cleanExp})! Renew Third-Party / Transit Policy before dispatch.`;

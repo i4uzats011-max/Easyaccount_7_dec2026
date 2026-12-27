@@ -75,12 +75,17 @@ export async function GET(
     grant_type: "authorization_code",
   });
 
-  const tokenRes = await fetch(cfg.tokenUrl, {
-    method: "POST",
-    signal: AbortSignal.timeout(15000),
-    headers: { "Content-Type": "application/x-www-form-urlencoded" },
-    body: form.toString(),
-  });
+  let tokenRes: Response;
+  try {
+    tokenRes = await fetch(cfg.tokenUrl, {
+      method: "POST",
+      signal: AbortSignal.timeout(15000),
+      headers: { "Content-Type": "application/x-www-form-urlencoded" },
+      body: form.toString(),
+    });
+  } catch {
+    return NextResponse.redirect(new URL("/?byos=token_error", request.url));
+  }
 
   if (!tokenRes.ok) {
     return NextResponse.redirect(new URL("/?byos=token_error", request.url));
