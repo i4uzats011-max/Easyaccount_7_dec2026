@@ -9,7 +9,12 @@
  * Pure stateless processing — persists zero taxpayer data.
  */
 
+import { csvSafeCell } from "./csv-safe";
 import { extractPanFromGstin, resolvePanFromInputs } from "./gstin-utils";
+
+function fvuField(v: unknown): string {
+  return String(v ?? "").replace(/[\^\r\n]+/g, " ").trim();
+}
 
 export type TdsFormType = "26Q" | "24Q" | "27Q" | "27EQ";
 export type TdsQuarter = "Q1" | "Q2" | "Q3" | "Q4";
@@ -928,13 +933,13 @@ export function evaluateTdsWorkingWorkspace(input: {
   );
 
   const fvuLines: string[] = [];
-  fvuLines.push(`1^FH^NS1^R^${todayYmd}^1^D^${tan}^EASYACCOUNT-TDS-UTILITY^`);
+  fvuLines.push(`1^FH^NS1^R^${todayYmd}^1^D^${fvuField(tan)}^EASYACCOUNT-TDS-UTILITY^`);
   fvuLines.push(
-    `2^BH^1^${challanGuidance.length || 1}^${formType}^${quarter}^${fyStart}${String((fyStart + 1) % 100).padStart(2, "0")}^${tan}^${pan}^${deductorObj.name}^${category === "COMPANY" ? "K" : "M"}^${deductorObj.address}^${deductorObj.stateName}^${deductorObj.pincode}^${deductorObj.responsibleName}^${deductorObj.responsibleDesignation}^${totalGross.toFixed(2)}^${totalExpectedTds.toFixed(2)}^`
+    `2^BH^1^${challanGuidance.length || 1}^${formType}^${quarter}^${fyStart}${String((fyStart + 1) % 100).padStart(2, "0")}^${fvuField(tan)}^${fvuField(pan)}^${fvuField(deductorObj.name)}^${category === "COMPANY" ? "K" : "M"}^${fvuField(deductorObj.address)}^${fvuField(deductorObj.stateName)}^${fvuField(deductorObj.pincode)}^${fvuField(deductorObj.responsibleName)}^${fvuField(deductorObj.responsibleDesignation)}^${totalGross.toFixed(2)}^${totalExpectedTds.toFixed(2)}^`
   );
 
   let lineSeq = 3;
-  const esc = (v: string | number) => `"${String(v ?? "").replace(/"/g, '""')}"`;
+  const esc = (v: string | number) => csvSafeCell(v);
   const rpuChallanRows: string[] = [
     [
       "Challan Sl No",
@@ -1011,7 +1016,7 @@ export function evaluateTdsWorkingWorkspace(input: {
       const tdsForRow = Math.max(dr.deductedTds, dr.expectedTds);
       const reasonCode = !dr.panValid ? "C" : "";
       fvuLines.push(
-        `${lineSeq++}^DD^1^${chSerialIdx}^${dIdx + 1}^${dr.deducteeRpuCode}^${dr.pan}^${dr.deducteeName}^${dr.nsdlSectionCode}^${toDmySlash(dr.paymentDate)}^${toDmySlash(dr.deductionDate)}^${dr.grossAmount.toFixed(2)}^${tdsForRow.toFixed(2)}^0.00^0.00^${tdsForRow.toFixed(2)}^${dr.statutoryRatePct.toFixed(2)}^${reasonCode}^`
+        `${lineSeq++}^DD^1^${chSerialIdx}^${dIdx + 1}^${dr.deducteeRpuCode}^${fvuField(dr.pan)}^${fvuField(dr.deducteeName)}^${dr.nsdlSectionCode}^${toDmySlash(dr.paymentDate)}^${toDmySlash(dr.deductionDate)}^${dr.grossAmount.toFixed(2)}^${tdsForRow.toFixed(2)}^0.00^0.00^${tdsForRow.toFixed(2)}^${dr.statutoryRatePct.toFixed(2)}^${reasonCode}^`
       );
       rpuDeducteeRows.push(
         [
