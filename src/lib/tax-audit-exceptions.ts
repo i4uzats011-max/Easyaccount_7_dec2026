@@ -94,7 +94,7 @@ function toIsoDate(raw: string | null | undefined, fallback: string): string {
 
 function looksLikeCashVoucher(v: Voucher): boolean {
   const text = `${v.voucher_sub_type || ""} ${v.narration || ""} ${v.party_name || ""}`.toLowerCase();
-  if (/neft|rtgs|imps|upi|cheque|chq|dd\b|bank|hdfc|icici|sbi|axis|kotak/.test(text)) {
+  if (/\b(neft|rtgs|imps|upi|cheque|chq|dd|bank|hdfc|icici|sbi|axis|kotak|pnb|bob|canara|union\s*bank|online|card)\b/.test(text)) {
     return false;
   }
   return /\b(cash|petty cash|by cash|cash paid|cash receipt|cash a\/c)\b/.test(text);
@@ -552,7 +552,16 @@ export function evaluateStatutoryTaxAnd180DayExceptions(input: {
 
     if (isGstEntity && (v.voucher_type === "SALES" || v.voucher_type === "PURCHASE" || v.voucher_type === "CREDIT_NOTE" || v.voucher_type === "DEBIT_NOTE")) {
       const gstin = (v.party_gstin || "").trim();
-      if (gstAmt > 0 && !v.is_import && (!gstin || gstin.length !== 15)) {
+      const regType = String(v.gst_registration_type || "").trim();
+      const isSalesLike = v.voucher_type === "SALES" || v.voucher_type === "CREDIT_NOTE";
+      const salesClaimsB2b =
+        v.gst_return_section === "B2B" ||
+        (Boolean(regType) && !/^(unregistered|consumer|urp|overseas)$/i.test(regType));
+      const shouldFlagMissingGstin =
+        gstAmt > 0 &&
+        !v.is_import &&
+        ((gstin.length > 0 && gstin.length !== 15) || (!gstin && (!isSalesLike || salesClaimsB2b)));
+      if (shouldFlagMissingGstin) {
         gstComplianceAll.push({
           id: `gst-gstin-${v.id}`,
           category: "GST_LAW",

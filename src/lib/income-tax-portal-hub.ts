@@ -132,7 +132,8 @@ export function scanBooksForItNoticeRisks(
     if (amt <= 0) continue;
     const narr = `${v.narration || ""} ${v.party_name || ""}`.toLowerCase();
     const vNo = v.voucher_number || v.id.slice(0, 8);
-    const isCash = /\bcash\b|\bby\s*cash\b|\bto\s*cash\b|\bpetty\s*cash\b/.test(narr);
+    const isBankTransfer = /\b(neft|rtgs|imps|upi|cheque|chq|dd|bank|hdfc|icici|sbi|axis|kotak|pnb|bob|canara|online|card)\b/.test(narr);
+    const isCash = !isBankTransfer && /\bcash\b|\bby\s*cash\b|\bto\s*cash\b|\bpetty\s*cash\b/.test(narr);
     const isTransport = /\bfreight|transport|goods\s*carriage|lorry|cartage\b/.test(narr);
     const isLoan = /\bloan|unsecured|deposit|borrowing\b/.test(narr);
 
@@ -154,7 +155,7 @@ export function scanBooksForItNoticeRisks(
     }
 
     // 2. Sec 269SS / 269T: Cash loan acceptance / repayment >= ₹20,000
-    if (isCash && isLoan && amt >= 20000) {
+    if ((v.voucher_type === "RECEIPT" || v.voucher_type === "PAYMENT") && isCash && isLoan && amt >= 20000) {
       risks.push({
         id: `it-269ss-${v.id}`,
         likelyForm: "271AAC",
