@@ -235,12 +235,12 @@ export const TDS_SECTION_RULES: TdsSectionRule[] = [
     nsdlChallanCode: "6CA",
     formType: "27EQ",
     title: "TCS on Scrap / Minerals / Specified Goods (Form 27EQ)",
-    individualRatePct: 1,
-    companyOtherRatePct: 1,
+    individualRatePct: 2,
+    companyOtherRatePct: 2,
     thresholdSingleInr: 0,
     thresholdAnnualInr: 0,
     missingPanRatePct: 5,
-    lawNote: "ITA 2025 Sec 394 [1961: 206C(1)]: Scrap 1%; Sec 206C(1H) omitted w.e.f. 01-Apr-2025.",
+    lawNote: "ITA 2025 Sec 394 [1961: 206C(1)]: Scrap 2% w.e.f. 01-Apr-2026 (was 1%); Sec 206C(1H) omitted w.e.f. 01-Apr-2025.",
   },
 ];
 

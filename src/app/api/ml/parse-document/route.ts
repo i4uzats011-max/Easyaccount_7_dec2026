@@ -496,7 +496,8 @@ export async function POST(request: Request) {
   // Apply online self-learning layout-anchor rules across all 8 document types
   let learnerAppliedCount = 0;
   try {
-    const learnerState = await loadDocumentLearnerState();
+    const scopedTenantId = canPersistArchive && tenantId ? tenantId : undefined;
+    const learnerState = await loadDocumentLearnerState(scopedTenantId);
     for (let idx = 0; idx < invoices.length; idx++) {
       const inv = invoices[idx];
       const segTxt = rawTextByInvoiceId.get(inv.id) || primaryRawText || "";
@@ -504,6 +505,7 @@ export async function POST(request: Request) {
         invoice: inv,
         rawText: segTxt,
         state: learnerState,
+        tenantId: scopedTenantId,
       });
       if (learned.appliedRuleKey) {
         invoices[idx] = learned.invoice;

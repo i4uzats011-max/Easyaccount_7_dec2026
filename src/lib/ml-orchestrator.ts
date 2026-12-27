@@ -428,8 +428,8 @@ export async function orchestrateComplianceIntelligence(input: {
   } else if (text.includes("scrap")) {
     tcsSuggestion = {
       section: "206C(1)",
-      rate: 1,
-      reason: "TCS u/s 206C(1) / ITA 2025 Sec 394 applies on scrap sales (note: 206C(1H) omitted w.e.f. 01-Apr-2025)",
+      rate: 2,
+      reason: "TCS u/s 206C(1) / ITA 2025 Sec 394 @ 2% w.e.f. 01-Apr-2026 on scrap sales (206C(1H) omitted w.e.f. 01-Apr-2025)",
     };
   }
 
@@ -645,9 +645,19 @@ export async function runCentralModelRetraining(source = "manual") {
 
   const updated = [];
   for (const m of models) {
-    const curParams = JSON.parse(m.parameters_json || "{}") as Record<string, unknown>;
-    const corpusBoost = sampleCount >= 10000 ? 0.004 : 0.0015;
-    const nextAcc = Math.min(0.995, Math.max(Number(m.accuracy_score), 0.94) + corpusBoost).toFixed(4);
+    let curParams: Record<string, unknown> = {};
+    try {
+      const parsed = JSON.parse(m.parameters_json || "{}");
+      if (parsed && typeof parsed === "object") curParams = parsed as Record<string, unknown>;
+    } catch {
+      curParams = {};
+    }
+    const prevCorpusSize = Number(curParams.lastVoucherCorpusSize || 0);
+    const hasNewData = sampleCount > prevCorpusSize;
+    const prevAcc = Number(m.accuracy_score);
+    const safeAcc = Number.isFinite(prevAcc) ? Math.min(0.995, Math.max(0.85, prevAcc)) : 0.94;
+    const corpusBoost = !hasNewData ? 0 : sampleCount >= 10000 ? 0.002 : 0.001;
+    const nextAcc = Math.min(0.995, safeAcc + corpusBoost).toFixed(4);
     const mergedParams: Record<string, unknown> = {
       ...curParams,
       lastRetrainedSource: source,

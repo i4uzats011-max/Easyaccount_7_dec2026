@@ -89,11 +89,11 @@ const TAX_RULES: TaxRule[] = [
     regime: "TCS",
     section: "206C(1)",
     ita2025Section: "Sec 394",
-    rate: 1,
+    rate: 2,
     missingPanRate: 5,
     threshold: 0,
     keywords: ["scrap", "timber", "mineral", "coal", "tendu"],
-    reason: "Sale of Scrap / specified goods attracts TCS u/s 206C(1) / ITA 2025 Sec 394 @ 1%.",
+    reason: "Sale of Scrap / specified goods attracts TCS u/s 206C(1) / ITA 2025 Sec 394 @ 2% w.e.f. 01-Apr-2026 (up from 1%).",
   },
   {
     regime: "TCS",

@@ -15,13 +15,19 @@ import {
  * Stock Register, Stock Journal, BOM, Manufacturing Journal, Stock Transfer,
  * Trading, Service, General Adjustment, Statutory Adjustment, Capital, Expense, Payroll, Inter-Branch.
  */
-export async function GET() {
+export async function GET(request: Request) {
   await connection();
   const user = await requireSessionUser();
   if (!user) return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
 
   await ensureErpSchemaReady();
-  const state = await loadDocumentLearnerState();
+  const url = new URL(request.url);
+  const tenantId = url.searchParams.get("tenantId") || undefined;
+  if (tenantId) {
+    const access = await ensureTenantAccess(tenantId, user.id, user.email);
+    if (!access) return NextResponse.json({ error: "Forbidden" }, { status: 403 });
+  }
+  const state = await loadDocumentLearnerState(tenantId);
   return NextResponse.json({
     ok: true,
     modelKey: "document_extraction_learner",
@@ -78,6 +84,7 @@ export async function POST(request: Request) {
     }
   }
   const updated = await recordDocumentFeedbackSample({
+    tenantId: body.tenantId,
     docType: body.docType,
     layoutKey: String(body.layoutKey || ""),
     rawText: String(body.rawText || ""),

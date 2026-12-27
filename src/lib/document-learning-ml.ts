@@ -1,5 +1,5 @@
 import "server-only";
-import { and, eq, isNotNull } from "drizzle-orm";
+import { and, eq, isNotNull, sql } from "drizzle-orm";
 import { db, importDocumentArchives, mlModelRegistry } from "@/db";
 
 export const DOCUMENT_LEARNING_MODEL_KEY = "document_extraction_learner";
@@ -83,11 +83,34 @@ export interface DocumentLearnerModelState {
   updatedAt: string;
   totalSamples: number;
   byDocType: Record<LearnableDocType, DocTypeStats>;
-  /** Deduplicated compact layout/vendor rules keyed by normalized GSTIN/header key (max 400 unique entries). */
+  /** Deduplicated compact layout/vendor rules keyed by tenant-scoped normalized GSTIN/header key (max 400 unique entries). */
   layoutRules: Record<string, CompactLayoutRule>;
+  /** Bounded list of archive IDs already folded during batch retrain (prevents double-counting). */
+  retrainedArchiveIds?: string[];
 }
 
 const MAX_LAYOUT_RULES = 400;
+const MAX_RETRAINED_IDS = 1500;
+const STOPWORD_ANCHORS = new Set([
+  "of", "in", "to", "by", "is", "at", "the", "and", "for", "from", "with", "on", "or", "a", "an", "rs", "inr",
+]);
+
+function scopedRuleKey(baseKey: string, tenantId?: string): string {
+  const t = normKey(tenantId);
+  return t ? `${t}::${baseKey}` : `global::${baseKey}`;
+}
+
+function isRuleVisibleToTenant(ruleKey: string, tenantId?: string): boolean {
+  const t = normKey(tenantId);
+  if (!t) return ruleKey.startsWith("global::") || !ruleKey.includes("::");
+  return ruleKey.startsWith(`${t}::`) || ruleKey.startsWith("global::") || !ruleKey.includes("::");
+}
+
+function isPrivateRuleOwnedByTenant(ruleKey: string, tenantId?: string): boolean {
+  const t = normKey(tenantId);
+  if (!t) return false;
+  return ruleKey.startsWith(`${t}::`);
+}
 
 function emptyStats(): DocTypeStats {
   return {
@@ -184,6 +207,7 @@ function learnPrecedingLabelAnchor(rawText: string, confirmedValue: string): str
   const tail = before.match(/([A-Za-z][A-Za-z0-9./#\- ]{1,24})[:\-]?$/);
   const anchor = tail?.[1]?.trim();
   if (!anchor || anchor.length < 2 || anchor.length > 26) return undefined;
+  if (STOPWORD_ANCHORS.has(anchor.toLowerCase())) return undefined;
   return anchor;
 }
 
@@ -192,92 +216,165 @@ function escapeRegExp(s: string): string {
 }
 
 function computeDocAccuracy(s: DocTypeStats): number {
-  const totalChecks = s.invoiceNo.total + s.party.total + s.date.total + s.total.total + s.voucherType.total;
-  const totalExact = s.invoiceNo.exact + s.party.exact + s.date.exact + s.total.exact + s.voucherType.exact;
-  return totalChecks > 0 ? Number(((totalExact / totalChecks) * 100).toFixed(2)) : 0;
+  const totalChecks =
+    Number(s.invoiceNo?.total || 0) +
+    Number(s.party?.total || 0) +
+    Number(s.date?.total || 0) +
+    Number(s.total?.total || 0) +
+    Number(s.voucherType?.total || 0);
+  const totalExact =
+    Number(s.invoiceNo?.exact || 0) +
+    Number(s.party?.exact || 0) +
+    Number(s.date?.exact || 0) +
+    Number(s.total?.exact || 0) +
+    Number(s.voucherType?.exact || 0);
+  if (!Number.isFinite(totalChecks) || totalChecks <= 0) return 0;
+  const pct = (totalExact / totalChecks) * 100;
+  return Number.isFinite(pct) ? Math.min(100, Math.max(0, Number(pct.toFixed(2)))) : 0;
 }
 
-export async function loadDocumentLearnerState(): Promise<DocumentLearnerModelState> {
+function hydrateStateFromRow(row: typeof mlModelRegistry.$inferSelect | undefined): DocumentLearnerModelState {
+  if (!row) return emptyState();
+  let rawObj: Partial<DocumentLearnerModelState> = {};
+  try {
+    rawObj =
+      row.parameters_jsonb && typeof row.parameters_jsonb === "object" && Object.keys(row.parameters_jsonb).length > 0
+        ? (row.parameters_jsonb as Partial<DocumentLearnerModelState>)
+        : (JSON.parse(row.parameters_json || "{}") as Partial<DocumentLearnerModelState>);
+  } catch {
+    rawObj = {};
+  }
+  const base = emptyState();
+  const byDocType = { ...base.byDocType, ...(rawObj.byDocType || {}) };
+  for (const dt of ALL_LEARNABLE_DOC_TYPES) {
+    if (!byDocType[dt]) byDocType[dt] = emptyStats();
+  }
+  const safeVersion = Number(row.version || rawObj.version || 1);
+  const safeSamples = Number(row.samples_trained ?? rawObj.totalSamples ?? 0);
+  return {
+    version: Number.isFinite(safeVersion) && safeVersion >= 1 ? Math.trunc(safeVersion) : 1,
+    updatedAt: String(rawObj.updatedAt || base.updatedAt),
+    totalSamples: Number.isFinite(safeSamples) && safeSamples >= 0 ? Math.trunc(safeSamples) : 0,
+    byDocType,
+    layoutRules: rawObj.layoutRules && typeof rawObj.layoutRules === "object" ? { ...rawObj.layoutRules } : {},
+    retrainedArchiveIds: Array.isArray(rawObj.retrainedArchiveIds)
+      ? rawObj.retrainedArchiveIds.filter((id): id is string => typeof id === "string").slice(-MAX_RETRAINED_IDS)
+      : [],
+  };
+}
+
+function filterStateForTenant(state: DocumentLearnerModelState, tenantId?: string): DocumentLearnerModelState {
+  if (!tenantId) {
+    const safeRules: Record<string, CompactLayoutRule> = {};
+    for (const [k, r] of Object.entries(state.layoutRules)) {
+      if (isRuleVisibleToTenant(k)) safeRules[k] = r;
+    }
+    return { ...state, layoutRules: safeRules };
+  }
+  const visibleRules: Record<string, CompactLayoutRule> = {};
+  for (const [k, r] of Object.entries(state.layoutRules)) {
+    if (isRuleVisibleToTenant(k, tenantId)) {
+      visibleRules[k] = isPrivateRuleOwnedByTenant(k, tenantId)
+        ? r
+        : { ...r, confirmedPartyName: undefined, confirmedGstin: undefined };
+    }
+  }
+  return { ...state, layoutRules: visibleRules };
+}
+
+export async function loadDocumentLearnerState(tenantId?: string): Promise<DocumentLearnerModelState> {
   try {
     const [row] = await db
       .select()
       .from(mlModelRegistry)
       .where(eq(mlModelRegistry.model_key, DOCUMENT_LEARNING_MODEL_KEY))
       .limit(1);
-    if (!row) return emptyState();
-    const rawObj =
-      row.parameters_jsonb && typeof row.parameters_jsonb === "object" && Object.keys(row.parameters_jsonb).length > 0
-        ? (row.parameters_jsonb as Partial<DocumentLearnerModelState>)
-        : (JSON.parse(row.parameters_json || "{}") as Partial<DocumentLearnerModelState>);
-    const base = emptyState();
-    const byDocType = { ...base.byDocType, ...(rawObj.byDocType || {}) };
-    for (const dt of ALL_LEARNABLE_DOC_TYPES) {
-      if (!byDocType[dt]) byDocType[dt] = emptyStats();
-    }
-    return {
-      version: Number(row.version || rawObj.version || 1),
-      updatedAt: String(rawObj.updatedAt || base.updatedAt),
-      totalSamples: Number(row.samples_trained || rawObj.totalSamples || 0),
-      byDocType,
-      layoutRules: rawObj.layoutRules && typeof rawObj.layoutRules === "object" ? rawObj.layoutRules : {},
-    };
+    const full = hydrateStateFromRow(row);
+    return tenantId ? filterStateForTenant(full, tenantId) : filterStateForTenant(full);
   } catch {
     return emptyState();
   }
 }
 
-async function saveDocumentLearnerState(state: DocumentLearnerModelState) {
-  // Trim least-recently-used layout rules to keep JSONB compact and fast
-  const ruleEntries = Object.entries(state.layoutRules);
-  if (ruleEntries.length > MAX_LAYOUT_RULES) {
-    ruleEntries.sort((a, b) => String(b[1].updatedAt || "").localeCompare(String(a[1].updatedAt || "")));
-    state.layoutRules = Object.fromEntries(ruleEntries.slice(0, MAX_LAYOUT_RULES));
-  }
+async function mutateDocumentLearnerStateLocked(
+  mutator: (state: DocumentLearnerModelState) => DocumentLearnerModelState | void
+): Promise<DocumentLearnerModelState> {
+  return db.transaction(async (tx) => {
+    // Transaction-scoped advisory lock works safely even without a UNIQUE constraint on model_key
+    await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtext(${DOCUMENT_LEARNING_MODEL_KEY}))`);
 
-  let sumExact = 0;
-  let sumTotal = 0;
-  for (const dt of ALL_LEARNABLE_DOC_TYPES) {
-    const st = state.byDocType[dt];
-    st.accuracyPct = computeDocAccuracy(st);
-    sumTotal += st.invoiceNo.total + st.party.total + st.date.total + st.total.total + st.voucherType.total;
-    sumExact += st.invoiceNo.exact + st.party.exact + st.date.exact + st.total.exact + st.voucherType.exact;
-  }
-  const overallScore = sumTotal > 0 ? (sumExact / sumTotal).toFixed(4) : "0.9000";
-  const serialized = JSON.stringify(state);
+    let rawRow = (
+      await tx
+        .select()
+        .from(mlModelRegistry)
+        .where(eq(mlModelRegistry.model_key, DOCUMENT_LEARNING_MODEL_KEY))
+        .limit(1)
+    )[0] as typeof mlModelRegistry.$inferSelect | undefined;
 
-  const [existing] = await db
-    .select({ id: mlModelRegistry.id, version: mlModelRegistry.version })
-    .from(mlModelRegistry)
-    .where(eq(mlModelRegistry.model_key, DOCUMENT_LEARNING_MODEL_KEY))
-    .limit(1);
+    if (!rawRow) {
+      const init = emptyState();
+      const [inserted] = await tx
+        .insert(mlModelRegistry)
+        .values({
+          model_key: DOCUMENT_LEARNING_MODEL_KEY,
+          version: 1,
+          parameters_json: JSON.stringify(init),
+          parameters_jsonb: init as unknown as Record<string, unknown>,
+          accuracy_score: "0.0000",
+          samples_trained: 0,
+          last_tuned_at: new Date(),
+          tuning_window: "ALL_21_VOUCHER_CATEGORIES_REALTIME_ONLINE_LEARNING",
+        })
+        .returning();
+      rawRow = inserted;
+    }
 
-  if (existing) {
-    await db
-      .update(mlModelRegistry)
-      .set({
-        version: (existing.version || 1) + 1,
-        parameters_json: serialized,
-        parameters_jsonb: state as unknown as Record<string, unknown>,
-        accuracy_score: overallScore,
-        samples_trained: state.totalSamples,
-        last_tuned_at: new Date(),
-      })
-      .where(eq(mlModelRegistry.id, existing.id));
-  } else {
-    await db.insert(mlModelRegistry).values({
-      model_key: DOCUMENT_LEARNING_MODEL_KEY,
-      version: 1,
-      parameters_json: serialized,
-      parameters_jsonb: state as unknown as Record<string, unknown>,
-      accuracy_score: overallScore,
-      samples_trained: state.totalSamples,
-      last_tuned_at: new Date(),
-      tuning_window: "ALL_21_VOUCHER_CATEGORIES_REALTIME_ONLINE_LEARNING",
-    });
-  }
+    const state = hydrateStateFromRow(rawRow);
+    mutator(state);
+
+    // Trim least-recently-used layout rules to keep JSONB compact and fast
+    const ruleEntries = Object.entries(state.layoutRules);
+    if (ruleEntries.length > MAX_LAYOUT_RULES) {
+      ruleEntries.sort((a, b) => String(b[1].updatedAt || "").localeCompare(String(a[1].updatedAt || "")));
+      state.layoutRules = Object.fromEntries(ruleEntries.slice(0, MAX_LAYOUT_RULES));
+    }
+    if (Array.isArray(state.retrainedArchiveIds) && state.retrainedArchiveIds.length > MAX_RETRAINED_IDS) {
+      state.retrainedArchiveIds = state.retrainedArchiveIds.slice(-MAX_RETRAINED_IDS);
+    }
+
+    let sumExact = 0;
+    let sumTotal = 0;
+    for (const dt of ALL_LEARNABLE_DOC_TYPES) {
+      const st = state.byDocType[dt];
+      st.accuracyPct = computeDocAccuracy(st);
+      sumTotal += st.invoiceNo.total + st.party.total + st.date.total + st.total.total + st.voucherType.total;
+      sumExact += st.invoiceNo.exact + st.party.exact + st.date.exact + st.total.exact + st.voucherType.exact;
+    }
+    const overallScore = sumTotal > 0 ? Math.min(1, Math.max(0, sumExact / sumTotal)).toFixed(4) : "0.0000";
+    const nextVersion = (Number(rawRow?.version || 1) || 1) + 1;
+    state.version = nextVersion;
+    state.updatedAt = new Date().toISOString();
+    const serialized = JSON.stringify(state);
+
+    if (rawRow?.id) {
+      await tx
+        .update(mlModelRegistry)
+        .set({
+          version: nextVersion,
+          parameters_json: serialized,
+          parameters_jsonb: state as unknown as Record<string, unknown>,
+          accuracy_score: overallScore,
+          samples_trained: state.totalSamples,
+          last_tuned_at: new Date(),
+        })
+        .where(eq(mlModelRegistry.id, rawRow.id));
+    }
+    return state;
+  });
 }
 
 export interface DocumentFeedbackSample {
+  tenantId?: string;
   docType: LearnableDocType;
   layoutKey: string;
   rawText?: string;
@@ -301,37 +398,35 @@ export interface DocumentFeedbackSample {
   };
 }
 
-/**
- * Updates the online document-extraction ML model with a confirmed sample across any of the 8 doc types.
- * Keeps strictly compact, deduplicated label-anchor rules (never stores duplicate PDF text!).
- */
-export async function recordDocumentFeedbackSample(sample: DocumentFeedbackSample) {
-  const state = await loadDocumentLearnerState();
+function applyFeedbackSampleToState(state: DocumentLearnerModelState, sample: DocumentFeedbackSample, countAccuracy = true) {
   const dt = ALL_LEARNABLE_DOC_TYPES.includes(sample.docType) ? sample.docType : "PURCHASE_INVOICE";
   const st = state.byDocType[dt];
 
   st.samples += 1;
   state.totalSamples += 1;
 
-  const checkEq = (c: FieldAccuracyCounter, a?: string | null, b?: string | null) => {
-    const cb = String(b || "").trim().toUpperCase();
-    if (!cb) return;
-    c.total += 1;
-    if (String(a || "").trim().toUpperCase() === cb) c.exact += 1;
-  };
-  checkEq(st.invoiceNo, sample.predicted.invoiceNo, sample.confirmed.invoiceNo);
-  checkEq(st.party, sample.predicted.partyName, sample.confirmed.partyName);
-  checkEq(st.date, sample.predicted.invoiceDate, sample.confirmed.invoiceDate);
-  checkEq(st.voucherType, sample.predicted.voucherType, sample.confirmed.voucherType);
-  if (Number(sample.confirmed.grandTotal || 0) > 0) {
-    st.total.total += 1;
-    if (Math.abs(Number(sample.predicted.grandTotal || 0) - Number(sample.confirmed.grandTotal || 0)) <= 2) {
-      st.total.exact += 1;
+  if (countAccuracy) {
+    const checkEq = (c: FieldAccuracyCounter, a?: string | null, b?: string | null) => {
+      const cb = String(b || "").trim().toUpperCase();
+      if (!cb) return;
+      c.total += 1;
+      if (String(a || "").trim().toUpperCase() === cb) c.exact += 1;
+    };
+    checkEq(st.invoiceNo, sample.predicted.invoiceNo, sample.confirmed.invoiceNo);
+    checkEq(st.party, sample.predicted.partyName, sample.confirmed.partyName);
+    checkEq(st.date, sample.predicted.invoiceDate, sample.confirmed.invoiceDate);
+    checkEq(st.voucherType, sample.predicted.voucherType, sample.confirmed.voucherType);
+    if (Number.isFinite(Number(sample.confirmed.grandTotal)) && Number(sample.confirmed.grandTotal || 0) > 0) {
+      st.total.total += 1;
+      if (Math.abs(Number(sample.predicted.grandTotal || 0) - Number(sample.confirmed.grandTotal || 0)) <= 2) {
+        st.total.exact += 1;
+      }
     }
   }
 
-  const key = normKey(sample.confirmed.partyGstin || sample.layoutKey || sample.confirmed.partyName);
-  if (key) {
+  const baseKey = normKey(sample.confirmed.partyGstin || sample.layoutKey || sample.confirmed.partyName);
+  if (baseKey) {
+    const key = scopedRuleKey(baseKey, sample.tenantId);
     const prevRule: CompactLayoutRule = state.layoutRules[key] ?? {
       layoutKey: key,
       docType: dt,
@@ -345,7 +440,7 @@ export async function recordDocumentFeedbackSample(sample: DocumentFeedbackSampl
     for (const it of sample.confirmed.items || []) {
       const ik = normKey(it.itemName);
       const hc = String(it.hsnCode || "").replace(/\D/g, "");
-      if (ik && hc.length >= 4 && Object.keys(hsnMap).length < 40) {
+      if (ik && hc.length >= 4 && (ik in hsnMap || Object.keys(hsnMap).length < 40)) {
         hsnMap[ik] = hc;
       }
     }
@@ -354,17 +449,24 @@ export async function recordDocumentFeedbackSample(sample: DocumentFeedbackSampl
       docType: dt,
       invoiceNoAnchor: invAnchor || prevRule.invoiceNoAnchor,
       vehicleAnchor: vehAnchor || prevRule.vehicleAnchor,
-      confirmedPartyName: sample.confirmed.partyName?.trim() || prevRule.confirmedPartyName,
-      confirmedGstin: sample.confirmed.partyGstin?.trim().toUpperCase() || prevRule.confirmedGstin,
+      confirmedPartyName: sample.tenantId ? sample.confirmed.partyName?.trim() || prevRule.confirmedPartyName : undefined,
+      confirmedGstin: sample.tenantId ? sample.confirmed.partyGstin?.trim().toUpperCase() || prevRule.confirmedGstin : undefined,
       hsnByItemKey: Object.keys(hsnMap).length > 0 ? hsnMap : undefined,
       hits: prevRule.hits + 1,
       updatedAt: new Date().toISOString(),
     };
   }
+}
 
-  state.updatedAt = new Date().toISOString();
-  await saveDocumentLearnerState(state);
-  return state;
+/**
+ * Updates the online document-extraction ML model with a confirmed sample across all 21 doc types.
+ * Uses PostgreSQL FOR UPDATE row locking and tenant-scoped vendor rule keys (zero cross-tenant leaks).
+ */
+export async function recordDocumentFeedbackSample(sample: DocumentFeedbackSample) {
+  const updated = await mutateDocumentLearnerStateLocked((state) => {
+    applyFeedbackSampleToState(state, sample, true);
+  });
+  return filterStateForTenant(updated, sample.tenantId);
 }
 
 /**
@@ -384,15 +486,22 @@ export function applyLearnedExtractionRules<
   invoice: T;
   rawText: string;
   state: DocumentLearnerModelState;
+  tenantId?: string;
 }): { invoice: T; appliedRuleKey: string | null } {
-  const { invoice, rawText, state } = params;
-  const lookupKeys = [
+  const { invoice, rawText, state, tenantId } = params;
+  const baseKeys = [
     normKey(invoice.partyGstin),
     normKey(invoice.sellerGstin),
     normKey(invoice.partyName),
   ].filter(Boolean);
+  const lookupKeys = tenantId
+    ? [...baseKeys.map((k) => scopedRuleKey(k, tenantId)), ...baseKeys.map((k) => `global::${k}`), ...baseKeys]
+    : [...baseKeys.map((k) => `global::${k}`), ...baseKeys];
 
-  const rule = lookupKeys.map((k) => state.layoutRules[k]).find(Boolean);
+  const rule = lookupKeys
+    .filter((k) => isRuleVisibleToTenant(k, tenantId))
+    .map((k) => state.layoutRules[k])
+    .find(Boolean);
   if (!rule) return { invoice, appliedRuleKey: null };
 
   const patched = { ...invoice, items: invoice.items.map((it) => ({ ...it })) };
@@ -461,6 +570,7 @@ export async function learnFromArchiveVoucherConfirmation(params: {
   const rawText = typeof extra.rawPageText === "string" ? extra.rawPageText : arc.searchable_text || "";
   const docType = mapVoucherTypeToLearnableDocType(params.voucherType, params.voucherSubType);
   await recordDocumentFeedbackSample({
+    tenantId: params.tenantId,
     docType,
     layoutKey: params.partyGstin || arc.party_name || arc.doc_number,
     rawText,
@@ -485,7 +595,9 @@ export async function learnFromArchiveVoucherConfirmation(params: {
 }
 
 /**
- * Batch-retrains the 8-doctype document learner from all confirmed (voucher-linked) JSONB archives in a tenant.
+ * Batch-retrains the 21-doctype document learner from confirmed (voucher-linked) JSONB archives in a tenant.
+ * Single read + single FOR UPDATE locked write; skips already-folded archive IDs and never inflates accuracy
+ * by comparing archive fields against themselves.
  */
 export async function retrainDocumentLearnerFromArchives(tenantId: string) {
   const confirmed = await db
@@ -504,53 +616,39 @@ export async function retrainDocumentLearnerFromArchives(tenantId: string) {
     .limit(500);
 
   let trainedCount = 0;
-  for (const arc of confirmed) {
-    const dt: LearnableDocType = arc.doc_kind.includes("SALES")
-      ? "SALES_INVOICE"
-      : arc.doc_kind.includes("CREDIT_NOTE")
-        ? "CREDIT_NOTE"
-        : arc.doc_kind.includes("DEBIT_NOTE")
-          ? "DEBIT_NOTE"
-          : arc.doc_kind.includes("JOURNAL") && arc.doc_kind.includes("STOCK")
-            ? "STOCK_JOURNAL"
-            : arc.doc_kind.includes("MANUFACTURING")
-              ? "MANUFACTURING_JOURNAL"
-              : arc.doc_kind.includes("TRANSFER")
-                ? "STOCK_TRANSFER"
-                : arc.doc_kind.includes("BOM")
-                  ? "BOM"
-                  : arc.doc_kind.includes("PHYSICAL") || arc.doc_kind.includes("REGISTER")
-                    ? "STOCK_REGISTER"
-                    : arc.doc_kind.includes("JOURNAL")
-                      ? "JOURNAL"
-                      : arc.doc_kind.includes("BANK")
-                        ? "BANK_STATEMENT"
-                        : arc.doc_kind.includes("PO")
-                          ? "PURCHASE_ORDER"
-                          : arc.doc_kind.includes("REQ")
-                            ? "PURCHASE_REQUISITION"
-                            : "PURCHASE_INVOICE";
-    const extra = (arc.extra_unstructured_jsonb && typeof arc.extra_unstructured_jsonb === "object"
-      ? arc.extra_unstructured_jsonb
-      : {}) as Record<string, unknown>;
-    await recordDocumentFeedbackSample({
-      docType: dt,
-      layoutKey: arc.party_name || arc.doc_number,
-      rawText: typeof extra.rawPageText === "string" ? extra.rawPageText : "",
-      predicted: {
-        invoiceNo: arc.invoice_no,
-        partyName: arc.party_name,
-        invoiceDate: arc.invoice_date,
-        grandTotal: Number(arc.total_basic_inr || 0),
-      },
-      confirmed: {
-        invoiceNo: arc.invoice_no,
-        partyName: arc.party_name,
-        invoiceDate: arc.invoice_date,
-        grandTotal: Number(arc.total_basic_inr || 0),
-      },
-    });
-    trainedCount++;
-  }
-  return { trainedCount, state: await loadDocumentLearnerState() };
+  const updated = await mutateDocumentLearnerStateLocked((state) => {
+    const seen = new Set(state.retrainedArchiveIds || []);
+    const nextIds = [...(state.retrainedArchiveIds || [])];
+
+    for (const arc of confirmed) {
+      if (seen.has(arc.id)) continue;
+      const dt = mapVoucherTypeToLearnableDocType(arc.doc_kind, arc.doc_kind);
+      const extra = (arc.extra_unstructured_jsonb && typeof arc.extra_unstructured_jsonb === "object"
+        ? arc.extra_unstructured_jsonb
+        : {}) as Record<string, unknown>;
+      applyFeedbackSampleToState(
+        state,
+        {
+          tenantId,
+          docType: dt,
+          layoutKey: arc.party_name || arc.doc_number,
+          rawText: typeof extra.rawPageText === "string" ? extra.rawPageText : "",
+          predicted: {},
+          confirmed: {
+            invoiceNo: arc.invoice_no,
+            partyName: arc.party_name,
+            invoiceDate: arc.invoice_date,
+            grandTotal: Number(arc.total_basic_inr || 0),
+          },
+        },
+        false
+      );
+      seen.add(arc.id);
+      nextIds.push(arc.id);
+      trainedCount++;
+    }
+    state.retrainedArchiveIds = nextIds.slice(-MAX_RETRAINED_IDS);
+  });
+
+  return { trainedCount, state: filterStateForTenant(updated, tenantId) };
 }

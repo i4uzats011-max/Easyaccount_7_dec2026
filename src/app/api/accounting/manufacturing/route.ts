@@ -129,6 +129,7 @@ export async function POST(request: Request) {
       .returning();
 
     void recordDocumentFeedbackSample({
+      tenantId: d.tenantId,
       docType: "BOM",
       layoutKey: `bom_${d.bomCode.toUpperCase()}`,
       predicted: { voucherType: "BOM" },
@@ -269,6 +270,7 @@ export async function POST(request: Request) {
     });
 
     void recordDocumentFeedbackSample({
+      tenantId: d.tenantId,
       docType: "MANUFACTURING_JOURNAL",
       layoutKey: `mfg_${d.orderMode}_${d.processStage}`,
       predicted: { voucherType: "MANUFACTURING" },

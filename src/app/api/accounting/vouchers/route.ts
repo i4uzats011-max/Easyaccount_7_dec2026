@@ -1768,6 +1768,7 @@ export async function POST(request: Request) {
     } else {
       const learnedDt = mapVoucherTypeToLearnableDocType(d.voucherType, `${d.voucherSubType || ""} ${d.narration || ""}`);
       void recordDocumentFeedbackSample({
+        tenantId: d.tenantId,
         docType: learnedDt,
         layoutKey: d.partyGstin || d.partyName || learnedDt,
         predicted: {

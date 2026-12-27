@@ -92,11 +92,11 @@ export const TDS_AUTO_LEDGERS = [
 export const TCS_AUTO_LEDGERS = [
   {
     gl_code: "220150",
-    name: "TCS Payable (206C(1) / 206C(1H))",
+    name: "TCS Payable (206C(1) / ITA 2025 Sec 394)",
     account_group: "LIABILITY",
     sub_group: "Duties & Taxes",
     tds_section: "206C",
-    tds_rate: "0.10",
+    tds_rate: "2.00",
   },
 ] as const;
 
