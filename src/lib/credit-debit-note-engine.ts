@@ -133,7 +133,10 @@ export function buildCreditOrDebitNote(input: {
   partyName: string;
   accounts: TaxLedgerLike[];
 }): ComputedCreditDebitNote {
-  const meta = CREDIT_DEBIT_NOTE_CATALOG.find((c) => c.code === input.reason)!;
+  const meta = CREDIT_DEBIT_NOTE_CATALOG.find((c) => c.code === input.reason);
+  if (!meta) {
+    throw new Error(`Unsupported credit/debit note reason code: ${String(input.reason)}`);
+  }
   const taxable = Math.max(0, round2(input.taxableValue));
   const rate = meta.reversesGst ? Math.max(0, Number(input.gstRate || 0)) : 0;
   const useIgst = input.isInterState || Boolean(input.isImport);

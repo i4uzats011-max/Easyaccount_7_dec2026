@@ -30,8 +30,9 @@ export function compareInventoryValuationMethods(moves: StockValuationMove[]): {
   weightedAverage: MethodValuationSummary;
 } {
   const sorted = [...moves]
-    .filter((m) => m.qty > 0)
-    .sort((a, b) => a.date.localeCompare(b.date));
+    .filter((m) => Number.isFinite(Number(m.qty)) && Number(m.qty) > 0)
+    .map((m) => ({ ...m, qty: Number(m.qty), unitCost: Math.max(0, Number(m.unitCost) || 0) }))
+    .sort((a, b) => a.date.localeCompare(b.date) || (a.direction === b.direction ? 0 : a.direction === "IN" ? -1 : 1));
 
   // FIFO
   const fifoLayers: Array<{ qty: number; cost: number }> = [];

@@ -54,8 +54,11 @@ export function computeForexRevaluation(input: {
   for (const it of input.items) {
     const ccy = (it.currency || "INR").trim().toUpperCase();
     if (ccy === "INR" || it.foreignAmount <= 0) continue;
-    const spot = Number(input.closingRates[ccy] ?? it.bookedRateInr);
-    const bookedInr = round2(it.foreignAmount * it.bookedRateInr);
+    const bookedRate = Number(it.bookedRateInr);
+    const rawSpot = Number(input.closingRates[ccy]);
+    if (!Number.isFinite(bookedRate) || bookedRate <= 0) continue;
+    const spot = Number.isFinite(rawSpot) && rawSpot > 0 ? rawSpot : bookedRate;
+    const bookedInr = round2(it.foreignAmount * bookedRate);
     const revaluedInr = round2(it.foreignAmount * spot);
     // AR: spot > booked => GAIN; AP: spot > booked => LOSS
     const rawDiff = it.side === "RECEIVABLE_AR" ? revaluedInr - bookedInr : bookedInr - revaluedInr;
