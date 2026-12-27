@@ -136,7 +136,7 @@ export async function POST(request: Request) {
 
   const result = evaluateTdsWorkingWorkspace({
     deductor: deductorParsed as Parameters<typeof evaluateTdsWorkingWorkspace>[0]["deductor"],
-    rows: parsedRows,
+    rows: parsedRows.slice(0, 2000),
     csiSummary,
   });
 

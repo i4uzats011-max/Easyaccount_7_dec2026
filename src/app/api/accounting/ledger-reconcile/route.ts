@@ -123,6 +123,10 @@ export async function POST(request: Request) {
     }
     const access = await ensureTenantAccess(tenantId, user.id, user.email);
     if (!access) return NextResponse.json({ error: "Forbidden" }, { status: 403 });
+    if (access.permissions.entityId && entityId && entityId !== "ALL" && access.permissions.entityId !== entityId) {
+      return NextResponse.json({ error: "RBAC: user restricted to another branch" }, { status: 403 });
+    }
+    const branchForcedEntityId = access.permissions.entityId || (entityId && entityId !== "ALL" ? entityId : null);
 
     const buf = Buffer.from(await file.arrayBuffer());
     const parsedFile = await parseAnyBankStatementFile({ fileName: file.name, buffer: buf });
@@ -136,7 +140,7 @@ export async function POST(request: Request) {
 
     // Auto-match GL account within scoped entity (avoids cross-subsidiary wrong GL mismatch)
     let resolvedAccountId = accountId;
-    const scopedEntId = entityId && entityId !== "ALL" ? entityId : null;
+    const scopedEntId = branchForcedEntityId;
     if (!resolvedAccountId && targetName.trim()) {
       const coaRows = await db
         .select({ id: chartOfAccounts.id, name: chartOfAccounts.name })
@@ -152,7 +156,7 @@ export async function POST(request: Request) {
 
     const bookRows = await loadBookRows({
       tenantId,
-      entityId: entityId && entityId !== "ALL" ? entityId : null,
+      entityId: scopedEntId,
       mode,
       targetName,
       accountId: resolvedAccountId,
@@ -173,10 +177,13 @@ export async function POST(request: Request) {
   const d = parsed.data;
   const access = await ensureTenantAccess(d.tenantId, user.id, user.email);
   if (!access) return NextResponse.json({ error: "Forbidden" }, { status: 403 });
+  if (access.permissions.entityId && d.entityId && d.entityId !== "ALL" && access.permissions.entityId !== d.entityId) {
+    return NextResponse.json({ error: "RBAC: user restricted to another branch" }, { status: 403 });
+  }
 
   const bookRows = await loadBookRows({
     tenantId: d.tenantId,
-    entityId: d.entityId && d.entityId !== "ALL" ? d.entityId : null,
+    entityId: access.permissions.entityId || (d.entityId && d.entityId !== "ALL" ? d.entityId : null),
     mode: d.mode,
     targetName: d.targetName,
     accountId: d.accountId ?? null,

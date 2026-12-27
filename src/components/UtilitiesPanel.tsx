@@ -3338,7 +3338,7 @@ export function UtilitiesPanel({
                         <span>
                           <strong>Format:</strong> {tallyMasterReport.format} • <strong>{tallyMasterReport.validNamedItems.toLocaleString("en-IN")}</strong> named items
                           {tallyMasterReport.withHsnCount > 0 ? ` • ${tallyMasterReport.withHsnCount.toLocaleString("en-IN")} with HSN` : ""}
-                          {tallyMasterReport.skippedBlankNames > 0 ? ` • ⚠ ${tallyMasterReport.skippedBlankNames} blank names in raw ODBC` : ""}
+                          {tallyMasterReport.skippedBlankNames > 0 ? ` • ${tallyMasterReport.skippedBlankNames} blank rows skipped` : ""}
                         </span>
                         <span className="text-[10px] font-semibold text-violet-800">{tallyMasterReport.recommendationNote}</span>
                       </div>
@@ -3844,10 +3844,10 @@ export function UtilitiesPanel({
               <div className="flex flex-wrap items-start justify-between gap-3">
                 <div>
                   <h4 className="text-sm font-bold text-slate-900">
-                    Step 1: Persistent Setup — Tally Stock Master Excel (<code className="font-mono">Master.xlsx + 1aster.xlsx</code>) &amp; <code className="font-mono">DayBook.xml</code>
+                    Step 1: Setup — Tally Stock Master (<code className="font-mono">.xlsx</code>) &amp; Voucher Export (<code className="font-mono">.xml</code>)
                   </h4>
                   <p className="text-xs text-slate-600 mt-0.5">
-                    Select ALL files together (<code className="bg-slate-100 px-1 rounded">Master.xlsx</code> + <code className="bg-slate-100 px-1 rounded">1aster.xlsx</code> + <code className="bg-slate-100 px-1 rounded">DayBook.xml</code>) or upload Excel in 1A and <code className="bg-slate-100 px-1 rounded">DayBook.xml</code> / <code className="bg-slate-100 px-1 rounded">Purchase_*.xml</code> in 1B to lock Stock Items, Party names, GST ledgers, Units, and Multi-Currency (<code className="bg-slate-100 px-1 rounded">USD $ @ ?</code>).
+                    Select your Tally Stock Master Excel (<code className="bg-slate-100 px-1 rounded">.xlsx</code>) and Ledger/Voucher XML exports (<code className="bg-slate-100 px-1 rounded">.xml</code>) together (or upload separately in 1A and 1B) to sync Stock Items, Party names, GST ledgers, Units, and Multi-Currency rates.
                   </p>
                 </div>
                 <div className="flex flex-wrap items-center gap-2">
@@ -4542,11 +4542,11 @@ export function UtilitiesPanel({
                     <span className="text-[11px] font-mono text-slate-600">
                       {basicLedgerVerification.knownLedgerCount > 0
                         ? `Checked against ${basicLedgerVerification.knownLedgerCount} uploaded Tally ledger(s)`
-                        : "Tip: Upload DayBook.xml in Step 1 to auto-verify exact Tally ledger names"}
+                        : "Tip: Upload a Tally DayBook XML export in Step 1 to auto-verify exact ledger names"}
                     </span>
                   </div>
 
-                  {/* 1. Party Exact Ledger Check + 1-Click Suggestions from DayBook.xml */}
+                  {/* 1. Party Exact Ledger Check + Suggestions from Tally XML */}
                   <div className="rounded-lg border border-white/80 bg-white p-2.5 space-y-1.5">
                     <div className="flex flex-wrap items-center justify-between gap-2">
                       <span className="font-bold text-slate-800">
@@ -5079,7 +5079,7 @@ export function UtilitiesPanel({
                       className="rounded-xl bg-slate-900 hover:bg-slate-800 text-white p-4 text-left space-y-1 shadow-sm transition"
                     >
                       <div className="flex items-center justify-between font-bold text-sm">
-                        <span>{basicLedgerVerification.masterXmlRequired ? "3. Combined XML (Master + Voucher)" : "3. Combined XML (All-in-One)"}</span>
+                        <span>{basicLedgerVerification.masterXmlRequired ? "3. Combined XML (Master + Voucher)" : "3. Combined XML (Full Bundle)"}</span>
                         <Download className="h-5 w-5" />
                       </div>
                       <div className="text-[11px] text-slate-300">

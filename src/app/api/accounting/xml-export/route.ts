@@ -35,11 +35,15 @@ export async function GET(request: Request) {
   if (!tenantId) return NextResponse.json({ error: "tenantId required" }, { status: 400 });
   const access = await ensureTenantAccess(tenantId, user.id, user.email);
   if (!access) return NextResponse.json({ error: "Forbidden" }, { status: 403 });
+  if (access.permissions.entityId && entityId && entityId !== "ALL" && access.permissions.entityId !== entityId) {
+    return NextResponse.json({ error: "RBAC: user restricted to another branch" }, { status: 403 });
+  }
+  const scopedEntityId = access.permissions.entityId || (entityId && entityId !== "ALL" ? entityId : null);
 
   await ensureErpSchemaReady();
 
   const conditions = [eq(vouchers.tenant_id, tenantId)];
-  if (entityId && entityId !== "ALL") conditions.push(eq(vouchers.entity_id, entityId));
+  if (scopedEntityId) conditions.push(eq(vouchers.entity_id, scopedEntityId));
   if (voucherType && voucherType !== "ALL") conditions.push(eq(vouchers.voucher_type, voucherType));
   if (from && /^\d{4}-\d{2}-\d{2}$/.test(from)) conditions.push(gte(vouchers.posting_date, from));
   if (to && /^\d{4}-\d{2}-\d{2}$/.test(to)) conditions.push(lte(vouchers.posting_date, to));
@@ -64,8 +68,8 @@ export async function GET(request: Request) {
             .select()
             .from(godowns)
             .where(
-              entityId && entityId !== "ALL"
-                ? and(eq(godowns.tenant_id, tenantId), eq(godowns.entity_id, entityId))
+              scopedEntityId
+                ? and(eq(godowns.tenant_id, tenantId), eq(godowns.entity_id, scopedEntityId))
                 : eq(godowns.tenant_id, tenantId)
             )
         : Promise.resolve([]),
@@ -73,24 +77,24 @@ export async function GET(request: Request) {
         .select()
         .from(chartOfAccounts)
         .where(
-          entityId && entityId !== "ALL"
-            ? and(eq(chartOfAccounts.tenant_id, tenantId), eq(chartOfAccounts.entity_id, entityId))
+          scopedEntityId
+            ? and(eq(chartOfAccounts.tenant_id, tenantId), eq(chartOfAccounts.entity_id, scopedEntityId))
             : eq(chartOfAccounts.tenant_id, tenantId)
         ),
       db
         .select()
         .from(partyProfiles)
         .where(
-          entityId && entityId !== "ALL"
-            ? and(eq(partyProfiles.tenant_id, tenantId), eq(partyProfiles.entity_id, entityId))
+          scopedEntityId
+            ? and(eq(partyProfiles.tenant_id, tenantId), eq(partyProfiles.entity_id, scopedEntityId))
             : eq(partyProfiles.tenant_id, tenantId)
         ),
       db
         .select()
         .from(inventoryItems)
         .where(
-          entityId && entityId !== "ALL"
-            ? and(eq(inventoryItems.tenant_id, tenantId), eq(inventoryItems.entity_id, entityId))
+          scopedEntityId
+            ? and(eq(inventoryItems.tenant_id, tenantId), eq(inventoryItems.entity_id, scopedEntityId))
             : eq(inventoryItems.tenant_id, tenantId)
         ),
     ]);

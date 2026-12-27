@@ -751,9 +751,9 @@ export async function POST(request: Request) {
     case "einvoice_generate": {
       const taxableVal = Number(body.taxableAmount ?? body.taxableValue ?? 10000);
       const gstRate = Number(body.gstRate ?? 18);
-      const isInterState =
-        String(body.fromStateCode ?? effectiveGstin.slice(0, 2)) !==
-        String(body.toStateCode ?? String(body.toGstin ?? effectiveGstin).slice(0, 2));
+      const fromStateStcd = String(body.fromStateCode ?? (effectiveGstin.slice(0, 2) || "07")).padStart(2, "0").slice(0, 2);
+      const toStateStcd = String(body.toStateCode ?? (String(body.toGstin ?? effectiveGstin).slice(0, 2) || "07")).padStart(2, "0").slice(0, 2);
+      const isInterState = fromStateStcd !== toStateStcd;
       const gstAmt = Number(((taxableVal * gstRate) / 100).toFixed(2));
       const cgstAmt = isInterState ? 0 : Number((gstAmt / 2).toFixed(2));
       const sgstAmt = isInterState ? 0 : Number((gstAmt / 2).toFixed(2));
@@ -779,16 +779,16 @@ export async function POST(request: Request) {
           Addr1: String(body.fromAddr1 ?? savedEntityAddress ?? "Main Street"),
           Loc: String(body.fromPlace ?? "Delhi"),
           Pin: Number(eInvFromPin),
-          Stcd: String(body.fromStateCode ?? effectiveGstin.slice(0, 2) ?? "07"),
+          Stcd: fromStateStcd,
         },
         BuyerDtls: {
           Gstin: String(body.toGstin ?? effectiveGstin),
           LglNm: String(body.toTrdName ?? "Buyer Business"),
-          Pos: String(body.toStateCode ?? String(body.toGstin ?? effectiveGstin).slice(0, 2) ?? "07"),
+          Pos: toStateStcd,
           Addr1: String(body.toAddr1 ?? "Buyer Address"),
           Loc: String(body.toPlace ?? "Delhi"),
           Pin: Number(normalizePincode(body.toPincode as string | number | undefined) || 110001),
-          Stcd: String(body.toStateCode ?? String(body.toGstin ?? effectiveGstin).slice(0, 2) ?? "07"),
+          Stcd: toStateStcd,
         },
         ItemList: Array.isArray(body.itemList) && body.itemList.length > 0
           ? body.itemList
@@ -866,7 +866,7 @@ export async function POST(request: Request) {
           {
             task: "GENERATION_QUEUE",
             rule: "Rule 138 CGST",
-            recommendation: "Use 1-Click EWB Generate on active Sales/Delivery Challans >= Rs 50,000.",
+            recommendation: "Generate E-Way Bills directly on active Sales/Delivery Challans >= Rs 50,000.",
           },
           {
             task: "VALIDITY_EXTENSION",

@@ -373,6 +373,7 @@ async function ensureInterCompanyCurrentLedgers(tenantId: string, childEntityId:
       .from(chartOfAccounts)
       .where(
         and(
+          eq(chartOfAccounts.tenant_id, tenantId),
           eq(chartOfAccounts.entity_id, ownerEntId),
           or(
             eq(chartOfAccounts.name, `Inter-Co Current A/c - ${counterpartyName}`),
@@ -439,7 +440,7 @@ export async function POST(request: Request) {
           await tx
             .update(entities)
             .set({ entity_role: "PARENT_HOLDING" })
-            .where(eq(entities.id, p.id));
+            .where(and(eq(entities.id, p.id), eq(entities.tenant_id, d.tenantId)));
         }
       }
       return row;
@@ -502,6 +503,18 @@ export async function POST(request: Request) {
       .limit(1);
 
     if (existingMember) {
+      if (existingMember.user_id && existingMember.user_id === access.tenant.owner_user_id) {
+        return NextResponse.json(
+          { error: "Primary workspace owner permissions cannot be modified." },
+          { status: 400 }
+        );
+      }
+      if (existingMember.role === "MASTER_ADMIN" && access.tenant.owner_user_id !== user.id) {
+        return NextResponse.json(
+          { error: "Only the primary workspace owner can modify another Master Admin." },
+          { status: 403 }
+        );
+      }
       const [updatedMember] = await db
         .update(tenantMembers)
         .set({
@@ -512,7 +525,7 @@ export async function POST(request: Request) {
           can_delete_voucher: parsed.data.canDeleteVoucher,
           can_view_consolidated: parsed.data.canViewConsolidated,
         })
-        .where(eq(tenantMembers.id, existingMember.id))
+        .where(and(eq(tenantMembers.id, existingMember.id), eq(tenantMembers.tenant_id, parsed.data.tenantId)))
         .returning();
       return NextResponse.json({ member: updatedMember }, { status: 200 });
     }

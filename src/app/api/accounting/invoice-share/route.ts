@@ -28,12 +28,15 @@ export async function POST(request: Request) {
   await ensureErpSchemaReady();
 
   const [v] = await db
-    .select({ id: vouchers.id, status: vouchers.status, public_share_id: vouchers.public_share_id })
+    .select({ id: vouchers.id, entity_id: vouchers.entity_id, status: vouchers.status, public_share_id: vouchers.public_share_id })
     .from(vouchers)
     .where(and(eq(vouchers.id, parsed.data.voucherId), eq(vouchers.tenant_id, parsed.data.tenantId)))
     .limit(1);
 
   if (!v) return NextResponse.json({ error: "Voucher not found" }, { status: 404 });
+  if (access.permissions.entityId && access.permissions.entityId !== v.entity_id) {
+    return NextResponse.json({ error: "RBAC: user restricted to another branch" }, { status: 403 });
+  }
   if (v.status !== "POSTED") {
     return NextResponse.json(
       { error: "Only POSTED vouchers can generate public share links." },

@@ -76,10 +76,13 @@ export async function GET(request: Request) {
 
   const access = await ensureTenantAccess(tenantId, user.id, user.email);
   if (!access) return NextResponse.json({ error: "Forbidden" }, { status: 403 });
+  if (access.permissions.entityId && entityId && entityId !== "ALL" && access.permissions.entityId !== entityId) {
+    return NextResponse.json({ error: "RBAC: user restricted to another branch" }, { status: 403 });
+  }
 
   await ensureErpSchemaReady();
 
-  const scopeEntityId = entityId && entityId !== "ALL" ? entityId : null;
+  const scopeEntityId = access.permissions.entityId || (entityId && entityId !== "ALL" ? entityId : null);
   const [budgetRows, catRows, classRows, ccRows, accRows] = await Promise.all([
     db.select().from(companyBudgets).where(eq(companyBudgets.tenant_id, tenantId)).orderBy(asc(companyBudgets.name)),
     db.select().from(costCategories).where(eq(costCategories.tenant_id, tenantId)).orderBy(asc(costCategories.name)),
@@ -207,6 +210,9 @@ export async function POST(request: Request) {
   const access = await ensureTenantAccess(d.tenantId, user.id, user.email);
   if (!access || (!access.permissions.canPost && access.role !== "MASTER_ADMIN")) {
     return NextResponse.json({ error: "RBAC: permission denied" }, { status: 403 });
+  }
+  if (access.permissions.entityId && (!d.entityId || access.permissions.entityId !== d.entityId)) {
+    return NextResponse.json({ error: "RBAC: user restricted to their assigned branch" }, { status: 403 });
   }
 
   await ensureErpSchemaReady();

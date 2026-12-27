@@ -50,7 +50,11 @@ export async function GET(request: Request) {
   const pan = url.searchParams.get("pan") || "";
   const groupKey = url.searchParams.get("groupKey") || "";
   const partyName = url.searchParams.get("partyName") || "";
-  const entityId = url.searchParams.get("entityId");
+  const reqEntityId = url.searchParams.get("entityId");
+  if (access.permissions.entityId && reqEntityId && reqEntityId !== "ALL" && access.permissions.entityId !== reqEntityId) {
+    return NextResponse.json({ error: "RBAC: user restricted to another branch" }, { status: 403 });
+  }
+  const entityId = access.permissions.entityId || reqEntityId;
   const mode = url.searchParams.get("mode") || "summary";
 
   if (mode === "gstin_match_preview") {
@@ -100,6 +104,12 @@ export async function POST(request: Request) {
   const access = await ensureTenantAccess(d.tenantId, user.id, user.email);
   if (!access || (!access.permissions.canPost && access.role !== "MASTER_ADMIN")) {
     return NextResponse.json({ error: "RBAC: permission denied to standardize names" }, { status: 403 });
+  }
+  if (access.permissions.entityId) {
+    return NextResponse.json(
+      { error: "RBAC: cross-subsidiary party name standardization requires workspace-wide access." },
+      { status: 403 }
+    );
   }
 
   if (d.action === "match_same_gstin_names") {

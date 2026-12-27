@@ -83,7 +83,7 @@ export const A2Z_REPORTS_CATALOG: A2ZReportEntry[] = [
 ];
 
 export const FORM_3CD_CLAUSES_SUMMARY = [
-  { clause: "Cl. 18", title: "Particulars of Depreciation (IT Act Block WDV & 180d Rule)", mappedTo: "Depreciation Schedule (`asset-loan-schedules.ts`)" },
+  { clause: "Cl. 18", title: "Particulars of Depreciation (IT Act Block WDV & 180d Rule)", mappedTo: "Depreciation Schedule (Fixed Assets)" },
   { clause: "Cl. 21(b)", title: "Amounts inadmissible u/s 40(a)(ia) (TDS default — 30% disallowance)", mappedTo: "TDS Predictor + Exceptions Report" },
   { clause: "Cl. 21(d)", title: "Cash Payments > ₹10,000 u/s 40A(3)", mappedTo: "Tax Audit Red-Flag Scanner" },
   { clause: "Cl. 22", title: "Interest inadmissible u/s 23 of MSMED Act / 43B(h) > 45d", mappedTo: "MSME Form 1 + 43B(h) Scanner" },

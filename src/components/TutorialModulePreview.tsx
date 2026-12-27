@@ -134,7 +134,7 @@ export function TutorialModulePreview({
           {frameHeader("/?tab=sales_invoice", "STUDIO UI")}
           <div className="p-2.5 space-y-2 text-[9.5px]">
             <div className={`flex flex-wrap items-center justify-between gap-1 rounded-lg border bg-slate-900 px-2.5 py-1.5 transition ${pulse(0)}`}>
-              <span className="font-bold text-white">F8 Sales • <span className="font-mono text-emerald-300">TC/080/26-27</span></span>
+              <span className="font-bold text-white">F8 Sales • <span className="font-mono text-emerald-300">INV/042/26-27</span></span>
               <div className="flex gap-1 text-[8.5px] font-bold">
                 <span className="rounded bg-[#4c3cce] px-1.5 py-0.5 text-white">Visual Preview</span>
                 <span className="rounded bg-amber-400/20 border border-amber-400/50 px-1.5 py-0.5 text-amber-200 inline-flex items-center gap-0.5">
@@ -181,7 +181,7 @@ export function TutorialModulePreview({
           {frameHeader("/?tab=financials", "4-LEVEL DRILL")}
           <div className="p-3 space-y-2 text-[10px]">
             <div className={`flex flex-wrap items-center gap-1 rounded-lg border bg-slate-900 px-2.5 py-1.5 font-mono text-[9px] text-indigo-200 transition ${pulse(0)}`}>
-              <span className="text-white font-bold">Balance Sheet</span> → <span>Sundry Debtors</span> → <span>Demo Mart</span> → <span className="text-emerald-300 font-bold">INV #TC/080</span>
+              <span className="text-white font-bold">Balance Sheet</span> → <span>Sundry Debtors</span> → <span>Demo Mart</span> → <span className="text-emerald-300 font-bold">INV #INV/042</span>
             </div>
             <div className={`grid grid-cols-2 gap-2 rounded-lg border bg-slate-900 p-2.5 font-mono text-[9.5px] transition ${pulse(1)}`}>
               <div>
@@ -224,9 +224,9 @@ export function TutorialModulePreview({
                 <div className="text-indigo-300">103.33 CTN</div>
               </div>
               <div className="rounded-lg border bg-slate-900 p-2">
-                <div className="font-sans text-slate-400 text-[8.5px]">Nested Packing n×n×n</div>
-                <div className="text-emerald-300 font-bold">500×46×400</div>
-                <div className="text-slate-300">= 92,00,000 Pcs</div>
+                <div className="font-sans text-slate-400 text-[8.5px]">Multi-Level Packing</div>
+                <div className="text-emerald-300 font-bold">10×12×24</div>
+                <div className="text-slate-300">= 2,880 Pcs</div>
               </div>
             </div>
           </div>

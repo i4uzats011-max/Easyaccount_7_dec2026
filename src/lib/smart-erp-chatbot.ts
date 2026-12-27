@@ -428,27 +428,27 @@ export async function getChatbotBootstrapMetadata(tenantId: string, entityId?: s
     starterPrompts: [
       {
         label: "Dr = Cr Check",
-        prompt: "क्या सभी कंपनियों और वाउचर्स में Debit और Credit बैलेंस 100% बराबर है? Opening Difference बताओ।",
+        prompt: "Are Debit and Credit balanced across all companies and vouchers? Show any Opening Difference.",
       },
       {
-        label: "Group Lena/Dena",
-        prompt: "सभी Group of Company के तहत कंपनियों के अनुसार कितना लेना (Dr) और कितना देना (Cr) है?",
+        label: "Group Balances",
+        prompt: "Show company-wise receivables (Dr) and payables (Cr) grouped by Group of Company.",
       },
       {
         label: "PDF Anomaly Queue",
-        prompt: "PDF vs Entry में कितनी unverified anomalies हैं और Dual Verification स्थिति क्या है?",
+        prompt: "How many unverified document-vs-entry anomalies exist and what is the dual verification status?",
       },
       {
-        label: "12 सब्सिडरी सारांश",
-        prompt: "ABC ग्रुप की सभी 12 सब्सिडरी कंपनियों, कुल वाउचर्स और टर्नओवर का सारांश दिखाओ।",
+        label: "Companies Summary",
+        prompt: "Summarize all linked companies, total vouchers, and turnover.",
       },
       {
         label: "180-Day ITC & Tax Audit",
-        prompt: "180 दिन से पुराने बकाया बिल्स (Sec 16(2) Rule 37 ITC Risk) और TDS/Income Tax अलर्ट बताओ।",
+        prompt: "Show unpaid vendor bills over 180 days (Sec 16(2) Rule 37 ITC risk) and TDS/Income Tax alerts.",
       },
       {
         label: "HSN & Tax Predict",
-        prompt: "Stainless steel kitchenware ₹1,50,000 purchase पर HSN कोड, GST रेट और TDS/TCS प्रेडिक्शन बताओ।",
+        prompt: "Predict HSN code, GST rate, and TDS/TCS applicability for ₹1,50,000 stainless steel kitchenware purchase.",
       },
     ],
   };
@@ -613,8 +613,8 @@ export async function runSmartErpChatbotQuery(input: {
     if (keys.length === 0) {
       answerSections.push(
         isHindi
-          ? `**Group of Company Lena/Dena:** अभी कोई लेज़र किसी \`Group of Company\` से टैग नहीं किया गया है। **Accounting → Chart of Accounts** या **Executive Analytics → Group Lena/Dena & Settle** में जाकर किसी भी पार्टी लेज़र को (अलग-अलग PAN होने पर भी) ग्रुप नाम (जैसे \`Mohan Group\`) दें।`
-          : `**Group of Company Lena/Dena:** No ledgers are tagged with a Group of Company name yet. Tag party ledgers under **Accounting → Chart of Accounts** or **Executive Analytics → Group Lena/Dena & Settle** to consolidate balances across subsidiaries regardless of PAN.`
+          ? `**Group of Company Balances:** अभी कोई लेज़र किसी Group of Company से टैग नहीं किया गया है। **Accounting → Chart of Accounts** या **Executive Analytics → Group Balances & Settle** में जाकर किसी भी पार्टी लेज़र को (अलग-अलग PAN होने पर भी) ग्रुप नाम (जैसे Alpha Group) दें।`
+          : `**Group of Company Balances:** No ledgers are tagged with a Group of Company name yet. Tag party ledgers under **Accounting → Chart of Accounts** or **Executive Analytics → Group Balances & Settle** to consolidate balances across subsidiaries regardless of PAN.`
       );
     } else {
       const grpRes = await db.execute(sql`

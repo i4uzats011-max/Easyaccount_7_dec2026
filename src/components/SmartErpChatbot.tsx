@@ -167,8 +167,8 @@ export function SmartErpChatbot({
       id: "welcome-1",
       role: "assistant",
       content:
-        `नमस्ते! मैं **${tenantName} ERP Smart RAG Chatbot** हूँ — लाइव PostgreSQL, **Group of Company Lena/Dena Matrix**, **Continuous Dr/Cr ML Guard**, **PDF ↔ Entry Anomaly Queue**, और **Pre-Trained ML Models** से सीधा जुड़ा हूँ।\n` +
-        `आप हिंदी, Hinglish, English या किसी भी क्षेत्रीय भाषा में प्रश्न पूछें — हर संख्या सीधे लाइव PostgreSQL से सत्यापित (grounded) दी जाएगी, कोई अनुमान नहीं।`,
+        `Welcome to **${tenantName} ERP Assistant** — connected live to PostgreSQL for **Group Balances**, **Double-Entry Integrity**, **Document Anomaly Queue**, and **GST / TDS / Income Tax Compliance**.\n` +
+        `Ask in English, Hindi, or Hinglish. All figures are grounded directly in live database records.`,
       timestamp: new Date().toISOString(),
     },
   ]);
@@ -297,16 +297,16 @@ export function SmartErpChatbot({
       prompt: "क्या सभी कंपनियों और वाउचर्स में Debit और Credit बैलेंस 100% बराबर है? Opening Difference बताओ।",
     },
     {
-      label: "Group Lena/Dena",
-      prompt: "सभी Group of Company के तहत कंपनियों के अनुसार कितना लेना (Dr) और कितना देना (Cr) है?",
+      label: "Group Balances",
+      prompt: "Show company-wise receivables (Dr) and payables (Cr) grouped by Group of Company.",
     },
     {
       label: "PDF Anomaly Check",
-      prompt: "PDF vs Entry में कितनी unverified anomalies हैं और Dual Verification स्थिति क्या है?",
+      prompt: "How many unverified document-vs-entry anomalies exist and what is the dual verification status?",
     },
     {
-      label: "12 सब्सिडरी सारांश",
-      prompt: "ABC ग्रुप की सभी 12 सब्सिडरी कंपनियों, कुल वाउचर्स और टर्नओवर का सारांश दिखाओ।",
+      label: "Companies Summary",
+      prompt: "Summarize all linked companies, total vouchers, and turnover.",
     },
     {
       label: "180-Day ITC Risk",
@@ -617,7 +617,7 @@ export function SmartErpChatbot({
               void sendPrompt(input);
             }
           }}
-          placeholder="हिंदी / Hinglish / English / किसी भी भाषा में पूछें — e.g. 'Alpha Group का लेना देना बताओ' या 'Is Debit = Credit balanced?'..."
+          placeholder="Ask in English, Hindi, or Hinglish — e.g. 'Is Debit = Credit balanced?' or 'Show Group balances'..."
           className="flex-1 resize-none rounded-xl border border-slate-300 px-3 py-2 text-xs text-slate-900 focus:outline-none focus:border-[#4c3cce]"
         />
         <button

@@ -206,7 +206,7 @@ export function PackingListModal({
                 Optional Nested Packing List ({isDispatch ? "Dispatch / Sales" : "Receive / Purchase"})
               </h2>
               <p className="text-[10.5px] text-slate-300">
-                Track n × n × n hierarchy — e.g. 500 Carton × 46 Packet × 400 Pcs, or 400 Pouch × 25 Pcs, with rack/location &amp; weight.
+                Track multi-level packing hierarchy (e.g. Carton × Box × Pcs) with rack/location &amp; weight.
               </p>
             </div>
           </div>
@@ -322,7 +322,7 @@ export function PackingListModal({
                 Packing List is Optional — Add a Nested Packing Group Only When Needed
               </div>
               <p className="text-xs text-slate-500 max-w-lg mx-auto">
-                Click any quick preset below to build <strong>n × n × n</strong> hierarchies (e.g. 500 Carton × 46 Packet × 400 Pcs = 92,00,000 Pcs) and push the exact quantity straight into the invoice row.
+                Select a preset below to build multi-level packing hierarchies (e.g. 10 Carton × 12 Box × 24 Pcs = 2,880 Pcs) and apply the exact quantity straight into the invoice row.
               </p>
               <div className="flex flex-wrap justify-center gap-2">
                 {PACKING_PRESETS.map((p) => (

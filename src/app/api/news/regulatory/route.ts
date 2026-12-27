@@ -41,8 +41,14 @@ function decodeXml(s: string): string {
     .replace(/&#39;|&apos;/g, "'")
     .replace(/&#8217;|&#8216;/g, "'")
     .replace(/&#8211;|&#8212;/g, "-")
-    .replace(/&#(\d+);/g, (_, d) => String.fromCharCode(Number(d)))
-    .replace(/&#x([0-9a-f]+);/gi, (_, h) => String.fromCharCode(parseInt(h, 16)))
+    .replace(/&#(\d+);/g, (_, d) => {
+      const cp = Number(d);
+      return cp >= 32 && cp <= 0x10ffff ? String.fromCodePoint(cp) : "";
+    })
+    .replace(/&#x([0-9a-f]+);/gi, (_, h) => {
+      const cp = parseInt(h, 16);
+      return cp >= 32 && cp <= 0x10ffff ? String.fromCodePoint(cp) : "";
+    })
     .replace(/\s+/g, " ")
     .trim();
 }

@@ -96,7 +96,7 @@ function rebuildWithIncrement(tpl: ParsedTokenTemplate, slotIdx: number, nextVal
 /**
  * Intelligent Invoice Series Maintenance Agent.
  * Inspects historical voucher numbers and automatically detects the active format
- * (e.g. `TC/78` -> `TC/79`, `ABC/26-27/0042` -> `ABC/26-27/0043`, `TC/078/26-27` -> `TC/079/26-27`),
+ * (e.g. `INV/78` -> `INV/79`, `ABC/26-27/0042` -> `ABC/26-27/0043`, `SI/078/26-27` -> `SI/079/26-27`),
  * identifies WHICH numeric slot is the running sequence (never bumping FY `26-27` or year `2026`),
  * preserves exact separators & zero-padding, and guarantees no collision with existing vouchers.
  */

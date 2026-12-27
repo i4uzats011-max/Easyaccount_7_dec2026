@@ -1314,7 +1314,7 @@ export function SalesInvoiceStudio({
       setEnableImportExport(true);
       setSupplyMode("INTER");
       setGstTaxLedgerId("");
-      // Always keep INR by default per user instruction unless user manually chooses Foreign Currency / Double Currency
+      // Keep INR as the default currency unless multi-currency is explicitly selected
     } else if (!alteringVoucher) {
       // Switching to domestic Indian Purchase / Sales series resets any prior import/BOE state cleanly
       setEnableImportExport(false);
@@ -5951,7 +5951,7 @@ export function SalesInvoiceStudio({
 
   function applyParsedInvoiceToStudio(inv: ParsedBatchInvoice, sourceFile?: File | null) {
     if (inv.archiveId) setImportArchiveId(inv.archiveId);
-    // Always open uploaded bill cleanly as an editable visual invoice (myBillBook mode)
+    // Open uploaded bill directly as an editable visual invoice
     setSavedInvoice(null);
     setInvoiceUiMode("VISUAL");
     if (inv.voucherType === "SALES" || inv.voucherType === "CREDIT_NOTE") {
@@ -7497,7 +7497,7 @@ export function SalesInvoiceStudio({
 
   return (
     <div className="space-y-4 text-slate-800">
-      {/* Top Action Header Bar (myBillBook Clean Header) */}
+      {/* Top Action Header Bar */}
       <div className="bg-white border border-slate-200 rounded-xl px-4 py-3 shadow-sm flex flex-wrap items-center justify-between gap-3">
         <div className="flex flex-wrap items-center gap-3">
           {(onStepBack || onCancelAlter) && (
@@ -7751,7 +7751,7 @@ export function SalesInvoiceStudio({
                     ? "border-[#4c3cce] bg-[#4c3cce] text-white shadow-sm"
                     : "border-slate-300 bg-white text-slate-700 hover:bg-slate-50"
                 }`}
-                title="Toggle between Detailed Tally Entry (Default) and Visual Invoice Preview (myBillBook)"
+                title="Toggle between Detailed Voucher Entry (Default) and Visual Invoice Preview"
               >
                 <Sparkles className="h-3.5 w-3.5" />
                 {invoiceUiMode === "VISUAL" ? "← Switch to Detailed Entry" : "Visual Invoice Preview"}
@@ -8926,7 +8926,7 @@ export function SalesInvoiceStudio({
           </div>
         </div>
       ) : invoiceUiMode === "VISUAL" ? (
-        /* ===================== MYBILLBOOK-INSPIRED WYSIWYG VISUAL INVOICE STUDIO ===================== */
+        /* ===================== WYSIWYG VISUAL INVOICE STUDIO ===================== */
         savedInvoice ? (
           <div className="space-y-3">
             <div className="rounded-xl border border-emerald-300 bg-emerald-50 px-4 py-3 flex flex-wrap items-center justify-between gap-2 shadow-sm">
@@ -9486,7 +9486,7 @@ export function SalesInvoiceStudio({
                         if (meta?.pan) setPartyPan(meta.pan);
                         if (meta?.stateName) setBuyerState(meta.stateName);
                       }}
-                      placeholder="15-digit GSTIN (e.g. 24AABCC9418Q1Z8)"
+                      placeholder="15-digit GSTIN (e.g. 27AAACA0000A1Z5)"
                       className="w-full bg-transparent font-mono font-semibold text-slate-800 uppercase focus:outline-none text-xs"
                     />
                   </div>
@@ -9663,8 +9663,8 @@ export function SalesInvoiceStudio({
                           commitSmartDate();
                         }
                       }}
-                      placeholder="9jul26, 12"
-                      title="Smart Date: type 9jul26, 12, 12 OCT 26 — or click tiny calendar icon"
+                      placeholder="DD Mon YY"
+                      title="Enter a date (e.g. 09 Jul 26 or 2026-07-09) or use the calendar picker"
                       className="w-full bg-transparent px-2.5 py-1.5 font-mono text-xs text-slate-900 focus:outline-none"
                     />
                     <span className="relative w-6 h-6 shrink-0 flex items-center justify-center rounded hover:bg-slate-100 text-slate-500 cursor-pointer">
@@ -9973,7 +9973,7 @@ export function SalesInvoiceStudio({
                     value={effectiveDateText}
                     onChange={(e) => handleEffectiveDateChange(e.target.value)}
                     onBlur={commitEffectiveSmartDate}
-                    placeholder="9jul26"
+                    placeholder="DD Mon YY"
                     className="w-full bg-transparent px-2 py-1.5 font-mono text-xs text-slate-900 focus:outline-none"
                   />
                   <span className="relative w-6 h-6 shrink-0 flex items-center justify-center rounded hover:bg-slate-100 text-slate-500 cursor-pointer">
@@ -10071,7 +10071,7 @@ export function SalesInvoiceStudio({
                             commitSupplierSmartDate();
                           }
                         }}
-                        placeholder="9jul26, 12"
+                        placeholder="DD Mon YY"
                         className="w-full bg-transparent px-2 py-1.5 font-mono text-xs font-semibold text-slate-900 focus:outline-none"
                       />
                       <span className="relative w-6 h-6 shrink-0 flex items-center justify-center rounded hover:bg-indigo-100 text-[#4c3cce] cursor-pointer">
@@ -10147,7 +10147,7 @@ export function SalesInvoiceStudio({
 
               <div>
                 <label className="block text-[10.5px] font-medium text-slate-500 mb-1 flex items-center gap-1">
-                  <Truck className="h-3 w-3 text-[#4c3cce]" /> Vehicle No. (गाड़ी नं.)
+                  <Truck className="h-3 w-3 text-[#4c3cce]" /> Vehicle No.
                 </label>
                 <input
                   value={ewbVehicleNo}
@@ -10430,7 +10430,7 @@ export function SalesInvoiceStudio({
                   <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
                     <div>
                       <label className="block text-[10px] text-slate-600 font-semibold">Bill of Entry (BOE) No.</label>
-                      <input value={boeNumber} onChange={(e) => setBoeNumber(e.target.value)} placeholder="e.g. 5481375" className="w-full rounded border border-slate-300 bg-white px-2 py-1 font-mono" />
+                      <input value={boeNumber} onChange={(e) => setBoeNumber(e.target.value)} placeholder="e.g. 1234567" className="w-full rounded border border-slate-300 bg-white px-2 py-1 font-mono" />
                     </div>
                     <div>
                       <label className="block text-[10px] text-slate-600 font-semibold">Port Code</label>
@@ -13878,7 +13878,7 @@ export function SalesInvoiceStudio({
               </button>
             </div>
             <div className="p-4 space-y-3">
-              {/* Quick list of existing series for 1-click edit or set default */}
+              {/* Existing voucher series list */}
               <div className="rounded-lg border border-slate-200 bg-slate-50 p-2.5 space-y-1.5">
                 <div className="flex items-center justify-between text-[10px] font-bold uppercase text-slate-500">
                   <span>Existing {isSales ? "Sales" : "Purchase"} Prefixes (Click Edit or Set Default)</span>
@@ -13887,7 +13887,7 @@ export function SalesInvoiceStudio({
                     onClick={() => {
                       setEditingSeriesId(null);
                       setNewSeriesName("");
-                      setNewSeriesPrefix(isSales ? "INV" : "RO/26-27");
+                      setNewSeriesPrefix(isSales ? "INV" : "PUR");
                       setNewSeriesSeparator("/");
                       setNewSeriesStartNo("1");
                       setNewSeriesIsDefault(false);
@@ -13946,7 +13946,7 @@ export function SalesInvoiceStudio({
                     required
                     value={newSeriesPrefix}
                     onChange={(e) => setNewSeriesPrefix(e.target.value.toUpperCase())}
-                    placeholder="e.g. PUR, IMP, RO/26-27"
+                    placeholder="e.g. PUR, IMP, PO/26-27"
                     className="w-full rounded-lg border border-slate-300 px-3 py-1.5 font-mono uppercase font-bold"
                   />
                 </div>
@@ -14546,7 +14546,7 @@ export function SalesInvoiceStudio({
                     onBlur={() => {
                       if (newItemName.trim().length >= 3) void suggestHsnForNewStockItem();
                     }}
-                    placeholder="e.g. Car Decoration Light"
+                    placeholder="e.g. Industrial Valve 2-Inch"
                     className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm font-bold text-slate-900"
                   />
                 </div>
@@ -15490,7 +15490,7 @@ export function SalesInvoiceStudio({
                         className="w-full rounded border border-slate-300 bg-white px-2.5 py-1.5"
                       >
                         <option value="banner">Modern Top Banner</option>
-                        <option value="mybillbook_ornate">Ornate Corner-Frame (MyBillBook Style)</option>
+                        <option value="mybillbook_ornate">Ornate Corner-Frame (Classic Executive)</option>
                         <option value="tally_boxed">Tally Classic Boxed A4</option>
                         <option value="billbook_grid">Traditional GST Bill Book Grid</option>
                         <option value="sidebar_accent">Sidebar Color Bar</option>
@@ -17090,7 +17090,7 @@ export function SalesInvoiceStudio({
             <div className="p-5 space-y-4 text-xs">
               <div className="rounded-xl border border-indigo-200 bg-indigo-50/70 p-3.5 space-y-2">
                 <div className="font-bold text-indigo-950">
-                  1-Click Container Bundle Parser + Semantic Item Mapper (Matches Tally XML `Transactions.xml` Structure):
+                  Container Bundle Parser &amp; Semantic Item Mapper (Tally XML Compatible):
                 </div>
                 <ul className="list-disc pl-5 space-y-1 text-slate-700">
                   <li>
@@ -17100,7 +17100,7 @@ export function SalesInvoiceStudio({
                     <strong>Semantic Master Item Mapping (Zero-Mistake Guarantee):</strong> Strips codes/suffixes (<code>AUTO PARTS-1234</code> → <code>AUTO PARTS</code>), normalizes spelling/trade synonyms + HSN match + local Ollama AI disambiguation, with human verification &amp; <em>Remember Alias</em>!
                   </li>
                   <li>
-                    <strong>Excel / E-Way JSON / CSV Support:</strong> Works seamlessly with <code>Book1.xlsx</code>, <code>v2.xlsm</code>, <code>EWAY_BILL.json</code> &amp; Export 6A CSVs, and auto-attaches all source PDFs to the voucher!
+                    <strong>Excel / E-Way JSON / CSV Support:</strong> Works seamlessly with <code>.xlsx</code>, <code>.xlsm</code>, <code>EWAY_BILL.json</code> &amp; Export CSV registers, and auto-attaches all source PDFs to the voucher.
                   </li>
                 </ul>
                 <div className="flex flex-wrap gap-2 pt-1">
@@ -17191,7 +17191,7 @@ export function SalesInvoiceStudio({
                     {sheetBusy ? "Scanning Folder..." : "Upload Entire Container Folder / Single Sheet"}
                   </span>
                   <span className="text-[11px] text-slate-500 mt-0.5">
-                    Pick Book1.xlsx, v2.xlsm, EWAY_BILL.json or CSV
+                    Select .xlsx, .xlsm, EWAY_BILL.json, or CSV
                   </span>
                   <input
                     type="file"
@@ -17281,7 +17281,7 @@ export function SalesInvoiceStudio({
               {containerTallyBlueprint && (
                 <div className="rounded-xl border border-emerald-200 bg-emerald-50/70 p-3 space-y-1">
                   <div className="font-bold text-emerald-950">
-                    Double-Entry Ledger Preview ({containerDutyMode === "TALLY_XML_SEPARATE" ? "Matches Transactions.xml BOE Format 100%" : "AS-2 Landed Cost"}):
+                    Double-Entry Ledger Preview ({containerDutyMode === "TALLY_XML_SEPARATE" ? "Separate Duty Ledgers (Tally XML Format)" : "AS-2 Landed Cost"}):
                   </div>
                   <div className="flex flex-wrap gap-3 font-mono text-[11px] text-emerald-900">
                     <span>IMPORT PURCHASE Dr: ₹{formatInr(containerTallyBlueprint.importPurchaseDebitInr)}</span>
@@ -17461,7 +17461,7 @@ export function SalesInvoiceStudio({
                     >
                       {sheetBusy
                         ? "Posting & Attaching..."
-                        : `1-Click Create Purchase Entry${containerAutoAttach && containerStagedFiles.length > 0 ? ` + Attach ${containerStagedFiles.length} Docs` : ""} ✓`}
+                        : `Create Purchase Entry${containerAutoAttach && containerStagedFiles.length > 0 ? ` + Attach ${containerStagedFiles.length} Docs` : ""}`}
                     </button>
                   </div>
                   <div className="space-y-2">
@@ -17587,7 +17587,7 @@ export function SalesInvoiceStudio({
         onSaveCredentials={handleSaveEwayCredentials}
       />
 
-      {/* myBillBook-Style Interactive Canvas Zone Popups */}
+      {/* Interactive Canvas Zone Popups */}
       {canvasModal !== "NONE" && (
         <div
           className={`fixed inset-0 z-50 flex items-center ${
@@ -17967,7 +17967,7 @@ export function SalesInvoiceStudio({
                       </select>
                     </div>
                     <div>
-                      <label className="block text-[10.5px] font-bold text-slate-600 mb-0.5">Vehicle No. (गाड़ी नं.)</label>
+                      <label className="block text-[10.5px] font-bold text-slate-600 mb-0.5">Vehicle No.</label>
                       <input
                         value={ewbVehicleNo}
                         onChange={(e) => setEwbVehicleNo(e.target.value.toUpperCase())}
@@ -18086,7 +18086,7 @@ export function SalesInvoiceStudio({
                           ["Customer PO Date", "e.g. 2026-12-20"],
                           ["Incoterms / Delivery Terms", "e.g. FOB / CIF / EXW / FOR"],
                           ["Plant / Profit / Cost Center", "e.g. Plant-01 / CC-Delhi"],
-                          ["Sales Rep / Account Owner", "e.g. Rajesh Sharma"],
+                          ["Sales Rep / Account Owner", "e.g. Account Manager"],
                           ["Payment Mode", "e.g. NEFT / UPI / 30 Days Credit"],
                           ["Jurisdiction / Court City", "e.g. Subject to Delhi Jurisdiction"],
                         ] as const

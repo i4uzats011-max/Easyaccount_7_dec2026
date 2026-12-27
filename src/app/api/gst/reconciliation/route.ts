@@ -139,20 +139,24 @@ export async function GET(request: Request) {
   if (!tenantId) return NextResponse.json({ error: "tenantId required" }, { status: 400 });
   const access = await ensureTenantAccess(tenantId, user.id, user.email);
   if (!access) return NextResponse.json({ error: "Forbidden" }, { status: 403 });
+  if (access.permissions.entityId && entityId && access.permissions.entityId !== entityId) {
+    return NextResponse.json({ error: "RBAC: user restricted to another branch" }, { status: 403 });
+  }
+  const scopedEntityId = access.permissions.entityId || entityId;
 
   await ensureErpSchemaReady();
 
   const vConds = [eq(vouchers.tenant_id, tenantId)];
-  if (entityId) vConds.push(eq(vouchers.entity_id, entityId));
+  if (scopedEntityId) vConds.push(eq(vouchers.entity_id, scopedEntityId));
   if (from && /^\d{4}-\d{2}-\d{2}$/.test(from)) vConds.push(gte(vouchers.posting_date, from));
   if (to && /^\d{4}-\d{2}-\d{2}$/.test(to)) vConds.push(lte(vouchers.posting_date, to));
 
   const pConds = [eq(gstPortalRecords.tenant_id, tenantId)];
-  if (entityId) pConds.push(eq(gstPortalRecords.entity_id, entityId));
+  if (scopedEntityId) pConds.push(eq(gstPortalRecords.entity_id, scopedEntityId));
   if (periodLabel && /^\d{6}$/.test(periodLabel)) pConds.push(eq(gstPortalRecords.ret_period, periodLabel));
 
   const eConds = [eq(entities.tenant_id, tenantId)];
-  if (entityId) eConds.push(eq(entities.id, entityId));
+  if (scopedEntityId) eConds.push(eq(entities.id, scopedEntityId));
 
   const [vRows, portalRows, parties, entityRows] = await Promise.all([
     db.select().from(vouchers).where(and(...vConds)).orderBy(desc(vouchers.posting_date)),
@@ -199,6 +203,9 @@ export async function POST(request: Request) {
   const access = await ensureTenantAccess(tenantId, user.id, user.email);
   if (!access || !access.permissions.canCreate) {
     return NextResponse.json({ error: "Forbidden" }, { status: 403 });
+  }
+  if (access.permissions.entityId && access.permissions.entityId !== entityId) {
+    return NextResponse.json({ error: "RBAC: user restricted to another branch" }, { status: 403 });
   }
 
   if (body?.action === "import_portal_json") {
@@ -401,8 +408,10 @@ export async function POST(request: Request) {
         );
       }
 
-      const txval = Number(rec.txval || 0);
-      const gstTotal = Number(rec.iamt || 0) + Number(rec.camt || 0) + Number(rec.samt || 0) + Number(rec.csamt || 0);
+      const txval = Number(Number(rec.txval || 0).toFixed(2));
+      const gstTotal = Number(
+        (Number(rec.iamt || 0) + Number(rec.camt || 0) + Number(rec.samt || 0) + Number(rec.csamt || 0)).toFixed(2)
+      );
       const grandTotal = Number((txval + gstTotal).toFixed(2));
 
       let alreadyBooked = false;

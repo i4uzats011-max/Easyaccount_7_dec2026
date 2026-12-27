@@ -362,7 +362,7 @@ const MODULE_DECKS: ModuleDeck[] = [
         subtitle: "Upload 1 multi-invoice PDF, photo batch, or Excel sheet → unified yellow verify queue",
         durationSec: 22,
         topicTag: "Multi-Invoice Split",
-        keywords: ["multi-invoice", "split pdf", "batch queue", "sales excel", "handwritten bill", "mybillbook", "gstr-2b"],
+        keywords: ["multi-invoice", "split pdf", "batch queue", "sales excel", "scanned bill", "gstr-2b"],
         bullets: [
           "Autonomously splits ONE PDF containing multiple Sales, Purchase, CN, DN or Journal bills by Invoice No., Date & Header.",
           "Reads .xlsx/.xlsm/.csv sales registers & groups multi-item rows by (Type + Invoice No + Date + Party) while flagging duplicates.",
@@ -407,7 +407,7 @@ const MODULE_DECKS: ModuleDeck[] = [
           { label: "Level 3 → 4", input: "Oct 2026 (₹1,20,000)", rule: "← Back / Forward →", output: "Exact Voucher Entry" },
         ],
         flow: ["Report Figure", "Group Summary", "Month Breakdown", "Voucher List", "Source Entry"],
-        narration: "Koi bhi report popup mein nahi khulti — har click full-page next stage par jata hai, jahan se aap period change karke Back aur Forward आसानी से kar sakte hain.",
+        narration: "Koi bhi report popup mein nahi khulti — har click full-page next stage par jata hai, jahan se aap period change karke Back aur Forward asaani se kar sakte hain.",
         ctaLabel: "Open Trial Balance",
         ctaHref: "/?tab=financials&report=trial_balance",
       },
@@ -778,7 +778,7 @@ const MODULE_DECKS: ModuleDeck[] = [
         topicTag: "Income Tax WDV",
         keywords: ["income tax", "wdv", "depreciation", "sec 32", "115baa", "115bac", "43b(h)"],
         bullets: [
-          "Defaults cleanly to an active GST/PAN subsidiary (with 1-click Switch → button if Non-GST HQ is selected).",
+          "Defaults cleanly to an active GST/PAN subsidiary (with one-click Switch → button if Non-GST HQ is selected).",
           "Interactive Sec 32 WDV Block table: additions ≥180 days claim full rate; <180 days claim 50% automatically.",
           "Flags Sec 40A(3) cash >₹10k, Sec 40(a)(ia) TDS default, and Sec 43B(h) MSME overdue items.",
         ],

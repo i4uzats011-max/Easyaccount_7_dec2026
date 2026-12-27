@@ -717,10 +717,10 @@ export function evaluateKnowledgeAndDesignGate(projectRoot = process.cwd()): Kno
   pushCycle({
     code: "SHEET-IMP-60",
     pillar: "SAP",
-    title: "Multi-Format BOE & Export Sheet Importer (Book1.xlsx, v1.xlsm, EWAY_BILL.json, CSV Templates)",
+    title: "Multi-Format BOE & Export Sheet Importer (.xlsx, .xlsm, EWAY_BILL.json, CSV Templates)",
     targetFile: "src/lib/boe-sheet-importer.ts",
     ok: hasAll(sheetImpSrc, [/parseEwayBillJsonText/, /parseTabularSheetRows/, /generateEasySheetTemplateCsv/]) && hasAll(xlsxSrc, [/readXlsxWorkbookFromBuffer/]) && hasAll(sheetApiSrc, [/readXlsxWorkbookFromBuffer/, /parseTabularSheetRows/]),
-    detail: "Zero-dependency XLSX/XLSM/CSV/E-Way JSON importer parses Book1 compound quantities, USD->INR formulas, and Export 6A templates in 1 click.",
+    detail: "Zero-dependency XLSX/XLSM/CSV/E-Way JSON importer parses compound quantities, FX->INR formulas, and Export CSV templates.",
   });
   pushCycle({
     code: "ITEM-MERGE-61",

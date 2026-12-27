@@ -3665,7 +3665,7 @@ export function GspEwayConsole({
             <Truck className="h-4 w-4 text-sky-400" /> One-Click E-Way Bill &amp; GSTR-1/2A/2B/3B
           </h2>
           <p className="text-xs text-slate-400">
-            Wired to `gstinapi.in` GSP API (`test_mode: true`). {savedEwaySummary ? `Saved Credentials Active: ${savedEwaySummary}` : "Save E-Way API Key & NIC User/Password in OB52 for 1-click generation."}
+            Connected to <code>gstinapi.in</code> GSP API (<code>test_mode: true</code>). {savedEwaySummary ? `Saved Credentials Active: ${savedEwaySummary}` : "Save E-Way API Key & NIC User/Password in Company Setup (OB52) for direct generation."}
           </p>
         </div>
         <button
@@ -4170,7 +4170,7 @@ export function EntityModulesConfigCard({
 
   const toggleItems: Array<{ key: keyof EntityFeatureFlags; label: string; desc: string }> = [
     { key: "gst", label: "GST & E-Invoicing", desc: "GSTR-1/2B/3B/4/5/6/7/8/9/9A/9B/9C" },
-    { key: "ewayBill", label: "E-Way Bill", desc: "1-Click EWB using saved API Key & NIC Password" },
+    { key: "ewayBill", label: "E-Way Bill", desc: "Direct EWB generation using saved API Key & NIC credentials" },
     { key: "tds", label: "TDS Applicability", desc: "TDS deduction + Challan 281 + FVU 26Q/27Q" },
     { key: "tcs", label: "TCS Applicability", desc: "TCS 206C(1)/206C(1F) + FVU 27EQ (206C(1H) omitted FY25-26+)" },
     { key: "incomeTax", label: "Income Tax ML", desc: "40A(3)/269ST alerts & WDV Depreciation" },

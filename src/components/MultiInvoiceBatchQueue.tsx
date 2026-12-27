@@ -442,7 +442,7 @@ export function MultiInvoiceBatchQueue({
               : "No invoices match your active filter or search."}
           </div>
           <p className="text-[11px] text-slate-500">
-            Auto-detects Bill No., Date, Party, GSTIN (DB-first verify), Items, HSN, GST%, Vehicle No. &amp; duplicates across Tally, myBillBook, Vyapar, Zoho, BUSY &amp; handwritten pads.
+            Auto-detects Bill No., Date, Party, GSTIN (DB-first verify), Items, HSN, GST%, Vehicle No. &amp; duplicates across standard ERP templates, PDF invoices, spreadsheets &amp; scanned bills.
           </p>
         </div>
       ) : (

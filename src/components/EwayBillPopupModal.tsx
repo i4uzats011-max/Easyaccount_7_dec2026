@@ -598,7 +598,7 @@ export function EwayBillPopupModal(props: EwayBillPopupModalProps) {
 
             <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
               <div>
-                <label className="block text-[10px] font-bold text-slate-500 mb-0.5">Vehicle No. (गाड़ी नं.)</label>
+                <label className="block text-[10px] font-bold text-slate-500 mb-0.5">Vehicle No.</label>
                 <input
                   value={props.vehicleNo}
                   onChange={(e) => props.onChangeVehicleNo(e.target.value.toUpperCase())}

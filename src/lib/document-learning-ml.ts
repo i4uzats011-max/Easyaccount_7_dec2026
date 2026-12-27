@@ -578,7 +578,7 @@ export async function learnFromArchiveVoucherConfirmation(params: {
       invoiceNo: arc.invoice_no || "",
       partyName: arc.party_name || "",
       invoiceDate: arc.invoice_date || arc.doc_date || "",
-      grandTotal: Number(arc.total_forex || arc.total_basic_inr || 0),
+      grandTotal: Number(arc.total_basic_inr || arc.total_forex || 0),
       voucherType: arc.doc_kind,
     },
     confirmed: {

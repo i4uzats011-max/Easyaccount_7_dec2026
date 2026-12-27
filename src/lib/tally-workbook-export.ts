@@ -2,7 +2,7 @@
  * Zero-dependency Multi-Sheet OOXML (.xlsx) Builder for Tally V1/V2/V3 Import Workbook
  * Produces:
  *   - Sheet1: BOE & E-Way Header Summary
- *   - Sheet2: Exact 24-column Tally Import Sheet matching V1/V2/V3 / Book1.xlsx (`USI2657785` layout)
+ *   - Sheet2: Standard 24-column Tally Import Worksheet layout
  */
 
 export interface TallySheet2RowInput {

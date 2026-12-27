@@ -41,6 +41,9 @@ export async function POST(request: Request) {
   if (!access || !access.permissions.canCreate) {
     return NextResponse.json({ error: "Permission denied" }, { status: 403 });
   }
+  if (access.permissions.entityId && access.permissions.entityId !== d.entityId) {
+    return NextResponse.json({ error: "RBAC: user restricted to another branch" }, { status: 403 });
+  }
 
   const [entity] = await db
     .select()
@@ -125,6 +128,9 @@ export async function PATCH(request: Request) {
     .where(and(eq(chartOfAccounts.id, d.accountId), eq(chartOfAccounts.tenant_id, d.tenantId)))
     .limit(1);
   if (!before) return NextResponse.json({ error: "Ledger account not found" }, { status: 404 });
+  if (access.permissions.entityId && access.permissions.entityId !== before.entity_id) {
+    return NextResponse.json({ error: "RBAC: user restricted to another branch" }, { status: 403 });
+  }
 
   const updates: Partial<typeof chartOfAccounts.$inferInsert> = {};
   if (d.name !== undefined) updates.name = d.name.trim();

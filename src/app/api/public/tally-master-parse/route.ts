@@ -155,7 +155,7 @@ export async function POST(request: Request) {
     return NextResponse.json(
       {
         error:
-          "No Tally Stock Items, Ledgers, or Sample Vouchers found. Upload Tally's Excel export (Master.xlsx / 1aster.xlsx) and/or DayBook.xml / Master.xml.",
+          "No Tally Stock Items, Ledgers, or Sample Vouchers found. Upload Tally's Excel export (.xlsx) and/or DayBook/Master XML (.xml).",
         fileReports,
       },
       { status: 400 }

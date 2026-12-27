@@ -29,24 +29,28 @@ export async function POST(request: Request) {
   const d = parsed.data;
   const access = await ensureTenantAccess(d.tenantId, user.id, user.email);
   if (!access) return NextResponse.json({ error: "Forbidden" }, { status: 403 });
+  if (access.permissions.entityId && d.entityId && access.permissions.entityId !== d.entityId) {
+    return NextResponse.json({ error: "RBAC: user restricted to another branch" }, { status: 403 });
+  }
+  const scopedEntityId = access.permissions.entityId || d.entityId;
 
   const [entityRows, voucherRows, coaRows] = await Promise.all([
     db.select().from(entities).where(eq(entities.tenant_id, d.tenantId)),
-    d.entityId
+    scopedEntityId
       ? db
           .select()
           .from(vouchers)
-          .where(and(eq(vouchers.tenant_id, d.tenantId), eq(vouchers.entity_id, d.entityId)))
+          .where(and(eq(vouchers.tenant_id, d.tenantId), eq(vouchers.entity_id, scopedEntityId)))
       : db.select().from(vouchers).where(eq(vouchers.tenant_id, d.tenantId)),
-    d.entityId
+    scopedEntityId
       ? db
           .select()
           .from(chartOfAccounts)
-          .where(and(eq(chartOfAccounts.tenant_id, d.tenantId), eq(chartOfAccounts.entity_id, d.entityId)))
+          .where(and(eq(chartOfAccounts.tenant_id, d.tenantId), eq(chartOfAccounts.entity_id, scopedEntityId)))
       : db.select().from(chartOfAccounts).where(eq(chartOfAccounts.tenant_id, d.tenantId)),
   ]);
 
-  const primaryEnt = d.entityId ? entityRows.find((e) => e.id === d.entityId) : entityRows[0];
+  const primaryEnt = scopedEntityId ? entityRows.find((e) => e.id === scopedEntityId) : entityRows[0];
   const postedVoucherRows = voucherRows.filter((v) => v.status === "POSTED");
   const matches = matchBankChargesWithGstr2A({
     vouchers: postedVoucherRows,
@@ -135,7 +139,10 @@ export async function POST(request: Request) {
       typeof overrideTaxable === "number" && Number.isFinite(overrideTaxable) && overrideTaxable >= 0
         ? Number(overrideTaxable.toFixed(2))
         : m.taxableAmount;
-    const totalGst = Number((m.cgstAmount + m.sgstAmount + m.igstAmount).toFixed(2));
+    const igstAmt = Number(Number(m.igstAmount || 0).toFixed(2));
+    const cgstAmt = Number(Number(m.cgstAmount || 0).toFixed(2));
+    const sgstAmt = Number(Number(m.sgstAmount || 0).toFixed(2));
+    const totalGst = Number((cgstAmt + sgstAmt + igstAmt).toFixed(2));
     // Dynamic Base Adjustment: GST stays fixed as per 2A; remaining bank debit goes into Bank Charges Expense!
     const bankChargesDr = Number(Math.max(0, m.bankGrossAmount - totalGst).toFixed(2));
     const nonTaxDiff = Number((bankChargesDr - effectiveTaxable).toFixed(2));
@@ -155,48 +162,47 @@ export async function POST(request: Request) {
       },
     ];
     let ln = 2;
-    if (m.isInterState && m.igstAmount > 0) {
+    if (igstAmt > 0) {
       newLines.push({
         tenant_id: d.tenantId,
         entity_id: bankV.entity_id,
         voucher_id: bankV.id,
         account_id: igstId,
         line_no: ln++,
-        debit: m.igstAmount.toFixed(2),
+        debit: igstAmt.toFixed(2),
         credit: "0.00",
         hsn_code: m.sacCode,
         gst_rate: "18.00",
         description: `Input IGST @18% on Bank Charges (2A ${m.gstr2aVoucherNo})`,
       });
-    } else {
-      if (m.cgstAmount > 0) {
-        newLines.push({
-          tenant_id: d.tenantId,
-          entity_id: bankV.entity_id,
-          voucher_id: bankV.id,
-          account_id: cgstId,
-          line_no: ln++,
-          debit: m.cgstAmount.toFixed(2),
-          credit: "0.00",
-          hsn_code: m.sacCode,
-          gst_rate: "9.00",
-          description: `Input CGST @9% on Bank Charges (2A ${m.gstr2aVoucherNo})`,
-        });
-      }
-      if (m.sgstAmount > 0) {
-        newLines.push({
-          tenant_id: d.tenantId,
-          entity_id: bankV.entity_id,
-          voucher_id: bankV.id,
-          account_id: sgstId,
-          line_no: ln++,
-          debit: m.sgstAmount.toFixed(2),
-          credit: "0.00",
-          hsn_code: m.sacCode,
-          gst_rate: "9.00",
-          description: `Input SGST @9% on Bank Charges (2A ${m.gstr2aVoucherNo})`,
-        });
-      }
+    }
+    if (cgstAmt > 0) {
+      newLines.push({
+        tenant_id: d.tenantId,
+        entity_id: bankV.entity_id,
+        voucher_id: bankV.id,
+        account_id: cgstId,
+        line_no: ln++,
+        debit: cgstAmt.toFixed(2),
+        credit: "0.00",
+        hsn_code: m.sacCode,
+        gst_rate: "9.00",
+        description: `Input CGST @9% on Bank Charges (2A ${m.gstr2aVoucherNo})`,
+      });
+    }
+    if (sgstAmt > 0) {
+      newLines.push({
+        tenant_id: d.tenantId,
+        entity_id: bankV.entity_id,
+        voucher_id: bankV.id,
+        account_id: sgstId,
+        line_no: ln++,
+        debit: sgstAmt.toFixed(2),
+        credit: "0.00",
+        hsn_code: m.sacCode,
+        gst_rate: "9.00",
+        description: `Input SGST @9% on Bank Charges (2A ${m.gstr2aVoucherNo})`,
+      });
     }
     const creditTotal = Number((bankChargesDr + totalGst).toFixed(2));
     newLines.push({
@@ -211,7 +217,9 @@ export async function POST(request: Request) {
     });
 
     await db.transaction(async (tx) => {
-      await tx.delete(journalLines).where(eq(journalLines.voucher_id, bankV.id));
+      await tx
+        .delete(journalLines)
+        .where(and(eq(journalLines.voucher_id, bankV.id), eq(journalLines.tenant_id, d.tenantId)));
       await tx.insert(journalLines).values(newLines);
       await tx
         .update(vouchers)

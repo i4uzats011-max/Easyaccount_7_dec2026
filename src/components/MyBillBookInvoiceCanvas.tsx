@@ -204,7 +204,7 @@ export function MyBillBookInvoiceCanvas({
       <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-indigo-200 bg-indigo-50/60 px-3.5 py-2 text-[11px] text-indigo-950">
         <div className="flex flex-wrap items-center gap-2">
           <Sparkles className="h-3.5 w-3.5 text-[#4c3cce]" />
-          <span className="font-bold">Visual Invoice Mode (myBillBook-style):</span>
+          <span className="font-bold">Visual Invoice Mode:</span>
           <span className="text-indigo-800">
             Click <strong>Party</strong>, <strong>Bill Details / Vehicle No.</strong>, <strong>+ Add Item</strong>, or <strong>Footer</strong> directly on the invoice below. After saving, you see the exact finished bill.
           </span>
@@ -411,7 +411,7 @@ export function MyBillBookInvoiceCanvas({
                     <Truck className="h-2.5 w-2.5" /> Vehicle No.
                   </div>
                   <div className={`font-mono font-bold ${vehicleNo ? "text-emerald-800" : "text-[#4c3cce]"}`}>
-                    {vehicleNo || "+ Add गाड़ी नं."}
+                    {vehicleNo || "+ Add Vehicle No."}
                   </div>
                 </div>
                 <div>

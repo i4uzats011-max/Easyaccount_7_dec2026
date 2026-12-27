@@ -31,7 +31,7 @@ export interface InvoiceTemplateSpec {
 }
 
 export const INVOICE_TEMPLATE_CATALOG: InvoiceTemplateSpec[] = [
-  // 0. Flagship Showcase Designs (Inspired by MyBillBook Ornate, Traditional BillBook, Zoho, Vyapar, Razorpay)
+  // 0. Flagship Showcase Designs (Ornate Classic, Traditional GST Grid, Executive Corporate SaaS)
   {
     id: "ornate_gold_mybill",
     name: "Ornate Gold Classic Frame",
@@ -970,7 +970,7 @@ export async function downloadBeautifulInvoicePdf(data: PdfInvoiceData): Promise
     }
     cursorY = bannerH + 5;
   } else if (tpl.layoutStyle === "mybillbook_ornate") {
-    // === SIGNATURE MYBILLBOOK ORNATE LAYOUT (Matches reference PDFs in myother works!) ===
+    // === CLASSIC ORNATE EXECUTIVE FRAME LAYOUT ===
     let leftX = margin;
     if (topLeftQrs.length > 0) {
       drawQrCard(doc, topLeftQrs[0], margin, 10.5, topQrSizeMm, accent);
@@ -1078,7 +1078,7 @@ export async function downloadBeautifulInvoicePdf(data: PdfInvoiceData): Promise
     doc.line(margin, cursorY, pageWidth - margin, cursorY);
     cursorY += 3.5;
   } else if (tpl.layoutStyle === "billbook_grid") {
-    // === TRADITIONAL INDIAN BILL BOOK GRID (Inspired by Sahij Industries bill book) ===
+    // === TRADITIONAL INDIAN GST BILL BOOK GRID ===
     doc.setDrawColor(borderColor[0], borderColor[1], borderColor[2]);
     doc.setLineWidth(0.35);
     doc.rect(margin - 1, 10, contentWidth + 2, 26);

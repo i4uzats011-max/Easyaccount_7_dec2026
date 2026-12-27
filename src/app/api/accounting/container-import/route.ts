@@ -499,7 +499,7 @@ export async function POST(request: Request) {
           alternatives: [],
         }));
 
-  // Exact Tally XML Double-Entry Blueprint Preview (matching Transactions.xml e.g. 5481375 / USI2140839)
+  // Separate duty ledgers double-entry preview (Tally XML BOE structure)
   const dutyPayableCredit = Number(
     ((draft.bcdInr || 0) + (draft.swsInr || 0) + (draft.caidcOrOtherDutyInr || 0) + draft.totalIgstInr + (draft.fineInr || 0)).toFixed(2)
   );

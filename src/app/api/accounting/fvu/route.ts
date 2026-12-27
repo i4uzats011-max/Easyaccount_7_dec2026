@@ -51,6 +51,10 @@ export async function GET(request: Request) {
   }
   const access = await ensureTenantAccess(tenantId, user.id, user.email);
   if (!access) return NextResponse.json({ error: "Forbidden" }, { status: 403 });
+  if (access.permissions.entityId && validEntityId && access.permissions.entityId !== validEntityId) {
+    return NextResponse.json({ error: "RBAC: user restricted to another branch" }, { status: 403 });
+  }
+  const scopedEntityId = access.permissions.entityId || validEntityId;
 
   const [[tenant], entityRows, challanRows] = await Promise.all([
     db.select().from(tenants).where(eq(tenants.id, tenantId)).limit(1),
@@ -58,8 +62,8 @@ export async function GET(request: Request) {
     db.select().from(tdsChallans).where(eq(tdsChallans.tenant_id, tenantId)),
   ]);
 
-  const scopedEntities = validEntityId ? entityRows.filter((e) => e.id === validEntityId) : entityRows;
-  const scopedChallans = validEntityId ? challanRows.filter((r) => r.entity_id === validEntityId) : challanRows;
+  const scopedEntities = scopedEntityId ? entityRows.filter((e) => e.id === scopedEntityId) : entityRows;
+  const scopedChallans = scopedEntityId ? challanRows.filter((r) => r.entity_id === scopedEntityId) : challanRows;
   const detectedTan = scopedEntities.find((e) => e.tan_number)?.tan_number;
   const primaryTan = detectedTan || "MUMF12345G";
   const detectedPan =
@@ -103,11 +107,14 @@ export async function GET(request: Request) {
   // NSDL/Protean FVU Pipe/Caret delimited regular statement layout (sanitize ^ and newlines to prevent record injection)
   const fvuSafe = (v: unknown) => String(v ?? "").replace(/[\^\r\n]+/g, " ").trim();
   const lines: string[] = [];
-  lines.push(`1^FH^NS1^R^${today}^1^D^${fvuSafe(primaryTan)}^FINLEDGER-ERP^`);
+  lines.push(`1^FH^NS1^R^${today}^1^D^${fvuSafe(primaryTan)}^EASYACCOUNT-ERP^`);
   const fyCode = taxYear.replace(/[^0-9]/g, "").slice(0, 6) || defaultTaxYear.replace(/[^0-9]/g, "");
   lines.push(
     `2^BH^1^1^${fvuSafe(fvuFormCode)}^${quarter}^${fyCode}^${fvuSafe(primaryTan)}^${fvuSafe(primaryPan)}^${fvuSafe(tenant?.name ?? "ENTERPRISE")}^${relevantRows.length}^${totalBase.toFixed(2)}^${totalTds.toFixed(2)}^`
   );
+  if (!relevantRows[0]?.bsr_code || !relevantRows[0]?.challan_no) {
+    warnings.push("Challan BSR/Serial missing on latest row — using placeholder 0510001/00123 until confirmed in Challan 281.");
+  }
   lines.push(
     `3^CD^1^1^1^${totalTds.toFixed(2)}^0.00^0.00^${totalTds.toFixed(2)}^281^${fvuSafe(relevantRows[0]?.bsr_code || "0510001")}^${today}^${fvuSafe(relevantRows[0]?.challan_no || "00123")}^`
   );

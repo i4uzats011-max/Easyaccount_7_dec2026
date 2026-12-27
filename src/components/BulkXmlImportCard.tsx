@@ -469,7 +469,7 @@ export function BulkXmlImportCard({
                   queued++;
                 }
                 onNotify(
-                  `Queued all ${queued} subsidiary XMLs (excluding Transactions.xml) into serial FIFO background queue! Page stays completely free ✓`
+                  `Queued ${queued} company XML file(s) into the background import queue.`
                 );
                 await loadJobsAndServerFiles();
               } catch (err) {
@@ -481,7 +481,7 @@ export function BulkXmlImportCard({
             className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-700 text-white hover:bg-emerald-800 px-4 py-2 font-semibold disabled:opacity-50"
           >
             <Server className="w-3.5 h-3.5" />
-            Queue All {serverFiles.filter((f) => f.fileName.toLowerCase() !== "transactions.xml").length} Subsidiaries (Serial Background)
+            Queue All {serverFiles.filter((f) => f.fileName.toLowerCase() !== "transactions.xml").length} XML Files (Background)
           </button>
         )}
         <button

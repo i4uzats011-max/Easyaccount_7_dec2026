@@ -778,9 +778,16 @@ export async function POST(request: Request) {
   }
 
   const isOrderVoucher = d.voucherType === "PURCHASE_ORDER" || d.voucherType === "SALES_ORDER";
-  const resolvedStatus = isOrderVoucher
+  const requestedStatus = isOrderVoucher
     ? "OPTIONAL"
     : d.status ?? (access.permissions.canPost ? "POSTED" : "DRAFT");
+  if (requestedStatus === "POSTED" && !access.permissions.canPost && access.role !== "MASTER_ADMIN") {
+    return NextResponse.json(
+      { error: "RBAC: posting authority required to create POSTED vouchers. Save as DRAFT instead." },
+      { status: 403 }
+    );
+  }
+  const resolvedStatus = requestedStatus;
   const isInventoryOnly =
     d.voucherType === "STOCK_JOURNAL" ||
     d.voucherType === "PHYSICAL_STOCK" ||
@@ -1432,7 +1439,7 @@ export async function POST(request: Request) {
               avg_cost: Math.max(0, nextAvg).toFixed(4),
               is_unit_locked: true,
             })
-            .where(eq(inventoryItems.id, effectiveItemId));
+            .where(and(eq(inventoryItems.id, effectiveItemId), eq(inventoryItems.tenant_id, d.tenantId)));
 
           await tx.insert(inventoryMovements).values({
             tenant_id: d.tenantId,
@@ -1660,7 +1667,12 @@ export async function POST(request: Request) {
       const counterpartyAccounts = await tx
         .select()
         .from(chartOfAccounts)
-        .where(eq(chartOfAccounts.entity_id, d.counterpartyEntityId));
+        .where(
+          and(
+            eq(chartOfAccounts.tenant_id, d.tenantId),
+            eq(chartOfAccounts.entity_id, d.counterpartyEntityId)
+          )
+        );
       const interBranchAcc = counterpartyAccounts.find((a) => a.gl_code === "190100");
       const cashOrBankAcc =
         counterpartyAccounts.find((a) => a.gl_code === "100200") ?? counterpartyAccounts[0];
@@ -1913,42 +1925,86 @@ export async function PATCH(request: Request) {
     return NextResponse.json({ error: "Permission denied" }, { status: 403 });
   }
 
-  // SAP OB52 Period Lock enforcement on financial alterations (allows post-dispatch E-Way Part-B updates)
+  // Always load target voucher first for branch-level RBAC, status transitions & OB52 period lock
+  const [existingV] = await db
+    .select({
+      id: vouchers.id,
+      entity_id: vouchers.entity_id,
+      voucher_type: vouchers.voucher_type,
+      posting_date: vouchers.posting_date,
+      status: vouchers.status,
+      party_name: vouchers.party_name,
+      narration: vouchers.narration,
+      currency_code: vouchers.currency_code,
+      exchange_rate: vouchers.exchange_rate,
+      voucher_number: vouchers.voucher_number,
+    })
+    .from(vouchers)
+    .where(and(eq(vouchers.id, body.voucherId), eq(vouchers.tenant_id, body.tenantId)))
+    .limit(1);
+  if (!existingV) {
+    return NextResponse.json({ error: "Voucher not found" }, { status: 404 });
+  }
+  if (access.permissions.entityId && access.permissions.entityId !== existingV.entity_id) {
+    return NextResponse.json({ error: "RBAC: user restricted to another branch" }, { status: 403 });
+  }
+
+  // SAP OB52 Period Lock enforcement on financial alterations (allows post-dispatch E-Way Part-B & GST recon updates)
   const touchesFinancials =
     Array.isArray(body.lines) ||
     Array.isArray(body.inventoryLines) ||
     typeof body.postingDate === "string" ||
+    typeof body.effectiveDate === "string" ||
+    typeof body.supplierInvoiceNo === "string" ||
+    typeof body.supplierInvoiceDate === "string" ||
+    typeof body.partyName === "string" ||
+    typeof body.partyGstin === "string" ||
     typeof body.taxableAmount === "number" ||
     typeof body.gstAmount === "number" ||
+    typeof body.igstAmount === "number" ||
+    typeof body.cgstAmount === "number" ||
+    typeof body.sgstAmount === "number" ||
+    typeof body.cessAmount === "number" ||
+    typeof body.tdsAmount === "number" ||
+    typeof body.isRcm === "boolean" ||
+    typeof body.isEligibleForItc === "boolean" ||
     typeof body.status === "string";
-  if (touchesFinancials) {
-    const [existingV] = await db
-      .select({ entity_id: vouchers.entity_id, posting_date: vouchers.posting_date })
-      .from(vouchers)
-      .where(and(eq(vouchers.id, body.voucherId), eq(vouchers.tenant_id, body.tenantId)))
-      .limit(1);
-    if (existingV) {
-      const [entRow] = await db
-        .select({ name: entities.name, feature_flags: entities.feature_flags, is_gst_registered: entities.is_gst_registered })
-        .from(entities)
-        .where(and(eq(entities.id, existingV.entity_id), eq(entities.tenant_id, body.tenantId)))
-        .limit(1);
-      if (entRow) {
-        const ef = parseEntityFeatures(entRow.feature_flags, entRow.is_gst_registered);
-        if (
-          ef.booksLockedUntil &&
-          /^\d{4}-\d{2}-\d{2}$/.test(ef.booksLockedUntil) &&
-          (existingV.posting_date <= ef.booksLockedUntil ||
-            (typeof body.postingDate === "string" && body.postingDate <= ef.booksLockedUntil))
-        ) {
-          return NextResponse.json(
-            {
-              error: `SAP OB52 Period Lock: Books for ${entRow.name} are frozen up to ${ef.booksLockedUntil}. Unlock in Company Setup (OB52) before altering entries in this period.`,
-            },
-            { status: 403 }
-          );
-        }
-      }
+
+  if (
+    (body.status === "POSTED" || (touchesFinancials && existingV.status === "POSTED")) &&
+    !access.permissions.canPost &&
+    access.role !== "MASTER_ADMIN"
+  ) {
+    return NextResponse.json(
+      { error: "RBAC: posting authority required to post or financially alter POSTED vouchers." },
+      { status: 403 }
+    );
+  }
+
+  const [entRow] = await db
+    .select({
+      name: entities.name,
+      feature_flags: entities.feature_flags,
+      is_gst_registered: entities.is_gst_registered,
+    })
+    .from(entities)
+    .where(and(eq(entities.id, existingV.entity_id), eq(entities.tenant_id, body.tenantId)))
+    .limit(1);
+
+  if (touchesFinancials && entRow) {
+    const ef = parseEntityFeatures(entRow.feature_flags, entRow.is_gst_registered);
+    if (
+      ef.booksLockedUntil &&
+      /^\d{4}-\d{2}-\d{2}$/.test(ef.booksLockedUntil) &&
+      (existingV.posting_date <= ef.booksLockedUntil ||
+        (typeof body.postingDate === "string" && body.postingDate <= ef.booksLockedUntil))
+    ) {
+      return NextResponse.json(
+        {
+          error: `SAP OB52 Period Lock: Books for ${entRow.name} are frozen up to ${ef.booksLockedUntil}. Unlock in Company Setup (OB52) before altering entries in this period.`,
+        },
+        { status: 403 }
+      );
     }
   }
 
@@ -1963,15 +2019,11 @@ export async function PATCH(request: Request) {
   if (typeof body.vehicleNo === "string") updates.vehicle_no = body.vehicleNo.trim().toUpperCase();
   if (typeof body.driverMobile === "string") {
     const cleanMob = body.driverMobile.replace(/\D/g, "").slice(0, 10);
-    const [curV] = await db
-      .select({ narration: vouchers.narration })
-      .from(vouchers)
-      .where(and(eq(vouchers.id, body.voucherId), eq(vouchers.tenant_id, body.tenantId)))
-      .limit(1);
-    const stripped = String(curV?.narration || "").replace(/\s*\[DriverMob:\s*\d{0,12}\]/gi, "").trim();
+    const baseNarration = typeof body.narration === "string" ? body.narration : String(existingV.narration || "");
+    const stripped = baseNarration.replace(/\s*\[DriverMob:\s*\d{0,12}\]/gi, "").trim();
     if (cleanMob) {
       updates.narration = stripped ? `${stripped} [DriverMob: ${cleanMob}]` : `[DriverMob: ${cleanMob}]`;
-    } else if (curV?.narration && stripped !== curV.narration) {
+    } else if (baseNarration && stripped !== baseNarration) {
       updates.narration = stripped;
     }
   }
@@ -2011,14 +2063,13 @@ export async function PATCH(request: Request) {
 
   // Prevent duplicate Supplier Bill Number per party within Financial Year on PATCH too
   if (updates.supplier_invoice_no && updates.supplier_invoice_no.trim()) {
-    const [existingVoucher] = await db
-      .select()
-      .from(vouchers)
-      .where(and(eq(vouchers.id, body.voucherId!), eq(vouchers.tenant_id, body.tenantId!)))
-      .limit(1);
-    if (existingVoucher && (existingVoucher.voucher_type === "PURCHASE" || existingVoucher.voucher_type === "EXPENSE")) {
-      const checkParty = (updates.party_name ?? existingVoucher.party_name ?? "").trim().toLowerCase();
-      const checkDate = updates.posting_date ?? existingVoucher.posting_date;
+    if (
+      existingV.voucher_type === "PURCHASE" ||
+      existingV.voucher_type === "EXPENSE" ||
+      existingV.voucher_type === "DEBIT_NOTE"
+    ) {
+      const checkParty = (updates.party_name ?? existingV.party_name ?? "").trim().toLowerCase();
+      const checkDate = updates.posting_date ?? existingV.posting_date;
       const dt = new Date(`${checkDate}T00:00:00Z`);
       const yr = dt.getUTCMonth() >= 3 ? dt.getUTCFullYear() : dt.getUTCFullYear() - 1;
       const fyS = `${yr}-04-01`;
@@ -2035,8 +2086,9 @@ export async function PATCH(request: Request) {
         .where(
           and(
             eq(vouchers.tenant_id, body.tenantId!),
-            eq(vouchers.entity_id, existingVoucher.entity_id),
-            ne(vouchers.id, existingVoucher.id),
+            eq(vouchers.entity_id, existingV.entity_id),
+            ne(vouchers.id, existingV.id),
+            ne(vouchers.status, "CANCELLED"),
             gte(vouchers.posting_date, fyS),
             lte(vouchers.posting_date, fyE)
           )
@@ -2049,14 +2101,14 @@ export async function PATCH(request: Request) {
       if (dup) {
         return NextResponse.json(
           {
-            error: `Duplicate Party Bill Number "${updates.supplier_invoice_no}" for "${updates.party_name ?? existingVoucher.party_name}" in FY (${fyS} to ${fyE}).`,
+            error: `Duplicate Party Bill Number "${updates.supplier_invoice_no}" for "${updates.party_name ?? existingV.party_name}" in FY (${fyS} to ${fyE}).`,
           },
           { status: 409 }
         );
       }
     }
   }
-  if (typeof body.narration === "string") updates.narration = body.narration;
+  if (typeof body.narration === "string" && typeof body.driverMobile !== "string") updates.narration = body.narration;
   if (typeof body.voucherSubType === "string") updates.voucher_sub_type = body.voucherSubType.trim();
   if (typeof body.partyName === "string") updates.party_name = body.partyName;
   if (typeof body.partyGstin === "string") updates.party_gstin = body.partyGstin.toUpperCase();
@@ -2116,15 +2168,115 @@ export async function PATCH(request: Request) {
   }
 
   const hasInvUpdate = Array.isArray(body.inventoryLines);
-  const parsedInvLines = hasInvUpdate
-    ? body.inventoryLines!
-        .map((il) => voucherInventoryLineSchema.safeParse(il))
-        .filter((r): r is { success: true; data: z.infer<typeof voucherInventoryLineSchema> } => r.success)
-        .map((r) => r.data)
-    : [];
+  let parsedInvLines: Array<z.infer<typeof voucherInventoryLineSchema>> = [];
+  if (hasInvUpdate) {
+    const validated: Array<z.infer<typeof voucherInventoryLineSchema>> = [];
+    for (let i = 0; i < body.inventoryLines!.length; i++) {
+      const res = voucherInventoryLineSchema.safeParse(body.inventoryLines![i]);
+      if (!res.success) {
+        const msg = res.error.issues.map((iss) => `${iss.path.join(".") || "line"}: ${iss.message}`).join(" | ");
+        return NextResponse.json(
+          { error: `Invalid inventory line #${i + 1}: ${msg}` },
+          { status: 400 }
+        );
+      }
+      validated.push(res.data);
+    }
+    parsedInvLines = validated;
+  }
+
+  // Enforce non-GST entity tax guard on PATCH
+  const resolvedNextGstAmt =
+    typeof body.gstAmount === "number"
+      ? body.gstAmount
+      : (body.igstAmount ?? 0) + (body.cgstAmount ?? 0) + (body.sgstAmount ?? 0) + (body.cessAmount ?? 0);
+  if (
+    entRow &&
+    !entRow.is_gst_registered &&
+    resolvedNextGstAmt > 0 &&
+    body.status !== "CANCELLED" &&
+    body.status !== "OPTIONAL"
+  ) {
+    return NextResponse.json(
+      { error: "Non-GST entity cannot post GST tax amounts" },
+      { status: 400 }
+    );
+  }
 
   if (Object.keys(updates).length === 0 && !hasInvUpdate) {
     return NextResponse.json({ error: "No fields to update" }, { status: 400 });
+  }
+
+  // Verify submitted journal line accounts belong to this tenant & entity before mutating
+  if (Array.isArray(body.lines) && body.lines.length >= 2) {
+    const lineAccIds = Array.from(new Set(body.lines.map((l) => l.accountId).filter(Boolean)));
+    const validAccts = await db
+      .select({ id: chartOfAccounts.id })
+      .from(chartOfAccounts)
+      .where(
+        and(
+          eq(chartOfAccounts.tenant_id, body.tenantId),
+          eq(chartOfAccounts.entity_id, existingV.entity_id),
+          inArray(chartOfAccounts.id, lineAccIds)
+        )
+      );
+    const validSet = new Set(validAccts.map((a) => a.id));
+    if (lineAccIds.some((id) => !validSet.has(id))) {
+      return NextResponse.json(
+        { error: "One or more journal line ledgers do not belong to the voucher's company/tenant." },
+        { status: 400 }
+      );
+    }
+  }
+
+  // Verify linked inventory items on PATCH belong to this tenant & entity and obey Unit Lock
+  if (hasInvUpdate) {
+    const patchItemIds = Array.from(
+      new Set(parsedInvLines.map((l) => l.itemId).filter((id): id is string => Boolean(id)))
+    );
+    if (patchItemIds.length > 0) {
+      const dbPatchItems = await db
+        .select()
+        .from(inventoryItems)
+        .where(
+          and(
+            eq(inventoryItems.tenant_id, body.tenantId),
+            eq(inventoryItems.entity_id, existingV.entity_id),
+            inArray(inventoryItems.id, patchItemIds)
+          )
+        );
+      const patchItemMap = new Map(dbPatchItems.map((it) => [it.id, it]));
+      for (const line of parsedInvLines) {
+        if (!line.itemId) continue;
+        const item = patchItemMap.get(line.itemId);
+        if (!item) {
+          return NextResponse.json(
+            { error: `Inventory item "${line.itemName}" not found in voucher's company/tenant.` },
+            { status: 404 }
+          );
+        }
+        const reqUnit = line.unitCode.trim().toUpperCase();
+        const baseUnit = item.unit.trim().toUpperCase();
+        const extraUnits = (() => {
+          try {
+            return (JSON.parse(item.extra_units || "[]") as string[]).map((u) => u.trim().toUpperCase());
+          } catch {
+            return [];
+          }
+        })();
+        const compat = areUnitsCompatible(reqUnit, baseUnit, extraUnits);
+        if (!compat.compatible) {
+          return NextResponse.json(
+            {
+              error: `Unit Locked: Item "${item.name}" (${item.sku}) allows entries ONLY in "${baseUnit}"${
+                extraUnits.length ? ` (alt: ${extraUnits.join(", ")})` : ""
+              } or compatible scientific units. Cannot save line in "${reqUnit}".`,
+            },
+            { status: 400 }
+          );
+        }
+      }
+    }
   }
 
   const updated = await db.transaction(async (tx) => {
@@ -2143,7 +2295,9 @@ export async function PATCH(request: Request) {
     if (!row) return null;
 
     if (Array.isArray(body.lines) && body.lines.length >= 2) {
-      await tx.delete(journalLines).where(eq(journalLines.voucher_id, row.id));
+      await tx
+        .delete(journalLines)
+        .where(and(eq(journalLines.voucher_id, row.id), eq(journalLines.tenant_id, body.tenantId!)));
       await tx.insert(journalLines).values(
         body.lines.map((l, idx) => ({
           voucher_id: row.id,
@@ -2182,7 +2336,13 @@ export async function PATCH(request: Request) {
                 conversion_denominator: inventoryItems.conversion_denominator,
               })
               .from(inventoryItems)
-              .where(inArray(inventoryItems.id, Array.from(touchedItemIds)))
+              .where(
+                and(
+                  eq(inventoryItems.tenant_id, body.tenantId!),
+                  eq(inventoryItems.entity_id, row.entity_id),
+                  inArray(inventoryItems.id, Array.from(touchedItemIds))
+                )
+              )
           : [];
       const itemMetaMap = new Map(itemMetaRows.map((im) => [im.id, im]));
       const patchHistLines =
@@ -2350,14 +2510,214 @@ export async function PATCH(request: Request) {
         const affectedItems = await tx
           .select({ id: inventoryItems.id, qty_on_hand: inventoryItems.qty_on_hand })
           .from(inventoryItems)
-          .where(inArray(inventoryItems.id, Array.from(qtyDeltaByItem.keys())));
+          .where(
+            and(
+              eq(inventoryItems.tenant_id, body.tenantId!),
+              inArray(inventoryItems.id, Array.from(qtyDeltaByItem.keys()))
+            )
+          );
         for (const it of affectedItems) {
           const delta = qtyDeltaByItem.get(it.id) ?? 0;
           const nextQ = Number(it.qty_on_hand || 0) + delta;
           await tx
             .update(inventoryItems)
             .set({ qty_on_hand: nextQ.toFixed(4), is_unit_locked: true })
-            .where(eq(inventoryItems.id, it.id));
+            .where(and(eq(inventoryItems.id, it.id), eq(inventoryItems.tenant_id, body.tenantId!)));
+        }
+      }
+    } else if (existingV.status !== row.status) {
+      // Status-only transition (e.g. POSTED -> CANCELLED/DRAFT or DRAFT -> POSTED) without resending inventoryLines:
+      // keep inventoryMovements and qty_on_hand perfectly synchronized!
+      if (existingV.status === "POSTED" && row.status !== "POSTED") {
+        const prevMovs = await tx
+          .select()
+          .from(inventoryMovements)
+          .where(and(eq(inventoryMovements.voucher_id, row.id), eq(inventoryMovements.tenant_id, body.tenantId!)));
+        if (prevMovs.length > 0) {
+          const touchedIds = Array.from(new Set(prevMovs.map((m) => m.item_id).filter(Boolean)));
+          const itemRows = touchedIds.length
+            ? await tx
+                .select({
+                  id: inventoryItems.id,
+                  name: inventoryItems.name,
+                  unit: inventoryItems.unit,
+                  extra_units: inventoryItems.extra_units,
+                  conversion_numerator: inventoryItems.conversion_numerator,
+                  conversion_denominator: inventoryItems.conversion_denominator,
+                  qty_on_hand: inventoryItems.qty_on_hand,
+                })
+                .from(inventoryItems)
+                .where(and(eq(inventoryItems.tenant_id, body.tenantId!), inArray(inventoryItems.id, touchedIds)))
+            : [];
+          const itemMap = new Map(itemRows.map((im) => [im.id, im]));
+          const histLines = touchedIds.length
+            ? await tx
+                .select({
+                  item_name: voucherInventoryLines.item_name,
+                  qty: voucherInventoryLines.qty,
+                  unit_code: voucherInventoryLines.unit_code,
+                  alt_qty: voucherInventoryLines.alt_qty,
+                  alt_unit_code: voucherInventoryLines.alt_unit_code,
+                })
+                .from(voucherInventoryLines)
+                .where(
+                  and(
+                    eq(voucherInventoryLines.tenant_id, body.tenantId!),
+                    inArray(voucherInventoryLines.item_id, touchedIds)
+                  )
+                )
+                .limit(2000)
+            : [];
+          const deltaByItem = new Map<string, number>();
+          for (const pm of prevMovs) {
+            if (!pm.item_id) continue;
+            const sign = pm.movement_type === "INWARD" ? -1 : pm.movement_type === "OUTWARD" ? 1 : 0;
+            if (sign === 0) continue;
+            const im = itemMap.get(pm.item_id);
+            const extras = (() => {
+              if (!im?.extra_units) return [] as string[];
+              try { return JSON.parse(im.extra_units) as string[]; } catch { return [] as string[]; }
+            })();
+            const revQty = im
+              ? resolveDualUnitDeduction({
+                  qty: Number(pm.qty || 0),
+                  entryUnit: pm.unit_code || im.unit || "PCS",
+                  explicitAltQty: Number(pm.alt_qty || 0),
+                  explicitAltUnit: pm.alt_unit_code || "",
+                  baseUnit: im.unit || pm.unit_code || "PCS",
+                  configuredExtraUnits: extras,
+                  configuredNum: Number(im.conversion_numerator || 1),
+                  configuredDen: Number(im.conversion_denominator || 1),
+                  historicalLines: histLines,
+                  itemName: im.name,
+                }).baseQty
+              : Number(pm.qty || 0);
+            deltaByItem.set(pm.item_id, (deltaByItem.get(pm.item_id) ?? 0) + sign * revQty);
+          }
+          await tx
+            .delete(inventoryMovements)
+            .where(and(eq(inventoryMovements.voucher_id, row.id), eq(inventoryMovements.tenant_id, body.tenantId!)));
+          for (const it of itemRows) {
+            const delta = deltaByItem.get(it.id) ?? 0;
+            if (Math.abs(delta) > 0.00001) {
+              await tx
+                .update(inventoryItems)
+                .set({ qty_on_hand: (Number(it.qty_on_hand || 0) + delta).toFixed(4) })
+                .where(and(eq(inventoryItems.id, it.id), eq(inventoryItems.tenant_id, body.tenantId!)));
+            }
+          }
+        }
+      } else if (existingV.status !== "POSTED" && row.status === "POSTED") {
+        const storedLines = await tx
+          .select()
+          .from(voucherInventoryLines)
+          .where(and(eq(voucherInventoryLines.voucher_id, row.id), eq(voucherInventoryLines.tenant_id, body.tenantId!)));
+        const linkedIds = Array.from(new Set(storedLines.map((l) => l.item_id).filter((id): id is string => Boolean(id))));
+        if (linkedIds.length > 0) {
+          const itemRows = await tx
+            .select({
+              id: inventoryItems.id,
+              name: inventoryItems.name,
+              unit: inventoryItems.unit,
+              extra_units: inventoryItems.extra_units,
+              conversion_numerator: inventoryItems.conversion_numerator,
+              conversion_denominator: inventoryItems.conversion_denominator,
+              qty_on_hand: inventoryItems.qty_on_hand,
+            })
+            .from(inventoryItems)
+            .where(and(eq(inventoryItems.tenant_id, body.tenantId!), inArray(inventoryItems.id, linkedIds)));
+          const itemMap = new Map(itemRows.map((im) => [im.id, im]));
+          const histLines = await tx
+            .select({
+              item_name: voucherInventoryLines.item_name,
+              qty: voucherInventoryLines.qty,
+              unit_code: voucherInventoryLines.unit_code,
+              alt_qty: voucherInventoryLines.alt_qty,
+              alt_unit_code: voucherInventoryLines.alt_unit_code,
+            })
+            .from(voucherInventoryLines)
+            .where(
+              and(
+                eq(voucherInventoryLines.tenant_id, body.tenantId!),
+                inArray(voucherInventoryLines.item_id, linkedIds)
+              )
+            )
+            .limit(2000);
+          const defaultDir =
+            row.voucher_type === "PURCHASE" || row.voucher_type === "CREDIT_NOTE"
+              ? "IN"
+              : row.voucher_type === "PHYSICAL_STOCK"
+                ? "PHYS"
+                : "OUT";
+          const deltaByItem = new Map<string, number>();
+          for (const sl of storedLines) {
+            if (!sl.item_id) continue;
+            const im = itemMap.get(sl.item_id);
+            if (!im) continue;
+            const dir =
+              row.voucher_type === "STOCK_JOURNAL" || row.voucher_type === "MANUFACTURING"
+                ? sl.entry_direction || defaultDir
+                : defaultDir;
+            const extras = (() => {
+              if (!im.extra_units) return [] as string[];
+              try { return JSON.parse(im.extra_units) as string[]; } catch { return [] as string[]; }
+            })();
+            const fwd = resolveDualUnitDeduction({
+              qty: Number(sl.qty || 0),
+              entryUnit: sl.unit_code || im.unit || "PCS",
+              explicitAltQty: Number(sl.alt_qty || 0),
+              explicitAltUnit: sl.alt_unit_code || "",
+              baseUnit: im.unit || sl.unit_code || "PCS",
+              configuredExtraUnits: extras,
+              configuredNum: Number(im.conversion_numerator || 1),
+              configuredDen: Number(im.conversion_denominator || 1),
+              historicalLines: histLines,
+              itemName: im.name,
+            });
+            const sign = dir === "IN" ? 1 : dir === "OUT" ? -1 : 0;
+            if (sign !== 0) {
+              deltaByItem.set(sl.item_id, (deltaByItem.get(sl.item_id) ?? 0) + sign * fwd.baseQty);
+            }
+            const uCode = (sl.unit_code || im.unit || "PCS").trim().toUpperCase();
+            await tx.insert(inventoryMovements).values({
+              tenant_id: body.tenantId!,
+              entity_id: row.entity_id,
+              item_id: sl.item_id,
+              voucher_id: row.id,
+              godown_name: sl.godown_name || "Main Location",
+              destination_godown_name: sl.destination_godown_name || "",
+              batch_name: sl.batch_name || "Primary Batch",
+              movement_type: dir === "PHYS" ? "PHYSICAL_ADJUST" : dir === "IN" ? "INWARD" : "OUTWARD",
+              unit_code: uCode,
+              qty: Number(sl.qty || 0).toFixed(4),
+              alt_qty: fwd.resolvedAltQty.toFixed(4),
+              alt_unit_code: fwd.resolvedAltUnit,
+              unit_quantities: JSON.stringify({
+                [uCode]: Number(sl.qty || 0),
+                ...(fwd.resolvedAltUnit && fwd.resolvedAltQty > 0
+                  ? { [fwd.resolvedAltUnit]: fwd.resolvedAltQty }
+                  : {}),
+              }),
+              unit_cost: Number(sl.rate || 0).toFixed(4),
+              rate_unit_code: (sl.rate_unit_code || uCode).trim().toUpperCase(),
+              total_value: Math.abs(Number(sl.taxable_amount || 0)).toFixed(2),
+              currency_code: (sl.currency_code || row.currency_code || "INR").toUpperCase(),
+              exchange_rate: Number(sl.exchange_rate || row.exchange_rate || 1).toFixed(6),
+              forex_amount: Number(sl.forex_amount || 0).toFixed(4),
+              assessable_value: Number(sl.assessable_value || 0).toFixed(2),
+              movement_date: row.posting_date,
+              reference_note: `${row.voucher_number}${row.party_name ? ` — ${row.party_name}` : ""}`,
+            });
+          }
+          for (const it of itemRows) {
+            const delta = deltaByItem.get(it.id) ?? 0;
+            if (Math.abs(delta) > 0.00001) {
+              await tx
+                .update(inventoryItems)
+                .set({ qty_on_hand: (Number(it.qty_on_hand || 0) + delta).toFixed(4), is_unit_locked: true })
+                .where(and(eq(inventoryItems.id, it.id), eq(inventoryItems.tenant_id, body.tenantId!)));
+            }
+          }
         }
       }
     }
@@ -2418,6 +2778,9 @@ export async function DELETE(request: Request) {
   if (!existingV) {
     return NextResponse.json({ error: "Voucher not found" }, { status: 404 });
   }
+  if (access.permissions.entityId && access.permissions.entityId !== existingV.entity_id) {
+    return NextResponse.json({ error: "RBAC: user restricted to another branch" }, { status: 403 });
+  }
 
   const [entRow] = await db
     .select({
@@ -2475,7 +2838,7 @@ export async function DELETE(request: Request) {
                   qty_on_hand: inventoryItems.qty_on_hand,
                 })
                 .from(inventoryItems)
-                .where(inArray(inventoryItems.id, touchedIds))
+                .where(and(eq(inventoryItems.tenant_id, tenantId), inArray(inventoryItems.id, touchedIds)))
             : [];
         const itemMap = new Map(itemRows.map((it) => [it.id, it]));
         const histLines =
@@ -2531,7 +2894,7 @@ export async function DELETE(request: Request) {
             await tx
               .update(inventoryItems)
               .set({ qty_on_hand: (Number(it.qty_on_hand || 0) + delta).toFixed(4) })
-              .where(eq(inventoryItems.id, it.id));
+              .where(and(eq(inventoryItems.id, it.id), eq(inventoryItems.tenant_id, tenantId)));
           }
         }
       }

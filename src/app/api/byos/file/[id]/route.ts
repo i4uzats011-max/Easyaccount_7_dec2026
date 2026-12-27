@@ -14,6 +14,9 @@ export async function GET(
   if (!user) return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
 
   const { id } = await context.params;
+  if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(id)) {
+    return NextResponse.json({ error: "Invalid attachment id" }, { status: 400 });
+  }
   const [att] = await db
     .select()
     .from(voucherAttachments)
@@ -26,6 +29,9 @@ export async function GET(
 
   const access = await ensureTenantAccess(att.tenant_id, user.id, user.email);
   if (!access) return NextResponse.json({ error: "Forbidden" }, { status: 403 });
+  if (access.permissions.entityId && access.permissions.entityId !== att.entity_id) {
+    return NextResponse.json({ error: "RBAC: user restricted to another branch" }, { status: 403 });
+  }
 
   const bytes = await readFileFromVpsStorage(att.folder_path);
   if (!bytes) {

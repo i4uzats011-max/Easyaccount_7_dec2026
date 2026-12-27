@@ -178,7 +178,7 @@ export function computeEntryOuterCount(entry: Pick<PackingListEntry, "levels">):
 
 /**
  * Formats the nested hierarchy formula:
- * e.g. "500 Carton × 46 Packet × 400 Pcs = 92,00,000 Pcs"
+ * e.g. "10 Carton × 12 Box × 24 Pcs = 2,880 Pcs"
  */
 export function computeEntryFormulaLabel(entry: Pick<PackingListEntry, "levels">): string {
   const levels = entry.levels || [];
@@ -193,9 +193,9 @@ export function computeEntryFormulaLabel(entry: Pick<PackingListEntry, "levels">
 
 /**
  * Computes intermediate breakdown lines for clarity, e.g.:
- * - 500 Carton
- * - 23,000 Packet (500 × 46)
- * - 92,00,000 Pcs (500 × 46 × 400)
+ * - 10 Carton
+ * - 120 Box (10 × 12)
+ * - 2,880 Pcs (10 × 12 × 24)
  */
 export function computeEntryLevelBreakdowns(
   entry: Pick<PackingListEntry, "levels">

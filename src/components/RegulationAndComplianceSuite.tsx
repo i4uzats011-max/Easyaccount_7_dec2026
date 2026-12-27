@@ -264,7 +264,7 @@ export function RegulationAuditorPanel({ tenantId }: { tenantId: string }) {
         <div>
           <h3 className="text-base font-bold flex items-center gap-2 text-white">
             <ShieldCheck className="h-4 w-4 text-emerald-400" />
-            AI Regulation &amp; Directive Compliance Auditor (<span className="font-mono text-emerald-300">myaccount-reg-auditor</span> Gemma 4)
+            AI Regulation &amp; Directive Compliance Auditor
           </h3>
           <p className="text-xs text-slate-400">
             Independently audits DB double-entry math, unit locks, Edit Log, 180-day Rule 37, Income Tax, &amp; all 12 Directives in USER_INSTRUCTIONS_LOG.
@@ -719,7 +719,7 @@ export function EnterpriseComplianceSuite({
                     onClick={() => void handleAutoReconcileBrs(m.suspenseId, m.suggestedTargetAccountId)}
                     className="rounded bg-indigo-600 hover:bg-indigo-500 px-3 py-1.5 font-semibold text-white"
                   >
-                    1-Click Auto-Reconcile
+                    Auto-Reconcile
                   </button>
                 )}
               </div>

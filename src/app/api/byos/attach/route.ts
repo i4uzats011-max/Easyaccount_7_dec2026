@@ -93,6 +93,9 @@ export async function POST(request: Request) {
     if (!access || !access.permissions.canCreate) {
       return NextResponse.json({ error: "RBAC: attachment upload permission denied" }, { status: 403 });
     }
+    if (access.permissions.entityId && access.permissions.entityId !== entityId) {
+      return NextResponse.json({ error: "RBAC: user restricted to another branch" }, { status: 403 });
+    }
     const [targetVoucher] = await db
       .select({ id: vouchers.id })
       .from(vouchers)
@@ -243,6 +246,9 @@ export async function POST(request: Request) {
   const access = await ensureTenantAccess(body.tenantId, user.id, user.email);
   if (!access || !access.permissions.canCreate) {
     return NextResponse.json({ error: "RBAC: attachment link permission denied" }, { status: 403 });
+  }
+  if (access.permissions.entityId && access.permissions.entityId !== body.entityId) {
+    return NextResponse.json({ error: "RBAC: user restricted to another branch" }, { status: 403 });
   }
 
   const [voucher] = await db

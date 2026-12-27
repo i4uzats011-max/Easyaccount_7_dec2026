@@ -204,15 +204,17 @@ export async function POST(request: Request) {
     );
   }
 
-  const tradeName = (body?.tradeName ?? "").trim();
-  const legalName = (body?.legalName ?? "").trim();
-  const address = (body?.address ?? "").trim();
-  const stateCode = (body?.stateCode ?? gstin.slice(0, 2)).trim().slice(0, 2);
-  const stateName = (body?.stateName ?? offline.stateName ?? "").trim();
+  const clean = (v: unknown, max: number) =>
+    String(v ?? "").replace(/[\u0000-\u001F\u007F]+/g, " ").trim().slice(0, max);
+  const tradeName = clean(body?.tradeName, 200);
+  const legalName = clean(body?.legalName, 200);
+  const address = clean(body?.address, 500);
+  const stateCode = clean(body?.stateCode ?? gstin.slice(0, 2), 2);
+  const stateName = clean(body?.stateName ?? offline.stateName, 80);
   const pincode = (body?.pincode ?? "").replace(/\D/g, "").slice(0, 6);
   const pan = (body?.pan ?? gstin.slice(2, 12)).trim().toUpperCase().slice(0, 10);
-  const status = (body?.status ?? "Active").trim() || "Active";
-  const taxpayerType = (body?.taxpayerType ?? "").trim();
+  const status = clean(body?.status ?? "Active", 40) || "Active";
+  const taxpayerType = clean(body?.taxpayerType, 80);
 
   await db
     .insert(gstinDirectoryCache)

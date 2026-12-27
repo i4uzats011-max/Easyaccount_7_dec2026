@@ -57,12 +57,16 @@ export async function GET(request: Request) {
 
   const access = await ensureTenantAccess(tenantId, user.id, user.email);
   if (!access) return NextResponse.json({ error: "Forbidden" }, { status: 403 });
+  if (access.permissions.entityId && entityId && entityId !== "ALL" && access.permissions.entityId !== entityId) {
+    return NextResponse.json({ error: "RBAC: user restricted to another branch" }, { status: 403 });
+  }
+  const scopedEntId = access.permissions.entityId || (entityId && entityId !== "ALL" ? entityId : null);
 
   await ensureErpSchemaReady();
 
   const conditions = [eq(entityGstRegistrations.tenant_id, tenantId)];
-  if (entityId && entityId !== "ALL") {
-    conditions.push(eq(entityGstRegistrations.entity_id, entityId));
+  if (scopedEntId) {
+    conditions.push(eq(entityGstRegistrations.entity_id, scopedEntId));
   }
 
   const rows = await db
@@ -93,6 +97,9 @@ export async function POST(request: Request) {
   const access = await ensureTenantAccess(d.tenantId, user.id, user.email);
   if (!access || (!access.permissions.canPost && access.role !== "MASTER_ADMIN")) {
     return NextResponse.json({ error: "RBAC: permission denied" }, { status: 403 });
+  }
+  if (access.permissions.entityId && access.permissions.entityId !== d.entityId) {
+    return NextResponse.json({ error: "RBAC: user restricted to another branch" }, { status: 403 });
   }
 
   await ensureErpSchemaReady();
@@ -176,6 +183,9 @@ export async function PATCH(request: Request) {
   const access = await ensureTenantAccess(d.tenantId, user.id, user.email);
   if (!access || (!access.permissions.canPost && access.role !== "MASTER_ADMIN")) {
     return NextResponse.json({ error: "RBAC: permission denied" }, { status: 403 });
+  }
+  if (access.permissions.entityId && access.permissions.entityId !== d.entityId) {
+    return NextResponse.json({ error: "RBAC: user restricted to another branch" }, { status: 403 });
   }
 
   await ensureErpSchemaReady();
@@ -281,7 +291,15 @@ export async function DELETE(request: Request) {
   await ensureErpSchemaReady();
   await db
     .delete(entityGstRegistrations)
-    .where(and(eq(entityGstRegistrations.tenant_id, tenantId), eq(entityGstRegistrations.id, id)));
+    .where(
+      and(
+        eq(entityGstRegistrations.tenant_id, tenantId),
+        eq(entityGstRegistrations.id, id),
+        ...(access.permissions.entityId
+          ? [eq(entityGstRegistrations.entity_id, access.permissions.entityId)]
+          : [])
+      )
+    );
 
   return NextResponse.json({ ok: true });
 }

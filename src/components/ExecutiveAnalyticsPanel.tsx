@@ -516,7 +516,7 @@ export function ExecutiveAnalyticsPanel({
           {(
             [
               ["overview", "Forecast & CCC"],
-              ["settlement", "Group Lena/Dena & Settle"],
+              ["settlement", "Group Balances & Settle"],
               ["a2z", "A-Z Reports & 3CD"],
               ["alerts", `Alerts Hub (${unifiedAlerts.totalCount})`],
               ["stockparty", "Stock×Party & Refund"],

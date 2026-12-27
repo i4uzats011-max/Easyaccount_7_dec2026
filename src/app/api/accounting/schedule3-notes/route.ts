@@ -62,11 +62,15 @@ export async function GET(request: Request) {
 
   const access = await ensureTenantAccess(tenantId, user.id, user.email);
   if (!access) return NextResponse.json({ error: "Forbidden" }, { status: 403 });
+  const reqEntityId = url.searchParams.get("entityId");
+  if (access.permissions.entityId && reqEntityId && reqEntityId !== "ALL" && access.permissions.entityId !== reqEntityId) {
+    return NextResponse.json({ error: "RBAC: user restricted to another branch" }, { status: 403 });
+  }
 
   const framework = url.searchParams.get("framework") === "IND_AS" ? "IND_AS" : "AS";
   const result = await generateSchedule3BalanceSheetAndNotes({
     tenantId,
-    entityId: url.searchParams.get("entityId"),
+    entityId: access.permissions.entityId || reqEntityId,
     from: url.searchParams.get("from"),
     to: url.searchParams.get("to"),
     framework,
@@ -120,6 +124,14 @@ export async function POST(request: Request) {
 
   if (d.action === "map_ledger") {
     const eid = d.entityId ?? null;
+    const accCheck = await db.execute(sql`
+      SELECT id FROM chart_of_accounts
+      WHERE id = ${d.accountId}::uuid AND tenant_id = ${d.tenantId}::uuid
+      LIMIT 1
+    `);
+    if (!accCheck.rows || accCheck.rows.length === 0) {
+      return NextResponse.json({ error: "Account not found in tenant" }, { status: 404 });
+    }
     await db.transaction(async (tx) => {
       await tx.execute(sql`
         DELETE FROM bs_ledger_mappings

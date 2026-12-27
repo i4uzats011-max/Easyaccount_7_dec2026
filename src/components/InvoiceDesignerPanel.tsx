@@ -690,7 +690,18 @@ export function InvoiceDesignerPanel({
                         </span>
                       </div>
                       <div className="font-bold text-slate-900 text-[11px]">{tpl.name}</div>
-                      <div className="text-[10px] text-slate-500">{tpl.layoutStyle.replaceAll("_", " ")} • {tpl.industry}</div>
+                      <div className="text-[10px] text-slate-500">
+                        {({
+                          mybillbook_ornate: "Ornate Classic",
+                          billbook_grid: "GST Bill Book",
+                          tally_boxed: "Classic Boxed",
+                          sidebar_accent: "Sidebar Accent",
+                          minimal_clean: "Minimal Clean",
+                          export_customs: "Export / Customs",
+                          thermal_pos: "80mm Thermal",
+                          banner: "Modern Banner",
+                        } as Record<string, string>)[tpl.layoutStyle] || tpl.layoutStyle.replaceAll("_", " ")} • {tpl.industry}
+                      </div>
                     </button>
                   );
                 })}

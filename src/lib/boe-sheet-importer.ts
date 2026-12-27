@@ -1,7 +1,7 @@
 /**
  * Multi-Format BOE Import Purchase & Export Sales Sheet / CSV / E-Way JSON Importer.
- * Designed around real commercial workflows (USI-265..268 Book1.xlsx, v1.xlsm, EWAY_BILL.json,
- * Overseas Packing/Clearance sheets, and Clean Standard Import/Export CSV templates).
+ * Supports commercial Excel/CSV shipment workbooks, EWAY_BILL.json,
+ * packing/clearance registers, and standard Import/Export CSV templates.
  */
 
 import { canonicalizeUnderscoreItemName } from "./unit-conversion";
@@ -341,7 +341,7 @@ function normColName(h: string): string {
   return (h || "").toLowerCase().replace(/[^a-z0-9]/g, "");
 }
 
-/** Auto-detect and parse any 2D tabular grid (Standard Template, Book1.xlsx, Warehouse Clearance) into clean drafts. */
+/** Auto-detect and parse any 2D tabular grid (Standard Template, Commercial Workbook, Clearance Sheet) into clean drafts. */
 export function parseTabularSheetRows(rows: string[][]): NormalizedVoucherDraft[] {
   if (rows.length < 2) return [];
   // Find best header row in first 6 rows

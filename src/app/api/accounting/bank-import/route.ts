@@ -894,7 +894,7 @@ export async function POST(request: Request) {
             targetAcc = newAcc;
             createdLedgersCount++;
 
-            // Also create a Party Profile cleanly (Unregistered — never force GSTIN per User Rule 3.2)
+            // Create Party Profile as Unregistered unless GSTIN is verified
             if (/debtor|creditor/i.test(subGrp) && !partyByNormName.has(normLedgerKey(newAcc.name))) {
               await tx.insert(partyProfiles).values({
                 tenant_id: tenantId,

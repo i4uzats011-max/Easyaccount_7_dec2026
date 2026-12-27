@@ -46,7 +46,7 @@ export async function GET(request: Request) {
         billingWarning: "unavailable",
       })),
       fetch("https://api.github.com/repos/i4uzats011-max/Easyaccount_7_dec2026/actions/runs?per_page=5", {
-        headers: { "User-Agent": "FinLedger-Admin-Console" },
+        headers: { "User-Agent": "EasyAccount-Admin-Console" },
         cache: "no-store",
         signal: AbortSignal.timeout(8000),
       })

@@ -38,7 +38,7 @@ export const ABC_HOLDING_PROFILE = {
   financialYearEnd: "2027-03-31",
   booksBeginningFrom: "2019-04-01",
   description:
-    "Main Holding Company uniting independent GST/Non-GST Trading, Import/Export, and Machinery/Manufacturing subsidiaries discovered from /xml/, with PAN-based cross-subsidiary party consolidation and centralized ML intelligence.",
+    "Main Holding Company uniting independent GST/Non-GST Trading, Import/Export, and Machinery/Manufacturing subsidiaries with PAN-based cross-subsidiary party consolidation and centralized ML intelligence.",
 };
 
 export const ABC_MACHINERY_AND_TRADING_ACCOUNTS = [

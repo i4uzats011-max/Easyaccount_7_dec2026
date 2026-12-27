@@ -1880,7 +1880,7 @@ export function SapErpApp({ initialData, initialSealedVouchers }: Props) {
               EA
             </div>
             <div>
-              <div className="font-bold text-slate-900">EasyAccount • myBillBook Edition</div>
+              <div className="font-bold text-slate-900">EasyAccount Cloud ERP</div>
               <div className="text-[11px] text-slate-500">Multi-Company GST &amp; Non-GST Billing + Google Drive BYOS</div>
             </div>
           </div>
@@ -2106,7 +2106,7 @@ export function SapErpApp({ initialData, initialSealedVouchers }: Props) {
                   required
                   value={orgName}
                   onChange={(e) => setOrgName(e.target.value)}
-                  placeholder="e.g. SAHIJ INDUSTRIES"
+                  placeholder="e.g. Acme Trading Pvt Ltd"
                   className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm font-semibold text-slate-900"
                 />
               </div>
@@ -2117,7 +2117,7 @@ export function SapErpApp({ initialData, initialSealedVouchers }: Props) {
                 <input
                   value={orgLegalName}
                   onChange={(e) => setOrgLegalName(e.target.value)}
-                  placeholder="e.g. BALVINDER SINGH"
+                  placeholder="e.g. Authorized Signatory"
                   className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm font-medium text-slate-900"
                 />
               </div>
@@ -5469,7 +5469,7 @@ export function SapErpApp({ initialData, initialSealedVouchers }: Props) {
                     required
                     value={newCoName}
                     onChange={(e) => setNewCoName(e.target.value)}
-                    placeholder="Company / Trade Name (e.g. SAHIJ INDUSTRIES)"
+                    placeholder="Company / Trade Name (e.g. Acme Trading Pvt Ltd)"
                     className="rounded-lg border border-slate-300 bg-white px-3 py-2 font-semibold text-slate-900"
                   />
                   <input
@@ -5973,7 +5973,7 @@ export function SapErpApp({ initialData, initialSealedVouchers }: Props) {
                         Import Purchase (BOE) &amp; Export Sales Sheet Importer (.xlsx / .xlsm / .csv / EWAY_BILL.json)
                       </h3>
                       <p className="text-xs text-slate-500">
-                        Upload your real shipment workbooks (<code>Book1.xlsx</code>, <code>v1.xlsm</code>, <code>USI-266.xlsx</code>), NIC <code>EWAY_BILL.json</code>, or our Standard CSV Templates to auto-post FX → INR entries into PostgreSQL &amp; GSTR-1 / 2B / 3B.
+                        Upload your shipment workbooks (<code>.xlsx</code>, <code>.xlsm</code>, <code>.csv</code>), NIC <code>EWAY_BILL.json</code>, or our Standard CSV Templates to auto-post FX → INR entries into PostgreSQL &amp; GSTR-1 / 2B / 3B.
                       </p>
                     </div>
                     <div className="flex flex-wrap gap-2 text-xs">

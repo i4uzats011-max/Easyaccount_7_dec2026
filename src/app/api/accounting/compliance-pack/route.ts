@@ -19,8 +19,11 @@ export async function GET(request: Request) {
 
   const access = await ensureTenantAccess(tenantId, user.id, user.email);
   if (!access) return NextResponse.json({ error: "Forbidden" }, { status: 403 });
+  if (access.permissions.entityId && entityId && entityId !== "ALL" && access.permissions.entityId !== entityId) {
+    return NextResponse.json({ error: "RBAC: user restricted to another branch" }, { status: 403 });
+  }
 
-  const pack = await buildEnterpriseCompliancePack(tenantId, entityId);
+  const pack = await buildEnterpriseCompliancePack(tenantId, access.permissions.entityId || entityId);
   return NextResponse.json(pack);
 }
 

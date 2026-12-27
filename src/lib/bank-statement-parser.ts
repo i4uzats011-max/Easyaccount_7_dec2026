@@ -449,7 +449,7 @@ export function extractStatementHeaderMetadata(
 function parseCleanMoneyWithSide(val: string | undefined): { amount: number; side: "DR" | "CR" | "" } {
   if (!val) return { amount: 0, side: "" };
   const upper = val.toUpperCase();
-  const isNeg = /^\s*[-–(]\s*[₹RsINR\s]*\d/.test(val);
+  const isNeg = /^\s*[-–(]\s*(?:(?:Rs\.?|INR)\s*)?[₹\s]*\d/i.test(val);
   const side: "DR" | "CR" | "" = /\bCR\b|\(CR\)|CREDIT/.test(upper)
     ? "CR"
     : /\bDR\b|\(DR\)|DEBIT/.test(upper) || isNeg
@@ -457,8 +457,8 @@ function parseCleanMoneyWithSide(val: string | undefined): { amount: number; sid
       : "";
   const cleaned = val
     .replace(/\((?:CR|DR)\)/gi, "")
-    .replace(/\b(?:CR|DR|CREDIT|DEBIT)\b/gi, "")
-    .replace(/[₹,\sRsINR()\-–+]/gi, "")
+    .replace(/\b(?:Rs\.?|INR|CR|DR|CREDIT|DEBIT)\b\.?/gi, "")
+    .replace(/[₹,\s()\-–+]/g, "")
     .trim();
   if (!cleaned || cleaned === "." || !/\d/.test(cleaned)) return { amount: 0, side };
   const n = Math.abs(Number(cleaned));
@@ -547,7 +547,16 @@ function extractXlsxGridFallback(buffer: Buffer): string[][] {
   if (sharedStringsXml) {
     for (const si of sharedStringsXml.match(/<si>[\s\S]*?<\/si>/g) || []) {
       const texts = Array.from(si.matchAll(/<t[^>]*>([\s\S]*?)<\/t>/g)).map((m) =>
-        m[1].replace(/&amp;/g, "&").replace(/&lt;/g, "<").replace(/&gt;/g, ">")
+        m[1]
+          .replace(/&amp;/g, "&")
+          .replace(/&lt;/g, "<")
+          .replace(/&gt;/g, ">")
+          .replace(/&quot;/g, '"')
+          .replace(/&apos;|&#39;/g, "'")
+          .replace(/&#(\d+);/g, (_, d) => {
+            const cp = Number(d);
+            return cp >= 32 && cp <= 0x10ffff ? String.fromCodePoint(cp) : "";
+          })
       );
       sharedStrings.push(texts.join(""));
     }
@@ -576,7 +585,13 @@ function extractXlsxGridFallback(buffer: Buffer): string[][] {
       const vText = cXml.match(/<v>([\s\S]*?)<\/v>/)?.[1] ?? "";
       let val = inlineText !== undefined ? inlineText : vText;
       if (isShared && vText !== "") val = sharedStrings[Number(vText)] ?? vText;
-      rowCells[colIdx] = String(val || "").replace(/&amp;/g, "&").trim();
+      rowCells[colIdx] = String(val || "")
+        .replace(/&amp;/g, "&")
+        .replace(/&lt;/g, "<")
+        .replace(/&gt;/g, ">")
+        .replace(/&quot;/g, '"')
+        .replace(/&apos;|&#39;/g, "'")
+        .trim();
     }
     if (rowCells.some((c) => c !== "")) grid.push(rowCells);
   }
