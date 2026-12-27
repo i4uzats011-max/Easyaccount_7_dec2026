@@ -73,6 +73,13 @@ export function InvoiceLivePreview({ data }: { data: PdfInvoiceData }) {
 
   const [qrs, setQrs] = useState<PreviewQrCard[]>([]);
   const curSymbol = (data.currencyCode || "INR").toUpperCase() === "INR" ? "₹" : `${data.currencyCode} `;
+  const spMatch = (data.notes || "").match(/\[Service Period:\s*(\d{4}-\d{2}-\d{2})\s+to\s+(\d{4}-\d{2}-\d{2})\]/i);
+  const servicePeriodText =
+    data.serviceFromDate && data.serviceToDate
+      ? `${data.serviceFromDate} → ${data.serviceToDate}`
+      : spMatch
+        ? `${spMatch[1]} → ${spMatch[2]}`
+        : "";
 
   useEffect(() => {
     let alive = true;
@@ -494,6 +501,7 @@ export function InvoiceLivePreview({ data }: { data: PdfInvoiceData }) {
                 {data.vehicleNo && <span>Veh: {data.vehicleNo}</span>}
                 {data.lrNo && <span>LR: {data.lrNo}</span>}
                 {data.referenceNo && <span>PO/Ref: {data.referenceNo}</span>}
+                {servicePeriodText && <span>Service Period: {servicePeriodText}</span>}
               </div>
             </div>
           </div>
@@ -531,8 +539,9 @@ export function InvoiceLivePreview({ data }: { data: PdfInvoiceData }) {
                 {copyBadge && <div className="text-[8.5px] font-semibold text-slate-500">{copyBadge}</div>}
                 <div className="font-mono text-[10px] font-bold mt-1">No: {data.invoiceNumber}</div>
                 <div className="font-mono text-[9px] text-slate-600">Date: {data.invoiceDate} | Due: {data.dueDate}</div>
-                {(data.vehicleNo || data.lrNo || data.referenceNo || data.ewayBillNo) && (
+                {(data.vehicleNo || data.lrNo || data.referenceNo || data.ewayBillNo || servicePeriodText) && (
                   <div className="font-mono text-[8.5px] text-slate-700 mt-0.5 space-x-2">
+                    {servicePeriodText && <span className="font-semibold text-[#4c3cce]">Service Period: {servicePeriodText}</span>}
                     {data.referenceNo && <span>PO/Ref: {data.referenceNo}</span>}
                     {data.vehicleNo && <span>Veh: {data.vehicleNo}</span>}
                     {data.lrNo && <span>LR: {data.lrNo}</span>}

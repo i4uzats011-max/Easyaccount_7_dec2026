@@ -1261,7 +1261,7 @@ export async function parseTallyXmlModel(
         const net = Math.abs(l.debit - l.credit);
         if (/\bigst\b/i.test(l.ledgerName)) igstAmt += net;
         else if (/\bcgst\b/i.test(l.ledgerName)) cgstAmt += net;
-        else if (/\bsgst\b/i.test(l.ledgerName)) sgstAmt += net;
+        else if (/\b(?:sgst|utgst)\b/i.test(l.ledgerName)) sgstAmt += net;
         else if (/\btds\b/i.test(l.ledgerName)) tdsAmt += net;
       }
       const gstAmt = igstAmt + cgstAmt + sgstAmt;

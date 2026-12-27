@@ -211,6 +211,8 @@ export interface PdfInvoiceData {
   partyBillNo?: string;
   partyBillDate?: string;
   dueDate: string;
+  serviceFromDate?: string;
+  serviceToDate?: string;
   currencyCode?: string;
   currencyPrefix?: string;
   exchangeRate?: number;
@@ -1276,6 +1278,13 @@ export async function downloadBeautifulInvoicePdf(data: PdfInvoiceData): Promise
     : (contentWidth - cardGap) / 2;
   const rightCardX = margin + cardWidth + cardGap;
   const thirdCardX = margin + (cardWidth + cardGap) * 2;
+  const spMatch = (data.notes || "").match(/\[Service Period:\s*(\d{4}-\d{2}-\d{2})\s+to\s+(\d{4}-\d{2}-\d{2})\]/i);
+  const servicePeriodText =
+    data.serviceFromDate && data.serviceToDate
+      ? `${data.serviceFromDate} to ${data.serviceToDate}`
+      : spMatch
+        ? `${spMatch[1]} to ${spMatch[2]}`
+        : "";
   const billMetaRaw = [
     data.partyAddress || "",
     [data.partyState ? `State: ${data.partyState}` : "", data.partyPincode ? `PIN: ${data.partyPincode}` : ""]
@@ -1285,6 +1294,7 @@ export async function downloadBeautifulInvoicePdf(data: PdfInvoiceData): Promise
       ? `GSTIN: ${data.partyGstin || "Unregistered"}${data.partyPan ? ` | PAN: ${data.partyPan}` : ""}`
       : data.partyRegType || "Regular Party",
     `Place of Supply: ${data.placeOfSupply}`,
+    servicePeriodText ? `Service Period: ${servicePeriodText}` : "",
     data.isGstActive ? `Reverse Charge (Y/N): ${data.isRcm ? "YES" : "NO"}` : "",
     [data.partyPhone ? `Ph: ${data.partyPhone}` : "", data.partyEmail || ""].filter(Boolean).join(" | "),
     ...(data.billCustomFields || []).filter((f) => f.label.trim() && f.value.trim()).map((f) => `${f.label}: ${f.value}`),

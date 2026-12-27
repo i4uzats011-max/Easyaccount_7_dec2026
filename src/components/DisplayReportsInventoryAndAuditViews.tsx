@@ -257,7 +257,7 @@ export function InventoryAndAuditReportsRenderer({
             {filteredByGodownItems.length > 0 && !hideValue && (
               <tfoot className="bg-slate-900 text-white font-mono font-bold">
                 <tr>
-                  <td className="py-2 px-2.5 font-sans">TOTAL ({filteredByGodownItems.length} Items)</td>
+                  <td className="py-2 px-2.5 font-sans" title="Quantities across items may span different units (PCS/KGS/MTR) — refer to Valuation ₹ for consolidated total">TOTAL ({filteredByGodownItems.length} Items • Mixed Units)</td>
                   <td className="py-2 px-1.5 text-right">{filteredByGodownItems.reduce((s, it) => s + Number(it.openingQty || 0), 0).toFixed(2)}</td>
                   <td />
                   <td className="py-2 px-1.5 text-right">₹{fmtInr(filteredByGodownItems.reduce((s, it) => s + Number(it.openingVal || 0), 0))}</td>
@@ -611,7 +611,7 @@ export function InventoryAndAuditReportsRenderer({
               {filteredItems.length > 0 && (
                 <tfoot className="bg-slate-900 text-white font-bold">
                   <tr>
-                    <td className="py-2 px-3 font-sans">TOTAL ({filteredItems.length} Items)</td>
+                    <td className="py-2 px-3 font-sans" title="Quantities across items may span different units (PCS/KGS/MTR)">TOTAL ({filteredItems.length} Items • Mixed Units)</td>
                     <td className="py-2 px-2 text-right">{filteredItems.reduce((s, it) => s + Number(it.qtyOnHand || 0), 0).toFixed(2)}</td>
                     <td className="py-2 px-2 text-right">{filteredItems.reduce((s, it) => s + Number(((it.ageing as Record<string, number>)?.b0Qty) || 0), 0).toFixed(2)}</td>
                     <td className="py-2 px-2 text-right">{filteredItems.reduce((s, it) => s + Number(((it.ageing as Record<string, number>)?.b1Qty) || 0), 0).toFixed(2)}</td>

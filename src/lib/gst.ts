@@ -125,6 +125,7 @@ export async function callGstinApi(
     headers: getGstinApiHeaders(apiKey),
     ...(body !== undefined ? { body: JSON.stringify(body) } : {}),
     cache: "no-store",
+    signal: AbortSignal.timeout(15000),
   });
   const data = await res.json().catch(() => ({}));
   return { ok: res.ok, status: res.status, data };

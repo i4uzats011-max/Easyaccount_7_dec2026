@@ -5846,6 +5846,8 @@ export function SalesInvoiceStudio({
       grandTotal: computed.grandTotal,
       amountInWords: amountInIndianWords(computed.grandTotal),
       notes: narration,
+      serviceFromDate: serviceFromDate || undefined,
+      serviceToDate: serviceToDate || undefined,
       transporterName: ewbTransporterName.trim() || undefined,
       transporterId: ewbTransporterId.trim().toUpperCase() || undefined,
       vehicleNo: ewbVehicleNo.replace(/\s+/g, "").toUpperCase(),

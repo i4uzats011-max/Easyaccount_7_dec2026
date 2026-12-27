@@ -113,8 +113,10 @@ export interface GstReconSummaryReport {
 const GSTIN_REGEX = /^[0-9]{2}[A-Z]{5}[0-9]{4}[A-Z]{1}[1-9A-Z]{1}Z[0-9A-Z]{1}$/;
 
 export function toMmYyyy(isoDate: string): string {
-  if (!isoDate || isoDate.length < 7) return "";
-  const [y, m] = isoDate.split("-");
+  const s = (isoDate || "").trim();
+  if (/^\d{6}$/.test(s)) return s;
+  if (!s || s.length < 7) return "";
+  const [y, m] = s.split("-");
   if (!y || !m || y.length !== 4) return "";
   return `${m.padStart(2, "0")}${y}`;
 }
@@ -373,10 +375,12 @@ export function buildGstReconReport(input: {
       pSgst = num(matchedPortal.samt);
       pTax = Number((pIgst + pCgst + pSgst + num(matchedPortal.csamt)).toFixed(2));
       pTot = num(matchedPortal.val);
-      portalPeriod = matchedPortal.ret_period || portalPeriod;
+      portalPeriod = toMmYyyy(matchedPortal.ret_period || "") || matchedPortal.ret_period || portalPeriod;
 
       const diffTaxable = Math.abs(Math.abs(txval) - Math.abs(pTaxable));
       const diffTax = Math.abs(Math.abs(bTax) - Math.abs(pTax));
+      const signedDispTaxDiff = (Math.abs(bTax) - Math.abs(pTax)).toFixed(2);
+      const signedDispTaxableDiff = (Math.abs(txval) - Math.abs(pTaxable)).toFixed(2);
 
       if (uncertainReason) {
         bucket = "UNCERTAIN";
@@ -391,7 +395,7 @@ export function buildGstReconReport(input: {
         reason = "Exact Match";
       } else {
         bucket = "MISMATCHED";
-        reason = `Tax diff ₹${(bTax - pTax).toFixed(2)} | Taxable diff ₹${(txval - pTaxable).toFixed(2)}`;
+        reason = `Tax diff ₹${signedDispTaxDiff} | Taxable diff ₹${signedDispTaxableDiff}`;
       }
     } else if (uncertainReason) {
       bucket = "UNCERTAIN";

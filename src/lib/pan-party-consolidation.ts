@@ -177,7 +177,7 @@ export async function computePanConsolidatedPartyLedgers(
         FROM vouchers v
         WHERE v.tenant_id = ${tenantId}::uuid
           AND v.status = 'POSTED'
-          AND v.payment_status <> 'PAID'
+          AND COALESCE(v.payment_status, 'OPEN') <> 'PAID'
           AND trim(coalesce(v.party_name, '')) <> ''
           ${opts?.entityId ? sql`AND v.entity_id = ${opts.entityId}::uuid` : sql``}
         GROUP BY v.entity_id, lower(trim(v.party_name))

@@ -56,7 +56,9 @@ export async function GET(request: Request) {
     return true;
   });
 
-  const gstEntities = entityList.filter((e) => e.is_gst_registered);
+  const gstEntities = entityList.filter(
+    (e) => e.is_gst_registered && (!entityId || e.id === entityId)
+  );
   const iffMode = url.searchParams.get("iff") === "true";
   const nowD = new Date();
   const defaultRetPeriod = `${String(nowD.getMonth() + 1).padStart(2, "0")}${nowD.getFullYear()}`;

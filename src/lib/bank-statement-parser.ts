@@ -730,18 +730,26 @@ function parseTabularGrid(
           c.includes("withdrawl") ||
           c === "dr" ||
           c.includes("paid out") ||
-          c.includes("outflow") ||
-          c.includes("payment")
+          c.includes("outflow")
       );
+      if (drCol < 0) {
+        drCol = lower.findIndex(
+          (c) => c.includes("payment") && !/\b(mode|ref|type|date|id|no|num|status|method|detail|remark|desc)\b/.test(c)
+        );
+      }
       crCol = lower.findIndex(
         (c) =>
           c.includes("credit") ||
           c.includes("deposit") ||
           c === "cr" ||
           c.includes("paid in") ||
-          c.includes("inflow") ||
-          c.includes("receipt")
+          c.includes("inflow")
       );
+      if (crCol < 0) {
+        crCol = lower.findIndex(
+          (c) => c.includes("receipt") && !/\b(mode|ref|type|date|id|no|num|status|method|detail|remark|desc)\b/.test(c)
+        );
+      }
       amtCol = lower.findIndex(
         (c) =>
           c === "amount" ||
