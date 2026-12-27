@@ -1,7 +1,7 @@
 import "server-only";
 import { createRealtime } from "@neon/realtime/server";
 import { drizzleAdapter } from "@neon/realtime-drizzle";
-import { desc, eq, getTableColumns } from "drizzle-orm";
+import { and, desc, eq, getTableColumns } from "drizzle-orm";
 import { db, vouchers } from "@/db";
 
 function getDbNameFromUrl(): string {
@@ -31,21 +31,25 @@ export function getRealtime() {
   return cachedRealtime;
 }
 
-export function liveVouchersQuery(tenantId: string) {
+export function liveVouchersQuery(tenantId: string, entityId?: string | null) {
   return db
     .select(getTableColumns(vouchers))
     .from(vouchers)
-    .where(eq(vouchers.tenant_id, tenantId))
+    .where(
+      entityId
+        ? and(eq(vouchers.tenant_id, tenantId), eq(vouchers.entity_id, entityId))
+        : eq(vouchers.tenant_id, tenantId)
+    )
     .orderBy(desc(vouchers.created_at))
     .limit(50);
 }
 
-export async function sealLiveVouchersQuery(tenantId: string) {
+export async function sealLiveVouchersQuery(tenantId: string, entityId?: string | null) {
   try {
     const rt = getRealtime();
     if (!rt) return null;
     return await rt.seal({
-      query: liveVouchersQuery(tenantId),
+      query: liveVouchersQuery(tenantId, entityId),
     });
   } catch (err) {
     console.warn("[realtime] Skipping live query seal:", err instanceof Error ? err.message : err);

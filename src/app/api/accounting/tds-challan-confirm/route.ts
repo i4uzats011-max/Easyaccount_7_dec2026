@@ -9,6 +9,7 @@ import { parseEntityFeatures } from "@/lib/features";
 import { resolvePanFromInputs } from "@/lib/gstin-utils";
 
 const PAN_RE = /^[A-Z]{5}[0-9]{4}[A-Z]$/;
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 function inferTdsSectionFromBill(v: {
   voucher_type: string;
@@ -55,7 +56,10 @@ export async function GET(request: Request) {
   const tenantId = url.searchParams.get("tenantId");
   const entityId = url.searchParams.get("entityId");
   const month = url.searchParams.get("month") || new Date().toISOString().slice(0, 7);
-  if (!tenantId) return NextResponse.json({ error: "tenantId required" }, { status: 400 });
+  if (!tenantId || !UUID_RE.test(tenantId)) return NextResponse.json({ error: "Valid tenantId UUID required" }, { status: 400 });
+  if (entityId && entityId !== "ALL" && !UUID_RE.test(entityId)) {
+    return NextResponse.json({ error: "Valid entityId UUID required" }, { status: 400 });
+  }
 
   const access = await ensureTenantAccess(tenantId, user.id, user.email);
   if (!access) return NextResponse.json({ error: "Forbidden" }, { status: 403 });
@@ -115,6 +119,7 @@ export async function GET(request: Request) {
   }> = [];
 
   for (const v of monthVouchers) {
+    if (Number(v.tds_amount || 0) > 0 || (v.voucher_sub_type || "").startsWith("TDS_CHALLAN_")) continue;
     const inferred = inferTdsSectionFromBill(v);
     if (!inferred) continue;
     const baseAmount = Math.abs(Number(v.taxable_amount || v.total_amount || 0));
@@ -281,6 +286,7 @@ export async function POST(request: Request) {
           line_no: 1,
           debit: item.tdsAmount.toFixed(2),
           credit: "0.00",
+          is_party_ledger: true,
           description: `TDS u/s ${d.sectionCode} deducted (${item.partyName}) — Challan ${d.challanSerialNo}`,
         },
         {

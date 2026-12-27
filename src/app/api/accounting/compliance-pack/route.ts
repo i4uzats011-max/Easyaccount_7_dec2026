@@ -9,6 +9,8 @@ import {
   recordComplianceAuditEvent,
 } from "@/lib/enterprise-compliance-pack";
 
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
 export async function GET(request: Request) {
   await connection();
   const user = await requireSessionUser();
@@ -17,7 +19,10 @@ export async function GET(request: Request) {
   const url = new URL(request.url);
   const tenantId = url.searchParams.get("tenantId");
   const entityId = url.searchParams.get("entityId");
-  if (!tenantId) return NextResponse.json({ error: "tenantId required" }, { status: 400 });
+  if (!tenantId || !UUID_RE.test(tenantId)) return NextResponse.json({ error: "Valid tenantId UUID required" }, { status: 400 });
+  if (entityId && entityId !== "ALL" && !UUID_RE.test(entityId)) {
+    return NextResponse.json({ error: "Valid entityId UUID required" }, { status: 400 });
+  }
 
   const access = await ensureTenantAccess(tenantId, user.id, user.email);
   if (!access) return NextResponse.json({ error: "Forbidden" }, { status: 403 });
@@ -41,8 +46,11 @@ export async function POST(request: Request) {
     remarks?: string;
     partyName?: string;
   };
-  if (!body.tenantId || !body.action) {
-    return NextResponse.json({ error: "tenantId and action required" }, { status: 400 });
+  if (!body.tenantId || !UUID_RE.test(body.tenantId) || !body.action) {
+    return NextResponse.json({ error: "Valid tenantId UUID and action required" }, { status: 400 });
+  }
+  if (body.voucherId && !UUID_RE.test(body.voucherId)) {
+    return NextResponse.json({ error: "Valid voucherId UUID required" }, { status: 400 });
   }
 
   const access = await ensureTenantAccess(body.tenantId, user.id, user.email);

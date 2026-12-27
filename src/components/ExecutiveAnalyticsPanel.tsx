@@ -411,6 +411,10 @@ export function ExecutiveAnalyticsPanel({
   async function confirmTdsChallan(sectionCode: string) {
     const picked = tdsDrafts.filter((d) => d.sectionCode === sectionCode && tdsSelected.has(d.voucherId));
     if (picked.length === 0) return;
+    if (new Set(picked.map((p) => p.entityId)).size > 1) {
+      setTdsMsg("Select TDS entries from one company/subsidiary at a time before confirming a challan.");
+      return;
+    }
     setTdsBusy(true);
     setTdsMsg(null);
     try {

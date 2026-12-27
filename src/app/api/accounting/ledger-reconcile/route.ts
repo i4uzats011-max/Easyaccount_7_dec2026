@@ -7,6 +7,8 @@ import { requireSessionUser } from "@/lib/auth/server";
 import { reconcileStatementAgainstBooks, type ReconRowInput } from "@/lib/ledger-reconciliation";
 import { parseAnyBankStatementFile } from "@/lib/bank-statement-parser";
 
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
 const jsonSchema = z.object({
   tenantId: z.string().uuid(),
   entityId: z.string().uuid().optional().nullable(),
@@ -115,8 +117,14 @@ export async function POST(request: Request) {
     const targetName = String(form.get("targetName") || "");
     const accountId = String(form.get("accountId") || "") || null;
     const file = form.get("file");
-    if (!tenantId || !(file instanceof File)) {
-      return NextResponse.json({ error: "tenantId and file are required" }, { status: 400 });
+    if (!tenantId || !UUID_RE.test(tenantId) || !(file instanceof File)) {
+      return NextResponse.json({ error: "Valid tenantId UUID and file are required" }, { status: 400 });
+    }
+    if (entityId && entityId !== "ALL" && !UUID_RE.test(entityId)) {
+      return NextResponse.json({ error: "Valid entityId UUID required" }, { status: 400 });
+    }
+    if (accountId && !UUID_RE.test(accountId)) {
+      return NextResponse.json({ error: "Valid accountId UUID required" }, { status: 400 });
     }
     if (file.size > 25 * 1024 * 1024) {
       return NextResponse.json({ error: "Statement file exceeds 25 MB limit." }, { status: 400 });
@@ -150,7 +158,10 @@ export async function POST(request: Request) {
             ? and(eq(chartOfAccounts.tenant_id, tenantId), eq(chartOfAccounts.entity_id, scopedEntId))
             : eq(chartOfAccounts.tenant_id, tenantId)
         );
-      const hit = coaRows.find((a) => a.name.toLowerCase().includes(targetName.trim().toLowerCase()));
+      const needle = targetName.trim().toLowerCase();
+      const hit =
+        coaRows.find((a) => a.name.trim().toLowerCase() === needle) ??
+        coaRows.find((a) => a.name.toLowerCase().includes(needle));
       if (hit) resolvedAccountId = hit.id;
     }
 

@@ -628,6 +628,16 @@ export async function POST(request: Request) {
     d.panNumber,
     d.isGstRegistered ? d.gstin : ""
   );
+  if (d.parentEntityId) {
+    const [validParent] = await db
+      .select({ id: entities.id })
+      .from(entities)
+      .where(and(eq(entities.id, d.parentEntityId), eq(entities.tenant_id, d.tenantId)))
+      .limit(1);
+    if (!validParent) {
+      return NextResponse.json({ error: "Parent company not found in this workspace." }, { status: 404 });
+    }
+  }
 
   const [entity] = await db
     .insert(entities)
@@ -644,7 +654,7 @@ export async function POST(request: Request) {
       pincode: d.pincode.replace(/\D/g, "").slice(0, 6),
       is_gst_registered: d.isGstRegistered,
       gstin: d.isGstRegistered ? d.gstin.toUpperCase() : "",
-      state_code: d.gstin ? d.gstin.slice(0, 2) : d.stateCode,
+      state_code: d.isGstRegistered && d.gstin ? d.gstin.slice(0, 2) : d.stateCode,
       eway_username: d.ewayUsername,
       tan_number: d.tanNumber.toUpperCase(),
       books_beginning_from: d.booksBeginningFrom,
@@ -810,6 +820,19 @@ export async function PATCH(request: Request) {
     updateSet.name = d.name.trim();
   }
   if (d.parentEntityId !== undefined) {
+    if (d.parentEntityId === d.entityId) {
+      return NextResponse.json({ error: "A company cannot be linked as its own parent." }, { status: 400 });
+    }
+    if (d.parentEntityId) {
+      const [validParent] = await db
+        .select({ id: entities.id })
+        .from(entities)
+        .where(and(eq(entities.id, d.parentEntityId), eq(entities.tenant_id, d.tenantId)))
+        .limit(1);
+      if (!validParent) {
+        return NextResponse.json({ error: "Parent company not found in this workspace." }, { status: 404 });
+      }
+    }
     updateSet.parent_entity_id = d.parentEntityId;
   }
   if (d.entityRole !== undefined) {
@@ -830,7 +853,7 @@ export async function PATCH(request: Request) {
   if (d.gstin !== undefined) {
     const cleanGst = d.gstin.trim().toUpperCase();
     updateSet.gstin = nextIsGst ? cleanGst : "";
-    if (cleanGst.length >= 2) {
+    if (nextIsGst && cleanGst.length >= 2) {
       updateSet.state_code = cleanGst.slice(0, 2);
     }
     if (d.panNumber === undefined && !existing.pan_number && nextIsGst) {

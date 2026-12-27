@@ -122,6 +122,9 @@ export async function ensureTenantAccess(
   userId: string,
   userEmail?: string | null
 ) {
+  if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(tenantId)) {
+    return null;
+  }
   const [tenant] = await db.select().from(tenants).where(eq(tenants.id, tenantId)).limit(1);
   if (!tenant) return null;
 

@@ -6,6 +6,8 @@ import { ensureTenantAccess } from "@/lib/accounting";
 import { appendTamperEvidentAuditLog } from "@/lib/audit-edit-log";
 import { requireSessionUser } from "@/lib/auth/server";
 
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
 function modelKey(tenantId: string) {
   return `group_of_company_map:${tenantId}`;
 }
@@ -53,7 +55,7 @@ export async function GET(request: Request) {
 
   const url = new URL(request.url);
   const tenantId = url.searchParams.get("tenantId") || "";
-  if (!tenantId) return NextResponse.json({ error: "tenantId is required" }, { status: 400 });
+  if (!tenantId || !UUID_RE.test(tenantId)) return NextResponse.json({ error: "Valid tenantId UUID is required" }, { status: 400 });
 
   const access = await ensureTenantAccess(tenantId, user.id, user.email);
   if (!access) return NextResponse.json({ error: "Forbidden" }, { status: 403 });
@@ -215,6 +217,16 @@ export async function POST(request: Request) {
 
   const key = d.accountId || (d.ledgerName ? d.ledgerName.toLowerCase() : "");
   if (!key) return NextResponse.json({ error: "accountId or ledgerName is required" }, { status: 400 });
+  if (d.accountId) {
+    const [accCheck] = await db
+      .select({ id: chartOfAccounts.id })
+      .from(chartOfAccounts)
+      .where(and(eq(chartOfAccounts.id, d.accountId), eq(chartOfAccounts.tenant_id, d.tenantId)))
+      .limit(1);
+    if (!accCheck) {
+      return NextResponse.json({ error: "Account not found in this workspace." }, { status: 404 });
+    }
+  }
 
   const map = await loadTagMap(d.tenantId);
   if (!d.groupOfCompany.trim()) {
