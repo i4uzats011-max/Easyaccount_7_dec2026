@@ -118,6 +118,9 @@ export async function POST(request: Request) {
     if (!tenantId || !(file instanceof File)) {
       return NextResponse.json({ error: "tenantId and file are required" }, { status: 400 });
     }
+    if (file.size > 25 * 1024 * 1024) {
+      return NextResponse.json({ error: "Statement file exceeds 25 MB limit." }, { status: 400 });
+    }
     const access = await ensureTenantAccess(tenantId, user.id, user.email);
     if (!access) return NextResponse.json({ error: "Forbidden" }, { status: 403 });
 

@@ -547,7 +547,7 @@ export async function GET(request: Request) {
 
   if (jobs.some((j) => j.status === "QUEUED")) kickXmlImportQueue();
 
-  const serverFiles = listServerFiles && access.permissions.canCreate ? await listSafeServerXmlFiles() : [];
+  const serverFiles = listServerFiles && access.role === "MASTER_ADMIN" ? await listSafeServerXmlFiles() : [];
   return NextResponse.json({ ok: true, jobs, serverFiles });
 }
 
@@ -604,6 +604,9 @@ export async function POST(request: Request) {
 
   try {
     if (serverXmlFileRaw) {
+      if (access.role !== "MASTER_ADMIN") {
+        return NextResponse.json({ error: "Master Admin role required to import server-staged XML files." }, { status: 403 });
+      }
       const safeBase = sanitizeServerXmlBasename(serverXmlFileRaw);
       if (!safeBase) {
         return NextResponse.json({ error: "Invalid server XML file name." }, { status: 400 });
@@ -627,8 +630,11 @@ export async function POST(request: Request) {
       deleteFileAfter = true;
 
       if (originalFileName.toLowerCase().endsWith(".gz")) {
+        if (fileSizeBytes > 100 * 1024 * 1024) {
+          return NextResponse.json({ error: "Compressed XML (.gz) exceeds 100 MB upload limit." }, { status: 400 });
+        }
         const rawBuf = Buffer.from(await uploadedFile.arrayBuffer());
-        const xmlBuf = await gunzip(rawBuf);
+        const xmlBuf = await gunzip(rawBuf, { maxOutputLength: 512 * 1024 * 1024 });
         await fs.writeFile(workingPath, xmlBuf);
         fileSizeBytes = xmlBuf.length;
       } else {

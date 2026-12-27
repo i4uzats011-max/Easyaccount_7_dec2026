@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useState, useSyncExternalStore } from "react";
 import { Activity, CheckCircle2, Cpu, Globe, RefreshCw, ShieldAlert, Sliders, XCircle } from "lucide-react";
 import type { EntityFeatureFlags } from "@/lib/features";
 
@@ -30,6 +30,19 @@ interface AdminOverviewData {
     accuracy_score: string;
     samples_trained: number;
   }>;
+  auditChain?: {
+    valid: boolean;
+    checkedCount: number;
+    brokenAtSeq?: number;
+    windowTrimmed?: boolean;
+    totalRecorded: number;
+    lastEventAt: string | null;
+  };
+  backupPolicy?: {
+    neonSyncConfigured: boolean;
+    schedule: string;
+    mode: string;
+  };
   workflowRuns: Array<{
     id: number;
     name: string;
@@ -61,19 +74,15 @@ export function AdminControlPanel({
   const [overview, setOverview] = useState<AdminOverviewData | null>(null);
   const [agentOutput, setAgentOutput] = useState<Record<string, unknown> | null>(null);
   const [busy, setBusy] = useState(false);
-  const [originInfo, setOriginInfo] = useState<{ origin: string; isHttps: boolean }>({
-    origin: "",
-    isHttps: false,
-  });
-
-  useEffect(() => {
-    if (typeof window !== "undefined") {
-      setOriginInfo({
-        origin: window.location.origin,
-        isHttps: window.location.protocol === "https:",
-      });
-    }
-  }, []);
+  const originUrl = useSyncExternalStore(
+    () => () => {},
+    () => window.location.origin,
+    () => ""
+  );
+  const originInfo = {
+    origin: originUrl,
+    isHttps: originUrl.startsWith("https://"),
+  };
 
   const loadOverview = useCallback(async () => {
     setBusy(true);
@@ -90,8 +99,22 @@ export function AdminControlPanel({
   }, [tenantId, onError]);
 
   useEffect(() => {
-    loadOverview();
-  }, [loadOverview]);
+    let active = true;
+    (async () => {
+      try {
+        const res = await fetch(`/api/admin/overview?tenantId=${tenantId}`);
+        const json = await res.json();
+        if (!active) return;
+        if (!res.ok) throw new Error(json.error ?? "Failed to load Admin Control Center");
+        setOverview(json);
+      } catch (err) {
+        if (active) onError(err instanceof Error ? err.message : "Admin overview error");
+      }
+    })();
+    return () => {
+      active = false;
+    };
+  }, [tenantId, onError]);
 
   async function toggleEntityFlag(
     entityId: string,
@@ -132,13 +155,13 @@ export function AdminControlPanel({
         res = await fetch("/api/gst/gsp", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ action: "ewaybill_agent_scan" }),
+          body: JSON.stringify({ action: "ewaybill_agent_scan", tenantId }),
         });
       } else {
         res = await fetch("/api/ml/orchestrate", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ action: "retrain" }),
+          body: JSON.stringify({ action: "retrain", tenantId }),
         });
       }
       const json = await res.json();
@@ -163,6 +186,7 @@ export function AdminControlPanel({
     { key: "jobWork", label: "JOB" },
     { key: "batchTracking", label: "BATCH" },
     { key: "payroll", label: "PAY" },
+    { key: "multiCurrencyEnabled", label: "FX" },
   ];
 
   return (
@@ -222,6 +246,34 @@ export function AdminControlPanel({
               {originInfo.isHttps ? "HTTPS Active (Cookies & OAuth OK)" : "HTTP Only — Run certbot SSL for cookies"}
             </div>
           </div>
+          {overview.auditChain && (
+            <div
+              className={`col-span-2 lg:col-span-5 rounded-xl border p-3.5 flex flex-wrap items-center justify-between gap-2 text-xs ${
+                overview.auditChain.valid
+                  ? "border-emerald-500/35 bg-emerald-500/10 text-emerald-200"
+                  : "border-rose-500/40 bg-rose-500/15 text-rose-200"
+              }`}
+            >
+              <div className="flex items-center gap-2">
+                {overview.auditChain.valid ? (
+                  <CheckCircle2 className="h-4 w-4 text-emerald-400 shrink-0" />
+                ) : (
+                  <XCircle className="h-4 w-4 text-rose-400 shrink-0" />
+                )}
+                <span>
+                  <strong>MCA Rule 11(g) SHA-256 Audit Chain:</strong>{" "}
+                  {overview.auditChain.valid
+                    ? `INTACT (${overview.auditChain.checkedCount} verified / ${overview.auditChain.totalRecorded} recorded${overview.auditChain.windowTrimmed ? ", hot 1,000-entry window" : ""})`
+                    : `BROKEN at seq #${overview.auditChain.brokenAtSeq ?? "?"} — inspect immediately!`}
+                </span>
+              </div>
+              {overview.backupPolicy && (
+                <span className="font-mono text-[11px] text-slate-300">
+                  Backup: {overview.backupPolicy.mode} • {overview.backupPolicy.neonSyncConfigured ? "Neon Sync ON" : "Local Only"} ({overview.backupPolicy.schedule})
+                </span>
+              )}
+            </div>
+          )}
         </div>
       )}
 
@@ -277,9 +329,20 @@ export function AdminControlPanel({
                     <span className="font-mono text-emerald-300">{ent.companyCode}</span> — {ent.name}
                     {ent.gstin ? ` (${ent.gstin})` : " (Non-GST)"}
                   </div>
-                  <span className="text-[11px] text-slate-400">
-                    Saved EWB Creds: {ent.hasSavedEwayCreds ? "SAVED" : "Not Set"}
-                  </span>
+                  <div className="flex flex-wrap items-center gap-2 text-[11px]">
+                    {ent.flags.booksLockedUntil && /^\d{4}-\d{2}-\d{2}$/.test(ent.flags.booksLockedUntil) ? (
+                      <span className="rounded bg-amber-500/20 border border-amber-500/40 px-2 py-0.5 font-mono text-amber-200">
+                        OB52 Locked ≤ {ent.flags.booksLockedUntil}
+                      </span>
+                    ) : (
+                      <span className="rounded bg-slate-800 px-2 py-0.5 font-mono text-slate-400">
+                        OB52 Open
+                      </span>
+                    )}
+                    <span className="text-slate-400">
+                      Saved EWB Creds: {ent.hasSavedEwayCreds ? "SAVED" : "Not Set"}
+                    </span>
+                  </div>
                 </div>
                 <div className="flex flex-wrap gap-1.5">
                   {flagKeys.map((fk) => {

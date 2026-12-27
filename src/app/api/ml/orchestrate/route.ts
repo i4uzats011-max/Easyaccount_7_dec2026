@@ -1,5 +1,7 @@
 import { NextResponse } from "next/server";
 import { connection } from "next/server";
+import { eq, or } from "drizzle-orm";
+import { db, tenantMembers, tenants } from "@/db";
 import { requireSessionUser } from "@/lib/auth/server";
 import { ensureErpSchemaReady, ensureTenantAccess } from "@/lib/accounting";
 import { runClosedLoopExecutorAndVerifier } from "@/lib/multi-erp-knowledge";
@@ -33,6 +35,34 @@ export async function POST(request: Request) {
   await ensureErpSchemaReady();
   const body = (await request.json().catch(() => ({}))) as Record<string, unknown>;
   if (body.action === "retrain") {
+    if (typeof body.tenantId === "string" && body.tenantId.length > 0) {
+      const access = await ensureTenantAccess(body.tenantId, user.id, user.email);
+      if (!access || access.role !== "MASTER_ADMIN") {
+        return NextResponse.json({ error: "Master Admin role required to retrain central ML models." }, { status: 403 });
+      }
+    } else {
+      const ownsAny = await db
+        .select({ id: tenants.id })
+        .from(tenants)
+        .where(eq(tenants.owner_user_id, user.id))
+        .limit(1);
+      const memberRows =
+        ownsAny.length > 0
+          ? []
+          : await db
+              .select({ role: tenantMembers.role })
+              .from(tenantMembers)
+              .where(
+                user.email
+                  ? or(eq(tenantMembers.user_id, user.id), eq(tenantMembers.user_email, user.email))
+                  : eq(tenantMembers.user_id, user.id)
+              )
+              .limit(20);
+      const isAllowed = ownsAny.length > 0 || memberRows.some((m) => m.role === "MASTER_ADMIN");
+      if (!isAllowed) {
+        return NextResponse.json({ error: "Master Admin role required to retrain central ML models." }, { status: 403 });
+      }
+    }
     const [result, unifiedMlStack] = await Promise.all([
       runCentralModelRetraining("manual_ui_sync"),
       getUnifiedMlHealth(),

@@ -117,6 +117,13 @@ export async function POST(request: Request) {
       { status: 400 }
     );
   }
+  const totalBytes = uploaded.reduce((s, f) => s + f.size, 0);
+  if (uploaded.length > 80 || totalBytes > 80 * 1024 * 1024) {
+    return NextResponse.json(
+      { error: "Upload exceeds maximum allowed batch limit (80 files / 80 MB)." },
+      { status: 400 }
+    );
+  }
 
   const tenantId = typeof form?.get("tenantId") === "string" ? String(form.get("tenantId")).trim() : "";
   const requestedEntityId = typeof form?.get("entityId") === "string" ? String(form.get("entityId")).trim() : "";

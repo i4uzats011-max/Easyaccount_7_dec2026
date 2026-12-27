@@ -144,8 +144,16 @@ export function FinancialsAndRegistersPanel({
   const [regSearch, setRegSearch] = useState("");
   const [regSubFilter, setRegSubFilter] = useState<RegisterSubFilter>("");
   const [regMonth, setRegMonth] = useState("");
-  const [localFrom, setLocalFrom] = useState("2026-04-01");
-  const [localTo, setLocalTo] = useState("2027-03-31");
+  const [localFrom, setLocalFrom] = useState(() => {
+    const now = new Date();
+    const sy = now.getMonth() >= 3 ? now.getFullYear() : now.getFullYear() - 1;
+    return `${sy}-04-01`;
+  });
+  const [localTo, setLocalTo] = useState(() => {
+    const now = new Date();
+    const sy = now.getMonth() >= 3 ? now.getFullYear() : now.getFullYear() - 1;
+    return `${sy + 1}-03-31`;
+  });
   const activePeriodFrom = periodFrom ?? localFrom;
   const activePeriodTo = periodTo ?? localTo;
   const applyPeriod = (nextFrom: string, nextTo: string) => {

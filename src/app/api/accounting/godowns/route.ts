@@ -4,6 +4,7 @@ import { z } from "zod";
 import {
   accountGroups,
   db,
+  entities,
   godowns,
   inventoryItems,
   inventoryMovements,
@@ -72,6 +73,17 @@ export async function POST(request: Request) {
   await ensureErpSchemaReady();
 
   if (d.kind === "MERGE_GODOWNS") {
+    if (access.role !== "MASTER_ADMIN") {
+      return NextResponse.json({ error: "Master Admin role required to merge godowns." }, { status: 403 });
+    }
+    const [entCheck] = await db
+      .select({ id: entities.id })
+      .from(entities)
+      .where(and(eq(entities.id, d.entityId), eq(entities.tenant_id, d.tenantId)))
+      .limit(1);
+    if (!entCheck) {
+      return NextResponse.json({ error: "Entity not found in tenant." }, { status: 404 });
+    }
     const targetName = d.name.trim() || "Main Location";
     const result = await db.transaction(async (tx) => {
       const existingTarget = await tx

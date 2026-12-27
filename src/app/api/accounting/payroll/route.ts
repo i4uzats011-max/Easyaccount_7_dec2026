@@ -24,6 +24,12 @@ import {
   STATUTORY_PAYROLL_RULEBOOK,
 } from "@/lib/payroll-statutory";
 
+function getCurrentFyStartIso(): string {
+  const now = new Date();
+  const sy = now.getMonth() >= 3 ? now.getFullYear() : now.getFullYear() - 1;
+  return `${sy}-04-01`;
+}
+
 const employeeUpsertSchema = z.object({
   action: z.literal("UPSERT_EMPLOYEE"),
   tenantId: z.string().uuid(),
@@ -36,7 +42,7 @@ const employeeUpsertSchema = z.object({
   dateOfBirth: z.string().max(20).optional().default(""),
   gender: z.enum(["M", "F", "T"]).optional().default("M"),
   maritalStatus: z.enum(["SINGLE", "MARRIED"]).optional().default("SINGLE"),
-  dateOfJoining: z.string().min(4).max(20).optional().default("2026-04-01"),
+  dateOfJoining: z.string().min(4).max(20).optional().default(""),
   dateOfExit: z.string().max(20).optional().default(""),
   exitReason: z.string().max(120).optional().default(""),
   designation: z.string().max(80).optional().default(""),
@@ -231,7 +237,7 @@ export async function POST(request: Request) {
         date_of_birth: d.dateOfBirth.trim(),
         gender: d.gender,
         marital_status: d.maritalStatus,
-        date_of_joining: d.dateOfJoining.trim() || "2026-04-01",
+        date_of_joining: d.dateOfJoining.trim() || getCurrentFyStartIso(),
         date_of_exit: d.dateOfExit.trim(),
         exit_reason: d.exitReason.trim(),
         designation: d.designation.trim(),

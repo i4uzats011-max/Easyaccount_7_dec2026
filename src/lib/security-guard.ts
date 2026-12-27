@@ -153,16 +153,25 @@ export function inspectSecurityGuard(req: NextRequest): NextResponse | null {
   }
 
   // 3. Block obvious SQLi / XSS / path traversal probes in URL or query string
+  // Normalize form-encoded '+' -> space, up to 2 decode passes (catches %2520 / %252e), and inline SQL comments /**/
   let decodedProbe = `${pathname}${search}`;
   try {
     decodedProbe = decodeURIComponent(decodedProbe);
+    if (decodedProbe.includes("%")) {
+      try {
+        decodedProbe = decodeURIComponent(decodedProbe);
+      } catch {
+        // Ignore partial percent sequences on second pass (e.g. legitimate literal '%')
+      }
+    }
   } catch {
     return applySecurityHeaders(
       NextResponse.json({ error: "Malformed request URI" }, { status: 400 }),
       pathname
     );
   }
-  if (EXPLOIT_QUERY_RX.test(decodedProbe)) {
+  const normalizedProbe = decodedProbe.replace(/\+/g, " ").replace(/\/\*[\s\S]*?\*\//g, " ");
+  if (EXPLOIT_QUERY_RX.test(decodedProbe) || EXPLOIT_QUERY_RX.test(normalizedProbe)) {
     return applySecurityHeaders(
       NextResponse.json({ error: "Blocked suspicious request payload" }, { status: 403 }),
       pathname

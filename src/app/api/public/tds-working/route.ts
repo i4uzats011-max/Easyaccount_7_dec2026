@@ -32,16 +32,22 @@ export async function POST(request: Request) {
       return NextResponse.json({ error: "rows array required" }, { status: 400 });
     }
 
+    const now = new Date();
+    const curStartYear = now.getMonth() >= 3 ? now.getFullYear() : now.getFullYear() - 1;
+    const defaultFy = `${curStartYear}-${String(curStartYear + 1).slice(-2)}`;
+    const m = now.getMonth();
+    const defaultQuarter: TdsQuarter = m >= 3 && m <= 5 ? "Q1" : m >= 6 && m <= 8 ? "Q2" : m >= 9 && m <= 11 ? "Q3" : "Q4";
+
     const result = evaluateTdsWorkingWorkspace({
       deductor: {
         tan: typeof body.deductor?.tan === "string" ? body.deductor.tan : undefined,
         pan: typeof body.deductor?.pan === "string" ? body.deductor.pan : undefined,
         name: typeof body.deductor?.name === "string" ? body.deductor.name : undefined,
         category: body.deductor?.category === "NON_COMPANY" ? "NON_COMPANY" : "COMPANY",
-        financialYear: typeof body.deductor?.financialYear === "string" ? body.deductor.financialYear : "2026-27",
+        financialYear: typeof body.deductor?.financialYear === "string" ? body.deductor.financialYear : defaultFy,
         quarter: (["Q1", "Q2", "Q3", "Q4"].includes(String(body.deductor?.quarter))
           ? String(body.deductor?.quarter)
-          : "Q3") as TdsQuarter,
+          : defaultQuarter) as TdsQuarter,
         formType: (["26Q", "24Q", "27Q", "27EQ"].includes(String(body.deductor?.formType))
           ? String(body.deductor?.formType)
           : "26Q") as TdsFormType,

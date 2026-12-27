@@ -125,8 +125,16 @@ export function DisplayMoreReportsPanel({
   const [drillTarget, setDrillTarget] = useState<DrilldownTarget | null>(null);
   const [apiModeOverride, setApiModeOverride] = useState<string | null>(null);
   const [voucherTypeOverride, setVoucherTypeOverride] = useState<string | null>(null);
-  const [localFromDate, setLocalFromDate] = useState("2026-04-01");
-  const [localToDate, setLocalToDate] = useState("2027-03-31");
+  const [localFromDate, setLocalFromDate] = useState(() => {
+    const now = new Date();
+    const sy = now.getMonth() >= 3 ? now.getFullYear() : now.getFullYear() - 1;
+    return `${sy}-04-01`;
+  });
+  const [localToDate, setLocalToDate] = useState(() => {
+    const now = new Date();
+    const sy = now.getMonth() >= 3 ? now.getFullYear() : now.getFullYear() - 1;
+    return `${sy + 1}-03-31`;
+  });
   const fromDate = periodFrom ?? localFromDate;
   const toDate = periodTo ?? localToDate;
   const setFromDate = (next: string) => {

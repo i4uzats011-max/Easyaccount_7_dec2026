@@ -104,8 +104,14 @@ export async function POST(request: Request) {
     if (!tenantId || !voucherId || !(file instanceof File)) {
       return NextResponse.json({ error: "tenantId, voucherId, and PDF/image file are required" }, { status: 400 });
     }
+    if (!(file instanceof File) || file.size > 25 * 1024 * 1024) {
+      return NextResponse.json({ error: "PDF/image file exceeds 25 MB limit." }, { status: 400 });
+    }
     const access = await ensureTenantAccess(tenantId, user.id, user.email);
     if (!access) return NextResponse.json({ error: "Forbidden" }, { status: 403 });
+    if (!access.permissions.canCreate && access.role !== "MASTER_ADMIN" && access.role !== "AUDITOR") {
+      return NextResponse.json({ error: "Insufficient permissions to upload anomaly evidence." }, { status: 403 });
+    }
 
     const [vch] = await db
       .select()
@@ -198,6 +204,16 @@ export async function POST(request: Request) {
       totalActive: queue.records.filter((r) => !r.fullyVerified).length,
       lastScanAt: queue.lastScanAt,
     });
+  }
+
+  if (d.role === "AUDIT" && access.role !== "MASTER_ADMIN" && access.role !== "AUDITOR") {
+    return NextResponse.json(
+      { error: "Only Master Admin or Auditor role can record an Auditor anomaly sign-off." },
+      { status: 403 }
+    );
+  }
+  if (d.role === "USER" && !access.permissions.canCreate && access.role !== "MASTER_ADMIN" && access.role !== "AUDITOR") {
+    return NextResponse.json({ error: "Insufficient permissions to sign off anomaly." }, { status: 403 });
   }
 
   const updated = await applyDualVerification({

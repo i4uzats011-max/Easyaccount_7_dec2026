@@ -46,6 +46,16 @@ function fmt(n: number) {
   return n.toLocaleString("en-IN", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 }
 
+function getDefaultIndianFy() {
+  const now = new Date();
+  const sy = now.getMonth() >= 3 ? now.getFullYear() : now.getFullYear() - 1;
+  return {
+    label: `FY ${String(sy).slice(-2)}-${String(sy + 1).slice(-2)}`,
+    from: `${sy}-04-01`,
+    to: `${sy + 1}-03-31`,
+  };
+}
+
 export function BudgetsAndCostClassesPanel({
   tenantId,
   entities,
@@ -67,12 +77,13 @@ export function BudgetsAndCostClassesPanel({
   const [err, setErr] = useState<string | null>(null);
 
   // Budget form
-  const [bName, setBName] = useState("Indirect Expenses FY 26-27");
+  const defaultFy = getDefaultIndianFy();
+  const [bName, setBName] = useState(() => `Indirect Expenses ${defaultFy.label}`);
   const [bEntityId, setBEntityId] = useState<string>(
     selectedEntityId && selectedEntityId !== "ALL" ? selectedEntityId : ""
   );
-  const [bFrom, setBFrom] = useState("2026-04-01");
-  const [bTo, setBTo] = useState("2027-03-31");
+  const [bFrom, setBFrom] = useState(() => defaultFy.from);
+  const [bTo, setBTo] = useState(() => defaultFy.to);
   const [bTargetType, setBTargetType] = useState<"GROUP" | "LEDGER">("GROUP");
   const [bTargetName, setBTargetName] = useState("Indirect Expenses");
   const [bAmt, setBAmt] = useState("500000");

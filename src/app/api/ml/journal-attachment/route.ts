@@ -140,6 +140,9 @@ export async function POST(request: Request) {
     const d = parsed.data;
     const access = await ensureTenantAccess(d.tenantId, user.id, user.email);
     if (!access) return NextResponse.json({ error: "Forbidden" }, { status: 403 });
+    if (!access.permissions.canCreate && access.role !== "MASTER_ADMIN") {
+      return NextResponse.json({ error: "Write permission required to train journal attachment ML." }, { status: 403 });
+    }
 
     const pattern = await recordJournalAttachmentPattern(d);
     return NextResponse.json({ ok: true, pattern }, { status: 201 });

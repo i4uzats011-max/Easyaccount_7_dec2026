@@ -99,6 +99,9 @@ export async function GET(request: Request) {
 
   let archivedS3Key: string | null = null;
   if (archive) {
+    if (!access.permissions.canCreate && access.role !== "MASTER_ADMIN") {
+      return NextResponse.json({ error: "Write permission required to archive FVU statement." }, { status: 403 });
+    }
     const key = `fvu/${tenantId}/${fileName}`;
     await uploadSystemAsset(key, fvuContent, "text/plain");
     archivedS3Key = key;

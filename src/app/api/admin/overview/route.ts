@@ -9,6 +9,7 @@ import {
   vouchers,
 } from "@/db";
 import { ensureTenantAccess } from "@/lib/accounting";
+import { getTenantAuditModelKey, verifyAuditChain, type TamperEvidentAuditEntry } from "@/lib/audit-edit-log";
 import { listAiGatewayModels } from "@/lib/ai";
 import { requireSessionUser } from "@/lib/auth/server";
 import { parseEntityFeatures } from "@/lib/features";
@@ -28,7 +29,7 @@ export async function GET(request: Request) {
     return NextResponse.json({ error: "Master Admin role required" }, { status: 403 });
   }
 
-  const [entityList, memberList, byosList, voucherCountRes, models, aiModels, ghRuns] =
+  const [entityList, memberList, byosList, voucherCountRes, models, aiModels, ghRuns, auditRow] =
     await Promise.all([
       db.select().from(entities).where(eq(entities.tenant_id, tenantId)),
       db.select().from(tenantMembers).where(eq(tenantMembers.tenant_id, tenantId)),
@@ -50,7 +51,24 @@ export async function GET(request: Request) {
       })
         .then(async (r) => (r.ok ? ((await r.json()) as { workflow_runs?: Array<Record<string, unknown>> }) : null))
         .catch(() => null),
+      db
+        .select()
+        .from(mlModelRegistry)
+        .where(eq(mlModelRegistry.model_key, getTenantAuditModelKey(tenantId)))
+        .limit(1)
+        .then((rows) => rows[0] ?? null),
     ]);
+
+  let auditEntries: TamperEvidentAuditEntry[] = [];
+  if (auditRow?.parameters_json) {
+    try {
+      const parsed = JSON.parse(auditRow.parameters_json) as { entries?: TamperEvidentAuditEntry[] };
+      if (Array.isArray(parsed.entries)) auditEntries = parsed.entries;
+    } catch {
+      auditEntries = [];
+    }
+  }
+  const auditChain = verifyAuditChain(auditEntries);
 
   const workflowRuns = (ghRuns?.workflow_runs ?? []).map((r) => ({
     id: r.id,
@@ -84,6 +102,16 @@ export async function GET(request: Request) {
       flags: parseEntityFeatures(e.feature_flags, e.is_gst_registered),
     })),
     mlModels: models.length > 0 ? models : await db.select().from(mlModelRegistry),
+    auditChain: {
+      ...auditChain,
+      totalRecorded: auditRow?.samples_trained ?? auditEntries.length,
+      lastEventAt: auditEntries.length > 0 ? auditEntries[auditEntries.length - 1].timestamp : null,
+    },
+    backupPolicy: {
+      neonSyncConfigured: Boolean(process.env.BACKUP_DATABASE_URL),
+      schedule: process.env.NIGHTLY_NEON_SYNC_CRON || "30 18 * * * (00:00 IST)",
+      mode: "VPS Local PostgreSQL 17 + Neon Cloud Sync",
+    },
     workflowRuns,
     infrastructure: {
       authBaseUrl: process.env.NEON_AUTH_BASE_URL ?? null,

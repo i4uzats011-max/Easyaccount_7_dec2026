@@ -50,6 +50,8 @@ interface IncomeTaxWorkspacePanelProps {
   onError: (msg: string | null) => void;
 }
 
+import { computeAdvanceTaxSchedule, type TaxEntityConstitution } from "@/lib/advance-tax-engine";
+
 function fmt(n: number) {
   return n.toLocaleString("en-IN", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 }
@@ -77,16 +79,31 @@ export function IncomeTaxWorkspacePanel({
     onChangeSection?.(next);
   };
 
-  // Period / FY Filter
-  const [itPeriodMode, setItPeriodMode] = useState<"FY26_27" | "FY25_26" | "CUSTOM">("FY26_27");
-  const [itFromDate, setItFromDate] = useState("2026-04-01");
-  const [itToDate, setItToDate] = useState("2027-03-31");
+  // Period / FY Filter (dynamically aligned to current Indian Financial Year)
+  const fyNow = useMemo(() => {
+    const d = new Date();
+    const curStartYear = d.getMonth() >= 3 ? d.getFullYear() : d.getFullYear() - 1;
+    return { curStartYear, prevStartYear: curStartYear - 1 };
+  }, []);
+  const [itPeriodMode, setItPeriodMode] = useState<"CURRENT_FY" | "PREV_FY" | "CUSTOM">("CURRENT_FY");
+  const [itFromDate, setItFromDate] = useState(() => `${fyNow.curStartYear}-04-01`);
+  const [itToDate, setItToDate] = useState(() => `${fyNow.curStartYear + 1}-03-31`);
 
   const activeRange = useMemo(() => {
-    if (itPeriodMode === "FY25_26") return { from: "2025-04-01", to: "2026-03-31", ay: "AY 2026-27" };
-    if (itPeriodMode === "CUSTOM") return { from: itFromDate || "2026-04-01", to: itToDate || "2027-03-31", ay: "Custom Period" };
-    return { from: "2026-04-01", to: "2027-03-31", ay: "AY 2027-28" };
-  }, [itPeriodMode, itFromDate, itToDate]);
+    if (itPeriodMode === "PREV_FY") {
+      const py = fyNow.prevStartYear;
+      return { from: `${py}-04-01`, to: `${py + 1}-03-31`, ay: `AY ${py + 1}-${String(py + 2).slice(-2)}` };
+    }
+    if (itPeriodMode === "CUSTOM") {
+      return {
+        from: itFromDate || `${fyNow.curStartYear}-04-01`,
+        to: itToDate || `${fyNow.curStartYear + 1}-03-31`,
+        ay: "Custom Period",
+      };
+    }
+    const cy = fyNow.curStartYear;
+    return { from: `${cy}-04-01`, to: `${cy + 1}-03-31`, ay: `AY ${cy + 1}-${String(cy + 2).slice(-2)}` };
+  }, [itPeriodMode, itFromDate, itToDate, fyNow]);
 
   // Tax Computation & Sec 32 WDV Block Schedule
   const [regime, setRegime] = useState<"COMPANY_115BAA" | "COMPANY_25" | "FIRM_30" | "SLAB_115BAC">("COMPANY_115BAA");
@@ -223,46 +240,26 @@ export function IncomeTaxWorkspacePanel({
       (Number(msme43bhDisallowance) || 0)
   );
 
-  // Accurate Tax + Surcharge + 4% Health & Education Cess Computation
+  // Accurate Tax + Surcharge + Marginal Relief + 4% Health & Education Cess Computation (via shared advance-tax-engine)
   const taxBreakdown = useMemo(() => {
-    let baseTax = 0;
-    let surcharge = 0;
-    if (regime === "COMPANY_115BAA") {
-      baseTax = taxableBusinessIncome * 0.22;
-      surcharge = baseTax * 0.1; // Mandatory 10% SC u/s 115BAA
-    } else if (regime === "COMPANY_25") {
-      baseTax = taxableBusinessIncome * 0.25;
-      if (taxableBusinessIncome > 100000000) surcharge = baseTax * 0.12;
-      else if (taxableBusinessIncome > 10000000) surcharge = baseTax * 0.07;
-    } else if (regime === "FIRM_30") {
-      baseTax = taxableBusinessIncome * 0.3;
-      if (taxableBusinessIncome > 10000000) surcharge = baseTax * 0.12;
-    } else {
-      // Sec 115BAC Revised Slabs (0-4L: 0, 4-8L: 5%, 8-12L: 10%, 12-16L: 15%, 16-20L: 20%, 20-24L: 25%, >24L: 30%)
-      const slabs = [
-        [400000, 0],
-        [400000, 0.05],
-        [400000, 0.1],
-        [400000, 0.15],
-        [400000, 0.2],
-        [400000, 0.25],
-      ] as const;
-      let rem = taxableBusinessIncome;
-      for (const [cap, rate] of slabs) {
-        if (rem <= 0) break;
-        const slice = Math.min(rem, cap);
-        baseTax += slice * rate;
-        rem -= slice;
-      }
-      if (rem > 0) baseTax += rem * 0.3;
-      if (taxableBusinessIncome <= 1200000) baseTax = 0; // Sec 87A Rebate
-      if (taxableBusinessIncome > 5000000 && taxableBusinessIncome <= 10000000) surcharge = baseTax * 0.1;
-      else if (taxableBusinessIncome > 10000000) surcharge = baseTax * 0.15;
-    }
-    const cess = (baseTax + surcharge) * 0.04;
-    const totalTax = baseTax + surcharge + cess;
-    return { baseTax, surcharge, cess, totalTax };
-  }, [regime, taxableBusinessIncome]);
+    const constitutionMap: Record<typeof regime, TaxEntityConstitution> = {
+      COMPANY_115BAA: "COMPANY_115BAA",
+      COMPANY_25: "COMPANY_25",
+      FIRM_30: "LLP_FIRM",
+      SLAB_115BAC: "INDIVIDUAL_NEW_REGIME",
+    };
+    const sched = computeAdvanceTaxSchedule({
+      constitution: constitutionMap[regime],
+      fyStartYear: fyNow.curStartYear,
+      estimatedTaxableIncome: taxableBusinessIncome,
+    });
+    return {
+      baseTax: sched.baseTax,
+      surcharge: sched.surcharge,
+      cess: sched.healthEducationCess,
+      totalTax: sched.grossTaxLiability,
+    };
+  }, [regime, taxableBusinessIncome, fyNow.curStartYear]);
 
   const currentPan =
     currentEntity?.gstin && currentEntity.gstin.length >= 12 ? currentEntity.gstin.slice(2, 12).toUpperCase() : "Not Set";
@@ -437,8 +434,8 @@ export function IncomeTaxWorkspacePanel({
           </span>
           {(
             [
-              ["FY26_27", "FY 2026-27 (AY 27-28)"],
-              ["FY25_26", "FY 2025-26 (AY 26-27)"],
+              ["CURRENT_FY", `FY ${fyNow.curStartYear}-${String(fyNow.curStartYear + 1).slice(-2)} (AY ${String(fyNow.curStartYear + 1).slice(-2)}-${String(fyNow.curStartYear + 2).slice(-2)})`],
+              ["PREV_FY", `FY ${fyNow.prevStartYear}-${String(fyNow.prevStartYear + 1).slice(-2)} (AY ${String(fyNow.prevStartYear + 1).slice(-2)}-${String(fyNow.prevStartYear + 2).slice(-2)})`],
               ["CUSTOM", "Custom Dates (From – To)"],
             ] as const
           ).map(([id, label]) => (
@@ -504,12 +501,12 @@ export function IncomeTaxWorkspacePanel({
                 className="rounded-lg border border-slate-300 bg-slate-50 px-3 py-1.5 font-semibold"
               >
                 <option value="COMPANY_115BAA">Domestic Co. Sec 115BAA (22% + 10% SC + 4% Cess = 25.168%)</option>
-                <option value="COMPANY_25">Domestic Co. &lt;₹400Cr (25% + SC + 4% Cess)</option>
-                <option value="FIRM_30">Partnership Firm / LLP (30% + 4% Cess)</option>
-                <option value="SLAB_115BAC">Individual / HUF New Regime u/s 115BAC (Sec 87A ≤ ₹12L)</option>
+                <option value="COMPANY_25">Domestic Co. &lt;₹400Cr (25% + SC + Marginal Relief + 4% Cess)</option>
+                <option value="FIRM_30">Partnership Firm / LLP (30% + SC + Marginal Relief + 4% Cess)</option>
+                <option value="SLAB_115BAC">Individual / HUF New Regime u/s 115BAC (Sec 87A ≤ ₹12L + Marginal Relief)</option>
               </select>
             </div>
-            <div className="grid grid-cols-1 sm:grid-cols-6 gap-3">
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-7 gap-3">
               <div className="rounded-xl border border-slate-200 bg-slate-50 p-3">
                 <div className="text-[10px] font-bold text-slate-500 uppercase">Books Net Profit</div>
                 <div className="text-base font-extrabold font-mono text-slate-900 mt-1">₹{fmt(netProfit)}</div>
@@ -523,11 +520,21 @@ export function IncomeTaxWorkspacePanel({
                 <div className="text-base font-extrabold font-mono text-emerald-800 mt-1">₹{fmt(wdvComputed.totalDep)}</div>
               </div>
               <div>
-                <label className="block font-semibold text-slate-700 mb-1">Add: 40A(3)/40(a)(ia)</label>
+                <label className="block font-semibold text-slate-700 mb-1">Add: 40A(3) Cash</label>
                 <input
                   type="number"
                   value={disallowances40a3}
                   onChange={(e) => setDisallowances40a3(e.target.value)}
+                  placeholder="0"
+                  className="w-full rounded-lg border border-slate-300 px-3 py-2 font-mono"
+                />
+              </div>
+              <div>
+                <label className="block font-semibold text-slate-700 mb-1">Add: 40(a)(ia) TDS</label>
+                <input
+                  type="number"
+                  value={disallowances40aia}
+                  onChange={(e) => setDisallowances40aia(e.target.value)}
                   placeholder="0"
                   className="w-full rounded-lg border border-slate-300 px-3 py-2 font-mono"
                 />
