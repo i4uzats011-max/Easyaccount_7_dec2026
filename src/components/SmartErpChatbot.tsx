@@ -132,6 +132,21 @@ const TONE_CLS: Record<NonNullable<ChatbotMetricCard["tone"]>, string> = {
   slate: "border-slate-200 bg-slate-50 text-slate-900",
 };
 
+function renderInlineCode(chunk: string, keyPrefix: string) {
+  return chunk.split(/(`[^`]+`)/g).map((seg, j) =>
+    seg.startsWith("`") && seg.endsWith("`") ? (
+      <code
+        key={`${keyPrefix}-c-${j}`}
+        className="rounded bg-indigo-50 border border-indigo-200 px-1 py-0.5 text-[11px] font-mono font-semibold text-[#4c3cce]"
+      >
+        {seg.slice(1, -1)}
+      </code>
+    ) : (
+      <span key={`${keyPrefix}-t-${j}`}>{seg}</span>
+    )
+  );
+}
+
 function renderFormattedText(text: string) {
   return text.split("\n").map((line, i) => {
     const parts = line.split(/(\*\*[^*]+\*\*|`[^`]+`)/g);
@@ -141,7 +156,7 @@ function renderFormattedText(text: string) {
           if (part.startsWith("**") && part.endsWith("**")) {
             return (
               <strong key={idx} className="font-bold text-slate-900">
-                {part.slice(2, -2)}
+                {renderInlineCode(part.slice(2, -2), `${i}-${idx}`)}
               </strong>
             );
           }

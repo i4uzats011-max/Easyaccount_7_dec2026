@@ -967,7 +967,7 @@ export async function runSmartErpChatbotQuery(input: {
     cards.push(
       { label: "GST Health Score", value: `${gst.complianceHealthPct}%`, tone: gst.complianceHealthPct >= 85 ? "emerald" : "amber" },
       { label: "180d ITC Risk", value: `${gst.breached180dCount} bills`, sublabel: formatInr(gst.itcRisk180dInr), tone: gst.breached180dCount > 0 ? "rose" : "emerald" },
-      { label: "Missing EWB ≥50k", value: String(gst.missingEwb50kCount), tone: gst.missingEwb50kCount > 0 ? "amber" : "emerald" },
+      { label: "Missing EWB >₹50k", value: String(gst.missingEwb50kCount), tone: gst.missingEwb50kCount > 0 ? "amber" : "emerald" },
       { label: "Sec 17(5) / Zero HSN", value: `${gst.sec17_5BlockedKeywordsCount} / ${gst.zeroHsnItemsCount}`, tone: "indigo" }
     );
     answerSections.push(

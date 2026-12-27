@@ -87,7 +87,7 @@ const MODULE_DECKS: ModuleDeck[] = [
           "Isolated PostgreSQL ACID ledger with automated daily backup and strict tenant separation.",
           "Every report figure is traceable end-to-end — click any balance to drill down to its source voucher.",
         ],
-        demoTitle: "Consolidated Demo Workspace (100% Dummy Data)",
+        demoTitle: "Consolidated Demo Workspace (Sample Data)",
         demoRows: [
           { label: "HQ Entity (D01)", input: "Demo Group HQ Pvt Ltd (Non-GST)", rule: "Parent Consolidator", output: "Scope: Group Total" },
           { label: "Subsidiary A", input: "Acme Demo Traders Pvt Ltd (MH)", rule: "GSTIN: 27AAACA0000A1Z5", output: "Active GST Books" },
@@ -110,7 +110,7 @@ const MODULE_DECKS: ModuleDeck[] = [
           "Unconfirmed AI/import drafts stay in YELLOW staging (DRAFT / OPTIONAL) and NEVER hit final reports.",
           "Only a human user can click Confirm, Modify, or Reject — once POSTED, AI cannot alter it.",
         ],
-        demoTitle: "Staging vs Posted Book Impact (Dummy Data)",
+        demoTitle: "Staging vs Posted Book Impact (Sample Data)",
         demoRows: [
           { label: "Imported Bill #D-104", input: "OCR Draft ₹25,000.00", rule: "Status: DRAFT (Yellow)", output: "Excluded from BS & P&L" },
           { label: "Interest Suggestion", input: "Est. ₹1,850.00/mo", rule: "Status: Highlight Only", output: "Shown Separately" },
@@ -132,7 +132,7 @@ const MODULE_DECKS: ModuleDeck[] = [
           "Click the ↗ icon next to ANY sidebar report to open it in a separate browser tab.",
           "Dedicated workspaces (/finalization, /guide) open full-screen with printable Company-Header PDFs.",
         ],
-        demoTitle: "Parallel Tab Workflow Example (Dummy Data)",
+        demoTitle: "Parallel Tab Workflow Example (Sample Data)",
         demoRows: [
           { label: "Tab 1", input: "Trial Balance (Acme Demo)", rule: "URL ?tab=financials", output: "Live Dr/Cr Check" },
           { label: "Tab 2", input: "Schedule III Studio", rule: "URL /finalization", output: "FY Notes Mapping" },
@@ -153,7 +153,7 @@ const MODULE_DECKS: ModuleDeck[] = [
           "Daytime: Enter/import invoices, verify HSN/GST Override panel, reconcile bank statements.",
           "Period-End: Check Dr = Cr (0.00 diff), review Yellow DRAFTs, pull GSTR-2B/IMS, finalize & file.",
         ],
-        demoTitle: "Daily Closing Gate Status (Dummy Data)",
+        demoTitle: "Daily Closing Gate Status (Sample Data)",
         demoRows: [
           { label: "Dr = Cr Equality", input: "Dr ₹50,00,000 | Cr ₹50,00,000", rule: "Diff === ₹0.00", output: "PASS (Balanced)" },
           { label: "Yellow DRAFT Queue", input: "3 pending demo bills", rule: "Must be 0 at close", output: "Review Needed" },
@@ -182,7 +182,7 @@ const MODULE_DECKS: ModuleDeck[] = [
           "Enable only needed modules: GST, Inventory, TDS/TCS, Payroll (EPF/ESIC), Manufacturing, Costing.",
           "Non-GST companies clearly display GST Status: NON-GST (N/A) — never misleading CANCELLED.",
         ],
-        demoTitle: "Entity Master Configuration (Dummy Data)",
+        demoTitle: "Entity Master Configuration (Sample Data)",
         demoRows: [
           { label: "Demo Group HQ (D01)", input: "Unregistered / Non-GST", rule: "GST Toggle: OFF", output: "Badge: NON-GST (N/A)" },
           { label: "Acme Demo Traders", input: "27AAACA0000A1Z5 (Pvt Ltd)", rule: "GST + TDS + Inv: ON", output: "AOC-4 / MGT-7 Active" },
@@ -205,7 +205,7 @@ const MODULE_DECKS: ModuleDeck[] = [
           "If total Opening Dr ≠ Opening Cr, the shortfall auto-routes to Difference in Opening Balances on the deficient side.",
           "Exact same difference amount appears in BOTH Trial Balance AND Balance Sheet.",
         ],
-        demoTitle: "Opening Shortfall Auto-Routing (Dummy Data)",
+        demoTitle: "Opening Shortfall Auto-Routing (Sample Data)",
         demoRows: [
           { label: "Capital & Creditors", input: "Opening Cr = ₹5,00,000.00", rule: "Credit Side Total", output: "Cr ₹5,00,000.00" },
           { label: "Bank & Debtors", input: "Opening Dr = ₹4,50,000.00", rule: "Debit Side Total", output: "Dr ₹4,50,000.00" },
@@ -250,7 +250,7 @@ const MODULE_DECKS: ModuleDeck[] = [
           "Tag HSN/SAC & default GST% on Item Master for automatic tax splitting during voucher entry.",
           "All multi-godowns are consolidated cleanly into single Main Location (original label kept in audit note).",
         ],
-        demoTitle: "Item Master Setup Preview (Dummy Data)",
+        demoTitle: "Item Master Setup Preview (Sample Data)",
         demoRows: [
           { label: "Sample Widget A", input: "HSN 8504 • GST 18%", rule: "1 CTN = 10 PCS", output: "Godown: Main Location" },
           { label: "Sample Bolt Kit B", input: "HSN 7318 • GST 18%", rule: "Base: KGS | Alt: BOX", output: "AS-2 Weighted Avg" },
@@ -281,7 +281,7 @@ const MODULE_DECKS: ModuleDeck[] = [
           "If they differ, the Override Taxable Value panel shows exact difference & Reset to Transactional button.",
           "Automatic CGST/SGST (exact paisa split) vs IGST (inter-state/import) ledger splitting, plus OB52 Period Lock & Rule 11(g) SHA-256 edit log.",
         ],
-        demoTitle: "Item-Wise GST Check & Override (Dummy Data)",
+        demoTitle: "Item-Wise GST Check & Override (Sample Data)",
         demoRows: [
           { label: "Sample Widget A", input: "100 PCS × ₹1,000 = ₹1,00,000", rule: "Intra-state @ 18%", output: "CGST ₹9,000 + SGST ₹9,000" },
           { label: "Freight Add-on", input: "Invoice ₹1,02,000 vs Calc ₹1,00,000", rule: "Diff ₹2,000 Detected", output: "Override Panel Shown" },
@@ -304,7 +304,7 @@ const MODULE_DECKS: ModuleDeck[] = [
           "Attach supporting PDFs directly to vouchers for audit trail & ML cross-verification.",
           "Every voucher enforces strict Dr === Cr equality before PostgreSQL commit.",
         ],
-        demoTitle: "Credit Note Netting Demo (Dummy Data)",
+        demoTitle: "Credit Note Netting Demo (Sample Data)",
         demoRows: [
           { label: "Sales Invoice S-01", input: "Taxable ₹2,00,000", rule: "GST +18% (+₹36,000)", output: "Liability +₹36,000" },
           { label: "Credit Note CN-01", input: "Return ₹50,000", rule: "Signed −18% (−₹9,000)", output: "Liability −₹9,000" },
@@ -325,7 +325,7 @@ const MODULE_DECKS: ModuleDeck[] = [
           "Local OCR reads scanned/handwritten bills and extracts Party, GSTIN, Date, HSN, Qty, Rate & Tax.",
           "All imported entries land strictly in YELLOW DRAFT staging for human review.",
         ],
-        demoTitle: "Universal Document Parse Flow (Dummy Data)",
+        demoTitle: "Universal Document Parse Flow (Sample Data)",
         demoRows: [
           { label: "BUSY PDF Bill", input: "INV-D-209.pdf", rule: "ERP Template Match", output: "Yellow DRAFT Ready" },
           { label: "Handwritten Memo", input: "scan_bill_01.jpg", rule: "OCR Confidence 82%", output: "Flagged for Review" },
@@ -347,7 +347,7 @@ const MODULE_DECKS: ModuleDeck[] = [
           "Flags appear in BOTH the Creator's User Dashboard AND the Auditor Panel.",
           "Requires explicit verification sign-off from both sides to clear an exception.",
         ],
-        demoTitle: "Dual Exception Report Example (Dummy Data)",
+        demoTitle: "Dual Exception Report Example (Sample Data)",
         demoRows: [
           { label: "PDF Amount", input: "₹52,400.00 (Demo Bill)", rule: "Source Ground Truth", output: "Detected via OCR" },
           { label: "Entered Voucher", input: "₹54,200.00 (Transposed)", rule: "Diff = ₹1,800.00", output: "RED ANOMALY FLAG" },
@@ -368,7 +368,7 @@ const MODULE_DECKS: ModuleDeck[] = [
           "Reads .xlsx/.xlsm/.csv sales registers & groups multi-item rows by (Type + Invoice No + Date + Party) while flagging duplicates.",
           "ALL uploaded bills land in the Unified Yellow Verification Queue — click Open & Verify, inspect GST/2B flags, OK, and Save one by one.",
         ],
-        demoTitle: "Multi-Invoice Split Queue (100% Dummy Data)",
+        demoTitle: "Multi-Invoice Split Queue (Sample Data)",
         demoRows: [
           { label: "batch.pdf (p.1)", input: "INV-D-501 • Buyer Demo A", rule: "Seller = Entity GSTIN", output: "SALES • ₹59,000 (Queue)" },
           { label: "batch.pdf (p.2)", input: "BILL-D-88 • Vendor Demo B", rule: "Buyer = Entity GSTIN", output: "PURCHASE • ₹23,600 (Queue)" },
@@ -400,7 +400,7 @@ const MODULE_DECKS: ModuleDeck[] = [
           "Change From–To, Prev/Next FY, or Prev/Next Month right inside the drill-down view.",
           "Click the green PDF button anywhere to export cleanly with Company Header.",
         ],
-        demoTitle: "4-Level Navigation Stack (Dummy Data)",
+        demoTitle: "4-Level Navigation Stack (Sample Data)",
         demoRows: [
           { label: "Level 1 → 2", input: "P&L Purchase (₹12,00,000)", rule: "Full-Page Navigate", output: "Group / Vendor Summary" },
           { label: "Level 2 → 3", input: "Demo Vendor A (₹4,50,000)", rule: "In-Place Date Switch", output: "Apr–Mar Month Grid" },
@@ -423,7 +423,7 @@ const MODULE_DECKS: ModuleDeck[] = [
           "Negative/contra balances render cleanly as (-)₹... (e.g. customer advances or supplier debits).",
           "Exact Difference in Opening Balances matches Trial Balance, Balance Sheet, and PostgreSQL.",
         ],
-        demoTitle: "Signed Balance Check (Dummy Data)",
+        demoTitle: "Signed Balance Check (Sample Data)",
         demoRows: [
           { label: "Demo Supplier Adv", input: "Creditor w/ Dr Bal ₹25,000", rule: "Keep Signed Value", output: "Shown (-)₹25,000.00" },
           { label: "Demo Profit Vendor", input: "Vendor named 'AlphaProfit'", rule: "Exact Group Match", output: "NOT Treated as Net Profit" },
@@ -444,7 +444,7 @@ const MODULE_DECKS: ModuleDeck[] = [
           "Inline Cash Flow tab computes live Receipt/Payment figures directly from vouchers.",
           "Tracks Opening Cash/Bank, Operating Net, and Closing Cash/Bank across entities.",
         ],
-        demoTitle: "Monthly Cash Flow Demo (Dummy Data)",
+        demoTitle: "Monthly Cash Flow Demo (Sample Data)",
         demoRows: [
           { label: "Oct 2026 Inflow", input: "Receipts ₹4,00,000", rule: "Click Cell → Vouchers", output: "14 Demo Receipts" },
           { label: "Oct 2026 Outflow", input: "Payments ₹2,80,000", rule: "Click Cell → Vouchers", output: "11 Demo Payments" },
@@ -467,7 +467,7 @@ const MODULE_DECKS: ModuleDeck[] = [
           "All 8 Registers: Sales, Purchase, Credit Note, Debit Note, Journal, Payment, Receipt, Contra.",
           "Columnar toggle (F8) adds GSTIN, PAN, Narration, Qty/Rate, and Gross Profit columns.",
         ],
-        demoTitle: "Register View Preview (Dummy Data)",
+        demoTitle: "Register View Preview (Sample Data)",
         demoRows: [
           { label: "Day Book (ALL)", input: "250 sliced rows/page", rule: "SQL Date + Type Scope", output: "Sub-second Render" },
           { label: "Columnar (F8)", input: "Toggle Extra Columns", rule: "GSTIN + HSN + Qty", output: "Ready for Audit" },
@@ -498,7 +498,7 @@ const MODULE_DECKS: ModuleDeck[] = [
           "Toggle Show Alt Units to inspect secondary units (CTN/BOX/SET) alongside Base Units.",
           "Search by Item Name, HSN, or SKU with 50/page pagination and zero browser freeze.",
         ],
-        demoTitle: "4-Block Matrix Row (Dummy Data)",
+        demoTitle: "4-Block Matrix Row (Sample Data)",
         demoRows: [
           { label: "Opening", input: "20 PCS @ ₹500.00", rule: "Carry Forward", output: "₹10,000.00" },
           { label: "Inward / Outward", input: "+80 PCS | −60 PCS", rule: "Net Movement +20", output: "In ₹40k | Out ₹42k" },
@@ -521,7 +521,7 @@ const MODULE_DECKS: ModuleDeck[] = [
           "Shows Closing Qty, AS-2 Avg Cost, Last Purchase Date/Party, Sales History & Same-Category items.",
           "Click any purchase/sale line to jump straight to the source voucher.",
         ],
-        demoTitle: "Item 360° Card (Dummy Data)",
+        demoTitle: "Item 360° Card (Sample Data)",
         demoRows: [
           { label: "Sample Widget A", input: "Closing: 40 PCS (4 CTN)", rule: "Main Location", output: "Value ₹20,000.00" },
           { label: "Last Purchase", input: "Demo Vendor A • ₹500/PCS", rule: "15-Nov-2026", output: "Click → Bill #P-204" },
@@ -542,7 +542,7 @@ const MODULE_DECKS: ModuleDeck[] = [
           "Stock Ageing: Buckets <45d, 45–90d, 90–180d, >180d (FIFO remaining lot ageing).",
           "Cost Estimation: Inspect effective landed costs & HSN/GST% across every SKU.",
         ],
-        demoTitle: "Ageing & Movement Demo (Dummy Data)",
+        demoTitle: "Ageing & Movement Demo (Sample Data)",
         demoRows: [
           { label: "<45 Days", input: "25 PCS (Fresh Lot)", rule: "FIFO Remaining", output: "₹12,500.00" },
           { label: "45–90 Days", input: "10 PCS (Normal)", rule: "Monitor Sales", output: "₹5,000.00" },
@@ -563,7 +563,7 @@ const MODULE_DECKS: ModuleDeck[] = [
           "Items with negative net qty or zero inward cost are honestly flagged (no invented rates).",
           "Physical stock reconciliation vouchers adjust real balances only under human approval.",
         ],
-        demoTitle: "Data Quality Flags Demo (Dummy Data)",
+        demoTitle: "Data Quality Flags Demo (Sample Data)",
         demoRows: [
           { label: "Active Godown", input: "Main Location", rule: "Single Consolidated", output: "120 Demo SKUs" },
           { label: "Negative Qty Flag", input: "Sample Item X (−4 PCS)", rule: "Outward > Inward", output: "Flag: Verify Bill" },
@@ -593,7 +593,7 @@ const MODULE_DECKS: ModuleDeck[] = [
           "Choose ANY period (Yearly FY 2024-25 to 2027-28, Monthly, or custom From–To dates).",
           "Switch seamlessly between Schedule III Div I (AS) and Div II (Ind AS) frameworks.",
         ],
-        demoTitle: "Studio Period & Framework Selector (Dummy Data)",
+        demoTitle: "Studio Period & Framework Selector (Sample Data)",
         demoRows: [
           { label: "Entity Scope", input: "Acme Demo Traders Pvt Ltd", rule: "Per-Entity or Consol.", output: "Isolated FY View" },
           { label: "Financial Year", input: "FY 2026-27 (Apr–Mar)", rule: "Or Custom From–To", output: "Trial Balance Loaded" },
@@ -616,7 +616,7 @@ const MODULE_DECKS: ModuleDeck[] = [
           "Shows separate Debit Bal ₹, Credit Bal ₹, and Period Txn Dr / Cr columns.",
           "Paginated 50/page with instant search across ledger names and parent chains.",
         ],
-        demoTitle: "Trial Balance Mapper Columns (Dummy Data)",
+        demoTitle: "Trial Balance Mapper Columns (Sample Data)",
         demoRows: [
           { label: "Demo Vendor A", input: "Current Liabilities › Sundry Creditors › Import", rule: "Cr ₹1,50,000", output: "Txn Dr ₹50k / Cr ₹2L" },
           { label: "Demo Advance B", input: "Current Liabilities › Sundry Creditors", rule: "Dr ₹40,000 (Advance)", output: "Flag: Reclassify Asset" },
@@ -637,7 +637,7 @@ const MODULE_DECKS: ModuleDeck[] = [
           "Re-map ANY ledger to a custom Notes group & Statement Side (Asset, Liability, Equity, P&L).",
           "ERP GL master accounts stay 100% UNCHANGED — click Copy Prev FY next year to reuse mappings!",
         ],
-        demoTitle: "Reporting-Only Reclassification (Dummy Data)",
+        demoTitle: "Reporting-Only Reclassification (Sample Data)",
         demoRows: [
           { label: "ERP GL Master", input: "Demo Advance B (Sundry Cr)", rule: "UNTOUCHED FOREVER", output: "Still Sundry Creditor" },
           { label: "FY 26-27 BS View", input: "Map → Advances to Suppliers", rule: "Side: Current Assets", output: "Shows on Asset Side" },
@@ -659,7 +659,7 @@ const MODULE_DECKS: ModuleDeck[] = [
           "Flags Opening Balance Diff, negative stock SKUs, and unposted DRAFT counts transparently.",
           "Export clean PDF (print button) or full JSON payload for CA review / AOC-4 drafting.",
         ],
-        demoTitle: "Auto-Generated Note Schedule (Dummy Data)",
+        demoTitle: "Auto-Generated Note Schedule (Sample Data)",
         demoRows: [
           { label: "Note 5: Trade Pay", input: "MSME ≤45d: ₹80k | >45d: ₹20k", rule: "Sec 43B(h) Ready", output: "MSME-1 Input Exported" },
           { label: "Note 14: Diff/RP", input: "Opening Diff ₹50k Dr", rule: "Honest Disclosure", output: "Audit Note Appended" },
@@ -688,7 +688,7 @@ const MODULE_DECKS: ModuleDeck[] = [
           "Pull LIVE Electronic Cash & Credit Ledger balances directly via POST /v1/gstr3b/ledgers.",
           "Honest gap: Full Electronic Liability Ledger history & DRC/ASMT Notices are NOT in v1.2.0 (use direct GSP or Portal JSON).",
         ],
-        demoTitle: "Live Portal Ledger Check (Dummy Data)",
+        demoTitle: "Live Portal Ledger Check (Sample Data)",
         demoRows: [
           { label: "Cash Ledger Bal", input: "POST /v1/gstr3b/ledgers", rule: "Supported via API", output: "IGST ₹5,000 | CGST ₹2,000" },
           { label: "Credit Ledger Bal", input: "ITC Electronic Bal", rule: "Compare vs ERP Books", output: "IGST ₹45,000 | CGST ₹12k" },
@@ -711,7 +711,7 @@ const MODULE_DECKS: ModuleDeck[] = [
           "GSTR-3B Table 3.1(a) and Annual GSTR-9 Helper match to the exact paisa (SALES + DN − CN).",
           "Async GSTR-2B reconciliation (/v1/gst/reconcile) + GSTR-2A dynamic fetch across B2B/CDN/ISD/IMPG.",
         ],
-        demoTitle: "Exact Paisa Return Match (Dummy Data)",
+        demoTitle: "Exact Paisa Return Match (Sample Data)",
         demoRows: [
           { label: "GSTR-1 Outward", input: "Sales ₹10L − CN ₹1L", rule: "Portal Table 4/9B", output: "Taxable ₹9,00,000.00" },
           { label: "GSTR-3B === 9", input: "Table 3.1(a) Output", rule: "Exact Match @ 18%", output: "GST ₹1,62,000.00" },
@@ -732,7 +732,7 @@ const MODULE_DECKS: ModuleDeck[] = [
           "E-Invoice: Generate IRN, Cancel (<24h), Fetch by IRN (/details) or Document (/by-document).",
           "E-Way Bill: Generate, from-irn, Update Vehicle/Transporter, Extend Validity, PDF, Consolidated, Reject, Close.",
         ],
-        demoTitle: "IMS & EWB Flow (Dummy Data)",
+        demoTitle: "IMS & EWB Flow (Sample Data)",
         demoRows: [
           { label: "IMS Action", input: "Demo Supplier Inv #88", rule: "No Receipt Yet", output: "Mark PENDING" },
           { label: "IRN → EWB", input: "Generate from IRN", rule: "Auto PIN Distance", output: "12-Digit EWB Active" },
@@ -753,7 +753,7 @@ const MODULE_DECKS: ModuleDeck[] = [
           "GET /v1/company/{cin} & /search: Verify corporate CIN/LLP master data live.",
           "GET /v1/hsn/{code}, GET /v1/pan/{pan}/gstins, plus Watchlists & Webhooks for vendor compliance alerts.",
         ],
-        demoTitle: "Extra Utility Lookups (Dummy Data)",
+        demoTitle: "Extra Utility Lookups (Sample Data)",
         demoRows: [
           { label: "Udyam Lookup", input: "UDYAM-MH-00-0000001", rule: "Check MSME Class", output: "Micro / 45-Day Rule" },
           { label: "PAN → GSTINs", input: "AAACA0000A", rule: "Multi-State Check", output: "2 Active GSTINs" },
@@ -782,7 +782,7 @@ const MODULE_DECKS: ModuleDeck[] = [
           "Interactive Sec 32 WDV Block table: additions ≥180 days claim full rate; <180 days claim 50% automatically.",
           "Flags Sec 40A(3) cash >₹10k, Sec 40(a)(ia) TDS default, and Sec 43B(h) MSME overdue items.",
         ],
-        demoTitle: "WDV Depreciation Demo (Dummy Data)",
+        demoTitle: "WDV Depreciation Demo (Sample Data)",
         demoRows: [
           { label: "Block: Computers (40%)", input: "Opening ₹1,00,000", rule: "Full Year 40%", output: "Dep ₹40,000.00" },
           { label: "Add ≥180d (Jun)", input: "Laptop ₹60,000", rule: "Full Rate 40%", output: "Dep ₹24,000.00" },
@@ -805,7 +805,7 @@ const MODULE_DECKS: ModuleDeck[] = [
           "WITH Type-2 ERI License (separate clientId/clientSecret): Live EriLoginService, prefill JSON pull, ItrService /validate & /submit, and EVC.",
           "e-Proceedings / Tax Notices (139(9), 143(2)) require authenticated portal login (no open third-party API).",
         ],
-        demoTitle: "Zero-API vs Licensed ERI Matrix (Dummy Data)",
+        demoTitle: "Zero-API vs Licensed ERI Matrix (Sample Data)",
         demoRows: [
           { label: "Form 3CD Draft JSON", input: "PAN: AAACA0000A", rule: "No API Needed", output: "Export Offline JSON" },
           { label: "AIS / 26AS Match", input: "Upload Portal PDF", rule: "Local Parser Recon", output: "Mismatch Report" },
@@ -826,7 +826,7 @@ const MODULE_DECKS: ModuleDeck[] = [
           "Generate Protean/TIN-NSDL FVU input .txt files directly from booked Challan 281 & deductee vouchers.",
           "Reconcile TRACES Form 16/16A PDFs, Justification Reports & Sec 194C/194J/194I/194H/194Q/194T exceptions.",
         ],
-        demoTitle: "TDS Working & FVU Output (Dummy Data)",
+        demoTitle: "TDS Working & FVU Output (Sample Data)",
         demoRows: [
           { label: "Demo Logistics (194C)", input: "Gross ₹85,000 (Co.)", rule: "Rate 2% • Valid PAN", output: "TDS ₹1,700.00" },
           { label: "Demo CA (194J)", input: "Gross ₹60,000", rule: "Rate 10% • Prof Fee", output: "TDS ₹6,000.00" },
@@ -847,7 +847,7 @@ const MODULE_DECKS: ModuleDeck[] = [
           "Regulatory News Panel tracks CBDT, CBIC, Protean, and High Court/ITAT updates live.",
           "Real-only compliance: IRN and E-Way Bill numbers are saved exclusively from authentic IRP/GSP portal responses or explicit user entry.",
         ],
-        demoTitle: "FY Schema Version Registry (Dummy Data)",
+        demoTitle: "FY Schema Version Registry (Sample Data)",
         demoRows: [
           { label: "TDS FVU Track", input: "FY 2026-27", rule: "Dual Track Active", output: "v9.5 & v1.1 Tracked" },
           { label: "Schedule III", input: "Entity Constitution", rule: "FY-Bound Switch", output: "Div I AS / Div II Ind AS" },
@@ -876,7 +876,7 @@ const MODULE_DECKS: ModuleDeck[] = [
           "Fields: UAN (12d) | Name | Gross Wages | EPF Wages | EPS Wages (cap ₹15k) | EDLI Wages | EE 12% | ER EPS 8.33% | ER Diff 3.67% | NCP Days | Refund of Advances.",
           "Due date: 15th of next month (alerts built into compliance calendar).",
         ],
-        demoTitle: "ECR v2 Sample Row (100% Dummy Data)",
+        demoTitle: "ECR v2 Sample Row (Sample Data)",
         demoRows: [
           { label: "UAN / Name", input: "123456789012 | DEMO EMP A", rule: "12-Digit UAN Check", output: "Fields 1–2 Valid" },
           { label: "Wages (Gross/EPF)", input: "₹18,000 / ₹15,000", rule: "EPS Cap ₹15,000", output: "Fields 3–6 Valid" },
@@ -899,7 +899,7 @@ const MODULE_DECKS: ModuleDeck[] = [
           "Reason codes: 0 Active/Paid, 1 Leave/WOP, 2 Left Service, 3 Retired, 4 Out of Coverage, 5 Expired.",
           "Leave Column 6 blank unless employee exited; upload directly to ESIC employer portal.",
         ],
-        demoTitle: "ESIC 6-Column Demo Sheet (Dummy Data)",
+        demoTitle: "ESIC 6-Column Demo Sheet (Sample Data)",
         demoRows: [
           { label: "DEMO EMP A", input: "IP 1100000001 | 26d | ₹16,000", rule: "Active Worker", output: "Code 0 | LWD Blank" },
           { label: "DEMO EMP B", input: "IP 1100000002 | 0d | ₹0", rule: "Left Service", output: "Code 2 | 30/11/2026" },
@@ -920,7 +920,7 @@ const MODULE_DECKS: ModuleDeck[] = [
           "LLP: Form 11 (Annual Return), Form 8 (Statement of Accounts & Solvency), DIR-3 KYC.",
           "Proprietorship / Partnership: MCA AOC-4/MGT-7 marked N/A; focus shifts to IT 3CD / ITR limits.",
         ],
-        demoTitle: "Constitution-Aware Applicability (Dummy Data)",
+        demoTitle: "Constitution-Aware Applicability (Sample Data)",
         demoRows: [
           { label: "Acme Demo Pvt Ltd", input: "Pvt Ltd (CIN Verified)", rule: "Companies Act 2013", output: "AOC-4, MGT-7, DPT-3" },
           { label: "Beta Demo LLP", input: "LLP (LLPIN Verified)", rule: "LLP Act 2008", output: "Form 11 & Form 8" },
@@ -941,7 +941,7 @@ const MODULE_DECKS: ModuleDeck[] = [
           "All V3 submissions require authenticated MCA V3 portal login, OTP/MFA, Excel utility uploads, and DSC signing.",
           "Our ERP automates preparation: Schedule III Notes 1–14+, MSME-1 45-day ageing, DPT-3 borrowings & live CIN verification.",
         ],
-        demoTitle: "API vs Portal Boundary (Dummy Data)",
+        demoTitle: "API vs Portal Boundary (Sample Data)",
         demoRows: [
           { label: "Verify CIN Master", input: "GET /v1/company/{cin}", rule: "Via API Key", output: "LIVE READ OK" },
           { label: "MSME >45d Schedule", input: "From /finalization Note 5", rule: "ERP Export", output: "Ready for MSME-1" },
@@ -970,7 +970,7 @@ const MODULE_DECKS: ModuleDeck[] = [
           "Matches existing Payment/Receipt/Contra entries and isolates unmatched items in suspense.",
           "Human confirms final postings — BRS matching learns party rules from verified approvals.",
         ],
-        demoTitle: "Bank Statement Match Demo (Dummy Data)",
+        demoTitle: "Bank Statement Match Demo (Sample Data)",
         demoRows: [
           { label: "UTR #DEMO001", input: "Bank Cr ₹1,00,000 (10-Nov)", rule: "Books Receipt ₹1,00,000", output: "AUTO MATCHED" },
           { label: "UTR #DEMO002", input: "Bank Dr ₹18,500 (12-Nov)", rule: "No Entry in Books", output: "Yellow Suspense Draft" },
@@ -993,7 +993,7 @@ const MODULE_DECKS: ModuleDeck[] = [
           "Highlights missing invoices, TDS deduction timing gaps, and debit/credit note differences.",
           "Supports cross-company party reconciliation via Group of Company tag.",
         ],
-        demoTitle: "Party Statement Gap Check (Dummy Data)",
+        demoTitle: "Party Statement Gap Check (Sample Data)",
         demoRows: [
           { label: "Demo Vendor Statement", input: "Closing Cr ₹2,10,000", rule: "External Party Copy", output: "3 Invoices Listed" },
           { label: "ERP Book Ledger", input: "Closing Cr ₹2,00,000", rule: "Internal Books", output: "Gap: ₹10,000.00" },
@@ -1014,7 +1014,7 @@ const MODULE_DECKS: ModuleDeck[] = [
           "Answers using live PostgreSQL facts (verified badges) + local Ollama synthesis.",
           "Honest ML stack: live Node runtime uses TypeScript scoring + ml_model_registry + Tesseract OCR + Ollama (no live TF/PyTorch).",
         ],
-        demoTitle: "Verified Copilot Query Demo (Dummy Data)",
+        demoTitle: "Verified Copilot Query Demo (Sample Data)",
         demoRows: [
           { label: "Query (Hinglish)", input: "'Alpha Group ka lena-dena batao'", rule: "Live SQL Lookup", output: "Net ₹2,00,000 Dr" },
           { label: "Query (English)", input: "'Is Debit = Credit balanced?'", rule: "Invariant Check", output: "Diff ₹0.00 (OK)" },
@@ -1035,7 +1035,7 @@ const MODULE_DECKS: ModuleDeck[] = [
           "Known feed gaps are shown transparently (no fake or fabricated headlines).",
           "Regulation Auditor cross-checks compliance rules continuously across domain models.",
         ],
-        demoTitle: "News Filter Categories (Dummy Data)",
+        demoTitle: "News Filter Categories (Sample Data)",
         demoRows: [
           { label: "GST & Portal", input: "CBIC / GSTN Advisories", rule: "Live RSS Tag", output: "Quick Summary Card" },
           { label: "Income Tax / TDS", input: "CBDT / Protean FVU", rule: "Live RSS Tag", output: "Schema Change Alerts" },
