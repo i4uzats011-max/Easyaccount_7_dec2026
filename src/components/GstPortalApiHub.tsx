@@ -117,11 +117,12 @@ export function GstPortalApiHub({
       if (ev.key === "Escape") {
         ev.preventDefault();
         ev.stopPropagation();
+        ev.stopImmediatePropagation();
         setReplyTarget(null);
       }
     };
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
+    window.addEventListener("keydown", onKey, true);
+    return () => window.removeEventListener("keydown", onKey, true);
   }, [replyTarget]);
 
   // Notice form state

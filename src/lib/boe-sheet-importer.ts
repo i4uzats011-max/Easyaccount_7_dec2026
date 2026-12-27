@@ -205,7 +205,13 @@ function finalizeDraftTotals(draft: NormalizedVoucherDraft): NormalizedVoucherDr
   draft.totalBasicInr = Number(draft.lines.reduce((s, l) => s + l.basicAmountInr, 0).toFixed(2));
   draft.totalAssessableInr = Number(draft.lines.reduce((s, l) => s + l.assessableValueInr, 0).toFixed(2));
   draft.totalCustomDutyInr = Number(
-    draft.lines.reduce((s, l) => s + l.bcdAmountInr + l.swsAmountInr, 0).toFixed(2)
+    draft.lines
+      .reduce(
+        (s, l) =>
+          s + l.bcdAmountInr + l.swsAmountInr + (l.caidcAmountInr || 0) + (l.otherCustomDutyInr || 0),
+        0
+      )
+      .toFixed(2)
   );
   draft.totalIgstInr = Number(draft.lines.reduce((s, l) => s + l.gstAmountInr, 0).toFixed(2));
   return draft;

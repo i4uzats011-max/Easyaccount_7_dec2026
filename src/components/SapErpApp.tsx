@@ -1833,6 +1833,7 @@ export function SapErpApp({ initialData, initialSealedVouchers }: Props) {
         return;
       }
       if (e.defaultPrevented) return;
+      if (e.key === "Escape" && document.querySelector('[role="dialog"][aria-modal="true"]')) return;
       if (e.key === "Escape" && ledgerViewer) {
         setLedgerViewer(null);
         return;

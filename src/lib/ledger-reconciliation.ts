@@ -198,8 +198,20 @@ export function reconcileStatementAgainstBooks(params: {
     });
   }
 
-  const extNet = round2(params.externalRows.reduce((s, r) => s + (r.debit - r.credit), 0));
-  const bkNet = round2(params.bookRows.reduce((s, r) => s + (r.debit - r.credit), 0));
+  const extNet = round2(
+    params.externalRows.reduce((s, r) => {
+      const dr = Number.isFinite(Number(r.debit)) ? Number(r.debit) : 0;
+      const cr = Number.isFinite(Number(r.credit)) ? Number(r.credit) : 0;
+      return s + (dr - cr);
+    }, 0)
+  );
+  const bkNet = round2(
+    params.bookRows.reduce((s, r) => {
+      const dr = Number.isFinite(Number(r.debit)) ? Number(r.debit) : 0;
+      const cr = Number.isFinite(Number(r.credit)) ? Number(r.credit) : 0;
+      return s + (dr - cr);
+    }, 0)
+  );
   const matchedCount = items.filter((x) => x.status === "MATCHED").length;
   const mistakeCount = items.filter((x) => x.status === "SIDE_MISMATCH" || x.status === "AMOUNT_DIFF" || x.status === "DATE_DIFF").length;
   const missingInBooksCount = items.filter((x) => x.status === "MISSING_IN_BOOKS").length;

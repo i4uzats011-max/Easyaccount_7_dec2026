@@ -198,13 +198,15 @@ export function computeGstRefundEligibility(input: {
   const att = Math.max(0, Number(input.adjustedTotalTurnover || 0));
   const netBoth = Math.max(0, Number(input.netItcInputsAndServices || 0));
   const netInputs = Math.max(0, Number(input.netItcInputsOnly || 0));
+  const expTurn = Math.min(att, Math.max(0, Number(input.exportZeroRatedTurnover || 0)));
+  const invTurn = Math.min(att, Math.max(0, Number(input.invertedRatedTurnover || 0)));
   const exportRefund =
-    att > 0 && input.exportZeroRatedTurnover > 0
-      ? round2((input.exportZeroRatedTurnover / att) * netBoth)
+    att > 0 && expTurn > 0
+      ? Math.min(netBoth, round2((expTurn / att) * netBoth))
       : 0;
   const invertedGross =
-    att > 0 && input.invertedRatedTurnover > 0
-      ? (input.invertedRatedTurnover / att) * netInputs
+    att > 0 && invTurn > 0
+      ? Math.min(netInputs, (invTurn / att) * netInputs)
       : 0;
   // Proportionate tax payable per Notif. 14/2022-CT (ratio capped at 1)
   const inputShare = netBoth > 0 && netInputs > 0 ? Math.min(1, netInputs / netBoth) : 1;

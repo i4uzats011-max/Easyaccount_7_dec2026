@@ -72,11 +72,11 @@ export async function runIncomeTaxAuditMl(tenantId: string): Promise<IncomeTaxMl
     db.execute(sql`
       SELECT
         COUNT(*) FILTER (
-          WHERE voucher_type IN ('PURCHASE','EXPENSE') AND total_amount > 10000
+          WHERE voucher_type IN ('PURCHASE','EXPENSE','PAYMENT') AND total_amount > 10000
             AND LOWER(COALESCE(narration,'')) LIKE '%cash%'
         )::int AS c40a3,
         COALESCE(SUM(CASE
-          WHEN voucher_type IN ('PURCHASE','EXPENSE') AND total_amount > 10000
+          WHEN voucher_type IN ('PURCHASE','EXPENSE','PAYMENT') AND total_amount > 10000
             AND LOWER(COALESCE(narration,'')) LIKE '%cash%'
           THEN total_amount::numeric ELSE 0 END), 0)::float8 AS amt40a3,
         COUNT(*) FILTER (
@@ -174,8 +174,8 @@ export async function runFinancialStatementsMl(tenantId: string): Promise<Financ
     const cr = Number(r.cr || 0);
     const close = op + dr - cr;
     if (op >= 0) openDr += op; else openCr += Math.abs(op);
-    if (grp === "REVENUE") rev += cr - dr;
-    else if (grp === "EXPENSE") exp += dr - cr;
+    if (grp === "REVENUE") rev += cr - dr - op;
+    else if (grp === "EXPENSE") exp += op + dr - cr;
     else if (grp === "ASSET") {
       assets += close;
       if (/cash|petty cash/i.test(`${r.sub_group || ""} ${r.name || ""}`) && close < -1) negCash += 1;

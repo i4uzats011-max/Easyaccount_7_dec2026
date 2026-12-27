@@ -67,13 +67,13 @@ export async function runPayrollMl(tenantId: string) {
     db.execute(sql`
       SELECT
         COUNT(*)::int AS emp_cnt,
-        COUNT(*) FILTER (WHERE COALESCE(basic_salary, 0) > 15000)::int AS above_epf_cap,
-        COUNT(*) FILTER (WHERE COALESCE(gross_salary, 0) <= 21000 AND COALESCE(gross_salary, 0) > 0)::int AS esi_eligible,
-        COALESCE(SUM(COALESCE(gross_salary, 0)::numeric), 0)::float8 AS monthly_payroll
+        COUNT(*) FILTER (WHERE (COALESCE(basic_salary, 0) + COALESCE(da_salary, 0)) > 15000)::int AS above_epf_cap,
+        COUNT(*) FILTER (WHERE (COALESCE(basic_salary, 0) + COALESCE(da_salary, 0) + COALESCE(hra, 0) + COALESCE(conveyance_allowance, 0) + COALESCE(special_allowance, 0)) <= 21000 AND (COALESCE(basic_salary, 0) + COALESCE(da_salary, 0) + COALESCE(hra, 0) + COALESCE(conveyance_allowance, 0) + COALESCE(special_allowance, 0)) > 0)::int AS esi_eligible,
+        COALESCE(SUM((COALESCE(basic_salary, 0) + COALESCE(da_salary, 0) + COALESCE(hra, 0) + COALESCE(conveyance_allowance, 0) + COALESCE(special_allowance, 0))::numeric), 0)::float8 AS monthly_payroll
       FROM employees WHERE tenant_id = ${tenantId}::uuid
     `),
     db.execute(sql`
-      SELECT COUNT(*)::int AS runs_cnt, COALESCE(SUM(COALESCE(net_payable, 0)::numeric), 0)::float8 AS net_paid
+      SELECT COUNT(*)::int AS runs_cnt, COALESCE(SUM(COALESCE(net_pay, 0)::numeric), 0)::float8 AS net_paid
       FROM payroll_runs WHERE tenant_id = ${tenantId}::uuid
     `),
   ]);
@@ -126,9 +126,9 @@ export async function runFinancialManagementMl(tenantId: string) {
     } else if (grp === "EQUITY") {
       equity += -close;
     } else if (grp === "REVENUE") {
-      rev += Number(r.cr || 0) - Number(r.dr || 0);
+      rev += Number(r.cr || 0) - Number(r.dr || 0) - Number(r.op || 0);
     } else if (grp === "EXPENSE") {
-      exp += Number(r.dr || 0) - Number(r.cr || 0);
+      exp += Number(r.op || 0) + Number(r.dr || 0) - Number(r.cr || 0);
     }
   }
   const currentRatio = currLiab > 0 ? Number((currAssets / currLiab).toFixed(2)) : 0;
@@ -244,9 +244,9 @@ export async function runLabourLawMl(tenantId: string) {
   const empRes = await db.execute(sql`
     SELECT
       COUNT(*)::int AS emp_cnt,
-      COUNT(*) FILTER (WHERE COALESCE(gross_salary, 0) <= 21000 AND COALESCE(gross_salary, 0) > 0)::int AS esi_cov,
-      COUNT(*) FILTER (WHERE COALESCE(basic_salary, 0) > 0)::int AS pf_cov,
-      COALESCE(SUM(COALESCE(basic_salary, 0)::numeric), 0)::float8 AS total_basic
+      COUNT(*) FILTER (WHERE (COALESCE(basic_salary, 0) + COALESCE(da_salary, 0) + COALESCE(hra, 0) + COALESCE(conveyance_allowance, 0) + COALESCE(special_allowance, 0)) <= 21000 AND (COALESCE(basic_salary, 0) + COALESCE(da_salary, 0) + COALESCE(hra, 0) + COALESCE(conveyance_allowance, 0) + COALESCE(special_allowance, 0)) > 0)::int AS esi_cov,
+      COUNT(*) FILTER (WHERE (COALESCE(basic_salary, 0) + COALESCE(da_salary, 0)) > 0)::int AS pf_cov,
+      COALESCE(SUM((COALESCE(basic_salary, 0) + COALESCE(da_salary, 0))::numeric), 0)::float8 AS total_basic
     FROM employees WHERE tenant_id = ${tenantId}::uuid
   `);
   const er = (empRes.rows?.[0] ?? {}) as Record<string, unknown>;

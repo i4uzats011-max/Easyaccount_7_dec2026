@@ -514,6 +514,7 @@ export async function generateSchedule3BalanceSheetAndNotes(opts: {
           eq(vouchers.tenant_id, opts.tenantId),
           eq(vouchers.status, "POSTED"),
           inArray(vouchers.voucher_type, ["PURCHASE", "EXPENSE"]),
+          sql`${vouchers.posting_date} <= ${to}`,
           ...(scopeId ? [eq(vouchers.entity_id, scopeId)] : [])
         )
       )
@@ -530,6 +531,7 @@ export async function generateSchedule3BalanceSheetAndNotes(opts: {
           eq(vouchers.tenant_id, opts.tenantId),
           eq(vouchers.status, "POSTED"),
           eq(vouchers.voucher_type, "SALES"),
+          sql`${vouchers.posting_date} <= ${to}`,
           ...(scopeId ? [eq(vouchers.entity_id, scopeId)] : [])
         )
       )

@@ -276,11 +276,12 @@ export function PayrollPortalChallansAndNotices({
       if (ev.key === "Escape") {
         ev.preventDefault();
         ev.stopPropagation();
+        ev.stopImmediatePropagation();
         setReplyNotice(null);
       }
     };
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
+    window.addEventListener("keydown", onKey, true);
+    return () => window.removeEventListener("keydown", onKey, true);
   }, [replyNotice]);
 
   const load = useCallback(async () => {
@@ -487,7 +488,7 @@ export function PayrollPortalChallansAndNotices({
 
       {/* Notice Reply Modal */}
       {replyNotice && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 p-4">
+        <div role="dialog" aria-modal="true" className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 p-4">
           <div className="w-full max-w-2xl bg-white rounded-2xl shadow-2xl overflow-hidden border border-slate-200">
             <div className="bg-[#1c1f2e] text-white px-5 py-3 flex items-center justify-between">
               <span className="font-bold text-sm">

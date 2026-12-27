@@ -105,7 +105,7 @@ export function buildBalanceSettlementAdvisor(params: {
 
   const active = params.vouchers.filter((v) => {
     const st = String(v.status || "POSTED").toUpperCase();
-    return st !== "CANCELLED" && st !== "OPTIONAL" && st !== "DRAFT";
+    return st === "POSTED";
   });
   for (const v of active) {
     const rawTot = Number(v.total_amount ?? 0);

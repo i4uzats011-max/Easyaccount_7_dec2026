@@ -222,7 +222,13 @@ export function buildGstr9And9c(input: {
   const t6TotalItc = round2(t6RegularItc + t6ImportIgst);
   const t7Reversal180d = round2(Math.max(0, input.itcReversal180Days ?? 0));
   const t7NetItc = round2(Math.max(0, t6TotalItc - t7Reversal180d));
-  const t8Per2b = sumGst(recon2bMatched);
+  const t8Per2b = round2(
+    recon2bMatched.reduce((s, v) => {
+      const g = Number(v.gst_amount || 0);
+      if (g > 0) return s + g;
+      return s + Number(v.igst_amount || 0) + Number(v.cgst_amount || 0) + Number(v.sgst_amount || 0);
+    }, 0)
+  );
   const t8Diff = round2(t8Per2b - t6TotalItc);
 
   const annualTurnover = round2(t4B2bTaxable + t4B2cTaxable - t4CrNotesTaxable + t5ExemptTaxable);

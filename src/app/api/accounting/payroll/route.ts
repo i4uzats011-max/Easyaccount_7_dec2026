@@ -552,14 +552,16 @@ export async function POST(request: Request) {
         if (d.postVoucher && totalEmployerExpense > 0 && coaForPost.length > 0) {
           const expenseAcc =
             coaForPost.find((a) => a.gl_code === "520100") ||
+            coaForPost.find((a) => a.account_group === "EXPENSE" && /salary|payroll|wages/i.test(a.name)) ||
             coaForPost.find((a) => a.account_group === "EXPENSE");
           const salaryPayAcc =
-            coaForPost.find((a) => a.gl_code === "220100") ||
-            coaForPost.find((a) => a.name.toLowerCase().includes("salary") && a.account_group === "LIABILITY") ||
-            coaForPost.find((a) => a.account_group === "LIABILITY");
+            coaForPost.find((a) => a.gl_code === "220400" && !/\b(tds|tcs)\b/i.test(a.name)) ||
+            coaForPost.find((a) => a.account_group === "LIABILITY" && /salary|wages/i.test(a.name) && !/\b(tds|tcs)\b/i.test(a.name)) ||
+            coaForPost.find((a) => a.gl_code === "220100" && !/\b(tds|tcs)\b/i.test(a.name)) ||
+            coaForPost.find((a) => a.account_group === "LIABILITY" && !/\b(tds|tcs|gst|epf|esi)\b/i.test(a.name));
           const statPayAcc =
             coaForPost.find((a) => a.gl_code === "220200") ||
-            coaForPost.find((a) => a.name.toLowerCase().includes("epf")) ||
+            coaForPost.find((a) => /\b(epf|esi|pf)\b/i.test(a.name) && a.account_group === "LIABILITY") ||
             salaryPayAcc;
 
           if (expenseAcc && salaryPayAcc && statPayAcc) {
