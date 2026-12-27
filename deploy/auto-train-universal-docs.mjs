@@ -98,14 +98,22 @@ const payload = JSON.stringify({
 
 const escapedPayload = payload.replace(/'/g, "''");
 const sql = `
-INSERT INTO ml_model_registry (model_key, version, parameters_json, accuracy_score, samples_trained, last_tuned_at, tuning_window)
-VALUES ('universal_document_ml', 1, '${escapedPayload}', '${cappedAcc}', ${Math.max(selectedFiles.length, 15)}, NOW(), 'NIGHTLY_VPS_CORPUS_AUTOTRAIN_GUARDED')
-ON CONFLICT (model_key) DO UPDATE SET
-  parameters_json = EXCLUDED.parameters_json,
-  samples_trained = EXCLUDED.samples_trained,
-  accuracy_score = EXCLUDED.accuracy_score,
-  last_tuned_at = NOW(),
-  version = ml_model_registry.version + 1;
+DO $$
+BEGIN
+  IF EXISTS (SELECT 1 FROM ml_model_registry WHERE model_key = 'universal_document_ml') THEN
+    UPDATE ml_model_registry
+    SET parameters_json = '${escapedPayload}',
+        samples_trained = ${Math.max(selectedFiles.length, 15)},
+        accuracy_score = '${cappedAcc}',
+        last_tuned_at = NOW(),
+        tuning_window = 'NIGHTLY_VPS_CORPUS_AUTOTRAIN_GUARDED',
+        version = COALESCE(version, 1) + 1
+    WHERE model_key = 'universal_document_ml';
+  ELSE
+    INSERT INTO ml_model_registry (model_key, version, parameters_json, accuracy_score, samples_trained, last_tuned_at, tuning_window)
+    VALUES ('universal_document_ml', 1, '${escapedPayload}', '${cappedAcc}', ${Math.max(selectedFiles.length, 15)}, NOW(), 'NIGHTLY_VPS_CORPUS_AUTOTRAIN_GUARDED');
+  END IF;
+END $$;
 `;
 
 execFileSync("sudo", ["-u", "postgres", "psql", "-d", DB_NAME, "-v", "ON_ERROR_STOP=1", "-c", sql], {
