@@ -681,10 +681,10 @@ export function scanBooksForNoticeRisks(
       });
     }
 
-    // 4. Rule 138 E-Way Bill check: Goods Sales >= ₹50,000 missing EWB number (MOV-07 / Sec 129 detention risk)
+    // 4. Rule 138 E-Way Bill check: Goods Sales > ₹50,000 missing EWB number (MOV-07 / Sec 129 detention risk)
     if (
       v.voucher_type === "SALES" &&
-      totAmt >= 50000 &&
+      totAmt > 50000 &&
       !v.eway_bill_no &&
       gstAmt > 0
     ) {
@@ -695,7 +695,7 @@ export function scanBooksForNoticeRisks(
         voucherNumber: vNo,
         period,
         riskAmount: totAmt,
-        summary: `Rule 138: Taxable Sale ₹${totAmt.toLocaleString("en-IN")} >= ₹50,000 without E-Way Bill No. (verify goods vs service supply).`,
+        summary: `Rule 138: Taxable Sale ₹${totAmt.toLocaleString("en-IN")} > ₹50,000 without E-Way Bill No. (verify goods vs service supply).`,
       });
     }
 

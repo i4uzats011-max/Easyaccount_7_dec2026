@@ -19,6 +19,8 @@ import {
 } from "@/lib/unit-conversion";
 import { requireSessionUser } from "@/lib/auth/server";
 
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
 const createItemSchema = z.object({
   action: z.literal("create_item"),
   tenantId: z.string().uuid(),
@@ -120,7 +122,8 @@ export async function GET(request: Request) {
   const page = Math.max(1, Number(url.searchParams.get("page") || "1") || 1);
   const limit = Math.min(200, Math.max(1, Number(url.searchParams.get("limit") || "50") || 50));
 
-  if (!tenantId) return NextResponse.json({ error: "tenantId required" }, { status: 400 });
+  if (!tenantId || !UUID_RE.test(tenantId)) return NextResponse.json({ error: "Valid tenantId UUID required" }, { status: 400 });
+  if (entityId && entityId !== "ALL" && !UUID_RE.test(entityId)) return NextResponse.json({ error: "Valid entityId UUID required" }, { status: 400 });
   const access = await ensureTenantAccess(tenantId, user.id, user.email);
   if (!access) return NextResponse.json({ error: "Forbidden" }, { status: 403 });
 
@@ -601,8 +604,8 @@ export async function PATCH(request: Request) {
     reorderLevel?: number;
     effectiveFrom?: string;
   } | null;
-  if (!body?.tenantId || !body.itemId) {
-    return NextResponse.json({ error: "tenantId and itemId required" }, { status: 400 });
+  if (!body?.tenantId || !UUID_RE.test(body.tenantId) || !body.itemId || !UUID_RE.test(body.itemId)) {
+    return NextResponse.json({ error: "Valid tenantId and itemId UUIDs required" }, { status: 400 });
   }
 
   const access = await ensureTenantAccess(body.tenantId, user.id, user.email);

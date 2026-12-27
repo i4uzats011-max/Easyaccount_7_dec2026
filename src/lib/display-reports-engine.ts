@@ -30,7 +30,7 @@ import {
   type VoucherInventoryLine,
 } from "@/db";
 import { ensureErpSchemaReady } from "@/lib/accounting";
-import { resolvePanFromInputs } from "@/lib/gstin-utils";
+import { resolvePanFromInputs, verifyGstinChecksum } from "@/lib/gstin-utils";
 
 export const INDIAN_FY_MONTHS = [
   { idx: 4, label: "April", short: "Apr" },
@@ -809,20 +809,20 @@ function inferCanonicalPrimaryGroup(groupName: string, accountGroup: string): st
   if (/capital|reserve|surplus|retaine|equity|drawing|profit\s*&\s*loss/.test(g)) return "Capital Account";
   if (/secured\s*loan|unsecured\s*loan|bank\s*od|bank\s*occ|overdraft|term\s*loan|cc\s*a\/c|loans?\s*\(liability\)/.test(g)) return "Loans (Liability)";
   if (/fixed\s*asset|plant|machinery|furniture|vehicle|building|land|computer|equipment|goodwill|intangible|depreciation\s*block/.test(g)) return "Fixed Assets";
-  if (/investment|mutual\s*fund|shares\s*held|fd\b|fixed\s*deposit/.test(g)) return "Investments";
+  if (/investment|mutual\s*fund|shares\s*held|\bfd\b|fixed\s*deposit/.test(g)) return "Investments";
   if (/inter[-\s]?branch|branch\s*\/?\s*division|inter[-\s]?company/.test(g)) return "Branch / Divisions";
   if (/suspense/.test(g)) return "Suspense A/c";
-  if (/sundry\s*debtor|bank\s*account|cash[-\s]?in[-\s]?hand|cash\b|stock[-\s]?in[-\s]?hand|closing\s*stock|credit\s*ledd?ger|electronic\s*credit|electronic\s*cash|gst\s*(?:itc|claiming|reversal|rcm\s*credit)|input\s*gst|deposit\s*\(asset\)|loans?\s*&\s*advances|prepaid|receivable/.test(g)) {
+  if (/sundry\s*debtor|bank\s*account|cash[-\s]?in[-\s]?hand|\bcash\b|stock[-\s]?in[-\s]?hand|closing\s*stock|credit\s*ledd?ger|electronic\s*credit|electronic\s*cash|gst\s*(?:itc|claiming|reversal|rcm\s*credit)|input\s*gst|deposit\s*\(asset\)|loans?\s*&\s*advances|prepaid|receivable/.test(g)) {
     return accountGroup === "LIABILITY" ? "Current Liabilities" : "Current Assets";
   }
-  if (/sundry\s*creditor|china|chines|overseas\s*creditor|cha\b|custom\s*housing|setoff|duties?\s*&\s*taxes|provision|tds\b|tcs\b|gst\s*pay|output\s*gst|liability|payable|epf|esi|statutory|payroll/.test(g)) {
+  if (/sundry\s*creditor|china|chines|overseas\s*creditor|\bcha\b|custom\s*housing|setoff|duties?\s*&\s*taxes|provision|\b(?:tds|tcs)\b|gst\s*pay|output\s*gst|liability|payable|epf|esi|statutory|payroll/.test(g)) {
     return accountGroup === "ASSET" ? "Current Assets" : "Current Liabilities";
   }
   if (/purchase|cogs|cost\s*of\s*goods/.test(g)) return "Purchase Accounts";
   if (/sales?\s*account|revenue|turnover|export\s*sales/.test(g)) return "Sales Accounts";
   if (/direct\s*income/.test(g)) return "Direct Incomes";
   if (/indirect\s*income|other\s*income|interest\s*income|interest\s*received|discount\s*received/.test(g)) return "Indirect Incomes";
-  if (/direct\s*expense|delivery\s*order|freight|customs?\s*duty|clearing|shipping|cfs\b|thc\b|handling|ocean|air\s*freight|manufacturing|job\s*work|raw\s*material|wages|loading|unloading|cartage|packing/.test(g)) return "Direct Expenses";
+  if (/direct\s*expense|delivery\s*order|freight|customs?\s*duty|clearing|shipping|\b(?:cfs|thc)\b|handling|ocean|air\s*freight|manufacturing|job\s*work|raw\s*material|wages|loading|unloading|cartage|packing/.test(g)) return "Direct Expenses";
   if (/indirect\s*expense|bank\s*charge|bank\s*fee|rent|salary|salaries|audit|legal|professional|consult|electricity|power|utility|telephone|internet|insurance|repair|maintenance|depreciation|office|admin|conveyance|travel|commission|brokerage|misc/.test(g)) return "Indirect Expenses";
 
   switch (accountGroup) {
@@ -1976,7 +1976,7 @@ interface TrialBalanceTreeNode {
     );
 
     const ewbMissing = postedSalesVchs.filter(
-      (v) => v.voucher_type === "SALES" && Number(v.total_amount || 0) >= 50000 && !v.eway_bill_no
+      (v) => v.voucher_type === "SALES" && Number(v.total_amount || 0) > 50000 && !v.eway_bill_no
     );
     const ewbWithoutPartB = postedSalesVchs.filter(
       (v) => Boolean(v.eway_bill_no) && !v.eway_part_b_updated && !v.vehicle_no
@@ -2056,7 +2056,7 @@ interface TrialBalanceTreeNode {
 
     const validateParties = ds.parties.map((p, idx) => {
       const g = (p.gstin || "").trim().toUpperCase();
-      const validFormat = !g || /^[0-9]{2}[A-Z]{5}[0-9]{4}[A-Z]{1}[1-9A-Z]{1}Z[0-9A-Z]{1}$/.test(g);
+      const validFormat = !g || verifyGstinChecksum(g);
       return {
         slNo: idx + 1,
         partyId: p.id,
@@ -2332,14 +2332,21 @@ interface TrialBalanceTreeNode {
       .map((x) => ({ voucherId: x.v.id, date: x.v.posting_date, reason: x.h.reason, voucherNo: x.v.voucher_number, type: x.v.voucher_type, party: x.v.party_name, amount: Number(x.v.total_amount || 0) }));
 
     const cashContra = postedVouchers
-      .filter((v) => v.voucher_type === "CONTRA" || (v.voucher_type === "PAYMENT" && Number(v.total_amount || 0) > 10000 && /cash/i.test(v.narration)))
+      .filter(
+        (v) =>
+          v.voucher_type === "CONTRA" ||
+          (v.voucher_type === "PAYMENT" &&
+            Number(v.total_amount || 0) > 10000 &&
+            /\bcash\b/i.test(v.narration || "") &&
+            !/\b(?:neft|rtgs|imps|upi|online|card|cash\s+discount)\b/i.test(v.narration || ""))
+      )
       .slice(0, 60)
       .map((v) => ({ voucherId: v.id, date: v.posting_date, voucherNo: v.voucher_number, type: v.voucher_type, amount: Number(v.total_amount || 0), narration: v.narration }));
 
     const byValDesc = [...postedVouchers].filter((v) => Number(v.total_amount || 0) > 0).sort((a, b) => Number(b.total_amount) - Number(a.total_amount));
     const highest = byValDesc.slice(0, 15).map((v) => enrichVoucherRow(v, ds));
     const lowest = byValDesc.slice(-15).reverse().map((v) => enrichVoucherRow(v, ds));
-    const pendingDocs = postedVouchers.filter((v) => (v.voucher_type === "PURCHASE" && !v.supplier_invoice_no) || (v.voucher_type === "SALES" && Number(v.total_amount || 0) >= 50000 && !v.eway_bill_no)).slice(0, 100).map((v) => enrichVoucherRow(v, ds));
+    const pendingDocs = postedVouchers.filter((v) => (v.voucher_type === "PURCHASE" && !v.supplier_invoice_no) || (v.voucher_type === "SALES" && Number(v.total_amount || 0) > 50000 && !v.eway_bill_no)).slice(0, 100).map((v) => enrichVoucherRow(v, ds));
     const pendingAdvances = ds.bills.filter((b) => {
       const v = b.voucher_id ? vchMap.get(b.voucher_id) : undefined;
       return (!v || v.status === "POSTED") && (b.bill_type === "Advance" || b.bill_type === "On Account");

@@ -14,6 +14,8 @@ import { computeLocalHashVector, cosineSimilarity } from "@/lib/import-archive";
 import { generateQueryTensor } from "@/lib/tf-archive-client";
 import { queryArchiveSimilaritiesPgVector } from "@/lib/unstructured-store";
 
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
 /**
  * Multi-Table Reference Archive API (strictly separate from ACID accounting tables).
  * Fast B-Tree indexed filters: `?boe=`, `?invoice=`, `?container=`, `?bl=`, `?hsn=`, `?item=`, `?from=`, `?to=`, `?aspect=`.
@@ -40,7 +42,9 @@ export async function GET(request: Request) {
   const searchQuery = (url.searchParams.get("q") || "").trim();
   const download = url.searchParams.get("download") === "1";
 
-  if (!tenantId) return NextResponse.json({ error: "tenantId required" }, { status: 400 });
+  if (!tenantId || !UUID_RE.test(tenantId)) return NextResponse.json({ error: "Valid tenantId UUID required" }, { status: 400 });
+  if (archiveId && !UUID_RE.test(archiveId)) return NextResponse.json({ error: "Valid archive id UUID required" }, { status: 400 });
+  if (entityId && entityId !== "ALL" && !UUID_RE.test(entityId)) return NextResponse.json({ error: "Valid entityId UUID required" }, { status: 400 });
   const access = await ensureTenantAccess(tenantId, user.id, user.email);
   if (!access) return NextResponse.json({ error: "Forbidden" }, { status: 403 });
 

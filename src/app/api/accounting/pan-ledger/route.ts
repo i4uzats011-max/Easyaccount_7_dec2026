@@ -11,6 +11,8 @@ import {
   standardizePanPartyName,
 } from "@/lib/pan-party-consolidation";
 
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
 const standardizeSchema = z.object({
   action: z.literal("standardize_name"),
   tenantId: z.string().uuid(),
@@ -42,7 +44,11 @@ export async function GET(request: Request) {
 
   const url = new URL(request.url);
   const tenantId = url.searchParams.get("tenantId");
-  if (!tenantId) return NextResponse.json({ error: "tenantId required" }, { status: 400 });
+  if (!tenantId || !UUID_RE.test(tenantId)) return NextResponse.json({ error: "Valid tenantId UUID required" }, { status: 400 });
+  const reqEntityIdPre = url.searchParams.get("entityId");
+  if (reqEntityIdPre && reqEntityIdPre !== "ALL" && !UUID_RE.test(reqEntityIdPre)) {
+    return NextResponse.json({ error: "Valid entityId UUID required" }, { status: 400 });
+  }
 
   const access = await ensureTenantAccess(tenantId, user.id, user.email);
   if (!access) return NextResponse.json({ error: "Forbidden" }, { status: 403 });

@@ -204,7 +204,7 @@ export async function runGstKnowledgeAuditMl(tenantId: string): Promise<GstKnowl
           THEN gst_amount::numeric * GREATEST(0, 1 - COALESCE(paid_amount,0) / NULLIF(total_amount,0))
           ELSE 0 END), 0)::float8 AS risk_180,
         COUNT(*) FILTER (
-          WHERE voucher_type = 'SALES' AND total_amount >= 50000 AND COALESCE(TRIM(eway_bill_no),'') = ''
+          WHERE voucher_type = 'SALES' AND total_amount > 50000 AND COALESCE(TRIM(eway_bill_no),'') = ''
         )::int AS missing_ewb,
         COUNT(*) FILTER (WHERE is_rcm = true)::int AS rcm_cnt,
         COUNT(*) FILTER (

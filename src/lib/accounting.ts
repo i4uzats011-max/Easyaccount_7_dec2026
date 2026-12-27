@@ -1931,7 +1931,7 @@ export async function computeFinancialStatements(
       const ent = entityMap.get(v.entity_id);
       if (!ent?.is_gst_registered) return false;
       if (v.voucher_type !== "SALES" && v.voucher_type !== "PURCHASE") return false;
-      return Number(v.total_amount) >= 50000 && !v.eway_bill_no;
+      return Number(v.total_amount) > 50000 && !v.eway_bill_no;
     })
     .slice(0, 100)
     .map((v) => ({
@@ -1939,8 +1939,8 @@ export async function computeFinancialStatements(
       voucherNumber: v.voucher_number,
       amount: Number(v.total_amount),
       reason: !v.party_gstin
-        ? "Consignment >= Rs 50,000 missing E-Way Bill & Party GSTIN"
-        : "Consignment >= Rs 50,000 saved without E-Way Bill number",
+        ? "Consignment > Rs 50,000 missing E-Way Bill & Party GSTIN"
+        : "Consignment > Rs 50,000 saved without E-Way Bill number",
     }));
 
   const gstrExceptions = postedVouchers
