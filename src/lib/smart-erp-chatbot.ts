@@ -34,8 +34,22 @@ import {
 } from "@/lib/audit-payroll-costing-ml";
 import { runUxSmoothnessMl } from "@/lib/ux-smoothness-ml";
 import { runReportAccuracyMl } from "@/lib/report-accuracy-ml";
+import {
+  formatTrainedBusinessContextForLlm,
+  loadBusinessChatbotState,
+  matchLearnedQaCorrection,
+  trainBusinessChatbotModel,
+  type BusinessChatbotKnowledgeState,
+} from "@/lib/chatbot-trainer";
 
 export type ChatbotIntent =
+  | "BUSINESS_KPI_SNAPSHOT"
+  | "TOP_PARTIES"
+  | "STOCK_AND_LOW_STOCK"
+  | "MONTHLY_TREND"
+  | "COMPANY_PROFILE"
+  | "GST_PORTAL_HUB"
+  | "RESOURCES_HUB"
   | "PAN_PARTY_CONSOLIDATION"
   | "GROUP_OF_COMPANY"
   | "DR_CR_EQUALITY"
@@ -187,6 +201,56 @@ function classifyChatbotIntents(prompt: string): ChatbotIntent[] {
   const hasPanCode = /[A-Z]{5}[0-9]{4}[A-Z]/i.test(prompt);
   const hasGstinCode = /[0-9]{2}[A-Z]{5}[0-9]{4}[A-Z][0-9A-Z]Z[0-9A-Z]/i.test(prompt);
   const intents: ChatbotIntent[] = [];
+
+  if (
+    /business\s*(summary|overview|health|kpi|status|performance|info|snapshot)|dashboard|revenue|turnover|munafa|profit\b|net\s*margin|dhandha|karobar|kitna\s*kama|financial\s*(summary|position|health)|cash\s*and\s*bank|bank\s*balance|net\s*worth|receivable.*payable|debtor.*creditor/i.test(
+      prompt
+    )
+  ) {
+    intents.push("BUSINESS_KPI_SNAPSHOT");
+  }
+  if (
+    /top\s*(customer|buyer|client|vendor|supplier|part)|biggest\s*(customer|buyer|vendor|supplier|part)|best\s*(customer|buyer|client)|sabse\s*bad[ae]\s*(party|customer|grahak|vendor|supplier)|major\s*(customer|vendor|supplier)/i.test(
+      prompt
+    )
+  ) {
+    intents.push("TOP_PARTIES");
+  }
+  if (
+    /low\s*stock|reorder|out\s*of\s*stock|top\s*(item|sku|product)|stock\s*(value|valuation|summary|overview)|inventory\s*(value|summary|overview)|maal\s*kitna|khatam\s*hone/i.test(
+      prompt
+    )
+  ) {
+    intents.push("STOCK_AND_LOW_STOCK");
+  }
+  if (
+    /month[- ]?wise|monthly|trend|last\s*\d*\s*months?|mahine|pichle\s*mahine|growth|sales\s*trend|revenue\s*trend|burn\s*rate/i.test(
+      prompt
+    )
+  ) {
+    intents.push("MONTHLY_TREND");
+  }
+  if (
+    /gstin|registered\s*(office|address)|branch\s*list|company\s*(profile|details|address|info)|office\s*address|state\s*code/i.test(
+      prompt
+    )
+  ) {
+    intents.push("COMPANY_PROFILE");
+  }
+  if (
+    /gst\s*notice|pending\s*notice|open\s*notice|refund\s*status|pending\s*refund|rfd[-\s]?01|drc[-\s]?03|pmt[-\s]?09|gst\s*challan|pmt[-\s]?06|portal\s*hub/i.test(
+      prompt
+    )
+  ) {
+    intents.push("GST_PORTAL_HUB");
+  }
+  if (
+    /resource|equipment|asset\s*alloc|maintenance\s*overdue|vehicle\s*status|allocation|capacity|machinery\s*status/i.test(
+      prompt
+    )
+  ) {
+    intents.push("RESOURCES_HUB");
+  }
 
   if (
     hasPanCode ||
@@ -344,7 +408,7 @@ function classifyChatbotIntents(prompt: string): ChatbotIntent[] {
 
 export async function getChatbotBootstrapMetadata(tenantId: string, entityId?: string | null) {
   await ensureMlModelsSeeded();
-  const [tenantRows, entityRows, mlRows, vStats] = await Promise.all([
+  const [tenantRows, entityRows, mlRows, vStats, businessModelState] = await Promise.all([
     db.select().from(tenants).where(eq(tenants.id, tenantId)).limit(1),
     db.select().from(entities).where(eq(entities.tenant_id, tenantId)),
     db.select().from(mlModelRegistry),
@@ -358,6 +422,7 @@ export async function getChatbotBootstrapMetadata(tenantId: string, entityId?: s
       WHERE tenant_id = ${tenantId}::uuid
         ${entityId ? sql`AND entity_id = ${entityId}::uuid` : sql``}
     `),
+    loadBusinessChatbotState(tenantId, entityId || null),
   ]);
 
   const sortedModels = [...mlRows].sort((a, b) => a.model_key.localeCompare(b.model_key));
@@ -425,30 +490,53 @@ export async function getChatbotBootstrapMetadata(tenantId: string, entityId?: s
         lastTunedAt: m.last_tuned_at,
       })),
     },
+    businessModel: businessModelState
+      ? {
+          trained: true,
+          version: businessModelState.version,
+          trainedAt: businessModelState.trainedAt,
+          accuracyScore: businessModelState.accuracyScore,
+          samplesIndexed: businessModelState.samplesIndexed,
+          qaCorrectionsCount: businessModelState.qaCorrections.length,
+          vocabularyCount: businessModelState.vocabularyAliases.length,
+        }
+      : {
+          trained: false,
+          version: 0,
+          trainedAt: null,
+          accuracyScore: "0.0000",
+          samplesIndexed: 0,
+          qaCorrectionsCount: 0,
+          vocabularyCount: 0,
+        },
     starterPrompts: [
+      {
+        label: "Business KPIs",
+        prompt: "Give me a complete business summary: revenue, expenses, net profit, margin, cash & bank, receivables, payables, and stock value.",
+      },
+      {
+        label: "Top Customers & Vendors",
+        prompt: "Show our top customers and top vendors by total transaction value.",
+      },
+      {
+        label: "Monthly Trend",
+        prompt: "Show our month-wise sales, purchases, expenses, and cashflow trend.",
+      },
+      {
+        label: "Low Stock Alert",
+        prompt: "Show stock valuation summary, top SKUs, and items below reorder level.",
+      },
       {
         label: "Dr = Cr Check",
         prompt: "Are Debit and Credit balanced across all companies and vouchers? Show any Opening Difference.",
       },
       {
-        label: "Group Balances",
-        prompt: "Show company-wise receivables (Dr) and payables (Cr) grouped by Group of Company.",
+        label: "GST Notices & Refunds",
+        prompt: "Check open GST notices, pending refunds, and PMT-06 challans in GST Portal Hub.",
       },
       {
-        label: "PDF Anomaly Queue",
-        prompt: "How many unverified document-vs-entry anomalies exist and what is the dual verification status?",
-      },
-      {
-        label: "Companies Summary",
-        prompt: "Summarize all linked companies, total vouchers, and turnover.",
-      },
-      {
-        label: "180-Day ITC & Tax Audit",
+        label: "180-Day ITC Risk",
         prompt: "Show unpaid vendor bills over 180 days (Sec 16(2) Rule 37 ITC risk) and TDS/Income Tax alerts.",
-      },
-      {
-        label: "HSN & Tax Predict",
-        prompt: "Predict HSN code, GST rate, and TDS/TCS applicability for ₹1,50,000 stainless steel kitchenware purchase.",
       },
     ],
   };
@@ -470,13 +558,28 @@ export async function runSmartErpChatbotQuery(input: {
   const searchTerms = extractSearchTerms(input.prompt);
 
   const meta = await getChatbotBootstrapMetadata(input.tenantId, scopedEntityId);
-  const tenantName = meta.tenant?.name || "ABC";
+  const tenantName = meta.tenant?.name || "Workspace";
   const activeEntity = scopedEntityId
     ? meta.entities.find((e) => e.id === scopedEntityId)
     : null;
   const entityName = activeEntity
     ? `${activeEntity.name} (${activeEntity.company_code})`
     : `All ${meta.entities.length} Entities (Consolidated)`;
+
+  // Load or auto-bootstrap tenant-isolated Business Intelligence Chatbot index
+  let businessState: BusinessChatbotKnowledgeState | null = await loadBusinessChatbotState(
+    input.tenantId,
+    scopedEntityId
+  );
+  if (!businessState) {
+    businessState = (
+      await trainBusinessChatbotModel({
+        tenantId: input.tenantId,
+        entityId: scopedEntityId,
+        force: true,
+      }).catch(() => ({ state: null }))
+    ).state;
+  }
 
   const cards: ChatbotMetricCard[] = [];
   const tables: ChatbotDataTable[] = [];
@@ -504,8 +607,164 @@ export async function runSmartErpChatbotQuery(input: {
 
   bindModel(
     "central_orchestrator",
-    "Routes query across trained ERP compliance priors & 12-subsidiary graph"
+    "Routes query across trained ERP compliance priors & multi-entity graph"
   );
+  if (businessState) {
+    bindingsMap.set("chatbot_business_ml", {
+      modelKey: "chatbot_business_ml",
+      version: businessState.version,
+      samplesTrained: businessState.samplesIndexed,
+      accuracyScore: businessState.accuracyScore,
+      tuningWindow: "LIVE_BUSINESS_RAG_INDEX",
+      roleInQuery: "Tenant-trained business KPIs, parties, trends, inventory, GST & taught Q&A memory",
+    });
+    contextForLlm.push(formatTrainedBusinessContextForLlm(businessState));
+    const learnedHit = matchLearnedQaCorrection(businessState, input.prompt);
+    if (learnedHit) {
+      answerSections.push(
+        isHindi
+          ? `**Verified Business Memory (${learnedHit.feedbackType === "CORRECTION" ? "User-Taught" : "Reinforced"}):**\n${learnedHit.preferredAnswer}`
+          : `**Verified Business Memory (${learnedHit.feedbackType === "CORRECTION" ? "User-Taught" : "Reinforced"}):**\n${learnedHit.preferredAnswer}`
+      );
+    }
+  }
+
+  // -1. Trained Business Intelligence Handlers (KPIs, Top Parties, Stock/Low Stock, Monthly Trend, Company Profile, GST Portal Hub, Resources Hub)
+  if (businessState && intents.includes("BUSINESS_KPI_SNAPSHOT")) {
+    const k = businessState.kpis;
+    cards.push(
+      { label: isHindi ? "कुल राजस्व (Revenue)" : "Revenue (Posted)", value: formatInr(k.revenue), sublabel: `${k.postedVouchers.toLocaleString("en-IN")} posted vouchers`, tone: "emerald" },
+      { label: isHindi ? "नेट प्रॉफ़िट (Margin)" : "Net Profit", value: formatInr(k.netProfit), sublabel: `Margin ${k.netMarginPct}%`, tone: k.netProfit >= 0 ? "indigo" : "rose" },
+      { label: isHindi ? "कैश व बैंक" : "Cash & Bank", value: formatInr(k.cashAndBankBalance), sublabel: `Stock ${formatInr(k.stockValuation)}`, tone: "slate" },
+      { label: isHindi ? "देना / लेना" : "Receivables / Payables", value: `${formatInr(k.receivablesDr)}`, sublabel: `Payables ${formatInr(k.payablesCr)}`, tone: "amber" }
+    );
+    answerSections.push(
+      isHindi
+        ? `**${tenantName} बिज़नेस सारांश (v${businessState.version} • ${businessState.samplesIndexed.toLocaleString("en-IN")} रिकॉर्ड्स पर ट्रेंड):**\n• **राजस्व:** ${formatInr(k.revenue)} | **कुल खर्च:** ${formatInr(k.totalExpenses)} (परचेज़: ${formatInr(k.directPurchases)}, अन्य: ${formatInr(k.otherExpenses)})\n• **नेट प्रॉफ़िट:** ${formatInr(k.netProfit)} (**${k.netMarginPct}%** मार्जिन)\n• **लिक्विडिटी व स्टॉक:** कैश/बैंक **${formatInr(k.cashAndBankBalance)}**, लेनदारी (Dr) **${formatInr(k.receivablesDr)}**, देनदारी (Cr) **${formatInr(k.payablesCr)}**, स्टॉक वैल्यू **${formatInr(k.stockValuation)}** (${k.totalSkus} SKUs, ${k.lowStockCount} लो-स्टॉक)`
+        : `**${tenantName} Business Snapshot (Model v${businessState.version} • ${businessState.samplesIndexed.toLocaleString("en-IN")} records indexed):**\n• **Revenue:** ${formatInr(k.revenue)} | **Expenses:** ${formatInr(k.totalExpenses)} (Purchases: ${formatInr(k.directPurchases)}, Other: ${formatInr(k.otherExpenses)})\n• **Net Profit:** ${formatInr(k.netProfit)} (**${k.netMarginPct}%** margin)\n• **Liquidity & Inventory:** Cash/Bank **${formatInr(k.cashAndBankBalance)}** | Receivables (Dr) **${formatInr(k.receivablesDr)}** | Payables (Cr) **${formatInr(k.payablesCr)}** | Stock Value **${formatInr(k.stockValuation)}** (${k.totalSkus} SKUs, ${k.lowStockCount} low stock)`
+    );
+    suggestedActions.push(
+      { label: isHindi ? "Dashboard खोलें" : "Open Executive Dashboard", actionType: "TAB", targetTab: "dashboard" },
+      { label: isHindi ? "Financials खोलें" : "Open Financials & Cash Flow", actionType: "TAB", targetTab: "financials" }
+    );
+  }
+
+  if (businessState && intents.includes("TOP_PARTIES")) {
+    if (businessState.topCustomers.length > 0) {
+      tables.push({
+        title: isHindi ? "शीर्ष ग्राहक (Top Customers — Posted Sales)" : "Top Customers (Posted Sales)",
+        columns: ["Customer", "GSTIN", "Bills", "Total Value"],
+        rows: businessState.topCustomers.slice(0, 10).map((c) => [c.name, c.gstin || "—", c.voucherCount, formatInr(c.totalAmount)]),
+      });
+    }
+    if (businessState.topVendors.length > 0) {
+      tables.push({
+        title: isHindi ? "शीर्ष सप्लायर (Top Vendors — Purchase & Expense)" : "Top Vendors (Purchase & Expense)",
+        columns: ["Vendor", "GSTIN", "Bills", "Total Value"],
+        rows: businessState.topVendors.slice(0, 10).map((v) => [v.name, v.gstin || "—", v.voucherCount, formatInr(v.totalAmount)]),
+      });
+    }
+    answerSections.push(
+      isHindi
+        ? `**शीर्ष पार्टियाँ:** सबसे बड़ा ग्राहक **${businessState.topCustomers[0]?.name || "—"}** (${formatInr(businessState.topCustomers[0]?.totalAmount || 0)}) और सबसे बड़ा सप्लायर **${businessState.topVendors[0]?.name || "—"}** (${formatInr(businessState.topVendors[0]?.totalAmount || 0)}) है।`
+        : `**Top Counterparties:** Largest customer is **${businessState.topCustomers[0]?.name || "—"}** (${formatInr(businessState.topCustomers[0]?.totalAmount || 0)}) and largest vendor is **${businessState.topVendors[0]?.name || "—"}** (${formatInr(businessState.topVendors[0]?.totalAmount || 0)}).`
+    );
+    suggestedActions.push({ label: "Open Party Ledger & Aging", actionType: "TAB", targetTab: "parties" });
+  }
+
+  if (businessState && intents.includes("STOCK_AND_LOW_STOCK")) {
+    const k = businessState.kpis;
+    cards.push(
+      { label: "Total SKUs", value: k.totalSkus.toLocaleString("en-IN"), tone: "indigo" },
+      { label: "Stock Valuation", value: formatInr(k.stockValuation), tone: "emerald" },
+      { label: "Low Stock Alerts", value: String(k.lowStockCount), tone: k.lowStockCount > 0 ? "rose" : "emerald" }
+    );
+    if (businessState.topSkus.length > 0) {
+      tables.push({
+        title: "Top Inventory Items by Valuation",
+        columns: ["Item", "HSN", "Qty", "Unit", "Avg Cost", "Stock Value"],
+        rows: businessState.topSkus.slice(0, 10).map((s) => [s.name, s.hsnCode || "—", s.qtyOnHand, s.unit, formatInr(s.avgCost), formatInr(s.stockValue)]),
+      });
+    }
+    if (businessState.lowStockItems.length > 0) {
+      tables.push({
+        title: "Low Stock Items (Qty <= Reorder Level)",
+        columns: ["Item", "HSN", "On Hand", "Reorder", "Unit"],
+        rows: businessState.lowStockItems.slice(0, 10).map((s) => [s.name, s.hsnCode || "—", s.qtyOnHand, s.reorderLevel, s.unit]),
+      });
+    }
+    answerSections.push(
+      isHindi
+        ? `**स्टॉक स्थिति:** कुल **${k.totalSkus.toLocaleString("en-IN")} SKUs** का मूल्य **${formatInr(k.stockValuation)}** है; **${k.lowStockCount} आइटम्स** रीऑर्डर लेवल पर/नीचे हैं।`
+        : `**Inventory Summary:** **${k.totalSkus.toLocaleString("en-IN")} SKUs** valued at **${formatInr(k.stockValuation)}**, with **${k.lowStockCount}** item(s) at or below reorder level.`
+    );
+    suggestedActions.push({ label: "Open Inventory Master", actionType: "TAB", targetTab: "inventory" });
+  }
+
+  if (businessState && intents.includes("MONTHLY_TREND") && businessState.monthlyTrend.length > 0) {
+    tables.push({
+      title: "Monthly Business Trend (Last 12 Active Months)",
+      columns: ["Month", "Vouchers", "Sales", "Purchases", "Expenses", "Cash Delta"],
+      rows: businessState.monthlyTrend.map((m) => [
+        m.month,
+        m.voucherCount,
+        formatInr(m.sales),
+        formatInr(m.purchases),
+        formatInr(m.expenses),
+        formatInr(m.netCashDelta),
+      ]),
+    });
+    const latest = businessState.monthlyTrend[businessState.monthlyTrend.length - 1];
+    answerSections.push(
+      isHindi
+        ? `**मासिक ट्रेंड (${businessState.monthlyTrend.length} महीने):** नवीनतम माह **${latest.month}** में बिक्री **${formatInr(latest.sales)}**, परचेज़ **${formatInr(latest.purchases)}**, खर्च **${formatInr(latest.expenses)}**, और कैश डेल्टा **${formatInr(latest.netCashDelta)}** रहा।`
+        : `**Monthly Trend (${businessState.monthlyTrend.length} active months):** Latest month **${latest.month}** recorded Sales **${formatInr(latest.sales)}**, Purchases **${formatInr(latest.purchases)}**, Expenses **${formatInr(latest.expenses)}**, and Cash Delta **${formatInr(latest.netCashDelta)}**.`
+    );
+  }
+
+  if (businessState && intents.includes("COMPANY_PROFILE")) {
+    tables.push({
+      title: `Company & GST Profiles (${businessState.entities.length})`,
+      columns: ["Code", "Name", "Role", "GSTIN", "State", "PIN"],
+      rows: businessState.entities.map((e) => [e.companyCode, e.name, e.entityRole, e.gstin || "Non-GST", e.stateCode || "—", e.pincode || "—"]),
+    });
+    answerSections.push(
+      isHindi
+        ? `**कंपनी प्रोफ़ाइल:** कुल **${businessState.entities.length}** कंपनी/ब्रांच रिकॉर्ड हैं (**${businessState.entities.filter((e) => e.isGstRegistered).length}** GST रजिस्टर्ड)।`
+        : `**Company Profiles:** **${businessState.entities.length}** company/branch record(s) configured (**${businessState.entities.filter((e) => e.isGstRegistered).length}** GST registered).`
+    );
+    suggestedActions.push({ label: "Open Company Setup (OB52)", actionType: "TAB", targetTab: "entities" });
+  }
+
+  if (businessState && intents.includes("GST_PORTAL_HUB")) {
+    const k = businessState.kpis;
+    cards.push(
+      { label: "Open GST Notices", value: String(k.openNoticesCount), sublabel: `Demand ${formatInr(k.openNoticeDemandInr)}`, tone: k.openNoticesCount > 0 ? "rose" : "emerald" },
+      { label: "Pending Refunds", value: String(k.pendingRefundsCount), sublabel: formatInr(k.pendingRefundInr), tone: "amber" },
+      { label: "PMT-06 Challans", value: String(k.challansCount), tone: "indigo" }
+    );
+    answerSections.push(
+      isHindi
+        ? `**GST पोर्टल हब सारांश:** **${k.openNoticesCount}** ओपन नोटिस (कुल डिमांड **${formatInr(k.openNoticeDemandInr)}**), **${k.pendingRefundsCount}** पेंडिंग रिफंड (${formatInr(k.pendingRefundInr)}), और **${k.challansCount}** PMT-06 चालान दर्ज हैं।`
+        : `**GST Portal Hub Summary:** **${k.openNoticesCount}** open notice(s) (demand **${formatInr(k.openNoticeDemandInr)}**), **${k.pendingRefundsCount}** pending refund claim(s) (**${formatInr(k.pendingRefundInr)}**), and **${k.challansCount}** PMT-06 challan(s).`
+    );
+    suggestedActions.push({ label: "Open GST Compliances Hub", actionType: "TAB", targetTab: "gst" });
+  }
+
+  if (businessState && intents.includes("RESOURCES_HUB")) {
+    const k = businessState.kpis;
+    cards.push(
+      { label: "Active Resources", value: String(k.resourcesCount), sublabel: `${k.resourcesInUseCount} in use`, tone: "indigo" },
+      { label: "Overdue Maintenance", value: String(k.resourcesOverdueMaintCount), tone: k.resourcesOverdueMaintCount > 0 ? "rose" : "emerald" },
+      { label: "Allocated Budget", value: formatInr(k.resourceAllocatedBudgetInr), tone: "slate" }
+    );
+    answerSections.push(
+      isHindi
+        ? `**रिसोर्स मैनेजमेंट सारांश:** **${k.resourcesCount}** सक्रिय संसाधन (${k.resourcesInUseCount} उपयोग में, **${k.resourcesOverdueMaintCount}** मेंटेनेंस ओवरड्यू), कुल आवंटित बजट **${formatInr(k.resourceAllocatedBudgetInr)}**।`
+        : `**Resource Management Summary:** **${k.resourcesCount}** active resource(s) (${k.resourcesInUseCount} in use, **${k.resourcesOverdueMaintCount}** overdue maintenance), total allocated budget **${formatInr(k.resourceAllocatedBudgetInr)}**.`
+    );
+    suggestedActions.push({ label: "Open Resource Management", actionType: "TAB", targetTab: "resources" });
+  }
 
   // 0. Live ML Dr=Cr Balance Equality Check
   if (intents.includes("DR_CR_EQUALITY")) {
@@ -1533,9 +1792,11 @@ export async function runSmartErpChatbotQuery(input: {
             FROM journal_lines jl_inner
             INNER JOIN vouchers v_inner ON v_inner.id = jl_inner.voucher_id AND v_inner.status = 'POSTED'
             WHERE jl_inner.tenant_id = ${input.tenantId}::uuid
+              ${scopedEntityId ? sql`AND jl_inner.entity_id = ${scopedEntityId}::uuid` : sql``}
             GROUP BY jl_inner.entity_id
           ) jl ON jl.entity_id = e.id
           WHERE e.tenant_id = ${input.tenantId}::uuid
+            ${scopedEntityId ? sql`AND e.id = ${scopedEntityId}::uuid` : sql``}
           ORDER BY e.company_code
           LIMIT 25
         `),
@@ -1564,7 +1825,7 @@ export async function runSmartErpChatbotQuery(input: {
         `LIVE POSTGRESQL RAG SNAPSHOT (Tenant: ${tenantName}, Scope: ${entityName}):`,
         ragEntitiesSummary ? `Entities Opening & Double-Entry:\n${ragEntitiesSummary}` : "",
         `Stock Inventory: ${Number(stkRow.items_cnt || 0)} items, Total Closing Value ₹${Number(stkRow.stock_val || 0).toLocaleString("en-IN")}`,
-        `Capabilities: 4-level Drill-Down across Trial Balance (Ledger|Group|Primary|Opening|Dr|Cr|Closing), Balance Sheet (Opening/Dr/Cr/Closing + Difference in Opening Balances), P&L, Cash/Funds Flow, Stock Summary (Opening/In/Out/Closing Qty/Rate/Amt + Alt Units, consolidated into Main Location godown), Credit/Debit Note Registers, Multi-rate GST auto-routing (Credit/Liability pools), E-Way Bill & GST OTP profiles, 2A-2B-3B & ITC Comparison, TDS/TCS/26Q/24Q/27Q, EPF/ESI Payroll, Group of Company cross-entity Lena/Dena Matrix (even across different PANs), Settlement Advisor (always Bank/Entry first, never direct balance erase), Continuous Dr=Cr Balance ML Guard (dr_cr_balance_ml), and Dual-Sign-Off PDF ↔ Entry Anomaly Queue (pdf_entry_anomaly_ml: BOTH User and Auditor verify before clearing).`,
+        `Capabilities: 4-level Drill-Down across Trial Balance (Ledger|Group|Primary|Opening|Dr|Cr|Closing), Balance Sheet (Opening/Dr/Cr/Closing + Difference in Opening Balances), P&L, Cash/Funds Flow, Stock Summary (Opening/In/Out/Closing Qty/Rate/Amt + Alt Units, consolidated into Main Location godown), Credit/Debit Note Registers, Multi-rate GST auto-routing (Credit/Liability pools), E-Way Bill & GST OTP profiles, 2A-2B-3B & ITC Comparison, TDS/TCS/26Q/24Q/27Q, EPF/ESI Payroll, Group of Company cross-entity Receivables/Payables Matrix (even across different PANs), Settlement Advisor (always Bank/Entry first, never direct balance erase), Continuous Dr=Cr Balance ML Guard (dr_cr_balance_ml), and Dual-Sign-Off PDF ↔ Entry Anomaly Queue (pdf_entry_anomaly_ml: BOTH User and Auditor verify before clearing).`,
         ...contextForLlm,
         `Active Trained ML Models (${meta.mlRegistry.totalModels}): avg accuracy ${meta.mlRegistry.avgAccuracyScore} across ${meta.mlRegistry.maxSamplesTrained} samples.`,
         finalAnswer ? `Grounded DB Findings:\n${finalAnswer}` : "",

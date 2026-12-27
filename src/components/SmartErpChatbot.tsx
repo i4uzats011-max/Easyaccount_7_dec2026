@@ -3,15 +3,19 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import {
   Bot,
+  Check,
   ChevronDown,
   ChevronUp,
   Cpu,
   ExternalLink,
+  GraduationCap,
   Loader2,
   MessageSquare,
   RotateCcw,
   Send,
   Sparkles,
+  ThumbsDown,
+  ThumbsUp,
   X,
 } from "lucide-react";
 
@@ -70,6 +74,7 @@ interface ChatMessage {
   id: string;
   role: "user" | "assistant";
   content: string;
+  promptAsked?: string;
   timestamp: string;
   cards?: ChatbotMetricCard[];
   tables?: ChatbotDataTable[];
@@ -77,6 +82,7 @@ interface ChatMessage {
   mlBindings?: PretrainedModelBinding[];
   engineUsed?: string;
   latencyMs?: number;
+  feedbackSaved?: "HELPFUL" | "CORRECTION";
 }
 
 interface ChatbotBootstrapData {
@@ -91,6 +97,15 @@ interface ChatbotBootstrapData {
     maxSamplesTrained: number;
     avgAccuracyScore: string;
     models: RegistryModelRow[];
+  };
+  businessModel?: {
+    trained: boolean;
+    version: number;
+    trainedAt: string | null;
+    accuracyScore: string;
+    samplesIndexed: number;
+    qaCorrectionsCount: number;
+    vocabularyCount: number;
   };
   starterPrompts?: StarterPrompt[];
   aiCatalog?: {
@@ -160,6 +175,10 @@ export function SmartErpChatbot({
   const [showModelsDrawer, setShowModelsDrawer] = useState(false);
   const [input, setInput] = useState("");
   const [loading, setLoading] = useState(false);
+  const [training, setTraining] = useState(false);
+  const [trainStatus, setTrainStatus] = useState<string | null>(null);
+  const [teachingMsgId, setTeachingMsgId] = useState<string | null>(null);
+  const [teachingText, setTeachingText] = useState("");
   const [useLlmSynthesis, setUseLlmSynthesis] = useState(true);
   const [selectedModelId, setSelectedModelId] = useState("auto");
   const [messages, setMessages] = useState<ChatMessage[]>([
@@ -253,6 +272,7 @@ export function SmartErpChatbot({
           id: `a-${Date.now()}`,
           role: "assistant",
           content: String(json.answer || ""),
+          promptAsked: clean,
           timestamp: new Date().toISOString(),
           cards: Array.isArray(json.cards) ? json.cards : [],
           tables: Array.isArray(json.tables) ? json.tables : [],
@@ -274,6 +294,67 @@ export function SmartErpChatbot({
       ]);
     } finally {
       setLoading(false);
+    }
+  }
+
+  async function handleTrainChatbot() {
+    if (training || !tenantId) return;
+    setTraining(true);
+    setTrainStatus(null);
+    try {
+      const res = await fetch("/api/ai/chat/train", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          action: "train",
+          tenantId,
+          entityId: entityId && entityId !== "ALL" ? entityId : null,
+          force: true,
+        }),
+      });
+      const json = (await res.json()) as { ok?: boolean; message?: string; error?: string };
+      if (!res.ok || !json.ok) {
+        setTrainStatus(`Error: ${json.error || `HTTP ${res.status}`}`);
+        return;
+      }
+      setTrainStatus(json.message || "Chatbot trained on live business data.");
+      await loadBootstrap();
+    } catch (err) {
+      setTrainStatus(`Error: ${err instanceof Error ? err.message : "Training failed"}`);
+    } finally {
+      setTraining(false);
+    }
+  }
+
+  async function submitFeedback(msg: ChatMessage, feedbackType: "HELPFUL" | "CORRECTION", correction?: string) {
+    if (!msg.promptAsked) return;
+    const answerText = (feedbackType === "CORRECTION" ? correction || "" : msg.content).trim();
+    if (!answerText) return;
+    try {
+      const res = await fetch("/api/ai/chat/train", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          action: "feedback",
+          tenantId,
+          entityId: entityId && entityId !== "ALL" ? entityId : null,
+          question: msg.promptAsked,
+          preferredAnswer: answerText,
+          feedbackType,
+        }),
+      });
+      const json = (await res.json()) as { ok?: boolean; message?: string };
+      if (res.ok && json.ok) {
+        setMessages((prev) =>
+          prev.map((m) => (m.id === msg.id ? { ...m, feedbackSaved: feedbackType } : m))
+        );
+        setTeachingMsgId(null);
+        setTeachingText("");
+        setTrainStatus(json.message || "Saved to chatbot business memory.");
+        await loadBootstrap();
+      }
+    } catch {
+      // keep silent on transient network blip
     }
   }
 
@@ -346,7 +427,19 @@ export function SmartErpChatbot({
             </div>
           </div>
 
-          <div className="flex items-center gap-1.5">
+          <div className="flex flex-wrap items-center gap-1.5">
+            <button
+              type="button"
+              disabled={training}
+              onClick={() => void handleTrainChatbot()}
+              className="inline-flex items-center gap-1 rounded-lg bg-emerald-500/20 hover:bg-emerald-500/30 border border-emerald-300/40 px-2.5 py-1 text-[10px] font-bold text-emerald-100 disabled:opacity-50 whitespace-nowrap"
+              title="Index live PostgreSQL KPIs, top parties, inventory, monthly trends, GST notices/refunds & resources into chatbot memory"
+            >
+              {training ? <Loader2 className="h-3 w-3 animate-spin" /> : <GraduationCap className="h-3 w-3" />}
+              {bootstrap?.businessModel?.trained
+                ? `Re-Train (v${bootstrap.businessModel.version})`
+                : "Train Chatbot"}
+            </button>
             <button
               type="button"
               onClick={() => setShowModelsDrawer((v) => !v)}
@@ -381,6 +474,16 @@ export function SmartErpChatbot({
             )}
           </div>
         </div>
+
+        {/* Training Status Strip */}
+        {trainStatus && (
+          <div className="rounded-lg bg-emerald-500/20 border border-emerald-300/30 px-2.5 py-1 text-[10px] text-emerald-100 flex items-center justify-between gap-2">
+            <span>{trainStatus}</span>
+            <button type="button" onClick={() => setTrainStatus(null)} className="text-emerald-200 hover:text-white" aria-label="Dismiss training status">
+              <X className="h-3 w-3" />
+            </button>
+          </div>
+        )}
 
         {/* Collapsible Pre-Trained ML Model Bindings Drawer */}
         {showModelsDrawer && (
@@ -583,6 +686,61 @@ export function SmartErpChatbot({
                       {act.actionType === "TAB" && <ExternalLink className="h-3 w-3" />}
                     </button>
                   ))}
+                </div>
+              )}
+
+              {/* User Feedback & Teach Chatbot Loop */}
+              {msg.role === "assistant" && msg.promptAsked && (
+                <div className="pt-1.5 border-t border-slate-100 space-y-1.5">
+                  <div className="flex flex-wrap items-center gap-2 text-[10px] text-slate-500">
+                    {msg.feedbackSaved ? (
+                      <span className="inline-flex items-center gap-1 text-emerald-700 font-semibold">
+                        <Check className="h-3 w-3" />
+                        {msg.feedbackSaved === "CORRECTION" ? "Verified answer taught" : "Marked helpful"}
+                      </span>
+                    ) : (
+                      <>
+                        <span>Helpful?</span>
+                        <button
+                          type="button"
+                          onClick={() => void submitFeedback(msg, "HELPFUL")}
+                          className="inline-flex items-center gap-1 rounded border border-slate-200 bg-slate-50 hover:bg-emerald-50 hover:text-emerald-700 px-1.5 py-0.5"
+                          title="Confirm accurate answer"
+                        >
+                          <ThumbsUp className="h-2.5 w-2.5" /> Yes
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setTeachingMsgId(teachingMsgId === msg.id ? null : msg.id);
+                            setTeachingText("");
+                          }}
+                          className="inline-flex items-center gap-1 rounded border border-slate-200 bg-slate-50 hover:bg-amber-50 hover:text-amber-800 px-1.5 py-0.5"
+                          title="Teach the chatbot the preferred business answer for similar questions"
+                        >
+                          <ThumbsDown className="h-2.5 w-2.5" /> Teach / Correct
+                        </button>
+                      </>
+                    )}
+                  </div>
+                  {teachingMsgId === msg.id && (
+                    <div className="flex items-center gap-1.5">
+                      <input
+                        value={teachingText}
+                        onChange={(e) => setTeachingText(e.target.value)}
+                        placeholder="Enter verified business fact or preferred reply..."
+                        className="flex-1 rounded-lg border border-amber-300 bg-amber-50/40 px-2.5 py-1 text-[11px] text-slate-800 focus:outline-none focus:border-[#4c3cce]"
+                      />
+                      <button
+                        type="button"
+                        disabled={!teachingText.trim()}
+                        onClick={() => void submitFeedback(msg, "CORRECTION", teachingText)}
+                        className="rounded-lg bg-[#4c3cce] hover:bg-[#3f31b8] disabled:opacity-50 px-2.5 py-1 text-[10px] font-bold text-white"
+                      >
+                        Save Memory
+                      </button>
+                    </div>
+                  )}
                 </div>
               )}
             </div>
