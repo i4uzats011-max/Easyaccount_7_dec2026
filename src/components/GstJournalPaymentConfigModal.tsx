@@ -679,7 +679,7 @@ export function GstJournalPaymentConfigModal({
 
             <div className="md:col-span-3">
               <label className="block font-semibold text-slate-700 mb-1">Supply / Tax Type</label>
-              <div className="grid grid-cols-3 rounded-lg border border-slate-300 bg-white overflow-hidden">
+              <div className="flex rounded-lg border border-slate-300 bg-white overflow-hidden">
                 {(
                   [
                     { id: "INTRA", label: "CGST+SGST" },
@@ -691,7 +691,7 @@ export function GstJournalPaymentConfigModal({
                     key={opt.id}
                     type="button"
                     onClick={() => handleSupplyModeChange(opt.id)}
-                    className={`py-2 px-1 text-[10px] font-bold transition ${
+                    className={`flex-auto whitespace-nowrap py-2 px-2 text-[10px] font-bold transition ${
                       (isImportEffective ? "IMPORT" : config.supplyMode) === opt.id
                         ? opt.id === "IMPORT"
                           ? "bg-amber-500 text-white"
@@ -1150,7 +1150,7 @@ export function GstJournalPaymentConfigModal({
                           value={config.partyGstin}
                           onChange={(val, meta) => handleGstinChange(val, meta)}
                           knownParties={mergedParties}
-                          placeholder="State+PAN (e.g. 07ABCDE1234F)"
+                          placeholder="07ABCDE1234F1Z5"
                           className="w-full rounded-lg border border-indigo-300 bg-white px-2.5 py-1.5 font-mono uppercase"
                         />
                       </div>
@@ -1553,7 +1553,7 @@ export function GstJournalPaymentConfigModal({
                 <input
                   value={config.hsnSac}
                   onChange={(e) => handleHsnChange(e.target.value)}
-                  placeholder="998314 / 997159"
+                  placeholder="e.g. 998314"
                   className="w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 font-mono"
                 />
                 {hsnHint && <div className="text-[10px] text-[#4c3cce] mt-0.5 line-clamp-2">{hsnHint}</div>}
