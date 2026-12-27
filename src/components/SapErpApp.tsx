@@ -1,7 +1,6 @@
 "use client";
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import Link from "next/link";
 import { matchEntityByDocument } from "@/lib/entity-matcher";
 import { csvSafeCell } from "@/lib/csv-safe";
 import type { SealedLiveQuery } from "@neon/realtime/client";
@@ -17,8 +16,6 @@ import {
   Database,
   Eye,
   Factory,
-  FileSpreadsheet,
-  FileText,
   FolderOpen,
   Landmark,
   Layers,
@@ -30,14 +27,12 @@ import {
   Receipt,
   RefreshCw,
   Search,
-  Settings,
   Settings2,
   ShieldCheck,
   ShoppingBag,
   Sliders,
   Sparkles,
   TrendingUp,
-  Upload,
   Users,
   Wallet,
   Wrench,
@@ -71,7 +66,6 @@ import type {
 import { authClient } from "@/lib/auth/client";
 import { ChangePasswordControl } from "@/components/ChangePasswordModal";
 import {
-  DEFAULT_ENTITY_FEATURE_FLAGS,
   parseEntityFeatures,
   requiresMandatoryEditLog,
   type LegalConstitutionType,
@@ -580,8 +574,6 @@ export function SapErpApp({ initialData, initialSealedVouchers }: Props) {
     "VPS_SERVER" | "GOOGLE_DRIVE" | "ONEDRIVE" | "DROPBOX" | "SHARE_URL"
   >("VPS_SERVER");
   const [byosDirectFiles, setByosDirectFiles] = useState<FileList | null>(null);
-  const [gstLookupInput, setGstLookupInput] = useState("");
-  const [gstLookupResult, setGstLookupResult] = useState<Record<string, unknown> | null>(null);
   const [gstinInlineNote, setGstinInlineNote] = useState<{ ok: boolean; text: string } | null>(null);
   const [fnResult, setFnResult] = useState<Record<string, unknown> | null>(null);
   const [s3Objects, setS3Objects] = useState<Array<{ key: string; size: number; lastModified: string | null }>>([]);
@@ -1680,21 +1672,6 @@ export function SapErpApp({ initialData, initialSealedVouchers }: Props) {
     }
   }
 
-  async function handleGstinLookup(e?: React.FormEvent, mode: "local" | "api" = "local") {
-    e?.preventDefault();
-    if (!gstLookupInput.trim()) return;
-    setBusy(true);
-    try {
-      const tParam = data.activeTenant?.id ? `&tenantId=${encodeURIComponent(data.activeTenant.id)}` : "";
-      const res = await fetch(
-        `/api/gst/lookup?gstin=${encodeURIComponent(gstLookupInput)}&mode=${mode}${tParam}`
-      );
-      setGstLookupResult(await res.json());
-    } finally {
-      setBusy(false);
-    }
-  }
-
   async function handleArchiveAuditPack() {
     if (!data.activeTenant) return;
     setBusy(true);
@@ -1713,6 +1690,8 @@ export function SapErpApp({ initialData, initialSealedVouchers }: Props) {
 
   async function handleSignOut() {
     await authClient.signOut();
+    // Intentional full reload after sign-out so Redux/React state is purged completely
+    // eslint-disable-next-line @next/next/no-location-assign-relative-destination
     window.location.assign("/auth/sign-in");
   }
 

@@ -733,12 +733,23 @@ interface SalesInvoiceStudioProps {
   onError: (msg: string | null) => void;
 }
 
+function sanitizeUnitLabel(raw: unknown): string {
+  return String(raw ?? "")
+    .replace(/[\u0000-\u001F\u007F]+/g, "")
+    .replace(/\bnot applicable\b/gi, "")
+    .trim()
+    .toUpperCase();
+}
+
 function getItemAltUnitLabel(it: { extra_units?: string | null; unit?: string | null }): string {
   try {
     const arr = JSON.parse(it.extra_units || "[]");
     if (Array.isArray(arr)) {
-      const first = arr.find((u) => typeof u === "string" && u.trim() && u.trim().toUpperCase() !== (it.unit || "").trim().toUpperCase());
-      if (typeof first === "string") return first.trim().toUpperCase();
+      const baseClean = sanitizeUnitLabel(it.unit);
+      const first = arr
+        .map((u) => sanitizeUnitLabel(u))
+        .find((u) => u && u !== baseClean);
+      if (first) return first;
     }
   } catch {
     // ignore malformed json
@@ -2067,7 +2078,7 @@ export function SalesInvoiceStudio({
       try {
         const raw = JSON.parse(it.extra_units || "[]");
         if (Array.isArray(raw)) {
-          parsedExtra = raw.map((x) => String(x || "").trim().toUpperCase()).filter(Boolean);
+          parsedExtra = raw.map((x) => sanitizeUnitLabel(x)).filter(Boolean);
         }
       } catch {
         parsedExtra = [];
@@ -7256,6 +7267,11 @@ export function SalesInvoiceStudio({
         setItemHistoryModalName(null);
       } else if (nextWindowCard) {
         setNextWindowCard(null);
+      } else if (canvasModal !== "NONE") {
+        setCanvasItemDraft(null);
+        setCanvasItemError(null);
+        setPopupPartySearchOpen(false);
+        setCanvasModal("NONE");
       } else if (showEwayPopup) {
         setShowEwayPopup(false);
       } else if (showPackingModal) {
@@ -7311,6 +7327,7 @@ export function SalesInvoiceStudio({
     entityHistoryModal,
     itemHistoryModalName,
     nextWindowCard,
+    canvasModal,
     showEwayPopup,
     showPackingModal,
     showOtherBillDetails,
@@ -12706,6 +12723,8 @@ export function SalesInvoiceStudio({
                 <button
                   type="button"
                   onClick={() => setShowPreviewModal(false)}
+                  aria-label="Close preview modal"
+                  title="Close (Esc)"
                   className="p-1 text-slate-300 hover:text-white"
                 >
                   <X className="h-5 w-5" />
@@ -12802,7 +12821,7 @@ export function SalesInvoiceStudio({
           <div className="w-full max-w-2xl bg-white rounded-xl shadow-2xl overflow-hidden text-xs border border-slate-200">
             <div className="bg-[#1c1f2e] text-white px-4 py-3 font-bold flex items-center justify-between">
               <span>Step 1 — Item Allocations &amp; Godowns: {allocRow.description || "Item"}</span>
-              <button type="button" onClick={() => setAllocRowId(null)}>
+              <button type="button" onClick={() => setAllocRowId(null)} aria-label="Close item allocation modal" title="Close (Esc)">
                 <X className="h-4 w-4" />
               </button>
             </div>
@@ -13329,7 +13348,7 @@ export function SalesInvoiceStudio({
                 <Sparkles className="h-4 w-4 text-indigo-300" /> Step 2 — GST Rate, HSN &amp; Tax Ledger:{" "}
                 {configRow.description || "Item"}
               </span>
-              <button type="button" onClick={() => setConfigRowId(null)}>
+              <button type="button" onClick={() => setConfigRowId(null)} aria-label="Close GST configuration modal" title="Close (Esc)">
                 <X className="h-4 w-4" />
               </button>
             </div>
@@ -13909,7 +13928,7 @@ export function SalesInvoiceStudio({
           <form onSubmit={handleSaveLedgerInline} className="w-full max-w-md bg-white rounded-xl shadow-2xl overflow-hidden text-xs">
             <div className="bg-slate-900 text-white px-4 py-3 font-bold flex items-center justify-between">
               <span>{editingAccountId ? "Alter GL / Sales Ledger" : "Create GL / Additional Ledger"}</span>
-              <button type="button" onClick={() => setShowNewLedgerModal(null)}>
+              <button type="button" onClick={() => setShowNewLedgerModal(null)} aria-label="Close ledger modal" title="Close (Esc)">
                 <X className="h-4 w-4" />
               </button>
             </div>
@@ -16338,7 +16357,7 @@ export function SalesInvoiceStudio({
                     {liveEntityHistLoading ? "Loading complete PostgreSQL ledger..." : `${txRows.length} Transactions • Dr: ₹${formatInr(totalDr)} • Cr: ₹${formatInr(totalCr)} • Closing: ₹${formatInr(Math.abs(netBal))} ${netBal >= 0 ? "Dr" : "Cr"}`}
                   </div>
                 </div>
-                <button type="button" onClick={() => setEntityHistoryModal(null)} className="text-slate-300 hover:text-white">
+                <button type="button" onClick={() => setEntityHistoryModal(null)} aria-label="Close ledger statement modal" title="Close (Esc)" className="text-slate-300 hover:text-white">
                   <X className="h-4 w-4" />
                 </button>
               </div>
@@ -16581,10 +16600,10 @@ export function SalesInvoiceStudio({
                   <div className="text-[11px] text-slate-300 font-mono">
                     {liveItemHistLoading
                       ? "Loading complete PostgreSQL bills across all years..."
-                      : `${matchedMasters.length || 1} Item Variant(s) • Stock: ${stockOnHand} ${masterItem?.unit || matchedMasters[0]?.unit || "PCS"} • In Qty: ${totalInQty} • Out Qty: ${totalOutQty}`}
+                      : `${matchedMasters.length || 1} Item Variant(s) • Stock: ${stockOnHand} ${sanitizeUnitLabel(masterItem?.unit || matchedMasters[0]?.unit) || "PCS"} • In Qty: ${totalInQty} • Out Qty: ${totalOutQty}`}
                   </div>
                 </div>
-                <button type="button" onClick={() => setItemHistoryModalName(null)} className="text-slate-300 hover:text-white">
+                <button type="button" onClick={() => setItemHistoryModalName(null)} aria-label="Close item history modal" title="Close (Esc)" className="text-slate-300 hover:text-white">
                   <X className="h-4 w-4" />
                 </button>
               </div>
@@ -16905,6 +16924,8 @@ export function SalesInvoiceStudio({
               <button
                 type="button"
                 onClick={() => setNextWindowCard(null)}
+                aria-label="Close saved confirmation modal"
+                title="Close (Esc)"
                 className="text-white/80 hover:text-white"
               >
                 <X className="h-4 w-4" />
@@ -16960,6 +16981,8 @@ export function SalesInvoiceStudio({
               <button
                 type="button"
                 onClick={() => setShowSheetImportModal(false)}
+                aria-label="Close container import modal"
+                title="Close (Esc)"
                 className="text-slate-300 hover:text-white"
               >
                 <X className="h-4 w-4" />
@@ -17538,6 +17561,8 @@ export function SalesInvoiceStudio({
                     setPopupPartySearchOpen(false);
                     setCanvasModal("NONE");
                   }}
+                  aria-label="Close invoice popup modal"
+                  title="Close (Esc)"
                   className="rounded p-1 hover:bg-white/15"
                 >
                   <X className="h-4 w-4" />

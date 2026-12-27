@@ -165,8 +165,10 @@ export function UniversalReportDrilldownModal({
   };
 
   const shiftRangeYear = (delta: number) => {
-    const f = overrideFrom || currentFrame?.target.fromDate || "2026-04-01";
-    const t = overrideTo || currentFrame?.target.toDate || "2027-03-31";
+    const now = new Date();
+    const defSy = now.getMonth() >= 3 ? now.getFullYear() : now.getFullYear() - 1;
+    const f = overrideFrom || currentFrame?.target.fromDate || `${defSy}-04-01`;
+    const t = overrideTo || currentFrame?.target.toDate || `${defSy + 1}-03-31`;
     const fy = Number(f.slice(0, 4)) + delta;
     const ty = Number(t.slice(0, 4)) + delta;
     setOverrideFrom(`${fy}${f.slice(4)}`);
@@ -483,27 +485,36 @@ export function UniversalReportDrilldownModal({
               >
                 Next FY →
               </button>
-              <button
-                type="button"
-                onClick={() => { setOverrideFrom("2025-04-01"); setOverrideTo("2026-03-31"); }}
-                className="rounded border border-indigo-200 bg-indigo-50 hover:bg-indigo-100 px-2 py-1 text-[10px] font-semibold text-[#4c3cce]"
-              >
-                FY 25-26
-              </button>
-              <button
-                type="button"
-                onClick={() => { setOverrideFrom("2026-04-01"); setOverrideTo("2027-03-31"); }}
-                className="rounded border border-indigo-200 bg-indigo-50 hover:bg-indigo-100 px-2 py-1 text-[10px] font-semibold text-[#4c3cce]"
-              >
-                FY 26-27
-              </button>
-              <button
-                type="button"
-                onClick={() => { setOverrideFrom("2018-04-01"); setOverrideTo("2027-03-31"); }}
-                className="rounded border border-slate-300 bg-white hover:bg-slate-50 px-2 py-1 text-[10px] font-semibold text-slate-700"
-              >
-                All Years
-              </button>
+              {(() => {
+                const now = new Date();
+                const curSy = now.getMonth() >= 3 ? now.getFullYear() : now.getFullYear() - 1;
+                const prevSy = curSy - 1;
+                return (
+                  <>
+                    <button
+                      type="button"
+                      onClick={() => { setOverrideFrom(`${prevSy}-04-01`); setOverrideTo(`${curSy}-03-31`); }}
+                      className="rounded border border-indigo-200 bg-indigo-50 hover:bg-indigo-100 px-2 py-1 text-[10px] font-semibold text-[#4c3cce]"
+                    >
+                      FY {String(prevSy).slice(-2)}-{String(curSy).slice(-2)}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => { setOverrideFrom(`${curSy}-04-01`); setOverrideTo(`${curSy + 1}-03-31`); }}
+                      className="rounded border border-indigo-200 bg-indigo-50 hover:bg-indigo-100 px-2 py-1 text-[10px] font-semibold text-[#4c3cce]"
+                    >
+                      FY {String(curSy).slice(-2)}-{String(curSy + 1).slice(-2)}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => { setOverrideFrom("2018-04-01"); setOverrideTo(`${curSy + 1}-03-31`); }}
+                      className="rounded border border-slate-300 bg-white hover:bg-slate-50 px-2 py-1 text-[10px] font-semibold text-slate-700"
+                    >
+                      All Years
+                    </button>
+                  </>
+                );
+              })()}
             </div>
           )}
           <span className="text-[10px] text-slate-500">

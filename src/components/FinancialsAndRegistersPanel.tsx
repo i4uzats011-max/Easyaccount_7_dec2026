@@ -124,7 +124,6 @@ export function FinancialsAndRegistersPanel({
   periodTo,
   onChangePeriod,
   orderProcessingEnabled = false,
-  onViewLedgerAccount,
   onOpenVoucherId,
   onEditVoucher,
   onCreatedVoucher,

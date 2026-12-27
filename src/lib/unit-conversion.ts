@@ -341,7 +341,8 @@ export function convertQtyToBaseUnit(opts: {
 }): { baseQty: number; factorUsed: number; mode: "EXACT_FAMILY" | "CONFIGURED_RATIO" | "HISTORICAL_AVG" | "IDENTITY" } {
   const fromNorm = normalizeUnitSymbol(opts.fromUnit);
   const baseNorm = normalizeUnitSymbol(opts.baseUnit);
-  const q = Number(opts.qty || 0);
+  const rawQ = Number(opts.qty ?? 0);
+  const q = Number.isFinite(rawQ) ? rawQ : 0;
   if (!fromNorm || !baseNorm || fromNorm === baseNorm) {
     return { baseQty: q, factorUsed: 1, mode: "IDENTITY" };
   }

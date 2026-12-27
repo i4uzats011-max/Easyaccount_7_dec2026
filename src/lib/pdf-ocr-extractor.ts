@@ -71,7 +71,8 @@ export async function extractPdfPagesWithOcr(
   maxPages = 16
 ): Promise<{ pages: PdfExtractedPage[]; usedOcr: boolean; totalPagesDetected: number }> {
   const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), "erp-pdf-"));
-  const pdfPath = path.join(tmpDir, fileName.replace(/[^A-Za-z0-9._-]/g, "_"));
+  const safePdfName = fileName.replace(/[^A-Za-z0-9._-]/g, "_").replace(/^\.+/, "") || "document.pdf";
+  const pdfPath = path.join(tmpDir, safePdfName);
   try {
     await fs.writeFile(pdfPath, buf);
     let rawStdout = "";
@@ -138,7 +139,7 @@ export async function extractPdfPagesWithOcr(
  */
 export async function extractImageTextWithTesseract(buf: Buffer, fileName: string): Promise<string> {
   const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), "erp-img-"));
-  const safeName = fileName.replace(/[^A-Za-z0-9._-]/g, "_") || "bill.jpg";
+  const safeName = fileName.replace(/[^A-Za-z0-9._-]/g, "_").replace(/^\.+/, "") || "bill.jpg";
   const imgPath = path.join(/*turbopackIgnore: true*/ tmpDir, safeName);
   try {
     await fs.writeFile(imgPath, buf);

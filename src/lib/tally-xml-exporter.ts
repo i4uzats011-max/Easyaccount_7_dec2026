@@ -25,8 +25,17 @@ interface JournalLineLite {
   description?: string;
 }
 
+function stripXmlControlChars(value: unknown): string {
+  return String(value ?? "").replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F]+/g, "");
+}
+
+function cleanExportUnit(value: unknown, fallback = "PCS"): string {
+  const cleaned = stripXmlControlChars(value).replace(/\bnot applicable\b/gi, "").trim();
+  return cleaned || fallback;
+}
+
 function escapeXml(value: unknown): string {
-  return String(value ?? "")
+  return stripXmlControlChars(value)
     .replace(/&/g, "&amp;")
     .replace(/</g, "&lt;")
     .replace(/>/g, "&gt;")
@@ -249,7 +258,7 @@ export function buildTallyExportEnvelope(params: {
       chunks.push(`      <NAME>${escapeXml(xmlItemName)}</NAME>`);
       if (it.stock_group_name) chunks.push(`      <PARENT>${escapeXml(it.stock_group_name)}</PARENT>`);
       if (it.stock_category_name) chunks.push(`      <CATEGORY>${escapeXml(it.stock_category_name)}</CATEGORY>`);
-      chunks.push(`      <BASEUNITS>${escapeXml(it.unit || "PCS")}</BASEUNITS>`);
+      chunks.push(`      <BASEUNITS>${escapeXml(cleanExportUnit(it.unit, "PCS"))}</BASEUNITS>`);
       if (it.hsn_code) {
         chunks.push(
           `      <HSNDETAILS.LIST><APPLICABLEFROM>20200401</APPLICABLEFROM><HSNCODE>${escapeXml(it.hsn_code)}</HSNCODE></HSNDETAILS.LIST>`
@@ -352,10 +361,11 @@ export function buildTallyExportEnvelope(params: {
     for (const il of vInv) {
       const qty = Number(il.qty || 0);
       const billed = Number(il.billed_qty || il.qty || 0);
-      const unit = il.unit_code || "PCS";
-      const rateUnit = il.rate_unit_code || unit;
+      const unit = cleanExportUnit(il.unit_code, "PCS");
+      const rateUnit = cleanExportUnit(il.rate_unit_code, unit);
+      const altUnitClean = cleanExportUnit(il.alt_unit_code, "");
       const altTxt =
-        Number(il.alt_qty || 0) > 0 && il.alt_unit_code ? ` = ${Number(il.alt_qty).toFixed(4)} ${il.alt_unit_code}` : "";
+        Number(il.alt_qty || 0) > 0 && altUnitClean ? ` = ${Number(il.alt_qty).toFixed(4)} ${altUnitClean}` : "";
       const isIn = il.entry_direction === "IN";
       const isPhys = il.entry_direction === "PHYS";
       const txnVal = Math.abs(Number(il.taxable_amount || 0));

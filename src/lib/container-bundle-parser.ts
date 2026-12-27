@@ -136,7 +136,11 @@ function toIsoDate(raw: string): string {
   if (/^\d{4}-\d{2}-\d{2}$/.test(s)) return s;
   const dmy = s.match(/\b(\d{1,2})[\/\-](\d{1,2})[\/\-](20\d{2})\b/);
   if (dmy) {
-    return `${dmy[3]}-${dmy[2].padStart(2, "0")}-${dmy[1].padStart(2, "0")}`;
+    const dd = Number(dmy[1]);
+    const mm = Number(dmy[2]);
+    if (dd >= 1 && dd <= 31 && mm >= 1 && mm <= 12) {
+      return `${dmy[3]}-${dmy[2].padStart(2, "0")}-${dmy[1].padStart(2, "0")}`;
+    }
   }
   const monMap: Record<string, string> = {
     JAN: "01", FEB: "02", MAR: "03", APR: "04", MAY: "05", JUN: "06",
@@ -145,7 +149,8 @@ function toIsoDate(raw: string): string {
   const dMonY = s.match(/\b(\d{1,2})[\/\-]([A-Za-z]{3})[\/\-](\d{2,4})\b/);
   if (dMonY) {
     const mm = monMap[dMonY[2].toUpperCase()];
-    if (mm) {
+    const dd = Number(dMonY[1]);
+    if (mm && dd >= 1 && dd <= 31) {
       const yy = dMonY[3].length === 2 ? `20${dMonY[3]}` : dMonY[3];
       return `${yy}-${mm}-${dMonY[1].padStart(2, "0")}`;
     }

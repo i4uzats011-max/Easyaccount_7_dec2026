@@ -58,7 +58,8 @@ export function buildBalanceSettlementAdvisor(params: {
   totalOpeningMismatch: number;
   recommendations: SettlementRecommendation[];
 } {
-  const asOfMs = new Date(params.asOfIso || new Date().toISOString().slice(0, 10)).getTime();
+  const rawAsOf = params.asOfIso ? new Date(params.asOfIso).getTime() : Date.now();
+  const asOfMs = Number.isFinite(rawAsOf) ? rawAsOf : Date.now();
   const recs: SettlementRecommendation[] = [];
 
   // 1. Opening Balance Mismatches per Entity
@@ -66,7 +67,8 @@ export function buildBalanceSettlementAdvisor(params: {
   for (const a of params.accounts) {
     const eid = a.entity_id || "DEFAULT";
     const cur = opByEnt.get(eid) ?? { dr: 0, cr: 0 };
-    const amt = Math.abs(Number(a.opening_balance || 0));
+    const rawAmt = Number(a.opening_balance ?? 0);
+    const amt = Number.isFinite(rawAmt) ? Math.abs(rawAmt) : 0;
     if (String(a.opening_balance_type || "DR").toUpperCase() === "CR") cur.cr += amt;
     else cur.dr += amt;
     opByEnt.set(eid, cur);
@@ -101,13 +103,19 @@ export function buildBalanceSettlementAdvisor(params: {
   let totalPayablesToClear = 0;
   let totalReceivablesToCollect = 0;
 
-  const active = params.vouchers.filter((v) => v.status !== "CANCELLED" && v.status !== "OPTIONAL");
+  const active = params.vouchers.filter((v) => {
+    const st = String(v.status || "POSTED").toUpperCase();
+    return st !== "CANCELLED" && st !== "OPTIONAL" && st !== "DRAFT";
+  });
   for (const v of active) {
-    const total = Math.abs(Number(v.total_amount || 0));
-    const paid = Math.abs(Number(v.paid_amount || 0));
+    const rawTot = Number(v.total_amount ?? 0);
+    const rawPaid = Number(v.paid_amount ?? 0);
+    const total = Number.isFinite(rawTot) ? Math.abs(rawTot) : 0;
+    const paid = Number.isFinite(rawPaid) ? Math.abs(rawPaid) : 0;
     const rem = Number((total - paid).toFixed(2));
     if (rem <= 1 || v.payment_status === "PAID") continue;
-    const daysOpen = Math.max(0, Math.floor((asOfMs - new Date(v.posting_date).getTime()) / 86400000));
+    const postMs = new Date(v.posting_date).getTime();
+    const daysOpen = Number.isFinite(postMs) ? Math.max(0, Math.floor((asOfMs - postMs) / 86400000)) : 0;
     const party = String(v.party_name || "Party");
     const pLow = party.trim().toLowerCase();
     const isInterCo = knownEntityNames.some((en) => en.length >= 4 && (pLow.includes(en) || en.includes(pLow)));

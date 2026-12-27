@@ -77,41 +77,8 @@ export async function loadVoucherAnomalyQueue(tenantId: string): Promise<StoredQ
 export async function saveVoucherAnomalyQueue(tenantId: string, payload: StoredQueuePayload): Promise<void> {
   const json = JSON.stringify(payload);
   const key = queueModelKey(tenantId);
-  const [existing] = await db
-    .select({ id: mlModelRegistry.id, version: mlModelRegistry.version })
-    .from(mlModelRegistry)
-    .where(eq(mlModelRegistry.model_key, key))
-    .limit(1);
-  if (existing) {
-    await db
-      .update(mlModelRegistry)
-      .set({
-        parameters_json: json,
-        samples_trained: payload.records.length,
-        last_tuned_at: new Date(),
-        version: (existing.version || 1) + 1,
-      })
-      .where(eq(mlModelRegistry.id, existing.id));
-  } else {
-    await db.insert(mlModelRegistry).values({
-      model_key: key,
-      version: 1,
-      parameters_json: json,
-      accuracy_score: "0.9400",
-      samples_trained: payload.records.length,
-      last_tuned_at: new Date(),
-      tuning_window: "TENANT_PDF_ANOMALY_QUEUE",
-    });
-  }
-
-  // Update central ML model registry card for pdf_entry_anomaly_ml
   const totalFeedback = payload.confirmedCount + payload.falsePositiveCount;
   const precision = totalFeedback > 0 ? Math.max(0.7, payload.confirmedCount / totalFeedback) : 0.94;
-  const [modelRow] = await db
-    .select({ id: mlModelRegistry.id, version: mlModelRegistry.version })
-    .from(mlModelRegistry)
-    .where(eq(mlModelRegistry.model_key, "pdf_entry_anomaly_ml"))
-    .limit(1);
   const modelMeta = JSON.stringify({
     lastTenantId: tenantId,
     activeAnomalies: payload.records.filter((r) => !r.fullyVerified).length,
@@ -119,28 +86,66 @@ export async function saveVoucherAnomalyQueue(tenantId: string, payload: StoredQ
     lastScanAt: payload.lastScanAt,
     precisionFeedback: Number(precision.toFixed(4)),
   });
-  if (modelRow) {
-    await db
-      .update(mlModelRegistry)
-      .set({
+
+  await db.transaction(async (tx) => {
+    await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtext(${key}))`);
+    const [existing] = await tx
+      .select({ id: mlModelRegistry.id, version: mlModelRegistry.version })
+      .from(mlModelRegistry)
+      .where(eq(mlModelRegistry.model_key, key))
+      .limit(1);
+    if (existing) {
+      await tx
+        .update(mlModelRegistry)
+        .set({
+          parameters_json: json,
+          samples_trained: payload.records.length,
+          last_tuned_at: new Date(),
+          version: (existing.version || 1) + 1,
+        })
+        .where(eq(mlModelRegistry.id, existing.id));
+    } else {
+      await tx.insert(mlModelRegistry).values({
+        model_key: key,
+        version: 1,
+        parameters_json: json,
+        accuracy_score: "0.9400",
+        samples_trained: payload.records.length,
+        last_tuned_at: new Date(),
+        tuning_window: "TENANT_PDF_ANOMALY_QUEUE",
+      });
+    }
+
+    // Update central ML model registry card for pdf_entry_anomaly_ml under advisory lock
+    await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtext('pdf_entry_anomaly_ml'))`);
+    const [modelRow] = await tx
+      .select({ id: mlModelRegistry.id, version: mlModelRegistry.version })
+      .from(mlModelRegistry)
+      .where(eq(mlModelRegistry.model_key, "pdf_entry_anomaly_ml"))
+      .limit(1);
+    if (modelRow) {
+      await tx
+        .update(mlModelRegistry)
+        .set({
+          parameters_json: modelMeta,
+          accuracy_score: precision.toFixed(4),
+          samples_trained: Math.max(payload.records.length, totalFeedback),
+          last_tuned_at: new Date(),
+          version: (modelRow.version || 1) + 1,
+        })
+        .where(eq(mlModelRegistry.id, modelRow.id));
+    } else {
+      await tx.insert(mlModelRegistry).values({
+        model_key: "pdf_entry_anomaly_ml",
+        version: 1,
         parameters_json: modelMeta,
         accuracy_score: precision.toFixed(4),
         samples_trained: Math.max(payload.records.length, totalFeedback),
         last_tuned_at: new Date(),
-        version: (modelRow.version || 1) + 1,
-      })
-      .where(eq(mlModelRegistry.id, modelRow.id));
-  } else {
-    await db.insert(mlModelRegistry).values({
-      model_key: "pdf_entry_anomaly_ml",
-      version: 1,
-      parameters_json: modelMeta,
-      accuracy_score: precision.toFixed(4),
-      samples_trained: Math.max(payload.records.length, totalFeedback),
-      last_tuned_at: new Date(),
-      tuning_window: "DUAL_SIGN_OFF_PDF_VS_ENTRY",
-    });
-  }
+        tuning_window: "DUAL_SIGN_OFF_PDF_VS_ENTRY",
+      });
+    }
+  });
 }
 
 export interface ExtractedPdfFields {
@@ -499,24 +504,85 @@ export async function applyDualVerification(input: {
   verifierIdentity: string;
   note?: string;
 }): Promise<VoucherAnomalyRecord | null> {
-  const payload = await loadVoucherAnomalyQueue(input.tenantId);
-  const idx = payload.records.findIndex((r) => r.id === input.anomalyId);
-  if (idx === -1) return null;
+  const key = queueModelKey(input.tenantId);
+  return db.transaction(async (tx) => {
+    await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtext(${key}))`);
+    const [row] = await tx
+      .select()
+      .from(mlModelRegistry)
+      .where(eq(mlModelRegistry.model_key, key))
+      .limit(1);
+    if (!row?.parameters_json) return null;
+    let payload: StoredQueuePayload;
+    try {
+      const parsed = JSON.parse(row.parameters_json) as StoredQueuePayload;
+      payload = {
+        records: Array.isArray(parsed.records) ? parsed.records : [],
+        lastScanAt: parsed.lastScanAt || "",
+        falsePositiveCount: Number(parsed.falsePositiveCount || 0),
+        confirmedCount: Number(parsed.confirmedCount || 0),
+      };
+    } catch {
+      return null;
+    }
 
-  const rec = { ...payload.records[idx] };
-  const now = new Date().toISOString();
-  if (input.role === "USER") {
-    rec.userVerifiedBy = input.verifierIdentity;
-    rec.userVerifiedAt = now;
-    if (input.note) rec.userNote = input.note;
-  } else {
-    rec.auditVerifiedBy = input.verifierIdentity;
-    rec.auditVerifiedAt = now;
-    if (input.note) rec.auditNote = input.note;
-  }
-  rec.fullyVerified = Boolean(rec.userVerifiedAt && rec.auditVerifiedAt);
-  payload.records[idx] = rec;
-  if (rec.fullyVerified) payload.confirmedCount += 1;
-  await saveVoucherAnomalyQueue(input.tenantId, payload);
-  return rec;
+    const idx = payload.records.findIndex((r) => r.id === input.anomalyId);
+    if (idx === -1) return null;
+
+    const prev = payload.records[idx];
+    const wasFullyVerified = Boolean(prev.fullyVerified);
+    const rec = { ...prev };
+    const now = new Date().toISOString();
+    if (input.role === "USER") {
+      rec.userVerifiedBy = input.verifierIdentity;
+      rec.userVerifiedAt = now;
+      if (input.note) rec.userNote = input.note;
+    } else {
+      rec.auditVerifiedBy = input.verifierIdentity;
+      rec.auditVerifiedAt = now;
+      if (input.note) rec.auditNote = input.note;
+    }
+    rec.fullyVerified = Boolean(rec.userVerifiedAt && rec.auditVerifiedAt);
+    payload.records[idx] = rec;
+    if (rec.fullyVerified && !wasFullyVerified) payload.confirmedCount += 1;
+
+    await tx
+      .update(mlModelRegistry)
+      .set({
+        parameters_json: JSON.stringify(payload),
+        samples_trained: payload.records.length,
+        last_tuned_at: new Date(),
+        version: (row.version || 1) + 1,
+      })
+      .where(eq(mlModelRegistry.id, row.id));
+
+    const totalFeedback = payload.confirmedCount + payload.falsePositiveCount;
+    const precision = totalFeedback > 0 ? Math.max(0.7, payload.confirmedCount / totalFeedback) : 0.94;
+    await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtext('pdf_entry_anomaly_ml'))`);
+    const [modelRow] = await tx
+      .select({ id: mlModelRegistry.id, version: mlModelRegistry.version })
+      .from(mlModelRegistry)
+      .where(eq(mlModelRegistry.model_key, "pdf_entry_anomaly_ml"))
+      .limit(1);
+    const modelMeta = JSON.stringify({
+      lastTenantId: input.tenantId,
+      activeAnomalies: payload.records.filter((r) => !r.fullyVerified).length,
+      fullyVerified: payload.records.filter((r) => r.fullyVerified).length,
+      lastScanAt: payload.lastScanAt,
+      precisionFeedback: Number(precision.toFixed(4)),
+    });
+    if (modelRow) {
+      await tx
+        .update(mlModelRegistry)
+        .set({
+          parameters_json: modelMeta,
+          accuracy_score: precision.toFixed(4),
+          samples_trained: Math.max(payload.records.length, totalFeedback),
+          last_tuned_at: new Date(),
+          version: (modelRow.version || 1) + 1,
+        })
+        .where(eq(mlModelRegistry.id, modelRow.id));
+    }
+    return rec;
+  });
 }

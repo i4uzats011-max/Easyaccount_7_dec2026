@@ -42,7 +42,8 @@ export const STATUTORY_KNOWLEDGE_BASE: StatutoryRuleEntry[] = [
     summary: "Monthly (11th) or QRMP (13th) return for outward supplies; GSTR-1A allows same-period amendments before GSTR-3B filing without waiting for next month.",
     keyRequirements: [
       "Table 12 HSN/SAC mandatory from dropdown: 4 digits (AATO <= ₹5 Cr), 6 digits (AATO > ₹5 Cr).",
-      "B2B (4A/4B/6B/6C), Exports (6A), B2CL (5A), B2CS (7), Exempt/Nil (8), CDNR/CDNUR (9B), Advances (11A/11B), Docs Issued (13).",
+      "B2B (4A/4B/6B/6C), Exports (6A), B2CL (5A: inter-state unregistered > ₹1L w.e.f. 01-Aug-2024), B2CS (7), Exempt/Nil (8), CDNR/CDNUR (9B), Advances (11A/11B), Docs Issued (13).",
+      "GST 2.0 slabs (Notif. 09/2025-IT(Rate), w.e.f. 22-Sep-2025): 0%, 3% (bullion/jewellery), 5%, 18%, 40% (sin/luxury); verify legacy 12%/28% only on pre-reform invoices.",
       "Portal validates B2B/B2C totals against Table 12 HSN summary values.",
     ],
     formsOrTables: ["GSTR-1", "GSTR-1A", "IFF", "Table 12 HSN", "Table 13 Docs"],
@@ -102,7 +103,7 @@ export const STATUTORY_KNOWLEDGE_BASE: StatutoryRuleEntry[] = [
     summary: "Complete lifecycle forms beyond monthly returns covering registration, exports/refunds, composition dealers, ISD, TDS/TCS, job work & e-Way Bills.",
     keyRequirements: [
       "Registration: REG-01 (New), REG-06 (Certificate), REG-14 (Amendment), REG-16 (Cancellation).",
-      "Refunds & Exports: RFD-01 (Refund claim — 2-yr limit), RFD-11 (LUT for zero-rated supply without IGST).",
+      "Refunds & Exports: RFD-01 (Refund claim — 2-yr limit; Inverted Duty Rule 89(5) amended per Notif. 14/2022-CT deducts proportionate input-service credit), RFD-11 (LUT for zero-rated supply without IGST).",
       "Special Returns: GSTR-4 / CMP-02 & 08 (Composition), GSTR-5 (NRTP), GSTR-6 (ISD), GSTR-7 (TDS), GSTR-8 (TCS), GSTR-10 (Final), GSTR-11 (UIN), ITC-04 (Job Work).",
       "Rule 138 e-Way Bill: Mandatory >= ₹50,000 (state threshold applies); update Part B transporter/vehicle.",
     ],
@@ -132,8 +133,10 @@ export const STATUTORY_KNOWLEDGE_BASE: StatutoryRuleEntry[] = [
     code: "TDS / 43B(h)",
     title: "TDS/TCS Withholding, Corporate Rates & MSME Sec 43B(h)",
     effectiveNote: "Monthly Deposit: 7th • Sec 43B(h) Active",
-    summary: "Enforces timely deduction/deposit of TDS (194C, 194J, 194I, 194H, 194Q, 195), quarterly returns (24Q/26Q/27Q), and MSME Micro/Small 45-day disallowance.",
+    summary: "Enforces timely deduction/deposit of TDS (194C, 194J, 194I, 194H, 194Q, 194T, 195), TCS (206C(1)/394), quarterly returns (24Q/26Q/27Q/27EQ), and MSME Micro/Small 45-day disallowance.",
     keyRequirements: [
+      "Key Finance Act 2024-25 & ITA 2025 rates/thresholds: 194H 2% (≥ ₹20k), 194J 2%/10% (≥ ₹50k), 194I 2%/10% (≥ ₹50k/mo, ₹6L/yr equiv.), 194T 10% (≥ ₹20k partner pay), 194Q 0.1% (> ₹50L, No-PAN 5% cap).",
+      "TCS: Scrap u/s 206C(1) / ITA 2025 Sec 394 is 2% w.e.f. 01-Apr-2026 (was 1%); Sec 206C(1H) on sale of goods omitted w.e.f. 01-Apr-2025.",
       "Disallowance if Micro/Small Enterprise dues remain unpaid beyond 15 days (no agreement) or 45 days (written agreement).",
       "Applies to Traders only if registered for retail/wholesale under UDYAM; Manufacturing & Services covered.",
       "Higher corporate regime checks (115BAA 22% / 115BAB 15% + surcharge/cess).",

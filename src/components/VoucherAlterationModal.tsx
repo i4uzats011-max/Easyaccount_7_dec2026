@@ -229,6 +229,17 @@ export function VoucherAlterationModal({
   const [jlDirty, setJlDirty] = useState(false);
 
   useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape" && !busy) {
+        e.stopPropagation();
+        onClose();
+      }
+    };
+    window.addEventListener("keydown", onKeyDown, true);
+    return () => window.removeEventListener("keydown", onKeyDown, true);
+  }, [busy, onClose]);
+
+  useEffect(() => {
     let cancelled = false;
     const t = setTimeout(() => {
       if (cancelled) return;
@@ -531,7 +542,7 @@ export function VoucherAlterationModal({
         const aj = await auditRes.json().catch(() => ({}));
         throw new Error(aj.error || "Failed updating transport/status metadata.");
       }
-      await fetch("/api/accounting/display-reports", {
+      const auditNoteRes = await fetch("/api/accounting/display-reports", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
@@ -542,6 +553,10 @@ export function VoucherAlterationModal({
           auditNote,
         }),
       });
+      if (!auditNoteRes.ok) {
+        const anj = await auditNoteRes.json().catch(() => ({}));
+        throw new Error(anj.error || "Failed updating voucher audit verification note.");
+      }
 
       setInvDirty(false);
       setJlDirty(false);
@@ -626,7 +641,13 @@ export function VoucherAlterationModal({
                 <Pencil className="h-3 w-3" /> Alter Mode
               </button>
             </div>
-            <button type="button" onClick={onClose} className="text-slate-300 hover:text-white">
+            <button
+              type="button"
+              onClick={onClose}
+              aria-label="Close voucher modal"
+              title="Close (Esc)"
+              className="text-slate-300 hover:text-white"
+            >
               <X className="h-4 w-4" />
             </button>
           </div>

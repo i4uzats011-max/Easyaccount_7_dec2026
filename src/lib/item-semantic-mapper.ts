@@ -196,6 +196,7 @@ async function runOllamaSemanticDisambiguation(
       confidence?: number;
       reason?: string;
     }>;
+    if (!Array.isArray(parsed)) return resultMap;
     for (const row of parsed) {
       if (typeof row?.index === "number" && row.masterItemId) {
         resultMap.set(row.index, {

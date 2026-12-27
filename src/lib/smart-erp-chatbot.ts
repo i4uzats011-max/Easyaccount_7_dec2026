@@ -1287,7 +1287,7 @@ export async function runSmartErpChatbotQuery(input: {
   if (intents.includes("INVENTORY_HSN_ML")) {
     bindModel("hsn_ml", "Predicts top HSN/SAC code & GST slab using character-trigram + token ML");
     bindModel("gst_ml", "Validates EWB threshold (₹50k), IGST vs CGST/SGST & ITC eligibility");
-    bindModel("tds_ml", "Predicts applicable Sec 194C/194J/194I/194H/194Q rate & threshold");
+    bindModel("tds_ml", "Predicts applicable Sec 194C/194J/194I/194H/194Q/194T & TCS 206C(1)/394 (2% Scrap)");
 
     const amt = extractInrAmountFromPrompt(input.prompt);
     const vTypeGuess = /sale|सेल्स|बिक्री|invoice/i.test(input.prompt) ? "SALES" : "PURCHASE";
@@ -1350,7 +1350,7 @@ export async function runSmartErpChatbotQuery(input: {
           String(i.hsn_code || ""),
           `${i.gst_rate || "18"}%`,
           Number(i.qty || 0).toFixed(2),
-          String(i.unit || "NOS"),
+          String(i.unit || "NOS").replace(/[\u0000-\u001F\u007F]+/g, "").replace(/\bnot applicable\b/gi, "").trim() || "NOS",
         ]),
       });
     }

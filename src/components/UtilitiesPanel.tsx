@@ -351,18 +351,20 @@ export function UtilitiesPanel({
     if (uploadedMasterItems.length > 0) return uploadedMasterItems;
     if (!publicMode && inventoryItems.length > 0) {
       return inventoryItems.map((it) => {
+        const cleanUnit = (raw: string, fallback = "") =>
+          raw.replace(/[\u0000-\u001F\u007F]+/g, "").replace(/\bnot applicable\b/gi, "").trim().toUpperCase() || fallback;
         let extraAlt = "";
         try {
           const parsed = JSON.parse(it.extra_units || "[]");
           if (Array.isArray(parsed) && typeof parsed[0] === "string") {
-            extraAlt = parsed[0].toUpperCase();
+            extraAlt = cleanUnit(parsed[0]);
           }
         } catch {}
         return {
           id: it.id,
           name: it.name,
           parentGroup: it.stock_group_name || "Check",
-          baseUnit: (it.unit || "PCS").toUpperCase(),
+          baseUnit: cleanUnit(it.unit || "", "PCS"),
           additionalUnit: extraAlt,
           hsnCode: (it.hsn_code || "").replace(/\D/g, ""),
           gstRate: Number(it.gst_rate || 18),
