@@ -176,6 +176,7 @@ export function buildGstr9And9c(input: {
   const active = input.vouchers.filter((v) => v.status === "POSTED");
   const sales = active.filter((v) => v.voucher_type === "SALES");
   const crNotes = active.filter((v) => v.voucher_type === "CREDIT_NOTE");
+  const drNotes = active.filter((v) => v.voucher_type === "DEBIT_NOTE");
   const purch = active.filter((v) => v.voucher_type === "PURCHASE" || v.voucher_type === "EXPENSE");
 
   const sumTaxable = (arr: Gstr9VoucherLike[]) => round2(arr.reduce((s, v) => s + Number(v.taxable_amount || 0), 0));
@@ -212,9 +213,10 @@ export function buildGstr9And9c(input: {
   const t4B2bTaxable = sumTaxable(b2bSales);
   const t4B2cTaxable = sumTaxable(b2cSales);
   const t4CrNotesTaxable = sumTaxable(crNotes);
+  const t4DrNotesTaxable = sumTaxable(drNotes);
   const t4RcmTaxable = sumTaxable(rcmPurch);
-  const t4TotalTaxable = round2(t4B2bTaxable + t4B2cTaxable - t4CrNotesTaxable + t4RcmTaxable);
-  const t4TotalGst = round2(sumGst(b2bSales) + sumGst(b2cSales) - sumGst(crNotes) + sumGst(rcmPurch));
+  const t4TotalTaxable = round2(t4B2bTaxable + t4B2cTaxable + t4DrNotesTaxable - t4CrNotesTaxable + t4RcmTaxable);
+  const t4TotalGst = round2(sumGst(b2bSales) + sumGst(b2cSales) + sumGst(drNotes) - sumGst(crNotes) + sumGst(rcmPurch));
   const t5ExemptTaxable = sumTaxable(exemptSales);
 
   const t6RegularItc = sumGst(regularItcPurch);
@@ -231,7 +233,7 @@ export function buildGstr9And9c(input: {
   );
   const t8Diff = round2(t8Per2b - t6TotalItc);
 
-  const annualTurnover = round2(t4B2bTaxable + t4B2cTaxable - t4CrNotesTaxable + t5ExemptTaxable);
+  const annualTurnover = round2(t4B2bTaxable + t4B2cTaxable + t4DrNotesTaxable - t4CrNotesTaxable + t5ExemptTaxable);
   const auditedTurnover = round2(input.auditedPnlTurnover ?? annualTurnover);
   const turnoverDiff = round2(annualTurnover - auditedTurnover);
   const auditedItc = round2(input.auditedBookItc ?? t7NetItc);
@@ -246,13 +248,14 @@ export function buildGstr9And9c(input: {
       table4: {
         b2cTaxable: t4B2cTaxable,
         b2bTaxable: t4B2bTaxable,
+        debitNotesTaxable: t4DrNotesTaxable,
         creditNotesTaxable: t4CrNotesTaxable,
         rcmTaxable: t4RcmTaxable,
         totalTaxable: t4TotalTaxable,
         totalGst: t4TotalGst,
-        cgst: round2(sumC(b2bSales) + sumC(b2cSales) - sumC(crNotes) + sumC(rcmPurch)),
-        sgst: round2(sumS(b2bSales) + sumS(b2cSales) - sumS(crNotes) + sumS(rcmPurch)),
-        igst: round2(sumI(b2bSales) + sumI(b2cSales) - sumI(crNotes) + sumI(rcmPurch)),
+        cgst: round2(sumC(b2bSales) + sumC(b2cSales) + sumC(drNotes) - sumC(crNotes) + sumC(rcmPurch)),
+        sgst: round2(sumS(b2bSales) + sumS(b2cSales) + sumS(drNotes) - sumS(crNotes) + sumS(rcmPurch)),
+        igst: round2(sumI(b2bSales) + sumI(b2cSales) + sumI(drNotes) - sumI(crNotes) + sumI(rcmPurch)),
       },
       table5: { exemptNilNonGstTaxable: t5ExemptTaxable },
       table6: { regularItc: t6RegularItc, importImpgIgst: t6ImportIgst, totalItcAvailed: t6TotalItc },

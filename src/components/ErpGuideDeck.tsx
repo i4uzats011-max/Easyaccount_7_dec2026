@@ -1485,7 +1485,7 @@ export function ErpGuideDeck({
             AUTO-SYNCED: {tutorialManifest.liveCodebaseStats.apiRoutes} APIs • {tutorialManifest.liveCodebaseStats.invoiceTemplates} Templates
           </span>
           <span className="rounded-full bg-amber-500/20 border border-amber-300/40 px-2.5 py-1 text-[10px] font-mono font-bold text-amber-200">
-            100% DUMMY DATA DEMO
+            SAMPLE DATA DEMO
           </span>
           <button
             type="button"
@@ -1671,7 +1671,7 @@ export function ErpGuideDeck({
                   </div>
                   <div className="flex items-center gap-2 text-[10px] font-mono text-white/80">
                     <span className="rounded bg-black/40 px-2 py-0.5 text-amber-200 font-bold">
-                      DUMMY DATA ONLY
+                      SAMPLE DATA ONLY
                     </span>
                     <span>
                       {fmtTime(currentItem.startSec)} – {fmtTime(currentItem.endSec)}
