@@ -155,6 +155,10 @@ export function ResourceManagementPanel({
   async function handleAddAllocation(e: React.FormEvent) {
     e.preventDefault();
     if (!aResId || !aProj.trim()) return;
+    if (aEnd < aStart) {
+      onError("End date must be on or after start date.");
+      return;
+    }
     const chosen = store.resources.find((r) => r.id === aResId);
     const rate = aRate !== "" ? Number(aRate) || 0 : Number(chosen?.hourlyRateInr || 0);
     const ok = await mutate(
@@ -433,8 +437,8 @@ export function ResourceManagementPanel({
                 <input type="number" step="0.5" min="0.5" value={aUnits} onChange={(e) => setAUnits(e.target.value)} placeholder="Units" className="w-1/2 rounded-lg border border-slate-300 px-2 py-1.5 font-mono" />
                 <input type="number" min="0" value={aRate} onChange={(e) => setARate(e.target.value)} placeholder="Rate ₹ (auto)" className="w-1/2 rounded-lg border border-slate-300 px-2 py-1.5 font-mono" />
               </div>
-              <input required type="date" value={aStart} onChange={(e) => setAStart(e.target.value)} className="rounded-lg border border-slate-300 px-2.5 py-1.5 font-mono" />
-              <input required type="date" value={aEnd} onChange={(e) => setAEnd(e.target.value)} className="rounded-lg border border-slate-300 px-2.5 py-1.5 font-mono" />
+              <input required type="date" value={aStart} onChange={(e) => { const v = e.target.value; setAStart(v); if (aEnd < v) setAEnd(v); }} className="rounded-lg border border-slate-300 px-2.5 py-1.5 font-mono" />
+              <input required type="date" min={aStart} value={aEnd} onChange={(e) => setAEnd(e.target.value)} className="rounded-lg border border-slate-300 px-2.5 py-1.5 font-mono" />
               <button type="submit" disabled={busy || store.resources.length === 0} className="sm:col-span-2 rounded-lg bg-[#4c3cce] px-4 py-1.5 font-semibold text-white hover:bg-[#3f31b8] disabled:opacity-50">
                 Save Allocation
               </button>
@@ -471,7 +475,7 @@ export function ResourceManagementPanel({
                         <td className="px-3 py-2 text-right font-mono font-bold text-[#4c3cce]">₹{Number(a.totalEstimatedCost || 0).toLocaleString("en-IN")}</td>
                         <td className="px-3 py-2"><span className="rounded-full bg-indigo-50 px-2 py-0.5 text-[10px] font-bold text-[#4c3cce]">{a.status}</span></td>
                         <td className="px-3 py-2 text-right">
-                          <button type="button" onClick={() => void mutate({ action: "DELETE_ALLOCATION", id: a.id }, "Deleted allocation")} className="text-rose-600 hover:text-rose-800 p-1" title="Delete allocation">
+                          <button type="button" onClick={() => void mutate({ action: "DELETE_ALLOCATION", id: a.id }, "Deleted allocation")} className="text-rose-600 hover:text-rose-800 p-1" title="Delete allocation" aria-label={`Delete allocation ${a.projectOrCostCenter}`}>
                             <Trash2 className="h-3.5 w-3.5" />
                           </button>
                         </td>

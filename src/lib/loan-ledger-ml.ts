@@ -77,9 +77,11 @@ export async function runLoanLedgerMlAnalysis(
       JOIN vouchers v ON v.id = jl.voucher_id
       WHERE jl.tenant_id = ${tenantId}::uuid
         AND v.status = 'POSTED'
+        AND v.voucher_type IN ('RECEIPT', 'PAYMENT')
         AND v.total_amount >= 20000
         AND LOWER(COALESCE(v.narration,'')) LIKE '%cash%'
         AND LOWER(COALESCE(v.narration,'')) LIKE '%loan%'
+        AND LOWER(COALESCE(v.narration,'')) !~ '\\m(neft|rtgs|imps|upi|online|card|cheque|chq)\\M'
     `),
   ]);
 
@@ -102,12 +104,12 @@ export async function runLoanLedgerMlAnalysis(
     const interestPosted = Number(r.int_cr || 0);
     const tdsTot = Number(r.tds_tot || 0);
     const isNonBank = loanCategory === "NBFC_FINANCE" || loanCategory === "UNSECURED_DIRECTOR_LOAN";
-    const tds194aAlert = isNonBank && interestPosted > 5000 && tdsTot <= 0;
+    const tds194aAlert = isNonBank && interestPosted > 10000 && tdsTot <= 0;
     const sec269ssCashAlert = cashRiskAccIds.has(id);
 
     const flags: string[] = [];
     if (sec269ssCashAlert) flags.push("Sec 269SS/269T: cash loan >= ₹20,000 detected");
-    if (tds194aAlert) flags.push("Sec 194A: check 10% TDS on non-bank/NBFC interest > ₹5,000");
+    if (tds194aAlert) flags.push("Sec 194A: check 10% TDS on non-bank/NBFC interest > ₹10,000 (₹5,000 pre-Apr 2025)");
     if (interestPosted === 0 && Math.abs(closingSigned) > 50000) {
       flags.push("Upload Loan Statement PDF/CSV to highlight Principal vs Interest split");
     }
@@ -207,7 +209,7 @@ export async function runGstKnowledgeAuditMl(tenantId: string): Promise<GstKnowl
         COUNT(*) FILTER (WHERE is_rcm = true)::int AS rcm_cnt,
         COUNT(*) FILTER (
           WHERE voucher_type IN ('PURCHASE','EXPENSE') AND gst_amount > 0
-            AND LOWER(COALESCE(narration,'') || ' ' || COALESCE(party_name,'')) ~ '(club|gym|food|catering|beverage|personal|car repair|motor vehicle)'
+            AND LOWER(COALESCE(narration,'') || ' ' || COALESCE(party_name,'')) ~ '\\m(club|gym|food|catering|beverage|personal|car repair|motor vehicle)\\M'
         )::int AS blocked_17_5
       FROM vouchers
       WHERE tenant_id = ${tenantId}::uuid AND status = 'POSTED'

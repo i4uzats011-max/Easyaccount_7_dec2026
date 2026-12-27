@@ -262,7 +262,7 @@ export function PayrollPortalChallansAndNotices({
   // Notice form
   const [nForm, setNForm] = useState<PayrollNoticeForm>("EPFO_7A");
   const [nRef, setNRef] = useState("");
-  const [nPeriod, setNPeriod] = useState(monthKey);
+  const [nPeriod, setNPeriod] = useState("");
   const [nAmt, setNAmt] = useState("");
   const [nDue, setNDue] = useState(() => new Date(Date.now() + 15 * 86400000).toISOString().slice(0, 10));
 
@@ -406,7 +406,7 @@ export function PayrollPortalChallansAndNotices({
                 </div>
                 <div className="flex items-center gap-2">
                   <span className="font-mono font-bold text-emerald-700">₹{Number(c.amountPaid).toLocaleString("en-IN")}</span>
-                  <button type="button" onClick={() => void mutate({ action: "DELETE_CHALLAN", id: c.id }, "Removed challan")} className="text-rose-500">
+                  <button type="button" aria-label={`Delete challan ${c.challanRef}`} onClick={() => void mutate({ action: "DELETE_CHALLAN", id: c.id }, "Removed challan")} className="text-rose-500">
                     <Trash2 className="h-3.5 w-3.5" />
                   </button>
                 </div>
@@ -435,7 +435,7 @@ export function PayrollPortalChallansAndNotices({
             <option value="ESIC_INSPECTION">ESIC Inspection</option>
           </select>
           <input value={nRef} onChange={(e) => setNRef(e.target.value)} placeholder="Notice Ref No." className="rounded border border-slate-300 px-2 py-1.5 font-mono" />
-          <input value={nPeriod} onChange={(e) => setNPeriod(e.target.value)} placeholder="Period" className="rounded border border-slate-300 px-2 py-1.5 font-mono" />
+          <input value={nPeriod} onChange={(e) => setNPeriod(e.target.value)} placeholder={`Period (${monthKey})`} className="rounded border border-slate-300 px-2 py-1.5 font-mono" />
           <input type="number" value={nAmt} onChange={(e) => setNAmt(e.target.value)} placeholder="Demand ₹" className="rounded border border-slate-300 px-2 py-1.5 font-mono" />
         </div>
         <div className="flex flex-wrap items-center gap-2">
@@ -476,7 +476,7 @@ export function PayrollPortalChallansAndNotices({
                   >
                     Draft Reply
                   </button>
-                  <button type="button" onClick={() => void mutate({ action: "DELETE_NOTICE", id: n.id }, "Removed notice")} className="text-rose-500">
+                  <button type="button" aria-label={`Delete notice ${n.referenceNo}`} onClick={() => void mutate({ action: "DELETE_NOTICE", id: n.id }, "Removed notice")} className="text-rose-500">
                     <Trash2 className="h-3.5 w-3.5" />
                   </button>
                 </div>

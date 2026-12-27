@@ -42,6 +42,7 @@ export function DashboardBusinessStats({
     const topCust = new Map<string, number>();
     const topVend = new Map<string, number>();
     let salesGross = 0;
+    let salesTaxable = 0;
     let salesPaid = 0;
     let purchGross = 0;
     let purchPaid = 0;
@@ -69,6 +70,7 @@ export function DashboardBusinessStats({
 
       if (vt === "SALES") {
         salesGross += amt;
+        salesTaxable += Number(v.taxable_amount || 0) > 0 ? Number(v.taxable_amount) : amt;
         salesPaid += Math.min(amt, paid);
         const pn = (v.party_name || "").trim();
         if (pn && !/^cash/i.test(pn)) topCust.set(pn, (topCust.get(pn) || 0) + amt);
@@ -107,7 +109,7 @@ export function DashboardBusinessStats({
 
     const collectionRate = salesGross > 0 ? Math.min(100, (salesPaid / salesGross) * 100) : 0;
     const payoutRate = purchGross > 0 ? Math.min(100, (purchPaid / purchGross) * 100) : 0;
-    const marginPct = salesGross > 0 ? (netProfit / salesGross) * 100 : 0;
+    const marginPct = salesTaxable > 0 ? (netProfit / salesTaxable) * 100 : 0;
 
     return {
       postedCount: posted.length,
