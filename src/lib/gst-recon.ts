@@ -141,7 +141,7 @@ function computeTaxSplit(v: Voucher, ownStateCode: string) {
   if (igst > 0 || cgst > 0 || sgst > 0) {
     return { igst, cgst, sgst, cess, taxTotal: Number((igst + cgst + sgst + cess).toFixed(2)) };
   }
-  const partyState = (v.party_gstin || "").slice(0, 2);
+  const partyState = resolvePosStateCode(v.place_of_supply) || (v.party_gstin || "").slice(0, 2);
   const isInter = Boolean(v.is_import || (ownStateCode && partyState && ownStateCode !== partyState));
   if (isInter) {
     return { igst: totalGst, cgst: 0, sgst: 0, cess, taxTotal: Number((totalGst + cess).toFixed(2)) };
@@ -173,7 +173,8 @@ function classifyOutwardSection(v: Voucher, ownStateCode: string): string {
   if (g) return "B2B";
   const partyState = resolvePosStateCode(v.place_of_supply);
   const total = num(v.total_amount);
-  if (ownStateCode && partyState && ownStateCode !== partyState && total > 100000) return "B2CL";
+  const b2clLimit = !v.posting_date || String(v.posting_date) >= "2024-11-01" ? 100000 : 250000;
+  if (ownStateCode && partyState && ownStateCode !== partyState && total > b2clLimit) return "B2CL";
   if (num(v.gst_amount) === 0 && num(v.taxable_amount) > 0) return "NIL";
   return "B2CS";
 }

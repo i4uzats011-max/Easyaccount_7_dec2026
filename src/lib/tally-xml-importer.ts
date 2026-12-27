@@ -2002,7 +2002,13 @@ export async function parseTallyXmlModel(
           voucherTypeRaw: vTypeRaw,
           voucherTypeMapped: vTypeMapped,
           entryMode: parsedEntryMode,
-          postingDate: pDate || "2026-04-01",
+          postingDate:
+            pDate ||
+            (() => {
+              const d = new Date();
+              const fy = d.getMonth() >= 3 ? d.getFullYear() : d.getFullYear() - 1;
+              return `${fy}-04-01`;
+            })(),
           effectiveDate: tallyDateToIso(extractTag(vTop, "EFFECTIVEDATE")) || pDate,
           supplierInvoiceNo: extractTag(vTop, "REFERENCE"),
           supplierInvoiceDate: tallyDateToIso(extractTag(vTop, "REFERENCEDATE")),

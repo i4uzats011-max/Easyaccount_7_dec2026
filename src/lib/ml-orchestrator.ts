@@ -90,7 +90,7 @@ const DEFAULT_MODELS: Array<{
     key: "tcs_ml",
     params: {
       sec206C1HOmittedEff: "2025-04-01",
-      sec206C1ScrapRate: 1,
+      sec206C1ScrapRate: 2,
       sec206C1FMotorVehicleThreshold: 1000000,
     },
     accuracy: "0.9310",
@@ -246,36 +246,39 @@ const DEFAULT_MODELS: Array<{
 ];
 
 export async function ensureMlModelsSeeded() {
-  const existing = await db.select().from(mlModelRegistry);
-  const existingMap = new Map(existing.map((m) => [m.model_key, m]));
+  return db.transaction(async (tx) => {
+    await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtext('ml_models_seed'))`);
+    const existing = await tx.select().from(mlModelRegistry);
+    const existingMap = new Map(existing.map((m) => [m.model_key, m]));
 
-  for (const def of DEFAULT_MODELS) {
-    const row = existingMap.get(def.key);
-    if (!row) {
-      await db.insert(mlModelRegistry).values({
-        model_key: def.key,
-        version: 1,
-        parameters_json: JSON.stringify(def.params),
-        accuracy_score: def.accuracy,
-        samples_trained: 0,
-        tuning_window: "24x7 Continuous (30m)",
-      });
-    } else {
-      const curParams = JSON.parse(row.parameters_json || "{}") as Record<string, unknown>;
-      const missingParam = Object.keys(def.params).some((k) => !(k in curParams));
-      if (missingParam || row.tuning_window !== "24x7 Continuous (30m)") {
-        await db
-          .update(mlModelRegistry)
-          .set({
-            tuning_window: "24x7 Continuous (30m)",
-            parameters_json: JSON.stringify({ ...def.params, ...curParams }),
-          })
-          .where(eq(mlModelRegistry.id, row.id));
+    for (const def of DEFAULT_MODELS) {
+      const row = existingMap.get(def.key);
+      if (!row) {
+        await tx.insert(mlModelRegistry).values({
+          model_key: def.key,
+          version: 1,
+          parameters_json: JSON.stringify(def.params),
+          accuracy_score: def.accuracy,
+          samples_trained: 0,
+          tuning_window: "24x7 Continuous (30m)",
+        });
+      } else {
+        const curParams = JSON.parse(row.parameters_json || "{}") as Record<string, unknown>;
+        const missingParam = Object.keys(def.params).some((k) => !(k in curParams));
+        if (missingParam || row.tuning_window !== "24x7 Continuous (30m)") {
+          await tx
+            .update(mlModelRegistry)
+            .set({
+              tuning_window: "24x7 Continuous (30m)",
+              parameters_json: JSON.stringify({ ...def.params, ...curParams }),
+            })
+            .where(eq(mlModelRegistry.id, row.id));
+        }
       }
     }
-  }
 
-  return db.select().from(mlModelRegistry);
+    return tx.select().from(mlModelRegistry);
+  });
 }
 
 export function analyzeIndianVehicleNumber(
@@ -402,8 +405,17 @@ export async function orchestrateComplianceIntelligence(input: {
   let tcsSuggestion: { section: string; rate: number; reason: string } | null = null;
 
   if (input.voucherType !== "SALES") {
-    if (text.includes("rent") && amt >= 50000) {
-      tdsSuggestion = { section: "194I", rate: hasPan ? 10 : 20, reason: "Rent > ₹50,000/month (ITA 2025 Sec 393(1) / Finance Act 2025)" };
+    if (
+      /\b(partner\s*(?:remuneration|salary|bonus|commission|interest)|(?:remuneration|salary|commission|bonus)\s+to\s+partner|interest\s+on\s+partner(?:'s)?\s+capital|partner(?:'s)?\s+capital\s+interest)\b/.test(text) &&
+      amt >= 20000
+    ) {
+      tdsSuggestion = {
+        section: "194T",
+        rate: hasPan ? 10 : 20,
+        reason: "Partner remuneration/salary/interest >= ₹20,000 p.a. @ 10% (w.e.f. 01-Apr-2025 / ITA 2025 Sec 393)",
+      };
+    } else if (text.includes("rent") && amt >= 50000) {
+      tdsSuggestion = { section: "194I", rate: hasPan ? 10 : 20, reason: "Rent >= ₹50,000/month (ITA 2025 Sec 393(1) / Finance Act 2025)" };
     } else if ((text.includes("commission") || text.includes("brokerage")) && amt >= 20000) {
       tdsSuggestion = { section: "194H", rate: hasPan ? 2 : 20, reason: "Commission/Brokerage >= ₹20,000 p.a. @ 2% (reduced from 5%)" };
     } else if ((isService || text.includes("consulting")) && amt >= 50000) {
@@ -412,11 +424,11 @@ export async function orchestrateComplianceIntelligence(input: {
         rate: hasPan ? 10 : 20,
         reason: "Professional/Technical service >= ₹50,000 p.a. (raised from ₹30k w.e.f. 01-Apr-2025)",
       };
-    } else if ((text.includes("contractor") || text.includes("freight")) && amt >= 30000) {
+    } else if ((text.includes("contractor") || text.includes("freight")) && amt > 30000) {
       tdsSuggestion = {
         section: "194C",
         rate: hasPan ? 2 : 20,
-        reason: "Contractual / GTA payment >= ₹30,000 single (>₹1L FY aggregate)",
+        reason: "Contractual / GTA payment > ₹30,000 single (>₹1L FY aggregate)",
       };
     } else if (amt >= 5000000) {
       tdsSuggestion = {

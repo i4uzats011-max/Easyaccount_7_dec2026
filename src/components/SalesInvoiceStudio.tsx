@@ -10893,8 +10893,8 @@ export function SalesInvoiceStudio({
                                 </div>
                               )}
                             </td>
-                            <td className="py-2 px-1 text-right font-mono text-xs font-semibold text-slate-900 whitespace-nowrap">
-                              <div className="inline-flex items-center justify-end gap-0.5">
+                            <td className="py-2 px-1 text-right font-mono text-xs font-semibold text-slate-900">
+                              <div className="flex items-center justify-end gap-0.5 whitespace-nowrap">
                                 <input
                                   type="number"
                                   step="0.0001"
@@ -10924,7 +10924,7 @@ export function SalesInvoiceStudio({
                                     });
                                   }}
                                   aria-label="Row Quantity"
-                                  className="w-16 rounded border border-slate-300 bg-white px-1 py-1 text-right font-mono text-[11px] font-bold text-slate-900 focus:border-[#4c3cce] focus:outline-none"
+                                  className="w-14 rounded border border-slate-300 bg-white px-1 py-1 text-right font-mono text-[11px] font-bold text-slate-900 focus:border-[#4c3cce] focus:outline-none"
                                 />
                                 <button
                                   type="button"
@@ -10936,7 +10936,7 @@ export function SalesInvoiceStudio({
                                 </button>
                               </div>
                               {altUnitDisplay && (
-                                <div className="mt-1 ml-2 inline-flex items-center justify-end gap-1">
+                                <div className="mt-1 flex items-center justify-end gap-1 whitespace-nowrap">
                                   <span className="text-[9px] font-semibold text-indigo-600" title="Auto-average alternate unit (type to override, or press Enter to keep average)">
                                     Alt:
                                   </span>
@@ -10981,7 +10981,7 @@ export function SalesInvoiceStudio({
                                     }}
                                     aria-label={`Alternate Qty (${altUnitDisplay})`}
                                     placeholder={autoAltVal || "Avg"}
-                                    className="w-16 rounded border border-indigo-200 bg-indigo-50/50 px-1 py-0.5 text-right font-mono text-[10px] font-bold text-indigo-800 focus:border-[#4c3cce] focus:outline-none"
+                                    className="w-12 rounded border border-indigo-200 bg-indigo-50/50 px-1 py-0.5 text-right font-mono text-[10px] font-bold text-indigo-800 focus:border-[#4c3cce] focus:outline-none"
                                   />
                                   <span className="text-[10px] font-bold text-indigo-700 uppercase">
                                     {altUnitDisplay}

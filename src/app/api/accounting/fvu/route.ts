@@ -41,7 +41,9 @@ export async function GET(request: Request) {
   const download = url.searchParams.get("download") === "true";
   const archive = url.searchParams.get("archive") === "true";
 
-  if (!tenantId) return NextResponse.json({ error: "tenantId required" }, { status: 400 });
+  if (!tenantId || !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(tenantId)) {
+    return NextResponse.json({ error: "Valid UUID tenantId required" }, { status: 400 });
+  }
   const access = await ensureTenantAccess(tenantId, user.id, user.email);
   if (!access) return NextResponse.json({ error: "Forbidden" }, { status: 403 });
 
@@ -51,24 +53,33 @@ export async function GET(request: Request) {
     db.select().from(tdsChallans).where(eq(tdsChallans.tenant_id, tenantId)),
   ]);
 
-  const primaryTan = entityRows.find((e) => e.tan_number)?.tan_number || "MUMF12345G";
-  const primaryPan =
+  const detectedTan = entityRows.find((e) => e.tan_number)?.tan_number;
+  const primaryTan = detectedTan || "MUMF12345G";
+  const detectedPan =
     tenant?.pan ||
     entityRows.find((e) => e.pan_number)?.pan_number ||
-    extractPanFromGstin(entityRows.find((e) => e.gstin)?.gstin || "") ||
-    "AAACF1234F";
+    extractPanFromGstin(entityRows.find((e) => e.gstin)?.gstin || "");
+  const primaryPan = detectedPan || "AAACF1234F";
   const relevantRows =
     formType === "27EQ"
       ? challanRows.filter((r) => r.section_code.startsWith("206C"))
       : challanRows.filter((r) => !r.section_code.startsWith("206C"));
 
   const warnings: string[] = [];
-  if (!entityRows.some((e) => Boolean(e.tan_number))) {
+  if (!detectedTan) {
     warnings.push("TAN missing on active entities — using placeholder MUMF12345G until updated in OB52.");
   }
-  const missingPanCount = relevantRows.filter((r) => !r.pan).length;
+  if (!detectedPan) {
+    warnings.push("PAN missing on tenant/entities — using placeholder AAACF1234F until updated in company master.");
+  }
+  const fvuFormCode = isNewItAct2025 ? fvuTrack.mappedForm.replace(/^Form\s+/i, "") : formType;
+  if (isNewItAct2025 && fvuFormCode !== formType) {
+    warnings.push(`Tax Year ${taxYear} maps legacy Form ${formType} -> ${fvuTrack.mappedForm} under ${fvuTrack.version}.`);
+  }
+  const panRx = /^[A-Z]{5}[0-9]{4}[A-Z]$/;
+  const missingPanCount = relevantRows.filter((r) => !panRx.test(String(r.pan || "").trim().toUpperCase())).length;
   if (missingPanCount > 0) {
-    warnings.push(`${missingPanCount} deductee row(s) missing PAN (Sec 206AA 20% check recommended).`);
+    warnings.push(`${missingPanCount} deductee row(s) missing valid PAN (Sec 206AA 20% / 194Q 5% no-PAN cap check recommended).`);
   }
 
   const totalTds = relevantRows.reduce((s, r) => s + Number(r.tds_amount), 0);
@@ -81,7 +92,7 @@ export async function GET(request: Request) {
   lines.push(`1^FH^NS1^R^${today}^1^D^${fvuSafe(primaryTan)}^FINLEDGER-ERP^`);
   const fyCode = taxYear.replace(/[^0-9]/g, "").slice(0, 6) || defaultTaxYear.replace(/[^0-9]/g, "");
   lines.push(
-    `2^BH^1^1^${formType}^${quarter}^${fyCode}^${fvuSafe(primaryTan)}^${fvuSafe(primaryPan)}^${fvuSafe(tenant?.name ?? "ENTERPRISE")}^${relevantRows.length}^${totalBase.toFixed(2)}^${totalTds.toFixed(2)}^`
+    `2^BH^1^1^${fvuSafe(fvuFormCode)}^${quarter}^${fyCode}^${fvuSafe(primaryTan)}^${fvuSafe(primaryPan)}^${fvuSafe(tenant?.name ?? "ENTERPRISE")}^${relevantRows.length}^${totalBase.toFixed(2)}^${totalTds.toFixed(2)}^`
   );
   lines.push(
     `3^CD^1^1^1^${totalTds.toFixed(2)}^0.00^0.00^${totalTds.toFixed(2)}^281^${fvuSafe(relevantRows[0]?.bsr_code || "0510001")}^${today}^${fvuSafe(relevantRows[0]?.challan_no || "00123")}^`

@@ -160,7 +160,23 @@ export interface ExtractedPdfFields {
 export function extractFieldsFromPdfText(text: string): ExtractedPdfFields {
   const clean = text.replace(/\s+/g, " ");
   const gstinMatch = clean.match(/\b[0-9]{2}[A-Z]{5}[0-9]{4}[A-Z][1-9A-Z]Z[0-9A-Z]\b/);
-  const invMatch = clean.match(/(?:invoice|bill|inv|challan)\s*(?:no|num|number|#)?\s*[:\-.]?\s*([A-Z0-9/\-]{3,28})/i);
+  const filterInvCand = (m: RegExpMatchArray) => {
+    const cand = (m[1] || "").trim();
+    return /\d/.test(cand) && !/^(20\d{2}[-/]\d{2}[-/]\d{2}|\d{2}[-/]\d{2}[-/]20\d{2})$/.test(cand) ? cand : "";
+  };
+  const explicitInvCandidates = Array.from(
+    clean.matchAll(/(?:invoice|bill|inv|challan)\s*(?:no\.?|num(?:ber)?|#)\s*[:\-.]?\s*([A-Z0-9][A-Z0-9/\-]{1,27})/gi)
+  )
+    .map(filterInvCand)
+    .filter(Boolean);
+  const invCandidates =
+    explicitInvCandidates.length > 0
+      ? explicitInvCandidates
+      : Array.from(
+          clean.matchAll(/\b(?:invoice|bill|inv|challan)\s*[:\-.]?\s*([A-Z0-9][A-Z0-9/\-]{1,27})/gi)
+        )
+          .map(filterInvCand)
+          .filter(Boolean);
   const dateMatch = clean.match(/\b(20\d{2}[-/]\d{2}[-/]\d{2}|\d{2}[-/]\d{2}[-/]20\d{2})\b/);
   let normDate = "";
   if (dateMatch?.[1]) {
@@ -179,14 +195,14 @@ export function extractFieldsFromPdfText(text: string): ExtractedPdfFields {
   const grandTotal = numOf(/(?:grand\s*total|net\s*payable|invoice\s*total|total\s*amount|amount\s*payable)\s*[:\-₹rs.]*\s*([0-9,]+(?:\.[0-9]{1,2})?)/gi)
     || numOf(/(?:total|₹|inr)\s*[:\-]?\s*([0-9,]+(?:\.[0-9]{1,2})?)/gi);
   const taxableAmount = numOf(/(?:taxable\s*(?:value|amount)|sub\s*total|assessable\s*value)\s*[:\-₹rs.]*\s*([0-9,]+(?:\.[0-9]{1,2})?)/gi);
-  const igst = numOf(/(?:igst)\s*(?:@\s*\d+%)?\s*[:\-₹rs.]*\s*([0-9,]+(?:\.[0-9]{1,2})?)/gi);
+  const igst = numOf(/(?:igst)\s*(?:@\s*\d+(?:\.\d+)?%)?\s*[:\-₹rs.]*\s*([0-9,]+(?:\.[0-9]{1,2})?)/gi);
   const cgst = numOf(/(?:cgst)\s*(?:@\s*\d+(?:\.\d+)?%)?\s*[:\-₹rs.]*\s*([0-9,]+(?:\.[0-9]{1,2})?)/gi);
   const sgst = numOf(/(?:sgst|utgst)\s*(?:@\s*\d+(?:\.\d+)?%)?\s*[:\-₹rs.]*\s*([0-9,]+(?:\.[0-9]{1,2})?)/gi);
   const gstAmount = Number((igst + cgst + sgst).toFixed(2))
     || numOf(/(?:total\s*gst|tax\s*amount|total\s*tax)\s*[:\-₹rs.]*\s*([0-9,]+(?:\.[0-9]{1,2})?)/gi);
 
   return {
-    invoiceNo: invMatch?.[1]?.trim() || "",
+    invoiceNo: invCandidates[0] || "",
     invoiceDate: normDate,
     partyGstin: gstinMatch?.[0] || "",
     taxableAmount: Number(taxableAmount.toFixed(2)),

@@ -440,7 +440,7 @@ function applyFeedbackSampleToState(state: DocumentLearnerModelState, sample: Do
     for (const it of sample.confirmed.items || []) {
       const ik = normKey(it.itemName);
       const hc = String(it.hsnCode || "").replace(/\D/g, "");
-      if (ik && hc.length >= 4 && (ik in hsnMap || Object.keys(hsnMap).length < 40)) {
+      if (ik && hc.length >= 4 && hc.length <= 8 && (ik in hsnMap || Object.keys(hsnMap).length < 40)) {
         hsnMap[ik] = hc;
       }
     }

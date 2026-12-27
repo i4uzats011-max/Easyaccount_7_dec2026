@@ -104,7 +104,11 @@ function inferTdsRule(v: Voucher): { section: string; ita2025: string; ratePct: 
   const amt = Number(v.taxable_amount || v.total_amount || 0);
   if (amt <= 0 || Number(v.tds_amount || 0) > 0) return null;
   const text = `${v.narration || ""} ${v.party_name || ""} ${v.voucher_sub_type || ""}`.toLowerCase();
-  const is2025Act = String(v.posting_date || "") >= "2026-04-01";
+  const postDate = String(v.posting_date || "");
+  const is2025Act = postDate >= "2026-04-01";
+  const isFa2025 = postDate === "" || postDate >= "2025-04-01";
+  const jThreshold = isFa2025 ? 50000 : 30000;
+  const hThreshold = isFa2025 ? 20000 : 15000;
 
   if (/\b(rent|lease)\b/.test(text) && amt >= 50000) {
     return {
@@ -115,7 +119,11 @@ function inferTdsRule(v: Voucher): { section: string; ita2025: string; ratePct: 
       reason: `${is2025Act ? "ITA 2025 Sec 393(1) / 194I" : "Sec 194I"}: Rent >= ₹50,000/mo without TDS (10% / 2%)`,
     };
   }
-  if (/\b(partner\s*(?:remuneration|salary|bonus|commission|interest)|remuneration to partner)\b/.test(text) && amt >= 20000 && String(v.posting_date || "") >= "2025-04-01") {
+  if (
+    /\b(partner\s*(?:remuneration|salary|bonus|commission|interest)|(?:remuneration|salary|commission|bonus)\s+to\s+partner|interest\s+on\s+partner(?:'s)?\s+capital|partner(?:'s)?\s+capital\s+interest)\b/.test(text) &&
+    amt >= 20000 &&
+    postDate >= "2025-04-01"
+  ) {
     return {
       section: "Sec 194T",
       ita2025: "Sec 393(1) / 194T",
@@ -124,23 +132,23 @@ function inferTdsRule(v: Voucher): { section: string; ita2025: string; ratePct: 
       reason: `${is2025Act ? "ITA 2025 Sec 393(1) / 194T" : "Sec 194T"}: Partner remuneration/interest >= ₹20,000 without 10% TDS`,
     };
   }
-  if (/\b(consulting|professional|audit|legal|advocate|architect|technical|software|ca fees|royalty|director\s*fee|sitting\s*fee)\b/.test(text) && amt >= 50000) {
+  if (/\b(consulting|professional|audit|legal|advocate|architect|technical|software|ca fees|royalty|director\s*fee|sitting\s*fee)\b/.test(text) && amt >= jThreshold) {
     return {
       section: "Sec 194J",
       ita2025: "Sec 393(1) Sl. 6(iii)",
       ratePct: 10,
-      threshold: 50000,
-      reason: `${is2025Act ? "ITA 2025 Sec 393(1) / 194J" : "Sec 194J"}: Professional/Technical fee >= ₹50,000 without TDS (10%/2%)`,
+      threshold: jThreshold,
+      reason: `${is2025Act ? "ITA 2025 Sec 393(1) / 194J" : "Sec 194J"}: Professional/Technical/Director fee >= ₹${jThreshold.toLocaleString("en-IN")} without TDS (10%/2%)`,
     };
   }
-  if (/\b(commission|brokerage|incentive)\b/.test(text) && amt >= 20000) {
-    const hRate = String(v.posting_date || "") >= "2024-10-01" ? 2 : 5;
+  if (/\b(commission|brokerage|incentive)\b/.test(text) && amt >= hThreshold) {
+    const hRate = postDate === "" || postDate >= "2024-10-01" ? 2 : 5;
     return {
       section: "Sec 194H",
       ita2025: "Sec 393(1) Sl. 1(ii)",
       ratePct: hRate,
-      threshold: 20000,
-      reason: `${is2025Act ? "ITA 2025 Sec 393(1) / 194H" : "Sec 194H"}: Commission/Brokerage >= ₹20,000 without TDS (${hRate}%)`,
+      threshold: hThreshold,
+      reason: `${is2025Act ? "ITA 2025 Sec 393(1) / 194H" : "Sec 194H"}: Commission/Brokerage >= ₹${hThreshold.toLocaleString("en-IN")} without TDS (${hRate}%)`,
     };
   }
   if (/\b(contractor|freight|cha\b|clearing|forwarding|transportation|transport|job work|labour|catering|subcontract)\b/.test(text) && amt > 30000) {
@@ -451,9 +459,16 @@ export function evaluateStatutoryTaxAnd180DayExceptions(input: {
       });
     }
 
-    if (v.voucher_type === "PURCHASE" || v.voucher_type === "EXPENSE") {
+    const isTdsReviewableJournal =
+      v.voucher_type === "JOURNAL" &&
+      !/\b(gst\s*journal|gst\s*adjust|itc\s*revers|depreciation|reversal|opening\s*balance|round\s*off|contra|tds\s*challan)\b/i.test(
+        `${v.voucher_sub_type || ""} ${v.narration || ""}`
+      );
+    if (v.voucher_type === "PURCHASE" || v.voucher_type === "EXPENSE" || isTdsReviewableJournal) {
       const tdsRule = inferTdsRule(v);
-      const isContractRow = contractorRe.test(`${v.narration || ""} ${v.party_name || ""} ${v.voucher_sub_type || ""}`);
+      const isContractRow =
+        !isTdsReviewableJournal &&
+        contractorRe.test(`${v.narration || ""} ${v.party_name || ""} ${v.voucher_sub_type || ""}`);
       if (isContractRow && Number(v.tds_amount || 0) <= 0 && taxableAmt > 0) {
         const dt = new Date(`${toIsoDate(v.posting_date, asOfIso)}T00:00:00Z`);
         const fyStart = dt.getUTCMonth() >= 3 ? dt.getUTCFullYear() : dt.getUTCFullYear() - 1;
