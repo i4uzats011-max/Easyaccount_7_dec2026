@@ -25,15 +25,15 @@ export async function GET(request: Request) {
       : null;
   const rawForm = (url.searchParams.get("form") ?? "26Q").toUpperCase().replace(/[^A-Z0-9]/g, "");
   const formType = ["24Q", "26Q", "27Q", "27EQ", "138", "140", "144"].includes(rawForm) ? rawForm : "26Q";
-  const now = new Date();
-  const fyStartYr = now.getMonth() >= 3 ? now.getFullYear() : now.getFullYear() - 1;
+  const now = new Date(Date.now() + 330 * 60_000);
+  const fyStartYr = now.getUTCMonth() >= 3 ? now.getUTCFullYear() : now.getUTCFullYear() - 1;
   const defaultTaxYear = `${fyStartYr}-${String((fyStartYr + 1) % 100).padStart(2, "0")}`;
   const defaultQuarter =
-    now.getMonth() >= 3 && now.getMonth() <= 5
+    now.getUTCMonth() >= 3 && now.getUTCMonth() <= 5
       ? "Q1"
-      : now.getMonth() >= 6 && now.getMonth() <= 8
+      : now.getUTCMonth() >= 6 && now.getUTCMonth() <= 8
         ? "Q2"
-        : now.getMonth() >= 9 && now.getMonth() <= 11
+        : now.getUTCMonth() >= 9 && now.getUTCMonth() <= 11
           ? "Q3"
           : "Q4";
   const rawQuarter = (url.searchParams.get("quarter") ?? defaultQuarter).toUpperCase().replace(/[^A-Z0-9]/g, "");

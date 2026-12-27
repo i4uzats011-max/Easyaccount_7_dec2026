@@ -126,15 +126,16 @@ export function DisplayMoreReportsPanel({
   const [apiModeOverride, setApiModeOverride] = useState<string | null>(null);
   const [voucherTypeOverride, setVoucherTypeOverride] = useState<string | null>(null);
   const [localFromDate, setLocalFromDate] = useState(() => {
-    const now = new Date();
-    const sy = now.getMonth() >= 3 ? now.getFullYear() : now.getFullYear() - 1;
+    const now = new Date(Date.now() + 330 * 60_000);
+    const sy = now.getUTCMonth() >= 3 ? now.getUTCFullYear() : now.getUTCFullYear() - 1;
     return `${sy}-04-01`;
   });
   const [localToDate, setLocalToDate] = useState(() => {
-    const now = new Date();
-    const sy = now.getMonth() >= 3 ? now.getFullYear() : now.getFullYear() - 1;
+    const now = new Date(Date.now() + 330 * 60_000);
+    const sy = now.getUTCMonth() >= 3 ? now.getUTCFullYear() : now.getUTCFullYear() - 1;
     return `${sy + 1}-03-31`;
   });
+  const [todayIst] = useState(() => new Date(Date.now() + 330 * 60_000));
   const fromDate = periodFrom ?? localFromDate;
   const toDate = periodTo ?? localToDate;
   const setFromDate = (next: string) => {
@@ -480,16 +481,15 @@ export function DisplayMoreReportsPanel({
       <div className="px-4 py-1.5 bg-slate-50 border-b border-slate-200 flex flex-wrap items-center gap-1.5 text-[10px]">
         <span className="font-bold text-slate-600 mr-1">Period:</span>
         {(() => {
-          const now = new Date();
-          const yr = now.getFullYear();
-          const mo = now.getMonth() + 1;
+          const yr = todayIst.getUTCFullYear();
+          const mo = todayIst.getUTCMonth() + 1;
           const fyStart = mo >= 4 ? yr : yr - 1;
           const pad = (n: number) => String(n).padStart(2, "0");
-          const lastDay = (y: number, m: number) => pad(new Date(y, m, 0).getDate());
+          const lastDay = (y: number, m: number) => pad(new Date(Date.UTC(y, m, 0)).getUTCDate());
           const prevMoY = mo === 1 ? yr - 1 : yr;
           const prevMo = mo === 1 ? 12 : mo - 1;
           const presets = [
-            { label: "Today", f: `${yr}-${pad(mo)}-${pad(now.getDate())}`, t: `${yr}-${pad(mo)}-${pad(now.getDate())}` },
+            { label: "Today", f: `${yr}-${pad(mo)}-${pad(todayIst.getUTCDate())}`, t: `${yr}-${pad(mo)}-${pad(todayIst.getUTCDate())}` },
             { label: "This Month", f: `${yr}-${pad(mo)}-01`, t: `${yr}-${pad(mo)}-${lastDay(yr, mo)}` },
             { label: "Last Month", f: `${prevMoY}-${pad(prevMo)}-01`, t: `${prevMoY}-${pad(prevMo)}-${lastDay(prevMoY, prevMo)}` },
             { label: "Q1 (Apr–Jun)", f: `${fyStart}-04-01`, t: `${fyStart}-06-30` },

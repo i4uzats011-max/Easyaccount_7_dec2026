@@ -175,7 +175,9 @@ export function extractSafeAlterAdditionalLedgers(params: {
     const isCharge = isSales ? cr > 0 : dr > 0;
     const jlCurr = (jl.currency_code || "INR").trim().toUpperCase();
     const amtDisplay =
-      isForeignImport && fxRate > 1 && jlCurr !== "INR" ? Number((amtInr / fxRate).toFixed(2)) : amtInr;
+      isForeignImport && fxRate > 0 && Math.abs(fxRate - 1) > 1e-6 && jlCurr !== "INR"
+        ? Number((amtInr / fxRate).toFixed(2))
+        : amtInr;
 
     charges.push({
       id: `alt_chg_${idx}_${jl.id}`,

@@ -148,7 +148,7 @@ export const OFFICIAL_STATUTORY_PORTALS = [
     name: "EPFO Unified Employer Portal (ECR Upload & Challan)",
     url: "https://unifiedportal-emp.epfindia.gov.in/epfo/",
     authority: "EPFO",
-    steps: "Sign In -> Payments -> ECR/Return Filing -> ECR Upload -> Select Month -> Upload generated `#~#` TXT -> Verify & Finalize.",
+    steps: "Sign In -> Payments -> ECR/Return Filing -> ECR Upload -> Select Month -> Upload generated #~# TXT -> Verify & Finalize.",
   },
   {
     name: "ESIC Employer Portal (Monthly Contribution & Challan)",
@@ -229,7 +229,7 @@ export function getDaysInMonth(monthKey: string): number {
   const y = Number(yStr);
   const m = Number(mStr);
   if (!y || !m || m < 1 || m > 12) return 30;
-  return new Date(y, m, 0).getDate();
+  return new Date(Date.UTC(y, m, 0)).getUTCDate();
 }
 
 export function formatMonthLabel(monthKey: string): string {

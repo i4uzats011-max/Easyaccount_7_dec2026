@@ -1229,7 +1229,14 @@ export async function POST(request: Request) {
         account_group: group,
         sub_group: isDeposit ? "Sundry Debtors" : "Sundry Creditors",
         opening_balance: "0.00",
-        effective_from: entRow?.books_beginning_from || entry.txn_date || `${new Date().getMonth() >= 3 ? new Date().getFullYear() : new Date().getFullYear() - 1}-04-01`,
+        effective_from:
+          entRow?.books_beginning_from ||
+          entry.txn_date ||
+          (() => {
+            const n = new Date(Date.now() + 330 * 60_000);
+            const sy = n.getUTCMonth() >= 3 ? n.getUTCFullYear() : n.getUTCFullYear() - 1;
+            return `${sy}-04-01`;
+          })(),
       })
       .returning();
     targetAcc = createdAcc;

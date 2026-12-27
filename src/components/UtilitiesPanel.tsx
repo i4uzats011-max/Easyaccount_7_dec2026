@@ -2321,15 +2321,41 @@ export function UtilitiesPanel({
           <div>
             <div className="flex flex-wrap items-center gap-2">
               <h2 className="text-lg font-bold text-slate-900">
-                {publicMode ? "Free Public Utility — Make Your JSON (Bill of Entry)" : "Accountant Utilities Workspace"}
+                {publicMode
+                  ? activeTool === "tally_xml"
+                    ? "Free Public Utility — Tally XML + Excel Master"
+                    : activeTool === "tds_working"
+                      ? "Free Public Utility — TDS Working (Challan 281 & FVU)"
+                      : "Free Public Utility — Make Your JSON (Bill of Entry)"
+                  : "Accountant Utilities Workspace"}
               </h2>
               <span className="rounded-full bg-indigo-50 border border-indigo-200 px-2.5 py-0.5 text-[10px] font-bold text-[#4c3cce]">
-                {publicMode ? "NO LOGIN REQUIRED • NIC v1.0.0621" : "UTILITIES HUB"}
+                {publicMode
+                  ? activeTool === "tally_xml"
+                    ? "NO LOGIN REQUIRED • TALLY XML + EXCEL"
+                    : activeTool === "tds_working"
+                      ? "NO LOGIN REQUIRED • CSI / FVU / RPU"
+                      : "NO LOGIN REQUIRED • NIC v1.0.0621"
+                  : "UTILITIES HUB"}
               </span>
             </div>
             <p className="text-xs text-slate-600 mt-0.5">
-              Upload BOE PDF + Commercial Invoice PDF + Packing List PDF → auto-process Purchaser &amp; Seller profiles, fill any missing transport details in one tab, and download portal-ready{" "}
-              <code className="font-mono bg-slate-100 px-1 rounded">EWAY_BILL.json (v1.0.0621)</code>.
+              {activeTool === "tally_xml" ? (
+                <>
+                  Sync your Tally Stock &amp; Ledger Master Excel/XML once, then upload BOE, Commercial Invoice &amp; Packing List PDFs to generate clean import-ready{" "}
+                  <code className="font-mono bg-slate-100 px-1 rounded">Tally Import XML</code>.
+                </>
+              ) : activeTool === "tds_working" ? (
+                <>
+                  Upload TDS registers and Challan 281 / CSI files to verify PAN/206AA rates, calculate Sec 201(1A) interest, and export FVU/RPU-ready{" "}
+                  <code className="font-mono bg-slate-100 px-1 rounded">24Q / 26Q / 27Q / 27EQ</code> working sheets.
+                </>
+              ) : (
+                <>
+                  Upload BOE PDF + Commercial Invoice PDF + Packing List PDF → auto-process Purchaser &amp; Seller profiles, fill any missing transport details in one tab, and download portal-ready{" "}
+                  <code className="font-mono bg-slate-100 px-1 rounded">EWAY_BILL.json (v1.0.0621)</code>.
+                </>
+              )}
             </p>
           </div>
         </div>
@@ -3961,7 +3987,7 @@ export function UtilitiesPanel({
                   <div>
                     <div className="text-xs font-bold text-indigo-950 flex items-center gap-1.5">
                       <FileCode2 className="h-4 w-4 text-indigo-700" />
-                      Optional: Upload Sample Tally Purchase XML Format (e.g. Purchase_USI1673694.xml)
+                      Optional: Upload Sample Tally Purchase XML Format (e.g. Sample_Purchase_Import.xml)
                     </div>
                     <p className="text-[11px] text-slate-600 mt-0.5">
                       Upload 1 real Purchase XML exported from this Tally company so exact Ledger names (<code>IMPORT PURCHASE</code>, <code>SWS</code> vs <code>SWS 10% NEW</code>, <code>INPUT IGST</code> vs <code>IGST</code>, <code>BCD</code>, <code>DUTY PAYABLE</code>), unit casing, and voucher format are auto-locked for every BOE.

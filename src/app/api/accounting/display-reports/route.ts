@@ -48,8 +48,8 @@ const postActionSchema = z.discriminatedUnion("action", [
       .string()
       .max(20)
       .default(() => {
-        const d = new Date();
-        return `${d.getMonth() >= 3 ? d.getFullYear() : d.getFullYear() - 1}-04-01`;
+        const d = new Date(Date.now() + 330 * 60_000);
+        return `${d.getUTCMonth() >= 3 ? d.getUTCFullYear() : d.getUTCFullYear() - 1}-04-01`;
       }),
   }),
   z.object({

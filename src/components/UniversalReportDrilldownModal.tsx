@@ -137,6 +137,7 @@ export function UniversalReportDrilldownModal({
     });
   }, [target]);
 
+  const [todayIst] = useState(() => new Date(Date.now() + 330 * 60_000));
   const currentFrame = stack[stack.length - 1] ?? null;
 
   const shiftMonthKey = (ym: string, delta: number): string => {
@@ -165,8 +166,7 @@ export function UniversalReportDrilldownModal({
   };
 
   const shiftRangeYear = (delta: number) => {
-    const now = new Date();
-    const defSy = now.getMonth() >= 3 ? now.getFullYear() : now.getFullYear() - 1;
+    const defSy = todayIst.getUTCMonth() >= 3 ? todayIst.getUTCFullYear() : todayIst.getUTCFullYear() - 1;
     const f = overrideFrom || currentFrame?.target.fromDate || `${defSy}-04-01`;
     const t = overrideTo || currentFrame?.target.toDate || `${defSy + 1}-03-31`;
     const fy = Number(f.slice(0, 4)) + delta;
@@ -498,8 +498,7 @@ export function UniversalReportDrilldownModal({
                 Next FY →
               </button>
               {(() => {
-                const now = new Date();
-                const curSy = now.getMonth() >= 3 ? now.getFullYear() : now.getFullYear() - 1;
+                const curSy = todayIst.getUTCMonth() >= 3 ? todayIst.getUTCFullYear() : todayIst.getUTCFullYear() - 1;
                 const prevSy = curSy - 1;
                 return (
                   <>

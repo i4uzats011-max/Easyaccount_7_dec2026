@@ -2095,8 +2095,8 @@ export async function parseTallyXmlModel(
           postingDate:
             pDate ||
             (() => {
-              const d = new Date();
-              const fy = d.getMonth() >= 3 ? d.getFullYear() : d.getFullYear() - 1;
+              const d = new Date(Date.now() + 330 * 60_000);
+              const fy = d.getUTCMonth() >= 3 ? d.getUTCFullYear() : d.getUTCFullYear() - 1;
               return `${fy}-04-01`;
             })(),
           effectiveDate: tallyDateToIso(extractTag(vTop, "EFFECTIVEDATE")) || pDate,

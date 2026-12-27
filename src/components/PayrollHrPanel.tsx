@@ -146,7 +146,7 @@ export function PayrollHrPanel({
     setInternalSubTab(next);
     onChangeSubTab?.(next);
   };
-  const [monthKey, setMonthKey] = useState(() => new Date().toISOString().slice(0, 7));
+  const [monthKey, setMonthKey] = useState(() => new Date(Date.now() + 330 * 60_000).toISOString().slice(0, 7));
   const [busy, setBusy] = useState(false);
 
   const [employees, setEmployees] = useState<ApiEmployee[]>([]);

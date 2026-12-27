@@ -54,8 +54,8 @@ export async function POST(request: Request) {
 
   const glCode =
     d.glCode.trim() || `${GROUP_PREFIX[d.accountGroup] ?? "49"}${Date.now().toString().slice(-4)}`;
-  const nowD = new Date();
-  const defFyStart = `${nowD.getMonth() >= 3 ? nowD.getFullYear() : nowD.getFullYear() - 1}-04-01`;
+  const nowD = new Date(Date.now() + 330 * 60_000);
+  const defFyStart = `${nowD.getUTCMonth() >= 3 ? nowD.getUTCFullYear() : nowD.getUTCFullYear() - 1}-04-01`;
   const effectiveFrom =
     d.effectiveFrom && /^\d{4}-\d{2}-\d{2}$/.test(d.effectiveFrom)
       ? d.effectiveFrom

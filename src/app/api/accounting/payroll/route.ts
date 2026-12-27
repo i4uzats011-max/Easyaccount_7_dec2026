@@ -26,8 +26,8 @@ import {
 } from "@/lib/payroll-statutory";
 
 function getCurrentFyStartIso(): string {
-  const now = new Date();
-  const sy = now.getMonth() >= 3 ? now.getFullYear() : now.getFullYear() - 1;
+  const now = new Date(Date.now() + 330 * 60_000);
+  const sy = now.getUTCMonth() >= 3 ? now.getUTCFullYear() : now.getUTCFullYear() - 1;
   return `${sy}-04-01`;
 }
 
@@ -121,7 +121,7 @@ export async function GET(request: Request) {
     const { searchParams } = new URL(request.url);
     const tenantId = searchParams.get("tenantId") || "";
     const entityId = searchParams.get("entityId") || "";
-    const monthKey = searchParams.get("monthKey") || new Date().toISOString().slice(0, 7);
+    const monthKey = searchParams.get("monthKey") || new Date(Date.now() + 330 * 60_000).toISOString().slice(0, 7);
 
     if (!tenantId || !entityId || !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(tenantId) || !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(entityId)) {
       return NextResponse.json({ error: "Valid tenantId and entityId UUIDs required" }, { status: 400 });

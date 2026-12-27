@@ -204,15 +204,15 @@ export function GstWorkspacePanel({
   const [imsDecisions, setImsDecisions] = useState<Record<string, "ACCEPT" | "REJECT" | "PENDING">>({});
 
   // Period / Custom Date Filter (Default ALL_GST since 2017-04-01 so every historical voucher shows immediately!)
-  const nowDate = useMemo(() => new Date(), []);
-  const currentFyStartYr = nowDate.getMonth() >= 3 ? nowDate.getFullYear() : nowDate.getFullYear() - 1;
-  const currentYm = `${nowDate.getFullYear()}-${String(nowDate.getMonth() + 1).padStart(2, "0")}`;
+  const [nowDate] = useState(() => new Date(Date.now() + 330 * 60_000));
+  const currentFyStartYr = nowDate.getUTCMonth() >= 3 ? nowDate.getUTCFullYear() : nowDate.getUTCFullYear() - 1;
+  const currentYm = `${nowDate.getUTCFullYear()}-${String(nowDate.getUTCMonth() + 1).padStart(2, "0")}`;
   const currentQ: "Q1" | "Q2" | "Q3" | "Q4" =
-    nowDate.getMonth() >= 3 && nowDate.getMonth() <= 5
+    nowDate.getUTCMonth() >= 3 && nowDate.getUTCMonth() <= 5
       ? "Q1"
-      : nowDate.getMonth() >= 6 && nowDate.getMonth() <= 8
+      : nowDate.getUTCMonth() >= 6 && nowDate.getUTCMonth() <= 8
         ? "Q2"
-        : nowDate.getMonth() >= 9 && nowDate.getMonth() <= 11
+        : nowDate.getUTCMonth() >= 9 && nowDate.getUTCMonth() <= 11
           ? "Q3"
           : "Q4";
   const [periodMode, setPeriodMode] = useState<PeriodMode>("ALL_GST");
@@ -225,7 +225,7 @@ export function GstWorkspacePanel({
   const [loadingPeriodVouchers, setLoadingPeriodVouchers] = useState(false);
 
   const resolvedRange = useMemo(() => {
-    const fallbackFyStart = new Date().getMonth() >= 3 ? new Date().getFullYear() : new Date().getFullYear() - 1;
+    const fallbackFyStart = nowDate.getUTCMonth() >= 3 ? nowDate.getUTCFullYear() : nowDate.getUTCFullYear() - 1;
     if (periodMode === "ALL_GST") {
       return { from: "2017-04-01", to: `${fallbackFyStart + 1}-03-31`, retPeriod: `03${fallbackFyStart + 1}` };
     }
@@ -233,7 +233,7 @@ export function GstWorkspacePanel({
       const f = fromDate || "2017-04-01";
       const t = toDate || f;
       const [y, m] = t.split("-");
-      return { from: f, to: t, retPeriod: `${(m || String(new Date().getMonth() + 1)).padStart(2, "0")}${y || String(new Date().getFullYear())}` };
+      return { from: f, to: t, retPeriod: `${(m || String(nowDate.getUTCMonth() + 1)).padStart(2, "0")}${y || String(nowDate.getUTCFullYear())}` };
     }
     if (periodMode === "FY") {
       return {
@@ -252,8 +252,8 @@ export function GstWorkspacePanel({
       return qMap[selectedQuarter];
     }
     const [yrStr, moStr] = (selectedMonth || currentYm).split("-");
-    const yr = Number(yrStr) || nowDate.getFullYear();
-    const mo = Number(moStr) || (nowDate.getMonth() + 1);
+    const yr = Number(yrStr) || nowDate.getUTCFullYear();
+    const mo = Number(moStr) || (nowDate.getUTCMonth() + 1);
     const lastDay = new Date(Date.UTC(yr, mo, 0)).getUTCDate();
     return {
       from: `${yrStr}-${String(mo).padStart(2, "0")}-01`,

@@ -158,6 +158,7 @@ export async function POST(request: Request) {
 
   const store = await loadHubStore(tenantId, entityId);
   const nowIso = new Date().toISOString();
+  const todayIstIso = new Date(Date.now() + 330 * 60_000).toISOString().slice(0, 10);
 
   switch (body.action) {
     case "upsert_notice": {
@@ -172,8 +173,8 @@ export async function POST(request: Request) {
         formType: pickEnum<GstNoticeRecord["formType"]>(VALID_NOTICE_FORMS, rec.formType, "ASMT-10"),
         section: cleanStr(rec.section, 40) || undefined,
         period: cleanStr(rec.period, 20) || "",
-        issueDate: cleanStr(rec.issueDate, 12) || nowIso.slice(0, 10),
-        dueDate: cleanStr(rec.dueDate, 12) || nowIso.slice(0, 10),
+        issueDate: cleanStr(rec.issueDate, 12) || todayIstIso,
+        dueDate: cleanStr(rec.dueDate, 12) || todayIstIso,
         taxDemand: safeAmt(rec.taxDemand),
         interestDemand: safeAmt(rec.interestDemand),
         penaltyDemand: safeAmt(rec.penaltyDemand),
@@ -300,8 +301,8 @@ export async function POST(request: Request) {
         arn: cleanStr(rec.arn, 32) || undefined,
         cause: pickEnum<GstDrc03Record["cause"]>(VALID_DRC03_CAUSES, rec.cause, "VOLUNTARY"),
         linkedNoticeRef: cleanStr(rec.linkedNoticeRef, 64) || undefined,
-        periodFrom: cleanStr(rec.periodFrom, 12) || nowIso.slice(0, 10),
-        periodTo: cleanStr(rec.periodTo, 12) || nowIso.slice(0, 10),
+        periodFrom: cleanStr(rec.periodFrom, 12) || todayIstIso,
+        periodTo: cleanStr(rec.periodTo, 12) || todayIstIso,
         payMode: pickEnum<GstDrc03Record["payMode"]>(VALID_DRC03_MODES, rec.payMode, "CASH_LEDGER"),
         taxAmount,
         interestAmount,
@@ -333,8 +334,8 @@ export async function POST(request: Request) {
         id,
         arn: cleanStr(rec.arn, 32) || undefined,
         category: pickEnum<GstRefundClaimRecord["category"]>(VALID_REFUND_CATS, rec.category, "EXPWOP"),
-        periodFrom: cleanStr(rec.periodFrom, 12) || nowIso.slice(0, 10),
-        periodTo: cleanStr(rec.periodTo, 12) || nowIso.slice(0, 10),
+        periodFrom: cleanStr(rec.periodFrom, 12) || todayIstIso,
+        periodTo: cleanStr(rec.periodTo, 12) || todayIstIso,
         claimedIgst,
         claimedCgst,
         claimedSgst,

@@ -307,8 +307,8 @@ export async function POST(request: Request) {
       .from(entities)
       .where(and(eq(entities.id, d.entityId), eq(entities.tenant_id, d.tenantId)))
       .limit(1);
-    const _now = new Date();
-    const _fyYr = _now.getMonth() >= 3 ? _now.getFullYear() : _now.getFullYear() - 1;
+    const _now = new Date(Date.now() + 330 * 60_000);
+    const _fyYr = _now.getUTCMonth() >= 3 ? _now.getUTCFullYear() : _now.getUTCFullYear() - 1;
     const initialEffectiveFrom =
       d.effectiveFrom && /^\d{4}-\d{2}-\d{2}$/.test(d.effectiveFrom)
         ? d.effectiveFrom

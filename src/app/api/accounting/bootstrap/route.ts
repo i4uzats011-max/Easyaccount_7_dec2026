@@ -28,8 +28,8 @@ const createTenantSchema = z.object({
     .max(20)
     .optional()
     .default(() => {
-      const d = new Date();
-      const sy = d.getMonth() >= 3 ? d.getFullYear() : d.getFullYear() - 1;
+      const d = new Date(Date.now() + 330 * 60_000);
+      const sy = d.getUTCMonth() >= 3 ? d.getUTCFullYear() : d.getUTCFullYear() - 1;
       return `FY ${sy}-${String((sy + 1) % 100).padStart(2, "0")}`;
     }),
   booksBeginningFrom: z
@@ -37,24 +37,24 @@ const createTenantSchema = z.object({
     .regex(/^\d{4}-\d{2}-\d{2}$/)
     .optional()
     .default(() => {
-      const d = new Date();
-      return `${d.getMonth() >= 3 ? d.getFullYear() : d.getFullYear() - 1}-04-01`;
+      const d = new Date(Date.now() + 330 * 60_000);
+      return `${d.getUTCMonth() >= 3 ? d.getUTCFullYear() : d.getUTCFullYear() - 1}-04-01`;
     }),
   financialYearStart: z
     .string()
     .regex(/^\d{4}-\d{2}-\d{2}$/)
     .optional()
     .default(() => {
-      const d = new Date();
-      return `${d.getMonth() >= 3 ? d.getFullYear() : d.getFullYear() - 1}-04-01`;
+      const d = new Date(Date.now() + 330 * 60_000);
+      return `${d.getUTCMonth() >= 3 ? d.getUTCFullYear() : d.getUTCFullYear() - 1}-04-01`;
     }),
   financialYearEnd: z
     .string()
     .regex(/^\d{4}-\d{2}-\d{2}$/)
     .optional()
     .default(() => {
-      const d = new Date();
-      const sy = d.getMonth() >= 3 ? d.getFullYear() : d.getFullYear() - 1;
+      const d = new Date(Date.now() + 330 * 60_000);
+      const sy = d.getUTCMonth() >= 3 ? d.getUTCFullYear() : d.getUTCFullYear() - 1;
       return `${sy + 1}-03-31`;
     }),
   initialEntityName: z.string().min(2).max(120).optional(),

@@ -350,10 +350,10 @@ export async function buildEnterpriseCompliancePack(tenantId: string, entityId?:
     .filter((v) => !v.is_import && (!v.party_gstin || v.party_gstin.trim().length !== 15))
     .reduce((s, v) => s + Number(v.taxable_amount || v.total_amount || 0), 0);
 
-  const fyNow = new Date();
-  const fyStartYr = fyNow.getMonth() >= 3 ? fyNow.getFullYear() : fyNow.getFullYear() - 1;
+  const fyNow = new Date(Date.now() + 330 * 60_000);
+  const fyStartYr = fyNow.getUTCMonth() >= 3 ? fyNow.getUTCFullYear() : fyNow.getUTCFullYear() - 1;
   const form3cdPack: Form3cdPackReport = {
-    generatedAt: fyNow.toISOString(),
+    generatedAt: new Date().toISOString(),
     financialYear: `FY ${fyStartYr}-${String(fyStartYr + 1).slice(-2)}`,
     clauses: [
       {

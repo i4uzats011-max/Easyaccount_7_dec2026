@@ -9,13 +9,13 @@ import { calculatePinToPinDistance } from "@/lib/pincode-distance";
 import { extractPincodeFromText, isValidIndianPincode, normalizePincode } from "@/lib/pincode-utils";
 
 function currentGstRetPeriod(): string {
-  const now = new Date();
-  return `${String(now.getMonth() + 1).padStart(2, "0")}${now.getFullYear()}`;
+  const now = new Date(Date.now() + 330 * 60_000);
+  return `${String(now.getUTCMonth() + 1).padStart(2, "0")}${now.getUTCFullYear()}`;
 }
 
 function currentIndianFy(): string {
-  const now = new Date();
-  const yr = now.getMonth() >= 3 ? now.getFullYear() : now.getFullYear() - 1;
+  const now = new Date(Date.now() + 330 * 60_000);
+  const yr = now.getUTCMonth() >= 3 ? now.getUTCFullYear() : now.getUTCFullYear() - 1;
   return `${yr}-${String((yr + 1) % 100).padStart(2, "0")}`;
 }
 

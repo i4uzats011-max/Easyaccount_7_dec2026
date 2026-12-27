@@ -265,18 +265,18 @@ const createEntitySchema = z.object({
   ewayUsername: z.string().max(80).optional().default(""),
   tanNumber: z.string().max(20).optional().default(""),
   booksBeginningFrom: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional().default(() => {
-    const n = new Date();
-    const sy = n.getMonth() >= 3 ? n.getFullYear() : n.getFullYear() - 1;
+    const n = new Date(Date.now() + 330 * 60_000);
+    const sy = n.getUTCMonth() >= 3 ? n.getUTCFullYear() : n.getUTCFullYear() - 1;
     return `${sy}-04-01`;
   }),
   financialYearStart: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional().default(() => {
-    const n = new Date();
-    const sy = n.getMonth() >= 3 ? n.getFullYear() : n.getFullYear() - 1;
+    const n = new Date(Date.now() + 330 * 60_000);
+    const sy = n.getUTCMonth() >= 3 ? n.getUTCFullYear() : n.getUTCFullYear() - 1;
     return `${sy}-04-01`;
   }),
   financialYearEnd: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional().default(() => {
-    const n = new Date();
-    const sy = n.getMonth() >= 3 ? n.getFullYear() : n.getFullYear() - 1;
+    const n = new Date(Date.now() + 330 * 60_000);
+    const sy = n.getUTCMonth() >= 3 ? n.getUTCFullYear() : n.getUTCFullYear() - 1;
     return `${sy + 1}-03-31`;
   }),
   primaryCurrency: currencySchema.optional(),

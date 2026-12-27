@@ -72,7 +72,8 @@ export function computePrepaidExpenseSplit(params: {
   const end = parseUtcDate(params.serviceToDate);
   const taxable = round2(Math.max(0, Number(params.taxableAmount || 0)));
 
-  const postingRef = parseUtcDate(params.postingDate || params.serviceFromDate) || new Date();
+  const postingRef =
+    parseUtcDate(params.postingDate || params.serviceFromDate) || new Date(Date.now() + 330 * 60_000);
   const inferredFy = getIndianFyBounds(postingRef);
   const currentFyEndDate = parseUtcDate(params.currentFyEnd || "") || inferredFy.fyEnd;
   const currentFyEndIso = toIsoUtc(currentFyEndDate);

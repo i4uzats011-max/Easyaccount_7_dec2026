@@ -122,7 +122,7 @@ export function buildBalanceSettlementAdvisor(params: {
 
     if (v.voucher_type === "PURCHASE" || v.voucher_type === "EXPENSE") {
       totalPayablesToClear += rem;
-      const is180 = daysOpen >= 180 && Number(v.gst_amount || 0) > 0;
+      const is180 = daysOpen > 180 && Number(v.gst_amount || 0) > 0;
       recs.push({
         id: `pay_${v.id}`,
         category: isInterCo ? "INTER_COMPANY_BANK_TRANSFER" : is180 ? "VENDOR_180D_ITC_RISK" : "VENDOR_PAYABLE",

@@ -82,11 +82,11 @@ export function IncomeTaxWorkspacePanel({
   };
 
   // Period / FY Filter (dynamically aligned to current Indian Financial Year)
-  const fyNow = useMemo(() => {
-    const d = new Date();
-    const curStartYear = d.getMonth() >= 3 ? d.getFullYear() : d.getFullYear() - 1;
+  const [fyNow] = useState(() => {
+    const d = new Date(Date.now() + 330 * 60_000);
+    const curStartYear = d.getUTCMonth() >= 3 ? d.getUTCFullYear() : d.getUTCFullYear() - 1;
     return { curStartYear, prevStartYear: curStartYear - 1 };
-  }, []);
+  });
   const [itPeriodMode, setItPeriodMode] = useState<"CURRENT_FY" | "PREV_FY" | "CUSTOM">("CURRENT_FY");
   const [itFromDate, setItFromDate] = useState(() => `${fyNow.curStartYear}-04-01`);
   const [itToDate, setItToDate] = useState(() => `${fyNow.curStartYear + 1}-03-31`);

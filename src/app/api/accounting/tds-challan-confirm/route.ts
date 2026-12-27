@@ -55,7 +55,8 @@ export async function GET(request: Request) {
   const url = new URL(request.url);
   const tenantId = url.searchParams.get("tenantId");
   const entityId = url.searchParams.get("entityId");
-  const month = url.searchParams.get("month") || new Date().toISOString().slice(0, 7);
+  const istMonth = new Date(Date.now() + 330 * 60_000).toISOString().slice(0, 7);
+  const month = url.searchParams.get("month") || istMonth;
   if (!tenantId || !UUID_RE.test(tenantId)) return NextResponse.json({ error: "Valid tenantId UUID required" }, { status: 400 });
   if (entityId && entityId !== "ALL" && !UUID_RE.test(entityId)) {
     return NextResponse.json({ error: "Valid entityId UUID required" }, { status: 400 });
@@ -64,7 +65,7 @@ export async function GET(request: Request) {
   const access = await ensureTenantAccess(tenantId, user.id, user.email);
   if (!access) return NextResponse.json({ error: "Forbidden" }, { status: 403 });
 
-  const validMonth = /^\d{4}-(0[1-9]|1[0-2])$/.test(month) ? month : new Date().toISOString().slice(0, 7);
+  const validMonth = /^\d{4}-(0[1-9]|1[0-2])$/.test(month) ? month : istMonth;
   const [yrStr, moStr] = validMonth.split("-");
   const lastDay = new Date(Date.UTC(Number(yrStr), Number(moStr), 0)).getUTCDate();
   const monthStart = `${validMonth}-01`;

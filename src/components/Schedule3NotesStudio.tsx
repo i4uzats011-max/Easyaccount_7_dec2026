@@ -91,10 +91,10 @@ export function Schedule3NotesStudio({
   showOpenNewTab?: boolean;
   onStatus?: (msg: string) => void;
 }) {
-  const defaultFyStartYr = (() => {
-    const d = new Date();
-    return d.getMonth() >= 3 ? d.getFullYear() : d.getFullYear() - 1;
-  })();
+  const [defaultFyStartYr] = useState(() => {
+    const d = new Date(Date.now() + 330 * 60_000);
+    return d.getUTCMonth() >= 3 ? d.getUTCFullYear() : d.getUTCFullYear() - 1;
+  });
   const [framework, setFramework] = useState<"AS" | "IND_AS">("AS");
   const [fyLabel, setFyLabel] = useState(`${defaultFyStartYr}-${String((defaultFyStartYr + 1) % 100).padStart(2, "0")}`);
   const [periodFrom, setPeriodFrom] = useState(fromDate || `${defaultFyStartYr}-04-01`);

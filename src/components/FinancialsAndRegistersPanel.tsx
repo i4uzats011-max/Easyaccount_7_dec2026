@@ -146,13 +146,13 @@ export function FinancialsAndRegistersPanel({
   const [regSubFilter, setRegSubFilter] = useState<RegisterSubFilter>("");
   const [regMonth, setRegMonth] = useState("");
   const [localFrom, setLocalFrom] = useState(() => {
-    const now = new Date();
-    const sy = now.getMonth() >= 3 ? now.getFullYear() : now.getFullYear() - 1;
+    const now = new Date(Date.now() + 330 * 60_000);
+    const sy = now.getUTCMonth() >= 3 ? now.getUTCFullYear() : now.getUTCFullYear() - 1;
     return `${sy}-04-01`;
   });
   const [localTo, setLocalTo] = useState(() => {
-    const now = new Date();
-    const sy = now.getMonth() >= 3 ? now.getFullYear() : now.getFullYear() - 1;
+    const now = new Date(Date.now() + 330 * 60_000);
+    const sy = now.getUTCMonth() >= 3 ? now.getUTCFullYear() : now.getUTCFullYear() - 1;
     return `${sy + 1}-03-31`;
   });
   const activePeriodFrom = periodFrom ?? localFrom;

@@ -151,6 +151,7 @@ export async function POST(request: Request) {
 
   const store = await loadItStore(tenantId, entityId);
   const nowIso = new Date().toISOString();
+  const todayIstIso = new Date(Date.now() + 330 * 60_000).toISOString().slice(0, 10);
 
   if (body.action === "generate_reply") {
     const raw = (body.notice as Record<string, unknown> | undefined) ?? {};
@@ -215,8 +216,8 @@ export async function POST(request: Request) {
         din,
         formType: safeForm,
         assessmentYear: cleanStr(rec.assessmentYear, 16) || "2026-27",
-        issueDate: cleanStr(rec.issueDate, 12) || nowIso.slice(0, 10),
-        dueDate: cleanStr(rec.dueDate, 12) || nowIso.slice(0, 10),
+        issueDate: cleanStr(rec.issueDate, 12) || todayIstIso,
+        dueDate: cleanStr(rec.dueDate, 12) || todayIstIso,
         taxDemand: safeAmt(rec.taxDemand),
         interestDemand: safeAmt(rec.interestDemand),
         penaltyDemand: safeAmt(rec.penaltyDemand),
@@ -316,7 +317,7 @@ export async function POST(request: Request) {
         interest,
         penalty,
         totalAmount,
-        paymentDate: cleanStr(rec.paymentDate, 12) || nowIso.slice(0, 10),
+        paymentDate: cleanStr(rec.paymentDate, 12) || todayIstIso,
         status: rec.status === "PAID" ? "PAID" : "DRAFT",
         createdAt: nowIso,
       };

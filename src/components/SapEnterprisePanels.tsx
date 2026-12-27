@@ -3481,10 +3481,10 @@ export function GspEwayConsole({
   const [itemName, setItemName] = useState("Industrial Equipment");
   const [hsnCode, setHsnCode] = useState("8479");
   const [retPeriod, setRetPeriod] = useState(() => {
-    const d = new Date();
-    d.setDate(1);
-    d.setMonth(d.getMonth() - 1);
-    return `${String(d.getMonth() + 1).padStart(2, "0")}${d.getFullYear()}`;
+    const d = new Date(Date.now() + 330 * 60_000);
+    d.setUTCDate(1);
+    d.setUTCMonth(d.getUTCMonth() - 1);
+    return `${String(d.getUTCMonth() + 1).padStart(2, "0")}${d.getUTCFullYear()}`;
   });
   const [iffMode, setIffMode] = useState(false);
   const [vehicleHint, setVehicleHint] = useState<string | null>(null);

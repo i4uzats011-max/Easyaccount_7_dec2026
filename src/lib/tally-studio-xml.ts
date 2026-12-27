@@ -84,8 +84,8 @@ function xmlEsc(v: unknown): string {
 
 function toTallyDate(iso?: string): string {
   if (!iso || !/^\d{4}-\d{2}-\d{2}/.test(iso)) {
-    const now = new Date();
-    const sy = now.getMonth() >= 3 ? now.getFullYear() : now.getFullYear() - 1;
+    const now = new Date(Date.now() + 330 * 60_000);
+    const sy = now.getUTCMonth() >= 3 ? now.getUTCFullYear() : now.getUTCFullYear() - 1;
     return `${sy}0401`;
   }
   return iso.slice(0, 10).replace(/-/g, "");

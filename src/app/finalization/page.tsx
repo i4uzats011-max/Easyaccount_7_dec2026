@@ -7,6 +7,11 @@ import { ensureTenantAccess, getUserTenants } from "@/lib/accounting";
 import { requireSessionUser } from "@/lib/auth/server";
 import { FinalizationWorkspaceClient } from "@/components/FinalizationWorkspaceClient";
 
+function getIstFyStartYear(): number {
+  const fyNow = new Date(Date.now() + 330 * 60_000);
+  return fyNow.getUTCMonth() >= 3 ? fyNow.getUTCFullYear() : fyNow.getUTCFullYear() - 1;
+}
+
 async function FinalizationLoader({
   searchParams,
 }: {
@@ -29,8 +34,7 @@ async function FinalizationLoader({
   const branchEntityId = access.permissions.entityId;
   const entRows = branchEntityId ? allEntRows.filter((e) => e.id === branchEntityId) : allEntRows;
 
-  const fyNow = new Date();
-  const fyStartYr = fyNow.getMonth() >= 3 ? fyNow.getFullYear() : fyNow.getFullYear() - 1;
+  const fyStartYr = getIstFyStartYear();
   const defFrom = `${fyStartYr}-04-01`;
   const defTo = `${fyStartYr + 1}-03-31`;
 

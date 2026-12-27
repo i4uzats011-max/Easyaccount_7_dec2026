@@ -1082,7 +1082,7 @@ function parseTemplateInrAmount(raw: string): number {
 }
 
 /**
- * Parses any exported Tally Purchase XML file (e.g. `Purchase_USI1673694.xml` or `Transactions.xml` excerpt)
+ * Parses any exported Tally Purchase XML file (e.g. `Sample_Purchase_Import.xml` or `Transactions.xml` excerpt)
  * to extract the exact ledger naming conventions, unit casing, allocation style, and voucher headers
  * used by that company in TallyPrime.
  */

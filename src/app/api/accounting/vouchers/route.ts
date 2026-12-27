@@ -931,6 +931,7 @@ export async function POST(request: Request) {
       .select({
         id: vouchers.id,
         voucher_number: vouchers.voucher_number,
+        voucher_type: vouchers.voucher_type,
         party_name: vouchers.party_name,
         supplier_invoice_no: vouchers.supplier_invoice_no,
         posting_date: vouchers.posting_date,
@@ -947,8 +948,13 @@ export async function POST(request: Request) {
       );
     const normalizedBill = cleanSupplierBillNo.toLowerCase();
     const normalizedParty = d.partyName.trim().toLowerCase();
+    const isSameBillFamily = (peerType: string) =>
+      d.voucherType === "DEBIT_NOTE"
+        ? peerType === "DEBIT_NOTE"
+        : peerType === "PURCHASE" || peerType === "EXPENSE";
     const dupBill = fyPurchaseRows.find(
       (r) =>
+        isSameBillFamily(r.voucher_type) &&
         (r.party_name || "").trim().toLowerCase() === normalizedParty &&
         (r.supplier_invoice_no || "").trim().toLowerCase() === normalizedBill
     );
@@ -2104,6 +2110,7 @@ export async function PATCH(request: Request) {
         .select({
           id: vouchers.id,
           voucher_number: vouchers.voucher_number,
+          voucher_type: vouchers.voucher_type,
           party_name: vouchers.party_name,
           supplier_invoice_no: vouchers.supplier_invoice_no,
           posting_date: vouchers.posting_date,
@@ -2119,8 +2126,13 @@ export async function PATCH(request: Request) {
             lte(vouchers.posting_date, fyE)
           )
         );
+      const isSameBillFamily = (peerType: string) =>
+        existingV.voucher_type === "DEBIT_NOTE"
+          ? peerType === "DEBIT_NOTE"
+          : peerType === "PURCHASE" || peerType === "EXPENSE";
       const dup = peerRows.find(
         (r) =>
+          isSameBillFamily(r.voucher_type) &&
           (r.party_name || "").trim().toLowerCase() === checkParty &&
           (r.supplier_invoice_no || "").trim().toLowerCase() === updates.supplier_invoice_no!.toLowerCase()
       );

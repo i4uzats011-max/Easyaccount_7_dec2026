@@ -29,7 +29,7 @@ const SYNONYMS: Array<[RegExp, string[]]> = [
 
 /**
  * Public Academy Q&A ML Model (`academy_qa_ml`):
- * - Grounded STRICTLY in the caller-supplied dummy-data academy slide catalog (ZERO tenant/live DB access!).
+ * - Grounded STRICTLY in the caller-supplied sample-data academy slide catalog (ZERO tenant/live DB access!).
  * - Ranks best timestamped chapter using weighted token/synonym BM25-style scoring.
  * - Optional short-timeout local Ollama LLM synthesis for natural Hinglish/English voice replies.
  * - Logs non-PII query counter telemetry into `ml_model_registry` (`academy_qa_ml`).

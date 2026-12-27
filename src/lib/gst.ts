@@ -442,10 +442,10 @@ export function buildGstReturnsPack(input: {
   iffMode?: boolean;
   debitNoteDirections?: Map<string, "OUTWARD" | "INWARD" | "OTHER">;
 }) {
-  const nowD = new Date();
+  const nowD = new Date(Date.now() + 330 * 60_000);
   const fp =
     input.retPeriod ||
-    `${String(nowD.getMonth() + 1).padStart(2, "0")}${nowD.getFullYear()}`;
+    `${String(nowD.getUTCMonth() + 1).padStart(2, "0")}${nowD.getUTCFullYear()}`;
   const isIff = Boolean(input.iffMode);
   const gstins = input.gstEntities.map((e) => e.gstin).filter((g): g is string => Boolean(g));
   const primaryGstin = gstins[0] ?? "00AAAAA0000A1ZT";
