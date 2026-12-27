@@ -274,7 +274,7 @@ export async function buildEnterpriseCompliancePack(tenantId: string, entityId?:
   const approvalQueue: ApprovalQueueItem[] = [];
   for (const v of allVouchers) {
     if (approvalQueue.length >= 100) break;
-    if (v.status === "CANCELLED") continue;
+    if (v.status === "CANCELLED" || v.status === "REVERSED" || v.status === "OPTIONAL") continue;
     const amt = Number(v.total_amount || 0);
     const isDraft = v.status === "DRAFT";
     const isHighManualJv = v.voucher_type === "JOURNAL" && amt >= 500000 && !v.altered_by;
@@ -475,6 +475,12 @@ export async function decideVoucherApproval(input: {
     }
   }
 
+  if (input.decision === "APPROVE_POST" && (existing.status === "CANCELLED" || existing.status === "REVERSED")) {
+    throw Object.assign(
+      new Error(`Cannot approve ${existing.voucher_number}: voucher is already ${existing.status}.`),
+      { statusCode: 409 }
+    );
+  }
   const targetStatus = input.decision === "APPROVE_POST" ? "POSTED" : "CANCELLED";
   const nowIso = new Date().toISOString();
 
@@ -486,10 +492,22 @@ export async function decideVoucherApproval(input: {
         altered_by: input.actorEmail,
         altered_on: nowIso,
       })
-      .where(and(eq(vouchers.id, input.voucherId), eq(vouchers.tenant_id, input.tenantId)))
+      .where(
+        and(
+          eq(vouchers.id, input.voucherId),
+          eq(vouchers.tenant_id, input.tenantId),
+          eq(vouchers.status, existing.status)
+        )
+      )
       .returning();
     return row;
   });
+  if (!updated) {
+    throw Object.assign(
+      new Error(`Voucher ${existing.voucher_number} was modified concurrently. Refresh and retry.`),
+      { statusCode: 409 }
+    );
+  }
 
   if (updated) {
     await recordComplianceAuditEvent({

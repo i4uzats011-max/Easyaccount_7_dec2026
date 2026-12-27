@@ -295,9 +295,10 @@ export function computeFixedAssetDepreciationSchedule(input: {
       const depreciableBase = Math.max(0, round2(cost - residualValue));
       const rawAnnual = round2((cost * ratePct) / 100);
       const proRata = round2((rawAnnual * daysUsed) / totalFyDays);
-      const maxAllowable = Math.max(0, round2(opening - residualValue - disposal));
+      const netOpeningSlm = Math.max(0, round2(opening - disposal));
+      const maxAllowable = Math.max(0, round2(netOpeningSlm - residualValue));
       const dep = round2(Math.min(proRata, maxAllowable, depreciableBase));
-      const closing = round2(Math.max(residualValue, opening - disposal - dep));
+      const closing = round2(Math.max(Math.min(residualValue, netOpeningSlm), netOpeningSlm - dep));
       accum = round2(accum + dep);
       runningWdv = closing;
 
@@ -324,7 +325,7 @@ export function computeFixedAssetDepreciationSchedule(input: {
       const proRata = round2((rawAnnual * daysUsed) / totalFyDays);
       const maxAllowable = Math.max(0, round2(base - residualValue));
       const dep = round2(Math.min(proRata, maxAllowable));
-      const closing = round2(Math.max(residualValue, base - dep));
+      const closing = round2(Math.max(Math.min(residualValue, base), base - dep));
       accum = round2(accum + dep);
       runningWdv = closing;
 
