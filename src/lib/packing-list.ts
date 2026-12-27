@@ -236,7 +236,7 @@ export interface PackingListSummary {
 }
 
 export function computePackingSummary(list: PackingListData): PackingListSummary {
-  const validEntries = (list.entries || []).filter((e) => e.levels.length > 0 && computeEntryTotalUnits(e) > 0);
+  const validEntries = (list.entries || []).filter((e) => Array.isArray(e?.levels) && e.levels.length > 0 && computeEntryTotalUnits(e) > 0);
   const outerByUnit = new Map<string, number>();
   const baseByUnit = new Map<string, number>();
   const locSet = new Set<string>();

@@ -132,6 +132,10 @@ export function extractSafeAlterAdditionalLedgers(params: {
         boeSwsSum += dr > 0 ? dr : amtInr;
         continue;
       }
+      if (/\b(c?aidc)\b|agriculture\s*infra|other\s*custom/i.test(accName)) {
+        boeBcdSum += dr > 0 ? dr : amtInr;
+        continue;
+      }
       if (/duty\s*payable|custom\s*duty\s*payable/i.test(accName)) {
         boeDutyPayableSum += cr > 0 ? cr : amtInr;
         continue;

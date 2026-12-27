@@ -253,7 +253,7 @@ export async function POST(request: Request) {
             const splitSum = num(item.txval + item.gst);
             const imbalance = num(item.val - splitSum);
             const balancedTxval = Math.abs(imbalance) > 0 ? num(item.val - item.gst) : item.txval;
-            if (Math.abs(imbalance) > 1.0 || balancedTxval < 0) {
+            if (Math.abs(imbalance) > 1.0 || balancedTxval < 0 || item.gst < 0 || item.val <= 0) {
               rowStatus = "IMBALANCE_SKIPPED";
             } else {
               const created = await db.transaction(async (tx) => {

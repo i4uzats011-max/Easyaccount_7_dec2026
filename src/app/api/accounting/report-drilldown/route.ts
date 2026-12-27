@@ -344,7 +344,7 @@ export async function GET(request: Request) {
   }
 
   // LEVEL 3: MONTH_VOUCHERS
-  if (month && /^\d{4}-\d{2}$/.test(month)) {
+  if (month && /^(?:19|20)\d{2}-(?:0[1-9]|1[0-2])$/.test(month)) {
     const byVoucher = new Map<
       string,
       {
@@ -425,7 +425,7 @@ export async function GET(request: Request) {
 
   for (const rl of relevantLines) {
     const mk = (rl.voucher.posting_date || "").slice(0, 7);
-    if (!/^\d{4}-\d{2}$/.test(mk)) continue;
+    if (!/^(?:19|20)\d{2}-(?:0[1-9]|1[0-2])$/.test(mk)) continue;
     const isPosted = rl.voucher.status === "POSTED";
     const mc = monthAgg.get(mk) ?? { debit: 0, credit: 0, voucherIds: new Set<string>(), txnCount: 0 };
     if (isPosted) {

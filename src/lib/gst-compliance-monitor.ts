@@ -50,7 +50,6 @@ export function runGstComplianceMonitor(input: {
   // 1. E-Invoicing Rule 48(4) (> ₹5 Cr AATO) — flag POSTED B2B invoices missing IRN (not drafts)
   const missingIrnB2b = active.filter(
     (v) =>
-      v.status === "POSTED" &&
       v.voucher_type === "SALES" &&
       Boolean(v.party_gstin && v.party_gstin.trim().length === 15) &&
       !v.irn_no?.trim()
@@ -83,7 +82,7 @@ export function runGstComplianceMonitor(input: {
   for (const v of active) {
     if (v.voucher_type !== "SALES") continue;
     const m = String(v.posting_date || "").slice(0, 7);
-    if (!/^\d{4}-\d{2}$/.test(m)) continue;
+    if (!/^\d{4}-(0[1-9]|1[0-2])$/.test(m)) continue;
     salesByMonth.set(m, (salesByMonth.get(m) ?? 0) + Number(v.taxable_amount || 0));
   }
   for (const [m, tx] of salesByMonth.entries()) {

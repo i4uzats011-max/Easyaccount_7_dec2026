@@ -371,6 +371,18 @@ export async function POST(request: Request) {
         const empCode = String(r?.empCode || "").trim().toUpperCase().slice(0, 32);
         const fullName = String(r?.fullName || "").trim().slice(0, 120);
         if (!empCode || fullName.length < 2) continue;
+        const finiteNonNeg = (v: unknown) => {
+          const n = Number(v);
+          return Number.isFinite(n) && n >= 0 ? n : 0;
+        };
+        const rawDoj = String(r?.dateOfJoining || "");
+        const dojMatch = rawDoj.match(/^(\d{4})-(\d{2})-(\d{2})$/);
+        const validDoj = (() => {
+          if (!dojMatch) return false;
+          const y = Number(dojMatch[1]), m = Number(dojMatch[2]), day = Number(dojMatch[3]);
+          const dt = new Date(Date.UTC(y, m - 1, day));
+          return dt.getUTCFullYear() === y && dt.getUTCMonth() === m - 1 && dt.getUTCDate() === day;
+        })();
         const vals = {
           tenant_id: tenantId,
           entity_id: entityId,
@@ -379,12 +391,12 @@ export async function POST(request: Request) {
           pan: String(r?.pan || "").trim().toUpperCase().slice(0, 20),
           uan_number: String(r?.uanNumber || "").replace(/\D/g, "").slice(0, 12),
           esic_ip_number: String(r?.esicIpNumber || "").replace(/\D/g, "").slice(0, 10),
-          basic_salary: String(Math.max(0, Number(r?.basicSalary) || 0)),
-          da_salary: String(Math.max(0, Number(r?.daSalary) || 0)),
-          hra: String(Math.max(0, Number(r?.hra) || 0)),
-          conveyance_allowance: String(Math.max(0, Number(r?.conveyanceAllowance) || 0)),
-          special_allowance: String(Math.max(0, Number(r?.specialAllowance) || 0)),
-          date_of_joining: /^\d{4}-\d{2}-\d{2}$/.test(String(r?.dateOfJoining || "")) ? String(r.dateOfJoining) : getCurrentFyStartIso(),
+          basic_salary: String(finiteNonNeg(r?.basicSalary)),
+          da_salary: String(finiteNonNeg(r?.daSalary)),
+          hra: String(finiteNonNeg(r?.hra)),
+          conveyance_allowance: String(finiteNonNeg(r?.conveyanceAllowance)),
+          special_allowance: String(finiteNonNeg(r?.specialAllowance)),
+          date_of_joining: validDoj ? rawDoj : getCurrentFyStartIso(),
           bank_account_no: String(r?.bankAccountNo || "").trim().slice(0, 40),
           bank_ifsc: String(r?.bankIfsc || "").trim().toUpperCase().slice(0, 20),
           department: String(r?.department || "Operations").trim().slice(0, 80) || "Operations",

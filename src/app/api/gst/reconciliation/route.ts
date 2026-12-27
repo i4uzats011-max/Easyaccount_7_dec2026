@@ -327,7 +327,7 @@ export async function POST(request: Request) {
           await tx
             .update(vouchers)
             .set({ gst_recon_status: reconStatus, gst_portal_period: retPeriod })
-            .where(eq(vouchers.id, match.id));
+            .where(and(eq(vouchers.id, match.id), eq(vouchers.tenant_id, tenantId), eq(vouchers.entity_id, entityId)));
         }
 
         await tx.insert(gstPortalRecords).values({
@@ -437,11 +437,21 @@ export async function POST(request: Request) {
         .from(entities)
         .where(and(eq(entities.id, entityId), eq(entities.tenant_id, tenantId)))
         .limit(1);
-      const isoDate = /^\d{2}-\d{2}-\d{4}$/.test(rec.idt)
+      const candidateIso = /^\d{2}-\d{2}-\d{4}$/.test(rec.idt)
         ? `${rec.idt.slice(6, 10)}-${rec.idt.slice(3, 5)}-${rec.idt.slice(0, 2)}`
         : /^\d{4}-\d{2}-\d{2}$/.test(rec.idt)
           ? rec.idt
-          : new Date().toISOString().slice(0, 10);
+          : "";
+      const isRealIsoDate = (d: string) => {
+        const m = d.match(/^(\d{4})-(\d{2})-(\d{2})$/);
+        if (!m) return false;
+        const y = Number(m[1]), mo = Number(m[2]), day = Number(m[3]);
+        const dt = new Date(Date.UTC(y, mo - 1, day));
+        return dt.getUTCFullYear() === y && dt.getUTCMonth() === mo - 1 && dt.getUTCDate() === day;
+      };
+      const isoDate = candidateIso && isRealIsoDate(candidateIso)
+        ? candidateIso
+        : new Date().toISOString().slice(0, 10);
       if (ent) {
         const ef = parseEntityFeatures(ent.feature_flags, ent.is_gst_registered);
         if (ef.booksLockedUntil && /^\d{4}-\d{2}-\d{2}$/.test(ef.booksLockedUntil) && isoDate <= ef.booksLockedUntil) {
@@ -478,6 +488,12 @@ export async function POST(request: Request) {
         (Number(rec.iamt || 0) + Number(rec.camt || 0) + Number(rec.samt || 0) + Number(rec.csamt || 0)).toFixed(2)
       );
       const grandTotal = Number((txval + gstTotal).toFixed(2));
+      if (!Number.isFinite(txval) || !Number.isFinite(gstTotal) || txval < 0 || gstTotal < 0 || grandTotal <= 0) {
+        return NextResponse.json(
+          { error: "Cannot auto-book negative or zero-value portal record as Purchase voucher (book credit/debit note manually)." },
+          { status: 400 }
+        );
+      }
 
       let alreadyBooked = false;
       await db.transaction(async (tx) => {

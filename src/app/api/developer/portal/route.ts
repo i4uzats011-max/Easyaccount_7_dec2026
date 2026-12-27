@@ -337,7 +337,8 @@ export async function GET(request: Request) {
 
 export async function POST(request: Request) {
   await ensureDeveloperTableExists();
-  const body = (await request.json().catch(() => ({}))) as {
+  const rawBody = await request.json().catch(() => null);
+  const body = (rawBody && typeof rawBody === "object" && !Array.isArray(rawBody) ? rawBody : {}) as {
     action?: string;
     devId?: string;
     password?: string;

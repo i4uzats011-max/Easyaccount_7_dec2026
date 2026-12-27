@@ -1240,6 +1240,9 @@ export async function POST(request: Request) {
   }
 
   const amount = Math.max(Number(entry.debit), Number(entry.credit));
+  if (!Number.isFinite(amount) || amount <= 0) {
+    return NextResponse.json({ error: "Suspense entry amount must be a finite positive number." }, { status: 400 });
+  }
   const isDeposit = Number(entry.credit) > Number(entry.debit);
   const isTargetParty = /debtor|creditor/i.test(targetAcc.sub_group || "");
 

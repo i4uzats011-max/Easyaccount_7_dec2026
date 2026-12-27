@@ -109,7 +109,7 @@ export function predictNextInvoiceSeriesNumber(params: {
 }): InvoiceSeriesPrediction {
   const cleanPrefix = (params.preferredPrefix || "INV").trim().toUpperCase();
   const sep = params.separator ?? "-";
-  const startNo = Math.max(1, params.startNumber || 1);
+  const startNo = Number.isFinite(params.startNumber) ? Math.max(1, Math.floor(params.startNumber!)) : 1;
 
   const allExisting = new Set(
     params.vouchers
@@ -221,9 +221,18 @@ export function predictNextInvoiceSeriesNumber(params: {
     guard++;
   }
 
+  const pattern = sample.parts
+    .map((lit, i) => {
+      if (i >= sample.nums.length) return lit;
+      if (sample.isFyPairAt[i]) return `${lit}${digitsPad(sample.nums[i], sample.widths[i])}`;
+      if (i === chosenSlot) return `${lit}${"#".repeat(maxWidth)}`;
+      return `${lit}${digitsPad(sample.nums[i], sample.widths[i])}`;
+    })
+    .join("");
+
   return {
     nextNumber: candidate,
-    pattern: bestKey.replace("{#}", "#".repeat(maxWidth)),
+    pattern,
     basedOnLatest: sample.raw,
     confidence: prefixMatched.length > 0 ? 0.96 : 0.85,
     reason: `Auto-learned series "${bestKey}" from ${bestGroup.length} invoice(s) (latest: ${sample.raw}).`,

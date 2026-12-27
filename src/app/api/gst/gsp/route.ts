@@ -19,6 +19,11 @@ function currentIndianFy(): string {
   return `${yr}-${String((yr + 1) % 100).padStart(2, "0")}`;
 }
 
+function todayDmyIst(): string {
+  const ist = new Date(Date.now() + 5.5 * 3600 * 1000);
+  return `${String(ist.getUTCDate()).padStart(2, "0")}/${String(ist.getUTCMonth() + 1).padStart(2, "0")}/${ist.getUTCFullYear()}`;
+}
+
 export async function POST(request: Request) {
   const user = await requireSessionUser();
   if (!user) return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
@@ -408,7 +413,7 @@ export async function POST(request: Request) {
           group_no: String(body.groupNo ?? "1"),
           vehicle_no: String(body.vehicleNo ?? "MH01XY9999"),
           trans_doc_no: String(body.transDocNo ?? "LR-101"),
-          trans_doc_date: String(body.transDocDate ?? "06/12/2026"),
+          trans_doc_date: String(body.transDocDate ?? todayDmyIst()),
           quantity: Number(body.quantity ?? 50),
           test_mode: testMode,
         },
@@ -739,7 +744,7 @@ export async function POST(request: Request) {
           from_state: Number(body.fromState ?? 27),
           remaining_distance: Number(body.remainingDistance ?? 180),
           trans_doc_no: String(body.transDocNo ?? "LR-EXT-01"),
-          trans_doc_date: String(body.transDocDate ?? "06/12/2026"),
+          trans_doc_date: String(body.transDocDate ?? todayDmyIst()),
           trans_mode: String(body.transMode ?? "1"),
           extn_rsn_code: Number(body.extnReasonCode ?? 4), // Natural calamity / Transit delay
           extn_remarks: String(body.extnRemarks ?? "Highway transit congestion extension"),
@@ -755,8 +760,16 @@ export async function POST(request: Request) {
     }
 
     case "einvoice_generate": {
-      const taxableVal = Number(body.taxableAmount ?? body.taxableValue ?? 10000);
-      const gstRate = Number(body.gstRate ?? 18);
+      const rawTaxable = Number(body.taxableAmount ?? body.taxableValue ?? 10000);
+      const rawRate = Number(body.gstRate ?? 18);
+      if (!Number.isFinite(rawTaxable) || rawTaxable <= 0) {
+        return NextResponse.json({ error: "taxableAmount must be a positive finite number." }, { status: 400 });
+      }
+      if (!Number.isFinite(rawRate) || rawRate < 0 || rawRate > 100) {
+        return NextResponse.json({ error: "gstRate must be between 0 and 100." }, { status: 400 });
+      }
+      const taxableVal = Number(rawTaxable.toFixed(2));
+      const gstRate = rawRate;
       const fromStateStcd = String(body.fromStateCode ?? (effectiveGstin.slice(0, 2) || "07")).padStart(2, "0").slice(0, 2);
       const toStateStcd = String(body.toStateCode ?? (String(body.toGstin ?? effectiveGstin).slice(0, 2) || "07")).padStart(2, "0").slice(0, 2);
       const isInterState = fromStateStcd !== toStateStcd;
@@ -764,7 +777,8 @@ export async function POST(request: Request) {
       const cgstAmt = isInterState ? 0 : Number((gstAmt / 2).toFixed(2));
       const sgstAmt = isInterState ? 0 : Number((gstAmt / 2).toFixed(2));
       const igstAmt = isInterState ? gstAmt : 0;
-      const totInvVal = Number(Number(body.totInvValue ?? taxableVal + gstAmt).toFixed(2));
+      const rawTot = Number(body.totInvValue ?? taxableVal + gstAmt);
+      const totInvVal = Number((Number.isFinite(rawTot) && rawTot > 0 ? rawTot : taxableVal + gstAmt).toFixed(2));
       const eInvFromPin = normalizePincode(body.fromPincode as string | number | undefined) || savedEntityPincode || "110001";
       const eInvPayload = {
         Version: "1.1",
@@ -777,7 +791,7 @@ export async function POST(request: Request) {
         DocDtls: {
           Typ: "INV",
           No: String(body.docNo ?? `INV-${Date.now().toString().slice(-5)}`),
-          Dt: String(body.docDate ?? "06/12/2026"),
+          Dt: String(body.docDate ?? todayDmyIst()),
         },
         SellerDtls: {
           Gstin: effectiveGstin,

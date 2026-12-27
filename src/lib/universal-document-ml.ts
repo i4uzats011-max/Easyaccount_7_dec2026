@@ -311,11 +311,25 @@ function normNum(s: string | undefined): number {
   return Number.isFinite(n) ? n : 0;
 }
 
+function isValidIsoDate(iso: string): boolean {
+  const m = iso.match(/^(\d{4})-(\d{2})-(\d{2})$/);
+  if (!m) return false;
+  const y = Number(m[1]);
+  const mo = Number(m[2]);
+  const d = Number(m[3]);
+  if (mo < 1 || mo > 12 || d < 1 || d > 31) return false;
+  const dt = new Date(Date.UTC(y, mo - 1, d));
+  return dt.getUTCFullYear() === y && dt.getUTCMonth() === mo - 1 && dt.getUTCDate() === d;
+}
+
 function normIso(raw: string): string {
   const s = raw.trim();
-  if (/^\d{4}-\d{2}-\d{2}$/.test(s)) return s;
+  if (/^\d{4}-\d{2}-\d{2}$/.test(s)) return isValidIsoDate(s) ? s : "";
   const dmy = s.match(/^(\d{2})[-/](\d{2})[-/](20\d{2})$/);
-  if (dmy) return `${dmy[3]}-${dmy[2]}-${dmy[1]}`;
+  if (dmy) {
+    const iso = `${dmy[3]}-${dmy[2]}-${dmy[1]}`;
+    return isValidIsoDate(iso) ? iso : "";
+  }
   return s;
 }
 
