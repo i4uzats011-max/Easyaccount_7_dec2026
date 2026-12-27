@@ -471,7 +471,7 @@ function extractLineItemsFromText(text: string, isOcr = false): ParsedInvoiceIte
       }
       const taxable = round2(qty * rate);
       if (!gstRate && taxAmt > 0 && taxable > 0) {
-        gstRate = [0, 5, 12, 18, 28].reduce(
+        gstRate = [0, 3, 5, 12, 18, 28, 40].reduce(
           (best, r) => (Math.abs(r - (taxAmt / taxable) * 100) < Math.abs(best - (taxAmt / taxable) * 100) ? r : best),
           18
         );
@@ -744,8 +744,8 @@ export function buildComplianceFlags(inv: Omit<ParsedBatchInvoice, "gstComplianc
   const flags: string[] = [];
   if (!inv.invoiceNo) flags.push("Missing Invoice/Bill No.");
   if (!inv.partyName) flags.push("Missing Party Name — verify manually");
-  if (inv.voucherType === "SALES" && inv.grandTotal > 250000 && !inv.partyGstin) {
-    flags.push("B2C Large check: >₹2.5L without Buyer GSTIN");
+  if (inv.voucherType === "SALES" && inv.grandTotal > 100000 && !inv.partyGstin) {
+    flags.push("B2C Large check: >₹1L without Buyer GSTIN (inter-state GSTR-1 Table 5A)");
   }
   if (inv.partyGstin && !/^[0-9]{2}[A-Z]{5}[0-9]{4}[A-Z][1-9A-Z]Z[0-9A-Z]$/.test(inv.partyGstin)) {
     flags.push("Invalid Party GSTIN checksum/format");
@@ -1036,7 +1036,7 @@ export function parseExcelOrCsvInvoices(opts: {
     const gstRate = cGstPct >= 0 && parseNum(row[cGstPct]) >= 0
       ? parseNum(row[cGstPct])
       : lineTaxable > 0 && lineTax > 0
-        ? [0, 5, 12, 18, 28].reduce(
+        ? [0, 3, 5, 12, 18, 28, 40].reduce(
             (best, rt) => (Math.abs(rt - (lineTax / lineTaxable) * 100) < Math.abs(best - (lineTax / lineTaxable) * 100) ? rt : best),
             18
           )

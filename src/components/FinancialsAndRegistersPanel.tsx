@@ -982,7 +982,7 @@ export function FinancialsAndRegistersPanel({
                     const tx = Math.abs(Number(v.taxable_amount || 0));
                     const gst = Math.abs(Number(v.gst_amount || 0) || Number(v.cgst_amount || 0) + Number(v.sgst_amount || 0) + Number(v.igst_amount || 0));
                     const rawRate = tx > 0 ? Math.round((gst / tx) * 100) : 0;
-                    const snapRates = [0, 3, 5, 12, 18, 28];
+                    const snapRates = [0, 3, 5, 12, 18, 28, 40];
                     const snapped = snapRates.reduce((best, r) => (Math.abs(r - rawRate) < Math.abs(best - rawRate) ? r : best), 0);
                     const isImp = Boolean(v.is_import) || v.gst_return_section === "IMPG" || Boolean(v.bill_of_entry_no);
                     const isExp = /export|sez/i.test(`${v.gst_return_section || ""} ${v.voucher_sub_type || ""}`);

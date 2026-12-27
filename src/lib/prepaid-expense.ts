@@ -123,11 +123,15 @@ export function computePrepaidExpenseSplit(params: {
 
   let cursor = new Date(start.getTime());
   let safety = 0;
-  while (cursor.getTime() <= end.getTime() && safety < 15) {
+  while (cursor.getTime() <= end.getTime() && safety < 50) {
     safety++;
     const fy = getIndianFyBounds(cursor);
-    const sliceEnd = fy.fyEnd.getTime() < end.getTime() ? fy.fyEnd : end;
-    const isCurrentFy = sliceEnd.getTime() <= currentFyEndDate.getTime() && cursor.getTime() <= currentFyEndDate.getTime();
+    const fyCap =
+      cursor.getTime() <= currentFyEndDate.getTime() && fy.fyEnd.getTime() > currentFyEndDate.getTime()
+        ? currentFyEndDate
+        : fy.fyEnd;
+    const sliceEnd = fyCap.getTime() < end.getTime() ? fyCap : end;
+    const isCurrentFy = sliceEnd.getTime() <= currentFyEndDate.getTime();
     rawBuckets.push({
       fyLabel: fy.fyLabel,
       fyStart: toIsoUtc(fy.fyStart),

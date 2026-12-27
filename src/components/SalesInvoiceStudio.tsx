@@ -6010,7 +6010,7 @@ export function SalesInvoiceStudio({
       const taxable = inv.taxableAmount > 0 ? inv.taxableAmount : inv.grandTotal;
       const inferredGst =
         inv.gstAmount > 0 && taxable > 0
-          ? [0, 5, 12, 18, 28].reduce((best, r) => (Math.abs(r - (inv.gstAmount / taxable) * 100) < Math.abs(best - (inv.gstAmount / taxable) * 100) ? r : best), 18)
+          ? [0, 3, 5, 12, 18, 28, 40].reduce((best, r) => (Math.abs(r - (inv.gstAmount / taxable) * 100) < Math.abs(best - (inv.gstAmount / taxable) * 100) ? r : best), 18)
           : 18;
       const single = makeEmptyItemRow(`scan_${Date.now()}_0`);
       single.description = inv.partyName ? `${inv.partyName} — ${inv.voucherType} Supply` : "Imported Invoice Supply";
@@ -6248,7 +6248,7 @@ export function SalesInvoiceStudio({
         const gstAmt = Number(ext.gstAmount || 0);
         const inferredGstPct =
           gstAmt > 0 && taxable > 0
-            ? [0, 5, 12, 18, 28].reduce((best, r) =>
+            ? [0, 3, 5, 12, 18, 28, 40].reduce((best, r) =>
                 Math.abs(r - (gstAmt / taxable) * 100) < Math.abs(best - (gstAmt / taxable) * 100) ? r : best
               , 18)
             : 18;
@@ -11329,6 +11329,7 @@ export function SalesInvoiceStudio({
                                   <option value="12">12% GST</option>
                                   <option value="18">18% GST</option>
                                   <option value="28">28% GST</option>
+                                  <option value="40">40% GST (GST 2.0)</option>
                                 </select>
                                 <label className="inline-flex items-center gap-1 cursor-pointer">
                                   <input
@@ -13405,6 +13406,7 @@ export function SalesInvoiceStudio({
                     <option value="18">18%</option>
                     <option value="28">28%</option>
                     <option value="40">40%</option>
+                    <option value="40">40%</option>
                   </select>
                 </div>
                 <div>
@@ -14787,6 +14789,7 @@ export function SalesInvoiceStudio({
                           <option value="12">12% GST</option>
                           <option value="18">18% GST</option>
                           <option value="28">28% GST</option>
+                                  <option value="40">40% GST (GST 2.0)</option>
                         </select>
                       </div>
                     </div>
@@ -18295,6 +18298,7 @@ export function SalesInvoiceStudio({
                               <option value="12">12%</option>
                               <option value="18">18%</option>
                               <option value="28">28%</option>
+                    <option value="40">40%</option>
                             </select>
                           </div>
                         </div>

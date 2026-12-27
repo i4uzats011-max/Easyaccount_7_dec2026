@@ -1945,7 +1945,7 @@ export async function computeFinancialStatements(
         imsPending_120300: glBalanceByCode("120300"),
         liabilityLedger_210100: glBalanceByCode("210100"),
       },
-      rateWiseProjectReport: [0, 5, 12, 18, 28].map((slab) => {
+      rateWiseProjectReport: [0, 3, 5, 12, 18, 28, 40].map((slab) => {
         const slabVouchers = postedVouchers.filter((v) => {
           const base = Number(v.taxable_amount);
           const gst = Number(v.gst_amount);

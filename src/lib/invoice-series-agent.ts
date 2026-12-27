@@ -17,8 +17,6 @@ interface ParsedTokenTemplate {
   isFyPairAt: boolean[];
 }
 
-const FY_PAIR_RE = /^(\d{2})[-/](\d{2})$/;
-
 function tokenizeVoucherNumber(raw: string): ParsedTokenTemplate | null {
   const clean = String(raw || "").trim();
   if (!clean) return null;
@@ -66,10 +64,6 @@ function tokenizeVoucherNumber(raw: string): ParsedTokenTemplate | null {
       if (nums.length > 1) {
         isFyPairAt[i] = true;
       }
-    }
-    // Check FY pattern across adjacent literal if already matched
-    if (FY_PAIR_RE.test(`${digitsPad(val, w)}${nextSep}${i + 1 < nums.length ? digitsPad(nums[i + 1], widths[i + 1]) : ""}`)) {
-      // handled above
     }
   }
 
@@ -221,7 +215,7 @@ export function predictNextInvoiceSeriesNumber(params: {
   let nextSeq = Math.max(maxVal + 1, startNo);
   let candidate = rebuildWithIncrement(sample, chosenSlot, nextSeq, maxWidth);
   let guard = 0;
-  while (allExisting.has(candidate.toUpperCase()) && guard < 500) {
+  while (allExisting.has(candidate.toUpperCase()) && guard < 10000) {
     nextSeq++;
     candidate = rebuildWithIncrement(sample, chosenSlot, nextSeq, maxWidth);
     guard++;

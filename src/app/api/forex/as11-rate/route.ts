@@ -14,6 +14,11 @@ interface CachedRate {
 
 const rateCache = new Map<string, CachedRate>();
 
+function setRateCache(key: string, val: CachedRate) {
+  if (rateCache.size > 500) rateCache.clear();
+  rateCache.set(key, val);
+}
+
 function normalizeDate(raw: string | null): string {
   const s = (raw || "").trim().slice(0, 10);
   if (/^\d{4}-\d{2}-\d{2}$/.test(s)) return s;
@@ -53,7 +58,7 @@ export async function GET(request: Request) {
 
   const todayIso = new Date().toISOString().slice(0, 10);
   const fetchDate = requestedDate > todayIso ? todayIso : requestedDate;
-  const cacheKey = `${from}_${to}_${fetchDate}_${tenantId}`;
+  const cacheKey = `${from}_${to}_${fetchDate}`;
   const cached = rateCache.get(cacheKey);
   if (cached && cached.expiresAt > Date.now()) {
     return NextResponse.json({
@@ -69,44 +74,46 @@ export async function GET(request: Request) {
   }
 
   // 1. First fetch live/historical official spot rate for exact transaction date (AS-11 / Ind AS 21)
-  try {
+  {
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), 5000);
-    const frankUrl = `https://api.frankfurter.app/${fetchDate}?from=${encodeURIComponent(from)}&to=${encodeURIComponent(to)}`;
-    const res = await fetch(frankUrl, { signal: controller.signal, next: { revalidate: 3600 } });
-    clearTimeout(timer);
-    if (res.ok) {
-      const json = (await res.json()) as { date?: string; rates?: Record<string, number> };
-      const fx = Number(json?.rates?.[to] || 0);
-      if (fx > 0) {
-        const out = {
-          rate: Number(fx.toFixed(4)),
-          effectiveRateDate: json.date || fetchDate,
-          source: "ECB / Market Historical Reference (AS-11 Spot)",
-        };
-        rateCache.set(cacheKey, { ...out, expiresAt: Date.now() + 6 * 3600 * 1000 });
-        return NextResponse.json({
-          ok: true,
-          from,
-          to,
-          requestedDate,
-          ...out,
-          accountingStandard: "AS-11 / Ind AS 21 (Transaction Date Spot Rate)",
-        });
+    try {
+      const frankUrl = `https://api.frankfurter.app/${fetchDate}?from=${encodeURIComponent(from)}&to=${encodeURIComponent(to)}`;
+      const res = await fetch(frankUrl, { signal: controller.signal, next: { revalidate: 3600 } });
+      if (res.ok) {
+        const json = (await res.json()) as { date?: string; rates?: Record<string, number> };
+        const fx = Number(json?.rates?.[to] || 0);
+        if (fx > 0) {
+          const out = {
+            rate: Number(fx.toFixed(4)),
+            effectiveRateDate: json.date || fetchDate,
+            source: "ECB / Market Historical Reference (AS-11 Spot)",
+          };
+          setRateCache(cacheKey, { ...out, expiresAt: Date.now() + 6 * 3600 * 1000 });
+          return NextResponse.json({
+            ok: true,
+            from,
+            to,
+            requestedDate,
+            ...out,
+            accountingStandard: "AS-11 / Ind AS 21 (Transaction Date Spot Rate)",
+          });
+        }
       }
+    } catch {
+      // fallback below
+    } finally {
+      clearTimeout(timer);
     }
-  } catch {
-    // fallback below
   }
 
   // 2. Fallback to @fawazahmed0 currency-api historical CDN for exact date or latest
   for (const tag of [fetchDate, "latest"]) {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 5000);
     try {
-      const controller = new AbortController();
-      const timer = setTimeout(() => controller.abort(), 5000);
       const cdnUrl = `https://cdn.jsdelivr.net/npm/@fawazahmed0/currency-api@${tag}/v1/currencies/${from.toLowerCase()}.json`;
       const res = await fetch(cdnUrl, { signal: controller.signal });
-      clearTimeout(timer);
       if (res.ok) {
         const json = (await res.json()) as { date?: string } & Record<string, Record<string, number>>;
         const map = json?.[from.toLowerCase()];
@@ -117,7 +124,7 @@ export async function GET(request: Request) {
             effectiveRateDate: json.date || fetchDate,
             source: "Historical Currency Reference (AS-11 Spot)",
           };
-          rateCache.set(cacheKey, { ...out, expiresAt: Date.now() + 6 * 3600 * 1000 });
+          setRateCache(cacheKey, { ...out, expiresAt: Date.now() + 6 * 3600 * 1000 });
           return NextResponse.json({
             ok: true,
             from,
@@ -130,6 +137,8 @@ export async function GET(request: Request) {
       }
     } catch {
       // continue to DB fallback
+    } finally {
+      clearTimeout(timer);
     }
   }
 
