@@ -148,10 +148,12 @@ function cleanStr(v?: string | null, max = 160): string {
  * Generates NPCI-compliant UPI payment URI scannable by GPay, PhonePe, Paytm, BHIM, etc.
  */
 export function buildUpiPaymentUri(input: UpiPaymentQrInput): string {
-  const pa = cleanStr(input.upiId, 100);
-  if (!pa || !pa.includes("@")) return "";
+  const pa = cleanStr(input.upiId, 100).replace(/\s+/g, "");
+  if (!pa || !/^[\w.\-]{2,}@[a-zA-Z0-9.\-]{2,}$/.test(pa)) return "";
+  // NPCI UPI is strictly INR-only: never generate a misleading ₹ QR for foreign-currency export invoices (USD/EUR/GBP)
+  const rawCcy = (input.currencyCode || "INR").trim().toUpperCase();
+  if (rawCcy !== "INR") return "";
   const pn = cleanStr(input.payeeName || "Business", 80);
-  const cu = (input.currencyCode || "INR").trim().toUpperCase() === "INR" ? "INR" : "INR";
   const noteParts = [cleanStr(input.notePrefix || "Inv", 20), cleanStr(input.invoiceNumber, 30)].filter(Boolean);
   const tn = noteParts.join(" ").slice(0, 50);
 
@@ -161,9 +163,10 @@ export function buildUpiPaymentUri(input: UpiPaymentQrInput): string {
   if (input.lockAmount !== false && typeof input.amount === "number" && input.amount > 0) {
     params.set("am", input.amount.toFixed(2));
   }
-  params.set("cu", cu);
+  params.set("cu", "INR");
   if (tn) params.set("tn", tn);
-  return `upi://pay?${params.toString().replace(/\+/g, "%20")}`;
+  // NPCI UPI Linking Spec v1.6: use %20 for spaces and literal '@' in payee VPA
+  return `upi://pay?${params.toString().replace(/\+/g, "%20").replace(/%40/gi, "@")}`;
 }
 
 /**

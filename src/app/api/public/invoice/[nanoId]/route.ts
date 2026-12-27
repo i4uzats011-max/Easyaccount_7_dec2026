@@ -23,8 +23,8 @@ export async function GET(
     .where(eq(vouchers.public_share_id, nanoId.trim()))
     .limit(1);
 
-  if (!v || v.status === "CANCELLED") {
-    return NextResponse.json({ error: "Invoice not found or cancelled" }, { status: 404 });
+  if (!v || v.status !== "POSTED") {
+    return NextResponse.json({ error: "Invoice not found or not yet finalized" }, { status: 404 });
   }
 
   const [[ent], invLines] = await Promise.all([

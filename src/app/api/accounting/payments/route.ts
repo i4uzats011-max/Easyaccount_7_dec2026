@@ -5,6 +5,7 @@ import { db, entities, vouchers } from "@/db";
 import { ensureTenantAccess } from "@/lib/accounting";
 import { requireSessionUser } from "@/lib/auth/server";
 import { parseEntityFeatures } from "@/lib/features";
+import { appendTamperEvidentAuditLog } from "@/lib/audit-edit-log";
 
 const paymentSchema = z.object({
   tenantId: z.string().uuid(),
@@ -63,6 +64,18 @@ export async function POST(request: Request) {
     })
     .where(eq(vouchers.id, voucher.id))
     .returning();
+
+  await appendTamperEvidentAuditLog({
+    tenantId: d.tenantId,
+    actorUserId: user.id,
+    actorEmail: user.email || undefined,
+    action: "PAYMENT_RECORDED",
+    resourceType: "VOUCHER",
+    resourceId: voucher.id,
+    summary: `Recorded ₹${d.amount.toFixed(2)} against ${voucher.voucher_number} (${voucher.payment_status} → ${nextStatus})`,
+    before: { paidAmount: voucher.paid_amount, paymentStatus: voucher.payment_status },
+    after: { paidAmount: updated.paid_amount, paymentStatus: updated.payment_status },
+  });
 
   return NextResponse.json({ ok: true, voucher: updated });
 }

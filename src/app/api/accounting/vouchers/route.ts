@@ -35,6 +35,7 @@ import { requireSessionUser } from "@/lib/auth/server";
 import { computePackingSummary, type PackingListData } from "@/lib/packing-list";
 import { saveUnstructuredArchive } from "@/lib/unstructured-store";
 import { parseEntityFeatures } from "@/lib/features";
+import { appendTamperEvidentAuditLog } from "@/lib/audit-edit-log";
 
 const journalLineSchema = z.object({
   accountId: z.string().uuid(),
@@ -2333,6 +2334,25 @@ export async function PATCH(request: Request) {
   });
 
   if (!updated) return NextResponse.json({ error: "Voucher not found" }, { status: 404 });
+
+  await appendTamperEvidentAuditLog({
+    tenantId: body.tenantId,
+    actorUserId: user.id,
+    actorEmail: user.email || undefined,
+    action: touchesFinancials ? "VOUCHER_ALTERED" : "VOUCHER_LOGISTICS_UPDATED",
+    resourceType: "VOUCHER",
+    resourceId: updated.id,
+    summary: `${updated.voucher_type} ${updated.voucher_number} (${updated.posting_date}) ₹${updated.total_amount} [${updated.status}]${body.ewayBillNo ? ` • EWB:${body.ewayBillNo}` : ""}`,
+    after: {
+      voucherNumber: updated.voucher_number,
+      postingDate: updated.posting_date,
+      partyName: updated.party_name,
+      totalAmount: updated.total_amount,
+      status: updated.status,
+      ewayBillNo: updated.eway_bill_no || "",
+    },
+  });
+
   return NextResponse.json({ ok: true, voucher: updated });
 }
 
@@ -2489,6 +2509,22 @@ export async function DELETE(request: Request) {
     await tx
       .delete(vouchers)
       .where(and(eq(vouchers.id, voucherId), eq(vouchers.tenant_id, tenantId)));
+  });
+
+  await appendTamperEvidentAuditLog({
+    tenantId,
+    actorUserId: user.id,
+    actorEmail: user.email || undefined,
+    action: "VOUCHER_DELETED",
+    resourceType: "VOUCHER",
+    resourceId: existingV.id,
+    summary: `Deleted ${existingV.voucher_number} (dated ${existingV.posting_date}, prior status ${existingV.status})`,
+    before: {
+      voucherNumber: existingV.voucher_number,
+      postingDate: existingV.posting_date,
+      status: existingV.status,
+    },
+    after: null,
   });
 
   return NextResponse.json({ ok: true });

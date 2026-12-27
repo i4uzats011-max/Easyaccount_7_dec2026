@@ -4,6 +4,7 @@ import { z } from "zod";
 import { chartOfAccounts, db, entities, tenantMembers, tenants } from "@/db";
 import { ensureFeatureLedgers, ensureTenantAccess, seedEntityDefaults } from "@/lib/accounting";
 import { requireSessionUser } from "@/lib/auth/server";
+import { appendTamperEvidentAuditLog } from "@/lib/audit-edit-log";
 import { decryptSecret, encryptSecret, maskSecret } from "@/lib/crypto";
 import { extractPanFromGstin, resolvePanFromInputs } from "@/lib/gstin-utils";
 import {
@@ -828,6 +829,31 @@ export async function PATCH(request: Request) {
   });
 
   await ensureFeatureLedgers(d.tenantId, d.entityId, nextFlags);
+
+  if (trackedChanges.length > 0) {
+    const lockChanged =
+      d.featureFlags?.booksLockedUntil !== undefined &&
+      d.featureFlags.booksLockedUntil !== (currentFlags.booksLockedUntil || "");
+    await appendTamperEvidentAuditLog({
+      tenantId: d.tenantId,
+      actorUserId: user.id,
+      actorEmail: user.email || undefined,
+      action: lockChanged ? "OB52_PERIOD_LOCK_CHANGED" : "ENTITY_MASTER_UPDATED",
+      resourceType: "ENTITY",
+      resourceId: d.entityId,
+      summary: `${existing.name}: ${trackedChanges.join(" | ")}`,
+      before: {
+        name: existing.name,
+        gstin: existing.gstin,
+        booksLockedUntil: currentFlags.booksLockedUntil || "",
+      },
+      after: {
+        name: updated.name,
+        gstin: updated.gstin,
+        booksLockedUntil: nextFlags.booksLockedUntil || "",
+      },
+    });
+  }
 
   return NextResponse.json({
     entity: {

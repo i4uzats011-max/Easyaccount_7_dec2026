@@ -791,10 +791,16 @@ export async function ensureErpSchemaReady() {
       CREATE INDEX IF NOT EXISTS idx_journal_lines_account ON journal_lines(account_id);
       CREATE INDEX IF NOT EXISTS idx_inv_items_tenant_sku ON inventory_items(tenant_id, entity_id, sku);
       CREATE INDEX IF NOT EXISTS idx_inv_mov_item ON inventory_movements(item_id);
+      CREATE INDEX IF NOT EXISTS idx_inv_mov_voucher ON inventory_movements(voucher_id);
+      CREATE INDEX IF NOT EXISTS idx_inv_mov_tenant_entity_date ON inventory_movements(tenant_id, entity_id, movement_date);
       CREATE INDEX IF NOT EXISTS idx_vch_inv_voucher ON voucher_inventory_lines(voucher_id);
       CREATE INDEX IF NOT EXISTS idx_vch_inv_item ON voucher_inventory_lines(item_id);
       CREATE INDEX IF NOT EXISTS idx_bill_alloc_tenant_party ON bill_allocations(tenant_id, party_name, bill_name);
+      CREATE INDEX IF NOT EXISTS idx_bill_alloc_voucher ON bill_allocations(voucher_id);
+      CREATE INDEX IF NOT EXISTS idx_bank_alloc_voucher ON bank_allocations(voucher_id);
       CREATE INDEX IF NOT EXISTS idx_party_profiles_tenant_pan ON party_profiles(tenant_id, pan) WHERE pan <> '';
+      CREATE INDEX IF NOT EXISTS idx_party_profiles_tenant_entity ON party_profiles(tenant_id, entity_id);
+      CREATE INDEX IF NOT EXISTS idx_party_profiles_tenant_gstin ON party_profiles(tenant_id, gstin);
       CREATE INDEX IF NOT EXISTS idx_vouchers_tenant_party_gstin ON vouchers(tenant_id, party_gstin) WHERE party_gstin <> '';
       CREATE INDEX IF NOT EXISTS idx_vouchers_tenant_entity_date ON vouchers(tenant_id, entity_id, posting_date);
       CREATE INDEX IF NOT EXISTS idx_entities_tenant_parent ON entities(tenant_id, parent_entity_id);
