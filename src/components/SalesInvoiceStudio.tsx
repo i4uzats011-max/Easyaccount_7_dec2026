@@ -733,6 +733,7 @@ interface SalesInvoiceStudioProps {
     files: File[];
     masterAutoMap?: boolean;
   } | null;
+  initialMultiQueueToken?: number;
   onConsumePendingBundle?: () => void;
   onReloadWorkspace: () => Promise<void>;
   onStatus: (msg: string) => void;
@@ -787,6 +788,7 @@ export function SalesInvoiceStudio({
   onViewLedger,
   onViewPartyLedger,
   pendingContainerBundle = null,
+  initialMultiQueueToken = 0,
   onConsumePendingBundle,
   onReloadWorkspace,
   onStatus,
@@ -870,6 +872,12 @@ export function SalesInvoiceStudio({
   // Easy Multi-Format Container PDF (BOE + Invoice + Packing List) & Sheet Importer Modal
   const [showSheetImportModal, setShowSheetImportModal] = useState(false);
   const [showMultiQueue, setShowMultiQueue] = useState(false);
+  useEffect(() => {
+    if (initialMultiQueueToken > 0) {
+      const id = setTimeout(() => setShowMultiQueue(true), 0);
+      return () => clearTimeout(id);
+    }
+  }, [initialMultiQueueToken]);
   const [multiQueue, setMultiQueue] = useState<QueuedParsedVoucher[]>([]);
   const [multiQueueNotes, setMultiQueueNotes] = useState<string[]>([]);
   const [sheetBusy, setSheetBusy] = useState(false);
@@ -4722,8 +4730,8 @@ export function SalesInvoiceStudio({
           billOfLadingNo: isSales && isImportExportContext ? shippingBillNo.trim() : "",
           importArchiveId: importArchiveId || undefined,
           autoCreateMasters: true,
-          serviceFromDate: !isSales && serviceFromDate ? serviceFromDate : undefined,
-          serviceToDate: !isSales && serviceToDate ? serviceToDate : undefined,
+          serviceFromDate: serviceFromDate ? serviceFromDate : undefined,
+          serviceToDate: serviceToDate ? serviceToDate : undefined,
           packingList:
             packingList.enabled && packingList.entries.length > 0 ? packingList : undefined,
           countryOfResidence: isSales && (activeSeries.id === "export_sez" || isImportExportContext) ? "Overseas" : "India",
@@ -6020,7 +6028,8 @@ export function SalesInvoiceStudio({
           (hsnClean && inventoryItems.find((iv) => extractCleanHsCode(iv.hsn_code) === hsnClean)) ||
           (desc ? filterAndRankFuzzy(inventoryItems, desc, (iv) => [iv.name, iv.sku, iv.hsn_code])[0] : undefined);
         const qtyVal = Number(it.qty) > 0 ? Number(it.qty) : 1;
-        const rateVal = Number(it.rate) > 0 ? Number(it.rate) : Number(invMatch?.avg_cost || 0);
+        const derivedTaxableRate = Number(it.taxableAmount || 0) > 0 ? Number((Number(it.taxableAmount) / qtyVal).toFixed(4)) : 0;
+        const rateVal = Number(it.rate) > 0 ? Number(it.rate) : derivedTaxableRate > 0 ? derivedTaxableRate : Number(invMatch?.avg_cost || 0);
         const gstVal = typeof it.gstRate === "number" && it.gstRate >= 0 ? it.gstRate : Number(invMatch?.gst_rate ?? 18);
         const finalHsn = hsnClean || extractCleanHsCode(invMatch?.hsn_code || "");
         const finalUnit = invMatch?.unit || (it.unit || "pcs");
@@ -9781,6 +9790,56 @@ export function SalesInvoiceStudio({
                   placeholder="Invoice description, supply note, project ref..."
                   className="w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs text-slate-800"
                 />
+              </div>
+
+              {/* Service Period (From → To) — works on Sales, Purchase & Service Bills */}
+              <div className="flex flex-wrap items-center gap-2 rounded-lg border border-violet-200 bg-violet-50/50 px-2.5 py-1.5 text-[11px] text-violet-950">
+                <span className="font-semibold text-violet-900">Service Period <span className="font-normal text-violet-700">(Optional)</span>:</span>
+                <input
+                  type="date"
+                  value={serviceFromDate}
+                  onChange={(e) => setServiceFromDate(e.target.value)}
+                  aria-label="Service period start date"
+                  className="rounded border border-violet-300 bg-white px-2 py-0.5 font-mono text-[11px]"
+                />
+                <span className="text-violet-700">to</span>
+                <input
+                  type="date"
+                  value={serviceToDate}
+                  onChange={(e) => setServiceToDate(e.target.value)}
+                  aria-label="Service period end date"
+                  className="rounded border border-violet-300 bg-white px-2 py-0.5 font-mono text-[11px]"
+                />
+                {(serviceFromDate || serviceToDate) && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setServiceFromDate("");
+                      setServiceToDate("");
+                    }}
+                    className="text-violet-700 hover:text-violet-950 underline"
+                  >
+                    Clear
+                  </button>
+                )}
+                {serviceFromDate && serviceToDate && (() => {
+                  if (serviceToDate < serviceFromDate) {
+                    return <span className="rounded bg-rose-100 border border-rose-300 px-2 py-0.5 font-medium text-rose-800">End date before start date</span>;
+                  }
+                  const split = computePrepaidExpenseSplit({
+                    serviceFromDate,
+                    serviceToDate,
+                    taxableAmount: computed.goodsTaxableTotal + computed.additionalChargesNet,
+                    currentFyEnd: currentEntity?.financial_year_end || undefined,
+                    postingDate,
+                  });
+                  if (!split.valid) return null;
+                  return (
+                    <span className={`rounded px-2 py-0.5 font-medium ${split.needsSplit ? "bg-amber-100 text-amber-950 border border-amber-300" : "bg-emerald-100 text-emerald-900 border border-emerald-300"}`}>
+                      {isSales ? `Revenue Period: ${split.totalDays}d` : split.summary}
+                    </span>
+                  );
+                })()}
               </div>
 
               {/* Action Toggles: Other Bill Details + Optional Packing List */}

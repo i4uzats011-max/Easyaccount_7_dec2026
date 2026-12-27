@@ -98,7 +98,7 @@ export function Schedule3NotesStudio({
   const [fyLabel, setFyLabel] = useState(`${defaultFyStartYr}-${String((defaultFyStartYr + 1) % 100).padStart(2, "0")}`);
   const [periodFrom, setPeriodFrom] = useState(fromDate || `${defaultFyStartYr}-04-01`);
   const [periodTo, setPeriodTo] = useState(toDate || `${defaultFyStartYr + 1}-03-31`);
-  const [viewTab, setViewTab] = useState<"mapper" | "balance_sheet" | "notes" | "readiness">("mapper");
+  const [viewTab, setViewTab] = useState<"mapper" | "balance_sheet" | "pnl" | "notes" | "index" | "readiness">("mapper");
   const [data, setData] = useState<Sch3Payload | null>(null);
   const [loading, setLoading] = useState(false);
   const [err, setErr] = useState<string | null>(null);
@@ -230,6 +230,8 @@ export function Schedule3NotesStudio({
         {[
           { id: "mapper", label: `Trial Balance Mapper (${data?.ledgerMappings.length ?? 0} ledgers)` },
           { id: "balance_sheet", label: "Final Balance Sheet (Mapped)" },
+          { id: "pnl", label: "Profit & Loss Summary" },
+          { id: "index", label: `Notes Index (${data?.notes.length ?? 0})` },
           { id: "notes", label: `Notes to Accounts (${data?.notes.length ?? 0})` },
           { id: "readiness", label: "Return Filing API Readiness (GST + ERI)" },
         ].map((b) => (
@@ -483,11 +485,113 @@ export function Schedule3NotesStudio({
         </div>
       )}
 
+      {/* TAB: PROFIT & LOSS STATEMENT (MAPPED + DEFAULT P&L LEDGERS) */}
+      {data && viewTab === "pnl" && (() => {
+        const incRows = data.ledgerMappings.filter(
+          (r) => r.statementSide === "PNL_INCOME" || (!r.statementSide && r.erpGroup === "REVENUE")
+        );
+        const expRows = data.ledgerMappings.filter(
+          (r) => r.statementSide === "PNL_EXPENSE" || (!r.statementSide && r.erpGroup === "EXPENSE")
+        );
+        const totalInc = incRows.reduce((s, r) => s + Math.max(0, r.creditBalance - r.debitBalance), 0);
+        const totalExp = expRows.reduce((s, r) => s + Math.max(0, r.debitBalance - r.creditBalance), 0);
+        const netDiff = totalInc - totalExp;
+        return (
+          <div className="space-y-3">
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+              <div className="rounded-lg border border-emerald-200 bg-emerald-50 p-3">
+                <div className="text-[10px] font-bold uppercase text-emerald-700">Total P&amp;L Income (Period)</div>
+                <div className="font-mono font-extrabold text-sm text-emerald-900 mt-0.5 tabular-nums">₹{fmt(totalInc)}</div>
+              </div>
+              <div className="rounded-lg border border-rose-200 bg-rose-50 p-3">
+                <div className="text-[10px] font-bold uppercase text-rose-700">Total P&amp;L Expenses (Period)</div>
+                <div className="font-mono font-extrabold text-sm text-rose-900 mt-0.5 tabular-nums">₹{fmt(totalExp)}</div>
+              </div>
+              <div className="rounded-lg border border-indigo-200 bg-indigo-50 p-3">
+                <div className="text-[10px] font-bold uppercase text-[#4c3cce]">Net Surplus / (Deficit)</div>
+                <div className="font-mono font-extrabold text-sm text-[#4c3cce] mt-0.5 tabular-nums">{netDiff < 0 ? "(-)" : ""}₹{fmt(netDiff)}</div>
+              </div>
+            </div>
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+              <div className="rounded-xl border border-slate-200 overflow-hidden">
+                <div className="bg-emerald-900 text-white px-3 py-2 font-bold">Income Ledgers ({incRows.length})</div>
+                <div className="max-h-96 overflow-y-auto divide-y divide-slate-100 text-[11px]">
+                  {incRows.length === 0 ? <div className="p-4 text-slate-400">No income ledgers found.</div> : incRows.map((r) => (
+                    <div key={r.accountId} className="px-3 py-1.5 flex items-center justify-between gap-2">
+                      <span className="truncate font-medium text-slate-800">{r.accountName}</span>
+                      <span className="font-mono font-semibold text-emerald-800 shrink-0">₹{fmt(r.creditBalance - r.debitBalance)}</span>
+                    </div>
+                  ))}
+                </div>
+              </div>
+              <div className="rounded-xl border border-slate-200 overflow-hidden">
+                <div className="bg-rose-900 text-white px-3 py-2 font-bold">Expense Ledgers ({expRows.length})</div>
+                <div className="max-h-96 overflow-y-auto divide-y divide-slate-100 text-[11px]">
+                  {expRows.length === 0 ? <div className="p-4 text-slate-400">No expense ledgers found.</div> : expRows.map((r) => (
+                    <div key={r.accountId} className="px-3 py-1.5 flex items-center justify-between gap-2">
+                      <span className="truncate font-medium text-slate-800">{r.accountName}</span>
+                      <span className="font-mono font-semibold text-rose-800 shrink-0">₹{fmt(r.debitBalance - r.creditBalance)}</span>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            </div>
+          </div>
+        );
+      })()}
+
+      {/* TAB: NOTES INDEX / TABLE OF CONTENTS */}
+      {data && viewTab === "index" && (
+        <div className="rounded-xl border border-slate-200 overflow-hidden">
+          <div className="bg-[#1c1f2e] text-white px-4 py-2.5 flex flex-wrap items-center justify-between gap-2">
+            <span className="font-bold">Financial Statements &amp; Notes to Accounts — Index (FY {fyLabel})</span>
+            <span className="text-[10px] font-mono text-indigo-200">{framework === "IND_AS" ? "Schedule III Div II (Ind AS)" : "Schedule III Div I (AS)"}</span>
+          </div>
+          <div className="overflow-x-auto">
+            <table className="w-full text-xs">
+              <thead className="bg-slate-50 border-b border-slate-200 text-slate-600 text-[10px] uppercase">
+                <tr>
+                  <th className="py-2 px-3 text-left">Note #</th>
+                  <th className="py-2 px-3 text-left">Schedule / Disclosure Title</th>
+                  <th className="py-2 px-3 text-left">Category</th>
+                  <th className="py-2 px-3 text-left">AS / Ind AS Ref</th>
+                  <th className="py-2 px-3 text-right">Amount (₹)</th>
+                  <th className="py-2 px-3 text-right print:hidden">Jump</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-100">
+                {data.notes.map((n) => (
+                  <tr key={`idx-${n.noteNo}-${n.title}`} className="hover:bg-indigo-50/40">
+                    <td className="py-2 px-3 font-mono font-bold text-[#4c3cce]">Note {n.noteNo}</td>
+                    <td className="py-2 px-3 font-semibold text-slate-900">{n.title}</td>
+                    <td className="py-2 px-3 text-slate-600">{n.category}</td>
+                    <td className="py-2 px-3 font-mono text-[10px] text-slate-500">{n.standardRef}</td>
+                    <td className="py-2 px-3 text-right font-mono font-bold">{n.total !== null ? `${n.total < 0 ? "(-)" : ""}₹${fmt(n.total)}` : "Policy"}</td>
+                    <td className="py-2 px-3 text-right print:hidden">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setViewTab("notes");
+                          setTimeout(() => document.getElementById(`sch3-note-${n.noteNo}`)?.scrollIntoView({ behavior: "smooth", block: "start" }), 60);
+                        }}
+                        className="rounded border border-indigo-300 bg-indigo-50 px-2 py-0.5 text-[10px] font-bold text-[#4c3cce] hover:bg-indigo-100"
+                      >
+                        Open →
+                      </button>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      )}
+
       {/* TAB 3: NOTES TO ACCOUNTS (1–14+) */}
       {data && viewTab === "notes" && (
         <div className="space-y-2.5">
           {data.notes.map((n) => (
-            <div key={`${n.noteNo}-${n.title}`} className="rounded-xl border border-slate-200 overflow-hidden">
+            <div id={`sch3-note-${n.noteNo}`} key={`${n.noteNo}-${n.title}`} className="rounded-xl border border-slate-200 overflow-hidden">
               <div className="bg-slate-100 px-3 py-2 flex flex-wrap items-center justify-between gap-2">
                 <div className="font-bold text-slate-900">
                   Note {n.noteNo}: {n.title}{" "}

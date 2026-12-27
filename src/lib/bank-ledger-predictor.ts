@@ -444,8 +444,8 @@ export function predictBankEntriesForEntity(params: {
     else linesByVoucher.set(jl.voucher_id, [jl]);
   }
 
-  // Filter active posted vouchers for history + duplicate checks
-  const postedVouchers = historicalVouchers.filter((v) => v.status !== "CANCELLED");
+  // Filter strictly POSTED vouchers for history + duplicate checks (ignore DRAFT/CANCELLED/REJECTED)
+  const postedVouchers = historicalVouchers.filter((v) => !v.status || v.status === "POSTED");
 
   // Map bank payment/receipt/journal history by normalized party & narration tokens
   const bankHistoryVouchers = postedVouchers.filter((v) =>

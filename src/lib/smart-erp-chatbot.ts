@@ -1368,7 +1368,7 @@ export async function runSmartErpChatbotQuery(input: {
         {
           label: "Pre-Trained ML Models",
           value: `${meta.mlRegistry.totalModels} Models`,
-          sublabel: "Neon PostgreSQL ml_model_registry",
+          sublabel: "PostgreSQL ml_model_registry",
           tone: "indigo",
         },
         {

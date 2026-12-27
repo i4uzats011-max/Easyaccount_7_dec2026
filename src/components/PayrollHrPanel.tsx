@@ -12,7 +12,6 @@ import {
   HelpCircle,
   History,
   Landmark,
-  Plus,
   RefreshCw,
   ShieldCheck,
   Trash2,
@@ -32,6 +31,7 @@ import {
   generateEpfoEcrText,
   generateEsicMcCsv,
   generateForm5JoinersCsv,
+  generateForm10ExitsCsv,
   getDaysInMonth,
   mergeStatutoryConfig,
   OFFICIAL_STATUTORY_PORTALS,
@@ -39,6 +39,11 @@ import {
   type EmployeePayInput,
   type StatutoryRuleItem,
 } from "@/lib/payroll-statutory";
+import {
+  PayrollBulkCsvImportBox,
+  PayrollComplianceBanner,
+  PayrollPortalChallansAndNotices,
+} from "./PayrollPortalHubExtras";
 import { useAppDispatch } from "@/store";
 import { notifySaveSuccess } from "@/store/erpSlice";
 
@@ -665,6 +670,22 @@ export function PayrollHrPanel({
   const modalBasicPct = modalGross > 0 ? Math.round((modalBasicDa / modalGross) * 100) : 100;
 
   const [drillTarget, setDrillTarget] = useState<DrilldownTarget | null>(null);
+  const [empSearch, setEmpSearch] = useState("");
+  const [empStatusFilter, setEmpStatusFilter] = useState<"ALL" | "ACTIVE" | "RESIGNED" | "MISSING_KYC">("ALL");
+  const filteredEmployees = useMemo(() => {
+    const q = empSearch.trim().toLowerCase();
+    return employees.filter((e) => {
+      if (empStatusFilter === "ACTIVE" && e.status && e.status !== "ACTIVE") return false;
+      if (empStatusFilter === "RESIGNED" && e.status !== "RESIGNED" && !e.date_of_exit) return false;
+      if (empStatusFilter === "MISSING_KYC") {
+        const missUan = e.epf_applicable && (e.uan_number || "").replace(/\D/g, "").length !== 12;
+        const missIp = e.esi_applicable && (e.esic_ip_number || "").replace(/\D/g, "").length !== 10;
+        if (!missUan && !missIp) return false;
+      }
+      if (!q) return true;
+      return `${e.emp_code} ${e.full_name} ${e.pan} ${e.uan_number} ${e.esic_ip_number} ${e.department} ${e.designation}`.toLowerCase().includes(q);
+    });
+  }, [employees, empSearch, empStatusFilter]);
 
   return (
     <div className="space-y-4">
@@ -694,6 +715,14 @@ export function PayrollHrPanel({
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
+          <a
+            href={`/?tab=payroll&payrollTab=${encodeURIComponent(subTab)}&entityId=${encodeURIComponent(currentEntity?.id || "ALL")}`}
+            target="_blank"
+            rel="noopener noreferrer"
+            className="inline-flex items-center gap-1 rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs font-semibold text-slate-700 hover:bg-indigo-50 hover:text-[#4c3cce]"
+          >
+            Open in New Tab <ExternalLink className="h-3 w-3" />
+          </a>
           <button
             type="button"
             onClick={() => setDrillTarget({ sourceReport: "Payroll / EPF / ESI", title: "Payroll, Salaries & Statutory Contributions", mode: "PAYROLL", entityIds: currentEntity ? [currentEntity.id] : [] })}
@@ -745,6 +774,8 @@ export function PayrollHrPanel({
         </div>
       ) : (
         <>
+          <PayrollComplianceBanner employees={employees} monthKey={monthKey} config={configForm} />
+
           {/* Sub-Navigation Pills */}
           <div className="flex flex-wrap items-center gap-2 bg-white border border-slate-200 rounded-xl p-2 shadow-sm">
             {(
@@ -781,17 +812,47 @@ export function PayrollHrPanel({
                     Saved Employee Directory (EPFO Form 11 + ESIC IP + Bank KYC)
                   </h3>
                   <p className="text-xs text-slate-500">
-                    All profiles persist in Neon DB. Auto-validates 12-digit UAN, 10-digit ESIC IP, Aadhaar/PAN, Bank IFSC &amp; 50% Basic ratio.
+                    All profiles persist in PostgreSQL. Auto-validates 12-digit UAN, 10-digit ESIC IP, Aadhaar/PAN, Bank IFSC &amp; 50% Basic ratio.
                   </p>
                 </div>
-                <button
-                  type="button"
-                  onClick={openNewEmployeeModal}
-                  className="inline-flex items-center gap-1.5 rounded-lg bg-[#4c3cce] px-3.5 py-2 text-xs font-semibold text-white hover:bg-[#3f31b8]"
-                >
-                  <UserPlus className="h-3.5 w-3.5" /> Add Employee Profile
-                </button>
+                <div className="flex flex-wrap items-center gap-2">
+                  <PayrollBulkCsvImportBox
+                    tenantId={tenantId}
+                    entityId={currentEntity?.id || ""}
+                    onImported={loadPayrollData}
+                    onStatus={onStatus}
+                    onError={onError}
+                  />
+                  <button
+                    type="button"
+                    onClick={openNewEmployeeModal}
+                    className="inline-flex items-center gap-1.5 rounded-lg bg-[#4c3cce] px-3.5 py-2 text-xs font-semibold text-white hover:bg-[#3f31b8]"
+                  >
+                    <UserPlus className="h-3.5 w-3.5" /> Add Employee Profile
+                  </button>
+                </div>
               </div>
+
+              {employees.length > 0 && (
+                <div className="flex flex-wrap items-center gap-2 text-xs">
+                  <input
+                    value={empSearch}
+                    onChange={(e) => setEmpSearch(e.target.value)}
+                    placeholder="Search code, name, PAN, UAN, ESIC IP, dept..."
+                    className="flex-1 min-w-[200px] rounded-lg border border-slate-300 px-3 py-1.5"
+                  />
+                  <select
+                    value={empStatusFilter}
+                    onChange={(e) => setEmpStatusFilter(e.target.value as typeof empStatusFilter)}
+                    className="rounded-lg border border-slate-300 bg-slate-50 px-2.5 py-1.5 font-semibold"
+                  >
+                    <option value="ALL">All ({employees.length})</option>
+                    <option value="ACTIVE">Active</option>
+                    <option value="RESIGNED">Exited / Resigned</option>
+                    <option value="MISSING_KYC">Missing UAN / ESIC IP</option>
+                  </select>
+                </div>
+              )}
 
               {employees.length === 0 ? (
                 <div className="rounded-xl border border-slate-200 bg-slate-50 p-6 text-center text-xs text-slate-500">
@@ -812,7 +873,7 @@ export function PayrollHrPanel({
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-slate-100">
-                      {employees.map((emp) => {
+                      {filteredEmployees.map((emp) => {
                         const basic = Number(emp.basic_salary || 0) + Number(emp.da_salary || 0);
                         const gross =
                           basic +
@@ -1287,19 +1348,34 @@ export function PayrollHrPanel({
               <div className="bg-white border border-slate-200 rounded-xl p-4 shadow-sm space-y-3">
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <h4 className="text-sm font-bold text-slate-900">Direct Statutory Portal Filing &amp; New Joiner Registers</h4>
-                  <button
-                    type="button"
-                    onClick={() =>
-                      downloadTextBlob(
-                        `Form5_Joiners_${monthKey}.csv`,
-                        generateForm5JoinersCsv(employees, ""),
-                        "text/csv;charset=utf-8"
-                      )
-                    }
-                    className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-slate-50 px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-100"
-                  >
-                    <Download className="h-3.5 w-3.5" /> Export Form 5 / Staff Register CSV
-                  </button>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() =>
+                        downloadTextBlob(
+                          `Form5_Joiners_${monthKey}.csv`,
+                          generateForm5JoinersCsv(employees, ""),
+                          "text/csv;charset=utf-8"
+                        )
+                      }
+                      className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-slate-50 px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-100"
+                    >
+                      <Download className="h-3.5 w-3.5" /> Form 5 Joiners CSV
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        downloadTextBlob(
+                          `Form10_Exits_${monthKey}.csv`,
+                          generateForm10ExitsCsv(employees, ""),
+                          "text/csv;charset=utf-8"
+                        )
+                      }
+                      className="inline-flex items-center gap-1.5 rounded-lg border border-amber-300 bg-amber-50 px-3 py-1.5 text-xs font-semibold text-amber-900 hover:bg-amber-100"
+                    >
+                      <Download className="h-3.5 w-3.5" /> Form 10 Exits CSV
+                    </button>
+                  </div>
                 </div>
                 <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
                   {OFFICIAL_STATUTORY_PORTALS.map((portal) => (
@@ -1323,6 +1399,16 @@ export function PayrollHrPanel({
                   ))}
                 </div>
               </div>
+
+              <PayrollPortalChallansAndNotices
+                tenantId={tenantId}
+                entityId={currentEntity?.id || ""}
+                monthKey={monthKey}
+                epfCode={configForm.epfEstablishmentCode}
+                esicCode={configForm.esicEmployerCode}
+                onStatus={onStatus}
+                onError={onError}
+              />
             </div>
           )}
 

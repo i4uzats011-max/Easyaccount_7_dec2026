@@ -1687,7 +1687,7 @@ export function PartiesAgingPanel({
               value={address}
               onChange={(e) => setAddress(e.target.value)}
               placeholder="Full Registered / Billing Address"
-              className="col-span-2 rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-white"
+              className="sm:col-span-2 min-w-0 rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-white"
             />
             <input
               value={partyState}
@@ -1702,7 +1702,7 @@ export function PartiesAgingPanel({
               className="rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-white font-mono"
             />
             {gstVerifyMsg && (
-              <div className="col-span-2 flex items-center justify-between gap-2 rounded-lg border border-emerald-500/40 bg-emerald-950/50 px-3 py-1.5 text-[11px] text-emerald-200">
+              <div className="sm:col-span-2 min-w-0 flex items-center justify-between gap-2 rounded-lg border border-emerald-500/40 bg-emerald-950/50 px-3 py-1.5 text-[11px] text-emerald-200">
                 <span>{gstVerifyMsg}</span>
                 <a href="https://services.gst.gov.in/services/searchtp" target="_blank" rel="noreferrer" className="underline text-sky-300 shrink-0">
                   GST Portal ↗
@@ -1780,7 +1780,7 @@ export function PartiesAgingPanel({
               title="Loan / Overdue Interest Due Date"
               className="rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-white"
             />
-            <label className="col-span-2 inline-flex items-center gap-2 text-amber-200">
+            <label className="sm:col-span-2 inline-flex items-center gap-2 text-amber-200">
               <input
                 type="checkbox"
                 checked={chargeInterest}
@@ -1800,7 +1800,7 @@ export function PartiesAgingPanel({
                 tdsRatePct: Number(loanTdsRate) || 0,
               });
               return (
-                <div className="col-span-2 rounded-lg border border-amber-500/30 bg-slate-950/90 p-3 space-y-2">
+                <div className="sm:col-span-2 min-w-0 rounded-lg border border-amber-500/30 bg-slate-950/90 p-3 space-y-2">
                   <div className="flex flex-wrap items-center justify-between gap-2 text-[11px]">
                     <span className="font-bold text-amber-300">Auto Loan Schedule Preview (EMI ₹{sched.monthlyEmi.toLocaleString("en-IN")} • Total Int ₹{sched.totalInterest.toLocaleString("en-IN")})</span>
                     <div className="flex gap-1.5">
@@ -1863,7 +1863,7 @@ export function PartiesAgingPanel({
                   })
                 : [];
               return (
-                <div className="col-span-2 rounded-lg border border-sky-500/40 bg-slate-950/90 p-3 space-y-2">
+                <div className="sm:col-span-2 min-w-0 rounded-lg border border-sky-500/40 bg-slate-950/90 p-3 space-y-2">
                   <div className="text-[11px] font-bold text-sky-300">
                     Fixed Asset Depreciation Setup (Optional — paired &quot;Depreciation — Asset&quot; Ledger auto-created)
                   </div>
@@ -1955,7 +1955,7 @@ export function PartiesAgingPanel({
             <button
               type="submit"
               disabled={busy}
-              className="col-span-2 rounded-lg bg-emerald-500 py-2 font-semibold text-slate-950"
+              className="sm:col-span-2 rounded-lg bg-emerald-500 py-2 font-semibold text-slate-950"
             >
               {editingPartyId ? "Update / Modify Party Master" : "Save Master Profile & Interest Rule"}
             </button>
@@ -1966,7 +1966,7 @@ export function PartiesAgingPanel({
                   setEditingPartyId(null);
                   setName("");
                 }}
-                className="col-span-2 rounded-lg border border-slate-700 py-1.5 text-slate-300"
+                className="sm:col-span-2 rounded-lg border border-slate-700 py-1.5 text-slate-300"
               >
                 Cancel Edit
               </button>

@@ -277,7 +277,12 @@ export function buildTallyExportEnvelope(params: {
     const vDate = isoToTallyDate(v.posting_date);
     const effDate = isoToTallyDate(v.effective_date || v.posting_date);
     const isCancelled = v.status === "CANCELLED";
-    const isOptional = v.status === "OPTIONAL" || v.voucher_type === "PURCHASE_ORDER" || v.voucher_type === "SALES_ORDER";
+    const isOptional =
+      v.status === "OPTIONAL" ||
+      v.status === "DRAFT" ||
+      v.voucher_type === "PURCHASE_ORDER" ||
+      v.voucher_type === "PURCHASE_REQUISITION" ||
+      v.voucher_type === "SALES_ORDER";
     const vLines = jLinesByVch.get(v.id) ?? [];
     const vInv = invByVch.get(v.id) ?? [];
     const vBills = billsByVch.get(v.id) ?? [];

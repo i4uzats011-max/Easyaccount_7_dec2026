@@ -380,7 +380,7 @@ export function DualAnomalyMonitorPanel({
             value={verifyNote}
             onChange={(e) => setVerifyNote(e.target.value)}
             placeholder="Optional remark before clicking Verify & Done..."
-            className="rounded-lg border border-slate-300 px-2.5 py-1.5 text-[11px] min-w-[220px]"
+            className="rounded-lg border border-slate-300 px-2.5 py-1.5 text-[11px] w-full sm:w-auto sm:min-w-[265px]"
           />
         </div>
 

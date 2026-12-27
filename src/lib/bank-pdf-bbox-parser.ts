@@ -898,13 +898,19 @@ export function parseWordBoxesToBankStatement(
   }
 
   // Stage C: 100% Mathematical Running-Balance Verification & Auto-Correction
+  // Support both ascending (oldest-first) AND descending (newest-first, e.g. Axis/Kotak/SBI mini-statements) order.
+  const isDescending =
+    parsedRows.length >= 2 &&
+    parsedRows[0].txnDate > parsedRows[parsedRows.length - 1].txnDate;
+  const chronoRows = isDescending ? [...parsedRows].reverse() : parsedRows;
+
   let openingBal = emptyRecon.openingBalance;
   const closingBal = emptyRecon.closingBalance;
   let prevBal: number | null = openingBal;
 
-  // Infer opening balance from first row if footer/header didn't print it
-  if (prevBal === null && parsedRows.length > 0 && parsedRows[0].balance !== null) {
-    const r0 = parsedRows[0];
+  // Infer opening balance from first chronological row if footer/header didn't print it
+  if (prevBal === null && chronoRows.length > 0 && chronoRows[0].balance !== null) {
+    const r0 = chronoRows[0];
     prevBal = r0.debit > 0 ? Number((r0.balance! + r0.debit).toFixed(2)) : Number((r0.balance! - r0.credit).toFixed(2));
     openingBal = prevBal;
   }
@@ -912,7 +918,7 @@ export function parseWordBoxesToBankStatement(
   let verifiedRows = 0;
   let totalDr = 0;
   let totalCr = 0;
-  for (const row of parsedRows) {
+  for (const row of chronoRows) {
     const amt = Math.max(row.debit, row.credit);
     if (prevBal !== null && row.balance !== null) {
       const drDiff = Math.abs(prevBal - amt - row.balance);

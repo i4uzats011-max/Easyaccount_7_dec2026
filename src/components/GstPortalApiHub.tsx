@@ -114,7 +114,11 @@ export function GstPortalApiHub({
   useEffect(() => {
     if (!replyTarget) return;
     const onKey = (ev: KeyboardEvent) => {
-      if (ev.key === "Escape") setReplyTarget(null);
+      if (ev.key === "Escape") {
+        ev.preventDefault();
+        ev.stopPropagation();
+        setReplyTarget(null);
+      }
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);

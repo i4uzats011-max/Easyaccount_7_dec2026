@@ -338,6 +338,58 @@ export async function POST(request: Request) {
       return NextResponse.json({ ok: true });
     }
 
+    if (body?.action === "BULK_IMPORT_EMPLOYEES") {
+      const rawRows = Array.isArray(body?.rows) ? body.rows : [];
+      if (rawRows.length === 0) {
+        return NextResponse.json({ error: "No employee rows provided for bulk import" }, { status: 400 });
+      }
+      const existingList = await db
+        .select({ id: employees.id, emp_code: employees.emp_code })
+        .from(employees)
+        .where(and(eq(employees.tenant_id, tenantId), eq(employees.entity_id, entityId)));
+      const byCode = new Map(existingList.map((e) => [e.emp_code.toUpperCase(), e.id]));
+      let createdCount = 0;
+      let updatedCount = 0;
+      for (const r of rawRows.slice(0, 500)) {
+        const empCode = String(r?.empCode || "").trim().toUpperCase().slice(0, 32);
+        const fullName = String(r?.fullName || "").trim().slice(0, 120);
+        if (!empCode || fullName.length < 2) continue;
+        const vals = {
+          tenant_id: tenantId,
+          entity_id: entityId,
+          emp_code: empCode,
+          full_name: fullName,
+          pan: String(r?.pan || "").trim().toUpperCase().slice(0, 20),
+          uan_number: String(r?.uanNumber || "").replace(/\D/g, "").slice(0, 12),
+          esic_ip_number: String(r?.esicIpNumber || "").replace(/\D/g, "").slice(0, 10),
+          basic_salary: String(Math.max(0, Number(r?.basicSalary) || 0)),
+          da_salary: String(Math.max(0, Number(r?.daSalary) || 0)),
+          hra: String(Math.max(0, Number(r?.hra) || 0)),
+          conveyance_allowance: String(Math.max(0, Number(r?.conveyanceAllowance) || 0)),
+          special_allowance: String(Math.max(0, Number(r?.specialAllowance) || 0)),
+          date_of_joining: /^\d{4}-\d{2}-\d{2}$/.test(String(r?.dateOfJoining || "")) ? String(r.dateOfJoining) : getCurrentFyStartIso(),
+          bank_account_no: String(r?.bankAccountNo || "").trim().slice(0, 40),
+          bank_ifsc: String(r?.bankIfsc || "").trim().toUpperCase().slice(0, 20),
+          department: String(r?.department || "Operations").trim().slice(0, 80) || "Operations",
+          designation: String(r?.designation || "Executive").trim().slice(0, 80) || "Executive",
+          epf_applicable: typeof r?.epfApplicable === "boolean" ? r.epfApplicable : true,
+          epf_cap_15k: true,
+          esi_applicable: typeof r?.esiApplicable === "boolean" ? r.esiApplicable : true,
+          status: "ACTIVE",
+        };
+        const exId = byCode.get(empCode);
+        if (exId) {
+          await db.update(employees).set(vals).where(and(eq(employees.id, exId), eq(employees.tenant_id, tenantId)));
+          updatedCount += 1;
+        } else {
+          const [ins] = await db.insert(employees).values(vals).returning({ id: employees.id });
+          if (ins) byCode.set(empCode, ins.id);
+          createdCount += 1;
+        }
+      }
+      return NextResponse.json({ ok: true, createdCount, updatedCount });
+    }
+
     if (body?.action === "BULK_ATTENDANCE") {
       const parsed = attendanceSchema.safeParse(body);
       if (!parsed.success) {

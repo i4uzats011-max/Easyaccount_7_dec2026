@@ -9,6 +9,7 @@ import {
   AlertTriangle,
   ArrowLeftRight,
   BookOpen,
+  Briefcase,
   Building2,
   CheckCircle2,
   Cloud,
@@ -22,6 +23,7 @@ import {
   LayoutDashboard,
   LogOut,
   Menu,
+  Newspaper,
   Package,
   Plus,
   Receipt,
@@ -33,6 +35,7 @@ import {
   Sliders,
   Sparkles,
   TrendingUp,
+  Upload,
   Users,
   Wallet,
   Wrench,
@@ -117,6 +120,8 @@ import { SalesInvoiceStudio } from "./SalesInvoiceStudio";
 import { SmartErpChatbot } from "./SmartErpChatbot";
 import { DualAnomalyMonitorPanel } from "./DualAnomalyMonitorPanel";
 import { RegulatoryNewsPanel } from "./RegulatoryNewsPanel";
+import { DashboardBusinessStats } from "./DashboardBusinessStats";
+import { ResourceManagementPanel } from "./ResourceManagementPanel";
 import {
   BankSuspenseAndVerifierPanel,
   BranchComparisonPanel,
@@ -157,6 +162,8 @@ type TabId =
   | "ai"
   | "admin"
   | "developer"
+  | "resources"
+  | "news"
   | "utilities";
 
 interface WorkspacePayload {
@@ -269,6 +276,9 @@ export function SapErpApp({ initialData, initialSealedVouchers }: Props) {
     masterAutoMap: boolean;
   } | null>(null);
   const [gstSubSection, setGstSubSection] = useState<GstSection>("returns");
+  const [itSubSection, setItSubSection] = useState<ItTab>("form_3cd");
+  const [payrollSubSection, setPayrollSubSection] = useState<PayrollTab>("employees");
+  const [multiQueueToken, setMultiQueueToken] = useState(0);
   const [regSubSection, setRegSubSection] = useState<RegisterSubTab>("all");
   const [reportsViewMode, setReportsViewMode] = useState<"hub" | "classic" | "budgets" | "executive">("hub");
   const [displayReportId, setDisplayReportId] = useState<string>("trial_balance");
@@ -280,13 +290,19 @@ export function SapErpApp({ initialData, initialSealedVouchers }: Props) {
     const t = sp.get("tab") as TabId | null;
     const rep = sp.get("report");
     const gt = sp.get("gstTab") as GstSection | null;
+    const itT = sp.get("itTab") as ItTab | null;
+    const prT = sp.get("payrollTab") as PayrollTab | null;
     const eid = sp.get("entityId");
-    const allowed: TabId[] = ["dashboard", "vouchers", "sales_list", "purchases_list", "parties", "inventory", "bank", "financials", "registers", "stock_costing", "accounting", "master_ledger", "invoice_design", "entities", "manufacturing", "gst", "statutory", "payroll"];
+    const allowed: TabId[] = ["dashboard", "vouchers", "sales_list", "purchases_list", "parties", "inventory", "bank", "financials", "registers", "stock_costing", "accounting", "master_ledger", "invoice_design", "entities", "manufacturing", "gst", "statutory", "payroll", "resources", "news"];
     const allowedGst: GstSection[] = ["returns", "reconciliation", "portal_hub", "ledgers", "computation", "eway", "einvoice", "verify_rules"];
-    if (!t && !rep && !gt && !eid) return;
+    const allowedIt: ItTab[] = ["it_computation", "balance_sheet", "form_3cd", "tds", "tcs", "portal_hub", "other_statutory"];
+    const allowedPayroll: PayrollTab[] = ["employees", "attendance", "payroll", "filing", "rules"];
+    if (!t && !rep && !gt && !itT && !prT && !eid) return;
     const id = setTimeout(() => {
       if (t && allowed.includes(t)) setActiveTab(t);
       if (gt && allowedGst.includes(gt)) setGstSubSection(gt);
+      if (itT && allowedIt.includes(itT)) setItSubSection(itT);
+      if (prT && allowedPayroll.includes(prT)) setPayrollSubSection(prT);
       if (eid && (eid === "ALL" || /^[0-9a-f-]{36}$/i.test(eid))) setSelectedEntityId(eid);
       if (rep) {
         setReportsViewMode("hub");
@@ -316,8 +332,6 @@ export function SapErpApp({ initialData, initialSealedVouchers }: Props) {
   }> | null>(null);
   const [bank2aOverrides, setBank2aOverrides] = useState<Record<string, string>>({});
   const [bank2aBusy, setBank2aBusy] = useState(false);
-  const [itSubSection, setItSubSection] = useState<ItTab>("form_3cd");
-  const [payrollSubSection, setPayrollSubSection] = useState<PayrollTab>("employees");
   const [statusBanner, setStatusBanner] = useState<string | null>(null);
   const [errorBanner, setErrorBanner] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
@@ -1756,6 +1770,7 @@ export function SapErpApp({ initialData, initialSealedVouchers }: Props) {
         { id: "sales_list", label: "Sales Invoices", icon: Receipt },
         { id: "purchases_list", label: "Purchase Bills", icon: ShoppingBag },
         { id: "bank", label: "Cash, Bank & BRS", icon: Wallet },
+        { id: "resources", label: "Resource Management", icon: Briefcase },
         { id: "byos", label: "Google Drive & Cloud", icon: Cloud },
       ],
     },
@@ -1777,6 +1792,7 @@ export function SapErpApp({ initialData, initialSealedVouchers }: Props) {
     {
       title: "5. UTILITIES",
       items: [
+        { id: "news", label: "Regulatory & Tax News", icon: Newspaper },
         { id: "utilities", label: "Utilities & BOE JSON", icon: Wrench },
       ],
     },
@@ -1816,6 +1832,7 @@ export function SapErpApp({ initialData, initialSealedVouchers }: Props) {
         }
         return;
       }
+      if (e.defaultPrevented) return;
       if (e.key === "Escape" && ledgerViewer) {
         setLedgerViewer(null);
         return;
@@ -2399,6 +2416,7 @@ export function SapErpApp({ initialData, initialSealedVouchers }: Props) {
                     { key: "form_3cd", label: "Form 3CD (All Clauses)", run: () => setItSubSection("form_3cd"), activeSub: itSubSection === "form_3cd" },
                     { key: "tds", label: "TDS (26Q/27Q/24Q)", run: () => setItSubSection("tds"), activeSub: itSubSection === "tds" },
                     { key: "tcs", label: "TCS (27EQ)", run: () => setItSubSection("tcs"), activeSub: itSubSection === "tcs" },
+                    { key: "portal_hub", label: "IT Portal Hub & ML Replies", run: () => setItSubSection("portal_hub"), activeSub: itSubSection === "portal_hub" },
                     { key: "other_statutory", label: "Other (EPF / ESIC / PT)", run: () => setItSubSection("other_statutory"), activeSub: itSubSection === "other_statutory" },
                   ],
                   payroll: [
@@ -2501,13 +2519,21 @@ export function SapErpApp({ initialData, initialSealedVouchers }: Props) {
                           <span className="text-[10px] text-indigo-300 shrink-0">{active ? "▾" : "▸"}</span>
                         )}
                       </button>
-                      {item.id === "gst" && (
+                      {(item.id === "gst" || item.id === "statutory" || item.id === "payroll" || item.id === "resources" || item.id === "news") && (
                         <a
-                          href={`/?tab=gst&gstTab=${encodeURIComponent(gstSubSection)}&entityId=${encodeURIComponent(selectedEntityId || "ALL")}`}
+                          href={
+                            item.id === "gst"
+                              ? `/?tab=gst&gstTab=${encodeURIComponent(gstSubSection)}&entityId=${encodeURIComponent(selectedEntityId || "ALL")}`
+                              : item.id === "statutory"
+                                ? `/?tab=statutory&itTab=${encodeURIComponent(itSubSection)}&entityId=${encodeURIComponent(selectedEntityId || "ALL")}`
+                                : item.id === "payroll"
+                                  ? `/?tab=payroll&payrollTab=${encodeURIComponent(payrollSubSection)}&entityId=${encodeURIComponent(selectedEntityId || "ALL")}`
+                                  : `/?tab=${item.id}&entityId=${encodeURIComponent(selectedEntityId || "ALL")}`
+                          }
                           target="_blank"
                           rel="noopener noreferrer"
-                          title="Open GST Compliances in New Tab"
-                          aria-label="Open GST Compliances in New Tab"
+                          title={`Open ${item.label} in New Tab`}
+                          aria-label={`Open ${item.label} in New Tab`}
                           className="rounded-md px-1.5 py-2 text-[11px] font-bold text-indigo-300 hover:bg-white/10 hover:text-white shrink-0"
                         >
                           ↗
@@ -2593,9 +2619,15 @@ export function SapErpApp({ initialData, initialSealedVouchers }: Props) {
                             >
                               {sub.label}
                             </button>
-                            {item.id === "gst" && (
+                            {(item.id === "gst" || item.id === "statutory" || item.id === "payroll") && (
                               <a
-                                href={`/?tab=gst&gstTab=${encodeURIComponent(sub.key)}&entityId=${encodeURIComponent(selectedEntityId || "ALL")}`}
+                                href={
+                                  item.id === "gst"
+                                    ? `/?tab=gst&gstTab=${encodeURIComponent(sub.key)}&entityId=${encodeURIComponent(selectedEntityId || "ALL")}`
+                                    : item.id === "statutory"
+                                      ? `/?tab=statutory&itTab=${encodeURIComponent(sub.key)}&entityId=${encodeURIComponent(selectedEntityId || "ALL")}`
+                                      : `/?tab=payroll&payrollTab=${encodeURIComponent(sub.key)}&entityId=${encodeURIComponent(selectedEntityId || "ALL")}`
+                                }
                                 target="_blank"
                                 rel="noopener noreferrer"
                                 title={`Open ${sub.label} in New Tab`}
@@ -2631,7 +2663,7 @@ export function SapErpApp({ initialData, initialSealedVouchers }: Props) {
       {/* MAIN CONTENT SHELL */}
       <div className="flex-1 flex flex-col min-w-0 max-w-full overflow-x-clip">
         {/* Top Clean White Header */}
-        <header className="bg-white border-b border-slate-200 px-4 lg:px-6 py-3 flex flex-wrap items-center justify-between gap-3 sticky top-0 z-20">
+        <header className="bg-white border-b border-slate-200 px-3 sm:px-4 lg:px-6 py-2 sm:py-3 flex flex-wrap items-center justify-between gap-2 sm:gap-3 sticky top-0 z-20">
           <div className="flex items-center gap-3">
             <button
               type="button"
@@ -2823,7 +2855,7 @@ export function SapErpApp({ initialData, initialSealedVouchers }: Props) {
                 >
                   {st.label}
                 </button>
-                {idx < 3 && <span className="text-slate-300 font-bold">→</span>}
+                {idx < 3 && <span className="hidden sm:inline text-slate-300 font-bold">→</span>}
               </div>
             ))}
           </div>
@@ -2856,8 +2888,17 @@ export function SapErpApp({ initialData, initialSealedVouchers }: Props) {
                 />
               )}
 
-              {/* Live Regulatory, GST Portal, Tax & Court-Law News Panel */}
-              <RegulatoryNewsPanel />
+              {/* Dashboard Business Statistics & Live Transaction Analytics (News moved to dedicated News tab) */}
+              <DashboardBusinessStats
+                vouchers={data.workspace?.vouchers ?? []}
+                parties={data.workspace?.partyProfiles ?? []}
+                totalVouchersCount={data.workspace?.totalVouchersCount}
+                itemCount={data.workspace?.totalItemsCount ?? (data.workspace?.inventoryItems?.length ?? 0)}
+                ledgerCount={data.financials?.trialBalance?.length ?? 0}
+                netProfit={data.financials?.pnl.netProfit ?? 0}
+                onOpenPartyLedger={(partyName) => setLedgerViewer({ kind: "PARTY", name: partyName })}
+                onNavigateTab={(t) => setActiveTab(t)}
+              />
 
               {/* Hosted Video-Style Module-Wise PPT Academy (10 Modules • 40 Timestamped Topics • Dummy Data) */}
               <div className="rounded-xl bg-gradient-to-r from-[#1c1f2e] via-indigo-950 to-[#4c3cce] text-white p-4 shadow-sm space-y-3">
@@ -3303,6 +3344,7 @@ export function SapErpApp({ initialData, initialSealedVouchers }: Props) {
                   .catch(() => {});
               }}
               pendingContainerBundle={pendingContainerBundle}
+              initialMultiQueueToken={multiQueueToken}
               onConsumePendingBundle={() => setPendingContainerBundle(null)}
               onReloadWorkspace={reloadWorkspace}
               onStatus={setStatusBanner}
@@ -3335,6 +3377,17 @@ export function SapErpApp({ initialData, initialSealedVouchers }: Props) {
                     placeholder="Search invoice # or party..."
                     className="rounded-lg border border-slate-300 px-3 py-1.5 text-xs"
                   />
+                  <button
+                    type="button"
+                    onClick={() => {
+                      openCreateInvoice(activeTab === "sales_list" ? "SALES" : "PURCHASE");
+                      setMultiQueueToken((n) => n + 1);
+                    }}
+                    className="inline-flex items-center gap-1.5 rounded-lg border border-indigo-300 bg-indigo-50 px-3 py-2 text-xs font-semibold text-[#4c3cce] hover:bg-indigo-100"
+                  >
+                    <Upload className="h-3.5 w-3.5" />
+                    Bulk Upload Bills (Draft Queue)
+                  </button>
                   <button
                     type="button"
                     onClick={() => openCreateInvoice(activeTab === "sales_list" ? "SALES" : "PURCHASE")}
@@ -5198,6 +5251,23 @@ export function SapErpApp({ initialData, initialSealedVouchers }: Props) {
               onStatus={setStatusBanner}
               onError={setErrorBanner}
             />
+          )}
+
+          {activeTab === "resources" && (
+            <ResourceManagementPanel
+              tenantId={data.activeTenant.id}
+              entities={entities}
+              selectedEntityId={voucherEntityId}
+              onSelectEntityId={setVoucherEntityId}
+              onStatus={setStatusBanner}
+              onError={setErrorBanner}
+            />
+          )}
+
+          {activeTab === "news" && (
+            <div className="space-y-4 pb-20">
+              <RegulatoryNewsPanel fullPage showOpenNewTab entityId={selectedEntityId || "ALL"} />
+            </div>
           )}
 
           {/* ===================== 8. COMPANIES & AUTO MASTER LINK ===================== */}

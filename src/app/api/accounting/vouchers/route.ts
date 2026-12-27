@@ -1250,7 +1250,7 @@ export async function POST(request: Request) {
         payment_terms_days: termsDays,
         paid_amount: "0.00",
         payment_status: "OPEN",
-        narration: `${d.narration}${prepaidSplit?.valid && prepaidSplit.needsSplit ? ` | [Service Duration ${d.serviceFromDate} to ${d.serviceToDate}: ${prepaidSplit.summary}]` : ""}${d.packingList?.enabled && d.packingList.entries.length > 0 ? ` | [Packing (${d.packingList.direction}): ${computePackingSummary(d.packingList as PackingListData).badgeText}]` : ""}`.slice(0, 7950),
+        narration: `${d.narration}${prepaidSplit?.valid && prepaidSplit.needsSplit ? ` | [Service Duration ${d.serviceFromDate} to ${d.serviceToDate}: ${prepaidSplit.summary}]` : d.serviceFromDate && d.serviceToDate ? ` | [Service Period: ${d.serviceFromDate} to ${d.serviceToDate}]` : ""}${d.packingList?.enabled && d.packingList.entries.length > 0 ? ` | [Packing (${d.packingList.direction}): ${computePackingSummary(d.packingList as PackingListData).badgeText}]` : ""}`.slice(0, 7950),
         party_name: d.partyName,
         party_gstin: entity.is_gst_registered ? d.partyGstin.toUpperCase() : "",
         place_of_supply: d.placeOfSupply,

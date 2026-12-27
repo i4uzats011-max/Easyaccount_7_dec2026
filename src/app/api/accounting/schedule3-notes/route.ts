@@ -88,7 +88,13 @@ export async function POST(request: Request) {
 
   const d = parsed.data;
   const access = await ensureTenantAccess(d.tenantId, user.id, user.email);
-  if (!access || !access.permissions.canCreate) {
+  if (!access) {
+    return NextResponse.json({ error: "Forbidden" }, { status: 403 });
+  }
+  if (d.action === "delete_heading" && !access.permissions.canDelete) {
+    return NextResponse.json({ error: "RBAC: delete heading permission denied" }, { status: 403 });
+  }
+  if (d.action !== "delete_heading" && !access.permissions.canCreate) {
     return NextResponse.json({ error: "RBAC: Schedule III note editing permission denied" }, { status: 403 });
   }
 

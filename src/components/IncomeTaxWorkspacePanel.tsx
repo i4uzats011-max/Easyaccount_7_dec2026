@@ -9,6 +9,7 @@ import {
   ClipboardCheck,
   Download,
   ExternalLink,
+  Globe,
   Landmark,
   Scale,
   Shield,
@@ -20,8 +21,9 @@ import { TdsBehaviorAiCard } from "./TdsBehaviorAiCard";
 import { PayrollHrPanel } from "./PayrollHrPanel";
 import { UniversalReportDrilldownModal, type DrilldownTarget } from "./UniversalReportDrilldownModal";
 import { Schedule3NotesStudio } from "./Schedule3NotesStudio";
+import { IncomeTaxPortalApiHub } from "./IncomeTaxPortalApiHub";
 
-export type ItTab = "it_computation" | "balance_sheet" | "form_3cd" | "tds" | "tcs" | "other_statutory";
+export type ItTab = "it_computation" | "balance_sheet" | "form_3cd" | "tds" | "tcs" | "portal_hub" | "other_statutory";
 
 interface WdvBlockRow {
   id: string;
@@ -120,8 +122,12 @@ export function IncomeTaxWorkspacePanel({
 
   const wdvComputed = useMemo(() => {
     const rows = wdvBlocks.map((b) => {
-      const fullBase = Math.max(0, b.openingWdv + b.addOver180 - b.deletions);
-      const halfBase = Math.max(0, b.addUnder180);
+      const openingPlusFull = b.openingWdv + b.addOver180;
+      const fullBase = Math.max(0, openingPlusFull - b.deletions);
+      // Income Tax Act Sec 32 / 43(6): if sale consideration exceeds opening + >=180d additions,
+      // the overflow reduces the <180d half-rate addition base before depreciation is computed.
+      const overflowDeletion = Math.max(0, b.deletions - openingPlusFull);
+      const halfBase = Math.max(0, b.addUnder180 - overflowDeletion);
       const dep = Number(((fullBase * b.ratePct) / 100 + (halfBase * (b.ratePct / 2)) / 100).toFixed(2));
       const closingWdv = Math.max(0, fullBase + halfBase - dep);
       return { ...b, dep, closingWdv };
@@ -394,6 +400,14 @@ export function IncomeTaxWorkspacePanel({
             </p>
           </div>
           <div className="flex flex-wrap items-center gap-2">
+            <a
+              href={`/?tab=statutory&itTab=${encodeURIComponent(itTab)}&entityId=${encodeURIComponent(selectedEntityId || "ALL")}`}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="inline-flex items-center gap-1 rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs font-semibold text-slate-700 hover:bg-indigo-50 hover:text-[#4c3cce]"
+            >
+              Open in New Tab <ExternalLink className="h-3 w-3" />
+            </a>
             <button
               type="button"
               onClick={() => setDrillTarget({ sourceReport: "Income Tax & 3CD", title: "All Income Tax / P&L Ledgers", mode: "PNL_SECTION", groupName: "ALL_PNL", fromDate: activeRange.from, toDate: activeRange.to, entityIds: selectedEntityId ? [selectedEntityId] : [] })}
@@ -470,6 +484,7 @@ export function IncomeTaxWorkspacePanel({
             ["form_3cd", "Form 3CD (All Clauses)", ClipboardCheck],
             ["tds", "TDS (26Q / 27Q / 24Q)", Shield],
             ["tcs", "TCS (27EQ)", BookOpen],
+            ["portal_hub", "IT Portal Hub & ML Replies", Globe],
             ["other_statutory", "Other (EPF / ESIC / PT)", Users],
           ] as const
         ).map(([id, label, Icon]) => (
@@ -794,6 +809,16 @@ export function IncomeTaxWorkspacePanel({
             <TdsFvuPanel tenantId={tenantId} />
           </div>
         </div>
+      )}
+
+      {itTab === "portal_hub" && (
+        <IncomeTaxPortalApiHub
+          tenantId={tenantId}
+          entity={currentEntity}
+          vouchers={entityVouchers}
+          onStatus={onStatus}
+          onError={onError}
+        />
       )}
 
       {itTab === "other_statutory" && (

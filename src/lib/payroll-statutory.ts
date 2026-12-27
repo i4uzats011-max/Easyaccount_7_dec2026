@@ -466,6 +466,316 @@ export function generateForm5JoinersCsv(emps: EmployeePayInput[], monthKey: stri
   return [header, ...rows].join("\n");
 }
 
+export function generateForm10ExitsCsv(
+  emps: Array<EmployeePayInput & { exit_reason?: string | null }>,
+  monthKey: string
+): string {
+  const header = "Emp Code,Employee Name,UAN,ESIC IP No,Date of Exit,Exit Reason,EPFO Reason Code";
+  const rows = emps
+    .filter((e) => {
+      if (e.status !== "RESIGNED" && !e.date_of_exit) return false;
+      if (!monthKey) return true;
+      return (e.date_of_exit || "").startsWith(monthKey);
+    })
+    .map((e) => {
+      const reason = (e.exit_reason || "Cessation (Short Service)").trim();
+      const epfCode = /retir/i.test(reason) ? "R" : /death|expir/i.test(reason) ? "D" : /super/i.test(reason) ? "S" : "C";
+      return [
+        csvSafeCell(e.emp_code),
+        csvSafeCell(e.full_name),
+        csvSafeCell(e.uan_number || ""),
+        csvSafeCell(e.esic_ip_number || ""),
+        csvSafeCell(e.date_of_exit || ""),
+        csvSafeCell(reason),
+        epfCode,
+      ].join(",");
+    });
+  return [header, ...rows].join("\n");
+}
+
+export interface ParsedEmployeeCsvRow {
+  empCode: string;
+  fullName: string;
+  pan: string;
+  uanNumber: string;
+  esicIpNumber: string;
+  basicSalary: number;
+  daSalary: number;
+  hra: number;
+  conveyanceAllowance: number;
+  specialAllowance: number;
+  dateOfJoining: string;
+  bankAccountNo: string;
+  bankIfsc: string;
+  department: string;
+  designation: string;
+  epfApplicable: boolean;
+  esiApplicable: boolean;
+  warnings: string[];
+}
+
+function splitCsvLine(line: string): string[] {
+  const out: string[] = [];
+  let cur = "";
+  let inQuotes = false;
+  for (let i = 0; i < line.length; i++) {
+    const ch = line[i];
+    if (ch === '"' && line[i + 1] === '"') {
+      cur += '"';
+      i += 1;
+    } else if (ch === '"') {
+      inQuotes = !inQuotes;
+    } else if (ch === "," && !inQuotes) {
+      out.push(cur.trim());
+      cur = "";
+    } else {
+      cur += ch;
+    }
+  }
+  out.push(cur.trim());
+  return out;
+}
+
+export function parseEmployeeBulkCsv(csvText: string): {
+  rows: ParsedEmployeeCsvRow[];
+  skipped: number;
+  errors: string[];
+} {
+  const lines = csvText
+    .replace(/\r/g, "")
+    .split("\n")
+    .map((l) => l.trim())
+    .filter(Boolean);
+  if (lines.length < 2) return { rows: [], skipped: 0, errors: ["CSV needs a header row plus at least 1 employee row."] };
+
+  const headers = splitCsvLine(lines[0]).map((h) => h.toLowerCase().replace(/[^a-z0-9]/g, ""));
+  const col = (aliases: string[]) => headers.findIndex((h) => aliases.some((a) => h.includes(a)));
+
+  const iCode = col(["empcode", "code", "id"]);
+  const iName = col(["fullname", "name", "employee"]);
+  const iPan = col(["pan"]);
+  const iUan = col(["uan"]);
+  const iIp = col(["esicip", "ipno", "esic"]);
+  const iBasic = col(["basic"]);
+  const iDa = col(["da"]);
+  const iHra = col(["hra"]);
+  const iConv = col(["conveyance", "conv"]);
+  const iSpec = col(["special", "allowance"]);
+  const iDoj = col(["doj", "joining"]);
+  const iAcc = col(["bankacc", "account", "acno"]);
+  const iIfsc = col(["ifsc"]);
+  const iDept = col(["dept", "department"]);
+  const iDesig = col(["desig", "role"]);
+
+  if (iName < 0) return { rows: [], skipped: lines.length - 1, errors: ["Missing required 'Name' column in CSV header."] };
+
+  const rows: ParsedEmployeeCsvRow[] = [];
+  const errors: string[] = [];
+  let skipped = 0;
+
+  for (let r = 1; r < lines.length; r++) {
+    const cells = splitCsvLine(lines[r]);
+    const get = (idx: number) => (idx >= 0 ? (cells[idx] || "").trim() : "");
+    const fullName = get(iName);
+    if (!fullName || fullName.length < 2) {
+      skipped += 1;
+      continue;
+    }
+    const empCode = (get(iCode) || `EMP${String(r).padStart(3, "0")}`).toUpperCase().slice(0, 32);
+    const pan = get(iPan).toUpperCase().replace(/[^A-Z0-9]/g, "").slice(0, 10);
+    const uanNumber = get(iUan).replace(/\D/g, "").slice(0, 12);
+    const esicIpNumber = get(iIp).replace(/\D/g, "").slice(0, 10);
+    const basicSalary = Math.max(0, Number(get(iBasic).replace(/[^0-9.]/g, "")) || 0);
+    const daSalary = Math.max(0, Number(get(iDa).replace(/[^0-9.]/g, "")) || 0);
+    const hra = Math.max(0, Number(get(iHra).replace(/[^0-9.]/g, "")) || 0);
+    const conveyanceAllowance = Math.max(0, Number(get(iConv).replace(/[^0-9.]/g, "")) || 0);
+    const specialAllowance = Math.max(0, Number(get(iSpec).replace(/[^0-9.]/g, "")) || 0);
+    const gross = basicSalary + daSalary + hra + conveyanceAllowance + specialAllowance;
+    const bankIfsc = get(iIfsc).toUpperCase().replace(/[^A-Z0-9]/g, "").slice(0, 11);
+
+    const warnings: string[] = [];
+    if (pan && !/^[A-Z]{5}[0-9]{4}[A-Z]$/.test(pan)) warnings.push("Invalid PAN format");
+    if (uanNumber && uanNumber.length !== 12) warnings.push("UAN should be 12 digits");
+    if (esicIpNumber && esicIpNumber.length !== 10) warnings.push("ESIC IP should be 10 digits");
+    if (bankIfsc && !/^[A-Z]{4}0[A-Z0-9]{6}$/.test(bankIfsc)) warnings.push("IFSC format mismatch");
+    if (gross > 0 && basicSalary + daSalary < gross * 0.5) warnings.push("Basic+DA < 50% of Gross (Wage Code)");
+
+    rows.push({
+      empCode,
+      fullName,
+      pan,
+      uanNumber,
+      esicIpNumber,
+      basicSalary: basicSalary || 15000,
+      daSalary,
+      hra,
+      conveyanceAllowance,
+      specialAllowance,
+      dateOfJoining: /^\d{4}-\d{2}-\d{2}$/.test(get(iDoj)) ? get(iDoj) : new Date().toISOString().slice(0, 10),
+      bankAccountNo: get(iAcc),
+      bankIfsc,
+      department: get(iDept) || "Operations",
+      designation: get(iDesig) || "Executive",
+      epfApplicable: Boolean(uanNumber || basicSalary > 0),
+      esiApplicable: gross > 0 ? gross <= 21000 : true,
+      warnings,
+    });
+  }
+
+  return { rows, skipped, errors };
+}
+
+export function computePfEsiComplianceStatus(
+  emps: EmployeePayInput[],
+  monthKey: string,
+  asOfIso = new Date().toISOString().slice(0, 10),
+  config?: StatutoryPayrollConfig | null
+) {
+  const cfg = mergeStatutoryConfig(config);
+  const [yStr, mStr] = (monthKey || asOfIso.slice(0, 7)).split("-");
+  const y = Number(yStr) || new Date().getFullYear();
+  const m = Number(mStr) || new Date().getMonth() + 1;
+  const dueYear = m === 12 ? y + 1 : y;
+  const dueMonth = m === 12 ? 1 : m + 1;
+  const dueDay = Math.max(1, Math.min(28, cfg.epfDueDay || 15));
+  const dueDateIso = `${dueYear}-${String(dueMonth).padStart(2, "0")}-${String(dueDay).padStart(2, "0")}`;
+
+  const msPerDay = 86400000;
+  const daysToDue = Math.round(
+    (Date.parse(`${dueDateIso}T00:00:00Z`) - Date.parse(`${asOfIso.slice(0, 10)}T00:00:00Z`)) / msPerDay
+  );
+
+  const activeEmps = emps.filter((e) => !e.status || e.status === "ACTIVE");
+  const missingUanCount = activeEmps.filter(
+    (e) => e.epf_applicable && (e.uan_number || "").replace(/\D/g, "").length !== 12
+  ).length;
+  const missingEsicIpCount = activeEmps.filter((e) => {
+    const gross =
+      Number(e.basic_salary || 0) +
+      Number(e.da_salary || 0) +
+      Number(e.hra || 0) +
+      Number(e.conveyance_allowance || 0) +
+      Number(e.special_allowance || 0);
+    return e.esi_applicable && gross <= cfg.esiWageCeiling && (e.esic_ip_number || "").replace(/\D/g, "").length !== 10;
+  }).length;
+
+  const isAprToSep = m >= 4 && m <= 9;
+  const esicContributionPeriod = isAprToSep
+    ? `Apr–Sep ${y} (Half-Yearly Return due 11 Nov ${y})`
+    : `Oct ${m <= 3 ? y - 1 : y}–Mar ${m <= 3 ? y : y + 1} (Half-Yearly Return due 11 May ${m <= 3 ? y : y + 1})`;
+
+  return {
+    dueDateIso,
+    daysToDue,
+    isOverdue: daysToDue < 0,
+    sec36vaRisk: daysToDue < 0,
+    activeHeadcount: activeEmps.length,
+    epfMandatoryAlert: activeEmps.length >= 20,
+    esicMandatoryAlert: activeEmps.length >= 10,
+    missingUanCount,
+    missingEsicIpCount,
+    esicContributionPeriod,
+  };
+}
+
+export type PayrollNoticeForm =
+  | "EPFO_7A"
+  | "EPFO_14B"
+  | "EPFO_7Q"
+  | "EPFO_ECR_MISMATCH"
+  | "ESIC_C18"
+  | "ESIC_C19"
+  | "ESIC_D18"
+  | "ESIC_INSPECTION";
+
+export function generateEpfoEsicNoticeReplyDraft(input: {
+  formType: PayrollNoticeForm;
+  employerName: string;
+  establishmentCode: string;
+  referenceNo: string;
+  periodLabel: string;
+  demandAmount: number;
+  factsNote?: string;
+}): { subject: string; citations: string[]; annexures: string[]; letterText: string } {
+  const isEpfo = input.formType.startsWith("EPFO_");
+  const authority = isEpfo
+    ? "The Regional Provident Fund Commissioner (RPFC), Employees' Provident Fund Organisation"
+    : "The Authorized Officer / Deputy Director, Employees' State Insurance Corporation (ESIC)";
+
+  const citations = isEpfo
+    ? [
+        "Employees' Provident Funds & Miscellaneous Provisions Act, 1952 (EPF Act)",
+        input.formType === "EPFO_7A"
+          ? "Section 7A Inquiry — Determination of moneys due (natural justice & wage breakup verification)"
+          : input.formType === "EPFO_14B"
+            ? "Section 14B & Para 32A — Penal damages (mitigation for bona fide/reasonable cause; Supreme Court Hortico / Organo guidelines)"
+            : input.formType === "EPFO_7Q"
+              ? "Section 7Q — Simple interest @ 12% p.a. on delayed remittance"
+              : "EPFO ECR 2.0 Para 36/38 — Member-wise wage reconciliation",
+        "Vivekananda Vidyamandir vs RPFC (SC) — Special Allowance exclusion criteria",
+      ]
+    : [
+        "Employees' State Insurance Act, 1948 (ESI Act)",
+        input.formType === "ESIC_C18"
+          ? "Form C-18 (Ad-hoc / Actual) — Section 45A determination"
+          : input.formType === "ESIC_C19"
+            ? "Form C-19 Recovery Certificate — Stay / reconciliation submission"
+            : input.formType === "ESIC_D18"
+              ? "Form D-18 Show Cause — Damages u/s 85B (Regulation 31C)"
+              : "ESI Act Section 45 — Social Security Officer inspection compliance",
+        "ESIC Contribution Period Rule (Apr–Sep / Oct–Mar) & Gross Wage Ceiling ₹21,000",
+      ];
+
+  const annexures = isEpfo
+    ? [
+        "Signed Monthly Salary Registers & Attendance / NCP Day Sheets",
+        "Filed EPFO ECR 2.0 (#~#) Summary & Paid TRRN Challans",
+        "Copy of Form 5 (New Joiners) & Form 10 (Exits) for the period",
+        "Wage Component Breakup & Form 11 Declarations",
+      ]
+    : [
+        "Monthly ESIC Contribution (MC) Statements & Paid Challans",
+        "Employee Attendance & Zero-Working-Day Reason Code Register",
+        "Headcount & Wage Ceiling Eligibility Sheet (≤ ₹21,000 Gross)",
+        "Bank Payment Proof / Ledger Extract of ESIC Payable GL",
+      ];
+
+  const subject = `Written Reply to ${input.formType.replace("_", " ")} Notice Ref: ${input.referenceNo || "PENDING"} — Period ${input.periodLabel}`;
+  const letterText = [
+    `Date: ${new Date().toISOString().slice(0, 10)}`,
+    `To,`,
+    authority,
+    ``,
+    `Subject: ${subject}`,
+    `Establishment / Employer Code: ${input.establishmentCode || "[Enter Code]"}`,
+    `Demand / Disputed Amount: ₹${(Number(input.demandAmount) || 0).toLocaleString("en-IN", { minimumFractionDigits: 2 })}`,
+    ``,
+    `Respected Sir/Madam,`,
+    ``,
+    `On behalf of ${input.employerName || "[Employer Name]"}, we respectfully acknowledge receipt of the above-referenced notice under ${input.formType.replace("_", " ")} pertaining to ${input.periodLabel}.`,
+    ``,
+    `1. Factual Compliance Summary:`,
+    input.factsNote?.trim() ||
+      `Our establishment maintains complete double-entry payroll books, employee attendance logs, KYC records (Form 11/IP numbers), and statutory challan extracts reconciled directly with our audited books of account.`,
+    ``,
+    `2. Statutory Basis & Legal Submissions:`,
+    ...citations.map((c, i) => `   (${String.fromCharCode(97 + i)}) ${c}`),
+    ``,
+    `3. Documents Enclosed for Verification:`,
+    ...annexures.map((a, i) => `   - Annexure ${i + 1}: ${a}`),
+    ``,
+    `We request your good office to kindly take the enclosed reconciliation and payment proofs on record, grant a fair opportunity of personal hearing before passing any adverse order, and drop/revise the proposed demand accordingly.`,
+    ``,
+    `Yours faithfully,`,
+    `For ${input.employerName || "[Employer Name]"}`,
+    `Authorized Signatory`,
+    ``,
+    `[Internal Compliance Draft — Verify figures & dates with PF/ESIC Counsel before portal upload]`,
+  ].join("\n");
+
+  return { subject, citations, annexures, letterText };
+}
+
 export function downloadEmployeePayslipPdf(params: {
   companyName: string;
   companyAddress?: string | null;
