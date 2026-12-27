@@ -3648,7 +3648,7 @@ export function SalesInvoiceStudio({
     setPartyGstinHint(null);
     onError(null);
     try {
-      const res = await fetch(`/api/gst/lookup?gstin=${encodeURIComponent(clean)}&mode=${mode}`);
+      const res = await fetch(`/api/gst/lookup?gstin=${encodeURIComponent(clean)}&mode=${mode}&tenantId=${encodeURIComponent(tenantId)}`);
       const json = await res.json();
       const srcUpper = String(json.source || "").toUpperCase();
       const isCacheHit = srcUpper.includes("CACHE");
@@ -3705,7 +3705,7 @@ export function SalesInvoiceStudio({
     setBusy(true);
     onError(null);
     try {
-      const res = await fetch(`/api/gst/lookup?gstin=${encodeURIComponent(clean)}&mode=${mode}`);
+      const res = await fetch(`/api/gst/lookup?gstin=${encodeURIComponent(clean)}&mode=${mode}&tenantId=${encodeURIComponent(tenantId)}`);
       const json = await res.json().catch(() => ({}));
       if (!res.ok || json.ok === false) {
         onError(String(json.error || "GSTIN verification failed."));
@@ -7061,7 +7061,7 @@ export function SalesInvoiceStudio({
       return;
     }
     try {
-      const res = await fetch(`/api/gst/lookup?gstin=${encodeURIComponent(clean)}`);
+      const res = await fetch(`/api/gst/lookup?gstin=${encodeURIComponent(clean)}&tenantId=${encodeURIComponent(tenantId)}`);
       const json = await res.json();
       if (!res.ok) throw new Error(json.error || "GSTIN verification failed");
       const trade = String(json.tradeName || json.legalName || "");

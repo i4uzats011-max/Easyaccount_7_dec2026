@@ -526,7 +526,11 @@ export async function POST(request: Request) {
   if (uniquePartyGstins.length > 0) {
     await Promise.all(
       uniquePartyGstins.map(async (g) => {
-        const res = await verifyGstinCacheFirst({ gstin: g, allowPaidApi: true });
+        const res = await verifyGstinCacheFirst({
+          gstin: g,
+          tenantId: canPersistArchive && tenantId ? tenantId : undefined,
+          allowPaidApi: true,
+        });
         verifiedGstinMap.set(g, res);
       })
     );

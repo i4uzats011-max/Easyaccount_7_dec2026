@@ -1,6 +1,7 @@
 import { NextResponse, connection } from "next/server";
-import { eq } from "drizzle-orm";
+import { and, eq } from "drizzle-orm";
 import { db, entities, gstinDirectoryCache, partyProfiles } from "@/db";
+import { ensureTenantAccess } from "@/lib/accounting";
 import { requireSessionUser } from "@/lib/auth/server";
 import { lookupGstin, validateGstinOrPanZeroToken } from "@/lib/gst";
 import { verifyGstinCacheFirst } from "@/lib/gstin-cache-verifier";
@@ -13,10 +14,18 @@ export async function GET(request: Request) {
   const url = new URL(request.url);
   const gstin = (url.searchParams.get("gstin") ?? "").trim().toUpperCase();
   const pan = (url.searchParams.get("pan") ?? "").trim().toUpperCase();
+  const rawTenantId = (url.searchParams.get("tenantId") ?? "").trim();
   const mode = url.searchParams.get("mode") ?? (url.searchParams.get("zeroToken") === "true" ? "local" : "api");
 
   if (!gstin && !pan) {
     return NextResponse.json({ error: "gstin or pan query parameter required" }, { status: 400 });
+  }
+
+  let verifiedTenantId: string | undefined;
+  if (rawTenantId) {
+    const access = await ensureTenantAccess(rawTenantId, user.id, user.email).catch(() => null);
+    if (!access) return NextResponse.json({ error: "Forbidden" }, { status: 403 });
+    verifiedTenantId = rawTenantId;
   }
 
   const offline = validateGstinOrPanZeroToken(gstin || pan);
@@ -46,44 +55,46 @@ export async function GET(request: Request) {
         });
       }
 
-      const [cachedParty] = await db
-        .select()
-        .from(partyProfiles)
-        .where(eq(partyProfiles.gstin, gstin))
-        .limit(1);
-      if (cachedParty) {
-        return NextResponse.json({
-          ...offline,
-          ok: true,
-          source: "DB_CACHE",
-          tradeName: cachedParty.name,
-          legalName: cachedParty.name,
-          address: cachedParty.address,
-          stateName: cachedParty.state || offline.stateName,
-          pincode: cachedParty.pincode,
-          pan: cachedParty.pan || gstin.slice(2, 12),
-          status: "Cached Verified",
-        });
-      }
+      if (verifiedTenantId) {
+        const [cachedParty] = await db
+          .select()
+          .from(partyProfiles)
+          .where(and(eq(partyProfiles.tenant_id, verifiedTenantId), eq(partyProfiles.gstin, gstin)))
+          .limit(1);
+        if (cachedParty) {
+          return NextResponse.json({
+            ...offline,
+            ok: true,
+            source: "DB_CACHE",
+            tradeName: cachedParty.name,
+            legalName: cachedParty.name,
+            address: cachedParty.address,
+            stateName: cachedParty.state || offline.stateName,
+            pincode: cachedParty.pincode,
+            pan: cachedParty.pan || gstin.slice(2, 12),
+            status: "Cached Verified",
+          });
+        }
 
-      const [cachedEntity] = await db
-        .select()
-        .from(entities)
-        .where(eq(entities.gstin, gstin))
-        .limit(1);
-      if (cachedEntity) {
-        return NextResponse.json({
-          ...offline,
-          ok: true,
-          source: "DB_ENTITY_CACHE",
-          tradeName: cachedEntity.name,
-          legalName: cachedEntity.name,
-          address: cachedEntity.address,
-          stateName: offline.stateName,
-          pincode: cachedEntity.pincode,
-          pan: gstin.slice(2, 12),
-          status: "Cached Verified",
-        });
+        const [cachedEntity] = await db
+          .select()
+          .from(entities)
+          .where(and(eq(entities.tenant_id, verifiedTenantId), eq(entities.gstin, gstin)))
+          .limit(1);
+        if (cachedEntity) {
+          return NextResponse.json({
+            ...offline,
+            ok: true,
+            source: "DB_ENTITY_CACHE",
+            tradeName: cachedEntity.name,
+            legalName: cachedEntity.name,
+            address: cachedEntity.address,
+            stateName: offline.stateName,
+            pincode: cachedEntity.pincode,
+            pan: gstin.slice(2, 12),
+            status: "Cached Verified",
+          });
+        }
       }
     }
     return NextResponse.json(
@@ -100,7 +111,11 @@ export async function GET(request: Request) {
   // Cache-first check so repeat GSTIN lookups NEVER waste paid API calls!
   const forceRefresh = url.searchParams.get("forceRefresh") === "1";
   if (!forceRefresh && gstin.length === 15) {
-    const cached = await verifyGstinCacheFirst({ gstin, allowPaidApi: false });
+    const cached = await verifyGstinCacheFirst({
+      gstin,
+      tenantId: verifiedTenantId,
+      allowPaidApi: false,
+    });
     if (
       cached.ok &&
       (cached.source === "GSTIN_CACHE_DB" ||

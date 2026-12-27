@@ -125,8 +125,14 @@ export async function POST(request: Request) {
 
   const d = parsed.data;
   const access = await ensureTenantAccess(d.tenantId, user.id, user.email);
-  if (!access || !access.permissions.canPost) {
+  if (!access || (!access.permissions.canPost && access.role !== "MASTER_ADMIN")) {
     return NextResponse.json({ error: "Write permission required" }, { status: 403 });
+  }
+  if ((d.action === "approve" || d.action === "reject") && access.role !== "MASTER_ADMIN") {
+    return NextResponse.json(
+      { error: "Only Master Admin can approve or reject statutory regulatory rule pack changes." },
+      { status: 403 }
+    );
   }
 
   const { rowId, state } = await loadRegistry(d.tenantId);

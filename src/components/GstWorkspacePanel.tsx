@@ -950,7 +950,7 @@ export function GstWorkspacePanel({
     setBusy(true);
     onError(null);
     try {
-      const res = await fetch(`/api/gst/lookup?gstin=${encodeURIComponent(clean)}&mode=${mode}`);
+      const res = await fetch(`/api/gst/lookup?gstin=${encodeURIComponent(clean)}&mode=${mode}&tenantId=${encodeURIComponent(tenantId)}`);
       const json = await res.json();
       setGstinVerifyResult(json);
     } finally {

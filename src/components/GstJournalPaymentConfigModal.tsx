@@ -333,7 +333,8 @@ export function GstJournalPaymentConfigModal({
     if (target === "create") setNewPartyError(null);
     else setGstVerifyMsg(null);
     try {
-      const res = await fetch(`/api/gst/lookup?gstin=${encodeURIComponent(clean)}&mode=${verifyMode}`);
+      const tenantParam = tenantId ? `&tenantId=${encodeURIComponent(tenantId)}` : "";
+      const res = await fetch(`/api/gst/lookup?gstin=${encodeURIComponent(clean)}&mode=${verifyMode}${tenantParam}`);
       const json = await res.json().catch(() => ({}));
       if (!res.ok || json.ok === false) {
         const errTxt = String(json.error || "GSTIN lookup failed.");

@@ -993,8 +993,9 @@ export function SapErpApp({ initialData, initialSealedVouchers }: Props) {
     setErrorBanner(null);
     setGstinInlineNote(null);
     try {
+      const tParam = data.activeTenant?.id ? `&tenantId=${encodeURIComponent(data.activeTenant.id)}` : "";
       const res = await fetch(
-        `/api/gst/lookup?gstin=${encodeURIComponent(cleanGstin)}&mode=${mode}`
+        `/api/gst/lookup?gstin=${encodeURIComponent(cleanGstin)}&mode=${mode}${tParam}`
       );
       const json = await res.json();
       if (json.pan) setOrgPan(String(json.pan));
@@ -1045,8 +1046,9 @@ export function SapErpApp({ initialData, initialSealedVouchers }: Props) {
     setErrorBanner(null);
     setGstinInlineNote(null);
     try {
+      const tParam = data.activeTenant?.id ? `&tenantId=${encodeURIComponent(data.activeTenant.id)}` : "";
       const res = await fetch(
-        `/api/gst/lookup?gstin=${encodeURIComponent(cleanGstin)}&mode=${mode}`
+        `/api/gst/lookup?gstin=${encodeURIComponent(cleanGstin)}&mode=${mode}${tParam}`
       );
       const json = await res.json();
       if (json.stateName) setNewBranchName(String(json.stateName));
@@ -1682,8 +1684,9 @@ export function SapErpApp({ initialData, initialSealedVouchers }: Props) {
     if (!gstLookupInput.trim()) return;
     setBusy(true);
     try {
+      const tParam = data.activeTenant?.id ? `&tenantId=${encodeURIComponent(data.activeTenant.id)}` : "";
       const res = await fetch(
-        `/api/gst/lookup?gstin=${encodeURIComponent(gstLookupInput)}&mode=${mode}`
+        `/api/gst/lookup?gstin=${encodeURIComponent(gstLookupInput)}&mode=${mode}${tParam}`
       );
       setGstLookupResult(await res.json());
     } finally {

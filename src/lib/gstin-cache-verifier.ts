@@ -1,5 +1,5 @@
 import "server-only";
-import { eq, sql } from "drizzle-orm";
+import { and, eq, sql } from "drizzle-orm";
 import { db, entities, gstinDirectoryCache, partyProfiles } from "@/db";
 import { lookupGstin, validateGstinOrPanZeroToken } from "@/lib/gst";
 
@@ -36,6 +36,7 @@ export interface VerifiedGstinResult {
  */
 export async function verifyGstinCacheFirst(params: {
   gstin: string;
+  tenantId?: string;
   allowPaidApi?: boolean;
   forceRefresh?: boolean;
 }): Promise<VerifiedGstinResult> {
@@ -90,60 +91,72 @@ export async function verifyGstinCacheFirst(params: {
       // fall through
     }
 
-    // 2. Check existing Party Profiles in DB (0 API cost)
-    try {
-      const [partyHit] = await db
-        .select()
-        .from(partyProfiles)
-        .where(sql`upper(trim(coalesce(${partyProfiles.gstin}, ''))) = ${clean}`)
-        .limit(1);
-      if (partyHit) {
-        return {
-          ok: true,
-          gstin: clean,
-          pan: partyHit.pan || clean.slice(2, 12),
-          stateCode: clean.slice(0, 2),
-          stateName: partyHit.state || offline.stateName || "",
-          tradeName: partyHit.name || "",
-          legalName: partyHit.name || "",
-          address: partyHit.address || "",
-          pincode: partyHit.pincode || "",
-          status: "Existing Party Verified (DB)",
-          taxpayerType: partyHit.gst_registration_type || "",
-          source: "PARTY_PROFILE_DB",
-          usedPaidApi: false,
-        };
+    // 2. Check existing Party Profiles strictly within caller's verified tenant (0 API cost, zero cross-tenant leak)
+    if (params.tenantId) {
+      try {
+        const [partyHit] = await db
+          .select()
+          .from(partyProfiles)
+          .where(
+            and(
+              eq(partyProfiles.tenant_id, params.tenantId),
+              sql`upper(trim(coalesce(${partyProfiles.gstin}, ''))) = ${clean}`
+            )
+          )
+          .limit(1);
+        if (partyHit) {
+          return {
+            ok: true,
+            gstin: clean,
+            pan: partyHit.pan || clean.slice(2, 12),
+            stateCode: clean.slice(0, 2),
+            stateName: partyHit.state || offline.stateName || "",
+            tradeName: partyHit.name || "",
+            legalName: partyHit.name || "",
+            address: partyHit.address || "",
+            pincode: partyHit.pincode || "",
+            status: "Existing Party Verified (DB)",
+            taxpayerType: partyHit.gst_registration_type || "",
+            source: "PARTY_PROFILE_DB",
+            usedPaidApi: false,
+          };
+        }
+      } catch {
+        // fall through
       }
-    } catch {
-      // fall through
-    }
 
-    // 3. Check existing tenant Entities (0 API cost)
-    try {
-      const [entityHit] = await db
-        .select()
-        .from(entities)
-        .where(sql`upper(trim(coalesce(${entities.gstin}, ''))) = ${clean}`)
-        .limit(1);
-      if (entityHit) {
-        return {
-          ok: true,
-          gstin: clean,
-          pan: entityHit.pan_number || clean.slice(2, 12),
-          stateCode: entityHit.state_code || clean.slice(0, 2),
-          stateName: offline.stateName || "",
-          tradeName: entityHit.name || "",
-          legalName: entityHit.name || "",
-          address: entityHit.address || "",
-          pincode: entityHit.pincode || "",
-          status: "Own Entity Verified (DB)",
-          taxpayerType: "Regular",
-          source: "ENTITY_DB",
-          usedPaidApi: false,
-        };
+      // 3. Check existing tenant Entities strictly within caller's verified tenant (0 API cost, zero cross-tenant leak)
+      try {
+        const [entityHit] = await db
+          .select()
+          .from(entities)
+          .where(
+            and(
+              eq(entities.tenant_id, params.tenantId),
+              sql`upper(trim(coalesce(${entities.gstin}, ''))) = ${clean}`
+            )
+          )
+          .limit(1);
+        if (entityHit) {
+          return {
+            ok: true,
+            gstin: clean,
+            pan: entityHit.pan_number || clean.slice(2, 12),
+            stateCode: entityHit.state_code || clean.slice(0, 2),
+            stateName: offline.stateName || "",
+            tradeName: entityHit.name || "",
+            legalName: entityHit.name || "",
+            address: entityHit.address || "",
+            pincode: entityHit.pincode || "",
+            status: "Own Entity Verified (DB)",
+            taxpayerType: "Regular",
+            source: "ENTITY_DB",
+            usedPaidApi: false,
+          };
+        }
+      } catch {
+        // fall through
       }
-    } catch {
-      // fall through
     }
   }
 

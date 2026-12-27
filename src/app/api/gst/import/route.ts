@@ -2,6 +2,7 @@ import { NextResponse } from "next/server";
 import { and, eq } from "drizzle-orm";
 import { chartOfAccounts, db, entities, journalLines, vouchers } from "@/db";
 import { ensureFeatureLedgers, ensureTenantAccess } from "@/lib/accounting";
+import { appendTamperEvidentAuditLog } from "@/lib/audit-edit-log";
 import { requireSessionUser } from "@/lib/auth/server";
 import { parseEntityFeatures } from "@/lib/features";
 
@@ -51,6 +52,12 @@ export async function POST(request: Request) {
   if (!access || !access.permissions.canCreate) {
     return NextResponse.json({ error: "Forbidden" }, { status: 403 });
   }
+  if (body.postMissingToBooks && !access.permissions.canPost && access.role !== "MASTER_ADMIN") {
+    return NextResponse.json(
+      { error: "Posting permission required to import missing GST portal entries directly into books." },
+      { status: 403 }
+    );
+  }
 
   const [entity] = await db
     .select()
@@ -83,9 +90,19 @@ export async function POST(request: Request) {
     .where(and(eq(vouchers.tenant_id, body.tenantId), eq(vouchers.entity_id, body.entityId)));
 
   const today = new Date().toISOString().slice(0, 10);
-  const data = (typeof body.payload === "string"
-    ? JSON.parse(body.payload)
-    : body.payload) as Record<string, unknown>;
+  const lockedUntil =
+    entFlags.booksLockedUntil && /^\d{4}-\d{2}-\d{2}$/.test(entFlags.booksLockedUntil)
+      ? entFlags.booksLockedUntil
+      : "";
+  let data: Record<string, unknown>;
+  try {
+    data = (typeof body.payload === "string"
+      ? JSON.parse(body.payload)
+      : body.payload) as Record<string, unknown>;
+    if (!data || typeof data !== "object") throw new Error("Invalid payload");
+  } catch {
+    return NextResponse.json({ error: "Invalid GST JSON payload syntax." }, { status: 400 });
+  }
 
   const report = {
     importType: body.importType,
@@ -163,79 +180,109 @@ export async function POST(request: Request) {
       } else {
         report.missingInBooksCount += 1;
         let importedVoucherNo = "";
+        let rowStatus = "MISSING_IN_BOOKS";
         if (body.postMissingToBooks && item.inum && item.val > 0) {
-          const [created] = await db
-            .insert(vouchers)
-            .values({
-              tenant_id: body.tenantId,
-              entity_id: body.entityId,
-              voucher_type: isSalesImport ? "SALES" : "PURCHASE",
-              voucher_number: item.inum,
-              supplier_invoice_no: !isSalesImport ? item.inum : "",
-              supplier_invoice_date: !isSalesImport ? item.idt : "",
-              posting_date: item.idt,
-              effective_date: item.idt,
-              narration: `Imported from ${body.importType} GST Portal JSON (${item.ctin})`,
-              party_name: item.ctin || "GST Portal Party",
-              party_gstin: item.ctin,
-              taxable_amount: item.txval.toFixed(2),
-              gst_amount: item.gst.toFixed(2),
-              total_amount: item.val.toFixed(2),
-              status: "POSTED",
-              created_by: user.email ?? user.id,
-            })
-            .returning();
+          if (lockedUntil && item.idt <= lockedUntil) {
+            rowStatus = "PERIOD_LOCKED_SKIPPED";
+          } else {
+            // Guarantee strict double-entry Dr === Cr before posting
+            const splitSum = num(item.txval + item.gst);
+            const imbalance = num(item.val - splitSum);
+            if (Math.abs(imbalance) > 1.0) {
+              rowStatus = "IMBALANCE_SKIPPED";
+            } else {
+              const balancedTxval = Math.abs(imbalance) > 0 ? num(item.val - item.gst) : item.txval;
+              const created = await db.transaction(async (tx) => {
+                const [vch] = await tx
+                  .insert(vouchers)
+                  .values({
+                    tenant_id: body.tenantId!,
+                    entity_id: body.entityId!,
+                    voucher_type: isSalesImport ? "SALES" : "PURCHASE",
+                    voucher_number: item.inum,
+                    supplier_invoice_no: !isSalesImport ? item.inum : "",
+                    supplier_invoice_date: !isSalesImport ? item.idt : "",
+                    posting_date: item.idt,
+                    effective_date: item.idt,
+                    narration: `Imported from ${body.importType} GST Portal JSON (${item.ctin})`,
+                    party_name: item.ctin || "GST Portal Party",
+                    party_gstin: item.ctin,
+                    taxable_amount: balancedTxval.toFixed(2),
+                    gst_amount: item.gst.toFixed(2),
+                    total_amount: item.val.toFixed(2),
+                    status: "POSTED",
+                    created_by: user.email ?? user.id,
+                  })
+                  .returning();
+                if (!vch) return null;
 
-          if (created) {
-            const taxAcc = isSalesImport ? liabilityLedgerAcc : creditLedgerAcc;
-            const partyAcc = isSalesImport ? debtorAcc : creditorAcc;
-            const headAcc = isSalesImport ? salesAcc : purchAcc;
-            await db.insert(journalLines).values([
-              {
-                tenant_id: body.tenantId!,
-                entity_id: body.entityId!,
-                voucher_id: created.id,
-                account_id: partyAcc.id,
-                debit: isSalesImport ? item.val.toFixed(2) : "0",
-                credit: isSalesImport ? "0" : item.val.toFixed(2),
-                description: `${body.importType} Party ${item.ctin}`,
-              },
-              {
-                tenant_id: body.tenantId!,
-                entity_id: body.entityId!,
-                voucher_id: created.id,
-                account_id: headAcc.id,
-                debit: isSalesImport ? "0" : item.txval.toFixed(2),
-                credit: isSalesImport ? item.txval.toFixed(2) : "0",
-                description: `${body.importType} Taxable`,
-              },
-              ...(item.gst > 0
-                ? [
-                    {
-                      tenant_id: body.tenantId!,
-                      entity_id: body.entityId!,
-                      voucher_id: created.id,
-                      account_id: taxAcc.id,
-                      debit: isSalesImport ? "0" : item.gst.toFixed(2),
-                      credit: isSalesImport ? item.gst.toFixed(2) : "0",
-                      gst_rate: item.txval > 0 ? ((item.gst / item.txval) * 100).toFixed(2) : "18",
-                      description: `${body.importType} GST`,
-                    },
-                  ]
-                : []),
-            ]);
-            report.importedVouchersCount += 1;
-            importedVoucherNo = created.voucher_number;
+                const taxAcc = isSalesImport ? liabilityLedgerAcc : creditLedgerAcc;
+                const partyAcc = isSalesImport ? debtorAcc : creditorAcc;
+                const headAcc = isSalesImport ? salesAcc : purchAcc;
+                await tx.insert(journalLines).values([
+                  {
+                    tenant_id: body.tenantId!,
+                    entity_id: body.entityId!,
+                    voucher_id: vch.id,
+                    account_id: partyAcc.id,
+                    debit: isSalesImport ? item.val.toFixed(2) : "0",
+                    credit: isSalesImport ? "0" : item.val.toFixed(2),
+                    description: `${body.importType} Party ${item.ctin}`,
+                  },
+                  {
+                    tenant_id: body.tenantId!,
+                    entity_id: body.entityId!,
+                    voucher_id: vch.id,
+                    account_id: headAcc.id,
+                    debit: isSalesImport ? "0" : balancedTxval.toFixed(2),
+                    credit: isSalesImport ? balancedTxval.toFixed(2) : "0",
+                    description: `${body.importType} Taxable`,
+                  },
+                  ...(item.gst > 0
+                    ? [
+                        {
+                          tenant_id: body.tenantId!,
+                          entity_id: body.entityId!,
+                          voucher_id: vch.id,
+                          account_id: taxAcc.id,
+                          debit: isSalesImport ? "0" : item.gst.toFixed(2),
+                          credit: isSalesImport ? item.gst.toFixed(2) : "0",
+                          gst_rate: balancedTxval > 0 ? ((item.gst / balancedTxval) * 100).toFixed(2) : "18",
+                          description: `${body.importType} GST`,
+                        },
+                      ]
+                    : []),
+                ]);
+                return vch;
+              });
+
+              if (created) {
+                report.importedVouchersCount += 1;
+                importedVoucherNo = created.voucher_number;
+                rowStatus = "IMPORTED_TO_BOOKS";
+              }
+            }
           }
         }
         report.rows.push({
           ...item,
-          status: importedVoucherNo ? "IMPORTED_TO_BOOKS" : "MISSING_IN_BOOKS",
+          status: rowStatus,
           bookVoucher: importedVoucherNo || undefined,
         });
       }
     }
 
+    if (report.importedVouchersCount > 0) {
+      await appendTamperEvidentAuditLog({
+        tenantId: body.tenantId,
+        actorUserId: user.id,
+        actorEmail: user.email,
+        action: "GST_JSON_IMPORT_POSTED",
+        resourceType: "GST_IMPORT",
+        resourceId: `${body.importType}:${body.entityId}`,
+        summary: `Posted ${report.importedVouchersCount} ${body.importType} voucher(s) into books`,
+      });
+    }
     return NextResponse.json({ ok: true, report });
   }
 
@@ -258,37 +305,46 @@ export async function POST(request: Request) {
   );
 
   if (body.postMissingToBooks && portalAmount > 0) {
+    if (lockedUntil && postDate <= lockedUntil) {
+      return NextResponse.json(
+        {
+          error: `SAP OB52 Period Lock: Books are frozen up to ${lockedUntil}. Cannot post ${body.importType} entry dated ${postDate}.`,
+        },
+        { status: 403 }
+      );
+    }
     const isCredit = body.importType === "CREDIT_LEDGER";
     const isCashOrPmt = body.importType === "CASH_LEDGER" || body.importType === "PAYMENT_DETAILS";
     const debitAcc = isCredit ? creditLedgerAcc : isCashOrPmt ? cashLedgerAcc : liabilityLedgerAcc;
     const creditAcc = isCredit ? liabilityLedgerAcc : bankAcc;
 
-    const [created] = await db
-      .insert(vouchers)
-      .values({
-        tenant_id: body.tenantId,
-        entity_id: body.entityId,
-        voucher_type: isCashOrPmt ? "BANK" : "JOURNAL",
-        voucher_number: refNo.slice(0, 40),
-        posting_date: postDate,
-        effective_date: postDate,
-        narration: `Imported ${body.importType} from GST Portal (Ref: ${refNo})`,
-        party_name: `GSTN Portal (${body.importType})`,
-        party_gstin: entity.gstin || "",
-        taxable_amount: "0",
-        gst_amount: portalAmount.toFixed(2),
-        total_amount: portalAmount.toFixed(2),
-        status: "POSTED",
-        created_by: user.email ?? user.id,
-      })
-      .returning();
+    const created = await db.transaction(async (tx) => {
+      const [vch] = await tx
+        .insert(vouchers)
+        .values({
+          tenant_id: body.tenantId!,
+          entity_id: body.entityId!,
+          voucher_type: isCashOrPmt ? "BANK" : "JOURNAL",
+          voucher_number: refNo.slice(0, 40),
+          posting_date: postDate,
+          effective_date: postDate,
+          narration: `Imported ${body.importType} from GST Portal (Ref: ${refNo})`,
+          party_name: `GSTN Portal (${body.importType})`,
+          party_gstin: entity.gstin || "",
+          taxable_amount: "0",
+          gst_amount: portalAmount.toFixed(2),
+          total_amount: portalAmount.toFixed(2),
+          status: "POSTED",
+          created_by: user.email ?? user.id,
+        })
+        .returning();
+      if (!vch) return null;
 
-    if (created) {
-      await db.insert(journalLines).values([
+      await tx.insert(journalLines).values([
         {
           tenant_id: body.tenantId!,
           entity_id: body.entityId!,
-          voucher_id: created.id,
+          voucher_id: vch.id,
           account_id: debitAcc.id,
           debit: portalAmount.toFixed(2),
           credit: "0",
@@ -297,15 +353,28 @@ export async function POST(request: Request) {
         {
           tenant_id: body.tenantId!,
           entity_id: body.entityId!,
-          voucher_id: created.id,
+          voucher_id: vch.id,
           account_id: creditAcc.id,
           debit: "0",
           credit: portalAmount.toFixed(2),
           description: `${body.importType} Contra Offset (${refNo})`,
         },
       ]);
+      return vch;
+    });
+
+    if (created) {
       report.importedVouchersCount = 1;
       report.importedJournalAmount = portalAmount;
+      await appendTamperEvidentAuditLog({
+        tenantId: body.tenantId,
+        actorUserId: user.id,
+        actorEmail: user.email,
+        action: "GST_LEDGER_IMPORT_POSTED",
+        resourceType: "GST_IMPORT",
+        resourceId: `${body.importType}:${refNo}`,
+        summary: `Posted ${body.importType} portal sync ₹${portalAmount.toFixed(2)} dated ${postDate}`,
+      });
     }
   }
 

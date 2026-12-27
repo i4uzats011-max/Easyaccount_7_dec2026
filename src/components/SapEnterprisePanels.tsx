@@ -1612,7 +1612,7 @@ export function PartiesAgingPanel({
                     setBusy(true);
                     setGstVerifyMsg(null);
                     try {
-                      const res = await fetch(`/api/gst/lookup?gstin=${encodeURIComponent(gstin.trim())}&mode=api`);
+                      const res = await fetch(`/api/gst/lookup?gstin=${encodeURIComponent(gstin.trim())}&mode=api&tenantId=${encodeURIComponent(tenantId)}`);
                       const j = await res.json();
                       if (j.tradeName || j.legalName) setName(String(j.tradeName || j.legalName));
                       if (j.address) setAddress(String(j.address));
@@ -1635,7 +1635,7 @@ export function PartiesAgingPanel({
                     setBusy(true);
                     setGstVerifyMsg(null);
                     try {
-                      const res = await fetch(`/api/gst/lookup?gstin=${encodeURIComponent(gstin.trim())}&mode=local`);
+                      const res = await fetch(`/api/gst/lookup?gstin=${encodeURIComponent(gstin.trim())}&mode=local&tenantId=${encodeURIComponent(tenantId)}`);
                       const j = await res.json();
                       if (j.address) setAddress(String(j.address));
                       if (j.stateName) setPartyState(String(j.stateName));
