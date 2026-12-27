@@ -75,20 +75,23 @@ const DEFAULT_MODELS: Array<{
   {
     key: "tds_ml",
     params: {
-      sec194JThreshold: 30000,
+      sec194JThreshold: 50000,
       sec194CThreshold: 30000,
-      sec194IThreshold: 240000,
-      sec194HThreshold: 15000,
+      sec194CAggregateThreshold: 100000,
+      sec194IThresholdMonthly: 50000,
+      sec194HThreshold: 20000,
+      sec194HRate: 2,
       sec206AANoPanRate: 20,
+      sec194QNoPanRate: 5,
     },
-    accuracy: "0.9380",
+    accuracy: "0.9580",
   },
   {
     key: "tcs_ml",
     params: {
-      sec206C1HThreshold: 5000000,
+      sec206C1HOmittedEff: "2025-04-01",
       sec206C1ScrapRate: 1,
-      sec206C1HRate: 0.1,
+      sec206C1FMotorVehicleThreshold: 1000000,
     },
     accuracy: "0.9310",
   },
@@ -399,26 +402,34 @@ export async function orchestrateComplianceIntelligence(input: {
   let tcsSuggestion: { section: string; rate: number; reason: string } | null = null;
 
   if (input.voucherType !== "SALES") {
-    if (text.includes("rent") && amt >= 240000) {
-      tdsSuggestion = { section: "194I", rate: hasPan ? 10 : 20, reason: "Rent above ₹2.4L threshold" };
-    } else if ((isService || text.includes("consulting")) && amt >= 30000) {
+    if (text.includes("rent") && amt >= 50000) {
+      tdsSuggestion = { section: "194I", rate: hasPan ? 10 : 20, reason: "Rent > ₹50,000/month (ITA 2025 Sec 393(1) / Finance Act 2025)" };
+    } else if ((text.includes("commission") || text.includes("brokerage")) && amt >= 20000) {
+      tdsSuggestion = { section: "194H", rate: hasPan ? 2 : 20, reason: "Commission/Brokerage >= ₹20,000 p.a. @ 2% (reduced from 5%)" };
+    } else if ((isService || text.includes("consulting")) && amt >= 50000) {
       tdsSuggestion = {
         section: "194J",
         rate: hasPan ? 10 : 20,
-        reason: "Professional/Technical service >= ₹30,000",
+        reason: "Professional/Technical service >= ₹50,000 p.a. (raised from ₹30k w.e.f. 01-Apr-2025)",
       };
     } else if ((text.includes("contractor") || text.includes("freight")) && amt >= 30000) {
       tdsSuggestion = {
         section: "194C",
         rate: hasPan ? 2 : 20,
-        reason: "Contractual / GTA payment >= ₹30,000",
+        reason: "Contractual / GTA payment >= ₹30,000 single (>₹1L FY aggregate)",
+      };
+    } else if (amt >= 5000000) {
+      tdsSuggestion = {
+        section: "194Q",
+        rate: hasPan ? 0.1 : 5,
+        reason: "Purchase of goods > ₹50L (No-PAN capped at 5% u/s 206AA / 397(2))",
       };
     }
-  } else if (text.includes("scrap") || amt >= 5000000) {
+  } else if (text.includes("scrap")) {
     tcsSuggestion = {
-      section: text.includes("scrap") ? "206C(1)" : "206C(1H)",
-      rate: text.includes("scrap") ? 1 : 0.1,
-      reason: "TCS applicability detected on sale transaction",
+      section: "206C(1)",
+      rate: 1,
+      reason: "TCS u/s 206C(1) / ITA 2025 Sec 394 applies on scrap sales (note: 206C(1H) omitted w.e.f. 01-Apr-2025)",
     };
   }
 

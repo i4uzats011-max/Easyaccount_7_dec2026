@@ -32,7 +32,7 @@ const SERVICE_KEYWORDS: Array<{
   {
     re: /\b(commission|brokerage)\b/i,
     label: "Commission / Brokerage Service",
-    tds: { section: "194H", ratePct: 5, label: "Sec 194H (5%)" },
+    tds: { section: "194H", ratePct: 2, label: "Sec 194H (2%)" },
   },
   {
     re: /\b(amc\b|annual\s*maintenance|repair\s*(?:&|and)?\s*maintenance|servicing\s*charges?|manpower|security\s*service|housekeeping|job\s*work|labour\s*charges?|fabrication\s*charges?|contractor\s*bill|civil\s*work)\b/i,

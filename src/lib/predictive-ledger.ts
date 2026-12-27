@@ -457,9 +457,11 @@ export function evaluateRealTimeEntryAutomation(params: {
     if (rule.tdsSection && rule.tdsRatePct && rule.keywords.test(corpus)) {
       if (
         (rule.tdsSection === "194C" && params.grandTotalInr >= 30000) ||
-        (rule.tdsSection === "194J" && params.grandTotalInr >= 30000) ||
-        (rule.tdsSection === "194I" && params.grandTotalInr >= 20000) ||
-        params.grandTotalInr >= 5000
+        (rule.tdsSection === "194J" && params.grandTotalInr >= 50000) ||
+        (rule.tdsSection === "194I" && params.grandTotalInr >= 50000) ||
+        (rule.tdsSection === "194H" && params.grandTotalInr >= 20000) ||
+        (rule.tdsSection === "194Q" && params.grandTotalInr >= 5000000) ||
+        (!["194C", "194J", "194I", "194H", "194Q"].includes(rule.tdsSection) && params.grandTotalInr >= 20000)
       ) {
         tdsSuggestion = {
           section: rule.tdsSection,

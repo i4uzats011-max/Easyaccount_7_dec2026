@@ -4141,7 +4141,7 @@ export function EntityModulesConfigCard({
     { key: "gst", label: "GST & E-Invoicing", desc: "GSTR-1/2B/3B/4/5/6/7/8/9/9A/9B/9C" },
     { key: "ewayBill", label: "E-Way Bill", desc: "1-Click EWB using saved API Key & NIC Password" },
     { key: "tds", label: "TDS Applicability", desc: "TDS deduction + Challan 281 + FVU 26Q/27Q" },
-    { key: "tcs", label: "TCS Applicability", desc: "TCS 206C(1)/206C(1H) + FVU 27EQ" },
+    { key: "tcs", label: "TCS Applicability", desc: "TCS 206C(1)/206C(1F) + FVU 27EQ (206C(1H) omitted FY25-26+)" },
     { key: "incomeTax", label: "Income Tax ML", desc: "40A(3)/269ST alerts & WDV Depreciation" },
     { key: "manufacturing", label: "Manufacturing", desc: "Production vouchers & Process WIP ledgers" },
     { key: "bom", label: "Bill of Material (BOM)", desc: "Multi-component raw material recipes & costing" },

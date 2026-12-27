@@ -765,7 +765,7 @@ export function IncomeTaxWorkspacePanel({
               <div className="font-bold text-slate-900">
                 {itTab === "tds"
                   ? "TDS Compliance — Challan 281 (Due 7th) & Quarterly Form 26Q / 27Q / 24Q"
-                  : "TCS Compliance — Section 206C(1)/206C(1H) & Quarterly Form 27EQ"}
+                  : "TCS Compliance — Section 206C(1)/206C(1F) & Form 27EQ (206C(1H) omitted w.e.f. 01-Apr-2025)"}
               </div>
               <div className="text-slate-500">
                 Generate TIN-NSDL / Protean FVU input `.txt` file below and upload on TRACES / Income Tax e-Filing portal.

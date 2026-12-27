@@ -33,7 +33,7 @@ const BEHAVIOR_TDS_RULES: TdsSectionRule[] = [
   {
     section: "194J(b)",
     label: "Professional / Audit / Legal / Tech Fees",
-    singleThreshold: 30000,
+    singleThreshold: 0,
     annualThreshold: 50000,
     rateInd: 10,
     rateOther: 10,
@@ -42,8 +42,8 @@ const BEHAVIOR_TDS_RULES: TdsSectionRule[] = [
   {
     section: "194I(b)",
     label: "Rent (Land / Building / Warehouse / Godown)",
-    singleThreshold: 0,
-    annualThreshold: 240000,
+    singleThreshold: 50000,
+    annualThreshold: 600000,
     rateInd: 10,
     rateOther: 10,
     keywords: /\b(rent|lease|warehouse|godown|office\s*rent|storage\s*charge|premise)/i,

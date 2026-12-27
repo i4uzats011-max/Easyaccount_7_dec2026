@@ -342,7 +342,7 @@ function buildDeterministicCaFallbackResponse(prompt: string, contextSummary?: s
   }
   if (lower.includes("income tax") || lower.includes("40a") || lower.includes("tds") || lower.includes("43b") || lower.includes("269st")) {
     lines.push(
-      "• Income Tax Act Safeguards: (1) Sec 40A(3): Avoid cash payments > Rs 10,000/day per person; (2) Sec 269ST: No cash receipts >= Rs 2,00,000; (3) Sec 43B(h): Pay Micro/Small Udyam vendors within 45 days; (4) TDS u/s 194C (1%/2% >=30k), 194J (10% >=30k), 194I (10% >=2.4L), 194H (5% >=15k) before credit/payment."
+      "• Income Tax Act Safeguards: (1) Sec 40A(3): Avoid cash payments > Rs 10,000/day per person (Rs 35,000 goods carriage freight); (2) Sec 269SS/269T: No cash loans >= Rs 20,000; (3) Sec 269ST: No cash receipts >= Rs 2,00,000; (4) Sec 43B(h): Pay Micro/Small Udyam vendors within 45 days; (5) TDS (ITA 2025 / Finance Act 2025): 194C (1%/2% >30k single or >1L FY agg.), 194J (2%/10% >50k), 194I (2%/10% >50k/mo), 194H (2% >20k), 194T (10% >20k partner), 194Q (0.1% >50L; 206C(1H) omitted w.e.f. 01-Apr-2025)."
     );
   }
   if (lower.includes("freight") || lower.includes("cha") || lower.includes("gst") || lower.includes("b2b") || lower.includes("entry")) {
