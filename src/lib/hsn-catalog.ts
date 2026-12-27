@@ -523,7 +523,7 @@ export function resolveMlHsCode(input: {
       if (topHead && !topHead.hsn.startsWith("99")) {
         return { hsn: extractCleanHsCode(topHead.hsn), gstRate: topHead.gstRate, confidence: topHead.confidence, fromSource: "SALES_HEAD_ML" };
       }
-      return { hsn: "8479", gstRate: 18, confidence: 0.5, fromSource: "DEFAULT" };
+      return { hsn: "", gstRate: 0, confidence: 0, fromSource: "DEFAULT" };
     }
     return { hsn: cleanExplicit, gstRate: lookupHsnByCode(cleanExplicit)?.gstRate ?? topItem?.gstRate ?? topHead?.gstRate ?? 18, confidence: 1, fromSource: "EXPLICIT" };
   }
@@ -537,7 +537,7 @@ export function resolveMlHsCode(input: {
   if (cleanExplicit) {
     return { hsn: cleanExplicit, gstRate: lookupHsnByCode(cleanExplicit)?.gstRate ?? 18, confidence: 0.7, fromSource: "EXPLICIT" };
   }
-  return { hsn: "8471", gstRate: 18, confidence: 0.25, fromSource: "DEFAULT" };
+  return { hsn: "", gstRate: 0, confidence: 0, fromSource: "DEFAULT" };
 }
 
 const HSN_CHAPTER_DESCRIPTIONS: Record<string, { description: string; gstRate: number; type: "GOODS" | "SERVICES" }> = {

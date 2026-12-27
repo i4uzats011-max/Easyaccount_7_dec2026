@@ -28,9 +28,15 @@ export async function runReportAccuracyMl(tenantId: string) {
     `),
     db.execute(sql`
       SELECT
-        ROUND(SUM(CASE WHEN UPPER(COALESCE(opening_balance_type,'DR'))='CR' THEN 0 ELSE ABS(opening_balance::numeric) END), 2)::float8 AS op_dr,
-        ROUND(SUM(CASE WHEN UPPER(COALESCE(opening_balance_type,'DR'))='CR' THEN ABS(opening_balance::numeric) ELSE 0 END), 2)::float8 AS op_cr
-      FROM chart_of_accounts WHERE tenant_id = ${tenantId}::uuid
+        ROUND(COALESCE(SUM(GREATEST(signed_op, 0)), 0), 2)::float8 AS op_dr,
+        ROUND(COALESCE(SUM(GREATEST(-signed_op, 0)), 0), 2)::float8 AS op_cr
+      FROM (
+        SELECT CASE WHEN UPPER(COALESCE(opening_balance_type,'DR'))='CR'
+          THEN -COALESCE(opening_balance::numeric, 0)
+          ELSE COALESCE(opening_balance::numeric, 0)
+        END AS signed_op
+        FROM chart_of_accounts WHERE tenant_id = ${tenantId}::uuid
+      ) t
     `),
     db.execute(sql`
       SELECT

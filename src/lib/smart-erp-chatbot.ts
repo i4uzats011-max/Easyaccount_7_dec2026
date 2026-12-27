@@ -1800,8 +1800,8 @@ export async function runSmartErpChatbotQuery(input: {
           FROM entities e
           LEFT JOIN (
             SELECT entity_id,
-              SUM(CASE WHEN UPPER(COALESCE(opening_balance_type,'DR'))='CR' THEN 0 ELSE ABS(opening_balance) END) AS op_dr,
-              SUM(CASE WHEN UPPER(COALESCE(opening_balance_type,'DR'))='CR' THEN ABS(opening_balance) ELSE 0 END) AS op_cr
+              SUM(GREATEST(CASE WHEN UPPER(COALESCE(opening_balance_type,'DR'))='CR' THEN -COALESCE(opening_balance, 0) ELSE COALESCE(opening_balance, 0) END, 0)) AS op_dr,
+              SUM(GREATEST(-(CASE WHEN UPPER(COALESCE(opening_balance_type,'DR'))='CR' THEN -COALESCE(opening_balance, 0) ELSE COALESCE(opening_balance, 0) END), 0)) AS op_cr
             FROM chart_of_accounts WHERE tenant_id = ${input.tenantId}::uuid ${scopedEntityId ? sql`AND entity_id = ${scopedEntityId}::uuid` : sql``} GROUP BY entity_id
           ) op ON op.entity_id = e.id
           LEFT JOIN (

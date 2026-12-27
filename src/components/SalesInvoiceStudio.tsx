@@ -843,7 +843,7 @@ export function SalesInvoiceStudio({
   // Import / Export, AS-2 Customs Bill of Entry (BOE) & Custom Duty
   const [enableImportExport, setEnableImportExport] = useState(() => Boolean(features.importExport));
   const [boeNumber, setBoeNumber] = useState("");
-  const [boePortCode, setBoePortCode] = useState("INNSA1");
+  const [boePortCode, setBoePortCode] = useState("");
   const [importArchiveId, setImportArchiveId] = useState<string | null>(null);
   const [lastImportVectorMeta, setLastImportVectorMeta] = useState<{ model: string; dims: number } | null>(null);
   const [boeCbicRate, setBoeCbicRate] = useState("85.50");
@@ -2048,7 +2048,7 @@ export function SalesInvoiceStudio({
   const [newItemUnder, setNewItemUnder] = useState("Primary");
   const [newItemGstApplicable, setNewItemGstApplicable] = useState<"Applicable" | "Not Applicable">("Applicable");
   const [newItemHsnSource, setNewItemHsnSource] = useState<"Specify Details Here" | "As per Company/Stock Group">("Specify Details Here");
-  const [newItemHsn, setNewItemHsn] = useState("8471");
+  const [newItemHsn, setNewItemHsn] = useState("");
   const [newItemHsnDesc, setNewItemHsnDesc] = useState("");
   const [newItemRateSource, setNewItemRateSource] = useState<"Specify Details Here" | "As per Company/Stock Group">("Specify Details Here");
   const [newItemTaxability, setNewItemTaxability] = useState<"Taxable" | "Exempt" | "Nil Rated" | "Non-GST">("Taxable");
@@ -3246,7 +3246,7 @@ export function SalesInvoiceStudio({
           ? "Finished Goods"
           : "Trading Goods";
     setNewItemUnder(defaultUnder);
-    const defaultHsn = row?.hsnCode || (features.businessNature === "SERVICES" ? "998314" : "8471");
+    const defaultHsn = row?.hsnCode || "";
     setNewItemHsn(defaultHsn);
     setNewItemHsnDesc(row?.hsnDescription || "");
     setNewItemGstRate(row?.gstRate || "18");
@@ -3908,16 +3908,20 @@ export function SalesInvoiceStudio({
       const json = await res.json();
       const top = json.suggestions?.[0] ?? json.suggestion;
       if (top) {
-        const hsn = String(top.hsn ?? top.hsnCode ?? "8471");
-        const gst = String(top.gstRate ?? 18);
+        const hsn = String(top.hsn ?? top.hsnCode ?? "").trim();
+        const gst = String(top.gstRate ?? "").trim();
+        if (!hsn) {
+          onStatus("No confident HSN match found — please enter HSN/SAC manually.");
+          return;
+        }
         const duty = suggestCustomDutyRateByHsn(hsn, q);
         setNewItemHsn(hsn);
         setNewItemHsnDesc(String(top.description ?? top.category ?? q));
-        setNewItemGstRate(gst);
+        if (gst !== "") setNewItemGstRate(gst);
         setNewItemCustomDutyRate(String(duty.rate));
         setNewItemCustomDutyRule(duty.rule);
         setNewItemCustomDutyVerified(false);
-        onStatus(`${mode === "api" ? "API Key" : "Auto-Fetch"} HSN ${hsn} (${gst}% GST • Duty ${duty.rate}% — please verify)`);
+        onStatus(`${mode === "api" ? "API Key" : "Auto-Fetch"} HSN ${hsn} (${gst || "?"}% GST • Duty ${duty.rate}% — please verify)`);
       }
     } catch {
       // ignore suggestion failures
@@ -6943,15 +6947,15 @@ export function SalesInvoiceStudio({
           docNo: invNo,
           docDate,
           transactionType: showShipTo && consigneeAddress ? 2 : 1,
-          fromGstin: isSales ? currentEntity.gstin || "00AAAAA0000A1ZT" : partyGstin || "00AAAAA0000A1ZT",
+          fromGstin: isSales ? currentEntity.gstin || "" : partyGstin || "",
           fromTrdName: isSales ? currentEntity.name : partyName || "Supplier",
           fromAddr1: isSales
             ? `${currentEntity.address || currentEntity.branch_name || currentEntity.name}`
-            : buyerAddress || "Supplier Address",
-          fromPlace: isSales ? pinDistanceMeta?.fromPlace || currentEntity.branch_name || "Office" : buyerState || "Delhi",
+            : buyerAddress || "",
+          fromPlace: isSales ? pinDistanceMeta?.fromPlace || currentEntity.branch_name || "" : buyerState || "",
           fromPincode: isValidIndianPincode(cleanFromPin) ? Number(cleanFromPin) : undefined,
           fromStateCode: isSales ? fromState : toState,
-          toGstin: isSales ? partyGstin || "00AAAAA0000A1ZT" : currentEntity.gstin || "00AAAAA0000A1ZT",
+          toGstin: isSales ? partyGstin || "" : currentEntity.gstin || "",
           toTrdName: isSales ? consigneeName || partyName || "Buyer" : currentEntity.name,
           toAddr1:
             showShipTo && consigneeAddress

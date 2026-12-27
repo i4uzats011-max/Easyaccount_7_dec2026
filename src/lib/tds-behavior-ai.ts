@@ -177,7 +177,7 @@ function resolveFyDates(fy?: string): { fyLabel: string; from: string; to: strin
 }
 
 function isCompanyPan(pan: string): boolean {
-  return pan.length === 10 && ["C", "F", "T", "A"].includes(pan[3]);
+  return pan.length === 10 && pan[3] !== "P" && pan[3] !== "H";
 }
 
 function getDateAwareRule(rule: TdsSectionRule, fyFrom: string): TdsSectionRule {
@@ -205,6 +205,7 @@ function detectSectionFromBehavior(params: {
   narrations: string[];
   hadPriorTds: boolean;
   isImport: boolean;
+  hasPurchaseVoucher: boolean;
   fySpend: number;
   fyFrom: string;
 }): { rule: TdsSectionRule; confidencePct: number; matchedHint: string } | null {
@@ -219,8 +220,8 @@ function detectSectionFromBehavior(params: {
       return { rule: getDateAwareRule(rule, params.fyFrom), confidencePct: confidence, matchedHint: match[0] };
     }
   }
-  // Check 194Q purely for domestic goods purchase > ₹50L
-  if (params.fySpend > 5000000) {
+  // Check 194Q purely for domestic goods purchase > ₹50L (never trigger on Journal-only parties)
+  if (params.hasPurchaseVoucher && params.fySpend > 5000000) {
     const qRule = BEHAVIOR_TDS_RULES.find((r) => r.section === "194Q")!;
     return { rule: qRule, confidencePct: params.hadPriorTds ? 90 : 76, matchedHint: "domestic_goods_gt_50L" };
   }
@@ -395,6 +396,7 @@ export async function runTdsBehaviorAiAnalysis(params: {
     maxSingleBill: number;
     tdsDeducted: number;
     isImport: boolean;
+    hasPurchaseVoucher: boolean;
     narrations: string[];
     ledgerNames: string[];
     sampleVoucherId: string;
@@ -438,6 +440,7 @@ export async function runTdsBehaviorAiAnalysis(params: {
         maxSingleBill: spend,
         tdsDeducted: vTds,
         isImport: false,
+        hasPurchaseVoucher: v.voucher_type === "PURCHASE",
         narrations: v.narration ? [v.narration.slice(0, 120)] : [],
         ledgerNames: [],
         sampleVoucherId: v.id,
@@ -454,6 +457,7 @@ export async function runTdsBehaviorAiAnalysis(params: {
         existing.samplePostingDate = v.posting_date;
       }
       existing.tdsDeducted += vTds;
+      if (v.voucher_type === "PURCHASE") existing.hasPurchaseVoucher = true;
       if (!existing.pan && panLookup) existing.pan = panLookup;
       if (v.narration && existing.narrations.length < 5) existing.narrations.push(v.narration.slice(0, 120));
     }
@@ -474,6 +478,7 @@ export async function runTdsBehaviorAiAnalysis(params: {
       narrations: va.narrations,
       hadPriorTds: va.tdsDeducted > 0,
       isImport: va.isImport,
+      hasPurchaseVoucher: va.hasPurchaseVoucher,
       fySpend: va.fySpend,
       fyFrom: from,
     });
@@ -531,7 +536,7 @@ export async function runTdsBehaviorAiAnalysis(params: {
     secStats.set(rule.section, st);
 
     const reason = panMissing
-      ? `Sec ${rule.section} threshold crossed (₹${va.fySpend.toLocaleString("en-IN")}) with MISSING PAN — Sec 206AA 20% higher TDS applies.`
+      ? `Sec ${rule.section} threshold crossed (₹${va.fySpend.toLocaleString("en-IN")}) with MISSING PAN — Sec 206AA ${effectiveRate}% higher TDS applies.`
       : va.tdsDeducted > 0
         ? `Behavioral drift: TDS ₹${round2(va.tdsDeducted).toLocaleString("en-IN")} deducted earlier, but expected ₹${expectedTds.toLocaleString("en-IN")} @ ${effectiveRate}% on FY spend.`
         : `Threshold crossed (₹${va.fySpend.toLocaleString("en-IN")} across ${va.vouchersCount} bills) with ₹0 TDS deducted under Sec ${rule.section}.`;
@@ -556,7 +561,7 @@ export async function runTdsBehaviorAiAnalysis(params: {
       severity,
       reason,
       recommendation: panMissing
-        ? `Collect valid PAN in Party Master immediately (avoids 20% Sec 206AA rate) and pass TDS journal for ₹${shortfall.toLocaleString("en-IN")}.`
+        ? `Collect valid PAN in Party Master immediately (avoids ${effectiveRate}% Sec 206AA rate) and pass TDS journal for ₹${shortfall.toLocaleString("en-IN")}.`
         : `Review bill ${va.sampleVoucherNo} and deduct/provision ₹${shortfall.toLocaleString("en-IN")} under Sec ${rule.section} before filing 26Q (prevents ₹${disallowance.toLocaleString("en-IN")} Sec 40(a)(ia) disallowance).`,
       sampleVoucherId: va.sampleVoucherId,
       sampleVoucherNo: va.sampleVoucherNo,
@@ -594,7 +599,7 @@ export async function runTdsBehaviorAiAnalysis(params: {
   }
   if (missingPanVendors > 0) {
     behavioralPatterns.push(
-      `Sec 206AA Exposure: ${missingPanVendors} threshold-crossing vendors lack a 10-character PAN, triggering 20% higher TDS rate.`
+      `Sec 206AA Exposure: ${missingPanVendors} threshold-crossing vendors lack a 10-character PAN, triggering higher TDS rate (20% standard / 5% u/s 194Q).`
     );
   }
   if (consistentDeductors > 0) {

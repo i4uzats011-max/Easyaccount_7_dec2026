@@ -334,7 +334,7 @@ export function InventoryPanel({
   const [sku, setSku] = useState("");
   const [name, setName] = useState("");
   const [stockGroupName, setStockGroupName] = useState("");
-  const [hsnCode, setHsnCode] = useState("8471");
+  const [hsnCode, setHsnCode] = useState("");
   const [gstRate, setGstRate] = useState("18");
   const [description, setDescription] = useState("");
   const [imageUrl, setImageUrl] = useState("");

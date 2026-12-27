@@ -534,9 +534,10 @@ export async function POST(request: Request) {
             ? curQty + effQty
             : curQty - effQty;
     const effectiveUnitCost = d.movementType === "INWARD" ? effCost : curAvg;
+    const denom = Math.max(0, curQty) + effQty;
     const newAvgCost =
-      d.movementType === "INWARD" && newQty > 0
-        ? (Math.max(0, curQty) * curAvg + effQty * effCost) / newQty
+      d.movementType === "INWARD" && denom > 0
+        ? (Math.max(0, curQty) * curAvg + effQty * effCost) / denom
         : curAvg;
 
     await tx
@@ -744,24 +745,26 @@ export async function PATCH(request: Request) {
     updates.effective_from = body.effectiveFrom;
   }
 
-  if (typeof body.hsnCode === "string" && body.hsnCode.trim()) {
+  if (typeof body.hsnCode === "string") {
     const nextHsn = body.hsnCode.trim();
-    const prevHsn = item.hsn_code.trim();
+    const prevHsn = (item.hsn_code || "").trim();
     updates.hsn_code = nextHsn;
-    let hsnHistory: Array<{ effectiveFrom: string; hsnCode: string }> = [];
-    try {
-      hsnHistory = JSON.parse(item.hsn_history || "[]");
-    } catch {
-      hsnHistory = [];
-    }
-    if (hsnHistory.length === 0 && prevHsn) {
-      hsnHistory.push({ effectiveFrom: baseEffective, hsnCode: prevHsn });
-    }
-    if (nextHsn !== prevHsn || hsnHistory.length === 0) {
-      hsnHistory = hsnHistory.filter((h) => h.effectiveFrom !== resolvedEffective);
-      hsnHistory.push({ effectiveFrom: resolvedEffective, hsnCode: nextHsn });
-      hsnHistory.sort((a, b) => a.effectiveFrom.localeCompare(b.effectiveFrom));
-      updates.hsn_history = JSON.stringify(hsnHistory);
+    if (nextHsn) {
+      let hsnHistory: Array<{ effectiveFrom: string; hsnCode: string }> = [];
+      try {
+        hsnHistory = JSON.parse(item.hsn_history || "[]");
+      } catch {
+        hsnHistory = [];
+      }
+      if (hsnHistory.length === 0 && prevHsn) {
+        hsnHistory.push({ effectiveFrom: baseEffective, hsnCode: prevHsn });
+      }
+      if (nextHsn !== prevHsn || hsnHistory.length === 0) {
+        hsnHistory = hsnHistory.filter((h) => h.effectiveFrom !== resolvedEffective);
+        hsnHistory.push({ effectiveFrom: resolvedEffective, hsnCode: nextHsn });
+        hsnHistory.sort((a, b) => a.effectiveFrom.localeCompare(b.effectiveFrom));
+        updates.hsn_history = JSON.stringify(hsnHistory);
+      }
     }
   }
 

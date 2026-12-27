@@ -473,7 +473,7 @@ export function parseTabularSheetRows(rows: string[][]): NormalizedVoucherDraft[
   let carryInv = `IMP-${todayIstIso().slice(5, 10).replace("-", "")}`;
   let carryBoe = "";
   let carryBoeDt = "";
-  let carryPort = "INNSA1";
+  let carryPort = "";
   let carryParty = "Overseas Supplier";
   let carryMode: SheetEntryMode = "IMPORT_PURCHASE";
   let carryCur = "USD";

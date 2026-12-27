@@ -96,9 +96,9 @@ export async function POST(request: Request) {
     );
   }
 
-  const effectiveGstin = String(body.gstin ?? body.fromGstin ?? (savedGstin || "00AAAAA0000A1ZT"));
-  const effectiveUser = String(body.gstinUsername ?? (savedEwayUser || "nic_api_user"));
-  const effectivePass = String(body.password ?? (savedEwayPass || "nic_api_pass"));
+  const effectiveGstin = String(body.gstin ?? body.fromGstin ?? (savedGstin || (testMode ? "00AAAAA0000A1ZT" : "")));
+  const effectiveUser = String(body.gstinUsername ?? (savedEwayUser || (testMode ? "nic_api_user" : "")));
+  const effectivePass = String(body.password ?? (savedEwayPass || (testMode ? "nic_api_pass" : "")));
   const effectiveApiKey =
     typeof body.ewayApiKey === "string" && body.ewayApiKey.trim()
       ? body.ewayApiKey.trim()
@@ -137,6 +137,21 @@ export async function POST(request: Request) {
               ? 0 // Let NIC auto-compute pin-to-pin if distance not yet determined
               : 0;
 
+      if (!testMode) {
+        if (!effectiveGstin || !effectiveUser || !effectivePass) {
+          return NextResponse.json(
+            { error: "Live E-Way Bill requires entity GSTIN, NIC API username, and password." },
+            { status: 400 }
+          );
+        }
+        if (!fromPinValid || !toPinValid) {
+          return NextResponse.json(
+            { error: "Live E-Way Bill requires valid 6-digit From and To pincodes." },
+            { status: 400 }
+          );
+        }
+      }
+
       const makePayload = (dist: number) =>
         buildNicEwayBillPayload({
           supplyType: isInward ? "I" : "O",
@@ -155,7 +170,7 @@ export async function POST(request: Request) {
           fromAddr2: typeof body.fromAddr2 === "string" ? body.fromAddr2 : undefined,
           fromPlace: typeof body.fromPlace === "string" ? body.fromPlace : calculatedDistance?.fromPlace || undefined,
           fromPincode: fromPinValid ? Number(rawFromPin) : undefined,
-          fromStateCode: Number(body.fromStateCode ?? 27),
+          fromStateCode: Number(body.fromStateCode ?? 0),
           actFromStateCode: body.actFromStateCode ? Number(body.actFromStateCode) : undefined,
           toGstin: String(body.toGstin ?? effectiveGstin),
           toTrdName: String(body.toTrdName ?? "Recipient Enterprise"),
@@ -168,20 +183,20 @@ export async function POST(request: Request) {
           toAddr2: typeof body.toAddr2 === "string" ? body.toAddr2 : undefined,
           toPlace: typeof body.toPlace === "string" ? body.toPlace : calculatedDistance?.toPlace || undefined,
           toPincode: toPinValid ? Number(rawToPin) : undefined,
-          toStateCode: Number(body.toStateCode ?? 7),
+          toStateCode: Number(body.toStateCode ?? 0),
           actToStateCode: body.actToStateCode ? Number(body.actToStateCode) : undefined,
           transactionType: ([1, 2, 3, 4].includes(Number(body.transactionType))
             ? Number(body.transactionType)
             : 1) as 1 | 2 | 3 | 4,
           transMode: (body.transMode as "1" | "2" | "3" | "4") ?? "1",
           transDistance: dist,
-          vehicleNo: String(body.vehicleNo ?? "MH01AB1234"),
+          vehicleNo: String(body.vehicleNo ?? (testMode ? "MH01AB1234" : "")),
           salesHeadName: typeof body.salesHeadName === "string" ? body.salesHeadName : undefined,
           itemName: String(body.itemName ?? "Industrial Goods"),
           hsnCode: body.hsnCode !== undefined ? String(body.hsnCode) : undefined,
           quantity: Number(body.quantity ?? 1),
           unit: String(body.unit ?? "NOS"),
-          taxableAmount: Number(body.taxableAmount ?? 60000),
+          taxableAmount: body.taxableAmount !== undefined ? Number(body.taxableAmount) : testMode ? 60000 : 0,
           gstRate: Number(body.gstRate ?? 18),
           totalValue: body.totalValue !== undefined ? Number(body.totalValue) : undefined,
           cgstValue: body.cgstValue !== undefined ? Number(body.cgstValue) : undefined,

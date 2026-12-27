@@ -243,8 +243,8 @@ export async function trainBusinessChatbotModel(params: {
         COALESCE(coa.is_bank_account, false) AS is_bank,
         SUM(
           CASE WHEN UPPER(COALESCE(coa.opening_balance_type, 'DR')) = 'CR'
-            THEN -ABS(COALESCE(coa.opening_balance, 0))
-            ELSE ABS(COALESCE(coa.opening_balance, 0))
+            THEN -COALESCE(coa.opening_balance, 0)
+            ELSE COALESCE(coa.opening_balance, 0)
           END
         )::float8 AS open_signed,
         SUM(COALESCE(jl_agg.dr, 0))::float8 AS dr_sum,

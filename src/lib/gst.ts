@@ -311,7 +311,7 @@ export function buildNicEwayBillPayload(input: {
           return {
             productName: it.productName,
             productDesc: it.productDesc || it.productName,
-            hsnCode: Number(extractCleanHsCode(mlHsn.hsn)) || 8471,
+            hsnCode: Number(extractCleanHsCode(mlHsn.hsn)) || 0,
             quantity: Number(it.quantity) || 1,
             qtyUnit: (it.qtyUnit || "NOS").toUpperCase().slice(0, 3),
             taxableAmount: Number((it.taxableAmount || 0).toFixed(2)),
@@ -332,7 +332,7 @@ export function buildNicEwayBillPayload(input: {
             {
               productName: input.itemName || "Goods Supply",
               productDesc: input.itemName || "Goods Supply",
-              hsnCode: Number(extractCleanHsCode(mlHsn.hsn)) || 8471,
+              hsnCode: Number(extractCleanHsCode(mlHsn.hsn)) || 0,
               quantity: input.quantity || 1,
               qtyUnit: (input.unit || "NOS").toUpperCase().slice(0, 3),
               taxableAmount: baseTaxable,
@@ -346,8 +346,8 @@ export function buildNicEwayBillPayload(input: {
 
   const fromPinNum = Number(String(input.fromPincode ?? "").replace(/\D/g, "").slice(0, 6));
   const toPinNum = Number(String(input.toPincode ?? "").replace(/\D/g, "").slice(0, 6));
-  const validFromPin = fromPinNum >= 100000 && fromPinNum <= 999999 ? fromPinNum : 400001;
-  const validToPin = toPinNum >= 100000 && toPinNum <= 999999 ? toPinNum : 110001;
+  const validFromPin = fromPinNum >= 100000 && fromPinNum <= 999999 ? fromPinNum : 0;
+  const validToPin = toPinNum >= 100000 && toPinNum <= 999999 ? toPinNum : 0;
   const parsedDistance = Number(input.transDistance);
   const safeDistance =
     Number.isFinite(parsedDistance) && parsedDistance >= 0 ? String(Math.round(parsedDistance)) : "0";
@@ -365,17 +365,17 @@ export function buildNicEwayBillPayload(input: {
     docDate: input.docDate,
     fromGstin: input.fromGstin.toUpperCase(),
     fromTrdName: input.fromTrdName,
-    fromAddr1: (input.fromAddr1 || "Registered Address").slice(0, 120),
+    fromAddr1: (input.fromAddr1 || "").slice(0, 120),
     fromAddr2: (input.fromAddr2 || "").slice(0, 120),
-    fromPlace: input.fromPlace || STATE_NAMES[String(input.fromStateCode).padStart(2, "0")] || "Mumbai",
+    fromPlace: input.fromPlace || STATE_NAMES[String(input.fromStateCode).padStart(2, "0")] || "",
     fromPincode: validFromPin,
     actFromStateCode: actFromState,
     fromStateCode: input.fromStateCode,
     toGstin: input.toGstin.toUpperCase(),
     toTrdName: input.toTrdName,
-    toAddr1: (input.toAddr1 || "Recipient / Ship-To Address").slice(0, 120),
+    toAddr1: (input.toAddr1 || "").slice(0, 120),
     toAddr2: (input.toAddr2 || "").slice(0, 120),
-    toPlace: input.toPlace || STATE_NAMES[String(input.toStateCode).padStart(2, "0")] || "Delhi",
+    toPlace: input.toPlace || STATE_NAMES[String(input.toStateCode).padStart(2, "0")] || "",
     toPincode: validToPin,
     actToStateCode: actToState,
     toStateCode: input.toStateCode,
@@ -401,7 +401,7 @@ function splitGstAmounts(gstin: string | null | undefined, partyGstin: string | 
   const iamt = isInterState ? Number(gstAmt.toFixed(2)) : 0;
   const half = isInterState ? 0 : Number((gstAmt / 2).toFixed(2));
   const samt = isInterState ? 0 : Number((gstAmt - half).toFixed(2));
-  return { isInterState, pos: partyState || ownState || "27", iamt, camt: half, samt, csamt: 0 };
+  return { isInterState, pos: partyState || ownState || "", iamt, camt: half, samt, csamt: 0 };
 }
 
 /** Build structured GSTR-1, GSTR-2A, GSTR-2B, and GSTR-3B JSON payloads from posted ledger vouchers. */
@@ -448,7 +448,7 @@ export function buildGstReturnsPack(input: {
     `${String(nowD.getUTCMonth() + 1).padStart(2, "0")}${nowD.getUTCFullYear()}`;
   const isIff = Boolean(input.iffMode);
   const gstins = input.gstEntities.map((e) => e.gstin).filter((g): g is string => Boolean(g));
-  const primaryGstin = gstins[0] ?? "00AAAAA0000A1ZT";
+  const primaryGstin = gstins[0] ?? "";
   const entityGstinMap = new Map(input.gstEntities.map((e) => [e.id, e.gstin]));
   const gstEntityIds = new Set(input.gstEntities.map((e) => e.id));
 
@@ -486,6 +486,7 @@ export function buildGstReturnsPack(input: {
 
   let totalSalesTaxable = 0;
   let totalDomesticSalesTaxable = 0;
+  let outNilExemptTxval = 0;
   let outZeroRatedTxval = 0;
   let outZeroRatedIamt = 0;
   let outDomesticIamt = 0;
@@ -564,7 +565,12 @@ export function buildGstReturnsPack(input: {
       if (isWpay) expWpayList.push(expInv);
       else expWopayList.push(expInv);
     } else {
-      totalDomesticSalesTaxable += txval;
+      const isNilExempt = rt === 0 && gstAmt === 0 && iamt === 0 && camt === 0 && samt === 0 && txval > 0;
+      if (isNilExempt) {
+        outNilExemptTxval += txval;
+      } else {
+        totalDomesticSalesTaxable += txval;
+      }
       outDomesticIamt += iamt;
       if (v.party_gstin) {
         const invObj = {
@@ -597,7 +603,7 @@ export function buildGstReturnsPack(input: {
       }
     }
 
-    const hsnCode = v.hsn_sac || "9983";
+    const hsnCode = v.hsn_sac || "";
     const hCur = hsnMap.get(hsnCode) ?? { num: hsnMap.size + 1, hsn_sc: hsnCode, uqc: "NOS", qty: 0, txval: 0, iamt: 0, camt: 0, samt: 0, csamt: 0 };
     hCur.qty += 1;
     hCur.txval = Number((hCur.txval + txval).toFixed(2));
@@ -646,7 +652,11 @@ export function buildGstReturnsPack(input: {
     const { pos, iamt, camt, samt, csamt } = resolveSplits(cn, ownGstin);
 
     totalSalesTaxable -= txval;
-    totalDomesticSalesTaxable -= txval;
+    if (rt === 0 && gstAmt === 0 && iamt === 0 && camt === 0 && samt === 0 && txval > 0) {
+      outNilExemptTxval -= txval;
+    } else {
+      totalDomesticSalesTaxable -= txval;
+    }
     outDomesticIamt -= iamt;
     outIamt -= iamt;
     outCamt -= camt;
@@ -903,7 +913,7 @@ export function buildGstReturnsPack(input: {
         iamt: Number(outZeroRatedIamt.toFixed(2)),
         csamt: 0,
       },
-      osup_nil_exmp: { txval: 0 },
+      osup_nil_exmp: { txval: Number(outNilExemptTxval.toFixed(2)) },
       isup_rev: {
         txval: Number(rcmTx.toFixed(2)),
         iamt: Number(rcmI.toFixed(2)),
