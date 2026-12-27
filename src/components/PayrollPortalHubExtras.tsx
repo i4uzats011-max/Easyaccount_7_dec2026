@@ -140,7 +140,7 @@ export function PayrollBulkCsvImportBox({
     document.body.appendChild(a);
     a.click();
     a.remove();
-    URL.revokeObjectURL(url);
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
   }
 
   async function commitImport() {
@@ -158,7 +158,7 @@ export function PayrollBulkCsvImportBox({
           rows: parsed,
         }),
       });
-      const j = await res.json();
+      const j = await res.json().catch(() => ({}));
       if (!res.ok) throw new Error(j.error || "Bulk import failed");
       onStatus(`Bulk imported employees: ${j.createdCount} created, ${j.updatedCount} updated ✓`);
       setParsed([]);
@@ -257,14 +257,14 @@ export function PayrollPortalChallansAndNotices({
   const [cAuth, setCAuth] = useState<"EPFO" | "ESIC">("EPFO");
   const [cRef, setCRef] = useState("");
   const [cAmt, setCAmt] = useState("");
-  const [cDate, setCDate] = useState(() => new Date().toISOString().slice(0, 10));
+  const [cDate, setCDate] = useState(() => new Date(Date.now() + 5.5 * 3600 * 1000).toISOString().slice(0, 10));
 
   // Notice form
   const [nForm, setNForm] = useState<PayrollNoticeForm>("EPFO_7A");
   const [nRef, setNRef] = useState("");
   const [nPeriod, setNPeriod] = useState("");
   const [nAmt, setNAmt] = useState("");
-  const [nDue, setNDue] = useState(() => new Date(Date.now() + 15 * 86400000).toISOString().slice(0, 10));
+  const [nDue, setNDue] = useState(() => new Date(Date.now() + 5.5 * 3600 * 1000 + 15 * 86400000).toISOString().slice(0, 10));
 
   // Reply studio modal
   const [replyNotice, setReplyNotice] = useState<NoticeRow | null>(null);
@@ -292,7 +292,7 @@ export function PayrollPortalChallansAndNotices({
         { cache: "no-store" }
       );
       if (!res.ok) return;
-      const j = await res.json();
+      const j = await res.json().catch(() => ({}));
       setChallans(j.store?.challans || []);
       setNotices(j.store?.notices || []);
     } catch {
@@ -316,7 +316,7 @@ export function PayrollPortalChallansAndNotices({
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ tenantId, entityId, ...payload }),
       });
-      const j = await res.json();
+      const j = await res.json().catch(() => ({}));
       if (!res.ok) throw new Error(j.error || "Failed");
       if (j.store) {
         setChallans(j.store.challans || []);
@@ -351,7 +351,7 @@ export function PayrollPortalChallansAndNotices({
           establishmentCode: n.formType.startsWith("EPFO_") ? epfCode || "" : esicCode || "",
         }),
       });
-      const j = await res.json();
+      const j = await res.json().catch(() => ({}));
       if (res.ok && j.draft?.letterText) setReplyText(j.draft.letterText);
     } catch {
       setReplyText("Unable to draft reply.");
@@ -374,7 +374,7 @@ export function PayrollPortalChallansAndNotices({
             <option value="ESIC">ESIC Challan</option>
           </select>
           <input value={cRef} onChange={(e) => setCRef(e.target.value.toUpperCase())} placeholder="TRRN / Challan No." className="rounded border border-slate-300 px-2 py-1.5 font-mono uppercase" />
-          <input type="number" value={cAmt} onChange={(e) => setCAmt(e.target.value)} placeholder="Amount ₹" className="rounded border border-slate-300 px-2 py-1.5 font-mono" />
+          <input type="number" min={0} value={cAmt} onChange={(e) => setCAmt(e.target.value)} placeholder="Amount ₹" className="rounded border border-slate-300 px-2 py-1.5 font-mono" />
           <input type="date" value={cDate} onChange={(e) => setCDate(e.target.value)} className="rounded border border-slate-300 px-2 py-1.5 font-mono" />
         </div>
         <button
@@ -382,7 +382,7 @@ export function PayrollPortalChallansAndNotices({
           disabled={busy || !cRef.trim()}
           onClick={async () => {
             const ok = await mutate(
-              { action: "UPSERT_CHALLAN", challan: { authority: cAuth, monthKey, challanRef: cRef.trim(), amountPaid: Number(cAmt) || 0, paidDate: cDate, status: "PAID" } },
+              { action: "UPSERT_CHALLAN", challan: { authority: cAuth, monthKey, challanRef: cRef.trim(), amountPaid: Math.max(0, Number(cAmt) || 0), paidDate: cDate, status: "PAID" } },
               `Saved ${cAuth} challan ${cRef.trim()} ✓`
             );
             if (ok) {
@@ -406,7 +406,7 @@ export function PayrollPortalChallansAndNotices({
                 </div>
                 <div className="flex items-center gap-2">
                   <span className="font-mono font-bold text-emerald-700">₹{Number(c.amountPaid).toLocaleString("en-IN")}</span>
-                  <button type="button" aria-label={`Delete challan ${c.challanRef}`} onClick={() => void mutate({ action: "DELETE_CHALLAN", id: c.id }, "Removed challan")} className="text-rose-500">
+                  <button type="button" aria-label={`Delete challan ${c.challanRef}`} onClick={() => { if (!window.confirm(`Delete challan ${c.challanRef}?`)) return; void mutate({ action: "DELETE_CHALLAN", id: c.id }, "Removed challan"); }} className="text-rose-500">
                     <Trash2 className="h-3.5 w-3.5" />
                   </button>
                 </div>
@@ -436,7 +436,7 @@ export function PayrollPortalChallansAndNotices({
           </select>
           <input value={nRef} onChange={(e) => setNRef(e.target.value)} placeholder="Notice Ref No." className="rounded border border-slate-300 px-2 py-1.5 font-mono" />
           <input value={nPeriod} onChange={(e) => setNPeriod(e.target.value)} placeholder={`Period (${monthKey})`} className="rounded border border-slate-300 px-2 py-1.5 font-mono" />
-          <input type="number" value={nAmt} onChange={(e) => setNAmt(e.target.value)} placeholder="Demand ₹" className="rounded border border-slate-300 px-2 py-1.5 font-mono" />
+          <input type="number" min={0} value={nAmt} onChange={(e) => setNAmt(e.target.value)} placeholder="Demand ₹" className="rounded border border-slate-300 px-2 py-1.5 font-mono" />
         </div>
         <div className="flex flex-wrap items-center gap-2">
           <input type="date" value={nDue} onChange={(e) => setNDue(e.target.value)} className="rounded border border-slate-300 px-2 py-1.5 font-mono" />
@@ -445,7 +445,7 @@ export function PayrollPortalChallansAndNotices({
             disabled={busy || !nRef.trim()}
             onClick={async () => {
               const ok = await mutate(
-                { action: "UPSERT_NOTICE", notice: { formType: nForm, referenceNo: nRef.trim(), periodLabel: nPeriod || monthKey, demandAmount: Number(nAmt) || 0, dueDate: nDue, status: "OPEN" } },
+                { action: "UPSERT_NOTICE", notice: { formType: nForm, referenceNo: nRef.trim(), periodLabel: nPeriod || monthKey, demandAmount: Math.max(0, Number(nAmt) || 0), dueDate: nDue, status: "OPEN" } },
                 `Logged notice ${nRef.trim()} ✓`
               );
               if (ok) {
@@ -476,7 +476,7 @@ export function PayrollPortalChallansAndNotices({
                   >
                     Draft Reply
                   </button>
-                  <button type="button" aria-label={`Delete notice ${n.referenceNo}`} onClick={() => void mutate({ action: "DELETE_NOTICE", id: n.id }, "Removed notice")} className="text-rose-500">
+                  <button type="button" aria-label={`Delete notice ${n.referenceNo}`} onClick={() => { if (!window.confirm(`Delete notice ${n.referenceNo}?`)) return; void mutate({ action: "DELETE_NOTICE", id: n.id }, "Removed notice"); }} className="text-rose-500">
                     <Trash2 className="h-3.5 w-3.5" />
                   </button>
                 </div>
@@ -510,8 +510,14 @@ export function PayrollPortalChallansAndNotices({
                   <button
                     type="button"
                     onClick={() => {
-                      navigator.clipboard?.writeText(replyText).catch(() => {});
-                      onStatus("Copied reply draft to clipboard ✓");
+                      if (navigator.clipboard?.writeText) {
+                        navigator.clipboard.writeText(replyText).then(
+                          () => onStatus("Copied reply draft to clipboard ✓"),
+                          () => onError("Clipboard permission denied")
+                        );
+                      } else {
+                        onError("Clipboard unavailable");
+                      }
                     }}
                     className="inline-flex items-center gap-1 rounded-lg border border-slate-300 px-3 py-1.5 font-semibold"
                   >
@@ -528,7 +534,7 @@ export function PayrollPortalChallansAndNotices({
                       document.body.appendChild(a);
                       a.click();
                       a.remove();
-                      URL.revokeObjectURL(url);
+                      setTimeout(() => URL.revokeObjectURL(url), 1000);
                     }}
                     className="inline-flex items-center gap-1 rounded-lg border border-slate-300 px-3 py-1.5 font-semibold"
                   >

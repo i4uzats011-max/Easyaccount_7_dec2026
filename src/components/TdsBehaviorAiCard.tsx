@@ -9,6 +9,11 @@ function fmt(n: number): string {
   return Number(n || 0).toLocaleString("en-IN", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 }
 
+function getIstFyStartYear(): number {
+  const ist = new Date(Date.now() + 5.5 * 3600 * 1000);
+  return ist.getUTCMonth() >= 3 ? ist.getUTCFullYear() : ist.getUTCFullYear() - 1;
+}
+
 export function TdsBehaviorAiCard({
   tenantId,
   selectedEntityId,
@@ -16,7 +21,12 @@ export function TdsBehaviorAiCard({
   tenantId: string;
   selectedEntityId: string;
 }) {
-  const [fy, setFy] = useState("2026-27");
+  const [fyStartYear] = useState(getIstFyStartYear);
+  const fyOptions = [0, -1, -2].map((off) => {
+    const sy = fyStartYear + off;
+    return `${sy}-${String((sy + 1) % 100).padStart(2, "0")}`;
+  });
+  const [fy, setFy] = useState(() => fyOptions[0]);
   const [scanTick, setScanTick] = useState(0);
   const [data, setData] = useState<TdsBehaviorAnalysis | null>(null);
   const [loading, setLoading] = useState(false);
@@ -94,9 +104,9 @@ export function TdsBehaviorAiCard({
             onChange={(e) => setFy(e.target.value)}
             className="rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-[11px] font-semibold"
           >
-            <option value="2026-27">FY 2026-27</option>
-            <option value="2025-26">FY 2025-26</option>
-            <option value="2024-25">FY 2024-25</option>
+            {fyOptions.map((opt) => (
+              <option key={opt} value={opt}>FY {opt}</option>
+            ))}
           </select>
           <button
             type="button"

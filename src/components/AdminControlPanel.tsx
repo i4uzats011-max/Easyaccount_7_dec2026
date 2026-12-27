@@ -87,8 +87,8 @@ export function AdminControlPanel({
   const loadOverview = useCallback(async () => {
     setBusy(true);
     try {
-      const res = await fetch(`/api/admin/overview?tenantId=${tenantId}`);
-      const json = await res.json();
+      const res = await fetch(`/api/admin/overview?tenantId=${encodeURIComponent(tenantId)}`);
+      const json = await res.json().catch(() => ({}));
       if (!res.ok) throw new Error(json.error ?? "Failed to load Admin Control Center");
       setOverview(json);
     } catch (err) {
@@ -102,8 +102,8 @@ export function AdminControlPanel({
     let active = true;
     (async () => {
       try {
-        const res = await fetch(`/api/admin/overview?tenantId=${tenantId}`);
-        const json = await res.json();
+        const res = await fetch(`/api/admin/overview?tenantId=${encodeURIComponent(tenantId)}`);
+        const json = await res.json().catch(() => ({}));
         if (!active) return;
         if (!res.ok) throw new Error(json.error ?? "Failed to load Admin Control Center");
         setOverview(json);
@@ -134,7 +134,7 @@ export function AdminControlPanel({
           featureFlags: nextFlags,
         }),
       });
-      const json = await res.json();
+      const json = await res.json().catch(() => ({}));
       if (!res.ok) throw new Error(json.error ?? "Toggle update failed");
       onNotify(`Admin toggled "${key}" -> ${nextFlags[key] ? "ON" : "OFF"}`);
       await Promise.all([loadOverview(), onWorkspaceRefresh()]);
@@ -150,7 +150,7 @@ export function AdminControlPanel({
     try {
       let res: Response;
       if (kind === "verify_agent") {
-        res = await fetch(`/api/agent/verify?tenantId=${tenantId}`);
+        res = await fetch(`/api/agent/verify?tenantId=${encodeURIComponent(tenantId)}`);
       } else if (kind === "ewb_agent") {
         res = await fetch("/api/gst/gsp", {
           method: "POST",
@@ -164,7 +164,15 @@ export function AdminControlPanel({
           body: JSON.stringify({ action: "retrain", tenantId }),
         });
       }
-      const json = await res.json();
+      const json = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        setAgentOutput(json && Object.keys(json).length > 0 ? json : { error: `HTTP ${res.status}` });
+        throw new Error(
+          typeof json.error === "string" && json.error
+            ? json.error
+            : `Workflow "${kind}" failed (HTTP ${res.status})`
+        );
+      }
       setAgentOutput(json);
       onNotify(`Admin Workflow "${kind}" executed cleanly.`);
       if (kind === "retrain_ml") await loadOverview();
@@ -374,7 +382,7 @@ export function AdminControlPanel({
       {overview && (
         <div className="rounded-xl border border-slate-800 bg-slate-900/70 p-5 space-y-3">
           <h3 className="text-sm font-semibold text-white flex items-center gap-2">
-            <Activity className="h-4 w-4 shrink-0 text-sky-400" /> GitHub Actions Auto-Deploy Pipeline (Easyaccount_7_dec2026)
+            <Activity className="h-4 w-4 shrink-0 text-sky-400" /> CI/CD Auto-Deploy Pipeline
           </h3>
           <div className="space-y-1.5 text-xs">
             {overview.workflowRuns.length === 0 ? (

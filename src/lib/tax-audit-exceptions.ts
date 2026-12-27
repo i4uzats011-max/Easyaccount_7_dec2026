@@ -83,6 +83,17 @@ function safeParseDateMs(raw?: string | null): number | null {
     const [d, m, y] = trimmed.split(/[-/]/);
     iso = `${y}-${m}-${d}`;
   }
+  const isoM = iso.match(/^(\d{4})-(\d{2})-(\d{2})(?:$|[T\s])/);
+  if (isoM) {
+    const y = Number(isoM[1]);
+    const mo = Number(isoM[2]);
+    const dy = Number(isoM[3]);
+    const dt = new Date(Date.UTC(y, mo - 1, dy));
+    if (dt.getUTCFullYear() !== y || dt.getUTCMonth() !== mo - 1 || dt.getUTCDate() !== dy) {
+      return null;
+    }
+    return dt.getTime();
+  }
   const ms = Date.parse(iso);
   return Number.isFinite(ms) ? ms : null;
 }
@@ -195,7 +206,7 @@ export function evaluateStatutoryTaxAnd180DayExceptions(input: {
   asOfDate?: string;
 }): EvaluatedExceptionsBundle {
   const { postedVouchers, allVouchers, entityMap, billRows } = input;
-  const asOfIso = toIsoDate(input.asOfDate, new Date().toISOString().slice(0, 10));
+  const asOfIso = toIsoDate(input.asOfDate, new Date(Date.now() + 5.5 * 3600 * 1000).toISOString().slice(0, 10));
   const asOfMs = safeParseDateMs(asOfIso) ?? Date.now();
 
   const incomeTaxAll: TaxLawExceptionItem[] = [];

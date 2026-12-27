@@ -138,7 +138,8 @@ export function buildCreditOrDebitNote(input: {
     throw new Error(`Unsupported credit/debit note reason code: ${String(input.reason)}`);
   }
   const taxable = Math.max(0, round2(input.taxableValue));
-  const rate = meta.reversesGst ? Math.max(0, Number(input.gstRate || 0)) : 0;
+  const rawRate = Number(input.gstRate || 0);
+  const rate = meta.reversesGst && Number.isFinite(rawRate) ? Math.min(100, Math.max(0, rawRate)) : 0;
   const useIgst = input.isInterState || Boolean(input.isImport);
 
   const gstTotal = rate > 0 ? round2((taxable * rate) / 100) : 0;

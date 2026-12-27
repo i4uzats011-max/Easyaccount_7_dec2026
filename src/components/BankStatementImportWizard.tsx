@@ -176,7 +176,7 @@ function toReviewRow(p: BankPredictedRow): ReviewRow {
   return {
     rowKey: p.rowKey,
     suspenseId: p.suspenseId ?? null,
-    date: p.date || new Date().toISOString().slice(0, 10),
+    date: p.date || new Date(Date.now() + 5.5 * 3600 * 1000).toISOString().slice(0, 10),
     partyName: hasStrongMatch ? p.predictedLedgerName : p.partyName || "",
     amount: p.amount > 0 ? p.amount.toFixed(2) : "",
     type: p.type,
@@ -697,7 +697,7 @@ export function BankStatementImportWizard({
       {
         rowKey: key,
         suspenseId: null,
-        date: new Date().toISOString().slice(0, 10),
+        date: new Date(Date.now() + 5.5 * 3600 * 1000).toISOString().slice(0, 10),
         partyName: "",
         amount: "",
         type: "PAYMENT",

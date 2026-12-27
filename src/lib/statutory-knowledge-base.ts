@@ -135,7 +135,7 @@ export const STATUTORY_KNOWLEDGE_BASE: StatutoryRuleEntry[] = [
     effectiveNote: "Monthly Deposit: 7th • Sec 43B(h) Active",
     summary: "Enforces timely deduction/deposit of TDS (194C, 194J, 194I, 194H, 194Q, 194T, 195), TCS (206C(1)/394), quarterly returns (24Q/26Q/27Q/27EQ), and MSME Micro/Small 45-day disallowance.",
     keyRequirements: [
-      "Key Finance Act 2024-25 & ITA 2025 rates/thresholds: 194H 2% (≥ ₹20k), 194J 2%/10% (≥ ₹50k), 194I 2%/10% (≥ ₹50k/mo, ₹6L/yr equiv.), 194T 10% (≥ ₹20k partner pay), 194Q 0.1% (> ₹50L, No-PAN 5% cap).",
+      "Key Finance Act 2024-25 & ITA 2025 rates/thresholds: 194H 2% (> ₹20k), 194J 2%/10% (> ₹50k), 194I 2%/10% (> ₹50k/mo), 194T 10% (> ₹20k partner pay), 194Q 0.1% (> ₹50L, No-PAN 5% cap).",
       "TCS: Scrap u/s 206C(1) / ITA 2025 Sec 394 is 2% w.e.f. 01-Apr-2026 (was 1%); Sec 206C(1H) on sale of goods omitted w.e.f. 01-Apr-2025.",
       "Disallowance if Micro/Small Enterprise dues remain unpaid beyond 15 days (no agreement) or 45 days (written agreement).",
       "Applies to Traders only if registered for retail/wholesale under UDYAM; Manufacturing & Services covered.",

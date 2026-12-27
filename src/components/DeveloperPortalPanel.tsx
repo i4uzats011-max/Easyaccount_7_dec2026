@@ -343,16 +343,20 @@ export function DeveloperPortalPanel({
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ action: "export_tenant_json", tenantId: tenantId || undefined }),
       });
-      const json = await res.json();
+      const json = await res.json().catch(() => ({}));
       if (!res.ok) throw new Error(json.error ?? "Export failed");
       const blob = new Blob([JSON.stringify(json.snapshot, null, 2)], {
         type: "application/json",
       });
+      const url = URL.createObjectURL(blob);
       const a = document.createElement("a");
-      a.href = URL.createObjectURL(blob);
-      a.download = `easyaccount-backup-${(tenantId || "all").slice(0, 8)}-${new Date().toISOString().slice(0, 10)}.json`;
+      a.href = url;
+      const istDate = new Date(Date.now() + 5.5 * 3600 * 1000).toISOString().slice(0, 10);
+      a.download = `easyaccount-backup-${(tenantId || "all").slice(0, 8)}-${istDate}.json`;
+      document.body.appendChild(a);
       a.click();
-      URL.revokeObjectURL(a.href);
+      a.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 1000);
       onNotify("Downloaded full database JSON snapshot for this workspace.");
     } catch (err) {
       onError(err instanceof Error ? err.message : "Export failed");

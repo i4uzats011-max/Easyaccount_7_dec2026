@@ -18,9 +18,9 @@ function round2(n: number): number {
 }
 
 export function fyLabelFromFromDate(fromIso: string): string {
-  const now = new Date();
-  const y = Number((fromIso || "").slice(0, 4)) || now.getFullYear();
-  const m = Number((fromIso || "").slice(5, 7)) || now.getMonth() + 1;
+  const now = new Date(Date.now() + 5.5 * 3600 * 1000);
+  const y = Number((fromIso || "").slice(0, 4)) || now.getUTCFullYear();
+  const m = Number((fromIso || "").slice(5, 7)) || now.getUTCMonth() + 1;
   const start = m >= 4 ? y : y - 1;
   return `${start}-${String(start + 1).slice(-2)}`;
 }
@@ -234,8 +234,8 @@ export async function generateSchedule3BalanceSheetAndNotes(opts: {
   await ensureSchedule3MappingTables();
 
   const scopeId = opts.entityId && opts.entityId !== "ALL" ? opts.entityId : null;
-  const nowD = new Date();
-  const defFyStart = nowD.getMonth() >= 3 ? nowD.getFullYear() : nowD.getFullYear() - 1;
+  const nowD = new Date(Date.now() + 5.5 * 3600 * 1000);
+  const defFyStart = nowD.getUTCMonth() >= 3 ? nowD.getUTCFullYear() : nowD.getUTCFullYear() - 1;
   const from = opts.from && /^\d{4}-\d{2}-\d{2}$/.test(opts.from) ? opts.from : `${defFyStart}-04-01`;
   const to = opts.to && /^\d{4}-\d{2}-\d{2}$/.test(opts.to) ? opts.to : `${defFyStart + 1}-03-31`;
   const fyLabel = (opts.fyLabel || "").trim() || fyLabelFromFromDate(from);

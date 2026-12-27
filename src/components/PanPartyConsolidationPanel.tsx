@@ -100,7 +100,7 @@ export function PanPartyConsolidationPanel({
       const res = await fetch(`/api/accounting/pan-ledger?${qs.toString()}`, {
         cache: "no-store",
       });
-      const json = await res.json();
+      const json = await res.json().catch(() => ({}));
       if (!res.ok) throw new Error(json.error || "Failed to scan same-GSTIN duplicates");
       setGstinPreview({
         totalGstinsScanned: Number(json.totalGstinsScanned || 0),
@@ -144,7 +144,7 @@ export function PanPartyConsolidationPanel({
           apply: true,
         }),
       });
-      const json = await res.json();
+      const json = await res.json().catch(() => ({}));
       if (!res.ok) throw new Error(json.error || "Same-GSTIN standardization failed");
       const t = json.totals ?? {};
       const skippedCount = Array.isArray(json.skippedCollisions) ? json.skippedCollisions.length : 0;
@@ -179,7 +179,7 @@ export function PanPartyConsolidationPanel({
           aliasNames: standardizeTarget.ledgerAliases,
         }),
       });
-      const json = await res.json();
+      const json = await res.json().catch(() => ({}));
       if (!res.ok) throw new Error(json.error || "Name standardization failed");
       setStandardizeNotice(
         `Standardized to "${json.canonicalName}" across subsidiaries (${json.updatedPartyProfiles} parties, ${json.updatedVouchers} vouchers, ${json.updatedChartOfAccounts} ledgers, ${json.updatedBillAllocations} bills updated).`
@@ -209,7 +209,7 @@ export function PanPartyConsolidationPanel({
       const res = await fetch(`/api/accounting/pan-ledger?${qs.toString()}`, {
         cache: "no-store",
       });
-      const json = await res.json();
+      const json = await res.json().catch(() => ({}));
       if (!res.ok) throw new Error(json.error || "Failed to load PAN consolidated ledgers");
       setSummary(json);
     } catch (err) {
@@ -238,7 +238,7 @@ export function PanPartyConsolidationPanel({
       const res = await fetch(`/api/accounting/pan-ledger?${qs.toString()}`, {
         cache: "no-store",
       });
-      const json = await res.json();
+      const json = await res.json().catch(() => ({}));
       if (res.ok && json.statement) {
         setStatementModal(json.statement);
       } else {
@@ -293,8 +293,10 @@ export function PanPartyConsolidationPanel({
     const a = document.createElement("a");
     a.href = url;
     a.download = `PAN_LEDGER_${statementModal.pan || statementModal.canonicalName.replace(/\W+/g, "_")}.csv`;
+    document.body.appendChild(a);
     a.click();
-    URL.revokeObjectURL(url);
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
   }
 
   const decisionBadge = (row: ConsolidatedPanPartyRow) => {

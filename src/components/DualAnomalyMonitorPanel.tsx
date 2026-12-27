@@ -142,8 +142,10 @@ export function DualAnomalyMonitorPanel({
       });
       const res = await fetch(`/api/ml/anomaly-monitor?${qs.toString()}`, { cache: "no-store" });
       if (!res.ok) return;
-      const json = (await res.json()) as AnomalyApiResponse;
+      const json = (await res.json().catch(() => ({}))) as AnomalyApiResponse;
       if (json.ok) setData(json);
+    } catch {
+      // Transient fetch failure; next manual scan surfaces error
     } finally {
       setLoading(false);
     }
@@ -165,13 +167,15 @@ export function DualAnomalyMonitorPanel({
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ action: "run_full_scan", tenantId }),
       });
-      const json = await res.json();
+      const json = await res.json().catch(() => ({}));
       if (res.ok && json.ok) {
         setStatusMsg(`ML Scan complete — ${json.totalActive} active anomaly item(s), Dr/Cr health ${json.drCrModel?.healthScorePct ?? 100}%.`);
         await load();
       } else {
         setStatusMsg(json.error || "Scan failed");
       }
+    } catch (err) {
+      setStatusMsg(err instanceof Error ? err.message : "Scan request failed");
     } finally {
       setScanning(false);
     }
@@ -179,24 +183,28 @@ export function DualAnomalyMonitorPanel({
 
   async function verifyAnomaly(anomalyId: string) {
     setStatusMsg(null);
-    const res = await fetch("/api/ml/anomaly-monitor", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        action: "verify_anomaly",
-        tenantId,
-        anomalyId,
-        role,
-        note: verifyNote.trim() || undefined,
-      }),
-    });
-    const json = await res.json();
-    if (res.ok && json.ok) {
-      setStatusMsg(json.message);
-      setVerifyNote("");
-      await load();
-    } else {
-      setStatusMsg(json.error || "Verification failed");
+    try {
+      const res = await fetch("/api/ml/anomaly-monitor", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          action: "verify_anomaly",
+          tenantId,
+          anomalyId,
+          role,
+          note: verifyNote.trim() || undefined,
+        }),
+      });
+      const json = await res.json().catch(() => ({}));
+      if (res.ok && json.ok) {
+        setStatusMsg(json.message);
+        setVerifyNote("");
+        await load();
+      } else {
+        setStatusMsg(json.error || "Verification failed");
+      }
+    } catch (err) {
+      setStatusMsg(err instanceof Error ? err.message : "Verification request failed");
     }
   }
 
@@ -212,10 +220,12 @@ export function DualAnomalyMonitorPanel({
         method: "POST",
         body: fd,
       });
-      const json = await res.json();
+      const json = await res.json().catch(() => ({}));
       setStatusMsg(json.message || json.error || "PDF compared.");
       setUploadVoucherId("");
       await load();
+    } catch (err) {
+      setStatusMsg(err instanceof Error ? err.message : "PDF comparison failed");
     } finally {
       setUploadBusy(false);
     }

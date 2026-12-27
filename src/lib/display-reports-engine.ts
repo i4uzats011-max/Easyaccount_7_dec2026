@@ -460,7 +460,7 @@ async function loadTenantDataset(opts: ReportFilterOptions): Promise<LoadedDatas
   }
 
   const latestPosting = scopedVouchers.reduce((mx, v) => (v.posting_date > mx ? v.posting_date : mx), "");
-  const asOfDate = latestPosting || new Date().toISOString().slice(0, 10);
+  const asOfDate = latestPosting || new Date(Date.now() + 5.5 * 3600 * 1000).toISOString().slice(0, 10);
 
   return {
     entities: scopedEntities,
@@ -1496,7 +1496,7 @@ interface TrialBalanceTreeNode {
     for (const vt of standardVoucherLabels) {
       typeCounts.set(vt, { voucherType: vt, total: 0, cancelled: 0, optional: 0, postDated: 0 });
     }
-    const todayIso = new Date().toISOString().slice(0, 10);
+    const todayIso = new Date(Date.now() + 5.5 * 3600 * 1000).toISOString().slice(0, 10);
     for (const v of ds.vouchers) {
       const entry = typeCounts.get(v.voucher_type) ?? { voucherType: v.voucher_type, total: 0, cancelled: 0, optional: 0, postDated: 0 };
       entry.total += 1;
@@ -2160,8 +2160,8 @@ interface TrialBalanceTreeNode {
         };
       })(),
       utilities: (() => {
-        const fyNow = new Date();
-        const defFyStart = `${fyNow.getMonth() >= 3 ? fyNow.getFullYear() : fyNow.getFullYear() - 1}-04-01`;
+        const fyNow = new Date(Date.now() + 5.5 * 3600 * 1000);
+        const defFyStart = `${fyNow.getUTCMonth() >= 3 ? fyNow.getUTCFullYear() : fyNow.getUTCFullYear() - 1}-04-01`;
         return {
           gstRateSetupItems: ds.items.map((i) => ({ id: i.id, kind: "STOCK_ITEM", name: i.name, taxability: Number(i.gst_rate || 0) > 0 ? "Taxable" : "Exempt", gstRate: Number(i.gst_rate || 0), hsnSac: i.hsn_code || "", effectiveFrom: i.effective_from || defFyStart })),
           gstRateSetupLedgers: ds.accounts.map((a) => ({ id: a.id, kind: "LEDGER", name: a.name, taxability: a.gst_applicable ? "Taxable" : "Not Applicable", gstRate: Number(a.gst_rate || 0), hsnSac: a.hsn_sac_code || "", effectiveFrom: a.effective_from || defFyStart })),
@@ -2235,7 +2235,7 @@ interface TrialBalanceTreeNode {
   }
 
   if (mode === "exceptions") {
-    const todayIso = new Date().toISOString().slice(0, 10);
+    const todayIso = new Date(Date.now() + 5.5 * 3600 * 1000).toISOString().slice(0, 10);
     const optionalVouchers = ds.vouchers.filter((v) => v.status === "OPTIONAL").map((v) => enrichVoucherRow(v, ds));
     const cancelledVouchers = ds.vouchers.filter((v) => v.status === "CANCELLED").map((v) => enrichVoucherRow(v, ds));
     const postDatedVouchers = ds.vouchers
@@ -2457,6 +2457,7 @@ export async function duplicateVoucherById(tenantId: string, voucherId: string, 
         created_by: createdBy,
         tally_guid: "",
         tally_remote_id: "",
+        irn_no: "",
         irn_ack_no: "",
         irn_ack_date: "",
         irn_status: "",

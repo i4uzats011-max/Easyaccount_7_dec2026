@@ -54,7 +54,7 @@ export function LedgerReconcilePanel({
       if (accountId) fd.set("accountId", accountId);
       fd.set("file", file);
       const res = await fetch("/api/accounting/ledger-reconcile", { method: "POST", body: fd });
-      const json = await res.json();
+      const json = await res.json().catch(() => ({}));
       if (!res.ok) throw new Error(json.error || "Reconciliation failed");
       setResult(json);
     } catch (err) {

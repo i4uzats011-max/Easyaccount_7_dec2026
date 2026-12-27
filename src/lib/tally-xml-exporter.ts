@@ -45,8 +45,8 @@ function escapeXml(value: unknown): string {
 
 function isoToTallyDate(iso: string | null | undefined): string {
   if (!iso || !/^\d{4}-\d{2}-\d{2}/.test(iso)) {
-    const now = new Date();
-    const fyStart = now.getMonth() >= 3 ? now.getFullYear() : now.getFullYear() - 1;
+    const ist = new Date(Date.now() + 330 * 60_000);
+    const fyStart = ist.getUTCMonth() >= 3 ? ist.getUTCFullYear() : ist.getUTCFullYear() - 1;
     return `${fyStart}0401`;
   }
   return iso.slice(0, 10).replace(/-/g, "");

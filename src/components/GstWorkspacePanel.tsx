@@ -107,7 +107,7 @@ function downloadJsonFile(filename: string, data: unknown) {
   document.body.appendChild(a);
   a.click();
   a.remove();
-  URL.revokeObjectURL(url);
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
 
 /** Parses standard GSTN / gstinapi.in B2B / GSTR-2A / GSTR-2B / GSTR-1 invoice payloads cleanly. */
@@ -2449,7 +2449,7 @@ export function GstWorkspacePanel({
               [
                 ["generate", "1. Generate EWB (4 Combinations)"],
                 ["manage", "2. Manage EWB (Details / Vehicle / Extend / Cancel)"],
-                ["queue_guide", "3. Consignments (>= ₹50k) & Rule 138"],
+                ["queue_guide", "3. Consignments (> ₹50k) & Rule 138"],
               ] as const
             ).map(([id, lbl]) => (
               <button key={id} type="button" onClick={() => setEwbSubTab(id)} className={`rounded-md px-3 py-1.5 font-semibold ${ewbSubTab === id ? "bg-white text-[#4c3cce] shadow-sm" : "text-slate-600"}`}>
@@ -2540,7 +2540,7 @@ export function GstWorkspacePanel({
                       subSupplyDesc: ewbSubSupplyDesc,
                       docType: ewbDocType,
                       docNo: ewbDocNo || "DOC-001",
-                      docDateIso: new Date().toISOString().slice(0, 10),
+                      docDateIso: new Date(Date.now() + 5.5 * 3600 * 1000).toISOString().slice(0, 10),
                       transType: Number(transactionType),
                       fromGstin: ewbSubSupplyType === 2 ? "URP" : currentEntity?.gstin || "URP",
                       fromName: currentEntity?.name || "Consignor",

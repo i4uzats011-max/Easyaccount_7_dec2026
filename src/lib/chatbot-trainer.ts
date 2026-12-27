@@ -363,18 +363,18 @@ export async function trainBusinessChatbotModel(params: {
     db.execute(sql`
       SELECT
         COUNT(*)::int AS total_skus,
-        COALESCE(SUM(qty_on_hand * avg_cost), 0)::float8 AS stock_val,
+        COALESCE(SUM(CASE WHEN qty_on_hand > 0 AND avg_cost > 0 THEN qty_on_hand * avg_cost ELSE 0 END), 0)::float8 AS stock_val,
         COUNT(*) FILTER (WHERE qty_on_hand <= reorder_level)::int AS low_stock_cnt
       FROM inventory_items
       WHERE tenant_id = ${tenantId}::uuid
         ${scopedEntityId ? sql`AND entity_id = ${scopedEntityId}::uuid` : sql``}
     `),
     db.execute(sql`
-      SELECT name, COALESCE(hsn_code, '') AS hsn_code, qty_on_hand::float8 AS qty, unit, avg_cost::float8 AS avg_cost, (qty_on_hand * avg_cost)::float8 AS val, reorder_level::float8 AS reorder_level
+      SELECT name, COALESCE(hsn_code, '') AS hsn_code, qty_on_hand::float8 AS qty, unit, avg_cost::float8 AS avg_cost, (CASE WHEN qty_on_hand > 0 AND avg_cost > 0 THEN qty_on_hand * avg_cost ELSE 0 END)::float8 AS val, reorder_level::float8 AS reorder_level
       FROM inventory_items
       WHERE tenant_id = ${tenantId}::uuid
         ${scopedEntityId ? sql`AND entity_id = ${scopedEntityId}::uuid` : sql``}
-      ORDER BY (qty_on_hand * avg_cost) DESC
+      ORDER BY (CASE WHEN qty_on_hand > 0 AND avg_cost > 0 THEN qty_on_hand * avg_cost ELSE 0 END) DESC
       LIMIT 15
     `),
     db.execute(sql`

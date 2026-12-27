@@ -102,15 +102,25 @@ function round2(n: number): number {
   return Number((Number.isFinite(n) ? n : 0).toFixed(2));
 }
 
+function todayIstIso(): string {
+  return new Date(Date.now() + 330 * 60_000).toISOString().slice(0, 10);
+}
+
+function isValidUtcIso(yy: number, mm: number, dd: number): boolean {
+  if (yy < 1990 || yy > 2100 || mm < 1 || mm > 12 || dd < 1 || dd > 31) return false;
+  const d = new Date(Date.UTC(yy, mm - 1, dd));
+  return d.getUTCFullYear() === yy && d.getUTCMonth() === mm - 1 && d.getUTCDate() === dd;
+}
+
 export function normalizeInvoiceDate(raw: string | undefined | null): string {
   const s = String(raw ?? "").trim();
-  if (!s) return new Date().toISOString().slice(0, 10);
+  if (!s) return todayIstIso();
   if (/^\d{4}-\d{2}-\d{2}$/.test(s)) {
     const [, yy, mm, dd] = s.match(/^(\d{4})-(\d{2})-(\d{2})$/)!;
-    if (Number(mm) >= 1 && Number(mm) <= 12 && Number(dd) >= 1 && Number(dd) <= 31 && Number(yy) >= 1990 && Number(yy) <= 2100) {
+    if (isValidUtcIso(Number(yy), Number(mm), Number(dd))) {
       return s;
     }
-    return new Date().toISOString().slice(0, 10);
+    return todayIstIso();
   }
   // Excel serial date (days since 1899-12-30)
   if (/^\d{5}$/.test(s)) {
@@ -122,11 +132,11 @@ export function normalizeInvoiceDate(raw: string | undefined | null): string {
   }
   const dmy = s.match(/^(\d{1,2})[-/\.](\d{1,2})[-/\.](\d{2,4})$/);
   if (dmy) {
-    const dd = dmy[1].padStart(2, "0");
-    const mm = dmy[2].padStart(2, "0");
-    const yy = dmy[3].length === 2 ? `20${dmy[3]}` : dmy[3];
-    if (Number(mm) >= 1 && Number(mm) <= 12 && Number(dd) >= 1 && Number(dd) <= 31) {
-      return `${yy}-${mm}-${dd}`;
+    const ddNum = Number(dmy[1]);
+    const mmNum = Number(dmy[2]);
+    const yyNum = Number(dmy[3].length === 2 ? `20${dmy[3]}` : dmy[3]);
+    if (isValidUtcIso(yyNum, mmNum, ddNum)) {
+      return `${yyNum}-${String(mmNum).padStart(2, "0")}-${String(ddNum).padStart(2, "0")}`;
     }
   }
   const monthMap: Record<string, string> = {
@@ -138,13 +148,13 @@ export function normalizeInvoiceDate(raw: string | undefined | null): string {
     const m = monthMap[dMonY[2].toLowerCase()];
     if (m) {
       const da = Number(dMonY[1]);
-      if (da >= 1 && da <= 31) {
-        const yy = dMonY[3].length === 2 ? `20${dMonY[3]}` : dMonY[3];
-        return `${yy}-${m}-${dMonY[1].padStart(2, "0")}`;
+      const yyNum = Number(dMonY[3].length === 2 ? `20${dMonY[3]}` : dMonY[3]);
+      if (isValidUtcIso(yyNum, Number(m), da)) {
+        return `${yyNum}-${m}-${String(da).padStart(2, "0")}`;
       }
     }
   }
-  return new Date().toISOString().slice(0, 10);
+  return todayIstIso();
 }
 
 const INV_NO_STOPWORDS =

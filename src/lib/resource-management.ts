@@ -53,7 +53,7 @@ export function emptyResourceHubStore(): ResourceHubStore {
 
 export function computeResourceSummary(
   store: ResourceHubStore,
-  asOfIso = new Date().toISOString().slice(0, 10)
+  asOfIso = new Date(Date.now() + 5.5 * 3600 * 1000).toISOString().slice(0, 10)
 ) {
   const activeResources = store.resources.filter((r) => r.status !== "RETIRED");
   const inUseCount = activeResources.filter((r) => r.status === "IN_USE").length;

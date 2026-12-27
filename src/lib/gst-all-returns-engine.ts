@@ -175,7 +175,7 @@ export function buildGstr9And9c(input: {
   auditedBookItc?: number;
   itcReversal180Days?: number;
 }) {
-  const active = input.vouchers.filter((v) => v.status === "POSTED");
+  const active = input.vouchers.filter((v) => !v.status || v.status === "POSTED");
   const sales = active.filter((v) => v.voucher_type === "SALES");
   const crNotes = active.filter((v) => v.voucher_type === "CREDIT_NOTE");
   const drNotes = active.filter((v) => v.voucher_type === "DEBIT_NOTE");

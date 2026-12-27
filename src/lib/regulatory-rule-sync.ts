@@ -39,7 +39,7 @@ export const BASELINE_REGULATORY_PACKS: RegulatoryRulePack[] = [
     effectiveFrom: "2026-04-01",
     notificationRef: "CBDT / TRACES — Forms 26Q, 24Q, 27Q & 27EQ (ITA 2025 Sec 393/394)",
     sourceUrl: "https://www.tdscpc.gov.in/",
-    summary: "Sec 194C (1%/2%), 194J (2%/10% ≥ ₹50k), 194H (2% ≥ ₹20k), 194I (2%/10% ≥ ₹50k/mo), 194Q (0.1% > ₹50L, 5% no-PAN cap), 194T (10% ≥ ₹20k), TCS 206C(1)/394 Scrap 2% (Apr 2026; 206C(1H) omitted Apr 2025).",
+    summary: "Sec 194C (1%/2%), 194J (2%/10% > ₹50k), 194H (2% > ₹20k), 194I (2%/10% > ₹50k/mo), 194Q (0.1% > ₹50L, 5% no-PAN cap), 194T (10% > ₹20k), TCS 206C(1)/394 Scrap 2% (Apr 2026; 206C(1H) omitted Apr 2025).",
     keyRules: {
       sec194HRatePct: 2,
       sec194HThresholdInr: 20000,

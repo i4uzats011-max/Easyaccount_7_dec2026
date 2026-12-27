@@ -115,7 +115,7 @@ function downloadTextBlob(filename: string, content: string, mime = "text/plain;
   document.body.appendChild(a);
   a.click();
   a.remove();
-  URL.revokeObjectURL(url);
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
 
 export function PayrollHrPanel({

@@ -188,7 +188,7 @@ export function toDmyDate(isoOrDmy: string): string {
       return `${iso[3]}/${iso[2]}/${iso[1]}`;
     }
   }
-  const d = new Date();
+  const d = new Date(Date.now() + 5.5 * 3600 * 1000);
   return `${String(d.getUTCDate()).padStart(2, "0")}/${String(d.getUTCMonth() + 1).padStart(2, "0")}/${d.getUTCFullYear()}`;
 }
 

@@ -48,8 +48,8 @@ function fmt(n: number) {
 }
 
 function getDefaultIndianFy() {
-  const now = new Date();
-  const sy = now.getMonth() >= 3 ? now.getFullYear() : now.getFullYear() - 1;
+  const ist = new Date(Date.now() + 5.5 * 3600 * 1000);
+  const sy = ist.getUTCMonth() >= 3 ? ist.getUTCFullYear() : ist.getUTCFullYear() - 1;
   return {
     label: `FY ${String(sy).slice(-2)}-${String(sy + 1).slice(-2)}`,
     from: `${sy}-04-01`,
@@ -78,7 +78,7 @@ export function BudgetsAndCostClassesPanel({
   const [err, setErr] = useState<string | null>(null);
 
   // Budget form
-  const defaultFy = getDefaultIndianFy();
+  const [defaultFy] = useState(getDefaultIndianFy);
   const [bName, setBName] = useState(() => `Indirect Expenses ${defaultFy.label}`);
   const [bEntityId, setBEntityId] = useState<string>(
     selectedEntityId && selectedEntityId !== "ALL" ? selectedEntityId : ""
@@ -119,7 +119,7 @@ export function BudgetsAndCostClassesPanel({
       const qs = new URLSearchParams({ tenantId });
       if (selectedEntityId && selectedEntityId !== "ALL") qs.set("entityId", selectedEntityId);
       const res = await fetch(`/api/accounting/budgets-cost-classes?${qs.toString()}`, { cache: "no-store" });
-      const json = await res.json();
+      const json = await res.json().catch(() => ({}));
       if (!res.ok) throw new Error(json.error || "Failed to load budgets & cost classes");
       setBudgets((json.budgets as BudgetRow[]) ?? []);
       setCategories((json.costCategories as CostCatRow[]) ?? []);
@@ -160,20 +160,35 @@ export function BudgetsAndCostClassesPanel({
   }
 
   async function removeItem(kind: "budget" | "category" | "class", id: string) {
-    const res = await fetch(
-      `/api/accounting/budgets-cost-classes?tenantId=${encodeURIComponent(tenantId)}&kind=${kind}&id=${encodeURIComponent(id)}`,
-      { method: "DELETE" }
-    );
-    if (!res.ok) {
-      setErr("Delete failed (permission required).");
-      return;
+    if (!window.confirm(`Delete this ${kind}? This action cannot be undone.`)) return;
+    setErr(null);
+    setMsg(null);
+    try {
+      const res = await fetch(
+        `/api/accounting/budgets-cost-classes?tenantId=${encodeURIComponent(tenantId)}&kind=${kind}&id=${encodeURIComponent(id)}`,
+        { method: "DELETE" }
+      );
+      if (!res.ok) {
+        const j = await res.json().catch(() => ({}));
+        setErr(typeof j.error === "string" && j.error ? j.error : "Delete failed (permission required).");
+        return;
+      }
+      setMsg("Deleted cleanly.");
+      await loadAll();
+    } catch (e) {
+      setErr(e instanceof Error ? e.message : "Delete network error");
     }
-    setMsg("Deleted cleanly.");
-    await loadAll();
   }
 
-  const pctSum = allocRows.reduce((s, r) => s + Number(r.pct || 0), 0);
-  const pctValid = Math.abs(pctSum - 100) <= 0.01;
+  const pctSum = allocRows.reduce((s, r) => {
+    const v = Number(r.pct || 0);
+    return s + (Number.isFinite(v) && v >= 0 ? v : 0);
+  }, 0);
+  const hasInvalidAlloc = allocRows.some((r) => {
+    const v = Number(r.pct || 0);
+    return !Number.isFinite(v) || v < 0;
+  });
+  const pctValid = !hasInvalidAlloc && Math.abs(pctSum - 100) <= 0.01;
 
   return (
     <div className="bg-white border border-slate-200 rounded-2xl shadow-sm overflow-hidden text-xs">
@@ -277,11 +292,12 @@ export function BudgetsAndCostClassesPanel({
                   const url = URL.createObjectURL(blob);
                   const a = document.createElement("a");
                   a.href = url;
-                  a.download = `Budgets_Variance_${new Date().toISOString().slice(0, 10)}.csv`;
+                  const istDate = new Date(Date.now() + 5.5 * 3600 * 1000).toISOString().slice(0, 10);
+                  a.download = `Budgets_Variance_${istDate}.csv`;
                   document.body.appendChild(a);
                   a.click();
                   a.remove();
-                  URL.revokeObjectURL(url);
+                  setTimeout(() => URL.revokeObjectURL(url), 1000);
                   setMsg(`Exported ${budgets.length} budgets CSV ✓`);
                 }}
                 className="inline-flex items-center gap-1 rounded-lg border border-slate-300 bg-white hover:bg-slate-50 px-2.5 py-1 text-[11px] font-semibold text-slate-700 disabled:opacity-40"

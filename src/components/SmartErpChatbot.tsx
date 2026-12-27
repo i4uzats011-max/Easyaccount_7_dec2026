@@ -216,7 +216,7 @@ export function SmartErpChatbot({
       if (entityId && entityId !== "ALL") qs.set("entityId", entityId);
       const res = await fetch(`/api/ai/chat?${qs.toString()}`, { cache: "no-store" });
       if (!res.ok) return;
-      const json = (await res.json()) as ChatbotBootstrapData;
+      const json = (await res.json().catch(() => ({}))) as ChatbotBootstrapData;
       setBootstrap(json);
     } catch {
       // keep silent if transient network blip
@@ -267,7 +267,7 @@ export function SmartErpChatbot({
         }),
       });
 
-      const json = await res.json();
+      const json = await res.json().catch(() => ({}));
       if (!res.ok || !json.ok) {
         setMessages((prev) => [
           ...prev,
@@ -327,7 +327,7 @@ export function SmartErpChatbot({
           force: true,
         }),
       });
-      const json = (await res.json()) as { ok?: boolean; message?: string; error?: string };
+      const json = (await res.json().catch(() => ({}))) as { ok?: boolean; message?: string; error?: string };
       if (!res.ok || !json.ok) {
         setTrainStatus(`Error: ${json.error || `HTTP ${res.status}`}`);
         return;
@@ -358,7 +358,7 @@ export function SmartErpChatbot({
           feedbackType,
         }),
       });
-      const json = (await res.json()) as { ok?: boolean; message?: string };
+      const json = (await res.json().catch(() => ({}))) as { ok?: boolean; message?: string };
       if (res.ok && json.ok) {
         setMessages((prev) =>
           prev.map((m) => (m.id === msg.id ? { ...m, feedbackSaved: feedbackType } : m))

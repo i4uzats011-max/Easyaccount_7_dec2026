@@ -133,7 +133,7 @@ export function PublicInvoiceViewer({ nanoId }: { nanoId: string }) {
   useEffect(() => {
     fetch(`/api/public/invoice/${encodeURIComponent(nanoId)}`, { cache: "no-store" })
       .then(async (res) => {
-        const json = await res.json();
+        const json = await res.json().catch(() => ({}));
         if (!res.ok) throw new Error(json.error || "Invoice unavailable");
         setData(json as PublicInvoiceResponse);
       })

@@ -97,7 +97,7 @@ function downloadCsv(filename: string, headers: string[], rows: Array<Array<stri
   document.body.appendChild(a);
   a.click();
   a.remove();
-  URL.revokeObjectURL(url);
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
 
 export function FinancialsAndRegistersPanel({
@@ -189,7 +189,7 @@ export function FinancialsAndRegistersPanel({
   const [loadingReg, setLoadingReg] = useState(false);
 
   // Physical Stock Verification Entry state
-  const [physDate, setPhysDate] = useState(() => new Date().toISOString().slice(0, 10));
+  const [physDate, setPhysDate] = useState(() => new Date(Date.now() + 5.5 * 3600 * 1000).toISOString().slice(0, 10));
   const [physItemId, setPhysItemId] = useState("");
   const [physGodown, setPhysGodown] = useState("Main Location");
   const [physBatch, setPhysBatch] = useState("Physical Verification");
@@ -199,7 +199,7 @@ export function FinancialsAndRegistersPanel({
   const [physMsg, setPhysMsg] = useState<string | null>(null);
 
   // Optional Order Register entry state (Purchase Order / Sales Order)
-  const [ordDate, setOrdDate] = useState(() => new Date().toISOString().slice(0, 10));
+  const [ordDate, setOrdDate] = useState(() => new Date(Date.now() + 5.5 * 3600 * 1000).toISOString().slice(0, 10));
   const [ordPartyName, setOrdPartyName] = useState("");
   const [ordPartyGstin, setOrdPartyGstin] = useState("");
   const [ordItemId, setOrdItemId] = useState("");

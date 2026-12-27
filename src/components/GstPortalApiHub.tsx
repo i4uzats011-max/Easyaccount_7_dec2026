@@ -62,7 +62,7 @@ function downloadJson(filename: string, data: unknown) {
   document.body.appendChild(a);
   a.click();
   a.remove();
-  URL.revokeObjectURL(url);
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
 
 function zeroMinor(): GstMinorHeadMatrix {
@@ -1678,7 +1678,7 @@ export function GstPortalApiHub({
                       document.body.appendChild(a);
                       a.click();
                       a.remove();
-                      URL.revokeObjectURL(url);
+                      setTimeout(() => URL.revokeObjectURL(url), 1000);
                     }}
                     className="inline-flex items-center gap-1 rounded-lg border border-slate-300 bg-white px-3 py-1.5 font-semibold text-slate-700 hover:bg-slate-50"
                   >

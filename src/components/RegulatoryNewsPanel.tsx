@@ -85,7 +85,7 @@ export function RegulatoryNewsPanel({
     try {
       const res = await fetch(`/api/news/regulatory?category=${encodeURIComponent(cat)}&force=${force ? "1" : "0"}`, { cache: "no-store" });
       if (!res.ok) return;
-      const j = (await res.json()) as {
+      const j = (await res.json().catch(() => ({}))) as {
         ok?: boolean;
         items?: NewsItem[];
         sourcesOk?: string[];
@@ -98,6 +98,8 @@ export function RegulatoryNewsPanel({
         setSourcesFailed(j.sourcesFailed ?? []);
         setFetchedAt(j.fetchedAt ?? "");
       }
+    } catch {
+      // Keep previous cached items visible on transient RSS/network errors
     } finally {
       setLoading(false);
     }
@@ -162,7 +164,7 @@ export function RegulatoryNewsPanel({
             <div className="text-[10px] text-slate-500 break-words">
               {sourcesOk.length > 0 ? `Live RSS: ${sourcesOk.join(", ")}` : "Connecting live tax RSS feeds..."}
               {sourcesFailed.length > 0 ? ` • Unavailable: ${sourcesFailed.join(", ")}` : ""}
-              {fetchedAt ? ` • Updated ${new Date(fetchedAt).toLocaleTimeString("en-IN")}` : ""}
+              {fetchedAt && Number.isFinite(Date.parse(fetchedAt)) ? ` • Updated ${new Date(fetchedAt).toLocaleTimeString("en-IN")}` : ""}
             </div>
           </div>
         </div>
@@ -308,7 +310,7 @@ export function RegulatoryNewsPanel({
                 )}
               </div>
               <div className="flex items-center justify-between text-[9px] text-slate-400 pt-1.5 border-t border-slate-100">
-                <span>{it.pubDate ? new Date(it.pubDate).toLocaleDateString("en-IN") : ""}</span>
+                <span>{it.pubDate && Number.isFinite(Date.parse(it.pubDate)) ? new Date(it.pubDate).toLocaleDateString("en-IN") : ""}</span>
                 <span className="inline-flex items-center gap-0.5 font-semibold text-[#4c3cce]">
                   Read <ExternalLink className="h-2.5 w-2.5" />
                 </span>

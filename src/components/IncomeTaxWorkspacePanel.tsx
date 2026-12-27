@@ -386,7 +386,7 @@ export function IncomeTaxWorkspacePanel({
     document.body.appendChild(a);
     a.click();
     a.remove();
-    URL.revokeObjectURL(url);
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
     onStatus(`Downloaded Form 3CD Utility JSON (${activeRange.ay}) ✓`);
   }
 

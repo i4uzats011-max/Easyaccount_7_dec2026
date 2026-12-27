@@ -226,7 +226,7 @@ export function buildEwayBillQrPayload(input: EwayBillQrInput): {
   const ewbNo = (input.ewayBillNo || "").replace(/\s+/g, "").trim();
   if (!ewbNo) return { payload: "", isOfficialPortal: false, isImageDataUrl: false };
   const gstin = cleanStr(input.sellerGstin || "URP", 20);
-  const dt = cleanStr(input.ewayDate || "", 28) || new Date().toISOString().slice(0, 10);
+  const dt = cleanStr(input.ewayDate || "", 28) || new Date(Date.now() + 5.5 * 3600 * 1000).toISOString().slice(0, 10);
   return {
     payload: `${ewbNo}/${gstin}/${dt}`,
     isOfficialPortal: false,

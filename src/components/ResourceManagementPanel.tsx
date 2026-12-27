@@ -194,7 +194,7 @@ export function ResourceManagementPanel({
     document.body.appendChild(a);
     a.click();
     a.remove();
-    URL.revokeObjectURL(url);
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
     onStatus("Exported Resource Allocations CSV ✓");
   }
 

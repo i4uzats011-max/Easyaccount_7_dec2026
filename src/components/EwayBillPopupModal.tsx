@@ -224,9 +224,15 @@ export function EwayBillPopupModal(props: EwayBillPopupModalProps) {
       driverMobile: cleanDriverMob || undefined,
       ewayBillNo: props.ewayBillNo.trim(),
     };
-    void navigator.clipboard?.writeText(JSON.stringify(payload, null, 2));
-    setCopiedJson(true);
-    setTimeout(() => setCopiedJson(false), 2000);
+    if (navigator.clipboard?.writeText) {
+      navigator.clipboard.writeText(JSON.stringify(payload, null, 2)).then(
+        () => {
+          setCopiedJson(true);
+          setTimeout(() => setCopiedJson(false), 2000);
+        },
+        () => {}
+      );
+    }
   }
 
   return (

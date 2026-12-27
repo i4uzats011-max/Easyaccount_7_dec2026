@@ -59,9 +59,15 @@ function round2(n: number): number {
 }
 
 function parseDateMs(iso?: string | null): number | null {
-  if (!iso || !/^\d{4}-\d{2}-\d{2}/.test(iso)) return null;
-  const ms = Date.parse(`${iso.slice(0, 10)}T00:00:00Z`);
-  return Number.isFinite(ms) ? ms : null;
+  if (!iso) return null;
+  const m = iso.match(/^(\d{4})-(\d{2})-(\d{2})/);
+  if (!m) return null;
+  const y = Number(m[1]);
+  const mo = Number(m[2]);
+  const d = Number(m[3]);
+  const dt = new Date(Date.UTC(y, mo - 1, d));
+  if (dt.getUTCFullYear() !== y || dt.getUTCMonth() !== mo - 1 || dt.getUTCDate() !== d) return null;
+  return dt.getTime();
 }
 
 export function looksLikeBankChargeEntry(v: BankChargeVoucherLike): boolean {

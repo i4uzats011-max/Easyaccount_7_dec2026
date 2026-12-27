@@ -103,9 +103,17 @@ export function GstReconCockpit({
   const [searchQuery, setSearchQuery] = useState("");
   const [showExchangeDrawer, setShowExchangeDrawer] = useState(false);
   const [exchangeCycle, setExchangeCycle] = useState<"ALL" | "GSTR1" | "GSTR2A" | "GSTR2B" | "GSTR3B">("GSTR2B");
-  const nowD = new Date();
-  const currentMmYyyy = `${String(nowD.getMonth() + 1).padStart(2, "0")}${nowD.getFullYear()}`;
-  const currentFyStart = `04${nowD.getMonth() >= 3 ? nowD.getFullYear() : nowD.getFullYear() - 1}`;
+  const [istPeriodDefaults] = useState(() => {
+    const ist = new Date(Date.now() + 5.5 * 3600 * 1000);
+    const m = ist.getUTCMonth();
+    const y = ist.getUTCFullYear();
+    return {
+      currentMmYyyy: `${String(m + 1).padStart(2, "0")}${y}`,
+      currentFyStart: `04${m >= 3 ? y : y - 1}`,
+    };
+  });
+  const currentMmYyyy = istPeriodDefaults.currentMmYyyy;
+  const currentFyStart = istPeriodDefaults.currentFyStart;
   const [exchangeFromPeriod, setExchangeFromPeriod] = useState(currentFyStart);
   const [exchangeToPeriod, setExchangeToPeriod] = useState(retPeriod || currentMmYyyy);
   const [editingUncertainRow, setEditingUncertainRow] = useState<GstReconItemRow | null>(null);
@@ -128,7 +136,7 @@ export function GstReconCockpit({
         to: toDate,
       });
       const res = await fetch(`/api/gst/reconciliation?${qs.toString()}`);
-      const json = await res.json();
+      const json = await res.json().catch(() => ({}));
       if (!res.ok) throw new Error(json.error || "Failed to load GST reconciliation");
       setReport(json.report);
       setGstr9And9c(json.gstr9And9c ?? null);
@@ -150,7 +158,7 @@ export function GstReconCockpit({
       to: toDate,
     });
     fetch(`/api/gst/reconciliation?${qs.toString()}`)
-      .then((res) => res.json().then((json) => ({ ok: res.ok, json })))
+      .then((res) => res.json().catch(() => ({})).then((json) => ({ ok: res.ok, json })))
       .then(({ ok, json }) => {
         if (cancelled) return;
         if (ok) {
@@ -192,15 +200,15 @@ export function GstReconCockpit({
           action: "import_portal_json",
           tenantId,
           entityId,
-          returnType,
+          returnType: activeApiReturnType,
           retPeriod: exchangeToPeriod || retPeriod,
           portalJson: text,
         }),
       });
-      const json = await res.json();
+      const json = await res.json().catch(() => ({}));
       if (!res.ok) throw new Error(json.error || "Portal JSON import failed");
       onStatus(
-        `Synced ${json.insertedCount} ${returnType} portal rows (${json.matchedCount} matched, ${json.portalOnlyCount} portal-only) ✓`
+        `Synced ${json.insertedCount} ${activeApiReturnType} portal rows (${json.matchedCount} matched, ${json.portalOnlyCount} portal-only) ✓`
       );
       await fetchReport();
       await onRefreshWorkspace();
@@ -231,7 +239,7 @@ export function GstReconCockpit({
           markExcluded,
         }),
       });
-      const json = await res.json();
+      const json = await res.json().catch(() => ({}));
       if (!res.ok) throw new Error(json.error || "Failed to update voucher");
       onStatus(
         markExcluded
@@ -265,7 +273,7 @@ export function GstReconCockpit({
           acceptAndCreateVoucher,
         }),
       });
-      const json = await res.json();
+      const json = await res.json().catch(() => ({}));
       if (!res.ok) throw new Error(json.error || "Portal IMS action failed");
       onStatus(
         acceptAndCreateVoucher

@@ -83,8 +83,8 @@ export function EntityGstRegistrationsPanel({
   const [einvoice, setEinvoice] = useState(false);
   const [eway, setEway] = useState(true);
   const [ewayFrom, setEwayFrom] = useState(() => {
-    const d = new Date();
-    return `${d.getMonth() >= 3 ? d.getFullYear() : d.getFullYear() - 1}-04-01`;
+    const ist = new Date(Date.now() + 5.5 * 3600 * 1000);
+    return `${ist.getUTCMonth() >= 3 ? ist.getUTCFullYear() : ist.getUTCFullYear() - 1}-04-01`;
   });
   const [ewayIntra, setEwayIntra] = useState(true);
   const [ewayThreshold, setEwayThreshold] = useState("50000");
@@ -100,7 +100,7 @@ export function EntityGstRegistrationsPanel({
         `/api/accounting/gst-registrations?tenantId=${encodeURIComponent(tenantId)}&entityId=${encodeURIComponent(targetEntityId)}`,
         { cache: "no-store" }
       );
-      const json = await res.json();
+      const json = await res.json().catch(() => ({}));
       if (!res.ok) throw new Error(json.error || "Failed to load GST registrations");
       setRegs((json.registrations as EntityGstRegistration[]) ?? []);
     } catch (e) {
@@ -128,24 +128,28 @@ export function EntityGstRegistrationsPanel({
     if (!selectedEntity) return;
     setErr(null);
     setNotice(null);
-    const res = await fetch("/api/accounting/gst-registrations", {
-      method: "PATCH",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        action: "update_pan_cin",
-        tenantId,
-        entityId: selectedEntity.id,
-        panNumber: panInput,
-        cinNumber: cinInput,
-      }),
-    });
-    const json = await res.json();
-    if (!res.ok) {
-      setErr(typeof json.error === "string" ? json.error : "Failed to save PAN/CIN");
-      return;
+    try {
+      const res = await fetch("/api/accounting/gst-registrations", {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          action: "update_pan_cin",
+          tenantId,
+          entityId: selectedEntity.id,
+          panNumber: panInput,
+          cinNumber: cinInput,
+        }),
+      });
+      const json = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        setErr(typeof json.error === "string" ? json.error : "Failed to save PAN/CIN");
+        return;
+      }
+      setNotice(`PAN/CIN saved for ${selectedEntity.name}.`);
+      onReloadWorkspace?.();
+    } catch (e) {
+      setErr(e instanceof Error ? e.message : "Network error while saving PAN/CIN");
     }
-    setNotice(`PAN/CIN saved for ${selectedEntity.name}.`);
-    onReloadWorkspace?.();
   }
 
   async function handleAddRegistration(e: React.FormEvent) {
@@ -154,73 +158,94 @@ export function EntityGstRegistrationsPanel({
     setErr(null);
     setNotice(null);
     const st = INDIAN_STATES.find((s) => s.code === stateCode) ?? { code: stateCode, name: "India" };
-    const res = await fetch("/api/accounting/gst-registrations", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        tenantId,
-        entityId: selectedEntity.id,
-        label,
-        stateName: st.name,
-        stateCode: st.code,
-        addressType,
-        registrationType: regType,
-        assesseeOtherTerritory: otherTerritory,
-        gstin: gstin.trim().toUpperCase(),
-        periodicityGstr1: periodicity,
-        gstUsername,
-        filingMode,
-        einvoiceApplicable: einvoice,
-        ewayApplicable: eway,
-        ewayApplicableFrom: ewayFrom,
-        ewayIntrastate: ewayIntra,
-        ewayThresholdLimit: Number(ewayThreshold || 50000),
-        ewayDispatchFrom: dispatchFrom,
-        hsnMinLength: hsnMinLen,
-        isPrimary: isPrimary || regs.length === 0,
-        status: "Active",
-      }),
-    });
-    const json = await res.json();
-    if (!res.ok) {
-      setErr(typeof json.error === "string" ? json.error : "Invalid registration details / GSTIN checksum");
-      return;
+    try {
+      const res = await fetch("/api/accounting/gst-registrations", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          tenantId,
+          entityId: selectedEntity.id,
+          label,
+          stateName: st.name,
+          stateCode: st.code,
+          addressType,
+          registrationType: regType,
+          assesseeOtherTerritory: otherTerritory,
+          gstin: gstin.trim().toUpperCase(),
+          periodicityGstr1: periodicity,
+          gstUsername,
+          filingMode,
+          einvoiceApplicable: einvoice,
+          ewayApplicable: eway,
+          ewayApplicableFrom: ewayFrom,
+          ewayIntrastate: ewayIntra,
+          ewayThresholdLimit: Math.max(0, Number(ewayThreshold || 50000)),
+          ewayDispatchFrom: dispatchFrom,
+          hsnMinLength: hsnMinLen,
+          isPrimary: isPrimary || regs.length === 0,
+          status: "Active",
+        }),
+      });
+      const json = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        setErr(typeof json.error === "string" ? json.error : "Invalid registration details / GSTIN checksum");
+        return;
+      }
+      setNotice(`Added GSTIN ${gstin.trim().toUpperCase()} (${st.name}) to ${selectedEntity.name}.`);
+      setGstin("");
+      setShowAddForm(false);
+      await loadRegs();
+      onReloadWorkspace?.();
+    } catch (e2) {
+      setErr(e2 instanceof Error ? e2.message : "Network error while adding registration");
     }
-    setNotice(`Added GSTIN ${gstin.trim().toUpperCase()} (${st.name}) to ${selectedEntity.name}.`);
-    setGstin("");
-    setShowAddForm(false);
-    await loadRegs();
-    onReloadWorkspace?.();
   }
 
   async function setPrimaryReg(regId: string) {
     if (!selectedEntity) return;
-    const res = await fetch("/api/accounting/gst-registrations", {
-      method: "PATCH",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        action: "update_registration",
-        tenantId,
-        entityId: selectedEntity.id,
-        id: regId,
-        isPrimary: true,
-      }),
-    });
-    if (res.ok) {
+    setErr(null);
+    try {
+      const res = await fetch("/api/accounting/gst-registrations", {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          action: "update_registration",
+          tenantId,
+          entityId: selectedEntity.id,
+          id: regId,
+          isPrimary: true,
+        }),
+      });
+      if (!res.ok) {
+        const j = await res.json().catch(() => ({}));
+        setErr(typeof j.error === "string" && j.error ? j.error : `Failed to update primary GSTIN (HTTP ${res.status})`);
+        return;
+      }
       setNotice("Primary GST registration updated.");
       await loadRegs();
       onReloadWorkspace?.();
+    } catch (e) {
+      setErr(e instanceof Error ? e.message : "Network error");
     }
   }
 
   async function deleteReg(regId: string) {
-    const res = await fetch(
-      `/api/accounting/gst-registrations?tenantId=${encodeURIComponent(tenantId)}&id=${encodeURIComponent(regId)}`,
-      { method: "DELETE" }
-    );
-    if (res.ok) {
+    if (!window.confirm("Remove this GST registration record?")) return;
+    setErr(null);
+    try {
+      const res = await fetch(
+        `/api/accounting/gst-registrations?tenantId=${encodeURIComponent(tenantId)}&id=${encodeURIComponent(regId)}`,
+        { method: "DELETE" }
+      );
+      if (!res.ok) {
+        const j = await res.json().catch(() => ({}));
+        setErr(typeof j.error === "string" && j.error ? j.error : `Failed to remove GST registration (HTTP ${res.status})`);
+        return;
+      }
       setNotice("GST registration removed.");
       await loadRegs();
+    } catch (e) {
+      setErr(e instanceof Error ? e.message : "Network error");
     }
   }
 
@@ -332,7 +357,7 @@ export function EntityGstRegistrationsPanel({
             <option value="EVC">Filing Mode: EVC</option>
             <option value="DSC">Filing Mode: DSC</option>
           </select>
-          <input type="number" value={ewayThreshold} onChange={(e) => setEwayThreshold(e.target.value)} placeholder="e-Way Threshold ₹" className="rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 font-mono" />
+          <input type="number" min={0} value={ewayThreshold} onChange={(e) => setEwayThreshold(e.target.value)} placeholder="e-Way Threshold ₹" className="rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 font-mono" />
           <input type="date" value={ewayFrom} onChange={(e) => setEwayFrom(e.target.value)} className="rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 font-mono" />
           <input value={dispatchFrom} onChange={(e) => setDispatchFrom(e.target.value)} placeholder="Dispatch From" className="rounded-lg border border-slate-300 bg-white px-2.5 py-1.5" />
           <select value={hsnMinLen} onChange={(e) => setHsnMinLen(Number(e.target.value) === 6 ? 6 : 4)} className="rounded-lg border border-slate-300 bg-white px-2.5 py-1.5">

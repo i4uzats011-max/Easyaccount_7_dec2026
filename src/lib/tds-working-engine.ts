@@ -93,7 +93,7 @@ export const TDS_SECTION_RULES: TdsSectionRule[] = [
     thresholdSingleInr: 50000,
     thresholdAnnualInr: 600000,
     missingPanRatePct: 20,
-    lawNote: "ITA 2025 Sec 393(1) Sl. 2(ii) [1961: 194I(a)]: 2% when rent > ₹50,000/month (₹6,00,000/yr equiv.).",
+    lawNote: "ITA 2025 Sec 393(1) Sl. 2(ii) [1961: 194I(a)]: 2% when rent > ₹50,000/month or part thereof (w.e.f. 01-Apr-2025).",
   },
   {
     sectionCode: "194I(b)",
@@ -106,7 +106,7 @@ export const TDS_SECTION_RULES: TdsSectionRule[] = [
     thresholdSingleInr: 50000,
     thresholdAnnualInr: 600000,
     missingPanRatePct: 20,
-    lawNote: "ITA 2025 Sec 393(1) Sl. 2(ii) [1961: 194I(b)]: 10% when building/godown rent > ₹50,000/month (₹6,00,000/yr equiv.).",
+    lawNote: "ITA 2025 Sec 393(1) Sl. 2(ii) [1961: 194I(b)]: 10% when building/godown rent > ₹50,000/month or part thereof (w.e.f. 01-Apr-2025).",
   },
   {
     sectionCode: "194H",
@@ -416,14 +416,21 @@ export function findTdsSectionRule(rawSec: string): TdsSectionRule {
   return TDS_SECTION_RULES.find((r) => r.sectionCode === "194C")!;
 }
 
+function isValidUtcIso(y: number, m: number, d: number): boolean {
+  if (y < 1900 || y > 2100 || m < 1 || m > 12 || d < 1 || d > 31) return false;
+  const dt = new Date(Date.UTC(y, m - 1, d));
+  return dt.getUTCFullYear() === y && dt.getUTCMonth() === m - 1 && dt.getUTCDate() === d;
+}
+
 export function normalizeDateIso(raw?: string | number | null, fallbackIso = "2026-12-15"): string {
   const s = String(raw ?? "").trim();
   if (!s) return fallbackIso;
   const isoM = s.match(/^(\d{4})-(\d{2})-(\d{2})/);
   if (isoM) {
+    const yr = Number(isoM[1]);
     const mo = Number(isoM[2]);
     const dy = Number(isoM[3]);
-    if (mo >= 1 && mo <= 12 && dy >= 1 && dy <= 31) return `${isoM[1]}-${isoM[2]}-${isoM[3]}`;
+    if (isValidUtcIso(yr, mo, dy)) return `${isoM[1]}-${isoM[2]}-${isoM[3]}`;
     return fallbackIso;
   }
   const dmy = s.match(/^(\d{1,2})[\/.\-](\d{1,2})[\/.\-](\d{2,4})$/);
@@ -435,10 +442,10 @@ export function normalizeDateIso(raw?: string | number | null, fallbackIso = "20
       dNum = mNum;
       mNum = tmp;
     }
-    if (mNum >= 1 && mNum <= 12 && dNum >= 1 && dNum <= 31) {
+    const yyyy = dmy[3].length === 2 ? `20${dmy[3]}` : dmy[3];
+    if (isValidUtcIso(Number(yyyy), mNum, dNum)) {
       const dd = String(dNum).padStart(2, "0");
       const mm = String(mNum).padStart(2, "0");
-      const yyyy = dmy[3].length === 2 ? `20${dmy[3]}` : dmy[3];
       return `${yyyy}-${mm}-${dd}`;
     }
     return fallbackIso;
@@ -447,7 +454,8 @@ export function normalizeDateIso(raw?: string | number | null, fallbackIso = "20
   if (ddmmyyyy) {
     const dNum = Number(ddmmyyyy[1]);
     const mNum = Number(ddmmyyyy[2]);
-    if (mNum >= 1 && mNum <= 12 && dNum >= 1 && dNum <= 31) {
+    const yNum = Number(ddmmyyyy[3]);
+    if (isValidUtcIso(yNum, mNum, dNum)) {
       return `${ddmmyyyy[3]}-${ddmmyyyy[2]}-${ddmmyyyy[1]}`;
     }
     return fallbackIso;
@@ -636,7 +644,7 @@ export function parseCsiFileText(rawText: string, fileName = "challan.csi"): Par
       .filter((n) => Number.isFinite(n));
 
     if (bsrIdx >= 0 && (dateIdx >= 0 || nums.length >= 2)) {
-      const iso = dateIdx >= 0 ? normalizeDateIso(parts[dateIdx]) : new Date().toISOString().slice(0, 10);
+      const iso = dateIdx >= 0 ? normalizeDateIso(parts[dateIdx]) : new Date(Date.now() + 5.5 * 3600 * 1000).toISOString().slice(0, 10);
       const bsrCode = parts[bsrIdx];
       const challanSerialNo = serialIdx >= 0 ? parts[serialIdx].padStart(5, "0").slice(-5) : "00001";
       const amtNums = parts
@@ -732,9 +740,9 @@ export function evaluateTdsWorkingWorkspace(input: {
   asOfDate?: string;
 }): TdsEvaluationResult {
   const getNowDefaults = () => {
-    const now = new Date();
-    const curFyStart = now.getMonth() >= 3 ? now.getFullYear() : now.getFullYear() - 1;
-    const m = now.getMonth();
+    const now = new Date(Date.now() + 5.5 * 3600 * 1000);
+    const curFyStart = now.getUTCMonth() >= 3 ? now.getUTCFullYear() : now.getUTCFullYear() - 1;
+    const m = now.getUTCMonth();
     const q: TdsQuarter = m >= 3 && m <= 5 ? "Q1" : m >= 6 && m <= 8 ? "Q2" : m >= 9 && m <= 11 ? "Q3" : "Q4";
     return {
       todayIso: now.toISOString().slice(0, 10),

@@ -46,7 +46,8 @@ export function computeForexRevaluation(input: {
   closingRates: Record<string, number>;
   asOfDate?: string;
 }): ForexRevaluationResult {
-  const asOfDate = input.asOfDate || new Date().toISOString().slice(0, 10);
+  const asOfDate =
+    input.asOfDate || new Date(Date.now() + 330 * 60_000).toISOString().slice(0, 10);
   const rows: ForexRevaluationRow[] = [];
   let totalGain = 0;
   let totalLoss = 0;

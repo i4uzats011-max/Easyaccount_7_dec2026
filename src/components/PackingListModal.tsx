@@ -535,7 +535,7 @@ export function PackingListModal({
                         min={0}
                         step="any"
                         value={entry.grossWeightKg || ""}
-                        onChange={(e) => updateEntry(entry.id, { grossWeightKg: Number(e.target.value) || 0 })}
+                        onChange={(e) => updateEntry(entry.id, { grossWeightKg: Math.max(0, Number(e.target.value) || 0) })}
                         placeholder="0.00"
                         className="w-full rounded-lg border border-slate-300 px-2 py-1 font-mono"
                       />
@@ -547,7 +547,7 @@ export function PackingListModal({
                         min={0}
                         step="any"
                         value={entry.netWeightKg || ""}
-                        onChange={(e) => updateEntry(entry.id, { netWeightKg: Number(e.target.value) || 0 })}
+                        onChange={(e) => updateEntry(entry.id, { netWeightKg: Math.max(0, Number(e.target.value) || 0) })}
                         placeholder="0.00"
                         className="w-full rounded-lg border border-slate-300 px-2 py-1 font-mono"
                       />
@@ -559,7 +559,7 @@ export function PackingListModal({
                         min={0}
                         step="any"
                         value={entry.cbm || ""}
-                        onChange={(e) => updateEntry(entry.id, { cbm: Number(e.target.value) || 0 })}
+                        onChange={(e) => updateEntry(entry.id, { cbm: Math.max(0, Number(e.target.value) || 0) })}
                         placeholder="0.00"
                         className="w-full rounded-lg border border-slate-300 px-2 py-1 font-mono"
                       />

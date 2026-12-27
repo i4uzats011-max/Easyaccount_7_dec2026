@@ -357,11 +357,14 @@ export function UniversalReportDrilldownModal({
       }
     }
     const blob = new Blob([rows.join("\n")], { type: "text/csv;charset=utf-8;" });
+    const url = URL.createObjectURL(blob);
     const a = document.createElement("a");
-    a.href = URL.createObjectURL(blob);
+    a.href = url;
     a.download = `drilldown_${currentFrame.target.title.replace(/[^a-z0-9]/gi, "_")}.csv`;
+    document.body.appendChild(a);
     a.click();
-    URL.revokeObjectURL(a.href);
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
   };
 
   const printReportPdf = () => {

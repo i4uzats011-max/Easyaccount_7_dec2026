@@ -44,7 +44,13 @@ function downloadJson(name: string, data: unknown) {
   document.body.appendChild(a);
   a.click();
   a.remove();
-  URL.revokeObjectURL(url);
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
+function getDefaultAssessmentYear(): string {
+  const ist = new Date(Date.now() + 5.5 * 3600 * 1000);
+  const sy = ist.getUTCMonth() >= 3 ? ist.getUTCFullYear() : ist.getUTCFullYear() - 1;
+  return `${sy}-${String((sy + 1) % 100).padStart(2, "0")}`;
 }
 
 export function IncomeTaxPortalApiHub({
@@ -68,10 +74,11 @@ export function IncomeTaxPortalApiHub({
   const [busy, setBusy] = useState(false);
 
   // Notice Form
+  const [defaultAy] = useState(getDefaultAssessmentYear);
   const [nDin, setNDin] = useState("");
   const [nForm, setNForm] = useState<ItNoticeFormType>("143(1)");
-  const [nAy, setNAy] = useState("2026-27");
-  const [nDue, setNDue] = useState(() => new Date(Date.now() + 15 * 86400000).toISOString().slice(0, 10));
+  const [nAy, setNAy] = useState(() => defaultAy);
+  const [nDue, setNDue] = useState(() => new Date(Date.now() + 5.5 * 3600 * 1000 + 15 * 86400000).toISOString().slice(0, 10));
   const [nTax, setNTax] = useState("");
   const [nInt, setNInt] = useState("");
   const [nPen, setNPen] = useState("");
@@ -90,7 +97,7 @@ export function IncomeTaxPortalApiHub({
   // Challan 280 / 281 Form
   const [chType, setChType] = useState<"280" | "281">("280");
   const [chHead, setChHead] = useState<ItChallanRecord["minorHead"]>("100_ADVANCE_TAX");
-  const [chAy, setChAy] = useState("2026-27");
+  const [chAy, setChAy] = useState(() => defaultAy);
   const [chTax, setChTax] = useState("");
   const [chInt, setChInt] = useState("");
   const [chPen, setChPen] = useState("");
@@ -99,7 +106,7 @@ export function IncomeTaxPortalApiHub({
 
   // Return / Refund Tracker
   const [rtForm, setRtForm] = useState<ItReturnTrackerRecord["formCode"]>("ITR-6");
-  const [rtAy, setRtAy] = useState("2026-27");
+  const [rtAy, setRtAy] = useState(() => defaultAy);
   const [rtAck, setRtAck] = useState("");
   const [rtStatus, setRtStatus] = useState<ItReturnTrackerRecord["status"]>("DRAFT");
   const [rtRefund, setRtRefund] = useState("");
@@ -193,7 +200,7 @@ export function IncomeTaxPortalApiHub({
             notice: {
               formType: target.formType,
               din: target.din,
-              assessmentYear: target.assessmentYear || "2026-27",
+              assessmentYear: target.assessmentYear || defaultAy,
               taxDemand: Number(target.taxDemand || 0),
               interestDemand: Number(target.interestDemand || 0),
               penaltyDemand: Number(target.penaltyDemand || 0),
@@ -202,7 +209,7 @@ export function IncomeTaxPortalApiHub({
             },
           }),
         });
-        const j = await res.json();
+        const j = await res.json().catch(() => ({}));
         if (!res.ok || !j.ok || !j.draft) {
           onError(j.error || "Could not draft Income Tax reply");
           return;
@@ -218,17 +225,17 @@ export function IncomeTaxPortalApiHub({
         setReplyLoading(false);
       }
     },
-    [tenantId, entityId, replyTone, replyUseLlm, onError]
+    [tenantId, entityId, replyTone, replyUseLlm, defaultAy, onError]
   );
 
   const entityVouchers = useMemo(() => vouchers.filter((v) => !entityId || v.entity_id === entityId), [vouchers, entityId]);
   const itRisks = useMemo(() => scanBooksForItNoticeRisks(entityVouchers), [entityVouchers]);
   const booksTurnover = useMemo(
-    () => entityVouchers.filter((v) => v.status === "POSTED" && v.voucher_type === "SALES").reduce((s, v) => s + Number(v.taxable_amount || v.total_amount || 0), 0),
+    () => entityVouchers.filter((v) => (!v.status || v.status === "POSTED") && v.voucher_type === "SALES").reduce((s, v) => s + Number(v.taxable_amount || v.total_amount || 0), 0),
     [entityVouchers]
   );
   const booksTds = useMemo(
-    () => entityVouchers.filter((v) => v.status === "POSTED").reduce((s, v) => s + Number(v.tds_amount || 0), 0),
+    () => entityVouchers.filter((v) => !v.status || v.status === "POSTED").reduce((s, v) => s + Number(v.tds_amount || 0), 0),
     [entityVouchers]
   );
 
@@ -405,7 +412,7 @@ export function IncomeTaxPortalApiHub({
                           <button type="button" onClick={() => n.replyDraft ? (setReplyTarget(n), setReplyText(n.replyDraft), setReplySections([]), setReplyAnnexures([]), setReplyEngine("Saved Draft")) : void generateReply(n)} className="inline-flex items-center gap-1 rounded bg-emerald-600 px-2 py-0.5 text-[10px] font-semibold text-white">
                             <Sparkles className="h-2.5 w-2.5" /> {n.replyDraft ? "View Reply" : "ML Reply"}
                           </button>
-                          <button type="button" aria-label={`Delete notice ${n.din}`} onClick={() => void mutate({ action: "delete_notice", id: n.id }, "Notice deleted")} className="text-rose-500 p-0.5"><Trash2 className="h-3.5 w-3.5" /></button>
+                          <button type="button" aria-label={`Delete notice ${n.din}`} onClick={() => { if (!window.confirm(`Delete notice ${n.din}?`)) return; void mutate({ action: "delete_notice", id: n.id }, "Notice deleted"); }} className="text-rose-500 p-0.5"><Trash2 className="h-3.5 w-3.5" /></button>
                         </div>
                       </td>
                     </tr>
@@ -545,8 +552,8 @@ export function IncomeTaxPortalApiHub({
               <textarea rows={14} value={replyText} onChange={(e) => setReplyText(e.target.value)} className="w-full rounded-xl border border-slate-300 bg-slate-50/50 p-3 font-mono text-[11px] leading-relaxed" />
               <div className="flex flex-wrap justify-between gap-2 pt-2 border-t border-slate-100">
                 <div className="flex gap-2">
-                  <button type="button" onClick={() => { void navigator.clipboard?.writeText(replyText); onStatus("IT reply copied ✓"); }} className="inline-flex items-center gap-1 rounded-lg border border-slate-300 bg-white px-3 py-1.5 font-semibold"><Copy className="h-3.5 w-3.5" /> Copy</button>
-                  <button type="button" onClick={() => { const b = new Blob([replyText], { type: "text/plain" }); const u = URL.createObjectURL(b); const a = document.createElement("a"); a.href = u; a.download = `IT_REPLY_${replyTarget.din.replace(/[^a-zA-Z0-9_-]/g, "_")}.txt`; document.body.appendChild(a); a.click(); a.remove(); URL.revokeObjectURL(u); }} className="inline-flex items-center gap-1 rounded-lg border border-slate-300 bg-white px-3 py-1.5 font-semibold"><Download className="h-3.5 w-3.5" /> Download .txt</button>
+                  <button type="button" onClick={() => { if (navigator.clipboard?.writeText) { navigator.clipboard.writeText(replyText).then(() => onStatus("IT reply copied ✓"), () => onError("Clipboard permission denied")); } else { onError("Clipboard unavailable"); } }} className="inline-flex items-center gap-1 rounded-lg border border-slate-300 bg-white px-3 py-1.5 font-semibold"><Copy className="h-3.5 w-3.5" /> Copy</button>
+                  <button type="button" onClick={() => { const b = new Blob([replyText], { type: "text/plain" }); const u = URL.createObjectURL(b); const a = document.createElement("a"); a.href = u; a.download = `IT_REPLY_${replyTarget.din.replace(/[^a-zA-Z0-9_-]/g, "_")}.txt`; document.body.appendChild(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(u), 1000); }} className="inline-flex items-center gap-1 rounded-lg border border-slate-300 bg-white px-3 py-1.5 font-semibold"><Download className="h-3.5 w-3.5" /> Download .txt</button>
                 </div>
                 <div className="flex gap-2">
                   <button type="button" disabled={busy} onClick={() => void mutate({ action: "save_reply_feedback", noticeId: replyTarget.id || "", formType: replyTarget.formType, subject: replyTarget.subject || "", tone: replyTone, outcome: "DRAFT_SAVED", replyText }, "IT Reply saved & ML trained ✓")} className="rounded-lg border border-indigo-300 bg-indigo-50 px-3 py-1.5 font-semibold text-[#4c3cce]">Save Draft &amp; Train ML</button>

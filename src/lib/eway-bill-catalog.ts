@@ -96,8 +96,8 @@ export interface GenericEwayBuildInput {
 
 function isoToDdmmyyyy(iso?: string): string {
   if (!iso || !/^\d{4}-\d{2}-\d{2}/.test(iso)) {
-    const now = new Date();
-    return `${String(now.getDate()).padStart(2, "0")}/${String(now.getMonth() + 1).padStart(2, "0")}/${now.getFullYear()}`;
+    const ist = new Date(Date.now() + 5.5 * 3600 * 1000);
+    return `${String(ist.getUTCDate()).padStart(2, "0")}/${String(ist.getUTCMonth() + 1).padStart(2, "0")}/${ist.getUTCFullYear()}`;
   }
   const [y, m, d] = iso.slice(0, 10).split("-");
   return `${d}/${m}/${y}`;

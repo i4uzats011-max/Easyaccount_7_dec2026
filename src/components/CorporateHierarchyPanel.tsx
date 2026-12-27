@@ -109,9 +109,14 @@ export function CorporateHierarchyPanel({
     setAbcBusy(true);
     try {
       const res = await fetch("/api/accounting/abc-structure", { cache: "no-store" });
-      if (res.ok) {
-        setAbcPlanData(await res.json());
+      const json = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        setAbcStatusMsg(typeof json.error === "string" && json.error ? json.error : `Failed to load blueprint (HTTP ${res.status})`);
+        return;
       }
+      setAbcPlanData(json);
+    } catch (err) {
+      setAbcStatusMsg(err instanceof Error ? err.message : "Failed to load blueprint");
     } finally {
       setAbcBusy(false);
     }
@@ -137,8 +142,8 @@ export function CorporateHierarchyPanel({
           confirmLiveImport: action === "execute_import_and_train",
         }),
       });
-      const json = await res.json();
-      if (!res.ok) throw new Error(json.error || "Action failed");
+      const json = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(json.error || `Action failed (HTTP ${res.status})`);
       if (action === "dry_run") {
         setAbcPlanData((prev) => ({ ...(prev ?? {}), cachedDryRun: json.report }));
         setAbcStatusMsg(
