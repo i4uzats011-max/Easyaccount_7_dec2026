@@ -38,6 +38,8 @@ const TYPE_STYLES: Record<DetectedVoucherType, string> = {
   CREDIT_NOTE: "bg-rose-100 text-rose-900 border-rose-300",
   DEBIT_NOTE: "bg-orange-100 text-orange-900 border-orange-300",
   JOURNAL: "bg-violet-100 text-violet-900 border-violet-300",
+  PURCHASE_ORDER: "bg-cyan-100 text-cyan-900 border-cyan-300",
+  PURCHASE_REQUISITION: "bg-teal-100 text-teal-900 border-teal-300",
 };
 
 /**
@@ -84,6 +86,8 @@ export function MultiInvoiceBatchQueue({
       CREDIT_NOTE: 0,
       DEBIT_NOTE: 0,
       JOURNAL: 0,
+      PURCHASE_ORDER: 0,
+      PURCHASE_REQUISITION: 0,
       NEEDS_FIX: 0,
     };
     let totalTaxable = 0;
@@ -262,7 +266,7 @@ export function MultiInvoiceBatchQueue({
             </span>
           </div>
           <p className="text-[11px] text-slate-600">
-            Upload multi-invoice PDFs, handwritten JPG/PNG bills, or Excel (.xlsx/.csv). Nothing hits actual books until you Open, Verify &amp; Save.
+            Universal Draft Queue for Purchase, Sales, Journal, Debit/Credit Notes, PO, PR &amp; handwritten bills (PDF/JPG/PNG/XLSX/CSV). Nothing hits SQL books until you Open, Verify &amp; Save — every confirmation trains ML automatically.
           </p>
         </div>
 
@@ -373,7 +377,7 @@ export function MultiInvoiceBatchQueue({
       {/* Filter Pills + Search + Bulk Approve */}
       <div className="px-4 py-2 bg-white border-b border-slate-200 flex flex-wrap items-center justify-between gap-2 text-[11px]">
         <div className="flex flex-wrap gap-1">
-          {(["ALL", "NEEDS_FIX", "PURCHASE", "SALES", "CREDIT_NOTE", "DEBIT_NOTE", "JOURNAL"] as const).map((t) => (
+          {(["ALL", "NEEDS_FIX", "PURCHASE", "SALES", "CREDIT_NOTE", "DEBIT_NOTE", "JOURNAL", "PURCHASE_ORDER", "PURCHASE_REQUISITION"] as const).map((t) => (
             <button
               key={t}
               type="button"

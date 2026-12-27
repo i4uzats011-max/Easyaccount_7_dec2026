@@ -127,7 +127,25 @@ const DOMAIN_LEDGER_RULES: Array<{
     sideByVoucher: { PURCHASE: "Dr", JOURNAL: "Dr" },
     label: "Commission / Brokerage Rule (Sec 194H)",
     tdsSection: "194H",
-    tdsRatePct: 5,
+    tdsRatePct: 2,
+  },
+  {
+    keywords: /\b(director(?:'s)?\s*(?:sitting\s*)?fee|sitting\s*fee|independent\s*director)\b/i,
+    accountMatchers: /director|sitting|remuneration|professional|fees/i,
+    preferredGroup: ["EXPENSE"],
+    sideByVoucher: { PURCHASE: "Dr", JOURNAL: "Dr" },
+    label: "Director Sitting / Remuneration Fee (Sec 194J(1)(ba))",
+    tdsSection: "194J(ba)",
+    tdsRatePct: 10,
+  },
+  {
+    keywords: /\b(partner(?:'s)?\s*(?:salary|remuneration|bonus|commission|interest)|interest\s*on\s*partner(?:'s)?\s*capital)\b/i,
+    accountMatchers: /partner|remuneration|interest|salary/i,
+    preferredGroup: ["EXPENSE"],
+    sideByVoucher: { JOURNAL: "Dr", PURCHASE: "Dr" },
+    label: "Partner Remuneration / Interest Rule (Sec 194T)",
+    tdsSection: "194T",
+    tdsRatePct: 10,
   },
   {
     keywords: /\b(depreciation|amortization|wdv)\b/i,
@@ -457,11 +475,14 @@ export function evaluateRealTimeEntryAutomation(params: {
     if (rule.tdsSection && rule.tdsRatePct && rule.keywords.test(corpus)) {
       if (
         (rule.tdsSection === "194C" && params.grandTotalInr >= 30000) ||
+        (rule.tdsSection === "194J(ba)" && params.grandTotalInr > 0) ||
         (rule.tdsSection === "194J" && params.grandTotalInr >= 50000) ||
         (rule.tdsSection === "194I" && params.grandTotalInr >= 50000) ||
         (rule.tdsSection === "194H" && params.grandTotalInr >= 20000) ||
+        (rule.tdsSection === "194A" && params.grandTotalInr >= 5000) ||
+        (rule.tdsSection === "194T" && params.grandTotalInr >= 20000) ||
         (rule.tdsSection === "194Q" && params.grandTotalInr >= 5000000) ||
-        (!["194C", "194J", "194I", "194H", "194Q"].includes(rule.tdsSection) && params.grandTotalInr >= 20000)
+        (!["194C", "194J(ba)", "194J", "194I", "194H", "194A", "194T", "194Q"].includes(rule.tdsSection) && params.grandTotalInr >= 20000)
       ) {
         tdsSuggestion = {
           section: rule.tdsSection,

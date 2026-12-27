@@ -31,6 +31,24 @@ const BEHAVIOR_TDS_RULES: TdsSectionRule[] = [
     keywords: /\b(freight|logistics|transport|cargo|courier|clearing|forwarding|cha\b|shipping|handling|labour|labor|contractor|packing|security|housekeeping|printing|fabricat|job\s*work|cartage|detention|demurrage|container)/i,
   },
   {
+    section: "194J(ba)",
+    label: "Director Sitting / Remuneration Fee (No Threshold)",
+    singleThreshold: 0,
+    annualThreshold: 0,
+    rateInd: 10,
+    rateOther: 10,
+    keywords: /\b(director(?:'s)?\s*(?:sitting\s*)?fee|sitting\s*fee|independent\s*director)\b/i,
+  },
+  {
+    section: "194T",
+    label: "Partner Salary / Remuneration / Interest / Commission",
+    singleThreshold: 0,
+    annualThreshold: 20000,
+    rateInd: 10,
+    rateOther: 10,
+    keywords: /\b(partner(?:'s)?\s*(?:salary|remuneration|bonus|commission|interest)|interest\s*on\s*partner(?:'s)?\s*capital)\b/i,
+  },
+  {
     section: "194J(b)",
     label: "Professional / Audit / Legal / Tech Fees",
     singleThreshold: 0,
@@ -162,6 +180,24 @@ function isCompanyPan(pan: string): boolean {
   return pan.length === 10 && ["C", "F", "T", "A"].includes(pan[3]);
 }
 
+function getDateAwareRule(rule: TdsSectionRule, fyFrom: string): TdsSectionRule {
+  // Finance Act 2025 raised 194J (30k->50k), 194H (15k->20k), and 194I(b) (2.4L->6L) w.e.f. 2025-04-01;
+  // Finance (No. 2) Act 2024 cut 194H rate (5%->2%) w.e.f. 2024-10-01.
+  if (fyFrom < "2025-04-01") {
+    if (rule.section === "194J(b)") return { ...rule, annualThreshold: 30000 };
+    if (rule.section === "194H") {
+      return {
+        ...rule,
+        annualThreshold: 15000,
+        rateInd: fyFrom < "2024-10-01" ? 5 : 2,
+        rateOther: fyFrom < "2024-10-01" ? 5 : 2,
+      };
+    }
+    if (rule.section === "194I(b)") return { ...rule, singleThreshold: 0, annualThreshold: 240000 };
+  }
+  return rule;
+}
+
 function detectSectionFromBehavior(params: {
   vendorName: string;
   ledgerNames: string[];
@@ -169,15 +205,17 @@ function detectSectionFromBehavior(params: {
   hadPriorTds: boolean;
   isImport: boolean;
   fySpend: number;
+  fyFrom: string;
 }): { rule: TdsSectionRule; confidencePct: number; matchedHint: string } | null {
   if (params.isImport) return null; // Import of goods uses customs/BOE, not 194Q
   const text = `${params.vendorName} ${params.ledgerNames.join(" ")} ${params.narrations.join(" ")}`;
   for (const rule of BEHAVIOR_TDS_RULES) {
     if (rule.section === "194Q") continue; // Check 194Q last as fallback for >₹50L domestic purchases
+    if (rule.section === "194T" && params.fyFrom < "2025-04-01") continue; // Sec 194T effective 1 Apr 2025
     const match = rule.keywords.exec(text);
     if (match) {
       const confidence = params.hadPriorTds ? 95 : match[0].length > 5 ? 82 : 70;
-      return { rule, confidencePct: confidence, matchedHint: match[0] };
+      return { rule: getDateAwareRule(rule, params.fyFrom), confidencePct: confidence, matchedHint: match[0] };
     }
   }
   // Check 194Q purely for domestic goods purchase > ₹50L
@@ -306,11 +344,15 @@ export async function runTdsBehaviorAiAnalysis(params: {
         credit: journalLines.credit,
       })
       .from(journalLines)
+      .innerJoin(vouchers, eq(journalLines.voucher_id, vouchers.id))
       .where(
         and(
           eq(journalLines.tenant_id, params.tenantId),
           inArray(journalLines.entity_id, entIds),
-          inArray(journalLines.account_id, tdsAccountIds)
+          inArray(journalLines.account_id, tdsAccountIds),
+          eq(vouchers.status, "POSTED"),
+          gte(vouchers.posting_date, from),
+          lte(vouchers.posting_date, to)
         )
       );
     for (const jl of tdsJLines) {
@@ -418,6 +460,7 @@ export async function runTdsBehaviorAiAnalysis(params: {
       hadPriorTds: va.tdsDeducted > 0,
       isImport: va.isImport,
       fySpend: va.fySpend,
+      fyFrom: from,
     });
     if (!detected) continue;
 

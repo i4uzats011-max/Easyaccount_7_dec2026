@@ -85,7 +85,7 @@ export function matchBankChargesWithGstr2A(params: {
   const tol = params.amountTolerance ?? 50.0;
   const entState = (params.entityGstin || "").trim().slice(0, 2);
 
-  const posted = params.vouchers.filter((v) => v.status !== "CANCELLED" && v.status !== "OPTIONAL");
+  const posted = params.vouchers.filter((v) => !v.status || v.status === "POSTED");
 
   // Source A: GSTR-2A / 2B / Purchase / Journal bank-charge entries carrying GST breakup
   const gst2aCandidates = posted.filter((v) => {

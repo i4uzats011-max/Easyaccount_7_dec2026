@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import {
   Calendar,
   CheckCircle2,
@@ -358,7 +358,7 @@ export function GstWorkspacePanel({
   const [taxpayerProfile, setTaxpayerProfile] = useState<GstTaxpayerProfileType>(
     () => entityFeatures.gstTaxpayerProfile || "REGULAR"
   );
-  const [compRatePct, setCompRatePct] = useState(1);
+  const [compRatePct] = useState(1);
 
   // E-Way Bill / Verification
   const [supplyType, setSupplyType] = useState<"O" | "I">("O");
@@ -572,8 +572,8 @@ export function GstWorkspacePanel({
   }, [salesVouchers, purchaseVouchers, currentEntity, entityFeatures]);
 
   // TallyPrime / Busy / SAP Style Multi-Bucket Books vs Portal Match Builder
-  const normInvKey = (s: string) => s.toUpperCase().replace(/[^A-Z0-9]/g, "").replace(/^0+/, "");
-  const buildReconRows = (booksList: Voucher[], portalText: string) => {
+  const buildReconRows = useCallback((booksList: Voucher[], portalText: string) => {
+    const normInvKey = (s: string) => s.toUpperCase().replace(/[^A-Z0-9]/g, "").replace(/^0+/, "");
     const portalRows = extractPortalInvoices(portalText);
     const portalByInum = new Map(portalRows.map((r) => [r.inum, r]));
     const portalByFuzzy = new Map(portalRows.map((r) => [normInvKey(r.inum), r]));
@@ -667,11 +667,11 @@ export function GstWorkspacePanel({
       portalOnly: rows.filter((r) => r.status === "PORTAL_ONLY").length,
       blockedOrGstin: rows.filter((r) => r.status === "GSTIN_OR_SUSPENDED").length,
     };
-  };
+  }, [entityFeatures]);
 
-  const r1Recon = useMemo(() => buildReconRows(salesVouchers, portalGstr1Json), [salesVouchers, portalGstr1Json]);
-  const r2aRecon = useMemo(() => buildReconRows(purchaseVouchers, portalGstr2aJson), [purchaseVouchers, portalGstr2aJson]);
-  const r2bRecon = useMemo(() => buildReconRows(purchaseVouchers, portalGstr2bJson), [purchaseVouchers, portalGstr2bJson]);
+  const r1Recon = useMemo(() => buildReconRows(salesVouchers, portalGstr1Json), [buildReconRows, salesVouchers, portalGstr1Json]);
+  const r2aRecon = useMemo(() => buildReconRows(purchaseVouchers, portalGstr2aJson), [buildReconRows, purchaseVouchers, portalGstr2aJson]);
+  const r2bRecon = useMemo(() => buildReconRows(purchaseVouchers, portalGstr2bJson), [buildReconRows, purchaseVouchers, portalGstr2bJson]);
 
   const cleanBooksGstr1Json = useMemo(() => {
     const b2bMap = new Map<string, Array<{ inum: string; idt: string; val: number; txval: number; gst: number }>>();
@@ -1070,9 +1070,19 @@ export function GstWorkspacePanel({
       <div className="bg-white border border-slate-200 rounded-xl p-4 shadow-sm space-y-3">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div>
-            <h2 className="text-base font-bold text-slate-900 flex items-center gap-2">
+            <h2 className="text-base font-bold text-slate-900 flex flex-wrap items-center gap-2">
               <ShieldCheck className="h-4 w-4 text-[#4c3cce]" />
-              GST Compliances ({currentEntity?.company_code || "HQ"})
+              <span>GST Compliances ({currentEntity?.company_code || "HQ"})</span>
+              <a
+                href={`/?tab=gst&gstTab=${encodeURIComponent(section)}&entityId=${encodeURIComponent(currentEntity?.id || "ALL")}`}
+                target="_blank"
+                rel="noopener noreferrer"
+                title="Open GST Compliances in a New Browser Tab / Window"
+                aria-label="Open GST Compliances in New Tab"
+                className="inline-flex items-center gap-1 rounded-md border border-indigo-200 bg-indigo-50 px-2 py-0.5 text-[10px] font-semibold text-[#4c3cce] hover:bg-indigo-100"
+              >
+                Open in New Tab ↗
+              </a>
             </h2>
             <p className="text-xs text-slate-500">
               Period: <span className="font-mono font-bold text-slate-800">{resolvedRange.from}</span> to{" "}

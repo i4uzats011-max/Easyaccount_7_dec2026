@@ -230,7 +230,7 @@ export function DualAnomalyMonitorPanel({
       {/* Header */}
       <div className="rounded-xl border border-indigo-200 bg-gradient-to-r from-[#1c1f2e] to-[#4c3cce] text-white p-3.5 flex flex-wrap items-center justify-between gap-2">
         <div className="flex items-center gap-2.5">
-          <div className="h-8 w-8 rounded-lg bg-white/15 flex items-center justify-center">
+          <div className="h-8 w-8 shrink-0 rounded-lg bg-white/15 flex items-center justify-center">
             {role === "AUDIT" ? (
               <ShieldCheck className="h-4 w-4 text-emerald-300" />
             ) : (

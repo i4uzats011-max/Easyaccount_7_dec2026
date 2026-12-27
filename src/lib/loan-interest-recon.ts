@@ -48,7 +48,7 @@ export function reconcileLoanInterestWithBank(params: {
 }): LoanInterestBankReconMatch[] {
   const maxDays = params.maxDateDiffDays ?? 10;
   const tol = params.amountTolerance ?? 50;
-  const active = params.vouchers.filter((v) => v.status !== "CANCELLED" && v.status !== "OPTIONAL");
+  const active = params.vouchers.filter((v) => !v.status || v.status === "POSTED");
 
   const interestVouchers = active.filter(
     (v) =>

@@ -394,6 +394,8 @@ export async function POST(request: Request) {
     CREDIT_NOTE: 0,
     DEBIT_NOTE: 0,
     JOURNAL: 0,
+    PURCHASE_ORDER: 0,
+    PURCHASE_REQUISITION: 0,
   };
   for (const inv of invoices) {
     splitSummary[inv.voucherType] = (splitSummary[inv.voucherType] || 0) + 1;

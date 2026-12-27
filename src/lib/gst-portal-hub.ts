@@ -28,6 +28,8 @@ export interface GstNoticeRecord {
   status: GstNoticeStatus;
   replyForm?: string;
   replyArn?: string;
+  replyDraft?: string;
+  replyUpdatedAt?: string;
   subject: string;
   notes?: string;
   source: "PORTAL_API" | "MANUAL" | "BOOKS_AUTO_RISK";

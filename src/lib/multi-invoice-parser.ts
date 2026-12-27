@@ -8,7 +8,9 @@ export type DetectedVoucherType =
   | "PURCHASE"
   | "CREDIT_NOTE"
   | "DEBIT_NOTE"
-  | "JOURNAL";
+  | "JOURNAL"
+  | "PURCHASE_ORDER"
+  | "PURCHASE_REQUISITION";
 
 export interface ParsedInvoiceItem {
   description: string;
@@ -195,6 +197,8 @@ function detectVoucherType(
   const upper = text.toUpperCase();
   if (/\b(CREDIT\s*NOTE|SALES\s*RETURN|CDNR)\b/.test(upper)) return "CREDIT_NOTE";
   if (/\b(DEBIT\s*NOTE|PURCHASE\s*RETURN)\b/.test(upper)) return "DEBIT_NOTE";
+  if (/\b(PURCHASE\s*REQUISITION|PURCHASE\s*REQUIREMENT|MATERIAL\s*INDENT)\b/.test(upper)) return "PURCHASE_REQUISITION";
+  if (/\b(PURCHASE\s*ORDER)\b/.test(upper) && !/\b(TAX\s*INVOICE|COMMERCIAL\s*INVOICE|BILL\s*OF\s*SUPPLY)\b/.test(upper)) return "PURCHASE_ORDER";
   if (/\b(JOURNAL\s*VOUCHER|SERVICE\s*INVOICE|CONSULTANCY\s*FEE|AUDIT\s*FEE|LEGAL\s*FEE|RETAINER\s*FEE)\b/.test(upper) && !/\b(QTY\.?|QUANTITY|HSN\s*NO)\b/.test(upper)) {
     return "JOURNAL";
   }
@@ -206,7 +210,15 @@ function detectVoucherType(
   }
 
   const hint = (voucherTypeHint || "").toUpperCase();
-  if (hint === "SALES" || hint === "PURCHASE" || hint === "CREDIT_NOTE" || hint === "DEBIT_NOTE" || hint === "JOURNAL") {
+  if (
+    hint === "SALES" ||
+    hint === "PURCHASE" ||
+    hint === "CREDIT_NOTE" ||
+    hint === "DEBIT_NOTE" ||
+    hint === "JOURNAL" ||
+    hint === "PURCHASE_ORDER" ||
+    hint === "PURCHASE_REQUISITION"
+  ) {
     return hint;
   }
 
@@ -323,7 +335,9 @@ export function resolveInvoiceCompanyAndType<T extends MatchableEntity>(params: 
   const isSpecialDoc =
     invoice.voucherType === "CREDIT_NOTE" ||
     invoice.voucherType === "DEBIT_NOTE" ||
-    invoice.voucherType === "JOURNAL";
+    invoice.voucherType === "JOURNAL" ||
+    invoice.voucherType === "PURCHASE_ORDER" ||
+    invoice.voucherType === "PURCHASE_REQUISITION";
 
   const recommendedVoucherType: DetectedVoucherType = isSpecialDoc
     ? invoice.voucherType
@@ -720,7 +734,7 @@ export function splitPdfPagesIntoInvoices(pages: PdfExtractedPage[]): PdfInvoice
     const trimmed = t.trim();
     if (!trimmed) continue;
     const invNo = quickExtractInvoiceNo(t);
-    const isNewDocHeader = /\b(TAX\s+INVOICE|RETAIL\s+INVOICE|COMMERCIAL\s+INVOICE|PROFORMA\s+INVOICE|BILL\s+OF\s+SUPPLY|CASH\s+MEMO|CREDIT\s+NOTE|DEBIT\s+NOTE|JOURNAL\s+VOUCHER|ORIGINAL\s+FOR\s+RECIPIENT)\b/i.test(t);
+    const isNewDocHeader = /\b(TAX\s+INVOICE|RETAIL\s+INVOICE|COMMERCIAL\s+INVOICE|PROFORMA\s+INVOICE|BILL\s+OF\s+SUPPLY|CASH\s+MEMO|CREDIT\s+NOTE|DEBIT\s+NOTE|JOURNAL\s+VOUCHER|PURCHASE\s+ORDER|PURCHASE\s+REQUISITION|PURCHASE\s+REQUIREMENT|ORIGINAL\s+FOR\s+RECIPIENT)\b/i.test(t);
     const isContinuationCopy = /\b(DUPLICATE\s+FOR\s+TRANSPORTER|TRIPLICATE\s+FOR\s+SUPPLIER|PAGE\s*[2-9]\s*OF\s*\d+)\b/i.test(t);
 
     if (segments.length === 0) {
@@ -829,7 +843,10 @@ export function parseInvoiceTextSegment(opts: {
   const buyerName = billTo.name || "";
 
   const voucherType: DetectedVoucherType =
-    vs?.voucherType && ["SALES", "PURCHASE", "CREDIT_NOTE", "DEBIT_NOTE", "JOURNAL"].includes(vs.voucherType.toUpperCase())
+    vs?.voucherType &&
+    ["SALES", "PURCHASE", "CREDIT_NOTE", "DEBIT_NOTE", "JOURNAL", "PURCHASE_ORDER", "PURCHASE_REQUISITION"].includes(
+      vs.voucherType.toUpperCase()
+    )
       ? (vs.voucherType.toUpperCase() as DetectedVoucherType)
       : detectVoucherType(text, sellerGstin, buyerGstin, opts.entityGstin, opts.voucherTypeHint);
 
@@ -1009,7 +1026,10 @@ export function parseExcelOrCsvInvoices(opts: {
 
   const groups = new Map<string, ParsedBatchInvoice>();
   const defaultType: DetectedVoucherType =
-    opts.voucherTypeHint && ["SALES", "PURCHASE", "CREDIT_NOTE", "DEBIT_NOTE", "JOURNAL"].includes(opts.voucherTypeHint.toUpperCase())
+    opts.voucherTypeHint &&
+    ["SALES", "PURCHASE", "CREDIT_NOTE", "DEBIT_NOTE", "JOURNAL", "PURCHASE_ORDER", "PURCHASE_REQUISITION"].includes(
+      opts.voucherTypeHint.toUpperCase()
+    )
       ? (opts.voucherTypeHint.toUpperCase() as DetectedVoucherType)
       : "SALES";
 
@@ -1023,8 +1043,10 @@ export function parseExcelOrCsvInvoices(opts: {
 
     const rawType = cType >= 0 ? String(row[cType] || "").toUpperCase() : "";
     let vType: DetectedVoucherType = defaultType;
-    if (/CREDIT\s*NOTE|SALES\s*RETURN|CN/.test(rawType)) vType = "CREDIT_NOTE";
-    else if (/DEBIT\s*NOTE|PURCHASE\s*RETURN|DN/.test(rawType)) vType = "DEBIT_NOTE";
+    if (/CREDIT\s*NOTE|SALES\s*RETURN|\bCN\b/.test(rawType)) vType = "CREDIT_NOTE";
+    else if (/DEBIT\s*NOTE|PURCHASE\s*RETURN|\bDN\b/.test(rawType)) vType = "DEBIT_NOTE";
+    else if (/REQUISITION|REQUIREMENT|INDENT|\bPR\b/.test(rawType)) vType = "PURCHASE_REQUISITION";
+    else if (/PURCHASE\s*ORDER|\bPO\b/.test(rawType)) vType = "PURCHASE_ORDER";
     else if (/JOURNAL|\bJV\b/.test(rawType)) vType = "JOURNAL";
     else if (/PURCH/.test(rawType)) vType = "PURCHASE";
     else if (/SALE/.test(rawType)) vType = "SALES";

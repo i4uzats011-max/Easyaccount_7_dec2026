@@ -15,8 +15,12 @@ import {
   RefreshCw,
   Search,
   ShieldCheck,
+  Sparkles,
   Trash2,
+  Copy,
+  X,
 } from "lucide-react";
+import type { GeneratedNoticeReplyDraft, NoticeReplyTone } from "@/lib/gst-notice-reply-ml";
 import type { Entity, Voucher } from "@/db/schema";
 import {
   GST_API_CAPABILITY_MATRIX,
@@ -34,6 +38,7 @@ import {
   type GstDrc03Record,
   type GstMinorHeadMatrix,
   type GstNoticeFormType,
+  type GstNoticeRecord,
   type GstNoticeStatus,
   type GstPortalHubStore,
   type GstRefundCategory,
@@ -96,6 +101,24 @@ export function GstPortalApiHub({
   const [busy, setBusy] = useState(false);
   const [apiResult, setApiResult] = useState<{ label: string; data: Record<string, unknown> } | null>(null);
   const [portalBalances, setPortalBalances] = useState<ParsedPortalLedgerBalances | null>(null);
+
+  // ML Notice Reply Studio modal state
+  const [replyTarget, setReplyTarget] = useState<Partial<GstNoticeRecord> & { formType: GstNoticeFormType; refNo: string } | null>(null);
+  const [replyTone, setReplyTone] = useState<NoticeReplyTone>("LEGAL_DETAILED");
+  const [replyUseLlm, setReplyUseLlm] = useState(false);
+  const [replyLoading, setReplyLoading] = useState(false);
+  const [replyDraftMeta, setReplyDraftMeta] = useState<GeneratedNoticeReplyDraft | null>(null);
+  const [replyText, setReplyText] = useState("");
+  const [mlReplySamples, setMlReplySamples] = useState(0);
+
+  useEffect(() => {
+    if (!replyTarget) return;
+    const onKey = (ev: KeyboardEvent) => {
+      if (ev.key === "Escape") setReplyTarget(null);
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [replyTarget]);
 
   // Notice form state
   const [nRef, setNRef] = useState("");
@@ -254,6 +277,108 @@ export function GstPortalApiHub({
       }
     },
     [onCallGsp, onStatus, retPeriod]
+  );
+
+  const handleGenerateNoticeReply = useCallback(
+    async (
+      target: Partial<GstNoticeRecord> & { formType: GstNoticeFormType; refNo: string },
+      toneOverride?: NoticeReplyTone,
+      useLlmOverride?: boolean
+    ) => {
+      if (!tenantId || !entityId) return;
+      setReplyTarget(target);
+      setReplyLoading(true);
+      onError(null);
+      try {
+        const res = await fetch("/api/gst/notice-reply", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            action: "generate_reply",
+            tenantId,
+            entityId,
+            tone: toneOverride ?? replyTone,
+            useLlm: useLlmOverride ?? replyUseLlm,
+            notice: {
+              formType: target.formType,
+              refNo: target.refNo,
+              din: target.din,
+              period: target.period || retPeriod,
+              issueDate: target.issueDate,
+              dueDate: target.dueDate,
+              taxDemand: Number(target.taxDemand || 0),
+              interestDemand: Number(target.interestDemand || 0),
+              penaltyDemand: Number(target.penaltyDemand || 0),
+              subject: target.subject || "",
+              notes: target.notes || "",
+            },
+          }),
+        });
+        const json = (await res.json().catch(() => ({}))) as {
+          ok?: boolean;
+          draft?: GeneratedNoticeReplyDraft;
+          mlSamplesTrained?: number;
+          error?: string;
+        };
+        if (!res.ok || !json.ok || !json.draft) {
+          onError(json.error || "Failed to generate ML reply draft");
+          return;
+        }
+        setReplyDraftMeta(json.draft);
+        setReplyText(json.draft.replyText);
+        if (typeof json.mlSamplesTrained === "number") setMlReplySamples(json.mlSamplesTrained);
+      } catch (err) {
+        onError(err instanceof Error ? err.message : "Network error generating reply");
+      } finally {
+        setReplyLoading(false);
+      }
+    },
+    [tenantId, entityId, replyTone, replyUseLlm, retPeriod, onError]
+  );
+
+  const handleSaveReplyFeedback = useCallback(
+    async (outcome: "DRAFT_SAVED" | "REPLIED" | "CLOSED_FAVORABLE") => {
+      if (!replyTarget || !tenantId || !entityId || replyText.trim().length < 20) return;
+      setBusy(true);
+      onError(null);
+      try {
+        const res = await fetch("/api/gst/notice-reply", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            action: "save_feedback",
+            tenantId,
+            entityId,
+            noticeId: replyTarget.id || "",
+            formType: replyTarget.formType,
+            replyForm: replyDraftMeta?.replyForm || "",
+            subject: replyTarget.subject || "",
+            tone: replyTone,
+            outcome,
+            replyText,
+            learnedSnippet: replyText.slice(0, 260),
+          }),
+        });
+        const json = (await res.json().catch(() => ({}))) as {
+          ok?: boolean;
+          mlSamplesTrained?: number;
+          store?: GstPortalHubStore;
+          error?: string;
+        };
+        if (!res.ok || !json.ok) {
+          onError(json.error || "Failed to save reply feedback");
+          return;
+        }
+        if (typeof json.mlSamplesTrained === "number") setMlReplySamples(json.mlSamplesTrained);
+        if (json.store) setStore(json.store);
+        onStatus(`Reply ${outcome === "REPLIED" ? "marked REPLIED" : "saved"} & ML trained (${json.mlSamplesTrained ?? mlReplySamples} samples) ✓`);
+      } catch (err) {
+        onError(err instanceof Error ? err.message : "Network error saving feedback");
+      } finally {
+        setBusy(false);
+      }
+    },
+    [replyTarget, replyText, replyDraftMeta, replyTone, tenantId, entityId, mlReplySamples, onError, onStatus]
   );
 
   const handleUploadPortalLedgerJson = async (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -821,20 +946,37 @@ export function GstPortalApiHub({
                         <td className="py-1.5 px-2 text-slate-700">{rk.summary}</td>
                         <td className="py-1.5 px-2 text-right font-mono font-bold">₹{fmt(rk.riskAmount)}</td>
                         <td className="py-1.5 px-2 text-center">
-                          <button
-                            type="button"
-                            onClick={() => {
-                              setNRef(`RISK-${rk.voucherNumber}`);
-                              setNForm(rk.likelyNoticeForm);
-                              if (rk.period) setNPeriod(rk.period);
-                              setNTax(String(rk.riskAmount || ""));
-                              setNSubj(rk.summary.slice(0, 140));
-                              onStatus(`Prefilled ${rk.likelyNoticeForm} notice form for ${rk.voucherNumber} — review & save.`);
-                            }}
-                            className="rounded border border-indigo-200 bg-indigo-50 px-2 py-0.5 text-[10px] font-semibold text-[#4c3cce] hover:bg-indigo-100 whitespace-nowrap"
-                          >
-                            Track as Notice
-                          </button>
+                          <div className="inline-flex flex-wrap items-center justify-center gap-1">
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setNRef(`RISK-${rk.voucherNumber}`);
+                                setNForm(rk.likelyNoticeForm);
+                                if (rk.period) setNPeriod(rk.period);
+                                setNTax(String(rk.riskAmount || ""));
+                                setNSubj(rk.summary.slice(0, 140));
+                                onStatus(`Prefilled ${rk.likelyNoticeForm} notice form for ${rk.voucherNumber} — review & save.`);
+                              }}
+                              className="rounded border border-indigo-200 bg-indigo-50 px-2 py-0.5 text-[10px] font-semibold text-[#4c3cce] hover:bg-indigo-100 whitespace-nowrap"
+                            >
+                              Track as Notice
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() =>
+                                void handleGenerateNoticeReply({
+                                  formType: rk.likelyNoticeForm,
+                                  refNo: `RISK-${rk.voucherNumber}`,
+                                  period: rk.period || retPeriod,
+                                  taxDemand: rk.riskAmount,
+                                  subject: rk.summary,
+                                })
+                              }
+                              className="inline-flex items-center gap-1 rounded border border-emerald-200 bg-emerald-50 px-2 py-0.5 text-[10px] font-semibold text-emerald-800 hover:bg-emerald-100 whitespace-nowrap"
+                            >
+                              <Sparkles className="h-2.5 w-2.5" /> ML Reply
+                            </button>
+                          </div>
                         </td>
                       </tr>
                     ))}
@@ -912,7 +1054,22 @@ export function GstPortalApiHub({
                         </td>
                         <td className="py-2 px-2 text-center font-bold">{n.status}</td>
                         <td className="py-2 px-2 text-center">
-                          <div className="inline-flex items-center gap-1.5">
+                          <div className="inline-flex flex-wrap items-center justify-center gap-1">
+                            <button
+                              type="button"
+                              onClick={() => {
+                                if (n.replyDraft) {
+                                  setReplyTarget(n);
+                                  setReplyText(n.replyDraft);
+                                  setReplyDraftMeta(null);
+                                } else {
+                                  void handleGenerateNoticeReply(n);
+                                }
+                              }}
+                              className="inline-flex items-center gap-1 rounded bg-emerald-600 hover:bg-emerald-700 px-2 py-0.5 text-[10px] font-semibold text-white whitespace-nowrap"
+                            >
+                              <Sparkles className="h-2.5 w-2.5" /> {n.replyDraft ? "View ML Reply" : "ML Reply Draft"}
+                            </button>
                             <button
                               type="button"
                               onClick={() => {
@@ -922,7 +1079,7 @@ export function GstPortalApiHub({
                                 setD3Pen(String(n.penaltyDemand || ""));
                                 setHubTab("challans");
                               }}
-                              className="rounded bg-indigo-50 px-2 py-0.5 text-[10px] font-semibold text-[#4c3cce] hover:bg-indigo-100"
+                              className="rounded bg-indigo-50 px-2 py-0.5 text-[10px] font-semibold text-[#4c3cce] hover:bg-indigo-100 whitespace-nowrap"
                             >
                               Pay DRC-03
                             </button>
@@ -1377,6 +1534,159 @@ export function GstPortalApiHub({
               ))}
             </tbody>
           </table>
+        </div>
+      )}
+
+      {/* ML Notice Reply Studio Modal */}
+      {replyTarget && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label="ML GST Notice Reply Draft Studio"
+          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 p-3 sm:p-6"
+          onClick={(e) => {
+            if (e.target === e.currentTarget) setReplyTarget(null);
+          }}
+        >
+          <div className="max-h-[92vh] w-full max-w-4xl overflow-y-auto rounded-2xl border border-slate-200 bg-white shadow-2xl">
+            <div className="sticky top-0 z-10 flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 bg-indigo-50/90 px-4 py-3 backdrop-blur">
+              <div>
+                <h4 className="flex items-center gap-1.5 text-sm font-bold text-slate-900">
+                  <Sparkles className="h-4 w-4 text-[#4c3cce]" />
+                  ML GST Notice Reply Draft Studio — {replyTarget.formType} ({replyTarget.refNo})
+                </h4>
+                <p className="text-[11px] text-slate-600">
+                  Reply Form: <strong>{replyDraftMeta?.replyForm || replyTarget.replyForm || "Auto"}</strong>
+                  {replyDraftMeta ? ` • Confidence ${replyDraftMeta.confidencePct}% • ${replyDraftMeta.precedentsMatched} Precedent(s) • ${replyDraftMeta.engineUsed}` : ""}
+                  {mlReplySamples > 0 ? ` • ML Samples: ${mlReplySamples}` : ""}
+                </p>
+              </div>
+              <button
+                type="button"
+                aria-label="Close ML Notice Reply Studio"
+                onClick={() => setReplyTarget(null)}
+                className="rounded-lg border border-slate-300 bg-white p-1.5 text-slate-600 hover:bg-slate-100"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+
+            <div className="space-y-3 p-4">
+              <div className="flex flex-wrap items-center gap-2 text-[11px]">
+                <label className="inline-flex items-center gap-1.5 font-semibold text-slate-700">
+                  Tone:
+                  <select
+                    value={replyTone}
+                    onChange={(e) => {
+                      const nextTone = e.target.value as NoticeReplyTone;
+                      setReplyTone(nextTone);
+                      void handleGenerateNoticeReply(replyTarget, nextTone, replyUseLlm);
+                    }}
+                    className="rounded-lg border border-slate-300 bg-white px-2 py-1 font-semibold"
+                  >
+                    <option value="LEGAL_DETAILED">Detailed Legal Defense</option>
+                    <option value="CONCISE">Concise Portal Reply</option>
+                    <option value="WITHOUT_PREJUDICE_DRC03">Without Prejudice + DRC-03</option>
+                  </select>
+                </label>
+                <label className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1 font-semibold text-slate-700">
+                  <input
+                    type="checkbox"
+                    checked={replyUseLlm}
+                    onChange={(e) => setReplyUseLlm(e.target.checked)}
+                    className="accent-[#4c3cce]"
+                  />
+                  Polish via Local Ollama CA AI
+                </label>
+                <button
+                  type="button"
+                  disabled={replyLoading}
+                  onClick={() => void handleGenerateNoticeReply(replyTarget, replyTone, replyUseLlm)}
+                  className="inline-flex items-center gap-1 rounded-lg bg-[#4c3cce] px-3 py-1.5 font-semibold text-white hover:bg-[#3f31b8] disabled:opacity-50"
+                >
+                  <RefreshCw className={`h-3 w-3 ${replyLoading ? "animate-spin" : ""}`} />
+                  {replyLoading ? "Drafting..." : "Regenerate Draft"}
+                </button>
+              </div>
+
+              {replyDraftMeta && (
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5 text-[11px]">
+                  <div className="rounded-lg border border-indigo-200 bg-indigo-50/50 p-2.5">
+                    <div className="font-bold text-[#4c3cce] mb-1">Statutory Provisions Cited</div>
+                    <ul className="list-disc pl-4 space-y-0.5 text-slate-700">
+                      {replyDraftMeta.legalSectionsCited.map((s) => <li key={s}>{s}</li>)}
+                    </ul>
+                  </div>
+                  <div className="rounded-lg border border-amber-200 bg-amber-50/50 p-2.5">
+                    <div className="font-bold text-amber-900 mb-1">Required Annexures Checklist</div>
+                    <ul className="list-disc pl-4 space-y-0.5 text-slate-700">
+                      {replyDraftMeta.annexureChecklist.map((a) => <li key={a}>{a}</li>)}
+                    </ul>
+                  </div>
+                </div>
+              )}
+
+              <label className="block space-y-1">
+                <span className="text-[11px] font-bold text-slate-700">Editable Reply Letter (edit before saving to train ML on your preferred wording)</span>
+                <textarea
+                  rows={14}
+                  value={replyText}
+                  onChange={(e) => setReplyText(e.target.value)}
+                  className="w-full rounded-xl border border-slate-300 bg-slate-50/40 p-3 font-mono text-[11px] leading-relaxed text-slate-900 focus:border-[#4c3cce] focus:bg-white focus:outline-none"
+                />
+              </label>
+
+              <div className="flex flex-wrap items-center justify-between gap-2 border-t border-slate-100 pt-3">
+                <div className="flex flex-wrap gap-2">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      void navigator.clipboard?.writeText(replyText);
+                      onStatus("Notice reply copied to clipboard ✓");
+                    }}
+                    className="inline-flex items-center gap-1 rounded-lg border border-slate-300 bg-white px-3 py-1.5 font-semibold text-slate-700 hover:bg-slate-50"
+                  >
+                    <Copy className="h-3.5 w-3.5" /> Copy Text
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const blob = new Blob([replyText], { type: "text/plain;charset=utf-8" });
+                      const url = URL.createObjectURL(blob);
+                      const a = document.createElement("a");
+                      a.href = url;
+                      a.download = `GST_REPLY_${replyTarget.formType}_${replyTarget.refNo.replace(/[^A-Za-z0-9_-]/g, "_")}.txt`;
+                      document.body.appendChild(a);
+                      a.click();
+                      a.remove();
+                      URL.revokeObjectURL(url);
+                    }}
+                    className="inline-flex items-center gap-1 rounded-lg border border-slate-300 bg-white px-3 py-1.5 font-semibold text-slate-700 hover:bg-slate-50"
+                  >
+                    <Download className="h-3.5 w-3.5" /> Download .txt
+                  </button>
+                </div>
+                <div className="flex flex-wrap gap-2">
+                  <button
+                    type="button"
+                    disabled={busy || replyText.trim().length < 20}
+                    onClick={() => void handleSaveReplyFeedback("DRAFT_SAVED")}
+                    className="rounded-lg border border-indigo-300 bg-indigo-50 px-3 py-1.5 font-semibold text-[#4c3cce] hover:bg-indigo-100 disabled:opacity-50"
+                  >
+                    Save Draft &amp; Train ML
+                  </button>
+                  <button
+                    type="button"
+                    disabled={busy || replyText.trim().length < 20}
+                    onClick={() => void handleSaveReplyFeedback("REPLIED")}
+                    className="rounded-lg bg-emerald-600 px-3.5 py-1.5 font-semibold text-white hover:bg-emerald-700 disabled:opacity-50"
+                  >
+                    Mark REPLIED &amp; Train ML ✓
+                  </button>
+                </div>
+              </div>
+            </div>
+          </div>
         </div>
       )}
 

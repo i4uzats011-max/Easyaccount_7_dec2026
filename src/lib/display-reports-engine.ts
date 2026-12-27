@@ -1085,7 +1085,7 @@ interface TrialBalanceTreeNode {
     }
 
     const totalCAOpening = round2(caAccs.reduce((s, a) => s + getEffectiveOpening(a), 0));
-    const totalCLOpening = round2(clAccs.reduce((s, a) => s + Math.abs(Math.min(0, getEffectiveOpening(a))), 0));
+    const totalCLOpening = round2(clAccs.reduce((s, a) => s + (-getEffectiveOpening(a)), 0));
     let runningWc = round2(totalCAOpening - totalCLOpening);
 
     const fundsMonthly = monthCash.map((m) => {
@@ -1791,25 +1791,29 @@ interface TrialBalanceTreeNode {
     });
 
     const salesVchs = gstVchs.filter((v) => ["SALES", "CREDIT_NOTE", "DEBIT_NOTE"].includes(v.voucher_type));
-    const purchVchs = gstVchs.filter((v) => ["PURCHASE", "EXPENSE"].includes(v.voucher_type));
+    const postedSalesVchs = salesVchs.filter((v) => v.status === "POSTED");
+    const purchVchs = gstVchs.filter((v) => ["PURCHASE", "EXPENSE"].includes(v.voucher_type) && v.status === "POSTED");
     const isExportSale = (v: Voucher) =>
       v.voucher_type === "SALES" &&
-      v.status !== "CANCELLED" &&
+      v.status === "POSTED" &&
       (/overseas|export/i.test(v.gst_registration_type || "") ||
         (v.currency_code || "INR").toUpperCase() !== "INR" ||
         /export/i.test(v.gst_return_section || ""));
+    const b2clLimitForDate = (postingDate?: string | null) =>
+      (postingDate || "") < "2024-11-01" ? 250000 : 100000;
 
-    const exportSales = salesVchs.filter((v) => isExportSale(v));
-    const b2bSales = salesVchs.filter((v) => v.status !== "CANCELLED" && !isExportSale(v) && (v.party_gstin || "").trim().length === 15 && v.voucher_type === "SALES");
-    const b2clSales = salesVchs.filter((v) => v.status !== "CANCELLED" && !isExportSale(v) && (v.party_gstin || "").trim().length !== 15 && Number(v.total_amount || 0) >= 100000 && v.voucher_type === "SALES");
-    const b2csSales = salesVchs.filter((v) => v.status !== "CANCELLED" && !isExportSale(v) && (v.party_gstin || "").trim().length !== 15 && Number(v.total_amount || 0) < 100000 && v.voucher_type === "SALES");
-    const cdnrSales = salesVchs.filter((v) => v.status !== "CANCELLED" && ["CREDIT_NOTE", "DEBIT_NOTE"].includes(v.voucher_type) && (v.party_gstin || "").trim().length === 15);
-    const cdnurSales = salesVchs.filter((v) => v.status !== "CANCELLED" && ["CREDIT_NOTE", "DEBIT_NOTE"].includes(v.voucher_type) && (v.party_gstin || "").trim().length !== 15);
-    const nilSales = salesVchs.filter((v) => Number(v.gst_amount || 0) === 0 && v.status !== "CANCELLED");
+    const exportSales = postedSalesVchs.filter((v) => isExportSale(v));
+    const b2bSales = postedSalesVchs.filter((v) => !isExportSale(v) && (v.party_gstin || "").trim().length === 15 && v.voucher_type === "SALES");
+    const b2clSales = postedSalesVchs.filter((v) => !isExportSale(v) && (v.party_gstin || "").trim().length !== 15 && Number(v.total_amount || 0) >= b2clLimitForDate(v.posting_date) && v.voucher_type === "SALES");
+    const b2csSales = postedSalesVchs.filter((v) => !isExportSale(v) && (v.party_gstin || "").trim().length !== 15 && Number(v.total_amount || 0) < b2clLimitForDate(v.posting_date) && v.voucher_type === "SALES");
+    const cdnrSales = postedSalesVchs.filter((v) => ["CREDIT_NOTE", "DEBIT_NOTE"].includes(v.voucher_type) && (v.party_gstin || "").trim().length === 15);
+    const cdnurSales = postedSalesVchs.filter((v) => ["CREDIT_NOTE", "DEBIT_NOTE"].includes(v.voucher_type) && (v.party_gstin || "").trim().length !== 15);
+    const nilSales = postedSalesVchs.filter((v) => Number(v.gst_amount || 0) === 0);
     const uncertainVchs = gstVchs.filter(
       (v) =>
-        v.gst_recon_status === "UNCERTAIN" ||
-        (v.voucher_type === "SALES" && v.status !== "CANCELLED" && Number(v.gst_amount || 0) === 0 && Number(v.taxable_amount || 0) > 0 && !v.party_gstin)
+        v.status === "POSTED" &&
+        (v.gst_recon_status === "UNCERTAIN" ||
+          (v.voucher_type === "SALES" && Number(v.gst_amount || 0) === 0 && Number(v.taxable_amount || 0) > 0 && !v.party_gstin))
     );
 
     const sumTax = (arr: Voucher[]) => ({
@@ -1841,7 +1845,7 @@ interface TrialBalanceTreeNode {
     const buildHsnTable = (targetVchs: Voucher[]) => {
       const map = new Map<string, { hsn: string; description: string; uqc: string; qty: number; taxRate: number; taxable: number; igst: number; cgst: number; sgst: number; cess: number; tax: number; total: number }>();
       for (const v of targetVchs) {
-        if (v.status === "CANCELLED") continue;
+        if (v.status !== "POSTED") continue;
         const lines = ds.invLinesByVoucher.get(v.id) ?? [];
         const vTaxable = Number(v.taxable_amount || 0);
         for (const l of lines) {
@@ -1876,16 +1880,16 @@ interface TrialBalanceTreeNode {
       { key: "NIL", label: "Nil Rated Invoices - 8A, 8B, 8C, 8D", ...sumTax(nilSales) },
     ];
 
-    const rcmVchs = purchVchs.filter((v) => v.is_rcm && v.status !== "CANCELLED");
-    const importGoods = purchVchs.filter((v) => v.is_import && v.status !== "CANCELLED");
-    const otherItc = purchVchs.filter((v) => !v.is_import && !v.is_rcm && v.is_eligible_for_itc && v.status !== "CANCELLED");
-    const reversedItc = purchVchs.filter((v) => !v.is_eligible_for_itc && v.status !== "CANCELLED");
+    const rcmVchs = purchVchs.filter((v) => v.is_rcm);
+    const importGoods = purchVchs.filter((v) => v.is_import);
+    const otherItc = purchVchs.filter((v) => !v.is_import && !v.is_rcm && v.is_eligible_for_itc);
+    const reversedItc = purchVchs.filter((v) => !v.is_eligible_for_itc);
 
-    const ewbMissing = salesVchs.filter(
-      (v) => v.status !== "CANCELLED" && Number(v.total_amount || 0) >= 50000 && !v.eway_bill_no
+    const ewbMissing = postedSalesVchs.filter(
+      (v) => v.voucher_type === "SALES" && Number(v.total_amount || 0) >= 50000 && !v.eway_bill_no
     );
-    const ewbWithoutPartB = salesVchs.filter(
-      (v) => v.status !== "CANCELLED" && Boolean(v.eway_bill_no) && !v.eway_part_b_updated && !v.vehicle_no
+    const ewbWithoutPartB = postedSalesVchs.filter(
+      (v) => Boolean(v.eway_bill_no) && !v.eway_part_b_updated && !v.vehicle_no
     );
 
     // Annual Computation Monthly Outward (Net: Sales + Debit Notes - Credit Notes) / Inward
@@ -1893,13 +1897,13 @@ interface TrialBalanceTreeNode {
       const mv = ds.vouchers.filter(
         (v) =>
           ["SALES", "CREDIT_NOTE", "DEBIT_NOTE"].includes(v.voucher_type) &&
-          v.status !== "CANCELLED" &&
+          v.status === "POSTED" &&
           monthNumFromIso(v.posting_date) === m.idx
       );
       return { month: m.label, short: m.short, ...sumTaxSigned(mv) };
     });
     const monthlyInward = INDIAN_FY_MONTHS.map((m) => {
-      const mv = ds.vouchers.filter((v) => v.voucher_type === "PURCHASE" && v.status !== "CANCELLED" && monthNumFromIso(v.posting_date) === m.idx);
+      const mv = ds.vouchers.filter((v) => v.voucher_type === "PURCHASE" && v.status === "POSTED" && monthNumFromIso(v.posting_date) === m.idx);
       return { month: m.label, short: m.short, ...sumTax(mv) };
     });
 
@@ -2010,9 +2014,9 @@ interface TrialBalanceTreeNode {
         includedCount: salesVchs.length + purchVchs.length,
         notRelevant: Math.max(0, gstVchs.length - salesVchs.length - purchVchs.length),
         uncertainCount: uncertainVchs.length,
-        t31a: sumTaxSigned(salesVchs.filter((v) => v.status !== "CANCELLED" && Number(v.gst_amount || 0) > 0)),
+        t31a: sumTaxSigned(postedSalesVchs.filter((v) => Number(v.gst_amount || 0) > 0)),
         t31b: { count: 0, taxable: 0, igst: 0, cgst: 0, sgst: 0, cess: 0, tax: 0, total: 0 },
-        t31c: sumTaxSigned(salesVchs.filter((v) => v.status !== "CANCELLED" && Number(v.gst_amount || 0) === 0)),
+        t31c: sumTaxSigned(postedSalesVchs.filter((v) => Number(v.gst_amount || 0) === 0)),
         t31d: sumTax(rcmVchs),
         t32Unreg: sumTaxSigned([...b2clSales, ...b2csSales, ...cdnurSales]),
         t4a1ImportGoods: sumTax(importGoods),
@@ -2020,15 +2024,15 @@ interface TrialBalanceTreeNode {
         t4a5OtherItc: sumTax(otherItc),
         t4bReversed: sumTax(reversedItc),
         t4cNetItc: sumTax(otherItc),
-        totalLiability: sumTaxSigned([...salesVchs.filter((v) => v.status !== "CANCELLED"), ...rcmVchs]),
-        creditNotesSubtracted: sumTax(salesVchs.filter((v) => v.status !== "CANCELLED" && v.voucher_type === "CREDIT_NOTE")),
-        debitNotesAdded: sumTax(salesVchs.filter((v) => v.status !== "CANCELLED" && v.voucher_type === "DEBIT_NOTE")),
+        totalLiability: sumTaxSigned([...postedSalesVchs, ...rcmVchs]),
+        creditNotesSubtracted: sumTax(postedSalesVchs.filter((v) => v.voucher_type === "CREDIT_NOTE")),
+        debitNotesAdded: sumTax(postedSalesVchs.filter((v) => v.voucher_type === "DEBIT_NOTE")),
       },
       annualComputation: {
         totalLiability: sumTaxSigned(
-          ds.vouchers.filter((v) => ["SALES", "CREDIT_NOTE", "DEBIT_NOTE"].includes(v.voucher_type) && v.status !== "CANCELLED")
+          ds.vouchers.filter((v) => ["SALES", "CREDIT_NOTE", "DEBIT_NOTE"].includes(v.voucher_type) && v.status === "POSTED")
         ),
-        totalItc: sumTax(ds.vouchers.filter((v) => v.voucher_type === "PURCHASE" && v.status !== "CANCELLED")),
+        totalItc: sumTax(ds.vouchers.filter((v) => v.voucher_type === "PURCHASE" && v.status === "POSTED")),
         monthlyOutward,
         monthlyInward,
         hsnOutward: buildHsnTable(ds.vouchers.filter((v) => v.voucher_type === "SALES")),
@@ -2339,6 +2343,21 @@ export async function duplicateVoucherById(tenantId: string, voucherId: string, 
         created_by: createdBy,
         tally_guid: "",
         tally_remote_id: "",
+        irn_ack_no: "",
+        irn_ack_date: "",
+        irn_status: "",
+        irn_signed_qr: "",
+        eway_bill_no: "",
+        eway_date: "",
+        eway_part_b_updated: false,
+        eway_valid_until: "",
+        eway_qr_payload: "",
+        gst_arn_no: "",
+        gst_filing_status: "NOT_FILED",
+        gst_recon_status: "PENDING",
+        public_share_id: "",
+        paid_amount: "0",
+        payment_status: "OPEN",
         audit_status: "NOT_VERIFIED",
         audit_note: `Duplicated from ${orig.voucher_number}`,
       })

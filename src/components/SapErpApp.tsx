@@ -279,10 +279,15 @@ export function SapErpApp({ initialData, initialSealedVouchers }: Props) {
     const sp = new URLSearchParams(window.location.search);
     const t = sp.get("tab") as TabId | null;
     const rep = sp.get("report");
+    const gt = sp.get("gstTab") as GstSection | null;
+    const eid = sp.get("entityId");
     const allowed: TabId[] = ["dashboard", "vouchers", "sales_list", "purchases_list", "parties", "inventory", "bank", "financials", "registers", "stock_costing", "accounting", "master_ledger", "invoice_design", "entities", "manufacturing", "gst", "statutory", "payroll"];
-    if (!t && !rep) return;
+    const allowedGst: GstSection[] = ["returns", "reconciliation", "portal_hub", "ledgers", "computation", "eway", "einvoice", "verify_rules"];
+    if (!t && !rep && !gt && !eid) return;
     const id = setTimeout(() => {
       if (t && allowed.includes(t)) setActiveTab(t);
+      if (gt && allowedGst.includes(gt)) setGstSubSection(gt);
+      if (eid && (eid === "ALL" || /^[0-9a-f-]{36}$/i.test(eid))) setSelectedEntityId(eid);
       if (rep) {
         setReportsViewMode("hub");
         setDisplayReportId(rep);
@@ -2475,26 +2480,40 @@ export function SapErpApp({ initialData, initialSealedVouchers }: Props) {
                 const children = subMenus[item.id];
                 return (
                   <div key={item.id} className="space-y-0.5">
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setActiveTab(item.id);
-                        setMobileMenuOpen(false);
-                      }}
-                      className={`w-full flex items-center justify-between gap-2.5 rounded-lg px-2.5 py-2 text-xs font-medium transition ${
-                        active
-                          ? "bg-white/15 text-white font-semibold border-l-2 border-[#7c6ef6]"
-                          : "text-slate-300 hover:bg-white/5 hover:text-white"
-                      }`}
-                    >
-                      <span className="flex items-center gap-2.5 truncate">
-                        <Icon className="h-4 w-4 shrink-0 text-indigo-300" />
-                        <span className="truncate">{item.label}</span>
-                      </span>
-                      {(children || reportTreeGroups.length > 0) && (
-                        <span className="text-[10px] text-indigo-300">{active ? "▾" : "▸"}</span>
+                    <div className="flex items-center gap-0.5">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setActiveTab(item.id);
+                          setMobileMenuOpen(false);
+                        }}
+                        className={`flex-1 min-w-0 flex items-center justify-between gap-2 rounded-lg px-2.5 py-2 text-xs font-medium transition ${
+                          active
+                            ? "bg-white/15 text-white font-semibold border-l-2 border-[#7c6ef6]"
+                            : "text-slate-300 hover:bg-white/5 hover:text-white"
+                        }`}
+                      >
+                        <span className="flex items-center gap-2.5 truncate">
+                          <Icon className="h-4 w-4 shrink-0 text-indigo-300" />
+                          <span className="truncate">{item.label}</span>
+                        </span>
+                        {(children || reportTreeGroups.length > 0) && (
+                          <span className="text-[10px] text-indigo-300 shrink-0">{active ? "▾" : "▸"}</span>
+                        )}
+                      </button>
+                      {item.id === "gst" && (
+                        <a
+                          href={`/?tab=gst&gstTab=${encodeURIComponent(gstSubSection)}&entityId=${encodeURIComponent(selectedEntityId || "ALL")}`}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          title="Open GST Compliances in New Tab"
+                          aria-label="Open GST Compliances in New Tab"
+                          className="rounded-md px-1.5 py-2 text-[11px] font-bold text-indigo-300 hover:bg-white/10 hover:text-white shrink-0"
+                        >
+                          ↗
+                        </a>
                       )}
-                    </button>
+                    </div>
                     {reportTreeGroups.length > 0 && active && (
                       <div className="ml-3 pl-2 border-l border-white/15 space-y-1 py-1">
                         {reportTreeGroups.map((tg) => {
@@ -2558,22 +2577,35 @@ export function SapErpApp({ initialData, initialSealedVouchers }: Props) {
                     {children && active && (
                       <div className="ml-4 pl-2.5 border-l border-white/15 space-y-0.5 py-0.5">
                         {children.map((sub) => (
-                          <button
-                            key={sub.key}
-                            type="button"
-                            onClick={() => {
-                              sub.run();
-                              setActiveTab(item.id);
-                              setMobileMenuOpen(false);
-                            }}
-                            className={`w-full text-left rounded-md px-2.5 py-1.5 text-[11px] transition ${
-                              sub.activeSub
-                                ? "bg-[#5c4ee5] text-white font-semibold"
-                                : "text-slate-300 hover:bg-white/5 hover:text-white"
-                            }`}
-                          >
-                            {sub.label}
-                          </button>
+                          <div key={sub.key} className="flex items-center gap-0.5">
+                            <button
+                              type="button"
+                              onClick={() => {
+                                sub.run();
+                                setActiveTab(item.id);
+                                setMobileMenuOpen(false);
+                              }}
+                              className={`flex-1 min-w-0 text-left rounded-md px-2.5 py-1.5 text-[11px] transition truncate ${
+                                sub.activeSub
+                                  ? "bg-[#5c4ee5] text-white font-semibold"
+                                  : "text-slate-300 hover:bg-white/5 hover:text-white"
+                              }`}
+                            >
+                              {sub.label}
+                            </button>
+                            {item.id === "gst" && (
+                              <a
+                                href={`/?tab=gst&gstTab=${encodeURIComponent(sub.key)}&entityId=${encodeURIComponent(selectedEntityId || "ALL")}`}
+                                target="_blank"
+                                rel="noopener noreferrer"
+                                title={`Open ${sub.label} in New Tab`}
+                                aria-label={`Open ${sub.label} in New Tab`}
+                                className="rounded px-1 py-1 text-[10px] text-slate-400 hover:bg-white/10 hover:text-white shrink-0"
+                              >
+                                ↗
+                              </a>
+                            )}
+                          </div>
                         ))}
                       </div>
                     )}
@@ -2807,7 +2839,7 @@ export function SapErpApp({ initialData, initialSealedVouchers }: Props) {
         />
 
         {/* MAIN WORKSPACE CONTENT */}
-        <main className="flex-1 p-4 lg:p-6 pb-20 space-y-6 overflow-y-auto">
+        <main className="flex-1 p-4 lg:p-6 pb-28 space-y-6 overflow-y-auto">
           {/* ===================== 1. DASHBOARD ===================== */}
           {activeTab === "dashboard" && (
             <div className="space-y-5">
@@ -3349,7 +3381,7 @@ export function SapErpApp({ initialData, initialSealedVouchers }: Props) {
                 <table className="w-full text-xs">
                   <thead>
                     <tr className="bg-slate-50 border-b border-slate-200 text-slate-500 font-semibold text-left">
-                      <th className="py-2.5 px-4">{activeTab === "purchases_list" ? "Entry / Party Date" : "Date"}</th>
+                      <th className="py-2.5 px-4 whitespace-nowrap min-w-[140px]">{activeTab === "purchases_list" ? "Entry / Party Date" : "Date"}</th>
                       <th className="py-2.5 px-4">{activeTab === "purchases_list" ? "Voucher / Bill No" : "Invoice No"}</th>
                       <th className="py-2.5 px-4">Party Name</th>
                       <th className="py-2.5 px-4">Stock Items &amp; Alt Units</th>
@@ -3379,7 +3411,7 @@ export function SapErpApp({ initialData, initialSealedVouchers }: Props) {
                         const invSum = v.inventory_summary;
                         return (
                           <tr key={v.id} className="hover:bg-slate-50">
-                            <td className="py-2.5 px-4 font-mono">
+                            <td className="py-2.5 px-4 font-mono whitespace-nowrap">
                               <div>{v.posting_date}</div>
                               {activeTab === "purchases_list" && (
                                 <div className="text-[10px] text-[#4c3cce]">

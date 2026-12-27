@@ -38,6 +38,7 @@ import { generateEasySheetTemplateCsv } from "@/lib/boe-sheet-importer";
 import type { ContainerBundleDraft } from "@/lib/container-bundle-parser";
 import type { ParsedBatchInvoice } from "@/lib/multi-invoice-parser";
 import { MultiInvoiceBatchQueue, type QueuedParsedVoucher } from "@/components/MultiInvoiceBatchQueue";
+import { extractSafeAlterAdditionalLedgers } from "@/lib/alter-voucher-filter";
 import type { SemanticItemMappingResult } from "@/lib/item-semantic-mapper";
 import type { Entity, GlAccount, InventoryItem, PartyProfile, Voucher } from "@/db/schema";
 import {
@@ -714,6 +715,7 @@ interface SalesInvoiceStudioProps {
     hsn_code: string | null;
     gst_rate: string | null;
     is_rcm: boolean;
+    is_party_ledger?: boolean;
     item_description: string | null;
     description: string;
     currency_code?: string | null;
@@ -2508,58 +2510,22 @@ export function SalesInvoiceStudio({
       const itemLedgerIds = new Set(
         alteringInventoryLines.map((il) => il.accounting_ledger_id).filter((x): x is string => Boolean(x))
       );
-      const partyLower = (alteringVoucher.party_name || "").trim().toLowerCase();
-      const restoredCharges: AdditionalLedgerRow[] = [];
-      let altBcdSum = 0;
-      let altSwsSum = 0;
-      let altIgstSum = 0;
-      let altDutyPayableSum = 0;
-      for (let cIdx = 0; cIdx < alteringLines.length; cIdx++) {
-        const jl = alteringLines[cIdx];
-        const acc = accounts.find((a) => a.id === jl.account_id);
-        const accName = (acc?.name || jl.description || "").trim();
-        const descLower = accName.toLowerCase();
-        if (!accName) continue;
-        if (partyLower && descLower === partyLower) continue;
-        if (itemLedgerIds.has(jl.account_id) && /purchase|sales|import|export/i.test(accName)) continue;
-        const dr = Number(jl.debit || 0);
-        const cr = Number(jl.credit || 0);
-        const amtInr = Math.max(dr, cr);
-        if (amtInr <= 0) continue;
-        if (alterImpExp && !isSales) {
-          if (/\bbcd\b|basic\s*custom/i.test(accName)) {
-            altBcdSum += dr > 0 ? dr : amtInr;
-            continue;
-          }
-          if (/\bsws\b|social\s*welfare/i.test(accName)) {
-            altSwsSum += dr > 0 ? dr : amtInr;
-            continue;
-          }
-          if (/duty\s*payable|custom\s*duty\s*payable/i.test(accName)) {
-            altDutyPayableSum += cr > 0 ? cr : amtInr;
-            continue;
-          }
-          if (/\bigst\b/i.test(accName)) {
-            altIgstSum += dr > 0 ? dr : amtInr;
-            continue;
-          }
-        }
-        if (/\b(cgst|sgst|igst|utgst|cess|round\s*off)\b/i.test(accName)) continue;
-        const isCharge = isSales ? cr > 0 : dr > 0;
-        const jlCurr = (jl.currency_code || "INR").trim().toUpperCase();
-        const amtDisplay = alterIsForeign && alterFx > 1 && jlCurr !== "INR" ? Number((amtInr / alterFx).toFixed(2)) : amtInr;
-        restoredCharges.push({
-          id: `alt_chg_${cIdx}_${jl.id}`,
-          accountId: jl.account_id,
-          kind: isCharge ? "CHARGE" : "DISCOUNT",
-          label: accName,
-          amount: String(amtDisplay),
-          isTaxable: Number(jl.gst_rate || 0) > 0,
-          gstRate: String(Number(jl.gst_rate || 0)),
-          useCustomTaxable: false,
-          customTaxableValue: "",
-        });
-      }
+      const alterExtracted = extractSafeAlterAdditionalLedgers({
+        isSales,
+        alteringLines,
+        accounts,
+        partyName: alteringVoucher.party_name || "",
+        itemLedgerIds,
+        voucherTaxableAmount: Number(alteringVoucher.taxable_amount || 0),
+        isForeignImport: alterIsForeign,
+        fxRate: alterFx > 0 ? alterFx : 1,
+        skipBoeDutyLines: Boolean(alterImpExp && !isSales),
+      });
+      const restoredCharges: AdditionalLedgerRow[] = alterExtracted.charges;
+      const altBcdSum = alterExtracted.boeBcdSum;
+      const altSwsSum = alterExtracted.boeSwsSum;
+      const altIgstSum = alterExtracted.boeIgstSum;
+      const altDutyPayableSum = alterExtracted.boeDutyPayableSum;
       if (alterImpExp && !isSales && (altBcdSum > 0 || altSwsSum > 0 || altDutyPayableSum > 0)) {
         setBoeDutySeparateMode(true);
         setBoeBcdInr(altBcdSum > 0 ? String(Number(altBcdSum.toFixed(2))) : "");
@@ -5978,9 +5944,19 @@ export function SalesInvoiceStudio({
     // Always open uploaded bill cleanly as an editable visual invoice (myBillBook mode)
     setSavedInvoice(null);
     setInvoiceUiMode("VISUAL");
-    if (inv.voucherType === "SALES" && voucherType !== "SALES") onSwitchVoucherType("SALES");
-    else if (inv.voucherType === "PURCHASE" && voucherType !== "PURCHASE") onSwitchVoucherType("PURCHASE");
-    else if (inv.voucherType === "JOURNAL" && voucherType !== "JOURNAL") onSwitchVoucherType("JOURNAL");
+    if (inv.voucherType === "SALES" || inv.voucherType === "CREDIT_NOTE") {
+      if (voucherType !== "SALES") onSwitchVoucherType("SALES");
+    } else if (inv.voucherType === "PURCHASE" || inv.voucherType === "DEBIT_NOTE") {
+      if (voucherType !== "PURCHASE") onSwitchVoucherType("PURCHASE");
+    } else if (inv.voucherType === "PURCHASE_ORDER") {
+      if (voucherType !== "PURCHASE") onSwitchVoucherType("PURCHASE");
+      setSelectedSeriesId("pur_ord");
+    } else if (inv.voucherType === "PURCHASE_REQUISITION") {
+      if (voucherType !== "PURCHASE") onSwitchVoucherType("PURCHASE");
+      setSelectedSeriesId("pur_req");
+    } else if (inv.voucherType === "JOURNAL" && voucherType !== "JOURNAL") {
+      onSwitchVoucherType("JOURNAL");
+    }
 
     // 1. Auto-match Party by GSTIN first, then fuzzy name
     let matchedParty: PartyProfile | undefined;

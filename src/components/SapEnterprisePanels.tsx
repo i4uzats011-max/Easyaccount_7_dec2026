@@ -1203,25 +1203,31 @@ export function InventoryPanel({
 
           {unitMasters.length > 0 && (
             <div className="flex flex-wrap gap-1.5 max-h-28 overflow-y-auto">
-              {unitMasters.map((um) => (
+              {unitMasters.map((um) => {
+                const cleanSym = String(um.symbol || "").replace(/[\u0000-\u001F\u007F]+/g, "").trim() || "UNIT";
+                const cleanUqc = String(um.uqc_code || "").replace(/[\u0000-\u001F\u007F]+/g, "").replace(/\bnot applicable\b/gi, "").replace(/^-+|-+$/g, "").trim();
+                const cleanFormal = String(um.formal_name || "").replace(/[\u0000-\u001F\u007F]+/g, "").replace(/\bnot applicable\b/gi, "").trim();
+                if (/^not applicable$/i.test(cleanSym)) return null;
+                return (
                 <button
                   key={um.id}
                   type="button"
                   onClick={() => {
                     setEditingUnitId(um.id);
-                    setEditUnitSymbol(um.symbol);
-                    setEditUnitFormal(um.formal_name || um.symbol);
-                    setEditUnitUqc(um.uqc_code || "OTH-OTHERS");
+                    setEditUnitSymbol(cleanSym);
+                    setEditUnitFormal(cleanFormal || cleanSym);
+                    setEditUnitUqc(cleanUqc || "OTH-OTHERS");
                   }}
                   className="rounded-md border border-slate-700 bg-slate-950 px-2.5 py-1 text-[11px] text-slate-200 hover:border-amber-400/60 hover:text-amber-200 font-mono"
                   title="Click to alter & cascade this unit across all linked items"
                 >
-                  {um.symbol}{" "}
+                  {cleanSym}{" "}
                   <span className="text-slate-500">
-                    {!um.is_simple_unit ? `[Compound • ${um.formal_name || `1=${um.conversion_factor}`}]` : `(${um.uqc_code})`}
+                    {!um.is_simple_unit ? `[Compound • ${cleanFormal || `1=${um.conversion_factor}`}]` : cleanUqc ? `(${cleanUqc})` : ""}
                   </span>
                 </button>
-              ))}
+                );
+              })}
             </div>
           )}
         </div>
@@ -1542,16 +1548,16 @@ export function PartiesAgingPanel({
   return (
     <div className="space-y-6">
       {/* Aging Buckets */}
-      <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
         {[
           { label: "0–30 Days (Current)", val: aging?.buckets.current0to30 ?? 0, cls: "text-emerald-300" },
           { label: "31–60 Days", val: aging?.buckets.days31to60 ?? 0, cls: "text-sky-300" },
           { label: "61–90 Days", val: aging?.buckets.days61to90 ?? 0, cls: "text-amber-300" },
           { label: "90+ Days Overdue", val: aging?.buckets.over90 ?? 0, cls: "text-rose-300" },
         ].map((b) => (
-          <div key={b.label} className="rounded-xl border border-slate-800 bg-slate-900/70 p-4">
+          <div key={b.label} className="min-w-0 overflow-hidden rounded-xl border border-slate-800 bg-slate-900/70 p-4">
             <div className="text-xs text-slate-400">{b.label}</div>
-            <div className={`mt-1 text-xl font-mono font-semibold ${b.cls}`}>
+            <div className={`mt-1 text-base sm:text-lg font-mono font-semibold tabular-nums break-words ${b.cls}`}>
               ₹{b.val.toLocaleString("en-IN")}
             </div>
           </div>
@@ -1561,9 +1567,9 @@ export function PartiesAgingPanel({
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
         <div className="rounded-xl border border-slate-800 bg-slate-900/70 p-5 space-y-3">
           <h2 className="text-base font-semibold text-white flex items-center gap-2">
-            <Users className="h-4 w-4 text-emerald-400" /> Party Master Profile (Bank, PAN, Credit Limit)
+            <Users className="h-4 w-4 shrink-0 text-emerald-400" /> Party Master Profile (Bank, PAN, Credit Limit)
           </h2>
-          <form onSubmit={handleAddParty} className="grid grid-cols-2 gap-2.5 text-xs">
+          <form onSubmit={handleAddParty} className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 text-xs">
             <input
               required
               value={name}
@@ -1989,11 +1995,16 @@ export function PartiesAgingPanel({
                       PAN: {p.pan || "—"} • Terms: Net {p.payment_terms_days}d
                       {p.bank_name ? ` • Bank: ${p.bank_name} (${p.bank_account_no || "—"})` : ""}
                     </div>
-                    {(p.address || p.state || p.pincode) && (
-                      <div className="text-[10px] text-slate-500 truncate max-w-md">
-                        {p.address ? p.address : ""}{p.state ? ` • ${p.state}` : ""}{p.pincode ? ` - ${p.pincode}` : ""}
-                      </div>
-                    )}
+                    {(p.address || p.state || p.pincode) && (() => {
+                      const cleanAddr = String(p.address || "").replace(/[\u0000-\u001F\u007F]+/g, " ").trim();
+                      const cleanState = String(p.state || "").replace(/[\u0000-\u001F\u007F]+/g, "").replace(/\bnot applicable\b/gi, "").trim();
+                      if (!cleanAddr && !cleanState && !p.pincode) return null;
+                      return (
+                        <div className="text-[10px] text-slate-500 truncate max-w-md">
+                          {cleanAddr}{cleanState ? `${cleanAddr ? " • " : ""}${cleanState}` : ""}{p.pincode ? ` - ${p.pincode}` : ""}
+                        </div>
+                      );
+                    })()}
                     {p.charge_interest && rate > 0 && (
                       <div className={`text-[10px] ${isGain ? "text-emerald-300" : "text-rose-300"}`}>
                         {isGain ? "Interest Gain (Receivable)" : "Interest Cost (Expense)"}: ₹

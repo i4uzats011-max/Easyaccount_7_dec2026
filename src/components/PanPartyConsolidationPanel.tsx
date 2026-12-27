@@ -234,8 +234,8 @@ export function PanPartyConsolidationPanel({
       <div className="p-4 border-b border-indigo-100 bg-gradient-to-r from-indigo-50/80 to-white flex flex-wrap items-center justify-between gap-3">
         <div>
           <h2 className="text-base font-bold text-slate-900 flex items-center gap-2">
-            <FileSpreadsheet className="h-4 w-4 text-[#4c3cce]" />
-            PAN-Based Cross-Subsidiary Party Consolidation &amp; Deal Decision Desk
+            <FileSpreadsheet className="h-4 w-4 shrink-0 text-[#4c3cce]" />
+            <span>PAN-Based Cross-Subsidiary Party Consolidation &amp; Deal Decision Desk</span>
           </h2>
           <p className="text-xs text-slate-600">
             Automatically matches the same party across independent subsidiaries via the 10-character PAN inside GSTIN — aggregate Receivables, Payables, Receipts, Payments &amp; Credit Risk in one view.
@@ -254,34 +254,34 @@ export function PanPartyConsolidationPanel({
 
       {/* KPI Cards */}
       {summary && (
-        <div className="grid grid-cols-2 sm:grid-cols-5 gap-3 p-4 bg-slate-50/70 border-b border-slate-200 text-xs">
-          <div className="rounded-lg border border-slate-200 bg-white p-2.5">
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3 p-4 bg-slate-50/70 border-b border-slate-200 text-xs">
+          <div className="min-w-0 overflow-hidden rounded-lg border border-slate-200 bg-white p-2.5">
             <div className="text-[11px] text-slate-500">Unique Consolidated Parties</div>
-            <div className="text-base font-bold text-slate-900 font-mono">
+            <div className="text-base font-bold text-slate-900 font-mono tabular-nums">
               {summary.totalPartiesConsolidated.toLocaleString("en-IN")}
             </div>
           </div>
-          <div className="rounded-lg border border-indigo-200 bg-white p-2.5">
+          <div className="min-w-0 overflow-hidden rounded-lg border border-indigo-200 bg-white p-2.5">
             <div className="text-[11px] text-slate-500">Matched by 10-Char PAN</div>
-            <div className="text-base font-bold text-[#4c3cce] font-mono">
+            <div className="text-base font-bold text-[#4c3cce] font-mono tabular-nums">
               {summary.panMatchedGroups.toLocaleString("en-IN")}
             </div>
           </div>
-          <div className="rounded-lg border border-amber-200 bg-amber-50/40 p-2.5">
+          <div className="min-w-0 overflow-hidden rounded-lg border border-amber-200 bg-amber-50/40 p-2.5">
             <div className="text-[11px] text-amber-800 font-semibold">Shared Across 2+ Subsidiaries</div>
-            <div className="text-base font-bold text-amber-900 font-mono">
+            <div className="text-base font-bold text-amber-900 font-mono tabular-nums">
               {summary.multiSubsidiaryPartiesCount.toLocaleString("en-IN")}
             </div>
           </div>
-          <div className="rounded-lg border border-emerald-200 bg-white p-2.5">
+          <div className="min-w-0 overflow-hidden rounded-lg border border-emerald-200 bg-white p-2.5">
             <div className="text-[11px] text-slate-500">Group Total Receivable (Dr)</div>
-            <div className="text-base font-bold text-emerald-700 font-mono">
+            <div className="text-sm sm:text-base font-bold text-emerald-700 font-mono tabular-nums break-words">
               ₹{fmtInr(summary.totalGroupReceivable)}
             </div>
           </div>
-          <div className="rounded-lg border border-rose-200 bg-white p-2.5">
+          <div className="min-w-0 overflow-hidden rounded-lg border border-rose-200 bg-white p-2.5">
             <div className="text-[11px] text-slate-500">Group Total Payable (Cr)</div>
-            <div className="text-base font-bold text-rose-700 font-mono">
+            <div className="text-sm sm:text-base font-bold text-rose-700 font-mono tabular-nums break-words">
               ₹{fmtInr(summary.totalGroupPayable)}
             </div>
           </div>
