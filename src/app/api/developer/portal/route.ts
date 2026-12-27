@@ -35,6 +35,7 @@ import {
 } from "@/lib/security-guard";
 
 const DEV_COOKIE_NAME = "__finledger_dev_session";
+const DEV_UUID_RX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const SESSION_MAX_AGE_SEC = 12 * 60 * 60; // 12 hours
 const EPHEMERAL_DEV_FALLBACK = crypto.randomBytes(32).toString("hex");
 
@@ -476,6 +477,9 @@ export async function POST(request: Request) {
 
   if (body.action === "rotate_credentials") {
     const targetId = body.targetId || dev.id;
+    if (!DEV_UUID_RX.test(targetId)) {
+      return NextResponse.json({ error: "Invalid target developer UUID." }, { status: 400 });
+    }
     const nextDevId = (body.newDevId ?? "").trim();
     const nextPassword = body.newPassword ?? "";
     const nextDisplayName = (body.displayName ?? "").trim();
@@ -558,6 +562,9 @@ export async function POST(request: Request) {
   }
 
   if (body.action === "toggle_developer" && body.targetId) {
+    if (!DEV_UUID_RX.test(body.targetId)) {
+      return NextResponse.json({ error: "Invalid target developer UUID." }, { status: 400 });
+    }
     if (body.targetId === dev.id) {
       return NextResponse.json({ error: "Cannot disable your own active developer session." }, { status: 400 });
     }
@@ -574,6 +581,9 @@ export async function POST(request: Request) {
   }
 
   if (body.action === "delete_voucher" && body.targetId) {
+    if (!DEV_UUID_RX.test(body.targetId)) {
+      return NextResponse.json({ error: "Invalid voucher UUID." }, { status: 400 });
+    }
     try {
       const deleted = await db.transaction(async (tx) => {
         await tx.delete(voucherAttachments).where(eq(voucherAttachments.voucher_id, body.targetId!));
@@ -610,6 +620,9 @@ export async function POST(request: Request) {
   }
 
   if (body.action === "delete_entity" && body.targetId) {
+    if (!DEV_UUID_RX.test(body.targetId)) {
+      return NextResponse.json({ error: "Invalid company UUID." }, { status: 400 });
+    }
     try {
       const deleted = await db.transaction(async (tx) => {
         const entityId = body.targetId!;
@@ -655,6 +668,9 @@ export async function POST(request: Request) {
   }
 
   if (body.action === "delete_tenant" && body.targetId) {
+    if (!DEV_UUID_RX.test(body.targetId)) {
+      return NextResponse.json({ error: "Invalid tenant UUID." }, { status: 400 });
+    }
     try {
       const deleted = await db.transaction(async (tx) => {
         const tId = body.targetId!;

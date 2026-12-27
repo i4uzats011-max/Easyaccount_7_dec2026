@@ -1,5 +1,5 @@
 import "server-only";
-import { notLike, sql } from "drizzle-orm";
+import { and, notLike, sql } from "drizzle-orm";
 import { db, mlModelRegistry } from "@/db";
 import { upsertMlRegistryLocked } from "@/lib/ml-registry-upsert";
 
@@ -355,7 +355,12 @@ export async function runCentralOrchestratorMetaSync() {
   const rows = await db
     .select()
     .from(mlModelRegistry)
-    .where(notLike(mlModelRegistry.model_key, "%:%"));
+    .where(
+      and(
+        notLike(mlModelRegistry.model_key, "%:%"),
+        notLike(mlModelRegistry.model_key, "%_notice_reply_ml")
+      )
+    );
   const nowMs = Date.now();
   const models = rows.map((r) => {
     const acc = Number(r.accuracy_score || 0);

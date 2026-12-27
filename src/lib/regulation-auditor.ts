@@ -121,7 +121,15 @@ export async function runRegulationComplianceAudit(
     db.select({ cnt: sql<number>`count(*)::int` }).from(godowns).where(eq(godowns.tenant_id, tenantId)),
     db.select({ cnt: sql<number>`count(*)::int` }).from(unitMasters).where(eq(unitMasters.tenant_id, tenantId)),
     db.select({ cnt: sql<number>`count(*)::int` }).from(chartOfAccounts).where(eq(chartOfAccounts.tenant_id, tenantId)),
-    db.select().from(mlModelRegistry).where(notLike(mlModelRegistry.model_key, "%:%")),
+    db
+      .select()
+      .from(mlModelRegistry)
+      .where(
+        and(
+          notLike(mlModelRegistry.model_key, "%:%"),
+          notLike(mlModelRegistry.model_key, "%_notice_reply_ml")
+        )
+      ),
     listAiGatewayModels().catch(() => ({
       ok: false,
       ollamaOk: false,

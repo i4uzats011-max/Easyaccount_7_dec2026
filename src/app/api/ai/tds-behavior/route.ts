@@ -20,8 +20,13 @@ export async function GET(request: Request) {
   if (!access) {
     return NextResponse.json({ error: "Forbidden" }, { status: 403 });
   }
+  const branchEntId = access.permissions.entityId;
+  if (branchEntId && entityId && entityId !== "ALL" && entityId !== branchEntId) {
+    return NextResponse.json({ error: "RBAC: user restricted to another branch" }, { status: 403 });
+  }
+  const scopedEntityId = branchEntId || entityId;
 
   await ensureErpSchemaReady();
-  const result = await runTdsBehaviorAiAnalysis({ tenantId, entityId, fy });
+  const result = await runTdsBehaviorAiAnalysis({ tenantId, entityId: scopedEntityId, fy });
   return NextResponse.json({ ok: true, ...result });
 }

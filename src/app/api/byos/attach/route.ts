@@ -259,7 +259,11 @@ export async function POST(request: Request) {
   if (!voucher) return NextResponse.json({ error: "Voucher not found" }, { status: 404 });
 
   const inserted = [];
-  for (const item of body.attachments) {
+  for (const item of body.attachments.slice(0, 25)) {
+    const cleanFileName = String(item.fileName || "").trim().slice(0, 200);
+    if (!cleanFileName) {
+      return NextResponse.json({ error: "Attachment fileName is required" }, { status: 400 });
+    }
     let validUrl = "";
     try {
       const parsedUrl = new URL(item.webViewLink);
@@ -271,15 +275,19 @@ export async function POST(request: Request) {
       return NextResponse.json({ error: `Invalid link: ${item.webViewLink}` }, { status: 400 });
     }
 
+    const safeProvider =
+      item.provider === "GOOGLE_DRIVE" || item.provider === "ONEDRIVE" || item.provider === "DROPBOX"
+        ? item.provider
+        : "SHARE_URL";
     const [row] = await db
       .insert(voucherAttachments)
       .values({
         tenant_id: body.tenantId,
         entity_id: body.entityId,
         voucher_id: body.voucherId,
-        provider: item.provider ?? "SHARE_URL",
+        provider: safeProvider,
         file_id: item.fileId ?? `ext_${crypto.randomUUID().slice(0, 12)}`,
-        file_name: item.fileName,
+        file_name: cleanFileName,
         mime_type: item.mimeType ?? "application/octet-stream",
         file_size: item.fileSize ?? 0,
         folder_path: item.folderPath ?? "/Accounting_Docs/FY_2026-27",

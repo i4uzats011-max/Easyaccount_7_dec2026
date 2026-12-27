@@ -1,5 +1,5 @@
 import "server-only";
-import { eq, notLike, sql } from "drizzle-orm";
+import { and, eq, notLike, sql } from "drizzle-orm";
 import { chartOfAccounts, db, journalLines, mlModelRegistry, vouchers } from "@/db";
 import { evaluateVehicleCapacityAndInsurance } from "./domain-knowledge-model";
 import { predictHsnLocally } from "./hsn-ml";
@@ -253,7 +253,12 @@ export async function ensureMlModelsSeeded() {
     const existing = await tx
       .select()
       .from(mlModelRegistry)
-      .where(notLike(mlModelRegistry.model_key, "%:%"));
+      .where(
+        and(
+          notLike(mlModelRegistry.model_key, "%:%"),
+          notLike(mlModelRegistry.model_key, "%_notice_reply_ml")
+        )
+      );
     const existingMap = new Map(existing.map((m) => [m.model_key, m]));
 
     for (const def of DEFAULT_MODELS) {
@@ -293,7 +298,12 @@ export async function ensureMlModelsSeeded() {
     return tx
       .select()
       .from(mlModelRegistry)
-      .where(notLike(mlModelRegistry.model_key, "%:%"));
+      .where(
+        and(
+          notLike(mlModelRegistry.model_key, "%:%"),
+          notLike(mlModelRegistry.model_key, "%_notice_reply_ml")
+        )
+      );
   });
 }
 

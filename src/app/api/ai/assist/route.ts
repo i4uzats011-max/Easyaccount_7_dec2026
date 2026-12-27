@@ -35,7 +35,12 @@ export async function POST(request: Request) {
     if (!access) {
       return NextResponse.json({ error: "Forbidden: no access to tenant" }, { status: 403 });
     }
-    const meta = await getChatbotBootstrapMetadata(body.tenantId, body.entityId ?? null).catch(() => null);
+    const branchEntId = access.permissions.entityId;
+    if (branchEntId && body.entityId && body.entityId !== "ALL" && body.entityId !== branchEntId) {
+      return NextResponse.json({ error: "RBAC: user restricted to another branch" }, { status: 403 });
+    }
+    const effectiveEntityId = branchEntId || (body.entityId && body.entityId !== "ALL" ? body.entityId : null);
+    const meta = await getChatbotBootstrapMetadata(body.tenantId, effectiveEntityId).catch(() => null);
     if (meta) {
       enrichedContext = [
         `Tenant=${meta.tenant?.name || body.tenantId}, Entities=${meta.entities.length}, PostedVouchers=${meta.stats.postedVouchers}, PreTrainedModels=${meta.mlRegistry.totalModels}(samples=${meta.mlRegistry.maxSamplesTrained}, avgAcc=${meta.mlRegistry.avgAccuracyScore})`,
