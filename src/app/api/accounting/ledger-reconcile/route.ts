@@ -76,10 +76,11 @@ async function loadBookRows(params: {
   const nameLower = params.targetName.trim().toLowerCase();
   if (!nameLower) return [];
 
+  const escapedLike = nameLower.replace(/[\\%_]/g, "\\$&");
   const vConds = [
     eq(vouchers.tenant_id, params.tenantId),
     eq(vouchers.status, "POSTED"),
-    sql`lower(trim(${vouchers.party_name})) LIKE ${`%${nameLower}%`}`,
+    sql`lower(trim(${vouchers.party_name})) LIKE ${`%${escapedLike}%`} ESCAPE '\\'`,
   ];
   if (params.entityId) vConds.push(eq(vouchers.entity_id, params.entityId));
   const vRows = await db.select().from(vouchers).where(and(...vConds)).limit(1500);

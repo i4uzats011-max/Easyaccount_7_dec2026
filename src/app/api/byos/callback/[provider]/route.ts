@@ -3,7 +3,7 @@ import { and, eq } from "drizzle-orm";
 import { cloudStorageConnections, db } from "@/db";
 import { ensureTenantAccess } from "@/lib/accounting";
 import { requireSessionUser } from "@/lib/auth/server";
-import { decryptSecret } from "@/lib/crypto";
+import { decryptSecret, encryptSecret } from "@/lib/crypto";
 import { getProviderOAuthConfig, getPublicOrigin, type ByosProvider } from "@/lib/byos";
 
 const PROVIDER_MAP: Record<string, ByosProvider> = {
@@ -107,12 +107,15 @@ export async function GET(
     )
     .limit(1);
 
+  const encryptedAccessToken = tokenData.access_token ? encryptSecret(tokenData.access_token) : "";
+  const encryptedRefreshToken = tokenData.refresh_token ? encryptSecret(tokenData.refresh_token) : "";
+
   if (existing[0]) {
     await db
       .update(cloudStorageConnections)
       .set({
-        access_token: tokenData.access_token ?? "",
-        refresh_token: tokenData.refresh_token ?? existing[0].refresh_token,
+        access_token: encryptedAccessToken,
+        refresh_token: encryptedRefreshToken || existing[0].refresh_token,
         token_expires_at: expiresAt,
         status: "CONNECTED",
         updated_at: new Date(),
@@ -125,8 +128,8 @@ export async function GET(
       provider,
       account_email: user.email ?? "",
       root_folder_path: state.folder ?? "/Accounting_Docs/FY_2026-27",
-      access_token: tokenData.access_token ?? "",
-      refresh_token: tokenData.refresh_token ?? "",
+      access_token: encryptedAccessToken,
+      refresh_token: encryptedRefreshToken,
       token_expires_at: expiresAt,
       status: "CONNECTED",
     });

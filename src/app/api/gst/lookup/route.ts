@@ -23,6 +23,9 @@ export async function GET(request: Request) {
 
   let verifiedTenantId: string | undefined;
   if (rawTenantId) {
+    if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(rawTenantId)) {
+      return NextResponse.json({ error: "Valid tenantId UUID required" }, { status: 400 });
+    }
     const access = await ensureTenantAccess(rawTenantId, user.id, user.email).catch(() => null);
     if (!access) return NextResponse.json({ error: "Forbidden" }, { status: 403 });
     verifiedTenantId = rawTenantId;
@@ -129,6 +132,17 @@ export async function GET(request: Request) {
         source: cached.source === "ENTITY_DB" ? "DB_ENTITY_CACHE" : "DB_CACHE",
       });
     }
+  }
+
+  // Avoid burning paid GSTIN API credits on malformed or invalid-checksum GSTINs
+  if (!offline.ok) {
+    return NextResponse.json(
+      {
+        ...offline,
+        source: "ZERO_TOKEN_AGENT",
+      },
+      { status: 400 }
+    );
   }
 
   // Explicit API Key mode (uses GSTIN_API_KEY only on a DB cache miss and saves permanently into gstin_directory_cache)

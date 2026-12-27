@@ -107,9 +107,12 @@ export async function POST(request: Request) {
   try {
     const user = await requireSessionUser();
     if (!user) return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
-    const body = await request.json();
-    const tenantId = String(body?.tenantId || "");
-    const entityId = String(body?.entityId || "");
+    const body = (await request.json().catch(() => null)) as Record<string, unknown> | null;
+    if (!body || typeof body !== "object") {
+      return NextResponse.json({ error: "Invalid JSON payload" }, { status: 400 });
+    }
+    const tenantId = String(body.tenantId || "");
+    const entityId = String(body.entityId || "");
     if (!uuidRx.test(tenantId) || !uuidRx.test(entityId)) {
       return NextResponse.json({ error: "Valid tenantId and entityId required" }, { status: 400 });
     }

@@ -15,6 +15,7 @@ import {
 } from "@/db";
 import { ensureErpSchemaReady, ensureTenantAccess } from "@/lib/accounting";
 import { appendTamperEvidentAuditLog } from "@/lib/audit-edit-log";
+import { decryptSecretOrLegacy } from "@/lib/crypto";
 import { parseEntityFeatures } from "@/lib/features";
 import {
   loadBankMlStateForEntity,
@@ -221,7 +222,12 @@ export async function GET(request: Request) {
   const tenantId = url.searchParams.get("tenantId");
   const entityId = url.searchParams.get("entityId");
   const withPredictions = url.searchParams.get("withPredictions") === "true";
-  if (!tenantId) return NextResponse.json({ error: "tenantId required" }, { status: 400 });
+  if (!tenantId || !UUID_RE.test(tenantId)) {
+    return NextResponse.json({ error: "Valid tenantId UUID required" }, { status: 400 });
+  }
+  if (entityId && entityId !== "ALL" && !UUID_RE.test(entityId)) {
+    return NextResponse.json({ error: "Valid entityId UUID required" }, { status: 400 });
+  }
 
   const access = await ensureTenantAccess(tenantId, user.id, user.email);
   if (!access) return NextResponse.json({ error: "Forbidden" }, { status: 403 });
@@ -312,8 +318,11 @@ export async function POST(request: Request) {
     const mode = String(form.get("mode") ?? "legacy").trim().toLowerCase();
     const file = form.get("file");
 
-    if (!tenantId || !(file instanceof File)) {
-      return NextResponse.json({ error: "tenantId and file required" }, { status: 400 });
+    if (!tenantId || !UUID_RE.test(tenantId) || !(file instanceof File)) {
+      return NextResponse.json({ error: "Valid tenantId UUID and file required" }, { status: 400 });
+    }
+    if (entityId && entityId !== "ALL" && !UUID_RE.test(entityId)) {
+      return NextResponse.json({ error: "Valid entityId UUID required" }, { status: 400 });
     }
     if (file.size === 0) {
       return NextResponse.json({ error: "Uploaded file is empty" }, { status: 400 });
@@ -437,7 +446,8 @@ export async function POST(request: Request) {
           )
         )
         .limit(1);
-      if (!conn?.access_token) {
+      const cloudAccessToken = decryptSecretOrLegacy(conn?.access_token);
+      if (!cloudAccessToken) {
         return NextResponse.json(
           {
             error: `${cloudProvider} OAuth is not linked yet. Switch storage destination to VPS Server to save & map directly.`,
@@ -449,12 +459,12 @@ export async function POST(request: Request) {
       const [entInfo] = await db
         .select({ company_code: entities.company_code })
         .from(entities)
-        .where(eq(entities.id, entityId))
+        .where(and(eq(entities.id, entityId), eq(entities.tenant_id, tenantId)))
         .limit(1);
       const branchFolder = `${conn.root_folder_path}/${entInfo?.company_code ?? "BANK"}/Bank_Statements`;
       const uploaded = await uploadFileToCustomerCloud({
         provider: cloudProvider,
-        accessToken: conn.access_token,
+        accessToken: cloudAccessToken,
         folderPath: branchFolder,
         fileName: file.name,
         mimeType,

@@ -66,7 +66,7 @@ export async function GET(request: Request) {
 
   const validMonth = /^\d{4}-(0[1-9]|1[0-2])$/.test(month) ? month : new Date().toISOString().slice(0, 7);
   const [yrStr, moStr] = validMonth.split("-");
-  const lastDay = new Date(Number(yrStr), Number(moStr), 0).getDate();
+  const lastDay = new Date(Date.UTC(Number(yrStr), Number(moStr), 0)).getUTCDate();
   const monthStart = `${validMonth}-01`;
   const monthEnd = `${validMonth}-${String(lastDay).padStart(2, "0")}`;
 
@@ -153,7 +153,7 @@ export async function GET(request: Request) {
 
   return NextResponse.json({
     ok: true,
-    month,
+    month: validMonth,
     drafts,
     existingChallans: existingChallans.slice(0, 50),
   });
@@ -162,11 +162,18 @@ export async function GET(request: Request) {
 const confirmSchema = z.object({
   tenantId: z.string().uuid(),
   entityId: z.string().uuid(),
-  month: z.string().regex(/^\d{4}-\d{2}$/),
+  month: z.string().regex(/^\d{4}-(0[1-9]|1[0-2])$/),
   sectionCode: z.string().min(2).max(16),
   bsrCode: z.string().regex(/^\d{7}$/, "BSR Code must be 7 digits"),
   challanSerialNo: z.string().min(1).max(20),
-  challanDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
+  challanDate: z
+    .string()
+    .regex(/^\d{4}-(0[1-9]|1[0-2])-(0[1-9]|[12]\d|3[01])$/)
+    .refine((s) => {
+      const [y, m, day] = s.split("-").map(Number);
+      const dt = new Date(Date.UTC(y, m - 1, day));
+      return dt.getUTCFullYear() === y && dt.getUTCMonth() === m - 1 && dt.getUTCDate() === day;
+    }, "Invalid calendar date"),
   items: z
     .array(
       z.object({

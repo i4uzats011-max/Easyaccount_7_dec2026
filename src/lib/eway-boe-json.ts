@@ -166,11 +166,30 @@ export const ICD_PORT_DIRECTORY: Record<string, PortLocationMeta> = {
 
 export function toDmyDate(isoOrDmy: string): string {
   const s = (isoOrDmy || "").trim();
-  if (/^\d{2}\/\d{2}\/20\d{2}$/.test(s)) return s;
-  const iso = s.match(/^(20\d{2})-(\d{2})-(\d{2})/);
-  if (iso) return `${iso[3]}/${iso[2]}/${iso[1]}`;
+  const dmyM = s.match(/^(0[1-9]|[12]\d|3[01])\/(0[1-9]|1[0-2])\/(20\d{2})$/);
+  if (dmyM) {
+    const dt = new Date(Date.UTC(Number(dmyM[3]), Number(dmyM[2]) - 1, Number(dmyM[1])));
+    if (
+      dt.getUTCFullYear() === Number(dmyM[3]) &&
+      dt.getUTCMonth() === Number(dmyM[2]) - 1 &&
+      dt.getUTCDate() === Number(dmyM[1])
+    ) {
+      return s;
+    }
+  }
+  const iso = s.match(/^(20\d{2})-(0[1-9]|1[0-2])-(0[1-9]|[12]\d|3[01])/);
+  if (iso) {
+    const dt = new Date(Date.UTC(Number(iso[1]), Number(iso[2]) - 1, Number(iso[3])));
+    if (
+      dt.getUTCFullYear() === Number(iso[1]) &&
+      dt.getUTCMonth() === Number(iso[2]) - 1 &&
+      dt.getUTCDate() === Number(iso[3])
+    ) {
+      return `${iso[3]}/${iso[2]}/${iso[1]}`;
+    }
+  }
   const d = new Date();
-  return `${String(d.getDate()).padStart(2, "0")}/${String(d.getMonth() + 1).padStart(2, "0")}/${d.getFullYear()}`;
+  return `${String(d.getUTCDate()).padStart(2, "0")}/${String(d.getUTCMonth() + 1).padStart(2, "0")}/${d.getUTCFullYear()}`;
 }
 
 function gstinToStateCodeInt(gstin: string, fallback = 7): number {

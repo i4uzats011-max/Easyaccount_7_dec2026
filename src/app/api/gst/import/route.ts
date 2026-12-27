@@ -27,14 +27,24 @@ const ALLOWED_IMPORT_TYPES = new Set<ImportKind>([
   "PAYMENT_DETAILS",
 ]);
 
+function isValidYmd(y: number, m: number, d: number): boolean {
+  if (y < 1900 || y > 2200 || m < 1 || m > 12 || d < 1 || d > 31) return false;
+  const dt = new Date(Date.UTC(y, m - 1, d));
+  return dt.getUTCFullYear() === y && dt.getUTCMonth() === m - 1 && dt.getUTCDate() === d;
+}
+
 function toIsoDate(raw: unknown, fallback: string): string {
   const s = String(raw ?? "").trim();
-  if (/^\d{4}-(0[1-9]|1[0-2])-(0[1-9]|[12]\d|3[01])$/.test(s)) return s;
+  if (/^\d{4}-(0[1-9]|1[0-2])-(0[1-9]|[12]\d|3[01])$/.test(s)) {
+    const [y, m, d] = s.split("-").map(Number);
+    return isValidYmd(y, m, d) ? s : fallback;
+  }
   const dmy = s.match(/^(\d{2})[-/](\d{2})[-/](\d{4})$/);
   if (dmy) {
     const day = Number(dmy[1]);
     const mon = Number(dmy[2]);
-    if (mon >= 1 && mon <= 12 && day >= 1 && day <= 31) return `${dmy[3]}-${dmy[2]}-${dmy[1]}`;
+    const yr = Number(dmy[3]);
+    if (isValidYmd(yr, mon, day)) return `${dmy[3]}-${dmy[2]}-${dmy[1]}`;
   }
   return fallback;
 }

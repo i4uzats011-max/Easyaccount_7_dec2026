@@ -19,6 +19,7 @@ export interface ComparisonVoucherLike {
   is_rcm?: boolean | null;
   gst_recon_status?: string | null;
   status?: string | null;
+  debitNoteDirection?: "INWARD" | "OUTWARD" | "OTHER" | null;
 }
 
 export interface PortalMonthOverride {
@@ -69,9 +70,10 @@ export function buildGstMonthlyComparisonSheet(input: {
   const active = input.vouchers.filter((v) => !v.status || v.status === "POSTED");
   const booksByMonth = new Map<string, { liab: number; cred: number; matchedCred: number }>();
 
+  const MONTH_RE = /^\d{4}-(0[1-9]|1[0-2])$/;
   for (const v of active) {
     const m = String(v.posting_date || "").slice(0, 7);
-    if (!/^\d{4}-\d{2}$/.test(m)) continue;
+    if (!MONTH_RE.test(m)) continue;
     const gst = Math.abs(
       Number(v.gst_amount || 0) ||
         Number(v.cgst_amount || 0) + Number(v.sgst_amount || 0) + Number(v.igst_amount || 0)
@@ -89,14 +91,15 @@ export function buildGstMonthlyComparisonSheet(input: {
         cur.matchedCred += gst;
       }
     } else if (v.voucher_type === "DEBIT_NOTE") {
-      cur.cred -= gst;
+      if (v.debitNoteDirection === "OUTWARD") cur.liab += gst;
+      else if (v.debitNoteDirection !== "OTHER") cur.cred -= gst;
     }
     booksByMonth.set(m, cur);
   }
 
   const portalMap = new Map<string, PortalMonthOverride>();
   for (const p of input.portalMonths ?? []) {
-    if (/^\d{4}-\d{2}$/.test(p.month)) portalMap.set(p.month, p);
+    if (MONTH_RE.test(p.month)) portalMap.set(p.month, p);
   }
 
   const allMonths = Array.from(new Set([...booksByMonth.keys(), ...portalMap.keys()])).sort();
@@ -160,7 +163,7 @@ export function parsePortalComparisonCsv(csvText: string): PortalMonthOverride[]
     const cols = line.split(/[,\t;]+/).map((c) => c.trim().replace(/^"|"$/g, ""));
     if (cols.length < 2) continue;
     const month = cols[0];
-    if (!/^\d{4}-\d{2}$/.test(month)) continue;
+    if (!/^\d{4}-(0[1-9]|1[0-2])$/.test(month)) continue;
     const num = (idx: number) => {
       const v = Number((cols[idx] || "").replace(/[^\d.-]/g, ""));
       return Number.isFinite(v) ? v : undefined;

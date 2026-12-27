@@ -246,7 +246,7 @@ export async function POST(request: Request) {
           gst_return_section: "GSTR2A_B2B",
           narration: `${bankV.narration || "Bank Charges"} | 2A ${m.gstr2aVoucherNo} | BankChg ₹${bankChargesDr.toFixed(2)} (Taxable ₹${effectiveTaxable.toFixed(2)}) + GST ₹${totalGst.toFixed(2)} = ₹${creditTotal.toFixed(2)}`.slice(0, 500),
         })
-        .where(eq(vouchers.id, bankV.id));
+        .where(and(eq(vouchers.id, bankV.id), eq(vouchers.tenant_id, d.tenantId)));
     });
 
     await appendTamperEvidentAuditLog({

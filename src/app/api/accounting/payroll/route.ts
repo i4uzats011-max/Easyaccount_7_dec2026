@@ -194,9 +194,12 @@ export async function POST(request: Request) {
     if (!user) return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
 
     await ensurePayrollSchemaReady();
-    const body = await request.json();
-    const tenantId = String(body?.tenantId || "");
-    const entityId = String(body?.entityId || "");
+    const body = await request.json().catch(() => null);
+    if (!body || typeof body !== "object") {
+      return NextResponse.json({ error: "Invalid JSON payload" }, { status: 400 });
+    }
+    const tenantId = String((body as Record<string, unknown>).tenantId || "");
+    const entityId = String((body as Record<string, unknown>).entityId || "");
     if (!tenantId || !entityId || !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(tenantId) || !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(entityId)) {
       return NextResponse.json({ error: "Valid tenantId and entityId UUIDs required" }, { status: 400 });
     }

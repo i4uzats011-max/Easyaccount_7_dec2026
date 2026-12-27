@@ -152,10 +152,6 @@ export async function PATCH(request: Request) {
     return NextResponse.json({ ok: true, account: before });
   }
 
-  if (Object.keys(updates).length === 0) {
-    return NextResponse.json({ ok: true, account: before });
-  }
-
   const [account] = await db
     .update(chartOfAccounts)
     .set(updates)

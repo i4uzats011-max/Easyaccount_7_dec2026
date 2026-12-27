@@ -38,6 +38,23 @@ export function decryptSecret(payload: string | null | undefined): string {
   }
 }
 
+/** Decrypts AES-256-GCM payloads; falls back to returning legacy plaintext tokens unchanged. */
+export function decryptSecretOrLegacy(payload: string | null | undefined): string {
+  if (!payload) return "";
+  const dec = decryptSecret(payload);
+  if (dec) return dec;
+  const parts = payload.split(".");
+  if (
+    parts.length === 3 &&
+    parts[0].length === 16 &&
+    parts[1].length === 22 &&
+    parts.every((p) => /^[A-Za-z0-9_-]+$/.test(p))
+  ) {
+    return "";
+  }
+  return payload;
+}
+
 export function maskSecret(value: string): string {
   if (!value) return "";
   if (value.length <= 6) return "••••••";

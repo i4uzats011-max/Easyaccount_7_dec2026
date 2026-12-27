@@ -176,93 +176,97 @@ export async function POST(request: Request) {
     data.fiscalYear && data.fiscalYear !== "FY 2026-27"
       ? data.fiscalYear
       : `FY ${data.financialYearStart.slice(0, 4)}-${data.financialYearEnd.slice(2, 4)}`;
-  const [createdTenant] = await db
-    .insert(tenants)
-    .values({
-      owner_user_id: user.id,
-      name: data.name,
-      code: data.code.toUpperCase(),
-      pan: data.pan.toUpperCase(),
-      base_currency: currency.code.toUpperCase(),
-      fiscal_year: fyLabel,
-      books_beginning_from: data.booksBeginningFrom,
-      financial_year_start: data.financialYearStart,
-      financial_year_end: data.financialYearEnd,
-    })
-    .returning();
-
-  await db.insert(tenantMembers).values({
-    tenant_id: createdTenant.id,
-    user_id: user.id,
-    user_email: ownerEmailNorm,
-    role: "MASTER_ADMIN",
-    can_create_voucher: true,
-    can_post_voucher: true,
-    can_delete_voucher: true,
-    can_view_consolidated: true,
-  });
-
-  if (
-    data.supportCoAdminConsent &&
-    normalizedSupportEmail &&
-    normalizedSupportEmail !== ownerEmailNorm
-  ) {
-    const isCoAdmin = data.supportCoAdminRole === "MASTER_ADMIN";
-    await db.insert(tenantMembers).values({
-      tenant_id: createdTenant.id,
-      entity_id: null,
-      user_id: null,
-      user_email: normalizedSupportEmail,
-      role: data.supportCoAdminRole,
-      can_create_voucher: isCoAdmin,
-      can_post_voucher: isCoAdmin,
-      can_delete_voucher: isCoAdmin,
-      can_view_consolidated: true,
-    });
-  }
-
   const selF = data.selectedFeatures;
   const resolvedTds = selF?.tds ?? data.enableTds;
   const resolvedTcs = selF?.tcs ?? data.enableTcs;
   const constitution = data.legalConstitution ?? "PROPRIETORSHIP";
   const isCompanyOrLlp = ["LLP", "PRIVATE_LIMITED", "PUBLIC_LIMITED", "OPC"].includes(constitution);
 
-  const [primaryEntity] = await db
-    .insert(entities)
-    .values({
-      tenant_id: createdTenant.id,
-      company_code: "IN01",
-      name: data.initialEntityName ?? `${data.name} (HQ)`,
-      branch_name: data.initialBranchName ?? "Mumbai HQ",
-      address: data.address,
-      pincode: data.pincode.replace(/\D/g, "").slice(0, 6),
-      is_gst_registered: data.isGstRegistered,
-      gstin: data.isGstRegistered ? data.gstin.toUpperCase() : "",
-      state_code: data.isGstRegistered && data.gstin.trim().length >= 2 ? data.gstin.trim().toUpperCase().slice(0, 2) : data.stateCode || "27",
-      books_beginning_from: data.booksBeginningFrom,
-      financial_year_start: data.financialYearStart,
-      financial_year_end: data.financialYearEnd,
-      feature_flags: JSON.stringify({
-        ...DEFAULT_ENTITY_FEATURE_FLAGS,
-        legalConstitution: constitution,
-        editLog: isCompanyOrLlp ? true : (selF?.editLog ?? true),
-        gst: data.isGstRegistered,
-        tds: resolvedTds,
-        tcs: resolvedTcs,
-        inventory: selF?.inventory ?? true,
-        payroll: selF?.payroll ?? false,
-        importExport: selF?.importExport ?? false,
-        manufacturing: selF?.manufacturing ?? false,
-        costingTracking: selF?.costingTracking ?? false,
-        financialAccountingAdvanced: selF?.financialAccountingAdvanced ?? false,
-        indAsStandards: selF?.indAsStandards ?? isCompanyOrLlp,
-        accountingStandardMode: selF?.accountingStandardMode ?? (isCompanyOrLlp ? "IND_AS_IFRS" : "DUAL_MAP"),
-        annualTurnoverInr: selF?.annualTurnoverInr ?? 0,
-        legalName: data.legalName,
-        primaryCurrency: currency,
-      }),
-    })
-    .returning();
+  const { createdTenant, primaryEntity } = await db.transaction(async (tx) => {
+    const [t] = await tx
+      .insert(tenants)
+      .values({
+        owner_user_id: user.id,
+        name: data.name,
+        code: data.code.toUpperCase(),
+        pan: data.pan.toUpperCase(),
+        base_currency: currency.code.toUpperCase(),
+        fiscal_year: fyLabel,
+        books_beginning_from: data.booksBeginningFrom,
+        financial_year_start: data.financialYearStart,
+        financial_year_end: data.financialYearEnd,
+      })
+      .returning();
+
+    await tx.insert(tenantMembers).values({
+      tenant_id: t.id,
+      user_id: user.id,
+      user_email: ownerEmailNorm,
+      role: "MASTER_ADMIN",
+      can_create_voucher: true,
+      can_post_voucher: true,
+      can_delete_voucher: true,
+      can_view_consolidated: true,
+    });
+
+    if (
+      data.supportCoAdminConsent &&
+      normalizedSupportEmail &&
+      normalizedSupportEmail !== ownerEmailNorm
+    ) {
+      const isCoAdmin = data.supportCoAdminRole === "MASTER_ADMIN";
+      await tx.insert(tenantMembers).values({
+        tenant_id: t.id,
+        entity_id: null,
+        user_id: null,
+        user_email: normalizedSupportEmail,
+        role: data.supportCoAdminRole,
+        can_create_voucher: isCoAdmin,
+        can_post_voucher: isCoAdmin,
+        can_delete_voucher: isCoAdmin,
+        can_view_consolidated: true,
+      });
+    }
+
+    const [ent] = await tx
+      .insert(entities)
+      .values({
+        tenant_id: t.id,
+        company_code: "IN01",
+        name: data.initialEntityName ?? `${data.name} (HQ)`,
+        branch_name: data.initialBranchName ?? "Mumbai HQ",
+        address: data.address,
+        pincode: data.pincode.replace(/\D/g, "").slice(0, 6),
+        is_gst_registered: data.isGstRegistered,
+        gstin: data.isGstRegistered ? data.gstin.toUpperCase() : "",
+        state_code: data.isGstRegistered && data.gstin.trim().length >= 2 ? data.gstin.trim().toUpperCase().slice(0, 2) : data.stateCode || "27",
+        books_beginning_from: data.booksBeginningFrom,
+        financial_year_start: data.financialYearStart,
+        financial_year_end: data.financialYearEnd,
+        feature_flags: JSON.stringify({
+          ...DEFAULT_ENTITY_FEATURE_FLAGS,
+          legalConstitution: constitution,
+          editLog: isCompanyOrLlp ? true : (selF?.editLog ?? true),
+          gst: data.isGstRegistered,
+          tds: resolvedTds,
+          tcs: resolvedTcs,
+          inventory: selF?.inventory ?? true,
+          payroll: selF?.payroll ?? false,
+          importExport: selF?.importExport ?? false,
+          manufacturing: selF?.manufacturing ?? false,
+          costingTracking: selF?.costingTracking ?? false,
+          financialAccountingAdvanced: selF?.financialAccountingAdvanced ?? false,
+          indAsStandards: selF?.indAsStandards ?? isCompanyOrLlp,
+          accountingStandardMode: selF?.accountingStandardMode ?? (isCompanyOrLlp ? "IND_AS_IFRS" : "DUAL_MAP"),
+          annualTurnoverInr: selF?.annualTurnoverInr ?? 0,
+          legalName: data.legalName,
+          primaryCurrency: currency,
+        }),
+      })
+      .returning();
+
+    return { createdTenant: t, primaryEntity: ent };
+  });
 
   await seedEntityDefaults(createdTenant.id, primaryEntity.id, "IN01", {
     isGstRegistered: data.isGstRegistered,

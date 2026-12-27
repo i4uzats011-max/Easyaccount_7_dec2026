@@ -1,5 +1,5 @@
 import { NextResponse, connection } from "next/server";
-import { and, asc, eq, sql } from "drizzle-orm";
+import { and, asc, eq, inArray, sql } from "drizzle-orm";
 import { z } from "zod";
 import {
   chartOfAccounts,
@@ -133,7 +133,7 @@ export async function GET(request: Request) {
               sql`${vouchers.posting_date} >= ${b.from_date}`,
               sql`${vouchers.posting_date} <= ${b.to_date}`,
               ...(effEntityId ? [eq(vouchers.entity_id, effEntityId)] : []),
-              sql`${journalLines.account_id} = ANY(${matchingAccIds}::uuid[])`
+              inArray(journalLines.account_id, matchingAccIds)
             )
           )
           .groupBy(journalLines.account_id);

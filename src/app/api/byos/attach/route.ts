@@ -3,6 +3,7 @@ import { and, eq } from "drizzle-orm";
 import { chartOfAccounts, cloudStorageConnections, db, entities, journalLines, voucherAttachments, vouchers } from "@/db";
 import { ensureTenantAccess } from "@/lib/accounting";
 import { requireSessionUser } from "@/lib/auth/server";
+import { decryptSecretOrLegacy } from "@/lib/crypto";
 import { recordJournalAttachmentPattern } from "@/lib/journal-attachment-ml-store";
 import {
   saveFileToVpsStorage,
@@ -170,7 +171,8 @@ export async function POST(request: Request) {
       )
       .limit(1);
 
-    if (!conn?.access_token) {
+    const cloudAccessToken = decryptSecretOrLegacy(conn?.access_token);
+    if (!cloudAccessToken) {
       return NextResponse.json(
         {
           error: `${cloudProvider} OAuth is not linked yet. Switch destination to VPS Server, link ${cloudProvider}, or paste a Direct Shareable URL.`,
@@ -179,7 +181,11 @@ export async function POST(request: Request) {
       );
     }
 
-    const [entity] = await db.select().from(entities).where(eq(entities.id, entityId)).limit(1);
+    const [entity] = await db
+      .select()
+      .from(entities)
+      .where(and(eq(entities.id, entityId), eq(entities.tenant_id, tenantId)))
+      .limit(1);
     const branchFolder = `${conn.root_folder_path}/${entity?.company_code ?? "BRANCH"}`;
 
     const saved = [];
@@ -187,7 +193,7 @@ export async function POST(request: Request) {
       const bytes = new Uint8Array(await file.arrayBuffer());
       const uploaded = await uploadFileToCustomerCloud({
         provider: cloudProvider,
-        accessToken: conn.access_token,
+        accessToken: cloudAccessToken,
         folderPath: branchFolder,
         fileName: file.name,
         mimeType: file.type || "application/octet-stream",
@@ -291,7 +297,10 @@ export async function POST(request: Request) {
         file_id: item.fileId ?? `ext_${crypto.randomUUID().slice(0, 12)}`,
         file_name: cleanFileName,
         mime_type: item.mimeType ?? "application/octet-stream",
-        file_size: item.fileSize ?? 0,
+        file_size:
+          Number.isFinite(Number(item.fileSize)) && Number(item.fileSize) >= 0
+            ? Math.round(Number(item.fileSize))
+            : 0,
         folder_path: item.folderPath ?? "/Accounting_Docs/FY_2026-27",
         web_view_link: validUrl,
         verified: true,

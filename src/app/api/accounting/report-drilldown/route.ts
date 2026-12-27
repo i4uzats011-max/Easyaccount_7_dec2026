@@ -1,5 +1,5 @@
 import { NextResponse, connection } from "next/server";
-import { and, asc, eq, gte, inArray, lte, ne } from "drizzle-orm";
+import { and, asc, eq, gte, inArray, lte } from "drizzle-orm";
 import { chartOfAccounts, db, journalLines, vouchers } from "@/db";
 import { ensureTenantAccess } from "@/lib/accounting";
 import { requireSessionUser } from "@/lib/auth/server";
@@ -123,7 +123,8 @@ export async function GET(request: Request) {
   const voucherType = (url.searchParams.get("voucherType") || "").trim().toUpperCase();
   const supplyGeo = (url.searchParams.get("supplyGeo") || "").trim();
   const gstRateParam = url.searchParams.get("gstRate");
-  const gstRateNum = gstRateParam !== null && gstRateParam !== "" ? Number(gstRateParam.replace(/[^0-9.]/g, "")) : null;
+  const gstRateRaw = gstRateParam !== null && gstRateParam !== "" ? Number(gstRateParam.replace(/[^0-9.]/g, "")) : NaN;
+  const gstRateNum = Number.isFinite(gstRateRaw) && gstRateRaw >= 0 && gstRateRaw <= 100 ? gstRateRaw : null;
   const month = (url.searchParams.get("month") || "").trim(); // YYYY-MM
 
   try {
@@ -176,12 +177,12 @@ export async function GET(request: Request) {
     }
   }
 
-  // Fetch qualifying posted vouchers within period (or specific month)
-  const vConds = [eq(vouchers.tenant_id, tenantId), ne(vouchers.status, "CANCELLED")];
+  // Fetch strictly POSTED vouchers so drilldowns reconcile 1:1 with Trial Balance / P&L / Balance Sheet
+  const vConds = [eq(vouchers.tenant_id, tenantId), eq(vouchers.status, "POSTED")];
   if (entityIds.length > 0) vConds.push(inArray(vouchers.entity_id, entityIds));
-  if (month && /^\d{4}-\d{2}$/.test(month)) {
+  if (month && /^\d{4}-(0[1-9]|1[0-2])$/.test(month)) {
     const [yy, mm] = month.split("-").map(Number);
-    const lastDay = new Date(yy, mm, 0).getDate();
+    const lastDay = new Date(Date.UTC(yy, mm, 0)).getUTCDate();
     vConds.push(gte(vouchers.posting_date, `${month}-01`));
     vConds.push(lte(vouchers.posting_date, `${month}-${String(lastDay).padStart(2, "0")}`));
   } else {
@@ -233,13 +234,14 @@ export async function GET(request: Request) {
       .where(
         and(
           eq(journalLines.tenant_id, tenantId),
+          ...(entityIds.length > 0 ? [inArray(journalLines.entity_id, entityIds)] : []),
           inArray(journalLines.account_id, targetAccountIds)
         )
       );
     const hitVoucherIds = Array.from(
       new Set(targetLines.map((l) => l.voucher_id).filter((id) => vById.has(id)))
     );
-    if (month && /^\d{4}-\d{2}$/.test(month) && hitVoucherIds.length > 0) {
+    if (month && /^\d{4}-(0[1-9]|1[0-2])$/.test(month) && hitVoucherIds.length > 0) {
       // In Month Vouchers level, fetch ALL Dr/Cr legs for the matched vouchers so full journal effect displays!
       jLines = await db
         .select()
