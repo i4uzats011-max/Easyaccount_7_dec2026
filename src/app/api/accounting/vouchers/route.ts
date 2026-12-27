@@ -1053,7 +1053,7 @@ export async function POST(request: Request) {
         if (!rawName) continue;
         const cleanUnit = (line.unitCode || "PCS").trim().toUpperCase().slice(0, 16) || "PCS";
         const cleanHsn = (line.hsnCode || "").replace(/[^0-9A-Za-z]/g, "").slice(0, 12);
-        const gstNum = Math.max(0, Math.min(28, Number(line.gstRate || 0)));
+        const gstNum = Math.max(0, Math.min(40, Number(line.gstRate || 0)));
 
         const [matched] = await tx
           .select()

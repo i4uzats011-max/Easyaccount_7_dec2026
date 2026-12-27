@@ -134,13 +134,18 @@ export async function POST(request: Request) {
       credit: Number(r.credit || 0),
     }));
 
-    // Auto-match GL account if party/bank name matches and no explicit accountId supplied
+    // Auto-match GL account within scoped entity (avoids cross-subsidiary wrong GL mismatch)
     let resolvedAccountId = accountId;
+    const scopedEntId = entityId && entityId !== "ALL" ? entityId : null;
     if (!resolvedAccountId && targetName.trim()) {
       const coaRows = await db
         .select({ id: chartOfAccounts.id, name: chartOfAccounts.name })
         .from(chartOfAccounts)
-        .where(eq(chartOfAccounts.tenant_id, tenantId));
+        .where(
+          scopedEntId
+            ? and(eq(chartOfAccounts.tenant_id, tenantId), eq(chartOfAccounts.entity_id, scopedEntId))
+            : eq(chartOfAccounts.tenant_id, tenantId)
+        );
       const hit = coaRows.find((a) => a.name.toLowerCase().includes(targetName.trim().toLowerCase()));
       if (hit) resolvedAccountId = hit.id;
     }

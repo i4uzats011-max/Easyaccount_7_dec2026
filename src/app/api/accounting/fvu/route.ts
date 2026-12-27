@@ -18,6 +18,11 @@ export async function GET(request: Request) {
 
   const url = new URL(request.url);
   const tenantId = url.searchParams.get("tenantId");
+  const entityIdParam = (url.searchParams.get("entityId") || "").trim();
+  const validEntityId =
+    entityIdParam && entityIdParam !== "ALL" && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(entityIdParam)
+      ? entityIdParam
+      : null;
   const rawForm = (url.searchParams.get("form") ?? "26Q").toUpperCase().replace(/[^A-Z0-9]/g, "");
   const formType = ["24Q", "26Q", "27Q", "27EQ", "138", "140", "144"].includes(rawForm) ? rawForm : "26Q";
   const now = new Date();
@@ -53,17 +58,26 @@ export async function GET(request: Request) {
     db.select().from(tdsChallans).where(eq(tdsChallans.tenant_id, tenantId)),
   ]);
 
-  const detectedTan = entityRows.find((e) => e.tan_number)?.tan_number;
+  const scopedEntities = validEntityId ? entityRows.filter((e) => e.id === validEntityId) : entityRows;
+  const scopedChallans = validEntityId ? challanRows.filter((r) => r.entity_id === validEntityId) : challanRows;
+  const detectedTan = scopedEntities.find((e) => e.tan_number)?.tan_number;
   const primaryTan = detectedTan || "MUMF12345G";
   const detectedPan =
+    scopedEntities.find((e) => e.pan_number)?.pan_number ||
     tenant?.pan ||
-    entityRows.find((e) => e.pan_number)?.pan_number ||
-    extractPanFromGstin(entityRows.find((e) => e.gstin)?.gstin || "");
+    extractPanFromGstin(scopedEntities.find((e) => e.gstin)?.gstin || "");
   const primaryPan = detectedPan || "AAACF1234F";
   const relevantRows =
     formType === "27EQ"
-      ? challanRows.filter((r) => r.section_code.startsWith("206C"))
-      : challanRows.filter((r) => !r.section_code.startsWith("206C"));
+      ? scopedChallans.filter((r) => r.section_code.toUpperCase().startsWith("206C"))
+      : formType === "24Q" || formType === "138"
+        ? scopedChallans.filter((r) => r.section_code.toUpperCase().startsWith("192"))
+        : formType === "27Q" || formType === "144"
+          ? scopedChallans.filter((r) => r.section_code.toUpperCase().startsWith("195"))
+          : scopedChallans.filter((r) => {
+              const sc = r.section_code.toUpperCase();
+              return !sc.startsWith("206C") && !sc.startsWith("192") && !sc.startsWith("195");
+            });
 
   const warnings: string[] = [];
   if (!detectedTan) {

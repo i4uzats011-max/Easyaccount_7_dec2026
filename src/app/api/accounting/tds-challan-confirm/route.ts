@@ -198,8 +198,10 @@ export async function POST(request: Request) {
     .where(and(eq(chartOfAccounts.tenant_id, d.tenantId), eq(chartOfAccounts.entity_id, d.entityId)));
   if (coa.length === 0) return NextResponse.json({ error: "No GL accounts found for entity" }, { status: 400 });
 
+  const escapedSec = d.sectionCode.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  const secRx = new RegExp(`tds.*${escapedSec}|${escapedSec}`, "i");
   const tdsPayableGl =
-    coa.find((a) => new RegExp(`tds.*${d.sectionCode}|${d.sectionCode}`, "i").test(a.name) && a.account_group === "LIABILITY") ??
+    coa.find((a) => secRx.test(a.name) && a.account_group === "LIABILITY") ??
     coa.find((a) => /tds\s*payable/i.test(a.name) && a.account_group === "LIABILITY") ??
     coa.find((a) => a.account_group === "LIABILITY") ??
     coa[0];

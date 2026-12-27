@@ -2,7 +2,7 @@ import { NextResponse, connection } from "next/server";
 import { and, eq } from "drizzle-orm";
 import { z } from "zod";
 import { chartOfAccounts, db, entities, journalLines, partyProfiles, vouchers } from "@/db";
-import { ensureTenantAccess } from "@/lib/accounting";
+import { ensureFeatureLedgers, ensureTenantAccess } from "@/lib/accounting";
 import { appendTamperEvidentAuditLog } from "@/lib/audit-edit-log";
 import { requireSessionUser } from "@/lib/auth/server";
 import { parseEntityFeatures } from "@/lib/features";
@@ -141,6 +141,9 @@ export async function POST(request: Request) {
     const tdsDeducted = d.tdsRatePct > 0 ? Number(((interestAmount * d.tdsRatePct) / 100).toFixed(2)) : 0;
     const netInterestPayable = Number((interestAmount - tdsDeducted).toFixed(2));
     const isReceivable = party.party_type === "CUSTOMER" || party.party_type === "LOAN_BORROWER";
+    if (!isReceivable && d.tdsRatePct > 0) {
+      await ensureFeatureLedgers(d.tenantId, d.entityId, { tds: true });
+    }
 
     const coa = await db
       .select()

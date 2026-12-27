@@ -231,7 +231,8 @@ export function VoucherAlterationModal({
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === "Escape" && !busy) {
-        e.stopPropagation();
+        e.preventDefault();
+        e.stopImmediatePropagation();
         onClose();
       }
     };
@@ -593,7 +594,11 @@ export function VoucherAlterationModal({
   const sym = currSym(currencyCode);
 
   return (
-    <div className="fixed inset-0 z-[80] bg-slate-950/65 flex items-center justify-center p-3 sm:p-4">
+    <div
+      className="fixed inset-0 z-[80] bg-slate-950/65 flex items-center justify-center p-3 sm:p-4"
+      role="dialog"
+      aria-modal="true"
+    >
       <div className="w-full max-w-6xl max-h-[92vh] bg-white rounded-2xl border border-slate-200 shadow-2xl flex flex-col overflow-hidden text-xs">
         <div className="px-5 py-3 bg-[#1c1f2e] text-white flex flex-wrap items-center justify-between gap-2">
           <div className="flex items-center gap-2.5 min-w-0">

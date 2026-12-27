@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import {
   CheckCircle2,
   Copy,
@@ -112,7 +112,21 @@ export function EwayBillPopupModal(props: EwayBillPopupModalProps) {
   const [credMsg, setCredMsg] = useState<string | null>(null);
   const [useSandboxMode, setUseSandboxMode] = useState(false);
 
-  if (!props.open) return null;
+  const { open: modalOpen, onClose: modalClose } = props;
+  useEffect(() => {
+    if (!modalOpen) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        e.preventDefault();
+        e.stopImmediatePropagation();
+        modalClose();
+      }
+    };
+    window.addEventListener("keydown", onKey, { capture: true });
+    return () => window.removeEventListener("keydown", onKey, { capture: true });
+  }, [modalOpen, modalClose]);
+
+  if (!modalOpen) return null;
 
   const hasAnySavedCreds = Boolean(props.savedEwayUsername || props.hasSavedEwayPassword || props.hasSavedEwayApiKey);
   const credsOpen = showCredsPanel || Boolean(props.forceOpenCreds);
@@ -216,7 +230,11 @@ export function EwayBillPopupModal(props: EwayBillPopupModalProps) {
   }
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/60 p-3 backdrop-blur-[1px]">
+    <div
+      className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/60 p-3 backdrop-blur-[1px]"
+      role="dialog"
+      aria-modal="true"
+    >
       <div className="w-full max-w-4xl max-h-[92vh] flex flex-col rounded-2xl border border-slate-200 bg-white shadow-2xl overflow-hidden">
         {/* Header */}
         <div className="px-5 py-3.5 bg-gradient-to-r from-amber-500 to-amber-400 text-slate-950 flex flex-wrap items-center justify-between gap-2 shrink-0">

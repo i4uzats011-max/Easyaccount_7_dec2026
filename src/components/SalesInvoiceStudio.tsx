@@ -10222,7 +10222,7 @@ export function SalesInvoiceStudio({
                         type="button"
                         onClick={async () => {
                           if (!currentEntity) return;
-                          await fetch("/api/accounting/entities", {
+                          const res = await fetch("/api/accounting/entities", {
                             method: "PATCH",
                             headers: { "Content-Type": "application/json" },
                             body: JSON.stringify({
@@ -10231,6 +10231,11 @@ export function SalesInvoiceStudio({
                               featureFlags: { multiCurrencyEnabled: true },
                             }),
                           });
+                          if (!res.ok) {
+                            const j = await res.json().catch(() => ({}));
+                            onStatus(`Failed to enable Multi-Currency: ${typeof j.error === "string" ? j.error : res.statusText}`);
+                            return;
+                          }
                           await onReloadWorkspace();
                           onStatus(`Multi-Currency enabled for ${currentEntity.name} ✓`);
                         }}
@@ -10269,7 +10274,7 @@ export function SalesInvoiceStudio({
                             if (!currentEntity) return;
                             setActiveCurrencyCode(primaryCurrency.code);
                             setInvoiceExchangeRate("1");
-                            await fetch("/api/accounting/entities", {
+                            const res = await fetch("/api/accounting/entities", {
                               method: "PATCH",
                               headers: { "Content-Type": "application/json" },
                               body: JSON.stringify({
@@ -10278,6 +10283,11 @@ export function SalesInvoiceStudio({
                                 featureFlags: { multiCurrencyEnabled: false },
                               }),
                             });
+                            if (!res.ok) {
+                              const j = await res.json().catch(() => ({}));
+                              onStatus(`Failed to disable Multi-Currency: ${typeof j.error === "string" ? j.error : res.statusText}`);
+                              return;
+                            }
                             await onReloadWorkspace();
                             onStatus(`Multi-Currency disabled for ${currentEntity.name}`);
                           }}

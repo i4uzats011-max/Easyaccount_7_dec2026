@@ -1,6 +1,6 @@
 "use client";
 
-import { useMemo } from "react";
+import { useEffect, useMemo } from "react";
 import {
   Boxes,
   MapPin,
@@ -64,6 +64,19 @@ export function PackingListModal({
   onApplyQtyToRow,
 }: PackingListModalProps) {
   const summary = useMemo(() => computePackingSummary(value), [value]);
+
+  useEffect(() => {
+    if (!open) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        e.preventDefault();
+        e.stopImmediatePropagation();
+        onClose();
+      }
+    };
+    window.addEventListener("keydown", onKey, { capture: true });
+    return () => window.removeEventListener("keydown", onKey, { capture: true });
+  }, [open, onClose]);
 
   if (!open) return null;
 
@@ -178,7 +191,11 @@ export function PackingListModal({
   }
 
   return (
-    <div className="fixed inset-0 z-[70] flex items-center justify-center bg-slate-900/55 p-3 sm:p-4 backdrop-blur-[1px]">
+    <div
+      className="fixed inset-0 z-[70] flex items-center justify-center bg-slate-900/55 p-3 sm:p-4 backdrop-blur-[1px]"
+      role="dialog"
+      aria-modal="true"
+    >
       <div className="flex max-h-[92vh] w-full max-w-5xl flex-col overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-2xl">
         {/* Header */}
         <div className="flex flex-wrap items-center justify-between gap-2 bg-[#1c1f2e] px-4 py-3 text-white">

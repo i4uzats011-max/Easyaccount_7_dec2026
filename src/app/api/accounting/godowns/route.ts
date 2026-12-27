@@ -23,7 +23,7 @@ const createMasterSchema = z.object({
   parentName: z.string().max(120).optional().default(""),
   boeReference: z.string().max(64).optional().default(""),
   defaultHsnCode: z.string().max(16).optional().default(""),
-  defaultGstRate: z.number().min(0).max(28).optional().default(18),
+  defaultGstRate: z.number().min(0).max(40).optional().default(18),
   nature: z.enum(["ASSET", "LIABILITY", "EQUITY", "REVENUE", "EXPENSE"]).optional().default("ASSET"),
   affectsGrossProfit: z.boolean().optional().default(false),
 });

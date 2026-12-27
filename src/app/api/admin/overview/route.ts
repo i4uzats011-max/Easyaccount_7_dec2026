@@ -48,6 +48,7 @@ export async function GET(request: Request) {
       fetch("https://api.github.com/repos/i4uzats011-max/Easyaccount_7_dec2026/actions/runs?per_page=5", {
         headers: { "User-Agent": "FinLedger-Admin-Console" },
         cache: "no-store",
+        signal: AbortSignal.timeout(8000),
       })
         .then(async (r) => (r.ok ? ((await r.json()) as { workflow_runs?: Array<Record<string, unknown>> }) : null))
         .catch(() => null),

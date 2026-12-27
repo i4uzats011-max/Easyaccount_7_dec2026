@@ -298,6 +298,7 @@ export function UniversalReportDrilldownModal({
       }
       if (e.key === "Escape") {
         e.preventDefault();
+        e.stopImmediatePropagation();
         goBack();
         return;
       }
@@ -328,8 +329,8 @@ export function UniversalReportDrilldownModal({
         }
       }
     };
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
+    window.addEventListener("keydown", onKey, { capture: true });
+    return () => window.removeEventListener("keydown", onKey, { capture: true });
   }, [currentFrame, goBack, goForward, monthVouchers, monthSummary, activeTab, selectedIdx, drillIntoMonth, drillIntoLedger, onOpenVoucherId, onClose]);
 
   if (!target || !currentFrame) return null;
@@ -348,7 +349,11 @@ export function UniversalReportDrilldownModal({
     } else if (monthSummary) {
       rows.push("Month,Vouchers,Opening,Debit,Credit,Closing");
       for (const m of monthSummary.monthlyRows) {
-        rows.push([m.monthLabel, m.voucherCount, m.openingBalance, m.debit, m.credit, m.closingBalance].join(","));
+        rows.push(
+          [m.monthLabel, m.voucherCount, m.openingBalance, m.debit, m.credit, m.closingBalance]
+            .map(csvSafeCell)
+            .join(",")
+        );
       }
     }
     const blob = new Blob([rows.join("\n")], { type: "text/csv;charset=utf-8;" });
@@ -369,7 +374,11 @@ export function UniversalReportDrilldownModal({
   };
 
   return (
-    <div className="fixed inset-0 z-50 flex flex-col bg-[#fafbfe] text-xs overflow-hidden print:static print:inset-auto print:overflow-visible print:bg-white">
+    <div
+      className="fixed inset-0 z-50 flex flex-col bg-[#fafbfe] text-xs overflow-hidden print:static print:inset-auto print:overflow-visible print:bg-white"
+      role="dialog"
+      aria-modal="true"
+    >
       <div className="w-full h-full flex flex-col overflow-hidden print:h-auto print:overflow-visible">
         {/* Print-Only Company Header */}
         <div className="hidden print:block border-b-2 border-slate-900 pb-2 mb-3 px-4 pt-2">
