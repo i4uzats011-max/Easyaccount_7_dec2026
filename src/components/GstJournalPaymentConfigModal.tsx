@@ -62,7 +62,7 @@ interface GstJournalPaymentConfigModalProps {
   onReloadWorkspace?: () => Promise<void> | void;
 }
 
-const RATE_PRESETS = ["0", "5", "12", "18", "28"];
+const RATE_PRESETS = ["0", "5", "12", "18", "28", "40"];
 
 function formatInr(val: number): string {
   return (Number(val) || 0).toLocaleString("en-IN", {
@@ -1617,7 +1617,7 @@ export function GstJournalPaymentConfigModal({
                     type="number"
                     step="0.01"
                     min="0"
-                    max="28"
+                    max="40"
                     value={config.gstRate}
                     onChange={(e) => handleRateChange(e.target.value)}
                     className="w-14 rounded-lg border border-slate-300 bg-white px-1.5 py-1.5 text-right font-mono font-bold"
