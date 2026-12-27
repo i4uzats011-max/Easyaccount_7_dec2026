@@ -1,6 +1,6 @@
 {
   "schemaVersion": "2.0",
-  "generatedAt": "2026-12-27T13:17:30.111Z",
+  "generatedAt": "2026-12-27T13:31:28.449Z",
   "dataMode": "SYNTHETIC_DUMMY_DATA_ONLY",
   "liveCodebaseStats": {
     "apiRoutes": 70,
@@ -11,37 +11,38 @@
     "robotsTxtEnabled": true
   },
   "changedModules": [
-    "incometax_tds"
+    "inventory",
+    "epfo_esic_mca"
   ],
   "modules": {
     "overview": {
-      "hash": "073076eca70c",
+      "hash": "de6874430e15",
       "trackedFiles": 4,
       "changedSinceLastSync": false,
       "lastSyncedAt": "2026-12-27"
     },
     "masters": {
-      "hash": "d6dde2a161f9",
+      "hash": "e478ffc6d11f",
       "trackedFiles": 4,
       "changedSinceLastSync": false,
       "lastSyncedAt": "2026-12-27"
     },
     "vouchers": {
-      "hash": "d2dfc1493534",
+      "hash": "b4e3b07c2c68",
       "trackedFiles": 7,
       "changedSinceLastSync": false,
       "lastSyncedAt": "2026-12-27"
     },
     "reports": {
-      "hash": "a98d21f247aa",
+      "hash": "2a61d3b581c8",
       "trackedFiles": 4,
       "changedSinceLastSync": false,
       "lastSyncedAt": "2026-12-27"
     },
     "inventory": {
-      "hash": "4ff6caecd0f0",
+      "hash": "ff269f1fa205",
       "trackedFiles": 3,
-      "changedSinceLastSync": false,
+      "changedSinceLastSync": true,
       "lastSyncedAt": "2026-12-27"
     },
     "finalization": {
@@ -51,25 +52,25 @@
       "lastSyncedAt": "2026-12-27"
     },
     "gst": {
-      "hash": "40659b7d9820",
+      "hash": "a1f62eee662f",
       "trackedFiles": 5,
       "changedSinceLastSync": false,
       "lastSyncedAt": "2026-12-27"
     },
     "incometax_tds": {
-      "hash": "b5aad42675d1",
+      "hash": "c718ffbca7ff",
       "trackedFiles": 4,
-      "changedSinceLastSync": true,
-      "lastSyncedAt": "2026-12-27"
-    },
-    "epfo_esic_mca": {
-      "hash": "107875cfda54",
-      "trackedFiles": 3,
       "changedSinceLastSync": false,
       "lastSyncedAt": "2026-12-27"
     },
+    "epfo_esic_mca": {
+      "hash": "4e1791ef11ca",
+      "trackedFiles": 3,
+      "changedSinceLastSync": true,
+      "lastSyncedAt": "2026-12-27"
+    },
     "recon_ai": {
-      "hash": "489c699545b5",
+      "hash": "c1cf1e77815e",
       "trackedFiles": 5,
       "changedSinceLastSync": false,
       "lastSyncedAt": "2026-12-27"

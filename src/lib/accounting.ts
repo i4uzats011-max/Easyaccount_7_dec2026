@@ -1529,7 +1529,7 @@ export async function computeFinancialStatements(
     const branchLiab = Number(
       branchAccounts
         .filter((r) => r.accountGroup === "LIABILITY" || r.accountGroup === "EQUITY")
-        .reduce((s, r) => s + (r.totalCredit - r.totalDebit), 0)
+        .reduce((s, r) => s + -r.netBalance, 0)
         .toFixed(2)
     );
     const branchStockValue = Number(invAggMap.get(ent.id)?.totalVal ?? 0);

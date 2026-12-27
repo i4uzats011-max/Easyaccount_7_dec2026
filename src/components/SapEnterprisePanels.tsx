@@ -3441,7 +3441,12 @@ export function GspEwayConsole({
   const [ewbNo, setEwbNo] = useState("");
   const [itemName, setItemName] = useState("Industrial Equipment");
   const [hsnCode, setHsnCode] = useState("8479");
-  const [retPeriod, setRetPeriod] = useState("112026");
+  const [retPeriod, setRetPeriod] = useState(() => {
+    const d = new Date();
+    d.setDate(1);
+    d.setMonth(d.getMonth() - 1);
+    return `${String(d.getMonth() + 1).padStart(2, "0")}${d.getFullYear()}`;
+  });
   const [iffMode, setIffMode] = useState(false);
   const [vehicleHint, setVehicleHint] = useState<string | null>(null);
   const [gspResult, setGspResult] = useState<Record<string, unknown> | null>(null);
@@ -3466,10 +3471,12 @@ export function GspEwayConsole({
     if (!tenantId) return;
     setBusy(true);
     try {
+      const nowD = new Date();
+      const safePeriod = retPeriod || `${String(nowD.getMonth() + 1).padStart(2, "0")}${nowD.getFullYear()}`;
       const res = await fetch(
         `/api/accounting/reports?tenantId=${encodeURIComponent(tenantId)}${
           entityId ? `&entityId=${encodeURIComponent(entityId)}` : ""
-        }&retPeriod=${encodeURIComponent(retPeriod || "122026")}${iffMode ? "&iff=true" : ""}`
+        }&retPeriod=${encodeURIComponent(safePeriod)}${iffMode ? "&iff=true" : ""}`
       );
       const json = await res.json();
       const targetPayload = json[kind];
@@ -3479,7 +3486,7 @@ export function GspEwayConsole({
       const a = document.createElement("a");
       a.href = url;
       const suffix = kind === "gstr1" && iffMode ? "GSTR1_IFF" : kind.toUpperCase();
-      a.download = `${json.gstr1?.gstin || "GST"}_${suffix}_${retPeriod || "122026"}.json`;
+      a.download = `${json.gstr1?.gstin || "GST"}_${suffix}_${safePeriod}.json`;
       a.click();
       URL.revokeObjectURL(url);
       dispatch(

@@ -1,6 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useState } from "react";
+import { csvSafeCell } from "@/lib/csv-safe";
 import { ArrowLeft, ChevronRight, Download, ExternalLink, Layers, RefreshCw, X } from "lucide-react";
 
 export interface DrilldownTarget {
@@ -338,7 +339,7 @@ export function UniversalReportDrilldownModal({
       for (const v of monthVouchers.vouchers) {
         rows.push(
           [v.postingDate, v.voucherNumber, v.voucherType, v.partyName, v.debit.toFixed(2), v.credit.toFixed(2), v.effectSummary, v.narration]
-            .map((c) => `"${String(c).replace(/"/g, '""')}"`)
+            .map(csvSafeCell)
             .join(",")
         );
       }

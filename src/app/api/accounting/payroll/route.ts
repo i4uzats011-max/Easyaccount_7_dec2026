@@ -193,6 +193,12 @@ export async function POST(request: Request) {
 
     const access = await ensureTenantAccess(tenantId, user.id, user.email);
     if (!access) return NextResponse.json({ error: "Forbidden" }, { status: 403 });
+    if (body?.action === "DELETE_EMPLOYEE" && !access.permissions.canDelete) {
+      return NextResponse.json({ error: "RBAC: delete employee permission denied" }, { status: 403 });
+    }
+    if (body?.action !== "SYNC_RULES" && !access.permissions.canCreate && !access.permissions.canPost) {
+      return NextResponse.json({ error: "RBAC: payroll write permission denied" }, { status: 403 });
+    }
 
     const [entity] = await db
       .select()
@@ -466,6 +472,16 @@ export async function POST(request: Request) {
 
       let coaForPost: Array<typeof chartOfAccounts.$inferSelect> = [];
       if (d.postVoucher && totalEmployerExpense > 0) {
+        if (!access.permissions.canPost) {
+          return NextResponse.json({ error: "RBAC: posting payroll voucher permission denied" }, { status: 403 });
+        }
+        const postDateCheck = d.postingDate || `${d.monthKey}-${String(monthDays).padStart(2, "0")}`;
+        if (flags.booksLockedUntil && /^\d{4}-\d{2}-\d{2}$/.test(flags.booksLockedUntil) && postDateCheck <= flags.booksLockedUntil) {
+          return NextResponse.json(
+            { error: `SAP OB52 Period Lock: Books for ${entity.name} are frozen up to ${flags.booksLockedUntil}. Unlock in Company Setup (OB52) before posting payroll voucher dated ${postDateCheck}.` },
+            { status: 403 }
+          );
+        }
         await ensureFeatureLedgers(d.tenantId, d.entityId, { ...flags, payroll: true });
         coaForPost = await db
           .select()

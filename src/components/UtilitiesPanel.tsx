@@ -1,6 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { csvSafeCell } from "@/lib/csv-safe";
 import {
   AlertTriangle,
   ArrowRight,
@@ -1894,7 +1895,7 @@ export function UtilitiesPanel({
 
   function handleDownloadUpdatedMasterCsv() {
     if (effectiveTallyMaster.length === 0) return;
-    const esc = (v: string | number) => `"${String(v ?? "").replace(/"/g, '""')}"`;
+    const esc = csvSafeCell;
     const header = ["$Name", "Parent", "BaseUnits", "AdditionalUnits", "HSNCode", "GSTRate"].map(esc).join(",");
     const lines = effectiveTallyMaster.map((it) =>
       [it.name, it.parentGroup, it.baseUnit, it.additionalUnit || "", it.hsnCode || "", it.gstRate]
@@ -1990,7 +1991,7 @@ export function UtilitiesPanel({
 
   function handleDownloadCalcCsv() {
     if (rows.length === 0) return;
-    const esc = (v: string | number) => `"${String(v ?? "").replace(/"/g, '""')}"`;
+    const esc = csvSafeCell;
     const headers = [
       "Item No",
       "Product Name (Master Books)",

@@ -243,6 +243,8 @@ export interface EntityFeatureFlags {
   form3cdAudit?: boolean;
   editLog?: boolean;
   payroll: boolean;
+  /** Optional SAP OB52 Period Lock date (YYYY-MM-DD): freezes posting/alteration on or before this date. */
+  booksLockedUntil?: string;
   legalName?: string;
   primaryCurrency?: CurrencySpec;
   logoDataUrl?: string;

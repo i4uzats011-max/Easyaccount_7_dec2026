@@ -1,6 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useState } from "react";
+import { csvSafeCell } from "@/lib/csv-safe";
 import {
   AlertTriangle,
   Building2,
@@ -170,18 +171,20 @@ export function PanPartyConsolidationPanel({
       ...statementModal.entries.map((e) =>
         [
           e.postingDate,
-          `"${e.entityName.replace(/"/g, '""')}"`,
+          e.entityName,
           e.companyCode,
-          `"${e.voucherNumber.replace(/"/g, '""')}"`,
+          e.voucherNumber,
           e.voucherType,
-          `"${e.partyNameInSub.replace(/"/g, '""')}"`,
+          e.partyNameInSub,
           e.partyGstin,
           e.debit.toFixed(2),
           e.credit.toFixed(2),
           Math.abs(e.runningBalance).toFixed(2),
           e.runningBalance >= 0 ? "Dr" : "Cr",
-          `"${(e.narration || "").replace(/"/g, '""')}"`,
-        ].join(",")
+          e.narration || "",
+        ]
+          .map(csvSafeCell)
+          .join(",")
       ),
     ];
     const blob = new Blob([lines.join("\n")], { type: "text/csv;charset=utf-8" });

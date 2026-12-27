@@ -273,10 +273,13 @@ export function buildGstReconReport(input: {
   const matchedPortalIds = new Set<string>();
 
   for (const p of scopedPortal) {
+    const ctin = (p.ctin || "").trim().toUpperCase();
     const key =
       p.section === "IMPG" && p.boe_no
         ? `BOE:${normalizeInvKey(p.boe_no)}`
-        : `${(p.ctin || "").trim().toUpperCase()}:${normalizeInvKey(p.inum)}`;
+        : p.section === "CDNR" || p.section === "CDNUR"
+          ? `CDN:${ctin}:${normalizeInvKey(p.inum)}`
+          : `${ctin}:${normalizeInvKey(p.inum)}`;
     portalByComposite.set(key, p);
   }
 
@@ -340,7 +343,9 @@ export function buildGstReconReport(input: {
     const lookupKey =
       secCode === "IMPG" && v.bill_of_entry_no
         ? `BOE:${normalizeInvKey(v.bill_of_entry_no)}`
-        : `${g}:${normalizeInvKey(invNo)}`;
+        : secCode === "CDNR" || secCode === "CDNUR"
+          ? `CDN:${g}:${normalizeInvKey(invNo)}`
+          : `${g}:${normalizeInvKey(invNo)}`;
     const matchedPortal = portalByComposite.get(lookupKey);
 
     let bucket: ReconBucket = "BOOKS_ONLY";

@@ -1,6 +1,7 @@
 import jsPDF from "jspdf";
 import autoTable from "jspdf-autotable";
 import type { StatutoryPayrollConfig } from "./features";
+import { csvSafeCell } from "./csv-safe";
 
 export interface StatutoryRuleItem {
   id: string;
@@ -424,7 +425,7 @@ export function generateEsicMcCsv(lines: ComputedPayrollLine[], empMap?: Map<str
     .filter((l) => l.esiApplicableEffective || l.esicIpNumber)
     .map((l) => {
       const ip = (l.esicIpNumber || "").replace(/\D/g, "");
-      const name = `"${l.employeeName.replace(/"/g, '""')}"`;
+      const name = csvSafeCell(l.employeeName);
       const days = Math.round(l.paidDays);
       const wages = Math.round(l.grossEarned);
       const reason = days === 0 ? l.esicReasonCode : "";
@@ -447,8 +448,8 @@ export function generateForm5JoinersCsv(emps: EmployeePayInput[], monthKey: stri
       const gross =
         basicDa + Number(e.hra || 0) + Number(e.conveyance_allowance || 0) + Number(e.special_allowance || 0);
       return [
-        e.emp_code,
-        `"${e.full_name.replace(/"/g, '""')}"`,
+        csvSafeCell(e.emp_code),
+        csvSafeCell(e.full_name),
         e.uan_number || "",
         e.esic_ip_number || "",
         e.date_of_joining || "",

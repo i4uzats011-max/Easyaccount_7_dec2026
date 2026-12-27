@@ -166,6 +166,12 @@ export async function POST(request: Request) {
         { status: 403 }
       );
     }
+    if (flags.booksLockedUntil && /^\d{4}-\d{2}-\d{2}$/.test(flags.booksLockedUntil) && d.postingDate <= flags.booksLockedUntil) {
+      return NextResponse.json(
+        { error: `SAP OB52 Period Lock: Books for ${entity.name} are frozen up to ${flags.booksLockedUntil}. Unlock in Company Setup (OB52) before posting manufacturing orders.` },
+        { status: 403 }
+      );
+    }
 
     await ensureFeatureLedgers(d.tenantId, d.entityId, { manufacturing: true, jobWork: true });
     const entityAccounts = await db

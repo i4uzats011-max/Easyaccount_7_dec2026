@@ -33,6 +33,7 @@ const featureFlagsPatchSchema = z.object({
   budgetControl: z.boolean().optional(),
   importExport: z.boolean().optional(),
   payroll: z.boolean().optional(),
+  booksLockedUntil: z.string().regex(/^(\d{4}-\d{2}-\d{2})?$/).optional(),
   legalName: z.string().max(120).optional(),
   primaryCurrency: currencySchema.optional(),
   logoDataUrl: z.string().max(1500000).optional(),
@@ -665,6 +666,16 @@ export async function PATCH(request: Request) {
   }
   if (d.booksBeginningFrom && d.booksBeginningFrom !== existing.books_beginning_from) {
     trackedChanges.push(`Books From: ${d.booksBeginningFrom}`);
+  }
+  if (
+    d.featureFlags?.booksLockedUntil !== undefined &&
+    d.featureFlags.booksLockedUntil !== (currentFlags.booksLockedUntil || "")
+  ) {
+    trackedChanges.push(
+      d.featureFlags.booksLockedUntil
+        ? `OB52 Period Lock Set: ${d.featureFlags.booksLockedUntil}`
+        : `OB52 Period Lock Removed (was ${currentFlags.booksLockedUntil})`
+    );
   }
 
   if (trackedChanges.length > 0) {

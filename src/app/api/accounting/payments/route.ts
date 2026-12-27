@@ -1,9 +1,10 @@
 import { NextResponse } from "next/server";
 import { and, eq } from "drizzle-orm";
 import { z } from "zod";
-import { db, vouchers } from "@/db";
+import { db, entities, vouchers } from "@/db";
 import { ensureTenantAccess } from "@/lib/accounting";
 import { requireSessionUser } from "@/lib/auth/server";
+import { parseEntityFeatures } from "@/lib/features";
 
 const paymentSchema = z.object({
   tenantId: z.string().uuid(),
@@ -21,7 +22,9 @@ export async function POST(request: Request) {
 
   const d = parsed.data;
   const access = await ensureTenantAccess(d.tenantId, user.id, user.email);
-  if (!access) return NextResponse.json({ error: "Forbidden" }, { status: 403 });
+  if (!access || (!access.permissions.canCreate && !access.permissions.canPost)) {
+    return NextResponse.json({ error: "RBAC: payment recording permission denied" }, { status: 403 });
+  }
 
   const [voucher] = await db
     .select()
@@ -31,6 +34,21 @@ export async function POST(request: Request) {
   if (!voucher) return NextResponse.json({ error: "Voucher not found" }, { status: 404 });
   if (voucher.status === "CANCELLED") {
     return NextResponse.json({ error: "Cannot record payment against a CANCELLED voucher." }, { status: 400 });
+  }
+
+  const [entRow] = await db
+    .select({ name: entities.name, feature_flags: entities.feature_flags, is_gst_registered: entities.is_gst_registered })
+    .from(entities)
+    .where(and(eq(entities.id, voucher.entity_id), eq(entities.tenant_id, d.tenantId)))
+    .limit(1);
+  if (entRow) {
+    const ef = parseEntityFeatures(entRow.feature_flags, entRow.is_gst_registered);
+    if (ef.booksLockedUntil && /^\d{4}-\d{2}-\d{2}$/.test(ef.booksLockedUntil) && voucher.posting_date <= ef.booksLockedUntil) {
+      return NextResponse.json(
+        { error: `SAP OB52 Period Lock: Books for ${entRow.name} are frozen up to ${ef.booksLockedUntil}. Unlock in Company Setup (OB52) before recording payment against this voucher.` },
+        { status: 403 }
+      );
+    }
   }
 
   const total = Number(voucher.total_amount);

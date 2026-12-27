@@ -1,6 +1,7 @@
 "use client";
 
 import { useMemo, useState } from "react";
+import { buildSafeCsv } from "@/lib/csv-safe";
 import {
   AlertTriangle,
   ArrowRight,
@@ -202,22 +203,22 @@ export function MultiInvoiceBatchQueue({
       const inv = e.invoice;
       return [
         e.status,
-        `"${(inv.sourceFileName || "").replace(/"/g, '""')}"`,
+        inv.sourceFileName || "",
         inv.pageRange || "",
         inv.voucherType,
-        `"${(inv.invoiceNo || "").replace(/"/g, '""')}"`,
+        inv.invoiceNo || "",
         inv.invoiceDate || "",
-        `"${(inv.partyName || "").replace(/"/g, '""')}"`,
+        inv.partyName || "",
         inv.partyGstin || "",
         Number(inv.taxableAmount || 0).toFixed(2),
         Number(inv.gstAmount || 0).toFixed(2),
         Number(inv.grandTotal || 0).toFixed(2),
         inv.confidencePct,
         inv.isDuplicate ? "YES" : "NO",
-        `"${(inv.gstComplianceFlags || []).join(" | ").replace(/"/g, '""')}"`,
-      ].join(",");
+        (inv.gstComplianceFlags || []).join(" | "),
+      ];
     });
-    const blob = new Blob([[header.join(","), ...rows].join("\n")], { type: "text/csv;charset=utf-8" });
+    const blob = new Blob([buildSafeCsv(header, rows)], { type: "text/csv;charset=utf-8" });
     const url = URL.createObjectURL(blob);
     const a = document.createElement("a");
     a.href = url;

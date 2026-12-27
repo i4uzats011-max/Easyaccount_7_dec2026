@@ -406,6 +406,7 @@ export function SapErpApp({ initialData, initialSealedVouchers }: Props) {
   const [editFyStart, setEditFyStart] = useState("2026-04-01");
   const [editFyEnd, setEditFyEnd] = useState("2027-03-31");
   const [editBooksFrom, setEditBooksFrom] = useState("2026-04-01");
+  const [editBooksLockedUntil, setEditBooksLockedUntil] = useState("");
   const [editSyncLedgersEffective, setEditSyncLedgersEffective] = useState(true);
 
   // RBAC
@@ -726,6 +727,7 @@ export function SapErpApp({ initialData, initialSealedVouchers }: Props) {
     () => entities.find((e) => e.id === voucherEntityId) ?? entities[0] ?? null,
     [entities, voucherEntityId]
   );
+  // eslint-disable-next-line react-hooks/preserve-manual-memoization -- preserves O(n) ledger filter memo inside large shell
   const entityAccounts = useMemo(() => {
     const all = data.workspace?.chartOfAccounts ?? [];
     if (!currentVoucherEntity) return all;
@@ -1233,6 +1235,7 @@ export function SapErpApp({ initialData, initialSealedVouchers }: Props) {
     setEditFyStart(ent.financial_year_start || "2026-04-01");
     setEditFyEnd(ent.financial_year_end || "2027-03-31");
     setEditBooksFrom(ent.books_beginning_from || ent.financial_year_start || "2026-04-01");
+    setEditBooksLockedUntil(flags.booksLockedUntil || "");
     setEditSyncLedgersEffective(true);
   }
 
@@ -1262,6 +1265,7 @@ export function SapErpApp({ initialData, initialSealedVouchers }: Props) {
           syncLedgersEffectiveFrom: editSyncLedgersEffective,
           featureFlags: {
             legalName: editCoLegalName,
+            booksLockedUntil: editBooksLockedUntil.trim(),
             primaryCurrency: {
               code: editCurrencyCode.trim().toUpperCase() || "INR",
               symbol: editCurrencySymbol.trim() || "₹",
@@ -5589,6 +5593,11 @@ export function SapErpApp({ initialData, initialSealedVouchers }: Props) {
                             <span className="font-bold text-indigo-700">
                               {ent.books_beginning_from || ent.financial_year_start || "2026-04-01"}
                             </span>
+                            {entFlags.booksLockedUntil && /^\d{4}-\d{2}-\d{2}$/.test(entFlags.booksLockedUntil) && (
+                              <span className="ml-2 inline-flex items-center gap-1 rounded-md border border-rose-300 bg-rose-50 px-1.5 py-0.5 text-[10px] font-bold text-rose-700">
+                                🔒 Frozen up to {entFlags.booksLockedUntil} (OB52)
+                              </span>
+                            )}
                           </div>
                         </div>
                         <div className="flex flex-wrap gap-2">
@@ -5766,6 +5775,35 @@ export function SapErpApp({ initialData, initialSealedVouchers }: Props) {
                                 onChange={(e) => setEditBooksFrom(e.target.value)}
                                 className="w-full rounded-lg border border-indigo-300 bg-indigo-50/40 px-2.5 py-1.5 font-mono font-semibold text-slate-900"
                               />
+                            </div>
+                            <div className="sm:col-span-3 rounded-lg border border-rose-200 bg-rose-50/60 p-2.5">
+                              <div className="flex flex-wrap items-center justify-between gap-2">
+                                <div>
+                                  <label className="block text-[11px] font-bold text-rose-900">
+                                    🔒 Period Lock Date — SAP OB52 (Freeze Audited / Filed Books)
+                                  </label>
+                                  <p className="text-[10px] text-rose-700">
+                                    Blocks posting, financial editing, or deleting vouchers dated on or before this date (post-dispatch E-Way Part-B updates remain allowed).
+                                  </p>
+                                </div>
+                                <div className="flex items-center gap-2">
+                                  <input
+                                    type="date"
+                                    value={editBooksLockedUntil}
+                                    onChange={(e) => setEditBooksLockedUntil(e.target.value)}
+                                    className="rounded-lg border border-rose-300 bg-white px-2.5 py-1 font-mono text-xs font-semibold text-rose-900"
+                                  />
+                                  {editBooksLockedUntil && (
+                                    <button
+                                      type="button"
+                                      onClick={() => setEditBooksLockedUntil("")}
+                                      className="rounded-lg border border-rose-300 bg-white px-2 py-1 text-[10px] font-bold text-rose-700 hover:bg-rose-100"
+                                    >
+                                      Unlock All
+                                    </button>
+                                  )}
+                                </div>
+                              </div>
                             </div>
                             <div>
                               <label className="block text-[11px] font-semibold text-slate-600 mb-1">Primary Currency Code</label>

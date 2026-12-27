@@ -202,24 +202,36 @@ export function GstWorkspacePanel({
   const [imsDecisions, setImsDecisions] = useState<Record<string, "ACCEPT" | "REJECT" | "PENDING">>({});
 
   // Period / Custom Date Filter (Default ALL_GST since 2017-04-01 so every historical voucher shows immediately!)
+  const nowDate = useMemo(() => new Date(), []);
+  const currentFyStartYr = nowDate.getMonth() >= 3 ? nowDate.getFullYear() : nowDate.getFullYear() - 1;
+  const currentYm = `${nowDate.getFullYear()}-${String(nowDate.getMonth() + 1).padStart(2, "0")}`;
+  const currentQ: "Q1" | "Q2" | "Q3" | "Q4" =
+    nowDate.getMonth() >= 3 && nowDate.getMonth() <= 5
+      ? "Q1"
+      : nowDate.getMonth() >= 6 && nowDate.getMonth() <= 8
+        ? "Q2"
+        : nowDate.getMonth() >= 9 && nowDate.getMonth() <= 11
+          ? "Q3"
+          : "Q4";
   const [periodMode, setPeriodMode] = useState<PeriodMode>("ALL_GST");
-  const [selectedFyStart, setSelectedFyStart] = useState<number>(2026);
-  const [selectedMonth, setSelectedMonth] = useState("2026-12");
-  const [selectedQuarter, setSelectedQuarter] = useState<"Q1" | "Q2" | "Q3" | "Q4">("Q3");
+  const [selectedFyStart, setSelectedFyStart] = useState<number>(currentFyStartYr);
+  const [selectedMonth, setSelectedMonth] = useState(currentYm);
+  const [selectedQuarter, setSelectedQuarter] = useState<"Q1" | "Q2" | "Q3" | "Q4">(currentQ);
   const [fromDate, setFromDate] = useState("2017-04-01");
-  const [toDate, setToDate] = useState("2027-03-31");
+  const [toDate, setToDate] = useState(`${currentFyStartYr + 1}-03-31`);
   const [livePeriodVouchers, setLivePeriodVouchers] = useState<Voucher[] | null>(null);
   const [loadingPeriodVouchers, setLoadingPeriodVouchers] = useState(false);
 
   const resolvedRange = useMemo(() => {
+    const fallbackFyStart = new Date().getMonth() >= 3 ? new Date().getFullYear() : new Date().getFullYear() - 1;
     if (periodMode === "ALL_GST") {
-      return { from: "2017-04-01", to: "2027-03-31", retPeriod: "032027" };
+      return { from: "2017-04-01", to: `${fallbackFyStart + 1}-03-31`, retPeriod: `03${fallbackFyStart + 1}` };
     }
     if (periodMode === "CUSTOM") {
       const f = fromDate || "2017-04-01";
       const t = toDate || f;
       const [y, m] = t.split("-");
-      return { from: f, to: t, retPeriod: `${(m || "12").padStart(2, "0")}${y || "2026"}` };
+      return { from: f, to: t, retPeriod: `${(m || String(new Date().getMonth() + 1)).padStart(2, "0")}${y || String(new Date().getFullYear())}` };
     }
     if (periodMode === "FY") {
       return {
@@ -237,16 +249,16 @@ export function GstWorkspacePanel({
       };
       return qMap[selectedQuarter];
     }
-    const [yrStr, moStr] = (selectedMonth || "2026-12").split("-");
-    const yr = Number(yrStr) || 2026;
-    const mo = Number(moStr) || 12;
+    const [yrStr, moStr] = (selectedMonth || currentYm).split("-");
+    const yr = Number(yrStr) || nowDate.getFullYear();
+    const mo = Number(moStr) || (nowDate.getMonth() + 1);
     const lastDay = new Date(Date.UTC(yr, mo, 0)).getUTCDate();
     return {
       from: `${yrStr}-${String(mo).padStart(2, "0")}-01`,
       to: `${yrStr}-${String(mo).padStart(2, "0")}-${String(lastDay).padStart(2, "0")}`,
       retPeriod: `${String(mo).padStart(2, "0")}${yrStr}`,
     };
-  }, [periodMode, selectedFyStart, selectedMonth, selectedQuarter, fromDate, toDate]);
+  }, [periodMode, selectedFyStart, selectedMonth, selectedQuarter, fromDate, toDate, currentYm, nowDate]);
 
   // Fetch REAL SQL vouchers for selected entity + date range (eliminates 250-row bootstrap cap!)
   useEffect(() => {
@@ -733,7 +745,7 @@ export function GstWorkspacePanel({
           tenantId,
           entityId: currentEntity.id,
           retPeriod,
-          fy: "2026-27",
+          fy: `${selectedFyStart}-${String((selectedFyStart + 1) % 100).padStart(2, "0")}`,
           testMode,
           gstin: currentEntity.gstin || "",
           supplyType,

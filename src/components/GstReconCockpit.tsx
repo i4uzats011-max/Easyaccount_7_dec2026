@@ -103,8 +103,11 @@ export function GstReconCockpit({
   const [searchQuery, setSearchQuery] = useState("");
   const [showExchangeDrawer, setShowExchangeDrawer] = useState(false);
   const [exchangeCycle, setExchangeCycle] = useState<"ALL" | "GSTR1" | "GSTR2A" | "GSTR2B" | "GSTR3B">("GSTR2B");
-  const [exchangeFromPeriod, setExchangeFromPeriod] = useState(retPeriod || "042026");
-  const [exchangeToPeriod, setExchangeToPeriod] = useState(retPeriod || "122026");
+  const nowD = new Date();
+  const currentMmYyyy = `${String(nowD.getMonth() + 1).padStart(2, "0")}${nowD.getFullYear()}`;
+  const currentFyStart = `04${nowD.getMonth() >= 3 ? nowD.getFullYear() : nowD.getFullYear() - 1}`;
+  const [exchangeFromPeriod, setExchangeFromPeriod] = useState(currentFyStart);
+  const [exchangeToPeriod, setExchangeToPeriod] = useState(retPeriod || currentMmYyyy);
   const [editingUncertainRow, setEditingUncertainRow] = useState<GstReconItemRow | null>(null);
   const [fixGstin, setFixGstin] = useState("");
   const [fixPos, setFixPos] = useState("");
@@ -385,7 +388,7 @@ export function GstReconCockpit({
               <input
                 value={exchangeToPeriod}
                 onChange={(e) => setExchangeToPeriod(e.target.value)}
-                placeholder="122026"
+                placeholder={currentMmYyyy}
                 className="w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 font-mono"
               />
             </div>

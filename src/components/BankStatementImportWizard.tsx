@@ -1225,8 +1225,8 @@ export function BankStatementImportWizard({
                 )}
               </div>
             )}
-            <div className="max-h-40 overflow-y-auto rounded-lg border border-emerald-200 bg-white">
-              <table className="w-full text-xs">
+            <div className="max-h-40 overflow-x-auto overflow-y-auto rounded-lg border border-emerald-200 bg-white">
+              <table className="w-full min-w-[520px] text-xs">
                 <thead className="bg-emerald-50 text-emerald-900 sticky top-0">
                   <tr>
                     <th className="px-2.5 py-1.5 text-left">Voucher #</th>

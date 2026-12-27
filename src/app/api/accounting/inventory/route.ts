@@ -179,7 +179,9 @@ export async function POST(request: Request) {
     }
     const md = mParsed.data;
     const access = await ensureTenantAccess(md.tenantId, user.id, user.email);
-    if (!access) return NextResponse.json({ error: "Forbidden" }, { status: 403 });
+    if (!access || (!access.permissions.canCreate && access.role !== "MASTER_ADMIN")) {
+      return NextResponse.json({ error: "RBAC: inventory merge permission denied" }, { status: 403 });
+    }
 
     const allItems = await db
       .select()
@@ -250,7 +252,9 @@ export async function POST(request: Request) {
     if (!parsed.success) return NextResponse.json({ error: parsed.error.flatten() }, { status: 400 });
     const d = parsed.data;
     const access = await ensureTenantAccess(d.tenantId, user.id, user.email);
-    if (!access) return NextResponse.json({ error: "Forbidden" }, { status: 403 });
+    if (!access || !access.permissions.canCreate) {
+      return NextResponse.json({ error: "RBAC: inventory create permission denied" }, { status: 403 });
+    }
 
     const cleanExtra = Array.from(
       new Set(d.extraUnits.map((u) => u.trim().toUpperCase()).filter((u) => u && u !== d.unit.toUpperCase()))
@@ -370,7 +374,9 @@ export async function POST(request: Request) {
   const d = parsed.data;
 
   const access = await ensureTenantAccess(d.tenantId, user.id, user.email);
-  if (!access) return NextResponse.json({ error: "Forbidden" }, { status: 403 });
+  if (!access || !access.permissions.canCreate) {
+    return NextResponse.json({ error: "RBAC: stock movement permission denied" }, { status: 403 });
+  }
 
   const [existing] = await db
     .select()
@@ -543,7 +549,9 @@ export async function PATCH(request: Request) {
   }
 
   const access = await ensureTenantAccess(body.tenantId, user.id, user.email);
-  if (!access) return NextResponse.json({ error: "Forbidden" }, { status: 403 });
+  if (!access || !access.permissions.canCreate) {
+    return NextResponse.json({ error: "RBAC: inventory update permission denied" }, { status: 403 });
+  }
 
   const [item] = await db
     .select()

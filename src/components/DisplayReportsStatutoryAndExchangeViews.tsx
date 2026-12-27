@@ -854,7 +854,9 @@ export function ExchangeHubModal({
   onStatus: (msg: string) => void;
 }) {
   const [returnType, setReturnType] = useState<"ALL" | "GSTR1" | "GSTR2A" | "GSTR2B" | "GSTR3B">("GSTR2B");
-  const [period, setPeriod] = useState(retPeriod || "122026");
+  const nowD = new Date();
+  const fallbackPeriod = `${String(nowD.getMonth() + 1).padStart(2, "0")}${nowD.getFullYear()}`;
+  const [period, setPeriod] = useState(retPeriod || fallbackPeriod);
   const [qrmpIff, setQrmpIff] = useState(false);
   const [busy, setBusy] = useState(false);
 

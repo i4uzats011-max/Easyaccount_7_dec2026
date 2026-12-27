@@ -1,6 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useMemo, useState } from "react";
+import { csvSafeCell } from "@/lib/csv-safe";
 import {
   BookOpen,
   Building2,
@@ -316,14 +317,9 @@ export function DisplayMoreReportsPanel({
       return;
     }
     const headers = Array.from(new Set(firstArray.flatMap((r) => Object.keys(r))));
-    const csvCell = (val: unknown) => {
-      if (val === null || val === undefined) return "";
-      const s = typeof val === "object" ? JSON.stringify(val) : String(val);
-      return /[",\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
-    };
     const csv =
       "\uFEFF" +
-      [headers.join(","), ...firstArray.map((r) => headers.map((h) => csvCell(r[h])).join(","))].join("\n");
+      [headers.map(csvSafeCell).join(","), ...firstArray.map((r) => headers.map((h) => csvSafeCell(r[h])).join(","))].join("\n");
     const blob = new Blob([csv], { type: "text/csv;charset=utf-8" });
     const url = URL.createObjectURL(blob);
     const a = document.createElement("a");

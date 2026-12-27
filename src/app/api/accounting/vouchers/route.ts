@@ -34,6 +34,7 @@ import {
 import { requireSessionUser } from "@/lib/auth/server";
 import { computePackingSummary, type PackingListData } from "@/lib/packing-list";
 import { saveUnstructuredArchive } from "@/lib/unstructured-store";
+import { parseEntityFeatures } from "@/lib/features";
 
 const journalLineSchema = z.object({
   accountId: z.string().uuid(),
@@ -773,6 +774,22 @@ export async function POST(request: Request) {
     .where(and(eq(entities.id, d.entityId), eq(entities.tenant_id, d.tenantId)))
     .limit(1);
   if (!entity) return NextResponse.json({ error: "Entity not found" }, { status: 404 });
+
+  // SAP OB52 Books Period Lock: block posting into audited/frozen periods
+  const entityFlags = parseEntityFeatures(entity.feature_flags, entity.is_gst_registered);
+  if (
+    entityFlags.booksLockedUntil &&
+    /^\d{4}-\d{2}-\d{2}$/.test(entityFlags.booksLockedUntil) &&
+    d.postingDate <= entityFlags.booksLockedUntil &&
+    !isNonPosting
+  ) {
+    return NextResponse.json(
+      {
+        error: `SAP OB52 Period Lock: Books for ${entity.name} are frozen up to ${entityFlags.booksLockedUntil}. Update or unlock the Period Lock date in Company Setup (OB52) to post entries on/before this date.`,
+      },
+      { status: 403 }
+    );
+  }
 
   if (!entity.is_gst_registered && resolvedGstAmount > 0 && !isNonPosting) {
     return NextResponse.json(
@@ -1864,6 +1881,45 @@ export async function PATCH(request: Request) {
     return NextResponse.json({ error: "Permission denied" }, { status: 403 });
   }
 
+  // SAP OB52 Period Lock enforcement on financial alterations (allows post-dispatch E-Way Part-B updates)
+  const touchesFinancials =
+    Array.isArray(body.lines) ||
+    Array.isArray(body.inventoryLines) ||
+    typeof body.postingDate === "string" ||
+    typeof body.taxableAmount === "number" ||
+    typeof body.gstAmount === "number" ||
+    typeof body.status === "string";
+  if (touchesFinancials) {
+    const [existingV] = await db
+      .select({ entity_id: vouchers.entity_id, posting_date: vouchers.posting_date })
+      .from(vouchers)
+      .where(and(eq(vouchers.id, body.voucherId), eq(vouchers.tenant_id, body.tenantId)))
+      .limit(1);
+    if (existingV) {
+      const [entRow] = await db
+        .select({ name: entities.name, feature_flags: entities.feature_flags, is_gst_registered: entities.is_gst_registered })
+        .from(entities)
+        .where(and(eq(entities.id, existingV.entity_id), eq(entities.tenant_id, body.tenantId)))
+        .limit(1);
+      if (entRow) {
+        const ef = parseEntityFeatures(entRow.feature_flags, entRow.is_gst_registered);
+        if (
+          ef.booksLockedUntil &&
+          /^\d{4}-\d{2}-\d{2}$/.test(ef.booksLockedUntil) &&
+          (existingV.posting_date <= ef.booksLockedUntil ||
+            (typeof body.postingDate === "string" && body.postingDate <= ef.booksLockedUntil))
+        ) {
+          return NextResponse.json(
+            {
+              error: `SAP OB52 Period Lock: Books for ${entRow.name} are frozen up to ${ef.booksLockedUntil}. Unlock in Company Setup (OB52) before altering entries in this period.`,
+            },
+            { status: 403 }
+          );
+        }
+      }
+    }
+  }
+
   const updates: Partial<typeof vouchers.$inferInsert> = {};
   if (typeof body.ewayBillNo === "string") {
     if (body.ewayBillNo.trim() || body.ewayBillNo === "") updates.eway_bill_no = body.ewayBillNo.trim();
@@ -2296,9 +2352,144 @@ export async function DELETE(request: Request) {
     return NextResponse.json({ error: "RBAC: delete permission denied" }, { status: 403 });
   }
 
-  await db
-    .delete(vouchers)
-    .where(and(eq(vouchers.id, voucherId), eq(vouchers.tenant_id, tenantId)));
+  const [existingV] = await db
+    .select({
+      id: vouchers.id,
+      entity_id: vouchers.entity_id,
+      posting_date: vouchers.posting_date,
+      status: vouchers.status,
+      voucher_number: vouchers.voucher_number,
+    })
+    .from(vouchers)
+    .where(and(eq(vouchers.id, voucherId), eq(vouchers.tenant_id, tenantId)))
+    .limit(1);
+
+  if (!existingV) {
+    return NextResponse.json({ error: "Voucher not found" }, { status: 404 });
+  }
+
+  const [entRow] = await db
+    .select({
+      name: entities.name,
+      feature_flags: entities.feature_flags,
+      is_gst_registered: entities.is_gst_registered,
+    })
+    .from(entities)
+    .where(and(eq(entities.id, existingV.entity_id), eq(entities.tenant_id, tenantId)))
+    .limit(1);
+
+  if (entRow) {
+    const ef = parseEntityFeatures(entRow.feature_flags, entRow.is_gst_registered);
+    if (
+      ef.booksLockedUntil &&
+      /^\d{4}-\d{2}-\d{2}$/.test(ef.booksLockedUntil) &&
+      existingV.posting_date <= ef.booksLockedUntil
+    ) {
+      return NextResponse.json(
+        {
+          error: `SAP OB52 Period Lock: Books for ${entRow.name} are frozen up to ${ef.booksLockedUntil}. Unlock in Company Setup (OB52) before deleting voucher ${existingV.voucher_number}.`,
+        },
+        { status: 403 }
+      );
+    }
+  }
+
+  await db.transaction(async (tx) => {
+    // Reverse stock quantity impact for POSTED inventory movements before deleting
+    if (existingV.status === "POSTED") {
+      const prevMovs = await tx
+        .select({
+          item_id: inventoryMovements.item_id,
+          movement_type: inventoryMovements.movement_type,
+          qty: inventoryMovements.qty,
+          unit_code: inventoryMovements.unit_code,
+          alt_qty: inventoryMovements.alt_qty,
+          alt_unit_code: inventoryMovements.alt_unit_code,
+        })
+        .from(inventoryMovements)
+        .where(and(eq(inventoryMovements.voucher_id, voucherId), eq(inventoryMovements.tenant_id, tenantId)));
+
+      if (prevMovs.length > 0) {
+        const touchedIds = Array.from(new Set(prevMovs.map((m) => m.item_id).filter(Boolean)));
+        const itemRows =
+          touchedIds.length > 0
+            ? await tx
+                .select({
+                  id: inventoryItems.id,
+                  name: inventoryItems.name,
+                  unit: inventoryItems.unit,
+                  extra_units: inventoryItems.extra_units,
+                  conversion_numerator: inventoryItems.conversion_numerator,
+                  conversion_denominator: inventoryItems.conversion_denominator,
+                  qty_on_hand: inventoryItems.qty_on_hand,
+                })
+                .from(inventoryItems)
+                .where(inArray(inventoryItems.id, touchedIds))
+            : [];
+        const itemMap = new Map(itemRows.map((it) => [it.id, it]));
+        const histLines =
+          touchedIds.length > 0
+            ? await tx
+                .select({
+                  item_name: voucherInventoryLines.item_name,
+                  qty: voucherInventoryLines.qty,
+                  unit_code: voucherInventoryLines.unit_code,
+                  alt_qty: voucherInventoryLines.alt_qty,
+                  alt_unit_code: voucherInventoryLines.alt_unit_code,
+                })
+                .from(voucherInventoryLines)
+                .where(
+                  and(
+                    eq(voucherInventoryLines.tenant_id, tenantId),
+                    inArray(voucherInventoryLines.item_id, touchedIds)
+                  )
+                )
+                .limit(2000)
+            : [];
+
+        const deltaByItem = new Map<string, number>();
+        for (const pm of prevMovs) {
+          if (!pm.item_id) continue;
+          const im = itemMap.get(pm.item_id);
+          const sign = pm.movement_type === "INWARD" ? -1 : pm.movement_type === "OUTWARD" ? 1 : 0;
+          if (sign === 0) continue;
+          const extras = (() => {
+            if (!im?.extra_units) return [] as string[];
+            try { return JSON.parse(im.extra_units) as string[]; } catch { return [] as string[]; }
+          })();
+          const revBase = im
+            ? resolveDualUnitDeduction({
+                qty: Number(pm.qty || 0),
+                entryUnit: pm.unit_code || im.unit || "PCS",
+                explicitAltQty: Number(pm.alt_qty || 0),
+                explicitAltUnit: pm.alt_unit_code || "",
+                baseUnit: im.unit || pm.unit_code || "PCS",
+                configuredExtraUnits: extras,
+                configuredNum: Number(im.conversion_numerator || 1),
+                configuredDen: Number(im.conversion_denominator || 1),
+                historicalLines: histLines,
+                itemName: im.name,
+              }).baseQty
+            : Number(pm.qty || 0);
+          deltaByItem.set(pm.item_id, (deltaByItem.get(pm.item_id) ?? 0) + sign * revBase);
+        }
+
+        for (const it of itemRows) {
+          const delta = deltaByItem.get(it.id) ?? 0;
+          if (Math.abs(delta) > 0.00001) {
+            await tx
+              .update(inventoryItems)
+              .set({ qty_on_hand: (Number(it.qty_on_hand || 0) + delta).toFixed(4) })
+              .where(eq(inventoryItems.id, it.id));
+          }
+        }
+      }
+    }
+
+    await tx
+      .delete(vouchers)
+      .where(and(eq(vouchers.id, voucherId), eq(vouchers.tenant_id, tenantId)));
+  });
 
   return NextResponse.json({ ok: true });
 }

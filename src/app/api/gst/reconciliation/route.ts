@@ -202,7 +202,7 @@ export async function POST(request: Request) {
 
   if (body?.action === "import_portal_json") {
     const returnType = String(body.returnType || "GSTR2B").toUpperCase();
-    const retPeriod = String(body.retPeriod || toMmYyyy(new Date().toISOString().slice(0, 10)) || "122026");
+    const retPeriod = String(body.retPeriod || toMmYyyy(new Date().toISOString().slice(0, 10)));
     let rawJsonPayload = body.portalJson;
     if (typeof rawJsonPayload === "string") {
       try {

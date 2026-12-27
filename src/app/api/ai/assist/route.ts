@@ -24,29 +24,31 @@ export async function POST(request: Request) {
     tenantId?: string;
     entityId?: string | null;
   };
-  if (!body.prompt?.trim()) {
+  const cleanPrompt = typeof body.prompt === "string" ? body.prompt.trim().slice(0, 4000) : "";
+  if (!cleanPrompt) {
     return NextResponse.json({ error: "prompt is required" }, { status: 400 });
   }
 
-  let enrichedContext = body.contextSummary || "";
+  let enrichedContext = typeof body.contextSummary === "string" ? body.contextSummary.slice(0, 6000) : "";
   if (body.tenantId) {
     const access = await ensureTenantAccess(body.tenantId, user.id, user.email).catch(() => null);
-    if (access) {
-      const meta = await getChatbotBootstrapMetadata(body.tenantId, body.entityId ?? null).catch(() => null);
-      if (meta) {
-        enrichedContext = [
-          `Tenant=${meta.tenant?.name || body.tenantId}, Entities=${meta.entities.length}, PostedVouchers=${meta.stats.postedVouchers}, PreTrainedModels=${meta.mlRegistry.totalModels}(samples=${meta.mlRegistry.maxSamplesTrained}, avgAcc=${meta.mlRegistry.avgAccuracyScore})`,
-          enrichedContext,
-        ]
-          .filter(Boolean)
-          .join("\n");
-      }
+    if (!access) {
+      return NextResponse.json({ error: "Forbidden: no access to tenant" }, { status: 403 });
+    }
+    const meta = await getChatbotBootstrapMetadata(body.tenantId, body.entityId ?? null).catch(() => null);
+    if (meta) {
+      enrichedContext = [
+        `Tenant=${meta.tenant?.name || body.tenantId}, Entities=${meta.entities.length}, PostedVouchers=${meta.stats.postedVouchers}, PreTrainedModels=${meta.mlRegistry.totalModels}(samples=${meta.mlRegistry.maxSamplesTrained}, avgAcc=${meta.mlRegistry.avgAccuracyScore})`,
+        enrichedContext,
+      ]
+        .filter(Boolean)
+        .join("\n");
     }
   }
 
   try {
     const result = await askAccountingCopilotDetailed(
-      body.prompt.trim(),
+      cleanPrompt,
       body.modelId || undefined,
       enrichedContext || undefined
     );

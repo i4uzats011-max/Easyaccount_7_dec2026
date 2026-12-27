@@ -19,8 +19,19 @@ export async function GET(request: Request) {
   const url = new URL(request.url);
   const tenantId = url.searchParams.get("tenantId");
   const formType = (url.searchParams.get("form") ?? "26Q").toUpperCase(); // 26Q/140 | 24Q/138 | 27Q/144 | 27EQ
-  const quarter = (url.searchParams.get("quarter") ?? "Q3").toUpperCase();
-  const taxYear = (url.searchParams.get("taxYear") ?? "2026-27").trim();
+  const now = new Date();
+  const fyStartYr = now.getMonth() >= 3 ? now.getFullYear() : now.getFullYear() - 1;
+  const defaultTaxYear = `${fyStartYr}-${String((fyStartYr + 1) % 100).padStart(2, "0")}`;
+  const defaultQuarter =
+    now.getMonth() >= 3 && now.getMonth() <= 5
+      ? "Q1"
+      : now.getMonth() >= 6 && now.getMonth() <= 8
+        ? "Q2"
+        : now.getMonth() >= 9 && now.getMonth() <= 11
+          ? "Q3"
+          : "Q4";
+  const quarter = (url.searchParams.get("quarter") ?? defaultQuarter).toUpperCase();
+  const taxYear = (url.searchParams.get("taxYear") ?? defaultTaxYear).trim();
   const isNewItAct2025 = taxYear >= "2026-27";
   const fvuTrack = isNewItAct2025
     ? { version: "FVU v1.1 (Tax Year 2026-27+ / Income-tax Act, 2025)", mappedForm: formType === "24Q" ? "Form 138" : formType === "26Q" ? "Form 140" : formType === "27Q" ? "Form 144" : formType }
@@ -65,7 +76,7 @@ export async function GET(request: Request) {
   // NSDL/Protean FVU Pipe/Caret delimited regular statement layout
   const lines: string[] = [];
   lines.push(`1^FH^NS1^R^${today}^1^D^${primaryTan}^FINLEDGER-ERP^`);
-  const fyCode = taxYear.replace(/[^0-9]/g, "").slice(0, 6) || "202627";
+  const fyCode = taxYear.replace(/[^0-9]/g, "").slice(0, 6) || defaultTaxYear.replace(/[^0-9]/g, "");
   lines.push(
     `2^BH^1^1^${formType}^${quarter}^${fyCode}^${primaryTan}^${primaryPan}^${tenant?.name ?? "ENTERPRISE"}^${relevantRows.length}^${totalBase.toFixed(2)}^${totalTds.toFixed(2)}^`
   );

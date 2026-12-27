@@ -343,7 +343,20 @@ export function evaluateStatutoryTaxAnd180DayExceptions(input: {
   );
 
   // Track duplicates across purchases (party + supplier bill no + taxable amt)
+  // AND track Sec 194C aggregate > ₹1,00,000 per contractor per Indian FY (catches split-bill evasion!)
   const seenPurch = new Map<string, string>();
+  const contractor194cFyTotals = new Map<
+    string,
+    {
+      partyName: string;
+      fy: string;
+      totalTaxable: number;
+      billCount: number;
+      alreadyFlaggedIds: Set<string>;
+      latestVoucher: Voucher;
+    }
+  >();
+  const contractorRe = /\b(contractor|freight|cha\b|clearing|forwarding|transportation|transport|job work|labour|catering|subcontract)\b/i;
   const sec16Summary: Sec16Two180DaySummary = {
     totalTrackedPurchaseBills: 0,
     within180DaysSafeCount: 0,
@@ -401,8 +414,56 @@ export function evaluateStatutoryTaxAnd180DayExceptions(input: {
       });
     }
 
+    // Sec 269SS / 269T: Cash loan or deposit acceptance/repayment >= ₹20,000 (100% penalty u/s 271D / 271E)
+    const isLoanOrDeposit = /\b(loan|unsecured loan|inter[- ]?corporate deposit|\bicd\b|deposit received|deposit repaid|advance loan)\b/i.test(
+      `${v.narration || ""} ${v.voucher_sub_type || ""}`
+    );
+    if (isCash && isLoanOrDeposit && totalAmt >= 20000 && (v.voucher_type === "RECEIPT" || v.voucher_type === "PAYMENT")) {
+      const isAcceptance = v.voucher_type === "RECEIPT";
+      const is2025Act = String(v.posting_date || "") >= "2026-04-01";
+      incomeTaxAll.push({
+        id: `it-${isAcceptance ? "269ss" : "269t"}-${v.id}`,
+        category: "INCOME_TAX",
+        severity: "CRITICAL",
+        section: isAcceptance
+          ? is2025Act
+            ? "Sec 185 ITA 2025 [269SS]"
+            : "Sec 269SS / 271D IT Act"
+          : is2025Act
+            ? "Sec 186 ITA 2025 [269T]"
+            : "Sec 269T / 271E IT Act",
+        voucherNumber: v.voucher_number,
+        postingDate: v.posting_date,
+        partyName: pName,
+        amount: totalAmt,
+        taxOrRiskAmount: totalAmt,
+        reason: `Cash ${isAcceptance ? "loan/deposit accepted" : "loan/deposit repaid"} ₹${totalAmt.toLocaleString("en-IN")} >= ₹20,000 statutory limit.`,
+        remediation: `100% penalty u/s ${isAcceptance ? "271D" : "271E"} & Form 3CD Clause 31 reporting. Route strictly via account-payee bank mode.`,
+      });
+    }
+
     if (v.voucher_type === "PURCHASE" || v.voucher_type === "EXPENSE") {
       const tdsRule = inferTdsRule(v);
+      const isContractRow = contractorRe.test(`${v.narration || ""} ${v.party_name || ""} ${v.voucher_sub_type || ""}`);
+      if (isContractRow && Number(v.tds_amount || 0) <= 0 && taxableAmt > 0) {
+        const dt = new Date(`${toIsoDate(v.posting_date, asOfIso)}T00:00:00Z`);
+        const fyStart = dt.getUTCMonth() >= 3 ? dt.getUTCFullYear() : dt.getUTCFullYear() - 1;
+        const fyLbl = `FY${fyStart}-${String((fyStart + 1) % 100).padStart(2, "0")}`;
+        const cKey = `${pName.trim().toLowerCase()}::${fyLbl}`;
+        const bucket = contractor194cFyTotals.get(cKey) ?? {
+          partyName: pName,
+          fy: fyLbl,
+          totalTaxable: 0,
+          billCount: 0,
+          alreadyFlaggedIds: new Set<string>(),
+          latestVoucher: v,
+        };
+        bucket.totalTaxable += taxableAmt;
+        bucket.billCount += 1;
+        if (tdsRule?.section === "Sec 194C") bucket.alreadyFlaggedIds.add(v.id);
+        if (v.posting_date >= bucket.latestVoucher.posting_date) bucket.latestVoucher = v;
+        contractor194cFyTotals.set(cKey, bucket);
+      }
       if (tdsRule) {
         const estTds = Number(((taxableAmt * tdsRule.ratePct) / 100).toFixed(2));
         incomeTaxAll.push({
@@ -649,6 +710,27 @@ export function evaluateStatutoryTaxAnd180DayExceptions(input: {
     }
   }
 
+  // Emit Sec 194C aggregate > ₹1,00,000/FY exceptions for split bills not individually > ₹30,000
+  for (const [, bucket] of contractor194cFyTotals) {
+    if (bucket.totalTaxable > 100000 && bucket.billCount >= 2 && bucket.alreadyFlaggedIds.size < bucket.billCount) {
+      const estTds = Number(((bucket.totalTaxable * 2) / 100).toFixed(2));
+      const lv = bucket.latestVoucher;
+      incomeTaxAll.push({
+        id: `it-194c-agg-${lv.id}`,
+        category: "INCOME_TAX",
+        severity: "HIGH",
+        section: String(lv.posting_date || "") >= "2026-04-01" ? "Sec 393(1) / 194C Agg." : "Sec 194C Aggregate",
+        voucherNumber: `${bucket.billCount} bills (${lv.voucher_number})`,
+        postingDate: lv.posting_date,
+        partyName: bucket.partyName,
+        amount: Number(bucket.totalTaxable.toFixed(2)),
+        taxOrRiskAmount: estTds,
+        reason: `${bucket.fy}: Aggregate contractor/GTA payments across ${bucket.billCount} bills total ₹${bucket.totalTaxable.toLocaleString("en-IN")} (> ₹1,00,000 annual limit) without TDS.`,
+        remediation: `Deduct 1% (Ind/HUF) or 2% (Firm/Co) TDS (~₹${estTds.toLocaleString("en-IN")}) on cumulative sum to avoid 30% disallowance u/s 40(a)(ia) / Form 3CD Clause 34.`,
+      });
+    }
+  }
+
   // Flag DRAFT vouchers in GST/Audit visibility too
   for (const v of allVouchers) {
     if (v.status === "DRAFT") {
@@ -675,7 +757,7 @@ export function evaluateStatutoryTaxAnd180DayExceptions(input: {
   gstComplianceAll.sort(byRiskDesc);
   gst180DayAll.sort((a, b) => (b.daysElapsed ?? 0) - (a.daysElapsed ?? 0) || b.taxOrRiskAmount - a.taxOrRiskAmount);
 
-  const tdsItems = incomeTaxAll.filter((x) => x.section.startsWith("Sec 194"));
+  const tdsItems = incomeTaxAll.filter((x) => x.section.includes("194"));
   const criticalCount =
     incomeTaxAll.filter((x) => x.severity === "CRITICAL").length +
     gstComplianceAll.filter((x) => x.severity === "CRITICAL").length +

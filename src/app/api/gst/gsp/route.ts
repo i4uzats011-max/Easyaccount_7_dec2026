@@ -8,6 +8,17 @@ import { buildNicEwayBillPayload, callGstinApi } from "@/lib/gst";
 import { calculatePinToPinDistance } from "@/lib/pincode-distance";
 import { extractPincodeFromText, isValidIndianPincode, normalizePincode } from "@/lib/pincode-utils";
 
+function currentGstRetPeriod(): string {
+  const now = new Date();
+  return `${String(now.getMonth() + 1).padStart(2, "0")}${now.getFullYear()}`;
+}
+
+function currentIndianFy(): string {
+  const now = new Date();
+  const yr = now.getMonth() >= 3 ? now.getFullYear() : now.getFullYear() - 1;
+  return `${yr}-${String((yr + 1) % 100).padStart(2, "0")}`;
+}
+
 export async function POST(request: Request) {
   const user = await requireSessionUser();
   if (!user) return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
@@ -533,8 +544,8 @@ export async function POST(request: Request) {
 
     case "gstin_returns_history":
     case "gstr1_fetch": {
-      const fy = String(body.fy ?? "2026-27");
-      const retPeriod = String(body.retPeriod ?? body.returnPeriod ?? "122026");
+      const fy = String(body.fy ?? currentIndianFy());
+      const retPeriod = String(body.retPeriod ?? body.returnPeriod ?? currentGstRetPeriod());
       const table = typeof body.table === "string" ? body.table.trim().toLowerCase() : "";
       if (body.action === "gstr1_fetch" && table) {
         const res = await callGstinApi(
@@ -575,7 +586,7 @@ export async function POST(request: Request) {
     }
 
     case "gstr2a_fetch": {
-      const retPeriod = String(body.retPeriod ?? body.returnPeriod ?? "122026");
+      const retPeriod = String(body.retPeriod ?? body.returnPeriod ?? currentGstRetPeriod());
       const table = String(body.table ?? "b2b").toLowerCase();
       const res = await callGstinApi(
         "/v1/gstr2a/fetch",
@@ -590,7 +601,7 @@ export async function POST(request: Request) {
     }
 
     case "gstr2a_fetch_all": {
-      const retPeriod = String(body.retPeriod ?? body.returnPeriod ?? "122026");
+      const retPeriod = String(body.retPeriod ?? body.returnPeriod ?? currentGstRetPeriod());
       const tables = ["b2b", "cdn", "isd", "impg"];
       const results = await Promise.all(
         tables.map((t) =>
@@ -622,7 +633,7 @@ export async function POST(request: Request) {
     case "gstr2b_fetch":
     case "gstr2b_generate":
     case "gstr2b_generate_status": {
-      const retPeriod = String(body.retPeriod ?? body.returnPeriod ?? "122026");
+      const retPeriod = String(body.retPeriod ?? body.returnPeriod ?? currentGstRetPeriod());
       const ep =
         body.action === "gstr2b_generate"
           ? "/v1/gstr2b/generate"
@@ -643,7 +654,7 @@ export async function POST(request: Request) {
     }
 
     case "gstr3b_fetch": {
-      const retPeriod = String(body.retPeriod ?? body.returnPeriod ?? "122026");
+      const retPeriod = String(body.retPeriod ?? body.returnPeriod ?? currentGstRetPeriod());
       const table = String(body.table ?? "details").toLowerCase();
       const res = await callGstinApi(
         "/v1/gstr3b/fetch",
@@ -667,7 +678,7 @@ export async function POST(request: Request) {
     case "gstr3b_save":
     case "gstr3b_offset":
     case "gstr3b_evc_otp": {
-      const retPeriod = String(body.retPeriod ?? body.returnPeriod ?? "122026");
+      const retPeriod = String(body.retPeriod ?? body.returnPeriod ?? currentGstRetPeriod());
       const ep =
         body.action === "gstr3b_offset"
           ? "/v1/gstr3b/offset"
@@ -691,8 +702,8 @@ export async function POST(request: Request) {
     case "gstr3b_ledgers":
     case "gst_ledgers_fetch": {
       // Official gstinapi.in v1.2.0: live Electronic Cash & Credit Ledger balances via /v1/gstr3b/ledgers
-      const fy = String(body.fy ?? "2026-27");
-      const retPeriod = String(body.retPeriod ?? body.returnPeriod ?? "122026");
+      const fy = String(body.fy ?? currentIndianFy());
+      const retPeriod = String(body.retPeriod ?? body.returnPeriod ?? currentGstRetPeriod());
       const [ledgRes, compRes, retRes, connRes] = await Promise.all([
         callGstinApi(
           "/v1/gstr3b/ledgers",
@@ -736,7 +747,7 @@ export async function POST(request: Request) {
           : body.action === "gstr1_file"
             ? "/v1/gstr1/file"
             : "/v1/gstr3b/file";
-      const retPeriod = String(body.retPeriod ?? body.returnPeriod ?? "122026");
+      const retPeriod = String(body.retPeriod ?? body.returnPeriod ?? currentGstRetPeriod());
       const reqBody: Record<string, unknown> = {
         gstin: effectiveGstin,
         gstin_username: effectiveUser,
@@ -1004,7 +1015,7 @@ export async function POST(request: Request) {
     case "gstr1a_fetch":
     case "gstr1a_save":
     case "gstr1a_file": {
-      const retPeriod = String(body.retPeriod ?? body.returnPeriod ?? "122026");
+      const retPeriod = String(body.retPeriod ?? body.returnPeriod ?? currentGstRetPeriod());
       const ep =
         body.action === "gstr1a_fetch"
           ? "/v1/gstr1a/fetch"
@@ -1042,7 +1053,7 @@ export async function POST(request: Request) {
     case "ims_fetch":
     case "ims_save":
     case "ims_reset": {
-      const retPeriod = String(body.retPeriod ?? body.returnPeriod ?? "122026");
+      const retPeriod = String(body.retPeriod ?? body.returnPeriod ?? currentGstRetPeriod());
       const ep =
         body.action === "ims_fetch" ? "/v1/ims/fetch" : body.action === "ims_save" ? "/v1/ims/save" : "/v1/ims/reset";
       const reqBody: Record<string, unknown> =
@@ -1073,7 +1084,7 @@ export async function POST(request: Request) {
     }
 
     case "gst_reconcile_start": {
-      const retPeriod = String(body.retPeriod ?? body.returnPeriod ?? "122026");
+      const retPeriod = String(body.retPeriod ?? body.returnPeriod ?? currentGstRetPeriod());
       const res = await callGstinApi(
         "/v1/gst/reconcile",
         "POST",

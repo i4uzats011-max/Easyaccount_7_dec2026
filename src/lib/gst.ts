@@ -437,7 +437,10 @@ export function buildGstReturnsPack(input: {
   retPeriod?: string;
   iffMode?: boolean;
 }) {
-  const fp = input.retPeriod ?? "122026";
+  const nowD = new Date();
+  const fp =
+    input.retPeriod ||
+    `${String(nowD.getMonth() + 1).padStart(2, "0")}${nowD.getFullYear()}`;
   const isIff = Boolean(input.iffMode);
   const gstins = input.gstEntities.map((e) => e.gstin).filter((g): g is string => Boolean(g));
   const primaryGstin = gstins[0] ?? "00AAAAA0000A1ZT";

@@ -32,7 +32,12 @@ export async function POST(request: Request) {
   if (!body.tenantId) return NextResponse.json({ error: "tenantId required" }, { status: 400 });
 
   const access = await ensureTenantAccess(body.tenantId, user.id, user.email);
-  if (!access) return NextResponse.json({ error: "Forbidden" }, { status: 403 });
+  if (!access || !access.permissions.canCreate) {
+    return NextResponse.json({ error: "RBAC: storage upload permission denied" }, { status: 403 });
+  }
+  if (typeof body.content === "string" && body.content.length > 10 * 1024 * 1024) {
+    return NextResponse.json({ error: "Content payload exceeds 10 MB limit" }, { status: 413 });
+  }
 
   const safeName = (body.fileName ?? `system-export-${Date.now()}.json`).replace(/[^a-zA-Z0-9._-]/g, "_");
   const key = `reports/${body.tenantId}/${safeName}`;

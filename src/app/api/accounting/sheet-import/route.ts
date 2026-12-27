@@ -46,6 +46,9 @@ export async function POST(request: Request) {
       return NextResponse.json({ error: "Upload a .xlsx, .xlsm, .csv, .tsv, or EWAY_BILL .json file." }, { status: 400 });
     }
     fileName = file.name;
+    if (file.size > 25 * 1024 * 1024) {
+      return NextResponse.json({ error: "Spreadsheet file too large (max 25 MB)." }, { status: 413 });
+    }
     const lower = file.name.toLowerCase();
     const buf = Buffer.from(await file.arrayBuffer());
 
