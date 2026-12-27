@@ -15,6 +15,8 @@ import { requireSessionUser } from "@/lib/auth/server";
 import { parseEntityFeatures } from "@/lib/features";
 import { ensureMlModelsSeeded } from "@/lib/ml-orchestrator";
 
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
 export async function GET(request: Request) {
   await connection();
   const user = await requireSessionUser();
@@ -22,7 +24,9 @@ export async function GET(request: Request) {
 
   const url = new URL(request.url);
   const tenantId = url.searchParams.get("tenantId");
-  if (!tenantId) return NextResponse.json({ error: "tenantId required" }, { status: 400 });
+  if (!tenantId || !UUID_RE.test(tenantId)) {
+    return NextResponse.json({ error: "Valid tenantId UUID required" }, { status: 400 });
+  }
 
   const access = await ensureTenantAccess(tenantId, user.id, user.email);
   if (!access || access.role !== "MASTER_ADMIN") {
@@ -45,13 +49,15 @@ export async function GET(request: Request) {
         enabledCount: 0,
         billingWarning: "unavailable",
       })),
-      fetch("https://api.github.com/repos/i4uzats011-max/Easyaccount_7_dec2026/actions/runs?per_page=5", {
-        headers: { "User-Agent": "EasyAccount-Admin-Console" },
-        cache: "no-store",
-        signal: AbortSignal.timeout(8000),
-      })
-        .then(async (r) => (r.ok ? ((await r.json()) as { workflow_runs?: Array<Record<string, unknown>> }) : null))
-        .catch(() => null),
+      process.env.GITHUB_REPO_SLUG?.trim() && /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(process.env.GITHUB_REPO_SLUG.trim())
+        ? fetch(`https://api.github.com/repos/${process.env.GITHUB_REPO_SLUG.trim()}/actions/runs?per_page=5`, {
+            headers: { "User-Agent": "EasyAccount-Admin-Console" },
+            cache: "no-store",
+            signal: AbortSignal.timeout(8000),
+          })
+            .then(async (r) => (r.ok ? ((await r.json()) as { workflow_runs?: Array<Record<string, unknown>> }) : null))
+            .catch(() => null)
+        : Promise.resolve(null),
       db
         .select()
         .from(mlModelRegistry)

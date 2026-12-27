@@ -41,7 +41,7 @@ function inferTdsSectionFromBill(v: {
   if (/\b(interest|loan\s*int)\b/i.test(txt)) {
     return { sectionCode: "194A", formType: "26Q", defaultRate: 10 };
   }
-  if (v.voucher_type === "PURCHASE" && amt >= 5_000_000) {
+  if (v.voucher_type === "PURCHASE" && amt > 5_000_000) {
     return { sectionCode: "194Q", formType: "26Q", defaultRate: 0.1 };
   }
   return null;
@@ -225,7 +225,7 @@ export async function POST(request: Request) {
   if (coa.length === 0) return NextResponse.json({ error: "No GL accounts found for entity" }, { status: 400 });
 
   const escapedSec = d.sectionCode.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-  const secRx = new RegExp(`tds.*${escapedSec}|${escapedSec}`, "i");
+  const secRx = new RegExp(`tds.*\\b${escapedSec}\\b|\\b${escapedSec}\\b.*tds`, "i");
   const tdsPayableGl =
     coa.find((a) => secRx.test(a.name) && a.account_group === "LIABILITY") ??
     coa.find((a) => /tds\s*payable/i.test(a.name) && a.account_group === "LIABILITY") ??
@@ -250,10 +250,15 @@ export async function POST(request: Request) {
         status: "PAID",
       });
 
+      const partyLower = item.partyName.trim().toLowerCase();
       const partyGl =
-        coa.find((a) => a.name.trim().toLowerCase() === item.partyName.trim().toLowerCase()) ??
-        coa.find((a) => a.name.toLowerCase().includes(item.partyName.trim().toLowerCase())) ??
+        coa.find((a) => a.name.trim().toLowerCase() === partyLower) ??
+        (partyLower.length >= 4
+          ? coa.find((a) => a.is_billwise_on && a.name.toLowerCase().includes(partyLower)) ??
+            coa.find((a) => a.name.toLowerCase().includes(partyLower))
+          : undefined) ??
         coa.find((a) => a.account_group === "LIABILITY" && /creditor/i.test(a.sub_group || "")) ??
+        coa.find((a) => a.account_group === "LIABILITY" && !/tds|gst|tax|duty/i.test(a.name)) ??
         coa[0];
 
       const tsSuffix = `${Date.now().toString(36).slice(-4).toUpperCase()}${itemIdx + 1}`;

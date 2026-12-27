@@ -19,6 +19,7 @@ import {
   toMmYyyy,
   type GstReturnKind,
 } from "@/lib/gst-recon";
+import { isExplicitInputCreditGstLedger, isOutputGstLedger } from "@/lib/tax-ledger-selector";
 
 interface PortalInvoiceRow {
   section: string;
@@ -250,8 +251,14 @@ export async function POST(request: Request) {
   }
 
   if (body?.action === "import_portal_json") {
-    const returnType = String(body.returnType || "GSTR2B").toUpperCase();
-    const retPeriod = String(body.retPeriod || toMmYyyy(new Date().toISOString().slice(0, 10)));
+    const allowedReturnTypes = new Set(["GSTR2B", "GSTR2A", "GSTR1", "GSTR1A", "IMS"]);
+    const rawRetType = String(body.returnType || "GSTR2B").toUpperCase();
+    const returnType = allowedReturnTypes.has(rawRetType) ? rawRetType : "GSTR2B";
+    const rawRetPeriod = String(body.retPeriod || "").trim();
+    if (rawRetPeriod && !/^(0[1-9]|1[0-2])\d{4}$/.test(rawRetPeriod)) {
+      return NextResponse.json({ error: "retPeriod must be MMYYYY format (e.g. 042026)." }, { status: 400 });
+    }
+    const retPeriod = rawRetPeriod || toMmYyyy(new Date().toISOString().slice(0, 10));
     let rawJsonPayload = body.portalJson;
     if (typeof rawJsonPayload === "string") {
       if (rawJsonPayload.length > 10 * 1024 * 1024) {
@@ -296,7 +303,8 @@ export async function POST(request: Request) {
           if (row.section === "IMPG" && row.boeNo) {
             return normalizeInvKey(v.bill_of_entry_no) === normalizeInvKey(row.boeNo);
           }
-          const ctinMatch = (v.party_gstin || "").trim().toUpperCase() === row.ctin.toUpperCase();
+          if (!row.ctin || row.ctin.trim().length < 15) return false;
+          const ctinMatch = (v.party_gstin || "").trim().toUpperCase() === row.ctin.trim().toUpperCase();
           const numMatch =
             normalizeInvKey(v.supplier_invoice_no || v.voucher_number) === normalizeInvKey(row.inum);
           return ctinMatch && numMatch;
@@ -368,7 +376,7 @@ export async function POST(request: Request) {
       gst_uncertain_reason: "",
       gst_recon_status: "PENDING",
     };
-    if (typeof body.partyGstin === "string") updates.party_gstin = body.partyGstin.trim().toUpperCase();
+    if (typeof body.partyGstin === "string") updates.party_gstin = body.partyGstin.trim().toUpperCase().slice(0, 15);
     if (typeof body.placeOfSupply === "string") updates.place_of_supply = body.placeOfSupply.trim();
     if (typeof body.billOfEntryNo === "string") {
       updates.bill_of_entry_no = body.billOfEntryNo.trim();
@@ -394,6 +402,9 @@ export async function POST(request: Request) {
   if (body?.action === "update_ims_action") {
     const portalRecordId = String(body.portalRecordId || "");
     const imsAction = String(body.imsAction || "ACCEPT").toUpperCase();
+    if (imsAction !== "ACCEPT" && imsAction !== "REJECT" && imsAction !== "PENDING") {
+      return NextResponse.json({ error: "imsAction must be ACCEPT, REJECT, or PENDING." }, { status: 400 });
+    }
     const acceptAndCreateVoucher = Boolean(body.acceptAndCreateVoucher);
     if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(portalRecordId)) {
       return NextResponse.json({ error: "Valid portalRecordId UUID required" }, { status: 400 });
@@ -448,7 +459,11 @@ export async function POST(request: Request) {
         .from(chartOfAccounts)
         .where(and(eq(chartOfAccounts.tenant_id, tenantId), eq(chartOfAccounts.entity_id, entityId)));
       const purchaseAcc = accounts.find((a) => a.gl_code === "510100") ?? accounts.find((a) => a.account_group === "EXPENSE");
-      const gstAcc = accounts.find((a) => a.gl_code === "120100") ?? accounts.find((a) => a.name.toLowerCase().includes("gst"));
+      const gstAcc =
+        accounts.find((a) => a.gl_code === "120100" && !isOutputGstLedger(a)) ??
+        accounts.find((a) => a.account_group === "ASSET" && isExplicitInputCreditGstLedger(a)) ??
+        accounts.find((a) => a.account_group === "ASSET" && /\bgst\b/i.test(a.name) && !isOutputGstLedger(a)) ??
+        accounts.find((a) => /\binput\s*(?:gst|igst|cgst|sgst)\b/i.test(a.name) && !isOutputGstLedger(a));
       const apAcc = accounts.find((a) => a.gl_code === "200100") ?? accounts.find((a) => a.account_group === "LIABILITY");
 
       if (!purchaseAcc || !apAcc) {
@@ -471,7 +486,7 @@ export async function POST(request: Request) {
           .values({
             tenant_id: tenantId,
             entity_id: entityId,
-            voucher_number: `PUR-IMS-${rec.inum.slice(0, 24)}`,
+            voucher_number: `PUR-IMS-${rec.inum.slice(0, 17)}-${portalRecordId.slice(0, 6).toUpperCase()}`,
             voucher_type: "PURCHASE",
             voucher_sub_type: "IMS Accepted Portal Purchase",
             posting_date: isoDate,

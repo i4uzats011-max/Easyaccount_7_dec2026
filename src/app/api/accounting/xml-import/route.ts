@@ -305,7 +305,8 @@ async function executeXmlImportPipeline(params: {
       .limit(1);
     let parsedFlags: Record<string, unknown> = {};
     try {
-      parsedFlags = JSON.parse(curEnt?.feature_flags || "{}") as Record<string, unknown>;
+      const candidate = JSON.parse(curEnt?.feature_flags || "{}");
+      parsedFlags = candidate && typeof candidate === "object" && !Array.isArray(candidate) ? (candidate as Record<string, unknown>) : {};
     } catch {
       parsedFlags = {};
     }
@@ -547,7 +548,9 @@ export async function GET(request: Request) {
   const jobId = url.searchParams.get("jobId") || "";
   const listServerFiles = url.searchParams.get("listServerFiles") === "true";
 
-  if (!tenantId) return NextResponse.json({ error: "tenantId required" }, { status: 400 });
+  if (!tenantId || !UUID_RX.test(tenantId)) {
+    return NextResponse.json({ error: "Valid tenantId UUID required" }, { status: 400 });
+  }
   const access = await ensureTenantAccess(tenantId, user.id, user.email);
   if (!access) return NextResponse.json({ error: "Forbidden" }, { status: 403 });
 
@@ -607,9 +610,9 @@ export async function POST(request: Request) {
   const serverXmlFileRaw = String(form.get("serverXmlFile") ?? "").trim();
   const uploadedFile = form.get("file");
 
-  if (!tenantId || (!autoCreateEntity && !rawEntityId)) {
+  if (!tenantId || !UUID_RX.test(tenantId) || (!autoCreateEntity && !rawEntityId)) {
     return NextResponse.json(
-      { error: "tenantId and entityId (or Auto-Create New Company) are required." },
+      { error: "Valid tenantId UUID and entityId (or Auto-Create New Company) are required." },
       { status: 400 }
     );
   }

@@ -94,7 +94,7 @@ const MODULE_DECKS: ModuleDeck[] = [
           { label: "Subsidiary B", input: "Beta Demo Exports LLP (DL)", rule: "GSTIN: 07AAACB0000B1Z5", output: "Active GST Books" },
         ],
         flow: ["Company Setup", "Masters", "Vouchers", "4-Level Reports", "Statutory Filing"],
-        narration: "Is video module mein aap poore EasyAccount India ERP ka structure, multi-company consolidation aur security rules samjhenge. Yahan dikhaya gaya sara data sirf demo learning ke liye dummy data hai.",
+        narration: "Is video module mein aap poore EasyAccount India ERP ka structure, multi-company consolidation aur security rules samjhenge. Yahan dikhaya gaya sara data sirf demo learning ke liye sample data hai.",
         ctaLabel: "Open ERP Dashboard",
         ctaHref: "/",
       },

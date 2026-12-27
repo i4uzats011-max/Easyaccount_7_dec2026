@@ -13,7 +13,7 @@ const createAccountSchema = z.object({
   glCode: z.string().max(24).optional().default(""),
   accountGroup: z.enum(["ASSET", "LIABILITY", "EQUITY", "REVENUE", "EXPENSE"]).default("REVENUE"),
   subGroup: z.string().max(80).optional().default("General"),
-  openingBalance: z.number().optional().default(0),
+  openingBalance: z.number().finite().optional().default(0),
   openingBalanceType: z.enum(["DR", "CR"]).optional().default("DR"),
   effectiveFrom: z.string().regex(/^(\d{4}-\d{2}-\d{2})?$/).optional().default(""),
 });
@@ -103,7 +103,7 @@ const updateAccountSchema = z.object({
   glCode: z.string().max(24).optional(),
   accountGroup: z.enum(["ASSET", "LIABILITY", "EQUITY", "REVENUE", "EXPENSE"]).optional(),
   subGroup: z.string().max(80).optional(),
-  openingBalance: z.number().optional(),
+  openingBalance: z.number().finite().optional(),
   openingBalanceType: z.enum(["DR", "CR"]).optional(),
   effectiveFrom: z.string().regex(/^(\d{4}-\d{2}-\d{2})?$/).optional(),
 });
@@ -146,6 +146,14 @@ export async function PATCH(request: Request) {
   }
   if (d.effectiveFrom && /^\d{4}-\d{2}-\d{2}$/.test(d.effectiveFrom)) {
     updates.effective_from = d.effectiveFrom;
+  }
+
+  if (Object.keys(updates).length === 0) {
+    return NextResponse.json({ ok: true, account: before });
+  }
+
+  if (Object.keys(updates).length === 0) {
+    return NextResponse.json({ ok: true, account: before });
   }
 
   const [account] = await db

@@ -85,6 +85,7 @@ export async function POST(request: Request) {
     }
   }
   const applied: Array<{ bankVoucherNo: string; gstr2aVoucherNo: string; proposedEntrySummary: string }> = [];
+  const skipped: Array<{ bankVoucherNo: string; gstr2aVoucherNo: string; reason: string }> = [];
 
   for (const m of toApply) {
     const bankV = voucherRows.find((v) => v.id === m.bankVoucherId);
@@ -143,6 +144,15 @@ export async function POST(request: Request) {
     const cgstAmt = Number(Number(m.cgstAmount || 0).toFixed(2));
     const sgstAmt = Number(Number(m.sgstAmount || 0).toFixed(2));
     const totalGst = Number((cgstAmt + sgstAmt + igstAmt).toFixed(2));
+    // BRS Safety Guard: never inflate the bank statement credit amount if a ±₹50 tolerance match has GST > bank debit
+    if (totalGst > m.bankGrossAmount + 0.005) {
+      skipped.push({
+        bankVoucherNo: m.bankVoucherNo,
+        gstr2aVoucherNo: m.gstr2aVoucherNo,
+        reason: `GSTR-2A GST (₹${totalGst.toFixed(2)}) exceeds bank debit (₹${m.bankGrossAmount.toFixed(2)}); skipped to preserve BRS bank balance.`,
+      });
+      continue;
+    }
     // Dynamic Base Adjustment: GST stays fixed as per 2A; remaining bank debit goes into Bank Charges Expense!
     const bankChargesDr = Number(Math.max(0, m.bankGrossAmount - totalGst).toFixed(2));
     const nonTaxDiff = Number((bankChargesDr - effectiveTaxable).toFixed(2));
@@ -228,9 +238,9 @@ export async function POST(request: Request) {
           party_gstin: m.supplierGstin || bankV.party_gstin,
           taxable_amount: effectiveTaxable.toFixed(2),
           gst_amount: totalGst.toFixed(2),
-          cgst_amount: m.cgstAmount.toFixed(2),
-          sgst_amount: m.sgstAmount.toFixed(2),
-          igst_amount: m.igstAmount.toFixed(2),
+          cgst_amount: cgstAmt.toFixed(2),
+          sgst_amount: sgstAmt.toFixed(2),
+          igst_amount: igstAmt.toFixed(2),
           total_amount: creditTotal.toFixed(2),
           gst_recon_status: "MATCHED",
           gst_return_section: "GSTR2A_B2B",
@@ -258,5 +268,5 @@ export async function POST(request: Request) {
     });
   }
 
-  return NextResponse.json({ ok: true, appliedCount: applied.length, applied });
+  return NextResponse.json({ ok: true, appliedCount: applied.length, applied, skippedCount: skipped.length, skipped });
 }

@@ -137,7 +137,8 @@ export async function POST(request: Request) {
   const entityId = String(form.get("entityId") || "").trim();
   let tenantEntities: Array<{ id: string; name: string; gstin: string | null }> = [];
   let canPersistArchive = false;
-  if (tenantId) {
+  const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+  if (tenantId && UUID_RE.test(tenantId)) {
     try {
       const access = await ensureTenantAccess(tenantId, user.id, user.email);
       if (access) {

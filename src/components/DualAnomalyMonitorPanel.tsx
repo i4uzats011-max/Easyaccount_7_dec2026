@@ -335,7 +335,7 @@ export function DualAnomalyMonitorPanel({
                     <th className="px-2 py-1.5 text-right">Open Cr</th>
                     <th className="px-2 py-1.5 text-right">Open Diff</th>
                     <th className="px-2 py-1.5 text-right">Txn Diff</th>
-                    <th className="px-2 py-1.5 text-center font-sans">Status</th>
+                    <th className="px-2 py-1.5 text-center font-sans min-w-[140px]">Status</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-100">
@@ -351,7 +351,7 @@ export function DualAnomalyMonitorPanel({
                         {Math.abs(ec.txnDiff) > 0.01 ? `₹${fmt(ec.txnDiff)}` : "0.00"}
                       </td>
                       <td className="px-2 py-1 text-center font-sans">
-                        <span className={`rounded px-1.5 py-0.5 text-[9px] font-bold ${ec.status === "BALANCED" ? "bg-emerald-100 text-emerald-800" : ec.status === "OPENING_MISMATCH" ? "bg-amber-100 text-amber-900" : "bg-rose-100 text-rose-800"}`}>
+                        <span className={`inline-block whitespace-nowrap rounded px-1.5 py-0.5 text-[9px] font-bold ${ec.status === "BALANCED" ? "bg-emerald-100 text-emerald-800" : ec.status === "OPENING_MISMATCH" ? "bg-amber-100 text-amber-900" : "bg-rose-100 text-rose-800"}`}>
                           {ec.status}
                         </span>
                       </td>

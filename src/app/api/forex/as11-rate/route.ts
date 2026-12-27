@@ -1,5 +1,5 @@
 import { NextResponse, connection } from "next/server";
-import { and, desc, eq, lte, ne, sql } from "drizzle-orm";
+import { and, desc, eq, lte, sql } from "drizzle-orm";
 import { db } from "@/db";
 import { vouchers } from "@/db/schema";
 import { ensureTenantAccess } from "@/lib/accounting";
@@ -37,8 +37,12 @@ export async function GET(request: Request) {
     return NextResponse.json({ error: "Currency codes must be 3-letter ISO-4217 codes" }, { status: 400 });
   }
   const requestedDate = normalizeDate(url.searchParams.get("date"));
+  const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
   const tenantId = url.searchParams.get("tenantId")?.trim() || "";
   if (tenantId) {
+    if (!UUID_RE.test(tenantId)) {
+      return NextResponse.json({ error: "Valid tenantId UUID required" }, { status: 400 });
+    }
     const access = await ensureTenantAccess(tenantId, user.id, user.email);
     if (!access) return NextResponse.json({ error: "Forbidden" }, { status: 403 });
   }
@@ -142,8 +146,8 @@ export async function GET(request: Request) {
     }
   }
 
-  // 3. Fallback to closest historical posted voucher FX rate in Postgres (Tally/Customs spot history)
-  if (tenantId) {
+  // 3. Fallback to closest historical posted voucher FX rate in Postgres (Tally/Customs spot history; INR base only)
+  if (tenantId && to === "INR") {
     try {
       const rows = await db
         .select({
@@ -155,7 +159,7 @@ export async function GET(request: Request) {
           and(
             eq(vouchers.tenant_id, tenantId),
             eq(vouchers.currency_code, from),
-            ne(vouchers.status, "CANCELLED"),
+            eq(vouchers.status, "POSTED"),
             lte(vouchers.posting_date, fetchDate),
             sql`CAST(${vouchers.exchange_rate} AS NUMERIC) > 1`
           )
@@ -183,19 +187,23 @@ export async function GET(request: Request) {
   }
 
   const staticDefaults: Record<string, number> = {
+    INR: 1,
     USD: 85.5,
     EUR: 92.4,
     GBP: 108.5,
     CNY: 11.85,
     AED: 23.28,
   };
+  const fromInr = staticDefaults[from] ?? 85.5;
+  const toInr = staticDefaults[to] ?? (to === "INR" ? 1 : 0);
+  const fallbackRate = toInr > 0 ? Number((fromInr / toInr).toFixed(4)) : 1;
   return NextResponse.json({
     ok: true,
     from,
     to,
     requestedDate,
     effectiveRateDate: fetchDate,
-    rate: staticDefaults[from] ?? 85.5,
+    rate: fallbackRate,
     source: "Configured Default Fallback (Editable)",
     accountingStandard: "AS-11 / Ind AS 21 (Transaction Date Spot Rate)",
   });

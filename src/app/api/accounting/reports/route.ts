@@ -99,10 +99,12 @@ export async function GET(request: Request) {
   const iffMode = url.searchParams.get("iff") === "true";
   const nowD = new Date();
   const defaultRetPeriod = `${String(nowD.getMonth() + 1).padStart(2, "0")}${nowD.getFullYear()}`;
+  const rawRetPeriod = (url.searchParams.get("retPeriod") || "").trim();
+  const retPeriod = /^(0[1-9]|1[0-2])\d{4}$/.test(rawRetPeriod) ? rawRetPeriod : defaultRetPeriod;
   const { gstr1, gstr2a, gstr2b, gstr3b } = buildGstReturnsPack({
     gstEntities,
     vouchers: voucherList,
-    retPeriod: url.searchParams.get("retPeriod") || defaultRetPeriod,
+    retPeriod,
     iffMode,
     debitNoteDirections: dnDirMap,
   });

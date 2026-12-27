@@ -79,7 +79,8 @@ export const TALLY_SHEET2_HEADERS: readonly string[] = [
 type CellVal = string | number;
 
 function escapeXmlText(s: string): string {
-  return s
+  return String(s ?? "")
+    .replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F]+/g, "")
     .replace(/&/g, "&amp;")
     .replace(/</g, "&lt;")
     .replace(/>/g, "&gt;")

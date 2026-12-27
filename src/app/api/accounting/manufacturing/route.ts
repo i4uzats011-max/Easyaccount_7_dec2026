@@ -62,7 +62,9 @@ export async function GET(request: Request) {
 
   const url = new URL(request.url);
   const tenantId = url.searchParams.get("tenantId");
-  if (!tenantId) return NextResponse.json({ error: "tenantId required" }, { status: 400 });
+  if (!tenantId || !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(tenantId)) {
+    return NextResponse.json({ error: "Valid tenantId UUID required" }, { status: 400 });
+  }
 
   const access = await ensureTenantAccess(tenantId, user.id, user.email);
   if (!access) return NextResponse.json({ error: "Forbidden" }, { status: 403 });
@@ -223,7 +225,9 @@ export async function POST(request: Request) {
         { status: 400 }
       );
     }
-    const orderNo = d.orderNo?.trim() || `MFG-${Date.now().toString().slice(-6)}`;
+    const orderNo =
+      d.orderNo?.trim() ||
+      `MFG-${Date.now().toString(36).toUpperCase().slice(-6)}-${Math.random().toString(36).slice(2, 5).toUpperCase()}`;
 
     const { order, voucher } = await db.transaction(async (tx) => {
       const [insertedVoucher] = await tx

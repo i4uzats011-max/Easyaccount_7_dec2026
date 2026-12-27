@@ -740,7 +740,13 @@ export function buildGstReturnsPack(input: {
         outputTaxTotal,
         inputTaxCreditTotal: Number(
           gstPurchases
-            .reduce((s, v) => s + (v.voucher_type === "DEBIT_NOTE" ? -1 : 1) * Number(v.gst_amount || 0), 0)
+            .reduce(
+              (s, v) =>
+                v.is_eligible_for_itc === false
+                  ? s
+                  : s + (v.voucher_type === "DEBIT_NOTE" ? -1 : 1) * Number(v.gst_amount || 0),
+              0
+            )
             .toFixed(2)
         ),
       };

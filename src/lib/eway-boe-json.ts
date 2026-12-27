@@ -1,3 +1,4 @@
+import { verifyGstinChecksum } from "./gstin-utils";
 import { estimateLocalPinDistanceKm, extractPincodeFromText, indianPincodeToState, normalizePincode } from "./pincode-utils";
 import type { ContainerBundleDraft } from "./container-bundle-parser";
 
@@ -441,8 +442,8 @@ export function validateNicBoeEwayJson(payload: NicEwayBillPayload): {
     dispatchDiffers && shipDiffers ? 4 : shipDiffers ? 2 : dispatchDiffers ? 3 : 1;
   const checks = [
     {
-      label: "Importer GSTIN (15-char)",
-      ok: /^[0-9]{2}[A-Z]{5}[0-9]{4}[A-Z][1-9A-Z]Z[0-9A-Z]$/.test(b.userGstin),
+      label: "Importer GSTIN (15-char checksum)",
+      ok: verifyGstinChecksum(b.userGstin),
       detail: b.userGstin || "Missing GSTIN",
     },
     {

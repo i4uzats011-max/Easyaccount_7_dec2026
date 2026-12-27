@@ -1401,6 +1401,16 @@ export async function downloadBeautifulInvoicePdf(data: PdfInvoiceData): Promise
   const totalQty = data.items.reduce((s, it) => s + Number(it.qty || 0), 0);
   const totalItemTax = data.items.reduce((s, it) => s + Number(it.taxAmt || 0), 0);
   const totalItemAmt = data.items.reduce((s, it) => s + Number(it.total || 0), 0);
+  const addTaxSigned = data.additionalLedgers.reduce(
+    (s, add) => s + (add.kind === "DISCOUNT" ? -1 : 1) * (data.isGstActive && add.gstPct > 0 ? Number(add.taxAmt || 0) : 0),
+    0
+  );
+  const addAmtSigned = data.additionalLedgers.reduce(
+    (s, add) => s + (add.kind === "DISCOUNT" ? -1 : 1) * (Number(add.amount || 0) + Number(add.taxAmt || 0)),
+    0
+  );
+  const tableFootTax = totalItemTax + addTaxSigned;
+  const tableFootAmt = totalItemAmt + addAmtSigned;
 
   const cleanPdfUnit = (u: string | undefined) =>
     String(u ?? "").replace(/[\u0000-\u001F\u007F]+/g, "").replace(/\bnot applicable\b/gi, "").trim();
@@ -1438,8 +1448,8 @@ export async function downloadBeautifulInvoicePdf(data: PdfInvoiceData): Promise
       "",
       `${Number(totalQty.toFixed(2))}`,
       "",
-      `${cur}${fmt(totalItemTax)}`,
-      `${cur}${fmt(totalItemAmt)}`,
+      `${cur}${fmt(tableFootTax)}`,
+      `${cur}${fmt(tableFootAmt)}`,
     ]],
     theme: tpl.layoutStyle === "minimal_clean" ? "plain" : tpl.layoutStyle === "billbook_grid" ? "grid" : "striped",
     headStyles: {
@@ -1586,7 +1596,7 @@ export async function downloadBeautifulInvoicePdf(data: PdfInvoiceData): Promise
     }
   }
   if (Math.abs(data.roundOff) > 0.001) {
-    drawTotalRow("Round Off", `${cur}${data.roundOff.toFixed(2)}`);
+    drawTotalRow("Round Off", `${data.roundOff < 0 ? "-" : ""}${cur}${Math.abs(data.roundOff).toFixed(2)}`);
   }
   drawTotalRow("Total Amount", `${cur}${fmt(data.grandTotal)}`, true, true);
   if (data.showBalanceLines) {
@@ -1696,7 +1706,12 @@ function generateThermalReceiptPdf(
   qrs: ResolvedQrItem[],
   universalPayload: string
 ) {
-  const doc = new jsPDF({ orientation: "portrait", unit: "mm", format: [80, 240] });
+  const thermalQrsPreCount = Math.min(2, qrs.filter((q) => q.key === "payment" || q.key === "company").length);
+  const thermalHeightMm = Math.max(
+    180,
+    Math.ceil(80 + data.items.length * 9 + data.additionalLedgers.length * 4.5 + (thermalQrsPreCount > 0 ? 32 : 0))
+  );
+  const doc = new jsPDF({ orientation: "portrait", unit: "mm", format: [80, thermalHeightMm] });
   try {
     doc.setProperties({ title: `${data.docTitle} ${data.invoiceNumber}`, keywords: universalPayload });
   } catch {

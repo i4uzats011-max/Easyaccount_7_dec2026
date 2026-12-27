@@ -38,7 +38,8 @@ export async function GET(request: Request) {
           : "Q4";
   const rawQuarter = (url.searchParams.get("quarter") ?? defaultQuarter).toUpperCase().replace(/[^A-Z0-9]/g, "");
   const quarter = ["Q1", "Q2", "Q3", "Q4"].includes(rawQuarter) ? rawQuarter : defaultQuarter;
-  const taxYear = (url.searchParams.get("taxYear") ?? defaultTaxYear).trim();
+  const rawTaxYear = (url.searchParams.get("taxYear") ?? defaultTaxYear).trim();
+  const taxYear = /^\d{4}-\d{2}$/.test(rawTaxYear) ? rawTaxYear : defaultTaxYear;
   const isNewItAct2025 = taxYear >= "2026-27";
   const fvuTrack = isNewItAct2025
     ? { version: "FVU v1.1 (Tax Year 2026-27+ / Income-tax Act, 2025)", mappedForm: formType === "24Q" ? "Form 138" : formType === "26Q" ? "Form 140" : formType === "27Q" ? "Form 144" : formType }

@@ -471,9 +471,12 @@ export async function POST(request: Request) {
       return NextResponse.json({ error: "Master Admin access required on target organization" }, { status: 403 });
     }
     if (d.parentTenantId) {
+      if (d.parentTenantId === d.childTenantId) {
+        return NextResponse.json({ error: "An organization cannot be linked as its own parent." }, { status: 400 });
+      }
       const parentAccess = await ensureTenantAccess(d.parentTenantId, user.id, user.email);
-      if (!parentAccess) {
-        return NextResponse.json({ error: "Access denied on parent organization" }, { status: 403 });
+      if (!parentAccess || parentAccess.role !== "MASTER_ADMIN") {
+        return NextResponse.json({ error: "Master Admin access required on parent organization" }, { status: 403 });
       }
     }
     const [updatedTenant] = await db
@@ -654,7 +657,7 @@ export async function POST(request: Request) {
       pincode: d.pincode.replace(/\D/g, "").slice(0, 6),
       is_gst_registered: d.isGstRegistered,
       gstin: d.isGstRegistered ? d.gstin.toUpperCase() : "",
-      state_code: d.isGstRegistered && d.gstin ? d.gstin.slice(0, 2) : d.stateCode,
+      state_code: d.isGstRegistered && d.gstin.trim().length >= 2 ? d.gstin.trim().toUpperCase().slice(0, 2) : d.stateCode,
       eway_username: d.ewayUsername,
       tan_number: d.tanNumber.toUpperCase(),
       books_beginning_from: d.booksBeginningFrom,
@@ -839,7 +842,7 @@ export async function PATCH(request: Request) {
     updateSet.entity_role = d.entityRole;
   }
   if (d.panNumber !== undefined) {
-    updateSet.pan_number = resolvePanFromInputs(d.panNumber, d.gstin ?? existing.gstin);
+    updateSet.pan_number = resolvePanFromInputs(d.panNumber, nextIsGst ? (d.gstin ?? existing.gstin) : "");
   }
   if (d.relationshipNote !== undefined) {
     updateSet.relationship_note = d.relationshipNote.trim();

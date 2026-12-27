@@ -17,8 +17,11 @@ import { buildNicBoeEwayBillJson, validateNicBoeEwayJson } from "@/lib/eway-boe-
 import { stripSpecialCharsClean } from "@/lib/unit-conversion";
 import { matchEntityByDocument } from "@/lib/entity-matcher";
 
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
 function xmlEsc(v: unknown): string {
   return String(v ?? "")
+    .replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F]/g, "")
     .replace(/&/g, "&amp;")
     .replace(/</g, "&lt;")
     .replace(/>/g, "&gt;")
@@ -46,6 +49,8 @@ function buildQuickTallyImportXml(params: {
   totalBasicInr: number;
   bcdInr: number;
   swsInr: number;
+  caidcInr?: number;
+  fineInr?: number;
   totalIgstInr: number;
 }): string {
   const tallyDate = /^\d{4}-\d{2}-\d{2}/.test(params.boeDate)
@@ -73,7 +78,17 @@ function buildQuickTallyImportXml(params: {
   out.push(
     `   <TALLYMESSAGE xmlns:UDF="TallyUDF"><LEDGER NAME="${xmlEsc(safeParty)}" ACTION="Create"><NAME>${xmlEsc(safeParty)}</NAME><PARENT>Sundry Creditors</PARENT>${params.partyGstin ? `<PARTYGSTIN>${xmlEsc(params.partyGstin)}</PARTYGSTIN>` : ""}</LEDGER></TALLYMESSAGE>`
   );
-  const dutyTotal = Number((params.bcdInr + params.swsInr + params.totalIgstInr).toFixed(2));
+  const bcdInr = Number((params.bcdInr || 0).toFixed(2));
+  const swsInr = Number((params.swsInr || 0).toFixed(2));
+  const caidcInr = Number((params.caidcInr || 0).toFixed(2));
+  const fineInr = Number((params.fineInr || 0).toFixed(2));
+  const totalIgstInr = Number((params.totalIgstInr || 0).toFixed(2));
+  const totalBasicInr = Number((params.totalBasicInr || 0).toFixed(2));
+  const dutyTotal = Number((bcdInr + swsInr + caidcInr + fineInr + totalIgstInr).toFixed(2));
+  const linesBasicSum = Number(
+    params.lines.reduce((s, l) => s + Number(l.taxableAmount || 0), 0).toFixed(2)
+  );
+  const basicRoundDiff = Number((totalBasicInr - linesBasicSum).toFixed(2));
   out.push(
     `   <TALLYMESSAGE xmlns:UDF="TallyUDF"><VOUCHER VCHTYPE="Purchase" ACTION="Create" OBJVIEW="Invoice Voucher View">`,
     `    <DATE>${tallyDate}</DATE><EFFECTIVEDATE>${tallyDate}</EFFECTIVEDATE><VOUCHERTYPENAME>Purchase</VOUCHERTYPENAME>`,
@@ -81,9 +96,27 @@ function buildQuickTallyImportXml(params: {
     params.boeNo ? `    <BILLOFENTRYNO>${xmlEsc(params.boeNo)}</BILLOFENTRYNO>` : "",
     params.boeDate ? `    <BILLOFENTRYDATE>${tallyDate}</BILLOFENTRYDATE>` : "",
     params.portCode ? `    <PORTCODE>${xmlEsc(params.portCode)}</PORTCODE>` : "",
-    `    <ALLLEDGERENTRIES.LIST><LEDGERNAME>${xmlEsc(safeParty)}</LEDGERNAME><ISDEEMEDPOSITIVE>No</ISDEEMEDPOSITIVE><ISPARTYLEDGER>Yes</ISPARTYLEDGER><AMOUNT>${Number(params.totalBasicInr).toFixed(2)}</AMOUNT></ALLLEDGERENTRIES.LIST>`,
+    `    <ALLLEDGERENTRIES.LIST><LEDGERNAME>${xmlEsc(safeParty)}</LEDGERNAME><ISDEEMEDPOSITIVE>No</ISDEEMEDPOSITIVE><ISPARTYLEDGER>Yes</ISPARTYLEDGER><AMOUNT>${totalBasicInr.toFixed(2)}</AMOUNT></ALLLEDGERENTRIES.LIST>`,
     dutyTotal > 0
       ? `    <ALLLEDGERENTRIES.LIST><LEDGERNAME>Customs Duty Payable</LEDGERNAME><ISDEEMEDPOSITIVE>No</ISDEEMEDPOSITIVE><ISPARTYLEDGER>No</ISPARTYLEDGER><AMOUNT>${dutyTotal.toFixed(2)}</AMOUNT></ALLLEDGERENTRIES.LIST>`
+      : "",
+    bcdInr > 0
+      ? `    <ALLLEDGERENTRIES.LIST><LEDGERNAME>Basic Customs Duty (BCD)</LEDGERNAME><ISDEEMEDPOSITIVE>Yes</ISDEEMEDPOSITIVE><ISPARTYLEDGER>No</ISPARTYLEDGER><AMOUNT>-${bcdInr.toFixed(2)}</AMOUNT></ALLLEDGERENTRIES.LIST>`
+      : "",
+    swsInr > 0
+      ? `    <ALLLEDGERENTRIES.LIST><LEDGERNAME>Social Welfare Surcharge (SWS)</LEDGERNAME><ISDEEMEDPOSITIVE>Yes</ISDEEMEDPOSITIVE><ISPARTYLEDGER>No</ISPARTYLEDGER><AMOUNT>-${swsInr.toFixed(2)}</AMOUNT></ALLLEDGERENTRIES.LIST>`
+      : "",
+    caidcInr > 0
+      ? `    <ALLLEDGERENTRIES.LIST><LEDGERNAME>CAIDC / Other Customs Duty</LEDGERNAME><ISDEEMEDPOSITIVE>Yes</ISDEEMEDPOSITIVE><ISPARTYLEDGER>No</ISPARTYLEDGER><AMOUNT>-${caidcInr.toFixed(2)}</AMOUNT></ALLLEDGERENTRIES.LIST>`
+      : "",
+    fineInr > 0
+      ? `    <ALLLEDGERENTRIES.LIST><LEDGERNAME>Customs Fine / Penalty</LEDGERNAME><ISDEEMEDPOSITIVE>Yes</ISDEEMEDPOSITIVE><ISPARTYLEDGER>No</ISPARTYLEDGER><AMOUNT>-${fineInr.toFixed(2)}</AMOUNT></ALLLEDGERENTRIES.LIST>`
+      : "",
+    totalIgstInr > 0
+      ? `    <ALLLEDGERENTRIES.LIST><LEDGERNAME>Input IGST (Import)</LEDGERNAME><ISDEEMEDPOSITIVE>Yes</ISDEEMEDPOSITIVE><ISPARTYLEDGER>No</ISPARTYLEDGER><AMOUNT>-${totalIgstInr.toFixed(2)}</AMOUNT></ALLLEDGERENTRIES.LIST>`
+      : "",
+    Math.abs(basicRoundDiff) >= 0.01
+      ? `    <ALLLEDGERENTRIES.LIST><LEDGERNAME>Round Off</LEDGERNAME><ISDEEMEDPOSITIVE>${basicRoundDiff > 0 ? "Yes" : "No"}</ISDEEMEDPOSITIVE><ISPARTYLEDGER>No</ISPARTYLEDGER><AMOUNT>${basicRoundDiff > 0 ? `-${basicRoundDiff.toFixed(2)}` : Math.abs(basicRoundDiff).toFixed(2)}</AMOUNT></ALLLEDGERENTRIES.LIST>`
       : ""
   );
   for (const l of params.lines) {
@@ -139,7 +172,7 @@ export async function POST(request: Request) {
     feature_flags: string | null;
   }> = [];
   let hasTenantAccess = false;
-  if (tenantId) {
+  if (tenantId && UUID_RE.test(tenantId)) {
     try {
       const access = await ensureTenantAccess(tenantId, user.id, user.email);
       if (access) {
@@ -174,7 +207,7 @@ export async function POST(request: Request) {
       address?: string | null;
       pincode?: string | null;
     } | null = null;
-    if (!hasTenantAccess || !tenantId || !targetEntityId || targetEntityId === "ALL") {
+    if (!hasTenantAccess || !tenantId || !targetEntityId || targetEntityId === "ALL" || !UUID_RE.test(targetEntityId)) {
       return { catalog, savedAliases, entityMeta };
     }
     const ent = tenantEntities.find((e) => e.id === targetEntityId) || null;
@@ -569,6 +602,8 @@ export async function POST(request: Request) {
     totalBasicInr: draft.totalBasicInr,
     bcdInr: draft.bcdInr || 0,
     swsInr: draft.swsInr || 0,
+    caidcInr: draft.caidcOrOtherDutyInr || 0,
+    fineInr: draft.fineInr || 0,
     totalIgstInr: draft.totalIgstInr,
   });
 

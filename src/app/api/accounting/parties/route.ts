@@ -64,6 +64,8 @@ const postInterestSchema = z.object({
   postingDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).default(() => new Date().toISOString().slice(0, 10)),
 });
 
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
 export async function GET(request: Request) {
   await connection();
   const user = await requireSessionUser();
@@ -71,7 +73,9 @@ export async function GET(request: Request) {
 
   const url = new URL(request.url);
   const tenantId = url.searchParams.get("tenantId");
-  if (!tenantId) return NextResponse.json({ error: "tenantId required" }, { status: 400 });
+  if (!tenantId || !UUID_RE.test(tenantId)) {
+    return NextResponse.json({ error: "Valid tenantId UUID required" }, { status: 400 });
+  }
 
   const access = await ensureTenantAccess(tenantId, user.id, user.email);
   if (!access) return NextResponse.json({ error: "Forbidden" }, { status: 403 });
@@ -149,6 +153,12 @@ export async function POST(request: Request) {
           ? d.principal * (Math.pow(1 + rDec / 4, d.daysOverdue / 91.3125) - 1)
           : (d.principal * rate * d.daysOverdue) / 36500;
     const interestAmount = Number(rawInterest.toFixed(2));
+    if (!Number.isFinite(interestAmount) || interestAmount <= 0) {
+      return NextResponse.json(
+        { error: "Calculated interest rounds to ₹0.00; nothing to post." },
+        { status: 400 }
+      );
+    }
     const tdsDeducted = d.tdsRatePct > 0 ? Number(((interestAmount * d.tdsRatePct) / 100).toFixed(2)) : 0;
     const netInterestPayable = Number((interestAmount - tdsDeducted).toFixed(2));
     const isReceivable = party.party_type === "CUSTOMER" || party.party_type === "LOAN_BORROWER";
@@ -161,10 +171,12 @@ export async function POST(request: Request) {
       .from(chartOfAccounts)
       .where(and(eq(chartOfAccounts.tenant_id, d.tenantId), eq(chartOfAccounts.entity_id, d.entityId)));
 
+    const pNameLower = party.name.trim().toLowerCase();
+    const pCodeLower = (party.party_code || "").trim().toLowerCase();
     const matchedPartyGl = coa.find(
       (a) =>
-        a.name.toLowerCase().startsWith(party.name.toLowerCase()) ||
-        (party.party_code && a.name.toLowerCase().includes(party.party_code.toLowerCase()))
+        (pNameLower.length >= 2 && a.name.trim().toLowerCase().startsWith(pNameLower)) ||
+        (pCodeLower.length >= 3 && a.name.trim().toLowerCase().includes(pCodeLower))
     );
     const interestExpenseGl =
       coa.find((a) => /interest/i.test(a.name) && a.account_group === "EXPENSE") ??
@@ -202,7 +214,7 @@ export async function POST(request: Request) {
         .values({
           tenant_id: d.tenantId,
           entity_id: d.entityId,
-          voucher_number: `INT-${Date.now().toString().slice(-6)}`,
+          voucher_number: `INT-${Date.now().toString(36).toUpperCase().slice(-6)}-${Math.random().toString(36).slice(2, 5).toUpperCase()}`,
           voucher_type: "JOURNAL",
           voucher_sub_type: "Loan Interest Accrual (Ind AS 23 / 109)",
           posting_date: d.postingDate,
@@ -376,7 +388,7 @@ export async function POST(request: Request) {
             tenant_id: d.tenantId,
             entity_id: targetEntityId,
             gl_code: `${meta.codePrefix}${suffix}`,
-            name: `${d.name}${d.interestRatePct > 0 ? ` (${d.interestRatePct}% Int.)` : ""}${isBank && d.bankAccountNo ? ` [A/c ..${d.bankAccountNo.slice(-4)}]` : ""}`,
+            name: `${d.name.trim()}${d.interestRatePct > 0 ? ` (${d.interestRatePct}% Int.)` : ""}${isBank && d.bankAccountNo ? ` [A/c ..${d.bankAccountNo.slice(-4)}]` : ""}`,
             account_group: meta.group,
             sub_group: meta.sub,
             opening_balance: d.loanPrincipal > 0 ? d.loanPrincipal.toFixed(2) : "0",
@@ -467,7 +479,7 @@ export async function PATCH(request: Request) {
   }
 
   const [existingParty] = await db
-    .select({ id: partyProfiles.id, entity_id: partyProfiles.entity_id })
+    .select()
     .from(partyProfiles)
     .where(and(eq(partyProfiles.id, d.partyId), eq(partyProfiles.tenant_id, d.tenantId)))
     .limit(1);
@@ -524,6 +536,14 @@ export async function PATCH(request: Request) {
   if (d.creditStatus !== undefined) updates.credit_status = d.creditStatus;
   if (d.tdsApplicable !== undefined) updates.tds_applicable = d.tdsApplicable;
   if (d.tcsApplicable !== undefined) updates.tcs_applicable = d.tcsApplicable;
+  if (d.interestRatePct !== undefined) updates.interest_rate_pct = d.interestRatePct.toFixed(2);
+  if (d.chargeInterest !== undefined) updates.charge_interest = d.chargeInterest;
+  if (d.loanPrincipal !== undefined) updates.loan_principal = d.loanPrincipal.toFixed(2);
+  if (d.nextDueDate !== undefined) updates.next_due_date = d.nextDueDate.trim();
+
+  if (Object.keys(updates).length === 0) {
+    return NextResponse.json({ ok: true, party: existingParty });
+  }
 
   const [party] = await db
     .update(partyProfiles)

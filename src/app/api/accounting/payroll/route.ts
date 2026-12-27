@@ -473,7 +473,7 @@ export async function POST(request: Request) {
         return NextResponse.json({ error: "Invalid payroll run payload", issues: parsed.error.issues }, { status: 400 });
       }
       const d = parsed.data;
-      const [empList, attList] = await Promise.all([
+      const [empList, attList, existingMonthRuns] = await Promise.all([
         db
           .select()
           .from(employees)
@@ -488,7 +488,36 @@ export async function POST(request: Request) {
               eq(attendanceLogs.month_key, d.monthKey)
             )
           ),
+        db
+          .select({ voucher_id: payrollRuns.voucher_id })
+          .from(payrollRuns)
+          .where(
+            and(
+              eq(payrollRuns.tenant_id, d.tenantId),
+              eq(payrollRuns.entity_id, d.entityId),
+              eq(payrollRuns.month_key, d.monthKey)
+            )
+          ),
       ]);
+
+      if (d.postVoucher) {
+        const priorVoucherId = existingMonthRuns.find((r) => Boolean(r.voucher_id))?.voucher_id;
+        if (priorVoucherId) {
+          const [priorV] = await db
+            .select({ voucher_number: vouchers.voucher_number, status: vouchers.status })
+            .from(vouchers)
+            .where(and(eq(vouchers.id, priorVoucherId), eq(vouchers.tenant_id, d.tenantId)))
+            .limit(1);
+          if (priorV && priorV.status === "POSTED") {
+            return NextResponse.json(
+              {
+                error: `Payroll voucher ${priorV.voucher_number} is already POSTED for ${formatMonthLabel(d.monthKey)}. Reverse/cancel it before re-posting, or run with postVoucher: false to refresh payslips/ECR only.`,
+              },
+              { status: 409 }
+            );
+          }
+        }
+      }
 
       const activeEmps = empList.filter((e) => e.status === "ACTIVE");
       if (activeEmps.length === 0) {
@@ -733,13 +762,36 @@ export async function POST(request: Request) {
     }
 
     if (body?.action === "SYNC_RULES") {
-      const incomingCfg = body?.payrollConfig || {};
+      const rawCfg = (body?.payrollConfig && typeof body.payrollConfig === "object" && !Array.isArray(body.payrollConfig)
+        ? body.payrollConfig
+        : {}) as Record<string, unknown>;
+      const numClamp = (v: unknown, min: number, max: number) =>
+        typeof v === "number" && Number.isFinite(v) ? Math.min(max, Math.max(min, v)) : undefined;
+      const sanitizedCfg: Record<string, unknown> = {};
+      if (typeof rawCfg.epfEstablishmentCode === "string") sanitizedCfg.epfEstablishmentCode = rawCfg.epfEstablishmentCode.trim().slice(0, 40);
+      if (typeof rawCfg.esicEmployerCode === "string") sanitizedCfg.esicEmployerCode = rawCfg.esicEmployerCode.trim().slice(0, 40);
+      if (typeof rawCfg.ruleVersion === "string") sanitizedCfg.ruleVersion = rawCfg.ruleVersion.trim().slice(0, 120);
+      for (const [k, min, max] of [
+        ["pfWageCeiling", 0, 1_000_000],
+        ["epfEeRate", 0, 50],
+        ["epsErRate", 0, 50],
+        ["epfAdminRate", 0, 10],
+        ["epfEdliRate", 0, 10],
+        ["esiWageCeiling", 0, 1_000_000],
+        ["esiEeRate", 0, 20],
+        ["esiErRate", 0, 20],
+        ["epfDueDay", 1, 31],
+        ["esiDueDay", 1, 31],
+      ] as const) {
+        const val = numClamp(rawCfg[k], min, max);
+        if (val !== undefined) sanitizedCfg[k] = val;
+      }
       const nextFlags = {
         ...flags,
         payroll: typeof body?.enablePayroll === "boolean" ? body.enablePayroll : flags.payroll,
         payrollConfig: {
           ...mergeStatutoryConfig(flags.payrollConfig),
-          ...incomingCfg,
+          ...sanitizedCfg,
           lastRuleSyncAt: new Date().toISOString().slice(0, 10),
         },
       };

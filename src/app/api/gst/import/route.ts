@@ -16,11 +16,26 @@ type ImportKind =
   | "LIABILITY_LEDGER"
   | "PAYMENT_DETAILS";
 
+const ALLOWED_IMPORT_TYPES = new Set<ImportKind>([
+  "GSTR1",
+  "GSTR2A",
+  "GSTR2B",
+  "GSTR3B",
+  "CREDIT_LEDGER",
+  "CASH_LEDGER",
+  "LIABILITY_LEDGER",
+  "PAYMENT_DETAILS",
+]);
+
 function toIsoDate(raw: unknown, fallback: string): string {
   const s = String(raw ?? "").trim();
-  if (/^\d{4}-\d{2}-\d{2}$/.test(s)) return s;
+  if (/^\d{4}-(0[1-9]|1[0-2])-(0[1-9]|[12]\d|3[01])$/.test(s)) return s;
   const dmy = s.match(/^(\d{2})[-/](\d{2})[-/](\d{4})$/);
-  if (dmy) return `${dmy[3]}-${dmy[2]}-${dmy[1]}`;
+  if (dmy) {
+    const day = Number(dmy[1]);
+    const mon = Number(dmy[2]);
+    if (mon >= 1 && mon <= 12 && day >= 1 && day <= 31) return `${dmy[3]}-${dmy[2]}-${dmy[1]}`;
+  }
   return fallback;
 }
 
@@ -43,9 +58,9 @@ export async function POST(request: Request) {
     payload?: unknown;
   } | null;
 
-  if (!body?.tenantId || !UUID_RE.test(body.tenantId) || !body?.entityId || !UUID_RE.test(body.entityId) || !body?.importType || !body?.payload) {
+  if (!body?.tenantId || !UUID_RE.test(body.tenantId) || !body?.entityId || !UUID_RE.test(body.entityId) || !body?.importType || !ALLOWED_IMPORT_TYPES.has(body.importType) || !body?.payload) {
     return NextResponse.json(
-      { error: "Valid tenantId UUID, entityId UUID, importType, and GST JSON payload are required" },
+      { error: "Valid tenantId UUID, entityId UUID, supported importType, and GST JSON payload are required" },
       { status: 400 }
     );
   }
@@ -115,7 +130,7 @@ export async function POST(request: Request) {
     data = (typeof body.payload === "string"
       ? JSON.parse(body.payload)
       : body.payload) as Record<string, unknown>;
-    if (!data || typeof data !== "object") throw new Error("Invalid payload");
+    if (!data || typeof data !== "object" || Array.isArray(data)) throw new Error("Invalid payload");
   } catch {
     return NextResponse.json({ error: "Invalid GST JSON payload syntax." }, { status: 400 });
   }
@@ -133,11 +148,8 @@ export async function POST(request: Request) {
   if (body.importType === "GSTR1" || body.importType === "GSTR2A" || body.importType === "GSTR2B") {
     const isSalesImport = body.importType === "GSTR1";
     const docData = (data.data as Record<string, unknown> | undefined)?.docdata as Record<string, unknown> | undefined;
-    const b2bList = (
-      (data.b2b as Array<Record<string, unknown>> | undefined) ??
-      (docData?.b2b as Array<Record<string, unknown>> | undefined) ??
-      []
-    );
+    const rawB2b = data.b2b ?? docData?.b2b ?? [];
+    const b2bList = Array.isArray(rawB2b) ? (rawB2b as Array<Record<string, unknown>>) : [];
 
     const flatInvoices: Array<{
       ctin: string;
@@ -154,11 +166,13 @@ export async function POST(request: Request) {
 
     for (const grp of b2bList) {
       if (flatInvoices.length >= 5000) break;
+      if (!grp || typeof grp !== "object") continue;
       const ctin = String(grp.ctin ?? "").toUpperCase();
-      const invs = (grp.inv as Array<Record<string, unknown>> | undefined) ?? [];
+      const invs = Array.isArray(grp.inv) ? (grp.inv as Array<Record<string, unknown>>) : [];
       for (const inv of invs) {
         if (flatInvoices.length >= 5000) break;
-        const itms = (inv.itms as Array<Record<string, unknown>> | undefined) ?? [];
+        if (!inv || typeof inv !== "object") continue;
+        const itms = Array.isArray(inv.itms) ? (inv.itms as Array<Record<string, unknown>>) : [];
         let tx = 0;
         let igst = 0;
         let cgst = 0;
@@ -228,10 +242,10 @@ export async function POST(request: Request) {
             // Guarantee strict double-entry Dr === Cr before posting
             const splitSum = num(item.txval + item.gst);
             const imbalance = num(item.val - splitSum);
-            if (Math.abs(imbalance) > 1.0) {
+            const balancedTxval = Math.abs(imbalance) > 0 ? num(item.val - item.gst) : item.txval;
+            if (Math.abs(imbalance) > 1.0 || balancedTxval < 0) {
               rowStatus = "IMBALANCE_SKIPPED";
             } else {
-              const balancedTxval = Math.abs(imbalance) > 0 ? num(item.val - item.gst) : item.txval;
               const created = await db.transaction(async (tx) => {
                 const [vch] = await tx
                   .insert(vouchers)
