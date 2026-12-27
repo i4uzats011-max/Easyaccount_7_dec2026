@@ -385,7 +385,7 @@ export function generateGstNoticeReplyDraft(params: {
       ? `Optional DRC-03 Note: If any portion of tax demand ₹${fmtInr(notice.taxDemand)} is undisputed after verification, deposit voluntarily via Form DRC-03 (Cause: ${notice.formType === "DRC-01B" ? "DRC_01B" : notice.formType === "DRC-01C" ? "DRC_01C" : "SCN"}) using Cash/Credit Ledger and quote the DRC-03 ARN here to mitigate penalty u/s 73(5)/74A(8).`
       : null;
 
-  const todayStr = new Date().toISOString().slice(0, 10);
+  const todayStr = new Date(Date.now() + 330 * 60_000).toISOString().slice(0, 10);
   const periodLabel = notice.period || "Relevant Tax Period";
   const subject = `Reply in ${bp.replyForm} to ${notice.formType} Notice Ref: ${notice.refNo}${notice.din ? ` (DIN: ${notice.din})` : ""} for Period ${periodLabel} — ${entityName} (${entityGstin || "GSTIN"})`;
 

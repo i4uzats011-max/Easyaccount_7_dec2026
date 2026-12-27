@@ -61,7 +61,7 @@ const postInterestSchema = z.object({
   daysOverdue: z.number().int().positive().default(30),
   interestMethod: z.enum(["SIMPLE", "COMPOUND_MONTHLY", "COMPOUND_QUARTERLY"]).optional().default("SIMPLE"),
   tdsRatePct: z.number().min(0).max(30).optional().default(0),
-  postingDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).default(() => new Date().toISOString().slice(0, 10)),
+  postingDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).default(() => new Date(Date.now() + 330 * 60_000).toISOString().slice(0, 10)),
 });
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;

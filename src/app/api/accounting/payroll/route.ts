@@ -289,7 +289,10 @@ export async function POST(request: Request) {
         (d.hra || 0) +
         (d.conveyanceAllowance || 0) +
         (d.specialAllowance || 0);
-      const effectiveFromDate = (d.effectiveFrom || "").trim() || d.dateOfJoining || new Date().toISOString().slice(0, 10);
+      const effectiveFromDate =
+        (d.effectiveFrom || "").trim() ||
+        d.dateOfJoining ||
+        new Date(Date.now() + 330 * 60_000).toISOString().slice(0, 10);
       const newHistEntry = {
         effectiveFrom: effectiveFromDate,
         changedAt: new Date().toISOString(),
@@ -807,7 +810,7 @@ export async function POST(request: Request) {
         payrollConfig: {
           ...mergeStatutoryConfig(flags.payrollConfig),
           ...sanitizedCfg,
-          lastRuleSyncAt: new Date().toISOString().slice(0, 10),
+          lastRuleSyncAt: new Date(Date.now() + 330 * 60_000).toISOString().slice(0, 10),
         },
       };
       await db

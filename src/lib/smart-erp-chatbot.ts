@@ -1674,14 +1674,14 @@ export async function runSmartErpChatbotQuery(input: {
                 AND v.gst_amount > 0
                 AND COALESCE(v.payment_status, 'OPEN') <> 'PAID'
                 AND COALESCE(v.paid_amount, 0) < v.total_amount
-                AND v.posting_date <= to_char(CURRENT_DATE - INTERVAL '180 days', 'YYYY-MM-DD')
+                AND v.posting_date <= to_char((NOW() AT TIME ZONE 'Asia/Kolkata')::date - INTERVAL '180 days', 'YYYY-MM-DD')
             )::int AS breached_180_cnt,
             COALESCE(SUM(CASE
               WHEN v.voucher_type IN ('PURCHASE', 'EXPENSE')
                 AND v.gst_amount > 0
                 AND COALESCE(v.payment_status, 'OPEN') <> 'PAID'
                 AND COALESCE(v.paid_amount, 0) < v.total_amount
-                AND v.posting_date <= to_char(CURRENT_DATE - INTERVAL '180 days', 'YYYY-MM-DD')
+                AND v.posting_date <= to_char((NOW() AT TIME ZONE 'Asia/Kolkata')::date - INTERVAL '180 days', 'YYYY-MM-DD')
               THEN v.gst_amount::numeric * GREATEST(0, 1 - COALESCE(v.paid_amount, 0) / NULLIF(v.total_amount, 0))
               ELSE 0 END), 0)::float8 AS itc_risk_180,
             count(*) FILTER (
@@ -1704,7 +1704,7 @@ export async function runSmartErpChatbotQuery(input: {
             e.company_code,
             v.voucher_number,
             v.party_name,
-            GREATEST(0, (CURRENT_DATE - v.posting_date::date))::int AS days_elapsed,
+            GREATEST(0, ((NOW() AT TIME ZONE 'Asia/Kolkata')::date - v.posting_date::date))::int AS days_elapsed,
             (v.total_amount - COALESCE(v.paid_amount, 0))::float8 AS unpaid_amt,
             (v.gst_amount * GREATEST(0, 1 - COALESCE(v.paid_amount, 0) / NULLIF(v.total_amount, 0)))::float8 AS itc_risk
           FROM vouchers v
@@ -1715,7 +1715,7 @@ export async function runSmartErpChatbotQuery(input: {
             AND v.gst_amount > 0
             AND COALESCE(v.payment_status, 'OPEN') <> 'PAID'
             AND COALESCE(v.paid_amount, 0) < v.total_amount
-            AND v.posting_date <= to_char(CURRENT_DATE - INTERVAL '180 days', 'YYYY-MM-DD')
+            AND v.posting_date <= to_char((NOW() AT TIME ZONE 'Asia/Kolkata')::date - INTERVAL '180 days', 'YYYY-MM-DD')
             ${scopedEntityId ? sql`AND v.entity_id = ${scopedEntityId}::uuid` : sql``}
           ORDER BY itc_risk DESC, days_elapsed DESC
           LIMIT 10

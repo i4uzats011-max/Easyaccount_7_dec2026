@@ -55,7 +55,7 @@ function buildQuickTallyImportXml(params: {
 }): string {
   const tallyDate = /^\d{4}-\d{2}-\d{2}/.test(params.boeDate)
     ? params.boeDate.slice(0, 10).replace(/-/g, "")
-    : new Date().toISOString().slice(0, 10).replace(/-/g, "");
+    : new Date(Date.now() + 330 * 60_000).toISOString().slice(0, 10).replace(/-/g, "");
   const createdNames = new Set<string>();
   const out: string[] = [
     `<?xml version="1.0" encoding="UTF-8"?>`,

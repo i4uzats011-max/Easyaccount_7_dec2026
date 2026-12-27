@@ -32,10 +32,10 @@ export async function POST(request: Request) {
       return NextResponse.json({ error: "rows array required" }, { status: 400 });
     }
 
-    const now = new Date();
-    const curStartYear = now.getMonth() >= 3 ? now.getFullYear() : now.getFullYear() - 1;
+    const ist = new Date(Date.now() + 330 * 60_000);
+    const curStartYear = ist.getUTCMonth() >= 3 ? ist.getUTCFullYear() : ist.getUTCFullYear() - 1;
     const defaultFy = `${curStartYear}-${String(curStartYear + 1).slice(-2)}`;
-    const m = now.getMonth();
+    const m = ist.getUTCMonth();
     const defaultQuarter: TdsQuarter = m >= 3 && m <= 5 ? "Q1" : m >= 6 && m <= 8 ? "Q2" : m >= 9 && m <= 11 ? "Q3" : "Q4";
 
     const result = evaluateTdsWorkingWorkspace({

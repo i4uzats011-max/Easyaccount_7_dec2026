@@ -144,8 +144,10 @@ export async function POST(request: Request) {
     const proposal: PendingRuleProposal = {
       proposalId: `prop-${Date.now()}`,
       domain: d.domain,
-      notificationRef: d.notificationRef || `Manual / Notification Update (${new Date().toISOString().slice(0, 10)})`,
-      effectiveFrom: d.effectiveFrom || new Date().toISOString().slice(0, 10),
+      notificationRef:
+        d.notificationRef ||
+        `Manual / Notification Update (${new Date(Date.now() + 330 * 60_000).toISOString().slice(0, 10)})`,
+      effectiveFrom: d.effectiveFrom || new Date(Date.now() + 330 * 60_000).toISOString().slice(0, 10),
       proposedAt: new Date().toISOString(),
       proposedBy: user.email || user.id,
       diffs,

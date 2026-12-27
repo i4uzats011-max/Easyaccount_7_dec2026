@@ -583,7 +583,7 @@ export function createDefaultGstConfig(params: {
   const {
     mode,
     accounts,
-    postingDate = new Date().toISOString().slice(0, 10),
+    postingDate = new Date(Date.now() + 330 * 60_000).toISOString().slice(0, 10),
     initialParty = null,
     initialPartyName = "",
     initialAmount = "",

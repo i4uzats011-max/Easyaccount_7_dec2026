@@ -1177,9 +1177,11 @@ export function SalesInvoiceStudio({
   const [supplierBillNoCustomized, setSupplierBillNoCustomized] = useState(false);
   const [suggestedPartyBillNo, setSuggestedPartyBillNo] = useState<string | null>(null);
   const [showEffectivePopover, setShowEffectivePopover] = useState(false);
-  const [postingDate, setPostingDate] = useState(new Date().toISOString().slice(0, 10));
+  const [postingDate, setPostingDate] = useState(() =>
+    new Date(Date.now() + 330 * 60_000).toISOString().slice(0, 10)
+  );
   const [manualDateText, setManualDateText] = useState(() => {
-    const iso = new Date().toISOString().slice(0, 10);
+    const iso = new Date(Date.now() + 330 * 60_000).toISOString().slice(0, 10);
     const [y, m, d] = iso.split("-");
     return `${d}-${m}-${y}`;
   });
@@ -1363,16 +1365,20 @@ export function SalesInvoiceStudio({
   const [paymentTermsDays, setPaymentTermsDays] = useState("");
   const [manualDueDate, setManualDueDate] = useState("");
   const [referenceNo, setReferenceNo] = useState("");
-  const [supplierInvoiceDate, setSupplierInvoiceDate] = useState(new Date().toISOString().slice(0, 10));
+  const [supplierInvoiceDate, setSupplierInvoiceDate] = useState(() =>
+    new Date(Date.now() + 330 * 60_000).toISOString().slice(0, 10)
+  );
   const [supplierInvoiceDateText, setSupplierInvoiceDateText] = useState(() => {
-    const iso = new Date().toISOString().slice(0, 10);
+    const iso = new Date(Date.now() + 330 * 60_000).toISOString().slice(0, 10);
     const [y, m, d] = iso.split("-");
     return `${d}-${m}-${y}`;
   });
   const [supplierDateCustomized, setSupplierDateCustomized] = useState(false);
-  const [effectiveDate, setEffectiveDate] = useState(new Date().toISOString().slice(0, 10));
+  const [effectiveDate, setEffectiveDate] = useState(() =>
+    new Date(Date.now() + 330 * 60_000).toISOString().slice(0, 10)
+  );
   const [effectiveDateText, setEffectiveDateText] = useState(() => {
-    const iso = new Date().toISOString().slice(0, 10);
+    const iso = new Date(Date.now() + 330 * 60_000).toISOString().slice(0, 10);
     const [y, m, d] = iso.split("-");
     return `${d}-${m}-${y}`;
   });
@@ -6771,7 +6777,7 @@ export function SalesInvoiceStudio({
     document.body.appendChild(a);
     a.click();
     a.remove();
-    URL.revokeObjectURL(url);
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
     onStatus(`Downloaded Tally XML (${a.download}) — Ready to import into Tally Prime! ✓`);
   }
 
@@ -6868,7 +6874,7 @@ export function SalesInvoiceStudio({
     document.body.appendChild(a);
     a.click();
     a.remove();
-    URL.revokeObjectURL(url);
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
     onStatus(`Downloaded reference JSON (${a.download})! ✓`);
   }
 
@@ -15039,7 +15045,7 @@ export function SalesInvoiceStudio({
                   <button
                     type="button"
                     onClick={() => {
-                      const today = new Date().toISOString().slice(0, 10);
+                      const today = new Date(Date.now() + 330 * 60_000).toISOString().slice(0, 10);
                       setNewItemRatePeriods((p) => [
                         ...p,
                         {
@@ -17116,7 +17122,7 @@ export function SalesInvoiceStudio({
                       document.body.appendChild(a);
                       a.click();
                       a.remove();
-                      URL.revokeObjectURL(url);
+                      setTimeout(() => URL.revokeObjectURL(url), 1000);
                     }}
                     className="inline-flex items-center gap-1 rounded-lg border border-amber-300 bg-amber-50 px-3 py-1.5 font-semibold text-amber-900 hover:bg-amber-100"
                   >
@@ -17134,7 +17140,7 @@ export function SalesInvoiceStudio({
                       document.body.appendChild(a);
                       a.click();
                       a.remove();
-                      URL.revokeObjectURL(url);
+                      setTimeout(() => URL.revokeObjectURL(url), 1000);
                     }}
                     className="inline-flex items-center gap-1 rounded-lg border border-emerald-300 bg-emerald-50 px-3 py-1.5 font-semibold text-emerald-900 hover:bg-emerald-100"
                   >

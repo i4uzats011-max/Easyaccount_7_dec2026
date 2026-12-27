@@ -302,7 +302,7 @@ export function PanPartyConsolidationPanel({
   const decisionBadge = (row: ConsolidatedPanPartyRow) => {
     if (row.decisionSignal === "STOP_HOLD_EXPOSURE") {
       return (
-        <span className="inline-flex items-center gap-1 rounded-full bg-rose-100 border border-rose-300 px-2 py-0.5 text-[10px] font-bold text-rose-800">
+        <span className="inline-flex items-center gap-1 whitespace-nowrap rounded-full bg-rose-100 border border-rose-300 px-2 py-0.5 text-[10px] font-bold text-rose-800">
           <ShieldAlert className="h-3 w-3" /> {row.decisionLabel}
         </span>
       );
@@ -510,11 +510,11 @@ export function PanPartyConsolidationPanel({
                     ))}
                   </div>
                 </td>
-                <td className="py-3 px-4 text-right font-mono text-[11px]">
+                <td className="py-3 px-4 text-right font-mono text-[11px] whitespace-nowrap">
                   <div className="text-emerald-700 font-semibold">S: ₹{fmtInr(row.totalSales)}</div>
                   <div className="text-slate-500">R: ₹{fmtInr(row.totalReceipts)}</div>
                 </td>
-                <td className="py-3 px-4 text-right font-mono text-[11px]">
+                <td className="py-3 px-4 text-right font-mono text-[11px] whitespace-nowrap">
                   <div className="text-rose-700 font-semibold">P: ₹{fmtInr(row.totalPurchases)}</div>
                   <div className="text-slate-500">Pay: ₹{fmtInr(row.totalPayments)}</div>
                 </td>

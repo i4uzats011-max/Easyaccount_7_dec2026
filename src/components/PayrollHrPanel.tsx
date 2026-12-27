@@ -163,6 +163,9 @@ export function PayrollHrPanel({
   const [lastVoucherNo, setLastVoucherNo] = useState<string | null>(null);
 
   // Employee Form Modal
+  const [todayIst] = useState(() =>
+    new Date(Date.now() + 330 * 60_000).toISOString().slice(0, 10)
+  );
   const [showEmpModal, setShowEmpModal] = useState(false);
   const [editEmpId, setEditEmpId] = useState<string | null>(null);
   const [empCode, setEmpCode] = useState("");
@@ -172,7 +175,11 @@ export function PayrollHrPanel({
   const [dob, setDob] = useState("1996-01-01");
   const [gender, setGender] = useState<"M" | "F" | "T">("M");
   const [maritalStatus, setMaritalStatus] = useState<"SINGLE" | "MARRIED">("SINGLE");
-  const [doj, setDoj] = useState(() => currentEntity?.books_beginning_from || new Date().toISOString().slice(0, 10));
+  const [doj, setDoj] = useState(
+    () =>
+      currentEntity?.books_beginning_from ||
+      new Date(Date.now() + 330 * 60_000).toISOString().slice(0, 10)
+  );
   const [doe, setDoe] = useState("");
   const [exitReason, setExitReason] = useState("");
   const [designation, setDesignation] = useState("Executive");
@@ -204,7 +211,9 @@ export function PayrollHrPanel({
   const [tdsMonthly, setTdsMonthly] = useState("0");
   const [empStatus, setEmpStatus] = useState<"ACTIVE" | "INACTIVE" | "RESIGNED">("ACTIVE");
   const [empEffectiveFrom, setEmpEffectiveFrom] = useState(
-    () => currentEntity?.books_beginning_from || new Date().toISOString().slice(0, 10)
+    () =>
+      currentEntity?.books_beginning_from ||
+      new Date(Date.now() + 330 * 60_000).toISOString().slice(0, 10)
   );
   const [empChangeNote, setEmpChangeNote] = useState("");
   const [historyEmp, setHistoryEmp] = useState<ApiEmployee | null>(null);
@@ -224,7 +233,9 @@ export function PayrollHrPanel({
   }, [showEmpModal, historyEmp]);
 
   // Attendance Day Focus
-  const [selectedAttDate, setSelectedAttDate] = useState(() => new Date().toISOString().slice(0, 10));
+  const [selectedAttDate, setSelectedAttDate] = useState(() =>
+    new Date(Date.now() + 330 * 60_000).toISOString().slice(0, 10)
+  );
 
   async function loadPayrollData() {
     if (!currentEntity) return;
@@ -266,7 +277,10 @@ export function PayrollHrPanel({
     setDob("1996-01-01");
     setGender("M");
     setMaritalStatus("SINGLE");
-    setDoj(currentEntity?.books_beginning_from || new Date().toISOString().slice(0, 10));
+    setDoj(
+      currentEntity?.books_beginning_from ||
+        new Date(Date.now() + 330 * 60_000).toISOString().slice(0, 10)
+    );
     setDoe("");
     setExitReason("");
     setDesignation("Executive");
@@ -297,7 +311,10 @@ export function PayrollHrPanel({
     setPtAmount("0");
     setTdsMonthly("0");
     setEmpStatus("ACTIVE");
-    setEmpEffectiveFrom(currentEntity?.books_beginning_from || new Date().toISOString().slice(0, 10));
+    setEmpEffectiveFrom(
+      currentEntity?.books_beginning_from ||
+        new Date(Date.now() + 330 * 60_000).toISOString().slice(0, 10)
+    );
     setEmpChangeNote("Initial Joining Profile");
     setShowEmpModal(true);
   }
@@ -311,7 +328,7 @@ export function PayrollHrPanel({
     setDob(emp.date_of_birth || "");
     setGender(emp.gender === "F" ? "F" : emp.gender === "T" ? "T" : "M");
     setMaritalStatus(emp.marital_status === "MARRIED" ? "MARRIED" : "SINGLE");
-    setDoj(emp.date_of_joining || new Date().toISOString().slice(0, 10));
+    setDoj(emp.date_of_joining || todayIst);
     setDoe(emp.date_of_exit || "");
     setExitReason(emp.exit_reason || "");
     setDesignation(emp.designation || "");
@@ -342,7 +359,7 @@ export function PayrollHrPanel({
     setPtAmount(String(emp.pt_amount || 0));
     setTdsMonthly(String(emp.tds_monthly || 0));
     setEmpStatus(emp.status === "INACTIVE" ? "INACTIVE" : emp.status === "RESIGNED" ? "RESIGNED" : "ACTIVE");
-    setEmpEffectiveFrom(new Date().toISOString().slice(0, 10));
+    setEmpEffectiveFrom(todayIst);
     setEmpChangeNote("");
     setShowEmpModal(true);
   }
@@ -654,7 +671,7 @@ export function PayrollHrPanel({
         ? {
             ...DEFAULT_STATUTORY_PAYROLL_CONFIG,
             ...configForm,
-            lastRuleSyncAt: new Date().toISOString().slice(0, 10),
+            lastRuleSyncAt: new Date(Date.now() + 330 * 60_000).toISOString().slice(0, 10),
           }
         : configForm;
       const res = await fetch("/api/accounting/payroll", {
@@ -674,7 +691,7 @@ export function PayrollHrPanel({
       await onReloadWorkspace();
       onStatus(
         syncNow
-          ? `Synced Latest EPF & ESIC Rules (${new Date().toISOString().slice(0, 10)}) ✓`
+          ? `Synced Latest EPF & ESIC Rules (${new Date(Date.now() + 330 * 60_000).toISOString().slice(0, 10)}) ✓`
           : `Saved EPF & ESIC Statutory Codes & Rates for ${currentEntity.company_code} ✓`
       );
     } catch (err) {

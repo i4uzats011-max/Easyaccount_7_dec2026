@@ -199,13 +199,13 @@ export async function computePanConsolidatedPartyLedgers(
           COALESCE(SUM(CASE
             WHEN v.voucher_type = 'SALES'
               AND COALESCE(v.paid_amount, 0) < v.total_amount
-              AND v.posting_date <= to_char(CURRENT_DATE - INTERVAL '90 days', 'YYYY-MM-DD')
+              AND v.posting_date <= to_char((NOW() AT TIME ZONE 'Asia/Kolkata')::date - INTERVAL '90 days', 'YYYY-MM-DD')
             THEN (v.total_amount - COALESCE(v.paid_amount, 0))::numeric ELSE 0 END), 0)::float8 AS overdue_90_sales,
           COALESCE(SUM(CASE
             WHEN v.voucher_type = 'PURCHASE'
               AND v.gst_amount > 0
               AND COALESCE(v.paid_amount, 0) < v.total_amount
-              AND v.posting_date <= to_char(CURRENT_DATE - INTERVAL '180 days', 'YYYY-MM-DD')
+              AND v.posting_date <= to_char((NOW() AT TIME ZONE 'Asia/Kolkata')::date - INTERVAL '180 days', 'YYYY-MM-DD')
             THEN (v.total_amount - COALESCE(v.paid_amount, 0))::numeric ELSE 0 END), 0)::float8 AS overdue_180_purchase
         FROM vouchers v
         WHERE v.tenant_id = ${tenantId}::uuid

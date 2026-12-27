@@ -308,7 +308,7 @@ export async function POST(request: Request) {
 
     const setObj: Partial<typeof vouchers.$inferInsert> = {
       altered_by: user.email || user.id,
-      altered_on: new Date().toISOString().slice(0, 10),
+      altered_on: new Date(Date.now() + 330 * 60_000).toISOString().slice(0, 10),
     };
     if (d.status !== undefined) setObj.status = d.status;
     if (d.effectiveDate !== undefined) setObj.effective_date = d.effectiveDate;

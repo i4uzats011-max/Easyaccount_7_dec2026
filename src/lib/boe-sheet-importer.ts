@@ -77,11 +77,24 @@ export function normalizeSheetUnit(raw: string): string {
   return s.replace(/[^A-Z0-9]/g, "").slice(0, 8) || "PCS";
 }
 
+function todayIstIso(): string {
+  return new Date(Date.now() + 330 * 60_000).toISOString().slice(0, 10);
+}
+
+function isValidUtcDate(y: number, m: number, d: number): boolean {
+  if (y < 1990 || y > 2100 || m < 1 || m > 12 || d < 1 || d > 31) return false;
+  const dt = new Date(Date.UTC(y, m - 1, d));
+  return dt.getUTCFullYear() === y && dt.getUTCMonth() === m - 1 && dt.getUTCDate() === d;
+}
+
 /** Convert Excel serial date (e.g. 46019), DD/MM/YYYY, DD-MM-YYYY, or YYYY-MM-DD into YYYY-MM-DD. */
 export function normalizeSheetDate(raw: unknown): string {
   const s = String(raw ?? "").trim();
-  if (!s) return new Date().toISOString().slice(0, 10);
-  if (/^\d{4}-(0[1-9]|1[0-2])-(0[1-9]|[12]\d|3[01])$/.test(s)) return s;
+  if (!s) return todayIstIso();
+  const isoM = s.match(/^(\d{4})-(0[1-9]|1[0-2])-(0[1-9]|[12]\d|3[01])$/);
+  if (isoM) {
+    return isValidUtcDate(Number(isoM[1]), Number(isoM[2]), Number(isoM[3])) ? s : todayIstIso();
+  }
   const dmy = s.match(/^(\d{1,2})[./-](\d{1,2})[./-](\d{2,4})$/);
   if (dmy) {
     let dNum = Number(dmy[1]);
@@ -92,10 +105,10 @@ export function normalizeSheetDate(raw: unknown): string {
       dNum = mNum;
       mNum = tmp;
     }
-    if (dNum >= 1 && dNum <= 31 && mNum >= 1 && mNum <= 12) {
+    const yr = Number(dmy[3].length === 2 ? `20${dmy[3]}` : dmy[3]);
+    if (isValidUtcDate(yr, mNum, dNum)) {
       const dd = String(dNum).padStart(2, "0");
       const mm = String(mNum).padStart(2, "0");
-      const yr = dmy[3].length === 2 ? `20${dmy[3]}` : dmy[3];
       return `${yr}-${mm}-${dd}`;
     }
   }
@@ -105,7 +118,7 @@ export function normalizeSheetDate(raw: unknown): string {
     const ms = Date.UTC(1899, 11, 30) + Math.round(numVal) * 86400000;
     return new Date(ms).toISOString().slice(0, 10);
   }
-  return new Date().toISOString().slice(0, 10);
+  return todayIstIso();
 }
 
 function safeNum(val: unknown): number {
@@ -442,8 +455,8 @@ export function parseTabularSheetRows(rows: string[][]): NormalizedVoucherDraft[
   if (cItem < 0) return [];
 
   const groups = new Map<string, NormalizedVoucherDraft>();
-  let carryDate = new Date().toISOString().slice(0, 10);
-  let carryInv = `IMP-${new Date().toISOString().slice(5, 10).replace("-", "")}`;
+  let carryDate = todayIstIso();
+  let carryInv = `IMP-${todayIstIso().slice(5, 10).replace("-", "")}`;
   let carryBoe = "";
   let carryBoeDt = "";
   let carryPort = "INNSA1";

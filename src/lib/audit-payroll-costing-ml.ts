@@ -200,7 +200,7 @@ export async function runCompaniesActMl(tenantId: string) {
       WHERE tenant_id = ${tenantId}::uuid AND status = 'POSTED'
         AND voucher_type IN ('PURCHASE','EXPENSE') AND COALESCE(payment_status, 'OPEN') <> 'PAID'
         AND COALESCE(paid_amount,0) < total_amount
-        AND posting_date <= to_char(CURRENT_DATE - INTERVAL '45 days', 'YYYY-MM-DD')
+        AND posting_date <= to_char((NOW() AT TIME ZONE 'Asia/Kolkata')::date - INTERVAL '45 days', 'YYYY-MM-DD')
     `),
     db.execute(sql`
       SELECT COUNT(*)::int AS dir_loan_cnt
@@ -280,8 +280,8 @@ export async function runForexFemaMl(tenantId: string) {
       COUNT(*)::int AS vch_cnt,
       COALESCE(SUM(CASE WHEN voucher_type = 'SALES' THEN total_amount::numeric ELSE 0 END), 0)::float8 AS exp_inr,
       COALESCE(SUM(CASE WHEN voucher_type = 'PURCHASE' THEN total_amount::numeric ELSE 0 END), 0)::float8 AS imp_inr,
-      COUNT(*) FILTER (WHERE voucher_type = 'SALES' AND COALESCE(payment_status, 'OPEN') <> 'PAID' AND posting_date <= to_char(CURRENT_DATE - INTERVAL '270 days', 'YYYY-MM-DD'))::int AS edpms_9m_overdue,
-      COUNT(*) FILTER (WHERE voucher_type = 'PURCHASE' AND COALESCE(payment_status, 'OPEN') <> 'PAID' AND posting_date <= to_char(CURRENT_DATE - INTERVAL '180 days', 'YYYY-MM-DD'))::int AS idpms_6m_overdue
+      COUNT(*) FILTER (WHERE voucher_type = 'SALES' AND COALESCE(payment_status, 'OPEN') <> 'PAID' AND posting_date <= to_char((NOW() AT TIME ZONE 'Asia/Kolkata')::date - INTERVAL '270 days', 'YYYY-MM-DD'))::int AS edpms_9m_overdue,
+      COUNT(*) FILTER (WHERE voucher_type = 'PURCHASE' AND COALESCE(payment_status, 'OPEN') <> 'PAID' AND posting_date <= to_char((NOW() AT TIME ZONE 'Asia/Kolkata')::date - INTERVAL '180 days', 'YYYY-MM-DD'))::int AS idpms_6m_overdue
     FROM vouchers
     WHERE tenant_id = ${tenantId}::uuid AND status = 'POSTED'
       AND (currency_code <> 'INR' OR is_import = true OR COALESCE(TRIM(bill_of_entry_no),'') <> '')

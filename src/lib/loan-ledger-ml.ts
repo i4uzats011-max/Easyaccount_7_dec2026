@@ -195,12 +195,12 @@ export async function runGstKnowledgeAuditMl(tenantId: string): Promise<GstKnowl
         COUNT(*) FILTER (
           WHERE voucher_type IN ('PURCHASE','EXPENSE') AND gst_amount > 0 AND COALESCE(payment_status, 'OPEN') <> 'PAID'
             AND COALESCE(paid_amount,0) < total_amount
-            AND posting_date <= to_char(CURRENT_DATE - INTERVAL '180 days', 'YYYY-MM-DD')
+            AND posting_date <= to_char((NOW() AT TIME ZONE 'Asia/Kolkata')::date - INTERVAL '180 days', 'YYYY-MM-DD')
         )::int AS cnt_180,
         COALESCE(SUM(CASE
           WHEN voucher_type IN ('PURCHASE','EXPENSE') AND gst_amount > 0 AND COALESCE(payment_status, 'OPEN') <> 'PAID'
             AND COALESCE(paid_amount,0) < total_amount
-            AND posting_date <= to_char(CURRENT_DATE - INTERVAL '180 days', 'YYYY-MM-DD')
+            AND posting_date <= to_char((NOW() AT TIME ZONE 'Asia/Kolkata')::date - INTERVAL '180 days', 'YYYY-MM-DD')
           THEN gst_amount::numeric * GREATEST(0, 1 - COALESCE(paid_amount,0) / NULLIF(total_amount,0))
           ELSE 0 END), 0)::float8 AS risk_180,
         COUNT(*) FILTER (

@@ -99,6 +99,13 @@ const MONTH_MAP: Record<string, string> = {
 
 const MAX_PARSED_TXNS = 2000;
 
+function formatValidUtcIso(y: number, m: number, d: number): string {
+  if (y < 1990 || y > 2100 || m < 1 || m > 12 || d < 1 || d > 31) return "";
+  const dt = new Date(Date.UTC(y, m - 1, d));
+  if (dt.getUTCFullYear() !== y || dt.getUTCMonth() !== m - 1 || dt.getUTCDate() !== d) return "";
+  return `${String(y).padStart(4, "0")}-${String(m).padStart(2, "0")}-${String(d).padStart(2, "0")}`;
+}
+
 export function normalizeIndianBankDate(raw: string | number): string {
   if (typeof raw === "number" && raw > 30000 && raw < 80000) {
     const ms = Date.UTC(1899, 11, 30) + Math.round(raw) * 86400 * 1000;
@@ -115,41 +122,27 @@ export function normalizeIndianBankDate(raw: string | number): string {
   }
   const iso = s.match(/^(\d{4})[-/.](\d{1,2})[-/.](\d{1,2})/);
   if (iso) {
-    const mo = Number(iso[2]);
-    const da = Number(iso[3]);
-    if (mo >= 1 && mo <= 12 && da >= 1 && da <= 31) {
-      return `${iso[1]}-${iso[2].padStart(2, "0")}-${iso[3].padStart(2, "0")}`;
-    }
+    return formatValidUtcIso(Number(iso[1]), Number(iso[2]), Number(iso[3]));
   }
   const dmyNum = s.match(/^(\d{1,2})[-/.](\d{1,2})[-/.](\d{2,4})/);
   if (dmyNum) {
-    const yr = dmyNum[3].length === 2 ? `20${dmyNum[3]}` : dmyNum[3];
-    const mo = Number(dmyNum[2]);
-    const da = Number(dmyNum[1]);
-    if (mo >= 1 && mo <= 12 && da >= 1 && da <= 31 && Number(yr) >= 1990 && Number(yr) <= 2100) {
-      return `${yr}-${dmyNum[2].padStart(2, "0")}-${dmyNum[1].padStart(2, "0")}`;
-    }
+    const yr = Number(dmyNum[3].length === 2 ? `20${dmyNum[3]}` : dmyNum[3]);
+    return formatValidUtcIso(yr, Number(dmyNum[2]), Number(dmyNum[1]));
   }
   const dmyText = s.match(/^(\d{1,2})[-/\s.]([A-Za-z]{3,9})[-/\s.,]?(\d{2,4})/);
   if (dmyText) {
     const m = MONTH_MAP[dmyText[2].toLowerCase()];
     if (m) {
-      const yr = dmyText[3].length === 2 ? `20${dmyText[3]}` : dmyText[3];
-      const da = Number(dmyText[1]);
-      if (da >= 1 && da <= 31 && Number(yr) >= 1990 && Number(yr) <= 2100) {
-        return `${yr}-${m}-${dmyText[1].padStart(2, "0")}`;
-      }
+      const yr = Number(dmyText[3].length === 2 ? `20${dmyText[3]}` : dmyText[3]);
+      return formatValidUtcIso(yr, Number(m), Number(dmyText[1]));
     }
   }
   const mdyText = s.match(/^([A-Za-z]{3,9})[-/\s.](\d{1,2})[-/\s.,]+(\d{2,4})/);
   if (mdyText) {
     const m = MONTH_MAP[mdyText[1].toLowerCase()];
     if (m) {
-      const yr = mdyText[3].length === 2 ? `20${mdyText[3]}` : mdyText[3];
-      const da = Number(mdyText[2]);
-      if (da >= 1 && da <= 31) {
-        return `${yr}-${m}-${mdyText[2].padStart(2, "0")}`;
-      }
+      const yr = Number(mdyText[3].length === 2 ? `20${mdyText[3]}` : mdyText[3]);
+      return formatValidUtcIso(yr, Number(m), Number(mdyText[2]));
     }
   }
   return "";

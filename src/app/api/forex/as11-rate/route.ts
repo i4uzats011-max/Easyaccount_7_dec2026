@@ -26,7 +26,7 @@ function normalizeDate(raw: string | null): string {
     const dt = new Date(Date.UTC(y, m - 1, d));
     if (dt.getUTCFullYear() === y && dt.getUTCMonth() === m - 1 && dt.getUTCDate() === d) return s;
   }
-  return new Date().toISOString().slice(0, 10);
+  return new Date(Date.now() + 330 * 60_000).toISOString().slice(0, 10);
 }
 
 export async function GET(request: Request) {
@@ -64,7 +64,7 @@ export async function GET(request: Request) {
     });
   }
 
-  const todayIso = new Date().toISOString().slice(0, 10);
+  const todayIso = new Date(Date.now() + 330 * 60_000).toISOString().slice(0, 10);
   const fetchDate = requestedDate > todayIso ? todayIso : requestedDate;
   const cacheKey = `${from}_${to}_${fetchDate}`;
   const cached = rateCache.get(cacheKey);

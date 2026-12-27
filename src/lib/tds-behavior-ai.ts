@@ -167,8 +167,8 @@ function resolveFyDates(fy?: string): { fyLabel: string; from: string; to: strin
     const startY = Number(m[1]);
     return { fyLabel: `FY ${startY}-${m[2]}`, from: `${startY}-04-01`, to: `${startY + 1}-03-31` };
   }
-  const now = new Date();
-  const startY = now.getUTCMonth() >= 3 ? now.getUTCFullYear() : now.getUTCFullYear() - 1;
+  const istNow = new Date(Date.now() + 330 * 60_000);
+  const startY = istNow.getUTCMonth() >= 3 ? istNow.getUTCFullYear() : istNow.getUTCFullYear() - 1;
   return {
     fyLabel: `FY ${startY}-${String(startY + 1).slice(2)}`,
     from: `${startY}-04-01`,

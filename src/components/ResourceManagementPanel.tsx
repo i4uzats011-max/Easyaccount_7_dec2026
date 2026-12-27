@@ -66,8 +66,12 @@ export function ResourceManagementPanel({
   const [aResId, setAResId] = useState("");
   const [aProj, setAProj] = useState("");
   const [aAssigned, setAAssigned] = useState("");
-  const [aStart, setAStart] = useState(() => new Date().toISOString().slice(0, 10));
-  const [aEnd, setAEnd] = useState(() => new Date(Date.now() + 7 * 86400000).toISOString().slice(0, 10));
+  const [aStart, setAStart] = useState(() =>
+    new Date(Date.now() + 330 * 60_000).toISOString().slice(0, 10)
+  );
+  const [aEnd, setAEnd] = useState(() =>
+    new Date(Date.now() + 330 * 60_000 + 7 * 86400000).toISOString().slice(0, 10)
+  );
   const [aUnits, setAUnits] = useState("8");
   const [aRate, setARate] = useState("");
 

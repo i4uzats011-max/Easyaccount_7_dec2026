@@ -1618,7 +1618,7 @@ export async function computeFinancialStatements(
       .select({
         entityId: inventoryItems.entity_id,
         totalSkus: sql<number>`count(*)::int`,
-        totalVal: sql<string>`COALESCE(SUM(${inventoryItems.qty_on_hand} * ${inventoryItems.avg_cost}), 0)::numeric(16,2)`,
+        totalVal: sql<string>`COALESCE(SUM(CASE WHEN ${inventoryItems.qty_on_hand} > 0 AND ${inventoryItems.avg_cost} > 0 THEN ${inventoryItems.qty_on_hand} * ${inventoryItems.avg_cost} ELSE 0 END), 0)::numeric(16,2)`,
         lowStockCount: sql<number>`count(*) FILTER (WHERE ${inventoryItems.qty_on_hand} <= ${inventoryItems.reorder_level})::int`,
       })
       .from(inventoryItems)
@@ -1744,7 +1744,8 @@ export async function computeFinancialStatements(
       const diff = Number((item.dr - item.cr).toFixed(2));
       if (Math.abs(diff) <= 0.01) continue;
       const balance = Math.abs(diff);
-      const refDate = item.dueDate || item.date || new Date().toISOString().slice(0, 10);
+      const refDate =
+        item.dueDate || item.date || new Date(Date.now() + 330 * 60_000).toISOString().slice(0, 10);
       const refMs = new Date(refDate).getTime();
       const ageDays = Number.isFinite(refMs) ? Math.max(0, Math.floor((todayMs - refMs) / 86400000)) : 0;
       if (ageDays <= 30) agingBuckets.current0to30 += balance;
@@ -1917,7 +1918,7 @@ export async function computeFinancialStatements(
       const text = `${v.narration} ${v.party_name}`.toLowerCase();
       const isGoods206c1 = ["scrap", "timber", "tendu", "mineral"].some((k) => text.includes(k));
       const isMotorVehicle1F = text.includes("motor vehicle") && amt >= 1000000;
-      const isLegacy1H = Boolean(pDate && pDate < "2025-04-01" && amt >= 5000000);
+      const isLegacy1H = Boolean(pDate && pDate < "2025-04-01" && amt > 5000000);
       return (isGoods206c1 || isMotorVehicle1F || isLegacy1H) && Number(v.tds_amount) <= 0;
     })
     .slice(0, 100)
@@ -2100,9 +2101,10 @@ export async function computeFinancialStatements(
         : "EXEMPT (Turnover <= Rs 5 Cr)",
     preparedGstr9: {
       fy: (() => {
-        const ref = opts?.fromDate || new Date().toISOString().slice(0, 10);
-        const y = Number(ref.slice(0, 4)) || new Date().getFullYear();
-        const m = Number(ref.slice(5, 7)) || (new Date().getMonth() + 1);
+        const ist = new Date(Date.now() + 330 * 60_000);
+        const ref = opts?.fromDate || ist.toISOString().slice(0, 10);
+        const y = Number(ref.slice(0, 4)) || ist.getUTCFullYear();
+        const m = Number(ref.slice(5, 7)) || (ist.getUTCMonth() + 1);
         const sy = m >= 4 ? y : y - 1;
         return `${sy}-${String((sy + 1) % 100).padStart(2, "0")}`;
       })(),
@@ -2117,9 +2119,10 @@ export async function computeFinancialStatements(
     },
     preparedGstr9c: {
       fy: (() => {
-        const ref = opts?.fromDate || new Date().toISOString().slice(0, 10);
-        const y = Number(ref.slice(0, 4)) || new Date().getFullYear();
-        const m = Number(ref.slice(5, 7)) || (new Date().getMonth() + 1);
+        const ist = new Date(Date.now() + 330 * 60_000);
+        const ref = opts?.fromDate || ist.toISOString().slice(0, 10);
+        const y = Number(ref.slice(0, 4)) || ist.getUTCFullYear();
+        const m = Number(ref.slice(5, 7)) || (ist.getUTCMonth() + 1);
         const sy = m >= 4 ? y : y - 1;
         return `${sy}-${String((sy + 1) % 100).padStart(2, "0")}`;
       })(),

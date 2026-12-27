@@ -47,7 +47,7 @@ export function auditBankEntryRow(params: {
       message: "Valid YYYY-MM-DD date required.",
     });
   } else {
-    const tomorrowIso = new Date(Date.now() + 86400000).toISOString().slice(0, 10);
+    const tomorrowIso = new Date(Date.now() + 330 * 60_000 + 86400000).toISOString().slice(0, 10);
     if (params.date > tomorrowIso) {
       issues.push({
         code: "FUTURE_DATE",

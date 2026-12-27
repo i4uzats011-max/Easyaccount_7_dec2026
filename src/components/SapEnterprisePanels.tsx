@@ -649,7 +649,7 @@ export function InventoryPanel({
           godownName: moveGodownName || "Main Location",
           unitQuantities,
           unitCost: Number(moveCost),
-          movementDate: new Date().toISOString().slice(0, 10),
+          movementDate: new Date(Date.now() + 330 * 60_000).toISOString().slice(0, 10),
           allowNegativeStock: true,
         }),
       });
@@ -1406,7 +1406,12 @@ export function PartiesAgingPanel({
   const [depRatePct, setDepRatePct] = useState("15");
   const [depUsefulLife, setDepUsefulLife] = useState("10");
   const [depResidualPct, setDepResidualPct] = useState("5");
-  const [depPutToUseDate, setDepPutToUseDate] = useState(() => new Date().toISOString().slice(0, 10));
+  const [todayIst] = useState(() =>
+    new Date(Date.now() + 330 * 60_000).toISOString().slice(0, 10)
+  );
+  const [depPutToUseDate, setDepPutToUseDate] = useState(() =>
+    new Date(Date.now() + 330 * 60_000).toISOString().slice(0, 10)
+  );
   const [busy, setBusy] = useState(false);
 
   function loadPartyForEdit(p: PartyProfile) {
@@ -1795,7 +1800,7 @@ export function PartiesAgingPanel({
                 principal: Number(loanPrincipal),
                 annualRatePct: Number(interestRatePct),
                 tenureMonths: Number(loanTenureMonths) || 12,
-                startDateIso: nextDueDate || new Date().toISOString().slice(0, 10),
+                startDateIso: nextDueDate || todayIst,
                 method: loanSchedMethod,
                 tdsRatePct: Number(loanTdsRate) || 0,
               });
@@ -2185,9 +2190,11 @@ export function ExceptionsPanel({
     const url = URL.createObjectURL(blob);
     const a = document.createElement("a");
     a.href = url;
-    a.download = `statutory-tax-180day-exceptions-${new Date().toISOString().slice(0, 10)}.csv`;
+    a.download = `statutory-tax-180day-exceptions-${new Date(Date.now() + 330 * 60_000).toISOString().slice(0, 10)}.csv`;
+    document.body.appendChild(a);
     a.click();
-    URL.revokeObjectURL(url);
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
   }
 
   const sections = [
@@ -2717,7 +2724,7 @@ export function Gstr9CompliancePanel({
     document.body.appendChild(a);
     a.click();
     a.remove();
-    URL.revokeObjectURL(url);
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
   }
 
   return (
@@ -3503,8 +3510,9 @@ export function GspEwayConsole({
     if (!tenantId) return;
     setBusy(true);
     try {
-      const nowD = new Date();
-      const safePeriod = retPeriod || `${String(nowD.getMonth() + 1).padStart(2, "0")}${nowD.getFullYear()}`;
+      const istNow = new Date(Date.now() + 330 * 60_000);
+      const safePeriod =
+        retPeriod || `${String(istNow.getUTCMonth() + 1).padStart(2, "0")}${istNow.getUTCFullYear()}`;
       const res = await fetch(
         `/api/accounting/reports?tenantId=${encodeURIComponent(tenantId)}${
           entityId ? `&entityId=${encodeURIComponent(entityId)}` : ""
@@ -3519,8 +3527,10 @@ export function GspEwayConsole({
       a.href = url;
       const suffix = kind === "gstr1" && iffMode ? "GSTR1_IFF" : kind.toUpperCase();
       a.download = `${json.gstr1?.gstin || "GST"}_${suffix}_${safePeriod}.json`;
+      document.body.appendChild(a);
       a.click();
-      URL.revokeObjectURL(url);
+      a.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 1000);
       dispatch(
         notifySaveSuccess({
           kind: "GENERAL",
@@ -3954,7 +3964,9 @@ export function GspEwayConsole({
           <div className="flex flex-wrap gap-2">
             <button
               type="button"
-              onClick={() => setGstRuleSyncDate(new Date().toISOString().slice(0, 10))}
+              onClick={() =>
+                setGstRuleSyncDate(new Date(Date.now() + 330 * 60_000).toISOString().slice(0, 10))
+              }
               className="inline-flex items-center gap-1 rounded border border-emerald-500/40 bg-emerald-500/15 px-2.5 py-1 text-[11px] font-semibold text-emerald-200 hover:bg-emerald-500/25"
             >
               <RefreshCw className="h-3 w-3" /> Sync GST Rules
@@ -4100,7 +4112,9 @@ export function EntityModulesConfigCard({
           },
         ]
   );
-  const [effectiveFrom, setEffectiveFrom] = useState(() => new Date().toISOString().slice(0, 10));
+  const [effectiveFrom, setEffectiveFrom] = useState(() =>
+    new Date(Date.now() + 330 * 60_000).toISOString().slice(0, 10)
+  );
   const [showMasterHistory, setShowMasterHistory] = useState(false);
   const [gstin, setGstin] = useState(entity.gstin ?? "");
   const [tan, setTan] = useState(entity.tan_number ?? "");
@@ -4849,7 +4863,7 @@ export function ManufacturingPanel({
     document.body.appendChild(a);
     a.click();
     a.remove();
-    URL.revokeObjectURL(url);
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
   }
 
   const totalActualSpend = orders.reduce(

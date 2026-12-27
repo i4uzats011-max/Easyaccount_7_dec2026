@@ -621,7 +621,9 @@ export function parseEmployeeBulkCsv(csvText: string): {
       hra,
       conveyanceAllowance,
       specialAllowance,
-      dateOfJoining: /^\d{4}-\d{2}-\d{2}$/.test(get(iDoj)) ? get(iDoj) : new Date().toISOString().slice(0, 10),
+      dateOfJoining: /^\d{4}-\d{2}-\d{2}$/.test(get(iDoj))
+        ? get(iDoj)
+        : new Date(Date.now() + 330 * 60_000).toISOString().slice(0, 10),
       bankAccountNo: get(iAcc),
       bankIfsc,
       department: get(iDept) || "Operations",
@@ -638,13 +640,14 @@ export function parseEmployeeBulkCsv(csvText: string): {
 export function computePfEsiComplianceStatus(
   emps: EmployeePayInput[],
   monthKey: string,
-  asOfIso = new Date().toISOString().slice(0, 10),
+  asOfIso = new Date(Date.now() + 330 * 60_000).toISOString().slice(0, 10),
   config?: StatutoryPayrollConfig | null
 ) {
   const cfg = mergeStatutoryConfig(config);
+  const ist = new Date(Date.now() + 330 * 60_000);
   const [yStr, mStr] = (monthKey || asOfIso.slice(0, 7)).split("-");
-  const y = Number(yStr) || new Date().getFullYear();
-  const m = Number(mStr) || new Date().getMonth() + 1;
+  const y = Number(yStr) || ist.getUTCFullYear();
+  const m = Number(mStr) || ist.getUTCMonth() + 1;
   const dueYear = m === 12 ? y + 1 : y;
   const dueMonth = m === 12 ? 1 : m + 1;
   const dueDay = Math.max(1, Math.min(28, cfg.epfDueDay || 15));
@@ -752,7 +755,7 @@ export function generateEpfoEsicNoticeReplyDraft(input: {
 
   const subject = `Written Reply to ${input.formType.replace("_", " ")} Notice Ref: ${input.referenceNo || "PENDING"} — Period ${input.periodLabel}`;
   const letterText = [
-    `Date: ${new Date().toISOString().slice(0, 10)}`,
+    `Date: ${new Date(Date.now() + 330 * 60_000).toISOString().slice(0, 10)}`,
     `To,`,
     authority,
     ``,

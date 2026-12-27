@@ -103,7 +103,7 @@ export async function GET(request: Request) {
 
   const totalTds = relevantRows.reduce((s, r) => s + Number(r.tds_amount), 0);
   const totalBase = relevantRows.reduce((s, r) => s + Number(r.gross_amount), 0);
-  const today = new Date().toISOString().slice(0, 10).replace(/-/g, "");
+  const today = new Date(Date.now() + 330 * 60_000).toISOString().slice(0, 10).replace(/-/g, "");
 
   // NSDL/Protean FVU Pipe/Caret delimited regular statement layout (sanitize ^ and newlines to prevent record injection)
   const fvuSafe = (v: unknown) => String(v ?? "").replace(/[\^\r\n]+/g, " ").trim();

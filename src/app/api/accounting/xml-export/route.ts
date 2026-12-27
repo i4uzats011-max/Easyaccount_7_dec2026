@@ -138,7 +138,7 @@ export async function GET(request: Request) {
   });
 
   const safeSlug = companyName.replace(/[^a-zA-Z0-9_-]/g, "_").slice(0, 40);
-  const filename = `tally-export-${safeSlug}-${new Date().toISOString().slice(0, 10)}.xml`;
+  const filename = `tally-export-${safeSlug}-${new Date(Date.now() + 330 * 60_000).toISOString().slice(0, 10)}.xml`;
 
   return new NextResponse(xml, {
     status: 200,

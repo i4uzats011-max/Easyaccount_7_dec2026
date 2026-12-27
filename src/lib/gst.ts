@@ -831,11 +831,11 @@ export function buildGstReturnsPack(input: {
     data: {
       gstin: primaryGstin,
       ret_period: fp,
-      gen_dt: new Date().toISOString().slice(0, 10),
+      gen_dt: new Date(Date.now() + 330 * 60_000).toISOString().slice(0, 10),
       docdata: {
         b2b: b2b2a.map((entry) => ({
           ctin: entry.ctin,
-          supfildt: new Date().toISOString().slice(0, 10),
+          supfildt: new Date(Date.now() + 330 * 60_000).toISOString().slice(0, 10),
           inv: entry.inv,
         })),
         impg: impgList,

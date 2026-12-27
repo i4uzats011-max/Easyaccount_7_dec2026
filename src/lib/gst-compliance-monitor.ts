@@ -135,7 +135,9 @@ export function runGstComplianceMonitor(input: {
   }
 
   // 5. Upcoming Statutory Filing Calendar (exact days in current month, no hardcoded 30-day drift)
-  const today = input.todayIso ? new Date(`${input.todayIso.slice(0, 10)}T00:00:00Z`) : new Date();
+  const today = input.todayIso
+    ? new Date(`${input.todayIso.slice(0, 10)}T00:00:00Z`)
+    : new Date(Date.now() + 330 * 60_000);
   const day = today.getUTCDate();
   const daysInCurMonth = new Date(Date.UTC(today.getUTCFullYear(), today.getUTCMonth() + 1, 0)).getUTCDate();
   const calendar = [

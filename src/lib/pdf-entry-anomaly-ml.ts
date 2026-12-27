@@ -184,8 +184,14 @@ export function extractFieldsFromPdfText(text: string): ExtractedPdfFields {
     const dmy = raw.match(/^(\d{2})[-/](\d{2})[-/](20\d{2})$/);
     const cand = dmy ? `${dmy[3]}-${dmy[2]}-${dmy[1]}` : raw.replace(/\//g, "-");
     const m = cand.match(/^(\d{4})-(\d{2})-(\d{2})$/);
-    if (m && Number(m[2]) >= 1 && Number(m[2]) <= 12 && Number(m[3]) >= 1 && Number(m[3]) <= 31) {
-      normDate = cand;
+    if (m) {
+      const yy = Number(m[1]);
+      const mo = Number(m[2]);
+      const dy = Number(m[3]);
+      const dt = new Date(Date.UTC(yy, mo - 1, dy));
+      if (dt.getUTCFullYear() === yy && dt.getUTCMonth() === mo - 1 && dt.getUTCDate() === dy) {
+        normDate = cand;
+      }
     }
   }
 

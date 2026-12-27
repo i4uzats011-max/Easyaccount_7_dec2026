@@ -52,7 +52,7 @@ const postOrderSchema = z.object({
   postingDate: z
     .string()
     .regex(/^\d{4}-\d{2}-\d{2}$/)
-    .default(() => new Date().toISOString().slice(0, 10)),
+    .default(() => new Date(Date.now() + 330 * 60_000).toISOString().slice(0, 10)),
 });
 
 export async function GET(request: Request) {
@@ -142,7 +142,7 @@ export async function POST(request: Request) {
       confirmed: {
         invoiceNo: d.bomCode.toUpperCase(),
         partyName: d.finishedProductName,
-        invoiceDate: new Date().toISOString().slice(0, 10),
+        invoiceDate: new Date(Date.now() + 330 * 60_000).toISOString().slice(0, 10),
         voucherType: "BOM",
         items: d.components.map((c) => ({ itemName: c.itemName })),
       },

@@ -127,7 +127,7 @@ export async function POST(request: Request) {
       .where(and(eq(vouchers.tenant_id, body.tenantId), eq(vouchers.entity_id, body.entityId)))
   ).filter((v) => v.status !== "CANCELLED" && v.status !== "REVERSED");
 
-  const today = new Date().toISOString().slice(0, 10);
+  const today = new Date(Date.now() + 330 * 60_000).toISOString().slice(0, 10);
   const lockedUntil =
     entFlags.booksLockedUntil && /^\d{4}-\d{2}-\d{2}$/.test(entFlags.booksLockedUntil)
       ? entFlags.booksLockedUntil

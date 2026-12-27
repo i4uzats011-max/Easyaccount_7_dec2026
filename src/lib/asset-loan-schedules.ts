@@ -38,8 +38,12 @@ export interface LoanScheduleSummary {
   rows: LoanScheduleRow[];
 }
 
+function todayIstIso(): string {
+  return new Date(Date.now() + 330 * 60_000).toISOString().slice(0, 10);
+}
+
 function addMonthsIso(startIso: string, months: number): string {
-  const base = /^\d{4}-\d{2}-\d{2}/.test(startIso) ? startIso.slice(0, 10) : new Date().toISOString().slice(0, 10);
+  const base = /^\d{4}-\d{2}-\d{2}/.test(startIso) ? startIso.slice(0, 10) : todayIstIso();
   const [y, m, d] = base.split("-").map(Number);
   const dt = new Date(Date.UTC(y, m - 1 + months, Math.min(d, 28)));
   return dt.toISOString().slice(0, 10);
@@ -58,7 +62,7 @@ export function generateLoanSchedule(input: {
   const n = Math.max(1, Math.min(360, Math.round(input.tenureMonths || 12)));
   const method = input.method ?? "REDUCING_EMI";
   const tdsPct = Math.max(0, Math.min(30, Number(input.tdsRatePct) || 0));
-  const startIso = input.startDateIso || new Date().toISOString().slice(0, 10);
+  const startIso = input.startDateIso || todayIstIso();
 
   const monthlyRate = rate / 1200;
   let stdEmi = 0;
@@ -178,7 +182,7 @@ export interface AssetDepreciationScheduleRow {
 }
 
 export function getIndianFyBounds(dateIso: string): { fyStart: string; fyEnd: string; fyLabel: string; fyStartYear: number } {
-  const clean = /^\d{4}-\d{2}-\d{2}/.test(dateIso) ? dateIso.slice(0, 10) : new Date().toISOString().slice(0, 10);
+  const clean = /^\d{4}-\d{2}-\d{2}/.test(dateIso) ? dateIso.slice(0, 10) : todayIstIso();
   const [y, m] = clean.split("-").map(Number);
   const startYr = m >= 4 ? y : y - 1;
   return {
@@ -216,7 +220,7 @@ export function computeFixedAssetDepreciationSchedule(input: {
   const cost = Math.max(0, round2(input.cost));
   const useDate = /^\d{4}-\d{2}-\d{2}/.test(input.putToUseDateIso)
     ? input.putToUseDateIso.slice(0, 10)
-    : new Date().toISOString().slice(0, 10);
+    : todayIstIso();
   const blockMeta = INCOME_TAX_ASSET_BLOCKS.find((b) => b.code === input.blockCode);
   const years = Math.max(1, Math.min(20, Math.round(input.years ?? 5)));
   const disposalFirstYr = Math.max(0, round2(input.disposalValue ?? 0));

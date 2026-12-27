@@ -790,7 +790,7 @@ export async function PATCH(request: Request) {
     const prevHist = Array.isArray(currentFlags.masterProfileHistory)
       ? currentFlags.masterProfileHistory
       : [];
-    const effDate = d.effectiveFrom || new Date().toISOString().slice(0, 10);
+    const effDate = d.effectiveFrom || new Date(Date.now() + 330 * 60_000).toISOString().slice(0, 10);
     nextFlags.masterProfileHistory = [
       {
         effectiveFrom: effDate,

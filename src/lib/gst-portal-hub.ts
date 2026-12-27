@@ -618,7 +618,7 @@ export interface NoticeRiskTrigger {
  */
 export function scanBooksForNoticeRisks(
   vouchers: Array<VoucherLikeForGstHub & { voucher_number?: string; party_gstin?: string | null; eway_bill_no?: string | null; payment_status?: string | null }>,
-  asOfIso = new Date().toISOString().slice(0, 10)
+  asOfIso = new Date(Date.now() + 330 * 60_000).toISOString().slice(0, 10)
 ): NoticeRiskTrigger[] {
   const asOfMs = Date.parse(`${asOfIso.slice(0, 10)}T00:00:00Z`) || Date.now();
   const triggers: NoticeRiskTrigger[] = [];

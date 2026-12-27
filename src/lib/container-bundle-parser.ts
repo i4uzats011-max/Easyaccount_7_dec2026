@@ -209,7 +209,8 @@ export function parseCommercialInvoiceText(layoutText: string): ParsedInvoicePdf
     full.match(/Invoice\s*No[\s\S]{0,140}?Date\s*[:\-]?\s*(\d{1,2}[\/\-]\d{1,2}[\/\-]20\d{2}|20\d{2}-\d{2}-\d{2})/i)?.[1] ||
     full.match(/\b(\d{2}[\/\-]\d{2}[\/\-]20\d{2})\b/)?.[1] ||
     "";
-  const invoiceDate = toIsoDate(rawDate) || new Date().toISOString().slice(0, 10);
+  const invoiceDate =
+    toIsoDate(rawDate) || new Date(Date.now() + 330 * 60_000).toISOString().slice(0, 10);
 
   const containerNo =
     full.match(/Container\s*No\.?\s*[:\-]?\s*([A-Z]{4}\d{7})/i)?.[1]?.toUpperCase() ||
@@ -942,7 +943,10 @@ export function buildContainerBundleDraft(params: {
   const boeDate = boe?.boeDate || baseSheet?.boeOrShippingBillDate || "";
   const portCode = boe?.portCode || baseSheet?.portCode || ewayDraft?.portCode || "INCML6";
   const postingDate =
-    boeDate || invoice?.invoiceDate || baseSheet?.postingDate || new Date().toISOString().slice(0, 10);
+    boeDate ||
+    invoice?.invoiceDate ||
+    baseSheet?.postingDate ||
+    new Date(Date.now() + 330 * 60_000).toISOString().slice(0, 10);
 
   const lines: NormalizedSheetLine[] = [];
   const rawBoeDescriptions: string[] = [];

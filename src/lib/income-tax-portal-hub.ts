@@ -121,7 +121,7 @@ export interface ItVoucherLike {
  */
 export function scanBooksForItNoticeRisks(
   vouchers: ItVoucherLike[],
-  asOfIso = new Date().toISOString().slice(0, 10)
+  asOfIso = new Date(Date.now() + 330 * 60_000).toISOString().slice(0, 10)
 ): ItNoticeRiskTrigger[] {
   const asOfMs = Date.parse(`${asOfIso.slice(0, 10)}T00:00:00Z`) || Date.now();
   const risks: ItNoticeRiskTrigger[] = [];
@@ -401,7 +401,7 @@ export function generateItNoticeReplyDraft(params: {
   }
 
   const lines = [
-    `Date: ${new Date().toISOString().slice(0, 10)}`,
+    `Date: ${new Date(Date.now() + 330 * 60_000).toISOString().slice(0, 10)}`,
     `To,`,
     `The Assessing Officer / National Faceless Assessment Centre (NaFAC) / CPC-TDS,`,
     `Income Tax Department, Government of India`,

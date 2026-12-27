@@ -130,7 +130,9 @@ export function GstPortalApiHub({
   const [nDin, setNDin] = useState("");
   const [nForm, setNForm] = useState<GstNoticeFormType>("ASMT-10");
   const [nPeriod, setNPeriod] = useState(retPeriod);
-  const [nDue, setNDue] = useState(() => new Date(Date.now() + 15 * 86400000).toISOString().slice(0, 10));
+  const [nDue, setNDue] = useState(() =>
+    new Date(Date.now() + 330 * 60_000 + 15 * 86400000).toISOString().slice(0, 10)
+  );
   const [nTax, setNTax] = useState("");
   const [nInt, setNInt] = useState("");
   const [nPen, setNPen] = useState("");
@@ -174,8 +176,13 @@ export function GstPortalApiHub({
 
   // Refund RFD-01 state
   const [rfCat, setRfCat] = useState<GstRefundCategory>("EXPWOP");
-  const [rfFrom, setRfFrom] = useState(() => `${new Date().getFullYear()}-${String(new Date().getMonth() + 1).padStart(2, "0")}-01`);
-  const [rfTo, setRfTo] = useState(() => new Date().toISOString().slice(0, 10));
+  const [rfFrom, setRfFrom] = useState(() => {
+    const ist = new Date(Date.now() + 330 * 60_000);
+    return `${ist.getUTCFullYear()}-${String(ist.getUTCMonth() + 1).padStart(2, "0")}-01`;
+  });
+  const [rfTo, setRfTo] = useState(() =>
+    new Date(Date.now() + 330 * 60_000).toISOString().slice(0, 10)
+  );
   const [rfIgst, setRfIgst] = useState("");
   const [rfCgst, setRfCgst] = useState("");
   const [rfSgst, setRfSgst] = useState("");

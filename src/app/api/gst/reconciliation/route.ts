@@ -258,7 +258,8 @@ export async function POST(request: Request) {
     if (rawRetPeriod && !/^(0[1-9]|1[0-2])\d{4}$/.test(rawRetPeriod)) {
       return NextResponse.json({ error: "retPeriod must be MMYYYY format (e.g. 042026)." }, { status: 400 });
     }
-    const retPeriod = rawRetPeriod || toMmYyyy(new Date().toISOString().slice(0, 10));
+    const retPeriod =
+      rawRetPeriod || toMmYyyy(new Date(Date.now() + 330 * 60_000).toISOString().slice(0, 10));
     let rawJsonPayload = body.portalJson;
     if (typeof rawJsonPayload === "string") {
       if (rawJsonPayload.length > 10 * 1024 * 1024) {
@@ -451,7 +452,7 @@ export async function POST(request: Request) {
       };
       const isoDate = candidateIso && isRealIsoDate(candidateIso)
         ? candidateIso
-        : new Date().toISOString().slice(0, 10);
+        : new Date(Date.now() + 330 * 60_000).toISOString().slice(0, 10);
       if (ent) {
         const ef = parseEntityFeatures(ent.feature_flags, ent.is_gst_registered);
         if (ef.booksLockedUntil && /^\d{4}-\d{2}-\d{2}$/.test(ef.booksLockedUntil) && isoDate <= ef.booksLockedUntil) {

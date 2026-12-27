@@ -806,7 +806,7 @@ export function UtilitiesPanel({
     document.body.appendChild(a);
     a.click();
     a.remove();
-    URL.revokeObjectURL(url);
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
     notifyOk("Downloaded work session locally (.json) — re-upload anytime to resume without storing on server ✓");
   }
 
@@ -1288,14 +1288,18 @@ export function UtilitiesPanel({
     document.body.appendChild(a);
     a.click();
     a.remove();
-    URL.revokeObjectURL(url);
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
     notifyOk(`Downloaded EWAY_BILL_${safeBoE}.json (NIC v1.0.0621 Ready for E-Way Portal Upload) ✓`);
   }
 
   async function handleCopyJson() {
     if (!jsonString) return;
-    await navigator.clipboard.writeText(jsonString);
-    notifyOk("Copied NIC E-Way Bill JSON to clipboard ✓");
+    try {
+      await navigator.clipboard.writeText(jsonString);
+      notifyOk("Copied NIC E-Way Bill JSON to clipboard ✓");
+    } catch {
+      notifyErr("Clipboard blocked by browser — download the JSON file instead.");
+    }
   }
 
   function applyMasterMatchToCurrentRows(catalog: TallyMasterStockCandidate[]) {
@@ -1583,7 +1587,8 @@ export function UtilitiesPanel({
       return buildTallyImportPurchaseXml({
         companyName: tallyCompanyOverride.trim(),
         voucherTypeName: voucherTypeName.trim() || "Purchase",
-        voucherDateIso: docDateIso || new Date().toISOString().slice(0, 10),
+        voucherDateIso:
+          docDateIso || new Date(Date.now() + 330 * 60_000).toISOString().slice(0, 10),
         invoiceNo: invoiceNo || docNo || "INV",
         boeNo: docNo || "",
         boeDateIso: docDateIso,
@@ -1779,7 +1784,8 @@ export function UtilitiesPanel({
     const xlsxBytes = buildTallyImportWorkbookXlsx({
       docNo: docNo || invoiceNo || "BOE",
       invoiceNo: invoiceNo || docNo || "INV",
-      docDateIso: docDateIso || new Date().toISOString().slice(0, 10),
+      docDateIso:
+        docDateIso || new Date(Date.now() + 330 * 60_000).toISOString().slice(0, 10),
       partyName: supplierName || draft?.partyName || "Overseas Supplier",
       portCode,
       dispatchAddress: [fromAddr1, fromPlace, fromPincode].filter(Boolean).join(", "),
@@ -1830,7 +1836,7 @@ export function UtilitiesPanel({
     document.body.appendChild(a);
     a.click();
     a.remove();
-    URL.revokeObjectURL(url);
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
     notifyOk(
       `Downloaded TALLY_V1_SHEET2_${safeBoE}.xlsx (Sheet1 Summary + Sheet2 Exact 24-Column Format) ✓`
     );
@@ -1910,11 +1916,11 @@ export function UtilitiesPanel({
     const url = URL.createObjectURL(blob);
     const a = document.createElement("a");
     a.href = url;
-    a.download = `UPDATED_TALLY_STOCK_MASTER_${new Date().toISOString().slice(0, 10)}.csv`;
+    a.download = `UPDATED_TALLY_STOCK_MASTER_${new Date(Date.now() + 330 * 60_000).toISOString().slice(0, 10)}.csv`;
     document.body.appendChild(a);
     a.click();
     a.remove();
-    URL.revokeObjectURL(url);
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
     notifyOk(`Downloaded Updated Master CSV (${effectiveTallyMaster.length.toLocaleString("en-IN")} items) ✓`);
   }
 
@@ -1929,7 +1935,7 @@ export function UtilitiesPanel({
     document.body.appendChild(a);
     a.click();
     a.remove();
-    URL.revokeObjectURL(url);
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
 
     const createdRows = rows.filter((r) => r.createNewInXml && r.productName.trim());
     const newCount = new Set(
@@ -1963,7 +1969,7 @@ export function UtilitiesPanel({
     document.body.appendChild(a);
     a.click();
     a.remove();
-    URL.revokeObjectURL(url);
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
 
     const createdRows = rows.filter((r) => r.createNewInXml && r.productName.trim());
     if (scope === "masters_only" && createdRows.length > 0) {
@@ -2072,7 +2078,7 @@ export function UtilitiesPanel({
     document.body.appendChild(a);
     a.click();
     a.remove();
-    URL.revokeObjectURL(url);
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
     notifyOk(`Downloaded BOE_TAX_CALC_SHEET_${safeBoE}.csv (Excel Verification Sheet) ✓`);
   }
 

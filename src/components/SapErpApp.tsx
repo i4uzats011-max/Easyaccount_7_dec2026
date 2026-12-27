@@ -444,7 +444,9 @@ export function SapErpApp({ initialData, initialSealedVouchers }: Props) {
       ""
   );
   const [counterpartyEntityId, setCounterpartyEntityId] = useState<string>("");
-  const [postingDate, setPostingDate] = useState<string>(new Date().toISOString().slice(0, 10));
+  const [postingDate, setPostingDate] = useState<string>(() =>
+    new Date(Date.now() + 330 * 60_000).toISOString().slice(0, 10)
+  );
   const [partyName, setPartyName] = useState("");
   const [taxableAmount, setTaxableAmount] = useState("1000");
   const [narration, setNarration] = useState("");
@@ -5999,7 +6001,7 @@ export function SapErpApp({ initialData, initialSealedVouchers }: Props) {
                           document.body.appendChild(a);
                           a.click();
                           a.remove();
-                          URL.revokeObjectURL(url);
+                          setTimeout(() => URL.revokeObjectURL(url), 1000);
                         }}
                         className="rounded-lg border border-amber-300 bg-amber-50 px-3 py-1.5 font-semibold text-amber-900 hover:bg-amber-100"
                       >
@@ -6017,7 +6019,7 @@ export function SapErpApp({ initialData, initialSealedVouchers }: Props) {
                           document.body.appendChild(a);
                           a.click();
                           a.remove();
-                          URL.revokeObjectURL(url);
+                          setTimeout(() => URL.revokeObjectURL(url), 1000);
                         }}
                         className="rounded-lg border border-emerald-300 bg-emerald-50 px-3 py-1.5 font-semibold text-emerald-900 hover:bg-emerald-100"
                       >
@@ -7052,8 +7054,10 @@ export function SapErpApp({ initialData, initialSealedVouchers }: Props) {
                             const a = document.createElement("a");
                             a.href = url;
                             a.download = `Ledger_${ledgerViewer.name.replace(/[^a-zA-Z0-9]+/g, "_")}.csv`;
+                            document.body.appendChild(a);
                             a.click();
-                            URL.revokeObjectURL(url);
+                            a.remove();
+                            setTimeout(() => URL.revokeObjectURL(url), 1000);
                           }}
                           className="rounded border border-emerald-300 bg-white px-2 py-0.5 text-[10px] font-semibold text-emerald-800 hover:bg-emerald-50"
                         >
