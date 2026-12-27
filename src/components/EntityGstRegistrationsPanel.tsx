@@ -119,6 +119,9 @@ export function EntityGstRegistrationsPanel({
 
   function handleSelectEntity(nextId: string) {
     setEntityId(nextId);
+    setRegs([]);
+    setErr(null);
+    setNotice(null);
     const nextEnt = entities.find((e) => e.id === nextId) ?? null;
     setPanInput(nextEnt?.pan_number || "");
     setCinInput((nextEnt as (Entity & { cin_number?: string }) | null)?.cin_number || "");

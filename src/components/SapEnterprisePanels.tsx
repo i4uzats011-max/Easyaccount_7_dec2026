@@ -413,12 +413,17 @@ export function InventoryPanel({
     try {
       const res = await fetch(`/api/gst/hsn-suggest?q=${encodeURIComponent(name)}`);
       const json = await res.json().catch(() => ({}));
-      if (!res.ok) return;
+      if (!res.ok) {
+        onError(typeof json.error === "string" && json.error ? json.error : "HSN prediction failed");
+        return;
+      }
       setHsnSuggestions(json.suggestions ?? []);
       if (json.suggestions?.[0]) {
         setHsnCode(json.suggestions[0].hsn);
         setGstRate(String(json.suggestions[0].gstRate));
       }
+    } catch (err) {
+      onError(err instanceof Error ? err.message : "Network error predicting HSN");
     } finally {
       setBusy(false);
     }
@@ -1535,6 +1540,7 @@ export function PartiesAgingPanel({
   }
 
   async function handlePayVoucher(voucherId: string, balanceDue: number) {
+    if (!window.confirm(`Mark voucher settled with payment of ₹${balanceDue.toFixed(2)}?`)) return;
     setBusy(true);
     try {
       const res = await fetch("/api/accounting/payments", {
@@ -1542,10 +1548,12 @@ export function PartiesAgingPanel({
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ tenantId, voucherId, amount: balanceDue }),
       });
-      if (res.ok) {
-        onNotify("Payment settled and aging updated.");
-        await onRefresh();
-      }
+      const json = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(typeof json.error === "string" && json.error ? json.error : "Payment settlement failed");
+      onNotify("Payment settled and aging updated.");
+      await onRefresh();
+    } catch (err) {
+      onError(err instanceof Error ? err.message : "Payment settlement error");
     } finally {
       setBusy(false);
     }
@@ -1653,6 +1661,8 @@ export function PartiesAgingPanel({
                       if (j.pincode) setPartyPincode(String(j.pincode));
                       if (j.pan) setPan(String(j.pan));
                       setGstVerifyMsg(j.ok ? `API Verified: ${j.status || "Active"} (${j.stateName || ""})` : String(j.error || "API check failed"));
+                    } catch (err) {
+                      setGstVerifyMsg(err instanceof Error ? err.message : "GST API lookup failed");
                     } finally {
                       setBusy(false);
                     }
@@ -1675,6 +1685,8 @@ export function PartiesAgingPanel({
                       if (j.pincode) setPartyPincode(String(j.pincode));
                       if (j.pan) setPan(String(j.pan));
                       setGstVerifyMsg(j.ok ? `Web/Cache Verified (${j.source || "LOCAL"}): ${j.stateName || ""}` : String(j.error || "Invalid GSTIN"));
+                    } catch (err) {
+                      setGstVerifyMsg(err instanceof Error ? err.message : "GST cache lookup failed");
                     } finally {
                       setBusy(false);
                     }
@@ -2171,7 +2183,11 @@ export function ExceptionsPanel({
           providerUsed: json.providerUsed,
           latencyMs: json.latencyMs,
         });
+      } else {
+        setAiAuditResult({ answer: typeof json.error === "string" && json.error ? json.error : `AI audit failed (HTTP ${res.status})` });
       }
+    } catch (err) {
+      setAiAuditResult({ answer: err instanceof Error ? err.message : "Network error reaching AI audit service." });
     } finally {
       setAiAuditLoading(false);
     }
@@ -2892,10 +2908,14 @@ export function MlOrchestratorPanel() {
   const [busy, setBusy] = useState(false);
 
   async function loadModels() {
-    const res = await fetch("/api/ml/orchestrate");
-    if (res.ok) {
-      const j = await res.json().catch(() => ({}));
-      setModels(j.models ?? []);
+    try {
+      const res = await fetch("/api/ml/orchestrate");
+      if (res.ok) {
+        const j = await res.json().catch(() => ({}));
+        setModels(j.models ?? []);
+      }
+    } catch {
+      // ignore transient fetch failure
     }
   }
 
@@ -2915,11 +2935,12 @@ export function MlOrchestratorPanel() {
           isGstEntity: true,
         }),
       });
-      if (res.ok) {
-        const parsed = await res.json().catch(() => null);
-        if (parsed) setAnalysis(parsed);
-      }
+      const parsed = await res.json().catch(() => null);
+      if (res.ok && parsed) setAnalysis(parsed);
+      else setAnalysis({ error: parsed?.error || `Analysis failed (HTTP ${res.status})` });
       await loadModels();
+    } catch (err) {
+      setAnalysis({ error: err instanceof Error ? err.message : "Network error" });
     } finally {
       setBusy(false);
     }
@@ -2936,7 +2957,11 @@ export function MlOrchestratorPanel() {
       const json = await res.json().catch(() => ({}));
       if (res.ok && Array.isArray(json.modelsUpdated)) {
         setModels(json.modelsUpdated);
+      } else if (!res.ok) {
+        setAnalysis({ error: json?.error || `Retrain failed (HTTP ${res.status})` });
       }
+    } catch (err) {
+      setAnalysis({ error: err instanceof Error ? err.message : "Retrain request failed" });
     } finally {
       setBusy(false);
     }
@@ -3087,10 +3112,16 @@ export function BankSuspenseAndVerifierPanel({
   const [busy, setBusy] = useState(false);
 
   async function loadSuspense() {
-    const res = await fetch(`/api/accounting/bank-import?tenantId=${tenantId}`);
-    if (res.ok) {
+    try {
+      const res = await fetch(`/api/accounting/bank-import?tenantId=${encodeURIComponent(tenantId)}`);
+      if (!res.ok) {
+        onError(`Could not load suspense entries (HTTP ${res.status})`);
+        return;
+      }
       const json = await res.json().catch(() => ({}));
       setEntries(json.entries ?? []);
+    } catch (err) {
+      onError(err instanceof Error ? err.message : "Network error loading suspense entries");
     }
   }
 
@@ -3194,9 +3225,12 @@ export function BankSuspenseAndVerifierPanel({
   async function runVerificationAgent() {
     setBusy(true);
     try {
-      const res = await fetch(`/api/agent/verify?tenantId=${tenantId}`);
+      const res = await fetch(`/api/agent/verify?tenantId=${encodeURIComponent(tenantId)}`);
       const json = await res.json().catch(() => null);
       if (res.ok && json) setAuditReport(json);
+      else onError(typeof json?.error === "string" ? json.error : `Verification failed (HTTP ${res.status})`);
+    } catch (err) {
+      onError(err instanceof Error ? err.message : "Verification agent network error");
     } finally {
       setBusy(false);
     }
@@ -3317,6 +3351,7 @@ export function BankSuspenseAndVerifierPanel({
               className="hidden"
               onChange={(e) => {
                 const f = e.target.files?.[0];
+                e.currentTarget.value = "";
                 if (f) void handleUploadStatement(f);
               }}
             />
@@ -3546,6 +3581,8 @@ export function GspEwayConsole({
           nextStepLabel: "Portal-Ready JSON Generated",
         })
       );
+    } catch (err) {
+      setGspResult({ error: err instanceof Error ? err.message : "Failed to download GST JSON" });
     } finally {
       setBusy(false);
     }
@@ -3579,6 +3616,8 @@ export function GspEwayConsole({
         );
         await onRefresh?.();
       }
+    } catch (err) {
+      setImportReport({ ok: false, error: err instanceof Error ? err.message : "GST import failed" });
     } finally {
       setBusy(false);
     }
@@ -3605,6 +3644,8 @@ export function GspEwayConsole({
       } else {
         setDistanceNote(json.error || "Unable to compute pin-to-pin distance.");
       }
+    } catch (err) {
+      setDistanceNote(err instanceof Error ? err.message : "Distance lookup failed.");
     } finally {
       setBusy(false);
     }
@@ -3629,6 +3670,8 @@ export function GspEwayConsole({
       if (vi) {
         setVehicleHint(`${vi.vehicleClass} — ${vi.note}`);
       }
+    } catch (err) {
+      setVehicleHint(err instanceof Error ? err.message : "Vehicle check failed.");
     } finally {
       setBusy(false);
     }
@@ -3669,6 +3712,8 @@ export function GspEwayConsole({
         setTransDistanceKm(String(json.resolvedDistanceKm));
       }
       setGspResult(json);
+    } catch (err) {
+      setGspResult({ ok: false, error: err instanceof Error ? err.message : "GSP request failed" });
     } finally {
       setBusy(false);
     }
@@ -3842,7 +3887,7 @@ export function GspEwayConsole({
         <button type="button" disabled={busy} onClick={() => runGsp("ewaybill_multivehicle_add")} className="rounded bg-slate-800 border border-slate-700 px-3 py-1.5 text-white">
           Multi-Vehicle Add
         </button>
-        <button type="button" disabled={busy} onClick={() => runGsp("ewaybill_cancel")} className="rounded bg-rose-500/20 border border-rose-500/40 px-3 py-1.5 text-rose-200">
+        <button type="button" disabled={busy} onClick={() => { if (window.confirm(`Cancel E-Way Bill ${ewbNo || "entered"}?`)) void runGsp("ewaybill_cancel"); }} className="rounded bg-rose-500/20 border border-rose-500/40 px-3 py-1.5 text-rose-200">
           Cancel E-Way Bill
         </button>
         <input
@@ -3875,7 +3920,7 @@ export function GspEwayConsole({
         <button type="button" disabled={busy} onClick={() => runGsp("gstr1_save", { iffMode })} className="rounded bg-sky-500/20 border border-sky-500/40 px-3 py-1.5 text-sky-200">
           {iffMode ? "GSTR-1 IFF Save" : "GSTR-1 Save"}
         </button>
-        <button type="button" disabled={busy} onClick={() => runGsp("gstr1_file", { iffMode })} className="rounded bg-sky-600 px-3 py-1.5 font-semibold text-white">
+        <button type="button" disabled={busy} onClick={() => { if (window.confirm(`Submit GSTR-1 (${retPeriod}) via GSP?`)) void runGsp("gstr1_file", { iffMode }); }} className="rounded bg-sky-600 px-3 py-1.5 font-semibold text-white">
           Direct File GSTR-1
         </button>
         <button type="button" disabled={busy} onClick={() => runGsp("gstr2a_fetch")} className="rounded bg-sky-500/20 border border-sky-500/40 px-3 py-1.5 text-sky-200">
@@ -3887,7 +3932,7 @@ export function GspEwayConsole({
         <button type="button" disabled={busy} onClick={() => runGsp("gstr3b_save")} className="rounded bg-sky-500/20 border border-sky-500/40 px-3 py-1.5 text-sky-200">
           GSTR-3B Save
         </button>
-        <button type="button" disabled={busy} onClick={() => runGsp("gstr3b_file")} className="rounded bg-sky-600 px-3 py-1.5 font-semibold text-white">
+        <button type="button" disabled={busy} onClick={() => { if (window.confirm(`Submit GSTR-3B (${retPeriod}) via GSP?`)) void runGsp("gstr3b_file"); }} className="rounded bg-sky-600 px-3 py-1.5 font-semibold text-white">
           Direct File GSTR-3B
         </button>
       </div>
@@ -3928,8 +3973,9 @@ export function GspEwayConsole({
             accept=".json,application/json"
             onChange={(e) => {
               const file = e.target.files?.[0];
+              e.currentTarget.value = "";
               if (!file) return;
-              void file.text().then((txt) => setImportJsonText(txt));
+              void file.text().then((txt) => setImportJsonText(txt)).catch(() => setImportReport({ ok: false, error: "Could not read selected file." }));
             }}
             className="text-[11px] text-slate-300 file:mr-2 file:rounded file:border-0 file:bg-slate-800 file:px-2.5 file:py-1 file:text-xs file:text-white"
           />
@@ -4772,7 +4818,8 @@ export function ManufacturingPanel({
           featureFlags: nextFlags,
         }),
       });
-      if (!res.ok) throw new Error("Failed to toggle module");
+      const j = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(typeof j.error === "string" && j.error ? j.error : "Failed to toggle module");
       onNotify("Updated BOM / Job Work / Costing & Budget module options ✓");
       await onRefresh();
     } catch (err) {

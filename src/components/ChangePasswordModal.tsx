@@ -48,6 +48,13 @@ export function ChangePasswordControl() {
         e.preventDefault();
         e.stopImmediatePropagation();
         setOpen(false);
+        setCurrentPassword("");
+        setNewPassword("");
+        setConfirmPassword("");
+        setError(null);
+        setSuccess(null);
+        setShowCurrent(false);
+        setShowNew(false);
       }
     };
     window.addEventListener("keydown", onKey, { capture: true });

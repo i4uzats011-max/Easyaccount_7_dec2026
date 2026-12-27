@@ -141,13 +141,32 @@ export function PublicInvoiceViewer({ nanoId }: { nanoId: string }) {
   const [busyPdf, setBusyPdf] = useState(false);
 
   useEffect(() => {
-    fetch(`/api/public/invoice/${encodeURIComponent(nanoId)}`, { cache: "no-store" })
-      .then(async (res) => {
-        const json = await res.json().catch(() => ({}));
-        if (!res.ok) throw new Error(json.error || "Invoice unavailable");
-        setData(json as PublicInvoiceResponse);
+    const controller = new AbortController();
+    let active = true;
+    const t = setTimeout(() => {
+      if (!active) return;
+      setData(null);
+      setError(null);
+      setPdfError(null);
+      fetch(`/api/public/invoice/${encodeURIComponent(nanoId)}`, {
+        cache: "no-store",
+        signal: controller.signal,
       })
-      .catch((err) => setError(err instanceof Error ? err.message : "Could not load invoice"));
+        .then(async (res) => {
+          const json = await res.json().catch(() => ({}));
+          if (!res.ok) throw new Error(json.error || "Invoice unavailable");
+          if (active) setData(json as PublicInvoiceResponse);
+        })
+        .catch((err) => {
+          if (!active || (err instanceof DOMException && err.name === "AbortError")) return;
+          setError(err instanceof Error ? err.message : "Could not load invoice");
+        });
+    }, 0);
+    return () => {
+      active = false;
+      clearTimeout(t);
+      controller.abort();
+    };
   }, [nanoId]);
 
   const upiHref = useMemo(() => {
@@ -290,48 +309,53 @@ export function PublicInvoiceViewer({ nanoId }: { nanoId: string }) {
     if (!data?.invoice.ewayBillNo) return;
     const c = data.company;
     const inv = data.invoice;
-    await downloadEwayBillPdf({
-      format,
-      ewayBillNo: inv.ewayBillNo,
-      ewayDate: inv.ewayDate || inv.invoiceDate,
-      generatedBy: `${c.gstin} - ${c.name}`,
-      validUntil: inv.ewayValidUntil || inv.dueDate,
-      distanceKm: inv.distanceKm || 0,
-      docNo: inv.invoiceNumber,
-      docDate: inv.invoiceDate,
-      supplierGstin: c.gstin || "URP",
-      supplierName: c.name,
-      dispatchFromAddress: c.address,
-      dispatchPlace: inv.placeOfSupply,
-      dispatchPincode: inv.fromPincode || c.pincode,
-      recipientGstin: inv.partyGstin || "URP",
-      recipientName: inv.partyName,
-      shipToAddress: inv.placeOfSupply,
-      deliveryPlace: inv.placeOfSupply,
-      deliveryPincode: inv.toPincode,
-      taxableValue: inv.taxableAmount,
-      cgstAmt: inv.cgstAmount,
-      sgstAmt: inv.sgstAmount,
-      igstAmt: inv.igstAmount,
-      cessAmt: inv.cessAmount,
-      totalValue: inv.totalAmount,
-      mainHsnCode: inv.items[0]?.hsnCode || "",
-      mainHsnDesc: inv.items[0]?.name || "",
-      items: inv.items.map((it) => ({
-        hsnCode: it.hsnCode,
-        name: it.name,
-        qty: it.qty,
-        unit: it.unit,
-        taxableAmount: it.taxable,
-        cgstRate: inv.igstAmount > 0 ? 0 : it.gstPct / 2,
-        sgstRate: inv.igstAmount > 0 ? 0 : it.gstPct / 2,
-        igstRate: inv.igstAmount > 0 ? it.gstPct : 0,
-      })),
-      transporterId: inv.transporterId,
-      transporterName: inv.transporterName,
-      vehicleNo: inv.vehicleNo,
-      ewayQrPayload: inv.ewayQrPayload,
-    });
+    setPdfError(null);
+    try {
+      await downloadEwayBillPdf({
+        format,
+        ewayBillNo: inv.ewayBillNo,
+        ewayDate: inv.ewayDate || inv.invoiceDate,
+        generatedBy: `${c.gstin} - ${c.name}`,
+        validUntil: inv.ewayValidUntil || inv.dueDate,
+        distanceKm: inv.distanceKm || 0,
+        docNo: inv.invoiceNumber,
+        docDate: inv.invoiceDate,
+        supplierGstin: c.gstin || "URP",
+        supplierName: c.name,
+        dispatchFromAddress: c.address,
+        dispatchPlace: inv.placeOfSupply,
+        dispatchPincode: inv.fromPincode || c.pincode,
+        recipientGstin: inv.partyGstin || "URP",
+        recipientName: inv.partyName,
+        shipToAddress: inv.placeOfSupply,
+        deliveryPlace: inv.placeOfSupply,
+        deliveryPincode: inv.toPincode,
+        taxableValue: inv.taxableAmount,
+        cgstAmt: inv.cgstAmount,
+        sgstAmt: inv.sgstAmount,
+        igstAmt: inv.igstAmount,
+        cessAmt: inv.cessAmount,
+        totalValue: inv.totalAmount,
+        mainHsnCode: inv.items[0]?.hsnCode || "",
+        mainHsnDesc: inv.items[0]?.name || "",
+        items: inv.items.map((it) => ({
+          hsnCode: it.hsnCode,
+          name: it.name,
+          qty: it.qty,
+          unit: it.unit,
+          taxableAmount: it.taxable,
+          cgstRate: inv.igstAmount > 0 ? 0 : it.gstPct / 2,
+          sgstRate: inv.igstAmount > 0 ? 0 : it.gstPct / 2,
+          igstRate: inv.igstAmount > 0 ? it.gstPct : 0,
+        })),
+        transporterId: inv.transporterId,
+        transporterName: inv.transporterName,
+        vehicleNo: inv.vehicleNo,
+        ewayQrPayload: inv.ewayQrPayload,
+      });
+    } catch (err) {
+      setPdfError(err instanceof Error ? err.message : "Could not generate E-Way Bill PDF.");
+    }
   }
 
   if (error) {

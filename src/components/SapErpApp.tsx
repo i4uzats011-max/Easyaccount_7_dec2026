@@ -1340,6 +1340,7 @@ export function SapErpApp({ initialData, initialSealedVouchers }: Props) {
   async function handleToggleGst(entity: Entity) {
     if (!data.activeTenant) return;
     setBusy(true);
+    setErrorBanner(null);
     try {
       const res = await fetch("/api/accounting/entities", {
         method: "PATCH",
@@ -1350,12 +1351,17 @@ export function SapErpApp({ initialData, initialSealedVouchers }: Props) {
           isGstRegistered: !entity.is_gst_registered,
         }),
       });
-      if (res.ok) {
-        setStatusBanner(
-          `Updated "${entity.name}" to ${!entity.is_gst_registered ? "GST Registered" : "Non-GST"}`
-        );
-        await reloadWorkspace();
+      const json = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        setErrorBanner(typeof json.error === "string" && json.error ? json.error : `Failed to update GST status (HTTP ${res.status})`);
+        return;
       }
+      setStatusBanner(
+        `Updated "${entity.name}" to ${!entity.is_gst_registered ? "GST Registered" : "Non-GST"}`
+      );
+      await reloadWorkspace();
+    } catch (err) {
+      setErrorBanner(err instanceof Error ? err.message : "Network error updating GST status");
     } finally {
       setBusy(false);
     }
@@ -1576,36 +1582,40 @@ export function SapErpApp({ initialData, initialSealedVouchers }: Props) {
       setStatusBanner("VPS Server Storage is always active — upload Sales/Purchase/JV files directly below.");
       return;
     }
-    const res = await fetch("/api/byos/connections", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ tenantId: data.activeTenant.id, provider, mode: "oauth_url" }),
-    });
-    const json = await res.json().catch(() => ({}));
-    if (!res.ok) {
-      setErrorBanner(json.error ?? `Cloud storage connection failed (HTTP ${res.status})`);
-      return;
-    }
-    if (json.authUrl) {
-      window.location.assign(json.authUrl);
-    } else {
-      const saveRes = await fetch("/api/byos/connections", {
+    try {
+      const res = await fetch("/api/byos/connections", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          tenantId: data.activeTenant.id,
-          provider,
-          mode: "save_folder",
-          rootFolderPath: "/Accounting_Docs/FY_2026-27",
-        }),
+        body: JSON.stringify({ tenantId: data.activeTenant.id, provider, mode: "oauth_url" }),
       });
-      if (!saveRes.ok) {
-        const sj = await saveRes.json().catch(() => ({}));
-        setErrorBanner(sj.error ?? `Could not configure ${provider} folder (HTTP ${saveRes.status})`);
+      const json = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        setErrorBanner(json.error ?? `Cloud storage connection failed (HTTP ${res.status})`);
         return;
       }
-      setStatusBanner(json.message ?? `${provider} folder configured.`);
-      await reloadWorkspace();
+      if (json.authUrl) {
+        window.location.assign(json.authUrl);
+      } else {
+        const saveRes = await fetch("/api/byos/connections", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            tenantId: data.activeTenant.id,
+            provider,
+            mode: "save_folder",
+            rootFolderPath: "/Accounting_Docs/FY_2026-27",
+          }),
+        });
+        if (!saveRes.ok) {
+          const sj = await saveRes.json().catch(() => ({}));
+          setErrorBanner(sj.error ?? `Could not configure ${provider} folder (HTTP ${saveRes.status})`);
+          return;
+        }
+        setStatusBanner(json.message ?? `${provider} folder configured.`);
+        await reloadWorkspace();
+      }
+    } catch (err) {
+      setErrorBanner(err instanceof Error ? err.message : "Network error connecting cloud storage");
     }
   }
 
@@ -1687,6 +1697,7 @@ export function SapErpApp({ initialData, initialSealedVouchers }: Props) {
 
   async function handleRevokeMember(memberId: string, memberEmailLabel: string) {
     if (!data.activeTenant) return;
+    if (!window.confirm(`Revoke workspace access for ${memberEmailLabel}?`)) return;
     setBusy(true);
     setErrorBanner(null);
     try {
@@ -1713,11 +1724,18 @@ export function SapErpApp({ initialData, initialSealedVouchers }: Props) {
   async function handleRunLedgerFunction() {
     if (!data.activeTenant) return;
     setBusy(true);
+    setErrorBanner(null);
     try {
-      const res = await fetch(`/api/accounting/ledger-engine?tenantId=${data.activeTenant.id}`);
+      const res = await fetch(`/api/accounting/ledger-engine?tenantId=${encodeURIComponent(data.activeTenant.id)}`);
       const json = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        setErrorBanner(typeof json.error === "string" && json.error ? json.error : `Ledger engine refresh failed (HTTP ${res.status})`);
+        return;
+      }
       setFnResult(json);
-      if (res.ok) setStatusBanner("Consolidated Master Ledger refreshed via Neon Function!");
+      setStatusBanner("Consolidated Master Ledger refreshed via Neon Function!");
+    } catch (err) {
+      setErrorBanner(err instanceof Error ? err.message : "Network error refreshing Master Ledger");
     } finally {
       setBusy(false);
     }
@@ -1726,8 +1744,9 @@ export function SapErpApp({ initialData, initialSealedVouchers }: Props) {
   async function handleArchiveAuditPack() {
     if (!data.activeTenant) return;
     setBusy(true);
+    setErrorBanner(null);
     try {
-      const res = await fetch(`/api/accounting/reports?tenantId=${data.activeTenant.id}&archive=true`);
+      const res = await fetch(`/api/accounting/reports?tenantId=${encodeURIComponent(data.activeTenant.id)}&archive=true`);
       const json = await res.json().catch(() => ({}));
       if (!res.ok) {
         setErrorBanner(json.error ?? `Archive failed (HTTP ${res.status})`);
@@ -1738,13 +1757,19 @@ export function SapErpApp({ initialData, initialSealedVouchers }: Props) {
         setStatusBanner(`Archived Audit Pack (${json.archivedAsset.key})`);
         await reloadWorkspace();
       }
+    } catch (err) {
+      setErrorBanner(err instanceof Error ? err.message : "Network error archiving audit pack");
     } finally {
       setBusy(false);
     }
   }
 
   async function handleSignOut() {
-    await authClient.signOut();
+    try {
+      await authClient.signOut();
+    } catch {
+      // proceed to sign-in redirect even if session cleanup returns transient error
+    }
     // Intentional full reload after sign-out so Redux/React state is purged completely
     // eslint-disable-next-line @next/next/no-location-assign-relative-destination
     window.location.assign("/auth/sign-in");
@@ -7257,6 +7282,9 @@ export function SapErpApp({ initialData, initialSealedVouchers }: Props) {
       {/* Tally Alt+G / SAP Command Palette Modal */}
       {showGatewaySearch && (
         <div
+          role="dialog"
+          aria-modal="true"
+          aria-label="Go To Command Palette"
           className="fixed inset-0 z-50 flex items-start justify-center bg-slate-950/60 p-4 pt-20"
           onClick={() => setShowGatewaySearch(false)}
         >

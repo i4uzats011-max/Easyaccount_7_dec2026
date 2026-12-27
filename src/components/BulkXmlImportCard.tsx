@@ -142,18 +142,22 @@ export function BulkXmlImportCard({
     if (!hasActiveJobs) return;
     const timer = setInterval(() => {
       void (async () => {
-        const prevActive = jobs.filter((j) => j.status === "QUEUED" || j.status === "RUNNING").length;
-        const res = await fetch(
-          `/api/accounting/xml-import?tenantId=${encodeURIComponent(tenantId)}&listServerFiles=true`,
-          { cache: "no-store" }
-        );
-        const { ok, json } = await safeParseJsonResponse(res);
-        if (!ok || !Array.isArray(json.jobs)) return;
-        const nextJobs = json.jobs as XmlImportJobRow[];
-        setJobs(nextJobs);
-        const nextActive = nextJobs.filter((j) => j.status === "QUEUED" || j.status === "RUNNING").length;
-        if (nextActive < prevActive) {
-          await onReloadWorkspace();
+        try {
+          const prevActive = jobs.filter((j) => j.status === "QUEUED" || j.status === "RUNNING").length;
+          const res = await fetch(
+            `/api/accounting/xml-import?tenantId=${encodeURIComponent(tenantId)}&listServerFiles=true`,
+            { cache: "no-store" }
+          );
+          const { ok, json } = await safeParseJsonResponse(res);
+          if (!ok || !Array.isArray(json.jobs)) return;
+          const nextJobs = json.jobs as XmlImportJobRow[];
+          setJobs(nextJobs);
+          const nextActive = nextJobs.filter((j) => j.status === "QUEUED" || j.status === "RUNNING").length;
+          if (nextActive < prevActive) {
+            await onReloadWorkspace();
+          }
+        } catch {
+          // ignore transient polling failure; next interval retries
         }
       })();
     }, 2500);

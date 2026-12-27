@@ -1,5 +1,5 @@
 import "server-only";
-import { and, desc, eq, gte, inArray, isNull, lte, or, sql } from "drizzle-orm";
+import { and, desc, eq, getTableColumns, gte, inArray, isNull, lte, or, sql } from "drizzle-orm";
 import {
   accountGroups,
   billAllocations,
@@ -1394,8 +1394,14 @@ export async function getTenantWorkspaceData(
       .from(inventoryItems)
       .where(invScope),
     db
-      .select()
+      .select({
+        ...getTableColumns(inventoryMovements),
+        item_name: inventoryItems.name,
+        party_name: vouchers.party_name,
+      })
       .from(inventoryMovements)
+      .leftJoin(inventoryItems, eq(inventoryMovements.item_id, inventoryItems.id))
+      .leftJoin(vouchers, eq(inventoryMovements.voucher_id, vouchers.id))
       .where(movScope)
       .orderBy(desc(inventoryMovements.movement_date), desc(inventoryMovements.created_at))
       .limit(250),

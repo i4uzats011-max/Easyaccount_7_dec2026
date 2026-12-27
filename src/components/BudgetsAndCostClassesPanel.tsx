@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { AlertTriangle, Calculator, Download, Layers, Plus, Target, Trash2 } from "lucide-react";
 import type { Entity } from "@/db/schema";
 import { csvSafeCell } from "@/lib/csv-safe";
@@ -112,14 +112,19 @@ export function BudgetsAndCostClassesPanel({
   ]);
   const [previewAmt, setPreviewAmt] = useState("100000");
 
+  const loadSeqRef = useRef(0);
+
   const loadAll = useCallback(async () => {
     if (!tenantId) return;
+    const seq = ++loadSeqRef.current;
     setLoading(true);
+    setErr(null);
     try {
       const qs = new URLSearchParams({ tenantId });
       if (selectedEntityId && selectedEntityId !== "ALL") qs.set("entityId", selectedEntityId);
       const res = await fetch(`/api/accounting/budgets-cost-classes?${qs.toString()}`, { cache: "no-store" });
       const json = await res.json().catch(() => ({}));
+      if (seq !== loadSeqRef.current) return;
       if (!res.ok) throw new Error(json.error || "Failed to load budgets & cost classes");
       setBudgets((json.budgets as BudgetRow[]) ?? []);
       setCategories((json.costCategories as CostCatRow[]) ?? []);
@@ -128,14 +133,15 @@ export function BudgetsAndCostClassesPanel({
       setGroupNames((json.groupNames as string[]) ?? []);
       setLedgerNames((json.ledgerNames as string[]) ?? []);
     } catch (e) {
-      setErr(e instanceof Error ? e.message : "Load error");
+      if (seq === loadSeqRef.current) setErr(e instanceof Error ? e.message : "Load error");
     } finally {
-      setLoading(false);
+      if (seq === loadSeqRef.current) setLoading(false);
     }
   }, [tenantId, selectedEntityId]);
 
   useEffect(() => {
     const t = setTimeout(() => {
+      setBudgets([]);
       void loadAll();
     }, 0);
     return () => clearTimeout(t);

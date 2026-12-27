@@ -64,7 +64,7 @@ export function ExecutiveAnalyticsPanel({
   inventoryValuation?: number;
   vouchers: Voucher[];
   items: InventoryItem[];
-  movements: InventoryMovement[];
+  movements: Array<InventoryMovement & { item_name?: string | null; party_name?: string | null }>;
   revenue: number;
   expenses: number;
   cashClosing: number;
@@ -335,9 +335,9 @@ export function ExecutiveAnalyticsPanel({
       const isUuid = /^[0-9a-f]{8}-[0-9a-f]{4}-/i.test(String(m.item_id || ""));
       return {
         itemId: m.item_id,
-        itemName: it?.name || (isUuid ? `Item #${String(m.item_id).slice(0, 8)}` : m.item_id),
+        itemName: it?.name || m.item_name || (isUuid ? `Item #${String(m.item_id).slice(0, 8)}` : m.item_id),
         unit: m.unit_code || it?.unit || "PCS",
-        partyName: vch?.party_name || "Stock Adjustment / Walk-in",
+        partyName: vch?.party_name || m.party_name || "Stock Adjustment / Walk-in",
         direction: m.movement_type === "INWARD" ? ("IN" as const) : ("OUT" as const),
         qty: Number(m.qty || 0),
         value: Number(m.qty || 0) * Number(m.unit_cost || it?.avg_cost || 0),

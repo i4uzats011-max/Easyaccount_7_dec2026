@@ -68,6 +68,7 @@ export function CorporateHierarchyPanel({
   const [showAbcBlueprint, setShowAbcBlueprint] = useState(false);
   const [abcBusy, setAbcBusy] = useState(false);
   const [abcStatusMsg, setAbcStatusMsg] = useState<string | null>(null);
+  const [abcStatusIsError, setAbcStatusIsError] = useState(false);
   const [abcPlanData, setAbcPlanData] = useState<{
     blueprint?: {
       holding: { tenantName: string; entityCode: string; description: string };
@@ -111,11 +112,14 @@ export function CorporateHierarchyPanel({
       const res = await fetch("/api/accounting/abc-structure", { cache: "no-store" });
       const json = await res.json().catch(() => ({}));
       if (!res.ok) {
+        setAbcStatusIsError(true);
         setAbcStatusMsg(typeof json.error === "string" && json.error ? json.error : `Failed to load blueprint (HTTP ${res.status})`);
         return;
       }
+      setAbcStatusIsError(false);
       setAbcPlanData(json);
     } catch (err) {
+      setAbcStatusIsError(true);
       setAbcStatusMsg(err instanceof Error ? err.message : "Failed to load blueprint");
     } finally {
       setAbcBusy(false);
@@ -144,6 +148,7 @@ export function CorporateHierarchyPanel({
       });
       const json = await res.json().catch(() => ({}));
       if (!res.ok) throw new Error(json.error || `Action failed (HTTP ${res.status})`);
+      setAbcStatusIsError(false);
       if (action === "dry_run") {
         setAbcPlanData((prev) => ({ ...(prev ?? {}), cachedDryRun: json.report }));
         setAbcStatusMsg(
@@ -163,6 +168,7 @@ export function CorporateHierarchyPanel({
         onWorkspaceReload?.();
       }
     } catch (err) {
+      setAbcStatusIsError(true);
       setAbcStatusMsg(err instanceof Error ? err.message : "Failed");
     } finally {
       setAbcBusy(false);
@@ -332,7 +338,7 @@ export function CorporateHierarchyPanel({
           </div>
 
           {abcStatusMsg && (
-            <div className="rounded-lg border border-emerald-300 bg-emerald-50 px-3 py-2 text-xs font-semibold text-emerald-900">
+            <div className={`rounded-lg border px-3 py-2 text-xs font-semibold ${abcStatusIsError ? "border-rose-300 bg-rose-50 text-rose-900" : "border-emerald-300 bg-emerald-50 text-emerald-900"}`}>
               {abcStatusMsg}
             </div>
           )}
@@ -486,7 +492,7 @@ export function CorporateHierarchyPanel({
               relationshipNote: linkNote.trim() || undefined,
             });
           }}
-          className="rounded-xl border border-slate-200 bg-white p-3 grid grid-cols-1 sm:grid-cols-6 gap-2 items-end"
+          className="rounded-xl border border-slate-200 bg-white p-3 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-6 gap-2 items-end"
         >
           <div>
             <label className="block text-[11px] font-semibold text-slate-600 mb-1">1. Company to Link</label>
@@ -589,7 +595,7 @@ export function CorporateHierarchyPanel({
           <div className="font-bold text-slate-800">
             Cross-Organization Group Link (Optional — Connect Separate Top-Level Companies)
           </div>
-          <div className="grid grid-cols-1 sm:grid-cols-4 gap-2">
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2">
             <select
               value={childTenantId}
               onChange={(e) => {

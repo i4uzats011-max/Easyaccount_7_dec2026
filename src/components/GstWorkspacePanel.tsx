@@ -401,6 +401,17 @@ export function GstWorkspacePanel({
   const [gstinVerifyInput, setGstinVerifyInput] = useState("");
   const [gstinVerifyResult, setGstinVerifyResult] = useState<Record<string, unknown> | null>(null);
 
+  useEffect(() => {
+    const t = setTimeout(() => {
+      setGstPortalUsername(currentEntity?.eway_username ?? "");
+      setNicUsername(currentEntity?.eway_username ?? "");
+      setFromPincode(normalizePincode(currentEntity?.pincode) || "110001");
+      setApiFeedback(null);
+      setGstinVerifyResult(null);
+    }, 0);
+    return () => clearTimeout(t);
+  }, [currentEntity?.id, currentEntity?.eway_username, currentEntity?.pincode]);
+
   // Period-Filtered Books Vouchers (uses live SQL fetch so ALL vouchers back to 2017-04-01 load!)
   const entityVouchers = useMemo(() => {
     const source = livePeriodVouchers ?? vouchers;
@@ -499,7 +510,7 @@ export function GstWorkspacePanel({
       const g = Number(v.gst_amount || 0);
       row.count += 1;
       row.taxable += Number(v.taxable_amount || 0);
-      if (pg.length >= 2 && pg.slice(0, 2) !== ownState) row.igst += g;
+      if (isExp(v) || Number(v.igst_amount || 0) > 0 || (pg.length >= 2 && pg.slice(0, 2) !== ownState)) row.igst += g;
       else {
         row.cgst += g / 2;
         row.sgst += g / 2;
@@ -880,6 +891,7 @@ export function GstWorkspacePanel({
   }, [accounts, currentEntity]);
 
   const portalCrossCheck = useMemo(() => {
+    const r1 = extractPortalInvoices(portalGstr1Json);
     const r2a = extractPortalInvoices(portalGstr2aJson);
     const r2b = extractPortalInvoices(portalGstr2bJson);
     const sumTax = (arr: PortalInvRow[]) => Number(arr.reduce((s, x) => s + x.tax, 0).toFixed(2));
@@ -898,22 +910,25 @@ export function GstWorkspacePanel({
     for (const k of r2bMap.keys()) {
       if (!r2aMap.has(k)) onlyIn2b += 1;
     }
+    const tax1 = sumTax(r1);
     const tax2a = sumTax(r2a);
     const tax2b = sumTax(r2b);
     const booksItc = Number(compStats.inGst.toFixed(2));
     return {
+      r1Count: r1.length,
       r2aCount: r2a.length,
       r2bCount: r2b.length,
       match2a2b,
       onlyIn2a,
       onlyIn2b,
       diff2a2b,
+      tax1,
       tax2a,
       tax2b,
       booksItc,
       var3bVs2b: Number((booksItc - tax2b).toFixed(2)),
     };
-  }, [portalGstr2aJson, portalGstr2bJson, compStats.inGst]);
+  }, [portalGstr1Json, portalGstr2aJson, portalGstr2bJson, compStats.inGst]);
 
   async function handleSaveGstPortalUsername() {
     if (!currentEntity || !gstPortalUsername.trim()) return;
@@ -928,7 +943,8 @@ export function GstWorkspacePanel({
           featureFlags: { gstPortalUsername: gstPortalUsername.trim() },
         }),
       });
-      if (!res.ok) throw new Error("Failed to save GST Portal Username");
+      const json = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(typeof json.error === "string" && json.error ? json.error : "Failed to save GST Portal Username");
       await onRefresh();
       onStatus(`Saved GST Portal Username (${gstPortalUsername.trim()}) for ${currentEntity.name} ✓`);
     } catch (err) {
@@ -955,7 +971,8 @@ export function GstWorkspacePanel({
           featureFlags: { ewaySandboxMode: testMode },
         }),
       });
-      if (!res.ok) throw new Error("Failed to save NIC credentials");
+      const json = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(typeof json.error === "string" && json.error ? json.error : "Failed to save NIC credentials");
       setShowNicModal(false);
       setNicPassword("");
       setNicApiKey("");
@@ -1701,17 +1718,17 @@ export function GstWorkspacePanel({
                 <div className="text-slate-600">{salesVouchers.length} Invoices • ₹{fmt(compStats.outTaxable)}</div>
                 <div className="flex flex-wrap gap-2">
                   <button type="button" disabled={busy} onClick={() => callGsp("gstr1_save", { payload: cleanBooksGstr1Json })} className="rounded-lg border border-indigo-200 bg-white px-3 py-1.5 font-semibold text-[#4c3cce]">1. Save GSTR-1</button>
-                  <button type="button" disabled={busy} onClick={() => callGsp("gstr1_file", { payload: cleanBooksGstr1Json })} className="rounded-lg bg-[#4c3cce] px-3 py-1.5 font-semibold text-white">2. File via EVC OTP</button>
+                  <button type="button" disabled={busy} onClick={() => { if (window.confirm(`File GSTR-1 for ${retPeriod} via EVC OTP?`)) void callGsp("gstr1_file", { payload: cleanBooksGstr1Json }); }} className="rounded-lg bg-[#4c3cce] px-3 py-1.5 font-semibold text-white">2. File via EVC OTP</button>
                 </div>
               </div>
               <div className="rounded-xl border border-slate-200 bg-slate-50 p-4 space-y-3">
                 <div className="font-bold text-slate-900 text-sm">GSTR-3B Save, Offset &amp; File (gstinapi.in)</div>
                 <div className="text-slate-600">Net Tax: ₹{fmt(Math.max(0, compStats.netPayable))}</div>
                 <div className="flex flex-wrap gap-2">
-                  <button type="button" disabled={busy} onClick={() => callGsp("gstr3b_save", { payload: { outGst: compStats.outGst, inGst: compStats.inGst } })} className="rounded-lg border border-indigo-200 bg-white px-3 py-1.5 font-semibold text-[#4c3cce]">1. Save 3B</button>
+                  <button type="button" disabled={busy} onClick={() => callGsp("gstr3b_save", { payload: { outGst: compStats.outGst, inGst: compStats.itcGoods + compStats.itcServices + compStats.itcCapitalGoods } })} className="rounded-lg border border-indigo-200 bg-white px-3 py-1.5 font-semibold text-[#4c3cce]">1. Save 3B</button>
                   <button type="button" disabled={busy} onClick={() => callGsp("gstr3b_offset")} className="rounded-lg border border-emerald-300 bg-white px-3 py-1.5 font-semibold text-emerald-700">2. Offset ITC/Cash</button>
                   <button type="button" disabled={busy} onClick={() => callGsp("gstr3b_evc_otp")} className="rounded-lg border border-amber-300 bg-white px-3 py-1.5 font-semibold text-amber-800">3. EVC OTP</button>
-                  <button type="button" disabled={busy} onClick={() => callGsp("gstr3b_file")} className="rounded-lg bg-emerald-600 px-3 py-1.5 font-semibold text-white">4. File 3B</button>
+                  <button type="button" disabled={busy} onClick={() => { if (window.confirm(`File GSTR-3B for ${retPeriod}? This submits a statutory return.`)) void callGsp("gstr3b_file"); }} className="rounded-lg bg-emerald-600 px-3 py-1.5 font-semibold text-white">4. File 3B</button>
                 </div>
               </div>
             </div>
@@ -1942,15 +1959,15 @@ export function GstWorkspacePanel({
               <div className="flex flex-wrap gap-1.5">
                 <label className="cursor-pointer rounded-lg border border-slate-300 bg-slate-50 px-2.5 py-1 font-semibold text-slate-700 hover:bg-slate-100">
                   Upload 2A JSON
-                  <input type="file" accept=".json" className="hidden" onChange={(e) => { const f = e.target.files?.[0]; if (f) void f.text().then(setPortalGstr2aJson); }} />
+                  <input type="file" accept=".json" className="hidden" onChange={(e) => { const f = e.target.files?.[0]; e.currentTarget.value = ""; if (f) void f.text().then(setPortalGstr2aJson).catch(() => onError("Could not read GSTR-2A file.")); }} />
                 </label>
                 <label className="cursor-pointer rounded-lg border border-slate-300 bg-slate-50 px-2.5 py-1 font-semibold text-slate-700 hover:bg-slate-100">
                   Upload 2B JSON
-                  <input type="file" accept=".json" className="hidden" onChange={(e) => { const f = e.target.files?.[0]; if (f) void f.text().then(setPortalGstr2bJson); }} />
+                  <input type="file" accept=".json" className="hidden" onChange={(e) => { const f = e.target.files?.[0]; e.currentTarget.value = ""; if (f) void f.text().then(setPortalGstr2bJson).catch(() => onError("Could not read GSTR-2B file.")); }} />
                 </label>
                 <label className="cursor-pointer rounded-lg border border-indigo-300 bg-indigo-50 px-2.5 py-1 font-semibold text-[#4c3cce] hover:bg-indigo-100">
                   Upload ITC Comp CSV
-                  <input type="file" accept=".csv,.txt" className="hidden" onChange={(e) => { const f = e.target.files?.[0]; if (f) void f.text().then((t) => { setItcCompareCsv(t); onStatus(`Loaded ITC Comparison Sheet (${t.split(/\r?\n/).filter(Boolean).length} rows)`); }); }} />
+                  <input type="file" accept=".csv,.txt" className="hidden" onChange={(e) => { const f = e.target.files?.[0]; e.currentTarget.value = ""; if (f) void f.text().then((t) => { setItcCompareCsv(t); onStatus(`Loaded ITC Comparison Sheet (${t.split(/\r?\n/).filter(Boolean).length} rows)`); }).catch(() => onError("Could not read ITC Comparison CSV.")); }} />
                 </label>
               </div>
             </div>
@@ -2052,7 +2069,7 @@ export function GstWorkspacePanel({
                   </button>
                   <label className="inline-flex cursor-pointer items-center gap-1 rounded-lg border border-slate-300 bg-slate-50 px-3 py-1.5 font-semibold">
                     <Upload className="h-3.5 w-3.5 text-[#4c3cce]" /> Upload GSTR-1.json
-                    <input type="file" accept=".json" className="hidden" onChange={(e) => { const f = e.target.files?.[0]; if (f) void f.text().then(setPortalGstr1Json); }} />
+                    <input type="file" accept=".json" className="hidden" onChange={(e) => { const f = e.target.files?.[0]; e.currentTarget.value = ""; if (f) void f.text().then(setPortalGstr1Json).catch(() => onError("Could not read GSTR-1 JSON.")); }} />
                   </label>
                 </div>
               </div>
@@ -2159,7 +2176,7 @@ export function GstWorkspacePanel({
                   </button>
                   <label className="inline-flex cursor-pointer items-center gap-1 rounded-lg border border-slate-300 bg-slate-50 px-3 py-1.5 font-semibold">
                     <Upload className="h-3.5 w-3.5 text-[#4c3cce]" /> Upload 2A.json
-                    <input type="file" accept=".json" className="hidden" onChange={(e) => { const f = e.target.files?.[0]; if (f) void f.text().then(setPortalGstr2aJson); }} />
+                    <input type="file" accept=".json" className="hidden" onChange={(e) => { const f = e.target.files?.[0]; e.currentTarget.value = ""; if (f) void f.text().then(setPortalGstr2aJson).catch(() => onError("Could not read GSTR-2A JSON.")); }} />
                   </label>
                 </div>
               </div>
@@ -2184,7 +2201,7 @@ export function GstWorkspacePanel({
                   </button>
                   <label className="inline-flex cursor-pointer items-center gap-1 rounded-lg border border-slate-300 bg-slate-50 px-3 py-1.5 font-semibold">
                     <Upload className="h-3.5 w-3.5 text-[#4c3cce]" /> Upload 2B.json
-                    <input type="file" accept=".json" className="hidden" onChange={(e) => { const f = e.target.files?.[0]; if (f) void f.text().then(setPortalGstr2bJson); }} />
+                    <input type="file" accept=".json" className="hidden" onChange={(e) => { const f = e.target.files?.[0]; e.currentTarget.value = ""; if (f) void f.text().then(setPortalGstr2bJson).catch(() => onError("Could not read GSTR-2B JSON.")); }} />
                   </label>
                   <button
                     type="button"
@@ -2227,14 +2244,30 @@ export function GstWorkspacePanel({
                   <tr>
                     <td className="px-4 py-2.5 font-sans font-semibold">Outward Liability (3.1 vs GSTR-1)</td>
                     <td className="px-4 py-2.5 text-right">₹{fmt(compStats.outGst)}</td>
-                    <td className="px-4 py-2.5 text-right">₹{fmt(compStats.outGst)}</td>
-                    <td className="px-4 py-2.5 text-center font-sans"><span className="rounded-full bg-emerald-100 px-2.5 py-0.5 text-[10px] font-bold text-emerald-800">ALIGNED (NO DRC-01B) ✓</span></td>
+                    <td className="px-4 py-2.5 text-right">{portalCrossCheck.r1Count > 0 ? `₹${fmt(portalCrossCheck.tax1)}` : "—"}</td>
+                    <td className="px-4 py-2.5 text-center font-sans">
+                      {portalCrossCheck.r1Count === 0 ? (
+                        <span className="rounded-full bg-slate-100 px-2.5 py-0.5 text-[10px] font-bold text-slate-600">LOAD GSTR-1 JSON</span>
+                      ) : Math.abs(compStats.outGst - portalCrossCheck.tax1) <= 1 ? (
+                        <span className="rounded-full bg-emerald-100 px-2.5 py-0.5 text-[10px] font-bold text-emerald-800">ALIGNED (NO DRC-01B) ✓</span>
+                      ) : (
+                        <span className="rounded-full bg-rose-100 px-2.5 py-0.5 text-[10px] font-bold text-rose-800">DIFF ₹{fmt(Math.abs(compStats.outGst - portalCrossCheck.tax1))}</span>
+                      )}
+                    </td>
                   </tr>
                   <tr>
                     <td className="px-4 py-2.5 font-sans font-semibold">Input ITC Claim (4(A) vs GSTR-2B)</td>
                     <td className="px-4 py-2.5 text-right text-emerald-700">₹{fmt(compStats.inGst)}</td>
-                    <td className="px-4 py-2.5 text-right">₹{fmt(r2bRecon.portalLoadedCount > 0 ? r2bRecon.rows.reduce((s, r) => s + r.portalAmt * 0.15, 0) : compStats.inGst)}</td>
-                    <td className="px-4 py-2.5 text-center font-sans"><span className="rounded-full bg-emerald-100 px-2.5 py-0.5 text-[10px] font-bold text-emerald-800">{r2bRecon.portalLoadedCount > 0 ? "2B CHECKED ✓" : "LOAD 2B TO CHECK"}</span></td>
+                    <td className="px-4 py-2.5 text-right">{portalCrossCheck.r2bCount > 0 ? `₹${fmt(portalCrossCheck.tax2b)}` : "—"}</td>
+                    <td className="px-4 py-2.5 text-center font-sans">
+                      {portalCrossCheck.r2bCount === 0 ? (
+                        <span className="rounded-full bg-slate-100 px-2.5 py-0.5 text-[10px] font-bold text-slate-600">LOAD 2B TO CHECK</span>
+                      ) : Math.abs(compStats.inGst - portalCrossCheck.tax2b) <= 1 ? (
+                        <span className="rounded-full bg-emerald-100 px-2.5 py-0.5 text-[10px] font-bold text-emerald-800">ALIGNED (NO DRC-01C) ✓</span>
+                      ) : (
+                        <span className="rounded-full bg-amber-100 px-2.5 py-0.5 text-[10px] font-bold text-amber-900">DIFF ₹{fmt(Math.abs(compStats.inGst - portalCrossCheck.tax2b))}</span>
+                      )}
+                    </td>
                   </tr>
                 </tbody>
               </table>
@@ -2387,7 +2420,7 @@ export function GstWorkspacePanel({
             <div className="flex flex-wrap gap-2 items-center pt-1">
               <label className="inline-flex cursor-pointer items-center gap-1 rounded-lg border border-slate-300 bg-white px-3 py-1.5 font-semibold">
                 <Upload className="h-3.5 w-3.5 text-[#4c3cce]" /> Upload Portal Ledger JSON / CSV
-                <input type="file" accept=".json,.csv" className="hidden" onChange={(e) => { const f = e.target.files?.[0]; if (f) void f.text().then(setLedgerJsonText); }} />
+                <input type="file" accept=".json,.csv" className="hidden" onChange={(e) => { const f = e.target.files?.[0]; e.currentTarget.value = ""; if (f) void f.text().then(setLedgerJsonText).catch(() => onError("Could not read portal ledger file.")); }} />
               </label>
               <button
                 type="button"
@@ -2594,7 +2627,7 @@ export function GstWorkspacePanel({
                 <button type="button" disabled={busy || !ewbNoInput} onClick={() => callGsp("ewaybill_lookup", { ewbNo: ewbNoInput })} className="rounded-lg border border-indigo-200 bg-indigo-50 px-3 py-1.5 font-semibold text-[#4c3cce]">Lookup Status</button>
                 <button type="button" disabled={busy || !ewbNoInput} onClick={() => callGsp("ewaybill_update_vehicle", { ewbNo: ewbNoInput, vehicleNo })} className="rounded-lg border border-amber-300 bg-amber-50 px-3 py-1.5 font-semibold text-amber-800">Update Part-B Vehicle</button>
                 <button type="button" disabled={busy || !ewbNoInput} onClick={() => callGsp("ewaybill_extend", { ewbNo: ewbNoInput, vehicleNo })} className="rounded-lg border border-sky-300 bg-sky-50 px-3 py-1.5 font-semibold text-sky-800">Extend Validity</button>
-                <button type="button" disabled={busy || !ewbNoInput} onClick={() => callGsp("ewaybill_cancel", { ewbNo: ewbNoInput, cancelRmrk: "Data entry mistake" })} className="rounded-lg border border-rose-300 bg-rose-50 px-3 py-1.5 font-semibold text-rose-700">Cancel EWB (&lt;24h)</button>
+                <button type="button" disabled={busy || !ewbNoInput} onClick={() => { if (window.confirm(`Cancel E-Way Bill ${ewbNoInput}? Cancellation is irreversible.`)) void callGsp("ewaybill_cancel", { ewbNo: ewbNoInput, cancelRmrk: "Data entry mistake" }); }} className="rounded-lg border border-rose-300 bg-rose-50 px-3 py-1.5 font-semibold text-rose-700">Cancel EWB (&lt;24h)</button>
               </div>
             </div>
           )}
@@ -2659,7 +2692,7 @@ export function GstWorkspacePanel({
               <button
                 type="button"
                 disabled={busy || irnCancelInput.length < 16}
-                onClick={() => callGsp("einvoice_cancel", { irn: irnCancelInput, cnlRsn: "1", cnlRem: "Wrong entry" })}
+                onClick={() => { if (window.confirm(`Cancel IRN ${irnCancelInput.slice(0, 12)}... on IRP? This cannot be undone.`)) void callGsp("einvoice_cancel", { irn: irnCancelInput, cnlRsn: "1", cnlRem: "Wrong entry" }); }}
                 className="rounded-lg bg-rose-600 px-4 py-2 font-semibold text-white disabled:opacity-50"
               >
                 Cancel IRN on IRP

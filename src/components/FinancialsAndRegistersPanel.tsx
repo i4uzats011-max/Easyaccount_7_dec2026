@@ -274,7 +274,7 @@ export function FinancialsAndRegistersPanel({
     if (regSubFilter) qs.set("subFilter", regSubFilter);
     if (regMonth && /^(?:19|20)\d{2}-(?:0[1-9]|1[0-2])$/.test(regMonth)) {
       const [yy, mm] = regMonth.split("-").map(Number);
-      const lastDay = new Date(yy, mm, 0).getDate();
+      const lastDay = new Date(Date.UTC(yy, mm, 0)).getUTCDate();
       qs.set("from", `${regMonth}-01`);
       qs.set("to", `${regMonth}-${String(lastDay).padStart(2, "0")}`);
     } else if (activePeriodFrom || activePeriodTo) {
@@ -1084,7 +1084,7 @@ export function FinancialsAndRegistersPanel({
                       const cur = map.get(k) ?? { geo, rate, count: 0, taxable: 0, gst: 0 };
                       cur.count += 1;
                       cur.taxable += Math.abs(Number(v.taxable_amount || v.total_amount || 0));
-                      cur.gst += Math.abs(Number(v.gst_amount || 0));
+                      cur.gst += Math.abs(Number(v.gst_amount || 0) || Number(v.cgst_amount || 0) + Number(v.sgst_amount || 0) + Number(v.igst_amount || 0));
                       map.set(k, cur);
                     }
                     return Array.from(map.values()).sort((a, b) => a.geo.localeCompare(b.geo) || parseInt(b.rate) - parseInt(a.rate));
@@ -1402,12 +1402,25 @@ export function FinancialsAndRegistersPanel({
                                   <button
                                     type="button"
                                     onClick={async () => {
-                                      const r = await fetch("/api/accounting/vouchers", {
-                                        method: "PATCH",
-                                        headers: { "Content-Type": "application/json" },
-                                        body: JSON.stringify({ tenantId, voucherId: uv.id, status: "POSTED" }),
-                                      });
-                                      if (r.ok && typeof window !== "undefined") window.location.reload();
+                                      if (!tenantId || !window.confirm(`Post ${uv.voucher_number} to official books?`)) return;
+                                      setBsActionErr(null);
+                                      try {
+                                        const r = await fetch("/api/accounting/vouchers", {
+                                          method: "PATCH",
+                                          headers: { "Content-Type": "application/json" },
+                                          body: JSON.stringify({ tenantId, voucherId: uv.id, status: "POSTED" }),
+                                        });
+                                        if (!r.ok) {
+                                          const j = await r.json().catch(() => ({}));
+                                          setBsActionErr(typeof j.error === "string" && j.error ? j.error : `Could not confirm ${uv.voucher_number}.`);
+                                          return;
+                                        }
+                                        setRegRefreshSeq((s) => s + 1);
+                                        if (onCreatedVoucher) onCreatedVoucher();
+                                        else window.location.reload();
+                                      } catch (err) {
+                                        setBsActionErr(err instanceof Error ? err.message : "Network error confirming voucher.");
+                                      }
                                     }}
                                     className="rounded bg-emerald-600 hover:bg-emerald-700 px-2 py-0.5 font-bold text-white"
                                   >
@@ -1425,12 +1438,25 @@ export function FinancialsAndRegistersPanel({
                                   <button
                                     type="button"
                                     onClick={async () => {
-                                      const r = await fetch("/api/accounting/vouchers", {
-                                        method: "PATCH",
-                                        headers: { "Content-Type": "application/json" },
-                                        body: JSON.stringify({ tenantId, voucherId: uv.id, status: "CANCELLED" }),
-                                      });
-                                      if (r.ok && typeof window !== "undefined") window.location.reload();
+                                      if (!tenantId || !window.confirm(`Cancel/reject ${uv.voucher_number}?`)) return;
+                                      setBsActionErr(null);
+                                      try {
+                                        const r = await fetch("/api/accounting/vouchers", {
+                                          method: "PATCH",
+                                          headers: { "Content-Type": "application/json" },
+                                          body: JSON.stringify({ tenantId, voucherId: uv.id, status: "CANCELLED" }),
+                                        });
+                                        if (!r.ok) {
+                                          const j = await r.json().catch(() => ({}));
+                                          setBsActionErr(typeof j.error === "string" && j.error ? j.error : `Could not cancel ${uv.voucher_number}.`);
+                                          return;
+                                        }
+                                        setRegRefreshSeq((s) => s + 1);
+                                        if (onCreatedVoucher) onCreatedVoucher();
+                                        else window.location.reload();
+                                      } catch (err) {
+                                        setBsActionErr(err instanceof Error ? err.message : "Network error cancelling voucher.");
+                                      }
                                     }}
                                     className="rounded bg-rose-600 hover:bg-rose-700 px-2 py-0.5 font-bold text-white"
                                   >
@@ -1877,7 +1903,7 @@ export function FinancialsAndRegistersPanel({
             )}
 
             {serverAggregates && regTab !== "stock" && (
-              <div className="grid grid-cols-2 sm:grid-cols-6 gap-2 pt-1 text-[11px]">
+              <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-2 pt-1 text-[11px]">
                 <div className="rounded-lg bg-slate-50 border border-slate-200 px-2.5 py-1.5">
                   <div className="text-[10px] text-slate-500">Taxable Base</div>
                   <div className="font-mono font-bold text-slate-900">₹{fmt(serverAggregates.taxableTotal)}</div>
@@ -1960,7 +1986,7 @@ export function FinancialsAndRegistersPanel({
                   No stock items created in this entity yet. Create an item in Stock &amp; Inventory first to run physical verification.
                 </div>
               ) : (
-                <div className="grid grid-cols-1 sm:grid-cols-6 gap-2.5 items-end">
+                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-6 gap-2.5 items-end">
                   <div>
                     <label className="block font-semibold text-slate-700 mb-1">Verification Date</label>
                     <input
@@ -2079,7 +2105,7 @@ export function FinancialsAndRegistersPanel({
                   {orderProcessingEnabled ? "Module Enabled (Optional Order Mode)" : "Module Off in Company F11 (Orders Stored as OPTIONAL Only)"}
                 </span>
               </div>
-              <div className="grid grid-cols-1 sm:grid-cols-6 gap-2.5 items-end">
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-6 gap-2.5 items-end">
                 <div>
                   <label className="block font-semibold text-slate-700 mb-1">Order Date</label>
                   <input
