@@ -422,7 +422,10 @@ function isValidUtcIso(y: number, m: number, d: number): boolean {
   return dt.getUTCFullYear() === y && dt.getUTCMonth() === m - 1 && dt.getUTCDate() === d;
 }
 
-export function normalizeDateIso(raw?: string | number | null, fallbackIso = "2026-12-15"): string {
+export function normalizeDateIso(
+  raw?: string | number | null,
+  fallbackIso = new Date(Date.now() + 5.5 * 3600 * 1000).toISOString().slice(0, 10)
+): string {
   const s = String(raw ?? "").trim();
   if (!s) return fallbackIso;
   const isoM = s.match(/^(\d{4})-(\d{2})-(\d{2})/);
@@ -751,29 +754,28 @@ export function evaluateTdsWorkingWorkspace(input: {
       defaultQuarter: q,
     };
   };
-  const lazyNow =
-    !input.asOfDate || !input.deductor.quarter || !input.deductor.financialYear ? getNowDefaults() : null;
-  const asOfIso = normalizeDateIso(input.asOfDate || lazyNow?.todayIso || "2027-01-10", lazyNow?.todayIso || "2027-01-10");
+  const nowDefaults = getNowDefaults();
+  const asOfIso = normalizeDateIso(input.asOfDate || nowDefaults.todayIso, nowDefaults.todayIso);
   const formType: TdsFormType = input.deductor.formType || "26Q";
-  const quarter: TdsQuarter = input.deductor.quarter || lazyNow?.defaultQuarter || "Q3";
-  const fy = (input.deductor.financialYear || lazyNow?.defaultFy || "2026-27").trim();
-  const fyStart = Number(fy.slice(0, 4)) || lazyNow?.curFyStart || 2026;
-  const tan = (input.deductor.tan || "DELU12345A").toUpperCase().replace(/[^A-Z0-9]/g, "").slice(0, 10) || "DELU12345A";
-  const pan = normalizePan(input.deductor.pan || "") || "AAACU1234F";
+  const quarter: TdsQuarter = input.deductor.quarter || nowDefaults.defaultQuarter;
+  const fy = (input.deductor.financialYear || nowDefaults.defaultFy).trim();
+  const fyStart = Number(fy.slice(0, 4)) || nowDefaults.curFyStart;
+  const tan = (input.deductor.tan || "").toUpperCase().replace(/[^A-Z0-9]/g, "").slice(0, 10);
+  const pan = normalizePan(input.deductor.pan || "");
   const category = input.deductor.category || "COMPANY";
   const deductorObj: TdsEvaluationResult["deductor"] = {
     tan,
     pan,
-    name: (input.deductor.name || "DEDUCTOR ENTERPRISE").trim(),
+    name: (input.deductor.name || "").trim(),
     category,
     financialYear: fy,
     quarter,
     formType,
-    address: (input.deductor.address || "Registered Office, New Delhi").trim(),
-    stateName: (input.deductor.stateName || "DELHI").trim(),
-    pincode: (input.deductor.pincode || "110042").replace(/\D/g, "").slice(0, 6) || "110042",
-    responsibleName: (input.deductor.responsibleName || "Authorised Signatory").trim(),
-    responsibleDesignation: (input.deductor.responsibleDesignation || "Director / Partner").trim(),
+    address: (input.deductor.address || "").trim(),
+    stateName: (input.deductor.stateName || "").trim(),
+    pincode: (input.deductor.pincode || "").replace(/\D/g, "").slice(0, 6),
+    responsibleName: (input.deductor.responsibleName || "").trim(),
+    responsibleDesignation: (input.deductor.responsibleDesignation || "").trim(),
     email: (input.deductor.email || "").trim(),
   };
 
@@ -914,7 +916,7 @@ export function evaluateTdsWorkingWorkspace(input: {
       }
       const csiMatch = csiIdx >= 0 ? csiChallans[csiIdx] : null;
       if (csiIdx >= 0) usedCsiIndices.add(csiIdx);
-      const bsrCode = csiMatch?.bsrCode || sampleRow?.bsrCode || "0510001";
+      const bsrCode = csiMatch?.bsrCode || sampleRow?.bsrCode || "";
       const challanSerialNo = csiMatch?.challanSerialNo || sampleRow?.challanNo || "";
       const challanDate =
         csiMatch?.depositDateIso ||
@@ -1087,7 +1089,7 @@ export function evaluateTdsWorkingWorkspace(input: {
   });
 
   const fvuInputText = fvuLines.join("\n") + "\n";
-  const fvuFileName = `FVU_INPUT_${formType}_${quarter}_${tan}.txt`;
+  const fvuFileName = `FVU_INPUT_${formType}_${quarter}_${tan || "PENDING_TAN"}.txt`;
 
   return {
     deductor: deductorObj,

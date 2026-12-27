@@ -732,7 +732,11 @@ export function ExecutiveAnalyticsPanel({
                 Assign Group
               </button>
             </div>
-            {groupMsg && <div className="text-[11px] font-semibold text-emerald-700">{groupMsg}</div>}
+            {groupMsg && (
+              <div className={`text-[11px] font-semibold ${/fail|error/i.test(groupMsg) ? "text-rose-700" : "text-emerald-700"}`}>
+                {groupMsg}
+              </div>
+            )}
             {(groupCoData?.groups ?? []).length === 0 ? (
               <div className="rounded-lg border border-slate-200 bg-slate-50 p-4 text-center text-slate-500">
                 No Group of Company tags yet. Assign any party ledger above (e.g., &quot;Alpha Demo Exports&quot; &amp; &quot;Alpha Demo Pvt Ltd&quot; → &quot;Alpha Group&quot;) to see combined Receivables / Payables across all subsidiaries.
@@ -1132,7 +1136,11 @@ export function ExecutiveAnalyticsPanel({
               <input value={tdsChallanNo} onChange={(e) => setTdsChallanNo(e.target.value)} placeholder="Challan Serial No." className="rounded border px-2.5 py-1.5" />
               <input type="date" value={tdsChallanDate} onChange={(e) => setTdsChallanDate(e.target.value)} className="rounded border px-2.5 py-1.5" />
             </div>
-            {tdsMsg && <div className="rounded border border-indigo-200 bg-indigo-50 px-3 py-1.5 font-semibold text-indigo-900">{tdsMsg}</div>}
+            {tdsMsg && (
+              <div className={`rounded border px-3 py-1.5 font-semibold ${/fail|error|select/i.test(tdsMsg) ? "border-rose-200 bg-rose-50 text-rose-800" : "border-indigo-200 bg-indigo-50 text-indigo-900"}`}>
+                {tdsMsg}
+              </div>
+            )}
             {tdsDrafts.length === 0 ? (
               <div className="text-slate-500 italic">No TDS-eligible bills detected for {tdsMonth}.</div>
             ) : (
@@ -1183,7 +1191,11 @@ export function ExecutiveAnalyticsPanel({
             </div>
             <button type="button" disabled={ruleBusy} onClick={() => void loadRules()} className="rounded bg-[#4c3cce] px-3 py-1 font-semibold text-white">Refresh Rules</button>
           </div>
-          {ruleMsg && <div className="rounded border border-emerald-200 bg-emerald-50 px-3 py-1.5 font-semibold text-emerald-800">{ruleMsg}</div>}
+          {ruleMsg && (
+            <div className={`rounded border px-3 py-1.5 font-semibold ${/fail|error/i.test(ruleMsg) ? "border-rose-200 bg-rose-50 text-rose-800" : "border-emerald-200 bg-emerald-50 text-emerald-800"}`}>
+              {ruleMsg}
+            </div>
+          )}
           {ruleState && ruleState.pendingProposals.length > 0 && (
             <div className="space-y-2 rounded-lg border border-amber-300 bg-amber-50/70 p-3">
               <div className="font-bold text-amber-950">Pending Rule Updates Awaiting Your Confirmation ({ruleState.pendingProposals.length})</div>

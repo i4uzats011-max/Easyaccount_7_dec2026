@@ -488,10 +488,17 @@ export function EnterpriseComplianceSuite({
     if (!tenantId) return;
     const qs = new URLSearchParams({ tenantId });
     if (selectedEntityId) qs.set("entityId", selectedEntityId);
-    const res = await fetch(`/api/accounting/compliance-pack?${qs.toString()}`, { cache: "no-store" });
-    if (res.ok) {
-      const json = await res.json().catch(() => null);
-      if (json) setPack(json as CompliancePackResponse);
+    try {
+      const res = await fetch(`/api/accounting/compliance-pack?${qs.toString()}`, { cache: "no-store" });
+      if (res.ok) {
+        const json = await res.json().catch(() => null);
+        if (json) setPack(json as CompliancePackResponse);
+      } else {
+        const j = await res.json().catch(() => ({}));
+        setMsg(typeof j.error === "string" ? j.error : `Failed to load compliance pack (HTTP ${res.status})`);
+      }
+    } catch (err) {
+      setMsg(err instanceof Error ? err.message : "Network error loading compliance pack");
     }
   }, [tenantId, selectedEntityId]);
 
@@ -585,7 +592,17 @@ export function EnterpriseComplianceSuite({
         </button>
       </div>
 
-      {msg && <div className="rounded-lg bg-emerald-950/60 border border-emerald-500/40 px-3 py-2 text-xs text-emerald-200">{msg}</div>}
+      {msg && (
+        <div
+          className={`rounded-lg border px-3 py-2 text-xs ${
+            /fail|error/i.test(msg)
+              ? "bg-rose-950/60 border-rose-500/40 text-rose-200"
+              : "bg-emerald-950/60 border-emerald-500/40 text-emerald-200"
+          }`}
+        >
+          {msg}
+        </div>
+      )}
 
       <div className="flex flex-wrap gap-2 text-xs">
         {(

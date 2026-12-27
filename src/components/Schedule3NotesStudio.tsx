@@ -144,7 +144,7 @@ export function Schedule3NotesStudio({
     return () => clearTimeout(t);
   }, [load]);
 
-  async function mutate(payload: Record<string, unknown>, okMsg: string) {
+  async function mutate(payload: Record<string, unknown>, okMsg: string): Promise<boolean> {
     try {
       const res = await fetch("/api/accounting/schedule3-notes", {
         method: "POST",
@@ -154,12 +154,14 @@ export function Schedule3NotesStudio({
       if (res.ok) {
         onStatus?.(okMsg);
         await load();
-      } else {
-        const j = await res.json().catch(() => ({}));
-        setErr(typeof j.error === "string" ? j.error : "Save failed");
+        return true;
       }
+      const j = await res.json().catch(() => ({}));
+      setErr(typeof j.error === "string" ? j.error : "Save failed");
+      return false;
     } catch (e) {
       setErr(e instanceof Error ? e.message : "Network error while saving");
+      return false;
     }
   }
 
@@ -316,11 +318,13 @@ export function Schedule3NotesStudio({
               type="button"
               disabled={!newHeadingName.trim()}
               onClick={() => {
+                const name = newHeadingName.trim();
                 void mutate(
-                  { action: "create_heading", sectionType: newSectionType, noteNo: newNoteNo, headingName: newHeadingName.trim() },
-                  `Added custom heading "${newHeadingName.trim()}" for FY ${fyLabel}.`
-                );
-                setNewHeadingName("");
+                  { action: "create_heading", sectionType: newSectionType, noteNo: newNoteNo, headingName: name },
+                  `Added custom heading "${name}" for FY ${fyLabel}.`
+                ).then((ok) => {
+                  if (ok) setNewHeadingName("");
+                });
               }}
               className="inline-flex items-center gap-1 rounded-lg bg-[#4c3cce] px-3 py-1.5 font-semibold text-white disabled:opacity-50"
             >

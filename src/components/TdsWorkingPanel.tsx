@@ -44,18 +44,35 @@ interface TdsWorkingPanelProps {
   onError?: (msg: string | null) => void;
 }
 
-const EMPTY_ROW = (idx: number, seed = "init"): TdsWorkingInputRow => ({
-  id: `tds_row_${idx}_${seed}`,
-  deducteeName: "",
-  pan: "",
-  sectionCode: "194C",
-  paymentDate: "2026-12-15",
-  deductionDate: "2026-12-15",
-  grossAmount: 0,
-  deductedTds: 0,
-  bsrCode: "",
-  challanNo: "",
-});
+function getIstDefaults() {
+  const ist = new Date(Date.now() + 5.5 * 3600 * 1000);
+  const m = ist.getUTCMonth();
+  const sy = m >= 3 ? ist.getUTCFullYear() : ist.getUTCFullYear() - 1;
+  const qtr: TdsQuarter = m >= 3 && m <= 5 ? "Q1" : m >= 6 && m <= 8 ? "Q2" : m >= 9 && m <= 11 ? "Q3" : "Q4";
+  const fyOpts = [sy, sy - 1, sy - 2].map((y) => `${y}-${String((y + 1) % 100).padStart(2, "0")}`);
+  return {
+    todayIso: ist.toISOString().slice(0, 10),
+    curFy: fyOpts[0],
+    fyOpts,
+    curQuarter: qtr,
+  };
+}
+
+const EMPTY_ROW = (idx: number, seed = "init"): TdsWorkingInputRow => {
+  const d = getIstDefaults().todayIso;
+  return {
+    id: `tds_row_${idx}_${seed}`,
+    deducteeName: "",
+    pan: "",
+    sectionCode: "194C",
+    paymentDate: d,
+    deductionDate: d,
+    grossAmount: 0,
+    deductedTds: 0,
+    bsrCode: "",
+    challanNo: "",
+  };
+};
 
 const DEMO_ROWS: TdsWorkingInputRow[] = [
   {
@@ -131,24 +148,25 @@ export function TdsWorkingPanel({
   const [localStatus, setLocalStatus] = useState<string | null>(null);
   const [localError, setLocalError] = useState<string | null>(null);
 
-  const [deductor, setDeductor] = useState<TdsEvaluationResult["deductor"]>({
-    tan: defaultTan || "DELU12345A",
-    pan: normalizePan(defaultPan) || extractPanFromGstin(defaultGstin) || "AAACU1234F",
-    name: defaultName || "ENTERPRISE DEDUCTOR",
+  const [istDefaults] = useState(getIstDefaults);
+  const [deductor, setDeductor] = useState<TdsEvaluationResult["deductor"]>(() => ({
+    tan: defaultTan || "",
+    pan: normalizePan(defaultPan) || extractPanFromGstin(defaultGstin) || "",
+    name: defaultName || "",
     category: "COMPANY",
-    financialYear: "2026-27",
-    quarter: "Q3",
+    financialYear: istDefaults.curFy,
+    quarter: istDefaults.curQuarter,
     formType: "26Q",
-    address: "Registered Office, New Delhi",
-    stateName: "DELHI",
-    pincode: "110042",
-    responsibleName: "Authorised Signatory",
-    responsibleDesignation: "Director / Partner",
+    address: "",
+    stateName: "",
+    pincode: "",
+    responsibleName: "",
+    responsibleDesignation: "",
     email: "",
-  });
-  const [rows, setRows] = useState<TdsWorkingInputRow[]>([EMPTY_ROW(1)]);
+  }));
+  const [rows, setRows] = useState<TdsWorkingInputRow[]>(() => [EMPTY_ROW(1)]);
   const [csiSummary, setCsiSummary] = useState<ParsedCsiSummary | null>(null);
-  const [asOfDate, setAsOfDate] = useState("2027-01-10");
+  const [asOfDate, setAsOfDate] = useState(() => istDefaults.todayIso);
 
   // Full Undo / Redo history stack
   const [undoStack, setUndoStack] = useState<TdsSnapshot[]>([]);
@@ -480,6 +498,7 @@ export function TdsWorkingPanel({
           <input
             value={deductor.tan}
             maxLength={10}
+            placeholder="e.g. DELA12345B"
             onChange={(e) => setDeductor((p) => ({ ...p, tan: e.target.value.toUpperCase() }))}
             className="w-full rounded-lg border border-slate-300 px-2.5 py-1.5 font-mono font-bold uppercase"
           />
@@ -489,6 +508,7 @@ export function TdsWorkingPanel({
           <input
             value={deductor.pan}
             maxLength={15}
+            placeholder="PAN or 15d GSTIN"
             onChange={(e) => {
               const raw = e.target.value.toUpperCase().replace(/[^A-Z0-9]/g, "");
               const extracted = extractPanFromGstin(raw);
@@ -501,6 +521,7 @@ export function TdsWorkingPanel({
           <span className="text-[10px] font-bold text-slate-500">Deductor Legal Name</span>
           <input
             value={deductor.name}
+            placeholder="Deductor Legal Name"
             onChange={(e) => setDeductor((p) => ({ ...p, name: e.target.value }))}
             className="w-full rounded-lg border border-slate-300 px-2.5 py-1.5 font-semibold"
           />
@@ -538,8 +559,11 @@ export function TdsWorkingPanel({
               onChange={(e) => setDeductor((p) => ({ ...p, financialYear: e.target.value }))}
               className="w-1/2 rounded-lg border border-slate-300 px-1.5 py-1.5 font-mono font-bold"
             >
-              <option value="2026-27">2026-27 (ITA25)</option>
-              <option value="2025-26">2025-26</option>
+              {istDefaults.fyOpts.map((fyOpt) => (
+                <option key={fyOpt} value={fyOpt}>
+                  {fyOpt} {Number(fyOpt.slice(0, 4)) >= 2026 ? "(ITA25)" : ""}
+                </option>
+              ))}
             </select>
             <input
               type="date"
@@ -822,7 +846,7 @@ export function TdsWorkingPanel({
                 <div>Principal TDS: <strong>₹{fmtInr(ch.tdsTaxAmount)}</strong></div>
                 <div>Int (Sec 399/201(1A)): <strong>₹{fmtInr(ch.interestAmount)}</strong></div>
                 <div>Fee (Sec 427/234E): <strong>₹{fmtInr(ch.lateFee234E)}</strong></div>
-                <div>BSR / Challan No: <strong>{ch.bsrCode} / {ch.challanSerialNo || "Pending"}</strong></div>
+                <div>BSR / Challan No: <strong>{ch.bsrCode || "Pending"} / {ch.challanSerialNo || "Pending"}</strong></div>
               </div>
               <ol className="list-decimal pl-5 space-y-1 text-slate-700">
                 {ch.stepByStepGuide.map((st, sIdx) => (

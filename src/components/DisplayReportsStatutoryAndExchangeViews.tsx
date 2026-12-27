@@ -611,17 +611,26 @@ export function StatutoryReportsRenderer({
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100">
-                {outM.map((m) => (
+                {outM.map((m) => {
+                  const ym = String(m.month || "");
+                  const ymRange = /^\d{4}-\d{2}$/.test(ym)
+                    ? {
+                        fromDate: `${ym}-01`,
+                        toDate: `${ym}-${String(new Date(Date.UTC(Number(ym.slice(0, 4)), Number(ym.slice(5, 7)), 0)).getUTCDate()).padStart(2, "0")}`,
+                      }
+                    : {};
+                  return (
                   <tr
-                    key={String(m.month)}
-                    onClick={() => onDrillDown?.({ title: `GSTR-9 Outward — ${String(m.month)}`, mode: "VOUCHER_TYPE", voucherType: "SALES" })}
+                    key={ym}
+                    onClick={() => onDrillDown?.({ title: `GSTR-9 Outward — ${ym}`, mode: "VOUCHER_TYPE", voucherType: "SALES", ...ymRange })}
                     className="hover:bg-indigo-50/70 cursor-pointer"
                   >
-                    <td className="py-1 px-2.5 font-sans underline decoration-indigo-300 underline-offset-2">{String(m.month)}</td>
+                    <td className="py-1 px-2.5 font-sans underline decoration-indigo-300 underline-offset-2">{ym}</td>
                     <td className="py-1 px-2 text-right">₹{fmtInr(Number(m.taxable))}</td>
                     <td className="py-1 px-2.5 text-right font-bold">₹{fmtInr(Number(m.tax))}</td>
                   </tr>
-                ))}
+                  );
+                })}
               </tbody>
               <tfoot className="bg-slate-900 text-white font-bold cursor-pointer" onClick={() => onDrillDown?.({ title: "GSTR-9 Total Outward Sales", mode: "VOUCHER_TYPE", voucherType: "SALES" })}>
                 <tr>
@@ -643,17 +652,26 @@ export function StatutoryReportsRenderer({
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100">
-                {inM.map((m) => (
+                {inM.map((m) => {
+                  const ym = String(m.month || "");
+                  const ymRange = /^\d{4}-\d{2}$/.test(ym)
+                    ? {
+                        fromDate: `${ym}-01`,
+                        toDate: `${ym}-${String(new Date(Date.UTC(Number(ym.slice(0, 4)), Number(ym.slice(5, 7)), 0)).getUTCDate()).padStart(2, "0")}`,
+                      }
+                    : {};
+                  return (
                   <tr
-                    key={String(m.month)}
-                    onClick={() => onDrillDown?.({ title: `GSTR-9 Inward — ${String(m.month)}`, mode: "VOUCHER_TYPE", voucherType: "PURCHASE" })}
+                    key={ym}
+                    onClick={() => onDrillDown?.({ title: `GSTR-9 Inward — ${ym}`, mode: "VOUCHER_TYPE", voucherType: "PURCHASE", ...ymRange })}
                     className="hover:bg-emerald-50/70 cursor-pointer"
                   >
-                    <td className="py-1 px-2.5 font-sans underline decoration-emerald-400 underline-offset-2">{String(m.month)}</td>
+                    <td className="py-1 px-2.5 font-sans underline decoration-emerald-400 underline-offset-2">{ym}</td>
                     <td className="py-1 px-2 text-right">₹{fmtInr(Number(m.taxable))}</td>
                     <td className="py-1 px-2.5 text-right font-bold text-emerald-700">₹{fmtInr(Number(m.tax))}</td>
                   </tr>
-                ))}
+                  );
+                })}
               </tbody>
               <tfoot className="bg-slate-900 text-white font-bold cursor-pointer" onClick={() => onDrillDown?.({ title: "GSTR-9 Total Inward Purchases", mode: "VOUCHER_TYPE", voucherType: "PURCHASE" })}>
                 <tr>
@@ -807,11 +825,24 @@ export function StatutoryReportsRenderer({
                     <td className="py-1.5 px-3 font-sans">{String(u.formalName)}</td>
                     <td className="py-1.5 px-3">
                       <select
-                        defaultValue={String(u.uqcCode)}
+                        defaultValue={String(u.uqcCode || "")}
                         onChange={(e) => void updateUqc(String(u.id), e.target.value)}
                         className="rounded border px-2 py-1"
                       >
-                        {["PCS-PIECES", "NOS-NUMBERS", "KGS-KILOGRAMS", "BOX-BOX", "CTN-CARTONS", "SET-SETS", "MTR-METRES", "DOZ-DOZENS", "PAC-PACKS"].map((code) => (
+                        {Array.from(
+                          new Set([
+                            ...(u.uqcCode ? [String(u.uqcCode)] : []),
+                            "PCS-PIECES",
+                            "NOS-NUMBERS",
+                            "KGS-KILOGRAMS",
+                            "BOX-BOX",
+                            "CTN-CARTONS",
+                            "SET-SETS",
+                            "MTR-METRES",
+                            "DOZ-DOZENS",
+                            "PAC-PACKS",
+                          ])
+                        ).map((code) => (
                           <option key={code} value={code}>{code}</option>
                         ))}
                       </select>

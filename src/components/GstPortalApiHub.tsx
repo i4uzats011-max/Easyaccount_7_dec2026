@@ -71,9 +71,11 @@ function zeroMinor(): GstMinorHeadMatrix {
 
 function daysUntil(isoDate: string): number | null {
   if (!isoDate || !/^\d{4}-\d{2}-\d{2}/.test(isoDate)) return null;
-  const ms = Date.parse(`${isoDate.slice(0, 10)}T00:00:00Z`);
-  if (!Number.isFinite(ms)) return null;
-  return Math.ceil((ms - Date.now()) / 86400000);
+  const targetMs = Date.parse(`${isoDate.slice(0, 10)}T00:00:00Z`);
+  const todayIstIso = new Date(Date.now() + 330 * 60_000).toISOString().slice(0, 10);
+  const todayMs = Date.parse(`${todayIstIso}T00:00:00Z`);
+  if (!Number.isFinite(targetMs) || !Number.isFinite(todayMs)) return null;
+  return Math.round((targetMs - todayMs) / 86400000);
 }
 
 export function GstPortalApiHub({
@@ -210,19 +212,30 @@ export function GstPortalApiHub({
         `/api/gst/portal-hub?tenantId=${encodeURIComponent(tenantId)}&entityId=${encodeURIComponent(entityId)}`,
         { cache: "no-store" }
       );
-      const json = (await res.json().catch(() => null)) as { ok?: boolean; store?: GstPortalHubStore } | null;
-      if (res.ok && json?.ok && json.store) setStore(json.store);
-    } catch {
-      // ignore transient load errors
+      const json = (await res.json().catch(() => null)) as { ok?: boolean; store?: GstPortalHubStore; error?: string } | null;
+      if (res.ok && json?.ok && json.store) {
+        setStore(json.store);
+      } else {
+        onError(json?.error || `Failed to load GST Portal Hub (HTTP ${res.status})`);
+      }
+    } catch (err) {
+      onError(err instanceof Error ? err.message : "Network error loading GST Portal Hub");
     } finally {
       setLoading(false);
     }
-  }, [tenantId, entityId]);
+  }, [tenantId, entityId, onError]);
 
   useEffect(() => {
     if (!tenantId || !entityId) return;
     let cancelled = false;
     const ctrl = new AbortController();
+    queueMicrotask(() => {
+      if (!cancelled) {
+        setStore(emptyPortalHubStore());
+        setPortalBalances(null);
+        setApiResult(null);
+      }
+    });
     fetch(
       `/api/gst/portal-hub?tenantId=${encodeURIComponent(tenantId)}&entityId=${encodeURIComponent(entityId)}`,
       { cache: "no-store", signal: ctrl.signal }
@@ -1100,10 +1113,14 @@ export function GstPortalApiHub({
                             <button
                               type="button"
                               onClick={() => {
+                                setD3Cause("SCN");
                                 setD3NoticeRef(n.refNo);
                                 setD3Igst(String(n.taxDemand || ""));
+                                setD3Cgst("");
+                                setD3Sgst("");
                                 setD3Int(String(n.interestDemand || ""));
                                 setD3Pen(String(n.penaltyDemand || ""));
+                                setD3Remarks(`Against ${n.formType} ${n.refNo} — verify IGST/CGST/SGST split before filing`);
                                 setHubTab("challans");
                               }}
                               className="rounded bg-indigo-50 px-2 py-0.5 text-[10px] font-semibold text-[#4c3cce] hover:bg-indigo-100 whitespace-nowrap"
@@ -1113,7 +1130,10 @@ export function GstPortalApiHub({
                             <button
                               type="button"
                               aria-label={`Delete notice ${n.refNo}`}
-                              onClick={() => void mutateHub({ action: "delete_notice", id: n.id }, "Notice deleted")}
+                              onClick={() => {
+                                if (!window.confirm(`Delete GST notice ${n.refNo}?`)) return;
+                                void mutateHub({ action: "delete_notice", id: n.id }, "Notice deleted");
+                              }}
                               className="text-rose-500 hover:text-rose-700 p-0.5"
                             >
                               <Trash2 className="h-3.5 w-3.5" />
@@ -1524,7 +1544,7 @@ export function GstPortalApiHub({
                               Check API
                             </button>
                           )}
-                          <button type="button" aria-label={`Delete refund ${r.id}`} onClick={() => void mutateHub({ action: "delete_refund", id: r.id }, "Refund claim removed")} className="text-rose-500 p-0.5">
+                          <button type="button" aria-label={`Delete refund ${r.id}`} onClick={() => { if (!window.confirm(`Delete refund claim ${r.category} (${r.periodFrom} → ${r.periodTo})?`)) return; void mutateHub({ action: "delete_refund", id: r.id }, "Refund claim removed"); }} className="text-rose-500 p-0.5">
                             <Trash2 className="h-3.5 w-3.5" />
                           </button>
                         </div>

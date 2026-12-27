@@ -440,6 +440,10 @@ export function VoucherAlterationModal({
 
   async function handleSaveFullAlteration() {
     if (!data?.voucher) return;
+    if (jlDirty && jLines.length < 2) {
+      setError("A double-entry voucher requires at least 2 accounting ledger lines.");
+      return;
+    }
     if (jlDirty && !isBalanced) {
       setError(`Cannot save unbalanced journal: Debit ₹${fmt(totalDr)} vs Credit ₹${fmt(totalCr)}. Balance lines first.`);
       return;
@@ -1439,9 +1443,10 @@ export function VoucherAlterationModal({
               <button
                 type="button"
                 disabled={busy || !v}
-                onClick={() =>
-                  void runAction({ action: "update_voucher_status", status: "CANCELLED" }, "Voucher cancelled.", true)
-                }
+                onClick={() => {
+                  if (!window.confirm(`Cancel voucher ${v?.voucher_number || ""}? Stock & ledger impact will be reversed.`)) return;
+                  void runAction({ action: "update_voucher_status", status: "CANCELLED" }, "Voucher cancelled.", true);
+                }}
                 className="inline-flex items-center gap-1 rounded-lg border border-amber-300 bg-amber-50 hover:bg-amber-100 px-3 py-1.5 font-semibold text-amber-900"
               >
                 <XCircle className="h-3.5 w-3.5" /> Cancel Vch
@@ -1476,14 +1481,14 @@ export function VoucherAlterationModal({
                     distanceKm: vHdr.distance_km ?? 0,
                     docNo: vHdr.voucher_number,
                     docDate: vHdr.posting_date,
-                    supplierGstin: vHdr.voucher_type === "SALES" ? "SELLER" : vHdr.party_gstin || "URP",
-                    supplierName: vHdr.voucher_type === "SALES" ? "Issuer Company" : vHdr.party_name || "Supplier",
-                    dispatchFromAddress: vHdr.place_of_supply || "",
+                    supplierGstin: vHdr.voucher_type === "SALES" ? "" : vHdr.party_gstin || "URP",
+                    supplierName: vHdr.voucher_type === "SALES" ? "" : vHdr.party_name || "",
+                    dispatchFromAddress: "",
                     dispatchPlace: vHdr.place_of_supply || "",
                     dispatchPincode: vHdr.from_pincode || "",
-                    recipientGstin: vHdr.voucher_type === "SALES" ? vHdr.party_gstin || "URP" : "BUYER",
-                    recipientName: vHdr.party_name || "Recipient",
-                    shipToAddress: vHdr.place_of_supply || "",
+                    recipientGstin: vHdr.voucher_type === "SALES" ? vHdr.party_gstin || "URP" : "",
+                    recipientName: vHdr.voucher_type === "SALES" ? vHdr.party_name || "" : "",
+                    shipToAddress: "",
                     deliveryPlace: vHdr.place_of_supply || "",
                     deliveryPincode: vHdr.to_pincode || "",
                     taxableValue: Number(vHdr.taxable_amount || 0),

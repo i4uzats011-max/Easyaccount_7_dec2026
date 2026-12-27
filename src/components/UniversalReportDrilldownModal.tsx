@@ -181,7 +181,7 @@ export function UniversalReportDrilldownModal({
     setOverrideTo(shiftDate(t));
   };
 
-  const fetchFrame = useCallback(async () => {
+  const fetchFrame = useCallback(async (signal?: AbortSignal) => {
     if (!currentFrame || !tenantId) return;
     setLoading(true);
     setError(null);
@@ -204,8 +204,9 @@ export function UniversalReportDrilldownModal({
       }
       if (currentFrame.month) qs.set("month", currentFrame.month);
 
-      const res = await fetch(`/api/accounting/report-drilldown?${qs.toString()}`, { cache: "no-store" });
+      const res = await fetch(`/api/accounting/report-drilldown?${qs.toString()}`, { cache: "no-store", signal });
       const rawText = await res.text();
+      if (signal?.aborted) return;
       let json: Record<string, unknown> | null = null;
       try {
         json = rawText ? (JSON.parse(rawText) as Record<string, unknown>) : null;
@@ -224,17 +225,22 @@ export function UniversalReportDrilldownModal({
       }
       setSelectedIdx(0);
     } catch (err) {
+      if (signal?.aborted || (err instanceof DOMException && err.name === "AbortError")) return;
       setError(err instanceof Error ? err.message : "Failed to load drill-down");
     } finally {
-      setLoading(false);
+      if (!signal?.aborted) setLoading(false);
     }
   }, [currentFrame, tenantId, overrideFrom, overrideTo]);
 
   useEffect(() => {
+    const ctrl = new AbortController();
     const id = setTimeout(() => {
-      void fetchFrame();
+      void fetchFrame(ctrl.signal);
     }, 0);
-    return () => clearTimeout(id);
+    return () => {
+      clearTimeout(id);
+      ctrl.abort();
+    };
   }, [fetchFrame]);
 
   const goBack = useCallback(() => {
@@ -362,7 +368,7 @@ export function UniversalReportDrilldownModal({
         );
       }
     }
-    const blob = new Blob([rows.join("\n")], { type: "text/csv;charset=utf-8;" });
+    const blob = new Blob(["\uFEFF" + rows.join("\n")], { type: "text/csv;charset=utf-8;" });
     const url = URL.createObjectURL(blob);
     const a = document.createElement("a");
     a.href = url;
@@ -524,7 +530,7 @@ export function UniversalReportDrilldownModal({
                     </button>
                     <button
                       type="button"
-                      onClick={() => { setOverrideFrom("2018-04-01"); setOverrideTo(`${curSy + 1}-03-31`); }}
+                      onClick={() => { setOverrideFrom("2017-07-01"); setOverrideTo(`${curSy + 1}-03-31`); }}
                       className="rounded border border-slate-300 bg-white hover:bg-slate-50 px-2 py-1 text-[10px] font-semibold text-slate-700"
                     >
                       All Years

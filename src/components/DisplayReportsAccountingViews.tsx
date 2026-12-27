@@ -955,7 +955,9 @@ export function AccountingReportsRenderer({
                   <>
                     <td className="py-2 px-3 text-right">₹{fmtInr(totals.debit)}</td>
                     <td className="py-2 px-3 text-right">₹{fmtInr(totals.credit)}</td>
-                    <td className="py-2 px-3 text-right">₹{fmtInr(totals.closingBalance)}</td>
+                    <td className="py-2 px-3 text-right">
+                      ₹{fmtInr(totals.closingBalance)}{Math.abs(Number(totals.closingBalance || 0)) > 0.005 ? ` ${Number(totals.closingBalance || 0) >= 0 ? "Dr" : "Cr"}` : ""}
+                    </td>
                   </>
                 ) : (
                   <>
@@ -970,8 +972,14 @@ export function AccountingReportsRenderer({
         {isValue && (
           <MonthlyBarChart
             data={monthly}
-            primaryKey={activeVoucherType === "SALES" ? "credit" : "debit"}
-            primaryLabel={activeVoucherType === "SALES" ? "Monthly Sales" : "Monthly Purchases"}
+            primaryKey={activeVoucherType === "SALES" || activeVoucherType === "DEBIT_NOTE" || activeVoucherType === "RECEIPT" ? "credit" : "debit"}
+            primaryLabel={
+              activeVoucherType === "SALES"
+                ? "Monthly Sales"
+                : activeVoucherType === "PURCHASE"
+                  ? "Monthly Purchases"
+                  : `Monthly ${activeVoucherType.replace(/_/g, " ").replace(/\b\w/g, (c) => c.toUpperCase())}`
+            }
             primaryColor="#e11d48"
           />
         )}

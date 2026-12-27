@@ -562,11 +562,11 @@ export function PayrollPortalChallansAndNotices({
                 <button
                   type="button"
                   onClick={async () => {
-                    await mutate(
+                    const res = await mutate(
                       { action: "UPSERT_NOTICE", notice: { ...replyNotice, status: "REPLIED", replyDraft: replyText } },
                       `Saved reply draft for ${replyNotice.referenceNo} ✓`
                     );
-                    setReplyNotice(null);
+                    if (res) setReplyNotice(null);
                   }}
                   className="rounded-lg bg-[#4c3cce] px-4 py-1.5 font-bold text-white hover:bg-[#3f31b8]"
                 >

@@ -238,7 +238,7 @@ export function DisplayMoreReportsPanel({
         ? "register_monthly"
         : activeEntry.id;
 
-  const fetchReport = useCallback(async () => {
+  const fetchReport = useCallback(async (signal?: AbortSignal) => {
     if (!tenantId) return;
     setLoading(true);
     setError(null);
@@ -259,8 +259,9 @@ export function DisplayMoreReportsPanel({
       if (selectedLedgerName) qs.set("ledgerName", selectedLedgerName);
       if (selectedStockItemId) qs.set("stockItemId", selectedStockItemId);
       if (selectedStockItemName) qs.set("stockItemName", selectedStockItemName);
-      const res = await fetch(`/api/accounting/display-reports?${qs.toString()}`, { cache: "no-store" });
+      const res = await fetch(`/api/accounting/display-reports?${qs.toString()}`, { cache: "no-store", signal });
       const rawText = await res.text();
+      if (signal?.aborted) return;
       let json: Record<string, unknown>;
       try {
         json = JSON.parse(rawText) as Record<string, unknown>;
@@ -274,9 +275,10 @@ export function DisplayMoreReportsPanel({
       if (!res.ok) throw new Error(String(json.error || "Failed to load report"));
       setData(json);
     } catch (err) {
+      if (signal?.aborted || (err instanceof DOMException && err.name === "AbortError")) return;
       setError(err instanceof Error ? err.message : "Report fetch failed");
     } finally {
-      setLoading(false);
+      if (!signal?.aborted) setLoading(false);
     }
   }, [
     tenantId,
@@ -296,10 +298,14 @@ export function DisplayMoreReportsPanel({
   ]);
 
   useEffect(() => {
+    const ctrl = new AbortController();
     const t = setTimeout(() => {
-      void fetchReport();
+      void fetchReport(ctrl.signal);
     }, 100);
-    return () => clearTimeout(t);
+    return () => {
+      clearTimeout(t);
+      ctrl.abort();
+    };
   }, [fetchReport, refreshTick]);
 
   function selectReport(entry: ReportNavEntry) {
@@ -521,7 +527,13 @@ export function DisplayMoreReportsPanel({
       </div>
 
       {statusMsg && (
-        <div className="mx-4 mt-2 rounded-lg bg-emerald-50 border border-emerald-200 px-3 py-1.5 text-xs text-emerald-800 flex justify-between">
+        <div
+          className={`mx-4 mt-2 rounded-lg border px-3 py-1.5 text-xs flex justify-between ${
+            /fail|error|could not|unable/i.test(statusMsg)
+              ? "bg-rose-50 border-rose-200 text-rose-800"
+              : "bg-emerald-50 border-emerald-200 text-emerald-800"
+          }`}
+        >
           <span>{statusMsg}</span>
           <button type="button" onClick={() => setStatusMsg(null)} className="font-bold">×</button>
         </div>

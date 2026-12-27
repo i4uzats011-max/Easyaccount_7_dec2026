@@ -193,7 +193,7 @@ export function PanPartyConsolidationPanel({
     }
   }
 
-  const loadPanSummary = useCallback(async () => {
+  const loadPanSummary = useCallback(async (signal?: AbortSignal) => {
     if (!tenantId) return;
     setLoading(true);
     setError(null);
@@ -208,22 +208,29 @@ export function PanPartyConsolidationPanel({
 
       const res = await fetch(`/api/accounting/pan-ledger?${qs.toString()}`, {
         cache: "no-store",
+        signal,
       });
       const json = await res.json().catch(() => ({}));
+      if (signal?.aborted) return;
       if (!res.ok) throw new Error(json.error || "Failed to load PAN consolidated ledgers");
       setSummary(json);
     } catch (err) {
+      if (signal?.aborted || (err instanceof DOMException && err.name === "AbortError")) return;
       setError(err instanceof Error ? err.message : "Failed to load PAN ledger data");
     } finally {
-      setLoading(false);
+      if (!signal?.aborted) setLoading(false);
     }
   }, [tenantId, search, onlyMulti, selectedEntityId]);
 
   useEffect(() => {
+    const ctrl = new AbortController();
     const t = setTimeout(() => {
-      void loadPanSummary();
+      void loadPanSummary(ctrl.signal);
     }, 180);
-    return () => clearTimeout(t);
+    return () => {
+      clearTimeout(t);
+      ctrl.abort();
+    };
   }, [loadPanSummary]);
 
   async function openCombinedStatement(row: ConsolidatedPanPartyRow) {
@@ -288,7 +295,7 @@ export function PanPartyConsolidationPanel({
           .join(",")
       ),
     ];
-    const blob = new Blob([lines.join("\n")], { type: "text/csv;charset=utf-8" });
+    const blob = new Blob(["\uFEFF" + lines.join("\n")], { type: "text/csv;charset=utf-8" });
     const url = URL.createObjectURL(blob);
     const a = document.createElement("a");
     a.href = url;
