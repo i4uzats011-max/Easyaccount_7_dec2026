@@ -310,7 +310,7 @@ export function computeHistoricalAvgAltRatio(
     const lAltUnit = normalizeUnitSymbol(line.alt_unit_code || "");
     const q = Number(line.qty || 0);
     const aq = Number(line.alt_qty || 0);
-    if (q <= 0 || aq <= 0) continue;
+    if (!Number.isFinite(q) || !Number.isFinite(aq) || q <= 0 || aq <= 0) continue;
 
     if (lUnit === pNorm && lAltUnit === aNorm) {
       sumPrimary += q;
@@ -428,8 +428,11 @@ export function resolveDualUnitDeduction(opts: {
   const fromNorm = normalizeUnitSymbol(opts.entryUnit);
   const baseNorm = normalizeUnitSymbol(opts.baseUnit);
   const extraList = (opts.configuredExtraUnits ?? []).map(normalizeUnitSymbol).filter(Boolean);
-  const cfgNum = Number(opts.configuredNum || 1);
-  const cfgDen = Number(opts.configuredDen || 1);
+  const rawCfgNum = Number(opts.configuredNum || 1);
+  const rawCfgDen = Number(opts.configuredDen || 1);
+  const cfgNum = Number.isFinite(rawCfgNum) ? rawCfgNum : 1;
+  const cfgDen = Number.isFinite(rawCfgDen) ? rawCfgDen : 1;
+  const safeQty = Number.isFinite(Number(opts.qty)) ? Number(opts.qty) : 0;
   // Convention: configuredNum base = configuredDen alt (unless equal to 1/1)
   const hasConfiguredRatio = cfgNum > 0 && cfgDen > 0 && cfgNum !== cfgDen;
   const configuredBasePerAlt = hasConfiguredRatio ? cfgNum / cfgDen : null;
@@ -454,15 +457,15 @@ export function resolveDualUnitDeduction(opts: {
   }
 
   const baseConv = convertQtyToBaseUnit({
-    qty: opts.qty,
+    qty: safeQty,
     fromUnit: fromNorm,
     baseUnit: baseNorm,
     configuredRatio: fromNorm !== baseNorm ? configuredBasePerAlt : null,
     historicalAvgBasePerFrom: histBasePerFrom,
   });
 
-  // Explicit user-typed altQty always wins when > 0
-  if (opts.explicitAltQty && opts.explicitAltQty > 0) {
+  // Explicit user-typed altQty always wins when finite and > 0
+  if (opts.explicitAltQty !== undefined && Number.isFinite(opts.explicitAltQty) && opts.explicitAltQty > 0) {
     return {
       baseQty: baseConv.baseQty,
       factorUsed: baseConv.factorUsed,
@@ -480,7 +483,7 @@ export function resolveDualUnitDeduction(opts: {
       baseQty: baseConv.baseQty,
       factorUsed: baseConv.factorUsed,
       baseMode: baseConv.mode,
-      resolvedAltQty: Number(opts.qty.toFixed(4)),
+      resolvedAltQty: Number(safeQty.toFixed(4)),
       resolvedAltUnit: fromNorm,
       altSource: baseConv.mode === "EXACT_FAMILY" ? "STANDARD_TRADE" : "EXPLICIT",
     };
@@ -489,7 +492,7 @@ export function resolveDualUnitDeduction(opts: {
   // Otherwise user entered in baseUnit (e.g., 200 PCS) and item has alternate unit (e.g., KGS) -> auto-compute altQty!
   if (targetAltUnit && targetAltUnit !== baseNorm) {
     const altRes = resolveProportionateAltQty({
-      primaryQty: opts.qty,
+      primaryQty: safeQty,
       primaryUnit: baseNorm,
       targetAltUnit,
       configuredRatio: configuredAltPerBase,

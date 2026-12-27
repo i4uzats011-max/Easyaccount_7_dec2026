@@ -1049,6 +1049,10 @@ export function buildContainerBundleDraft(params: {
       const basicInr =
         amtFx > 0 && exRate > 0 ? Number((amtFx * exRate).toFixed(2)) : h.assessableValueInr;
       const avInr = h.assessableValueInr || basicInr;
+      const explicitZeroBcd = typeof h.bcdRate === "number" && Number.isFinite(h.bcdRate) && h.bcdRate === 0 && h.bcdAmount === 0;
+      const resolvedBcdRate = explicitZeroBcd ? 0 : h.bcdRate || 10;
+      const explicitZeroIgst = typeof h.igstRate === "number" && Number.isFinite(h.igstRate) && h.igstRate === 0 && h.igstAmount === 0;
+      const resolvedIgstRate = explicitZeroIgst ? 0 : h.igstRate || 18;
       lines.push({
         itemName: h.description,
         hsnCode: h.hsnCode,
@@ -1067,17 +1071,18 @@ export function buildContainerBundleDraft(params: {
         caidcAmountInr: h.caidcAmount || 0,
         otherCustomDutyInr: h.otherCustomDutyAmount || 0,
         hasExplicitBoeDuties: true,
-        customDutyPct: h.bcdRate || 10,
-        gstRate: h.igstRate || 18,
-        gstAmountInr:
-          h.igstAmount ||
-          Number(
-            (
-              ((avInr + h.bcdAmount + h.swsAmount + (h.caidcAmount || 0) + (h.otherCustomDutyAmount || 0)) *
-                (h.igstRate || 18)) /
-              100
-            ).toFixed(2)
-          ),
+        customDutyPct: resolvedBcdRate,
+        gstRate: resolvedIgstRate,
+        gstAmountInr: explicitZeroIgst
+          ? 0
+          : h.igstAmount ||
+            Number(
+              (
+                ((avInr + h.bcdAmount + h.swsAmount + (h.caidcAmount || 0) + (h.otherCustomDutyAmount || 0)) *
+                  resolvedIgstRate) /
+                100
+              ).toFixed(2)
+            ),
         godownName: "Main Location",
       });
       rawBoeDescriptions.push((h.description || "").trim());
@@ -1089,7 +1094,7 @@ export function buildContainerBundleDraft(params: {
       lines.push({
         ...sl,
         hsnCode: sl.hsnCode || hsnMatch?.hsnCode || "",
-        gstRate: hsnMatch?.igstRate || sl.gstRate,
+        gstRate: hsnMatch && typeof hsnMatch.igstRate === "number" && Number.isFinite(hsnMatch.igstRate) ? hsnMatch.igstRate : sl.gstRate,
       });
       rawBoeDescriptions.push((hsnMatch?.description || sl.itemName || "").trim());
     }
@@ -1098,7 +1103,7 @@ export function buildContainerBundleDraft(params: {
   // Group IGST breakdown by slab rate for exact XML slab posting (`INPUT IGST 18%`, `INPUT IGST 5%`, `INPUT IGST 40%`, etc.)
   const igstSlabMap = new Map<number, number>();
   for (const l of lines) {
-    const rate = l.gstRate || 18;
+    const rate = typeof l.gstRate === "number" && Number.isFinite(l.gstRate) ? l.gstRate : 18;
     if (l.gstAmountInr > 0) {
       igstSlabMap.set(rate, Number(((igstSlabMap.get(rate) || 0) + l.gstAmountInr).toFixed(2)));
     }

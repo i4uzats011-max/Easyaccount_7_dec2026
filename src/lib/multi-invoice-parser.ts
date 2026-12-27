@@ -465,9 +465,13 @@ function extractLineItemsFromText(text: string, isOcr = false): ParsedInvoiceIte
       const taxAmt = mMyBill[6] ? numFn(mMyBill[6]) : 0;
       const lineTotal = numFn(mMyBill[8]);
       let gstRate = mMyBill[7] ? numFn(mMyBill[7]) : 0;
-      if (!gstRate && i + 1 < lines.length) {
+      let nextLineHadExplicitPct = false;
+      if (!mMyBill[7] && i + 1 < lines.length) {
         const nextPct = lines[i + 1].match(/\(?\s*(\d{1,2}(?:\.\d{1,2})?)\s*%\s*\)?/);
-        if (nextPct) gstRate = numFn(nextPct[1]);
+        if (nextPct) {
+          gstRate = numFn(nextPct[1]);
+          nextLineHadExplicitPct = true;
+        }
       }
       const taxable = round2(qty * rate);
       if (!gstRate && taxAmt > 0 && taxable > 0) {
@@ -476,6 +480,11 @@ function extractLineItemsFromText(text: string, isOcr = false): ParsedInvoiceIte
           18
         );
       }
+      const explicitZeroRate =
+        (mMyBill[7] !== undefined && numFn(mMyBill[7]) === 0) ||
+        (nextLineHadExplicitPct && gstRate === 0) ||
+        (taxAmt === 0 && lineTotal > 0 && taxable > 0 && Math.abs(lineTotal - taxable) <= 1);
+      const resolvedGstRate = explicitZeroRate ? 0 : gstRate || 18;
       if (rate > 0 || lineTotal > 0) {
         items.push({
           description: desc,
@@ -483,9 +492,9 @@ function extractLineItemsFromText(text: string, isOcr = false): ParsedInvoiceIte
           qty,
           unit: (mMyBill[4] || "PCS").toUpperCase(),
           rate,
-          gstRate: gstRate || 18,
+          gstRate: resolvedGstRate,
           taxableAmount: taxable,
-          taxAmount: round2(taxAmt || (taxable * (gstRate || 18)) / 100),
+          taxAmount: round2(explicitZeroRate ? 0 : taxAmt || (taxable * resolvedGstRate) / 100),
           lineTotal: round2(lineTotal || taxable + taxAmt),
         });
         continue;
