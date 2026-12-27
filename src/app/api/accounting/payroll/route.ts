@@ -123,8 +123,8 @@ export async function GET(request: Request) {
     const entityId = searchParams.get("entityId") || "";
     const monthKey = searchParams.get("monthKey") || new Date().toISOString().slice(0, 7);
 
-    if (!tenantId || !entityId) {
-      return NextResponse.json({ error: "tenantId and entityId required" }, { status: 400 });
+    if (!tenantId || !entityId || !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(tenantId) || !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(entityId)) {
+      return NextResponse.json({ error: "Valid tenantId and entityId UUIDs required" }, { status: 400 });
     }
 
     const access = await ensureTenantAccess(tenantId, user.id, user.email);
@@ -197,8 +197,8 @@ export async function POST(request: Request) {
     const body = await request.json();
     const tenantId = String(body?.tenantId || "");
     const entityId = String(body?.entityId || "");
-    if (!tenantId || !entityId) {
-      return NextResponse.json({ error: "tenantId and entityId required" }, { status: 400 });
+    if (!tenantId || !entityId || !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(tenantId) || !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(entityId)) {
+      return NextResponse.json({ error: "Valid tenantId and entityId UUIDs required" }, { status: 400 });
     }
 
     const access = await ensureTenantAccess(tenantId, user.id, user.email);

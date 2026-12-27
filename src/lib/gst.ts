@@ -408,6 +408,7 @@ function splitGstAmounts(gstin: string | null | undefined, partyGstin: string | 
 export function buildGstReturnsPack(input: {
   gstEntities: Array<{ id: string; gstin: string | null }>;
   vouchers: Array<{
+    id?: string;
     entity_id: string;
     voucher_type: string;
     voucher_number: string;
@@ -439,6 +440,7 @@ export function buildGstReturnsPack(input: {
   }>;
   retPeriod?: string;
   iffMode?: boolean;
+  debitNoteDirections?: Map<string, "OUTWARD" | "INWARD" | "OTHER">;
 }) {
   const nowD = new Date();
   const fp =
@@ -457,12 +459,20 @@ export function buildGstReturnsPack(input: {
     (v) => gstEntityIds.has(v.entity_id) && v.voucher_type === "SALES" && v.status === "CANCELLED"
   ).length;
 
+  const resolveDnDir = (v: typeof activeVouchers[number]): "OUTWARD" | "INWARD" | "OTHER" => {
+    if (!input.debitNoteDirections || !v.id) return "INWARD";
+    return input.debitNoteDirections.get(v.id) ?? "INWARD";
+  };
+
   const gstSales = activeVouchers.filter((v) => v.voucher_type === "SALES");
+  const gstOutwardDebitNotes = activeVouchers.filter(
+    (v) => v.voucher_type === "DEBIT_NOTE" && resolveDnDir(v) === "OUTWARD"
+  );
   const gstCreditNotes = activeVouchers.filter((v) => v.voucher_type === "CREDIT_NOTE");
   const gstPurchases = activeVouchers.filter(
     (v) =>
       v.voucher_type === "PURCHASE" ||
-      v.voucher_type === "DEBIT_NOTE" ||
+      (v.voucher_type === "DEBIT_NOTE" && resolveDnDir(v) === "INWARD") ||
       (v.voucher_type === "EXPENSE" && Number(v.gst_amount || 0) > 0)
   );
 
@@ -595,6 +605,36 @@ export function buildGstReturnsPack(input: {
     hCur.camt = Number((hCur.camt + camt).toFixed(2));
     hCur.samt = Number((hCur.samt + samt).toFixed(2));
     hsnMap.set(hsnCode, hCur);
+  }
+
+  for (const dn of gstOutwardDebitNotes) {
+    const txval = Number(dn.taxable_amount || 0);
+    const gstAmt = Number(dn.gst_amount || 0);
+    const rt = dn.gst_rate != null ? Number(dn.gst_rate) : txval > 0 ? Math.round((gstAmt / txval) * 100) : 0;
+    const val = Number(dn.total_amount || txval + gstAmt);
+    const ownGstin = entityGstinMap.get(dn.entity_id);
+    const { pos, iamt, camt, samt, csamt } = resolveSplits(dn, ownGstin);
+
+    totalSalesTaxable += txval;
+    totalDomesticSalesTaxable += txval;
+    outDomesticIamt += iamt;
+    outIamt += iamt;
+    outCamt += camt;
+    outSamt += samt;
+
+    if (dn.party_gstin) {
+      const arr = cdnrGroup.get(dn.party_gstin) ?? [];
+      arr.push({
+        nt_num: dn.voucher_number,
+        nt_dt: dn.posting_date,
+        ntty: "D",
+        val,
+        pos,
+        rchrg: dn.is_rcm ? "Y" : "N",
+        itms: [{ num: 1, itm_det: { txval, rt, iamt, camt, samt, csamt } }],
+      });
+      cdnrGroup.set(dn.party_gstin, arr);
+    }
   }
 
   for (const cn of gstCreditNotes) {

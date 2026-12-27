@@ -42,6 +42,7 @@ import {
 import { requireSessionUser } from "@/lib/auth/server";
 
 const MAX_UPLOAD_BYTES = 25 * 1024 * 1024; // 25 MB
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 const predictRequestSchema = z.object({
   action: z.literal("predict"),
@@ -337,13 +338,13 @@ export async function POST(request: Request) {
     if (mode === "attach_source") {
       const voucherIdsRaw = String(form.get("voucherIds") ?? "[]");
       const provider = String(form.get("provider") ?? "VPS_SERVER").toUpperCase() as AttachmentStorageProvider;
-      if (!entityId) return NextResponse.json({ error: "entityId required" }, { status: 400 });
+      if (!entityId || !UUID_RE.test(entityId)) return NextResponse.json({ error: "Valid entityId UUID required" }, { status: 400 });
 
       let voucherIds: string[] = [];
       try {
         const parsedIds = JSON.parse(voucherIdsRaw);
         if (Array.isArray(parsedIds)) {
-          voucherIds = parsedIds.filter((x): x is string => typeof x === "string" && x.length > 10);
+          voucherIds = parsedIds.filter((x): x is string => typeof x === "string" && UUID_RE.test(x));
         }
       } catch {
         voucherIds = [];
@@ -652,8 +653,8 @@ export async function POST(request: Request) {
   if (rawBody.action === "train_from_history") {
     const tId = String(rawBody.tenantId ?? "");
     const eId = String(rawBody.entityId ?? "");
-    if (!tId || !eId) {
-      return NextResponse.json({ error: "tenantId and entityId required" }, { status: 400 });
+    if (!tId || !UUID_RE.test(tId) || !eId || !UUID_RE.test(eId)) {
+      return NextResponse.json({ error: "Valid tenantId and entityId UUIDs required" }, { status: 400 });
     }
     const access = await ensureTenantAccess(tId, user.id, user.email);
     if (!access) return NextResponse.json({ error: "Forbidden" }, { status: 403 });
@@ -1139,11 +1140,17 @@ export async function POST(request: Request) {
     createPartyName?: string;
     createAccountGroup?: "ASSET" | "LIABILITY" | "REVENUE" | "EXPENSE";
   };
-  if (!body?.tenantId || !body.suspenseId || (!body.targetAccountId && !body.createPartyName?.trim())) {
+  if (!body?.tenantId || !UUID_RE.test(body.tenantId) || !body.suspenseId || !UUID_RE.test(body.suspenseId) || (!body.targetAccountId && !body.createPartyName?.trim())) {
     return NextResponse.json(
-      { error: "tenantId, suspenseId, and targetAccountId or createPartyName required" },
+      { error: "Valid tenantId UUID, suspenseId UUID, and targetAccountId or createPartyName required" },
       { status: 400 }
     );
+  }
+  if (body.bankAccountId && !UUID_RE.test(body.bankAccountId)) {
+    return NextResponse.json({ error: "Valid bankAccountId UUID required" }, { status: 400 });
+  }
+  if (body.targetAccountId && !UUID_RE.test(body.targetAccountId)) {
+    return NextResponse.json({ error: "Valid targetAccountId UUID required" }, { status: 400 });
   }
 
   const access = await ensureTenantAccess(body.tenantId, user.id, user.email);
@@ -1157,6 +1164,9 @@ export async function POST(request: Request) {
     .where(and(eq(bankSuspenseEntries.id, body.suspenseId), eq(bankSuspenseEntries.tenant_id, body.tenantId)))
     .limit(1);
   if (!entry) return NextResponse.json({ error: "Suspense entry not found" }, { status: 404 });
+  if (entry.status !== "SUSPENSE") {
+    return NextResponse.json({ error: "This bank suspense entry is already reconciled." }, { status: 409 });
+  }
   if (access.permissions.entityId && access.permissions.entityId !== entry.entity_id) {
     return NextResponse.json({ error: "Forbidden for this branch/entity." }, { status: 403 });
   }
@@ -1221,8 +1231,29 @@ export async function POST(request: Request) {
 
   const amount = Math.max(Number(entry.debit), Number(entry.credit));
   const isDeposit = Number(entry.credit) > Number(entry.debit);
+  const isTargetParty = /debtor|creditor/i.test(targetAcc.sub_group || "");
 
+  let alreadyCleared = false;
   const voucher = await db.transaction(async (tx) => {
+    const [claimed] = await tx
+      .update(bankSuspenseEntries)
+      .set({
+        target_account_id: targetAcc.id,
+        status: "RECONCILED",
+      })
+      .where(
+        and(
+          eq(bankSuspenseEntries.id, entry.id),
+          eq(bankSuspenseEntries.tenant_id, body.tenantId!),
+          eq(bankSuspenseEntries.status, "SUSPENSE")
+        )
+      )
+      .returning({ id: bankSuspenseEntries.id });
+    if (!claimed) {
+      alreadyCleared = true;
+      return null;
+    }
+
     const [created] = await tx
       .insert(vouchers)
       .values({
@@ -1254,6 +1285,7 @@ export async function POST(request: Request) {
         line_no: 1,
         debit: amount.toFixed(2),
         credit: "0.00",
+        is_party_ledger: !isDeposit && isTargetParty,
         description: entry.description,
       },
       {
@@ -1264,6 +1296,7 @@ export async function POST(request: Request) {
         line_no: 2,
         debit: "0.00",
         credit: amount.toFixed(2),
+        is_party_ledger: isDeposit && isTargetParty,
         description: entry.description,
       },
     ]);
@@ -1284,15 +1317,15 @@ export async function POST(request: Request) {
 
     await tx
       .update(bankSuspenseEntries)
-      .set({
-        target_account_id: targetAcc.id,
-        reconciled_voucher_id: created.id,
-        status: "RECONCILED",
-      })
+      .set({ reconciled_voucher_id: created.id })
       .where(eq(bankSuspenseEntries.id, entry.id));
 
     return created;
   });
+
+  if (alreadyCleared || !voucher) {
+    return NextResponse.json({ error: "This bank suspense entry was already reconciled concurrently." }, { status: 409 });
+  }
 
   // Also reinforce self-learning bank ML model on single-row reconciliation
   await trainBankModelFromConfirmedEntries({

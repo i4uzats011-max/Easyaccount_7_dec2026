@@ -1,6 +1,6 @@
 import { NextResponse } from "next/server";
 import { connection } from "next/server";
-import { and, eq, gte, lte } from "drizzle-orm";
+import { and, eq, gte, lte, sql } from "drizzle-orm";
 import { db, entities, payrollRuns, tdsChallans, vouchers } from "@/db";
 import { computeFinancialStatements, ensureTenantAccess } from "@/lib/accounting";
 import { requireSessionUser } from "@/lib/auth/server";
@@ -19,7 +19,11 @@ export async function GET(request: Request) {
   const fromDate = (url.searchParams.get("fromDate") || url.searchParams.get("from") || "").trim() || null;
   const toDate = (url.searchParams.get("toDate") || url.searchParams.get("to") || "").trim() || null;
 
-  if (!tenantId) return NextResponse.json({ error: "tenantId required" }, { status: 400 });
+  const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+  if (!tenantId || !UUID_RE.test(tenantId)) return NextResponse.json({ error: "Valid tenantId UUID required" }, { status: 400 });
+  if (entityId && entityId !== "ALL" && !UUID_RE.test(entityId)) {
+    return NextResponse.json({ error: "Valid entityId UUID required" }, { status: 400 });
+  }
 
   const access = await ensureTenantAccess(tenantId, user.id, user.email);
   if (!access) return NextResponse.json({ error: "Forbidden" }, { status: 403 });
@@ -41,7 +45,7 @@ export async function GET(request: Request) {
   const payConds = [eq(payrollRuns.tenant_id, tenantId)];
   if (effectiveEntityId) payConds.push(eq(payrollRuns.entity_id, effectiveEntityId));
 
-  const [financials, entityList, voucherList, tdsList, payrollList] = await Promise.all([
+  const [financials, entityList, voucherList, tdsList, payrollList, dnDirRes] = await Promise.all([
     computeFinancialStatements(tenantId, effectiveEntityId, { fromDate, toDate }),
     db
       .select()
@@ -50,7 +54,31 @@ export async function GET(request: Request) {
     db.select().from(vouchers).where(and(...vchConds)),
     db.select().from(tdsChallans).where(and(...tdsConds)),
     db.select().from(payrollRuns).where(and(...payConds)),
+    db
+      .execute(sql`
+        SELECT v.id,
+          CASE
+            WHEN COALESCE(SUM(CASE WHEN coa.account_group = 'REVENUE' THEN jl.credit ELSE 0 END), 0) > 0 THEN 'OUTWARD'
+            WHEN COALESCE(SUM(CASE WHEN coa.account_group = 'EXPENSE' THEN jl.credit ELSE 0 END), 0) > 0 THEN 'INWARD'
+            ELSE 'OTHER'
+          END AS dir
+        FROM vouchers v
+        INNER JOIN journal_lines jl ON jl.voucher_id = v.id
+        INNER JOIN chart_of_accounts coa ON coa.id = jl.account_id
+        WHERE v.tenant_id = ${tenantId}::uuid
+          AND v.status = 'POSTED'
+          AND v.voucher_type = 'DEBIT_NOTE'
+          ${effectiveEntityId ? sql`AND v.entity_id = ${effectiveEntityId}::uuid` : sql``}
+        GROUP BY v.id
+      `)
+      .catch(() => ({ rows: [] })),
   ]);
+
+  const dnDirMap = new Map<string, "OUTWARD" | "INWARD" | "OTHER">();
+  for (const r of (dnDirRes.rows ?? []) as Array<{ id: string; dir: string }>) {
+    const dir = r.dir === "OUTWARD" || r.dir === "INWARD" ? r.dir : "OTHER";
+    dnDirMap.set(String(r.id), dir);
+  }
 
   const filteredTdsList = tdsList.filter((t) => {
     const dStr = t.created_at instanceof Date ? t.created_at.toISOString().slice(0, 10) : String(t.created_at || "").slice(0, 10);
@@ -76,6 +104,7 @@ export async function GET(request: Request) {
     vouchers: voucherList,
     retPeriod: url.searchParams.get("retPeriod") || defaultRetPeriod,
     iffMode,
+    debitNoteDirections: dnDirMap,
   });
 
   const payload = {

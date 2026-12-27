@@ -238,7 +238,7 @@ export async function POST(request: Request) {
       pincode: data.pincode.replace(/\D/g, "").slice(0, 6),
       is_gst_registered: data.isGstRegistered,
       gstin: data.isGstRegistered ? data.gstin.toUpperCase() : "",
-      state_code: data.gstin ? data.gstin.slice(0, 2) : data.stateCode || "27",
+      state_code: data.isGstRegistered && data.gstin ? data.gstin.slice(0, 2) : data.stateCode || "27",
       books_beginning_from: data.booksBeginningFrom,
       financial_year_start: data.financialYearStart,
       financial_year_end: data.financialYearEnd,

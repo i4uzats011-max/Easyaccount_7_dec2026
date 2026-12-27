@@ -68,6 +68,8 @@ async function tryLearnJournalAttachment(params: {
   }
 }
 
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
 export async function POST(request: Request) {
   const user = await requireSessionUser();
   if (!user) return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
@@ -82,9 +84,9 @@ export async function POST(request: Request) {
     const provider = String(form.get("provider") ?? "VPS_SERVER") as AttachmentStorageProvider;
     const files = form.getAll("files").filter((f): f is File => f instanceof File);
 
-    if (!tenantId || !entityId || !voucherId || files.length === 0) {
+    if (!tenantId || !UUID_RE.test(tenantId) || !entityId || !UUID_RE.test(entityId) || !voucherId || !UUID_RE.test(voucherId) || files.length === 0) {
       return NextResponse.json(
-        { error: "tenantId, entityId, voucherId, and at least one file are required" },
+        { error: "Valid tenantId, entityId, voucherId UUIDs and at least one file are required" },
         { status: 400 }
       );
     }
@@ -236,9 +238,9 @@ export async function POST(request: Request) {
     }>;
   } | null;
 
-  if (!body?.tenantId || !body.entityId || !body.voucherId || !body.attachments?.length) {
+  if (!body?.tenantId || !UUID_RE.test(body.tenantId) || !body.entityId || !UUID_RE.test(body.entityId) || !body.voucherId || !UUID_RE.test(body.voucherId) || !body.attachments?.length) {
     return NextResponse.json(
-      { error: "tenantId, entityId, voucherId, and attachments[] required" },
+      { error: "Valid tenantId, entityId, voucherId UUIDs and attachments[] required" },
       { status: 400 }
     );
   }

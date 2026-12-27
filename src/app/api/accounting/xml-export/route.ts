@@ -32,7 +32,11 @@ export async function GET(request: Request) {
   const to = (url.searchParams.get("to") || "").trim();
   const includeMasters = url.searchParams.get("includeMasters") !== "false";
 
-  if (!tenantId) return NextResponse.json({ error: "tenantId required" }, { status: 400 });
+  const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+  if (!tenantId || !UUID_RE.test(tenantId)) return NextResponse.json({ error: "Valid tenantId UUID required" }, { status: 400 });
+  if (entityId && entityId !== "ALL" && !UUID_RE.test(entityId)) {
+    return NextResponse.json({ error: "Valid entityId UUID required" }, { status: 400 });
+  }
   const access = await ensureTenantAccess(tenantId, user.id, user.email);
   if (!access) return NextResponse.json({ error: "Forbidden" }, { status: 403 });
   if (access.permissions.entityId && entityId && entityId !== "ALL" && access.permissions.entityId !== entityId) {

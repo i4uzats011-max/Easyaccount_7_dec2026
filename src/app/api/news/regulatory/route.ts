@@ -54,7 +54,7 @@ function decodeXml(s: string): string {
 }
 
 function tagCategory(text: string): RegulatoryNewsItem["category"] {
-  if (/high court|supreme court|itat|gstat|hc\b|sc\b|ruling|judgment|writ|order|bench/i.test(text)) return "COURT_LAW";
+  if (/high court|supreme court|itat|gstat|\b(?:hc|sc)\b|ruling|judgment|writ|order|bench/i.test(text)) return "COURT_LAW";
   if (/\bgst\b|gstr|cbic|gstn|e-?way|e-?invoice|itc\b|igst|cgst/i.test(text)) return "GST";
   if (/\btds\b|\btcs\b|fvu|26q|24q|27q|194[a-z]|protean|traces/i.test(text)) return "TDS_FVU";
   if (/customs|icegate|boe|bill of entry|rodtep|drawback|bcd\b|import duty/i.test(text)) return "CUSTOMS";
