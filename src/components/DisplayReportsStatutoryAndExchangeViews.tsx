@@ -59,6 +59,9 @@ export function StatutoryReportsRenderer({
     if (res.ok) {
       onStatus("Party MSME registration saved.");
       onRefresh();
+    } else {
+      const errJson = (await res.json().catch(() => ({}))) as { error?: string };
+      onStatus(`Could not save MSME registration: ${errJson.error || res.statusText}`);
     }
   }
 
@@ -78,6 +81,9 @@ export function StatutoryReportsRenderer({
     if (res.ok) {
       onStatus("GST Challan CPIN/CIN updated.");
       onRefresh();
+    } else {
+      const errJson = (await res.json().catch(() => ({}))) as { error?: string };
+      onStatus(`Could not save challan: ${errJson.error || res.statusText}`);
     }
   }
 
@@ -90,6 +96,9 @@ export function StatutoryReportsRenderer({
     if (res.ok) {
       onStatus("UQC mapping updated.");
       onRefresh();
+    } else {
+      const errJson = (await res.json().catch(() => ({}))) as { error?: string };
+      onStatus(`Could not update UQC: ${errJson.error || res.statusText}`);
     }
   }
 

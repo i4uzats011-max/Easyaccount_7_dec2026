@@ -1575,7 +1575,11 @@ export async function parseTallyXmlModel(
     }
 
     if (tag === "UNIT") {
-      const symbol = (extractTag(block, "NAME") || attrName).trim().toUpperCase();
+      const cleanXmlUnit = (v: string) => {
+        const s = v.replace(/[\u0000-\u001F\u007F]+/g, "").trim().toUpperCase();
+        return /^(NONE|NOT APPLICABLE|NA)$/i.test(s) ? "" : s;
+      };
+      const symbol = cleanXmlUnit(extractTag(block, "NAME") || attrName);
       if (!symbol) return;
       unitsMap.set(symbol, {
         symbol,
@@ -1583,7 +1587,7 @@ export async function parseTallyXmlModel(
         uqcCode: extractTag(block, "REPORTINGUQCNAME") || `${symbol}-${symbol}`,
         decimalPlaces: Number(extractTag(block, "DECIMALPLACES") || "2") || 2,
         isSimpleUnit: extractTag(block, "ISSIMPLEUNIT").toLowerCase() !== "no",
-        baseUnitSymbol: extractTag(block, "BASEUNITS").toUpperCase(),
+        baseUnitSymbol: cleanXmlUnit(extractTag(block, "BASEUNITS")),
         conversionFactor: Number(extractTag(block, "CONVERSION") || "1") || 1,
         guid: extractTag(block, "GUID"),
       });
@@ -1678,8 +1682,12 @@ export async function parseTallyXmlModel(
       if (!rawName) return;
       const cleanName = normalizeStockItemCanonicalName(rawName) || stripSpecialCharsClean(rawName) || canonicalizeUnderscoreItemName(rawName) || rawName.trim();
       const mapKey = rawName.trim().toLowerCase();
-      const baseUnit = (extractTag(block, "BASEUNITS") || "NOS").trim().toUpperCase();
-      const addUnit = (extractTag(block, "ADDITIONALUNITS") || "").trim().toUpperCase();
+      const cleanXmlUnitItem = (v: string) => {
+        const s = v.replace(/[\u0000-\u001F\u007F]+/g, "").trim().toUpperCase();
+        return /^(NONE|NOT APPLICABLE|NA)$/i.test(s) ? "" : s;
+      };
+      const baseUnit = cleanXmlUnitItem(extractTag(block, "BASEUNITS")) || "NOS";
+      const addUnit = cleanXmlUnitItem(extractTag(block, "ADDITIONALUNITS"));
       const openQtyExpr = parseTallyQtyExpr(extractTag(block, "OPENINGBALANCE"));
       const openVal = Math.abs(parseTallyAmountExpr(extractTag(block, "OPENINGVALUE")).inrAmount);
       const qty = openQtyExpr.qty;

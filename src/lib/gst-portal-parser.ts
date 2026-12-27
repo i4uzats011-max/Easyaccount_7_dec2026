@@ -35,6 +35,8 @@ const STATE_BY_CODE: Record<string, string> = {
   "36": "Telangana",
   "37": "Andhra Pradesh",
   "38": "Ladakh",
+  "97": "Other Territory",
+  "99": "Centre Jurisdiction",
 };
 
 export interface ParsedGstPortalDetails {

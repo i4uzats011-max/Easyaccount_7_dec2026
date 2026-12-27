@@ -184,7 +184,8 @@ export function classifyStockMovementVelocity(input: {
 /**
  * CGST Sec 54 Refund Calculator:
  * - Rule 89(4) Zero-Rated Export / SEZ: Refund = (Zero-Rated Turnover / Adjusted Total Turnover) × Net ITC on Inputs & Input Services
- * - Rule 89(5) Inverted Duty Structure: Refund = ((Inverted Turnover × Net ITC) / Adjusted Total Turnover) − Output Tax on Inverted Supply
+ * - Rule 89(5) Inverted Duty Structure (amended Notif. 14/2022-CT):
+ *   Refund = ((Inverted Turnover × Net ITC on Inputs) / Adjusted Total Turnover) − (Output Tax on Inverted Supply × (Net ITC on Inputs / Net ITC on Inputs & Input Services))
  */
 export function computeGstRefundEligibility(input: {
   adjustedTotalTurnover: number;
@@ -195,15 +196,20 @@ export function computeGstRefundEligibility(input: {
   taxPayableOnInvertedSupply: number;
 }) {
   const att = Math.max(0, Number(input.adjustedTotalTurnover || 0));
+  const netBoth = Math.max(0, Number(input.netItcInputsAndServices || 0));
+  const netInputs = Math.max(0, Number(input.netItcInputsOnly || 0));
   const exportRefund =
     att > 0 && input.exportZeroRatedTurnover > 0
-      ? round2((input.exportZeroRatedTurnover / att) * Math.max(0, input.netItcInputsAndServices))
+      ? round2((input.exportZeroRatedTurnover / att) * netBoth)
       : 0;
   const invertedGross =
     att > 0 && input.invertedRatedTurnover > 0
-      ? (input.invertedRatedTurnover / att) * Math.max(0, input.netItcInputsOnly)
+      ? (input.invertedRatedTurnover / att) * netInputs
       : 0;
-  const invertedRefund = round2(Math.max(0, invertedGross - Math.max(0, input.taxPayableOnInvertedSupply)));
+  // Proportionate tax payable per Notif. 14/2022-CT (ratio capped at 1)
+  const inputShare = netBoth > 0 && netInputs > 0 ? Math.min(1, netInputs / netBoth) : 1;
+  const adjustedOutputTax = Math.max(0, Number(input.taxPayableOnInvertedSupply || 0)) * inputShare;
+  const invertedRefund = round2(Math.max(0, invertedGross - adjustedOutputTax));
   return {
     rule89_4ExportRefund: exportRefund,
     rule89_5InvertedDutyRefund: invertedRefund,

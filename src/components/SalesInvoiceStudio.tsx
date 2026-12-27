@@ -7762,6 +7762,7 @@ export function SalesInvoiceStudio({
 
       {showMultiQueue && (
         <MultiInvoiceBatchQueue
+          tenantId={tenantId}
           queue={multiQueue}
           busy={scanDocBusy}
           notes={multiQueueNotes}

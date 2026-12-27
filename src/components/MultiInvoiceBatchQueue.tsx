@@ -47,6 +47,7 @@ const TYPE_STYLES: Record<DetectedVoucherType, string> = {
  * - Highlights missing Bill No., duplicates, company mismatch, and zero amounts prominently.
  */
 export function MultiInvoiceBatchQueue({
+  tenantId,
   queue,
   busy,
   notes,
@@ -58,6 +59,7 @@ export function MultiInvoiceBatchQueue({
   onClearQueue,
   onClose,
 }: {
+  tenantId?: string;
   queue: QueuedParsedVoucher[];
   busy: boolean;
   notes: string[];
@@ -150,7 +152,8 @@ export function MultiInvoiceBatchQueue({
     }
     setVerifyingId(inv.id);
     try {
-      const res = await fetch(`/api/gst/lookup?gstin=${encodeURIComponent(clean)}`);
+      const tq = tenantId ? `&tenantId=${encodeURIComponent(tenantId)}` : "";
+      const res = await fetch(`/api/gst/lookup?gstin=${encodeURIComponent(clean)}${tq}`);
       const j = (await res.json()) as {
         ok?: boolean;
         tradeName?: string;

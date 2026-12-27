@@ -843,9 +843,9 @@ const MODULE_DECKS: ModuleDeck[] = [
         topicTag: "Schema Updates",
         keywords: ["schema", "version", "yearly", "cbdt", "cbic", "protean", "updates"],
         bullets: [
-          "Tax slabs, FVU versions, Schedule III divisions, and return schemas are tagged per FY.",
+          "Tax slabs, GST 2.0 rates (0%/5%/18%/40% w.e.f. 22-Sep-2025), TCS 206C(1)/394 scrap 2% (01-Apr-2026; 206C(1H) omitted), and FVU versions are tagged per FY.",
           "Regulatory News Panel tracks CBDT, CBIC, Protean, and High Court/ITAT updates live.",
-          "Always dry-run validate utility schema versions before uploading live return files.",
+          "Real-only compliance: IRN and E-Way Bill numbers are saved exclusively from authentic IRP/GSP portal responses or explicit user entry.",
         ],
         demoTitle: "FY Schema Version Registry (Dummy Data)",
         demoRows: [

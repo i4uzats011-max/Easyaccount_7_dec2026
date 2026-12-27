@@ -144,7 +144,11 @@ export function PanPartyConsolidationPanel({
       const json = await res.json();
       if (res.ok && json.statement) {
         setStatementModal(json.statement);
+      } else {
+        setError(json.error || "Failed to load combined PAN party statement.");
       }
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Failed to load combined PAN party statement.");
     } finally {
       setStatementLoading(false);
     }
