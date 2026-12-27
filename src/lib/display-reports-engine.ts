@@ -2048,17 +2048,25 @@ interface TrialBalanceTreeNode {
         rejected: ds.portalRows.filter((p) => p.ims_action === "REJECT").length,
         records: ds.portalRows.slice(0, 100),
       },
-      reverseCharge: {
-        totalLiability: round2(rcmVchs.reduce((s, v) => s + Number(v.gst_amount || 0), 0)),
-        booked: round2(rcmVchs.filter((v) => v.status === "POSTED").reduce((s, v) => s + Number(v.gst_amount || 0), 0)),
-        balanceToBook: 0,
-      },
-      utilities: {
-        gstRateSetupItems: ds.items.map((i) => ({ id: i.id, kind: "STOCK_ITEM", name: i.name, taxability: Number(i.gst_rate || 0) > 0 ? "Taxable" : "Exempt", gstRate: Number(i.gst_rate || 0), hsnSac: i.hsn_code || "", effectiveFrom: i.effective_from || "2026-04-01" })),
-        gstRateSetupLedgers: ds.accounts.map((a) => ({ id: a.id, kind: "LEDGER", name: a.name, taxability: a.gst_applicable ? "Taxable" : "Not Applicable", gstRate: Number(a.gst_rate || 0), hsnSac: a.hsn_sac_code || "", effectiveFrom: a.effective_from || "2026-04-01" })),
-        units: ds.unitRows.map((u) => ({ id: u.id, symbol: u.symbol, formalName: u.formal_name || u.symbol, uqcCode: u.uqc_code || "" })),
-        validateParties,
-      },
+      reverseCharge: (() => {
+        const totalLiability = round2(rcmVchs.reduce((s, v) => s + Number(v.gst_amount || 0), 0));
+        const booked = round2(rcmVchs.filter((v) => v.status === "POSTED").reduce((s, v) => s + Number(v.gst_amount || 0), 0));
+        return {
+          totalLiability,
+          booked,
+          balanceToBook: round2(Math.max(0, totalLiability - booked)),
+        };
+      })(),
+      utilities: (() => {
+        const fyNow = new Date();
+        const defFyStart = `${fyNow.getMonth() >= 3 ? fyNow.getFullYear() : fyNow.getFullYear() - 1}-04-01`;
+        return {
+          gstRateSetupItems: ds.items.map((i) => ({ id: i.id, kind: "STOCK_ITEM", name: i.name, taxability: Number(i.gst_rate || 0) > 0 ? "Taxable" : "Exempt", gstRate: Number(i.gst_rate || 0), hsnSac: i.hsn_code || "", effectiveFrom: i.effective_from || defFyStart })),
+          gstRateSetupLedgers: ds.accounts.map((a) => ({ id: a.id, kind: "LEDGER", name: a.name, taxability: a.gst_applicable ? "Taxable" : "Not Applicable", gstRate: Number(a.gst_rate || 0), hsnSac: a.hsn_sac_code || "", effectiveFrom: a.effective_from || defFyStart })),
+          units: ds.unitRows.map((u) => ({ id: u.id, symbol: u.symbol, formalName: u.formal_name || u.symbol, uqcCode: u.uqc_code || "" })),
+          validateParties,
+        };
+      })(),
     };
   }
 

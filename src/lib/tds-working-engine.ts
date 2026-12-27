@@ -701,17 +701,25 @@ export function evaluateTdsWorkingWorkspace(input: {
   csiSummary?: ParsedCsiSummary | null;
   asOfDate?: string;
 }): TdsEvaluationResult {
-  const now = new Date();
-  const todayIso = now.toISOString().slice(0, 10);
-  const curFyStart = now.getMonth() >= 3 ? now.getFullYear() : now.getFullYear() - 1;
-  const defaultFy = `${curFyStart}-${String(curFyStart + 1).slice(-2)}`;
-  const m = now.getMonth();
-  const defaultQuarter: TdsQuarter = m >= 3 && m <= 5 ? "Q1" : m >= 6 && m <= 8 ? "Q2" : m >= 9 && m <= 11 ? "Q3" : "Q4";
-  const asOfIso = normalizeDateIso(input.asOfDate || todayIso, todayIso);
+  const getNowDefaults = () => {
+    const now = new Date();
+    const curFyStart = now.getMonth() >= 3 ? now.getFullYear() : now.getFullYear() - 1;
+    const m = now.getMonth();
+    const q: TdsQuarter = m >= 3 && m <= 5 ? "Q1" : m >= 6 && m <= 8 ? "Q2" : m >= 9 && m <= 11 ? "Q3" : "Q4";
+    return {
+      todayIso: now.toISOString().slice(0, 10),
+      curFyStart,
+      defaultFy: `${curFyStart}-${String(curFyStart + 1).slice(-2)}`,
+      defaultQuarter: q,
+    };
+  };
+  const lazyNow =
+    !input.asOfDate || !input.deductor.quarter || !input.deductor.financialYear ? getNowDefaults() : null;
+  const asOfIso = normalizeDateIso(input.asOfDate || lazyNow?.todayIso || "2027-01-10", lazyNow?.todayIso || "2027-01-10");
   const formType: TdsFormType = input.deductor.formType || "26Q";
-  const quarter: TdsQuarter = input.deductor.quarter || defaultQuarter;
-  const fy = (input.deductor.financialYear || defaultFy).trim();
-  const fyStart = Number(fy.slice(0, 4)) || curFyStart;
+  const quarter: TdsQuarter = input.deductor.quarter || lazyNow?.defaultQuarter || "Q3";
+  const fy = (input.deductor.financialYear || lazyNow?.defaultFy || "2026-27").trim();
+  const fyStart = Number(fy.slice(0, 4)) || lazyNow?.curFyStart || 2026;
   const tan = (input.deductor.tan || "DELU12345A").toUpperCase().replace(/[^A-Z0-9]/g, "").slice(0, 10) || "DELU12345A";
   const pan = normalizePan(input.deductor.pan || "") || "AAACU1234F";
   const category = input.deductor.category || "COMPANY";

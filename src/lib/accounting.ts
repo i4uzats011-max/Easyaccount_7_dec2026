@@ -1504,7 +1504,13 @@ export async function computeFinancialStatements(
     db
       .select()
       .from(billAllocations)
-      .where(eq(billAllocations.tenant_id, tenantId))
+      .where(
+        and(
+          eq(billAllocations.tenant_id, tenantId),
+          ...(entityId ? [eq(billAllocations.entity_id, entityId)] : []),
+          inArray(billAllocations.voucher_id, postedVchSubq)
+        )
+      )
       .catch(() => []),
   ]);
 
@@ -1575,7 +1581,7 @@ export async function computeFinancialStatements(
       { voucherId: string; billName: string; partyName: string; date: string; dueDate: string; dr: number; cr: number }
     >();
     for (const b of billRows) {
-      const k = `${b.party_name}::${b.bill_name}`;
+      const k = `${b.entity_id}::${b.party_name}::${b.bill_name}`;
       const cur = billMap.get(k) ?? {
         voucherId: b.voucher_id,
         billName: b.bill_name,
@@ -1596,7 +1602,8 @@ export async function computeFinancialStatements(
       if (Math.abs(diff) <= 0.01) continue;
       const balance = Math.abs(diff);
       const refDate = item.dueDate || item.date || new Date().toISOString().slice(0, 10);
-      const ageDays = Math.max(0, Math.floor((todayMs - new Date(refDate).getTime()) / 86400000));
+      const refMs = new Date(refDate).getTime();
+      const ageDays = Number.isFinite(refMs) ? Math.max(0, Math.floor((todayMs - refMs) / 86400000)) : 0;
       if (ageDays <= 30) agingBuckets.current0to30 += balance;
       else if (ageDays <= 60) agingBuckets.days31to60 += balance;
       else if (ageDays <= 90) agingBuckets.days61to90 += balance;

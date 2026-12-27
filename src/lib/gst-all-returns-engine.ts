@@ -160,6 +160,7 @@ export interface Gstr9VoucherLike {
   igst_amount?: string | number | null;
   is_import?: boolean | null;
   is_rcm?: boolean | null;
+  is_eligible_for_itc?: boolean | null;
   party_gstin?: string | null;
   gst_recon_status?: string | null;
   gst_return_section?: string | null;
@@ -172,7 +173,7 @@ export function buildGstr9And9c(input: {
   auditedBookItc?: number;
   itcReversal180Days?: number;
 }) {
-  const active = input.vouchers.filter((v) => v.status !== "CANCELLED" && v.status !== "OPTIONAL");
+  const active = input.vouchers.filter((v) => v.status === "POSTED");
   const sales = active.filter((v) => v.voucher_type === "SALES");
   const crNotes = active.filter((v) => v.voucher_type === "CREDIT_NOTE");
   const purch = active.filter((v) => v.voucher_type === "PURCHASE" || v.voucher_type === "EXPENSE");
@@ -182,14 +183,31 @@ export function buildGstr9And9c(input: {
   const sumC = (arr: Gstr9VoucherLike[]) => round2(arr.reduce((s, v) => s + Number(v.cgst_amount || 0), 0));
   const sumS = (arr: Gstr9VoucherLike[]) => round2(arr.reduce((s, v) => s + Number(v.sgst_amount || 0), 0));
   const sumI = (arr: Gstr9VoucherLike[]) => round2(arr.reduce((s, v) => s + Number(v.igst_amount || 0), 0));
+  const sumImportIgst = (arr: Gstr9VoucherLike[]) =>
+    round2(
+      arr.reduce((s, v) => {
+        const ig = Number(v.igst_amount || 0);
+        const cg = Number(v.cgst_amount || 0);
+        const sg = Number(v.sgst_amount || 0);
+        return s + (ig > 0 || cg > 0 || sg > 0 ? ig : Number(v.gst_amount || 0));
+      }, 0)
+    );
 
   const b2bSales = sales.filter((v) => Boolean(v.party_gstin?.trim()) && Number(v.gst_amount || 0) > 0);
   const b2cSales = sales.filter((v) => !v.party_gstin?.trim() && Number(v.gst_amount || 0) > 0);
   const exemptSales = sales.filter((v) => Number(v.gst_amount || 0) <= 0);
   const rcmPurch = purch.filter((v) => Boolean(v.is_rcm));
-  const importPurch = purch.filter((v) => Boolean(v.is_import) || v.gst_return_section === "IMPG");
-  const regularItcPurch = purch.filter((v) => !v.is_import && v.gst_return_section !== "IMPG");
-  const recon2bMatched = purch.filter((v) => /^(MATCHED|RECONCILED|AUTO_MATCHED|ACCEPTED)$/i.test(String(v.gst_recon_status || "")));
+  const importPurch = purch.filter(
+    (v) => (Boolean(v.is_import) || v.gst_return_section === "IMPG") && v.is_eligible_for_itc !== false
+  );
+  const regularItcPurch = purch.filter(
+    (v) => !v.is_import && v.gst_return_section !== "IMPG" && v.is_eligible_for_itc !== false
+  );
+  const recon2bMatched = purch.filter(
+    (v) =>
+      v.is_eligible_for_itc !== false &&
+      /^(MATCHED|RECONCILED|AUTO_MATCHED|ACCEPTED)$/i.test(String(v.gst_recon_status || ""))
+  );
 
   const t4B2bTaxable = sumTaxable(b2bSales);
   const t4B2cTaxable = sumTaxable(b2cSales);
@@ -200,7 +218,7 @@ export function buildGstr9And9c(input: {
   const t5ExemptTaxable = sumTaxable(exemptSales);
 
   const t6RegularItc = sumGst(regularItcPurch);
-  const t6ImportIgst = sumI(importPurch);
+  const t6ImportIgst = sumImportIgst(importPurch);
   const t6TotalItc = round2(t6RegularItc + t6ImportIgst);
   const t7Reversal180d = round2(Math.max(0, input.itcReversal180Days ?? 0));
   const t7NetItc = round2(Math.max(0, t6TotalItc - t7Reversal180d));
