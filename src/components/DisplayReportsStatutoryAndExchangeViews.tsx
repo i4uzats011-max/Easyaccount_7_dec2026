@@ -478,6 +478,7 @@ export function StatutoryReportsRenderer({
   if (subReport === "gstr3b") {
     const sections = [
       { label: "3.1a Outward Taxable Supplies", row: g3.t31a as Record<string, number> },
+      { label: "3.1b Outward Taxable (Zero Rated / Exports)", row: g3.t31b as Record<string, number> },
       { label: "3.1c Nil Rated / Exempt Outward", row: g3.t31c as Record<string, number> },
       { label: "3.1d Inward Reverse Charge (RCM)", row: g3.t31d as Record<string, number> },
       { label: "3.2 Interstate Supplies (Unregistered)", row: g3.t32Unreg as Record<string, number> },

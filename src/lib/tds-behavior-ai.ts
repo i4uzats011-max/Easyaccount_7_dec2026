@@ -417,12 +417,16 @@ export async function runTdsBehaviorAiAnalysis(params: {
     const vTds = Math.max(Number(v.tds_amount || 0), tdsJournalByVoucher.get(v.id) ?? 0);
     totalTdsBookedOnVouchers += vTds;
 
+    const isImp = Boolean(v.is_import) || ((v.currency_code || "INR").toUpperCase() !== "INR");
+    // Skip import/forex vouchers from domestic 194* spend so a single USD/BOE bill
+    // from a domestic CHA/logistics vendor does not blind TDS checks on INR bills.
+    if (isImp) continue;
+
     const panLookup =
       partyPanMap.get(vKey) ||
       sharedPartyPanMap.get(pName.toLowerCase()) ||
       extractPanFromGstin(v.party_gstin || "");
     const existing = vendorMap.get(vKey);
-    const isImp = Boolean(v.is_import) || ((v.currency_code || "INR").toUpperCase() !== "INR");
     if (!existing) {
       vendorMap.set(vKey, {
         vendorKey: vKey,
@@ -433,7 +437,7 @@ export async function runTdsBehaviorAiAnalysis(params: {
         fySpend: spend,
         maxSingleBill: spend,
         tdsDeducted: vTds,
-        isImport: isImp,
+        isImport: false,
         narrations: v.narration ? [v.narration.slice(0, 120)] : [],
         ledgerNames: [],
         sampleVoucherId: v.id,
@@ -451,7 +455,6 @@ export async function runTdsBehaviorAiAnalysis(params: {
       }
       existing.tdsDeducted += vTds;
       if (!existing.pan && panLookup) existing.pan = panLookup;
-      if (isImp) existing.isImport = true;
       if (v.narration && existing.narrations.length < 5) existing.narrations.push(v.narration.slice(0, 120));
     }
   }

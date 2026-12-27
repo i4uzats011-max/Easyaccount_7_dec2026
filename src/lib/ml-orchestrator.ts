@@ -349,7 +349,7 @@ export async function orchestrateComplianceIntelligence(input: {
       `Sec 40A(3) / ITA 2025 Sec 36(4) Disallowance Risk: Cash payment ₹${amt} exceeds ₹${cashLimit40a3.toLocaleString("en-IN")}/day limit${isGoodsCarriage ? " (goods carriage/GTA)" : ""}; entire expense disallowed.`
     );
   }
-  if (isCash && input.voucherType === "SALES" && amt >= 200000) {
+  if (isCash && (input.voucherType === "SALES" || input.voucherType === "RECEIPT") && amt >= 200000) {
     incomeTaxAlerts.push(
       `Sec 269ST Penalty Alert: Cash receipt ₹${amt} >= ₹2,00,000 attracts 100% penalty u/s 271DA.`
     );

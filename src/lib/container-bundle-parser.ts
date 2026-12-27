@@ -1017,11 +1017,18 @@ export function buildContainerBundleDraft(params: {
           ? Number(((boe.bcdInr + boe.swsInr + boe.caidcOrOtherDutyInr) * share).toFixed(2))
           : Number((allocAv * 0.11).toFixed(2));
       const igstRate = hsnMatch?.igstRate ?? 18;
-      const allocIgst =
-        hsnMatch?.igstAmount ||
-        (boe?.igstInr
-          ? Number((boe.igstInr * share).toFixed(2))
-          : Number((((allocAv + itemDuty) * igstRate) / 100).toFixed(2)));
+      const explicitZeroIgst =
+        Boolean(hsnMatch) &&
+        typeof hsnMatch!.igstRate === "number" &&
+        Number.isFinite(hsnMatch!.igstRate) &&
+        hsnMatch!.igstRate === 0 &&
+        (hsnMatch!.igstAmount || 0) === 0;
+      const allocIgst = explicitZeroIgst
+        ? 0
+        : hsnMatch?.igstAmount ||
+          (boe?.igstInr
+            ? Number((boe.igstInr * share).toFixed(2))
+            : Number((((allocAv + itemDuty) * igstRate) / 100).toFixed(2)));
 
       lines.push({
         itemName: it.description,

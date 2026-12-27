@@ -60,7 +60,7 @@ export async function runLoanLedgerMlAnalysis(
       LEFT JOIN vouchers v ON v.id = jl.voucher_id
       WHERE coa.tenant_id = ${tenantId}::uuid
         AND (
-          coa.sub_group ~* '(loan|borrowing|overdraft|\bod\b|\bcc\b|secured|unsecured|finance)'
+          coa.sub_group ~* '(loan|borrowing|overdraft|\\mod\\M|\\mcc\\M|secured|unsecured|finance)'
           OR coa.parent_group_name ~* '(loan|borrowing|secured|unsecured)'
           OR coa.name ~* '(term loan|vehicle loan|car loan|home loan|housing loan|business loan|bajaj|finserv|loan a/c|od a/c|cc a/c|director loan|unsecured loan)'
         )

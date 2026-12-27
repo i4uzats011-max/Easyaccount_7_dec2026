@@ -1427,7 +1427,7 @@ export async function runSmartErpChatbotQuery(input: {
         coa.name,
         coa.account_group,
         COALESCE(NULLIF(coa.parent_group_name, ''), coa.sub_group, coa.account_group) AS group_label,
-        CASE WHEN coa.opening_balance_type = 'CR' THEN -ABS(coa.opening_balance::numeric) ELSE coa.opening_balance::numeric END::float8 AS open_signed,
+        CASE WHEN UPPER(COALESCE(coa.opening_balance_type, 'DR')) = 'CR' THEN -ABS(coa.opening_balance::numeric) ELSE ABS(coa.opening_balance::numeric) END::float8 AS open_signed,
         COALESCE(SUM(CASE WHEN v.status = 'POSTED' THEN jl.debit::numeric ELSE 0 END), 0)::float8 AS dr,
         COALESCE(SUM(CASE WHEN v.status = 'POSTED' THEN jl.credit::numeric ELSE 0 END), 0)::float8 AS cr
       FROM chart_of_accounts coa
