@@ -180,7 +180,7 @@ export function buildGstr9And9c(input: {
   const crNotes = active.filter((v) => v.voucher_type === "CREDIT_NOTE");
   const drNotes = active.filter((v) => v.voucher_type === "DEBIT_NOTE");
   const outwardDrNotes = drNotes.filter((v) => v.note_direction !== "INWARD" && v.note_direction !== "OTHER");
-  const inwardDrNotes = drNotes.filter((v) => v.note_direction === "INWARD");
+  const inwardDrNotes = drNotes.filter((v) => v.note_direction === "INWARD" && v.is_eligible_for_itc !== false);
   const purch = active.filter((v) => v.voucher_type === "PURCHASE" || v.voucher_type === "EXPENSE");
 
   const sumTaxable = (arr: Gstr9VoucherLike[]) => round2(arr.reduce((s, v) => s + Number(v.taxable_amount || 0), 0));

@@ -110,18 +110,18 @@ function inferTdsRule(v: Voucher): { section: string; ita2025: string; ratePct: 
   const jThreshold = isFa2025 ? 50000 : 30000;
   const hThreshold = isFa2025 ? 20000 : 15000;
 
-  if (/\b(rent|lease)\b/.test(text) && amt >= 50000) {
+  if (/\b(rent|lease)\b/.test(text) && amt > 50000) {
     return {
       section: "Sec 194I",
       ita2025: "Sec 393(1) Sl. 2(ii)",
       ratePct: 10,
       threshold: 50000,
-      reason: `${is2025Act ? "ITA 2025 Sec 393(1) / 194I" : "Sec 194I"}: Rent >= ₹50,000/mo without TDS (10% / 2%)`,
+      reason: `${is2025Act ? "ITA 2025 Sec 393(1) / 194I" : "Sec 194I"}: Rent > ₹50,000/mo without TDS (10% / 2%)`,
     };
   }
   if (
     /\b(partner\s*(?:remuneration|salary|bonus|commission|interest)|(?:remuneration|salary|commission|bonus)\s+to\s+partner|interest\s+on\s+partner(?:'s)?\s+capital|partner(?:'s)?\s+capital\s+interest)\b/.test(text) &&
-    amt >= 20000 &&
+    amt > 20000 &&
     postDate >= "2025-04-01"
   ) {
     return {
@@ -129,7 +129,7 @@ function inferTdsRule(v: Voucher): { section: string; ita2025: string; ratePct: 
       ita2025: "Sec 393(1) / 194T",
       ratePct: 10,
       threshold: 20000,
-      reason: `${is2025Act ? "ITA 2025 Sec 393(1) / 194T" : "Sec 194T"}: Partner remuneration/interest >= ₹20,000 without 10% TDS`,
+      reason: `${is2025Act ? "ITA 2025 Sec 393(1) / 194T" : "Sec 194T"}: Partner remuneration/interest > ₹20,000 without 10% TDS`,
     };
   }
   // Sec 194J(1)(ba): Director remuneration / sitting fees have ₹0 threshold
@@ -142,23 +142,23 @@ function inferTdsRule(v: Voucher): { section: string; ita2025: string; ratePct: 
       reason: `${is2025Act ? "ITA 2025 Sec 393(1) / 194J(ba)" : "Sec 194J(1)(ba)"}: Director/Sitting fee attracts 10% TDS with ₹0 threshold`,
     };
   }
-  if (/\b(consulting|professional|audit|legal|advocate|architect|technical|software|ca fees|royalty)\b/.test(text) && amt >= jThreshold) {
+  if (/\b(consulting|professional|audit|legal|advocate|architect|technical|software|ca fees|royalty)\b/.test(text) && amt > jThreshold) {
     return {
       section: "Sec 194J",
       ita2025: "Sec 393(1) Sl. 6(iii)",
       ratePct: 10,
       threshold: jThreshold,
-      reason: `${is2025Act ? "ITA 2025 Sec 393(1) / 194J" : "Sec 194J"}: Professional/Technical/Director fee >= ₹${jThreshold.toLocaleString("en-IN")} without TDS (10%/2%)`,
+      reason: `${is2025Act ? "ITA 2025 Sec 393(1) / 194J" : "Sec 194J"}: Professional/Technical/Director fee > ₹${jThreshold.toLocaleString("en-IN")} without TDS (10%/2%)`,
     };
   }
-  if (/\b(commission|brokerage|incentive)\b/.test(text) && amt >= hThreshold) {
+  if (/\b(commission|brokerage|incentive)\b/.test(text) && amt > hThreshold) {
     const hRate = postDate === "" || postDate >= "2024-10-01" ? 2 : 5;
     return {
       section: "Sec 194H",
       ita2025: "Sec 393(1) Sl. 1(ii)",
       ratePct: hRate,
       threshold: hThreshold,
-      reason: `${is2025Act ? "ITA 2025 Sec 393(1) / 194H" : "Sec 194H"}: Commission/Brokerage >= ₹${hThreshold.toLocaleString("en-IN")} without TDS (${hRate}%)`,
+      reason: `${is2025Act ? "ITA 2025 Sec 393(1) / 194H" : "Sec 194H"}: Commission/Brokerage > ₹${hThreshold.toLocaleString("en-IN")} without TDS (${hRate}%)`,
     };
   }
   if (/\b(contractor|freight|cha\b|clearing|forwarding|transportation|transport|job work|labour|catering|subcontract)\b/.test(text) && amt > 30000) {
@@ -170,13 +170,13 @@ function inferTdsRule(v: Voucher): { section: string; ita2025: string; ratePct: 
       reason: `${is2025Act ? "ITA 2025 Sec 393(1) / 194C" : "Sec 194C"}: Contractual/GTA/CHA freight > ₹30,000 single bill without TDS (1%/2%)`,
     };
   }
-  if (v.voucher_type === "PURCHASE" && amt >= 5000000 && !v.is_import) {
+  if (v.voucher_type === "PURCHASE" && amt > 5000000 && !v.is_import) {
     return {
       section: "Sec 194Q",
       ita2025: "Sec 393(1) Goods",
       ratePct: 0.1,
       threshold: 5000000,
-      reason: `${is2025Act ? "ITA 2025 Sec 393(1) / 194Q" : "Sec 194Q"}: Goods Purchase >= ₹50L without 0.1% TDS review`,
+      reason: `${is2025Act ? "ITA 2025 Sec 393(1) / 194Q" : "Sec 194Q"}: Goods Purchase > ₹50L without 0.1% TDS review`,
     };
   }
   return null;
