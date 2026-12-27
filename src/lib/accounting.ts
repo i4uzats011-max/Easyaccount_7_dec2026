@@ -1489,8 +1489,19 @@ export async function computeFinancialStatements(
   const liabilitiesAndEquity = Number((totals.liabilities + netProfit).toFixed(2));
 
   const vchConds = [eq(vouchers.tenant_id, tenantId)];
+  if (entityId) vchConds.push(eq(vouchers.entity_id, entityId));
   if (opts?.fromDate) vchConds.push(gte(vouchers.posting_date, opts.fromDate));
   if (opts?.toDate) vchConds.push(lte(vouchers.posting_date, opts.toDate));
+
+  // Bill-wise AR/AP aging is an "as-of" balance sheet view: include ALL POSTED vouchers <= toDate
+  // (do NOT apply fromDate, otherwise cross-FY invoices paid this FY look falsely open!).
+  const asOfConds = [eq(vouchers.tenant_id, tenantId), eq(vouchers.status, "POSTED")];
+  if (entityId) asOfConds.push(eq(vouchers.entity_id, entityId));
+  if (opts?.toDate) asOfConds.push(lte(vouchers.posting_date, opts.toDate));
+  const asOfPostedVchSubq = db
+    .select({ id: vouchers.id })
+    .from(vouchers)
+    .where(and(...asOfConds));
 
   // Query voucher summaries & inventory valuations via SQL
   const [entityRows, tenantVouchers, invAggRows, billRows] = await Promise.all([
@@ -1517,7 +1528,7 @@ export async function computeFinancialStatements(
         and(
           eq(billAllocations.tenant_id, tenantId),
           ...(entityId ? [eq(billAllocations.entity_id, entityId)] : []),
-          inArray(billAllocations.voucher_id, postedVchSubq)
+          inArray(billAllocations.voucher_id, asOfPostedVchSubq)
         )
       )
       .catch(() => []),
@@ -1682,7 +1693,13 @@ export async function computeFinancialStatements(
       unit: inventoryItems.unit,
     })
     .from(inventoryItems)
-    .where(and(eq(inventoryItems.tenant_id, tenantId), sql`${inventoryItems.qty_on_hand} < 0`))
+    .where(
+      and(
+        eq(inventoryItems.tenant_id, tenantId),
+        ...(entityId ? [eq(inventoryItems.entity_id, entityId)] : []),
+        sql`${inventoryItems.qty_on_hand} < 0`
+      )
+    )
     .limit(100);
 
   const negativeStock = negativeStockRows.map((i) => ({

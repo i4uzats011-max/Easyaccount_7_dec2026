@@ -242,6 +242,7 @@ export async function PATCH(request: Request) {
       .where(
         and(
           eq(entityGstRegistrations.tenant_id, d.tenantId),
+          eq(entityGstRegistrations.entity_id, d.entityId),
           eq(entityGstRegistrations.id, d.id!)
         )
       )

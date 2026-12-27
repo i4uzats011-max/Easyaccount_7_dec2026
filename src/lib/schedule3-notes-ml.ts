@@ -506,7 +506,7 @@ export async function generateSchedule3BalanceSheetAndNotes(opts: {
       .select({
         bucket: sql<string>`CASE WHEN (${sql`${to}::date`} - ${vouchers.posting_date}::date) <= 365 THEN '< 1 Year' WHEN (${sql`${to}::date`} - ${vouchers.posting_date}::date) <= 730 THEN '1–2 Years' WHEN (${sql`${to}::date`} - ${vouchers.posting_date}::date) <= 1095 THEN '2–3 Years' ELSE '> 3 Years' END`,
         cnt: sql<number>`COUNT(*)::int`,
-        amt: sql<string>`COALESCE(SUM(GREATEST(0, ${vouchers.total_amount} - ${vouchers.paid_amount})), 0)::numeric(16,2)`,
+        amt: sql<string>`COALESCE(SUM(GREATEST(0, ${vouchers.total_amount} - COALESCE(${vouchers.paid_amount}, 0))), 0)::numeric(16,2)`,
       })
       .from(vouchers)
       .where(
@@ -523,7 +523,7 @@ export async function generateSchedule3BalanceSheetAndNotes(opts: {
       .select({
         bucket: sql<string>`CASE WHEN (${sql`${to}::date`} - ${vouchers.posting_date}::date) <= 180 THEN '< 6 Months' WHEN (${sql`${to}::date`} - ${vouchers.posting_date}::date) <= 365 THEN '6m–1 Year' WHEN (${sql`${to}::date`} - ${vouchers.posting_date}::date) <= 730 THEN '1–2 Years' ELSE '> 2 Years' END`,
         cnt: sql<number>`COUNT(*)::int`,
-        amt: sql<string>`COALESCE(SUM(GREATEST(0, ${vouchers.total_amount} - ${vouchers.paid_amount})), 0)::numeric(16,2)`,
+        amt: sql<string>`COALESCE(SUM(GREATEST(0, ${vouchers.total_amount} - COALESCE(${vouchers.paid_amount}, 0))), 0)::numeric(16,2)`,
       })
       .from(vouchers)
       .where(

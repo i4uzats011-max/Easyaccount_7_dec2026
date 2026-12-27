@@ -699,7 +699,7 @@ export async function POST(request: Request) {
         voucherNumber: postedVoucherNo,
         payrollRuns: insertedRuns,
         computedLines,
-        ecrText: generateEpfoEcrText(computedLines),
+        ecrText: generateEpfoEcrText(computedLines, flags.payrollConfig),
         esicCsv: generateEsicMcCsv(computedLines, empMap),
       });
     }

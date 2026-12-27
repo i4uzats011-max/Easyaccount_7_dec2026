@@ -171,6 +171,7 @@ export async function uploadFileToCustomerCloud(params: {
       "https://www.googleapis.com/upload/drive/v3/files?uploadType=multipart&fields=id,name,webViewLink",
       {
         method: "POST",
+        signal: AbortSignal.timeout(30000),
         headers: {
           Authorization: `Bearer ${accessToken}`,
           "Content-Type": `multipart/related; boundary=${boundary}`,
@@ -195,6 +196,7 @@ export async function uploadFileToCustomerCloud(params: {
       `https://graph.microsoft.com/v1.0/me/drive/root:/${encodeURI(cleanPath)}:/content`,
       {
         method: "PUT",
+        signal: AbortSignal.timeout(30000),
         headers: {
           Authorization: `Bearer ${accessToken}`,
           "Content-Type": mimeType,
@@ -220,6 +222,7 @@ export async function uploadFileToCustomerCloud(params: {
   );
   const res = await fetch("https://content.dropboxapi.com/2/files/upload", {
     method: "POST",
+    signal: AbortSignal.timeout(30000),
     headers: {
       Authorization: `Bearer ${accessToken}`,
       "Content-Type": "application/octet-stream",

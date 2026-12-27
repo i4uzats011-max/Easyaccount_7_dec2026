@@ -84,10 +84,12 @@ export async function POST(request: Request) {
   const cashLedgerAcc = accByCode.get("120200") ?? debtorAcc;
   const liabilityLedgerAcc = accByCode.get("210100") ?? creditorAcc;
 
-  const existingVouchers = await db
-    .select()
-    .from(vouchers)
-    .where(and(eq(vouchers.tenant_id, body.tenantId), eq(vouchers.entity_id, body.entityId)));
+  const existingVouchers = (
+    await db
+      .select()
+      .from(vouchers)
+      .where(and(eq(vouchers.tenant_id, body.tenantId), eq(vouchers.entity_id, body.entityId)))
+  ).filter((v) => v.status !== "CANCELLED" && v.status !== "REVERSED");
 
   const today = new Date().toISOString().slice(0, 10);
   const lockedUntil =
@@ -157,7 +159,14 @@ export async function POST(request: Request) {
       }
     }
 
+    const seenImportedKeys = new Set<string>();
     for (const item of flatInvoices) {
+      const batchKey = `${(item.ctin || "").toUpperCase()}::${item.inum.trim().toLowerCase()}`;
+      if (item.inum && seenImportedKeys.has(batchKey)) {
+        report.rows.push({ ...item, status: "DUPLICATE_IN_JSON_SKIPPED" });
+        continue;
+      }
+      if (item.inum) seenImportedKeys.add(batchKey);
       const match = existingVouchers.find((v) => {
         if (v.voucher_type !== (isSalesImport ? "SALES" : "PURCHASE")) return false;
         const noMatch =
@@ -304,7 +313,10 @@ export async function POST(request: Request) {
     data.cin ?? data.arn ?? data.refNo ?? `${body.importType}-${Date.now().toString().slice(-6)}`
   );
 
-  if (body.postMissingToBooks && portalAmount > 0) {
+  const dupRefVoucher = existingVouchers.find(
+    (v) => v.voucher_number.trim().toLowerCase() === refNo.slice(0, 40).trim().toLowerCase()
+  );
+  if (body.postMissingToBooks && portalAmount > 0 && !dupRefVoucher) {
     if (lockedUntil && postDate <= lockedUntil) {
       return NextResponse.json(
         {

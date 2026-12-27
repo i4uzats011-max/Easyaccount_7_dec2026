@@ -172,6 +172,20 @@ export function DisplayMoreReportsPanel({
   const [showExchangeModal, setShowExchangeModal] = useState(false);
   const [showLawDrawer, setShowLawDrawer] = useState(false);
   const [showF12Config, setShowF12Config] = useState(false);
+
+  useEffect(() => {
+    if (!showF12Config && !showLawDrawer) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        e.preventDefault();
+        e.stopImmediatePropagation();
+        if (showF12Config) setShowF12Config(false);
+        else setShowLawDrawer(false);
+      }
+    };
+    window.addEventListener("keydown", onKey, { capture: true });
+    return () => window.removeEventListener("keydown", onKey, { capture: true });
+  }, [showF12Config, showLawDrawer]);
   const [lawDomainFilter, setLawDomainFilter] = useState<"ALL" | LawDomainId>("ALL");
   const [lawSearch, setLawSearch] = useState("");
   const [menuSearch, setMenuSearch] = useState("");
@@ -1029,7 +1043,7 @@ export function DisplayMoreReportsPanel({
       </div>
 
       {showF12Config && (
-        <div className="fixed inset-0 z-[80] flex items-center justify-center bg-slate-950/50 p-4">
+        <div role="dialog" aria-modal="true" aria-label="Configure Report and Default Fields" className="fixed inset-0 z-[80] flex items-center justify-center bg-slate-950/50 p-4">
           <div className="w-full max-w-md bg-white rounded-2xl shadow-2xl border border-slate-200 overflow-hidden text-xs">
             <div className="bg-[#1c1f2e] text-white px-4 py-3 flex items-center justify-between">
               <span className="font-bold">F12: Configure Report &amp; Default Fields</span>
@@ -1111,7 +1125,7 @@ export function DisplayMoreReportsPanel({
       )}
 
       {showLawDrawer && (
-        <div className="fixed inset-0 z-[80] flex justify-end bg-slate-950/50">
+        <div role="dialog" aria-modal="true" aria-label="Indian Statutory Law Library" className="fixed inset-0 z-[80] flex justify-end bg-slate-950/50">
           <div className="w-full max-w-2xl bg-white h-full shadow-2xl flex flex-col text-xs">
             <div className="bg-[#1c1f2e] text-white px-5 py-3.5 flex items-center justify-between">
               <div>

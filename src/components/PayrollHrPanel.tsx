@@ -209,6 +209,20 @@ export function PayrollHrPanel({
   const [empChangeNote, setEmpChangeNote] = useState("");
   const [historyEmp, setHistoryEmp] = useState<ApiEmployee | null>(null);
 
+  useEffect(() => {
+    if (!showEmpModal && !historyEmp) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        e.preventDefault();
+        e.stopImmediatePropagation();
+        if (showEmpModal) setShowEmpModal(false);
+        else setHistoryEmp(null);
+      }
+    };
+    window.addEventListener("keydown", onKey, { capture: true });
+    return () => window.removeEventListener("keydown", onKey, { capture: true });
+  }, [showEmpModal, historyEmp]);
+
   // Attendance Day Focus
   const [selectedAttDate, setSelectedAttDate] = useState(() => new Date().toISOString().slice(0, 10));
 
@@ -566,7 +580,10 @@ export function PayrollHrPanel({
     );
   }, [computedPreviewLines]);
 
-  const ecrTextPreview = useMemo(() => generateEpfoEcrText(computedPreviewLines), [computedPreviewLines]);
+  const ecrTextPreview = useMemo(
+    () => generateEpfoEcrText(computedPreviewLines, configForm),
+    [computedPreviewLines, configForm]
+  );
   const epfoChallan = useMemo(
     () => computeEpfoChallanSummary(computedPreviewLines, configForm),
     [computedPreviewLines, configForm]
@@ -1513,7 +1530,7 @@ export function PayrollHrPanel({
 
       {/* ================= EMPLOYEE CREATE / EDIT FORM 11 + EPF + ESIC MODAL ================= */}
       {showEmpModal && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 p-4 overflow-y-auto">
+        <div role="dialog" aria-modal="true" aria-label="Employee Profile" className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 p-4 overflow-y-auto">
           <form
             onSubmit={handleSaveEmployee}
             className="w-full max-w-4xl bg-white rounded-2xl shadow-2xl overflow-hidden text-xs my-auto border border-slate-200"
@@ -1772,7 +1789,7 @@ export function PayrollHrPanel({
 
       {/* ================= EMPLOYEE JOB PROFILE & SALARY HISTORY MODAL ================= */}
       {historyEmp && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 p-4 overflow-y-auto">
+        <div role="dialog" aria-modal="true" aria-label="Job Profile and Salary History" className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 p-4 overflow-y-auto">
           <div className="w-full max-w-2xl bg-white rounded-2xl shadow-2xl overflow-hidden text-xs border border-slate-200">
             <div className="bg-[#1c1f2e] text-white px-5 py-3 flex items-center justify-between">
               <span className="font-bold text-sm flex items-center gap-2">

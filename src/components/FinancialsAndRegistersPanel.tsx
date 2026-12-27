@@ -230,6 +230,19 @@ export function FinancialsAndRegistersPanel({
   } | null>(null);
 
   useEffect(() => {
+    if (!drillVoucher) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        e.preventDefault();
+        e.stopImmediatePropagation();
+        setDrillVoucher(null);
+      }
+    };
+    window.addEventListener("keydown", onKey, { capture: true });
+    return () => window.removeEventListener("keydown", onKey, { capture: true });
+  }, [drillVoucher]);
+
+  useEffect(() => {
     if (!tenantId || mode !== "registers" || regTab === "stock") return;
     let cancelled = false;
     const typeMap: Record<Exclude<RegisterSubTab, "stock">, string> = {
@@ -2372,7 +2385,7 @@ export function FinancialsAndRegistersPanel({
       )}
       {/* Voucher Full Drilldown Modal (Journal + Inventory + Bill + Bank Allocations) */}
       {drillVoucher && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 p-4">
+        <div role="dialog" aria-modal="true" aria-label="Voucher Drilldown" className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 p-4">
           <div className="w-full max-w-3xl max-h-[85vh] overflow-y-auto rounded-2xl bg-white p-5 shadow-2xl space-y-4 text-xs">
             <div className="flex items-center justify-between border-b border-slate-200 pb-3">
               <div>

@@ -47,8 +47,9 @@ export async function POST(request: Request) {
   ]);
 
   const primaryEnt = d.entityId ? entityRows.find((e) => e.id === d.entityId) : entityRows[0];
+  const postedVoucherRows = voucherRows.filter((v) => v.status === "POSTED");
   const matches = matchBankChargesWithGstr2A({
-    vouchers: voucherRows,
+    vouchers: postedVoucherRows,
     entityGstin: primaryEnt?.gstin,
   });
 

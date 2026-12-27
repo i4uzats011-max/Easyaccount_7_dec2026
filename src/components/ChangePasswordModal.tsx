@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useState } from "react";
+import React, { useEffect, useState } from "react";
 import Link from "next/link";
 import { KeyRound, Eye, EyeOff, CheckCircle2, AlertTriangle, X, ShieldCheck } from "lucide-react";
 
@@ -40,6 +40,19 @@ export function ChangePasswordControl() {
     setOpen(false);
     resetForm();
   };
+
+  useEffect(() => {
+    if (!open) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape" && !submitting) {
+        e.preventDefault();
+        e.stopImmediatePropagation();
+        setOpen(false);
+      }
+    };
+    window.addEventListener("keydown", onKey, { capture: true });
+    return () => window.removeEventListener("keydown", onKey, { capture: true });
+  }, [open, submitting]);
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();

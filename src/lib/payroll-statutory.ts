@@ -395,13 +395,17 @@ export function computeEpfoChallanSummary(lines: ComputedPayrollLine[], config?:
   };
 }
 
-export function generateEpfoEcrText(lines: ComputedPayrollLine[]): string {
+export function generateEpfoEcrText(
+  lines: ComputedPayrollLine[],
+  config?: StatutoryPayrollConfig | null
+): string {
+  const cfg = mergeStatutoryConfig(config);
   return lines
     .filter((l) => l.uanNumber || l.epfEmployee > 0)
     .map((l) => {
       const cleanName = l.employeeName.toUpperCase().replace(/[^A-Z0-9 .]/g, "").trim() || "MEMBER";
       const uan = l.uanNumber.replace(/\D/g, "").padEnd(12, "0").slice(0, 12);
-      const edliWages = Math.min(l.epsWages, 15000);
+      const edliWages = Math.min(l.epsWages, cfg.pfWageCeiling);
       return [
         uan,
         cleanName,

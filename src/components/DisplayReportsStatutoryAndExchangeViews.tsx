@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { CheckCircle2, Download, ExternalLink, RefreshCw, ShieldCheck, Upload, X } from "lucide-react";
 import { fmtInr } from "./DisplayReportsAccountingViews";
 import type { DrilldownTarget } from "./UniversalReportDrilldownModal";
@@ -869,6 +869,18 @@ export function ExchangeHubModal({
   const [qrmpIff, setQrmpIff] = useState(false);
   const [busy, setBusy] = useState(false);
 
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        e.preventDefault();
+        e.stopImmediatePropagation();
+        onClose();
+      }
+    };
+    window.addEventListener("keydown", onKey, { capture: true });
+    return () => window.removeEventListener("keydown", onKey, { capture: true });
+  }, [onClose]);
+
   async function runExport(target: "gstr1" | "gstr3b") {
     setBusy(true);
     try {
@@ -884,7 +896,7 @@ export function ExchangeHubModal({
   }
 
   return (
-    <div className="fixed inset-0 z-[75] bg-slate-950/60 flex items-center justify-center p-4">
+    <div role="dialog" aria-modal="true" aria-label="Exchange Hub" className="fixed inset-0 z-[75] bg-slate-950/60 flex items-center justify-center p-4">
       <div className="w-full max-w-xl bg-white rounded-2xl border border-slate-200 shadow-2xl overflow-hidden text-xs">
         <div className="px-4 py-3 bg-[#1c1f2e] text-white flex items-center justify-between">
           <div>

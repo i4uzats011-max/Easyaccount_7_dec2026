@@ -59,6 +59,20 @@ export function PanPartyConsolidationPanel({
   } | null>(null);
   const [statementLoading, setStatementLoading] = useState(false);
   const [standardizeTarget, setStandardizeTarget] = useState<ConsolidatedPanPartyRow | null>(null);
+
+  useEffect(() => {
+    if (!standardizeTarget && !statementModal) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        e.preventDefault();
+        e.stopImmediatePropagation();
+        if (standardizeTarget) setStandardizeTarget(null);
+        else setStatementModal(null);
+      }
+    };
+    window.addEventListener("keydown", onKey, { capture: true });
+    return () => window.removeEventListener("keydown", onKey, { capture: true });
+  }, [standardizeTarget, statementModal]);
   const [selectedCanonicalName, setSelectedCanonicalName] = useState("");
   const [standardizeBusy, setStandardizeBusy] = useState(false);
   const [standardizeNotice, setStandardizeNotice] = useState<string | null>(null);
@@ -465,7 +479,7 @@ export function PanPartyConsolidationPanel({
 
       {/* Standardize Same-PAN Party Name Across All Subsidiaries Modal */}
       {standardizeTarget && (
-        <div className="fixed inset-0 z-[60] bg-slate-950/60 flex items-center justify-center p-4">
+        <div role="dialog" aria-modal="true" aria-label="Standardize Same-PAN Party Name" className="fixed inset-0 z-[60] bg-slate-950/60 flex items-center justify-center p-4">
           <form
             onSubmit={handleStandardizeSubmit}
             className="bg-white rounded-2xl border border-slate-200 shadow-2xl max-w-lg w-full overflow-hidden text-xs"
@@ -556,7 +570,7 @@ export function PanPartyConsolidationPanel({
 
       {/* Combined Cross-Subsidiary PAN Ledger Statement Modal */}
       {statementModal && (
-        <div className="fixed inset-0 z-50 bg-slate-950/60 flex items-center justify-center p-4">
+        <div role="dialog" aria-modal="true" aria-label="Combined PAN Ledger Statement" className="fixed inset-0 z-50 bg-slate-950/60 flex items-center justify-center p-4">
           <div className="bg-white rounded-2xl border border-slate-200 shadow-2xl max-w-6xl w-full max-h-[88vh] flex flex-col overflow-hidden">
             <div className="p-4 border-b border-slate-200 bg-slate-50 flex flex-wrap items-center justify-between gap-2">
               <div>

@@ -309,6 +309,20 @@ export function GstWorkspacePanel({
   const [portalSessionActive, setPortalSessionActive] = useState(false);
 
   const [showNicModal, setShowNicModal] = useState(false);
+
+  useEffect(() => {
+    if (!showOtpModal && !showNicModal) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        e.preventDefault();
+        e.stopImmediatePropagation();
+        if (showOtpModal) setShowOtpModal(false);
+        else setShowNicModal(false);
+      }
+    };
+    window.addEventListener("keydown", onKey, { capture: true });
+    return () => window.removeEventListener("keydown", onKey, { capture: true });
+  }, [showOtpModal, showNicModal]);
   const [nicUsername, setNicUsername] = useState(currentEntity?.eway_username ?? "");
   const [nicPassword, setNicPassword] = useState("");
   const [nicApiKey, setNicApiKey] = useState("");
@@ -1208,7 +1222,7 @@ export function GstWorkspacePanel({
 
       {/* GST Portal 1-Step OTP Connection Modal (Per Official gstinapi.in Docs) */}
       {showOtpModal && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 p-4" onClick={() => setShowOtpModal(false)}>
+        <div role="dialog" aria-modal="true" aria-label="Connect GST Portal via OTP" className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 p-4" onClick={() => setShowOtpModal(false)}>
           <div onClick={(e) => e.stopPropagation()} className="w-full max-w-md rounded-2xl border border-slate-200 bg-white p-5 shadow-2xl space-y-4 text-xs">
             <div className="flex items-start justify-between">
               <div>
@@ -1324,7 +1338,7 @@ export function GstWorkspacePanel({
 
       {/* NIC E-Way Bill / E-Invoice IRP Credentials Modal */}
       {showNicModal && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 p-4" onClick={() => setShowNicModal(false)}>
+        <div role="dialog" aria-modal="true" aria-label="E-Way Bill API Profile" className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 p-4" onClick={() => setShowNicModal(false)}>
           <form onSubmit={handleSaveNicCreds} onClick={(e) => e.stopPropagation()} className="w-full max-w-md rounded-2xl border border-slate-200 bg-white p-5 shadow-2xl space-y-3 text-xs">
             <h3 className="text-sm font-bold text-slate-900">E-Way Bill / E-Invoice API Profile (Encrypted)</h3>
             <p className="text-slate-500">Saved per entity with AES-256-GCM encryption on server. Create API User on ewaybillgst.gov.in / einvoice1.gst.gov.in under your GSP.</p>

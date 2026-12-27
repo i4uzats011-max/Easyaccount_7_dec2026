@@ -77,6 +77,7 @@ export async function GET(
 
   const tokenRes = await fetch(cfg.tokenUrl, {
     method: "POST",
+    signal: AbortSignal.timeout(15000),
     headers: { "Content-Type": "application/x-www-form-urlencoded" },
     body: form.toString(),
   });

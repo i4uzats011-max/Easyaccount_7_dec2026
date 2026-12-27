@@ -61,6 +61,7 @@ async function tryVisionOcrImage(bytes: Uint8Array, mime: string): Promise<{
   const b64 = Buffer.from(bytes).toString("base64");
   const aiRes = await fetch(`${baseUrl}/v1/chat/completions`, {
     method: "POST",
+    signal: AbortSignal.timeout(25000),
     headers: {
       Authorization: `Bearer ${token}`,
       "Content-Type": "application/json",

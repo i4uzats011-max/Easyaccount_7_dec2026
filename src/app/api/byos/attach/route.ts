@@ -93,6 +93,14 @@ export async function POST(request: Request) {
     if (!access || !access.permissions.canCreate) {
       return NextResponse.json({ error: "RBAC: attachment upload permission denied" }, { status: 403 });
     }
+    const [targetVoucher] = await db
+      .select({ id: vouchers.id })
+      .from(vouchers)
+      .where(and(eq(vouchers.id, voucherId), eq(vouchers.tenant_id, tenantId), eq(vouchers.entity_id, entityId)))
+      .limit(1);
+    if (!targetVoucher) {
+      return NextResponse.json({ error: "Voucher not found in this company" }, { status: 404 });
+    }
     for (const f of files) {
       if (f.size > 25 * 1024 * 1024) {
         return NextResponse.json({ error: `File "${f.name}" exceeds 25 MB limit.` }, { status: 413 });
@@ -240,7 +248,7 @@ export async function POST(request: Request) {
   const [voucher] = await db
     .select()
     .from(vouchers)
-    .where(and(eq(vouchers.id, body.voucherId), eq(vouchers.tenant_id, body.tenantId)))
+    .where(and(eq(vouchers.id, body.voucherId), eq(vouchers.tenant_id, body.tenantId), eq(vouchers.entity_id, body.entityId)))
     .limit(1);
   if (!voucher) return NextResponse.json({ error: "Voucher not found" }, { status: 404 });
 

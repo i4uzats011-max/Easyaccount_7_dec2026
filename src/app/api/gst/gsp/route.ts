@@ -36,7 +36,10 @@ export async function POST(request: Request) {
   let savedGstPortalUsername = "";
   let savedEntityPincode = "";
   let savedEntityAddress = "";
-  const isMutatingGspAction = /(file|save|cancel|generate|offset|evc|reset|disconnect|update_part|create|submit|apply|transfer)/i.test(body.action);
+  const isMutatingGspAction =
+    /(file|save|cancel|generate|offset|evc|reset|disconnect|update_part|update_vehicle|update_transporter|multivehicle|extend|reject|close|verify_otp|request_otp|add_entries|create|submit|apply|transfer)/i.test(
+      body.action
+    );
   const testMode = body.testMode !== false; // true = sandbox test mode; pass false explicitly for live GSTN portal
 
   let loadedAuthorizedEntity = false;

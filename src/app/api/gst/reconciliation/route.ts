@@ -1,5 +1,5 @@
 import { NextResponse, connection } from "next/server";
-import { and, desc, eq, gte, lte } from "drizzle-orm";
+import { and, desc, eq, gte, isNull, lte } from "drizzle-orm";
 import {
   chartOfAccounts,
   db,
@@ -11,6 +11,7 @@ import {
 } from "@/db";
 import { ensureErpSchemaReady, ensureTenantAccess } from "@/lib/accounting";
 import { requireSessionUser } from "@/lib/auth/server";
+import { parseEntityFeatures } from "@/lib/features";
 import {
   buildGstReconReport,
   buildGstr9And9cArchitecture,
@@ -342,16 +343,49 @@ export async function POST(request: Request) {
     const imsAction = String(body.imsAction || "ACCEPT").toUpperCase();
     const acceptAndCreateVoucher = Boolean(body.acceptAndCreateVoucher);
     if (!portalRecordId) return NextResponse.json({ error: "portalRecordId required" }, { status: 400 });
+    if (acceptAndCreateVoucher && !access.permissions.canPost && access.role !== "MASTER_ADMIN") {
+      return NextResponse.json(
+        { error: "RBAC: posting authority required to auto-book IMS portal invoices into books." },
+        { status: 403 }
+      );
+    }
 
     const [rec] = await db
       .select()
       .from(gstPortalRecords)
-      .where(and(eq(gstPortalRecords.id, portalRecordId), eq(gstPortalRecords.tenant_id, tenantId)))
+      .where(
+        and(
+          eq(gstPortalRecords.id, portalRecordId),
+          eq(gstPortalRecords.tenant_id, tenantId),
+          eq(gstPortalRecords.entity_id, entityId)
+        )
+      )
       .limit(1);
-    if (!rec) return NextResponse.json({ error: "Portal record not found" }, { status: 404 });
+    if (!rec) return NextResponse.json({ error: "Portal record not found for this company" }, { status: 404 });
 
     let createdVoucherId: string | null = rec.matched_voucher_id;
+    let updatedRec: typeof gstPortalRecords.$inferSelect | undefined;
     if (acceptAndCreateVoucher && imsAction === "ACCEPT" && !rec.matched_voucher_id) {
+      const [ent] = await db
+        .select()
+        .from(entities)
+        .where(and(eq(entities.id, entityId), eq(entities.tenant_id, tenantId)))
+        .limit(1);
+      const isoDate = /^\d{2}-\d{2}-\d{4}$/.test(rec.idt)
+        ? `${rec.idt.slice(6, 10)}-${rec.idt.slice(3, 5)}-${rec.idt.slice(0, 2)}`
+        : new Date().toISOString().slice(0, 10);
+      if (ent) {
+        const ef = parseEntityFeatures(ent.feature_flags, ent.is_gst_registered);
+        if (ef.booksLockedUntil && /^\d{4}-\d{2}-\d{2}$/.test(ef.booksLockedUntil) && isoDate <= ef.booksLockedUntil) {
+          return NextResponse.json(
+            {
+              error: `SAP OB52 Period Lock: Books for ${ent.name} are frozen up to ${ef.booksLockedUntil}. Cannot auto-book IMS invoice dated ${isoDate}.`,
+            },
+            { status: 403 }
+          );
+        }
+      }
+
       const accounts = await db
         .select()
         .from(chartOfAccounts)
@@ -370,10 +404,8 @@ export async function POST(request: Request) {
       const txval = Number(rec.txval || 0);
       const gstTotal = Number(rec.iamt || 0) + Number(rec.camt || 0) + Number(rec.samt || 0) + Number(rec.csamt || 0);
       const grandTotal = Number((txval + gstTotal).toFixed(2));
-      const isoDate = /^\d{2}-\d{2}-\d{4}$/.test(rec.idt)
-        ? `${rec.idt.slice(6, 10)}-${rec.idt.slice(3, 5)}-${rec.idt.slice(0, 2)}`
-        : new Date().toISOString().slice(0, 10);
 
+      let alreadyBooked = false;
       await db.transaction(async (tx) => {
         const [vCreated] = await tx
           .insert(vouchers)
@@ -404,7 +436,32 @@ export async function POST(request: Request) {
           })
           .returning({ id: vouchers.id });
 
+        // Atomic claim prevents double-click duplicate POSTED vouchers
+        const [claimed] = await tx
+          .update(gstPortalRecords)
+          .set({
+            ims_action: imsAction,
+            matched_voucher_id: vCreated.id,
+            recon_status: "RECONCILED",
+            updated_at: new Date(),
+          })
+          .where(
+            and(
+              eq(gstPortalRecords.id, portalRecordId),
+              eq(gstPortalRecords.tenant_id, tenantId),
+              eq(gstPortalRecords.entity_id, entityId),
+              isNull(gstPortalRecords.matched_voucher_id)
+            )
+          )
+          .returning();
+
+        if (!claimed) {
+          alreadyBooked = true;
+          throw new Error("IMS_ALREADY_BOOKED");
+        }
+
         createdVoucherId = vCreated.id;
+        updatedRec = claimed;
         const lines: Array<typeof journalLines.$inferInsert> = [
           {
             voucher_id: vCreated.id,
@@ -443,19 +500,38 @@ export async function POST(request: Request) {
           description: `Payable to ${rec.party_name || rec.ctin}`,
         });
         await tx.insert(journalLines).values(lines);
+      }).catch((err: unknown) => {
+        if (err instanceof Error && err.message === "IMS_ALREADY_BOOKED") return;
+        throw err;
       });
+
+      if (alreadyBooked) {
+        return NextResponse.json(
+          { error: "This portal invoice was already booked concurrently." },
+          { status: 409 }
+        );
+      }
     }
 
-    const [updatedRec] = await db
-      .update(gstPortalRecords)
-      .set({
-        ims_action: imsAction,
-        matched_voucher_id: createdVoucherId,
-        recon_status: createdVoucherId ? "RECONCILED" : rec.recon_status,
-        updated_at: new Date(),
-      })
-      .where(eq(gstPortalRecords.id, portalRecordId))
-      .returning();
+    if (!updatedRec) {
+      const [u] = await db
+        .update(gstPortalRecords)
+        .set({
+          ims_action: imsAction,
+          matched_voucher_id: createdVoucherId,
+          recon_status: createdVoucherId ? "RECONCILED" : rec.recon_status,
+          updated_at: new Date(),
+        })
+        .where(
+          and(
+            eq(gstPortalRecords.id, portalRecordId),
+            eq(gstPortalRecords.tenant_id, tenantId),
+            eq(gstPortalRecords.entity_id, entityId)
+          )
+        )
+        .returning();
+      updatedRec = u;
+    }
 
     return NextResponse.json({ ok: true, portalRecord: updatedRec, createdVoucherId });
   }
