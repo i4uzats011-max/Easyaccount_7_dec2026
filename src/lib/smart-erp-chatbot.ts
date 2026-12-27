@@ -13,9 +13,14 @@ import {
   getPanPartyLedgerStatement,
 } from "@/lib/pan-party-consolidation";
 import { computeLedgerNaturePivot } from "@/lib/ledger-pivot";
+import { runDrCrBalanceMlCheck } from "@/lib/dr-cr-balance-ml";
+import { loadVoucherAnomalyQueue } from "@/lib/pdf-entry-anomaly-ml";
 
 export type ChatbotIntent =
   | "PAN_PARTY_CONSOLIDATION"
+  | "GROUP_OF_COMPANY"
+  | "DR_CR_EQUALITY"
+  | "PDF_ANOMALY_STATUS"
   | "SUBSIDIARY_OVERVIEW"
   | "MACHINERY_AND_TRADING"
   | "TRIAL_BALANCE_LEDGERS"
@@ -161,6 +166,27 @@ function classifyChatbotIntents(prompt: string): ChatbotIntent[] {
     intents.push("PAN_PARTY_CONSOLIDATION");
   }
   if (
+    /group of compan|grp of co|lena\s*\/?\s*dena|lena dena|लेना\s*देना|कितना लेना|कितना देना|mohan group|corporate group/i.test(
+      prompt
+    )
+  ) {
+    intents.push("GROUP_OF_COMPANY");
+  }
+  if (
+    /dr\s*=?\s*cr|debit.*credit|credit.*debit|डेबिट.*क्रेडिट|बराबर|equal|mismatch|opening.*diff|difference in opening|ओपनिंग.*बैलेंस/i.test(
+      prompt
+    )
+  ) {
+    intents.push("DR_CR_EQUALITY");
+  }
+  if (
+    /pdf|anomal|एनोमली|discrepancy|mismatch.*entry|verify.*done|ऑडिट क्यू|exception queue/i.test(
+      prompt
+    )
+  ) {
+    intents.push("PDF_ANOMALY_STATUS");
+  }
+  if (
     /machinery|मशीनरी|plant|प्लांट|trading|ट्रेडिंग|wdv|depreciation|डेप्रिसिएशन|fixed asset/i.test(prompt)
   ) {
     intents.push("MACHINERY_AND_TRADING");
@@ -300,24 +326,20 @@ export async function getChatbotBootstrapMetadata(tenantId: string, entityId?: s
     },
     starterPrompts: [
       {
+        label: "Dr = Cr Check",
+        prompt: "क्या सभी कंपनियों और वाउचर्स में Debit और Credit बैलेंस 100% बराबर है? Opening Difference बताओ।",
+      },
+      {
+        label: "Group Lena/Dena",
+        prompt: "सभी Group of Company के तहत कंपनियों के अनुसार कितना लेना (Dr) और कितना देना (Cr) है?",
+      },
+      {
+        label: "PDF Anomaly Queue",
+        prompt: "PDF vs Entry में कितनी unverified anomalies हैं और Dual Verification स्थिति क्या है?",
+      },
+      {
         label: "12 सब्सिडरी सारांश",
         prompt: "ABC ग्रुप की सभी 12 सब्सिडरी कंपनियों, कुल वाउचर्स और टर्नओवर का सारांश दिखाओ।",
-      },
-      {
-        label: "HMO & Kumar कॉमन PAN",
-        prompt: "HUNDRED MILES और Kumar & sons में कौन-कौन सी पार्टियां एक ही PAN पर कॉमन हैं?",
-      },
-      {
-        label: "Sonik Accessories डील चेक",
-        prompt: "Sonik Accessories का सभी कंपनियों में कंसोलिडेटेड लेज़र बैलेंस और डील डिसीजन बताओ।",
-      },
-      {
-        label: "17 Pre-Trained ML Models",
-        prompt: "अभी कौन-कौन से Pre-Trained ML मॉडल्स और डेटासेट इस सिस्टम में एक्टिव हैं?",
-      },
-      {
-        label: "Plant & Machinery बैलेंस",
-        prompt: "सभी कंपनियों के Plant & Machinery और ट्रेडिंग लेज़र्स की स्थिति बताओ।",
       },
       {
         label: "180-Day ITC & Tax Audit",
@@ -383,6 +405,158 @@ export async function runSmartErpChatbotQuery(input: {
     "central_orchestrator",
     "Routes query across trained ERP compliance priors & 12-subsidiary graph"
   );
+
+  // 0. Live ML Dr=Cr Balance Equality Check
+  if (intents.includes("DR_CR_EQUALITY")) {
+    bindModel("dr_cr_balance_ml", "Checks company-wide, voucher-wise & opening balance Dr = Cr equality");
+    const bal = await runDrCrBalanceMlCheck(input.tenantId, false);
+    cards.push(
+      {
+        label: isHindi ? "Txns Balanced कंपनियाँ" : "Txns Balanced Entities",
+        value: `${bal.entitiesBalancedTxns} / ${bal.entitiesChecked}`,
+        tone: bal.totalImbalancedVouchers === 0 ? "emerald" : "rose",
+      },
+      {
+        label: isHindi ? "Txn Diff (Dr − Cr)" : "Consolidated Txn Diff",
+        value: formatInr(bal.consolidatedTxnDiff),
+        tone: Math.abs(bal.consolidatedTxnDiff) <= 0.01 ? "emerald" : "rose",
+      },
+      {
+        label: isHindi ? "Opening Mismatch" : "Opening Mismatch Entities",
+        value: String(bal.entitiesOpeningMismatch),
+        sublabel: `Diff ${formatInr(Math.abs(bal.consolidatedOpenDiff))}`,
+        tone: bal.entitiesOpeningMismatch === 0 ? "emerald" : "amber",
+      },
+      {
+        label: "ML Health Score",
+        value: `${bal.healthScorePct}%`,
+        sublabel: bal.overallStatus,
+        tone: bal.overallStatus === "HEALTHY" ? "emerald" : "amber",
+      }
+    );
+    answerSections.push(
+      isHindi
+        ? `**Continuous Dr = Cr Balance ML Guard (\`dr_cr_balance_ml\`):** सभी **${bal.entitiesBalancedTxns}/${bal.entitiesChecked} कंपनियों** में वाउचर ट्रांज़ैक्शन अंतर **${formatInr(bal.consolidatedTxnDiff)}** है (${bal.totalImbalancedVouchers} imbalanced vouchers)। Opening Balance में **${bal.entitiesOpeningMismatch} कंपनी** में अंतर है — ${bal.recommendation}`
+        : `**Continuous Dr = Cr Balance ML Guard (\`dr_cr_balance_ml\`):** **${bal.entitiesBalancedTxns}/${bal.entitiesChecked} entities** have balanced transactions (diff **${formatInr(bal.consolidatedTxnDiff)}**, ${bal.totalImbalancedVouchers} imbalanced vouchers). Opening mismatch entities: **${bal.entitiesOpeningMismatch}**. ${bal.recommendation}`
+    );
+    tables.push({
+      title: "Company-Wise Dr vs Cr & Opening Balance Check",
+      columns: ["Code", "Company", "Open Dr", "Open Cr", "Open Diff", "Txn Diff", "Status"],
+      rows: bal.entityChecks.map((ec) => [
+        ec.companyCode,
+        ec.companyName,
+        formatInr(ec.openDr),
+        formatInr(ec.openCr),
+        Math.abs(ec.openDiff) > 0.01 ? `${formatInr(Math.abs(ec.openDiff))} (${ec.openDiffSide})` : "₹0.00",
+        formatInr(ec.txnDiff),
+        ec.status,
+      ]),
+    });
+    contextForLlm.push(
+      `Dr/Cr ML Check: ${bal.entitiesBalancedTxns}/${bal.entitiesChecked} balanced txns, txnDiff=${bal.consolidatedTxnDiff}, openingMismatchEntities=${bal.entitiesOpeningMismatch}, openDiff=${bal.consolidatedOpenDiff}.`
+    );
+  }
+
+  // 0b. Live PDF ↔ Entry Anomaly Queue Status
+  if (intents.includes("PDF_ANOMALY_STATUS")) {
+    bindModel("pdf_entry_anomaly_ml", "Cross-checks voucher PDFs against posted entries with dual sign-off");
+    const q = await loadVoucherAnomalyQueue(input.tenantId);
+    const active = q.records.filter((r) => !r.fullyVerified);
+    const pendingBoth = active.filter((r) => !r.userVerifiedAt && !r.auditVerifiedAt).length;
+    const awaitingAudit = active.filter((r) => Boolean(r.userVerifiedAt) && !r.auditVerifiedAt).length;
+    const awaitingUser = active.filter((r) => !r.userVerifiedAt && Boolean(r.auditVerifiedAt)).length;
+    const cleared = q.records.filter((r) => r.fullyVerified).length;
+
+    cards.push(
+      { label: "Active Anomalies", value: String(active.length), tone: active.length > 0 ? "amber" : "emerald" },
+      { label: "Pending Both", value: String(pendingBoth), tone: pendingBoth > 0 ? "rose" : "emerald" },
+      { label: "Awaiting Audit", value: String(awaitingAudit), tone: "indigo" },
+      { label: "Cleared (Dual ✓)", value: String(cleared), tone: "emerald" }
+    );
+    answerSections.push(
+      isHindi
+        ? `**PDF ↔ Entry Anomaly ML Queue (\`pdf_entry_anomaly_ml\`):** कुल **${active.length} active anomalies** (Pending Both: ${pendingBoth}, Awaiting Audit: ${awaitingAudit}, Awaiting User: ${awaitingUser}) और **${cleared} पूरी तरह verified/cleared** हैं। कोई भी anomaly तभी हटती है जब User और Auditor दोनों **Verify & Done** क्लिक करें।`
+        : `**PDF ↔ Entry Anomaly Queue (\`pdf_entry_anomaly_ml\`):** **${active.length} active** (Pending Both: ${pendingBoth}, Awaiting Audit: ${awaitingAudit}, Awaiting User: ${awaitingUser}) and **${cleared} fully verified**.`
+    );
+    if (active.length > 0) {
+      tables.push({
+        title: "Active PDF ↔ Entry Anomalies (Top 10)",
+        columns: ["Co", "Voucher", "Party", "Severity", "Source", "Entry ₹", "User ✓", "Audit ✓"],
+        rows: active.slice(0, 10).map((r) => [
+          r.companyCode,
+          r.voucherNumber,
+          r.partyName || "-",
+          r.severity,
+          r.anomalySource,
+          formatInr(r.entryTotalAmount),
+          r.userVerifiedAt ? "Yes" : "No",
+          r.auditVerifiedAt ? "Yes" : "No",
+        ]),
+      });
+    }
+    contextForLlm.push(`PDF Anomaly Queue: active=${active.length}, pendingBoth=${pendingBoth}, awaitingAudit=${awaitingAudit}, awaitingUser=${awaitingUser}, cleared=${cleared}.`);
+  }
+
+  // 0c. Live Group of Company Cross-Entity "Lena / Dena" Consolidation
+  if (intents.includes("GROUP_OF_COMPANY")) {
+    const tagRow = (await db.select().from(mlModelRegistry).where(eq(mlModelRegistry.model_key, `group_of_company_map:${input.tenantId}`)).limit(1))[0];
+    let byKey: Record<string, string> = {};
+    if (tagRow?.parameters_json) {
+      try {
+        byKey = (JSON.parse(tagRow.parameters_json) as { byKey?: Record<string, string> }).byKey ?? {};
+      } catch {
+        byKey = {};
+      }
+    }
+    const keys = Object.keys(byKey);
+    if (keys.length === 0) {
+      answerSections.push(
+        isHindi
+          ? `**Group of Company Lena/Dena:** अभी कोई लेज़र किसी \`Group of Company\` से टैग नहीं किया गया है। **Accounting → Chart of Accounts** या **Executive Analytics → Group Lena/Dena & Settle** में जाकर किसी भी पार्टी लेज़र को (अलग-अलग PAN होने पर भी) ग्रुप नाम (जैसे \`Mohan Group\`) दें।`
+          : `**Group of Company Lena/Dena:** No ledgers are tagged with a Group of Company name yet. Tag party ledgers under **Accounting → Chart of Accounts** or **Executive Analytics → Group Lena/Dena & Settle** to consolidate balances across subsidiaries regardless of PAN.`
+      );
+    } else {
+      const grpRes = await db.execute(sql`
+        SELECT
+          coa.id, coa.name, e.company_code,
+          (CASE WHEN UPPER(COALESCE(coa.opening_balance_type,'DR'))='CR' THEN -ABS(coa.opening_balance::numeric) ELSE ABS(coa.opening_balance::numeric) END
+           + COALESCE((SELECT SUM(jl.debit::numeric - jl.credit::numeric) FROM journal_lines jl JOIN vouchers v ON v.id = jl.voucher_id WHERE jl.account_id = coa.id AND v.status <> 'CANCELLED'), 0))::float8 AS net
+        FROM chart_of_accounts coa
+        LEFT JOIN entities e ON e.id = coa.entity_id
+        WHERE coa.tenant_id = ${input.tenantId}::uuid
+      `);
+      const agg = new Map<string, { lena: number; dena: number; rows: Array<Array<string | number>> }>();
+      for (const r of (grpRes.rows ?? []) as Array<Record<string, unknown>>) {
+        const id = String(r.id || "");
+        const name = String(r.name || "");
+        const grp = byKey[id] || byKey[name.trim().toLowerCase()];
+        if (!grp) continue;
+        const net = Number(Number(r.net || 0).toFixed(2));
+        const b = agg.get(grp) ?? { lena: 0, dena: 0, rows: [] };
+        const lena = net > 0 ? net : 0;
+        const dena = net < 0 ? Math.abs(net) : 0;
+        b.lena = Number((b.lena + lena).toFixed(2));
+        b.dena = Number((b.dena + dena).toFixed(2));
+        b.rows.push([grp, String(r.company_code || ""), name, lena > 0 ? formatInr(lena) : "—", dena > 0 ? formatInr(dena) : "—"]);
+        agg.set(grp, b);
+      }
+      const flatRows: Array<Array<string | number>> = [];
+      for (const [, val] of agg) flatRows.push(...val.rows);
+      answerSections.push(
+        isHindi
+          ? `**Group of Company क्रॉस-सब्सिडरी Lena/Dena:** **${agg.size} कॉरपोरेट ग्रुप्स** (${flatRows.length} लेज़र्स) में कुल बैलेंस नीचे तालिका में दिखाया गया है (अलग-अलग PAN होने पर भी ग्रुप के अनुसार समेकित)।`
+          : `**Group of Company Lena/Dena:** Consolidated across **${agg.size} groups** (${flatRows.length} tagged ledgers across subsidiaries).`
+      );
+      if (flatRows.length > 0) {
+        tables.push({
+          title: "Group of Company Wise Lena (Dr) / Dena (Cr)",
+          columns: ["Group Name", "Company", "Ledger Name", "Lena (Dr)", "Dena (Cr)"],
+          rows: flatRows.slice(0, 25),
+        });
+      }
+      contextForLlm.push(`Group of Company tagged groups: ${Array.from(agg.entries()).map(([k, v]) => `${k}: Lena ₹${v.lena}, Dena ₹${v.dena}`).join("; ")}`);
+    }
+  }
 
   // 1. PAN Cross-Subsidiary Party Consolidation & Financial Deal Decision
   if (intents.includes("PAN_PARTY_CONSOLIDATION") || intents.includes("GENERAL_ERP_QUERY")) {
@@ -1050,16 +1224,63 @@ export async function runSmartErpChatbotQuery(input: {
   let finalAnswer = answerSections.join("\n\n");
 
   const shouldTryLlm =
-    Boolean(input.useLlmSynthesis) ||
-    (intents.length === 1 && intents[0] === "GENERAL_ERP_QUERY" && searchTerms.length === 0);
+    input.useLlmSynthesis !== false ||
+    (intents.length === 1 && intents[0] === "GENERAL_ERP_QUERY");
 
   if (shouldTryLlm) {
     try {
+      // Live PostgreSQL RAG Snapshot Retrieval (Entities, Opening Diffs, Double-Entry, Stock Valuation)
+      const [ragEntityRes, ragStockRes] = await Promise.all([
+        db.execute(sql`
+          SELECT
+            e.company_code,
+            e.name,
+            COALESCE(e.entity_role, 'STANDALONE') AS role,
+            ROUND(COALESCE(op.op_dr,0)::numeric, 2)::float8 AS open_dr,
+            ROUND(COALESCE(op.op_cr,0)::numeric, 2)::float8 AS open_cr,
+            ROUND(COALESCE(jl.j_dr,0)::numeric, 2)::float8 AS txn_dr,
+            ROUND(COALESCE(jl.j_cr,0)::numeric, 2)::float8 AS txn_cr
+          FROM entities e
+          LEFT JOIN (
+            SELECT entity_id,
+              SUM(CASE WHEN UPPER(COALESCE(opening_balance_type,'DR'))='CR' THEN 0 ELSE ABS(opening_balance) END) AS op_dr,
+              SUM(CASE WHEN UPPER(COALESCE(opening_balance_type,'DR'))='CR' THEN ABS(opening_balance) ELSE 0 END) AS op_cr
+            FROM chart_of_accounts WHERE tenant_id = ${input.tenantId}::uuid GROUP BY entity_id
+          ) op ON op.entity_id = e.id
+          LEFT JOIN (
+            SELECT entity_id, SUM(debit) AS j_dr, SUM(credit) AS j_cr
+            FROM journal_lines WHERE tenant_id = ${input.tenantId}::uuid GROUP BY entity_id
+          ) jl ON jl.entity_id = e.id
+          WHERE e.tenant_id = ${input.tenantId}::uuid
+          ORDER BY e.company_code
+          LIMIT 25
+        `),
+        db.execute(sql`
+          SELECT COUNT(*)::int AS items_cnt, ROUND(COALESCE(SUM(qty_on_hand * avg_cost),0)::numeric, 2)::float8 AS stock_val
+          FROM inventory_items
+          WHERE tenant_id = ${input.tenantId}::uuid
+          ${scopedEntityId ? sql`AND entity_id = ${scopedEntityId}::uuid` : sql``}
+        `),
+      ]);
+
+      const entRows = (ragEntityRes.rows ?? []) as Array<Record<string, unknown>>;
+      const ragEntitiesSummary = entRows
+        .map((r) => {
+          const opDiff = Number((Number(r.open_dr || 0) - Number(r.open_cr || 0)).toFixed(2));
+          return `${r.company_code} (${r.name}, ${r.role}): Txn Dr=₹${r.txn_dr}, Cr=₹${r.txn_cr}, OpenDiff=₹${opDiff}`;
+        })
+        .join("\n");
+      const stkRow = (ragStockRes.rows?.[0] ?? {}) as Record<string, unknown>;
+
       const historyNote = (input.history ?? [])
         .slice(-4)
         .map((h) => `${h.role.toUpperCase()}: ${h.content.slice(0, 220)}`)
         .join("\n");
       const groundedContext = [
+        `LIVE POSTGRESQL RAG SNAPSHOT (Tenant: ${tenantName}, Scope: ${entityName}):`,
+        ragEntitiesSummary ? `Entities Opening & Double-Entry:\n${ragEntitiesSummary}` : "",
+        `Stock Inventory: ${Number(stkRow.items_cnt || 0)} items, Total Closing Value ₹${Number(stkRow.stock_val || 0).toLocaleString("en-IN")}`,
+        `Capabilities: 4-level Drill-Down across Trial Balance (Ledger|Group|Primary|Opening|Dr|Cr|Closing), Balance Sheet (Opening/Dr/Cr/Closing + Difference in Opening Balances), P&L, Cash/Funds Flow, Stock Summary (Opening/In/Out/Closing Qty/Rate/Amt + Alt Units, consolidated into Main Location godown), Credit/Debit Note Registers, Multi-rate GST auto-routing (Credit/Liability pools), E-Way Bill & GST OTP profiles, 2A-2B-3B & ITC Comparison, TDS/TCS/26Q/24Q/27Q, EPF/ESI Payroll, Group of Company cross-entity Lena/Dena Matrix (even across different PANs), Settlement Advisor (always Bank/Entry first, never direct balance erase), Continuous Dr=Cr Balance ML Guard (dr_cr_balance_ml), and Dual-Sign-Off PDF ↔ Entry Anomaly Queue (pdf_entry_anomaly_ml: BOTH User and Auditor verify before clearing).`,
         ...contextForLlm,
         `Active Trained ML Models (${meta.mlRegistry.totalModels}): avg accuracy ${meta.mlRegistry.avgAccuracyScore} across ${meta.mlRegistry.maxSamplesTrained} samples.`,
         finalAnswer ? `Grounded DB Findings:\n${finalAnswer}` : "",
@@ -1069,9 +1290,7 @@ export async function runSmartErpChatbotQuery(input: {
         .join("\n\n");
 
       const aiRes = await askAccountingCopilotDetailed(
-        isHindi
-          ? `Answer in concise Hindi (with clear INR/GST/PAN figures from context): ${input.prompt}`
-          : input.prompt,
+        `CRITICAL GOVERNANCE & LANGUAGE RULES:\n1. Reply in the EXACT SAME language & script as the user's question (Hindi Devanagari -> Hindi Devanagari, Hinglish -> Hinglish, English -> English, Tamil/Telugu/Bengali/Gujarati/Marathi/etc. -> that exact language).\n2. Ground every number strictly in the LIVE POSTGRESQL RAG SNAPSHOT — never invent figures.\n3. AI IMMUTABILITY LAW: Once a user confirms/posts any entry, AI can NEVER alter it. AI may only passively HIGHLIGHT validity, anomalies, and indicative interest (e.g. MSME/GST/TDS/overdue interest) separately — the human user performs all entries and edits.\n\nUSER QUESTION: ${input.prompt}`,
         input.modelId || undefined,
         groundedContext
       );

@@ -908,6 +908,14 @@ export function FinancialsAndRegistersPanel({
                           ))}
                         </div>
                       )}
+                      <button
+                        type="button"
+                        onClick={() => setDrillTarget({ sourceReport: "Trading A/c — Closing Stock", title: "Stock-in-Hand / Inventory", mode: "GROUP", groupName: "Stock-in-Hand", fromDate: activePeriodFrom, toDate: activePeriodTo, entityIds: selectedEntityId ? [selectedEntityId] : [] })}
+                        className="w-full flex justify-between font-semibold text-sky-900 bg-sky-50 hover:bg-sky-100 rounded px-2 py-1 border border-sky-200 cursor-pointer text-left"
+                      >
+                        <span className="underline decoration-sky-400 underline-offset-2">Closing Stock (Click to Drill Opening / In / Out / Closing)</span>
+                        <span className="font-mono">₹{fmt(items.reduce((s, it) => s + Math.max(0, Number(it.qty_on_hand || 0) * Number(it.avg_cost || 0)), 0))}</span>
+                      </button>
                       {directIncome.length === 0 && indirectIncome.length === 0 && (
                         <button
                           type="button"
@@ -1201,6 +1209,14 @@ export function FinancialsAndRegistersPanel({
                           </span>
                         </div>
                       )}
+                      <button
+                        type="button"
+                        onClick={() => setDrillTarget({ sourceReport: "Balance Sheet — Closing Stock", title: "Closing Stock / Inventory Calculation (Opening + In − Out)", mode: "VOUCHER_TYPE", voucherType: "PURCHASE", fromDate: activePeriodFrom, toDate: activePeriodTo, entityIds: selectedEntityId ? [selectedEntityId] : [] })}
+                        className="w-full flex justify-between items-center text-[11px] font-semibold text-sky-900 bg-sky-50 hover:bg-sky-100 border border-sky-200 px-2 py-1.5 rounded cursor-pointer text-left"
+                      >
+                        <span className="underline decoration-sky-400 underline-offset-2">Inspect Closing Stock Calculation (Open / In / Out / Close)</span>
+                        <span className="font-mono text-[10px]">Drill →</span>
+                      </button>
                     </div>
                   </div>
                   <div className="grid grid-cols-1 md:grid-cols-2 divide-x divide-slate-200 bg-slate-900 text-white font-mono font-bold text-xs px-4 py-2">
@@ -1213,6 +1229,107 @@ export function FinancialsAndRegistersPanel({
                       <span>₹{fmt(matchedTotalAssets)}</span>
                     </div>
                   </div>
+                  {/* Read-only System-Highlighted Advisory (AI NEVER modifies confirmed user entries!) */}
+                  {(() => {
+                    const unconfirmedVch = entityVouchers.filter((v) => v.status === "DRAFT" || v.status === "OPTIONAL");
+                    const unconfirmedAmt = unconfirmedVch.reduce((s, v) => s + Number(v.total_amount || 0), 0);
+                    const overduePayableAmt = entityVouchers
+                      .filter((v) => v.status === "POSTED" && (v.voucher_type === "PURCHASE" || v.voucher_type === "EXPENSE") && Number(v.paid_amount || 0) < Number(v.total_amount || 0))
+                      .reduce((s, v) => {
+                        const age = Math.max(0, Math.floor((Date.now() - new Date(v.posting_date).getTime()) / 86400000));
+                        return age > 45 ? s + (Number(v.total_amount || 0) - Number(v.paid_amount || 0)) : s;
+                      }, 0);
+                    const estMsmeInterest = Number(((overduePayableAmt * 0.195 * 45) / 365).toFixed(2));
+                    const overdueRecvAmt = entityVouchers
+                      .filter((v) => v.status === "POSTED" && v.voucher_type === "SALES" && Number(v.paid_amount || 0) < Number(v.total_amount || 0))
+                      .reduce((s, v) => {
+                        const age = Math.max(0, Math.floor((Date.now() - new Date(v.posting_date).getTime()) / 86400000));
+                        return age > 45 ? s + (Number(v.total_amount || 0) - Number(v.paid_amount || 0)) : s;
+                      }, 0);
+                    const estRecvInterest = Number(((overdueRecvAmt * 0.18 * 45) / 365).toFixed(2));
+                    return (
+                      <div className="border-t border-yellow-300 bg-yellow-50/90 px-4 py-2.5 space-y-1.5 text-[11px] text-amber-950">
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <div className="flex flex-wrap items-center gap-2">
+                            <span className="rounded-full bg-slate-900 text-white px-2 py-0.5 text-[9px] font-bold uppercase tracking-wide">
+                              🔒 AI Highlight-Only (Confirmed Entries Locked)
+                            </span>
+                            <span className="font-semibold">
+                              System Highlighted / Unconfirmed Staging — NOT included in Actual Books above:
+                            </span>
+                          </div>
+                          {unconfirmedVch.length > 0 ? (
+                            <span className="rounded border border-yellow-400 bg-yellow-200/80 px-2 py-0.5 font-mono font-bold text-amber-950">
+                              {unconfirmedVch.length} Draft/Optional Hold Entries • ₹{fmt(unconfirmedAmt)} (Excluded until User Confirms)
+                            </span>
+                          ) : (
+                            <span className="rounded border border-emerald-300 bg-emerald-50 px-2 py-0.5 text-[10px] font-semibold text-emerald-800">
+                              0 Unconfirmed Hold Entries
+                            </span>
+                          )}
+                        </div>
+                        <div className="font-mono text-[10px] flex flex-wrap gap-3">
+                          <span className="rounded border border-yellow-400 bg-yellow-100 px-2 py-0.5 text-amber-950">
+                            MSME / Overdue Payable Est. Int (~19.5% p.a.): <b>₹{fmt(estMsmeInterest)}</b> (Unposted)
+                          </span>
+                          <span className="rounded border border-yellow-400 bg-yellow-100 px-2 py-0.5 text-amber-950">
+                            Overdue Recv Est. Int (~18% p.a.): <b>₹{fmt(estRecvInterest)}</b> (Unposted)
+                          </span>
+                        </div>
+                        {unconfirmedVch.length > 0 && (
+                          <div className="pt-1 space-y-1 max-h-40 overflow-y-auto">
+                            {unconfirmedVch.slice(0, 12).map((uv) => (
+                              <div key={uv.id} className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-yellow-400 bg-yellow-100 px-2.5 py-1 text-[10px]">
+                                <span className="font-semibold text-amber-950">
+                                  <span className="rounded bg-yellow-300 px-1 py-0.5 mr-1 font-mono text-[9px]">{uv.status}</span>
+                                  {uv.voucher_number} • {uv.posting_date} • {uv.party_name || uv.voucher_type} — <span className="font-mono">₹{fmt(Number(uv.total_amount || 0))}</span>
+                                </span>
+                                <span className="inline-flex items-center gap-1">
+                                  <button
+                                    type="button"
+                                    onClick={async () => {
+                                      const r = await fetch("/api/accounting/vouchers", {
+                                        method: "PATCH",
+                                        headers: { "Content-Type": "application/json" },
+                                        body: JSON.stringify({ tenantId, voucherId: uv.id, status: "POSTED" }),
+                                      });
+                                      if (r.ok && typeof window !== "undefined") window.location.reload();
+                                    }}
+                                    className="rounded bg-emerald-600 hover:bg-emerald-700 px-2 py-0.5 font-bold text-white"
+                                  >
+                                    Confirm
+                                  </button>
+                                  {onOpenVoucherId && (
+                                    <button
+                                      type="button"
+                                      onClick={() => onOpenVoucherId(uv.id)}
+                                      className="rounded border border-amber-500 bg-white hover:bg-amber-50 px-2 py-0.5 font-semibold text-amber-950"
+                                    >
+                                      Modify
+                                    </button>
+                                  )}
+                                  <button
+                                    type="button"
+                                    onClick={async () => {
+                                      const r = await fetch("/api/accounting/vouchers", {
+                                        method: "PATCH",
+                                        headers: { "Content-Type": "application/json" },
+                                        body: JSON.stringify({ tenantId, voucherId: uv.id, status: "CANCELLED" }),
+                                      });
+                                      if (r.ok && typeof window !== "undefined") window.location.reload();
+                                    }}
+                                    className="rounded bg-rose-600 hover:bg-rose-700 px-2 py-0.5 font-bold text-white"
+                                  >
+                                    Reject
+                                  </button>
+                                </span>
+                              </div>
+                            ))}
+                          </div>
+                        )}
+                      </div>
+                    );
+                  })()}
                 </div>
               </div>
             );

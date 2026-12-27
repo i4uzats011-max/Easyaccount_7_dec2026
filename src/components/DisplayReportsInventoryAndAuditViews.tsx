@@ -3,6 +3,7 @@
 import { useState } from "react";
 import { AlertTriangle, CheckCircle2, ShieldAlert } from "lucide-react";
 import { fmtInr, MonthlyBarChart } from "./DisplayReportsAccountingViews";
+import { DualAnomalyMonitorPanel } from "./DualAnomalyMonitorPanel";
 
 export function InventoryAndAuditReportsRenderer({
   subReport,
@@ -31,6 +32,7 @@ export function InventoryAndAuditReportsRenderer({
   const [selectedStockMonth, setSelectedStockMonth] = useState<string | null>(null);
   const [activeStockItemName, setActiveStockItemName] = useState<string | null>(null);
   const [selectedGodown, setSelectedGodown] = useState<string | null>(null);
+  const [showAltUnits, setShowAltUnits] = useState(true);
 
   async function mutateAudit(voucherIds: string[], auditStatus?: string, isManuallySampled?: boolean) {
     const res = await fetch("/api/accounting/display-reports", {
@@ -61,7 +63,6 @@ export function InventoryAndAuditReportsRenderer({
       : items;
     const monthly = (data.selectedItemMonthly as Array<Record<string, unknown>>) ?? [];
     const vchs = (data.selectedItemVouchers as Array<Record<string, unknown>>) ?? [];
-    const totalClosingVal = items.reduce((s, it) => s + Math.max(0, Number(it.closingValue || 0)), 0);
     const monthIndexByShort: Record<string, string> = {
       Apr: "04", May: "05", Jun: "06", Jul: "07", Aug: "08", Sep: "09",
       Oct: "10", Nov: "11", Dec: "12", Jan: "01", Feb: "02", Mar: "03",
@@ -142,25 +143,44 @@ export function InventoryAndAuditReportsRenderer({
           </div>
         )}
 
+        <div className="flex items-center justify-between gap-2 text-[11px]">
+          <span className="font-semibold text-slate-600">
+            Stock Summary Matrix: Opening | Inward (Purchase/In) | Outward (Sale/Out) | Closing — Qty, Rate &amp; Amount
+          </span>
+          <label className="inline-flex items-center gap-1.5 font-semibold text-[#4c3cce] cursor-pointer">
+            <input type="checkbox" checked={showAltUnits} onChange={(e) => setShowAltUnits(e.target.checked)} className="accent-[#4c3cce]" />
+            Show Alt Units
+          </label>
+        </div>
+
         <div className="overflow-x-auto rounded-xl border border-slate-200">
-          <table className="w-full text-xs">
+          <table className="w-full text-[11px]">
             <thead className="bg-slate-100 border-b border-slate-200 text-slate-700">
               <tr>
-                <th className="py-2 px-3 text-left">Item Name</th>
-                <th className="py-2 px-2 text-left">HSN/SAC</th>
-                <th className="py-2 px-2 text-right">GST %</th>
-                <th className="py-2 px-2 text-right">LPC</th>
-                <th className="py-2 px-2 text-right">Qty On Hand</th>
-                <th className="py-2 px-2 text-right">Avg Cost</th>
-                {!hideValue && <th className="py-2 px-3 text-right">Closing Value (₹)</th>}
-                {!hideValue && <th className="py-2 px-2 text-right">Share % / ABC</th>}
+                <th rowSpan={2} className="py-1.5 px-2.5 text-left border-r border-slate-200">Item Name (HSN / GST%)</th>
+                <th colSpan={hideValue ? 1 : 3} className="py-1 px-2 text-center bg-slate-200/70 border-r border-slate-300">Opening Balance</th>
+                <th colSpan={hideValue ? 1 : 3} className="py-1 px-2 text-center bg-emerald-100/80 text-emerald-900 border-r border-slate-300">Inward (Purchase / In)</th>
+                <th colSpan={hideValue ? 1 : 3} className="py-1 px-2 text-center bg-sky-100/80 text-sky-900 border-r border-slate-300">Outward (Sale / Out)</th>
+                <th colSpan={hideValue ? 1 : 3} className="py-1 px-2 text-center bg-indigo-100/80 text-indigo-950">Closing Balance</th>
+              </tr>
+              <tr className="text-[10px] font-mono">
+                <th className="py-1 px-1.5 text-right">Qty</th>
+                {!hideValue && <th className="py-1 px-1.5 text-right">Rate</th>}
+                {!hideValue && <th className="py-1 px-1.5 text-right border-r border-slate-300">Amt ₹</th>}
+                <th className="py-1 px-1.5 text-right">Qty</th>
+                {!hideValue && <th className="py-1 px-1.5 text-right">Rate</th>}
+                {!hideValue && <th className="py-1 px-1.5 text-right border-r border-slate-300">Amt ₹</th>}
+                <th className="py-1 px-1.5 text-right">Qty</th>
+                {!hideValue && <th className="py-1 px-1.5 text-right">Rate</th>}
+                {!hideValue && <th className="py-1 px-1.5 text-right border-r border-slate-300">Amt ₹</th>}
+                <th className="py-1 px-1.5 text-right">Qty</th>
+                {!hideValue && <th className="py-1 px-1.5 text-right">Rate</th>}
+                {!hideValue && <th className="py-1 px-1.5 text-right">Amt ₹</th>}
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-100 font-mono">
               {filteredByGodownItems.map((it) => {
-                const cVal = Math.max(0, Number(it.closingValue || 0));
-                const share = totalClosingVal > 0 ? (cVal / totalClosingVal) * 100 : 0;
-                const abc = share >= 20 ? "A" : share >= 5 ? "B" : "C";
+                const altU = String(it.altUnit || "");
                 const selectThis = () => {
                   setActiveStockItemName(String(it.name));
                   setSelectedStockMonth(null);
@@ -174,29 +194,60 @@ export function InventoryAndAuditReportsRenderer({
                     onKeyDown={(e) => { if (e.key === "Enter") selectThis(); }}
                     className={`hover:bg-indigo-50/60 focus:bg-indigo-50 focus:outline-none cursor-pointer ${activeStockItemName === String(it.name) ? "bg-indigo-50/80 ring-1 ring-inset ring-indigo-300" : ""}`}
                   >
-                    <td className="py-1.5 px-3 font-sans font-semibold text-slate-900">{String(it.name)}</td>
-                    <td className="py-1.5 px-2 text-rose-700">{String(it.hsnCode || "—")}</td>
-                    <td className="py-1.5 px-2 text-right">{Number(it.gstRate || 0)}%</td>
-                    <td className="py-1.5 px-2 text-right">{fmtInr(Number(it.lpc || 0))}</td>
-                    <td className={`py-1.5 px-2 text-right font-bold ${Number(it.qtyOnHand) < 0 ? "text-rose-700" : ""}`}>
-                      {Number(it.qtyOnHand) < 0 ? `(-)${Math.abs(Number(it.qtyOnHand))}` : String(it.qtyOnHand)} {String(it.unit)}
+                    <td className="py-1.5 px-2.5 font-sans font-semibold text-slate-900 border-r border-slate-200 min-w-[160px]">
+                      <div>{String(it.name)}</div>
+                      <div className="text-[9px] text-slate-500 font-mono">
+                        HSN {String(it.hsnCode || "—")} • {Number(it.gstRate || 0)}% • {String(it.unit)}{altU && showAltUnits ? ` / Alt: ${altU}` : ""}
+                      </div>
                     </td>
-                    <td className="py-1.5 px-2 text-right">{fmtInr(Number(it.avgCost || 0))}</td>
+                    <td className="py-1.5 px-1.5 text-right whitespace-nowrap">{Number(it.openingQty || 0) || "—"}</td>
+                    {!hideValue && <td className="py-1.5 px-1.5 text-right text-slate-500">{Number(it.openingQty || 0) > 0 ? fmtInr(Number(it.openingRate || 0)) : "—"}</td>}
+                    {!hideValue && <td className="py-1.5 px-1.5 text-right border-r border-slate-200">{Number(it.openingVal || 0) > 0 ? fmtInr(Number(it.openingVal || 0)) : "—"}</td>}
+                    <td className="py-1.5 px-1.5 text-right text-emerald-800 whitespace-nowrap">
+                      {Number(it.inwardQty || 0) || "—"}
+                      {showAltUnits && Number(it.inwardAltQty || 0) > 0 && altU ? <div className="text-[9px] text-slate-500">{Number(it.inwardAltQty)} {altU}</div> : null}
+                    </td>
+                    {!hideValue && <td className="py-1.5 px-1.5 text-right text-slate-500">{Number(it.inwardQty || 0) > 0 ? fmtInr(Number(it.inwardEffRate || 0)) : "—"}</td>}
+                    {!hideValue && <td className="py-1.5 px-1.5 text-right text-emerald-800 border-r border-slate-200">{Number(it.inwardVal || 0) > 0 ? fmtInr(Number(it.inwardVal || 0)) : "—"}</td>}
+                    <td className="py-1.5 px-1.5 text-right text-sky-800 whitespace-nowrap">
+                      {Number(it.outwardQty || 0) || "—"}
+                      {showAltUnits && Number(it.outwardAltQty || 0) > 0 && altU ? <div className="text-[9px] text-slate-500">{Number(it.outwardAltQty)} {altU}</div> : null}
+                    </td>
+                    {!hideValue && <td className="py-1.5 px-1.5 text-right text-slate-500">{Number(it.outwardQty || 0) > 0 ? fmtInr(Number(it.outwardEffRate || 0)) : "—"}</td>}
+                    {!hideValue && <td className="py-1.5 px-1.5 text-right text-sky-800 border-r border-slate-200">{Number(it.outwardVal || 0) > 0 ? fmtInr(Number(it.outwardVal || 0)) : "—"}</td>}
+                    <td className={`py-1.5 px-1.5 text-right font-bold whitespace-nowrap ${Number(it.qtyOnHand) < 0 ? "text-rose-700" : "text-indigo-950"}`}>
+                      {Number(it.qtyOnHand) < 0 ? `(-)${Math.abs(Number(it.qtyOnHand))}` : String(it.qtyOnHand)} {String(it.unit)}
+                      {showAltUnits && Number(it.closingAltQty || 0) > 0 && altU ? <div className="text-[9px] text-slate-500 font-normal">{Number(it.closingAltQty)} {altU}</div> : null}
+                    </td>
+                    {!hideValue && <td className="py-1.5 px-1.5 text-right text-slate-600">{fmtInr(Number(it.avgCost || 0))}</td>}
                     {!hideValue && (
-                      <td className={`py-1.5 px-3 text-right font-bold ${Number(it.closingValue) < 0 ? "text-rose-700" : "text-slate-900"}`}>
+                      <td className={`py-1.5 px-1.5 text-right font-bold ${Number(it.closingValue) < 0 ? "text-rose-700" : "text-slate-900"}`}>
                         {Number(it.closingValue) < 0 ? `(-)₹${fmtInr(Number(it.closingValue))}` : `₹${fmtInr(Number(it.closingValue))}`}
-                      </td>
-                    )}
-                    {!hideValue && (
-                      <td className="py-1.5 px-2 text-right whitespace-nowrap">
-                        <span className="text-[10px] text-slate-500 mr-1">{share.toFixed(1)}%</span>
-                        <span className={`inline-block rounded px-1.5 py-0.5 text-[9px] font-bold ${abc === "A" ? "bg-emerald-100 text-emerald-800" : abc === "B" ? "bg-amber-100 text-amber-800" : "bg-slate-100 text-slate-600"}`}>{abc}</span>
                       </td>
                     )}
                   </tr>
                 );
               })}
             </tbody>
+            {filteredByGodownItems.length > 0 && !hideValue && (
+              <tfoot className="bg-slate-900 text-white font-mono font-bold">
+                <tr>
+                  <td className="py-2 px-2.5 font-sans">TOTAL ({filteredByGodownItems.length} Items)</td>
+                  <td className="py-2 px-1.5 text-right">{filteredByGodownItems.reduce((s, it) => s + Number(it.openingQty || 0), 0).toFixed(2)}</td>
+                  <td />
+                  <td className="py-2 px-1.5 text-right">₹{fmtInr(filteredByGodownItems.reduce((s, it) => s + Number(it.openingVal || 0), 0))}</td>
+                  <td className="py-2 px-1.5 text-right">{filteredByGodownItems.reduce((s, it) => s + Number(it.inwardQty || 0), 0).toFixed(2)}</td>
+                  <td />
+                  <td className="py-2 px-1.5 text-right text-emerald-300">₹{fmtInr(filteredByGodownItems.reduce((s, it) => s + Number(it.inwardVal || 0), 0))}</td>
+                  <td className="py-2 px-1.5 text-right">{filteredByGodownItems.reduce((s, it) => s + Number(it.outwardQty || 0), 0).toFixed(2)}</td>
+                  <td />
+                  <td className="py-2 px-1.5 text-right text-sky-300">₹{fmtInr(filteredByGodownItems.reduce((s, it) => s + Number(it.outwardVal || 0), 0))}</td>
+                  <td className="py-2 px-1.5 text-right">{filteredByGodownItems.reduce((s, it) => s + Number(it.qtyOnHand || 0), 0).toFixed(2)}</td>
+                  <td />
+                  <td className="py-2 px-1.5 text-right">₹{fmtInr(filteredByGodownItems.reduce((s, it) => s + Number(it.closingValue || 0), 0))}</td>
+                </tr>
+              </tfoot>
+            )}
           </table>
         </div>
 
@@ -647,7 +698,12 @@ export function InventoryAndAuditReportsRenderer({
   const summary = (data.summary as Record<string, number>) ?? {};
   const vList = (data.vouchers as Array<Record<string, unknown>>) ?? [];
   return (
-    <div className="space-y-3 text-xs">
+    <div className="space-y-4 text-xs">
+      <DualAnomalyMonitorPanel
+        tenantId={tenantId}
+        role="AUDIT"
+        onOpenVoucher={onOpenVoucher}
+      />
       <div className="grid grid-cols-2 sm:grid-cols-5 gap-2">
         {[
           { l: "Total Vouchers", v: summary.total || 0 },

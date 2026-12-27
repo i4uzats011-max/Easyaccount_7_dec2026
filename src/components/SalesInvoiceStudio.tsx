@@ -12406,23 +12406,47 @@ export function SalesInvoiceStudio({
                   />
                   Override Taxable Value (Sec 15 / BOE Assessable in ₹ INR)
                 </label>
-                {configRow.useCustomTaxable && (
-                  <div className="space-y-1">
-                    <input
-                      type="number"
-                      step="0.01"
-                      value={configRow.customTaxableValue}
-                      onChange={(e) => updateRow(configRow.id, { customTaxableValue: e.target.value })}
-                      className="w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 font-mono font-bold text-indigo-900"
-                    />
+                <div className="text-[10px] text-slate-500">
+                  Auto-configured: Item HSN, GST% &amp; Default {isSales ? "Liability" : "Credit"} Pool load automatically.
+                  Transactional Value stays intact; override Taxable Value only when GST base differs (e.g. BOE, Sec 15 charges, or supplier bill tax diff).
+                </div>
+                {configRow.useCustomTaxable && (() => {
+                  const txInr = Number((configRow.txValue * computed.fxRate).toFixed(2));
+                  const ovrInr = Number(configRow.customTaxableValue || 0);
+                  const baseDiff = Number((ovrInr - txInr).toFixed(2));
+                  const gstOnOvr = Number(((ovrInr * Number(configRow.gstRate || 0)) / 100).toFixed(2));
+                  return (
+                  <div className="space-y-1.5">
+                    <div className="flex gap-2 items-center">
+                      <input
+                        type="number"
+                        step="0.01"
+                        value={configRow.customTaxableValue}
+                        onChange={(e) => updateRow(configRow.id, { customTaxableValue: e.target.value })}
+                        className="flex-1 rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 font-mono font-bold text-indigo-900"
+                      />
+                      <button
+                        type="button"
+                        onClick={() => updateRow(configRow.id, { customTaxableValue: String(txInr), useCustomTaxable: false })}
+                        className="rounded-lg border border-slate-300 bg-white hover:bg-slate-100 px-2.5 py-1.5 text-[10px] font-semibold text-slate-700 whitespace-nowrap"
+                      >
+                        Reset to Transactional
+                      </button>
+                    </div>
                     <div className="text-[10px] text-slate-600 font-mono">
                       Transactional: {activeCurrency.symbol}{formatInr(configRow.txValue)}
-                      {activeCurrency.isSecondary ? ` (= ₹${formatInr(Number((configRow.txValue * computed.fxRate).toFixed(2)))})` : ""}
-                      {" "}• GST Taxable Value{isImportPurchaseMode ? " (AV+BCD+SWS)" : ""}: ₹{formatInr(Number(configRow.customTaxableValue || 0))}
-                      {Number(configRow.gstRate || 0) > 0 ? ` • GST @ ${configRow.gstRate}% = ₹${formatInr(Number(((Number(configRow.customTaxableValue || 0) * Number(configRow.gstRate || 0)) / 100).toFixed(2)))}` : ""}
+                      {activeCurrency.isSecondary ? ` (= ₹${formatInr(txInr)})` : ""}
+                      {" "}• GST Taxable Value{isImportPurchaseMode ? " (AV+BCD+SWS)" : ""}: ₹{formatInr(ovrInr)}
+                      {Math.abs(baseDiff) > 0.01 && (
+                        <span className="ml-1 font-bold text-amber-700">
+                          (Diff {baseDiff > 0 ? "+" : ""}₹{formatInr(baseDiff)})
+                        </span>
+                      )}
+                      {Number(configRow.gstRate || 0) > 0 ? ` • GST @ ${configRow.gstRate}% = ₹${formatInr(gstOnOvr)}` : ""}
                     </div>
                   </div>
-                )}
+                  );
+                })()}
               </div>
             </div>
             <div className="bg-slate-50 px-4 py-2.5 border-t flex flex-wrap items-center justify-between gap-2">

@@ -120,6 +120,7 @@ import {
 } from "@/lib/gst-journal-payment";
 import { SalesInvoiceStudio } from "./SalesInvoiceStudio";
 import { SmartErpChatbot } from "./SmartErpChatbot";
+import { DualAnomalyMonitorPanel } from "./DualAnomalyMonitorPanel";
 import {
   BankSuspenseAndVerifierPanel,
   BranchComparisonPanel,
@@ -446,6 +447,19 @@ export function SapErpApp({ initialData, initialSealedVouchers }: Props) {
   const [ledgerGroup, setLedgerGroup] = useState<"ASSET" | "LIABILITY" | "EQUITY" | "REVENUE" | "EXPENSE">("EXPENSE");
   const [ledgerSubGroup, setLedgerSubGroup] = useState("Indirect Expenses");
   const [ledgerEffectiveFrom, setLedgerEffectiveFrom] = useState("2026-04-01");
+  const [ledgerGroupOfCompany, setLedgerGroupOfCompany] = useState("");
+  const [groupOfCompanyTags, setGroupOfCompanyTags] = useState<Record<string, string>>({});
+
+  useEffect(() => {
+    const tId = data.activeTenant?.id;
+    if (!tId) return;
+    fetch(`/api/accounting/group-of-company?tenantId=${encodeURIComponent(tId)}`, { cache: "no-store" })
+      .then((r) => (r.ok ? r.json() : null))
+      .then((j) => {
+        if (j?.ok && j.tags) setGroupOfCompanyTags(j.tags as Record<string, string>);
+      })
+      .catch(() => {});
+  }, [data.activeTenant?.id]);
 
   // Search filters
   const [listSearch, setListSearch] = useState("");
@@ -1308,9 +1322,29 @@ export function SapErpApp({ initialData, initialSealedVouchers }: Props) {
       });
       const json = await res.json();
       if (!res.ok) throw new Error(json.error ?? "Failed to save ledger");
+      // Persist optional Group of Company tag (links parties across different PANs/subsidiaries)
+      const gName = ledgerGroupOfCompany.trim();
+      if (json.account?.id && (gName || groupOfCompanyTags[json.account.id] || groupOfCompanyTags[json.account.name.trim().toLowerCase()])) {
+        await fetch("/api/accounting/group-of-company", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            tenantId: data.activeTenant.id,
+            accountId: json.account.id,
+            groupOfCompany: gName,
+          }),
+        }).catch(() => {});
+        setGroupOfCompanyTags((prev) => {
+          const next = { ...prev };
+          if (gName) next[json.account.id] = gName;
+          else delete next[json.account.id];
+          return next;
+        });
+      }
       setEditingLedgerId(null);
       setLedgerName("");
       setLedgerCode("");
+      setLedgerGroupOfCompany("");
       setLedgerEffectiveFrom(defaultBooksDate);
       const ledgerMsg = `${isEdit ? "Updated" : "Created"} Ledger "${json.account.name}" (${json.account.gl_code}) • Effective: ${json.account.effective_from || defaultBooksDate}`;
       setStatusBanner(ledgerMsg);
@@ -2758,6 +2792,19 @@ export function SapErpApp({ initialData, initialSealedVouchers }: Props) {
           {/* ===================== 1. DASHBOARD ===================== */}
           {activeTab === "dashboard" && (
             <div className="space-y-5">
+              {/* User Panel — Creator PDF ↔ Entry Anomaly Queue & Dr/Cr Guard */}
+              {data.activeTenant && (
+                <DualAnomalyMonitorPanel
+                  tenantId={data.activeTenant.id}
+                  role="USER"
+                  compact={true}
+                  onOpenVoucher={(voucherId) => {
+                    const match = data.workspace?.vouchers.find((v) => v.id === voucherId);
+                    if (match) void openVoucherInStudio(match);
+                  }}
+                />
+              )}
+
               {/* Top 4 Zoho + Tally + GST Pulse KPI Cards */}
               <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4">
                 <div className="bg-white border border-slate-200 rounded-xl p-4 shadow-sm">
@@ -4002,7 +4049,7 @@ export function SapErpApp({ initialData, initialSealedVouchers }: Props) {
                   </button>
                 </div>
 
-                <form onSubmit={handleCreateAdditionalLedger} className="grid grid-cols-1 sm:grid-cols-6 gap-2 text-xs items-end">
+                <form onSubmit={handleCreateAdditionalLedger} className="grid grid-cols-1 sm:grid-cols-7 gap-2 text-xs items-end">
                   <div className="sm:col-span-2">
                     <label className="block text-[10px] font-semibold text-slate-500 mb-0.5">
                       {editingLedgerId ? "Editing Ledger Name *" : "New Ledger Name *"}
@@ -4039,6 +4086,17 @@ export function SapErpApp({ initialData, initialSealedVouchers }: Props) {
                     />
                   </div>
                   <div>
+                    <label className="block text-[10px] font-semibold text-indigo-700 mb-0.5" title="Consolidate party balances across subsidiaries even with different PANs">
+                      Group of Company
+                    </label>
+                    <input
+                      value={ledgerGroupOfCompany}
+                      onChange={(e) => setLedgerGroupOfCompany(e.target.value)}
+                      placeholder="e.g. Mohan Group"
+                      className="w-full rounded-lg border border-indigo-200 bg-indigo-50/40 px-2.5 py-2"
+                    />
+                  </div>
+                  <div>
                     <label className="block text-[10px] font-semibold text-slate-500 mb-0.5">
                       Effective From
                     </label>
@@ -4064,6 +4122,7 @@ export function SapErpApp({ initialData, initialSealedVouchers }: Props) {
                           setEditingLedgerId(null);
                           setLedgerName("");
                           setLedgerCode("");
+                          setLedgerGroupOfCompany("");
                           setLedgerEffectiveFrom(currentVoucherEntity?.books_beginning_from || "2026-04-01");
                         }}
                         className="rounded-lg border border-slate-300 px-2 py-2 text-slate-600"
@@ -4082,17 +4141,29 @@ export function SapErpApp({ initialData, initialSealedVouchers }: Props) {
                         <th className="py-2 px-3">Ledger Name</th>
                         <th className="py-2 px-3">Group</th>
                         <th className="py-2 px-3">Sub-Group</th>
+                        <th className="py-2 px-3">Group of Co</th>
                         <th className="py-2 px-3">Effective From</th>
                         <th className="py-2 px-3 text-right">Edit</th>
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-slate-100">
-                      {entityAccounts.map((a) => (
+                      {entityAccounts.map((a) => {
+                        const grpCo = groupOfCompanyTags[a.id] || groupOfCompanyTags[a.name.trim().toLowerCase()] || "";
+                        return (
                         <tr key={a.id} className="hover:bg-slate-50">
                           <td className="py-2 px-3 font-mono text-[#4c3cce]">{a.gl_code}</td>
                           <td className="py-2 px-3 font-semibold text-slate-900">{a.name}</td>
                           <td className="py-2 px-3">{a.account_group}</td>
                           <td className="py-2 px-3 text-slate-500">{a.sub_group}</td>
+                          <td className="py-2 px-3">
+                            {grpCo ? (
+                              <span className="rounded-full bg-indigo-50 border border-indigo-200 px-2 py-0.5 text-[10px] font-semibold text-[#4c3cce]">
+                                {grpCo}
+                              </span>
+                            ) : (
+                              <span className="text-slate-300">—</span>
+                            )}
+                          </td>
                           <td className="py-2 px-3 font-mono text-slate-600">
                             {a.effective_from || (a.created_at ? new Date(a.created_at).toISOString().slice(0, 10) : "2026-04-01")}
                           </td>
@@ -4113,6 +4184,7 @@ export function SapErpApp({ initialData, initialSealedVouchers }: Props) {
                                   setLedgerCode(a.gl_code);
                                   setLedgerGroup(a.account_group as typeof ledgerGroup);
                                   setLedgerSubGroup(a.sub_group || "General");
+                                  setLedgerGroupOfCompany(grpCo);
                                   setLedgerEffectiveFrom(
                                     a.effective_from ||
                                       (a.created_at ? new Date(a.created_at).toISOString().slice(0, 10) : "2026-04-01")
@@ -4125,10 +4197,22 @@ export function SapErpApp({ initialData, initialSealedVouchers }: Props) {
                             </div>
                           </td>
                         </tr>
-                      ))}
+                        );
+                      })}
                     </tbody>
                   </table>
                 </div>
+              </div>
+
+              <div className="rounded-xl bg-white border border-slate-200 p-4 shadow-sm">
+                <DualAnomalyMonitorPanel
+                  tenantId={data.activeTenant.id}
+                  role="AUDIT"
+                  onOpenVoucher={(voucherId) => {
+                    const match = data.workspace?.vouchers.find((v) => v.id === voucherId);
+                    if (match) void openVoucherInStudio(match);
+                  }}
+                />
               </div>
 
               <div className="rounded-xl bg-slate-900 p-4 space-y-6">

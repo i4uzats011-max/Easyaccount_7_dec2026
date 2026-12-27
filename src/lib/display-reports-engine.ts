@@ -1433,6 +1433,17 @@ interface TrialBalanceTreeNode {
         }
       }
 
+      const inwardAltQty = iLines.filter((l) => l.entry_direction === "IN").reduce((s, l) => s + Number(l.alt_qty || 0), 0);
+      const outwardAltQty = iLines.filter((l) => l.entry_direction === "OUT").reduce((s, l) => s + Number(l.alt_qty || 0), 0);
+      const unitById = new Map(ds.unitRows.map((u) => [u.id, u.symbol || ""]));
+      const altUnitLabel =
+        iLines.find((l) => (l.alt_unit_code || "").trim())?.alt_unit_code?.trim() ||
+        (it.additional_unit_id ? unitById.get(it.additional_unit_id) || "" : "");
+      const openingQty = round2(Math.max(0, qty - inwardQty + outwardQty));
+      const openingRate = round2(Number(it.avg_cost || 0) || effCost);
+      const openingVal = round2(openingQty * openingRate);
+      const closingAltQty = round2(Math.max(0, inwardAltQty - outwardAltQty));
+
       return {
         id: it.id,
         name: it.name,
@@ -1440,18 +1451,25 @@ interface TrialBalanceTreeNode {
         hsnCode: it.hsn_code || "",
         gstRate: Number(it.gst_rate || 0),
         unit: it.unit || "PCS",
+        altUnit: altUnitLabel,
         groupName: it.stock_group_name || "Primary",
         categoryName: it.stock_category_name || "Primary",
         qtyOnHand: qty,
+        openingQty,
+        openingRate,
+        openingVal,
         avgCost: round2(effCost),
         lpc: rates.lpc,
         stdSellingPrice: rates.avgSalePrice,
         closingValue: round2(qty * effCost),
+        closingAltQty,
         reorderLevel: Number(it.reorder_level || 0),
         inwardQty: round2(inwardQty),
+        inwardAltQty: round2(inwardAltQty),
         inwardEffRate: inwardQty > 0 ? round2(inwardVal / inwardQty) : 0,
         inwardVal: round2(inwardVal),
         outwardQty: round2(outwardQty),
+        outwardAltQty: round2(outwardAltQty),
         outwardEffRate: outwardQty > 0 ? round2(outwardVal / outwardQty) : 0,
         outwardVal: round2(outwardVal),
         lastPurchDate: rates.lastPurchDate,

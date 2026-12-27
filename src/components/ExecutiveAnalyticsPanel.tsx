@@ -28,13 +28,14 @@ import { computePredictiveCashFlowForecast } from "@/lib/predictive-cashflow";
 import { computeComprehensiveRatioAnalysis } from "@/lib/ratio-analysis-suite";
 import { scanTaxAuditRedFlags } from "@/lib/tax-audit-redflags";
 import { optimizeWorkingCapital } from "@/lib/working-capital-optimizer";
+import { buildBalanceSettlementAdvisor } from "@/lib/balance-settlement-advisor";
 import { UniversalReportDrilldownModal, type DrilldownTarget } from "./UniversalReportDrilldownModal";
 
 function fmt(n: number) {
   return Number(n || 0).toLocaleString("en-IN", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 }
 
-type ExecTab = "overview" | "a2z" | "alerts" | "stockparty" | "ratios" | "advtax" | "tdschallan" | "rulesync" | "gstcompliance" | "itccompare" | "notes" | "redflags" | "benford" | "forex" | "inventory" | "auditlog";
+type ExecTab = "overview" | "settlement" | "a2z" | "alerts" | "stockparty" | "ratios" | "advtax" | "tdschallan" | "rulesync" | "gstcompliance" | "itccompare" | "notes" | "redflags" | "benford" | "forex" | "inventory" | "auditlog";
 
 export function ExecutiveAnalyticsPanel({
   tenantId,
@@ -59,6 +60,48 @@ export function ExecutiveAnalyticsPanel({
 }) {
   const [subTab, setSubTab] = useState<ExecTab>("overview");
   const [drillTarget, setDrillTarget] = useState<DrilldownTarget | null>(null);
+  const [groupCoData, setGroupCoData] = useState<{
+    groups: Array<{
+      groupName: string;
+      totalLenaDr: number;
+      totalDenaCr: number;
+      netBalance: number;
+      companyCount: number;
+      entries: Array<{ entityId: string; companyCode: string; companyName: string; ledgerName: string; accountId: string; lenaDr: number; denaCr: number; netSigned: number }>;
+    }>;
+    availablePartyLedgers: Array<{ accountId: string; name: string; companyCode: string; currentGroup: string }>;
+  } | null>(null);
+  const [tagLedgerName, setTagLedgerName] = useState("");
+  const [tagGroupName, setTagGroupName] = useState("");
+  const [groupMsg, setGroupMsg] = useState<string | null>(null);
+  const settlementAdvisor = useMemo(
+    () => buildBalanceSettlementAdvisor({ vouchers, accounts }),
+    [vouchers, accounts]
+  );
+
+  async function loadGroupOfCompany() {
+    const res = await fetch(`/api/accounting/group-of-company?tenantId=${encodeURIComponent(tenantId)}`, { cache: "no-store" });
+    const j = await res.json();
+    if (res.ok && j.ok) setGroupCoData({ groups: j.groups ?? [], availablePartyLedgers: j.availablePartyLedgers ?? [] });
+  }
+
+  async function saveGroupOfCompanyTag() {
+    if (!tagLedgerName.trim() || !tagGroupName.trim()) return;
+    setGroupMsg(null);
+    const res = await fetch("/api/accounting/group-of-company", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ tenantId, ledgerName: tagLedgerName.trim(), groupOfCompany: tagGroupName.trim() }),
+    });
+    const j = await res.json();
+    if (res.ok) {
+      setGroupMsg(`Tagged "${tagLedgerName.trim()}" → "${tagGroupName.trim()}" ✓`);
+      setTagLedgerName("");
+      await loadGroupOfCompany();
+    } else {
+      setGroupMsg(String(j.error || "Save failed"));
+    }
+  }
   const [usdSpot, setUsdSpot] = useState("85");
   const [eurSpot, setEurSpot] = useState("92");
   const [portalCsvText, setPortalCsvText] = useState("");
@@ -467,6 +510,7 @@ export function ExecutiveAnalyticsPanel({
           {(
             [
               ["overview", "Forecast & CCC"],
+              ["settlement", "Group Lena/Dena & Settle"],
               ["a2z", "A-Z Reports & 3CD"],
               ["alerts", `Alerts Hub (${unifiedAlerts.totalCount})`],
               ["stockparty", "Stock×Party & Refund"],
@@ -492,6 +536,7 @@ export function ExecutiveAnalyticsPanel({
                 if (id === "auditlog" && !auditResp) void verifyAuditTrail();
                 if (id === "tdschallan" && tdsDrafts.length === 0) void loadTdsDrafts(tdsMonth);
                 if (id === "rulesync" && !ruleState) void loadRules();
+                if (id === "settlement" && !groupCoData) void loadGroupOfCompany();
               }}
               className={`rounded-md px-2.5 py-1.5 font-semibold transition ${
                 subTab === id ? "bg-white text-[#4c3cce] shadow-sm" : "text-slate-600 hover:text-slate-900"
@@ -502,6 +547,130 @@ export function ExecutiveAnalyticsPanel({
           ))}
         </div>
       </div>
+
+      {subTab === "settlement" && (
+        <div className="space-y-4">
+          <div className="bg-white border border-slate-200 rounded-xl p-4 shadow-sm space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <h3 className="text-sm font-bold text-slate-900">Group of Company Cross-Entity &quot;Lena / Dena&quot; Consolidation</h3>
+                <p className="text-[11px] text-slate-500">
+                  Link parties with different PANs across all 12+ subsidiaries under one Group Name (e.g. &quot;Mohan Group&quot;) to view total Lena (Dr) vs Dena (Cr) company-wise.
+                </p>
+              </div>
+              <button type="button" onClick={() => void loadGroupOfCompany()} className="inline-flex items-center gap-1 rounded-lg border border-indigo-200 bg-indigo-50 px-3 py-1.5 font-semibold text-[#4c3cce]">
+                <RefreshCw className="h-3.5 w-3.5" /> Refresh
+              </button>
+            </div>
+            <div className="flex flex-wrap gap-2 items-center">
+              <input
+                list="group-party-list"
+                value={tagLedgerName}
+                onChange={(e) => setTagLedgerName(e.target.value)}
+                placeholder="Party / Ledger Name (e.g. Mohan Traders)"
+                className="flex-1 min-w-[200px] rounded-lg border border-slate-300 px-3 py-1.5"
+              />
+              <datalist id="group-party-list">
+                {(groupCoData?.availablePartyLedgers ?? []).map((p) => (
+                  <option key={p.accountId} value={p.name}>{p.companyCode}</option>
+                ))}
+              </datalist>
+              <input
+                value={tagGroupName}
+                onChange={(e) => setTagGroupName(e.target.value)}
+                placeholder="Group of Company Name (e.g. Mohan Group)"
+                className="flex-1 min-w-[200px] rounded-lg border border-slate-300 px-3 py-1.5"
+              />
+              <button type="button" onClick={() => void saveGroupOfCompanyTag()} className="rounded-lg bg-[#4c3cce] px-4 py-1.5 font-bold text-white">
+                Assign Group
+              </button>
+            </div>
+            {groupMsg && <div className="text-[11px] font-semibold text-emerald-700">{groupMsg}</div>}
+            {(groupCoData?.groups ?? []).length === 0 ? (
+              <div className="rounded-lg border border-slate-200 bg-slate-50 p-4 text-center text-slate-500">
+                No Group of Company tags yet. Assign any party ledger above (e.g., &quot;Mohan Exports&quot; &amp; &quot;Mohan Pvt Ltd&quot; → &quot;Mohan Group&quot;) to see combined Lena / Dena across all subsidiaries.
+              </div>
+            ) : (
+              <div className="space-y-3">
+                {groupCoData!.groups.map((g) => (
+                  <div key={g.groupName} className="rounded-xl border border-indigo-200 overflow-hidden">
+                    <div className="px-3 py-2 bg-indigo-50 flex flex-wrap justify-between items-center gap-2 font-bold">
+                      <span className="text-indigo-950">{g.groupName} ({g.companyCount} companies)</span>
+                      <span className="font-mono text-[11px] flex gap-3">
+                        <span className="text-sky-800">Lena (Dr): ₹{fmt(g.totalLenaDr)}</span>
+                        <span className="text-rose-800">Dena (Cr): ₹{fmt(g.totalDenaCr)}</span>
+                        <span className={g.netBalance >= 0 ? "text-emerald-800" : "text-rose-900"}>
+                          Net: ₹{fmt(Math.abs(g.netBalance))} {g.netBalance >= 0 ? "Lena (Dr)" : "Dena (Cr)"}
+                        </span>
+                      </span>
+                    </div>
+                    <table className="w-full text-[11px] font-mono">
+                      <thead className="bg-slate-50 text-slate-600 border-b"><tr><th className="px-3 py-1 text-left font-sans">Company</th><th className="px-3 py-1 text-left font-sans">Ledger</th><th className="px-3 py-1 text-right">Lena (Dr)</th><th className="px-3 py-1 text-right">Dena (Cr)</th></tr></thead>
+                      <tbody className="divide-y divide-slate-100">
+                        {g.entries.map((en) => (
+                          <tr
+                            key={en.accountId}
+                            onClick={() => setDrillTarget({ sourceReport: g.groupName, title: `${en.companyCode} — ${en.ledgerName}`, mode: "ACCOUNT", accountId: en.accountId, accountName: en.ledgerName, entityIds: en.entityId ? [en.entityId] : [] })}
+                            className="hover:bg-indigo-50/70 cursor-pointer"
+                          >
+                            <td className="px-3 py-1 font-sans font-semibold">{en.companyCode} — {en.companyName}</td>
+                            <td className="px-3 py-1 font-sans underline decoration-indigo-300 underline-offset-2">{en.ledgerName}</td>
+                            <td className="px-3 py-1 text-right text-sky-800">{en.lenaDr > 0 ? `₹${fmt(en.lenaDr)}` : "—"}</td>
+                            <td className="px-3 py-1 text-right text-rose-800">{en.denaCr > 0 ? `₹${fmt(en.denaCr)}` : "—"}</td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+
+          <div className="bg-white border border-slate-200 rounded-xl p-4 shadow-sm space-y-3">
+            <div>
+              <h3 className="text-sm font-bold text-slate-900">Balance Reduction Workflow (Entry-First — Never Silent Erase)</h3>
+              <p className="text-[11px] text-slate-500">
+                Advisory Queue showing exact Bank Payment / Receipt / Opening Recon entry required to reduce each balance cleanly. Payables: ₹{fmt(settlementAdvisor.totalPayablesToClear)} • Receivables: ₹{fmt(settlementAdvisor.totalReceivablesToCollect)} • Opening Diff: ₹{fmt(settlementAdvisor.totalOpeningMismatch)}
+              </p>
+            </div>
+            <div className="overflow-x-auto rounded-lg border border-slate-200 max-h-96">
+              <table className="w-full text-[11px]">
+                <thead className="bg-slate-100 border-b text-slate-700 sticky top-0">
+                  <tr>
+                    <th className="px-2.5 py-1.5 text-left">Priority</th>
+                    <th className="px-2.5 py-1.5 text-left">Party / Account</th>
+                    <th className="px-2.5 py-1.5 text-right">Open Amt</th>
+                    <th className="px-2.5 py-1.5 text-left">Recommended Entry (Dr / Cr)</th>
+                    <th className="px-2.5 py-1.5 text-left">Rule &amp; Note</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100">
+                  {settlementAdvisor.recommendations.map((rec) => (
+                    <tr
+                      key={rec.id}
+                      onClick={() => setDrillTarget({ sourceReport: "Settlement Advisor", title: rec.partyOrAccount, mode: rec.category === "OPENING_BALANCE_RECON" ? "ALL" : "ACCOUNT", accountName: rec.partyOrAccount, entityIds: rec.entityId ? [rec.entityId] : [] })}
+                      className="hover:bg-indigo-50/60 cursor-pointer"
+                    >
+                      <td className="px-2.5 py-1.5">
+                        <span className={`rounded px-1.5 py-0.5 text-[9px] font-bold ${rec.priority === "CRITICAL" ? "bg-rose-100 text-rose-800" : rec.priority === "HIGH" ? "bg-amber-100 text-amber-900" : "bg-slate-100 text-slate-700"}`}>
+                          {rec.priority}
+                        </span>
+                      </td>
+                      <td className="px-2.5 py-1.5 font-semibold">{rec.partyOrAccount}{rec.daysOpen > 0 ? ` (${rec.daysOpen}d)` : ""}</td>
+                      <td className="px-2.5 py-1.5 text-right font-mono font-bold">₹{fmt(rec.openBalanceInr)} {rec.side}</td>
+                      <td className="px-2.5 py-1.5 font-mono text-[10px]">
+                        <span className="font-bold text-[#4c3cce]">{rec.recommendedVoucherType}:</span> Dr {rec.debitLeg} / Cr {rec.creditLeg}
+                      </td>
+                      <td className="px-2.5 py-1.5 text-slate-600">{rec.ruleRef} — {rec.explanation}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          </div>
+        </div>
+      )}
 
       {subTab === "overview" && (
         <div className="space-y-4">

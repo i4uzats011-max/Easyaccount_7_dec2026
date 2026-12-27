@@ -160,15 +160,15 @@ export function SmartErpChatbot({
   const [showModelsDrawer, setShowModelsDrawer] = useState(false);
   const [input, setInput] = useState("");
   const [loading, setLoading] = useState(false);
-  const [useLlmSynthesis, setUseLlmSynthesis] = useState(false);
+  const [useLlmSynthesis, setUseLlmSynthesis] = useState(true);
   const [selectedModelId, setSelectedModelId] = useState("auto");
   const [messages, setMessages] = useState<ChatMessage[]>([
     {
       id: "welcome-1",
       role: "assistant",
       content:
-        `नमस्ते! मैं **${tenantName} ERP Smart Chatbot** हूँ — लाइव PostgreSQL डेटा, 10-अंकीय PAN क्रॉस-सब्सिडरी लेज़र, और **17 Pre-Trained ML Models** (76,942+ वाउचर सैंपल्स) से सीधा जुड़ा हुआ हूँ।\n` +
-        `आप हिंदी, Hinglish या English में कुछ भी पूछ सकते हैं — जैसे किसी पार्टी का PAN बैलेंस, डील करने का निर्णय, 12 सब्सिडरीज का सारांश, 180-दिन GST ITC रिस्क, या HSN/TDS प्रेडिक्शन।`,
+        `नमस्ते! मैं **${tenantName} ERP Smart RAG Chatbot** हूँ — लाइव PostgreSQL, **Group of Company Lena/Dena Matrix**, **Continuous Dr/Cr ML Guard**, **PDF ↔ Entry Anomaly Queue**, और **Pre-Trained ML Models** से सीधा जुड़ा हूँ।\n` +
+        `आप हिंदी, Hinglish, English या किसी भी क्षेत्रीय भाषा में प्रश्न पूछें — हर संख्या सीधे लाइव PostgreSQL से सत्यापित (grounded) दी जाएगी, कोई अनुमान नहीं।`,
       timestamp: new Date().toISOString(),
     },
   ]);
@@ -293,16 +293,24 @@ export function SmartErpChatbot({
   const avgAcc = bootstrap?.mlRegistry?.avgAccuracyScore ?? "0.9950";
   const starters = bootstrap?.starterPrompts ?? [
     {
+      label: "Dr = Cr Check",
+      prompt: "क्या सभी कंपनियों और वाउचर्स में Debit और Credit बैलेंस 100% बराबर है? Opening Difference बताओ।",
+    },
+    {
+      label: "Group Lena/Dena",
+      prompt: "सभी Group of Company के तहत कंपनियों के अनुसार कितना लेना (Dr) और कितना देना (Cr) है?",
+    },
+    {
+      label: "PDF Anomaly Check",
+      prompt: "PDF vs Entry में कितनी unverified anomalies हैं और Dual Verification स्थिति क्या है?",
+    },
+    {
       label: "12 सब्सिडरी सारांश",
       prompt: "ABC ग्रुप की सभी 12 सब्सिडरी कंपनियों, कुल वाउचर्स और टर्नओवर का सारांश दिखाओ।",
     },
     {
-      label: "HMO & Kumar कॉमन PAN",
-      prompt: "HUNDRED MILES और Kumar & sons में कौन-कौन सी पार्टियां एक ही PAN पर कॉमन हैं?",
-    },
-    {
-      label: "17 Pre-Trained ML Models",
-      prompt: "अभी कौन-कौन से Pre-Trained ML मॉडल्स और डेटासेट इस सिस्टम में एक्टिव हैं?",
+      label: "180-Day ITC Risk",
+      prompt: "180 दिन से पुराने बकाया बिल्स (Sec 16(2) Rule 37 ITC Risk) और TDS अलर्ट बताओ।",
     },
   ];
 
@@ -320,10 +328,13 @@ export function SmartErpChatbot({
               <Bot className="h-4 w-4 text-emerald-300" />
             </div>
             <div>
-              <div className="text-xs sm:text-sm font-bold flex items-center gap-1.5">
-                {tenantName} Smart Query Chatbot
+              <div className="text-xs sm:text-sm font-bold flex flex-wrap items-center gap-1.5">
+                {tenantName} Smart RAG Assistant
                 <span className="rounded-full bg-emerald-400/20 border border-emerald-300/40 px-2 py-0.5 text-[10px] font-semibold text-emerald-200">
-                  Live Postgres + ML
+                  ✓ Live Postgres Grounded
+                </span>
+                <span className="rounded-full bg-indigo-400/20 border border-indigo-200/40 px-2 py-0.5 text-[10px] font-semibold text-indigo-100">
+                  Multi-Lingual
                 </span>
               </div>
               <div className="text-[11px] text-indigo-200 truncate max-w-[260px] sm:max-w-md">
@@ -462,6 +473,9 @@ export function SmartErpChatbot({
               {msg.role === "assistant" && (msg.engineUsed || (msg.mlBindings && msg.mlBindings.length > 0)) && (
                 <div className="flex flex-wrap items-center justify-between gap-2 pb-2 border-b border-slate-100 text-[10px] text-slate-500">
                   <div className="flex flex-wrap items-center gap-1.5">
+                    <span className="inline-flex items-center gap-1 rounded-full bg-emerald-50 border border-emerald-200 px-1.5 py-0.5 font-semibold text-emerald-800">
+                      ✓ Verified DB Facts
+                    </span>
                     <span className="inline-flex items-center gap-1 font-semibold text-[#4c3cce]">
                       <Sparkles className="h-3 w-3" /> {msg.engineUsed}
                     </span>
@@ -528,14 +542,18 @@ export function SmartErpChatbot({
                         <tbody className="divide-y divide-slate-100 bg-white">
                           {tbl.rows.map((row, rIdx) => (
                             <tr key={rIdx} className="hover:bg-indigo-50/40">
-                              {row.map((cell, cellIdx) => (
-                                <td
-                                  key={cellIdx}
-                                  className="px-2.5 py-1.5 whitespace-nowrap text-slate-700"
-                                >
-                                  {String(cell)}
-                                </td>
-                              ))}
+                              {row.map((cell, cellIdx) => {
+                                const cellStr = String(cell);
+                                const isNum = /^[₹+\-\d,.\s%]+$/.test(cellStr.trim()) && /\d/.test(cellStr);
+                                return (
+                                  <td
+                                    key={cellIdx}
+                                    className={`px-2.5 py-1.5 whitespace-nowrap text-slate-700 ${isNum ? "text-right font-mono font-medium" : ""}`}
+                                  >
+                                    {cellStr}
+                                  </td>
+                                );
+                              })}
                             </tr>
                           ))}
                         </tbody>
@@ -599,7 +617,7 @@ export function SmartErpChatbot({
               void sendPrompt(input);
             }
           }}
-          placeholder="हिंदी या English में पूछें — जैसे 'HMO और Kumar में कॉमन पार्टी PAN दिखाओ' या 'Sonik Accessories का बैलेंस बताओ'..."
+          placeholder="हिंदी / Hinglish / English / किसी भी भाषा में पूछें — e.g. 'Mohan Group का लेना देना बताओ' या 'Is Debit = Credit balanced?'..."
           className="flex-1 resize-none rounded-xl border border-slate-300 px-3 py-2 text-xs text-slate-900 focus:outline-none focus:border-[#4c3cce]"
         />
         <button

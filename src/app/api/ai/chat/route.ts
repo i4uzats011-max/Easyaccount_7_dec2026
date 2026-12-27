@@ -13,7 +13,7 @@ const chatRequestSchema = z.object({
   entityId: z.string().nullable().optional(),
   prompt: z.string().trim().min(1).max(2000),
   modelId: z.string().max(120).optional(),
-  useLlmSynthesis: z.boolean().optional().default(false),
+  useLlmSynthesis: z.boolean().optional().default(true),
   history: z
     .array(
       z.object({
