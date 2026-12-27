@@ -80,10 +80,21 @@ export interface EwayBillPopupModalProps {
   // Actions
   onVerifyGstin: (target: "dispatch" | "ship" | "transporter", gstin: string) => Promise<void>;
   onSavePartAB: () => void;
-  onGenerateEway: () => void;
+  onGenerateEway: (opts?: { testMode?: boolean }) => void;
   onDownloadNicPdf: () => void;
   onDownloadDetailedPdf: () => void;
   onClose: () => void;
+  // Saved API Credentials (auto-reused across future E-Way Bills)
+  savedEwayUsername?: string;
+  hasSavedEwayPassword?: boolean;
+  hasSavedEwayApiKey?: boolean;
+  forceOpenCreds?: boolean;
+  onClearForceOpenCreds?: () => void;
+  onSaveCredentials?: (creds: {
+    ewayUsername: string;
+    ewayPassword: string;
+    ewayApiKey: string;
+  }) => Promise<boolean>;
 }
 
 const VEHICLE_RX = /^[A-Z]{2}\d{1,2}[A-Z]{0,3}\d{4}$/;
@@ -91,8 +102,49 @@ const VEHICLE_RX = /^[A-Z]{2}\d{1,2}[A-Z]{0,3}\d{4}$/;
 export function EwayBillPopupModal(props: EwayBillPopupModalProps) {
   const [verifyingTarget, setVerifyingTarget] = useState<"dispatch" | "ship" | "transporter" | null>(null);
   const [copiedJson, setCopiedJson] = useState(false);
+  const [showCredsPanel, setShowCredsPanel] = useState(false);
+  const [credUser, setCredUser] = useState(props.savedEwayUsername || "");
+  const [credPass, setCredPass] = useState("");
+  const [credKey, setCredKey] = useState("");
+  const [credSaving, setCredSaving] = useState(false);
+  const [credMsg, setCredMsg] = useState<string | null>(null);
+  const [useSandboxMode, setUseSandboxMode] = useState(false);
 
   if (!props.open) return null;
+
+  const hasAnySavedCreds = Boolean(props.savedEwayUsername || props.hasSavedEwayPassword || props.hasSavedEwayApiKey);
+  const credsOpen = showCredsPanel || Boolean(props.forceOpenCreds);
+
+  async function handleSaveCreds(andGenerate = false) {
+    if (!props.onSaveCredentials) return;
+    if (!credUser.trim() && !credPass.trim() && !credKey.trim()) {
+      setCredMsg("Enter API User ID, Password, or API Key first.");
+      return;
+    }
+    setCredSaving(true);
+    setCredMsg(null);
+    try {
+      const ok = await props.onSaveCredentials({
+        ewayUsername: credUser.trim(),
+        ewayPassword: credPass.trim(),
+        ewayApiKey: credKey.trim(),
+      });
+      if (ok) {
+        setCredMsg("Saved permanently & encrypted! Will auto-reuse on every future E-Way Bill ✓");
+        setCredPass("");
+        setCredKey("");
+        props.onClearForceOpenCreds?.();
+        if (andGenerate) {
+          setShowCredsPanel(false);
+          props.onGenerateEway({ testMode: useSandboxMode });
+        }
+      } else {
+        setCredMsg("Could not save credentials — check permissions.");
+      }
+    } finally {
+      setCredSaving(false);
+    }
+  }
 
   const cleanVeh = props.vehicleNo.replace(/\s+/g, "").toUpperCase();
   const vehFormatValid = !cleanVeh || VEHICLE_RX.test(cleanVeh);
@@ -226,7 +278,101 @@ export function EwayBillPopupModal(props: EwayBillPopupModalProps) {
                 <CheckCircle2 className="h-3.5 w-3.5" /> {props.ewbResult}
               </div>
             )}
+            <button
+              type="button"
+              onClick={() => setShowCredsPanel((v) => !v)}
+              className={`inline-flex items-center gap-1 rounded-lg border px-2.5 py-1 text-[10.5px] font-bold transition ${
+                hasAnySavedCreds
+                  ? "border-emerald-300 bg-emerald-50 text-emerald-900 hover:bg-emerald-100"
+                  : "border-rose-300 bg-rose-50 text-rose-900 hover:bg-rose-100"
+              }`}
+            >
+              <ShieldCheck className="h-3.5 w-3.5" />
+              {hasAnySavedCreds
+                ? `API Saved (${props.savedEwayUsername || "Key ✓"}) — Edit`
+                : "Set E-Way API Credentials"}
+            </button>
           </div>
+
+          {/* API Credentials Drawer (Auto-opens if Generate fails or credentials missing) */}
+          {credsOpen && props.onSaveCredentials && (
+            <div className="rounded-xl border-2 border-indigo-300 bg-indigo-50/60 p-3.5 space-y-2.5">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <div className="text-[11px] font-extrabold uppercase tracking-wider text-indigo-950">
+                    NIC / GSP E-Way Bill API Credentials (Encrypted &amp; Reused Automatically)
+                  </div>
+                  <div className="text-[10px] text-indigo-800">
+                    Save once for this company — future E-Way Bills will automatically reuse these encrypted credentials.
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setShowCredsPanel(false);
+                    props.onClearForceOpenCreds?.();
+                  }}
+                  className="text-[10px] font-bold text-slate-600 hover:underline"
+                >
+                  Hide
+                </button>
+              </div>
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                <input
+                  value={credUser}
+                  onChange={(e) => setCredUser(e.target.value)}
+                  placeholder={props.savedEwayUsername ? `Current: ${props.savedEwayUsername}` : "NIC API User ID / Username"}
+                  className="rounded-lg border border-indigo-300 bg-white px-2.5 py-1.5 text-xs"
+                />
+                <input
+                  type="password"
+                  value={credPass}
+                  onChange={(e) => setCredPass(e.target.value)}
+                  placeholder={props.hasSavedEwayPassword ? "•••••• (leave blank to keep)" : "API Password"}
+                  className="rounded-lg border border-indigo-300 bg-white px-2.5 py-1.5 text-xs"
+                />
+                <input
+                  type="password"
+                  value={credKey}
+                  onChange={(e) => setCredKey(e.target.value)}
+                  placeholder={props.hasSavedEwayApiKey ? "•••••• (Key saved)" : "Optional GSP / API Key"}
+                  className="rounded-lg border border-indigo-300 bg-white px-2.5 py-1.5 text-xs font-mono"
+                />
+              </div>
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <label className="inline-flex items-center gap-1.5 text-[10.5px] font-semibold text-indigo-950 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={useSandboxMode}
+                    onChange={(e) => setUseSandboxMode(e.target.checked)}
+                    className="accent-[#4c3cce]"
+                  />
+                  Sandbox / Test Mode (uncheck for Live NIC Portal)
+                </label>
+                <div className="flex flex-wrap items-center gap-2">
+                  <button
+                    type="button"
+                    disabled={credSaving}
+                    onClick={() => void handleSaveCreds(false)}
+                    className="rounded-lg border border-[#4c3cce] bg-white px-3 py-1.5 text-[11px] font-bold text-[#4c3cce] hover:bg-indigo-50 disabled:opacity-50"
+                  >
+                    {credSaving ? "Saving..." : "Save Permanently"}
+                  </button>
+                  <button
+                    type="button"
+                    disabled={credSaving}
+                    onClick={() => void handleSaveCreds(true)}
+                    className="rounded-lg bg-[#4c3cce] px-3.5 py-1.5 text-[11px] font-bold text-white hover:bg-[#3f31b8] disabled:opacity-50"
+                  >
+                    Save &amp; Generate Now
+                  </button>
+                </div>
+              </div>
+              {credMsg && (
+                <div className="text-[11px] font-semibold text-indigo-950">{credMsg}</div>
+              )}
+            </div>
+          )}
 
           {/* PART-A: DISPATCH FROM & SHIP TO */}
           <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
@@ -549,7 +695,14 @@ export function EwayBillPopupModal(props: EwayBillPopupModalProps) {
             <button
               type="button"
               disabled={props.busy || !vehFormatValid}
-              onClick={props.onGenerateEway}
+              onClick={() => {
+                if (!hasAnySavedCreds && !useSandboxMode) {
+                  setShowCredsPanel(true);
+                  setCredMsg("Enter your E-Way API User ID, Password (or API Key) once — we will save & reuse them automatically.");
+                  return;
+                }
+                props.onGenerateEway({ testMode: useSandboxMode });
+              }}
               className="inline-flex items-center gap-1.5 rounded-lg bg-amber-500 px-4 py-1.5 text-xs font-extrabold text-slate-950 hover:bg-amber-400 disabled:opacity-50"
             >
               <Truck className="h-3.5 w-3.5" />

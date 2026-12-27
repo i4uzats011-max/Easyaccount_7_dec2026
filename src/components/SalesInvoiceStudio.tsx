@@ -70,6 +70,11 @@ import { MyBillBookInvoiceCanvas } from "./MyBillBookInvoiceCanvas";
 import { EwayBillPopupModal } from "./EwayBillPopupModal";
 import { PackingListModal } from "./PackingListModal";
 import {
+  ExpenseMonthlyAndSharePanel,
+  ItemThreeLinePriceChart,
+  PartyPivotAndBalanceGraph,
+} from "./AltHAnalyticsCharts";
+import {
   computePackingSummary,
   makeEmptyPackingList,
   type PackingListData,
@@ -726,6 +731,19 @@ interface SalesInvoiceStudioProps {
   onReloadWorkspace: () => Promise<void>;
   onStatus: (msg: string) => void;
   onError: (msg: string | null) => void;
+}
+
+function getItemAltUnitLabel(it: { extra_units?: string | null; unit?: string | null }): string {
+  try {
+    const arr = JSON.parse(it.extra_units || "[]");
+    if (Array.isArray(arr)) {
+      const first = arr.find((u) => typeof u === "string" && u.trim() && u.trim().toUpperCase() !== (it.unit || "").trim().toUpperCase());
+      if (typeof first === "string") return first.trim().toUpperCase();
+    }
+  } catch {
+    // ignore malformed json
+  }
+  return "";
 }
 
 export function SalesInvoiceStudio({
@@ -1753,9 +1771,21 @@ export function SalesInvoiceStudio({
   const [ewbVehicleType, setEwbVehicleType] = useState<"R" | "O">("R");
   const [scannedEwayBillNo, setScannedEwayBillNo] = useState("");
   const [showEwayPopup, setShowEwayPopup] = useState(false);
-  const [invoiceUiMode, setInvoiceUiMode] = useState<"VISUAL" | "CLASSIC">("VISUAL");
+  const [ewayForceOpenCreds, setEwayForceOpenCreds] = useState(false);
+  const [invoiceUiMode, setInvoiceUiMode] = useState<"VISUAL" | "CLASSIC">("CLASSIC");
   const [canvasModal, setCanvasModal] = useState<"NONE" | "PARTY" | "BILL" | "ITEM" | "CHARGES" | "FOOTER">("NONE");
   const [canvasItemIdx, setCanvasItemIdx] = useState<number>(0);
+  const [canvasItemDraft, setCanvasItemDraft] = useState<InvoiceItemRow | null>(null);
+  const [canvasItemIsNew, setCanvasItemIsNew] = useState(false);
+  const [canvasItemError, setCanvasItemError] = useState<string | null>(null);
+  const [itemPickerFilter, setItemPickerFilter] = useState("");
+  const [popupPartySearchOpen, setPopupPartySearchOpen] = useState(false);
+  const [inlineBankName, setInlineBankName] = useState("");
+  const [inlineBankHolder, setInlineBankHolder] = useState("");
+  const [inlineBankAcc, setInlineBankAcc] = useState("");
+  const [inlineBankIfsc, setInlineBankIfsc] = useState("");
+  const [inlineBankBranch, setInlineBankBranch] = useState("");
+  const [inlineSellerAddress, setInlineSellerAddress] = useState("");
   const [cargoWeightKg, setCargoWeightKg] = useState("");
   const [cargoCbm, setCargoCbm] = useState("");
   const [vehicleInsExpiry, setVehicleInsExpiry] = useState("");
@@ -2639,8 +2669,53 @@ export function SalesInvoiceStudio({
     return row ? row.netBalance : 0;
   }, [trialBalance, resolvedPartyGlId]);
 
+  const dedupedParties = useMemo(() => {
+    const canonPartyName = (raw: string) =>
+      String(raw || "")
+        .toLowerCase()
+        .replace(/\bprivate\b/g, "pvt")
+        .replace(/\blimited\b/g, "ltd")
+        .replace(/\band\b/g, " ")
+        .replace(/[&.,'"()\-_/]+/g, " ")
+        .replace(/\s+/g, " ")
+        .trim();
+    const ordered = [...parties].sort((a, b) => {
+      const aMine = currentEntity?.id && a.entity_id === currentEntity.id ? 0 : 1;
+      const bMine = currentEntity?.id && b.entity_id === currentEntity.id ? 0 : 1;
+      return aMine - bMine;
+    });
+    const seen = new Set<string>();
+    const out: PartyProfile[] = [];
+    for (const p of ordered) {
+      const g = (p.gstin || "").trim().toUpperCase();
+      const cn = canonPartyName(p.name);
+      const key = g ? `G:${g}::${cn}` : `N:${cn}`;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      out.push(p);
+    }
+    return out;
+  }, [parties, currentEntity?.id]);
+
+  const dedupedInventoryItems = useMemo(() => {
+    const ordered = [...inventoryItems].sort((a, b) => {
+      const aMine = currentEntity?.id && a.entity_id === currentEntity.id ? 0 : 1;
+      const bMine = currentEntity?.id && b.entity_id === currentEntity.id ? 0 : 1;
+      return aMine - bMine;
+    });
+    const seen = new Set<string>();
+    const out: InventoryItem[] = [];
+    for (const it of ordered) {
+      const key = `${it.name.trim().toLowerCase()}::${(it.hsn_code || "").trim()}::${(it.unit || "").trim().toLowerCase()}`;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      out.push(it);
+    }
+    return out;
+  }, [inventoryItems, currentEntity?.id]);
+
   const filteredParties = useMemo(() => {
-    return filterAndRankFuzzy(parties, partyQuery, (p) => [
+    return filterAndRankFuzzy(dedupedParties, partyQuery, (p) => [
       p.name,
       p.gstin,
       p.party_code,
@@ -2648,7 +2723,7 @@ export function SalesInvoiceStudio({
       p.phone,
       p.pan,
     ]);
-  }, [parties, partyQuery]);
+  }, [dedupedParties, partyQuery]);
 
   const ownState = (currentEntity?.gstin ?? "").slice(0, 2);
   const partyStateCode = partyGstin.trim().slice(0, 2);
@@ -6742,7 +6817,34 @@ export function SalesInvoiceStudio({
     onStatus(`Downloaded reference JSON (${a.download})! ✓`);
   }
 
-  async function handleGenerateEwayBill() {
+  async function handleSaveEwayCredentials(creds: {
+    ewayUsername: string;
+    ewayPassword: string;
+    ewayApiKey: string;
+  }): Promise<boolean> {
+    if (!currentEntity) return false;
+    try {
+      const res = await fetch("/api/accounting/entities", {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          tenantId,
+          entityId: currentEntity.id,
+          ...(creds.ewayUsername ? { ewayUsername: creds.ewayUsername } : {}),
+          ...(creds.ewayPassword ? { ewayPassword: creds.ewayPassword } : {}),
+          ...(creds.ewayApiKey ? { ewayApiKey: creds.ewayApiKey } : {}),
+        }),
+      });
+      if (!res.ok) return false;
+      await onReloadWorkspace();
+      onStatus("E-Way API credentials encrypted & saved permanently for future bills ✓");
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  async function handleGenerateEwayBill(opts?: { testMode?: boolean }) {
     if (!currentEntity) return;
     setBusy(true);
     onError(null);
@@ -6774,6 +6876,7 @@ export function SalesInvoiceStudio({
         body: JSON.stringify({
           action: "ewaybill_generate",
           entityId: currentEntity.id,
+          testMode: opts?.testMode ?? false,
           supplyType: isSales ? "O" : "I",
           docType: "INV",
           docNo: invNo,
@@ -6844,7 +6947,13 @@ export function SalesInvoiceStudio({
           source: json.calculatedDistance.source,
         });
       }
-      if (!res.ok) throw new Error(json.error ?? "E-Way Bill error");
+      if (!res.ok) {
+        const msg = String(json.error ?? "E-Way Bill error");
+        if (/cred|auth|password|username|api\s*key|unauthoriz|login|401|403/i.test(msg)) {
+          setEwayForceOpenCreds(true);
+        }
+        throw new Error(msg);
+      }
       const ewbNo = String(
         json.ewayBillNo ??
           json.gspResponse?.data?.ewayBillNo ??
@@ -7556,10 +7665,10 @@ export function SalesInvoiceStudio({
                     ? "border-[#4c3cce] bg-[#4c3cce] text-white shadow-sm"
                     : "border-slate-300 bg-white text-slate-700 hover:bg-slate-50"
                 }`}
-                title="Switch between myBillBook-style Visual WYSIWYG Invoice and Full Classic Tally Form"
+                title="Toggle between Detailed Tally Entry (Default) and Visual Invoice Preview (myBillBook)"
               >
                 <Sparkles className="h-3.5 w-3.5" />
-                {invoiceUiMode === "VISUAL" ? "Visual Invoice (myBillBook)" : "Switch to Visual Invoice"}
+                {invoiceUiMode === "VISUAL" ? "← Switch to Detailed Entry" : "Visual Invoice Preview"}
               </button>
               <button
                 type="button"
@@ -8853,6 +8962,11 @@ export function SalesInvoiceStudio({
             partyState={buyerState}
             shipToName={consigneeName}
             shipToAddress={consigneeAddress}
+            dispatchFromName={dispatchFromName}
+            dispatchFromAddress={dispatchFromAddress}
+            dispatchFromGstin={dispatchFromGstin}
+            dispatchFromState={dispatchFromState}
+            dispatchFromPincode={dispatchFromPincode || fromPincode}
             poRefNo={referenceNo}
             vehicleNo={ewbVehicleNo}
             lrNo={lrNo}
@@ -8867,21 +8981,31 @@ export function SalesInvoiceStudio({
             packingListSummary={packingListSummary.badgeText}
             onEditPackingList={() => setShowPackingModal(true)}
             saving={busy}
-            onEditParty={() => setCanvasModal("PARTY")}
+            onEditParty={() => {
+              setPopupPartySearchOpen(false);
+              setCanvasModal("PARTY");
+            }}
             onEditBillDetails={() => setCanvasModal("BILL")}
             onAddItem={() => {
-              const nonBlankLen = rows.filter((r) => !isBlankItemRow(r)).length;
-              if (nonBlankLen >= rows.length) {
-                setRows((prev) => [...prev, makeEmptyItemRow()]);
-                setCanvasItemIdx(rows.length);
-              } else {
-                const blankIdx = rows.findIndex((r) => isBlankItemRow(r));
-                setCanvasItemIdx(blankIdx >= 0 ? blankIdx : 0);
-              }
+              setCanvasItemIsNew(true);
+              setCanvasItemDraft(makeEmptyItemRow());
+              setCanvasItemError(null);
+              setItemPickerFilter("");
               setCanvasModal("ITEM");
             }}
             onEditItem={(idx) => {
-              setCanvasItemIdx(idx);
+              const nonEmpty = rows.filter((r) => !isBlankItemRow(r));
+              const target = nonEmpty[idx];
+              if (!target) return;
+              const realIdx = rows.findIndex((r) => r.id === target.id);
+              setCanvasItemIdx(realIdx >= 0 ? realIdx : idx);
+              setCanvasItemIsNew(false);
+              setCanvasItemDraft({
+                ...target,
+                godowns: (target.godowns || []).map((g) => ({ ...g })),
+              });
+              setCanvasItemError(null);
+              setItemPickerFilter("");
               setCanvasModal("ITEM");
             }}
             onDeleteItem={(id) =>
@@ -8891,9 +9015,19 @@ export function SalesInvoiceStudio({
               })
             }
             onEditCharges={() => setCanvasModal("CHARGES")}
-            onEditFooter={() => setCanvasModal("FOOTER")}
+            onEditFooter={() => {
+              const cfgNow = features.invoiceFormatConfig ?? {};
+              setInlineBankName(cfgNow.bankName || "");
+              setInlineBankHolder(cfgNow.bankHolderName || currentEntity?.name || "");
+              setInlineBankAcc(cfgNow.bankAccountNo || "");
+              setInlineBankIfsc(cfgNow.bankIfsc || "");
+              setInlineBankBranch(cfgNow.bankBranch || "");
+              setInlineSellerAddress(currentEntity?.address || "");
+              setCanvasModal("FOOTER");
+            }}
             onUploadClick={() => setShowMultiQueue(true)}
             onOpenDesigner={() => setShowFormatSigModal(true)}
+            onOpenEwayBill={() => setShowEwayPopup(true)}
             onSave={() => void handleSaveInvoice(false)}
             onSaveAndNew={() => void handleSaveInvoice(true)}
           />
@@ -9903,7 +10037,7 @@ export function SalesInvoiceStudio({
                 </button>
               </div>
 
-              {/* Clean Double-Currency Bar (INR Local vs USD / Foreign Exchange — always 1-click & crystal clear) */}
+              {/* Clean Per-Company Multi-Currency Bar (OFF by default per profile; auto-enabled on FX XML import!) */}
               <div className="col-span-2 sm:col-span-3 rounded-lg border border-indigo-200 bg-indigo-50/50 p-2.5 space-y-2">
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <div className="flex flex-wrap items-center gap-1.5">
@@ -9926,22 +10060,46 @@ export function SalesInvoiceStudio({
                     >
                       ₹ {primaryCurrency.code} (Default)
                     </button>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        const targetCode = activeCurrency.isSecondary ? activeCurrency.code : "USD";
-                        applyCurrencySelection(targetCode, postingDate);
-                        setEnableImportExport(true);
-                        setSupplyMode("INTER");
-                      }}
-                      className={`rounded-md px-2.5 py-1 text-[11px] font-bold border transition ${
-                        activeCurrency.isSecondary
-                          ? "bg-[#4c3cce] text-white border-[#4c3cce]"
-                          : "bg-white text-[#4c3cce] border-indigo-300 hover:bg-indigo-100"
-                      }`}
-                    >
-                      🌐 Double Currency ($ USD / € EUR)
-                    </button>
+                    {features.multiCurrencyEnabled ? (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const targetCode = activeCurrency.isSecondary ? activeCurrency.code : "USD";
+                          applyCurrencySelection(targetCode, postingDate);
+                          setEnableImportExport(true);
+                          setSupplyMode("INTER");
+                        }}
+                        className={`rounded-md px-2.5 py-1 text-[11px] font-bold border transition ${
+                          activeCurrency.isSecondary
+                            ? "bg-[#4c3cce] text-white border-[#4c3cce]"
+                            : "bg-white text-[#4c3cce] border-indigo-300 hover:bg-indigo-100"
+                        }`}
+                      >
+                        🌐 Double Currency ($ USD / € EUR)
+                      </button>
+                    ) : (
+                      <button
+                        type="button"
+                        onClick={async () => {
+                          if (!currentEntity) return;
+                          await fetch("/api/accounting/entities", {
+                            method: "PATCH",
+                            headers: { "Content-Type": "application/json" },
+                            body: JSON.stringify({
+                              tenantId,
+                              entityId: currentEntity.id,
+                              featureFlags: { multiCurrencyEnabled: true },
+                            }),
+                          });
+                          await onReloadWorkspace();
+                          onStatus(`Multi-Currency enabled for ${currentEntity.name} ✓`);
+                        }}
+                        className="rounded-md border border-slate-300 bg-white px-2.5 py-1 text-[10.5px] font-semibold text-slate-600 hover:border-indigo-300 hover:text-[#4c3cce]"
+                        title="Turn on Multi-Currency only for this company profile"
+                      >
+                        + Enable Multi-Currency (This Company)
+                      </button>
+                    )}
                   </div>
                   <div className="flex items-center gap-2 text-[10px]">
                     <button
@@ -9956,13 +10114,39 @@ export function SalesInvoiceStudio({
                       <MapPin className="h-3 w-3" />
                       {Number(ewbDistanceKm) > 0 ? `E-Way ${ewbDistanceKm} km` : "Pin Distance"}
                     </button>
-                    <button
-                      type="button"
-                      onClick={() => setShowCurrencyModal(true)}
-                      className="font-bold text-[#4c3cce] hover:underline"
-                    >
-                      + Currency Master
-                    </button>
+                    {features.multiCurrencyEnabled && (
+                      <>
+                        <button
+                          type="button"
+                          onClick={() => setShowCurrencyModal(true)}
+                          className="font-bold text-[#4c3cce] hover:underline"
+                        >
+                          + Currency Master
+                        </button>
+                        <button
+                          type="button"
+                          onClick={async () => {
+                            if (!currentEntity) return;
+                            setActiveCurrencyCode(primaryCurrency.code);
+                            setInvoiceExchangeRate("1");
+                            await fetch("/api/accounting/entities", {
+                              method: "PATCH",
+                              headers: { "Content-Type": "application/json" },
+                              body: JSON.stringify({
+                                tenantId,
+                                entityId: currentEntity.id,
+                                featureFlags: { multiCurrencyEnabled: false },
+                              }),
+                            });
+                            await onReloadWorkspace();
+                            onStatus(`Multi-Currency disabled for ${currentEntity.name}`);
+                          }}
+                          className="text-slate-500 hover:text-rose-600 hover:underline"
+                        >
+                          Turn Off
+                        </button>
+                      </>
+                    )}
                   </div>
                 </div>
 
@@ -11691,7 +11875,7 @@ export function SalesInvoiceStudio({
                   <button
                     type="button"
                     disabled={busy}
-                    onClick={handleGenerateEwayBill}
+                    onClick={() => void handleGenerateEwayBill()}
                     className="inline-flex items-center gap-1.5 rounded-lg bg-amber-500 px-3.5 py-1.5 text-xs font-semibold text-slate-950 hover:bg-amber-400"
                   >
                     <Truck className="h-3.5 w-3.5" /> Generate E-Way Bill
@@ -12141,25 +12325,46 @@ export function SalesInvoiceStudio({
                             <strong className={isHi ? "text-white" : "text-indigo-700"}>{Number(it.gst_rate)}%</strong> • SKU: {it.sku}
                           </div>
                           <div className={`text-[10px] font-mono mt-0.5 ${isHi ? "text-emerald-200" : "text-emerald-700"}`}>
-                            Cost/Rate: <strong>₹{Number(it.avg_cost).toFixed(2)}</strong>/{it.unit}
-                            {lastRates && (isSales ? lastRates.lastSale > 0 : lastRates.lastPurch > 0)
-                              ? ` • Last: ₹${isSales ? lastRates.lastSale : lastRates.lastPurch}`
-                              : ""}
-                            {" • "}Stock: {Number(it.qty_on_hand)} {it.unit}
+                            Stock: <strong>{Number(it.qty_on_hand)} {it.unit}</strong>
+                            {getItemAltUnitLabel(it) ? ` (Alt: ${getItemAltUnitLabel(it)})` : ""}
+                            {" • "}Avg Cost: <strong>₹{Number(it.avg_cost).toFixed(2)}</strong>
+                          </div>
+                          <div className={`text-[10px] font-mono mt-0.5 ${isHi ? "text-amber-200" : "text-slate-700"}`}>
+                            {lastRates?.lastPurch && lastRates.lastPurch > 0
+                              ? `Last Purch: ₹${lastRates.lastPurch.toLocaleString("en-IN")}`
+                              : "Last Purch: —"}
+                            {" • "}
+                            {lastRates?.lastSale && lastRates.lastSale > 0
+                              ? `Last Sale: ₹${lastRates.lastSale.toLocaleString("en-IN")}`
+                              : "Last Sale: —"}
                             {asOf && it.effective_from ? ` • Eff ${it.effective_from}` : ""}
                           </div>
                         </button>
-                        <button
-                          type="button"
-                          onClick={() => openEditStockItemModal(it)}
-                          className={`shrink-0 rounded border px-2 py-1 text-[10px] font-semibold ${
-                            isHi
-                              ? "border-white/40 bg-white/15 text-white hover:bg-white hover:text-[#4c3cce]"
-                              : "border-slate-300 bg-white text-slate-700 hover:bg-indigo-50 hover:text-[#4c3cce]"
-                          }`}
-                        >
-                          Edit
-                        </button>
+                        <div className="shrink-0 flex flex-col gap-1">
+                          <button
+                            type="button"
+                            onClick={() => setItemHistoryModalName(it.name)}
+                            className={`rounded border px-2 py-0.5 text-[9.5px] font-bold ${
+                              isHi
+                                ? "border-white/40 bg-white/15 text-white hover:bg-white hover:text-[#4c3cce]"
+                                : "border-emerald-300 bg-emerald-50 text-emerald-800 hover:bg-emerald-100"
+                            }`}
+                            title="Shortcut: Alt+H — View 3-line Cost, Purchase & Selling Price History"
+                          >
+                            Alt+H
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => openEditStockItemModal(it)}
+                            className={`rounded border px-2 py-0.5 text-[10px] font-semibold ${
+                              isHi
+                                ? "border-white/40 bg-white/15 text-white hover:bg-white hover:text-[#4c3cce]"
+                                : "border-slate-300 bg-white text-slate-700 hover:bg-indigo-50 hover:text-[#4c3cce]"
+                            }`}
+                          >
+                            Edit
+                          </button>
+                        </div>
                       </div>
                       );
                     })}
@@ -12174,7 +12379,7 @@ export function SalesInvoiceStudio({
 
               {rightPanelMode === "PARTIES" && (() => {
                 const q = rightPanelSearch.trim() || partyQuery.trim();
-                const list = filterAndRankFuzzy(parties, q, (p) => [
+                const list = filterAndRankFuzzy(dedupedParties, q, (p) => [
                   p.name,
                   p.gstin,
                   p.party_code,
@@ -12520,7 +12725,7 @@ export function SalesInvoiceStudio({
                         <button
                           type="button"
                           disabled={busy}
-                          onClick={handleGenerateEwayBill}
+                          onClick={() => void handleGenerateEwayBill()}
                           className="sm:col-span-2 inline-flex items-center justify-center gap-1 rounded-lg bg-amber-500 px-2.5 py-1.5 font-semibold text-slate-950 hover:bg-amber-400 disabled:opacity-50"
                         >
                           <Truck className="h-3.5 w-3.5" /> E-Way Bill
@@ -16116,6 +16321,23 @@ export function SalesInvoiceStudio({
                     </div>
                   </div>
                 </div>
+                {txRows.length > 0 && isParty && (
+                  <PartyPivotAndBalanceGraph txRows={ledgerWithBalance} />
+                )}
+                {txRows.length > 0 && !isParty && (() => {
+                  const totalCompanyExp = accounts
+                    .filter((a) => a.account_group === "EXPENSE")
+                    .reduce((sum, a) => {
+                      const tb = trialBalance.find((t) => t.accountId === a.id);
+                      return sum + Math.max(0, Number(tb?.netBalance || 0));
+                    }, 0);
+                  return (
+                    <ExpenseMonthlyAndSharePanel
+                      txRows={ledgerWithBalance}
+                      totalCompanyExpenses={totalCompanyExp}
+                    />
+                  );
+                })()}
                 {txRows.length > 0 && (
                   <svg viewBox="0 0 640 120" className="w-full h-28 bg-white rounded-lg border border-slate-200">
                     {txRows.slice(-24).map((pt, idx, arr) => {
@@ -16373,6 +16595,18 @@ export function SalesInvoiceStudio({
                     ))}
                   </div>
                 )}
+
+                {/* 3-Line Price & Cost Timeline Chart (Selling vs Avg Cost vs Last Purchase) */}
+                <ItemThreeLinePriceChart
+                  entries={allHistEntries.map((x) => ({
+                    date: x.date,
+                    voucherType: x.voucherType,
+                    qty: x.qty,
+                    rate: x.rate,
+                    partyName: x.partyName,
+                  }))}
+                  fallbackAvgCost={avgPurch}
+                />
 
                 {/* 360° Two-Pane Purchases vs Sales (Stock Query Layout) */}
                 <div className="grid grid-cols-1 lg:grid-cols-2 gap-3">
@@ -17173,35 +17407,99 @@ export function SalesInvoiceStudio({
         onChangeVehicleInsExpiry={setVehicleInsExpiry}
         onVerifyGstin={handleVerifyEwayGstin}
         onSavePartAB={() => void handleSaveEwayPartAB()}
-        onGenerateEway={() => void handleGenerateEwayBill()}
+        onGenerateEway={(opts) => void handleGenerateEwayBill(opts)}
         onDownloadNicPdf={() => void handleDirectEwayPdfDownload("nic_portal")}
         onDownloadDetailedPdf={() => void handleDirectEwayPdfDownload("nic_detailed")}
-        onClose={() => setShowEwayPopup(false)}
+        onClose={() => {
+          setEwayForceOpenCreds(false);
+          setShowEwayPopup(false);
+        }}
+        savedEwayUsername={currentEntity?.eway_username || ""}
+        hasSavedEwayPassword={Boolean(currentEntity?.eway_password_enc)}
+        hasSavedEwayApiKey={Boolean(currentEntity?.eway_api_key_enc)}
+        forceOpenCreds={ewayForceOpenCreds}
+        onClearForceOpenCreds={() => setEwayForceOpenCreds(false)}
+        onSaveCredentials={handleSaveEwayCredentials}
       />
 
       {/* myBillBook-Style Interactive Canvas Zone Popups */}
       {canvasModal !== "NONE" && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/55 p-3 backdrop-blur-[1px]">
-          <div className="w-full max-w-xl max-h-[90vh] flex flex-col rounded-2xl border border-slate-200 bg-white shadow-2xl overflow-hidden">
-            <div className="px-4 py-3 bg-[#1c1f2e] text-white flex items-center justify-between">
+        <div
+          className={`fixed inset-0 z-50 flex items-center ${
+            canvasModal === "ITEM" ? "justify-start lg:pl-6 justify-center" : "justify-center"
+          } bg-slate-900/55 p-3 backdrop-blur-[1px]`}
+        >
+          <div
+            className={`w-full ${
+              canvasModal === "ITEM" ? "max-w-6xl" : "max-w-2xl"
+            } max-h-[92vh] flex flex-col rounded-2xl border border-slate-200 bg-white shadow-2xl overflow-hidden`}
+          >
+            <div className="px-4 py-3 bg-[#1c1f2e] text-white flex items-center justify-between shrink-0">
               <span className="text-xs font-extrabold tracking-wide uppercase">
                 {canvasModal === "PARTY"
                   ? `${isSales ? "Customer (Bill To)" : "Supplier (Bill From)"} & Order Details`
                   : canvasModal === "BILL"
-                    ? "Invoice / Bill Details & Vehicle No."
+                    ? "Invoice / Bill Details, Seller Reg. Address & Vehicle No."
                     : canvasModal === "ITEM"
-                      ? `Item / Service #${canvasItemIdx + 1}`
+                      ? canvasItemIsNew
+                        ? "Add Item / Service (Pick Created Item or Create New + Full GST Profile)"
+                        : `Edit Item / Service #${canvasItemIdx + 1} (Full GST Profile & Units)`
                       : canvasModal === "CHARGES"
                         ? "Additional Charges, Discounts & TDS"
-                        : "Notes, Terms, Bank & Bill Attachment"}
+                        : "Notes, Terms, Bank Details (Rule 46) & Attachments"}
               </span>
-              <button
-                type="button"
-                onClick={() => setCanvasModal("NONE")}
-                className="rounded p-1 hover:bg-white/15"
-              >
-                <X className="h-4 w-4" />
-              </button>
+              <div className="flex items-center gap-2">
+                {canvasModal === "ITEM" && !canvasItemIsNew && rows.length > 1 && (
+                  <div className="inline-flex gap-1">
+                    <button
+                      type="button"
+                      disabled={canvasItemIdx <= 0}
+                      onClick={() => {
+                        if (canvasItemIdx <= 0) return;
+                        setRows((prev) => {
+                          const next = [...prev];
+                          [next[canvasItemIdx - 1], next[canvasItemIdx]] = [next[canvasItemIdx], next[canvasItemIdx - 1]];
+                          return next;
+                        });
+                        setCanvasItemIdx((i) => Math.max(0, i - 1));
+                      }}
+                      className="rounded bg-white/15 px-2 py-0.5 text-[10px] font-bold hover:bg-white/25 disabled:opacity-35"
+                      title="Move row up"
+                    >
+                      ↑ Up
+                    </button>
+                    <button
+                      type="button"
+                      disabled={canvasItemIdx >= rows.length - 1}
+                      onClick={() => {
+                        if (canvasItemIdx >= rows.length - 1) return;
+                        setRows((prev) => {
+                          const next = [...prev];
+                          [next[canvasItemIdx], next[canvasItemIdx + 1]] = [next[canvasItemIdx + 1], next[canvasItemIdx]];
+                          return next;
+                        });
+                        setCanvasItemIdx((i) => i + 1);
+                      }}
+                      className="rounded bg-white/15 px-2 py-0.5 text-[10px] font-bold hover:bg-white/25 disabled:opacity-35"
+                      title="Move row down"
+                    >
+                      ↓ Down
+                    </button>
+                  </div>
+                )}
+                <button
+                  type="button"
+                  onClick={() => {
+                    setCanvasItemDraft(null);
+                    setCanvasItemError(null);
+                    setPopupPartySearchOpen(false);
+                    setCanvasModal("NONE");
+                  }}
+                  className="rounded p-1 hover:bg-white/15"
+                >
+                  <X className="h-4 w-4" />
+                </button>
+              </div>
             </div>
 
             <div className="p-4 overflow-y-auto space-y-3 text-xs">
@@ -17220,26 +17518,34 @@ export function SalesInvoiceStudio({
                     <div>
                       <input
                         value={partyName}
+                        onFocus={() => setPopupPartySearchOpen(true)}
+                        onBlur={() => setTimeout(() => setPopupPartySearchOpen(false), 180)}
                         onChange={(e) => {
                           setPartyName(e.target.value);
                           setPartyQuery(e.target.value);
+                          setSelectedPartyId("");
+                          setPopupPartySearchOpen(true);
                         }}
                         placeholder={isSales ? "Search or type Customer Name *" : "Search or type Supplier Name *"}
                         className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs font-semibold"
                       />
-                      {partyQuery.trim().length > 0 && (
-                        <div className="mt-1 max-h-28 overflow-y-auto rounded-lg border border-slate-200 divide-y divide-slate-100 bg-white">
-                          {filterAndRankFuzzy(parties, partyQuery, (p) => [p.name, p.gstin || "", p.party_code || ""])
-                            .slice(0, 6)
+                      {popupPartySearchOpen && partyQuery.trim().length > 0 && (
+                        <div className="mt-1 max-h-40 overflow-y-auto rounded-lg border border-indigo-200 divide-y divide-slate-100 bg-white shadow-md">
+                          {filterAndRankFuzzy(dedupedParties, partyQuery, (p) => [p.name, p.gstin || "", p.party_code || ""])
+                            .slice(0, 8)
                             .map((p) => (
                               <button
                                 key={p.id}
                                 type="button"
-                                onClick={() => selectExistingParty(p, false)}
-                                className="w-full text-left px-3 py-1.5 hover:bg-indigo-50 flex justify-between text-[11px]"
+                                onMouseDown={(ev) => {
+                                  ev.preventDefault();
+                                  selectExistingParty(p, false);
+                                  setPopupPartySearchOpen(false);
+                                }}
+                                className="w-full text-left px-3 py-1.5 hover:bg-indigo-50 flex justify-between gap-2 text-[11px]"
                               >
-                                <span className="font-semibold text-slate-900">{p.name}</span>
-                                <span className="font-mono text-slate-500">{p.gstin || "Unreg"}</span>
+                                <span className="font-semibold text-slate-900 truncate">{p.name}</span>
+                                <span className="font-mono text-slate-500 shrink-0">{p.gstin || "Unreg"}</span>
                               </button>
                             ))}
                         </div>
@@ -17335,7 +17641,8 @@ export function SalesInvoiceStudio({
                         maxLength={15}
                         className="rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 font-mono uppercase"
                       />
-                      <input
+                      <textarea
+                        rows={2}
                         value={consigneeAddress}
                         onChange={(e) => setConsigneeAddress(e.target.value)}
                         placeholder="Delivery Street Address"
@@ -17398,7 +17705,8 @@ export function SalesInvoiceStudio({
                         maxLength={15}
                         className="rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 font-mono uppercase"
                       />
-                      <input
+                      <textarea
+                        rows={2}
                         value={dispatchFromAddress}
                         onChange={(e) => setDispatchFromAddress(e.target.value)}
                         placeholder="Origin Street Address"
@@ -17594,163 +17902,526 @@ export function SalesInvoiceStudio({
                   >
                     <Truck className="h-4 w-4" /> Open Full E-Way Bill Manager (Part-A &amp; Part-B)
                   </button>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setCanvasModal("NONE");
-                      setShowPackingModal(true);
-                    }}
-                    className={`w-full inline-flex items-center justify-center gap-1.5 rounded-lg border px-3 py-2 text-xs font-bold transition ${
-                      packingList.enabled
-                        ? "border-emerald-400 bg-emerald-50 text-emerald-900"
-                        : "border-slate-300 bg-white text-slate-700 hover:bg-slate-50"
-                    }`}
-                  >
-                    <Boxes className="h-4 w-4" />
-                    {packingList.enabled
-                      ? `Edit Nested Packing List (${packingListSummary.badgeText})`
-                      : "Optional: Enable Nested Packing List (n × n × n)"}
-                  </button>
+
+                  {/* SAP SD/MM Standard Other Billing Information */}
+                  <div className="rounded-xl border border-slate-200 bg-slate-50/80 p-3 space-y-2">
+                    <div className="flex items-center justify-between">
+                      <span className="text-[10.5px] font-extrabold uppercase tracking-wider text-slate-800">
+                        Other Information (SAP SD / MM Standard Fields)
+                      </span>
+                      <span className="text-[9.5px] font-mono text-slate-500">Reference Only — Not Printed</span>
+                    </div>
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                      {(
+                        [
+                          ["Sales Order / Ref No.", "e.g. SO-2026-019"],
+                          ["Delivery Challan / PGI No.", "e.g. DC-8821"],
+                          ["Customer PO Date", "e.g. 2026-12-20"],
+                          ["Incoterms / Delivery Terms", "e.g. FOB / CIF / EXW / FOR"],
+                          ["Plant / Profit / Cost Center", "e.g. Plant-01 / CC-Delhi"],
+                          ["Sales Rep / Account Owner", "e.g. Rajesh Sharma"],
+                          ["Payment Mode", "e.g. NEFT / UPI / 30 Days Credit"],
+                          ["Jurisdiction / Court City", "e.g. Subject to Delhi Jurisdiction"],
+                        ] as const
+                      ).map(([lbl, ph]) => {
+                        const cur = billCustomFields.find((f) => f.label === lbl)?.value || "";
+                        return (
+                          <div key={lbl}>
+                            <label className="block text-[9.5px] font-bold text-slate-600 mb-0.5">{lbl}</label>
+                            <input
+                              value={cur}
+                              onChange={(e) => {
+                                const val = e.target.value;
+                                setBillCustomFields((prev) => {
+                                  const without = prev.filter((x) => x.label !== lbl);
+                                  if (!val.trim()) return without;
+                                  return [...without, { id: `sap_${lbl.replace(/\W+/g, "_")}`, label: lbl, value: val }];
+                                });
+                              }}
+                              placeholder={ph}
+                              className="w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1 text-[11px]"
+                            />
+                          </div>
+                        );
+                      })}
+                    </div>
+                  </div>
                 </>
               )}
 
               {canvasModal === "ITEM" && (() => {
-                const row = rows[canvasItemIdx] ?? rows[0];
-                if (!row) return null;
-                const updateRow = (patch: Partial<InvoiceItemRow>) =>
-                  setRows((prev) => prev.map((r) => (r.id === row.id ? { ...r, ...patch } : r)));
+                const draft = canvasItemDraft ?? makeEmptyItemRow();
+                const patchDraft = (patch: Partial<InvoiceItemRow>) => {
+                  setCanvasItemError(null);
+                  setCanvasItemDraft((prev) => ({ ...(prev ?? draft), ...patch }));
+                };
+                const matchedMaster = draft.description.trim()
+                  ? dedupedInventoryItems.find(
+                      (it) => it.name.trim().toLowerCase() === draft.description.trim().toLowerCase()
+                    ) ?? null
+                  : null;
+                const liveQuery = (itemPickerFilter.trim() || draft.description.trim());
+                const liveMatches = filterAndRankFuzzy(dedupedInventoryItems, liveQuery, (it) => [
+                  it.name,
+                  it.sku || "",
+                  it.hsn_code || "",
+                  it.description || "",
+                  String(Number(it.avg_cost || 0) || ""),
+                  String(Number(it.gst_rate || 0)),
+                  it.unit || "",
+                ]).slice(0, 40);
+                const applyMasterToDraft = (it: InventoryItem) => {
+                  setCanvasItemError(null);
+                  patchDraft({
+                    description: it.name,
+                    hsnCode: it.hsn_code || draft.hsnCode,
+                    gstRate: String(Number(it.gst_rate ?? 18)),
+                    unit: it.unit || "PCS",
+                    altUnit: getItemAltUnitLabel(it),
+                    rateUnitCode: it.unit || "PCS",
+                    unitLocked: true,
+                    rate: Number(it.avg_cost || 0) > 0 ? String(Number(it.avg_cost)) : draft.rate,
+                    extraDescription: it.description || draft.extraDescription || "",
+                    showExtraDesc: Boolean(it.description || draft.extraDescription),
+                    taxabilityType: Number(it.gst_rate ?? 0) > 0 ? "Taxable" : "Exempt",
+                    supplyType: (it.hsn_code || "").startsWith("99") ? "Services" : "Goods",
+                    godowns: [
+                      {
+                        id: draft.godowns?.[0]?.id || `gd_${draft.id}`,
+                        godown: draft.godown || "Main Location",
+                        qty: draft.qty,
+                        rate: Number(it.avg_cost || 0) > 0 ? String(Number(it.avg_cost)) : draft.rate,
+                        unit: it.unit || "PCS",
+                      },
+                    ],
+                  });
+                };
                 return (
-                  <div className="space-y-3">
-                    <div>
-                      <label className="block text-[10.5px] font-bold text-slate-600 mb-0.5">
-                        Item / Service Name (Auto-matches DB or Auto-Creates on Save)
-                      </label>
+                  <div className="grid grid-cols-1 lg:grid-cols-12 gap-4">
+                    {/* LEFT: Full Item, Units, GST Profile & Multi-Line Description */}
+                    <div className="lg:col-span-7 space-y-3">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <label className="text-[10.5px] font-bold uppercase tracking-wide text-slate-600">
+                          Item / Service Name <span className="text-rose-600">*</span>
+                        </label>
+                        <div className="flex items-center gap-1.5">
+                          {matchedMaster && (
+                            <button
+                              type="button"
+                              onClick={() => openEditStockItemModal(matchedMaster)}
+                              className="rounded border border-slate-300 bg-slate-50 px-2 py-0.5 text-[10px] font-bold text-slate-700 hover:bg-indigo-50 hover:text-[#4c3cce]"
+                            >
+                              Edit Master Item
+                            </button>
+                          )}
+                          <button
+                            type="button"
+                            onClick={() => openCreateStockItemModal(draft)}
+                            className="rounded bg-[#4c3cce] px-2.5 py-0.5 text-[10px] font-bold text-white hover:bg-[#3f31b8]"
+                          >
+                            + Create New Item (Full GST/Units)
+                          </button>
+                        </div>
+                      </div>
                       <input
-                        value={row.description}
-                        onChange={(e) => updateRow({ description: e.target.value })}
-                        placeholder="Search or enter new item name..."
-                        className="w-full rounded-lg border border-slate-300 px-3 py-2 text-xs font-semibold"
+                        value={draft.description}
+                        onChange={(e) => {
+                          patchDraft({ description: e.target.value });
+                          setItemPickerFilter(e.target.value);
+                        }}
+                        placeholder="Type name, HSN or rate to pick from right list..."
+                        className={`w-full rounded-lg border px-3 py-2 text-xs font-semibold ${
+                          draft.description.trim() && !matchedMaster
+                            ? "border-amber-400 bg-amber-50/40"
+                            : "border-slate-300 bg-white"
+                        }`}
                       />
-                      {row.description.trim().length > 1 && (
-                        <div className="mt-1 max-h-28 overflow-y-auto rounded-lg border border-slate-200 divide-y divide-slate-100 bg-slate-50">
-                          {filterAndRankFuzzy(inventoryItems, row.description, (it) => [it.name, it.sku, it.hsn_code])
-                            .slice(0, 5)
-                            .map((it) => (
-                              <button
-                                key={it.id}
-                                type="button"
-                                onClick={() =>
-                                  updateRow({
-                                    description: it.name,
-                                    hsnCode: it.hsn_code || row.hsnCode,
-                                    gstRate: String(Number(it.gst_rate || 18)),
-                                    unit: it.unit || row.unit,
-                                    unitLocked: true,
-                                    rate: row.rate || String(Number(it.avg_cost || 0) || ""),
-                                  })
-                                }
-                                className="w-full text-left px-2.5 py-1 hover:bg-indigo-50 flex justify-between text-[11px]"
-                              >
-                                <span className="font-semibold text-slate-900">{it.name}</span>
-                                <span className="font-mono text-slate-500">
-                                  HSN {it.hsn_code} • {Number(it.gst_rate || 0)}% • {it.unit}
-                                </span>
-                              </button>
-                            ))}
+                      {draft.description.trim() && !matchedMaster && (
+                        <div className="rounded-lg border border-amber-300 bg-amber-50 px-2.5 py-1.5 text-[10.5px] text-amber-950 font-semibold">
+                          Uncreated item &quot;{draft.description.trim()}&quot; — pick a created item on the right, or click <strong>+ Create New Item</strong> above. Uncreated items are NOT added to the invoice list.
                         </div>
                       )}
-                    </div>
-                    <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
-                      <div>
-                        <label className="block text-[10px] font-bold text-slate-500 mb-0.5">Qty</label>
-                        <input
-                          type="number"
-                          min={0}
-                          step="any"
-                          value={row.qty}
-                          onChange={(e) => updateRow({ qty: e.target.value })}
-                          className="w-full rounded-lg border border-slate-300 px-2.5 py-1.5 font-mono font-bold"
-                        />
+                      {canvasItemError && (
+                        <div className="rounded-lg border border-rose-300 bg-rose-50 px-2.5 py-1.5 text-[11px] font-bold text-rose-700">
+                          {canvasItemError}
+                        </div>
+                      )}
+
+                      {/* Primary Qty / Unit / Rate / Discount */}
+                      <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+                        <div>
+                          <label className="block text-[10px] font-bold text-slate-500 mb-0.5">Qty</label>
+                          <input
+                            type="number"
+                            min={0}
+                            step="any"
+                            value={draft.qty}
+                            onChange={(e) => patchDraft({ qty: e.target.value })}
+                            className="w-full rounded-lg border border-slate-300 px-2.5 py-1.5 font-mono font-bold"
+                          />
+                        </div>
+                        <div>
+                          <label className="block text-[10px] font-bold text-slate-500 mb-0.5">Primary Unit</label>
+                          <input
+                            value={draft.unit}
+                            onChange={(e) => patchDraft({ unit: e.target.value })}
+                            placeholder="PCS / KGS"
+                            className="w-full rounded-lg border border-slate-300 px-2.5 py-1.5 font-mono uppercase"
+                          />
+                        </div>
+                        <div>
+                          <label className="block text-[10px] font-bold text-slate-500 mb-0.5">Rate ({activeCurrency.symbol})</label>
+                          <input
+                            type="number"
+                            min={0}
+                            step="any"
+                            value={draft.rate}
+                            onChange={(e) => patchDraft({ rate: e.target.value })}
+                            className="w-full rounded-lg border border-slate-300 px-2.5 py-1.5 font-mono font-bold"
+                          />
+                        </div>
+                        <div>
+                          <label className="block text-[10px] font-bold text-slate-500 mb-0.5">Discount %</label>
+                          <input
+                            type="number"
+                            min={0}
+                            max={100}
+                            step="any"
+                            value={draft.discountPct}
+                            onChange={(e) => patchDraft({ discountPct: e.target.value })}
+                            className="w-full rounded-lg border border-slate-300 px-2.5 py-1.5 font-mono"
+                          />
+                        </div>
                       </div>
-                      <div>
-                        <label className="block text-[10px] font-bold text-slate-500 mb-0.5">Unit</label>
-                        <input
-                          value={row.unit}
-                          onChange={(e) => updateRow({ unit: e.target.value })}
-                          placeholder="PCS / KGS"
-                          className="w-full rounded-lg border border-slate-300 px-2.5 py-1.5 font-mono uppercase"
-                        />
+
+                      {/* Alternate Unit & Godown */}
+                      <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+                        <div>
+                          <label className="block text-[10px] font-bold text-slate-500 mb-0.5">Alt Qty (Optional)</label>
+                          <input
+                            type="number"
+                            min={0}
+                            step="any"
+                            value={draft.altQty}
+                            onChange={(e) => patchDraft({ altQty: e.target.value, altManualOverride: true })}
+                            placeholder="0"
+                            className="w-full rounded-lg border border-slate-200 px-2.5 py-1.5 font-mono"
+                          />
+                        </div>
+                        <div>
+                          <label className="block text-[10px] font-bold text-slate-500 mb-0.5">Alt Unit</label>
+                          <input
+                            value={draft.altUnit}
+                            onChange={(e) => patchDraft({ altUnit: e.target.value.toUpperCase() })}
+                            placeholder="KGS / CTN"
+                            className="w-full rounded-lg border border-slate-200 px-2.5 py-1.5 font-mono uppercase"
+                          />
+                        </div>
+                        <div>
+                          <label className="block text-[10px] font-bold text-slate-500 mb-0.5">Rate Per Unit</label>
+                          <select
+                            value={draft.rateUnitCode || draft.unit}
+                            onChange={(e) => patchDraft({ rateUnitCode: e.target.value })}
+                            className="w-full rounded-lg border border-slate-200 bg-white px-2 py-1.5 font-mono uppercase"
+                          >
+                            <option value={draft.unit}>{draft.unit || "PCS"}</option>
+                            {draft.altUnit && <option value={draft.altUnit}>{draft.altUnit}</option>}
+                          </select>
+                        </div>
+                        <div>
+                          <label className="block text-[10px] font-bold text-slate-500 mb-0.5">Godown / Loc</label>
+                          <input
+                            value={draft.godown}
+                            onChange={(e) =>
+                              patchDraft({
+                                godown: e.target.value,
+                                godowns: [{ id: draft.godowns?.[0]?.id || `gd_${draft.id}`, godown: e.target.value, qty: draft.qty, rate: draft.rate, unit: draft.unit }],
+                              })
+                            }
+                            className="w-full rounded-lg border border-slate-200 px-2.5 py-1.5"
+                          />
+                        </div>
                       </div>
-                      <div>
-                        <label className="block text-[10px] font-bold text-slate-500 mb-0.5">Rate ({activeCurrency.symbol})</label>
-                        <input
-                          type="number"
-                          min={0}
-                          step="any"
-                          value={row.rate}
-                          onChange={(e) => updateRow({ rate: e.target.value })}
-                          className="w-full rounded-lg border border-slate-300 px-2.5 py-1.5 font-mono font-bold"
-                        />
-                      </div>
-                      <div>
-                        <label className="block text-[10px] font-bold text-slate-500 mb-0.5">Discount %</label>
-                        <input
-                          type="number"
-                          min={0}
-                          max={100}
-                          step="any"
-                          value={row.discountPct}
-                          onChange={(e) => updateRow({ discountPct: e.target.value })}
-                          className="w-full rounded-lg border border-slate-300 px-2.5 py-1.5 font-mono"
-                        />
-                      </div>
-                    </div>
-                    <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
-                      <div>
-                        <label className="block text-[10px] font-bold text-slate-500 mb-0.5">HSN / SAC</label>
-                        <input
-                          value={row.hsnCode}
-                          onChange={(e) => updateRow({ hsnCode: e.target.value, manualHsn: true })}
-                          placeholder="HSN / SAC"
-                          className="w-full rounded-lg border border-slate-300 px-2.5 py-1.5 font-mono"
-                        />
-                      </div>
-                      <div>
-                        <label className="block text-[10px] font-bold text-slate-500 mb-0.5">GST Rate %</label>
-                        <select
-                          value={row.gstRate || "18"}
-                          onChange={(e) => updateRow({ gstRate: e.target.value })}
-                          className="w-full rounded-lg border border-slate-300 px-2.5 py-1.5 font-mono font-bold"
+
+                      {/* Item-Level Optional Nested Packing List (n × n × n) */}
+                      <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-emerald-200 bg-emerald-50/40 px-3 py-2">
+                        <div className="text-[10.5px] text-emerald-950">
+                          <strong>Item Packing List (Optional):</strong>{" "}
+                          {packingList.enabled && packingList.entries.some((e) => e.invoiceRowId === draft.id || (draft.description && e.itemName.trim().toLowerCase() === draft.description.trim().toLowerCase()))
+                            ? packingListSummary.badgeText
+                            : "Configure Carton × Packet × Pouch × Pcs for this item"}
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            if (draft.description.trim() && !packingList.entries.some((e) => e.invoiceRowId === draft.id)) {
+                              setPackingList((prev) => ({
+                                ...prev,
+                                enabled: true,
+                                entries: [
+                                  ...prev.entries,
+                                  {
+                                    id: `pk_${Date.now()}`,
+                                    invoiceRowId: draft.id,
+                                    itemName: draft.description.trim(),
+                                    levels: [
+                                      { label: "Carton", count: 1 },
+                                      { label: "Packet", count: 1 },
+                                      { label: (draft.unit || "PCS").toUpperCase() === "PCS" ? "Pcs" : (draft.unit || "PCS").toUpperCase(), count: Number(draft.qty) > 0 ? Number(draft.qty) : 1 },
+                                    ],
+                                  },
+                                ],
+                              }));
+                            }
+                            setShowPackingModal(true);
+                          }}
+                          className="inline-flex items-center gap-1 rounded-md border border-emerald-400 bg-white px-2.5 py-1 text-[10.5px] font-bold text-emerald-900 hover:bg-emerald-100"
                         >
-                          <option value="0">0% (Exempt / Nil)</option>
-                          <option value="5">5%</option>
-                          <option value="12">12%</option>
-                          <option value="18">18%</option>
-                          <option value="28">28%</option>
-                        </select>
+                          <Boxes className="h-3.5 w-3.5" /> Configure Packing (n×n×n)
+                        </button>
                       </div>
+
+                      {/* Full GST Profile Configuration Box */}
+                      <div className="rounded-xl border border-indigo-200 bg-indigo-50/40 p-3 space-y-2.5">
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <span className="text-[10.5px] font-extrabold uppercase tracking-wider text-indigo-950">
+                            GST Profile &amp; Statutory Configuration
+                          </span>
+                          {!canvasItemIsNew && (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setRows((prev) => prev.map((r) => (r.id === draft.id ? draft : r)));
+                                setCanvasModal("NONE");
+                                setConfigRowId(draft.id);
+                              }}
+                              className="text-[10px] font-bold text-[#4c3cce] hover:underline"
+                            >
+                              Open Full GST Tax Popup →
+                            </button>
+                          )}
+                        </div>
+                        <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+                          <div>
+                            <label className="block text-[10px] font-bold text-slate-600 mb-0.5">Supply Type</label>
+                            <select
+                              value={draft.supplyType}
+                              onChange={(e) => patchDraft({ supplyType: e.target.value as InvoiceItemRow["supplyType"] })}
+                              className="w-full rounded-lg border border-slate-300 bg-white px-2 py-1.5"
+                            >
+                              <option value="Goods">Goods</option>
+                              <option value="Services">Services</option>
+                              <option value="Capital Goods">Capital Goods</option>
+                            </select>
+                          </div>
+                          <div>
+                            <label className="block text-[10px] font-bold text-slate-600 mb-0.5">Taxability</label>
+                            <select
+                              value={draft.taxabilityType}
+                              onChange={(e) => {
+                                const next = e.target.value as InvoiceItemRow["taxabilityType"];
+                                patchDraft({
+                                  taxabilityType: next,
+                                  gstRate: next === "Taxable" ? draft.gstRate || "18" : "0",
+                                });
+                              }}
+                              className="w-full rounded-lg border border-slate-300 bg-white px-2 py-1.5"
+                            >
+                              <option value="Taxable">Taxable</option>
+                              <option value="Exempt">Exempt</option>
+                              <option value="Nil Rated">Nil Rated</option>
+                              <option value="Non-GST">Non-GST</option>
+                            </select>
+                          </div>
+                          <div>
+                            <label className="block text-[10px] font-bold text-slate-600 mb-0.5">HSN / SAC</label>
+                            <input
+                              value={draft.hsnCode}
+                              onChange={(e) => patchDraft({ hsnCode: e.target.value, manualHsn: true })}
+                              placeholder="HSN / SAC"
+                              className="w-full rounded-lg border border-slate-300 bg-white px-2 py-1.5 font-mono"
+                            />
+                          </div>
+                          <div>
+                            <label className="block text-[10px] font-bold text-slate-600 mb-0.5">GST Rate %</label>
+                            <select
+                              value={draft.gstRate || "18"}
+                              onChange={(e) => patchDraft({ gstRate: e.target.value })}
+                              className="w-full rounded-lg border border-slate-300 bg-white px-2 py-1.5 font-mono font-bold"
+                            >
+                              <option value="0">0% (Exempt/Nil)</option>
+                              <option value="0.25">0.25%</option>
+                              <option value="3">3%</option>
+                              <option value="5">5%</option>
+                              <option value="12">12%</option>
+                              <option value="18">18%</option>
+                              <option value="28">28%</option>
+                            </select>
+                          </div>
+                        </div>
+                        <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 items-center">
+                          <div>
+                            <label className="block text-[10px] font-bold text-slate-600 mb-0.5">
+                              {isSales ? "Sales Ledger" : "Purchase Ledger"}
+                            </label>
+                            <select
+                              value={draft.salesLedgerId || resolvedMainLedgerId}
+                              onChange={(e) => patchDraft({ salesLedgerId: e.target.value })}
+                              className="w-full rounded-lg border border-slate-300 bg-white px-2 py-1.5"
+                            >
+                              {primaryGroupAccounts.map((a) => (
+                                <option key={a.id} value={a.id}>{a.name}</option>
+                              ))}
+                            </select>
+                          </div>
+                          <div>
+                            <label className="block text-[10px] font-bold text-slate-600 mb-0.5">Cess %</label>
+                            <input
+                              type="number"
+                              min={0}
+                              step="0.5"
+                              value={draft.cessRate}
+                              onChange={(e) => patchDraft({ cessRate: e.target.value })}
+                              className="w-full rounded-lg border border-slate-300 bg-white px-2 py-1.5 font-mono"
+                            />
+                          </div>
+                          <div className="flex flex-wrap gap-3 pt-3">
+                            <label className="inline-flex items-center gap-1.5 font-semibold text-slate-800 cursor-pointer">
+                              <input
+                                type="checkbox"
+                                checked={Boolean(draft.isRcm)}
+                                onChange={(e) => patchDraft({ isRcm: e.target.checked })}
+                                className="accent-[#4c3cce]"
+                              />
+                              RCM
+                            </label>
+                            <label className="inline-flex items-center gap-1.5 font-semibold text-slate-800 cursor-pointer">
+                              <input
+                                type="checkbox"
+                                checked={Boolean(draft.useCustomTaxable)}
+                                onChange={(e) => patchDraft({ useCustomTaxable: e.target.checked })}
+                                className="accent-[#4c3cce]"
+                              />
+                              Override Taxable
+                            </label>
+                          </div>
+                        </div>
+                        {draft.useCustomTaxable && (
+                          <input
+                            type="number"
+                            step="0.01"
+                            value={draft.customTaxableValue}
+                            onChange={(e) => patchDraft({ customTaxableValue: e.target.value })}
+                            placeholder="Custom GST Taxable Value (₹ INR — Sec 15 / BOE)"
+                            className="w-full rounded-lg border border-indigo-300 bg-white px-2.5 py-1.5 font-mono"
+                          />
+                        )}
+                      </div>
+
+                      {/* Multi-line Item Description */}
                       <div>
-                        <label className="block text-[10px] font-bold text-slate-500 mb-0.5">Godown</label>
-                        <input
-                          value={row.godown}
+                        <label className="block text-[10px] font-bold text-slate-600 mb-0.5">
+                          Multi-Line Item Description (Optional — Enter for new line)
+                        </label>
+                        <textarea
+                          rows={3}
+                          value={draft.extraDescription || ""}
                           onChange={(e) =>
-                            updateRow({
-                              godown: e.target.value,
-                              godowns: [{ id: row.godowns?.[0]?.id || `gd_${row.id}`, godown: e.target.value, qty: row.qty, rate: row.rate, unit: row.unit }],
+                            patchDraft({
+                              extraDescription: e.target.value,
+                              showExtraDesc: Boolean(e.target.value.trim()),
                             })
                           }
-                          className="w-full rounded-lg border border-slate-300 px-2.5 py-1.5"
+                          placeholder={"Specs, batch/serial no., size, color, warranty...\nPress Enter to add multiple lines."}
+                          className="w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs"
                         />
                       </div>
                     </div>
-                    <div>
-                      <label className="block text-[10px] font-bold text-slate-500 mb-0.5">Extra Description (Optional)</label>
-                      <input
-                        value={row.extraDescription || ""}
-                        onChange={(e) => updateRow({ extraDescription: e.target.value, showExtraDesc: Boolean(e.target.value.trim()) })}
-                        placeholder="Specs, batch, serial no..."
-                        className="w-full rounded-lg border border-slate-200 px-2.5 py-1.5"
-                      />
+
+                    {/* RIGHT: Persistent Live Searchable Stock Master Item List */}
+                    <div className="lg:col-span-5 flex flex-col rounded-xl border border-slate-300 bg-slate-50 overflow-hidden max-h-[68vh]">
+                      <div className="p-2.5 bg-slate-900 text-white space-y-1.5 shrink-0">
+                        <div className="flex items-center justify-between text-[11px] font-bold">
+                          <span>Stock Master Items ({dedupedInventoryItems.length})</span>
+                          <span className="font-mono text-[9.5px] text-emerald-300">Click to Select • Edit</span>
+                        </div>
+                        <input
+                          value={itemPickerFilter}
+                          onChange={(e) => setItemPickerFilter(e.target.value)}
+                          placeholder="Search by Name, HSN, Rate, SKU, Description..."
+                          className="w-full rounded-lg border border-slate-700 bg-white px-2.5 py-1.5 text-xs text-slate-900 focus:outline-none"
+                        />
+                      </div>
+                      <div className="flex-1 overflow-y-auto divide-y divide-slate-200 bg-white">
+                        {liveMatches.map((it) => {
+                          const isSelected = matchedMaster?.id === it.id;
+                          const lr = itemLastRateMap.get(it.name.trim().toLowerCase());
+                          return (
+                            <div
+                              key={it.id}
+                              className={`px-3 py-2 flex items-start justify-between gap-2 transition ${
+                                isSelected ? "bg-indigo-50 border-l-4 border-[#4c3cce]" : "hover:bg-slate-50"
+                              }`}
+                            >
+                              <button
+                                type="button"
+                                onClick={() => applyMasterToDraft(it)}
+                                className="flex-1 text-left min-w-0 space-y-0.5"
+                              >
+                                <div className="text-[11.5px] font-bold text-slate-900 truncate">{it.name}</div>
+                                <div className="flex flex-wrap gap-x-2 gap-y-0.5 text-[10px] font-mono text-slate-600">
+                                  <span>HSN: {it.hsn_code || "—"}</span>
+                                  <span>GST: {Number(it.gst_rate || 0)}%</span>
+                                  <span className="font-semibold text-indigo-800">
+                                    Stock: {Number(it.qty_on_hand || 0).toLocaleString("en-IN")} {it.unit || "PCS"}
+                                    {getItemAltUnitLabel(it) ? ` (Alt: ${getItemAltUnitLabel(it)})` : ""}
+                                  </span>
+                                </div>
+                                <div className="flex flex-wrap gap-x-2 text-[9.5px] font-mono text-slate-700">
+                                  <span className="font-bold text-emerald-700">
+                                    Avg Cost: ₹{Number(it.avg_cost || 0).toLocaleString("en-IN")}
+                                  </span>
+                                  <span>Purch: {lr?.lastPurch ? `₹${lr.lastPurch.toLocaleString("en-IN")}` : "—"}</span>
+                                  <span>Sale: {lr?.lastSale ? `₹${lr.lastSale.toLocaleString("en-IN")}` : "—"}</span>
+                                </div>
+                                {it.description && (
+                                  <div className="text-[9.5px] text-slate-500 line-clamp-1">{it.description}</div>
+                                )}
+                              </button>
+                              <div className="shrink-0 flex flex-col gap-1">
+                                <button
+                                  type="button"
+                                  onClick={() => setItemHistoryModalName(it.name)}
+                                  className="rounded border border-emerald-300 bg-emerald-50 px-2 py-0.5 text-[9.5px] font-bold text-emerald-800 hover:bg-emerald-100"
+                                  title="Shortcut: Alt+H — View 3-line Cost, Purchase & Selling Price History"
+                                >
+                                  Alt+H
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => openEditStockItemModal(it)}
+                                  className="rounded border border-slate-300 bg-white px-2 py-0.5 text-[10px] font-bold text-slate-700 hover:bg-indigo-50 hover:text-[#4c3cce]"
+                                  title="Edit item name, HSN, GST, unit, rate or description"
+                                >
+                                  Edit
+                                </button>
+                              </div>
+                            </div>
+                          );
+                        })}
+                        {liveMatches.length === 0 && (
+                          <div className="p-5 text-center space-y-2 text-xs text-slate-500">
+                            <div>No created Stock Item matching &quot;{liveQuery}&quot;.</div>
+                            <button
+                              type="button"
+                              onClick={() => openCreateStockItemModal(draft)}
+                              className="rounded-lg bg-[#4c3cce] px-3 py-1.5 text-[11px] font-bold text-white"
+                            >
+                              + Create &quot;{liveQuery}&quot; in Stock Master
+                            </button>
+                          </div>
+                        )}
+                      </div>
                     </div>
                   </div>
                 );
@@ -17839,10 +18510,55 @@ export function SalesInvoiceStudio({
 
               {canvasModal === "FOOTER" && (
                 <div className="space-y-3">
-                  <div>
-                    <label className="block text-[10.5px] font-bold text-slate-600 mb-0.5">Narration / Notes</label>
+                  {/* Quick Rule 46 Seller Reg. Office Address & Bank Details */}
+                  <div className="rounded-xl border border-indigo-200 bg-indigo-50/40 p-3 space-y-2">
+                    <div className="text-[10.5px] font-extrabold uppercase tracking-wider text-indigo-950">
+                      Rule 46 Mandatory: Seller Reg. Office Address &amp; Bank Details (Saved to Company)
+                    </div>
                     <textarea
                       rows={2}
+                      value={inlineSellerAddress}
+                      onChange={(e) => setInlineSellerAddress(e.target.value)}
+                      placeholder="Registered Office Address (printed under Company Name)..."
+                      className="w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs"
+                    />
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                      <input
+                        value={inlineBankHolder}
+                        onChange={(e) => setInlineBankHolder(e.target.value)}
+                        placeholder="Account Holder Name"
+                        className="rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs"
+                      />
+                      <input
+                        value={inlineBankName}
+                        onChange={(e) => setInlineBankName(e.target.value)}
+                        placeholder="Bank Name (e.g. HDFC Bank)"
+                        className="rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs"
+                      />
+                      <input
+                        value={inlineBankAcc}
+                        onChange={(e) => setInlineBankAcc(e.target.value)}
+                        placeholder="Account Number"
+                        className="rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs font-mono"
+                      />
+                      <input
+                        value={inlineBankIfsc}
+                        onChange={(e) => setInlineBankIfsc(e.target.value.toUpperCase())}
+                        placeholder="IFSC Code"
+                        className="rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs font-mono uppercase"
+                      />
+                      <input
+                        value={inlineBankBranch}
+                        onChange={(e) => setInlineBankBranch(e.target.value)}
+                        placeholder="Branch Name (Optional)"
+                        className="sm:col-span-2 rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs"
+                      />
+                    </div>
+                  </div>
+                  <div>
+                    <label className="block text-[10.5px] font-bold text-slate-600 mb-0.5">Narration / Multi-Line Description</label>
+                    <textarea
+                      rows={3}
                       value={narration}
                       onChange={(e) => setNarration(e.target.value)}
                       className="w-full rounded-lg border border-slate-300 px-2.5 py-1.5"
@@ -17893,14 +18609,117 @@ export function SalesInvoiceStudio({
               )}
             </div>
 
-            <div className="px-4 py-2.5 bg-slate-50 border-t border-slate-200 flex justify-end">
-              <button
-                type="button"
-                onClick={() => setCanvasModal("NONE")}
-                className="rounded-lg bg-[#4c3cce] px-5 py-1.5 text-xs font-bold text-white hover:bg-[#3f31b8]"
-              >
-                Done — Update Invoice
-              </button>
+            <div className="px-4 py-2.5 bg-slate-50 border-t border-slate-200 flex items-center justify-between gap-2 shrink-0">
+              <div className="text-[10.5px] text-slate-500">
+                {canvasModal === "ITEM" ? "Cancel (X) keeps invoice unchanged — only created items can be added." : ""}
+              </div>
+              <div className="flex items-center gap-2">
+                {canvasModal === "ITEM" && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setCanvasItemDraft(null);
+                      setCanvasItemError(null);
+                      setCanvasModal("NONE");
+                    }}
+                    className="rounded-lg border border-slate-300 bg-white px-4 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-100"
+                  >
+                    Cancel
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={async () => {
+                    if (canvasModal === "ITEM" && canvasItemDraft) {
+                      const cleanName = canvasItemDraft.description.trim();
+                      if (!cleanName) {
+                        setCanvasItemError("Select a created Stock Item from the right list first.");
+                        return;
+                      }
+                      const existsInMaster = dedupedInventoryItems.some(
+                        (it) => it.name.trim().toLowerCase() === cleanName.toLowerCase()
+                      );
+                      if (!existsInMaster) {
+                        setCanvasItemError(
+                          `"${cleanName}" is not created in Stock Master yet. Pick from the right list or click "+ Create New Item" first.`
+                        );
+                        return;
+                      }
+                      const syncedRow: InvoiceItemRow = {
+                        ...canvasItemDraft,
+                        godowns: (canvasItemDraft.godowns || []).length > 0
+                          ? canvasItemDraft.godowns.map((g, gi) =>
+                              gi === 0
+                                ? { ...g, godown: canvasItemDraft.godown || g.godown, qty: canvasItemDraft.qty, rate: canvasItemDraft.rate, unit: canvasItemDraft.unit }
+                                : g
+                            )
+                          : [{ id: `gd_${canvasItemDraft.id}`, godown: canvasItemDraft.godown || "Main Location", qty: canvasItemDraft.qty, rate: canvasItemDraft.rate, unit: canvasItemDraft.unit }],
+                      };
+                      setRows((prev) => {
+                        if (canvasItemIsNew) {
+                          const kept = prev.filter((r) => !isBlankItemRow(r));
+                          return [...kept, syncedRow];
+                        }
+                        return prev.map((r, i) => (i === canvasItemIdx || r.id === syncedRow.id ? syncedRow : r));
+                      });
+                      setCanvasItemDraft(null);
+                      setCanvasItemError(null);
+                      setCanvasModal("NONE");
+                      return;
+                    }
+                    if (canvasModal === "FOOTER" && currentEntity) {
+                      const prevDesign = features.invoiceFormatConfig ?? {};
+                      const bankChanged =
+                        inlineBankName !== (prevDesign.bankName || "") ||
+                        inlineBankHolder !== (prevDesign.bankHolderName || currentEntity.name || "") ||
+                        inlineBankAcc !== (prevDesign.bankAccountNo || "") ||
+                        inlineBankIfsc !== (prevDesign.bankIfsc || "") ||
+                        inlineBankBranch !== (prevDesign.bankBranch || "");
+                      const addrChanged = inlineSellerAddress.trim() !== (currentEntity.address || "").trim();
+                      if (bankChanged || addrChanged) {
+                        try {
+                          await fetch("/api/accounting/entities", {
+                            method: "PATCH",
+                            headers: { "Content-Type": "application/json" },
+                            body: JSON.stringify({
+                              tenantId,
+                              entityId: currentEntity.id,
+                              ...(addrChanged ? { address: inlineSellerAddress.trim() } : {}),
+                              ...(bankChanged
+                                ? {
+                                    featureFlags: {
+                                      invoiceFormatConfig: {
+                                        ...prevDesign,
+                                        bankHolderName: inlineBankHolder.trim(),
+                                        bankName: inlineBankName.trim(),
+                                        bankAccountNo: inlineBankAcc.trim(),
+                                        bankIfsc: inlineBankIfsc.trim().toUpperCase(),
+                                        bankBranch: inlineBankBranch.trim(),
+                                      },
+                                    },
+                                  }
+                                : {}),
+                            }),
+                          });
+                          await onReloadWorkspace();
+                          onStatus("Updated Seller Reg. Office Address / Bank Details for Rule 46 ✓");
+                        } catch {
+                          // silent — keep UI responsive
+                        }
+                      }
+                    }
+                    setPopupPartySearchOpen(false);
+                    setCanvasModal("NONE");
+                  }}
+                  className="rounded-lg bg-[#4c3cce] px-5 py-1.5 text-xs font-bold text-white hover:bg-[#3f31b8]"
+                >
+                  {canvasModal === "ITEM"
+                    ? canvasItemIsNew
+                      ? "Add Item to Invoice"
+                      : "Save Item Changes"
+                    : "Done — Update Invoice"}
+                </button>
+              </div>
             </div>
           </div>
         </div>
@@ -17921,6 +18740,20 @@ export function SalesInvoiceStudio({
         partyName={partyName}
         companyName={currentEntity?.name}
         onApplyQtyToRow={(rowId, totalQty, baseUnit) => {
+          if (canvasItemDraft && canvasItemDraft.id === rowId) {
+            setCanvasItemDraft((prev) =>
+              prev
+                ? {
+                    ...prev,
+                    qty: String(totalQty),
+                    unit: baseUnit.toLowerCase(),
+                    godowns: (prev.godowns || []).map((g, gi) =>
+                      gi === 0 ? { ...g, qty: String(totalQty), unit: baseUnit.toLowerCase() } : g
+                    ),
+                  }
+                : prev
+            );
+          }
           setRows((prev) =>
             prev.map((r) =>
               r.id === rowId
@@ -17935,7 +18768,7 @@ export function SalesInvoiceStudio({
                 : r
             )
           );
-          onStatus(`Applied ${totalQty.toLocaleString("en-IN")} ${baseUnit} from Packing List to invoice row.`);
+          onStatus(`Applied ${totalQty.toLocaleString("en-IN")} ${baseUnit} from Packing List to item.`);
         }}
       />
     </div>

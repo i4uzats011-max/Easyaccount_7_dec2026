@@ -547,9 +547,13 @@ export function InvoiceLivePreview({ data }: { data: PdfInvoiceData }) {
 
         {/* ==================== BODY ==================== */}
         <div className="p-4 sm:px-5 space-y-3">
-          {/* Bill To / Ship To */}
+          {/* Bill To / Ship To / Optional Dispatch From */}
           <div
-            className={`grid grid-cols-2 gap-3 p-2.5 ${
+            className={`grid ${
+              data.dispatchFromName || data.dispatchFromAddress || data.dispatchFromGstin
+                ? "grid-cols-1 sm:grid-cols-3"
+                : "grid-cols-2"
+            } gap-3 p-2.5 ${
               tpl.layoutStyle === "mybillbook_ornate"
                 ? "divide-x-2"
                 : "rounded-md border border-slate-200 bg-slate-50/70"
@@ -565,7 +569,7 @@ export function InvoiceLivePreview({ data }: { data: PdfInvoiceData }) {
               )}
               <div className="text-[9px] text-slate-600">Place of Supply: {data.placeOfSupply}</div>
             </div>
-            <div className="space-y-0.5 pl-2">
+            <div className="space-y-0.5 px-2">
               <div className="text-[9px] font-bold uppercase" style={{ color: accentCss }}>Ship To</div>
               <div className="font-bold text-slate-900">{data.shipToName || data.partyName}</div>
               <div className="text-[9px] text-slate-600">{data.shipToAddress || data.partyAddress || "Same as Billing Address"}</div>
@@ -578,6 +582,25 @@ export function InvoiceLivePreview({ data }: { data: PdfInvoiceData }) {
                 <div className="text-[8.5px] font-mono text-emerald-700 truncate">IRN: {data.irnNo}</div>
               )}
             </div>
+            {(data.dispatchFromName || data.dispatchFromAddress || data.dispatchFromGstin) && (
+              <div className="space-y-0.5 pl-2">
+                <div className="text-[9px] font-bold uppercase" style={{ color: accentCss }}>Dispatch From</div>
+                <div className="font-bold text-slate-900">{data.dispatchFromName || data.sellerName}</div>
+                {data.dispatchFromAddress && (
+                  <div className="text-[9px] text-slate-600">{data.dispatchFromAddress}</div>
+                )}
+                {(data.dispatchFromState || data.dispatchFromPincode) && (
+                  <div className="text-[9px] text-slate-600">
+                    {data.dispatchFromState || ""}
+                    {data.dispatchFromState && data.dispatchFromPincode ? " - " : ""}
+                    {data.dispatchFromPincode || ""}
+                  </div>
+                )}
+                {data.dispatchFromGstin && (
+                  <div className="text-[9px] font-mono text-slate-700">GSTIN: {data.dispatchFromGstin}</div>
+                )}
+              </div>
+            )}
           </div>
 
           {/* Items Table */}

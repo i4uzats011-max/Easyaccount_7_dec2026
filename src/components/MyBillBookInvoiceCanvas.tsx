@@ -57,6 +57,11 @@ export interface MyBillBookInvoiceCanvasProps {
   partyState?: string;
   shipToName?: string;
   shipToAddress?: string;
+  dispatchFromName?: string;
+  dispatchFromAddress?: string;
+  dispatchFromGstin?: string;
+  dispatchFromState?: string;
+  dispatchFromPincode?: string;
   poRefNo?: string;
   vehicleNo?: string;
   lrNo?: string;
@@ -77,6 +82,7 @@ export interface MyBillBookInvoiceCanvasProps {
   onEditFooter: () => void;
   onUploadClick?: () => void;
   onOpenDesigner?: () => void;
+  onOpenEwayBill?: () => void;
   onSaveDraft?: () => void;
   onSaveAndNew?: () => void;
   onSave?: () => void;
@@ -104,6 +110,11 @@ export function MyBillBookInvoiceCanvas({
   partyState,
   shipToName,
   shipToAddress,
+  dispatchFromName,
+  dispatchFromAddress,
+  dispatchFromGstin,
+  dispatchFromState,
+  dispatchFromPincode,
   poRefNo,
   vehicleNo,
   lrNo,
@@ -124,6 +135,7 @@ export function MyBillBookInvoiceCanvas({
   onEditFooter,
   onUploadClick,
   onOpenDesigner,
+  onOpenEwayBill,
   onSaveDraft,
   onSaveAndNew,
   onSave,
@@ -268,13 +280,16 @@ export function MyBillBookInvoiceCanvas({
               <div className="text-base font-extrabold tracking-tight leading-snug">
                 {pdfData.sellerName}
               </div>
-              {pdfData.sellerAddress && (
-                <div className="text-[11px] opacity-85 max-w-sm leading-tight">{pdfData.sellerAddress}</div>
+              {pdfData.sellerAddress ? (
+                <div className="text-[11px] opacity-90 max-w-md leading-snug">{pdfData.sellerAddress}</div>
+              ) : (
+                <div className="text-[10px] opacity-75 italic">Reg. Office Address: configure in Company / Bill Details</div>
               )}
               <div className="text-[10.5px] font-mono opacity-90 pt-0.5">
                 {isGstActive ? `GSTIN: ${pdfData.sellerGstin || "Active"}` : "Non-GST Business"}
-                {pdfData.sellerState ? ` • ${pdfData.sellerState}` : ""}
+                {pdfData.sellerState ? ` • State: ${pdfData.sellerState}` : ""}
                 {pdfData.sellerPhone ? ` • Ph: ${pdfData.sellerPhone}` : ""}
+                {pdfData.sellerEmail ? ` • ${pdfData.sellerEmail}` : ""}
               </div>
             </div>
           </div>
@@ -321,8 +336,18 @@ export function MyBillBookInvoiceCanvas({
                     {partyPhone && <span>Ph: {partyPhone}</span>}
                   </div>
                   {(shipToName || shipToAddress) && (
-                    <div className="text-[10px] text-slate-500 pt-1 border-t border-slate-100 mt-1">
+                    <div className="text-[10px] text-slate-600 pt-1 border-t border-slate-100 mt-1">
                       <strong>Ship To:</strong> {shipToName}{shipToAddress ? ` — ${shipToAddress}` : ""}
+                    </div>
+                  )}
+                  {(dispatchFromName || dispatchFromAddress || dispatchFromGstin || dispatchFromPincode) && (
+                    <div className="text-[10px] text-indigo-800 pt-1 border-t border-indigo-100 mt-1">
+                      <strong>Dispatch From:</strong>{" "}
+                      {dispatchFromName || pdfData.sellerName}
+                      {dispatchFromAddress ? ` — ${dispatchFromAddress}` : ""}
+                      {dispatchFromState ? `, ${dispatchFromState}` : ""}
+                      {dispatchFromPincode ? ` - ${dispatchFromPincode}` : ""}
+                      {dispatchFromGstin ? ` (GSTIN: ${dispatchFromGstin})` : ""}
                     </div>
                   )}
                 </div>
@@ -375,6 +400,18 @@ export function MyBillBookInvoiceCanvas({
                     {ewayBillNo || lrNo || "Optional"}
                   </div>
                 </div>
+                {isGstActive && (
+                  <>
+                    <div>
+                      <div className="text-[9.5px] font-bold uppercase text-slate-500">Reverse Charge</div>
+                      <div className="font-mono font-semibold text-slate-800">{pdfData.isRcm ? "Yes (RCM)" : "No"}</div>
+                    </div>
+                    <div>
+                      <div className="text-[9.5px] font-bold uppercase text-slate-500">Place of Supply</div>
+                      <div className="font-mono text-slate-800 truncate">{pdfData.placeOfSupply || partyState || "—"}</div>
+                    </div>
+                  </>
+                )}
               </div>
             </button>
           </div>
@@ -557,12 +594,14 @@ export function MyBillBookInvoiceCanvas({
                   <div className="text-[9.5px] font-bold uppercase text-slate-500 mb-0.5">Bank Details</div>
                   {pdfData.bankAccountNo ? (
                     <div className="text-[10.5px] text-slate-700 leading-snug font-mono">
-                      <div>{pdfData.bankName}</div>
+                      <div>{pdfData.bankName}{pdfData.bankBranch ? `, ${pdfData.bankBranch}` : ""}</div>
+                      {pdfData.bankHolderName && <div>A/C Name: {pdfData.bankHolderName}</div>}
                       <div>A/C: {pdfData.bankAccountNo}</div>
                       <div>IFSC: {pdfData.bankIfsc}</div>
+                      {pdfData.upiId && <div>UPI: {pdfData.upiId}</div>}
                     </div>
                   ) : (
-                    <div className="text-[10.5px] text-slate-400">Click to configure Bank / UPI QR</div>
+                    <div className="text-[10px] text-rose-600 font-semibold">Click here to add Bank Name, A/C No., IFSC &amp; UPI (Rule 46)</div>
                   )}
                 </div>
                 <div>
@@ -661,8 +700,21 @@ export function MyBillBookInvoiceCanvas({
       </div>
 
       {/* Clean Sticky Save Bar */}
-      {(onSave || onSaveAndNew || onSaveDraft) && (
-        <div className="mx-auto w-full max-w-4xl flex flex-wrap items-center justify-end gap-2 rounded-xl border border-slate-200 bg-white px-4 py-2.5 shadow-sm">
+      {(onSave || onSaveAndNew || onSaveDraft || onOpenEwayBill) && (
+        <div className="mx-auto w-full max-w-4xl flex flex-wrap items-center justify-between gap-2 rounded-xl border border-slate-200 bg-white px-4 py-2.5 shadow-sm">
+          <div className="flex flex-wrap items-center gap-2">
+            {onOpenEwayBill && (
+              <button
+                type="button"
+                onClick={onOpenEwayBill}
+                className="inline-flex items-center gap-1.5 rounded-lg border border-amber-400 bg-amber-50 px-3.5 py-2 text-xs font-bold text-amber-950 hover:bg-amber-100"
+              >
+                <Truck className="h-3.5 w-3.5" />
+                {ewayBillNo ? `E-Way: ${ewayBillNo}` : "E-Way Bill (Part-A/B)"}
+              </button>
+            )}
+          </div>
+          <div className="flex flex-wrap items-center gap-2">
           {onSaveDraft && (
             <button
               type="button"
@@ -693,6 +745,7 @@ export function MyBillBookInvoiceCanvas({
               {saving ? "Saving..." : `Save ${isSales ? "Sales Invoice" : "Purchase Bill"} & Preview`}
             </button>
           )}
+          </div>
         </div>
       )}
     </div>

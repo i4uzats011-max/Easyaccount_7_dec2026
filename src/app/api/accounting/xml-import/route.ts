@@ -7,7 +7,7 @@ import { pipeline } from "node:stream/promises";
 import zlib from "node:zlib";
 import { promisify } from "node:util";
 import { NextResponse, connection } from "next/server";
-import { and, asc, desc, eq, inArray, ne } from "drizzle-orm";
+import { and, asc, desc, eq, inArray, ne, or } from "drizzle-orm";
 import {
   db,
   entities,
@@ -16,6 +16,7 @@ import {
   inventoryItems,
   inventoryMovements,
   voucherInventoryLines,
+  vouchers,
   xmlImportJobs,
 } from "@/db";
 import { ensureErpSchemaReady, ensureTenantAccess } from "@/lib/accounting";
@@ -275,6 +276,40 @@ async function executeXmlImportPipeline(params: {
       });
     },
   });
+
+  // Auto-enable per-company multiCurrencyEnabled when imported XML contains any foreign-currency vouchers
+  const [fxHit] = await db
+    .select({ id: vouchers.id, currency_code: vouchers.currency_code })
+    .from(vouchers)
+    .where(
+      and(
+        eq(vouchers.tenant_id, tenantId),
+        eq(vouchers.entity_id, effectiveEntityId),
+        or(ne(vouchers.currency_code, "INR"), ne(vouchers.exchange_rate, "1"))
+      )
+    )
+    .limit(1);
+  if (fxHit) {
+    const [curEnt] = await db
+      .select({ feature_flags: entities.feature_flags })
+      .from(entities)
+      .where(and(eq(entities.tenant_id, tenantId), eq(entities.id, effectiveEntityId)))
+      .limit(1);
+    let parsedFlags: Record<string, unknown> = {};
+    try {
+      parsedFlags = JSON.parse(curEnt?.feature_flags || "{}") as Record<string, unknown>;
+    } catch {
+      parsedFlags = {};
+    }
+    if (!parsedFlags.multiCurrencyEnabled) {
+      parsedFlags.multiCurrencyEnabled = true;
+      parsedFlags.importExport = true;
+      await db
+        .update(entities)
+        .set({ feature_flags: JSON.stringify(parsedFlags) })
+        .where(and(eq(entities.tenant_id, tenantId), eq(entities.id, effectiveEntityId)));
+    }
+  }
 
   if (!autoCreateEntity && syncProfileFromXml) {
     const xmlGstin = (summary.companyGstin || "").trim().toUpperCase();

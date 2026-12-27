@@ -239,6 +239,7 @@ export interface EntityFeatureFlags {
   legalConstitution?: LegalConstitutionType;
   budgetControl?: boolean;
   importExport?: boolean;
+  multiCurrencyEnabled?: boolean;
   form3cdAudit?: boolean;
   editLog?: boolean;
   payroll: boolean;
@@ -279,6 +280,7 @@ export const DEFAULT_ENTITY_FEATURE_FLAGS: EntityFeatureFlags = {
   costingTracking: false,
   financialAccountingAdvanced: false,
   indAsStandards: false,
+  multiCurrencyEnabled: false,
   accountingStandardMode: "DUAL_MAP",
   gstr9AnnualEnabled: true,
   legalConstitution: "PROPRIETORSHIP",
