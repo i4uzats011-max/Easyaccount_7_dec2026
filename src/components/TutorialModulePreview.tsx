@@ -343,7 +343,7 @@ export function TutorialModulePreview({
             <div className={`rounded-lg border bg-slate-900 p-2.5 space-y-1 transition ${pulse(0)}`}>
               <div className="flex justify-between text-white font-bold">
                 <span><Bot className="h-3 w-3 inline mr-1 text-emerald-300" />Self-Learning ML Pipeline (21 Voucher Types)</span>
-                <span className="font-mono text-indigo-300">TF + PyTorch + SKL</span>
+                <span className="font-mono text-indigo-300">TF + SKL + Ollama</span>
               </div>
               <div className="text-[8.5px] text-slate-300 font-mono">
                 PostgreSQL 17: SQL (Core Books) + JSONB + pgvector 1.0.0

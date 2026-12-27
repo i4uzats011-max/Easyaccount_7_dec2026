@@ -105,7 +105,8 @@ export function EwayBillPopupModal(props: EwayBillPopupModalProps) {
   const [verifyingTarget, setVerifyingTarget] = useState<"dispatch" | "ship" | "transporter" | null>(null);
   const [copiedJson, setCopiedJson] = useState(false);
   const [showCredsPanel, setShowCredsPanel] = useState(false);
-  const [credUser, setCredUser] = useState(props.savedEwayUsername || "");
+  const [credUserDraft, setCredUserDraft] = useState<string | null>(null);
+  const credUser = credUserDraft ?? props.savedEwayUsername ?? "";
   const [credPass, setCredPass] = useState("");
   const [credKey, setCredKey] = useState("");
   const [credSaving, setCredSaving] = useState(false);
@@ -149,6 +150,7 @@ export function EwayBillPopupModal(props: EwayBillPopupModalProps) {
         setCredMsg("Saved permanently & encrypted! Will auto-reuse on every future E-Way Bill ✓");
         setCredPass("");
         setCredKey("");
+        setCredUserDraft(null);
         props.onClearForceOpenCreds?.();
         if (andGenerate) {
           setShowCredsPanel(false);
@@ -350,7 +352,7 @@ export function EwayBillPopupModal(props: EwayBillPopupModalProps) {
               <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
                 <input
                   value={credUser}
-                  onChange={(e) => setCredUser(e.target.value)}
+                  onChange={(e) => setCredUserDraft(e.target.value)}
                   placeholder={props.savedEwayUsername ? `Current: ${props.savedEwayUsername}` : "NIC API User ID / Username"}
                   className="rounded-lg border border-indigo-300 bg-white px-2.5 py-1.5 text-xs"
                 />

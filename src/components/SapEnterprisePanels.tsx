@@ -478,7 +478,7 @@ export function InventoryPanel({
               }
         ),
       });
-      const json = await res.json();
+      const json = await res.json().catch(() => ({}));
       if (!res.ok) throw new Error(typeof json.error === "string" ? json.error : "Failed to save item");
       setEditingItemId(null);
       setSku("");
@@ -572,7 +572,7 @@ export function InventoryPanel({
           conversionFactor: isCompound ? compoundFactor : 1,
         }),
       });
-      const json = await res.json();
+      const json = await res.json().catch(() => ({}));
       if (!res.ok) throw new Error(typeof json.error === "string" ? json.error : "Failed to create unit");
       onNotify(
         isCompound
@@ -606,7 +606,7 @@ export function InventoryPanel({
           cascadeToItemsAndEntries: true,
         }),
       });
-      const json = await res.json();
+      const json = await res.json().catch(() => ({}));
       if (!res.ok) throw new Error(typeof json.error === "string" ? json.error : "Cascade update failed");
       onNotify(
         `Unit Master "${json.unit.symbol}" updated & cascaded automatically to ${json.cascadedItemsCount} items, ${json.cascadedMovementsCount} stock movements, and ${json.cascadedVoucherLinesCount} voucher lines ✓`
@@ -654,7 +654,7 @@ export function InventoryPanel({
           allowNegativeStock: true,
         }),
       });
-      const json = await res.json();
+      const json = await res.json().catch(() => ({}));
       if (!res.ok) throw new Error(typeof json.error === "string" ? json.error : "Movement failed");
       onNotify(
         `Posted ${moveType} (${moveQty} ${effectiveMoveUnit}) for ${selectedMoveItem.sku}. New Qty: ${json.newQty}. Item Unit Now Locked 🔒${
@@ -1473,7 +1473,7 @@ export function PartiesAgingPanel({
           nextDueDate,
         }),
       });
-      const json = await res.json();
+      const json = await res.json().catch(() => ({}));
       if (!res.ok) throw new Error(json.error ?? "Failed to save master");
       setEditingPartyId(null);
       setName("");
@@ -1523,7 +1523,7 @@ export function PartiesAgingPanel({
           tdsRatePct: Number(loanTdsRate) || 0,
         }),
       });
-      const json = await res.json();
+      const json = await res.json().catch(() => ({}));
       if (!res.ok) throw new Error(json.error ?? "Failed to post interest");
       onNotify(`Posted Auto-Interest Voucher ₹${json.interestAmount} for ${party.name}.`);
       await onRefresh();
@@ -1646,7 +1646,7 @@ export function PartiesAgingPanel({
                     setGstVerifyMsg(null);
                     try {
                       const res = await fetch(`/api/gst/lookup?gstin=${encodeURIComponent(gstin.trim())}&mode=api&tenantId=${encodeURIComponent(tenantId)}`);
-                      const j = await res.json();
+                      const j = await res.json().catch(() => ({}));
                       if (j.tradeName || j.legalName) setName(String(j.tradeName || j.legalName));
                       if (j.address) setAddress(String(j.address));
                       if (j.stateName) setPartyState(String(j.stateName));
@@ -1669,7 +1669,7 @@ export function PartiesAgingPanel({
                     setGstVerifyMsg(null);
                     try {
                       const res = await fetch(`/api/gst/lookup?gstin=${encodeURIComponent(gstin.trim())}&mode=local&tenantId=${encodeURIComponent(tenantId)}`);
-                      const j = await res.json();
+                      const j = await res.json().catch(() => ({}));
                       if (j.address) setAddress(String(j.address));
                       if (j.stateName) setPartyState(String(j.stateName));
                       if (j.pincode) setPartyPincode(String(j.pincode));
@@ -2163,7 +2163,7 @@ export function ExceptionsPanel({
           contextSummary,
         }),
       });
-      const json = await res.json();
+      const json = await res.json().catch(() => ({}));
       if (json.ok) {
         setAiAuditResult({
           answer: json.answer,
@@ -2894,7 +2894,7 @@ export function MlOrchestratorPanel() {
   async function loadModels() {
     const res = await fetch("/api/ml/orchestrate");
     if (res.ok) {
-      const j = await res.json();
+      const j = await res.json().catch(() => ({}));
       setModels(j.models ?? []);
     }
   }
@@ -2915,7 +2915,10 @@ export function MlOrchestratorPanel() {
           isGstEntity: true,
         }),
       });
-      setAnalysis(await res.json());
+      if (res.ok) {
+        const parsed = await res.json().catch(() => null);
+        if (parsed) setAnalysis(parsed);
+      }
       await loadModels();
     } finally {
       setBusy(false);
@@ -3086,7 +3089,7 @@ export function BankSuspenseAndVerifierPanel({
   async function loadSuspense() {
     const res = await fetch(`/api/accounting/bank-import?tenantId=${tenantId}`);
     if (res.ok) {
-      const json = await res.json();
+      const json = await res.json().catch(() => ({}));
       setEntries(json.entries ?? []);
     }
   }
@@ -3110,7 +3113,7 @@ export function BankSuspenseAndVerifierPanel({
           openingBalance: Number(newBankOpening) || 0,
         }),
       });
-      const json = await res.json();
+      const json = await res.json().catch(() => ({}));
       if (!res.ok) throw new Error(json.error ? JSON.stringify(json.error) : "Failed to create Bank GL");
       if (json.account?.id) setSelectedBankGlId(json.account.id);
       setShowNewBankForm(false);
@@ -3135,7 +3138,7 @@ export function BankSuspenseAndVerifierPanel({
       if (activeBankGl?.name) fd.set("bankHint", activeBankGl.name);
       fd.set("file", file);
       const res = await fetch("/api/accounting/bank-import", { method: "POST", body: fd });
-      const json = await res.json();
+      const json = await res.json().catch(() => ({}));
       if (!res.ok) throw new Error(json.error ?? "Import failed");
       onNotify(
         `Detected ${json.detectedBank || "Bank"} (${json.format}) — imported ${json.importedCount} rows into Suspense A/c ✓`
@@ -3176,7 +3179,7 @@ export function BankSuspenseAndVerifierPanel({
           createPartyName: createNewParty ? customParty : undefined,
         }),
       });
-      const json = await res.json();
+      const json = await res.json().catch(() => ({}));
       if (!res.ok) throw new Error(json.error ?? "Reconcile failed");
       onNotify(`Reconciled Suspense entry into Voucher ${json.voucher.voucher_number} ✓`);
       await loadSuspense();
@@ -3522,7 +3525,7 @@ export function GspEwayConsole({
           entityId ? `&entityId=${encodeURIComponent(entityId)}` : ""
         }&retPeriod=${encodeURIComponent(safePeriod)}${iffMode ? "&iff=true" : ""}`
       );
-      const json = await res.json();
+      const json = await res.json().catch(() => ({}));
       const targetPayload = json[kind];
       if (!res.ok || !targetPayload) return;
       const blob = new Blob([JSON.stringify(targetPayload, null, 2)], { type: "application/json" });
@@ -3563,7 +3566,7 @@ export function GspEwayConsole({
           payload: importJsonText,
         }),
       });
-      const json = await res.json();
+      const json = await res.json().catch(() => ({}));
       setImportReport(json);
       if (res.ok && json.ok) {
         dispatch(
@@ -3593,7 +3596,7 @@ export function GspEwayConsole({
           toPincode
         )}&recalculate=${recalculate ? "true" : "false"}`
       );
-      const json = await res.json();
+      const json = await res.json().catch(() => ({}));
       if (res.ok && json.ok) {
         setTransDistanceKm(String(json.distanceKm));
         setDistanceNote(
@@ -3621,7 +3624,7 @@ export function GspEwayConsole({
           cargoWeightKg: Number(cargoWeightKg) || 0,
         }),
       });
-      const json = await res.json();
+      const json = await res.json().catch(() => ({}));
       const vi = json?.vehicleIntelligence;
       if (vi) {
         setVehicleHint(`${vi.vehicleClass} — ${vi.note}`);
@@ -3661,7 +3664,7 @@ export function GspEwayConsole({
           ...extra,
         }),
       });
-      const json = await res.json();
+      const json = await res.json().catch(() => ({}));
       if (json.resolvedDistanceKm && Number(json.resolvedDistanceKm) > 0) {
         setTransDistanceKm(String(json.resolvedDistanceKm));
       }
@@ -4173,7 +4176,7 @@ export function EntityModulesConfigCard({
           featureFlags: merged,
         }),
       });
-      const json = await res.json();
+      const json = await res.json().catch(() => ({}));
       if (!res.ok) throw new Error(json.error ?? "Failed to update modules");
       setEwayApiKey("");
       setEwayPassword("");
@@ -4805,7 +4808,7 @@ export function ManufacturingPanel({
           processStages: stages.split(",").map((s) => s.trim()).filter(Boolean),
         }),
       });
-      const json = await res.json();
+      const json = await res.json().catch(() => ({}));
       if (!res.ok) throw new Error(json.error ?? "Failed to create BOM");
       onNotify(`BOM ${json.bom.bom_code} created (${cleanComponents.length} raw materials)`);
       await onRefresh();
@@ -4840,7 +4843,7 @@ export function ManufacturingPanel({
           conversionCost: Number(convCost) || 0,
         }),
       });
-      const json = await res.json();
+      const json = await res.json().catch(() => ({}));
       if (!res.ok) throw new Error(json.error ?? "Manufacturing posting failed");
       onNotify(`Entry ${json.order.order_no} posted (${orderMode}) with Double-Entry Voucher.`);
       await onRefresh();

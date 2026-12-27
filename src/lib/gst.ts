@@ -757,6 +757,7 @@ export function buildGstReturnsPack(input: {
   let elgTx = 0, elgI = 0, elgC = 0, elgS = 0;
   let impgI = 0;
   let rcmTx = 0, rcmI = 0, rcmC = 0, rcmS = 0;
+  let rcmElgI = 0, rcmElgC = 0, rcmElgS = 0;
   let inelgCount = 0, inelgI = 0, inelgC = 0, inelgS = 0;
 
   for (const v of gstPurchases) {
@@ -786,6 +787,16 @@ export function buildGstReturnsPack(input: {
       rcmI += signedI;
       rcmC += signedC;
       rcmS += signedS;
+      if (v.is_eligible_for_itc === false) {
+        inelgCount += 1;
+        inelgI += signedI;
+        inelgC += signedC;
+        inelgS += signedS;
+      } else {
+        rcmElgI += signedI;
+        rcmElgC += signedC;
+        rcmElgS += signedS;
+      }
     } else if (v.party_gstin && v.is_eligible_for_itc !== false) {
       elgTx += txval;
       elgI += signedI;
@@ -856,9 +867,9 @@ export function buildGstReturnsPack(input: {
           revsup: {
             isrc: {
               txval: Number(rcmTx.toFixed(2)),
-              igst: Number(rcmI.toFixed(2)),
-              cgst: Number(rcmC.toFixed(2)),
-              sgst: Number(rcmS.toFixed(2)),
+              igst: Number(rcmElgI.toFixed(2)),
+              cgst: Number(rcmElgC.toFixed(2)),
+              sgst: Number(rcmElgS.toFixed(2)),
               cess: 0,
             },
           },
@@ -908,9 +919,9 @@ export function buildGstReturnsPack(input: {
         { ty: "IMPS", iamt: 0, camt: 0, samt: 0, csamt: 0 },
         {
           ty: "ISRC",
-          iamt: Number(rcmI.toFixed(2)),
-          camt: Number(rcmC.toFixed(2)),
-          samt: Number(rcmS.toFixed(2)),
+          iamt: Number(rcmElgI.toFixed(2)),
+          camt: Number(rcmElgC.toFixed(2)),
+          samt: Number(rcmElgS.toFixed(2)),
           csamt: 0,
         },
         { ty: "ISD", iamt: 0, camt: 0, samt: 0, csamt: 0 },
@@ -924,9 +935,9 @@ export function buildGstReturnsPack(input: {
       ],
       itc_rev: [{ ty: "RUL", iamt: 0, camt: 0, samt: 0, csamt: 0 }],
       itc_net: {
-        iamt: Number((elgI + impgI + rcmI).toFixed(2)),
-        camt: Number((elgC + rcmC).toFixed(2)),
-        samt: Number((elgS + rcmS).toFixed(2)),
+        iamt: Number((elgI + impgI + rcmElgI).toFixed(2)),
+        camt: Number((elgC + rcmElgC).toFixed(2)),
+        samt: Number((elgS + rcmElgS).toFixed(2)),
         csamt: 0,
       },
       itc_inelg: [
@@ -945,11 +956,11 @@ export function buildGstReturnsPack(input: {
     tax_payable_summary: {
       outputTax: outputTaxTotal,
       rcmCashLiability: Number((rcmI + rcmC + rcmS).toFixed(2)),
-      eligibleItc: Number((elgI + elgC + elgS + impgI + rcmI + rcmC + rcmS).toFixed(2)),
+      eligibleItc: Number((elgI + elgC + elgS + impgI + rcmElgI + rcmElgC + rcmElgS).toFixed(2)),
       netCashPayable: Number(
         (
           Math.max(0, rcmI + rcmC + rcmS) +
-          Math.max(0, outputTaxTotal - (elgI + elgC + elgS + impgI + rcmI + rcmC + rcmS))
+          Math.max(0, outputTaxTotal - (elgI + elgC + elgS + impgI + rcmElgI + rcmElgC + rcmElgS))
         ).toFixed(2)
       ),
     },

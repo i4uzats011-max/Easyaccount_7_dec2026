@@ -261,22 +261,22 @@ export function InventoryAndAuditReportsRenderer({
                 );
               })}
             </tbody>
-            {filteredByGodownItems.length > 0 && !hideValue && (
+            {searchedStockItems.length > 0 && !hideValue && (
               <tfoot className="bg-slate-900 text-white font-mono font-bold">
                 <tr>
-                  <td className="py-2 px-2.5 font-sans" title="Quantities across items may span different units (PCS/KGS/MTR) — refer to Valuation ₹ for consolidated total">TOTAL ({filteredByGodownItems.length} Items • Mixed Units)</td>
-                  <td className="py-2 px-1.5 text-right">{filteredByGodownItems.reduce((s, it) => s + Number(it.openingQty || 0), 0).toFixed(2)}</td>
+                  <td className="py-2 px-2.5 font-sans" title="Quantities across items may span different units (PCS/KGS/MTR) — refer to Valuation ₹ for consolidated total">TOTAL ({searchedStockItems.length} Items • Mixed Units)</td>
+                  <td className="py-2 px-1.5 text-right">{searchedStockItems.reduce((s, it) => s + Number(it.openingQty || 0), 0).toFixed(2)}</td>
                   <td />
-                  <td className="py-2 px-1.5 text-right">₹{fmtInr(filteredByGodownItems.reduce((s, it) => s + Number(it.openingVal || 0), 0))}</td>
-                  <td className="py-2 px-1.5 text-right">{filteredByGodownItems.reduce((s, it) => s + Number(it.inwardQty || 0), 0).toFixed(2)}</td>
+                  <td className="py-2 px-1.5 text-right">₹{fmtInr(searchedStockItems.reduce((s, it) => s + Number(it.openingVal || 0), 0))}</td>
+                  <td className="py-2 px-1.5 text-right">{searchedStockItems.reduce((s, it) => s + Number(it.inwardQty || 0), 0).toFixed(2)}</td>
                   <td />
-                  <td className="py-2 px-1.5 text-right text-emerald-300">₹{fmtInr(filteredByGodownItems.reduce((s, it) => s + Number(it.inwardVal || 0), 0))}</td>
-                  <td className="py-2 px-1.5 text-right">{filteredByGodownItems.reduce((s, it) => s + Number(it.outwardQty || 0), 0).toFixed(2)}</td>
+                  <td className="py-2 px-1.5 text-right text-emerald-300">₹{fmtInr(searchedStockItems.reduce((s, it) => s + Number(it.inwardVal || 0), 0))}</td>
+                  <td className="py-2 px-1.5 text-right">{searchedStockItems.reduce((s, it) => s + Number(it.outwardQty || 0), 0).toFixed(2)}</td>
                   <td />
-                  <td className="py-2 px-1.5 text-right text-sky-300">₹{fmtInr(filteredByGodownItems.reduce((s, it) => s + Number(it.outwardVal || 0), 0))}</td>
-                  <td className="py-2 px-1.5 text-right">{filteredByGodownItems.reduce((s, it) => s + Number(it.qtyOnHand || 0), 0).toFixed(2)}</td>
+                  <td className="py-2 px-1.5 text-right text-sky-300">₹{fmtInr(searchedStockItems.reduce((s, it) => s + Number(it.outwardVal || 0), 0))}</td>
+                  <td className="py-2 px-1.5 text-right">{searchedStockItems.reduce((s, it) => s + Number(it.qtyOnHand || 0), 0).toFixed(2)}</td>
                   <td />
-                  <td className="py-2 px-1.5 text-right">₹{fmtInr(filteredByGodownItems.reduce((s, it) => s + Number(it.closingValue || 0), 0))}</td>
+                  <td className="py-2 px-1.5 text-right">₹{fmtInr(searchedStockItems.reduce((s, it) => s + Number(it.closingValue || 0), 0))}</td>
                 </tr>
               </tfoot>
             )}

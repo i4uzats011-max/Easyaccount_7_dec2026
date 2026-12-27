@@ -86,7 +86,7 @@ async function tryVisionOcrImage(bytes: Uint8Array, mime: string): Promise<{
   if (!aiRes?.ok) {
     return { text: "", structured: null, note: "Vision AI Gateway unavailable — fell back to local OCR." };
   }
-  const aiJson = (await aiRes.json()) as {
+  const aiJson = (await aiRes.json().catch(() => ({}))) as {
     choices?: Array<{ message?: { content?: string } }>;
   };
   const content = aiJson.choices?.[0]?.message?.content ?? "";

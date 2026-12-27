@@ -119,10 +119,10 @@ export async function runFinancialManagementMl(tenantId: string) {
     const close = Number(r.op || 0) + Number(r.dr || 0) - Number(r.cr || 0);
     if (grp === "ASSET") {
       if (/cash|bank|debtor|receivable|inventory|stock|current/i.test(meta)) currAssets += close;
-      if (/cash|bank|hdfc|icici|sbi|axis|kotak/i.test(meta)) cashBank += close;
+      if (/\b(?:cash|bank|hdfc|icici|sbi|axis|kotak)\b/i.test(meta)) cashBank += close;
     } else if (grp === "LIABILITY") {
       if (/creditor|payable|tax|gst|tds|duties|current/i.test(meta)) currLiab += -close;
-      if (/loan|borrowing|od|cc|secured|unsecured/i.test(meta)) debt += -close;
+      if (/\b(?:loan|loans|borrowing|borrowings|od|cc|overdraft|cash\s*credit|secured|unsecured|debenture|debentures)\b/i.test(meta)) debt += -close;
     } else if (grp === "EQUITY") {
       equity += -close;
     } else if (grp === "REVENUE") {

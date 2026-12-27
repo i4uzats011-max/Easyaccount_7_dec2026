@@ -443,6 +443,13 @@ export function SapErpApp({ initialData, initialSealedVouchers }: Props) {
       initialData.workspace?.entities[0]?.id ??
       ""
   );
+  useEffect(() => {
+    const eid = new URLSearchParams(window.location.search).get("entityId");
+    if (eid && /^[0-9a-f-]{36}$/i.test(eid)) {
+      const id = setTimeout(() => setVoucherEntityId(eid), 0);
+      return () => clearTimeout(id);
+    }
+  }, []);
   const [counterpartyEntityId, setCounterpartyEntityId] = useState<string>("");
   const [postingDate, setPostingDate] = useState<string>(() =>
     new Date(Date.now() + 330 * 60_000).toISOString().slice(0, 10)
@@ -2371,8 +2378,10 @@ export function SapErpApp({ initialData, initialSealedVouchers }: Props) {
             <select
               value={selectedEntityId}
               onChange={(e) => {
-                setSelectedEntityId(e.target.value);
-                reloadWorkspace(data.activeTenant?.id, e.target.value);
+                const nextId = e.target.value;
+                setSelectedEntityId(nextId);
+                if (nextId !== "ALL") setVoucherEntityId(nextId);
+                reloadWorkspace(data.activeTenant?.id, nextId);
               }}
               className="w-full rounded-lg bg-white/10 border border-white/15 px-2.5 py-2 text-xs font-semibold text-white focus:outline-none"
             >
@@ -5203,6 +5212,7 @@ export function SapErpApp({ initialData, initialSealedVouchers }: Props) {
                   }}
                   onSelectEntityId={(id) => {
                     setSelectedEntityId(id);
+                    if (id !== "ALL") setVoucherEntityId(id);
                     void reloadWorkspace(data.activeTenant?.id, id, reportFromDate, reportToDate);
                   }}
                   vouchers={data.workspace?.vouchers ?? []}
@@ -5324,6 +5334,7 @@ export function SapErpApp({ initialData, initialSealedVouchers }: Props) {
                   onLinkTenants={handleLinkTenants}
                   onSelectEntity={(eid) => {
                     setSelectedEntityId(eid);
+                    if (eid !== "ALL") setVoucherEntityId(eid);
                     setActiveTab("dashboard");
                   }}
                   onWorkspaceReload={() => void reloadWorkspace()}

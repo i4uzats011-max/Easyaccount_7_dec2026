@@ -696,6 +696,12 @@ export function MyBillBookInvoiceCanvas({
                     </div>
                   </>
                 )}
+                {isGstActive && (pdfData.cessTotal ?? 0) > 0.001 && (
+                  <div className="flex justify-between">
+                    <span className="text-slate-600">Compensation Cess</span>
+                    <span className="font-mono tabular-nums">{currencySymbol}{fmtInr(pdfData.cessTotal ?? 0)}</span>
+                  </div>
+                )}
                 {Math.abs(pdfData.roundOff) > 0.001 && (
                   <div className="flex justify-between text-[10.5px]">
                     <span className="text-slate-500">Round Off</span>

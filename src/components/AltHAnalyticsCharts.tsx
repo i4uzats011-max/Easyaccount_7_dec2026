@@ -325,7 +325,7 @@ export function ExpenseMonthlyAndSharePanel({
   let ledgerTotal = 0;
 
   for (const r of txRows) {
-    const val = Math.max(0, r.dr - r.cr) || r.dr || r.amt;
+    const val = r.dr > 0 ? Math.max(0, r.dr - r.cr) : 0;
     ledgerTotal += r.dr;
     const mk = r.date ? r.date.slice(0, 7) : "Other";
     monthlyMap.set(mk, (monthlyMap.get(mk) || 0) + val);
