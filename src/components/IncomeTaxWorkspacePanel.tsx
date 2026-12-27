@@ -19,6 +19,7 @@ import { TdsFvuPanel } from "./SapEnterprisePanels";
 import { TdsBehaviorAiCard } from "./TdsBehaviorAiCard";
 import { PayrollHrPanel } from "./PayrollHrPanel";
 import { UniversalReportDrilldownModal, type DrilldownTarget } from "./UniversalReportDrilldownModal";
+import { Schedule3NotesStudio } from "./Schedule3NotesStudio";
 
 export type ItTab = "it_computation" | "balance_sheet" | "form_3cd" | "tds" | "tcs" | "other_statutory";
 
@@ -621,6 +622,15 @@ export function IncomeTaxWorkspacePanel({
               </div>
             </div>
           </div>
+
+          <Schedule3NotesStudio
+            tenantId={tenantId}
+            entityId={selectedEntityId || "ALL"}
+            fromDate={activeRange.from}
+            toDate={activeRange.to}
+            showOpenNewTab={true}
+            onStatus={onStatus}
+          />
 
           {/* Interactive Sec 32 IT Act WDV Block Depreciation Table */}
           <div className="bg-white border border-slate-200 rounded-xl p-5 shadow-sm space-y-3">

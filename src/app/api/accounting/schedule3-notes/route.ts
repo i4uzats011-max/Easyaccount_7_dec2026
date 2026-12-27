@@ -1,0 +1,189 @@
+import { NextResponse, connection } from "next/server";
+import { sql } from "drizzle-orm";
+import { z } from "zod";
+import { db } from "@/db";
+import { ensureTenantAccess } from "@/lib/accounting";
+import { requireSessionUser } from "@/lib/auth/server";
+import {
+  ensureSchedule3MappingTables,
+  generateSchedule3BalanceSheetAndNotes,
+} from "@/lib/schedule3-notes-ml";
+
+const postSchema = z.discriminatedUnion("action", [
+  z.object({
+    action: z.literal("create_heading"),
+    tenantId: z.string().uuid(),
+    entityId: z.string().uuid().nullable().optional(),
+    fyLabel: z.string().min(4).max(16),
+    sectionType: z.enum(["EQUITY_LIAB", "ASSETS", "PNL_INCOME", "PNL_EXPENSE"]),
+    noteNo: z.number().int().min(1).max(99).default(15),
+    headingName: z.string().min(2).max(120),
+    displayOrder: z.number().int().min(0).max(9999).default(100),
+  }),
+  z.object({
+    action: z.literal("delete_heading"),
+    tenantId: z.string().uuid(),
+    headingId: z.string().uuid(),
+  }),
+  z.object({
+    action: z.literal("map_ledger"),
+    tenantId: z.string().uuid(),
+    entityId: z.string().uuid().nullable().optional(),
+    fyLabel: z.string().min(4).max(16),
+    accountId: z.string().uuid(),
+    headingId: z.string().uuid().nullable().optional(),
+    statementSide: z.enum(["", "ASSET", "LIABILITY", "EQUITY", "PNL_INCOME", "PNL_EXPENSE"]).default(""),
+    noteRemark: z.string().max(300).default(""),
+  }),
+  z.object({
+    action: z.literal("unmap_ledger"),
+    tenantId: z.string().uuid(),
+    entityId: z.string().uuid().nullable().optional(),
+    fyLabel: z.string().min(4).max(16),
+    accountId: z.string().uuid(),
+  }),
+  z.object({
+    action: z.literal("clone_from_prev_fy"),
+    tenantId: z.string().uuid(),
+    entityId: z.string().uuid().nullable().optional(),
+    sourceFy: z.string().min(4).max(16),
+    targetFy: z.string().min(4).max(16),
+  }),
+]);
+
+export async function GET(request: Request) {
+  await connection();
+  const user = await requireSessionUser();
+  if (!user) return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+
+  const url = new URL(request.url);
+  const tenantId = url.searchParams.get("tenantId");
+  if (!tenantId) return NextResponse.json({ error: "tenantId required" }, { status: 400 });
+
+  const access = await ensureTenantAccess(tenantId, user.id, user.email);
+  if (!access) return NextResponse.json({ error: "Forbidden" }, { status: 403 });
+
+  const framework = url.searchParams.get("framework") === "IND_AS" ? "IND_AS" : "AS";
+  const result = await generateSchedule3BalanceSheetAndNotes({
+    tenantId,
+    entityId: url.searchParams.get("entityId"),
+    from: url.searchParams.get("from"),
+    to: url.searchParams.get("to"),
+    framework,
+    fyLabel: url.searchParams.get("fyLabel"),
+  });
+
+  return NextResponse.json(result);
+}
+
+export async function POST(request: Request) {
+  const user = await requireSessionUser();
+  if (!user) return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+
+  const body = await request.json().catch(() => null);
+  const parsed = postSchema.safeParse(body);
+  if (!parsed.success) {
+    return NextResponse.json({ error: parsed.error.flatten() }, { status: 400 });
+  }
+
+  const d = parsed.data;
+  const access = await ensureTenantAccess(d.tenantId, user.id, user.email);
+  if (!access) return NextResponse.json({ error: "Forbidden" }, { status: 403 });
+
+  await ensureSchedule3MappingTables();
+
+  if (d.action === "create_heading") {
+    const eid = d.entityId ?? null;
+    const inserted = await db.execute(sql`
+      INSERT INTO bs_presentation_headings (tenant_id, entity_id, fy_label, section_type, note_no, heading_name, display_order)
+      VALUES (${d.tenantId}::uuid, ${eid}::uuid, ${d.fyLabel}, ${d.sectionType}, ${d.noteNo}, ${d.headingName.trim()}, ${d.displayOrder})
+      RETURNING id, fy_label, section_type, note_no, heading_name, display_order
+    `);
+    return NextResponse.json({ ok: true, heading: inserted.rows?.[0] ?? null });
+  }
+
+  if (d.action === "delete_heading") {
+    await db.execute(sql`
+      DELETE FROM bs_presentation_headings
+      WHERE id = ${d.headingId}::uuid AND tenant_id = ${d.tenantId}::uuid
+    `);
+    return NextResponse.json({ ok: true });
+  }
+
+  if (d.action === "map_ledger") {
+    const eid = d.entityId ?? null;
+    await db.execute(sql`
+      DELETE FROM bs_ledger_mappings
+      WHERE tenant_id = ${d.tenantId}::uuid
+        AND fy_label = ${d.fyLabel}
+        AND account_id = ${d.accountId}::uuid
+        AND (entity_id IS NOT DISTINCT FROM ${eid}::uuid)
+    `);
+    if (d.headingId || d.statementSide || d.noteRemark.trim()) {
+      await db.execute(sql`
+        INSERT INTO bs_ledger_mappings (tenant_id, entity_id, fy_label, account_id, heading_id, statement_side, note_remark, updated_at)
+        VALUES (${d.tenantId}::uuid, ${eid}::uuid, ${d.fyLabel}, ${d.accountId}::uuid, ${d.headingId ?? null}::uuid, ${d.statementSide}, ${d.noteRemark}, now())
+      `);
+    }
+    return NextResponse.json({ ok: true });
+  }
+
+  if (d.action === "unmap_ledger") {
+    const eid = d.entityId ?? null;
+    await db.execute(sql`
+      DELETE FROM bs_ledger_mappings
+      WHERE tenant_id = ${d.tenantId}::uuid
+        AND fy_label = ${d.fyLabel}
+        AND account_id = ${d.accountId}::uuid
+        AND (entity_id IS NOT DISTINCT FROM ${eid}::uuid)
+    `);
+    return NextResponse.json({ ok: true });
+  }
+
+  if (d.action === "clone_from_prev_fy") {
+    const eid = d.entityId ?? null;
+    const srcHeads = await db.execute(sql`
+      SELECT id, section_type, note_no, heading_name, display_order
+      FROM bs_presentation_headings
+      WHERE tenant_id = ${d.tenantId}::uuid
+        AND fy_label = ${d.sourceFy}
+        AND (entity_id IS NOT DISTINCT FROM ${eid}::uuid)
+    `);
+    const idMap = new Map<string, string>();
+    for (const h of (srcHeads.rows ?? []) as Array<Record<string, unknown>>) {
+      const ins = await db.execute(sql`
+        INSERT INTO bs_presentation_headings (tenant_id, entity_id, fy_label, section_type, note_no, heading_name, display_order)
+        VALUES (${d.tenantId}::uuid, ${eid}::uuid, ${d.targetFy}, ${String(h.section_type)}, ${Number(h.note_no)}, ${String(h.heading_name)}, ${Number(h.display_order)})
+        RETURNING id
+      `);
+      const newId = (ins.rows?.[0] as Record<string, unknown> | undefined)?.id;
+      if (newId) idMap.set(String(h.id), String(newId));
+    }
+    const srcMaps = await db.execute(sql`
+      SELECT account_id, heading_id, statement_side, note_remark
+      FROM bs_ledger_mappings
+      WHERE tenant_id = ${d.tenantId}::uuid
+        AND fy_label = ${d.sourceFy}
+        AND (entity_id IS NOT DISTINCT FROM ${eid}::uuid)
+    `);
+    let clonedMappings = 0;
+    for (const m of (srcMaps.rows ?? []) as Array<Record<string, unknown>>) {
+      const newHid = m.heading_id ? idMap.get(String(m.heading_id)) ?? null : null;
+      await db.execute(sql`
+        DELETE FROM bs_ledger_mappings
+        WHERE tenant_id = ${d.tenantId}::uuid
+          AND fy_label = ${d.targetFy}
+          AND account_id = ${String(m.account_id)}::uuid
+          AND (entity_id IS NOT DISTINCT FROM ${eid}::uuid)
+      `);
+      await db.execute(sql`
+        INSERT INTO bs_ledger_mappings (tenant_id, entity_id, fy_label, account_id, heading_id, statement_side, note_remark, updated_at)
+        VALUES (${d.tenantId}::uuid, ${eid}::uuid, ${d.targetFy}, ${String(m.account_id)}::uuid, ${newHid}::uuid, ${String(m.statement_side || "")}, ${String(m.note_remark || "")}, now())
+      `);
+      clonedMappings += 1;
+    }
+    return NextResponse.json({ ok: true, clonedHeadings: idMap.size, clonedMappings });
+  }
+
+  return NextResponse.json({ error: "Unsupported action" }, { status: 400 });
+}

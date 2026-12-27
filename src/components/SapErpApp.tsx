@@ -279,6 +279,22 @@ export function SapErpApp({ initialData, initialSealedVouchers }: Props) {
   const [displayReportId, setDisplayReportId] = useState<string>("trial_balance");
   const [reportFromDate, setReportFromDate] = useState<string>("2026-04-01");
   const [reportToDate, setReportToDate] = useState<string>("2027-03-31");
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    const sp = new URLSearchParams(window.location.search);
+    const t = sp.get("tab") as TabId | null;
+    const rep = sp.get("report");
+    const allowed: TabId[] = ["dashboard", "vouchers", "sales_list", "purchases_list", "parties", "inventory", "bank", "financials", "registers", "stock_costing", "accounting", "master_ledger", "invoice_design", "entities", "manufacturing", "gst", "statutory", "payroll"];
+    if (!t && !rep) return;
+    const id = setTimeout(() => {
+      if (t && allowed.includes(t)) setActiveTab(t);
+      if (rep) {
+        setReportsViewMode("hub");
+        setDisplayReportId(rep);
+      }
+    }, 0);
+    return () => clearTimeout(id);
+  }, []);
   const [openReportTreeGroups, setOpenReportTreeGroups] = useState<Set<string>>(
     () => new Set(["Core Statements", "Registers", "Inventory", "Statutory", "Audit"])
   );
@@ -2409,6 +2425,7 @@ export function SapErpApp({ initialData, initialSealedVouchers }: Props) {
                         items: [
                           { key: "trial_balance", label: "Trial Balance", run: () => { setReportsViewMode("hub"); setDisplayReportId("trial_balance"); }, activeSub: reportsViewMode === "hub" && displayReportId === "trial_balance" },
                           { key: "balance_sheet", label: "Balance Sheet", run: () => setReportsViewMode("classic"), activeSub: reportsViewMode === "classic" },
+                          { key: "finalization_tab", label: "BS Finalization & Notes ↗", run: () => { if (typeof window !== "undefined") window.open(`/finalization?tenantId=${encodeURIComponent(data.activeTenant?.id || "")}&entityId=${encodeURIComponent(selectedEntityId || "ALL")}`, "_blank", "noopener,noreferrer"); }, activeSub: false },
                           { key: "pnl_account", label: "Profit & Loss A/c", run: () => setReportsViewMode("classic"), activeSub: reportsViewMode === "classic" },
                           { key: "cash_flow", label: "Cash Flow Statement", run: () => { setReportsViewMode("hub"); setDisplayReportId("cash_flow"); }, activeSub: reportsViewMode === "hub" && displayReportId === "cash_flow" },
                           { key: "funds_flow", label: "Funds Flow Statement", run: () => { setReportsViewMode("hub"); setDisplayReportId("funds_flow"); }, activeSub: reportsViewMode === "hub" && displayReportId === "funds_flow" },
@@ -2513,22 +2530,34 @@ export function SapErpApp({ initialData, initialSealedVouchers }: Props) {
                               {isGrpOpen && (
                                 <div className="ml-2 pl-2 border-l border-white/10 space-y-0.5">
                                   {tg.items.map((sub) => (
-                                    <button
-                                      key={sub.key}
-                                      type="button"
-                                      onClick={() => {
-                                        sub.run();
-                                        setActiveTab(item.id);
-                                        setMobileMenuOpen(false);
-                                      }}
-                                      className={`w-full text-left rounded-md px-2 py-1 text-[11px] transition ${
-                                        sub.activeSub
-                                          ? "bg-[#5c4ee5] text-white font-semibold"
-                                          : "text-slate-300 hover:bg-white/5 hover:text-white"
-                                      }`}
-                                    >
-                                      {sub.label}
-                                    </button>
+                                    <div key={sub.key} className="flex items-center gap-0.5">
+                                      <button
+                                        type="button"
+                                        onClick={() => {
+                                          sub.run();
+                                          setActiveTab(item.id);
+                                          setMobileMenuOpen(false);
+                                        }}
+                                        className={`flex-1 text-left rounded-md px-2 py-1 text-[11px] transition truncate ${
+                                          sub.activeSub
+                                            ? "bg-[#5c4ee5] text-white font-semibold"
+                                            : "text-slate-300 hover:bg-white/5 hover:text-white"
+                                        }`}
+                                      >
+                                        {sub.label}
+                                      </button>
+                                      {sub.key !== "finalization_tab" && !["balance_sheet", "pnl_account", "executive", "budgets"].includes(sub.key) && (
+                                        <a
+                                          href={`/?tab=financials&report=${encodeURIComponent(sub.key)}`}
+                                          target="_blank"
+                                          rel="noreferrer"
+                                          title={`Open ${sub.label} in New Tab`}
+                                          className="rounded px-1 py-0.5 text-[10px] text-slate-400 hover:bg-white/10 hover:text-white shrink-0"
+                                        >
+                                          ↗
+                                        </a>
+                                      )}
+                                    </div>
                                   ))}
                                 </div>
                               )}
@@ -2808,6 +2837,39 @@ export function SapErpApp({ initialData, initialSealedVouchers }: Props) {
 
               {/* Live Regulatory, GST Portal, Tax & Court-Law News Panel */}
               <RegulatoryNewsPanel />
+
+              {/* Hosted End-to-End ERP Walkthrough PPT Deck + Dedicated Finalization Studio Banner */}
+              <div className="rounded-xl bg-gradient-to-r from-[#1c1f2e] via-indigo-950 to-[#4c3cce] text-white p-4 shadow-sm flex flex-wrap items-center justify-between gap-3">
+                <div className="space-y-1 min-w-0">
+                  <div className="text-xs font-bold flex items-center gap-2">
+                    <span className="rounded-full bg-emerald-400/20 border border-emerald-300/40 px-2 py-0.5 text-[10px] font-mono text-emerald-200">
+                      10-SLIDE PPT GUIDE • HOSTED
+                    </span>
+                    <span>Complete EasyAccount ERP Walkthrough, Safety Rules &amp; 5-Portal Filing Guide</span>
+                  </div>
+                  <p className="text-[11px] text-indigo-100/90">
+                    Learn Company Setup → Vouchers (Entry-First Lock) → 4-Level Drill-Down → Balance Sheet Finalization (/finalization) → GST v1.2.0 / IT / TDS / EPFO ECR v2 / ESIC / MCA V3.
+                  </p>
+                </div>
+                <div className="flex flex-wrap items-center gap-2 shrink-0">
+                  <a
+                    href="/guide"
+                    target="_blank"
+                    rel="noreferrer"
+                    className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-500 hover:bg-emerald-400 text-slate-950 px-3 py-2 text-xs font-extrabold"
+                  >
+                    Open Interactive PPT Guide ↗
+                  </a>
+                  <a
+                    href={`/finalization?tenantId=${encodeURIComponent(data.activeTenant?.id || "")}&entityId=${encodeURIComponent(selectedEntityId || "ALL")}`}
+                    target="_blank"
+                    rel="noreferrer"
+                    className="inline-flex items-center gap-1.5 rounded-lg bg-white/15 hover:bg-white/25 border border-white/25 text-white px-3 py-2 text-xs font-bold"
+                  >
+                    BS Finalization Studio ↗
+                  </a>
+                </div>
+              </div>
 
               {/* Top 4 Zoho + Tally + GST Pulse KPI Cards */}
               <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4">

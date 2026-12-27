@@ -2294,9 +2294,12 @@ export function GstWorkspacePanel({
                     ? `Electronic Cash Ledger (Books Net Cash: ₹${fmt(Math.max(0, compStats.netPayable))})`
                     : `Electronic Liability Register (Books Output: ₹${fmt(compStats.outGst)})`}
               </div>
-              <button type="button" disabled={busy} onClick={() => callGsp("gst_ledgers_fetch")} className="rounded-lg border border-indigo-200 bg-white px-3 py-1.5 font-semibold text-[#4c3cce]">
-                Check Portal Compliance Status
+              <button type="button" disabled={busy} onClick={() => callGsp("gstr3b_ledgers", { retPeriod })} className="rounded-lg bg-[#4c3cce] hover:bg-[#3f31b8] px-3 py-1.5 font-semibold text-white">
+                Pull Live Cash &amp; Credit Ledgers (API)
               </button>
+            </div>
+            <div className="rounded-lg border border-indigo-200 bg-indigo-50/60 px-3 py-2 text-[11px] text-indigo-950">
+              Official <code className="font-mono">gstinapi.in v1.2.0</code> supports live <strong>Cash &amp; Credit Ledger balances</strong> (<code className="font-mono">POST /v1/gstr3b/ledgers</code>, requires 6h OTP session in Live mode). Full Electronic Liability Ledger history &amp; DRC/ASMT Notices are not in <code className="font-mono">gstinapi.in</code> — upload Portal JSON below or connect direct GSTN GSP.
             </div>
 
             <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
@@ -2664,20 +2667,60 @@ export function GstWorkspacePanel({
             )}
           </div>
           <div className="bg-white border border-slate-200 rounded-xl p-5 shadow-sm space-y-2.5">
-            <h3 className="text-sm font-bold text-slate-900">Official GSTN Portals &amp; Archive</h3>
-            {[
-              { name: "GST Common Portal", url: "https://services.gst.gov.in/services/login" },
-              { name: "NIC E-Invoice IRP", url: "https://einvoice1.gst.gov.in/" },
-              { name: "NIC E-Way Bill Portal", url: "https://ewaybillgst.gov.in/" },
-            ].map((p) => (
-              <div key={p.name} className="flex items-center justify-between rounded-lg border border-slate-200 bg-slate-50 px-3 py-2">
-                <span className="font-semibold text-slate-900">{p.name}</span>
-                <a href={p.url} target="_blank" rel="noreferrer" className="inline-flex items-center gap-1 rounded bg-[#4c3cce] px-2.5 py-1 text-[11px] font-semibold text-white">Open <ExternalLink className="h-3 w-3" /></a>
-              </div>
-            ))}
-            <button type="button" disabled={busy} onClick={onArchiveAuditPack} className="inline-flex items-center gap-1 rounded-lg border border-indigo-200 bg-indigo-50 px-3 py-1.5 font-semibold text-[#4c3cce]">
-              <Download className="h-3.5 w-3.5" /> Archive S3 GST Pack {lastS3Url ? "(Saved ✓)" : ""}
-            </button>
+            <h3 className="text-sm font-bold text-slate-900">Extra Official gstinapi.in v1.2.0 Tools (70-Endpoint Spec)</h3>
+            <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
+              <button type="button" disabled={busy} onClick={() => callGsp("gstin_complete_profile", { gstin: gstinVerifyInput || currentEntity?.gstin })} className="rounded-lg border border-indigo-200 bg-indigo-50 px-2.5 py-2 font-semibold text-[#4c3cce] text-left">
+                Complete Profile Bundle
+              </button>
+              <button type="button" disabled={busy} onClick={() => callGsp("pan_gstins", { pan: (currentEntity?.gstin || "").slice(2, 12) })} className="rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-2 font-semibold text-slate-800 text-left">
+                PAN → All GSTINs
+              </button>
+              <button type="button" disabled={busy} onClick={() => callGsp("api_stats")} className="rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-2 font-semibold text-slate-800 text-left">
+                API Quota / Usage
+              </button>
+              <button type="button" disabled={busy} onClick={() => callGsp("watchlists_list")} className="rounded-lg border border-emerald-200 bg-emerald-50 px-2.5 py-2 font-semibold text-emerald-900 text-left">
+                Vendor Watchlists
+              </button>
+              <button type="button" disabled={busy} onClick={() => callGsp("ims_fetch", { retPeriod, endpoint: "invoices", section: "B2B" })} className="rounded-lg border border-sky-200 bg-sky-50 px-2.5 py-2 font-semibold text-sky-900 text-left">
+                Fetch IMS Invoices
+              </button>
+              <button type="button" disabled={busy} onClick={() => callGsp("gstr1a_fetch", { retPeriod, table: "b2b" })} className="rounded-lg border border-amber-200 bg-amber-50 px-2.5 py-2 font-semibold text-amber-900 text-left">
+                Fetch GSTR-1A
+              </button>
+              <button type="button" disabled={busy} onClick={() => {
+                const regNo = typeof window !== "undefined" ? window.prompt("Enter Udyam Reg No (e.g. UDYAM-DL-01-0001234):") : "";
+                if (regNo) void callGsp("udyam_verify", { regNo });
+              }} className="rounded-lg border border-purple-200 bg-purple-50 px-2.5 py-2 font-semibold text-purple-900 text-left">
+                Verify Udyam MSME
+              </button>
+              <button type="button" disabled={busy} onClick={() => {
+                const cin = typeof window !== "undefined" ? window.prompt("Enter MCA CIN (e.g. U72900DL2020PTC123456):") : "";
+                if (cin) void callGsp("company_cin_verify", { cin });
+              }} className="rounded-lg border border-slate-300 bg-white px-2.5 py-2 font-semibold text-slate-900 text-left">
+                Verify MCA CIN
+              </button>
+              <button type="button" disabled={busy} onClick={() => {
+                const code = typeof window !== "undefined" ? window.prompt("Enter HSN / SAC code (e.g. 8471):") : "";
+                if (code) void callGsp("hsn_lookup", { code });
+              }} className="rounded-lg border border-slate-300 bg-white px-2.5 py-2 font-semibold text-slate-900 text-left">
+                Lookup HSN / SAC
+              </button>
+            </div>
+            <div className="pt-2 border-t border-slate-100 flex flex-wrap gap-2">
+              {[
+                { name: "GST Portal", url: "https://services.gst.gov.in/services/login" },
+                { name: "E-Invoice IRP", url: "https://einvoice1.gst.gov.in/" },
+                { name: "E-Way Bill", url: "https://ewaybillgst.gov.in/" },
+                { name: "MCA V3", url: "https://www.mca.gov.in/" },
+              ].map((p) => (
+                <a key={p.name} href={p.url} target="_blank" rel="noreferrer" className="inline-flex items-center gap-1 rounded border border-indigo-200 bg-indigo-50 px-2 py-1 text-[10px] font-semibold text-[#4c3cce]">
+                  {p.name} <ExternalLink className="h-2.5 w-2.5" />
+                </a>
+              ))}
+              <button type="button" disabled={busy} onClick={onArchiveAuditPack} className="inline-flex items-center gap-1 rounded border border-indigo-200 bg-white px-2 py-1 text-[10px] font-semibold text-[#4c3cce]">
+                <Download className="h-3 w-3" /> Archive S3 GST Pack {lastS3Url ? "(Saved ✓)" : ""}
+              </button>
+            </div>
           </div>
         </div>
       )}

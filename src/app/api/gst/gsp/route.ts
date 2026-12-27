@@ -534,6 +534,26 @@ export async function POST(request: Request) {
     case "gstin_returns_history":
     case "gstr1_fetch": {
       const fy = String(body.fy ?? "2026-27");
+      const retPeriod = String(body.retPeriod ?? body.returnPeriod ?? "122026");
+      const table = typeof body.table === "string" ? body.table.trim().toLowerCase() : "";
+      if (body.action === "gstr1_fetch" && table) {
+        const res = await callGstinApi(
+          "/v1/gstr1/fetch",
+          "POST",
+          {
+            table,
+            gstin: effectiveGstin,
+            ret_period: retPeriod,
+            ...(body.sec ? { sec: String(body.sec) } : {}),
+            test_mode: testMode,
+          },
+          effectiveApiKey
+        );
+        return NextResponse.json(
+          { action: body.action, gstin: effectiveGstin, retPeriod, table, testMode, gspResponse: res.data, status: res.status },
+          { status: res.ok || testMode ? 200 : res.status }
+        );
+      }
       const [retRes, compRes, prefRes] = await Promise.all([
         callGstinApi(`/v1/gstin/${effectiveGstin}/returns?fy=${encodeURIComponent(fy)}`, "GET", undefined, effectiveApiKey),
         callGstinApi(`/v1/gstin/${effectiveGstin}/compliance`, "GET", undefined, effectiveApiKey),
@@ -622,10 +642,31 @@ export async function POST(request: Request) {
       );
     }
 
+    case "gstr3b_fetch": {
+      const retPeriod = String(body.retPeriod ?? body.returnPeriod ?? "122026");
+      const table = String(body.table ?? "details").toLowerCase();
+      const res = await callGstinApi(
+        "/v1/gstr3b/fetch",
+        "POST",
+        {
+          table,
+          gstin: effectiveGstin,
+          ret_period: retPeriod,
+          ...(body.frdt ? { frdt: String(body.frdt) } : {}),
+          ...(body.todt ? { todt: String(body.todt) } : {}),
+          test_mode: testMode,
+        },
+        effectiveApiKey
+      );
+      return NextResponse.json(
+        { action: body.action, retPeriod, table, gstin: effectiveGstin, testMode, gspResponse: res.data, status: res.status },
+        { status: res.ok || testMode ? 200 : res.status }
+      );
+    }
+
     case "gstr3b_save":
     case "gstr3b_offset":
-    case "gstr3b_evc_otp":
-    case "gstr3b_fetch": {
+    case "gstr3b_evc_otp": {
       const retPeriod = String(body.retPeriod ?? body.returnPeriod ?? "122026");
       const ep =
         body.action === "gstr3b_offset"
@@ -647,10 +688,18 @@ export async function POST(request: Request) {
       );
     }
 
+    case "gstr3b_ledgers":
     case "gst_ledgers_fetch": {
-      // Uses official gstinapi.in GSTIN compliance & returns + connection status
+      // Official gstinapi.in v1.2.0: live Electronic Cash & Credit Ledger balances via /v1/gstr3b/ledgers
       const fy = String(body.fy ?? "2026-27");
-      const [compRes, retRes, connRes] = await Promise.all([
+      const retPeriod = String(body.retPeriod ?? body.returnPeriod ?? "122026");
+      const [ledgRes, compRes, retRes, connRes] = await Promise.all([
+        callGstinApi(
+          "/v1/gstr3b/ledgers",
+          "POST",
+          { gstin: effectiveGstin, ret_period: retPeriod, test_mode: testMode },
+          effectiveApiKey
+        ),
         callGstinApi(`/v1/gstin/${effectiveGstin}/compliance`, "GET", undefined, effectiveApiKey),
         callGstinApi(`/v1/gstin/${effectiveGstin}/returns?fy=${encodeURIComponent(fy)}`, "GET", undefined, effectiveApiKey),
         callGstinApi("/v1/gst/filing/connections", "GET", undefined, effectiveApiKey),
@@ -660,13 +709,19 @@ export async function POST(request: Request) {
           action: body.action,
           gstin: effectiveGstin,
           fy,
+          retPeriod,
+          testMode,
+          ledgersSupported: true,
+          liabilityNoticesNote:
+            "Electronic Cash & Credit Ledger balances are pulled live via POST /v1/gstr3b/ledgers (requires 6h GST Portal OTP session in Live mode). Full Electronic Liability Ledger statement & DRC/ASMT Notices are not in gstinapi.in v1.2.0; use direct GSTN GSP credentials or upload Portal JSON.",
           gspResponse: {
-            note: "gstinapi.in provides return filing & ITC status via GSTIN/GSTR-2B; upload Portal Credit/Cash Ledger JSON for rupee-to-rupee ledger reconciliation.",
+            cashAndCreditLedgers: ledgRes.data,
+            ledgersHttpStatus: ledgRes.status,
             compliance: compRes.data,
             returns: retRes.data,
             connections: connRes.data,
           },
-          status: compRes.ok ? 200 : compRes.status,
+          status: ledgRes.ok ? 200 : ledgRes.status,
         },
         { status: 200 }
       );
@@ -944,6 +999,313 @@ export async function POST(request: Request) {
           },
         ],
       });
+    }
+
+    case "gstr1a_fetch":
+    case "gstr1a_save":
+    case "gstr1a_file": {
+      const retPeriod = String(body.retPeriod ?? body.returnPeriod ?? "122026");
+      const ep =
+        body.action === "gstr1a_fetch"
+          ? "/v1/gstr1a/fetch"
+          : body.action === "gstr1a_save"
+            ? "/v1/gstr1a/save"
+            : "/v1/gstr1a/file";
+      const reqBody: Record<string, unknown> =
+        body.action === "gstr1a_fetch"
+          ? { table: String(body.table ?? "b2b"), gstin: effectiveGstin, ret_period: retPeriod, test_mode: testMode }
+          : body.action === "gstr1a_save"
+            ? {
+                gstin: effectiveGstin,
+                ret_period: retPeriod,
+                pan: String(body.pan ?? effectiveGstin.slice(2, 12)),
+                payload: body.payload ?? {},
+                ...(body.refId ? { ref_id: String(body.refId) } : {}),
+                ...(body.stage ? { stage: String(body.stage) } : {}),
+                test_mode: testMode,
+              }
+            : {
+                gstin: effectiveGstin,
+                ret_period: retPeriod,
+                pan: String(body.pan ?? effectiveGstin.slice(2, 12)),
+                evc_otp: String(body.evcOtp ?? ""),
+                summary: body.summary ?? {},
+                test_mode: testMode,
+              };
+      const res = await callGstinApi(ep, "POST", reqBody, effectiveApiKey);
+      return NextResponse.json(
+        { action: body.action, gstin: effectiveGstin, retPeriod, testMode, gspResponse: res.data, status: res.status },
+        { status: res.ok || testMode ? 200 : res.status }
+      );
+    }
+
+    case "ims_fetch":
+    case "ims_save":
+    case "ims_reset": {
+      const retPeriod = String(body.retPeriod ?? body.returnPeriod ?? "122026");
+      const ep =
+        body.action === "ims_fetch" ? "/v1/ims/fetch" : body.action === "ims_save" ? "/v1/ims/save" : "/v1/ims/reset";
+      const reqBody: Record<string, unknown> =
+        body.action === "ims_fetch"
+          ? {
+              endpoint: String(body.endpoint ?? "invoices"),
+              gstin: effectiveGstin,
+              section: String(body.section ?? "B2B"),
+              ...(body.status ? { status: String(body.status) } : {}),
+              ...(body.goodsType ? { goodsType: String(body.goodsType) } : {}),
+              retperiod: retPeriod,
+              rtn_typ: String(body.rtnTyp ?? "GSTR2B"),
+              ...(body.intTranId ? { int_tran_id: String(body.intTranId) } : {}),
+              test_mode: testMode,
+            }
+          : {
+              gstin: effectiveGstin,
+              ret_period: retPeriod,
+              invdata: body.invdata ?? [],
+              ...(body.rtin ? { rtin: String(body.rtin) } : {}),
+              test_mode: testMode,
+            };
+      const res = await callGstinApi(ep, "POST", reqBody, effectiveApiKey);
+      return NextResponse.json(
+        { action: body.action, gstin: effectiveGstin, retPeriod, testMode, gspResponse: res.data, status: res.status },
+        { status: res.ok || testMode ? 200 : res.status }
+      );
+    }
+
+    case "gst_reconcile_start": {
+      const retPeriod = String(body.retPeriod ?? body.returnPeriod ?? "122026");
+      const res = await callGstinApi(
+        "/v1/gst/reconcile",
+        "POST",
+        {
+          gstin: effectiveGstin,
+          ret_period: retPeriod,
+          invoices: Array.isArray(body.invoices) ? body.invoices : [],
+          refresh_2b: Boolean(body.refresh2b),
+          test_mode: testMode,
+        },
+        effectiveApiKey
+      );
+      return NextResponse.json(
+        { action: body.action, gstin: effectiveGstin, retPeriod, testMode, gspResponse: res.data, status: res.status },
+        { status: res.ok || testMode ? 200 : res.status }
+      );
+    }
+
+    case "gst_reconcile_results": {
+      const jobId = String(body.jobId ?? "").trim();
+      if (!jobId) return NextResponse.json({ error: "jobId is required" }, { status: 400 });
+      const res = await callGstinApi(`/v1/gst/reconcile/${encodeURIComponent(jobId)}/results`, "GET", undefined, effectiveApiKey);
+      return NextResponse.json(
+        { action: body.action, jobId, gspResponse: res.data, status: res.status },
+        { status: res.ok || testMode ? 200 : res.status }
+      );
+    }
+
+    case "gstin_complete_profile": {
+      const g = String(body.gstin ?? effectiveGstin).trim().toUpperCase();
+      const res = await callGstinApi(`/v1/gstin/${encodeURIComponent(g)}/complete`, "GET", undefined, effectiveApiKey);
+      return NextResponse.json(
+        { action: body.action, gstin: g, gspResponse: res.data, status: res.status },
+        { status: res.ok || testMode ? 200 : res.status }
+      );
+    }
+
+    case "pan_gstins": {
+      const pan = String(body.pan ?? effectiveGstin.slice(2, 12)).trim().toUpperCase();
+      const res = await callGstinApi(`/v1/pan/${encodeURIComponent(pan)}/gstins`, "GET", undefined, effectiveApiKey);
+      return NextResponse.json(
+        { action: body.action, pan, gspResponse: res.data, status: res.status },
+        { status: res.ok || testMode ? 200 : res.status }
+      );
+    }
+
+    case "udyam_verify": {
+      const regNo = String(body.regNo ?? "").trim().toUpperCase();
+      if (!regNo) return NextResponse.json({ error: "Udyam regNo required" }, { status: 400 });
+      const res = await callGstinApi(`/v1/udyam/${encodeURIComponent(regNo)}`, "GET", undefined, effectiveApiKey);
+      return NextResponse.json(
+        { action: body.action, regNo, gspResponse: res.data, status: res.status },
+        { status: res.ok || testMode ? 200 : res.status }
+      );
+    }
+
+    case "company_cin_verify": {
+      const cin = String(body.cin ?? "").trim().toUpperCase();
+      if (!cin) return NextResponse.json({ error: "CIN required" }, { status: 400 });
+      const res = await callGstinApi(`/v1/company/${encodeURIComponent(cin)}`, "GET", undefined, effectiveApiKey);
+      return NextResponse.json(
+        { action: body.action, cin, gspResponse: res.data, status: res.status },
+        { status: res.ok || testMode ? 200 : res.status }
+      );
+    }
+
+    case "company_search": {
+      const name = String(body.name ?? "").trim();
+      if (!name) return NextResponse.json({ error: "Company name required" }, { status: 400 });
+      const res = await callGstinApi(`/v1/company/search?name=${encodeURIComponent(name)}&limit=10`, "GET", undefined, effectiveApiKey);
+      return NextResponse.json(
+        { action: body.action, name, gspResponse: res.data, status: res.status },
+        { status: res.ok || testMode ? 200 : res.status }
+      );
+    }
+
+    case "hsn_lookup": {
+      const code = String(body.code ?? "").trim();
+      if (!code) return NextResponse.json({ error: "HSN/SAC code required" }, { status: 400 });
+      const res = await callGstinApi(`/v1/hsn/${encodeURIComponent(code)}`, "GET", undefined, effectiveApiKey);
+      return NextResponse.json(
+        { action: body.action, code, gspResponse: res.data, status: res.status },
+        { status: res.ok || testMode ? 200 : res.status }
+      );
+    }
+
+    case "hsn_search": {
+      const q = String(body.q ?? "").trim();
+      if (!q) return NextResponse.json({ error: "Search query required" }, { status: 400 });
+      const res = await callGstinApi(`/v1/hsn/search?q=${encodeURIComponent(q)}&limit=15`, "GET", undefined, effectiveApiKey);
+      return NextResponse.json(
+        { action: body.action, q, gspResponse: res.data, status: res.status },
+        { status: res.ok || testMode ? 200 : res.status }
+      );
+    }
+
+    case "api_stats": {
+      const res = await callGstinApi("/v1/gstin/stats/me", "GET", undefined, effectiveApiKey);
+      return NextResponse.json(
+        { action: body.action, gspResponse: res.data, status: res.status },
+        { status: res.ok ? 200 : res.status }
+      );
+    }
+
+    case "einvoice_details":
+    case "einvoice_by_document": {
+      const ep = body.action === "einvoice_details" ? "/v1/einvoice/details" : "/v1/einvoice/by-document";
+      const reqBody =
+        body.action === "einvoice_details"
+          ? { gstin: effectiveGstin, einv_username: effectiveUser, password: effectivePass, irn: String(body.irn ?? ""), test_mode: testMode }
+          : {
+              gstin: effectiveGstin,
+              einv_username: effectiveUser,
+              password: effectivePass,
+              doc_type: String(body.docType ?? "INV"),
+              doc_no: String(body.docNo ?? ""),
+              doc_date: String(body.docDate ?? ""),
+              test_mode: testMode,
+            };
+      const res = await callGstinApi(ep, "POST", reqBody, effectiveApiKey);
+      return NextResponse.json(
+        { action: body.action, usedSavedCredentials, gspResponse: res.data, status: res.status },
+        { status: res.ok || testMode ? 200 : res.status }
+      );
+    }
+
+    case "ewaybill_from_irn": {
+      const res = await callGstinApi(
+        "/v1/ewaybill/from-irn",
+        "POST",
+        {
+          gstin: effectiveGstin,
+          einv_username: effectiveUser,
+          password: effectivePass,
+          irn: String(body.irn ?? ""),
+          distance: Number(body.distance ?? 0),
+          trans_mode: String(body.transMode ?? "1"),
+          ...(body.vehicleNo ? { vehicle_no: String(body.vehicleNo) } : {}),
+          ...(body.transId ? { trans_id: String(body.transId) } : {}),
+          test_mode: testMode,
+        },
+        effectiveApiKey
+      );
+      return NextResponse.json(
+        { action: body.action, usedSavedCredentials, gspResponse: res.data, status: res.status },
+        { status: res.ok || testMode ? 200 : res.status }
+      );
+    }
+
+    case "ewaybill_pdf":
+    case "ewaybill_reject":
+    case "ewaybill_close":
+    case "ewaybill_update_transporter":
+    case "ewaybill_consolidated":
+    case "ewaybill_other_party_list":
+    case "ewaybill_transporter_list": {
+      const mapEp: Record<string, string> = {
+        ewaybill_pdf: "/v1/ewaybill/pdf",
+        ewaybill_reject: "/v1/ewaybill/reject",
+        ewaybill_close: "/v1/ewaybill/close",
+        ewaybill_update_transporter: "/v1/ewaybill/update-transporter",
+        ewaybill_consolidated: "/v1/ewaybill/consolidated",
+        ewaybill_other_party_list: "/v1/ewaybill/other-party/list",
+        ewaybill_transporter_list: "/v1/ewaybill/transporter/list",
+      };
+      const reqBody: Record<string, unknown> = {
+        gstin: effectiveGstin,
+        gstin_username: effectiveUser,
+        password: effectivePass,
+        test_mode: testMode,
+      };
+      if (body.ewaybillNo) reqBody.ewaybill_no = String(body.ewaybillNo);
+      if (body.transporterId) reqBody.transporter_id = String(body.transporterId);
+      if (body.closureDate) reqBody.closure_date = String(body.closureDate);
+      if (body.remarks) reqBody.remarks = String(body.remarks);
+      if (body.date) reqBody.date = String(body.date);
+      if (Array.isArray(body.ewaybillNos)) reqBody.ewaybill_nos = body.ewaybillNos;
+      if (body.fromPlace) reqBody.from_place = String(body.fromPlace);
+      if (body.fromState) reqBody.from_state = Number(body.fromState);
+      if (body.transMode) reqBody.trans_mode = String(body.transMode);
+      if (body.vehicleNo) reqBody.vehicle_no = String(body.vehicleNo);
+      const res = await callGstinApi(mapEp[body.action], "POST", reqBody, effectiveApiKey);
+      return NextResponse.json(
+        { action: body.action, usedSavedCredentials, gspResponse: res.data, status: res.status },
+        { status: res.ok || testMode ? 200 : res.status }
+      );
+    }
+
+    case "watchlists_list": {
+      const res = await callGstinApi("/v1/watchlists", "GET", undefined, effectiveApiKey);
+      return NextResponse.json({ action: body.action, gspResponse: res.data, status: res.status }, { status: res.ok ? 200 : res.status });
+    }
+
+    case "watchlists_create": {
+      const res = await callGstinApi(
+        "/v1/watchlists",
+        "POST",
+        { name: String(body.name ?? "Vendor GST Compliance Watch"), frequency: String(body.frequency ?? "weekly") },
+        effectiveApiKey
+      );
+      return NextResponse.json({ action: body.action, gspResponse: res.data, status: res.status }, { status: res.ok ? 200 : res.status });
+    }
+
+    case "watchlists_add_entries": {
+      const wlId = String(body.watchlistId ?? "").trim();
+      if (!wlId) return NextResponse.json({ error: "watchlistId required" }, { status: 400 });
+      const res = await callGstinApi(
+        `/v1/watchlists/${encodeURIComponent(wlId)}/entries`,
+        "POST",
+        { gstins: Array.isArray(body.gstins) ? body.gstins : [] },
+        effectiveApiKey
+      );
+      return NextResponse.json({ action: body.action, gspResponse: res.data, status: res.status }, { status: res.ok ? 200 : res.status });
+    }
+
+    case "watchlists_events": {
+      const wlId = String(body.watchlistId ?? "").trim();
+      if (!wlId) return NextResponse.json({ error: "watchlistId required" }, { status: 400 });
+      const res = await callGstinApi(`/v1/watchlists/${encodeURIComponent(wlId)}/events`, "GET", undefined, effectiveApiKey);
+      return NextResponse.json({ action: body.action, gspResponse: res.data, status: res.status }, { status: res.ok ? 200 : res.status });
+    }
+
+    case "webhooks_list": {
+      const res = await callGstinApi("/v1/webhooks", "GET", undefined, effectiveApiKey);
+      return NextResponse.json({ action: body.action, gspResponse: res.data, status: res.status }, { status: res.ok ? 200 : res.status });
+    }
+
+    case "webhooks_create": {
+      const url = String(body.url ?? "").trim();
+      if (!url) return NextResponse.json({ error: "Webhook url required" }, { status: 400 });
+      const res = await callGstinApi("/v1/webhooks", "POST", { url }, effectiveApiKey);
+      return NextResponse.json({ action: body.action, gspResponse: res.data, status: res.status }, { status: res.ok ? 200 : res.status });
     }
 
     default:

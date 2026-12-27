@@ -111,7 +111,7 @@ function getGstinApiHeaders(customApiKey?: string): Record<string, string> {
 
 export async function callGstinApi(
   path: string,
-  method: "GET" | "POST" | "DELETE" = "GET",
+  method: "GET" | "POST" | "PATCH" | "DELETE" = "GET",
   body?: unknown,
   customApiKey?: string
 ) {
