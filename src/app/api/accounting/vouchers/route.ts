@@ -18,7 +18,10 @@ import {
 } from "@/db";
 import { importDocumentArchives } from "@/db/schema";
 import { ensureErpSchemaReady, ensureTenantAccess } from "@/lib/accounting";
-import { areUnitsCompatible, convertQtyToBaseUnit } from "@/lib/unit-conversion";
+import {
+  areUnitsCompatible,
+  resolveDualUnitDeduction,
+} from "@/lib/unit-conversion";
 import { requireSessionUser } from "@/lib/auth/server";
 
 const journalLineSchema = z.object({
@@ -750,7 +753,7 @@ export async function POST(request: Request) {
           {
             error: `Unit Locked: Item "${item.name}" (${item.sku}) allows entries ONLY in "${baseUnit}"${
               extraUnits.length ? ` (alt: ${extraUnits.join(", ")})` : ""
-            } or equivalent standard units (DOZ/GROSS/GMS/MT). Cannot post voucher line in "${reqUnit}".`,
+            } or any equivalent scientific unit (DOZ/GROSS/PAIR/SCORE, MG/GMS/OZ/LB/KGS/MT, ML/LTR/GAL/CBM, MM/CM/INCH/FT/YD/MTR/KM, SQFT/SQM/SQYD). Cannot post voucher line in "${reqUnit}".`,
           },
           { status: 400 }
         );
@@ -955,6 +958,29 @@ export async function POST(request: Request) {
             ? "PHYS"
             : "OUT";
 
+      // Pre-load recent historical voucher lines for all linked items so cross-unit (e.g. PCS <-> KGS)
+      // average-based conversions auto-deduct BOTH primary and alternate stock accurately!
+      const histItemIds = Array.from(linkedItemsMap.keys());
+      const historicalLines =
+        histItemIds.length > 0
+          ? await tx
+              .select({
+                item_name: voucherInventoryLines.item_name,
+                qty: voucherInventoryLines.qty,
+                unit_code: voucherInventoryLines.unit_code,
+                alt_qty: voucherInventoryLines.alt_qty,
+                alt_unit_code: voucherInventoryLines.alt_unit_code,
+              })
+              .from(voucherInventoryLines)
+              .where(
+                and(
+                  eq(voucherInventoryLines.tenant_id, d.tenantId),
+                  inArray(voucherInventoryLines.item_id, histItemIds)
+                )
+              )
+              .limit(2500)
+          : [];
+
       const invRows: Array<typeof voucherInventoryLines.$inferInsert> = [];
       for (let idx = 0; idx < d.inventoryLines.length; idx++) {
         const line = d.inventoryLines[idx];
@@ -963,19 +989,41 @@ export async function POST(request: Request) {
             ? line.entryDirection
             : defaultDir;
         let physDiff = line.physDiffQty;
+        const linkedMeta = line.itemId ? linkedItemsMap.get(line.itemId) : undefined;
+        const linkedExtras = (() => {
+          if (!linkedMeta?.extra_units) return [] as string[];
+          try {
+            return JSON.parse(linkedMeta.extra_units) as string[];
+          } catch {
+            return [] as string[];
+          }
+        })();
+        const dual = linkedMeta
+          ? resolveDualUnitDeduction({
+              qty: line.qty,
+              entryUnit: line.unitCode,
+              explicitAltQty: line.altQty,
+              explicitAltUnit: line.altUnitCode,
+              baseUnit: linkedMeta.unit,
+              configuredExtraUnits: linkedExtras,
+              configuredNum: Number(linkedMeta.conversion_numerator || 1),
+              configuredDen: Number(linkedMeta.conversion_denominator || 1),
+              historicalLines,
+              itemName: linkedMeta.name,
+            })
+          : {
+              baseQty: line.qty,
+              factorUsed: 1,
+              baseMode: "IDENTITY" as const,
+              resolvedAltQty: Number(line.altQty || 0),
+              resolvedAltUnit: (line.altUnitCode || "").trim().toUpperCase(),
+              altSource: "NONE" as const,
+            };
 
         if (resolvedStatus === "POSTED" && line.itemId) {
           const cur = runningStock.get(line.itemId) ?? { qty: 0, avg: 0 };
-          const linkedMeta = linkedItemsMap.get(line.itemId);
-          const conv = linkedMeta
-            ? convertQtyToBaseUnit({
-                qty: line.qty,
-                fromUnit: line.unitCode,
-                baseUnit: linkedMeta.unit,
-              })
-            : { baseQty: line.qty, factorUsed: 1, mode: "IDENTITY" as const };
-          const effQty = conv.baseQty;
-          const effUnitCost = conv.factorUsed > 0 ? line.rate / conv.factorUsed : line.rate;
+          const effQty = dual.baseQty;
+          const effUnitCost = dual.factorUsed > 0 ? line.rate / dual.factorUsed : line.rate;
           let nextQty = cur.qty;
           let nextAvg = cur.avg;
           if (dir === "IN") {
@@ -1012,10 +1060,15 @@ export async function POST(request: Request) {
               dir === "PHYS" ? "PHYSICAL_ADJUST" : dir === "IN" ? "INWARD" : "OUTWARD",
             unit_code: line.unitCode.trim().toUpperCase(),
             qty: line.qty.toFixed(4),
-            alt_qty: (line.altQty || 0).toFixed(4),
-            alt_unit_code: (line.altUnitCode || "").trim().toUpperCase(),
+            alt_qty: dual.resolvedAltQty.toFixed(4),
+            alt_unit_code: dual.resolvedAltUnit,
             batch_phys_diff: physDiff.toFixed(4),
-            unit_quantities: JSON.stringify({ [line.unitCode.trim().toUpperCase()]: line.qty }),
+            unit_quantities: JSON.stringify({
+              [line.unitCode.trim().toUpperCase()]: line.qty,
+              ...(dual.resolvedAltUnit && dual.resolvedAltQty > 0
+                ? { [dual.resolvedAltUnit]: dual.resolvedAltQty }
+                : {}),
+            }),
             unit_cost: line.rate.toFixed(4),
             rate_unit_code: (line.rateUnitCode || line.unitCode).trim().toUpperCase(),
             total_value: Math.abs(line.taxableAmount || line.qty * line.rate).toFixed(2),
@@ -1024,7 +1077,7 @@ export async function POST(request: Request) {
             forex_amount: Number(line.forexAmount || 0).toFixed(4),
             assessable_value: Number(line.assessableValue || 0).toFixed(2),
             movement_date: d.postingDate,
-            reference_note: `${voucherNumber}${d.partyName ? ` — ${d.partyName}` : ""}`,
+            reference_note: `${voucherNumber}${d.partyName ? ` — ${d.partyName}` : ""}${dual.baseMode !== "IDENTITY" ? ` [${dual.baseMode}: ${dual.baseQty} ${linkedMeta?.unit ?? ""}]` : ""}`,
           });
         }
 
@@ -1045,8 +1098,8 @@ export async function POST(request: Request) {
           qty: line.qty.toFixed(4),
           billed_qty: (line.billedQty ?? line.qty).toFixed(4),
           unit_code: line.unitCode.trim().toUpperCase(),
-          alt_qty: (line.altQty || 0).toFixed(4),
-          alt_unit_code: (line.altUnitCode || "").trim().toUpperCase(),
+          alt_qty: dual.resolvedAltQty.toFixed(4),
+          alt_unit_code: dual.resolvedAltUnit,
           phys_diff_qty: physDiff.toFixed(4),
           rate: line.rate.toFixed(4),
           rate_unit_code: (line.rateUnitCode || line.unitCode).trim().toUpperCase(),
@@ -1475,24 +1528,61 @@ export async function PATCH(request: Request) {
       const itemMetaRows =
         touchedItemIds.size > 0
           ? await tx
-              .select({ id: inventoryItems.id, unit: inventoryItems.unit })
+              .select({
+                id: inventoryItems.id,
+                name: inventoryItems.name,
+                unit: inventoryItems.unit,
+                extra_units: inventoryItems.extra_units,
+                conversion_numerator: inventoryItems.conversion_numerator,
+                conversion_denominator: inventoryItems.conversion_denominator,
+              })
               .from(inventoryItems)
               .where(inArray(inventoryItems.id, Array.from(touchedItemIds)))
           : [];
-      const itemBaseUnitMap = new Map(itemMetaRows.map((im) => [im.id, im.unit]));
+      const itemMetaMap = new Map(itemMetaRows.map((im) => [im.id, im]));
+      const patchHistLines =
+        touchedItemIds.size > 0
+          ? await tx
+              .select({
+                item_name: voucherInventoryLines.item_name,
+                qty: voucherInventoryLines.qty,
+                unit_code: voucherInventoryLines.unit_code,
+                alt_qty: voucherInventoryLines.alt_qty,
+                alt_unit_code: voucherInventoryLines.alt_unit_code,
+              })
+              .from(voucherInventoryLines)
+              .where(
+                and(
+                  eq(voucherInventoryLines.tenant_id, body.tenantId!),
+                  inArray(voucherInventoryLines.item_id, Array.from(touchedItemIds))
+                )
+              )
+              .limit(2500)
+          : [];
 
       const qtyDeltaByItem = new Map<string, number>();
       for (const pm of prevMovs) {
         if (!pm.item_id) continue;
         const sign = pm.movement_type === "INWARD" ? -1 : pm.movement_type === "OUTWARD" ? 1 : 0;
         if (sign !== 0) {
-          const baseU = itemBaseUnitMap.get(pm.item_id) || pm.unit_code || "PCS";
-          const revConv = convertQtyToBaseUnit({
+          const im = itemMetaMap.get(pm.item_id);
+          const extras = (() => {
+            if (!im?.extra_units) return [] as string[];
+            try { return JSON.parse(im.extra_units) as string[]; } catch { return [] as string[]; }
+          })();
+          const revDual = resolveDualUnitDeduction({
             qty: Number(pm.qty || 0),
-            fromUnit: pm.unit_code || baseU,
-            baseUnit: baseU,
+            entryUnit: pm.unit_code || im?.unit || "PCS",
+            explicitAltQty: Number(pm.alt_qty || 0),
+            explicitAltUnit: pm.alt_unit_code || "",
+            baseUnit: im?.unit || pm.unit_code || "PCS",
+            configuredExtraUnits: extras,
+            configuredNum: Number(im?.conversion_numerator || 1),
+            configuredDen: Number(im?.conversion_denominator || 1),
+            historicalLines: patchHistLines,
+            itemName: im?.name,
           });
-          qtyDeltaByItem.set(pm.item_id, (qtyDeltaByItem.get(pm.item_id) ?? 0) + sign * revConv.baseQty);
+          qtyDeltaByItem.set(pm.item_id, (qtyDeltaByItem.get(pm.item_id) ?? 0) + sign * revDual.baseQty);
         }
       }
 
@@ -1515,8 +1605,33 @@ export async function PATCH(request: Request) {
               ? line.entryDirection
               : defaultDir;
           const uCode = line.unitCode.trim().toUpperCase();
-          const altUCode = (line.altUnitCode || "").trim().toUpperCase();
           const rUCode = (line.rateUnitCode || uCode).trim().toUpperCase();
+          const im = line.itemId ? itemMetaMap.get(line.itemId) : undefined;
+          const extras = (() => {
+            if (!im?.extra_units) return [] as string[];
+            try { return JSON.parse(im.extra_units) as string[]; } catch { return [] as string[]; }
+          })();
+          const fwdDual = im
+            ? resolveDualUnitDeduction({
+                qty: line.qty,
+                entryUnit: uCode,
+                explicitAltQty: line.altQty,
+                explicitAltUnit: line.altUnitCode,
+                baseUnit: im.unit,
+                configuredExtraUnits: extras,
+                configuredNum: Number(im.conversion_numerator || 1),
+                configuredDen: Number(im.conversion_denominator || 1),
+                historicalLines: patchHistLines,
+                itemName: im.name,
+              })
+            : {
+                baseQty: line.qty,
+                factorUsed: 1,
+                baseMode: "IDENTITY" as const,
+                resolvedAltQty: Number(line.altQty || 0),
+                resolvedAltUnit: (line.altUnitCode || "").trim().toUpperCase(),
+                altSource: "NONE" as const,
+              };
           invRows.push({
             voucher_id: row.id,
             tenant_id: body.tenantId!,
@@ -1534,8 +1649,8 @@ export async function PATCH(request: Request) {
             qty: line.qty.toFixed(4),
             billed_qty: (line.billedQty ?? line.qty).toFixed(4),
             unit_code: uCode,
-            alt_qty: (line.altQty || 0).toFixed(4),
-            alt_unit_code: altUCode,
+            alt_qty: fwdDual.resolvedAltQty.toFixed(4),
+            alt_unit_code: fwdDual.resolvedAltUnit,
             phys_diff_qty: Number(line.physDiffQty || 0).toFixed(4),
             rate: line.rate.toFixed(4),
             rate_unit_code: rUCode,
@@ -1549,14 +1664,8 @@ export async function PATCH(request: Request) {
 
           if (row.status === "POSTED" && line.itemId) {
             const sign = dir === "IN" ? 1 : dir === "OUT" ? -1 : 0;
-            const baseU = itemBaseUnitMap.get(line.itemId) || uCode;
-            const fwdConv = convertQtyToBaseUnit({
-              qty: line.qty,
-              fromUnit: uCode,
-              baseUnit: baseU,
-            });
             if (sign !== 0) {
-              qtyDeltaByItem.set(line.itemId, (qtyDeltaByItem.get(line.itemId) ?? 0) + sign * fwdConv.baseQty);
+              qtyDeltaByItem.set(line.itemId, (qtyDeltaByItem.get(line.itemId) ?? 0) + sign * fwdDual.baseQty);
             }
             await tx.insert(inventoryMovements).values({
               tenant_id: body.tenantId!,
@@ -1569,9 +1678,14 @@ export async function PATCH(request: Request) {
               movement_type: dir === "PHYS" ? "PHYSICAL_ADJUST" : dir === "IN" ? "INWARD" : "OUTWARD",
               unit_code: uCode,
               qty: line.qty.toFixed(4),
-              alt_qty: (line.altQty || 0).toFixed(4),
-              alt_unit_code: altUCode,
-              unit_quantities: JSON.stringify({ [uCode]: line.qty }),
+              alt_qty: fwdDual.resolvedAltQty.toFixed(4),
+              alt_unit_code: fwdDual.resolvedAltUnit,
+              unit_quantities: JSON.stringify({
+                [uCode]: line.qty,
+                ...(fwdDual.resolvedAltUnit && fwdDual.resolvedAltQty > 0
+                  ? { [fwdDual.resolvedAltUnit]: fwdDual.resolvedAltQty }
+                  : {}),
+              }),
               unit_cost: line.rate.toFixed(4),
               rate_unit_code: rUCode,
               total_value: Math.abs(line.taxableAmount).toFixed(2),

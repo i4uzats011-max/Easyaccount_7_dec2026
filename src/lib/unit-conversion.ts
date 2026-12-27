@@ -7,7 +7,7 @@
  */
 
 export interface UnitFamilyDef {
-  family: "COUNT" | "WEIGHT" | "VOLUME" | "LENGTH";
+  family: "COUNT" | "WEIGHT" | "VOLUME" | "LENGTH" | "AREA";
   /** Multiplier relative to base canonical unit of that family (e.g. DOZ=12 relative to PCS=1; KGS=1000 relative to GMS=1) */
   toBaseFactor: number;
   canonical: string;
@@ -33,6 +33,15 @@ const UNIT_ALIASES: Record<string, string> = {
   DOZENS: "DOZ",
   GRS: "GROSS",
   GROSS: "GROSS",
+  GR: "GROSS",
+  GGR: "GREAT_GROSS",
+  GREATGROSS: "GREAT_GROSS",
+  SCORE: "SCORE",
+  REAM: "REAM",
+  REAMS: "REAM",
+  MG: "MG",
+  MILLIGRAM: "MG",
+  MILLIGRAMS: "MG",
   KG: "KGS",
   KGS: "KGS",
   KILOGRAM: "KGS",
@@ -41,6 +50,13 @@ const UNIT_ALIASES: Record<string, string> = {
   GMS: "GMS",
   GRAM: "GMS",
   GRAMS: "GMS",
+  OZ: "OZ",
+  OUNCE: "OZ",
+  OUNCES: "OZ",
+  LB: "LB",
+  LBS: "LB",
+  POUND: "LB",
+  POUNDS: "LB",
   TON: "MT",
   TONS: "MT",
   TONNE: "MT",
@@ -55,6 +71,15 @@ const UNIT_ALIASES: Record<string, string> = {
   LTRS: "LTR",
   LITRE: "LTR",
   LITRES: "LTR",
+  FLOZ: "FLOZ",
+  GAL: "GAL",
+  GALLON: "GAL",
+  GALLONS: "GAL",
+  CFT: "CFT",
+  CUFT: "CFT",
+  CBM: "CBM",
+  M3: "CBM",
+  CUM: "CBM",
   MILLILITRE: "ML",
   ML: "ML",
   M: "MTR",
@@ -62,6 +87,14 @@ const UNIT_ALIASES: Record<string, string> = {
   MTRS: "MTR",
   METER: "MTR",
   METERS: "MTR",
+  KM: "KM",
+  KMS: "KM",
+  KILOMETER: "KM",
+  KILOMETERS: "KM",
+  YD: "YD",
+  YDS: "YD",
+  YARD: "YD",
+  YARDS: "YD",
   CENTIMETER: "CM",
   CM: "CM",
   MILLIMETER: "MM",
@@ -72,6 +105,17 @@ const UNIT_ALIASES: Record<string, string> = {
   FT: "FT",
   FOOT: "FT",
   FEET: "FT",
+  SQMM: "SQMM",
+  SQCM: "SQCM",
+  SQIN: "SQIN",
+  SQFT: "SQFT",
+  SFT: "SQFT",
+  SQYD: "SQYD",
+  GAZ: "SQYD",
+  SQM: "SQM",
+  SQMTR: "SQM",
+  ACRE: "ACRE",
+  ACRES: "ACRE",
   BOX: "BOX",
   BOXES: "BOX",
   CTN: "CTN",
@@ -89,26 +133,46 @@ const UNIT_ALIASES: Record<string, string> = {
 };
 
 const STANDARD_UNIT_FAMILIES: Record<string, UnitFamilyDef> = {
-  // Count / Packing family (base = 1 PCS)
+  // Count / Packing family (base = 1 PCS; 1 DOZ = 12 PCS, 1 GROSS = 12 DOZ = 144 PCS)
   PCS: { family: "COUNT", toBaseFactor: 1, canonical: "PCS" },
   NOS: { family: "COUNT", toBaseFactor: 1, canonical: "PCS" },
   PAIR: { family: "COUNT", toBaseFactor: 2, canonical: "PAIR" },
   DOZ: { family: "COUNT", toBaseFactor: 12, canonical: "DOZ" },
+  SCORE: { family: "COUNT", toBaseFactor: 20, canonical: "SCORE" },
   GROSS: { family: "COUNT", toBaseFactor: 144, canonical: "GROSS" },
+  REAM: { family: "COUNT", toBaseFactor: 500, canonical: "REAM" },
+  GREAT_GROSS: { family: "COUNT", toBaseFactor: 1728, canonical: "GREAT_GROSS" },
   // Weight family (base = 1 GMS)
+  MG: { family: "WEIGHT", toBaseFactor: 0.001, canonical: "MG" },
   GMS: { family: "WEIGHT", toBaseFactor: 1, canonical: "GMS" },
+  OZ: { family: "WEIGHT", toBaseFactor: 28.349523125, canonical: "OZ" },
+  LB: { family: "WEIGHT", toBaseFactor: 453.59237, canonical: "LB" },
   KGS: { family: "WEIGHT", toBaseFactor: 1000, canonical: "KGS" },
   QUINTAL: { family: "WEIGHT", toBaseFactor: 100_000, canonical: "QUINTAL" },
   MT: { family: "WEIGHT", toBaseFactor: 1_000_000, canonical: "MT" },
   // Volume family (base = 1 ML)
   ML: { family: "VOLUME", toBaseFactor: 1, canonical: "ML" },
+  FLOZ: { family: "VOLUME", toBaseFactor: 29.5735295625, canonical: "FLOZ" },
   LTR: { family: "VOLUME", toBaseFactor: 1000, canonical: "LTR" },
-  // Length family (base = 1 MM) — supports metric + imperial scientific conversion
+  GAL: { family: "VOLUME", toBaseFactor: 3785.411784, canonical: "GAL" },
+  CFT: { family: "VOLUME", toBaseFactor: 28_316.846592, canonical: "CFT" },
+  CBM: { family: "VOLUME", toBaseFactor: 1_000_000, canonical: "CBM" },
+  // Length family (base = 1 MM) — metric + imperial scientific conversion
   MM: { family: "LENGTH", toBaseFactor: 1, canonical: "MM" },
   CM: { family: "LENGTH", toBaseFactor: 10, canonical: "CM" },
   INCH: { family: "LENGTH", toBaseFactor: 25.4, canonical: "INCH" },
   FT: { family: "LENGTH", toBaseFactor: 304.8, canonical: "FT" },
+  YD: { family: "LENGTH", toBaseFactor: 914.4, canonical: "YD" },
   MTR: { family: "LENGTH", toBaseFactor: 1000, canonical: "MTR" },
+  KM: { family: "LENGTH", toBaseFactor: 1_000_000, canonical: "KM" },
+  // Area family (base = 1 SQMM)
+  SQMM: { family: "AREA", toBaseFactor: 1, canonical: "SQMM" },
+  SQCM: { family: "AREA", toBaseFactor: 100, canonical: "SQCM" },
+  SQIN: { family: "AREA", toBaseFactor: 645.16, canonical: "SQIN" },
+  SQFT: { family: "AREA", toBaseFactor: 92_903.04, canonical: "SQFT" },
+  SQYD: { family: "AREA", toBaseFactor: 836_127.36, canonical: "SQYD" },
+  SQM: { family: "AREA", toBaseFactor: 1_000_000, canonical: "SQM" },
+  ACRE: { family: "AREA", toBaseFactor: 4_046_856_422.4, canonical: "ACRE" },
 };
 
 export function normalizeUnitSymbol(raw: string): string {
@@ -326,4 +390,126 @@ export function resolveProportionateAltQty(opts: {
     return { altQty: Number((primaryQty * configuredRatio).toFixed(4)), source: "CONFIGURED_RATIO" };
   }
   return { altQty: 0, source: "NONE" };
+}
+
+/**
+ * Dual-Unit Automatic Stock Deduction Resolver:
+ * Handles BOTH scientific same-family conversions (e.g., item in DOZ, enter 1 PCS -> 0.0833 DOZ;
+ * item in PCS, enter 1 GROSS -> 144 PCS; KGS <-> GMS <-> MT <-> LB <-> OZ; MTR <-> FT <-> INCH; SQFT <-> SQM)
+ * AND cross-family average-based dual units (e.g., PCS <-> KGS using configured conversion ratio
+ * or historical weighted average from prior vouchers!).
+ */
+export function resolveDualUnitDeduction(opts: {
+  qty: number;
+  entryUnit: string;
+  explicitAltQty?: number;
+  explicitAltUnit?: string;
+  baseUnit: string;
+  configuredExtraUnits?: string[];
+  configuredNum?: number;
+  configuredDen?: number;
+  historicalLines?: Array<{
+    item_name?: string;
+    qty?: number | string;
+    unit_code?: string;
+    alt_qty?: number | string;
+    alt_unit_code?: string;
+  }>;
+  itemName?: string;
+}): {
+  baseQty: number;
+  factorUsed: number;
+  baseMode: "EXACT_FAMILY" | "CONFIGURED_RATIO" | "HISTORICAL_AVG" | "IDENTITY";
+  resolvedAltQty: number;
+  resolvedAltUnit: string;
+  altSource: "EXPLICIT" | "STANDARD_TRADE" | "CONFIGURED_RATIO" | "HISTORICAL_AVG" | "NONE";
+} {
+  const fromNorm = normalizeUnitSymbol(opts.entryUnit);
+  const baseNorm = normalizeUnitSymbol(opts.baseUnit);
+  const extraList = (opts.configuredExtraUnits ?? []).map(normalizeUnitSymbol).filter(Boolean);
+  const cfgNum = Number(opts.configuredNum || 1);
+  const cfgDen = Number(opts.configuredDen || 1);
+  // Convention: configuredNum base = configuredDen alt (unless equal to 1/1)
+  const hasConfiguredRatio = cfgNum > 0 && cfgDen > 0 && cfgNum !== cfgDen;
+  const configuredBasePerAlt = hasConfiguredRatio ? cfgNum / cfgDen : null;
+  const configuredAltPerBase = hasConfiguredRatio ? cfgDen / cfgNum : null;
+
+  const targetAltUnit =
+    normalizeUnitSymbol(opts.explicitAltUnit || "") ||
+    (fromNorm !== baseNorm ? fromNorm : extraList.find((u) => u !== baseNorm) || "");
+
+  // Compute historical average ratios if lines provided (bidirectional PCS <-> KGS)
+  let histBasePerFrom: number | null = null;
+  let histAltPerBase: number | null = null;
+  if (opts.itemName && opts.historicalLines && opts.historicalLines.length > 0) {
+    if (fromNorm !== baseNorm) {
+      const h = computeHistoricalAvgAltRatio(opts.itemName, fromNorm, baseNorm, opts.historicalLines);
+      if (h) histBasePerFrom = h.avgAltPerPrimary;
+    }
+    if (targetAltUnit && targetAltUnit !== baseNorm) {
+      const h2 = computeHistoricalAvgAltRatio(opts.itemName, baseNorm, targetAltUnit, opts.historicalLines);
+      if (h2) histAltPerBase = h2.avgAltPerPrimary;
+    }
+  }
+
+  const baseConv = convertQtyToBaseUnit({
+    qty: opts.qty,
+    fromUnit: fromNorm,
+    baseUnit: baseNorm,
+    configuredRatio: fromNorm !== baseNorm ? configuredBasePerAlt : null,
+    historicalAvgBasePerFrom: histBasePerFrom,
+  });
+
+  // Explicit user-typed altQty always wins when > 0
+  if (opts.explicitAltQty && opts.explicitAltQty > 0) {
+    return {
+      baseQty: baseConv.baseQty,
+      factorUsed: baseConv.factorUsed,
+      baseMode: baseConv.mode,
+      resolvedAltQty: Number(opts.explicitAltQty.toFixed(4)),
+      resolvedAltUnit: targetAltUnit || fromNorm,
+      altSource: "EXPLICIT",
+    };
+  }
+
+  // If user entered in an alternate unit (e.g., 2 KGS on a PCS item or 1 PCS on a DOZ item),
+  // record the exact entered alternate quantity automatically!
+  if (fromNorm !== baseNorm) {
+    return {
+      baseQty: baseConv.baseQty,
+      factorUsed: baseConv.factorUsed,
+      baseMode: baseConv.mode,
+      resolvedAltQty: Number(opts.qty.toFixed(4)),
+      resolvedAltUnit: fromNorm,
+      altSource: baseConv.mode === "EXACT_FAMILY" ? "STANDARD_TRADE" : "EXPLICIT",
+    };
+  }
+
+  // Otherwise user entered in baseUnit (e.g., 200 PCS) and item has alternate unit (e.g., KGS) -> auto-compute altQty!
+  if (targetAltUnit && targetAltUnit !== baseNorm) {
+    const altRes = resolveProportionateAltQty({
+      primaryQty: opts.qty,
+      primaryUnit: baseNorm,
+      targetAltUnit,
+      configuredRatio: configuredAltPerBase,
+      historicalAvgAltPerPrimary: histAltPerBase,
+    });
+    return {
+      baseQty: baseConv.baseQty,
+      factorUsed: baseConv.factorUsed,
+      baseMode: baseConv.mode,
+      resolvedAltQty: altRes.altQty,
+      resolvedAltUnit: altRes.altQty > 0 ? targetAltUnit : "",
+      altSource: altRes.source,
+    };
+  }
+
+  return {
+    baseQty: baseConv.baseQty,
+    factorUsed: baseConv.factorUsed,
+    baseMode: baseConv.mode,
+    resolvedAltQty: 0,
+    resolvedAltUnit: "",
+    altSource: "NONE",
+  };
 }

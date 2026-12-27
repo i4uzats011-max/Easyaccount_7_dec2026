@@ -9,6 +9,7 @@ const baseMiddleware = auth.middleware({
   publicRoutes: [
     "/",
     "/guide",
+    "/api/ml/academy-qa",
     "/api/health",
     "/developer",
     "/api/developer/portal",

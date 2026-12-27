@@ -2871,7 +2871,7 @@ export function SapErpApp({ initialData, initialSealedVouchers }: Props) {
                     </a>
                   </div>
                 </div>
-                <div className="grid grid-cols-2 sm:grid-cols-5 gap-1.5 text-[11px]">
+                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-2 text-[11px]">
                   {[
                     ["overview", "1. Overview & Rules", "00:00"],
                     ["masters", "2. Companies & Masters", "01:16"],

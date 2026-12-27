@@ -9,12 +9,16 @@ import {
   ChevronRight,
   Clock,
   ExternalLink,
+  MessageSquare,
+  Mic,
+  MicOff,
   Pause,
   Play,
   Presentation,
   Printer,
   RotateCcw,
   Search,
+  Send,
   Tag,
   Volume2,
   VolumeX,
@@ -1106,9 +1110,21 @@ export function ErpGuideDeck({
   const [elapsedSec, setElapsedSec] = useState<number>(() => flatSlides[initialIdx]?.startSec ?? 0);
   const [playing, setPlaying] = useState(false);
   const [speed, setSpeed] = useState<number>(1);
-  const [voiceOn, setVoiceOn] = useState(false);
+  const [voiceOn, setVoiceOn] = useState(true);
+  const [voiceLang, setVoiceLang] = useState<"hi-IN" | "en-IN">("hi-IN");
   const [topicQuery, setTopicQuery] = useState(initialTopic ?? "");
   const [selectedTag, setSelectedTag] = useState<string | null>(null);
+  const [qaInput, setQaInput] = useState("");
+  const [qaAnswer, setQaAnswer] = useState<{
+    question: string;
+    answer: string;
+    flatIdx: number;
+    timeLabel: string;
+    topicTag: string;
+    modelBadge?: string;
+  } | null>(null);
+  const [qaBusy, setQaBusy] = useState(false);
+  const [micListening, setMicListening] = useState(false);
   const lastSpokenIdxRef = useRef<number>(-1);
 
   const currentItem = useMemo(() => {
@@ -1132,18 +1148,28 @@ export function ErpGuideDeck({
     }
   }, []);
 
-  const speakSlide = useCallback((text: string) => {
-    if (typeof window === "undefined" || !("speechSynthesis" in window)) return;
-    try {
-      window.speechSynthesis.cancel();
-      const utter = new SpeechSynthesisUtterance(text);
-      utter.lang = "hi-IN";
-      utter.rate = 1.02;
-      window.speechSynthesis.speak(utter);
-    } catch {
-      // gracefully ignore browser TTS errors
-    }
-  }, []);
+  const speakSlide = useCallback(
+    (text: string) => {
+      if (typeof window === "undefined" || !("speechSynthesis" in window)) return;
+      try {
+        window.speechSynthesis.cancel();
+        const utter = new SpeechSynthesisUtterance(text);
+        const voices = window.speechSynthesis.getVoices?.() ?? [];
+        const preferred =
+          voices.find((v) => v.lang.toLowerCase() === voiceLang.toLowerCase()) ||
+          voices.find((v) => v.lang.toLowerCase().startsWith(voiceLang.slice(0, 2).toLowerCase())) ||
+          voices.find((v) => /india|hindi|en-in|hi-in/i.test(`${v.name} ${v.lang}`));
+        if (preferred) utter.voice = preferred;
+        utter.lang = voiceLang;
+        utter.rate = Math.max(0.75, Math.min(1.8, speed));
+        utter.pitch = 1.0;
+        window.speechSynthesis.speak(utter);
+      } catch {
+        // gracefully ignore browser TTS errors
+      }
+    },
+    [speed, voiceLang]
+  );
 
   const jumpToFlatIdx = useCallback(
     (idx: number) => {
@@ -1249,6 +1275,185 @@ export function ErpGuideDeck({
     const ratio = Math.max(0, Math.min(1, (e.clientX - rect.left) / rect.width));
     setElapsedSec(ratio * totalDurationSec);
     lastSpokenIdxRef.current = -1;
+  };
+
+  // Interactive Academy Voice Q&A matcher (100% client-side, instant, zero API latency, dummy-data safe)
+  const answerAcademyQuestion = useCallback(
+    (rawQ: string) => {
+      const q = rawQ.trim();
+      if (!q) return;
+      const lower = q.toLowerCase();
+
+      // Hinglish & domain synonym expansion
+      const synonymGroups: Array<[RegExp, string[]]> = [
+        [/\b(dozen|darjan|doz|gross|gros|grs|kg|kgs|pcs|piece|unit|convert|conversion|scientific|sqft|inch)\b/i, ["stock", "units", "alt", "unit", "matrix"]],
+        [/\b(fark|diff|difference|opening|match|balance\s*sheet|bs|tb)\b/i, ["opening", "difference", "trial", "balance"]],
+        [/\b(split|multi|batch|handwritten|photo|scan|excel|xlsx|pdf)\b/i, ["multi-invoice", "split", "ocr", "handwritten"]],
+        [/\b(tds|tcs|fvu|traces|24q|26q|challan\s*281)\b/i, ["tds", "fvu", "traces"]],
+        [/\b(epf|epfo|pf|ecr|uan|ncp)\b/i, ["epfo", "ecr", "uan"]],
+        [/\b(esi|esic|ip\s*number)\b/i, ["esic", "reason", "code"]],
+        [/\b(mca|aoc|mgt|dpt|msme|llp|cin)\b/i, ["mca", "v3", "aoc-4"]],
+        [/\b(credit\s*ledger|cash\s*ledger|liability|notice|gst\s*api|otp)\b/i, ["cash", "credit", "ledger", "gst", "api"]],
+        [/\b(2b|2a|3b|gstr|ims|irn|eway|e-way)\b/i, ["gstr-2b", "ims", "e-way", "filing"]],
+        [/\b(bank|brs|statement|utr|suspense)\b/i, ["bank", "brs", "statement"]],
+        [/\b(lena|dena|group\s*of\s*company|related|consolidation)\b/i, ["group", "company", "lena", "dena"]],
+        [/\b(finalization|notes|schedule|mapping|primary\s*parent)\b/i, ["finalization", "parent", "mapping", "notes"]],
+        [/\b(ai|lock|draft|yellow|confirm|change|modify|immutable)\b/i, ["yellow", "staging", "draft", "immutability"]],
+      ];
+      const expandedTokens = new Set(
+        lower
+          .replace(/[^a-z0-9\s\-]/g, " ")
+          .split(/\s+/)
+          .filter((t) => t.length >= 2)
+      );
+      for (const [re, words] of synonymGroups) {
+        if (re.test(lower)) words.forEach((w) => expandedTokens.add(w));
+      }
+
+      let best = flatSlides[0];
+      let bestScore = -1;
+      for (const fs of flatSlides) {
+        const hay = `${fs.slide.title} ${fs.slide.subtitle} ${fs.slide.topicTag} ${fs.slide.keywords.join(" ")} ${fs.slide.bullets.join(" ")} ${fs.slide.narration}`.toLowerCase();
+        let score = 0;
+        for (const tok of expandedTokens) {
+          if (fs.slide.topicTag.toLowerCase().includes(tok)) score += 6;
+          else if (fs.slide.title.toLowerCase().includes(tok)) score += 4;
+          else if (fs.slide.keywords.some((k) => k.toLowerCase().includes(tok))) score += 3;
+          else if (hay.includes(tok)) score += 1;
+        }
+        if (score > bestScore) {
+          bestScore = score;
+          best = fs;
+        }
+      }
+
+      // Build crisp spoken answer grounded strictly in slide rules + scientific unit rule
+      let spokenAnswer = `${best.slide.title}. ${best.slide.narration} Key steps: ${best.slide.flow.join(", ")}.`;
+      if (/dozen|darjan|doz|gross|kg|pcs|unit|convert/i.test(lower)) {
+        spokenAnswer =
+          "Global Scientific & Dual-Unit Rule: 1 Dozen = 12 PCS, 1 Gross = 12 Dozen = 144 PCS. Agar item DOZ mein bana hai aur aap 1 PCS dalte hain, to system auto 0.0833 DOZ deduct karta hai. PCS aur KGS jaise dual-unit items mein configured ya historical average ratio se dono units automatically adjust hote hain.";
+      } else if (/liability\s*ledger|notice|drc|asmt/i.test(lower)) {
+        spokenAnswer =
+          "GST API key v1.2.0 se Cash aur Credit Ledger balances live pull hote hain (POST /v1/gstr3b/ledgers). Full Electronic Liability Ledger statement aur DRC/ASMT notices v1.2.0 API mein nahi hain — iske liye Portal JSON upload ya direct GSP chahiye.";
+      } else if (/no.?api|income\s*tax|without\s*api/i.test(lower)) {
+        spokenAnswer =
+          "Bina Income Tax API key ke aap Form 3CD Draft JSON, WDV Depreciation, Challan 280 tracking aur AIS/26AS PDF reconciliation poora automate kar sakte hain. Live portal submit ke liye Type-2 ERI license alag se lagta hai.";
+      }
+
+      setPlaying(false);
+      jumpToFlatIdx(best.flatIdx);
+      setQaAnswer({
+        question: q,
+        answer: spokenAnswer,
+        flatIdx: best.flatIdx,
+        timeLabel: fmtTime(best.startSec),
+        topicTag: best.slide.topicTag,
+        modelBadge: "academy_qa_ml (Instant)",
+      });
+      if (voiceOn) {
+        lastSpokenIdxRef.current = best.flatIdx;
+        speakSlide(spokenAnswer);
+      }
+
+      // Enhance via server-side `academy_qa_ml` (Ollama synthesis + ml_model_registry telemetry)
+      setQaBusy(true);
+      void fetch("/api/ml/academy-qa", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          question: q,
+          lang: voiceLang,
+          topics: flatSlides.map((fs) => ({
+            flatIdx: fs.flatIdx,
+            topicTag: fs.slide.topicTag,
+            title: fs.slide.title,
+            subtitle: fs.slide.subtitle,
+            bullets: fs.slide.bullets,
+            narration: fs.slide.narration,
+            timeLabel: fmtTime(fs.startSec),
+            keywords: fs.slide.keywords,
+          })),
+        }),
+      })
+        .then((r) => (r.ok ? r.json() : null))
+        .then((ml) => {
+          if (!ml?.ok || !ml.answer) return;
+          if (typeof ml.flatIdx === "number" && ml.flatIdx !== best.flatIdx) {
+            jumpToFlatIdx(ml.flatIdx);
+          }
+          setQaAnswer({
+            question: q,
+            answer: String(ml.answer),
+            flatIdx: typeof ml.flatIdx === "number" ? ml.flatIdx : best.flatIdx,
+            timeLabel: String(ml.timeLabel || fmtTime(best.startSec)),
+            topicTag: String(ml.topicTag || best.slide.topicTag),
+            modelBadge: `${ml.modelKey} • ${ml.synthesisMode} (${ml.confidence}%)`,
+          });
+          if (voiceOn && ml.synthesisMode === "OLLAMA_LOCAL_LLM") {
+            speakSlide(String(ml.answer));
+          }
+        })
+        .catch(() => {
+          // instant deterministic answer already displayed & spoken
+        })
+        .finally(() => setQaBusy(false));
+    },
+    [flatSlides, jumpToFlatIdx, speakSlide, voiceLang, voiceOn]
+  );
+
+  const handleVoiceMic = () => {
+    if (typeof window === "undefined") return;
+    const w = window as unknown as {
+      SpeechRecognition?: new () => {
+        lang: string;
+        interimResults: boolean;
+        maxAlternatives: number;
+        onresult: ((ev: { results: ArrayLike<ArrayLike<{ transcript: string }>> }) => void) | null;
+        onerror: (() => void) | null;
+        onend: (() => void) | null;
+        start: () => void;
+        stop: () => void;
+      };
+      webkitSpeechRecognition?: new () => {
+        lang: string;
+        interimResults: boolean;
+        maxAlternatives: number;
+        onresult: ((ev: { results: ArrayLike<ArrayLike<{ transcript: string }>> }) => void) | null;
+        onerror: (() => void) | null;
+        onend: (() => void) | null;
+        start: () => void;
+        stop: () => void;
+      };
+    };
+    const Rec = w.SpeechRecognition || w.webkitSpeechRecognition;
+    if (!Rec) {
+      setQaAnswer({
+        question: "Voice Input",
+        answer: "Browser voice microphone is not supported in this browser — type your question above and the Voice Assistant will speak the answer and jump to the exact timestamp!",
+        flatIdx: currentItem.flatIdx,
+        timeLabel: fmtTime(currentItem.startSec),
+        topicTag: currentItem.slide.topicTag,
+      });
+      return;
+    }
+    const rec = new Rec();
+    rec.lang = voiceLang;
+    rec.interimResults = false;
+    rec.maxAlternatives = 1;
+    setMicListening(true);
+    rec.onresult = (ev) => {
+      const text = ev.results?.[0]?.[0]?.transcript || "";
+      setQaInput(text);
+      setMicListening(false);
+      if (text) answerAcademyQuestion(text);
+    };
+    rec.onerror = () => setMicListening(false);
+    rec.onend = () => setMicListening(false);
+    try {
+      rec.start();
+    } catch {
+      setMicListening(false);
+    }
   };
 
   return (
@@ -1600,13 +1805,23 @@ export function ErpGuideDeck({
                   <button
                     type="button"
                     onClick={() => {
-                      if (elapsedSec >= totalDurationSec - 0.5) setElapsedSec(0);
-                      setPlaying((v) => !v);
+                      const restart = elapsedSec >= totalDurationSec - 0.5;
+                      const nextPlay = !playing;
+                      if (restart) setElapsedSec(0);
+                      setPlaying(nextPlay);
+                      if (nextPlay && voiceOn) {
+                        // Unlock browser Web Speech API directly inside user click gesture
+                        const targetSlide = restart ? flatSlides[0].slide : slide;
+                        lastSpokenIdxRef.current = restart ? 0 : currentItem.flatIdx;
+                        speakSlide(`${targetSlide.title}. ${targetSlide.narration}`);
+                      } else if (!nextPlay) {
+                        stopSpeech();
+                      }
                     }}
                     className="inline-flex items-center gap-1.5 rounded-lg bg-[#4c3cce] hover:bg-[#3f31b8] px-3.5 py-1.5 font-bold"
                   >
                     {playing ? <Pause className="h-3.5 w-3.5" /> : <Play className="h-3.5 w-3.5" />}
-                    {playing ? "Pause" : "Play Video"}
+                    {playing ? "Pause" : "Play w/ Voice"}
                   </button>
                   <button
                     type="button"
@@ -1657,14 +1872,30 @@ export function ErpGuideDeck({
                       </button>
                     ))}
                   </div>
+                  <select
+                    value={voiceLang}
+                    onChange={(e) => {
+                      const next = e.target.value as "hi-IN" | "en-IN";
+                      setVoiceLang(next);
+                      lastSpokenIdxRef.current = -1;
+                    }}
+                    aria-label="Voice Narration Language"
+                    className="rounded-lg border border-white/15 bg-white/5 px-2 py-1 text-[10px] font-mono text-white"
+                  >
+                    <option value="hi-IN" className="bg-slate-900">HI-IN Voice</option>
+                    <option value="en-IN" className="bg-slate-900">EN-IN Voice</option>
+                  </select>
                   <button
                     type="button"
                     onClick={() => {
-                      setVoiceOn((v) => {
-                        if (v) stopSpeech();
-                        lastSpokenIdxRef.current = -1;
-                        return !v;
-                      });
+                      const next = !voiceOn;
+                      setVoiceOn(next);
+                      if (!next) {
+                        stopSpeech();
+                      } else {
+                        lastSpokenIdxRef.current = currentItem.flatIdx;
+                        speakSlide(`${slide.title}. ${slide.narration}`);
+                      }
                     }}
                     className={`inline-flex items-center gap-1 rounded-lg border px-2.5 py-1 text-[11px] font-semibold ${
                       voiceOn
@@ -1709,6 +1940,97 @@ export function ErpGuideDeck({
               Topic {currentItem.flatIdx + 1} of {flatSlides.length} • Note: Real PostgreSQL books remain untouched.
             </div>
           </div>
+
+          {/* Interactive Voice Q&A Assistant Bar */}
+          <section className="rounded-2xl border border-indigo-400/30 bg-[#151828] p-4 space-y-3 print:hidden">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-2 text-xs font-bold text-white">
+                <MessageSquare className="h-4 w-4 text-emerald-300" />
+                <span>Ask the PPT Voice Assistant (Questions → Spoken Answer + Timestamp Jump)</span>
+              </div>
+              <div className="flex flex-wrap gap-1">
+                {[
+                  "1 PCS in DOZ item?",
+                  "Multi-Invoice PDF split?",
+                  "Cash & Credit Ledger API?",
+                  "Opening Diff kyu hai?",
+                  "EPFO ECR v2 format?",
+                ].map((sampleQ) => (
+                  <button
+                    key={sampleQ}
+                    type="button"
+                    onClick={() => {
+                      setQaInput(sampleQ);
+                      answerAcademyQuestion(sampleQ);
+                    }}
+                    className="rounded-full border border-white/15 bg-white/5 hover:bg-[#4c3cce]/60 px-2.5 py-0.5 text-[10px] text-indigo-100"
+                  >
+                    {sampleQ}
+                  </button>
+                ))}
+              </div>
+            </div>
+            <form
+              onSubmit={(e) => {
+                e.preventDefault();
+                answerAcademyQuestion(qaInput);
+              }}
+              className="flex flex-wrap sm:flex-nowrap items-center gap-2"
+            >
+              <input
+                type="text"
+                value={qaInput}
+                onChange={(e) => setQaInput(e.target.value)}
+                placeholder="Sawaal poochein (Hindi / Hinglish / English) — e.g. 'PCS ko KGS ya DOZ mein kaise convert kare?'"
+                className="flex-1 min-w-[220px] rounded-xl border border-white/15 bg-slate-950 px-3.5 py-2 text-xs text-white placeholder:text-slate-400 focus:outline-none focus:border-emerald-400"
+              />
+              <button
+                type="button"
+                onClick={handleVoiceMic}
+                className={`inline-flex items-center gap-1 rounded-xl border px-3 py-2 text-xs font-bold shrink-0 ${
+                  micListening
+                    ? "bg-rose-600 border-rose-400 text-white animate-pulse"
+                    : "bg-white/10 border-white/20 text-white hover:bg-white/20"
+                }`}
+                title="Speak your question via microphone"
+              >
+                {micListening ? <MicOff className="h-3.5 w-3.5" /> : <Mic className="h-3.5 w-3.5" />}
+                {micListening ? "Listening..." : "Speak"}
+              </button>
+              <button
+                type="submit"
+                disabled={qaBusy}
+                className="inline-flex items-center gap-1 rounded-xl bg-emerald-500 hover:bg-emerald-400 disabled:opacity-60 text-slate-950 px-4 py-2 text-xs font-extrabold shrink-0"
+              >
+                <Send className="h-3.5 w-3.5" /> {qaBusy ? "Thinking..." : "Ask & Speak"}
+              </button>
+            </form>
+            {qaAnswer && (
+              <div className="rounded-xl border border-emerald-400/35 bg-emerald-950/40 px-4 py-3 text-xs space-y-1.5">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span className="font-bold text-emerald-300">Q: {qaAnswer.question}</span>
+                  <div className="flex flex-wrap items-center gap-2">
+                    {qaAnswer.modelBadge && (
+                      <span className="rounded bg-indigo-500/30 border border-indigo-300/40 px-2 py-0.5 font-mono text-[9px] text-indigo-100">
+                        {qaAnswer.modelBadge}
+                      </span>
+                    )}
+                    <span className="rounded bg-black/40 px-2 py-0.5 font-mono text-[10px] text-emerald-200">
+                      Jumped to {qaAnswer.timeLabel} • {qaAnswer.topicTag}
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => speakSlide(qaAnswer.answer)}
+                      className="inline-flex items-center gap-1 rounded bg-white/10 hover:bg-white/20 px-2 py-0.5 text-[10px] font-semibold text-white"
+                    >
+                      <Volume2 className="h-3 w-3" /> Replay Voice
+                    </button>
+                  </div>
+                </div>
+                <p className="text-slate-100 leading-relaxed">{qaAnswer.answer}</p>
+              </div>
+            )}
+          </section>
         </main>
       </div>
     </div>
