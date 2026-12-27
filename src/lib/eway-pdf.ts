@@ -375,21 +375,32 @@ export async function downloadEwayBillPdf(data: EwayBillPdfData): Promise<void> 
     doc.setFontSize(9.5);
     doc.text("3. Goods Details", margin, y);
     y += 2;
+    const cleanEwbText = (v: unknown) =>
+      String(v ?? "")
+        .replace(/[\u0000-\u001F\u007F]+/g, "")
+        .replace(/\bnot applicable\b/gi, "")
+        .trim();
+    const effRate =
+      data.taxableValue > 0
+        ? Number((((data.igstAmt || data.cgstAmt + data.sgstAmt) / data.taxableValue) * 100).toFixed(2))
+        : 0;
     const goodsRows =
       data.items && data.items.length > 0
         ? data.items.map((it) => [
             it.hsnCode || data.mainHsnCode || "-",
-            it.name,
-            `${it.qty} ${it.unit}`,
+            cleanEwbText(it.name) || "Goods",
+            `${it.qty} ${cleanEwbText(it.unit) || "NOS"}`,
             fmtNum(it.taxableAmount),
             `${fmtNum(it.cgstRate)}+${fmtNum(it.sgstRate)}+${fmtNum(it.igstRate)}+${fmtNum(it.cessRate ?? 0)}+0.00`,
           ])
         : [[
             data.mainHsnCode || "-",
-            data.mainHsnDesc || "Goods Supply",
+            cleanEwbText(data.mainHsnDesc) || "Goods Supply",
             "1 NOS",
             fmtNum(data.taxableValue),
-            data.igstAmt > 0 ? "0.00+0.00+18.00+0.00+0.00" : "9.00+9.00+0.00+0.00+0.00",
+            data.igstAmt > 0
+              ? `0.00+0.00+${fmtNum(effRate)}+0.00+0.00`
+              : `${fmtNum(effRate / 2)}+${fmtNum(effRate / 2)}+0.00+0.00+0.00`,
           ]];
 
     autoTable(doc, {

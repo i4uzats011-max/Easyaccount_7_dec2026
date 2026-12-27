@@ -256,7 +256,13 @@ export function parseEwayBillJsonText(rawText: string): NormalizedVoucherDraft[]
     const lines: NormalizedSheetLine[] = (b.itemList ?? []).map((it) => {
       const qty = Math.max(0.0001, Number(it.quantity || 1));
       const taxable = Number(it.taxableAmount || 0);
-      const gstRate = Number(it.igstRate || (it.cgstRate || 0) + (it.sgstRate || 0) || 18);
+      const rawGst =
+        it.igstRate !== undefined && it.igstRate !== null
+          ? Number(it.igstRate)
+          : it.cgstRate !== undefined || it.sgstRate !== undefined
+            ? Number(it.cgstRate ?? 0) + Number(it.sgstRate ?? 0)
+            : Number.NaN;
+      const gstRate = Number.isFinite(rawGst) && rawGst >= 0 ? rawGst : 18;
       const unit = normalizeSheetUnit(String(it.qtyUnit || "PCS"));
       const rateInr = Number((taxable / qty).toFixed(4));
       return {

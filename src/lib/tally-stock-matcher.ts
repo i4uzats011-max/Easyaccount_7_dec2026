@@ -385,7 +385,9 @@ export function parseTallyMasterSheetRows(rows: string[][]): TallyMasterParseRep
       const baseUnit = cleanUnitName(r[28] || r[38] || "") || "PCS";
       const additionalUnit = cleanUnitName(r[29] || "");
       const hsnCode = (r[211] || "").replace(/\D/g, "").slice(0, 8);
-      const gstRate = Number(r[212] || 18) || 18;
+      const gstRaw = String(r[212] ?? "").trim().replace(/%/g, "");
+      const gstParsed = gstRaw === "" ? Number.NaN : Number(gstRaw);
+      const gstRate = Number.isFinite(gstParsed) && gstParsed >= 0 && gstParsed <= 100 ? gstParsed : 18;
       const key = `${name.toUpperCase()}::${baseUnit}`;
       if (seen.has(key)) continue;
       seen.add(key);
@@ -458,7 +460,9 @@ export function parseTallyMasterSheetRows(rows: string[][]): TallyMasterParseRep
     const baseUnit = cleanUnitName(r[cUnit] || "") || "PCS";
     const additionalUnit = cleanUnitName(r[cAltUnit] || "");
     const hsnCode = (r[cHsn] || "").replace(/\D/g, "").slice(0, 8);
-    const gstRate = Number(r[cGst] || 18) || 18;
+    const gstRaw = String(r[cGst] ?? "").trim().replace(/%/g, "");
+    const gstParsed = gstRaw === "" ? Number.NaN : Number(gstRaw);
+    const gstRate = Number.isFinite(gstParsed) && gstParsed >= 0 && gstParsed <= 100 ? gstParsed : 18;
 
     const key = `${name.toUpperCase()}::${baseUnit}`;
     if (seen.has(key)) continue;

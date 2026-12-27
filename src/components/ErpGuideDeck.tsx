@@ -253,7 +253,7 @@ const MODULE_DECKS: ModuleDeck[] = [
         demoTitle: "Item Master Setup Preview (Dummy Data)",
         demoRows: [
           { label: "Sample Widget A", input: "HSN 8504 • GST 18%", rule: "1 CTN = 10 PCS", output: "Godown: Main Location" },
-          { label: "Sample Bolt Kit B", input: "HSN 7318 • GST 12%", rule: "Base: KGS | Alt: BOX", output: "AS-2 Weighted Avg" },
+          { label: "Sample Bolt Kit B", input: "HSN 7318 • GST 18%", rule: "Base: KGS | Alt: BOX", output: "AS-2 Weighted Avg" },
           { label: "Demo Cable C", input: "HSN 8544 • GST 18%", rule: "Auto Tax Map ON", output: "Linked to Purchase/Sale" },
         ],
         flow: ["Create Unit/Alt Unit", "Add HSN & GST%", "Map Main Location", "Verify AS-2 Cost"],
@@ -824,7 +824,7 @@ const MODULE_DECKS: ModuleDeck[] = [
         bullets: [
           "Dual-track FVU version tracking: v1.1 (Form 138/140/144) & v9.5 (Form 24Q/26Q/27Q).",
           "Generate Protean/TIN-NSDL FVU input .txt files directly from booked Challan 281 & deductee vouchers.",
-          "Reconcile TRACES Form 16/16A PDFs, Justification Reports & Sec 194C/194J/194I/194Q exceptions.",
+          "Reconcile TRACES Form 16/16A PDFs, Justification Reports & Sec 194C/194J/194I/194H/194Q/194T exceptions.",
         ],
         demoTitle: "TDS Working & FVU Output (Dummy Data)",
         demoRows: [
