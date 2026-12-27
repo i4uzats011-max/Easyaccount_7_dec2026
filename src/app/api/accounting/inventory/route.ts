@@ -497,8 +497,8 @@ export async function POST(request: Request) {
     }
   }
 
-  const curQty = Number(existing.qty_on_hand);
-  const curAvg = Number(existing.avg_cost);
+  const isOutward = d.movementType === "OUTWARD" || d.movementType === "TRANSFER_OUT";
+  const isTransfer = d.movementType === "TRANSFER_IN" || d.movementType === "TRANSFER_OUT";
   const conv = convertQtyToBaseUnit({
     qty: d.qty,
     fromUnit: requestedUnitCode,
@@ -511,30 +511,32 @@ export async function POST(request: Request) {
   const effQty = conv.baseQty;
   const effCost = conv.factorUsed > 0 ? d.unitCost / conv.factorUsed : d.unitCost;
 
-  const isOutward = d.movementType === "OUTWARD" || d.movementType === "TRANSFER_OUT";
-  const isTransfer = d.movementType === "TRANSFER_IN" || d.movementType === "TRANSFER_OUT";
-  if (isOutward && !isTransfer && curQty < effQty && !d.allowNegativeStock) {
-    return NextResponse.json(
-      { error: `Insufficient stock: on-hand ${curQty} ${existing.unit}` },
-      { status: 400 }
+  const txResult = await db.transaction(async (tx) => {
+    const locked = await tx.execute(
+      sql`SELECT qty_on_hand, avg_cost FROM inventory_items WHERE id = ${existing.id}::uuid AND tenant_id = ${d.tenantId}::uuid FOR UPDATE`
     );
-  }
+    const lockedRow = locked.rows?.[0] as { qty_on_hand?: string; avg_cost?: string } | undefined;
+    const curQty = Number(lockedRow?.qty_on_hand ?? existing.qty_on_hand);
+    const curAvg = Number(lockedRow?.avg_cost ?? existing.avg_cost);
 
-  const newQty =
-    d.movementType === "PHYSICAL_ADJUST"
-      ? curQty
-      : isTransfer
+    if (isOutward && !isTransfer && curQty < effQty && !d.allowNegativeStock) {
+      return { ok: false as const, error: `Insufficient stock: on-hand ${curQty} ${existing.unit}` };
+    }
+
+    const newQty =
+      d.movementType === "PHYSICAL_ADJUST"
         ? curQty
-        : d.movementType === "INWARD"
-          ? curQty + effQty
-          : curQty - effQty;
-  const effectiveUnitCost = d.movementType === "INWARD" ? effCost : curAvg;
-  const newAvgCost =
-    d.movementType === "INWARD" && newQty > 0
-      ? (Math.max(0, curQty) * curAvg + effQty * effCost) / newQty
-      : curAvg;
+        : isTransfer
+          ? curQty
+          : d.movementType === "INWARD"
+            ? curQty + effQty
+            : curQty - effQty;
+    const effectiveUnitCost = d.movementType === "INWARD" ? effCost : curAvg;
+    const newAvgCost =
+      d.movementType === "INWARD" && newQty > 0
+        ? (Math.max(0, curQty) * curAvg + effQty * effCost) / newQty
+        : curAvg;
 
-  await db.transaction(async (tx) => {
     await tx
       .update(inventoryItems)
       .set({
@@ -542,7 +544,7 @@ export async function POST(request: Request) {
         avg_cost: Math.max(0, newAvgCost).toFixed(4),
         is_unit_locked: true,
       })
-      .where(eq(inventoryItems.id, existing.id));
+      .where(and(eq(inventoryItems.id, existing.id), eq(inventoryItems.tenant_id, d.tenantId)));
 
     await tx.insert(inventoryMovements).values({
       tenant_id: d.tenantId,
@@ -562,14 +564,20 @@ export async function POST(request: Request) {
       movement_date: d.movementDate,
       reference_note: d.referenceNote,
     });
+
+    return { ok: true as const, newQty, newAvgCost };
   });
+
+  if (!txResult.ok) {
+    return NextResponse.json({ error: txResult.error }, { status: 400 });
+  }
 
   return NextResponse.json({
     ok: true,
-    newQty,
-    newAvgCost,
+    newQty: txResult.newQty,
+    newAvgCost: txResult.newAvgCost,
     unitLocked: true,
-    negativeStockFlagged: newQty < 0,
+    negativeStockFlagged: txResult.newQty < 0,
   });
 }
 

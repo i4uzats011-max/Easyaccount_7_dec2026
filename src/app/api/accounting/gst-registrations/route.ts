@@ -262,7 +262,7 @@ export async function PATCH(request: Request) {
         )
       )
       .returning();
-    if (row && d.isPrimary) {
+    if (row && (d.isPrimary || row.is_primary)) {
       await tx
         .update(entities)
         .set({

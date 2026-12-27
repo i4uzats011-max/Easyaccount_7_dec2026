@@ -206,7 +206,12 @@ export function validateJournalAgainstAttachment(
     const [, expName] = exp.split(":");
     return !draftLedgers.some((d) => {
       const [dSide, dName] = d.split(":");
-      return exp.startsWith(`${dSide}:`) && (dName === expName || dName.includes(expName) || expName.includes(dName));
+      return (
+        exp.startsWith(`${dSide}:`) &&
+        Boolean(dName && expName) &&
+        (dName === expName ||
+          (dName.length >= 2 && expName.length >= 2 && (dName.includes(expName) || expName.includes(dName))))
+      );
     });
   });
   if (unmatchedExpected.length > 0) {

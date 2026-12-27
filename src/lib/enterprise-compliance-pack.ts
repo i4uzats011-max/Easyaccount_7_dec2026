@@ -381,7 +381,7 @@ export async function buildEnterpriseCompliancePack(tenantId: string, entityId?:
         flaggedCount: clause269st.length,
         amountInvolved: Number(clause269st.reduce((s, x) => s + x.amount, 0).toFixed(2)),
         status: clause269st.length > 0 ? "REVIEW_REQUIRED" : "CLEAN",
-        details: clause269st.length > 0 ? `${clause269st.length} large cash receipt entries detected.` : "Clean: no cash receipt >= ₹2L.",
+        details: clause269st.length > 0 ? `${clause269st.length} large cash receipt/sale entries detected.` : "Clean: no cash receipt/sale >= ₹2L.",
       },
       {
         clauseNo: "Clause 34(a)",

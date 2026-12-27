@@ -1887,8 +1887,22 @@ interface TrialBalanceTreeNode {
     // GSTR-1 Table 5 (B2CL) covers strictly INTER-STATE unregistered supplies > ₹1L (w.e.f. 01-Nov-2024) / > ₹2.5L (prior).
     const isB2cl = (v: Voucher) =>
       Number(v.igst_amount || 0) > 0 && Number(v.total_amount || 0) > b2clLimitForDate(v.posting_date);
-    const b2clSales = postedSalesVchs.filter((v) => !isExportSale(v) && (v.party_gstin || "").trim().length !== 15 && v.voucher_type === "SALES" && isB2cl(v));
-    const b2csSales = postedSalesVchs.filter((v) => !isExportSale(v) && (v.party_gstin || "").trim().length !== 15 && v.voucher_type === "SALES" && !isB2cl(v));
+    const b2clSales = postedSalesVchs.filter(
+      (v) =>
+        !isExportSale(v) &&
+        (v.party_gstin || "").trim().length !== 15 &&
+        v.voucher_type === "SALES" &&
+        Number(v.gst_amount || 0) > 0 &&
+        isB2cl(v)
+    );
+    const b2csSales = postedSalesVchs.filter(
+      (v) =>
+        !isExportSale(v) &&
+        (v.party_gstin || "").trim().length !== 15 &&
+        v.voucher_type === "SALES" &&
+        Number(v.gst_amount || 0) > 0 &&
+        !isB2cl(v)
+    );
     const cdnrSales = postedSalesVchs.filter((v) => ["CREDIT_NOTE", "DEBIT_NOTE"].includes(v.voucher_type) && (v.party_gstin || "").trim().length === 15);
     const cdnurSales = postedSalesVchs.filter((v) => ["CREDIT_NOTE", "DEBIT_NOTE"].includes(v.voucher_type) && (v.party_gstin || "").trim().length !== 15);
     const nilSales = postedSalesVchs.filter((v) => Number(v.gst_amount || 0) === 0);
@@ -2118,7 +2132,10 @@ interface TrialBalanceTreeNode {
         t31b: sumTaxSigned(exportSales),
         t31c: sumTaxSigned(postedSalesVchs.filter((v) => !isExportSale(v) && Number(v.gst_amount || 0) === 0)),
         t31d: sumTax(rcmVchs),
-        t32Unreg: sumTaxSigned([...b2clSales, ...b2csSales, ...cdnurSales]),
+        // GSTR-3B Table 3.2 covers strictly INTER-STATE taxable supplies made to unregistered persons (IGST > 0)
+        t32Unreg: sumTaxSigned(
+          [...b2clSales, ...b2csSales, ...cdnurSales].filter((v) => Number(v.igst_amount || 0) > 0)
+        ),
         t4a1ImportGoods: sumTax(importGoods.filter((v) => v.is_eligible_for_itc !== false)),
         t4a3Rcm: sumTax(rcmVchs.filter((v) => v.is_eligible_for_itc !== false)),
         t4a5OtherItc: sumTax(otherItc),
