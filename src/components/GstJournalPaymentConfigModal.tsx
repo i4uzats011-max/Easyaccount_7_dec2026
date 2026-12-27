@@ -624,7 +624,8 @@ export function GstJournalPaymentConfigModal({
             type="button"
             onClick={onClose}
             className="rounded-lg bg-white/10 p-1.5 hover:bg-white/20"
-            title="Close"
+            aria-label="Close GST entry config"
+            title="Close (Esc)"
           >
             <X className="h-4 w-4" />
           </button>
@@ -816,6 +817,8 @@ export function GstJournalPaymentConfigModal({
                   <button
                     type="button"
                     onClick={() => setShowCreateParty(false)}
+                    aria-label="Close create party form"
+                    title="Close"
                     className="text-slate-400 hover:text-slate-700"
                   >
                     <X className="h-3.5 w-3.5" />

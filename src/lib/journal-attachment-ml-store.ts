@@ -28,28 +28,31 @@ function emptyState(): JournalAttachmentEntityState {
 }
 
 async function ensureModelRow() {
-  const [existing] = await db
-    .select()
-    .from(mlModelRegistry)
-    .where(eq(mlModelRegistry.model_key, JOURNAL_ATTACHMENT_ML_KEY))
-    .limit(1);
-  if (existing) return existing;
-  const payload: RegistryPayload = {
-    description: "Self-learning Journal Attachment (PDF/Image/File) -> Dr/Cr Ledger & GST Validator",
-    entityModels: {},
-  };
-  const [created] = await db
-    .insert(mlModelRegistry)
-    .values({
-      model_key: JOURNAL_ATTACHMENT_ML_KEY,
-      version: 1,
-      accuracy_score: "0.9000",
-      samples_trained: 0,
-      tuning_window: "Real-Time on Journal Attachment Link",
-      parameters_json: JSON.stringify(payload),
-    })
-    .returning();
-  return created;
+  return db.transaction(async (tx) => {
+    await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtext(${JOURNAL_ATTACHMENT_ML_KEY}))`);
+    const [existing] = await tx
+      .select()
+      .from(mlModelRegistry)
+      .where(eq(mlModelRegistry.model_key, JOURNAL_ATTACHMENT_ML_KEY))
+      .limit(1);
+    if (existing) return existing;
+    const payload: RegistryPayload = {
+      description: "Self-learning Journal Attachment (PDF/Image/File) -> Dr/Cr Ledger & GST Validator",
+      entityModels: {},
+    };
+    const [created] = await tx
+      .insert(mlModelRegistry)
+      .values({
+        model_key: JOURNAL_ATTACHMENT_ML_KEY,
+        version: 1,
+        accuracy_score: "0.9000",
+        samples_trained: 0,
+        tuning_window: "Real-Time on Journal Attachment Link",
+        parameters_json: JSON.stringify(payload),
+      })
+      .returning();
+    return created;
+  });
 }
 
 function parsePayload(raw: string | null | undefined): RegistryPayload {

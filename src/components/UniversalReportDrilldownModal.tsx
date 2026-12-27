@@ -425,7 +425,7 @@ export function UniversalReportDrilldownModal({
             <button type="button" onClick={() => void fetchFrame()} className="rounded-lg bg-white/10 hover:bg-white/20 p-1.5" title="Refresh">
               <RefreshCw className={`h-3.5 w-3.5 ${loading ? "animate-spin" : ""}`} />
             </button>
-            <button type="button" onClick={onClose} className="rounded-lg bg-white/10 hover:bg-white/20 p-1.5" title="Close">
+            <button type="button" onClick={onClose} aria-label="Close report drilldown" className="rounded-lg bg-white/10 hover:bg-white/20 p-1.5" title="Close (Esc)">
               <X className="h-3.5 w-3.5" />
             </button>
           </div>

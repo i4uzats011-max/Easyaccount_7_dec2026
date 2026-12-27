@@ -418,6 +418,12 @@ export async function orchestrateComplianceIntelligence(input: {
       tdsSuggestion = { section: "194I", rate: hasPan ? 10 : 20, reason: "Rent >= ₹50,000/month (ITA 2025 Sec 393(1) / Finance Act 2025)" };
     } else if ((text.includes("commission") || text.includes("brokerage")) && amt >= 20000) {
       tdsSuggestion = { section: "194H", rate: hasPan ? 2 : 20, reason: "Commission/Brokerage >= ₹20,000 p.a. @ 2% (reduced from 5%)" };
+    } else if (/\b(director(?:'s)?\s*(?:fee|fees|remuneration|sitting\s*fee|sitting\s*fees)|sitting\s*fee|sitting\s*fees)\b/.test(text) && amt > 0) {
+      tdsSuggestion = {
+        section: "194J(ba)",
+        rate: hasPan ? 10 : 20,
+        reason: "Director remuneration / sitting fee attracts 10% TDS with ₹0 threshold (ITA 2025 Sec 393(1))",
+      };
     } else if ((isService || text.includes("consulting")) && amt >= 50000) {
       tdsSuggestion = {
         section: "194J",

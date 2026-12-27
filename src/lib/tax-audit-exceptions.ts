@@ -132,7 +132,17 @@ function inferTdsRule(v: Voucher): { section: string; ita2025: string; ratePct: 
       reason: `${is2025Act ? "ITA 2025 Sec 393(1) / 194T" : "Sec 194T"}: Partner remuneration/interest >= ₹20,000 without 10% TDS`,
     };
   }
-  if (/\b(consulting|professional|audit|legal|advocate|architect|technical|software|ca fees|royalty|director\s*fee|sitting\s*fee)\b/.test(text) && amt >= jThreshold) {
+  // Sec 194J(1)(ba): Director remuneration / sitting fees have ₹0 threshold
+  if (/\b(director(?:'s)?\s*(?:fee|fees|remuneration|sitting\s*fee|sitting\s*fees)|sitting\s*fee|sitting\s*fees)\b/.test(text) && amt > 0) {
+    return {
+      section: "Sec 194J(ba)",
+      ita2025: "Sec 393(1) Sl. 6(iii) [Dir]",
+      ratePct: 10,
+      threshold: 0,
+      reason: `${is2025Act ? "ITA 2025 Sec 393(1) / 194J(ba)" : "Sec 194J(1)(ba)"}: Director/Sitting fee attracts 10% TDS with ₹0 threshold`,
+    };
+  }
+  if (/\b(consulting|professional|audit|legal|advocate|architect|technical|software|ca fees|royalty)\b/.test(text) && amt >= jThreshold) {
     return {
       section: "Sec 194J",
       ita2025: "Sec 393(1) Sl. 6(iii)",

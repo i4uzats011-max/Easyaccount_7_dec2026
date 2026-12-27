@@ -1753,25 +1753,37 @@ export async function computeFinancialStatements(
             voucherNumber: v.voucher_number,
             partyName: v.party_name || "Vendor",
             amount: Number(v.total_amount),
-            reason: "ML TDS Flag: Possible Sec 194C/194J/194I/194Q applicability but TDS = 0",
+            reason: "ML TDS Flag: Possible Sec 194C/194J/194I/194H/194Q/194T applicability but TDS = 0",
           }));
 
   const tcsExceptions = postedVouchers
     .filter((v) => {
       if (v.voucher_type !== "SALES") return false;
       const amt = Number(v.total_amount);
+      const pDate = String(v.posting_date || "");
       const text = `${v.narration} ${v.party_name}`.toLowerCase();
-      const tcsHit = ["scrap", "timber", "mineral", "motor vehicle"].some((k) => text.includes(k));
-      return (tcsHit || amt >= 5000000) && Number(v.tds_amount) <= 0;
+      const isGoods206c1 = ["scrap", "timber", "tendu", "mineral"].some((k) => text.includes(k));
+      const isMotorVehicle1F = text.includes("motor vehicle") && amt >= 1000000;
+      const isLegacy1H = Boolean(pDate && pDate < "2025-04-01" && amt >= 5000000);
+      return (isGoods206c1 || isMotorVehicle1F || isLegacy1H) && Number(v.tds_amount) <= 0;
     })
     .slice(0, 100)
-    .map((v) => ({
-      id: v.id,
-      voucherNumber: v.voucher_number,
-      partyName: v.party_name || "Customer",
-      amount: Number(v.total_amount),
-      reason: "ML TCS Flag: Possible Sec 206C applicability but TCS = 0",
-    }));
+    .map((v) => {
+      const text = `${v.narration} ${v.party_name}`.toLowerCase();
+      const isScrap = text.includes("scrap");
+      const is2025Act = String(v.posting_date || "") >= "2026-04-01";
+      return {
+        id: v.id,
+        voucherNumber: v.voucher_number,
+        partyName: v.party_name || "Customer",
+        amount: Number(v.total_amount),
+        reason: isScrap
+          ? `ML TCS Flag: ${is2025Act ? "ITA 2025 Sec 394" : "Sec 206C(1)"} scrap TCS (${is2025Act ? "2%" : "1%"}) = 0`
+          : text.includes("motor vehicle")
+            ? "ML TCS Flag: Sec 206C(1F) motor vehicle >= ₹10L TCS (1%) = 0"
+            : "ML TCS Flag: Possible Sec 206C(1)/(1H pre-Apr-2025) applicability but TCS = 0",
+      };
+    });
 
   const ewayExceptions = postedVouchers
     .filter((v) => {

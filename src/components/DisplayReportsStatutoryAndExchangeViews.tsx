@@ -891,7 +891,7 @@ export function ExchangeHubModal({
             <h3 className="text-sm font-bold flex items-center gap-1.5"><ShieldCheck className="h-4 w-4 text-emerald-400" /> Exchange Hub — Connected GST &amp; Banking</h3>
             <div className="text-[10px] text-slate-300">Export offline JSON, recompute GSTR-2B, IMS &amp; e-Way Bill sync</div>
           </div>
-          <button type="button" onClick={onClose}><X className="h-4 w-4" /></button>
+          <button type="button" onClick={onClose} aria-label="Close Exchange Hub" title="Close"><X className="h-4 w-4" /></button>
         </div>
         <div className="p-4 space-y-3">
           <div className="grid grid-cols-2 gap-2.5">

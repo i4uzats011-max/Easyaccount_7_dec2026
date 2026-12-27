@@ -322,6 +322,7 @@ export function MultiInvoiceBatchQueue({
             type="button"
             onClick={onClose}
             className="rounded-lg border border-slate-300 bg-white p-1.5 text-slate-700 hover:bg-slate-100"
+            aria-label="Hide batch queue"
             title="Hide Queue"
           >
             <X className="h-3.5 w-3.5" />

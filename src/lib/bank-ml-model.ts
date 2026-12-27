@@ -31,29 +31,32 @@ function entityScopeKey(tenantId: string, entityId: string): string {
 }
 
 async function ensureBankModelRow() {
-  const [existing] = await db
-    .select()
-    .from(mlModelRegistry)
-    .where(eq(mlModelRegistry.model_key, BANK_ML_MODEL_KEY))
-    .limit(1);
-  if (existing) return existing;
+  return db.transaction(async (tx) => {
+    await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtext(${BANK_ML_MODEL_KEY}))`);
+    const [existing] = await tx
+      .select()
+      .from(mlModelRegistry)
+      .where(eq(mlModelRegistry.model_key, BANK_ML_MODEL_KEY))
+      .limit(1);
+    if (existing) return existing;
 
-  const initialPayload: BankModelRegistryPayload = {
-    description: "Self-learning Bank Statement Party & Ledger Predictor (Tenant-isolated confirmed mappings)",
-    entityModels: {},
-  };
-  const [created] = await db
-    .insert(mlModelRegistry)
-    .values({
-      model_key: BANK_ML_MODEL_KEY,
-      version: 1,
-      accuracy_score: "0.9100",
-      samples_trained: 0,
-      tuning_window: "Real-Time on User Confirm",
-      parameters_json: JSON.stringify(initialPayload),
-    })
-    .returning();
-  return created;
+    const initialPayload: BankModelRegistryPayload = {
+      description: "Self-learning Bank Statement Party & Ledger Predictor (Tenant-isolated confirmed mappings)",
+      entityModels: {},
+    };
+    const [created] = await tx
+      .insert(mlModelRegistry)
+      .values({
+        model_key: BANK_ML_MODEL_KEY,
+        version: 1,
+        accuracy_score: "0.9100",
+        samples_trained: 0,
+        tuning_window: "Real-Time on User Confirm",
+        parameters_json: JSON.stringify(initialPayload),
+      })
+      .returning();
+    return created;
+  });
 }
 
 function parsePayload(raw: string | null | undefined): BankModelRegistryPayload {
