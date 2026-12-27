@@ -570,38 +570,38 @@ export function UniversalReportDrilldownModal({
           {/* LEVEL 2: MONTH-WISE SUMMARY (+ LEDGER BREAKDOWN FOR GROUPS) */}
           {monthSummary && (
             <>
-              <div className="grid grid-cols-2 sm:grid-cols-5 gap-2">
-                <div className="rounded-lg border border-slate-200 bg-slate-50 p-2.5">
+              <div className="grid grid-cols-2 md:grid-cols-3 xl:grid-cols-5 gap-2">
+                <div className="min-w-0 rounded-lg border border-slate-200 bg-slate-50 p-2.5">
                   <div className="text-[10px] font-bold uppercase text-slate-500">
                     {monthSummary.isInventoryFlow ? "Valuation Basis" : "Opening Bal"}
                   </div>
-                  <div className="font-mono font-bold text-slate-900 mt-0.5">
+                  <div className="font-mono text-[11px] sm:text-xs font-bold tabular-nums break-words text-slate-900 mt-0.5">
                     {monthSummary.isInventoryFlow ? "Qty × Avg Cost" : fmtDrCr(monthSummary.openingBalance)}
                   </div>
                 </div>
-                <div className="rounded-lg border border-sky-200 bg-sky-50 p-2.5">
+                <div className="min-w-0 rounded-lg border border-sky-200 bg-sky-50 p-2.5">
                   <div className="text-[10px] font-bold uppercase text-sky-700">
                     {monthSummary.isInventoryFlow ? "Inward (Cost Flow)" : "Total Debit"}
                   </div>
-                  <div className="font-mono font-bold text-sky-900 mt-0.5">₹{fmt(monthSummary.totalDebit)}</div>
+                  <div className="font-mono text-[11px] sm:text-xs font-bold tabular-nums break-words text-sky-900 mt-0.5">₹{fmt(monthSummary.totalDebit)}</div>
                 </div>
-                <div className="rounded-lg border border-emerald-200 bg-emerald-50 p-2.5">
+                <div className="min-w-0 rounded-lg border border-emerald-200 bg-emerald-50 p-2.5">
                   <div className="text-[10px] font-bold uppercase text-emerald-700">
                     {monthSummary.isInventoryFlow ? "Outward (Bill Value)" : "Total Credit"}
                   </div>
-                  <div className="font-mono font-bold text-emerald-900 mt-0.5">₹{fmt(monthSummary.totalCredit)}</div>
+                  <div className="font-mono text-[11px] sm:text-xs font-bold tabular-nums break-words text-emerald-900 mt-0.5">₹{fmt(monthSummary.totalCredit)}</div>
                 </div>
-                <div className="rounded-lg border border-indigo-200 bg-indigo-50 p-2.5">
+                <div className="min-w-0 rounded-lg border border-indigo-200 bg-indigo-50 p-2.5">
                   <div className="text-[10px] font-bold uppercase text-[#4c3cce]">
                     {monthSummary.isInventoryFlow ? "Master Stock Value" : "Closing Bal"}
                   </div>
-                  <div className="font-mono font-bold text-[#4c3cce] mt-0.5">
+                  <div className="font-mono text-[11px] sm:text-xs font-bold tabular-nums break-words text-[#4c3cce] mt-0.5">
                     {monthSummary.isInventoryFlow ? `₹${fmt(monthSummary.closingBalance)}` : fmtDrCr(monthSummary.closingBalance)}
                   </div>
                 </div>
-                <div className="rounded-lg border border-slate-200 bg-slate-50 p-2.5">
+                <div className="min-w-0 rounded-lg border border-slate-200 bg-slate-50 p-2.5">
                   <div className="text-[10px] font-bold uppercase text-slate-500">Vouchers</div>
-                  <div className="font-mono font-bold text-slate-900 mt-0.5">{monthSummary.totalVouchers}</div>
+                  <div className="font-mono text-[11px] sm:text-xs font-bold tabular-nums break-words text-slate-900 mt-0.5">{monthSummary.totalVouchers}</div>
                 </div>
               </div>
               {monthSummary.isInventoryFlow && (

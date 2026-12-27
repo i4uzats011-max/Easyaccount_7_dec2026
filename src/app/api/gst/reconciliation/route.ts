@@ -44,7 +44,7 @@ function extractPortalRowsFromPayload(raw: unknown): PortalInvoiceRow[] {
   if (!raw || typeof raw !== "object") return out;
 
   const pushInv = (section: string, ctin: string, partyName: string, inv: Record<string, unknown>) => {
-    const inum = String(inv.inum || inv.nt_num || inv.boenum || inv.invoiceNumber || "");
+    const inum = String(inv.inum || inv.nt_num || inv.ntnum || inv.boenum || inv.invoiceNumber || "");
     if (!inum) return;
     const items = Array.isArray(inv.itms) ? (inv.itms as Array<Record<string, unknown>>) : [];
     let txval = Number(inv.txval ?? 0);
@@ -64,7 +64,20 @@ function extractPortalRowsFromPayload(raw: unknown): PortalInvoiceRow[] {
       }
     }
 
-    const val = Number(inv.val ?? txval + iamt + camt + samt + csamt);
+    let val = Number(inv.val ?? txval + iamt + camt + samt + csamt);
+    // GSTR-1/2A/2B Credit Notes (ntty/typ = "C") carry positive JSON values but reduce outward tax / inward ITC.
+    // Storing them negative keeps GSTR-2B Table 8A, section sums, varianceTax, and IMS auto-book guards exact.
+    if (section === "CDNR" || section === "CDNUR") {
+      const noteType = String(inv.ntty || inv.typ || "").trim().toUpperCase();
+      if (noteType === "C" || noteType === "CREDIT") {
+        txval = -Math.abs(txval);
+        iamt = -Math.abs(iamt);
+        camt = -Math.abs(camt);
+        samt = -Math.abs(samt);
+        csamt = -Math.abs(csamt);
+        val = -Math.abs(val);
+      }
+    }
     out.push({
       section,
       ctin: (ctin || String(inv.ctin || "")).toUpperCase(),
@@ -315,7 +328,7 @@ export async function POST(request: Request) {
         if (match) {
           matchedCount++;
           const diffTax = Math.abs(
-            Number(match.gst_amount || 0) - (row.iamt + row.camt + row.samt + row.csamt)
+            Math.abs(Number(match.gst_amount || 0)) - Math.abs(row.iamt + row.camt + row.samt + row.csamt)
           );
           const vPeriod = toMmYyyy(match.posting_date);
           reconStatus =

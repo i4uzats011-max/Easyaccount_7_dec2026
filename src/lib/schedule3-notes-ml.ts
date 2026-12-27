@@ -499,9 +499,14 @@ export async function generateSchedule3BalanceSheetAndNotes(opts: {
     (/\b(sundry\s*creditors?|trade\s*payables?|accounts?\s*payables?|suppliers?)\b/i.test(grpCtx(a)) ||
       (!/duties|tax|provision|loan|borrow/i.test(grpCtx(a)) && /\b(creditor|supplier|trade\s*payable)\b/i.test(a.name)));
   const isEffOtherLiab = (a: EnrichedAcc) => !a.mappedHeadingId && a.effectiveSide === "LIABILITY" && !isEffLtLoan(a) && !isEffCreditor(a);
+  const isTaxOrDutyOnlyAsset = (a: EnrichedAcc) =>
+    /\b(input\s*(?:igst|cgst|sgst|utgst|gst|cess)|output\s*(?:igst|cgst|sgst|utgst|gst|cess)|igst|cgst|sgst|utgst|gst\s*electronic\s*cash|cash\s*ledger|bcd|sws|custom\s*duty|duty\s+payable|duties\s*&\s*taxes|tds\s*recei(?:v|a)[a-z]*|tcs\s*recei(?:v|a)[a-z]*)\b/i.test(
+      a.name
+    ) && !/\b(hdfc|icici|sbi|axis|kotak|pnb|bob|canara|union\s*bank|bank\s*a\/c|current\s*a\/c|savings?\s*a\/c|petty\s*cash|cash\s*in\s*hand)\b/i.test(a.name);
   const isEffCashBank = (a: EnrichedAcc) =>
     !a.mappedHeadingId &&
     a.effectiveSide === "ASSET" &&
+    !isTaxOrDutyOnlyAsset(a) &&
     (/\b(cash|bank|banks|cash-in-hand|cash\s*in\s*hand|bank\s*accounts?|bank\s*od)\b/i.test(grpCtx(a)) ||
       (!/debtor|receiv|fixed|asset|loan|advance|deposit|investment|stock/i.test(grpCtx(a)) && /\b(cash|bank\s*a\/c|current\s*a\/c|savings\s*a\/c)\b/i.test(a.name)));
   const isEffDebtor = (a: EnrichedAcc) =>
