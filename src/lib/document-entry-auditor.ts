@@ -162,13 +162,13 @@ export function auditBankEntryRow(params: {
     });
   }
   if (params.type === "PAYMENT" && amt >= 20000) {
-    if (amt >= 50000 && /\b(audit|legal|advocate|consult|professional|ca\s*fee)\b/i.test(narr)) {
+    if (amt > 50000 && /\b(audit|legal|advocate|consult|professional|ca\s*fee)\b/i.test(narr)) {
       issues.push({ code: "TDS_194J", severity: "INFO", field: "amount", message: "Verify TDS u/s 194J / ITA 2025 Sec 393(1) (2% tech / 10% prof) above ₹50,000 p.a." });
-    } else if (amt >= 30000 && /\b(freight|transport|logistics|cha\b|clearing|cfs|shipping|courier)\b/i.test(narr)) {
+    } else if (amt > 30000 && /\b(freight|transport|logistics|cha\b|clearing|cfs|shipping|courier)\b/i.test(narr)) {
       issues.push({ code: "TDS_194C", severity: "INFO", field: "amount", message: "Verify TDS u/s 194C / ITA 2025 Sec 393(1) (1% Ind / 2% Co) on contractor/freight payment (>₹30k single / >₹1L FY agg.)." });
-    } else if (amt >= 50000 && /\b(rent|lease)\b/i.test(narr)) {
+    } else if (amt > 50000 && /\b(rent|lease)\b/i.test(narr)) {
       issues.push({ code: "TDS_194I", severity: "INFO", field: "amount", message: "Verify TDS u/s 194I / ITA 2025 Sec 393(1) (2% P&M / 10% Building) on rent >₹50,000/month." });
-    } else if (/\b(commission|brokerage)\b/i.test(narr)) {
+    } else if (amt > 20000 && /\b(commission|brokerage)\b/i.test(narr)) {
       issues.push({ code: "TDS_194H", severity: "INFO", field: "amount", message: "Verify TDS u/s 194H / ITA 2025 Sec 393(1) (2%) on commission/brokerage >₹20,000 p.a." });
     }
   }

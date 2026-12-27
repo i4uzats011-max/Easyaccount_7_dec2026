@@ -129,9 +129,11 @@ export function classifyParetoAbc(items: Array<{ id: string; name: string; value
   const total = sorted.reduce((s, x) => s + x.value, 0);
   let cum = 0;
   return sorted.map((it) => {
+    const prevCum = cum;
     const sharePct = total > 0 ? (it.value / total) * 100 : 0;
     cum += sharePct;
-    const abcClass: "A" | "B" | "C" = cum <= 80 ? "A" : cum <= 95 ? "B" : "C";
+    // Classify by the band where this item begins so a single >80% item stays Class A
+    const abcClass: "A" | "B" | "C" = prevCum < 80 ? "A" : prevCum < 95 ? "B" : "C";
     return {
       id: it.id,
       name: it.name,

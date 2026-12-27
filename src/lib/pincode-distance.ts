@@ -186,7 +186,7 @@ export async function calculatePinToPinDistance(
     };
   }
 
-  const cacheKey = `${fromPin}->${toPin}`;
+  const cacheKey = `${fromPin}->${toPin}${options?.isOdc ? ":odc" : ""}`;
   if (!options?.bypassCache) {
     const cached = distanceCache.get(cacheKey);
     if (cached && Date.now() - cached.ts < CACHE_TTL_MS) {

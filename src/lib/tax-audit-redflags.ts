@@ -31,7 +31,15 @@ export interface TaxAuditRedFlag {
 }
 
 function isCashLike(v: AuditRedFlagVoucherLike): boolean {
+  const mode = (v.payment_mode || "").trim().toUpperCase();
+  if (mode === "CASH") return true;
+  if (mode && /^(BANK|NEFT|RTGS|IMPS|UPI|CHEQUE|CHQ|CARD|ONLINE|TRANSFER|CREDIT|DEBIT)$/.test(mode)) {
+    return false;
+  }
   const hay = `${v.payment_mode || ""} ${v.narration || ""}`;
+  if (/\b(neft|rtgs|imps|upi|online|card|cheque|chq|bank|hdfc|icici|sbi|axis|kotak|pnb|bob|canara|union\s*bank)\b/i.test(hay)) {
+    return false;
+  }
   return /\bcash\b|\bpetty\s*cash\b|\bnagad\b/i.test(hay);
 }
 
@@ -80,8 +88,13 @@ export function scanTaxAuditRedFlags(vouchers: AuditRedFlagVoucherLike[]): {
       });
     }
 
-    // 2. Sec 269SS / 269T / Clause 31: Cash loan/deposit acceptance or repayment ≥ ₹20,000
-    if (cash && /\bloan\b|\bdeposit\b|\badvance\b/i.test(`${v.narration || ""} ${pName}`) && amt >= 20000) {
+    // 2. Sec 269SS / 269T / Clause 31: Cash loan/deposit acceptance or repayment ≥ ₹20,000 (cash receipts/payments only)
+    if (
+      cash &&
+      (v.voucher_type === "RECEIPT" || v.voucher_type === "PAYMENT") &&
+      /\bloan\b|\bdeposit\b|\badvance\b/i.test(`${v.narration || ""} ${pName}`) &&
+      amt >= 20000
+    ) {
       totalExposureInr += amt;
       flags.push({
         id: `269ss-${v.id}`,
