@@ -625,7 +625,7 @@ export function createDefaultGstConfig(params: {
     accounts.find((a) => a.account_group === "EXPENSE" && !/bank\s*charges|depreciation|round/i.test(a.name)) ??
     accounts.find((a) => a.account_group === "EXPENSE") ??
     accounts[0];
-  const incomeAcc = accounts.find((a) => a.account_group === "INCOME") ?? accounts[0];
+  const incomeAcc = accounts.find((a) => a.account_group === "REVENUE") ?? accounts[0];
   const bankAcc =
     accounts.find((a) => a.account_group === "ASSET" && /\bbank\b/i.test(a.name)) ??
     accounts.find((a) => a.account_group === "ASSET" && /\bcash\b/i.test(a.name)) ??

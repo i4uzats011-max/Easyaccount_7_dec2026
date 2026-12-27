@@ -1,3 +1,5 @@
+import { verifyGstinChecksum } from "./gstin-utils";
+
 export type GstNoticeFormType =
   | "ASMT-10"
   | "DRC-01"
@@ -291,10 +293,12 @@ export function computeBooksSixGstLedgers(
         if (v.is_eligible_for_itc !== false) rcmItc += sum;
       }
     } else if (v.voucher_type === "DEBIT_NOTE") {
-      crI -= t.igst;
-      crC -= t.cgst;
-      crS -= t.sgst;
-      crCs -= t.cess;
+      if (v.is_eligible_for_itc !== false) {
+        crI -= t.igst;
+        crC -= t.cgst;
+        crS -= t.sgst;
+        crCs -= t.cess;
+      }
     }
   }
 
@@ -629,8 +633,8 @@ export function scanBooksForNoticeRisks(
     const period = mm && yyyy ? `${mm}${yyyy}` : "";
     const vNo = v.voucher_number || v.id.slice(0, 8);
 
-    // 1. Invalid GSTIN format on B2B taxable invoice -> ASMT-10 / DRC-01C ITC risk
-    if (pGstin && !/^[0-9]{2}[A-Z]{5}[0-9]{4}[A-Z][1-9A-Z]Z[0-9A-Z]$/.test(pGstin) && gstAmt > 0) {
+    // 1. Invalid GSTIN format/checksum on B2B taxable invoice -> ASMT-10 / DRC-01C ITC risk
+    if (pGstin && !verifyGstinChecksum(pGstin) && gstAmt > 0) {
       triggers.push({
         id: `risk-gstin-${v.id}`,
         likelyNoticeForm: v.voucher_type === "PURCHASE" ? "DRC-01C" : "ASMT-10",
@@ -638,7 +642,7 @@ export function scanBooksForNoticeRisks(
         voucherNumber: vNo,
         period,
         riskAmount: gstAmt,
-        summary: `Invalid GSTIN format "${pGstin}" on taxable ${v.voucher_type} — risks ITC disallowance or ASMT-10 scrutiny.`,
+        summary: `Invalid GSTIN format/checksum "${pGstin}" on taxable ${v.voucher_type} — risks ITC disallowance or ASMT-10 scrutiny.`,
       });
     }
 

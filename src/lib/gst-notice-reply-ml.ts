@@ -350,7 +350,7 @@ export function generateGstNoticeReplyDraft(params: {
   if (/eway|ewb|rule\s*138|129|detention|vehicle/.test(hay) || (notice.formType === "DRC-01" && books.ewbMissingCount > 0)) {
     legalSectionsCited.push("Rule 138(14) CGST Rules — Cases exempt from E-Way Bill (services / non-motorised / intra-limit)");
     defenseArguments.push(
-      `Books check reflects ${books.ewbMissingCount} posted sale(s) >= ₹50,000 without an E-Way Bill number. Verify supply nature (goods vs exempt services under Rule 138(14)) before confirming any liability; attach [LR/Challan/Delivery Proof] for goods dispatches.`
+      `Books check reflects ${books.ewbMissingCount} posted sale(s) > ₹50,000 without an E-Way Bill number. Verify supply nature (goods vs exempt services under Rule 138(14)) before confirming any liability; attach [LR/Challan/Delivery Proof] for goods dispatches.`
     );
   }
   if (/rcm|9\(3\)|9\(4\)|gta|legal|advocate/.test(hay) || books.rcmTaxTotal > 0) {

@@ -37,6 +37,26 @@ export interface PinDistanceResult {
 const pinLocationCache = new Map<string, { value: PinLocationResolved; ts: number }>();
 const distanceCache = new Map<string, { value: PinDistanceResult; ts: number }>();
 const CACHE_TTL_MS = 1000 * 60 * 60 * 12; // 12 hours
+const MAX_PIN_CACHE = 4_000;
+const MAX_DIST_CACHE = 8_000;
+
+function setBoundedCache<T>(map: Map<string, { value: T; ts: number }>, key: string, value: T, maxSize: number) {
+  const now = Date.now();
+  if (map.size >= maxSize) {
+    for (const [k, v] of map) {
+      if (now - v.ts >= CACHE_TTL_MS) map.delete(k);
+    }
+    if (map.size >= maxSize) {
+      const drop = Math.max(1, Math.floor(maxSize * 0.25));
+      let i = 0;
+      for (const k of map.keys()) {
+        map.delete(k);
+        if (++i >= drop) break;
+      }
+    }
+  }
+  map.set(key, { value, ts: now });
+}
 
 async function fetchNominatimPin(pin: string): Promise<{ lat: number; lon: number; label: string } | null> {
   try {
@@ -134,7 +154,7 @@ export async function resolvePinLocation(
   }
 
   if (resolved) {
-    pinLocationCache.set(pin, { value: resolved, ts: Date.now() });
+    setBoundedCache(pinLocationCache, pin, resolved, MAX_PIN_CACHE);
   }
   return resolved;
 }
@@ -219,7 +239,7 @@ export async function calculatePinToPinDistance(
       source: "SAME_PINCODE",
       calculatedAt: nowIso,
     };
-    distanceCache.set(cacheKey, { value: sameResult, ts: Date.now() });
+    setBoundedCache(distanceCache, cacheKey, sameResult, MAX_DIST_CACHE);
     return sameResult;
   }
 
@@ -277,6 +297,6 @@ export async function calculatePinToPinDistance(
     calculatedAt: nowIso,
   };
 
-  distanceCache.set(cacheKey, { value: result, ts: Date.now() });
+  setBoundedCache(distanceCache, cacheKey, result, MAX_DIST_CACHE);
   return result;
 }

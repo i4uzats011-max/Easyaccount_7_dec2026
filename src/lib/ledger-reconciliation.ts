@@ -115,8 +115,10 @@ export function reconcileStatementAgainstBooks(params: {
     for (let i = 0; i < params.bookRows.length; i++) {
       if (usedBookIdx.has(i)) continue;
       const bk = params.bookRows[i];
-      const bkAmt = round2(bk.debit > 0 ? bk.debit : bk.credit);
-      const bkSide: "Dr" | "Cr" = bk.debit > 0 ? "Dr" : "Cr";
+      const bkDr = Number.isFinite(Number(bk.debit)) ? Math.abs(Number(bk.debit)) : 0;
+      const bkCr = Number.isFinite(Number(bk.credit)) ? Math.abs(Number(bk.credit)) : 0;
+      const bkAmt = round2(bkDr > 0 ? bkDr : bkCr);
+      const bkSide: "Dr" | "Cr" = bkDr > 0 ? "Dr" : "Cr";
       const bMs = dateMs(bk.date);
       const dDiff = eMs !== null && bMs !== null ? Math.abs(Math.round((eMs - bMs) / 86400000)) : 999;
       const aDiff = round2(Math.abs(extAmt - bkAmt));

@@ -917,7 +917,7 @@ export function GstPortalApiHub({
                   Proactive Notice-Risk Scanner (POSTED Books)
                 </h4>
                 <p className="text-[11px] text-slate-500">
-                  Detects real triggers for ASMT-10, DRC-01, DRC-01C, Rule 37 (&gt;180d unpaid ITC) &amp; Rule 138 (&ge;₹50k missing E-Way Bill).
+                  Detects real triggers for ASMT-10, DRC-01, DRC-01C, Rule 37 (&gt;180d unpaid ITC) &amp; Rule 138 (&gt;₹50k missing E-Way Bill).
                 </p>
               </div>
               <span className={`rounded-full px-2.5 py-0.5 text-[10px] font-bold ${noticeRisks.length > 0 ? "bg-amber-100 text-amber-900" : "bg-emerald-100 text-emerald-800"}`}>

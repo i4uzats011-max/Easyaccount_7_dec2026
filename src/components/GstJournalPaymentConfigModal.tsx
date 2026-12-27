@@ -491,7 +491,7 @@ export function GstJournalPaymentConfigModal({
     const nextIsSales = nextSpec.isOutput;
     const nextSlot = getPartyLedgerSlot(mode, natureId);
     const primaryFallback = nextIsSales
-      ? mergedAccounts.find((a) => a.account_group === "INCOME")?.id ?? config.primaryLedgerId
+      ? mergedAccounts.find((a) => a.account_group === "REVENUE")?.id ?? config.primaryLedgerId
       : mergedAccounts.find((a) => a.account_group === "EXPENSE" && !/bank\s*charges|depreciation|round/i.test(a.name))?.id ??
         mergedAccounts.find((a) => a.account_group === "EXPENSE")?.id ??
         config.primaryLedgerId;

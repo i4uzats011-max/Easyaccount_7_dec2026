@@ -310,9 +310,17 @@ export function matchBankStatementToEntity(params: {
   if (cleanAccDigits.length >= 6) {
     const tail = cleanAccDigits.slice(-6);
     const accHit = accounts.find((a) => {
-      if (!a.entity_id) return false;
-      const aDigits = (a.bank_account_no || a.name || "").replace(/\D/g, "");
-      return aDigits.length >= 4 && (aDigits === cleanAccDigits || aDigits.endsWith(tail) || cleanAccDigits.endsWith(aDigits.slice(-6)));
+      if (!a.entity_id || !isBankLedger(a)) return false;
+      const explicitDigits = (a.bank_account_no || "").replace(/\D/g, "");
+      if (explicitDigits.length >= 4) {
+        return (
+          explicitDigits === cleanAccDigits ||
+          explicitDigits.endsWith(tail) ||
+          (explicitDigits.length >= 6 && cleanAccDigits.endsWith(explicitDigits.slice(-6)))
+        );
+      }
+      const nameDigits = (a.name || "").replace(/\D/g, "");
+      return nameDigits.length >= 6 && (nameDigits === cleanAccDigits || nameDigits.endsWith(tail) || cleanAccDigits.endsWith(nameDigits.slice(-6)));
     });
     if (accHit && accHit.entity_id) {
       const ent = entities.find((e) => e.id === accHit.entity_id);

@@ -66,6 +66,7 @@ export function reconcileLoanInterestWithBank(params: {
 
   for (const iv of interestVouchers) {
     const grossInt = round2(Number(iv.total_amount || 0));
+    if (grossInt <= 0) continue;
     const tds = round2(Number(iv.tds_amount || 0));
     const netPayable = round2(Math.max(0, grossInt - tds));
     const ivMs = toMs(iv.posting_date);

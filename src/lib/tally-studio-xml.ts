@@ -64,6 +64,14 @@ export interface StudioTallyXmlInput {
   ledgerLegs: StudioTallyXmlLedgerLeg[];
 }
 
+function cleanXmlUnit(v: unknown, fallback = "PCS"): string {
+  const cleaned = String(v ?? "")
+    .replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F]+/g, "")
+    .replace(/\bnot applicable\b/gi, "")
+    .trim();
+  return cleaned || fallback;
+}
+
 function xmlEsc(v: unknown): string {
   return String(v ?? "")
     .replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F]+/g, "")
@@ -188,7 +196,7 @@ export function buildStudioTallyXml(input: StudioTallyXmlInput): string {
         `     <STOCKITEM NAME="${xmlEsc(nm)}" ACTION="Create">`,
         `      <NAME>${xmlEsc(nm)}</NAME>`,
         `      <PARENT>Primary</PARENT>`,
-        `      <BASEUNITS>${xmlEsc(it.unit || "PCS")}</BASEUNITS>`,
+        `      <BASEUNITS>${xmlEsc(cleanXmlUnit(it.unit, "PCS"))}</BASEUNITS>`,
         it.altUnit && it.altUnit !== it.unit
           ? `      <ADDITIONALUNITS>${xmlEsc(it.altUnit)}</ADDITIONALUNITS>`
           : "",
@@ -212,7 +220,7 @@ export function buildStudioTallyXml(input: StudioTallyXmlInput): string {
     input.referenceNo ? `      <REFERENCEDATE>${refDate}</REFERENCEDATE>` : "",
     input.boeNo ? `      <BILLOFENTRYDATE>${boeDate}</BILLOFENTRYDATE>` : "",
     `      <EFFECTIVEDATE>${vDate}</EFFECTIVEDATE>`,
-    `      <GSTREGISTRATIONTYPE>${isImport ? "OIDAR" : input.partyGstin ? "Regular" : "Unregistered"}</GSTREGISTRATIONTYPE>`,
+    `      <GSTREGISTRATIONTYPE>${isImport ? "Unregistered" : input.partyGstin ? "Regular" : "Unregistered"}</GSTREGISTRATIONTYPE>`,
     `      <COUNTRYOFRESIDENCE>${xmlEsc(input.countryOfResidence || (isImport ? "China" : "India"))}</COUNTRYOFRESIDENCE>`,
     input.placeOfSupply ? `      <PLACEOFSUPPLY>${xmlEsc(input.placeOfSupply)}</PLACEOFSUPPLY>` : "",
     `      <VOUCHERTYPENAME>${xmlEsc(vchTypeName)}</VOUCHERTYPENAME>`,

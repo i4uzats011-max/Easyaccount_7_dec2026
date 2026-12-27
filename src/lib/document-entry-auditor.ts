@@ -1,3 +1,5 @@
+import { verifyGstinChecksum } from "@/lib/gstin-utils";
+
 export type AuditSeverity = "ERROR" | "WARN" | "INFO";
 
 export interface DocumentAuditIssue {
@@ -100,7 +102,7 @@ export function auditBankEntryRow(params: {
   }
 
   // 4. Payment vs Receipt direction conflict check
-  if (params.type === "PAYMENT" && /\b(?:NEFT[-\s]CR|IMPS[-\s]CR|UPI[-\s]CR|RTGS[-\s]CR|CREDIT|BY\s+CLG|INTEREST\s+PD|DEPOSIT)\b/i.test(narr)) {
+  if (params.type === "PAYMENT" && /\b(?:NEFT[-\s]CR|IMPS[-\s]CR|UPI[-\s]CR|RTGS[-\s]CR|CREDIT(?!\s+(?:CARD|LIMIT|FACILITY|NOTE|LINE))|BY\s+CLG|INTEREST\s+PD|DEPOSIT)\b/i.test(narr)) {
     issues.push({
       code: "TYPE_DIRECTION_CONFLICT",
       severity: "WARN",
@@ -204,8 +206,8 @@ export function auditParsedBillDocument(params: {
   if (!invNo) {
     issues.push({ code: "MISSING_INV_NO", severity: "WARN", field: "supplierInvoiceNo", message: "Invoice / Bill number not detected — verify before saving." });
   }
-  if (gstin && !/^[0-9]{2}[A-Z]{5}[0-9]{4}[A-Z][1-9A-Z]Z[0-9A-Z]$/.test(gstin)) {
-    issues.push({ code: "INVALID_GSTIN", severity: "ERROR", field: "partyGstin", message: `GSTIN "${gstin}" format is invalid (expected 15-char Indian GSTIN).` });
+  if (gstin && !verifyGstinChecksum(gstin)) {
+    issues.push({ code: "INVALID_GSTIN", severity: "ERROR", field: "partyGstin", message: `GSTIN "${gstin}" failed 15-char format/checksum validation.` });
   }
   if (!params.invoiceDate || !/^\d{4}-\d{2}-\d{2}$/.test(params.invoiceDate)) {
     issues.push({ code: "MISSING_DATE", severity: "WARN", field: "invoiceDate", message: "Invoice date not clearly detected — confirm date." });
@@ -223,8 +225,8 @@ export function auditParsedBillDocument(params: {
   }
   if (params.billKind === "SERVICE_BILL") {
     issues.push({ code: "SERVICE_JV_REQUIRED", severity: "INFO", field: "voucherType", message: "Service Bill (SAC 99 / service keywords) — system auto-switches to Service JV (no stock movement)." });
-  } else if (grand >= 50000) {
-    issues.push({ code: "EWAY_BILL_CHECK", severity: "INFO", field: "grandTotal", message: "Goods bill ≥ ₹50,000 — verify E-Way Bill requirement (Rule 138 CGST)." });
+  } else if (grand > 50000) {
+    issues.push({ code: "EWAY_BILL_CHECK", severity: "INFO", field: "grandTotal", message: "Goods bill > ₹50,000 — verify E-Way Bill requirement (Rule 138 CGST)." });
   }
   for (let i = 0; i < items.length; i++) {
     const it = items[i];

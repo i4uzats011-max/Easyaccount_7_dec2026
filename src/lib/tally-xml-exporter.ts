@@ -276,7 +276,7 @@ export function buildTallyExportEnvelope(params: {
     const vchTypeName = mapAppVoucherToTallyName(v);
     const vDate = isoToTallyDate(v.posting_date);
     const effDate = isoToTallyDate(v.effective_date || v.posting_date);
-    const isCancelled = v.status === "CANCELLED";
+    const isCancelled = v.status === "CANCELLED" || v.status === "REVERSED";
     const isOptional =
       v.status === "OPTIONAL" ||
       v.status === "DRAFT" ||
@@ -321,6 +321,8 @@ export function buildTallyExportEnvelope(params: {
     chunks.push(`      <ISCANCELLED>${isCancelled ? "Yes" : "No"}</ISCANCELLED>`);
     chunks.push(`      <ISOPTIONAL>${isOptional ? "Yes" : "No"}</ISOPTIONAL>`);
 
+    const usedBillIdx = new Set<number>();
+    const usedBankIdx = new Set<number>();
     for (const jl of vLines) {
       const acc = accountById.get(jl.account_id);
       const ledgerName = resolveTallyLedgerName(acc, jl.description || "Suspense A/c");
@@ -329,6 +331,7 @@ export function buildTallyExportEnvelope(params: {
       // Tally convention: Debit is negative (<0), Credit is positive (>0)
       const tallySigned = Number((cr - dr).toFixed(2));
       const deemedPositive = dr >= cr;
+      const lineSide = deemedPositive ? "DR" : "CR";
       const fxSuffix =
         jl.currency_code && jl.currency_code !== "INR" && Number(jl.forex_amount || 0) !== 0
           ? `${tallySigned < 0 ? "-" : ""}${Math.abs(Number(jl.forex_amount)).toFixed(4)} ${jl.currency_code} @ ₹${Number(jl.exchange_rate || 1).toFixed(4)} = ${tallySigned.toFixed(2)}`
@@ -340,7 +343,21 @@ export function buildTallyExportEnvelope(params: {
       chunks.push(`       <ISPARTYLEDGER>${jl.is_party_ledger ? "Yes" : "No"}</ISPARTYLEDGER>`);
       chunks.push(`       <AMOUNT>${escapeXml(fxSuffix)}</AMOUNT>`);
 
-      const matchingBills = vBills.filter((b) => b.account_id === jl.account_id);
+      const matchingBills: BillAllocation[] = [];
+      for (let bi = 0; bi < vBills.length; bi++) {
+        if (usedBillIdx.has(bi)) continue;
+        const b = vBills[bi];
+        if (b.account_id !== jl.account_id) continue;
+        const hasOtherSideMatch = vLines.some(
+          (other) =>
+            other !== jl &&
+            other.account_id === jl.account_id &&
+            (Number(other.debit || 0) >= Number(other.credit || 0) ? "DR" : "CR") === b.dr_cr
+        );
+        if (b.dr_cr !== lineSide && hasOtherSideMatch) continue;
+        usedBillIdx.add(bi);
+        matchingBills.push(b);
+      }
       for (const b of matchingBills) {
         chunks.push(`       <BILLALLOCATIONS.LIST>`);
         chunks.push(`        <NAME>${escapeXml(b.bill_name)}</NAME>`);
@@ -349,7 +366,14 @@ export function buildTallyExportEnvelope(params: {
         chunks.push(`       </BILLALLOCATIONS.LIST>`);
       }
 
-      const matchingBanks = vBanks.filter((bk) => bk.bank_account_id === jl.account_id);
+      const matchingBanks: BankAllocation[] = [];
+      for (let bki = 0; bki < vBanks.length; bki++) {
+        if (usedBankIdx.has(bki)) continue;
+        const bk = vBanks[bki];
+        if (bk.bank_account_id !== jl.account_id) continue;
+        usedBankIdx.add(bki);
+        matchingBanks.push(bk);
+      }
       for (const bk of matchingBanks) {
         chunks.push(`       <BANKALLOCATIONS.LIST>`);
         chunks.push(`        <TRANSACTIONTYPE>${escapeXml(bk.transaction_type)}</TRANSACTIONTYPE>`);
@@ -377,7 +401,16 @@ export function buildTallyExportEnvelope(params: {
       const assessable = Math.abs(Number(il.assessable_value || 0));
       const hasDistinctAssessable = assessable > 0 && Math.abs(assessable - txnVal) > 0.01;
       const isForex = il.currency_code && il.currency_code !== "INR" && Number(il.forex_amount || 0) > 0;
-      const fxSymbol = il.currency_code === "USD" ? "$" : il.currency_code;
+      const fxSymbol =
+        il.currency_code === "USD"
+          ? "$"
+          : il.currency_code === "EUR"
+            ? "€"
+            : il.currency_code === "GBP"
+              ? "£"
+              : il.currency_code === "CNY"
+                ? "¥"
+                : il.currency_code;
       const rateNum = Number(il.rate || 0);
       const fxRatePerUnit = isForex && billed > 0 ? Math.abs(Number(il.forex_amount)) / billed : 0;
       const rateTag = isForex

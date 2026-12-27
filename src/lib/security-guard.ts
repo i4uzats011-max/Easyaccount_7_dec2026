@@ -90,6 +90,13 @@ export function recordLoginFailure(key: string, maxFailures = 5, lockMs = 15 * 6
       if (v.lockUntil && v.lockUntil <= now) loginFailures.delete(k);
     }
   }
+  if (loginFailures.size >= 10_000) {
+    let dropped = 0;
+    for (const k of loginFailures.keys()) {
+      loginFailures.delete(k);
+      if (++dropped >= 2500) break;
+    }
+  }
   const rec = loginFailures.get(key) ?? { count: 0, lockUntil: 0 };
   rec.count += 1;
   if (rec.count >= maxFailures) {

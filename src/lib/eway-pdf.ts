@@ -484,7 +484,7 @@ export async function downloadEwayBillPdf(data: EwayBillPdfData): Promise<void> 
     doc.line(margin, y, pageWidth - margin, y);
     y += 5;
     drawKV(margin, y, "Transporter ID & Name : ", [data.transporterId, data.transporterName].filter(Boolean).join(" / ") || "-");
-    drawKV(pageWidth / 2 + 4, y, "Transporter Doc. No & Date : ", [data.transDocNo, data.transDocDate].filter(Boolean).join(" & ") || "&");
+    drawKV(pageWidth / 2 + 4, y, "Transporter Doc. No & Date : ", [data.transDocNo, data.transDocDate].filter(Boolean).join(" & ") || "-");
     if (data.driverMobile) {
       y += 4.5;
       drawKV(margin, y, "Driver Mobile No. : ", data.driverMobile);

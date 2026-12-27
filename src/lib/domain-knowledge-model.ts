@@ -49,9 +49,9 @@ export const ENTERPRISE_KNOWLEDGE_BASE: DomainKnowledgeRule[] = [
     statutoryRef: "CGST Rule 33 (Pure Agent) / Income Tax Sec 194C",
     whenApplies: "GST Journals or Bills from Customs House Agents (DO, THC, CFS, Shipping Line charges).",
     doThis:
-      "Check Sec 194C TDS (1%/2% >= Rs 30,000) on agency/freight charges; separate pure-agent statutory reimbursements from taxable agency fees.",
+      "Check Sec 194C TDS (1%/2% > Rs 30,000) on agency/freight charges; separate pure-agent statutory reimbursements from taxable agency fees.",
     avoidMistake:
-      "Avoid booking non-creditable shipping penalty/demurrage GST or missing TDS on CHA/GTA invoices >= Rs 30,000.",
+      "Avoid booking non-creditable shipping penalty/demurrage GST or missing TDS on CHA/GTA invoices > Rs 30,000.",
     journalHint: "Dr Customs Clearing/Freight (Expense) | Dr Input CGST/SGST or IGST | Cr CHA Creditor | Cr TDS Payable 194C.",
     keywords: ["cha", "do charges", "thc", "cfs", "freight", "clearing", "shipping", "demurrage", "detention"],
   },
@@ -74,9 +74,9 @@ export const ENTERPRISE_KNOWLEDGE_BASE: DomainKnowledgeRule[] = [
     domain: "GST",
     title: "B2B GSTIN, Place of Supply (IGST vs CGST+SGST) & E-Way Bill",
     statutoryRef: "IGST Act Sec 10-13 / CGST Rule 36(4) / Rule 138",
-    whenApplies: "Taxable Sales, Purchases, Credit/Debit Notes & Consignments >= Rs 50,000.",
+    whenApplies: "Taxable Sales, Purchases, Credit/Debit Notes & Consignments > Rs 50,000.",
     doThis:
-      "Match Place of Supply state code vs Supplier/Company state; verify 15-char GSTIN & GSTR-2B presence; attach E-Way Bill for goods movement >= Rs 50,000.",
+      "Match Place of Supply state code vs Supplier/Company state; verify 15-char GSTIN & GSTR-2B presence; attach E-Way Bill for goods movement > Rs 50,000.",
     avoidMistake:
       "Never charge GST if the entity is Non-GST Registered (violates Sec 32 CGST Act) or charge CGST+SGST on an interstate supply.",
     journalHint: "Intra-State: Output/Input CGST + SGST (50/50 split) | Inter-State: Output/Input IGST (100%).",
@@ -101,7 +101,7 @@ export const ENTERPRISE_KNOWLEDGE_BASE: DomainKnowledgeRule[] = [
     domain: "INCOME_TAX",
     title: "TDS Sections (ITA 2025 Sec 393/394/397/399 | 1961: 194C/J/I/H/Q/T) & MSME Sec 37(2)(g)/43B(h)",
     statutoryRef: "Income-tax Act, 2025 (Sec 392-399, Sec 427, Sec 37(2)(g)) w.e.f. 01-Apr-2026 & Act 1961",
-    whenApplies: "Contractor (>=30k/1L: 1%/2%), Professional/Tech (>=50k: 10%/2%), Rent (>=50k/mo: 10%/2%), Commission (>=20k: 2%), Partner (>=20k u/s 194T: 10%), Goods (>50L: 0.1%), and Micro/Small MSME > 45 days.",
+    whenApplies: "Contractor (>30k/1L: 1%/2%), Professional/Tech (>50k: 10%/2%), Rent (>50k/mo: 10%/2%), Commission (>20k: 2%), Partner (>20k u/s 194T: 10%), Goods (>50L: 0.1%), and Micro/Small MSME > 45 days.",
     doThis:
       "Deduct TDS at time of credit or payment (whichever is earlier), deposit via Challan 281 by 7th of next month (30-Apr for March); settle Udyam Micro/Small vendors within 45 days.",
     avoidMistake:
