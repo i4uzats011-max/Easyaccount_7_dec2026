@@ -42,7 +42,7 @@ export const STATUTORY_KNOWLEDGE_BASE: StatutoryRuleEntry[] = [
     summary: "Monthly (11th) or QRMP (13th) return for outward supplies; GSTR-1A allows same-period amendments before GSTR-3B filing without waiting for next month.",
     keyRequirements: [
       "Table 12 HSN/SAC mandatory from dropdown: 4 digits (AATO <= ₹5 Cr), 6 digits (AATO > ₹5 Cr).",
-      "B2B (4A/4B/6B/6C), Exports (6A), B2CL (5A: inter-state unregistered > ₹1L w.e.f. 01-Aug-2024), B2CS (7), Exempt/Nil (8), CDNR/CDNUR (9B), Advances (11A/11B), Docs Issued (13).",
+      "B2B (4A/4B/6B/6C), Exports (6A), B2CL (5A: inter-state unregistered > ₹1L w.e.f. 01-Nov-2024, Notif. 12/2024-CT), B2CS (7), Exempt/Nil (8), CDNR/CDNUR (9B), Advances (11A/11B), Docs Issued (13).",
       "GST 2.0 slabs (Notif. 09/2025-IT(Rate), w.e.f. 22-Sep-2025): 0%, 3% (bullion/jewellery), 5%, 18%, 40% (sin/luxury); verify legacy 12%/28% only on pre-reform invoices.",
       "Portal validates B2B/B2C totals against Table 12 HSN summary values.",
     ],
@@ -105,7 +105,7 @@ export const STATUTORY_KNOWLEDGE_BASE: StatutoryRuleEntry[] = [
       "Registration: REG-01 (New), REG-06 (Certificate), REG-14 (Amendment), REG-16 (Cancellation).",
       "Refunds & Exports: RFD-01 (Refund claim — 2-yr limit; Inverted Duty Rule 89(5) amended per Notif. 14/2022-CT deducts proportionate input-service credit), RFD-11 (LUT for zero-rated supply without IGST).",
       "Special Returns: GSTR-4 / CMP-02 & 08 (Composition), GSTR-5 (NRTP), GSTR-6 (ISD), GSTR-7 (TDS), GSTR-8 (TCS), GSTR-10 (Final), GSTR-11 (UIN), ITC-04 (Job Work).",
-      "Rule 138 e-Way Bill: Mandatory >= ₹50,000 (state threshold applies); update Part B transporter/vehicle.",
+      "Rule 138 e-Way Bill: Mandatory when consignment value > ₹50,000 (state threshold applies); update Part B transporter/vehicle.",
     ],
     formsOrTables: ["REG-01/06/14/16", "RFD-01", "RFD-11 LUT", "CMP-08", "GSTR-4/5/6/7/8/10/11", "ITC-04", "EWB-01"],
     erpVerification: "Use Multi-State GST Registrations Master for multiple GSTINs per company + e-Way Bill Missing/Part B Audit.",

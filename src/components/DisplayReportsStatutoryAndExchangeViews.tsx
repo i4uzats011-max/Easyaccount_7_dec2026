@@ -655,7 +655,7 @@ export function StatutoryReportsRenderer({
     return (
       <div className="space-y-3 text-xs">
         <div className="grid grid-cols-3 gap-2">
-          <div className="rounded-lg border border-amber-200 bg-amber-50 p-2.5"><div className="text-[10px]">Missing Info (≥₹50k)</div><div className="font-mono text-base font-bold">{missing.length}</div></div>
+          <div className="rounded-lg border border-amber-200 bg-amber-50 p-2.5"><div className="text-[10px]">Missing Info (&gt;₹50k)</div><div className="font-mono text-base font-bold">{missing.length}</div></div>
           <div className="rounded-lg border border-sky-200 bg-sky-50 p-2.5"><div className="text-[10px]">Without Part B</div><div className="font-mono text-base font-bold">{noPartB.length}</div></div>
           <div className="rounded-lg border border-emerald-200 bg-emerald-50 p-2.5"><div className="text-[10px]">Total EWB Generated</div><div className="font-mono text-base font-bold">{String(ewb.generatedCount || 0)}</div></div>
         </div>

@@ -131,16 +131,20 @@ export interface ContainerBundleDraft extends NormalizedVoucherDraft {
   igstBreakdownByRate?: Array<{ gstRate: number; igstAmount: number }>;
 }
 
+function validUtcIso(y: number, mo: number, d: number): string {
+  if (mo < 1 || mo > 12 || d < 1 || d > 31) return "";
+  const dt = new Date(Date.UTC(y, mo - 1, d));
+  if (dt.getUTCFullYear() !== y || dt.getUTCMonth() !== mo - 1 || dt.getUTCDate() !== d) return "";
+  return `${String(y).padStart(4, "0")}-${String(mo).padStart(2, "0")}-${String(d).padStart(2, "0")}`;
+}
+
 function toIsoDate(raw: string): string {
   const s = (raw || "").trim();
-  if (/^\d{4}-\d{2}-\d{2}$/.test(s)) return s;
+  const isoM = s.match(/^(\d{4})-(\d{2})-(\d{2})$/);
+  if (isoM) return validUtcIso(Number(isoM[1]), Number(isoM[2]), Number(isoM[3]));
   const dmy = s.match(/\b(\d{1,2})[\/\-](\d{1,2})[\/\-](20\d{2})\b/);
   if (dmy) {
-    const dd = Number(dmy[1]);
-    const mm = Number(dmy[2]);
-    if (dd >= 1 && dd <= 31 && mm >= 1 && mm <= 12) {
-      return `${dmy[3]}-${dmy[2].padStart(2, "0")}-${dmy[1].padStart(2, "0")}`;
-    }
+    return validUtcIso(Number(dmy[3]), Number(dmy[2]), Number(dmy[1]));
   }
   const monMap: Record<string, string> = {
     JAN: "01", FEB: "02", MAR: "03", APR: "04", MAY: "05", JUN: "06",
@@ -150,9 +154,9 @@ function toIsoDate(raw: string): string {
   if (dMonY) {
     const mm = monMap[dMonY[2].toUpperCase()];
     const dd = Number(dMonY[1]);
-    if (mm && dd >= 1 && dd <= 31) {
-      const yy = dMonY[3].length === 2 ? `20${dMonY[3]}` : dMonY[3];
-      return `${yy}-${mm}-${dMonY[1].padStart(2, "0")}`;
+    if (mm) {
+      const yy = Number(dMonY[3].length === 2 ? `20${dMonY[3]}` : dMonY[3]);
+      return validUtcIso(yy, Number(mm), dd);
     }
   }
   return "";

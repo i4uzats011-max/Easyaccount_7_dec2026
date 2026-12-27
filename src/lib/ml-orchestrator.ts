@@ -389,7 +389,7 @@ export async function orchestrateComplianceIntelligence(input: {
   const ewayBillRequired =
     input.isGstEntity !== false &&
     topHsn?.type !== "SERVICES" &&
-    (amt >= 50000 || (Boolean(input.isInterState) && recommendedGstDocType === "DELIVERY_CHALLAN"));
+    (amt > 50000 || (Boolean(input.isInterState) && recommendedGstDocType === "DELIVERY_CHALLAN"));
 
   const gstAdvice = {
     applicable: input.isGstEntity !== false,
@@ -402,10 +402,10 @@ export async function orchestrateComplianceIntelligence(input: {
     einvoiceRecommended: input.isGstEntity !== false && input.voucherType === "SALES" && recommendedGstDocType === "TAX_INVOICE",
     ewayBillRequired,
     ewayReason: ewayBillRequired
-      ? amt >= 50000
-        ? "Rule 138: Consignment value >= Rs 50,000 -> E-Way Bill MANDATORY before movement."
+      ? amt > 50000
+        ? "Rule 138: Consignment value > Rs 50,000 -> E-Way Bill MANDATORY before movement."
         : "Interstate Job Work / Delivery Challan movement -> E-Way Bill recommended."
-      : "Below Rs 50,000 threshold or pure service supply -> E-Way Bill optional.",
+      : "Up to Rs 50,000 threshold or pure service supply -> E-Way Bill optional.",
     rcmRisk: rcmDetected,
     returnImpact:
       input.isGstEntity === false
@@ -436,28 +436,28 @@ export async function orchestrateComplianceIntelligence(input: {
   if (input.voucherType !== "SALES") {
     if (
       /\b(partner\s*(?:remuneration|salary|bonus|commission|interest)|(?:remuneration|salary|commission|bonus)\s+to\s+partner|interest\s+on\s+partner(?:'s)?\s+capital|partner(?:'s)?\s+capital\s+interest)\b/.test(text) &&
-      amt >= 20000
+      amt > 20000
     ) {
       tdsSuggestion = {
         section: "194T",
         rate: hasPan ? 10 : 20,
-        reason: "Partner remuneration/salary/interest >= ₹20,000 p.a. @ 10% (w.e.f. 01-Apr-2025 / ITA 2025 Sec 393)",
+        reason: "Partner remuneration/salary/interest > ₹20,000 p.a. @ 10% (w.e.f. 01-Apr-2025 / ITA 2025 Sec 393)",
       };
-    } else if (isRentOrLease && amt >= 50000) {
-      tdsSuggestion = { section: "194I", rate: hasPan ? 10 : 20, reason: "Rent >= ₹50,000/month (ITA 2025 Sec 393(1) / Finance Act 2025)" };
-    } else if ((text.includes("commission") || text.includes("brokerage")) && amt >= 20000) {
-      tdsSuggestion = { section: "194H", rate: hasPan ? 2 : 20, reason: "Commission/Brokerage >= ₹20,000 p.a. @ 2% (reduced from 5%)" };
+    } else if (isRentOrLease && amt > 50000) {
+      tdsSuggestion = { section: "194I", rate: hasPan ? 10 : 20, reason: "Rent > ₹50,000/month (ITA 2025 Sec 393(1) / Finance Act 2025)" };
+    } else if ((text.includes("commission") || text.includes("brokerage")) && amt > 20000) {
+      tdsSuggestion = { section: "194H", rate: hasPan ? 2 : 20, reason: "Commission/Brokerage > ₹20,000 p.a. @ 2% (reduced from 5%)" };
     } else if (/\b(director(?:'s)?\s*(?:fee|fees|remuneration|sitting\s*fee|sitting\s*fees)|sitting\s*fee|sitting\s*fees)\b/.test(text) && amt > 0) {
       tdsSuggestion = {
         section: "194J(ba)",
         rate: hasPan ? 10 : 20,
         reason: "Director remuneration / sitting fee attracts 10% TDS with ₹0 threshold (ITA 2025 Sec 393(1))",
       };
-    } else if ((isService || text.includes("consulting")) && amt >= 50000) {
+    } else if ((isService || text.includes("consulting")) && amt > 50000) {
       tdsSuggestion = {
         section: "194J",
         rate: hasPan ? 10 : 20,
-        reason: "Professional/Technical service >= ₹50,000 p.a. (raised from ₹30k w.e.f. 01-Apr-2025)",
+        reason: "Professional/Technical service > ₹50,000 p.a. (raised from ₹30k w.e.f. 01-Apr-2025)",
       };
     } else if ((text.includes("contractor") || text.includes("freight")) && amt > 30000) {
       tdsSuggestion = {
@@ -465,7 +465,7 @@ export async function orchestrateComplianceIntelligence(input: {
         rate: hasPan ? 2 : 20,
         reason: "Contractual / GTA payment > ₹30,000 single (>₹1L FY aggregate)",
       };
-    } else if (amt >= 5000000) {
+    } else if (amt > 5000000) {
       tdsSuggestion = {
         section: "194Q",
         rate: hasPan ? 0.1 : 5,

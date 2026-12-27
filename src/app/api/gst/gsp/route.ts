@@ -886,7 +886,7 @@ export async function POST(request: Request) {
           {
             task: "GENERATION_QUEUE",
             rule: "Rule 138 CGST",
-            recommendation: "Generate E-Way Bills directly on active Sales/Delivery Challans >= Rs 50,000.",
+            recommendation: "Generate E-Way Bills directly on active Sales/Delivery Challans > Rs 50,000.",
           },
           {
             task: "VALIDITY_EXTENSION",

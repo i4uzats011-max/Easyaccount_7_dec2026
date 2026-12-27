@@ -62,7 +62,7 @@ export const BASELINE_REGULATORY_PACKS: RegulatoryRulePack[] = [
     effectiveFrom: "2026-04-01",
     notificationRef: "CBIC CGST Rules — IMS, GSTR-1A, Rule 88A, Rule 86B, Rule 48(4), Sec 16(2)",
     sourceUrl: "https://cbic-gst.gov.in/",
-    summary: "GST 2.0 slabs (0%/5%/18%/40% w.e.f. 22-Sep-2025), E-Invoicing > ₹5 Cr, GSTR-9 > ₹2 Cr, GSTR-9C > ₹5 Cr, Rule 86B 1% cash (> ₹50L/mo), Rule 37 180-day reversal, Rule 88A ITC set-off, E-Way Bill ≥ ₹50,000.",
+    summary: "GST 2.0 slabs (0%/5%/18%/40% w.e.f. 22-Sep-2025), E-Invoicing > ₹5 Cr, GSTR-9 > ₹2 Cr, GSTR-9C > ₹5 Cr, Rule 86B 1% cash (> ₹50L/mo), Rule 37 180-day reversal, Rule 88A ITC set-off, E-Way Bill > ₹50,000.",
     keyRules: {
       eInvoiceTurnoverLimitInr: 50000000,
       gstr9ThresholdInr: 20000000,

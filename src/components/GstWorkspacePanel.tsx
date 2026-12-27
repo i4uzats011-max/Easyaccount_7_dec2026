@@ -2592,7 +2592,7 @@ export function GstWorkspacePanel({
           {ewbSubTab === "queue_guide" && (
             <div className="space-y-3">
               <div className="rounded-lg border border-slate-200 bg-slate-50 p-3 text-[11px] text-slate-700">
-                <strong>Rule 138 Quick Guide:</strong> Mandatory for goods consignment value &gt;= ₹50,000 (1 Day per 200 km normal cargo; 20 km ODC). Services (SAC 99xxxx) exempt unless carrying physical equipment.
+                <strong>Rule 138 Quick Guide:</strong> Mandatory for goods consignment value &gt; ₹50,000 (1 Day per 200 km normal cargo; 20 km ODC). Services (SAC 99xxxx) exempt unless carrying physical equipment.
               </div>
               <div className="overflow-x-auto border border-slate-200 rounded-xl">
                 <table className="w-full text-left text-xs">
@@ -2601,7 +2601,7 @@ export function GstWorkspacePanel({
                   </thead>
                   <tbody className="divide-y divide-slate-100">
                     {[...salesVouchers, ...purchaseVouchers]
-                      .filter((v) => Number(v.total_amount || 0) >= 50000)
+                      .filter((v) => Number(v.total_amount || 0) > 50000)
                       .map((v) => (
                         <tr key={v.id}>
                           <td className="px-3 py-2 font-mono font-bold text-[#4c3cce]">{v.voucher_number}</td>

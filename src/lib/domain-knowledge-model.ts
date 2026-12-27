@@ -196,7 +196,7 @@ export const ENTERPRISE_KNOWLEDGE_BASE: DomainKnowledgeRule[] = [
     statutoryRef: "EPF & MP Act 1952 / ESI Act 1948 / Income Tax Sec 36(1)(va)",
     whenApplies: "Monthly payroll runs, employee salary deductions & statutory ECR challan deposits.",
     doThis:
-      "Deduct Employee EPF 12% (capped Basic+DA Rs 15,000) & ESI 0.75% (Gross <= Rs 21,000); accrue Employer 12% EPF + Admin/EDLI (1%) & 3.25% ESI; deposit BOTH before 15th of next month.",
+      "Deduct Employee EPF 12% (capped Basic+DA Rs 15,000) & ESI 0.75% (Gross <= Rs 21,000); accrue Employer 12% EPF + Admin/EDLI (1%) & 3.25% ESI; deposit BOTH on or before 15th of next month.",
     avoidMistake: "Even a 1-day delay depositing Employee EPF/ESI share triggers permanent Income Tax disallowance u/s 36(1)(va) (Form 3CD Clause 20(b))!",
     journalHint: "Dr Salary Expense | Dr Employer EPF/ESI | Cr Net Salary Payable | Cr EPF Payable & ESI Payable.",
     keywords: ["epf", "pf", "esi", "esic", "payroll", "salary", "wages", "ecr", "uan", "36(1)(va)"],
@@ -336,17 +336,23 @@ export function evaluateVehicleCapacityAndInsurance(
   let insuranceStatus: VehicleCapacityReport["insuranceStatus"] = "UNVERIFIED";
   let insuranceMessage = "Enter Vehicle Insurance Expiry Date to verify policy cover before dispatch.";
   if (insuranceExpiryDate && /^\d{4}-\d{2}-\d{2}$/.test(insuranceExpiryDate.trim())) {
-    const expMs = Date.parse(insuranceExpiryDate.trim());
-    const daysLeft = Math.floor((expMs - Date.now()) / 86400000);
-    if (daysLeft < 0) {
-      insuranceStatus = "EXPIRED";
-      insuranceMessage = `EXPIRED ${Math.abs(daysLeft)} days ago (${insuranceExpiryDate})! Renew Third-Party / Transit Policy before dispatch.`;
-    } else if (daysLeft <= 15) {
-      insuranceStatus = "EXPIRING_SOON";
-      insuranceMessage = `Expiring in ${daysLeft} day(s) (${insuranceExpiryDate}) — Schedule renewal now.`;
-    } else {
-      insuranceStatus = "ACTIVE";
-      insuranceMessage = `Active Cover (${daysLeft} days remaining until ${insuranceExpiryDate}).`;
+    const cleanExp = insuranceExpiryDate.trim();
+    const [ey, em, ed] = cleanExp.split("-").map(Number);
+    const expDt = new Date(Date.UTC(ey, em - 1, ed));
+    const isValidExp = expDt.getUTCFullYear() === ey && expDt.getUTCMonth() === em - 1 && expDt.getUTCDate() === ed;
+    if (isValidExp) {
+      const expMs = expDt.getTime();
+      const daysLeft = Math.floor((expMs - Date.now()) / 86400000);
+      if (daysLeft < 0) {
+        insuranceStatus = "EXPIRED";
+        insuranceMessage = `EXPIRED ${Math.abs(daysLeft)} days ago (${cleanExp})! Renew Third-Party / Transit Policy before dispatch.`;
+      } else if (daysLeft <= 15) {
+        insuranceStatus = "EXPIRING_SOON";
+        insuranceMessage = `Expiring in ${daysLeft} day(s) (${cleanExp}) — Schedule renewal now.`;
+      } else {
+        insuranceStatus = "ACTIVE";
+        insuranceMessage = `Active Cover (${daysLeft} days remaining until ${cleanExp}).`;
+      }
     }
   }
 
