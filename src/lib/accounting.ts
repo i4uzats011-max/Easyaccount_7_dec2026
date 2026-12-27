@@ -1,5 +1,5 @@
 import "server-only";
-import { and, desc, eq, gte, inArray, lte, or, sql } from "drizzle-orm";
+import { and, desc, eq, gte, inArray, isNull, lte, or, sql } from "drizzle-orm";
 import {
   accountGroups,
   billAllocations,
@@ -1227,9 +1227,14 @@ export async function ensurePayrollSchemaReady() {
   }
 }
 
-export async function getTenantWorkspaceData(tenantId: string, entityId?: string | null) {
+export async function getTenantWorkspaceData(
+  tenantId: string,
+  entityId?: string | null,
+  opts?: { strictBranchOnly?: boolean }
+) {
   await Promise.all([ensureErpSchemaReady(), ensurePayrollSchemaReady()]);
   const scopedEntityId = entityId && entityId !== "ALL" ? entityId : null;
+  const strictBranchId = opts?.strictBranchOnly && scopedEntityId ? scopedEntityId : null;
   const vchScope = scopedEntityId
     ? and(eq(vouchers.tenant_id, tenantId), eq(vouchers.entity_id, scopedEntityId))
     : eq(vouchers.tenant_id, tenantId);
@@ -1262,16 +1267,76 @@ export async function getTenantWorkspaceData(tenantId: string, entityId?: string
     mfgBoms,
     mfgOrders,
   ] = await Promise.all([
-    db.select().from(entities).where(eq(entities.tenant_id, tenantId)),
-    db.select().from(tenantMembers).where(eq(tenantMembers.tenant_id, tenantId)),
+    db
+      .select()
+      .from(entities)
+      .where(
+        strictBranchId
+          ? and(eq(entities.tenant_id, tenantId), eq(entities.id, strictBranchId))
+          : eq(entities.tenant_id, tenantId)
+      ),
+    db
+      .select()
+      .from(tenantMembers)
+      .where(
+        strictBranchId
+          ? and(eq(tenantMembers.tenant_id, tenantId), eq(tenantMembers.entity_id, strictBranchId))
+          : eq(tenantMembers.tenant_id, tenantId)
+      ),
     db.select().from(accountGroups).where(eq(accountGroups.tenant_id, tenantId)).catch(() => []),
-    db.select().from(chartOfAccounts).where(eq(chartOfAccounts.tenant_id, tenantId)),
-    db.select().from(costCenters).where(eq(costCenters.tenant_id, tenantId)),
+    db
+      .select()
+      .from(chartOfAccounts)
+      .where(
+        strictBranchId
+          ? and(eq(chartOfAccounts.tenant_id, tenantId), eq(chartOfAccounts.entity_id, strictBranchId))
+          : eq(chartOfAccounts.tenant_id, tenantId)
+      ),
+    db
+      .select()
+      .from(costCenters)
+      .where(
+        strictBranchId
+          ? and(eq(costCenters.tenant_id, tenantId), eq(costCenters.entity_id, strictBranchId))
+          : eq(costCenters.tenant_id, tenantId)
+      ),
     db.select().from(unitMasters).where(eq(unitMasters.tenant_id, tenantId)).catch(() => []),
-    db.select().from(godowns).where(eq(godowns.tenant_id, tenantId)).catch(() => []),
-    db.select().from(stockGroups).where(eq(stockGroups.tenant_id, tenantId)).catch(() => []),
-    db.select().from(stockCategories).where(eq(stockCategories.tenant_id, tenantId)).catch(() => []),
-    db.select().from(voucherTypes).where(eq(voucherTypes.tenant_id, tenantId)).catch(() => []),
+    db
+      .select()
+      .from(godowns)
+      .where(
+        strictBranchId
+          ? and(eq(godowns.tenant_id, tenantId), eq(godowns.entity_id, strictBranchId))
+          : eq(godowns.tenant_id, tenantId)
+      )
+      .catch(() => []),
+    db
+      .select()
+      .from(stockGroups)
+      .where(
+        strictBranchId
+          ? and(eq(stockGroups.tenant_id, tenantId), eq(stockGroups.entity_id, strictBranchId))
+          : eq(stockGroups.tenant_id, tenantId)
+      )
+      .catch(() => []),
+    db
+      .select()
+      .from(stockCategories)
+      .where(
+        strictBranchId
+          ? and(eq(stockCategories.tenant_id, tenantId), eq(stockCategories.entity_id, strictBranchId))
+          : eq(stockCategories.tenant_id, tenantId)
+      )
+      .catch(() => []),
+    db
+      .select()
+      .from(voucherTypes)
+      .where(
+        strictBranchId
+          ? and(eq(voucherTypes.tenant_id, tenantId), eq(voucherTypes.entity_id, strictBranchId))
+          : eq(voucherTypes.tenant_id, tenantId)
+      )
+      .catch(() => []),
     db
       .select()
       .from(vouchers)
@@ -1285,13 +1350,21 @@ export async function getTenantWorkspaceData(tenantId: string, entityId?: string
     db
       .select()
       .from(tdsChallans)
-      .where(eq(tdsChallans.tenant_id, tenantId))
+      .where(
+        strictBranchId
+          ? and(eq(tdsChallans.tenant_id, tenantId), eq(tdsChallans.entity_id, strictBranchId))
+          : eq(tdsChallans.tenant_id, tenantId)
+      )
       .orderBy(desc(tdsChallans.created_at))
       .limit(100),
     db
       .select()
       .from(payrollRuns)
-      .where(eq(payrollRuns.tenant_id, tenantId))
+      .where(
+        strictBranchId
+          ? and(eq(payrollRuns.tenant_id, tenantId), eq(payrollRuns.entity_id, strictBranchId))
+          : eq(payrollRuns.tenant_id, tenantId)
+      )
       .orderBy(desc(payrollRuns.created_at))
       .limit(100)
       .catch(() => []),
@@ -1314,18 +1387,33 @@ export async function getTenantWorkspaceData(tenantId: string, entityId?: string
     db
       .select()
       .from(partyProfiles)
-      .where(eq(partyProfiles.tenant_id, tenantId))
+      .where(
+        strictBranchId
+          ? and(
+              eq(partyProfiles.tenant_id, tenantId),
+              or(eq(partyProfiles.entity_id, strictBranchId), isNull(partyProfiles.entity_id))
+            )
+          : eq(partyProfiles.tenant_id, tenantId)
+      )
       .orderBy(desc(partyProfiles.created_at))
       .limit(1500),
     db
       .select()
       .from(manufacturingBoms)
-      .where(eq(manufacturingBoms.tenant_id, tenantId))
+      .where(
+        strictBranchId
+          ? and(eq(manufacturingBoms.tenant_id, tenantId), eq(manufacturingBoms.entity_id, strictBranchId))
+          : eq(manufacturingBoms.tenant_id, tenantId)
+      )
       .orderBy(desc(manufacturingBoms.created_at)),
     db
       .select()
       .from(manufacturingOrders)
-      .where(eq(manufacturingOrders.tenant_id, tenantId))
+      .where(
+        strictBranchId
+          ? and(eq(manufacturingOrders.tenant_id, tenantId), eq(manufacturingOrders.entity_id, strictBranchId))
+          : eq(manufacturingOrders.tenant_id, tenantId)
+      )
       .orderBy(desc(manufacturingOrders.created_at))
       .limit(100),
   ]);

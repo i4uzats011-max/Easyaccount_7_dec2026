@@ -124,9 +124,15 @@ export async function GET(request: Request) {
     return NextResponse.json({ error: "Forbidden" }, { status: 403 });
   }
 
-  const scopedEntityId = access.permissions.entityId || requestedEntityId || null;
+  const branchEntityId = access.permissions.entityId;
+  if (branchEntityId && requestedEntityId && requestedEntityId !== "ALL" && requestedEntityId !== branchEntityId) {
+    return NextResponse.json({ error: "Forbidden for this branch/entity." }, { status: 403 });
+  }
+  const scopedEntityId = branchEntityId || (requestedEntityId && requestedEntityId !== "ALL" ? requestedEntityId : null);
   const [workspace, financials] = await Promise.all([
-    getTenantWorkspaceData(activeTenant.id, scopedEntityId),
+    getTenantWorkspaceData(activeTenant.id, scopedEntityId, {
+      strictBranchOnly: Boolean(branchEntityId),
+    }),
     computeFinancialStatements(activeTenant.id, scopedEntityId, {
       fromDate: fromDate || null,
       toDate: toDate || null,

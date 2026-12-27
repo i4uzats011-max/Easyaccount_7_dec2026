@@ -5,6 +5,7 @@ import { redirect } from "next/navigation";
 import { connection } from "next/server";
 import {
   computeFinancialStatements,
+  ensureTenantAccess,
   getTenantWorkspaceData,
   getUserTenants,
 } from "@/lib/accounting";
@@ -177,16 +178,23 @@ async function AuthenticatedWorkspace({
   let workspace = null;
   let financials = null;
   let sealedQuery = null;
+  let realAccess: Awaited<ReturnType<typeof ensureTenantAccess>> = null;
 
   if (activeTenant) {
-    const [ws, fin, sealed] = await Promise.all([
-      getTenantWorkspaceData(activeTenant.id),
-      computeFinancialStatements(activeTenant.id, null),
-      sealLiveVouchersQuery(activeTenant.id),
-    ]);
-    workspace = ws;
-    financials = fin;
-    sealedQuery = sealed;
+    realAccess = await ensureTenantAccess(activeTenant.id, user.id, user.email);
+    if (realAccess) {
+      const branchEntityId = realAccess.permissions.entityId || null;
+      const [ws, fin, sealed] = await Promise.all([
+        getTenantWorkspaceData(activeTenant.id, branchEntityId, {
+          strictBranchOnly: Boolean(branchEntityId),
+        }),
+        computeFinancialStatements(activeTenant.id, branchEntityId),
+        branchEntityId ? Promise.resolve(null) : sealLiveVouchersQuery(activeTenant.id),
+      ]);
+      workspace = ws;
+      financials = fin;
+      sealedQuery = sealed;
+    }
   }
 
   return (
@@ -194,17 +202,11 @@ async function AuthenticatedWorkspace({
       initialData={{
         user: { id: user.id, email: user.email, name: user.name },
         tenants: tenantList,
-        activeTenant,
-        access: activeTenant
+        activeTenant: realAccess ? activeTenant : null,
+        access: realAccess
           ? {
-              role: "MASTER_ADMIN",
-              permissions: {
-                entityId: null,
-                canCreate: true,
-                canPost: true,
-                canDelete: true,
-                canViewConsolidated: true,
-              },
+              role: realAccess.role,
+              permissions: realAccess.permissions,
             }
           : undefined,
         workspace,
