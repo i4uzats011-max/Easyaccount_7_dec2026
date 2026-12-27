@@ -25,6 +25,8 @@ const chatRequestSchema = z.object({
     .optional(),
 });
 
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
 export async function GET(request: Request) {
   await connection();
   const user = await requireSessionUser();
@@ -33,8 +35,11 @@ export async function GET(request: Request) {
   const url = new URL(request.url);
   const tenantId = url.searchParams.get("tenantId");
   const entityId = url.searchParams.get("entityId");
-  if (!tenantId) {
-    return NextResponse.json({ error: "tenantId query parameter is required" }, { status: 400 });
+  if (!tenantId || !UUID_RE.test(tenantId)) {
+    return NextResponse.json({ error: "Valid tenantId UUID query parameter is required" }, { status: 400 });
+  }
+  if (entityId && entityId !== "ALL" && !UUID_RE.test(entityId)) {
+    return NextResponse.json({ error: "Valid entityId UUID query parameter is required" }, { status: 400 });
   }
 
   const access = await ensureTenantAccess(tenantId, user.id, user.email);

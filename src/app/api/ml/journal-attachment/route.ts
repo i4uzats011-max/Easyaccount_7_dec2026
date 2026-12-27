@@ -74,8 +74,9 @@ export async function GET(request: Request) {
   const url = new URL(request.url);
   const tenantId = url.searchParams.get("tenantId") || "";
   const entityId = url.searchParams.get("entityId") || "";
-  if (!tenantId || !entityId) {
-    return NextResponse.json({ error: "tenantId and entityId required" }, { status: 400 });
+  const uuidRe = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+  if (!tenantId || !uuidRe.test(tenantId) || !entityId || !uuidRe.test(entityId)) {
+    return NextResponse.json({ error: "Valid tenantId and entityId UUIDs required" }, { status: 400 });
   }
   const access = await ensureTenantAccess(tenantId, user.id, user.email);
   if (!access) return NextResponse.json({ error: "Forbidden" }, { status: 403 });

@@ -81,7 +81,7 @@ export function normalizeSheetUnit(raw: string): string {
 export function normalizeSheetDate(raw: unknown): string {
   const s = String(raw ?? "").trim();
   if (!s) return new Date().toISOString().slice(0, 10);
-  if (/^\d{4}-\d{2}-\d{2}$/.test(s)) return s;
+  if (/^\d{4}-(0[1-9]|1[0-2])-(0[1-9]|[12]\d|3[01])$/.test(s)) return s;
   const dmy = s.match(/^(\d{1,2})[./-](\d{1,2})[./-](\d{2,4})$/);
   if (dmy) {
     let dNum = Number(dmy[1]);
@@ -551,7 +551,7 @@ export function parseTabularSheetRows(rows: string[][]): NormalizedVoucherDraft[
       bcdPctVal > 0
         ? Number((basicInr * (bcdPctVal / 100)).toFixed(2))
         : Number((bcdPlusSwsTotal / (1 + Math.max(0, swsPctVal) / 100)).toFixed(2));
-    const swsAmountInr = Number((bcdPlusSwsTotal - bcdAmountInr).toFixed(2));
+    const swsAmountInr = Math.max(0, Number((bcdPlusSwsTotal - bcdAmountInr).toFixed(2)));
 
     const gstRate =
       carryMode === "EXPORT_WOPAY"

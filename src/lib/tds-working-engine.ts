@@ -419,22 +419,47 @@ export function findTdsSectionRule(rawSec: string): TdsSectionRule {
 export function normalizeDateIso(raw?: string | number | null, fallbackIso = "2026-12-15"): string {
   const s = String(raw ?? "").trim();
   if (!s) return fallbackIso;
-  if (/^\d{4}-\d{2}-\d{2}/.test(s)) return s.slice(0, 10);
+  const isoM = s.match(/^(\d{4})-(\d{2})-(\d{2})/);
+  if (isoM) {
+    const mo = Number(isoM[2]);
+    const dy = Number(isoM[3]);
+    if (mo >= 1 && mo <= 12 && dy >= 1 && dy <= 31) return `${isoM[1]}-${isoM[2]}-${isoM[3]}`;
+    return fallbackIso;
+  }
   const dmy = s.match(/^(\d{1,2})[\/.\-](\d{1,2})[\/.\-](\d{2,4})$/);
   if (dmy) {
-    const dd = dmy[1].padStart(2, "0");
-    const mm = dmy[2].padStart(2, "0");
-    const yyyy = dmy[3].length === 2 ? `20${dmy[3]}` : dmy[3];
-    return `${yyyy}-${mm}-${dd}`;
+    let dNum = Number(dmy[1]);
+    let mNum = Number(dmy[2]);
+    if (mNum > 12 && dNum >= 1 && dNum <= 12) {
+      const tmp = dNum;
+      dNum = mNum;
+      mNum = tmp;
+    }
+    if (mNum >= 1 && mNum <= 12 && dNum >= 1 && dNum <= 31) {
+      const dd = String(dNum).padStart(2, "0");
+      const mm = String(mNum).padStart(2, "0");
+      const yyyy = dmy[3].length === 2 ? `20${dmy[3]}` : dmy[3];
+      return `${yyyy}-${mm}-${dd}`;
+    }
+    return fallbackIso;
   }
   const ddmmyyyy = s.match(/^(\d{2})(\d{2})(20\d{2})$/);
-  if (ddmmyyyy) return `${ddmmyyyy[3]}-${ddmmyyyy[2]}-${ddmmyyyy[1]}`;
+  if (ddmmyyyy) {
+    const dNum = Number(ddmmyyyy[1]);
+    const mNum = Number(ddmmyyyy[2]);
+    if (mNum >= 1 && mNum <= 12 && dNum >= 1 && dNum <= 31) {
+      return `${ddmmyyyy[3]}-${ddmmyyyy[2]}-${ddmmyyyy[1]}`;
+    }
+    return fallbackIso;
+  }
   // Excel serial number (1900 epoch)
   if (/^\d{5}(?:\.\d+)?$/.test(s)) {
     const serial = Math.floor(Number(s));
-    const epoch = new Date(Date.UTC(1899, 11, 30));
-    epoch.setUTCDate(epoch.getUTCDate() + serial);
-    return epoch.toISOString().slice(0, 10);
+    if (serial > 0 && serial < 100000) {
+      const epoch = new Date(Date.UTC(1899, 11, 30));
+      epoch.setUTCDate(epoch.getUTCDate() + serial);
+      return epoch.toISOString().slice(0, 10);
+    }
   }
   return fallbackIso;
 }

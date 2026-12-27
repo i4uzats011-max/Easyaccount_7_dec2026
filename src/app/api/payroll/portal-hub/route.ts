@@ -126,7 +126,10 @@ export async function POST(request: Request) {
   try {
     const user = await requireSessionUser();
     if (!user) return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
-    const body = await request.json();
+    const body = (await request.json().catch(() => null)) as Record<string, unknown> | null;
+    if (!body || typeof body !== "object") {
+      return NextResponse.json({ error: "Invalid JSON body" }, { status: 400 });
+    }
     const tenantId = String(body?.tenantId || "");
     const entityId = String(body?.entityId || "");
     if (!uuidRx.test(tenantId) || !uuidRx.test(entityId)) {
@@ -139,10 +142,10 @@ export async function POST(request: Request) {
     }
 
     const action = String(body?.action || "");
-    if (action.startsWith("DELETE_") && !access.permissions.canDelete) {
+    if (action.startsWith("DELETE_") && !access.permissions.canDelete && access.role !== "MASTER_ADMIN") {
       return NextResponse.json({ error: "RBAC: delete permission denied" }, { status: 403 });
     }
-    if (!action.startsWith("DELETE_") && action !== "DRAFT_NOTICE_REPLY" && !access.permissions.canCreate && !access.permissions.canPost) {
+    if (!action.startsWith("DELETE_") && action !== "DRAFT_NOTICE_REPLY" && !access.permissions.canCreate && !access.permissions.canPost && access.role !== "MASTER_ADMIN") {
       return NextResponse.json({ error: "RBAC: write permission denied" }, { status: 403 });
     }
 
@@ -160,11 +163,12 @@ export async function POST(request: Request) {
       const parsed = challanSchema.safeParse(body?.challan);
       if (!parsed.success) return NextResponse.json({ error: "Invalid challan payload", issues: parsed.error.issues }, { status: 400 });
       const d = parsed.data;
-      const id = d.id || `pch_${Date.now().toString(36)}`;
+      const id = d.id || `pch_${crypto.randomUUID().slice(0, 8)}`;
       const rec: PayrollChallanRecord = { ...d, id, challanRef: d.challanRef.trim().toUpperCase() };
       const idx = store.challans.findIndex((c) => c.id === id);
       if (idx >= 0) store.challans[idx] = rec;
       else store.challans.unshift(rec);
+      store.challans = store.challans.slice(0, 200);
       await writeStore(tenantId, entityId, store);
       return NextResponse.json({ ok: true, store });
     }
@@ -180,11 +184,12 @@ export async function POST(request: Request) {
       const parsed = noticeSchema.safeParse(body?.notice);
       if (!parsed.success) return NextResponse.json({ error: "Invalid notice payload", issues: parsed.error.issues }, { status: 400 });
       const d = parsed.data;
-      const id = d.id || `pnt_${Date.now().toString(36)}`;
+      const id = d.id || `pnt_${crypto.randomUUID().slice(0, 8)}`;
       const rec: PayrollNoticeRecord = { ...d, id, updatedAt: nowIso };
       const idx = store.notices.findIndex((n) => n.id === id);
       if (idx >= 0) store.notices[idx] = rec;
       else store.notices.unshift(rec);
+      store.notices = store.notices.slice(0, 200);
       await writeStore(tenantId, entityId, store);
       return NextResponse.json({ ok: true, store });
     }
@@ -203,7 +208,7 @@ export async function POST(request: Request) {
         establishmentCode: String(body?.establishmentCode || ""),
         referenceNo: String(body?.referenceNo || ""),
         periodLabel: String(body?.periodLabel || ""),
-        demandAmount: Number(body?.demandAmount || 0),
+        demandAmount: Number.isFinite(Number(body?.demandAmount)) ? Math.max(0, Number(body.demandAmount)) : 0,
         factsNote: String(body?.factsNote || ""),
       });
       return NextResponse.json({ ok: true, draft });

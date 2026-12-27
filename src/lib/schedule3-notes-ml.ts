@@ -1,5 +1,5 @@
 import "server-only";
-import { and, eq, inArray, sql } from "drizzle-orm";
+import { and, eq, inArray, isNull, or, sql } from "drizzle-orm";
 import {
   accountGroups,
   chartOfAccounts,
@@ -251,7 +251,14 @@ export async function generateSchedule3BalanceSheetAndNotes(opts: {
       db
         .select()
         .from(partyProfiles)
-        .where(scopeId ? and(eq(partyProfiles.tenant_id, opts.tenantId), eq(partyProfiles.entity_id, scopeId)) : eq(partyProfiles.tenant_id, opts.tenantId)),
+        .where(
+          scopeId
+            ? and(
+                eq(partyProfiles.tenant_id, opts.tenantId),
+                or(eq(partyProfiles.entity_id, scopeId), isNull(partyProfiles.entity_id))
+              )
+            : eq(partyProfiles.tenant_id, opts.tenantId)
+        ),
       db
         .select({ id: inventoryItems.id, qty_on_hand: inventoryItems.qty_on_hand, avg_cost: inventoryItems.avg_cost })
         .from(inventoryItems)

@@ -183,8 +183,12 @@ export function buildGstr9And9c(input: {
   const inwardDrNotes = drNotes.filter((v) => v.note_direction === "INWARD" && v.is_eligible_for_itc !== false);
   const purch = active.filter((v) => v.voucher_type === "PURCHASE" || v.voucher_type === "EXPENSE");
 
+  const effGst = (v: Gstr9VoucherLike) => {
+    const g = Number(v.gst_amount || 0);
+    return g > 0 ? g : Number(v.igst_amount || 0) + Number(v.cgst_amount || 0) + Number(v.sgst_amount || 0);
+  };
   const sumTaxable = (arr: Gstr9VoucherLike[]) => round2(arr.reduce((s, v) => s + Number(v.taxable_amount || 0), 0));
-  const sumGst = (arr: Gstr9VoucherLike[]) => round2(arr.reduce((s, v) => s + Number(v.gst_amount || 0), 0));
+  const sumGst = (arr: Gstr9VoucherLike[]) => round2(arr.reduce((s, v) => s + effGst(v), 0));
   const sumC = (arr: Gstr9VoucherLike[]) => round2(arr.reduce((s, v) => s + Number(v.cgst_amount || 0), 0));
   const sumS = (arr: Gstr9VoucherLike[]) => round2(arr.reduce((s, v) => s + Number(v.sgst_amount || 0), 0));
   const sumI = (arr: Gstr9VoucherLike[]) => round2(arr.reduce((s, v) => s + Number(v.igst_amount || 0), 0));
@@ -198,9 +202,9 @@ export function buildGstr9And9c(input: {
       }, 0)
     );
 
-  const b2bSales = sales.filter((v) => Boolean(v.party_gstin?.trim()) && Number(v.gst_amount || 0) > 0);
-  const b2cSales = sales.filter((v) => !v.party_gstin?.trim() && Number(v.gst_amount || 0) > 0);
-  const exemptSales = sales.filter((v) => Number(v.gst_amount || 0) <= 0);
+  const b2bSales = sales.filter((v) => Boolean(v.party_gstin?.trim()) && effGst(v) > 0);
+  const b2cSales = sales.filter((v) => !v.party_gstin?.trim() && effGst(v) > 0);
+  const exemptSales = sales.filter((v) => effGst(v) <= 0);
   const rcmPurch = purch.filter((v) => Boolean(v.is_rcm));
   const importPurch = purch.filter(
     (v) => (Boolean(v.is_import) || v.gst_return_section === "IMPG") && v.is_eligible_for_itc !== false
@@ -286,7 +290,7 @@ export function buildGstr9And9c(input: {
         unreconciledItcDiff: itcReconDiff,
         reconciled: Math.abs(itcReconDiff) < 1,
       },
-      part5RecommendedDrc03: round2(Math.max(0, t7Reversal180d) + Math.max(0, -itcReconDiff)),
+      part5RecommendedDrc03: round2(Math.max(0, t7Reversal180d) + Math.max(0, itcReconDiff)),
     },
   };
 }

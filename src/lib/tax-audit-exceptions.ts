@@ -1,4 +1,5 @@
 import type { BillAllocation, Entity, Voucher } from "@/db/schema";
+import { verifyGstinChecksum } from "./gstin-utils";
 
 export interface TaxLawExceptionItem {
   id: string;
@@ -560,7 +561,7 @@ export function evaluateStatutoryTaxAnd180DayExceptions(input: {
       const shouldFlagMissingGstin =
         gstAmt > 0 &&
         !v.is_import &&
-        ((gstin.length > 0 && gstin.length !== 15) || (!gstin && (!isSalesLike || salesClaimsB2b)));
+        ((gstin.length > 0 && !verifyGstinChecksum(gstin)) || (!gstin && (!isSalesLike || salesClaimsB2b)));
       if (shouldFlagMissingGstin) {
         gstComplianceAll.push({
           id: `gst-gstin-${v.id}`,
@@ -572,7 +573,7 @@ export function evaluateStatutoryTaxAnd180DayExceptions(input: {
           partyName: pName,
           amount: totalAmt,
           taxOrRiskAmount: gstAmt,
-          reason: gstin ? `Invalid 15-char GSTIN "${gstin}" on taxable voucher.` : `Taxable B2B voucher missing Party GSTIN (ITC ₹${gstAmt.toLocaleString("en-IN")} at risk).`,
+          reason: gstin ? `Invalid GSTIN format/checksum "${gstin}" on taxable voucher.` : `Taxable B2B voucher missing Party GSTIN (ITC ₹${gstAmt.toLocaleString("en-IN")} at risk).`,
           remediation: "Update valid 15-digit counterparty GSTIN for GSTR-1 B2B upload / GSTR-2B ITC auto-match.",
         });
       }
@@ -593,7 +594,7 @@ export function evaluateStatutoryTaxAnd180DayExceptions(input: {
         });
       }
 
-      if ((v.voucher_type === "SALES" || v.voucher_type === "PURCHASE") && !v.is_import && totalAmt >= 50000 && !v.eway_bill_no) {
+      if ((v.voucher_type === "SALES" || v.voucher_type === "PURCHASE") && !v.is_import && totalAmt > 50000 && !v.eway_bill_no) {
         gstComplianceAll.push({
           id: `gst-ewb-${v.id}`,
           category: "GST_LAW",
@@ -604,7 +605,7 @@ export function evaluateStatutoryTaxAnd180DayExceptions(input: {
           partyName: pName,
           amount: totalAmt,
           taxOrRiskAmount: gstAmt,
-          reason: `Goods consignment >= ₹50,000 missing E-Way Bill number.`,
+          reason: `Goods consignment > ₹50,000 missing E-Way Bill number.`,
           remediation: "Link 12-digit E-Way Bill or confirm pure service supply (SAC) exemption.",
         });
       }

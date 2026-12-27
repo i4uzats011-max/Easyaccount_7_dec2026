@@ -34,8 +34,12 @@ export async function POST(request: Request) {
 
   await ensureErpSchemaReady();
   const body = (await request.json().catch(() => ({}))) as Record<string, unknown>;
+  const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
   if (body.action === "retrain") {
     if (typeof body.tenantId === "string" && body.tenantId.length > 0) {
+      if (!UUID_RE.test(body.tenantId)) {
+        return NextResponse.json({ error: "Valid tenantId UUID required" }, { status: 400 });
+      }
       const access = await ensureTenantAccess(body.tenantId, user.id, user.email);
       if (!access || access.role !== "MASTER_ADMIN") {
         return NextResponse.json({ error: "Master Admin role required to retrain central ML models." }, { status: 403 });
@@ -70,32 +74,38 @@ export async function POST(request: Request) {
     return NextResponse.json({ ...result, unifiedMlStack });
   }
   if (body.action === "run_dual_loop" && typeof body.tenantId === "string") {
+    if (!UUID_RE.test(body.tenantId)) {
+      return NextResponse.json({ error: "Valid tenantId UUID required" }, { status: 400 });
+    }
     const access = await ensureTenantAccess(body.tenantId, user.id, user.email);
-    if (!access) return NextResponse.json({ error: "Forbidden" }, { status: 403 });
+    if (!access || (access.role !== "MASTER_ADMIN" && access.role !== "AUDITOR")) {
+      return NextResponse.json({ error: "Master Admin or Auditor role required to run compliance audit loops." }, { status: 403 });
+    }
     const result = await runClosedLoopExecutorAndVerifier(body.tenantId, {
-      maxIterations: Math.min(5, Math.max(1, Number(body.maxIterations ?? 3))),
+      maxIterations: Math.min(5, Math.max(1, Number.isFinite(Number(body.maxIterations)) ? Number(body.maxIterations) : 3)),
       includeOllamaReview: Boolean(body.includeOllamaReview),
     });
     return NextResponse.json(result);
   }
 
+  const safeNum = (v: unknown) => (Number.isFinite(Number(v)) ? Number(v) : 0);
   const [result, unifiedMl] = await Promise.all([
     orchestrateComplianceIntelligence({
       itemOrNarration: String(body.itemOrNarration ?? ""),
       voucherType: String(body.voucherType ?? "PURCHASE"),
-      amount: Number(body.amount ?? 0),
+      amount: safeNum(body.amount),
       paymentMode: (body.paymentMode as "BANK" | "CASH" | "UPI") ?? "BANK",
       hasPan: body.hasPan !== false,
       isGstEntity: body.isGstEntity !== false,
       isInterState: Boolean(body.isInterState),
       vehicleNo: typeof body.vehicleNo === "string" ? body.vehicleNo : undefined,
-      cargoWeightKg: body.cargoWeightKg !== undefined ? Number(body.cargoWeightKg) : undefined,
-      cargoCbm: body.cargoCbm !== undefined ? Number(body.cargoCbm) : undefined,
+      cargoWeightKg: body.cargoWeightKg !== undefined && Number.isFinite(Number(body.cargoWeightKg)) ? Number(body.cargoWeightKg) : undefined,
+      cargoCbm: body.cargoCbm !== undefined && Number.isFinite(Number(body.cargoCbm)) ? Number(body.cargoCbm) : undefined,
       insuranceExpiryDate: typeof body.insuranceExpiryDate === "string" ? body.insuranceExpiryDate : undefined,
     }),
     runUnifiedOrchestrateInsight({
       itemOrNarration: String(body.itemOrNarration ?? ""),
-      amount: Number(body.amount ?? 0),
+      amount: safeNum(body.amount),
       paymentMode: String(body.paymentMode ?? "BANK"),
       isInterState: Boolean(body.isInterState),
     }),

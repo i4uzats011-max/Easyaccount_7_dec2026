@@ -264,7 +264,10 @@ export async function GET(request: Request) {
   const entityId = url.searchParams.get("entityId");
   const voucherId = url.searchParams.get("voucherId");
 
-  if (!tenantId) return NextResponse.json({ error: "tenantId required" }, { status: 400 });
+  if (!tenantId || !UUID_RE.test(tenantId)) return NextResponse.json({ error: "Valid tenantId UUID required" }, { status: 400 });
+  if (entityId && entityId !== "ALL" && !UUID_RE.test(entityId)) {
+    return NextResponse.json({ error: "Valid entityId UUID required" }, { status: 400 });
+  }
   const access = await ensureTenantAccess(tenantId, user.id, user.email);
   if (!access) return NextResponse.json({ error: "Forbidden" }, { status: 403 });
   const branchEntityId = access.permissions.entityId;
@@ -1591,7 +1594,7 @@ export async function POST(request: Request) {
             party_name: d.partyName || "",
             taxable_amount: bkt.amount.toFixed(2),
             total_amount: bkt.amount.toFixed(2),
-            status: "POSTED",
+            status: resolvedStatus === "POSTED" ? "POSTED" : "DRAFT",
             created_by: user.email ?? user.id,
           })
           .returning({ id: vouchers.id, voucher_number: vouchers.voucher_number });
@@ -1643,7 +1646,7 @@ export async function POST(request: Request) {
       );
     }
 
-    if (d.tdsAmount > 0) {
+    if (d.tdsAmount > 0 && resolvedStatus === "POSTED") {
       await tx.insert(tdsChallans).values({
         tenant_id: d.tenantId,
         entity_id: d.entityId,
@@ -1708,7 +1711,7 @@ export async function POST(request: Request) {
             narration: `Auto-synced from ${entity.company_code}: ${d.narration}`,
             party_name: entity.name,
             total_amount: totalDebit.toFixed(2),
-            status: "POSTED",
+            status: resolvedStatus === "POSTED" ? "POSTED" : "DRAFT",
             created_by: user.email ?? user.id,
           })
           .returning({ id: vouchers.id });
@@ -1923,11 +1926,16 @@ export async function PATCH(request: Request) {
     gstPortalPeriod?: string;
     lines?: Array<{
       accountId: string;
+      costCenterId?: string | null;
       debit: number;
       credit: number;
       hsnCode?: string;
       gstRate?: number;
       isRcm?: boolean;
+      isPartyLedger?: boolean;
+      currencyCode?: string;
+      exchangeRate?: number;
+      forexAmount?: number;
       itemDescription?: string;
       description?: string;
     }>;
@@ -2130,15 +2138,17 @@ export async function PATCH(request: Request) {
   if (typeof body.voucherSubType === "string") updates.voucher_sub_type = body.voucherSubType.trim();
   if (typeof body.partyName === "string") updates.party_name = body.partyName;
   if (typeof body.partyGstin === "string") updates.party_gstin = body.partyGstin.toUpperCase();
-  if (typeof body.taxableAmount === "number") updates.taxable_amount = body.taxableAmount.toFixed(2);
-  if (typeof body.gstAmount === "number") updates.gst_amount = body.gstAmount.toFixed(2);
-  if (typeof body.igstAmount === "number") updates.igst_amount = body.igstAmount.toFixed(2);
-  if (typeof body.cgstAmount === "number") updates.cgst_amount = body.cgstAmount.toFixed(2);
-  if (typeof body.sgstAmount === "number") updates.sgst_amount = body.sgstAmount.toFixed(2);
-  if (typeof body.cessAmount === "number") updates.cess_amount = body.cessAmount.toFixed(2);
+  if (typeof body.taxableAmount === "number" && Number.isFinite(body.taxableAmount)) updates.taxable_amount = body.taxableAmount.toFixed(2);
+  if (typeof body.gstAmount === "number" && Number.isFinite(body.gstAmount)) updates.gst_amount = body.gstAmount.toFixed(2);
+  if (typeof body.igstAmount === "number" && Number.isFinite(body.igstAmount)) updates.igst_amount = body.igstAmount.toFixed(2);
+  if (typeof body.cgstAmount === "number" && Number.isFinite(body.cgstAmount)) updates.cgst_amount = body.cgstAmount.toFixed(2);
+  if (typeof body.sgstAmount === "number" && Number.isFinite(body.sgstAmount)) updates.sgst_amount = body.sgstAmount.toFixed(2);
+  if (typeof body.cessAmount === "number" && Number.isFinite(body.cessAmount)) updates.cess_amount = body.cessAmount.toFixed(2);
   if (typeof body.isRcm === "boolean") updates.is_rcm = body.isRcm;
-  if (typeof body.tdsAmount === "number") updates.tds_amount = body.tdsAmount.toFixed(2);
-  if (typeof body.paymentTermsDays === "number") updates.payment_terms_days = body.paymentTermsDays;
+  if (typeof body.tdsAmount === "number" && Number.isFinite(body.tdsAmount)) updates.tds_amount = body.tdsAmount.toFixed(2);
+  if (typeof body.paymentTermsDays === "number" && Number.isFinite(body.paymentTermsDays)) {
+    updates.payment_terms_days = Math.max(0, Math.min(365, Math.round(body.paymentTermsDays)));
+  }
   if (typeof body.dueDate === "string") updates.due_date = body.dueDate.trim() || "N/A";
   if (
     typeof body.status === "string" &&
@@ -2322,12 +2332,17 @@ export async function PATCH(request: Request) {
           tenant_id: body.tenantId!,
           entity_id: row.entity_id,
           account_id: l.accountId,
+          cost_center_id: l.costCenterId && UUID_RE.test(l.costCenterId) ? l.costCenterId : null,
           line_no: idx + 1,
           debit: Number(l.debit || 0).toFixed(2),
           credit: Number(l.credit || 0).toFixed(2),
           hsn_code: l.hsnCode ?? "",
           gst_rate: Number(l.gstRate || 0).toFixed(2),
           is_rcm: Boolean(l.isRcm),
+          is_party_ledger: Boolean(l.isPartyLedger),
+          currency_code: (l.currencyCode || row.currency_code || "INR").toUpperCase(),
+          exchange_rate: Number(l.exchangeRate && Number.isFinite(l.exchangeRate) && l.exchangeRate > 0 ? l.exchangeRate : row.exchange_rate || 1).toFixed(6),
+          forex_amount: Number(l.forexAmount && Number.isFinite(l.forexAmount) ? l.forexAmount : 0).toFixed(4),
           item_description: l.itemDescription ?? "",
           description: l.description ?? "",
         }))

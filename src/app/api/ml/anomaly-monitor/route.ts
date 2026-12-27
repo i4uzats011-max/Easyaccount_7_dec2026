@@ -30,7 +30,9 @@ export async function GET(request: Request) {
   const tenantId = url.searchParams.get("tenantId") || "";
   const scope = (url.searchParams.get("scope") || "audit").toLowerCase();
   const includeVerified = url.searchParams.get("includeVerified") === "1";
-  if (!tenantId) return NextResponse.json({ error: "tenantId is required" }, { status: 400 });
+  if (!tenantId || !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(tenantId)) {
+    return NextResponse.json({ error: "Valid tenantId UUID required" }, { status: 400 });
+  }
 
   const access = await ensureTenantAccess(tenantId, user.id, user.email);
   if (!access) return NextResponse.json({ error: "Forbidden" }, { status: 403 });

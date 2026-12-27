@@ -13,8 +13,8 @@ export async function GET(request: Request) {
   const entityId = url.searchParams.get("entityId") || "ALL";
   const fy = url.searchParams.get("fy") || undefined;
 
-  if (!tenantId) {
-    return NextResponse.json({ error: "tenantId required" }, { status: 400 });
+  if (!tenantId || !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(tenantId)) {
+    return NextResponse.json({ error: "Valid tenantId UUID required" }, { status: 400 });
   }
   const access = await ensureTenantAccess(tenantId, user.id, user.email);
   if (!access) {

@@ -1,4 +1,4 @@
-import { and, desc, eq, gte, inArray, lte } from "drizzle-orm";
+import { and, desc, eq, gte, inArray, isNull, lte, or } from "drizzle-orm";
 import {
   chartOfAccounts,
   db,
@@ -323,7 +323,12 @@ export async function runTdsBehaviorAiAnalysis(params: {
         gstin: partyProfiles.gstin,
       })
       .from(partyProfiles)
-      .where(and(eq(partyProfiles.tenant_id, params.tenantId), inArray(partyProfiles.entity_id, entIds))),
+      .where(
+        and(
+          eq(partyProfiles.tenant_id, params.tenantId),
+          or(inArray(partyProfiles.entity_id, entIds), isNull(partyProfiles.entity_id))
+        )
+      ),
     db
       .select({ entity_id: tdsChallans.entity_id, tds_amount: tdsChallans.tds_amount, status: tdsChallans.status })
       .from(tdsChallans)
@@ -372,9 +377,12 @@ export async function runTdsBehaviorAiAnalysis(params: {
   );
 
   const partyPanMap = new Map<string, string>();
+  const sharedPartyPanMap = new Map<string, string>();
   for (const p of partyRows) {
     const resolved = (p.pan || "").trim().toUpperCase() || extractPanFromGstin(p.gstin || "");
-    if (resolved) partyPanMap.set(`${p.entity_id}::${p.name.trim().toLowerCase()}`, resolved);
+    if (!resolved) continue;
+    if (p.entity_id) partyPanMap.set(`${p.entity_id}::${p.name.trim().toLowerCase()}`, resolved);
+    else sharedPartyPanMap.set(p.name.trim().toLowerCase(), resolved);
   }
 
   interface VendorAgg {
@@ -409,7 +417,10 @@ export async function runTdsBehaviorAiAnalysis(params: {
     const vTds = Math.max(Number(v.tds_amount || 0), tdsJournalByVoucher.get(v.id) ?? 0);
     totalTdsBookedOnVouchers += vTds;
 
-    const panLookup = partyPanMap.get(vKey) || extractPanFromGstin(v.party_gstin || "");
+    const panLookup =
+      partyPanMap.get(vKey) ||
+      sharedPartyPanMap.get(pName.toLowerCase()) ||
+      extractPanFromGstin(v.party_gstin || "");
     const existing = vendorMap.get(vKey);
     const isImp = Boolean(v.is_import) || ((v.currency_code || "INR").toUpperCase() !== "INR");
     if (!existing) {

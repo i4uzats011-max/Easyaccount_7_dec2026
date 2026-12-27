@@ -209,10 +209,11 @@ export async function POST(request: Request) {
       const din = cleanStr(rec.din, 48);
       if (!din) return NextResponse.json({ error: "DIN / Notice Ref is required" }, { status: 400 });
       const rawForm = cleanStr(rec.formType, 20) as ItNoticeFormType;
+      const safeForm: ItNoticeFormType = VALID_FORMS.has(rawForm) ? rawForm : "143(1)";
       const item: ItNoticeRecord = {
         id: cleanStr(rec.id, 64) || `itn_${crypto.randomUUID().slice(0, 8)}`,
         din,
-        formType: VALID_FORMS.has(rawForm) ? rawForm : "143(1)",
+        formType: safeForm,
         assessmentYear: cleanStr(rec.assessmentYear, 16) || "2026-27",
         issueDate: cleanStr(rec.issueDate, 12) || nowIso.slice(0, 10),
         dueDate: cleanStr(rec.dueDate, 12) || nowIso.slice(0, 10),
@@ -220,7 +221,7 @@ export async function POST(request: Request) {
         interestDemand: safeAmt(rec.interestDemand),
         penaltyDemand: safeAmt(rec.penaltyDemand),
         status: (VALID_IT_STATUSES.has(cleanStr(rec.status, 20) as ItNoticeStatus) ? cleanStr(rec.status, 20) : "OPEN") as ItNoticeStatus,
-        subject: cleanStr(rec.subject, 240) || `${rawForm} Notice`,
+        subject: cleanStr(rec.subject, 240) || `${safeForm} Notice`,
         source: (VALID_IT_SOURCES.has(cleanStr(rec.source, 20) as ItNoticeRecord["source"]) ? cleanStr(rec.source, 20) : "MANUAL") as ItNoticeRecord["source"],
         updatedAt: nowIso,
       };

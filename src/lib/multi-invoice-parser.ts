@@ -105,7 +105,13 @@ function round2(n: number): number {
 export function normalizeInvoiceDate(raw: string | undefined | null): string {
   const s = String(raw ?? "").trim();
   if (!s) return new Date().toISOString().slice(0, 10);
-  if (/^\d{4}-\d{2}-\d{2}$/.test(s)) return s;
+  if (/^\d{4}-\d{2}-\d{2}$/.test(s)) {
+    const [, yy, mm, dd] = s.match(/^(\d{4})-(\d{2})-(\d{2})$/)!;
+    if (Number(mm) >= 1 && Number(mm) <= 12 && Number(dd) >= 1 && Number(dd) <= 31 && Number(yy) >= 1990 && Number(yy) <= 2100) {
+      return s;
+    }
+    return new Date().toISOString().slice(0, 10);
+  }
   // Excel serial date (days since 1899-12-30)
   if (/^\d{5}$/.test(s)) {
     const serial = Number(s);
@@ -131,8 +137,11 @@ export function normalizeInvoiceDate(raw: string | undefined | null): string {
   if (dMonY) {
     const m = monthMap[dMonY[2].toLowerCase()];
     if (m) {
-      const yy = dMonY[3].length === 2 ? `20${dMonY[3]}` : dMonY[3];
-      return `${yy}-${m}-${dMonY[1].padStart(2, "0")}`;
+      const da = Number(dMonY[1]);
+      if (da >= 1 && da <= 31) {
+        const yy = dMonY[3].length === 2 ? `20${dMonY[3]}` : dMonY[3];
+        return `${yy}-${m}-${dMonY[1].padStart(2, "0")}`;
+      }
     }
   }
   return new Date().toISOString().slice(0, 10);
@@ -434,7 +443,11 @@ function parseOcrNum(raw: string | number | undefined | null): number {
 }
 
 function detectLayoutFormatFromText(text: string, isHandwrittenOrScanned: boolean): DetectedInvoiceLayoutFormat {
-  if (isHandwrittenOrScanned || /\b(CASH\s*MEMO|E\.\s*&\s*O\.\s*E\.?)\b/i.test(text) && !/\bIRN\b/i.test(text)) {
+  if (
+    isHandwrittenOrScanned ||
+    (/\bCASH\s*MEMO\b/i.test(text) && !/\bIRN\b/i.test(text)) ||
+    (/\bE\.\s*&\s*O\.\s*E\.?\b/i.test(text) && !/\b(IRN|GSTIN|TAX\s+INVOICE)\b/i.test(text))
+  ) {
     return "HANDWRITTEN_BILLBOOK";
   }
   if (/\b(PORT\s*OF\s*LOADING|SHIPPING\s*BILL|BILL\s*OF\s*LADING|INCOTERMS|COMMERCIAL\s*INVOICE|LUT\s*ARN)\b/i.test(text)) {
@@ -800,9 +813,9 @@ export function buildComplianceFlags(inv: Omit<ParsedBatchInvoice, "gstComplianc
     inv.voucherType === "PURCHASE" || inv.voucherType === "DEBIT_NOTE"
       ? (inv.buyerGstin || "").slice(0, 2)
       : (inv.sellerGstin || "").slice(0, 2);
-  if (selfState && counterpartyState && selfState !== counterpartyState) {
+  if (selfState.length === 2 && counterpartyState.length === 2 && selfState !== counterpartyState) {
     if (inv.cgstAmount > 0 || inv.sgstAmount > 0) flags.push("Inter-state GSTINs but CGST/SGST present (expect IGST)");
-  } else if (selfState && counterpartyState && selfState === counterpartyState) {
+  } else if (selfState.length === 2 && counterpartyState.length === 2 && selfState === counterpartyState) {
     if (inv.igstAmount > 0) flags.push("Intra-state GSTINs but IGST present (expect CGST+SGST)");
   }
   if (inv.isHandwrittenOrScanned) {
@@ -848,11 +861,11 @@ export function parseInvoiceTextSegment(opts: {
   const vs = opts.visionStructured;
   const allGstins = [...text.matchAll(GSTIN_RE)].map((m) => m[1].toUpperCase());
   const headerSeller = extractHeaderSellerBlock(text);
-  const sellerGstin = (vs?.sellerGstin || headerSeller.gstin || allGstins[0] || "").toUpperCase();
   const sellerName = headerSeller.name || "";
   const billTo = extractBillToBlock(text);
-  const buyerGstin = (vs?.partyGstin || billTo.gstin || (allGstins[1] && allGstins[1] !== sellerGstin ? allGstins[1] : "")).toUpperCase();
   const buyerName = billTo.name || "";
+  const rawSellerGstin = (headerSeller.gstin || allGstins[0] || "").toUpperCase();
+  const rawBuyerGstin = (billTo.gstin || (allGstins[1] && allGstins[1] !== rawSellerGstin ? allGstins[1] : "")).toUpperCase();
 
   const voucherType: DetectedVoucherType =
     vs?.voucherType &&
@@ -860,7 +873,24 @@ export function parseInvoiceTextSegment(opts: {
       vs.voucherType.toUpperCase()
     )
       ? (vs.voucherType.toUpperCase() as DetectedVoucherType)
-      : detectVoucherType(text, sellerGstin, buyerGstin, opts.entityGstin, opts.voucherTypeHint);
+      : detectVoucherType(
+          text,
+          (vs?.sellerGstin || rawSellerGstin).toUpperCase(),
+          rawBuyerGstin,
+          opts.entityGstin,
+          opts.voucherTypeHint
+        );
+
+  const isPurchaseSide = voucherType === "PURCHASE" || voucherType === "DEBIT_NOTE";
+  const sellerGstin = (
+    vs?.sellerGstin ||
+    (isPurchaseSide ? vs?.partyGstin : "") ||
+    rawSellerGstin
+  ).toUpperCase();
+  const buyerGstin = (
+    (!isPurchaseSide ? vs?.partyGstin : "") ||
+    rawBuyerGstin
+  ).toUpperCase();
 
   // For SALES invoices, counterparty is Buyer (Bill To). For PURCHASE, counterparty is Seller (header/From).
   let partyName = (vs?.partyName || "").trim();
@@ -876,7 +906,7 @@ export function parseInvoiceTextSegment(opts: {
     partyGstin = voucherType === "SALES" || voucherType === "CREDIT_NOTE" ? buyerGstin : sellerGstin;
   }
   const panFromText = text.match(PAN_RE)?.[1] || "";
-  const partyPan = partyGstin ? partyGstin.slice(2, 12) : billTo.pan || panFromText;
+  const partyPan = partyGstin.length >= 12 ? partyGstin.slice(2, 12) : billTo.pan || panFromText;
 
   const invoiceNo = (vs?.supplierInvoiceNo || quickExtractInvoiceNo(text) || "").trim();
   const invDateMatch =
@@ -917,8 +947,10 @@ export function parseInvoiceTextSegment(opts: {
   const igstAmount = round2(vs?.igstAmount ?? grabAmt(/(?:\(\+\)\s*)?IGST\s*(?:@?\s*[\d.]+%?)?\s*[:\-()]*\s*(?:(?:Rs\.?|INR|₹)\s*[:\-()]*\s*)?([\d,]+(?:\.\d{1,2})?)(?:\/-)?/i));
   const vatAmount = round2(grabAmt(/\bVAT\s*(?:@?\s*[\d.]+%?)?\s*[:\-()]*\s*(?:(?:Rs\.?|INR|[₹£$])\s*[:\-()]*\s*)?([\d,]+(?:\.\d{1,2})?)(?:\/-)?/i));
   const freightAmount = round2(vs?.freightAmount ?? grabAmt(/Freight\s*[:\-()]*\s*(?:(?:Rs\.?|INR|₹)\s*[:\-()]*\s*)?([\d,]+(?:\.\d{1,2})?)(?:\/-)?/i));
-  const roundOffMatch = text.match(/Round\s*Off\s*[:\-()]*\s*(?:(?:Rs\.?|INR|₹)\s*[:\-()]*\s*)?(-?[\d,]+(?:\.\d{1,2})?)/i);
-  const roundOff = round2(vs?.roundOff ?? (roundOffMatch ? parseNum(roundOffMatch[1]) : 0));
+  const roundOffMatch = text.match(/Round\s*Off\s*[:\-()]*\s*(-|\(\s*-\s*\))?\s*(?:(?:Rs\.?|INR|₹)\s*)?(-?[\d,]+(?:\.\d{1,2})?)\s*(\(-\)|-\))?/i);
+  const roundOffRaw = roundOffMatch ? parseNum(roundOffMatch[2]) : 0;
+  const roundOffNeg = Boolean(roundOffMatch && (roundOffMatch[1] || roundOffMatch[3]));
+  const roundOff = round2(vs?.roundOff ?? (roundOffNeg && roundOffRaw > 0 ? -roundOffRaw : roundOffRaw));
   const totalDeclared =
     vs?.grandTotal ||
     grabAmt(/(?:Grand\s*Total|G\.?\s*Total|Total\s*Amount\s*After\s*(?:GST|Tax)|Net\s*Total|Net\s*Payable|Invoice\s*Total|Amount\s*Payable|Balance\s*Due|Total\s*Rs\.?)\s*[:\-()]*\s*(?:(?:Rs\.?|INR|[₹£$])\s*[:\-()]*\s*)?([\d,]+(?:\.\d{1,2})?)(?:\/-)?/i) ||
@@ -1057,7 +1089,7 @@ export function parseExcelOrCsvInvoices(opts: {
       ? (opts.voucherTypeHint.toUpperCase() as DetectedVoucherType)
       : "SALES";
 
-  for (let r = headerIdx + 1; r < rows.length && groups.size < 250; r++) {
+  for (let r = headerIdx + 1; r < rows.length; r++) {
     const row = rows[r];
     if (!row || row.every((c) => !String(c || "").trim())) continue;
     const invNo = cInv >= 0 ? String(row[cInv] || "").trim() : "";
@@ -1077,6 +1109,7 @@ export function parseExcelOrCsvInvoices(opts: {
 
     const invDate = normalizeInvoiceDate(cDate >= 0 ? row[cDate] : "");
     const key = `${vType}|${invNo || `ROW_${r}`}|${invDate}|${party.toUpperCase()}`;
+    if (groups.size >= 250 && !groups.has(key)) continue;
 
     const gstin = cGstin >= 0 ? String(row[cGstin] || "").trim().toUpperCase() : "";
     const qty = cQty >= 0 ? parseNum(row[cQty]) || 1 : 1;
@@ -1089,7 +1122,7 @@ export function parseExcelOrCsvInvoices(opts: {
     const lineTaxable = round2(taxable || qty * rate);
     const lineTotal = round2((cTotal >= 0 ? parseNum(row[cTotal]) : 0) || lineTaxable + lineTax);
     const rawGstCell = cGstPct >= 0 ? String(row[cGstPct] ?? "").trim() : "";
-    const parsedGstPct = rawGstCell !== "" ? parseNum(rawGstCell) : Number.NaN;
+    const parsedGstPct = rawGstCell !== "" ? parseNum(rawGstCell.replace(/%/g, "")) : Number.NaN;
     const gstRate =
       Number.isFinite(parsedGstPct) && parsedGstPct >= 0 && parsedGstPct <= 40
         ? parsedGstPct

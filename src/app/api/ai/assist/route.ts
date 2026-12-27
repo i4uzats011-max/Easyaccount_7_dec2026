@@ -31,6 +31,9 @@ export async function POST(request: Request) {
 
   let enrichedContext = typeof body.contextSummary === "string" ? body.contextSummary.slice(0, 6000) : "";
   if (body.tenantId) {
+    if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(body.tenantId)) {
+      return NextResponse.json({ error: "Valid tenantId UUID required" }, { status: 400 });
+    }
     const access = await ensureTenantAccess(body.tenantId, user.id, user.email).catch(() => null);
     if (!access) {
       return NextResponse.json({ error: "Forbidden: no access to tenant" }, { status: 403 });

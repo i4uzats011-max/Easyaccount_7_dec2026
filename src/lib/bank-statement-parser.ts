@@ -361,11 +361,13 @@ export function extractStatementHeaderMetadata(
     periodTo = normalizeIndianBankDate(rangeMatch[2]);
   }
 
-  // Opening / Closing balances
-  const obMatch = top.match(/(?:OPENING\s*BALANCE|BALANCE\s*B\/F|OP\.?\s*BAL)[:\-\s]*(?:(?:Rs\.?|INR|₹)[:\-\s]*)?([0-9,]+\.[0-9]{2})/i);
-  const cbMatch = headerText.match(/(?:CLOSING\s*BALANCE|BALANCE\s*C\/F|CL\.?\s*BAL)[:\-\s]*(?:(?:Rs\.?|INR|₹)[:\-\s]*)?([0-9,]+\.[0-9]{2})/i);
-  const openingBalance = obMatch ? Number(obMatch[1].replace(/,/g, "")) : null;
-  const closingBalance = cbMatch ? Number(cbMatch[1].replace(/,/g, "")) : null;
+  // Opening / Closing balances (preserve DR / negative sign for CC/OD accounts)
+  const obMatch = top.match(/(?:OPENING\s*BALANCE|BALANCE\s*B\/F|OP\.?\s*BAL)[:\-\s]*(?:(?:Rs\.?|INR|₹)[:\-\s]*)?(-?\s*[0-9,]+\.[0-9]{2}(?:\s*(?:CR|DR|\(CR\)|\(DR\)))?)/i);
+  const cbMatch = headerText.match(/(?:CLOSING\s*BALANCE|BALANCE\s*C\/F|CL\.?\s*BAL)[:\-\s]*(?:(?:Rs\.?|INR|₹)[:\-\s]*)?(-?\s*[0-9,]+\.[0-9]{2}(?:\s*(?:CR|DR|\(CR\)|\(DR\)))?)/i);
+  const obParsed = obMatch ? parseSignedMoney(obMatch[1]) : { amount: 0, present: false };
+  const cbParsed = cbMatch ? parseSignedMoney(cbMatch[1]) : { amount: 0, present: false };
+  const openingBalance = obParsed.present ? obParsed.amount : null;
+  const closingBalance = cbParsed.present ? cbParsed.amount : null;
 
   // Company / Account holder name extraction
   let detectedCompanyName = "";
@@ -467,6 +469,16 @@ function parseCleanMoneyWithSide(val: string | undefined): { amount: number; sid
 
 function parseCleanMoney(val: string | undefined): number {
   return parseCleanMoneyWithSide(val).amount;
+}
+
+function parseSignedMoney(val: string | undefined): { amount: number; present: boolean } {
+  if (val === undefined || val === null) return { amount: 0, present: false };
+  const raw = String(val).trim();
+  if (!raw || /^[-–—.]+$/.test(raw)) return { amount: 0, present: false };
+  const { amount, side } = parseCleanMoneyWithSide(raw);
+  const hasZeroDigit = /\b0+(?:\.0+)?\b/.test(raw.replace(/,/g, ""));
+  if (amount === 0 && !hasZeroDigit) return { amount: 0, present: false };
+  return { amount: side === "DR" && amount > 0 ? -amount : amount, present: true };
 }
 
 function detectDelimiter(lines: string[]): string {
@@ -791,8 +803,8 @@ function parseTabularGrid(
     const rowJoined = row.join(" ");
     if (isSummaryOrTotalRow(rowJoined)) {
       if (balCol >= 0) {
-        const b = parseCleanMoney(row[balCol]);
-        if (b > 0 && prevBalance === null) prevBalance = b;
+        const b = parseSignedMoney(row[balCol]);
+        if (b.present && prevBalance === null) prevBalance = b.amount;
       }
       continue;
     }
@@ -803,7 +815,9 @@ function parseTabularGrid(
 
     let debit = drCol >= 0 ? parseCleanMoney(row[drCol]) : 0;
     let credit = crCol >= 0 ? parseCleanMoney(row[crCol]) : 0;
-    const rowBalance = balCol >= 0 ? parseCleanMoney(row[balCol]) : 0;
+    const balParsed = balCol >= 0 ? parseSignedMoney(row[balCol]) : { amount: 0, present: false };
+    const rowBalance = balParsed.amount;
+    const hasRowBalance = balParsed.present;
 
     if (debit === 0 && credit === 0 && amtCol >= 0) {
       const parsed = parseCleanMoneyWithSide(row[amtCol]);
@@ -811,7 +825,7 @@ function parseTabularGrid(
       if (parsed.amount > 0) {
         if (/\bCR\b|CREDIT|DEPOSIT|RECEIPT|SALES|\bC\b/i.test(drcr)) credit = parsed.amount;
         else if (/\bDR\b|DEBIT|WITHDRAW|PAYMENT|PURCHASE|\bD\b/i.test(drcr)) debit = parsed.amount;
-        else if (prevBalance !== null && rowBalance > 0) {
+        else if (prevBalance !== null && hasRowBalance) {
           if (rowBalance > prevBalance) credit = parsed.amount;
           else debit = parsed.amount;
         } else if (/\b(CR|BY\s+|DEPOSIT|RECEIPT|NEFT[-\s]CR|IMPS[-\s]CR|UPI[-\s]CR)\b/i.test(rowJoined)) {
@@ -831,7 +845,7 @@ function parseTabularGrid(
       }
     }
 
-    if (rowBalance > 0) {
+    if (hasRowBalance) {
       const amt = Math.max(debit, credit);
       if (prevBalance !== null && amt > 0) {
         const drDiff = Math.abs(prevBalance - amt - rowBalance);
@@ -914,6 +928,7 @@ function parseMt940Statement(text: string, bankName: string): ParsedBankTxn[] {
     const yy = Number(m61[1].slice(0, 2));
     const mm = m61[1].slice(2, 4);
     const dd = m61[1].slice(4, 6);
+    if (Number(mm) < 1 || Number(mm) > 12 || Number(dd) < 1 || Number(dd) > 31) continue;
     const txnDate = `${yy >= 70 ? 1900 + yy : 2000 + yy}-${mm}-${dd}`;
     const isCredit = m61[2] === "C" || m61[2] === "RD";
     const amt = Number(m61[3].replace(",", "."));
@@ -941,7 +956,7 @@ function parseCamtXmlStatement(xml: string, bankName: string): ParsedBankTxn[] {
   const entries = xml.match(/<Ntry\b[^>]*>[\s\S]*?<\/Ntry>/gi) || [];
   for (const e of entries) {
     const amt = Number((e.match(/<Amt[^>]*>([\d.,]+)<\/Amt>/i)?.[1] || "0").replace(/,/g, ""));
-    if (!amt) continue;
+    if (!Number.isFinite(amt) || amt <= 0) continue;
     const side = (e.match(/<CdtDbtInd>([^<]+)<\/CdtDbtInd>/i)?.[1] || "").toUpperCase();
     const dtRaw = e.match(/<BookgDt>[\s\S]*?<Dt>([^<]+)<\/Dt>/i)?.[1] || e.match(/<ValDt>[\s\S]*?<Dt>([^<]+)<\/Dt>/i)?.[1] || "";
     const txnDate = normalizeIndianBankDate(dtRaw);
@@ -1087,8 +1102,17 @@ function parsePdfLayoutLines(lines: string[], bankName: string): ParsedBankTxn[]
             ? ((rowBal = moneyMatches[moneyMatches.length - 1].val), moneyMatches.slice(0, -1))
             : moneyMatches;
       if (nonBal.length >= 2) {
-        debit = nonBal[0].val;
-        credit = nonBal[1].val;
+        const lastAmt = nonBal[nonBal.length - 1].val;
+        if (rowBal !== null && prevBalance !== null && Math.abs(prevBalance - lastAmt - rowBal) <= 0.05) {
+          debit = lastAmt;
+          credit = 0;
+        } else if (rowBal !== null && prevBalance !== null && Math.abs(prevBalance + lastAmt - rowBal) <= 0.05) {
+          debit = 0;
+          credit = lastAmt;
+        } else {
+          debit = nonBal[0].val;
+          credit = nonBal[1].val;
+        }
       } else if (nonBal.length === 1) {
         const distDr = Math.abs(nonBal[0].pos - drPos);
         const distCr = Math.abs(nonBal[0].pos - crPos);

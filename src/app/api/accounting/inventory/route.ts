@@ -558,7 +558,7 @@ export async function POST(request: Request) {
       alt_unit_code: d.altUnitCode.trim().toUpperCase(),
       unit_quantities: JSON.stringify(mergedUnitMap),
       unit_cost: effectiveUnitCost.toFixed(4),
-      total_value: (d.qty * effectiveUnitCost).toFixed(2),
+      total_value: (effQty * effectiveUnitCost).toFixed(2),
       movement_date: d.movementDate,
       reference_note: d.referenceNote,
     });
@@ -716,10 +716,10 @@ export async function PATCH(request: Request) {
   if (typeof body.reorderLevel === "number" && Number.isFinite(body.reorderLevel)) {
     updates.reorder_level = Math.max(0, body.reorderLevel).toFixed(2);
   }
-  if (typeof body.conversionNumerator === "number" && body.conversionNumerator > 0) {
+  if (typeof body.conversionNumerator === "number" && Number.isFinite(body.conversionNumerator) && body.conversionNumerator > 0) {
     updates.conversion_numerator = body.conversionNumerator.toFixed(4);
   }
-  if (typeof body.conversionDenominator === "number" && body.conversionDenominator > 0) {
+  if (typeof body.conversionDenominator === "number" && Number.isFinite(body.conversionDenominator) && body.conversionDenominator > 0) {
     updates.conversion_denominator = body.conversionDenominator.toFixed(4);
   }
 

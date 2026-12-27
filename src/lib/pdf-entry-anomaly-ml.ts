@@ -182,7 +182,11 @@ export function extractFieldsFromPdfText(text: string): ExtractedPdfFields {
   if (dateMatch?.[1]) {
     const raw = dateMatch[1];
     const dmy = raw.match(/^(\d{2})[-/](\d{2})[-/](20\d{2})$/);
-    normDate = dmy ? `${dmy[3]}-${dmy[2]}-${dmy[1]}` : raw.replace(/\//g, "-");
+    const cand = dmy ? `${dmy[3]}-${dmy[2]}-${dmy[1]}` : raw.replace(/\//g, "-");
+    const m = cand.match(/^(\d{4})-(\d{2})-(\d{2})$/);
+    if (m && Number(m[2]) >= 1 && Number(m[2]) <= 12 && Number(m[3]) >= 1 && Number(m[3]) <= 31) {
+      normDate = cand;
+    }
   }
 
   const numOf = (pattern: RegExp) => {
@@ -297,7 +301,7 @@ export function comparePdfAgainstEntry(
 
 /**
  * Full tenant-wide ML anomaly scan combining:
- * 1) High-value vouchers (≥ ₹50,000) missing supporting PDF attachment
+ * 1) High-value vouchers (≥ ₹1,00,000) missing supporting PDF attachment
  * 2) Tax math anomalies (GST amount vs Taxable+GST total mismatch)
  * 3) Duplicate bill numbers / same party + date + exact amount
  * Preserves existing dual-verification state (userVerifiedAt & auditVerifiedAt)!

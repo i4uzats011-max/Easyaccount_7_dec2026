@@ -464,25 +464,25 @@ export function evaluateRealTimeEntryAutomation(params: {
   const ewayBillRequired =
     params.isGstRegistered &&
     (params.voucherType === "SALES" || params.voucherType === "PURCHASE") &&
-    params.grandTotalInr >= 50000;
+    params.grandTotalInr > 50000;
   const ewayReason = ewayBillRequired
-    ? "Rule 138 CGST: Goods value >= ₹50,000 requires E-Way Bill"
-    : "Below ₹50,000 EWB threshold";
+    ? "Rule 138 CGST: Goods value > ₹50,000 requires E-Way Bill"
+    : "Up to ₹50,000 EWB threshold";
 
   let tdsSuggestion: RealTimeAutomationSnapshot["tdsSuggestion"] = null;
   const corpus = `${params.partyName} ${params.narration} ${params.itemDescriptions.join(" ")}`;
   for (const rule of DOMAIN_LEDGER_RULES) {
     if (rule.tdsSection && rule.tdsRatePct && rule.keywords.test(corpus)) {
       if (
-        (rule.tdsSection === "194C" && params.grandTotalInr >= 30000) ||
+        (rule.tdsSection === "194C" && params.grandTotalInr > 30000) ||
         (rule.tdsSection === "194J(ba)" && params.grandTotalInr > 0) ||
-        (rule.tdsSection === "194J" && params.grandTotalInr >= 50000) ||
-        (rule.tdsSection === "194I" && params.grandTotalInr >= 50000) ||
-        (rule.tdsSection === "194H" && params.grandTotalInr >= 20000) ||
-        (rule.tdsSection === "194A" && params.grandTotalInr >= 5000) ||
-        (rule.tdsSection === "194T" && params.grandTotalInr >= 20000) ||
-        (rule.tdsSection === "194Q" && params.grandTotalInr >= 5000000) ||
-        (!["194C", "194J(ba)", "194J", "194I", "194H", "194A", "194T", "194Q"].includes(rule.tdsSection) && params.grandTotalInr >= 20000)
+        (rule.tdsSection === "194J" && params.grandTotalInr > 50000) ||
+        (rule.tdsSection === "194I" && params.grandTotalInr > 50000) ||
+        (rule.tdsSection === "194H" && params.grandTotalInr > 20000) ||
+        (rule.tdsSection === "194A" && params.grandTotalInr > 5000) ||
+        (rule.tdsSection === "194T" && params.grandTotalInr > 20000) ||
+        (rule.tdsSection === "194Q" && params.grandTotalInr > 5000000) ||
+        (!["194C", "194J(ba)", "194J", "194I", "194H", "194A", "194T", "194Q"].includes(rule.tdsSection) && params.grandTotalInr > 20000)
       ) {
         tdsSuggestion = {
           section: rule.tdsSection,
@@ -493,7 +493,7 @@ export function evaluateRealTimeEntryAutomation(params: {
       }
     }
   }
-  if (!tdsSuggestion && params.voucherType === "PURCHASE" && params.grandTotalInr >= 5000000) {
+  if (!tdsSuggestion && params.voucherType === "PURCHASE" && params.grandTotalInr > 5000000) {
     tdsSuggestion = {
       section: "194Q",
       ratePct: 0.1,
@@ -520,7 +520,7 @@ export function evaluateRealTimeEntryAutomation(params: {
     complianceAlerts.push({
       code: "SA_240_JV",
       severity: "info",
-      message: "SA 240 Audit Flag: High-value manual journal entry (> ₹1L) — ensure clear narration & supporting ref.",
+      message: "SA 240 Audit Flag: High-value manual journal entry (≥ ₹1L) — ensure clear narration & supporting ref.",
     });
   }
   if (params.selectedItemUnit && params.selectedItemUnitLocked) {

@@ -142,7 +142,12 @@ function computeTaxSplit(v: Voucher, ownStateCode: string) {
     return { igst, cgst, sgst, cess, taxTotal: Number((igst + cgst + sgst + cess).toFixed(2)) };
   }
   const partyState = resolvePosStateCode(v.place_of_supply) || (v.party_gstin || "").slice(0, 2);
-  const isInter = Boolean(v.is_import || (ownStateCode && partyState && ownStateCode !== partyState));
+  const isExport =
+    /^EXP/i.test(v.gst_return_section || "") ||
+    ((v.country_of_residence || "India").trim().toLowerCase() !== "india" &&
+      (v.country_of_residence || "").trim().toLowerCase() !== "in" &&
+      (v.country_of_residence || "").trim() !== "");
+  const isInter = Boolean(v.is_import || isExport || (ownStateCode && partyState && ownStateCode !== partyState));
   if (isInter) {
     return { igst: totalGst, cgst: 0, sgst: 0, cess, taxTotal: Number((totalGst + cess).toFixed(2)) };
   }
