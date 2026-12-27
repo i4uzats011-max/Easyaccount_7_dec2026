@@ -842,6 +842,38 @@ export async function POST(request: Request) {
     .limit(1);
   if (!entity) return NextResponse.json({ error: "Entity not found" }, { status: 404 });
 
+  // Tenant & entity isolation check for counterpartyEntityId and journal line accountIds
+  if (d.counterpartyEntityId) {
+    const [cpEnt] = await db
+      .select({ id: entities.id })
+      .from(entities)
+      .where(and(eq(entities.id, d.counterpartyEntityId), eq(entities.tenant_id, d.tenantId)))
+      .limit(1);
+    if (!cpEnt) {
+      return NextResponse.json({ error: "Counterparty entity not found in this tenant." }, { status: 404 });
+    }
+  }
+  if (d.lines.length > 0) {
+    const postAccIds = Array.from(new Set(d.lines.map((l) => l.accountId)));
+    const validPostAccts = await db
+      .select({ id: chartOfAccounts.id })
+      .from(chartOfAccounts)
+      .where(
+        and(
+          eq(chartOfAccounts.tenant_id, d.tenantId),
+          eq(chartOfAccounts.entity_id, d.entityId),
+          inArray(chartOfAccounts.id, postAccIds)
+        )
+      );
+    const validPostSet = new Set(validPostAccts.map((a) => a.id));
+    if (postAccIds.some((id) => !validPostSet.has(id))) {
+      return NextResponse.json(
+        { error: "One or more journal line ledgers do not belong to the selected company/tenant." },
+        { status: 400 }
+      );
+    }
+  }
+
   // SAP OB52 Books Period Lock: block posting into audited/frozen periods
   const entityFlags = parseEntityFeatures(entity.feature_flags, entity.is_gst_registered);
   if (
@@ -2100,7 +2132,9 @@ export async function PATCH(request: Request) {
       existingV.voucher_type === "EXPENSE" ||
       existingV.voucher_type === "DEBIT_NOTE"
     ) {
-      const checkParty = (updates.party_name ?? existingV.party_name ?? "").trim().toLowerCase();
+      const checkParty = (typeof body.partyName === "string" ? body.partyName : existingV.party_name ?? "")
+        .trim()
+        .toLowerCase();
       const checkDate = updates.posting_date ?? existingV.posting_date;
       const dt = new Date(`${checkDate}T00:00:00Z`);
       const yr = dt.getUTCMonth() >= 3 ? dt.getUTCFullYear() : dt.getUTCFullYear() - 1;
@@ -2139,7 +2173,7 @@ export async function PATCH(request: Request) {
       if (dup) {
         return NextResponse.json(
           {
-            error: `Duplicate Party Bill Number "${updates.supplier_invoice_no}" for "${updates.party_name ?? existingV.party_name}" in FY (${fyS} to ${fyE}).`,
+            error: `Duplicate Party Bill Number "${updates.supplier_invoice_no}" for "${typeof body.partyName === "string" ? body.partyName : existingV.party_name}" in FY (${fyS} to ${fyE}).`,
           },
           { status: 409 }
         );
@@ -2199,12 +2233,47 @@ export async function PATCH(request: Request) {
   if (typeof body.gstPortalPeriod === "string") updates.gst_portal_period = body.gstPortalPeriod.trim();
 
   if (Array.isArray(body.lines) && body.lines.length >= 2) {
+    if (
+      body.lines.some((l) => {
+        const dv = Number(l.debit ?? 0);
+        const cv = Number(l.credit ?? 0);
+        return !Number.isFinite(dv) || !Number.isFinite(cv) || dv < 0 || cv < 0;
+      })
+    ) {
+      return NextResponse.json({ error: "Journal line debit/credit amounts must be finite and non-negative." }, { status: 400 });
+    }
     const dr = Number(body.lines.reduce((s, l) => s + Number(l.debit || 0), 0).toFixed(2));
     const cr = Number(body.lines.reduce((s, l) => s + Number(l.credit || 0), 0).toFixed(2));
     if (dr <= 0 || Math.abs(dr - cr) > 0.009) {
       return NextResponse.json({ error: `Double-entry imbalance: ${dr} vs ${cr}` }, { status: 400 });
     }
     updates.total_amount = dr.toFixed(2);
+  } else if (
+    body.status === "POSTED" &&
+    existingV.status !== "POSTED" &&
+    !["STOCK_JOURNAL", "PHYSICAL_STOCK", "PURCHASE_ORDER", "SALES_ORDER"].includes(existingV.voucher_type)
+  ) {
+    const existingJl = await db
+      .select({ debit: journalLines.debit, credit: journalLines.credit })
+      .from(journalLines)
+      .where(and(eq(journalLines.tenant_id, body.tenantId), eq(journalLines.voucher_id, existingV.id)));
+    const exDr = Number(existingJl.reduce((s, l) => s + Number(l.debit || 0), 0).toFixed(2));
+    const exCr = Number(existingJl.reduce((s, l) => s + Number(l.credit || 0), 0).toFixed(2));
+    if (
+      existingV.voucher_type !== "MANUFACTURING" &&
+      (existingJl.length < 2 || exDr <= 0 || Math.abs(exDr - exCr) > 0.01)
+    ) {
+      return NextResponse.json(
+        { error: `Cannot POST voucher ${existingV.voucher_number}: double-entry imbalance (Dr ₹${exDr.toFixed(2)} ≠ Cr ₹${exCr.toFixed(2)}).` },
+        { status: 400 }
+      );
+    }
+    if (existingJl.length > 0 && Math.abs(exDr - exCr) > 0.01) {
+      return NextResponse.json(
+        { error: `Cannot POST voucher ${existingV.voucher_number}: double-entry imbalance (Dr ₹${exDr.toFixed(2)} ≠ Cr ₹${exCr.toFixed(2)}).` },
+        { status: 400 }
+      );
+    }
   }
 
   const hasInvUpdate = Array.isArray(body.inventoryLines);

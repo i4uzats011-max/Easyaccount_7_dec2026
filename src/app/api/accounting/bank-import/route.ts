@@ -725,7 +725,14 @@ export async function POST(request: Request) {
       const acc = nonBankLine?.account_id ? accMap.get(nonBankLine.account_id) : undefined;
       const ledgerName = acc?.name || v.party_name;
       if (!ledgerName) continue;
-      const txnType: "PAYMENT" | "RECEIPT" = v.voucher_type === "RECEIPT" ? "RECEIPT" : "PAYMENT";
+      const txnType: "PAYMENT" | "RECEIPT" =
+        v.voucher_type === "RECEIPT"
+          ? "RECEIPT"
+          : v.voucher_type === "PAYMENT"
+            ? "PAYMENT"
+            : Number(nonBankLine?.credit || 0) > Number(nonBankLine?.debit || 0)
+              ? "RECEIPT"
+              : "PAYMENT";
       trainingSamples.push({
         partyName: v.party_name || ledgerName,
         narration: v.narration || "",
@@ -907,7 +914,27 @@ export async function POST(request: Request) {
       return NextResponse.json({ error: "Selected Bank GL account does not belong to confirmed company" }, { status: 400 });
     }
 
-    const result = await db.transaction(async (tx) => {
+    let result: {
+      postedCount: number;
+      createdLedgersCount: number;
+      paymentCount: number;
+      receiptCount: number;
+      totalPaymentAmount: number;
+      totalReceiptAmount: number;
+      vouchers: Array<{
+        id: string;
+        voucherNumber: string;
+        type: BankEntryType;
+        date: string;
+        partyName: string;
+        ledgerName: string;
+        glCode: string;
+        subGroup: string;
+        amount: number;
+      }>;
+    };
+    try {
+      result = await db.transaction(async (tx) => {
       const accountById = new Map(entAccounts.map((a) => [a.id, a]));
       const accountByNormName = new Map(entAccounts.map((a) => [normLedgerKey(a.name), a]));
       const partyByNormName = new Set(entParties.map((p) => normLedgerKey(p.name)));
@@ -918,6 +945,8 @@ export async function POST(request: Request) {
         date: string;
         partyName: string;
         ledgerName: string;
+        glCode: string;
+        subGroup: string;
         amount: number;
       }> = [];
 
@@ -1068,7 +1097,7 @@ export async function POST(request: Request) {
         });
 
         if (r.suspenseId) {
-          await tx
+          const [claimed] = await tx
             .update(bankSuspenseEntries)
             .set({
               target_account_id: targetAcc.id,
@@ -1079,9 +1108,14 @@ export async function POST(request: Request) {
               and(
                 eq(bankSuspenseEntries.id, r.suspenseId),
                 eq(bankSuspenseEntries.tenant_id, tenantId),
-                eq(bankSuspenseEntries.entity_id, entityId)
+                eq(bankSuspenseEntries.entity_id, entityId),
+                eq(bankSuspenseEntries.status, "SUSPENSE")
               )
-            );
+            )
+            .returning({ id: bankSuspenseEntries.id });
+          if (!claimed) {
+            throw new Error(`CONFLICT:Row #${idx + 1} (${r.partyName}) references a suspense entry that was already reconciled or removed.`);
+          }
         } else {
           await tx.insert(bankSuspenseEntries).values({
             tenant_id: tenantId,
@@ -1112,6 +1146,8 @@ export async function POST(request: Request) {
           date: r.date,
           partyName: r.partyName,
           ledgerName: targetAcc.name,
+          glCode: targetAcc.gl_code || "",
+          subGroup: targetAcc.sub_group || "",
           amount: amt,
         });
       }
@@ -1125,7 +1161,14 @@ export async function POST(request: Request) {
         totalReceiptAmount: Number(totalReceiptAmount.toFixed(2)),
         vouchers: createdVouchers,
       };
-    });
+      });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : "Bank bulk post failed.";
+      if (msg.startsWith("CONFLICT:")) {
+        return NextResponse.json({ error: msg.slice("CONFLICT:".length) }, { status: 409 });
+      }
+      throw err;
+    }
 
     await appendTamperEvidentAuditLog({
       tenantId,
@@ -1153,8 +1196,8 @@ export async function POST(request: Request) {
         partyName: rows[i]?.partyName || v.partyName,
         narration: rows[i]?.narration || "",
         ledgerName: v.ledgerName,
-        glCode: entAccounts.find((a) => a.name === v.ledgerName)?.gl_code || "",
-        subGroup: entAccounts.find((a) => a.name === v.ledgerName)?.sub_group || "",
+        glCode: v.glCode,
+        subGroup: v.subGroup,
         txnType: v.type,
       })),
     }).catch(() => null);
@@ -1236,7 +1279,7 @@ export async function POST(request: Request) {
     const [entRow] = await db
       .select({ books_beginning_from: entities.books_beginning_from })
       .from(entities)
-      .where(eq(entities.id, entry.entity_id))
+      .where(and(eq(entities.id, entry.entity_id), eq(entities.tenant_id, body.tenantId)))
       .limit(1);
     const prefix = group === "ASSET" ? "11" : group === "LIABILITY" ? "20" : group === "REVENUE" ? "41" : "51";
     const [createdAcc] = await db

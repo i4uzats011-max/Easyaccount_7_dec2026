@@ -7,14 +7,17 @@ import {
   db,
   entities,
   inventoryItems,
+  inventoryMovements,
   journalLines,
   unitMasters,
+  voucherInventoryLines,
   vouchers,
 } from "@/db";
 import { ensureErpSchemaReady, ensureTenantAccess } from "@/lib/accounting";
 import { requireSessionUser } from "@/lib/auth/server";
 import { parseEntityFeatures } from "@/lib/features";
 import { appendTamperEvidentAuditLog } from "@/lib/audit-edit-log";
+import { resolveDualUnitDeduction } from "@/lib/unit-conversion";
 import {
   bulkUpdatePartyMsme,
   duplicateVoucherById,
@@ -263,8 +266,12 @@ export async function POST(request: Request) {
         id: vouchers.id,
         entity_id: vouchers.entity_id,
         voucher_number: vouchers.voucher_number,
+        voucher_type: vouchers.voucher_type,
+        party_name: vouchers.party_name,
         posting_date: vouchers.posting_date,
         status: vouchers.status,
+        currency_code: vouchers.currency_code,
+        exchange_rate: vouchers.exchange_rate,
       })
       .from(vouchers)
       .where(and(eq(vouchers.tenant_id, d.tenantId), eq(vouchers.id, d.voucherId)))
@@ -298,7 +305,11 @@ export async function POST(request: Request) {
         .where(and(eq(journalLines.tenant_id, d.tenantId), eq(journalLines.voucher_id, existingV.id)));
       const totalDr = Number(jlRows.reduce((s, l) => s + Number(l.debit || 0), 0).toFixed(2));
       const totalCr = Number(jlRows.reduce((s, l) => s + Number(l.credit || 0), 0).toFixed(2));
-      if (jlRows.length === 0 || Math.abs(totalDr - totalCr) > 0.01) {
+      const isInvOnly = ["STOCK_JOURNAL", "PHYSICAL_STOCK", "PURCHASE_ORDER", "SALES_ORDER"].includes(existingV.voucher_type);
+      if (
+        (!isInvOnly && existingV.voucher_type !== "MANUFACTURING" && (jlRows.length === 0 || totalDr <= 0 || Math.abs(totalDr - totalCr) > 0.01)) ||
+        (jlRows.length > 0 && Math.abs(totalDr - totalCr) > 0.01)
+      ) {
         return NextResponse.json(
           { error: `Cannot POST voucher ${existingV.voucher_number}: double-entry imbalance (Dr ₹${totalDr.toFixed(2)} ≠ Cr ₹${totalCr.toFixed(2)}).` },
           { status: 400 }
@@ -319,10 +330,198 @@ export async function POST(request: Request) {
     if (d.ewayValidUntil !== undefined) setObj.eway_valid_until = d.ewayValidUntil;
     if (d.vehicleNo !== undefined) setObj.vehicle_no = d.vehicleNo;
     if (d.transporterId !== undefined) setObj.transporter_id = d.transporterId;
-    await db
-      .update(vouchers)
-      .set(setObj)
-      .where(and(eq(vouchers.tenant_id, d.tenantId), eq(vouchers.id, d.voucherId)));
+    await db.transaction(async (tx) => {
+      await tx
+        .update(vouchers)
+        .set(setObj)
+        .where(and(eq(vouchers.tenant_id, d.tenantId), eq(vouchers.id, d.voucherId)));
+
+      // Keep inventory_movements and inventory_items.qty_on_hand synchronized when status crosses POSTED boundary
+      if (d.status !== undefined && d.status !== existingV.status) {
+        if (existingV.status === "POSTED" && d.status !== "POSTED") {
+          const prevMovs = await tx
+            .select()
+            .from(inventoryMovements)
+            .where(and(eq(inventoryMovements.voucher_id, existingV.id), eq(inventoryMovements.tenant_id, d.tenantId)));
+          if (prevMovs.length > 0) {
+            const touchedIds = Array.from(new Set(prevMovs.map((m) => m.item_id).filter(Boolean)));
+            const itemRows = touchedIds.length
+              ? await tx
+                  .select({
+                    id: inventoryItems.id,
+                    name: inventoryItems.name,
+                    unit: inventoryItems.unit,
+                    extra_units: inventoryItems.extra_units,
+                    conversion_numerator: inventoryItems.conversion_numerator,
+                    conversion_denominator: inventoryItems.conversion_denominator,
+                    qty_on_hand: inventoryItems.qty_on_hand,
+                  })
+                  .from(inventoryItems)
+                  .where(and(eq(inventoryItems.tenant_id, d.tenantId), inArray(inventoryItems.id, touchedIds)))
+              : [];
+            const itemMap = new Map(itemRows.map((im) => [im.id, im]));
+            const histLines = touchedIds.length
+              ? await tx
+                  .select({
+                    item_name: voucherInventoryLines.item_name,
+                    qty: voucherInventoryLines.qty,
+                    unit_code: voucherInventoryLines.unit_code,
+                    alt_qty: voucherInventoryLines.alt_qty,
+                    alt_unit_code: voucherInventoryLines.alt_unit_code,
+                  })
+                  .from(voucherInventoryLines)
+                  .where(and(eq(voucherInventoryLines.tenant_id, d.tenantId), inArray(voucherInventoryLines.item_id, touchedIds)))
+                  .limit(2000)
+              : [];
+            const deltaByItem = new Map<string, number>();
+            for (const pm of prevMovs) {
+              if (!pm.item_id) continue;
+              const sign = pm.movement_type === "INWARD" ? -1 : pm.movement_type === "OUTWARD" ? 1 : 0;
+              if (sign === 0) continue;
+              const im = itemMap.get(pm.item_id);
+              const extras = (() => {
+                if (!im?.extra_units) return [] as string[];
+                try { return JSON.parse(im.extra_units) as string[]; } catch { return [] as string[]; }
+              })();
+              const revQty = im
+                ? resolveDualUnitDeduction({
+                    qty: Number(pm.qty || 0),
+                    entryUnit: pm.unit_code || im.unit || "PCS",
+                    explicitAltQty: Number(pm.alt_qty || 0),
+                    explicitAltUnit: pm.alt_unit_code || "",
+                    baseUnit: im.unit || pm.unit_code || "PCS",
+                    configuredExtraUnits: extras,
+                    configuredNum: Number(im.conversion_numerator || 1),
+                    configuredDen: Number(im.conversion_denominator || 1),
+                    historicalLines: histLines,
+                    itemName: im.name,
+                  }).baseQty
+                : Number(pm.qty || 0);
+              deltaByItem.set(pm.item_id, (deltaByItem.get(pm.item_id) ?? 0) + sign * revQty);
+            }
+            await tx
+              .delete(inventoryMovements)
+              .where(and(eq(inventoryMovements.voucher_id, existingV.id), eq(inventoryMovements.tenant_id, d.tenantId)));
+            for (const it of itemRows) {
+              const delta = deltaByItem.get(it.id) ?? 0;
+              if (Math.abs(delta) > 0.00001) {
+                await tx
+                  .update(inventoryItems)
+                  .set({ qty_on_hand: (Number(it.qty_on_hand || 0) + delta).toFixed(4) })
+                  .where(and(eq(inventoryItems.id, it.id), eq(inventoryItems.tenant_id, d.tenantId)));
+              }
+            }
+          }
+        } else if (existingV.status !== "POSTED" && d.status === "POSTED") {
+          const storedLines = await tx
+            .select()
+            .from(voucherInventoryLines)
+            .where(and(eq(voucherInventoryLines.voucher_id, existingV.id), eq(voucherInventoryLines.tenant_id, d.tenantId)));
+          const linkedIds = Array.from(new Set(storedLines.map((l) => l.item_id).filter((id): id is string => Boolean(id))));
+          if (linkedIds.length > 0) {
+            const itemRows = await tx
+              .select({
+                id: inventoryItems.id,
+                name: inventoryItems.name,
+                unit: inventoryItems.unit,
+                extra_units: inventoryItems.extra_units,
+                conversion_numerator: inventoryItems.conversion_numerator,
+                conversion_denominator: inventoryItems.conversion_denominator,
+                qty_on_hand: inventoryItems.qty_on_hand,
+              })
+              .from(inventoryItems)
+              .where(and(eq(inventoryItems.tenant_id, d.tenantId), inArray(inventoryItems.id, linkedIds)));
+            const itemMap = new Map(itemRows.map((im) => [im.id, im]));
+            const histLines = await tx
+              .select({
+                item_name: voucherInventoryLines.item_name,
+                qty: voucherInventoryLines.qty,
+                unit_code: voucherInventoryLines.unit_code,
+                alt_qty: voucherInventoryLines.alt_qty,
+                alt_unit_code: voucherInventoryLines.alt_unit_code,
+              })
+              .from(voucherInventoryLines)
+              .where(and(eq(voucherInventoryLines.tenant_id, d.tenantId), inArray(voucherInventoryLines.item_id, linkedIds)))
+              .limit(2000);
+            const defaultDir =
+              existingV.voucher_type === "PURCHASE" || existingV.voucher_type === "CREDIT_NOTE"
+                ? "IN"
+                : existingV.voucher_type === "PHYSICAL_STOCK"
+                  ? "PHYS"
+                  : "OUT";
+            const deltaByItem = new Map<string, number>();
+            for (const sl of storedLines) {
+              if (!sl.item_id) continue;
+              const im = itemMap.get(sl.item_id);
+              if (!im) continue;
+              const dir =
+                existingV.voucher_type === "STOCK_JOURNAL" || existingV.voucher_type === "MANUFACTURING"
+                  ? sl.entry_direction || defaultDir
+                  : defaultDir;
+              const extras = (() => {
+                if (!im.extra_units) return [] as string[];
+                try { return JSON.parse(im.extra_units) as string[]; } catch { return [] as string[]; }
+              })();
+              const fwd = resolveDualUnitDeduction({
+                qty: Number(sl.qty || 0),
+                entryUnit: sl.unit_code || im.unit || "PCS",
+                explicitAltQty: Number(sl.alt_qty || 0),
+                explicitAltUnit: sl.alt_unit_code || "",
+                baseUnit: im.unit || sl.unit_code || "PCS",
+                configuredExtraUnits: extras,
+                configuredNum: Number(im.conversion_numerator || 1),
+                configuredDen: Number(im.conversion_denominator || 1),
+                historicalLines: histLines,
+                itemName: im.name,
+              });
+              const sign = dir === "IN" ? 1 : dir === "OUT" ? -1 : 0;
+              if (sign !== 0) {
+                deltaByItem.set(sl.item_id, (deltaByItem.get(sl.item_id) ?? 0) + sign * fwd.baseQty);
+              }
+              const uCode = (sl.unit_code || im.unit || "PCS").trim().toUpperCase();
+              await tx.insert(inventoryMovements).values({
+                tenant_id: d.tenantId,
+                entity_id: existingV.entity_id,
+                item_id: sl.item_id,
+                voucher_id: existingV.id,
+                godown_name: sl.godown_name || "Main Location",
+                destination_godown_name: sl.destination_godown_name || "",
+                batch_name: sl.batch_name || "Primary Batch",
+                movement_type: dir === "PHYS" ? "PHYSICAL_ADJUST" : dir === "IN" ? "INWARD" : "OUTWARD",
+                unit_code: uCode,
+                qty: Number(sl.qty || 0).toFixed(4),
+                alt_qty: fwd.resolvedAltQty.toFixed(4),
+                alt_unit_code: fwd.resolvedAltUnit,
+                unit_quantities: JSON.stringify({
+                  [uCode]: Number(sl.qty || 0),
+                  ...(fwd.resolvedAltUnit && fwd.resolvedAltQty > 0
+                    ? { [fwd.resolvedAltUnit]: fwd.resolvedAltQty }
+                    : {}),
+                }),
+                unit_cost: Number(sl.rate || 0).toFixed(4),
+                rate_unit_code: (sl.rate_unit_code || uCode).trim().toUpperCase(),
+                total_value: Math.abs(Number(sl.taxable_amount || 0)).toFixed(2),
+                currency_code: (sl.currency_code || existingV.currency_code || "INR").toUpperCase(),
+                exchange_rate: Number(sl.exchange_rate || existingV.exchange_rate || 1).toFixed(6),
+                forex_amount: Number(sl.forex_amount || 0).toFixed(4),
+                assessable_value: Number(sl.assessable_value || 0).toFixed(2),
+                movement_date: existingV.posting_date,
+                reference_note: `${existingV.voucher_number}${existingV.party_name ? ` — ${existingV.party_name}` : ""}`,
+              });
+            }
+            for (const it of itemRows) {
+              const delta = deltaByItem.get(it.id) ?? 0;
+              if (Math.abs(delta) > 0.00001) {
+                await tx
+                  .update(inventoryItems)
+                  .set({ qty_on_hand: (Number(it.qty_on_hand || 0) + delta).toFixed(4), is_unit_locked: true })
+                  .where(and(eq(inventoryItems.id, it.id), eq(inventoryItems.tenant_id, d.tenantId)));
+              }
+            }
+          }
+        }
+      }
+    });
     if (d.status !== undefined && d.status !== existingV.status) {
       await appendTamperEvidentAuditLog({
         tenantId: d.tenantId,

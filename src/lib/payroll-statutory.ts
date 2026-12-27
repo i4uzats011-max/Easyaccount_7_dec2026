@@ -887,7 +887,11 @@ export function downloadEmployeePayslipPdf(params: {
   doc.setFont("helvetica", "bold");
   doc.setFontSize(11);
   doc.setTextColor(30, 27, 75);
-  doc.text(`NET PAYABLE SALARY: Rs. ${params.pay.netPay.toLocaleString("en-IN")}.00`, 18, endY + 9);
+  doc.text(
+    `NET PAYABLE SALARY: Rs. ${params.pay.netPay.toLocaleString("en-IN", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`,
+    18,
+    endY + 9
+  );
 
   doc.setFont("helvetica", "normal");
   doc.setFontSize(8);

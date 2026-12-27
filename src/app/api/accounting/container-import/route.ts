@@ -211,10 +211,11 @@ export async function POST(request: Request) {
       return { catalog, savedAliases, entityMeta };
     }
     const ent = tenantEntities.find((e) => e.id === targetEntityId) || null;
-    if (ent) {
-      savedAliases = parseEntityFeatures(ent.feature_flags).supplierItemAliases || [];
-      entityMeta = ent;
+    if (!ent) {
+      return { catalog, savedAliases, entityMeta };
     }
+    savedAliases = parseEntityFeatures(ent.feature_flags).supplierItemAliases || [];
+    entityMeta = ent;
     try {
       catalog = await db
         .select({
@@ -237,8 +238,10 @@ export async function POST(request: Request) {
 
   // Batch Multi-Bill Mode (Rule #24): process 1 to 50+ bills independently with per-bill company auto-detection
   if (batchMode) {
+    const allowedRequestedEntityId =
+      requestedEntityId && tenantEntities.some((e) => e.id === requestedEntityId) ? requestedEntityId : "";
     const capFiles = uploaded.slice(0, 60);
-    const defaultCat = await loadCatalogForEntity(requestedEntityId);
+    const defaultCat = await loadCatalogForEntity(allowedRequestedEntityId);
     const batchBills = [];
     const failedFiles: Array<{ fileName: string; error: string }> = [];
     for (const singleFile of capFiles) {
@@ -313,7 +316,7 @@ export async function POST(request: Request) {
             source: "CONTAINER_IMPORT_API",
             docKind: "BATCH_BILL",
             company: {
-              id: entHit?.entity.id || (requestedEntityId !== "ALL" ? requestedEntityId : null),
+              id: entHit?.entity.id || allowedRequestedEntityId || null,
               name: entHit?.entity.name || parsed.draft.consigneeName || "",
               gstin: entHit?.entity.gstin || parsed.draft.consigneeGstin || "",
               matchReason: entHit?.label || null,
@@ -400,7 +403,7 @@ export async function POST(request: Request) {
           };
           const savedArc = await saveUnstructuredArchive({
             tenantId,
-            entityId: entHit?.entity.id || (requestedEntityId !== "ALL" && requestedEntityId ? requestedEntityId : null),
+            entityId: entHit?.entity.id || allowedRequestedEntityId || null,
             docKind: "BATCH_BILL",
             docNumber: parsed.draft.boeOrShippingBillNo || parsed.draft.invoiceNo || singleFile.name,
             docDate: parsed.draft.postingDate || "",
@@ -518,7 +521,11 @@ export async function POST(request: Request) {
     gstin: draft.consigneeGstin || boe?.importerGstin,
     name: draft.consigneeName || boe?.importerName,
   });
-  const effectiveEntityId = matchedEntHit?.entity.id || (requestedEntityId !== "ALL" ? requestedEntityId : "");
+  const effectiveEntityId =
+    matchedEntHit?.entity.id ||
+    (requestedEntityId && requestedEntityId !== "ALL" && tenantEntities.some((e) => e.id === requestedEntityId)
+      ? requestedEntityId
+      : "");
   const { catalog, savedAliases, entityMeta } = await loadCatalogForEntity(effectiveEntityId);
   const matchedEntity = matchedEntHit
     ? {
