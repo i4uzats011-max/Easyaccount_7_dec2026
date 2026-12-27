@@ -90,6 +90,7 @@ export function UniversalReportDrilldownModal({
   onOpenVoucherId?: (voucherId: string) => void;
 }) {
   const [stack, setStack] = useState<Array<{ target: DrilldownTarget; month?: string; monthLabel?: string }>>([]);
+  const [forwardStack, setForwardStack] = useState<Array<{ target: DrilldownTarget; month?: string; monthLabel?: string }>>([]);
   const [activeTab, setActiveTab] = useState<"months" | "ledgers">("months");
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -122,6 +123,7 @@ export function UniversalReportDrilldownModal({
     queueMicrotask(() => {
       if (target) {
         setStack([{ target }]);
+        setForwardStack([]);
         setOverrideFrom(target.fromDate || "");
         setOverrideTo(target.toDate || "");
         setActiveTab("months");
@@ -129,6 +131,7 @@ export function UniversalReportDrilldownModal({
         setExpandedVoucherId(null);
       } else {
         setStack([]);
+        setForwardStack([]);
       }
     });
   }, [target]);
@@ -227,16 +230,27 @@ export function UniversalReportDrilldownModal({
 
   const goBack = useCallback(() => {
     if (stack.length > 1) {
+      const popped = stack[stack.length - 1];
+      setForwardStack((prev) => [popped, ...prev]);
       setStack((prev) => prev.slice(0, -1));
       setExpandedVoucherId(null);
     } else {
       onClose();
     }
-  }, [stack.length, onClose]);
+  }, [stack, onClose]);
+
+  const goForward = useCallback(() => {
+    if (forwardStack.length === 0) return;
+    const nextFrame = forwardStack[0];
+    setForwardStack((prev) => prev.slice(1));
+    setStack((prev) => [...prev, nextFrame]);
+    setExpandedVoucherId(null);
+  }, [forwardStack]);
 
   const drillIntoMonth = useCallback(
     (m: MonthRow) => {
       if (!currentFrame) return;
+      setForwardStack([]);
       setStack((prev) => [...prev, { target: currentFrame.target, month: m.monthKey, monthLabel: m.monthLabel }]);
       setExpandedVoucherId(null);
     },
@@ -246,6 +260,7 @@ export function UniversalReportDrilldownModal({
   const drillIntoLedger = useCallback(
     (l: LedgerRow) => {
       if (!currentFrame) return;
+      setForwardStack([]);
       setStack((prev) => [
         ...prev,
         {
@@ -268,6 +283,16 @@ export function UniversalReportDrilldownModal({
   useEffect(() => {
     if (!currentFrame) return;
     const onKey = (e: KeyboardEvent) => {
+      if (e.altKey && e.key === "ArrowLeft") {
+        e.preventDefault();
+        goBack();
+        return;
+      }
+      if (e.altKey && e.key === "ArrowRight") {
+        e.preventDefault();
+        goForward();
+        return;
+      }
       if (e.key === "Escape") {
         e.preventDefault();
         goBack();
@@ -302,7 +327,7 @@ export function UniversalReportDrilldownModal({
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [currentFrame, goBack, monthVouchers, monthSummary, activeTab, selectedIdx, drillIntoMonth, drillIntoLedger, onOpenVoucherId, onClose]);
+  }, [currentFrame, goBack, goForward, monthVouchers, monthSummary, activeTab, selectedIdx, drillIntoMonth, drillIntoLedger, onOpenVoucherId, onClose]);
 
   if (!target || !currentFrame) return null;
 
@@ -360,8 +385,17 @@ export function UniversalReportDrilldownModal({
             </div>
           </div>
           <div className="flex flex-wrap items-center gap-1.5 shrink-0">
-            <button type="button" onClick={goBack} className="inline-flex items-center gap-1 rounded-lg bg-white/10 hover:bg-white/20 px-2.5 py-1.5 font-semibold">
-              <ArrowLeft className="h-3.5 w-3.5" /> {stack.length > 1 ? "Back" : "Return to Report"} (Esc)
+            <button type="button" onClick={goBack} className="inline-flex items-center gap-1 rounded-lg bg-white/10 hover:bg-white/20 px-2.5 py-1.5 font-semibold" title="Back (Alt+Left / Esc)">
+              <ArrowLeft className="h-3.5 w-3.5" /> {stack.length > 1 ? "Back" : "Return to Report"}
+            </button>
+            <button
+              type="button"
+              disabled={forwardStack.length === 0}
+              onClick={goForward}
+              className="inline-flex items-center gap-1 rounded-lg bg-white/10 hover:bg-white/20 disabled:opacity-35 px-2.5 py-1.5 font-semibold"
+              title="Forward (Alt+Right)"
+            >
+              Forward →
             </button>
             <button type="button" onClick={exportCsv} className="inline-flex items-center gap-1 rounded-lg bg-white/10 hover:bg-white/20 px-2.5 py-1.5 font-semibold">
               <Download className="h-3.5 w-3.5" /> CSV

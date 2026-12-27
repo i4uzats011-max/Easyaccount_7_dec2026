@@ -33,6 +33,7 @@ import {
   runStandardsOnAuditMl,
 } from "@/lib/audit-payroll-costing-ml";
 import { runUxSmoothnessMl } from "@/lib/ux-smoothness-ml";
+import { runReportAccuracyMl } from "@/lib/report-accuracy-ml";
 
 export type ChatbotIntent =
   | "PAN_PARTY_CONSOLIDATION"
@@ -831,6 +832,15 @@ export async function runSmartErpChatbotQuery(input: {
     answerSections.push(
       `**Interface & UX Smoothness ML (\`ux_smoothness_ml\`):** Score **${ux.scorePct}% (${ux.smoothCount}/${ux.totalChecks} smooth)**\n` +
         ux.checks.map((c) => `• [${c.status}] **${c.route} (${c.check}):** ${c.recommendation}`).join("\n")
+    );
+  }
+
+  // 0s. Report Accuracy Verification ML (`report_accuracy_ml`)
+  if (/report.*accura|accura.*report|verify.*report|data.*sahi|रिपोर्ट.*एक्यूरेसी|सही दिखा/i.test(input.prompt)) {
+    const ra = await runReportAccuracyMl(input.tenantId);
+    answerSections.push(
+      `**Report Accuracy Verification ML (\`report_accuracy_ml\`):** Score **${ra.accuracyPct}% (${ra.accurateCnt}/${ra.checks.length} Accurate, ${ra.mismatchCnt} Mismatch)**\n` +
+        ra.checks.map((c) => `• [${c.status}] **${c.report} — ${c.check}:** ${c.expectedValue} vs ${c.actualValue} (Diff: ₹${c.diffInr}) — ${c.note}`).join("\n")
     );
   }
 
