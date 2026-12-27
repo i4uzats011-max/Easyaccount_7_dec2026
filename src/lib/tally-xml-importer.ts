@@ -523,16 +523,39 @@ function inferSynthesizedLedgerMeta(
   }
 ): { parentGroup: string; nature: "ASSET" | "LIABILITY" | "EQUITY" | "REVENUE" | "EXPENSE"; isBillwiseOn: boolean } {
   const lower = name.toLowerCase();
-  if (opts.hasBankAlloc || /\b(bank|hdfc|icici|sbi|axis|kotak|yes bank|indusind|canara|pnb|idfc|od a\/c|cc a\/c)\b/i.test(lower)) {
+  const isBankExpenseHead =
+    /\b(bank\s*charges?|bank\s*com+is+ion|com+is+ion\s*to\s*bank|bank\s*fees?|bank\s*service\s*charge|bank\s*interest|interest\s*on\s*(?:bank|od|cc|loan|bcd|gst|tds))\b/i.test(
+      lower
+    ) ||
+    (!opts.isPartyLedger &&
+      /\b(charges?|audit\s*fee|cfs|agency|yard|shipping\s*line)\b/i.test(lower));
+  const isExplicitBankName =
+    /\b(bank|hdfc|icici|sbi|axis|kotak|yes\s*bank|indusind|canara|pnb|idfc|baroda|\bbob\b|union\s*bank|rbl|federal|hsbc|citi|bandhan|au\s*small|od\s*a\/c|cc\s*a\/c|current\s*a\/c|savings?\s*a\/c|bank\s*a\/c|\(cc\)|\(od\))\b/i.test(
+      lower
+    );
+
+  // Classify duties/taxes, bank-charge expenses, capital, trading, fixed assets, and direct expenses
+  // BEFORE bank keywords/allocations — Tally Prime/ERP 9 emits <BANKALLOCATIONS.LIST> on NEFT/RTGS
+  // counterparty, duty, and expense legs too, not only on bank ledgers!
+  if (/\b(?:(?:i|c|s)\s*gst|ut\s*gst|u\s*tgst|cess|tds|tcs|gst\s*(?:payable|electronic\s*cash|cash\s*ledger|ledger|challan|pmt)|duties|tax\s*payable|credit\s*ledger|liability\s*ledger|bcd|sws|custom\s*duty|duty\s*payable|ice\s*gate)(?:\b|\d|%)/i.test(lower)) {
+    const isOutput = /\boutput\b|\bout\s*(?:gst|(?:i|c|s)\s*gst|ut\s*gst|u\s*tgst)(?:\b|\d|%)|\bliability\b|\bpayable\b|\bgstr[-\s]?1\b|\br1\b/i.test(lower);
+    const isInput = !isOutput && /\binput\b|\bcredit\b|\bitc\b|\bimpg\b|\bcl\b|\belectronic\s*cash\b|\bcash\s*ledger\b|\bpmt[-\s]?06\b/i.test(lower);
+    return { parentGroup: "Duties & Taxes", nature: isInput ? "ASSET" : "LIABILITY", isBillwiseOn: false };
+  }
+  if (isBankExpenseHead) {
+    return {
+      parentGroup: /\b(shipping|freight|cha|customs|clearing|transport|cfs|do\s*charge|thc|yard|agency)\b/i.test(lower)
+        ? "Direct Expenses"
+        : "Indirect Expenses",
+      nature: "EXPENSE",
+      isBillwiseOn: false,
+    };
+  }
+  if (isExplicitBankName) {
     return { parentGroup: "Bank Accounts", nature: "ASSET", isBillwiseOn: false };
   }
   if (/\bcash\b/i.test(lower) && !opts.isPartyLedger) {
     return { parentGroup: "Cash-in-Hand", nature: "ASSET", isBillwiseOn: false };
-  }
-  if (/\b(?:(?:i|c|s)\s*gst|ut\s*gst|u\s*tgst|cess|tds|tcs|gst\s*payable|duties|tax\s*payable|credit\s*ledger|liability\s*ledger)(?:\b|\d|%)/i.test(lower)) {
-    const isOutput = /\boutput\b|\bout\s*(?:gst|(?:i|c|s)\s*gst|ut\s*gst|u\s*tgst)(?:\b|\d|%)|\bliability\b|\bpayable\b|\bgstr[-\s]?1\b|\br1\b/i.test(lower);
-    const isInput = !isOutput && /\binput\b|\bcredit\b|\bitc\b|\bimpg\b|\bcl\b/i.test(lower);
-    return { parentGroup: "Duties & Taxes", nature: isInput ? "ASSET" : "LIABILITY", isBillwiseOn: false };
   }
   if (/\bcapital\b/i.test(lower) && !opts.isPartyLedger) {
     return { parentGroup: "Capital Account", nature: "EQUITY", isBillwiseOn: false };
@@ -557,6 +580,10 @@ function inferSynthesizedLedgerMeta(
     return isDebtor
       ? { parentGroup: "Sundry Debtors", nature: "ASSET", isBillwiseOn: true }
       : { parentGroup: "Sundry Creditors", nature: "LIABILITY", isBillwiseOn: true };
+  }
+  // Only treat hasBankAlloc as a Bank Account fallback if it is not a party, tax, expense, or company entity name.
+  if (opts.hasBankAlloc && !/\b(ltd|limited|pvt|private|llp|inc|corp|international|overseas|industries|enterprises|traders|trading|logistics|sons|company|fee|expenses?)\b/i.test(lower)) {
+    return { parentGroup: "Bank Accounts", nature: "ASSET", isBillwiseOn: false };
   }
   return opts.isDebit !== false
     ? { parentGroup: "Indirect Expenses", nature: "EXPENSE", isBillwiseOn: false }

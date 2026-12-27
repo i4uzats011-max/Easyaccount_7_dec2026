@@ -500,9 +500,13 @@ export async function generateSchedule3BalanceSheetAndNotes(opts: {
       (!/duties|tax|provision|loan|borrow/i.test(grpCtx(a)) && /\b(creditor|supplier|trade\s*payable)\b/i.test(a.name)));
   const isEffOtherLiab = (a: EnrichedAcc) => !a.mappedHeadingId && a.effectiveSide === "LIABILITY" && !isEffLtLoan(a) && !isEffCreditor(a);
   const isTaxOrDutyOnlyAsset = (a: EnrichedAcc) =>
-    /\b(input\s*(?:igst|cgst|sgst|utgst|gst|cess)|output\s*(?:igst|cgst|sgst|utgst|gst|cess)|igst|cgst|sgst|utgst|gst\s*electronic\s*cash|cash\s*ledger|bcd|sws|custom\s*duty|duty\s+payable|duties\s*&\s*taxes|tds\s*recei(?:v|a)[a-z]*|tcs\s*recei(?:v|a)[a-z]*)\b/i.test(
+    /\b(input\s*(?:igst|cgst|sgst|utgst|gst|cess)|output\s*(?:igst|cgst|sgst|utgst|gst|cess)|igst|cgst|sgst|utgst|gst\s*electronic\s*cash|cash\s*ledger|bcd|sws|custom\s*duty|duty\s+payable|duties\s*&\s*taxes|tds\s*recei(?:v|a)[a-z]*|tcs\s*recei(?:v|a)[a-z]*|bank\s*charges?|com+is+ion\s*to\s*bank|audit\s*fee|cfs\s*charges?|yard\s*charges?|shipping\s*line\s*charges?|transport\s*charges?)\b/i.test(
       a.name
     ) && !/\b(hdfc|icici|sbi|axis|kotak|pnb|bob|canara|union\s*bank|bank\s*a\/c|current\s*a\/c|savings?\s*a\/c|petty\s*cash|cash\s*in\s*hand)\b/i.test(a.name);
+  const looksLikeBankOrCashName = (name: string) =>
+    /\b(bank|hdfc|icici|sbi|axis|kotak|pnb|bob|baroda|canara|union\s*bank|idfc|indusind|rbl|federal|citi|hsbc|cash|petty|cheque|chq|\(cc\)|\(od\)|od\s*a\/c|cc\s*a\/c|current\s*a\/c|savings?\s*a\/c)\b/i.test(
+      name
+    );
   const isEffCashBank = (a: EnrichedAcc) =>
     !a.mappedHeadingId &&
     a.effectiveSide === "ASSET" &&
@@ -699,7 +703,24 @@ export async function generateSchedule3BalanceSheetAndNotes(opts: {
       lines: pickLines(isEffDebtor, false),
       ageing: agedReceivables.map((r) => ({ bucket: String(r.bucket), count: Number(r.cnt || 0), amount: Number(r.amt || 0) })),
     },
-    { noteNo: 10, title: "Cash & Cash Equivalents (Cash-in-Hand & Bank)", category: "BALANCE_SHEET", standardRef: "Sch III Cash & Bank", total: sumPred(isEffCashBank, false), lines: pickLines(isEffCashBank, false) },
+    {
+      noteNo: 10,
+      title: "Cash & Cash Equivalents (Cash-in-Hand & Bank)",
+      category: "BALANCE_SHEET",
+      standardRef: "Sch III Cash & Bank",
+      total: sumPred(isEffCashBank, false),
+      lines: pickLines(isEffCashBank, false),
+      flags: (() => {
+        const suspect = enriched.filter(
+          (a) => isEffCashBank(a) && Math.abs(a.netDr) > 0.005 && !looksLikeBankOrCashName(a.name)
+        );
+        return suspect.length > 0
+          ? [
+              `${suspect.length} active ledger(s) under 'Bank Accounts' lack bank/cash keywords (e.g. legacy XML BANKALLOCATIONS counterparty import). Review & remap via Trial Balance Mapper for Schedule III purity (GL masters unchanged).`,
+            ]
+          : [];
+      })(),
+    },
     { noteNo: 11, title: "Other Current & Non-Current Assets / Loans & Advances", category: "BALANCE_SHEET", standardRef: "Sch III Other Assets", total: sumPred(isEffOtherAsset, false), lines: pickLines(isEffOtherAsset, false) },
     { noteNo: 12, title: "Revenue from Operations (Net of Credit Notes)", category: "PNL", standardRef: isIndAs ? "Ind AS 115" : "AS-9", total: revenueNet, lines: pickLines((a) => a.effectiveSide === "PNL_INCOME", true) },
     { noteNo: 13, title: "Purchases, Direct Costs & Employee / Other Expenses", category: "PNL", standardRef: "Sch III P&L Expenses", total: expensesNet, lines: pickLines((a) => a.effectiveSide === "PNL_EXPENSE", false) },
