@@ -41,6 +41,8 @@ function decodeXml(s: string): string {
     .replace(/&#39;|&apos;/g, "'")
     .replace(/&#8217;|&#8216;/g, "'")
     .replace(/&#8211;|&#8212;/g, "-")
+    .replace(/&#(\d+);/g, (_, d) => String.fromCharCode(Number(d)))
+    .replace(/&#x([0-9a-f]+);/gi, (_, h) => String.fromCharCode(parseInt(h, 16)))
     .replace(/\s+/g, " ")
     .trim();
 }

@@ -320,9 +320,10 @@ export function GstWorkspacePanel({
     [currentEntity]
   );
 
+  const isNonGstEntity = Boolean(currentEntity && !currentEntity.is_gst_registered && !(currentEntity.gstin || "").trim());
   const activeGstStatus = useMemo(
-    () => resolveGstRegistrationStatusForDate(entityFeatures, resolvedRange.to),
-    [entityFeatures, resolvedRange.to]
+    () => (isNonGstEntity ? "NON-GST" : resolveGstRegistrationStatusForDate(entityFeatures, resolvedRange.to)),
+    [isNonGstEntity, entityFeatures, resolvedRange.to]
   );
 
   const autoFilingFreq: FilingCycleMode = useMemo(() => {
@@ -1096,11 +1097,13 @@ export function GstWorkspacePanel({
               className={`rounded-lg border px-2.5 py-1.5 font-bold ${
                 activeGstStatus === "ACTIVE"
                   ? "border-emerald-200 bg-emerald-50 text-emerald-800"
-                  : "border-rose-300 bg-rose-50 text-rose-800"
+                  : activeGstStatus === "NON-GST"
+                    ? "border-slate-300 bg-slate-100 text-slate-700"
+                    : "border-rose-300 bg-rose-50 text-rose-800"
               }`}
-              title="Resolved from Company GST Registration Status History for Period End Date"
+              title={activeGstStatus === "NON-GST" ? "This entity is not GST registered — pick a GSTIN subsidiary from the dropdown" : "Resolved from Company GST Registration Status History for Period End Date"}
             >
-              GST Status: {activeGstStatus}
+              GST Status: {activeGstStatus === "NON-GST" ? "NON-GST (N/A)" : activeGstStatus}
             </span>
             <button
               type="button"
@@ -2091,7 +2094,7 @@ export function GstWorkspacePanel({
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <div>
                   <h3 className="text-sm font-bold text-slate-900">GSTR-2A Dynamic ITC Reconciliation (Purchase Books vs Portal 2A)</h3>
-                  <p className="text-slate-500">Live fetch from `POST /v1/gstr2a/fetch` across B2B, CDNR, IMPG, ISD &amp; TCS/TDS tables.</p>
+                  <p className="text-slate-500">Live fetch via <code className="font-mono text-[11px] bg-slate-100 px-1 rounded">POST /v1/gstr2a/fetch</code> across B2B, CDNR, IMPG, ISD &amp; TCS/TDS tables.</p>
                 </div>
                 <div className="flex flex-wrap gap-2">
                   <select value={gstr2aTable} onChange={(e) => setGstr2aTable(e.target.value)} className="rounded-lg border border-slate-300 bg-slate-50 px-2.5 py-1.5 font-semibold">
@@ -2121,7 +2124,7 @@ export function GstWorkspacePanel({
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <div>
                   <h3 className="text-sm font-bold text-slate-900">GSTR-2B Static ITC Reconciliation (Purchase Books vs Portal 2B)</h3>
-                  <p className="text-slate-500">Fetch via `POST /v1/gstr2b/fetch`, regenerate on demand, match vendor bills &amp; auto-post missing purchases.</p>
+                  <p className="text-slate-500">Fetch via <code className="font-mono text-[11px] bg-slate-100 px-1 rounded">POST /v1/gstr2b/fetch</code>, regenerate on demand, match vendor bills &amp; auto-post missing purchases.</p>
                 </div>
                 <div className="flex flex-wrap gap-2">
                   <button type="button" disabled={busy} onClick={() => callGsp("gstr2b_fetch")} className="inline-flex items-center gap-1 rounded-lg bg-[#4c3cce] px-3 py-1.5 font-semibold text-white">
@@ -2579,7 +2582,7 @@ export function GstWorkspacePanel({
         <div className="bg-white border border-slate-200 rounded-xl p-5 shadow-sm space-y-4 text-xs">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div>
-              <h3 className="text-sm font-bold text-slate-900">E-Invoicing (`POST /v1/einvoice`) — {resolvedRange.from} to {resolvedRange.to}</h3>
+              <h3 className="text-sm font-bold text-slate-900">E-Invoicing (<code className="font-mono text-xs bg-slate-100 px-1 rounded">POST /v1/einvoice</code>) — {resolvedRange.from} to {resolvedRange.to}</h3>
               <p className="text-slate-500">Official gstinapi.in IRP v1.1 Endpoint for IRN Generation, Signed QR &amp; Cancellation (&lt;24h).</p>
             </div>
             <div className="flex gap-2 items-center">

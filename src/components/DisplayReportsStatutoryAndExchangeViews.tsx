@@ -35,6 +35,8 @@ export function StatutoryReportsRenderer({
   const [g1Tab, setG1Tab] = useState<"tables" | "hsn" | "vouchers" | "uncertain">("tables");
   const [g1SectionFilter, setG1SectionFilter] = useState<string>("ALL");
   const [utilTab, setUtilTab] = useState<"rates" | "uqc" | "validate">("validate");
+  const [utilSearch, setUtilSearch] = useState("");
+  const [utilPage, setUtilPage] = useState(0);
   const [exceptionsOnly, setExceptionsOnly] = useState(false);
   const [arnInput, setArnInput] = useState("");
   const [msmeDraft, setMsmeDraft] = useState<Record<string, { enterpriseType: string; udyamRegNo: string; activityType: string; defaultCreditPeriod: number; maintainBillByBill: boolean }>>({});
@@ -703,22 +705,46 @@ export function StatutoryReportsRenderer({
   }
 
   if (subReport === "gst_utilities") {
-    const parties = ((util.validateParties as Array<Record<string, unknown>>) ?? []).filter((p) => !exceptionsOnly || Boolean(p.isException));
+    const uQ = utilSearch.trim().toLowerCase();
+    const partiesAll = ((util.validateParties as Array<Record<string, unknown>>) ?? []).filter(
+      (p) => (!exceptionsOnly || Boolean(p.isException)) && (!uQ || `${p.name || ""} ${p.gstin || ""} ${p.pan || ""}`.toLowerCase().includes(uQ))
+    );
     const units = (util.units as Array<Record<string, unknown>>) ?? [];
-    const rateItems = (util.gstRateSetupItems as Array<Record<string, unknown>>) ?? [];
+    const rateItemsAll = ((util.gstRateSetupItems as Array<Record<string, unknown>>) ?? []).filter(
+      (it) => !uQ || `${it.name || ""} ${it.hsnSac || ""}`.toLowerCase().includes(uQ)
+    );
+    const UTIL_PAGE = 50;
+    const activeTotal = utilTab === "rates" ? rateItemsAll.length : partiesAll.length;
+    const totalUtilPages = Math.max(1, Math.ceil(activeTotal / UTIL_PAGE));
+    const safeUtilPage = Math.min(utilPage, totalUtilPages - 1);
+    const parties = partiesAll.slice(safeUtilPage * UTIL_PAGE, (safeUtilPage + 1) * UTIL_PAGE);
+    const rateItems = rateItemsAll.slice(safeUtilPage * UTIL_PAGE, (safeUtilPage + 1) * UTIL_PAGE);
     return (
       <div className="space-y-3 text-xs">
-        <div className="flex flex-wrap gap-1.5">
+        <div className="flex flex-wrap items-center gap-1.5">
           {[
             { id: "validate", label: "Validate Party GSTIN/UIN" },
             { id: "rates", label: "GST Rate Setup" },
             { id: "uqc", label: "Map UoM - UQC" },
           ].map((b) => (
-            <button key={b.id} type="button" onClick={() => setUtilTab(b.id as typeof utilTab)} className={`rounded-lg px-3 py-1.5 font-semibold border ${utilTab === b.id ? "bg-[#4c3cce] text-white border-[#4c3cce]" : "bg-white border-slate-300"}`}>{b.label}</button>
+            <button key={b.id} type="button" onClick={() => { setUtilTab(b.id as typeof utilTab); setUtilPage(0); }} className={`rounded-lg px-3 py-1.5 font-semibold border ${utilTab === b.id ? "bg-[#4c3cce] text-white border-[#4c3cce]" : "bg-white border-slate-300"}`}>{b.label}</button>
           ))}
+          {utilTab !== "uqc" && (
+            <>
+              <input
+                value={utilSearch}
+                onChange={(e) => { setUtilSearch(e.target.value); setUtilPage(0); }}
+                placeholder={utilTab === "rates" ? "Search item / HSN..." : "Search party / GSTIN / PAN..."}
+                className="rounded-lg border border-slate-300 bg-white px-2.5 py-1 text-[11px] w-48"
+              />
+              <span className="text-[10px] text-slate-500">Page {safeUtilPage + 1}/{totalUtilPages} ({activeTotal})</span>
+              <button type="button" disabled={safeUtilPage <= 0} onClick={() => setUtilPage((p) => Math.max(0, p - 1))} className="rounded border border-slate-300 bg-white px-2 py-0.5 text-[11px] disabled:opacity-40">←</button>
+              <button type="button" disabled={safeUtilPage >= totalUtilPages - 1} onClick={() => setUtilPage((p) => Math.min(totalUtilPages - 1, p + 1))} className="rounded border border-slate-300 bg-white px-2 py-0.5 text-[11px] disabled:opacity-40">→</button>
+            </>
+          )}
           {utilTab === "validate" && (
             <label className="ml-auto flex items-center gap-1.5 font-semibold cursor-pointer">
-              <input type="checkbox" checked={exceptionsOnly} onChange={(e) => setExceptionsOnly(e.target.checked)} />
+              <input type="checkbox" checked={exceptionsOnly} onChange={(e) => { setExceptionsOnly(e.target.checked); setUtilPage(0); }} />
               Exceptions Only (F8)
             </label>
           )}

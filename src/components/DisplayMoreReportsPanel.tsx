@@ -670,7 +670,7 @@ export function DisplayMoreReportsPanel({
         )}
 
         {/* Main Report Stage */}
-        <main className="min-w-0 max-w-full p-3 sm:p-4 space-y-3 overflow-x-auto">
+        <div className="min-w-0 max-w-full p-3 sm:p-4 space-y-3 overflow-x-auto">
           {/* Unified Breadcrumb + Strictly Relevant Contextual Controls Toolbar */}
           <div className="flex flex-wrap items-center justify-between gap-2 bg-slate-50 border border-slate-200 rounded-xl px-3 py-2 text-[11px]">
             <div className="flex flex-wrap items-center gap-1 font-semibold text-slate-500">
@@ -1021,7 +1021,7 @@ export function DisplayMoreReportsPanel({
               onStatus={(msg) => setStatusMsg(msg)}
             />
           )}
-        </main>
+        </div>
       </div>
 
       {showF12Config && (

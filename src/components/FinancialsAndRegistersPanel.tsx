@@ -618,50 +618,62 @@ export function FinancialsAndRegistersPanel({
             ))}
           </div>
 
-          {finTab === "cashflow" && (
+          {finTab === "cashflow" && (() => {
+            const liveInflow = finStats.operatingInflow > 0
+              ? finStats.operatingInflow
+              : entityVouchers.filter((v) => v.status === "POSTED" && (v.voucher_type === "RECEIPT" || (v.voucher_type === "SALES" && Number(v.paid_amount || 0) > 0))).reduce((s, v) => s + (v.voucher_type === "RECEIPT" ? Number(v.total_amount || 0) : Number(v.paid_amount || 0)), 0);
+            const liveOutflow = finStats.operatingOutflow > 0
+              ? finStats.operatingOutflow
+              : entityVouchers.filter((v) => v.status === "POSTED" && (v.voucher_type === "PAYMENT" || ((v.voucher_type === "PURCHASE" || v.voucher_type === "EXPENSE") && Number(v.paid_amount || 0) > 0))).reduce((s, v) => s + (v.voucher_type === "PAYMENT" ? Number(v.total_amount || 0) : Number(v.paid_amount || 0)), 0);
+            const liveNet = liveInflow - liveOutflow;
+            return (
             <div className="bg-white border border-slate-200 rounded-xl p-5 shadow-sm space-y-4 text-xs">
-              <div className="grid grid-cols-1 sm:grid-cols-4 gap-3">
-                <div className="rounded-xl border border-emerald-200 bg-emerald-50/70 p-3.5">
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+                <div className="rounded-xl border border-emerald-200 bg-emerald-50/70 p-3.5 min-w-0">
                   <div className="text-[10px] font-bold text-emerald-700 uppercase">Cash Inflow (Collected)</div>
-                  <div className="text-lg font-extrabold font-mono text-emerald-800 mt-1">₹{fmt(finStats.operatingInflow)}</div>
+                  <div className="text-sm sm:text-base font-extrabold font-mono text-emerald-800 mt-1 break-all">₹{fmt(liveInflow)}</div>
                 </div>
-                <div className="rounded-xl border border-rose-200 bg-rose-50/70 p-3.5">
+                <div className="rounded-xl border border-rose-200 bg-rose-50/70 p-3.5 min-w-0">
                   <div className="text-[10px] font-bold text-rose-700 uppercase">Cash Outflow (Paid)</div>
-                  <div className="text-lg font-extrabold font-mono text-rose-800 mt-1">₹{fmt(finStats.operatingOutflow)}</div>
+                  <div className="text-sm sm:text-base font-extrabold font-mono text-rose-800 mt-1 break-all">₹{fmt(liveOutflow)}</div>
                 </div>
-                <div className="rounded-xl border border-indigo-200 bg-indigo-50/70 p-3.5">
+                <div className="rounded-xl border border-indigo-200 bg-indigo-50/70 p-3.5 min-w-0">
                   <div className="text-[10px] font-bold text-[#4c3cce] uppercase">Net Operating Cash Flow</div>
-                  <div className="text-lg font-extrabold font-mono text-[#4c3cce] mt-1">₹{fmt(finStats.netOperatingCash)}</div>
+                  <div className="text-sm sm:text-base font-extrabold font-mono text-[#4c3cce] mt-1 break-all">{liveNet < 0 ? "-" : ""}₹{fmt(Math.abs(liveNet))}</div>
                 </div>
-                <div className="rounded-xl border border-slate-200 bg-slate-50 p-3.5">
+                <div className="rounded-xl border border-slate-200 bg-slate-50 p-3.5 min-w-0">
                   <div className="text-[10px] font-bold text-slate-500 uppercase">Closing Cash &amp; Bank</div>
-                  <div className="text-lg font-extrabold font-mono text-slate-900 mt-1">₹{fmt(finStats.bankOpening + cashClosing)}</div>
+                  <div className="text-sm sm:text-base font-extrabold font-mono text-slate-900 mt-1 break-all">₹{fmt(finStats.bankOpening + cashClosing)}</div>
                 </div>
+              </div>
+              <div className="text-[11px] text-slate-500">
+                Tip: Open <b>Menu → Financials &amp; Cash Flow → Cash Flow Statement</b> for the full April–March monthly breakdown with 4-level PostgreSQL drill-down.
               </div>
             </div>
-          )}
+            );
+          })()}
 
           {finTab === "working_capital" && (
-            <div className="bg-white border border-slate-200 rounded-xl p-5 shadow-sm grid grid-cols-1 sm:grid-cols-5 gap-3 text-xs">
-              <div className="rounded-xl border border-indigo-200 bg-indigo-50/70 p-3.5">
+            <div className="bg-white border border-slate-200 rounded-xl p-5 shadow-sm grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3 text-xs">
+              <div className="rounded-xl border border-indigo-200 bg-indigo-50/70 p-3.5 min-w-0">
                 <div className="text-[10px] font-bold text-[#4c3cce] uppercase">Net Working Capital</div>
-                <div className="text-lg font-extrabold font-mono text-[#4c3cce] mt-1">₹{fmt(finStats.workingCapital)}</div>
+                <div className="text-sm sm:text-base font-extrabold font-mono text-[#4c3cce] mt-1 break-all">₹{fmt(finStats.workingCapital)}</div>
               </div>
-              <div className="rounded-xl border border-slate-200 bg-slate-50 p-3.5">
+              <div className="rounded-xl border border-slate-200 bg-slate-50 p-3.5 min-w-0">
                 <div className="text-[10px] font-bold text-slate-500 uppercase">Current Ratio</div>
-                <div className="text-lg font-extrabold font-mono text-slate-900 mt-1">{finStats.currentRatio.toFixed(2)}x</div>
+                <div className="text-sm sm:text-base font-extrabold font-mono text-slate-900 mt-1 break-all">{finStats.currentRatio.toFixed(2)}x</div>
               </div>
-              <div className="rounded-xl border border-slate-200 bg-slate-50 p-3.5">
+              <div className="rounded-xl border border-slate-200 bg-slate-50 p-3.5 min-w-0">
                 <div className="text-[10px] font-bold text-slate-500 uppercase">Debtors Days (DSO)</div>
-                <div className="text-lg font-extrabold font-mono text-slate-900 mt-1">{finStats.dsoDays} Days</div>
+                <div className="text-sm sm:text-base font-extrabold font-mono text-slate-900 mt-1 break-all">{finStats.dsoDays} Days</div>
               </div>
-              <div className="rounded-xl border border-slate-200 bg-slate-50 p-3.5">
+              <div className="rounded-xl border border-slate-200 bg-slate-50 p-3.5 min-w-0">
                 <div className="text-[10px] font-bold text-slate-500 uppercase">Creditors Days (DPO)</div>
-                <div className="text-lg font-extrabold font-mono text-slate-900 mt-1">{finStats.dpoDays} Days</div>
+                <div className="text-sm sm:text-base font-extrabold font-mono text-slate-900 mt-1 break-all">{finStats.dpoDays} Days</div>
               </div>
-              <div className="rounded-xl border border-slate-200 bg-slate-50 p-3.5">
+              <div className="rounded-xl border border-slate-200 bg-slate-50 p-3.5 min-w-0">
                 <div className="text-[10px] font-bold text-slate-500 uppercase">Stock in Hand</div>
-                <div className="text-lg font-extrabold font-mono text-slate-900 mt-1">₹{fmt(finStats.stockValuation)}</div>
+                <div className="text-sm sm:text-base font-extrabold font-mono text-slate-900 mt-1 break-all">₹{fmt(finStats.stockValuation)}</div>
               </div>
             </div>
           )}
@@ -723,23 +735,23 @@ export function FinancialsAndRegistersPanel({
             return (
               <div className="space-y-4 text-xs">
                 {/* Summary KPI Strip */}
-                <div className="grid grid-cols-1 sm:grid-cols-4 gap-3">
-                  <div className="rounded-xl border border-slate-200 bg-white p-3.5 shadow-sm">
+                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+                  <div className="rounded-xl border border-slate-200 bg-white p-3.5 shadow-sm min-w-0">
                     <div className="text-[10px] font-bold text-slate-500 uppercase">Revenue / Sales</div>
-                    <div className="text-lg font-extrabold font-mono text-slate-900 mt-1">₹{fmt(revenue)}</div>
+                    <div className="text-sm sm:text-base font-extrabold font-mono text-slate-900 mt-1 break-all">₹{fmt(revenue)}</div>
                   </div>
-                  <div className="rounded-xl border border-slate-200 bg-white p-3.5 shadow-sm">
+                  <div className="rounded-xl border border-slate-200 bg-white p-3.5 shadow-sm min-w-0">
                     <div className="text-[10px] font-bold text-slate-500 uppercase">Total Expenses</div>
-                    <div className="text-lg font-extrabold font-mono text-rose-700 mt-1">₹{fmt(expenses)}</div>
+                    <div className="text-sm sm:text-base font-extrabold font-mono text-rose-700 mt-1 break-all">₹{fmt(expenses)}</div>
                   </div>
-                  <div className="rounded-xl border border-emerald-200 bg-emerald-50 p-3.5 shadow-sm">
+                  <div className="rounded-xl border border-emerald-200 bg-emerald-50 p-3.5 shadow-sm min-w-0">
                     <div className="text-[10px] font-bold text-emerald-700 uppercase">Net Profit / (Loss)</div>
-                    <div className="text-lg font-extrabold font-mono text-emerald-800 mt-1">₹{fmt(computedNetProfit)}</div>
+                    <div className="text-sm sm:text-base font-extrabold font-mono text-emerald-800 mt-1 break-all">₹{fmt(computedNetProfit)}</div>
                   </div>
-                  <div className={`rounded-xl border p-3.5 shadow-sm ${isBalanced ? "border-emerald-300 bg-emerald-50" : "border-amber-300 bg-amber-50"}`}>
+                  <div className={`rounded-xl border p-3.5 shadow-sm min-w-0 ${isBalanced ? "border-emerald-300 bg-emerald-50" : "border-amber-300 bg-amber-50"}`}>
                     <div className="text-[10px] font-bold uppercase text-slate-600">Balance Sheet Check</div>
-                    <div className={`text-sm font-extrabold mt-1 flex items-center gap-1.5 ${isBalanced ? "text-emerald-800" : "text-amber-800"}`}>
-                      <CheckCircle2 className="h-4 w-4" />
+                    <div className={`text-sm font-extrabold mt-1 flex items-center gap-1.5 break-all ${isBalanced ? "text-emerald-800" : "text-amber-800"}`}>
+                      <CheckCircle2 className="h-4 w-4 shrink-0" />
                       {isBalanced ? "Balanced ✓" : `Diff ₹${fmt(bsDiff)}`}
                     </div>
                   </div>
@@ -1121,7 +1133,7 @@ export function FinancialsAndRegistersPanel({
                                     {bsShowTxns && (drVal > 0 || crVal > 0) && (
                                       <span className="text-sky-700">Dr ₹{fmt(drVal)} / <span className="text-emerald-700">Cr ₹{fmt(crVal)}</span></span>
                                     )}
-                                    {bsShowClosing && <span className="text-xs font-semibold text-slate-900">₹{fmt(r.amount)}</span>}
+                                    {bsShowClosing && <span className={`text-xs font-semibold ${r.amount < 0 ? "text-rose-700" : "text-slate-900"}`}>{r.amount < 0 ? `(-)₹${fmt(Math.abs(r.amount))}` : `₹${fmt(r.amount)}`}</span>}
                                   </span>
                                 </button>
                               );
@@ -1190,7 +1202,7 @@ export function FinancialsAndRegistersPanel({
                                     {bsShowTxns && (drVal > 0 || crVal > 0) && (
                                       <span className="text-sky-700">Dr ₹{fmt(drVal)} / <span className="text-emerald-700">Cr ₹{fmt(crVal)}</span></span>
                                     )}
-                                    {bsShowClosing && <span className="text-xs font-semibold text-slate-900">₹{fmt(r.amount)}</span>}
+                                    {bsShowClosing && <span className={`text-xs font-semibold ${r.amount < 0 ? "text-rose-700" : "text-slate-900"}`}>{r.amount < 0 ? `(-)₹${fmt(Math.abs(r.amount))}` : `₹${fmt(r.amount)}`}</span>}
                                   </span>
                                 </button>
                               );

@@ -637,19 +637,19 @@ export function SmartErpChatbot({
   }
 
   return (
-    <div className="fixed bottom-5 right-5 z-40">
+    <div className="fixed bottom-3 right-3 z-40">
       {isFloatingOpen ? (
         <div className="w-[440px] max-w-[94vw] shadow-2xl rounded-2xl">{chatBody}</div>
       ) : (
         <button
           type="button"
           onClick={() => setIsFloatingOpen(true)}
-          className="inline-flex items-center gap-2 rounded-full bg-gradient-to-r from-[#1c1f2e] to-[#4c3cce] hover:brightness-110 text-white px-4 py-3 text-xs font-bold shadow-xl border border-white/20 transition"
+          className="inline-flex items-center gap-1.5 rounded-full bg-gradient-to-r from-[#1c1f2e] to-[#4c3cce] hover:brightness-110 text-white px-3 py-2 text-[11px] font-bold shadow-lg border border-white/20 transition opacity-95 hover:opacity-100"
         >
-          <MessageSquare className="h-4 w-4 text-emerald-300" />
-          <span>Ask {tenantName} Chatbot</span>
-          <span className="rounded-full bg-emerald-400/20 border border-emerald-300/40 px-1.5 py-0.5 text-[10px] font-mono text-emerald-200">
-            17 ML
+          <MessageSquare className="h-3.5 w-3.5 text-emerald-300" />
+          <span>Ask {tenantName} AI</span>
+          <span className="rounded-full bg-emerald-400/20 border border-emerald-300/40 px-1 py-0.5 text-[9px] font-mono text-emerald-200">
+            ML
           </span>
         </button>
       )}

@@ -33,6 +33,10 @@ export function InventoryAndAuditReportsRenderer({
   const [activeStockItemName, setActiveStockItemName] = useState<string | null>(null);
   const [selectedGodown, setSelectedGodown] = useState<string | null>(null);
   const [showAltUnits, setShowAltUnits] = useState(true);
+  const [stockSearch, setStockSearch] = useState("");
+  const [stockPage, setStockPage] = useState(0);
+  const [stockQuerySearch, setStockQuerySearch] = useState("");
+  const STOCK_PAGE_SIZE = 50;
 
   async function mutateAudit(voucherIds: string[], auditStatus?: string, isManuallySampled?: boolean) {
     const res = await fetch("/api/accounting/display-reports", {
@@ -61,6 +65,13 @@ export function InventoryAndAuditReportsRenderer({
     const filteredByGodownItems = activeGodownObj?.itemKeys?.length
       ? items.filter((it) => activeGodownObj.itemKeys!.includes(String(it.id)) || activeGodownObj.itemKeys!.includes(String(it.name)))
       : items;
+    const stkQ = stockSearch.trim().toLowerCase();
+    const searchedStockItems = stkQ
+      ? filteredByGodownItems.filter((it) => `${it.name || ""} ${it.hsnCode || ""} ${it.sku || ""}`.toLowerCase().includes(stkQ))
+      : filteredByGodownItems;
+    const totalStockPages = Math.max(1, Math.ceil(searchedStockItems.length / STOCK_PAGE_SIZE));
+    const safeStockPage = Math.min(stockPage, totalStockPages - 1);
+    const pagedStockItems = searchedStockItems.slice(safeStockPage * STOCK_PAGE_SIZE, (safeStockPage + 1) * STOCK_PAGE_SIZE);
     const monthly = (data.selectedItemMonthly as Array<Record<string, unknown>>) ?? [];
     const vchs = (data.selectedItemVouchers as Array<Record<string, unknown>>) ?? [];
     const monthIndexByShort: Record<string, string> = {
@@ -125,7 +136,7 @@ export function InventoryAndAuditReportsRenderer({
                 <button
                   key={g.godownName}
                   type="button"
-                  onClick={() => setSelectedGodown((prev) => (prev === g.godownName ? null : g.godownName))}
+                  onClick={() => { setSelectedGodown((prev) => (prev === g.godownName ? null : g.godownName)); setStockPage(0); }}
                   className={`rounded-lg border p-2.5 text-left cursor-pointer transition ${
                     selectedGodown === g.godownName
                       ? "border-[#4c3cce] bg-indigo-50 ring-1 ring-indigo-300"
@@ -143,14 +154,28 @@ export function InventoryAndAuditReportsRenderer({
           </div>
         )}
 
-        <div className="flex items-center justify-between gap-2 text-[11px]">
-          <span className="font-semibold text-slate-600">
-            Stock Summary Matrix: Opening | Inward (Purchase/In) | Outward (Sale/Out) | Closing — Qty, Rate &amp; Amount
-          </span>
-          <label className="inline-flex items-center gap-1.5 font-semibold text-[#4c3cce] cursor-pointer">
-            <input type="checkbox" checked={showAltUnits} onChange={(e) => setShowAltUnits(e.target.checked)} className="accent-[#4c3cce]" />
-            Show Alt Units
-          </label>
+        <div className="flex flex-wrap items-center justify-between gap-2 text-[11px]">
+          <div className="flex flex-wrap items-center gap-2">
+            <span className="font-semibold text-slate-600">
+              Stock Summary ({searchedStockItems.length} Items • Page {safeStockPage + 1}/{totalStockPages})
+            </span>
+            <input
+              value={stockSearch}
+              onChange={(e) => { setStockSearch(e.target.value); setStockPage(0); }}
+              placeholder="Search item / HSN / SKU..."
+              className="rounded-lg border border-slate-300 bg-white px-2.5 py-1 text-[11px] w-48"
+            />
+          </div>
+          <div className="flex items-center gap-3">
+            <div className="inline-flex items-center gap-1">
+              <button type="button" disabled={safeStockPage <= 0} onClick={() => setStockPage((p) => Math.max(0, p - 1))} className="rounded border border-slate-300 bg-white px-2 py-0.5 disabled:opacity-40">← Prev</button>
+              <button type="button" disabled={safeStockPage >= totalStockPages - 1} onClick={() => setStockPage((p) => Math.min(totalStockPages - 1, p + 1))} className="rounded border border-slate-300 bg-white px-2 py-0.5 disabled:opacity-40">Next →</button>
+            </div>
+            <label className="inline-flex items-center gap-1.5 font-semibold text-[#4c3cce] cursor-pointer">
+              <input type="checkbox" checked={showAltUnits} onChange={(e) => setShowAltUnits(e.target.checked)} className="accent-[#4c3cce]" />
+              Show Alt Units
+            </label>
+          </div>
         </div>
 
         <div className="overflow-x-auto rounded-xl border border-slate-200">
@@ -179,7 +204,7 @@ export function InventoryAndAuditReportsRenderer({
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-100 font-mono">
-              {filteredByGodownItems.map((it) => {
+              {pagedStockItems.map((it) => {
                 const altU = String(it.altUnit || "");
                 const selectThis = () => {
                   setActiveStockItemName(String(it.name));
@@ -404,17 +429,34 @@ export function InventoryAndAuditReportsRenderer({
   if (subReport === "stock_query") {
     const q = data.stockQuery360 as Record<string, unknown> | null;
     const items = (data.stockList as Array<Record<string, unknown>>) ?? [];
+    const sqQ = stockQuerySearch.trim().toLowerCase();
+    const matchedQueryItems = sqQ
+      ? items.filter((it) => `${it.name || ""} ${it.hsnCode || ""} ${it.sku || ""}`.toLowerCase().includes(sqQ))
+      : items;
+    const cappedQueryItems = matchedQueryItems.slice(0, 150);
+    if (q && q.id && !cappedQueryItems.some((it) => String(it.id) === String(q.id))) {
+      const sel = items.find((it) => String(it.id) === String(q.id));
+      if (sel) cappedQueryItems.unshift(sel);
+    }
     if (!q) {
       return (
         <div className="space-y-2 text-xs">
-          <div className="font-semibold text-slate-700">Select a stock item to inspect full 360° Stock Query ({items.length} items):</div>
-          {items.length === 0 ? (
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="font-semibold text-slate-700">Select a stock item to inspect full 360° Stock Query ({matchedQueryItems.length} of {items.length} items):</div>
+            <input
+              value={stockQuerySearch}
+              onChange={(e) => setStockQuerySearch(e.target.value)}
+              placeholder="Search item / HSN / SKU..."
+              className="rounded-lg border border-slate-300 bg-white px-2.5 py-1 text-[11px] w-56"
+            />
+          </div>
+          {matchedQueryItems.length === 0 ? (
             <div className="rounded-lg border border-amber-200 bg-amber-50 p-4 text-amber-900">
-              No stock items found in selected entity/period. Ensure an item exists in Stock Master or widen the From–To period dates.
+              No stock items found matching filter. Ensure an item exists in Stock Master or clear the search box.
             </div>
           ) : (
             <div className="flex flex-wrap gap-1.5">
-              {items.slice(0, 60).map((it) => (
+              {matchedQueryItems.slice(0, 60).map((it) => (
                 <button
                   key={String(it.id)}
                   type="button"
@@ -433,20 +475,27 @@ export function InventoryAndAuditReportsRenderer({
       <div className="space-y-3 text-xs">
         <div className="flex flex-wrap items-center gap-2">
           <label className="font-semibold text-slate-600">Switch Item:</label>
+          <input
+            value={stockQuerySearch}
+            onChange={(e) => setStockQuerySearch(e.target.value)}
+            placeholder="Filter items..."
+            className="rounded-lg border border-slate-300 bg-white px-2.5 py-1 text-[11px] w-44"
+          />
           <select
             value={String(q.id || "")}
             onChange={(e) => {
               const found = items.find((x) => String(x.id) === e.target.value);
               if (found) onSelectStockItem(String(found.id), String(found.name));
             }}
-            className="rounded-lg border border-slate-300 bg-white px-2.5 py-1 font-semibold"
+            className="rounded-lg border border-slate-300 bg-white px-2.5 py-1 font-semibold max-w-sm"
           >
-            {items.map((it) => (
+            {cappedQueryItems.map((it) => (
               <option key={String(it.id)} value={String(it.id)}>
                 {String(it.name)} ({String(it.qtyOnHand ?? 0)} {String(it.unit ?? "")})
               </option>
             ))}
           </select>
+          <span className="text-[10px] text-slate-500">Showing {cappedQueryItems.length}/{matchedQueryItems.length} matches</span>
         </div>
         <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5 rounded-xl border border-indigo-200 bg-indigo-50/40 p-3">
           <div><div className="text-[10px] text-slate-500">Item Name</div><div className="font-bold text-slate-900">{String(q.name)}</div></div>
@@ -500,55 +549,85 @@ export function InventoryAndAuditReportsRenderer({
 
   if (subReport === "movement_analysis" || subReport === "ageing_analysis" || subReport === "cost_estimation") {
     const items = (data.stockList as Array<Record<string, unknown>>) ?? [];
+    const stQ = stockSearch.trim().toLowerCase();
+    const filteredItems = stQ
+      ? items.filter((it) => `${it.name || ""} ${it.hsnCode || ""} ${it.sku || ""}`.toLowerCase().includes(stQ))
+      : items;
+    const totalPages = Math.max(1, Math.ceil(filteredItems.length / STOCK_PAGE_SIZE));
+    const safePage = Math.min(stockPage, totalPages - 1);
+    const pagedItems = filteredItems.slice(safePage * STOCK_PAGE_SIZE, (safePage + 1) * STOCK_PAGE_SIZE);
+    const pagerBar = (
+      <div className="flex flex-wrap items-center justify-between gap-2 text-[11px]">
+        <div className="flex flex-wrap items-center gap-2">
+          <span className="font-semibold text-slate-600">
+            Showing {pagedItems.length} of {filteredItems.length} items (Page {safePage + 1}/{totalPages})
+          </span>
+          <input
+            value={stockSearch}
+            onChange={(e) => { setStockSearch(e.target.value); setStockPage(0); }}
+            placeholder="Search item / HSN / SKU..."
+            className="rounded-lg border border-slate-300 bg-white px-2.5 py-1 text-[11px] w-48"
+          />
+        </div>
+        <div className="inline-flex items-center gap-1">
+          <button type="button" disabled={safePage <= 0} onClick={() => setStockPage((p) => Math.max(0, p - 1))} className="rounded border border-slate-300 bg-white px-2 py-0.5 disabled:opacity-40">← Prev</button>
+          <button type="button" disabled={safePage >= totalPages - 1} onClick={() => setStockPage((p) => Math.min(totalPages - 1, p + 1))} className="rounded border border-slate-300 bg-white px-2 py-0.5 disabled:opacity-40">Next →</button>
+        </div>
+      </div>
+    );
     if (subReport === "ageing_analysis") {
       return (
-        <div className="overflow-x-auto rounded-xl border border-slate-200">
-          <table className="w-full text-[11px] font-mono">
-            <thead className="bg-slate-100 border-b text-slate-700">
-              <tr>
-                <th className="py-2 px-3 text-left font-sans">Particulars</th>
-                <th className="py-2 px-2 text-right">Total Qty</th>
-                <th className="py-2 px-2 text-right">&lt; 45 days</th>
-                <th className="py-2 px-2 text-right">45–90 days</th>
-                <th className="py-2 px-2 text-right">90–180 days</th>
-                <th className="py-2 px-2 text-right">&gt; 180 days</th>
-              </tr>
-            </thead>
-            <tbody className="divide-y divide-slate-100">
-              {items.length === 0 ? (
-                <tr><td colSpan={6} className="py-6 text-center text-slate-400 font-sans">No stock items found in selected entity/period.</td></tr>
-              ) : items.map((it) => {
-                const ag = (it.ageing as Record<string, number>) ?? {};
-                return (
-                  <tr key={String(it.id)} onClick={() => onSelectStockItem(String(it.id), String(it.name))} className="hover:bg-slate-50 cursor-pointer">
-                    <td className="py-1.5 px-3 font-sans font-semibold">{String(it.name)}</td>
-                    <td className={`py-1.5 px-2 text-right font-bold ${Number(it.qtyOnHand) < 0 ? "text-rose-700" : ""}`}>{String(it.qtyOnHand)}</td>
-                    <td className="py-1.5 px-2 text-right">{ag.b0Qty || 0}{!hideValue && ag.b0Val ? ` (₹${fmtInr(ag.b0Val)})` : ""}</td>
-                    <td className="py-1.5 px-2 text-right">{ag.b1Qty || 0}{!hideValue && ag.b1Val ? ` (₹${fmtInr(ag.b1Val)})` : ""}</td>
-                    <td className="py-1.5 px-2 text-right">{ag.b2Qty || 0}{!hideValue && ag.b2Val ? ` (₹${fmtInr(ag.b2Val)})` : ""}</td>
-                    <td className="py-1.5 px-2 text-right text-amber-800">{ag.b3Qty || 0}{!hideValue && ag.b3Val ? ` (₹${fmtInr(ag.b3Val)})` : ""}</td>
-                  </tr>
-                );
-              })}
-            </tbody>
-            {items.length > 0 && (
-              <tfoot className="bg-slate-900 text-white font-bold">
+        <div className="space-y-2">
+          {pagerBar}
+          <div className="overflow-x-auto rounded-xl border border-slate-200">
+            <table className="w-full text-[11px] font-mono">
+              <thead className="bg-slate-100 border-b text-slate-700">
                 <tr>
-                  <td className="py-2 px-3 font-sans">TOTAL ({items.length} Items)</td>
-                  <td className="py-2 px-2 text-right">{items.reduce((s, it) => s + Number(it.qtyOnHand || 0), 0).toFixed(2)}</td>
-                  <td className="py-2 px-2 text-right">{items.reduce((s, it) => s + Number(((it.ageing as Record<string, number>)?.b0Qty) || 0), 0).toFixed(2)}</td>
-                  <td className="py-2 px-2 text-right">{items.reduce((s, it) => s + Number(((it.ageing as Record<string, number>)?.b1Qty) || 0), 0).toFixed(2)}</td>
-                  <td className="py-2 px-2 text-right">{items.reduce((s, it) => s + Number(((it.ageing as Record<string, number>)?.b2Qty) || 0), 0).toFixed(2)}</td>
-                  <td className="py-2 px-2 text-right">{items.reduce((s, it) => s + Number(((it.ageing as Record<string, number>)?.b3Qty) || 0), 0).toFixed(2)}</td>
+                  <th className="py-2 px-3 text-left font-sans">Particulars</th>
+                  <th className="py-2 px-2 text-right">Total Qty</th>
+                  <th className="py-2 px-2 text-right">&lt; 45 days</th>
+                  <th className="py-2 px-2 text-right">45–90 days</th>
+                  <th className="py-2 px-2 text-right">90–180 days</th>
+                  <th className="py-2 px-2 text-right">&gt; 180 days</th>
                 </tr>
-              </tfoot>
-            )}
-          </table>
+              </thead>
+              <tbody className="divide-y divide-slate-100">
+                {pagedItems.length === 0 ? (
+                  <tr><td colSpan={6} className="py-6 text-center text-slate-400 font-sans">No stock items found in selected entity/period.</td></tr>
+                ) : pagedItems.map((it) => {
+                  const ag = (it.ageing as Record<string, number>) ?? {};
+                  return (
+                    <tr key={String(it.id)} onClick={() => onSelectStockItem(String(it.id), String(it.name))} className="hover:bg-slate-50 cursor-pointer">
+                      <td className="py-1.5 px-3 font-sans font-semibold">{String(it.name)}</td>
+                      <td className={`py-1.5 px-2 text-right font-bold ${Number(it.qtyOnHand) < 0 ? "text-rose-700" : ""}`}>{String(it.qtyOnHand)}</td>
+                      <td className="py-1.5 px-2 text-right">{ag.b0Qty || 0}{!hideValue && ag.b0Val ? ` (₹${fmtInr(ag.b0Val)})` : ""}</td>
+                      <td className="py-1.5 px-2 text-right">{ag.b1Qty || 0}{!hideValue && ag.b1Val ? ` (₹${fmtInr(ag.b1Val)})` : ""}</td>
+                      <td className="py-1.5 px-2 text-right">{ag.b2Qty || 0}{!hideValue && ag.b2Val ? ` (₹${fmtInr(ag.b2Val)})` : ""}</td>
+                      <td className="py-1.5 px-2 text-right text-amber-800">{ag.b3Qty || 0}{!hideValue && ag.b3Val ? ` (₹${fmtInr(ag.b3Val)})` : ""}</td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+              {filteredItems.length > 0 && (
+                <tfoot className="bg-slate-900 text-white font-bold">
+                  <tr>
+                    <td className="py-2 px-3 font-sans">TOTAL ({filteredItems.length} Items)</td>
+                    <td className="py-2 px-2 text-right">{filteredItems.reduce((s, it) => s + Number(it.qtyOnHand || 0), 0).toFixed(2)}</td>
+                    <td className="py-2 px-2 text-right">{filteredItems.reduce((s, it) => s + Number(((it.ageing as Record<string, number>)?.b0Qty) || 0), 0).toFixed(2)}</td>
+                    <td className="py-2 px-2 text-right">{filteredItems.reduce((s, it) => s + Number(((it.ageing as Record<string, number>)?.b1Qty) || 0), 0).toFixed(2)}</td>
+                    <td className="py-2 px-2 text-right">{filteredItems.reduce((s, it) => s + Number(((it.ageing as Record<string, number>)?.b2Qty) || 0), 0).toFixed(2)}</td>
+                    <td className="py-2 px-2 text-right">{filteredItems.reduce((s, it) => s + Number(((it.ageing as Record<string, number>)?.b3Qty) || 0), 0).toFixed(2)}</td>
+                  </tr>
+                </tfoot>
+              )}
+            </table>
+          </div>
         </div>
       );
     }
     return (
-      <div className="space-y-3">
+      <div className="space-y-2">
+        {pagerBar}
         <div className="overflow-x-auto rounded-xl border border-slate-200">
           <table className="w-full text-[11px] font-mono">
             <thead className="bg-slate-100 border-b text-slate-700">
@@ -563,7 +642,9 @@ export function InventoryAndAuditReportsRenderer({
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-100">
-              {items.map((it) => (
+              {pagedItems.length === 0 ? (
+                <tr><td colSpan={7} className="py-6 text-center text-slate-400 font-sans">No stock items found.</td></tr>
+              ) : pagedItems.map((it) => (
                 <tr key={String(it.id)} onClick={() => onSelectStockItem(String(it.id), String(it.name))} className="hover:bg-slate-50 cursor-pointer">
                   <td className="py-1.5 px-3 font-sans font-semibold">{String(it.name)} <span className="text-[10px] text-rose-700">{String(it.hsnCode)} • {String(it.gstRate)}%</span></td>
                   <td className="py-1.5 px-2 text-right">{String(it.inwardQty)}</td>
@@ -575,6 +656,19 @@ export function InventoryAndAuditReportsRenderer({
                 </tr>
               ))}
             </tbody>
+            {filteredItems.length > 0 && (
+              <tfoot className="bg-slate-900 text-white font-bold">
+                <tr>
+                  <td className="py-2 px-3 font-sans">TOTAL ({filteredItems.length} Items)</td>
+                  <td className="py-2 px-2 text-right">{filteredItems.reduce((s, it) => s + Number(it.inwardQty || 0), 0).toFixed(2)}</td>
+                  <td />
+                  <td className="py-2 px-2 text-right text-emerald-300">₹{fmtInr(filteredItems.reduce((s, it) => s + Number(it.inwardVal || 0), 0))}</td>
+                  <td className="py-2 px-2 text-right">{filteredItems.reduce((s, it) => s + Number(it.outwardQty || 0), 0).toFixed(2)}</td>
+                  <td />
+                  <td className="py-2 px-3 text-right text-sky-300">₹{fmtInr(filteredItems.reduce((s, it) => s + Number(it.outwardVal || 0), 0))}</td>
+                </tr>
+              </tfoot>
+            )}
           </table>
         </div>
       </div>

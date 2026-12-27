@@ -404,7 +404,10 @@ export function SapErpApp({ initialData, initialSealedVouchers }: Props) {
     "SALES" | "PURCHASE" | "BANK" | "PAYMENT" | "RECEIPT" | "JOURNAL" | "EXPENSE" | "INTER_BRANCH" | "PAYROLL" | "MANUFACTURING"
   >("SALES");
   const [voucherEntityId, setVoucherEntityId] = useState<string>(
-    initialData.workspace?.entities[0]?.id ?? ""
+    () =>
+      initialData.workspace?.entities.find((e) => e.is_gst_registered && (e.gstin || "").trim())?.id ??
+      initialData.workspace?.entities[0]?.id ??
+      ""
   );
   const [counterpartyEntityId, setCounterpartyEntityId] = useState<string>("");
   const [postingDate, setPostingDate] = useState<string>(new Date().toISOString().slice(0, 10));
@@ -715,7 +718,9 @@ export function SapErpApp({ initialData, initialSealedVouchers }: Props) {
 
   useEffect(() => {
     if (entities.length > 0 && !entities.some((e) => e.id === voucherEntityId)) {
-      const nextId = entities[0].id;
+      const nextId =
+        entities.find((e) => e.is_gst_registered && (e.gstin || "").trim())?.id ??
+        entities[0].id;
       queueMicrotask(() => setVoucherEntityId(nextId));
     }
   }, [entities, voucherEntityId]);
@@ -2298,7 +2303,7 @@ export function SapErpApp({ initialData, initialSealedVouchers }: Props) {
       <aside
         className={`fixed inset-y-0 left-0 z-40 w-64 bg-[#1c1f2e] text-slate-200 flex-col transition-all ${
           mobileMenuOpen ? "flex translate-x-0" : "-translate-x-full"
-        } ${sidebarOpen ? "lg:static lg:flex lg:translate-x-0" : "lg:hidden"}`}
+        } ${sidebarOpen ? "lg:sticky lg:top-0 lg:h-screen lg:flex lg:translate-x-0 shrink-0" : "lg:hidden"}`}
       >
         {/* Brand + Business Switcher */}
         <div className="p-4 border-b border-white/10 space-y-3">
@@ -2803,12 +2808,12 @@ export function SapErpApp({ initialData, initialSealedVouchers }: Props) {
 
               {/* Top 4 Zoho + Tally + GST Pulse KPI Cards */}
               <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4">
-                <div className="bg-white border border-slate-200 rounded-xl p-4 shadow-sm">
-                  <div className="text-xs font-semibold text-emerald-700 flex items-center justify-between">
+                <div className="bg-white border border-slate-200 rounded-xl p-4 shadow-sm min-w-0">
+                  <div className="text-xs font-semibold text-emerald-700 flex items-center justify-between gap-2">
                     <span>To Collect (Receivables)</span>
-                    <span className="rounded-full bg-emerald-50 px-2 py-0.5 text-[10px]">SALES</span>
+                    <span className="rounded-full bg-emerald-50 px-2 py-0.5 text-[10px] shrink-0">SALES</span>
                   </div>
-                  <div className="mt-2 text-2xl font-extrabold font-mono text-slate-900">
+                  <div className="mt-2 text-lg sm:text-xl font-extrabold font-mono text-slate-900 break-all">
                     ₹{fmt(kpi.toCollect)}
                   </div>
                   <div className="mt-1 text-[11px] text-slate-500">
@@ -2816,12 +2821,12 @@ export function SapErpApp({ initialData, initialSealedVouchers }: Props) {
                   </div>
                 </div>
 
-                <div className="bg-white border border-slate-200 rounded-xl p-4 shadow-sm">
-                  <div className="text-xs font-semibold text-rose-700 flex items-center justify-between">
+                <div className="bg-white border border-slate-200 rounded-xl p-4 shadow-sm min-w-0">
+                  <div className="text-xs font-semibold text-rose-700 flex items-center justify-between gap-2">
                     <span>To Pay (Payables)</span>
-                    <span className="rounded-full bg-rose-50 px-2 py-0.5 text-[10px]">PURCHASE</span>
+                    <span className="rounded-full bg-rose-50 px-2 py-0.5 text-[10px] shrink-0">PURCHASE</span>
                   </div>
-                  <div className="mt-2 text-2xl font-extrabold font-mono text-slate-900">
+                  <div className="mt-2 text-lg sm:text-xl font-extrabold font-mono text-slate-900 break-all">
                     ₹{fmt(kpi.toPay)}
                   </div>
                   <div className="mt-1 text-[11px] text-slate-500">
@@ -2829,32 +2834,34 @@ export function SapErpApp({ initialData, initialSealedVouchers }: Props) {
                   </div>
                 </div>
 
-                <div className="bg-white border border-slate-200 rounded-xl p-4 shadow-sm">
-                  <div className="text-xs font-semibold text-[#4c3cce] flex items-center justify-between">
+                <div className="bg-white border border-slate-200 rounded-xl p-4 shadow-sm min-w-0">
+                  <div className="text-xs font-semibold text-[#4c3cce] flex items-center justify-between gap-2">
                     <span>Cash &amp; Bank / Net Profit</span>
-                    <span className="rounded-full bg-indigo-50 px-2 py-0.5 text-[10px]">BOOKS</span>
+                    <span className="rounded-full bg-indigo-50 px-2 py-0.5 text-[10px] shrink-0">BOOKS</span>
                   </div>
-                  <div className="mt-2 text-2xl font-extrabold font-mono text-slate-900">
+                  <div className="mt-2 text-lg sm:text-xl font-extrabold font-mono text-slate-900 break-all">
                     ₹{fmt(kpi.cashClosing)}
                   </div>
                   <div className="mt-1 text-[11px] text-slate-500">
-                    Net Profit: ₹{fmt(data.financials?.pnl.netProfit ?? 0)} •{" "}
-                    {data.workspace?.vouchers.length ?? 0} Vouchers
+                    Net Profit (Full FY): ₹{fmt(data.financials?.pnl.netProfit ?? 0)} •{" "}
+                    {data.workspace?.totalVouchersCount && data.workspace.totalVouchersCount > (data.workspace?.vouchers.length ?? 0)
+                      ? `Loaded ${data.workspace?.vouchers.length ?? 0} of ${data.workspace.totalVouchersCount.toLocaleString("en-IN")} Vouchers`
+                      : `${data.workspace?.vouchers.length ?? 0} Vouchers`}
                   </div>
                 </div>
 
-                <div className="bg-white border border-slate-200 rounded-xl p-4 shadow-sm">
-                  <div className="text-xs font-semibold text-sky-700 flex items-center justify-between">
+                <div className="bg-white border border-slate-200 rounded-xl p-4 shadow-sm min-w-0">
+                  <div className="text-xs font-semibold text-sky-700 flex items-center justify-between gap-2">
                     <span>Indian GST &amp; Audit Position</span>
-                    <span className="rounded-full bg-sky-50 px-2 py-0.5 text-[10px]">GSTIN</span>
+                    <span className="rounded-full bg-sky-50 px-2 py-0.5 text-[10px] shrink-0">GSTIN</span>
                   </div>
-                  <div className="mt-2 text-2xl font-extrabold font-mono text-slate-900">
+                  <div className="mt-2 text-lg sm:text-xl font-extrabold font-mono text-slate-900 break-all">
                     {kpi.netGstPayable >= 0 ? `₹${fmt(kpi.netGstPayable)}` : `ITC ₹${fmt(Math.abs(kpi.netGstPayable))}`}
                   </div>
-                  <div className="mt-1 text-[11px] text-slate-500 flex items-center justify-between">
+                  <div className="mt-1 text-[11px] text-slate-500 flex items-center justify-between gap-2">
                     <span>Out: ₹{fmt(kpi.outputGst)} • ITC: ₹{fmt(kpi.inputGst)}</span>
                     {tenantModuleSummary.gst && (
-                      <button type="button" onClick={() => setActiveTab("gst")} className="text-[#4c3cce] font-semibold hover:underline">
+                      <button type="button" onClick={() => setActiveTab("gst")} className="text-[#4c3cce] font-semibold hover:underline shrink-0">
                         Returns →
                       </button>
                     )}
@@ -5017,11 +5024,11 @@ export function SapErpApp({ initialData, initialSealedVouchers }: Props) {
                   expenses={data.financials?.pnl?.expenses ?? 0}
                   cashClosing={data.financials?.cashFlow?.netCashClosing ?? 0}
                   balanceSheetAssets={(data.financials?.trialBalance ?? [])
-                    .filter((r) => /asset/i.test(r.accountGroup))
-                    .map((r) => ({ group: r.accountGroup, subGroup: r.subGroup || r.accountGroup, name: r.name, amount: Math.max(0, Number(r.netBalance || r.totalDebit - r.totalCredit)) }))}
+                    .filter((r) => /asset/i.test(r.accountGroup) && Math.abs(Number(r.netBalance || 0)) > 0.005)
+                    .map((r) => ({ group: r.accountGroup, subGroup: r.subGroup || r.accountGroup, name: r.name, amount: Number(r.netBalance || 0) }))}
                   balanceSheetLiabilitiesAndEquity={(data.financials?.trialBalance ?? [])
-                    .filter((r) => /liab|equity|capital/i.test(r.accountGroup))
-                    .map((r) => ({ group: r.accountGroup, subGroup: r.subGroup || r.accountGroup, name: r.name, amount: Math.max(0, Number(r.totalCredit - r.totalDebit)) }))}
+                    .filter((r) => /liab|equity|capital/i.test(r.accountGroup) && Math.abs(Number(r.netBalance || 0)) > 0.005)
+                    .map((r) => ({ group: r.accountGroup, subGroup: r.subGroup || r.accountGroup, name: r.name, amount: -Number(r.netBalance || 0) }))}
                   trialBalance={(data.financials?.trialBalance ?? []).map((r) => ({
                     accountId: r.accountId,
                     code: r.glCode,

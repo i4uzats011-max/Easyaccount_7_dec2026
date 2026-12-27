@@ -1,5 +1,5 @@
 import "server-only";
-import { and, eq, inArray } from "drizzle-orm";
+import { and, asc, eq, gte, inArray, lte, ne } from "drizzle-orm";
 import {
   accountGroups,
   bankAllocations,
@@ -150,33 +150,69 @@ async function loadTenantDataset(opts: ReportFilterOptions): Promise<LoadedDatas
   const { from, to } = fyRangeForDate(opts.from, opts.to);
   const scopeIds = opts.entityIds?.filter(Boolean) ?? null;
   const hasEntityScope = Boolean(scopeIds && scopeIds.length > 0);
+  const mode = opts.mode || "trial_balance";
+  const isRegisterColumnar = mode === "register_columnar";
   const needBankRows =
-    opts.mode === "cash_flow" ||
-    opts.mode === "funds_flow" ||
-    opts.mode === "gst_challan_recon" ||
-    opts.mode === "exceptions" ||
-    opts.mode === "data_analysis" ||
-    opts.mode === "voucher_verification" ||
-    opts.mode === "account_books";
-  const needJlRows = opts.mode !== "register_monthly";
-  const needViRows = opts.mode !== "register_monthly";
+    mode === "cash_flow" ||
+    mode === "funds_flow" ||
+    mode === "gst_challan_recon" ||
+    mode === "gst_suite" ||
+    mode === "exceptions" ||
+    mode === "data_analysis" ||
+    mode === "voucher_verification" ||
+    mode === "account_books";
+  const needJlRows = mode !== "register_monthly";
+  const needViRows =
+    mode === "inventory_books" ||
+    mode === "inventory_statements" ||
+    mode === "gst_suite" ||
+    mode === "register_columnar" ||
+    mode === "data_analysis" ||
+    mode === "exceptions" ||
+    mode === "voucher_verification";
+  const needItemRows =
+    mode === "inventory_books" ||
+    mode === "inventory_statements" ||
+    mode === "statistics" ||
+    mode === "gst_suite" ||
+    mode === "exceptions" ||
+    mode === "data_analysis";
   const needBillRows =
-    opts.mode === "outstandings" ||
-    opts.mode === "msme_annexure" ||
-    opts.mode === "msme_update" ||
-    opts.mode === "exceptions" ||
-    opts.mode === "voucher_verification";
+    mode === "outstandings" ||
+    mode === "msme_annexure" ||
+    mode === "msme_update" ||
+    mode === "msme_suite" ||
+    mode === "exceptions" ||
+    mode === "voucher_verification" ||
+    mode === "account_books";
+  const needFullHistoryVouchers =
+    mode === "outstandings" ||
+    mode === "exceptions" ||
+    mode === "data_analysis" ||
+    mode === "voucher_verification";
 
+  const vchWhereParts = [eq(vouchers.tenant_id, opts.tenantId)];
+  if (hasEntityScope) vchWhereParts.push(inArray(vouchers.entity_id, scopeIds!));
+  if (!needFullHistoryVouchers) {
+    vchWhereParts.push(gte(vouchers.posting_date, from));
+    vchWhereParts.push(lte(vouchers.posting_date, to));
+  }
+  const vTypeUpper = (opts.voucherType || "ALL").toUpperCase();
+  if (isRegisterColumnar && vTypeUpper !== "ALL") {
+    vchWhereParts.push(eq(vouchers.voucher_type, vTypeUpper as Voucher["voucher_type"]));
+  }
+  if (isRegisterColumnar && opts.hideCancelled) {
+    vchWhereParts.push(ne(vouchers.status, "CANCELLED"));
+  }
+  const hasSearch = Boolean((opts.search || "").trim());
+  const colLimit = opts.limit || 250;
+
+  // Fetch metadata + scoped vouchers first so heavy child lines only load for matching vouchers
   const [
     entRows,
     grpRows,
     accRows,
-    vchRows,
-    jlRows,
-    viRows,
-    billRows,
-    bankRows,
-    itmRows,
+    vchRowsRaw,
     ptyRows,
     gdnRows,
     sgRows,
@@ -195,34 +231,101 @@ async function loadTenantDataset(opts: ReportFilterOptions): Promise<LoadedDatas
           ? and(eq(chartOfAccounts.tenant_id, opts.tenantId), inArray(chartOfAccounts.entity_id, scopeIds!))
           : eq(chartOfAccounts.tenant_id, opts.tenantId)
       ),
+    isRegisterColumnar && !hasSearch
+      ? db
+          .select()
+          .from(vouchers)
+          .where(and(...vchWhereParts))
+          .orderBy(asc(vouchers.posting_date))
+          .limit(colLimit)
+      : db
+          .select()
+          .from(vouchers)
+          .where(and(...vchWhereParts)),
     db
       .select()
-      .from(vouchers)
+      .from(partyProfiles)
       .where(
         hasEntityScope
-          ? and(eq(vouchers.tenant_id, opts.tenantId), inArray(vouchers.entity_id, scopeIds!))
-          : eq(vouchers.tenant_id, opts.tenantId)
+          ? and(eq(partyProfiles.tenant_id, opts.tenantId), inArray(partyProfiles.entity_id, scopeIds!))
+          : eq(partyProfiles.tenant_id, opts.tenantId)
       ),
-    needJlRows
-      ? db
-          .select()
-          .from(journalLines)
-          .where(
-            hasEntityScope
-              ? and(eq(journalLines.tenant_id, opts.tenantId), inArray(journalLines.entity_id, scopeIds!))
-              : eq(journalLines.tenant_id, opts.tenantId)
-          )
+    mode === "inventory_books" || mode === "inventory_statements" || mode === "statistics"
+      ? db.select().from(godowns).where(eq(godowns.tenant_id, opts.tenantId))
       : Promise.resolve([]),
-    needViRows
-      ? db
-          .select()
-          .from(voucherInventoryLines)
-          .where(
-            hasEntityScope
-              ? and(eq(voucherInventoryLines.tenant_id, opts.tenantId), inArray(voucherInventoryLines.entity_id, scopeIds!))
-              : eq(voucherInventoryLines.tenant_id, opts.tenantId)
-          )
+    mode === "inventory_books" || mode === "inventory_statements"
+      ? db.select().from(stockGroups).where(eq(stockGroups.tenant_id, opts.tenantId))
       : Promise.resolve([]),
+    mode === "inventory_books" || mode === "inventory_statements"
+      ? db.select().from(stockCategories).where(eq(stockCategories.tenant_id, opts.tenantId))
+      : Promise.resolve([]),
+    db.select().from(unitMasters).where(eq(unitMasters.tenant_id, opts.tenantId)),
+    mode === "statistics"
+      ? db.select().from(voucherTypes).where(eq(voucherTypes.tenant_id, opts.tenantId))
+      : Promise.resolve([]),
+    mode === "gst_suite"
+      ? db.select().from(gstPortalRecords).where(eq(gstPortalRecords.tenant_id, opts.tenantId))
+      : Promise.resolve([]),
+  ]);
+
+  let vchRows = vchRowsRaw;
+  if (isRegisterColumnar && hasSearch) {
+    const qLower = opts.search!.trim().toLowerCase();
+    vchRows = vchRowsRaw
+      .filter((v) => `${v.voucher_number} ${v.party_name} ${v.narration} ${v.supplier_invoice_no} ${v.party_gstin}`.toLowerCase().includes(qLower))
+      .sort((a, b) => a.posting_date.localeCompare(b.posting_date))
+      .slice(0, colLimit);
+  }
+
+  const targetVchIds = vchRows.map((v) => v.id);
+  const fetchChunkedByVch = async <T,>(
+    fetcher: (ids: string[]) => Promise<T[]>
+  ): Promise<T[]> => {
+    if (targetVchIds.length === 0) return [];
+    const CHUNK = 2500;
+    const parts: T[][] = [];
+    for (let i = 0; i < targetVchIds.length; i += CHUNK) {
+      parts.push(await fetcher(targetVchIds.slice(i, i + CHUNK)));
+    }
+    return parts.flat();
+  };
+
+  const canChunkByVch = isRegisterColumnar || targetVchIds.length <= 20000;
+  const [jlRows, viRows, billRows, bankRows, itmRowsInitial] = await Promise.all([
+    !needJlRows || (canChunkByVch && targetVchIds.length === 0)
+      ? Promise.resolve([])
+      : canChunkByVch
+        ? fetchChunkedByVch((ids) =>
+            db
+              .select()
+              .from(journalLines)
+              .where(and(eq(journalLines.tenant_id, opts.tenantId), inArray(journalLines.voucher_id, ids)))
+          )
+        : db
+            .select()
+            .from(journalLines)
+            .where(
+              hasEntityScope
+                ? and(eq(journalLines.tenant_id, opts.tenantId), inArray(journalLines.entity_id, scopeIds!))
+                : eq(journalLines.tenant_id, opts.tenantId)
+            ),
+    !needViRows || (canChunkByVch && targetVchIds.length === 0)
+      ? Promise.resolve([])
+      : canChunkByVch
+        ? fetchChunkedByVch((ids) =>
+            db
+              .select()
+              .from(voucherInventoryLines)
+              .where(and(eq(voucherInventoryLines.tenant_id, opts.tenantId), inArray(voucherInventoryLines.voucher_id, ids)))
+          )
+        : db
+            .select()
+            .from(voucherInventoryLines)
+            .where(
+              hasEntityScope
+                ? and(eq(voucherInventoryLines.tenant_id, opts.tenantId), inArray(voucherInventoryLines.entity_id, scopeIds!))
+                : eq(voucherInventoryLines.tenant_id, opts.tenantId)
+            ),
     needBillRows
       ? db
           .select()
@@ -243,29 +346,34 @@ async function loadTenantDataset(opts: ReportFilterOptions): Promise<LoadedDatas
               : eq(bankAllocations.tenant_id, opts.tenantId)
           )
       : Promise.resolve([]),
-    db
-      .select()
-      .from(inventoryItems)
-      .where(
-        hasEntityScope
-          ? and(eq(inventoryItems.tenant_id, opts.tenantId), inArray(inventoryItems.entity_id, scopeIds!))
-          : eq(inventoryItems.tenant_id, opts.tenantId)
-      ),
-    db
-      .select()
-      .from(partyProfiles)
-      .where(
-        hasEntityScope
-          ? and(eq(partyProfiles.tenant_id, opts.tenantId), inArray(partyProfiles.entity_id, scopeIds!))
-          : eq(partyProfiles.tenant_id, opts.tenantId)
-      ),
-    db.select().from(godowns).where(eq(godowns.tenant_id, opts.tenantId)),
-    db.select().from(stockGroups).where(eq(stockGroups.tenant_id, opts.tenantId)),
-    db.select().from(stockCategories).where(eq(stockCategories.tenant_id, opts.tenantId)),
-    db.select().from(unitMasters).where(eq(unitMasters.tenant_id, opts.tenantId)),
-    db.select().from(voucherTypes).where(eq(voucherTypes.tenant_id, opts.tenantId)),
-    db.select().from(gstPortalRecords).where(eq(gstPortalRecords.tenant_id, opts.tenantId)),
+    needItemRows
+      ? db
+          .select()
+          .from(inventoryItems)
+          .where(
+            hasEntityScope
+              ? and(eq(inventoryItems.tenant_id, opts.tenantId), inArray(inventoryItems.entity_id, scopeIds!))
+              : eq(inventoryItems.tenant_id, opts.tenantId)
+          )
+      : Promise.resolve([]),
   ]);
+
+  let itmRows = itmRowsInitial;
+  if (!needItemRows && isRegisterColumnar && viRows.length > 0) {
+    const usedIds = Array.from(new Set(viRows.map((vi) => vi.item_id).filter((x): x is string => Boolean(x))));
+    if (usedIds.length > 0) {
+      const parts: InventoryItem[][] = [];
+      for (let i = 0; i < usedIds.length; i += 2500) {
+        parts.push(
+          await db
+            .select()
+            .from(inventoryItems)
+            .where(and(eq(inventoryItems.tenant_id, opts.tenantId), inArray(inventoryItems.id, usedIds.slice(i, i + 2500))))
+        );
+      }
+      itmRows = parts.flat();
+    }
+  }
 
   const inScope = (eid: string | null | undefined) => !scopeIds || scopeIds.length === 0 || (eid ? scopeIds.includes(eid) : false);
 
@@ -1714,6 +1822,20 @@ interface TrialBalanceTreeNode {
       tax: round2(arr.reduce((s, v) => s + Number(v.gst_amount || 0), 0)),
       total: round2(arr.reduce((s, v) => s + Number(v.total_amount || 0), 0)),
     });
+    // Signed net outward supply per Sec 34 / GSTR-3B & GSTR-9: SALES + DEBIT_NOTE - CREDIT_NOTE
+    const sumTaxSigned = (arr: Voucher[]) => {
+      const signOf = (v: Voucher) => (v.voucher_type === "CREDIT_NOTE" ? -1 : 1);
+      return {
+        count: arr.length,
+        taxable: round2(arr.reduce((s, v) => s + signOf(v) * Number(v.taxable_amount || 0), 0)),
+        igst: round2(arr.reduce((s, v) => s + signOf(v) * Number(v.igst_amount || 0), 0)),
+        cgst: round2(arr.reduce((s, v) => s + signOf(v) * Number(v.cgst_amount || 0), 0)),
+        sgst: round2(arr.reduce((s, v) => s + signOf(v) * Number(v.sgst_amount || 0), 0)),
+        cess: round2(arr.reduce((s, v) => s + signOf(v) * Number(v.cess_amount || 0), 0)),
+        tax: round2(arr.reduce((s, v) => s + signOf(v) * Number(v.gst_amount || 0), 0)),
+        total: round2(arr.reduce((s, v) => s + signOf(v) * Number(v.total_amount || 0), 0)),
+      };
+    };
 
     // Build HSN/SAC Table 12 summary (B2B vs B2C + Outward vs Inward)
     const buildHsnTable = (targetVchs: Voucher[]) => {
@@ -1766,10 +1888,15 @@ interface TrialBalanceTreeNode {
       (v) => v.status !== "CANCELLED" && Boolean(v.eway_bill_no) && !v.eway_part_b_updated && !v.vehicle_no
     );
 
-    // Annual Computation Monthly Outward / Inward
+    // Annual Computation Monthly Outward (Net: Sales + Debit Notes - Credit Notes) / Inward
     const monthlyOutward = INDIAN_FY_MONTHS.map((m) => {
-      const mv = ds.vouchers.filter((v) => v.voucher_type === "SALES" && v.status !== "CANCELLED" && monthNumFromIso(v.posting_date) === m.idx);
-      return { month: m.label, short: m.short, ...sumTax(mv) };
+      const mv = ds.vouchers.filter(
+        (v) =>
+          ["SALES", "CREDIT_NOTE", "DEBIT_NOTE"].includes(v.voucher_type) &&
+          v.status !== "CANCELLED" &&
+          monthNumFromIso(v.posting_date) === m.idx
+      );
+      return { month: m.label, short: m.short, ...sumTaxSigned(mv) };
     });
     const monthlyInward = INDIAN_FY_MONTHS.map((m) => {
       const mv = ds.vouchers.filter((v) => v.voucher_type === "PURCHASE" && v.status !== "CANCELLED" && monthNumFromIso(v.posting_date) === m.idx);
@@ -1883,20 +2010,24 @@ interface TrialBalanceTreeNode {
         includedCount: salesVchs.length + purchVchs.length,
         notRelevant: Math.max(0, gstVchs.length - salesVchs.length - purchVchs.length),
         uncertainCount: uncertainVchs.length,
-        t31a: sumTax(salesVchs.filter((v) => Number(v.gst_amount || 0) > 0)),
+        t31a: sumTaxSigned(salesVchs.filter((v) => v.status !== "CANCELLED" && Number(v.gst_amount || 0) > 0)),
         t31b: { count: 0, taxable: 0, igst: 0, cgst: 0, sgst: 0, cess: 0, tax: 0, total: 0 },
-        t31c: sumTax(salesVchs.filter((v) => Number(v.gst_amount || 0) === 0)),
+        t31c: sumTaxSigned(salesVchs.filter((v) => v.status !== "CANCELLED" && Number(v.gst_amount || 0) === 0)),
         t31d: sumTax(rcmVchs),
-        t32Unreg: sumTax([...b2clSales, ...b2csSales]),
+        t32Unreg: sumTaxSigned([...b2clSales, ...b2csSales, ...cdnurSales]),
         t4a1ImportGoods: sumTax(importGoods),
         t4a3Rcm: sumTax(rcmVchs),
         t4a5OtherItc: sumTax(otherItc),
         t4bReversed: sumTax(reversedItc),
         t4cNetItc: sumTax(otherItc),
-        totalLiability: sumTax([...salesVchs, ...rcmVchs]),
+        totalLiability: sumTaxSigned([...salesVchs.filter((v) => v.status !== "CANCELLED"), ...rcmVchs]),
+        creditNotesSubtracted: sumTax(salesVchs.filter((v) => v.status !== "CANCELLED" && v.voucher_type === "CREDIT_NOTE")),
+        debitNotesAdded: sumTax(salesVchs.filter((v) => v.status !== "CANCELLED" && v.voucher_type === "DEBIT_NOTE")),
       },
       annualComputation: {
-        totalLiability: sumTax(ds.vouchers.filter((v) => v.voucher_type === "SALES" && v.status !== "CANCELLED")),
+        totalLiability: sumTaxSigned(
+          ds.vouchers.filter((v) => ["SALES", "CREDIT_NOTE", "DEBIT_NOTE"].includes(v.voucher_type) && v.status !== "CANCELLED")
+        ),
         totalItc: sumTax(ds.vouchers.filter((v) => v.voucher_type === "PURCHASE" && v.status !== "CANCELLED")),
         monthlyOutward,
         monthlyInward,
