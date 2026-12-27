@@ -91,11 +91,14 @@ export async function GET(
     return NextResponse.redirect(new URL("/?byos=token_error", request.url));
   }
 
-  const tokenData = (await tokenRes.json()) as {
+  const tokenData = (await tokenRes.json().catch(() => null)) as {
     access_token?: string;
     refresh_token?: string;
     expires_in?: number;
-  };
+  } | null;
+  if (!tokenData?.access_token) {
+    return NextResponse.redirect(new URL("/?byos=token_error", request.url));
+  }
 
   const expiresAt = tokenData.expires_in
     ? new Date(Date.now() + tokenData.expires_in * 1000)

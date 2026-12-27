@@ -1589,9 +1589,15 @@ interface TrialBalanceTreeNode {
 
       const inwardAltQty = iLines.filter((l) => l.entry_direction === "IN").reduce((s, l) => s + Number(l.alt_qty || 0), 0);
       const outwardAltQty = iLines.filter((l) => l.entry_direction === "OUT").reduce((s, l) => s + Number(l.alt_qty || 0), 0);
-      const altUnitLabel =
-        iLines.find((l) => (l.alt_unit_code || "").trim())?.alt_unit_code?.trim() ||
-        (it.additional_unit_id ? unitById.get(it.additional_unit_id) || "" : "");
+      const cleanDisplayUnit = (raw?: string | null) =>
+        String(raw || "")
+          .replace(/[\u0000-\u001F\u007F]+/g, "")
+          .replace(/\bnot applicable\b/gi, "")
+          .trim();
+      const rawAltUnitLabel =
+        iLines.map((l) => cleanDisplayUnit(l.alt_unit_code)).find(Boolean) ||
+        (it.additional_unit_id ? cleanDisplayUnit(unitById.get(it.additional_unit_id)) : "");
+      const altUnitLabel = rawAltUnitLabel;
       const openingQty = round2(Math.max(0, qty - inwardQty + outwardQty));
       const openingRate = round2(Number(it.avg_cost || 0) || effCost);
       const openingVal = round2(openingQty * openingRate);
@@ -1603,7 +1609,7 @@ interface TrialBalanceTreeNode {
         sku: it.sku,
         hsnCode: it.hsn_code || "",
         gstRate: Number(it.gst_rate || 0),
-        unit: it.unit || "PCS",
+        unit: cleanDisplayUnit(it.unit) || "PCS",
         altUnit: altUnitLabel,
         groupName: it.stock_group_name || "Primary",
         categoryName: it.stock_category_name || "Primary",

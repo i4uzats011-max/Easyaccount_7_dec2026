@@ -182,7 +182,8 @@ export async function uploadFileToCustomerCloud(params: {
     if (!res.ok) {
       throw new Error(`Google Drive upload failed (${res.status}): ${await res.text()}`);
     }
-    const data = (await res.json()) as { id: string; webViewLink?: string };
+    const data = (await res.json().catch(() => null)) as { id?: string; webViewLink?: string } | null;
+    if (!data?.id) throw new Error("Google Drive upload returned invalid JSON response");
     return {
       fileId: data.id,
       webViewLink: data.webViewLink ?? `https://drive.google.com/file/d/${data.id}/view`,
@@ -208,7 +209,8 @@ export async function uploadFileToCustomerCloud(params: {
     if (!res.ok) {
       throw new Error(`OneDrive upload failed (${res.status}): ${await res.text()}`);
     }
-    const data = (await res.json()) as { id: string; webUrl?: string };
+    const data = (await res.json().catch(() => null)) as { id?: string; webUrl?: string } | null;
+    if (!data?.id) throw new Error("OneDrive upload returned invalid JSON response");
     return {
       fileId: data.id,
       webViewLink: data.webUrl ?? `https://onedrive.live.com/?id=${data.id}`,
@@ -238,7 +240,8 @@ export async function uploadFileToCustomerCloud(params: {
   if (!res.ok) {
     throw new Error(`Dropbox upload failed (${res.status}): ${await res.text()}`);
   }
-  const data = (await res.json()) as { id: string; path_display?: string };
+  const data = (await res.json().catch(() => null)) as { id?: string; path_display?: string } | null;
+  if (!data?.id) throw new Error("Dropbox upload returned invalid JSON response");
   return {
     fileId: data.id,
     webViewLink: `https://www.dropbox.com/home${data.path_display ?? dropboxPath}`,

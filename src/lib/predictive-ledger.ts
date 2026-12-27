@@ -509,7 +509,7 @@ export function evaluateRealTimeEntryAutomation(params: {
       message: "Sec 40A(3): Cash payment > ₹10,000 may be disallowed in Income Tax Audit (3CD Clause 21d).",
     });
   }
-  if (params.isCashLedgerSelected && params.grandTotalInr >= 200000 && params.voucherType === "SALES") {
+  if (params.isCashLedgerSelected && params.grandTotalInr >= 200000 && (params.voucherType === "SALES" || params.voucherType === "RECEIPT")) {
     complianceAlerts.push({
       code: "SEC_269ST",
       severity: "block",

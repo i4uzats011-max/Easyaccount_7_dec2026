@@ -1012,7 +1012,7 @@ const MODULE_DECKS: ModuleDeck[] = [
         bullets: [
           "Compact bottom-right Ask AI pill stays out of the way of tables & Apply buttons.",
           "Answers using live PostgreSQL facts (verified badges) + local Ollama synthesis.",
-          "Honest ML stack: live Node runtime uses TypeScript scoring + ml_model_registry + Tesseract OCR + Ollama (no live TF/PyTorch).",
+          "Honest ML stack: live TypeScript scoring + ml_model_registry + Tesseract OCR + Ollama, with optional Python TF archive tensors & offline PyTorch JSONL export.",
         ],
         demoTitle: "Verified Copilot Query Demo (Sample Data)",
         demoRows: [
