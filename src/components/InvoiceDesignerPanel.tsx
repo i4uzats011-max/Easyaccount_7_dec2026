@@ -858,7 +858,7 @@ export function InvoiceDesignerPanel({
 
               {/* Honest compatibility note */}
               <div className="rounded-lg border border-amber-200 bg-amber-50 p-2.5 text-[10.5px] text-amber-900 leading-relaxed">
-                <strong>Statutory &amp; App Compatibility Note:</strong> GST e-Invoice IRN QR (IRP digital signature) aur E-Way Bill QR (NIC Rule 138) alag-alag statutory QR hain — unhe merge nahi kiya jata. PhonePe/GPay/Paytm direct scan ke liye pure <code className="font-mono">upi://pay</code> QR use karein, aur Chrome/Camera + public PDF re-download + ERP auto-entry ke liye ULID link QR (<code className="font-mono">/i/&lt;ulid&gt;</code>) use karein.
+                <strong>Statutory &amp; App Compatibility Note:</strong> GST e-Invoice IRN QR (IRP digital signature) and E-Way Bill QR (NIC Rule 138) are separate statutory QR codes and must not be merged. Use the standard <code className="font-mono">upi://pay</code> QR for PhonePe/GPay/Paytm direct payments, and the ULID link QR (<code className="font-mono">/i/&lt;ulid&gt;</code>) for browser viewing, PDF re-download, and ERP auto-entry.
               </div>
 
               {[

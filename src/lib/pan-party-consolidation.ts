@@ -114,10 +114,25 @@ export async function computePanConsolidatedPartyLedgers(
 }> {
   await ensureErpSchemaReady();
 
+  const scopedEntityId = opts?.entityId && opts.entityId !== "ALL" ? opts.entityId : null;
   const [entityList, profileList, partyCoaList, vchAggRes, jlAggRes, billAgingRes] =
     await Promise.all([
-      db.select().from(entities).where(eq(entities.tenant_id, tenantId)),
-      db.select().from(partyProfiles).where(eq(partyProfiles.tenant_id, tenantId)),
+      db
+        .select()
+        .from(entities)
+        .where(
+          scopedEntityId
+            ? and(eq(entities.tenant_id, tenantId), eq(entities.id, scopedEntityId))
+            : eq(entities.tenant_id, tenantId)
+        ),
+      db
+        .select()
+        .from(partyProfiles)
+        .where(
+          scopedEntityId
+            ? and(eq(partyProfiles.tenant_id, tenantId), eq(partyProfiles.entity_id, scopedEntityId))
+            : eq(partyProfiles.tenant_id, tenantId)
+        ),
       db
         .select({
           entityId: chartOfAccounts.entity_id,
@@ -128,7 +143,11 @@ export async function computePanConsolidatedPartyLedgers(
           openingType: chartOfAccounts.opening_balance_type,
         })
         .from(chartOfAccounts)
-        .where(eq(chartOfAccounts.tenant_id, tenantId)),
+        .where(
+          scopedEntityId
+            ? and(eq(chartOfAccounts.tenant_id, tenantId), eq(chartOfAccounts.entity_id, scopedEntityId))
+            : eq(chartOfAccounts.tenant_id, tenantId)
+        ),
       db.execute(sql`
         SELECT
           v.entity_id,

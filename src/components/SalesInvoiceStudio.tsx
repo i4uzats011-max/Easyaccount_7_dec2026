@@ -17306,7 +17306,7 @@ export function SalesInvoiceStudio({
                         Dual Item Record &amp; Semantic Mapping ({containerItemMappings.length} Items — Master Name + Exact BOE/GST Description)
                       </span>
                       <div className="text-[10px] text-slate-600">
-                        Master Books me <strong>Actual Item Name</strong> save hoga, aur GST / Bill Description me <strong>Exact BOE / Invoice Text</strong> alag se safe rahega!
+                        Master Books store the <strong>Actual Item Name</strong>, while GST / Bill Description preserves the <strong>Exact BOE / Invoice Text</strong> separately.
                       </div>
                     </div>
                     <div className="inline-flex rounded-lg border border-slate-300 bg-white p-0.5 text-[10px] font-bold">
