@@ -734,6 +734,7 @@ interface TrialBalanceTreeNode {
       const isDrShort = rawDiff < 0;
       activeLedgerRows.push({
         accountId: "__opening_diff__",
+        entityId: "",
         glCode: "DIFF-OP",
         name: "Difference in Opening Balances",
         entityName: "Auto Reconciliation",
