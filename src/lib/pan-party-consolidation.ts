@@ -166,7 +166,7 @@ export async function computePanConsolidatedPartyLedgers(
         WHERE v.tenant_id = ${tenantId}::uuid
           AND v.status = 'POSTED'
           AND trim(coalesce(v.party_name, '')) <> ''
-          ${opts?.entityId ? sql`AND v.entity_id = ${opts.entityId}::uuid` : sql``}
+          ${scopedEntityId ? sql`AND v.entity_id = ${scopedEntityId}::uuid` : sql``}
         GROUP BY v.entity_id, lower(trim(v.party_name))
       `),
       db.execute(sql`
@@ -189,7 +189,7 @@ export async function computePanConsolidatedPartyLedgers(
             OR coa.parent_group_name ILIKE '%creditor%'
             OR (trim(coalesce(v.party_name, '')) <> '' AND lower(trim(coa.name)) = lower(trim(v.party_name)))
           )
-          ${opts?.entityId ? sql`AND v.entity_id = ${opts.entityId}::uuid` : sql``}
+          ${scopedEntityId ? sql`AND v.entity_id = ${scopedEntityId}::uuid` : sql``}
         GROUP BY v.entity_id, lower(trim(coa.name))
       `),
       db.execute(sql`
@@ -212,7 +212,7 @@ export async function computePanConsolidatedPartyLedgers(
           AND v.status = 'POSTED'
           AND COALESCE(v.payment_status, 'OPEN') <> 'PAID'
           AND trim(coalesce(v.party_name, '')) <> ''
-          ${opts?.entityId ? sql`AND v.entity_id = ${opts.entityId}::uuid` : sql``}
+          ${scopedEntityId ? sql`AND v.entity_id = ${scopedEntityId}::uuid` : sql``}
         GROUP BY v.entity_id, lower(trim(v.party_name))
       `),
     ]);

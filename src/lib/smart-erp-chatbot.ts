@@ -646,7 +646,7 @@ export async function runSmartErpChatbotQuery(input: {
       { label: isHindi ? "कुल राजस्व (Revenue)" : "Revenue (Posted)", value: formatInr(k.revenue), sublabel: `${k.postedVouchers.toLocaleString("en-IN")} posted vouchers`, tone: "emerald" },
       { label: isHindi ? "नेट प्रॉफ़िट (Margin)" : "Net Profit", value: formatInr(k.netProfit), sublabel: `Margin ${k.netMarginPct}%`, tone: k.netProfit >= 0 ? "indigo" : "rose" },
       { label: isHindi ? "कैश व बैंक" : "Cash & Bank", value: formatInr(k.cashAndBankBalance), sublabel: `Stock ${formatInr(k.stockValuation)}`, tone: "slate" },
-      { label: isHindi ? "देना / लेना" : "Receivables / Payables", value: `${formatInr(k.receivablesDr)}`, sublabel: `Payables ${formatInr(k.payablesCr)}`, tone: "amber" }
+      { label: isHindi ? "लेना / देना" : "Receivables / Payables", value: `${formatInr(k.receivablesDr)}`, sublabel: `Payables ${formatInr(k.payablesCr)}`, tone: "amber" }
     );
     answerSections.push(
       isHindi
@@ -1375,11 +1375,12 @@ export async function runSmartErpChatbotQuery(input: {
           coa.name AS ledger_name,
           coa.account_group,
           coa.opening_balance::float8 AS opening_bal,
-          COALESCE(SUM(jl.debit::numeric), 0)::float8 AS dr,
-          COALESCE(SUM(jl.credit::numeric), 0)::float8 AS cr
+          COALESCE(SUM(CASE WHEN v.status = 'POSTED' THEN jl.debit::numeric ELSE 0 END), 0)::float8 AS dr,
+          COALESCE(SUM(CASE WHEN v.status = 'POSTED' THEN jl.credit::numeric ELSE 0 END), 0)::float8 AS cr
         FROM chart_of_accounts coa
         JOIN entities e ON e.id = coa.entity_id
         LEFT JOIN journal_lines jl ON jl.account_id = coa.id
+        LEFT JOIN vouchers v ON v.id = jl.voucher_id
         WHERE coa.tenant_id = ${input.tenantId}::uuid
           AND (
             coa.gl_code IN (${sql.join(glCodes.map((c) => sql`${c}`), sql`, `)})
@@ -1647,7 +1648,7 @@ export async function runSmartErpChatbotQuery(input: {
         isHindi
           ? `**Pre-Trained ML & Knowledge Models स्थिति:** सिस्टम में कुल **${meta.mlRegistry.totalModels} सेंट्रल ML मॉडल्स** लाइव \`ml_model_registry\` में **` +
             meta.mlRegistry.maxSamplesTrained.toLocaleString("en-IN") +
-            `** पोस्टेड वाउचर्स पर री-ट्रेन होकर **${meta.mlRegistry.avgAccuracyScore}** औसत एक्यूरेसी के साथ बंधे हैं (साथ ही \`ml/invoice_pytorch/data/abc_subsidiaries_invoices.jsonl\` में 600 बॉक्स्ड इनवॉइस सैंपल्स एक्सपोर्ट किए गए हैं)।`
+            `** पोस्टेड वाउचर्स पर री-ट्रेन होकर **${meta.mlRegistry.avgAccuracyScore}** औसत एक्यूरेसी के साथ सक्रिय हैं।`
           : `**Pre-Trained ML Registry:** **${meta.mlRegistry.totalModels} active models** trained across **${meta.mlRegistry.maxSamplesTrained.toLocaleString("en-IN")}** vouchers (avg accuracy **${meta.mlRegistry.avgAccuracyScore}**).`
       );
 
@@ -1688,7 +1689,10 @@ export async function runSmartErpChatbotQuery(input: {
                 AND trim(coalesce(v.party_gstin, '')) = ''
             )::int AS tds_review_cnt,
             COALESCE(SUM(CASE
-              WHEN v.voucher_type IN ('PURCHASE', 'EXPENSE') AND v.total_amount > 10000 AND lower(coalesce(v.narration, '')) LIKE '%cash%'
+              WHEN v.voucher_type IN ('PURCHASE', 'EXPENSE')
+                AND v.total_amount > 10000
+                AND lower(coalesce(v.narration, '')) LIKE '%cash%'
+                AND lower(coalesce(v.narration, '')) !~ '\\m(neft|rtgs|imps|upi|online|card|cheque|chq|bank|hdfc|icici|sbi|axis|kotak|pnb|bob|canara|union bank)\\M'
               THEN v.total_amount::numeric ELSE 0 END), 0)::float8 AS it_cash_exposure
           FROM vouchers v
           WHERE v.tenant_id = ${input.tenantId}::uuid

@@ -253,7 +253,7 @@ export function readXlsxWorkbookFromBuffer(buffer: Buffer, maxRowsPerSheet = 400
       const idM = attrs.match(/\bId="([^"]+)"/);
       const tgtM = attrs.match(/\bTarget="([^"]+)"/);
       if (idM && tgtM) {
-        const clean = tgtM[1].replace(/^\/+/, "");
+        const clean = tgtM[1].replace(/^\/+/, "").replace(/^(\.\.\/)+/, "");
         relMap.set(idM[1], clean.startsWith("xl/") ? clean : `xl/${clean}`);
       }
     }

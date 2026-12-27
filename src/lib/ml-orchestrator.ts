@@ -428,7 +428,8 @@ export async function orchestrateComplianceIntelligence(input: {
   };
 
   // 3. TDS / TCS ML Model (cross-fed by HSN service vs goods classification)
-  const isService = topHsn?.type === "SERVICES" || text.includes("consulting") || text.includes("rent");
+  const isRentOrLease = /\b(rent|rental|rentals|lease|leased)\b/.test(text);
+  const isService = topHsn?.type === "SERVICES" || text.includes("consulting") || isRentOrLease;
   let tdsSuggestion: { section: string; rate: number; reason: string } | null = null;
   let tcsSuggestion: { section: string; rate: number; reason: string } | null = null;
 
@@ -442,7 +443,7 @@ export async function orchestrateComplianceIntelligence(input: {
         rate: hasPan ? 10 : 20,
         reason: "Partner remuneration/salary/interest >= ₹20,000 p.a. @ 10% (w.e.f. 01-Apr-2025 / ITA 2025 Sec 393)",
       };
-    } else if (text.includes("rent") && amt >= 50000) {
+    } else if (isRentOrLease && amt >= 50000) {
       tdsSuggestion = { section: "194I", rate: hasPan ? 10 : 20, reason: "Rent >= ₹50,000/month (ITA 2025 Sec 393(1) / Finance Act 2025)" };
     } else if ((text.includes("commission") || text.includes("brokerage")) && amt >= 20000) {
       tdsSuggestion = { section: "194H", rate: hasPan ? 2 : 20, reason: "Commission/Brokerage >= ₹20,000 p.a. @ 2% (reduced from 5%)" };
@@ -488,7 +489,7 @@ export async function orchestrateComplianceIntelligence(input: {
       guidance: "Recognize revenue only when performance obligation / control transfers to buyer.",
     });
   }
-  if (text.includes("rent") || text.includes("lease")) {
+  if (isRentOrLease) {
     accountingStandards.push({
       standard: "Ind AS 116",
       asEquivalent: "AS 19 (Leases)",

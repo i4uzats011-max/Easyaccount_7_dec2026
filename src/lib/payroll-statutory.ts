@@ -553,23 +553,29 @@ export function parseEmployeeBulkCsv(csvText: string): {
   if (lines.length < 2) return { rows: [], skipped: 0, errors: ["CSV needs a header row plus at least 1 employee row."] };
 
   const headers = splitCsvLine(lines[0]).map((h) => h.toLowerCase().replace(/[^a-z0-9]/g, ""));
-  const col = (aliases: string[]) => headers.findIndex((h) => aliases.some((a) => h.includes(a)));
+  const col = (aliases: string[], excludes: string[] = []) => {
+    const exact = headers.findIndex((h) => aliases.includes(h));
+    if (exact >= 0) return exact;
+    return headers.findIndex(
+      (h) => aliases.some((a) => h.includes(a)) && !excludes.some((ex) => h.includes(ex))
+    );
+  };
 
-  const iCode = col(["empcode", "code", "id"]);
-  const iName = col(["fullname", "name", "employee"]);
-  const iPan = col(["pan"]);
-  const iUan = col(["uan"]);
-  const iIp = col(["esicip", "ipno", "esic"]);
-  const iBasic = col(["basic"]);
-  const iDa = col(["da"]);
-  const iHra = col(["hra"]);
-  const iConv = col(["conveyance", "conv"]);
-  const iSpec = col(["special", "allowance"]);
-  const iDoj = col(["doj", "joining"]);
-  const iAcc = col(["bankacc", "account", "acno"]);
-  const iIfsc = col(["ifsc"]);
+  const iCode = col(["empcode", "employeecode", "empid", "employeeid", "code"], ["ifsc", "pin", "hsn", "reason"]);
+  const iName = col(["fullname", "employeename", "name", "employee"], ["bank", "company", "dept", "department", "code", "id"]);
+  const iPan = col(["pan", "panno", "pannumber"], ["company", "panname"]);
+  const iUan = col(["uan", "uanno", "uannumber"]);
+  const iIp = col(["esicip", "ipno", "ipnumber", "esic", "esicno"]);
+  const iBasic = col(["basic", "basicsalary", "basicpay"]);
+  const iDa = col(["da", "dasalary", "dearness", "dearnessallowance"], ["date", "day", "dob", "doj", "data", "address", "deduct", "design", "dept"]);
+  const iHra = col(["hra", "houserent", "houserentallowance"]);
+  const iConv = col(["conveyance", "conveyanceallowance", "conv"]);
+  const iSpec = col(["special", "specialallowance", "otherallowance", "allowance"], ["hra", "houserent", "conv", "dearness", "da"]);
+  const iDoj = col(["doj", "dateofjoining", "joiningdate", "joining"]);
+  const iAcc = col(["bankacc", "bankaccount", "accountno", "accountnumber", "acno", "account"], ["holder", "type", "name"]);
+  const iIfsc = col(["ifsc", "ifsccode", "bankifsc"]);
   const iDept = col(["dept", "department"]);
-  const iDesig = col(["desig", "role"]);
+  const iDesig = col(["desig", "designation", "role", "title"]);
 
   if (iName < 0) return { rows: [], skipped: lines.length - 1, errors: ["Missing required 'Name' column in CSV header."] };
 
