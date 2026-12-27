@@ -186,7 +186,7 @@ export function DeveloperPortalPanel({
       const res = await fetch(`/api/developer/portal${qs}`, {
         cache: "no-store",
       });
-      const json = await res.json();
+      const json = await res.json().catch(() => ({}));
       if (!res.ok) throw new Error(json.error ?? "Failed to load Developer Portal");
       setAuthenticated(Boolean(json.authenticated));
       setHasAnyDeveloper(json.hasAnyDeveloper !== false);
@@ -297,7 +297,7 @@ export function DeveloperPortalPanel({
           role: createRole,
         }),
       });
-      const json = await res.json();
+      const json = await res.json().catch(() => ({}));
       if (!res.ok) throw new Error(json.error ?? "Failed to create developer account");
       setCreateDevId("");
       setCreateDisplayName("");
@@ -324,7 +324,7 @@ export function DeveloperPortalPanel({
           isActive: nextActive,
         }),
       });
-      const json = await res.json();
+      const json = await res.json().catch(() => ({}));
       if (!res.ok) throw new Error(json.error ?? "Toggle failed");
       await loadPortal();
     } catch (err) {
@@ -376,7 +376,7 @@ export function DeveloperPortalPanel({
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ action, targetId: id }),
       });
-      const json = await res.json();
+      const json = await res.json().catch(() => ({}));
       if (!res.ok) throw new Error(json.error ?? "Delete failed");
       setPendingDelete(null);
       onNotify(`Deleted "${label}" from PostgreSQL!`);

@@ -5160,7 +5160,7 @@ export function SapErpApp({ initialData, initialSealedVouchers }: Props) {
                         `/api/accounting/vouchers?tenantId=${encodeURIComponent(data.activeTenant!.id)}&voucherId=${encodeURIComponent(vid)}`,
                         { cache: "no-store" }
                       )
-                        .then((r) => r.json())
+                        .then((r) => (r.ok ? r.json().catch(() => null) : null))
                         .then((j) => {
                           if (j?.voucher) void openVoucherInStudio(j.voucher as Voucher);
                         })
@@ -5245,7 +5245,7 @@ export function SapErpApp({ initialData, initialSealedVouchers }: Props) {
                         `/api/accounting/vouchers?tenantId=${encodeURIComponent(data.activeTenant!.id)}&voucherId=${encodeURIComponent(vid)}`,
                         { cache: "no-store" }
                       )
-                        .then((r) => r.json())
+                        .then((r) => (r.ok ? r.json().catch(() => null) : null))
                         .then((j) => {
                           if (j?.voucher) void openVoucherInStudio(j.voucher as Voucher);
                         })

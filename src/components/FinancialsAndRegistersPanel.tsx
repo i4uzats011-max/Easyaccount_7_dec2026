@@ -311,7 +311,7 @@ export function FinancialsAndRegistersPanel({
         `/api/accounting/vouchers?tenantId=${encodeURIComponent(tenantId)}&voucherId=${encodeURIComponent(voucherId)}`
       );
       if (!res.ok) return;
-      const json = await res.json();
+      const json = await res.json().catch(() => ({}));
       if (json.voucher) setDrillVoucher(json);
     } catch {
       // ignore transient network failure on read-only drilldown

@@ -277,9 +277,9 @@ export function GstWorkspacePanel({
       if (cancelled) return;
       setLoadingPeriodVouchers(true);
       fetch(`/api/accounting/vouchers?${qs.toString()}`, { cache: "no-store" })
-        .then((res) => res.json())
+        .then((res) => (res.ok ? res.json().catch(() => null) : null))
         .then((json) => {
-          if (cancelled) return;
+          if (cancelled || !json) return;
           if (Array.isArray(json.vouchers)) setLivePeriodVouchers(json.vouchers as Voucher[]);
         })
         .catch(() => {})
@@ -777,7 +777,7 @@ export function GstWorkspacePanel({
           ...extra,
         }),
       });
-      const json = await res.json();
+      const json = await res.json().catch(() => ({}));
       setApiFeedback(json);
       if (!res.ok) {
         const msg = String(json.error || json.gspResponse?.error || json.gspResponse?.message || `gstinapi.in responded ${res.status}`);
@@ -855,7 +855,7 @@ export function GstWorkspacePanel({
           payload: parsedPayload,
         }),
       });
-      const json = await res.json();
+      const json = await res.json().catch(() => ({}));
       if (!res.ok) throw new Error(json.error || "GST Import / Reconciliation failed");
       setOut(json);
       onStatus(`Reconciled ${kind} (${json.matchedCount ?? 0} matched, ${json.importedVouchersCount ?? 0} posted) ✓`);
@@ -968,8 +968,11 @@ export function GstWorkspacePanel({
     onError(null);
     try {
       const res = await fetch(`/api/gst/lookup?gstin=${encodeURIComponent(clean)}&mode=${mode}&tenantId=${encodeURIComponent(tenantId)}`);
-      const json = await res.json();
+      const json = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(json.error || `GSTIN lookup failed (HTTP ${res.status})`);
       setGstinVerifyResult(json);
+    } catch (err) {
+      onError(err instanceof Error ? err.message : "GSTIN lookup failed");
     } finally {
       setBusy(false);
     }

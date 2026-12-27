@@ -508,7 +508,7 @@ export function ExecutiveAnalyticsPanel({
     setTdsMsg(null);
     try {
       const res = await fetch(`/api/accounting/tds-challan-confirm?tenantId=${encodeURIComponent(tenantId)}&month=${encodeURIComponent(m)}`, { cache: "no-store" });
-      const j = await res.json();
+      const j = await res.json().catch(() => ({}));
       if (!res.ok) throw new Error(j.error || "Failed to load TDS drafts");
       const list = Array.isArray(j.drafts) ? j.drafts : [];
       setTdsDrafts(list);
@@ -547,7 +547,7 @@ export function ExecutiveAnalyticsPanel({
           })),
         }),
       });
-      const j = await res.json();
+      const j = await res.json().catch(() => ({}));
       if (!res.ok) throw new Error(typeof j.error === "string" ? j.error : "Confirm failed (check 7-digit BSR & Challan No)");
       const postedIds = new Set(picked.map((p) => p.voucherId));
       setTdsDrafts((prev) => prev.filter((d) => !postedIds.has(d.voucherId)));
@@ -569,7 +569,7 @@ export function ExecutiveAnalyticsPanel({
     setRuleMsg(null);
     try {
       const res = await fetch(`/api/accounting/regulatory-sync?tenantId=${encodeURIComponent(tenantId)}`, { cache: "no-store" });
-      const j = await res.json();
+      const j = await res.json().catch(() => ({}));
       if (!res.ok) throw new Error(j.error || "Failed to load rules");
       setRuleState({
         bundleHash: String(j.bundleHash || ""),
@@ -593,7 +593,7 @@ export function ExecutiveAnalyticsPanel({
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ tenantId, action, proposalId }),
       });
-      const j = await res.json();
+      const j = await res.json().catch(() => ({}));
       if (!res.ok) throw new Error(j.error || "Action failed");
       setRuleMsg(action === "approve" ? "Approved & applied to active rule pack ✓" : "Proposal rejected — active rules untouched.");
       await loadRules();
@@ -609,7 +609,7 @@ export function ExecutiveAnalyticsPanel({
     setAuditErr(null);
     try {
       const res = await fetch(`/api/accounting/audit-log?tenantId=${encodeURIComponent(tenantId)}`, { cache: "no-store" });
-      const j = await res.json();
+      const j = await res.json().catch(() => ({}));
       if (!res.ok) throw new Error(j.error || "Failed to load audit log");
       setAuditResp({
         valid: Boolean(j.integrity?.valid),

@@ -158,7 +158,7 @@ export function MultiInvoiceBatchQueue({
     try {
       const tq = tenantId ? `&tenantId=${encodeURIComponent(tenantId)}` : "";
       const res = await fetch(`/api/gst/lookup?gstin=${encodeURIComponent(clean)}${tq}`);
-      const j = (await res.json()) as {
+      const j = (await res.json().catch(() => ({}))) as {
         ok?: boolean;
         tradeName?: string;
         legalName?: string;

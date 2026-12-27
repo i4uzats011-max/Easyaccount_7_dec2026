@@ -226,7 +226,7 @@ export function TdsWorkingPanel({
       fd.set("deductorJson", JSON.stringify(deductor));
       fd.set("existingRowsJson", JSON.stringify(rows));
       const res = await fetch("/api/public/tds-working", { method: "POST", body: fd });
-      const json = await res.json();
+      const json = await res.json().catch(() => ({}));
       if (!res.ok) throw new Error(json.error || "Failed to parse uploaded TDS / CSI file");
 
       pushUndoSnapshot();

@@ -511,7 +511,7 @@ export function InvoiceDesignerPanel({
           },
         }),
       });
-      const json = await res.json();
+      const json = await res.json().catch(() => ({}));
       if (!res.ok) throw new Error(json.error || "Failed to save invoice design");
       await onReloadWorkspace();
       onStatus(`Saved "${activeTemplate.name}" + BG/Borders + 4-QR Suite + E-Way Format for ${currentEntity.company_code} ✓`);

@@ -626,7 +626,7 @@ export function UtilitiesPanel({
       files.forEach((f) => fd.append("files", f));
       const endpoint = publicMode ? "/api/public/boe-eway-json" : "/api/accounting/container-import";
       const res = await fetch(endpoint, { method: "POST", body: fd });
-      const json = await res.json();
+      const json = await res.json().catch(() => ({}));
       if (!res.ok) throw new Error(json.error || "Container bundle parse failed");
 
       setUploadedFiles(files);
@@ -1095,7 +1095,7 @@ export function UtilitiesPanel({
         `/api/gst/distance?fromPincode=${encodeURIComponent(fp)}&toPincode=${encodeURIComponent(tp)}`,
         { cache: "no-store" }
       );
-      const j = await res.json();
+      const j = await res.json().catch(() => ({}));
       if (!res.ok) throw new Error(j.error || "Distance lookup failed");
       if (j.distanceKm > 0) {
         setTransDistanceKm(String(Math.round(j.distanceKm)));
@@ -1396,7 +1396,7 @@ export function UtilitiesPanel({
         const fd = new FormData();
         files.forEach((f) => fd.append("files", f));
         const res = await fetch("/api/public/tally-master-parse", { method: "POST", body: fd });
-        const json = await res.json();
+        const json = await res.json().catch(() => ({}));
         if (!res.ok) throw new Error(json.error || "Failed to parse Excel Stock Master");
         parsedItems = (json.items || []) as TallyMasterStockCandidate[];
         parsedGroups = (json.stockGroups || []) as string[];

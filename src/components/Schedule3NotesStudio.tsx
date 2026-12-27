@@ -127,7 +127,7 @@ export function Schedule3NotesStudio({
         fyLabel,
       });
       const res = await fetch(`/api/accounting/schedule3-notes?${qs.toString()}`, { cache: "no-store" });
-      const json = (await res.json()) as Sch3Payload & { error?: string };
+      const json = (await res.json().catch(() => ({}))) as Sch3Payload & { error?: string };
       if (!res.ok) throw new Error(json.error || `HTTP ${res.status}`);
       setData(json);
     } catch (e) {

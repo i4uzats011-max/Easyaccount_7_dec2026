@@ -246,7 +246,7 @@ export function PayrollHrPanel({
           currentEntity.id
         )}&monthKey=${encodeURIComponent(monthKey)}`
       );
-      const json = await res.json();
+      const json = await res.json().catch(() => ({}));
       if (!res.ok) throw new Error(json.error || "Failed to load payroll data");
       setEmployees(json.employees || []);
       setAttendanceLogs(json.attendanceLogs || []);
@@ -380,7 +380,7 @@ export function PayrollHrPanel({
           payrollConfig: configForm,
         }),
       });
-      const json = await res.json();
+      const json = await res.json().catch(() => ({}));
       if (!res.ok) throw new Error(json.error || "Failed to update Payroll module flag");
       await onReloadWorkspace();
       onStatus(
@@ -451,7 +451,7 @@ export function PayrollHrPanel({
           changeNote: empChangeNote,
         }),
       });
-      const json = await res.json();
+      const json = await res.json().catch(() => ({}));
       if (!res.ok) throw new Error(json.error || "Failed to save employee profile");
       setShowEmpModal(false);
       await loadPayrollData();
@@ -523,7 +523,7 @@ export function PayrollHrPanel({
           entries,
         }),
       });
-      const json = await res.json();
+      const json = await res.json().catch(() => ({}));
       if (!res.ok) throw new Error(json.error || "Attendance save failed");
       await loadPayrollData();
       onStatus(`Updated Attendance Register (${json.count} entry/entries saved ✓)`);
@@ -636,7 +636,7 @@ export function PayrollHrPanel({
           overrides,
         }),
       });
-      const json = await res.json();
+      const json = await res.json().catch(() => ({}));
       if (!res.ok) throw new Error(json.error || "Payroll run failed");
       setLastVoucherNo(json.voucherNumber || null);
       await Promise.all([loadPayrollData(), onReloadWorkspace()]);
@@ -685,7 +685,7 @@ export function PayrollHrPanel({
           payrollConfig: nextCfg,
         }),
       });
-      const json = await res.json();
+      const json = await res.json().catch(() => ({}));
       if (!res.ok) throw new Error(json.error || "Failed to save EPF/ESIC config");
       if (json.payrollConfig) setConfigForm(mergeStatutoryConfig(json.payrollConfig));
       await onReloadWorkspace();

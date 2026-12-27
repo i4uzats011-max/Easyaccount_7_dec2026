@@ -409,7 +409,7 @@ export function BankStatementImportWizard({
       fd.set("file", file);
 
       const res = await fetch("/api/accounting/bank-import", { method: "POST", body: fd });
-      const json = await res.json();
+      const json = await res.json().catch(() => ({}));
       if (!res.ok) throw new Error(json.error ?? "Failed to read bank statement");
 
       const nextEntId = json.matchedEntity?.entityId || json.resolvedEntityId || effectiveEntityId;
@@ -470,13 +470,13 @@ export function BankStatementImportWizard({
       const qs = new URLSearchParams({ tenantId, withPredictions: "true" });
       if (effectiveEntityId) qs.set("entityId", effectiveEntityId);
       let res = await fetch(`/api/accounting/bank-import?${qs.toString()}`);
-      let json = await res.json();
+      let json = await res.json().catch(() => ({}));
       if (!res.ok) throw new Error(json.error ?? "Failed to load suspense entries");
 
       // If no pending rows in current entity, retry tenant-wide
       if ((!json.predictedRows || json.predictedRows.length === 0) && effectiveEntityId) {
         const resAll = await fetch(`/api/accounting/bank-import?tenantId=${tenantId}&withPredictions=true`);
-        const jsonAll = await resAll.json();
+        const jsonAll = await resAll.json().catch(() => ({}));
         if (resAll.ok && (jsonAll.predictedRows?.length ?? 0) > 0) {
           res = resAll;
           json = jsonAll;
@@ -553,7 +553,7 @@ export function BankStatementImportWizard({
           })),
         }),
       });
-      const json = await res.json();
+      const json = await res.json().catch(() => ({}));
       if (!res.ok) throw new Error(json.error ?? "Prediction failed");
       if (json.bankModelStats) setModelStats(json.bankModelStats as BankModelStatsUi);
       const predicted = ((json.transactions ?? []) as BankPredictedRow[]).map((p) => {
@@ -626,7 +626,7 @@ export function BankStatementImportWizard({
           openingBalance: Number(newBankOpening) || 0,
         }),
       });
-      const json = await res.json();
+      const json = await res.json().catch(() => ({}));
       if (!res.ok) throw new Error(json.error ? JSON.stringify(json.error) : "Failed to create Bank GL");
       if (json.account?.id) setSelectedBankGlId(json.account.id);
       setShowNewBankForm(false);
@@ -888,7 +888,7 @@ export function BankStatementImportWizard({
           })),
         }),
       });
-      const json = await res.json();
+      const json = await res.json().catch(() => ({}));
       if (!res.ok) throw new Error(json.error ?? "Failed to save draft");
       onNotify(`Saved ${json.stagedCount} entries into Bank Suspense A/c for later confirmation ✓`);
       setPendingSuspenseCount((c) => {
@@ -938,7 +938,7 @@ export function BankStatementImportWizard({
           })),
         }),
       });
-      const json = await res.json();
+      const json = await res.json().catch(() => ({}));
       if (!res.ok) throw new Error(json.error ?? "Bulk post failed");
 
       const postedVoucherIds: string[] = ((json.vouchers ?? []) as Array<{ id: string }>).map((v) => v.id);
@@ -1000,7 +1000,7 @@ export function BankStatementImportWizard({
       // Update pending suspense count
       const sRes = await fetch(`/api/accounting/bank-import?tenantId=${tenantId}`);
       if (sRes.ok) {
-        const sJson = await sRes.json();
+        const sJson = await sRes.json().catch(() => ({}));
         const cnt = ((sJson.entries ?? []) as Array<{ status: string }>).filter(
           (e) => e.status === "SUSPENSE"
         ).length;
@@ -1028,7 +1028,7 @@ export function BankStatementImportWizard({
           entityId: effectiveEntityId,
         }),
       });
-      const json = await res.json();
+      const json = await res.json().catch(() => ({}));
       if (!res.ok) throw new Error(json.error ?? "Training failed");
       if (json.bankModelStats) setModelStats(json.bankModelStats as BankModelStatsUi);
       onNotify(

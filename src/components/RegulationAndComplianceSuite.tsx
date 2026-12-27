@@ -192,7 +192,7 @@ export function RegulationAuditorPanel({ tenantId }: { tenantId: string }) {
       const res = await fetch(`/api/developer/regulation-audit?tenantId=${encodeURIComponent(tenantId)}`, {
         cache: "no-store",
       });
-      const json = await res.json();
+      const json = await res.json().catch(() => ({}));
       if (!res.ok) throw new Error(json.error ?? "Audit failed");
       setAudit(json);
     } catch (e) {
@@ -228,7 +228,7 @@ export function RegulationAuditorPanel({ tenantId }: { tenantId: string }) {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ tenantId, modelId: "myaccount-reg-auditor" }),
       });
-      const json = await res.json();
+      const json = await res.json().catch(() => ({}));
       if (!res.ok) throw new Error(json.error ?? "AI verdict failed");
       setAudit(json);
     } catch (e) {
@@ -248,7 +248,7 @@ export function RegulationAuditorPanel({ tenantId }: { tenantId: string }) {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ tenantId, action: "run_dual_loop" }),
       });
-      const json = await res.json();
+      const json = await res.json().catch(() => ({}));
       if (!res.ok) throw new Error(json.error ?? "Closed-loop verifier failed");
       setAudit(json);
     } catch (e) {
@@ -490,7 +490,8 @@ export function EnterpriseComplianceSuite({
     if (selectedEntityId) qs.set("entityId", selectedEntityId);
     const res = await fetch(`/api/accounting/compliance-pack?${qs.toString()}`, { cache: "no-store" });
     if (res.ok) {
-      setPack((await res.json()) as CompliancePackResponse);
+      const json = await res.json().catch(() => null);
+      if (json) setPack(json as CompliancePackResponse);
     }
   }, [tenantId, selectedEntityId]);
 

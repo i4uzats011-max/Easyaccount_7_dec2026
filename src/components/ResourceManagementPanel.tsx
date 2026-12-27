@@ -83,7 +83,7 @@ export function ResourceManagementPanel({
         `/api/resources/hub?tenantId=${encodeURIComponent(tenantId)}&entityId=${encodeURIComponent(entityId)}`,
         { cache: "no-store" }
       );
-      const j = await res.json();
+      const j = await res.json().catch(() => ({}));
       if (!res.ok) throw new Error(j.error || "Failed to load resources");
       setStore(j.store ?? emptyResourceHubStore());
     } catch (err) {
@@ -112,7 +112,7 @@ export function ResourceManagementPanel({
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ tenantId, entityId, ...payload }),
       });
-      const j = await res.json();
+      const j = await res.json().catch(() => ({}));
       if (!res.ok) throw new Error(j.error || "Save failed");
       if (j.store) setStore(j.store);
       onStatus(okMsg);

@@ -250,11 +250,11 @@ export function VoucherAlterationModal({
         `/api/accounting/vouchers?tenantId=${encodeURIComponent(tenantId)}&voucherId=${encodeURIComponent(voucherId)}`,
         { cache: "no-store" }
       )
-        .then((res) => res.json())
+        .then((res) => (res.ok ? res.json().catch(() => null) : res.json().catch(() => ({}))))
         .then((json) => {
           if (cancelled) return;
-          if (!json.voucher) {
-            setError(json.error || "Voucher could not be loaded.");
+          if (!json?.voucher) {
+            setError(json?.error || "Voucher could not be loaded.");
             return;
           }
           const payload = json as VoucherDetailPayload;
@@ -594,7 +594,7 @@ export function VoucherAlterationModal({
         `/api/accounting/vouchers?tenantId=${encodeURIComponent(tenantId)}&voucherId=${encodeURIComponent(voucherId)}`,
         { method: "DELETE" }
       );
-      const json = await res.json();
+      const json = await res.json().catch(() => ({}));
       if (!res.ok) throw new Error(json.error || "Delete failed");
       onMutated?.("Voucher deleted.");
       onClose();
