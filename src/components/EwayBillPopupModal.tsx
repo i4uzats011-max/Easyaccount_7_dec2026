@@ -12,8 +12,19 @@ import {
   X,
 } from "lucide-react";
 import { evaluateVehicleCapacityAndInsurance } from "@/lib/domain-knowledge-model";
+import { buildUniversalNicEwayBillJson } from "@/lib/eway-bill-catalog";
+import {
+  hasRequiredEwayCreds,
+  isValidNicTransporterId,
+  isValidNicVehicleNo,
+  sanitizeNicDocNo,
+  sanitizeNicVehicleNo,
+  toDmyDateIst,
+  validateEwayPreflight,
+} from "@/lib/nic-eway-einvoice";
 import {
   computeEwayValidityDays,
+  indianPincodeToState,
   isValidIndianPincode,
   normalizePincode,
 } from "@/lib/pincode-utils";
@@ -82,11 +93,25 @@ export interface EwayBillPopupModalProps {
   // Actions
   onVerifyGstin: (target: "dispatch" | "ship" | "transporter", gstin: string) => Promise<void>;
   onSavePartAB: () => void;
-  onGenerateEway: (opts?: { testMode?: boolean }) => void;
+  onGenerateEway: (opts?: { testMode?: boolean; credsSavedJustNow?: boolean }) => void;
+  onGenerateEinvoice?: (opts?: { testMode?: boolean; credsSavedJustNow?: boolean }) => void;
+  irnNo?: string;
+  items?: Array<{
+    name: string;
+    desc?: string;
+    hsnCode: string;
+    qty: number;
+    unit: string;
+    taxableAmount: number;
+    cgstRate?: number;
+    sgstRate?: number;
+    igstRate?: number;
+    cessRate?: number;
+  }>;
   onDownloadNicPdf: () => void;
   onDownloadDetailedPdf: () => void;
   onClose: () => void;
-  // Saved API Credentials (auto-reused across future E-Way Bills)
+  // Saved API Credentials (auto-reused across future E-Way Bills & E-Invoices)
   savedEwayUsername?: string;
   hasSavedEwayPassword?: boolean;
   hasSavedEwayApiKey?: boolean;
@@ -96,10 +121,10 @@ export interface EwayBillPopupModalProps {
     ewayUsername: string;
     ewayPassword: string;
     ewayApiKey: string;
+    address?: string;
+    pincode?: string;
   }) => Promise<boolean>;
 }
-
-const VEHICLE_RX = /^[A-Z]{2}\d{1,2}[A-Z]{0,3}\d{4}$/;
 
 export function EwayBillPopupModal(props: EwayBillPopupModalProps) {
   const [verifyingTarget, setVerifyingTarget] = useState<"dispatch" | "ship" | "transporter" | null>(null);
@@ -112,6 +137,8 @@ export function EwayBillPopupModal(props: EwayBillPopupModalProps) {
   const [credSaving, setCredSaving] = useState(false);
   const [credMsg, setCredMsg] = useState<string | null>(null);
   const [useSandboxMode, setUseSandboxMode] = useState(false);
+  const [savedLocally, setSavedLocally] = useState<{ user: string; hasPass: boolean; hasKey: boolean } | null>(null);
+  const [pendingAction, setPendingAction] = useState<"EWAY" | "IRN">("EWAY");
 
   const { open: modalOpen, onClose: modalClose } = props;
   useEffect(() => {
@@ -129,45 +156,71 @@ export function EwayBillPopupModal(props: EwayBillPopupModalProps) {
 
   if (!modalOpen) return null;
 
-  const hasAnySavedCreds = Boolean(props.savedEwayUsername || props.hasSavedEwayPassword || props.hasSavedEwayApiKey);
+  const effectiveSavedUser = savedLocally?.user || props.savedEwayUsername || "";
+  const effectiveHasPass = Boolean(savedLocally?.hasPass || props.hasSavedEwayPassword);
+  const effectiveHasKey = Boolean(savedLocally?.hasKey || props.hasSavedEwayApiKey);
+  const hasRequiredCreds = hasRequiredEwayCreds({
+    eway_username: effectiveSavedUser,
+    eway_password_enc: effectiveHasPass ? "SAVED" : "",
+  });
   const credsOpen = showCredsPanel || Boolean(props.forceOpenCreds);
 
-  async function handleSaveCreds(andGenerate = false) {
+  async function handleSaveCreds(andRun: boolean) {
     if (!props.onSaveCredentials) return;
-    if (!credUser.trim() && !credPass.trim() && !credKey.trim()) {
-      setCredMsg("Enter API User ID, Password, or API Key first.");
+    const nextUser = credUser.trim();
+    const nextPass = credPass.trim();
+    const nextKey = credKey.trim();
+    if (!nextUser && !effectiveSavedUser) {
+      setCredMsg("Enter your NIC / GSP API User ID first.");
+      return;
+    }
+    if (!nextPass && !effectiveHasPass) {
+      setCredMsg("Enter your NIC / GSP API Password — it will be encrypted & saved permanently.");
       return;
     }
     setCredSaving(true);
     setCredMsg(null);
     try {
       const ok = await props.onSaveCredentials({
-        ewayUsername: credUser.trim(),
-        ewayPassword: credPass.trim(),
-        ewayApiKey: credKey.trim(),
+        ewayUsername: nextUser,
+        ewayPassword: nextPass,
+        ewayApiKey: nextKey,
+        ...(props.isSales && props.dispatchFromAddress.trim() ? { address: props.dispatchFromAddress.trim() } : {}),
+        ...(props.isSales && isValidIndianPincode(props.fromPincode) ? { pincode: normalizePincode(props.fromPincode) } : {}),
       });
       if (ok) {
-        setCredMsg("Saved permanently & encrypted! Will auto-reuse on every future E-Way Bill ✓");
+        setSavedLocally({
+          user: nextUser || effectiveSavedUser,
+          hasPass: true,
+          hasKey: Boolean(nextKey || effectiveHasKey),
+        });
+        setCredMsg("Saved permanently & encrypted! Reused automatically on every future E-Way Bill & E-Invoice ✓");
         setCredPass("");
         setCredKey("");
         setCredUserDraft(null);
         props.onClearForceOpenCreds?.();
-        if (andGenerate) {
+        if (andRun) {
           setShowCredsPanel(false);
-          props.onGenerateEway({ testMode: useSandboxMode });
+          if (pendingAction === "IRN" && props.onGenerateEinvoice) {
+            props.onGenerateEinvoice({ testMode: useSandboxMode, credsSavedJustNow: true });
+          } else {
+            props.onGenerateEway({ testMode: useSandboxMode, credsSavedJustNow: true });
+          }
         }
       } else {
-        setCredMsg("Could not save credentials — check permissions.");
+        setCredMsg("Could not save credentials — check posting/admin permissions.");
       }
     } finally {
       setCredSaving(false);
     }
   }
 
-  const cleanVeh = props.vehicleNo.replace(/\s+/g, "").toUpperCase();
+  const cleanVeh = sanitizeNicVehicleNo(props.vehicleNo);
   const cleanDriverMob = (props.driverMobile || "").replace(/\D/g, "").slice(0, 10);
   const driverMobValid = !cleanDriverMob || /^[6-9]\d{9}$/.test(cleanDriverMob);
-  const vehFormatValid = !cleanVeh || VEHICLE_RX.test(cleanVeh);
+  const vehFormatValid = !cleanVeh || isValidNicVehicleNo(cleanVeh);
+  const transIdTrim = props.transporterId.trim().toUpperCase();
+  const transIdValid = !transIdTrim || isValidNicTransporterId(transIdTrim);
   const vehInfo = cleanVeh
     ? evaluateVehicleCapacityAndInsurance(
         cleanVeh,
@@ -183,12 +236,42 @@ export function EwayBillPopupModal(props: EwayBillPopupModalProps) {
       ? computeEwayValidityDays(distNum, props.vehicleType === "O")
       : props.pinDistanceMeta?.validityDays || 1;
 
+  const fromStateNum = indianPincodeToState(props.fromPincode)?.stateCode ?? 0;
+  const toStateNum = indianPincodeToState(props.toPincode)?.stateCode ?? 0;
+  const preflightItems =
+    props.items && props.items.length > 0
+      ? props.items.map((it) => ({ hsnCode: it.hsnCode, taxableAmount: it.taxableAmount, productName: it.name }))
+      : [{ hsnCode: "0000", taxableAmount: props.taxableTotal, productName: "Invoice Items" }];
+  const preflight = validateEwayPreflight({
+    supplyType: props.isSales ? "O" : "I",
+    subSupplyType: "1",
+    docType: "INV",
+    docNo: props.invoiceNumber,
+    docDate: toDmyDateIst(props.invoiceDate),
+    fromGstin: props.dispatchFromGstin.trim().toUpperCase(),
+    fromAddr1: props.dispatchFromAddress,
+    fromPlace: props.pinDistanceMeta?.fromPlace || props.dispatchFromState || props.dispatchFromAddress,
+    fromPincode: props.fromPincode,
+    fromStateCode: fromStateNum,
+    toGstin: props.shipToGstin.trim().toUpperCase(),
+    toAddr1: props.shipToAddress,
+    toPlace: props.pinDistanceMeta?.toPlace || props.shipToState || props.shipToAddress,
+    toPincode: props.toPincode,
+    toStateCode: toStateNum,
+    transMode: props.transMode,
+    transDistance: distNum,
+    vehicleNo: cleanVeh,
+    transporterId: transIdTrim,
+    transDocNo: props.lrNo,
+    items: props.items && props.items.length > 0 ? preflightItems : [{ hsnCode: "9999", taxableAmount: props.taxableTotal }],
+  });
+
   const partAReady =
     isValidIndianPincode(props.fromPincode) &&
     isValidIndianPincode(props.toPincode) &&
     Boolean(props.dispatchFromAddress.trim()) &&
     Boolean(props.shipToAddress.trim());
-  const partBReady = Boolean(props.transporterId.trim() || (cleanVeh && vehFormatValid));
+  const partBReady = Boolean((transIdTrim && transIdValid) || (cleanVeh && vehFormatValid));
 
   async function triggerVerify(target: "dispatch" | "ship" | "transporter", gstin: string) {
     setVerifyingTarget(target);
@@ -200,32 +283,38 @@ export function EwayBillPopupModal(props: EwayBillPopupModalProps) {
   }
 
   function handleCopyNicJson() {
-    const payload = {
-      version: "1.0.0621",
+    const payload = buildUniversalNicEwayBillJson({
+      userGstin: (props.isSales ? props.dispatchFromGstin : props.shipToGstin).trim().toUpperCase() || "URP",
       supplyType: props.isSales ? "O" : "I",
+      subSupplyType: 1,
       docType: "INV",
-      docNo: props.invoiceNumber,
-      docDate: props.invoiceDate,
-      fromGstin: props.dispatchFromGstin.trim().toUpperCase(),
-      fromTrdName: props.dispatchFromName.trim(),
+      docNo: sanitizeNicDocNo(props.invoiceNumber) || props.invoiceNumber,
+      docDateIso: props.invoiceDate,
+      transType: 1,
+      fromGstin: props.dispatchFromGstin.trim().toUpperCase() || "URP",
+      fromName: props.dispatchFromName.trim() || "Supplier",
       fromAddr1: props.dispatchFromAddress.trim(),
+      fromPlace: props.pinDistanceMeta?.fromPlace || props.dispatchFromState.trim(),
       fromPincode: Number(normalizePincode(props.fromPincode) || 0),
-      toGstin: props.shipToGstin.trim().toUpperCase(),
-      toTrdName: props.shipToName.trim(),
+      fromStateCode: fromStateNum,
+      toGstin: props.shipToGstin.trim().toUpperCase() || "URP",
+      toName: props.shipToName.trim() || "Recipient",
       toAddr1: props.shipToAddress.trim(),
+      toPlace: props.pinDistanceMeta?.toPlace || props.shipToState.trim(),
       toPincode: Number(normalizePincode(props.toPincode) || 0),
-      totalValue: Number(props.taxableTotal.toFixed(2)),
-      totInvValue: Number(props.grandTotal.toFixed(2)),
-      transMode: props.transMode,
-      transDistance: String(Math.max(0, Math.round(distNum))),
-      transporterId: props.transporterId.trim().toUpperCase(),
+      toStateCode: toStateNum,
+      transMode: Number(props.transMode) || 1,
+      transDistanceKm: Math.max(0, Math.round(distNum)),
+      transporterId: transIdTrim,
       transporterName: props.transporterName.trim(),
       transDocNo: props.lrNo.trim(),
       vehicleNo: cleanVeh,
       vehicleType: props.vehicleType,
-      driverMobile: cleanDriverMob || undefined,
-      ewayBillNo: props.ewayBillNo.trim(),
-    };
+      items:
+        props.items && props.items.length > 0
+          ? props.items
+          : [{ name: "Invoice Supply", hsnCode: "", qty: 1, unit: "PCS", taxableAmount: props.taxableTotal }],
+    });
     if (navigator.clipboard?.writeText) {
       navigator.clipboard.writeText(JSON.stringify(payload, null, 2)).then(
         () => {
@@ -314,17 +403,32 @@ export function EwayBillPopupModal(props: EwayBillPopupModalProps) {
               type="button"
               onClick={() => setShowCredsPanel((v) => !v)}
               className={`inline-flex items-center gap-1 rounded-lg border px-2.5 py-1 text-[10.5px] font-bold transition ${
-                hasAnySavedCreds
+                hasRequiredCreds
                   ? "border-emerald-300 bg-emerald-50 text-emerald-900 hover:bg-emerald-100"
                   : "border-rose-300 bg-rose-50 text-rose-900 hover:bg-rose-100"
               }`}
             >
               <ShieldCheck className="h-3.5 w-3.5" />
-              {hasAnySavedCreds
-                ? `API Saved (${props.savedEwayUsername || "Key ✓"}) — Edit`
-                : "Set E-Way API Credentials"}
+              {hasRequiredCreds
+                ? `API Saved (${effectiveSavedUser}${effectiveHasKey ? " + Key" : ""} ✓) — Edit`
+                : "Set E-Way / IRP API Credentials"}
             </button>
           </div>
+          {props.irnNo && (
+            <div className="rounded-lg border border-emerald-300 bg-emerald-50 px-3 py-1.5 text-[11px] font-mono font-semibold text-emerald-900 break-all">
+              E-Invoice IRN: {props.irnNo}
+            </div>
+          )}
+          {!preflight.ok && !useSandboxMode && (
+            <div className="rounded-lg border border-amber-300 bg-amber-50/80 px-3 py-2 text-[11px] text-amber-950 space-y-0.5">
+              <div className="font-bold">NIC Pre-Flight Checks (Fix before Live Generation):</div>
+              <ul className="list-disc pl-4 space-y-0.5">
+                {preflight.errors.map((e, i) => (
+                  <li key={i}>{e}</li>
+                ))}
+              </ul>
+            </div>
+          )}
 
           {/* API Credentials Drawer (Auto-opens if Generate fails or credentials missing) */}
           {credsOpen && props.onSaveCredentials && (
@@ -353,21 +457,21 @@ export function EwayBillPopupModal(props: EwayBillPopupModalProps) {
                 <input
                   value={credUser}
                   onChange={(e) => setCredUserDraft(e.target.value)}
-                  placeholder={props.savedEwayUsername ? `Current: ${props.savedEwayUsername}` : "NIC API User ID / Username"}
+                  placeholder={effectiveSavedUser ? `Current: ${effectiveSavedUser}` : "NIC API User ID / Username *"}
                   className="rounded-lg border border-indigo-300 bg-white px-2.5 py-1.5 text-xs"
                 />
                 <input
                   type="password"
                   value={credPass}
                   onChange={(e) => setCredPass(e.target.value)}
-                  placeholder={props.hasSavedEwayPassword ? "•••••• (leave blank to keep)" : "API Password"}
+                  placeholder={effectiveHasPass ? "•••••• (Saved — leave blank to keep)" : "API Password *"}
                   className="rounded-lg border border-indigo-300 bg-white px-2.5 py-1.5 text-xs"
                 />
                 <input
                   type="password"
                   value={credKey}
                   onChange={(e) => setCredKey(e.target.value)}
-                  placeholder={props.hasSavedEwayApiKey ? "•••••• (Key saved)" : "Optional GSP / API Key"}
+                  placeholder={effectiveHasKey ? "•••••• (Key saved)" : "GSP / API Key (Optional)"}
                   className="rounded-lg border border-indigo-300 bg-white px-2.5 py-1.5 text-xs font-mono"
                 />
               </div>
@@ -759,21 +863,50 @@ export function EwayBillPopupModal(props: EwayBillPopupModalProps) {
             </button>
           </div>
           <div className="flex flex-wrap items-center gap-2">
+            <label className="inline-flex items-center gap-1 rounded-lg border border-slate-300 bg-white px-2 py-1 text-[10.5px] font-semibold text-slate-700 cursor-pointer">
+              <input
+                type="checkbox"
+                checked={useSandboxMode}
+                onChange={(e) => setUseSandboxMode(e.target.checked)}
+                className="accent-[#4c3cce]"
+              />
+              {useSandboxMode ? "Sandbox Test" : "Live NIC"}
+            </label>
             <button
               type="button"
               disabled={props.busy}
               onClick={props.onSavePartAB}
-              className="rounded-lg border border-[#4c3cce] bg-indigo-50 px-3.5 py-1.5 text-xs font-bold text-[#4c3cce] hover:bg-indigo-100 disabled:opacity-50"
+              className="rounded-lg border border-[#4c3cce] bg-indigo-50 px-3 py-1.5 text-xs font-bold text-[#4c3cce] hover:bg-indigo-100 disabled:opacity-50"
             >
-              {props.hasSavedVoucher ? "Update Part-A / Part-B on Saved Bill" : "Apply to Invoice"}
+              {props.hasSavedVoucher ? "Save Part-A / B" : "Apply to Invoice"}
             </button>
+            {props.onGenerateEinvoice && props.isSales && (
+              <button
+                type="button"
+                disabled={props.busy}
+                onClick={() => {
+                  if (!hasRequiredCreds && !useSandboxMode) {
+                    setPendingAction("IRN");
+                    setShowCredsPanel(true);
+                    setCredMsg("Save your NIC IRP User ID & Password once — reused automatically for every future E-Invoice & E-Way Bill.");
+                    return;
+                  }
+                  props.onGenerateEinvoice?.({ testMode: useSandboxMode });
+                }}
+                className="inline-flex items-center gap-1 rounded-lg bg-emerald-600 px-3 py-1.5 text-xs font-bold text-white hover:bg-emerald-500 disabled:opacity-50"
+              >
+                <ShieldCheck className="h-3.5 w-3.5" />
+                {props.busy ? "Working..." : props.irnNo ? "Regenerate IRN" : "Generate IRN"}
+              </button>
+            )}
             <button
               type="button"
-              disabled={props.busy || !vehFormatValid}
+              disabled={props.busy || !vehFormatValid || !transIdValid}
               onClick={() => {
-                if (!hasAnySavedCreds && !useSandboxMode) {
+                if (!hasRequiredCreds && !useSandboxMode) {
+                  setPendingAction("EWAY");
                   setShowCredsPanel(true);
-                  setCredMsg("Enter your E-Way API User ID, Password (or API Key) once — we will save & reuse them automatically.");
+                  setCredMsg("Save your E-Way API User ID, Password (and optional API Key) once — we will store them encrypted & reuse them permanently.");
                   return;
                 }
                 props.onGenerateEway({ testMode: useSandboxMode });

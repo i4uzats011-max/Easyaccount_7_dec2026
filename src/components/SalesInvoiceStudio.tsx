@@ -58,6 +58,14 @@ import {
   resolveMlHsCode,
 } from "@/lib/hsn-catalog";
 import {
+  hasRequiredEwayCreds,
+  normalizeNicUqc,
+  sanitizeNicDocNo,
+  sanitizeNicVehicleNo,
+  todayDmyIst,
+  toDmyDateIst,
+} from "@/lib/nic-eway-einvoice";
+import {
   downloadBeautifulInvoicePdf,
   getInvoiceTemplate,
   hexToRgbTuple,
@@ -2234,6 +2242,9 @@ export function SalesInvoiceStudio({
     eway_date?: string;
     eway_valid_until?: string;
     eway_qr_payload?: string;
+    vehicle_no?: string;
+    voucher_sub_type?: string;
+    gst_return_section?: string;
     irn_no?: string;
     irn_ack_no?: string;
     irn_ack_date?: string;
@@ -6886,6 +6897,8 @@ export function SalesInvoiceStudio({
     ewayUsername: string;
     ewayPassword: string;
     ewayApiKey: string;
+    address?: string;
+    pincode?: string;
   }): Promise<boolean> {
     if (!currentEntity) return false;
     try {
@@ -6898,25 +6911,34 @@ export function SalesInvoiceStudio({
           ...(creds.ewayUsername ? { ewayUsername: creds.ewayUsername } : {}),
           ...(creds.ewayPassword ? { ewayPassword: creds.ewayPassword } : {}),
           ...(creds.ewayApiKey ? { ewayApiKey: creds.ewayApiKey } : {}),
+          ...(creds.address && !currentEntity.address ? { address: creds.address } : {}),
+          ...(creds.pincode && !currentEntity.pincode ? { pincode: creds.pincode } : {}),
         }),
       });
       if (!res.ok) return false;
       await onReloadWorkspace();
-      onStatus("E-Way API credentials encrypted & saved permanently for future bills ✓");
+      onStatus("E-Way / E-Invoice API credentials encrypted & saved permanently for future bills ✓");
       return true;
     } catch {
       return false;
     }
   }
 
-  async function handleGenerateEwayBill(opts?: { testMode?: boolean }) {
+  async function handleGenerateEwayBill(opts?: { testMode?: boolean; credsSavedJustNow?: boolean }) {
     if (!currentEntity) return;
+    const isTest = opts?.testMode ?? false;
+    if (!isTest && !opts?.credsSavedJustNow && !hasRequiredEwayCreds(currentEntity)) {
+      setShowEwayPopup(true);
+      setEwayForceOpenCreds(true);
+      onStatus("Enter your NIC / GSP API User ID & Password once — saved encrypted & reused on every future bill.");
+      return;
+    }
     setBusy(true);
     onError(null);
     setEwbResult(null);
     try {
-      const cleanFromPin = normalizePincode(fromPincode);
-      const cleanToPin = normalizePincode(toPincode);
+      const cleanFromPin = normalizePincode(fromPincode || dispatchFromPincode || currentEntity.pincode || "");
+      const cleanToPin = normalizePincode(toPincode || consigneePincode || "");
       let effectiveDist = Number(ewbDistanceKm) || 0;
       if (effectiveDist <= 0 && isValidIndianPincode(cleanFromPin) && isValidIndianPincode(cleanToPin)) {
         const calc = await recalculatePinDistance({
@@ -6928,12 +6950,24 @@ export function SalesInvoiceStudio({
         if (calc?.distanceKm) effectiveDist = calc.distanceKm;
       }
 
-      const invNo = savedInvoice?.voucher_number ?? `${activeSeries.prefix}-DRAFT`;
-      const parts = postingDate.split("-");
-      const docDate = parts.length === 3 ? `${parts[2]}/${parts[1]}/${parts[0]}` : "07/12/2026";
-      const fromState = Number((currentEntity.gstin ?? "").slice(0, 2)) || 27;
-      const toState = Number(partyGstin.slice(0, 2)) || fromState;
+      const invNo = sanitizeNicDocNo(savedInvoice?.voucher_number ?? customVoucherNo) || `${activeSeries.prefix}-DRAFT`;
+      const docDate = toDmyDateIst(postingDate || todayDmyIst());
+      const fromState =
+        Number((currentEntity.gstin ?? "").slice(0, 2)) ||
+        indianPincodeToState(cleanFromPin)?.stateCode ||
+        0;
+      const toState =
+        Number((consigneeGstin || partyGstin).slice(0, 2)) ||
+        indianPincodeToState(cleanToPin)?.stateCode ||
+        fromState;
       const salesHeadName = resolvedMainAccObj?.name || "";
+      const ewbDocType = computed.isBillOfSupply
+        ? "BIL"
+        : /credit\s*note/i.test(savedInvoice?.voucher_sub_type || "")
+          ? "CNT"
+          : /challan/i.test(savedInvoice?.voucher_sub_type || "")
+            ? "CHL"
+            : "INV";
 
       const res = await fetch("/api/gst/gsp", {
         method: "POST",
@@ -6941,18 +6975,20 @@ export function SalesInvoiceStudio({
         body: JSON.stringify({
           action: "ewaybill_generate",
           entityId: currentEntity.id,
-          testMode: opts?.testMode ?? false,
+          testMode: isTest,
           supplyType: isSales ? "O" : "I",
-          docType: "INV",
+          docType: ewbDocType,
           docNo: invNo,
           docDate,
           transactionType: showShipTo && consigneeAddress ? 2 : 1,
           fromGstin: isSales ? currentEntity.gstin || "" : partyGstin || "",
           fromTrdName: isSales ? currentEntity.name : partyName || "Supplier",
           fromAddr1: isSales
-            ? `${currentEntity.address || currentEntity.branch_name || currentEntity.name}`
+            ? `${dispatchFromAddress || currentEntity.address || currentEntity.branch_name || ""}`
             : buyerAddress || "",
-          fromPlace: isSales ? pinDistanceMeta?.fromPlace || currentEntity.branch_name || "" : buyerState || "",
+          fromPlace: isSales
+            ? pinDistanceMeta?.fromPlace || dispatchFromState || currentEntity.branch_name || ""
+            : buyerState || "",
           fromPincode: isValidIndianPincode(cleanFromPin) ? Number(cleanFromPin) : undefined,
           fromStateCode: isSales ? fromState : toState,
           toGstin: isSales ? partyGstin || "" : currentEntity.gstin || "",
@@ -6960,8 +6996,8 @@ export function SalesInvoiceStudio({
           toAddr1:
             showShipTo && consigneeAddress
               ? `${consigneeAddress}${buyerAddress ? ` (Bill To: ${buyerAddress})` : ""}`
-              : buyerAddress || "Recipient Address",
-          toPlace: pinDistanceMeta?.toPlace || placeOfSupplyLabel,
+              : buyerAddress || "",
+          toPlace: pinDistanceMeta?.toPlace || consigneeState || placeOfSupplyLabel || "",
           toPincode: isValidIndianPincode(cleanToPin) ? Number(cleanToPin) : undefined,
           toStateCode: isSales ? toState : fromState,
           actToStateCode: isSales ? toState : fromState,
@@ -6969,13 +7005,16 @@ export function SalesInvoiceStudio({
           cgstValue: computed.cgstTotal,
           sgstValue: computed.sgstTotal,
           igstValue: computed.igstTotal,
+          cessValue: computed.cessTotal,
+          otherValue: computed.roundVal,
           totInvValue: computed.grandTotal,
           transMode: ewbTransMode,
           transDistance: effectiveDist,
           transporterId: ewbTransporterId.trim().toUpperCase(),
           transporterName: ewbTransporterName.trim(),
           transDocNo: lrNo.trim(),
-          vehicleNo: ewbVehicleNo.replace(/\s+/g, "").toUpperCase(),
+          transDocDate: docDate,
+          vehicleNo: sanitizeNicVehicleNo(ewbVehicleNo),
           vehicleType: ewbVehicleType,
           salesHeadName,
           itemList: computed.rowDetails.map((r) => {
@@ -6989,9 +7028,9 @@ export function SalesInvoiceStudio({
             });
             return {
               productName: r.description || "Supply",
-              hsnCode: Number(picked.hsn) || 8479,
+              hsnCode: Number(extractCleanHsCode(picked.hsn)) || 0,
               quantity: r.qtyNum || 1,
-              qtyUnit: (r.unit || "PCS").toUpperCase().slice(0, 3),
+              qtyUnit: normalizeNicUqc(r.unit),
               taxableAmount: r.taxableValue,
               sgstRate: isInterState ? 0 : r.gstPct / 2,
               cgstRate: isInterState ? 0 : r.gstPct / 2,
@@ -7000,7 +7039,7 @@ export function SalesInvoiceStudio({
           }),
         }),
       });
-      const json = await res.json();
+      const json = await res.json().catch(() => ({}));
       if (json.resolvedDistanceKm && Number(json.resolvedDistanceKm) > 0) {
         setEwbDistanceKm(String(json.resolvedDistanceKm));
       }
@@ -7014,7 +7053,8 @@ export function SalesInvoiceStudio({
       }
       if (!res.ok) {
         const msg = String(json.error ?? "E-Way Bill error");
-        if (/cred|auth|password|username|api\s*key|unauthoriz|login|401|403/i.test(msg)) {
+        if (json.needsCredentials || /cred|auth|password|username|api\s*key|unauthoriz|login|401|403/i.test(msg)) {
+          setShowEwayPopup(true);
           setEwayForceOpenCreds(true);
         }
         throw new Error(msg);
@@ -7032,18 +7072,26 @@ export function SalesInvoiceStudio({
           "GSP portal responded without an E-Way Bill number. Verify GSP credentials / Part-A details and retry — no fake EWB number was saved."
         );
       }
-      setEwbResult(`E-Way Bill Generated: ${ewbNo}${json.resolvedDistanceKm ? ` (${json.resolvedDistanceKm} km)` : ""}`);
+      setEwbResult(
+        `${json.recoveredFromDuplicate ? "Recovered existing" : "E-Way Bill Generated"}: ${ewbNo}${
+          json.resolvedDistanceKm ? ` (${json.resolvedDistanceKm} km)` : ""
+        }`
+      );
+      setScannedEwayBillNo(ewbNo);
 
       const targetId = savedInvoice?.id ?? lastPostedVoucher?.id;
       if (targetId) {
-        const cleanVehSave = ewbVehicleNo.replace(/\s+/g, "").toUpperCase();
-        await fetch("/api/accounting/vouchers", {
+        const cleanVehSave = sanitizeNicVehicleNo(ewbVehicleNo);
+        const patchRes = await fetch("/api/accounting/vouchers", {
           method: "PATCH",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({
             voucherId: targetId,
             tenantId,
             ewayBillNo: ewbNo,
+            ewayDate: json.ewayDate || undefined,
+            ewayValidUntil: json.ewayValidUntil || undefined,
+            ewayQrPayload: json.ewayQrPayload || undefined,
             vehicleNo: cleanVehSave,
             transporterName: ewbTransporterName.trim(),
             transporterId: ewbTransporterId.trim().toUpperCase(),
@@ -7053,12 +7101,171 @@ export function SalesInvoiceStudio({
             distanceKm: Number(json.resolvedDistanceKm || effectiveDist) || undefined,
           }),
         });
-        setSavedInvoice((prev) => (prev ? { ...prev, eway_bill_no: ewbNo, vehicle_no: cleanVehSave } : prev));
+        if (!patchRes.ok) {
+          const pj = await patchRes.json().catch(() => ({}));
+          onError(`E-Way Bill ${ewbNo} generated on portal, but linking to bill failed: ${pj.error || patchRes.status}. Copy ${ewbNo} & click Save Part-A/B.`);
+          return;
+        }
+        setSavedInvoice((prev) =>
+          prev
+            ? {
+                ...prev,
+                eway_bill_no: ewbNo,
+                vehicle_no: cleanVehSave,
+                eway_date: json.ewayDate || prev.eway_date,
+                eway_valid_until: json.ewayValidUntil || prev.eway_valid_until,
+                eway_qr_payload: json.ewayQrPayload || prev.eway_qr_payload,
+              }
+            : prev
+        );
         await onReloadWorkspace();
       }
-      onStatus(`E-Way Bill ${ewbNo} linked to ${invNo} (${json.resolvedDistanceKm || effectiveDist} km)!`);
+      onStatus(
+        `E-Way Bill ${ewbNo} ${json.recoveredFromDuplicate ? "recovered &" : ""} linked to ${invNo} (${
+          json.resolvedDistanceKm || effectiveDist
+        } km) ✓`
+      );
     } catch (err) {
       onError(err instanceof Error ? err.message : "E-Way Bill failed");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function handleGenerateEinvoice(opts?: { testMode?: boolean; credsSavedJustNow?: boolean }) {
+    if (!currentEntity) return;
+    const isTest = opts?.testMode ?? false;
+    if (!isTest && !opts?.credsSavedJustNow && !hasRequiredEwayCreds(currentEntity)) {
+      setShowEwayPopup(true);
+      setEwayForceOpenCreds(true);
+      onStatus("Save your NIC IRP User ID & Password once — reused permanently for E-Invoice & E-Way Bill.");
+      return;
+    }
+    setBusy(true);
+    onError(null);
+    try {
+      const cleanFromPin = normalizePincode(fromPincode || dispatchFromPincode || currentEntity.pincode || "");
+      const cleanToPin = normalizePincode(toPincode || consigneePincode || "");
+      const invNo = sanitizeNicDocNo(savedInvoice?.voucher_number ?? customVoucherNo) || `${activeSeries.prefix}-DRAFT`;
+      const docDate = toDmyDateIst(postingDate || todayDmyIst());
+      const docType = /credit\s*note/i.test(savedInvoice?.voucher_sub_type || "")
+        ? "CRN"
+        : /debit\s*note/i.test(savedInvoice?.voucher_sub_type || "")
+          ? "DBN"
+          : "INV";
+      const isExport = Boolean(
+        !partyGstin.trim() &&
+          /export|^EXP/i.test(`${savedInvoice?.gst_return_section || ""} ${savedInvoice?.voucher_sub_type || ""} ${placeOfSupplyLabel}`)
+      );
+      const supTyp = isExport ? (computed.igstTotal > 0 ? "EXPWP" : "EXPWOP") : "B2B";
+
+      const res = await fetch("/api/gst/gsp", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          action: "einvoice_generate",
+          entityId: currentEntity.id,
+          testMode: isTest,
+          supTyp,
+          docType,
+          docNo: invNo,
+          docDate,
+          fromTrdName: currentEntity.name,
+          fromAddr1: dispatchFromAddress || currentEntity.address || currentEntity.branch_name || "",
+          fromPlace: pinDistanceMeta?.fromPlace || dispatchFromState || currentEntity.branch_name || "",
+          fromPincode: isValidIndianPincode(cleanFromPin) ? Number(cleanFromPin) : undefined,
+          fromStateCode: Number((currentEntity.gstin ?? "").slice(0, 2)) || indianPincodeToState(cleanFromPin)?.stateCode || 0,
+          toGstin: isExport ? "URP" : partyGstin.trim().toUpperCase(),
+          toTrdName: partyName || consigneeName || "Buyer",
+          toAddr1: buyerAddress || consigneeAddress || "",
+          toPlace: pinDistanceMeta?.toPlace || buyerState || placeOfSupplyLabel || "",
+          toPincode: isExport ? 999999 : isValidIndianPincode(cleanToPin) ? Number(cleanToPin) : undefined,
+          toStateCode: isExport ? 96 : Number(partyGstin.slice(0, 2)) || indianPincodeToState(cleanToPin)?.stateCode || 0,
+          otherCharges: computed.additionalChargesNet,
+          roundOff: computed.roundVal,
+          totInvValue: computed.grandTotal,
+          transMode: ewbTransMode,
+          transDistance: Number(ewbDistanceKm) || 0,
+          transporterId: ewbTransporterId.trim().toUpperCase() || undefined,
+          transporterName: ewbTransporterName.trim() || undefined,
+          transDocNo: lrNo.trim() || undefined,
+          transDocDate: lrNo.trim() ? docDate : undefined,
+          vehicleNo: sanitizeNicVehicleNo(ewbVehicleNo) || undefined,
+          vehicleType: ewbVehicleType,
+          itemList: computed.rowDetails.map((r) => {
+            const picked = resolveMlHsCode({
+              explicitHsn: r.hsnCode,
+              itemDescription: r.description,
+              salesHeadName: resolvedMainAccObj?.name || "",
+              forGoodsEway: false,
+            });
+            return {
+              name: r.description || "Supply",
+              hsnCode: extractCleanHsCode(picked.hsn),
+              quantity: r.qtyNum || 1,
+              unit: normalizeNicUqc(r.unit),
+              taxableAmount: r.taxableValue,
+              gstRate: r.gstPct,
+              cessRate: r.cessPct || 0,
+            };
+          }),
+        }),
+      });
+      const json = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        const msg = String(json.error ?? "E-Invoice IRN error");
+        if (json.needsCredentials || /cred|auth|password|username|api\s*key|unauthoriz|login|401|403/i.test(msg)) {
+          setShowEwayPopup(true);
+          setEwayForceOpenCreds(true);
+        }
+        throw new Error(msg);
+      }
+      const irnNo = String(json.irnNo || "").trim();
+      if (!irnNo) {
+        throw new Error("IRP responded without an IRN hash. Verify IRP credentials & invoice details.");
+      }
+
+      const targetId = savedInvoice?.id ?? lastPostedVoucher?.id;
+      if (targetId) {
+        const patchRes = await fetch("/api/accounting/vouchers", {
+          method: "PATCH",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            voucherId: targetId,
+            tenantId,
+            irnNo,
+            irnAckNo: json.ackNo || "",
+            irnAckDate: json.ackDt || "",
+            irnSignedQr: json.signedQr || "",
+            ...(json.ewbNo ? { ewayBillNo: String(json.ewbNo), ewayDate: json.ewbDt || undefined, ewayValidUntil: json.ewbValidTill || undefined } : {}),
+          }),
+        });
+        if (!patchRes.ok) {
+          const pj = await patchRes.json().catch(() => ({}));
+          onError(`IRN ${irnNo} generated on IRP, but linking failed: ${pj.error || patchRes.status}`);
+          return;
+        }
+        setSavedInvoice((prev) =>
+          prev
+            ? {
+                ...prev,
+                irn_no: irnNo,
+                irn_ack_no: json.ackNo || prev.irn_ack_no,
+                irn_ack_date: json.ackDt || prev.irn_ack_date,
+                irn_signed_qr: json.signedQr || prev.irn_signed_qr,
+                ...(json.ewbNo ? { eway_bill_no: String(json.ewbNo) } : {}),
+              }
+            : prev
+        );
+        await onReloadWorkspace();
+      }
+      onStatus(
+        `E-Invoice IRN ${irnNo.slice(0, 12)}… ${json.recoveredFromDuplicate ? "recovered &" : ""} linked to ${invNo}${
+          json.ewbNo ? ` + EWB ${json.ewbNo}` : ""
+        } ✓`
+      );
+    } catch (err) {
+      onError(err instanceof Error ? err.message : "E-Invoice IRN generation failed");
     } finally {
       setBusy(false);
     }
@@ -8953,6 +9160,11 @@ export function SalesInvoiceStudio({
                     EWB: {savedInvoice.eway_bill_no}
                   </span>
                 )}
+                {savedInvoice.irn_no && (
+                  <span className="rounded bg-white px-2 py-0.5 text-[11px] font-mono border border-emerald-400 text-emerald-900" title={savedInvoice.irn_no}>
+                    IRN: {savedInvoice.irn_no.slice(0, 12)}…
+                  </span>
+                )}
               </div>
               <div className="flex flex-wrap items-center gap-2">
                 <button
@@ -8969,6 +9181,16 @@ export function SalesInvoiceStudio({
                 >
                   <Printer className="h-3.5 w-3.5" /> Print
                 </button>
+                {isGstActive && isSales && (
+                  <button
+                    type="button"
+                    disabled={busy}
+                    onClick={() => void handleGenerateEinvoice()}
+                    className="inline-flex items-center gap-1 rounded-lg bg-emerald-600 px-3 py-1.5 text-xs font-bold text-white hover:bg-emerald-500 disabled:opacity-50"
+                  >
+                    <CheckCircle2 className="h-3.5 w-3.5" /> {savedInvoice.irn_no ? "IRN Ready" : "Generate IRN"}
+                  </button>
+                )}
                 <button
                   type="button"
                   onClick={() => setShowEwayPopup(true)}
@@ -11988,6 +12210,11 @@ export function SalesInvoiceStudio({
                     EWB: {savedInvoice.eway_bill_no}
                   </span>
                 )}
+                {savedInvoice.irn_no && (
+                  <span className="rounded bg-white px-2 py-0.5 text-xs font-mono border border-emerald-400 text-emerald-900" title={savedInvoice.irn_no}>
+                    IRN: {savedInvoice.irn_no.slice(0, 12)}…
+                  </span>
+                )}
               </div>
               <div className="flex flex-wrap gap-2">
                 <button
@@ -12004,6 +12231,16 @@ export function SalesInvoiceStudio({
                 >
                   <FileDown className="h-3.5 w-3.5" /> Download PDF
                 </button>
+                {isGstActive && isSales && (
+                  <button
+                    type="button"
+                    disabled={busy}
+                    onClick={() => void handleGenerateEinvoice()}
+                    className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-emerald-500 disabled:opacity-50"
+                  >
+                    <CheckCircle2 className="h-3.5 w-3.5" /> {savedInvoice.irn_no ? "IRN Ready" : "Generate IRN"}
+                  </button>
+                )}
                 <button
                   type="button"
                   onClick={() => handleDirectEwayPdfDownload("nic_portal")}
@@ -17583,6 +17820,19 @@ export function SalesInvoiceStudio({
         onVerifyGstin={handleVerifyEwayGstin}
         onSavePartAB={() => void handleSaveEwayPartAB()}
         onGenerateEway={(opts) => void handleGenerateEwayBill(opts)}
+        onGenerateEinvoice={(opts) => void handleGenerateEinvoice(opts)}
+        irnNo={savedInvoice?.irn_no || ""}
+        items={computed.rowDetails.map((r) => ({
+          name: r.description || "Supply",
+          hsnCode: r.hsnCode || "",
+          qty: r.qtyNum || 1,
+          unit: r.unit || "PCS",
+          taxableAmount: r.taxableValue,
+          cgstRate: isInterState ? 0 : r.gstPct / 2,
+          sgstRate: isInterState ? 0 : r.gstPct / 2,
+          igstRate: isInterState ? r.gstPct : 0,
+          cessRate: r.cessPct || 0,
+        }))}
         onDownloadNicPdf={() => void handleDirectEwayPdfDownload("nic_portal")}
         onDownloadDetailedPdf={() => void handleDirectEwayPdfDownload("nic_detailed")}
         onClose={() => {

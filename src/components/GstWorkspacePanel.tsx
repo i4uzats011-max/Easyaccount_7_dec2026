@@ -34,6 +34,7 @@ import {
 import { buildConsolidatedGstPoolSummary } from "@/lib/tax-ledger-selector";
 import { inferSupplyTypeFromHsnAndCompany } from "@/lib/hsn-catalog";
 import { indianPincodeToState, isValidIndianPincode, normalizePincode } from "@/lib/pincode-utils";
+import { hasRequiredEwayCreds, sanitizeNicDocNo, sanitizeNicVehicleNo, toDmyDateIst } from "@/lib/nic-eway-einvoice";
 import type { GstComplianceData } from "./SapEnterprisePanels";
 import { GstReconCockpit } from "./GstReconCockpit";
 import { GstPortalApiHub } from "./GstPortalApiHub";
@@ -806,6 +807,18 @@ export function GstWorkspacePanel({
 
   async function callGsp(action: string, extra?: Record<string, unknown>) {
     if (!currentEntity) return null;
+    const isEwayOrIrnAction = /^(ewaybill_generate|ewaybill_cancel|ewaybill_update_vehicle|ewaybill_extend|ewaybill_from_irn|einvoice_generate|einvoice_cancel)$/.test(
+      action
+    );
+    if (isEwayOrIrnAction && !testMode && !hasRequiredEwayCreds(currentEntity)) {
+      setNicUsername(currentEntity.eway_username ?? "");
+      setShowNicModal(true);
+      onStatus("Save your NIC / GSP API User ID & Password once — reused permanently on every future E-Way Bill & E-Invoice.");
+      return null;
+    }
+    const persistVoucherId = typeof extra?.voucherId === "string" ? extra.voucherId : "";
+    const reqExtra = { ...extra };
+    delete reqExtra.voucherId;
     setBusy(true);
     onError(null);
     try {
@@ -825,18 +838,21 @@ export function GstWorkspacePanel({
           fromPincode: normalizePincode(fromPincode),
           toPincode: normalizePincode(toPincode),
           transDistance: Number(distanceKm) || 0,
-          vehicleNo,
+          vehicleNo: sanitizeNicVehicleNo(vehicleNo),
           itemName,
           hsnCode,
           iffMode,
-          ...extra,
+          ...reqExtra,
         }),
       });
       const json = await res.json().catch(() => ({}));
       setApiFeedback(json);
       if (!res.ok) {
         const msg = String(json.error || json.gspResponse?.error || json.gspResponse?.message || `gstinapi.in responded ${res.status}`);
-        if (/otp|connect|session|unauth|not connected/i.test(msg)) {
+        if (json.needsCredentials || (isEwayOrIrnAction && /cred|auth|password|username|api\s*key|unauthoriz|login|401|403/i.test(msg))) {
+          setNicUsername(currentEntity.eway_username ?? "");
+          setShowNicModal(true);
+        } else if (/otp|connect|session|unauth|not connected/i.test(msg)) {
           setShowOtpModal(true);
         }
         throw new Error(msg);
@@ -859,8 +875,30 @@ export function GstWorkspacePanel({
       } else if (action === "gstin_returns_history" || action === "gstr1_fetch") {
         setGstr1History(json);
         onStatus(`Fetched Official Return Filing History for ${currentEntity.gstin} ✓`);
-      } else if (action === "ewaybill_generate" || action === "einvoice_generate") {
-        onStatus(`Completed ${action} (${testMode ? "Sandbox" : "Live IRP"}) ✓`);
+      } else if (action === "ewaybill_generate") {
+        onStatus(`E-Way Bill ${json.ewayBillNo || "generated"} (${testMode ? "Sandbox" : "Live NIC"}) ✓`);
+      } else if (action === "einvoice_generate") {
+        if (persistVoucherId && json.irnNo) {
+          const patchRes = await fetch("/api/accounting/vouchers", {
+            method: "PATCH",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+              voucherId: persistVoucherId,
+              tenantId,
+              irnNo: String(json.irnNo),
+              irnAckNo: String(json.ackNo || ""),
+              irnAckDate: String(json.ackDt || ""),
+              irnSignedQr: String(json.signedQr || ""),
+              ...(json.ewbNo ? { ewayBillNo: String(json.ewbNo) } : {}),
+            }),
+          });
+          if (patchRes.ok) {
+            await onRefresh();
+          } else {
+            onError(`IRN ${json.irnNo} generated on IRP, but saving to voucher failed (HTTP ${patchRes.status}).`);
+          }
+        }
+        onStatus(`E-Invoice IRN ${json.irnNo ? String(json.irnNo).slice(0, 12) + "…" : "generated"} (${testMode ? "Sandbox" : "Live IRP"}) ✓`);
       } else {
         onStatus(`Completed ${action} ✓`);
       }
@@ -2631,7 +2669,7 @@ export function GstWorkspacePanel({
                 )}
               </div>
               <div className="flex flex-wrap gap-2">
-                <button type="button" disabled={busy || !isValidIndianPincode(fromPincode) || !isValidIndianPincode(toPincode)} onClick={() => callGsp("ewaybill_generate", { subSupplyType: ewbSubSupplyType, subSupplyDesc: ewbSubSupplyDesc, docType: ewbDocType, transMode: ewbTransMode, vehicleType: ewbVehicleType, docNo: ewbDocNo })} className="rounded-lg bg-[#4c3cce] px-4 py-2 font-semibold text-white">
+                <button type="button" disabled={busy || !isValidIndianPincode(fromPincode) || !isValidIndianPincode(toPincode)} onClick={() => callGsp("ewaybill_generate", { subSupplyType: ewbSubSupplyType, subSupplyDesc: ewbSubSupplyDesc, docType: ewbDocType, transMode: ewbTransMode, vehicleType: ewbVehicleType, docNo: sanitizeNicDocNo(ewbDocNo) || ewbDocNo, taxableAmount: Number(ewbTaxableVal || 0), gstRate: ewbDocType === "BIL" ? 0 : Number(ewbGstRate || 0) })} className="rounded-lg bg-[#4c3cce] px-4 py-2 font-semibold text-white">
                   Generate E-Way Bill
                 </button>
                 <button type="button" disabled={busy || !isValidIndianPincode(fromPincode) || !isValidIndianPincode(toPincode)} onClick={() => callGsp("ewaybill_validate", { subSupplyType: ewbSubSupplyType, docType: ewbDocType, transMode: ewbTransMode, vehicleType: ewbVehicleType })} className="rounded-lg border border-emerald-300 bg-emerald-50 px-3.5 py-2 font-semibold text-emerald-800">
@@ -2653,19 +2691,19 @@ export function GstWorkspacePanel({
                       transType: Number(transactionType),
                       fromGstin: ewbSubSupplyType === 2 ? "URP" : currentEntity?.gstin || "URP",
                       fromName: currentEntity?.name || "Consignor",
-                      fromAddr1: currentEntity?.address || "India",
-                      fromPlace: currentEntity?.state_code || "India",
+                      fromAddr1: currentEntity?.address || "",
+                      fromPlace: currentEntity?.branch_name || indianPincodeToState(fromPincode)?.stateName || "",
                       fromPincode: Number(fromPincode || 0),
                       fromStateCode: fromSt,
-                      toGstin: ewbSubSupplyType === 3 ? "URP" : "URP",
+                      toGstin: ewbSubSupplyType === 3 ? "URP" : "",
                       toName: "Consignee / Recipient",
-                      toAddr1: "India",
-                      toPlace: "India",
+                      toAddr1: "",
+                      toPlace: indianPincodeToState(toPincode)?.stateName || "",
                       toPincode: Number(toPincode || 0),
                       toStateCode: indianPincodeToState(toPincode)?.stateCode ?? fromSt,
                       transMode: ewbTransMode,
                       transDistanceKm: Number(distanceKm || 0),
-                      vehicleNo,
+                      vehicleNo: sanitizeNicVehicleNo(vehicleNo),
                       vehicleType: ewbVehicleType,
                       items: [{ name: itemName || "Goods", hsnCode: hsnCode || "", qty: 1, unit: "PCS", taxableAmount: Number(ewbTaxableVal || 0), igstRate: rate }],
                     });
@@ -2689,11 +2727,11 @@ export function GstWorkspacePanel({
                 <input value={vehicleNo} onChange={(e) => setVehicleNo(e.target.value.toUpperCase())} placeholder="New Vehicle No. (for Part-B)" className="rounded-lg border border-slate-300 px-3 py-2 font-mono uppercase" />
               </div>
               <div className="flex flex-wrap gap-2">
-                <button type="button" disabled={busy || !ewbNoInput} onClick={() => callGsp("ewaybill_details", { ewbNo: ewbNoInput })} className="rounded-lg bg-[#4c3cce] px-3 py-1.5 font-semibold text-white">Fetch EWB Details</button>
-                <button type="button" disabled={busy || !ewbNoInput} onClick={() => callGsp("ewaybill_lookup", { ewbNo: ewbNoInput })} className="rounded-lg border border-indigo-200 bg-indigo-50 px-3 py-1.5 font-semibold text-[#4c3cce]">Lookup Status</button>
-                <button type="button" disabled={busy || !ewbNoInput} onClick={() => callGsp("ewaybill_update_vehicle", { ewbNo: ewbNoInput, vehicleNo })} className="rounded-lg border border-amber-300 bg-amber-50 px-3 py-1.5 font-semibold text-amber-800">Update Part-B Vehicle</button>
-                <button type="button" disabled={busy || !ewbNoInput} onClick={() => callGsp("ewaybill_extend", { ewbNo: ewbNoInput, vehicleNo })} className="rounded-lg border border-sky-300 bg-sky-50 px-3 py-1.5 font-semibold text-sky-800">Extend Validity</button>
-                <button type="button" disabled={busy || !ewbNoInput} onClick={() => { if (window.confirm(`Cancel E-Way Bill ${ewbNoInput}? Cancellation is irreversible.`)) void callGsp("ewaybill_cancel", { ewbNo: ewbNoInput, cancelRmrk: "Data entry mistake" }); }} className="rounded-lg border border-rose-300 bg-rose-50 px-3 py-1.5 font-semibold text-rose-700">Cancel EWB (&lt;24h)</button>
+                <button type="button" disabled={busy || !ewbNoInput} onClick={() => callGsp("ewaybill_details", { ewaybillNo: ewbNoInput })} className="rounded-lg bg-[#4c3cce] px-3 py-1.5 font-semibold text-white">Fetch EWB Details</button>
+                <button type="button" disabled={busy || !ewbNoInput} onClick={() => callGsp("ewaybill_lookup", { ewaybillNo: ewbNoInput, docNo: sanitizeNicDocNo(ewbDocNo) || ewbDocNo })} className="rounded-lg border border-indigo-200 bg-indigo-50 px-3 py-1.5 font-semibold text-[#4c3cce]">Lookup Status</button>
+                <button type="button" disabled={busy || !ewbNoInput} onClick={() => callGsp("ewaybill_update_vehicle", { ewaybillNo: ewbNoInput, vehicleNo: sanitizeNicVehicleNo(vehicleNo) })} className="rounded-lg border border-amber-300 bg-amber-50 px-3 py-1.5 font-semibold text-amber-800">Update Part-B Vehicle</button>
+                <button type="button" disabled={busy || !ewbNoInput} onClick={() => callGsp("ewaybill_extend", { ewaybillNo: ewbNoInput, vehicleNo: sanitizeNicVehicleNo(vehicleNo) })} className="rounded-lg border border-sky-300 bg-sky-50 px-3 py-1.5 font-semibold text-sky-800">Extend Validity</button>
+                <button type="button" disabled={busy || !ewbNoInput} onClick={() => { if (window.confirm(`Cancel E-Way Bill ${ewbNoInput}? Cancellation is irreversible.`)) void callGsp("ewaybill_cancel", { ewaybillNo: ewbNoInput, cancelReasonCode: "1", cancelRemark: "Data entry mistake" }); }} className="rounded-lg border border-rose-300 bg-rose-50 px-3 py-1.5 font-semibold text-rose-700">Cancel EWB (&lt;24h)</button>
               </div>
             </div>
           )}
@@ -2758,7 +2796,7 @@ export function GstWorkspacePanel({
               <button
                 type="button"
                 disabled={busy || irnCancelInput.length < 16}
-                onClick={() => { if (window.confirm(`Cancel IRN ${irnCancelInput.slice(0, 12)}... on IRP? This cannot be undone.`)) void callGsp("einvoice_cancel", { irn: irnCancelInput, cnlRsn: "1", cnlRem: "Wrong entry" }); }}
+                onClick={() => { if (window.confirm(`Cancel IRN ${irnCancelInput.slice(0, 12)}... on IRP? This cannot be undone.`)) void callGsp("einvoice_cancel", { irn: irnCancelInput, cancelReasonCode: "1", cancelRemark: "Wrong entry" }); }}
                 className="rounded-lg bg-rose-600 px-4 py-2 font-semibold text-white disabled:opacity-50"
               >
                 Cancel IRN on IRP
@@ -2781,8 +2819,40 @@ export function GstWorkspacePanel({
                         <td className="px-3 py-2 font-semibold">{v.party_name} <span className="font-mono text-[10px] text-slate-500">{v.party_gstin}</span></td>
                         <td className="px-3 py-2 text-right font-mono font-bold">₹{fmt(Number(v.total_amount || 0))}</td>
                         <td className="px-3 py-2 text-right">
-                          <button type="button" disabled={busy} onClick={() => callGsp("einvoice_generate", { docNo: v.voucher_number, docDate: String(v.posting_date || "").slice(0, 10).split("-").reverse().join("/"), toGstin: v.party_gstin || currentEntity?.gstin, toTrdName: v.party_name, taxableAmount: Number(v.taxable_amount || 0), totInvValue: Number(v.total_amount || 0) })} className="rounded bg-emerald-600 px-2.5 py-1 text-[11px] font-semibold text-white">
-                            Generate IRN
+                          <button
+                            type="button"
+                            disabled={busy}
+                            onClick={() => {
+                              const buyer = parties.find(
+                                (p) =>
+                                  (v.party_gstin && p.gstin?.toUpperCase() === v.party_gstin.toUpperCase()) ||
+                                  p.name.trim().toLowerCase() === v.party_name.trim().toLowerCase()
+                              );
+                              const taxAmt = Number(v.taxable_amount || 0);
+                              const gstAmt = Number(v.gst_amount || 0);
+                              const impliedRate = taxAmt > 0 ? Number(((gstAmt / taxAmt) * 100).toFixed(2)) : 0;
+                              void callGsp("einvoice_generate", {
+                                voucherId: v.id,
+                                docType: v.voucher_type === "CREDIT_NOTE" ? "CRN" : v.voucher_type === "DEBIT_NOTE" ? "DBN" : "INV",
+                                docNo: sanitizeNicDocNo(v.voucher_number) || v.voucher_number,
+                                docDate: toDmyDateIst(v.posting_date),
+                                fromTrdName: currentEntity?.name || "",
+                                fromAddr1: currentEntity?.address || "",
+                                fromPlace: currentEntity?.branch_name || indianPincodeToState(currentEntity?.pincode || fromPincode)?.stateName || "",
+                                fromPincode: normalizePincode(v.from_pincode || currentEntity?.pincode || fromPincode),
+                                toGstin: v.party_gstin || buyer?.gstin || "",
+                                toTrdName: v.party_name,
+                                toAddr1: buyer?.address || "",
+                                toPlace: buyer?.state || v.place_of_supply || "",
+                                toPincode: normalizePincode(v.to_pincode || buyer?.pincode || toPincode),
+                                taxableAmount: taxAmt,
+                                gstRate: impliedRate,
+                                totInvValue: Number(v.total_amount || 0),
+                              });
+                            }}
+                            className="rounded bg-emerald-600 px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-emerald-500 disabled:opacity-50"
+                          >
+                            {v.irn_no ? "IRN Saved ✓" : "Generate IRN"}
                           </button>
                         </td>
                       </tr>

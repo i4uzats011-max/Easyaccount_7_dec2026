@@ -3557,7 +3557,60 @@ export function GspEwayConsole({
   const [importReport, setImportReport] = useState<Record<string, unknown> | null>(null);
   const [gstRuleSyncDate, setGstRuleSyncDate] = useState("2026-12-22");
   const [showGstRulesHelp, setShowGstRulesHelp] = useState(true);
+  const [gspTestMode, setGspTestMode] = useState(!savedEwaySummary);
+  const [showCredsModal, setShowCredsModal] = useState(false);
+  const [credUser, setCredUser] = useState("");
+  const [credPass, setCredPass] = useState("");
+  const [credKey, setCredKey] = useState("");
+  const [credSaving, setCredSaving] = useState(false);
+  const [credSavedLocal, setCredSavedLocal] = useState(false);
+  const [credMsg, setCredMsg] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  const hasCredsReady = Boolean(savedEwaySummary || credSavedLocal);
+
+  async function saveSapEwayCreds(e: React.FormEvent) {
+    e.preventDefault();
+    if (!tenantId || !entityId) return;
+    if (!credUser.trim() || !credPass.trim()) {
+      setCredMsg("Enter both NIC API User ID and Password — encrypted & saved permanently.");
+      return;
+    }
+    setCredSaving(true);
+    setCredMsg(null);
+    try {
+      const res = await fetch("/api/accounting/entities", {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          tenantId,
+          entityId,
+          ewayUsername: credUser.trim(),
+          ewayPassword: credPass.trim(),
+          ...(credKey.trim() ? { ewayApiKey: credKey.trim() } : {}),
+        }),
+      });
+      const json = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(typeof json.error === "string" ? json.error : `Save failed (${res.status})`);
+      setCredSavedLocal(true);
+      setGspTestMode(false);
+      setCredPass("");
+      setCredKey("");
+      setShowCredsModal(false);
+      await onRefresh?.();
+      dispatch(
+        notifySaveSuccess({
+          kind: "GENERAL",
+          title: "E-Way / E-Invoice Credentials Saved Permanently ✓",
+          subtitle: "Encrypted & auto-reused across every future bill.",
+          nextStepLabel: "Click Generate E-Way Bill / IRN",
+        })
+      );
+    } catch (err) {
+      setCredMsg(err instanceof Error ? err.message : "Failed to save credentials.");
+    } finally {
+      setCredSaving(false);
+    }
+  }
 
   async function handleDownloadGstJson(kind: "gstr1" | "gstr2a" | "gstr2b" | "gstr3b") {
     if (!tenantId) return;
@@ -3696,10 +3749,26 @@ export function GspEwayConsole({
 
   async function runGsp(action: string, extra: Record<string, unknown> = {}) {
     if (
-      ["ewaybill_cancel", "ewaybill_extend", "ewaybill_multivehicle_initiate", "ewaybill_multivehicle_add"].includes(action) &&
+      [
+        "ewaybill_cancel",
+        "ewaybill_extend",
+        "ewaybill_update_vehicle",
+        "ewaybill_details",
+        "ewaybill_close",
+        "ewaybill_reject",
+        "ewaybill_multivehicle_initiate",
+        "ewaybill_multivehicle_add",
+        "ewaybill_multivehicle_change",
+      ].includes(action) &&
       !ewbNo.trim()
     ) {
       setGspResult({ ok: false, error: "Enter a valid 12-digit E-Way Bill Number before running this action." });
+      return;
+    }
+    const isEwbIrnAction = /^(ewaybill_generate|ewaybill_cancel|ewaybill_extend|ewaybill_update_vehicle|ewaybill_multivehicle_|einvoice_)/.test(action);
+    if (isEwbIrnAction && !gspTestMode && !hasCredsReady) {
+      setCredMsg("Save your NIC / GSP API User ID & Password once — reused permanently on every future bill.");
+      setShowCredsModal(true);
       return;
     }
     setBusy(true);
@@ -3717,11 +3786,11 @@ export function GspEwayConsole({
         body: JSON.stringify({
           action,
           entityId,
-          testMode: true,
+          testMode: gspTestMode,
           supplyType,
           subSupplyType,
           transactionType: Number(transactionType),
-          vehicleNo,
+          vehicleNo: vehicleNo.replace(/[^A-Za-z0-9]/g, "").toUpperCase(),
           fromPincode: normalizePincode(fromPincode),
           toPincode: normalizePincode(toPincode),
           transDistance: Number(transDistanceKm) || 0,
@@ -3735,6 +3804,10 @@ export function GspEwayConsole({
       const json = await res.json().catch(() => ({}));
       if (json.resolvedDistanceKm && Number(json.resolvedDistanceKm) > 0) {
         setTransDistanceKm(String(json.resolvedDistanceKm));
+      }
+      if (!res.ok && (json.needsCredentials || (isEwbIrnAction && (res.status === 401 || res.status === 403)))) {
+        setCredMsg(String(json.error || "API authentication failed — update your saved NIC credentials once."));
+        setShowCredsModal(true);
       }
       setGspResult(json);
     } catch (err) {
@@ -3752,18 +3825,67 @@ export function GspEwayConsole({
             <Truck className="h-4 w-4 text-sky-400" /> E-Way Bill &amp; GSTR-1/2A/2B/3B
           </h2>
           <p className="text-xs text-slate-400">
-            Connected to <code>gstinapi.in</code> GSP API (<code>test_mode: true</code>). {savedEwaySummary ? `Saved Credentials Active: ${savedEwaySummary}` : "Save E-Way API Key & NIC User/Password in Company Setup (OB52) for direct generation."}
+            Connected to <code>gstinapi.in</code> GSP API ({gspTestMode ? "Sandbox Test" : "Live NIC Portal"}).{" "}
+            {hasCredsReady
+              ? `Saved Credentials Active${savedEwaySummary ? `: ${savedEwaySummary}` : " ✓"}`
+              : "Save your E-Way API User ID & Password once for permanent reuse."}
           </p>
         </div>
-        <button
-          type="button"
-          onClick={onArchiveAuditPack}
+        <div className="flex flex-wrap items-center gap-2">
+          <label className="inline-flex items-center gap-1.5 rounded border border-slate-700 bg-slate-950 px-2 py-1 text-[11px] text-slate-200 cursor-pointer">
+            <input
+              type="checkbox"
+              checked={gspTestMode}
+              onChange={(e) => setGspTestMode(e.target.checked)}
+              className="accent-sky-400"
+            />
+            Sandbox Mode
+          </label>
+          <button
+            type="button"
+            onClick={() => setShowCredsModal((v) => !v)}
+            className={`rounded px-2.5 py-1 text-[11px] font-semibold border ${
+              hasCredsReady
+                ? "bg-emerald-500/15 border-emerald-400/40 text-emerald-200"
+                : "bg-rose-500/15 border-rose-400/40 text-rose-200"
+            }`}
+          >
+            {hasCredsReady ? "API Saved ✓ — Edit" : "Set API Credentials"}
+          </button>
+          <button
+            type="button"
+            onClick={onArchiveAuditPack}
           disabled={busy}
           className="inline-flex items-center gap-1.5 rounded-lg bg-sky-500/20 border border-sky-500/40 px-3 py-1.5 text-xs text-sky-200"
         >
           <FileSpreadsheet className="h-3.5 w-3.5" /> Export GSTR JSON to Neon S3
         </button>
+        </div>
       </div>
+
+      {showCredsModal && (
+        <form onSubmit={saveSapEwayCreds} className="rounded-xl border border-indigo-400/50 bg-indigo-950/50 p-3.5 space-y-2 text-xs">
+          <div className="flex items-center justify-between gap-2">
+            <span className="font-bold text-indigo-100">
+              Save NIC / GSP E-Way Bill &amp; E-Invoice API Credentials (Encrypted &amp; Permanent)
+            </span>
+            <button type="button" onClick={() => setShowCredsModal(false)} className="text-slate-300 hover:text-white text-[11px]">
+              Close
+            </button>
+          </div>
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+            <input value={credUser} onChange={(e) => setCredUser(e.target.value)} placeholder="NIC API User ID *" className="rounded border border-slate-600 bg-slate-950 px-2.5 py-1.5 text-white font-mono" />
+            <input type="password" value={credPass} onChange={(e) => setCredPass(e.target.value)} placeholder="API Password *" className="rounded border border-slate-600 bg-slate-950 px-2.5 py-1.5 text-white font-mono" />
+            <input type="password" value={credKey} onChange={(e) => setCredKey(e.target.value)} placeholder="GSP / API Key (Optional)" className="rounded border border-slate-600 bg-slate-950 px-2.5 py-1.5 text-white font-mono" />
+          </div>
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            {credMsg ? <span className="text-amber-200 text-[11px]">{credMsg}</span> : <span className="text-slate-400 text-[11px]">Saved once with AES-256-GCM encryption; reused automatically on all future bills.</span>}
+            <button type="submit" disabled={credSaving} className="rounded bg-indigo-500 px-3.5 py-1.5 font-bold text-white hover:bg-indigo-400 disabled:opacity-50">
+              {credSaving ? "Saving..." : "Save Permanently"}
+            </button>
+          </div>
+        </form>
+      )}
 
       {lastS3Url && (
         <a href={lastS3Url} target="_blank" rel="noreferrer" className="block text-xs text-emerald-400 underline">

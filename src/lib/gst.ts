@@ -1,5 +1,15 @@
 import "server-only";
 import { extractCleanHsCode, resolveMlHsCode } from "./hsn-catalog";
+import {
+  normalizeNicUqc,
+  resolveNicStateCode,
+  round2,
+  sanitizeNicDocNo,
+  sanitizeNicText,
+  sanitizeNicVehicleNo,
+  splitGstExact,
+  toDmyDateIst,
+} from "./nic-eway-einvoice";
 
 export interface GstinLookupResult {
   ok: boolean;
@@ -120,15 +130,35 @@ export async function callGstinApi(
     return { ok: false, status: 500, data: { error: "GSTIN_API_KEY is not configured" } };
   }
 
-  const res = await fetch(`https://www.gstinapi.in${path}`, {
-    method,
-    headers: getGstinApiHeaders(apiKey),
-    ...(body !== undefined ? { body: JSON.stringify(body) } : {}),
-    cache: "no-store",
-    signal: AbortSignal.timeout(15000),
-  });
-  const data = await res.json().catch(() => ({}));
-  return { ok: res.ok, status: res.status, data };
+  const isIdempotent = method === "GET" || path.endsWith("/validate") || path.endsWith("/details") || path.endsWith("/lookup") || path.endsWith("/by-document");
+  const maxAttempts = isIdempotent ? 2 : 1;
+  let lastRes = { ok: false, status: 503, data: { error: "GSP gateway unreachable" } as Record<string, unknown> };
+  for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+    try {
+      const res = await fetch(`https://www.gstinapi.in${path}`, {
+        method,
+        headers: getGstinApiHeaders(apiKey),
+        ...(body !== undefined ? { body: JSON.stringify(body) } : {}),
+        cache: "no-store",
+        signal: AbortSignal.timeout(15000),
+      });
+      const data = await res.json().catch(() => ({}));
+      lastRes = { ok: res.ok, status: res.status, data };
+      if (res.ok || attempt === maxAttempts || (res.status !== 502 && res.status !== 503 && res.status !== 504)) {
+        return lastRes;
+      }
+      await new Promise((r) => setTimeout(r, 400));
+    } catch (err) {
+      lastRes = {
+        ok: false,
+        status: 504,
+        data: { error: err instanceof Error ? err.message : "Failed to reach gstinapi.in" },
+      };
+      if (attempt === maxAttempts) return lastRes;
+      await new Promise((r) => setTimeout(r, 400));
+    }
+  }
+  return lastRes;
 }
 
 export async function lookupGstin(rawGstin: string): Promise<GstinLookupResult> {
@@ -237,10 +267,11 @@ export async function lookupGstin(rawGstin: string): Promise<GstinLookupResult> 
 
 export function buildNicEwayBillPayload(input: {
   supplyType: "O" | "I"; // O = Outward (Sale), I = Inward (Purchase)
-  subSupplyType: string; // 1=Supply, 2=Import, 3=Export, 4=Job Work, 9=SKD/CKD/Lots, etc.
-  docType: "INV" | "CHL" | "BIL" | "BOE";
+  subSupplyType: string; // 1=Supply, 2=Import, 3=Export, 4=Job Work, 8=Others, 9=SKD/CKD/Lots, etc.
+  subSupplyDesc?: string;
+  docType: "INV" | "CHL" | "BIL" | "BOE" | "CNT" | "OTH";
   docNo: string;
-  docDate: string; // DD/MM/YYYY
+  docDate: string; // DD/MM/YYYY or ISO
   fromGstin: string;
   fromTrdName: string;
   fromAddr1?: string;
@@ -260,6 +291,10 @@ export function buildNicEwayBillPayload(input: {
   transactionType?: 1 | 2 | 3 | 4; // 1=Regular, 2=BillTo-ShipTo, 3=BillFrom-DispatchFrom, 4=Combo
   transMode: "1" | "2" | "3" | "4"; // 1=Road, 2=Rail, 3=Air, 4=Ship
   transDistance: number;
+  transporterId?: string;
+  transporterName?: string;
+  transDocNo?: string;
+  transDocDate?: string;
   vehicleNo?: string;
   vehicleType?: "R" | "O";
   salesHeadName?: string;
@@ -273,11 +308,13 @@ export function buildNicEwayBillPayload(input: {
   cgstValue?: number;
   sgstValue?: number;
   igstValue?: number;
+  cessValue?: number;
+  otherValue?: number;
   totInvValue?: number;
   itemList?: Array<{
     productName: string;
     productDesc?: string;
-    hsnCode: number;
+    hsnCode: number | string;
     quantity: number;
     qtyUnit: string;
     taxableAmount: number;
@@ -287,17 +324,54 @@ export function buildNicEwayBillPayload(input: {
     cessRate?: number;
   }>;
 }) {
-  const actFromState = input.actFromStateCode || input.fromStateCode;
-  const actToState = input.actToStateCode || input.toStateCode;
-  const isInterState = actFromState !== actToState;
-  const baseTaxable = Number((input.totalValue ?? input.taxableAmount ?? 0).toFixed(2));
-  const fallbackRate = input.gstRate ?? 18;
-  const fallbackGst = Number(((baseTaxable * fallbackRate) / 100).toFixed(2));
-  const cgstValue = input.cgstValue ?? (isInterState ? 0 : Number((fallbackGst / 2).toFixed(2)));
-  const sgstValue = input.sgstValue ?? (isInterState ? 0 : Number((fallbackGst - cgstValue).toFixed(2)));
-  const igstValue = input.igstValue ?? (isInterState ? fallbackGst : 0);
-  const totInvValue =
-    input.totInvValue ?? Number((baseTaxable + cgstValue + sgstValue + igstValue).toFixed(2));
+  const isBillOfSupply = input.docType === "BIL";
+  const isImport = String(input.subSupplyType) === "2" || input.docType === "BOE";
+  const isExport = String(input.subSupplyType) === "3";
+  const fromStcd = resolveNicStateCode({
+    explicitCode: input.fromStateCode,
+    gstin: input.fromGstin,
+    pincode: input.fromPincode,
+    isImportOrigin: isImport && (!input.fromGstin || input.fromGstin.toUpperCase() === "URP"),
+  });
+  const toStcd = resolveNicStateCode({
+    explicitCode: input.toStateCode,
+    gstin: input.toGstin,
+    pincode: input.toPincode,
+    isForeign: isExport && (!input.toGstin || input.toGstin.toUpperCase() === "URP"),
+  });
+  const actFromState = resolveNicStateCode({
+    explicitCode: input.actFromStateCode,
+    pincode: input.fromPincode,
+    gstin: input.fromGstin,
+  }) || fromStcd;
+  const actToState = resolveNicStateCode({
+    explicitCode: input.actToStateCode,
+    pincode: input.toPincode,
+    gstin: input.toGstin,
+  }) || toStcd;
+  const isInterState = isExport || isImport || actFromState !== actToState;
+
+  const baseTaxable = round2(input.totalValue ?? input.taxableAmount ?? 0);
+  const fallbackRate = isBillOfSupply ? 0 : input.gstRate ?? 18;
+  const exactFallback = splitGstExact(baseTaxable, fallbackRate, isInterState);
+  const cgstValue = isBillOfSupply
+    ? 0
+    : round2(input.cgstValue ?? (isInterState ? 0 : exactFallback.cgst));
+  const sgstValue = isBillOfSupply
+    ? 0
+    : round2(input.sgstValue ?? (isInterState ? 0 : exactFallback.sgst));
+  const igstValue = isBillOfSupply
+    ? 0
+    : round2(input.igstValue ?? (isInterState ? exactFallback.igst : 0));
+  const cessValue = isBillOfSupply ? 0 : round2(input.cessValue ?? 0);
+  const sumWithoutOther = round2(baseTaxable + cgstValue + sgstValue + igstValue + cessValue);
+  const otherValue =
+    input.otherValue !== undefined
+      ? round2(input.otherValue)
+      : input.totInvValue !== undefined && Number.isFinite(input.totInvValue)
+        ? round2(input.totInvValue - sumWithoutOther)
+        : 0;
+  const totInvValue = round2(sumWithoutOther + otherValue);
 
   const items =
     input.itemList && input.itemList.length > 0
@@ -308,17 +382,22 @@ export function buildNicEwayBillPayload(input: {
             salesHeadName: input.salesHeadName,
             forGoodsEway: true,
           });
+          const rawIgst = isBillOfSupply ? 0 : Number(it.igstRate ?? 0);
+          const rawCgst = isBillOfSupply ? 0 : Number(it.cgstRate ?? 0);
+          const rawSgst = isBillOfSupply ? 0 : Number(it.sgstRate ?? 0);
+          // Enforce strict NIC tax-rate mutual exclusivity (never IGST + CGST/SGST together)
+          const useIgst = rawIgst > 0 || (isInterState && rawCgst === 0 && rawSgst === 0 && fallbackRate > 0);
           return {
-            productName: it.productName,
-            productDesc: it.productDesc || it.productName,
+            productName: sanitizeNicText(it.productName, 100) || "Goods Supply",
+            productDesc: sanitizeNicText(it.productDesc || it.productName, 100) || "Goods Supply",
             hsnCode: Number(extractCleanHsCode(mlHsn.hsn)) || 0,
-            quantity: Number(it.quantity) || 1,
-            qtyUnit: (it.qtyUnit || "NOS").toUpperCase().slice(0, 3),
-            taxableAmount: Number((it.taxableAmount || 0).toFixed(2)),
-            cgstRate: it.cgstRate ?? 0,
-            sgstRate: it.sgstRate ?? 0,
-            igstRate: it.igstRate ?? 0,
-            cessRate: it.cessRate ?? 0,
+            quantity: Number((Number(it.quantity) || 1).toFixed(3)),
+            qtyUnit: normalizeNicUqc(it.qtyUnit),
+            taxableAmount: round2(Number(it.taxableAmount || 0)),
+            cgstRate: useIgst ? 0 : rawCgst,
+            sgstRate: useIgst ? 0 : rawSgst,
+            igstRate: useIgst ? rawIgst : 0,
+            cessRate: isBillOfSupply ? 0 : Number(it.cessRate ?? 0),
           };
         })
       : (() => {
@@ -330,14 +409,14 @@ export function buildNicEwayBillPayload(input: {
           });
           return [
             {
-              productName: input.itemName || "Goods Supply",
-              productDesc: input.itemName || "Goods Supply",
+              productName: sanitizeNicText(input.itemName || "Goods Supply", 100),
+              productDesc: sanitizeNicText(input.itemName || "Goods Supply", 100),
               hsnCode: Number(extractCleanHsCode(mlHsn.hsn)) || 0,
-              quantity: input.quantity || 1,
-              qtyUnit: (input.unit || "NOS").toUpperCase().slice(0, 3),
+              quantity: Number((Number(input.quantity) || 1).toFixed(3)),
+              qtyUnit: normalizeNicUqc(input.unit),
               taxableAmount: baseTaxable,
-              cgstRate: isInterState ? 0 : fallbackRate / 2,
-              sgstRate: isInterState ? 0 : fallbackRate / 2,
+              cgstRate: isInterState ? 0 : Number((fallbackRate / 2).toFixed(2)),
+              sgstRate: isInterState ? 0 : Number((fallbackRate / 2).toFixed(2)),
               igstRate: isInterState ? fallbackRate : 0,
               cessRate: 0,
             },
@@ -350,46 +429,68 @@ export function buildNicEwayBillPayload(input: {
   const validToPin = toPinNum >= 100000 && toPinNum <= 999999 ? toPinNum : 0;
   const parsedDistance = Number(input.transDistance);
   const safeDistance =
-    Number.isFinite(parsedDistance) && parsedDistance >= 0 ? String(Math.round(parsedDistance)) : "0";
+    Number.isFinite(parsedDistance) && parsedDistance >= 0
+      ? String(Math.min(4000, Math.round(parsedDistance)))
+      : "0";
   // Never invent a fake vehicle number for Part-A-only E-Way Bills — leave blank until Part-B update
-  const cleanVehicle = (input.vehicleNo || "")
-    .replace(/[\s-]/g, "")
-    .toUpperCase();
+  const cleanVehicle = sanitizeNicVehicleNo(input.vehicleNo || "");
+  const cleanTransId = String(input.transporterId || "").trim().toUpperCase().slice(0, 15);
+  const cleanTransName = sanitizeNicText(input.transporterName || "", 100);
+  const cleanTransDocNo = sanitizeNicText(input.transDocNo || "", 15);
+  const cleanTransDocDate = input.transDocDate ? toDmyDateIst(input.transDocDate) : "";
+  const subTypeStr = String(input.subSupplyType);
 
   return {
     supplyType: input.supplyType,
-    subSupplyType: input.subSupplyType,
-    subSupplyDesc: input.subSupplyType === "9" ? "SKD/CKD/Lots" : "",
+    subSupplyType: subTypeStr,
+    subSupplyDesc:
+      subTypeStr === "8"
+        ? sanitizeNicText(input.subSupplyDesc || "Others", 20)
+        : subTypeStr === "9"
+          ? sanitizeNicText(input.subSupplyDesc || "SKD/CKD/Lots", 20)
+          : sanitizeNicText(input.subSupplyDesc || "", 20),
     docType: input.docType,
-    docNo: input.docNo,
-    docDate: input.docDate,
-    fromGstin: input.fromGstin.toUpperCase(),
-    fromTrdName: input.fromTrdName,
-    fromAddr1: (input.fromAddr1 || "").slice(0, 120),
-    fromAddr2: (input.fromAddr2 || "").slice(0, 120),
-    fromPlace: input.fromPlace || STATE_NAMES[String(input.fromStateCode).padStart(2, "0")] || "",
+    docNo: sanitizeNicDocNo(input.docNo),
+    docDate: toDmyDateIst(input.docDate),
+    fromGstin: (input.fromGstin || "URP").trim().toUpperCase(),
+    fromTrdName: sanitizeNicText(input.fromTrdName, 100),
+    fromAddr1: sanitizeNicText(input.fromAddr1 || "", 120),
+    fromAddr2: sanitizeNicText(input.fromAddr2 || "", 120),
+    fromPlace: sanitizeNicText(
+      input.fromPlace || STATE_NAMES[String(actFromState).padStart(2, "0")] || "",
+      50
+    ),
     fromPincode: validFromPin,
     actFromStateCode: actFromState,
-    fromStateCode: input.fromStateCode,
-    toGstin: input.toGstin.toUpperCase(),
-    toTrdName: input.toTrdName,
-    toAddr1: (input.toAddr1 || "").slice(0, 120),
-    toAddr2: (input.toAddr2 || "").slice(0, 120),
-    toPlace: input.toPlace || STATE_NAMES[String(input.toStateCode).padStart(2, "0")] || "",
+    fromStateCode: fromStcd,
+    toGstin: (input.toGstin || "URP").trim().toUpperCase(),
+    toTrdName: sanitizeNicText(input.toTrdName, 100),
+    toAddr1: sanitizeNicText(input.toAddr1 || "", 120),
+    toAddr2: sanitizeNicText(input.toAddr2 || "", 120),
+    toPlace: sanitizeNicText(
+      input.toPlace || STATE_NAMES[String(actToState).padStart(2, "0")] || "",
+      50
+    ),
     toPincode: validToPin,
     actToStateCode: actToState,
-    toStateCode: input.toStateCode,
+    toStateCode: toStcd,
     transactionType: input.transactionType ?? 1,
     totalValue: baseTaxable,
     cgstValue,
     sgstValue,
     igstValue,
-    cessValue: 0,
+    cessValue,
+    OthValue: otherValue,
     totInvValue,
     transMode: input.transMode,
     transDistance: safeDistance,
+    ...(cleanTransId ? { transporterId: cleanTransId } : {}),
+    ...(cleanTransName ? { transporterName: cleanTransName } : {}),
+    ...(cleanTransDocNo ? { transDocNo: cleanTransDocNo } : {}),
+    ...(cleanTransDocDate ? { transDocDate: cleanTransDocDate } : {}),
     vehicleNo: cleanVehicle,
     vehicleType: input.vehicleType || "R",
+    mainHsnCode: items[0]?.hsnCode || 0,
     itemList: items,
   };
 }

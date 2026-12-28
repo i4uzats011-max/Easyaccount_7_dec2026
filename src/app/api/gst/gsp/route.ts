@@ -5,6 +5,20 @@ import { ensureTenantAccess } from "@/lib/accounting";
 import { requireSessionUser } from "@/lib/auth/server";
 import { decryptSecret } from "@/lib/crypto";
 import { buildNicEwayBillPayload, callGstinApi } from "@/lib/gst";
+import {
+  buildNicEinvoiceV11Payload,
+  extractEinvoiceFromResponse,
+  extractEwbFromResponse,
+  isValidNicVehicleNo,
+  parseNicGspError,
+  resolveNicStateCode,
+  sanitizeNicDocNo,
+  sanitizeNicVehicleNo,
+  todayDmyIst as nicTodayDmyIst,
+  toDmyDateIst,
+  validateEinvoicePreflight,
+  validateEwayPreflight,
+} from "@/lib/nic-eway-einvoice";
 import { calculatePinToPinDistance } from "@/lib/pincode-distance";
 import { extractPincodeFromText, isValidIndianPincode, normalizePincode } from "@/lib/pincode-utils";
 
@@ -41,6 +55,8 @@ export async function POST(request: Request) {
   let savedGstPortalUsername = "";
   let savedEntityPincode = "";
   let savedEntityAddress = "";
+  let savedEntityName = "";
+  let savedEntityBranch = "";
   const isMutatingGspAction =
     /(file|save|cancel|generate|from_irn|reconcile_start|offset|evc|reset|disconnect|update_part|update_vehicle|update_transporter|multivehicle|extend|reject|close|verify_otp|request_otp|add_entries|create|submit|apply|transfer)/i.test(
       body.action
@@ -88,6 +104,8 @@ export async function POST(request: Request) {
     }
     savedEntityPincode = normalizePincode(ent.pincode || extractPincodeFromText(ent.address) || extractPincodeFromText(ent.branch_name));
     savedEntityAddress = ent.address || ent.branch_name || "";
+    savedEntityName = ent.name || "";
+    savedEntityBranch = ent.branch_name || "";
   }
   if (!testMode && !loadedAuthorizedEntity) {
     return NextResponse.json(
@@ -108,6 +126,19 @@ export async function POST(request: Request) {
   switch (body.action) {
     case "ewaybill_generate": {
       const isInward = body.supplyType === "I";
+      const subSupplyTypeStr = String(body.subSupplyType ?? "1");
+      const allowedDocTypes = new Set(["INV", "CHL", "BIL", "BOE", "CNT", "OTH"]);
+      const rawDocType = String(body.docType ?? "INV").trim().toUpperCase();
+      const docType = (allowedDocTypes.has(rawDocType) ? rawDocType : "INV") as
+        | "INV"
+        | "CHL"
+        | "BIL"
+        | "BOE"
+        | "CNT"
+        | "OTH";
+      const docNo = sanitizeNicDocNo(String(body.docNo ?? (testMode ? `INV-${Date.now().toString().slice(-5)}` : "")));
+      const docDate = toDmyDateIst(String(body.docDate ?? nicTodayDmyIst()));
+
       const rawFromPin =
         normalizePincode(body.fromPincode as string | number | undefined) ||
         extractPincodeFromText(typeof body.fromAddr1 === "string" ? body.fromAddr1 : "") ||
@@ -130,67 +161,114 @@ export async function POST(request: Request) {
       const requestedDist = Number(body.transDistance);
       let resolvedDistance =
         Number.isFinite(requestedDist) && requestedDist > 0 && !body.recalculateDistance
-          ? Math.round(requestedDist)
+          ? Math.min(4000, Math.round(requestedDist))
           : calculatedDistance?.ok
-            ? calculatedDistance.distanceKm
-            : fromPinValid && toPinValid
-              ? 0 // Let NIC auto-compute pin-to-pin if distance not yet determined
-              : 0;
+            ? Math.min(4000, calculatedDistance.distanceKm)
+            : 0;
 
-      if (!testMode) {
-        if (!effectiveGstin || !effectiveUser || !effectivePass) {
-          return NextResponse.json(
-            { error: "Live E-Way Bill requires entity GSTIN, NIC API username, and password." },
-            { status: 400 }
-          );
-        }
-        if (!fromPinValid || !toPinValid) {
-          return NextResponse.json(
-            { error: "Live E-Way Bill requires valid 6-digit From and To pincodes." },
-            { status: 400 }
-          );
-        }
+      const effectiveFromGstin = String(body.fromGstin ?? (isInward ? "URP" : effectiveGstin)).trim().toUpperCase();
+      const effectiveToGstin = String(body.toGstin ?? (isInward ? effectiveGstin : "URP")).trim().toUpperCase();
+      const resolvedFromState = resolveNicStateCode({
+        explicitCode: body.fromStateCode as number | string | undefined,
+        gstin: effectiveFromGstin,
+        pincode: rawFromPin,
+        isImportOrigin: subSupplyTypeStr === "2" || docType === "BOE",
+      });
+      const resolvedToState = resolveNicStateCode({
+        explicitCode: body.toStateCode as number | string | undefined,
+        gstin: effectiveToGstin,
+        pincode: rawToPin,
+        isForeign: subSupplyTypeStr === "3" && (!effectiveToGstin || effectiveToGstin === "URP"),
+      });
+      const resolvedActFromState =
+        resolveNicStateCode({
+          explicitCode: body.actFromStateCode as number | string | undefined,
+          pincode: rawFromPin,
+          gstin: effectiveFromGstin,
+        }) || resolvedFromState;
+      const resolvedActToState =
+        resolveNicStateCode({
+          explicitCode: body.actToStateCode as number | string | undefined,
+          pincode: rawToPin,
+          gstin: effectiveToGstin,
+        }) || resolvedToState;
+      const resolvedFromAddr1 =
+        typeof body.fromAddr1 === "string" && body.fromAddr1.trim()
+          ? body.fromAddr1
+          : !isInward && savedEntityAddress
+            ? savedEntityAddress
+            : "";
+      const resolvedToAddr1 =
+        typeof body.toAddr1 === "string" && body.toAddr1.trim()
+          ? body.toAddr1
+          : isInward && savedEntityAddress
+            ? savedEntityAddress
+            : "";
+      const resolvedFromPlace =
+        (typeof body.fromPlace === "string" && body.fromPlace.trim()) ||
+        calculatedDistance?.fromPlace ||
+        (!isInward ? savedEntityBranch : "") ||
+        "";
+      const resolvedToPlace =
+        (typeof body.toPlace === "string" && body.toPlace.trim()) ||
+        calculatedDistance?.toPlace ||
+        (isInward ? savedEntityBranch : "") ||
+        "";
+      const resolvedTransMode = (["1", "2", "3", "4"].includes(String(body.transMode))
+        ? String(body.transMode)
+        : "1") as "1" | "2" | "3" | "4";
+      const cleanVeh = sanitizeNicVehicleNo(String(body.vehicleNo ?? (testMode ? "MH01AB1234" : "")));
+      const cleanTransId = String(body.transporterId ?? "").trim().toUpperCase();
+      const cleanTransName = String(body.transporterName ?? "").trim();
+      const cleanTransDocNo = String(body.transDocNo ?? "").trim();
+      const cleanTransDocDate = body.transDocDate ? String(body.transDocDate) : undefined;
+      const rawSubSupplyDesc = typeof body.subSupplyDesc === "string" ? body.subSupplyDesc.trim() : undefined;
+
+      if (!testMode && (!effectiveGstin || !effectiveUser || !effectivePass)) {
+        return NextResponse.json(
+          {
+            error: "Save your NIC / GSP E-Way Bill API Username & Password once to generate live E-Way Bills.",
+            needsCredentials: true,
+          },
+          { status: 400 }
+        );
       }
 
       const makePayload = (dist: number) =>
         buildNicEwayBillPayload({
           supplyType: isInward ? "I" : "O",
-          subSupplyType: String(body.subSupplyType ?? "1"),
-          docType: (body.docType as "INV" | "CHL" | "BIL" | "BOE") ?? "INV",
-          docNo: String(body.docNo ?? `INV-${Date.now().toString().slice(-5)}`),
-          docDate: String(body.docDate ?? todayDmyIst()),
-          fromGstin: String(body.fromGstin ?? effectiveGstin),
-          fromTrdName: String(body.fromTrdName ?? "Sender Enterprise"),
-          fromAddr1:
-            typeof body.fromAddr1 === "string" && body.fromAddr1.trim()
-              ? body.fromAddr1
-              : !isInward && savedEntityAddress
-                ? savedEntityAddress
-                : undefined,
+          subSupplyType: subSupplyTypeStr,
+          subSupplyDesc: rawSubSupplyDesc,
+          docType,
+          docNo: docNo || `INV-${Date.now().toString().slice(-5)}`,
+          docDate,
+          fromGstin: effectiveFromGstin || effectiveGstin,
+          fromTrdName: String(body.fromTrdName ?? (!isInward && savedEntityName ? savedEntityName : "Sender Enterprise")),
+          fromAddr1: resolvedFromAddr1 || undefined,
           fromAddr2: typeof body.fromAddr2 === "string" ? body.fromAddr2 : undefined,
-          fromPlace: typeof body.fromPlace === "string" ? body.fromPlace : calculatedDistance?.fromPlace || undefined,
+          fromPlace: resolvedFromPlace || undefined,
           fromPincode: fromPinValid ? Number(rawFromPin) : undefined,
-          fromStateCode: Number(body.fromStateCode ?? 0),
-          actFromStateCode: body.actFromStateCode ? Number(body.actFromStateCode) : undefined,
-          toGstin: String(body.toGstin ?? effectiveGstin),
-          toTrdName: String(body.toTrdName ?? "Recipient Enterprise"),
-          toAddr1:
-            typeof body.toAddr1 === "string" && body.toAddr1.trim()
-              ? body.toAddr1
-              : isInward && savedEntityAddress
-                ? savedEntityAddress
-                : undefined,
+          fromStateCode: resolvedFromState,
+          actFromStateCode: resolvedActFromState,
+          toGstin: effectiveToGstin || effectiveGstin,
+          toTrdName: String(body.toTrdName ?? (isInward && savedEntityName ? savedEntityName : "Recipient Enterprise")),
+          toAddr1: resolvedToAddr1 || undefined,
           toAddr2: typeof body.toAddr2 === "string" ? body.toAddr2 : undefined,
-          toPlace: typeof body.toPlace === "string" ? body.toPlace : calculatedDistance?.toPlace || undefined,
+          toPlace: resolvedToPlace || undefined,
           toPincode: toPinValid ? Number(rawToPin) : undefined,
-          toStateCode: Number(body.toStateCode ?? 0),
-          actToStateCode: body.actToStateCode ? Number(body.actToStateCode) : undefined,
+          toStateCode: resolvedToState,
+          actToStateCode: resolvedActToState,
           transactionType: ([1, 2, 3, 4].includes(Number(body.transactionType))
             ? Number(body.transactionType)
             : 1) as 1 | 2 | 3 | 4,
-          transMode: (body.transMode as "1" | "2" | "3" | "4") ?? "1",
+          transMode: resolvedTransMode,
           transDistance: dist,
-          vehicleNo: String(body.vehicleNo ?? (testMode ? "MH01AB1234" : "")),
+          transporterId: cleanTransId || undefined,
+          transporterName: cleanTransName || undefined,
+          transDocNo: cleanTransDocNo || undefined,
+          transDocDate: cleanTransDocDate,
+          vehicleNo: cleanVeh,
+          vehicleType: body.vehicleType === "O" ? "O" : "R",
           salesHeadName: typeof body.salesHeadName === "string" ? body.salesHeadName : undefined,
           itemName: String(body.itemName ?? "Industrial Goods"),
           hsnCode: body.hsnCode !== undefined ? String(body.hsnCode) : undefined,
@@ -202,11 +280,50 @@ export async function POST(request: Request) {
           cgstValue: body.cgstValue !== undefined ? Number(body.cgstValue) : undefined,
           sgstValue: body.sgstValue !== undefined ? Number(body.sgstValue) : undefined,
           igstValue: body.igstValue !== undefined ? Number(body.igstValue) : undefined,
+          cessValue: body.cessValue !== undefined ? Number(body.cessValue) : undefined,
+          otherValue: body.otherValue !== undefined ? Number(body.otherValue) : undefined,
           totInvValue: body.totInvValue !== undefined ? Number(body.totInvValue) : undefined,
           itemList: Array.isArray(body.itemList) ? body.itemList : undefined,
         });
 
       let nicPayload = makePayload(resolvedDistance);
+
+      const preflight = validateEwayPreflight({
+        supplyType: isInward ? "I" : "O",
+        subSupplyType: subSupplyTypeStr,
+        subSupplyDesc: rawSubSupplyDesc,
+        docType,
+        docNo: nicPayload.docNo,
+        docDate: nicPayload.docDate,
+        fromGstin: nicPayload.fromGstin,
+        fromAddr1: nicPayload.fromAddr1,
+        fromPlace: nicPayload.fromPlace,
+        fromPincode: nicPayload.fromPincode,
+        fromStateCode: nicPayload.actFromStateCode || nicPayload.fromStateCode,
+        toGstin: nicPayload.toGstin,
+        toAddr1: nicPayload.toAddr1,
+        toPlace: nicPayload.toPlace,
+        toPincode: nicPayload.toPincode,
+        toStateCode: nicPayload.actToStateCode || nicPayload.toStateCode,
+        transMode: resolvedTransMode,
+        transDistance: Number(nicPayload.transDistance) || 0,
+        vehicleNo: nicPayload.vehicleNo,
+        transporterId: cleanTransId,
+        transDocNo: cleanTransDocNo,
+        items: nicPayload.itemList,
+      });
+
+      if (!testMode && !preflight.ok) {
+        return NextResponse.json(
+          {
+            error: `Pre-flight check blocked E-Way Bill submission: ${preflight.errors.join(" • ")}`,
+            preflightErrors: preflight.errors,
+            preflightWarnings: preflight.warnings,
+            nicPayload,
+          },
+          { status: 400 }
+        );
+      }
 
       let res = await callGstinApi(
         "/v1/ewaybill",
@@ -221,17 +338,14 @@ export async function POST(request: Request) {
         effectiveApiKey
       );
 
-      // NIC Distance Tolerance Auto-Recovery:
-      // If NIC rejects due to PIN-to-PIN distance variance, inspect returned suggested KM (or use 0 = NIC auto) and retry once.
-      const inspectErr = (d: unknown): string => {
-        const rec = (d as Record<string, unknown>) ?? {};
-        const nested = (rec.data as Record<string, unknown>) ?? {};
-        return String(rec.message || rec.error || rec.status_desc || nested.message || nested.error || "");
-      };
-      const firstErr = inspectErr(res.data);
-      if ((!res.ok || /distance|pincode/i.test(firstErr)) && /distance/i.test(firstErr)) {
-        const suggestedMatch = firstErr.match(/(?:is|between[^0-9]*and[^0-9]*is|approx(?:imate)?|nic)[^0-9]{0,20}(\d{1,4})/i);
-        const retryKm = suggestedMatch ? Number(suggestedMatch[1]) : calculatedDistance?.ok && resolvedDistance !== calculatedDistance.distanceKm ? calculatedDistance.distanceKm : 0;
+      let parsedErr = parseNicGspError(res.data, res.status);
+      // 1-Shot Auto-Recovery A: NIC PIN-to-PIN distance variance retry
+      if ((!res.ok || parsedErr.isDistanceMismatch) && parsedErr.isDistanceMismatch) {
+        const retryKm =
+          parsedErr.suggestedDistanceKm ??
+          (calculatedDistance?.ok && resolvedDistance !== calculatedDistance.distanceKm
+            ? calculatedDistance.distanceKm
+            : 0);
         if (Number.isFinite(retryKm) && retryKm !== resolvedDistance) {
           resolvedDistance = retryKm;
           nicPayload = makePayload(retryKm);
@@ -247,17 +361,36 @@ export async function POST(request: Request) {
             },
             effectiveApiKey
           );
+          parsedErr = parseNicGspError(res.data, res.status);
         }
       }
 
-      const gspRec = (res.data as Record<string, unknown>) ?? {};
-      const gspInner = (gspRec.data as Record<string, unknown>) ?? (gspRec.result as Record<string, unknown>) ?? {};
-      const extractedEwbNo =
-        (gspRec.ewayBillNo as string | number | undefined) ??
-        (gspRec.ewbNo as string | number | undefined) ??
-        (gspInner.ewayBillNo as string | number | undefined) ??
-        (gspInner.ewbNo as string | number | undefined) ??
-        null;
+      let extracted = extractEwbFromResponse(res.data);
+      let recoveredFromDuplicate = false;
+
+      // 1-Shot Auto-Recovery B: Duplicate Doc / already-generated EWB → lookup and return real existing EWB
+      if (!testMode && !extracted.ewayBillNo && parsedErr.isDuplicateDoc && nicPayload.docNo) {
+        const lookRes = await callGstinApi(
+          "/v1/ewaybill/lookup",
+          "POST",
+          {
+            gstin: effectiveGstin,
+            gstin_username: effectiveUser,
+            password: effectivePass,
+            doc_type: docType,
+            doc_no: nicPayload.docNo,
+            doc_date: nicPayload.docDate,
+            test_mode: false,
+          },
+          effectiveApiKey
+        );
+        const lookExtracted = extractEwbFromResponse(lookRes.data);
+        if (lookRes.ok && lookExtracted.ewayBillNo) {
+          extracted = lookExtracted;
+          recoveredFromDuplicate = true;
+          res = { ok: true, status: 200, data: lookRes.data };
+        }
+      }
 
       return NextResponse.json(
         {
@@ -265,17 +398,30 @@ export async function POST(request: Request) {
           usedSavedCredentials,
           calculatedDistance,
           resolvedDistanceKm: resolvedDistance,
-          ewayBillNo: extractedEwbNo ? String(extractedEwbNo) : undefined,
+          ewayBillNo: extracted.ewayBillNo || undefined,
+          ewayDate: extracted.ewayDate || undefined,
+          ewayValidUntil: extracted.ewayValidUntil || undefined,
+          ewayQrPayload: extracted.ewayQrPayload || undefined,
+          recoveredFromDuplicate,
+          preflightWarnings: preflight.warnings,
+          needsCredentials: !res.ok && parsedErr.needsCredentials,
           nicPayload,
           gspResponse: res.data,
           status: res.status,
-          error: !res.ok ? inspectErr(res.data) || `GSP E-Way Bill API error (${res.status})` : undefined,
+          error: !res.ok ? parsedErr.message || `GSP E-Way Bill API error (${res.status})` : undefined,
         },
         { status: res.ok ? 200 : res.status }
       );
     }
 
     case "ewaybill_cancel": {
+      const ewaybillNo = String(body.ewaybillNo ?? body.ewbNo ?? "").trim();
+      if (!testMode && (!effectiveUser || !effectivePass)) {
+        return NextResponse.json({ error: "Save NIC API credentials first.", needsCredentials: true }, { status: 400 });
+      }
+      if (!testMode && !ewaybillNo) {
+        return NextResponse.json({ error: "Valid 12-digit E-Way Bill number is required." }, { status: 400 });
+      }
       const res = await callGstinApi(
         "/v1/ewaybill/cancel",
         "POST",
@@ -283,15 +429,23 @@ export async function POST(request: Request) {
           gstin: effectiveGstin,
           gstin_username: effectiveUser,
           password: effectivePass,
-          ewaybill_no: String(body.ewaybillNo ?? ""),
+          ewaybill_no: ewaybillNo,
           cancel_reason_code: String(body.cancelReasonCode ?? "1"),
           cancel_remark: String(body.cancelRemark ?? "Cancelled by user"),
           test_mode: testMode,
         },
         effectiveApiKey
       );
+      const errInfo = parseNicGspError(res.data, res.status);
       return NextResponse.json(
-        { action: body.action, usedSavedCredentials, gspResponse: res.data, status: res.status },
+        {
+          action: body.action,
+          usedSavedCredentials,
+          gspResponse: res.data,
+          status: res.status,
+          needsCredentials: !res.ok && errInfo.needsCredentials,
+          error: !res.ok ? errInfo.message : undefined,
+        },
         { status: res.ok || testMode ? 200 : res.status }
       );
     }
@@ -342,6 +496,23 @@ export async function POST(request: Request) {
     }
 
     case "ewaybill_update_vehicle": {
+      const ewaybillNo = String(body.ewaybillNo ?? body.ewbNo ?? "").trim();
+      const vehicleNo = sanitizeNicVehicleNo(String(body.vehicleNo ?? (testMode ? "DL01GC1234" : "")));
+      const fromPlace = String(body.fromPlace ?? (testMode ? "Delhi" : savedEntityBranch || "")).trim();
+      const fromState = resolveNicStateCode({
+        explicitCode: body.fromState as number | string | undefined,
+        gstin: effectiveGstin,
+        pincode: savedEntityPincode,
+      }) || (testMode ? 7 : 0);
+      if (!testMode && (!effectiveUser || !effectivePass)) {
+        return NextResponse.json({ error: "Save NIC API credentials first.", needsCredentials: true }, { status: 400 });
+      }
+      if (!testMode && (!ewaybillNo || !isValidNicVehicleNo(vehicleNo) || !fromPlace || fromState <= 0)) {
+        return NextResponse.json(
+          { error: "Live Part-B vehicle update requires E-Way Bill No., valid Vehicle No., From Place, and From State." },
+          { status: 400 }
+        );
+      }
       const res = await callGstinApi(
         "/v1/ewaybill/update-vehicle",
         "POST",
@@ -349,10 +520,10 @@ export async function POST(request: Request) {
           gstin: effectiveGstin,
           gstin_username: effectiveUser,
           password: effectivePass,
-          ewaybill_no: String(body.ewaybillNo ?? ""),
-          vehicle_no: String(body.vehicleNo ?? "DL01GC1234"),
-          from_place: String(body.fromPlace ?? "Delhi"),
-          from_state: Number(body.fromState ?? 7),
+          ewaybill_no: ewaybillNo,
+          vehicle_no: vehicleNo,
+          from_place: fromPlace,
+          from_state: fromState,
           reason_code: String(body.reasonCode ?? "1"),
           reason_remark: String(body.reasonRemark ?? "Vehicle updated during transit"),
           trans_mode: String(body.transMode ?? "1"),
@@ -360,13 +531,28 @@ export async function POST(request: Request) {
         },
         effectiveApiKey
       );
+      const errInfo = parseNicGspError(res.data, res.status);
       return NextResponse.json(
-        { action: body.action, usedSavedCredentials, gspResponse: res.data, status: res.status },
+        {
+          action: body.action,
+          usedSavedCredentials,
+          gspResponse: res.data,
+          status: res.status,
+          needsCredentials: !res.ok && errInfo.needsCredentials,
+          error: !res.ok ? errInfo.message : undefined,
+        },
         { status: res.ok || testMode ? 200 : res.status }
       );
     }
 
     case "einvoice_cancel": {
+      const irn = String(body.irn ?? "").trim();
+      if (!testMode && (!effectiveUser || !effectivePass)) {
+        return NextResponse.json({ error: "Save NIC IRP API credentials first.", needsCredentials: true }, { status: 400 });
+      }
+      if (!testMode && irn.length < 32) {
+        return NextResponse.json({ error: "Valid 64-character IRN hash is required for live cancellation." }, { status: 400 });
+      }
       const res = await callGstinApi(
         "/v1/einvoice/cancel",
         "POST",
@@ -375,20 +561,39 @@ export async function POST(request: Request) {
           einv_username: effectiveUser,
           gstin_username: effectiveUser,
           password: effectivePass,
-          irn: String(body.irn ?? ""),
+          irn,
           cancel_reason_code: String(body.cancelReasonCode ?? "1"),
           cancel_remark: String(body.cancelRemark ?? "Data entry correction"),
           test_mode: testMode,
         },
         effectiveApiKey
       );
+      const errInfo = parseNicGspError(res.data, res.status);
       return NextResponse.json(
-        { action: body.action, usedSavedCredentials, gspResponse: res.data, status: res.status },
+        {
+          action: body.action,
+          usedSavedCredentials,
+          gspResponse: res.data,
+          status: res.status,
+          needsCredentials: !res.ok && errInfo.needsCredentials,
+          error: !res.ok ? errInfo.message : undefined,
+        },
         { status: res.ok || testMode ? 200 : res.status }
       );
     }
 
     case "ewaybill_multivehicle_initiate": {
+      const ewaybillNo = String(body.ewaybillNo ?? body.ewbNo ?? "").trim();
+      const fromPlace = String(body.fromPlace ?? (testMode ? "Mumbai" : "")).trim();
+      const fromState = Number(body.fromState ?? (testMode ? 27 : 0));
+      const toPlace = String(body.toPlace ?? (testMode ? "Delhi" : "")).trim();
+      const toState = Number(body.toState ?? (testMode ? 7 : 0));
+      if (!testMode && (!ewaybillNo || !fromPlace || fromState <= 0 || !toPlace || toState <= 0)) {
+        return NextResponse.json(
+          { error: "ewaybillNo, fromPlace, fromState, toPlace, and toState are required in live mode." },
+          { status: 400 }
+        );
+      }
       const res = await callGstinApi(
         "/v1/ewaybill/multi-vehicle/initiate",
         "POST",
@@ -396,27 +601,44 @@ export async function POST(request: Request) {
           gstin: effectiveGstin,
           gstin_username: effectiveUser,
           password: effectivePass,
-          ewaybill_no: String(body.ewaybillNo ?? ""),
-          from_place: String(body.fromPlace ?? "Mumbai"),
-          from_state: Number(body.fromState ?? 27),
-          to_place: String(body.toPlace ?? "Delhi"),
-          to_state: Number(body.toState ?? 7),
+          ewaybill_no: ewaybillNo,
+          from_place: fromPlace,
+          from_state: fromState,
+          to_place: toPlace,
+          to_state: toState,
           reason_code: String(body.reasonCode ?? "1"),
           reason_remark: String(body.reasonRemark ?? "Multi-vehicle split shipment"),
           trans_mode: String(body.transMode ?? "1"),
-          total_quantity: Number(body.totalQuantity ?? 100),
+          total_quantity: Number(body.totalQuantity ?? (testMode ? 100 : 0)),
           unit_code: String(body.unitCode ?? "NOS"),
           test_mode: testMode,
         },
         effectiveApiKey
       );
+      const errInfo = parseNicGspError(res.data, res.status);
       return NextResponse.json(
-        { action: body.action, usedSavedCredentials, gspResponse: res.data, status: res.status },
+        {
+          action: body.action,
+          usedSavedCredentials,
+          gspResponse: res.data,
+          status: res.status,
+          needsCredentials: !res.ok && errInfo.needsCredentials,
+          error: !res.ok ? errInfo.message : undefined,
+        },
         { status: res.ok || testMode ? 200 : res.status }
       );
     }
 
     case "ewaybill_multivehicle_add": {
+      const ewaybillNo = String(body.ewaybillNo ?? body.ewbNo ?? "").trim();
+      const vehicleNo = sanitizeNicVehicleNo(String(body.vehicleNo ?? (testMode ? "MH01XY9999" : "")));
+      const transDocNo = String(body.transDocNo ?? (testMode ? "LR-101" : "")).trim();
+      if (!testMode && (!ewaybillNo || !isValidNicVehicleNo(vehicleNo))) {
+        return NextResponse.json(
+          { error: "ewaybillNo and valid vehicleNo are required in live mode." },
+          { status: 400 }
+        );
+      }
       const res = await callGstinApi(
         "/v1/ewaybill/multi-vehicle/add",
         "POST",
@@ -424,18 +646,26 @@ export async function POST(request: Request) {
           gstin: effectiveGstin,
           gstin_username: effectiveUser,
           password: effectivePass,
-          ewaybill_no: String(body.ewaybillNo ?? ""),
+          ewaybill_no: ewaybillNo,
           group_no: String(body.groupNo ?? "1"),
-          vehicle_no: String(body.vehicleNo ?? "MH01XY9999"),
-          trans_doc_no: String(body.transDocNo ?? "LR-101"),
-          trans_doc_date: String(body.transDocDate ?? todayDmyIst()),
-          quantity: Number(body.quantity ?? 50),
+          vehicle_no: vehicleNo,
+          trans_doc_no: transDocNo,
+          trans_doc_date: toDmyDateIst(String(body.transDocDate ?? todayDmyIst())),
+          quantity: Number(body.quantity ?? (testMode ? 50 : 0)),
           test_mode: testMode,
         },
         effectiveApiKey
       );
+      const errInfo = parseNicGspError(res.data, res.status);
       return NextResponse.json(
-        { action: body.action, usedSavedCredentials, gspResponse: res.data, status: res.status },
+        {
+          action: body.action,
+          usedSavedCredentials,
+          gspResponse: res.data,
+          status: res.status,
+          needsCredentials: !res.ok && errInfo.needsCredentials,
+          error: !res.ok ? errInfo.message : undefined,
+        },
         { status: res.ok || testMode ? 200 : res.status }
       );
     }
@@ -758,6 +988,23 @@ export async function POST(request: Request) {
     }
 
     case "ewaybill_extend": {
+      const ewaybillNo = String(body.ewaybillNo ?? body.ewbNo ?? "").trim();
+      const vehicleNo = sanitizeNicVehicleNo(String(body.vehicleNo ?? (testMode ? "MH01GC1234" : "")));
+      const fromPlace = String(body.fromPlace ?? (testMode ? "Mumbai" : savedEntityBranch || "")).trim();
+      const fromState = resolveNicStateCode({
+        explicitCode: body.fromState as number | string | undefined,
+        gstin: effectiveGstin,
+        pincode: savedEntityPincode,
+      }) || (testMode ? 27 : 0);
+      if (!testMode && (!effectiveUser || !effectivePass)) {
+        return NextResponse.json({ error: "Save NIC API credentials first.", needsCredentials: true }, { status: 400 });
+      }
+      if (!testMode && (!ewaybillNo || !fromPlace || fromState <= 0)) {
+        return NextResponse.json(
+          { error: "E-Way Bill No., current From Place, and From State are required to extend validity." },
+          { status: 400 }
+        );
+      }
       const res = await callGstinApi(
         "/v1/ewaybill/extend-validity",
         "POST",
@@ -765,115 +1012,162 @@ export async function POST(request: Request) {
           gstin: effectiveGstin,
           gstin_username: effectiveUser,
           password: effectivePass,
-          ewaybill_no: String(body.ewaybillNo ?? ""),
-          vehicle_no: String(body.vehicleNo ?? "MH01GC1234"),
-          from_place: String(body.fromPlace ?? "Mumbai"),
-          from_state: Number(body.fromState ?? 27),
-          remaining_distance: Number(body.remainingDistance ?? 180),
-          trans_doc_no: String(body.transDocNo ?? "LR-EXT-01"),
-          trans_doc_date: String(body.transDocDate ?? todayDmyIst()),
+          ewaybill_no: ewaybillNo,
+          vehicle_no: vehicleNo,
+          from_place: fromPlace,
+          from_state: fromState,
+          remaining_distance: Math.max(0, Math.min(4000, Number(body.remainingDistance ?? (testMode ? 180 : 0)))),
+          trans_doc_no: String(body.transDocNo ?? (testMode ? "LR-EXT-01" : "")).trim(),
+          trans_doc_date: toDmyDateIst(String(body.transDocDate ?? todayDmyIst())),
           trans_mode: String(body.transMode ?? "1"),
-          extn_rsn_code: Number(body.extnReasonCode ?? 4), // Natural calamity / Transit delay
-          extn_remarks: String(body.extnRemarks ?? "Highway transit congestion extension"),
+          extn_rsn_code: Number(body.extnReasonCode ?? 4),
+          extn_remarks: String(body.extnRemarks ?? "Highway transit delay extension"),
           consignment_status: String(body.consignmentStatus ?? "M"),
           test_mode: testMode,
         },
         effectiveApiKey
       );
+      const errInfo = parseNicGspError(res.data, res.status);
       return NextResponse.json(
-        { action: body.action, usedSavedCredentials, gspResponse: res.data, status: res.status },
+        {
+          action: body.action,
+          usedSavedCredentials,
+          gspResponse: res.data,
+          status: res.status,
+          needsCredentials: !res.ok && errInfo.needsCredentials,
+          error: !res.ok ? errInfo.message : undefined,
+        },
         { status: res.ok || testMode ? 200 : res.status }
       );
     }
 
     case "einvoice_generate": {
-      const rawTaxable = Number(body.taxableAmount ?? body.taxableValue ?? 10000);
+      if (!testMode && (!effectiveGstin || !effectiveUser || !effectivePass)) {
+        return NextResponse.json(
+          {
+            error: "Save your NIC IRP / GSP API Username & Password once to generate live E-Invoice IRNs.",
+            needsCredentials: true,
+          },
+          { status: 400 }
+        );
+      }
+      const rawSupTyp = String(body.supTyp ?? (body.supplyType === "EXP" ? "EXPWOP" : "B2B")).trim().toUpperCase();
+      const allowedSupTyps = new Set(["B2B", "SEZWP", "SEZWOP", "EXPWP", "EXPWOP", "DEXP"]);
+      const supTyp = (allowedSupTyps.has(rawSupTyp) ? rawSupTyp : "B2B") as
+        | "B2B"
+        | "SEZWP"
+        | "SEZWOP"
+        | "EXPWP"
+        | "EXPWOP"
+        | "DEXP";
+      const rawDocTyp = String(body.docType ?? "INV").trim().toUpperCase();
+      const docType = (rawDocTyp === "CRN" || rawDocTyp === "DBN" ? rawDocTyp : "INV") as "INV" | "CRN" | "DBN";
+
+      const rawTaxable = Number(body.taxableAmount ?? body.taxableValue ?? (testMode ? 10000 : 0));
       const rawRate = Number(body.gstRate ?? 18);
-      if (!Number.isFinite(rawTaxable) || rawTaxable <= 0) {
+      const incomingItems = Array.isArray(body.itemList)
+        ? (body.itemList as Array<Record<string, unknown>>)
+        : [];
+      if (incomingItems.length === 0 && (!Number.isFinite(rawTaxable) || rawTaxable <= 0)) {
         return NextResponse.json({ error: "taxableAmount must be a positive finite number." }, { status: 400 });
       }
       if (!Number.isFinite(rawRate) || rawRate < 0 || rawRate > 100) {
         return NextResponse.json({ error: "gstRate must be between 0 and 100." }, { status: 400 });
       }
-      const taxableVal = Number(rawTaxable.toFixed(2));
-      const gstRate = rawRate;
-      const fromStateStcd = String(body.fromStateCode ?? (effectiveGstin.slice(0, 2) || "07")).padStart(2, "0").slice(0, 2);
-      const toStateStcd = String(body.toStateCode ?? (String(body.toGstin ?? effectiveGstin).slice(0, 2) || "07")).padStart(2, "0").slice(0, 2);
-      const isInterState = fromStateStcd !== toStateStcd;
-      const gstAmt = Number(((taxableVal * gstRate) / 100).toFixed(2));
-      const cgstAmt = isInterState ? 0 : Number((gstAmt / 2).toFixed(2));
-      const sgstAmt = isInterState ? 0 : Number((gstAmt / 2).toFixed(2));
-      const igstAmt = isInterState ? gstAmt : 0;
-      const rawTot = Number(body.totInvValue ?? taxableVal + gstAmt);
-      const totInvVal = Number((Number.isFinite(rawTot) && rawTot > 0 ? rawTot : taxableVal + gstAmt).toFixed(2));
-      const eInvFromPin = normalizePincode(body.fromPincode as string | number | undefined) || savedEntityPincode || "";
+
+      const eInvFromPin =
+        normalizePincode(body.fromPincode as string | number | undefined) || savedEntityPincode || "";
       const eInvToPin = normalizePincode(body.toPincode as string | number | undefined) || "";
-      if (!testMode && (!/^[1-9]\d{5}$/.test(eInvFromPin) || !/^[1-9]\d{5}$/.test(eInvToPin))) {
+      const builtItems =
+        incomingItems.length > 0
+          ? incomingItems.map((it) => {
+              const rate = Number(
+                it.gstRate ??
+                  it.GstRt ??
+                  (Number(it.igstRate || 0) ||
+                    Number(it.cgstRate || 0) + Number(it.sgstRate || 0))
+              );
+              return {
+                name: String(it.name ?? it.productName ?? it.PrdDesc ?? "Goods / Services"),
+                desc: String(it.desc ?? it.productDesc ?? it.PrdDesc ?? it.productName ?? it.name ?? "Goods / Services"),
+                isService: typeof it.isService === "boolean" ? it.isService : it.IsServc === "Y" ? true : undefined,
+                hsnCode: String(it.hsnCode ?? it.HsnCd ?? ""),
+                quantity: Number(it.quantity ?? it.Qty ?? 1) || 1,
+                unit: String(it.unit ?? it.qtyUnit ?? it.Unit ?? "NOS"),
+                unitPrice: it.unitPrice !== undefined ? Number(it.unitPrice) : undefined,
+                discount: it.discount !== undefined ? Number(it.discount) : undefined,
+                taxableAmount: Number(it.taxableAmount ?? it.AssAmt ?? 0),
+                gstRate: Number.isFinite(rate) ? rate : rawRate,
+                cessRate: Number(it.cessRate ?? it.CesRt ?? 0),
+                cessAmount: it.cessAmount !== undefined ? Number(it.cessAmount) : undefined,
+              };
+            })
+          : [
+              {
+                name: String(body.itemName ?? "Goods / Services"),
+                hsnCode: String(body.hsnCode ?? ""),
+                quantity: Number(body.quantity ?? 1) || 1,
+                unit: String(body.unit ?? "NOS"),
+                taxableAmount: rawTaxable,
+                gstRate: rawRate,
+              },
+            ];
+
+      const eInvPayload = buildNicEinvoiceV11Payload({
+        supTyp,
+        isRcm: Boolean(body.isRcm),
+        igstOnIntra: Boolean(body.igstOnIntra),
+        docType,
+        docNo: String(body.docNo ?? (testMode ? `INV-${Date.now().toString().slice(-5)}` : "")),
+        docDate: String(body.docDate ?? todayDmyIst()),
+        sellerGstin: effectiveGstin,
+        sellerName: String(body.fromTrdName ?? (savedEntityName || "Seller Business")),
+        sellerAddr1: String(body.fromAddr1 ?? (savedEntityAddress || "")),
+        sellerAddr2: typeof body.fromAddr2 === "string" ? body.fromAddr2 : undefined,
+        sellerPlace: String(body.fromPlace ?? (savedEntityBranch || "")),
+        sellerPincode: eInvFromPin,
+        sellerStateCode: body.fromStateCode as number | string | undefined,
+        buyerGstin: String(body.toGstin ?? (testMode ? effectiveGstin : "")),
+        buyerName: String(body.toTrdName ?? "Buyer Business"),
+        buyerAddr1: String(body.toAddr1 ?? ""),
+        buyerAddr2: typeof body.toAddr2 === "string" ? body.toAddr2 : undefined,
+        buyerPlace: String(body.toPlace ?? ""),
+        buyerPincode: eInvToPin,
+        buyerStateCode: body.toStateCode as number | string | undefined,
+        buyerPos: body.buyerPos as number | string | undefined,
+        items: builtItems,
+        otherCharges: body.otherCharges !== undefined ? Number(body.otherCharges) : undefined,
+        roundOff: body.roundOff !== undefined ? Number(body.roundOff) : undefined,
+        totInvValueOverride: body.totInvValue !== undefined ? Number(body.totInvValue) : undefined,
+        ewbDetails:
+          body.vehicleNo || body.transporterId
+            ? {
+                transId: typeof body.transporterId === "string" ? body.transporterId : undefined,
+                transName: typeof body.transporterName === "string" ? body.transporterName : undefined,
+                transMode: typeof body.transMode === "string" ? body.transMode : "1",
+                distance: Number(body.transDistance ?? 0),
+                transDocNo: typeof body.transDocNo === "string" ? body.transDocNo : undefined,
+                transDocDt: typeof body.transDocDate === "string" ? body.transDocDate : undefined,
+                vehNo: typeof body.vehicleNo === "string" ? body.vehicleNo : undefined,
+                vehType: body.vehicleType === "O" ? "O" : "R",
+              }
+            : undefined,
+      });
+
+      const preflight = validateEinvoicePreflight(eInvPayload);
+      if (!testMode && !preflight.ok) {
         return NextResponse.json(
-          { error: "Valid 6-digit Seller and Buyer pincodes are required for live E-Invoice IRN generation." },
+          {
+            error: `Pre-flight check blocked E-Invoice IRN: ${preflight.errors.join(" • ")}`,
+            preflightErrors: preflight.errors,
+            preflightWarnings: preflight.warnings,
+            eInvPayload,
+          },
           { status: 400 }
         );
       }
-      const eInvPayload = {
-        Version: "1.1",
-        TranDtls: {
-          TaxSch: "GST",
-          SupTyp: body.supplyType === "EXP" ? "EXPWOP" : "B2B",
-          RegRev: body.isRcm ? "Y" : "N",
-          IgstOnIntra: "N",
-        },
-        DocDtls: {
-          Typ: "INV",
-          No: String(body.docNo ?? `INV-${Date.now().toString().slice(-5)}`),
-          Dt: String(body.docDate ?? todayDmyIst()),
-        },
-        SellerDtls: {
-          Gstin: effectiveGstin,
-          LglNm: String(body.fromTrdName ?? "Seller Business"),
-          Addr1: String(body.fromAddr1 ?? savedEntityAddress ?? ""),
-          Loc: String(body.fromPlace ?? ""),
-          Pin: Number(eInvFromPin) || 0,
-          Stcd: fromStateStcd,
-        },
-        BuyerDtls: {
-          Gstin: String(body.toGstin ?? effectiveGstin),
-          LglNm: String(body.toTrdName ?? "Buyer Business"),
-          Pos: toStateStcd,
-          Addr1: String(body.toAddr1 ?? ""),
-          Loc: String(body.toPlace ?? ""),
-          Pin: Number(eInvToPin) || 0,
-          Stcd: toStateStcd,
-        },
-        ItemList: Array.isArray(body.itemList) && body.itemList.length > 0
-          ? body.itemList
-          : [
-              {
-                SlNo: "1",
-                PrdDesc: String(body.itemName ?? "Goods / Services"),
-                IsServc: "N",
-                HsnCd: String(body.hsnCode ?? ""),
-                Qty: Number(body.quantity ?? 1),
-                Unit: String(body.unit ?? "NOS").toUpperCase().slice(0, 3),
-                UnitPrice: taxableVal,
-                TotAmt: taxableVal,
-                AssAmt: taxableVal,
-                GstRt: gstRate,
-                IgstAmt: igstAmt,
-                CgstAmt: cgstAmt,
-                SgstAmt: sgstAmt,
-                TotItemVal: totInvVal,
-              },
-            ],
-        ValDtls: {
-          AssVal: taxableVal,
-          CgstVal: cgstAmt,
-          SgstVal: sgstAmt,
-          IgstVal: igstAmt,
-          TotInvVal: totInvVal,
-        },
-      };
 
-      const res = await callGstinApi(
+      let res = await callGstinApi(
         "/v1/einvoice",
         "POST",
         {
@@ -886,24 +1180,55 @@ export async function POST(request: Request) {
         },
         effectiveApiKey
       );
-      const rData = (res.data as Record<string, unknown>) ?? {};
-      const rInner = (rData.data as Record<string, unknown>) ?? (rData.result as Record<string, unknown>) ?? {};
+      const parsedErr = parseNicGspError(res.data, res.status);
+      let extracted = extractEinvoiceFromResponse(res.data);
+      let recoveredFromDuplicate = false;
+
+      // 1-Shot Auto-Recovery: Duplicate IRN / already generated → fetch existing IRN + Signed QR
+      const docDtls = eInvPayload.DocDtls as { Typ: string; No: string; Dt: string };
+      if (!testMode && !extracted.irn && parsedErr.isDuplicateDoc && docDtls.No) {
+        const lookRes = await callGstinApi(
+          "/v1/einvoice/by-document",
+          "POST",
+          {
+            gstin: effectiveGstin,
+            einv_username: effectiveUser,
+            password: effectivePass,
+            doc_type: docDtls.Typ,
+            doc_no: docDtls.No,
+            doc_date: docDtls.Dt,
+            test_mode: false,
+          },
+          effectiveApiKey
+        );
+        const lookExtracted = extractEinvoiceFromResponse(lookRes.data);
+        if (lookRes.ok && lookExtracted.irn) {
+          extracted = lookExtracted;
+          recoveredFromDuplicate = true;
+          res = { ok: true, status: 200, data: lookRes.data };
+        }
+      }
+
       const irnNo =
-        String(
-          rData.Irn ??
-            rData.irn ??
-            rInner.Irn ??
-            rInner.irn ??
-            (testMode ? `IRN${crypto.randomUUID().replace(/-/g, "").slice(0, 24).toUpperCase()}` : "")
-        ) || undefined;
+        extracted.irn ||
+        (testMode ? `IRN${crypto.randomUUID().replace(/-/g, "").slice(0, 24).toUpperCase()}` : "");
 
       return NextResponse.json(
         {
           action: body.action,
           usedSavedCredentials,
-          irnNo,
-          ackNo: String(rInner.AckNo ?? rData.AckNo ?? (testMode ? `ACK-${Date.now().toString().slice(-10)}` : "")),
-          ackDt: String(rInner.AckDt ?? rData.AckDt ?? new Date().toISOString()),
+          irnNo: irnNo || undefined,
+          ackNo: extracted.ackNo || (testMode ? `ACK-${Date.now().toString().slice(-10)}` : ""),
+          ackDt: extracted.ackDt || (testMode ? new Date().toISOString() : ""),
+          signedQr: extracted.signedQr || undefined,
+          signedInvoice: extracted.signedInvoice || undefined,
+          ewbNo: extracted.ewbNo || undefined,
+          ewbDt: extracted.ewbDt || undefined,
+          ewbValidTill: extracted.ewbValidTill || undefined,
+          recoveredFromDuplicate,
+          preflightWarnings: preflight.warnings,
+          needsCredentials: !res.ok && parsedErr.needsCredentials,
+          error: !res.ok ? parsedErr.message || `GSP E-Invoice API error (${res.status})` : undefined,
           eInvPayload,
           gspResponse: res.data,
           status: res.ok ? 200 : res.status,
@@ -1136,6 +1461,17 @@ export async function POST(request: Request) {
     }
 
     case "ewaybill_from_irn": {
+      const irn = String(body.irn ?? "").trim();
+      const vehicleNo = sanitizeNicVehicleNo(String(body.vehicleNo ?? ""));
+      if (!testMode && (!effectiveUser || !effectivePass)) {
+        return NextResponse.json({ error: "Save NIC IRP API credentials first.", needsCredentials: true }, { status: 400 });
+      }
+      if (!testMode && irn.length < 32) {
+        return NextResponse.json({ error: "Valid 64-character IRN is required to generate E-Way Bill from IRN." }, { status: 400 });
+      }
+      if (!testMode && !vehicleNo && !body.transId) {
+        return NextResponse.json({ error: "Provide Vehicle No. or Transporter ID to generate E-Way Bill from IRN." }, { status: 400 });
+      }
       const res = await callGstinApi(
         "/v1/ewaybill/from-irn",
         "POST",
@@ -1143,17 +1479,33 @@ export async function POST(request: Request) {
           gstin: effectiveGstin,
           einv_username: effectiveUser,
           password: effectivePass,
-          irn: String(body.irn ?? ""),
-          distance: Number(body.distance ?? 0),
+          irn,
+          distance: Math.max(0, Math.min(4000, Math.round(Number(body.distance ?? body.transDistance ?? 0)))),
           trans_mode: String(body.transMode ?? "1"),
-          ...(body.vehicleNo ? { vehicle_no: String(body.vehicleNo) } : {}),
-          ...(body.transId ? { trans_id: String(body.transId) } : {}),
+          ...(vehicleNo ? { vehicle_no: vehicleNo } : {}),
+          ...(body.transId ? { trans_id: String(body.transId).trim().toUpperCase() } : {}),
+          ...(body.transName ? { trans_name: String(body.transName).trim() } : {}),
+          ...(body.transDocNo ? { trans_doc_no: String(body.transDocNo).trim() } : {}),
+          ...(body.transDocDate ? { trans_doc_dt: toDmyDateIst(String(body.transDocDate)) } : {}),
           test_mode: testMode,
         },
         effectiveApiKey
       );
+      const errInfo = parseNicGspError(res.data, res.status);
+      const extracted = extractEwbFromResponse(res.data);
       return NextResponse.json(
-        { action: body.action, usedSavedCredentials, gspResponse: res.data, status: res.status },
+        {
+          action: body.action,
+          usedSavedCredentials,
+          ewayBillNo: extracted.ewayBillNo || undefined,
+          ewayDate: extracted.ewayDate || undefined,
+          ewayValidUntil: extracted.ewayValidUntil || undefined,
+          ewayQrPayload: extracted.ewayQrPayload || undefined,
+          needsCredentials: !res.ok && errInfo.needsCredentials,
+          error: !res.ok ? errInfo.message : undefined,
+          gspResponse: res.data,
+          status: res.status,
+        },
         { status: res.ok || testMode ? 200 : res.status }
       );
     }

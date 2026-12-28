@@ -1,4 +1,12 @@
 import type { NicEwayBillEntry, NicEwayBillItem, NicEwayBillPayload } from "./eway-boe-json";
+import {
+  normalizeNicUqc,
+  round2,
+  sanitizeNicDocNo,
+  sanitizeNicText,
+  sanitizeNicVehicleNo,
+  toDmyDateIst,
+} from "./nic-eway-einvoice";
 
 export const EWAY_SUPPLY_TYPES = [
   { code: "O" as const, label: "Outward" },
@@ -111,58 +119,59 @@ export function buildUniversalNicEwayBillJson(input: GenericEwayBuildInput): Nic
     const sgstRate = isBillOfSupply ? 0 : Number(it.sgstRate || 0);
     const igstRate = isBillOfSupply ? 0 : Number(it.igstRate || 0);
     const cessRate = isBillOfSupply ? 0 : Number(it.cessRate || 0);
+    const safeIgst = cgstRate > 0 || sgstRate > 0 ? 0 : igstRate;
     return {
       itemNo: idx + 1,
-      productName: it.name.slice(0, 100),
-      productDesc: (it.desc || it.name).slice(0, 100),
+      productName: sanitizeNicText(it.name, 100) || "Goods",
+      productDesc: sanitizeNicText(it.desc || it.name, 100) || "Goods",
       hsnCode: String(it.hsnCode || "0").replace(/\D/g, "").slice(0, 8) || "0",
-      quantity: Number(it.qty || 0),
-      qtyUnit: (it.unit || "PCS").toUpperCase().slice(0, 3),
-      taxableAmount: Number(Number(it.taxableAmount || 0).toFixed(2)),
-      sgstRate,
-      cgstRate,
-      igstRate,
+      quantity: Number((Number(it.qty || 0) || 1).toFixed(3)),
+      qtyUnit: normalizeNicUqc(it.unit),
+      taxableAmount: round2(Number(it.taxableAmount || 0)),
+      sgstRate: safeIgst > 0 ? 0 : sgstRate,
+      cgstRate: safeIgst > 0 ? 0 : cgstRate,
+      igstRate: safeIgst,
       cessRate,
       cessNonAdvol: 0,
     };
   });
 
-  const totalValue = Number(itemList.reduce((s, it) => s + it.taxableAmount, 0).toFixed(2));
-  const cgstValue = Number(itemList.reduce((s, it) => s + (it.taxableAmount * it.cgstRate) / 100, 0).toFixed(2));
-  const sgstValue = Number(itemList.reduce((s, it) => s + (it.taxableAmount * it.sgstRate) / 100, 0).toFixed(2));
-  const igstValue = Number(itemList.reduce((s, it) => s + (it.taxableAmount * it.igstRate) / 100, 0).toFixed(2));
-  const cessValue = Number(itemList.reduce((s, it) => s + (it.taxableAmount * it.cessRate) / 100, 0).toFixed(2));
-  const otherVal = Number((input.otherValue || 0).toFixed(2));
-  const totInvValue = Number((totalValue + cgstValue + sgstValue + igstValue + cessValue + otherVal).toFixed(2));
+  const totalValue = round2(itemList.reduce((s, it) => s + it.taxableAmount, 0));
+  const cgstValue = round2(itemList.reduce((s, it) => s + round2((it.taxableAmount * it.cgstRate) / 100), 0));
+  const sgstValue = round2(itemList.reduce((s, it) => s + round2((it.taxableAmount * it.sgstRate) / 100), 0));
+  const igstValue = round2(itemList.reduce((s, it) => s + round2((it.taxableAmount * it.igstRate) / 100), 0));
+  const cessValue = round2(itemList.reduce((s, it) => s + round2((it.taxableAmount * it.cessRate) / 100), 0));
+  const otherVal = round2(Number(input.otherValue || 0));
+  const totInvValue = round2(totalValue + cgstValue + sgstValue + igstValue + cessValue + otherVal);
   const mainHsnCode = Number(itemList[0]?.hsnCode || 0) || 0;
 
   const entry: NicEwayBillEntry = {
-    userGstin: (input.userGstin || "URP").toUpperCase(),
+    userGstin: (input.userGstin || "URP").trim().toUpperCase(),
     supplyType: input.supplyType,
     subSupplyType: input.subSupplyType,
     subSupplyDesc:
       input.subSupplyType === 8
-        ? input.subSupplyDesc || "Others"
+        ? sanitizeNicText(input.subSupplyDesc || "Others", 20)
         : isChallan
-          ? input.subSupplyDesc || "Delivery Challan Movement"
-          : input.subSupplyDesc || "",
+          ? sanitizeNicText(input.subSupplyDesc || "Delivery Challan", 20)
+          : sanitizeNicText(input.subSupplyDesc || "", 20),
     docType: input.docType,
-    docNo: input.docNo.slice(0, 16),
-    docDate: isoToDdmmyyyy(input.docDateIso),
+    docNo: sanitizeNicDocNo(input.docNo) || "DOC-1",
+    docDate: input.docDateIso ? toDmyDateIst(input.docDateIso) : isoToDdmmyyyy(input.docDateIso),
     transType: input.transType ?? 1,
-    fromGstin: (input.fromGstin || (input.subSupplyType === 2 ? "URP" : input.userGstin) || "URP").toUpperCase(),
-    fromTrdName: input.fromName.slice(0, 100),
-    fromAddr1: input.fromAddr1.slice(0, 120),
-    fromAddr2: (input.fromAddr2 || "").slice(0, 120),
-    fromPlace: input.fromPlace.slice(0, 50),
+    fromGstin: (input.fromGstin || (input.subSupplyType === 2 ? "URP" : input.userGstin) || "URP").trim().toUpperCase(),
+    fromTrdName: sanitizeNicText(input.fromName, 100),
+    fromAddr1: sanitizeNicText(input.fromAddr1, 120),
+    fromAddr2: sanitizeNicText(input.fromAddr2 || "", 120),
+    fromPlace: sanitizeNicText(input.fromPlace, 50),
     fromPincode: Number(input.fromPincode || 0),
     fromStateCode: Number(input.fromStateCode || 0),
     actualFromStateCode: Number(input.fromStateCode || 0),
-    toGstin: (input.toGstin || "URP").toUpperCase(),
-    toTrdName: input.toName.slice(0, 100),
-    toAddr1: input.toAddr1.slice(0, 120),
-    toAddr2: (input.toAddr2 || "").slice(0, 120),
-    toPlace: input.toPlace.slice(0, 50),
+    toGstin: (input.toGstin || "URP").trim().toUpperCase(),
+    toTrdName: sanitizeNicText(input.toName, 100),
+    toAddr1: sanitizeNicText(input.toAddr1, 120),
+    toAddr2: sanitizeNicText(input.toAddr2 || "", 120),
+    toPlace: sanitizeNicText(input.toPlace, 50),
     toPincode: Number(input.toPincode || 0),
     toStateCode: Number(input.toStateCode || 0),
     actualToStateCode: Number(input.toStateCode || 0),
@@ -175,12 +184,12 @@ export function buildUniversalNicEwayBillJson(input: GenericEwayBuildInput): Nic
     OthValue: otherVal,
     totInvValue,
     transMode: input.transMode ?? 1,
-    transDistance: Math.max(0, Math.round(input.transDistanceKm || 0)),
-    transporterName: (input.transporterName || "").slice(0, 100),
-    transporterId: (input.transporterId || "").toUpperCase().slice(0, 15),
-    transDocNo: (input.transDocNo || "").slice(0, 15),
-    transDocDate: input.transDocDateIso ? isoToDdmmyyyy(input.transDocDateIso) : "",
-    vehicleNo: (input.vehicleNo || "").toUpperCase().replace(/\s+/g, "").slice(0, 20),
+    transDistance: Math.max(0, Math.min(4000, Math.round(input.transDistanceKm || 0))),
+    transporterName: sanitizeNicText(input.transporterName || "", 100),
+    transporterId: (input.transporterId || "").trim().toUpperCase().slice(0, 15),
+    transDocNo: sanitizeNicText(input.transDocNo || "", 15),
+    transDocDate: input.transDocDateIso ? toDmyDateIst(input.transDocDateIso) : "",
+    vehicleNo: sanitizeNicVehicleNo(input.vehicleNo || ""),
     vehicleType: input.vehicleType ?? "R",
     mainHsnCode,
     itemList,
