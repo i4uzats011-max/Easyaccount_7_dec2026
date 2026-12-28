@@ -282,9 +282,9 @@ export function classifyGstLedgerABC(input: GstLedgerInput): GstLedgerClassifica
   }
 
   // Determine Bucket A (Liability for GSTR-1 vs Credit for 2A/2B) + optional reconciliation tag
-  const isR1 = /\b(?:r1|gstr[-\s]*1|output|outward|libility|liability|sales|\bll\b)\b/i.test(name) ||
+  const isR1 = /\b(?:r1|gstr[-\s]*1|output|ouput|outpt|outpu|ouptut|outward|libility|liability|sales|\bll\b)\b/i.test(name) ||
     /\b(?:output\s*book|output\s*gst|liability\s*ledger|gstr1|r1)\b/i.test(groupText);
-  const is2A2BInput = /\b(?:2a|2b|input|inward|credit|itc|purchase|import|\bcl\b)\b/i.test(name) ||
+  const is2A2BInput = /\b(?:2a|2b|input|inpt|inptu|ipnut|inward|credit|itc|purchase|import|\bcl\b)\b/i.test(name) ||
     /\b(?:input\s*gst|input\s*book|credit\s*ledger|electronic\s*credit|2b|2a)\b/i.test(groupText);
 
   let tagSuffix = "";
