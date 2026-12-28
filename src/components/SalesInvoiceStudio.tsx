@@ -9750,7 +9750,10 @@ export function SalesInvoiceStudio({
             vehicleNo={ewbVehicleNo}
             driverMobile={ewbDriverMobile}
             lrNo={lrNo}
-            ewayBillNo={scannedEwayBillNo}
+            ewayBillNo={alteringVoucher?.eway_bill_no || scannedEwayBillNo}
+            ewayValidUntil={(alteringVoucher as { eway_valid_until?: string } | null)?.eway_valid_until}
+            irnNo={(alteringVoucher as { irn_no?: string } | null)?.irn_no}
+            irnAckNo={(alteringVoucher as { irn_ack_no?: string } | null)?.irn_ack_no}
             seriesName={activeSeries.name}
             attachedFilesCount={containerStagedFiles.length}
             grandTotalWords={amountInIndianWords(
@@ -18418,6 +18421,7 @@ export function SalesInvoiceStudio({
         distanceBusy={distanceBusy}
         ewbResult={ewbResult}
         ewayBillNo={savedInvoice?.eway_bill_no || alteringVoucher?.eway_bill_no || scannedEwayBillNo}
+        ewayValidUntil={savedInvoice?.eway_valid_until || (alteringVoucher as { eway_valid_until?: string } | null)?.eway_valid_until}
         onChangeEwayBillNo={(v) => {
           setScannedEwayBillNo(v);
           if (savedInvoice) setSavedInvoice((prev) => (prev ? { ...prev, eway_bill_no: v } : prev));
@@ -18477,6 +18481,8 @@ export function SalesInvoiceStudio({
         onGenerateEway={(opts) => void handleGenerateEwayBill(opts)}
         onGenerateEinvoice={(opts) => void handleGenerateEinvoice(opts)}
         irnNo={savedInvoice?.irn_no || (alteringVoucher as { irn_no?: string } | null)?.irn_no || ""}
+        irnAckNo={savedInvoice?.irn_ack_no || (alteringVoucher as { irn_ack_no?: string } | null)?.irn_ack_no || ""}
+        irnAckDate={savedInvoice?.irn_ack_date || (alteringVoucher as { irn_ack_date?: string } | null)?.irn_ack_date || ""}
         items={computed.rowDetails.map((r) => ({
           name: r.description || "Supply",
           hsnCode: r.hsnCode || "",

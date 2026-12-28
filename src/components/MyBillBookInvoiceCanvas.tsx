@@ -67,6 +67,9 @@ export interface MyBillBookInvoiceCanvasProps {
   driverMobile?: string;
   lrNo?: string;
   ewayBillNo?: string;
+  ewayValidUntil?: string;
+  irnNo?: string;
+  irnAckNo?: string;
   seriesName?: string;
   attachedFilesCount?: number;
   grandTotalWords: string;
@@ -128,6 +131,9 @@ export function MyBillBookInvoiceCanvas({
   driverMobile,
   lrNo,
   ewayBillNo,
+  ewayValidUntil,
+  irnNo,
+  irnAckNo,
   seriesName,
   attachedFilesCount = 0,
   grandTotalWords,
@@ -213,6 +219,14 @@ export function MyBillBookInvoiceCanvas({
           </span>
         </div>
         <div className="flex flex-wrap items-center gap-1.5">
+          {irnNo && (
+            <span
+              className="inline-flex items-center gap-1 rounded-md border border-emerald-400 bg-emerald-50 px-2 py-1 text-[10px] font-mono font-bold text-emerald-900"
+              title={irnNo}
+            >
+              IRN: {irnNo.slice(0, 14)}…{irnAckNo ? ` (Ack ${irnAckNo})` : ""}
+            </span>
+          )}
           {onOpenEwayBill && (
             <button
               type="button"
@@ -436,6 +450,18 @@ export function MyBillBookInvoiceCanvas({
                       <div className="text-[9.5px] font-bold uppercase text-slate-500">Place of Supply</div>
                       <div className="font-mono text-slate-800 truncate">{pdfData.placeOfSupply || partyState || "—"}</div>
                     </div>
+                    {(ewayValidUntil || irnNo) && (
+                      <div className="col-span-2 pt-1 mt-0.5 border-t border-slate-200 flex flex-wrap items-center gap-x-3 gap-y-0.5 text-[9.5px] font-mono">
+                        {ewayValidUntil && (
+                          <span className="text-amber-900 font-semibold">EWB Valid: {ewayValidUntil}</span>
+                        )}
+                        {irnNo && (
+                          <span className="text-emerald-800 font-bold truncate max-w-full" title={irnNo}>
+                            IRN: {irnNo.slice(0, 18)}…{irnAckNo ? ` • Ack: ${irnAckNo}` : ""}
+                          </span>
+                        )}
+                      </div>
+                    )}
                   </>
                 )}
               </div>
@@ -735,7 +761,15 @@ export function MyBillBookInvoiceCanvas({
       {(onSave || onSaveAndNew || onSaveDraft || onOpenEwayBill) && (
         <div className="mx-auto w-full max-w-4xl flex flex-wrap items-center justify-between gap-2 rounded-xl border border-slate-200 bg-white px-4 py-2.5 shadow-sm">
           <div className="flex flex-wrap items-center gap-2">
-            {onOpenEwayBill && (
+            {irnNo && (
+            <span
+              className="inline-flex items-center gap-1 rounded-md border border-emerald-400 bg-emerald-50 px-2 py-1 text-[10px] font-mono font-bold text-emerald-900"
+              title={irnNo}
+            >
+              IRN: {irnNo.slice(0, 14)}…{irnAckNo ? ` (Ack ${irnAckNo})` : ""}
+            </span>
+          )}
+          {onOpenEwayBill && (
               <button
                 type="button"
                 onClick={onOpenEwayBill}

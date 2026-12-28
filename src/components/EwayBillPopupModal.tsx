@@ -41,6 +41,7 @@ export interface EwayBillPopupModalProps {
   distanceBusy?: boolean;
   ewbResult?: string | null;
   ewayBillNo: string;
+  ewayValidUntil?: string;
   onChangeEwayBillNo: (v: string) => void;
   // Part-A: Dispatch From
   dispatchFromName: string;
@@ -96,6 +97,8 @@ export interface EwayBillPopupModalProps {
   onGenerateEway: (opts?: { testMode?: boolean; credsSavedJustNow?: boolean }) => void;
   onGenerateEinvoice?: (opts?: { testMode?: boolean; credsSavedJustNow?: boolean }) => void;
   irnNo?: string;
+  irnAckNo?: string;
+  irnAckDate?: string;
   items?: Array<{
     name: string;
     desc?: string;
@@ -403,6 +406,11 @@ export function EwayBillPopupModal(props: EwayBillPopupModalProps) {
                   <Copy className="h-3 w-3" /> Copy
                 </button>
               )}
+              {props.ewayValidUntil && (
+                <span className="rounded bg-white/80 border border-amber-300 px-2 py-0.5 text-[10px] font-mono font-semibold text-amber-900">
+                  Valid: {props.ewayValidUntil}
+                </span>
+              )}
             </div>
             {props.ewbResult && (
               <div className="inline-flex items-center gap-1 text-[11px] font-bold text-emerald-800">
@@ -426,7 +434,11 @@ export function EwayBillPopupModal(props: EwayBillPopupModalProps) {
           </div>
           {props.irnNo && (
             <div className="rounded-lg border border-emerald-300 bg-emerald-50 px-3 py-1.5 text-[11px] font-mono font-semibold text-emerald-900 flex flex-wrap items-center justify-between gap-2">
-              <span className="break-all">E-Invoice IRN: {props.irnNo}</span>
+              <span className="break-all">
+                E-Invoice IRN: {props.irnNo}
+                {props.irnAckNo ? ` • Ack: ${props.irnAckNo}` : ""}
+                {props.irnAckDate ? ` (${props.irnAckDate})` : ""}
+              </span>
               <button
                 type="button"
                 onClick={() => void navigator.clipboard?.writeText(props.irnNo || "")}
