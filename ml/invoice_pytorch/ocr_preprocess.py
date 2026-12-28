@@ -110,7 +110,45 @@ def auto_crop_document_page(img_bgr: np.ndarray) -> np.ndarray:
     return img_bgr[y0:y1, x0:x1]
 
 
-def preprocess_variants(img_bgr: np.ndarray) -> list[tuple[str, np.ndarray]]:
+def detect_paper_tint(img_bgr: np.ndarray) -> str:
+    """
+    Detects tinted carbon-copy billbook paper (e.g. pink/red, yellow/buff, light blue/green)
+    by inspecting the median HSV and RGB channel bias of bright background pixels.
+    """
+    h, w = img_bgr.shape[:2]
+    crop = img_bgr[h // 6 : (5 * h) // 6, w // 6 : (5 * w) // 6]
+    if crop.size == 0:
+        return "white"
+    hsv = cv2.cvtColor(crop, cv2.COLOR_BGR2HSV)
+    # Focus on paper background (brighter half of pixels)
+    v_med = np.median(hsv[:, :, 2])
+    bg_mask = hsv[:, :, 2] >= max(60, v_med * 0.85)
+    if int(np.sum(bg_mask)) < 200:
+        return "white"
+    sat_med = float(np.median(hsv[:, :, 1][bg_mask]))
+    if sat_med < 26.0:
+        return "white"
+    b_med = float(np.median(crop[:, :, 0][bg_mask]))
+    g_med = float(np.median(crop[:, :, 1][bg_mask]))
+    r_med = float(np.median(crop[:, :, 2][bg_mask]))
+    if r_med - g_med >= 18.0 and r_med >= b_med:
+        return "pink_red"
+    if r_med - b_med >= 22.0 and g_med - b_med >= 14.0:
+        return "yellow_buff"
+    if b_med - r_med >= 18.0:
+        return "blue_tinted"
+    return "tinted_other"
+
+
+def _normalize_ink_channel(chan: np.ndarray) -> np.ndarray:
+    """Illumination-flattens and CLAHE-enhances a single-channel ink image (dark ink on bright paper)."""
+    bg = cv2.medianBlur(chan, 35)
+    norm = cv2.divide(chan, np.maximum(bg, 1), scale=255)
+    clahe = cv2.createCLAHE(clipLimit=2.6, tileGridSize=(8, 8))
+    return clahe.apply(norm)
+
+
+def preprocess_variants(img_bgr: np.ndarray) -> tuple[str, list[tuple[str, np.ndarray]]]:
     img_bgr = auto_crop_document_page(img_bgr)
     h, w = img_bgr.shape[:2]
     # Upscale phone photos so small 7-8pt HSN/GSTIN/rate digits hit ~300 DPI equivalent
@@ -119,8 +157,14 @@ def preprocess_variants(img_bgr: np.ndarray) -> list[tuple[str, np.ndarray]]:
         scale = min(3.2, target_min_w / max(1, w))
         img_bgr = cv2.resize(img_bgr, None, fx=scale, fy=scale, interpolation=cv2.INTER_CUBIC)
 
+    paper_tint = detect_paper_tint(img_bgr)
     gray = cv2.cvtColor(img_bgr, cv2.COLOR_BGR2GRAY)
     gray = deskew_gray(gray)
+
+    variants: list[tuple[str, np.ndarray]] = []
+    # NOTE: Benchmarked on real cursive pink-carbon billbooks:
+    # (R-B) / Lab-b* Tesseract passes scored conf=26-29 vs 44-45 for clahe_denoise and added +20s/image.
+    # Therefore keep paper_tint metadata for Vision AI / HTR routing, without wasting CPU on slower Tesseract loops.
 
     # Variant A: CLAHE contrast + gentle bilateral denoise (keeps anti-aliasing for LSTM Tesseract)
     clahe = cv2.createCLAHE(clipLimit=2.2, tileGridSize=(8, 8))
@@ -148,12 +192,13 @@ def preprocess_variants(img_bgr: np.ndarray) -> list[tuple[str, np.ndarray]]:
     blur = cv2.GaussianBlur(enhanced, (0, 0), 1.4)
     sharp = cv2.addWeighted(enhanced, 1.5, blur, -0.5, 0)
 
-    return [
+    variants.extend([
         ("clahe_denoise", den),
         ("otsu_nogrid", otsu_nogrid),
         ("adapt_nogrid", adapt_nogrid),
         ("unsharp_gray", sharp),
-    ]
+    ])
+    return paper_tint, variants
 
 
 def score_ocr(img: np.ndarray, psm: int = 6, lang: str = "eng") -> tuple[str, float, float, int]:
@@ -201,8 +246,9 @@ def run_ocr(image_path: str) -> dict:
     if img is None:
         return {"text": "", "mean_conf": 0.0, "psm": 0, "method": "decode_failed", "money_tokens": 0}
 
-    best = {"text": "", "mean_conf": 0.0, "psm": 6, "method": "none", "money_tokens": 0, "score": -1.0}
-    variants = preprocess_variants(img)
+    best = {"text": "", "mean_conf": 0.0, "psm": 6, "method": "none", "money_tokens": 0, "paper_tint": "white", "score": -1.0}
+    paper_tint, variants = preprocess_variants(img)
+    best["paper_tint"] = paper_tint
     for v_name, v_img in variants:
         # Always evaluate psm=6 (preserves full table rows); only try psm=4 on nogrid/clean images if money yield is low
         text, conf, sc, mtok = score_ocr(v_img, psm=6, lang="eng")
@@ -213,6 +259,7 @@ def run_ocr(image_path: str) -> dict:
                 "psm": 6,
                 "method": v_name,
                 "money_tokens": mtok,
+                "paper_tint": paper_tint,
                 "score": round(sc, 2),
             }
         if best["mean_conf"] >= 84.0 and best["money_tokens"] >= 10:
@@ -228,6 +275,7 @@ def run_ocr(image_path: str) -> dict:
                     "psm": 3,
                     "method": v_name,
                     "money_tokens": mtok,
+                    "paper_tint": paper_tint,
                     "score": round(sc, 2),
                 }
     best.pop("score", None)

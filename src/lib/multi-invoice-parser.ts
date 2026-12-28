@@ -182,6 +182,29 @@ function repairOcrGstinCandidate(rawCompact: string): string {
   if (chars[13] === "2") chars[13] = "Z";
   const repaired = chars.join("");
   if (verifyGstinChecksum(repaired)) return repaired;
+  // Try unambiguous single-char OCR-confusion repair on PAN/entity body (pos 2..12) BEFORE ever trusting a damaged check digit.
+  // E.g. Tesseract often reads 'I' <-> 'L' inside the 5-letter PAN prefix.
+  const BODY_CONFUSIONS: Record<string, string[]> = {
+    I: ["L"], L: ["I"], O: ["Q", "D"], D: ["O"], Q: ["O"],
+    B: ["P", "R"], P: ["B", "R"], R: ["B", "P"],
+    U: ["V"], V: ["U"], G: ["C"], C: ["G"], M: ["N"], N: ["M"],
+    "0": ["8", "6", "9"], "8": ["0", "6", "9"], "1": ["7"], "7": ["1"],
+    "5": ["6"], "6": ["5", "8"], "2": ["7"],
+  };
+  const bodyMatches: string[] = [];
+  for (let i = 2; i <= 12; i++) {
+    const alts = BODY_CONFUSIONS[chars[i]];
+    if (!alts) continue;
+    for (const alt of alts) {
+      const next = chars.slice();
+      next[i] = alt;
+      const cand = next.join("");
+      if (/^[0-9]{2}[A-Z]{5}[0-9]{4}[A-Z][1-9A-Z]Z[0-9A-Z]$/.test(cand) && verifyGstinChecksum(cand)) {
+        bodyMatches.push(cand);
+      }
+    }
+  }
+  if (bodyMatches.length === 1) return bodyMatches[0];
   // Check strict structural pattern even if OCR damaged check digit (still flagged invalid checksum later!)
   if (/^[0-9]{2}[A-Z]{5}[0-9]{4}[A-Z][1-9A-Z]Z[0-9A-Z]$/.test(repaired)) {
     return repaired;
@@ -412,7 +435,7 @@ function isPlausibleInvoiceNo(candidate: string): boolean {
   return /^[A-Z0-9][A-Z0-9/\-_.]*$/i.test(c);
 }
 
-function isStandaloneEwayBillText(text: string): boolean {
+function isStandaloneEwayBillText(text: string, sourceFileName = ""): boolean {
   const head = (text || "").slice(0, 1200);
   if (
     /\b(?:TAX\s+INVOICE|BILL\s+OF\s+SUPPLY|CREDIT\s+NOTE|DEBIT\s+NOTE)\b/i.test(head) &&
@@ -420,9 +443,22 @@ function isStandaloneEwayBillText(text: string): boolean {
   ) {
     return false;
   }
-  return /\b1\.\s*e-?\s*W\s*a\s*y\s*Bill\s*Details\b|\be-?\s*W\s*a\s*y\s*Bill\s*System\b|\b2\.\s*Address\s*Details\b|(?:\bPart\s*-\s*A\b[\s\S]{0,400}\bGSTIN\s+of\s+Supplier\b)|(?:\be-?\s*W\s*a\s*y\s*Bill\s*No\s*[:\-])/i.test(
-    text
-  );
+  if (
+    /\b1\.\s*e-?\s*W\s*a\s*y\s*Bill\s*Details\b|\be-?\s*W\s*a\s*y\s*Bill\s*System\b|\b2\.\s*Address\s*Details\b|(?:\bPart\s*-\s*A\b[\s\S]{0,400}\bGSTIN\s+of\s+Supplier\b)|(?:\be-?\s*W\s*a\s*y\s*Bill\s*No\s*[:\-])|\bDoc\s+Details\b[\s\S]{0,200}\bTransporter\b/i.test(
+      text
+    )
+  ) {
+    return true;
+  }
+  // Scanned NIC E-Way Bills where OCR garbled "e-Way Bill" heading slightly
+  if (
+    sourceFileName &&
+    /(?:^|[\s_\-])e[\s\-]*way(?:\s*bill)?(?:[\s_\-\.]|$)/i.test(sourceFileName) &&
+    !/\btax\s+invoice\b|\bamount\s+chargeable\b/i.test(text || "")
+  ) {
+    return true;
+  }
+  return false;
 }
 
 function isCustomsBoeText(text: string): boolean {
@@ -565,7 +601,8 @@ function quickExtractInvoiceNo(text: string): string {
       if (fyTok && isPlausibleInvoiceNo(fyTok[1])) {
         return fyTok[1].trim();
       }
-      // Check middle/right column tokens (after 2+ spaces) next to avoid picking street numbers from left address column
+      // Check middle/right column tokens (after 2+ spaces) first to avoid street numbers,
+      // AND allow clean left-column invoice numbers like "TC/64   16/11/2026" when accompanied by a date column!
       const cols = wl.split(/\s{2,}/).map((s) => s.trim()).filter(Boolean);
       const rightCols = cols.length >= 2 ? cols.slice(1) : cols;
       for (const col of rightCols) {
@@ -574,11 +611,24 @@ function quickExtractInvoiceNo(text: string): string {
           return firstTok.trim();
         }
       }
+      if (cols.length >= 2) {
+        const leftTok = (cols[0] || "").split(/\s+/)[0] || "";
+        if (/^[A-Z]{1,6}[\/\-]\d{1,6}(?:[\/\-][A-Z0-9]{1,8})?$/i.test(leftTok) && isPlausibleInvoiceNo(leftTok)) {
+          return leftTok.trim();
+        }
+      }
       // Also accept plain numeric invoice/CN number (e.g. "22   19-Aug-25", "1250   27-Aug-26", "3   31-Oct-25") in right columns
       if (rightCols.length >= 1) {
         const plainNumTok = rightCols.find((c) => /^\d{1,7}$/.test(c.split(/\s+/)[0] || "") && !/^20\d{2}$/.test(c.split(/\s+/)[0] || ""));
         if (plainNumTok && /\d{1,2}[-/][A-Za-z0-9]{2,3}[-/]\d{2,4}/.test(wl)) {
           return plainNumTok.split(/\s+/)[0].trim();
+        }
+      }
+      // Tally wrapped address + Invoice No. + Dated on same line (e.g. "... JJ COLONY 106     3-Oct-23")
+      if (cols.length >= 2 && /\d{1,2}[-/][A-Za-z0-9]{2,3}[-/]\d{2,4}/.test(rightCols[rightCols.length - 1] || "")) {
+        const leftTailM = (cols[0] || "").match(/\s+([A-Z0-9][A-Z0-9/\-_]{0,18})$/i);
+        if (leftTailM && /\d/.test(leftTailM[1]) && !/^(?:19|20)\d{2}$/.test(leftTailM[1]) && !/^\d{6}$/.test(leftTailM[1]) && isPlausibleInvoiceNo(leftTailM[1])) {
+          return leftTailM[1].trim();
         }
       }
       const dtInline = wl.match(/\b([A-Z0-9][A-Z0-9/\-_]{1,28})\s+dt\.?\s+\d/i);
@@ -1139,7 +1189,7 @@ function extractLineItemsFromText(text: string, isOcr = false): ParsedInvoiceIte
     // Pattern 1c: BUSY / Vyapar / myBillBook "S.N. | [Description] | HSN | Qty | Unit | [₹]Price | [IGST Rate | IGST Amt] | [₹]Amount"
     // Also supports wrapped description line directly below row (e.g. "2   9988   88  Pcs  ₹ 15.00  ₹ 1,320.00\n   (HALL)")
     const mBusy = line.match(
-      /^\d{1,3}\s*[.)]?\s+([A-Za-z0-9][A-Za-z0-9\s\-/&,.()_#@*+:']{0,75}?)?\s*(\d{4,8})\s+([\d,.]+)\s*(PCS|NOS|KGS|KG|BOX|BOXES|CTN|CARTON|CARTOON|MTR|LTR|SET|SETS|PACK|PACKS|PKT|PKTS|BAG|BAGS|UNT|UNIT|UNITS|DOZ|D0Z|DZN|GRS|PAC|BTL|BOTTLE|CAN|DRM|DRUM|TIN|TUBE|JAR|CASE|CASES|STRIP|STRIPS|SHEET|SHEETS|ROL|ROLL|ROLLS|PAIR|PAIRS|BKT|BDL|BUN|BUNDLE|SQF|SQFT|SQM|RMT|RFT|MT|MTS|TON|QTL|GMS)\.?\s+(?:(?:₹|Rs\.?)\s*)?([\d,.]+)(?:\s+(\d{1,2}(?:\.\d{1,2})?)\s*%\s+(?:(?:₹|Rs\.?)\s*)?([\d,.]+))?\s+(?:(?:₹|Rs\.?)\s*)?([\d,.]+)(?:\/-)?$/i
+      /^\d{1,3}\s*[.)]?\s+([A-Za-z0-9][A-Za-z0-9\s\-/&,.()_#@*+:']{0,75}?)?\s*(\d{4,8})\s+([\d,.]+)\s*(PCS|NOS?|KGS|KG|BOX|BOXES|CTN|CARTON|CARTOON|MTR|LTR|SET|SETS|PACK|PACKS|PKT|PKTS|BAG|BAGS|UNT|UNIT|UNITS|DOZ|D0Z|DZN|GRS|PAC|BTL|BOTTLE|CAN|DRM|DRUM|TIN|TUBE|JAR|CASE|CASES|STRIP|STRIPS|SHEET|SHEETS|ROL|ROLL|ROLLS|PAIR|PAIRS|BKT|BDL|BUN|BUNDLE|SQF|SQFT|SQM|RMT|RFT|MT|MTS|TON|QTL|GMS)\.?\s+(?:(?:₹|Rs\.?)\s*)?([\d,.]+)(?:\s+(\d{1,2}(?:\.\d{1,2})?)\s*%\s+(?:(?:₹|Rs\.?)\s*)?([\d,.]+))?\s+(?:(?:₹|Rs\.?)\s*)?([\d,.]+)(?:\/-)?$/i
     );
     if (mBusy) {
       let desc = (mBusy[1] || "").trim();
@@ -1182,7 +1232,7 @@ function extractLineItemsFromText(text: string, isOcr = false): ParsedInvoiceIte
 
     // Pattern 1e: Indian GST "S.N. | Description | HSN | Qty | Rate | per(Unit) | Amount" ("1 MS Pipe 3x1.5 11 length   7306   201.4   69.5   kg   13,997.30")
     const mRatePerAmt = line.match(
-      /^\d{1,3}\s*[.)]?\s+([A-Za-z0-9][A-Za-z0-9\s\-/&,.()_#@*+:''"]{1,75}?)\s+(\d{4,8})\s+([\d,.]+)\s+(?:(?:₹|Rs\.?)\s*)?([\d,.]+)\s+(PCS|NOS|KGS|KG|BOX|BOXES|CTN|CARTON|CARTOON|MTR|LTR|SET|SETS|PACK|PACKS|PKT|PKTS|BAG|BAGS|UNT|UNIT|UNITS|DOZ|D0Z|DZN|GRS|PAC|BTL|BOTTLE|CAN|DRM|DRUM|TIN|TUBE|JAR|CASE|CASES|STRIP|STRIPS|SHEET|SHEETS|ROL|ROLL|ROLLS|SQF|SQFT|SQM|SQMTR|RMT|RFT|CBM|CFT|CUM|GMS|QTL|TON|MT|MTS|HRS|HR|MON|DAY|JOB|LOT|PAIR|PAIRS|BKT|BDL|BUN|BUNDLE|FOOT_RUN|RUN_?FT|R_?FT)\.?\s+(?:(?:₹|Rs\.?)\s*)?([\d,.]+)(?:\/-)?$/i
+      /^\d{1,3}\s*[.)]?\s+([A-Za-z0-9][A-Za-z0-9\s\-/&,.()_#@*+:''"]{1,75}?)\s+(\d{4,8})\s+([\d,.]+)\s+(?:(?:₹|Rs\.?)\s*)?([\d,.]+)\s+(PCS|NOS?|KGS|KG|BOX|BOXES|CTN|CARTON|CARTOON|MTR|LTR|SET|SETS|PACK|PACKS|PKT|PKTS|BAG|BAGS|UNT|UNIT|UNITS|DOZ|D0Z|DZN|GRS|PAC|BTL|BOTTLE|CAN|DRM|DRUM|TIN|TUBE|JAR|CASE|CASES|STRIP|STRIPS|SHEET|SHEETS|ROL|ROLL|ROLLS|SQF|SQFT|SQM|SQMTR|RMT|RFT|CBM|CFT|CUM|GMS|QTL|TON|MT|MTS|HRS|HR|MON|DAY|JOB|LOT|PAIR|PAIRS|BKT|BDL|BUN|BUNDLE|FOOT_RUN|RUN_?FT|R_?FT)\.?\s+(?:(?:₹|Rs\.?)\s*)?([\d,.]+)(?:\/-)?$/i
     );
     if (mRatePerAmt) {
       const desc = mRatePerAmt[1].trim();
@@ -1210,7 +1260,7 @@ function extractLineItemsFromText(text: string, isOcr = false): ParsedInvoiceIte
     // Pattern 1d: Vyapar wrapped row (Price on line i, "(5.0%) 1,56,825.90" on line i+1; handles ₹ or '!' subset glyph):
     // "1   CLOTH PATCHES   62099090   24893   Pcs   ₹6.00"
     const mVyapar = line.match(
-      /^\d{1,3}\s*[.)]?\s+([A-Za-z0-9][A-Za-z0-9\s\-/&,.()_#@*+:']{1,75}?)\s+(\d{4,8})\s+([\d,.]+)\s*(PCS|NOS|KGS|KG|BOX|BOXES|CTN|CARTON|CARTOON|MTR|LTR|SET|SETS|PACK|PACKS|PKT|PKTS|BAG|BAGS|UNT|UNIT|UNITS|DOZ|D0Z|DZN|GRS|PAC|BTL|BOTTLE|CAN|DRM|DRUM|TIN|TUBE|JAR|CASE|CASES|STRIP|STRIPS|SHEET|SHEETS|ROL|ROLL|ROLLS|PAIR|PAIRS)\.?\s+(?:₹|!|Rs\.?\s*)?([\d,.]+)(?:\/-)?$/i
+      /^\d{1,3}\s*[.)]?\s+([A-Za-z0-9][A-Za-z0-9\s\-/&,.()_#@*+:']{1,75}?)\s+(\d{4,8})\s+([\d,.]+)\s*(PCS|NOS?|KGS|KG|BOX|BOXES|CTN|CARTON|CARTOON|MTR|LTR|SET|SETS|PACK|PACKS|PKT|PKTS|BAG|BAGS|UNT|UNIT|UNITS|DOZ|D0Z|DZN|GRS|PAC|BTL|BOTTLE|CAN|DRM|DRUM|TIN|TUBE|JAR|CASE|CASES|STRIP|STRIPS|SHEET|SHEETS|ROL|ROLL|ROLLS|PAIR|PAIRS)\.?\s+(?:₹|!|Rs\.?\s*)?([\d,.]+)(?:\/-)?$/i
     );
     if (mVyapar) {
       const desc = mVyapar[1].trim();
@@ -1242,7 +1292,7 @@ function extractLineItemsFromText(text: string, isOcr = false): ParsedInvoiceIte
 
     // Pattern 1b: Export/GST row with explicit GST% BEFORE taxAmt ("1  Fabric  5208  200 MTR  12.00  0%  0.00  2400.00")
     const mUnitPct = line.match(
-      /^\d{1,3}[.)]?\s+([A-Za-z0-9][A-Za-z0-9\s\-/&,.()]{1,65}?)\s+(\d{4,8})\s+([\d,.]+)\s*(PCS|NOS|KGS|KG|BOX|CTN|MTR|LTR|SET|PKT|BAG|UNT|UNIT|DOZ|GRS|PAC|BTL|CAN|DRM|ROL|SQF|SQM|RMT|GMS|QTL|TON|MT|HRS|HR|MON|DAY|JOB|LOT)\s+([\d,.]+)\s+(\d{1,2}(?:\.\d{1,2})?)\s*%(?:\s+([\d,.]+))?\s+([\d,.]+)(?:\/-)?$/i
+      /^\d{1,3}[.)]?\s+([A-Za-z0-9][A-Za-z0-9\s\-/&,.()]{1,65}?)\s+(\d{4,8})\s+([\d,.]+)\s*(PCS|NOS?|KGS|KG|BOX|CTN|MTR|LTR|SET|PKT|BAG|UNT|UNIT|DOZ|GRS|PAC|BTL|CAN|DRM|ROL|SQF|SQM|RMT|GMS|QTL|TON|MT|HRS|HR|MON|DAY|JOB|LOT)\s+([\d,.]+)\s+(\d{1,2}(?:\.\d{1,2})?)\s*%(?:\s+([\d,.]+))?\s+([\d,.]+)(?:\/-)?$/i
     );
     if (mUnitPct) {
       const desc = mUnitPct[1].trim();
@@ -1276,7 +1326,7 @@ function extractLineItemsFromText(text: string, isOcr = false): ParsedInvoiceIte
     // "1  Iron metal sheet installation with  73082022  14,000.0000 SQFT  42.14  35.71  SQFT  5,00,000.00"
     // "2  Watter Gutter  9988  66.0000 foot_run  590.00  500.00  foot_run  33,000.00"
     const mTally = line.match(
-      /^\d{1,3}\s*[.)]?\s+([A-Za-z0-9][A-Za-z0-9\s\-/&,.()_#@*+:''"]{1,75}?)\s+(\d{4,8})\s+(?:(\d{1,2}(?:\.\d{1,2})?)\s*%\s+)?([\d,.]+)\s*(PCS|NOS|KGS|KG|BOX|BOXES|CTN|CARTON|CARTOON|MTR|LTR|SET|SETS|PACK|PACKS|PKT|PKTS|BAG|BAGS|UNT|UNIT|UNITS|DOZ|D0Z|DZN|GRS|PAC|BTL|BOTTLE|CAN|DRM|DRUM|TIN|TUBE|JAR|CASE|CASES|STRIP|STRIPS|SHEET|SHEETS|ROL|ROLL|ROLLS|SQF|SQFT|SQM|SQMTR|RMT|RFT|CBM|CFT|CUM|GMS|QTL|TON|MT|MTS|HRS|HR|MON|DAY|JOB|LOT|PAIR|PAIRS|BKT|BDL|BUN|BUNDLE|FOOT_RUN|RUN_?FT|R_?FT)\.?\s+(?:[\d,.]+\s+)?([\d,.]+)\s+(?:PCS|NOS|KGS|KG|BOX|BOXES|CTN|CARTON|CARTOON|MTR|LTR|SET|SETS|PACK|PACKS|PKT|PKTS|BAG|BAGS|UNT|UNIT|UNITS|DOZ|D0Z|DZN|GRS|PAC|BTL|BOTTLE|CAN|DRM|DRUM|TIN|TUBE|JAR|CASE|CASES|STRIP|STRIPS|SHEET|SHEETS|ROL|ROLL|ROLLS|SQF|SQFT|SQM|SQMTR|RMT|RFT|CBM|CFT|CUM|GMS|QTL|TON|MT|MTS|HRS|HR|MON|DAY|JOB|LOT|PAIR|PAIRS|BKT|BDL|BUN|BUNDLE|FOOT_RUN|RUN_?FT|R_?FT)\.?(?:\s+([\d.]+)\s*%)?\s+(?:₹|Rs\.?\s*)?([\d,.]+)(?:\/-)?$/i
+      /^\d{1,3}\s*[.)]?\s+([A-Za-z0-9][A-Za-z0-9\s\-/&,.()_#@*+:''"]{1,75}?)\s+(\d{4,8})\s+(?:(\d{1,2}(?:\.\d{1,2})?)\s*%\s+)?([\d,.]+)\s*(PCS|NOS?|KGS|KG|BOX|BOXES|CTN|CARTON|CARTOON|MTR|LTR|SET|SETS|PACK|PACKS|PKT|PKTS|BAG|BAGS|UNT|UNIT|UNITS|DOZ|D0Z|DZN|GRS|PAC|BTL|BOTTLE|CAN|DRM|DRUM|TIN|TUBE|JAR|CASE|CASES|STRIP|STRIPS|SHEET|SHEETS|ROL|ROLL|ROLLS|SQF|SQFT|SQM|SQMTR|RMT|RFT|CBM|CFT|CUM|GMS|QTL|TON|MT|MTS|HRS|HR|MON|DAY|JOB|LOT|PAIR|PAIRS|BKT|BDL|BUN|BUNDLE|FOOT_RUN|RUN_?FT|R_?FT)\.?\s+(?:[\d,.]+\s+)?([\d,.]+)\s+(?:PCS|NOS?|KGS|KG|BOX|BOXES|CTN|CARTON|CARTOON|MTR|LTR|SET|SETS|PACK|PACKS|PKT|PKTS|BAG|BAGS|UNT|UNIT|UNITS|DOZ|D0Z|DZN|GRS|PAC|BTL|BOTTLE|CAN|DRM|DRUM|TIN|TUBE|JAR|CASE|CASES|STRIP|STRIPS|SHEET|SHEETS|ROL|ROLL|ROLLS|SQF|SQFT|SQM|SQMTR|RMT|RFT|CBM|CFT|CUM|GMS|QTL|TON|MT|MTS|HRS|HR|MON|DAY|JOB|LOT|PAIR|PAIRS|BKT|BDL|BUN|BUNDLE|FOOT_RUN|RUN_?FT|R_?FT)\.?(?:\s+([\d.]+)\s*%)?\s+(?:₹|Rs\.?\s*)?([\d,.]+)(?:\/-)?$/i
     );
     if (mTally) {
       let desc = mTally[1].trim();
@@ -1359,6 +1409,30 @@ function extractLineItemsFromText(text: string, isOcr = false): ParsedInvoiceIte
           });
           continue;
         }
+      }
+    }
+
+    // Pattern 1g: Foreign USD Commercial Import Invoice ("1  ITEM DESC  KGS  26694.00  $ 1.10  $ 29,363.40")
+    const mUsdComm = line.match(
+      /^\d{1,3}\s*[.)]?\s+([A-Za-z][A-Za-z0-9\s\-/&,.()]{2,95}?)\s+(KGS|KG|PCS|NOS?|CTN|CARTONS?|SETS?|BOX|MTR|SQM|PCS\.?|UNIT|UNITS|DOZ|PRS|PAIRS?)\s+([\d,.]+)\s+(?:US\s*)?\$\s*([\d,.]+)\s+(?:US\s*)?\$\s*([\d,.]+)$/i
+    );
+    if (mUsdComm && !isHeaderOrTotalLine(mUsdComm[1])) {
+      const qty = numFn(mUsdComm[3]) || 1;
+      const rate = numFn(mUsdComm[4]);
+      const amt = numFn(mUsdComm[5]) || round2(qty * rate);
+      if (amt > 0) {
+        items.push({
+          description: mUsdComm[1].trim(),
+          hsnCode: "",
+          qty,
+          unit: mUsdComm[2].toUpperCase().replace(/\.$/, ""),
+          rate,
+          gstRate: 0,
+          taxableAmount: round2(amt),
+          taxAmount: 0,
+          lineTotal: round2(amt),
+        });
+        continue;
       }
     }
 
@@ -1799,7 +1873,19 @@ export function parseInvoiceTextSegment(opts: {
   const isCustomBoe = !isGstCert && isCustomsBoeText(text);
   const isLedger = !isGstCert && !isCustomBoe && isPartyLedgerStatementText(text);
   const isQuotation = !isGstCert && !isCustomBoe && !isLedger && isQuotationEstimateText(text);
-  const isEwayOnly = !isGstCert && !isCustomBoe && !isLedger && !isQuotation && isStandaloneEwayBillText(text);
+  const isEwayOnly = !isGstCert && !isCustomBoe && !isLedger && !isQuotation && isStandaloneEwayBillText(text, opts.sourceFileName);
+  const isShippingDoc =
+    !isGstCert &&
+    !isCustomBoe &&
+    !isLedger &&
+    !isQuotation &&
+    !isEwayOnly &&
+    !/\btax\s+invoice\b|\bcommercial\s+invoice\b/i.test(text) &&
+    (/\b(?:detailed\s+)?packing\s+list\b|\bbill\s+of\s+lading\b|\bsea\s+waybill\b|\bair\s+waybill\b|\bnotify\s+party\b[\s\S]{0,400}\b(?:vessel|container\s*no|port\s*of\s*loading)\b/i.test(
+      text
+    ) ||
+      (/(?:^|[\s_\-])(?:bol|bl)(?:[\s_\-\.]|$)|packing\s*list/i.test(opts.sourceFileName) &&
+        !/\b(?:cgst|sgst|igst)\b/i.test(text)));
   const ewayExtracted = isEwayOnly ? extractEwayBillFields(text) : null;
 
   const allGstins = extractAllGstinsRobust(invoiceOnlyText);
@@ -1842,7 +1928,9 @@ export function parseInvoiceTextSegment(opts: {
           ? "QUOTATION_ESTIMATE"
           : isEwayOnly
             ? "EWAY_BILL_ONLY"
-            : "TAX_INVOICE";
+            : isShippingDoc
+              ? "TRACKING_SHEET"
+              : "TAX_INVOICE";
 
   const voucherType: DetectedVoucherType =
     vs?.voucherType &&
@@ -2196,6 +2284,27 @@ export function parseInvoiceTextSegment(opts: {
     Math.abs(taxableAmount - (itemsTaxableSum + freightAmount)) <= 2;
   const effectiveFreight = freightIncludedInTaxable ? 0 : freightAmount;
   let grandTotal = round2(totalDeclared || taxableAmount + gstAmount + effectiveFreight + roundOff);
+  // Mathematical reconciliation for an unlabeled/misc pre-tax charge line between subtotal & GST (e.g. "Trest  20,529.00")
+  let resolvedFreight = round2(freightAmount);
+  if (
+    resolvedFreight === 0 &&
+    totalDeclared > 0 &&
+    taxableAmount > 0 &&
+    gstAmount > 0 &&
+    totalDeclared > taxableAmount + gstAmount + roundOff + 3
+  ) {
+    const residual = round2(totalDeclared - (taxableAmount + gstAmount + roundOff));
+    for (const ln of bodyLines) {
+      if (/(?:cgst|sgst|igst|utgst|cess|total|sub\s*total|round\s*off|hsn|sac|taxable)/i.test(ln)) continue;
+      const amtMs = [...ln.matchAll(/([\d,]+\.\d{2})(?!\d)/g)];
+      if (amtMs.length !== 1) continue;
+      const val = numParse(amtMs[0][1]);
+      if (val > 0 && Math.abs(val - residual) <= 1.5) {
+        resolvedFreight = round2(val);
+        break;
+      }
+    }
+  }
   if (
     totalDeclared &&
     freightIncludedInTaxable &&
@@ -2344,7 +2453,7 @@ export function parseInvoiceTextSegment(opts: {
     sgstAmount,
     igstAmount,
     gstAmount,
-    freightAmount,
+    freightAmount: resolvedFreight,
     roundOff,
     grandTotal: isEwayOnly && ewayExtracted?.valueOfGoods && grandTotal === 0 ? ewayExtracted.valueOfGoods : grandTotal,
     items,
@@ -2417,28 +2526,91 @@ export function parseExcelOrCsvInvoices(opts: {
   }
 
   const headers = rows[headerIdx].map((c) => String(c || "").trim().toLowerCase());
-  const cInv = findCol(headers, [/invoice\s*(no|num|#)|inv\.?\s*no|bill\s*(no|#)|vch\.?\s*no|doc\s*no/]);
+  const cInv = findCol(headers, [/invoice\s*(no|num|number|#)|inv\.?\s*no|bill\s*(no|#)|(?:voucher|vch)\.?\s*(no|num|number|#)|^voucher$|^vch$|doc\s*no|cheque\s*no|ref\.?\s*no/]);
   const cDate = findCol(headers, [/invoice\s*date|bill\s*date|vch\s*date|\bdate\b/]);
-  const cType = findCol(headers, [/voucher\s*type|vch\.?\s*type|\btype\b|txn\s*type/]);
-  const cParty = findCol(headers, [/party\s*name|customer|buyer|supplier|importer\s*name|bill\s*to|particulars|ledger|^name$/]);
-  const cGstin = findCol(headers, [/gstin|uin|gst\s*no/]);
+  const cType = findCol(headers, [/voucher\s*type|vch\.?\s*type|\bvouchertype\b|\btype\b|txn\s*type/]);
+  const cParty = findCol(headers, [/party\s*name|\bpartyname\b|receiver\s*name|recipient\s*name|customer|buyer|supplier|importer\s*name|bill\s*to|particulars|ledger|^name$/]);
+  let cGstin = findCol(headers, [/gstin|uin|gst\s*no/]);
+  if (cGstin < 0) {
+    const sampleRows = rows.slice(headerIdx + 1, headerIdx + 7).filter((rw) => rw && rw.length > 0);
+    for (let ci = 0; ci < headers.length && sampleRows.length > 0; ci++) {
+      if (ci === cParty || ci === cInv) continue;
+      const nonEmpty = sampleRows.map((rw) => String(rw[ci] || "").trim().toUpperCase()).filter(Boolean);
+      const gstHits = nonEmpty.filter((v) => /^[0-9]{2}[A-Z]{5}[0-9]{4}[A-Z][1-9A-Z]Z[0-9A-Z]$/.test(v));
+      if (nonEmpty.length > 0 && gstHits.length / nonEmpty.length >= 0.5) {
+        cGstin = ci;
+        break;
+      }
+    }
+  }
   const cPos = findCol(headers, [/place\s*of\s*supply|\bpos\b|\bstate\b/]);
   const cItem = findCol(headers, [/item\s*name|item\s*desc|description|product|\bitem\b/]);
   const cHsn = findCol(headers, [/hsn|sac/]);
   const cQty = findCol(headers, [/qty|quantity/]);
   const cUnit = findCol(headers, [/unit|uqc/]);
-  const cRate = findCol(headers, [/\brate\b|price/]);
-  const cTaxable = findCol(headers, [/taxable|sub\s*total|assessable/]);
-  const cGstPct = findCol(headers, [/gst\s*%|tax\s*%|tax\s*rate|gst\s*rate/]);
-  const cCgst = findCol(headers, [/cgst.*(?:amt|amount|inr|val)|^cgst$/, /cgst(?!.*(?:%|rate|pct|percent))/]);
-  const cSgst = findCol(headers, [/sgst.*(?:amt|amount|inr|val)|^sgst$/, /sgst(?!.*(?:%|rate|pct|percent))/]);
-  const cIgst = findCol(headers, [/igst.*(?:amt|amount|inr|val)|^igst$/, /igst(?!.*(?:%|rate|pct|percent))/]);
+  const isGstr1B2bSheet = headers.some((h) => /gstin\/uin\s+of\s+recipient|receiver\s+name/i.test(h));
+  const cGstPct = findCol(
+    headers,
+    isGstr1B2bSheet
+      ? [/^rate$/, /gst\s*%|gst\s*rate/, /^(?!.*applicable).*tax\s*(?:%|rate)/]
+      : [/gst\s*%|gst\s*rate/, /^(?!.*applicable).*tax\s*(?:%|rate)/]
+  );
+  const cRate = findCol(headers, isGstr1B2bSheet ? [/unit\s*price|item\s*rate/] : [/\brate\b|price/]);
+  const cTaxable = findCol(headers, [/taxable|sub\s*total|assessable|^sales$|^purchases?$/]);
+  const isTaxPctOnlyCol = (h: string) => /gst\s*%|gst\s*rate|tax\s*%|tax\s*rate|\bpct\b/i.test(h);
+  const cgstCols = headers.map((h, i) => (/cgst/i.test(h) && !isTaxPctOnlyCol(h) ? i : -1)).filter((i) => i >= 0);
+  const sgstCols = headers.map((h, i) => (/(?:sgst|utgst)/i.test(h) && !isTaxPctOnlyCol(h) ? i : -1)).filter((i) => i >= 0);
+  const igstCols = headers.map((h, i) => (/igst/i.test(h) && !isTaxPctOnlyCol(h) ? i : -1)).filter((i) => i >= 0);
+  const cCgst = cgstCols[0] ?? -1;
+  const cSgst = sgstCols[0] ?? -1;
+  const cIgst = igstCols[0] ?? -1;
   const cTax = findCol(headers, [/total\s*tax|tax\s*amt|gst\s*amt/]);
   const cTotal = findCol(headers, [
-    /grand\s*total|invoice\s*val|invo?ice\s*amount|total\s*amount|net\s*amount/,
+    /grand\s*total|gross\s*total|invoice\s*val|invo?ice\s*amount|total\s*amount|net\s*amount/,
     /^(?!.*sub\s*-?\s*total)(?!.*total\s*(?:tax|gst|qty)).*\btotal\b/,
+    /^amount$/,
   ]);
-  const isTrackingSheet = headers.some((h) => /container\s*no|bol\s*no|shipping\s*line/.test(h));
+  const isReceiptRegisterSheet =
+    !isGstr1B2bSheet &&
+    headers.some((h) => /cashledger|bankledger|cash\s*ledger|bank\s*ledger/i.test(h)) &&
+    rows.slice(headerIdx + 1, headerIdx + 6).some((rw) => /receipt|payment|contra/i.test(String(cType >= 0 ? rw[cType] : "")));
+  const isTrackingSheet =
+    headers.some((h) => /container\s*no|bol\s*no|shipping\s*line|stock\s*status|warehouse\s*entry|volume\/m|weight\/kg|\bcbm\b|gross\s*w(?:eigh)?t|net\s*w(?:eigh)?t/i.test(h)) ||
+    (!isGstr1B2bSheet && !isReceiptRegisterSheet && cTotal < 0 && cTaxable < 0 && cTax < 0);
+  if (isTrackingSheet) {
+    // Non-invoice warehouse/packing/container sheets: emit 1 clean TRACKING_SHEET summary instead of dozens of bogus ZERO_TOTAL invoices
+    const dataRows = Math.max(0, rows.length - headerIdx - 1);
+    return [
+      {
+        id: `xl_track_1`,
+        sourceFileName: opts.fileName,
+        pageRange: `${dataRows} rows`,
+        voucherType: "JOURNAL",
+        docCategory: "TRACKING_SHEET",
+        detectedLayoutFormat: "EXCEL_REGISTER",
+        partyName: opts.fileName.replace(/\.[^.]+$/, ""),
+        partyGstin: "",
+        partyPan: "",
+        sellerGstin: "",
+        invoiceNo: "",
+        invoiceDate: "",
+        taxableAmount: 0,
+        cgstAmount: 0,
+        sgstAmount: 0,
+        igstAmount: 0,
+        gstAmount: 0,
+        freightAmount: 0,
+        roundOff: 0,
+        grandTotal: 0,
+        items: [],
+        confidencePct: 90,
+        isHandwrittenOrScanned: false,
+        isDuplicate: false,
+        gstComplianceFlags: [`Warehouse/Packing/Tracking sheet (${dataRows} rows) — skipped from invoice entry to prevent garbage vouchers`],
+        rawSnippet: headers.slice(0, 8).join(" | ").slice(0, 280),
+      },
+    ];
+  }
   const cVeh = findCol(headers, [/vehic|truck/]);
 
   const groups = new Map<string, ParsedBatchInvoice>();
@@ -2476,14 +2648,32 @@ export function parseExcelOrCsvInvoices(opts: {
     const qty = cQty >= 0 ? parseNum(row[cQty]) || 1 : 1;
     const taxable = cTaxable >= 0 ? parseNum(row[cTaxable]) : 0;
     const rate = cRate >= 0 ? parseNum(row[cRate]) : taxable && qty ? round2(taxable / qty) : 0;
-    const cgst = cCgst >= 0 ? parseNum(row[cCgst]) : 0;
-    const sgst = cSgst >= 0 ? parseNum(row[cSgst]) : 0;
-    const igst = cIgst >= 0 ? parseNum(row[cIgst]) : 0;
-    const lineTax = round2(cgst + sgst + igst || (cTax >= 0 ? parseNum(row[cTax]) : 0));
-    const lineTaxable = round2(taxable || qty * rate);
-    const lineTotal = round2((cTotal >= 0 ? parseNum(row[cTotal]) : 0) || lineTaxable + lineTax);
     const rawGstCell = cGstPct >= 0 ? String(row[cGstPct] ?? "").trim() : "";
     const parsedGstPct = rawGstCell !== "" ? parseNum(rawGstCell.replace(/%/g, "")) : Number.NaN;
+    let cgst = round2(cgstCols.reduce((s, ci) => s + parseNum(row[ci]), 0));
+    let sgst = round2(sgstCols.reduce((s, ci) => s + parseNum(row[ci]), 0));
+    let igst = round2(igstCols.reduce((s, ci) => s + parseNum(row[ci]), 0));
+    let lineTax = round2(cgst + sgst + igst || (cTax >= 0 ? parseNum(row[cTax]) : 0));
+    const lineTaxable = round2(taxable || qty * rate);
+    const declaredTotal = cTotal >= 0 ? parseNum(row[cTotal]) : 0;
+    // Official GSTR-1/IFF B2B CSV omits tax amount columns (gives Taxable Value + Rate + Invoice Value): derive tax cleanly!
+    if (lineTax === 0 && lineTaxable > 0 && Number.isFinite(parsedGstPct) && parsedGstPct > 0) {
+      const calcTax = round2((lineTaxable * parsedGstPct) / 100);
+      const diffOk = declaredTotal <= 0 || Math.abs(lineTaxable + calcTax - declaredTotal) <= 3.5;
+      if (diffOk) {
+        lineTax = calcTax;
+        if (isGstr1B2bSheet) {
+          const half = round2(lineTax / 2);
+          cgst = half;
+          sgst = round2(lineTax - half);
+        }
+      }
+    }
+    const lineTotal = round2(declaredTotal || lineTaxable + lineTax);
+    const derivedRoundOff =
+      declaredTotal > 0 && lineTaxable > 0 && Math.abs(lineTotal - (lineTaxable + lineTax)) <= 1.5
+        ? round2(lineTotal - (lineTaxable + lineTax))
+        : 0;
     const hasTaxCols = cCgst >= 0 || cSgst >= 0 || cIgst >= 0 || cTax >= 0;
     const explicitZeroTax =
       lineTax === 0 &&
@@ -2542,7 +2732,7 @@ export function parseExcelOrCsvInvoices(opts: {
         igstAmount: round2(igst),
         gstAmount: round2(lineTax),
         freightAmount: 0,
-        roundOff: 0,
+        roundOff: derivedRoundOff,
         grandTotal: lineTotal,
         items: [item],
         confidencePct: 92,
@@ -2561,7 +2751,7 @@ export function parseExcelOrCsvInvoices(opts: {
     }
     return {
       ...inv,
-      docCategory: isTrackingSheet ? "TRACKING_SHEET" : "TAX_INVOICE",
+      docCategory: isTrackingSheet ? "TRACKING_SHEET" : isReceiptRegisterSheet ? "LEDGER_STATEMENT" : "TAX_INVOICE",
       gstComplianceFlags: flags,
     };
   });

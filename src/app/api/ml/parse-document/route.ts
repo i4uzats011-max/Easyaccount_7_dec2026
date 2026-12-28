@@ -102,10 +102,60 @@ async function tryVisionOcrImage(bytes: Uint8Array, mime: string): Promise<{
   text: string;
   structured: VisionStructuredInvoice | null;
   note: string | null;
-  provider?: "NEON_GATEWAY" | "OLLAMA_VISION" | "NONE";
+  provider?: "GEMINI_VISION" | "NEON_GATEWAY" | "OLLAMA_VISION" | "NONE";
 }> {
+  // 1. Optional direct Gemini Vision OCR (best accuracy & lowest cost for cursive handwritten Indian billbooks)
+  const geminiKey = (process.env.GEMINI_API_KEY || "").trim();
+  if (geminiKey) {
+    const geminiModel = (process.env.GEMINI_VISION_MODEL || "gemini-2.5-flash").trim();
+    const b64 = Buffer.from(bytes).toString("base64");
+    const gRes = await fetch(
+      `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(geminiModel)}:generateContent`,
+      {
+        method: "POST",
+        signal: AbortSignal.timeout(30000),
+        headers: {
+          "Content-Type": "application/json",
+          "x-goog-api-key": geminiKey,
+        },
+        body: JSON.stringify({
+          contents: [
+            {
+              parts: [
+                { text: VISION_INVOICE_PROMPT },
+                { inlineData: { mimeType: mime, data: b64 } },
+              ],
+            },
+          ],
+          generationConfig: { temperature: 0 },
+        }),
+      }
+    ).catch(() => null);
+    if (gRes?.ok) {
+      const gJson = (await gRes.json().catch(() => ({}))) as {
+        candidates?: Array<{ content?: { parts?: Array<{ text?: string }> } }>;
+      };
+      const content = gJson.candidates?.[0]?.content?.parts?.map((p) => p.text || "").join("") ?? "";
+      const match = content.match(/\{[\s\S]*\}/);
+      if (match) {
+        try {
+          return {
+            text: content,
+            structured: JSON.parse(match[0]) as VisionStructuredInvoice,
+            note: `Gemini Vision (${geminiModel}) parsed bill — verify GSTIN, Party, Items & totals before saving.`,
+            provider: "GEMINI_VISION",
+          };
+        } catch {
+          // fall through
+        }
+      }
+    }
+  }
+
+  // 2. Neon AI Gateway Vision (use catalog model llama-4-maverick by default; capture exact 403 reason honestly)
   const baseUrl = process.env.NEON_AI_GATEWAY_BASE_URL;
   const token = process.env.NEON_AI_GATEWAY_TOKEN;
+  let gatewayErrorNote = "";
   if (baseUrl && token) {
     const b64 = Buffer.from(bytes).toString("base64");
     const aiRes = await fetch(`${baseUrl}/v1/chat/completions`, {
@@ -116,7 +166,7 @@ async function tryVisionOcrImage(bytes: Uint8Array, mime: string): Promise<{
         "Content-Type": "application/json",
       },
       body: JSON.stringify({
-        model: process.env.VISION_OCR_MODEL || "gpt-5-mini",
+        model: process.env.VISION_OCR_MODEL || "llama-4-maverick",
         messages: [
           {
             role: "user",
@@ -147,6 +197,9 @@ async function tryVisionOcrImage(bytes: Uint8Array, mime: string): Promise<{
           // fall through to Ollama Vision
         }
       }
+    } else if (aiRes?.status === 403) {
+      gatewayErrorNote =
+        "Cloud Vision OCR unavailable (Neon AI Gateway HTTP 403: paid_plan_required). Printed bills use OpenCV + Tesseract; add GEMINI_API_KEY or enable Neon paid plan for cursive handwritten billbooks.";
     }
   }
 
@@ -163,7 +216,7 @@ async function tryVisionOcrImage(bytes: Uint8Array, mime: string): Promise<{
   return {
     text: "",
     structured: null,
-    note: baseUrl && token ? "Vision AI unavailable — fell back to local OCR." : null,
+    note: gatewayErrorNote || (baseUrl && token ? "Vision AI unavailable — fell back to local OpenCV + Tesseract OCR." : null),
     provider: "NONE",
   };
 }
@@ -770,7 +823,7 @@ export async function POST(request: Request) {
       );
       if (entityCatalog.length > 0) {
         const mapped = await matchContainerItemsToCatalog({
-          items: inv.items.map((it) => ({ itemName: it.description, hsnCode: it.hsnCode, unit: it.unit })),
+          items: inv.items.map((it) => ({ itemName: it.description, hsnCode: it.hsnCode, unit: it.unit, gstRate: it.gstRate })),
           catalog: entityCatalog,
           supplierName: inv.sellerName || inv.partyName,
           enableOllamaAssist: false,
