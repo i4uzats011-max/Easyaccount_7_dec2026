@@ -43,7 +43,7 @@ function tokenizeVoucherNumber(raw: string): ParsedTokenTemplate | null {
 
   if (nums.length === 0) return null;
 
-  // Detect Indian FY pairs like "26-27" or "2026-27" or standalone 4-digit year "2026"/"2027"
+  // Detect Indian FY pairs like "26-27", "2026-27", or reversed "2027-26"/"27-26", or standalone 4-digit year "2026"/"2027"
   for (let i = 0; i < nums.length; i++) {
     const val = nums[i];
     const w = widths[i];
@@ -52,8 +52,8 @@ function tokenizeVoucherNumber(raw: string): ParsedTokenTemplate | null {
     if (i + 1 < nums.length && (nextSep === "-" || nextSep === "/")) {
       const nextVal = nums[i + 1];
       if (
-        (w === 2 && widths[i + 1] === 2 && nextVal === val + 1 && val >= 15 && val <= 45) ||
-        (w === 4 && widths[i + 1] === 2 && nextVal === (val % 100) + 1 && val >= 2015 && val <= 2045)
+        (w === 2 && widths[i + 1] === 2 && (nextVal === val + 1 || nextVal === val - 1) && val >= 15 && val <= 45) ||
+        (w === 4 && widths[i + 1] === 2 && (nextVal === (val % 100) + 1 || nextVal === (val % 100) - 1) && val >= 2015 && val <= 2045)
       ) {
         isFyPairAt[i] = true;
         isFyPairAt[i + 1] = true;
@@ -236,5 +236,116 @@ export function predictNextInvoiceSeriesNumber(params: {
     basedOnLatest: sample.raw,
     confidence: prefixMatched.length > 0 ? 0.96 : 0.85,
     reason: `Auto-learned series "${bestKey}" from ${bestGroup.length} invoice(s) (latest: ${sample.raw}).`,
+  };
+}
+
+/**
+ * Smart Party-Specific Purchase/Note Invoice Number Predictor.
+ * Remembers each party's exact bill numbering format (e.g. `ABCD/2027-26/001` -> `ABCD/2027-26/002`,
+ * `PLS/26-27/4365` -> `PLS/26-27/4366`, `TI-099` -> `TI-100`, `26-27/1956` -> `26-27/1957`)
+ * without bumping FY segments, preserving zero-padding & separators, and avoiding duplicates
+ * for that party so the user only needs to tweak 1–2 characters when entering bills.
+ */
+export function predictNextPartyBillNumber(params: {
+  partyName: string;
+  vouchers: Array<{
+    voucher_type?: string | null;
+    party_name?: string | null;
+    supplier_invoice_no?: string | null;
+    voucher_number?: string | null;
+    posting_date?: string | null;
+    created_at?: string | Date | null;
+  }>;
+  voucherType?: string;
+}): InvoiceSeriesPrediction | null {
+  const partyNorm = String(params.partyName || "").trim().toLowerCase();
+  if (!partyNorm) return null;
+
+  const targetType = String(params.voucherType || "PURCHASE").toUpperCase();
+  const allowedTypes =
+    targetType === "PURCHASE"
+      ? new Set(["PURCHASE", "EXPENSE"])
+      : new Set([targetType]);
+
+  const matching = params.vouchers
+    .filter((v) => {
+      const vt = String(v.voucher_type || "").toUpperCase();
+      if (vt && !allowedTypes.has(vt)) return false;
+      return String(v.party_name || "").trim().toLowerCase() === partyNorm;
+    })
+    .filter((v) => String(v.supplier_invoice_no || "").trim() !== "")
+    .sort((a, b) => {
+      const dCmp = String(b.posting_date || "").localeCompare(String(a.posting_date || ""));
+      if (dCmp !== 0) return dCmp;
+      return String(b.created_at || "").localeCompare(String(a.created_at || ""));
+    });
+
+  if (matching.length === 0) return null;
+
+  const existingBills = new Set(
+    matching.map((v) => String(v.supplier_invoice_no || "").trim().toUpperCase())
+  );
+  const latestRaw = String(matching[0].supplier_invoice_no || "").trim();
+  const tpl = tokenizeVoucherNumber(latestRaw);
+  if (!tpl) {
+    return {
+      nextNumber: latestRaw,
+      pattern: latestRaw,
+      basedOnLatest: latestRaw,
+      confidence: 0.55,
+      reason: `No numeric sequence in last party bill "${latestRaw}" — kept as editable template.`,
+    };
+  }
+
+  const candidateSlots: number[] = [];
+  for (let i = 0; i < tpl.nums.length; i++) {
+    if (!tpl.isFyPairAt[i]) candidateSlots.push(i);
+  }
+  const chosenSlot =
+    candidateSlots.length > 0
+      ? candidateSlots[candidateSlots.length - 1]
+      : tpl.nums.length - 1;
+
+  // Match all party bills sharing the exact skeleton (preserving FY token) so sequence jumps past max used
+  const makeGroupKey = (t: ParsedTokenTemplate) =>
+    t.parts
+      .map((lit, i) => {
+        if (i >= t.nums.length) return lit;
+        return t.isFyPairAt[i] ? `${lit}${digitsPad(t.nums[i], t.widths[i])}` : `${lit}{#}`;
+      })
+      .join("");
+  const latestKey = makeGroupKey(tpl);
+  let maxSeq = tpl.nums[chosenSlot] ?? 0;
+  let maxWidth = tpl.widths[chosenSlot] || 1;
+  for (const v of matching) {
+    const parsed = tokenizeVoucherNumber(String(v.supplier_invoice_no || ""));
+    if (!parsed || makeGroupKey(parsed) !== latestKey) continue;
+    if ((parsed.nums[chosenSlot] ?? 0) > maxSeq) maxSeq = parsed.nums[chosenSlot];
+    if ((parsed.widths[chosenSlot] ?? 0) > maxWidth) maxWidth = parsed.widths[chosenSlot];
+  }
+
+  let nextSeq = maxSeq + 1;
+  let candidate = rebuildWithIncrement(tpl, chosenSlot, nextSeq, maxWidth);
+  let guard = 0;
+  while (existingBills.has(candidate.toUpperCase()) && guard < 10000) {
+    nextSeq++;
+    candidate = rebuildWithIncrement(tpl, chosenSlot, nextSeq, maxWidth);
+    guard++;
+  }
+
+  const pattern = tpl.parts
+    .map((lit, i) => {
+      if (i >= tpl.nums.length) return lit;
+      if (i === chosenSlot) return `${lit}${"#".repeat(maxWidth)}`;
+      return `${lit}${digitsPad(tpl.nums[i], tpl.widths[i])}`;
+    })
+    .join("");
+
+  return {
+    nextNumber: candidate,
+    pattern,
+    basedOnLatest: latestRaw,
+    confidence: 0.94,
+    reason: `Smart party format learned from "${latestRaw}"`,
   };
 }

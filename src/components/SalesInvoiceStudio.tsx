@@ -160,7 +160,7 @@ import {
   resolveProportionateAltQty,
 } from "@/lib/unit-conversion";
 import { computePrepaidExpenseSplit } from "@/lib/prepaid-expense";
-import { predictNextInvoiceSeriesNumber } from "@/lib/invoice-series-agent";
+import { predictNextInvoiceSeriesNumber, predictNextPartyBillNumber } from "@/lib/invoice-series-agent";
 
 export type { InvoiceFormatId };
 
@@ -1303,6 +1303,8 @@ export function SalesInvoiceStudio({
     isSales ? "" : computeNextSeriesVoucherNumber("PUR", allVouchers, "-", 1, voucherType, currentEntity?.id || selectedEntityId)
   );
   const [supplierBillNoCustomized, setSupplierBillNoCustomized] = useState(false);
+  const [partyBillSyncedToVoucherNo, setPartyBillSyncedToVoucherNo] = useState(true);
+  const lastAutoLearnedPartyRef = useRef("");
   const [suggestedPartyBillNo, setSuggestedPartyBillNo] = useState<string | null>(null);
   const [showEffectivePopover, setShowEffectivePopover] = useState(false);
   const [postingDate, setPostingDate] = useState(() =>
@@ -2766,10 +2768,12 @@ export function SalesInvoiceStudio({
     supplierBillNoCustomized,
   ]);
 
-  // Reset manual invoice-number lock & sync default packing direction when company or voucher type changes
+    // Reset manual invoice-number lock & sync default packing direction when company or voucher type changes
   useEffect(() => {
     queueMicrotask(() => {
       setVoucherNoCustomized(false);
+      setPartyBillSyncedToVoucherNo(true);
+      lastAutoLearnedPartyRef.current = "";
       if (!alteringVoucher && !pendingContainerBundle) {
         setSyncShipWithReg(true);
         setSyncDispatchWithReg(true);
@@ -4158,23 +4162,28 @@ export function SalesInvoiceStudio({
       setShowPartyDetailsPopup(true);
     }
 
-    // Learn supplier's previous bill format as a clickable hint while keeping invoice No sync by default
+    // Learn supplier's previous bill format & auto-fill BOTH Party Invoice No. and Purchase Bill No. in sync
     if (!isSales && !alteringVoucher) {
-      const partyNorm = p.name.trim().toLowerCase();
-      const prevPartyVouchers = allVouchers.filter(
-        (v) =>
-          (v.voucher_type === "PURCHASE" || v.voucher_type === "EXPENSE") &&
-          (v.party_name || "").trim().toLowerCase() === partyNorm &&
-          (v.supplier_invoice_no || "").trim() !== ""
-      );
-      const latestBill = prevPartyVouchers[0]?.supplier_invoice_no?.trim() || "";
-      if (latestBill && latestBill !== customVoucherNo) {
-        const numMatch = latestBill.match(/^(.*?)(\d+)([^\d]*)$/);
-        const suggested = numMatch
-          ? `${numMatch[1]}${String(Number(numMatch[2]) + 1).padStart(numMatch[2].length, "0")}${numMatch[3]}`
-          : latestBill;
-        setSuggestedPartyBillNo(suggested);
-        setPartyBillFormatHint(`Last bill "${latestBill}"`);
+      const pred = predictNextPartyBillNumber({
+        partyName: p.name,
+        vouchers: allVouchers,
+        voucherType,
+      });
+      if (pred && pred.nextNumber) {
+        setSuggestedPartyBillNo(pred.nextNumber);
+        setPartyBillFormatHint(`Last bill "${pred.basedOnLatest}" (${pred.pattern})`);
+        const shouldAutoFill =
+          !supplierBillNoCustomized ||
+          (lastAutoLearnedPartyRef.current !== "" && lastAutoLearnedPartyRef.current !== p.id);
+        if (shouldAutoFill) {
+          lastAutoLearnedPartyRef.current = p.id;
+          setSupplierInvoiceNo(pred.nextNumber);
+          setSupplierBillNoCustomized(true);
+          if (partyBillSyncedToVoucherNo) {
+            setCustomVoucherNo(pred.nextNumber);
+            setVoucherNoCustomized(true);
+          }
+        }
       } else {
         setSuggestedPartyBillNo(null);
         setPartyBillFormatHint(null);
@@ -5516,6 +5525,8 @@ export function SalesInvoiceStudio({
         setRows([makeEmptyItemRow()]);
         setAdditionalLedgers([]);
         setSupplierBillNoCustomized(false);
+        setPartyBillSyncedToVoucherNo(true);
+        lastAutoLearnedPartyRef.current = "";
         setSupplierInvoiceNo(isSales ? "" : nextNo);
         setSuggestedPartyBillNo(null);
         setPartyBillFormatHint(null);
@@ -5653,6 +5664,8 @@ export function SalesInvoiceStudio({
             setRows([makeEmptyItemRow()]);
             setAdditionalLedgers([]);
             setSupplierBillNoCustomized(false);
+            setPartyBillSyncedToVoucherNo(true);
+            lastAutoLearnedPartyRef.current = "";
             setSupplierInvoiceNo(isSales ? "" : nextNo);
             setNarration("");
             setManualDueDate("");
@@ -6794,6 +6807,10 @@ export function SalesInvoiceStudio({
       if (inv.voucherType === "PURCHASE" || inv.voucherType === "DEBIT_NOTE") {
         setSupplierInvoiceNo(inv.invoiceNo);
         setSupplierBillNoCustomized(true);
+        if (partyBillSyncedToVoucherNo) {
+          setCustomVoucherNo(inv.invoiceNo);
+          setVoucherNoCustomized(true);
+        }
       } else {
         setReferenceNo(inv.invoiceNo);
       }
@@ -7100,6 +7117,10 @@ export function SalesInvoiceStudio({
         if (!isSales) {
           setSupplierInvoiceNo(ext.supplierInvoiceNo);
           setSupplierBillNoCustomized(true);
+          if (partyBillSyncedToVoucherNo) {
+            setCustomVoucherNo(ext.supplierInvoiceNo);
+            setVoucherNoCustomized(true);
+          }
         } else {
           setReferenceNo(ext.supplierInvoiceNo);
         }
@@ -7322,6 +7343,10 @@ export function SalesInvoiceStudio({
     if (parsed.invoice.invoiceNumber && !isSales) {
       setSupplierInvoiceNo(parsed.invoice.invoiceNumber);
       setSupplierBillNoCustomized(true);
+      if (partyBillSyncedToVoucherNo) {
+        setCustomVoucherNo(parsed.invoice.invoiceNumber);
+        setVoucherNoCustomized(true);
+      }
     }
     if (parsed.invoice.invoiceDate && /^\d{4}-\d{2}-\d{2}$/.test(parsed.invoice.invoiceDate)) {
       if (!isSales) {
@@ -11176,7 +11201,9 @@ export function SalesInvoiceStudio({
                       const nextNo = e.target.value;
                       setVoucherNoCustomized(true);
                       setCustomVoucherNo(nextNo);
-                      if (!isSales && !supplierBillNoCustomized) setSupplierInvoiceNo(nextNo);
+                      if (!isSales && (partyBillSyncedToVoucherNo || !supplierBillNoCustomized)) {
+                        setSupplierInvoiceNo(nextNo);
+                      }
                     }}
                     placeholder={`${activeSeries.prefix}-001`}
                     className="w-full rounded-lg border border-slate-300 bg-white px-3 py-1.5 font-mono font-bold text-slate-900"
@@ -11225,14 +11252,41 @@ export function SalesInvoiceStudio({
               {!isSales && (
                 <div className="rounded-lg border border-indigo-200 bg-indigo-50/45 p-2.5 grid grid-cols-1 sm:grid-cols-2 gap-2.5">
                   <div>
-                    <label className="block text-[10.5px] font-bold text-[#4c3cce] mb-1">
-                      Party Invoice No. {!supplierBillNoCustomized && "(Synced)"}
-                    </label>
+                    <div className="flex items-center justify-between gap-1 mb-1">
+                      <label className="text-[10.5px] font-bold text-[#4c3cce]">
+                        Party Invoice No.
+                      </label>
+                      <button
+                        type="button"
+                        tabIndex={-1}
+                        onClick={() => {
+                          const nextSync = !partyBillSyncedToVoucherNo;
+                          setPartyBillSyncedToVoucherNo(nextSync);
+                          if (nextSync && supplierInvoiceNo.trim()) {
+                            setCustomVoucherNo(supplierInvoiceNo);
+                            setVoucherNoCustomized(true);
+                          }
+                        }}
+                        title="Keep top Invoice Number synced with Party Invoice No. (or edit separately)"
+                        className={`rounded px-1.5 py-0.5 text-[9.5px] font-bold border ${
+                          partyBillSyncedToVoucherNo
+                            ? "border-emerald-300 bg-emerald-50 text-emerald-800"
+                            : "border-slate-300 bg-white text-slate-500"
+                        }`}
+                      >
+                        {partyBillSyncedToVoucherNo ? "Synced ✓" : "Separate"}
+                      </button>
+                    </div>
                     <input
                       value={supplierInvoiceNo}
                       onChange={(e) => {
+                        const nextVal = e.target.value;
                         setSupplierBillNoCustomized(true);
-                        setSupplierInvoiceNo(e.target.value);
+                        setSupplierInvoiceNo(nextVal);
+                        if (partyBillSyncedToVoucherNo) {
+                          setCustomVoucherNo(nextVal);
+                          setVoucherNoCustomized(true);
+                        }
                       }}
                       placeholder="Supplier Bill / Inv No."
                       className={`w-full rounded-lg border px-2.5 py-1.5 font-mono text-xs font-semibold text-slate-900 ${
@@ -11246,19 +11300,50 @@ export function SalesInvoiceStudio({
                         Duplicate! Already on {duplicatePartyBillVoucher.voucher_number} ({duplicatePartyBillVoucher.posting_date}) in this FY.
                       </div>
                     )}
-                    {!duplicatePartyBillVoucher && suggestedPartyBillNo && (
-                      <button
-                        type="button"
-                        tabIndex={-1}
-                        onClick={() => {
-                          setSupplierBillNoCustomized(true);
-                          setSupplierInvoiceNo(suggestedPartyBillNo);
-                          setSuggestedPartyBillNo(null);
-                        }}
-                        className="mt-0.5 text-[10px] text-[#4c3cce] hover:underline"
-                      >
-                        {partyBillFormatHint} → Use <strong>{suggestedPartyBillNo}</strong>
-                      </button>
+                    {!duplicatePartyBillVoucher && partyBillFormatHint && (
+                      <div className="mt-0.5 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[10px] text-[#4c3cce]">
+                        <span>{partyBillFormatHint}</span>
+                        {suggestedPartyBillNo && suggestedPartyBillNo !== supplierInvoiceNo && (
+                          <button
+                            type="button"
+                            tabIndex={-1}
+                            onClick={() => {
+                              setSupplierBillNoCustomized(true);
+                              setSupplierInvoiceNo(suggestedPartyBillNo);
+                              if (partyBillSyncedToVoucherNo) {
+                                setCustomVoucherNo(suggestedPartyBillNo);
+                                setVoucherNoCustomized(true);
+                              }
+                            }}
+                            className="font-bold underline"
+                          >
+                            Use {suggestedPartyBillNo}
+                          </button>
+                        )}
+                        <button
+                          type="button"
+                          tabIndex={-1}
+                          onClick={() => {
+                            lastAutoLearnedPartyRef.current = "";
+                            setSupplierBillNoCustomized(false);
+                            setVoucherNoCustomized(false);
+                            setPartyBillSyncedToVoucherNo(true);
+                            const seriesNext = computeNextSeriesVoucherNumber(
+                              activeSeries.prefix,
+                              allVouchers,
+                              activeSeries.separator ?? "-",
+                              activeSeries.startNumber ?? 1,
+                              voucherType,
+                              currentEntity?.id || selectedEntityId
+                            );
+                            setCustomVoucherNo(seriesNext);
+                            setSupplierInvoiceNo(seriesNext);
+                          }}
+                          className="text-slate-500 hover:text-slate-800 underline"
+                        >
+                          Use {activeSeries.prefix} series
+                        </button>
+                      </div>
                     )}
                   </div>
 
