@@ -30,6 +30,10 @@ interface EmotionPreset {
   volume: number;
   pauseMs: number;
   description: string;
+  gestureCue: string;
+  accentHex: string;
+  waveSpeedMs: number;
+  waveScale: number;
 }
 
 const LANGUAGE_OPTIONS: LanguageOption[] = [
@@ -131,6 +135,8 @@ const LANGUAGE_OPTIONS: LanguageOption[] = [
   },
 ];
 
+const TOP_4_LANG_CODES = ["en-IN", "hi-IN", "hinglish", "pa-IN"];
+
 const EMOTION_PRESETS: EmotionPreset[] = [
   {
     id: "dramatic",
@@ -141,6 +147,10 @@ const EMOTION_PRESETS: EmotionPreset[] = [
     volume: 1.0,
     pauseMs: 650,
     description: "Deep, theatrical delivery with cinematic pauses",
+    gestureCue: "Wide slow sweep • Hold beat on pauses",
+    accentHex: "#c084fc",
+    waveSpeedMs: 1150,
+    waveScale: 1.15,
   },
   {
     id: "warm",
@@ -151,6 +161,10 @@ const EMOTION_PRESETS: EmotionPreset[] = [
     volume: 0.95,
     pauseMs: 460,
     description: "Gentle, empathetic tone for heartfelt messages",
+    gestureCue: "Open gentle wave • Soft nodding cadence",
+    accentHex: "#fbbf24",
+    waveSpeedMs: 1050,
+    waveScale: 0.9,
   },
   {
     id: "energetic",
@@ -161,6 +175,10 @@ const EMOTION_PRESETS: EmotionPreset[] = [
     volume: 1.0,
     pauseMs: 240,
     description: "Fast, punchy rhythm for launches & promos",
+    gestureCue: "Rapid upward pulse • Crisp emphasis",
+    accentHex: "#34d399",
+    waveSpeedMs: 520,
+    waveScale: 1.35,
   },
   {
     id: "cheerful",
@@ -171,6 +189,10 @@ const EMOTION_PRESETS: EmotionPreset[] = [
     volume: 1.0,
     pauseMs: 280,
     description: "Bright, upbeat tone for greetings & celebrations",
+    gestureCue: "Bouncy lift • Smiling rising inflection",
+    accentHex: "#fb7185",
+    waveSpeedMs: 660,
+    waveScale: 1.15,
   },
   {
     id: "calm",
@@ -181,6 +203,10 @@ const EMOTION_PRESETS: EmotionPreset[] = [
     volume: 0.9,
     pauseMs: 520,
     description: "Balanced, soothing pacing for long scripts",
+    gestureCue: "Even breathing arc • Relaxed flow",
+    accentHex: "#38bdf8",
+    waveSpeedMs: 1300,
+    waveScale: 0.8,
   },
   {
     id: "serious",
@@ -191,6 +217,10 @@ const EMOTION_PRESETS: EmotionPreset[] = [
     volume: 1.0,
     pauseMs: 380,
     description: "Crisp, steady voice for formal announcements",
+    gestureCue: "Measured upright stance • Exact timing",
+    accentHex: "#94a3b8",
+    waveSpeedMs: 780,
+    waveScale: 0.95,
   },
   {
     id: "suspense",
@@ -201,6 +231,10 @@ const EMOTION_PRESETS: EmotionPreset[] = [
     volume: 0.78,
     pauseMs: 720,
     description: "Slow, hushed tension with long dramatic beats",
+    gestureCue: "Low hushed pulse • Lingering stillness",
+    accentHex: "#818cf8",
+    waveSpeedMs: 1550,
+    waveScale: 0.65,
   },
 ];
 
@@ -445,6 +479,15 @@ export function ExpressiveVoiceStudioButton({
       </button>
     );
 
+  const activeSeg = activeSegIdx >= 0 ? segments[activeSegIdx] || "" : "";
+  const activeBurstBoost = activeSeg.endsWith("!")
+    ? 1.25
+    : activeSeg.endsWith("?")
+      ? 1.1
+      : activeSeg.includes("...")
+        ? 0.7
+        : 1.0;
+
   return (
     <>
       {triggerButton}
@@ -456,6 +499,21 @@ export function ExpressiveVoiceStudioButton({
           aria-modal="true"
           aria-label="Expressive Script-to-Voice Studio"
         >
+          <style>{`
+            @keyframes evsWaveBar {
+              0%, 100% { transform: scaleY(0.28); opacity: 0.65; }
+              50% { transform: scaleY(1); opacity: 1; }
+            }
+            @keyframes evsOrbBreath {
+              0%, 100% { transform: scale(1) rotate(-3deg); }
+              50% { transform: scale(1.08) rotate(3deg); }
+            }
+            @keyframes evsHaloPulse {
+              0% { transform: scale(0.92); opacity: 0.55; }
+              70% { transform: scale(1.22); opacity: 0; }
+              100% { transform: scale(1.22); opacity: 0; }
+            }
+          `}</style>
           <div className="relative w-full max-w-3xl max-h-[92vh] overflow-y-auto rounded-2xl border border-indigo-500/40 bg-slate-900 shadow-2xl">
             <div className="sticky top-0 z-10 flex items-center justify-between gap-3 border-b border-slate-800 bg-slate-900/95 px-5 py-4 backdrop-blur">
               <div className="flex items-center gap-2.5 min-w-0">
@@ -491,45 +549,150 @@ export function ExpressiveVoiceStudioButton({
                 </div>
               )}
 
-              {/* Language & Voice selectors */}
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                <label className="space-y-1.5 text-xs">
-                  <span className="inline-flex items-center gap-1.5 font-semibold text-slate-200">
-                    <Languages className="h-3.5 w-3.5 text-indigo-300" /> Language
+              {/* Top 4 popular languages quick-switch + full 12-language dropdown */}
+              <div className="space-y-2.5">
+                <div className="flex flex-wrap items-center gap-2">
+                  <span className="text-[11px] font-semibold uppercase tracking-wide text-slate-400">
+                    Top 4 Languages:
                   </span>
-                  <select
-                    value={langCode}
-                    onChange={(e) => handleChangeLanguage(e.target.value)}
-                    className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-sm text-white focus:border-indigo-400 focus:outline-none"
-                  >
-                    {LANGUAGE_OPTIONS.map((l) => (
-                      <option key={l.code} value={l.code}>
-                        {l.label}
-                      </option>
-                    ))}
-                  </select>
-                </label>
+                  {TOP_4_LANG_CODES.map((code) => {
+                    const opt = LANGUAGE_OPTIONS.find((l) => l.code === code);
+                    if (!opt) return null;
+                    const active = langCode === code;
+                    return (
+                      <button
+                        key={code}
+                        type="button"
+                        onClick={() => handleChangeLanguage(code)}
+                        className={`rounded-full border px-3 py-1 text-xs font-semibold transition cursor-pointer ${
+                          active
+                            ? "border-emerald-400 bg-emerald-500/20 text-emerald-200"
+                            : "border-slate-700 bg-slate-950 text-slate-300 hover:border-indigo-400/60"
+                        }`}
+                      >
+                        {opt.label}
+                      </button>
+                    );
+                  })}
+                </div>
 
-                <label className="space-y-1.5 text-xs">
-                  <span className="inline-flex items-center gap-1.5 font-semibold text-slate-200">
-                    <Sparkles className="h-3.5 w-3.5 text-fuchsia-300" /> Original Voice (Device Installed)
-                  </span>
-                  <select
-                    value={manualVoiceUri || activeVoice?.voiceURI || ""}
-                    onChange={(e) => setManualVoiceUri(e.target.value)}
-                    className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-sm text-white focus:border-indigo-400 focus:outline-none"
-                  >
-                    {matchingVoices.length === 0 ? (
-                      <option value="">Default Browser Voice</option>
-                    ) : (
-                      matchingVoices.map((v) => (
-                        <option key={v.voiceURI} value={v.voiceURI}>
-                          {v.name} ({v.lang})
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <label className="space-y-1.5 text-xs">
+                    <span className="inline-flex items-center gap-1.5 font-semibold text-slate-200">
+                      <Languages className="h-3.5 w-3.5 text-indigo-300" /> All 12 Languages
+                    </span>
+                    <select
+                      value={langCode}
+                      onChange={(e) => handleChangeLanguage(e.target.value)}
+                      className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-sm text-white focus:border-indigo-400 focus:outline-none"
+                    >
+                      {LANGUAGE_OPTIONS.map((l) => (
+                        <option key={l.code} value={l.code}>
+                          {l.label}
                         </option>
-                      ))
-                    )}
-                  </select>
-                </label>
+                      ))}
+                    </select>
+                  </label>
+
+                  <label className="space-y-1.5 text-xs">
+                    <span className="inline-flex items-center gap-1.5 font-semibold text-slate-200">
+                      <Sparkles className="h-3.5 w-3.5 text-fuchsia-300" /> Original Voice (Device Installed)
+                    </span>
+                    <select
+                      value={manualVoiceUri || activeVoice?.voiceURI || ""}
+                      onChange={(e) => setManualVoiceUri(e.target.value)}
+                      className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-sm text-white focus:border-indigo-400 focus:outline-none"
+                    >
+                      {matchingVoices.length === 0 ? (
+                        <option value="">Default Browser Voice</option>
+                      ) : (
+                        matchingVoices.map((v) => (
+                          <option key={v.voiceURI} value={v.voiceURI}>
+                            {v.name} ({v.lang})
+                          </option>
+                        ))
+                      )}
+                    </select>
+                  </label>
+                </div>
+              </div>
+
+              {/* Emotion-Synced Gesture Visualizer Stage (Original Abstract Avatar) */}
+              <div className="flex flex-col sm:flex-row items-center gap-4 rounded-xl border border-slate-800 bg-slate-950/90 px-4 py-3.5">
+                <div className="relative flex h-16 w-16 shrink-0 items-center justify-center">
+                  {speakingState === "SPEAKING" && (
+                    <span
+                      className="absolute inset-0 rounded-full"
+                      style={{
+                        border: `2px solid ${selectedEmotion.accentHex}`,
+                        animation: `evsHaloPulse ${selectedEmotion.waveSpeedMs}ms ease-out infinite`,
+                      }}
+                    />
+                  )}
+                  <div
+                    className="flex h-14 w-14 items-center justify-center rounded-full border-2 text-2xl shadow-lg transition-transform"
+                    style={{
+                      borderColor: selectedEmotion.accentHex,
+                      background: `radial-gradient(circle at 35% 30%, ${selectedEmotion.accentHex}44, #0f172a 72%)`,
+                      animation:
+                        speakingState === "SPEAKING"
+                          ? `evsOrbBreath ${Math.max(380, Math.round(selectedEmotion.waveSpeedMs / activeBurstBoost))}ms ease-in-out infinite`
+                          : "none",
+                    }}
+                    aria-hidden="true"
+                  >
+                    {selectedEmotion.badge}
+                  </div>
+                </div>
+
+                <div className="flex-1 w-full min-w-0 space-y-2">
+                  <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                    <span className="font-bold text-white">
+                      {selectedEmotion.label}{" "}
+                      <span className="font-normal text-slate-400">
+                        • {speakingState === "SPEAKING" ? "Gesture Active" : speakingState === "PAUSED" ? "Holding Pause" : "Ready"}
+                      </span>
+                    </span>
+                    <span
+                      className="rounded-full border px-2.5 py-0.5 text-[10px] font-medium"
+                      style={{
+                        borderColor: `${selectedEmotion.accentHex}66`,
+                        color: selectedEmotion.accentHex,
+                      }}
+                    >
+                      {selectedEmotion.gestureCue}
+                    </span>
+                  </div>
+
+                  {/* 16-bar emotion-synced voice rhythm waveform */}
+                  <div className="flex h-9 items-end justify-between gap-1 px-0.5" aria-hidden="true">
+                    {Array.from({ length: 16 }).map((_, idx) => {
+                      const heightPct = Math.round(
+                        Math.min(
+                          100,
+                          (38 + ((idx * 29) % 58)) * selectedEmotion.waveScale * (speakingState === "SPEAKING" ? activeBurstBoost : 0.45)
+                        )
+                      );
+                      const delayMs = (idx * 75) % 600;
+                      const durMs = Math.max(320, Math.round((selectedEmotion.waveSpeedMs * (0.72 + ((idx * 17) % 35) / 100)) / activeBurstBoost));
+                      return (
+                        <span
+                          key={idx}
+                          className="w-full rounded-full origin-bottom transition-all"
+                          style={{
+                            height: `${heightPct}%`,
+                            backgroundColor: selectedEmotion.accentHex,
+                            opacity: speakingState === "SPEAKING" ? 0.95 : speakingState === "PAUSED" ? 0.5 : 0.25,
+                            animation:
+                              speakingState === "SPEAKING"
+                                ? `evsWaveBar ${durMs}ms ease-in-out ${delayMs}ms infinite`
+                                : "none",
+                          }}
+                        />
+                      );
+                    })}
+                  </div>
+                </div>
               </div>
 
               {/* Emotion presets */}
