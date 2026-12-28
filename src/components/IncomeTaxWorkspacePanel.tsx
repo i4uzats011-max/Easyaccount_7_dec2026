@@ -1,6 +1,7 @@
 "use client";
 
 import { useMemo, useState } from "react";
+import dynamic from "next/dynamic";
 import {
   BookOpen,
   Calculator,
@@ -18,10 +19,20 @@ import {
 import type { Entity, GlAccount, Voucher } from "@/db/schema";
 import { TdsFvuPanel } from "./SapEnterprisePanels";
 import { TdsBehaviorAiCard } from "./TdsBehaviorAiCard";
-import { PayrollHrPanel } from "./PayrollHrPanel";
+const TdsWorkingPanel = dynamic(() => import("./TdsWorkingPanel").then((m) => m.TdsWorkingPanel), {
+  ssr: false,
+  loading: () => <div className="rounded-xl border border-slate-200 bg-white p-6 text-center text-xs text-slate-500 animate-pulse">Loading TDS / TCS Working Engine...</div>,
+});
+const PayrollHrPanel = dynamic(() => import("./PayrollHrPanel").then((m) => m.PayrollHrPanel), {
+  ssr: false,
+  loading: () => <div className="rounded-xl border border-slate-200 bg-white p-6 text-center text-xs text-slate-500 animate-pulse">Loading Payroll / EPF / ESIC...</div>,
+});
 import { UniversalReportDrilldownModal, type DrilldownTarget } from "./UniversalReportDrilldownModal";
-import { Schedule3NotesStudio } from "./Schedule3NotesStudio";
-import { IncomeTaxPortalApiHub } from "./IncomeTaxPortalApiHub";
+const Schedule3NotesStudio = dynamic(() => import("./Schedule3NotesStudio").then((m) => m.Schedule3NotesStudio), { ssr: false });
+const IncomeTaxPortalApiHub = dynamic(() => import("./IncomeTaxPortalApiHub").then((m) => m.IncomeTaxPortalApiHub), {
+  ssr: false,
+  loading: () => <div className="rounded-xl border border-slate-200 bg-white p-6 text-center text-xs text-slate-500 animate-pulse">Loading Income Tax Portal Hub (26AS / AIS / TIS)...</div>,
+});
 
 export type ItTab = "it_computation" | "balance_sheet" | "form_3cd" | "tds" | "tcs" | "portal_hub" | "other_statutory";
 
@@ -819,6 +830,13 @@ export function IncomeTaxWorkspacePanel({
               Open e-Filing / TRACES <ExternalLink className="h-3 w-3" />
             </a>
           </div>
+          <TdsWorkingPanel
+            defaultTan={currentEntity?.tan_number || ""}
+            defaultGstin={currentEntity?.gstin || ""}
+            defaultName={currentEntity?.name || ""}
+            onStatus={onStatus}
+            onError={onError}
+          />
           <div className="rounded-xl bg-slate-900 p-4">
             <TdsFvuPanel tenantId={tenantId} />
           </div>

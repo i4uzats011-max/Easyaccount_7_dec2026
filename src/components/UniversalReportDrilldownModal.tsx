@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useState } from "react";
 import { csvSafeCell } from "@/lib/csv-safe";
 import { ArrowLeft, ChevronRight, Download, ExternalLink, Layers, RefreshCw, X } from "lucide-react";
+import { downloadLedgerStatementPdf, downloadTabularReportPdf } from "@/lib/ledger-pdf";
 
 export interface DrilldownTarget {
   sourceReport: string;
@@ -399,9 +400,44 @@ export function UniversalReportDrilldownModal({
   };
 
   const printReportPdf = () => {
+    const periodTxt = currentFrame.monthLabel || `${overrideFrom || currentFrame.target.fromDate || ""} to ${overrideTo || currentFrame.target.toDate || ""}`;
+    if (monthVouchers && monthVouchers.vouchers.length > 0) {
+      downloadLedgerStatementPdf({
+        companyName: currentFrame.target.sourceReport || "EasyAccount ERP",
+        ledgerName: currentFrame.target.title,
+        periodLabel: periodTxt || "All Dates",
+        openingBalance: monthSummary?.openingBalance ?? 0,
+        rows: monthVouchers.vouchers.map((v) => ({
+          date: v.postingDate,
+          voucherNo: v.voucherNumber,
+          voucherType: v.voucherType,
+          particulars: v.partyName || v.effectSummary || "",
+          debit: v.debit,
+          credit: v.credit,
+          narration: v.narration || "",
+        })),
+      });
+      return;
+    }
+    if (monthSummary && monthSummary.monthlyRows.length > 0) {
+      downloadTabularReportPdf({
+        companyName: currentFrame.target.sourceReport || "EasyAccount ERP",
+        reportTitle: `${currentFrame.target.title} — Monthly Summary`,
+        periodLabel: periodTxt || "All Dates",
+        headers: monthSummary.isInventoryFlow
+          ? ["Month", "Vouchers", "Inward Cost", "Outward Bill Value", "Gross Diff"]
+          : ["Month", "Vouchers", "Opening", "Debit (Rs.)", "Credit (Rs.)", "Closing"],
+        rows: monthSummary.monthlyRows.map((m) =>
+          monthSummary.isInventoryFlow
+            ? [m.monthLabel, m.voucherCount, m.debit, m.credit, m.netEffect]
+            : [m.monthLabel, m.voucherCount, m.openingBalance, m.debit, m.credit, m.closingBalance]
+        ),
+        landscape: false,
+      });
+      return;
+    }
     if (typeof window === "undefined") return;
     const prevTitle = document.title;
-    const periodTxt = currentFrame.monthLabel || `${overrideFrom || currentFrame.target.fromDate || ""} to ${overrideTo || currentFrame.target.toDate || ""}`;
     document.title = `${currentFrame.target.sourceReport} - ${currentFrame.target.title} (${periodTxt})`;
     window.print();
     setTimeout(() => { document.title = prevTitle; }, 400);

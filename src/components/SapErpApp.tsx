@@ -1,6 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import dynamic from "next/dynamic";
 import { matchEntityByDocument } from "@/lib/entity-matcher";
 import { csvSafeCell } from "@/lib/csv-safe";
 import type { SealedLiveQuery } from "@neon/realtime/client";
@@ -80,32 +81,43 @@ import { fuzzyScoreText } from "@/lib/fuzzy-ledger-search";
 import { formatApiError } from "@/lib/format-error";
 import { useAppDispatch } from "@/store";
 import { notifySaveSuccess } from "@/store/erpSlice";
-import { AdminControlPanel } from "./AdminControlPanel";
-import { BulkXmlImportCard } from "./BulkXmlImportCard";
-import { CorporateHierarchyPanel, type EntityRoleType } from "./CorporateHierarchyPanel";
-import { BudgetsAndCostClassesPanel } from "./BudgetsAndCostClassesPanel";
-import { DeveloperPortalPanel } from "./DeveloperPortalPanel";
-import { DisplayMoreReportsPanel } from "./DisplayMoreReportsPanel";
-import { EntityGstRegistrationsPanel } from "./EntityGstRegistrationsPanel";
-import { ExecutiveAnalyticsPanel } from "./ExecutiveAnalyticsPanel";
-import { FinancialsAndRegistersPanel, type RegisterSubTab } from "./FinancialsAndRegistersPanel";
+const TabLoadingCard = () => (
+  <div className="rounded-xl border border-slate-200 bg-white p-8 text-center text-xs text-slate-500 shadow-sm animate-pulse">
+    Loading module...
+  </div>
+);
+
+const AdminControlPanel = dynamic(() => import("./AdminControlPanel").then((m) => m.AdminControlPanel), { ssr: false, loading: TabLoadingCard });
+const BulkXmlImportCard = dynamic(() => import("./BulkXmlImportCard").then((m) => m.BulkXmlImportCard), { ssr: false, loading: TabLoadingCard });
+const CorporateHierarchyPanel = dynamic(() => import("./CorporateHierarchyPanel").then((m) => m.CorporateHierarchyPanel), { ssr: false, loading: TabLoadingCard });
+import type { EntityRoleType } from "./CorporateHierarchyPanel";
+const BudgetsAndCostClassesPanel = dynamic(() => import("./BudgetsAndCostClassesPanel").then((m) => m.BudgetsAndCostClassesPanel), { ssr: false, loading: TabLoadingCard });
+const DeveloperPortalPanel = dynamic(() => import("./DeveloperPortalPanel").then((m) => m.DeveloperPortalPanel), { ssr: false, loading: TabLoadingCard });
+const DisplayMoreReportsPanel = dynamic(() => import("./DisplayMoreReportsPanel").then((m) => m.DisplayMoreReportsPanel), { ssr: false, loading: TabLoadingCard });
+const EntityGstRegistrationsPanel = dynamic(() => import("./EntityGstRegistrationsPanel").then((m) => m.EntityGstRegistrationsPanel), { ssr: false, loading: TabLoadingCard });
+const ExecutiveAnalyticsPanel = dynamic(() => import("./ExecutiveAnalyticsPanel").then((m) => m.ExecutiveAnalyticsPanel), { ssr: false, loading: TabLoadingCard });
+const FinancialsAndRegistersPanel = dynamic(() => import("./FinancialsAndRegistersPanel").then((m) => m.FinancialsAndRegistersPanel), { ssr: false, loading: TabLoadingCard });
+import type { RegisterSubTab } from "./FinancialsAndRegistersPanel";
 import { GstSmartInput } from "./GstSmartInput";
 import { GstSmartPasteBox } from "./GstSmartPasteBox";
-import { GstWorkspacePanel, type GstSection } from "./GstWorkspacePanel";
-import { IncomeTaxWorkspacePanel, type ItTab } from "./IncomeTaxWorkspacePanel";
-import { InvoiceDesignerPanel } from "./InvoiceDesignerPanel";
-import { UtilitiesPanel } from "./UtilitiesPanel";
+const GstWorkspacePanel = dynamic(() => import("./GstWorkspacePanel").then((m) => m.GstWorkspacePanel), { ssr: false, loading: TabLoadingCard });
+import type { GstSection } from "./GstWorkspacePanel";
+const IncomeTaxWorkspacePanel = dynamic(() => import("./IncomeTaxWorkspacePanel").then((m) => m.IncomeTaxWorkspacePanel), { ssr: false, loading: TabLoadingCard });
+import type { ItTab } from "./IncomeTaxWorkspacePanel";
+const InvoiceDesignerPanel = dynamic(() => import("./InvoiceDesignerPanel").then((m) => m.InvoiceDesignerPanel), { ssr: false, loading: TabLoadingCard });
+const UtilitiesPanel = dynamic(() => import("./UtilitiesPanel").then((m) => m.UtilitiesPanel), { ssr: false, loading: TabLoadingCard });
 import { LiveVouchersFeed } from "./LiveVouchersFeed";
-import { LedgerReconcilePanel } from "./LedgerReconcilePanel";
-import { PanPartyConsolidationPanel } from "./PanPartyConsolidationPanel";
-import { PayrollHrPanel, type PayrollTab } from "./PayrollHrPanel";
+const LedgerReconcilePanel = dynamic(() => import("./LedgerReconcilePanel").then((m) => m.LedgerReconcilePanel), { ssr: false, loading: TabLoadingCard });
+const PanPartyConsolidationPanel = dynamic(() => import("./PanPartyConsolidationPanel").then((m) => m.PanPartyConsolidationPanel), { ssr: false, loading: TabLoadingCard });
+const PayrollHrPanel = dynamic(() => import("./PayrollHrPanel").then((m) => m.PayrollHrPanel), { ssr: false, loading: TabLoadingCard });
+import type { PayrollTab } from "./PayrollHrPanel";
 import {
   AccountantKnowledgeCoachPanel,
   ContextualKnowledgeBar,
   EnterpriseComplianceSuite,
   RegulationAuditorPanel,
 } from "./RegulationAndComplianceSuite";
-import { BankStatementImportWizard } from "./BankStatementImportWizard";
+const BankStatementImportWizard = dynamic(() => import("./BankStatementImportWizard").then((m) => m.BankStatementImportWizard), { ssr: false, loading: TabLoadingCard });
 import { GstJournalPaymentConfigModal } from "./GstJournalPaymentConfigModal";
 import { getGstStateName } from "@/lib/gstin-utils";
 import { classifyLedgerTransactionNature, computeLedgerNaturePivot } from "@/lib/ledger-pivot";
@@ -118,7 +130,7 @@ import {
   type GstComputedEntry,
   type GstEntryConfig,
 } from "@/lib/gst-journal-payment";
-import { SalesInvoiceStudio } from "./SalesInvoiceStudio";
+const SalesInvoiceStudio = dynamic(() => import("./SalesInvoiceStudio").then((m) => m.SalesInvoiceStudio), { ssr: false, loading: TabLoadingCard });
 import { SmartErpChatbot } from "./SmartErpChatbot";
 import { DualAnomalyMonitorPanel } from "./DualAnomalyMonitorPanel";
 import { RegulatoryNewsPanel } from "./RegulatoryNewsPanel";

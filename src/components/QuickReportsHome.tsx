@@ -18,6 +18,7 @@ import {
   TrendingDown,
   X,
 } from "lucide-react";
+import { downloadLedgerStatementPdf } from "@/lib/ledger-pdf";
 
 export type QuickReportMode =
   | "reports_home"
@@ -1049,9 +1050,12 @@ export function QuickReportsHome({
                       <td className="py-1.5 px-3 font-semibold text-slate-900">
                         <div className="flex flex-wrap items-center gap-1.5">
                           <span className="underline decoration-indigo-200 underline-offset-2">{r.name}</span>
-                          {r.isUnifiedGstin && (
-                            <span className="rounded-full bg-[#4c3cce] text-white px-1.5 py-0.5 text-[9px] font-bold">
-                              Unified ×{r.mergedCount}
+                          {(r.isUnifiedGstin || (r.entityCodes && r.entityCodes.length > 1)) && (
+                            <span
+                              title={`Group / Subsidiary uniform same-GSTIN ledger across ${(r.entityCodes || [r.entityCode]).join(", ")}`}
+                              className="inline-flex items-center gap-0.5 rounded-full bg-amber-100 border border-amber-300 text-amber-900 px-1.5 py-0.5 text-[9px] font-bold"
+                            >
+                              ★ {r.isUnifiedGstin ? `Unified ×${r.mergedCount}` : "Group"}
                             </span>
                           )}
                           {r.gstinProtectedCollision && (
@@ -1578,7 +1582,7 @@ export function QuickReportsHome({
               <div>
                 <div className="font-bold text-sm flex items-center gap-2">
                   <span>{unifiedBreakdownRow.name}</span>
-                  <span className="rounded-full bg-[#4c3cce] px-2 py-0.5 text-[10px]">Unified GSTIN</span>
+                  <span className="rounded-full bg-amber-400 text-slate-950 font-bold px-2 py-0.5 text-[10px]">★ Unified GSTIN</span>
                 </div>
                 <div className="text-[10px] text-emerald-300 font-mono">
                   GSTIN: {unifiedBreakdownRow.gstin} • {unifiedBreakdownRow.mergedCount} ledgers across {unifiedBreakdownRow.entityCodes?.join(", ")}
@@ -1710,6 +1714,34 @@ export function QuickReportsHome({
                   title="Toggle Detailed split-ledger view (F1)"
                 >
                   F1: {stmtDetailed ? "Condensed" : "Detailed"}
+                </button>
+                <button
+                  type="button"
+                  disabled={!stmtData || stmtData.rows.length === 0}
+                  onClick={() => {
+                    if (!stmtData) return;
+                    downloadLedgerStatementPdf({
+                      companyName: stmtData.ledger.entityName || stmtData.ledger.entityCode || "EasyAccount ERP",
+                      gstin: stmtData.ledger.gstin || null,
+                      ledgerName: stmtData.ledger.name,
+                      periodLabel: `${stmtFrom} to ${stmtTo}`,
+                      openingBalance: stmtData.summary.openingNet,
+                      closingBalance: stmtData.summary.closingNet,
+                      rows: stmtData.rows.map((row) => ({
+                        date: row.postingDate,
+                        voucherNo: row.voucherNumber,
+                        voucherType: row.voucherType,
+                        particulars: row.particulars || row.partyName || "",
+                        debit: row.debit,
+                        credit: row.credit,
+                        narration: row.narration || "",
+                      })),
+                    });
+                  }}
+                  className="rounded-lg bg-indigo-600 hover:bg-indigo-500 disabled:opacity-50 px-2.5 py-1 text-[11px] font-semibold text-white inline-flex items-center gap-1"
+                  title="Download real A4 Ledger Statement PDF"
+                >
+                  <Download className="h-3 w-3" /> PDF
                 </button>
                 <button
                   type="button"

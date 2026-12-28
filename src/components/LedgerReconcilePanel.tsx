@@ -1,7 +1,8 @@
 "use client";
 
 import { useState } from "react";
-import { AlertTriangle, CheckCircle2, FileSpreadsheet, ShieldCheck, Upload } from "lucide-react";
+import { AlertTriangle, CheckCircle2, Copy, Download, FileSpreadsheet, ShieldCheck, Upload } from "lucide-react";
+import { csvSafeCell } from "@/lib/csv-safe";
 import type { Entity, GlAccount, PartyProfile } from "@/db/schema";
 import type { LedgerReconciliationResult } from "@/lib/ledger-reconciliation";
 
@@ -33,6 +34,44 @@ export function LedgerReconcilePanel({
   const [error, setError] = useState<string | null>(null);
   const [result, setResult] = useState<(LedgerReconciliationResult & { fileName?: string }) | null>(null);
   const [statusFilter, setStatusFilter] = useState<"ALL" | "MATCHED" | "MISTAKE" | "MISSING_IN_BOOKS" | "EXTRA_IN_BOOKS">("ALL");
+  const [copiedKey, setCopiedKey] = useState<string | null>(null);
+
+  function handleExportReconCsv() {
+    if (!result) return;
+    const header = ["Status", "Party/Account", "Stmt Date", "Stmt Type (Dr/Cr)", "Stmt Amount", "Stmt Narration", "Books Date", "Books Vch No", "Books Type (Dr/Cr)", "Books Amount", "Diff Amount", "Suggested Fix / Audit Note"];
+    const body = result.items.map((it) => [
+      it.status,
+      targetName || "",
+      it.external?.date || "",
+      it.external ? (it.external.debit > 0 ? "Dr (Receipt/Debit)" : "Cr (Payment/Credit)") : "",
+      it.external ? (it.external.debit || it.external.credit).toFixed(2) : "",
+      it.external?.narration || "",
+      it.book?.date || "",
+      it.book?.voucherNo || "",
+      it.book ? (it.book.debit > 0 ? "Dr" : "Cr") : "",
+      it.book ? (it.book.debit || it.book.credit).toFixed(2) : "",
+      it.amountDiff ? it.amountDiff.toFixed(2) : "0.00",
+      it.aiExplanation || "",
+    ]);
+    const csv = "\uFEFF" + [header, ...body].map((r) => r.map(csvSafeCell).join(",")).join("\n");
+    const blob = new Blob([csv], { type: "text/csv;charset=utf-8;" });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = `Reconciliation_${(targetName || mode).replace(/[^a-zA-Z0-9_-]+/g, "_")}.csv`;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+  }
+
+  function handleCopyFixHint(key: string, text: string) {
+    if (typeof navigator !== "undefined" && navigator.clipboard) {
+      void navigator.clipboard.writeText(text).catch(() => {});
+    }
+    setCopiedKey(key);
+    setTimeout(() => setCopiedKey(null), 1600);
+  }
 
   async function handleRunReconcile() {
     if (!file) {
@@ -218,6 +257,7 @@ export function LedgerReconcilePanel({
             <span>{result.aiVerdict}</span>
           </div>
 
+          <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="flex flex-wrap gap-1.5">
             {([
               ["ALL", `All (${result.items.length})`],
@@ -238,15 +278,42 @@ export function LedgerReconcilePanel({
               </button>
             ))}
           </div>
+          <button
+            type="button"
+            onClick={handleExportReconCsv}
+            className="inline-flex items-center gap-1 rounded-lg border border-emerald-300 bg-emerald-50 hover:bg-emerald-100 px-2.5 py-1 text-[11px] font-semibold text-emerald-800"
+          >
+            <Download className="h-3.5 w-3.5" /> Export Diff CSV
+          </button>
+          </div>
+
+          <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 text-[11px]">
+            <div className="rounded-lg border border-emerald-200 bg-emerald-50/70 px-3 py-2">
+              <div className="text-[10px] font-bold text-emerald-700 uppercase">Matched (Dr/Cr OK)</div>
+              <div className="font-mono font-extrabold text-emerald-950 text-sm">{result.summary.matchedCount}</div>
+            </div>
+            <div className="rounded-lg border border-amber-200 bg-amber-50/70 px-3 py-2">
+              <div className="text-[10px] font-bold text-amber-700 uppercase">Dr/Cr / Amt / Date Diff</div>
+              <div className="font-mono font-extrabold text-amber-950 text-sm">{result.summary.mistakeCount}</div>
+            </div>
+            <div className="rounded-lg border border-rose-200 bg-rose-50/70 px-3 py-2">
+              <div className="text-[10px] font-bold text-rose-700 uppercase">Missing in Books</div>
+              <div className="font-mono font-extrabold text-rose-950 text-sm">{result.summary.missingInBooksCount}</div>
+            </div>
+            <div className="rounded-lg border border-slate-200 bg-slate-50 px-3 py-2">
+              <div className="text-[10px] font-bold text-slate-600 uppercase">Closing Diff</div>
+              <div className="font-mono font-extrabold text-slate-900 text-sm">₹{fmt(result.summary.closingDifference)}</div>
+            </div>
+          </div>
 
           <div className="overflow-x-auto rounded-xl border border-slate-200 max-h-96 overflow-y-auto">
-            <table className="w-full text-[11px]">
+            <table className="w-full text-[11px] min-w-[780px]">
               <thead className="sticky top-0 bg-slate-100 text-slate-700 border-b border-slate-200">
                 <tr>
                   <th className="py-2 px-2.5 text-left">Status</th>
-                  <th className="py-2 px-2.5 text-left">Uploaded Statement</th>
-                  <th className="py-2 px-2.5 text-left">Our Books</th>
-                  <th className="py-2 px-2.5 text-left">AI Narration Audit &amp; Hint</th>
+                  <th className="py-2 px-2.5 text-left">Statement (Party / Date / Receipt-Pay)</th>
+                  <th className="py-2 px-2.5 text-left">Our Books (Voucher / Date / Dr-Cr)</th>
+                  <th className="py-2 px-2.5 text-left">Audit Note &amp; 1-Click Fix Hint</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100">
@@ -279,8 +346,11 @@ export function LedgerReconcilePanel({
                     <td className="py-2 px-2.5">
                       {it.external ? (
                         <div>
-                          <div className="font-mono font-semibold">
-                            {it.external.date} • {it.external.debit > 0 ? `Dr ₹${fmt(it.external.debit)}` : `Cr ₹${fmt(it.external.credit)}`}
+                          <div className="font-mono font-semibold flex flex-wrap items-center gap-1.5">
+                            <span>{it.external.date}</span>
+                            <span className={`rounded px-1 py-0.5 text-[9px] font-bold ${it.external.debit > 0 ? "bg-indigo-100 text-indigo-800" : "bg-emerald-100 text-emerald-800"}`}>
+                              {it.external.debit > 0 ? `Dr ₹${fmt(it.external.debit)}` : `Cr ₹${fmt(it.external.credit)}`}
+                            </span>
                           </div>
                           <div className="text-slate-600 truncate max-w-[260px]">{it.external.narration}</div>
                         </div>
@@ -289,14 +359,36 @@ export function LedgerReconcilePanel({
                     <td className="py-2 px-2.5">
                       {it.book ? (
                         <div>
-                          <div className="font-mono font-semibold">
-                            {it.book.voucherNo || it.book.date} • {it.book.debit > 0 ? `Dr ₹${fmt(it.book.debit)}` : `Cr ₹${fmt(it.book.credit)}`}
+                          <div className="font-mono font-semibold flex flex-wrap items-center gap-1.5">
+                            <span>{it.book.voucherNo || it.book.date}</span>
+                            <span className={`rounded px-1 py-0.5 text-[9px] font-bold ${it.book.debit > 0 ? "bg-indigo-100 text-indigo-800" : "bg-emerald-100 text-emerald-800"}`}>
+                              {it.book.debit > 0 ? `Dr ₹${fmt(it.book.debit)}` : `Cr ₹${fmt(it.book.credit)}`}
+                            </span>
                           </div>
                           <div className="text-slate-600 truncate max-w-[260px]">{it.book.narration}</div>
                         </div>
                       ) : <span className="text-slate-400">—</span>}
                     </td>
-                    <td className="py-2 px-2.5 text-slate-700">{it.aiExplanation}</td>
+                    <td className="py-2 px-2.5 text-slate-700">
+                      <div className="flex items-start justify-between gap-2">
+                        <span>{it.aiExplanation}</span>
+                        {it.status !== "MATCHED" && (
+                          <button
+                            type="button"
+                            onClick={() =>
+                              handleCopyFixHint(
+                                `${idx}`,
+                                `FIX ${it.status} | Party: ${targetName} | Date: ${it.external?.date || it.book?.date || ""} | Amt: ₹${fmt(it.external ? (it.external.debit || it.external.credit) : (it.book?.debit || it.book?.credit || 0))} | Note: ${it.aiExplanation}`
+                              )
+                            }
+                            className="shrink-0 inline-flex items-center gap-1 rounded border border-indigo-200 bg-white hover:bg-indigo-50 px-1.5 py-0.5 text-[10px] font-semibold text-[#4c3cce]"
+                            title="Copy voucher correction hint"
+                          >
+                            <Copy className="h-3 w-3" /> {copiedKey === `${idx}` ? "Copied ✓" : "Copy Fix"}
+                          </button>
+                        )}
+                      </div>
+                    </td>
                   </tr>
                 ))}
               </tbody>

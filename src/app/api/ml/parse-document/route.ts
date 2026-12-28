@@ -78,13 +78,14 @@ async function tryOllamaVisionOcrImage(bytes: Uint8Array): Promise<VisionStructu
     const b64 = Buffer.from(bytes).toString("base64");
     const res = await fetch(`${ollamaUrl}/api/chat`, {
       method: "POST",
-      signal: AbortSignal.timeout(20000),
+      signal: AbortSignal.timeout(70000),
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
         model: visionModel,
         messages: [{ role: "user", content: VISION_INVOICE_PROMPT, images: [b64] }],
         stream: false,
-        options: { temperature: 0.05, num_predict: 1200 },
+        think: false,
+        options: { temperature: 0.05, num_predict: 1600 },
       }),
     });
     if (!res.ok) return null;

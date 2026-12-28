@@ -31,6 +31,7 @@ let apiUrl = "";
 let cookie = "";
 let entityId = "";
 let tenantId = "";
+let ollamaVisionModel = "";
 
 for (let i = 0; i < args.length; i++) {
   const a = args[i];
@@ -41,6 +42,7 @@ for (let i = 0; i < args.length; i++) {
   else if (a === "--cookie" && args[i + 1]) cookie = args[++i];
   else if (a === "--entity-id" && args[i + 1]) entityId = args[++i];
   else if (a === "--tenant-id" && args[i + 1]) tenantId = args[++i];
+  else if (a === "--ollama-vision" && args[i + 1]) ollamaVisionModel = args[++i];
 }
 
 if (dirs.length === 0) {
@@ -93,7 +95,7 @@ const { extractPdfPagesWithOcr, extractImageTextWithTesseract } = req(
 );
 const {
   splitPdfPagesIntoInvoices,
-  parseBatchInvoiceText,
+  parseInvoiceTextSegment,
   parseExcelOrCsvInvoices,
   mergeMultiPageImageInvoices,
   markDuplicateInvoices,
@@ -195,11 +197,12 @@ async function parseFileOneByOne(filePath) {
   if (/\.pdf$/i.test(fileName)) {
     const ext = await extractPdfPagesWithOcr(buf, fileName, 16);
     const segs = splitPdfPagesIntoInvoices(ext.pages);
-    const vouchers = segs.map((seg) =>
-      parseBatchInvoiceText({
+    const vouchers = segs.map((seg, idx) =>
+      parseInvoiceTextSegment({
+        id: `${sha.slice(0, 8)}_${idx}`,
+        sourceFileName: fileName,
+        pageRange: seg.pageRange || seg.pageLabel || "1",
         text: seg.text,
-        fileName,
-        pageLabel: seg.pageLabel,
         usedOcr: seg.usedOcr,
         isImage: false,
       })
@@ -208,19 +211,56 @@ async function parseFileOneByOne(filePath) {
   }
 
   if (/\.(jpe?g|png|webp)$/i.test(fileName)) {
-    let text = "";
-    let usedOcr = false;
-    if (typeof extractImageTextWithTesseract === "function") {
-      const res = await extractImageTextWithTesseract(buf, fileName);
-      text = res.text || "";
-      usedOcr = true;
+    let visionStructured = null;
+    if (ollamaVisionModel) {
+      try {
+        const b64 = buf.toString("base64");
+        const prompt =
+          'Extract this Indian GST invoice / Credit Note / Debit Note / handwritten bill as strict JSON ONLY (no markdown): {"docCategory":"TAX_INVOICE|CREDIT_DEBIT_NOTE","voucherType":"SALES|PURCHASE|CREDIT_NOTE|DEBIT_NOTE","sellerName":"","sellerGstin":"","buyerName":"","buyerGstin":"","partyName":"","partyGstin":"","supplierInvoiceNo":"","originalInvoiceNo":"","invoiceDate":"YYYY-MM-DD","taxableAmount":0,"cgstAmount":0,"sgstAmount":0,"igstAmount":0,"gstAmount":0,"freightAmount":0,"roundOff":0,"grandTotal":0,"items":[{"description":"","hsnCode":"","qty":1,"unit":"PCS","rate":0,"gstRate":18,"taxableAmount":0,"taxAmount":0,"lineTotal":0}]}. Read exact 15-char GSTINs, invoice number, date, all line items, freight, CGST/SGST/IGST, roundOff, and grandTotal.';
+        const r = await fetch("http://127.0.0.1:11434/api/chat", {
+          method: "POST",
+          signal: AbortSignal.timeout(90000),
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            model: ollamaVisionModel,
+            messages: [{ role: "user", content: prompt, images: [b64] }],
+            stream: false,
+            think: false,
+            options: { temperature: 0.05, num_predict: 1600 },
+          }),
+        });
+        if (r.ok) {
+          const j = await r.json();
+          const content = String(j?.message?.content || "").replace(/<think>[\s\S]*?<\/think>/gi, "").trim();
+          const m = content.match(/\{[\s\S]*\}/);
+          if (m) visionStructured = JSON.parse(m[0]);
+        }
+      } catch {
+        // fall through to OpenCV + Tesseract
+      }
     }
-    const v = parseBatchInvoiceText({ text, fileName, pageLabel: "image", usedOcr, isImage: true });
-    return { sha, fileName, vouchers: [v], usedOcr };
+    let text = "";
+    let usedOcr = true;
+    if (!visionStructured && typeof extractImageTextWithTesseract === "function") {
+      const res = await extractImageTextWithTesseract(buf, fileName);
+      text = typeof res === "string" ? res : res?.text || "";
+    } else if (visionStructured) {
+      text = JSON.stringify(visionStructured);
+    }
+    const v = parseInvoiceTextSegment({
+      id: `${sha.slice(0, 8)}_img`,
+      sourceFileName: fileName,
+      pageRange: "image",
+      text,
+      usedOcr,
+      isImage: true,
+      visionStructured,
+    });
+    return { sha, fileName, vouchers: [v], usedOcr, rawTextLen: text.length };
   }
 
   if (/\.(xlsx|xls|csv)$/i.test(fileName)) {
-    const vouchers = parseExcelOrCsvInvoices(buf, fileName);
+    const vouchers = parseExcelOrCsvInvoices({ buf, fileName });
     return { sha, fileName, vouchers, usedOcr: false };
   }
 

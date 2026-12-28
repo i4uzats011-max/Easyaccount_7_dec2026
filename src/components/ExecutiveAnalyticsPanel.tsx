@@ -961,23 +961,50 @@ export function ExecutiveAnalyticsPanel({
       {subTab === "alerts" && (
         <div className="bg-white border border-slate-200 rounded-xl p-4 shadow-sm space-y-3">
           <div className="flex flex-wrap justify-between items-center gap-2">
-            <h3 className="font-bold text-slate-900">Unified Real-Time ERP Alerts Hub ({unifiedAlerts.totalCount} total)</h3>
-            <div className="flex gap-2 text-[10px] font-bold">
+            <div>
+              <h3 className="font-bold text-slate-900">Unified Legal Notice, GST, TDS &amp; Tax Audit Alerts Hub ({unifiedAlerts.totalCount} total)</h3>
+              <p className="text-[11px] text-slate-500">Proactively detects errors that trigger ASMT-10, DRC-01C, Rule 37, TDS 201(1A)/234E, Sec 40A(3), 269SS/T/ST &amp; Sec 43B(h) MSME notices.</p>
+            </div>
+            <div className="flex flex-wrap gap-1.5 text-[10px] font-bold">
               <span className="rounded bg-rose-100 text-rose-800 px-2 py-0.5">{unifiedAlerts.criticalCount} Critical</span>
               <span className="rounded bg-amber-100 text-amber-900 px-2 py-0.5">{unifiedAlerts.highCount} High</span>
+              <span className="rounded bg-violet-100 text-violet-900 px-2 py-0.5">
+                {unifiedAlerts.alerts.filter((a) => a.domain === "TDS").length} TDS
+              </span>
+              <span className="rounded bg-indigo-100 text-indigo-900 px-2 py-0.5">
+                {unifiedAlerts.alerts.filter((a) => a.domain === "GST").length} GST
+              </span>
             </div>
           </div>
           {unifiedAlerts.alerts.length === 0 ? (
-            <div className="rounded border border-emerald-200 bg-emerald-50 p-3 text-emerald-800 font-semibold">Zero active GST, Form 3CD, Audit or Rule alerts ✓</div>
+            <div className="rounded border border-emerald-200 bg-emerald-50 p-3 text-emerald-800 font-semibold">Zero active GST, TDS, Form 3CD, Notice or Rule alerts ✓</div>
           ) : (
-            <div className="space-y-1.5 max-h-96 overflow-y-auto">
-              {unifiedAlerts.alerts.map((al) => (
+            <div className="space-y-1.5 max-h-[420px] overflow-y-auto">
+              {unifiedAlerts.alerts.slice(0, 120).map((al) => (
                 <div key={al.id} className={`rounded-lg border px-3 py-2 text-[11px] ${al.severity === "CRITICAL" ? "border-rose-300 bg-rose-50" : al.severity === "HIGH" ? "border-amber-300 bg-amber-50" : "border-slate-200 bg-slate-50"}`}>
-                  <div className="flex justify-between font-bold text-slate-900">
-                    <span>[{al.domain}] {al.title}</span>
-                    {al.exposureInr > 0 && <span className="font-mono">₹{fmt(al.exposureInr)}</span>}
+                  <div className="flex flex-wrap justify-between items-center gap-1.5 font-bold text-slate-900">
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <span className={`rounded px-1.5 py-0.5 text-[9px] font-bold ${
+                        al.domain === "TDS"
+                          ? "bg-violet-200 text-violet-950"
+                          : al.domain === "GST"
+                            ? "bg-indigo-200 text-indigo-950"
+                            : al.domain === "INCOME_TAX_3CD"
+                              ? "bg-rose-200 text-rose-950"
+                              : "bg-slate-200 text-slate-800"
+                      }`}>
+                        {al.domain}
+                      </span>
+                      {al.likelyNoticeCode && (
+                        <span className="rounded border border-rose-300 bg-white px-1.5 py-0.5 font-mono text-[9px] font-bold text-rose-800">
+                          ⚠ {al.likelyNoticeCode}
+                        </span>
+                      )}
+                      <span>{al.title}</span>
+                    </div>
+                    {al.exposureInr > 0 && <span className="font-mono text-rose-800">₹{fmt(al.exposureInr)}</span>}
                   </div>
-                  <div className="text-[10px] text-slate-600">{al.actionHint}</div>
+                  <div className="text-[10px] text-slate-600 mt-0.5">{al.actionHint}</div>
                 </div>
               ))}
             </div>

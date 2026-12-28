@@ -8653,14 +8653,49 @@ export function SalesInvoiceStudio({
     };
   }
 
+  const fuzzyItemCacheRef = useRef<{
+    poolRef: InventoryItem[] | null;
+    inStockOnly: boolean;
+    liveVer: unknown;
+    map: Map<string, InventoryItem[]>;
+  }>({ poolRef: null, inStockOnly: false, liveVer: null, map: new Map() });
+
   function filterAndRankStockItemsFuzzy(query: string): InventoryItem[] {
+    const cache = fuzzyItemCacheRef.current;
+    if (
+      cache.poolRef !== inventoryItems ||
+      cache.inStockOnly !== safeSearchInStockOnly ||
+      cache.liveVer !== itemMetricsById
+    ) {
+      cache.poolRef = inventoryItems;
+      cache.inStockOnly = safeSearchInStockOnly;
+      cache.liveVer = itemMetricsById;
+      cache.map.clear();
+    }
+    const cacheKey = query.trim().toLowerCase();
+    const cached = cache.map.get(cacheKey);
+    if (cached) return cached;
+
     const basePool = safeSearchInStockOnly
       ? inventoryItems.filter((it) => Number(it.qty_on_hand || 0) > 0)
       : inventoryItems;
     const trimmed = query.trim();
-    if (!trimmed) return basePool;
-    return filterAndRankFuzzyWithScores(
-      basePool,
+    if (!trimmed) {
+      cache.map.set(cacheKey, basePool);
+      return basePool;
+    }
+    // Fast pre-filter for large catalogs (>400 items) so typing stays smooth & hang-free
+    let candidatePool = basePool;
+    if (basePool.length > 400) {
+      const toks = cacheKey.split(/\s+/).filter(Boolean);
+      const fastHits = basePool.filter((it) => {
+        const hay = `${it.name} ${it.hsn_code} ${it.sku} ${it.stock_group_name}`.toLowerCase();
+        return toks.every((t) => hay.includes(t));
+      });
+      if (fastHits.length >= 10) candidatePool = fastHits;
+    }
+    const ranked = filterAndRankFuzzyWithScores(
+      candidatePool,
       trimmed,
       (it) => {
         const m = getItemDisplayMetrics(it);
@@ -8692,6 +8727,9 @@ export function SalesInvoiceStudio({
         ];
       }
     ).map((x) => x.item);
+    if (cache.map.size > 40) cache.map.clear();
+    cache.map.set(cacheKey, ranked);
+    return ranked;
   }
 
   // Viewport-visible stock item enrichment: ensure any currently displayed ITEMS rows beyond index 150

@@ -151,7 +151,24 @@ export async function extractImageTextWithTesseract(buf: Buffer, fileName: strin
   const imgPath = path.join(/*turbopackIgnore: true*/ tmpDir, safeName);
   try {
     await fs.writeFile(imgPath, buf);
-    const { stdout } = await execFileAsync("tesseract", [imgPath, "stdout", "-l", "eng", "--psm", "6"], {
+    // Prefer isolated OpenCV preprocessing + multi-PSM Tesseract pipeline when installed on VPS
+    const venvPy = process.env.ML_PYTHON_BIN || "/opt/myaccount-ml-venv/bin/python";
+    const prepScript = path.join(process.cwd(), "ml", "invoice_pytorch", "ocr_preprocess.py");
+    try {
+      await fs.access(venvPy);
+      await fs.access(prepScript);
+      const { stdout: pyOut } = await execFileAsync(venvPy, [prepScript, imgPath], {
+        timeout: 45000,
+        maxBuffer: 4 * 1024 * 1024,
+      });
+      const parsed = JSON.parse((pyOut || "{}").trim()) as { text?: string };
+      if (parsed.text && parsed.text.trim().length >= 30) {
+        return parsed.text.trim();
+      }
+    } catch {
+      // fall through cleanly to direct Tesseract CLI
+    }
+    const { stdout } = await execFileAsync("tesseract", [imgPath, "stdout", "-l", "eng", "--oem", "1", "--psm", "6"], {
       timeout: 22000,
       maxBuffer: 2 * 1024 * 1024,
     });

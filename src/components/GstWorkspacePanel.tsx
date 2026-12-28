@@ -38,6 +38,7 @@ import { hasRequiredEwayCreds, sanitizeNicDocNo, sanitizeNicVehicleNo, toDmyDate
 import type { GstComplianceData } from "./SapEnterprisePanels";
 import { GstReconCockpit } from "./GstReconCockpit";
 import { GstPortalApiHub } from "./GstPortalApiHub";
+import { GstHeadwiseLedgerReconMatrix, AllGstReturnsUnifiedMatrix } from "./GstAllReturnsAndLedgersMatrix";
 import { GstSmartInput } from "./GstSmartInput";
 import { UniversalReportDrilldownModal, type DrilldownTarget } from "./UniversalReportDrilldownModal";
 
@@ -2043,6 +2044,45 @@ export function GstWorkspacePanel({
 
           {activeBranch === "RETURN_RECON" && (
           <div className="space-y-4">
+          <AllGstReturnsUnifiedMatrix
+            vouchers={livePeriodVouchers ?? vouchers}
+            retPeriod={retPeriod}
+            onOpenRecon={(code) => {
+              const map: Record<string, ReconSubTab> = {
+                "GSTR-1": "gstr1_recon",
+                "GSTR-1A": "gstr1a_recon",
+                "IFF": "gstr1_recon",
+                "GSTR-2A": "gstr2a_recon",
+                "GSTR-2B": "gstr2b_recon",
+                "IMS": "ims_recon",
+                "GSTR-3B": "gstr3b_recon",
+              };
+              if (map[code]) {
+                setReconTab(map[code]);
+              } else {
+                setSection("reconciliation");
+              }
+            }}
+            onOpenFiling={(code) => {
+              if (code === "PMT-06" || code === "DRC-03") {
+                setSection("portal_hub");
+                return;
+              }
+              setSection("returns");
+              const map: Record<string, ReturnSubTab> = {
+                "IFF": "iff",
+                "GSTR-1": "gstr1",
+                "GSTR-1A": "gstr1",
+                "GSTR-2A": "gstr2",
+                "GSTR-2B": "gstr2",
+                "IMS": "ims",
+                "GSTR-3B": "gstr3b",
+                "GSTR-9": "gstr9",
+                "GSTR-9C": "gstr9c",
+              };
+              setReturnTab(map[code] || "other_returns");
+            }}
+          />
           <div className="rounded-xl border border-indigo-200 bg-white p-4 shadow-sm text-xs space-y-3">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div>
@@ -2395,6 +2435,20 @@ export function GstWorkspacePanel({
 
           {/* ==================== LEDGER RECONCILIATION (CREDIT | CASH | LIABILITY) ==================== */}
           {activeBranch === "LEDGER_RECON" && (
+        <div className="space-y-4">
+        <GstHeadwiseLedgerReconMatrix
+          vouchers={livePeriodVouchers ?? vouchers}
+          entityGstin={currentEntity?.gstin}
+          retPeriod={retPeriod}
+          itcGoods={compStats.itcGoods}
+          itcServices={compStats.itcServices}
+          itcCapitalGoods={compStats.itcCapitalGoods}
+          itcBlockedSuspended={compStats.itcBlockedSuspended}
+          portalCreditBal={portalCreditBal}
+          portalCashBal={portalCashBal}
+          portalLiabBal={portalLiabBal}
+          onNavigateApiHub={() => setSection("portal_hub")}
+        />
         <div className="bg-white border border-slate-200 rounded-xl p-5 shadow-sm space-y-4 text-xs">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div>
@@ -2573,6 +2627,7 @@ export function GstWorkspacePanel({
               </div>
             </div>
           </div>
+        </div>
         </div>
           )}
         </div>

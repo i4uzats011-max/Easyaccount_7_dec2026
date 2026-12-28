@@ -194,6 +194,78 @@ function repairOcrGstinCandidate(rawCompact: string): string {
  * (e.g. NIC E-Way Bills: "07AA T FC737 7H1ZT", "07AXK PT666 7M1ZF", "07IGUPK761 1D1Z2")
  * or misread position-14 'Z' as '2' (e.g. "07AADCE6513E122").
  */
+function parseIndianWordsAmount(text: string): number {
+  const m = text.match(/Amount\s+Chargeable\s*\(in\s*words\)[\s\S]{0,120}?\b(?:INR|Rs\.?|Rupees)\s+([A-Za-z\s\-]+?)\s+Only\b/i);
+  if (!m) return 0;
+  const words = m[1]
+    .toLowerCase()
+    .replace(/[^a-z\s]/g, " ")
+    .split(/\s+/)
+    .filter((w) => w && w !== "and");
+  const UNITS: Record<string, number> = {
+    zero: 0, one: 1, two: 2, three: 3, four: 4, five: 5, six: 6, seven: 7, eight: 8, nine: 9,
+    ten: 10, eleven: 11, twelve: 12, thirteen: 13, fourteen: 14, fifteen: 15, sixteen: 16,
+    seventeen: 17, eighteen: 18, nineteen: 19, twenty: 20, thirty: 30, forty: 40, fourty: 40,
+    fifty: 50, sixty: 60, seventy: 70, eighty: 80, ninety: 90,
+  };
+  let total = 0;
+  let cur = 0;
+  let matched = 0;
+  let paise = 0;
+  let inPaise = false;
+  for (const w of words) {
+    if (w === "paise" || w === "paisa") {
+      paise = cur;
+      cur = 0;
+      inPaise = true;
+      continue;
+    }
+    if (UNITS[w] !== undefined) {
+      cur += UNITS[w];
+      matched++;
+    } else if (w === "hundred" || w === "hundered") {
+      cur = (cur || 1) * 100;
+      matched++;
+    } else if (w === "thousand" || w === "thousend") {
+      total += (cur || 1) * 1000;
+      cur = 0;
+      matched++;
+    } else if (w === "lakh" || w === "lac" || w === "lakhs" || w === "lacs") {
+      total += (cur || 1) * 100000;
+      cur = 0;
+      matched++;
+    } else if (w === "crore" || w === "crores") {
+      total += (cur || 1) * 10000000;
+      cur = 0;
+      matched++;
+    }
+  }
+  if (matched === 0) return 0;
+  const val = inPaise ? total + paise / 100 + cur / 100 : total + cur;
+  return val > 0 && val < 10_000_000_000 ? round2(val) : 0;
+}
+
+function repairGstinWithStateCode(gstin: string, stateCode: string): string {
+  const clean = (gstin || "").toUpperCase().replace(/[^A-Z0-9]/g, "");
+  if (clean.length === 15 && verifyGstinChecksum(clean)) return clean;
+  if (/^\d{2}$/.test(stateCode) && clean.length === 15) {
+    const withState = stateCode + clean.slice(2);
+    if (verifyGstinChecksum(withState)) return withState;
+    const repaired = repairOcrGstinCandidate(withState);
+    if (repaired && verifyGstinChecksum(repaired)) return repaired;
+  }
+  // If OCR accidentally inserted 1 duplicate letter/digit in a 16-char GSTIN on a labeled line,
+  // accept deletion ONLY when Mod-36 checksum passes strictly (and state matches if provided).
+  if (clean.length === 16) {
+    for (let i = 0; i < 16; i++) {
+      const cand = clean.slice(0, i) + clean.slice(i + 1);
+      const stCand = /^\d{2}$/.test(stateCode) && cand.slice(0, 2) !== stateCode ? stateCode + cand.slice(2) : cand;
+      if (verifyGstinChecksum(stCand)) return stCand;
+    }
+  }
+  return clean;
+}
+
 export function extractAllGstinsRobust(text: string): string[] {
   const seen = new Set<string>();
   const out: string[] = [];
@@ -208,17 +280,31 @@ export function extractAllGstinsRobust(text: string): string[] {
   for (const m of (text || "").matchAll(GSTIN_RE)) {
     push(m[1]);
   }
-  // Scan GST-labeled lines with internal whitespace collapsed
-  for (const rawLine of (text || "").split(/\r?\n/)) {
+  // Scan GST-labeled lines with internal whitespace collapsed + optional adjacent State Code check
+  const lines = (text || "").split(/\r?\n/);
+  for (let li = 0; li < lines.length; li++) {
+    const rawLine = lines[li];
     if (!/\b(?:gst|gstin|uin)\b/i.test(rawLine)) continue;
-    const afterLabel = rawLine.replace(/^.*?\b(?:gstin\/uin|gstin\s*of\s*(?:supplier|recipient)|gst\s*no\.?|gstin|gst)\s*[:\-]?\s*/i, "");
+    const nextCtx = lines.slice(li, li + 3).join(" ");
+    const stateCode = nextCtx.match(/\bCode\s*[:\-;]?\s*(\d{2})\b/i)?.[1] || "";
+    const afterLabel = rawLine.replace(/^.*?\b(?:gstin\/?uin|gstin\s*of\s*(?:supplier|recipient)|gst\s*no\.?|gstin|gst)\s*[:\-+;>]*\s*/i, "");
     const beforeComma = afterLabel.split(/[,;|]/)[0] || afterLabel;
-    const compact = beforeComma.replace(/\s+/g, "").toUpperCase();
+    const compact = beforeComma.replace(/[\s_]+/g, "").toUpperCase();
+    // Try 16-char OCR-insertion deletion first when checksum passes strictly
+    for (let i = 0; i <= compact.length - 16; i++) {
+      const slice16 = compact.slice(i, i + 16);
+      const fixed16 = repairGstinWithStateCode(slice16, stateCode);
+      if (fixed16.length === 15 && verifyGstinChecksum(fixed16)) {
+        push(fixed16);
+        break;
+      }
+    }
     // Try exact 15-char sliding window to handle trailing text on same line
     for (let i = 0; i <= compact.length - 15; i++) {
       const slice = compact.slice(i, i + 15);
-      if (/^[0-9O]{2}[A-Z0-9]{10}[1-9A-Z][Z2][A-Z0-9]$/.test(slice)) {
-        const repaired = repairOcrGstinCandidate(slice);
+      if (/^[0-9OSB]{2}[A-Z0-9]{10}[1-9A-Z][Z2][A-Z0-9]$/.test(slice)) {
+        const fixedState = repairGstinWithStateCode(slice, stateCode);
+        const repaired = verifyGstinChecksum(fixedState) ? fixedState : repairOcrGstinCandidate(fixedState);
         if (repaired) {
           push(repaired);
           break;
@@ -226,7 +312,8 @@ export function extractAllGstinsRobust(text: string): string[] {
       }
     }
   }
-  return out;
+  // Always prioritize Mod-36 checksum-valid GSTINs over OCR-corrupted duplicates on the same bill
+  return out.sort((a, b) => Number(verifyGstinChecksum(b)) - Number(verifyGstinChecksum(a)));
 }
 
 function parseNum(raw: string | number | undefined | null): number {
@@ -608,7 +695,7 @@ function extractHeaderSellerBlock(text: string): {
   }
 
   const cutoffMatch = text.match(
-    /(?:^|\r?\n)\s*(?:bill(?:ed)?\s*to\b|sold\s*to\b|invoice\s*to\b|buyer\b(?!'?s?\s*order)(?:\s*details|\s*\(bill\s*to\))?|consignee(?:\s*\(ship\s*to\))?|ship(?:ped)?\s*to\b|party\s*details|customer\s*details|recipient|detail\s*of\s*receiver|to\s*:)/i
+    /(?:^|\r?\n)[\s|•'"_=\-~x*]*?(?:bill(?:ed)?\s*to\b|sold\s*to\b|invoice\s*to\b|buyer\b(?!'?s?\s*order)(?:\s*details|\s*\(bill\s*to\))?|consignee(?:\s*\(ship\s*to\))?|ship(?:ped)?\s*to\b|party\s*details|customer\s*details|recipient|detail\s*of\s*receiver|to\s*:)/i
   );
   const topBlock = cutoffMatch && typeof cutoffMatch.index === "number"
     ? text.slice(0, cutoffMatch.index)
@@ -617,9 +704,10 @@ function extractHeaderSellerBlock(text: string): {
   const rawLines = topBlock
     .split(/\r?\n/)
     .map((l) =>
-      (l.trim().split(/\s{2,}/)[0] || "")
+      (l.replace(/^[\s|•'"_=\-~`()\[\]{}.,;:/\\]+/, "").split(/\s{2,}/)[0] || "")
         .replace(/\s+(?:Invoice|Inv\.?|Bill|Credit\s*Note|Debit\s*Note)\s*No\.?.*$/i, "")
         .replace(/\s+Dated\b.*$/i, "")
+        .replace(/[\s|._\-]+$/, "")
         .trim()
     )
     .filter((l) => l.length >= 2);
@@ -785,9 +873,9 @@ function extractBillToBlock(text: string): { name: string; gstin: string; pan: s
     };
   }
 
-  // Prefer explicit "Buyer (Bill to)" / "BillTo" / "Billed to :" / "Detail of Receiver(Billing Address)" block — NEGATIVE lookahead excludes "Buyer's Order No."!
+  // Prefer explicit "Buyer (Bill to)" / "BillTo" / "Billed to :" / "Detail of Receiver(Billing Address)" block — tolerant of leading OCR border noise!
   const buyerMatch = text.match(
-    /(?:^|\r?\n)\s*(?:Buyer\b(?!'?s?\s*Order)(?:\s*\(\s*Bill\s*to\s*\)|\s*Details)?|Bill(?:ed)?\s*To|Detail\s*of\s*Receiver\s*(?:\(\s*Billing\s*Address\s*\))?|Customer\s*Details|Sold\s*To|Invoice\s*To|Recipient\s*Details|Name\s*(?:&|and)\s*Address\s*of\s*(?:Buyer|Recipient|Customer))\s*[:\-]?\s*(?:(?:Ship(?:ped)?\s*To|Terms\s*of\s*Delivery|SELF)[^\n]*)?\r?\n?([\s\S]{5,720}?)(?=\r?\n\s*(?:Sl\.?\s*\n?\s*No\.?|S\.?\s*N\.?\s+Description|Sl\s+Description|#\s+Item|No\.?\s+Items|S\.?\s*No|Sr\.?\s*No|QUANTITY\s+RATE|PARTICULARS|SUB\s*TOTAL|SUBTOTAL|Taxable\s*Amount|Description\s*of\s*Goods|Item\s*Name|Product|ACK\s*No|\d{1,2}[.)]?\s{2,}))/i
+    /(?:^|\r?\n)[\s|•'"_=\-~x*mojf]{0,5}(?:Buyer\b(?!'?s?\s*Order)(?:\s*\(\s*Bill?\s*to\s*\)|\s*Details)?|Bill(?:ed)?\s*To|Detail\s*of\s*Receiver\s*(?:\(\s*Billing\s*Address\s*\))?|Customer\s*Details|Sold\s*To|Invoice\s*To|Recipient\s*Details|Name\s*(?:&|and)\s*Address\s*of\s*(?:Buyer|Recipient|Customer))\s*[:\-|]?\s*(?:(?:Ship(?:ped)?\s*To|Terms\s*of\s*Delivery|SELF)[^\n]*)?\r?\n?([\s\S]{5,720}?)(?=\r?\n[\s|•'"_=\-~]{0,4}(?:Sl\.?\s*\n?\s*No\.?|S\.?\s*N\.?\s+Description|Sl\s+Description|#\s+Item|No\.?\s+Items|S\.?\s*No|Sr\.?\s*No|QUANTITY\s+RATE|PARTICULARS|SUB\s*TOTAL|SUBTOTAL|Taxable\s*Amount|Description\s*of\s*Goods|Item\s*Name|Product|ACK\s*No|\d{1,2}[.)|]?\s{2,}))/i
   );
   // Fallback: standalone "To" column on NIC E-Way Bill PDFs
   const ewayToMatch = !buyerMatch && isStandaloneEwayBillText(text)
@@ -798,12 +886,16 @@ function extractBillToBlock(text: string): { name: string; gstin: string; pan: s
   const hasLeftColumnLines = rawBlockLines.some((l) => (l.match(/^\s*/)?.[0].length || 0) <= 10);
   const lines = rawBlockLines
     .filter((l) => !hasLeftColumnLines || (l.match(/^\s*/)?.[0].length || 0) <= 14)
-    .map((l) => l.trim().split(/\s{4,}/)[0]?.trim() || "")
+    .map((l) =>
+      (l.replace(/^[\s|•'"_=\-~`()\[\]{}.,;:/\\+]+/, "").split(/\s{4,}/)[0] || "")
+        .replace(/[\s|._\-]+$/, "")
+        .trim()
+    )
     .filter(
       (l) =>
         l &&
         l.length >= 2 &&
-        !/^(bill(?:ed)?\s*to|ship(?:ped)?\s*to|buyer(?:\s*details|\s*\(bill\s*to\))?|customer\s*details|consignee(?:\s*\(ship\s*to\))?|sold\s*to|invoice\s*to|self)$/i.test(l) &&
+        !/^(?:[a-z]{1,2}\s+)?(bill(?:ed)?\s*to|ship(?:ped)?\s*to|buyer(?:\s*details|\s*\(bill?\s*to\))?|customer\s*details|consignee(?:\s*\(ship\s*to\))?|sold\s*to|invoice\s*to|self)$/i.test(l) &&
         !RIGHT_COL_NOISE_RE.test(l) &&
         !/^(gstin|uin|pan|place|address|c\/o|phone|mob|contact|email|date|inv|state\s*name|code\s*:|ack\s*no|irn\b)/i.test(l) &&
         !/^[0-9\s\-/.,:₹]+$/.test(l)
@@ -897,7 +989,23 @@ function extractLineItemsFromText(text: string, isOcr = false): ParsedInvoiceIte
     );
 
   for (let i = 0; i < lines.length; i++) {
-    const line = lines[i].replace(/\s*\|\s*/g, "   ").trim();
+    let line = lines[i].replace(/\s*\|\s*/g, "   ").trim();
+    if (isOcr) {
+      // General OCR table-border & glyph cleanup (keeps digital PDF parsing 100% untouched!)
+      line = line
+        .replace(/^[\s"'`_~—\-•:;()\[\]{}.]+/, "")
+        .replace(/[\s"'`_~—\-:;()\[\]{}.|]+$/, "")
+        .replace(/[\[\]{}|°;*^~]+/g, " ")
+        .replace(/([0-9])\)/g, "$1 ")
+        .replace(/§(?=\d)/g, "5")
+        .replace(/(\d+),(\d{2})\s+(PCS|PES|NOS|BOX|B0X|60X|MTR|SQF|SAF|SOF|KG|KGS|SET|ROLL)\b/gi, "$1.$2 $3")
+        .replace(/\bPES\b/gi, "Pcs")
+        .replace(/\b(?:SAF|SOF|SQF)['’]?\b/gi, "sqf")
+        .replace(/\b(?:B0X|60X)\b/gi, "BOX")
+        .replace(/^(\d{1,2})\s*\/\s*([A-Za-z0-9"])/, "$1 $2")
+        .replace(/\s{2,}/g, "   ")
+        .trim();
+    }
     if (!line || line.length < 6) continue;
 
     // Pattern 1: myBillBook / Vyapar / Busy row (supports "1 ." spacing, inch quotes `"`, ₹ before rate/amount & trailing unit dot "Pcs."):
@@ -986,6 +1094,33 @@ function extractLineItemsFromText(text: string, isOcr = false): ParsedInvoiceIte
             taxableAmount: Math.abs(taxable - lineAmt) <= Math.max(5, taxable * 0.02) ? round2(lineAmt) : taxable,
             taxAmount: taxAmt > 0 ? round2(taxAmt) : round2((taxable * gstRate) / 100),
             lineTotal: taxAmt > 0 ? round2(lineAmt) : round2(taxable + (taxable * gstRate) / 100),
+          });
+          continue;
+        }
+      }
+    }
+
+    // Pattern 1e: Indian GST "S.N. | Description | HSN | Qty | Rate | per(Unit) | Amount" ("1 MS Pipe 3x1.5 11 length   7306   201.4   69.5   kg   13,997.30")
+    const mRatePerAmt = line.match(
+      /^\d{1,3}\s*[.)]?\s+([A-Za-z0-9][A-Za-z0-9\s\-/&,.()_#@*+:''"]{1,75}?)\s+(\d{4,8})\s+([\d,.]+)\s+(?:(?:₹|Rs\.?)\s*)?([\d,.]+)\s+(PCS|NOS|KGS|KG|BOX|BOXES|CTN|CARTON|CARTOON|MTR|LTR|SET|SETS|PACK|PACKS|PKT|PKTS|BAG|BAGS|UNT|UNIT|UNITS|DOZ|D0Z|DZN|GRS|PAC|BTL|BOTTLE|CAN|DRM|DRUM|TIN|TUBE|JAR|CASE|CASES|STRIP|STRIPS|SHEET|SHEETS|ROL|ROLL|ROLLS|SQF|SQFT|SQM|SQMTR|RMT|RFT|CBM|CFT|CUM|GMS|QTL|TON|MT|MTS|HRS|HR|MON|DAY|JOB|LOT|PAIR|PAIRS|BKT|BDL|BUN|BUNDLE|FOOT_RUN|RUN_?FT|R_?FT)\.?\s+(?:(?:₹|Rs\.?)\s*)?([\d,.]+)(?:\/-)?$/i
+    );
+    if (mRatePerAmt) {
+      const desc = mRatePerAmt[1].trim();
+      if (!isHeaderOrTotalLine(desc)) {
+        const qty = numFn(mRatePerAmt[3]) || 1;
+        const rate = numFn(mRatePerAmt[4]);
+        const taxable = numFn(mRatePerAmt[6]) || round2(qty * rate);
+        if (rate > 0 || taxable > 0) {
+          items.push({
+            description: desc,
+            hsnCode: mRatePerAmt[2],
+            qty,
+            unit: mRatePerAmt[5].toUpperCase().replace(/^D0Z$/, "DOZ"),
+            rate,
+            gstRate: 18,
+            taxableAmount: round2(taxable),
+            taxAmount: 0,
+            lineTotal: round2(taxable),
           });
           continue;
         }
@@ -1696,7 +1831,9 @@ export function parseInvoiceTextSegment(opts: {
     quickExtractInvoiceNo(invoiceOnlyText) ||
     quickExtractInvoiceNo(text) ||
     ""
-  ).trim();
+  )
+    .replace(/[_\s.,;|]+$/g, "")
+    .trim();
   const invDateMatch =
     invoiceOnlyText.match(/(?:Supplier\s+Inv(?:oice)?\s*No\.?\s*&?\s*Date\.?|Reference\s+No\.?\s*&?\s*Date\.?)[\s\S]{0,100}?dt\.?\s+(\d{1,2}[-/\s](?:\d{1,2}|[A-Za-z]{3,9})[-/\s](?:20)?\d{2})/i) ||
     invoiceOnlyText.match(/(?:invoice\s*date|invoicedate|inv\.?\s*date|bill\s*date|dated|date)\s*[:\-.]?\s*\r?\n?\s*[:\-]?\s*(\d{1,2}[-/.\s](?:\d{1,2}|[A-Za-z]{3,9})[-/.\s](?:20)?\d{2}|20\d{2}[-/]\d{2}[-/]\d{2})/i) ||
@@ -1806,12 +1943,16 @@ export function parseInvoiceTextSegment(opts: {
   // HSN/SAC Summary Total row fallback:
   //   Tally: "Total  11,566.54  41,309.04  5,783.27  5,783.27" (taxAmt < taxable)
   //   BUSY:  "Total  18,71,959.56  168476.36  168476.36  3,36,952.72" (first num IS taxable!)
+  const isOcrLike = Boolean(opts.usedOcr || opts.isImage);
   let tallySubtotal = 0;
+  const taxHeadGuardRe = isOcrLike
+    ? /(?:OUTPUT|INPUT)?\s*(?:CGST|SGST|UTGST|IGST|lIgst|CGS\b|SGS\b)\b/i
+    : /(?:OUTPUT|INPUT)?\s*(?:CGST|SGST|UTGST|IGST)\b/i;
   for (let li = 0; li < bodyLines.length; li++) {
-    if (/(?:OUTPUT|INPUT)?\s*(?:CGST|SGST|UTGST|IGST)\b/i.test(bodyLines[li]) && li > 0) {
-      const prevRaw = bodyLines[li - 1].trim();
-      // Never treat the previous CGST/SGST/IGST/Round-off line's value as subtotal!
-      if (/(?:CGST|SGST|UTGST|IGST|ROUND\s*OFF|TCS|FREIGHT|DISCOUNT)/i.test(prevRaw)) continue;
+    if (taxHeadGuardRe.test(bodyLines[li]) && li > 0) {
+      const prevRaw = bodyLines[li - 1].replace(/^[\s|•'"_.,;:()\[\]{}]+|[\s|•'"_.,;:()\[\]{}]+$/g, "").trim();
+      // Never treat the previous CGST/SGST/IGST/Round-off/item line's value as subtotal!
+      if (/(?:CGST|SGST|UTGST|IGST|CGS\b|ROUND\s*OFF|TCS|FREIGHT|DISCOUNT|SQF|PCS|NOS|BOX|MTR|KGS?)/i.test(prevRaw)) continue;
       const sm = prevRaw.match(/^(?:₹|Rs\.?\s*)?([\d,]+\.\d{2})$/);
       if (sm) {
         tallySubtotal = numParse(sm[1]);
@@ -1824,7 +1965,10 @@ export function parseInvoiceTextSegment(opts: {
   if (hsnIdx >= 0) {
     const hsnSlice = invoiceOnlyText.slice(hsnIdx, hsnIdx + 1200);
     const hsnHdrLine = hsnSlice.split(/\r?\n/).slice(0, 3).join(" ");
-    const hsnTotM = hsnSlice.match(/^\s*Total\s+([\d,]+\.\d{2})\s+([\d,]+\.\d{2})/im);
+    const hsnTotRe = isOcrLike
+      ? /^[^\n0-9A-Za-z]{0,20}\bTotal[\s:|\]]+([\d,]+\.\d{2})[\s,;|\]_]+([\d,]+\.\d{2})/im
+      : /^\s*Total\s+([\d,]+\.\d{2})\s+([\d,]+\.\d{2})/im;
+    const hsnTotM = hsnSlice.match(hsnTotRe);
     if (hsnTotM) {
       const n1 = numParse(hsnTotM[1]);
       const n2 = numParse(hsnTotM[2]);
@@ -1833,9 +1977,21 @@ export function parseInvoiceTextSegment(opts: {
     }
   }
 
-  const cgstBody = sumTaxLinesBody(/(?:^\s*(?:OUT(?:\s*PUT)?|IN(?:\s*PUT)?|CREDIT|DEBIT|ADD|LESS)?\s*[:\-]?\s*(?:\(\+\)\s*)?(?:C\.?\s*GST|CENTRAL\s*(?:TAX|GST))\b)/i);
-  const sgstBody = sumTaxLinesBody(/(?:^\s*(?:OUT(?:\s*PUT)?|IN(?:\s*PUT)?|CREDIT|DEBIT|ADD|LESS)?\s*[:\-]?\s*(?:\(\+\)\s*)?(?:S\.?\s*GST|UT\.?\s*GST|STATE\s*(?:TAX|GST))\b)/i);
-  const igstBody = sumTaxLinesBody(/(?:^\s*(?:OUT(?:\s*PUT)?|IN(?:\s*PUT)?|CREDIT|DEBIT|ADD|LESS)?\s*[:\-]?\s*(?:\(\+\)\s*)?(?:I\.?\s*GST|INTEGRATED\s*(?:TAX|GST))\b)/i);
+  const cgstBody = sumTaxLinesBody(
+    isOcrLike
+      ? /(?:^\s*[\s|•'"_—\-]*(?:OUT(?:\s*PUT)?|IN(?:\s*PUT)?|CREDIT|DEBIT|ADD|LESS)?\s*[:\-]?\s*(?:\(\+\)\s*)?(?:C\.?\s*GST|CGS\b|CENTRAL\s*(?:TAX|GST))\b)/i
+      : /(?:^\s*(?:OUT(?:\s*PUT)?|IN(?:\s*PUT)?|CREDIT|DEBIT|ADD|LESS)?\s*[:\-]?\s*(?:\(\+\)\s*)?(?:C\.?\s*GST|CENTRAL\s*(?:TAX|GST))\b)/i
+  );
+  const sgstBody = sumTaxLinesBody(
+    isOcrLike
+      ? /(?:^\s*[\s|•'"_—\-]*(?:OUT(?:\s*PUT)?|IN(?:\s*PUT)?|CREDIT|DEBIT|ADD|LESS)?\s*[:\-]?\s*(?:\(\+\)\s*)?(?:S\.?\s*GST|SGS\b|UT\.?\s*GST|STATE\s*(?:TAX|GST))\b)/i
+      : /(?:^\s*(?:OUT(?:\s*PUT)?|IN(?:\s*PUT)?|CREDIT|DEBIT|ADD|LESS)?\s*[:\-]?\s*(?:\(\+\)\s*)?(?:S\.?\s*GST|UT\.?\s*GST|STATE\s*(?:TAX|GST))\b)/i
+  );
+  const igstBody = sumTaxLinesBody(
+    isOcrLike
+      ? /(?:^\s*[\s|•'"_—\-]*(?:OUT(?:\s*PUT)?|IN(?:\s*PUT)?|CREDIT|DEBIT|ADD|LESS)?\s*[:\-]?\s*(?:\(\+\)\s*)?(?:[Il1]\.?\s*GST|INTEGRATED\s*(?:TAX|GST))\b)/i
+      : /(?:^\s*(?:OUT(?:\s*PUT)?|IN(?:\s*PUT)?|CREDIT|DEBIT|ADD|LESS)?\s*[:\-]?\s*(?:\(\+\)\s*)?(?:I\.?\s*GST|INTEGRATED\s*(?:TAX|GST))\b)/i
+  );
 
   const genericTaxLine = grabAmt(/\bTax\s*\(\s*\d{1,2}(?:\.\d{1,2})?\s*%\s*\)\s*(?:(?:₹|Rs\.?)\s*)?([\d,]+(?:\.\d{1,2})?)/i, invoiceOnlyText);
   const sCodePre = rawSellerGstin.length >= 2 && /^\d{2}/.test(rawSellerGstin) ? rawSellerGstin.slice(0, 2) : "";
@@ -1876,16 +2032,19 @@ export function parseInvoiceTextSegment(opts: {
   const roundOffNeg = Boolean(roundOffMatch && (roundOffMatch[1] || roundOffMatch[3]));
   const roundOff = round2(vs?.roundOff ?? (roundOffNeg && roundOffRaw > 0 ? -roundOffRaw : roundOffRaw));
 
-  // Total extraction: on Tally lines like "Total   2,880.0000 pcs   ₹ 52,876.00", ALWAYS take the rightmost rupee value!
+  // Total extraction: on Tally lines like "Total   2,880.0000 pcs   ₹ 52,876.00" (or OCR "%5,664.00" / "= 94,164.00" / "oo Total ...")
   let tallyGrandTotal = 0;
   for (let li = bodyLines.length - 1; li >= 0; li--) {
-    const ln = bodyLines[li].trim();
+    const ln = bodyLines[li].replace(/^[\s|•'"_=\-~o]+/, "").trim();
     if (/^(?:Grand\s*)?Total\b/i.test(ln) && !/Total\s*(?:Qty|Quantity|Items|HSN|Tax|Amount\s*\(in)/i.test(ln)) {
-      const rupeeAll = [...ln.matchAll(/(?:₹|Rs\.?|INR)\s*([\d,]+(?:\.\d{1,2})?)/gi)];
+      const rupeeAll = [...ln.matchAll(/(?:₹|Rs\.?|INR|[%¥€]|=\s*)\s*([\d,]+(?:\.\d{1,2})?)/gi)];
       if (rupeeAll.length > 1) continue; // skip multi-column HSN/SAC summary total rows
       if (rupeeAll.length === 1) {
-        tallyGrandTotal = numParse(rupeeAll[0][1]);
-        break;
+        const val = numParse(rupeeAll[0][1]);
+        if (val > 0) {
+          tallyGrandTotal = val;
+          break;
+        }
       }
       const tailM = [...ln.matchAll(/([\d,]+\.\d{2})(?!\d)/g)];
       if (tailM.length > 0) {
@@ -1894,10 +2053,12 @@ export function parseInvoiceTextSegment(opts: {
       }
     }
   }
+  const wordsGrandTotal = parseIndianWordsAmount(invoiceOnlyText);
   const totalDeclared =
     vs?.grandTotal ||
     tallyGrandTotal ||
-    grabAmt(/(?:Grand\s*Total|G\.?\s*Total|Total\s*Amount\s*After\s*(?:GST|Tax)|Net\s*Total|Net\s*Payable|Invoice\s*Total|Total\s*Inv(?:oice)?\s*Amt|Amount\s*Payable|Balance\s*Due|Total\s*Rs\.?)\s*[:\-()]*\s*(?:(?:Rs\.?|INR|[₹£$])\s*[:\-()]*\s*)?([\d,]+(?:\.\d{1,2})?)(?:\/-)?/i, invoiceOnlyText);
+    wordsGrandTotal ||
+    grabAmt(/(?:Grand\s*Total|G\.?\s*Total|Total\s*Amount\s*After\s*(?:GST|Tax)|Net\s*Total|Net\s*Payable|Invoice\s*Total|Total\s*Inv(?:oice)?\s*Amt|Amount\s*Payable|Balance\s*Due|Total\s*Rs\.?)\s*[:\-()]*\s*(?:(?:Rs\.?|INR|[₹£$%=])\s*[:\-()]*\s*)?([\d,]+(?:\.\d{1,2})?)(?:\/-)?/i, invoiceOnlyText);
 
   const gstAmount = round2(vs?.gstAmount ?? (cgstAmount + sgstAmount + igstAmount + vatAmount || genericTaxLine || itemsTaxSum));
   const rawTaxableDeclared =
@@ -1931,10 +2092,25 @@ export function parseInvoiceTextSegment(opts: {
   if (taxableAmount === 0 && grandTotal > gstAmount && gstAmount > 0) {
     taxableAmount = round2(grandTotal - gstAmount - freightAmount - roundOff);
   }
-  // Sanity-check: if HSN Summary gives taxable > grandTotal when grandTotal accidentally grabbed Total Tax (BUSY footer)
-  if (hsnTaxable > 0 && grandTotal > 0 && Math.abs(grandTotal - gstAmount) <= 2 && Math.abs(hsnTaxable - gstAmount) > 10) {
+  // Sanity-check: if HSN Summary or Amount-in-Words gives real bill total when grandTotal accidentally grabbed only GST/tax
+  if (wordsGrandTotal > gstAmount && Math.abs(grandTotal - gstAmount) <= 2) {
+    grandTotal = wordsGrandTotal;
+    if (taxableAmount === 0 && gstAmount > 0) {
+      taxableAmount = round2(grandTotal - gstAmount - freightAmount - roundOff);
+    }
+  } else if (hsnTaxable > 0 && grandTotal > 0 && Math.abs(grandTotal - gstAmount) <= 2 && Math.abs(hsnTaxable - gstAmount) > 10) {
     taxableAmount = round2(hsnTaxable);
     grandTotal = round2(taxableAmount + gstAmount + freightAmount + roundOff);
+  }
+  // If words total matches taxable + gst + roundOff closely while OCR grandTotal was distorted, prefer words total!
+  if (wordsGrandTotal > 0 && Math.abs(wordsGrandTotal - grandTotal) > 3.5) {
+    const expSum = taxableAmount + gstAmount + effectiveFreight + roundOff;
+    if (taxableAmount > 0 && Math.abs(wordsGrandTotal - expSum) <= 3.5) {
+      grandTotal = wordsGrandTotal;
+    } else if (taxableAmount === 0 && gstAmount > 0 && wordsGrandTotal > gstAmount * 1.1) {
+      grandTotal = wordsGrandTotal;
+      taxableAmount = round2(grandTotal - gstAmount - effectiveFreight - roundOff);
+    }
   }
   // Sanity-check: if tallySubtotal accidentally grabbed CGST/line-item while grandTotal - gst matches HSN Summary
   if (
