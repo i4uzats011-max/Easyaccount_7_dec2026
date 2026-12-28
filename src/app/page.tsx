@@ -13,6 +13,7 @@ import { auth } from "@/lib/auth/server";
 import { sealLiveVouchersQuery } from "@/lib/realtime";
 import { SapErpApp } from "@/components/SapErpApp";
 import { PublicBoeHomeSection } from "@/components/PublicBoeHomeSection";
+import { ExpressiveVoiceStudioButton } from "@/components/ExpressiveVoiceStudio";
 
 async function AuthenticatedWorkspace({
   searchParams,
@@ -117,6 +118,7 @@ async function AuthenticatedWorkspace({
               >
                 <Code2 className="h-4 w-4" /> Developer Login
               </Link>
+              <ExpressiveVoiceStudioButton variant="hero" />
             </div>
           </div>
 
@@ -198,22 +200,25 @@ async function AuthenticatedWorkspace({
   }
 
   return (
-    <SapErpApp
-      initialData={{
-        user: { id: user.id, email: user.email, name: user.name },
-        tenants: tenantList,
-        activeTenant: realAccess ? activeTenant : null,
-        access: realAccess
-          ? {
-              role: realAccess.role,
-              permissions: realAccess.permissions,
-            }
-          : undefined,
-        workspace,
-        financials,
-      }}
-      initialSealedVouchers={sealedQuery}
-    />
+    <>
+      <SapErpApp
+        initialData={{
+          user: { id: user.id, email: user.email, name: user.name },
+          tenants: tenantList,
+          activeTenant: realAccess ? activeTenant : null,
+          access: realAccess
+            ? {
+                role: realAccess.role,
+                permissions: realAccess.permissions,
+              }
+            : undefined,
+          workspace,
+          financials,
+        }}
+        initialSealedVouchers={sealedQuery}
+      />
+      <ExpressiveVoiceStudioButton variant="floating" />
+    </>
   );
 }
 
