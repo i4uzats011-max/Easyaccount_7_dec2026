@@ -397,6 +397,11 @@ export async function GET(request: Request) {
               AND im.qty::numeric > 0
               AND im.alt_qty::numeric > 0
               AND TRIM(im.alt_unit_code) <> ''
+              AND NOT (
+                UPPER(TRIM(im.alt_unit_code)) <> UPPER(TRIM(im.unit_code))
+                AND ABS(im.alt_qty::numeric - im.qty::numeric) < 0.0001
+                AND im.qty::numeric >= 25
+              )
               AND im.movement_type IN ('INWARD', 'OUTWARD')
           ) ranked
           WHERE rn <= 40

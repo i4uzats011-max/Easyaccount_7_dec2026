@@ -1462,7 +1462,7 @@ export async function POST(request: Request) {
                 and(
                   eq(inventoryMovements.tenant_id, d.tenantId),
                   inArray(inventoryMovements.item_id, histItemIds),
-                  sql`${inventoryMovements.qty}::numeric > 0 AND ${inventoryMovements.alt_qty}::numeric > 0 AND TRIM(${inventoryMovements.alt_unit_code}) <> ''`
+                  sql`${inventoryMovements.qty}::numeric > 0 AND ${inventoryMovements.alt_qty}::numeric > 0 AND TRIM(${inventoryMovements.alt_unit_code}) <> '' AND NOT (UPPER(TRIM(${inventoryMovements.alt_unit_code})) <> UPPER(TRIM(${inventoryMovements.unit_code})) AND ABS(${inventoryMovements.alt_qty}::numeric - ${inventoryMovements.qty}::numeric) < 0.0001 AND ${inventoryMovements.qty}::numeric >= 25)`
                 )
               )
               .limit(2500)
