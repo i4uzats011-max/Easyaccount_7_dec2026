@@ -516,6 +516,7 @@ export function buildGstReturnsPack(input: {
     posting_date: string;
     party_gstin: string | null;
     taxable_amount: string | number;
+    assessable_value?: string | number | null;
     gst_amount: string | number;
     igst_amount?: string | number | null;
     cgst_amount?: string | number | null;
@@ -565,15 +566,17 @@ export function buildGstReturnsPack(input: {
     return input.debitNoteDirections.get(v.id) ?? "INWARD";
   };
 
+  const isCommercialNote = (v: typeof activeVouchers[number]) =>
+    v.gst_return_section === "EXCLUDED" || /COMMERCIAL_(?:CN|DN)_NO_GST/i.test(String((v as { voucher_sub_type?: string }).voucher_sub_type || ""));
   const gstSales = activeVouchers.filter((v) => v.voucher_type === "SALES");
   const gstOutwardDebitNotes = activeVouchers.filter(
-    (v) => v.voucher_type === "DEBIT_NOTE" && resolveDnDir(v) === "OUTWARD"
+    (v) => v.voucher_type === "DEBIT_NOTE" && !isCommercialNote(v) && resolveDnDir(v) === "OUTWARD"
   );
-  const gstCreditNotes = activeVouchers.filter((v) => v.voucher_type === "CREDIT_NOTE");
+  const gstCreditNotes = activeVouchers.filter((v) => v.voucher_type === "CREDIT_NOTE" && !isCommercialNote(v));
   const gstPurchases = activeVouchers.filter(
     (v) =>
       v.voucher_type === "PURCHASE" ||
-      (v.voucher_type === "DEBIT_NOTE" && resolveDnDir(v) === "INWARD") ||
+      (v.voucher_type === "DEBIT_NOTE" && !isCommercialNote(v) && resolveDnDir(v) === "INWARD") ||
       (v.voucher_type === "EXPENSE" && Number(v.gst_amount || 0) > 0)
   );
 
@@ -637,8 +640,21 @@ export function buildGstReturnsPack(input: {
     };
   };
 
+  // Transaction Value (taxable_amount) is paid to supplier/customer;
+  // Statutory Taxable Base (assessable_value when overridden or Import BOE) governs GST paid to Government.
+  const govTaxableBase = (v: {
+    taxable_amount: string | number;
+    assessable_value?: string | number | null;
+    is_import?: boolean;
+    bill_of_entry_no?: string | null;
+  }): number => {
+    const ass = Number(v.assessable_value || 0);
+    const tx = Number(v.taxable_amount || 0);
+    return ass > 0 && (Boolean(v.is_import) || Boolean(v.bill_of_entry_no) || Math.abs(ass - tx) > 0.5) ? ass : tx;
+  };
+
   for (const v of gstSales) {
-    const txval = Number(v.taxable_amount || 0);
+    const txval = govTaxableBase(v);
     const gstAmt = Number(v.gst_amount || 0);
     const rt = v.gst_rate != null ? Number(v.gst_rate) : txval > 0 ? Math.round((gstAmt / txval) * 100) : 0;
     const val = Number(v.total_amount || txval + gstAmt);
@@ -864,6 +880,7 @@ export function buildGstReturnsPack(input: {
 
   // GSTR-2A & GSTR-2B JSON structures from inward purchase/debit-note/import/RCM register
   const pur2aGroup = new Map<string, Array<Record<string, unknown>>>();
+  const cdn2aGroup = new Map<string, Array<Record<string, unknown>>>();
   const impgList: Array<Record<string, unknown>> = [];
   let elgTx = 0, elgI = 0, elgC = 0, elgS = 0;
   let impgI = 0;
@@ -873,7 +890,7 @@ export function buildGstReturnsPack(input: {
 
   for (const v of gstPurchases) {
     const sign = v.voucher_type === "DEBIT_NOTE" ? -1 : 1;
-    const txval = Number(v.taxable_amount || 0) * sign;
+    const txval = govTaxableBase(v) * sign;
     const gstAmt = Number(v.gst_amount || 0) * sign;
     const rt = v.gst_rate != null ? Number(v.gst_rate) : txval !== 0 ? Math.round((Math.abs(gstAmt) / Math.abs(txval)) * 100) : 0;
     const val = Number(v.total_amount || Math.abs(txval) + Math.abs(gstAmt)) * sign;
@@ -913,17 +930,31 @@ export function buildGstReturnsPack(input: {
       elgI += signedI;
       elgC += signedC;
       elgS += signedS;
-      const arr = pur2aGroup.get(v.party_gstin) ?? [];
-      arr.push({
-        inum: v.voucher_number,
-        idt: v.posting_date,
-        val,
-        pos,
-        rchrg: "N",
-        inv_typ: "R",
-        itms: [{ num: 1, itm_det: { txval, rt, iamt: signedI, camt: signedC, samt: signedS, csamt: csamt * sign } }],
-      });
-      pur2aGroup.set(v.party_gstin, arr);
+      if (v.voucher_type === "DEBIT_NOTE") {
+        const arr = cdn2aGroup.get(v.party_gstin) ?? [];
+        arr.push({
+          nt_num: v.voucher_number,
+          nt_dt: v.posting_date,
+          ntty: "D",
+          val: Math.abs(val),
+          pos,
+          rchrg: "N",
+          itms: [{ num: 1, itm_det: { txval: Math.abs(txval), rt, iamt: Math.abs(signedI), camt: Math.abs(signedC), samt: Math.abs(signedS), csamt: Math.abs(csamt * sign) } }],
+        });
+        cdn2aGroup.set(v.party_gstin, arr);
+      } else {
+        const arr = pur2aGroup.get(v.party_gstin) ?? [];
+        arr.push({
+          inum: v.voucher_number,
+          idt: v.posting_date,
+          val,
+          pos,
+          rchrg: "N",
+          inv_typ: "R",
+          itms: [{ num: 1, itm_det: { txval, rt, iamt: signedI, camt: signedC, samt: signedS, csamt: csamt * sign } }],
+        });
+        pur2aGroup.set(v.party_gstin, arr);
+      }
     } else {
       inelgCount += 1;
       inelgI += signedI;
@@ -933,11 +964,12 @@ export function buildGstReturnsPack(input: {
   }
 
   const b2b2a = Array.from(pur2aGroup.entries()).map(([ctin, inv]) => ({ ctin, cfs: "Y", inv }));
+  const cdn2a = Array.from(cdn2aGroup.entries()).map(([ctin, nt]) => ({ ctin, cfs: "Y", nt }));
   const gstr2a = {
     gstin: primaryGstin,
     fp,
     b2b: b2b2a,
-    cdn: [],
+    cdn: cdn2a,
     impg: impgList,
     isd: [],
     summary: {
@@ -961,7 +993,7 @@ export function buildGstReturnsPack(input: {
           inv: entry.inv,
         })),
         impg: impgList,
-        cdnr: [],
+        cdnr: cdn2a,
       },
       itcsumm: {
         itcelg: {

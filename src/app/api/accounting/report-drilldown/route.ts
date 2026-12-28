@@ -171,7 +171,10 @@ export async function GET(request: Request) {
       const rawVal = Math.abs(Number(m.total_value || 0)) || Math.abs(Number(m.qty || 0) * Number(m.unit_cost || 0));
       const mt = String(m.movement_type || "").toUpperCase();
       if (mt === "OUTWARD" || mt === "TRANSFER_OUT") return { dr: 0, cr: rawVal };
-      if (mt === "PHYSICAL_ADJUST") return Number(m.qty || 0) < 0 ? { dr: 0, cr: rawVal } : { dr: rawVal, cr: 0 };
+      if (mt === "PHYSICAL_ADJUST") {
+        const diff = Number(m.batch_phys_diff || 0);
+        return diff < 0 ? { dr: 0, cr: rawVal } : { dr: rawVal, cr: 0 };
+      }
       return { dr: rawVal, cr: 0 };
     };
 

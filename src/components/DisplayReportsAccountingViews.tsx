@@ -972,7 +972,14 @@ export function AccountingReportsRenderer({
         {isValue && (
           <MonthlyBarChart
             data={monthly}
-            primaryKey={activeVoucherType === "SALES" || activeVoucherType === "DEBIT_NOTE" || activeVoucherType === "RECEIPT" ? "credit" : "debit"}
+            primaryKey={
+              activeVoucherType === "SALES" ||
+              activeVoucherType === "DEBIT_NOTE" ||
+              activeVoucherType === "RECEIPT" ||
+              activeVoucherType === "CONTRA"
+                ? "credit"
+                : "debit"
+            }
             primaryLabel={
               activeVoucherType === "SALES"
                 ? "Monthly Sales"

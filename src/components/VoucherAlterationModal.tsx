@@ -46,6 +46,7 @@ interface VoucherHeader {
   eway_bill_no?: string;
   eway_date?: string;
   eway_valid_until?: string;
+  eway_part_b_updated?: boolean;
   eway_qr_payload?: string;
   vehicle_no?: string;
   transporter_name?: string;
@@ -77,7 +78,7 @@ interface EditableInvLine {
   godown_name: string;
   destination_godown_name?: string;
   batch_name?: string;
-  entry_direction?: "IN" | "OUT" | "PHYS";
+  entry_direction?: "IN" | "OUT" | "PHYS" | "NONE";
   hsn_code: string;
   gst_rate: number;
   qty: number;
@@ -313,7 +314,11 @@ export function VoucherAlterationModal({
                 destination_godown_name: il.destination_godown_name || "",
                 batch_name: il.batch_name || "Primary Batch",
                 entry_direction:
-                  il.entry_direction === "IN" || il.entry_direction === "PHYS" ? il.entry_direction : "OUT",
+                  il.entry_direction === "IN" ||
+                  il.entry_direction === "PHYS" ||
+                  il.entry_direction === "NONE"
+                    ? il.entry_direction
+                    : "OUT",
                 hsn_code: il.hsn_code || "",
                 gst_rate: Number(il.gst_rate || 0),
                 qty: Number(il.qty || 0),
@@ -453,6 +458,12 @@ export function VoucherAlterationModal({
     setInfoMsg(null);
     try {
       const effectiveAssess = totalInvAssessSum > 0 ? totalInvAssessSum : assessableValue;
+      const cleanVehicle = vehicleNo.trim().toUpperCase();
+      const prevVehicle = String(data.voucher.vehicle_no || "").trim().toUpperCase();
+      const ewayPartBFlag =
+        cleanVehicle.length > 0 && (cleanVehicle !== prevVehicle || Boolean(data.voucher.eway_part_b_updated))
+          ? true
+          : Boolean(data.voucher.eway_part_b_updated);
       const patchPayload: Record<string, unknown> = {
         tenantId,
         voucherId,
@@ -467,8 +478,9 @@ export function VoucherAlterationModal({
         ewayBillNo,
         ewayDate,
         ewayValidUntil,
+        ewayPartBUpdated: ewayPartBFlag,
         ewayQrPayload,
-        vehicleNo,
+        vehicleNo: cleanVehicle,
         transporterName,
         transporterId,
         irnNo,
@@ -521,6 +533,62 @@ export function VoucherAlterationModal({
           isRcm: Boolean(jl.is_rcm),
           description: jl.description || "",
         }));
+        // Recompute GST header totals from edited journal lines so register/GST reports never drift
+        let igstDr = 0;
+        let igstCr = 0;
+        let cgstDr = 0;
+        let cgstCr = 0;
+        let sgstDr = 0;
+        let sgstCr = 0;
+        let cessDr = 0;
+        let cessCr = 0;
+        let roundOffNet = 0;
+        let sawTaxLine = false;
+        for (const jl of jLines) {
+          const nm = `${jl.account_name || ""} ${jl.description || ""}`;
+          const dr = Math.max(0, Number(jl.debit || 0));
+          const cr = Math.max(0, Number(jl.credit || 0));
+          if (/\bround(?:ing)?\s*[-_]?\s*off\b/i.test(nm)) {
+            roundOffNet += Math.abs(dr - cr);
+            continue;
+          }
+          if (/\b(?:tds|tcs|bcd|sws|caidc|duty\s*payable|custom\s*duty)\b/i.test(nm)) continue;
+          if (/\b(?:i\s*gst|integrated\s*gst)\b|\bi\s*gst(?:\d|%)/i.test(nm)) {
+            igstDr += dr;
+            igstCr += cr;
+            sawTaxLine = true;
+          } else if (/\b(?:c\s*gst|central\s*gst)\b|\bc\s*gst(?:\d|%)/i.test(nm)) {
+            cgstDr += dr;
+            cgstCr += cr;
+            sawTaxLine = true;
+          } else if (/\b(?:s\s*gst|ut\s*gst|u\s*tgst|state\s*gst)\b|\b(?:s\s*gst|ut\s*gst)(?:\d|%)/i.test(nm)) {
+            sgstDr += dr;
+            sgstCr += cr;
+            sawTaxLine = true;
+          } else if (/\bcess\b/i.test(nm)) {
+            cessDr += dr;
+            cessCr += cr;
+            sawTaxLine = true;
+          }
+        }
+        if (sawTaxLine || Number(data.voucher.gst_amount || 0) > 0) {
+          const nextIgst = Number(Math.abs(igstDr - igstCr).toFixed(2));
+          const nextCgst = Number(Math.abs(cgstDr - cgstCr).toFixed(2));
+          const nextSgst = Number(Math.abs(sgstDr - sgstCr).toFixed(2));
+          const nextCess = Number(Math.abs(cessDr - cessCr).toFixed(2));
+          const nextGstTotal = Number((nextIgst + nextCgst + nextSgst + nextCess).toFixed(2));
+          patchPayload.igstAmount = nextIgst;
+          patchPayload.cgstAmount = nextCgst;
+          patchPayload.sgstAmount = nextSgst;
+          patchPayload.cessAmount = nextCess;
+          patchPayload.gstAmount = nextGstTotal;
+          if (!invDirty && invLines.length === 0) {
+            patchPayload.taxableAmount = Math.max(
+              0,
+              Number((Math.max(totalDr, totalCr) - nextGstTotal - roundOffNet).toFixed(2))
+            );
+          }
+        }
       }
 
       const patchRes = await fetch("/api/accounting/vouchers", {
@@ -537,26 +605,8 @@ export function VoucherAlterationModal({
       }
       if (!patchRes.ok) throw new Error(patchJson.error || `Voucher alteration save failed (${patchRes.status}).`);
 
-      // Also persist vehicle / transporter / audit status
-      const auditRes = await fetch("/api/accounting/display-reports", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          action: "update_voucher_status",
-          tenantId,
-          voucherId,
-          status,
-          effectiveDate,
-          ewayBillNo,
-          ewayPartBUpdated: Boolean(vehicleNo.trim()),
-          vehicleNo,
-          transporterId,
-        }),
-      });
-      if (!auditRes.ok) {
-        const aj = await auditRes.json().catch(() => ({}));
-        throw new Error(aj.error || "Failed updating transport/status metadata.");
-      }
+      // PATCH /api/accounting/vouchers already persisted status, effectiveDate, ewayBillNo, ewayPartBUpdated, vehicleNo, transporterId atomically.
+      // Only call display-reports when audit verification metadata changed.
       const auditChanged =
         auditStatus !== (data.voucher.audit_status || "NOT_VERIFIED") ||
         auditNote !== (data.voucher.audit_note || "");

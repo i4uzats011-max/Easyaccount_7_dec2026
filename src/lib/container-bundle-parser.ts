@@ -240,9 +240,21 @@ export function parseCommercialInvoiceText(layoutText: string): ParsedInvoicePdf
   for (const ln of lines) {
     const t = ln.trim();
     if (/^EXPORTER\s*:/i.test(t)) {
+      const rawNm = t.replace(/^EXPORTER\s*:\s*/i, "").split(/\s{3,}|Invoice No/i)[0].trim();
+      // Guard against shipper invoice typo writing "EXPORTER :" a second time instead of "CONSIGNEE :"
+      if (
+        exporterName &&
+        !consigneeName &&
+        (exporterAddrParts.length > 0 ||
+          /\b(?:PVT|PRIVATE|LTD|LIMITED|LLP|ENTERPRISES|IMPEX|TRADING|INDIA|DELHI)\b/i.test(rawNm))
+      ) {
+        inExporter = false;
+        inConsignee = true;
+        if (rawNm && /[A-Za-z]{3,}/.test(rawNm)) consigneeName = rawNm;
+        continue;
+      }
       inExporter = true;
       inConsignee = false;
-      const rawNm = t.replace(/^EXPORTER\s*:\s*/i, "").split(/\s{3,}|Invoice No/i)[0].trim();
       // Ignore pure non-ASCII company title if English name follows on next line
       if (rawNm && /[A-Za-z]{3,}/.test(rawNm)) exporterName = rawNm;
       continue;
@@ -276,7 +288,8 @@ export function parseCommercialInvoiceText(layoutText: string): ParsedInvoicePdf
     }
     if (inConsignee) {
       const seg = t.split(/\s{4,}|BL No|Vassel|Vessel|NGP|Port of/i)[0].trim();
-      if (seg) consigneeAddrParts.push(seg);
+      if (!consigneeName && seg && /[A-Za-z]{3,}/.test(seg)) consigneeName = seg;
+      else if (seg) consigneeAddrParts.push(seg);
     }
   }
 
@@ -543,6 +556,8 @@ function parseBoePart3Duties(text: string): ParsedBoeItemDuty[] {
         continue;
       }
 
+      if (/duty\s*f\.?g\b|\bforgone\b/i.test(l)) continue;
+
       const isRateRow = /(?:^|\s)Rate\s+[\d.]/i.test(l);
       const isAmtRow = /(?:^|\s)Amount\s+[\d.]/i.test(l);
 
@@ -555,11 +570,11 @@ function parseBoePart3Duties(text: string): ParsedBoeItemDuty[] {
           if (rNums.length >= 1) bcdRate = rNums[0];
         }
         if (mappedRates.SWS !== undefined) swsRate = mappedRates.SWS;
-        if (mappedRates.IGST !== undefined && mappedRates.IGST > 0) {
+        if (mappedRates.IGST !== undefined && mappedRates.IGST >= 0) {
           igstRate = mappedRates.IGST;
         } else {
           const rNums = parseNumericTokensWithX(l).map((t) => t.val);
-          const gstCand = rNums.find((r, idx) => idx >= 1 && [3, 5, 12, 18, 28, 40].includes(r));
+          const gstCand = rNums.find((r, idx) => idx >= 1 && [0.25, 1.5, 3, 5, 6, 7.5, 12, 18, 28, 40].includes(r));
           if (gstCand !== undefined) igstRate = gstCand;
         }
       } else if (activeTable === "B_ITEM" && isAmtRow) {
@@ -608,23 +623,29 @@ function parseBoePart3Duties(text: string): ParsedBoeItemDuty[] {
       }
     }
 
-    // Refine ICEGATE 1-decimal truncated BCD/SWS/IGST amounts against exact rate * assessable value when consistent
+    // Refine ICEGATE 1-decimal truncated BCD/SWS/IGST amounts against exact rate * assessable value when consistent.
+    // Never overwrite legitimate 0% / Notn-exempted BCD, SWS, or IGST amounts.
     if (assessableValueInr > 0 && bcdRate > 0) {
       const calcBcd = Number(((assessableValueInr * bcdRate) / 100).toFixed(2));
-      if (bcdAmount === 0 || Math.abs(calcBcd - bcdAmount) <= 0.25) {
+      if (bcdAmount > 0 && Math.abs(calcBcd - bcdAmount) <= 0.35) {
         bcdAmount = calcBcd;
       }
-      const effSwsRate = swsRate > 0 ? swsRate : (swsAmount > 0 ? 10 : 0);
-      if (effSwsRate > 0) {
-        const calcSws = Number(((bcdAmount * effSwsRate) / 100).toFixed(2));
-        if (swsAmount === 0 || Math.abs(calcSws - swsAmount) <= 0.25) {
-          swsAmount = calcSws;
-        }
+    }
+    const effSwsRate = swsRate > 0 ? swsRate : swsAmount > 0 ? 10 : 0;
+    if (effSwsRate > 0 && swsAmount > 0) {
+      // Customs computes SWS = 10% * (BCD + CAIDC) when CAIDC applies without Notn 011/2018 Sl.No.1 exemption
+      const calcSwsWithCaidc = Number((((bcdAmount + caidcAmount) * effSwsRate) / 100).toFixed(2));
+      const calcSwsBcdOnly = Number(((bcdAmount * effSwsRate) / 100).toFixed(2));
+      if (caidcAmount > 0 && Math.abs(calcSwsWithCaidc - swsAmount) <= 0.35) {
+        swsAmount = calcSwsWithCaidc;
+      } else if (Math.abs(calcSwsBcdOnly - swsAmount) <= 0.35) {
+        swsAmount = calcSwsBcdOnly;
       }
     }
     if (
       totalDutyInr > 0 &&
-      igstAmount > 0 &&
+      (igstAmount > 0 || igstRate === 0) &&
+      (bcdAmount > 0 || bcdRate === 0) &&
       otherCustomDutyAmount === 0 &&
       totalDutyInr - igstAmount - (bcdAmount + swsAmount + caidcAmount) > 0.25
     ) {
@@ -637,7 +658,7 @@ function parseBoePart3Duties(text: string): ParsedBoeItemDuty[] {
         (assessableValueInr + bcdAmount + swsAmount + caidcAmount + otherCustomDutyAmount).toFixed(2)
       );
       const calcIgst = Number(((calcTaxBase * igstRate) / 100).toFixed(2));
-      if (igstAmount === 0 || Math.abs(calcIgst - igstAmount) <= 0.35) {
+      if (igstAmount > 0 && Math.abs(calcIgst - igstAmount) <= 0.35) {
         igstAmount = calcIgst;
       }
     }
@@ -759,21 +780,41 @@ export function parseBoeOcrText(ocrText: string): ParsedBoePdfData {
   const portPlaceMatch = portHeaderAddress?.match(/(?:ICD|PORT)\s+([A-Z][A-Z]{2,24})/i);
   const portPlace = portPlaceMatch?.[1]?.trim();
 
-  const impBlockM = text.match(/1\.IMPORTER NAME & ADDRESS([\s\S]{0,260}?)(?:\n\s*2\.|\n\s*3\.SUPPLIER|$)/i);
+  const impBlockM = text.match(
+    /1\.IMPORTER\s+NAME\s*&\s*ADDRESS([\s\S]{0,900}?)(?:\n\s*AD\s*CODE|\n\s*3\.SUPPLIER|\n\s*C\.\s*DUTY|$)/i
+  );
   const impLines = (impBlockM?.[1] || "")
     .split(/\r?\n/)
-    .map((l) => l.replace(/[|_]+/g, " ").replace(/\s+/g, " ").trim())
+    .filter((l) => {
+      // Ignore right-column-only rows (2.CB NAME / 3.AEO / 4.UCR indented past col 34)
+      const leadSpaces = (l.match(/^\s*/) || [""])[0].length;
+      return leadSpaces < 35;
+    })
+    .map((l) =>
+      l
+        .trimStart()
+        .split(/\s{6,}/)[0]
+        .replace(/\s{3,}(?:2\.CB\s*NAME|3\.AEO|4\.UCR|PORT\s*:).*$/i, "")
+        .replace(/^\s*(?:B\.\s*)?(?:DECLARANT\b\s*)?/i, "")
+        .replace(/[|_]+/g, " ")
+        .replace(/\s+/g, " ")
+        .trim()
+    )
     .filter(
       (l) =>
         l.length > 2 &&
-        !/^(?:1\.IMPORTER|DECLARANT|CHA|IMPORTER\s*NAME|CONSIGNEE|IEC\s*NO)\b/i.test(l)
+        !/^(?:1\.IMPORTER|DECLARANT|CHA|IMPORTER\s*NAME|CONSIGNEE|IEC\s*NO|AD\s*CODE|2\.CB\s*NAME|3\.AEO|4\.UCR|PORT\s*:)\b/i.test(
+          l
+        )
     );
-  const impFallbackM = text.match(/1\.IMPORTER NAME & ADDRESS[\s\S]{0,120}?\n\s*(?:DECLARANT\s*\n\s*)?([A-Z][A-Z0-9\s.&()\-]{3,60})/);
+  const impFallbackM = text.match(
+    /1\.IMPORTER\s+NAME\s*&\s*ADDRESS[\s\S]{0,160}?\n\s*(?:B\.\s*)?(?:DECLARANT\s*\n\s*)?([A-Z][A-Z0-9\s.&()\-]{3,60})/i
+  );
   const importerName = (impLines[0] || impFallbackM?.[1] || "")
-    .replace(/^DECLARANT\b[\s:.\-]*/i, "")
+    .replace(/^(?:B\.\s*)?DECLARANT\b[\s:.\-]*/i, "")
     .replace(/\s+/g, " ")
     .trim();
-  const importerAddress = impLines.slice(1, 5).join(", ").replace(/\s+/g, " ").trim();
+  const importerAddress = impLines.slice(1, 6).join(", ").replace(/\s+/g, " ").trim();
 
   let supplierName = "";
   const supMatch = text.match(/3\.SUPPLIER NAME & ADDRESS[\s\S]{0,100}?\n\s*([A-Z][A-Z0-9\s.,&()\-']{3,65})/);
@@ -825,7 +866,10 @@ export function parseBoeOcrText(ocrText: string): ParsedBoePdfData {
   );
   const declaredSum = bcdInr + swsInr + igstInr;
   const residualDuty = totalDutyInr > declaredSum + 1 ? Number((totalDutyInr - declaredSum).toFixed(2)) : 0;
-  const caidcOrOtherDutyInr = caidcFromPart3 > 0 ? caidcFromPart3 : residualDuty;
+  const caidcOrOtherDutyInr =
+    caidcFromPart3 > 0 || residualDuty > 0
+      ? Number(Math.max(caidcFromPart3, residualDuty).toFixed(2))
+      : 0;
 
   const pkgM = text.match(/PKG\s*\|?\s*(\d{1,5})\s*\|?\s*G\.?WT\s*\(KGS\)\s*\|?\s*([\d,.]+)/i);
   const challanM = text.match(/CHALLAN\s*NO[\s\S]{0,80}?\b(20\d{8})\b/i) || text.match(/\b(20\d{8})\b/);
@@ -892,36 +936,65 @@ const GENERIC_DESC_STOPWORDS = new Set([
   "assorted",
 ]);
 
-function matchBestHsnForItem(
+function scoreInvoiceToBoeMatch(
   itemName: string,
   sno: number,
-  hsnList: ParsedBoeItemDuty[]
-): ParsedBoeItemDuty | null {
-  const bySno = hsnList.find((h) => h.itemSno === sno);
-  const norm = itemName.toLowerCase().replace(/[^a-z0-9 ]/g, " ").trim();
+  amountForex: number | undefined,
+  h: ParsedBoeItemDuty
+): number {
+  const norm = itemName.toLowerCase().replace(/[^a-z0-9 ]/g, " ").replace(/\s+/g, " ").trim();
+  const hn = h.description.toLowerCase().replace(/[^a-z0-9 ]/g, " ").replace(/\s+/g, " ").trim();
+  if (norm && hn && norm === hn) {
+    const fxBonus =
+      amountForex && h.amountForex > 0 && Math.abs(h.amountForex - amountForex) <= Math.max(1, amountForex * 0.02)
+        ? 50
+        : 0;
+    return 1000 + fxBonus + (h.itemSno === sno ? 20 : 0);
+  }
   const words = norm
     .split(/\s+/)
     .filter((w) => w.length >= 3 && !GENERIC_DESC_STOPWORDS.has(w));
-  if (bySno) {
-    const hn = bySno.description.toLowerCase();
-    if (words.length === 0 || words.some((w) => hn.includes(w))) return bySno;
+  let score = 0;
+  if (norm.length >= 4 && hn.length >= 4 && (hn.includes(norm) || norm.includes(hn))) {
+    score += 120;
   }
-  let best: ParsedBoeItemDuty | null = null;
+  const hits = words.filter((w) => hn.includes(w)).length;
+  if (hits >= 2) score += hits * 30;
+  else if (hits === 1 && (words.length === 1 || Math.abs(h.itemSno - sno) <= 2)) score += 18;
+  if (amountForex && h.amountForex > 0) {
+    const fxDiff = Math.abs(h.amountForex - amountForex);
+    if (fxDiff <= 0.5) score += 45;
+    else if (fxDiff <= Math.max(5, amountForex * 0.03)) score += 25;
+  }
+  if (h.itemSno === sno) score += 12;
+  return score;
+}
+
+function matchBestHsnForItem(
+  itemName: string,
+  sno: number,
+  hsnList: ParsedBoeItemDuty[],
+  usedIndices?: Set<number>,
+  amountForex?: number
+): { match: ParsedBoeItemDuty; index: number } | null {
+  let bestIdx = -1;
   let bestScore = 0;
-  for (const h of hsnList) {
-    const hn = h.description.toLowerCase();
-    if (hn === norm || hn.includes(norm) || norm.includes(hn)) return h;
-    const hits = words.filter((w) => hn.includes(w)).length;
-    if (hits > bestScore) {
-      bestScore = hits;
-      best = h;
+  for (let i = 0; i < hsnList.length; i++) {
+    if (usedIndices?.has(i)) continue;
+    const score = scoreInvoiceToBoeMatch(itemName, sno, amountForex, hsnList[i]);
+    if (score > bestScore) {
+      bestScore = score;
+      bestIdx = i;
     }
   }
-  // Only match across different S.No rows when a strong multi-word or high-ratio match exists (never over a single generic material word)
-  if (best && (bestScore >= 2 || (words.length === 1 && bestScore === 1 && Math.abs(best.itemSno - sno) <= 2))) {
-    return best;
+  if (bestIdx >= 0 && bestScore >= 18) {
+    return { match: hsnList[bestIdx], index: bestIdx };
   }
-  return bySno || null;
+  const bySnoIdx = hsnList.findIndex((h, i) => !usedIndices?.has(i) && h.itemSno === sno);
+  if (bySnoIdx >= 0) {
+    return { match: hsnList[bySnoIdx], index: bySnoIdx };
+  }
+  return null;
 }
 
 export function buildContainerBundleDraft(params: {
@@ -957,6 +1030,58 @@ export function buildContainerBundleDraft(params: {
     0;
 
   if (invoice && invoice.items.length > 0) {
+    // 1-to-1 exclusive matching between commercial invoice lines and BOE Part-III items
+    // prevents ever double-counting a BOE line's AV/BCD/SWS/CAIDC across two invoice items.
+    const boeList = boe?.itemHsnMatches || [];
+    const matchedBoeByInvIdx = new Array<ParsedBoeItemDuty | null>(invoice.items.length).fill(null);
+    const usedBoeIndices = new Set<number>();
+
+    if (boeList.length > 0) {
+      const candidates: Array<{ invIdx: number; boeIdx: number; score: number }> = [];
+      for (let i = 0; i < invoice.items.length; i++) {
+        const it = invoice.items[i];
+        for (let b = 0; b < boeList.length; b++) {
+          const score = scoreInvoiceToBoeMatch(it.description, it.sno, it.amountForex, boeList[b]);
+          if (score >= 18) candidates.push({ invIdx: i, boeIdx: b, score });
+        }
+      }
+      candidates.sort((a, b) => b.score - a.score);
+      for (const c of candidates) {
+        if (matchedBoeByInvIdx[c.invIdx] !== null || usedBoeIndices.has(c.boeIdx)) continue;
+        matchedBoeByInvIdx[c.invIdx] = boeList[c.boeIdx];
+        usedBoeIndices.add(c.boeIdx);
+      }
+      // Pass 3: match remaining unused invoice lines by exact serial number only
+      for (let i = 0; i < invoice.items.length; i++) {
+        if (matchedBoeByInvIdx[i] !== null) continue;
+        const bIdx = boeList.findIndex((h, idx) => !usedBoeIndices.has(idx) && h.itemSno === invoice.items[i].sno);
+        if (bIdx >= 0) {
+          matchedBoeByInvIdx[i] = boeList[bIdx];
+          usedBoeIndices.add(bIdx);
+        }
+      }
+      // Pass 4: if counts match 1:1, pair remaining lines strictly by closest forex amount
+      if (invoice.items.length === boeList.length) {
+        for (let i = 0; i < invoice.items.length; i++) {
+          if (matchedBoeByInvIdx[i] !== null) continue;
+          let bestB = -1;
+          let bestDiff = Infinity;
+          for (let b = 0; b < boeList.length; b++) {
+            if (usedBoeIndices.has(b)) continue;
+            const diff = Math.abs((boeList[b].amountForex || 0) - invoice.items[i].amountForex);
+            if (diff < bestDiff) {
+              bestDiff = diff;
+              bestB = b;
+            }
+          }
+          if (bestB >= 0) {
+            matchedBoeByInvIdx[i] = boeList[bestB];
+            usedBoeIndices.add(bestB);
+          }
+        }
+      }
+    }
+
     for (let idx = 0; idx < invoice.items.length; idx++) {
       const it = invoice.items[idx];
       const normDesc = it.description.toLowerCase().replace(/[^a-z0-9]/g, "");
@@ -968,7 +1093,7 @@ export function buildContainerBundleDraft(params: {
         packing?.items.find((p) => p.description.toLowerCase().includes(it.description.toLowerCase().slice(0, 10))) ||
         packing?.items.find((p) => p.sno === it.sno);
 
-      const hsnMatch = boe ? matchBestHsnForItem(it.description, it.sno, boe.itemHsnMatches) : null;
+      const hsnMatch = matchedBoeByInvIdx[idx];
       const netWtKg = it.netWtKg || plMatch?.netWtKg || hsnMatch?.sQty || 0;
       const totalPcsFromPl = plMatch?.totalQty || 0;
 
@@ -987,18 +1112,16 @@ export function buildContainerBundleDraft(params: {
 
       const basicInr = Number((it.amountForex * exRate).toFixed(2));
       const share = totalInvForexRef > 0 ? it.amountForex / totalInvForexRef : 0;
-      const hsnAvMatchesLine =
-        Boolean(hsnMatch) &&
-        (hsnMatch!.assessableValueInr || 0) > 0 &&
-        (hsnMatch!.itemSno === it.sno || Math.abs((hsnMatch!.amountForex || 0) - it.amountForex) <= Math.max(5, it.amountForex * 0.25));
-      const allocAv = hsnAvMatchesLine
-        ? hsnMatch!.assessableValueInr
-        : boe?.totalAssessableValueInr
-          ? Number((boe.totalAssessableValueInr * share).toFixed(2))
-          : basicInr;
+      const allocAv =
+        hsnMatch && hsnMatch.assessableValueInr > 0
+          ? hsnMatch.assessableValueInr
+          : boe?.totalAssessableValueInr
+            ? Number((boe.totalAssessableValueInr * share).toFixed(2))
+            : basicInr;
       const hasExplicitBoe =
         Boolean(hsnMatch) &&
-        ((hsnMatch!.bcdAmount || 0) > 0 ||
+        ((hsnMatch!.assessableValueInr || 0) > 0 ||
+          (hsnMatch!.bcdAmount || 0) > 0 ||
           (hsnMatch!.swsAmount || 0) > 0 ||
           (hsnMatch!.caidcAmount || 0) > 0 ||
           (hsnMatch!.otherCustomDutyAmount || 0) > 0 ||
@@ -1016,19 +1139,19 @@ export function buildContainerBundleDraft(params: {
         : boe
           ? Number(((boe.bcdInr + boe.swsInr + boe.caidcOrOtherDutyInr) * share).toFixed(2))
           : Number((allocAv * 0.11).toFixed(2));
-      const igstRate = hsnMatch?.igstRate ?? 18;
+      const igstRate =
+        hsnMatch && typeof hsnMatch.igstRate === "number" && Number.isFinite(hsnMatch.igstRate)
+          ? hsnMatch.igstRate
+          : 18;
       const explicitZeroIgst =
-        Boolean(hsnMatch) &&
-        typeof hsnMatch!.igstRate === "number" &&
-        Number.isFinite(hsnMatch!.igstRate) &&
-        hsnMatch!.igstRate === 0 &&
-        (hsnMatch!.igstAmount || 0) === 0;
+        Boolean(hsnMatch) && igstRate === 0 && (hsnMatch!.igstAmount || 0) === 0;
       const allocIgst = explicitZeroIgst
         ? 0
-        : hsnMatch?.igstAmount ||
-          (boe?.igstInr
+        : hsnMatch && hsnMatch.igstAmount > 0
+          ? hsnMatch.igstAmount
+          : boe?.igstInr
             ? Number((boe.igstInr * share).toFixed(2))
-            : Number((((allocAv + itemDuty) * igstRate) / 100).toFixed(2)));
+            : Number((((allocAv + itemDuty) * igstRate) / 100).toFixed(2));
 
       lines.push({
         itemName: it.description,
@@ -1054,6 +1177,51 @@ export function buildContainerBundleDraft(params: {
         godownName: "Main Location",
       });
       rawBoeDescriptions.push((hsnMatch?.description || it.description || "").trim());
+    }
+
+    // Append any BOE Part-III items that were missed by invoice line parsing (e.g. wrapped PDF rows)
+    for (let b = 0; b < boeList.length; b++) {
+      if (usedBoeIndices.has(b)) continue;
+      const h = boeList[b];
+      const qty = h.cQty || 1;
+      const rateFx = h.unitPriceForex || (qty > 0 && h.amountForex > 0 ? Number((h.amountForex / qty).toFixed(4)) : 0);
+      const amtFx = h.amountForex || Number((rateFx * qty).toFixed(2));
+      const basicInr =
+        amtFx > 0 && exRate > 0 ? Number((amtFx * exRate).toFixed(2)) : h.assessableValueInr;
+      const avInr = h.assessableValueInr || basicInr;
+      const explicitZeroBcd =
+        typeof h.bcdRate === "number" && Number.isFinite(h.bcdRate) && h.bcdRate === 0 && h.bcdAmount === 0;
+      const resolvedBcdRate = explicitZeroBcd ? 0 : h.bcdRate || 10;
+      const explicitZeroIgst =
+        typeof h.igstRate === "number" && Number.isFinite(h.igstRate) && h.igstRate === 0 && h.igstAmount === 0;
+      const resolvedIgstRate = explicitZeroIgst ? 0 : h.igstRate || 18;
+      const dutySum = h.bcdAmount + h.swsAmount + (h.caidcAmount || 0) + (h.otherCustomDutyAmount || 0);
+      lines.push({
+        itemName: h.description,
+        hsnCode: h.hsnCode,
+        qty,
+        unit: h.cUqc || "PCS",
+        altQty: h.sQty > 0 && h.cUqc !== h.sUqc ? h.sQty : 0,
+        altUnit: h.sQty > 0 && h.cUqc !== h.sUqc ? h.sUqc : "",
+        rateForex: rateFx,
+        rateInr: Number((rateFx * exRate).toFixed(4)),
+        rateUnitCode: h.cUqc || "PCS",
+        amountForex: amtFx,
+        basicAmountInr: basicInr,
+        assessableValueInr: avInr,
+        bcdAmountInr: h.bcdAmount,
+        swsAmountInr: h.swsAmount,
+        caidcAmountInr: h.caidcAmount || 0,
+        otherCustomDutyInr: h.otherCustomDutyAmount || 0,
+        hasExplicitBoeDuties: true,
+        customDutyPct: resolvedBcdRate,
+        gstRate: resolvedIgstRate,
+        gstAmountInr: explicitZeroIgst
+          ? 0
+          : h.igstAmount || Number((((avInr + dutySum) * resolvedIgstRate) / 100).toFixed(2)),
+        godownName: "Main Location",
+      });
+      rawBoeDescriptions.push((h.description || "").trim());
     }
   } else if (boe && boe.itemHsnMatches.length > 0 && !baseSheet) {
     for (const h of boe.itemHsnMatches) {
@@ -1103,9 +1271,14 @@ export function buildContainerBundleDraft(params: {
       rawBoeDescriptions.push((h.description || "").trim());
     }
   } else if (baseSheet && baseSheet.lines.length > 0) {
+    const usedSheetBoeIndices = new Set<number>();
     for (let idx = 0; idx < baseSheet.lines.length; idx++) {
       const sl = baseSheet.lines[idx];
-      const hsnMatch = boe ? matchBestHsnForItem(sl.itemName, idx + 1, boe.itemHsnMatches) : null;
+      const hit = boe
+        ? matchBestHsnForItem(sl.itemName, idx + 1, boe.itemHsnMatches, usedSheetBoeIndices, sl.amountForex)
+        : null;
+      if (hit) usedSheetBoeIndices.add(hit.index);
+      const hsnMatch = hit?.match || null;
       lines.push({
         ...sl,
         hsnCode: sl.hsnCode || hsnMatch?.hsnCode || "",
@@ -1189,7 +1362,10 @@ export function buildContainerBundleDraft(params: {
     INCCU1: "700001",
   };
   const consigneePin = normalizePincode(
-    extractPincodeFromText(invoice?.consigneeAddress || boe?.importerAddress || "") || ewayDraft?.toPincode || ""
+    extractPincodeFromText(boe?.importerAddress || "") ||
+      extractPincodeFromText(invoice?.consigneeAddress || "") ||
+      ewayDraft?.toPincode ||
+      ""
   );
   const resolvedFromPin = normalizePincode(
     ewayDraft?.fromPincode || baseSheet?.fromPincode || PORT_DEFAULT_PINS[portCode.toUpperCase()] || ""

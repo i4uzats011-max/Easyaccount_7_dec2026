@@ -301,11 +301,21 @@ export async function GET(request: Request) {
           SELECT
             vil.item_id::text AS item_id,
             COALESCE(
+              NULLIF(
+                SUM(CASE WHEN v.voucher_type = 'SALES' AND vil.qty::numeric > 0 AND (NULLIF(UPPER(TRIM(vil.unit_code)), '') IS NULL OR UPPER(TRIM(vil.unit_code)) = UPPER(TRIM(ii.unit))) THEN ABS(vil.taxable_amount::numeric) ELSE 0 END)
+                / NULLIF(SUM(CASE WHEN v.voucher_type = 'SALES' AND vil.qty::numeric > 0 AND (NULLIF(UPPER(TRIM(vil.unit_code)), '') IS NULL OR UPPER(TRIM(vil.unit_code)) = UPPER(TRIM(ii.unit))) THEN vil.qty::numeric ELSE 0 END), 0),
+                0
+              ),
               SUM(CASE WHEN v.voucher_type = 'SALES' AND vil.qty::numeric > 0 THEN ABS(vil.taxable_amount::numeric) ELSE 0 END)
               / NULLIF(SUM(CASE WHEN v.voucher_type = 'SALES' AND vil.qty::numeric > 0 THEN vil.qty::numeric ELSE 0 END), 0),
               0
             )::float8 AS avg_sale_rate,
             COALESCE(
+              NULLIF(
+                SUM(CASE WHEN v.voucher_type = 'PURCHASE' AND vil.qty::numeric > 0 AND (NULLIF(UPPER(TRIM(vil.unit_code)), '') IS NULL OR UPPER(TRIM(vil.unit_code)) = UPPER(TRIM(ii.unit))) THEN ABS(vil.taxable_amount::numeric) ELSE 0 END)
+                / NULLIF(SUM(CASE WHEN v.voucher_type = 'PURCHASE' AND vil.qty::numeric > 0 AND (NULLIF(UPPER(TRIM(vil.unit_code)), '') IS NULL OR UPPER(TRIM(vil.unit_code)) = UPPER(TRIM(ii.unit))) THEN vil.qty::numeric ELSE 0 END), 0),
+                0
+              ),
               SUM(CASE WHEN v.voucher_type = 'PURCHASE' AND vil.qty::numeric > 0 THEN ABS(vil.taxable_amount::numeric) ELSE 0 END)
               / NULLIF(SUM(CASE WHEN v.voucher_type = 'PURCHASE' AND vil.qty::numeric > 0 THEN vil.qty::numeric ELSE 0 END), 0),
               0
@@ -330,9 +340,11 @@ export async function GET(request: Request) {
             ) AS last_purchase_date
           FROM voucher_inventory_lines vil
           INNER JOIN vouchers v ON v.id = vil.voucher_id
+          INNER JOIN inventory_items ii ON ii.id = vil.item_id
           WHERE vil.tenant_id = ${tenantId}::uuid
             AND vil.item_id IN (${sql.join(itemIds.map((id) => sql`${id}::uuid`), sql`, `)})
             AND v.status = 'POSTED'
+            AND COALESCE(vil.entry_direction, 'OUT') <> 'NONE'
             AND v.voucher_type IN ('SALES', 'PURCHASE')
           GROUP BY vil.item_id
         `),
@@ -982,14 +994,15 @@ export async function POST(request: Request) {
       return { ok: false as const, error: `Insufficient stock: on-hand ${curQty} ${existing.unit}` };
     }
 
-    const newQty =
-      d.movementType === "PHYSICAL_ADJUST"
+    const isPhysical = d.movementType === "PHYSICAL_ADJUST";
+    const physDiff = isPhysical ? Number((effQty - curQty).toFixed(4)) : 0;
+    const newQty = isPhysical
+      ? effQty
+      : isTransfer
         ? curQty
-        : isTransfer
-          ? curQty
-          : d.movementType === "INWARD"
-            ? curQty + effQty
-            : curQty - effQty;
+        : d.movementType === "INWARD"
+          ? curQty + effQty
+          : curQty - effQty;
     const effectiveUnitCost = d.movementType === "INWARD" ? effCost : curAvg;
     const denom = Math.max(0, curQty) + effQty;
     const newAvgCost =
@@ -1018,9 +1031,10 @@ export async function POST(request: Request) {
       qty: d.qty.toFixed(4),
       alt_qty: (d.altQty || 0).toFixed(4),
       alt_unit_code: d.altUnitCode.trim().toUpperCase(),
+      batch_phys_diff: physDiff.toFixed(4),
       unit_quantities: JSON.stringify(mergedUnitMap),
       unit_cost: effectiveUnitCost.toFixed(4),
-      total_value: (effQty * effectiveUnitCost).toFixed(2),
+      total_value: (isPhysical ? Math.abs(physDiff) * effectiveUnitCost : effQty * effectiveUnitCost).toFixed(2),
       movement_date: d.movementDate,
       reference_note: d.referenceNote,
     });

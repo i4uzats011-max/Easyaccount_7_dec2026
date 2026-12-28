@@ -590,7 +590,13 @@ export async function POST(request: Request) {
     entityPincodeOverride: draft.toPincode || entityMeta?.pincode || undefined,
     preserveBoeIgstTotal: true,
   });
-  const ewayValidation = validateNicBoeEwayJson(ewayJsonPayload);
+  const ewayValidation = validateNicBoeEwayJson(ewayJsonPayload, {
+    totalAssessableInr: boe?.totalAssessableValueInr || draft.totalAssessableInr,
+    bcdInr: boe?.bcdInr ?? draft.bcdInr,
+    swsInr: boe?.swsInr ?? draft.swsInr,
+    caidcOrOtherDutyInr: boe?.caidcOrOtherDutyInr ?? draft.caidcOrOtherDutyInr,
+    totalIgstInr: boe?.igstInr || draft.totalIgstInr,
+  });
 
   // Rule #22 + #23: Tally XML uses verbatim `tally_original_name` when matched, else clean Pass-1 <STOCKITEM ACTION="Create">
   const tallyXmlPreview = buildQuickTallyImportXml({

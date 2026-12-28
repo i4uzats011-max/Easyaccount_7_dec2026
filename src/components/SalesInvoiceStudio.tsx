@@ -108,6 +108,10 @@ import {
   type OrderPipelineStage,
 } from "@/lib/order-workflow";
 import { buildStudioTallyXml, type StudioTallyXmlLedgerLeg } from "@/lib/tally-studio-xml";
+import {
+  CREDIT_DEBIT_NOTE_CATALOG,
+  type NoteReasonCode,
+} from "@/lib/credit-debit-note-engine";
 import { serializeImportArchive, type ImportArchiveDocument } from "@/lib/import-archive";
 import { useAppDispatch } from "@/store";
 import { notifySaveSuccess, setRecentSavedIds } from "@/store/erpSlice";
@@ -683,9 +687,9 @@ interface SalesInvoiceStudioProps {
   entities: Entity[];
   selectedEntityId: string;
   onSelectEntityId: (id: string) => void;
-  voucherType: "SALES" | "PURCHASE" | "JOURNAL" | "MANUFACTURING";
+  voucherType: "SALES" | "PURCHASE" | "CREDIT_NOTE" | "DEBIT_NOTE" | "JOURNAL" | "MANUFACTURING";
   onSwitchVoucherType: (
-    next: "SALES" | "PURCHASE" | "BANK" | "JOURNAL" | "EXPENSE" | "INTER_BRANCH" | "PAYROLL" | "MANUFACTURING"
+    next: "SALES" | "PURCHASE" | "CREDIT_NOTE" | "DEBIT_NOTE" | "BANK" | "JOURNAL" | "EXPENSE" | "INTER_BRANCH" | "PAYROLL" | "MANUFACTURING"
   ) => void;
   accounts: GlAccount[];
   trialBalance?: Array<{ accountId: string; netBalance: number }>;
@@ -848,6 +852,54 @@ export function SalesInvoiceStudio({
   const isJournal = voucherType === "JOURNAL";
   const isStockJournal = voucherType === "MANUFACTURING";
   const isSales = voucherType === "SALES";
+  const isCreditNote = voucherType === "CREDIT_NOTE";
+  const isDebitNote = voucherType === "DEBIT_NOTE";
+  const isNote = isCreditNote || isDebitNote;
+  const [noteReason, setNoteReason] = useState<NoteReasonCode>(() =>
+    voucherType === "DEBIT_NOTE" ? "PURCHASE_RETURN_PHYSICAL" : "SALES_RETURN_PHYSICAL"
+  );
+  const noteReasonOptions = useMemo(
+    () => (isNote ? CREDIT_DEBIT_NOTE_CATALOG.filter((c) => c.noteType === voucherType) : []),
+    [isNote, voucherType]
+  );
+  const noteMeta = useMemo(
+    () =>
+      isNote
+        ? noteReasonOptions.find((c) => c.code === noteReason) ?? noteReasonOptions[0] ?? null
+        : null,
+    [isNote, noteReasonOptions, noteReason]
+  );
+  const isSalesDebitNote = isDebitNote && noteMeta?.code === "UPWARD_PRICE_REVISION_SALES";
+  const isCommercialNote = isNote && noteMeta !== null && !noteMeta.reversesGst;
+  const isPartyDebit = isSales || isDebitNote;
+  const useRevenueSide = isSales || isCreditNote || isSalesDebitNote;
+  const taxPoolIsOutput = isSales || isCreditNote || isSalesDebitNote;
+  const activeEntryDirection: "IN" | "OUT" | "NONE" = isSales
+    ? "OUT"
+    : isCreditNote
+      ? (noteMeta?.affectsInventory ?? "IN")
+      : isDebitNote
+        ? (noteMeta?.affectsInventory ?? "OUT")
+        : "IN";
+
+  useEffect(() => {
+    if (alteringVoucher) return;
+    queueMicrotask(() => {
+      if (voucherType === "CREDIT_NOTE") {
+        setNoteReason((prev) =>
+          CREDIT_DEBIT_NOTE_CATALOG.some((c) => c.code === prev && c.noteType === "CREDIT_NOTE")
+            ? prev
+            : "SALES_RETURN_PHYSICAL"
+        );
+      } else if (voucherType === "DEBIT_NOTE") {
+        setNoteReason((prev) =>
+          CREDIT_DEBIT_NOTE_CATALOG.some((c) => c.code === prev && c.noteType === "DEBIT_NOTE")
+            ? prev
+            : "PURCHASE_RETURN_PHYSICAL"
+        );
+      }
+    });
+  }, [voucherType, alteringVoucher]);
 
   const currentEntity = useMemo(
     () => entities.find((e) => e.id === selectedEntityId) ?? entities[0] ?? null,
@@ -1110,7 +1162,12 @@ export function SalesInvoiceStudio({
       : [];
     const base = isSales
       ? [...DEFAULT_SALES_SERIES, ...pipelineSalesExtras]
-      : [...DEFAULT_PURCHASE_SERIES, ...pipelinePurchaseExtras];
+      : isCreditNote
+        ? [{ id: "credit_note", voucherType: "SALES" as const, name: "Credit Note (Sec 34)", prefix: "CN", separator: "-" as const, startNumber: 1, docType: "TAX_INVOICE" as const, isDefault: true }]
+        : isDebitNote
+          ? [{ id: "debit_note", voucherType: "PURCHASE" as const, name: "Debit Note (Sec 34)", prefix: "DN", separator: "-" as const, startNumber: 1, docType: "TAX_INVOICE" as const, isDefault: true }]
+          : [...DEFAULT_PURCHASE_SERIES, ...pipelinePurchaseExtras];
+    if (isNote) return base;
     const modeKey = isSales ? "SALES" : "PURCHASE";
     const overrides = new Map(
       configuredSeries
@@ -1122,12 +1179,12 @@ export function SalesInvoiceStudio({
       (c) => (!c.voucherType || c.voucherType === modeKey) && !base.some((b) => b.id === c.id)
     );
     return [...mergedBuiltIns, ...extras];
-  }, [isSales, configuredSeries, orderPipelineOn]);
+  }, [isSales, isCreditNote, isDebitNote, isNote, configuredSeries, orderPipelineOn]);
 
   const defaultSeriesIdForMode = useMemo(() => {
     const explicitDef = seriesOptions.find((s) => s.isDefault);
-    return explicitDef?.id ?? (isSales ? "tax_inv" : "pur_inv");
-  }, [seriesOptions, isSales]);
+    return explicitDef?.id ?? (isCreditNote ? "credit_note" : isDebitNote ? "debit_note" : isSales ? "tax_inv" : "pur_inv");
+  }, [seriesOptions, isSales, isCreditNote, isDebitNote]);
 
   const [selectedSeriesId, setSelectedSeriesId] = useState<string>(isSales ? "tax_inv" : "pur_inv");
   const activeSeries = useMemo(
@@ -1226,7 +1283,7 @@ export function SalesInvoiceStudio({
       setManualFxOverride(false);
       setAs11RateMeta(null);
     });
-  }, [isSales, defaultSeriesIdForMode, alteringVoucher, primaryCurrency.code]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [voucherType, isSales, defaultSeriesIdForMode, alteringVoucher, primaryCurrency.code]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // Header fields (Auto-populated continuous series & Smart Tally Date)
   const invoiceFormRef = useRef<HTMLDivElement | null>(null);
@@ -1502,12 +1559,12 @@ export function SalesInvoiceStudio({
   // Smart Primary Purchase / Sales Ledger Filtering (strictly Purchase/Sales Heads by default, optional Show All toggle)
   const [showAllPrimaryLedgers, setShowAllPrimaryLedgers] = useState(false);
   const primaryGroupAccounts = useMemo(() => {
-    const preferredGroup = isSales ? "REVENUE" : "EXPENSE";
+    const preferredGroup = useRevenueSide ? "REVENUE" : "EXPENSE";
     const groupAccs = accounts.filter((a) => a.account_group === preferredGroup);
     if (showAllPrimaryLedgers) {
       return groupAccs.length > 0 ? groupAccs : accounts;
     }
-    if (!isSales) {
+    if (!useRevenueSide) {
       const strictPurchase = groupAccs.filter((a) => {
         const sg = (a.sub_group || "").toLowerCase();
         const nm = (a.name || "").toLowerCase();
@@ -1516,8 +1573,13 @@ export function SalesInvoiceStudio({
         return isPurchaseHead || isPurchaseName;
       });
       const baseList = strictPurchase.length > 0 ? strictPurchase : groupAccs;
-      const preferImport = enableImportExport || activeSeries?.id === "pur_import";
+      const preferImport = !isNote && (enableImportExport || activeSeries?.id === "pur_import");
       return [...baseList].sort((a, b) => {
+        if (isDebitNote) {
+          const aRet = /return|claim|price\s*diff|rebate/i.test(a.name) ? 1 : 0;
+          const bRet = /return|claim|price\s*diff|rebate/i.test(b.name) ? 1 : 0;
+          if (aRet !== bRet) return bRet - aRet;
+        }
         const aImp = /import/i.test(a.name) ? 1 : 0;
         const bImp = /import/i.test(b.name) ? 1 : 0;
         if (preferImport && aImp !== bImp) return bImp - aImp;
@@ -1533,8 +1595,16 @@ export function SalesInvoiceStudio({
       return /^sales/i.test(sg) || (/sale/i.test(nm) && !/interest|discount|refund|gain/i.test(nm));
     });
     const baseSales = strictSales.length > 0 ? strictSales : groupAccs;
-    return baseSales.length > 0 ? baseSales : accounts;
-  }, [accounts, isSales, showAllPrimaryLedgers, enableImportExport, activeSeries?.id]);
+    const sortedSales = isCreditNote
+      ? [...baseSales].sort((a, b) => {
+          const aRet = /return|credit\s*note|price\s*diff|allowance/i.test(a.name) ? 1 : 0;
+          const bRet = /return|credit\s*note|price\s*diff|allowance/i.test(b.name) ? 1 : 0;
+          if (aRet !== bRet) return bRet - aRet;
+          return a.name.localeCompare(b.name);
+        })
+      : baseSales;
+    return sortedSales.length > 0 ? sortedSales : accounts;
+  }, [accounts, useRevenueSide, isNote, isDebitNote, isCreditNote, showAllPrimaryLedgers, enableImportExport, activeSeries?.id]);
   const [mainLedgerId, setMainLedgerId] = useState<string>("");
   const resolvedMainLedgerId =
     primaryGroupAccounts.find((a) => a.id === mainLedgerId)?.id ??
@@ -1543,10 +1613,10 @@ export function SalesInvoiceStudio({
     "";
 
   const partyGroupAccounts = useMemo(() => {
-    const preferredGroup = isSales ? "ASSET" : "LIABILITY";
+    const preferredGroup = useRevenueSide ? "ASSET" : "LIABILITY";
     const matching = accounts.filter((a) => a.account_group === preferredGroup);
     return matching.length > 0 ? matching : accounts;
-  }, [accounts, isSales]);
+  }, [accounts, useRevenueSide]);
   const [partyGlId, setPartyGlId] = useState("");
   // Party selection
   const [partyQuery, setPartyQuery] = useState("");
@@ -1951,11 +2021,11 @@ export function SalesInvoiceStudio({
             isImportExportContext ||
               (ownStateEarly && partyStateCodeEarly && ownStateEarly !== partyStateCodeEarly)
           );
-  const isImportPurchaseMode = !isSales && isImportExportContext;
+  const isImportPurchaseMode = voucherType === "PURCHASE" && isImportExportContext;
   const dutyLedgers = useMemo(() => getDutyEligibleLedgers(accounts), [accounts]);
   const taxLedgers = useMemo(
-    () => filterTaxLedgersForMode({ accounts, isSales, isImport: isImportPurchaseMode }),
-    [accounts, isSales, isImportPurchaseMode]
+    () => filterTaxLedgersForMode({ accounts, isSales: taxPoolIsOutput, isImport: isImportPurchaseMode }),
+    [accounts, taxPoolIsOutput, isImportPurchaseMode]
   );
   const dominantGstRate = useMemo(() => {
     const firstNonZero = rows.find((r) => Number(r.gstRate) > 0);
@@ -1965,37 +2035,37 @@ export function SalesInvoiceStudio({
     () =>
       pickBestTaxLedgerId({
         accounts,
-        isSales,
+        isSales: taxPoolIsOutput,
         isImport: isImportPurchaseMode,
         isInterState: true,
         head: "IGST",
         rate: dominantGstRate,
       }),
-    [accounts, isSales, isImportPurchaseMode, dominantGstRate]
+    [accounts, taxPoolIsOutput, isImportPurchaseMode, dominantGstRate]
   );
   const resolvedCgstLedgerId = useMemo(
     () =>
       pickBestTaxLedgerId({
         accounts,
-        isSales,
+        isSales: taxPoolIsOutput,
         isImport: false,
         isInterState: false,
         head: "CGST",
         rate: dominantGstRate,
       }),
-    [accounts, isSales, dominantGstRate]
+    [accounts, taxPoolIsOutput, dominantGstRate]
   );
   const resolvedSgstLedgerId = useMemo(
     () =>
       pickBestTaxLedgerId({
         accounts,
-        isSales,
+        isSales: taxPoolIsOutput,
         isImport: false,
         isInterState: false,
         head: "SGST",
         rate: dominantGstRate,
       }),
-    [accounts, isSales, dominantGstRate]
+    [accounts, taxPoolIsOutput, dominantGstRate]
   );
   const [gstTaxLedgerId, setGstTaxLedgerId] = useState("");
   const resolvedGstLedgerId =
@@ -2712,6 +2782,46 @@ export function SalesInvoiceStudio({
   // Load voucher when altering from Daybook / Purchase / Sales list (prefers real voucher_inventory_lines)
   if (alteringVoucher && alterKey && alterKey !== loadedAlterId) {
     setLoadedAlterId(alterKey);
+    if (alteringVoucher.voucher_type === "CREDIT_NOTE" || alteringVoucher.voucher_type === "DEBIT_NOTE") {
+      const sub = (alteringVoucher.voucher_sub_type || "").trim().toUpperCase();
+      const matchedCatalog = CREDIT_DEBIT_NOTE_CATALOG.find(
+        (c) => c.noteType === alteringVoucher.voucher_type && c.code === sub
+      );
+      if (matchedCatalog) {
+        setNoteReason(matchedCatalog.code);
+      } else if ((alteringVoucher.gst_return_section || "").toUpperCase() === "EXCLUDED") {
+        setNoteReason(
+          alteringVoucher.voucher_type === "CREDIT_NOTE" ? "COMMERCIAL_CN_NO_GST" : "COMMERCIAL_DN_NO_GST"
+        );
+      } else if (
+        alteringInventoryLines.length > 0 &&
+        alteringInventoryLines.every((il) => (il as { entry_direction?: string }).entry_direction === "NONE")
+      ) {
+        setNoteReason(
+          alteringVoucher.voucher_type === "CREDIT_NOTE" ? "VALUE_REDUCTION_PRICE_DIFF" : "VALUE_REDUCTION_SUPPLIER"
+        );
+      } else {
+        setNoteReason(
+          alteringVoucher.voucher_type === "CREDIT_NOTE" ? "SALES_RETURN_PHYSICAL" : "PURCHASE_RETURN_PHYSICAL"
+        );
+      }
+    }
+    const alterRoundOff = Number((alteringVoucher as { round_off_amount?: string | number }).round_off_amount || 0);
+    if (Math.abs(alterRoundOff) > 0.004) {
+      setAutoRoundOff(false);
+      setManualRoundOff(String(Number(alterRoundOff.toFixed(2))));
+    } else {
+      setAutoRoundOff(true);
+      setManualRoundOff("0");
+    }
+    const alterTdsAmt = Number(alteringVoucher.tds_amount || 0);
+    const alterTaxableAmt = Number(alteringVoucher.taxable_amount || 0);
+    if (alterTdsAmt > 0 && alterTaxableAmt > 0) {
+      const pct = Number(((alterTdsAmt / alterTaxableAmt) * 100).toFixed(2));
+      setTdsRate(String(pct));
+    } else {
+      setTdsRate("0");
+    }
     setCustomVoucherNo(alteringVoucher.voucher_number);
     setSupplierBillNoCustomized(
       Boolean(alteringVoucher.supplier_invoice_no && alteringVoucher.supplier_invoice_no !== alteringVoucher.voucher_number)
@@ -2920,8 +3030,11 @@ export function SalesInvoiceStudio({
       const itemLedgerIds = new Set(
         alteringInventoryLines.map((il) => il.accounting_ledger_id).filter((x): x is string => Boolean(x))
       );
+      const altIsPartyDebit =
+        alteringVoucher.voucher_type === "SALES" || alteringVoucher.voucher_type === "DEBIT_NOTE";
       const alterExtracted = extractSafeAlterAdditionalLedgers({
-        isSales,
+        isSales: alteringVoucher.voucher_type === "SALES",
+        isPartyDebit: altIsPartyDebit,
         alteringLines,
         accounts,
         partyName: alteringVoucher.party_name || "",
@@ -2929,17 +3042,21 @@ export function SalesInvoiceStudio({
         voucherTaxableAmount: Number(alteringVoucher.taxable_amount || 0),
         isForeignImport: alterIsForeign,
         fxRate: alterFx > 0 ? alterFx : 1,
-        skipBoeDutyLines: Boolean(alterImpExp && !isSales),
+        skipBoeDutyLines: Boolean(alterImpExp && alteringVoucher.voucher_type === "PURCHASE"),
       });
       const restoredCharges: AdditionalLedgerRow[] = alterExtracted.charges;
       const altBcdSum = alterExtracted.boeBcdSum;
       const altSwsSum = alterExtracted.boeSwsSum;
+      const altCaidcSum = alterExtracted.boeCaidcSum;
+      const altFineSum = alterExtracted.boeFineSum;
       const altIgstSum = alterExtracted.boeIgstSum;
       const altDutyPayableSum = alterExtracted.boeDutyPayableSum;
-      if (alterImpExp && !isSales && (altBcdSum > 0 || altSwsSum > 0 || altDutyPayableSum > 0)) {
+      if (alterImpExp && !isSales && (altBcdSum > 0 || altSwsSum > 0 || altCaidcSum > 0 || altFineSum > 0 || altDutyPayableSum > 0)) {
         setBoeDutySeparateMode(true);
         setBoeBcdInr(altBcdSum > 0 ? String(Number(altBcdSum.toFixed(2))) : "");
         setBoeSwsInr(altSwsSum > 0 ? String(Number(altSwsSum.toFixed(2))) : "");
+        setBoeCaidcInr(altCaidcSum > 0 ? String(Number(altCaidcSum.toFixed(2))) : "");
+        setBoeFineInr(altFineSum > 0 ? String(Number(altFineSum.toFixed(2))) : "");
         setBoeExplicitIgstInr(altIgstSum > 0 ? String(Number(altIgstSum.toFixed(2))) : "");
       }
       setAdditionalLedgers(restoredCharges);
@@ -3028,17 +3145,24 @@ export function SalesInvoiceStudio({
       );
     } else {
       setAdditionalLedgers([]);
+      const altIsPartyDebit =
+        alteringVoucher.voucher_type === "SALES" || alteringVoucher.voucher_type === "DEBIT_NOTE";
+      const altIsRevenue =
+        alteringVoucher.voucher_type === "SALES" ||
+        alteringVoucher.voucher_type === "CREDIT_NOTE" ||
+        (alteringVoucher.voucher_type === "DEBIT_NOTE" &&
+          /UPWARD_PRICE_REVISION_SALES/i.test(alteringVoucher.voucher_sub_type || ""));
       const revAccIds = new Set(
         accounts
           .filter(
             (a) =>
-              a.account_group === (isSales ? "REVENUE" : "EXPENSE") ||
-              /purchase|sales|import|export|direct/i.test(`${a.name} ${a.sub_group} ${a.parent_group_name}`)
+              a.account_group === (altIsRevenue ? "REVENUE" : "EXPENSE") ||
+              /purchase|sales|return|import|export|direct/i.test(`${a.name} ${a.sub_group} ${a.parent_group_name}`)
           )
           .map((a) => a.id)
       );
       const itemLines = alteringLines.filter(
-        (l) => revAccIds.has(l.account_id) && Number(isSales ? l.credit : l.debit) > 0
+        (l) => revAccIds.has(l.account_id) && Number(altIsPartyDebit ? l.credit : l.debit) > 0
       );
       if (itemLines.length > 0) {
         setMainLedgerId(itemLines[0].account_id);
@@ -3048,7 +3172,7 @@ export function SalesInvoiceStudio({
             const nlIdx = rawDesc.indexOf("\n");
             const mainTitle = nlIdx >= 0 ? rawDesc.slice(0, nlIdx) : rawDesc;
             const extraDesc = nlIdx >= 0 ? rawDesc.slice(nlIdx + 1) : "";
-            const amtVal = Number(isSales ? l.credit : l.debit);
+            const amtVal = Number(altIsPartyDebit ? l.credit : l.debit);
             const displayAmt = alterIsForeign && alterFx > 1 ? Number((amtVal / alterFx).toFixed(6)) : amtVal;
             return {
               id: `alt_${idx}_${l.id}`,
@@ -3194,6 +3318,7 @@ export function SalesInvoiceStudio({
   const computed = useMemo(() => {
     const isBillOfSupply =
       !isGstActive ||
+      isCommercialNote ||
       activeSeries.docType === "BILL_OF_SUPPLY" ||
       (isSales && (enableImportExport || activeSeries.id === "export_sez") && exportTaxMode === "LUT_ZERO");
 
@@ -3275,16 +3400,22 @@ export function SalesInvoiceStudio({
     );
 
     const goodsTaxableTotal = Number(rowDetails.reduce((s, r) => s + r.taxableValue, 0).toFixed(2));
+    const goodsTaxableTotalInr = Number(rowDetails.reduce((s, r) => s + r.taxableValueInr, 0).toFixed(2));
+    const additionalTaxableNetInr = Number(
+      addDetails.reduce((s, a) => s + a.taxableBasis * fxRateSafe, 0).toFixed(2)
+    );
+    const addCgst = isInterState ? 0 : Number((additionalTaxNet / 2).toFixed(2));
+    const addSgst = isInterState ? 0 : Number((additionalTaxNet - addCgst).toFixed(2));
     const cgstTotal = Number(
       (
         rowDetails.filter((r) => !r.isRcm).reduce((s, r) => s + r.cgstAmt, 0) +
-        (isInterState ? 0 : additionalTaxNet / 2)
+        addCgst
       ).toFixed(2)
     );
     const sgstTotal = Number(
       (
         rowDetails.filter((r) => !r.isRcm).reduce((s, r) => s + r.sgstAmt, 0) +
-        (isInterState ? 0 : additionalTaxNet / 2)
+        addSgst
       ).toFixed(2)
     );
     const igstTotal = Number(
@@ -3297,7 +3428,9 @@ export function SalesInvoiceStudio({
     const invoiceGstTotal = Number((cgstTotal + sgstTotal + igstTotal + cessTotal).toFixed(2));
     const rcmGstTotal = Number(rowDetails.filter((r) => r.isRcm).reduce((s, r) => s + r.gstAmt, 0).toFixed(2));
     const isForeignImportNoGst =
-      !isSales && (enableImportExport || activeSeries.id === "pur_import") && (boeDutySeparateMode || applyAs2BoeLoading);
+      voucherType === "PURCHASE" &&
+      (enableImportExport || activeSeries.id === "pur_import") &&
+      (boeDutySeparateMode || applyAs2BoeLoading);
     const gstForPartyGrandTotal = isForeignImportNoGst ? 0 : invoiceGstTotal;
     const rawTotal = itemsSubtotal + additionalChargesNet + gstForPartyGrandTotal;
     const roundVal = autoRoundOff
@@ -3334,21 +3467,21 @@ export function SalesInvoiceStudio({
       boeBcdInr.trim() !== "" && Number(boeBcdInr) >= 0
         ? Number(boeBcdInr)
         : Number(((assessableValueInr * (Number(boeBcdPct) || 0)) / 100).toFixed(2));
+    const caidcAmt = Number(boeCaidcInr) || 0;
     const swsAmt =
       boeSwsInr.trim() !== "" && Number(boeSwsInr) >= 0
         ? Number(boeSwsInr)
-        : Number(((bcdAmt * (Number(boeSwsPct) || 0)) / 100).toFixed(2));
-    const caidcAmt = Number(boeCaidcInr) || 0;
+        : Number((((bcdAmt + caidcAmt) * (Number(boeSwsPct) || 0)) / 100).toFixed(2));
     const fineAmt = Number(boeFineInr) || 0;
     const as2NonCreditableDuty = Number((bcdAmt + swsAmt + caidcAmt).toFixed(2));
-    // Avoid double-adding BCD+SWS when rowCustomAssessableSum already holds Sec 3(7) Taxable Value (AV+BCD+SWS)
+    // Avoid double-adding BCD+SWS+CAIDC when rowCustomAssessableSum already holds Sec 3(7) Taxable Value (AV+BCD+SWS+CAIDC)
     const rowAlreadyIncludesDuty =
       isForeignImportNoGst &&
       rowDetails.some(
         (r) =>
           r.useCustomTaxable &&
           Number(r.customTaxableValue) > 0 &&
-          (Number(r.boeBcdAmt) || 0) + (Number(r.boeSwsAmt) || 0) > 0
+          (Number(r.boeBcdAmt) || 0) + (Number(r.boeSwsAmt) || 0) + (Number(r.boeCaidcAmt) || 0) > 0
       );
     const igstCustomsBase = rowAlreadyIncludesDuty
       ? assessableValueInr
@@ -3375,6 +3508,8 @@ export function SalesInvoiceStudio({
       additionalChargesPositive,
       additionalDiscountsPositive,
       goodsTaxableTotal,
+      goodsTaxableTotalInr,
+      additionalTaxableNetInr,
       cgstTotal,
       sgstTotal,
       igstTotal,
@@ -3394,6 +3529,7 @@ export function SalesInvoiceStudio({
       caidcAmt,
       fineAmt,
       as2NonCreditableDuty,
+      igstCustomsBase,
       boeIgstItcAmt,
       as2LandedCost,
       totalCustomsChallan,
@@ -3402,6 +3538,8 @@ export function SalesInvoiceStudio({
   }, [
     isGstActive,
     isSales,
+    isCommercialNote,
+    voucherType,
     enableImportExport,
     activeSeries.id,
     activeSeries.docType,
@@ -4603,91 +4741,72 @@ export function SalesInvoiceStudio({
       return;
     }
     const amt = Math.max(sjTotals.destTotal, sjTotals.sourceTotal, 0);
+    const inventoryLines = [
+      ...validSrc.map((s) => {
+        const qty = Number(s.qty) || 0;
+        const rate = Number(s.rate) || 0;
+        return {
+          itemId: s.itemId || null,
+          itemName: s.itemName.trim(),
+          godownName: s.godown || "Main Location",
+          entryDirection: "OUT" as const,
+          qty,
+          billedQty: qty,
+          unitCode: (s.unit || "PCS").toUpperCase(),
+          rate,
+          rateUnitCode: (s.unit || "PCS").toUpperCase(),
+          taxableAmount: Number((qty * rate).toFixed(2)),
+        };
+      }),
+      ...validDst.map((d) => {
+        const qty = Number(d.qty) || 0;
+        const rate = Number(d.rate) || 0;
+        return {
+          itemId: d.itemId || null,
+          itemName: d.itemName.trim(),
+          godownName: d.godown || "Main Location",
+          entryDirection: "IN" as const,
+          qty,
+          billedQty: qty,
+          unitCode: (d.unit || "PCS").toUpperCase(),
+          rate,
+          rateUnitCode: (d.unit || "PCS").toUpperCase(),
+          taxableAmount: Number((qty * rate).toFixed(2)),
+        };
+      }),
+    ];
     setBusy(true);
     onError(null);
     try {
-      for (const s of validSrc) {
-        if (s.itemId) {
-          const mvRes = await fetch("/api/accounting/inventory", {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({
-              action: "post_movement",
-              tenantId,
-              entityId: currentEntity.id,
-              itemId: s.itemId,
-              movementType: "OUTWARD",
-              qty: Number(s.qty),
-              unitCode: s.unit || "PCS",
-              godownName: s.godown || "Main Location",
-              unitCost: Number(s.rate) || 0,
-              movementDate: postingDate,
-              referenceNote: `Stock Transfer Out (${s.godown})`,
-              allowNegativeStock: true,
-            }),
-          });
-          if (!mvRes.ok) {
-            const mvErr = await mvRes.json().catch(() => ({}));
-            throw new Error(typeof mvErr.error === "string" ? mvErr.error : "Source movement failed unit lock check");
-          }
-        }
-      }
-      for (const d of validDst) {
-        if (d.itemId) {
-          const mvRes = await fetch("/api/accounting/inventory", {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({
-              action: "post_movement",
-              tenantId,
-              entityId: currentEntity.id,
-              itemId: d.itemId,
-              movementType: "INWARD",
-              qty: Number(d.qty),
-              unitCode: d.unit || "PCS",
-              godownName: d.godown || "Main Location",
-              unitCost: Number(d.rate) || 0,
-              movementDate: postingDate,
-              referenceNote: `Stock Transfer In (${d.godown})`,
-              allowNegativeStock: true,
-            }),
-          });
-          if (!mvRes.ok) {
-            const mvErr = await mvRes.json().catch(() => ({}));
-            throw new Error(typeof mvErr.error === "string" ? mvErr.error : "Destination movement failed unit lock check");
-          }
-        }
-      }
-      if (amt > 0 && accounts.length >= 1) {
-        const assetAcc = accounts.find((a) => a.account_group === "ASSET")?.id ?? accounts[0].id;
-        const expAcc = accounts.find((a) => a.account_group === "EXPENSE")?.id ?? accounts[1]?.id ?? assetAcc;
-        const res = await fetch("/api/accounting/vouchers", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            tenantId,
-            entityId: currentEntity.id,
-            voucherType: "MANUFACTURING",
-            voucherPrefix: "SJ",
-            postingDate,
-            narration: narration || "Stock Transfer / Material Conversion",
-            partyName: "Stock Transfer",
-            taxableAmount: amt,
-            gstAmount: 0,
-            tdsAmount: 0,
-            lines: [
-              { accountId: assetAcc, debit: amt, credit: 0, itemDescription: validDst[0]?.itemName || "Produced", description: "Destination Stock" },
-              { accountId: expAcc, debit: 0, credit: amt, itemDescription: validSrc[0]?.itemName || "Consumed", description: "Source Consumption" },
-            ],
-          }),
-        });
-        const json = await res.json();
-        if (!res.ok) throw new Error(json.error ?? "Failed to post Stock Transfer");
-        setSavedInvoice({ id: json.voucher.id, voucher_number: json.voucher.voucher_number, public_share_id: json.voucher.public_share_id || undefined });
-        onStatus(`Saved Stock Transfer ${json.voucher.voucher_number}!`);
-      } else {
-        onStatus("Saved Stock Transfer quantity adjustments!");
-      }
+      // Atomic single-transaction Stock Journal voucher: avoids partial commits, links movements to voucher_id
+      // for clean alteration/deletion reversal, and avoids distorting Balance Sheet/P&L with synthetic GL legs.
+      const res = await fetch("/api/accounting/vouchers", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          tenantId,
+          entityId: currentEntity.id,
+          voucherType: "STOCK_JOURNAL",
+          voucherSubType: "Stock Transfer / Material Conversion",
+          voucherPrefix: "SJ",
+          postingDate,
+          narration: narration || "Stock Transfer / Material Conversion",
+          partyName: "Stock Transfer",
+          taxableAmount: amt,
+          gstAmount: 0,
+          tdsAmount: 0,
+          inventoryLines,
+          lines: [],
+        }),
+      });
+      const json = await res.json();
+      if (!res.ok) throw new Error(formatApiError(json.error, "Failed to post Stock Transfer"));
+      setSavedInvoice({
+        id: json.voucher.id,
+        voucher_number: json.voucher.voucher_number,
+        public_share_id: json.voucher.public_share_id || undefined,
+      });
+      onStatus(`Saved atomic Stock Transfer ${json.voucher.voucher_number}!`);
       await onReloadWorkspace();
     } catch (err) {
       onError(err instanceof Error ? err.message : "Stock Transfer error");
@@ -4841,27 +4960,68 @@ export function SalesInvoiceStudio({
       const fxNote = activeCurrency.isSecondary
         ? ` [${activeCurrency.code} ${computed.grandTotal.toFixed(2)} @ ${primaryCurrency.symbol}${fx} = ${primaryCurrency.symbol}${grandTotalBase.toFixed(2)}]`
         : "";
+      const isServiceJvPostPre = voucherType === "PURCHASE" && serviceJvMode;
+      const stageSpecPre = ORDER_PIPELINE_SPECS[currentOrderStage];
+      const isOptionalPre =
+        !isNote &&
+        !isServiceJvPostPre &&
+        (currentOrderStage === "PROFORMA_INVOICE" ||
+          currentOrderStage === "SALES_ORDER" ||
+          currentOrderStage === "PURCHASE_REQUIREMENT" ||
+          currentOrderStage === "PURCHASE_ORDER");
+      const tdsBase = Number((computed.tdsVal * fx).toFixed(2));
+      const cleanTdsSec = tdsSection.replace(/[^A-Za-z0-9]/g, "");
+      const tdsSecRx = cleanTdsSec ? new RegExp(`\\btds\\b.*${cleanTdsSec}`, "i") : null;
+      const tdsGlAccount =
+        tdsBase > 0 && !isOptionalPre && !isNote && !isServiceJvPostPre && !isImportPurchaseMode
+          ? (isSales
+              ? accounts.find((a) => a.account_group === "ASSET" && tdsSecRx?.test(a.name)) ??
+                accounts.find((a) => a.account_group === "ASSET" && /\btds\b.*(?:rec|asset|claim|credit)/i.test(a.name)) ??
+                accounts.find((a) => a.account_group === "ASSET" && /\btds\b/i.test(a.name))
+              : accounts.find((a) => a.account_group === "LIABILITY" && tdsSecRx?.test(a.name)) ??
+                accounts.find((a) => a.account_group === "LIABILITY" && /\btds\b.*(?:pay|deduct)/i.test(a.name)) ??
+                accounts.find((a) => a.account_group === "LIABILITY" && /\btds\b/i.test(a.name))) ?? null
+          : null;
+      const partyAmountBase = tdsGlAccount
+        ? Number(Math.max(0, grandTotalBase - tdsBase).toFixed(2))
+        : grandTotalBase;
+      const roundOffAccount =
+        accounts.find((a) => /^(?:round(?:ing)?\s*[-_]?\s*off|roundoff)$/i.test(a.name.trim())) ??
+        accounts.find((a) => /\bround(?:ing)?\s*off\b/i.test(a.name)) ??
+        null;
 
-      // Party Receivable / Payable line
+      // Party Receivable / Payable line (Dr on Sales & Debit Note; Cr on Purchase & Credit Note)
       lines.push({
         accountId: resolvedPartyGlId,
-        debit: isSales ? grandTotalBase : 0,
-        credit: isSales ? 0 : grandTotalBase,
+        debit: isPartyDebit ? partyAmountBase : 0,
+        credit: isPartyDebit ? 0 : partyAmountBase,
         hsnCode: computed.rowDetails[0]?.hsnCode ?? "",
         gstRate: computed.rowDetails[0]?.gstPct ?? 0,
         isRcm: computed.rcmGstTotal > 0,
         isPartyLedger: true,
         itemDescription: partyName || activeSeries.name,
-        description: `${activeSeries.name}: ${partyName || "Walk-in Party"}${fxNote}`,
+        description: `${activeSeries.name}: ${partyName || "Walk-in Party"}${tdsGlAccount ? ` (Net of TDS ${tdsSection} ₹${tdsBase.toFixed(2)})` : ""}${fxNote}`,
       });
+      if (tdsGlAccount && tdsBase > 0) {
+        lines.push({
+          accountId: tdsGlAccount.id,
+          debit: isSales ? tdsBase : 0,
+          credit: isSales ? 0 : tdsBase,
+          hsnCode: "",
+          gstRate: 0,
+          isRcm: false,
+          itemDescription: `TDS ${tdsSection}`,
+          description: `TDS ${isSales ? "Receivable" : "Payable"} u/s ${tdsSection} @ ${tdsRate}%`,
+        });
+      }
 
       let autoHeaderIgst = 0;
       let autoHeaderCgst = 0;
       let autoHeaderSgst = 0;
       let autoHeaderCess = 0;
 
-      // Item rows against selected per-item Sales/Purchase ledger (AS-2: Purchase includes Freight + Non-Creditable BCD+SWS when Import BOE mode is active)
-      if (!isSales && isImportExportContext && applyAs2BoeLoading && computed.as2LandedCost > 0) {
+      // Item rows against selected per-item Sales/Purchase/Return ledger (AS-2: Purchase includes Freight + Non-Creditable BCD+SWS when Import BOE mode is active)
+      if (voucherType === "PURCHASE" && isImportExportContext && applyAs2BoeLoading && computed.as2LandedCost > 0) {
         autoHeaderIgst = Number(computed.boeIgstItcAmt.toFixed(2));
         const boeExtra = Number((computed.freightInsInr + computed.as2NonCreditableDuty).toFixed(2));
         lines.push({
@@ -4905,8 +5065,8 @@ export function SalesInvoiceStudio({
           const rowValBase = Number((r.txValue * fx).toFixed(2));
           lines.push({
             accountId: r.salesLedgerId || resolvedMainLedgerId,
-            debit: isSales ? 0 : rowValBase,
-            credit: isSales ? rowValBase : 0,
+            debit: isPartyDebit ? 0 : rowValBase,
+            credit: isPartyDebit ? rowValBase : 0,
             hsnCode: r.hsnCode,
             gstRate: r.gstPct,
             isRcm: r.isRcm,
@@ -4923,9 +5083,9 @@ export function SalesInvoiceStudio({
           if (add.amt <= 0) continue;
           const addAmtBase = Number((add.amt * fx).toFixed(2));
           const ledgerAccId = add.accountId || resolvedMainLedgerId;
-          const isCreditOnSales = add.kind === "CHARGE";
-          const creditAmt = isSales ? (isCreditOnSales ? addAmtBase : 0) : isCreditOnSales ? 0 : addAmtBase;
-          const debitAmt = isSales ? (isCreditOnSales ? 0 : addAmtBase) : isCreditOnSales ? addAmtBase : 0;
+          const isCreditLine = isPartyDebit ? add.kind === "CHARGE" : add.kind === "DISCOUNT";
+          const creditAmt = isCreditLine ? addAmtBase : 0;
+          const debitAmt = isCreditLine ? 0 : addAmtBase;
           lines.push({
             accountId: ledgerAccId,
             debit: debitAmt,
@@ -4938,7 +5098,7 @@ export function SalesInvoiceStudio({
           });
         }
 
-        const isSeparateTallyImport = !isSales && isImportExportContext && boeDutySeparateMode && !applyAs2BoeLoading;
+        const isSeparateTallyImport = voucherType === "PURCHASE" && isImportExportContext && boeDutySeparateMode && !applyAs2BoeLoading;
         if (isSeparateTallyImport) {
           const boeLabel = boeNumber.trim() ? ` (BOE ${boeNumber.trim()}${boeChallanNo ? ` | Challan ${boeChallanNo}` : ""})` : "";
           const slabMap = new Map<number, number>();
@@ -4956,7 +5116,7 @@ export function SalesInvoiceStudio({
               const pct = Number(r.gstPct) || 18;
               const share = computed.itemsSubtotal > 0 ? r.txValue / computed.itemsSubtotal : 0;
               const rowWeight = hasCustomBase
-                ? ((r.taxableValueInr + (Number(r.boeBcdAmt) || 0) + (Number(r.boeSwsAmt) || 0)) * pct) / 100
+                ? ((r.taxableValueInr + (Number(r.boeBcdAmt) || 0) + (Number(r.boeSwsAmt) || 0) + (Number(r.boeCaidcAmt) || 0)) * pct) / 100
                 : computed.boeIgstItcAmt * share;
               if (rowWeight > 0 && computed.boeIgstItcAmt > 0) {
                 slabMap.set(pct, Number(((slabMap.get(pct) || 0) + rowWeight).toFixed(2)));
@@ -5004,37 +5164,46 @@ export function SalesInvoiceStudio({
         } else {
           // Multi-Rate Automatic Slab Routing:
           // Single invoice with 5% + 12% + 18% items automatically splits tax to Output/Input 5%, 12%, 18% ledgers.
-          const autoSplit = groupTaxSlabsForAutoRouting({
-            accounts,
-            pool: isSales ? "LIABILITY" : "CREDIT",
-            isInterState,
-            isImport: isImportPurchaseMode,
-            fxRate: fx,
-            fallbackLedgerId: resolvedGstLedgerId,
-            fallbackIgstId: resolvedIgstLedgerId,
-            fallbackCgstId: resolvedCgstLedgerId,
-            fallbackSgstId: resolvedSgstLedgerId,
-            rows: computed.rowDetails.map((r) => ({
-              gstRate: r.gstPct,
-              igstAmt: r.igstAmt,
-              cgstAmt: r.cgstAmt,
-              sgstAmt: r.sgstAmt,
-              cessAmt: r.cessAmt,
-              isRcm: r.isRcm,
-              taxLedgerId: r.taxLedgerId,
-            })),
-            additionalCharges: computed.addDetails.map((a) => ({
-              gstRate: a.gstPct,
-              taxAmt: a.taxAmt,
-            })),
-          });
-          lines.push(...autoSplit.lines);
+          // CN reverses Output Liability (Dr), Purchase-Return/Claim DN reverses Input Credit (Cr),
+          // Sales Escalation DN adds to Output Liability (Cr). Commercial CN/DN emit 0 GST lines.
+          const autoSplit = isCommercialNote
+            ? { lines: [], igstTotal: 0, cgstTotal: 0, sgstTotal: 0, cessTotal: 0, slabBreakdown: [] }
+            : groupTaxSlabsForAutoRouting({
+                accounts,
+                pool: taxPoolIsOutput ? "LIABILITY" : "CREDIT",
+                isInterState,
+                isImport: isImportPurchaseMode,
+                fxRate: fx,
+                fallbackLedgerId: resolvedGstLedgerId,
+                fallbackIgstId: resolvedIgstLedgerId,
+                fallbackCgstId: resolvedCgstLedgerId,
+                fallbackSgstId: resolvedSgstLedgerId,
+                rows: computed.rowDetails.map((r) => ({
+                  gstRate: r.gstPct,
+                  igstAmt: r.igstAmt,
+                  cgstAmt: r.cgstAmt,
+                  sgstAmt: r.sgstAmt,
+                  cessAmt: r.cessAmt,
+                  isRcm: r.isRcm,
+                  taxLedgerId: r.taxLedgerId,
+                })),
+                additionalCharges: computed.addDetails.map((a) => ({
+                  gstRate: a.gstPct,
+                  taxAmt: a.taxAmt,
+                })),
+              });
+          const reverseNoteTax = isNote && !isSalesDebitNote;
+          lines.push(
+            ...autoSplit.lines.map((tl) =>
+              reverseNoteTax ? { ...tl, debit: tl.credit, credit: tl.debit } : tl
+            )
+          );
           autoHeaderIgst = autoSplit.igstTotal;
           autoHeaderCgst = autoSplit.cgstTotal;
           autoHeaderSgst = autoSplit.sgstTotal;
           autoHeaderCess = autoSplit.cessTotal;
 
-          if (isImportExportContext && computed.customDutyTotal > 0) {
+          if (!isNote && isImportExportContext && computed.customDutyTotal > 0) {
             lines.push({
               accountId: resolvedCustomDutyLedgerId,
               debit: isSales ? 0 : computed.customDutyTotal,
@@ -5054,7 +5223,7 @@ export function SalesInvoiceStudio({
       const diff = Number((curDr - curCr).toFixed(2));
       if (Math.abs(diff) > 0.001) {
         lines.push({
-          accountId: resolvedMainLedgerId,
+          accountId: roundOffAccount?.id || resolvedMainLedgerId,
           debit: diff < 0 ? Math.abs(diff) : 0,
           credit: diff > 0 ? diff : 0,
           hsnCode: "",
@@ -5065,39 +5234,38 @@ export function SalesInvoiceStudio({
         });
       }
 
-      const isBoeTaxHeader = !isSales && isImportExportContext && (applyAs2BoeLoading || boeDutySeparateMode);
+      const isBoeTaxHeader = voucherType === "PURCHASE" && isImportExportContext && (applyAs2BoeLoading || boeDutySeparateMode);
       const gstTotalBase = Number(
         (isBoeTaxHeader ? computed.boeIgstItcAmt : computed.invoiceGstTotal * fx).toFixed(2)
       );
+      // Transaction Value (taxable_amount) = value paid to supplier/customer;
+      // Statutory Taxable Base (assessable_value) = base for GST/IGST paid to Government.
       const taxableBaseForHeader = Number(
         (
-          !isSales && isImportExportContext && applyAs2BoeLoading
+          voucherType === "PURCHASE" && isImportExportContext && applyAs2BoeLoading
             ? computed.as2LandedCost
-            : !isSales && isImportExportContext && boeDutySeparateMode
-              ? computed.assessableValueInr
-              : (computed.goodsTaxableTotal + computed.additionalChargesNet) * fx
+            : voucherType === "PURCHASE" && isImportExportContext && boeDutySeparateMode
+              ? computed.fobInr
+              : (computed.itemsSubtotal + computed.additionalChargesNet) * fx
         ).toFixed(2)
       );
 
       const isAlter = Boolean(alteringVoucher);
-      const isServiceJvPost = !isSales && serviceJvMode;
-      const stageSpec = ORDER_PIPELINE_SPECS[currentOrderStage];
-      const isOptionalPipelineDoc =
-        !isServiceJvPost &&
-        (currentOrderStage === "PROFORMA_INVOICE" ||
-          currentOrderStage === "SALES_ORDER" ||
-          currentOrderStage === "PURCHASE_REQUIREMENT" ||
-          currentOrderStage === "PURCHASE_ORDER");
+      const isServiceJvPost = isServiceJvPostPre;
+      const stageSpec = stageSpecPre;
+      const isOptionalPipelineDoc = isOptionalPre;
       const effectiveVoucherType = isServiceJvPost
         ? "JOURNAL"
         : isOptionalPipelineDoc
           ? stageSpec.voucherType
           : voucherType;
-      const effectiveVoucherSubType = isServiceJvPost
-        ? "Service Bill JV"
-        : isOptionalPipelineDoc
-          ? stageSpec.voucherSubType
-          : activeSeries.name;
+      const effectiveVoucherSubType = isNote
+        ? noteReason
+        : isServiceJvPost
+          ? "Service Bill JV"
+          : isOptionalPipelineDoc
+            ? stageSpec.voucherSubType
+            : activeSeries.name;
       const effectiveVoucherPrefix = isServiceJvPost ? "SJV" : activeSeries.prefix;
       const effectiveVoucherNo =
         isServiceJvPost && customVoucherNo.trim().startsWith(activeSeries.prefix)
@@ -5108,7 +5276,7 @@ export function SalesInvoiceStudio({
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           ...(isAlter
-            ? { voucherId: alteringVoucher!.id }
+            ? { voucherId: alteringVoucher!.id, voucherSubType: effectiveVoucherSubType }
             : {
                 voucherType: effectiveVoucherType,
                 voucherSubType: effectiveVoucherSubType,
@@ -5156,11 +5324,13 @@ export function SalesInvoiceStudio({
           cgstAmount: autoHeaderCgst,
           sgstAmount: autoHeaderSgst,
           cessAmount: autoHeaderCess,
-          tdsAmount: Number((computed.tdsVal * fx).toFixed(2)),
+          roundOffAmount: Number((computed.roundVal * fx).toFixed(2)),
+          tdsAmount: isNote ? 0 : tdsBase,
           tdsSection,
-          isImport: Boolean(!isSales && (isImportExportContext || activeSeries.id === "pur_import" || Boolean(boeNumber.trim()))),
-          billOfEntryNo: !isSales && isImportExportContext ? boeNumber.trim() : "",
-          billOfEntryDate: !isSales && isImportExportContext ? postingDate : "",
+          isEligibleForItc: isCommercialNote ? false : true,
+          isImport: Boolean(voucherType === "PURCHASE" && (isImportExportContext || activeSeries.id === "pur_import" || Boolean(boeNumber.trim()))),
+          billOfEntryNo: voucherType === "PURCHASE" && isImportExportContext ? boeNumber.trim() : "",
+          billOfEntryDate: voucherType === "PURCHASE" && isImportExportContext ? postingDate : "",
           portCode: isImportExportContext ? boePortCode.trim().toUpperCase() : "",
           billOfLadingNo: isSales && isImportExportContext ? shippingBillNo.trim() : "",
           importArchiveId: importArchiveId || undefined,
@@ -5178,20 +5348,23 @@ export function SalesInvoiceStudio({
               : isGstActive
                 ? "Regular"
                 : "Unregistered",
-          gstReturnSection:
-            isSales && (activeSeries.id === "export_sez" || isImportExportContext)
-              ? exportTaxMode === "WITH_IGST"
-                ? "EXPWP"
-                : "EXPWOP"
-              : !isSales && isImportExportContext
-                ? "IMPG"
-                : isServiceJvPost && isGstActive && partyGstin
-                  ? "B2B"
-                  : "",
+          gstReturnSection: isCommercialNote
+            ? "EXCLUDED"
+            : isNote
+              ? "CDNR"
+              : isSales && (activeSeries.id === "export_sez" || isImportExportContext)
+                ? exportTaxMode === "WITH_IGST"
+                  ? "EXPWP"
+                  : "EXPWOP"
+                : voucherType === "PURCHASE" && isImportExportContext
+                  ? "IMPG"
+                  : isServiceJvPost && isGstActive && partyGstin
+                    ? "B2B"
+                    : "",
           assessableValue:
-            !isSales && isImportExportContext
-              ? Number((applyAs2BoeLoading ? computed.as2LandedCost : computed.assessableValueInr).toFixed(2))
-              : Number((computed.goodsTaxableTotal * fx).toFixed(2)),
+            !isSales && isImportExportContext && (boeDutySeparateMode || applyAs2BoeLoading)
+              ? Number(computed.igstCustomsBase.toFixed(2))
+              : Number((computed.goodsTaxableTotalInr + computed.additionalTaxableNetInr).toFixed(2)),
           currencyCode: activeCurrency.code,
           exchangeRate: fx,
           forexAmount: activeCurrency.isSecondary ? computed.grandTotal : 0,
@@ -5216,7 +5389,7 @@ export function SalesInvoiceStudio({
                 accountingLedgerId: r.salesLedgerId || resolvedMainLedgerId,
                 itemName: r.description.trim(),
                 godownName: r.godowns?.[0]?.godown || "Main Location",
-                entryDirection: isSales ? ("OUT" as const) : ("IN" as const),
+                entryDirection: activeEntryDirection,
                 hsnCode: r.hsnCode || "",
                 gstRate: r.gstPct || 0,
                 qty: r.qtyNum,
@@ -5224,7 +5397,7 @@ export function SalesInvoiceStudio({
                 unitCode: (r.unit || matchedItem?.unit || "PCS").toUpperCase(),
                 altQty: r.altQtyNum || 0,
                 altUnitCode: (r.altUnit || "").toUpperCase(),
-                rate: r.rateNum,
+                rate: Number((r.rateNum * fx).toFixed(4)),
                 rateUnitCode: (r.rateUnitCode || r.unit || matchedItem?.unit || "PCS").toUpperCase(),
                 discountPct: Number(r.discountPct || 0),
                 taxableAmount: Number((r.txValue * fx).toFixed(2)),
@@ -5980,7 +6153,8 @@ export function SalesInvoiceStudio({
             supplierInvoiceDate: d.voucherType === "PURCHASE" ? d.boeOrShippingBillDate || d.postingDate : "",
             partyName: supNorm,
             partyGstin: "",
-            taxableAmount: assessVal,
+            // Keep Transaction Value (paid to supplier) separate from Statutory GST Taxable Base (AV + BCD + SWS + CAIDC)
+            taxableAmount: isTallyImport ? mainAmt : assessVal,
             gstAmount: igstAmt,
             igstAmount: igstAmt,
             isImport: d.voucherType === "PURCHASE",
@@ -5995,33 +6169,55 @@ export function SalesInvoiceStudio({
             countryOfResidence: "Overseas",
             gstRegistrationType: d.entryMode === "IMPORT_PURCHASE" ? "Overseas" : d.entryMode === "EXPORT_WPAY" ? "Export With IGST (WPAY)" : "Export Without IGST (LUT / WOPAY)",
             gstReturnSection: d.entryMode === "IMPORT_PURCHASE" ? "IMPG" : d.entryMode === "EXPORT_WPAY" ? "EXPWP" : "EXPWOP",
-            assessableValue: assessVal,
+            assessableValue:
+              d.voucherType === "PURCHASE" && (bcdAmt > 0 || swsAmt > 0 || caidcAmt > 0)
+                ? Number((assessVal + bcdAmt + swsAmt + caidcAmt).toFixed(2))
+                : assessVal,
             currencyCode: d.currencyCode,
             exchangeRate: fx,
             forexAmount: d.totalForex,
             narration: `Container Import (${d.sourceFormat}): Inv ${d.invoiceNo}${boeLabel}${d.containerNo ? ` | Cont ${d.containerNo}` : ""} | ${d.currencyCode} ${d.totalForex.toFixed(2)} @ ₹${fx}`,
             lines: voucherLines,
-            inventoryLines: mappedLines.map((l) => ({
-              itemId: l.chosenMasterId,
-              accountingLedgerId: purchaseAccId,
-              itemName: l.chosenName,
-              godownName: l.godownName || "Main Location",
-              entryDirection: d.voucherType === "SALES" ? "OUT" : "IN",
-              hsnCode: l.hsnCode || "",
-              gstRate: l.gstRate,
-              qty: l.qty,
-              billedQty: l.qty,
-              unitCode: l.unit,
-              altQty: l.altQty || 0,
-              altUnitCode: l.altUnit || "",
-              rate: d.currencyCode === "INR" ? l.rateInr : l.rateForex,
-              rateUnitCode: l.rateUnitCode || l.unit,
-              taxableAmount: l.basicAmountInr,
-              assessableValue: l.assessableValueInr || l.basicAmountInr,
-              currencyCode: d.currencyCode,
-              exchangeRate: fx,
-              forexAmount: l.amountForex,
-            })),
+            inventoryLines: mappedLines.map((l) => {
+              const lineAv = Number(l.assessableValueInr || l.basicAmountInr || 0);
+              const lineDuties = Number(
+                (
+                  (l.bcdAmountInr || 0) +
+                  (l.swsAmountInr || 0) +
+                  (l.caidcAmountInr || 0) +
+                  (l.otherCustomDutyInr || 0)
+                ).toFixed(2)
+              );
+              const lineGovTaxable =
+                d.voucherType === "PURCHASE"
+                  ? Number((lineAv + lineDuties).toFixed(2))
+                  : lineAv;
+              const lineRateInr =
+                l.rateInr > 0
+                  ? Number(l.rateInr.toFixed(4))
+                  : Number(((l.rateForex || 0) * fx).toFixed(4));
+              return {
+                itemId: l.chosenMasterId,
+                accountingLedgerId: purchaseAccId,
+                itemName: l.chosenName,
+                godownName: l.godownName || "Main Location",
+                entryDirection: d.voucherType === "SALES" ? "OUT" : "IN",
+                hsnCode: l.hsnCode || "",
+                gstRate: l.gstRate,
+                qty: l.qty,
+                billedQty: l.qty,
+                unitCode: l.unit,
+                altQty: l.altQty || 0,
+                altUnitCode: l.altUnit || "",
+                rate: lineRateInr,
+                rateUnitCode: l.rateUnitCode || l.unit,
+                taxableAmount: l.basicAmountInr,
+                assessableValue: lineGovTaxable,
+                currencyCode: d.currencyCode,
+                exchangeRate: fx,
+                forexAmount: l.amountForex,
+              };
+            }),
           }),
         });
         const j = await res.json();
@@ -6414,10 +6610,16 @@ export function SalesInvoiceStudio({
     // Open uploaded bill directly as an editable visual invoice
     setSavedInvoice(null);
     setInvoiceUiMode("VISUAL");
-    if (inv.voucherType === "SALES" || inv.voucherType === "CREDIT_NOTE") {
+    if (inv.voucherType === "SALES") {
       if (voucherType !== "SALES") onSwitchVoucherType("SALES");
-    } else if (inv.voucherType === "PURCHASE" || inv.voucherType === "DEBIT_NOTE") {
+    } else if (inv.voucherType === "CREDIT_NOTE") {
+      if (voucherType !== "CREDIT_NOTE") onSwitchVoucherType("CREDIT_NOTE");
+      setNoteReason("SALES_RETURN_PHYSICAL");
+    } else if (inv.voucherType === "PURCHASE") {
       if (voucherType !== "PURCHASE") onSwitchVoucherType("PURCHASE");
+    } else if (inv.voucherType === "DEBIT_NOTE") {
+      if (voucherType !== "DEBIT_NOTE") onSwitchVoucherType("DEBIT_NOTE");
+      setNoteReason("PURCHASE_RETURN_PHYSICAL");
     } else if (inv.voucherType === "PURCHASE_ORDER") {
       if (voucherType !== "PURCHASE") onSwitchVoucherType("PURCHASE");
       setSelectedSeriesId("pur_ord");
@@ -6492,9 +6694,17 @@ export function SalesInvoiceStudio({
         const base = makeEmptyItemRow(`scan_${Date.now()}_${idx}`);
         const desc = (it.description || "").trim();
         const hsnClean = extractCleanHsCode(it.hsnCode || "");
-        const invMatch =
-          (hsnClean && inventoryItems.find((iv) => extractCleanHsCode(iv.hsn_code) === hsnClean)) ||
-          (desc ? filterAndRankFuzzy(inventoryItems, desc, (iv) => [iv.name, iv.sku, iv.hsn_code])[0] : undefined);
+        const exactByName = desc
+          ? inventoryItems.find((iv) => iv.name.trim().toLowerCase() === desc.toLowerCase())
+          : undefined;
+        const fuzzyRanked = desc
+          ? filterAndRankFuzzyWithScores(inventoryItems, desc, (iv) => [iv.name, iv.sku || ""])
+          : [];
+        const nameMatch = exactByName ?? (fuzzyRanked[0] && fuzzyRanked[0].score >= 0.45 ? fuzzyRanked[0].item : undefined);
+        const hsnFallback = hsnClean
+          ? inventoryItems.filter((iv) => extractCleanHsCode(iv.hsn_code) === hsnClean)
+          : [];
+        const invMatch = nameMatch ?? (hsnFallback.length === 1 ? hsnFallback[0] : undefined);
         const qtyVal = Number(it.qty) > 0 ? Number(it.qty) : 1;
         const derivedTaxableRate = Number(it.taxableAmount || 0) > 0 ? Number((Number(it.taxableAmount) / qtyVal).toFixed(4)) : 0;
         const rateVal = Number(it.rate) > 0 ? Number(it.rate) : derivedTaxableRate > 0 ? derivedTaxableRate : Number(invMatch?.avg_cost || 0);
@@ -7078,7 +7288,15 @@ export function SalesInvoiceStudio({
           : txnInr;
       const itemAccName = accName(
         r.salesLedgerId || resolvedMainLedgerId,
-        isSales ? "SALES" : isImpPur ? "IMPORT PURCHASE" : "PURCHASE"
+        isSales
+          ? "SALES"
+          : isCreditNote
+            ? "SALES RETURN"
+            : isDebitNote
+              ? "PURCHASE RETURN"
+              : isImpPur
+                ? "IMPORT PURCHASE"
+                : "PURCHASE"
       );
       return {
         itemName: r.description.trim(),
@@ -7102,7 +7320,7 @@ export function SalesInvoiceStudio({
 
     const itemsTxnTotalInr = Number(xmlItems.reduce((s, it) => s + it.txnAmountInr, 0).toFixed(2));
     const itemsForexTotal = Number(xmlItems.reduce((s, it) => s + Number(it.amountForex || 0), 0).toFixed(4));
-    const partyLabel = partyName.trim() || (isSales ? "Customer" : "Supplier");
+    const partyLabel = partyName.trim() || (isSales || isCreditNote ? "Customer" : "Supplier");
     const ledgerLegs: StudioTallyXmlLedgerLeg[] = [];
     const missingLedgers: Array<{ name: string; parent: string }> = [];
     const ensureLedger = (name: string, parent = "Duties & Taxes") => {
@@ -7193,30 +7411,34 @@ export function SalesInvoiceStudio({
 
       ledgerLegs.push({
         ledgerName: partyLabel,
-        drMinusCr: isSales ? partyGrand : -partyGrand,
+        drMinusCr: isPartyDebit ? partyGrand : -partyGrand,
         forexDrMinusCr: activeCurrency.isSecondary
-          ? isSales
+          ? isPartyDebit
             ? computed.grandTotal
             : -computed.grandTotal
           : undefined,
         isPartyLedger: true,
       });
-      if (isInterState && igstAmt > 0) {
-        const lName = accName(resolvedIgstLedgerId || resolvedGstLedgerId, isSales ? `OUTPUT IGST ${dominantGstRate}%` : `INPUT IGST ${dominantGstRate}%`);
-        ledgerLegs.push({ ledgerName: lName, drMinusCr: isSales ? -igstAmt : igstAmt, gstRate: dominantGstRate });
-      } else {
-        if (cgstAmt > 0) {
-          const lName = accName(resolvedCgstLedgerId || resolvedGstLedgerId, isSales ? `OUTPUT CGST ${dominantGstRate / 2}%` : `INPUT CGST ${dominantGstRate / 2}%`);
-          ledgerLegs.push({ ledgerName: lName, drMinusCr: isSales ? -cgstAmt : cgstAmt, gstRate: dominantGstRate / 2 });
-        }
-        if (sgstAmt > 0) {
-          const lName = accName(resolvedSgstLedgerId || resolvedGstLedgerId, isSales ? `OUTPUT SGST ${dominantGstRate / 2}%` : `INPUT SGST ${dominantGstRate / 2}%`);
-          ledgerLegs.push({ ledgerName: lName, drMinusCr: isSales ? -sgstAmt : sgstAmt, gstRate: dominantGstRate / 2 });
+      const taxCreditLeg = isSales || isSalesDebitNote;
+      const taxPrefix = taxPoolIsOutput ? "OUTPUT" : "INPUT";
+      if (!isCommercialNote) {
+        if (isInterState && igstAmt > 0) {
+          const lName = accName(resolvedIgstLedgerId || resolvedGstLedgerId, `${taxPrefix} IGST ${dominantGstRate}%`);
+          ledgerLegs.push({ ledgerName: lName, drMinusCr: taxCreditLeg ? -igstAmt : igstAmt, gstRate: dominantGstRate });
+        } else {
+          if (cgstAmt > 0) {
+            const lName = accName(resolvedCgstLedgerId || resolvedGstLedgerId, `${taxPrefix} CGST ${dominantGstRate / 2}%`);
+            ledgerLegs.push({ ledgerName: lName, drMinusCr: taxCreditLeg ? -cgstAmt : cgstAmt, gstRate: dominantGstRate / 2 });
+          }
+          if (sgstAmt > 0) {
+            const lName = accName(resolvedSgstLedgerId || resolvedGstLedgerId, `${taxPrefix} SGST ${dominantGstRate / 2}%`);
+            ledgerLegs.push({ ledgerName: lName, drMinusCr: taxCreditLeg ? -sgstAmt : sgstAmt, gstRate: dominantGstRate / 2 });
+          }
         }
       }
       if (Math.abs(roundDiff) > 0.005) {
         const rndName = accName(accounts.find((a) => /^round\s*off$/i.test(a.name.trim()))?.id || "", "ROUND OFF");
-        ledgerLegs.push({ ledgerName: ensureLedger(rndName, "Indirect Expenses"), drMinusCr: isSales ? -roundDiff : roundDiff });
+        ledgerLegs.push({ ledgerName: ensureLedger(rndName, "Indirect Expenses"), drMinusCr: isPartyDebit ? -roundDiff : roundDiff });
       }
     }
 
@@ -7225,7 +7447,7 @@ export function SalesInvoiceStudio({
       companyName: currentEntity?.name || "EasyAccount Company",
       companyGstin: currentEntity?.gstin || "",
       companyState: GST_STATE_NAMES[(currentEntity?.gstin || "").slice(0, 2)] || "Delhi",
-      voucherType: isSales ? "SALES" : "PURCHASE",
+      voucherType: isCreditNote ? "CREDIT_NOTE" : isDebitNote ? "DEBIT_NOTE" : isSales ? "SALES" : "PURCHASE",
       voucherNumber: vNo,
       postingDate,
       referenceNo: !isSales ? supplierInvoiceNo.trim() : referenceNo.trim(),
@@ -8388,9 +8610,13 @@ export function SalesInvoiceStudio({
                 ? "Create Journal Voucher"
                 : isStockJournal
                   ? "Stock Transfer"
-                  : isSales
-                    ? "Create Sales Invoice"
-                    : "Create Purchase Bill"}
+                  : isCreditNote
+                    ? "Create Credit Note"
+                    : isDebitNote
+                      ? "Create Debit Note"
+                      : isSales
+                        ? "Create Sales Invoice"
+                        : "Create Purchase Bill"}
           </h2>
 
           {/* Company Selector Pill */}
@@ -8484,6 +8710,8 @@ export function SalesInvoiceStudio({
               [
                 ["SALES", "Sales"],
                 ["PURCHASE", "Purchase"],
+                ["CREDIT_NOTE", "Credit Note"],
+                ["DEBIT_NOTE", "Debit Note"],
                 ["JOURNAL", "Journal"],
                 ["MANUFACTURING", "Stock Transfer"],
               ] as const
@@ -8543,7 +8771,7 @@ export function SalesInvoiceStudio({
                   }}
                 />
               </label>
-              {!isSales && (
+              {voucherType === "PURCHASE" && (
                 <div className="inline-flex rounded-lg border border-slate-300 bg-slate-100 p-0.5 text-[11px] font-bold">
                   <button
                     type="button"
@@ -10738,6 +10966,55 @@ export function SalesInvoiceStudio({
               </div>
 
               {/* Bill-level Description / Remarks (Optional) */}
+              {isNote && noteMeta && (
+                <div className="rounded-lg border border-indigo-200 bg-indigo-50/60 p-2.5 space-y-1.5 text-[11px]">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <span className="font-bold text-indigo-950">
+                      {isCreditNote ? "Credit Note Reason (Sec 34)" : "Debit Note Reason (Sec 34)"}
+                    </span>
+                    <div className="flex flex-wrap gap-1.5">
+                      <span
+                        className={`rounded-full px-2 py-0.5 text-[10px] font-bold border ${
+                          noteMeta.affectsInventory === "NONE"
+                            ? "bg-slate-100 text-slate-700 border-slate-300"
+                            : noteMeta.affectsInventory === "IN"
+                              ? "bg-emerald-100 text-emerald-800 border-emerald-300"
+                              : "bg-amber-100 text-amber-900 border-amber-300"
+                        }`}
+                      >
+                        Stock: {noteMeta.affectsInventory === "NONE" ? "Unchanged (Value Only)" : noteMeta.affectsInventory}
+                      </span>
+                      <span
+                        className={`rounded-full px-2 py-0.5 text-[10px] font-bold border ${
+                          noteMeta.reversesGst
+                            ? "bg-indigo-100 text-indigo-900 border-indigo-300"
+                            : "bg-rose-100 text-rose-800 border-rose-300"
+                        }`}
+                      >
+                        {noteMeta.reversesGst
+                          ? isSalesDebitNote
+                            ? "Adds Output GST"
+                            : `Reverses ${noteMeta.ledgerPool === "LIABILITY" ? "Output" : "Input"} GST`
+                          : "No GST (Excluded)"}
+                      </span>
+                    </div>
+                  </div>
+                  <select
+                    value={noteMeta.code}
+                    onChange={(e) => setNoteReason(e.target.value as NoteReasonCode)}
+                    className="w-full rounded-lg border border-indigo-300 bg-white px-2.5 py-1.5 font-semibold text-slate-800"
+                  >
+                    {noteReasonOptions.map((opt) => (
+                      <option key={opt.code} value={opt.code}>
+                        {opt.label}
+                      </option>
+                    ))}
+                  </select>
+                  <p className="text-[10.5px] text-indigo-900/80">
+                    {noteMeta.description} ({noteMeta.gstSection})
+                  </p>
+                </div>
+              )}
               <div>
                 <label className="block text-[11px] font-medium text-slate-500 mb-1">
                   Description / Narration <span className="text-[10px] text-slate-400">(Optional)</span>
@@ -12880,7 +13157,7 @@ export function SalesInvoiceStudio({
                       <div className="flex justify-between text-slate-700 text-xs">
                         <span>
                           {accounts.find((t) => t.id === (resolvedIgstLedgerId || resolvedGstLedgerId))?.name ||
-                            (isSales ? "Output IGST" : "Input IGST (Credit)")}{" "}
+                            (taxPoolIsOutput ? "Output IGST" : "Input IGST (Credit)")}{" "}
                           (IGST)
                         </span>
                         <span className="font-mono font-bold text-slate-900">₹{formatInr(Number((computed.igstTotal * computed.fxRate).toFixed(2)))}</span>
@@ -12890,7 +13167,7 @@ export function SalesInvoiceStudio({
                         <div className="flex justify-between text-slate-700 text-xs">
                           <span>
                             {accounts.find((t) => t.id === (resolvedCgstLedgerId || resolvedGstLedgerId))?.name ||
-                              (isSales ? "Output CGST" : "Input CGST (Credit)")}{" "}
+                              (taxPoolIsOutput ? "Output CGST" : "Input CGST (Credit)")}{" "}
                             — CGST
                           </span>
                           <span className="font-mono font-bold text-slate-900">₹{formatInr(Number((computed.cgstTotal * computed.fxRate).toFixed(2)))}</span>
@@ -12898,7 +13175,7 @@ export function SalesInvoiceStudio({
                         <div className="flex justify-between text-slate-700 text-xs">
                           <span>
                             {accounts.find((t) => t.id === (resolvedSgstLedgerId || resolvedGstLedgerId))?.name ||
-                              (isSales ? "Output SGST" : "Input SGST (Credit)")}{" "}
+                              (taxPoolIsOutput ? "Output SGST" : "Input SGST (Credit)")}{" "}
                             — SGST
                           </span>
                           <span className="font-mono font-bold text-slate-900">₹{formatInr(Number((computed.sgstTotal * computed.fxRate).toFixed(2)))}</span>
@@ -12946,9 +13223,15 @@ export function SalesInvoiceStudio({
                         className="rounded border border-slate-200 px-1.5 py-0.5"
                       >
                         <option value="0">0%</option>
+                        <option value="0.1">0.1%</option>
                         <option value="1">1%</option>
                         <option value="2">2%</option>
+                        <option value="5">5%</option>
                         <option value="10">10%</option>
+                        <option value="20">20%</option>
+                        {!["0", "0.1", "1", "2", "5", "10", "20"].includes(tdsRate) && (
+                          <option value={tdsRate}>{tdsRate}%</option>
+                        )}
                       </select>
                     </div>
                   </div>
@@ -13144,7 +13427,19 @@ export function SalesInvoiceStudio({
                 onClick={() => handleSaveInvoice(false)}
                 className="rounded-lg bg-[#4c3cce] px-3.5 py-1.5 text-[11px] font-semibold text-white hover:bg-[#3f31b8] disabled:opacity-50 shadow-sm focus:outline-none focus:ring-4 focus:ring-indigo-300 whitespace-nowrap"
               >
-                {busy ? "Saving..." : alteringVoucher ? "Update Invoice (Enter)" : "Save Invoice (Enter)"}
+                {busy
+                  ? "Saving..."
+                  : alteringVoucher
+                    ? isCreditNote
+                      ? "Update Credit Note (Enter)"
+                      : isDebitNote
+                        ? "Update Debit Note (Enter)"
+                        : "Update Invoice (Enter)"
+                    : isCreditNote
+                      ? "Save Credit Note (Enter)"
+                      : isDebitNote
+                        ? "Save Debit Note (Enter)"
+                        : "Save Invoice (Enter)"}
               </button>
             </div>
           </div>
@@ -18332,9 +18627,12 @@ export function SalesInvoiceStudio({
                     const v = vMap.get(il.voucher_id || "");
                     const k = `${gName}::${batch}`;
                     const cur = gMap.get(k) ?? { godown: gName, inQty: 0, outQty: 0, batch };
+                    const dir = ilExtra.entry_direction;
+                    if (dir === "NONE" || dir === "PHYS") continue;
                     const q = Number(il.qty || 0);
-                    if (ilExtra.entry_direction === "OUT" || v?.voucher_type === "SALES" || v?.voucher_type === "DEBIT_NOTE") cur.outQty += q;
-                    else cur.inQty += q;
+                    if (dir === "OUT" || (!dir && v?.voucher_type === "SALES")) cur.outQty += q;
+                    else if (dir === "IN" || (!dir && (v?.voucher_type === "PURCHASE" || v?.voucher_type === "CREDIT_NOTE"))) cur.inQty += q;
+                    else if (!dir && v?.voucher_type === "DEBIT_NOTE") cur.outQty += q;
                     gMap.set(k, cur);
                   }
                   const godownRows = Array.from(gMap.values());

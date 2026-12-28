@@ -436,7 +436,7 @@ export function SapErpApp({ initialData, initialSealedVouchers }: Props) {
 
   // Voucher Entry States (Quick Payment/Bank/Inter-Branch/Expense + Invoice Studio)
   const [voucherType, setVoucherType] = useState<
-    "SALES" | "PURCHASE" | "BANK" | "PAYMENT" | "RECEIPT" | "JOURNAL" | "EXPENSE" | "INTER_BRANCH" | "PAYROLL" | "MANUFACTURING"
+    "SALES" | "PURCHASE" | "CREDIT_NOTE" | "DEBIT_NOTE" | "BANK" | "PAYMENT" | "RECEIPT" | "JOURNAL" | "EXPENSE" | "INTER_BRANCH" | "PAYROLL" | "MANUFACTURING"
   >("SALES");
   const [voucherEntityId, setVoucherEntityId] = useState<string>(
     () =>
@@ -518,14 +518,18 @@ export function SapErpApp({ initialData, initialSealedVouchers }: Props) {
       const tId = data.activeTenant?.id;
       setSelectedVoucher(v);
       setVoucherEntityId(v.entity_id);
-      const mappedType: "SALES" | "PURCHASE" | "JOURNAL" | "MANUFACTURING" =
-        v.voucher_type === "PURCHASE" || v.voucher_type === "EXPENSE" || v.voucher_type === "DEBIT_NOTE"
+      const mappedType: "SALES" | "PURCHASE" | "CREDIT_NOTE" | "DEBIT_NOTE" | "JOURNAL" | "MANUFACTURING" =
+        v.voucher_type === "PURCHASE" || v.voucher_type === "EXPENSE"
           ? "PURCHASE"
-          : v.voucher_type === "JOURNAL"
-            ? "JOURNAL"
-            : v.voucher_type === "MANUFACTURING"
-              ? "MANUFACTURING"
-              : "SALES";
+          : v.voucher_type === "CREDIT_NOTE"
+            ? "CREDIT_NOTE"
+            : v.voucher_type === "DEBIT_NOTE"
+              ? "DEBIT_NOTE"
+              : v.voucher_type === "JOURNAL"
+                ? "JOURNAL"
+                : v.voucher_type === "MANUFACTURING"
+                  ? "MANUFACTURING"
+                  : "SALES";
       setVoucherType(mappedType);
       const localInv = (data.workspace?.voucherInventoryLines ?? []).filter((l) => l.voucher_id === v.id);
       const localJl = (data.workspace?.journalLines ?? []).filter((l) => l.voucher_id === v.id);
@@ -3330,6 +3334,8 @@ export function SapErpApp({ initialData, initialSealedVouchers }: Props) {
               voucherType={
                 voucherType === "SALES" ||
                 voucherType === "PURCHASE" ||
+                voucherType === "CREDIT_NOTE" ||
+                voucherType === "DEBIT_NOTE" ||
                 voucherType === "JOURNAL" ||
                 voucherType === "MANUFACTURING"
                   ? voucherType
@@ -5300,6 +5306,14 @@ export function SapErpApp({ initialData, initialSealedVouchers }: Props) {
                   }}
                   onEditVoucher={(v) => {
                     void openVoucherInStudio(v);
+                  }}
+                  onCreateNote={(noteType) => {
+                    setAlteringVoucher(null);
+                    setFetchedAlterInvLines([]);
+                    setFetchedAlterJournalLines([]);
+                    if (selectedEntityId && selectedEntityId !== "ALL") setVoucherEntityId(selectedEntityId);
+                    setVoucherType(noteType);
+                    setActiveTab("vouchers");
                   }}
                   onCreatedVoucher={() => {
                     if (data.activeTenant) {

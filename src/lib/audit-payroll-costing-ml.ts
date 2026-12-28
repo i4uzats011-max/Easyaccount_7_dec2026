@@ -1,5 +1,5 @@
 import "server-only";
-import { and, ne, notLike, sql } from "drizzle-orm";
+import { and, notLike, sql } from "drizzle-orm";
 import { db, mlModelRegistry } from "@/db";
 import { upsertMlRegistryLocked } from "@/lib/ml-registry-upsert";
 
@@ -330,8 +330,13 @@ export async function runCustomsLawMl(tenantId: string) {
   `);
   const r = (cRes.rows?.[0] ?? {}) as Record<string, unknown>;
   const boeTotal = Number(r.boe_total || 0);
-  await upsertMl("customs_law_ml", "0.9500", Math.max(boeTotal, 1), "CUSTOMS_ACT_1962_ICEGATE_BOE_BCD_SWS_IGST", {
-    lastTenantId: tenantId, boeTotal, missingBoeNo: Number(r.missing_boe_no || 0), totalAssessable: Number(r.total_assessable || 0),
+  await upsertMl("customs_law_ml", "0.9500", Math.max(boeTotal, 1), "CUSTOMS_ACT_1962_ICEGATE_BOE_BCD_SWS_CAIDC_IGST", {
+    lastTenantId: tenantId,
+    boeTotal,
+    missingBoeNo: Number(r.missing_boe_no || 0),
+    totalAssessable: Number(r.total_assessable || 0),
+    taxableValueFormula: "AV + BCD + SWS + CAIDC + OtherDuties (excludes Duty Fg, Fine, Interest, Penalty)",
+    swsFormula: "10% * (BCD + CAIDC) unless Notn 011/2018 Sl.No.1 exempts CAIDC from SWS",
   });
   return {
     modelKey: "customs_law_ml" as const,
@@ -358,8 +363,7 @@ export async function runCentralOrchestratorMetaSync() {
     .where(
       and(
         notLike(mlModelRegistry.model_key, "%:%"),
-        notLike(mlModelRegistry.model_key, "%_notice_reply_ml"),
-        ne(mlModelRegistry.model_key, "document_extraction_learner")
+        notLike(mlModelRegistry.model_key, "%_notice_reply_ml")
       )
     );
   const nowMs = Date.now();
@@ -368,7 +372,10 @@ export async function runCentralOrchestratorMetaSync() {
     const samples = Number(r.samples_trained || 0);
     const ver = Number(r.version || 1);
     const ageDays = r.last_tuned_at ? Math.floor((nowMs - new Date(r.last_tuned_at).getTime()) / 86400000) : 999;
-    const overfitRisk = acc > 0.995 || (ver > 10 && samples < 20);
+    const overfitRisk =
+      acc > 0.985 ||
+      (ver > 10 && samples < 20) ||
+      (samples > 0 && samples < 5 && acc >= 0.95);
     const stale = ageDays > 30;
     return {
       modelKey: r.model_key,
@@ -389,6 +396,8 @@ export async function runCentralOrchestratorMetaSync() {
     healthyCount,
     overfitWatchCount,
     staleCount,
+    antiOverfitPolicy:
+      "Bayesian/Laplace smoothing (alpha=10, prior=0.70), prequential out-of-sample evaluation, min rule support hits>=2, confidence cap 0.985, zero client-PII memorization.",
     regulatorySyncEndpoint: "/api/accounting/regulatory-sync (Approval-Gated — Zero Silent Rate Edits)",
     models,
   };

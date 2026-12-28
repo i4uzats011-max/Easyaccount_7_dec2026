@@ -158,7 +158,8 @@ export async function computePanConsolidatedPartyLedgers(
           COALESCE(SUM(CASE WHEN v.voucher_type = 'SALES' THEN v.total_amount::numeric ELSE 0 END), 0)::float8 AS sales_total,
           COALESCE(SUM(CASE WHEN v.voucher_type = 'CREDIT_NOTE' THEN v.total_amount::numeric ELSE 0 END), 0)::float8 AS cn_total,
           COALESCE(SUM(CASE WHEN v.voucher_type IN ('PURCHASE', 'EXPENSE') THEN v.total_amount::numeric ELSE 0 END), 0)::float8 AS purchase_total,
-          COALESCE(SUM(CASE WHEN v.voucher_type = 'DEBIT_NOTE' THEN v.total_amount::numeric ELSE 0 END), 0)::float8 AS dn_total,
+          COALESCE(SUM(CASE WHEN v.voucher_type = 'DEBIT_NOTE' AND COALESCE(v.voucher_sub_type, '') NOT ILIKE '%UPWARD_PRICE_REVISION_SALES%' THEN v.total_amount::numeric ELSE 0 END), 0)::float8 AS dn_inward_total,
+          COALESCE(SUM(CASE WHEN v.voucher_type = 'DEBIT_NOTE' AND COALESCE(v.voucher_sub_type, '') ILIKE '%UPWARD_PRICE_REVISION_SALES%' THEN v.total_amount::numeric ELSE 0 END), 0)::float8 AS dn_outward_total,
           COALESCE(SUM(CASE WHEN v.voucher_type = 'RECEIPT' THEN v.total_amount::numeric ELSE 0 END), 0)::float8 AS receipt_total,
           COALESCE(SUM(CASE WHEN v.voucher_type = 'PAYMENT' THEN v.total_amount::numeric ELSE 0 END), 0)::float8 AS payment_total,
           MAX(v.posting_date) AS last_txn_date
@@ -348,8 +349,8 @@ export async function computePanConsolidatedPartyLedgers(
     const opening = openMeta?.signedOpening ?? 0;
     const dr = jlAgg?.dr ?? 0;
     const cr = jlAgg?.cr ?? 0;
-    const salesNet = Number(vAgg?.sales_total || 0) - Number(vAgg?.cn_total || 0);
-    const purchNet = Number(vAgg?.purchase_total || 0) - Number(vAgg?.dn_total || 0);
+    const salesNet = Number(vAgg?.sales_total || 0) + Number(vAgg?.dn_outward_total || 0) - Number(vAgg?.cn_total || 0);
+    const purchNet = Number(vAgg?.purchase_total || 0) - Number(vAgg?.dn_inward_total || 0);
     const recTotal = Number(vAgg?.receipt_total || 0);
     const payTotal = Number(vAgg?.payment_total || 0);
 

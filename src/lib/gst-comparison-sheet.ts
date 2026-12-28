@@ -86,7 +86,9 @@ export function buildGstMonthlyComparisonSheet(input: {
     if (v.voucher_type === "SALES") {
       cur.liab += gst;
     } else if (v.voucher_type === "CREDIT_NOTE") {
-      cur.liab -= gst;
+      if ((v as { gst_return_section?: string }).gst_return_section !== "EXCLUDED") {
+        cur.liab -= gst;
+      }
     } else if (v.voucher_type === "PURCHASE" || v.voucher_type === "EXPENSE") {
       if (v.is_eligible_for_itc !== false) {
         cur.cred += gst;
@@ -96,8 +98,10 @@ export function buildGstMonthlyComparisonSheet(input: {
       }
       if (v.is_rcm) cur.liab += gst;
     } else if (v.voucher_type === "DEBIT_NOTE") {
-      if (v.debitNoteDirection === "OUTWARD") cur.liab += gst;
-      else if (v.debitNoteDirection !== "OTHER" && v.is_eligible_for_itc !== false) cur.cred -= gst;
+      if ((v as { gst_return_section?: string }).gst_return_section !== "EXCLUDED") {
+        if (v.debitNoteDirection === "OUTWARD") cur.liab += gst;
+        else if (v.debitNoteDirection !== "OTHER" && v.is_eligible_for_itc !== false) cur.cred -= gst;
+      }
     }
     booksByMonth.set(m, cur);
   }

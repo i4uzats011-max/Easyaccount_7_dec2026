@@ -204,7 +204,15 @@ const DEFAULT_MODELS: Array<{
   {
     key: "domain_knowledge_model",
     params: {
-      customsAct1962: ["BOE", "PortCode", "AssessableValue", "BCD_SWS_LandedCost", "IMPG_IGST_Credit"],
+      customsAct1962: [
+        "BOE",
+        "PortCode",
+        "AssessableValue",
+        "BCD_SWS_CAIDC_TaxableBase",
+        "SWS_10Pct_On_BCD_Plus_CAIDC",
+        "Exclude_DutyFg_Fine_Interest",
+        "IMPG_IGST_Credit",
+      ],
       gstLaw: ["Sec16_2_180Day_Rule37", "Rule36_4_GSTR2B", "Rule138_EWB", "GSTR1_1A_2A_2B_3B_9_9C"],
       incomeTax1961: ["Sec40A3", "Sec269ST", "Sec43Bh_MSME", "Sec194_TDS", "Form3CD"],
       forexAs11IndAs21: ["SpotRateRecognition", "ClosingRateRestatement", "ExchangeFluctuation"],

@@ -214,7 +214,13 @@ interface ParsedVoucherInvLine {
   currencyCode: string;
   exchangeRate: number;
   forexAmount: number;
-  accountingAllocations: Array<{ ledgerName: string; amount: number }>;
+  accountingAllocations: Array<{
+    ledgerName: string;
+    amount: number;
+    currencyCode: string;
+    exchangeRate: number;
+    forexAmount: number;
+  }>;
 }
 
 interface ParsedVoucher {
@@ -391,27 +397,36 @@ export function parseTallyAmountExpr(raw: string): {
     const rhsNumMatch = /\d+(?:\.\d+)?/.exec(rhs || "");
     const absInr = rhsNumMatch ? Number(rhsNumMatch[0]) : 0;
     const inrAmount = rhsIsNeg ? -absInr : absInr;
-    const fxQtyAfter = /(-?\d+(?:\.\d+)?)\s*([$€£¥]|USD|EUR|GBP|CNY|AED|JPY)/i.exec(lhs || "");
-    const fxQtyBefore = /(-?\s*)([$€£¥]|USD|EUR|GBP|CNY|AED|JPY)\s*(-?\d+(?:\.\d+)?)/i.exec(lhs || "");
+    const CURR_TOK = "US\\$|\\$|€|£|¥|USD|EURO|EUR|GBP|CNY|RMB|AED|DHS|JPY|HKD|SGD";
+    const fxQtyAfter = new RegExp(`(-?\\d+(?:\\.\\d+)?)\\s*(${CURR_TOK})`, "i").exec(lhs || "");
+    const fxQtyBefore = new RegExp(`(-?\\s*)(${CURR_TOK})\\s*(-?\\d+(?:\\.\\d+)?)`, "i").exec(lhs || "");
     const fxRateMatch = /@\s*[^0-9]*(\d+(?:\.\d+)?)/.exec(lhs || "");
     const rawSym = fxQtyAfter?.[2] || fxQtyBefore?.[2] || "USD";
     const sym = rawSym.toUpperCase();
     const currencyCode =
-      sym === "$"
+      sym === "$" || sym === "US$"
         ? "USD"
-        : sym === "€"
+        : sym === "€" || sym === "EURO"
           ? "EUR"
           : sym === "£"
             ? "GBP"
             : sym === "¥"
               ? "JPY"
-              : sym;
+              : sym === "RMB"
+                ? "CNY"
+                : sym === "DHS"
+                  ? "AED"
+                  : sym;
     const rawFxNum = fxQtyAfter
       ? Number(fxQtyAfter[1])
       : fxQtyBefore
         ? Number(fxQtyBefore[3]) * (fxQtyBefore[1].includes("-") || fxQtyBefore[3].startsWith("-") ? -1 : 1)
         : 0;
-    const fxRate = fxRateMatch ? Number(fxRateMatch[1]) || 1 : 1;
+    let fxRate = fxRateMatch ? Number(fxRateMatch[1]) || 1 : 1;
+    // Tally <RATE> expressions like "60.5000 $ = ? 5139.48/PCS" omit "@"; derive exact implied FX rate.
+    if (fxRate === 1 && Math.abs(rawFxNum) > 0 && Math.abs(inrAmount) > 0) {
+      fxRate = Number((Math.abs(inrAmount) / Math.abs(rawFxNum)).toFixed(6)) || 1;
+    }
     const computedFx =
       rawFxNum !== 0
         ? Math.abs(rawFxNum) * (inrAmount < 0 ? -1 : 1)
@@ -701,9 +716,13 @@ function mapInvLine(block: string, defaultDir: "IN" | "OUT" | "PHYS"): ParsedVou
   const accountingAllocations = allocBlocks
     .map((ab) => {
       const abTop = stripNestedLists(ab);
+      const aaAmt = parseTallyAmountExpr(extractTag(abTop, "AMOUNT"));
       return {
         ledgerName: extractTag(abTop, "LEDGERNAME"),
-        amount: parseTallyAmountExpr(extractTag(abTop, "AMOUNT")).inrAmount,
+        amount: aaAmt.inrAmount,
+        currencyCode: aaAmt.currencyCode,
+        exchangeRate: aaAmt.exchangeRate,
+        forexAmount: aaAmt.forexAmount,
       };
     })
     .filter((a) => a.ledgerName);
@@ -1048,9 +1067,12 @@ export async function parseTallyXmlModel(
           ? prevDesc
           : [prevDesc, `Merged XML aliases: ${aliasNote}`].filter(Boolean).join(" | ")
         : prevDesc;
-      const nextQty = Number(dbRow.qty_on_hand || 0) + upd.addQty;
-      const nextVal = Number(dbRow.qty_on_hand || 0) * Number(dbRow.avg_cost || 0) + upd.addVal;
-      const nextAvg = upd.addQty > 0 && nextQty > 0 ? nextVal / nextQty : Number(dbRow.avg_cost || 0);
+      const prevQty = Number(dbRow.qty_on_hand || 0);
+      const posPrevQty = Math.max(0, prevQty);
+      const nextQty = prevQty + upd.addQty;
+      const avgDenom = posPrevQty + upd.addQty;
+      const nextVal = posPrevQty * Number(dbRow.avg_cost || 0) + upd.addVal;
+      const nextAvg = upd.addQty > 0 && avgDenom > 0 ? nextVal / avgDenom : Number(dbRow.avg_cost || 0);
       await withTransientDbRetry("enrichMatchedDbItem", () =>
         db
           .update(inventoryItems)
@@ -1634,18 +1656,30 @@ export async function parseTallyXmlModel(
       const invTotal = pv.invLines.reduce((s, i) => s + i.amount, 0);
       const totalAmt = drTotal > 0 ? drTotal : invTotal;
 
-      let igstAmt = 0;
-      let cgstAmt = 0;
-      let sgstAmt = 0;
+      let igstNet = 0;
+      let cgstNet = 0;
+      let sgstNet = 0;
       let tdsAmt = 0;
+      const isInwardTaxPool =
+        pv.voucherTypeMapped === "PURCHASE" ||
+        pv.voucherTypeMapped === "EXPENSE" ||
+        pv.voucherTypeMapped === "CREDIT_NOTE";
       for (const l of pv.lines) {
-        const net = Math.abs(l.debit - l.credit);
-        if (/\bi\s*gst(?:\b|\d|%)/i.test(l.ledgerName)) igstAmt += net;
-        else if (/\bc\s*gst(?:\b|\d|%)/i.test(l.ledgerName)) cgstAmt += net;
-        else if (/\b(?:s\s*gst|u\s*tgst|ut\s*gst)(?:\b|\d|%)/i.test(l.ledgerName)) sgstAmt += net;
-        else if (/\btds\b/i.test(l.ledgerName)) tdsAmt += net;
+        const lname = l.ledgerName || "";
+        // Exclude payable/cash/refund/fine/interest control legs so duties/offsets never double-count GST.
+        if (/\b(?:paya?ble|cash\s*ledger|electronic\s*credit|refund|interest|fine|penalty|late\s*fee)\b/i.test(lname)) {
+          continue;
+        }
+        const signed = isInwardTaxPool ? l.debit - l.credit : l.credit - l.debit;
+        if (/\bi\s*gst(?:\b|\d|%)/i.test(lname)) igstNet += signed;
+        else if (/\bc\s*gst(?:\b|\d|%)/i.test(lname)) cgstNet += signed;
+        else if (/\b(?:s\s*gst|u\s*tgst|ut\s*gst)(?:\b|\d|%)/i.test(lname)) sgstNet += signed;
+        else if (/\btds\b/i.test(lname)) tdsAmt += Math.abs(l.debit - l.credit);
       }
-      const gstAmt = igstAmt + cgstAmt + sgstAmt;
+      const igstAmt = Math.max(0, Number(igstNet.toFixed(2)));
+      const cgstAmt = Math.max(0, Number(cgstNet.toFixed(2)));
+      const sgstAmt = Math.max(0, Number(sgstNet.toFixed(2)));
+      const gstAmt = Number((igstAmt + cgstAmt + sgstAmt).toFixed(2));
       const lineAssessableSum = pv.invLines.reduce(
         (s, i) => s + (i.assessableValue > 0 ? i.assessableValue : 0),
         0
@@ -1654,9 +1688,10 @@ export async function parseTallyXmlModel(
       const isImportVch =
         pv.voucherTypeMapped === "PURCHASE" &&
         Boolean(pv.isImport || ((pv.billOfEntryNo || pv.portCode) && (pv.currencyCode !== "INR" || effectiveAssessable > 0 || /import/i.test(pv.voucherTypeRaw))));
-      const finalIgst = isImportVch && gstAmt > 0 ? gstAmt : igstAmt;
-      const finalCgst = isImportVch && gstAmt > 0 ? 0 : cgstAmt;
-      const finalSgst = isImportVch && gstAmt > 0 ? 0 : sgstAmt;
+      // Keep explicit IGST/CGST/SGST splits truthful (do not silently fold local CHA CGST/SGST into Import IGST).
+      const finalIgst = igstAmt;
+      const finalCgst = cgstAmt;
+      const finalSgst = sgstAmt;
       const taxableAmt = invTotal > 0 ? invTotal : Math.max(0, totalAmt - gstAmt);
       const partyLedgerMeta = pv.partyName ? ledgersMap.get(pv.partyName) : undefined;
 
@@ -2197,9 +2232,9 @@ export async function parseTallyXmlModel(
             debit: isDr ? Math.abs(aa.amount) : 0,
             credit: isDr ? 0 : Math.abs(aa.amount),
             isPartyLedger: false,
-            currencyCode: il.currencyCode,
-            exchangeRate: il.exchangeRate,
-            forexAmount: il.forexAmount,
+            currencyCode: aa.currencyCode,
+            exchangeRate: aa.exchangeRate,
+            forexAmount: aa.forexAmount,
             billAllocations: [],
             bankAllocations: [],
           });

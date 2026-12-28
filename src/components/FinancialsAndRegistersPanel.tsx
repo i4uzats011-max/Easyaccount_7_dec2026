@@ -78,6 +78,7 @@ interface FinancialsAndRegistersPanelProps {
   onViewLedgerAccount?: (accountName: string, accountId?: string) => void;
   onOpenVoucherId?: (voucherId: string) => void;
   onEditVoucher?: (v: Voucher) => void;
+  onCreateNote?: (noteType: "CREDIT_NOTE" | "DEBIT_NOTE") => void;
   onCreatedVoucher?: () => void;
 }
 
@@ -128,6 +129,7 @@ export function FinancialsAndRegistersPanel({
   orderProcessingEnabled = false,
   onOpenVoucherId,
   onEditVoucher,
+  onCreateNote,
   onCreatedVoucher,
 }: FinancialsAndRegistersPanelProps) {
   const [finTab, setFinTab] = useState<FinancialSubTab>("pnl_bs");
@@ -465,14 +467,10 @@ export function FinancialsAndRegistersPanel({
     if (regTab === "sales_order") return entityVouchers.filter((v) => v.voucher_type === "SALES_ORDER" && matchAll(v));
     if (regTab === "journal") return entityVouchers.filter((v) => ["JOURNAL", "BANK", "EXPENSE", "CONTRA"].includes(v.voucher_type) && matchAll(v));
     if (regTab === "credit_note") {
-      return entityVouchers.filter(
-        (v) => (v.voucher_type === "CREDIT_NOTE" || /credit\s*note|\bcn\b/i.test(`${v.voucher_number} ${v.narration}`)) && matchAll(v)
-      );
+      return entityVouchers.filter((v) => v.voucher_type === "CREDIT_NOTE" && matchAll(v));
     }
     if (regTab === "debit_note") {
-      return entityVouchers.filter(
-        (v) => (v.voucher_type === "DEBIT_NOTE" || /debit\s*note|\bdn\b/i.test(`${v.voucher_number} ${v.narration}`)) && matchAll(v)
-      );
+      return entityVouchers.filter((v) => v.voucher_type === "DEBIT_NOTE" && matchAll(v));
     }
     return [];
   }, [tenantId, serverRows, entityVouchers, regTab, regSearch, regSubFilter, regMonth]);
@@ -1777,6 +1775,15 @@ export function FinancialsAndRegistersPanel({
                   placeholder="Search party, bill, BOE, GSTIN..."
                   className="rounded-lg border border-slate-300 px-3 py-1.5 text-xs"
                 />
+                {onCreateNote && (regTab === "credit_note" || regTab === "debit_note") && (
+                  <button
+                    type="button"
+                    onClick={() => onCreateNote(regTab === "credit_note" ? "CREDIT_NOTE" : "DEBIT_NOTE")}
+                    className="inline-flex items-center gap-1 rounded-lg bg-[#4c3cce] px-3 py-1.5 font-semibold text-white hover:bg-[#3f31b8]"
+                  >
+                    <Plus className="h-3.5 w-3.5" /> New {regTab === "credit_note" ? "Credit Note" : "Debit Note"}
+                  </button>
+                )}
                 {tenantId && regTab !== "stock" && (
                   <div className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-slate-50 px-2 py-1 text-[11px] font-mono">
                     <button
@@ -1840,6 +1847,15 @@ export function FinancialsAndRegistersPanel({
                 >
                   <Download className="h-3.5 w-3.5" /> Export CSV
                 </button>
+                {onCreateNote && (regTab === "credit_note" || regTab === "debit_note") && (
+                  <button
+                    type="button"
+                    onClick={() => onCreateNote(regTab === "credit_note" ? "CREDIT_NOTE" : "DEBIT_NOTE")}
+                    className="inline-flex items-center gap-1 rounded-lg bg-[#4c3cce] px-3 py-1.5 font-semibold text-white hover:bg-[#3f31b8]"
+                  >
+                    <Plus className="h-3.5 w-3.5" /> New {regTab === "credit_note" ? "Credit Note" : "Debit Note"}
+                  </button>
+                )}
                 {tenantId && regTab !== "stock" && (
                   <a
                     href={`/api/accounting/xml-export?tenantId=${encodeURIComponent(tenantId)}${
@@ -2353,7 +2369,7 @@ export function FinancialsAndRegistersPanel({
                                 <Eye className="h-3 w-3" /> Read-Only
                               </button>
                             )}
-                            {onEditVoucher && (v.voucher_type === "SALES" || v.voucher_type === "PURCHASE" || v.voucher_type === "EXPENSE" || v.voucher_type === "JOURNAL") && (
+                            {onEditVoucher && (v.voucher_type === "SALES" || v.voucher_type === "PURCHASE" || v.voucher_type === "EXPENSE" || v.voucher_type === "JOURNAL" || v.voucher_type === "CREDIT_NOTE" || v.voucher_type === "DEBIT_NOTE") && (
                               <button
                                 type="button"
                                 onClick={() => onEditVoucher(v)}
@@ -2416,8 +2432,20 @@ export function FinancialsAndRegistersPanel({
               </thead>
               <tbody className="divide-y divide-slate-100">
                 {entityItems.map((it) => {
-                  const inQty = entityMovements.filter((m) => m.item_id === it.id && m.movement_type === "INWARD").reduce((s, m) => s + Number(m.qty || 0), 0);
-                  const outQty = entityMovements.filter((m) => m.item_id === it.id && m.movement_type === "OUTWARD").reduce((s, m) => s + Number(m.qty || 0), 0);
+                  const inQty = entityMovements
+                    .filter((m) => m.item_id === it.id)
+                    .reduce((s, m) => {
+                      if (m.movement_type === "INWARD" || m.movement_type === "TRANSFER_IN") return s + Number(m.qty || 0);
+                      if (m.movement_type === "PHYSICAL_ADJUST" && Number(m.batch_phys_diff || 0) > 0) return s + Number(m.batch_phys_diff || 0);
+                      return s;
+                    }, 0);
+                  const outQty = entityMovements
+                    .filter((m) => m.item_id === it.id)
+                    .reduce((s, m) => {
+                      if (m.movement_type === "OUTWARD" || m.movement_type === "TRANSFER_OUT") return s + Number(m.qty || 0);
+                      if (m.movement_type === "PHYSICAL_ADJUST" && Number(m.batch_phys_diff || 0) < 0) return s + Math.abs(Number(m.batch_phys_diff || 0));
+                      return s;
+                    }, 0);
                   return (
                     <tr
                       key={it.id}
@@ -2484,8 +2512,11 @@ export function FinancialsAndRegistersPanel({
                       {itemMoves.length === 0 ? (
                         <tr><td colSpan={6} className="px-3 py-3 text-center text-slate-400 font-sans">No stock movements recorded for this item in selected period.</td></tr>
                       ) : itemMoves.map((m) => {
-                        const q = Number(m.qty || 0);
-                        const isIn = m.movement_type === "INWARD";
+                        const rawQ = Number(m.qty || 0);
+                        const isPhys = m.movement_type === "PHYSICAL_ADJUST";
+                        const physDiff = Number(m.batch_phys_diff || 0);
+                        const isIn = isPhys ? physDiff >= 0 : (m.movement_type === "INWARD" || m.movement_type === "TRANSFER_IN");
+                        const q = isPhys ? Math.abs(physDiff) : rawQ;
                         run += isIn ? q : -q;
                         return (
                           <tr
@@ -2494,11 +2525,11 @@ export function FinancialsAndRegistersPanel({
                             className={m.voucher_id ? "cursor-pointer hover:bg-indigo-50" : ""}
                           >
                             <td className="px-2.5 py-1">{String(m.movement_date || "").slice(0, 10)}</td>
-                            <td className="px-2.5 py-1 font-sans">{m.movement_type} • {m.godown_name || "Main Location"}</td>
-                            <td className="px-2.5 py-1 text-right text-emerald-700">{isIn ? `${q} ${m.unit_code || it.unit}` : ""}</td>
-                            <td className="px-2.5 py-1 text-right text-rose-700">{!isIn ? `${q} ${m.unit_code || it.unit}` : ""}</td>
+                            <td className="px-2.5 py-1 font-sans">{m.movement_type} • {m.godown_name || "Main Location"}{isPhys ? ` (Counted: ${rawQ})` : ""}</td>
+                            <td className="px-2.5 py-1 text-right text-emerald-700">{isIn && q > 0 ? `${q} ${m.unit_code || it.unit}` : ""}</td>
+                            <td className="px-2.5 py-1 text-right text-rose-700">{!isIn && q > 0 ? `${q} ${m.unit_code || it.unit}` : ""}</td>
                             <td className="px-2.5 py-1 text-right">₹{fmt(Number(m.unit_cost || 0))}</td>
-                            <td className="px-2.5 py-1 text-right font-bold">{run.toFixed(2)} {it.unit}</td>
+                            <td className={`px-2.5 py-1 text-right font-bold ${run < 0 ? "text-rose-700" : ""}`}>{run.toFixed(4)} {it.unit}</td>
                           </tr>
                         );
                       })}

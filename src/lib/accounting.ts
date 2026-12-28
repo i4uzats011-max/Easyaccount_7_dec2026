@@ -1725,6 +1725,7 @@ export async function computeFinancialStatements(
     paymentStatus: string;
   }> = [];
 
+  const allocatedVoucherIds = new Set(billRows.map((b) => b.voucher_id));
   if (billRows.length > 0) {
     const billMap = new Map<
       string,
@@ -1776,37 +1777,38 @@ export async function computeFinancialStatements(
         });
       }
     }
-  } else {
-    for (const v of postedVouchers) {
-      if (v.voucher_type !== "SALES" && v.voucher_type !== "PURCHASE") continue;
-      const total = Number(v.total_amount);
-      const paid = Number(v.paid_amount ?? 0);
-      const balance = Number(Math.max(0, total - paid).toFixed(2));
-      if (balance <= 0) continue;
+  }
+  // Always ALSO include posted Sales/Purchase invoices without bill_allocations so manual bills never vanish!
+  for (const v of postedVouchers) {
+    if (v.voucher_type !== "SALES" && v.voucher_type !== "PURCHASE") continue;
+    if (allocatedVoucherIds.has(v.id)) continue;
+    const total = Number(v.total_amount);
+    const paid = Number(v.paid_amount ?? 0);
+    const balance = Number(Math.max(0, total - paid).toFixed(2));
+    if (balance <= 0.01) continue;
 
-      const refDate = v.due_date && v.due_date !== "N/A" ? v.due_date : v.posting_date;
-      const refMs = new Date(refDate).getTime();
-      const ageDays = Number.isFinite(refMs) ? Math.max(0, Math.floor((todayMs - refMs) / 86400000)) : 0;
-      if (ageDays <= 30) agingBuckets.current0to30 += balance;
-      else if (ageDays <= 60) agingBuckets.days31to60 += balance;
-      else if (ageDays <= 90) agingBuckets.days61to90 += balance;
-      else agingBuckets.over90 += balance;
+    const refDate = v.due_date && v.due_date !== "N/A" ? v.due_date : v.posting_date;
+    const refMs = new Date(refDate).getTime();
+    const ageDays = Number.isFinite(refMs) ? Math.max(0, Math.floor((todayMs - refMs) / 86400000)) : 0;
+    if (ageDays <= 30) agingBuckets.current0to30 += balance;
+    else if (ageDays <= 60) agingBuckets.days31to60 += balance;
+    else if (ageDays <= 90) agingBuckets.days61to90 += balance;
+    else agingBuckets.over90 += balance;
 
-      if (openReceivables.length < 300) {
-        openReceivables.push({
-          voucherId: v.id,
-          voucherNumber: v.voucher_number,
-          partyName: v.party_name || "Counterparty",
-          voucherType: v.voucher_type,
-          postingDate: v.posting_date,
-          dueDate: refDate,
-          totalAmount: total,
-          paidAmount: paid,
-          balanceDue: balance,
-          ageDays,
-          paymentStatus: v.payment_status ?? "OPEN",
-        });
-      }
+    if (openReceivables.length < 300) {
+      openReceivables.push({
+        voucherId: v.id,
+        voucherNumber: v.voucher_number,
+        partyName: v.party_name || "Counterparty",
+        voucherType: v.voucher_type,
+        postingDate: v.posting_date,
+        dueDate: refDate,
+        totalAmount: total,
+        paidAmount: paid,
+        balanceDue: balance,
+        ageDays,
+        paymentStatus: v.payment_status ?? "OPEN",
+      });
     }
   }
 
@@ -1992,14 +1994,19 @@ export async function computeFinancialStatements(
   const inwardDebitNotes = gstPostedVouchers.filter(
     (v) => v.voucher_type === "DEBIT_NOTE" && dnDirMap.get(v.id) !== "OUTWARD" && dnDirMap.get(v.id) !== "OTHER"
   );
+  const isCommercialNote = (v: typeof vouchers.$inferSelect) =>
+    v.gst_return_section === "EXCLUDED" ||
+    /COMMERCIAL_(?:CN|DN)_NO_GST/i.test(v.voucher_sub_type || "");
   const gstSalesTurnover = Number(
     (
       gstPostedVouchers
         .filter((v) => v.voucher_type === "SALES")
         .reduce((s, v) => s + Number(v.taxable_amount || v.total_amount), 0) +
-      outwardDebitNotes.reduce((s, v) => s + Number(v.taxable_amount || v.total_amount), 0) -
+      outwardDebitNotes
+        .filter((v) => !isCommercialNote(v))
+        .reduce((s, v) => s + Number(v.taxable_amount || v.total_amount), 0) -
       gstPostedVouchers
-        .filter((v) => v.voucher_type === "CREDIT_NOTE")
+        .filter((v) => v.voucher_type === "CREDIT_NOTE" && !isCommercialNote(v))
         .reduce((s, v) => s + Number(v.taxable_amount || v.total_amount), 0)
     ).toFixed(2)
   );
@@ -2008,9 +2015,11 @@ export async function computeFinancialStatements(
       gstPostedVouchers
         .filter((v) => v.voucher_type === "SALES")
         .reduce((s, v) => s + Number(v.gst_amount), 0) +
-      outwardDebitNotes.reduce((s, v) => s + Number(v.gst_amount), 0) -
+      outwardDebitNotes
+        .filter((v) => !isCommercialNote(v))
+        .reduce((s, v) => s + Number(v.gst_amount), 0) -
       gstPostedVouchers
-        .filter((v) => v.voucher_type === "CREDIT_NOTE")
+        .filter((v) => v.voucher_type === "CREDIT_NOTE" && !isCommercialNote(v))
         .reduce((s, v) => s + Number(v.gst_amount), 0)
     ).toFixed(2)
   );
@@ -2018,9 +2027,13 @@ export async function computeFinancialStatements(
     (v) =>
       v.voucher_type === "PURCHASE" ||
       (v.voucher_type === "EXPENSE" && Number(v.gst_amount || 0) > 0) ||
-      (v.voucher_type === "JOURNAL" && /gst journal/i.test(v.voucher_sub_type || ""))
+      (v.voucher_type === "JOURNAL" &&
+        Number(v.gst_amount || 0) > 0 &&
+        v.is_eligible_for_itc !== false &&
+        !/output|reversal|reclass|sales_tax_invoice|pmt/i.test(`${v.voucher_sub_type || ""} ${v.gst_return_section || ""}`) &&
+        /itc_claim|purchase_tax_invoice|tds_gst_service|import_igst|rcm_liability|gst journal/i.test(v.voucher_sub_type || ""))
   );
-  const debitNotes = inwardDebitNotes;
+  const debitNotes = inwardDebitNotes.filter((v) => !isCommercialNote(v) && v.is_eligible_for_itc !== false);
   const inputItcTotal = Number(
     Math.max(
       0,
@@ -2061,7 +2074,14 @@ export async function computeFinancialStatements(
   }
   const roundOffVariances = purchaseVouchers
     .map((v) => {
-      const calcTotal = Number((Number(v.taxable_amount) + Number(v.gst_amount) + Number(v.round_off_amount || 0)).toFixed(2));
+      const calcTotal = Number(
+        (
+          Number(v.taxable_amount) +
+          Number(v.gst_amount) +
+          Number(v.cess_amount || 0) +
+          Number(v.round_off_amount || 0)
+        ).toFixed(2)
+      );
       const storedTotal = Number(Number(v.total_amount).toFixed(2));
       const diff = Number((storedTotal - calcTotal).toFixed(2));
       return {

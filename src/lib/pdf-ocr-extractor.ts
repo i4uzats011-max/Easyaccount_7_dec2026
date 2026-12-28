@@ -23,6 +23,7 @@ import {
   type ParsedInvoicePdfData,
   type ParsedPackingListPdfData,
 } from "@/lib/container-bundle-parser";
+import { extractPdfLayoutPagesPureNode } from "@/lib/pdf-layout-pure";
 
 const execFileAsync = promisify(execFile);
 
@@ -49,8 +50,12 @@ export function extractPdfStreamsFallback(buf: Buffer): string {
   return out.join(" ").replace(/\s+/g, " ").trim();
 }
 
-export async function extractPdfTextAndOcr(buf: Buffer, fileName: string): Promise<{ text: string; usedOcr: boolean }> {
-  const res = await extractPdfPagesWithOcr(buf, fileName, 8);
+export async function extractPdfTextAndOcr(
+  buf: Buffer,
+  fileName: string,
+  maxPages = 120
+): Promise<{ text: string; usedOcr: boolean }> {
+  const res = await extractPdfPagesWithOcr(buf, fileName, maxPages);
   return { text: res.pages.map((p) => p.text).join("\n\f\n").trim(), usedOcr: res.usedOcr };
 }
 
@@ -83,7 +88,8 @@ export async function extractPdfPagesWithOcr(
       });
       rawStdout = stdout || "";
     } catch {
-      rawStdout = extractPdfStreamsFallback(buf);
+      const purePages = extractPdfLayoutPagesPureNode(buf, maxPages);
+      rawStdout = purePages.length > 0 ? purePages.join("\f") : extractPdfStreamsFallback(buf);
     }
 
     const rawPages = rawStdout.split("\f");
@@ -94,12 +100,14 @@ export async function extractPdfPagesWithOcr(
 
     const totalPagesDetected = Math.max(1, Math.min(maxPages, rawPages.length || 1));
     let anyOcr = false;
+    let ocrPagesRun = 0;
     const pages: PdfExtractedPage[] = [];
 
     for (let i = 0; i < totalPagesDetected; i++) {
       const pText = rawPages[i] ?? "";
       const meaningfulLen = pText.replace(/Signature Not Verified|CENTRAL BOARD|CUSTOMS|\s+/gi, "").length;
-      if (meaningfulLen < 180) {
+      if (meaningfulLen < 180 && ocrPagesRun < 12) {
+        ocrPagesRun++;
         try {
           const prefix = path.join(tmpDir, `pg_${i + 1}`);
           await execFileAsync(

@@ -240,9 +240,41 @@ function finalizeDraftTotals(draft: NormalizedVoucherDraft): NormalizedVoucherDr
   return draft;
 }
 
+/** Sanitize raw unescaped ASCII control characters inside JSON string literals (seen in 10/322 real EWAY_BILL.json exports). */
+function sanitizeJsonControlChars(raw: string): string {
+  const s = (raw || "").replace(/^\uFEFF/, "");
+  let out = "";
+  let inStr = false;
+  let esc = false;
+  for (let i = 0; i < s.length; i++) {
+    const ch = s[i];
+    const code = s.charCodeAt(i);
+    if (inStr) {
+      if (esc) {
+        out += ch;
+        esc = false;
+      } else if (ch === "\\") {
+        out += ch;
+        esc = true;
+      } else if (ch === '"') {
+        out += ch;
+        inStr = false;
+      } else if (code < 0x20) {
+        out += " ";
+      } else {
+        out += ch;
+      }
+    } else {
+      if (ch === '"') inStr = true;
+      out += ch;
+    }
+  }
+  return out;
+}
+
 /** Parse NIC E-Way Bill JSON (`EWAY_BILL.json`) directly into Import Purchase / Outward draft(s). */
 export function parseEwayBillJsonText(rawText: string): NormalizedVoucherDraft[] {
-  const parsed = JSON.parse(rawText) as {
+  const parsed = JSON.parse(sanitizeJsonControlChars(rawText)) as {
     billLists?: Array<{
       userGstin?: string;
       supplyType?: string;
@@ -258,8 +290,11 @@ export function parseEwayBillJsonText(rawText: string): NormalizedVoucherDraft[]
       toPincode?: number | string;
       totalValue?: number;
       igstValue?: number;
+      OthValue?: number;
+      totInvValue?: number;
       transDistance?: number | string;
       transporterId?: string;
+      transporterName?: string;
       vehicleNo?: string;
       itemList?: Array<{
         productName?: string;
@@ -346,7 +381,11 @@ export function parseEwayBillJsonText(rawText: string): NormalizedVoucherDraft[]
         ? ["Loaded from NIC EWAY_BILL.json (INR Assessable Values). Switch Currency to USD & enter Forex ExRate if commercial invoice USD breakdown is needed."]
         : [],
     };
-    return finalizeDraftTotals(draft);
+    const finalized = finalizeDraftTotals(draft);
+    if (typeof b.igstValue === "number" && Number.isFinite(b.igstValue) && b.igstValue > 0) {
+      finalized.totalIgstInr = Number(b.igstValue.toFixed(2));
+    }
+    return finalized;
   });
 }
 
@@ -560,6 +599,9 @@ export function parseTabularSheetRows(rows: string[][]): NormalizedVoucherDraft[
     const swsPctVal =
       cSwsPct >= 0 && String(row[cSwsPct] ?? "").trim() !== "" ? safeNum(row[cSwsPct]) : 10;
     const explicitBcd = cBcdAmt >= 0 ? safeNum(row[cBcdAmt]) : 0;
+    // Book1.xlsx "Assable Vlue" column already represents full Customs GST Taxable Value (AV + BCD + SWS + CAIDC).
+    // Never multiply bcdPctVal on top of it (would cause tax-on-tax!).
+    const isBook1PreTaxedAssVal = isBook1 && assValCol > 0 && explicitBcd <= 0 && bcdPctVal <= 0;
 
     const assessableValueInr =
       assValCol > 0
@@ -571,17 +613,20 @@ export function parseTabularSheetRows(rows: string[][]): NormalizedVoucherDraft[
             ).toFixed(2)
           );
 
-    const bcdPlusSwsTotal =
-      explicitBcd > 0
+    const bcdPlusSwsTotal = isBook1PreTaxedAssVal
+      ? 0
+      : explicitBcd > 0
         ? explicitBcd
         : Math.max(0, Number((assessableValueInr - basicInr).toFixed(2)));
     const bcdBase = assValCol > 0 ? assValCol : basicInr;
-    const bcdAmountInr =
-      bcdPctVal > 0
+    const bcdAmountInr = isBook1PreTaxedAssVal
+      ? 0
+      : bcdPctVal > 0
         ? Number((bcdBase * (bcdPctVal / 100)).toFixed(2))
         : Number((bcdPlusSwsTotal / (1 + Math.max(0, swsPctVal) / 100)).toFixed(2));
-    const swsAmountInr =
-      bcdPctVal > 0 && explicitBcd <= 0
+    const swsAmountInr = isBook1PreTaxedAssVal
+      ? 0
+      : bcdPctVal > 0 && explicitBcd <= 0
         ? Number((bcdAmountInr * (Math.max(0, swsPctVal) / 100)).toFixed(2))
         : Math.max(0, Number((bcdPlusSwsTotal - bcdAmountInr).toFixed(2)));
 

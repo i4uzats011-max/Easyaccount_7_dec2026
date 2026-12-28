@@ -43,7 +43,13 @@ export async function POST(request: Request) {
     })),
     preserveBoeIgstTotal: true,
   });
-  const ewayValidation = validateNicBoeEwayJson(ewayJsonPayload);
+  const ewayValidation = validateNicBoeEwayJson(ewayJsonPayload, {
+    totalAssessableInr: boe?.totalAssessableValueInr || draft.totalAssessableInr,
+    bcdInr: boe?.bcdInr ?? draft.bcdInr,
+    swsInr: boe?.swsInr ?? draft.swsInr,
+    caidcOrOtherDutyInr: boe?.caidcOrOtherDutyInr ?? draft.caidcOrOtherDutyInr,
+    totalIgstInr: boe?.igstInr || draft.totalIgstInr,
+  });
 
   return NextResponse.json({
     ok: true,

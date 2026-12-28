@@ -63,6 +63,8 @@ interface DocTypeStats {
   date: FieldAccuracyCounter;
   total: FieldAccuracyCounter;
   voucherType: FieldAccuracyCounter;
+  /** Prequential (out-of-sample) checks evaluated strictly BEFORE updating layout rules. */
+  holdoutChecks?: FieldAccuracyCounter;
   accuracyPct: number;
 }
 
@@ -91,6 +93,11 @@ export interface DocumentLearnerModelState {
 
 const MAX_LAYOUT_RULES = 400;
 const MAX_RETRAINED_IDS = 1500;
+/** Anti-overfitting guardrails: Bayesian smoothing prior, pseudo-sample weight, max confidence cap, and min rule hits. */
+const BAYESIAN_PRIOR_ACCURACY = 0.7;
+const BAYESIAN_SMOOTHING_ALPHA = 10;
+const MAX_REPORTED_ACCURACY = 0.985;
+const MIN_RULE_SUPPORT_HITS = 2;
 const STOPWORD_ANCHORS = new Set([
   "of", "in", "to", "by", "is", "at", "the", "and", "for", "from", "with", "on", "or", "a", "an", "rs", "inr",
 ]);
@@ -120,6 +127,7 @@ function emptyStats(): DocTypeStats {
     date: { total: 0, exact: 0 },
     total: { total: 0, exact: 0 },
     voucherType: { total: 0, exact: 0 },
+    holdoutChecks: { total: 0, exact: 0 },
     accuracyPct: 0,
   };
 }
@@ -215,22 +223,36 @@ function escapeRegExp(s: string): string {
   return s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 }
 
+function computeSmoothedAccuracyRatio(exact: number, total: number): number {
+  if (!Number.isFinite(total) || total <= 0) return 0;
+  const safeExact = Math.max(0, Math.min(total, Number(exact) || 0));
+  const smoothed =
+    (safeExact + BAYESIAN_SMOOTHING_ALPHA * BAYESIAN_PRIOR_ACCURACY) /
+    (total + BAYESIAN_SMOOTHING_ALPHA);
+  return Math.min(MAX_REPORTED_ACCURACY, Math.max(0, smoothed));
+}
+
 function computeDocAccuracy(s: DocTypeStats): number {
+  const holdoutTotal = Number(s.holdoutChecks?.total || 0);
+  const holdoutExact = Number(s.holdoutChecks?.exact || 0);
   const totalChecks =
-    Number(s.invoiceNo?.total || 0) +
-    Number(s.party?.total || 0) +
-    Number(s.date?.total || 0) +
-    Number(s.total?.total || 0) +
-    Number(s.voucherType?.total || 0);
+    holdoutTotal > 0
+      ? holdoutTotal
+      : Number(s.invoiceNo?.total || 0) +
+        Number(s.party?.total || 0) +
+        Number(s.date?.total || 0) +
+        Number(s.total?.total || 0) +
+        Number(s.voucherType?.total || 0);
   const totalExact =
-    Number(s.invoiceNo?.exact || 0) +
-    Number(s.party?.exact || 0) +
-    Number(s.date?.exact || 0) +
-    Number(s.total?.exact || 0) +
-    Number(s.voucherType?.exact || 0);
+    holdoutTotal > 0
+      ? holdoutExact
+      : Number(s.invoiceNo?.exact || 0) +
+        Number(s.party?.exact || 0) +
+        Number(s.date?.exact || 0) +
+        Number(s.total?.exact || 0) +
+        Number(s.voucherType?.exact || 0);
   if (!Number.isFinite(totalChecks) || totalChecks <= 0) return 0;
-  const pct = (totalExact / totalChecks) * 100;
-  return Number.isFinite(pct) ? Math.min(100, Math.max(0, Number(pct.toFixed(2)))) : 0;
+  return Number((computeSmoothedAccuracyRatio(totalExact, totalChecks) * 100).toFixed(2));
 }
 
 function hydrateStateFromRow(row: typeof mlModelRegistry.$inferSelect | undefined): DocumentLearnerModelState {
@@ -347,10 +369,15 @@ async function mutateDocumentLearnerStateLocked(
     for (const dt of ALL_LEARNABLE_DOC_TYPES) {
       const st = state.byDocType[dt];
       st.accuracyPct = computeDocAccuracy(st);
-      sumTotal += st.invoiceNo.total + st.party.total + st.date.total + st.total.total + st.voucherType.total;
-      sumExact += st.invoiceNo.exact + st.party.exact + st.date.exact + st.total.exact + st.voucherType.exact;
+      if (st.holdoutChecks && st.holdoutChecks.total > 0) {
+        sumTotal += st.holdoutChecks.total;
+        sumExact += st.holdoutChecks.exact;
+      } else {
+        sumTotal += st.invoiceNo.total + st.party.total + st.date.total + st.total.total + st.voucherType.total;
+        sumExact += st.invoiceNo.exact + st.party.exact + st.date.exact + st.total.exact + st.voucherType.exact;
+      }
     }
-    const overallScore = sumTotal > 0 ? Math.min(1, Math.max(0, sumExact / sumTotal)).toFixed(4) : "0.0000";
+    const overallScore = sumTotal > 0 ? computeSmoothedAccuracyRatio(sumExact, sumTotal).toFixed(4) : "0.0000";
     const nextVersion = (Number(rawRow?.version || 1) || 1) + 1;
     state.version = nextVersion;
     state.updatedAt = new Date().toISOString();
@@ -406,11 +433,17 @@ function applyFeedbackSampleToState(state: DocumentLearnerModelState, sample: Do
   state.totalSamples += 1;
 
   if (countAccuracy) {
+    // Prequential (out-of-sample) scoring happens strictly BEFORE updating layoutRules below
+    if (!st.holdoutChecks) st.holdoutChecks = { total: 0, exact: 0 };
     const checkEq = (c: FieldAccuracyCounter, a?: string | null, b?: string | null) => {
       const cb = String(b || "").trim().toUpperCase();
       if (!cb) return;
       c.total += 1;
-      if (String(a || "").trim().toUpperCase() === cb) c.exact += 1;
+      st.holdoutChecks!.total += 1;
+      if (String(a || "").trim().toUpperCase() === cb) {
+        c.exact += 1;
+        st.holdoutChecks!.exact += 1;
+      }
     };
     checkEq(st.invoiceNo, sample.predicted.invoiceNo, sample.confirmed.invoiceNo);
     checkEq(st.party, sample.predicted.partyName, sample.confirmed.partyName);
@@ -418,8 +451,10 @@ function applyFeedbackSampleToState(state: DocumentLearnerModelState, sample: Do
     checkEq(st.voucherType, sample.predicted.voucherType, sample.confirmed.voucherType);
     if (Number.isFinite(Number(sample.confirmed.grandTotal)) && Number(sample.confirmed.grandTotal || 0) > 0) {
       st.total.total += 1;
+      st.holdoutChecks.total += 1;
       if (Math.abs(Number(sample.predicted.grandTotal || 0) - Number(sample.confirmed.grandTotal || 0)) <= 2) {
         st.total.exact += 1;
+        st.holdoutChecks.exact += 1;
       }
     }
   }
@@ -506,8 +541,10 @@ export function applyLearnedExtractionRules<
 
   const patched = { ...invoice, items: invoice.items.map((it) => ({ ...it })) };
   let applied = false;
+  // Minimum support prevents overfitting layout anchors or party names onto a single noisy/outlier document.
+  const hasMinSupport = Number(rule.hits || 0) >= MIN_RULE_SUPPORT_HITS;
 
-  if (!patched.invoiceNo && rule.invoiceNoAnchor && rawText) {
+  if (hasMinSupport && !patched.invoiceNo && rule.invoiceNoAnchor && rawText) {
     const rx = new RegExp(`${escapeRegExp(rule.invoiceNoAnchor)}\\s*[:\\-.#]?\\s*\\r?\\n?\\s*([A-Z0-9][A-Z0-9/\\-_.]{0,31})`, "i");
     const m = rawText.match(rx);
     if (m?.[1] && /\d/.test(m[1])) {
@@ -515,7 +552,7 @@ export function applyLearnedExtractionRules<
       applied = true;
     }
   }
-  if (!patched.vehicleNo && rule.vehicleAnchor && rawText) {
+  if (hasMinSupport && !patched.vehicleNo && rule.vehicleAnchor && rawText) {
     const rx = new RegExp(`${escapeRegExp(rule.vehicleAnchor)}\\s*[:\\-.]?\\s*([A-Z]{2}\\s*\\d{1,2}\\s*[A-Z]{0,3}\\s*\\d{4})`, "i");
     const m = rawText.match(rx);
     if (m?.[1]) {
@@ -523,11 +560,11 @@ export function applyLearnedExtractionRules<
       applied = true;
     }
   }
-  if ((!patched.partyName || patched.partyName.length < 3) && rule.confirmedPartyName) {
+  if (hasMinSupport && (!patched.partyName || patched.partyName.length < 3) && rule.confirmedPartyName) {
     patched.partyName = rule.confirmedPartyName;
     applied = true;
   }
-  if (rule.hsnByItemKey) {
+  if (hasMinSupport && rule.hsnByItemKey) {
     for (const it of patched.items) {
       if (!it.hsnCode) {
         const hit = rule.hsnByItemKey[normKey(it.description)];

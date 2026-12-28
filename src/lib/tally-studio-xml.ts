@@ -40,7 +40,7 @@ export interface StudioTallyXmlInput {
   companyName: string;
   companyGstin?: string;
   companyState?: string;
-  voucherType: "SALES" | "PURCHASE";
+  voucherType: "SALES" | "PURCHASE" | "CREDIT_NOTE" | "DEBIT_NOTE";
   voucherNumber: string;
   postingDate: string; // YYYY-MM-DD
   referenceNo?: string;
@@ -131,12 +131,22 @@ function buildRateDetailsList(gstRate: number, isTaxable: boolean): string[] {
  */
 export function buildStudioTallyXml(input: StudioTallyXmlInput): string {
   const isSales = input.voucherType === "SALES";
-  const isImport = Boolean(!isSales && input.isImport);
-  const vchTypeName = isSales ? "Sales" : "Purchase";
+  const isCreditNote = input.voucherType === "CREDIT_NOTE";
+  const isDebitNote = input.voucherType === "DEBIT_NOTE";
+  const isImport = Boolean(!isSales && !isCreditNote && !isDebitNote && input.isImport);
+  const vchTypeName = isSales
+    ? "Sales"
+    : isCreditNote
+      ? "Credit Note"
+      : isDebitNote
+        ? "Debit Note"
+        : "Purchase";
   const vDate = toTallyDate(input.postingDate);
   const refDate = toTallyDate(input.referenceDate || input.postingDate);
   const boeDate = toTallyDate(input.boeDate || input.postingDate);
-  const partyName = input.partyName.trim() || (isSales ? "Customer" : "Supplier");
+  const partyName =
+    input.partyName.trim() ||
+    (isSales || isCreditNote ? "Customer" : "Supplier");
   const curCode = (input.currencyCode || "INR").trim().toUpperCase();
   const fxRate = Number(input.exchangeRate || 1);
   const isForex = curCode !== "INR" && fxRate > 0 && Math.abs(fxRate - 1) > 0.0001;
@@ -312,7 +322,7 @@ export function buildStudioTallyXml(input: StudioTallyXmlInput): string {
         : isForex && qty > 0
           ? fxAmt / qty
           : 0;
-    const isDeemedPos = !isSales;
+    const isDeemedPos = !isSales && !isDebitNote;
     const tallySignedAmt = isDeemedPos ? -txnInr : txnInr;
     const tallySignedAssess = isDeemedPos ? -assessInr : assessInr;
     const rateTag = isForex
@@ -323,7 +333,7 @@ export function buildStudioTallyXml(input: StudioTallyXmlInput): string {
       : tallySignedAmt.toFixed(2);
     const storedNature = isImport
       ? "Imports - Taxable"
-      : isSales
+      : isSales || isCreditNote
         ? "Sales Taxable"
         : "Purchase Taxable";
     const inferMode = isImport || hasOverride || Boolean(it.hsnCode) ? "Specify Details Here" : "As per Masters/Company";
@@ -376,7 +386,18 @@ export function buildStudioTallyXml(input: StudioTallyXmlInput): string {
       `       </BATCHALLOCATIONS.LIST>`,
       `       <ACCOUNTINGALLOCATIONS.LIST>`,
       `        <APPROPRIATEFOR>&#4; Not Applicable</APPROPRIATEFOR>`,
-      `        <LEDGERNAME>${xmlEsc(it.purchaseOrSalesLedgerName || (isSales ? "SALES" : isImport ? "IMPORT PURCHASE" : "PURCHASE"))}</LEDGERNAME>`,
+      `        <LEDGERNAME>${xmlEsc(
+        it.purchaseOrSalesLedgerName ||
+          (isSales
+            ? "SALES"
+            : isCreditNote
+              ? "SALES RETURN"
+              : isDebitNote
+                ? "PURCHASE RETURN"
+                : isImport
+                  ? "IMPORT PURCHASE"
+                  : "PURCHASE")
+      )}</LEDGERNAME>`,
       `        <GSTCLASS>&#4; Not Applicable</GSTCLASS>`,
       `        <GSTOVRDNINELIGIBLEITC>&#4; Not Applicable</GSTOVRDNINELIGIBLEITC>`,
       `        <GSTOVRDNISREVCHARGEAPPL>&#4; Not Applicable</GSTOVRDNISREVCHARGEAPPL>`,

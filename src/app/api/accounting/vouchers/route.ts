@@ -1,5 +1,5 @@
 import { NextResponse, connection } from "next/server";
-import { and, desc, eq, gte, ilike, inArray, lte, ne, or, sql } from "drizzle-orm";
+import { and, desc, eq, gte, ilike, inArray, isNull, lte, ne, or, sql } from "drizzle-orm";
 import { z } from "zod";
 import {
   bankAllocations,
@@ -65,7 +65,7 @@ const voucherInventoryLineSchema = z.object({
   godownName: z.string().max(120).optional().default("Main Location"),
   destinationGodownName: z.string().max(120).optional().default(""),
   batchName: z.string().max(80).optional().default("Primary Batch"),
-  entryDirection: z.enum(["IN", "OUT", "PHYS"]).optional().default("OUT"),
+  entryDirection: z.enum(["IN", "OUT", "PHYS", "NONE"]).optional().default("OUT"),
   hsnCode: z.string().max(16).optional().default(""),
   gstRate: z.number().min(0).max(40).optional().default(0),
   qty: z.number().nonnegative().default(0),
@@ -378,7 +378,7 @@ export async function GET(request: Request) {
       const cleanLower = hName.toLowerCase();
       const baseCond = [
         eq(voucherInventoryLines.tenant_id, tenantId),
-        ne(vouchers.status, "CANCELLED"),
+        eq(vouchers.status, "POSTED"),
       ];
       if (scopedEntityId) baseCond.push(eq(voucherInventoryLines.entity_id, scopedEntityId));
       let invHist = await db
@@ -473,7 +473,7 @@ export async function GET(request: Request) {
     if (historyKind === "PARTY" && hName) {
       const partyCond = [
         eq(vouchers.tenant_id, tenantId),
-        ne(vouchers.status, "CANCELLED"),
+        eq(vouchers.status, "POSTED"),
         sql`lower(trim(${vouchers.party_name})) = ${hName.toLowerCase()}`,
       ];
       if (scopedEntityId) partyCond.push(eq(vouchers.entity_id, scopedEntityId));
@@ -562,7 +562,7 @@ export async function GET(request: Request) {
       const jCond = [
         eq(journalLines.tenant_id, tenantId),
         eq(journalLines.account_id, hAccountId),
-        ne(vouchers.status, "CANCELLED"),
+        eq(vouchers.status, "POSTED"),
       ];
       if (scopedEntityId) jCond.push(eq(journalLines.entity_id, scopedEntityId));
       const lRows = await db
@@ -1030,7 +1030,18 @@ export async function POST(request: Request) {
         : new Date(postingMs + termsDays * 86400000).toISOString().slice(0, 10);
 
   const inventoryTotalValue = Number(
-    d.inventoryLines.reduce((s, l) => s + Math.abs(l.taxableAmount || l.qty * l.rate), 0).toFixed(2)
+    (
+      d.voucherType === "STOCK_JOURNAL" || d.voucherType === "MANUFACTURING"
+        ? Math.max(
+            d.inventoryLines
+              .filter((l) => l.entryDirection === "IN")
+              .reduce((s, l) => s + Math.abs(l.taxableAmount || l.qty * l.rate), 0),
+            d.inventoryLines
+              .filter((l) => l.entryDirection === "OUT")
+              .reduce((s, l) => s + Math.abs(l.taxableAmount || l.qty * l.rate), 0)
+          )
+        : d.inventoryLines.reduce((s, l) => s + Math.abs(l.taxableAmount || l.qty * l.rate), 0)
+    ).toFixed(2)
   );
   const voucherTotalAmount = totalDebit > 0 ? totalDebit : inventoryTotalValue;
 
@@ -1079,8 +1090,13 @@ export async function POST(request: Request) {
               .limit(1)
           )[0];
       if (!existingPartyByGstin && !existingPartyByName) {
+        const isOutwardDn =
+          d.voucherType === "DEBIT_NOTE" &&
+          /UPWARD_PRICE_REVISION_SALES|SALES/i.test(`${d.voucherSubType || ""} ${d.gstReturnSection || ""}`);
         const inferredType =
-          d.voucherType === "SALES" || d.voucherType === "CREDIT_NOTE" ? "CUSTOMER" : "VENDOR";
+          d.voucherType === "SALES" || d.voucherType === "CREDIT_NOTE" || isOutwardDn
+            ? "CUSTOMER"
+            : "VENDOR";
         const codeSlug = cleanPartyName.replace(/[^A-Za-z0-9]/g, "").slice(0, 6).toUpperCase() || "PTY";
         const [newParty] = await tx
           .insert(partyProfiles)
@@ -1473,7 +1489,10 @@ export async function POST(request: Request) {
         const line = d.inventoryLines[idx];
         const effectiveItemId = resolvedLineItemIds[idx] ?? line.itemId ?? null;
         const dir =
-          d.voucherType === "STOCK_JOURNAL" || d.voucherType === "MANUFACTURING"
+          d.voucherType === "STOCK_JOURNAL" ||
+          d.voucherType === "MANUFACTURING" ||
+          d.voucherType === "CREDIT_NOTE" ||
+          d.voucherType === "DEBIT_NOTE"
             ? line.entryDirection
             : defaultDir;
         let physDiff = line.physDiffQty;
@@ -1533,22 +1552,32 @@ export async function POST(request: Request) {
           }
         }
 
-        if (resolvedStatus === "POSTED" && effectiveItemId) {
+        if (resolvedStatus === "POSTED" && effectiveItemId && dir !== "NONE") {
           const cur = runningStock.get(effectiveItemId) ?? { qty: 0, avg: 0 };
           const effQty = dual.baseQty;
-          // Use exact taxableAmount / effQty when available so rateUnitCode != unitCode (e.g. DOZ billed per PCS) never skews avg_cost
-          const effUnitCost =
-            effQty > 0 && line.taxableAmount > 0
-              ? Number((line.taxableAmount / effQty).toFixed(4))
-              : dual.factorUsed > 0
-                ? line.rate / dual.factorUsed
-                : line.rate;
+          const fxForCost = Number(line.exchangeRate || d.exchangeRate || 1) || 1;
+          const isForexLine = (line.currencyCode || d.currencyCode || "INR").toUpperCase() !== "INR" && fxForCost > 0;
+          // Use exact INR taxableAmount / effQty when available so rateUnitCode != unitCode or forex rates never skew avg_cost
+          const rawEffUnitCost =
+            effQty > 0 && Math.abs(line.taxableAmount) > 0
+              ? Number((Math.abs(line.taxableAmount) / effQty).toFixed(4))
+              : (() => {
+                  const baseRateInr = isForexLine ? line.rate * fxForCost : line.rate;
+                  return dual.factorUsed > 0 ? baseRateInr / dual.factorUsed : baseRateInr;
+                })();
+          // AS-2 / Ind AS 2: Sales returns (CREDIT_NOTE) restore stock at carrying avg_cost when known, never selling price
+          const isSalesReturnIn = d.voucherType === "CREDIT_NOTE" && dir === "IN";
+          const effUnitCost = isSalesReturnIn && cur.avg > 0 ? cur.avg : rawEffUnitCost;
           let nextQty = cur.qty;
           let nextAvg = cur.avg;
           if (dir === "IN") {
+            const posCurQty = Math.max(0, cur.qty);
             nextQty = cur.qty + effQty;
-            if (nextQty > 0 && effUnitCost > 0) {
-              nextAvg = (Math.max(0, cur.qty) * cur.avg + effQty * effUnitCost) / nextQty;
+            const avgDenom = posCurQty + effQty;
+            if (!isSalesReturnIn && avgDenom > 0 && effUnitCost > 0) {
+              nextAvg = (posCurQty * cur.avg + effQty * effUnitCost) / avgDenom;
+            } else if (isSalesReturnIn && cur.avg <= 0 && effUnitCost > 0) {
+              nextAvg = effUnitCost;
             }
           } else if (dir === "PHYS") {
             physDiff = effQty - cur.qty;
@@ -1588,9 +1617,13 @@ export async function POST(request: Request) {
                 ? { [dual.resolvedAltUnit]: dual.resolvedAltQty }
                 : {}),
             }),
-            unit_cost: line.rate.toFixed(4),
-            rate_unit_code: (line.rateUnitCode || line.unitCode).trim().toUpperCase(),
-            total_value: Math.abs(line.taxableAmount || line.qty * line.rate).toFixed(2),
+            unit_cost: Math.max(0, effUnitCost).toFixed(4),
+            rate_unit_code: (linkedMeta?.unit || line.rateUnitCode || line.unitCode).trim().toUpperCase(),
+            total_value: (
+              isSalesReturnIn && cur.avg > 0 && effQty > 0
+                ? effQty * effUnitCost
+                : Math.abs(line.taxableAmount || line.qty * line.rate)
+            ).toFixed(2),
             currency_code: (line.currencyCode || d.currencyCode || "INR").toUpperCase(),
             exchange_rate: Number(line.exchangeRate || d.exchangeRate || 1).toFixed(6),
             forex_amount: Number(line.forexAmount || 0).toFixed(4),
@@ -2006,6 +2039,7 @@ export async function PATCH(request: Request) {
     cgstAmount?: number;
     sgstAmount?: number;
     cessAmount?: number;
+    roundOffAmount?: number;
     isRcm?: boolean;
     tdsAmount?: number;
     paymentTermsDays?: number;
@@ -2106,7 +2140,15 @@ export async function PATCH(request: Request) {
     typeof body.cgstAmount === "number" ||
     typeof body.sgstAmount === "number" ||
     typeof body.cessAmount === "number" ||
+    typeof body.roundOffAmount === "number" ||
     typeof body.tdsAmount === "number" ||
+    typeof body.paymentTermsDays === "number" ||
+    typeof body.dueDate === "string" ||
+    typeof body.billOfLadingNo === "string" ||
+    typeof body.billOfLadingDate === "string" ||
+    typeof body.countryOfResidence === "string" ||
+    typeof body.gstRegistrationType === "string" ||
+    typeof body.gstReturnSection === "string" ||
     typeof body.isRcm === "boolean" ||
     typeof body.isEligibleForItc === "boolean" ||
     typeof body.status === "string";
@@ -2164,7 +2206,7 @@ export async function PATCH(request: Request) {
     const stripped = baseNarration.replace(/\s*\[DriverMob:\s*\d{0,12}\]/gi, "").trim();
     if (cleanMob) {
       updates.narration = stripped ? `${stripped} [DriverMob: ${cleanMob}]` : `[DriverMob: ${cleanMob}]`;
-    } else if (baseNarration && stripped !== baseNarration) {
+    } else if (typeof body.narration === "string" || stripped !== baseNarration) {
       updates.narration = stripped;
     }
   }
@@ -2213,10 +2255,13 @@ export async function PATCH(request: Request) {
         .trim()
         .toLowerCase();
       const checkDate = updates.posting_date ?? existingV.posting_date;
+      const entFy = entRow ? await db.select({ financial_year_start: entities.financial_year_start, financial_year_end: entities.financial_year_end }).from(entities).where(and(eq(entities.id, existingV.entity_id), eq(entities.tenant_id, body.tenantId!))).limit(1) : [];
+      const cfgFyS = entFy[0]?.financial_year_start || "";
+      const cfgFyE = entFy[0]?.financial_year_end || "";
       const dt = new Date(`${checkDate}T00:00:00Z`);
       const yr = dt.getUTCMonth() >= 3 ? dt.getUTCFullYear() : dt.getUTCFullYear() - 1;
-      const fyS = `${yr}-04-01`;
-      const fyE = `${yr + 1}-03-31`;
+      const fyS = cfgFyS && cfgFyE && checkDate >= cfgFyS && checkDate <= cfgFyE ? cfgFyS : `${yr}-04-01`;
+      const fyE = cfgFyS && cfgFyE && checkDate >= cfgFyS && checkDate <= cfgFyE ? cfgFyE : `${yr + 1}-03-31`;
       const peerRows = await db
         .select({
           id: vouchers.id,
@@ -2267,6 +2312,9 @@ export async function PATCH(request: Request) {
   if (typeof body.cgstAmount === "number" && Number.isFinite(body.cgstAmount)) updates.cgst_amount = body.cgstAmount.toFixed(2);
   if (typeof body.sgstAmount === "number" && Number.isFinite(body.sgstAmount)) updates.sgst_amount = body.sgstAmount.toFixed(2);
   if (typeof body.cessAmount === "number" && Number.isFinite(body.cessAmount)) updates.cess_amount = body.cessAmount.toFixed(2);
+  if (typeof body.roundOffAmount === "number" && Number.isFinite(body.roundOffAmount)) {
+    updates.round_off_amount = body.roundOffAmount.toFixed(2);
+  }
   if (typeof body.isRcm === "boolean") updates.is_rcm = body.isRcm;
   if (typeof body.tdsAmount === "number" && Number.isFinite(body.tdsAmount)) updates.tds_amount = body.tdsAmount.toFixed(2);
   if (typeof body.paymentTermsDays === "number" && Number.isFinite(body.paymentTermsDays)) {
@@ -2535,6 +2583,7 @@ export async function PATCH(request: Request) {
                 id: inventoryItems.id,
                 name: inventoryItems.name,
                 unit: inventoryItems.unit,
+                avg_cost: inventoryItems.avg_cost,
                 extra_units: inventoryItems.extra_units,
                 conversion_numerator: inventoryItems.conversion_numerator,
                 conversion_denominator: inventoryItems.conversion_denominator,
@@ -2563,6 +2612,7 @@ export async function PATCH(request: Request) {
               .where(
                 and(
                   eq(voucherInventoryLines.tenant_id, body.tenantId!),
+                  ne(voucherInventoryLines.voucher_id, row.id),
                   inArray(voucherInventoryLines.item_id, Array.from(touchedItemIds))
                 )
               )
@@ -2570,9 +2620,18 @@ export async function PATCH(request: Request) {
           : [];
 
       const qtyDeltaByItem = new Map<string, number>();
+      const inwardTouchedItems = new Set<string>();
       for (const pm of prevMovs) {
         if (!pm.item_id) continue;
+        if (pm.movement_type === "PHYSICAL_ADJUST") {
+          const physDiff = Number(pm.batch_phys_diff || 0);
+          if (Math.abs(physDiff) > 0.00001) {
+            qtyDeltaByItem.set(pm.item_id, (qtyDeltaByItem.get(pm.item_id) ?? 0) - physDiff);
+          }
+          continue;
+        }
         const sign = pm.movement_type === "INWARD" ? -1 : pm.movement_type === "OUTWARD" ? 1 : 0;
+        if (pm.movement_type === "INWARD") inwardTouchedItems.add(pm.item_id);
         if (sign !== 0) {
           const im = itemMetaMap.get(pm.item_id);
           const extras = (() => {
@@ -2610,7 +2669,10 @@ export async function PATCH(request: Request) {
         for (let idx = 0; idx < parsedInvLines.length; idx++) {
           const line = parsedInvLines[idx];
           const dir =
-            row.voucher_type === "STOCK_JOURNAL" || row.voucher_type === "MANUFACTURING"
+            row.voucher_type === "STOCK_JOURNAL" ||
+            row.voucher_type === "MANUFACTURING" ||
+            row.voucher_type === "CREDIT_NOTE" ||
+            row.voucher_type === "DEBIT_NOTE"
               ? line.entryDirection
               : defaultDir;
           const uCode = line.unitCode.trim().toUpperCase();
@@ -2671,11 +2733,35 @@ export async function PATCH(request: Request) {
             forex_amount: Number(line.forexAmount || 0).toFixed(4),
           });
 
-          if (row.status === "POSTED" && line.itemId) {
+          if (row.status === "POSTED" && line.itemId && dir !== "NONE") {
             const sign = dir === "IN" ? 1 : dir === "OUT" ? -1 : 0;
-            if (sign !== 0) {
-              qtyDeltaByItem.set(line.itemId, (qtyDeltaByItem.get(line.itemId) ?? 0) + sign * fwdDual.baseQty);
+            const curKnownQty = Number(
+              (await tx
+                .select({ qty_on_hand: inventoryItems.qty_on_hand })
+                .from(inventoryItems)
+                .where(and(eq(inventoryItems.id, line.itemId), eq(inventoryItems.tenant_id, body.tenantId!)))
+                .limit(1))[0]?.qty_on_hand ?? 0
+            );
+            const preDelta = qtyDeltaByItem.get(line.itemId) ?? 0;
+            const physDiff = dir === "PHYS" ? Number((fwdDual.baseQty - (curKnownQty + preDelta)).toFixed(4)) : 0;
+            if (dir === "PHYS") {
+              qtyDeltaByItem.set(line.itemId, preDelta + physDiff);
+            } else if (sign !== 0) {
+              qtyDeltaByItem.set(line.itemId, preDelta + sign * fwdDual.baseQty);
             }
+            const isSalesReturnIn = row.voucher_type === "CREDIT_NOTE" && dir === "IN";
+            const itemAvg = Number(im?.avg_cost || 0);
+            if (dir === "IN" && (!isSalesReturnIn || itemAvg <= 0)) inwardTouchedItems.add(line.itemId);
+            const fxForCost = Number(line.exchangeRate || row.exchange_rate || 1) || 1;
+            const isFx = (line.currencyCode || row.currency_code || "INR").toUpperCase() !== "INR" && fxForCost > 0;
+            const rawEffCost =
+              fwdDual.baseQty > 0 && Math.abs(line.taxableAmount) > 0
+                ? Number((Math.abs(line.taxableAmount) / fwdDual.baseQty).toFixed(4))
+                : (() => {
+                    const rawInr = isFx ? line.rate * fxForCost : line.rate;
+                    return fwdDual.factorUsed > 0 ? rawInr / fwdDual.factorUsed : rawInr;
+                  })();
+            const effCost = isSalesReturnIn && itemAvg > 0 ? itemAvg : rawEffCost;
             await tx.insert(inventoryMovements).values({
               tenant_id: body.tenantId!,
               entity_id: row.entity_id,
@@ -2689,15 +2775,20 @@ export async function PATCH(request: Request) {
               qty: line.qty.toFixed(4),
               alt_qty: fwdDual.resolvedAltQty.toFixed(4),
               alt_unit_code: fwdDual.resolvedAltUnit,
+              batch_phys_diff: physDiff.toFixed(4),
               unit_quantities: JSON.stringify({
                 [uCode]: line.qty,
                 ...(fwdDual.resolvedAltUnit && fwdDual.resolvedAltQty > 0
                   ? { [fwdDual.resolvedAltUnit]: fwdDual.resolvedAltQty }
                   : {}),
               }),
-              unit_cost: line.rate.toFixed(4),
-              rate_unit_code: rUCode,
-              total_value: Math.abs(line.taxableAmount).toFixed(2),
+              unit_cost: Math.max(0, effCost).toFixed(4),
+              rate_unit_code: (im?.unit || rUCode).trim().toUpperCase(),
+              total_value: (
+                isSalesReturnIn && itemAvg > 0 && fwdDual.baseQty > 0
+                  ? fwdDual.baseQty * effCost
+                  : Math.abs(line.taxableAmount)
+              ).toFixed(2),
               currency_code: (line.currencyCode || row.currency_code || "INR").toUpperCase(),
               exchange_rate: Number(line.exchangeRate || row.exchange_rate || 1).toFixed(6),
               forex_amount: Number(line.forexAmount || 0).toFixed(4),
@@ -2710,24 +2801,91 @@ export async function PATCH(request: Request) {
         await tx.insert(voucherInventoryLines).values(invRows);
       }
 
-      if (qtyDeltaByItem.size > 0) {
+      if (qtyDeltaByItem.size > 0 || inwardTouchedItems.size > 0) {
+        const affectedIds = Array.from(new Set([...qtyDeltaByItem.keys(), ...inwardTouchedItems]));
         const affectedItems = await tx
-          .select({ id: inventoryItems.id, qty_on_hand: inventoryItems.qty_on_hand })
+          .select({
+            id: inventoryItems.id,
+            name: inventoryItems.name,
+            unit: inventoryItems.unit,
+            extra_units: inventoryItems.extra_units,
+            conversion_numerator: inventoryItems.conversion_numerator,
+            conversion_denominator: inventoryItems.conversion_denominator,
+            qty_on_hand: inventoryItems.qty_on_hand,
+            avg_cost: inventoryItems.avg_cost,
+          })
           .from(inventoryItems)
           .where(
             and(
               eq(inventoryItems.tenant_id, body.tenantId!),
-              inArray(inventoryItems.id, Array.from(qtyDeltaByItem.keys()))
+              inArray(inventoryItems.id, affectedIds)
             )
           );
         for (const it of affectedItems) {
           const delta = qtyDeltaByItem.get(it.id) ?? 0;
           const nextQ = Number(it.qty_on_hand || 0) + delta;
+          let nextAvg = Number(it.avg_cost || 0);
+          if (inwardTouchedItems.has(it.id)) {
+            const extras = (() => {
+              if (!it.extra_units) return [] as string[];
+              try { return JSON.parse(it.extra_units) as string[]; } catch { return [] as string[]; }
+            })();
+            const remInwards = await tx
+              .select({
+                qty: inventoryMovements.qty,
+                unit_code: inventoryMovements.unit_code,
+                alt_qty: inventoryMovements.alt_qty,
+                alt_unit_code: inventoryMovements.alt_unit_code,
+                total_value: inventoryMovements.total_value,
+                unit_cost: inventoryMovements.unit_cost,
+              })
+              .from(inventoryMovements)
+              .where(
+                and(
+                  eq(inventoryMovements.tenant_id, body.tenantId!),
+                  eq(inventoryMovements.item_id, it.id),
+                  eq(inventoryMovements.movement_type, "INWARD")
+                )
+              );
+            let sumQ = 0;
+            let sumV = 0;
+            for (const r of remInwards) {
+              const baseQ = resolveDualUnitDeduction({
+                qty: Math.max(0, Number(r.qty || 0)),
+                entryUnit: r.unit_code || it.unit || "PCS",
+                explicitAltQty: Number(r.alt_qty || 0),
+                explicitAltUnit: r.alt_unit_code || "",
+                baseUnit: it.unit || r.unit_code || "PCS",
+                configuredExtraUnits: extras,
+                configuredNum: Number(it.conversion_numerator || 1),
+                configuredDen: Number(it.conversion_denominator || 1),
+                historicalLines: patchHistLines,
+                itemName: it.name,
+              }).baseQty;
+              const tv = Math.abs(Number(r.total_value || 0));
+              sumQ += baseQ;
+              sumV += tv > 0 ? tv : baseQ * Math.max(0, Number(r.unit_cost || 0));
+            }
+            if (sumQ > 0 && sumV > 0) nextAvg = sumV / sumQ;
+          }
           await tx
             .update(inventoryItems)
-            .set({ qty_on_hand: nextQ.toFixed(4), is_unit_locked: true })
+            .set({ qty_on_hand: nextQ.toFixed(4), avg_cost: Math.max(0, nextAvg).toFixed(4), is_unit_locked: true })
             .where(and(eq(inventoryItems.id, it.id), eq(inventoryItems.tenant_id, body.tenantId!)));
         }
+      }
+      if (!Array.isArray(body.lines) && (row.voucher_type === "STOCK_JOURNAL" || row.voucher_type === "PHYSICAL_STOCK" || row.voucher_type === "PURCHASE_ORDER" || row.voucher_type === "SALES_ORDER")) {
+        const nextInvTotal =
+          row.voucher_type === "STOCK_JOURNAL"
+            ? Math.max(
+                parsedInvLines.filter((l) => l.entryDirection === "IN").reduce((s, l) => s + Math.abs(l.taxableAmount || l.qty * l.rate), 0),
+                parsedInvLines.filter((l) => l.entryDirection === "OUT").reduce((s, l) => s + Math.abs(l.taxableAmount || l.qty * l.rate), 0)
+              )
+            : parsedInvLines.reduce((s, l) => s + Math.abs(l.taxableAmount || l.qty * l.rate), 0);
+        await tx
+          .update(vouchers)
+          .set({ total_amount: nextInvTotal.toFixed(2) })
+          .where(and(eq(vouchers.id, row.id), eq(vouchers.tenant_id, body.tenantId!)));
       }
     } else if (priorStatus !== row.status) {
       // Status-only transition (e.g. POSTED -> CANCELLED/DRAFT or DRAFT -> POSTED) without resending inventoryLines:
@@ -2749,6 +2907,7 @@ export async function PATCH(request: Request) {
                   conversion_numerator: inventoryItems.conversion_numerator,
                   conversion_denominator: inventoryItems.conversion_denominator,
                   qty_on_hand: inventoryItems.qty_on_hand,
+                  avg_cost: inventoryItems.avg_cost,
                 })
                 .from(inventoryItems)
                 .where(and(eq(inventoryItems.tenant_id, body.tenantId!), inArray(inventoryItems.id, touchedIds)))
@@ -2773,10 +2932,19 @@ export async function PATCH(request: Request) {
                 .limit(2000)
             : [];
           const deltaByItem = new Map<string, number>();
+          const inwardReversedIds = new Set<string>();
           for (const pm of prevMovs) {
             if (!pm.item_id) continue;
+            if (pm.movement_type === "PHYSICAL_ADJUST") {
+              const physDiff = Number(pm.batch_phys_diff || 0);
+              if (Math.abs(physDiff) > 0.00001) {
+                deltaByItem.set(pm.item_id, (deltaByItem.get(pm.item_id) ?? 0) - physDiff);
+              }
+              continue;
+            }
             const sign = pm.movement_type === "INWARD" ? -1 : pm.movement_type === "OUTWARD" ? 1 : 0;
             if (sign === 0) continue;
+            if (pm.movement_type === "INWARD") inwardReversedIds.add(pm.item_id);
             const im = itemMap.get(pm.item_id);
             const extras = (() => {
               if (!im?.extra_units) return [] as string[];
@@ -2803,10 +2971,57 @@ export async function PATCH(request: Request) {
             .where(and(eq(inventoryMovements.voucher_id, row.id), eq(inventoryMovements.tenant_id, body.tenantId!)));
           for (const it of itemRows) {
             const delta = deltaByItem.get(it.id) ?? 0;
-            if (Math.abs(delta) > 0.00001) {
+            let nextAvg = Number(it.avg_cost || 0);
+            if (inwardReversedIds.has(it.id)) {
+              const extras = (() => {
+                if (!it.extra_units) return [] as string[];
+                try { return JSON.parse(it.extra_units) as string[]; } catch { return [] as string[]; }
+              })();
+              const remInwards = await tx
+                .select({
+                  qty: inventoryMovements.qty,
+                  unit_code: inventoryMovements.unit_code,
+                  alt_qty: inventoryMovements.alt_qty,
+                  alt_unit_code: inventoryMovements.alt_unit_code,
+                  total_value: inventoryMovements.total_value,
+                  unit_cost: inventoryMovements.unit_cost,
+                })
+                .from(inventoryMovements)
+                .where(
+                  and(
+                    eq(inventoryMovements.tenant_id, body.tenantId!),
+                    eq(inventoryMovements.item_id, it.id),
+                    eq(inventoryMovements.movement_type, "INWARD")
+                  )
+                );
+              let sumQ = 0;
+              let sumV = 0;
+              for (const r of remInwards) {
+                const baseQ = resolveDualUnitDeduction({
+                  qty: Math.max(0, Number(r.qty || 0)),
+                  entryUnit: r.unit_code || it.unit || "PCS",
+                  explicitAltQty: Number(r.alt_qty || 0),
+                  explicitAltUnit: r.alt_unit_code || "",
+                  baseUnit: it.unit || r.unit_code || "PCS",
+                  configuredExtraUnits: extras,
+                  configuredNum: Number(it.conversion_numerator || 1),
+                  configuredDen: Number(it.conversion_denominator || 1),
+                  historicalLines: histLines,
+                  itemName: it.name,
+                }).baseQty;
+                const tv = Math.abs(Number(r.total_value || 0));
+                sumQ += baseQ;
+                sumV += tv > 0 ? tv : baseQ * Math.max(0, Number(r.unit_cost || 0));
+              }
+              if (sumQ > 0 && sumV > 0) nextAvg = sumV / sumQ;
+            }
+            if (Math.abs(delta) > 0.00001 || inwardReversedIds.has(it.id)) {
               await tx
                 .update(inventoryItems)
-                .set({ qty_on_hand: (Number(it.qty_on_hand || 0) + delta).toFixed(4) })
+                .set({
+                  qty_on_hand: (Number(it.qty_on_hand || 0) + delta).toFixed(4),
+                  ...(inwardReversedIds.has(it.id) ? { avg_cost: Math.max(0, nextAvg).toFixed(4) } : {}),
+                })
                 .where(and(eq(inventoryItems.id, it.id), eq(inventoryItems.tenant_id, body.tenantId!)));
             }
           }
@@ -2827,6 +3042,7 @@ export async function PATCH(request: Request) {
               conversion_numerator: inventoryItems.conversion_numerator,
               conversion_denominator: inventoryItems.conversion_denominator,
               qty_on_hand: inventoryItems.qty_on_hand,
+              avg_cost: inventoryItems.avg_cost,
             })
             .from(inventoryItems)
             .where(and(eq(inventoryItems.tenant_id, body.tenantId!), inArray(inventoryItems.id, linkedIds)));
@@ -2859,9 +3075,13 @@ export async function PATCH(request: Request) {
             const im = itemMap.get(sl.item_id);
             if (!im) continue;
             const dir =
-              row.voucher_type === "STOCK_JOURNAL" || row.voucher_type === "MANUFACTURING"
+              row.voucher_type === "STOCK_JOURNAL" ||
+              row.voucher_type === "MANUFACTURING" ||
+              row.voucher_type === "CREDIT_NOTE" ||
+              row.voucher_type === "DEBIT_NOTE"
                 ? sl.entry_direction || defaultDir
                 : defaultDir;
+            if (dir === "NONE") continue;
             const extras = (() => {
               if (!im.extra_units) return [] as string[];
               try { return JSON.parse(im.extra_units) as string[]; } catch { return [] as string[]; }
@@ -2878,11 +3098,27 @@ export async function PATCH(request: Request) {
               historicalLines: histLines,
               itemName: im.name,
             });
+            const preDelta = deltaByItem.get(sl.item_id) ?? 0;
+            const physDiff = dir === "PHYS" ? Number((fwd.baseQty - (Number(im.qty_on_hand || 0) + preDelta)).toFixed(4)) : 0;
             const sign = dir === "IN" ? 1 : dir === "OUT" ? -1 : 0;
-            if (sign !== 0) {
-              deltaByItem.set(sl.item_id, (deltaByItem.get(sl.item_id) ?? 0) + sign * fwd.baseQty);
+            if (dir === "PHYS") {
+              deltaByItem.set(sl.item_id, preDelta + physDiff);
+            } else if (sign !== 0) {
+              deltaByItem.set(sl.item_id, preDelta + sign * fwd.baseQty);
             }
             const uCode = (sl.unit_code || im.unit || "PCS").trim().toUpperCase();
+            const isSalesReturnIn = row.voucher_type === "CREDIT_NOTE" && dir === "IN";
+            const itemAvg = Number(im.avg_cost || 0);
+            const fxForCost = Number(sl.exchange_rate || row.exchange_rate || 1) || 1;
+            const isFx = (sl.currency_code || row.currency_code || "INR").toUpperCase() !== "INR" && fxForCost > 0;
+            const rawEffCost =
+              fwd.baseQty > 0 && Math.abs(Number(sl.taxable_amount || 0)) > 0
+                ? Number((Math.abs(Number(sl.taxable_amount || 0)) / fwd.baseQty).toFixed(4))
+                : (() => {
+                    const rawInr = isFx ? Number(sl.rate || 0) * fxForCost : Number(sl.rate || 0);
+                    return fwd.factorUsed > 0 ? rawInr / fwd.factorUsed : rawInr;
+                  })();
+            const effCost = isSalesReturnIn && itemAvg > 0 ? itemAvg : rawEffCost;
             await tx.insert(inventoryMovements).values({
               tenant_id: body.tenantId!,
               entity_id: row.entity_id,
@@ -2896,15 +3132,20 @@ export async function PATCH(request: Request) {
               qty: Number(sl.qty || 0).toFixed(4),
               alt_qty: fwd.resolvedAltQty.toFixed(4),
               alt_unit_code: fwd.resolvedAltUnit,
+              batch_phys_diff: physDiff.toFixed(4),
               unit_quantities: JSON.stringify({
                 [uCode]: Number(sl.qty || 0),
                 ...(fwd.resolvedAltUnit && fwd.resolvedAltQty > 0
                   ? { [fwd.resolvedAltUnit]: fwd.resolvedAltQty }
                   : {}),
               }),
-              unit_cost: Number(sl.rate || 0).toFixed(4),
-              rate_unit_code: (sl.rate_unit_code || uCode).trim().toUpperCase(),
-              total_value: Math.abs(Number(sl.taxable_amount || 0)).toFixed(2),
+              unit_cost: Math.max(0, effCost).toFixed(4),
+              rate_unit_code: (im.unit || uCode).trim().toUpperCase(),
+              total_value: (
+                isSalesReturnIn && itemAvg > 0 && fwd.baseQty > 0
+                  ? fwd.baseQty * itemAvg
+                  : Math.abs(Number(sl.taxable_amount || 0))
+              ).toFixed(2),
               currency_code: (sl.currency_code || row.currency_code || "INR").toUpperCase(),
               exchange_rate: Number(sl.exchange_rate || row.exchange_rate || 1).toFixed(6),
               forex_amount: Number(sl.forex_amount || 0).toFixed(4),
@@ -3029,6 +3270,7 @@ export async function DELETE(request: Request) {
           unit_code: inventoryMovements.unit_code,
           alt_qty: inventoryMovements.alt_qty,
           alt_unit_code: inventoryMovements.alt_unit_code,
+          batch_phys_diff: inventoryMovements.batch_phys_diff,
         })
         .from(inventoryMovements)
         .where(and(eq(inventoryMovements.voucher_id, voucherId), eq(inventoryMovements.tenant_id, tenantId)));
@@ -3046,6 +3288,7 @@ export async function DELETE(request: Request) {
                   conversion_numerator: inventoryItems.conversion_numerator,
                   conversion_denominator: inventoryItems.conversion_denominator,
                   qty_on_hand: inventoryItems.qty_on_hand,
+                  avg_cost: inventoryItems.avg_cost,
                 })
                 .from(inventoryItems)
                 .where(and(eq(inventoryItems.tenant_id, tenantId), inArray(inventoryItems.id, touchedIds)))
@@ -3072,11 +3315,20 @@ export async function DELETE(request: Request) {
             : [];
 
         const deltaByItem = new Map<string, number>();
+        const inwardDeletedIds = new Set<string>();
         for (const pm of prevMovs) {
           if (!pm.item_id) continue;
+          if (pm.movement_type === "PHYSICAL_ADJUST") {
+            const physDiff = Number(pm.batch_phys_diff || 0);
+            if (Math.abs(physDiff) > 0.00001) {
+              deltaByItem.set(pm.item_id, (deltaByItem.get(pm.item_id) ?? 0) - physDiff);
+            }
+            continue;
+          }
           const im = itemMap.get(pm.item_id);
           const sign = pm.movement_type === "INWARD" ? -1 : pm.movement_type === "OUTWARD" ? 1 : 0;
           if (sign === 0) continue;
+          if (pm.movement_type === "INWARD") inwardDeletedIds.add(pm.item_id);
           const extras = (() => {
             if (!im?.extra_units) return [] as string[];
             try { return JSON.parse(im.extra_units) as string[]; } catch { return [] as string[]; }
@@ -3100,10 +3352,58 @@ export async function DELETE(request: Request) {
 
         for (const it of itemRows) {
           const delta = deltaByItem.get(it.id) ?? 0;
-          if (Math.abs(delta) > 0.00001) {
+          let nextAvg = Number(it.avg_cost || 0);
+          if (inwardDeletedIds.has(it.id)) {
+            const extras = (() => {
+              if (!it.extra_units) return [] as string[];
+              try { return JSON.parse(it.extra_units) as string[]; } catch { return [] as string[]; }
+            })();
+            const remInwards = await tx
+              .select({
+                qty: inventoryMovements.qty,
+                unit_code: inventoryMovements.unit_code,
+                alt_qty: inventoryMovements.alt_qty,
+                alt_unit_code: inventoryMovements.alt_unit_code,
+                total_value: inventoryMovements.total_value,
+                unit_cost: inventoryMovements.unit_cost,
+              })
+              .from(inventoryMovements)
+              .where(
+                and(
+                  eq(inventoryMovements.tenant_id, tenantId),
+                  eq(inventoryMovements.item_id, it.id),
+                  eq(inventoryMovements.movement_type, "INWARD"),
+                  or(isNull(inventoryMovements.voucher_id), ne(inventoryMovements.voucher_id, voucherId))
+                )
+              );
+            let sumQ = 0;
+            let sumV = 0;
+            for (const r of remInwards) {
+              const baseQ = resolveDualUnitDeduction({
+                qty: Math.max(0, Number(r.qty || 0)),
+                entryUnit: r.unit_code || it.unit || "PCS",
+                explicitAltQty: Number(r.alt_qty || 0),
+                explicitAltUnit: r.alt_unit_code || "",
+                baseUnit: it.unit || r.unit_code || "PCS",
+                configuredExtraUnits: extras,
+                configuredNum: Number(it.conversion_numerator || 1),
+                configuredDen: Number(it.conversion_denominator || 1),
+                historicalLines: histLines,
+                itemName: it.name,
+              }).baseQty;
+              const tv = Math.abs(Number(r.total_value || 0));
+              sumQ += baseQ;
+              sumV += tv > 0 ? tv : baseQ * Math.max(0, Number(r.unit_cost || 0));
+            }
+            if (sumQ > 0 && sumV > 0) nextAvg = sumV / sumQ;
+          }
+          if (Math.abs(delta) > 0.00001 || inwardDeletedIds.has(it.id)) {
             await tx
               .update(inventoryItems)
-              .set({ qty_on_hand: (Number(it.qty_on_hand || 0) + delta).toFixed(4) })
+              .set({
+                qty_on_hand: (Number(it.qty_on_hand || 0) + delta).toFixed(4),
+                ...(inwardDeletedIds.has(it.id) ? { avg_cost: Math.max(0, nextAvg).toFixed(4) } : {}),
+              })
               .where(and(eq(inventoryItems.id, it.id), eq(inventoryItems.tenant_id, tenantId)));
           }
         }

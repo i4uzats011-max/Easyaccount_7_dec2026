@@ -459,6 +459,8 @@ export function computeHistoricalAvgAltRatio(
     const q = Number(line.qty || 0);
     const aq = Number(line.alt_qty || 0);
     if (!Number.isFinite(q) || !Number.isFinite(aq) || q <= 0 || aq <= 0) continue;
+    // Exclude Tally XML echo rows where alt_qty was mirrored identically from qty across distinct units
+    if (lUnit && lAltUnit && lUnit !== lAltUnit && Math.abs(aq - q) < 0.0001 && q >= 25) continue;
 
     if (lUnit === pNorm && lAltUnit === aNorm) {
       sumPrimary += q;

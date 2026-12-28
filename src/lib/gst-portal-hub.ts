@@ -284,10 +284,12 @@ export function computeBooksSixGstLedgers(
       outS += t.sgst;
       outCess += t.cess;
     } else if (v.voucher_type === "CREDIT_NOTE") {
-      cnI += t.igst;
-      cnC += t.cgst;
-      cnS += t.sgst;
-      cnCess += t.cess;
+      if ((v as { gst_return_section?: string }).gst_return_section !== "EXCLUDED") {
+        cnI += t.igst;
+        cnC += t.cgst;
+        cnS += t.sgst;
+        cnCess += t.cess;
+      }
     } else if (v.voucher_type === "PURCHASE" || v.voucher_type === "EXPENSE") {
       if (v.is_eligible_for_itc !== false) {
         crI += t.igst;
@@ -302,16 +304,18 @@ export function computeBooksSixGstLedgers(
         if (v.is_eligible_for_itc !== false) rcmItc += t.igst + t.cgst + t.sgst;
       }
     } else if (v.voucher_type === "DEBIT_NOTE") {
-      if (v.note_direction === "OUTWARD") {
-        outI += t.igst;
-        outC += t.cgst;
-        outS += t.sgst;
-        outCess += t.cess;
-      } else if (v.note_direction !== "OTHER" && v.is_eligible_for_itc !== false) {
-        crI -= t.igst;
-        crC -= t.cgst;
-        crS -= t.sgst;
-        crCs -= t.cess;
+      if ((v as { gst_return_section?: string }).gst_return_section !== "EXCLUDED") {
+        if (v.note_direction === "OUTWARD") {
+          outI += t.igst;
+          outC += t.cgst;
+          outS += t.sgst;
+          outCess += t.cess;
+        } else if (v.note_direction !== "OTHER" && v.is_eligible_for_itc !== false) {
+          crI -= t.igst;
+          crC -= t.cgst;
+          crS -= t.sgst;
+          crCs -= t.cess;
+        }
       }
     }
   }

@@ -154,6 +154,8 @@ export function simulateGstr3bSetOffAndAlerts(input: {
 export interface Gstr9VoucherLike {
   voucher_type: string;
   taxable_amount?: string | number | null;
+  assessable_value?: string | number | null;
+  bill_of_entry_no?: string | null;
   gst_amount?: string | number | null;
   cgst_amount?: string | number | null;
   sgst_amount?: string | number | null;
@@ -175,10 +177,13 @@ export function buildGstr9And9c(input: {
   auditedBookItc?: number;
   itcReversal180Days?: number;
 }) {
+  const isCommercialNote = (v: Gstr9VoucherLike) =>
+    v.gst_return_section === "EXCLUDED" ||
+    /COMMERCIAL_(?:CN|DN)_NO_GST/i.test(String((v as { voucher_sub_type?: string }).voucher_sub_type || ""));
   const active = input.vouchers.filter((v) => !v.status || v.status === "POSTED");
   const sales = active.filter((v) => v.voucher_type === "SALES");
-  const crNotes = active.filter((v) => v.voucher_type === "CREDIT_NOTE");
-  const drNotes = active.filter((v) => v.voucher_type === "DEBIT_NOTE");
+  const crNotes = active.filter((v) => v.voucher_type === "CREDIT_NOTE" && !isCommercialNote(v));
+  const drNotes = active.filter((v) => v.voucher_type === "DEBIT_NOTE" && !isCommercialNote(v));
   const outwardDrNotes = drNotes.filter((v) => v.note_direction !== "INWARD" && v.note_direction !== "OTHER");
   const inwardDrNotes = drNotes.filter((v) => v.note_direction === "INWARD" && v.is_eligible_for_itc !== false);
   const purch = active.filter((v) => v.voucher_type === "PURCHASE" || v.voucher_type === "EXPENSE");
@@ -187,7 +192,12 @@ export function buildGstr9And9c(input: {
     const g = Number(v.gst_amount || 0);
     return g > 0 ? g : Number(v.igst_amount || 0) + Number(v.cgst_amount || 0) + Number(v.sgst_amount || 0);
   };
-  const sumTaxable = (arr: Gstr9VoucherLike[]) => round2(arr.reduce((s, v) => s + Number(v.taxable_amount || 0), 0));
+  const govTaxableBase = (v: Gstr9VoucherLike) => {
+    const ass = Number(v.assessable_value || 0);
+    const tx = Number(v.taxable_amount || 0);
+    return ass > 0 && (Boolean(v.is_import) || Boolean(v.bill_of_entry_no) || Math.abs(ass - tx) > 0.5) ? ass : tx;
+  };
+  const sumTaxable = (arr: Gstr9VoucherLike[]) => round2(arr.reduce((s, v) => s + govTaxableBase(v), 0));
   const sumGst = (arr: Gstr9VoucherLike[]) => round2(arr.reduce((s, v) => s + effGst(v), 0));
   const sumC = (arr: Gstr9VoucherLike[]) => round2(arr.reduce((s, v) => s + Number(v.cgst_amount || 0), 0));
   const sumS = (arr: Gstr9VoucherLike[]) => round2(arr.reduce((s, v) => s + Number(v.sgst_amount || 0), 0));

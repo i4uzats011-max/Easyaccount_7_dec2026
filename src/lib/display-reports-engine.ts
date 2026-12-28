@@ -1,5 +1,5 @@
 import "server-only";
-import { and, asc, eq, gte, inArray, isNull, lte, ne, or } from "drizzle-orm";
+import { and, asc, eq, gte, inArray, isNull, lte, ne, or, sql } from "drizzle-orm";
 import {
   accountGroups,
   bankAllocations,
@@ -10,6 +10,7 @@ import {
   godowns,
   gstPortalRecords,
   inventoryItems,
+  inventoryMovements,
   journalLines,
   partyProfiles,
   stockCategories,
@@ -31,6 +32,18 @@ import {
 } from "@/db";
 import { ensureErpSchemaReady } from "@/lib/accounting";
 import { resolvePanFromInputs, verifyGstinChecksum } from "@/lib/gstin-utils";
+import { getStandardUnitConversionFactor } from "@/lib/unit-conversion";
+
+function round4(n: number): number {
+  return Number((Number.isFinite(n) ? n : 0).toFixed(4));
+}
+
+function toBaseQtyForItem(qty: number, unitCode: string | null | undefined, baseUnit: string | null | undefined): number {
+  const q = Number.isFinite(qty) ? qty : 0;
+  if (!unitCode || !baseUnit) return q;
+  const f = getStandardUnitConversionFactor(unitCode, baseUnit);
+  return f !== null && f > 0 ? q * f : q;
+}
 
 export const INDIAN_FY_MONTHS = [
   { idx: 4, label: "April", short: "Apr" },
@@ -590,9 +603,11 @@ function enrichVoucherRow(v: Voucher, ds: LoadedDataset) {
   const stockItems = invLines.map((il) => {
     const item = il.item_id ? ds.itemById.get(il.item_id) : undefined;
     const qty = Number(il.qty || 0);
+    const baseQty = toBaseQtyForItem(qty, il.unit_code, item?.unit);
     const val = Math.abs(Number(il.taxable_amount || 0));
-    const unitCost = Number(item?.avg_cost || 0) || (qty > 0 ? val / qty : 0);
-    const lineCost = round2(qty * unitCost);
+    const avgCostBase = Number(item?.avg_cost || 0);
+    const unitCost = avgCostBase > 0 ? avgCostBase : (baseQty > 0 ? val / baseQty : 0);
+    const lineCost = round2(baseQty * unitCost);
     costEstimate += lineCost;
     return {
       itemName: il.item_name,
@@ -652,12 +667,12 @@ function enrichVoucherRow(v: Voucher, ds: LoadedDataset) {
     gstAmount: round2(Number(v.gst_amount || 0)),
     totalAmount: round2(amt),
     debitAmount:
-      ["PAYMENT", "PURCHASE", "DEBIT_NOTE", "EXPENSE"].includes(v.voucher_type)
-        ? round2(amt || totalDr)
+      ["PAYMENT", "PURCHASE", "DEBIT_NOTE", "EXPENSE", "JOURNAL", "STOCK_JOURNAL", "MANUFACTURING", "PAYROLL", "INTER_BRANCH", "BANK"].includes(v.voucher_type)
+        ? round2(totalDr || amt)
         : 0,
     creditAmount:
-      ["RECEIPT", "SALES", "CREDIT_NOTE", "CONTRA"].includes(v.voucher_type)
-        ? round2(amt || totalCr)
+      ["RECEIPT", "SALES", "CREDIT_NOTE", "CONTRA", "JOURNAL", "STOCK_JOURNAL", "MANUFACTURING", "PAYROLL", "INTER_BRANCH", "BANK"].includes(v.voucher_type)
+        ? round2(totalCr || amt)
         : 0,
     grossProfit: v.voucher_type === "SALES" ? round2(Number(v.taxable_amount || 0) - costEstimate) : 0,
     grossCost: round2(costEstimate),
@@ -688,6 +703,25 @@ export async function runDisplayReport(mode: string, opts: ReportFilterOptions) 
   );
   const postedIds = new Set(postedVouchers.map((v) => v.id));
   const vchMap = new Map(ds.allVouchers.map((v) => [v.id, v]));
+  // Classify DEBIT_NOTE direction from double-entry journal lines (zero extra DB queries):
+  // REVENUE Cr => OUTWARD (sales addition); EXPENSE Cr => INWARD (purchase return reducing ITC); else voucher_sub_type fallback / OTHER.
+  const classifyDebitNoteDirection = (v: Voucher): "OUTWARD" | "INWARD" | "OTHER" => {
+    if (v.voucher_type !== "DEBIT_NOTE") return "OUTWARD";
+    const lines = ds.journalLinesByVoucher.get(v.id) ?? [];
+    let revCr = 0;
+    let expCr = 0;
+    for (const jl of lines) {
+      const cr = Number(jl.credit || 0);
+      if (cr <= 0) continue;
+      const acc = jl.account_id ? ds.accountById.get(jl.account_id) : undefined;
+      if (acc?.account_group === "REVENUE") revCr += cr;
+      else if (acc?.account_group === "EXPENSE") expCr += cr;
+    }
+    if (revCr > 0) return "OUTWARD";
+    if (expCr > 0) return "INWARD";
+    if (/UPWARD_PRICE_REVISION_SALES/i.test(v.voucher_sub_type || "")) return "OUTWARD";
+    return "OTHER";
+  };
 
   // Aggregate per-account debit/credit across posted vouchers in range
   const drByAcc = new Map<string, number>();
@@ -732,8 +766,32 @@ export async function runDisplayReport(mode: string, opts: ReportFilterOptions) 
   };
 
   if (mode === "trial_balance") {
+    // Fold posted journal movements strictly BEFORE ds.from into opening balances
+    // so Opening + Period === Closing for any mid-year / quarterly / monthly date range.
+    const preFromNetByAcc = new Map<string, number>();
+    if (ds.from) {
+      const entityScopeSql =
+        ds.entities.length > 0
+          ? sql`AND v.entity_id IN (${sql.join(ds.entities.map((e) => sql`${e.id}::uuid`), sql`, `)})`
+          : sql``;
+      const preRes = await db.execute(sql`
+        SELECT
+          jl.account_id::text AS account_id,
+          COALESCE(SUM(jl.debit::numeric - jl.credit::numeric), 0)::float8 AS pre_net
+        FROM journal_lines jl
+        INNER JOIN vouchers v ON v.id = jl.voucher_id
+        WHERE v.tenant_id = ${opts.tenantId}::uuid
+          AND v.status = 'POSTED'
+          AND v.posting_date < ${ds.from}
+          ${entityScopeSql}
+        GROUP BY jl.account_id
+      `);
+      for (const row of (preRes.rows ?? []) as Array<{ account_id: string; pre_net: number }>) {
+        preFromNetByAcc.set(row.account_id, Number(row.pre_net || 0));
+      }
+    }
     const ledgerRows = ds.accounts.map((acc) => {
-      const op = getEffectiveOpening(acc);
+      const op = round2(getEffectiveOpening(acc) + (preFromNetByAcc.get(acc.id) ?? 0));
       const pDr = round2(drByAcc.get(acc.id) ?? 0);
       const pCr = round2(crByAcc.get(acc.id) ?? 0);
       const closing = round2(op + pDr - pCr);
@@ -1202,10 +1260,36 @@ interface TrialBalanceTreeNode {
   }
 
   if (mode === "account_books") {
+    // Fold posted journal movements strictly BEFORE ds.from into opening balances
+    const preFromNetByAcc = new Map<string, number>();
+    if (ds.from) {
+      const entityScopeSql =
+        ds.entities.length > 0
+          ? sql`AND v.entity_id IN (${sql.join(ds.entities.map((e) => sql`${e.id}::uuid`), sql`, `)})`
+          : sql``;
+      const preRes = await db.execute(sql`
+        SELECT
+          jl.account_id::text AS account_id,
+          COALESCE(SUM(jl.debit::numeric - jl.credit::numeric), 0)::float8 AS pre_net
+        FROM journal_lines jl
+        INNER JOIN vouchers v ON v.id = jl.voucher_id
+        WHERE v.tenant_id = ${opts.tenantId}::uuid
+          AND v.status = 'POSTED'
+          AND v.posting_date < ${ds.from}
+          ${entityScopeSql}
+        GROUP BY jl.account_id
+      `);
+      for (const row of (preRes.rows ?? []) as Array<{ account_id: string; pre_net: number }>) {
+        preFromNetByAcc.set(row.account_id, Number(row.pre_net || 0));
+      }
+    }
+    const getAccOpening = (a: (typeof ds.accounts)[number]) =>
+      round2(getEffectiveOpening(a) + (preFromNetByAcc.get(a.id) ?? 0));
+
     const cashBankSummary = ds.accounts
       .filter(isBankOrCashAccount)
       .map((a) => {
-        const op = getEffectiveOpening(a);
+        const op = getAccOpening(a);
         const dr = round2(drByAcc.get(a.id) ?? 0);
         const cr = round2(crByAcc.get(a.id) ?? 0);
         const cl = round2(op + dr - cr);
@@ -1225,7 +1309,7 @@ interface TrialBalanceTreeNode {
     const groupsSummary = new Map<string, { groupName: string; debit: number; credit: number; closingDr: number; closingCr: number; ledgerCount: number }>();
     for (const a of ds.accounts) {
       const gn = groupLabelOfAccount(a);
-      const op = getEffectiveOpening(a);
+      const op = getAccOpening(a);
       const dr = round2(drByAcc.get(a.id) ?? 0);
       const cr = round2(crByAcc.get(a.id) ?? 0);
       const cl = round2(op + dr - cr);
@@ -1242,7 +1326,7 @@ interface TrialBalanceTreeNode {
       ? ds.accounts
           .filter((a) => groupLabelOfAccount(a).toLowerCase() === targetGroup || a.account_group.toLowerCase() === targetGroup)
           .map((a) => {
-            const op = getEffectiveOpening(a);
+            const op = getAccOpening(a);
             const dr = round2(drByAcc.get(a.id) ?? 0);
             const cr = round2(crByAcc.get(a.id) ?? 0);
             const cl = round2(op + dr - cr);
@@ -1268,7 +1352,7 @@ interface TrialBalanceTreeNode {
         : undefined;
 
     if (matchedLedger) {
-      const op = getEffectiveOpening(matchedLedger);
+      const op = getAccOpening(matchedLedger);
       let running = op;
       const hits = ds.journalLines
         .filter((jl) => jl.account_id === matchedLedger.id && postedIds.has(jl.voucher_id))
@@ -1330,16 +1414,24 @@ interface TrialBalanceTreeNode {
     });
 
     if (mode === "register_monthly") {
-      const isValueMode = vType === "SALES" || vType === "PURCHASE";
+      const valueTypes = new Set([
+        "SALES", "PURCHASE", "CREDIT_NOTE", "DEBIT_NOTE",
+        "RECEIPT", "PAYMENT", "CONTRA", "JOURNAL", "EXPENSE",
+        "STOCK_JOURNAL", "MANUFACTURING", "BANK", "PAYROLL", "INTER_BRANCH",
+      ]);
+      const isValueMode = valueTypes.has(vType);
+      const isCreditSide = vType === "SALES" || vType === "DEBIT_NOTE" || vType === "RECEIPT" || vType === "CONTRA";
+      const isBothSides = ["JOURNAL", "STOCK_JOURNAL", "MANUFACTURING", "BANK", "INTER_BRANCH"].includes(vType);
       let runningClose = 0;
       const monthly = INDIAN_FY_MONTHS.map((m) => {
         const mVchs = typeFiltered.filter((v) => monthNumFromIso(v.posting_date) === m.idx);
         const totalCount = mVchs.length;
         const cancelledCount = mVchs.filter((v) => v.status === "CANCELLED").length;
         const activeVchs = mVchs.filter((v) => postedIds.has(v.id));
-        const drVal = vType === "PURCHASE" ? round2(activeVchs.reduce((s, v) => s + Number(v.total_amount || 0), 0)) : 0;
-        const crVal = vType === "SALES" ? round2(activeVchs.reduce((s, v) => s + Number(v.total_amount || 0), 0)) : 0;
-        runningClose = round2(runningClose + (vType === "SALES" ? crVal : drVal));
+        const activeSum = round2(activeVchs.reduce((s, v) => s + Number(v.total_amount || 0), 0));
+        const drVal = isValueMode && (isBothSides || !isCreditSide) ? activeSum : 0;
+        const crVal = isValueMode && (isBothSides || isCreditSide) ? activeSum : 0;
+        runningClose = round2(runningClose + (isCreditSide ? crVal : drVal));
         return {
           month: m.label,
           short: m.short,
@@ -1349,7 +1441,7 @@ interface TrialBalanceTreeNode {
           debit: drVal,
           credit: crVal,
           closingBalance: runningClose,
-          closingType: vType === "SALES" ? "Cr" : "Dr",
+          closingType: isBothSides ? "" : isCreditSide ? "Cr" : "Dr",
         };
       });
       return {
@@ -1394,12 +1486,82 @@ interface TrialBalanceTreeNode {
   }
 
   if (mode === "outstandings") {
-    const billsReceivable = postedVouchers
-      .filter((v) => v.voucher_type === "SALES" && Number(v.total_amount || 0) - Number(v.paid_amount || 0) > 0.01)
-      .map((v) => {
-        const pending = round2(Number(v.total_amount || 0) - Number(v.paid_amount || 0));
-        const due = v.due_date || v.posting_date;
-        return {
+    const billsReceivable: Array<{
+      voucherId: string;
+      date: string;
+      refNo: string;
+      partyName: string;
+      openingAmount: number;
+      pendingAmount: number;
+      dueOn: string;
+      overdueDays: number;
+      entityName: string;
+    }> = [];
+    const billsPayable: Array<{
+      voucherId: string;
+      date: string;
+      refNo: string;
+      partyName: string;
+      openingAmount: number;
+      pendingAmount: number;
+      dueOn: string;
+      overdueDays: number;
+      entityName: string;
+    }> = [];
+
+    const allocatedVchIds = new Set<string>();
+    const billAgg = new Map<
+      string,
+      { voucherId: string; entityId: string; partyName: string; billName: string; date: string; dueDate: string; dr: number; cr: number }
+    >();
+    for (const b of ds.bills) {
+      const bv = b.voucher_id ? vchMap.get(b.voucher_id) : undefined;
+      if (bv && bv.status !== "POSTED") continue;
+      if (b.voucher_id) allocatedVchIds.add(b.voucher_id);
+      const k = `${b.entity_id}::${(b.party_name || "").trim().toLowerCase()}::${(b.bill_name || "").trim().toLowerCase()}`;
+      const cur = billAgg.get(k) ?? {
+        voucherId: b.voucher_id,
+        entityId: b.entity_id,
+        partyName: b.party_name || "Party",
+        billName: b.bill_name,
+        date: b.bill_date || bv?.posting_date || "",
+        dueDate: b.due_date || bv?.due_date || b.bill_date || bv?.posting_date || "",
+        dr: 0,
+        cr: 0,
+      };
+      const amt = Math.abs(Number(b.amount || 0));
+      if (b.dr_cr === "DR") cur.dr += amt;
+      else cur.cr += amt;
+      billAgg.set(k, cur);
+    }
+
+    for (const item of billAgg.values()) {
+      const diff = round2(item.dr - item.cr);
+      if (Math.abs(diff) <= 0.01) continue;
+      const due = item.dueDate && item.dueDate !== "N/A" ? item.dueDate : item.date || ds.asOfDate;
+      const entry = {
+        voucherId: item.voucherId,
+        date: item.date || due,
+        refNo: item.billName,
+        partyName: item.partyName,
+        openingAmount: round2(Math.max(item.dr, item.cr)),
+        pendingAmount: Math.abs(diff),
+        dueOn: due,
+        overdueDays: daysBetween(due, ds.asOfDate),
+        entityName: ds.entityById.get(item.entityId)?.name || "",
+      };
+      if (diff > 0) billsReceivable.push(entry);
+      else billsPayable.push(entry);
+    }
+
+    // Also include unallocated posted SALES / PURCHASE / EXPENSE bills so manual invoices without bill_allocations never vanish
+    for (const v of postedVouchers) {
+      if (allocatedVchIds.has(v.id)) continue;
+      const pending = round2(Number(v.total_amount || 0) - Number(v.paid_amount || 0));
+      if (pending <= 0.01) continue;
+      const due = v.due_date && v.due_date !== "N/A" ? v.due_date : v.posting_date;
+      if (v.voucher_type === "SALES") {
+        billsReceivable.push({
           voucherId: v.id,
           date: v.posting_date,
           refNo: v.voucher_number,
@@ -1409,15 +1571,9 @@ interface TrialBalanceTreeNode {
           dueOn: due,
           overdueDays: daysBetween(due, ds.asOfDate),
           entityName: ds.entityById.get(v.entity_id)?.name || "",
-        };
-      });
-
-    const billsPayable = postedVouchers
-      .filter((v) => ["PURCHASE", "EXPENSE"].includes(v.voucher_type) && Number(v.total_amount || 0) - Number(v.paid_amount || 0) > 0.01)
-      .map((v) => {
-        const pending = round2(Number(v.total_amount || 0) - Number(v.paid_amount || 0));
-        const due = v.due_date || v.posting_date;
-        return {
+        });
+      } else if (v.voucher_type === "PURCHASE" || v.voucher_type === "EXPENSE") {
+        billsPayable.push({
           voucherId: v.id,
           date: v.posting_date,
           refNo: v.supplier_invoice_no || v.voucher_number,
@@ -1427,8 +1583,9 @@ interface TrialBalanceTreeNode {
           dueOn: due,
           overdueDays: daysBetween(due, ds.asOfDate),
           entityName: ds.entityById.get(v.entity_id)?.name || "",
-        };
-      });
+        });
+      }
+    }
 
     // Gross Debit AND Gross Credit per party (NEVER netted — matching reference Group Outstandings screenshot!)
     const debtorGross = new Map<string, { partyName: string; debit: number; credit: number; bills: Array<Record<string, unknown>> }>();
@@ -1443,6 +1600,24 @@ interface TrialBalanceTreeNode {
         row.debit = round2(row.debit + openAmt);
         row.bills.push({ date: v.posting_date, refNo: v.voucher_number, opening: Number(v.total_amount || 0), pending: openAmt, drCr: "Dr", dueOn: v.due_date || v.posting_date, overdueDays: daysBetween(v.due_date || v.posting_date, ds.asOfDate) });
         debtorGross.set(pName, row);
+      } else if (v.voucher_type === "CREDIT_NOTE" && openAmt > 0) {
+        const row = debtorGross.get(pName) ?? { partyName: pName, debit: 0, credit: 0, bills: [] };
+        row.credit = round2(row.credit + openAmt);
+        row.bills.push({ date: v.posting_date, refNo: `CN ${v.voucher_number}`, opening: Number(v.total_amount || 0), pending: openAmt, drCr: "Cr", dueOn: "", overdueDays: 0 });
+        debtorGross.set(pName, row);
+      } else if (v.voucher_type === "DEBIT_NOTE" && openAmt > 0) {
+        const isOutwardDn = classifyDebitNoteDirection(v) === "OUTWARD";
+        if (isOutwardDn) {
+          const row = debtorGross.get(pName) ?? { partyName: pName, debit: 0, credit: 0, bills: [] };
+          row.debit = round2(row.debit + openAmt);
+          row.bills.push({ date: v.posting_date, refNo: `DN ${v.voucher_number}`, opening: Number(v.total_amount || 0), pending: openAmt, drCr: "Dr", dueOn: v.due_date || v.posting_date, overdueDays: daysBetween(v.due_date || v.posting_date, ds.asOfDate) });
+          debtorGross.set(pName, row);
+        } else {
+          const row = creditorGross.get(pName) ?? { partyName: pName, debit: 0, credit: 0, bills: [] };
+          row.debit = round2(row.debit + openAmt);
+          row.bills.push({ date: v.posting_date, refNo: `DN ${v.voucher_number}`, opening: Number(v.total_amount || 0), pending: openAmt, drCr: "Dr", dueOn: "", overdueDays: 0 });
+          creditorGross.set(pName, row);
+        }
       } else if (v.voucher_type === "RECEIPT" && Number(v.total_amount || 0) > 0) {
         const row = debtorGross.get(pName) ?? { partyName: pName, debit: 0, credit: 0, bills: [] };
         const unadj = round2(Math.max(0, Number(v.total_amount || 0) - Number(v.paid_amount || 0)));
@@ -1545,16 +1720,115 @@ interface TrialBalanceTreeNode {
     }
 
     const unitById = new Map(ds.unitRows.map((u) => [u.id, u.symbol || ""]));
+    // Query movements strictly after `ds.to` so closingQty reflects the selected period end rather than today's live qty_on_hand!
+    const postPeriodDeltaByItem = new Map<string, number>();
+    const futureVchIdsRes =
+      ds.to < "2030-03-31"
+        ? await db
+            .select({
+              itemId: voucherInventoryLines.item_id,
+              dir: voucherInventoryLines.entry_direction,
+              qty: voucherInventoryLines.qty,
+              unit: voucherInventoryLines.unit_code,
+              physDiff: voucherInventoryLines.phys_diff_qty,
+            })
+            .from(voucherInventoryLines)
+            .innerJoin(vouchers, eq(vouchers.id, voucherInventoryLines.voucher_id))
+            .where(
+              and(
+                eq(voucherInventoryLines.tenant_id, opts.tenantId),
+                ...(opts.entityIds?.length ? [inArray(voucherInventoryLines.entity_id, opts.entityIds)] : []),
+                eq(vouchers.status, "POSTED"),
+                ne(voucherInventoryLines.entry_direction, "NONE"),
+                gte(vouchers.posting_date, (() => {
+                  const d = new Date(`${ds.to}T00:00:00Z`);
+                  d.setUTCDate(d.getUTCDate() + 1);
+                  return d.toISOString().slice(0, 10);
+                })())
+              )
+            )
+        : [];
+    for (const fm of futureVchIdsRes) {
+      if (!fm.itemId) continue;
+      const itMeta = ds.itemById.get(fm.itemId);
+      const baseQ = toBaseQtyForItem(Number(fm.qty || 0), fm.unit, itMeta?.unit);
+      if (fm.dir === "IN") {
+        postPeriodDeltaByItem.set(fm.itemId, (postPeriodDeltaByItem.get(fm.itemId) ?? 0) + baseQ);
+      } else if (fm.dir === "OUT") {
+        postPeriodDeltaByItem.set(fm.itemId, (postPeriodDeltaByItem.get(fm.itemId) ?? 0) - baseQ);
+      } else if (fm.dir === "PHYS") {
+        const pd = Number(fm.physDiff || 0);
+        postPeriodDeltaByItem.set(fm.itemId, (postPeriodDeltaByItem.get(fm.itemId) ?? 0) + pd);
+      }
+    }
+
+    const postDateNext = (() => {
+      const d = new Date(`${ds.to}T00:00:00Z`);
+      d.setUTCDate(d.getUTCDate() + 1);
+      return d.toISOString().slice(0, 10);
+    })();
+    const futureDirectMovs =
+      ds.to < "2030-03-31"
+        ? await db
+            .select({
+              itemId: inventoryMovements.item_id,
+              movType: inventoryMovements.movement_type,
+              qty: inventoryMovements.qty,
+              unit: inventoryMovements.unit_code,
+              physDiff: inventoryMovements.batch_phys_diff,
+            })
+            .from(inventoryMovements)
+            .where(
+              and(
+                eq(inventoryMovements.tenant_id, opts.tenantId),
+                ...(opts.entityIds?.length ? [inArray(inventoryMovements.entity_id, opts.entityIds)] : []),
+                isNull(inventoryMovements.voucher_id),
+                gte(inventoryMovements.movement_date, postDateNext)
+              )
+            )
+        : [];
+    for (const fm of futureDirectMovs) {
+      if (!fm.itemId) continue;
+      const itMeta = ds.itemById.get(fm.itemId);
+      const baseQ = toBaseQtyForItem(Number(fm.qty || 0), fm.unit, itMeta?.unit);
+      if (fm.movType === "INWARD") {
+        postPeriodDeltaByItem.set(fm.itemId, (postPeriodDeltaByItem.get(fm.itemId) ?? 0) + baseQ);
+      } else if (fm.movType === "OUTWARD") {
+        postPeriodDeltaByItem.set(fm.itemId, (postPeriodDeltaByItem.get(fm.itemId) ?? 0) - baseQ);
+      } else if (fm.movType === "PHYSICAL_ADJUST") {
+        postPeriodDeltaByItem.set(fm.itemId, (postPeriodDeltaByItem.get(fm.itemId) ?? 0) + Number(fm.physDiff || 0));
+      }
+    }
+
     const stockList = ds.items.map((it) => {
-      const iLines = linesByItemId.get(it.id) ?? linesByItemName.get(it.name.trim().toLowerCase()) ?? [];
+      const iLines = (linesByItemId.get(it.id) ?? linesByItemName.get(it.name.trim().toLowerCase()) ?? []).filter(
+        (l) => l.entry_direction !== "NONE"
+      );
       const rates = getItemRates(it, iLines, vchMap);
       const valMethod = (opts.valuationMethod || "AVG_COST").toUpperCase();
-      const inwardQty = iLines.filter((l) => l.entry_direction === "IN").reduce((s, l) => s + Number(l.qty || 0), 0);
-      const inwardVal = iLines.filter((l) => l.entry_direction === "IN").reduce((s, l) => s + Math.abs(Number(l.taxable_amount || 0)), 0);
-      const outwardQty = iLines.filter((l) => l.entry_direction === "OUT").reduce((s, l) => s + Number(l.qty || 0), 0);
-      const outwardVal = iLines.filter((l) => l.entry_direction === "OUT").reduce((s, l) => s + Math.abs(Number(l.taxable_amount || 0)), 0);
+      const inwardQty = round4(
+        iLines.reduce((s, l) => {
+          if (l.entry_direction === "IN") return s + toBaseQtyForItem(Number(l.qty || 0), l.unit_code, it.unit);
+          if (l.entry_direction === "PHYS" && Number(l.phys_diff_qty || 0) > 0) return s + Number(l.phys_diff_qty || 0);
+          return s;
+        }, 0)
+      );
+      const inwardVal = iLines
+        .filter((l) => l.entry_direction === "IN" || (l.entry_direction === "PHYS" && Number(l.phys_diff_qty || 0) > 0))
+        .reduce((s, l) => s + Math.abs(Number(l.taxable_amount || 0)), 0);
+      const outwardQty = round4(
+        iLines.reduce((s, l) => {
+          if (l.entry_direction === "OUT") return s + toBaseQtyForItem(Number(l.qty || 0), l.unit_code, it.unit);
+          if (l.entry_direction === "PHYS" && Number(l.phys_diff_qty || 0) < 0) return s + Math.abs(Number(l.phys_diff_qty || 0));
+          return s;
+        }, 0)
+      );
+      const outwardVal = iLines
+        .filter((l) => l.entry_direction === "OUT" || (l.entry_direction === "PHYS" && Number(l.phys_diff_qty || 0) < 0))
+        .reduce((s, l) => s + Math.abs(Number(l.taxable_amount || 0)), 0);
       const masterQty = Number(it.qty_on_hand || 0);
-      const qty = masterQty !== 0 ? masterQty : round2(inwardQty - outwardQty);
+      // Roll back strictly post-period movements so Closing Qty accurately reflects `opts.to` (even when Closing Qty === 0!)
+      const qty = round4(masterQty - (postPeriodDeltaByItem.get(it.id) ?? 0));
       const effCost =
         valMethod === "LAST_PURCHASE"
           ? rates.lpc || Number(it.avg_cost || 0)
@@ -1572,9 +1846,9 @@ interface TrialBalanceTreeNode {
           .sort((a, b) => (vchMap.get(b.voucher_id)?.posting_date || "").localeCompare(vchMap.get(a.voucher_id)?.posting_date || ""));
         for (const il of sortedIn) {
           if (remaining <= 0) break;
-          const take = Math.min(remaining, Number(il.qty || 0));
+          const take = Math.min(remaining, toBaseQtyForItem(Number(il.qty || 0), il.unit_code, it.unit));
           const age = daysBetween(vchMap.get(il.voucher_id)?.posting_date || ds.asOfDate, ds.asOfDate);
-          const v = round2(take * (Number(il.rate || 0) || effCost));
+          const v = round2(take * (Number(il.taxable_amount || 0) > 0 && Number(il.qty || 0) > 0 ? Math.abs(Number(il.taxable_amount)) / Math.max(0.0001, toBaseQtyForItem(Number(il.qty || 0), il.unit_code, it.unit)) : Number(il.rate || 0) || effCost));
           if (age < buckets[0]) { bMap.b0Qty += take; bMap.b0Val += v; }
           else if (age <= buckets[1]) { bMap.b1Qty += take; bMap.b1Val += v; }
           else if (age <= buckets[2]) { bMap.b2Qty += take; bMap.b2Val += v; }
@@ -1587,8 +1861,8 @@ interface TrialBalanceTreeNode {
         }
       }
 
-      const inwardAltQty = iLines.filter((l) => l.entry_direction === "IN").reduce((s, l) => s + Number(l.alt_qty || 0), 0);
-      const outwardAltQty = iLines.filter((l) => l.entry_direction === "OUT").reduce((s, l) => s + Number(l.alt_qty || 0), 0);
+      const inwardAltQty = round4(iLines.filter((l) => l.entry_direction === "IN").reduce((s, l) => s + Number(l.alt_qty || 0), 0));
+      const outwardAltQty = round4(iLines.filter((l) => l.entry_direction === "OUT").reduce((s, l) => s + Number(l.alt_qty || 0), 0));
       const cleanDisplayUnit = (raw?: string | null) =>
         String(raw || "")
           .replace(/[\u0000-\u001F\u007F]+/g, "")
@@ -1598,10 +1872,10 @@ interface TrialBalanceTreeNode {
         iLines.map((l) => cleanDisplayUnit(l.alt_unit_code)).find(Boolean) ||
         (it.additional_unit_id ? cleanDisplayUnit(unitById.get(it.additional_unit_id)) : "");
       const altUnitLabel = rawAltUnitLabel;
-      const openingQty = round2(Math.max(0, qty - inwardQty + outwardQty));
+      const openingQty = round4(qty - inwardQty + outwardQty);
       const openingRate = round2(Number(it.avg_cost || 0) || effCost);
-      const openingVal = round2(openingQty * openingRate);
-      const closingAltQty = round2(Math.max(0, inwardAltQty - outwardAltQty));
+      const openingVal = round2(Math.max(0, openingQty) * openingRate);
+      const closingAltQty = round4(Math.max(0, inwardAltQty - outwardAltQty));
 
       return {
         id: it.id,
@@ -1659,41 +1933,51 @@ interface TrialBalanceTreeNode {
     let itemMovementBuyers: Array<Record<string, unknown>> = [];
 
     if (targetItem) {
+      const metaItem = stockList.find((s) => s.id === targetItem.id);
       const iLines = (linesByItemId.get(targetItem.id) ?? linesByItemName.get(targetItem.name.trim().toLowerCase()) ?? [])
+        .filter((l) => l.entry_direction !== "NONE")
         .sort((a, b) => (vchMap.get(a.voucher_id)?.posting_date || "").localeCompare(vchMap.get(b.voucher_id)?.posting_date || ""));
-      let runQty = 0;
+      let runQty = Number(metaItem?.openingQty || 0);
       const effCost = Number(targetItem.avg_cost || 0);
+      const lineInOut = (l: VoucherInventoryLine) => {
+        if (l.entry_direction === "IN") return { inQ: toBaseQtyForItem(Number(l.qty || 0), l.unit_code, targetItem.unit), outQ: 0 };
+        if (l.entry_direction === "OUT") return { inQ: 0, outQ: toBaseQtyForItem(Number(l.qty || 0), l.unit_code, targetItem.unit) };
+        if (l.entry_direction === "PHYS") {
+          const d = Number(l.phys_diff_qty || 0);
+          return d >= 0 ? { inQ: d, outQ: 0 } : { inQ: 0, outQ: Math.abs(d) };
+        }
+        return { inQ: 0, outQ: 0 };
+      };
       selectedItemMonthly = INDIAN_FY_MONTHS.map((m) => {
         const mLines = iLines.filter((l) => monthNumFromIso(vchMap.get(l.voucher_id)?.posting_date || "") === m.idx);
-        const inQ = mLines.filter((l) => l.entry_direction === "IN").reduce((s, l) => s + Number(l.qty || 0), 0);
-        const inV = mLines.filter((l) => l.entry_direction === "IN").reduce((s, l) => s + Math.abs(Number(l.taxable_amount || 0)), 0);
-        const outQ = mLines.filter((l) => l.entry_direction === "OUT").reduce((s, l) => s + Number(l.qty || 0), 0);
-        const outV = mLines.filter((l) => l.entry_direction === "OUT").reduce((s, l) => s + Math.abs(Number(l.taxable_amount || 0)), 0);
-        runQty = round2(runQty + inQ - outQ);
+        const inQ = mLines.reduce((s, l) => s + lineInOut(l).inQ, 0);
+        const inV = mLines.filter((l) => lineInOut(l).inQ > 0).reduce((s, l) => s + Math.abs(Number(l.taxable_amount || 0)), 0);
+        const outQ = mLines.reduce((s, l) => s + lineInOut(l).outQ, 0);
+        const outV = mLines.filter((l) => lineInOut(l).outQ > 0).reduce((s, l) => s + Math.abs(Number(l.taxable_amount || 0)), 0);
+        runQty = round4(runQty + inQ - outQ);
         return {
           month: m.label,
           short: m.short,
-          inQty: round2(inQ), inVal: round2(inV),
-          outQty: round2(outQ), outVal: round2(outV),
-          closeQty: runQty, closeVal: round2(runQty * effCost),
+          inQty: round4(inQ), inVal: round2(inV),
+          outQty: round4(outQ), outVal: round2(outV),
+          closeQty: runQty, closeVal: round2(Math.max(0, runQty) * effCost),
         };
       });
 
-      let vRunQ = 0;
+      let vRunQ = Number(metaItem?.openingQty || 0);
       selectedItemVouchers = iLines.map((l) => {
         const v = vchMap.get(l.voucher_id);
-        const inQ = l.entry_direction === "IN" ? Number(l.qty || 0) : 0;
-        const outQ = l.entry_direction === "OUT" ? Number(l.qty || 0) : 0;
-        vRunQ = round2(vRunQ + inQ - outQ);
+        const { inQ, outQ } = lineInOut(l);
+        vRunQ = round4(vRunQ + inQ - outQ);
         return {
           voucherId: l.voucher_id,
           date: v?.posting_date || "",
           particulars: v?.party_name || v?.voucher_type || "",
           voucherType: v?.voucher_type || "",
           voucherNo: v?.voucher_number || "",
-          inQty: inQ, inVal: l.entry_direction === "IN" ? Math.abs(Number(l.taxable_amount || 0)) : 0,
-          outQty: outQ, outVal: l.entry_direction === "OUT" ? Math.abs(Number(l.taxable_amount || 0)) : 0,
-          closeQty: vRunQ, closeVal: round2(vRunQ * effCost),
+          inQty: round4(inQ), inVal: inQ > 0 ? Math.abs(Number(l.taxable_amount || 0)) : 0,
+          outQty: round4(outQ), outVal: outQ > 0 ? Math.abs(Number(l.taxable_amount || 0)) : 0,
+          closeQty: vRunQ, closeVal: round2(Math.max(0, vRunQ) * effCost),
           godownName: l.godown_name || "Main Location",
           batchName: l.batch_name || "Primary Batch",
           rate: Number(l.rate || 0),
@@ -1722,13 +2006,13 @@ interface TrialBalanceTreeNode {
       const gdnMap = new Map<string, number>();
       for (const l of iLines) {
         const k = `${l.godown_name || "Main Location"}::${l.batch_name || "Primary Batch"}`;
-        gdnMap.set(k, round2((gdnMap.get(k) ?? 0) + (l.entry_direction === "IN" ? Number(l.qty || 0) : -Number(l.qty || 0))));
+        const { inQ, outQ } = lineInOut(l);
+        gdnMap.set(k, round4((gdnMap.get(k) ?? 0) + inQ - outQ));
       }
       const sameCat = stockList.filter(
         (s) => s.id !== targetItem.id && s.categoryName === (targetItem.stock_category_name || "Primary")
       ).slice(0, 12);
 
-      const metaItem = stockList.find((s) => s.id === targetItem.id);
       stockQuery360 = {
         ...metaItem,
         costingMethod: targetItem.costing_method || "Avg. Cost",
@@ -1760,16 +2044,41 @@ interface TrialBalanceTreeNode {
     }
 
     const godownSummaries = Array.from(
-      new Set(["Main Location", ...ds.godownRows.map((g) => g.name), ...ds.invLines.map((l) => l.godown_name || "Main Location")])
+      new Set([
+        "Main Location",
+        ...ds.godownRows.map((g) => g.name),
+        ...ds.invLines.map((l) => l.godown_name || "Main Location"),
+        ...ds.invLines.map((l) => l.destination_godown_name || "").filter(Boolean),
+      ])
     ).map((gName) => {
-      const gLines = ds.invLines.filter((l) => (l.godown_name || "Main Location") === gName && postedIds.has(l.voucher_id));
       const itemQty = new Map<string, number>();
       const itemRateFallback = new Map<string, number>();
-      for (const l of gLines) {
+      for (const l of ds.invLines) {
+        if (!postedIds.has(l.voucher_id) || l.entry_direction === "NONE") continue;
+        const itMeta = l.item_id ? ds.itemById.get(l.item_id) : undefined;
         const key = l.item_id || l.item_name;
-        itemQty.set(key, round2((itemQty.get(key) ?? 0) + (l.entry_direction === "IN" ? Number(l.qty || 0) : -Number(l.qty || 0))));
-        if (!itemRateFallback.has(key) && Number(l.rate || 0) > 0) {
-          itemRateFallback.set(key, Number(l.rate || 0));
+        const srcGodown = l.godown_name || "Main Location";
+        const dstGodown = (l.destination_godown_name || "").trim();
+        const baseQ = toBaseQtyForItem(Number(l.qty || 0), l.unit_code, itMeta?.unit);
+        const delta =
+          l.entry_direction === "IN"
+            ? baseQ
+            : l.entry_direction === "OUT"
+              ? -baseQ
+              : l.entry_direction === "PHYS"
+                ? Number(l.phys_diff_qty || 0)
+                : 0;
+        if (srcGodown === gName) {
+          itemQty.set(key, round4((itemQty.get(key) ?? 0) + delta));
+          if (!itemRateFallback.has(key) && Number(l.rate || 0) > 0) {
+            itemRateFallback.set(key, Number(l.rate || 0));
+          }
+        }
+        if (dstGodown && dstGodown === gName && dstGodown !== srcGodown && l.entry_direction === "OUT") {
+          itemQty.set(key, round4((itemQty.get(key) ?? 0) + baseQ));
+          if (!itemRateFallback.has(key) && Number(l.rate || 0) > 0) {
+            itemRateFallback.set(key, Number(l.rate || 0));
+          }
         }
       }
       // If Main Location has items with qty_on_hand but no voucher invLines yet, include them accurately
@@ -1841,30 +2150,19 @@ interface TrialBalanceTreeNode {
       return true;
     });
 
-    // Classify DEBIT_NOTE direction from double-entry journal lines (zero extra DB queries):
-    // REVENUE Cr => OUTWARD (sales addition); EXPENSE Cr => INWARD (purchase return reducing ITC); else OTHER.
-    const classifyDebitNoteDirection = (v: Voucher): "OUTWARD" | "INWARD" | "OTHER" => {
-      if (v.voucher_type !== "DEBIT_NOTE") return "OUTWARD";
-      const lines = ds.journalLinesByVoucher.get(v.id) ?? [];
-      let revCr = 0;
-      let expCr = 0;
-      for (const jl of lines) {
-        const cr = Number(jl.credit || 0);
-        if (cr <= 0) continue;
-        const acc = jl.account_id ? ds.accountById.get(jl.account_id) : undefined;
-        if (acc?.account_group === "REVENUE") revCr += cr;
-        else if (acc?.account_group === "EXPENSE") expCr += cr;
-      }
-      if (revCr > 0) return "OUTWARD";
-      if (expCr > 0) return "INWARD";
-      return "OTHER";
-    };
+    const isCommercialNote = (v: Voucher) =>
+      v.gst_return_section === "EXCLUDED" ||
+      /COMMERCIAL_(?:CN|DN)_NO_GST/i.test(v.voucher_sub_type || "");
     const isOutwardSupplyVch = (v: Voucher) =>
       v.voucher_type === "SALES" ||
-      v.voucher_type === "CREDIT_NOTE" ||
-      (v.voucher_type === "DEBIT_NOTE" && classifyDebitNoteDirection(v) === "OUTWARD");
+      (v.voucher_type === "CREDIT_NOTE" && !isCommercialNote(v)) ||
+      (v.voucher_type === "DEBIT_NOTE" && !isCommercialNote(v) && classifyDebitNoteDirection(v) === "OUTWARD");
     const isInwardDebitNote = (v: Voucher) =>
-      v.status === "POSTED" && v.voucher_type === "DEBIT_NOTE" && classifyDebitNoteDirection(v) === "INWARD";
+      v.status === "POSTED" &&
+      v.voucher_type === "DEBIT_NOTE" &&
+      !isCommercialNote(v) &&
+      v.is_eligible_for_itc !== false &&
+      classifyDebitNoteDirection(v) === "INWARD";
 
     const salesVchs = gstVchs.filter(isOutwardSupplyVch);
     const postedSalesVchs = salesVchs.filter((v) => v.status === "POSTED");
@@ -1873,12 +2171,22 @@ interface TrialBalanceTreeNode {
       v.status === "POSTED" &&
       (v.voucher_type === "PURCHASE" || (v.voucher_type === "EXPENSE" && Number(v.gst_amount || 0) > 0));
     const purchVchs = gstVchs.filter(isGstInward);
-    const isExportSale = (v: Voucher) =>
-      v.voucher_type === "SALES" &&
-      v.status === "POSTED" &&
-      (/overseas|export/i.test(v.gst_registration_type || "") ||
-        (v.currency_code || "INR").toUpperCase() !== "INR" ||
-        /export/i.test(v.gst_return_section || ""));
+    const isExportSale = (v: Voucher) => {
+      const sec = (v.gst_return_section || "").toUpperCase();
+      const country = (v.country_of_residence || "India").trim().toLowerCase();
+      return (
+        v.voucher_type === "SALES" &&
+        v.status === "POSTED" &&
+        (sec === "EXP" ||
+          sec === "EXPWP" ||
+          sec === "EXPWOP" ||
+          sec === "SEZ" ||
+          /overseas|export|sez/i.test(v.gst_registration_type || "") ||
+          (v.currency_code || "INR").toUpperCase() !== "INR" ||
+          /export/i.test(sec) ||
+          (country !== "" && country !== "india" && country !== "in"))
+      );
+    };
     const b2clLimitForDate = (postingDate?: string | null) =>
       (postingDate || "") < "2024-11-01" ? 250000 : 100000;
 
@@ -1905,17 +2213,28 @@ interface TrialBalanceTreeNode {
     );
     const cdnrSales = postedSalesVchs.filter((v) => ["CREDIT_NOTE", "DEBIT_NOTE"].includes(v.voucher_type) && (v.party_gstin || "").trim().length === 15);
     const cdnurSales = postedSalesVchs.filter((v) => ["CREDIT_NOTE", "DEBIT_NOTE"].includes(v.voucher_type) && (v.party_gstin || "").trim().length !== 15);
-    const nilSales = postedSalesVchs.filter((v) => Number(v.gst_amount || 0) === 0);
+    const nilSales = postedSalesVchs.filter((v) => !isExportSale(v) && Number(v.gst_amount || 0) === 0);
     const uncertainVchs = gstVchs.filter(
       (v) =>
         v.status === "POSTED" &&
         (v.gst_recon_status === "UNCERTAIN" ||
-          (v.voucher_type === "SALES" && Number(v.gst_amount || 0) === 0 && Number(v.taxable_amount || 0) > 0 && !v.party_gstin))
+          (v.voucher_type === "SALES" &&
+            !isExportSale(v) &&
+            Number(v.gst_amount || 0) === 0 &&
+            Number(v.taxable_amount || 0) > 0 &&
+            !v.party_gstin))
     );
 
+    // Transaction Value (taxable_amount) is paid to supplier/customer;
+    // Statutory Taxable Base (assessable_value when overridden or Import BOE) governs GST paid to Government.
+    const govTaxableBase = (v: Voucher) => {
+      const ass = Number(v.assessable_value || 0);
+      const tx = Number(v.taxable_amount || 0);
+      return ass > 0 && (Boolean(v.is_import) || Boolean(v.bill_of_entry_no) || Math.abs(ass - tx) > 0.5) ? ass : tx;
+    };
     const sumTax = (arr: Voucher[]) => ({
       count: arr.length,
-      taxable: round2(arr.reduce((s, v) => s + Number(v.taxable_amount || 0), 0)),
+      taxable: round2(arr.reduce((s, v) => s + govTaxableBase(v), 0)),
       igst: round2(arr.reduce((s, v) => s + Number(v.igst_amount || 0), 0)),
       cgst: round2(arr.reduce((s, v) => s + Number(v.cgst_amount || 0), 0)),
       sgst: round2(arr.reduce((s, v) => s + Number(v.sgst_amount || 0), 0)),
@@ -1928,7 +2247,7 @@ interface TrialBalanceTreeNode {
       const signOf = (v: Voucher) => (v.voucher_type === "CREDIT_NOTE" ? -1 : 1);
       return {
         count: arr.length,
-        taxable: round2(arr.reduce((s, v) => s + signOf(v) * Number(v.taxable_amount || 0), 0)),
+        taxable: round2(arr.reduce((s, v) => s + signOf(v) * govTaxableBase(v), 0)),
         igst: round2(arr.reduce((s, v) => s + signOf(v) * Number(v.igst_amount || 0), 0)),
         cgst: round2(arr.reduce((s, v) => s + signOf(v) * Number(v.cgst_amount || 0), 0)),
         sgst: round2(arr.reduce((s, v) => s + signOf(v) * Number(v.sgst_amount || 0), 0)),
@@ -1957,9 +2276,16 @@ interface TrialBalanceTreeNode {
       for (const v of targetVchs) {
         if (v.status !== "POSTED") continue;
         const lines = ds.invLinesByVoucher.get(v.id) ?? [];
-        const vTaxable = Number(v.taxable_amount || 0);
+        const lineGovTx = (ln: (typeof lines)[number]) => {
+          const lTx = Math.abs(Number(ln.taxable_amount || 0));
+          const lAss = Math.abs(Number(ln.assessable_value || 0));
+          return lAss > 0 && (Boolean(v.is_import) || Boolean(v.bill_of_entry_no) || Math.abs(lAss - lTx) > 0.5)
+            ? lAss
+            : lTx;
+        };
+        const vTaxable = govTaxableBase(v);
         const rateWeightTotal = lines.reduce(
-          (s, ln) => s + (Math.abs(Number(ln.taxable_amount || 0)) * Number(ln.gst_rate || 0)) / 100,
+          (s, ln) => s + (lineGovTx(ln) * Number(ln.gst_rate || 0)) / 100,
           0
         );
         for (const l of lines) {
@@ -1967,7 +2293,7 @@ interface TrialBalanceTreeNode {
           const uqc = uqcForUnit(l.unit_code || "PCS", ds.uqcBySymbol);
           const rate = Number(l.gst_rate || 0);
           const key = `${hsn}::${uqc}::${rate}`;
-          const tx = Math.abs(Number(l.taxable_amount || 0));
+          const tx = lineGovTx(l);
           const ratio =
             rateWeightTotal > 0
               ? ((tx * rate) / 100) / rateWeightTotal
@@ -2165,7 +2491,7 @@ interface TrialBalanceTreeNode {
         ),
         monthlyOutward,
         monthlyInward,
-        hsnOutward: buildHsnTable(ds.vouchers.filter((v) => v.voucher_type === "SALES")),
+        hsnOutward: buildHsnTable(ds.vouchers.filter((v) => v.voucher_type === "SALES" || (v.voucher_type === "DEBIT_NOTE" && !isCommercialNote(v) && classifyDebitNoteDirection(v) === "OUTWARD"))),
         hsnInward: buildHsnTable(ds.vouchers.filter((v) => isGstInward(v))),
       },
       ewayBill: {

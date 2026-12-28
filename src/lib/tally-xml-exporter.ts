@@ -388,6 +388,7 @@ export function buildTallyExportEnvelope(params: {
     }
 
     for (const il of vInv) {
+      if (il.entry_direction === "NONE") continue;
       const qty = Number(il.qty || 0);
       const billed = Number(il.billed_qty || il.qty || 0);
       const unit = cleanExportUnit(il.unit_code, "PCS");
@@ -411,8 +412,14 @@ export function buildTallyExportEnvelope(params: {
               : il.currency_code === "CNY"
                 ? "¥"
                 : il.currency_code;
-      const rateNum = Number(il.rate || 0);
+      const rawRateNum = Number(il.rate || 0);
+      const exRateNum = Number(il.exchange_rate || 1) || 1;
       const fxRatePerUnit = isForex && billed > 0 ? Math.abs(Number(il.forex_amount)) / billed : 0;
+      // Guard against legacy Studio bills that saved unit rate in forex (USD) instead of INR
+      const rateNum =
+        isForex && fxRatePerUnit > 0 && exRateNum > 2 && Math.abs(rawRateNum - fxRatePerUnit) <= Math.max(0.01, fxRatePerUnit * 0.02)
+          ? Number((rawRateNum * exRateNum).toFixed(4))
+          : rawRateNum;
       const rateTag = isForex
         ? `${fxRatePerUnit.toFixed(4)} ${fxSymbol} = ₹ ${rateNum.toFixed(2)}/${rateUnit}`
         : `${rateNum.toFixed(4)}/${rateUnit}`;
