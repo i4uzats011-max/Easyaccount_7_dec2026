@@ -751,6 +751,14 @@ export async function PATCH(request: Request) {
   const nextFlags = {
     ...currentFlags,
     ...(d.featureFlags ?? {}),
+    ...(d.featureFlags?.invoiceFormatConfig
+      ? {
+          invoiceFormatConfig: {
+            ...(currentFlags.invoiceFormatConfig ?? {}),
+            ...d.featureFlags.invoiceFormatConfig,
+          },
+        }
+      : {}),
     ...(d.isGstRegistered !== undefined ? { gst: d.isGstRegistered } : {}),
     ...(requiresMandatoryEditLog(nextConstitution) ? { editLog: true } : {}),
   };

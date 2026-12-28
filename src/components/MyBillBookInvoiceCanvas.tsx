@@ -641,7 +641,7 @@ export function MyBillBookInvoiceCanvas({
               <span className="absolute top-2 right-2 inline-flex items-center gap-1 rounded-full bg-slate-700 px-2 py-0.5 text-[9.5px] font-bold text-white opacity-80 group-hover:opacity-100">
                 <Landmark className="h-2.5 w-2.5" /> Notes / Bank / Files
               </span>
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pr-4">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-5">
                 <div>
                   <div className="text-[9.5px] font-bold uppercase text-slate-500 mb-0.5">Bank Details</div>
                   {pdfData.bankAccountNo ? (

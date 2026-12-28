@@ -630,15 +630,15 @@ export function PublicInvoiceViewer({ nanoId }: { nanoId: string }) {
                   <th className="p-2 text-right">Total</th>
                 </tr>
               </thead>
-              <tbody className="divide-y divide-slate-100 font-mono">
+              <tbody className="divide-y divide-slate-100 font-mono text-slate-800">
                 {data.invoice.items.map((it, idx) => (
                   <tr key={idx}>
                     <td className="p-2 font-sans font-semibold text-slate-900 whitespace-pre-wrap break-words">{it.name}</td>
-                    <td className="p-2 text-center">{it.hsnCode || "-"}</td>
-                    <td className="p-2 text-right">{it.qty} {it.unit}</td>
-                    <td className="p-2 text-right">{currSym(data.invoice.currencyCode)}{fmt(it.rate)}</td>
-                    <td className="p-2 text-right">{it.gstPct}%</td>
-                    <td className="p-2 text-right font-bold">{currSym(data.invoice.currencyCode)}{fmt(it.total)}</td>
+                    <td className="p-2 text-center text-slate-700">{it.hsnCode || "-"}</td>
+                    <td className="p-2 text-right text-slate-800">{it.qty} {it.unit}</td>
+                    <td className="p-2 text-right text-slate-800">{currSym(data.invoice.currencyCode)}{fmt(it.rate)}</td>
+                    <td className="p-2 text-right text-slate-800">{it.gstPct}%</td>
+                    <td className="p-2 text-right font-bold text-slate-900">{currSym(data.invoice.currencyCode)}{fmt(it.total)}</td>
                   </tr>
                 ))}
               </tbody>

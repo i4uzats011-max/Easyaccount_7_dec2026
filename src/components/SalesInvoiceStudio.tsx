@@ -16689,7 +16689,7 @@ export function SalesInvoiceStudio({
                       value={inlineBankIfsc}
                       onChange={(e) => setInlineBankIfsc(e.target.value.toUpperCase())}
                       placeholder="IFSC Code (e.g. HDFC0000042)"
-                      className="rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs font-mono uppercase"
+                      className="rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs font-mono uppercase placeholder:normal-case"
                     />
                     <input
                       value={inlineBankBranch}
