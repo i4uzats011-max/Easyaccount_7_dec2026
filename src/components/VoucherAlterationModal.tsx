@@ -739,6 +739,42 @@ export function VoucherAlterationModal({
               </div>
             </div>
 
+            {/* Prominent E-Way Bill & E-Invoice Status Badges (visible immediately in Alter & View Mode) */}
+            {(ewayBillNo || irnNo) && (
+              <div className="flex flex-wrap items-center gap-2 rounded-xl border border-emerald-200 bg-emerald-50/70 px-3 py-2 text-[11px]">
+                {ewayBillNo && (
+                  <div className="inline-flex flex-wrap items-center gap-1.5 rounded-lg border border-amber-300 bg-amber-50 px-2.5 py-1 text-amber-950 font-mono">
+                    <span className="font-sans font-bold uppercase text-[9.5px] text-amber-800">E-Way Bill:</span>
+                    <strong>{ewayBillNo}</strong>
+                    {ewayValidUntil && <span className="text-[10px] text-amber-800">• Valid: {ewayValidUntil}</span>}
+                    {vehicleNo && <span className="text-[10px] text-slate-700">• {vehicleNo}</span>}
+                    <button
+                      type="button"
+                      onClick={() => void navigator.clipboard?.writeText(ewayBillNo)}
+                      className="rounded border border-amber-300 bg-white px-1.5 py-0.5 font-sans text-[9.5px] font-bold text-amber-900 hover:bg-amber-100"
+                    >
+                      Copy
+                    </button>
+                  </div>
+                )}
+                {irnNo && (
+                  <div className="inline-flex flex-wrap items-center gap-1.5 rounded-lg border border-emerald-300 bg-white px-2.5 py-1 text-emerald-950 font-mono max-w-full">
+                    <span className="font-sans font-bold uppercase text-[9.5px] text-emerald-700">e-Invoice IRN:</span>
+                    <strong className="truncate max-w-[260px]" title={irnNo}>{irnNo}</strong>
+                    {irnAckNo && <span className="text-[10px] text-slate-600">• Ack: {irnAckNo}</span>}
+                    {irnAckDate && <span className="text-[10px] text-slate-500">({irnAckDate})</span>}
+                    <button
+                      type="button"
+                      onClick={() => void navigator.clipboard?.writeText(irnNo)}
+                      className="rounded border border-emerald-300 bg-emerald-50 px-1.5 py-0.5 font-sans text-[9.5px] font-bold text-emerald-800 hover:bg-emerald-100"
+                    >
+                      Copy
+                    </button>
+                  </div>
+                )}
+              </div>
+            )}
+
             {isReadOnly && (
               <div className="rounded-lg border border-sky-200 bg-sky-50 px-3 py-1.5 text-[11px] text-sky-900 flex items-center justify-between gap-2">
                 <span className="inline-flex items-center gap-1.5 font-semibold">

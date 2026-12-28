@@ -120,6 +120,7 @@ export async function GET(request: Request) {
   const entityId = url.searchParams.get("entityId");
   const search = (url.searchParams.get("search") || "").trim();
   const idsParam = (url.searchParams.get("ids") || "").trim();
+  const inStockOnly = url.searchParams.get("inStockOnly") === "true" || url.searchParams.get("inStockOnly") === "1";
   const stockGroup = (url.searchParams.get("stockGroup") || "").trim();
   const page = Math.max(1, Number(url.searchParams.get("page") || "1") || 1);
   const limit = Math.min(200, Math.max(1, Number(url.searchParams.get("limit") || "50") || 50));
@@ -140,6 +141,9 @@ export async function GET(request: Request) {
   if (effectiveEntityId) baseConditions.push(eq(inventoryItems.entity_id, effectiveEntityId));
   if (stockGroup && stockGroup !== "ALL") {
     baseConditions.push(eq(inventoryItems.stock_group_name, stockGroup));
+  }
+  if (inStockOnly) {
+    baseConditions.push(sql`${inventoryItems.qty_on_hand}::numeric > 0`);
   }
 
   const requestedIds = idsParam
@@ -277,7 +281,7 @@ export async function GET(request: Request) {
   if (enrichedItems.length > 0) {
     const itemIds = enrichedItems.map((it) => it.id);
     try {
-      const [lineStatsRes, movCostRes, altBalRes] = await Promise.all([
+      const [lineSettled, movSettled, altSettled] = await Promise.allSettled([
         db.execute(sql`
           SELECT
             vil.item_id::text AS item_id,
@@ -361,33 +365,45 @@ export async function GET(request: Request) {
         last_purchase_price: number;
         last_purchase_date: string;
       }>();
-      for (const row of lineStatsRes.rows as Array<Record<string, unknown>>) {
-        lineMap.set(String(row.item_id || ""), {
-          avg_sale_rate: Number(row.avg_sale_rate || 0),
-          avg_purchase_rate: Number(row.avg_purchase_rate || 0),
-          last_sale_rate: Number(row.last_sale_rate || 0),
-          last_purchase_price: Number(row.last_purchase_price || 0),
-          last_purchase_date: String(row.last_purchase_date || ""),
-        });
+      if (lineSettled.status === "fulfilled") {
+        for (const row of lineSettled.value.rows as Array<Record<string, unknown>>) {
+          lineMap.set(String(row.item_id || ""), {
+            avg_sale_rate: Number(row.avg_sale_rate || 0),
+            avg_purchase_rate: Number(row.avg_purchase_rate || 0),
+            last_sale_rate: Number(row.last_sale_rate || 0),
+            last_purchase_price: Number(row.last_purchase_price || 0),
+            last_purchase_date: String(row.last_purchase_date || ""),
+          });
+        }
+      } else {
+        console.error("[inventory enrich] lineStats failed:", lineSettled.reason);
       }
 
       const movMap = new Map<string, { last_purchase_cost: number; last_inward_date: string }>();
-      for (const row of movCostRes.rows as Array<Record<string, unknown>>) {
-        movMap.set(String(row.item_id || ""), {
-          last_purchase_cost: Number(row.last_purchase_cost || 0),
-          last_inward_date: String(row.last_inward_date || ""),
-        });
+      if (movSettled.status === "fulfilled") {
+        for (const row of movSettled.value.rows as Array<Record<string, unknown>>) {
+          movMap.set(String(row.item_id || ""), {
+            last_purchase_cost: Number(row.last_purchase_cost || 0),
+            last_inward_date: String(row.last_inward_date || ""),
+          });
+        }
+      } else {
+        console.error("[inventory enrich] movCost failed:", movSettled.reason);
       }
 
       const altMap = new Map<string, { alt_qty_on_hand: number; alt_unit_code_live: string }>();
-      for (const row of altBalRes.rows as Array<Record<string, unknown>>) {
-        const key = String(row.item_id || "");
-        if (!altMap.has(key)) {
-          altMap.set(key, {
-            alt_qty_on_hand: Number(row.net_alt_qty || 0),
-            alt_unit_code_live: String(row.alt_unit_code || ""),
-          });
+      if (altSettled.status === "fulfilled") {
+        for (const row of altSettled.value.rows as Array<Record<string, unknown>>) {
+          const key = String(row.item_id || "");
+          if (!altMap.has(key)) {
+            altMap.set(key, {
+              alt_qty_on_hand: Number(row.net_alt_qty || 0),
+              alt_unit_code_live: String(row.alt_unit_code || ""),
+            });
+          }
         }
+      } else {
+        console.error("[inventory enrich] altBal failed:", altSettled.reason);
       }
 
       for (const it of enrichedItems) {
@@ -410,8 +426,8 @@ export async function GET(request: Request) {
           it.alt_unit_code_live = al.alt_unit_code_live;
         }
       }
-    } catch {
-      // Never block item master lookup if optional enrichment aggregation fails
+    } catch (enrichErr) {
+      console.error("[inventory enrich] unexpected error:", enrichErr);
     }
   }
 

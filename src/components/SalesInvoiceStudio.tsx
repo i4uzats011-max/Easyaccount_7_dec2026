@@ -818,6 +818,7 @@ export function SalesInvoiceStudio({
   const [itemMetricsById, setItemMetricsById] = useState<Record<string, InventoryItemLiveMetrics>>({});
   const enrichedScopeKeyRef = useRef<string>("");
   const enrichedAttemptedIdsRef = useRef<Set<string>>(new Set());
+  const [safeSearchInStockOnly, setSafeSearchInStockOnly] = useState<boolean>(voucherType === "SALES");
   const [isRightPanelFocused, setIsRightPanelFocused] = useState(false);
   const [rightPanelTopOffset, setRightPanelTopOffset] = useState(116);
   const [rightPanelHeightPx, setRightPanelHeightPx] = useState(560);
@@ -1667,7 +1668,7 @@ export function SalesInvoiceStudio({
   useEffect(() => {
     const measure = () => {
       if (typeof window === "undefined") return;
-      const lg = window.innerWidth >= 1024;
+      const lg = window.innerWidth >= 1280;
       setIsLgViewport(lg);
       if (!lg) {
         setRightPanelTopOffset(12);
@@ -1716,8 +1717,24 @@ export function SalesInvoiceStudio({
     const container = rightPanelListRef.current;
     if (!container) return;
     const active = container.querySelector<HTMLElement>(`[data-rp-idx="${rightPanelHighlightIdx}"]`);
-    active?.scrollIntoView({ block: "nearest", behavior: "smooth" });
+    if (!active) return;
+    const stickyHdr = container.querySelector<HTMLElement>("[data-rp-sticky-hdr]");
+    const headerH = stickyHdr ? stickyHdr.offsetHeight : 0;
+    const cRect = container.getBoundingClientRect();
+    const aRect = active.getBoundingClientRect();
+    const relTop = aRect.top - cRect.top;
+    const relBottom = aRect.bottom - cRect.top;
+    if (relTop < headerH + 2) {
+      container.scrollTop += relTop - headerH - 4;
+    } else if (relBottom > container.clientHeight - 4) {
+      container.scrollTop += relBottom - container.clientHeight + 8;
+    }
   }, [rightPanelHighlightIdx, rightPanelMode]);
+
+  useEffect(() => {
+    // Safe Search defaults ON for Sales Invoices (show only available stock > 0), OFF for Purchase/Journal/Stock
+    queueMicrotask(() => setSafeSearchInStockOnly(voucherType === "SALES"));
+  }, [voucherType]);
 
   useEffect(() => {
     if (!itemHistoryModalName || !tenantId) {
@@ -2142,6 +2159,12 @@ export function SalesInvoiceStudio({
   const [newItemAltUnits, setNewItemAltUnits] = useState<AlternateUnitSpec[]>([]);
   const [itemAltSpecs, setItemAltSpecs] = useState<Record<string, AlternateUnitSpec[]>>({});
 
+  // Stable active item query string so typing Qty/Rate/AltQty never cancels the debounced item search
+  const activeItemQuery = useMemo(() => {
+    const activeRow = rows.find((x) => x.id === activeItemPickerRowId);
+    return (rightPanelMode === "ITEMS" ? rightPanelSearch : "") || activeRow?.description || "";
+  }, [rows, activeItemPickerRowId, rightPanelMode, rightPanelSearch]);
+
   // Initial batch enrichment: load real DB Avg Price, Last Purchase Price, Last Purchase Cost & live Alt Unit qty
   useEffect(() => {
     if (!tenantId || propInventoryItems.length === 0) return;
@@ -2149,6 +2172,10 @@ export function SalesInvoiceStudio({
     if (enrichedScopeKeyRef.current !== scopeKey) {
       enrichedScopeKeyRef.current = scopeKey;
       enrichedAttemptedIdsRef.current = new Set();
+      queueMicrotask(() => {
+        setRemoteSearchItems([]);
+        setItemMetricsById({});
+      });
     }
     const missingIds = propInventoryItems
       .slice(0, 150)
@@ -2166,7 +2193,12 @@ export function SalesInvoiceStudio({
     )
       .then((res) => (res.ok ? res.json() : null))
       .then((json) => {
-        if (cancelled || !Array.isArray(json?.items)) return;
+        if (cancelled || !Array.isArray(json?.items)) {
+          if (cancelled) {
+            for (const id of missingIds) enrichedAttemptedIdsRef.current.delete(id);
+          }
+          return;
+        }
         const patch: Record<string, InventoryItemLiveMetrics> = {};
         for (const raw of json.items as Array<InventoryItem & InventoryItemLiveMetrics>) {
           patch[raw.id] = {
@@ -2184,7 +2216,8 @@ export function SalesInvoiceStudio({
         setItemMetricsById((prev) => ({ ...prev, ...patch }));
       })
       .catch(() => {
-        // non-blocking enrichment fallback
+        // non-blocking enrichment fallback — allow retry on next query/focus
+        for (const id of missingIds) enrichedAttemptedIdsRef.current.delete(id);
       });
     return () => {
       cancelled = true;
@@ -2193,9 +2226,7 @@ export function SalesInvoiceStudio({
 
   // Debounced server-side fuzzy search across all Stock Items (Name, HSN, GST%, Price, Cost, Description, Alt Unit)
   useEffect(() => {
-    const activeRow = rows.find((x) => x.id === activeItemPickerRowId);
-    const query = (rightPanelMode === "ITEMS" ? rightPanelSearch : "") || activeRow?.description || "";
-    const trimmed = query.trim();
+    const trimmed = activeItemQuery.trim();
     const isNumericSearch = /^\d+(?:\.\d+)?%?$/.test(trimmed.replace(/[₹,\s]+/g, ""));
     if (!tenantId || (!isNumericSearch && trimmed.length < 2) || trimmed.length === 0) return;
     let cancelled = false;
@@ -2203,15 +2234,26 @@ export function SalesInvoiceStudio({
       selectedEntityId && selectedEntityId !== "ALL"
         ? `&entityId=${encodeURIComponent(selectedEntityId)}`
         : "";
+    const stockParam = safeSearchInStockOnly ? "&inStockOnly=true" : "";
     const timer = setTimeout(() => {
       fetch(
-        `/api/accounting/inventory?tenantId=${encodeURIComponent(tenantId)}${entParam}&limit=80&search=${encodeURIComponent(trimmed)}`
+        `/api/accounting/inventory?tenantId=${encodeURIComponent(tenantId)}${entParam}${stockParam}&limit=80&search=${encodeURIComponent(trimmed)}`
       )
         .then((res) => (res.ok ? res.json() : null))
         .then((json) => {
           if (cancelled || !Array.isArray(json?.items)) return;
           const fetched = json.items as Array<InventoryItem & InventoryItemLiveMetrics>;
           setRemoteSearchItems(fetched);
+          for (const raw of fetched) {
+            if (
+              Number(raw.avg_sale_rate || 0) > 0 ||
+              Number(raw.last_purchase_price || 0) > 0 ||
+              Number(raw.last_purchase_cost || 0) > 0 ||
+              Number(raw.alt_qty_on_hand || 0) !== 0
+            ) {
+              enrichedAttemptedIdsRef.current.add(raw.id);
+            }
+          }
           setItemMetricsById((prev) => {
             const next = { ...prev };
             for (const raw of fetched) {
@@ -2238,7 +2280,7 @@ export function SalesInvoiceStudio({
       cancelled = true;
       clearTimeout(timer);
     };
-  }, [tenantId, selectedEntityId, rightPanelMode, rightPanelSearch, rows, activeItemPickerRowId]);
+  }, [tenantId, selectedEntityId, activeItemQuery, safeSearchInStockOnly]);
 
   const dbAltSpecs = useMemo(() => {
     const map: Record<string, AlternateUnitSpec[]> = {};
@@ -3504,7 +3546,7 @@ export function SalesInvoiceStudio({
     setShowNewPartyModal(true);
   }
 
-  function applyStockItemToRow(rowId: string, it: InventoryItem) {
+  function applyStockItemToRow(rowId: string, it: InventoryItem, openAllocPopup = true) {
     const targetRow = rows.find((x) => x.id === rowId);
     const asOfDate = effectiveDate || postingDate || "";
     const effectiveRateEntry = resolveEffectiveEntry<RateHistoryEntry>(
@@ -3581,6 +3623,11 @@ export function SalesInvoiceStudio({
       ],
     });
     if (!sameExistingItem) setInlineItemDropdownRowId(null);
+    if (openAllocPopup) {
+      setInlineItemDropdownRowId(null);
+      setConfigRowId(null);
+      setAllocRowId(rowId);
+    }
   }
 
   function applyPartyAccountingRules(opts: {
@@ -7940,10 +7987,13 @@ export function SalesInvoiceStudio({
   }
 
   function filterAndRankStockItemsFuzzy(query: string): InventoryItem[] {
+    const basePool = safeSearchInStockOnly
+      ? inventoryItems.filter((it) => Number(it.qty_on_hand || 0) > 0)
+      : inventoryItems;
     const trimmed = query.trim();
-    if (!trimmed) return inventoryItems;
+    if (!trimmed) return basePool;
     return filterAndRankFuzzyWithScores(
-      inventoryItems,
+      basePool,
       trimmed,
       (it) => {
         const m = getItemDisplayMetrics(it);
@@ -7976,6 +8026,65 @@ export function SalesInvoiceStudio({
       }
     ).map((x) => x.item);
   }
+
+  // Viewport-visible stock item enrichment: ensure any currently displayed ITEMS rows beyond index 150
+  // (e.g. UTRAKS91 cached 1,206+ items when searching/filtering locally or toggling Safe >0 Qty)
+  // always populate live Avg Price, Last Pur, Avg Cost, Pur Cost & Alt Unit Qty from Postgres.
+  useEffect(() => {
+    if (!tenantId || rightPanelMode !== "ITEMS" || inventoryItems.length === 0) return;
+    const pool = safeSearchInStockOnly
+      ? inventoryItems.filter((it) => Number(it.qty_on_hand || 0) > 0)
+      : inventoryItems;
+    const trimmed = activeItemQuery.trim().toLowerCase();
+    const matched = trimmed
+      ? pool.filter((it) => {
+          const hay = `${it.name} ${it.sku} ${it.hsn_code} ${it.gst_rate} ${it.stock_group_name}`.toLowerCase();
+          return trimmed.split(/\s+/).every((tok) => hay.includes(tok));
+        })
+      : pool;
+    const missingIds = matched
+      .slice(0, 80)
+      .map((it) => it.id)
+      .filter((id) => !enrichedAttemptedIdsRef.current.has(id));
+    if (missingIds.length === 0) return;
+    let cancelled = false;
+    const entParam =
+      selectedEntityId && selectedEntityId !== "ALL"
+        ? `&entityId=${encodeURIComponent(selectedEntityId)}`
+        : "";
+    const timer = setTimeout(() => {
+      for (const id of missingIds) enrichedAttemptedIdsRef.current.add(id);
+      fetch(
+        `/api/accounting/inventory?tenantId=${encodeURIComponent(tenantId)}${entParam}&limit=200&ids=${encodeURIComponent(missingIds.join(","))}`
+      )
+        .then((res) => (res.ok ? res.json() : null))
+        .then((json) => {
+          if (cancelled || !Array.isArray(json?.items)) return;
+          const patch: Record<string, InventoryItemLiveMetrics> = {};
+          for (const raw of json.items as Array<InventoryItem & InventoryItemLiveMetrics>) {
+            patch[raw.id] = {
+              avg_sale_rate: Number(raw.avg_sale_rate || 0),
+              last_sale_rate: Number(raw.last_sale_rate || 0),
+              avg_purchase_rate: Number(raw.avg_purchase_rate || 0),
+              last_purchase_price: Number(raw.last_purchase_price || 0),
+              last_purchase_date: String(raw.last_purchase_date || ""),
+              last_purchase_cost: Number(raw.last_purchase_cost || 0),
+              last_inward_date: String(raw.last_inward_date || ""),
+              alt_qty_on_hand: Number(raw.alt_qty_on_hand || 0),
+              alt_unit_code_live: String(raw.alt_unit_code_live || ""),
+            };
+          }
+          setItemMetricsById((prev) => ({ ...prev, ...patch }));
+        })
+        .catch(() => {
+          for (const id of missingIds) enrichedAttemptedIdsRef.current.delete(id);
+        });
+    }, 120);
+    return () => {
+      cancelled = true;
+      clearTimeout(timer);
+    };
+  }, [tenantId, selectedEntityId, rightPanelMode, activeItemQuery, safeSearchInStockOnly, inventoryItems]);
 
   function advanceToNextItemFromRow(currentId: string) {
     setConfigRowId(null);
@@ -8490,13 +8599,63 @@ export function SalesInvoiceStudio({
       )}
 
       {alteringVoucher && (
-        <div className="bg-amber-50 border border-amber-200 rounded-lg px-4 py-2 flex items-center justify-between text-xs text-amber-900">
-          <span>
-            Editing existing voucher <strong>{alteringVoucher.voucher_number}</strong>. Click Save to update books.
-          </span>
-          <button type="button" onClick={() => onCancelAlter?.()} className="font-semibold underline">
-            Cancel Edit
-          </button>
+        <div className="bg-amber-50 border border-amber-200 rounded-lg px-4 py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs text-amber-950">
+          <div className="flex flex-wrap items-center gap-2 min-w-0">
+            <span>
+              Editing voucher <strong>{alteringVoucher.voucher_number}</strong>. Click Save to update books.
+            </span>
+            {(savedInvoice?.eway_bill_no || alteringVoucher.eway_bill_no) && (
+              <span className="inline-flex items-center gap-1.5 rounded-md border border-amber-400 bg-white px-2 py-0.5 font-mono text-[10.5px] font-bold text-amber-950">
+                EWB: {savedInvoice?.eway_bill_no || alteringVoucher.eway_bill_no}
+                <button
+                  type="button"
+                  onClick={() => void navigator.clipboard?.writeText(savedInvoice?.eway_bill_no || alteringVoucher.eway_bill_no || "")}
+                  className="text-[#4c3cce] hover:underline font-sans text-[10px]"
+                >
+                  Copy
+                </button>
+              </span>
+            )}
+            {(savedInvoice?.irn_no || (alteringVoucher as { irn_no?: string }).irn_no) && (
+              <span className="inline-flex items-center gap-1.5 rounded-md border border-emerald-400 bg-emerald-50 px-2 py-0.5 font-mono text-[10.5px] font-bold text-emerald-900">
+                IRN: {(savedInvoice?.irn_no || (alteringVoucher as { irn_no?: string }).irn_no || "").slice(0, 16)}…
+                <button
+                  type="button"
+                  onClick={() =>
+                    void navigator.clipboard?.writeText(
+                      savedInvoice?.irn_no || (alteringVoucher as { irn_no?: string }).irn_no || ""
+                    )
+                  }
+                  className="text-emerald-800 hover:underline font-sans text-[10px]"
+                >
+                  Copy
+                </button>
+              </span>
+            )}
+          </div>
+          <div className="flex flex-wrap items-center gap-2 shrink-0">
+            {isGstActive && (
+              <button
+                type="button"
+                onClick={() => setShowEwayPopup(true)}
+                className="rounded border border-amber-400 bg-white px-2.5 py-1 text-[10.5px] font-bold text-amber-950 hover:bg-amber-100"
+              >
+                {savedInvoice?.eway_bill_no || alteringVoucher.eway_bill_no ? "View / Manage EWB" : "+ E-Way Bill"}
+              </button>
+            )}
+            {isGstActive && (savedInvoice?.eway_bill_no || alteringVoucher.eway_bill_no) && (
+              <button
+                type="button"
+                onClick={() => handleDirectEwayPdfDownload("nic_portal")}
+                className="rounded border border-emerald-400 bg-emerald-50 px-2.5 py-1 text-[10.5px] font-bold text-emerald-900 hover:bg-emerald-100"
+              >
+                E-Way PDF
+              </button>
+            )}
+            <button type="button" onClick={() => onCancelAlter?.()} className="font-semibold underline">
+              Cancel Edit
+            </button>
+          </div>
         </div>
       )}
 
@@ -8505,13 +8664,13 @@ export function SalesInvoiceStudio({
         className={`grid grid-cols-1 gap-4 items-start relative ${
           !isJournal && !isStockJournal && invoiceUiMode === "VISUAL"
             ? ""
-            : "lg:grid-cols-[minmax(0,1fr)_348px] xl:grid-cols-[minmax(0,1fr)_384px] 2xl:grid-cols-[minmax(0,1fr)_420px] lg:min-h-[calc(100dvh-132px)]"
+            : "xl:grid-cols-[minmax(0,1fr)_360px] 2xl:grid-cols-[minmax(0,1fr)_410px] xl:min-h-[calc(100dvh-132px)]"
         }`}
       >
         <div
           ref={!isJournal && !isStockJournal ? invoiceFormRef : undefined}
           onKeyDown={!isJournal && !isStockJournal ? handleTallyFormEnterNav : undefined}
-          className="min-w-0 space-y-4"
+          className="min-w-0 overflow-x-clip space-y-4"
         >
       {/* JOURNAL VOUCHER CLEAN MODE */}
       {isJournal ? (
@@ -9850,7 +10009,8 @@ export function SalesInvoiceStudio({
                         ] ??
                         null;
                       if (picked && (partyQuery.trim() || filteredParties.length === 1)) {
-                        selectExistingParty(picked, false);
+                        e.preventDefault();
+                        selectExistingParty(picked, true);
                         setPartyDropdownOpen(false);
                       } else if (partyName.trim()) {
                         setPartyDropdownOpen(false);
@@ -10391,7 +10551,7 @@ export function SalesInvoiceStudio({
                   }`}
                 >
                   {showOtherBillDetails ? <ChevronUp className="h-3.5 w-3.5" /> : <ChevronDown className="h-3.5 w-3.5" />}
-                  Other Bill Details
+                  Other Bill Details (PO, Ref, Desc)
                 </button>
                 <button
                   type="button"
@@ -10687,12 +10847,23 @@ export function SalesInvoiceStudio({
               </div>
 
               <div>
-                <label className="block text-[10.5px] font-medium text-slate-500 mb-1">PO / Order / Ref No.</label>
+                <label className="block text-[10.5px] font-medium text-slate-500 mb-1">PO / Purchase Order No.</label>
                 <input
                   value={referenceNo}
                   onChange={(e) => setReferenceNo(e.target.value)}
-                  placeholder="PO / Order No."
+                  placeholder="PO / Order / Ref No."
                   className="w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 font-mono text-xs text-slate-900"
+                />
+              </div>
+
+              <div className="col-span-2 sm:col-span-3">
+                <label className="block text-[10.5px] font-medium text-slate-500 mb-1">Other Bill Description / Delivery Terms</label>
+                <textarea
+                  rows={2}
+                  value={narration}
+                  onChange={(e) => setNarration(e.target.value)}
+                  placeholder="Order reference, delivery instructions, buyer remarks or other bill description..."
+                  className="w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs text-slate-900"
                 />
               </div>
 
@@ -11210,11 +11381,10 @@ export function SalesInvoiceStudio({
                                     // Preserve existing/edited rate & qty; Tally Enter nav advances naturally (Godown defaults to Main Location)
                                     setInlineItemDropdownRowId(null);
                                   } else if (r.description.trim() && picked) {
-                                    applyStockItemToRow(r.id, picked);
+                                    e.preventDefault();
+                                    applyStockItemToRow(r.id, picked, true);
                                     setInlineItemDropdownRowId(null);
-                                    // Do NOT preventDefault: let handleTallyFormEnterNav advance directly to Qty cleanly!
                                   } else {
-                                    // Godown is pre-selected as Main Location; do not trap cursor in a modal
                                     setInlineItemDropdownRowId(null);
                                   }
                                 }
@@ -12050,13 +12220,22 @@ export function SalesInvoiceStudio({
                   Terms &amp; Conditions
                 </button>
                 {isGstActive && (
-                  <button
-                    type="button"
-                    onClick={() => setShowTransportBox((v) => !v)}
-                    className="inline-flex items-center gap-1 font-medium text-[#4c3cce] hover:underline"
-                  >
-                    <Truck className="h-3.5 w-3.5" /> E-Way Bill / Transport
-                  </button>
+                  <>
+                    <button
+                      type="button"
+                      onClick={() => setShowTransportBox((v) => !v)}
+                      className="inline-flex items-center gap-1 font-medium text-[#4c3cce] hover:underline"
+                    >
+                      <Truck className="h-3.5 w-3.5" /> E-Way Bill / Transport
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setShowEwayPopup(true)}
+                      className="inline-flex items-center gap-1 rounded border border-amber-400 bg-amber-50 px-2 py-0.5 text-[11px] font-bold text-amber-950 hover:bg-amber-100"
+                    >
+                      <Truck className="h-3 w-3" /> {savedInvoice?.eway_bill_no ? `E-Way: ${savedInvoice.eway_bill_no}` : "+ E-Way Bill Details"}
+                    </button>
+                  </>
                 )}
                 <button
                   type="button"
@@ -12594,11 +12773,11 @@ export function SalesInvoiceStudio({
             </div>
           )}
 
-          <div className="sticky bottom-0 z-10 bg-white/95 backdrop-blur-sm border border-t-2 border-indigo-200 rounded-xl px-3 py-2 shadow-lg flex flex-wrap xl:flex-nowrap items-center justify-between gap-2">
-            <div className="text-[11px] text-slate-500 hidden sm:block truncate">
+          <div className="sticky bottom-0 z-10 bg-white/95 backdrop-blur-sm border border-t-2 border-indigo-200 rounded-xl px-3 py-2 shadow-lg flex flex-wrap items-center justify-between gap-2">
+            <div className="text-[11px] text-slate-500 hidden md:block truncate">
               Double-entry balanced automatically across Party, Items &amp; Tax accounts.
             </div>
-            <div className="flex flex-wrap sm:flex-nowrap items-center gap-1.5 shrink-0">
+            <div className="flex flex-wrap items-center gap-1.5 shrink-0">
               <button
                 type="button"
                 onClick={handleDirectPdfDownload}
@@ -12656,7 +12835,7 @@ export function SalesInvoiceStudio({
                   }
                 : undefined
             }
-            className={`${!isJournal && !isStockJournal && invoiceUiMode === "VISUAL" ? "hidden" : ""} lg:sticky lg:top-[116px] bg-white opacity-100 rounded-xl shadow-2xl overflow-hidden flex flex-col max-h-[75dvh] self-start transition-shadow ${
+            className={`${!isJournal && !isStockJournal && invoiceUiMode === "VISUAL" ? "hidden" : ""} xl:sticky xl:top-[116px] bg-white opacity-100 rounded-xl shadow-2xl overflow-hidden flex flex-col max-h-[75dvh] self-start transition-shadow ${
               isRightPanelFocused
                 ? "border-2 border-[#4c3cce] ring-4 ring-[#4c3cce]/20"
                 : "border-2 border-slate-300"
@@ -12961,27 +13140,41 @@ export function SalesInvoiceStudio({
                 const safeIdx = Math.min(rightPanelHighlightIdx, Math.max(0, list.length - 1));
                 return (
                   <>
-                    <div className="sticky top-0 z-10">
-                      <div className="px-2.5 py-1 bg-slate-100 border-b border-slate-300 flex items-center justify-between gap-2 text-[10px]">
+                    <div data-rp-sticky-hdr="1" className="sticky top-0 z-20 bg-white shadow-sm">
+                      <div className="px-2.5 py-1 bg-slate-100 border-b border-slate-300 flex items-center justify-between gap-1.5 text-[10px]">
                         <span className="text-slate-700 font-semibold truncate">
                           Row <strong className="text-[#4c3cce]">#{Math.max(1, rows.findIndex((x) => x.id === targetRow?.id) + 1)}</strong>
                           {q ? (
                             <span className="ml-1 rounded bg-amber-100 border border-amber-300 px-1 py-0 text-amber-950 font-mono">
-                              &ldquo;{q.slice(0, 18)}&rdquo; ({list.length})
+                              &ldquo;{q.slice(0, 14)}&rdquo; ({list.length})
                             </span>
                           ) : (
-                            <span className="ml-1 text-slate-500">({list.length} items)</span>
+                            <span className="ml-1 text-slate-500">({list.length})</span>
                           )}
                         </span>
-                        <button
-                          type="button"
-                          onClick={() => openCreateStockItemModal(targetRow)}
-                          className="shrink-0 font-bold text-[#4c3cce] hover:underline"
-                        >
-                          + New Item
-                        </button>
+                        <div className="flex items-center gap-1.5 shrink-0">
+                          <button
+                            type="button"
+                            onClick={() => setSafeSearchInStockOnly((v) => !v)}
+                            className={`rounded border px-1.5 py-0.5 text-[9.5px] font-bold transition ${
+                              safeSearchInStockOnly
+                                ? "border-emerald-500 bg-emerald-50 text-emerald-800"
+                                : "border-slate-300 bg-white text-slate-600 hover:bg-slate-50"
+                            }`}
+                            title="Safe Search: When ON, only items with available stock (> 0 Qty) are shown"
+                          >
+                            {safeSearchInStockOnly ? "Safe: >0 Qty" : "All Stock"}
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => openCreateStockItemModal(targetRow)}
+                            className="font-bold text-[#4c3cce] hover:underline"
+                          >
+                            + New
+                          </button>
+                        </div>
                       </div>
-                      <div className="px-2.5 py-1 bg-indigo-50/90 border-b border-indigo-200 flex items-center justify-between text-[9.5px] font-bold text-slate-600 uppercase tracking-tight">
+                      <div className="px-2.5 py-1 bg-indigo-50 border-b border-indigo-200 flex items-center justify-between text-[9.5px] font-bold text-slate-700 uppercase tracking-tight">
                         <span>Item Name • HSN • GST%</span>
                         <span>Qty / Alt Unit</span>
                       </div>
@@ -12994,7 +13187,7 @@ export function SalesInvoiceStudio({
                         key={it.id}
                         data-rp-idx={idx}
                         onMouseEnter={() => setRightPanelHighlightIdx(idx)}
-                        className={`px-2.5 py-2 cursor-pointer border-b border-slate-200 transition ${
+                        className={`scroll-mt-14 scroll-mb-2 px-2.5 py-2 cursor-pointer border-b border-slate-200 transition ${
                           isHi
                             ? "bg-[#4c3cce] text-white border-l-4 border-l-amber-400 shadow-inner"
                             : "bg-white hover:bg-indigo-50/60 text-slate-900 border-l-4 border-l-transparent"
@@ -13102,8 +13295,30 @@ export function SalesInvoiceStudio({
                       );
                     })}
                     {list.length === 0 && (
-                      <div className="p-4 text-center text-slate-400">
-                        No items matching &quot;{q}&quot;. Click <strong>+ New Item</strong> above.
+                      <div className="p-4 text-center text-slate-500 space-y-2">
+                        <div>
+                          {safeSearchInStockOnly
+                            ? `No in-stock (>0 Qty) items matching "${q}".`
+                            : `No items matching "${q}".`}
+                        </div>
+                        <div className="flex items-center justify-center gap-2">
+                          {safeSearchInStockOnly && (
+                            <button
+                              type="button"
+                              onClick={() => setSafeSearchInStockOnly(false)}
+                              className="rounded border border-emerald-400 bg-emerald-50 px-2.5 py-1 text-[10.5px] font-bold text-emerald-800 hover:bg-emerald-100"
+                            >
+                              Show All Stock
+                            </button>
+                          )}
+                          <button
+                            type="button"
+                            onClick={() => openCreateStockItemModal(targetRow)}
+                            className="rounded border border-[#4c3cce]/30 bg-indigo-50 px-2.5 py-1 text-[10.5px] font-bold text-[#4c3cce] hover:bg-indigo-100"
+                          >
+                            + New Item
+                          </button>
+                        </div>
                       </div>
                     )}
                   </>
@@ -13525,16 +13740,32 @@ export function SalesInvoiceStudio({
                 <X className="h-4 w-4" />
               </button>
             </div>
-            <div className="p-4 space-y-3">
+            <div className="p-4 space-y-3 max-h-[78vh] overflow-y-auto">
               <div>
                 <label className="block font-semibold text-slate-600 mb-1">
-                  Item Name &amp; Full Description (Multi-line)
+                  Item Name
+                </label>
+                <input
+                  value={allocRow.description}
+                  onChange={(e) => updateRow(allocRow.id, { description: e.target.value })}
+                  className="w-full rounded-lg border border-slate-300 px-3 py-1.5 text-sm font-semibold text-slate-900"
+                />
+              </div>
+              <div>
+                <label className="block font-semibold text-slate-600 mb-1">
+                  Additional Description (Multi-line — printed on invoice &amp; PDF)
                 </label>
                 <textarea
                   rows={2}
-                  value={allocRow.description}
-                  onChange={(e) => updateRow(allocRow.id, { description: e.target.value })}
-                  className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm font-medium text-slate-900"
+                  value={allocRow.extraDescription ?? ""}
+                  onChange={(e) =>
+                    updateRow(allocRow.id, {
+                      extraDescription: e.target.value,
+                      showExtraDesc: Boolean(e.target.value.trim()),
+                    })
+                  }
+                  placeholder="Specification, batch/serial nos., warranty, custom multi-line description..."
+                  className="w-full rounded-lg border border-indigo-200 bg-indigo-50/25 px-3 py-1.5 text-xs text-slate-900 focus:border-[#4c3cce] focus:outline-none"
                 />
               </div>
 
@@ -13601,6 +13832,7 @@ export function SalesInvoiceStudio({
                             <input
                               type="number"
                               step="0.01"
+                              autoFocus
                               value={gd.qty}
                               onChange={(e) =>
                                 syncRowGodowns(
@@ -14023,7 +14255,7 @@ export function SalesInvoiceStudio({
                   }}
                   className="rounded-lg bg-[#4c3cce] px-4 py-1.5 font-semibold text-white hover:bg-[#3f31b8]"
                 >
-                  Next: GST, HSN &amp; Sales Ledger →
+                  Next: GST Profile (HSN, Rate &amp; Ledger) →
                 </button>
               ) : (
                 <button
@@ -16366,6 +16598,9 @@ export function SalesInvoiceStudio({
               </button>
             </div>
             <div className="p-4 space-y-3 max-h-[78vh] overflow-y-auto">
+              <div className="rounded-lg border border-amber-200 bg-amber-50/70 px-3 py-2 text-[11px] text-amber-950">
+                <strong>Bill-To / Dispatch-From / Ship-To (Drop-Ship):</strong> All 3 party profiles are open below — update Party Name, GSTIN, Address &amp; PIN in Block 2 or Block 3 whenever goods ship directly from or to a different party.
+              </div>
               {/* Block 1: Registered Bill To / Bill From */}
               <div className="rounded-lg border border-indigo-200 bg-indigo-50/60 p-3 space-y-2">
                 <div className="flex flex-wrap items-center justify-between gap-2">
