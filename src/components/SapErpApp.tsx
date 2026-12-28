@@ -76,6 +76,7 @@ import {
 import { generateEasySheetTemplateCsv, type NormalizedVoucherDraft } from "@/lib/boe-sheet-importer";
 import { pickBestTaxLedgerId } from "@/lib/tax-ledger-selector";
 import { extractPanFromGstin } from "@/lib/gstin-utils";
+import { fuzzyScoreText } from "@/lib/fuzzy-ledger-search";
 import { formatApiError } from "@/lib/format-error";
 import { useAppDispatch } from "@/store";
 import { notifySaveSuccess } from "@/store/erpSlice";
@@ -744,6 +745,7 @@ export function SapErpApp({ initialData, initialSealedVouchers }: Props) {
 
   const [showGatewaySearch, setShowGatewaySearch] = useState(false);
   const [gatewayQuery, setGatewayQuery] = useState("");
+  const [ledgerMasterSearch, setLedgerMasterSearch] = useState("");
   const [showEditLogModal, setShowEditLogModal] = useState(false);
   const [editLogTargetVoucher, setEditLogTargetVoucher] = useState<Voucher | null>(null);
   const [sheetImportBusy, setSheetImportBusy] = useState(false);
@@ -4406,6 +4408,39 @@ export function SapErpApp({ initialData, initialSealedVouchers }: Props) {
                   </div>
                 </form>
 
+                <div className="mb-2 flex flex-wrap items-center gap-2">
+                  <div className="relative flex-1 min-w-[220px]">
+                    <Search className="h-3.5 w-3.5 text-slate-400 absolute left-2.5 top-2" />
+                    <input
+                      value={ledgerMasterSearch}
+                      onChange={(e) => setLedgerMasterSearch(e.target.value)}
+                      placeholder="Fuzzy search any ledger by name, typo, initials, GL code, or group..."
+                      className="w-full rounded-lg border border-slate-300 bg-white pl-8 pr-7 py-1.5 text-xs"
+                    />
+                    {ledgerMasterSearch && (
+                      <button
+                        type="button"
+                        onClick={() => setLedgerMasterSearch("")}
+                        title="Clear search"
+                        className="absolute right-2 top-1.5 text-slate-400 hover:text-slate-700"
+                      >
+                        <X className="h-3.5 w-3.5" />
+                      </button>
+                    )}
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setActiveTab("financials");
+                      setReportsViewMode("hub");
+                      setDisplayReportId("all_ledgers");
+                    }}
+                    className="rounded-lg border border-indigo-200 bg-indigo-50 px-3 py-1.5 text-xs font-bold text-[#4c3cce] hover:bg-indigo-100"
+                  >
+                    Open Unified All Ledgers (GSTIN / F1 / F4) →
+                  </button>
+                </div>
+
                 <div className="overflow-x-auto max-h-72 overflow-y-auto border border-slate-200 rounded-lg">
                   <table className="w-full text-xs">
                     <thead className="bg-slate-50 border-b border-slate-200 text-slate-500 text-left">
@@ -4420,7 +4455,28 @@ export function SapErpApp({ initialData, initialSealedVouchers }: Props) {
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-slate-100">
-                      {entityAccounts.slice(0, 120).map((a) => {
+                      {(() => {
+                        const q = ledgerMasterSearch.trim();
+                        const filtered = q
+                          ? entityAccounts
+                              .map((a) => ({
+                                a,
+                                s: fuzzyScoreText(q, a.name, `${a.gl_code || ""} ${a.sub_group || ""} ${a.account_group || ""}`),
+                              }))
+                              .filter((x) => x.s > 0)
+                              .sort((x, y) => y.s - x.s || x.a.name.localeCompare(y.a.name))
+                              .map((x) => x.a)
+                          : entityAccounts;
+                        if (filtered.length === 0) {
+                          return (
+                            <tr>
+                              <td colSpan={7} className="py-6 text-center text-slate-400">
+                                No ledgers match &ldquo;{q}&rdquo;.
+                              </td>
+                            </tr>
+                          );
+                        }
+                        return filtered.slice(0, 120).map((a) => {
                         const grpCo = groupOfCompanyTags[a.id] || groupOfCompanyTags[a.name.trim().toLowerCase()] || "";
                         return (
                         <tr key={a.id} className="hover:bg-slate-50">
@@ -4471,7 +4527,8 @@ export function SapErpApp({ initialData, initialSealedVouchers }: Props) {
                           </td>
                         </tr>
                         );
-                      })}
+                        });
+                      })()}
                     </tbody>
                   </table>
                   {entityAccounts.length > 120 && (
@@ -7358,8 +7415,69 @@ export function SapErpApp({ initialData, initialSealedVouchers }: Props) {
                 ESC
               </kbd>
             </div>
-            <div className="max-h-72 overflow-y-auto divide-y divide-slate-100">
+            <div className="max-h-96 overflow-y-auto divide-y divide-slate-100">
+              {/* Live Fuzzy Ledger Matches directly inside Alt+G Go-To! */}
+              {gatewayQuery.trim().length >= 2 && (() => {
+                const q = gatewayQuery.trim();
+                const allAccs = data.workspace?.chartOfAccounts ?? [];
+                const hits = allAccs
+                  .map((a) => ({
+                    a,
+                    s: fuzzyScoreText(q, a.name, `${a.gl_code || ""} ${a.sub_group || ""} ${a.parent_group_name || ""} ${a.account_group || ""}`),
+                  }))
+                  .filter((x) => x.s > 0)
+                  .sort((x, y) => y.s - x.s || x.a.name.localeCompare(y.a.name))
+                  .slice(0, 15);
+                if (hits.length === 0) return null;
+                return (
+                  <div className="bg-indigo-50/40">
+                    <div className="px-4 py-1.5 text-[10px] font-bold uppercase tracking-wider text-[#4c3cce] flex items-center justify-between">
+                      <span>Matching Ledgers (Fuzzy — {hits.length})</span>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setActiveTab("financials");
+                          setReportsViewMode("hub");
+                          setDisplayReportId("all_ledgers");
+                          setShowGatewaySearch(false);
+                        }}
+                        className="underline"
+                      >
+                        Open All Ledgers →
+                      </button>
+                    </div>
+                    {hits.map(({ a }) => {
+                      const entCode = a.entity_id ? entityMap.get(a.entity_id)?.company_code || "" : "";
+                      return (
+                        <button
+                          key={a.id}
+                          type="button"
+                          onClick={() => {
+                            setLedgerViewer({ kind: "LEDGER", name: a.name, accountId: a.id });
+                            setShowGatewaySearch(false);
+                            setGatewayQuery("");
+                          }}
+                          className="w-full px-4 py-2 text-left hover:bg-indigo-100/70 flex items-center justify-between gap-2 border-t border-indigo-100/60"
+                        >
+                          <div className="min-w-0">
+                            <div className="font-bold text-slate-900 truncate">{a.name}</div>
+                            <div className="text-[10px] text-slate-500 truncate">
+                              {a.sub_group || a.account_group}{a.gl_code ? ` • ${a.gl_code}` : ""}
+                            </div>
+                          </div>
+                          <span className="rounded bg-white border border-indigo-200 px-2 py-0.5 text-[10px] font-mono font-semibold text-[#4c3cce] shrink-0">
+                            {entCode || "LEDGER"}
+                          </span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                );
+              })()}
               {[
+                { label: "LEDGER • Open Fast All Ledgers (Same-GSTIN + Fuzzy + F1/F4)", group: "Quick Ledger", run: () => { setActiveTab("financials"); setReportsViewMode("hub"); setDisplayReportId("all_ledgers"); } },
+                { label: "HOME • Reporting Home (All Ledgers, Stock, Negative Stock, Exceptions)", group: "Quick Reports", run: () => { setActiveTab("financials"); setReportsViewMode("hub"); setDisplayReportId("reports_home"); } },
+                { label: "GST A+B+C • Liability (GSTR-1) / Credit (2A/2B) Auto-Map", group: "GST Ledgers", run: () => { setActiveTab("financials"); setReportsViewMode("hub"); setDisplayReportId("all_ledgers"); } },
                 { label: "FB70 • Create Sales Invoice (F8)", group: "Core Voucher", run: () => openCreateInvoice("SALES") },
                 { label: "FB60 • Create Purchase Bill / Import BOE (F9)", group: "Core Voucher", run: () => openCreateInvoice("PURCHASE") },
                 { label: "FB50 • Journal Voucher Entry (F7)", group: "Core Voucher", run: () => openCreateInvoice("JOURNAL") },
