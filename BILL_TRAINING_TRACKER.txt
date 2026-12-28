@@ -94,5 +94,7 @@ TASK 8 — GST PORTAL-MIRROR ELECTRONIC LEDGERS (1:1 RECON)
                   1. Liability (GSTR-1 + RCM) -> 2. Credit Inflow (GSTR-2B/Books) ->
                   3. Paid via Credit (Rule 88A) + Closing C/F -> 4. Paid via Cash (PMT-06+RCM),
                   live-compared against uploaded GSTR-1 & GSTR-2B portal JSONs (commit 0e283ec).
-[TODO]        8B. Persist monthly portal ledger opening/closing snapshots in PostgreSQL.
+[DONE]        8B. Persisted monthly portal ledger opening/closing snapshots in PostgreSQL
+                  via advisory-locked /api/gst/portal-hub (save_ledger_snapshot /
+                  delete_ledger_snapshot) + UI "Save Monthly Snapshot" button!
 ====================================================================

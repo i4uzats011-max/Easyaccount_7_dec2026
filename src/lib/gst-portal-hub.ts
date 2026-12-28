@@ -157,6 +157,16 @@ export interface GstReversalStatementEntry {
   createdAt: string;
 }
 
+export interface GstMonthlyPortalSnapshot {
+  period: string; // MMYYYY
+  credit: GstTaxHeadMatrix;
+  cash: GstTaxHeadMatrix;
+  liability: GstTaxHeadMatrix;
+  portalSource: "MANUAL" | "GSTR1_2B_JSON" | "GSP_API";
+  notes?: string;
+  savedAt: string;
+}
+
 export interface GstPortalHubStore {
   notices: GstNoticeRecord[];
   challans: GstChallanRecord[];
@@ -164,6 +174,7 @@ export interface GstPortalHubStore {
   drc03Payments: GstDrc03Record[];
   refunds: GstRefundClaimRecord[];
   reversals: GstReversalStatementEntry[];
+  ledgerSnapshots?: GstMonthlyPortalSnapshot[];
   lastGspSyncAt?: string;
   customGspNoticeEndpoint?: string;
 }
@@ -176,6 +187,7 @@ export function emptyPortalHubStore(): GstPortalHubStore {
     drc03Payments: [],
     refunds: [],
     reversals: [],
+    ledgerSnapshots: [],
   };
 }
 

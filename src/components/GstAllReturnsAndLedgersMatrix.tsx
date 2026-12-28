@@ -104,6 +104,8 @@ function summarizePortalJsonHeads(rawJson?: string): { igst: number; cgst: numbe
  * Also renders a GST Portal-Mirror Flow (GSTR-1 -> Liability, GSTR-2B -> Credit, Rule 88A Credit/Cash set-off).
  */
 export function GstHeadwiseLedgerReconMatrix({
+  tenantId,
+  entityId,
   vouchers,
   entityGstin,
   retPeriod,
@@ -118,6 +120,8 @@ export function GstHeadwiseLedgerReconMatrix({
   portalGstr2bJson,
   onNavigateApiHub,
 }: {
+  tenantId?: string;
+  entityId?: string;
   vouchers: Array<VoucherLikeForGstHub & { voucher_number?: string; party_gstin?: string | null; eway_bill_no?: string | null; payment_status?: string | null }>;
   entityGstin?: string | null;
   retPeriod: string;
@@ -141,6 +145,51 @@ export function GstHeadwiseLedgerReconMatrix({
     CASH: { ...ZERO_HEAD },
     LIABILITY: { ...ZERO_HEAD },
   });
+  const [snapMsg, setSnapMsg] = useState<string>("");
+  const [snapBusy, setSnapBusy] = useState(false);
+
+  async function saveMonthlySnapshot() {
+    if (!tenantId || !entityId) {
+      setSnapMsg("Select a company first to save monthly snapshot.");
+      return;
+    }
+    setSnapBusy(true);
+    setSnapMsg("");
+    try {
+      const toObj = (k: "CREDIT" | "CASH" | "LIABILITY") => ({
+        igst: Number(portalHeads[k].igst || 0) || 0,
+        cgst: Number(portalHeads[k].cgst || 0) || 0,
+        sgst: Number(portalHeads[k].sgst || 0) || 0,
+        cess: Number(portalHeads[k].cess || 0) || 0,
+      });
+      const res = await fetch("/api/gst/portal-hub", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          tenantId,
+          entityId,
+          action: "save_ledger_snapshot",
+          snapshot: {
+            period: retPeriod,
+            credit: toObj("CREDIT"),
+            cash: toObj("CASH"),
+            liability: toObj("LIABILITY"),
+            portalSource: portalGstr1Json || portalGstr2bJson ? "GSTR1_2B_JSON" : "MANUAL",
+          },
+        }),
+      });
+      const json = (await res.json().catch(() => ({}))) as { ok?: boolean; error?: string };
+      if (!res.ok || !json.ok) {
+        setSnapMsg(json.error || "Could not save snapshot.");
+      } else {
+        setSnapMsg(`Snapshot saved for ${retPeriod} ✓ (Your data has been properly saved and secured.)`);
+      }
+    } catch {
+      setSnapMsg("Network error saving snapshot.");
+    } finally {
+      setSnapBusy(false);
+    }
+  }
 
   const sixLedgers = useMemo(
     () => computeBooksSixGstLedgers(vouchers, emptyPortalHubStore()),
@@ -268,6 +317,14 @@ export function GstHeadwiseLedgerReconMatrix({
         <div className="flex flex-wrap gap-2">
           <button
             type="button"
+            disabled={snapBusy}
+            onClick={() => void saveMonthlySnapshot()}
+            className="inline-flex items-center gap-1 rounded-lg border border-indigo-300 bg-indigo-50 hover:bg-indigo-100 px-2.5 py-1.5 font-semibold text-[#4c3cce] disabled:opacity-60"
+          >
+            {snapBusy ? "Saving..." : "Save Monthly Snapshot"}
+          </button>
+          <button
+            type="button"
             onClick={exportCsv}
             className="inline-flex items-center gap-1 rounded-lg border border-emerald-300 bg-emerald-50 hover:bg-emerald-100 px-2.5 py-1.5 font-semibold text-emerald-800"
           >
@@ -284,6 +341,12 @@ export function GstHeadwiseLedgerReconMatrix({
           )}
         </div>
       </div>
+
+      {snapMsg && (
+        <div className="rounded-lg border border-emerald-200 bg-emerald-50 px-3 py-1.5 text-[11px] font-semibold text-emerald-900">
+          {snapMsg}
+        </div>
+      )}
 
       {/* Sub-ledger quick cards */}
       <div className="grid grid-cols-2 lg:grid-cols-6 gap-2.5 text-[11px]">

@@ -2540,6 +2540,8 @@ export function GstWorkspacePanel({
           {activeBranch === "LEDGER_RECON" && (
         <div className="space-y-4">
         <GstHeadwiseLedgerReconMatrix
+          tenantId={tenantId}
+          entityId={currentEntity?.id}
           vouchers={livePeriodVouchers ?? vouchers}
           entityGstin={currentEntity?.gstin}
           retPeriod={retPeriod}

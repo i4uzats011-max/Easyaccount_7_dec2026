@@ -9,6 +9,7 @@ import {
   round2,
   type GstChallanRecord,
   type GstDrc03Record,
+  type GstMonthlyPortalSnapshot,
   type GstNoticeRecord,
   type GstPmt09TransferRecord,
   type GstPortalHubStore,
@@ -59,6 +60,7 @@ async function loadHubStoreTx(
       drc03Payments: Array.isArray(parsed.drc03Payments) ? parsed.drc03Payments : [],
       refunds: Array.isArray(parsed.refunds) ? parsed.refunds : [],
       reversals: Array.isArray(parsed.reversals) ? parsed.reversals : [],
+      ledgerSnapshots: Array.isArray(parsed.ledgerSnapshots) ? parsed.ledgerSnapshots : [],
       lastGspSyncAt: typeof parsed.lastGspSyncAt === "string" ? parsed.lastGspSyncAt : undefined,
     };
   } catch {
@@ -443,6 +445,51 @@ export async function POST(request: Request) {
       };
       store.reversals.unshift(item);
       store.reversals = store.reversals.slice(0, 300);
+      await saveHubStoreTx(store);
+      return NextResponse.json({ ok: true, store });
+    }
+
+    case "save_ledger_snapshot": {
+      const rec = (body.snapshot as Record<string, unknown> | undefined) ?? {};
+      const period = cleanStr(rec.period, 10).replace(/\D/g, "");
+      if (!/^\d{6}$/.test(period)) {
+        return NextResponse.json({ error: "Snapshot period must be MMYYYY" }, { status: 400 });
+      }
+      const mkHead = (raw: unknown) => {
+        const h = (raw as Record<string, unknown> | undefined) ?? {};
+        return {
+          igst: safeAmt(h.igst),
+          cgst: safeAmt(h.cgst),
+          sgst: safeAmt(h.sgst),
+          cess: safeAmt(h.cess),
+        };
+      };
+      const snap: GstMonthlyPortalSnapshot = {
+        period,
+        credit: mkHead(rec.credit),
+        cash: mkHead(rec.cash),
+        liability: mkHead(rec.liability),
+        portalSource: pickEnum<GstMonthlyPortalSnapshot["portalSource"]>(
+          new Set(["MANUAL", "GSTR1_2B_JSON", "GSP_API"]),
+          rec.portalSource,
+          "MANUAL"
+        ),
+        notes: cleanStr(rec.notes, 200) || undefined,
+        savedAt: nowIso,
+      };
+      const snaps = Array.isArray(store.ledgerSnapshots) ? [...store.ledgerSnapshots] : [];
+      const idx = snaps.findIndex((s) => s.period === period);
+      if (idx >= 0) snaps[idx] = snap;
+      else snaps.unshift(snap);
+      snaps.sort((a, b) => (b.period.slice(2) + b.period.slice(0, 2)).localeCompare(a.period.slice(2) + a.period.slice(0, 2)));
+      store.ledgerSnapshots = snaps.slice(0, 120);
+      await saveHubStoreTx(store);
+      return NextResponse.json({ ok: true, store, savedSnapshot: snap });
+    }
+
+    case "delete_ledger_snapshot": {
+      const period = cleanStr(body.period, 10).replace(/\D/g, "");
+      store.ledgerSnapshots = (store.ledgerSnapshots ?? []).filter((s) => s.period !== period);
       await saveHubStoreTx(store);
       return NextResponse.json({ ok: true, store });
     }
