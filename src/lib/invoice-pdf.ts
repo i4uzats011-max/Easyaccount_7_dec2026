@@ -1294,6 +1294,7 @@ export async function downloadBeautifulInvoicePdf(data: PdfInvoiceData): Promise
       ? `GSTIN: ${data.partyGstin || "Unregistered"}${data.partyPan ? ` | PAN: ${data.partyPan}` : ""}`
       : data.partyRegType || "Regular Party",
     `Place of Supply: ${data.placeOfSupply}`,
+    data.referenceNo ? `PO / Ref No: ${data.referenceNo}` : "",
     servicePeriodText ? `Service Period: ${servicePeriodText}` : "",
     data.isGstActive ? `Reverse Charge (Y/N): ${data.isRcm ? "YES" : "NO"}` : "",
     [data.partyPhone ? `Ph: ${data.partyPhone}` : "", data.partyEmail || ""].filter(Boolean).join(" | "),

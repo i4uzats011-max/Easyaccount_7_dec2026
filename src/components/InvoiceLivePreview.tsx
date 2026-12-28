@@ -657,7 +657,7 @@ export function InvoiceLivePreview({ data }: { data: PdfInvoiceData }) {
               {data.items.map((it, idx) => (
                 <tr key={idx} className={idx % 2 === 1 ? "bg-slate-50/60" : ""}>
                   <td className="p-1.5 text-center">{idx + 1}</td>
-                  <td className="p-1.5 font-sans font-semibold text-slate-900">{it.name}</td>
+                  <td className="p-1.5 font-sans font-semibold text-slate-900 whitespace-pre-wrap break-words">{it.name}</td>
                   <td className="p-1.5 text-center">{it.hsnCode || "-"}</td>
                   <td className="p-1.5 text-right">{it.qty} {it.unit}</td>
                   <td className="p-1.5 text-right">{fmtInr(it.rate)}</td>

@@ -393,6 +393,16 @@ export function EwayBillPopupModal(props: EwayBillPopupModalProps) {
                 placeholder="Auto after Generate or enter manually"
                 className="w-56 rounded-lg border border-amber-300 bg-white px-2.5 py-1.5 font-mono text-xs font-bold text-slate-900"
               />
+              {props.ewayBillNo && (
+                <button
+                  type="button"
+                  onClick={() => void navigator.clipboard?.writeText(props.ewayBillNo)}
+                  className="inline-flex items-center gap-1 rounded-lg border border-amber-300 bg-white px-2 py-1 text-[10.5px] font-bold text-amber-900 hover:bg-amber-100"
+                  title="Copy E-Way Bill No."
+                >
+                  <Copy className="h-3 w-3" /> Copy
+                </button>
+              )}
             </div>
             {props.ewbResult && (
               <div className="inline-flex items-center gap-1 text-[11px] font-bold text-emerald-800">
@@ -415,8 +425,15 @@ export function EwayBillPopupModal(props: EwayBillPopupModalProps) {
             </button>
           </div>
           {props.irnNo && (
-            <div className="rounded-lg border border-emerald-300 bg-emerald-50 px-3 py-1.5 text-[11px] font-mono font-semibold text-emerald-900 break-all">
-              E-Invoice IRN: {props.irnNo}
+            <div className="rounded-lg border border-emerald-300 bg-emerald-50 px-3 py-1.5 text-[11px] font-mono font-semibold text-emerald-900 flex flex-wrap items-center justify-between gap-2">
+              <span className="break-all">E-Invoice IRN: {props.irnNo}</span>
+              <button
+                type="button"
+                onClick={() => void navigator.clipboard?.writeText(props.irnNo || "")}
+                className="inline-flex items-center gap-1 rounded border border-emerald-400 bg-white px-2 py-0.5 font-sans text-[10px] font-bold text-emerald-800 hover:bg-emerald-100 shrink-0"
+              >
+                <Copy className="h-3 w-3" /> Copy IRN
+              </button>
             </div>
           )}
           {!preflight.ok && !useSandboxMode && (

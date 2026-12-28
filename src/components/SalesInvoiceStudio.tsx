@@ -120,7 +120,7 @@ import {
 import { GstSmartInput } from "./GstSmartInput";
 import { GstSmartPasteBox } from "./GstSmartPasteBox";
 import { GstJournalPaymentConfigModal } from "./GstJournalPaymentConfigModal";
-import { getGstStateName } from "@/lib/gstin-utils";
+import { GST_STATE_CODES, getGstStateName } from "@/lib/gstin-utils";
 import {
   applyPartyToGstConfig,
   createDefaultGstConfig,
@@ -296,23 +296,8 @@ const DEFAULT_PURCHASE_SERIES: VoucherSeries[] = [
 ];
 
 const GST_STATE_NAMES: Record<string, string> = {
-  "01": "Jammu & Kashmir",
-  "02": "Himachal Pradesh",
-  "03": "Punjab",
-  "04": "Chandigarh",
-  "05": "Uttarakhand",
-  "06": "Haryana",
-  "07": "Delhi",
-  "08": "Rajasthan",
-  "09": "Uttar Pradesh",
-  "10": "Bihar",
-  "19": "West Bengal",
-  "24": "Gujarat",
-  "27": "Maharashtra",
-  "29": "Karnataka",
-  "32": "Kerala",
-  "33": "Tamil Nadu",
-  "36": "Telangana",
+  ...Object.fromEntries(GST_STATE_CODES.map((s) => [s.code, s.name])),
+  "96": "Foreign Country",
 };
 
 function formatInr(n: number) {
@@ -2560,7 +2545,16 @@ export function SalesInvoiceStudio({
     if (matchedAlterParty?.address) setBuyerAddress(matchedAlterParty.address);
     const matchedAlterPin = normalizePincode(matchedAlterParty?.pincode || extractPincodeFromText(matchedAlterParty?.address));
     setPartyPincode(matchedAlterPin);
-    setNarration(alteringVoucher.narration || "");
+    const alterNarr = alteringVoucher.narration || "";
+    setNarration(alterNarr);
+    const refFromNarr = alterNarr.match(/\|\s*(?:Ref|PO)\s*:\s*([^|\n]+)/i)?.[1]?.trim() || "";
+    if (refFromNarr) {
+      setReferenceNo(refFromNarr);
+    } else if (alteringVoucher.voucher_type === "SALES" && alteringVoucher.supplier_invoice_no && alteringVoucher.supplier_invoice_no !== alteringVoucher.voucher_number) {
+      setReferenceNo(alteringVoucher.supplier_invoice_no);
+    } else {
+      setReferenceNo("");
+    }
     const alterCur = (alteringVoucher.currency_code || primaryCurrency.code).trim().toUpperCase() || primaryCurrency.code;
     const alterFx = Number(alteringVoucher.exchange_rate || 1);
     const alterIsForeign = alterCur !== primaryCurrency.code;
@@ -4931,13 +4925,20 @@ export function SalesInvoiceStudio({
           supplierInvoiceDate: !isSales ? supplierInvoiceDate || postingDate : "",
           paymentTermsDays: paymentTermsDays.trim() && Number(paymentTermsDays) > 0 ? Number(paymentTermsDays) : 0,
           dueDate: resolvedDueDate,
-          narration: (
-            (narration ||
-              `${isServiceJvPost ? "Service Bill JV" : activeSeries.name}${!isSales && supplierInvoiceNo.trim() ? ` | Party Bill: ${supplierInvoiceNo.trim()}` : ""}${!isSales && isImportExportContext && boeNumber ? ` | BOE: ${boeNumber} (${boePortCode})` : ""}${isSales && isImportExportContext && shippingBillNo ? ` | SB: ${shippingBillNo} (${exportTaxMode})` : ""}${referenceNo ? ` | Ref: ${referenceNo}` : ""} — ${computed.rowDetails
+          narration: (() => {
+            const cleanRef = referenceNo.trim();
+            const baseNarr =
+              narration.trim() ||
+              `${isServiceJvPost ? "Service Bill JV" : activeSeries.name}${!isSales && supplierInvoiceNo.trim() ? ` | Party Bill: ${supplierInvoiceNo.trim()}` : ""}${!isSales && isImportExportContext && boeNumber ? ` | BOE: ${boeNumber} (${boePortCode})` : ""}${isSales && isImportExportContext && shippingBillNo ? ` | SB: ${shippingBillNo} (${exportTaxMode})` : ""}${cleanRef ? ` | Ref: ${cleanRef}` : ""} — ${computed.rowDetails
                 .map((r) => r.description)
                 .filter(Boolean)
-                .join(", ")}`) + fxNote
-          ).slice(0, 7800),
+                .join(", ")}`;
+            const withRef =
+              cleanRef && !baseNarr.toLowerCase().includes(cleanRef.toLowerCase())
+                ? `${baseNarr} | Ref: ${cleanRef}`
+                : baseNarr;
+            return (withRef + fxNote).slice(0, 7800);
+          })(),
           partyName: partyName || "Cash / Walk-in Customer",
           partyGstin: isGstActive ? partyGstin : "",
           partyPan,
@@ -4947,7 +4948,7 @@ export function SalesInvoiceStudio({
           vehicleNo: ewbVehicleNo.replace(/\s+/g, "").toUpperCase(),
           transporterName: ewbTransporterName.trim(),
           transporterId: ewbTransporterId.trim().toUpperCase(),
-          ewayBillNo: savedInvoice?.eway_bill_no || scannedEwayBillNo.trim(),
+          ewayBillNo: savedInvoice?.eway_bill_no || alteringVoucher?.eway_bill_no || scannedEwayBillNo.trim(),
           ewayPartBUpdated: Boolean(ewbVehicleNo.trim()),
           taxableAmount: taxableBaseForHeader,
           gstAmount: gstTotalBase,
@@ -6004,8 +6005,9 @@ export function SalesInvoiceStudio({
   function buildPdfPayload() {
     const cfg = features.invoiceFormatConfig ?? {};
     const invNo =
-      savedInvoice?.voucher_number ??
-      lastPostedVoucher?.voucher_number ??
+      savedInvoice?.voucher_number ||
+      alteringVoucher?.voucher_number ||
+      customVoucherNo.trim() ||
       `${activeSeries.prefix}-DRAFT`;
     const publicBase =
       cfg.publicShareBaseUrl ||
@@ -6092,6 +6094,7 @@ export function SalesInvoiceStudio({
       roundOff: computed.roundVal,
       grandTotal: computed.grandTotal,
       amountInWords: amountInIndianWords(computed.grandTotal),
+      referenceNo: referenceNo.trim() || undefined,
       notes: narration,
       serviceFromDate: serviceFromDate || undefined,
       serviceToDate: serviceToDate || undefined,
@@ -6103,15 +6106,15 @@ export function SalesInvoiceStudio({
       fromPincode: normalizePincode(fromPincode) || undefined,
       toPincode: normalizePincode(toPincode) || undefined,
       distanceKm: Number(ewbDistanceKm) > 0 ? Math.round(Number(ewbDistanceKm)) : null,
-      ewayBillNo: savedInvoice?.eway_bill_no || scannedEwayBillNo.trim() || undefined,
-      ewayDate: savedInvoice?.eway_date || undefined,
-      ewayValidUntil: savedInvoice?.eway_valid_until || undefined,
-      ewayQrPayload: savedInvoice?.eway_qr_payload || undefined,
-      irnNo: savedInvoice?.irn_no || undefined,
-      irnAckNo: savedInvoice?.irn_ack_no || undefined,
-      irnAckDate: savedInvoice?.irn_ack_date || undefined,
-      irnSignedQr: savedInvoice?.irn_signed_qr || undefined,
-      publicShareId: savedInvoice?.public_share_id || undefined,
+      ewayBillNo: savedInvoice?.eway_bill_no || alteringVoucher?.eway_bill_no || scannedEwayBillNo.trim() || undefined,
+      ewayDate: savedInvoice?.eway_date || (alteringVoucher as { eway_date?: string } | null)?.eway_date || undefined,
+      ewayValidUntil: savedInvoice?.eway_valid_until || (alteringVoucher as { eway_valid_until?: string } | null)?.eway_valid_until || undefined,
+      ewayQrPayload: savedInvoice?.eway_qr_payload || (alteringVoucher as { eway_qr_payload?: string } | null)?.eway_qr_payload || undefined,
+      irnNo: savedInvoice?.irn_no || (alteringVoucher as { irn_no?: string } | null)?.irn_no || undefined,
+      irnAckNo: savedInvoice?.irn_ack_no || (alteringVoucher as { irn_ack_no?: string } | null)?.irn_ack_no || undefined,
+      irnAckDate: savedInvoice?.irn_ack_date || (alteringVoucher as { irn_ack_date?: string } | null)?.irn_ack_date || undefined,
+      irnSignedQr: savedInvoice?.irn_signed_qr || (alteringVoucher as { irn_signed_qr?: string } | null)?.irn_signed_qr || undefined,
+      publicShareId: savedInvoice?.public_share_id || (alteringVoucher as { public_share_id?: string } | null)?.public_share_id || undefined,
       publicShareBaseUrl: publicBase || undefined,
       bankHolderName: cfg.bankHolderName || currentEntity?.name || undefined,
       bankName: cfg.bankName || undefined,
@@ -6665,9 +6668,9 @@ export function SalesInvoiceStudio({
     void downloadEwayBillPdf({
       format: format ?? features.invoiceFormatConfig?.defaultEwayFormat ?? "nic_portal",
       ewayBillNo: p.ewayBillNo || "PENDING",
-      ewayDate: savedInvoice?.eway_date || p.invoiceDate,
+      ewayDate: savedInvoice?.eway_date || (alteringVoucher as { eway_date?: string } | null)?.eway_date || p.invoiceDate,
       generatedBy: `${p.sellerGstin || "URP"} - ${p.sellerName}`,
-      validUntil: savedInvoice?.eway_valid_until || p.dueDate,
+      validUntil: savedInvoice?.eway_valid_until || (alteringVoucher as { eway_valid_until?: string } | null)?.eway_valid_until || p.dueDate,
       distanceKm: p.distanceKm || 0,
       docNo: p.invoiceNumber,
       docDate: p.invoiceDate,
@@ -6704,7 +6707,7 @@ export function SalesInvoiceStudio({
       transDocNo: p.lrNo,
       vehicleNo: p.vehicleNo,
       driverMobile: p.driverMobile,
-      ewayQrPayload: savedInvoice?.eway_qr_payload,
+      ewayQrPayload: savedInvoice?.eway_qr_payload || (alteringVoucher as { eway_qr_payload?: string } | null)?.eway_qr_payload,
     });
     onStatus(`Downloaded E-Way Bill PDF (${(format ?? "nic_portal") === "nic_portal" ? "NIC Part-A/B" : "Detailed 5-Section"})!`);
   }
@@ -7205,16 +7208,22 @@ export function SalesInvoiceStudio({
         Number((currentEntity.gstin ?? "").slice(0, 2)) ||
         indianPincodeToState(cleanFromPin)?.stateCode ||
         0;
-      const toState =
+      const billToPin = normalizePincode(partyPincode || "");
+      const billToState =
+        Number(partyGstin.slice(0, 2)) ||
+        indianPincodeToState(billToPin)?.stateCode ||
+        fromState;
+      const shipToState =
         Number((consigneeGstin || partyGstin).slice(0, 2)) ||
         indianPincodeToState(cleanToPin)?.stateCode ||
-        fromState;
+        billToState;
       const salesHeadName = resolvedMainAccObj?.name || "";
+      const ewbSubHint = `${savedInvoice?.voucher_sub_type || ""} ${alteringVoucher?.voucher_sub_type || ""} ${activeSeries?.name || ""} ${activeSeries?.docType || ""}`;
       const ewbDocType = computed.isBillOfSupply
         ? "BIL"
-        : /credit\s*note/i.test(savedInvoice?.voucher_sub_type || "")
+        : /credit\s*note/i.test(ewbSubHint)
           ? "CNT"
-          : /challan/i.test(savedInvoice?.voucher_sub_type || "")
+          : /challan/i.test(ewbSubHint)
             ? "CHL"
             : "INV";
 
@@ -7239,7 +7248,7 @@ export function SalesInvoiceStudio({
             ? pinDistanceMeta?.fromPlace || dispatchFromState || currentEntity.branch_name || ""
             : buyerState || "",
           fromPincode: isValidIndianPincode(cleanFromPin) ? Number(cleanFromPin) : undefined,
-          fromStateCode: isSales ? fromState : toState,
+          fromStateCode: isSales ? fromState : billToState,
           toGstin: isSales ? partyGstin || "" : currentEntity.gstin || "",
           toTrdName: isSales ? consigneeName || partyName || "Buyer" : currentEntity.name,
           toAddr1:
@@ -7248,8 +7257,8 @@ export function SalesInvoiceStudio({
               : buyerAddress || "",
           toPlace: pinDistanceMeta?.toPlace || consigneeState || placeOfSupplyLabel || "",
           toPincode: isValidIndianPincode(cleanToPin) ? Number(cleanToPin) : undefined,
-          toStateCode: isSales ? toState : fromState,
-          actToStateCode: isSales ? toState : fromState,
+          toStateCode: isSales ? billToState : fromState,
+          actToStateCode: isSales ? shipToState : fromState,
           totalValue: computed.itemsSubtotal + computed.additionalChargesNet,
           cgstValue: computed.cgstTotal,
           sgstValue: computed.sgstTotal,
@@ -7328,7 +7337,7 @@ export function SalesInvoiceStudio({
       );
       setScannedEwayBillNo(ewbNo);
 
-      const targetId = savedInvoice?.id ?? lastPostedVoucher?.id;
+      const targetId = savedInvoice?.id ?? alteringVoucher?.id;
       if (targetId) {
         const cleanVehSave = sanitizeNicVehicleNo(ewbVehicleNo);
         const patchRes = await fetch("/api/accounting/vouchers", {
@@ -7397,9 +7406,10 @@ export function SalesInvoiceStudio({
       const cleanToPin = normalizePincode(toPincode || consigneePincode || "");
       const invNo = sanitizeNicDocNo(savedInvoice?.voucher_number ?? customVoucherNo) || `${activeSeries.prefix}-DRAFT`;
       const docDate = toDmyDateIst(postingDate || todayDmyIst());
-      const docType = /credit\s*note/i.test(savedInvoice?.voucher_sub_type || "")
+      const einvSubHint = `${savedInvoice?.voucher_sub_type || ""} ${alteringVoucher?.voucher_sub_type || ""} ${activeSeries?.name || ""}`;
+      const docType = /credit\s*note/i.test(einvSubHint)
         ? "CRN"
-        : /debit\s*note/i.test(savedInvoice?.voucher_sub_type || "")
+        : /debit\s*note/i.test(einvSubHint)
           ? "DBN"
           : "INV";
       const isExport = Boolean(
@@ -7474,7 +7484,7 @@ export function SalesInvoiceStudio({
         throw new Error("IRP responded without an IRN hash. Verify IRP credentials & invoice details.");
       }
 
-      const targetId = savedInvoice?.id ?? lastPostedVoucher?.id;
+      const targetId = savedInvoice?.id ?? alteringVoucher?.id;
       if (targetId) {
         const patchRes = await fetch("/api/accounting/vouchers", {
           method: "PATCH",
@@ -18344,7 +18354,7 @@ export function SalesInvoiceStudio({
       <EwayBillPopupModal
         open={showEwayPopup}
         isSales={isSales}
-        invoiceNumber={savedInvoice?.voucher_number ?? customVoucherNo}
+        invoiceNumber={savedInvoice?.voucher_number || alteringVoucher?.voucher_number || customVoucherNo}
         invoiceDate={postingDate}
         grandTotal={computed.grandTotal}
         taxableTotal={computed.itemsSubtotal + computed.additionalChargesNet}
@@ -18352,7 +18362,7 @@ export function SalesInvoiceStudio({
         busy={busy}
         distanceBusy={distanceBusy}
         ewbResult={ewbResult}
-        ewayBillNo={savedInvoice?.eway_bill_no || scannedEwayBillNo}
+        ewayBillNo={savedInvoice?.eway_bill_no || alteringVoucher?.eway_bill_no || scannedEwayBillNo}
         onChangeEwayBillNo={(v) => {
           setScannedEwayBillNo(v);
           if (savedInvoice) setSavedInvoice((prev) => (prev ? { ...prev, eway_bill_no: v } : prev));
@@ -18411,7 +18421,7 @@ export function SalesInvoiceStudio({
         onSavePartAB={() => void handleSaveEwayPartAB()}
         onGenerateEway={(opts) => void handleGenerateEwayBill(opts)}
         onGenerateEinvoice={(opts) => void handleGenerateEinvoice(opts)}
-        irnNo={savedInvoice?.irn_no || ""}
+        irnNo={savedInvoice?.irn_no || (alteringVoucher as { irn_no?: string } | null)?.irn_no || ""}
         items={computed.rowDetails.map((r) => ({
           name: r.description || "Supply",
           hsnCode: r.hsnCode || "",
@@ -19754,7 +19764,7 @@ export function SalesInvoiceStudio({
           qty: r.qty,
           unit: r.unit,
         }))}
-        invoiceNumber={savedInvoice?.voucher_number ?? customVoucherNo}
+        invoiceNumber={savedInvoice?.voucher_number || alteringVoucher?.voucher_number || customVoucherNo}
         partyName={partyName}
         companyName={currentEntity?.name}
         onApplyQtyToRow={(rowId, totalQty, baseUnit) => {
