@@ -211,7 +211,30 @@ export function EwayBillPreview({ data }: { data: EwayBillPdfData }) {
             </tr>
           </thead>
           <tbody>
-            {(data.items?.length ? data.items : [{ hsnCode: data.mainHsnCode, name: data.mainHsnDesc || "Goods", qty: 1, unit: "NOS", taxableAmount: data.taxableValue, cgstRate: 0, sgstRate: 0, igstRate: 18 }]).map((it, i) => (
+            {(data.items?.length
+              ? data.items
+              : (() => {
+                  const taxable = Number(data.taxableValue || 0);
+                  const cgst = Number(data.cgstAmt || 0);
+                  const sgst = Number(data.sgstAmt || 0);
+                  const igst = Number(data.igstAmt || 0);
+                  const effIgstRate = taxable > 0 && igst > 0 ? Number(((igst / taxable) * 100).toFixed(2)) : 0;
+                  const effCgstRate = taxable > 0 && cgst > 0 ? Number(((cgst / taxable) * 100).toFixed(2)) : 0;
+                  const effSgstRate = taxable > 0 && sgst > 0 ? Number(((sgst / taxable) * 100).toFixed(2)) : 0;
+                  return [
+                    {
+                      hsnCode: data.mainHsnCode,
+                      name: data.mainHsnDesc || "Goods",
+                      qty: 1,
+                      unit: "NOS",
+                      taxableAmount: data.taxableValue,
+                      cgstRate: effCgstRate,
+                      sgstRate: effSgstRate,
+                      igstRate: effIgstRate,
+                    },
+                  ];
+                })()
+            ).map((it, i) => (
               <tr key={i}>
                 <td className="border border-slate-400 px-2 py-1 font-mono">{it.hsnCode || "-"}</td>
                 <td className="border border-slate-400 px-2 py-1">{it.name}</td>
@@ -248,7 +271,7 @@ export function EwayBillPreview({ data }: { data: EwayBillPdfData }) {
         <div className="font-bold border-b border-slate-400 pb-0.5 mb-1">4. Transportation Details</div>
         <div className="flex flex-wrap justify-between gap-2 text-[10px]">
           <span>Transporter ID &amp; Name: <strong>{[data.transporterId, data.transporterName].filter(Boolean).join(" / ") || "-"}</strong></span>
-          <span>Transporter Doc No &amp; Dt: <strong>{[data.transDocNo, data.transDocDate].filter(Boolean).join(" & ") || "&"}</strong></span>
+          <span>Transporter Doc No &amp; Dt: <strong>{[data.transDocNo, data.transDocDate].filter(Boolean).join(" & ") || "-"}</strong></span>
           {data.driverMobile && (
             <span>Driver Mobile: <strong className="font-mono">{data.driverMobile}</strong></span>
           )}

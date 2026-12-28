@@ -85,7 +85,9 @@ function drawCode128Vector(
   maxWidthMm = 74,
   heightMm = 14
 ) {
-  const encoded = encodeCode128(value.replace(/\s+/g, "") || "000000000000");
+  const cleanVal = value.replace(/\s+/g, "").trim();
+  if (!cleanVal) return;
+  const encoded = encodeCode128(cleanVal);
   const modW = Math.min(0.42, maxWidthMm / encoded.totalModules);
   const totalW = encoded.totalModules * modW;
   const startX = centerX - totalW / 2;

@@ -1,5 +1,5 @@
 import { NextResponse, connection } from "next/server";
-import { and, asc, eq, ilike, or, sql } from "drizzle-orm";
+import { and, asc, eq, ilike, inArray, or, sql } from "drizzle-orm";
 import { z } from "zod";
 import {
   db,
@@ -8,6 +8,7 @@ import {
   inventoryMovements,
   unitMasters,
   voucherInventoryLines,
+  vouchers,
 } from "@/db";
 import { ensureErpSchemaReady, ensureTenantAccess } from "@/lib/accounting";
 import { parseEntityFeatures } from "@/lib/features";
@@ -118,6 +119,7 @@ export async function GET(request: Request) {
   const tenantId = url.searchParams.get("tenantId");
   const entityId = url.searchParams.get("entityId");
   const search = (url.searchParams.get("search") || "").trim();
+  const idsParam = (url.searchParams.get("ids") || "").trim();
   const stockGroup = (url.searchParams.get("stockGroup") || "").trim();
   const page = Math.max(1, Number(url.searchParams.get("page") || "1") || 1);
   const limit = Math.min(200, Math.max(1, Number(url.searchParams.get("limit") || "50") || 50));
@@ -134,29 +136,61 @@ export async function GET(request: Request) {
     return NextResponse.json({ error: "Forbidden for this branch/entity." }, { status: 403 });
   }
   const effectiveEntityId = branchEntityId || (entityId && entityId !== "ALL" ? entityId : "");
-  const conditions = [eq(inventoryItems.tenant_id, tenantId)];
-  if (effectiveEntityId) conditions.push(eq(inventoryItems.entity_id, effectiveEntityId));
+  const baseConditions = [eq(inventoryItems.tenant_id, tenantId)];
+  if (effectiveEntityId) baseConditions.push(eq(inventoryItems.entity_id, effectiveEntityId));
   if (stockGroup && stockGroup !== "ALL") {
-    conditions.push(eq(inventoryItems.stock_group_name, stockGroup));
+    baseConditions.push(eq(inventoryItems.stock_group_name, stockGroup));
   }
-  if (search) {
-    const pattern = `%${search}%`;
-    const searchCond = or(
+
+  const requestedIds = idsParam
+    ? idsParam
+        .split(",")
+        .map((s) => s.trim())
+        .filter((s) => UUID_RE.test(s))
+        .slice(0, 200)
+    : [];
+  if (requestedIds.length > 0) {
+    baseConditions.push(inArray(inventoryItems.id, requestedIds));
+  }
+
+  const buildTokenCond = (tok: string) => {
+    const cleanTok = tok.replace(/[₹%,]+/g, "").trim();
+    const pattern = `%${cleanTok || tok}%`;
+    return or(
       ilike(inventoryItems.name, pattern),
       ilike(inventoryItems.sku, pattern),
       ilike(inventoryItems.hsn_code, pattern),
-      ilike(inventoryItems.stock_group_name, pattern)
+      ilike(inventoryItems.stock_group_name, pattern),
+      ilike(inventoryItems.description, pattern),
+      ilike(inventoryItems.extra_units, pattern),
+      sql`(${inventoryItems.gst_rate}::text ILIKE ${pattern})`,
+      sql`(${inventoryItems.avg_cost}::text ILIKE ${pattern})`
     );
-    if (searchCond) conditions.push(searchCond);
+  };
+
+  let conditions = [...baseConditions];
+  const searchTokens = search
+    ? search
+        .split(/\s+/)
+        .map((t) => t.trim())
+        .filter(Boolean)
+        .slice(0, 6)
+    : [];
+
+  if (searchTokens.length > 0) {
+    for (const tok of searchTokens) {
+      const cond = buildTokenCond(tok);
+      if (cond) conditions.push(cond);
+    }
   }
 
-  const whereClause = and(...conditions);
-  const [{ totalCount }] = await db
+  let whereClause = and(...conditions);
+  let [{ totalCount }] = await db
     .select({ totalCount: sql<number>`count(*)::int` })
     .from(inventoryItems)
     .where(whereClause);
 
-  const items = await db
+  let items = await db
     .select()
     .from(inventoryItems)
     .where(whereClause)
@@ -164,8 +198,225 @@ export async function GET(request: Request) {
     .limit(limit)
     .offset((page - 1) * limit);
 
+  // Fuzzy fallback: when multi-token AND finds 0 items, broaden to OR across tokens;
+  // when a numeric query (e.g. "450") finds 0 items on item master, also look up historical purchase/sale rates!
+  if (items.length === 0 && searchTokens.length > 0) {
+    const numericClean = search.replace(/[₹%,\s]+/g, "").trim();
+    const isNumericQuery = /^\d+(?:\.\d+)?$/.test(numericClean);
+    if (isNumericQuery) {
+      const targetVal = Number(numericClean);
+      if (Number.isFinite(targetVal) && targetVal > 0) {
+        const tol = Math.max(0.5, targetVal * 0.08);
+        const rateMatched = await db
+          .select({ item_id: voucherInventoryLines.item_id })
+          .from(voucherInventoryLines)
+          .innerJoin(vouchers, eq(vouchers.id, voucherInventoryLines.voucher_id))
+          .where(
+            and(
+              eq(voucherInventoryLines.tenant_id, tenantId),
+              effectiveEntityId ? eq(voucherInventoryLines.entity_id, effectiveEntityId) : sql`true`,
+              eq(vouchers.status, "POSTED"),
+              sql`${voucherInventoryLines.item_id} IS NOT NULL`,
+              sql`ABS(COALESCE(NULLIF(${voucherInventoryLines.rate}::numeric, 0), ${voucherInventoryLines.taxable_amount}::numeric / NULLIF(${voucherInventoryLines.qty}::numeric, 0)) - ${targetVal}) <= ${tol}`
+            )
+          )
+          .limit(limit);
+        const matchedItemIds = Array.from(
+          new Set(rateMatched.map((r) => r.item_id).filter((x): x is string => Boolean(x)))
+        );
+        if (matchedItemIds.length > 0) {
+          conditions = [...baseConditions, inArray(inventoryItems.id, matchedItemIds)];
+          whereClause = and(...conditions);
+          [{ totalCount }] = await db
+            .select({ totalCount: sql<number>`count(*)::int` })
+            .from(inventoryItems)
+            .where(whereClause);
+          items = await db
+            .select()
+            .from(inventoryItems)
+            .where(whereClause)
+            .orderBy(asc(inventoryItems.name))
+            .limit(limit);
+        }
+      }
+    } else if (searchTokens.length > 1) {
+      const orClause = or(...searchTokens.map((t) => buildTokenCond(t)).filter(Boolean));
+      if (orClause) {
+        conditions = [...baseConditions, orClause];
+        whereClause = and(...conditions);
+        [{ totalCount }] = await db
+          .select({ totalCount: sql<number>`count(*)::int` })
+          .from(inventoryItems)
+          .where(whereClause);
+        items = await db
+          .select()
+          .from(inventoryItems)
+          .where(whereClause)
+          .orderBy(asc(inventoryItems.name))
+          .limit(limit)
+          .offset((page - 1) * limit);
+      }
+    }
+  }
+
+  // Batch-enrich the returned page with real DB Avg Selling Price, Last Purchase Price,
+  // Last Purchase Cost (landed inward), and net Alternate Unit closing quantity.
+  const enrichedItems = items.map((it) => ({
+    ...it,
+    avg_sale_rate: 0,
+    last_sale_rate: 0,
+    avg_purchase_rate: 0,
+    last_purchase_price: 0,
+    last_purchase_date: "",
+    last_purchase_cost: 0,
+    last_inward_date: "",
+    alt_qty_on_hand: 0,
+    alt_unit_code_live: "",
+  }));
+
+  if (enrichedItems.length > 0) {
+    const itemIds = enrichedItems.map((it) => it.id);
+    try {
+      const [lineStatsRes, movCostRes, altBalRes] = await Promise.all([
+        db.execute(sql`
+          SELECT
+            vil.item_id::text AS item_id,
+            COALESCE(
+              SUM(CASE WHEN v.voucher_type = 'SALES' AND vil.qty::numeric > 0 THEN ABS(vil.taxable_amount::numeric) ELSE 0 END)
+              / NULLIF(SUM(CASE WHEN v.voucher_type = 'SALES' AND vil.qty::numeric > 0 THEN vil.qty::numeric ELSE 0 END), 0),
+              0
+            )::float8 AS avg_sale_rate,
+            COALESCE(
+              SUM(CASE WHEN v.voucher_type = 'PURCHASE' AND vil.qty::numeric > 0 THEN ABS(vil.taxable_amount::numeric) ELSE 0 END)
+              / NULLIF(SUM(CASE WHEN v.voucher_type = 'PURCHASE' AND vil.qty::numeric > 0 THEN vil.qty::numeric ELSE 0 END), 0),
+              0
+            )::float8 AS avg_purchase_rate,
+            COALESCE(
+              (ARRAY_AGG(
+                COALESCE(NULLIF(vil.rate::numeric, 0), ABS(vil.taxable_amount::numeric) / NULLIF(vil.qty::numeric, 0))
+                ORDER BY v.posting_date DESC, v.created_at DESC
+              ) FILTER (WHERE v.voucher_type = 'SALES' AND (vil.rate::numeric > 0 OR (vil.qty::numeric > 0 AND ABS(vil.taxable_amount::numeric) > 0))))[1],
+              0
+            )::float8 AS last_sale_rate,
+            COALESCE(
+              (ARRAY_AGG(
+                COALESCE(NULLIF(vil.rate::numeric, 0), ABS(vil.taxable_amount::numeric) / NULLIF(vil.qty::numeric, 0))
+                ORDER BY v.posting_date DESC, v.created_at DESC
+              ) FILTER (WHERE v.voucher_type = 'PURCHASE' AND (vil.rate::numeric > 0 OR (vil.qty::numeric > 0 AND ABS(vil.taxable_amount::numeric) > 0))))[1],
+              0
+            )::float8 AS last_purchase_price,
+            COALESCE(
+              (ARRAY_AGG(v.posting_date ORDER BY v.posting_date DESC, v.created_at DESC) FILTER (WHERE v.voucher_type = 'PURCHASE'))[1],
+              ''
+            ) AS last_purchase_date
+          FROM voucher_inventory_lines vil
+          INNER JOIN vouchers v ON v.id = vil.voucher_id
+          WHERE vil.tenant_id = ${tenantId}::uuid
+            AND vil.item_id IN (${sql.join(itemIds.map((id) => sql`${id}::uuid`), sql`, `)})
+            AND v.status = 'POSTED'
+            AND v.voucher_type IN ('SALES', 'PURCHASE')
+          GROUP BY vil.item_id
+        `),
+        db.execute(sql`
+          SELECT
+            im.item_id::text AS item_id,
+            COALESCE(
+              (ARRAY_AGG(im.unit_cost::numeric ORDER BY im.movement_date DESC, im.created_at DESC) FILTER (WHERE im.movement_type = 'INWARD' AND im.unit_cost::numeric > 0))[1],
+              0
+            )::float8 AS last_purchase_cost,
+            COALESCE(
+              (ARRAY_AGG(im.movement_date ORDER BY im.movement_date DESC, im.created_at DESC) FILTER (WHERE im.movement_type = 'INWARD'))[1],
+              ''
+            ) AS last_inward_date
+          FROM inventory_movements im
+          WHERE im.tenant_id = ${tenantId}::uuid
+            AND im.item_id IN (${sql.join(itemIds.map((id) => sql`${id}::uuid`), sql`, `)})
+            AND im.movement_type = 'INWARD'
+          GROUP BY im.item_id
+        `),
+        db.execute(sql`
+          SELECT
+            im.item_id::text AS item_id,
+            UPPER(TRIM(im.alt_unit_code)) AS alt_unit_code,
+            SUM(
+              CASE
+                WHEN im.movement_type IN ('INWARD', 'TRANSFER_IN') THEN im.alt_qty::numeric
+                WHEN im.movement_type IN ('OUTWARD', 'TRANSFER_OUT') THEN -im.alt_qty::numeric
+                ELSE 0
+              END
+            )::float8 AS net_alt_qty
+          FROM inventory_movements im
+          WHERE im.tenant_id = ${tenantId}::uuid
+            AND im.item_id IN (${sql.join(itemIds.map((id) => sql`${id}::uuid`), sql`, `)})
+            AND im.alt_qty::numeric > 0
+            AND TRIM(im.alt_unit_code) <> ''
+          GROUP BY im.item_id, UPPER(TRIM(im.alt_unit_code))
+        `),
+      ]);
+
+      const lineMap = new Map<string, {
+        avg_sale_rate: number;
+        avg_purchase_rate: number;
+        last_sale_rate: number;
+        last_purchase_price: number;
+        last_purchase_date: string;
+      }>();
+      for (const row of lineStatsRes.rows as Array<Record<string, unknown>>) {
+        lineMap.set(String(row.item_id || ""), {
+          avg_sale_rate: Number(row.avg_sale_rate || 0),
+          avg_purchase_rate: Number(row.avg_purchase_rate || 0),
+          last_sale_rate: Number(row.last_sale_rate || 0),
+          last_purchase_price: Number(row.last_purchase_price || 0),
+          last_purchase_date: String(row.last_purchase_date || ""),
+        });
+      }
+
+      const movMap = new Map<string, { last_purchase_cost: number; last_inward_date: string }>();
+      for (const row of movCostRes.rows as Array<Record<string, unknown>>) {
+        movMap.set(String(row.item_id || ""), {
+          last_purchase_cost: Number(row.last_purchase_cost || 0),
+          last_inward_date: String(row.last_inward_date || ""),
+        });
+      }
+
+      const altMap = new Map<string, { alt_qty_on_hand: number; alt_unit_code_live: string }>();
+      for (const row of altBalRes.rows as Array<Record<string, unknown>>) {
+        const key = String(row.item_id || "");
+        if (!altMap.has(key)) {
+          altMap.set(key, {
+            alt_qty_on_hand: Number(row.net_alt_qty || 0),
+            alt_unit_code_live: String(row.alt_unit_code || ""),
+          });
+        }
+      }
+
+      for (const it of enrichedItems) {
+        const ls = lineMap.get(it.id);
+        const mv = movMap.get(it.id);
+        const al = altMap.get(it.id);
+        if (ls) {
+          it.avg_sale_rate = Number(ls.avg_sale_rate.toFixed(2));
+          it.avg_purchase_rate = Number(ls.avg_purchase_rate.toFixed(2));
+          it.last_sale_rate = Number(ls.last_sale_rate.toFixed(2));
+          it.last_purchase_price = Number(ls.last_purchase_price.toFixed(2));
+          it.last_purchase_date = ls.last_purchase_date;
+        }
+        if (mv) {
+          it.last_purchase_cost = Number(mv.last_purchase_cost.toFixed(2));
+          it.last_inward_date = mv.last_inward_date;
+        }
+        if (al) {
+          it.alt_qty_on_hand = Number(al.alt_qty_on_hand.toFixed(4));
+          it.alt_unit_code_live = al.alt_unit_code_live;
+        }
+      }
+    } catch {
+      // Never block item master lookup if optional enrichment aggregation fails
+    }
+  }
+
   return NextResponse.json({
-    items,
+    items: enrichedItems,
     totalCount,
     page,
     limit,

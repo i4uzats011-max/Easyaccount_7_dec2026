@@ -1,4 +1,5 @@
 import { verifyGstinChecksum } from "./gstin-utils";
+import { normalizeNicUqc, sanitizeNicDocNo, sanitizeNicVehicleNo } from "./nic-eway-einvoice";
 import { estimateLocalPinDistanceKm, extractPincodeFromText, indianPincodeToState, normalizePincode } from "./pincode-utils";
 import type { ContainerBundleDraft } from "./container-bundle-parser";
 
@@ -336,7 +337,7 @@ export function buildNicBoeEwayBillJson(params: {
     const prodDesc = (custom?.productDesc || draft.rawBoeDescriptions?.[idx] || l.itemName || prodName).trim().slice(0, 100);
     const hsn = (custom?.hsnCode || l.hsnCode || "").replace(/\D/g, "").slice(0, 8);
     const qty = Number(custom?.quantity ?? l.qty) || 1;
-    const qtyUnit = (custom?.qtyUnit || l.unit || "PCS").toUpperCase();
+    const qtyUnit = normalizeNicUqc(custom?.qtyUnit || l.unit || "PCS");
     const taxableAmount = Number((custom?.taxableAmount ?? defaultTaxable).toFixed(2));
     const igstRate = Number(custom?.igstRate ?? l.gstRate ?? 18);
 
@@ -395,7 +396,7 @@ export function buildNicBoeEwayBillJson(params: {
         subSupplyType: 2,
         subSupplyDesc: "",
         docType: "BOE",
-        docNo: (draft.boeOrShippingBillNo || draft.invoiceNo || "").trim(),
+        docNo: sanitizeNicDocNo(draft.boeOrShippingBillNo || draft.invoiceNo || ""),
         docDate: docDateDmy,
         transType:
           params.transTypeOverride && [1, 2, 3, 4].includes(params.transTypeOverride)
@@ -439,7 +440,7 @@ export function buildNicBoeEwayBillJson(params: {
         transporterId: (params.transporterId ?? "").trim().toUpperCase(),
         transDocNo: (params.transDocNo ?? "").trim() || "0",
         transDocDate: params.transDocDate ? toDmyDate(params.transDocDate) : transDocDateDmy,
-        vehicleNo: (params.vehicleNo ?? "").trim().toUpperCase(),
+        vehicleNo: sanitizeNicVehicleNo(params.vehicleNo ?? ""),
         vehicleType: params.vehicleType || "R",
         mainHsnCode,
         itemList,

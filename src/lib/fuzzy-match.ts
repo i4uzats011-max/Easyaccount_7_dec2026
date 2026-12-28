@@ -6,6 +6,7 @@
 export function normalizeSearchText(input: string): string {
   return input
     .toLowerCase()
+    .replace(/[₹%,]+/g, "")
     .replace(/[._\-\/,\\()[\]{}:;'"+]+/g, " ")
     .replace(/\s+/g, " ")
     .trim();
@@ -22,6 +23,7 @@ function boundedLevenshtein(a: string, b: string, maxDist = 2): number {
   if (alen === 0) return blen;
   if (blen === 0) return alen;
 
+  let prevPrev: number[] | null = null;
   let prev = new Array<number>(blen + 1);
   let curr = new Array<number>(blen + 1);
   for (let j = 0; j <= blen; j++) prev[j] = j;
@@ -32,14 +34,24 @@ function boundedLevenshtein(a: string, b: string, maxDist = 2): number {
     const ca = a.charCodeAt(i - 1);
     for (let j = 1; j <= blen; j++) {
       const cost = ca === b.charCodeAt(j - 1) ? 0 : 1;
-      const val = Math.min(prev[j] + 1, curr[j - 1] + 1, prev[j - 1] + cost);
+      let val = Math.min(prev[j] + 1, curr[j - 1] + 1, prev[j - 1] + cost);
+      // Treat adjacent transposition (e.g. HSN "8417" vs "8471") as distance 1 (Damerau-Levenshtein)
+      if (
+        prevPrev &&
+        i > 1 &&
+        j > 1 &&
+        ca === b.charCodeAt(j - 2) &&
+        a.charCodeAt(i - 2) === b.charCodeAt(j - 1)
+      ) {
+        val = Math.min(val, prevPrev[j - 2] + 1);
+      }
       curr[j] = val;
       if (val < rowMin) rowMin = val;
     }
     if (rowMin > maxDist) return maxDist + 1;
-    const tmp = prev;
+    prevPrev = prev;
     prev = curr;
-    curr = tmp;
+    curr = new Array<number>(blen + 1);
   }
   return prev[blen];
 }
@@ -139,14 +151,105 @@ export function scoreFuzzyMatch(
 
     if (qCompact.length >= 4) {
       const maxD = qCompact.length >= 7 ? 2 : 1;
-      const dist = boundedLevenshtein(qCompact, fCompact.slice(0, qCompact.length + maxD), maxD);
+      const distExactPrefix = boundedLevenshtein(qCompact, fCompact.slice(0, qCompact.length), maxD);
+      const distExtended = boundedLevenshtein(qCompact, fCompact.slice(0, qCompact.length + maxD), maxD);
+      const dist = Math.min(distExactPrefix, distExtended);
       if (dist <= maxD) {
         best = Math.max(best, 220 - dist * 30 + fieldWeight);
       }
     }
   }
 
+  // Cross-field multi-token fallback (e.g. "8471 motor", "18% cable", "450 valve")
+  if (best === 0 && qTokens.length > 1) {
+    const combinedNorm = candidateFields
+      .filter((f): f is string => Boolean(f))
+      .map((f) => normalizeSearchText(f))
+      .filter(Boolean)
+      .join(" ");
+    const combinedTokens = combinedNorm.split(" ").filter(Boolean);
+    if (combinedTokens.length > 0) {
+      let matched = 0;
+      let tokSum = 0;
+      for (const qt of qTokens) {
+        let bestTok = 0;
+        const allowedDist = qt.length >= 6 ? 2 : qt.length >= 3 ? 1 : 0;
+        for (const ft of combinedTokens) {
+          if (ft === qt) {
+            bestTok = Math.max(bestTok, 100);
+          } else if (ft.startsWith(qt)) {
+            bestTok = Math.max(bestTok, 85);
+          } else if (ft.includes(qt)) {
+            bestTok = Math.max(bestTok, 70);
+          } else if (allowedDist > 0) {
+            const d = boundedLevenshtein(qt, ft.slice(0, qt.length + allowedDist), allowedDist);
+            if (d <= allowedDist) {
+              bestTok = Math.max(bestTok, d === 1 ? 55 : 40);
+            }
+          }
+        }
+        if (bestTok > 0) {
+          matched++;
+          tokSum += bestTok;
+        }
+      }
+      if (matched === qTokens.length) {
+        best = 360 + Math.round(tokSum / qTokens.length);
+      }
+    }
+  }
+
   return best;
+}
+
+/**
+ * Numeric fuzzy proximity boost for price / rate / cost / GST queries.
+ * Example: query "450" boosts items priced at 450 (+600), 445..455 (+360), or within ~10% (+180).
+ */
+export function computeNumericProximityBoost(
+  rawQuery: string,
+  numericValues: Array<number | null | undefined>
+): number {
+  const cleaned = rawQuery.replace(/[₹%,\s]+/g, "").trim();
+  if (!/^\d+(?:\.\d+)?$/.test(cleaned)) return 0;
+  const target = Number(cleaned);
+  if (!Number.isFinite(target) || target <= 0) return 0;
+  const isPurePercent = rawQuery.includes("%");
+  const toleranceAbs = Math.max(1, target * (isPurePercent ? 0.01 : 0.1));
+  let best = 0;
+  for (const raw of numericValues) {
+    const val = Number(raw || 0);
+    if (!Number.isFinite(val) || val <= 0) continue;
+    const diff = Math.abs(val - target);
+    if (diff < 0.005) return 600;
+    if (diff <= 0.5) best = Math.max(best, 480);
+    else if (diff <= toleranceAbs) {
+      const ratio = 1 - diff / toleranceAbs;
+      best = Math.max(best, Math.round(180 + ratio * 220));
+    }
+  }
+  return best;
+}
+
+export function filterAndRankFuzzyWithScores<T>(
+  items: T[],
+  rawQuery: string,
+  getFields: (item: T) => Array<string | null | undefined>,
+  getNumericFields?: (item: T) => Array<number | null | undefined>
+): Array<{ item: T; score: number }> {
+  if (!rawQuery.trim()) return items.map((item) => ({ item, score: 1 }));
+  const scored: Array<{ item: T; score: number; idx: number }> = [];
+  for (let idx = 0; idx < items.length; idx++) {
+    const item = items[idx];
+    const textScore = scoreFuzzyMatch(rawQuery, getFields(item));
+    const numBoost = getNumericFields ? computeNumericProximityBoost(rawQuery, getNumericFields(item)) : 0;
+    const score = Math.max(textScore, numBoost) + (textScore > 0 && numBoost > 0 ? Math.round(numBoost * 0.25) : 0);
+    if (score > 0) {
+      scored.push({ item, score, idx });
+    }
+  }
+  scored.sort((a, b) => (b.score !== a.score ? b.score - a.score : a.idx - b.idx));
+  return scored.map(({ item, score }) => ({ item, score }));
 }
 
 export function filterAndRankFuzzy<T>(
