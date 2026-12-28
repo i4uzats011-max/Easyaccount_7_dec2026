@@ -209,6 +209,13 @@ export interface VoucherLikeForGstHub {
 }
 
 export interface SixGstLedgersSummary {
+  outputLedger: {
+    igst: number;
+    cgst: number;
+    sgst: number;
+    cess: number;
+    total: number;
+  };
   creditLedger: {
     igst: number;
     cgst: number;
@@ -387,6 +394,13 @@ export function computeBooksSixGstLedgers(
   );
 
   return {
+    outputLedger: {
+      igst: round2(netOutI),
+      cgst: round2(netOutC),
+      sgst: round2(netOutS),
+      cess: round2(netOutCess),
+      total: netOut,
+    },
     creditLedger: {
       igst: round2(Math.max(0, crI)),
       cgst: round2(Math.max(0, crC)),

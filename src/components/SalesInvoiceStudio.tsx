@@ -4872,7 +4872,16 @@ export function SalesInvoiceStudio({
         voucher_number: json.voucher.voucher_number,
         public_share_id: json.voucher.public_share_id || undefined,
       });
-      onStatus(`Saved atomic Stock Transfer ${json.voucher.voucher_number}!`);
+      onStatus(`Your data has been properly saved and secured. Stock Transfer ${json.voucher.voucher_number} ✓`);
+      dispatch(setRecentSavedIds({ voucherId: json.voucher.id }));
+      dispatch(
+        notifySaveSuccess({
+          kind: "VOUCHER",
+          title: `Your data has been properly saved and secured (${json.voucher.voucher_number}) ✓`,
+          subtitle: "Atomic Stock Transfer persisted in database",
+          nextStepLabel: "Ready for Next Entry",
+        })
+      );
       await onReloadWorkspace();
     } catch (err) {
       onError(err instanceof Error ? err.message : "Stock Transfer error");
@@ -4990,7 +4999,16 @@ export function SalesInvoiceStudio({
       const ppSuffix = json.prepaidSchedule?.prepaidTotal
         ? ` + Prepaid Asset ₹${Number(json.prepaidSchedule.prepaidTotal).toLocaleString("en-IN", { minimumFractionDigits: 2 })}`
         : "";
-      onStatus(`${isAlter ? "Updated" : "Saved"} ${gstMeta ? (gstMeta.isImport ? "Import GST " : "GST ") : ""}Journal Voucher ${json.voucher.voucher_number}${ppSuffix}!`);
+      onStatus(`Your data has been properly saved and secured. ${isAlter ? "Updated" : "Saved"} ${gstMeta ? (gstMeta.isImport ? "Import GST " : "GST ") : ""}Journal Voucher ${json.voucher.voucher_number}${ppSuffix} ✓`);
+      dispatch(setRecentSavedIds({ voucherId: json.voucher.id }));
+      dispatch(
+        notifySaveSuccess({
+          kind: "VOUCHER",
+          title: `Your data has been properly saved and secured (${json.voucher.voucher_number}) ✓`,
+          subtitle: `${gstMeta ? (gstMeta.isImport ? "Import GST Journal • " : "GST Journal • ") : "Journal Voucher • "}Balanced Dr/Cr persisted in database${ppSuffix}`,
+          nextStepLabel: "Ready for Next Journal",
+        })
+      );
       await onReloadWorkspace();
     } catch (err) {
       onError(err instanceof Error ? err.message : "Journal error");
@@ -5586,12 +5604,12 @@ export function SalesInvoiceStudio({
           ? ` + Prepaid Asset ₹${Number(json.prepaidSchedule.prepaidTotal).toLocaleString("en-IN", { minimumFractionDigits: 2 })}`
           : "";
         const vchLabel = isServiceJvPost ? "Service JV" : "Voucher";
-        onStatus(`Saved ${vchLabel} ${createdVoucher.voucher_number}${mappedSuffix}${autoPartyMsg}${autoItemsMsg}${prepaidMsg}! Next: ${nextNo}`);
+        onStatus(`Your data has been properly saved and secured. ${vchLabel} ${createdVoucher.voucher_number}${mappedSuffix}${autoPartyMsg}${autoItemsMsg}${prepaidMsg} • Next: ${nextNo}`);
         dispatch(setRecentSavedIds({ voucherId: createdVoucher.id }));
         dispatch(
           notifySaveSuccess({
             kind: "VOUCHER",
-            title: `${createdVoucher.voucher_number} Saved Successfully ✓`,
+            title: `Your data has been properly saved and secured (${createdVoucher.voucher_number}) ✓`,
             subtitle: `${isServiceJvPost ? "Service Bill JV (No stock impact) • " : ""}${
               attachedMeta.savedCount > 0 ? `Mapped ${attachedMeta.names.join(", ")} • ` : ""
             }${autoPartyMsg ? `${autoPartyMsg.replace(" + ", "")} • ` : ""}${autoItemsMsg ? `${autoItemsMsg.replace(" + ", "")} • ` : ""}${prepaidMsg ? `${prepaidMsg.replace(" + ", "")} • ` : ""}Next ready: ${nextNo}`,
@@ -9637,6 +9655,30 @@ export function SalesInvoiceStudio({
                   }`}
                 >
                   Import (IMPG)
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setJvMode("NON_GST");
+                    setJvGstApplied(null);
+                    setNarration((prev) => prev || "Being adjustment entry passed for ");
+                  }}
+                  className="rounded-md px-2.5 py-1 text-slate-700 hover:bg-slate-200/70 transition"
+                  title="Accrual, depreciation, provision, prepaid, or ledger transfer adjustment"
+                >
+                  Adjustment
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setJvMode("NON_GST");
+                    setJvGstApplied(null);
+                    setNarration((prev) => prev || "Being statutory adjustment (TDS / GST / PF / ESI / Tax) booked for ");
+                  }}
+                  className="rounded-md px-2.5 py-1 text-violet-700 hover:bg-violet-50 transition"
+                  title="Statutory adjustment for TDS/TCS, GST set-off, PF/ESI, or Income Tax provision"
+                >
+                  Statutory Adj.
                 </button>
               </div>
               {jvMode === "GST" && (

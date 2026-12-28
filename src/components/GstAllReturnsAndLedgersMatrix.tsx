@@ -15,6 +15,7 @@ import {
   buildGstr9And9c,
   simulateGstr3bSetOffAndAlerts,
 } from "@/lib/gst-all-returns-engine";
+import type { GstTaxpayerProfileType } from "@/lib/features";
 import {
   computeBooksSixGstLedgers,
   emptyPortalHubStore,
@@ -35,10 +36,72 @@ interface HeadRow {
 
 const ZERO_HEAD: HeadRow = { igst: "", cgst: "", sgst: "", cess: "" };
 
+function summarizePortalJsonHeads(rawJson?: string): { igst: number; cgst: number; sgst: number; cess: number; invCount: number } {
+  if (!rawJson || !rawJson.trim()) return { igst: 0, cgst: 0, sgst: 0, cess: 0, invCount: 0 };
+  try {
+    const data = JSON.parse(rawJson) as Record<string, unknown>;
+    let igst = 0, cgst = 0, sgst = 0, cess = 0, invCount = 0;
+    const scanItms = (itms: unknown) => {
+      if (!Array.isArray(itms)) return;
+      for (const it of itms as Array<Record<string, unknown>>) {
+        const det = (it.itm_det as Record<string, unknown>) || it;
+        igst += Number(det.iamt || 0) || 0;
+        cgst += Number(det.camt || 0) || 0;
+        sgst += Number(det.samt || 0) || 0;
+        cess += Number(det.csamt || 0) || 0;
+      }
+    };
+    // Supports GSTR-1/IFF ({b2b, cdnr, exp}), GSTR-2A/2B ({data: {docdata: ...}}) shapes
+    const root = (data.data && typeof data.data === "object" ? (data.data as Record<string, unknown>) : data);
+    const docdata = (root.docdata && typeof root.docdata === "object" ? (root.docdata as Record<string, unknown>) : root);
+    const b2b = Array.isArray(docdata.b2b) ? (docdata.b2b as Array<Record<string, unknown>>) : [];
+    for (const grp of b2b) {
+      const invs = Array.isArray(grp.inv) ? (grp.inv as Array<Record<string, unknown>>) : [];
+      for (const inv of invs) {
+        invCount++;
+        if (Array.isArray(inv.itms)) scanItms(inv.itms);
+        else {
+          igst += Number(inv.igst || inv.iamt || 0) || 0;
+          cgst += Number(inv.cgst || inv.camt || 0) || 0;
+          sgst += Number(inv.sgst || inv.samt || 0) || 0;
+          cess += Number(inv.cess || inv.csamt || 0) || 0;
+        }
+      }
+    }
+    const cdnr = Array.isArray(docdata.cdnr) ? (docdata.cdnr as Array<Record<string, unknown>>) : [];
+    for (const grp of cdnr) {
+      const nts = Array.isArray(grp.nt) ? (grp.nt as Array<Record<string, unknown>>) : [];
+      for (const nt of nts) {
+        invCount++;
+        const sign = String(nt.ntty || "").toUpperCase() === "C" ? -1 : 1;
+        if (Array.isArray(nt.itms)) {
+          for (const it of nt.itms as Array<Record<string, unknown>>) {
+            const det = (it.itm_det as Record<string, unknown>) || it;
+            igst += sign * (Number(det.iamt || 0) || 0);
+            cgst += sign * (Number(det.camt || 0) || 0);
+            sgst += sign * (Number(det.samt || 0) || 0);
+            cess += sign * (Number(det.csamt || 0) || 0);
+          }
+        }
+      }
+    }
+    return {
+      igst: Math.round(igst * 100) / 100,
+      cgst: Math.round(cgst * 100) / 100,
+      sgst: Math.round(sgst * 100) / 100,
+      cess: Math.round(cess * 100) / 100,
+      invCount,
+    };
+  } catch {
+    return { igst: 0, cgst: 0, sgst: 0, cess: 0, invCount: 0 };
+  }
+}
+
 /**
  * Head-wise (IGST / CGST / SGST / Cess) Books vs GST Portal Ledger Reconciliation Matrix.
  * Covers Electronic Credit Ledger (Goods/Svc/Cap + RCM + Reversal/Reclaim),
  * Electronic Cash Ledger (PMT-06 / PMT-09), and Electronic Liability Register (Part I + Part II).
+ * Also renders a GST Portal-Mirror Flow (GSTR-1 -> Liability, GSTR-2B -> Credit, Rule 88A Credit/Cash set-off).
  */
 export function GstHeadwiseLedgerReconMatrix({
   vouchers,
@@ -51,6 +114,8 @@ export function GstHeadwiseLedgerReconMatrix({
   portalCreditBal,
   portalCashBal,
   portalLiabBal,
+  portalGstr1Json,
+  portalGstr2bJson,
   onNavigateApiHub,
 }: {
   vouchers: Array<VoucherLikeForGstHub & { voucher_number?: string; party_gstin?: string | null; eway_bill_no?: string | null; payment_status?: string | null }>;
@@ -63,6 +128,8 @@ export function GstHeadwiseLedgerReconMatrix({
   portalCreditBal?: string;
   portalCashBal?: string;
   portalLiabBal?: string;
+  portalGstr1Json?: string;
+  portalGstr2bJson?: string;
   onNavigateApiHub?: () => void;
 }) {
   const [portalHeads, setPortalHeads] = useState<{
@@ -83,9 +150,9 @@ export function GstHeadwiseLedgerReconMatrix({
   const r3bSim = useMemo(
     () =>
       simulateGstr3bSetOffAndAlerts({
-        outIgst: sixLedgers.creditLedger.igst > 0 ? sixLedgers.cashLedgerEstimate.igst + sixLedgers.creditLedger.igst : sixLedgers.cashLedgerEstimate.igst,
-        outCgst: sixLedgers.creditLedger.cgst > 0 ? sixLedgers.cashLedgerEstimate.cgst + sixLedgers.creditLedger.cgst : sixLedgers.cashLedgerEstimate.cgst,
-        outSgst: sixLedgers.creditLedger.sgst > 0 ? sixLedgers.cashLedgerEstimate.sgst + sixLedgers.creditLedger.sgst : sixLedgers.cashLedgerEstimate.sgst,
+        outIgst: sixLedgers.outputLedger.igst,
+        outCgst: sixLedgers.outputLedger.cgst,
+        outSgst: sixLedgers.outputLedger.sgst,
         rcmGst: sixLedgers.rcmStatement.rcmLiabilityTotal,
         inIgst: sixLedgers.creditLedger.igst,
         inCgst: sixLedgers.creditLedger.cgst,
@@ -95,6 +162,8 @@ export function GstHeadwiseLedgerReconMatrix({
   );
 
   const noticeRisks = useMemo(() => scanBooksForNoticeRisks(vouchers), [vouchers]);
+  const portalR1Mirror = useMemo(() => summarizePortalJsonHeads(portalGstr1Json), [portalGstr1Json]);
+  const portalR2bMirror = useMemo(() => summarizePortalJsonHeads(portalGstr2bJson), [portalGstr2bJson]);
 
   const rows = useMemo(() => {
     const num = (v: string) => {
@@ -323,6 +392,58 @@ export function GstHeadwiseLedgerReconMatrix({
         </table>
       </div>
 
+      {/* GST Portal-Mirror Flow: GSTR-1 -> Liability | GSTR-2B -> Credit | Rule 88A Credit/Cash Discharge */}
+      <div className="rounded-lg border border-indigo-200 bg-indigo-50/40 p-3 space-y-2">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="font-bold text-indigo-950 text-[11px] uppercase tracking-wide">
+            GST Portal Mirror — Inflows, Rule 88A Utilization &amp; Closing Balances (1:1 Check)
+          </div>
+          <span className="text-[10px] font-semibold text-indigo-700">
+            {portalR1Mirror.invCount > 0 || portalR2bMirror.invCount > 0
+              ? `Synced Portal JSONs: GSTR-1 (${portalR1Mirror.invCount}) • GSTR-2B (${portalR2bMirror.invCount})`
+              : "Upload GSTR-1 / 2B JSON in Return tabs for live 1:1 Portal mirror diff"}
+          </span>
+        </div>
+        <div className="grid grid-cols-1 md:grid-cols-4 gap-2 text-[11px]">
+          <div className="rounded border border-rose-200 bg-white p-2">
+            <div className="text-[10px] font-bold text-rose-700 uppercase">1. Liability (GSTR-1 + RCM)</div>
+            <div className="font-mono font-extrabold text-slate-900 text-sm">₹{fmt(sixLedgers.outputLedger.total + sixLedgers.rcmStatement.rcmLiabilityTotal)}</div>
+            <div className="text-[10px] text-slate-500 font-mono">I:{fmt(sixLedgers.outputLedger.igst)} C:{fmt(sixLedgers.outputLedger.cgst)} S:{fmt(sixLedgers.outputLedger.sgst)}</div>
+            {portalR1Mirror.invCount > 0 && (
+              <div className={`text-[10px] font-bold mt-0.5 ${Math.abs((sixLedgers.outputLedger.total) - (portalR1Mirror.igst + portalR1Mirror.cgst + portalR1Mirror.sgst + portalR1Mirror.cess)) <= 1 ? "text-emerald-700" : "text-rose-700"}`}>
+                Portal GSTR-1: ₹{fmt(portalR1Mirror.igst + portalR1Mirror.cgst + portalR1Mirror.sgst + portalR1Mirror.cess)}
+              </div>
+            )}
+          </div>
+          <div className="rounded border border-emerald-200 bg-white p-2">
+            <div className="text-[10px] font-bold text-emerald-700 uppercase">2. Credit Inflow (GSTR-2B / Books)</div>
+            <div className="font-mono font-extrabold text-emerald-900 text-sm">₹{fmt(sixLedgers.creditLedger.total)}</div>
+            <div className="text-[10px] text-slate-500 font-mono">I:{fmt(sixLedgers.creditLedger.igst)} C:{fmt(sixLedgers.creditLedger.cgst)} S:{fmt(sixLedgers.creditLedger.sgst)}</div>
+            {portalR2bMirror.invCount > 0 && (
+              <div className={`text-[10px] font-bold mt-0.5 ${Math.abs(sixLedgers.creditLedger.total - (portalR2bMirror.igst + portalR2bMirror.cgst + portalR2bMirror.sgst + portalR2bMirror.cess)) <= 1 ? "text-emerald-700" : "text-amber-700"}`}>
+                Portal GSTR-2B: ₹{fmt(portalR2bMirror.igst + portalR2bMirror.cgst + portalR2bMirror.sgst + portalR2bMirror.cess)}
+              </div>
+            )}
+          </div>
+          <div className="rounded border border-indigo-200 bg-white p-2">
+            <div className="text-[10px] font-bold text-[#4c3cce] uppercase">3. Paid via Credit (Rule 88A)</div>
+            <div className="font-mono font-extrabold text-[#4c3cce] text-sm">
+              ₹{fmt(
+                r3bSim.itcSetOff.igstToIgst + r3bSim.itcSetOff.igstToCgst + r3bSim.itcSetOff.igstToSgst +
+                r3bSim.itcSetOff.cgstToCgst + r3bSim.itcSetOff.cgstToIgst +
+                r3bSim.itcSetOff.sgstToSgst + r3bSim.itcSetOff.sgstToIgst
+              )}
+            </div>
+            <div className="text-[10px] text-slate-500">Closing Credit C/F: <span className="font-mono font-bold text-slate-800">₹{fmt(r3bSim.totalClosingItc)}</span></div>
+          </div>
+          <div className="rounded border border-amber-200 bg-white p-2">
+            <div className="text-[10px] font-bold text-amber-700 uppercase">4. Paid via Cash (PMT-06 + RCM)</div>
+            <div className="font-mono font-extrabold text-amber-900 text-sm">₹{fmt(r3bSim.totalCashPayable)}</div>
+            <div className="text-[10px] text-slate-500 font-mono">I:{fmt(r3bSim.cashPayableIgst)} C:{fmt(r3bSim.cashPayableCgst)} S:{fmt(r3bSim.cashPayableSgst)} RCM:{fmt(r3bSim.rcmPayableCash)}</div>
+          </div>
+        </div>
+      </div>
+
       {/* Notice risk summary footer */}
       {noticeRisks.length > 0 && (
         <div className="rounded-lg border border-amber-300 bg-amber-50 px-3 py-2 flex flex-wrap items-center justify-between gap-2 text-[11px] text-amber-950">
@@ -354,6 +475,7 @@ export function GstHeadwiseLedgerReconMatrix({
 export function AllGstReturnsUnifiedMatrix({
   vouchers,
   retPeriod,
+  taxpayerProfile = "REGULAR",
   onOpenFiling,
   onOpenRecon,
 }: {
@@ -375,10 +497,12 @@ export function AllGstReturnsUnifiedMatrix({
     status?: string | null;
   }>;
   retPeriod: string;
+  taxpayerProfile?: GstTaxpayerProfileType;
   onOpenFiling: (code: string) => void;
   onOpenRecon: (code: string) => void;
 }) {
   const [freqFilter, setFreqFilter] = useState<"ALL" | "Monthly" | "Quarterly" | "Annual" | "Event-Based">("ALL");
+  const [onlyApplicable, setOnlyApplicable] = useState(true);
 
   const stats = useMemo(() => {
     const g9 = buildGstr9And9c({ vouchers });
@@ -395,10 +519,11 @@ export function AllGstReturnsUnifiedMatrix({
 
   const filtered = useMemo(
     () =>
-      ALL_GST_RETURNS_CATALOG.filter((item) =>
-        freqFilter === "ALL" ? true : item.frequency === freqFilter
-      ),
-    [freqFilter]
+      ALL_GST_RETURNS_CATALOG.filter((item) => {
+        if (onlyApplicable && !item.applicableProfiles.includes(taxpayerProfile)) return false;
+        return freqFilter === "ALL" ? true : item.frequency === freqFilter;
+      }),
+    [freqFilter, onlyApplicable, taxpayerProfile]
   );
 
   const getReadiness = (code: string): { status: string; cls: string; detail: string } => {
@@ -458,7 +583,17 @@ export function AllGstReturnsUnifiedMatrix({
             Single cockpit for GSTR-1, 1A, IFF, 2A, 2B, IMS, 3B, 4, 5, 6, 7, 8, 9, 9C, 10, 11, CMP-08, PMT-06, ITC-04 &amp; DRC-03.
           </p>
         </div>
-        <div className="flex flex-wrap gap-1">
+        <div className="flex flex-wrap gap-1 items-center">
+          <button
+            type="button"
+            onClick={() => setOnlyApplicable((v) => !v)}
+            className={`rounded-full border px-2.5 py-0.5 text-[10px] font-bold ${
+              onlyApplicable ? "bg-emerald-600 text-white border-emerald-600" : "bg-white border-slate-300 text-slate-600"
+            }`}
+            title="Show only GST returns applicable to the active company's taxpayer profile"
+          >
+            {onlyApplicable ? `Applicable Only (${taxpayerProfile})` : `Show All ${ALL_GST_RETURNS_CATALOG.length}`}
+          </button>
           {(["ALL", "Monthly", "Quarterly", "Annual", "Event-Based"] as const).map((f) => (
             <button
               key={f}

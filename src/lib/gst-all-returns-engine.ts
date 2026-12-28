@@ -167,7 +167,7 @@ export interface Gstr9VoucherLike {
   gst_recon_status?: string | null;
   gst_return_section?: string | null;
   status?: string | null;
-  /** Optional double-entry direction for DEBIT_NOTE: OUTWARD (sales addition -> Table 4) vs INWARD (purchase return -> reduces Table 6 ITC). Defaults to OUTWARD when omitted. */
+  /** Optional double-entry direction for DEBIT_NOTE: OUTWARD (sales addition -> Table 4) vs INWARD (purchase return -> reduces Table 6 ITC). Defaults to INWARD when omitted to stay consistent with gst-recon and gst-portal-hub. */
   note_direction?: "OUTWARD" | "INWARD" | "OTHER" | null;
 }
 
@@ -184,8 +184,8 @@ export function buildGstr9And9c(input: {
   const sales = active.filter((v) => v.voucher_type === "SALES");
   const crNotes = active.filter((v) => v.voucher_type === "CREDIT_NOTE" && !isCommercialNote(v));
   const drNotes = active.filter((v) => v.voucher_type === "DEBIT_NOTE" && !isCommercialNote(v));
-  const outwardDrNotes = drNotes.filter((v) => v.note_direction !== "INWARD" && v.note_direction !== "OTHER");
-  const inwardDrNotes = drNotes.filter((v) => v.note_direction === "INWARD" && v.is_eligible_for_itc !== false);
+  const outwardDrNotes = drNotes.filter((v) => v.note_direction === "OUTWARD");
+  const inwardDrNotes = drNotes.filter((v) => v.note_direction !== "OUTWARD" && v.note_direction !== "OTHER" && v.is_eligible_for_itc !== false);
   const purch = active.filter((v) => v.voucher_type === "PURCHASE" || v.voucher_type === "EXPENSE");
 
   const effGst = (v: Gstr9VoucherLike) => {

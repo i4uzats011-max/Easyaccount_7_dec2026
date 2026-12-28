@@ -406,6 +406,64 @@ export function IncomeTaxWorkspacePanel({
     onStatus(`Downloaded Form 3CD Utility JSON (${activeRange.ay}) ✓`);
   }
 
+  function export3CbAndItrJson(kind: "3CB" | "ITR") {
+    const isCorporate = regime === "COMPANY_115BAA" || regime === "COMPANY_25";
+    const itrForm = isCorporate ? "ITR-6" : regime === "FIRM_30" ? "ITR-5" : "ITR-3";
+    const payload =
+      kind === "3CB"
+        ? {
+            form: "FORM_3CB_AUDIT_REPORT_44AB",
+            assessmentYear: activeRange.ay,
+            period: { from: activeRange.from, to: activeRange.to },
+            entity: currentEntity?.name || "",
+            pan: currentPan,
+            opinion: "True and fair view subject to notes/observations in accompanying Form 3CD",
+            financialSummary: {
+              turnover: bsData.salesTotal,
+              netProfit,
+              taxableBusinessIncome,
+              totalTaxPayable: taxBreakdown.totalTax,
+            },
+            form3cdLinkedClauses: form3cdClauses.length,
+            booksChecked: { vouchers: entityVouchers.length, ledgers: entityAccounts.length },
+          }
+        : {
+            form: itrForm,
+            schemaVersion: "ITD_JSON_DRAFT_V1",
+            assessmentYear: activeRange.ay,
+            partA_GEN1: {
+              assesseeName: currentEntity?.name || "",
+              pan: currentPan,
+              tan: currentEntity?.tan_number || "",
+              regime,
+              periodFrom: activeRange.from,
+              periodTo: activeRange.to,
+            },
+            partA_BS: {
+              sourcesAndApplicationMapped: bsData,
+            },
+            partA_PL: {
+              revenueFromOperations: bsData.salesTotal,
+              netProfitBeforeTax: netProfit,
+            },
+            scheduleBP_Computation: {
+              businessIncome: taxableBusinessIncome,
+              wdvDepreciationBlocks: wdvComputed,
+            },
+            partB_TTI: taxBreakdown,
+          };
+    const blob = new Blob([JSON.stringify(payload, null, 2)], { type: "application/json" });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = `${kind === "3CB" ? "Form3CB" : itrForm}_${currentPan !== "Not Set" ? currentPan : "BOOKS"}_${activeRange.ay.replace(/\s+/g, "_")}.json`;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+    onStatus(`Downloaded ${kind === "3CB" ? "Form 3CB Audit Report" : `${itrForm} Draft Utility JSON`} (${activeRange.ay}) ✓`);
+  }
+
   const [drillTarget, setDrillTarget] = useState<DrilldownTarget | null>(null);
 
   return (
@@ -754,13 +812,29 @@ export function IncomeTaxWorkspacePanel({
                 Auto-audited against Vouchers, Cash Limits (40A(3)/269SS/269ST), MSME 43B(h), Sec 32 WDV, TDS Clause 34 &amp; GST Clause 44 Breakup
               </p>
             </div>
-            <button
-              type="button"
-              onClick={export3CdJson}
-              className="inline-flex items-center gap-1.5 rounded-lg bg-[#4c3cce] px-3.5 py-2 font-semibold text-white hover:bg-[#3f31b8]"
-            >
-              <Download className="h-3.5 w-3.5" /> Export Form 3CD Utility JSON
-            </button>
+            <div className="flex flex-wrap gap-2">
+              <button
+                type="button"
+                onClick={() => export3CbAndItrJson("3CB")}
+                className="inline-flex items-center gap-1.5 rounded-lg border border-indigo-200 bg-indigo-50 px-3 py-2 font-semibold text-[#4c3cce] hover:bg-indigo-100"
+              >
+                <Download className="h-3.5 w-3.5" /> Form 3CB JSON
+              </button>
+              <button
+                type="button"
+                onClick={export3CdJson}
+                className="inline-flex items-center gap-1.5 rounded-lg bg-[#4c3cce] px-3.5 py-2 font-semibold text-white hover:bg-[#3f31b8]"
+              >
+                <Download className="h-3.5 w-3.5" /> Export Form 3CD Utility JSON
+              </button>
+              <button
+                type="button"
+                onClick={() => export3CbAndItrJson("ITR")}
+                className="inline-flex items-center gap-1.5 rounded-lg border border-emerald-300 bg-emerald-50 px-3 py-2 font-semibold text-emerald-800 hover:bg-emerald-100"
+              >
+                <Download className="h-3.5 w-3.5" /> ITR Utility JSON
+              </button>
+            </div>
           </div>
 
           <div className="overflow-x-auto border border-slate-200 rounded-xl">

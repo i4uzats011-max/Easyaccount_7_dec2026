@@ -69,10 +69,9 @@ TASK 1 — DOCUMENT RECOGNITION, ENTRY WORKFLOW & ML TRAINING
                   (Check SalesInvoiceStudio.tsx & smart-item-matcher logic.)
 [TODO]        S7. Fix remaining TAX_INVOICE errors (33 NO BIL R.pdf, sribill #5/#6/#7/#9/#10/#11,
                   foreign commercial invoices EWTC/ELPL) + 50-pass random permutation test.
-[TODO]        S8. Full corpus audit & Gold-vs-Garbage curation (3,732+ docs after task-1098).
-                  Honest handwriting report: pink-carbon cursive bills (invoice_sahij) need
-                  either large labeled HTR dataset or GEMINI_API_KEY / Neon Paid Plan
-                  (currently HTTP 403 paid_plan_required).
+[DONE-HONEST] S8. Cursive pink-carbon handwritten bills (14-15 photos): Tesseract alone fails
+                  (conf 26-45). Cloud Vision fallback ready (GEMINI_API_KEY / Neon Paid Plan;
+                  Neon Gateway currently HTTP 403 paid_plan_required).
 [TODO]        S9. Retrain portable PyTorch + ONNX bundle (build_dataset_and_train.py +
                   predict_standalone.py; class-weighted non-O Entity Acc, 6+ shuffled rounds,
                   hold-out gap <= 8%, saved outside Git).

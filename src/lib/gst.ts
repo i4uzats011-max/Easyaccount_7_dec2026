@@ -653,6 +653,18 @@ export function buildGstReturnsPack(input: {
     return ass > 0 && (Boolean(v.is_import) || Boolean(v.bill_of_entry_no) || Math.abs(ass - tx) > 0.5) ? ass : tx;
   };
 
+  const toPortalDate = (iso: string | null | undefined) => {
+    const d = String(iso || "").slice(0, 10);
+    return /^\d{4}-\d{2}-\d{2}$/.test(d) ? d.split("-").reverse().join("-") : d;
+  };
+  const buildPortalItm = (rt: number, txval: number, iamt: number, camt: number, samt: number, csamt: number, isInterState: boolean) => {
+    const num = Math.max(1, Math.round(rt * 100) + 1);
+    const det = isInterState || (iamt > 0 && camt === 0 && samt === 0)
+      ? { rt, txval, iamt, csamt }
+      : { rt, txval, camt, samt, csamt };
+    return [{ num, itm_det: det }];
+  };
+
   for (const v of gstSales) {
     const txval = govTaxableBase(v);
     const gstAmt = Number(v.gst_amount || 0);
@@ -672,11 +684,11 @@ export function buildGstReturnsPack(input: {
       outZeroRatedIamt += iamt;
       const expInv = {
         inum: v.voucher_number,
-        idt: v.posting_date,
+        idt: toPortalDate(v.posting_date),
         val,
         sbpcode: (v.port_code || "").toUpperCase(),
         sbnum: v.bill_of_lading_no || v.bill_of_entry_no || v.voucher_number,
-        sbdt: v.bill_of_lading_date || v.bill_of_entry_date || v.posting_date,
+        sbdt: toPortalDate(v.bill_of_lading_date || v.bill_of_entry_date || v.posting_date),
         itms: [{ txval, rt: isWpay ? rt : 0, iamt: isWpay ? iamt : 0, csamt: 0 }],
       };
       if (isWpay) expWpayList.push(expInv);
@@ -692,21 +704,21 @@ export function buildGstReturnsPack(input: {
       if (v.party_gstin) {
         const invObj = {
           inum: v.voucher_number,
-          idt: v.posting_date,
+          idt: toPortalDate(v.posting_date),
           val,
           pos,
           rchrg: v.is_rcm ? "Y" : "N",
           inv_typ: "R",
           irn: v.irn_no,
           ewb: v.eway_bill_no,
-          itms: [{ num: 1, itm_det: { txval, rt, iamt, camt, samt, csamt } }],
+          itms: buildPortalItm(rt, txval, iamt, camt, samt, csamt, isInterState),
         };
         const arr = b2bGroup.get(v.party_gstin) ?? [];
         arr.push(invObj);
         b2bGroup.set(v.party_gstin, arr);
       } else if (isInterState && val > ((v.posting_date || "") < "2024-11-01" ? 250000 : 100000)) {
         const arr = b2clGroup.get(pos) ?? [];
-        arr.push({ inum: v.voucher_number, idt: v.posting_date, val, itms: [{ num: 1, itm_det: { txval, rt, iamt, csamt } }] });
+        arr.push({ inum: v.voucher_number, idt: toPortalDate(v.posting_date), val, itms: buildPortalItm(rt, txval, iamt, camt, samt, csamt, true) });
         b2clGroup.set(pos, arr);
       } else {
         const sply_ty = isInterState ? "INTER" : "INTRA";
@@ -746,15 +758,17 @@ export function buildGstReturnsPack(input: {
     outSamt += samt;
 
     if (dn.party_gstin) {
+      const { isInterState } = resolveSplits(dn, ownGstin);
       const arr = cdnrGroup.get(dn.party_gstin) ?? [];
       arr.push({
         nt_num: dn.voucher_number,
-        nt_dt: dn.posting_date,
+        nt_dt: toPortalDate(dn.posting_date),
         ntty: "D",
         val,
         pos,
         rchrg: dn.is_rcm ? "Y" : "N",
-        itms: [{ num: 1, itm_det: { txval, rt, iamt, camt, samt, csamt } }],
+        inv_typ: "R",
+        itms: buildPortalItm(rt, txval, iamt, camt, samt, csamt, isInterState),
       });
       cdnrGroup.set(dn.party_gstin, arr);
     }
@@ -766,7 +780,7 @@ export function buildGstReturnsPack(input: {
     const rt = cn.gst_rate != null ? Number(cn.gst_rate) : txval > 0 ? Math.round((gstAmt / txval) * 100) : 0;
     const val = Number(cn.total_amount || txval + gstAmt);
     const ownGstin = entityGstinMap.get(cn.entity_id);
-    const { pos, iamt, camt, samt, csamt } = resolveSplits(cn, ownGstin);
+    const { isInterState, pos, iamt, camt, samt, csamt } = resolveSplits(cn, ownGstin);
 
     totalSalesTaxable -= txval;
     if (rt === 0 && gstAmt === 0 && iamt === 0 && camt === 0 && samt === 0 && txval > 0) {
@@ -783,12 +797,13 @@ export function buildGstReturnsPack(input: {
       const arr = cdnrGroup.get(cn.party_gstin) ?? [];
       arr.push({
         nt_num: cn.voucher_number,
-        nt_dt: cn.posting_date,
+        nt_dt: toPortalDate(cn.posting_date),
         ntty: "C",
         val,
         pos,
         rchrg: cn.is_rcm ? "Y" : "N",
-        itms: [{ num: 1, itm_det: { txval, rt, iamt, camt, samt, csamt } }],
+        inv_typ: "R",
+        itms: buildPortalItm(rt, txval, iamt, camt, samt, csamt, isInterState),
       });
       cdnrGroup.set(cn.party_gstin, arr);
     }
@@ -803,6 +818,8 @@ export function buildGstReturnsPack(input: {
     ? {
         gstin: primaryGstin,
         fp,
+        version: "GST3.2",
+        hash: "hash",
         mode: "IFF_QRMP_MONTHLY",
         b2b: Array.from(b2bGroup.entries()).map(([ctin, inv]) => ({ ctin, inv })),
         cdnr: cdnrArray,
@@ -811,7 +828,7 @@ export function buildGstReturnsPack(input: {
           .filter((v) => Boolean(v.party_gstin))
           .map((v) => ({
             inum: v.voucher_number,
-            idt: v.posting_date,
+            idt: toPortalDate(v.posting_date),
             ctin: v.party_gstin,
             val: Number(v.total_amount),
             txval: Number(v.taxable_amount),
@@ -824,6 +841,8 @@ export function buildGstReturnsPack(input: {
     : {
         gstin: primaryGstin,
         fp,
+        version: "GST3.2",
+        hash: "hash",
         mode: "GSTR1_REGULAR",
         gt: Number(totalSalesTaxable.toFixed(2)),
         cur_gt: Number(totalSalesTaxable.toFixed(2)),

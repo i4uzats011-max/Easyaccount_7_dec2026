@@ -746,65 +746,167 @@ export function GstWorkspacePanel({
   const r2bRecon = useMemo(() => buildReconRows(purchaseVouchers, portalGstr2bJson), [buildReconRows, purchaseVouchers, portalGstr2bJson]);
 
   const cleanBooksGstr1Json = useMemo(() => {
-    const b2bMap = new Map<string, Array<{ inum: string; idt: string; val: number; txval: number; gst: number }>>();
-    const expWpay: Array<{ inum: string; idt: string; val: number; sbpcode: string; sbnum: string; txval: number; iamt: number }> = [];
-    const expWopay: Array<{ inum: string; idt: string; val: number; sbpcode: string; sbnum: string; txval: number; iamt: number }> = [];
+    const r2 = (n: number) => Math.round((Number(n) || 0) * 100) / 100;
+    const toPortalDate = (iso: string) => {
+      const d = (iso || "").slice(0, 10);
+      return /^\d{4}-\d{2}-\d{2}$/.test(d) ? d.split("-").reverse().join("-") : d;
+    };
+    const ownGstin = (currentEntity?.gstin || "").trim().toUpperCase();
+    const ownState = ownGstin.slice(0, 2);
+    const resolvePos = (v: typeof salesVouchers[number], partyGstin: string) => {
+      const m = String(v.place_of_supply || "").trim().match(/^(\d{2})/);
+      if (m) return m[1];
+      if (/^\d{2}/.test(partyGstin)) return partyGstin.slice(0, 2);
+      return /^\d{2}$/.test(ownState) ? ownState : "07";
+    };
+    const buildItm = (v: typeof salesVouchers[number], pos: string) => {
+      const txval = r2(Number(v.taxable_amount || 0));
+      const gstTotal = r2(Number(v.gst_amount || 0));
+      const expI = r2(Number(v.igst_amount || 0));
+      const expC = r2(Number(v.cgst_amount || 0));
+      const expS = r2(Number(v.sgst_amount || 0));
+      const csamt = r2(Number(v.cess_amount || 0));
+      const rawGstRate = (v as { gst_rate?: string | number | null }).gst_rate;
+      const rt =
+        rawGstRate != null && Number.isFinite(Number(rawGstRate))
+          ? Number(rawGstRate)
+          : txval > 0
+            ? Math.round(((expI + expC + expS || gstTotal) / txval) * 100)
+            : 0;
+      const num = Math.max(1, Math.round(rt * 100) + 1);
+      const isInter = expI > 0 || (expC === 0 && expS === 0 && ownState && pos && ownState !== pos);
+      if (isInter) {
+        return [{ num, itm_det: { rt, txval, iamt: expI > 0 ? expI : gstTotal, csamt } }];
+      }
+      const camt = expC > 0 || expS > 0 ? expC : r2(gstTotal / 2);
+      const samt = expC > 0 || expS > 0 ? expS : r2(gstTotal - camt);
+      return [{ num, itm_det: { rt, txval, camt, samt, csamt } }];
+    };
+
+    const b2bMap = new Map<string, Array<Record<string, unknown>>>();
+    const b2clMap = new Map<string, Array<Record<string, unknown>>>();
+    const b2csMap = new Map<string, { sply_ty: "INTER" | "INTRA"; pos: string; rt: number; txval: number; iamt?: number; camt?: number; samt?: number; csamt: number }>();
+    const cdnrMap = new Map<string, Array<Record<string, unknown>>>();
+    const expWpay: Array<Record<string, unknown>> = [];
+    const expWopay: Array<Record<string, unknown>> = [];
+
     for (const v of salesVouchers) {
       const sec = (v.gst_return_section || "").toUpperCase();
+      if (sec === "EXCLUDED") continue;
       const isExp =
         sec === "EXPWP" ||
         sec === "EXPWOP" ||
         sec === "EXP" ||
         (v.country_of_residence && !["", "india", "in"].includes(v.country_of_residence.trim().toLowerCase())) ||
         (v.gst_registration_type || "").toLowerCase().includes("export");
-      const idt = v.posting_date.split("-").reverse().join("-");
+      const idt = toPortalDate(v.supplier_invoice_date || v.posting_date);
+      const val = r2(Number(v.total_amount || 0));
       if (isExp) {
-        const gAmt = Number(v.gst_amount || 0);
+        const txval = r2(Number(v.taxable_amount || 0));
+        const gAmt = r2(Number(v.igst_amount || v.gst_amount || 0));
+        const rawExpRate = (v as { gst_rate?: string | number | null }).gst_rate;
+        const rt = rawExpRate != null ? Number(rawExpRate) : txval > 0 ? Math.round((gAmt / txval) * 100) : 0;
         const row = {
           inum: v.voucher_number,
           idt,
-          val: Number(v.total_amount || 0),
+          val,
           sbpcode: (v.port_code || "").toUpperCase(),
           sbnum: v.bill_of_lading_no || v.bill_of_entry_no || v.voucher_number,
-          txval: Number(v.taxable_amount || 0),
-          iamt: gAmt,
+          sbdt: toPortalDate(v.bill_of_lading_date || v.bill_of_entry_date || v.posting_date),
+          itms: [{ txval, rt: gAmt > 0 ? rt : 0, iamt: gAmt, csamt: 0 }],
         };
         if (gAmt > 0 || sec === "EXPWP") expWpay.push(row);
         else expWopay.push(row);
         continue;
       }
       const g = (v.party_gstin || "").trim().toUpperCase();
+      const pos = resolvePos(v, g);
+      const itms = buildItm(v, pos);
+      const det = itms[0].itm_det as { rt: number; txval: number; iamt?: number; camt?: number; samt?: number; csamt: number };
       if (g.length === 15) {
         const list = b2bMap.get(g) ?? [];
         list.push({
           inum: v.voucher_number,
           idt,
-          val: Number(v.total_amount || 0),
-          txval: Number(v.taxable_amount || 0),
-          gst: Number(v.gst_amount || 0),
+          val,
+          pos,
+          rchrg: v.is_rcm ? "Y" : "N",
+          inv_typ: "R",
+          itms,
         });
         b2bMap.set(g, list);
+      } else if (ownState && pos && ownState !== pos && val > ((v.posting_date || "") < "2024-11-01" ? 250000 : 100000)) {
+        const list = b2clMap.get(pos) ?? [];
+        list.push({ inum: v.voucher_number, idt, val, itms: [{ num: itms[0].num, itm_det: { rt: det.rt, txval: det.txval, iamt: det.iamt ?? 0, csamt: det.csamt } }] });
+        b2clMap.set(pos, list);
+      } else {
+        const sply_ty: "INTER" | "INTRA" = ownState && pos && ownState !== pos ? "INTER" : "INTRA";
+        const key = `${sply_ty}:${pos}:${det.rt}`;
+        const cur = b2csMap.get(key) ?? { sply_ty, pos, rt: det.rt, txval: 0, csamt: 0, ...(sply_ty === "INTER" ? { iamt: 0 } : { camt: 0, samt: 0 }) };
+        cur.txval = r2(cur.txval + det.txval);
+        cur.csamt = r2(cur.csamt + det.csamt);
+        if (sply_ty === "INTER") cur.iamt = r2((cur.iamt || 0) + (det.iamt || 0));
+        else {
+          cur.camt = r2((cur.camt || 0) + (det.camt || 0));
+          cur.samt = r2((cur.samt || 0) + (det.samt || 0));
+        }
+        b2csMap.set(key, cur);
       }
     }
+
+    for (const n of entityVouchers) {
+      if (n.voucher_type !== "CREDIT_NOTE" && !(n.voucher_type === "DEBIT_NOTE" && (n as { note_direction?: string }).note_direction === "OUTWARD")) continue;
+      if ((n.gst_return_section || "").toUpperCase() === "EXCLUDED") continue;
+      const g = (n.party_gstin || "").trim().toUpperCase();
+      if (g.length !== 15) continue;
+      const pos = resolvePos(n, g);
+      const list = cdnrMap.get(g) ?? [];
+      list.push({
+        nt_num: n.voucher_number,
+        nt_dt: toPortalDate(n.supplier_invoice_date || n.posting_date),
+        ntty: n.voucher_type === "CREDIT_NOTE" ? "C" : "D",
+        val: r2(Number(n.total_amount || 0)),
+        pos,
+        rchrg: n.is_rcm ? "Y" : "N",
+        inv_typ: "R",
+        itms: buildItm(n, pos),
+      });
+      cdnrMap.set(g, list);
+    }
+
+    const b2b = Array.from(b2bMap.entries()).map(([ctin, inv]) => ({ ctin, inv }));
+    const cdnr = Array.from(cdnrMap.entries()).map(([ctin, nt]) => ({ ctin, nt }));
+    // Strict GST Portal Offline Tool GST3.2 JSON schema (directly uploadable on gst.gov.in)
+    if (iffMode) {
+      return {
+        gstin: ownGstin,
+        fp: retPeriod,
+        version: "GST3.2",
+        hash: "hash",
+        b2b,
+        ...(cdnr.length > 0 ? { cdnr } : {}),
+      };
+    }
     return {
-      gstin: currentEntity?.gstin || "",
+      gstin: ownGstin,
       fp: retPeriod,
-      periodRange: { from: resolvedRange.from, to: resolvedRange.to },
-      mode: iffMode ? "IFF_QUARTERLY" : "REGULAR_MONTHLY",
-      b2b: Array.from(b2bMap.entries()).map(([ctin, inv]) => ({ ctin, inv })),
-      exp: [
-        ...(expWpay.length > 0 ? [{ exp_typ: "WPAY", inv: expWpay }] : []),
-        ...(expWopay.length > 0 ? [{ exp_typ: "WOPAY", inv: expWopay }] : []),
-      ],
-      hsn: { data: compStats.hsnSummary },
-      summary: {
-        outTaxable: compStats.outTaxable,
-        outGst: compStats.outGst,
-        zeroRatedExportsTaxable: compStats.outZeroRatedTaxable,
-        zeroRatedExportsIgst: compStats.outZeroRatedIgst,
-      },
+      version: "GST3.2",
+      hash: "hash",
+      b2b,
+      ...(b2clMap.size > 0 ? { b2cl: Array.from(b2clMap.entries()).map(([pos, inv]) => ({ pos, inv })) } : {}),
+      ...(b2csMap.size > 0 ? { b2cs: Array.from(b2csMap.values()) } : {}),
+      ...(cdnr.length > 0 ? { cdnr } : {}),
+      ...(expWpay.length > 0 || expWopay.length > 0
+        ? {
+            exp: [
+              ...(expWpay.length > 0 ? [{ exp_typ: "WPAY", inv: expWpay }] : []),
+              ...(expWopay.length > 0 ? [{ exp_typ: "WOPAY", inv: expWopay }] : []),
+            ],
+          }
+        : {}),
+      ...(compStats.hsnSummary.length > 0 ? { hsn: { data: compStats.hsnSummary } } : {}),
     };
-  }, [salesVouchers, currentEntity, retPeriod, resolvedRange.from, resolvedRange.to, iffMode, compStats]);
+  }, [salesVouchers, entityVouchers, currentEntity, retPeriod, iffMode, compStats]);
 
   async function callGsp(action: string, extra?: Record<string, unknown>) {
     if (!currentEntity) return null;
@@ -2047,6 +2149,7 @@ export function GstWorkspacePanel({
           <AllGstReturnsUnifiedMatrix
             vouchers={livePeriodVouchers ?? vouchers}
             retPeriod={retPeriod}
+            taxpayerProfile={entityFeatures.gstTaxpayerProfile || "REGULAR"}
             onOpenRecon={(code) => {
               const map: Record<string, ReconSubTab> = {
                 "GSTR-1": "gstr1_recon",
@@ -2447,6 +2550,8 @@ export function GstWorkspacePanel({
           portalCreditBal={portalCreditBal}
           portalCashBal={portalCashBal}
           portalLiabBal={portalLiabBal}
+          portalGstr1Json={portalGstr1Json}
+          portalGstr2bJson={portalGstr2bJson}
           onNavigateApiHub={() => setSection("portal_hub")}
         />
         <div className="bg-white border border-slate-200 rounded-xl p-5 shadow-sm space-y-4 text-xs">
