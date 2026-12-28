@@ -32,11 +32,13 @@ let cookie = "";
 let entityId = "";
 let tenantId = "";
 let ollamaVisionModel = "";
+let shuffleRounds = 0;
 
 for (let i = 0; i < args.length; i++) {
   const a = args[i];
   if (a === "--dir" && args[i + 1]) dirs.push(args[++i]);
   else if (a === "--passes" && args[i + 1]) passes = Math.max(1, Math.min(10, Number(args[++i]) || 1));
+  else if (a === "--shuffle-rounds" && args[i + 1]) shuffleRounds = Math.max(0, Math.min(20, Number(args[++i]) || 0));
   else if (a === "--out" && args[i + 1]) outPath = args[++i];
   else if (a === "--api" && args[i + 1]) apiUrl = args[++i].replace(/\/$/, "");
   else if (a === "--cookie" && args[i + 1]) cookie = args[++i];
@@ -283,6 +285,74 @@ async function main() {
       seenHashes.add(sha);
       candidates.push({ filePath: fp, folderLabel, sha, role: splitRole(sha) });
     }
+  }
+
+  // Optional --shuffle-rounds N: cache raw extracted text/OCR once, then randomly permute bill order N times
+  // to verify zero order-sensitivity, permutation stability, and stratified Train vs Hold-Out anti-overfit gap!
+  if (shuffleRounds > 0) {
+    const seededShuffle = (arr, seed) => {
+      const out = arr.slice();
+      let s = seed >>> 0;
+      const rand = () => { s = (s * 1664525 + 1013904223) >>> 0; return s / 4294967296; };
+      for (let i = out.length - 1; i > 0; i--) {
+        const j = Math.floor(rand() * (i + 1));
+        [out[i], out[j]] = [out[j], out[i]];
+      }
+      return out;
+    };
+    console.log(`=== SHUFFLE PERMUTATION MATRIX: ${shuffleRounds} rounds x ${candidates.length} unique bills ===`);
+    const baseResults = new Map();
+    const sigBySha = new Map();
+    let roundDrift = 0;
+    for (let i = 0; i < candidates.length; i++) {
+      const item = candidates[i];
+      const res = await parseFileOneByOne(item.filePath);
+      const vouchers = res.apiError ? [] : markDuplicateInvoices(mergeMultiPageImageInvoices(res.vouchers));
+      baseResults.set(item.sha, { res, vouchers });
+    }
+    const roundSummaries = [];
+    for (let r = 1; r <= shuffleRounds; r++) {
+      const seed = (20261229 + r * 7919) >>> 0;
+      const order = seededShuffle(candidates, seed);
+      let rPass = 0, rWarn = 0, rFail = 0;
+      const tStats = { TRAIN: { tot: 0, ok: 0 }, HOLDOUT: { tot: 0, ok: 0 } };
+      for (const item of order) {
+        const { res, vouchers } = baseResults.get(item.sha);
+        if (res.apiError) { rFail++; tStats[item.role].tot++; continue; }
+        const sig = JSON.stringify(vouchers.map((v) => ({ cat: v.docCategory, inv: v.invoiceNo, tot: v.grandTotal, items: v.items?.length || 0, p: v.partyName })));
+        if (sigBySha.has(item.sha) && sigBySha.get(item.sha) !== sig) roundDrift++;
+        sigBySha.set(item.sha, sig);
+        for (const v of vouchers) {
+          const chk = validateVoucher(v);
+          if (chk.status === "PASS") { rPass++; tStats[item.role].ok++; }
+          else if (chk.status === "WARN") { rWarn++; tStats[item.role].ok++; }
+          else rFail++;
+          tStats[item.role].tot++;
+        }
+      }
+      const tr = tStats.TRAIN.tot ? (tStats.TRAIN.ok / tStats.TRAIN.tot) * 100 : 100;
+      const ho = tStats.HOLDOUT.tot ? (tStats.HOLDOUT.ok / tStats.HOLDOUT.tot) * 100 : 100;
+      const gap = Number((tr - ho).toFixed(2));
+      roundSummaries.push({ round: r, seed, firstFile: path.basename(order[0].filePath), pass: rPass, warn: rWarn, fail: rFail, trainOkPct: Number(tr.toFixed(2)), holdoutOkPct: Number(ho.toFixed(2)), overfitGapPct: gap });
+      console.log(`Round ${r}/${shuffleRounds} (seed=${seed}, first=${path.basename(order[0].filePath)}): pass=${rPass} warn=${rWarn} fail=${rFail} train=${tr.toFixed(2)}% holdout=${ho.toFixed(2)}% gap=${gap}%`);
+    }
+    const last = roundSummaries[roundSummaries.length - 1];
+    const permOut = {
+      mode: apiUrl ? "LIVE_API_SHUFFLED" : "OFFLINE_REAL_OCR_SHUFFLED",
+      uniqueFiles: candidates.length,
+      shuffleRounds,
+      totalEvaluations: candidates.length * shuffleRounds,
+      permutationDriftCount: roundDrift,
+      overfitAlarm: Boolean(last && last.overfitGapPct > 8),
+      rounds: roundSummaries,
+    };
+    if (outPath) {
+      fs.mkdirSync(path.dirname(outPath), { recursive: true });
+      fs.writeFileSync(outPath, JSON.stringify(permOut, null, 2) + "\n", "utf8");
+    }
+    console.log("\n=== PERMUTATION SUMMARY ===");
+    console.log(JSON.stringify(permOut, null, 2));
+    return;
   }
 
   let passCount = 0;

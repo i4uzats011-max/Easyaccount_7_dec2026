@@ -6904,9 +6904,16 @@ export function SalesInvoiceStudio({
       if (currentEntity?.gstin) fd.append("entityGstin", currentEntity.gstin);
       fd.append("voucherTypeHint", voucherType);
       const existingBills = allVouchers
-        .map((v) => String(v.supplier_invoice_no || v.voucher_number || "").trim())
+        .filter((v) => !currentEntity?.id || !v.entity_id || v.entity_id === currentEntity.id)
+        .map((v) => {
+          const invNo = String(v.supplier_invoice_no || v.voucher_number || "").trim().toUpperCase();
+          if (!invNo) return "";
+          const pKey = String(v.party_gstin || v.party_name || "").trim().toUpperCase();
+          // Always scope duplicate detection by Party + Invoice No. so two different parties sharing "1"/"3" never collide!
+          return pKey ? `${pKey}::${invNo}` : "";
+        })
         .filter(Boolean)
-        .slice(0, 500);
+        .slice(0, 1500);
       fd.append("existingBillNos", JSON.stringify(existingBills));
 
       const res = await fetch("/api/ml/parse-document", { method: "POST", body: fd });
