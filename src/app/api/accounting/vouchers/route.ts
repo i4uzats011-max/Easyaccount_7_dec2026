@@ -1694,7 +1694,7 @@ export async function POST(request: Request) {
         extraPatch.packingList = d.packingList;
         extraPatch.packingListSummary = computePackingSummary(d.packingList as PackingListData);
       }
-      await tx
+      const [updatedArc] = await tx
         .update(importDocumentArchives)
         .set({
           voucher_id: created.id,
@@ -1709,7 +1709,62 @@ export async function POST(request: Request) {
             eq(importDocumentArchives.id, d.importArchiveId),
             eq(importDocumentArchives.tenant_id, d.tenantId)
           )
-        );
+        )
+        .returning({ extra: importDocumentArchives.extra_unstructured_jsonb });
+
+      // Auto-link raw uploaded PDF/image file stored on VPS during parse-document directly to this voucher
+      // so the original document is permanently downloadable even if the user refreshed the browser!
+      const extraObj =
+        updatedArc?.extra && typeof updatedArc.extra === "object"
+          ? (updatedArc.extra as Record<string, unknown>)
+          : null;
+      const stagedAtt =
+        extraObj?.stagedAttachment && typeof extraObj.stagedAttachment === "object"
+          ? (extraObj.stagedAttachment as {
+              fileId?: string;
+              relativePath?: string;
+              fileName?: string;
+              mimeType?: string;
+              fileSize?: number;
+            })
+          : null;
+      if (stagedAtt?.fileId && stagedAtt.relativePath && stagedAtt.fileName) {
+        const existingAtt = await tx
+          .select({ id: voucherAttachments.id })
+          .from(voucherAttachments)
+          .where(
+            and(
+              eq(voucherAttachments.tenant_id, d.tenantId),
+              eq(voucherAttachments.voucher_id, created.id),
+              eq(voucherAttachments.file_id, stagedAtt.fileId)
+            )
+          )
+          .limit(1);
+        if (existingAtt.length === 0) {
+          const [attRow] = await tx
+            .insert(voucherAttachments)
+            .values({
+              tenant_id: d.tenantId,
+              entity_id: d.entityId,
+              voucher_id: created.id,
+              provider: "VPS_SERVER",
+              file_id: stagedAtt.fileId,
+              file_name: stagedAtt.fileName,
+              mime_type: stagedAtt.mimeType || "application/octet-stream",
+              file_size: Number(stagedAtt.fileSize || 0),
+              folder_path: stagedAtt.relativePath,
+              web_view_link: "/api/byos/file/pending",
+              verified: true,
+            })
+            .returning({ id: voucherAttachments.id });
+          if (attRow?.id) {
+            await tx
+              .update(voucherAttachments)
+              .set({ web_view_link: `/api/byos/file/${attRow.id}` })
+              .where(eq(voucherAttachments.id, attRow.id));
+          }
+        }
+      }
     }
 
     // 4. Create future-FY Prepaid Expense Amortization Journal Voucher(s) so next year utilizes the exact asset portion

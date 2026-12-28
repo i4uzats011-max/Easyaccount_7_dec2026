@@ -121,6 +121,7 @@ export function GstJournalPaymentConfigModal({
   const [partyDropdownOpen, setPartyDropdownOpen] = useState(false);
   const [partyHighlightIdx, setPartyHighlightIdx] = useState(0);
   const [showPartyDetails, setShowPartyDetails] = useState(false);
+  const [showOtherDetails, setShowOtherDetails] = useState(false);
   const [gstVerifyBusy, setGstVerifyBusy] = useState(false);
   const [gstVerifyMsg, setGstVerifyMsg] = useState<{ ok: boolean; text: string } | null>(null);
   const [createdParties, setCreatedParties] = useState<PartyProfile[]>([]);
@@ -1332,20 +1333,91 @@ export function GstJournalPaymentConfigModal({
                   className="w-full rounded-lg border border-slate-300 px-2 py-1 font-mono text-[11px]"
                 />
               </div>
-              <div className={`${config.billAllocType !== "NONE" ? "sm:col-span-3" : "sm:col-span-7"} text-[10px] text-slate-500 truncate`}>
-                {config.partyPan || config.partyState || config.partyAddress ? (
-                  <span>
-                    {config.partyPan ? `PAN: ${config.partyPan}` : ""}
-                    {config.partyPan && config.partyState ? " • " : ""}
-                    {config.partyState || ""}
-                    {config.partyPincode ? ` - ${config.partyPincode}` : ""}
-                    {config.partyAddress ? ` • ${config.partyAddress}` : ""}
-                  </span>
-                ) : (
-                  <span>Pick a Party Master or expand Address &amp; PAN to store complete issuer details.</span>
-                )}
+              <div className={`${config.billAllocType !== "NONE" ? "sm:col-span-3" : "sm:col-span-7"} flex flex-wrap items-center justify-between gap-2 text-[10px] text-slate-500`}>
+                <span className="truncate">
+                  {config.partyPan || config.partyState || config.partyAddress
+                    ? `${config.partyPan ? `PAN: ${config.partyPan}` : ""}${config.partyPan && config.partyState ? " • " : ""}${config.partyState || ""}${config.partyPincode ? ` - ${config.partyPincode}` : ""}`
+                    : "Pick a Party Master or expand details."}
+                </span>
+                <button
+                  type="button"
+                  onClick={() => setShowOtherDetails((v) => !v)}
+                  className={`shrink-0 inline-flex items-center gap-1 rounded-md border px-2 py-1 text-[10px] font-bold transition ${
+                    showOtherDetails
+                      ? "border-[#4c3cce] bg-indigo-50 text-[#4c3cce]"
+                      : "border-slate-300 bg-white text-slate-700 hover:bg-indigo-50 hover:text-[#4c3cce]"
+                  }`}
+                >
+                  {showOtherDetails ? "Hide Other Details ▲" : "Other Details (PO, Veh, Bill) ▼"}
+                </button>
               </div>
             </div>
+
+            {showOtherDetails && (
+              <div className="space-y-2 rounded-lg border border-indigo-200 bg-indigo-50/40 p-2.5">
+                <div className="flex flex-wrap items-center justify-between gap-2 border-b border-indigo-100 pb-1.5">
+                  <span className="text-[10px] font-bold uppercase tracking-wide text-indigo-900">
+                    Optional Party Bill / PO / Vehicle Details
+                  </span>
+                  <label className="inline-flex items-center gap-1.5 cursor-pointer rounded-full border border-indigo-200 bg-white px-2.5 py-0.5 text-[10px] font-bold text-slate-700">
+                    <input
+                      type="checkbox"
+                      checked={Boolean(config.showOtherDetailsOnPrint)}
+                      onChange={(e) => onChange({ ...config, showOtherDetailsOnPrint: e.target.checked })}
+                      className="accent-[#4c3cce]"
+                    />
+                    {config.showOtherDetailsOnPrint ? "Show on Voucher / Bill" : "Internal Only (Hidden on Print)"}
+                  </label>
+                </div>
+                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2.5">
+                  <div>
+                    <label className="block font-semibold text-slate-700 mb-0.5 text-[10px]">PO / Purchase Order No. (Optional)</label>
+                    <input
+                      value={config.poOrderNo || ""}
+                      onChange={(e) => onChange({ ...config, poOrderNo: e.target.value })}
+                      placeholder="PO / Order Ref No."
+                      className="w-full rounded-lg border border-slate-300 bg-white px-2 py-1 font-mono text-[11px]"
+                    />
+                  </div>
+                  <div>
+                    <label className="block font-semibold text-slate-700 mb-0.5 text-[10px]">Effective Date (Optional)</label>
+                    <input
+                      type="date"
+                      value={config.effectiveDate || ""}
+                      onChange={(e) => onChange({ ...config, effectiveDate: e.target.value })}
+                      className="w-full rounded-lg border border-slate-300 bg-white px-2 py-1 font-mono text-[11px]"
+                    />
+                  </div>
+                  <div>
+                    <label className="block font-semibold text-slate-700 mb-0.5 text-[10px]">Vehicle No. (Optional)</label>
+                    <input
+                      value={config.vehicleNo || ""}
+                      onChange={(e) => onChange({ ...config, vehicleNo: e.target.value.toUpperCase() })}
+                      placeholder="DL01AB1234"
+                      className="w-full rounded-lg border border-emerald-300 bg-white px-2 py-1 font-mono uppercase text-[11px]"
+                    />
+                  </div>
+                  <div>
+                    <label className="block font-semibold text-slate-700 mb-0.5 text-[10px]">LR / Dispatch No. (Optional)</label>
+                    <input
+                      value={config.lrNo || ""}
+                      onChange={(e) => onChange({ ...config, lrNo: e.target.value })}
+                      placeholder="Bilty / LR No."
+                      className="w-full rounded-lg border border-slate-300 bg-white px-2 py-1 font-mono text-[11px]"
+                    />
+                  </div>
+                  <div className="sm:col-span-2 lg:col-span-4">
+                    <label className="block font-semibold text-slate-700 mb-0.5 text-[10px]">Party Bill Details / Other Notes (Optional)</label>
+                    <input
+                      value={config.partyBillDetails || ""}
+                      onChange={(e) => onChange({ ...config, partyBillDetails: e.target.value })}
+                      placeholder="Supplier bill ref, challan, site/project note, or internal remarks..."
+                      className="w-full rounded-lg border border-slate-300 bg-white px-2 py-1 text-[11px]"
+                    />
+                  </div>
+                </div>
+              </div>
+            )}
 
             {showPartyDetails && (
               <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2.5 rounded-lg border border-slate-200 bg-slate-50 p-2.5">

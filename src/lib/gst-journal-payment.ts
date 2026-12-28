@@ -373,6 +373,12 @@ export interface GstEntryConfig {
   placeOfSupply: string;
   referenceNo: string;
   referenceDate: string;
+  poOrderNo?: string;
+  effectiveDate?: string;
+  vehicleNo?: string;
+  lrNo?: string;
+  partyBillDetails?: string;
+  showOtherDetailsOnPrint?: boolean;
   billOfEntryNo: string;
   billOfEntryDate: string;
   portCode: string;

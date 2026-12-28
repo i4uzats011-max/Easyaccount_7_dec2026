@@ -7,6 +7,7 @@ function round2(n: number): number {
 export type CreditNoteReason =
   | "SALES_RETURN_PHYSICAL"
   | "VALUE_REDUCTION_PRICE_DIFF"
+  | "SUPPLIER_PRICE_ESCALATION_PURCHASE"
   | "COMMERCIAL_CN_NO_GST";
 
 export type DebitNoteReason =
@@ -48,6 +49,17 @@ export const CREDIT_DEBIT_NOTE_CATALOG: NoteReasonMeta[] = [
     ledgerPool: "LIABILITY",
     gstSection: "GSTR-1 Table 9B (CDNR/CDNUR) — Sec 34(1)",
     description: "Reduces invoice value due to damaged goods, shortage, or agreed price discount. Stock unchanged; reverses Output Liability Ledger.",
+  },
+  {
+    code: "SUPPLIER_PRICE_ESCALATION_PURCHASE",
+    noteType: "CREDIT_NOTE",
+    label: "Purchase Rate Increase / Supplementary Note (Supplier Raised Price)",
+    affectsInventory: "NONE",
+    reversesGst: true,
+    ledgerPool: "CREDIT",
+    gstSection: "GSTR-2B / GSTR-3B Table 4(A) Additional ITC — Sec 34(3)",
+    description:
+      "Supplier raises rate/price on an earlier purchase bill: debits Purchase Price Revision & Input Credit GST, credits Supplier (increases payable). Note: under GST law, supplier issues a Debit Note for upward price revision.",
   },
   {
     code: "COMMERCIAL_CN_NO_GST",
@@ -162,8 +174,16 @@ export function buildCreditOrDebitNote(input: {
   const lines: ComputedNoteLine[] = [];
   const isCreditNote = meta.noteType === "CREDIT_NOTE";
   const isSalesDebitNote = meta.code === "UPWARD_PRICE_REVISION_SALES";
+  const isPurchaseRateIncreaseNote = meta.code === "SUPPLIER_PRICE_ESCALATION_PURCHASE";
 
-  if (isCreditNote) {
+  if (isPurchaseRateIncreaseNote) {
+    // Purchase Rate Increase: Dr Purchase Revision + Dr Input Credit GST -> Cr Supplier
+    lines.push({ side: "Dr", label: "Purchase Price Escalation A/c", accountId: input.baseLedgerId, amount: taxable });
+    if (igstAmount > 0) lines.push({ side: "Dr", label: `Input IGST Credit (${rate}%)`, accountId: routing?.igstLedgerId || "", amount: igstAmount });
+    if (cgstAmount > 0) lines.push({ side: "Dr", label: `Input CGST Credit (${(rate / 2).toFixed(2)}%)`, accountId: routing?.cgstLedgerId || "", amount: cgstAmount });
+    if (sgstAmount > 0) lines.push({ side: "Dr", label: `Input SGST Credit (${(rate / 2).toFixed(2)}%)`, accountId: routing?.sgstLedgerId || "", amount: sgstAmount });
+    lines.push({ side: "Cr", label: input.partyName || "Supplier", accountId: input.partyLedgerId, amount: grossTotal });
+  } else if (isCreditNote) {
     // Dr Sales Return / Variance + Dr Output Liability GST -> Cr Customer
     lines.push({ side: "Dr", label: meta.affectsInventory === "IN" ? "Sales Return A/c" : "Price Variance / Allowance A/c", accountId: input.baseLedgerId, amount: taxable });
     if (igstAmount > 0) lines.push({ side: "Dr", label: `Output IGST (${rate}%)`, accountId: routing?.igstLedgerId || "", amount: igstAmount });

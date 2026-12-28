@@ -736,8 +736,60 @@ export function MultiInvoiceBatchQueue({
                               </span>
                             )}
                             {inv.archiveId && (
-                              <span className="inline-block rounded bg-indigo-100 text-indigo-900 px-1.5 py-0.5 text-[9px] font-mono font-semibold">
-                                JSONB
+                              <span className="inline-block rounded bg-indigo-100 text-indigo-900 px-1.5 py-0.5 text-[9px] font-mono font-semibold" title="Saved in VPS Vault & auto-attaches on Save">
+                                VPS PDF
+                              </span>
+                            )}
+                            {inv.docCategory && inv.docCategory !== "TAX_INVOICE" && inv.docCategory !== "CREDIT_DEBIT_NOTE" && (
+                              <span className="inline-block rounded bg-purple-100 text-purple-900 border border-purple-200 px-1.5 py-0.5 text-[9px] font-bold">
+                                {inv.docCategory.replace(/_/g, " ")}
+                              </span>
+                            )}
+                            {inv.partyVerification && (
+                              <span
+                                className={`inline-block rounded px-1.5 py-0.5 text-[9px] font-bold ${
+                                  inv.partyVerification.status === "INVALID_GSTIN"
+                                    ? "bg-rose-100 text-rose-900"
+                                    : inv.partyVerification.status === "CREATE_NEW_PARTY" || inv.partyVerification.status === "UNVERIFIED_NO_GSTIN"
+                                      ? "bg-amber-100 text-amber-900"
+                                      : "bg-emerald-100 text-emerald-900"
+                                }`}
+                                title={inv.partyVerification.note || inv.partyVerification.status}
+                              >
+                                {inv.partyVerification.status === "VERIFIED_GSTIN_DB"
+                                  ? "Party: GST DB ✓"
+                                  : inv.partyVerification.status === "VERIFIED_PARTY_NAME_DB"
+                                    ? "Party: Name DB ✓"
+                                    : inv.partyVerification.status === "VERIFIED_GSTIN_API" || inv.partyVerification.status === "VERIFIED_GSTIN_CACHE"
+                                      ? "Party: GST Verified"
+                                      : inv.partyVerification.status === "INVALID_GSTIN"
+                                        ? "Bad GSTIN!"
+                                        : inv.partyVerification.status === "CREATE_NEW_PARTY"
+                                          ? "+ New Party"
+                                          : "No GSTIN"}
+                              </span>
+                            )}
+                            {inv.itemVerificationPlan && inv.itemVerificationPlan.length > 0 && (() => {
+                              const matched = inv.itemVerificationPlan.filter((it) => it.matchedMasterItemId).length;
+                              const total = inv.itemVerificationPlan.length;
+                              const toCreate = total - matched;
+                              return (
+                                <span
+                                  className={`inline-block rounded px-1.5 py-0.5 text-[9px] font-mono font-bold ${
+                                    toCreate === 0 ? "bg-emerald-100 text-emerald-900" : "bg-sky-100 text-sky-900"
+                                  }`}
+                                  title={`${matched} matched in DB, ${toCreate} new item(s) ready to create`}
+                                >
+                                  Items {matched}/{total}{toCreate > 0 ? ` (+${toCreate})` : ""}
+                                </span>
+                              );
+                            })()}
+                            {inv.gstinStateCheck?.supplierTaxMismatch && (
+                              <span
+                                className="inline-block rounded bg-rose-100 text-rose-900 border border-rose-300 px-1.5 py-0.5 text-[9px] font-bold"
+                                title={inv.gstinStateCheck.note}
+                              >
+                                IGST/CGST Mismatch
                               </span>
                             )}
                           </div>

@@ -122,6 +122,22 @@ export async function POST(request: Request) {
     if (provider === "VPS_SERVER") {
       const saved = [];
       for (const file of files) {
+        // Dedupe so auto-linked VPS staged PDF + client Save re-upload never attach the same file twice!
+        const [dupAtt] = await db
+          .select()
+          .from(voucherAttachments)
+          .where(
+            and(
+              eq(voucherAttachments.tenant_id, tenantId),
+              eq(voucherAttachments.voucher_id, voucherId),
+              eq(voucherAttachments.file_name, file.name)
+            )
+          )
+          .limit(1);
+        if (dupAtt && Number(dupAtt.file_size || 0) === file.size) {
+          saved.push(dupAtt);
+          continue;
+        }
         const bytes = new Uint8Array(await file.arrayBuffer());
         const stored = await saveFileToVpsStorage({
           tenantId,

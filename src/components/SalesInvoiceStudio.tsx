@@ -870,10 +870,11 @@ export function SalesInvoiceStudio({
     [isNote, noteReasonOptions, noteReason]
   );
   const isSalesDebitNote = isDebitNote && noteMeta?.code === "UPWARD_PRICE_REVISION_SALES";
+  const isPurchaseRateIncreaseNote = isCreditNote && noteMeta?.code === "SUPPLIER_PRICE_ESCALATION_PURCHASE";
   const isCommercialNote = isNote && noteMeta !== null && !noteMeta.reversesGst;
   const isPartyDebit = isSales || isDebitNote;
-  const useRevenueSide = isSales || isCreditNote || isSalesDebitNote;
-  const taxPoolIsOutput = isSales || isCreditNote || isSalesDebitNote;
+  const useRevenueSide = isSales || (isCreditNote && !isPurchaseRateIncreaseNote) || isSalesDebitNote;
+  const taxPoolIsOutput = isSales || (isCreditNote && !isPurchaseRateIncreaseNote) || isSalesDebitNote;
   const activeEntryDirection: "IN" | "OUT" | "NONE" = isSales
     ? "OUT"
     : isCreditNote
@@ -1289,6 +1290,8 @@ export function SalesInvoiceStudio({
   const invoiceFormRef = useRef<HTMLDivElement | null>(null);
   const [voucherNoCustomized, setVoucherNoCustomized] = useState(false);
   const [showOtherBillDetails, setShowOtherBillDetails] = useState(false);
+  const [partyBillDetails, setPartyBillDetails] = useState("");
+  const [showOtherDetailsOnPrint, setShowOtherDetailsOnPrint] = useState(false);
   const [showPackingModal, setShowPackingModal] = useState(false);
   const [packingList, setPackingList] = useState<PackingListData>(() =>
     makeEmptyPackingList(isSales ? "DISPATCH" : "RECEIVE")
@@ -1615,7 +1618,11 @@ export function SalesInvoiceStudio({
   const partyGroupAccounts = useMemo(() => {
     const preferredGroup = useRevenueSide ? "ASSET" : "LIABILITY";
     const matching = accounts.filter((a) => a.account_group === preferredGroup);
-    return matching.length > 0 ? matching : accounts;
+    // Avoid accidentally defaulting Party Ledger to a GST/TDS/tax ledger (e.g. "GST Liability SGST 9%")
+    const nonTaxMatching = matching.filter(
+      (a) => !/\b(?:cgst|sgst|igst|utgst|gst\s+(?:liability|credit|cash|rcm|blocked|reversal|ims)|tds|tcs|duties\s*&\s*taxes)\b/i.test(`${a.name || ""} ${a.sub_group || ""}`)
+    );
+    return nonTaxMatching.length > 0 ? nonTaxMatching : matching.length > 0 ? matching : accounts;
   }, [accounts, useRevenueSide]);
   const [partyGlId, setPartyGlId] = useState("");
   // Party selection
@@ -2143,14 +2150,8 @@ export function SalesInvoiceStudio({
         if (cancelled || !json?.providers) return;
         const list = json.providers as typeof byosProviders;
         setByosProviders(list);
-        const linkedCloud = list.find(
-          (p) =>
-            (p.provider === "GOOGLE_DRIVE" || p.provider === "ONEDRIVE" || p.provider === "DROPBOX") &&
-            p.connection?.status === "CONNECTED"
-        );
-        if (linkedCloud) {
-          setAttachDestination(linkedCloud.provider as typeof attachDestination);
-        }
+        // Keep VPS_SERVER as reliable default so PDF attachments never fail silently on expired OAuth cloud tokens;
+        // users can still switch to Google Drive / OneDrive / Dropbox explicitly.
       })
       .catch(() => {});
     return () => {
@@ -2769,11 +2770,48 @@ export function SalesInvoiceStudio({
   useEffect(() => {
     queueMicrotask(() => {
       setVoucherNoCustomized(false);
+      if (!alteringVoucher && !pendingContainerBundle) {
+        setSyncShipWithReg(true);
+        setSyncDispatchWithReg(true);
+      }
       setPackingList((prev) =>
         prev.entries.length === 0 ? { ...prev, direction: isSales ? "DISPATCH" : "RECEIVE" } : prev
       );
     });
-  }, [currentEntity?.id, voucherType, isSales]);
+  }, [currentEntity?.id, voucherType, isSales, alteringVoucher, pendingContainerBundle]);
+
+  // On Purchase / Debit Note / Credit Note, default Ship To to our active company's address
+  useEffect(() => {
+    if (isSales || isJournal || isStockJournal || alteringVoucher || pendingContainerBundle) return;
+    if (!currentEntity || !syncShipWithReg) return;
+    const compState =
+      getGstStateName(currentEntity.state_code || (currentEntity.gstin || "").slice(0, 2)) ||
+      "";
+    const compPin = normalizePincode(
+      currentEntity.pincode || extractPincodeFromText(currentEntity.address)
+    );
+    const compPhone = features.invoiceFormatConfig?.companyPhone || "";
+    queueMicrotask(() => {
+      setConsigneeName(currentEntity.name || "");
+      setConsigneeAddress(currentEntity.address || "");
+      setConsigneeGstin(currentEntity.gstin || "");
+      setConsigneeState(compState);
+      setConsigneePincode(compPin);
+      setConsigneePhone(compPhone);
+      if (isValidIndianPincode(compPin)) {
+        setToPincode(compPin);
+      }
+    });
+  }, [
+    isSales,
+    isJournal,
+    isStockJournal,
+    alteringVoucher,
+    pendingContainerBundle,
+    syncShipWithReg,
+    currentEntity,
+    features.invoiceFormatConfig?.companyPhone,
+  ]);
 
   const alterKey = alteringVoucher
     ? `${alteringVoucher.id}::${alteringInventoryLines.length}::${alteringLines.length}`
@@ -2858,6 +2896,8 @@ export function SalesInvoiceStudio({
     const alterNarr = alteringVoucher.narration || "";
     setNarration(alterNarr);
     const refFromNarr = alterNarr.match(/\|\s*(?:Ref|PO)\s*:\s*([^|\n]+)/i)?.[1]?.trim() || "";
+    const billDetailsFromNarr = alterNarr.match(/\|\s*Bill Details\s*:\s*([^|\n]+)/i)?.[1]?.trim() || "";
+    setPartyBillDetails(billDetailsFromNarr);
     if (refFromNarr) {
       setReferenceNo(refFromNarr);
     } else if (alteringVoucher.voucher_type === "SALES" && alteringVoucher.supplier_invoice_no && alteringVoucher.supplier_invoice_no !== alteringVoucher.voucher_number) {
@@ -4690,14 +4730,31 @@ export function SalesInvoiceStudio({
       return true;
     });
     if (uniqueFiles.length > 0 && (overrideFiles?.length || attachDestination !== "SHARE_URL")) {
+      const requestedProvider = attachDestination === "SHARE_URL" ? "VPS_SERVER" : attachDestination;
       const fd = new FormData();
       fd.set("tenantId", tenantId);
       fd.set("entityId", currentEntity.id);
       fd.set("voucherId", voucherId);
-      fd.set("provider", attachDestination === "SHARE_URL" ? "VPS_SERVER" : attachDestination);
+      fd.set("provider", requestedProvider);
       uniqueFiles.forEach((f) => fd.append("files", f));
       const res = await fetch("/api/byos/attach", { method: "POST", body: fd });
       if (!res.ok) {
+        // Automatic VPS fallback if a linked cloud provider failed (expired OAuth/quota) so PDFs are NEVER dropped!
+        if (requestedProvider !== "VPS_SERVER") {
+          const fallbackFd = new FormData();
+          fallbackFd.set("tenantId", tenantId);
+          fallbackFd.set("entityId", currentEntity.id);
+          fallbackFd.set("voucherId", voucherId);
+          fallbackFd.set("provider", "VPS_SERVER");
+          uniqueFiles.forEach((f) => fallbackFd.append("files", f));
+          const fbRes = await fetch("/api/byos/attach", { method: "POST", body: fallbackFd });
+          if (fbRes.ok) {
+            setUploadFiles(null);
+            setContainerStagedFiles([]);
+            onStatus(`Cloud upload unavailable — saved ${uniqueFiles.length} PDF(s) safely on VPS Server instead ✓`);
+            return { savedCount: uniqueFiles.length, names: uniqueFiles.map((f) => f.name) };
+          }
+        }
         const err = await res.json().catch(() => ({}));
         onError(typeof err.error === "string" ? err.error : "Attachment upload failed");
         return { savedCount: 0, names: [] };
@@ -4844,7 +4901,16 @@ export function SalesInvoiceStudio({
           tenantId,
           entityId: currentEntity.id,
           postingDate,
-          narration: narration || gstMeta?.autoNarration || (referenceNo ? `Ref: ${referenceNo}` : "Journal Voucher"),
+          effectiveDate: (gstMeta && jvGstConfig?.effectiveDate) || (effectiveDateCustomized ? effectiveDate : postingDate),
+          vehicleNo: ((gstMeta && jvGstConfig?.vehicleNo) || ewbVehicleNo || "").replace(/\s+/g, "").toUpperCase(),
+          dueDate: resolvedDueDate || "",
+          narration: (() => {
+            const base = narration || gstMeta?.autoNarration || (referenceNo ? `PO/Ref: ${referenceNo}` : "Journal Voucher");
+            const poVal = (gstMeta && jvGstConfig?.poOrderNo?.trim()) || referenceNo.trim();
+            const billDetVal = (gstMeta && jvGstConfig?.partyBillDetails?.trim()) || partyBillDetails.trim();
+            const withPo = poVal && !base.includes(poVal) ? `${base} [PO/Ref: ${poVal}]` : base;
+            return billDetVal && !withPo.includes(billDetVal) ? `${withPo} | Bill Details: ${billDetVal}` : withPo;
+          })(),
           partyName:
             gstMeta && jvGstConfig?.partyName?.trim()
               ? jvGstConfig.partyName.trim()
@@ -4856,11 +4922,11 @@ export function SalesInvoiceStudio({
                   ? jvGstConfig?.partyGstin?.trim() || ""
                   : "",
                 placeOfSupply: jvGstConfig?.placeOfSupply || "",
-                supplierInvoiceNo: jvGstConfig?.referenceNo?.trim() || referenceNo || "",
-                supplierInvoiceDate: jvGstConfig?.referenceDate || postingDate,
+                supplierInvoiceNo: jvGstConfig?.referenceNo?.trim() || supplierInvoiceNo.trim() || referenceNo.trim() || "",
+                supplierInvoiceDate: jvGstConfig?.referenceDate || supplierInvoiceDate || postingDate,
                 gstRegistrationType: gstMeta.gstRegistrationType,
                 countryOfResidence: gstMeta.countryOfResidence,
-                paymentTermsDays: gstMeta.paymentTermsDays,
+                paymentTermsDays: Number(gstMeta.paymentTermsDays) || Number(paymentTermsDays) || 0,
                 taxableAmount: gstMeta.taxableAmount || jvTotals.dr,
                 gstAmount: gstMeta.gstAmount,
                 igstAmount: gstMeta.igstAmount,
@@ -4889,7 +4955,8 @@ export function SalesInvoiceStudio({
                 placeOfSupply: buyerState || "",
                 countryOfResidence: partyRegType === "Overseas" ? "Foreign" : "India",
                 paymentTermsDays: Number(paymentTermsDays) || 0,
-                supplierInvoiceNo: referenceNo.trim(),
+                supplierInvoiceNo: supplierInvoiceNo.trim() || referenceNo.trim(),
+                supplierInvoiceDate: supplierInvoiceDate || postingDate,
                 taxableAmount: jvTotals.dr,
                 gstAmount: 0,
               }),
@@ -5192,7 +5259,7 @@ export function SalesInvoiceStudio({
                   taxAmt: a.taxAmt,
                 })),
               });
-          const reverseNoteTax = isNote && !isSalesDebitNote;
+          const reverseNoteTax = isNote && !isSalesDebitNote && !isPurchaseRateIncreaseNote;
           lines.push(
             ...autoSplit.lines.map((tl) =>
               reverseNoteTax ? { ...tl, debit: tl.credit, credit: tl.debit } : tl
@@ -5295,9 +5362,10 @@ export function SalesInvoiceStudio({
           dueDate: resolvedDueDate,
           narration: (() => {
             const cleanRef = referenceNo.trim();
+            const cleanBillDet = partyBillDetails.trim();
             const baseNarr =
               narration.trim() ||
-              `${isServiceJvPost ? "Service Bill JV" : activeSeries.name}${!isSales && supplierInvoiceNo.trim() ? ` | Party Bill: ${supplierInvoiceNo.trim()}` : ""}${!isSales && isImportExportContext && boeNumber ? ` | BOE: ${boeNumber} (${boePortCode})` : ""}${isSales && isImportExportContext && shippingBillNo ? ` | SB: ${shippingBillNo} (${exportTaxMode})` : ""}${cleanRef ? ` | Ref: ${cleanRef}` : ""} — ${computed.rowDetails
+              `${isServiceJvPost ? "Service Bill JV" : activeSeries.name}${!isSales && supplierInvoiceNo.trim() ? ` | Party Bill: ${supplierInvoiceNo.trim()}` : ""}${!isSales && isImportExportContext && boeNumber ? ` | BOE: ${boeNumber} (${boePortCode})` : ""}${isSales && isImportExportContext && shippingBillNo ? ` | SB: ${shippingBillNo} (${exportTaxMode})` : ""}${cleanRef ? ` | Ref: ${cleanRef}` : ""}${cleanBillDet ? ` | Bill Details: ${cleanBillDet}` : ""} — ${computed.rowDetails
                 .map((r) => r.description)
                 .filter(Boolean)
                 .join(", ")}`;
@@ -5305,7 +5373,11 @@ export function SalesInvoiceStudio({
               cleanRef && !baseNarr.toLowerCase().includes(cleanRef.toLowerCase())
                 ? `${baseNarr} | Ref: ${cleanRef}`
                 : baseNarr;
-            return (withRef + fxNote).slice(0, 7800);
+            const withBillDet =
+              cleanBillDet && !withRef.toLowerCase().includes(cleanBillDet.toLowerCase())
+                ? `${withRef} | Bill Details: ${cleanBillDet}`
+                : withRef;
+            return (withBillDet + fxNote).slice(0, 7800);
           })(),
           partyName: partyName || "Cash / Walk-in Customer",
           partyGstin: isGstActive ? partyGstin : "",
@@ -5457,6 +5529,18 @@ export function SalesInvoiceStudio({
         setBillCustomFields([]);
         setDispatchCustomFields([]);
         setShipToCustomFields([]);
+        setPartyBillDetails("");
+        setShowOtherDetailsOnPrint(false);
+        setSyncShipWithReg(true);
+        setSyncDispatchWithReg(true);
+        if (!isSales) {
+          setDispatchFromName("");
+          setDispatchFromAddress("");
+          setDispatchFromGstin("");
+          setDispatchFromState("");
+          setDispatchFromPincode("");
+          setDispatchFromPhone("");
+        }
         setAs11RateMeta(null);
         setBoeDutySeparateMode(false);
         setBoeBcdInr("");
@@ -5576,6 +5660,18 @@ export function SalesInvoiceStudio({
             setBillCustomFields([]);
             setDispatchCustomFields([]);
             setShipToCustomFields([]);
+            setPartyBillDetails("");
+            setShowOtherDetailsOnPrint(false);
+            setSyncShipWithReg(true);
+            setSyncDispatchWithReg(true);
+            if (!isSales) {
+              setDispatchFromName("");
+              setDispatchFromAddress("");
+              setDispatchFromGstin("");
+              setDispatchFromState("");
+              setDispatchFromPincode("");
+              setDispatchFromPhone("");
+            }
             setAs11RateMeta(null);
             setBoeDutySeparateMode(false);
             setBoeBcdInr("");
@@ -6424,7 +6520,7 @@ export function SalesInvoiceStudio({
       copyBadge: cfg.copyBadge || "ORIGINAL FOR RECIPIENT",
       invoiceNumber: invNo,
       invoiceDate: postingDate,
-      effectiveDate,
+      effectiveDate: showOtherDetailsOnPrint ? effectiveDate : undefined,
       partyBillNo: !isSales && supplierInvoiceNo.trim() ? supplierInvoiceNo.trim() : undefined,
       partyBillDate: !isSales ? supplierInvoiceDate : undefined,
       dueDate,
@@ -6452,19 +6548,26 @@ export function SalesInvoiceStudio({
       partyAddress: buyerAddress,
       partyState: buyerState,
       partyPincode: partyPincode || (isSales ? toPincode : fromPincode),
-      shipToName: showShipTo && consigneeName ? consigneeName : (isSales ? partyName || "Same as Buyer" : currentEntity?.name || "Main Warehouse"),
-      shipToAddress: showShipTo && consigneeAddress ? consigneeAddress : (isSales ? buyerAddress : currentEntity?.address || ""),
-      shipToGstin: showShipTo && consigneeGstin ? consigneeGstin : (isSales ? partyGstin : currentEntity?.gstin || ""),
+      shipToName: consigneeName ? consigneeName : (isSales ? partyName || "Same as Buyer" : currentEntity?.name || "Main Warehouse"),
+      shipToAddress: consigneeAddress ? consigneeAddress : (isSales ? buyerAddress : currentEntity?.address || ""),
+      shipToGstin: consigneeGstin ? consigneeGstin : (isSales ? partyGstin : currentEntity?.gstin || ""),
       shipToState: consigneeState || (isSales ? buyerState : GST_STATE_NAMES[ownState] || currentEntity?.state_code || ""),
       shipToPincode: consigneePincode || toPincode,
-      shipToPhone: consigneePhone || (!isSales ? "" : partyPhone),
-      dispatchFromName: (showDispatchFrom || dispatchFromName || dispatchFromAddress) ? (dispatchFromName || (isSales ? currentEntity?.name : partyName)) : undefined,
-      dispatchFromAddress: (showDispatchFrom || dispatchFromAddress) ? dispatchFromAddress : undefined,
-      dispatchFromGstin: (showDispatchFrom || dispatchFromGstin) ? dispatchFromGstin : undefined,
-      dispatchFromState: dispatchFromState || undefined,
-      dispatchFromPincode: dispatchFromPincode || fromPincode || undefined,
-      dispatchFromPhone: dispatchFromPhone || undefined,
-      billCustomFields,
+      shipToPhone: consigneePhone || (!isSales ? features.invoiceFormatConfig?.companyPhone || "" : partyPhone),
+      dispatchFromName: (showDispatchFrom || dispatchFromName || dispatchFromAddress || (!isSales && partyName)) ? (dispatchFromName || (isSales ? currentEntity?.name : partyName)) : undefined,
+      dispatchFromAddress: (showDispatchFrom || dispatchFromAddress || (!isSales && buyerAddress)) ? (dispatchFromAddress || (!isSales ? buyerAddress : undefined)) : undefined,
+      dispatchFromGstin: (showDispatchFrom || dispatchFromGstin || (!isSales && partyGstin)) ? (dispatchFromGstin || (!isSales ? partyGstin : undefined)) : undefined,
+      dispatchFromState: dispatchFromState || (!isSales ? buyerState : undefined) || undefined,
+      dispatchFromPincode: dispatchFromPincode || fromPincode || (!isSales ? partyPincode : undefined) || undefined,
+      dispatchFromPhone: dispatchFromPhone || (!isSales ? partyPhone : undefined) || undefined,
+      billCustomFields: showOtherDetailsOnPrint
+        ? [
+            ...(partyBillDetails.trim()
+              ? [{ id: "party_bill_details", label: "Party Bill Details", value: partyBillDetails.trim() }]
+              : []),
+            ...billCustomFields,
+          ]
+        : [],
       dispatchCustomFields,
       shipToCustomFields,
       placeOfSupply: placeOfSupplyLabel,
@@ -6500,15 +6603,15 @@ export function SalesInvoiceStudio({
       roundOff: computed.roundVal,
       grandTotal: computed.grandTotal,
       amountInWords: amountInIndianWords(computed.grandTotal),
-      referenceNo: referenceNo.trim() || undefined,
+      referenceNo: showOtherDetailsOnPrint ? (referenceNo.trim() || undefined) : undefined,
       notes: narration,
       serviceFromDate: serviceFromDate || undefined,
       serviceToDate: serviceToDate || undefined,
-      transporterName: ewbTransporterName.trim() || undefined,
-      transporterId: ewbTransporterId.trim().toUpperCase() || undefined,
-      vehicleNo: ewbVehicleNo.replace(/\s+/g, "").toUpperCase(),
-      driverMobile: ewbDriverMobile.replace(/\D/g, "").slice(0, 10) || undefined,
-      lrNo,
+      transporterName: showOtherDetailsOnPrint ? (ewbTransporterName.trim() || undefined) : undefined,
+      transporterId: showOtherDetailsOnPrint ? (ewbTransporterId.trim().toUpperCase() || undefined) : undefined,
+      vehicleNo: showOtherDetailsOnPrint ? ewbVehicleNo.replace(/\s+/g, "").toUpperCase() : "",
+      driverMobile: showOtherDetailsOnPrint ? (ewbDriverMobile.replace(/\D/g, "").slice(0, 10) || undefined) : undefined,
+      lrNo: showOtherDetailsOnPrint ? lrNo : "",
       fromPincode: normalizePincode(fromPincode) || undefined,
       toPincode: normalizePincode(toPincode) || undefined,
       distanceKm: Number(ewbDistanceKm) > 0 ? Math.round(Number(ewbDistanceKm)) : null,
@@ -6630,9 +6733,12 @@ export function SalesInvoiceStudio({
       onSwitchVoucherType("JOURNAL");
     }
 
-    // 1. Auto-match Party strictly by GSTIN first, then exact normalized name or high-confidence fuzzy (>= 740 on 0..1040 scale)
+    // 1. Auto-match Party strictly by server GSTIN-first/name-fallback verification, then GSTIN, then exact/fuzzy name
     let matchedParty: PartyProfile | undefined;
-    if (inv.partyGstin) {
+    if (inv.partyVerification?.matchedPartyId) {
+      matchedParty = parties.find((p) => p.id === inv.partyVerification?.matchedPartyId);
+    }
+    if (!matchedParty && inv.partyGstin) {
       const normGstin = inv.partyGstin.trim().toUpperCase();
       matchedParty = parties.find((p) => (p.gstin || "").trim().toUpperCase() === normGstin);
     }
@@ -6643,7 +6749,7 @@ export function SalesInvoiceStudio({
       );
       if (!matchedParty) {
         const ranked = filterAndRankFuzzyWithScores(parties, inv.partyName, (p) => [p.name, p.gstin || "", p.party_code || ""]);
-        if (ranked[0] && ranked[0].score >= 740) matchedParty = ranked[0].item;
+        if (ranked[0] && ranked[0].score >= 700) matchedParty = ranked[0].item;
       }
     }
     if (matchedParty) {
@@ -6700,14 +6806,18 @@ export function SalesInvoiceStudio({
         const base = makeEmptyItemRow(`scan_${Date.now()}_${idx}`);
         const desc = (it.description || "").trim();
         const hsnClean = extractCleanHsCode(it.hsnCode || "");
-        const exactByName = desc
+        const planHit = inv.itemVerificationPlan?.[idx];
+        const planMaster = planHit?.matchedMasterItemId
+          ? inventoryItems.find((iv) => iv.id === planHit.matchedMasterItemId)
+          : undefined;
+        const exactByName = !planMaster && desc
           ? inventoryItems.find((iv) => iv.name.trim().toLowerCase() === desc.toLowerCase())
           : undefined;
-        const fuzzyRanked = desc
+        const fuzzyRanked = !planMaster && !exactByName && desc
           ? filterAndRankFuzzyWithScores(inventoryItems, desc, (iv) => [iv.name, iv.sku || ""])
           : [];
         // filterAndRankFuzzyWithScores uses a 0..1040 scale: require >= 700 (exact/prefix/substring) to prevent false item renaming!
-        const nameMatch = exactByName ?? (fuzzyRanked[0] && fuzzyRanked[0].score >= 700 ? fuzzyRanked[0].item : undefined);
+        const nameMatch = planMaster ?? exactByName ?? (fuzzyRanked[0] && fuzzyRanked[0].score >= 700 ? fuzzyRanked[0].item : undefined);
         const hsnFallback = hsnClean
           ? inventoryItems.filter((iv) => extractCleanHsCode(iv.hsn_code) === hsnClean)
           : [];
@@ -6751,7 +6861,10 @@ export function SalesInvoiceStudio({
 
     if (sourceFile) {
       setContainerAutoAttach(true);
-      setContainerStagedFiles((prev) => (prev.some((pf) => pf.name === sourceFile.name && pf.size === sourceFile.size) ? prev : [...prev, sourceFile]));
+      // Replace (never mix!) so switching bills in Bulk Queue attaches ONLY this bill's own PDF/image to this voucher!
+      setContainerStagedFiles([sourceFile]);
+    } else {
+      setContainerStagedFiles([]);
     }
     const entityNote = inv.entityMatch
       ? inv.entityMatch.ownershipMismatch
@@ -9224,26 +9337,174 @@ export function SalesInvoiceStudio({
       {isJournal ? (
         <div className="bg-white border border-slate-200 rounded-xl p-5 shadow-sm space-y-4">
           <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-100 pb-3">
-            <div className="flex items-center gap-3">
+            <div className="flex flex-wrap items-center gap-2.5">
               <div>
-                <label className="block text-[11px] font-medium text-slate-500">Voucher Date</label>
+                <label className="block text-[10.5px] font-medium text-slate-500">Voucher Date</label>
                 <input
                   type="date"
                   value={postingDate}
-                  onChange={(e) => setPostingDate(e.target.value)}
-                  className="mt-0.5 rounded-lg border border-slate-200 px-3 py-1.5 text-xs font-medium"
+                  onChange={(e) => syncDateFromIso(e.target.value)}
+                  className="mt-0.5 rounded-lg border border-slate-200 px-2.5 py-1.5 text-xs font-medium font-mono"
                 />
               </div>
               <div>
-                <label className="block text-[11px] font-medium text-slate-500">Reference No.</label>
+                <label className="block text-[10.5px] font-bold text-[#4c3cce]">Party Bill / Inv No. <span className="font-normal text-slate-400">(Opt)</span></label>
                 <input
-                  value={referenceNo}
-                  onChange={(e) => setReferenceNo(e.target.value)}
-                  placeholder="Optional ref..."
-                  className="mt-0.5 rounded-lg border border-slate-200 px-3 py-1.5 text-xs"
+                  value={supplierInvoiceNo}
+                  onChange={(e) => {
+                    setSupplierBillNoCustomized(true);
+                    setSupplierInvoiceNo(e.target.value);
+                  }}
+                  placeholder="Supplier Bill No."
+                  className="mt-0.5 w-36 rounded-lg border border-indigo-200 bg-indigo-50/30 px-2.5 py-1.5 text-xs font-mono font-semibold"
                 />
               </div>
+              <div>
+                <label className="block text-[10.5px] font-bold text-[#4c3cce]">Bill Date <span className="font-normal text-slate-400">(Opt)</span></label>
+                <input
+                  type="date"
+                  value={supplierInvoiceDate}
+                  onChange={(e) => {
+                    setSupplierDateCustomized(true);
+                    syncSupplierDateFromIso(e.target.value);
+                  }}
+                  aria-label="Journal Party Bill Date"
+                  className="mt-0.5 rounded-lg border border-indigo-200 bg-indigo-50/30 px-2.5 py-1.5 text-xs font-mono"
+                />
+              </div>
+              <div className="self-end flex flex-wrap items-center gap-1.5">
+                {(() => {
+                  const jvOptCount =
+                    (ewbVehicleNo.trim() ? 1 : 0) +
+                    (referenceNo.trim() ? 1 : 0) +
+                    (partyBillDetails.trim() ? 1 : 0) +
+                    (lrNo.trim() ? 1 : 0) +
+                    (effectiveDateCustomized ? 1 : 0) +
+                    (paymentTermsDays.trim() ? 1 : 0) +
+                    (manualDueDate.trim() ? 1 : 0);
+                  return (
+                    <>
+                      <button
+                        type="button"
+                        onClick={() => setShowOtherBillDetails((v) => !v)}
+                        className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-[11px] font-bold transition ${
+                          showOtherBillDetails
+                            ? "border-[#4c3cce] bg-indigo-50 text-[#4c3cce]"
+                            : "border-slate-300 bg-slate-50 text-slate-700 hover:bg-indigo-50 hover:text-[#4c3cce]"
+                        }`}
+                        title="Optional Vehicle No., PO/Order No., Party Bill Details, Effective Date, LR & Terms"
+                      >
+                        <Settings2 className="h-3.5 w-3.5" />
+                        Other Details{jvOptCount > 0 ? ` (${jvOptCount})` : ""}
+                        {showOtherBillDetails ? <ChevronUp className="h-3 w-3" /> : <ChevronDown className="h-3 w-3" />}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setShowOtherDetailsOnPrint((v) => !v)}
+                        className={`inline-flex items-center gap-1 rounded-full border px-2 py-1 text-[10px] font-bold transition ${
+                          showOtherDetailsOnPrint
+                            ? "border-emerald-400 bg-emerald-50 text-emerald-800"
+                            : "border-slate-300 bg-white text-slate-500 hover:bg-slate-50"
+                        }`}
+                        title="Toggle whether filled optional details print on the voucher PDF or stay internal-only"
+                      >
+                        {showOtherDetailsOnPrint ? "On Voucher" : "Internal"}
+                      </button>
+                    </>
+                  );
+                })()}
+              </div>
             </div>
+            {showOtherBillDetails && (
+              <div className="w-full rounded-lg border border-indigo-200 bg-slate-50/80 p-3 space-y-2.5 text-xs">
+                <div className="flex flex-wrap items-center justify-between gap-2 border-b border-indigo-100 pb-2">
+                  <span className="text-[10.5px] font-bold uppercase tracking-wide text-indigo-900">
+                    Optional Journal Details (PO, Vehicle No., Party Bill Details, Effective Date)
+                  </span>
+                  <label className="inline-flex items-center gap-1.5 cursor-pointer rounded-full border border-indigo-200 bg-white px-2.5 py-0.5 text-[10.5px] font-bold text-slate-700">
+                    <input
+                      type="checkbox"
+                      checked={showOtherDetailsOnPrint}
+                      onChange={(e) => setShowOtherDetailsOnPrint(e.target.checked)}
+                      className="accent-[#4c3cce]"
+                    />
+                    {showOtherDetailsOnPrint ? "Show on Voucher / Print" : "Internal Only (Hidden on Print)"}
+                  </label>
+                </div>
+                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2.5">
+                  <div>
+                    <label className="block text-[10.5px] font-medium text-slate-600 mb-0.5">PO / Purchase Order No. (Opt)</label>
+                    <input
+                      value={referenceNo}
+                      onChange={(e) => setReferenceNo(e.target.value)}
+                      placeholder="PO / Order No."
+                      className="w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 font-mono text-xs"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-[10.5px] font-medium text-slate-600 mb-0.5">Vehicle No. (Opt)</label>
+                    <input
+                      value={ewbVehicleNo}
+                      onChange={(e) => setEwbVehicleNo(e.target.value.toUpperCase())}
+                      placeholder="DL01AB1234"
+                      aria-label="Journal Vehicle Number"
+                      className="w-full rounded-lg border border-emerald-300 bg-white px-2.5 py-1.5 font-mono text-xs font-bold uppercase"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-[10.5px] font-medium text-slate-600 mb-0.5">Effective Date (Opt)</label>
+                    <input
+                      type="date"
+                      value={effectiveDate}
+                      onChange={(e) => {
+                        setEffectiveDateCustomized(true);
+                        syncEffectiveDateFromIso(e.target.value);
+                      }}
+                      aria-label="Journal Effective Date"
+                      className="w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 font-mono text-xs"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-[10.5px] font-medium text-slate-600 mb-0.5">LR / Dispatch Doc No. (Opt)</label>
+                    <input
+                      value={lrNo}
+                      onChange={(e) => setLrNo(e.target.value)}
+                      placeholder="Bilty / LR No."
+                      className="w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 font-mono text-xs"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-[10.5px] font-medium text-slate-600 mb-0.5">Payment Terms (Days)</label>
+                    <input
+                      type="number"
+                      min={0}
+                      value={paymentTermsDays}
+                      onChange={(e) => setPaymentTermsDays(e.target.value)}
+                      placeholder="e.g. 30"
+                      className="w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 font-mono text-xs"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-[10.5px] font-medium text-slate-600 mb-0.5">Due Date (Opt)</label>
+                    <input
+                      type="date"
+                      value={resolvedDueDate}
+                      onChange={(e) => setManualDueDate(e.target.value)}
+                      className="w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 font-mono text-xs"
+                    />
+                  </div>
+                  <div className="sm:col-span-2">
+                    <label className="block text-[10.5px] font-medium text-slate-600 mb-0.5">Party Bill Details / Other Details (Opt)</label>
+                    <input
+                      value={partyBillDetails}
+                      onChange={(e) => setPartyBillDetails(e.target.value)}
+                      placeholder="Challan, site ref, supplier bill details or internal note..."
+                      className="w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs"
+                    />
+                  </div>
+                </div>
+              </div>
+            )}
             <div className="flex flex-wrap items-center gap-2">
               <div className="inline-flex rounded-lg border border-slate-200 bg-slate-50 p-0.5 text-xs font-semibold">
                 <button
@@ -9924,6 +10185,15 @@ export function SalesInvoiceStudio({
                 if (cfg.partyPincode) setPartyPincode(cfg.partyPincode);
                 if (cfg.paymentTermsDays) setPaymentTermsDays(cfg.paymentTermsDays);
                 if (cfg.referenceNo) setReferenceNo(cfg.referenceNo);
+                if (cfg.poOrderNo) setReferenceNo(cfg.poOrderNo);
+                if (cfg.vehicleNo) setEwbVehicleNo(cfg.vehicleNo.toUpperCase());
+                if (cfg.lrNo) setLrNo(cfg.lrNo);
+                if (cfg.partyBillDetails) setPartyBillDetails(cfg.partyBillDetails);
+                if (typeof cfg.showOtherDetailsOnPrint === "boolean") setShowOtherDetailsOnPrint(cfg.showOtherDetailsOnPrint);
+                if (cfg.effectiveDate) {
+                  setEffectiveDateCustomized(true);
+                  syncEffectiveDateFromIso(cfg.effectiveDate);
+                }
                 if (!narration.trim() || jvGstApplied) {
                   setNarration(comp.autoNarration);
                 }
@@ -10277,17 +10547,17 @@ export function SalesInvoiceStudio({
             currencySymbol={activeCurrency.symbol}
             partyPhone={partyPhone}
             partyState={buyerState}
-            shipToName={consigneeName}
-            shipToAddress={consigneeAddress}
-            dispatchFromName={dispatchFromName}
-            dispatchFromAddress={dispatchFromAddress}
-            dispatchFromGstin={dispatchFromGstin}
-            dispatchFromState={dispatchFromState}
-            dispatchFromPincode={dispatchFromPincode || fromPincode}
-            poRefNo={referenceNo}
-            vehicleNo={ewbVehicleNo}
-            driverMobile={ewbDriverMobile}
-            lrNo={lrNo}
+            shipToName={consigneeName || (!isSales ? currentEntity?.name || "" : "")}
+            shipToAddress={consigneeAddress || (!isSales ? currentEntity?.address || "" : "")}
+            dispatchFromName={dispatchFromName || (!isSales ? partyName || "" : "")}
+            dispatchFromAddress={dispatchFromAddress || (!isSales ? buyerAddress || "" : "")}
+            dispatchFromGstin={dispatchFromGstin || (!isSales ? partyGstin || "" : "")}
+            dispatchFromState={dispatchFromState || (!isSales ? buyerState || "" : "")}
+            dispatchFromPincode={dispatchFromPincode || fromPincode || (!isSales ? partyPincode || "" : "")}
+            poRefNo={showOtherDetailsOnPrint ? referenceNo : ""}
+            vehicleNo={showOtherDetailsOnPrint ? ewbVehicleNo : ""}
+            driverMobile={showOtherDetailsOnPrint ? ewbDriverMobile : ""}
+            lrNo={showOtherDetailsOnPrint ? lrNo : ""}
             ewayBillNo={alteringVoucher?.eway_bill_no || scannedEwayBillNo}
             ewayValidUntil={(alteringVoucher as { eway_valid_until?: string } | null)?.eway_valid_until}
             irnNo={(alteringVoucher as { irn_no?: string } | null)?.irn_no}
@@ -10739,33 +11009,58 @@ export function SalesInvoiceStudio({
                     onClick={() => setShowShipTo((v) => !v)}
                     className="text-xs font-medium text-[#4c3cce] hover:underline"
                   >
-                    {showShipTo ? "− Hide Ship To" : "+ Add Shipping / Consignee Address"}
+                    {showShipTo ? "− Hide Ship To" : !isSales && consigneeName ? "✎ Ship To (Company Default)" : "+ Add Shipping / Consignee Address"}
                   </button>
                   <button
                     type="button"
                     onClick={() => setShowDispatchFrom((v) => !v)}
                     className="text-xs font-medium text-[#4c3cce] hover:underline"
                   >
-                    {showDispatchFrom ? "− Hide Dispatch From" : "+ Add Dispatch From"}
+                    {showDispatchFrom ? "− Hide Dispatch From" : !isSales && (dispatchFromName || partyName) ? "✎ Dispatch From (Party Default)" : "+ Add Dispatch From"}
                   </button>
                 </div>
+                {!isSales && !showShipTo && !showDispatchFrom && (consigneeName || dispatchFromName || partyName) && (
+                  <div className="flex flex-wrap gap-x-3 gap-y-1 rounded-md border border-slate-200/80 bg-slate-50 px-2 py-1 text-[10px] text-slate-600">
+                    {consigneeName && (
+                      <span className="truncate max-w-full">
+                        <strong className="text-slate-700">Ship To:</strong> {consigneeName}
+                        {consigneeState ? ` (${consigneeState})` : ""}
+                      </span>
+                    )}
+                    {(dispatchFromName || partyName) && (
+                      <span className="truncate max-w-full text-indigo-800">
+                        <strong>Dispatch From:</strong> {dispatchFromName || partyName}
+                        {(dispatchFromState || buyerState) ? ` (${dispatchFromState || buyerState})` : ""}
+                      </span>
+                    )}
+                  </div>
+                )}
                 {showShipTo && (
                   <div className="mt-1 grid grid-cols-1 sm:grid-cols-3 gap-2 rounded-lg border border-slate-200 bg-slate-50/60 p-2">
                     <input
                       value={consigneeName}
-                      onChange={(e) => setConsigneeName(e.target.value)}
+                      onChange={(e) => {
+                        setConsigneeName(e.target.value);
+                        setSyncShipWithReg(false);
+                      }}
                       placeholder="Ship To Name"
                       className="rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs"
                     />
                     <input
                       value={consigneeGstin}
-                      onChange={(e) => setConsigneeGstin(e.target.value.toUpperCase())}
+                      onChange={(e) => {
+                        setConsigneeGstin(e.target.value.toUpperCase());
+                        setSyncShipWithReg(false);
+                      }}
                       placeholder="Ship To GSTIN"
                       className="rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-mono uppercase"
                     />
                     <input
                       value={consigneePhone}
-                      onChange={(e) => setConsigneePhone(e.target.value)}
+                      onChange={(e) => {
+                        setConsigneePhone(e.target.value);
+                        setSyncShipWithReg(false);
+                      }}
                       placeholder="Ship To Phone / Mob"
                       className="rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-mono"
                     />
@@ -10926,12 +11221,96 @@ export function SalesInvoiceStudio({
                 </div>
               </div>
 
+              {/* Mandatory-at-a-glance Purchase Fields (ALWAYS visible up front — never buried inside collapsed drawer!) */}
+              {!isSales && (
+                <div className="rounded-lg border border-indigo-200 bg-indigo-50/45 p-2.5 grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                  <div>
+                    <label className="block text-[10.5px] font-bold text-[#4c3cce] mb-1">
+                      Party Invoice No. {!supplierBillNoCustomized && "(Synced)"}
+                    </label>
+                    <input
+                      value={supplierInvoiceNo}
+                      onChange={(e) => {
+                        setSupplierBillNoCustomized(true);
+                        setSupplierInvoiceNo(e.target.value);
+                      }}
+                      placeholder="Supplier Bill / Inv No."
+                      className={`w-full rounded-lg border px-2.5 py-1.5 font-mono text-xs font-semibold text-slate-900 ${
+                        duplicatePartyBillVoucher
+                          ? "border-rose-500 bg-rose-50"
+                          : "border-indigo-300 bg-white"
+                      }`}
+                    />
+                    {duplicatePartyBillVoucher && (
+                      <div className="mt-0.5 text-[10px] font-semibold text-rose-600">
+                        Duplicate! Already on {duplicatePartyBillVoucher.voucher_number} ({duplicatePartyBillVoucher.posting_date}) in this FY.
+                      </div>
+                    )}
+                    {!duplicatePartyBillVoucher && suggestedPartyBillNo && (
+                      <button
+                        type="button"
+                        tabIndex={-1}
+                        onClick={() => {
+                          setSupplierBillNoCustomized(true);
+                          setSupplierInvoiceNo(suggestedPartyBillNo);
+                          setSuggestedPartyBillNo(null);
+                        }}
+                        className="mt-0.5 text-[10px] text-[#4c3cce] hover:underline"
+                      >
+                        {partyBillFormatHint} → Use <strong>{suggestedPartyBillNo}</strong>
+                      </button>
+                    )}
+                  </div>
+
+                  <div>
+                    <label className="block text-[10.5px] font-bold text-[#4c3cce] mb-1">
+                      Party Bill Date {!supplierDateCustomized && "(Synced)"}
+                    </label>
+                    <div className="relative flex items-center rounded-lg border border-indigo-300 bg-white pr-1 focus-within:border-[#4c3cce] focus-within:ring-1 focus-within:ring-[#4c3cce]">
+                      <input
+                        value={supplierInvoiceDateText}
+                        onChange={(e) => handleSupplierDateChange(e.target.value)}
+                        onBlur={commitSupplierSmartDate}
+                        onKeyDown={(e) => {
+                          if (e.key === "Enter") {
+                            commitSupplierSmartDate();
+                          }
+                        }}
+                        placeholder="DD Mon YY"
+                        aria-label="Party Bill Date"
+                        className="w-full bg-transparent px-2.5 py-1.5 font-mono text-xs font-semibold text-slate-900 focus:outline-none"
+                      />
+                      <span className="relative w-6 h-6 shrink-0 flex items-center justify-center rounded hover:bg-indigo-100 text-[#4c3cce] cursor-pointer">
+                        <Calendar className="h-3.5 w-3.5 pointer-events-none" />
+                        <input
+                          type="date"
+                          tabIndex={-1}
+                          value={supplierInvoiceDate}
+                          onChange={(e) => {
+                            setSupplierDateCustomized(true);
+                            syncSupplierDateFromIso(e.target.value);
+                          }}
+                          aria-label="Pick Party Purchase Date"
+                          className="absolute inset-0 opacity-0 cursor-pointer"
+                        />
+                      </span>
+                    </div>
+                  </div>
+                </div>
+              )}
+
               {/* Primary Sales / Purchase Ledger Selector (kept visible up front!) */}
               <div data-tally-section="ledger">
                 <div className="flex flex-wrap items-center justify-between gap-2 mb-1">
                   <div className="flex items-center gap-2">
                     <label className="text-[11px] font-medium text-slate-500">
-                      {isSales ? "Primary Sales Ledger Account" : "Primary Purchase Ledger Account"}
+                      {isSales
+                        ? "Primary Sales Ledger Account"
+                        : isCreditNote && !isPurchaseRateIncreaseNote
+                          ? "Primary Sales Return / Credit Note Ledger"
+                          : isSalesDebitNote
+                            ? "Primary Sales Price Revision Ledger"
+                            : "Primary Purchase Ledger Account"}
                     </label>
                     <label className="inline-flex items-center gap-1 cursor-pointer rounded bg-slate-100 border border-slate-200 px-1.5 py-0.5 text-[10px] font-medium text-slate-600" title="Show Purchase/Sales Head only (uncheck) vs all GL accounts">
                       <input
@@ -11057,7 +11436,9 @@ export function SalesInvoiceStudio({
                         {noteMeta.reversesGst
                           ? isSalesDebitNote
                             ? "Adds Output GST"
-                            : `Reverses ${noteMeta.ledgerPool === "LIABILITY" ? "Output" : "Input"} GST`
+                            : isPurchaseRateIncreaseNote
+                              ? "Adds Input GST Credit"
+                              : `Reverses ${noteMeta.ledgerPool === "LIABILITY" ? "Output" : "Input"} GST`
                           : "No GST (Excluded)"}
                       </span>
                     </div>
@@ -11140,20 +11521,49 @@ export function SalesInvoiceStudio({
                 })()}
               </div>
 
-              {/* Action Toggles: Other Bill Details + Optional Packing List */}
+              {/* Action Toggles: Other Details Icon Button + Print/Internal Switch + Optional Packing List */}
               <div className="flex flex-wrap items-center gap-2 pt-1 border-t border-slate-100">
-                <button
-                  type="button"
-                  onClick={() => setShowOtherBillDetails((v) => !v)}
-                  className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-[11px] font-bold transition ${
-                    showOtherBillDetails
-                      ? "border-[#4c3cce] bg-indigo-50 text-[#4c3cce]"
-                      : "border-slate-300 bg-slate-50 text-slate-700 hover:bg-indigo-50 hover:text-[#4c3cce]"
-                  }`}
-                >
-                  {showOtherBillDetails ? <ChevronUp className="h-3.5 w-3.5" /> : <ChevronDown className="h-3.5 w-3.5" />}
-                  Other Bill Details (PO, Ref, Desc)
-                </button>
+                {(() => {
+                  const otherFilledCount =
+                    (ewbVehicleNo.trim() ? 1 : 0) +
+                    (referenceNo.trim() ? 1 : 0) +
+                    (partyBillDetails.trim() ? 1 : 0) +
+                    (lrNo.trim() ? 1 : 0) +
+                    (effectiveDateCustomized ? 1 : 0) +
+                    (paymentTermsDays.trim() ? 1 : 0) +
+                    (manualDueDate.trim() ? 1 : 0) +
+                    billCustomFields.filter((f) => f.label.trim() && f.value.trim()).length;
+                  return (
+                    <>
+                      <button
+                        type="button"
+                        onClick={() => setShowOtherBillDetails((v) => !v)}
+                        className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-[11px] font-bold transition ${
+                          showOtherBillDetails
+                            ? "border-[#4c3cce] bg-indigo-50 text-[#4c3cce]"
+                            : "border-slate-300 bg-slate-50 text-slate-700 hover:bg-indigo-50 hover:text-[#4c3cce]"
+                        }`}
+                        title="Open optional Vehicle No., PO/Purchase Order No., Party Bill Details, Effective Date, LR & Terms"
+                      >
+                        <Settings2 className="h-3.5 w-3.5" />
+                        Other Details{otherFilledCount > 0 ? ` (${otherFilledCount})` : ""}
+                        {showOtherBillDetails ? <ChevronUp className="h-3.5 w-3.5" /> : <ChevronDown className="h-3.5 w-3.5" />}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setShowOtherDetailsOnPrint((v) => !v)}
+                        className={`inline-flex items-center gap-1 rounded-full border px-2.5 py-1 text-[10px] font-bold transition ${
+                          showOtherDetailsOnPrint
+                            ? "border-emerald-400 bg-emerald-50 text-emerald-800"
+                            : "border-slate-300 bg-white text-slate-600 hover:bg-slate-50"
+                        }`}
+                        title="ON: show filled optional details on printed bill/voucher PDF · OFF: keep internal-only in books"
+                      >
+                        {showOtherDetailsOnPrint ? "Show on Bill ✓" : "Internal Only"}
+                      </button>
+                    </>
+                  );
+                })()}
                 <button
                   type="button"
                   onClick={() => setShowPackingModal(true)}
@@ -11182,6 +11592,11 @@ export function SalesInvoiceStudio({
                     Veh: {ewbVehicleNo}
                   </span>
                 )}
+                {partyBillDetails.trim() && (
+                  <span className="rounded bg-violet-50 border border-violet-200 px-1.5 py-0.5 text-[10px] font-medium text-violet-800 max-w-[160px] truncate">
+                    {partyBillDetails.trim()}
+                  </span>
+                )}
                 {activeCurrency.isSecondary && (
                   <span className="rounded bg-amber-50 border border-amber-200 px-1.5 py-0.5 font-mono text-[10px] text-amber-900">
                     {activeCurrency.code} @ ₹{computed.fxRate}
@@ -11193,6 +11608,23 @@ export function SalesInvoiceStudio({
               {/* Collapsible Other Bill Details — full-width row below Party + Bill Header for zero truncation */}
               {showOtherBillDetails && (
               <div className="lg:col-span-12 border-t border-indigo-200 bg-slate-50/75 p-4 grid grid-cols-2 sm:grid-cols-3 gap-3">
+              <div className="col-span-2 sm:col-span-3 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-indigo-200 bg-white px-3 py-2">
+                <div>
+                  <div className="text-[11px] font-bold text-indigo-950">Optional Details Visibility (Bill / Voucher)</div>
+                  <div className="text-[10px] text-slate-500">
+                    ON hone par PO No., Vehicle No., LR, Party Bill Details aur Custom Fields bill/voucher PDF me print honge; OFF hone par yeh internal-only books me save rahenge.
+                  </div>
+                </div>
+                <label className="inline-flex items-center gap-2 cursor-pointer rounded-full border border-indigo-200 bg-indigo-50/60 px-3 py-1 text-[11px] font-bold text-slate-800">
+                  <input
+                    type="checkbox"
+                    checked={showOtherDetailsOnPrint}
+                    onChange={(e) => setShowOtherDetailsOnPrint(e.target.checked)}
+                    className="accent-[#4c3cce]"
+                  />
+                  {showOtherDetailsOnPrint ? "Show on Bill / Voucher" : "Internal Only (Hidden on Print)"}
+                </label>
+              </div>
               <div>
                 <label className="block text-[10.5px] font-medium text-slate-500 mb-1">Invoice Prefix / Series</label>
                 <div className="flex gap-1">
@@ -11309,81 +11741,6 @@ export function SalesInvoiceStudio({
                 )}
               </div>
 
-              {!isSales && (
-                <>
-                  <div>
-                    <label className="block text-[10.5px] font-medium text-[#4c3cce] mb-1">
-                      Party Purchase Bill No. {!supplierBillNoCustomized && "(Synced)"}
-                    </label>
-                    <input
-                      value={supplierInvoiceNo}
-                      onChange={(e) => {
-                        setSupplierBillNoCustomized(true);
-                        setSupplierInvoiceNo(e.target.value);
-                      }}
-                      placeholder={customVoucherNo}
-                      className={`w-full rounded-lg border px-2.5 py-1.5 font-mono font-semibold text-slate-900 ${
-                        duplicatePartyBillVoucher
-                          ? "border-rose-500 bg-rose-50"
-                          : "border-indigo-200 bg-indigo-50/30"
-                      }`}
-                    />
-                    {duplicatePartyBillVoucher && (
-                      <div className="mt-0.5 text-[10px] font-semibold text-rose-600">
-                        Duplicate! Already on {duplicatePartyBillVoucher.voucher_number} ({duplicatePartyBillVoucher.posting_date}) in this FY.
-                      </div>
-                    )}
-                    {!duplicatePartyBillVoucher && suggestedPartyBillNo && (
-                      <button
-                        type="button"
-                        tabIndex={-1}
-                        onClick={() => {
-                          setSupplierBillNoCustomized(true);
-                          setSupplierInvoiceNo(suggestedPartyBillNo);
-                          setSuggestedPartyBillNo(null);
-                        }}
-                        className="mt-0.5 text-[10px] text-[#4c3cce] hover:underline"
-                      >
-                        {partyBillFormatHint} → Use <strong>{suggestedPartyBillNo}</strong>
-                      </button>
-                    )}
-                  </div>
-                  <div>
-                    <label className="block text-[10.5px] font-medium text-[#4c3cce] mb-1">
-                      Party Bill Date {!supplierDateCustomized && "(Synced)"}
-                    </label>
-                    <div className="relative flex items-center rounded-lg border border-indigo-200 bg-indigo-50/30 pr-1">
-                      <input
-                        value={supplierInvoiceDateText}
-                        onChange={(e) => handleSupplierDateChange(e.target.value)}
-                        onBlur={commitSupplierSmartDate}
-                        onKeyDown={(e) => {
-                          if (e.key === "Enter") {
-                            commitSupplierSmartDate();
-                          }
-                        }}
-                        placeholder="DD Mon YY"
-                        className="w-full bg-transparent px-2 py-1.5 font-mono text-xs font-semibold text-slate-900 focus:outline-none"
-                      />
-                      <span className="relative w-6 h-6 shrink-0 flex items-center justify-center rounded hover:bg-indigo-100 text-[#4c3cce] cursor-pointer">
-                        <Calendar className="h-3.5 w-3.5 pointer-events-none" />
-                        <input
-                          type="date"
-                          tabIndex={-1}
-                          value={supplierInvoiceDate}
-                          onChange={(e) => {
-                            setSupplierDateCustomized(true);
-                            syncSupplierDateFromIso(e.target.value);
-                          }}
-                          aria-label="Pick Party Purchase Date"
-                          className="absolute inset-0 opacity-0 cursor-pointer"
-                        />
-                      </span>
-                    </div>
-                  </div>
-                </>
-              )}
-
               <div>
                 <label className="block text-[10.5px] font-medium text-slate-500 mb-1">Payment Terms (Days)</label>
                 <input
@@ -11444,7 +11801,7 @@ export function SalesInvoiceStudio({
                   value={ewbVehicleNo}
                   onChange={(e) => setEwbVehicleNo(e.target.value.toUpperCase())}
                   placeholder="DL01AB1234"
-                  className="w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 font-mono text-xs font-bold uppercase text-slate-900"
+                  className="w-full rounded-lg border border-emerald-300 bg-white px-2.5 py-1.5 font-mono text-xs font-bold uppercase text-slate-900"
                 />
               </div>
 
@@ -11456,6 +11813,67 @@ export function SalesInvoiceStudio({
                   placeholder="PO / Order / Ref No."
                   className="w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 font-mono text-xs text-slate-900"
                 />
+              </div>
+
+              <div>
+                <label className="block text-[10.5px] font-medium text-slate-500 mb-1">LR / Dispatch Doc No.</label>
+                <input
+                  value={lrNo}
+                  onChange={(e) => setLrNo(e.target.value)}
+                  placeholder="LR / Bilty No."
+                  className="w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 font-mono text-xs text-slate-900"
+                />
+              </div>
+
+              <div className="col-span-2 sm:col-span-3">
+                <label className="block text-[10.5px] font-medium text-slate-500 mb-1">Party Bill Details / Other Details (Optional)</label>
+                <input
+                  value={partyBillDetails}
+                  onChange={(e) => setPartyBillDetails(e.target.value)}
+                  placeholder="Supplier bill ref, challan no., site/project info, rate revision ref..."
+                  className="w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs text-slate-900"
+                />
+              </div>
+
+              <div className="col-span-2 sm:col-span-3 space-y-1.5">
+                <div className="flex items-center justify-between">
+                  <label className="text-[10.5px] font-medium text-slate-500">Additional Custom Bill Fields (Optional)</label>
+                  <button
+                    type="button"
+                    onClick={() => setBillCustomFields((p) => [...p, { id: `bf_${Date.now()}`, label: "", value: "" }])}
+                    className="rounded border border-indigo-200 bg-white px-2 py-0.5 text-[10px] font-bold text-[#4c3cce] hover:bg-indigo-50"
+                  >
+                    + Add Field
+                  </button>
+                </div>
+                {billCustomFields.length > 0 && (
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5">
+                    {billCustomFields.map((cf) => (
+                      <div key={cf.id} className="flex items-center gap-1">
+                        <input
+                          value={cf.label}
+                          onChange={(e) => setBillCustomFields((p) => p.map((x) => (x.id === cf.id ? { ...x, label: e.target.value } : x)))}
+                          placeholder="Field label"
+                          className="w-2/5 rounded border border-slate-300 bg-white px-2 py-1 text-[11px]"
+                        />
+                        <input
+                          value={cf.value}
+                          onChange={(e) => setBillCustomFields((p) => p.map((x) => (x.id === cf.id ? { ...x, value: e.target.value } : x)))}
+                          placeholder="Value"
+                          className="flex-1 rounded border border-slate-300 bg-white px-2 py-1 text-[11px]"
+                        />
+                        <button
+                          type="button"
+                          onClick={() => setBillCustomFields((p) => p.filter((x) => x.id !== cf.id))}
+                          className="px-1.5 py-1 text-rose-500 hover:bg-rose-50 rounded text-[11px]"
+                          aria-label="Remove custom field"
+                        >
+                          ×
+                        </button>
+                      </div>
+                    ))}
+                  </div>
+                )}
               </div>
 
               <div className="col-span-2 sm:col-span-3">
@@ -19882,6 +20300,27 @@ export function SalesInvoiceStudio({
                       />
                     </div>
                     <div className="sm:col-span-2">
+                      <label className="block text-[10.5px] font-bold text-slate-600 mb-0.5">Party Bill Details / Other Details (Optional)</label>
+                      <input
+                        value={partyBillDetails}
+                        onChange={(e) => setPartyBillDetails(e.target.value)}
+                        placeholder="Supplier bill ref, challan no., site/project info..."
+                        className="w-full rounded-lg border border-slate-300 px-2.5 py-1.5 text-xs"
+                      />
+                    </div>
+                    <div className="sm:col-span-2 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-indigo-200 bg-indigo-50/50 px-3 py-2">
+                      <span className="text-[10.5px] font-bold text-indigo-950">Optional Details Print Visibility</span>
+                      <label className="inline-flex items-center gap-1.5 cursor-pointer rounded-full border border-indigo-200 bg-white px-2.5 py-0.5 text-[10.5px] font-bold text-slate-700">
+                        <input
+                          type="checkbox"
+                          checked={showOtherDetailsOnPrint}
+                          onChange={(e) => setShowOtherDetailsOnPrint(e.target.checked)}
+                          className="accent-[#4c3cce]"
+                        />
+                        {showOtherDetailsOnPrint ? "Show on Bill / Voucher" : "Internal Only"}
+                      </label>
+                    </div>
+                    <div className="sm:col-span-2">
                       <label className="block text-[10.5px] font-bold text-slate-600 mb-0.5">Terms &amp; Conditions (Optional)</label>
                       <textarea
                         rows={2}
@@ -19902,10 +20341,24 @@ export function SalesInvoiceStudio({
                             setSupplierBillNoCustomized(true);
                             setSupplierInvoiceNo(e.target.value);
                           }}
+                          placeholder="Supplier Bill / Inv No."
                           className="w-full rounded-lg border border-indigo-300 px-2.5 py-1.5 font-mono"
                         />
                       </div>
                       <div>
+                        <label className="block text-[10.5px] font-bold text-[#4c3cce] mb-0.5">Party Bill Date</label>
+                        <input
+                          type="date"
+                          value={supplierInvoiceDate}
+                          onChange={(e) => {
+                            setSupplierDateCustomized(true);
+                            syncSupplierDateFromIso(e.target.value);
+                          }}
+                          aria-label="Party Bill Date"
+                          className="w-full rounded-lg border border-indigo-300 px-2.5 py-1.5 font-mono"
+                        />
+                      </div>
+                      <div className="sm:col-span-2">
                         <label className="block text-[10.5px] font-bold text-[#4c3cce] mb-0.5">Service Duration (Optional)</label>
                         <div className="flex gap-1">
                           <input

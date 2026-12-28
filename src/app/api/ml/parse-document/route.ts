@@ -1,3 +1,4 @@
+import crypto from "node:crypto";
 import { NextResponse } from "next/server";
 import { requireSessionUser } from "@/lib/auth/server";
 import { orchestrateComplianceIntelligence } from "@/lib/ml-orchestrator";
@@ -9,11 +10,16 @@ import { auditParsedBillDocument } from "@/lib/document-entry-auditor";
 import { detectServiceBillFromContent } from "@/lib/service-bill-detector";
 import { runUnifiedItemAnomalyScan, runUnifiedOrchestrateInsight } from "@/lib/unified-ml-client";
 import { classifyUniversalDocument, UNIVERSAL_FORMAT_TRAINING_MATRIX } from "@/lib/universal-document-ml";
-import { eq } from "drizzle-orm";
-import { db, entities } from "@/db";
+import { and, eq, isNull, or } from "drizzle-orm";
+import { db, entities, inventoryItems, partyProfiles } from "@/db";
 import { ensureTenantAccess } from "@/lib/accounting";
+import { saveFileToVpsStorage } from "@/lib/byos";
+import { filterAndRankFuzzyWithScores } from "@/lib/fuzzy-match";
+import { matchContainerItemsToCatalog } from "@/lib/item-semantic-mapper";
 import {
+  buildComplianceFlags,
   markDuplicateInvoices,
+  mergeMultiPageImageInvoices,
   parseExcelOrCsvInvoices,
   parseInvoiceTextSegment,
   resolveInvoiceCompanyAndType,
@@ -26,17 +32,30 @@ import { saveUnstructuredArchive } from "@/lib/unstructured-store";
 import type { ImportArchiveDocument } from "@/lib/import-archive";
 import { verifyGstinCacheFirst, type VerifiedGstinResult } from "@/lib/gstin-cache-verifier";
 import { applyLearnedExtractionRules, loadDocumentLearnerState } from "@/lib/document-learning-ml";
+import { getGstStateName } from "@/lib/gstin-utils";
 
 interface VisionStructuredInvoice {
   voucherType?: string;
+  docCategory?: string;
+  pageNumber?: number;
+  isContinuationPage?: boolean;
+  sellerName?: string;
+  sellerGstin?: string;
+  buyerName?: string;
+  buyerGstin?: string;
   partyName?: string;
   partyGstin?: string;
-  sellerGstin?: string;
   supplierInvoiceNo?: string;
+  originalInvoiceNo?: string;
+  originalInvoiceDate?: string;
   invoiceDate?: string;
+  dueDate?: string;
   placeOfSupply?: string;
   vehicleNo?: string;
   ewayBillNo?: string;
+  irnNo?: string;
+  irnAckNo?: string;
+  irnAckDate?: string;
   taxableAmount?: number;
   cgstAmount?: number;
   sgstAmount?: number;
@@ -48,57 +67,104 @@ interface VisionStructuredInvoice {
   items?: ParsedInvoiceItem[];
 }
 
+const VISION_INVOICE_PROMPT =
+  "Extract this Indian GST invoice / Credit Note / Debit Note / Bill of Entry / E-Way Bill (printed, tilted phone photo, multi-page, or handwritten) as strict JSON ONLY (no markdown): {\"docCategory\":\"TAX_INVOICE|CREDIT_DEBIT_NOTE|EWAY_BILL_ONLY|CUSTOMS_BOE|LEDGER_STATEMENT\",\"voucherType\":\"SALES|PURCHASE|CREDIT_NOTE|DEBIT_NOTE|JOURNAL\",\"pageNumber\":1,\"isContinuationPage\":false,\"sellerName\":\"\",\"sellerGstin\":\"\",\"buyerName\":\"\",\"buyerGstin\":\"\",\"partyName\":\"\",\"partyGstin\":\"\",\"supplierInvoiceNo\":\"\",\"originalInvoiceNo\":\"\",\"originalInvoiceDate\":\"YYYY-MM-DD\",\"invoiceDate\":\"YYYY-MM-DD\",\"dueDate\":\"\",\"placeOfSupply\":\"\",\"vehicleNo\":\"\",\"ewayBillNo\":\"\",\"irnNo\":\"\",\"irnAckNo\":\"\",\"irnAckDate\":\"\",\"taxableAmount\":0,\"cgstAmount\":0,\"sgstAmount\":0,\"igstAmount\":0,\"gstAmount\":0,\"freightAmount\":0,\"roundOff\":0,\"grandTotal\":0,\"items\":[{\"description\":\"\",\"hsnCode\":\"\",\"qty\":1,\"unit\":\"PCS\",\"rate\":0,\"gstRate\":18,\"taxableAmount\":0,\"taxAmount\":0,\"lineTotal\":0}]}. IMPORTANT: Read Credit Note No. even if heading says Tax Invoice. Read supplier & buyer GSTINs accurately (15 chars). Keep handwritten embedded qty/rate/freight accurately. Preserve exact pageNumber & set isContinuationPage=true for Page 2+. Read OUT PUT IGST / Igst / CGST / SGST even with spaces.";
+
+async function tryOllamaVisionOcrImage(bytes: Uint8Array): Promise<VisionStructuredInvoice | null> {
+  const ollamaUrl = (process.env.OLLAMA_BASE_URL || "http://127.0.0.1:11434").trim().replace(/\/+$/, "");
+  const visionModel = (process.env.OLLAMA_VISION_MODEL || process.env.OLLAMA_MODEL || "").trim();
+  if (!visionModel) return null;
+  try {
+    const b64 = Buffer.from(bytes).toString("base64");
+    const res = await fetch(`${ollamaUrl}/api/chat`, {
+      method: "POST",
+      signal: AbortSignal.timeout(20000),
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        model: visionModel,
+        messages: [{ role: "user", content: VISION_INVOICE_PROMPT, images: [b64] }],
+        stream: false,
+        options: { temperature: 0.05, num_predict: 1200 },
+      }),
+    });
+    if (!res.ok) return null;
+    const json = (await res.json().catch(() => ({}))) as { message?: { content?: string } };
+    const content = (json.message?.content || "").replace(/<think>[\s\S]*?<\/think>/gi, "").trim();
+    const match = content.match(/\{[\s\S]*\}/);
+    return match ? (JSON.parse(match[0]) as VisionStructuredInvoice) : null;
+  } catch {
+    return null;
+  }
+}
+
 async function tryVisionOcrImage(bytes: Uint8Array, mime: string): Promise<{
   text: string;
   structured: VisionStructuredInvoice | null;
   note: string | null;
+  provider?: "NEON_GATEWAY" | "OLLAMA_VISION" | "NONE";
 }> {
   const baseUrl = process.env.NEON_AI_GATEWAY_BASE_URL;
   const token = process.env.NEON_AI_GATEWAY_TOKEN;
-  if (!baseUrl || !token) {
-    return { text: "", structured: null, note: null };
-  }
-  const b64 = Buffer.from(bytes).toString("base64");
-  const aiRes = await fetch(`${baseUrl}/v1/chat/completions`, {
-    method: "POST",
-    signal: AbortSignal.timeout(25000),
-    headers: {
-      Authorization: `Bearer ${token}`,
-      "Content-Type": "application/json",
-    },
-    body: JSON.stringify({
-      model: "gpt-5-mini",
-      messages: [
-        {
-          role: "user",
-          content: [
-            {
-              type: "text",
-              text: "Extract Indian GST invoice (printed or handwritten) as strict JSON ONLY: {\"voucherType\":\"SALES|PURCHASE|CREDIT_NOTE|DEBIT_NOTE|JOURNAL\",\"partyName\":\"\",\"partyGstin\":\"\",\"sellerGstin\":\"\",\"supplierInvoiceNo\":\"\",\"invoiceDate\":\"YYYY-MM-DD\",\"placeOfSupply\":\"\",\"vehicleNo\":\"\",\"ewayBillNo\":\"\",\"taxableAmount\":0,\"cgstAmount\":0,\"sgstAmount\":0,\"igstAmount\":0,\"gstAmount\":0,\"freightAmount\":0,\"roundOff\":0,\"grandTotal\":0,\"items\":[{\"description\":\"\",\"hsnCode\":\"\",\"qty\":1,\"unit\":\"PCS\",\"rate\":0,\"gstRate\":18}]}",
-            },
-            { type: "image_url", image_url: { url: `data:${mime};base64,${b64}` } },
-          ],
-        },
-      ],
-    }),
-  }).catch(() => null);
+  if (baseUrl && token) {
+    const b64 = Buffer.from(bytes).toString("base64");
+    const aiRes = await fetch(`${baseUrl}/v1/chat/completions`, {
+      method: "POST",
+      signal: AbortSignal.timeout(25000),
+      headers: {
+        Authorization: `Bearer ${token}`,
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({
+        model: process.env.VISION_OCR_MODEL || "gpt-5-mini",
+        messages: [
+          {
+            role: "user",
+            content: [
+              { type: "text", text: VISION_INVOICE_PROMPT },
+              { type: "image_url", image_url: { url: `data:${mime};base64,${b64}` } },
+            ],
+          },
+        ],
+      }),
+    }).catch(() => null);
 
-  if (!aiRes?.ok) {
-    return { text: "", structured: null, note: "Vision AI Gateway unavailable — fell back to local OCR." };
-  }
-  const aiJson = (await aiRes.json().catch(() => ({}))) as {
-    choices?: Array<{ message?: { content?: string } }>;
-  };
-  const content = aiJson.choices?.[0]?.message?.content ?? "";
-  const match = content.match(/\{[\s\S]*\}/);
-  if (match) {
-    try {
-      return { text: content, structured: JSON.parse(match[0]) as VisionStructuredInvoice, note: "Vision AI parsed scanned/handwritten bill — verify all digits in Yellow Staging." };
-    } catch {
-      return { text: content, structured: null, note: null };
+    if (aiRes?.ok) {
+      const aiJson = (await aiRes.json().catch(() => ({}))) as {
+        choices?: Array<{ message?: { content?: string } }>;
+      };
+      const content = aiJson.choices?.[0]?.message?.content ?? "";
+      const match = content.match(/\{[\s\S]*\}/);
+      if (match) {
+        try {
+          return {
+            text: content,
+            structured: JSON.parse(match[0]) as VisionStructuredInvoice,
+            note: "Vision AI parsed bill — verify GSTIN, Party, Items & totals in Yellow Staging.",
+            provider: "NEON_GATEWAY",
+          };
+        } catch {
+          // fall through to Ollama Vision
+        }
+      }
     }
   }
-  return { text: content, structured: null, note: null };
+
+  const ollamaStruct = await tryOllamaVisionOcrImage(bytes);
+  if (ollamaStruct) {
+    return {
+      text: JSON.stringify(ollamaStruct),
+      structured: ollamaStruct,
+      note: "Local Ollama Vision parsed bill — verify digits in Yellow Staging.",
+      provider: "OLLAMA_VISION",
+    };
+  }
+
+  return {
+    text: "",
+    structured: null,
+    note: baseUrl && token ? "Vision AI unavailable — fell back to local OCR." : null,
+    provider: "NONE",
+  };
 }
 
 /**
@@ -129,7 +195,7 @@ export async function POST(request: Request) {
   if (allFiles.length === 0) {
     return NextResponse.json({ error: "Upload at least one PDF, image, Excel, or CSV file" }, { status: 400 });
   }
-  const filesToProcess = allFiles.slice(0, 20);
+  const filesToProcess = allFiles.slice(0, 60);
 
   const entityGstin = String(form.get("entityGstin") || "").trim().toUpperCase();
   const voucherTypeHint = String(form.get("voucherTypeHint") || "").trim().toUpperCase();
@@ -169,6 +235,11 @@ export async function POST(request: Request) {
     existingBillNos = [];
   }
 
+  const stagedAttachmentByFileName = new Map<
+    string,
+    { fileId: string; relativePath: string; fileName: string; mimeType: string; fileSize: number; provider: "VPS_SERVER" }
+  >();
+  const contentHashByFileName = new Map<string, string>();
   const batchInvoices: ParsedBatchInvoice[] = [];
   const rawDocsForArchive: Array<{
     fileName: string;
@@ -198,6 +269,34 @@ export async function POST(request: Request) {
     }
     const buf = Buffer.from(await file.arrayBuffer());
     const bytes = new Uint8Array(buf);
+    const fileSha256 = crypto.createHash("sha256").update(buf).digest("hex");
+    contentHashByFileName.set(file.name, fileSha256);
+
+    // Persist EVERY uploaded bill file directly to VPS storage vault BEFORE parsing
+    // so the voucher ALWAYS links & serves the original PDF/image even after page refresh!
+    if (canPersistArchive && tenantId && (entityId || tenantEntities[0]?.id)) {
+      const storageEntityId = entityId && UUID_RE.test(entityId) ? entityId : tenantEntities[0].id;
+      try {
+        const storedFile = await saveFileToVpsStorage({
+          tenantId,
+          entityId: storageEntityId,
+          voucherId: `staging_${fileSha256.slice(0, 12)}`,
+          fileName: file.name,
+          bytes,
+        });
+        stagedAttachmentByFileName.set(file.name, {
+          fileId: storedFile.fileId,
+          relativePath: storedFile.relativePath,
+          fileName: file.name,
+          mimeType: file.type || "application/octet-stream",
+          fileSize: file.size,
+          provider: "VPS_SERVER",
+        });
+      } catch {
+        // Non-blocking: parsing continues even if local disk vault is read-only
+      }
+    }
+
     const lowerName = file.name.toLowerCase();
     const isImage = file.type.startsWith("image/") || /\.(png|jpe?g|webp)$/i.test(lowerName);
     const isExcelOrCsv =
@@ -284,7 +383,7 @@ export async function POST(request: Request) {
       const rawImgInv = parseInvoiceTextSegment({
         id: imgId,
         sourceFileName: file.name,
-        pageRange: "image",
+        pageRange: vision.structured?.pageNumber ? `img p.${vision.structured.pageNumber}` : "image",
         text: imgText,
         usedOcr: true,
         isImage: true,
@@ -292,6 +391,7 @@ export async function POST(request: Request) {
         voucherTypeHint,
         visionStructured: vision.structured,
       });
+      rawImgInv.contentHash = fileSha256;
       const resolvedImgInv =
         tenantEntities.length > 0
           ? resolveInvoiceCompanyAndType({ invoice: rawImgInv, entities: tenantEntities, selectedEntityId: entityId || null })
@@ -355,6 +455,7 @@ export async function POST(request: Request) {
           entityGstin: effectiveEntityGstin,
           voucherTypeHint,
         });
+        rawSegInv.contentHash = `${fileSha256}_${si}`;
         const resolvedSegInv =
           tenantEntities.length > 0
             ? resolveInvoiceCompanyAndType({ invoice: rawSegInv, entities: tenantEntities, selectedEntityId: entityId || null })
@@ -396,7 +497,9 @@ export async function POST(request: Request) {
     batchInvoices.push(resolvedTxtInv);
   }
 
-  const invoices = markDuplicateInvoices(batchInvoices, existingBillNos);
+  // Step 1: Merge multi-page image photos (e.g., Page 1 + Page 2 of same invoice), then mark duplicates (including exact SHA-256)
+  const mergedBatch = mergeMultiPageImageInvoices(batchInvoices);
+  const invoices = markDuplicateInvoices(mergedBatch, existingBillNos);
   const splitSummary: Record<DetectedVoucherType, number> = {
     SALES: 0,
     PURCHASE: 0,
@@ -408,6 +511,323 @@ export async function POST(request: Request) {
   };
   for (const inv of invoices) {
     splitSummary[inv.voucherType] = (splitSummary[inv.voucherType] || 0) + 1;
+  }
+
+  // Step 2: Apply online self-learning layout-anchor rules BEFORE GST/Party/Item verification & audit
+  let learnerAppliedCount = 0;
+  try {
+    const scopedTenantId = canPersistArchive && tenantId ? tenantId : undefined;
+    const learnerState = await loadDocumentLearnerState(scopedTenantId);
+    for (let idx = 0; idx < invoices.length; idx++) {
+      const inv = invoices[idx];
+      const segTxt = rawTextByInvoiceId.get(inv.id) || primaryRawText || "";
+      const learned = applyLearnedExtractionRules({
+        invoice: inv,
+        rawText: segTxt,
+        state: learnerState,
+        tenantId: scopedTenantId,
+      });
+      if (learned.appliedRuleKey) {
+        invoices[idx] = learned.invoice;
+        learnerAppliedCount++;
+      }
+    }
+  } catch {
+    // Non-blocking ML enhancement
+  }
+
+  // Step 3: Load DB Party Profiles & Inventory Items for GSTIN-first -> Name-fallback Party verify & Item Verify/Auto-Create plan
+  let dbParties: Array<{
+    id: string;
+    name: string;
+    gstin: string | null;
+    pan: string | null;
+    address: string | null;
+    state: string | null;
+    pincode: string | null;
+    entity_id: string | null;
+  }> = [];
+  let dbItems: Array<{
+    id: string;
+    name: string;
+    tally_original_name: string | null;
+    sku: string;
+    hsn_code: string | null;
+    unit: string;
+    gst_rate: string;
+    entity_id: string;
+  }> = [];
+  if (canPersistArchive && tenantId) {
+    const targetEntId = entityId && entityId !== "ALL" && UUID_RE.test(entityId) ? entityId : null;
+    try {
+      const [pRows, iRows] = await Promise.all([
+        db
+          .select({
+            id: partyProfiles.id,
+            name: partyProfiles.name,
+            gstin: partyProfiles.gstin,
+            pan: partyProfiles.pan,
+            address: partyProfiles.address,
+            state: partyProfiles.state,
+            pincode: partyProfiles.pincode,
+            entity_id: partyProfiles.entity_id,
+          })
+          .from(partyProfiles)
+          .where(
+            targetEntId
+              ? and(
+                  eq(partyProfiles.tenant_id, tenantId),
+                  or(eq(partyProfiles.entity_id, targetEntId), isNull(partyProfiles.entity_id))
+                )
+              : eq(partyProfiles.tenant_id, tenantId)
+          )
+          .limit(3000),
+        db
+          .select({
+            id: inventoryItems.id,
+            name: inventoryItems.name,
+            tally_original_name: inventoryItems.tally_original_name,
+            sku: inventoryItems.sku,
+            hsn_code: inventoryItems.hsn_code,
+            unit: inventoryItems.unit,
+            gst_rate: inventoryItems.gst_rate,
+            entity_id: inventoryItems.entity_id,
+          })
+          .from(inventoryItems)
+          .where(
+            targetEntId
+              ? and(eq(inventoryItems.tenant_id, tenantId), eq(inventoryItems.entity_id, targetEntId))
+              : eq(inventoryItems.tenant_id, tenantId)
+          )
+          .limit(4000),
+      ]);
+      dbParties = pRows;
+      dbItems = iRows;
+    } catch {
+      // Non-blocking fallback
+    }
+  }
+
+  // Step 4: Verify BOTH sellerGstin & buyerGstin FIRST (DB-first -> Cache -> API) & resolve Party (GSTIN-first, Name/PAN fallback when GSTIN missing!)
+  const verifiedGstinMap = new Map<string, VerifiedGstinResult>();
+  const allUniqueGstins = Array.from(
+    new Set(
+      invoices
+        .flatMap((inv) => [inv.sellerGstin, inv.buyerGstin, inv.partyGstin])
+        .map((g) => (g || "").trim().toUpperCase())
+        .filter((g) => g.length === 15)
+    )
+  ).slice(0, 25);
+
+  if (allUniqueGstins.length > 0) {
+    await Promise.all(
+      allUniqueGstins.map(async (g) => {
+        const res = await verifyGstinCacheFirst({
+          gstin: g,
+          tenantId: canPersistArchive && tenantId ? tenantId : undefined,
+          allowPaidApi: canPersistArchive,
+        });
+        verifiedGstinMap.set(g, res);
+      })
+    );
+  }
+
+  for (let i = 0; i < invoices.length; i++) {
+    let inv = invoices[i];
+    // Re-run entity match using verified GSTIN legal/trade names when OCR missed company name
+    if (tenantEntities.length > 0) {
+      const sv = inv.sellerGstin ? verifiedGstinMap.get(inv.sellerGstin.trim().toUpperCase()) : undefined;
+      const bv = inv.buyerGstin ? verifiedGstinMap.get(inv.buyerGstin.trim().toUpperCase()) : undefined;
+      if (sv?.ok && !inv.sellerName && (sv.tradeName || sv.legalName)) inv = { ...inv, sellerName: sv.tradeName || sv.legalName };
+      if (bv?.ok && !inv.buyerName && (bv.tradeName || bv.legalName)) inv = { ...inv, buyerName: bv.tradeName || bv.legalName };
+      inv = resolveInvoiceCompanyAndType({
+        invoice: inv,
+        entities: tenantEntities,
+        selectedEntityId: entityId || null,
+      });
+    }
+
+    const pg = (inv.partyGstin || "").trim().toUpperCase();
+    const gv = pg ? verifiedGstinMap.get(pg) : undefined;
+    const dbPartyByGstin = pg
+      ? dbParties.find((p) => (p.gstin || "").trim().toUpperCase() === pg)
+      : undefined;
+
+    if (pg) {
+      if (gv && !gv.ok) {
+        inv.partyVerification = {
+          status: "INVALID_GSTIN",
+          note: gv.error || "GSTIN failed 15-char format/checksum check",
+        };
+      } else if (dbPartyByGstin) {
+        inv.partyName = dbPartyByGstin.name || gv?.tradeName || gv?.legalName || inv.partyName;
+        inv.placeOfSupply = inv.placeOfSupply || dbPartyByGstin.state || getGstStateName(pg.slice(0, 2)) || undefined;
+        inv.partyVerification = {
+          status: "VERIFIED_GSTIN_DB",
+          matchedPartyId: dbPartyByGstin.id,
+          matchedPartyName: dbPartyByGstin.name,
+          matchedPartyGstin: pg,
+          matchScore: 100,
+          legalName: gv?.legalName || dbPartyByGstin.name,
+          tradeName: gv?.tradeName || dbPartyByGstin.name,
+          address: gv?.address || dbPartyByGstin.address || "",
+          stateName: getGstStateName(pg.slice(0, 2)) || gv?.stateName || dbPartyByGstin.state || "",
+          stateCode: pg.slice(0, 2),
+          pincode: gv?.pincode || dbPartyByGstin.pincode || "",
+          note: "Matched existing DB party by exact GSTIN",
+        };
+      } else if (gv?.ok) {
+        if ((!inv.partyName || inv.partyName.length < 3) && (gv.tradeName || gv.legalName)) {
+          inv.partyName = gv.tradeName || gv.legalName;
+        }
+        const authState = getGstStateName(pg.slice(0, 2)) || gv.stateName || "";
+        if (authState) inv.placeOfSupply = authState;
+        inv.partyVerification = {
+          status:
+            gv.source === "GSTIN_API_KEY_CACHED"
+              ? "VERIFIED_GSTIN_API"
+              : gv.source === "GSTIN_CACHE_DB"
+                ? "VERIFIED_GSTIN_CACHE"
+                : gv.source === "ENTITY_DB"
+                  ? "VERIFIED_ENTITY_DB"
+                  : "CHECKSUM_VALID_OFFLINE",
+          matchedPartyId: null,
+          matchedPartyName: gv.tradeName || gv.legalName || inv.partyName,
+          matchedPartyGstin: pg,
+          matchScore: gv.source === "ZERO_TOKEN_AGENT" ? 70 : 100,
+          legalName: gv.legalName,
+          tradeName: gv.tradeName,
+          address: gv.address,
+          stateName: authState,
+          stateCode: pg.slice(0, 2),
+          pincode: gv.pincode,
+          note:
+            gv.source === "ZERO_TOKEN_AGENT"
+              ? "GSTIN checksum valid offline — confirm legal name & create Party"
+              : `Verified via ${gv.source} — ready to create Party ledger`,
+        };
+      }
+    } else if (inv.partyName && dbParties.length > 0) {
+      // Missing GSTIN fallback: verify party strictly by PAN or exact/fuzzy name inside DB!
+      const panMatch = inv.partyPan
+        ? dbParties.find((p) => (p.pan || "").trim().toUpperCase() === inv.partyPan.toUpperCase())
+        : undefined;
+      const ranked = panMatch
+        ? [{ item: panMatch, score: 1000 }]
+        : filterAndRankFuzzyWithScores(dbParties, inv.partyName, (p) => [p.name, p.gstin || "", p.pan || ""]);
+      const best = ranked[0];
+      if (best && best.score >= 700) {
+        inv.partyName = best.item.name;
+        if (best.item.gstin && !inv.partyGstin) {
+          inv.partyGstin = best.item.gstin.trim().toUpperCase();
+          inv.partyPan = inv.partyGstin.slice(2, 12);
+        }
+        inv.partyVerification = {
+          status: "VERIFIED_PARTY_NAME_DB",
+          matchedPartyId: best.item.id,
+          matchedPartyName: best.item.name,
+          matchedPartyGstin: best.item.gstin || "",
+          matchScore: Math.min(100, Math.round((best.score / 1040) * 100)),
+          address: best.item.address || "",
+          stateName: best.item.state || "",
+          pincode: best.item.pincode || "",
+          note: panMatch
+            ? "No GSTIN on bill — matched existing DB party by PAN"
+            : `No GSTIN on bill — matched existing DB party by name (${Math.round((best.score / 1040) * 100)}%)`,
+        };
+      } else {
+        inv.partyVerification = {
+          status: "CREATE_NEW_PARTY",
+          matchedPartyId: null,
+          matchedPartyName: inv.partyName,
+          note: "No GSTIN & no close DB party match — create Unregistered/Regular Party before saving",
+        };
+      }
+    } else {
+      inv.partyVerification = {
+        status: "UNVERIFIED_NO_GSTIN",
+        matchedPartyId: null,
+        note: "Neither GSTIN nor Party Name detected — verify manually",
+      };
+    }
+
+    // Step 5: Verify ALL line items against company DB inventory catalog (semantic match + HSN/unit check + CREATE_NEW plan!)
+    if (inv.items.length > 0 && inv.docCategory !== "LEDGER_STATEMENT" && inv.docCategory !== "CUSTOMS_BOE") {
+      const targetEntityId =
+        inv.entityMatch?.matchedEntityId ||
+        (entityId && entityId !== "ALL" && UUID_RE.test(entityId) ? entityId : "");
+      const entityCatalog = (targetEntityId ? dbItems.filter((it) => it.entity_id === targetEntityId) : dbItems).map(
+        (it) => ({
+          id: it.id,
+          name: it.name,
+          tally_original_name: it.tally_original_name || it.name,
+          sku: it.sku,
+          hsn_code: it.hsn_code || "",
+          unit: it.unit,
+          gst_rate: it.gst_rate,
+        })
+      );
+      if (entityCatalog.length > 0) {
+        const mapped = await matchContainerItemsToCatalog({
+          items: inv.items.map((it) => ({ itemName: it.description, hsnCode: it.hsnCode, unit: it.unit })),
+          catalog: entityCatalog,
+          supplierName: inv.sellerName || inv.partyName,
+          enableOllamaAssist: false,
+        });
+        inv.itemVerificationPlan = mapped.map((m, lineIndex) => {
+          const srcIt = inv.items[lineIndex];
+          return {
+            lineIndex,
+            rawDescription: srcIt.description,
+            hsnCode: srcIt.hsnCode || m.matchedMasterHsn || "",
+            qty: srcIt.qty,
+            unit: srcIt.unit || m.matchedMasterUnit || "PCS",
+            rate: srcIt.rate,
+            gstRate: srcIt.gstRate,
+            matchedMasterItemId: m.matchedMasterItemId,
+            matchedMasterItemName: m.matchedMasterItemName,
+            matchedTallyOriginalName: m.matchedTallyOriginalName,
+            matchedMasterUnit: m.matchedMasterUnit,
+            matchedMasterHsn: m.matchedMasterHsn,
+            confidence: m.confidence,
+            method: m.method,
+            reviewStatus: m.reviewStatus,
+            reason: m.reason,
+          };
+        });
+      } else {
+        inv.itemVerificationPlan = inv.items.map((srcIt, lineIndex) => ({
+          lineIndex,
+          rawDescription: srcIt.description,
+          hsnCode: srcIt.hsnCode || "",
+          qty: srcIt.qty,
+          unit: srcIt.unit || "PCS",
+          rate: srcIt.rate,
+          gstRate: srcIt.gstRate,
+          matchedMasterItemId: null,
+          matchedMasterItemName: srcIt.description,
+          matchedMasterUnit: srcIt.unit || "PCS",
+          matchedMasterHsn: srcIt.hsnCode || "",
+          confidence: 0,
+          method: "NEW_ITEM" as const,
+          reviewStatus: "CREATE_NEW" as const,
+          reason: "No existing stock items in company — create new item",
+        }));
+      }
+    }
+
+    // Recompute compliance flags AFTER GSTIN, Party & Item resolution
+    inv.gstComplianceFlags = buildComplianceFlags(inv);
+    if (inv.docCategory === "CUSTOMS_BOE") {
+      inv.gstComplianceFlags.unshift("Customs Bill of Entry (BOE) detected — use Container/BOE Import Wizard");
+    } else if (inv.docCategory === "LEDGER_STATEMENT") {
+      inv.gstComplianceFlags.unshift("Party Ledger Statement detected — do NOT post as single invoice voucher");
+    } else if (inv.docCategory === "EWAY_BILL_ONLY") {
+      inv.gstComplianceFlags.unshift("Standalone E-Way Bill — upload paired Tax Invoice PDF for item breakup");
+    } else if (inv.docCategory === "TRACKING_SHEET") {
+      inv.gstComplianceFlags.unshift("Container Tracking Sheet detected — use BOE/Import Wizard for item-wise entry");
+    }
+    invoices[i] = inv;
   }
 
   const primary = invoices[0] ?? null;
@@ -486,6 +906,7 @@ export async function POST(request: Request) {
     items: primaryItems,
   });
 
+  // Step 6: Run audit strictly AFTER GSTIN, Party & Item resolution
   const entryAudit = auditParsedBillDocument({
     partyName: primary?.partyName || "",
     partyGstin: primary?.partyGstin || "",
@@ -497,63 +918,6 @@ export async function POST(request: Request) {
     billKind: billClassification.billKind,
     items: primaryItems,
   });
-
-  // Apply online self-learning layout-anchor rules across all 8 document types
-  let learnerAppliedCount = 0;
-  try {
-    const scopedTenantId = canPersistArchive && tenantId ? tenantId : undefined;
-    const learnerState = await loadDocumentLearnerState(scopedTenantId);
-    for (let idx = 0; idx < invoices.length; idx++) {
-      const inv = invoices[idx];
-      const segTxt = rawTextByInvoiceId.get(inv.id) || primaryRawText || "";
-      const learned = applyLearnedExtractionRules({
-        invoice: inv,
-        rawText: segTxt,
-        state: learnerState,
-        tenantId: scopedTenantId,
-      });
-      if (learned.appliedRuleKey) {
-        invoices[idx] = learned.invoice;
-        learnerAppliedCount++;
-      }
-    }
-  } catch {
-    // Non-blocking ML enhancement
-  }
-
-  // Auto-verify extracted Party GSTIN (DB party_profiles -> entities -> gstin_directory_cache -> paid API only on miss + save forever!)
-  const verifiedGstinMap = new Map<string, VerifiedGstinResult>();
-  const uniquePartyGstins = Array.from(
-    new Set(
-      invoices
-        .map((inv) => (inv.partyGstin || "").trim().toUpperCase())
-        .filter((g) => g.length === 15)
-    )
-  ).slice(0, 10);
-  if (uniquePartyGstins.length > 0) {
-    await Promise.all(
-      uniquePartyGstins.map(async (g) => {
-        const res = await verifyGstinCacheFirst({
-          gstin: g,
-          tenantId: canPersistArchive && tenantId ? tenantId : undefined,
-          allowPaidApi: canPersistArchive,
-        });
-        verifiedGstinMap.set(g, res);
-      })
-    );
-    for (const inv of invoices) {
-      const g = (inv.partyGstin || "").trim().toUpperCase();
-      const v = g ? verifiedGstinMap.get(g) : undefined;
-      if (v && v.ok) {
-        if ((!inv.partyName || inv.partyName.length < 3) && (v.tradeName || v.legalName)) {
-          inv.partyName = v.tradeName || v.legalName;
-        }
-        if (!inv.placeOfSupply && v.stateName) {
-          inv.placeOfSupply = v.stateName;
-        }
-      }
-    }
-  }
 
   // Persist EVERY uploaded PDF / image / Excel document's full NON-ACCOUNTING unstructured data
   // into PostgreSQL `jsonb` (`payload_jsonb`, `extra_unstructured_jsonb`) + `pgvector` embeddings
@@ -657,6 +1021,9 @@ export async function POST(request: Request) {
         buyerGstin: inv.buyerGstin ?? "",
         entityMatch: inv.entityMatch ?? null,
         partyGstinVerification: inv.partyGstin ? verifiedGstinMap.get(inv.partyGstin.trim().toUpperCase()) ?? null : null,
+        partyVerification: inv.partyVerification ?? null,
+        itemVerificationPlan: inv.itemVerificationPlan ?? [],
+        stagedAttachment: stagedAttachmentByFileName.get(inv.sourceFileName) ?? null,
         parsedInvoiceSnapshot: inv,
         universalClassification: i === 0 ? universalDoc : undefined,
         serviceDetection: i === 0 ? billClassification : undefined,
