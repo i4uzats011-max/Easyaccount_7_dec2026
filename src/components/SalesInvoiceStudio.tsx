@@ -8502,7 +8502,7 @@ export function SalesInvoiceStudio({
         className={`grid grid-cols-1 gap-4 items-start relative ${
           !isJournal && !isStockJournal && invoiceUiMode === "VISUAL"
             ? ""
-            : "lg:grid-cols-[minmax(0,1fr)_348px] xl:grid-cols-[minmax(0,1fr)_384px] 2xl:grid-cols-[minmax(0,1fr)_420px]"
+            : "lg:grid-cols-[minmax(0,1fr)_348px] xl:grid-cols-[minmax(0,1fr)_384px] 2xl:grid-cols-[minmax(0,1fr)_420px] lg:min-h-[calc(100dvh-132px)]"
         }`}
       >
         <div
@@ -11099,18 +11099,18 @@ export function SalesInvoiceStudio({
                   <tr className="bg-slate-50 border-b border-slate-200 text-[10px] font-semibold text-slate-600">
                     <th className="py-2 px-1 text-center w-6">#</th>
                     <th className="py-2 px-1 text-left min-w-[160px]">ITEMS / SERVICES</th>
-                    {isGstActive && <th className="py-2 px-1 text-center w-12">HSN</th>}
+                    {isGstActive && <th className="py-2 px-1 text-center w-16">HSN</th>}
                     {isGstActive && <th className="py-2 px-1 text-center w-10">GST%</th>}
-                    <th className="py-2 px-1 text-right text-rose-700 w-10" title={isSales ? "Last Selling Price" : "Last Purchase Cost"}>
+                    <th className="hidden 2xl:table-cell py-2 px-1 text-right text-rose-700 w-10" title={isSales ? "Last Selling Price" : "Last Purchase Cost"}>
                       {isSales ? "LSP" : "LPC"}
                     </th>
-                    <th className="py-2 px-1 text-right text-rose-700 w-11" title="Current Landed Rate in Primary Currency">
+                    <th className="hidden 2xl:table-cell py-2 px-1 text-right text-rose-700 w-11" title="Current Landed Rate in Primary Currency">
                       CR ({primaryCurrency.symbol})
                     </th>
-                    <th className="py-2 px-1 text-right w-18">QTY &amp; UNIT</th>
-                    <th className="py-2 px-1 text-right w-16">RATE ({activeCurrency.symbol})</th>
-                    <th className="py-2 px-1 text-right w-18">AMT ({activeCurrency.symbol})</th>
-                    <th className="py-2 px-0.5 w-7"></th>
+                    <th className="py-2 px-1 text-right w-20">QTY &amp; UNIT</th>
+                    <th className="py-2 px-1 text-right w-20">RATE ({activeCurrency.symbol})</th>
+                    <th className="py-2 px-1 text-right w-20">AMT ({activeCurrency.symbol})</th>
+                    <th className="py-2 px-0.5 w-6"></th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-100">
@@ -11444,7 +11444,7 @@ export function SalesInvoiceStudio({
                         const cleanAltRaw = (r.altUnit || firstAlt?.unit || "")
                           .replace(/[\u0000-\u001F\u007F]+/g, "")
                           .trim();
-                        const altUnitDisplay = /^(NONE|NOT APPLICABLE)$/i.test(cleanAltRaw) ? "" : cleanAltRaw;
+                        const altUnitDisplay = /^(NONE|NOT\s*APPLICABLE|N\/?A|NIL|-)$/i.test(cleanAltRaw) ? "" : cleanAltRaw;
                         const autoAltVal = altUnitDisplay
                           ? computeAutoAltForQty({
                               itemName: r.description,
@@ -11460,14 +11460,14 @@ export function SalesInvoiceStudio({
                           <>
                             <td
                               onClick={() => setAllocRowId(r.id)}
-                              className="py-2.5 px-1 text-right font-mono text-[11px] font-semibold text-rose-700 whitespace-nowrap cursor-pointer hover:underline"
+                              className="hidden 2xl:table-cell py-2.5 px-1 text-right font-mono text-[11px] font-semibold text-rose-700 whitespace-nowrap cursor-pointer hover:underline"
                               title="Click to view Party Rate History Drilldown"
                             >
                               {lastRateVal > 0 ? formatInr(lastRateVal) : "—"}
                             </td>
                             <td
                               onClick={() => setAllocRowId(r.id)}
-                              className="py-2.5 px-1 text-right font-mono text-[11px] font-semibold text-rose-700 whitespace-nowrap cursor-pointer"
+                              className="hidden 2xl:table-cell py-2.5 px-1 text-right font-mono text-[11px] font-semibold text-rose-700 whitespace-nowrap cursor-pointer"
                               title="Current Landed Rate in Primary Currency"
                             >
                               {formatInr(currentRateBase)}
@@ -11577,8 +11577,8 @@ export function SalesInvoiceStudio({
                         );
                       })()}
 
-                      <td className="py-2 px-2 text-right font-mono text-sm font-medium text-slate-800 whitespace-nowrap">
-                        <div className="inline-flex items-center justify-end gap-1">
+                      <td className="py-2 px-1 text-right font-mono text-sm font-medium text-slate-800 whitespace-nowrap">
+                        <div className="inline-flex items-center justify-end gap-0.5">
                           <span className="text-[11px] text-slate-500 font-bold">{activeCurrency.symbol}</span>
                           <input
                             type="number"
@@ -11591,7 +11591,7 @@ export function SalesInvoiceStudio({
                               updateRow(r.id, { rate: nextRate, godowns: nextGodowns });
                             }}
                             aria-label={`Rate in ${activeCurrency.code}`}
-                            className="w-24 rounded border border-slate-300 bg-white px-1.5 py-1 text-right font-mono text-xs font-bold text-slate-900 focus:border-[#4c3cce] focus:outline-none"
+                            className="w-[74px] rounded border border-slate-300 bg-white px-1 py-1 text-right font-mono text-xs font-bold text-slate-900 focus:border-[#4c3cce] focus:outline-none"
                           />
                         </div>
                         <div className="text-[10px] text-slate-500">
@@ -13343,9 +13343,9 @@ export function SalesInvoiceStudio({
                 </div>
               )}
             </div>
-            <div className="px-2.5 py-1.5 bg-[#1c1f2e] text-slate-200 border-t border-slate-700 flex items-center justify-between gap-2 text-[9.5px] font-mono shrink-0">
-              <span>↑/↓ Move • Wheel Scroll • ↵ Select</span>
-              <span className="text-amber-300 font-bold shrink-0">Alt+H History</span>
+            <div className="px-2.5 py-1.5 bg-[#1c1f2e] text-slate-200 border-t border-slate-700 flex items-center justify-start gap-2 pr-28 text-[9.5px] font-mono shrink-0 truncate">
+              <span className="truncate">↑/↓ • Wheel • ↵ Select</span>
+              <span className="text-amber-300 font-bold shrink-0">Alt+H</span>
             </div>
           </aside>
         </div>
