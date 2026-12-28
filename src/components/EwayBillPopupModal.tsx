@@ -913,7 +913,7 @@ export function EwayBillPopupModal(props: EwayBillPopupModalProps) {
                 className="inline-flex items-center gap-1 rounded-lg bg-emerald-600 px-3 py-1.5 text-xs font-bold text-white hover:bg-emerald-500 disabled:opacity-50"
               >
                 <ShieldCheck className="h-3.5 w-3.5" />
-                {props.busy ? "Working..." : props.irnNo ? "Regenerate IRN" : "Generate IRN"}
+                {props.busy ? "Working..." : props.irnNo ? "Re-verify IRN" : "Generate IRN"}
               </button>
             )}
             <button
@@ -931,7 +931,7 @@ export function EwayBillPopupModal(props: EwayBillPopupModalProps) {
               className="inline-flex items-center gap-1.5 rounded-lg bg-amber-500 px-4 py-1.5 text-xs font-extrabold text-slate-950 hover:bg-amber-400 disabled:opacity-50"
             >
               <Truck className="h-3.5 w-3.5" />
-              {props.busy ? "Generating..." : "Generate E-Way Bill"}
+              {props.busy ? "Generating..." : props.ewayBillNo ? "Re-verify / Update EWB" : "Generate E-Way Bill"}
             </button>
           </div>
         </div>

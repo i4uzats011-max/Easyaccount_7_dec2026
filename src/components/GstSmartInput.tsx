@@ -87,10 +87,10 @@ export function GstSmartInput({
           onBlur={() => setTimeout(() => setFocused(false), 160)}
           onChange={(e) => handleInputChange(e.target.value)}
           placeholder={placeholder}
-          className={
+          className={`${
             className ||
             "w-full rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-mono uppercase text-slate-900"
-          }
+          }${isValidFull ? " pr-28" : ""}`}
         />
         {isValidFull && (
           <span className="absolute right-2 top-1/2 -translate-y-1/2 rounded bg-emerald-100 px-1.5 py-0.5 text-[10px] font-bold text-emerald-800 pointer-events-none">

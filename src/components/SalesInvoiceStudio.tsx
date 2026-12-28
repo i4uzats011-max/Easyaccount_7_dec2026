@@ -3590,7 +3590,7 @@ export function SalesInvoiceStudio({
     updateRow(rowId, {
       description: it.name,
       extraDescription: (sameExistingItem && targetRow?.extraDescription) ? targetRow.extraDescription : (it.description || ""),
-      hsnCode: (sameExistingItem && targetRow?.hsnCode) ? targetRow.hsnCode : resolvedHsn,
+      hsnCode: (sameExistingItem && targetRow?.manualHsn && targetRow?.hsnCode) ? targetRow.hsnCode : resolvedHsn,
       hsnDescription: it.description || it.name,
       supplyType: resolvedSupplyType,
       manualHsn: sameExistingItem ? Boolean(targetRow?.manualHsn) : false,
@@ -10597,10 +10597,11 @@ export function SalesInvoiceStudio({
                   </span>
                 )}
               </div>
+            </div>
 
-              {/* Collapsible Other Bill Details (Effective Date, Series, Due Date, Vehicle No., PO, E-Way, Currency, BOE) */}
+              {/* Collapsible Other Bill Details — full-width row below Party + Bill Header for zero truncation */}
               {showOtherBillDetails && (
-              <div className="rounded-xl border border-indigo-200 bg-slate-50/70 p-3 grid grid-cols-2 sm:grid-cols-3 gap-2.5">
+              <div className="lg:col-span-12 border-t border-indigo-200 bg-slate-50/75 p-4 grid grid-cols-2 sm:grid-cols-3 gap-3">
               <div>
                 <label className="block text-[10.5px] font-medium text-slate-500 mb-1">Invoice Prefix / Series</label>
                 <div className="flex gap-1">
@@ -11259,7 +11260,6 @@ export function SalesInvoiceStudio({
               )}
               </div>
               )}
-            </div>
           </div>
 
           {/* Card 2: Wide Clean Items / Services Table (Full Visibility on Item Names!) */}
@@ -14163,46 +14163,101 @@ export function SalesInvoiceStudio({
                     </button>
                   )}
                 </div>
-                <div className="grid grid-cols-2 sm:grid-cols-4 gap-1.5 text-[11px]">
-                  <button
-                    type="button"
-                    onClick={() => setPriceHistoryDrilldown(priceHistoryDrilldown === "lastSale" ? null : "lastSale")}
-                    className="rounded border border-slate-200 bg-white px-2 py-1 text-left hover:border-[#4c3cce]"
-                  >
-                    <div className="text-[10px] text-slate-500">Last Sale Price</div>
-                    <div className="font-mono font-bold text-slate-900">
-                      {itemPriceStats.lastSale ? `₹${formatInr(itemPriceStats.lastSale.rate)}` : "No Sales"}
+                {(() => {
+                  const matchedInvItem = inventoryItems.find(
+                    (it) => it.name.trim().toLowerCase() === allocRow.description.trim().toLowerCase()
+                  );
+                  const liveM = matchedInvItem ? getItemDisplayMetrics(matchedInvItem) : null;
+                  const lastSaleDisp =
+                    itemPriceStats.lastSale?.rate || liveM?.lastSaleRate || liveM?.avgSaleRate || 0;
+                  const lastPurchDisp =
+                    itemPriceStats.lastPurch?.rate || liveM?.lastPurchCost || liveM?.lastPurchPrice || 0;
+                  const avgSaleDisp = itemPriceStats.avgSale || liveM?.avgSaleRate || 0;
+                  const avgCostDisp = itemPriceStats.avgCost || liveM?.avgCost || 0;
+                  return (
+                    <div className="grid grid-cols-2 sm:grid-cols-4 gap-1.5 text-[11px]">
+                      <div className="rounded border border-slate-200 bg-white px-2 py-1 text-left">
+                        <button
+                          type="button"
+                          onClick={() => setPriceHistoryDrilldown(priceHistoryDrilldown === "lastSale" ? null : "lastSale")}
+                          className="w-full text-left hover:text-[#4c3cce]"
+                        >
+                          <div className="text-[10px] text-slate-500">
+                            {itemPriceStats.lastSale ? "Last Sale Price" : liveM?.lastSaleRate ? "Last Sale (DB)" : "Avg Sale Price"}
+                          </div>
+                          <div className="font-mono font-bold text-slate-900">
+                            {lastSaleDisp > 0 ? `₹${formatInr(lastSaleDisp)}` : "No Sales"}
+                          </div>
+                        </button>
+                        {lastSaleDisp > 0 && (
+                          <button
+                            type="button"
+                            onClick={() =>
+                              syncRowGodowns(
+                                allocRow.id,
+                                allocRow.godowns.map((g, gi) => (gi === 0 ? { ...g, rate: String(lastSaleDisp) } : g))
+                              )
+                            }
+                            className="mt-0.5 text-[9.5px] font-semibold text-[#4c3cce] hover:underline"
+                          >
+                            Use Rate
+                          </button>
+                        )}
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => setPriceHistoryDrilldown(priceHistoryDrilldown === "maxSale" ? null : "maxSale")}
+                        className="rounded border border-slate-200 bg-white px-2 py-1 text-left hover:border-[#4c3cce]"
+                      >
+                        <div className="text-[10px] text-slate-500">Max / Min Sale</div>
+                        <div className="font-mono font-bold text-emerald-700">
+                          {itemPriceStats.maxSale
+                            ? `₹${formatInr(itemPriceStats.maxSale.rate)} / ₹${formatInr(itemPriceStats.minSale?.rate ?? 0)}`
+                            : avgSaleDisp > 0
+                              ? `Avg ₹${formatInr(avgSaleDisp)}`
+                              : "—"}
+                        </div>
+                      </button>
+                      <div className="rounded border border-slate-200 bg-white px-2 py-1 text-left">
+                        <button
+                          type="button"
+                          onClick={() => setPriceHistoryDrilldown(priceHistoryDrilldown === "lastPurch" ? null : "lastPurch")}
+                          className="w-full text-left hover:text-[#4c3cce]"
+                        >
+                          <div className="text-[10px] text-slate-500">Last Purchase Cost</div>
+                          <div className="font-mono font-bold text-slate-900">
+                            {lastPurchDisp > 0 ? `₹${formatInr(lastPurchDisp)}` : "No Purchase"}
+                          </div>
+                        </button>
+                        {lastPurchDisp > 0 && (
+                          <button
+                            type="button"
+                            onClick={() =>
+                              syncRowGodowns(
+                                allocRow.id,
+                                allocRow.godowns.map((g, gi) => (gi === 0 ? { ...g, rate: String(lastPurchDisp) } : g))
+                              )
+                            }
+                            className="mt-0.5 text-[9.5px] font-semibold text-[#4c3cce] hover:underline"
+                          >
+                            Use Cost
+                          </button>
+                        )}
+                      </div>
+                      <div className="rounded border border-slate-200 bg-white px-2 py-1 text-left">
+                        <div className="text-[10px] text-slate-500">Avg Sale / Avg Cost</div>
+                        <div className="font-mono font-bold text-[#4c3cce]">
+                          {avgSaleDisp > 0 ? `₹${formatInr(avgSaleDisp)}` : "—"} / {avgCostDisp > 0 ? `₹${formatInr(avgCostDisp)}` : "—"}
+                        </div>
+                        {liveM?.altQtyText && (
+                          <div className="text-[9.5px] font-mono font-semibold text-slate-500 truncate">
+                            Stock: {liveM.primaryQty} {liveM.primaryUnit} • {liveM.altQtyText}
+                          </div>
+                        )}
+                      </div>
                     </div>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setPriceHistoryDrilldown(priceHistoryDrilldown === "maxSale" ? null : "maxSale")}
-                    className="rounded border border-slate-200 bg-white px-2 py-1 text-left hover:border-[#4c3cce]"
-                  >
-                    <div className="text-[10px] text-slate-500">Max / Min Sale</div>
-                    <div className="font-mono font-bold text-emerald-700">
-                      {itemPriceStats.maxSale
-                        ? `₹${formatInr(itemPriceStats.maxSale.rate)} / ₹${formatInr(itemPriceStats.minSale?.rate ?? 0)}`
-                        : "—"}
-                    </div>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setPriceHistoryDrilldown(priceHistoryDrilldown === "lastPurch" ? null : "lastPurch")}
-                    className="rounded border border-slate-200 bg-white px-2 py-1 text-left hover:border-[#4c3cce]"
-                  >
-                    <div className="text-[10px] text-slate-500">Last Purchase Cost</div>
-                    <div className="font-mono font-bold text-slate-900">
-                      {itemPriceStats.lastPurch ? `₹${formatInr(itemPriceStats.lastPurch.rate)}` : "No Purchase"}
-                    </div>
-                  </button>
-                  <div className="rounded border border-slate-200 bg-white px-2 py-1 text-left">
-                    <div className="text-[10px] text-slate-500">Avg Sale / Avg Cost</div>
-                    <div className="font-mono font-bold text-[#4c3cce]">
-                      ₹{formatInr(itemPriceStats.avgSale)} / ₹{formatInr(itemPriceStats.avgCost)}
-                    </div>
-                  </div>
-                </div>
+                  );
+                })()}
 
                 {priceHistoryDrilldown && (
                   <div className="rounded border border-indigo-200 bg-white max-h-32 overflow-y-auto divide-y divide-slate-100 text-[11px]">
