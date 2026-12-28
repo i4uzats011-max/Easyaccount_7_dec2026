@@ -2935,7 +2935,7 @@ export function SapErpApp({ initialData, initialSealedVouchers }: Props) {
         />
 
         {/* MAIN WORKSPACE CONTENT */}
-        <main className="flex-1 p-4 lg:p-6 pb-28 space-y-6 overflow-y-auto">
+        <main className="flex-1 p-4 lg:p-6 pb-28 space-y-6">
           {/* ===================== 1. DASHBOARD ===================== */}
           {activeTab === "dashboard" && (
             <div className="space-y-5">

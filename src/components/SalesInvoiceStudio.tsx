@@ -763,7 +763,7 @@ function getItemAltUnitLabel(it: { extra_units?: string | null; unit?: string | 
       const baseClean = sanitizeUnitLabel(it.unit);
       const first = arr
         .map((u) => sanitizeUnitLabel(u))
-        .find((u) => u && u !== baseClean);
+        .find((u) => u && u !== baseClean && !/^(NONE|NOT\s*APPLICABLE|N\/?A|NIL|-)$/i.test(u));
       if (first) return first;
     }
   } catch {
@@ -819,8 +819,10 @@ export function SalesInvoiceStudio({
   const enrichedScopeKeyRef = useRef<string>("");
   const enrichedAttemptedIdsRef = useRef<Set<string>>(new Set());
   const [isRightPanelFocused, setIsRightPanelFocused] = useState(false);
-  const [rightPanelTopOffset, setRightPanelTopOffset] = useState(96);
+  const [rightPanelTopOffset, setRightPanelTopOffset] = useState(116);
+  const [rightPanelHeightPx, setRightPanelHeightPx] = useState(560);
   const [isLgViewport, setIsLgViewport] = useState(true);
+  const rightPanelAsideRef = useRef<HTMLElement | null>(null);
   const inventoryItems = useMemo(() => {
     if (remoteSearchItems.length === 0) return propInventoryItems;
     const seen = new Set(propInventoryItems.map((it) => it.id));
@@ -1667,36 +1669,45 @@ export function SalesInvoiceStudio({
       if (typeof window === "undefined") return;
       const lg = window.innerWidth >= 1024;
       setIsLgViewport(lg);
-      const hdr = document.querySelector("header");
-      if (hdr && lg) {
-        const rect = hdr.getBoundingClientRect();
-        const offset = Math.max(12, Math.min(180, Math.round(rect.bottom + 8)));
-        setRightPanelTopOffset(offset);
-      } else {
+      if (!lg) {
         setRightPanelTopOffset(12);
+        return;
       }
+      const hdr = document.querySelector("header");
+      const headerBottom = hdr
+        ? Math.max(12, Math.min(180, Math.round(hdr.getBoundingClientRect().bottom + 8)))
+        : 116;
+      const parentRect = rightPanelAsideRef.current?.parentElement?.getBoundingClientRect();
+      const effectiveTop = parentRect
+        ? Math.max(headerBottom, Math.round(parentRect.top))
+        : headerBottom;
+      const visibleHeight = Math.max(260, Math.round(window.innerHeight - effectiveTop - 10));
+      setRightPanelTopOffset(headerBottom);
+      setRightPanelHeightPx(visibleHeight);
     };
     measure();
+    const t1 = window.setTimeout(measure, 120);
     let rafId = 0;
-    const onScroll = () => {
+    const onScrollOrResize = () => {
       if (rafId) return;
       rafId = window.requestAnimationFrame(() => {
         rafId = 0;
         measure();
       });
     };
-    window.addEventListener("resize", measure);
-    window.addEventListener("scroll", onScroll, { passive: true });
+    window.addEventListener("resize", onScrollOrResize);
+    window.addEventListener("scroll", onScrollOrResize, { passive: true });
     const hdr = typeof document !== "undefined" ? document.querySelector("header") : null;
-    const ro = hdr && typeof ResizeObserver !== "undefined" ? new ResizeObserver(measure) : null;
+    const ro = hdr && typeof ResizeObserver !== "undefined" ? new ResizeObserver(onScrollOrResize) : null;
     if (hdr && ro) ro.observe(hdr);
     return () => {
+      window.clearTimeout(t1);
       if (rafId) window.cancelAnimationFrame(rafId);
-      window.removeEventListener("resize", measure);
-      window.removeEventListener("scroll", onScroll);
+      window.removeEventListener("resize", onScrollOrResize);
+      window.removeEventListener("scroll", onScrollOrResize);
       ro?.disconnect();
     };
-  }, []);
+  }, [voucherType]);
 
   useEffect(() => {
     const container = rightPanelListRef.current;
@@ -7904,11 +7915,11 @@ export function SalesInvoiceStudio({
         }
       }
     }
-    const avgCost = Number(it.avg_cost || 0);
     const avgSaleRate = Number(live?.avg_sale_rate || 0) || Number(live?.last_sale_rate || 0) || Number(fallback?.lastSale || 0);
     const lastSaleRate = Number(live?.last_sale_rate || 0) || Number(fallback?.lastSale || 0);
     const lastPurchPrice = Number(live?.last_purchase_price || 0) || Number(fallback?.lastPurch || 0);
     const lastPurchCost = Number(live?.last_purchase_cost || 0) || lastPurchPrice;
+    const avgCost = Number(it.avg_cost || 0) || Number(live?.avg_purchase_rate || 0) || lastPurchCost;
     const gstRate = Number(it.gst_rate || 0);
     return {
       primaryQty,
@@ -8486,16 +8497,18 @@ export function SalesInvoiceStudio({
         </div>
       )}
 
-      {/* PERSISTENT TWO-COLUMN VOUCHER STUDIO: FORM LEFT + STICKY RIGHT OPTIONS & PREDICTIVE PANEL */}
-      <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 items-start relative">
+      {/* PERSISTENT TWO-COLUMN VOUCHER STUDIO: FORM LEFT + STICKY VIEWPORT-FITTED TALLY RIGHT PANEL */}
+      <div
+        className={`grid grid-cols-1 gap-4 items-start relative ${
+          !isJournal && !isStockJournal && invoiceUiMode === "VISUAL"
+            ? ""
+            : "lg:grid-cols-[minmax(0,1fr)_348px] xl:grid-cols-[minmax(0,1fr)_384px] 2xl:grid-cols-[minmax(0,1fr)_420px]"
+        }`}
+      >
         <div
           ref={!isJournal && !isStockJournal ? invoiceFormRef : undefined}
           onKeyDown={!isJournal && !isStockJournal ? handleTallyFormEnterNav : undefined}
-          className={
-            !isJournal && !isStockJournal && invoiceUiMode === "VISUAL"
-              ? "lg:col-span-12 min-w-0 space-y-4"
-              : "lg:col-span-8 xl:col-span-8 min-w-0 space-y-4"
-          }
+          className="min-w-0 space-y-4"
         >
       {/* JOURNAL VOUCHER CLEAN MODE */}
       {isJournal ? (
@@ -12578,38 +12591,38 @@ export function SalesInvoiceStudio({
             </div>
           )}
 
-          <div className="sticky bottom-0 z-10 bg-white/95 backdrop-blur-sm border border-t-2 border-indigo-200 rounded-xl px-4 py-2.5 shadow-lg flex flex-wrap items-center justify-between gap-2.5">
-            <div className="text-xs text-slate-500">
-              Double-entry balanced automatically across Party, Items, Additional Ledgers &amp; Tax accounts.
+          <div className="sticky bottom-0 z-10 bg-white/95 backdrop-blur-sm border border-t-2 border-indigo-200 rounded-xl px-3 py-2 shadow-lg flex flex-wrap xl:flex-nowrap items-center justify-between gap-2">
+            <div className="text-[11px] text-slate-500 hidden sm:block truncate">
+              Double-entry balanced automatically across Party, Items &amp; Tax accounts.
             </div>
-            <div className="flex flex-wrap items-center gap-2">
+            <div className="flex flex-wrap sm:flex-nowrap items-center gap-1.5 shrink-0">
               <button
                 type="button"
                 onClick={handleDirectPdfDownload}
-                className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3.5 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50"
+                className="inline-flex items-center gap-1 rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-[11px] font-semibold text-slate-700 hover:bg-slate-50 whitespace-nowrap"
               >
-                <Printer className="h-3.5 w-3.5" /> Download PDF
+                <Printer className="h-3.5 w-3.5" /> PDF
               </button>
               <button
                 type="button"
                 onClick={handleDirectXmlDownload}
-                className="inline-flex items-center gap-1.5 rounded-lg border border-emerald-600 bg-emerald-50 px-3.5 py-2 text-xs font-semibold text-emerald-800 hover:bg-emerald-100"
+                className="inline-flex items-center gap-1 rounded-lg border border-emerald-600 bg-emerald-50 px-2.5 py-1.5 text-[11px] font-semibold text-emerald-800 hover:bg-emerald-100 whitespace-nowrap"
               >
-                <Download className="h-3.5 w-3.5" /> Download Tally XML
+                <Download className="h-3.5 w-3.5" /> Tally XML
               </button>
               <button
                 type="button"
                 onClick={handleDirectJsonDownload}
-                className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-slate-50 px-3.5 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-100"
+                className="inline-flex items-center gap-1 rounded-lg border border-slate-300 bg-slate-50 px-2.5 py-1.5 text-[11px] font-semibold text-slate-700 hover:bg-slate-100 whitespace-nowrap"
                 title="Download Reference-Only JSON + Vector Archive"
               >
-                <FileDown className="h-3.5 w-3.5" /> Download JSON
+                <FileDown className="h-3.5 w-3.5" /> JSON
               </button>
               <button
                 type="button"
                 disabled={busy || Boolean(duplicatePartyBillVoucher)}
                 onClick={() => handleSaveInvoice(true)}
-                className="rounded-lg border border-[#4c3cce] bg-white px-4 py-2 text-xs font-semibold text-[#4c3cce] hover:bg-indigo-50 disabled:opacity-50"
+                className="rounded-lg border border-[#4c3cce] bg-white px-3 py-1.5 text-[11px] font-semibold text-[#4c3cce] hover:bg-indigo-50 disabled:opacity-50 whitespace-nowrap"
               >
                 Save &amp; New
               </button>
@@ -12618,7 +12631,7 @@ export function SalesInvoiceStudio({
                 data-tally-accept="true"
                 disabled={busy || Boolean(duplicatePartyBillVoucher)}
                 onClick={() => handleSaveInvoice(false)}
-                className="rounded-lg bg-[#4c3cce] px-5 py-2 text-xs font-semibold text-white hover:bg-[#3f31b8] disabled:opacity-50 shadow-sm focus:outline-none focus:ring-4 focus:ring-indigo-300"
+                className="rounded-lg bg-[#4c3cce] px-3.5 py-1.5 text-[11px] font-semibold text-white hover:bg-[#3f31b8] disabled:opacity-50 shadow-sm focus:outline-none focus:ring-4 focus:ring-indigo-300 whitespace-nowrap"
               >
                 {busy ? "Saving..." : alteringVoucher ? "Update Invoice (Enter)" : "Save Invoice (Enter)"}
               </button>
@@ -12630,16 +12643,17 @@ export function SalesInvoiceStudio({
 
           {/* ===================== PERSISTENT VIEWPORT-FITTED TALLY RIGHT-SIDE MASTER PANEL (All Voucher Modes) ===================== */}
           <aside
+            ref={rightPanelAsideRef}
             style={
               isLgViewport
                 ? {
                     top: `${rightPanelTopOffset}px`,
-                    height: `calc(100dvh - ${rightPanelTopOffset + 12}px)`,
-                    maxHeight: `calc(100dvh - ${rightPanelTopOffset + 12}px)`,
+                    height: `${rightPanelHeightPx}px`,
+                    maxHeight: `${rightPanelHeightPx}px`,
                   }
                 : undefined
             }
-            className={`${!isJournal && !isStockJournal && invoiceUiMode === "VISUAL" ? "hidden" : ""} lg:col-span-4 xl:col-span-4 lg:sticky bg-white opacity-100 rounded-xl shadow-2xl overflow-hidden flex flex-col max-h-[75dvh] self-start transition-all ${
+            className={`${!isJournal && !isStockJournal && invoiceUiMode === "VISUAL" ? "hidden" : ""} lg:sticky lg:top-[116px] bg-white opacity-100 rounded-xl shadow-2xl overflow-hidden flex flex-col max-h-[75dvh] self-start transition-shadow ${
               isRightPanelFocused
                 ? "border-2 border-[#4c3cce] ring-4 ring-[#4c3cce]/20"
                 : "border-2 border-slate-300"
@@ -13007,7 +13021,11 @@ export function SalesInvoiceStudio({
                                 </div>
                               </div>
                               <div className="shrink-0 text-right font-mono leading-tight min-w-[78px]">
-                                <div className={`font-extrabold text-[11px] ${isHi ? "text-emerald-200" : "text-emerald-700"}`}>
+                                <div className={`font-extrabold text-[11px] ${
+                                  m.primaryQty < 0
+                                    ? isHi ? "text-rose-200" : "text-rose-700"
+                                    : isHi ? "text-emerald-200" : "text-emerald-700"
+                                }`}>
                                   {m.primaryQty.toLocaleString("en-IN", { maximumFractionDigits: 3 })} {m.primaryUnit}
                                 </div>
                                 {m.altQtyText ? (

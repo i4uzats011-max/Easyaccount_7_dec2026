@@ -309,6 +309,7 @@ export function PublicInvoiceViewer({ nanoId }: { nanoId: string }) {
     if (!data?.invoice.ewayBillNo) return;
     const c = data.company;
     const inv = data.invoice;
+    const isPurchaseDoc = inv.voucherType === "PURCHASE" || inv.voucherType === "DEBIT_NOTE";
     setPdfError(null);
     try {
       await downloadEwayBillPdf({
@@ -320,16 +321,16 @@ export function PublicInvoiceViewer({ nanoId }: { nanoId: string }) {
         distanceKm: inv.distanceKm || 0,
         docNo: inv.invoiceNumber,
         docDate: inv.invoiceDate,
-        supplierGstin: c.gstin || "URP",
-        supplierName: c.name,
-        dispatchFromAddress: c.address,
+        supplierGstin: isPurchaseDoc ? inv.partyGstin || "URP" : c.gstin || "URP",
+        supplierName: isPurchaseDoc ? inv.partyName : c.name,
+        dispatchFromAddress: isPurchaseDoc ? inv.placeOfSupply : c.address,
         dispatchPlace: inv.placeOfSupply,
-        dispatchPincode: inv.fromPincode || c.pincode,
-        recipientGstin: inv.partyGstin || "URP",
-        recipientName: inv.partyName,
-        shipToAddress: inv.placeOfSupply,
+        dispatchPincode: isPurchaseDoc ? inv.fromPincode : inv.fromPincode || c.pincode,
+        recipientGstin: isPurchaseDoc ? c.gstin || "URP" : inv.partyGstin || "URP",
+        recipientName: isPurchaseDoc ? c.name : inv.partyName,
+        shipToAddress: isPurchaseDoc ? c.address : inv.placeOfSupply,
         deliveryPlace: inv.placeOfSupply,
-        deliveryPincode: inv.toPincode,
+        deliveryPincode: isPurchaseDoc ? inv.toPincode || c.pincode : inv.toPincode,
         taxableValue: inv.taxableAmount,
         cgstAmt: inv.cgstAmount,
         sgstAmt: inv.sgstAmount,

@@ -1369,6 +1369,17 @@ export async function POST(request: Request) {
         id: vouchers.id,
         voucher_number: vouchers.voucher_number,
         public_share_id: vouchers.public_share_id,
+        eway_bill_no: vouchers.eway_bill_no,
+        eway_date: vouchers.eway_date,
+        eway_valid_until: vouchers.eway_valid_until,
+        eway_qr_payload: vouchers.eway_qr_payload,
+        vehicle_no: vouchers.vehicle_no,
+        irn_no: vouchers.irn_no,
+        irn_ack_no: vouchers.irn_ack_no,
+        irn_ack_date: vouchers.irn_ack_date,
+        irn_signed_qr: vouchers.irn_signed_qr,
+        voucher_sub_type: vouchers.voucher_sub_type,
+        gst_return_section: vouchers.gst_return_section,
         txid: sql<string>`pg_current_xact_id()::text`,
       });
 
