@@ -1,5 +1,5 @@
 import { NextResponse, connection } from "next/server";
-import { and, eq, isNull, or } from "drizzle-orm";
+import { and, asc, eq, ilike, isNull, or } from "drizzle-orm";
 import { z } from "zod";
 import { chartOfAccounts, db, entities, journalLines, partyProfiles, vouchers } from "@/db";
 import { ensureFeatureLedgers, ensureTenantAccess } from "@/lib/accounting";
@@ -81,6 +81,41 @@ export async function GET(request: Request) {
   if (!access) return NextResponse.json({ error: "Forbidden" }, { status: 403 });
 
   const branchEntityId = access.permissions.entityId;
+  const search = (url.searchParams.get("search") || "").trim();
+  const entityIdParam = (url.searchParams.get("entityId") || "").trim();
+  const effectiveEntityId =
+    branchEntityId || (entityIdParam && entityIdParam !== "ALL" && UUID_RE.test(entityIdParam) ? entityIdParam : "");
+  const conds = [eq(partyProfiles.tenant_id, tenantId)];
+  if (effectiveEntityId) {
+    conds.push(or(eq(partyProfiles.entity_id, effectiveEntityId), isNull(partyProfiles.entity_id))!);
+  }
+  if (search) {
+    const tokens = search
+      .split(/\s+/)
+      .map((t) => t.trim())
+      .filter(Boolean)
+      .slice(0, 6);
+    for (const tok of tokens) {
+      const pattern = `%${tok}%`;
+      const tokCond = or(
+        ilike(partyProfiles.name, pattern),
+        ilike(partyProfiles.gstin, pattern),
+        ilike(partyProfiles.pan, pattern),
+        ilike(partyProfiles.phone, pattern),
+        ilike(partyProfiles.state, pattern),
+        ilike(partyProfiles.party_code, pattern)
+      );
+      if (tokCond) conds.push(tokCond);
+    }
+    const limit = Math.min(200, Math.max(1, Number(url.searchParams.get("limit") || "80") || 80));
+    const rows = await db
+      .select()
+      .from(partyProfiles)
+      .where(and(...conds))
+      .orderBy(asc(partyProfiles.name))
+      .limit(limit);
+    return NextResponse.json({ parties: rows });
+  }
   const rows = await db
     .select()
     .from(partyProfiles)

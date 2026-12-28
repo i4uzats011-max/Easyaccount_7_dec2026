@@ -519,7 +519,7 @@ export function SapErpApp({ initialData, initialSealedVouchers }: Props) {
       setSelectedVoucher(v);
       setVoucherEntityId(v.entity_id);
       const mappedType: "SALES" | "PURCHASE" | "JOURNAL" | "MANUFACTURING" =
-        v.voucher_type === "PURCHASE" || v.voucher_type === "EXPENSE"
+        v.voucher_type === "PURCHASE" || v.voucher_type === "EXPENSE" || v.voucher_type === "DEBIT_NOTE"
           ? "PURCHASE"
           : v.voucher_type === "JOURNAL"
             ? "JOURNAL"

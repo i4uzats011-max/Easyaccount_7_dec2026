@@ -779,7 +779,7 @@ export function SalesInvoiceStudio({
   onSwitchVoucherType,
   accounts,
   trialBalance = [],
-  parties,
+  parties: propParties,
   inventoryItems: propInventoryItems,
   allVouchers = [],
   allJournalLines = [],
@@ -801,6 +801,7 @@ export function SalesInvoiceStudio({
   onError,
 }: SalesInvoiceStudioProps) {
   const [remoteSearchItems, setRemoteSearchItems] = useState<InventoryItem[]>([]);
+  const [remoteSearchParties, setRemoteSearchParties] = useState<PartyProfile[]>([]);
   const [itemMetricsById, setItemMetricsById] = useState<Record<string, InventoryItemLiveMetrics>>({});
   const enrichedScopeKeyRef = useRef<string>("");
   const enrichedAttemptedIdsRef = useRef<Set<string>>(new Set());
@@ -815,6 +816,11 @@ export function SalesInvoiceStudio({
     const seen = new Set(propInventoryItems.map((it) => it.id));
     return [...propInventoryItems, ...remoteSearchItems.filter((it) => !seen.has(it.id))];
   }, [propInventoryItems, remoteSearchItems]);
+  const parties = useMemo(() => {
+    if (remoteSearchParties.length === 0) return propParties;
+    const seen = new Set(propParties.map((p) => p.id));
+    return [...propParties, ...remoteSearchParties.filter((p) => !seen.has(p.id))];
+  }, [propParties, remoteSearchParties]);
   const trialBalanceMap = useMemo(() => {
     const m = new Map<string, number>();
     for (const row of trialBalance) {
@@ -2184,6 +2190,7 @@ export function SalesInvoiceStudio({
       enrichedAttemptedIdsRef.current = new Set();
       queueMicrotask(() => {
         setRemoteSearchItems([]);
+        setRemoteSearchParties([]);
         setItemMetricsById({});
       });
     }
@@ -2291,6 +2298,34 @@ export function SalesInvoiceStudio({
       clearTimeout(timer);
     };
   }, [tenantId, selectedEntityId, activeItemQuery, safeSearchInStockOnly]);
+
+  // Debounced server-side Party search across ALL tenant/entity parties (handles >1,500 parties in Consolidated view)
+  useEffect(() => {
+    const q = (rightPanelMode === "PARTIES" ? rightPanelSearch : partyQuery).trim();
+    if (!tenantId || q.length < 2) return;
+    let cancelled = false;
+    const entParam =
+      selectedEntityId && selectedEntityId !== "ALL"
+        ? `&entityId=${encodeURIComponent(selectedEntityId)}`
+        : "";
+    const timer = setTimeout(() => {
+      fetch(
+        `/api/accounting/parties?tenantId=${encodeURIComponent(tenantId)}${entParam}&limit=80&search=${encodeURIComponent(q)}`
+      )
+        .then((res) => (res.ok ? res.json() : null))
+        .then((json) => {
+          if (cancelled || !Array.isArray(json?.parties)) return;
+          setRemoteSearchParties(json.parties as PartyProfile[]);
+        })
+        .catch(() => {
+          // keep local parties on transient network failure
+        });
+    }, 220);
+    return () => {
+      cancelled = true;
+      clearTimeout(timer);
+    };
+  }, [tenantId, selectedEntityId, rightPanelMode, rightPanelSearch, partyQuery]);
 
   const dbAltSpecs = useMemo(() => {
     const map: Record<string, AlternateUnitSpec[]> = {};
@@ -6039,7 +6074,17 @@ export function SalesInvoiceStudio({
       (typeof window !== "undefined" ? window.location.origin : "");
     return {
       format: invoiceFormat,
-      docTitle: fmtHeaderSubTitle.trim() || (isGstActive ? (isSales ? "TAX INVOICE" : "PURCHASE BILL") : activeSeries.name),
+      docTitle:
+        fmtHeaderSubTitle.trim() ||
+        (alteringVoucher?.voucher_type === "CREDIT_NOTE"
+          ? "CREDIT NOTE"
+          : alteringVoucher?.voucher_type === "DEBIT_NOTE"
+            ? "DEBIT NOTE"
+            : isGstActive
+              ? isSales
+                ? "TAX INVOICE"
+                : "PURCHASE BILL"
+              : activeSeries.name),
       copyBadge: cfg.copyBadge || "ORIGINAL FOR RECIPIENT",
       invoiceNumber: invNo,
       invoiceDate: postingDate,
@@ -7249,10 +7294,10 @@ export function SalesInvoiceStudio({
         indianPincodeToState(cleanToPin)?.stateCode ||
         billToState;
       const salesHeadName = resolvedMainAccObj?.name || "";
-      const ewbSubHint = `${savedInvoice?.voucher_sub_type || ""} ${alteringVoucher?.voucher_sub_type || ""} ${activeSeries?.name || ""} ${activeSeries?.docType || ""}`;
+      const ewbSubHint = `${alteringVoucher?.voucher_type || ""} ${savedInvoice?.voucher_sub_type || ""} ${alteringVoucher?.voucher_sub_type || ""} ${activeSeries?.name || ""} ${activeSeries?.docType || ""}`;
       const ewbDocType = computed.isBillOfSupply
         ? "BIL"
-        : /credit\s*note/i.test(ewbSubHint)
+        : /credit[_\s]*note/i.test(ewbSubHint)
           ? "CNT"
           : /challan/i.test(ewbSubHint)
             ? "CHL"
@@ -7437,10 +7482,10 @@ export function SalesInvoiceStudio({
       const cleanToPin = normalizePincode(toPincode || consigneePincode || "");
       const invNo = sanitizeNicDocNo(savedInvoice?.voucher_number ?? customVoucherNo) || `${activeSeries.prefix}-DRAFT`;
       const docDate = toDmyDateIst(postingDate || todayDmyIst());
-      const einvSubHint = `${savedInvoice?.voucher_sub_type || ""} ${alteringVoucher?.voucher_sub_type || ""} ${activeSeries?.name || ""}`;
-      const docType = /credit\s*note/i.test(einvSubHint)
+      const einvSubHint = `${alteringVoucher?.voucher_type || ""} ${savedInvoice?.voucher_sub_type || ""} ${alteringVoucher?.voucher_sub_type || ""} ${activeSeries?.name || ""}`;
+      const docType = /credit[_\s]*note/i.test(einvSubHint)
         ? "CRN"
-        : /debit\s*note/i.test(einvSubHint)
+        : /debit[_\s]*note/i.test(einvSubHint)
           ? "DBN"
           : "INV";
       const isExport = Boolean(
