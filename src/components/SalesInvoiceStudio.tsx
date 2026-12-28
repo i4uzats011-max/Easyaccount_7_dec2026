@@ -1681,7 +1681,10 @@ export function SalesInvoiceStudio({
       const effectiveTop = parentRect
         ? Math.max(headerBottom, Math.round(parentRect.top))
         : headerBottom;
-      const visibleHeight = Math.max(260, Math.round(window.innerHeight - effectiveTop - 10));
+      const bottomLimit = parentRect
+        ? Math.min(window.innerHeight - 10, Math.round(parentRect.bottom))
+        : window.innerHeight - 10;
+      const visibleHeight = Math.max(260, Math.round(bottomLimit - effectiveTop));
       setRightPanelTopOffset(headerBottom);
       setRightPanelHeightPx(visibleHeight);
     };
