@@ -10054,10 +10054,10 @@ export function SalesInvoiceStudio({
             </div>
           )}
 
-          <div className="overflow-x-auto">
+          <div className="overflow-x-auto rounded-xl border border-slate-200">
             <table className="w-full text-sm">
               <thead>
-                <tr className="bg-slate-50 text-left text-xs font-semibold text-slate-500 border-b border-slate-200">
+                <tr className="bg-slate-100/90 text-left text-[11px] font-bold uppercase tracking-wide text-slate-600 border-b border-slate-200">
                   <th className="py-2.5 px-3 w-24">Dr / Cr</th>
                   <th className="py-2.5 px-3">Ledger Account</th>
                   <th className="py-2.5 px-3 text-right w-40">Debit (₹)</th>
@@ -10067,7 +10067,7 @@ export function SalesInvoiceStudio({
               </thead>
               <tbody className="divide-y divide-slate-100">
                 {jvRows.map((jr) => (
-                  <tr key={jr.id}>
+                  <tr key={jr.id} className={jr.side === "Dr" ? "bg-emerald-50/25 hover:bg-emerald-50/50 transition" : "bg-rose-50/20 hover:bg-rose-50/45 transition"}>
                     <td className="py-2 px-3">
                       <select
                         value={jr.side}
@@ -10076,7 +10076,12 @@ export function SalesInvoiceStudio({
                             prev.map((x) => (x.id === jr.id ? { ...x, side: e.target.value as "Dr" | "Cr" } : x))
                           )
                         }
-                        className="w-full rounded-lg border border-slate-200 px-2 py-1.5 text-xs font-bold"
+                        aria-label="Journal entry Dr or Cr"
+                        className={`w-full rounded-lg border px-2 py-1.5 text-xs font-extrabold ${
+                          jr.side === "Dr"
+                            ? "border-emerald-300 bg-emerald-50 text-emerald-800"
+                            : "border-rose-300 bg-rose-50 text-rose-800"
+                        }`}
                       >
                         <option value="Dr">Dr</option>
                         <option value="Cr">Cr</option>
@@ -10091,7 +10096,8 @@ export function SalesInvoiceStudio({
                               prev.map((x) => (x.id === jr.id ? { ...x, accountId: e.target.value } : x))
                             )
                           }
-                          className="flex-1 min-w-0 rounded-lg border border-slate-200 px-3 py-1.5 text-sm font-medium text-slate-800"
+                          aria-label="Journal ledger account"
+                          className="flex-1 min-w-0 rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-sm font-medium text-slate-800"
                         >
                           {accounts.map((a) => (
                             <option key={a.id} value={a.id}>
@@ -10135,7 +10141,8 @@ export function SalesInvoiceStudio({
                               prev.map((x) => (x.id === jr.id ? { ...x, amount: e.target.value } : x))
                             )
                           }
-                          className="w-full rounded-lg border border-slate-200 px-3 py-1.5 text-right font-mono text-sm"
+                          aria-label="Journal debit amount"
+                          className="w-full rounded-lg border border-emerald-200 bg-white px-3 py-1.5 text-right font-mono text-sm font-semibold text-emerald-950"
                         />
                       ) : (
                         <span className="text-slate-300">—</span>
@@ -10152,7 +10159,8 @@ export function SalesInvoiceStudio({
                               prev.map((x) => (x.id === jr.id ? { ...x, amount: e.target.value } : x))
                             )
                           }
-                          className="w-full rounded-lg border border-slate-200 px-3 py-1.5 text-right font-mono text-sm"
+                          aria-label="Journal credit amount"
+                          className="w-full rounded-lg border border-rose-200 bg-white px-3 py-1.5 text-right font-mono text-sm font-semibold text-rose-950"
                         />
                       ) : (
                         <span className="text-slate-300">—</span>
@@ -10164,6 +10172,7 @@ export function SalesInvoiceStudio({
                           type="button"
                           onClick={() => setJvRows((prev) => prev.filter((x) => x.id !== jr.id))}
                           className="text-slate-400 hover:text-rose-600"
+                          title="Remove row"
                         >
                           <Trash2 className="h-4 w-4" />
                         </button>
@@ -10175,24 +10184,66 @@ export function SalesInvoiceStudio({
             </table>
           </div>
 
-          <div className="flex flex-wrap items-center justify-between gap-3 pt-2 border-t border-slate-100">
-            <button
-              type="button"
-              onClick={() =>
-                setJvRows((prev) => [
-                  ...prev,
-                  { id: `jv_${Date.now()}`, side: "Dr", accountId: accounts[0]?.id ?? "", amount: "0", refNote: "" },
-                ])
-              }
-              className="rounded-lg border border-dashed border-[#4c3cce] px-3 py-1.5 text-xs font-semibold text-[#4c3cce] hover:bg-indigo-50"
-            >
-              + Add Dr/Cr Row
-            </button>
-            <div className="flex items-center gap-6 text-sm font-bold">
-              <span>Debit: ₹{formatInr(jvTotals.dr)}</span>
-              <span>Credit: ₹{formatInr(jvTotals.cr)}</span>
-              <span className={jvTotals.balanced ? "text-emerald-600" : "text-rose-600"}>
-                {jvTotals.balanced ? "Balanced" : "Unbalanced"}
+          <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-slate-200 bg-slate-50/80 px-3.5 py-2.5">
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                onClick={() =>
+                  setJvRows((prev) => [
+                    ...prev,
+                    { id: `jv_${Date.now()}_d`, side: "Dr", accountId: accounts[0]?.id ?? "", amount: "0", refNote: "" },
+                  ])
+                }
+                className="rounded-lg border border-dashed border-emerald-400 bg-emerald-50/70 px-3 py-1.5 text-xs font-bold text-emerald-800 hover:bg-emerald-100"
+              >
+                + Add Dr Row
+              </button>
+              <button
+                type="button"
+                onClick={() =>
+                  setJvRows((prev) => [
+                    ...prev,
+                    { id: `jv_${Date.now()}_c`, side: "Cr", accountId: accounts[0]?.id ?? "", amount: "0", refNote: "" },
+                  ])
+                }
+                className="rounded-lg border border-dashed border-rose-400 bg-rose-50/70 px-3 py-1.5 text-xs font-bold text-rose-800 hover:bg-rose-100"
+              >
+                + Add Cr Row
+              </button>
+              {!jvTotals.balanced && Math.abs(jvTotals.dr - jvTotals.cr) > 0.009 && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    const diff = Math.round(Math.abs(jvTotals.dr - jvTotals.cr) * 100) / 100;
+                    const needSide: "Dr" | "Cr" = jvTotals.dr > jvTotals.cr ? "Cr" : "Dr";
+                    setJvRows((prev) => {
+                      const zeroIdx = prev.findIndex((r) => r.side === needSide && (Number(r.amount) || 0) === 0);
+                      if (zeroIdx >= 0) {
+                        return prev.map((r, i) => (i === zeroIdx ? { ...r, amount: diff.toFixed(2) } : r));
+                      }
+                      return [
+                        ...prev,
+                        { id: `jv_bal_${Date.now()}`, side: needSide, accountId: accounts[0]?.id ?? "", amount: diff.toFixed(2), refNote: "Auto-balanced" },
+                      ];
+                    });
+                  }}
+                  className="rounded-lg bg-[#4c3cce] px-3 py-1.5 text-xs font-bold text-white hover:bg-[#3f31b8]"
+                >
+                  Auto-Balance (₹{formatInr(Math.abs(jvTotals.dr - jvTotals.cr))})
+                </button>
+              )}
+            </div>
+            <div className="flex flex-wrap items-center gap-4 text-xs sm:text-sm font-bold font-mono">
+              <span className="text-emerald-800">Dr: ₹{formatInr(jvTotals.dr)}</span>
+              <span className="text-rose-800">Cr: ₹{formatInr(jvTotals.cr)}</span>
+              <span
+                className={`rounded-full border px-2.5 py-0.5 text-xs font-bold ${
+                  jvTotals.balanced
+                    ? "border-emerald-300 bg-emerald-100 text-emerald-800"
+                    : "border-rose-300 bg-rose-100 text-rose-800"
+                }`}
+              >
+                {jvTotals.balanced ? "Balanced ✓" : `Diff ₹${formatInr(Math.abs(jvTotals.dr - jvTotals.cr))}`}
               </span>
             </div>
           </div>

@@ -734,6 +734,22 @@ export function IncomeTaxWorkspacePanel({
                 </div>
               </div>
             </div>
+            {(() => {
+              const bsDiff = Math.round((bsData.totalSources - bsData.totalApplication) * 100) / 100;
+              const balanced = Math.abs(bsDiff) <= 1;
+              return (
+                <div className={`rounded-lg border px-3.5 py-2 flex flex-wrap items-center justify-between gap-2 text-xs font-semibold ${balanced ? "border-emerald-200 bg-emerald-50 text-emerald-900" : "border-amber-200 bg-amber-50 text-amber-950"}`}>
+                  <span>
+                    {balanced
+                      ? "Balance Sheet Reconciled ✓ (Sources = Application)"
+                      : `Balance Sheet Difference Detected: ₹${fmt(Math.abs(bsDiff))} (Check Opening Balance / Sec 32 IT WDV vs Book Dep adjustment)`}
+                  </span>
+                  <span className="font-mono">
+                    Liab+Eq: ₹{fmt(bsData.totalSources)} • Assets: ₹{fmt(bsData.totalApplication)}
+                  </span>
+                </div>
+              );
+            })()}
           </div>
 
           <Schedule3NotesStudio

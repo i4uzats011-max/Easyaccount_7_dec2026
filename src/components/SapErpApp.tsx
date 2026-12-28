@@ -118,7 +118,7 @@ import {
   RegulationAuditorPanel,
 } from "./RegulationAndComplianceSuite";
 const BankStatementImportWizard = dynamic(() => import("./BankStatementImportWizard").then((m) => m.BankStatementImportWizard), { ssr: false, loading: TabLoadingCard });
-import { GstJournalPaymentConfigModal } from "./GstJournalPaymentConfigModal";
+const GstJournalPaymentConfigModal = dynamic(() => import("./GstJournalPaymentConfigModal").then((m) => m.GstJournalPaymentConfigModal), { ssr: false });
 import { getGstStateName } from "@/lib/gstin-utils";
 import { classifyLedgerTransactionNature, computeLedgerNaturePivot } from "@/lib/ledger-pivot";
 import {
@@ -131,11 +131,11 @@ import {
   type GstEntryConfig,
 } from "@/lib/gst-journal-payment";
 const SalesInvoiceStudio = dynamic(() => import("./SalesInvoiceStudio").then((m) => m.SalesInvoiceStudio), { ssr: false, loading: TabLoadingCard });
-import { SmartErpChatbot } from "./SmartErpChatbot";
-import { DualAnomalyMonitorPanel } from "./DualAnomalyMonitorPanel";
-import { RegulatoryNewsPanel } from "./RegulatoryNewsPanel";
-import { DashboardBusinessStats } from "./DashboardBusinessStats";
-import { ResourceManagementPanel } from "./ResourceManagementPanel";
+const SmartErpChatbot = dynamic(() => import("./SmartErpChatbot").then((m) => m.SmartErpChatbot), { ssr: false });
+const DualAnomalyMonitorPanel = dynamic(() => import("./DualAnomalyMonitorPanel").then((m) => m.DualAnomalyMonitorPanel), { ssr: false, loading: TabLoadingCard });
+const RegulatoryNewsPanel = dynamic(() => import("./RegulatoryNewsPanel").then((m) => m.RegulatoryNewsPanel), { ssr: false, loading: TabLoadingCard });
+const DashboardBusinessStats = dynamic(() => import("./DashboardBusinessStats").then((m) => m.DashboardBusinessStats), { ssr: false, loading: TabLoadingCard });
+const ResourceManagementPanel = dynamic(() => import("./ResourceManagementPanel").then((m) => m.ResourceManagementPanel), { ssr: false, loading: TabLoadingCard });
 import {
   BankSuspenseAndVerifierPanel,
   BranchComparisonPanel,

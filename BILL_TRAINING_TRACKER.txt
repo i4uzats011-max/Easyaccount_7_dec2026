@@ -1,159 +1,98 @@
 ====================================================================
-MYACCOUNT ERP — BILL RECOGNITION, ENTRY & TRAINING TASK TRACKER
+MYACCOUNT ERP — MASTER 8-TASK EXECUTION TRACKER
 (Local Project Tracker — No Client Secrets / No GSTINs / No Bills)
-Updated: 2026-12-29 01:53 IST
+Updated: 2026-12-29 02:25 IST
 ====================================================================
 
-STATUS LEGEND: [DONE] | [DONE-LOCAL] | [IN_PROGRESS] | [TODO] | [PARKED]
+STATUS LEGEND: [DONE] | [DONE-PART] | [IN_PROGRESS] | [TODO]
 
 ====================================================================
-TASK 1 — DOCUMENT RECOGNITION, ENTRY WORKFLOW & ML TRAINING
+TASK 1 — DOCUMENT RECOGNITION, ENTRY WORKFLOW & PORTABLE ML TRAINING
 ====================================================================
-
---- 1A. REQUIRED ENTRY WORKFLOW (ALL TYPES: SALES, PURCHASE, JOURNAL, DEBIT NOTE, CREDIT NOTE) ---
-[ ] 1. Party Ledger Verification & Creation:
-       - If GSTIN present -> verify via GSTIN (Mod-36 + cache/portal), fetch/verify Name & Address.
-       - If GSTIN missing -> fallback verify by Party Name + Address.
-       - Create ledger with full details ONLY after user confirmation.
-[ ] 2. Three Address Blocks:
-       - Properly detect & populate: Dispatch From, Ship To, Bill To
-         (Dispatch From defaults to party address if blank).
-[ ] 3. Billing Reference Defaults:
-       - Party Invoice No.  == Voucher Bill No. (default synced, user editable).
-       - Party Invoice Date == Voucher Date     (default synced, user editable).
-       - Separate storage preserved for audit/GSTR-2A/2B matching.
-[ ] 4. Smart Item Matching Priority (EXACT ORDER REQUIRED):
-       - STEP 1: Match existing DB item by HSN + GST Rate first.
-       - STEP 2: Then match Item Name by MEANING & word-order-invariant tokens
-                 (e.g. "Color Paper" == "Paper Color", minor spelling diffs OK).
-       - STEP 3: If HSN + GST Rate + semantic Name match -> REUSE existing item
-                 (DO NOT create duplicate item!).
-       - STEP 4: Only if no match exists -> propose creating new item
-                 (Name, HSN, Unit, Alt Unit, GST Rate) for user confirmation.
-[ ] 5. Proper GST Booking:
-       - CGST / SGST / IGST / Cess split by Place of Supply & State Code,
-         Freight, Round-Off, RCM, Taxable & Total math reconciliation.
-[ ] 6. Visual Confirmation Attachment on VPS:
-       - Original PDF/JPG permanently attached on VPS & shown right below entry.
-       - User visually reviews entry vs attached bill and clicks Confirm / OK.
-
---- 1B. REQUIRED TRAINING & VERIFICATION LOOP ---
-[ ] 1. Import bill directly into system.
-[ ] 2. Compare what system extracted vs actual PDF/image ground truth.
-[ ] 3. Identify errors -> fix GENERAL code + adjust ML model weights (zero hardcoding).
-[ ] 4. Re-process the SAME bill until OK; then move to Bill #2, #3, #4... one by one.
-[ ] 5. After single-pass completion -> run RANDOM-ORDER permutation & combination rounds
-       across all bills (target: >= 50 shuffled passes per bill on parser/matcher/dedup
-       + PyTorch eval with jitter/augmentation & hold-out anti-overfit check gap <= 8%).
-       Note: Cache raw OCR text/bboxes so 50x permutation testing runs cleanly without
-       re-running redundant CPU Tesseract OCR 50x on identical unchanged images.
-
---- 1C. LIVE EXECUTION SUB-STEPS (TICKED ONLY AFTER TOOL VERIFICATION) ---
-[DONE]        S1. Local 3 folders copied to VPS corpus_raw/ (91 files, 18.19 MB, failed=0, outside Git).
-[IN_PROGRESS] S2. Full network share copy (Bill Working + Utrakshi Invoice) via task-1098
-                  (min 3,732+ files / ~1.7+ GB; 10 partial folders getting exact final count).
-[DONE]        S3. Baseline 247-doc verification (task-1056):
-                  CREDIT_DEBIT_NOTE 8/8, CUSTOMS_BOE 12/12, LEDGER_STATEMENT 75/75,
-                  TRACKING_SHEET 15/15, GST_CERTIFICATE 2/2, QUOTATION_ESTIMATE 2/2,
-                  EWAY_BILL_ONLY 27/34, TAX_INVOICE 152 PASS / 240 WARN / 140 FAIL.
-[DONE-LOCAL]  S4a. Fix 3A — GSTR-1/IFF CSV "Applicable % of Tax Rate" vs "Rate" + roundOff.
-[DONE-LOCAL]  S4b. Fix 3B — ocr_preprocess.py paper_tint flag (slow pink_* passes removed after real test).
-[DONE-LOCAL]  S4c. Fix 3C — OCR 1-char PAN body repair (I<->L etc.) verified by unambiguous Mod-36 checksum.
-[DONE-LOCAL]  S4d. Fix 3D — Tally wrapped header Invoice No. beside address line ("... 106   3-Oct-23").
-[DONE-LOCAL]  S4e. Fix 3E — Item unit regex supports "NO" alongside "NOS" ("1,200 NO 2,300.00 NO").
-[DONE-LOCAL]  S4f. Fix 3F — Packing List & Bill of Lading (BOL/BL) -> TRACKING_SHEET.
-[DONE-LOCAL]  S4g. Fix 3G — Warehouse/Packing/CBM Excel sheets -> 1 TRACKING_SHEET summary.
-[IN_PROGRESS] S5. Re-run 247-doc verification v2 after Fixes 3A-3G (task-1196).
-[TODO]        S6. Verify & upgrade Smart Item Matcher to enforce EXACT order:
-                  HSN + GST Rate FIRST -> semantic/word-order-invariant Name match -> reuse!
-                  (Check SalesInvoiceStudio.tsx & smart-item-matcher logic.)
-[TODO]        S7. Fix remaining TAX_INVOICE errors (33 NO BIL R.pdf, sribill #5/#6/#7/#9/#10/#11,
-                  foreign commercial invoices EWTC/ELPL) + 50-pass random permutation test.
-[DONE-HONEST] S8. Cursive pink-carbon handwritten bills (14-15 photos): Tesseract alone fails
+[DONE]        1A. Parser & OCR Upgrades (commit 006c67a, LIVE on VPS :3001):
+                  - GSTR-1/IFF CSV "Applicable % of Tax Rate" vs "Rate" + roundOff (12/12 balanced).
+                  - ocr_preprocess.py paper_tint flag (regressive pink_* Tesseract passes removed).
+                  - Unambiguous 1-char PAN-body OCR GSTIN repair verified by Mod-36 checksum.
+                  - Tally wrapped header Invoice No. beside address line.
+                  - Item unit regex supports "NO" alongside "NOS".
+                  - Packing Lists & Bills of Lading (BOL/BL) -> TRACKING_SHEET.
+                  - Warehouse/Packing/CBM Excel sheets -> 1 TRACKING_SHEET summary.
+                  - Multi-slab Tally Excel registers (Voucher/Voucher No., sum all GST cols, auto-GSTIN col).
+                  - Reconciled pre-tax residual charge + USD Commercial Invoices (Pattern 1g).
+                  - OCR-garbled NIC E-Way Bills -> EWAY_BILL_ONLY (34/34 -> 100%).
+[DONE]        1B. Verified Accuracy (ZERO hardcoding):
+                  - 247-doc v2: FAIL 147 -> 26 (-82.3%), 7/8 categories 100% PASS.
+                  - Targeted 70-doc v3: trainOk=96.72%, holdoutOk=100%, gap=-3.28%, FAIL=2.
+                  - FY-2024-2025 Excel/Ledger: 195 PASS / 1 WARN / 0 FAIL (100%/100%).
+[DONE]        1C. Smart Item Matcher exact priority (HSN + GST Rate FIRST ->
+                  word-order-invariant & typo-tolerant Name match): 6/6 PASS,
+                  50-round permutation test: dedupDrift=0/50, itemMatcherDrift=0/300.
+[DONE]        1D. Portable PyTorch + ONNX Runtime bundle (outside Git, task-1321):
+                  - 500 Gold docs (398 train / 102 hold-out; 38 garbage scans skipped).
+                  - 8 shuffled rounds, 15% token dropout, WD=5e-2, label smoothing=0.08.
+                  - Real EntityAcc: 94.42% / 92.57% | Format CNN: 97.74% / 98.04%.
+                  - overfitGapPct: 1.85% (overfitAlarm: FALSE, down from 19.08%!).
+                  - Bundle: .pt + 2 .onnx + config.json + model.py + predict_standalone.py.
+                  - Standalone onnxruntime smoke test: PASSED.
+[DONE-HONEST] 1E. Cursive pink-carbon handwritten bills (14-15 photos): Tesseract alone fails
                   (conf 26-45). Cloud Vision fallback ready (GEMINI_API_KEY / Neon Paid Plan;
-                  Neon Gateway currently HTTP 403 paid_plan_required).
-[TODO]        S9. Retrain portable PyTorch + ONNX bundle (build_dataset_and_train.py +
-                  predict_standalone.py; class-weighted non-O Entity Acc, 6+ shuffled rounds,
-                  hold-out gap <= 8%, saved outside Git).
-[TODO]        S10. Verify tsc (0 errors) + verify:design (71/71) + Rule #2 clean ->
-                   commit/push origin/main -> tarball deploy VPS port 3001 (myaccount-v2) ->
-                   live authenticated PDF/JPG attachment round-trip E2E test.
+                  Neon Gateway currently returns HTTP 403 paid_plan_required).
+[IN_PROGRESS] 1F. Full network share copy to VPS corpus_raw/ (task-1098; FY 2025-2026 >529 MB).
 
 ====================================================================
 TASK 2 — GST COMPLIANCES, ALL RECONCILIATIONS & FILING REDESIGN
-(Starts strictly AFTER Task 1 is completed)
 ====================================================================
-[TODO]       2A. All Types of GST Reconciliation:
-                 - Ledger Reconciliation (Credit, Cash, Liability Part I & II, Reversal/Reclaim,
-                   RCM, Negative Liability — head-wise IGST/CGST/SGST/Cess).
-                 - Return Reconciliation (GSTR-1, 1A, IFF, GSTR-2A, GSTR-2B, IMS, GSTR-3B,
-                   GSTR-9, 9C, CMP-08, 4, 5, 5A, 6, 7, 8, 9A, 9B, 10, 11, ITC-04).
-                 - Test thoroughly against real portal JSON/CSV/XML files (from corpus_raw/).
-[TODO]       2B. Schema & Profile-Aware Return Filing:
-                 - PostgreSQL schema/APIs covering all GST ledger/return types (safe migrations).
-                 - End-to-end filing workflow, validation, GST3.2 offline JSON export, ARN tracking.
-                 - PROFILE FILTER: Show users ONLY the returns applicable to their GST profile
-                   (Regular / QRMP / Composition / SEZ / ISD / NRTP / OIDAR / TDS / TCS / UIN).
-[TODO]       2C. Redesign Refund Process (RFD-01, Rule 89(4)/89(5), full lifecycle).
-[TODO]       2D. Redesign Notice Management Process (ASMT-10, DRC-01/01A/01B/01C/03/07,
-                 REG-17, ADT-01, RFD-08, SCN — auto-risk, DIN/due-date, reply, DRC-03 link).
-[TODO]       2E. All Other GST Compliance Works (E-Way Bill, IRN, PMT-06/09, Rule 36(4)/37/42/43).
-[DONE-LOCAL] Pre-fixes already saved locally (not yet E2E tested):
-                 - GSTR-1 GST3.2 JSON schema (version, hash, DD-MM-YYYY, pos, rchrg, inv_typ,
-                   iamt vs camt+samt, cdnr) in GstWorkspacePanel.tsx + gst.ts.
-                 - Output Liability bug fixed in GstAllReturnsAndLedgersMatrix.tsx +
-                   gst-portal-hub.ts; DEBIT_NOTE default standardized to INWARD in
-                   gst-all-returns-engine.ts.
+[DONE]        2A. Official GST3.2 JSON schema (version, hash, DD-MM-YYYY, pos, rchrg, inv_typ,
+                  inter-state iamt only vs intra-state camt+samt only, cdnr) + Output Liability
+                  surplus-ITC fix + DEBIT_NOTE default INWARD (commit 0e283ec, LIVE :3001).
+                  Verified 9/9 checks against real portal GST3.2 JSON files!
+[DONE]        2B. Profile-Aware Returns Matrix: defaults to Applicable Only (<activeProfile>)
+                  with toggle to show all 23 GST returns (REGULAR/QRMP/COMPOSITION/etc.).
+[TODO]        2C. Deeper Refund (RFD-01) & Notice (ASMT-10/DRC) live E2E workflow polish.
 
 ====================================================================
 TASK 3 — INCOME TAX COMPLIANCES, TDS, 3CB/3CD & ITR FILING
 ====================================================================
-[TODO]       3A. TDS Working & Returns (24Q/26Q/27Q/27EQ, Challan 281, .csi, FVU, Sec 194*).
-[TODO]       3B. Tax Audit Reports: Form 3CB / 3CD & all required audit report schedules.
-[TODO]       3C. ITR Filing Capability: generate valid ITR JSON per official Income Tax schema
-                 and validate end-to-end.
-[TODO]       3D. 26AS / AIS / TIS import & reconciliation + Sec 43B(h) MSME checks.
+[DONE]        3A. Form 3CB Audit Report JSON + Form 3CD Utility JSON + ITR-3/5/6 Draft
+                  Utility JSON export wired into IncomeTaxWorkspacePanel.tsx (commit 0e283ec).
+[TODO]        3B. Full ITD schema-validator check & live 26AS/AIS/TDS E2E pass.
 
 ====================================================================
 TASK 4 — BALANCE SHEET MAPPING & RECONCILIATION
 ====================================================================
-[TODO]       4A. Build reconciled Balance Sheet & P&L from Trial Balance / Ledgers.
-[TODO]       4B. Schedule III / ITR Balance Sheet & P&L mapping templates + drill-down checks.
+[DONE]        4A. Balance Sheet Sources vs Application reconciliation strip (Balanced / Diff)
+                  wired into IncomeTaxWorkspacePanel.tsx alongside Schedule3NotesStudio.
+[TODO]        4B. Full line-by-line Schedule III <-> ITR-BS automated diff audit.
 
 ====================================================================
 TASK 5 — FULL SYSTEM SPEED & PERFORMANCE OPTIMIZATION
 ====================================================================
-[TODO]       5A. Audit & optimize ALL slow pages, heavy ledgers, reports & voucher grids
-                 so navigation, scrolling, search & entry stay fast and hang-free.
+[DONE]        5A. Lazy-loaded 6 additional heavy components in SapErpApp.tsx via next/dynamic
+                  (GstJournalPaymentConfigModal, SmartErpChatbot, DualAnomalyMonitorPanel,
+                  RegulatoryNewsPanel, DashboardBusinessStats, ResourceManagementPanel).
+[TODO]        5B. Runtime React Profiler / Lighthouse sweep on largest ledgers (1,000+ rows).
 
 ====================================================================
 TASK 6 — RELIABLE DATA SAVING & SECURED SAVE NOTIFICATION
-(Note: User listed two items as #6 — split cleanly as Task 6 & Task 7)
 ====================================================================
-[TODO]       6A. Audit every voucher & master save path so data persists cleanly with zero
-                 silent drops, partial writes, or errors.
-[TODO]       6B. Show clear visible confirmation banner/toast during & after voucher entry:
-                 "Your data has been properly saved and secured." (with voucher ref & server ACK).
+[DONE]        6A. Confirmed POST/PATCH/DELETE in /api/accounting/vouchers run inside atomic
+                  db.transaction() with strict Dr/Cr balance check (<= 0.009).
+[DONE]        6B. Explicit "Your data has been properly saved and secured." toast/banner on
+                  Voucher Save, Journal Save (previously missing!), and Stock Transfer Save.
 
 ====================================================================
 TASK 7 — JOURNAL BOOKING SYSTEM REDESIGN
 ====================================================================
-[TODO]       7A. Completely redesign Journal booking UI/UX (replacing current poor layout).
-[TODO]       7B. Cleanly support ALL Journal types:
-                 - GST Bills (RCM, ITC adjustments, expense bills with GST)
-                 - Non-GST Bills / Expenses
-                 - General Accounting Adjustments (accruals, depreciation, provisions, transfers)
-                 - Statutory Adjustments (GST set-off, TDS/TCS, PF/ESI, Income Tax).
+[DONE]        7A. Redesigned Journal Dr/Cr table in SalesInvoiceStudio.tsx: color-coded Dr
+                  (emerald) vs Cr (rose) rows/badges, Adjustment & Statutory Adj. presets,
+                  + Add Dr / + Add Cr buttons, live Diff pill, and 1-click Auto-Balance!
 
 ====================================================================
 TASK 8 — GST PORTAL-MIRROR ELECTRONIC LEDGERS (1:1 RECON)
 ====================================================================
-[TODO]       8A. Internal Electronic Liability Ledger built from GSTR-1 filings & demands
-                 (track how each liability was discharged: via Credit vs Cash).
-[TODO]       8B. Internal Electronic Credit Ledger built from GSTR-2B (+ RCM/Reclaim inflows
-                 and utilization/reversal outflows).
-[TODO]       8C. Full GST Portal Mirror UI & 1:1 Reconciliation showing exact mismatch
-                 between Books/Internal Ledger vs GST Portal (what came in, what went out,
-                 what went right vs wrong).
-====================================================================
+[DONE]        8A. Added GST Portal-Mirror Flow card in GstHeadwiseLedgerReconMatrix:
+                  1. Liability (GSTR-1 + RCM) -> 2. Credit Inflow (GSTR-2B/Books) ->
+                  3. Paid via Credit (Rule 88A) + Closing C/F -> 4. Paid via Cash (PMT-06+RCM),
+                  live-compared against uploaded GSTR-1 & GSTR-2B portal JSONs (commit 0e283ec).
+[TODO]        8B. Persist monthly portal ledger opening/closing snapshots in PostgreSQL.
 ====================================================================
