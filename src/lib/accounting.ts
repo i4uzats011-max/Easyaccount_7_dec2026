@@ -170,6 +170,7 @@ export async function ensureTenantAccess(
 }
 
 let erpSchemaEnsured = false;
+let erpSchemaPromise: Promise<void> | null = null;
 
 /**
  * Ensures all upgraded ERP tables, columns, and performance indexes exist in PostgreSQL
@@ -177,6 +178,8 @@ let erpSchemaEnsured = false;
  */
 export async function ensureErpSchemaReady() {
   if (erpSchemaEnsured) return;
+  if (erpSchemaPromise) return erpSchemaPromise;
+  erpSchemaPromise = (async () => {
   try {
     const pre = await pool.query(`
       SELECT
@@ -806,6 +809,9 @@ export async function ensureErpSchemaReady() {
       CREATE INDEX IF NOT EXISTS idx_bank_alloc_tenant_account ON bank_allocations(tenant_id, bank_account_id);
       CREATE INDEX IF NOT EXISTS idx_coa_tenant_entity ON chart_of_accounts(tenant_id, entity_id);
       CREATE INDEX IF NOT EXISTS idx_inv_items_tenant_entity ON inventory_items(tenant_id, entity_id);
+      CREATE INDEX IF NOT EXISTS idx_inv_items_neg_stock ON inventory_items(tenant_id, entity_id) WHERE qty_on_hand < 0;
+      CREATE INDEX IF NOT EXISTS idx_journal_lines_tenant_account ON journal_lines(tenant_id, account_id);
+      CREATE INDEX IF NOT EXISTS idx_vch_inv_item_created ON voucher_inventory_lines(item_id, created_at DESC) WHERE rate > 0;
       CREATE INDEX IF NOT EXISTS idx_ml_model_registry_key ON ml_model_registry(model_key);
       CREATE INDEX IF NOT EXISTS idx_unit_masters_tenant_entity ON unit_masters(tenant_id, entity_id);
       CREATE INDEX IF NOT EXISTS idx_account_groups_tenant_entity ON account_groups(tenant_id, entity_id);
@@ -983,7 +989,11 @@ export async function ensureErpSchemaReady() {
     erpSchemaEnsured = true;
   } catch (err) {
     console.error("[ensureErpSchemaReady warning]", err);
+  } finally {
+    erpSchemaPromise = null;
   }
+  })();
+  return erpSchemaPromise;
 }
 
 export async function seedEntityDefaults(
@@ -1139,9 +1149,12 @@ export async function getUserTenants(userId: string, userEmail?: string | null) 
 }
 
 let payrollSchemaEnsured = false;
+let payrollSchemaPromise: Promise<void> | null = null;
 
 export async function ensurePayrollSchemaReady() {
   if (payrollSchemaEnsured) return;
+  if (payrollSchemaPromise) return payrollSchemaPromise;
+  payrollSchemaPromise = (async () => {
   try {
     const pre = await pool.query(
       `SELECT 1 FROM information_schema.columns WHERE table_schema='public' AND table_name='payroll_runs' AND column_name='challan_status' LIMIT 1`
@@ -1228,13 +1241,24 @@ export async function ensurePayrollSchemaReady() {
     payrollSchemaEnsured = true;
   } catch (err) {
     console.error("[ensurePayrollSchemaReady warning]", err);
+  } finally {
+    payrollSchemaPromise = null;
   }
+  })();
+  return payrollSchemaPromise;
 }
 
 export async function getTenantWorkspaceData(
   tenantId: string,
   entityId?: string | null,
-  opts?: { strictBranchOnly?: boolean }
+  opts?: {
+    strictBranchOnly?: boolean;
+    preloaded?: {
+      entities?: Array<typeof entities.$inferSelect>;
+      accountGroups?: Array<typeof accountGroups.$inferSelect>;
+      chartOfAccounts?: Array<typeof chartOfAccounts.$inferSelect>;
+    };
+  }
 ) {
   await Promise.all([ensureErpSchemaReady(), ensurePayrollSchemaReady()]);
   const scopedEntityId = entityId && entityId !== "ALL" ? entityId : null;
@@ -1278,14 +1302,16 @@ export async function getTenantWorkspaceData(
     mfgBoms,
     mfgOrders,
   ] = await Promise.all([
-    db
-      .select()
-      .from(entities)
-      .where(
-        strictBranchId
-          ? and(eq(entities.tenant_id, tenantId), eq(entities.id, strictBranchId))
-          : eq(entities.tenant_id, tenantId)
-      ),
+    opts?.preloaded?.entities
+      ? Promise.resolve(opts.preloaded.entities)
+      : db
+          .select()
+          .from(entities)
+          .where(
+            strictBranchId
+              ? and(eq(entities.tenant_id, tenantId), eq(entities.id, strictBranchId))
+              : eq(entities.tenant_id, tenantId)
+          ),
     db
       .select()
       .from(tenantMembers)
@@ -1294,15 +1320,19 @@ export async function getTenantWorkspaceData(
           ? and(eq(tenantMembers.tenant_id, tenantId), eq(tenantMembers.entity_id, strictBranchId))
           : eq(tenantMembers.tenant_id, tenantId)
       ),
-    db.select().from(accountGroups).where(eq(accountGroups.tenant_id, tenantId)).catch(() => []),
-    db
-      .select()
-      .from(chartOfAccounts)
-      .where(
-        strictBranchId
-          ? and(eq(chartOfAccounts.tenant_id, tenantId), eq(chartOfAccounts.entity_id, strictBranchId))
-          : eq(chartOfAccounts.tenant_id, tenantId)
-      ),
+    opts?.preloaded?.accountGroups
+      ? Promise.resolve(opts.preloaded.accountGroups)
+      : db.select().from(accountGroups).where(eq(accountGroups.tenant_id, tenantId)).catch(() => []),
+    opts?.preloaded?.chartOfAccounts
+      ? Promise.resolve(opts.preloaded.chartOfAccounts)
+      : db
+          .select()
+          .from(chartOfAccounts)
+          .where(
+            strictBranchId
+              ? and(eq(chartOfAccounts.tenant_id, tenantId), eq(chartOfAccounts.entity_id, strictBranchId))
+              : eq(chartOfAccounts.tenant_id, tenantId)
+          ),
     db
       .select()
       .from(costCenters)
@@ -1353,7 +1383,7 @@ export async function getTenantWorkspaceData(
       .from(vouchers)
       .where(vchScope)
       .orderBy(desc(vouchers.posting_date), desc(vouchers.created_at))
-      .limit(250),
+      .limit(100),
     db
       .select({
         cnt: sql<number>`count(*)::int`,
@@ -1371,7 +1401,7 @@ export async function getTenantWorkspaceData(
           : eq(tdsChallans.tenant_id, tenantId)
       )
       .orderBy(desc(tdsChallans.created_at))
-      .limit(100),
+      .limit(50),
     db
       .select()
       .from(payrollRuns)
@@ -1381,14 +1411,14 @@ export async function getTenantWorkspaceData(
           : eq(payrollRuns.tenant_id, tenantId)
       )
       .orderBy(desc(payrollRuns.created_at))
-      .limit(100)
+      .limit(50)
       .catch(() => []),
     db
       .select()
       .from(inventoryItems)
       .where(invScope)
       .orderBy(desc(inventoryItems.created_at))
-      .limit(scopedEntityId ? 1500 : 1200),
+      .limit(250),
     db
       .select({ cnt: sql<number>`count(*)::int` })
       .from(inventoryItems)
@@ -1404,13 +1434,13 @@ export async function getTenantWorkspaceData(
       .leftJoin(vouchers, eq(inventoryMovements.voucher_id, vouchers.id))
       .where(movScope)
       .orderBy(desc(inventoryMovements.movement_date), desc(inventoryMovements.created_at))
-      .limit(250),
+      .limit(80),
     db
       .select()
       .from(partyProfiles)
       .where(partyScope)
       .orderBy(desc(partyProfiles.created_at))
-      .limit(1500),
+      .limit(250),
     db
       .select({ cnt: sql<number>`count(*)::int` })
       .from(partyProfiles)
@@ -1433,7 +1463,7 @@ export async function getTenantWorkspaceData(
           : eq(manufacturingOrders.tenant_id, tenantId)
       )
       .orderBy(desc(manufacturingOrders.created_at))
-      .limit(100),
+      .limit(50),
   ]);
 
   const sanitizedEntities = entityList.map((e) => ({
@@ -1492,7 +1522,15 @@ export async function getTenantWorkspaceData(
 export async function computeFinancialStatements(
   tenantId: string,
   entityId?: string | null,
-  opts?: { fromDate?: string | null; toDate?: string | null }
+  opts?: {
+    fromDate?: string | null;
+    toDate?: string | null;
+    preloaded?: {
+      entities?: Array<typeof entities.$inferSelect>;
+      accountGroups?: Array<typeof accountGroups.$inferSelect>;
+      chartOfAccounts?: Array<typeof chartOfAccounts.$inferSelect>;
+    };
+  }
 ) {
   await ensureErpSchemaReady();
 
@@ -1505,14 +1543,28 @@ export async function computeFinancialStatements(
   if (opts?.fromDate) dateConds.push(gte(vouchers.posting_date, opts.fromDate));
   if (opts?.toDate) dateConds.push(lte(vouchers.posting_date, opts.toDate));
 
-  // Only aggregate journal lines belonging to POSTED vouchers (excludes CANCELLED, OPTIONAL, DRAFT, REVERSED)
-  const postedVchSubq = db
-    .select({ id: vouchers.id })
-    .from(vouchers)
-    .where(and(...dateConds));
-
+  // Only aggregate journal lines belonging to POSTED vouchers via direct INNER JOIN (faster than IN subquery)
   const [accountsList, lineSums, groupRows] = await Promise.all([
-    db.select().from(chartOfAccounts).where(filterCondition),
+    opts?.preloaded?.chartOfAccounts
+      ? Promise.resolve(
+          entityId
+            ? opts.preloaded.chartOfAccounts.filter((a) => a.entity_id === entityId)
+            : opts.preloaded.chartOfAccounts
+        )
+      : db
+          .select({
+            id: chartOfAccounts.id,
+            entity_id: chartOfAccounts.entity_id,
+            gl_code: chartOfAccounts.gl_code,
+            name: chartOfAccounts.name,
+            account_group: chartOfAccounts.account_group,
+            sub_group: chartOfAccounts.sub_group,
+            parent_group_name: chartOfAccounts.parent_group_name,
+            opening_balance: chartOfAccounts.opening_balance,
+            opening_balance_type: chartOfAccounts.opening_balance_type,
+          })
+          .from(chartOfAccounts)
+          .where(filterCondition),
     db
       .select({
         accountId: journalLines.account_id,
@@ -1520,15 +1572,18 @@ export async function computeFinancialStatements(
         totalCredit: sql<string>`COALESCE(SUM(${journalLines.credit}), 0)::numeric(16,2)`,
       })
       .from(journalLines)
+      .innerJoin(vouchers, eq(journalLines.voucher_id, vouchers.id))
       .where(
         and(
           eq(journalLines.tenant_id, tenantId),
           ...(entityId ? [eq(journalLines.entity_id, entityId)] : []),
-          inArray(journalLines.voucher_id, postedVchSubq)
+          ...dateConds
         )
       )
       .groupBy(journalLines.account_id),
-    db.select().from(accountGroups).where(eq(accountGroups.tenant_id, tenantId)).catch(() => []),
+    opts?.preloaded?.accountGroups
+      ? Promise.resolve(opts.preloaded.accountGroups)
+      : db.select().from(accountGroups).where(eq(accountGroups.tenant_id, tenantId)).catch(() => []),
   ]);
 
   const sumMap = new Map(
@@ -1613,11 +1668,42 @@ export async function computeFinancialStatements(
     .from(vouchers)
     .where(and(...asOfConds));
 
-  // Query voucher summaries & inventory valuations via SQL
-  const [entityRows, tenantVouchers, invAggRows, billRows, dnDirRes] = await Promise.all([
-    db.select().from(entities).where(eq(entities.tenant_id, tenantId)),
+  // Query slim voucher projections & SQL summaries (avoids downloading 23MB+ full QR/narration blobs per load)
+  const [entityRows, tenantVouchersRaw, invAggRows, billRowsRaw, dnDirRes] = await Promise.all([
+    opts?.preloaded?.entities
+      ? Promise.resolve(opts.preloaded.entities)
+      : db.select().from(entities).where(eq(entities.tenant_id, tenantId)),
     db
-      .select()
+      .select({
+        id: vouchers.id,
+        entity_id: vouchers.entity_id,
+        voucher_number: vouchers.voucher_number,
+        voucher_type: vouchers.voucher_type,
+        voucher_sub_type: vouchers.voucher_sub_type,
+        posting_date: vouchers.posting_date,
+        due_date: vouchers.due_date,
+        party_name: vouchers.party_name,
+        party_gstin: vouchers.party_gstin,
+        supplier_invoice_no: vouchers.supplier_invoice_no,
+        supplier_invoice_date: vouchers.supplier_invoice_date,
+        taxable_amount: vouchers.taxable_amount,
+        gst_amount: vouchers.gst_amount,
+        tds_amount: vouchers.tds_amount,
+        cess_amount: vouchers.cess_amount,
+        round_off_amount: vouchers.round_off_amount,
+        total_amount: vouchers.total_amount,
+        paid_amount: vouchers.paid_amount,
+        payment_status: vouchers.payment_status,
+        eway_bill_no: vouchers.eway_bill_no,
+        is_import: vouchers.is_import,
+        is_eligible_for_itc: vouchers.is_eligible_for_itc,
+        gst_registration_type: vouchers.gst_registration_type,
+        gst_return_section: vouchers.gst_return_section,
+        gst_recon_status: vouchers.gst_recon_status,
+        gst_uncertain_reason: vouchers.gst_uncertain_reason,
+        status: vouchers.status,
+        narration: sql<string>`LEFT(COALESCE(${vouchers.narration}, ''), 160)`,
+      })
       .from(vouchers)
       .where(and(...vchConds))
       .orderBy(desc(vouchers.posting_date)),
@@ -1632,13 +1718,23 @@ export async function computeFinancialStatements(
       .where(eq(inventoryItems.tenant_id, tenantId))
       .groupBy(inventoryItems.entity_id),
     db
-      .select()
+      .select({
+        entity_id: billAllocations.entity_id,
+        voucher_id: billAllocations.voucher_id,
+        party_name: billAllocations.party_name,
+        bill_name: billAllocations.bill_name,
+        bill_date: billAllocations.bill_date,
+        due_date: billAllocations.due_date,
+        amount: billAllocations.amount,
+        dr_cr: billAllocations.dr_cr,
+      })
       .from(billAllocations)
+      .innerJoin(vouchers, eq(billAllocations.voucher_id, vouchers.id))
       .where(
         and(
           eq(billAllocations.tenant_id, tenantId),
           ...(entityId ? [eq(billAllocations.entity_id, entityId)] : []),
-          inArray(billAllocations.voucher_id, asOfPostedVchSubq)
+          ...asOfConds
         )
       )
       .catch(() => []),
@@ -1662,6 +1758,9 @@ export async function computeFinancialStatements(
       .catch(() => ({ rows: [] })),
   ]);
 
+  const tenantVouchers = tenantVouchersRaw as unknown as Array<typeof vouchers.$inferSelect>;
+  const billRows = billRowsRaw as unknown as Array<typeof billAllocations.$inferSelect>;
+  void asOfPostedVchSubq;
   const postedVouchers = tenantVouchers.filter((v) => v.status === "POSTED");
   const invAggMap = new Map(invAggRows.map((r) => [r.entityId, r]));
 
@@ -2296,4 +2395,51 @@ export async function computeFinancialStatements(
     gstCompliance,
     totals,
   };
+}
+
+/**
+ * Shared bootstrap loader that fetches entities, accountGroups, and chartOfAccounts ONCE
+ * and feeds both workspace payload and financial statements in parallel — eliminates
+ * duplicate 2.8MB chart_of_accounts scans on SSR and /api/accounting/bootstrap.
+ */
+export async function getBootstrapBundle(
+  tenantId: string,
+  entityId?: string | null,
+  opts?: { strictBranchOnly?: boolean; fromDate?: string | null; toDate?: string | null }
+) {
+  await Promise.all([ensureErpSchemaReady(), ensurePayrollSchemaReady()]);
+  const strictBranchId = opts?.strictBranchOnly && entityId && entityId !== "ALL" ? entityId : null;
+  const [sharedEntities, sharedGroups, sharedCoa] = await Promise.all([
+    db
+      .select()
+      .from(entities)
+      .where(
+        strictBranchId
+          ? and(eq(entities.tenant_id, tenantId), eq(entities.id, strictBranchId))
+          : eq(entities.tenant_id, tenantId)
+      ),
+    db.select().from(accountGroups).where(eq(accountGroups.tenant_id, tenantId)).catch(() => []),
+    db
+      .select()
+      .from(chartOfAccounts)
+      .where(
+        strictBranchId
+          ? and(eq(chartOfAccounts.tenant_id, tenantId), eq(chartOfAccounts.entity_id, strictBranchId))
+          : eq(chartOfAccounts.tenant_id, tenantId)
+      ),
+  ]);
+  const preloaded = {
+    entities: sharedEntities,
+    accountGroups: sharedGroups,
+    chartOfAccounts: sharedCoa,
+  };
+  const [workspace, financials] = await Promise.all([
+    getTenantWorkspaceData(tenantId, entityId, { strictBranchOnly: opts?.strictBranchOnly, preloaded }),
+    computeFinancialStatements(tenantId, entityId, {
+      fromDate: opts?.fromDate ?? null,
+      toDate: opts?.toDate ?? null,
+      preloaded,
+    }),
+  ]);
+  return { workspace, financials };
 }

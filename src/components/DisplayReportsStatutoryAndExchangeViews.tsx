@@ -178,7 +178,7 @@ export function StatutoryReportsRenderer({
             </tr>
           </thead>
           <tbody className="divide-y divide-slate-100">
-            {parties.map((p) => {
+            {parties.slice(0, 120).map((p) => {
               const id = String(p.partyId);
               const d = msmeDraft[id] ?? {
                 enterpriseType: String(p.enterpriseType || "Unknown"),
@@ -801,7 +801,7 @@ export function StatutoryReportsRenderer({
             <table className="w-full text-[11px]">
               <thead className="bg-slate-100 border-b"><tr><th className="py-2 px-2 text-left">Party</th><th className="py-2 px-2 text-left">State / Type</th><th className="py-2 px-2 text-left">GSTIN/UIN</th><th className="py-2 px-2 text-left">PAN/IT</th><th className="py-2 px-2 text-right">Status</th></tr></thead>
               <tbody className="divide-y divide-slate-100 font-mono">
-                {parties.map((p) => (
+                {parties.slice(0, 120).map((p) => (
                   <tr key={String(p.partyId)}>
                     <td className="py-1.5 px-2 font-sans font-semibold">{String(p.name)}</td>
                     <td className="py-1.5 px-2 font-sans">{String(p.state || "—")} • {String(p.registrationType)}</td>
@@ -858,7 +858,7 @@ export function StatutoryReportsRenderer({
             <table className="w-full text-[11px] font-mono">
               <thead className="bg-slate-100 border-b"><tr><th className="py-2 px-3 text-left font-sans">Item / Master</th><th className="py-2 px-2 text-left">Applicable From</th><th className="py-2 px-2 text-left">Taxability</th><th className="py-2 px-2 text-right">GST Rate</th><th className="py-2 px-3 text-left">HSN/SAC</th></tr></thead>
               <tbody className="divide-y divide-slate-100">
-                {rateItems.map((it) => (
+                {rateItems.slice(0, 120).map((it) => (
                   <tr key={String(it.id)}>
                     <td className="py-1.5 px-3 font-sans font-semibold">{String(it.name)}</td>
                     <td className="py-1.5 px-2">{String(it.effectiveFrom)}</td>

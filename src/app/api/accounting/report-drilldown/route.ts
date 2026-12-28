@@ -1,5 +1,5 @@
 import { NextResponse, connection } from "next/server";
-import { and, asc, eq, gte, inArray, lte } from "drizzle-orm";
+import { and, asc, eq, gte, inArray, lt, lte, sql } from "drizzle-orm";
 import { chartOfAccounts, db, inventoryItems, inventoryMovements, journalLines, vouchers } from "@/db";
 import { ensureTenantAccess } from "@/lib/accounting";
 import { requireSessionUser } from "@/lib/auth/server";
@@ -126,6 +126,7 @@ export async function GET(request: Request) {
   const gstRateRaw = gstRateParam !== null && gstRateParam !== "" ? Number(gstRateParam.replace(/[^0-9.]/g, "")) : NaN;
   const gstRateNum = Number.isFinite(gstRateRaw) && gstRateRaw >= 0 && gstRateRaw <= 100 ? gstRateRaw : null;
   const month = (url.searchParams.get("month") || "").trim(); // YYYY-MM
+  const viewMode = (url.searchParams.get("view") || "").trim().toLowerCase();
 
   try {
   // Dedicated Stock-in-Hand / Closing Stock valuation drilldown backed by inventory_items & inventory_movements
@@ -365,6 +366,34 @@ export async function GET(request: Request) {
     }
   }
 
+  // Fold posted journal movements strictly BEFORE period start into openingSeed so brought-forward balances are exact!
+  const effectivePeriodStart =
+    month && /^(?:19|20)\d{2}-(?:0[1-9]|1[0-2])$/.test(month)
+      ? `${month}-01`
+      : fromDate && /^\d{4}-(0[1-9]|1[0-2])-(0[1-9]|[12]\d|3[01])$/.test(fromDate)
+        ? fromDate
+        : "";
+  if (targetAccountIds && targetAccountIds.length > 0 && effectivePeriodStart) {
+    const preRows = await db
+      .select({
+        netDr: sql<string>`COALESCE(SUM(${journalLines.debit}::numeric - ${journalLines.credit}::numeric), 0)::numeric`,
+      })
+      .from(journalLines)
+      .innerJoin(vouchers, eq(journalLines.voucher_id, vouchers.id))
+      .where(
+        and(
+          eq(journalLines.tenant_id, tenantId),
+          eq(vouchers.tenant_id, tenantId),
+          eq(vouchers.status, "POSTED"),
+          ...(entityIds.length > 0 ? [inArray(vouchers.entity_id, entityIds)] : []),
+          inArray(journalLines.account_id, targetAccountIds),
+          lt(vouchers.posting_date, effectivePeriodStart)
+        )
+      )
+      .catch(() => [{ netDr: "0" }]);
+    openingSeed = Number((openingSeed + Number(preRows[0]?.netDr ?? 0)).toFixed(2));
+  }
+
   // Fetch strictly POSTED vouchers so drilldowns reconcile 1:1 with Trial Balance / P&L / Balance Sheet
   const vConds = [eq(vouchers.tenant_id, tenantId), eq(vouchers.status, "POSTED")];
   if (entityIds.length > 0) vConds.push(inArray(vouchers.entity_id, entityIds));
@@ -381,11 +410,42 @@ export async function GET(request: Request) {
     vConds.push(eq(vouchers.voucher_type, voucherType));
   }
 
-  let matchedVouchers = await db
-    .select()
-    .from(vouchers)
-    .where(and(...vConds))
-    .orderBy(asc(vouchers.posting_date), asc(vouchers.voucher_number));
+  // Fast indexed path when drilling specific ledger(s)/group(s): fetch ONLY vouchers touched by targetAccountIds!
+  let matchedVouchers: Array<typeof vouchers.$inferSelect> = [];
+  if (targetAccountIds && targetAccountIds.length === 0) {
+    matchedVouchers = [];
+  } else if (targetAccountIds && targetAccountIds.length > 0 && targetAccountIds.length <= 200) {
+    const hitVchIdRows = await db
+      .selectDistinct({ voucherId: journalLines.voucher_id })
+      .from(journalLines)
+      .where(
+        and(
+          eq(journalLines.tenant_id, tenantId),
+          ...(entityIds.length > 0 ? [inArray(journalLines.entity_id, entityIds)] : []),
+          inArray(journalLines.account_id, targetAccountIds)
+        )
+      );
+    const hitIds = hitVchIdRows.map((r) => r.voucherId);
+    if (hitIds.length > 0) {
+      const parts: Array<typeof vouchers.$inferSelect> = [];
+      for (let i = 0; i < hitIds.length; i += 2500) {
+        const chunk = await db
+          .select()
+          .from(vouchers)
+          .where(and(...vConds, inArray(vouchers.id, hitIds.slice(i, i + 2500))));
+        parts.push(...chunk);
+      }
+      matchedVouchers = parts.sort(
+        (a, b) => a.posting_date.localeCompare(b.posting_date) || a.voucher_number.localeCompare(b.voucher_number)
+      );
+    }
+  } else {
+    matchedVouchers = await db
+      .select()
+      .from(vouchers)
+      .where(and(...vConds))
+      .orderBy(asc(vouchers.posting_date), asc(vouchers.voucher_number));
+  }
 
   if (mode === "PAYROLL") {
     matchedVouchers = matchedVouchers.filter(
@@ -533,8 +593,8 @@ export async function GET(request: Request) {
     }
   }
 
-  // LEVEL 3: MONTH_VOUCHERS
-  if (month && /^(?:19|20)\d{2}-(?:0[1-9]|1[0-2])$/.test(month)) {
+  // LEVEL 3: MONTH_VOUCHERS (also supports custom date-range voucher list when view=vouchers!)
+  if ((month && /^(?:19|20)\d{2}-(?:0[1-9]|1[0-2])$/.test(month)) || viewMode === "vouchers") {
     const byVoucher = new Map<
       string,
       {
@@ -594,8 +654,8 @@ export async function GET(request: Request) {
 
     return NextResponse.json({
       level: "MONTH_VOUCHERS",
-      month,
-      monthLabel: formatMonthLabel(month),
+      month: month || "CUSTOM",
+      monthLabel: month ? formatMonthLabel(month) : `${fromDate || "Start"} → ${toDate || "Today"}`,
       totalDebit: Number(voucherRows.filter((r) => r.status === "POSTED").reduce((s, r) => s + r.debit, 0).toFixed(2)),
       totalCredit: Number(voucherRows.filter((r) => r.status === "POSTED").reduce((s, r) => s + r.credit, 0).toFixed(2)),
       voucherCount: voucherRows.length,
@@ -675,6 +735,36 @@ export async function GET(request: Request) {
     }))
     .sort((a, b) => Math.max(Math.abs(b.debit), Math.abs(b.credit)) - Math.max(Math.abs(a.debit), Math.abs(a.credit)));
 
+  // When selected FY has 0 entries, report exact date span where posted entries actually exist
+  let availableRange: { minDate: string; maxDate: string; totalCount: number } | null = null;
+  if (monthlyRows.length === 0 && targetAccountIds && targetAccountIds.length > 0) {
+    const rangeRes = await db
+      .select({
+        minDate: sql<string>`COALESCE(MIN(${vouchers.posting_date}), '')`,
+        maxDate: sql<string>`COALESCE(MAX(${vouchers.posting_date}), '')`,
+        totalCount: sql<number>`COUNT(DISTINCT ${vouchers.id})::int`,
+      })
+      .from(journalLines)
+      .innerJoin(vouchers, eq(journalLines.voucher_id, vouchers.id))
+      .where(
+        and(
+          eq(journalLines.tenant_id, tenantId),
+          eq(vouchers.tenant_id, tenantId),
+          eq(vouchers.status, "POSTED"),
+          ...(entityIds.length > 0 ? [inArray(vouchers.entity_id, entityIds)] : []),
+          inArray(journalLines.account_id, targetAccountIds)
+        )
+      )
+      .catch(() => []);
+    if (rangeRes[0] && Number(rangeRes[0].totalCount || 0) > 0) {
+      availableRange = {
+        minDate: String(rangeRes[0].minDate || ""),
+        maxDate: String(rangeRes[0].maxDate || ""),
+        totalCount: Number(rangeRes[0].totalCount || 0),
+      };
+    }
+  }
+
   return NextResponse.json({
     level: "MONTH_SUMMARY",
     openingBalance: Number(openingSeed.toFixed(2)),
@@ -683,6 +773,7 @@ export async function GET(request: Request) {
     closingBalance: Number(running.toFixed(2)),
     totalVouchers: new Set(relevantLines.map((rl) => rl.voucher.id)).size,
     matchedAccountsCount: targetAccountIds?.length ?? 0,
+    availableRange,
     monthlyRows,
     ledgerBreakdown,
   });

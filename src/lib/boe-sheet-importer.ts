@@ -36,6 +36,7 @@ export interface NormalizedVoucherDraft {
   sourceFormat:
     | "STANDARD_BOE_EXPORT_SHEET"
     | "BOOK1_IMPORT_WORKBOOK"
+    | "PDF_CONTAINER_BUNDLE"
     | "EWAY_BILL_JSON"
     | "WAREHOUSE_CLEARANCE_SHEET";
   entryMode: SheetEntryMode;

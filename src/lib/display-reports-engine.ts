@@ -1,5 +1,6 @@
 import "server-only";
 import { and, asc, eq, gte, inArray, isNull, lte, ne, or, sql } from "drizzle-orm";
+import { fuzzyScoreText } from "./fuzzy-ledger-search";
 import {
   accountGroups,
   bankAllocations,
@@ -198,11 +199,9 @@ async function loadTenantDataset(opts: ReportFilterOptions): Promise<LoadedDatas
     mode === "exceptions" ||
     mode === "voucher_verification" ||
     mode === "account_books";
-  const needFullHistoryVouchers =
-    mode === "outstandings" ||
-    mode === "exceptions" ||
-    mode === "data_analysis" ||
-    mode === "voucher_verification";
+  // Scope heavy audit/verification scans to the selected period so 57k+ voucher databases never OOM Node RAM.
+  // Fast full-history exception counts are served via SQL-only /api/accounting/quick-reports.
+  const needFullHistoryVouchers = mode === "outstandings";
 
   const vchWhereParts = [eq(vouchers.tenant_id, opts.tenantId)];
   if (hasEntityScope) vchWhereParts.push(inArray(vouchers.entity_id, scopeIds!));
@@ -1392,12 +1391,40 @@ interface TrialBalanceTreeNode {
       };
     }
 
+    const abQuery = (opts.search || "").trim();
+    const filteredCashBank = abQuery
+      ? cashBankSummary
+          .map((c) => ({ c, s: fuzzyScoreText(abQuery, c.name, c.groupName) }))
+          .filter((x) => x.s > 0)
+          .sort((a, b) => b.s - a.s || a.c.name.localeCompare(b.c.name))
+          .map((x) => x.c)
+      : cashBankSummary;
+    const filteredGroups = abQuery
+      ? Array.from(groupsSummary.values())
+          .map((g) => ({ g, s: fuzzyScoreText(abQuery, g.groupName) }))
+          .filter((x) => x.s > 0)
+          .sort((a, b) => b.s - a.s || a.g.groupName.localeCompare(b.g.groupName))
+          .map((x) => x.g)
+      : Array.from(groupsSummary.values()).sort((a, b) => a.groupName.localeCompare(b.groupName));
+    const filteredLedgers = abQuery
+      ? ds.accounts
+          .map((a) => ({
+            a,
+            s: fuzzyScoreText(abQuery, a.name, `${a.gl_code || ""} ${groupLabelOfAccount(a)} ${a.account_group}`),
+          }))
+          .filter((x) => x.s > 0)
+          .sort((a, b) => b.s - a.s || a.a.name.localeCompare(b.a.name))
+          .map(({ a }) => ({ id: a.id, name: a.name, groupName: groupLabelOfAccount(a), accountGroup: a.account_group }))
+      : [...ds.accounts]
+          .sort((a, b) => a.name.localeCompare(b.name))
+          .map((a) => ({ id: a.id, name: a.name, groupName: groupLabelOfAccount(a), accountGroup: a.account_group }));
+
     return {
       meta,
-      cashBankSummary,
-      groups: Array.from(groupsSummary.values()).sort((a, b) => a.groupName.localeCompare(b.groupName)),
+      cashBankSummary: filteredCashBank,
+      groups: filteredGroups,
       groupLedgers,
-      ledgers: ds.accounts.map((a) => ({ id: a.id, name: a.name, groupName: groupLabelOfAccount(a), accountGroup: a.account_group })),
+      ledgers: filteredLedgers,
       selectedLedger: selectedLedgerSummary,
       selectedLedgerVouchers,
     };

@@ -105,6 +105,7 @@ export function UniversalReportDrilldownModal({
     totalCredit: number;
     closingBalance: number;
     totalVouchers: number;
+    availableRange?: { minDate: string; maxDate: string; totalCount: number } | null;
     monthlyRows: MonthRow[];
     ledgerBreakdown: LedgerRow[];
   } | null>(null);
@@ -120,6 +121,7 @@ export function UniversalReportDrilldownModal({
 
   const [overrideFrom, setOverrideFrom] = useState<string>("");
   const [overrideTo, setOverrideTo] = useState<string>("");
+  const [customVoucherRange, setCustomVoucherRange] = useState(false);
 
   useEffect(() => {
     queueMicrotask(() => {
@@ -197,13 +199,18 @@ export function UniversalReportDrilldownModal({
       if (t.gstRate !== undefined && t.gstRate !== "") qs.set("gstRate", String(t.gstRate));
       const effFrom = overrideFrom || t.fromDate || "";
       const effTo = overrideTo || t.toDate || "";
-      if (effFrom && !currentFrame.month) qs.set("fromDate", effFrom);
-      if (effTo && !currentFrame.month) qs.set("toDate", effTo);
+      const useCustomVouchers = customVoucherRange && Boolean(effFrom || effTo);
+      if (effFrom && (!currentFrame.month || useCustomVouchers)) qs.set("fromDate", effFrom);
+      if (effTo && (!currentFrame.month || useCustomVouchers)) qs.set("toDate", effTo);
       if (t.entityIds && t.entityIds.length > 0) {
         const cleanEntityIds = t.entityIds.filter((id) => Boolean(id) && id.toUpperCase() !== "ALL");
         if (cleanEntityIds.length > 0) qs.set("entityIds", cleanEntityIds.join(","));
       }
-      if (currentFrame.month) qs.set("month", currentFrame.month);
+      if (useCustomVouchers) {
+        qs.set("view", "vouchers");
+      } else if (currentFrame.month) {
+        qs.set("month", currentFrame.month);
+      }
 
       const res = await fetch(`/api/accounting/report-drilldown?${qs.toString()}`, { cache: "no-store", signal });
       const rawText = await res.text();
@@ -231,7 +238,7 @@ export function UniversalReportDrilldownModal({
     } finally {
       if (!signal?.aborted) setLoading(false);
     }
-  }, [currentFrame, tenantId, overrideFrom, overrideTo]);
+  }, [currentFrame, tenantId, overrideFrom, overrideTo, customVoucherRange]);
 
   useEffect(() => {
     const ctrl = new AbortController();
@@ -467,25 +474,84 @@ export function UniversalReportDrilldownModal({
           </div>
         </div>
 
-        {/* In-Place Period / Month Stepper Bar */}
+        {/* In-Place Period / Month Stepper Bar (with Custom Range everywhere!) */}
         <div className="bg-white border-b border-slate-200 px-4 sm:px-6 py-2 flex flex-wrap items-center justify-between gap-2 shrink-0">
           {currentFrame.month ? (
             <div className="flex flex-wrap items-center gap-2">
               <button
                 type="button"
-                onClick={() => stepCurrentMonth(-1)}
+                onClick={() => { setCustomVoucherRange(false); stepCurrentMonth(-1); }}
                 className="rounded-lg border border-indigo-200 bg-indigo-50 hover:bg-indigo-100 px-2.5 py-1 font-semibold text-[#4c3cce]"
               >
                 ← Prev Month
               </button>
-              <span className="font-bold text-slate-900 px-2">{currentFrame.monthLabel}</span>
+              <span className="font-bold text-slate-900 px-1.5">
+                {customVoucherRange ? `${overrideFrom || "..."} → ${overrideTo || "..."}` : currentFrame.monthLabel}
+              </span>
               <button
                 type="button"
-                onClick={() => stepCurrentMonth(1)}
+                onClick={() => { setCustomVoucherRange(false); stepCurrentMonth(1); }}
                 className="rounded-lg border border-indigo-200 bg-indigo-50 hover:bg-indigo-100 px-2.5 py-1 font-semibold text-[#4c3cce]"
               >
                 Next Month →
               </button>
+              <span className="h-4 w-px bg-slate-200 mx-0.5 hidden sm:inline-block" />
+              <label className="inline-flex items-center gap-1 text-[11px] font-semibold text-slate-600">
+                From
+                <input
+                  type="date"
+                  value={overrideFrom}
+                  onChange={(e) => { setOverrideFrom(e.target.value); setCustomVoucherRange(true); }}
+                  className="rounded border border-slate-300 px-2 py-0.5 font-mono text-[11px]"
+                />
+              </label>
+              <label className="inline-flex items-center gap-1 text-[11px] font-semibold text-slate-600">
+                To
+                <input
+                  type="date"
+                  value={overrideTo}
+                  onChange={(e) => { setOverrideTo(e.target.value); setCustomVoucherRange(true); }}
+                  className="rounded border border-slate-300 px-2 py-0.5 font-mono text-[11px]"
+                />
+              </label>
+              {(() => {
+                const curSy = todayIst.getUTCMonth() >= 3 ? todayIst.getUTCFullYear() : todayIst.getUTCFullYear() - 1;
+                const prevSy = curSy - 1;
+                return (
+                  <>
+                    <button
+                      type="button"
+                      onClick={() => { setOverrideFrom(`${prevSy}-04-01`); setOverrideTo(`${curSy}-03-31`); setCustomVoucherRange(true); }}
+                      className="rounded border border-indigo-200 bg-indigo-50 hover:bg-indigo-100 px-2 py-1 text-[10px] font-semibold text-[#4c3cce]"
+                    >
+                      FY {String(prevSy).slice(-2)}-{String(curSy).slice(-2)}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => { setOverrideFrom(`${curSy}-04-01`); setOverrideTo(`${curSy + 1}-03-31`); setCustomVoucherRange(true); }}
+                      className="rounded border border-indigo-200 bg-indigo-50 hover:bg-indigo-100 px-2 py-1 text-[10px] font-semibold text-[#4c3cce]"
+                    >
+                      FY {String(curSy).slice(-2)}-{String(curSy + 1).slice(-2)}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => { setOverrideFrom("2017-07-01"); setOverrideTo(`${curSy + 1}-03-31`); setCustomVoucherRange(true); }}
+                      className="rounded border border-slate-300 bg-white hover:bg-slate-50 px-2 py-1 text-[10px] font-semibold text-slate-700"
+                    >
+                      All Years
+                    </button>
+                  </>
+                );
+              })()}
+              {customVoucherRange && (
+                <button
+                  type="button"
+                  onClick={() => setCustomVoucherRange(false)}
+                  className="rounded border border-amber-300 bg-amber-50 hover:bg-amber-100 px-2 py-1 text-[10px] font-semibold text-amber-900"
+                >
+                  Reset Month
+                </button>
+              )}
             </div>
           ) : (
             <div className="flex flex-wrap items-center gap-2">
@@ -645,8 +711,27 @@ export function UniversalReportDrilldownModal({
                     <tbody className="divide-y divide-slate-100">
                       {monthSummary.monthlyRows.length === 0 ? (
                         <tr>
-                          <td colSpan={monthSummary.isInventoryFlow ? 5 : 6} className="px-4 py-8 text-center text-slate-500">
-                            No posted transactions found for this item in the selected period.
+                          <td colSpan={monthSummary.isInventoryFlow ? 5 : 6} className="px-4 py-8 text-center text-slate-500 space-y-2">
+                            <div>No posted transactions found for this item in the selected period.</div>
+                            {monthSummary.availableRange && monthSummary.availableRange.totalCount > 0 && (
+                              <div className="inline-flex flex-wrap items-center justify-center gap-2 rounded-lg border border-indigo-200 bg-indigo-50 px-3 py-2 text-[11px] text-indigo-950">
+                                <span>
+                                  <strong>{monthSummary.availableRange.totalCount.toLocaleString("en-IN")}</strong> posted transaction(s) exist between{" "}
+                                  <strong className="font-mono">{monthSummary.availableRange.minDate}</strong> and{" "}
+                                  <strong className="font-mono">{monthSummary.availableRange.maxDate}</strong>.
+                                </span>
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    setOverrideFrom(monthSummary.availableRange!.minDate);
+                                    setOverrideTo(monthSummary.availableRange!.maxDate);
+                                  }}
+                                  className="rounded-md bg-[#4c3cce] px-2.5 py-1 text-[10px] font-bold text-white hover:bg-[#3f31b8]"
+                                >
+                                  View All Entries ({monthSummary.availableRange.totalCount})
+                                </button>
+                              </div>
+                            )}
                           </td>
                         </tr>
                       ) : (

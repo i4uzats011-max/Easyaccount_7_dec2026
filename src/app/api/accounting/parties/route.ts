@@ -116,15 +116,24 @@ export async function GET(request: Request) {
       .limit(limit);
     return NextResponse.json({ parties: rows });
   }
+  const allMode = url.searchParams.get("all") === "true";
+  const page = Math.max(1, Number(url.searchParams.get("page") || "1") || 1);
+  const limit = Math.min(500, Math.max(20, Number(url.searchParams.get("limit") || "200") || 200));
+  const listWhere = branchEntityId
+    ? and(eq(partyProfiles.tenant_id, tenantId), or(eq(partyProfiles.entity_id, branchEntityId), isNull(partyProfiles.entity_id)))
+    : eq(partyProfiles.tenant_id, tenantId);
+  if (allMode) {
+    const rows = await db.select().from(partyProfiles).where(listWhere).orderBy(asc(partyProfiles.name));
+    return NextResponse.json({ parties: rows, totalCount: rows.length, page: 1, limit: rows.length });
+  }
   const rows = await db
     .select()
     .from(partyProfiles)
-    .where(
-      branchEntityId
-        ? and(eq(partyProfiles.tenant_id, tenantId), or(eq(partyProfiles.entity_id, branchEntityId), isNull(partyProfiles.entity_id)))
-        : eq(partyProfiles.tenant_id, tenantId)
-    );
-  return NextResponse.json({ parties: rows });
+    .where(listWhere)
+    .orderBy(asc(partyProfiles.name))
+    .limit(limit)
+    .offset((page - 1) * limit);
+  return NextResponse.json({ parties: rows, page, limit });
 }
 
 export async function POST(request: Request) {

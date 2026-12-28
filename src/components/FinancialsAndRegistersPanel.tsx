@@ -2042,11 +2042,13 @@ export function FinancialsAndRegistersPanel({
                       onChange={(e) => setPhysItemId(e.target.value)}
                       className="w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 font-semibold"
                     >
-                      {entityItems.map((it) => (
-                        <option key={it.id} value={it.id}>
-                          {it.sku} — {it.name} (Book: {it.qty_on_hand} {it.unit})
-                        </option>
-                      ))}
+                      {entityItems
+                        .filter((it, idx) => idx < 150 || it.id === selectedPhysItem?.id)
+                        .map((it) => (
+                          <option key={it.id} value={it.id}>
+                            {it.sku} — {it.name} (Book: {it.qty_on_hand} {it.unit})
+                          </option>
+                        ))}
                     </select>
                   </div>
                   <div>

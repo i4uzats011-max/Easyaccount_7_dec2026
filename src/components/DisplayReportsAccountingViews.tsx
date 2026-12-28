@@ -2,6 +2,7 @@
 
 import { useState } from "react";
 import { BarChart3, ChevronDown, ChevronRight, SlidersHorizontal } from "lucide-react";
+import { fuzzyScoreText } from "@/lib/fuzzy-ledger-search";
 
 export function fmtInr(n: number | undefined | null): string {
   const v = Number(n || 0);
@@ -207,6 +208,7 @@ export function AccountingReportsRenderer({
   outstandingsMode,
   onChangeOutstandingsMode,
   activeVoucherType,
+  searchQuery = "",
 }: {
   subReport: string;
   data: Record<string, unknown>;
@@ -227,6 +229,7 @@ export function AccountingReportsRenderer({
   outstandingsMode: "RECEIVABLE" | "PAYABLE" | "DEBTORS_GROUP" | "CREDITORS_GROUP" | "LEDGER";
   onChangeOutstandingsMode: (m: "RECEIVABLE" | "PAYABLE" | "DEBTORS_GROUP" | "CREDITORS_GROUP" | "LEDGER") => void;
   activeVoucherType: string;
+  searchQuery?: string;
 }) {
   const [selectedMonthFlow, setSelectedMonthFlow] = useState<number | null>(null);
   const [selectedStatAccountKey, setSelectedStatAccountKey] = useState<string | null>(null);
@@ -1283,53 +1286,92 @@ export function AccountingReportsRenderer({
     );
   }
 
-  // Account Books (Cash/Bank Summary, Ledgers, Group Summary)
-  const cashBank = (data.cashBankSummary as Array<Record<string, unknown>>) ?? [];
-  const groups = (data.groups as Array<Record<string, unknown>>) ?? [];
-  const ledgers = (data.ledgers as Array<{ id: string; name: string; groupName: string }>) ?? [];
+  // Account Books (Cash/Bank Summary, Ledgers, Group Summary) — instant 0ms fuzzy search
+  const rawCashBank = (data.cashBankSummary as Array<Record<string, unknown>>) ?? [];
+  const rawGroups = (data.groups as Array<Record<string, unknown>>) ?? [];
+  const rawLedgers = (data.ledgers as Array<{ id: string; name: string; groupName: string }>) ?? [];
   const selLedger = data.selectedLedger as { name: string; openingBalance: number; currentDr: number; currentCr: number; closingBalance: number } | undefined;
   const selVchs = (data.selectedLedgerVouchers as Array<Record<string, unknown>>) ?? [];
+  const abQuery = searchQuery.trim();
+  const abActive = abQuery.length > 0;
+  const rankFuzzy = <T,>(arr: T[], p: (x: T) => string, s: (x: T) => string): T[] => {
+    if (!abActive) return arr;
+    return arr
+      .map((item) => ({ item, score: fuzzyScoreText(abQuery, p(item), s(item)) }))
+      .filter((x) => x.score > 0)
+      .sort((a, b) => b.score - a.score || p(a.item).localeCompare(p(b.item)))
+      .map((x) => x.item);
+  };
+  const cashBank = rankFuzzy(rawCashBank, (cb) => String(cb.name || ""), (cb) => String(cb.groupName || ""));
+  const groups = rankFuzzy(rawGroups, (g) => String(g.groupName || ""), () => "");
+  const ledgers = abActive
+    ? rankFuzzy(rawLedgers, (l) => l.name, (l) => l.groupName)
+    : [...rawLedgers].sort((a, b) => a.name.localeCompare(b.name));
+  const visibleLedgers = ledgers.slice(0, 150);
 
   return (
     <div className="space-y-3">
       <div className="grid grid-cols-1 md:grid-cols-3 gap-3 text-xs">
-        <div className="rounded-xl border border-slate-200 p-3 space-y-1.5">
-          <div className="font-bold text-slate-800">Cash / Bank Summary</div>
-          {cashBank.map((cb) => (
-            <div
-              key={String(cb.accountId)}
-              onClick={() => onDrillLedger(String(cb.name), String(cb.accountId))}
-              className="flex justify-between items-center py-1 border-b border-slate-100 cursor-pointer hover:text-[#4c3cce]"
-            >
-              <span className="truncate font-semibold">{String(cb.name)}</span>
-              <span className="font-mono font-bold">₹{fmtInr(Number(cb.closing))} {String(cb.closingType)}</span>
-            </div>
-          ))}
+        <div className="rounded-xl border border-slate-200 p-3 space-y-1.5 max-h-72 overflow-y-auto">
+          <div className="font-bold text-slate-800">Cash / Bank Summary ({cashBank.length})</div>
+          {cashBank.length === 0 ? (
+            <div className="py-4 text-center text-slate-400">No matching Cash / Bank ledgers.</div>
+          ) : (
+            cashBank.slice(0, 100).map((cb) => (
+              <div
+                key={String(cb.accountId)}
+                onClick={() => onDrillLedger(String(cb.name), String(cb.accountId))}
+                className="flex justify-between items-center py-1 border-b border-slate-100 cursor-pointer hover:text-[#4c3cce]"
+              >
+                <span className="truncate font-semibold">{String(cb.name)}</span>
+                <span className="font-mono font-bold whitespace-nowrap ml-2">₹{fmtInr(Number(cb.closing))} {String(cb.closingType)}</span>
+              </div>
+            ))
+          )}
         </div>
-        <div className="rounded-xl border border-slate-200 p-3 space-y-1 max-h-60 overflow-y-auto">
+        <div className="rounded-xl border border-slate-200 p-3 space-y-1 max-h-72 overflow-y-auto">
           <div className="font-bold text-slate-800">Account Groups ({groups.length})</div>
-          {groups.map((g) => (
-            <div
-              key={String(g.groupName)}
-              onClick={() => onDrillGroup(String(g.groupName))}
-              className="flex justify-between py-1 border-b border-slate-100 cursor-pointer hover:text-[#4c3cce]"
-            >
-              <span className="truncate">{String(g.groupName)}</span>
-              <span className="font-mono">{String(g.ledgerCount)}</span>
-            </div>
-          ))}
+          {groups.length === 0 ? (
+            <div className="py-4 text-center text-slate-400">No matching groups.</div>
+          ) : (
+            groups.map((g) => (
+              <div
+                key={String(g.groupName)}
+                onClick={() => onDrillGroup(String(g.groupName))}
+                className="flex justify-between py-1 border-b border-slate-100 cursor-pointer hover:text-[#4c3cce]"
+              >
+                <span className="truncate">{String(g.groupName)}</span>
+                <span className="font-mono">{String(g.ledgerCount)}</span>
+              </div>
+            ))
+          )}
         </div>
-        <div className="rounded-xl border border-slate-200 p-3 space-y-1 max-h-60 overflow-y-auto">
-          <div className="font-bold text-slate-800">Select Ledger ({ledgers.length})</div>
-          {ledgers.map((l) => (
-            <div
-              key={l.id}
-              onClick={() => onDrillLedger(l.name, l.id)}
-              className="py-1 border-b border-slate-100 cursor-pointer hover:text-[#4c3cce] truncate"
-            >
-              <span className="font-semibold">{l.name}</span> <span className="text-[10px] text-slate-500">• {l.groupName}</span>
+        <div className="rounded-xl border border-slate-200 p-3 space-y-1 max-h-72 overflow-y-auto">
+          <div className="font-bold text-slate-800">
+            Select Ledger ({ledgers.length}{abActive ? ` of ${rawLedgers.length}` : ""})
+          </div>
+          {visibleLedgers.length === 0 ? (
+            <div className="py-4 text-center text-slate-400">
+              No ledgers match &ldquo;{searchQuery}&rdquo;.
             </div>
-          ))}
+          ) : (
+            <>
+              {visibleLedgers.map((l) => (
+                <div
+                  key={l.id}
+                  onClick={() => onDrillLedger(l.name, l.id)}
+                  className="py-1 border-b border-slate-100 cursor-pointer hover:text-[#4c3cce] truncate"
+                >
+                  <span className="font-semibold">{l.name}</span> <span className="text-[10px] text-slate-500">• {l.groupName}</span>
+                </div>
+              ))}
+              {ledgers.length > visibleLedgers.length && (
+                <div className="pt-1.5 text-[10px] text-amber-700 font-medium">
+                  Showing first {visibleLedgers.length} of {ledgers.length} — keep typing to narrow.
+                </div>
+              )}
+            </>
+          )}
         </div>
       </div>
 

@@ -1089,7 +1089,7 @@ export function GstJournalPaymentConfigModal({
                 </div>
                 {partyDropdownOpen && filteredParties.length > 0 && (
                   <div className="absolute z-40 mt-1 w-full rounded-xl border border-slate-200 bg-white shadow-2xl max-h-56 overflow-y-auto">
-                    {filteredParties.map((p, idx) => {
+                    {filteredParties.slice(0, 80).map((p, idx) => {
                       const pReg = normalizePartyRegType(p.gst_registration_type, p.gstin, p.country_of_residence);
                       const isHi = idx === Math.min(partyHighlightIdx, filteredParties.length - 1);
                       return (
@@ -1233,11 +1233,19 @@ export function GstJournalPaymentConfigModal({
                     className="flex-1 min-w-0 rounded-lg border border-slate-300 bg-white px-2.5 py-1.5"
                   >
                     <option value="">Select Party Ledger...</option>
-                    {mergedAccounts.map((a) => (
-                      <option key={a.id} value={a.id}>
-                        {a.name} ({a.gl_code})
-                      </option>
-                    ))}
+                    {mergedAccounts
+                      .filter(
+                        (a, idx) =>
+                          idx < 150 ||
+                          a.id === config.partyLedgerId ||
+                          a.id === config.offsetLedgerId ||
+                          a.id === config.primaryLedgerId
+                      )
+                      .map((a) => (
+                        <option key={a.id} value={a.id}>
+                          {a.name} ({a.gl_code})
+                        </option>
+                      ))}
                   </select>
                   <SeeLedgerButton
                     accountId={config.partyLedgerId || (partyLedgerSlot === "offset" ? config.offsetLedgerId : partyLedgerSlot === "primary" ? config.primaryLedgerId : "")}
@@ -1663,11 +1671,13 @@ export function GstJournalPaymentConfigModal({
                     className="rounded border border-amber-300 bg-white px-2 py-0.5 text-[10px]"
                   >
                     <option value="">Keep in Primary Ledger</option>
-                    {mergedAccounts.map((a) => (
-                      <option key={a.id} value={a.id}>
-                        {a.name}
-                      </option>
-                    ))}
+                    {mergedAccounts
+                      .filter((a, idx) => idx < 150 || a.id === config.nonTaxableDiffLedgerId)
+                      .map((a) => (
+                        <option key={a.id} value={a.id}>
+                          {a.name}
+                        </option>
+                      ))}
                   </select>
                 </div>
               </div>
@@ -1685,11 +1695,13 @@ export function GstJournalPaymentConfigModal({
                   className="flex-1 min-w-0 rounded-lg border border-slate-300 bg-white px-2.5 py-2 font-medium"
                 >
                   <option value="">Select Ledger...</option>
-                  {mergedAccounts.map((a) => (
-                    <option key={a.id} value={a.id}>
-                      {a.name} ({a.gl_code})
-                    </option>
-                  ))}
+                  {mergedAccounts
+                    .filter((a, idx) => idx < 150 || a.id === config.primaryLedgerId)
+                    .map((a) => (
+                      <option key={a.id} value={a.id}>
+                        {a.name} ({a.gl_code})
+                      </option>
+                    ))}
                 </select>
                 <SeeLedgerButton accountId={config.primaryLedgerId} accounts={mergedAccounts} onViewLedger={onViewLedger} />
               </div>
@@ -1704,11 +1716,13 @@ export function GstJournalPaymentConfigModal({
                   className="flex-1 min-w-0 rounded-lg border border-slate-300 bg-white px-2.5 py-2 font-medium"
                 >
                   <option value="">Select Ledger...</option>
-                  {mergedAccounts.map((a) => (
-                    <option key={a.id} value={a.id}>
-                      {a.name} ({a.gl_code})
-                    </option>
-                  ))}
+                  {mergedAccounts
+                    .filter((a, idx) => idx < 150 || a.id === config.offsetLedgerId)
+                    .map((a) => (
+                      <option key={a.id} value={a.id}>
+                        {a.name} ({a.gl_code})
+                      </option>
+                    ))}
                 </select>
                 <SeeLedgerButton accountId={config.offsetLedgerId} accounts={mergedAccounts} onViewLedger={onViewLedger} />
               </div>

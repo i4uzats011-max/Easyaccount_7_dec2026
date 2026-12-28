@@ -5786,7 +5786,7 @@ export function SalesInvoiceStudio({
     setEnableImportExport(true);
     setSupplyMode("INTER");
     const cur = (d.currencyCode || "USD").toUpperCase();
-    const ex = d.exchangeRate > 0 ? d.exchangeRate : 85.5;
+    const ex = d.exchangeRate > 0 ? d.exchangeRate : 0;
     if (cur !== primaryCurrency.code) {
       setSecondaryCurrencies((prev) => {
         if (prev.some((c) => c.code === cur)) return prev;
@@ -5794,9 +5794,9 @@ export function SalesInvoiceStudio({
       });
     }
     setActiveCurrencyCode(cur);
-    setInvoiceExchangeRate(cur === primaryCurrency.code ? "1" : String(ex));
-    setManualFxOverride(true);
-    setBoeCbicRate(String(d.cbicRate || ex));
+    setInvoiceExchangeRate(cur === primaryCurrency.code ? "1" : ex > 0 ? String(ex) : "");
+    setManualFxOverride(ex > 0);
+    setBoeCbicRate(d.cbicRate ? String(d.cbicRate) : ex > 0 ? String(ex) : "");
     syncDateFromIso(d.postingDate);
     if (d.voucherType === "PURCHASE") {
       setSelectedSeriesId("pur_import");
@@ -6606,7 +6606,7 @@ export function SalesInvoiceStudio({
   }
 
   function applyParsedInvoiceToStudio(inv: ParsedBatchInvoice, sourceFile?: File | null) {
-    if (inv.archiveId) setImportArchiveId(inv.archiveId);
+    setImportArchiveId(inv.archiveId || null);
     // Open uploaded bill directly as an editable visual invoice
     setSavedInvoice(null);
     setInvoiceUiMode("VISUAL");
@@ -6622,23 +6622,29 @@ export function SalesInvoiceStudio({
       setNoteReason("PURCHASE_RETURN_PHYSICAL");
     } else if (inv.voucherType === "PURCHASE_ORDER") {
       if (voucherType !== "PURCHASE") onSwitchVoucherType("PURCHASE");
-      setSelectedSeriesId("pur_ord");
+      queueMicrotask(() => setSelectedSeriesId("pur_ord"));
     } else if (inv.voucherType === "PURCHASE_REQUISITION") {
       if (voucherType !== "PURCHASE") onSwitchVoucherType("PURCHASE");
-      setSelectedSeriesId("pur_req");
+      queueMicrotask(() => setSelectedSeriesId("pur_req"));
     } else if (inv.voucherType === "JOURNAL" && voucherType !== "JOURNAL") {
       onSwitchVoucherType("JOURNAL");
     }
 
-    // 1. Auto-match Party by GSTIN first, then fuzzy name
+    // 1. Auto-match Party strictly by GSTIN first, then exact normalized name or high-confidence fuzzy (>= 740 on 0..1040 scale)
     let matchedParty: PartyProfile | undefined;
     if (inv.partyGstin) {
       const normGstin = inv.partyGstin.trim().toUpperCase();
       matchedParty = parties.find((p) => (p.gstin || "").trim().toUpperCase() === normGstin);
     }
     if (!matchedParty && inv.partyName) {
-      const ranked = filterAndRankFuzzy(parties, inv.partyName, (p) => [p.name, p.gstin || "", p.party_code || ""]);
-      if (ranked[0]) matchedParty = ranked[0];
+      const normP = inv.partyName.trim().toLowerCase().replace(/[^a-z0-9]/g, "");
+      matchedParty = parties.find(
+        (p) => p.name.trim().toLowerCase().replace(/[^a-z0-9]/g, "") === normP
+      );
+      if (!matchedParty) {
+        const ranked = filterAndRankFuzzyWithScores(parties, inv.partyName, (p) => [p.name, p.gstin || "", p.party_code || ""]);
+        if (ranked[0] && ranked[0].score >= 740) matchedParty = ranked[0].item;
+      }
     }
     if (matchedParty) {
       selectExistingParty(matchedParty, false);
@@ -6700,11 +6706,13 @@ export function SalesInvoiceStudio({
         const fuzzyRanked = desc
           ? filterAndRankFuzzyWithScores(inventoryItems, desc, (iv) => [iv.name, iv.sku || ""])
           : [];
-        const nameMatch = exactByName ?? (fuzzyRanked[0] && fuzzyRanked[0].score >= 0.45 ? fuzzyRanked[0].item : undefined);
+        // filterAndRankFuzzyWithScores uses a 0..1040 scale: require >= 700 (exact/prefix/substring) to prevent false item renaming!
+        const nameMatch = exactByName ?? (fuzzyRanked[0] && fuzzyRanked[0].score >= 700 ? fuzzyRanked[0].item : undefined);
         const hsnFallback = hsnClean
           ? inventoryItems.filter((iv) => extractCleanHsCode(iv.hsn_code) === hsnClean)
           : [];
-        const invMatch = nameMatch ?? (hsnFallback.length === 1 ? hsnFallback[0] : undefined);
+        // Never overwrite item description purely from HSN unless there is no description at all and exactly 1 catalog match
+        const invMatch = nameMatch ?? (!desc && hsnFallback.length === 1 ? hsnFallback[0] : undefined);
         const qtyVal = Number(it.qty) > 0 ? Number(it.qty) : 1;
         const derivedTaxableRate = Number(it.taxableAmount || 0) > 0 ? Number((Number(it.taxableAmount) / qtyVal).toFixed(4)) : 0;
         const rateVal = Number(it.rate) > 0 ? Number(it.rate) : derivedTaxableRate > 0 ? derivedTaxableRate : Number(invMatch?.avg_cost || 0);
@@ -6823,6 +6831,61 @@ export function SalesInvoiceStudio({
         setMultiQueueNotes(Array.isArray(json.notes) ? (json.notes as string[]) : []);
         setShowMultiQueue(true);
         onStatus(`Multi-invoice file split into ${batchList.length} separate vouchers in Yellow Staging Queue ✓ Open & verify each entry.`);
+        return;
+      }
+
+      // Single-invoice PDF/image/Excel: delegate to unified applyParsedInvoiceToStudio
+      // (eliminates legacy HSN-first wrong-item renaming and unthresholded party fuzzy match!)
+      if (batchList.length === 1) {
+        const singleInv = batchList[0];
+        applyParsedInvoiceToStudio(singleInv, file);
+        const gstVer = json.partyGstinVerification as {
+          ok?: boolean;
+          tradeName?: string;
+          legalName?: string;
+          address?: string;
+          stateName?: string;
+          pincode?: string;
+          status?: string;
+          source?: string;
+        } | null | undefined;
+        if (gstVer?.ok) {
+          if (gstVer.address) setBuyerAddress((prev) => prev || gstVer.address || "");
+          if (gstVer.stateName) setBuyerState((prev) => prev || gstVer.stateName || "");
+          if (gstVer.pincode && isValidIndianPincode(gstVer.pincode)) setToPincode((prev) => prev || gstVer.pincode || "");
+          setPartyGstinHint({
+            ok: true,
+            text: `${gstVer.status || "Verified"} (${gstVer.source || "DB"})`,
+          });
+        }
+        const svcDetect = json.serviceDetection as {
+          billKind?: "SERVICE_BILL" | "GOODS_BILL";
+          reason?: string;
+          suggestedTds?: { section: string; ratePct: number; label: string } | null;
+        } | undefined;
+        const detectedIsService = singleInv.voucherType !== "SALES" && singleInv.voucherType !== "CREDIT_NOTE" && svcDetect?.billKind === "SERVICE_BILL";
+        if (singleInv.voucherType !== "SALES" && singleInv.voucherType !== "CREDIT_NOTE") {
+          setServiceJvMode(detectedIsService);
+          setServiceDetectionReason(detectedIsService ? svcDetect?.reason || "Service Bill detected" : "");
+          if (detectedIsService && svcDetect?.suggestedTds) {
+            setTdsSection(svcDetect.suggestedTds.section);
+          }
+        }
+        setScanDocResult({
+          fileName: json.fileName || file.name,
+          parserMode: json.parserMode || "Scanned",
+          detectedFormat: json.detectedFormat || "Auto-Detected",
+          visionNote: json.visionNote,
+          itemsCount: singleInv.items.length || (singleInv.taxableAmount > 0 || singleInv.grandTotal > 0 ? 1 : 0),
+          billKind: svcDetect?.billKind,
+          serviceReason: svcDetect?.reason,
+          auditIssues: Array.isArray(json.entryAudit?.issues) ? json.entryAudit.issues : [],
+        });
+        if (singleInv.entityMatch?.ownershipMismatch) {
+          onError(
+            `Header matches sibling company "${singleInv.entityMatch.matchedEntityName}" (${singleInv.entityMatch.recommendedVoucherType}). Switch to that company before saving.`
+          );
+        }
         return;
       }
 

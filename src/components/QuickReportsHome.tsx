@@ -1,0 +1,2121 @@
+"use client";
+
+import { useCallback, useEffect, useState } from "react";
+import {
+  AlertTriangle,
+  ArrowLeft,
+  ArrowRight,
+  BookOpen,
+  Boxes,
+  ChevronRight,
+  Download,
+  FileBarChart2,
+  Home,
+  Loader2,
+  RefreshCw,
+  Search,
+  ShieldAlert,
+  TrendingDown,
+  X,
+} from "lucide-react";
+
+export type QuickReportMode =
+  | "reports_home"
+  | "all_ledgers"
+  | "stock_summary_fast"
+  | "negative_stock"
+  | "exceptions_fast";
+
+interface HomeStats {
+  ledgers: { totalCount: number; cashBankCount: number; negCashBankCount: number };
+  stock: { totalItems: number; inStockItems: number; negativeItems: number; zeroItems: number; avgValuation: number };
+  vouchers: { totalAllTime: number; postedInPeriod: number };
+  exceptions: {
+    negativeStock: number;
+    negativeLedgers: number;
+    missingEway: number;
+    missingGstin: number;
+    missingSupplierInv: number;
+    uncertainGst: number;
+    optional: number;
+    cancelled: number;
+    postDated: number;
+    draft: number;
+    totalAlerts: number;
+  };
+}
+
+interface LedgerMember {
+  id: string;
+  name: string;
+  entityCode: string;
+  entityName: string;
+  parentGroupName: string;
+  openingNet: number;
+  periodDr: number;
+  periodCr: number;
+  closingNet: number;
+  voucherCount: number;
+}
+
+interface LedgerRow {
+  id: string;
+  glCode: string;
+  name: string;
+  accountGroup: string;
+  subGroup: string;
+  parentGroupName: string;
+  isBankAccount: boolean;
+  entityCode: string;
+  entityCodes?: string[];
+  gstin?: string;
+  gstinProtectedCollision?: boolean;
+  gstinCollisionLabel?: string;
+  isUnifiedGstin?: boolean;
+  mergedCount?: number;
+  aliasNames?: string[];
+  members?: LedgerMember[];
+  openingNet: number;
+  openingDr: number;
+  openingCr: number;
+  periodDr: number;
+  periodCr: number;
+  closingNet: number;
+  closingDr: number;
+  closingCr: number;
+  voucherCount: number;
+  allTimeVoucherCount?: number;
+  lastTxnDate?: string;
+}
+
+interface LedgerStmtRow {
+  lineId: string;
+  voucherId: string;
+  postingDate: string;
+  voucherNumber: string;
+  voucherType: string;
+  partyName: string;
+  entityCode?: string;
+  particulars?: string;
+  narration: string;
+  debit: number;
+  credit: number;
+  runningBalance: number;
+  splitLines?: Array<{ accountName: string; debit: number; credit: number }>;
+}
+
+interface LedgerMonthSummaryRow {
+  monthKey: string;
+  monthLabel: string;
+  openingNet: number;
+  debit: number;
+  credit: number;
+  closingNet: number;
+  voucherCount: number;
+}
+
+interface LedgerPickerItem {
+  id: string;
+  name: string;
+  glCode: string;
+  groupName: string;
+  entityCode: string;
+  gstin: string;
+}
+
+interface StockRow {
+  id: string;
+  sku: string;
+  name: string;
+  hsnCode: string;
+  gstRate: number;
+  unit: string;
+  stockGroupName: string;
+  entityCode: string;
+  qtyOnHand: number;
+  avgCost: number;
+  lastRate: number;
+  effectiveRate: number;
+  estValue: number;
+  valueBasis: "AVG_COST" | "LAST_RATE" | "NO_RATE";
+  reorderLevel: number;
+  isNegative: boolean;
+}
+
+interface ExcRow {
+  id: string;
+  kind: "VOUCHER" | "ITEM" | "LEDGER";
+  title: string;
+  subText: string;
+  entityCode: string;
+  date: string;
+  metric: string;
+  amount: number;
+}
+
+const EXCEPTION_META: Array<{ key: string; label: string; desc: string; tone: "rose" | "amber" | "slate" }> = [
+  { key: "negative_stock", label: "Negative Stock", desc: "Items with qty < 0", tone: "rose" },
+  { key: "negative_ledgers", label: "Negative Cash / Bank", desc: "Credit cash or bank balance", tone: "rose" },
+  { key: "missing_eway", label: "Missing e-Way Bill", desc: "Sales/Purchase ≥ ₹50,000", tone: "amber" },
+  { key: "missing_gstin", label: "Missing Party GSTIN", desc: "Taxable GST bills without GSTIN", tone: "amber" },
+  { key: "missing_supplier_inv", label: "Missing Supplier Inv#", desc: "Purchase bills without ref no.", tone: "amber" },
+  { key: "duplicate_supplier_inv", label: "Duplicate Supplier Inv#", desc: "Same party + invoice no. > 1", tone: "rose" },
+  { key: "uncertain_gst", label: "Uncertain GST Recon", desc: "Needs GST review", tone: "amber" },
+  { key: "missing_hsn", label: "Missing HSN on Tax Item", desc: "GST rate > 0, blank HSN", tone: "amber" },
+  { key: "optional", label: "Optional Vouchers", desc: "Not in financial totals", tone: "slate" },
+  { key: "cancelled", label: "Cancelled Vouchers", desc: "Voided entries", tone: "slate" },
+  { key: "post_dated", label: "Post-Dated Vouchers", desc: "Date after today", tone: "slate" },
+  { key: "draft", label: "Draft Vouchers", desc: "Unposted drafts", tone: "slate" },
+];
+
+const QUICK_LAUNCH_FULL_REPORTS = [
+  { id: "trial_balance", label: "Trial Balance", group: "Core" },
+  { id: "day_book", label: "Day Book", group: "Core" },
+  { id: "outstandings", label: "Outstandings (Recv / Pay)", group: "Core" },
+  { id: "reg_sales", label: "Sales Register", group: "Register" },
+  { id: "reg_purchase", label: "Purchase Register", group: "Register" },
+  { id: "reg_payment", label: "Payment Register", group: "Register" },
+  { id: "reg_receipt", label: "Receipt Register", group: "Register" },
+  { id: "stock_query", label: "Stock Query 360°", group: "Inventory" },
+  { id: "gstr1", label: "GSTR-1 (4A–13)", group: "GST" },
+  { id: "gstr3b", label: "GSTR-3B & ITC", group: "GST" },
+  { id: "msme_annexure", label: "MSME Form 1 (45d)", group: "MSME" },
+  { id: "data_analysis", label: "Data Analysis (15 Checks)", group: "Audit" },
+];
+
+function fmtInr(n: number | undefined | null): string {
+  return Math.abs(Number(n || 0)).toLocaleString("en-IN", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+}
+
+function fmtCount(n: number | undefined | null): string {
+  return Number(n || 0).toLocaleString("en-IN");
+}
+
+function useDebounced<T>(val: T, delay = 250): T {
+  const [deb, setDeb] = useState(val);
+  useEffect(() => {
+    const t = setTimeout(() => setDeb(val), delay);
+    return () => clearTimeout(t);
+  }, [val, delay]);
+  return deb;
+}
+
+export function QuickReportsHome({
+  mode,
+  tenantId,
+  entityScopeIds,
+  fromDate,
+  toDate,
+  includeOptional,
+  onChangeMode,
+  onOpenLegacyReport,
+  onOpenVoucher,
+  onOpenStockQuery,
+}: {
+  mode: QuickReportMode;
+  tenantId: string;
+  entityScopeIds: string[];
+  fromDate: string;
+  toDate: string;
+  includeOptional: boolean;
+  onChangeMode: (next: QuickReportMode) => void;
+  onOpenLegacyReport: (reportId: string) => void;
+  onOpenVoucher: (voucherId: string, mode?: "view" | "alter") => void;
+  onOpenStockQuery: (itemId: string, itemName: string) => void;
+}) {
+  const entityParam = entityScopeIds.length > 0 ? entityScopeIds.join(",") : "";
+
+  const [homeStats, setHomeStats] = useState<HomeStats | null>(null);
+  const [loading, setLoading] = useState(false);
+  const [loadMs, setLoadMs] = useState<number | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [refreshTick, setRefreshTick] = useState(0);
+
+  // All Ledgers state
+  const [ledSearch, setLedSearch] = useState("");
+  const debLedSearch = useDebounced(ledSearch);
+  const [ledGroupFilter, setLedGroupFilter] = useState("ALL");
+  const [ledParentGroup, setLedParentGroup] = useState("ALL");
+  const [ledNonZeroOnly, setLedNonZeroOnly] = useState(true);
+  const [ledGroupByGstin, setLedGroupByGstin] = useState(true);
+  const [ledSort, setLedSort] = useState("name_asc");
+  const [ledPage, setLedPage] = useState(1);
+  const [ledData, setLedData] = useState<{
+    totalCount: number;
+    summary: {
+      matchedCount: number;
+      rawLedgerCount?: number;
+      unifiedGstinGroups?: number;
+      protectedCollisionCount?: number;
+      totalPeriodDr: number;
+      totalPeriodCr: number;
+      totalClosingDr: number;
+      totalClosingCr: number;
+    };
+    groups: Array<{ name: string; count: number }>;
+    rows: LedgerRow[];
+  } | null>(null);
+  const [unifiedBreakdownRow, setUnifiedBreakdownRow] = useState<LedgerRow | null>(null);
+  const [gstAbcOpen, setGstAbcOpen] = useState(false);
+  const [gstAbcLoading, setGstAbcLoading] = useState(false);
+  const [gstAbcBusy, setGstAbcBusy] = useState(false);
+  const [gstAbcData, setGstAbcData] = useState<{
+    summary: { totalGstLedgers: number; highConfidence: number; ambiguousDirection: number; alreadyStandard: number; needsRename: number };
+    autoSelectTest: { expectedCanonical: string; score: number; matched: { id: string; name: string; entityCode: string } | null } | null;
+    rows: Array<{
+      id: string;
+      entityCode: string;
+      currentName: string;
+      tallyOriginalName: string;
+      subGroup: string;
+      bucketA: string | null;
+      headB: string | null;
+      rateC: string;
+      canonicalName: string;
+      ambiguousDirection: boolean;
+      confidence: string;
+      alreadyStandard: boolean;
+    }>;
+  } | null>(null);
+  const [gstTestPurpose, setGstTestPurpose] = useState<"GSTR1" | "GSTR2B" | "GSTR2A" | "IMPORT">("GSTR1");
+  const [gstTestHead, setGstTestHead] = useState<"CGST" | "SGST" | "IGST" | "CESS">("CGST");
+  const [gstTestRate, setGstTestRate] = useState("9");
+  const [gstIncludeAmbig, setGstIncludeAmbig] = useState(false);
+  const [gstAbcMsg, setGstAbcMsg] = useState<string | null>(null);
+
+  // Inline Ledger Statement drawer (TallyPrime-inspired F1 Detailed, F4 Switcher, inline period & bottom totals)
+  const [stmtLedgerId, setStmtLedgerId] = useState<string | null>(null);
+  const [stmtPage, setStmtPage] = useState(1);
+  const [stmtLoading, setStmtLoading] = useState(false);
+  const [stmtDetailed, setStmtDetailed] = useState(false);
+  const [stmtShowNarration, setStmtShowNarration] = useState(false);
+  const [stmtShowRunning, setStmtShowRunning] = useState(true);
+  const [stmtViewTab, setStmtViewTab] = useState<"vouchers" | "months">("vouchers");
+  const [stmtVType, setStmtVType] = useState("ALL");
+  const [stmtSearch, setStmtSearch] = useState("");
+  const debStmtSearch = useDebounced(stmtSearch, 250);
+  const [stmtRowIdx, setStmtRowIdx] = useState(0);
+  const [stmtLocalFrom, setStmtLocalFrom] = useState<string | null>(null);
+  const [stmtLocalTo, setStmtLocalTo] = useState<string | null>(null);
+  const stmtFrom = stmtLocalFrom ?? fromDate;
+  const stmtTo = stmtLocalTo ?? toDate;
+  const [f4Open, setF4Open] = useState(false);
+  const [f4Search, setF4Search] = useState("");
+  const debF4Search = useDebounced(f4Search, 180);
+  const [f4Items, setF4Items] = useState<LedgerPickerItem[]>([]);
+  const [f4Total, setF4Total] = useState(0);
+  const [f4Idx, setF4Idx] = useState(0);
+  const [f4Loading, setF4Loading] = useState(false);
+  const [stmtData, setStmtData] = useState<{
+    isCombined?: boolean;
+    availableRange?: { minDate: string; maxDate: string; totalCount: number } | null;
+    ledger: { id: string; name: string; glCode: string; gstin?: string; parentGroupName: string; entityCode: string; entityName?: string };
+    summary: { openingNet: number; periodDr: number; periodCr: number; closingNet: number };
+    monthlySummary?: LedgerMonthSummaryRow[];
+    totalCount: number;
+    rows: LedgerStmtRow[];
+  } | null>(null);
+
+  // Stock Summary / Negative Stock state
+  const [stkSearch, setStkSearch] = useState("");
+  const debStkSearch = useDebounced(stkSearch);
+  const [stkGroup, setStkGroup] = useState("ALL");
+  const [stkHideZero, setStkHideZero] = useState(false);
+  const [stkSortAll, setStkSortAll] = useState("name_asc");
+  const [stkSortNeg, setStkSortNeg] = useState("qty_asc");
+  const stkSort = mode === "negative_stock" ? stkSortNeg : stkSortAll;
+  const setStkSort = (v: string) => {
+    if (mode === "negative_stock") setStkSortNeg(v);
+    else setStkSortAll(v);
+  };
+  const [stkPage, setStkPage] = useState(1);
+  const [stkData, setStkData] = useState<{
+    totalCount: number;
+    summary: { totalItems: number; positiveItems: number; negativeItems: number; zeroItems: number; totalQty: number; negativeQty: number; avgValuation: number };
+    stockGroups: Array<{ name: string; count: number; negativeCount: number }>;
+    rows: StockRow[];
+  } | null>(null);
+
+  // Exceptions state
+  const [excCounts, setExcCounts] = useState<Record<string, number> | null>(null);
+  const [excTotalAlerts, setExcTotalAlerts] = useState(0);
+  const [excCategory, setExcCategory] = useState("negative_stock");
+  const [excSearch, setExcSearch] = useState("");
+  const debExcSearch = useDebounced(excSearch);
+  const [excPage, setExcPage] = useState(1);
+  const [excDetailLoading, setExcDetailLoading] = useState(false);
+  const [excDetail, setExcDetail] = useState<{ totalCount: number; rows: ExcRow[] } | null>(null);
+
+  const buildQs = useCallback(
+    (extra: Record<string, string | number | boolean>) => {
+      const qs = new URLSearchParams({
+        tenantId,
+        from: fromDate,
+        to: toDate,
+        includeOptional: String(includeOptional),
+      });
+      if (entityParam) qs.set("entityIds", entityParam);
+      for (const [k, v] of Object.entries(extra)) {
+        if (v !== "" && v !== undefined && v !== null) qs.set(k, String(v));
+      }
+      return qs.toString();
+    },
+    [tenantId, fromDate, toDate, includeOptional, entityParam]
+  );
+
+  // Fetch main view data with AbortController (async tick avoids sync setState-in-effect lint & double render)
+  useEffect(() => {
+    if (!tenantId) return;
+    const ctrl = new AbortController();
+    const timer = setTimeout(() => {
+      const t0 = performance.now();
+      setLoading(true);
+      setError(null);
+
+      const apiMode =
+        mode === "reports_home"
+          ? "home"
+          : mode === "all_ledgers"
+            ? "all_ledgers"
+            : mode === "negative_stock"
+              ? "negative_stock"
+              : mode === "stock_summary_fast"
+                ? "stock_summary"
+                : "exceptions_summary";
+
+      const extra: Record<string, string | number | boolean> = { mode: apiMode };
+      if (apiMode === "all_ledgers") {
+        extra.page = ledPage;
+        extra.pageSize = 50;
+        extra.search = debLedSearch;
+        extra.groupFilter = ledGroupFilter;
+        extra.parentGroup = ledParentGroup;
+        extra.nonZeroOnly = ledNonZeroOnly;
+        extra.groupByGstin = ledGroupByGstin;
+        extra.sort = ledSort;
+      } else if (apiMode === "stock_summary" || apiMode === "negative_stock") {
+        extra.page = stkPage;
+        extra.pageSize = 50;
+        extra.search = debStkSearch;
+        extra.stockGroup = stkGroup;
+        extra.hideZero = stkHideZero;
+        extra.sort = stkSort;
+        extra.negativeOnly = mode === "negative_stock";
+      }
+
+      fetch(`/api/accounting/quick-reports?${buildQs(extra)}`, { cache: "no-store", signal: ctrl.signal })
+        .then(async (res) => {
+          const j = await res.json().catch(() => ({}));
+          if (!res.ok) throw new Error(String(j.error || `HTTP ${res.status}`));
+          return j;
+        })
+        .then((j) => {
+          if (ctrl.signal.aborted) return;
+          setLoadMs(Math.round(performance.now() - t0));
+          if (apiMode === "home") setHomeStats(j as HomeStats);
+          else if (apiMode === "all_ledgers") setLedData(j);
+          else if (apiMode === "stock_summary" || apiMode === "negative_stock") setStkData(j);
+          else if (apiMode === "exceptions_summary") {
+            setExcCounts(j.counts || {});
+            setExcTotalAlerts(Number(j.totalAlerts || 0));
+          }
+        })
+        .catch((err) => {
+          if (ctrl.signal.aborted || (err instanceof DOMException && err.name === "AbortError")) return;
+          setError(err instanceof Error ? err.message : "Failed to load quick report");
+        })
+        .finally(() => {
+          if (!ctrl.signal.aborted) setLoading(false);
+        });
+    }, 0);
+
+    return () => {
+      clearTimeout(timer);
+      ctrl.abort();
+    };
+  }, [
+    mode,
+    tenantId,
+    buildQs,
+    refreshTick,
+    ledPage,
+    debLedSearch,
+    ledGroupFilter,
+    ledParentGroup,
+    ledNonZeroOnly,
+    ledGroupByGstin,
+    ledSort,
+    stkPage,
+    debStkSearch,
+    stkGroup,
+    stkHideZero,
+    stkSort,
+  ]);
+
+  // Lazy-fetch selected exception category rows
+  useEffect(() => {
+    if (mode !== "exceptions_fast" || !tenantId) return;
+    const ctrl = new AbortController();
+    const timer = setTimeout(() => {
+      setExcDetailLoading(true);
+      fetch(
+        `/api/accounting/quick-reports?${buildQs({
+          mode: "exceptions_detail",
+          category: excCategory,
+          search: debExcSearch,
+          page: excPage,
+          pageSize: 50,
+        })}`,
+        { cache: "no-store", signal: ctrl.signal }
+      )
+        .then(async (res) => {
+          const j = await res.json().catch(() => ({}));
+          if (!res.ok) throw new Error(String(j.error || `HTTP ${res.status}`));
+          return j;
+        })
+        .then((j) => {
+          if (!ctrl.signal.aborted) setExcDetail({ totalCount: Number(j.totalCount || 0), rows: j.rows || [] });
+        })
+        .catch((err) => {
+          if (ctrl.signal.aborted || (err instanceof DOMException && err.name === "AbortError")) return;
+          setError(err instanceof Error ? err.message : "Failed to load exception rows");
+        })
+        .finally(() => {
+          if (!ctrl.signal.aborted) setExcDetailLoading(false);
+        });
+    }, 0);
+    return () => {
+      clearTimeout(timer);
+      ctrl.abort();
+    };
+  }, [mode, tenantId, buildQs, excCategory, debExcSearch, excPage, refreshTick]);
+
+  // Lazy-fetch single or combined-GSTIN ledger statement (supports F1 Detailed, Month-Wise, Vch Type & Search)
+  useEffect(() => {
+    if (!stmtLedgerId || !tenantId) return;
+    const ctrl = new AbortController();
+    const timer = setTimeout(() => {
+      setStmtLoading(true);
+      const isMulti = stmtLedgerId.includes(",");
+      fetch(
+        `/api/accounting/quick-reports?${buildQs({
+          mode: "ledger_statement",
+          ...(isMulti ? { ledgerIds: stmtLedgerId } : { ledgerId: stmtLedgerId }),
+          from: stmtFrom,
+          to: stmtTo,
+          detailed: stmtDetailed,
+          voucherType: stmtVType,
+          search: debStmtSearch,
+          page: stmtPage,
+          pageSize: 50,
+        })}`,
+        { cache: "no-store", signal: ctrl.signal }
+      )
+        .then(async (res) => {
+          const j = await res.json().catch(() => ({}));
+          if (!res.ok) throw new Error(String(j.error || `HTTP ${res.status}`));
+          return j;
+        })
+        .then((j) => {
+          if (!ctrl.signal.aborted) {
+            setStmtData(j);
+            setStmtRowIdx(0);
+          }
+        })
+        .catch((err) => {
+          if (ctrl.signal.aborted || (err instanceof DOMException && err.name === "AbortError")) return;
+          setError(err instanceof Error ? err.message : "Failed to load ledger statement");
+        })
+        .finally(() => {
+          if (!ctrl.signal.aborted) setStmtLoading(false);
+        });
+    }, 0);
+    return () => {
+      clearTimeout(timer);
+      ctrl.abort();
+    };
+  }, [stmtLedgerId, stmtPage, stmtFrom, stmtTo, stmtDetailed, stmtVType, debStmtSearch, tenantId, buildQs, refreshTick]);
+
+  // GST A+B+C Infrastructure preview + live auto-select test
+  useEffect(() => {
+    if (!gstAbcOpen || !tenantId) return;
+    const ctrl = new AbortController();
+    const timer = setTimeout(() => {
+      setGstAbcLoading(true);
+      const qs = new URLSearchParams({
+        tenantId,
+        purpose: gstTestPurpose,
+        head: gstTestHead,
+        rate: gstTestRate,
+      });
+      if (entityScopeIds.length === 1) qs.set("entityId", entityScopeIds[0]);
+      fetch(`/api/accounting/gst-ledger-abc?${qs.toString()}`, { cache: "no-store", signal: ctrl.signal })
+        .then((r) => r.json())
+        .then((j) => {
+          if (!ctrl.signal.aborted && j.ok) setGstAbcData(j);
+        })
+        .catch(() => {})
+        .finally(() => {
+          if (!ctrl.signal.aborted) setGstAbcLoading(false);
+        });
+    }, 0);
+    return () => {
+      clearTimeout(timer);
+      ctrl.abort();
+    };
+  }, [gstAbcOpen, tenantId, entityScopeIds, gstTestPurpose, gstTestHead, gstTestRate, refreshTick]);
+
+  // Fast F4 Switch Ledger fuzzy picker
+  useEffect(() => {
+    if (!stmtLedgerId || !f4Open || !tenantId) return;
+    const ctrl = new AbortController();
+    const timer = setTimeout(() => {
+      setF4Loading(true);
+      fetch(
+        `/api/accounting/quick-reports?${buildQs({
+          mode: "ledger_picker",
+          search: debF4Search,
+        })}`,
+        { cache: "no-store", signal: ctrl.signal }
+      )
+        .then((r) => r.json())
+        .then((j) => {
+          if (ctrl.signal.aborted) return;
+          setF4Items(Array.isArray(j.rows) ? j.rows : []);
+          setF4Total(Number(j.totalCount || 0));
+          setF4Idx(0);
+        })
+        .catch(() => {})
+        .finally(() => {
+          if (!ctrl.signal.aborted) setF4Loading(false);
+        });
+    }, 0);
+    return () => {
+      clearTimeout(timer);
+      ctrl.abort();
+    };
+  }, [stmtLedgerId, f4Open, debF4Search, tenantId, buildQs]);
+
+  // Keyboard shortcuts inside Ledger Vouchers modal: F1 Detailed, F4 Switch Ledger, Up/Down + Enter, Esc close
+  useEffect(() => {
+    if (!stmtLedgerId) return;
+    const onKey = (e: KeyboardEvent) => {
+      const targetEl = e.target as HTMLElement | null;
+      const inInput = targetEl && ["INPUT", "TEXTAREA", "SELECT"].includes(targetEl.tagName);
+      if (e.key === "F1") {
+        e.preventDefault();
+        setStmtDetailed((v) => !v);
+      } else if (e.key === "F4") {
+        e.preventDefault();
+        setF4Open((v) => !v);
+      } else if (!f4Open && !inInput && stmtViewTab === "vouchers" && stmtData?.rows?.length) {
+        if (e.key === "ArrowDown") {
+          e.preventDefault();
+          setStmtRowIdx((i) => Math.min(stmtData.rows.length - 1, i + 1));
+        } else if (e.key === "ArrowUp") {
+          e.preventDefault();
+          setStmtRowIdx((i) => Math.max(0, i - 1));
+        } else if (e.key === "Enter" && stmtData.rows[stmtRowIdx]) {
+          e.preventDefault();
+          onOpenVoucher(stmtData.rows[stmtRowIdx].voucherId, "alter");
+        }
+      } else if (e.key === "Escape") {
+        e.preventDefault();
+        e.stopImmediatePropagation();
+        if (f4Open) {
+          setF4Open(false);
+        } else {
+          setStmtLedgerId(null);
+          setStmtData(null);
+          setStmtLocalFrom(null);
+          setStmtLocalTo(null);
+          setStmtVType("ALL");
+          setStmtSearch("");
+        }
+      }
+    };
+    window.addEventListener("keydown", onKey, { capture: true });
+    return () => window.removeEventListener("keydown", onKey, { capture: true });
+  }, [stmtLedgerId, f4Open, stmtViewTab, stmtData, stmtRowIdx, onOpenVoucher]);
+
+  const openCsv = (extra: Record<string, string | number | boolean>) => {
+    window.open(`/api/accounting/quick-reports?${buildQs({ ...extra, exportCsv: true })}`, "_blank");
+  };
+
+  const renderPager = (page: number, total: number, onSet: (p: number) => void, pageSize = 50) => {
+    const totalPages = Math.max(1, Math.ceil(total / pageSize));
+    const safe = Math.min(page, totalPages);
+    const start = total === 0 ? 0 : (safe - 1) * pageSize + 1;
+    const end = Math.min(total, safe * pageSize);
+    return (
+      <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-600 bg-slate-50 border border-slate-200 rounded-lg px-3 py-1.5">
+        <span>
+          Showing <strong>{fmtCount(start)}–{fmtCount(end)}</strong> of <strong>{fmtCount(total)}</strong> rows
+          {loadMs !== null ? <span className="ml-2 text-emerald-700 font-mono">• {loadMs}ms SQL</span> : null}
+        </span>
+        <div className="flex items-center gap-1">
+          <button
+            type="button"
+            disabled={safe <= 1}
+            onClick={() => onSet(1)}
+            className="rounded border border-slate-300 bg-white px-2 py-0.5 font-semibold disabled:opacity-40"
+          >
+            First
+          </button>
+          <button
+            type="button"
+            disabled={safe <= 1}
+            onClick={() => onSet(safe - 1)}
+            className="rounded border border-slate-300 bg-white px-2 py-0.5 font-semibold inline-flex items-center gap-0.5 disabled:opacity-40"
+          >
+            <ArrowLeft className="h-3 w-3" /> Prev
+          </button>
+          <span className="px-2 font-mono font-bold text-slate-800">
+            {safe} / {totalPages}
+          </span>
+          <button
+            type="button"
+            disabled={safe >= totalPages}
+            onClick={() => onSet(safe + 1)}
+            className="rounded border border-slate-300 bg-white px-2 py-0.5 font-semibold inline-flex items-center gap-0.5 disabled:opacity-40"
+          >
+            Next <ArrowRight className="h-3 w-3" />
+          </button>
+          <button
+            type="button"
+            disabled={safe >= totalPages}
+            onClick={() => onSet(totalPages)}
+            className="rounded border border-slate-300 bg-white px-2 py-0.5 font-semibold disabled:opacity-40"
+          >
+            Last
+          </button>
+        </div>
+      </div>
+    );
+  };
+
+  return (
+    <div className="space-y-3 text-xs">
+      {error && (
+        <div className="rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 text-rose-800 flex items-center justify-between">
+          <span>{error}</span>
+          <button type="button" onClick={() => setError(null)} className="font-bold">×</button>
+        </div>
+      )}
+
+      {/* ── VIEW 1: REPORTING HOME ── */}
+      {mode === "reports_home" && (
+        <div className="space-y-4">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <h3 className="text-base font-extrabold text-slate-900 flex items-center gap-2">
+                <Home className="h-4 w-4 text-[#4c3cce]" /> Reporting Home — Fast SQL Workspace
+              </h3>
+              <p className="text-[11px] text-slate-500">
+                Server-side aggregated &amp; paginated (50 rows/page) so heavy databases open instantly without browser freeze.
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={() => setRefreshTick((n) => n + 1)}
+              className="inline-flex items-center gap-1 rounded-lg border border-slate-300 bg-white px-3 py-1.5 font-semibold text-slate-700 hover:bg-slate-50"
+            >
+              <RefreshCw className={`h-3.5 w-3.5 ${loading ? "animate-spin" : ""}`} />
+              Refresh KPIs {loadMs !== null ? `(${loadMs}ms)` : ""}
+            </button>
+          </div>
+
+          {/* 4 Big 1-Click Core Cards */}
+          <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-3">
+            <button
+              type="button"
+              onClick={() => onChangeMode("all_ledgers")}
+              className="text-left rounded-2xl border-2 border-indigo-200 bg-gradient-to-br from-indigo-50 to-white p-4 hover:border-[#4c3cce] hover:shadow-md transition group"
+            >
+              <div className="flex items-center justify-between">
+                <span className="inline-flex h-9 w-9 items-center justify-center rounded-xl bg-[#4c3cce] text-white">
+                  <BookOpen className="h-5 w-5" />
+                </span>
+                <ChevronRight className="h-4 w-4 text-indigo-400 group-hover:translate-x-0.5 transition" />
+              </div>
+              <div className="mt-3 text-sm font-extrabold text-slate-900">All Ledgers</div>
+              <div className="mt-1 text-2xl font-black font-mono text-[#4c3cce]">
+                {homeStats ? fmtCount(homeStats.ledgers.totalCount) : "—"}
+              </div>
+              <div className="mt-1 text-[11px] text-slate-600">
+                {homeStats
+                  ? `${fmtCount(homeStats.ledgers.cashBankCount)} Cash/Bank • Fast Dr/Cr closing`
+                  : loading ? "Loading live count..." : "Opening + Period + Closing balances"}
+              </div>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => onChangeMode("stock_summary_fast")}
+              className="text-left rounded-2xl border-2 border-emerald-200 bg-gradient-to-br from-emerald-50 to-white p-4 hover:border-emerald-600 hover:shadow-md transition group"
+            >
+              <div className="flex items-center justify-between">
+                <span className="inline-flex h-9 w-9 items-center justify-center rounded-xl bg-emerald-600 text-white">
+                  <Boxes className="h-5 w-5" />
+                </span>
+                <ChevronRight className="h-4 w-4 text-emerald-500 group-hover:translate-x-0.5 transition" />
+              </div>
+              <div className="mt-3 text-sm font-extrabold text-slate-900">Stock Summary</div>
+              <div className="mt-1 text-2xl font-black font-mono text-emerald-700">
+                {homeStats ? fmtCount(homeStats.stock.totalItems) : "—"}
+              </div>
+              <div className="mt-1 text-[11px] text-slate-600">
+                {homeStats
+                  ? `${fmtCount(homeStats.stock.inStockItems)} in stock • ${fmtCount(homeStats.stock.zeroItems)} zero`
+                  : loading ? "Loading live count..." : "Paginated item master & rates"}
+              </div>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => onChangeMode("negative_stock")}
+              className="text-left rounded-2xl border-2 border-rose-200 bg-gradient-to-br from-rose-50 to-white p-4 hover:border-rose-600 hover:shadow-md transition group"
+            >
+              <div className="flex items-center justify-between">
+                <span className="inline-flex h-9 w-9 items-center justify-center rounded-xl bg-rose-600 text-white">
+                  <TrendingDown className="h-5 w-5" />
+                </span>
+                <ChevronRight className="h-4 w-4 text-rose-500 group-hover:translate-x-0.5 transition" />
+              </div>
+              <div className="mt-3 text-sm font-extrabold text-slate-900">Negative Stock</div>
+              <div className="mt-1 text-2xl font-black font-mono text-rose-700">
+                {homeStats ? fmtCount(homeStats.stock.negativeItems) : "—"}
+              </div>
+              <div className="mt-1 text-[11px] text-slate-600">
+                {homeStats
+                  ? homeStats.stock.negativeItems > 0
+                    ? "Items with Qty < 0 — click to inspect"
+                    : "All items are non-negative"
+                  : loading ? "Checking stock..." : "Instant Qty < 0 filter"}
+              </div>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => onChangeMode("exceptions_fast")}
+              className="text-left rounded-2xl border-2 border-amber-200 bg-gradient-to-br from-amber-50 to-white p-4 hover:border-amber-600 hover:shadow-md transition group"
+            >
+              <div className="flex items-center justify-between">
+                <span className="inline-flex h-9 w-9 items-center justify-center rounded-xl bg-amber-600 text-white">
+                  <ShieldAlert className="h-5 w-5" />
+                </span>
+                <ChevronRight className="h-4 w-4 text-amber-500 group-hover:translate-x-0.5 transition" />
+              </div>
+              <div className="mt-3 text-sm font-extrabold text-slate-900">Exception Report</div>
+              <div className="mt-1 text-2xl font-black font-mono text-amber-700">
+                {homeStats ? fmtCount(homeStats.exceptions.totalAlerts) : "—"}
+              </div>
+              <div className="mt-1 text-[11px] text-slate-600">
+                {homeStats
+                  ? `${fmtCount(homeStats.exceptions.missingEway)} e-Way • ${fmtCount(homeStats.exceptions.missingGstin)} GSTIN • ${fmtCount(homeStats.exceptions.negativeLedgers)} Cash/Bank`
+                  : loading ? "Scanning SQL counts..." : "Lazy per-category audit checks"}
+              </div>
+            </button>
+          </div>
+
+          {/* Live Health Breakdown Row */}
+          {homeStats && (
+            <div className="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-6 gap-2">
+              {[
+                { label: "Total Vouchers", val: homeStats.vouchers.totalAllTime, color: "text-slate-900" },
+                { label: "Posted in Period", val: homeStats.vouchers.postedInPeriod, color: "text-[#4c3cce]" },
+                { label: "Missing e-Way", val: homeStats.exceptions.missingEway, color: homeStats.exceptions.missingEway > 0 ? "text-amber-700" : "text-emerald-700" },
+                { label: "Missing GSTIN", val: homeStats.exceptions.missingGstin, color: homeStats.exceptions.missingGstin > 0 ? "text-amber-700" : "text-emerald-700" },
+                { label: "Uncertain GST", val: homeStats.exceptions.uncertainGst, color: homeStats.exceptions.uncertainGst > 0 ? "text-rose-700" : "text-emerald-700" },
+                { label: "Neg. Cash/Bank", val: homeStats.exceptions.negativeLedgers, color: homeStats.exceptions.negativeLedgers > 0 ? "text-rose-700" : "text-emerald-700" },
+              ].map((k) => (
+                <div key={k.label} className="rounded-xl border border-slate-200 bg-white px-3 py-2">
+                  <div className="text-[10px] font-semibold uppercase tracking-wide text-slate-500">{k.label}</div>
+                  <div className={`text-base font-black font-mono ${k.color}`}>{fmtCount(k.val)}</div>
+                </div>
+              ))}
+            </div>
+          )}
+
+          {/* Other Full Reports Quick-Launch */}
+          <div className="rounded-2xl border border-slate-200 bg-slate-50/70 p-3.5 space-y-2.5">
+            <div className="flex items-center justify-between">
+              <span className="text-[11px] font-bold uppercase tracking-wider text-slate-600 flex items-center gap-1.5">
+                <FileBarChart2 className="h-3.5 w-3.5 text-[#4c3cce]" /> All Statutory, Register &amp; Statement Reports
+              </span>
+              <span className="text-[10px] text-slate-500">Click to open full report engine</span>
+            </div>
+            <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 gap-2">
+              {QUICK_LAUNCH_FULL_REPORTS.map((r) => (
+                <button
+                  key={r.id}
+                  type="button"
+                  onClick={() => onOpenLegacyReport(r.id)}
+                  className="flex items-center justify-between rounded-xl border border-slate-200 bg-white px-3 py-2 text-left hover:border-indigo-300 hover:bg-indigo-50/50 transition"
+                >
+                  <div>
+                    <div className="font-bold text-slate-800 text-[11px]">{r.label}</div>
+                    <div className="text-[9px] uppercase text-slate-400 font-semibold">{r.group}</div>
+                  </div>
+                  <ChevronRight className="h-3.5 w-3.5 text-slate-400" />
+                </button>
+              ))}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* ── VIEW 2: ALL LEDGERS (FAST SQL PAGINATED) ── */}
+      {mode === "all_ledgers" && (
+        <div className="space-y-3">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <h3 className="text-sm font-extrabold text-slate-900">All Ledgers — Fast Closing Balance Directory</h3>
+              <p className="text-[11px] text-slate-500">
+                Period {fromDate} → {toDate}. Click any ledger row to open its paginated SQL statement.
+              </p>
+            </div>
+            <div className="flex items-center gap-1.5">
+              <button
+                type="button"
+                onClick={() => { setGstAbcMsg(null); setGstAbcOpen(true); }}
+                className="inline-flex items-center gap-1 rounded-lg border border-indigo-300 bg-indigo-50 px-2.5 py-1.5 font-bold text-[#4c3cce] hover:bg-indigo-100"
+                title="Standardize GST Ledgers using A (Liability/Credit) + B (CGST/SGST/IGST) + C (Rate%)"
+              >
+                GST A+B+C Rules
+              </button>
+              <button
+                type="button"
+                onClick={() =>
+                  openCsv({
+                    mode: "all_ledgers",
+                    search: debLedSearch,
+                    groupFilter: ledGroupFilter,
+                    parentGroup: ledParentGroup,
+                    nonZeroOnly: ledNonZeroOnly,
+                    groupByGstin: ledGroupByGstin,
+                    sort: ledSort,
+                  })
+                }
+                className="inline-flex items-center gap-1 rounded-lg border border-emerald-300 bg-emerald-50 px-2.5 py-1.5 font-semibold text-emerald-800 hover:bg-emerald-100"
+              >
+                <Download className="h-3.5 w-3.5" /> CSV
+              </button>
+              <button
+                type="button"
+                onClick={() => setRefreshTick((n) => n + 1)}
+                className="inline-flex items-center gap-1 rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 font-semibold text-slate-700"
+              >
+                <RefreshCw className={`h-3.5 w-3.5 ${loading ? "animate-spin" : ""}`} />
+              </button>
+            </div>
+          </div>
+
+          {/* Filters */}
+          <div className="flex flex-wrap items-center gap-2">
+            <div className="relative flex-1 min-w-[220px]">
+              <Search className="h-3.5 w-3.5 text-slate-400 absolute left-2.5 top-2" />
+              <input
+                value={ledSearch}
+                onChange={(e) => { setLedSearch(e.target.value); setLedPage(1); }}
+                placeholder="Fuzzy search by ledger name, alias, GSTIN, initials, GL code, group..."
+                className="w-full rounded-lg border border-slate-300 pl-8 pr-3 py-1.5 text-xs"
+              />
+            </div>
+            <select
+              value={ledGroupFilter}
+              onChange={(e) => { setLedGroupFilter(e.target.value); setLedParentGroup("ALL"); setLedPage(1); }}
+              className="rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 font-semibold text-slate-700"
+            >
+              <option value="ALL">All Types</option>
+              <option value="CASH_BANK">Cash &amp; Bank</option>
+              <option value="SUNDRY_DEBTORS">Sundry Debtors</option>
+              <option value="SUNDRY_CREDITORS">Sundry Creditors</option>
+              <option value="DUTIES_TAXES">Duties &amp; Taxes</option>
+              <option value="ASSETS">Assets</option>
+              <option value="LIABILITIES">Liabilities &amp; Equity</option>
+              <option value="INCOME">Income / Revenue</option>
+              <option value="EXPENSES">Expenses</option>
+            </select>
+            {ledData?.groups && ledData.groups.length > 0 && (
+              <select
+                value={ledParentGroup}
+                onChange={(e) => { setLedParentGroup(e.target.value); setLedPage(1); }}
+                className="rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 font-semibold text-slate-700 max-w-[200px]"
+              >
+                <option value="ALL">All Tally Groups</option>
+                {ledData.groups.map((g) => (
+                  <option key={g.name} value={g.name}>
+                    {g.name} ({g.count})
+                  </option>
+                ))}
+              </select>
+            )}
+            <select
+              value={ledSort}
+              onChange={(e) => { setLedSort(e.target.value); setLedPage(1); }}
+              className="rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 font-semibold text-slate-700"
+            >
+              <option value="name_asc">Name A → Z</option>
+              <option value="name_desc">Name Z → A</option>
+              <option value="closing_desc">Highest Balance</option>
+              <option value="dr_desc">Highest Period Dr</option>
+              <option value="cr_desc">Highest Period Cr</option>
+            </select>
+            <label className="inline-flex items-center gap-1.5 rounded-lg border border-indigo-300 bg-indigo-50 px-2.5 py-1.5 font-bold text-[#4c3cce] cursor-pointer" title="Unify ledgers sharing the exact same valid 15-char GSTIN across all companies (protects Bank & Own-Company GSTIN collisions)">
+              <input
+                type="checkbox"
+                checked={ledGroupByGstin}
+                onChange={(e) => { setLedGroupByGstin(e.target.checked); setLedPage(1); }}
+              />
+              Same GSTIN = Unified Ledger
+            </label>
+            <label className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 font-semibold text-slate-700 cursor-pointer">
+              <input
+                type="checkbox"
+                checked={ledNonZeroOnly}
+                onChange={(e) => { setLedNonZeroOnly(e.target.checked); setLedPage(1); }}
+              />
+              Non-Zero Only
+            </label>
+          </div>
+
+          {/* KPI Strip */}
+          {ledData?.summary && (
+            <div className="grid grid-cols-2 lg:grid-cols-4 gap-2">
+              <div className="rounded-xl border border-slate-200 bg-slate-50 px-3 py-2">
+                <div className="text-[10px] font-bold uppercase text-slate-500">Matched Ledgers</div>
+                <div className="text-sm font-black font-mono text-slate-900">
+                  {fmtCount(ledData.summary.matchedCount)}
+                  {ledGroupByGstin && ledData.summary.unifiedGstinGroups ? (
+                    <span className="ml-1.5 text-[10px] font-semibold text-[#4c3cce]">
+                      ({ledData.summary.unifiedGstinGroups} GSTIN unified)
+                    </span>
+                  ) : null}
+                </div>
+              </div>
+              <div className="rounded-xl border border-indigo-200 bg-indigo-50/50 px-3 py-2">
+                <div className="text-[10px] font-bold uppercase text-indigo-700">Period Dr</div>
+                <div className="text-sm font-black font-mono text-[#4c3cce]">₹{fmtInr(ledData.summary.totalPeriodDr)}</div>
+              </div>
+              <div className="rounded-xl border border-sky-200 bg-sky-50/50 px-3 py-2">
+                <div className="text-[10px] font-bold uppercase text-sky-700">Period Cr</div>
+                <div className="text-sm font-black font-mono text-sky-700">₹{fmtInr(ledData.summary.totalPeriodCr)}</div>
+              </div>
+              <div className="rounded-xl border border-emerald-200 bg-emerald-50/50 px-3 py-2">
+                <div className="text-[10px] font-bold uppercase text-emerald-700">Closing Dr / Cr</div>
+                <div className="text-[11px] font-bold font-mono text-emerald-800">
+                  Dr ₹{fmtInr(ledData.summary.totalClosingDr)} • Cr ₹{fmtInr(ledData.summary.totalClosingCr)}
+                </div>
+              </div>
+            </div>
+          )}
+
+          {renderPager(ledPage, ledData?.totalCount || 0, setLedPage)}
+
+          <div className="overflow-x-auto rounded-xl border border-slate-200 bg-white">
+            <table className="w-full text-[11px]">
+              <thead className="bg-slate-100 border-b border-slate-200 text-slate-700">
+                <tr>
+                  <th className="py-2 px-3 text-left">Ledger Name</th>
+                  <th className="py-2 px-2 text-left">Group</th>
+                  <th className="py-2 px-2 text-center">Co.</th>
+                  <th className="py-2 px-2 text-right font-mono">Opening</th>
+                  <th className="py-2 px-2 text-right font-mono">Period Dr</th>
+                  <th className="py-2 px-2 text-right font-mono">Period Cr</th>
+                  <th className="py-2 px-3 text-right font-mono">Closing Balance</th>
+                  <th className="py-2 px-2 text-right font-mono">Vch</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-100">
+                {loading && !ledData ? (
+                  <tr><td colSpan={8} className="py-8 text-center text-slate-500"><Loader2 className="h-4 w-4 animate-spin inline mr-1.5" />Loading ledgers from SQL...</td></tr>
+                ) : (ledData?.rows?.length || 0) === 0 ? (
+                  <tr><td colSpan={8} className="py-8 text-center text-slate-400">No ledgers matched your filters.</td></tr>
+                ) : (
+                  ledData!.rows.map((r) => (
+                    <tr
+                      key={r.id}
+                      onClick={() => {
+                        if (r.isUnifiedGstin && r.members && r.members.length > 1) {
+                          setUnifiedBreakdownRow(r);
+                        } else {
+                          setStmtLedgerId(r.id);
+                          setStmtPage(1);
+                        }
+                      }}
+                      className={`cursor-pointer ${r.isUnifiedGstin ? "bg-indigo-50/25 hover:bg-indigo-50/70" : "hover:bg-indigo-50/60"}`}
+                    >
+                      <td className="py-1.5 px-3 font-semibold text-slate-900">
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <span className="underline decoration-indigo-200 underline-offset-2">{r.name}</span>
+                          {r.isUnifiedGstin && (
+                            <span className="rounded-full bg-[#4c3cce] text-white px-1.5 py-0.5 text-[9px] font-bold">
+                              Unified ×{r.mergedCount}
+                            </span>
+                          )}
+                          {r.gstinProtectedCollision && (
+                            <span
+                              title={r.gstinCollisionLabel || "Bank/shared GSTIN collision — kept separate"}
+                              className="rounded-full bg-amber-100 border border-amber-300 text-amber-900 px-1.5 py-0.5 text-[9px] font-semibold"
+                            >
+                              Protected
+                            </span>
+                          )}
+                        </div>
+                        <div className="flex flex-wrap items-center gap-2 text-[10px] font-mono text-slate-400">
+                          {r.gstin ? <span className="text-emerald-700 font-semibold">{r.gstin}</span> : null}
+                          {r.glCode ? <span>{r.glCode}</span> : null}
+                          {r.aliasNames && r.aliasNames.length > 0 ? (
+                            <span className="font-sans text-indigo-600 truncate max-w-[260px]">
+                              Aliases: {r.aliasNames.join(", ")}
+                            </span>
+                          ) : null}
+                        </div>
+                      </td>
+                      <td className="py-1.5 px-2 text-slate-600 truncate max-w-[180px]">{r.parentGroupName}</td>
+                      <td className="py-1.5 px-2 text-center font-mono text-[10px] text-slate-500">{r.entityCode}</td>
+                      <td className="py-1.5 px-2 text-right font-mono text-slate-700 whitespace-nowrap">
+                        {Math.abs(r.openingNet) > 0.005
+                          ? `${fmtInr(r.openingNet)} ${r.openingNet >= 0 ? "Dr" : "Cr"}`
+                          : "—"}
+                      </td>
+                      <td className="py-1.5 px-2 text-right font-mono text-indigo-800 whitespace-nowrap">
+                        {r.periodDr > 0 ? fmtInr(r.periodDr) : "—"}
+                      </td>
+                      <td className="py-1.5 px-2 text-right font-mono text-sky-800 whitespace-nowrap">
+                        {r.periodCr > 0 ? fmtInr(r.periodCr) : "—"}
+                      </td>
+                      <td
+                        className={`py-1.5 px-3 text-right font-mono font-bold whitespace-nowrap ${
+                          r.closingNet < -0.005 ? "text-rose-700" : r.closingNet > 0.005 ? "text-emerald-800" : "text-slate-400"
+                        }`}
+                      >
+                        {Math.abs(r.closingNet) > 0.005
+                          ? `₹${fmtInr(r.closingNet)} ${r.closingNet >= 0 ? "Dr" : "Cr"}`
+                          : "0.00"}
+                      </td>
+                      <td className="py-1.5 px-2 text-right font-mono text-slate-500 whitespace-nowrap">
+                        <div>{r.voucherCount}</div>
+                        {r.voucherCount === 0 && (r.allTimeVoucherCount ?? 0) > 0 && (
+                          <div className="text-[9px] text-amber-700" title={`Active earlier: ${r.lastTxnDate}`}>
+                            {r.allTimeVoucherCount} ({r.lastTxnDate?.slice(0, 7)})
+                          </div>
+                        )}
+                      </td>
+                    </tr>
+                  ))
+                )}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      )}
+
+      {/* ── VIEW 3 & 4: STOCK SUMMARY & NEGATIVE STOCK (FAST SQL PAGINATED) ── */}
+      {(mode === "stock_summary_fast" || mode === "negative_stock") && (
+        <div className="space-y-3">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <h3 className={`text-sm font-extrabold flex items-center gap-1.5 ${mode === "negative_stock" ? "text-rose-700" : "text-slate-900"}`}>
+                {mode === "negative_stock" ? (
+                  <>
+                    <AlertTriangle className="h-4 w-4" /> Negative Stock Alert Report (Qty &lt; 0)
+                  </>
+                ) : (
+                  <>
+                    <Boxes className="h-4 w-4 text-emerald-700" /> Stock Summary — Fast Item Catalog
+                  </>
+                )}
+              </h3>
+              <p className="text-[11px] text-slate-500">
+                Paginated 50 items/page with live SQL counts. Click any item to open Stock Query 360°.
+              </p>
+            </div>
+            <div className="flex items-center gap-1.5">
+              <button
+                type="button"
+                onClick={() => { setStkPage(1); onChangeMode(mode === "negative_stock" ? "stock_summary_fast" : "negative_stock"); }}
+                className={`rounded-lg border px-2.5 py-1.5 font-bold ${
+                  mode === "negative_stock"
+                    ? "border-emerald-300 bg-emerald-50 text-emerald-800"
+                    : "border-rose-300 bg-rose-50 text-rose-700"
+                }`}
+              >
+                {mode === "negative_stock" ? "Show All Stock" : "Only Negative Stock"}
+              </button>
+              <button
+                type="button"
+                onClick={() =>
+                  openCsv({
+                    mode: mode === "negative_stock" ? "negative_stock" : "stock_summary",
+                    search: debStkSearch,
+                    stockGroup: stkGroup,
+                    hideZero: stkHideZero,
+                    sort: stkSort,
+                    negativeOnly: mode === "negative_stock",
+                  })
+                }
+                className="inline-flex items-center gap-1 rounded-lg border border-emerald-300 bg-emerald-50 px-2.5 py-1.5 font-semibold text-emerald-800 hover:bg-emerald-100"
+              >
+                <Download className="h-3.5 w-3.5" /> CSV
+              </button>
+              <button
+                type="button"
+                onClick={() => setRefreshTick((n) => n + 1)}
+                className="inline-flex items-center gap-1 rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 font-semibold text-slate-700"
+              >
+                <RefreshCw className={`h-3.5 w-3.5 ${loading ? "animate-spin" : ""}`} />
+              </button>
+            </div>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2">
+            <div className="relative flex-1 min-w-[220px]">
+              <Search className="h-3.5 w-3.5 text-slate-400 absolute left-2.5 top-2" />
+              <input
+                value={stkSearch}
+                onChange={(e) => { setStkSearch(e.target.value); setStkPage(1); }}
+                placeholder="Search item name, SKU, HSN, stock group..."
+                className="w-full rounded-lg border border-slate-300 pl-8 pr-3 py-1.5 text-xs"
+              />
+            </div>
+            {stkData?.stockGroups && stkData.stockGroups.length > 0 && (
+              <select
+                value={stkGroup}
+                onChange={(e) => { setStkGroup(e.target.value); setStkPage(1); }}
+                className="rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 font-semibold text-slate-700 max-w-[220px]"
+              >
+                <option value="ALL">All Stock Groups</option>
+                {stkData.stockGroups.map((g) => (
+                  <option key={g.name} value={g.name}>
+                    {g.name} ({mode === "negative_stock" ? `${g.negativeCount} neg` : g.count})
+                  </option>
+                ))}
+              </select>
+            )}
+            <select
+              value={stkSort}
+              onChange={(e) => { setStkSort(e.target.value); setStkPage(1); }}
+              className="rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 font-semibold text-slate-700"
+            >
+              <option value="qty_asc">Most Negative First</option>
+              <option value="qty_desc">Highest Qty First</option>
+              <option value="name_asc">Name A → Z</option>
+              <option value="name_desc">Name Z → A</option>
+              <option value="val_desc">Highest Value First</option>
+            </select>
+            {mode !== "negative_stock" && (
+              <label className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 font-semibold text-slate-700 cursor-pointer">
+                <input type="checkbox" checked={stkHideZero} onChange={(e) => { setStkHideZero(e.target.checked); setStkPage(1); }} />
+                Hide Zero Qty
+              </label>
+            )}
+          </div>
+
+          {stkData?.summary && (
+            <div className="grid grid-cols-2 lg:grid-cols-4 gap-2">
+              <div className="rounded-xl border border-slate-200 bg-slate-50 px-3 py-2">
+                <div className="text-[10px] font-bold uppercase text-slate-500">Total Stock Items</div>
+                <div className="text-sm font-black font-mono text-slate-900">{fmtCount(stkData.summary.totalItems)}</div>
+              </div>
+              <div className="rounded-xl border border-emerald-200 bg-emerald-50/50 px-3 py-2">
+                <div className="text-[10px] font-bold uppercase text-emerald-700">In Stock (&gt; 0)</div>
+                <div className="text-sm font-black font-mono text-emerald-700">{fmtCount(stkData.summary.positiveItems)}</div>
+              </div>
+              <div className="rounded-xl border border-rose-200 bg-rose-50/70 px-3 py-2">
+                <div className="text-[10px] font-bold uppercase text-rose-700">Negative Stock (&lt; 0)</div>
+                <div className="text-sm font-black font-mono text-rose-700">{fmtCount(stkData.summary.negativeItems)}</div>
+              </div>
+              <div className="rounded-xl border border-slate-200 bg-white px-3 py-2">
+                <div className="text-[10px] font-bold uppercase text-slate-500">Zero Stock (= 0)</div>
+                <div className="text-sm font-black font-mono text-slate-700">{fmtCount(stkData.summary.zeroItems)}</div>
+              </div>
+            </div>
+          )}
+
+          {renderPager(stkPage, stkData?.totalCount || 0, setStkPage)}
+
+          <div className="overflow-x-auto rounded-xl border border-slate-200 bg-white">
+            <table className="w-full text-[11px]">
+              <thead className="bg-slate-100 border-b border-slate-200 text-slate-700">
+                <tr>
+                  <th className="py-2 px-3 text-left">Item Name / SKU</th>
+                  <th className="py-2 px-2 text-left">Group</th>
+                  <th className="py-2 px-2 text-center">HSN / GST</th>
+                  <th className="py-2 px-2 text-center">Co.</th>
+                  <th className="py-2 px-2 text-right font-mono">Qty On Hand</th>
+                  <th className="py-2 px-2 text-right font-mono">Rate (Avg / Last)</th>
+                  <th className="py-2 px-3 text-right font-mono">Est. Value</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-100">
+                {loading && !stkData ? (
+                  <tr><td colSpan={7} className="py-8 text-center text-slate-500"><Loader2 className="h-4 w-4 animate-spin inline mr-1.5" />Loading stock items...</td></tr>
+                ) : (stkData?.rows?.length || 0) === 0 ? (
+                  <tr><td colSpan={7} className="py-8 text-center text-slate-400">No items match the current filter.</td></tr>
+                ) : (
+                  stkData!.rows.map((it) => (
+                    <tr
+                      key={it.id}
+                      onClick={() => onOpenStockQuery(it.id, it.name)}
+                      className={`cursor-pointer ${it.isNegative ? "bg-rose-50/40 hover:bg-rose-50" : "hover:bg-indigo-50/50"}`}
+                    >
+                      <td className="py-1.5 px-3 font-semibold text-slate-900">
+                        <div>{it.name}</div>
+                        <div className="text-[10px] font-mono text-slate-400">{it.sku}</div>
+                      </td>
+                      <td className="py-1.5 px-2 text-slate-600 truncate max-w-[160px]">{it.stockGroupName}</td>
+                      <td className="py-1.5 px-2 text-center font-mono text-[10px] text-slate-600">
+                        {it.hsnCode || "—"} • {it.gstRate}%
+                      </td>
+                      <td className="py-1.5 px-2 text-center font-mono text-[10px] text-slate-500">{it.entityCode}</td>
+                      <td className={`py-1.5 px-2 text-right font-mono font-bold whitespace-nowrap ${it.isNegative ? "text-rose-700" : it.qtyOnHand === 0 ? "text-slate-400" : "text-emerald-800"}`}>
+                        {it.qtyOnHand.toLocaleString("en-IN", { maximumFractionDigits: 3 })} {it.unit}
+                      </td>
+                      <td className="py-1.5 px-2 text-right font-mono text-slate-700 whitespace-nowrap">
+                        {it.effectiveRate > 0 ? (
+                          <span>
+                            ₹{fmtInr(it.effectiveRate)}{" "}
+                            <span className="text-[9px] text-slate-400">{it.valueBasis === "AVG_COST" ? "AVG" : "LAST"}</span>
+                          </span>
+                        ) : (
+                          "—"
+                        )}
+                      </td>
+                      <td className={`py-1.5 px-3 text-right font-mono font-semibold whitespace-nowrap ${it.estValue < 0 ? "text-rose-700" : "text-slate-800"}`}>
+                        {it.effectiveRate > 0 ? `₹${fmtInr(it.estValue)}${it.estValue < 0 ? " (-)" : ""}` : "—"}
+                      </td>
+                    </tr>
+                  ))
+                )}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      )}
+
+      {/* ── VIEW 5: EXCEPTION REPORT (FAST SQL COUNTS + LAZY CATEGORY TABLE) ── */}
+      {mode === "exceptions_fast" && (
+        <div className="space-y-3">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <h3 className="text-sm font-extrabold text-slate-900 flex items-center gap-1.5">
+                <ShieldAlert className="h-4 w-4 text-amber-600" /> Exception Report — Fast SQL Audit ({fmtCount(excTotalAlerts)} Alerts)
+              </h3>
+              <p className="text-[11px] text-slate-500">
+                All counts computed inside PostgreSQL without downloading 57k+ vouchers. Click any tile to load its 50-row page.
+              </p>
+            </div>
+            <div className="flex items-center gap-1.5">
+              <button
+                type="button"
+                onClick={() => openCsv({ mode: "exceptions_detail", category: excCategory, search: debExcSearch })}
+                className="inline-flex items-center gap-1 rounded-lg border border-emerald-300 bg-emerald-50 px-2.5 py-1.5 font-semibold text-emerald-800 hover:bg-emerald-100"
+              >
+                <Download className="h-3.5 w-3.5" /> CSV
+              </button>
+              <button
+                type="button"
+                onClick={() => onOpenLegacyReport("data_analysis")}
+                className="rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 font-semibold text-slate-700 hover:bg-slate-50"
+              >
+                15-Check Deep Audit →
+              </button>
+              <button
+                type="button"
+                onClick={() => setRefreshTick((n) => n + 1)}
+                className="inline-flex items-center gap-1 rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 font-semibold text-slate-700"
+              >
+                <RefreshCw className={`h-3.5 w-3.5 ${loading || excDetailLoading ? "animate-spin" : ""}`} />
+              </button>
+            </div>
+          </div>
+
+          <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 xl:grid-cols-6 gap-2">
+            {EXCEPTION_META.map((m) => {
+              const cnt = excCounts ? excCounts[m.key] ?? 0 : null;
+              const active = excCategory === m.key;
+              const toneClass =
+                active
+                  ? m.tone === "rose"
+                    ? "bg-rose-600 text-white border-rose-600"
+                    : m.tone === "amber"
+                      ? "bg-amber-600 text-white border-amber-600"
+                      : "bg-slate-800 text-white border-slate-800"
+                  : m.tone === "rose" && (cnt ?? 0) > 0
+                    ? "bg-rose-50/70 text-rose-900 border-rose-200 hover:border-rose-400"
+                    : m.tone === "amber" && (cnt ?? 0) > 0
+                      ? "bg-amber-50/60 text-amber-900 border-amber-200 hover:border-amber-400"
+                      : "bg-white text-slate-700 border-slate-200 hover:border-indigo-300";
+              return (
+                <button
+                  key={m.key}
+                  type="button"
+                  onClick={() => { setExcCategory(m.key); setExcPage(1); }}
+                  className={`rounded-xl border px-3 py-2 text-left transition ${toneClass}`}
+                >
+                  <div className="text-[10px] font-bold truncate">{m.label}</div>
+                  <div className="text-lg font-black font-mono leading-tight mt-0.5">{cnt === null ? "—" : fmtCount(cnt)}</div>
+                  <div className={`text-[9px] truncate ${active ? "text-white/80" : "text-slate-500"}`}>{m.desc}</div>
+                </button>
+              );
+            })}
+          </div>
+
+          <div className="relative">
+            <Search className="h-3.5 w-3.5 text-slate-400 absolute left-2.5 top-2" />
+            <input
+              value={excSearch}
+              onChange={(e) => { setExcSearch(e.target.value); setExcPage(1); }}
+              placeholder={`Search inside "${EXCEPTION_META.find((x) => x.key === excCategory)?.label || excCategory}"...`}
+              className="w-full rounded-lg border border-slate-300 pl-8 pr-3 py-1.5 text-xs"
+            />
+          </div>
+
+          {renderPager(excPage, excDetail?.totalCount || 0, setExcPage)}
+
+          <div className="overflow-x-auto rounded-xl border border-slate-200 bg-white">
+            <table className="w-full text-[11px]">
+              <thead className="bg-slate-100 border-b border-slate-200 text-slate-700">
+                <tr>
+                  <th className="py-2 px-3 text-left">Particulars</th>
+                  <th className="py-2 px-2 text-left">Details</th>
+                  <th className="py-2 px-2 text-center">Co.</th>
+                  <th className="py-2 px-2 text-center font-mono">Date</th>
+                  <th className="py-2 px-3 text-right font-mono">Amount / Qty</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-100">
+                {excDetailLoading && !excDetail ? (
+                  <tr><td colSpan={5} className="py-8 text-center text-slate-500"><Loader2 className="h-4 w-4 animate-spin inline mr-1.5" />Loading category rows...</td></tr>
+                ) : (excDetail?.rows?.length || 0) === 0 ? (
+                  <tr><td colSpan={5} className="py-8 text-center text-emerald-700 font-semibold">Zero exceptions found in this category.</td></tr>
+                ) : (
+                  excDetail!.rows.map((r, i) => (
+                    <tr
+                      key={`${r.id}-${i}`}
+                      onClick={() => {
+                        if (r.kind === "ITEM") onOpenStockQuery(r.id, r.title);
+                        else if (r.kind === "LEDGER") { setStmtLedgerId(r.id); setStmtPage(1); }
+                        else if (r.id) onOpenVoucher(r.id, "alter");
+                      }}
+                      className="hover:bg-rose-50/40 cursor-pointer"
+                    >
+                      <td className="py-1.5 px-3 font-semibold text-slate-900 underline decoration-rose-200 underline-offset-2">{r.title}</td>
+                      <td className="py-1.5 px-2 text-slate-600">{r.subText}</td>
+                      <td className="py-1.5 px-2 text-center font-mono text-[10px] text-slate-500">{r.entityCode}</td>
+                      <td className="py-1.5 px-2 text-center font-mono text-slate-600 whitespace-nowrap">{r.date || "—"}</td>
+                      <td className="py-1.5 px-3 text-right font-mono font-bold text-rose-700 whitespace-nowrap">{r.metric}</td>
+                    </tr>
+                  ))
+                )}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      )}
+
+      {/* ── GST LEDGER A+B+C INFRASTRUCTURE & AUTO-SELECT CONSOLE ── */}
+      {gstAbcOpen && (
+        <div role="dialog" aria-modal="true" aria-label="GST Ledger A+B+C Rules" className="fixed inset-0 z-[72] flex items-center justify-center bg-slate-950/55 p-3">
+          <div className="w-full max-w-5xl max-h-[90vh] bg-white rounded-2xl shadow-2xl border border-slate-200 flex flex-col overflow-hidden text-xs">
+            <div className="bg-[#1c1f2e] text-white px-4 py-3 flex items-center justify-between gap-2">
+              <div>
+                <div className="font-bold text-sm">GST Ledger A + B + C Normalization &amp; Auto-Select</div>
+                <div className="text-[10px] text-slate-300 font-mono">
+                  A = GST Liability (GSTR-1) / GST Credit (2A &amp; 2B) • B = CGST / SGST / IGST / CESS • C = Rate% • Original Tally name preserved
+                </div>
+              </div>
+              <button type="button" onClick={() => setGstAbcOpen(false)} className="text-slate-300 hover:text-white">
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+
+            {gstAbcMsg && (
+              <div className="mx-4 mt-2 rounded-lg border border-emerald-200 bg-emerald-50 px-3 py-1.5 text-emerald-800 font-semibold">
+                {gstAbcMsg}
+              </div>
+            )}
+
+            {/* Live Auto-Select Tester */}
+            <div className="px-4 py-2.5 bg-indigo-50/70 border-b border-indigo-200 flex flex-wrap items-center gap-2">
+              <span className="font-bold text-[#4c3cce]">Auto-Select Tester:</span>
+              <select value={gstTestPurpose} onChange={(e) => setGstTestPurpose(e.target.value as typeof gstTestPurpose)} className="rounded border border-indigo-200 bg-white px-2 py-1 font-semibold">
+                <option value="GSTR1">A: GST Liability (GSTR-1)</option>
+                <option value="GSTR2B">A: GST Credit (GSTR-2B)</option>
+                <option value="GSTR2A">A: GST Credit (GSTR-2A)</option>
+                <option value="IMPORT">A: GST Credit (Import IGST)</option>
+              </select>
+              <select value={gstTestHead} onChange={(e) => setGstTestHead(e.target.value as typeof gstTestHead)} className="rounded border border-indigo-200 bg-white px-2 py-1 font-semibold">
+                <option value="CGST">B: CGST</option>
+                <option value="SGST">B: SGST</option>
+                <option value="IGST">B: IGST</option>
+                <option value="CESS">B: CESS</option>
+              </select>
+              <select value={gstTestRate} onChange={(e) => setGstTestRate(e.target.value)} className="rounded border border-indigo-200 bg-white px-2 py-1 font-mono font-semibold">
+                {["0", "1.5", "2.5", "3", "5", "6", "9", "12", "14", "18", "28", "40"].map((r) => (
+                  <option key={r} value={r}>C: {r}%</option>
+                ))}
+              </select>
+              <span className="ml-auto font-mono text-[11px] bg-white border border-indigo-200 rounded px-2.5 py-1">
+                Target: <strong className="text-[#4c3cce]">{gstAbcData?.autoSelectTest?.expectedCanonical || "—"}</strong>
+                {" → "}
+                {gstAbcData?.autoSelectTest?.matched ? (
+                  <span className="text-emerald-700 font-bold">
+                    {gstAbcData.autoSelectTest.matched.name} ({gstAbcData.autoSelectTest.matched.entityCode})
+                  </span>
+                ) : (
+                  <span className="text-amber-700 font-semibold">No exact ledger yet</span>
+                )}
+              </span>
+            </div>
+
+            {gstAbcData && (
+              <div className="px-4 py-2 bg-slate-50 border-b border-slate-200 flex flex-wrap items-center justify-between gap-2">
+                <div className="flex flex-wrap gap-3 text-[11px]">
+                  <span>Total: <strong className="font-mono">{gstAbcData.summary.totalGstLedgers}</strong></span>
+                  <span className="text-emerald-700">Already Standard: <strong className="font-mono">{gstAbcData.summary.alreadyStandard}</strong></span>
+                  <span className="text-indigo-700">Needs Rename: <strong className="font-mono">{gstAbcData.summary.needsRename}</strong></span>
+                  <span className="text-amber-700">Ambiguous (Review): <strong className="font-mono">{gstAbcData.summary.ambiguousDirection}</strong></span>
+                </div>
+                <div className="flex items-center gap-2">
+                  <label className="inline-flex items-center gap-1 text-[10px] font-semibold text-slate-700 cursor-pointer">
+                    <input type="checkbox" checked={gstIncludeAmbig} onChange={(e) => setGstIncludeAmbig(e.target.checked)} />
+                    Include Ambiguous
+                  </label>
+                  <button
+                    type="button"
+                    disabled={gstAbcBusy}
+                    onClick={async () => {
+                      setGstAbcBusy(true);
+                      setGstAbcMsg(null);
+                      try {
+                        const res = await fetch("/api/accounting/gst-ledger-abc", {
+                          method: "POST",
+                          headers: { "Content-Type": "application/json" },
+                          body: JSON.stringify({
+                            tenantId,
+                            entityId: entityScopeIds.length === 1 ? entityScopeIds[0] : null,
+                            includeAmbiguous: gstIncludeAmbig,
+                            renameNames: true,
+                          }),
+                        });
+                        const j = await res.json().catch(() => ({}));
+                        if (!res.ok) throw new Error(String(j.error || "Standardization failed"));
+                        setGstAbcMsg(`Done: standardized ${j.updatedMeta} GST ledgers (renamed ${j.renamed}, skipped ambiguous ${j.skippedAmbiguous}).`);
+                        setRefreshTick((n) => n + 1);
+                      } catch (err) {
+                        setGstAbcMsg(`Error: ${err instanceof Error ? err.message : "Failed"}`);
+                      } finally {
+                        setGstAbcBusy(false);
+                      }
+                    }}
+                    className="rounded-lg bg-[#4c3cce] hover:bg-[#3f31b8] disabled:opacity-50 px-3 py-1.5 font-bold text-white"
+                  >
+                    {gstAbcBusy ? "Applying..." : "Apply A+B+C to DB"}
+                  </button>
+                </div>
+              </div>
+            )}
+
+            <div className="flex-1 overflow-y-auto p-3">
+              {gstAbcLoading && !gstAbcData ? (
+                <div className="py-10 text-center text-slate-500"><Loader2 className="h-5 w-5 animate-spin inline mr-2" />Scanning GST ledgers...</div>
+              ) : (
+                <div className="overflow-x-auto rounded-xl border border-slate-200">
+                  <table className="w-full text-[11px]">
+                    <thead className="bg-slate-100 border-b border-slate-200 text-slate-700">
+                      <tr>
+                        <th className="py-2 px-2 text-center">Co.</th>
+                        <th className="py-2 px-2 text-left">Current / Tally Original</th>
+                        <th className="py-2 px-2 text-left">A (Purpose)</th>
+                        <th className="py-2 px-2 text-center">B</th>
+                        <th className="py-2 px-2 text-center font-mono">C</th>
+                        <th className="py-2 px-2 text-left">Canonical A+B+C Name</th>
+                        <th className="py-2 px-2 text-center">Status</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-slate-100">
+                      {(gstAbcData?.rows ?? []).slice(0, 200).map((r) => (
+                        <tr key={r.id} className={r.ambiguousDirection ? "bg-amber-50/40" : r.alreadyStandard ? "bg-emerald-50/20" : ""}>
+                          <td className="py-1.5 px-2 text-center font-mono text-[10px] text-slate-500">{r.entityCode}</td>
+                          <td className="py-1.5 px-2">
+                            <div className="font-semibold text-slate-900">{r.currentName}</div>
+                            {r.tallyOriginalName !== r.currentName && (
+                              <div className="text-[10px] text-slate-400">Orig: {r.tallyOriginalName}</div>
+                            )}
+                          </td>
+                          <td className="py-1.5 px-2 font-semibold text-indigo-800">{r.bucketA}</td>
+                          <td className="py-1.5 px-2 text-center font-mono font-bold">{r.headB || "—"}</td>
+                          <td className="py-1.5 px-2 text-center font-mono">{r.rateC || "—"}</td>
+                          <td className="py-1.5 px-2 font-bold text-slate-900">{r.canonicalName}</td>
+                          <td className="py-1.5 px-2 text-center">
+                            {r.alreadyStandard ? (
+                              <span className="rounded-full bg-emerald-100 text-emerald-800 px-2 py-0.5 text-[10px] font-bold">Standard</span>
+                            ) : r.ambiguousDirection ? (
+                              <span className="rounded-full bg-amber-100 text-amber-900 px-2 py-0.5 text-[10px] font-bold">Review</span>
+                            ) : (
+                              <span className="rounded-full bg-indigo-100 text-[#4c3cce] px-2 py-0.5 text-[10px] font-bold">Ready</span>
+                            )}
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              )}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* ── UNIFIED SAME-GSTIN CROSS-COMPANY BREAKDOWN MODAL ── */}
+      {unifiedBreakdownRow && (
+        <div role="dialog" aria-modal="true" aria-label="Unified Same-GSTIN Ledger Breakdown" className="fixed inset-0 z-[70] flex items-center justify-center bg-slate-950/50 p-3">
+          <div className="w-full max-w-4xl max-h-[88vh] bg-white rounded-2xl shadow-2xl border border-slate-200 flex flex-col overflow-hidden text-xs">
+            <div className="bg-[#1c1f2e] text-white px-4 py-3 flex items-center justify-between gap-2">
+              <div>
+                <div className="font-bold text-sm flex items-center gap-2">
+                  <span>{unifiedBreakdownRow.name}</span>
+                  <span className="rounded-full bg-[#4c3cce] px-2 py-0.5 text-[10px]">Unified GSTIN</span>
+                </div>
+                <div className="text-[10px] text-emerald-300 font-mono">
+                  GSTIN: {unifiedBreakdownRow.gstin} • {unifiedBreakdownRow.mergedCount} ledgers across {unifiedBreakdownRow.entityCodes?.join(", ")}
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => {
+                  const ids = (unifiedBreakdownRow.members ?? []).map((m) => m.id).join(",");
+                  if (ids) {
+                    setStmtLedgerId(ids);
+                    setStmtPage(1);
+                    setStmtViewTab("vouchers");
+                  }
+                }}
+                className="ml-auto rounded-lg bg-[#4c3cce] hover:bg-[#3f31b8] px-3 py-1.5 text-[11px] font-bold text-white"
+              >
+                View Combined Statement ({unifiedBreakdownRow.mergedCount} Co.)
+              </button>
+              <button type="button" onClick={() => setUnifiedBreakdownRow(null)} className="text-slate-300 hover:text-white pl-2">
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+            <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 px-4 py-2.5 bg-indigo-50/50 border-b border-indigo-200">
+              <div>
+                <div className="text-[10px] uppercase font-bold text-slate-500">Combined Opening</div>
+                <div className="font-mono font-bold text-slate-900">₹{fmtInr(unifiedBreakdownRow.openingNet)} {unifiedBreakdownRow.openingNet >= 0 ? "Dr" : "Cr"}</div>
+              </div>
+              <div>
+                <div className="text-[10px] uppercase font-bold text-indigo-700">Combined Dr</div>
+                <div className="font-mono font-bold text-[#4c3cce]">₹{fmtInr(unifiedBreakdownRow.periodDr)}</div>
+              </div>
+              <div>
+                <div className="text-[10px] uppercase font-bold text-sky-700">Combined Cr</div>
+                <div className="font-mono font-bold text-sky-700">₹{fmtInr(unifiedBreakdownRow.periodCr)}</div>
+              </div>
+              <div>
+                <div className="text-[10px] uppercase font-bold text-emerald-700">Combined Closing</div>
+                <div className="font-mono font-black text-emerald-800">₹{fmtInr(unifiedBreakdownRow.closingNet)} {unifiedBreakdownRow.closingNet >= 0 ? "Dr" : "Cr"}</div>
+              </div>
+            </div>
+            <div className="flex-1 overflow-y-auto p-3">
+              <div className="text-[11px] text-slate-500 mb-2">Click any company ledger row below to open its full paginated SQL statement.</div>
+              <div className="overflow-x-auto rounded-xl border border-slate-200">
+                <table className="w-full text-[11px]">
+                  <thead className="bg-slate-100 border-b border-slate-200 text-slate-700">
+                    <tr>
+                      <th className="py-2 px-3 text-left">Company</th>
+                      <th className="py-2 px-2 text-left">Ledger Name</th>
+                      <th className="py-2 px-2 text-left">Group</th>
+                      <th className="py-2 px-2 text-right font-mono">Opening</th>
+                      <th className="py-2 px-2 text-right font-mono">Period Dr</th>
+                      <th className="py-2 px-2 text-right font-mono">Period Cr</th>
+                      <th className="py-2 px-3 text-right font-mono">Closing</th>
+                      <th className="py-2 px-2 text-right font-mono">Vch</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100">
+                    {(unifiedBreakdownRow.members ?? []).map((m) => (
+                      <tr
+                        key={m.id}
+                        onClick={() => {
+                          setStmtLedgerId(m.id);
+                          setStmtPage(1);
+                        }}
+                        className="hover:bg-indigo-50/60 cursor-pointer"
+                      >
+                        <td className="py-1.5 px-3 font-mono font-bold text-[#4c3cce]">{m.entityCode}</td>
+                        <td className="py-1.5 px-2 font-semibold text-slate-900 underline decoration-indigo-200 underline-offset-2">{m.name}</td>
+                        <td className="py-1.5 px-2 text-slate-600">{m.parentGroupName}</td>
+                        <td className="py-1.5 px-2 text-right font-mono">{Math.abs(m.openingNet) > 0.005 ? `${fmtInr(m.openingNet)} ${m.openingNet >= 0 ? "Dr" : "Cr"}` : "—"}</td>
+                        <td className="py-1.5 px-2 text-right font-mono text-indigo-800">{m.periodDr > 0 ? fmtInr(m.periodDr) : "—"}</td>
+                        <td className="py-1.5 px-2 text-right font-mono text-sky-800">{m.periodCr > 0 ? fmtInr(m.periodCr) : "—"}</td>
+                        <td className={`py-1.5 px-3 text-right font-mono font-bold ${m.closingNet < -0.005 ? "text-rose-700" : "text-emerald-800"}`}>
+                          {Math.abs(m.closingNet) > 0.005 ? `₹${fmtInr(m.closingNet)} ${m.closingNet >= 0 ? "Dr" : "Cr"}` : "0.00"}
+                        </td>
+                        <td className="py-1.5 px-2 text-right font-mono text-slate-500">{m.voucherCount}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* ── INLINE FAST SQL LEDGER VOUCHERS MODAL (F1 Detailed • F4 Switch Ledger • Period • Running Bal • Totals Footer) ── */}
+      {stmtLedgerId && (
+        <div role="dialog" aria-modal="true" aria-label="Ledger Vouchers" className="fixed inset-0 z-[75] flex items-center justify-center bg-slate-950/55 p-2 sm:p-4">
+          <div className="relative w-full max-w-6xl max-h-[92vh] bg-white rounded-2xl shadow-2xl border border-slate-200 flex flex-col overflow-hidden text-xs">
+            {/* Top Ribbon */}
+            <div className="bg-[#1c1f2e] text-white px-4 py-2.5 flex flex-wrap items-center justify-between gap-2">
+              <div className="min-w-0">
+                <div className="font-bold text-sm flex flex-wrap items-center gap-2">
+                  <span>{stmtData?.ledger.name || "Loading ledger..."}</span>
+                  {stmtData?.ledger.entityCode ? (
+                    <span className="rounded bg-indigo-500/30 border border-indigo-400/40 px-1.5 py-0.5 text-[10px] font-mono">
+                      {stmtData.ledger.entityCode}
+                    </span>
+                  ) : null}
+                  {stmtData?.ledger.gstin ? (
+                    <span className="rounded bg-emerald-500/20 border border-emerald-400/40 px-1.5 py-0.5 text-[10px] font-mono text-emerald-300">
+                      {stmtData.ledger.gstin}
+                    </span>
+                  ) : null}
+                </div>
+                <div className="text-[10px] text-slate-300 font-mono">
+                  {stmtData?.ledger.parentGroupName} • Period: {stmtFrom} → {stmtTo} • F1: Detailed/Condensed • F4: Switch Ledger • Esc: Close
+                </div>
+              </div>
+              <div className="flex flex-wrap items-center gap-1.5">
+                <button
+                  type="button"
+                  onClick={() => setF4Open((v) => !v)}
+                  className="rounded-lg bg-[#4c3cce] hover:bg-[#3f31b8] px-2.5 py-1 text-[11px] font-bold text-white"
+                  title="Switch Ledger instantaneously (F4)"
+                >
+                  F4: Switch Ledger
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setStmtDetailed((v) => !v)}
+                  className={`rounded-lg border px-2.5 py-1 text-[11px] font-bold ${
+                    stmtDetailed
+                      ? "bg-amber-400 text-slate-950 border-amber-300"
+                      : "bg-slate-800 text-slate-100 border-slate-600 hover:bg-slate-700"
+                  }`}
+                  title="Toggle Detailed split-ledger view (F1)"
+                >
+                  F1: {stmtDetailed ? "Condensed" : "Detailed"}
+                </button>
+                <button
+                  type="button"
+                  onClick={() =>
+                    openCsv({
+                      mode: "ledger_statement",
+                      ...(stmtLedgerId.includes(",") ? { ledgerIds: stmtLedgerId } : { ledgerId: stmtLedgerId }),
+                      from: stmtFrom,
+                      to: stmtTo,
+                      voucherType: stmtVType,
+                      search: debStmtSearch,
+                    })
+                  }
+                  className="rounded-lg bg-emerald-700 hover:bg-emerald-600 px-2.5 py-1 text-[11px] font-semibold text-white inline-flex items-center gap-1"
+                >
+                  <Download className="h-3 w-3" /> CSV
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setF4Open(false);
+                    setStmtLedgerId(null);
+                    setStmtData(null);
+                    setStmtLocalFrom(null);
+                    setStmtLocalTo(null);
+                  }}
+                  className="text-slate-300 hover:text-white pl-1"
+                  title="Close (Esc)"
+                >
+                  <X className="h-4 w-4" />
+                </button>
+              </div>
+            </div>
+
+            {/* Period + View Controls Bar */}
+            <div className="px-4 py-2 bg-slate-50 border-b border-slate-200 flex flex-wrap items-center justify-between gap-2 text-[11px]">
+              <div className="flex flex-wrap items-center gap-1.5">
+                <span className="font-bold text-slate-600">Period:</span>
+                <input
+                  type="date"
+                  value={stmtFrom}
+                  onChange={(e) => { setStmtLocalFrom(e.target.value); setStmtPage(1); }}
+                  className="rounded border border-slate-300 bg-white px-2 py-0.5 font-mono text-[11px]"
+                />
+                <span className="text-slate-400">–</span>
+                <input
+                  type="date"
+                  value={stmtTo}
+                  onChange={(e) => { setStmtLocalTo(e.target.value); setStmtPage(1); }}
+                  className="rounded border border-slate-300 bg-white px-2 py-0.5 font-mono text-[11px]"
+                />
+                {[
+                  { label: "FY 26-27", f: "2026-04-01", t: "2027-03-31" },
+                  { label: "FY 25-26", f: "2025-04-01", t: "2026-03-31" },
+                  { label: "25–27 (2Y)", f: "2025-04-01", t: "2027-03-31" },
+                  { label: "All Years", f: "2017-07-01", t: "2028-03-31" },
+                ].map((p) => (
+                  <button
+                    key={p.label}
+                    type="button"
+                    onClick={() => { setStmtLocalFrom(p.f); setStmtLocalTo(p.t); setStmtPage(1); }}
+                    className={`rounded border px-2 py-0.5 font-semibold ${
+                      stmtFrom === p.f && stmtTo === p.t
+                        ? "bg-[#4c3cce] text-white border-[#4c3cce]"
+                        : "bg-white text-slate-700 border-slate-300 hover:bg-indigo-50"
+                    }`}
+                  >
+                    {p.label}
+                  </button>
+                ))}
+              </div>
+              <div className="flex flex-wrap items-center gap-3">
+                <div className="inline-flex rounded-lg border border-slate-300 overflow-hidden bg-white">
+                  <button
+                    type="button"
+                    onClick={() => setStmtViewTab("vouchers")}
+                    className={`px-2.5 py-0.5 font-bold ${stmtViewTab === "vouchers" ? "bg-[#1c1f2e] text-white" : "text-slate-600 hover:bg-slate-50"}`}
+                  >
+                    Vouchers ({fmtCount(stmtData?.totalCount || 0)})
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setStmtViewTab("months")}
+                    className={`px-2.5 py-0.5 font-bold ${stmtViewTab === "months" ? "bg-[#1c1f2e] text-white" : "text-slate-600 hover:bg-slate-50"}`}
+                  >
+                    Month-Wise ({stmtData?.monthlySummary?.length || 0})
+                  </button>
+                </div>
+                <label className="inline-flex items-center gap-1 cursor-pointer font-semibold text-slate-700">
+                  <input type="checkbox" checked={stmtShowNarration} onChange={(e) => setStmtShowNarration(e.target.checked)} />
+                  Narrations
+                </label>
+                <label className="inline-flex items-center gap-1 cursor-pointer font-semibold text-slate-700">
+                  <input type="checkbox" checked={stmtShowRunning} onChange={(e) => setStmtShowRunning(e.target.checked)} />
+                  Running Bal
+                </label>
+              </div>
+            </div>
+
+            {/* Voucher Type Filter Chips + In-Ledger Search Bar */}
+            <div className="px-4 py-1.5 bg-white border-b border-slate-200 flex flex-wrap items-center gap-1.5 text-[10px]">
+              {["ALL", "SALES", "PURCHASE", "RECEIPT", "PAYMENT", "JOURNAL", "CONTRA", "CREDIT_NOTE", "DEBIT_NOTE"].map((vt) => (
+                <button
+                  key={vt}
+                  type="button"
+                  onClick={() => { setStmtVType(vt); setStmtPage(1); }}
+                  className={`rounded-full border px-2 py-0.5 font-bold transition ${
+                    stmtVType === vt
+                      ? "bg-[#4c3cce] text-white border-[#4c3cce]"
+                      : "bg-slate-50 text-slate-600 border-slate-200 hover:border-indigo-300"
+                  }`}
+                >
+                  {vt === "ALL" ? "All Types" : vt.replace("_", " ")}
+                </button>
+              ))}
+              <div className="relative ml-auto min-w-[200px] flex-1 max-w-[280px]">
+                <Search className="h-3 w-3 text-slate-400 absolute left-2 top-1.5" />
+                <input
+                  value={stmtSearch}
+                  onChange={(e) => { setStmtSearch(e.target.value); setStmtPage(1); }}
+                  placeholder="Filter vch no, party, narration..."
+                  className="w-full rounded-lg border border-slate-300 pl-6 pr-6 py-0.5 text-[11px]"
+                />
+                {stmtSearch && (
+                  <button type="button" onClick={() => { setStmtSearch(""); setStmtPage(1); }} className="absolute right-1.5 top-1 text-slate-400 hover:text-slate-700">
+                    <X className="h-3 w-3" />
+                  </button>
+                )}
+              </div>
+            </div>
+
+            {/* F4 Floating Fuzzy Switch-Ledger Picker */}
+            {f4Open && (
+              <div className="absolute right-4 top-14 z-30 w-full max-w-md rounded-xl border-2 border-[#4c3cce] bg-white shadow-2xl overflow-hidden">
+                <div className="px-3 py-2 bg-indigo-50 border-b border-indigo-200 flex items-center justify-between gap-2">
+                  <span className="font-bold text-[#4c3cce] text-[11px]">Name of Ledger — Fuzzy Switch ({f4Total})</span>
+                  <button type="button" onClick={() => setF4Open(false)} className="text-slate-500 hover:text-slate-800">
+                    <X className="h-3.5 w-3.5" />
+                  </button>
+                </div>
+                <div className="p-2 border-b border-slate-200">
+                  <input
+                    autoFocus
+                    value={f4Search}
+                    onChange={(e) => setF4Search(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === "ArrowDown") {
+                        e.preventDefault();
+                        setF4Idx((i) => Math.min(f4Items.length - 1, i + 1));
+                      } else if (e.key === "ArrowUp") {
+                        e.preventDefault();
+                        setF4Idx((i) => Math.max(0, i - 1));
+                      } else if (e.key === "Enter" && f4Items[f4Idx]) {
+                        e.preventDefault();
+                        setStmtLedgerId(f4Items[f4Idx].id);
+                        setStmtPage(1);
+                        setF4Open(false);
+                        setF4Search("");
+                      }
+                    }}
+                    placeholder="Type ledger name, typo, initials, GSTIN..."
+                    className="w-full rounded-lg border border-slate-300 px-2.5 py-1.5 text-xs focus:border-[#4c3cce] outline-none"
+                  />
+                </div>
+                <div className="max-h-72 overflow-y-auto divide-y divide-slate-100">
+                  {f4Loading && f4Items.length === 0 ? (
+                    <div className="py-6 text-center text-slate-500">Searching...</div>
+                  ) : f4Items.length === 0 ? (
+                    <div className="py-6 text-center text-slate-400">No ledgers match &ldquo;{f4Search}&rdquo;.</div>
+                  ) : (
+                    f4Items.map((it, idx) => (
+                      <button
+                        key={it.id}
+                        type="button"
+                        onClick={() => {
+                          setStmtLedgerId(it.id);
+                          setStmtPage(1);
+                          setF4Open(false);
+                          setF4Search("");
+                        }}
+                        className={`w-full px-3 py-1.5 text-left flex items-center justify-between gap-2 ${
+                          idx === f4Idx ? "bg-[#4c3cce] text-white" : "hover:bg-indigo-50"
+                        }`}
+                      >
+                        <div className="min-w-0">
+                          <div className="font-semibold truncate">{it.name}</div>
+                          <div className={`text-[10px] truncate ${idx === f4Idx ? "text-indigo-100" : "text-slate-500"}`}>
+                            {it.groupName}{it.gstin ? ` • ${it.gstin}` : ""}
+                          </div>
+                        </div>
+                        <span className={`text-[10px] font-mono shrink-0 ${idx === f4Idx ? "text-indigo-100" : "text-slate-400"}`}>
+                          {it.entityCode}
+                        </span>
+                      </button>
+                    ))
+                  )}
+                </div>
+              </div>
+            )}
+
+            {/* Main Scrollable Voucher / Month-Wise Table */}
+            <div className="flex-1 overflow-y-auto p-3 space-y-2">
+              {stmtLoading && !stmtData ? (
+                <div className="py-10 text-center text-slate-500"><Loader2 className="h-5 w-5 animate-spin inline mr-2" />Loading ledger vouchers...</div>
+              ) : stmtData && stmtViewTab === "months" ? (
+                <div className="overflow-x-auto rounded-xl border border-slate-200">
+                  <table className="w-full text-[11px]">
+                    <thead className="bg-slate-100 border-b border-slate-200 text-slate-700">
+                      <tr>
+                        <th className="py-2 px-3 text-left">Month</th>
+                        <th className="py-2 px-2 text-right font-mono">Vouchers</th>
+                        <th className="py-2 px-2 text-right font-mono">Opening</th>
+                        <th className="py-2 px-2 text-right font-mono">Debit</th>
+                        <th className="py-2 px-2 text-right font-mono">Credit</th>
+                        <th className="py-2 px-3 text-right font-mono">Closing Balance</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-slate-100">
+                      {(stmtData.monthlySummary ?? []).length === 0 ? (
+                        <tr>
+                          <td colSpan={6} className="py-8 text-center text-slate-400 space-y-2">
+                            <div>No monthly activity in {stmtFrom} → {stmtTo}.</div>
+                            {stmtData.availableRange && (
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setStmtLocalFrom(stmtData.availableRange!.minDate);
+                                  setStmtLocalTo(stmtData.availableRange!.maxDate);
+                                  setStmtPage(1);
+                                }}
+                                className="rounded-lg bg-[#4c3cce] px-3 py-1 text-[11px] font-bold text-white"
+                              >
+                                View All {stmtData.availableRange.totalCount} Entries ({stmtData.availableRange.minDate} → {stmtData.availableRange.maxDate})
+                              </button>
+                            )}
+                          </td>
+                        </tr>
+                      ) : (
+                        (stmtData.monthlySummary ?? []).map((m) => (
+                          <tr
+                            key={m.monthKey}
+                            onClick={() => {
+                              const [yy, mm] = m.monthKey.split("-").map(Number);
+                              const lastD = new Date(Date.UTC(yy, mm, 0)).getUTCDate();
+                              setStmtLocalFrom(`${m.monthKey}-01`);
+                              setStmtLocalTo(`${m.monthKey}-${String(lastD).padStart(2, "0")}`);
+                              setStmtPage(1);
+                              setStmtViewTab("vouchers");
+                            }}
+                            className="hover:bg-indigo-50/60 cursor-pointer"
+                          >
+                            <td className="py-1.5 px-3 font-semibold text-slate-900 flex items-center gap-1">
+                              <ChevronRight className="h-3.5 w-3.5 text-[#4c3cce]" /> {m.monthLabel}
+                            </td>
+                            <td className="py-1.5 px-2 text-right font-mono text-slate-600">{m.voucherCount}</td>
+                            <td className="py-1.5 px-2 text-right font-mono">{fmtInr(m.openingNet)} {m.openingNet >= 0 ? "Dr" : "Cr"}</td>
+                            <td className="py-1.5 px-2 text-right font-mono text-indigo-800">{m.debit > 0 ? fmtInr(m.debit) : "—"}</td>
+                            <td className="py-1.5 px-2 text-right font-mono text-sky-800">{m.credit > 0 ? fmtInr(m.credit) : "—"}</td>
+                            <td className="py-1.5 px-3 text-right font-mono font-bold">{fmtInr(m.closingNet)} {m.closingNet >= 0 ? "Dr" : "Cr"}</td>
+                          </tr>
+                        ))
+                      )}
+                    </tbody>
+                  </table>
+                </div>
+              ) : stmtData ? (
+                <>
+                  {renderPager(stmtPage, stmtData.totalCount, setStmtPage)}
+                  <div className="overflow-x-auto rounded-xl border border-slate-200">
+                    <table className="w-full text-[11px]">
+                      <thead className="bg-slate-100 border-b border-slate-200 text-slate-700 sticky top-0">
+                        <tr>
+                          <th className="py-2 px-2.5 text-left font-mono">Date</th>
+                          {stmtData.isCombined && <th className="py-2 px-2 text-center font-mono">Co.</th>}
+                          <th className="py-2 px-2 text-left">Particulars</th>
+                          <th className="py-2 px-2 text-left">Vch Type</th>
+                          <th className="py-2 px-2 text-left font-mono">Vch No.</th>
+                          <th className="py-2 px-2 text-right font-mono">Debit</th>
+                          <th className="py-2 px-2 text-right font-mono">Credit</th>
+                          {stmtShowRunning && <th className="py-2 px-2.5 text-right font-mono">Balance</th>}
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-slate-100">
+                        {/* Opening Balance top row */}
+                        <tr className="bg-amber-50/60 font-semibold">
+                          <td className="py-1.5 px-2.5 font-mono text-slate-600">{stmtFrom}</td>
+                          {stmtData.isCombined && <td />}
+                          <td className="py-1.5 px-2 text-slate-900 italic" colSpan={3}>Opening Balance</td>
+                          <td className="py-1.5 px-2 text-right font-mono text-indigo-800">
+                            {stmtData.summary.openingNet > 0.005 ? fmtInr(stmtData.summary.openingNet) : ""}
+                          </td>
+                          <td className="py-1.5 px-2 text-right font-mono text-sky-800">
+                            {stmtData.summary.openingNet < -0.005 ? fmtInr(stmtData.summary.openingNet) : ""}
+                          </td>
+                          {stmtShowRunning && (
+                            <td className="py-1.5 px-2.5 text-right font-mono font-bold text-slate-900 whitespace-nowrap">
+                              {fmtInr(stmtData.summary.openingNet)} {stmtData.summary.openingNet >= 0 ? "Dr" : "Cr"}
+                            </td>
+                          )}
+                        </tr>
+
+                        {stmtData.rows.length === 0 ? (
+                          <tr>
+                            <td colSpan={(stmtShowRunning ? 7 : 6) + (stmtData.isCombined ? 1 : 0)} className="py-8 text-center text-slate-400 space-y-2">
+                              <div>No posted entries match {stmtFrom} → {stmtTo}{stmtVType !== "ALL" ? ` (${stmtVType})` : ""}.</div>
+                              {stmtData.availableRange && (
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    setStmtLocalFrom(stmtData.availableRange!.minDate);
+                                    setStmtLocalTo(stmtData.availableRange!.maxDate);
+                                    setStmtVType("ALL");
+                                    setStmtSearch("");
+                                    setStmtPage(1);
+                                  }}
+                                  className="rounded-lg bg-[#4c3cce] px-3 py-1 text-[11px] font-bold text-white hover:bg-[#3f31b8]"
+                                >
+                                  View All {stmtData.availableRange.totalCount} Entries ({stmtData.availableRange.minDate} → {stmtData.availableRange.maxDate})
+                                </button>
+                              )}
+                            </td>
+                          </tr>
+                        ) : (
+                          stmtData.rows.map((ln, idx) => (
+                            <tr
+                              key={ln.lineId}
+                              onClick={() => onOpenVoucher(ln.voucherId, "alter")}
+                              onMouseEnter={() => setStmtRowIdx(idx)}
+                              className={`cursor-pointer align-top ${
+                                idx === stmtRowIdx ? "bg-indigo-100/75" : "hover:bg-indigo-50/60"
+                              }`}
+                            >
+                              <td className="py-1.5 px-2.5 font-mono whitespace-nowrap">{ln.postingDate}</td>
+                              {stmtData.isCombined && (
+                                <td className="py-1.5 px-2 text-center font-mono text-[10px] font-bold text-[#4c3cce] whitespace-nowrap">
+                                  {ln.entityCode}
+                                </td>
+                              )}
+                              <td className="py-1.5 px-2 text-slate-900 max-w-[340px]">
+                                <div className="font-semibold truncate">
+                                  {stmtDetailed && ln.splitLines && ln.splitLines.length > 1
+                                    ? "(as per details)"
+                                    : ln.particulars || ln.partyName || "—"}
+                                </div>
+                                {stmtDetailed && ln.splitLines && ln.splitLines.length > 0 && (
+                                  <div className="mt-1 space-y-0.5 pl-2 border-l-2 border-indigo-200 text-[10px]">
+                                    {ln.splitLines.map((sp, si) => (
+                                      <div key={si} className="flex items-center justify-between gap-2 text-slate-600">
+                                        <span className="truncate">{sp.accountName}</span>
+                                        <span className="font-mono whitespace-nowrap">
+                                          {sp.debit > 0 ? `${fmtInr(sp.debit)} Dr` : `${fmtInr(sp.credit)} Cr`}
+                                        </span>
+                                      </div>
+                                    ))}
+                                  </div>
+                                )}
+                                {stmtShowNarration && ln.narration && (
+                                  <div className="mt-0.5 text-[10px] text-slate-500 italic line-clamp-2">
+                                    {ln.narration}
+                                  </div>
+                                )}
+                              </td>
+                              <td className="py-1.5 px-2 whitespace-nowrap font-medium text-slate-700">{ln.voucherType}</td>
+                              <td className="py-1.5 px-2 whitespace-nowrap font-mono text-slate-500">{ln.voucherNumber}</td>
+                              <td className="py-1.5 px-2 text-right font-mono text-indigo-800 whitespace-nowrap">{ln.debit > 0 ? fmtInr(ln.debit) : ""}</td>
+                              <td className="py-1.5 px-2 text-right font-mono text-sky-800 whitespace-nowrap">{ln.credit > 0 ? fmtInr(ln.credit) : ""}</td>
+                              {stmtShowRunning && (
+                                <td className="py-1.5 px-2.5 text-right font-mono font-bold whitespace-nowrap">
+                                  {fmtInr(ln.runningBalance)} {ln.runningBalance >= 0 ? "Dr" : "Cr"}
+                                </td>
+                              )}
+                            </tr>
+                          ))
+                        )}
+                      </tbody>
+                    </table>
+                  </div>
+                </>
+              ) : null}
+            </div>
+
+            {/* Always-Visible Tally-Style Bottom Totals Footer */}
+            {stmtData && (
+              <div className="border-t-2 border-slate-300 bg-slate-100 px-4 py-2.5 grid grid-cols-1 sm:grid-cols-3 gap-2 text-[11px] font-mono">
+                <div className="flex items-center justify-between sm:justify-start sm:gap-3">
+                  <span className="font-sans font-bold text-slate-600">Opening Balance:</span>
+                  <span className="font-bold text-slate-900">
+                    ₹{fmtInr(stmtData.summary.openingNet)} {stmtData.summary.openingNet >= 0 ? "Dr" : "Cr"}
+                  </span>
+                </div>
+                <div className="flex items-center justify-between sm:justify-center sm:gap-4">
+                  <span className="font-sans font-bold text-slate-600">Current Total:</span>
+                  <span className="text-indigo-800 font-bold">Dr ₹{fmtInr(stmtData.summary.periodDr)}</span>
+                  <span className="text-sky-800 font-bold">Cr ₹{fmtInr(stmtData.summary.periodCr)}</span>
+                </div>
+                <div className="flex items-center justify-between sm:justify-end sm:gap-3">
+                  <span className="font-sans font-bold text-slate-700">Closing Balance:</span>
+                  <span className={`font-black text-xs ${stmtData.summary.closingNet < -0.005 ? "text-rose-700" : "text-emerald-800"}`}>
+                    ₹{fmtInr(stmtData.summary.closingNet)} {stmtData.summary.closingNet >= 0 ? "Dr" : "Cr"}
+                  </span>
+                </div>
+              </div>
+            )}
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}

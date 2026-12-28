@@ -45,13 +45,45 @@ export async function GET(request: Request) {
   const payConds = [eq(payrollRuns.tenant_id, tenantId)];
   if (effectiveEntityId) payConds.push(eq(payrollRuns.entity_id, effectiveEntityId));
 
-  const [financials, entityList, voucherList, tdsList, payrollList, dnDirRes] = await Promise.all([
+  const [financials, entityList, voucherListRaw, tdsList, payrollList, dnDirRes] = await Promise.all([
     computeFinancialStatements(tenantId, effectiveEntityId, { fromDate, toDate }),
     db
       .select()
       .from(entities)
       .where(effectiveEntityId ? and(eq(entities.tenant_id, tenantId), eq(entities.id, effectiveEntityId)) : eq(entities.tenant_id, tenantId)),
-    db.select().from(vouchers).where(and(...vchConds)),
+    db
+      .select({
+        id: vouchers.id,
+        entity_id: vouchers.entity_id,
+        voucher_number: vouchers.voucher_number,
+        voucher_type: vouchers.voucher_type,
+        posting_date: vouchers.posting_date,
+        party_gstin: vouchers.party_gstin,
+        taxable_amount: vouchers.taxable_amount,
+        gst_amount: vouchers.gst_amount,
+        igst_amount: vouchers.igst_amount,
+        cgst_amount: vouchers.cgst_amount,
+        sgst_amount: vouchers.sgst_amount,
+        cess_amount: vouchers.cess_amount,
+        total_amount: vouchers.total_amount,
+        eway_bill_no: vouchers.eway_bill_no,
+        irn_no: vouchers.irn_no,
+        is_import: vouchers.is_import,
+        is_rcm: vouchers.is_rcm,
+        is_eligible_for_itc: vouchers.is_eligible_for_itc,
+        gst_registration_type: vouchers.gst_registration_type,
+        gst_return_section: vouchers.gst_return_section,
+        bill_of_entry_no: vouchers.bill_of_entry_no,
+        bill_of_entry_date: vouchers.bill_of_entry_date,
+        bill_of_lading_no: vouchers.bill_of_lading_no,
+        bill_of_lading_date: vouchers.bill_of_lading_date,
+        port_code: vouchers.port_code,
+        country_of_residence: vouchers.country_of_residence,
+        assessable_value: vouchers.assessable_value,
+        status: vouchers.status,
+      })
+      .from(vouchers)
+      .where(and(...vchConds)),
     db.select().from(tdsChallans).where(and(...tdsConds)),
     db.select().from(payrollRuns).where(and(...payConds)),
     db
@@ -73,6 +105,7 @@ export async function GET(request: Request) {
       `)
       .catch(() => ({ rows: [] })),
   ]);
+  const voucherList = voucherListRaw as unknown as Array<typeof vouchers.$inferSelect>;
 
   const dnDirMap = new Map<string, "OUTWARD" | "INWARD" | "OTHER">();
   for (const r of (dnDirRes.rows ?? []) as Array<{ id: string; dir: string }>) {

@@ -458,10 +458,20 @@ export async function POST(request: Request) {
       updatedAt: new Date().toISOString(),
     });
     const { upsertMlRegistryLocked } = await import("@/lib/ml-registry-upsert");
+    const avgConfidence =
+      invoices.length > 0
+        ? Math.min(
+            0.965,
+            Math.max(
+              0.4,
+              invoices.reduce((s, iv) => s + Number(iv.confidencePct || 0), 0) / (invoices.length * 100)
+            )
+          )
+        : 0.7;
     await upsertMlRegistryLocked({
       modelKey: "universal_document_ml",
       parametersJson: metaJson,
-      accuracyScore: "0.9450",
+      accuracyScore: avgConfidence.toFixed(4),
       samplesTrained: invoices.length,
       incrementSamples: true,
       tuningWindow: "MULTI_ERP_INVOICE_LOAN_LEDGER_HANDWRITTEN",

@@ -2,9 +2,8 @@ import { NextResponse, connection } from "next/server";
 import { z } from "zod";
 import { db, entities, tenantMembers, tenants } from "@/db";
 import {
-  computeFinancialStatements,
   ensureTenantAccess,
-  getTenantWorkspaceData,
+  getBootstrapBundle,
   getUserTenants,
   seedEntityDefaults,
 } from "@/lib/accounting";
@@ -129,15 +128,11 @@ export async function GET(request: Request) {
     return NextResponse.json({ error: "Forbidden for this branch/entity." }, { status: 403 });
   }
   const scopedEntityId = branchEntityId || (requestedEntityId && requestedEntityId !== "ALL" ? requestedEntityId : null);
-  const [workspace, financials] = await Promise.all([
-    getTenantWorkspaceData(activeTenant.id, scopedEntityId, {
-      strictBranchOnly: Boolean(branchEntityId),
-    }),
-    computeFinancialStatements(activeTenant.id, scopedEntityId, {
-      fromDate: fromDate || null,
-      toDate: toDate || null,
-    }),
-  ]);
+  const { workspace, financials } = await getBootstrapBundle(activeTenant.id, scopedEntityId, {
+    strictBranchOnly: Boolean(branchEntityId),
+    fromDate: fromDate || null,
+    toDate: toDate || null,
+  });
 
   return NextResponse.json({
     user: { id: user.id, email: user.email, name: user.name },

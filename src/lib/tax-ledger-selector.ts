@@ -1,3 +1,5 @@
+import { autoSelectGstLedgerABC, type GstHeadB } from "./gst-ledger-normalizer";
+
 export interface TaxLedgerLike {
   id: string;
   name: string;
@@ -22,7 +24,8 @@ export function parseTaxRateFromLedgerName(name: string): number | null {
 
 export function isOutputGstLedger(acc: TaxLedgerLike): boolean {
   const meta = normMeta(acc);
-  return /\boutput\b|\bout\s*(?:gst|(?:i|c|s)\s*gst|ut\s*gst|u\s*tgst)(?:\b|\d|%)|\bgstr[-\s]?1\b|\b(?:i|c|s)\s*gst\s*r1\b/i.test(meta);
+  if (/\brcm\b/i.test(meta)) return false;
+  return /\boutput\b|\bgst\s+liability\b|\bliability\s+(?:i|c|s)\s*gst\b|\bout\s*(?:gst|(?:i|c|s)\s*gst|ut\s*gst|u\s*tgst)(?:\b|\d|%)|\bgstr[-\s]?1\b|\b(?:i|c|s)\s*gst\s*r1\b/i.test(meta);
 }
 
 export function isNonTransactionalGstLedger(acc: TaxLedgerLike): boolean {
@@ -125,6 +128,17 @@ export function pickBestTaxLedgerId<T extends TaxLedgerLike>(params: {
       : null;
 
   const modePool = filterTaxLedgersForMode({ accounts, isSales, isImport });
+
+  // Priority 0: Exact canonical GST A + B + C auto-select (Liability for GSTR-1/Sales, Credit for 2A/2B/Purchase/Import)
+  const abcHit = autoSelectGstLedgerABC(modePool, {
+    purpose: isSales ? "GSTR1" : isImport ? "IMPORT" : "GSTR2B",
+    head: effHead as GstHeadB,
+    ratePct: targetRate,
+  });
+  if (abcHit.ledger && abcHit.score >= 1000) {
+    return abcHit.ledger.id;
+  }
+
   const score = (acc: T): number => {
     const nm = acc.name || "";
     const parsedRate = parseTaxRateFromLedgerName(nm);

@@ -150,3 +150,16 @@
     - **Mandatory Permutation & Combination Verification:** Every new feature or change MUST be cross-checked across all permutations linking **XML Data ↔ UI/Screenshots ↔ Statutory Knowledge ↔ Workflows ↔ Reports ↔ Database Tables** before calling work complete.
     - **Strict Feature-Flag / Toggle Gating:** Optional modules (`Budget Management & Control`, `Cost Categories / Cost Center Classes`, `Payroll`, `Manufacturing`, etc.) must ONLY run/show when explicitly turned ON for the company (`costingTracking` flag, etc.); when OFF, they must remain hidden/inactive.
     - **Multi-GSTIN per Company & Direct XML Role Import:** Support unlimited state-wise GSTINs (`entity_gst_registrations`) + `cin_number` per company, and allow users to upload XML directly as `PARENT_HOLDING`, `SUBSIDIARY`, `MAIN_BRANCH`, `BRANCH`, or `STANDALONE`.
+
+27. **2026-12-28 — Same-GSTIN Unified Ledger Rule Across All Companies + Fuzzy Search by Ledger Name & GSTIN:**
+    - Whenever multiple ledgers across companies/subsidiaries share the **exact same valid 15-character GSTIN**, treat and display them as **one unified ledger** across the group (combined Opening, Period Dr/Cr, Closing Dr/Cr, company list, and variant aliases) in **All Ledgers** (`groupByGstin=true` by default, with a 1-click toggle to inspect individual company ledgers and click-through per-company statement breakdown).
+    - **Collision Safety Guard (Non-Destructive):** Always protect shared **Bank GSTINs**, **Own-Company GSTINs**, generic ledgers, and unrelated multi-party collisions via `classifySameGstinCluster()` (`src/lib/same-gstin-matcher.ts`) so unrelated parties mistakenly stamped with a bank/own GSTIN are **never** falsely merged or mutated in the database.
+    - **Fuzzy Search by Ledger Name & GSTIN:** Provide pure dependency-free fuzzy matching (`src/lib/fuzzy-ledger-search.ts`) across **Ledger Name**, **Alias Names**, **GSTIN**, **GL Code**, **Group**, and **acronyms/typos** across both `All Ledgers` and `Cash / Bank, Ledger & Group`, accessible via the 1-click top-bar **Ledgers** button.
+
+28. **2026-12-28 — GST Ledger `A + B + C` Normalization & Auto-Select Infrastructure:**
+    - Standardize all GST tax ledgers under the canonical formula **`A + B + C`** (`src/lib/gst-ledger-normalizer.ts`, `/api/accounting/gst-ledger-abc`):
+      - **`A` (Purpose Bucket):** `GST Liability` (GSTR-1 / Output / Sales), `GST Credit` (GSTR-2A / 2B Matching / Input / Purchase / Import), plus statutory buckets (`GST RCM Liability`, `GST RCM Credit`, `GST Cash`, `GST Blocked`, `GST Reversal`, `GST IMS Pending`).
+      - **`B` (Tax Head):** `CGST` | `SGST` | `UTGST` | `IGST` | `CESS`.
+      - **`C` (Rate %):** Normalized rate (`0%`, `0.25%`, `1.5%`, `2.5%`, `3%`, `5%`, `6%`, `9%`, `12%`, `14%`, `18%`, `20%`, `28%`, `40%`).
+    - Auto-select tax ledgers deterministically via `autoSelectGstLedgerABC()` (matching exact `A + B + C`, never mixing Liability vs Credit or wrong rate slabs).
+    - Always preserve original untouched Tally names in `tally_original_name` (Rule #22) and exclude non-tax expense/control ledgers (`Freight`, `Interest`, `Late Fee`, `Penalty`, `Mismatch`). Keep system electronic ledger titles intact.

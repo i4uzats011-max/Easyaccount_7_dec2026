@@ -56,8 +56,9 @@ export function detectServiceBillFromContent(params: {
   const hay = `${fileName} ${text} ${items.map((i) => `${i.description || ""} ${i.hsnCode || ""}`).join(" ")}`;
 
   // 1. Strongest Indian GST signal: Chapter 99 SAC code (services)
+  // Require explicit "SAC" label in free text so random invoice/order/PIN numbers (995xxx-999xxx) never false-trigger Service JV.
   const sacItem = items.find((i) => /^99\d{2,4}$/.test((i.hsnCode || "").replace(/\D/g, "")));
-  const sacTextMatch = hay.match(/\b(?:SAC(?:\s*CODE)?\s*[:\-]?\s*)?(99[5-9]\d{3}|99[5-9]\d)\b/i);
+  const sacTextMatch = hay.match(/\bSAC(?:\s*(?:CODE|NO\.?))?\s*[:\-#]?\s*(99[5-9]\d{3}|99[5-9]\d)\b/i);
   const goodsHsnCount = items.filter((i) => {
     const c = (i.hsnCode || "").replace(/\D/g, "");
     return c.length >= 4 && !c.startsWith("99");
@@ -78,7 +79,12 @@ export function detectServiceBillFromContent(params: {
     };
   }
 
-  if (kwMatch && goodsHsnCount === 0 && (goodsUnitCount === 0 || /\b(service\s*invoice|freight|cha\b|rent|consultancy|audit|legal|amc|software|saas|cloud|broadband|electricity|insurance|commission|brokerage)\b/i.test(hay))) {
+  const hasGoodsTable =
+    /\bDescription\s+of\s+Goods\b/i.test(text) &&
+    /\bHSN\/SAC\b/i.test(text) &&
+    /\b(?!99)\d{6,8}\b/.test(text);
+
+  if (kwMatch && goodsHsnCount === 0 && !hasGoodsTable && (goodsUnitCount === 0 || /\b(service\s*invoice|freight|cha\b|rent|consultancy|audit|legal|amc|software|saas|cloud|broadband|electricity|insurance|commission|brokerage)\b/i.test(hay))) {
     return {
       billKind: "SERVICE_BILL",
       recommendedVoucherType: "JOURNAL",

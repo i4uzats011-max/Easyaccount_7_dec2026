@@ -285,7 +285,7 @@ export function SapErpApp({ initialData, initialSealedVouchers }: Props) {
   const [multiQueueToken, setMultiQueueToken] = useState(0);
   const [regSubSection, setRegSubSection] = useState<RegisterSubTab>("all");
   const [reportsViewMode, setReportsViewMode] = useState<"hub" | "classic" | "budgets" | "executive">("hub");
-  const [displayReportId, setDisplayReportId] = useState<string>("trial_balance");
+  const [displayReportId, setDisplayReportId] = useState<string>("reports_home");
   const [reportFromDate, setReportFromDate] = useState<string>("2026-04-01");
   const [reportToDate, setReportToDate] = useState<string>("2027-03-31");
   useEffect(() => {
@@ -316,7 +316,7 @@ export function SapErpApp({ initialData, initialSealedVouchers }: Props) {
     return () => clearTimeout(id);
   }, []);
   const [openReportTreeGroups, setOpenReportTreeGroups] = useState<Set<string>>(
-    () => new Set(["Core Statements", "Registers", "Inventory", "Statutory", "Audit"])
+    () => new Set(["Quick Access (Fast)", "Core Statements", "Registers", "Inventory", "Statutory", "Audit"])
   );
   const [bank2aMatches, setBank2aMatches] = useState<Array<{
     matchKey: string;
@@ -795,50 +795,53 @@ export function SapErpApp({ initialData, initialSealedVouchers }: Props) {
       if (fromOverride) params.set("fromDate", fromOverride);
       if (toOverride) params.set("toDate", toOverride);
 
-      const res = await fetch(`/api/accounting/bootstrap?${params.toString()}`, { cache: "no-store" });
+      const [res, liveRes] = await Promise.all([
+        fetch(`/api/accounting/bootstrap?${params.toString()}`, { cache: "no-store" }),
+        tId
+          ? fetch("/api/accounting/live", {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({ tenantId: tId }),
+            }).catch(() => null)
+          : Promise.resolve(null),
+      ]);
       if (!res.ok) return;
       const next = (await res.json().catch(() => null)) as WorkspacePayload | null;
       if (!next) return;
       setData(next);
 
-      if (next.activeTenant) {
-        const [liveRes, byosRes, s3Res] = await Promise.all([
-          fetch("/api/accounting/live", {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ tenantId: next.activeTenant.id }),
-          }),
-          fetch(`/api/byos/connections?tenantId=${next.activeTenant.id}`),
-          fetch(`/api/accounting/storage?tenantId=${next.activeTenant.id}`),
-        ]);
-        if (liveRes.ok) {
-          const liveJson = await liveRes.json().catch(() => null);
-          if (liveJson) setSealedVouchers(liveJson);
-        }
-        if (byosRes.ok) {
-          const byosJson = await byosRes.json().catch(() => null);
-          if (byosJson) setByosProviders(byosJson.providers ?? []);
-        }
-        if (s3Res.ok) {
-          const s3Json = await s3Res.json().catch(() => null);
-          if (s3Json) setS3Objects(s3Json.objects ?? []);
-        }
+      if (liveRes && liveRes.ok) {
+        const liveJson = await liveRes.json().catch(() => null);
+        if (liveJson) setSealedVouchers(liveJson);
+      } else if (next.activeTenant && next.activeTenant.id !== tId) {
+        fetch("/api/accounting/live", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ tenantId: next.activeTenant.id }),
+        })
+          .then((r) => (r.ok ? r.json().catch(() => null) : null))
+          .then((j) => j && setSealedVouchers(j))
+          .catch(() => {});
       }
     },
     [data.activeTenant?.id, selectedEntityId]
   );
 
+  // Defer secondary BYOS/Storage fetches so initial ERP workspace hydration stays snappy
   useEffect(() => {
-    if (data.activeTenant?.id) {
-      fetch(`/api/byos/connections?tenantId=${data.activeTenant.id}`)
+    const tid = data.activeTenant?.id;
+    if (!tid) return;
+    const timer = setTimeout(() => {
+      fetch(`/api/byos/connections?tenantId=${tid}`)
         .then((r) => (r.ok ? r.json() : null))
         .then((b) => b && setByosProviders(b.providers ?? []))
         .catch(() => {});
-      fetch(`/api/accounting/storage?tenantId=${data.activeTenant.id}`)
+      fetch(`/api/accounting/storage?tenantId=${tid}`)
         .then((r) => (r.ok ? r.json() : null))
         .then((s) => s && setS3Objects(s.objects ?? []))
         .catch(() => {});
-    }
+    }, 800);
+    return () => clearTimeout(timer);
   }, [data.activeTenant?.id]);
 
   // Dashboard Metrics
@@ -2501,6 +2504,16 @@ export function SapErpApp({ initialData, initialSealedVouchers }: Props) {
                 }> = item.id === "financials"
                   ? [
                       {
+                        group: "Quick Access (Fast)",
+                        items: [
+                          { key: "reports_home", label: "Reporting Home", run: () => { setReportsViewMode("hub"); setDisplayReportId("reports_home"); }, activeSub: reportsViewMode === "hub" && displayReportId === "reports_home" },
+                          { key: "all_ledgers", label: "All Ledgers (Fast)", run: () => { setReportsViewMode("hub"); setDisplayReportId("all_ledgers"); }, activeSub: reportsViewMode === "hub" && displayReportId === "all_ledgers" },
+                          { key: "stock_summary_fast", label: "Stock Summary (Fast)", run: () => { setReportsViewMode("hub"); setDisplayReportId("stock_summary_fast"); }, activeSub: reportsViewMode === "hub" && displayReportId === "stock_summary_fast" },
+                          { key: "negative_stock", label: "Negative Stock (Qty < 0)", run: () => { setReportsViewMode("hub"); setDisplayReportId("negative_stock"); }, activeSub: reportsViewMode === "hub" && displayReportId === "negative_stock" },
+                          { key: "exceptions_fast", label: "Exception Report (Fast)", run: () => { setReportsViewMode("hub"); setDisplayReportId("exceptions_fast"); }, activeSub: reportsViewMode === "hub" && displayReportId === "exceptions_fast" },
+                        ],
+                      },
+                      {
                         group: "Core Statements",
                         items: [
                           { key: "trial_balance", label: "Trial Balance", run: () => { setReportsViewMode("hub"); setDisplayReportId("trial_balance"); }, activeSub: reportsViewMode === "hub" && displayReportId === "trial_balance" },
@@ -2803,6 +2816,23 @@ export function SapErpApp({ initialData, initialSealedVouchers }: Props) {
                 ))}
               </select>
             )}
+            <button
+              type="button"
+              onClick={() => {
+                setActiveTab("financials");
+                setReportsViewMode("hub");
+                setDisplayReportId("all_ledgers");
+              }}
+              className={`inline-flex items-center gap-1 rounded-lg border px-2.5 py-1.5 text-xs font-semibold transition ${
+                activeTab === "financials" && reportsViewMode === "hub" && displayReportId === "all_ledgers"
+                  ? "border-[#4c3cce] bg-[#4c3cce] text-white shadow-sm"
+                  : "border-indigo-200 bg-indigo-50 text-[#4c3cce] hover:bg-indigo-100"
+              }`}
+              title="Open Fast Fuzzy Ledger Directory (All Ledgers)"
+            >
+              <BookOpen className="h-3.5 w-3.5" />
+              <span>Ledgers</span>
+            </button>
             <button
               type="button"
               onClick={() => openCreateInvoice("PURCHASE")}
@@ -4390,7 +4420,7 @@ export function SapErpApp({ initialData, initialSealedVouchers }: Props) {
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-slate-100">
-                      {entityAccounts.map((a) => {
+                      {entityAccounts.slice(0, 120).map((a) => {
                         const grpCo = groupOfCompanyTags[a.id] || groupOfCompanyTags[a.name.trim().toLowerCase()] || "";
                         return (
                         <tr key={a.id} className="hover:bg-slate-50">
@@ -4444,6 +4474,11 @@ export function SapErpApp({ initialData, initialSealedVouchers }: Props) {
                       })}
                     </tbody>
                   </table>
+                  {entityAccounts.length > 120 && (
+                    <div className="px-3 py-1.5 bg-amber-50 border-t border-amber-200 text-[11px] text-amber-900 font-medium">
+                      Showing first 120 of {entityAccounts.length.toLocaleString("en-IN")} ledgers for instant rendering. Open <strong>Reports → All Ledgers (Fast)</strong> for full search &amp; pagination across all ledgers.
+                    </div>
+                  )}
                 </div>
               </div>
 
@@ -4830,11 +4865,13 @@ export function SapErpApp({ initialData, initialSealedVouchers }: Props) {
                         onChange={(e) => setDebitAccountId(e.target.value)}
                         className="flex-1 min-w-0 rounded-lg border border-slate-300 px-2.5 py-2"
                       >
-                        {entityAccounts.map((a) => (
-                          <option key={a.id} value={a.id}>
-                            {a.name}
-                          </option>
-                        ))}
+                        {entityAccounts
+                          .filter((a, idx) => idx < 150 || a.id === debitAccountId)
+                          .map((a) => (
+                            <option key={a.id} value={a.id}>
+                              {a.name}
+                            </option>
+                          ))}
                       </select>
                       <button
                         type="button"
@@ -4858,11 +4895,13 @@ export function SapErpApp({ initialData, initialSealedVouchers }: Props) {
                         onChange={(e) => setCreditAccountId(e.target.value)}
                         className="flex-1 min-w-0 rounded-lg border border-slate-300 px-2.5 py-2"
                       >
-                        {entityAccounts.map((a) => (
-                          <option key={a.id} value={a.id}>
-                            {a.name}
-                          </option>
-                        ))}
+                        {entityAccounts
+                          .filter((a, idx) => idx < 150 || a.id === creditAccountId)
+                          .map((a) => (
+                            <option key={a.id} value={a.id}>
+                              {a.name}
+                            </option>
+                          ))}
                       </select>
                       <button
                         type="button"
@@ -5199,7 +5238,6 @@ export function SapErpApp({ initialData, initialSealedVouchers }: Props) {
                   onChangePeriod={(f, t) => {
                     setReportFromDate(f);
                     setReportToDate(t);
-                    void reloadWorkspace(data.activeTenant?.id, selectedEntityId, f, t);
                   }}
                   onNavigateTab={(t) => setActiveTab(t)}
                   onOpenInStudio={(vid) => {

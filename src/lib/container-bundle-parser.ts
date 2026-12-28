@@ -204,9 +204,10 @@ export function parseCommercialInvoiceText(layoutText: string): ParsedInvoicePdf
   const full = layoutText;
 
   const invNo =
-    full.match(/Invoice\s*No\.?\s*[:\-]?\s*([A-Z0-9\/\-]{4,28})/i)?.[1]?.trim() || "";
+    full.match(/(?:Invoice|Inv\.?)\s*No\.?\s*[:\-]?\s*([A-Z0-9\/\-]{3,28})/i)?.[1]?.trim() || "";
   const rawDate =
-    full.match(/Invoice\s*No[\s\S]{0,140}?Date\s*[:\-]?\s*(\d{1,2}[\/\-]\d{1,2}[\/\-]20\d{2}|20\d{2}-\d{2}-\d{2})/i)?.[1] ||
+    full.match(/(?:Invoice|Inv\.?)\s*No[\s\S]{0,160}?Date\s*[:\-]?\s*(\d{1,2}[\/\-]\d{1,2}[\/\-]20\d{2}|20\d{2}-\d{2}-\d{2})/i)?.[1] ||
+    full.match(/(?:^|\n)\s*Date\s*[:\-]?\s*(\d{1,2}[\/\-]\d{1,2}[\/\-]20\d{2})/i)?.[1] ||
     full.match(/\b(\d{2}[\/\-]\d{2}[\/\-]20\d{2})\b/)?.[1] ||
     "";
   const invoiceDate =
@@ -259,10 +260,10 @@ export function parseCommercialInvoiceText(layoutText: string): ParsedInvoicePdf
       if (rawNm && /[A-Za-z]{3,}/.test(rawNm)) exporterName = rawNm;
       continue;
     }
-    if (/^CONSIGNEE\s*:/i.test(t)) {
+    if (/^(CONSIGNEE|BILL\s*TO|BUYER)\s*:/i.test(t)) {
       inExporter = false;
       inConsignee = true;
-      const nm = t.replace(/^CONSIGNEE\s*:\s*/i, "").split(/\s{3,}|BL No/i)[0].trim();
+      const nm = t.replace(/^(?:CONSIGNEE|BILL\s*TO|BUYER)\s*:\s*/i, "").split(/\s{3,}|BL No|Balance Due/i)[0].trim();
       if (nm) consigneeName = nm;
       continue;
     }
@@ -272,24 +273,40 @@ export function parseCommercialInvoiceText(layoutText: string): ParsedInvoicePdf
       inConsignee = false;
       continue;
     }
-    if (/^(Payment Terms|Country of Origi|S\.NO\.)/i.test(t)) {
+    if (/^(Payment Terms|Country of Origi|S\.NO\.|Sr\.?\s*No\.?|Item\s+Descri)/i.test(t)) {
       inExporter = false;
       inConsignee = false;
       continue;
     }
     if (inExporter) {
       const seg = t.split(/\s{4,}|Date\s+\d|Container No|BL No/i)[0].trim();
-      if (!exporterName && seg && !/^ADD\s*:/i.test(seg) && /[A-Za-z]{3,}/.test(seg)) {
-        exporterName = seg;
+      const cleanedSeg = seg
+        .replace(/^(?:Shipper\s*\/\s*Exporter|Exporter|Shipper)\s*[:\-]?\s*/i, "")
+        .replace(/[\u4e00-\u9fff\u3000-\u303f\uff00-\uffef]+/g, " ")
+        .replace(/\s+/g, " ")
+        .trim();
+      if (!exporterName && cleanedSeg && !/^ADD\s*:/i.test(cleanedSeg) && /[A-Za-z]{3,}/.test(cleanedSeg)) {
+        exporterName = cleanedSeg;
       } else {
         const cleanAddr = seg.replace(/^ADD\s*:\s*/i, "").trim();
         if (cleanAddr) exporterAddrParts.push(cleanAddr);
       }
     }
     if (inConsignee) {
-      const seg = t.split(/\s{4,}|BL No|Vassel|Vessel|NGP|Port of/i)[0].trim();
+      const seg = t.split(/\s{4,}|BL No|Vassel|Vessel|NGP|Port of|Balance Due/i)[0].trim();
       if (!consigneeName && seg && /[A-Za-z]{3,}/.test(seg)) consigneeName = seg;
       else if (seg) consigneeAddrParts.push(seg);
+    }
+  }
+  // Fallback for commercial invoices without an explicit "EXPORTER:" label (e.g. UNIBEST / inv-078 / inv-079)
+  if (!exporterName) {
+    for (const ln of lines.slice(0, 10)) {
+      const t = ln.trim().split(/\s{4,}|Inv\.?\s*No|Invoice\s*No/i)[0].trim();
+      if (!t || /^(INVOICE|COMMERCIAL\s*INVOICE|PROFORMA\s*INVOICE|TAX\s*INVOICE|PACKING\s*LIST|BILL\s*TO|CONSIGNEE|DATE)/i.test(t)) continue;
+      if (/[A-Za-z]{3,}/.test(t) && /\b(LTD|LIMITED|CO\.?|CORP|TRADING|LOGISTICS|ENTERPRISE|IMPEX|EXPORT|IMPORT|GROUP|HK|INC|LLC)\b/i.test(t)) {
+        exporterName = t.replace(/,\s*$/, "").trim();
+        break;
+      }
     }
   }
 
@@ -302,13 +319,12 @@ export function parseCommercialInvoiceText(layoutText: string): ParsedInvoicePdf
   const items: ParsedInvoicePdfData["items"] = [];
   for (let i = 0; i < lines.length; i++) {
     const ln = lines[i];
-    // Typical column line: "   1   FOOD PAN   3491.60   PCS   7902.00   0.300   2370.60"
+    // Typical 7-col line: "   1   FOOD PAN   3491.60   PCS   7902.00   0.300   2370.60"
     const m = ln.match(
       /^\s*(\d{1,3})\s{2,}(.+?)\s{2,}([\d,.]+)\s+([A-Za-z.]{2,8})\s+([\d,.]+)\s+([\d,.]+)\s+([\d,.]+)\s*$/
     );
     if (m) {
       let desc = m[2].replace(/\s+/g, " ").trim();
-      // Check next line for wrapped product description tail (without starting serial/total)
       const nextLn = lines[i + 1] || "";
       const cont = nextLn.match(/^\s{6,55}([A-Za-z][A-Za-z0-9\s\-()\/]{1,40})\s*$/);
       if (cont && !/CARTOON|TOTAL|Declaration|STAMP|SUBTOTAL/i.test(cont[1])) {
@@ -323,6 +339,28 @@ export function parseCommercialInvoiceText(layoutText: string): ParsedInvoicePdf
         rateForex: numVal(m[6]),
         amountForex: numVal(m[7]),
       });
+      continue;
+    }
+    // 6-col older format (e.g. UNIBEST / inv-078 / inv-079):
+    // "   1   CAR HORN   DOZ   425.00   4.000   1700.00"
+    const m6 = ln.match(
+      /^\s*(\d{1,3})\s{2,}(.+?)\s{2,}(PCS|DOZ|DZN|KGS|KG|NOS|SET|SETS|MTR|BOX|CTN|PAIR|PAIRS|ROL|ROLL|BAG|PKT|LTR|GMS|GRS|MT)\s+([\d,.]+)\s+([\d,.]+)\s+([\d,.]+)\s*$/i
+    );
+    if (m6) {
+      const qty = numVal(m6[4]);
+      const rateFx = numVal(m6[5]);
+      const amtFx = numVal(m6[6]);
+      if (qty > 0 && amtFx > 0 && Math.abs(qty * rateFx - amtFx) <= Math.max(2, amtFx * 0.05)) {
+        items.push({
+          sno: Number(m6[1]),
+          description: m6[2].replace(/\s+/g, " ").trim(),
+          netWtKg: m6[3].toUpperCase().startsWith("KG") ? qty : 0,
+          unit: m6[3].replace(/\./g, "").toUpperCase(),
+          qty,
+          rateForex: rateFx,
+          amountForex: amtFx,
+        });
+      }
     }
   }
 
@@ -333,7 +371,12 @@ export function parseCommercialInvoiceText(layoutText: string): ParsedInvoicePdf
   return {
     invoiceNo: invNo,
     invoiceDate,
-    exporterName: exporterName || "Overseas Supplier",
+    exporterName:
+      (exporterName || "Overseas Supplier")
+        .replace(/^(?:Shipper\s*\/\s*Exporter|Exporter|Shipper)\s*[:\-]?\s*/i, "")
+        .replace(/[\u4e00-\u9fff\u3000-\u303f\uff00-\uffef]+/g, " ")
+        .replace(/\s+/g, " ")
+        .trim() || "Overseas Supplier",
     exporterAddress: exporterAddrParts.join(", "),
     countryOfOrigin,
     consigneeName,
@@ -660,6 +703,16 @@ function parseBoePart3Duties(text: string): ParsedBoeItemDuty[] {
       const calcIgst = Number(((calcTaxBase * igstRate) / 100).toFixed(2));
       if (igstAmount > 0 && Math.abs(calcIgst - igstAmount) <= 0.35) {
         igstAmount = calcIgst;
+      } else if (igstAmount > 0 && calcTaxBase > 0) {
+        // Cross-check parsed IGST rate against actual BOE Part-III ratio in case column offset drifted
+        const actualPct = (igstAmount / calcTaxBase) * 100;
+        if (Math.abs(actualPct - igstRate) > 1.5) {
+          const nearestSlab = [0, 0.25, 1.5, 3, 5, 12, 18, 28, 40].reduce(
+            (best, r) => (Math.abs(r - actualPct) < Math.abs(best - actualPct) ? r : best),
+            igstRate
+          );
+          if (Math.abs(nearestSlab - actualPct) <= 1.2) igstRate = nearestSlab;
+        }
       }
     }
 
@@ -700,8 +753,8 @@ export function parseBoeOcrText(ocrText: string): ParsedBoePdfData {
 
   const gstin = text.match(/\b([0-9]{2}[A-Z]{5}[0-9]{4}[A-Z][1-9A-Z]Z[0-9A-Z])\b/)?.[1] || "";
   const fxMatch =
-    text.match(/[17lI]\s*(USD|EUR|GBP|CNY|AED)\s*[=\-]\s*([\d,.]+)\s*INR/i) ||
-    text.match(/(USD|EUR|GBP|CNY|AED)\s*=\s*([\d,.]+)/i);
+    text.match(/[17lI]\s*(USD|EUR|GBP|CNY|AED|JPY|HKD|SGD|CHF|AUD|CAD)\s*[=\-]\s*([\d,.]+)\s*INR/i) ||
+    text.match(/(USD|EUR|GBP|CNY|AED|JPY|HKD|SGD|CHF|AUD|CAD)\s*=\s*([\d,.]+)/i);
   const invoiceCurrency = (fxMatch?.[1] || "USD").toUpperCase();
   const exchangeRate = numVal(fxMatch?.[2]);
 
@@ -1007,10 +1060,13 @@ export function buildContainerBundleDraft(params: {
   const { invoice, packing, boe, spreadsheetDraft, ewayDraft } = params;
   const baseSheet = spreadsheetDraft || ewayDraft || null;
 
-  const exRate = boe?.exchangeRate || baseSheet?.exchangeRate || 85.5;
+  const exRate = boe?.exchangeRate || baseSheet?.exchangeRate || 0;
   const currencyCode = invoice?.currencyCode || boe?.invoiceCurrency || baseSheet?.currencyCode || "USD";
   const partyName =
-    invoice?.exporterName || boe?.supplierName || baseSheet?.partyName || "Overseas Supplier";
+    (invoice?.exporterName && invoice.exporterName !== "Overseas Supplier" ? invoice.exporterName : "") ||
+    boe?.supplierName ||
+    baseSheet?.partyName ||
+    "Overseas Supplier";
   const invoiceNo = invoice?.invoiceNo || boe?.invoiceNo || baseSheet?.invoiceNo || "";
   const boeNo = boe?.boeNo || baseSheet?.boeOrShippingBillNo || ewayDraft?.boeOrShippingBillNo || "";
   const boeDate = boe?.boeDate || baseSheet?.boeOrShippingBillDate || "";
@@ -1029,10 +1085,17 @@ export function buildContainerBundleDraft(params: {
     baseSheet?.totalForex ||
     0;
 
-  if (invoice && invoice.items.length > 0) {
+  const boeList = boe?.itemHsnMatches || [];
+  const invoiceHasCompleteLines =
+    Boolean(invoice && invoice.items.length > 0) &&
+    (boeList.length === 0 || invoice!.items.length >= boeList.length);
+  const sheetHasGoodCoverage =
+    Boolean(baseSheet && baseSheet.lines.length > 0) &&
+    (boeList.length === 0 || baseSheet!.lines.length >= boeList.length);
+
+  if (invoiceHasCompleteLines && invoice) {
     // 1-to-1 exclusive matching between commercial invoice lines and BOE Part-III items
     // prevents ever double-counting a BOE line's AV/BCD/SWS/CAIDC across two invoice items.
-    const boeList = boe?.itemHsnMatches || [];
     const matchedBoeByInvIdx = new Array<ParsedBoeItemDuty | null>(invoice.items.length).fill(null);
     const usedBoeIndices = new Set<number>();
 
@@ -1223,7 +1286,7 @@ export function buildContainerBundleDraft(params: {
       });
       rawBoeDescriptions.push((h.description || "").trim());
     }
-  } else if (boe && boe.itemHsnMatches.length > 0 && !baseSheet) {
+  } else if (boe && boe.itemHsnMatches.length > 0 && !sheetHasGoodCoverage) {
     for (const h of boe.itemHsnMatches) {
       const qty = h.cQty || 1;
       const rateFx = h.unitPriceForex || (qty > 0 && h.amountForex > 0 ? Number((h.amountForex / qty).toFixed(4)) : 0);
@@ -1279,10 +1342,27 @@ export function buildContainerBundleDraft(params: {
         : null;
       if (hit) usedSheetBoeIndices.add(hit.index);
       const hsnMatch = hit?.match || null;
+      const hasBoeMatch =
+        Boolean(hsnMatch) &&
+        ((hsnMatch!.assessableValueInr || 0) > 0 || (hsnMatch!.igstAmount || 0) > 0);
       lines.push({
         ...sl,
-        hsnCode: sl.hsnCode || hsnMatch?.hsnCode || "",
-        gstRate: hsnMatch && typeof hsnMatch.igstRate === "number" && Number.isFinite(hsnMatch.igstRate) ? hsnMatch.igstRate : sl.gstRate,
+        hsnCode: hsnMatch?.hsnCode || sl.hsnCode || "",
+        assessableValueInr:
+          hasBoeMatch && hsnMatch!.assessableValueInr > 0
+            ? hsnMatch!.assessableValueInr
+            : sl.assessableValueInr,
+        bcdAmountInr: hasBoeMatch ? hsnMatch!.bcdAmount : sl.bcdAmountInr,
+        swsAmountInr: hasBoeMatch ? hsnMatch!.swsAmount : sl.swsAmountInr,
+        caidcAmountInr: hasBoeMatch ? hsnMatch!.caidcAmount || 0 : sl.caidcAmountInr,
+        otherCustomDutyInr: hasBoeMatch ? hsnMatch!.otherCustomDutyAmount || 0 : sl.otherCustomDutyInr,
+        hasExplicitBoeDuties: hasBoeMatch ? true : sl.hasExplicitBoeDuties,
+        gstRate:
+          hsnMatch && typeof hsnMatch.igstRate === "number" && Number.isFinite(hsnMatch.igstRate)
+            ? hsnMatch.igstRate
+            : sl.gstRate,
+        gstAmountInr:
+          hasBoeMatch && hsnMatch!.igstAmount > 0 ? hsnMatch!.igstAmount : sl.gstAmountInr,
       });
       rawBoeDescriptions.push((hsnMatch?.description || sl.itemName || "").trim());
     }
@@ -1355,6 +1435,10 @@ export function buildContainerBundleDraft(params: {
     INTKD6: "110020",
     INDEL4: "110037",
     INDAD6: "201306",
+    INCPL6: "203207",
+    INDER6: "203207",
+    INAPL6: "203207",
+    INGHR6: "122505",
     INGGN6: "122505",
     INPAV1: "365560",
     INBOM1: "400001",
@@ -1374,7 +1458,7 @@ export function buildContainerBundleDraft(params: {
   return {
     entryMode: "IMPORT_PURCHASE",
     voucherType: "PURCHASE",
-    sourceFormat: "BOOK1_IMPORT_WORKBOOK",
+    sourceFormat: !boe && !invoice && baseSheet ? baseSheet.sourceFormat : "PDF_CONTAINER_BUNDLE",
     postingDate,
     invoiceNo,
     boeOrShippingBillNo: boeNo,

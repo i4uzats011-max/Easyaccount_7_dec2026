@@ -205,7 +205,11 @@ function mulMat(a: Matrix6, b: Matrix6): Matrix6 {
   ];
 }
 
-function parseContentStreamToRuns(content: string, globalCmap: Map<number, string>): PositionedRun[] {
+function parseContentStreamToRuns(
+  content: string,
+  globalCmap: Map<number, string>,
+  fontNameCmaps?: Map<string, Map<number, string>>
+): PositionedRun[] {
   const runs: PositionedRun[] = [];
   const gStack: Matrix6[] = [];
   let ctm: Matrix6 = [1, 0, 0, 1, 0, 0];
@@ -213,7 +217,21 @@ function parseContentStreamToRuns(content: string, globalCmap: Map<number, strin
   let tlm: Matrix6 = [1, 0, 0, 1, 0, 0];
   let leading = 0;
   let fontSize = 8;
+  let activeFontName = "";
+  let lastNameToken = "";
   let inText = false;
+
+  const mapLiteralWithFontCmap = (s: string): string => {
+    const fMap = activeFontName && fontNameCmaps ? fontNameCmaps.get(activeFontName) : undefined;
+    if (!fMap || fMap.size === 0) return s;
+    let out = "";
+    for (let k = 0; k < s.length; k++) {
+      const code = s.charCodeAt(k);
+      const mapped = fMap.get(code);
+      out += mapped !== undefined ? mapped : s[k];
+    }
+    return out;
+  };
 
   const nums: number[] = [];
   const emitText = (txt: string) => {
@@ -252,7 +270,7 @@ function parseContentStreamToRuns(content: string, globalCmap: Map<number, strin
         i++;
       }
     }
-    return unescapePdfLiteral(buf);
+    return mapLiteralWithFontCmap(unescapePdfLiteral(buf));
   };
   const readHex = (): string => {
     i++; // skip '<'
@@ -334,7 +352,9 @@ function parseContentStreamToRuns(content: string, globalCmap: Map<number, strin
     // Name '/...'
     if (ch === 47) {
       i++;
+      const nSt = i;
       while (i < len && content.charCodeAt(i) > 32 && !"()<>[]{}/%".includes(content[i])) i++;
+      lastNameToken = content.slice(nSt, i);
       continue;
     }
     // Number
@@ -377,6 +397,7 @@ function parseContentStreamToRuns(content: string, globalCmap: Map<number, strin
       pendingStrings.length = 0;
     } else if (op === "Tf" && nums.length >= 1) {
       fontSize = Math.abs(nums[nums.length - 1]) || 8;
+      if (lastNameToken) activeFontName = lastNameToken;
       nums.length = 0;
     } else if (op === "TL" && nums.length >= 1) {
       leading = nums[nums.length - 1];
@@ -445,17 +466,36 @@ function layoutRunsToText(runs: PositionedRun[]): string {
   for (const row of rows) {
     row.runs.sort((a, b) => a.x - b.x);
     let line = "";
+    let prevRightX = 0;
     let prevRightCol = 0;
     for (const r of row.runs) {
+      const txt = r.text.trim();
+      if (!txt) continue;
       // Scale x points (~30..580) onto a ~165-char layout grid matching pdftotext -layout column spacing
       const startCol = Math.max(0, Math.round((r.x - 24) / 3.4));
+      const estWidth = Math.max(txt.length * r.fontSize * 0.48, r.fontSize * 0.35);
       if (line.length === 0) {
-        line = " ".repeat(Math.min(20, startCol)) + r.text.trim();
+        line = " ".repeat(Math.min(20, startCol)) + txt;
         prevRightCol = line.length;
+        prevRightX = r.x + estWidth;
       } else {
-        const gap = Math.max(startCol - prevRightCol, 2);
-        line += " ".repeat(Math.min(120, gap)) + r.text.trim();
+        const ptGap = r.x - prevRightX;
+        const fs = Math.max(5, Math.min(18, r.fontSize || 8));
+        // Keep tight-kerning / single-glyph PDF runs (e.g. NIC E-Way Bill "G"+"S"+"T"+"I"+"N") joined without fake spaces!
+        let sep = "";
+        if (txt.length <= 2 && ptGap < fs * 0.32 && prevRightX > 0 && r.x >= prevRightX - fs * 0.45) {
+          sep = "";
+        } else if (ptGap < fs * 0.22 && r.x >= prevRightX - fs * 0.45) {
+          sep = "";
+        } else if (ptGap < fs * 0.95) {
+          sep = " ";
+        } else {
+          const gap = Math.max(startCol - prevRightCol, ptGap > fs * 1.8 ? 2 : 1);
+          sep = " ".repeat(Math.min(120, gap));
+        }
+        line += sep + txt;
         prevRightCol = line.length;
+        prevRightX = Math.max(prevRightX, r.x + estWidth);
       }
     }
     if (line.trim()) lines.push(line.replace(/\s+$/, ""));
@@ -475,6 +515,24 @@ export function extractPdfLayoutPagesPureNode(buf: Buffer, maxPages = 120): stri
   const budget = { used: 0 };
   const decodedStreams: Array<{ dict: string; text: string }> = [];
   const globalCmap = new Map<number, string>();
+  const cmapByObjNum = new Map<number, Map<number, string>>();
+
+  // Index Font object -> ToUnicode stream object number and Resource FontName -> Font object number
+  const fontObjToCmapObj = new Map<number, number>();
+  for (const fm of s.matchAll(/(\d+)\s+0\s+obj\s*<<([^>]*?\/ToUnicode\s+(\d+)\s+0\s+R[^>]*?)>>/g)) {
+    const fObj = Number(fm[1]);
+    const tuObj = Number(fm[3]);
+    if (Number.isFinite(fObj) && Number.isFinite(tuObj)) fontObjToCmapObj.set(fObj, tuObj);
+  }
+  const fontNameToObjNum = new Map<string, number>();
+  for (const rm of s.matchAll(/\/Font\s*<<([^>]+)>>/g)) {
+    for (const pair of rm[1].matchAll(/\/([A-Za-z0-9_+\-]+)\s+(\d+)\s+0\s+R/g)) {
+      const fObj = Number(pair[2]);
+      if (fontObjToCmapObj.has(fObj) && !fontNameToObjNum.has(pair[1])) {
+        fontNameToObjNum.set(pair[1], fObj);
+      }
+    }
+  }
 
   for (const m of s.matchAll(/\bstream\r?\n/g)) {
     const st = m.index! + m[0].length;
@@ -483,12 +541,15 @@ export function extractPdfLayoutPagesPureNode(buf: Buffer, maxPages = 120): stri
     const prefix = s.slice(Math.max(0, m.index! - 1200), m.index!);
     const lastObj = prefix.lastIndexOf("obj");
     const dict = lastObj >= 0 ? prefix.slice(lastObj) : prefix;
+    const objNumMatch = prefix.match(/(\d+)\s+0\s+obj\b(?![\s\S]*\b\d+\s+0\s+obj\b)/);
+    const objNum = objNumMatch ? Number(objNumMatch[1]) : NaN;
     const rawBody = s.slice(st, end);
     const out = decodeStreamBytes(dict, rawBody, budget);
     if (!out) continue;
     const text = out.toString("latin1");
     if (text.includes("beginbfchar") || text.includes("beginbfrange")) {
       const sub = parseToUnicodeCmap(text);
+      if (Number.isFinite(objNum) && sub.size > 0) cmapByObjNum.set(objNum, sub);
       for (const [k, v] of sub.entries()) {
         if (!globalCmap.has(k)) globalCmap.set(k, v);
       }
@@ -499,12 +560,19 @@ export function extractPdfLayoutPagesPureNode(buf: Buffer, maxPages = 120): stri
     }
   }
 
+  const fontNameCmaps = new Map<string, Map<number, string>>();
+  for (const [fName, fObj] of fontNameToObjNum.entries()) {
+    const tuObj = fontObjToCmapObj.get(fObj);
+    const cm = tuObj !== undefined ? cmapByObjNum.get(tuObj) : undefined;
+    if (cm) fontNameCmaps.set(fName, cm);
+  }
+
   const pages: string[] = [];
   for (const ds of decodedStreams) {
     if (pages.length >= maxPages) break;
     // Skip tiny digital signature stamp streams
     if (/Digitally signed by DS CENTRAL BOARD/i.test(ds.text) && ds.text.length < 1000) continue;
-    const runs = parseContentStreamToRuns(ds.text, globalCmap);
+    const runs = parseContentStreamToRuns(ds.text, globalCmap, fontNameCmaps);
     const layout = layoutRunsToText(runs);
     if (layout.trim().length >= 20) pages.push(layout);
   }

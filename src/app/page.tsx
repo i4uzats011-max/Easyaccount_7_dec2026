@@ -4,9 +4,8 @@ import Link from "next/link";
 import { redirect } from "next/navigation";
 import { connection } from "next/server";
 import {
-  computeFinancialStatements,
   ensureTenantAccess,
-  getTenantWorkspaceData,
+  getBootstrapBundle,
   getUserTenants,
 } from "@/lib/accounting";
 import { auth } from "@/lib/auth/server";
@@ -186,15 +185,14 @@ async function AuthenticatedWorkspace({
     realAccess = await ensureTenantAccess(activeTenant.id, user.id, user.email);
     if (realAccess) {
       const branchEntityId = realAccess.permissions.entityId || null;
-      const [ws, fin, sealed] = await Promise.all([
-        getTenantWorkspaceData(activeTenant.id, branchEntityId, {
+      const [bundle, sealed] = await Promise.all([
+        getBootstrapBundle(activeTenant.id, branchEntityId, {
           strictBranchOnly: Boolean(branchEntityId),
         }),
-        computeFinancialStatements(activeTenant.id, branchEntityId),
         branchEntityId ? Promise.resolve(null) : sealLiveVouchersQuery(activeTenant.id),
       ]);
-      workspace = ws;
-      financials = fin;
+      workspace = bundle.workspace;
+      financials = bundle.financials;
       sealedQuery = sealed;
     }
   }

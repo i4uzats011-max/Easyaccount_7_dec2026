@@ -1,0 +1,1467 @@
+import { NextResponse, connection } from "next/server";
+import { sql, type SQL } from "drizzle-orm";
+import { db } from "@/db";
+import { ensureErpSchemaReady, ensureTenantAccess } from "@/lib/accounting";
+import { requireSessionUser } from "@/lib/auth/server";
+import { csvSafeCell } from "@/lib/csv-safe";
+import { fuzzyScoreText } from "@/lib/fuzzy-ledger-search";
+import {
+  classifySameGstinCluster,
+  FULL_GSTIN_REGEX,
+  type GstinNameVariantInput,
+} from "@/lib/same-gstin-matcher";
+
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
+
+type RowObj = Record<string, unknown>;
+
+function rowsOf<T = RowObj>(res: unknown): T[] {
+  if (Array.isArray(res)) return res as T[];
+  if (res && typeof res === "object" && "rows" in res && Array.isArray((res as { rows?: unknown }).rows)) {
+    return (res as { rows: T[] }).rows;
+  }
+  return [];
+}
+
+function defaultFyDates(): { from: string; to: string } {
+  const now = new Date(Date.now() + 330 * 60_000);
+  const sy = now.getUTCMonth() >= 3 ? now.getUTCFullYear() : now.getUTCFullYear() - 1;
+  return { from: `${sy}-04-01`, to: `${sy + 1}-03-31` };
+}
+
+function todayIstStr(): string {
+  const now = new Date(Date.now() + 330 * 60_000);
+  const y = now.getUTCFullYear();
+  const m = String(now.getUTCMonth() + 1).padStart(2, "0");
+  const d = String(now.getUTCDate()).padStart(2, "0");
+  return `${y}-${m}-${d}`;
+}
+
+function entityInClause(col: SQL, entityIds: string[]): SQL {
+  if (entityIds.length === 0) return sql`TRUE`;
+  return sql`${col} IN (${sql.join(entityIds.map((id) => sql`${id}::uuid`), sql`, `)})`;
+}
+
+function csvResponse(filename: string, headers: string[], rows: Array<Array<unknown>>) {
+  const body =
+    "\uFEFF" +
+    [headers.map(csvSafeCell).join(","), ...rows.map((r) => r.map(csvSafeCell).join(","))].join("\n");
+  return new NextResponse(body, {
+    status: 200,
+    headers: {
+      "Content-Type": "text/csv; charset=utf-8",
+      "Content-Disposition": `attachment; filename="${filename.replace(/[^a-zA-Z0-9._-]/g, "_")}"`,
+      "Cache-Control": "no-store",
+    },
+  });
+}
+
+function signedOpeningExpr(alias = "a"): SQL {
+  const raw = sql.raw(alias);
+  return sql`(CASE WHEN UPPER(COALESCE(${raw}.opening_balance_type, 'DR')) = 'CR' THEN -ABS(COALESCE(${raw}.opening_balance::numeric, 0)) ELSE ABS(COALESCE(${raw}.opening_balance::numeric, 0)) END)`;
+}
+
+function ledgerGroupFilterSql(groupFilter: string): SQL {
+  switch (groupFilter.toUpperCase()) {
+    case "ASSETS":
+      return sql`UPPER(COALESCE(a.account_group,'')) = 'ASSET'`;
+    case "LIABILITIES":
+      return sql`UPPER(COALESCE(a.account_group,'')) IN ('LIABILITY','EQUITY')`;
+    case "INCOME":
+      return sql`UPPER(COALESCE(a.account_group,'')) = 'REVENUE'`;
+    case "EXPENSES":
+      return sql`UPPER(COALESCE(a.account_group,'')) = 'EXPENSE'`;
+    case "CASH_BANK":
+      return sql`(COALESCE(a.is_bank_account, false) = true OR a.sub_group ILIKE '%cash%' OR a.parent_group_name ILIKE '%cash%' OR a.sub_group ILIKE '%bank%' OR a.parent_group_name ILIKE '%bank%')`;
+    case "SUNDRY_DEBTORS":
+      return sql`(a.parent_group_name ILIKE '%debtor%' OR a.sub_group ILIKE '%debtor%' OR a.sub_group ILIKE '%receivable%')`;
+    case "SUNDRY_CREDITORS":
+      return sql`(a.parent_group_name ILIKE '%creditor%' OR a.sub_group ILIKE '%creditor%' OR a.sub_group ILIKE '%payable%')`;
+    case "DUTIES_TAXES":
+      return sql`(a.parent_group_name ILIKE '%duties%' OR a.parent_group_name ILIKE '%tax%' OR a.sub_group ILIKE '%gst%' OR a.sub_group ILIKE '%tds%' OR a.sub_group ILIKE '%duties%')`;
+    default:
+      return sql`TRUE`;
+  }
+}
+
+export async function GET(request: Request) {
+  await connection();
+  const user = await requireSessionUser();
+  if (!user) return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+
+  const url = new URL(request.url);
+  const tenantId = (url.searchParams.get("tenantId") || "").trim();
+  if (!tenantId || !UUID_RE.test(tenantId)) {
+    return NextResponse.json({ error: "Valid tenantId UUID required" }, { status: 400 });
+  }
+
+  const access = await ensureTenantAccess(tenantId, user.id, user.email);
+  if (!access) return NextResponse.json({ error: "Forbidden" }, { status: 403 });
+
+  await ensureErpSchemaReady();
+
+  const entityIdsParam = (url.searchParams.get("entityIds") || url.searchParams.get("entityId") || "").trim();
+  const rawEntityIds =
+    entityIdsParam && entityIdsParam.toUpperCase() !== "ALL"
+      ? entityIdsParam
+          .split(",")
+          .map((s) => s.trim())
+          .filter((s) => s && s.toUpperCase() !== "ALL" && UUID_RE.test(s))
+      : [];
+  const branchEntityId = access.permissions.entityId;
+  if (branchEntityId && rawEntityIds.some((id) => id !== branchEntityId)) {
+    return NextResponse.json({ error: "Forbidden for requested branch/entity." }, { status: 403 });
+  }
+  const entityIds = branchEntityId ? [branchEntityId] : rawEntityIds;
+
+  const mode = (url.searchParams.get("mode") || "home").trim().toLowerCase();
+  const fy = defaultFyDates();
+  const fromParam = (url.searchParams.get("from") || "").trim();
+  const toParam = (url.searchParams.get("to") || "").trim();
+  const from = DATE_RE.test(fromParam) ? fromParam : fy.from;
+  const to = DATE_RE.test(toParam) ? toParam : fy.to;
+  const search = (url.searchParams.get("search") || "").trim();
+  const includeOptional = url.searchParams.get("includeOptional") === "true";
+  const page = Math.max(1, Number(url.searchParams.get("page") || "1") || 1);
+  const pageSize = Math.min(200, Math.max(10, Number(url.searchParams.get("pageSize") || "50") || 50));
+  const offset = (page - 1) * pageSize;
+  const exportCsv = url.searchParams.get("exportCsv") === "true";
+  const today = todayIstStr();
+
+  const statusCond = includeOptional
+    ? sql`v.status IN ('POSTED', 'OPTIONAL')`
+    : sql`v.status = 'POSTED'`;
+  const vchEntCond = entityInClause(sql`v.entity_id`, entityIds);
+  const coaEntCond = entityInClause(sql`a.entity_id`, entityIds);
+  const itemEntCond = entityInClause(sql`i.entity_id`, entityIds);
+
+  try {
+    // ── 1. REPORTING HOME (4 parallel fast aggregates, ~350ms) ──
+    if (mode === "home") {
+      const [ledRes, stkRes, vchExcRes, negLedRes] = await Promise.all([
+        db.execute(sql`
+          SELECT
+            COUNT(*)::int AS total_ledgers,
+            COUNT(*) FILTER (WHERE COALESCE(a.is_bank_account, false) = true OR a.sub_group ILIKE '%cash%' OR a.parent_group_name ILIKE '%cash%' OR a.sub_group ILIKE '%bank%' OR a.parent_group_name ILIKE '%bank%')::int AS cash_bank_count
+          FROM chart_of_accounts a
+          WHERE a.tenant_id = ${tenantId}::uuid AND ${coaEntCond}
+        `),
+        db.execute(sql`
+          SELECT
+            COUNT(*)::int AS total_items,
+            COUNT(*) FILTER (WHERE i.qty_on_hand::numeric > 0)::int AS in_stock_items,
+            COUNT(*) FILTER (WHERE i.qty_on_hand::numeric < 0)::int AS negative_items,
+            COUNT(*) FILTER (WHERE i.qty_on_hand::numeric = 0)::int AS zero_items,
+            COALESCE(SUM(i.qty_on_hand::numeric * i.avg_cost::numeric), 0)::numeric AS avg_valuation
+          FROM inventory_items i
+          WHERE i.tenant_id = ${tenantId}::uuid AND ${itemEntCond}
+        `),
+        db.execute(sql`
+          SELECT
+            COUNT(*)::int AS total_all_time,
+            COUNT(*) FILTER (WHERE ${statusCond} AND v.posting_date >= ${from} AND v.posting_date <= ${to})::int AS posted_in_period,
+            COUNT(*) FILTER (WHERE v.status = 'OPTIONAL')::int AS optional_cnt,
+            COUNT(*) FILTER (WHERE v.status = 'CANCELLED')::int AS cancelled_cnt,
+            COUNT(*) FILTER (WHERE v.status = 'DRAFT')::int AS draft_cnt,
+            COUNT(*) FILTER (WHERE v.status = 'POSTED' AND v.posting_date > ${today})::int AS post_dated_cnt,
+            COUNT(*) FILTER (WHERE v.status = 'POSTED' AND v.voucher_type IN ('SALES','PURCHASE') AND ABS(COALESCE(v.total_amount::numeric,0)) >= 50000 AND COALESCE(v.eway_bill_no,'') = '')::int AS missing_eway_cnt,
+            COUNT(*) FILTER (WHERE v.status = 'POSTED' AND v.voucher_type IN ('SALES','PURCHASE') AND COALESCE(v.gst_amount::numeric,0) > 0 AND COALESCE(v.party_gstin,'') = '')::int AS missing_gstin_cnt,
+            COUNT(*) FILTER (WHERE v.status = 'POSTED' AND v.voucher_type = 'PURCHASE' AND COALESCE(v.supplier_invoice_no,'') = '')::int AS missing_supp_inv_cnt,
+            COUNT(*) FILTER (WHERE v.status = 'POSTED' AND v.gst_recon_status = 'UNCERTAIN')::int AS uncertain_gst_cnt
+          FROM vouchers v
+          WHERE v.tenant_id = ${tenantId}::uuid AND ${vchEntCond}
+        `),
+        db.execute(sql`
+          WITH bal AS (
+            SELECT a.id,
+                   ${signedOpeningExpr("a")} + COALESCE(SUM(CASE WHEN v.id IS NOT NULL THEN jl.debit::numeric - jl.credit::numeric ELSE 0 END), 0)::numeric AS net_dr
+            FROM chart_of_accounts a
+            LEFT JOIN journal_lines jl ON jl.account_id = a.id AND jl.tenant_id = ${tenantId}::uuid
+            LEFT JOIN vouchers v ON v.id = jl.voucher_id AND v.tenant_id = ${tenantId}::uuid AND v.status = 'POSTED' AND v.posting_date <= ${to}
+            WHERE a.tenant_id = ${tenantId}::uuid AND ${coaEntCond}
+              AND (COALESCE(a.is_bank_account, false) = true OR a.sub_group ILIKE '%cash%' OR a.parent_group_name ILIKE '%cash%' OR a.sub_group ILIKE '%bank%' OR a.parent_group_name ILIKE '%bank%')
+            GROUP BY a.id
+          )
+          SELECT COUNT(*)::int AS neg_cash_bank_cnt FROM bal WHERE net_dr < -0.01
+        `),
+      ]);
+
+      const led = rowsOf(ledRes)[0] ?? {};
+      const stk = rowsOf(stkRes)[0] ?? {};
+      const vx = rowsOf(vchExcRes)[0] ?? {};
+      const nl = rowsOf(negLedRes)[0] ?? {};
+
+      const exceptions = {
+        negativeStock: Number(stk.negative_items || 0),
+        negativeLedgers: Number(nl.neg_cash_bank_cnt || 0),
+        missingEway: Number(vx.missing_eway_cnt || 0),
+        missingGstin: Number(vx.missing_gstin_cnt || 0),
+        missingSupplierInv: Number(vx.missing_supp_inv_cnt || 0),
+        uncertainGst: Number(vx.uncertain_gst_cnt || 0),
+        optional: Number(vx.optional_cnt || 0),
+        cancelled: Number(vx.cancelled_cnt || 0),
+        postDated: Number(vx.post_dated_cnt || 0),
+        draft: Number(vx.draft_cnt || 0),
+      };
+      const totalExceptions = Object.values(exceptions).reduce((a, b) => a + b, 0);
+
+      return NextResponse.json({
+        ok: true,
+        mode: "home",
+        period: { from, to },
+        ledgers: {
+          totalCount: Number(led.total_ledgers || 0),
+          cashBankCount: Number(led.cash_bank_count || 0),
+          negCashBankCount: Number(nl.neg_cash_bank_cnt || 0),
+        },
+        stock: {
+          totalItems: Number(stk.total_items || 0),
+          inStockItems: Number(stk.in_stock_items || 0),
+          negativeItems: Number(stk.negative_items || 0),
+          zeroItems: Number(stk.zero_items || 0),
+          avgValuation: Number(stk.avg_valuation || 0),
+        },
+        vouchers: {
+          totalAllTime: Number(vx.total_all_time || 0),
+          postedInPeriod: Number(vx.posted_in_period || 0),
+        },
+        exceptions: {
+          ...exceptions,
+          totalAlerts: totalExceptions,
+        },
+      });
+    }
+
+    // ── 2. ALL LEDGERS (Fast SQL paginated + Same-GSTIN Unified Rule + Fuzzy Name/GSTIN Search) ──
+    if (mode === "all_ledgers") {
+      const groupFilter = (url.searchParams.get("groupFilter") || "ALL").trim();
+      const parentGroup = (url.searchParams.get("parentGroup") || "").trim();
+      const nonZeroOnly = url.searchParams.get("nonZeroOnly") === "true";
+      const groupByGstin = url.searchParams.get("groupByGstin") !== "false";
+      const sort = (url.searchParams.get("sort") || "name_asc").trim().toLowerCase();
+
+      const grpCond = ledgerGroupFilterSql(groupFilter);
+      const pgCond = parentGroup && parentGroup !== "ALL"
+        ? sql`COALESCE(NULLIF(a.parent_group_name,''), a.sub_group, a.account_group) = ${parentGroup}`
+        : sql`TRUE`;
+
+      // Compute full scoped FY balances + deduplicated GSTIN per ledger in SQL (~450ms)
+      const [listRes, grpRes, ownGstRes] = await Promise.all([
+        db.execute(sql`
+          WITH party_gst AS (
+            SELECT
+              p.entity_id,
+              LOWER(TRIM(p.name)) AS name_key,
+              MAX(CASE WHEN LENGTH(TRIM(COALESCE(p.gstin,''))) = 15 THEN UPPER(TRIM(p.gstin)) ELSE '' END) AS gstin
+            FROM party_profiles p
+            WHERE p.tenant_id = ${tenantId}::uuid
+            GROUP BY p.entity_id, LOWER(TRIM(p.name))
+          ),
+          party_gst_global AS (
+            SELECT
+              LOWER(TRIM(p.name)) AS name_key,
+              MAX(CASE WHEN LENGTH(TRIM(COALESCE(p.gstin,''))) = 15 THEN UPPER(TRIM(p.gstin)) ELSE '' END) AS gstin
+            FROM party_profiles p
+            WHERE p.tenant_id = ${tenantId}::uuid AND p.entity_id IS NULL
+            GROUP BY LOWER(TRIM(p.name))
+          ),
+          agg AS (
+            SELECT
+              jl.account_id,
+              COALESCE(SUM(CASE WHEN v.posting_date < ${from} THEN jl.debit::numeric - jl.credit::numeric ELSE 0 END), 0)::numeric AS prior_net,
+              COALESCE(SUM(CASE WHEN v.posting_date >= ${from} AND v.posting_date <= ${to} THEN jl.debit::numeric ELSE 0 END), 0)::numeric AS p_dr,
+              COALESCE(SUM(CASE WHEN v.posting_date >= ${from} AND v.posting_date <= ${to} THEN jl.credit::numeric ELSE 0 END), 0)::numeric AS p_cr,
+              COUNT(DISTINCT CASE WHEN v.posting_date >= ${from} AND v.posting_date <= ${to} THEN v.id END)::int AS v_cnt,
+              COUNT(DISTINCT v.id)::int AS all_v_cnt,
+              COALESCE(MAX(v.posting_date), '') AS last_txn_date
+            FROM journal_lines jl
+            JOIN vouchers v ON v.id = jl.voucher_id
+            WHERE jl.tenant_id = ${tenantId}::uuid
+              AND v.tenant_id = ${tenantId}::uuid
+              AND ${statusCond}
+              AND ${vchEntCond}
+              AND v.posting_date <= ${to}
+            GROUP BY jl.account_id
+          )
+          SELECT
+            a.id,
+            a.gl_code,
+            a.name,
+            a.account_group,
+            a.sub_group,
+            COALESCE(NULLIF(a.parent_group_name,''), a.sub_group, a.account_group) AS parent_group_name,
+            COALESCE(a.is_bank_account, false) AS is_bank_account,
+            a.entity_id,
+            e.company_code AS entity_code,
+            e.name AS entity_name,
+            COALESCE(NULLIF(pg.gstin,''), NULLIF(pgg.gstin,''), '') AS gstin,
+            (${signedOpeningExpr("a")} + COALESCE(agg.prior_net, 0))::numeric AS opening_net,
+            COALESCE(agg.p_dr, 0)::numeric AS p_dr,
+            COALESCE(agg.p_cr, 0)::numeric AS p_cr,
+            (${signedOpeningExpr("a")} + COALESCE(agg.prior_net, 0) + COALESCE(agg.p_dr, 0) - COALESCE(agg.p_cr, 0))::numeric AS closing_net,
+            COALESCE(agg.v_cnt, 0)::int AS v_cnt,
+            COALESCE(agg.all_v_cnt, 0)::int AS all_v_cnt,
+            COALESCE(agg.last_txn_date, '') AS last_txn_date
+          FROM chart_of_accounts a
+          LEFT JOIN entities e ON e.id = a.entity_id
+          LEFT JOIN party_gst pg ON pg.entity_id = a.entity_id AND pg.name_key = LOWER(TRIM(a.name))
+          LEFT JOIN party_gst_global pgg ON pgg.name_key = LOWER(TRIM(a.name))
+          LEFT JOIN agg ON agg.account_id = a.id
+          WHERE a.tenant_id = ${tenantId}::uuid
+            AND ${coaEntCond}
+            AND ${grpCond}
+            AND ${pgCond}
+          ORDER BY a.name ASC
+        `),
+        exportCsv
+          ? Promise.resolve([])
+          : db.execute(sql`
+              SELECT COALESCE(NULLIF(a.parent_group_name,''), a.sub_group, a.account_group) AS grp,
+                     COUNT(*)::int AS cnt
+              FROM chart_of_accounts a
+              WHERE a.tenant_id = ${tenantId}::uuid AND ${coaEntCond}
+              GROUP BY 1
+              ORDER BY cnt DESC, grp ASC
+              LIMIT 40
+            `),
+        db.execute(sql`
+          SELECT UPPER(TRIM(COALESCE(gstin,''))) AS gstin
+          FROM entities
+          WHERE tenant_id = ${tenantId}::uuid AND LENGTH(TRIM(COALESCE(gstin,''))) = 15
+        `),
+      ]);
+
+      const ownCompanyGstins = new Set(
+        rowsOf(ownGstRes)
+          .map((r) => String(r.gstin || "").trim().toUpperCase())
+          .filter((g) => g.length === 15)
+      );
+
+      interface RawLedgerRow {
+        id: string;
+        glCode: string;
+        name: string;
+        accountGroup: string;
+        subGroup: string;
+        parentGroupName: string;
+        isBankAccount: boolean;
+        entityId: string;
+        entityCode: string;
+        entityName: string;
+        gstin: string;
+        openingNet: number;
+        periodDr: number;
+        periodCr: number;
+        closingNet: number;
+        voucherCount: number;
+        allTimeVoucherCount: number;
+        lastTxnDate: string;
+      }
+
+      const rawItems: RawLedgerRow[] = rowsOf(listRes).map((r) => ({
+        id: String(r.id),
+        glCode: String(r.gl_code || ""),
+        name: String(r.name || ""),
+        accountGroup: String(r.account_group || ""),
+        subGroup: String(r.sub_group || ""),
+        parentGroupName: String(r.parent_group_name || ""),
+        isBankAccount: Boolean(r.is_bank_account),
+        entityId: String(r.entity_id || ""),
+        entityCode: String(r.entity_code || ""),
+        entityName: String(r.entity_name || ""),
+        gstin: String(r.gstin || "").trim().toUpperCase(),
+        openingNet: Number(r.opening_net || 0),
+        periodDr: Number(r.p_dr || 0),
+        periodCr: Number(r.p_cr || 0),
+        closingNet: Number(r.closing_net || 0),
+        voucherCount: Number(r.v_cnt || 0),
+        allTimeVoucherCount: Number(r.all_v_cnt || 0),
+        lastTxnDate: String(r.last_txn_date || ""),
+      }));
+
+      interface UnifiedLedgerRow {
+        id: string;
+        glCode: string;
+        name: string;
+        accountGroup: string;
+        subGroup: string;
+        parentGroupName: string;
+        isBankAccount: boolean;
+        entityCode: string;
+        entityName: string;
+        entityCodes: string[];
+        gstin: string;
+        gstinProtectedCollision: boolean;
+        gstinCollisionLabel: string;
+        isUnifiedGstin: boolean;
+        mergedCount: number;
+        aliasNames: string[];
+        members: Array<{
+          id: string;
+          name: string;
+          entityCode: string;
+          entityName: string;
+          parentGroupName: string;
+          openingNet: number;
+          periodDr: number;
+          periodCr: number;
+          closingNet: number;
+          voucherCount: number;
+        }>;
+        openingNet: number;
+        openingDr: number;
+        openingCr: number;
+        periodDr: number;
+        periodCr: number;
+        closingNet: number;
+        closingDr: number;
+        closingCr: number;
+        voucherCount: number;
+        allTimeVoucherCount: number;
+        lastTxnDate: string;
+      }
+
+      const toSingle = (r: RawLedgerRow, protectedCollision = false, collisionLabel = ""): UnifiedLedgerRow => ({
+        id: r.id,
+        glCode: r.glCode,
+        name: r.name,
+        accountGroup: r.accountGroup,
+        subGroup: r.subGroup,
+        parentGroupName: r.parentGroupName,
+        isBankAccount: r.isBankAccount,
+        entityCode: r.entityCode,
+        entityName: r.entityName,
+        entityCodes: r.entityCode ? [r.entityCode] : [],
+        gstin: r.gstin,
+        gstinProtectedCollision: protectedCollision,
+        gstinCollisionLabel: collisionLabel,
+        isUnifiedGstin: false,
+        mergedCount: 1,
+        aliasNames: [],
+        members: [
+          {
+            id: r.id,
+            name: r.name,
+            entityCode: r.entityCode,
+            entityName: r.entityName,
+            parentGroupName: r.parentGroupName,
+            openingNet: r.openingNet,
+            periodDr: r.periodDr,
+            periodCr: r.periodCr,
+            closingNet: r.closingNet,
+            voucherCount: r.voucherCount,
+          },
+        ],
+        openingNet: r.openingNet,
+        openingDr: r.openingNet > 0 ? r.openingNet : 0,
+        openingCr: r.openingNet < 0 ? Math.abs(r.openingNet) : 0,
+        periodDr: r.periodDr,
+        periodCr: r.periodCr,
+        closingNet: r.closingNet,
+        closingDr: r.closingNet > 0 ? r.closingNet : 0,
+        closingCr: r.closingNet < 0 ? Math.abs(r.closingNet) : 0,
+        voucherCount: r.voucherCount,
+        allTimeVoucherCount: r.allTimeVoucherCount,
+        lastTxnDate: r.lastTxnDate,
+      });
+
+      let unifiedRows: UnifiedLedgerRow[] = [];
+      let unifiedGroupCount = 0;
+      let protectedCollisionCount = 0;
+
+      if (!groupByGstin) {
+        unifiedRows = rawItems.map((r) => toSingle(r));
+      } else {
+        const byGstin = new Map<string, RawLedgerRow[]>();
+        const noGstin: RawLedgerRow[] = [];
+        for (const r of rawItems) {
+          if (FULL_GSTIN_REGEX.test(r.gstin)) {
+            const arr = byGstin.get(r.gstin) ?? [];
+            arr.push(r);
+            byGstin.set(r.gstin, arr);
+          } else {
+            noGstin.push(r);
+          }
+        }
+        for (const r of noGstin) unifiedRows.push(toSingle(r));
+        for (const [gstin, list] of byGstin.entries()) {
+          if (list.length === 1) {
+            unifiedRows.push(toSingle(list[0]));
+            continue;
+          }
+          // Safety guard: never merge own-company GSTINs, bank GSTINs (ICICI/Axis), or unrelated vendors
+          const variantMap = new Map<string, GstinNameVariantInput>();
+          for (const item of list) {
+            const key = item.name.trim();
+            const cur = variantMap.get(key) ?? {
+              name: key,
+              voucherCount: 0,
+              profileCount: 0,
+              entityIds: [],
+              entityCodes: [],
+            };
+            cur.voucherCount += item.voucherCount;
+            cur.profileCount += 1;
+            if (item.entityId && !cur.entityIds.includes(item.entityId)) cur.entityIds.push(item.entityId);
+            if (item.entityCode && !cur.entityCodes.includes(item.entityCode)) cur.entityCodes.push(item.entityCode);
+            variantMap.set(key, cur);
+          }
+          const cluster = classifySameGstinCluster({
+            gstin,
+            variants: Array.from(variantMap.values()),
+            ownEntityGstins: ownCompanyGstins,
+          });
+          if (cluster.status === "COLLISION") {
+            protectedCollisionCount += 1;
+            for (const item of list) unifiedRows.push(toSingle(item, true, cluster.collisionLabel));
+            continue;
+          }
+          // Safe or Already Uniform -> Unify ALL same-GSTIN ledgers into 1 consolidated row!
+          unifiedGroupCount += 1;
+          const openingNet = list.reduce((s, x) => s + x.openingNet, 0);
+          const periodDr = list.reduce((s, x) => s + x.periodDr, 0);
+          const periodCr = list.reduce((s, x) => s + x.periodCr, 0);
+          const closingNet = list.reduce((s, x) => s + x.closingNet, 0);
+          const voucherCount = list.reduce((s, x) => s + x.voucherCount, 0);
+          const canonical = cluster.suggestedCanonicalName || list[0].name;
+          const aliases = Array.from(new Set(list.map((x) => x.name))).filter(
+            (n) => n.trim().toLowerCase() !== canonical.trim().toLowerCase()
+          );
+          const entityCodes = Array.from(new Set(list.map((x) => x.entityCode).filter(Boolean))).sort();
+          const primary = list.reduce((best, x) => (x.voucherCount > best.voucherCount ? x : best), list[0]);
+          unifiedRows.push({
+            id: `gstin::${gstin}`,
+            glCode: primary.glCode,
+            name: canonical,
+            accountGroup: primary.accountGroup,
+            subGroup: primary.subGroup,
+            parentGroupName: primary.parentGroupName,
+            isBankAccount: list.some((x) => x.isBankAccount),
+            entityCode: entityCodes.length > 1 ? `${entityCodes.length} Co.` : entityCodes[0] || "",
+            entityName: entityCodes.join(", "),
+            entityCodes,
+            gstin,
+            gstinProtectedCollision: false,
+            gstinCollisionLabel: "",
+            isUnifiedGstin: true,
+            mergedCount: list.length,
+            aliasNames: aliases,
+            members: list.map((x) => ({
+              id: x.id,
+              name: x.name,
+              entityCode: x.entityCode,
+              entityName: x.entityName,
+              parentGroupName: x.parentGroupName,
+              openingNet: x.openingNet,
+              periodDr: x.periodDr,
+              periodCr: x.periodCr,
+              closingNet: x.closingNet,
+              voucherCount: x.voucherCount,
+            })),
+            openingNet,
+            openingDr: openingNet > 0 ? openingNet : 0,
+            openingCr: openingNet < 0 ? Math.abs(openingNet) : 0,
+            periodDr,
+            periodCr,
+            closingNet,
+            closingDr: closingNet > 0 ? closingNet : 0,
+            closingCr: closingNet < 0 ? Math.abs(closingNet) : 0,
+            voucherCount,
+            allTimeVoucherCount: list.reduce((s, x) => s + x.allTimeVoucherCount, 0),
+            lastTxnDate: list.reduce((mx, x) => (x.lastTxnDate > mx ? x.lastTxnDate : mx), ""),
+          });
+        }
+      }
+
+      // Filter non-zero (after GSTIN unification so offsetting inter-company ledgers compute accurately)
+      let filtered = nonZeroOnly
+        ? unifiedRows.filter(
+            (b) =>
+              Math.abs(b.openingNet) > 0.005 ||
+              Math.abs(b.periodDr) > 0.005 ||
+              Math.abs(b.periodCr) > 0.005 ||
+              Math.abs(b.closingNet) > 0.005
+          )
+        : unifiedRows;
+
+      // Fuzzy match by Ledger Name, Alias Names, GSTIN, GL Code, and Group!
+      let fuzzyRankMap = new Map<string, number>();
+      if (search) {
+        const scored = filtered
+          .map((row) => ({
+            row,
+            score: fuzzyScoreText(
+              search,
+              `${row.name} ${row.aliasNames.join(" ")}`,
+              `${row.gstin} ${row.glCode} ${row.parentGroupName} ${row.entityCodes.join(" ")}`
+            ),
+          }))
+          .filter((x) => x.score > 0)
+          .sort((a, b) => b.score - a.score || a.row.name.localeCompare(b.row.name));
+        fuzzyRankMap = new Map(scored.map((x, idx) => [x.row.id, idx]));
+        filtered = scored.map((x) => x.row);
+      }
+
+      // Sort
+      if (search && fuzzyRankMap.size > 0 && sort === "name_asc") {
+        filtered.sort((a, b) => (fuzzyRankMap.get(a.id) ?? 999999) - (fuzzyRankMap.get(b.id) ?? 999999));
+      } else if (sort === "name_desc") {
+        filtered.sort((a, b) => b.name.localeCompare(a.name));
+      } else if (sort === "closing_desc") {
+        filtered.sort((a, b) => Math.abs(b.closingNet) - Math.abs(a.closingNet) || a.name.localeCompare(b.name));
+      } else if (sort === "dr_desc") {
+        filtered.sort((a, b) => b.periodDr - a.periodDr || a.name.localeCompare(b.name));
+      } else if (sort === "cr_desc") {
+        filtered.sort((a, b) => b.periodCr - a.periodCr || a.name.localeCompare(b.name));
+      } else {
+        filtered.sort((a, b) => a.name.localeCompare(b.name));
+      }
+
+      const totalMatched = filtered.length;
+      const totalPeriodDr = filtered.reduce((s, b) => s + b.periodDr, 0);
+      const totalPeriodCr = filtered.reduce((s, b) => s + b.periodCr, 0);
+      const totalClosingDr = filtered.reduce((s, b) => s + (b.closingNet > 0 ? b.closingNet : 0), 0);
+      const totalClosingCr = filtered.reduce((s, b) => s + (b.closingNet < 0 ? -b.closingNet : 0), 0);
+      const items = exportCsv ? filtered.slice(0, 5000) : filtered.slice(offset, offset + pageSize);
+
+      if (exportCsv) {
+        return csvResponse(
+          `All_Ledgers_${groupByGstin ? "SameGSTIN_" : ""}${from}_to_${to}.csv`,
+          ["Ledger Name", "GSTIN", "Aliases", "GL Code", "Group", "Companies", "Opening Dr", "Opening Cr", "Period Dr", "Period Cr", "Closing Dr", "Closing Cr", "Vouchers"],
+          items.map((x) => [
+            x.name,
+            x.gstin,
+            x.aliasNames.join(" | "),
+            x.glCode,
+            x.parentGroupName,
+            x.entityCodes.join(" / "),
+            x.openingDr.toFixed(2),
+            x.openingCr.toFixed(2),
+            x.periodDr.toFixed(2),
+            x.periodCr.toFixed(2),
+            x.closingDr.toFixed(2),
+            x.closingCr.toFixed(2),
+            x.voucherCount,
+          ])
+        );
+      }
+
+      return NextResponse.json({
+        ok: true,
+        mode: "all_ledgers",
+        groupByGstin,
+        period: { from, to },
+        page,
+        pageSize,
+        totalCount: totalMatched,
+        summary: {
+          matchedCount: totalMatched,
+          rawLedgerCount: rawItems.length,
+          unifiedGstinGroups: unifiedGroupCount,
+          protectedCollisionCount,
+          totalPeriodDr,
+          totalPeriodCr,
+          totalClosingDr,
+          totalClosingCr,
+        },
+        groups: rowsOf(grpRes).map((g) => ({ name: String(g.grp || "Unassigned"), count: Number(g.cnt || 0) })),
+        rows: items,
+      });
+    }
+
+    // ── 2b. ULTRA-FAST F4 LEDGER PICKER (Fuzzy Name + GSTIN + Group, ~120ms) ──
+    if (mode === "ledger_picker") {
+      const metaRes = await db.execute(sql`
+        WITH party_gst AS (
+          SELECT
+            p.entity_id,
+            LOWER(TRIM(p.name)) AS name_key,
+            MAX(CASE WHEN LENGTH(TRIM(COALESCE(p.gstin,''))) = 15 THEN UPPER(TRIM(p.gstin)) ELSE '' END) AS gstin
+          FROM party_profiles p
+          WHERE p.tenant_id = ${tenantId}::uuid
+          GROUP BY p.entity_id, LOWER(TRIM(p.name))
+        )
+        SELECT
+          a.id,
+          a.name,
+          a.gl_code,
+          COALESCE(NULLIF(a.parent_group_name,''), a.sub_group, a.account_group) AS grp,
+          e.company_code AS entity_code,
+          COALESCE(pg.gstin, '') AS gstin
+        FROM chart_of_accounts a
+        LEFT JOIN entities e ON e.id = a.entity_id
+        LEFT JOIN party_gst pg ON pg.entity_id = a.entity_id AND pg.name_key = LOWER(TRIM(a.name))
+        WHERE a.tenant_id = ${tenantId}::uuid AND ${coaEntCond}
+        ORDER BY a.name ASC
+      `);
+      const allMeta = rowsOf(metaRes).map((r) => ({
+        id: String(r.id),
+        name: String(r.name || ""),
+        glCode: String(r.gl_code || ""),
+        groupName: String(r.grp || ""),
+        entityCode: String(r.entity_code || ""),
+        gstin: String(r.gstin || ""),
+      }));
+      const matched = search
+        ? allMeta
+            .map((m) => ({
+              m,
+              s: fuzzyScoreText(search, m.name, `${m.gstin} ${m.glCode} ${m.groupName} ${m.entityCode}`),
+            }))
+            .filter((x) => x.s > 0)
+            .sort((a, b) => b.s - a.s || a.m.name.localeCompare(b.m.name))
+            .map((x) => x.m)
+        : allMeta;
+      return NextResponse.json({
+        ok: true,
+        mode: "ledger_picker",
+        totalCount: matched.length,
+        rows: matched.slice(0, 80),
+      });
+    }
+
+    // ── 3. FAST SINGLE OR COMBINED-GSTIN LEDGER STATEMENT (paginated SQL + Month-Wise + Voucher Type + Search + F1 Detailed) ──
+    if (mode === "ledger_statement") {
+      const ledgerIdParam = (url.searchParams.get("ledgerId") || "").trim();
+      const ledgerIdsParam = (url.searchParams.get("ledgerIds") || "").trim();
+      const detailed = url.searchParams.get("detailed") === "true";
+      const vTypeFilter = (url.searchParams.get("voucherType") || "ALL").trim().toUpperCase();
+      const stmtSearch = (url.searchParams.get("search") || "").trim();
+      const requestedIds = Array.from(
+        new Set(
+          (ledgerIdsParam ? ledgerIdsParam.split(",") : [ledgerIdParam])
+            .map((s) => s.trim())
+            .filter((s) => UUID_RE.test(s))
+        )
+      ).slice(0, 50);
+      if (requestedIds.length === 0) {
+        return NextResponse.json({ error: "Valid ledgerId or ledgerIds UUID required" }, { status: 400 });
+      }
+      const isCombined = requestedIds.length > 1;
+      const accIdInSql = sql`IN (${sql.join(requestedIds.map((id) => sql`${id}::uuid`), sql`, `)})`;
+      const vTypeCond =
+        vTypeFilter && vTypeFilter !== "ALL"
+          ? sql`v.voucher_type = ${vTypeFilter}`
+          : sql`TRUE`;
+      const sPat = stmtSearch ? `%${stmtSearch}%` : "";
+      const stmtSearchCond = stmtSearch
+        ? sql`(v.voucher_number ILIKE ${sPat} OR v.party_name ILIKE ${sPat} OR v.narration ILIKE ${sPat} OR v.supplier_invoice_no ILIKE ${sPat} OR jl.description ILIKE ${sPat})`
+        : sql`TRUE`;
+      const stmtLimit = exportCsv ? 5000 : pageSize;
+      const stmtOffset = exportCsv ? 0 : offset;
+
+      const [accRes, opRes, totRes, monthlyRes, linesRes] = await Promise.all([
+        db.execute(sql`
+          SELECT a.id, a.name, a.gl_code, a.account_group, a.sub_group,
+                 COALESCE(NULLIF(a.parent_group_name,''), a.sub_group, a.account_group) AS parent_group_name,
+                 ${signedOpeningExpr("a")} AS master_opening_net,
+                 e.company_code AS entity_code, e.name AS entity_name,
+                 COALESCE((
+                   SELECT MAX(UPPER(TRIM(p.gstin)))
+                   FROM party_profiles p
+                   WHERE p.tenant_id = ${tenantId}::uuid
+                     AND (p.entity_id = a.entity_id OR p.entity_id IS NULL)
+                     AND LOWER(TRIM(p.name)) = LOWER(TRIM(a.name))
+                     AND LENGTH(TRIM(COALESCE(p.gstin,''))) = 15
+                 ), '') AS gstin
+          FROM chart_of_accounts a
+          LEFT JOIN entities e ON e.id = a.entity_id
+          WHERE a.tenant_id = ${tenantId}::uuid AND a.id ${accIdInSql} AND ${coaEntCond}
+        `),
+        db.execute(sql`
+          SELECT COALESCE(SUM(jl.debit::numeric - jl.credit::numeric), 0)::numeric AS prior_net
+          FROM journal_lines jl
+          JOIN vouchers v ON v.id = jl.voucher_id
+          WHERE jl.tenant_id = ${tenantId}::uuid
+            AND v.tenant_id = ${tenantId}::uuid
+            AND jl.account_id ${accIdInSql}
+            AND ${statusCond}
+            AND ${vchEntCond}
+            AND v.posting_date < ${from}
+        `),
+        db.execute(sql`
+          SELECT
+            COUNT(*)::int AS line_count,
+            COALESCE(SUM(jl.debit::numeric), 0)::numeric AS period_dr,
+            COALESCE(SUM(jl.credit::numeric), 0)::numeric AS period_cr
+          FROM journal_lines jl
+          JOIN vouchers v ON v.id = jl.voucher_id
+          WHERE jl.tenant_id = ${tenantId}::uuid
+            AND v.tenant_id = ${tenantId}::uuid
+            AND jl.account_id ${accIdInSql}
+            AND ${statusCond}
+            AND ${vchEntCond}
+            AND v.posting_date >= ${from}
+            AND v.posting_date <= ${to}
+            AND ${vTypeCond}
+            AND ${stmtSearchCond}
+        `),
+        exportCsv
+          ? Promise.resolve([])
+          : db.execute(sql`
+              SELECT
+                LEFT(v.posting_date, 7) AS month_key,
+                COUNT(DISTINCT v.id)::int AS v_cnt,
+                COALESCE(SUM(jl.debit::numeric), 0)::numeric AS dr,
+                COALESCE(SUM(jl.credit::numeric), 0)::numeric AS cr
+              FROM journal_lines jl
+              JOIN vouchers v ON v.id = jl.voucher_id
+              WHERE jl.tenant_id = ${tenantId}::uuid
+                AND v.tenant_id = ${tenantId}::uuid
+                AND jl.account_id ${accIdInSql}
+                AND ${statusCond}
+                AND ${vchEntCond}
+                AND v.posting_date >= ${from}
+                AND v.posting_date <= ${to}
+                AND ${vTypeCond}
+                AND ${stmtSearchCond}
+              GROUP BY 1
+              ORDER BY 1 ASC
+            `),
+        db.execute(sql`
+          WITH ordered AS (
+            SELECT
+              jl.id AS line_id,
+              v.id AS voucher_id,
+              v.posting_date,
+              v.created_at AS v_created_at,
+              v.voucher_number,
+              v.voucher_type,
+              v.party_name,
+              e.company_code AS entity_code,
+              COALESCE(NULLIF(v.narration,''), NULLIF(jl.description,''), '') AS narration,
+              jl.debit::numeric AS debit,
+              jl.credit::numeric AS credit,
+              SUM(jl.debit::numeric - jl.credit::numeric) OVER (ORDER BY v.posting_date ASC, v.created_at ASC, jl.id ASC) AS cum_delta
+            FROM journal_lines jl
+            JOIN vouchers v ON v.id = jl.voucher_id
+            LEFT JOIN entities e ON e.id = v.entity_id
+            WHERE jl.tenant_id = ${tenantId}::uuid
+              AND v.tenant_id = ${tenantId}::uuid
+              AND jl.account_id ${accIdInSql}
+              AND ${statusCond}
+              AND ${vchEntCond}
+              AND v.posting_date >= ${from}
+              AND v.posting_date <= ${to}
+              AND ${vTypeCond}
+              AND ${stmtSearchCond}
+          )
+          SELECT * FROM ordered
+          ORDER BY posting_date ASC, v_created_at ASC, line_id ASC
+          LIMIT ${stmtLimit} OFFSET ${stmtOffset}
+        `),
+      ]);
+
+      const accRows = rowsOf(accRes);
+      if (accRows.length === 0) return NextResponse.json({ error: "Ledger not found" }, { status: 404 });
+      const acc = accRows[0];
+      const masterOpSum = accRows.reduce((s, r) => s + Number(r.master_opening_net || 0), 0);
+      const openingNet = masterOpSum + Number(rowsOf(opRes)[0]?.prior_net || 0);
+      const tot = rowsOf(totRes)[0] ?? {};
+      const periodDr = Number(tot.period_dr || 0);
+      const periodCr = Number(tot.period_cr || 0);
+      const closingNet = openingNet + periodDr - periodCr;
+      const pageRows = rowsOf(linesRes);
+
+      // Build chronological Month-Wise Summary with exact running balances
+      let mRun = openingNet;
+      const monthNames = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+      const monthlySummary = rowsOf(monthlyRes).map((m) => {
+        const mk = String(m.month_key || "");
+        const [yy, mm] = mk.split("-").map(Number);
+        const label = yy && mm >= 1 && mm <= 12 ? `${monthNames[mm - 1]} ${yy}` : mk;
+        const mOp = mRun;
+        const dr = Number(m.dr || 0);
+        const cr = Number(m.cr || 0);
+        mRun = mRun + dr - cr;
+        return {
+          monthKey: mk,
+          monthLabel: label,
+          openingNet: mOp,
+          debit: dr,
+          credit: cr,
+          closingNet: mRun,
+          voucherCount: Number(m.v_cnt || 0),
+        };
+      });
+
+      // When period returns 0 entries, tell user exact available date span (2ms!)
+      let availableRange: { minDate: string; maxDate: string; totalCount: number } | null = null;
+      if (pageRows.length === 0 && !exportCsv) {
+        const rangeRes = await db.execute(sql`
+          SELECT
+            COALESCE(MIN(v.posting_date), '') AS min_date,
+            COALESCE(MAX(v.posting_date), '') AS max_date,
+            COUNT(DISTINCT v.id)::int AS total_cnt
+          FROM journal_lines jl
+          JOIN vouchers v ON v.id = jl.voucher_id
+          WHERE jl.tenant_id = ${tenantId}::uuid
+            AND v.tenant_id = ${tenantId}::uuid
+            AND jl.account_id ${accIdInSql}
+            AND ${statusCond}
+            AND ${vchEntCond}
+        `);
+        const rr = rowsOf(rangeRes)[0];
+        if (rr && Number(rr.total_cnt || 0) > 0) {
+          availableRange = {
+            minDate: String(rr.min_date || ""),
+            maxDate: String(rr.max_date || ""),
+            totalCount: Number(rr.total_cnt || 0),
+          };
+        }
+      }
+
+      // Fetch opposite / split ledger lines for ONLY the displayed page vouchers (~10ms)
+      const splitByVoucher = new Map<string, Array<{ accountName: string; debit: number; credit: number }>>();
+      const vIds = Array.from(new Set(pageRows.map((r) => String(r.voucher_id)).filter((id) => UUID_RE.test(id))));
+      if (vIds.length > 0 && !exportCsv) {
+        const spRes = await db.execute(sql`
+          SELECT jl.voucher_id, a.name AS account_name, jl.account_id, jl.debit::numeric AS debit, jl.credit::numeric AS credit
+          FROM journal_lines jl
+          JOIN chart_of_accounts a ON a.id = jl.account_id
+          WHERE jl.tenant_id = ${tenantId}::uuid
+            AND jl.voucher_id IN (${sql.join(vIds.map((id) => sql`${id}::uuid`), sql`, `)})
+            AND NOT (jl.account_id ${accIdInSql})
+          ORDER BY (jl.debit + jl.credit) DESC
+        `);
+        for (const s of rowsOf(spRes)) {
+          const vid = String(s.voucher_id);
+          const list = splitByVoucher.get(vid) ?? [];
+          list.push({
+            accountName: String(s.account_name || ""),
+            debit: Number(s.debit || 0),
+            credit: Number(s.credit || 0),
+          });
+          splitByVoucher.set(vid, list);
+        }
+      }
+
+      const stmtRows = pageRows.map((r) => {
+        const vid = String(r.voucher_id);
+        const splits = splitByVoucher.get(vid) ?? [];
+        return {
+          lineId: String(r.line_id),
+          voucherId: vid,
+          postingDate: String(r.posting_date || ""),
+          voucherNumber: String(r.voucher_number || ""),
+          voucherType: String(r.voucher_type || ""),
+          partyName: String(r.party_name || ""),
+          entityCode: String(r.entity_code || ""),
+          particulars: splits[0]?.accountName || String(r.party_name || r.voucher_type || ""),
+          narration: String(r.narration || ""),
+          debit: Number(r.debit || 0),
+          credit: Number(r.credit || 0),
+          runningBalance: openingNet + Number(r.cum_delta || 0),
+          splitLines: detailed ? splits : [],
+        };
+      });
+
+      const entityCodes = Array.from(new Set(accRows.map((r) => String(r.entity_code || "")).filter(Boolean))).sort();
+      const displayName = isCombined
+        ? `${String(acc.name || "Unified GSTIN Ledger")} (Combined ×${accRows.length})`
+        : String(acc.name || "");
+
+      if (exportCsv) {
+        return csvResponse(
+          `Ledger_${displayName}_${from}_to_${to}.csv`,
+          ["Date", "Company", "Particulars", "Vch Type", "Vch No", "Narration", "Debit", "Credit", "Running Balance"],
+          stmtRows.map((ln) => [
+            ln.postingDate,
+            ln.entityCode,
+            ln.particulars,
+            ln.voucherType,
+            ln.voucherNumber,
+            ln.narration,
+            ln.debit > 0 ? ln.debit.toFixed(2) : "",
+            ln.credit > 0 ? ln.credit.toFixed(2) : "",
+            `${Math.abs(ln.runningBalance).toFixed(2)} ${ln.runningBalance >= 0 ? "Dr" : "Cr"}`,
+          ])
+        );
+      }
+
+      return NextResponse.json({
+        ok: true,
+        mode: "ledger_statement",
+        isCombined,
+        detailed,
+        period: { from, to },
+        page,
+        pageSize,
+        totalCount: Number(tot.line_count || 0),
+        availableRange,
+        ledger: {
+          id: requestedIds.join(","),
+          name: displayName,
+          glCode: String(acc.gl_code || ""),
+          gstin: String(accRows.find((r) => r.gstin)?.gstin || ""),
+          parentGroupName: String(acc.parent_group_name || ""),
+          entityCode: isCombined ? `${entityCodes.length} Co.` : String(acc.entity_code || ""),
+          entityName: entityCodes.join(", "),
+        },
+        summary: { openingNet, periodDr, periodCr, closingNet },
+        monthlySummary,
+        rows: stmtRows,
+      });
+    }
+
+    // ── 4. STOCK SUMMARY & NEGATIVE STOCK (Fast SQL paginated + per-page last rate) ──
+    if (mode === "stock_summary" || mode === "negative_stock") {
+      const negativeOnly = mode === "negative_stock" || url.searchParams.get("negativeOnly") === "true";
+      const hideZero = url.searchParams.get("hideZero") === "true";
+      const stockGroup = (url.searchParams.get("stockGroup") || "").trim();
+      const sort = (url.searchParams.get("sort") || (negativeOnly ? "qty_asc" : "name_asc")).trim().toLowerCase();
+
+      const searchPat = search ? `%${search}%` : "";
+      const searchCond = search
+        ? sql`(i.name ILIKE ${searchPat} OR i.sku ILIKE ${searchPat} OR i.hsn_code ILIKE ${searchPat} OR i.stock_group_name ILIKE ${searchPat})`
+        : sql`TRUE`;
+      const sgCond = stockGroup && stockGroup !== "ALL"
+        ? sql`COALESCE(NULLIF(i.stock_group_name,''), 'Primary') = ${stockGroup}`
+        : sql`TRUE`;
+      const qtyFilter = negativeOnly
+        ? sql`i.qty_on_hand::numeric < 0`
+        : hideZero
+          ? sql`i.qty_on_hand::numeric <> 0`
+          : sql`TRUE`;
+      const orderSql =
+        sort === "qty_asc"
+          ? sql`i.qty_on_hand::numeric ASC, i.name ASC`
+          : sort === "qty_desc"
+            ? sql`i.qty_on_hand::numeric DESC, i.name ASC`
+            : sort === "val_desc"
+              ? sql`ABS(i.qty_on_hand::numeric * i.avg_cost::numeric) DESC, i.name ASC`
+              : sort === "name_desc"
+                ? sql`i.name DESC`
+                : sql`i.name ASC`;
+
+      const rowLimit = exportCsv ? 5000 : pageSize;
+      const rowOffset = exportCsv ? 0 : offset;
+
+      const [kpiRes, matchedRes, listRes, grpRes] = await Promise.all([
+        db.execute(sql`
+          SELECT
+            COUNT(*)::int AS total_items,
+            COUNT(*) FILTER (WHERE i.qty_on_hand::numeric > 0)::int AS positive_items,
+            COUNT(*) FILTER (WHERE i.qty_on_hand::numeric < 0)::int AS negative_items,
+            COUNT(*) FILTER (WHERE i.qty_on_hand::numeric = 0)::int AS zero_items,
+            COALESCE(SUM(i.qty_on_hand::numeric), 0)::numeric AS total_qty,
+            COALESCE(SUM(CASE WHEN i.qty_on_hand::numeric < 0 THEN i.qty_on_hand::numeric ELSE 0 END), 0)::numeric AS neg_qty,
+            COALESCE(SUM(i.qty_on_hand::numeric * i.avg_cost::numeric), 0)::numeric AS avg_val
+          FROM inventory_items i
+          WHERE i.tenant_id = ${tenantId}::uuid AND ${itemEntCond}
+        `),
+        db.execute(sql`
+          SELECT COUNT(*)::int AS matched_cnt
+          FROM inventory_items i
+          WHERE i.tenant_id = ${tenantId}::uuid AND ${itemEntCond} AND ${sgCond} AND ${searchCond} AND ${qtyFilter}
+        `),
+        db.execute(sql`
+          WITH page_items AS (
+            SELECT
+              i.id, i.sku, i.name, i.hsn_code, i.gst_rate, i.unit,
+              COALESCE(NULLIF(i.stock_group_name,''), 'Primary') AS stock_group_name,
+              i.qty_on_hand::numeric AS qty_on_hand,
+              i.avg_cost::numeric AS avg_cost,
+              i.reorder_level::numeric AS reorder_level,
+              e.company_code AS entity_code
+            FROM inventory_items i
+            LEFT JOIN entities e ON e.id = i.entity_id
+            WHERE i.tenant_id = ${tenantId}::uuid AND ${itemEntCond} AND ${sgCond} AND ${searchCond} AND ${qtyFilter}
+            ORDER BY ${orderSql}
+            LIMIT ${rowLimit} OFFSET ${rowOffset}
+          )
+          SELECT
+            p.*,
+            COALESCE(lr.last_rate, 0)::numeric AS last_rate
+          FROM page_items p
+          LEFT JOIN LATERAL (
+            SELECT vi.rate::numeric AS last_rate
+            FROM voucher_inventory_lines vi
+            WHERE vi.item_id = p.id AND vi.rate::numeric > 0
+            ORDER BY vi.created_at DESC
+            LIMIT 1
+          ) lr ON TRUE
+        `),
+        exportCsv
+          ? Promise.resolve([])
+          : db.execute(sql`
+              SELECT COALESCE(NULLIF(i.stock_group_name,''), 'Primary') AS grp,
+                     COUNT(*)::int AS cnt,
+                     COUNT(*) FILTER (WHERE i.qty_on_hand::numeric < 0)::int AS neg_cnt
+              FROM inventory_items i
+              WHERE i.tenant_id = ${tenantId}::uuid AND ${itemEntCond}
+              GROUP BY 1
+              ORDER BY cnt DESC, grp ASC
+              LIMIT 40
+            `),
+      ]);
+
+      const kpi = rowsOf(kpiRes)[0] ?? {};
+      const matched = Number(rowsOf(matchedRes)[0]?.matched_cnt || 0);
+      const items = rowsOf(listRes).map((r) => {
+        const qty = Number(r.qty_on_hand || 0);
+        const avgCost = Number(r.avg_cost || 0);
+        const lastRate = Number(r.last_rate || 0);
+        const effectiveRate = avgCost > 0 ? avgCost : lastRate;
+        return {
+          id: String(r.id),
+          sku: String(r.sku || ""),
+          name: String(r.name || ""),
+          hsnCode: String(r.hsn_code || ""),
+          gstRate: Number(r.gst_rate || 0),
+          unit: String(r.unit || "NOS"),
+          stockGroupName: String(r.stock_group_name || "Primary"),
+          entityCode: String(r.entity_code || ""),
+          qtyOnHand: qty,
+          avgCost,
+          lastRate,
+          effectiveRate,
+          estValue: qty * effectiveRate,
+          valueBasis: avgCost > 0 ? "AVG_COST" : lastRate > 0 ? "LAST_RATE" : "NO_RATE",
+          reorderLevel: Number(r.reorder_level || 0),
+          isNegative: qty < 0,
+        };
+      });
+
+      if (exportCsv) {
+        return csvResponse(
+          `${negativeOnly ? "Negative_Stock" : "Stock_Summary"}_${today}.csv`,
+          ["SKU", "Item Name", "Stock Group", "HSN", "GST %", "Unit", "Entity", "Qty On Hand", "Avg Cost", "Last Rate", "Est Value", "Reorder Level"],
+          items.map((x) => [
+            x.sku,
+            x.name,
+            x.stockGroupName,
+            x.hsnCode,
+            x.gstRate,
+            x.unit,
+            x.entityCode,
+            x.qtyOnHand,
+            x.avgCost.toFixed(2),
+            x.lastRate.toFixed(2),
+            x.estValue.toFixed(2),
+            x.reorderLevel,
+          ])
+        );
+      }
+
+      return NextResponse.json({
+        ok: true,
+        mode: negativeOnly ? "negative_stock" : "stock_summary",
+        negativeOnly,
+        page,
+        pageSize,
+        totalCount: matched,
+        summary: {
+          totalItems: Number(kpi.total_items || 0),
+          positiveItems: Number(kpi.positive_items || 0),
+          negativeItems: Number(kpi.negative_items || 0),
+          zeroItems: Number(kpi.zero_items || 0),
+          totalQty: Number(kpi.total_qty || 0),
+          negativeQty: Number(kpi.neg_qty || 0),
+          avgValuation: Number(kpi.avg_val || 0),
+        },
+        stockGroups: rowsOf(grpRes).map((g) => ({
+          name: String(g.grp || "Primary"),
+          count: Number(g.cnt || 0),
+          negativeCount: Number(g.neg_cnt || 0),
+        })),
+        rows: items,
+      });
+    }
+
+    // ── 5. EXCEPTIONS SUMMARY (SQL counts only across ALL 57k+ vouchers & 21k+ items) ──
+    if (mode === "exceptions_summary") {
+      const [vxRes, stkRes, nlRes, dupRes] = await Promise.all([
+        db.execute(sql`
+          SELECT
+            COUNT(*) FILTER (WHERE v.status = 'POSTED' AND v.voucher_type IN ('SALES','PURCHASE') AND ABS(COALESCE(v.total_amount::numeric,0)) >= 50000 AND COALESCE(v.eway_bill_no,'') = '')::int AS missing_eway,
+            COUNT(*) FILTER (WHERE v.status = 'POSTED' AND v.voucher_type IN ('SALES','PURCHASE') AND COALESCE(v.gst_amount::numeric,0) > 0 AND COALESCE(v.party_gstin,'') = '')::int AS missing_gstin,
+            COUNT(*) FILTER (WHERE v.status = 'POSTED' AND v.voucher_type = 'PURCHASE' AND COALESCE(v.supplier_invoice_no,'') = '')::int AS missing_supp_inv,
+            COUNT(*) FILTER (WHERE v.status = 'POSTED' AND v.gst_recon_status = 'UNCERTAIN')::int AS uncertain_gst,
+            COUNT(*) FILTER (WHERE v.status = 'OPTIONAL')::int AS optional_vch,
+            COUNT(*) FILTER (WHERE v.status = 'CANCELLED')::int AS cancelled_vch,
+            COUNT(*) FILTER (WHERE v.status = 'DRAFT')::int AS draft_vch,
+            COUNT(*) FILTER (WHERE v.status = 'POSTED' AND v.posting_date > ${today})::int AS post_dated
+          FROM vouchers v
+          WHERE v.tenant_id = ${tenantId}::uuid AND ${vchEntCond}
+        `),
+        db.execute(sql`
+          SELECT
+            COUNT(*) FILTER (WHERE i.qty_on_hand::numeric < 0)::int AS negative_stock,
+            COUNT(*) FILTER (WHERE COALESCE(i.hsn_code,'') = '' AND i.gst_rate::numeric > 0)::int AS missing_hsn
+          FROM inventory_items i
+          WHERE i.tenant_id = ${tenantId}::uuid AND ${itemEntCond}
+        `),
+        db.execute(sql`
+          WITH bal AS (
+            SELECT a.id,
+                   ${signedOpeningExpr("a")} + COALESCE(SUM(CASE WHEN v.id IS NOT NULL THEN jl.debit::numeric - jl.credit::numeric ELSE 0 END), 0)::numeric AS net_dr
+            FROM chart_of_accounts a
+            LEFT JOIN journal_lines jl ON jl.account_id = a.id AND jl.tenant_id = ${tenantId}::uuid
+            LEFT JOIN vouchers v ON v.id = jl.voucher_id AND v.tenant_id = ${tenantId}::uuid AND v.status = 'POSTED'
+            WHERE a.tenant_id = ${tenantId}::uuid AND ${coaEntCond}
+              AND (COALESCE(a.is_bank_account, false) = true OR a.sub_group ILIKE '%cash%' OR a.parent_group_name ILIKE '%cash%' OR a.sub_group ILIKE '%bank%' OR a.parent_group_name ILIKE '%bank%')
+            GROUP BY a.id
+          )
+          SELECT COUNT(*)::int AS negative_ledgers FROM bal WHERE net_dr < -0.01
+        `),
+        db.execute(sql`
+          SELECT COUNT(*)::int AS duplicate_supp_inv
+          FROM (
+            SELECT v.entity_id, UPPER(TRIM(v.party_name)) AS p, UPPER(TRIM(v.supplier_invoice_no)) AS inv
+            FROM vouchers v
+            WHERE v.tenant_id = ${tenantId}::uuid AND ${vchEntCond}
+              AND v.status = 'POSTED'
+              AND v.voucher_type = 'PURCHASE'
+              AND COALESCE(TRIM(v.supplier_invoice_no), '') <> ''
+            GROUP BY 1, 2, 3
+            HAVING COUNT(*) > 1
+          ) d
+        `),
+      ]);
+
+      const vx = rowsOf(vxRes)[0] ?? {};
+      const st = rowsOf(stkRes)[0] ?? {};
+      const nl = rowsOf(nlRes)[0] ?? {};
+      const dp = rowsOf(dupRes)[0] ?? {};
+
+      const counts = {
+        negative_stock: Number(st.negative_stock || 0),
+        negative_ledgers: Number(nl.negative_ledgers || 0),
+        missing_eway: Number(vx.missing_eway || 0),
+        missing_gstin: Number(vx.missing_gstin || 0),
+        missing_supplier_inv: Number(vx.missing_supp_inv || 0),
+        duplicate_supplier_inv: Number(dp.duplicate_supp_inv || 0),
+        uncertain_gst: Number(vx.uncertain_gst || 0),
+        missing_hsn: Number(st.missing_hsn || 0),
+        optional: Number(vx.optional_vch || 0),
+        cancelled: Number(vx.cancelled_vch || 0),
+        post_dated: Number(vx.post_dated || 0),
+        draft: Number(vx.draft_vch || 0),
+      };
+
+      return NextResponse.json({
+        ok: true,
+        mode: "exceptions_summary",
+        counts,
+        totalAlerts: Object.values(counts).reduce((a, b) => a + b, 0),
+      });
+    }
+
+    // ── 6. EXCEPTIONS DETAIL (Lazy paginated 50/page for ONE category) ──
+    if (mode === "exceptions_detail") {
+      const category = (url.searchParams.get("category") || "negative_stock").trim().toLowerCase();
+      const searchPat = search ? `%${search}%` : "";
+      const rowLimit = exportCsv ? 2000 : pageSize;
+      const rowOffset = exportCsv ? 0 : offset;
+
+      if (category === "negative_stock" || category === "missing_hsn") {
+        const cond =
+          category === "negative_stock"
+            ? sql`i.qty_on_hand::numeric < 0`
+            : sql`COALESCE(i.hsn_code,'') = '' AND i.gst_rate::numeric > 0`;
+        const sCond = search
+          ? sql`(i.name ILIKE ${searchPat} OR i.sku ILIKE ${searchPat} OR i.hsn_code ILIKE ${searchPat})`
+          : sql`TRUE`;
+        const [cntRes, listRes] = await Promise.all([
+          db.execute(sql`SELECT COUNT(*)::int AS cnt FROM inventory_items i WHERE i.tenant_id = ${tenantId}::uuid AND ${itemEntCond} AND ${cond} AND ${sCond}`),
+          db.execute(sql`
+            SELECT i.id, i.name, i.sku, i.hsn_code, i.gst_rate, i.unit, i.qty_on_hand::numeric AS qty,
+                   e.company_code AS entity_code
+            FROM inventory_items i
+            LEFT JOIN entities e ON e.id = i.entity_id
+            WHERE i.tenant_id = ${tenantId}::uuid AND ${itemEntCond} AND ${cond} AND ${sCond}
+            ORDER BY ${category === "negative_stock" ? sql`i.qty_on_hand::numeric ASC` : sql`i.name ASC`}
+            LIMIT ${rowLimit} OFFSET ${rowOffset}
+          `),
+        ]);
+        const items = rowsOf(listRes).map((r) => ({
+          id: String(r.id),
+          kind: "ITEM",
+          title: String(r.name || ""),
+          subText: `${String(r.sku || "")}${r.hsn_code ? ` • HSN ${String(r.hsn_code)}` : " • No HSN"} • GST ${Number(r.gst_rate || 0)}%`,
+          entityCode: String(r.entity_code || ""),
+          date: "",
+          metric: `${Number(r.qty || 0).toLocaleString("en-IN")} ${String(r.unit || "")}`,
+          amount: Number(r.qty || 0),
+        }));
+        if (exportCsv) {
+          return csvResponse(
+            `Exception_${category}_${today}.csv`,
+            ["Item Name", "Details", "Entity", "Metric"],
+            items.map((x) => [x.title, x.subText, x.entityCode, x.metric])
+          );
+        }
+        return NextResponse.json({ ok: true, category, page, pageSize, totalCount: Number(rowsOf(cntRes)[0]?.cnt || 0), rows: items });
+      }
+
+      if (category === "negative_ledgers") {
+        const sCond = search
+          ? sql`(b.name ILIKE ${searchPat} OR b.parent_group_name ILIKE ${searchPat})`
+          : sql`TRUE`;
+        const cte = sql`
+          WITH b AS (
+            SELECT a.id, a.name,
+                   COALESCE(NULLIF(a.parent_group_name,''), a.sub_group, a.account_group) AS parent_group_name,
+                   e.company_code AS entity_code,
+                   (${signedOpeningExpr("a")} + COALESCE(SUM(CASE WHEN v.id IS NOT NULL THEN jl.debit::numeric - jl.credit::numeric ELSE 0 END), 0))::numeric AS net_dr
+            FROM chart_of_accounts a
+            LEFT JOIN entities e ON e.id = a.entity_id
+            LEFT JOIN journal_lines jl ON jl.account_id = a.id AND jl.tenant_id = ${tenantId}::uuid
+            LEFT JOIN vouchers v ON v.id = jl.voucher_id AND v.tenant_id = ${tenantId}::uuid AND v.status = 'POSTED'
+            WHERE a.tenant_id = ${tenantId}::uuid AND ${coaEntCond}
+              AND (COALESCE(a.is_bank_account, false) = true OR a.sub_group ILIKE '%cash%' OR a.parent_group_name ILIKE '%cash%' OR a.sub_group ILIKE '%bank%' OR a.parent_group_name ILIKE '%bank%')
+            GROUP BY a.id, e.company_code
+          )
+        `;
+        const [cntRes, listRes] = await Promise.all([
+          db.execute(sql`${cte} SELECT COUNT(*)::int AS cnt FROM b WHERE b.net_dr < -0.01 AND ${sCond}`),
+          db.execute(sql`${cte} SELECT * FROM b WHERE b.net_dr < -0.01 AND ${sCond} ORDER BY b.net_dr ASC LIMIT ${rowLimit} OFFSET ${rowOffset}`),
+        ]);
+        const items = rowsOf(listRes).map((r) => ({
+          id: String(r.id),
+          kind: "LEDGER",
+          title: String(r.name || ""),
+          subText: String(r.parent_group_name || ""),
+          entityCode: String(r.entity_code || ""),
+          date: "",
+          metric: `Cr ₹${Math.abs(Number(r.net_dr || 0)).toLocaleString("en-IN", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`,
+          amount: Number(r.net_dr || 0),
+        }));
+        if (exportCsv) {
+          return csvResponse(
+            `Exception_negative_ledgers_${today}.csv`,
+            ["Ledger Name", "Group", "Entity", "Closing Balance"],
+            items.map((x) => [x.title, x.subText, x.entityCode, x.metric])
+          );
+        }
+        return NextResponse.json({ ok: true, category, page, pageSize, totalCount: Number(rowsOf(cntRes)[0]?.cnt || 0), rows: items });
+      }
+
+      if (category === "duplicate_supplier_inv") {
+        const sCond = search
+          ? sql`(d.party ILIKE ${searchPat} OR d.inv ILIKE ${searchPat})`
+          : sql`TRUE`;
+        const cte = sql`
+          WITH d AS (
+            SELECT
+              v.entity_id,
+              e.company_code AS entity_code,
+              MAX(v.id::text) AS sample_id,
+              UPPER(TRIM(v.party_name)) AS party,
+              UPPER(TRIM(v.supplier_invoice_no)) AS inv,
+              COUNT(*)::int AS dup_cnt,
+              COALESCE(SUM(v.total_amount::numeric), 0)::numeric AS sum_amt,
+              MAX(v.posting_date) AS latest_date
+            FROM vouchers v
+            LEFT JOIN entities e ON e.id = v.entity_id
+            WHERE v.tenant_id = ${tenantId}::uuid AND ${vchEntCond}
+              AND v.status = 'POSTED'
+              AND v.voucher_type = 'PURCHASE'
+              AND COALESCE(TRIM(v.supplier_invoice_no), '') <> ''
+            GROUP BY v.entity_id, e.company_code, UPPER(TRIM(v.party_name)), UPPER(TRIM(v.supplier_invoice_no))
+            HAVING COUNT(*) > 1
+          )
+        `;
+        const [cntRes, listRes] = await Promise.all([
+          db.execute(sql`${cte} SELECT COUNT(*)::int AS cnt FROM d WHERE ${sCond}`),
+          db.execute(sql`${cte} SELECT * FROM d WHERE ${sCond} ORDER BY d.latest_date DESC, d.dup_cnt DESC LIMIT ${rowLimit} OFFSET ${rowOffset}`),
+        ]);
+        const items = rowsOf(listRes).map((r) => ({
+          id: String(r.sample_id || ""),
+          kind: "VOUCHER",
+          title: `${String(r.party || "")} — Inv ${String(r.inv || "")}`,
+          subText: `${Number(r.dup_cnt || 0)} duplicate purchase entries`,
+          entityCode: String(r.entity_code || ""),
+          date: String(r.latest_date || ""),
+          metric: `₹${Math.abs(Number(r.sum_amt || 0)).toLocaleString("en-IN", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`,
+          amount: Number(r.sum_amt || 0),
+        }));
+        if (exportCsv) {
+          return csvResponse(
+            `Exception_duplicate_supplier_inv_${today}.csv`,
+            ["Party & Invoice", "Count", "Entity", "Latest Date", "Combined Amount"],
+            items.map((x) => [x.title, x.subText, x.entityCode, x.date, x.metric])
+          );
+        }
+        return NextResponse.json({ ok: true, category, page, pageSize, totalCount: Number(rowsOf(cntRes)[0]?.cnt || 0), rows: items });
+      }
+
+      // Voucher-based exceptions
+      let vCond: SQL;
+      switch (category) {
+        case "missing_eway":
+          vCond = sql`v.status = 'POSTED' AND v.voucher_type IN ('SALES','PURCHASE') AND ABS(COALESCE(v.total_amount::numeric,0)) >= 50000 AND COALESCE(v.eway_bill_no,'') = ''`;
+          break;
+        case "missing_gstin":
+          vCond = sql`v.status = 'POSTED' AND v.voucher_type IN ('SALES','PURCHASE') AND COALESCE(v.gst_amount::numeric,0) > 0 AND COALESCE(v.party_gstin,'') = ''`;
+          break;
+        case "missing_supplier_inv":
+          vCond = sql`v.status = 'POSTED' AND v.voucher_type = 'PURCHASE' AND COALESCE(v.supplier_invoice_no,'') = ''`;
+          break;
+        case "uncertain_gst":
+          vCond = sql`v.status = 'POSTED' AND v.gst_recon_status = 'UNCERTAIN'`;
+          break;
+        case "optional":
+          vCond = sql`v.status = 'OPTIONAL'`;
+          break;
+        case "cancelled":
+          vCond = sql`v.status = 'CANCELLED'`;
+          break;
+        case "post_dated":
+          vCond = sql`v.status = 'POSTED' AND v.posting_date > ${today}`;
+          break;
+        case "draft":
+          vCond = sql`v.status = 'DRAFT'`;
+          break;
+        default:
+          return NextResponse.json({ error: `Unknown exception category: ${category}` }, { status: 400 });
+      }
+
+      const sCond = search
+        ? sql`(v.party_name ILIKE ${searchPat} OR v.voucher_number ILIKE ${searchPat} OR v.supplier_invoice_no ILIKE ${searchPat} OR v.party_gstin ILIKE ${searchPat})`
+        : sql`TRUE`;
+      const [cntRes, listRes] = await Promise.all([
+        db.execute(sql`SELECT COUNT(*)::int AS cnt FROM vouchers v WHERE v.tenant_id = ${tenantId}::uuid AND ${vchEntCond} AND ${vCond} AND ${sCond}`),
+        db.execute(sql`
+          SELECT v.id, v.voucher_number, v.voucher_type, v.posting_date, v.party_name,
+                 v.party_gstin, v.supplier_invoice_no, v.eway_bill_no, v.gst_uncertain_reason,
+                 v.total_amount::numeric AS total_amount, v.status,
+                 e.company_code AS entity_code
+          FROM vouchers v
+          LEFT JOIN entities e ON e.id = v.entity_id
+          WHERE v.tenant_id = ${tenantId}::uuid AND ${vchEntCond} AND ${vCond} AND ${sCond}
+          ORDER BY v.posting_date DESC, v.created_at DESC
+          LIMIT ${rowLimit} OFFSET ${rowOffset}
+        `),
+      ]);
+      const items = rowsOf(listRes).map((r) => ({
+        id: String(r.id),
+        kind: "VOUCHER",
+        title: `${String(r.party_name || r.voucher_number || "Voucher")}`,
+        subText: `${String(r.voucher_type || "")} • ${String(r.voucher_number || "")}${r.supplier_invoice_no ? ` • Ref ${String(r.supplier_invoice_no)}` : ""}${r.gst_uncertain_reason ? ` • ${String(r.gst_uncertain_reason)}` : ""}`,
+        entityCode: String(r.entity_code || ""),
+        date: String(r.posting_date || ""),
+        metric: `₹${Math.abs(Number(r.total_amount || 0)).toLocaleString("en-IN", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`,
+        amount: Number(r.total_amount || 0),
+      }));
+      if (exportCsv) {
+        return csvResponse(
+          `Exception_${category}_${today}.csv`,
+          ["Party / Title", "Voucher Details", "Entity", "Date", "Amount"],
+          items.map((x) => [x.title, x.subText, x.entityCode, x.date, x.metric])
+        );
+      }
+      return NextResponse.json({ ok: true, category, page, pageSize, totalCount: Number(rowsOf(cntRes)[0]?.cnt || 0), rows: items });
+    }
+
+    return NextResponse.json({ error: `Unsupported quick-reports mode: ${mode}` }, { status: 400 });
+  } catch (err) {
+    console.error("[quick-reports GET error]", err);
+    return NextResponse.json(
+      { error: err instanceof Error ? err.message : "Quick report query failed" },
+      { status: 500 }
+    );
+  }
+}

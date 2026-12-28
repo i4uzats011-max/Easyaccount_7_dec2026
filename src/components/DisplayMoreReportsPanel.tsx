@@ -4,6 +4,7 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 import { csvSafeCell } from "@/lib/csv-safe";
 import {
   BookOpen,
+  Boxes,
   Building2,
   Calendar,
   ChevronDown,
@@ -13,6 +14,7 @@ import {
   Filter,
   Folder,
   FolderOpen,
+  Home,
   Layers,
   RefreshCw,
   RotateCcw,
@@ -21,6 +23,7 @@ import {
   ShieldAlert,
   ShieldCheck,
   Sliders,
+  TrendingDown,
   X,
 } from "lucide-react";
 import type { Entity } from "@/db/schema";
@@ -41,6 +44,15 @@ import {
 } from "./DisplayReportsStatutoryAndExchangeViews";
 import { VoucherAlterationModal } from "./VoucherAlterationModal";
 import { UniversalReportDrilldownModal, type DrilldownTarget } from "./UniversalReportDrilldownModal";
+import { QuickReportsHome, type QuickReportMode } from "./QuickReportsHome";
+
+const QUICK_MODE_IDS = new Set<string>([
+  "reports_home",
+  "all_ledgers",
+  "stock_summary_fast",
+  "negative_stock",
+  "exceptions_fast",
+]);
 
 interface ReportNavEntry {
   id: string;
@@ -52,6 +64,12 @@ interface ReportNavEntry {
 }
 
 const REPORT_MENU: ReportNavEntry[] = [
+  // Fast SQL Quick Access (Instant, paginated 50/page)
+  { id: "reports_home", label: "Reporting Home (Fast)", category: "ACCOUNTING", subGroup: "Quick Access (Fast)", apiMode: "quick_reports" },
+  { id: "all_ledgers", label: "All Ledgers (Fast)", category: "ACCOUNTING", subGroup: "Quick Access (Fast)", apiMode: "quick_reports" },
+  { id: "stock_summary_fast", label: "Stock Summary (Fast)", category: "INVENTORY", subGroup: "Quick Access (Fast)", apiMode: "quick_reports" },
+  { id: "negative_stock", label: "Negative Stock (Qty < 0)", category: "INVENTORY", subGroup: "Quick Access (Fast)", apiMode: "quick_reports" },
+  { id: "exceptions_fast", label: "Exception Report (Fast)", category: "AUDIT", subGroup: "Quick Access (Fast)", apiMode: "quick_reports" },
   // Accounting -> Core Statements
   { id: "trial_balance", label: "Trial Balance", category: "ACCOUNTING", subGroup: "Core Statements", apiMode: "trial_balance" },
   { id: "day_book", label: "Day Book", category: "ACCOUNTING", subGroup: "Core Statements", apiMode: "register_columnar", voucherType: "ALL" },
@@ -121,7 +139,7 @@ export function DisplayMoreReportsPanel({
   onNavigateTab?: (tab: "master_ledger" | "bank" | "gst" | "statutory" | "entities") => void;
   onOpenInStudio?: (voucherId: string) => void;
 }) {
-  const [activeId, setActiveId] = useState<string>(initialReportId || "trial_balance");
+  const [activeId, setActiveId] = useState<string>(initialReportId || "reports_home");
   const [drillTarget, setDrillTarget] = useState<DrilldownTarget | null>(null);
   const [apiModeOverride, setApiModeOverride] = useState<string | null>(null);
   const [voucherTypeOverride, setVoucherTypeOverride] = useState<string | null>(null);
@@ -230,6 +248,12 @@ export function DisplayMoreReportsPanel({
     () => REPORT_MENU.find((m) => m.id === activeId) ?? REPORT_MENU[0],
     [activeId]
   );
+  const resolvedQuickMode: QuickReportMode | null =
+    activeId === "exceptions"
+      ? "exceptions_fast"
+      : QUICK_MODE_IDS.has(activeId)
+        ? (activeId as QuickReportMode)
+        : null;
   const effectiveApiMode = apiModeOverride || activeEntry.apiMode;
   const effectiveVoucherType = voucherTypeOverride || activeEntry.voucherType || "ALL";
   const effectiveSubView =
@@ -238,9 +262,16 @@ export function DisplayMoreReportsPanel({
       : activeEntry.id.startsWith("reg_")
         ? "register_monthly"
         : activeEntry.id;
+  // Filter Cash/Bank, Account Groups & Ledgers purely client-side (0ms, zero DB spam while typing)
+  const serverSearch = effectiveApiMode === "account_books" ? "" : search.trim();
 
   const fetchReport = useCallback(async (signal?: AbortSignal) => {
     if (!tenantId) return;
+    if (resolvedQuickMode || effectiveApiMode === "quick_reports") {
+      setLoading(false);
+      setError(null);
+      return;
+    }
     setLoading(true);
     setError(null);
     try {
@@ -254,7 +285,7 @@ export function DisplayMoreReportsPanel({
         includeOptional: String(includeOptional),
       });
       if (entityScopeIds.length > 0) qs.set("entityIds", entityScopeIds.join(","));
-      if (search.trim()) qs.set("search", search.trim());
+      if (serverSearch) qs.set("search", serverSearch);
       if (selectedGroupName) qs.set("groupName", selectedGroupName);
       if (selectedLedgerId) qs.set("ledgerId", selectedLedgerId);
       if (selectedLedgerName) qs.set("ledgerName", selectedLedgerName);
@@ -283,12 +314,13 @@ export function DisplayMoreReportsPanel({
     }
   }, [
     tenantId,
+    resolvedQuickMode,
     effectiveApiMode,
     effectiveVoucherType,
     fromDate,
     toDate,
     entityScopeIds,
-    search,
+    serverSearch,
     valuationMethod,
     includeOptional,
     selectedGroupName,
@@ -302,7 +334,7 @@ export function DisplayMoreReportsPanel({
     const ctrl = new AbortController();
     const t = setTimeout(() => {
       void fetchReport(ctrl.signal);
-    }, 100);
+    }, 300);
     return () => {
       clearTimeout(t);
       ctrl.abort();
@@ -483,6 +515,55 @@ export function DisplayMoreReportsPanel({
           })}
         </div>
       )}
+
+      {/* Fast SQL Quick Reports Strip — Always 1-Click Accessible */}
+      <div className="px-4 py-2 bg-gradient-to-r from-indigo-50 via-white to-slate-50 border-b border-slate-200 flex flex-wrap items-center gap-1.5 text-[11px]">
+        <span className="text-[10px] font-bold uppercase tracking-wider text-slate-500 mr-1">Quick View:</span>
+        {(
+          [
+            { id: "reports_home", label: "Home", icon: Home, activeCls: "bg-[#1c1f2e] text-white border-[#1c1f2e]" },
+            { id: "all_ledgers", label: "All Ledgers", icon: BookOpen, activeCls: "bg-[#4c3cce] text-white border-[#4c3cce]" },
+            { id: "stock_summary_fast", label: "Stock Summary", icon: Boxes, activeCls: "bg-emerald-600 text-white border-emerald-600" },
+            { id: "negative_stock", label: "Negative Stock", icon: TrendingDown, activeCls: "bg-rose-600 text-white border-rose-600" },
+            { id: "exceptions_fast", label: "Exception Report", icon: ShieldAlert, activeCls: "bg-amber-600 text-white border-amber-600" },
+          ] as const
+        ).map((tab) => {
+          const Icon = tab.icon;
+          const isAct = resolvedQuickMode === tab.id;
+          return (
+            <button
+              key={tab.id}
+              type="button"
+              onClick={() => {
+                setActiveId(tab.id);
+                setApiModeOverride(null);
+                setVoucherTypeOverride(null);
+              }}
+              className={`inline-flex items-center gap-1.5 rounded-lg border px-3 py-1 font-bold transition ${
+                isAct
+                  ? `${tab.activeCls} shadow-sm`
+                  : "bg-white text-slate-700 border-slate-300 hover:border-indigo-400 hover:bg-indigo-50/50"
+              }`}
+            >
+              <Icon className="h-3.5 w-3.5" />
+              {tab.label}
+            </button>
+          );
+        })}
+        {!resolvedQuickMode && (
+          <button
+            type="button"
+            onClick={() => {
+              setActiveId("reports_home");
+              setApiModeOverride(null);
+              setVoucherTypeOverride(null);
+            }}
+            className="ml-auto text-[10px] font-semibold text-[#4c3cce] hover:underline"
+          >
+            ← Back to Fast Home
+          </button>
+        )}
+      </div>
 
       {/* Dynamic Period Quick Selector Bar */}
       <div className="px-4 py-1.5 bg-slate-50 border-b border-slate-200 flex flex-wrap items-center gap-1.5 text-[10px]">
@@ -706,6 +787,38 @@ export function DisplayMoreReportsPanel({
 
         {/* Main Report Stage */}
         <div className="min-w-0 max-w-full p-3 sm:p-4 space-y-3 overflow-x-auto">
+          {resolvedQuickMode ? (
+            <QuickReportsHome
+              mode={resolvedQuickMode}
+              tenantId={tenantId}
+              entityScopeIds={entityScopeIds}
+              fromDate={fromDate}
+              toDate={toDate}
+              includeOptional={includeOptional}
+              onChangeMode={(next) => {
+                setActiveId(next);
+                setApiModeOverride(null);
+                setVoucherTypeOverride(null);
+              }}
+              onOpenLegacyReport={(reportId) => {
+                setActiveId(reportId);
+                setApiModeOverride(null);
+                setVoucherTypeOverride(null);
+              }}
+              onOpenVoucher={(vid, mode) => {
+                setOpenVoucherMode(mode === "alter" ? "alter" : "view");
+                setOpenVoucherId(vid);
+              }}
+              onOpenStockQuery={(id, name) => {
+                setSelectedStockItemId(id);
+                setSelectedStockItemName(name);
+                setActiveId("stock_query");
+                setApiModeOverride(null);
+                setVoucherTypeOverride(null);
+              }}
+            />
+          ) : (
+          <>
           {/* Unified Breadcrumb + Strictly Relevant Contextual Controls Toolbar */}
           <div className="flex flex-wrap items-center justify-between gap-2 bg-slate-50 border border-slate-200 rounded-xl px-3 py-2 text-[11px]">
             <div className="flex flex-wrap items-center gap-1 font-semibold text-slate-500">
@@ -875,9 +988,19 @@ export function DisplayMoreReportsPanel({
               <input
                 value={search}
                 onChange={(e) => setSearch(e.target.value)}
-                placeholder="F: Apply Filter — Search party, voucher, GSTIN, PAN, HSN, item..."
-                className="w-full rounded-lg border border-slate-300 pl-8 pr-3 py-1.5 text-xs"
+                placeholder="F: Apply Filter — Search ledger, party, voucher, GSTIN, PAN, HSN, item..."
+                className="w-full rounded-lg border border-slate-300 pl-8 pr-7 py-1.5 text-xs"
               />
+              {search && (
+                <button
+                  type="button"
+                  onClick={() => setSearch("")}
+                  title="Clear search"
+                  className="absolute right-2 top-1.5 text-slate-400 hover:text-slate-700"
+                >
+                  <X className="h-3.5 w-3.5" />
+                </button>
+              )}
             </div>
             {apiModeOverride === "register_columnar" && (
               <button
@@ -910,6 +1033,7 @@ export function DisplayMoreReportsPanel({
             <AccountingReportsRenderer
               subReport={effectiveSubView}
               data={data}
+              searchQuery={search}
               ledgerWise={ledgerWise}
               showMonthly={showMonthly}
               columnarEnabled={columnarEnabled}
@@ -1057,6 +1181,8 @@ export function DisplayMoreReportsPanel({
               onRefresh={() => setRefreshTick((n) => n + 1)}
               onStatus={(msg) => setStatusMsg(msg)}
             />
+          )}
+          </>
           )}
         </div>
       </div>
