@@ -1,0 +1,30 @@
+# Multi-Format Accounting Document Extraction, Validation & ML Pipeline
+# Installed in isolated VPS virtualenv (/opt/myaccount-ml-venv) — never modifies system Python or port 3000.
+
+# PDF text, layout & table extraction
+pdfplumber>=0.11.0
+pymupdf>=1.24.0
+pypdf>=4.2.0
+tabula-py>=2.9.0
+
+# Multi-format universal parser (Apache Tika server client; requires JRE)
+tika>=2.6.0
+
+# Image preprocessing & OCR
+pytesseract>=0.3.10
+opencv-python-headless>=4.10.0
+pillow>=10.2.0
+
+# Excel, CSV & tabular processing
+pandas>=2.2.0
+openpyxl>=3.1.2
+numpy>=1.26.0
+
+# Schema enforcement & ML classification / anomaly detection
+pydantic>=2.6.0
+scikit-learn>=1.5.0
+
+# PostgreSQL JSONB / ORM & HTTP integration
+psycopg2-binary>=2.9.9
+sqlalchemy>=2.0.30
+requests>=2.31.0
