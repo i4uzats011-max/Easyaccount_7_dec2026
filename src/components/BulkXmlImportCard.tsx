@@ -774,15 +774,25 @@ export function BulkXmlImportCard({
                           <div className="text-[10px] text-slate-500 mt-0.5">{cl.reason}</div>
                         </td>
                         <td className="py-1.5 px-2">
-                          {cl.autoMergeEligible ? (
-                            <span className="inline-flex items-center rounded-full bg-emerald-100 px-2 py-0.5 text-[10px] font-bold text-emerald-900">
-                              ✓ {cl.members[0]?.unitBridge.label || cl.canonicalUnit}
-                            </span>
-                          ) : (
-                            <span className="inline-flex items-center rounded-full bg-amber-100 px-2 py-0.5 text-[10px] font-bold text-amber-900">
-                              Alt-Unit Link (No Ratio)
-                            </span>
-                          )}
+                          <div className="flex flex-col gap-1 items-start">
+                            {cl.members.map((m) =>
+                              m.unitBridge.compatible && m.unitBridge.conversionFactorToCanonical !== null ? (
+                                <span
+                                  key={`b-${m.key}`}
+                                  className="inline-flex items-center whitespace-nowrap rounded-full bg-emerald-100 px-2 py-0.5 text-[10px] font-bold text-emerald-900"
+                                >
+                                  ✓ {m.unitBridge.label}
+                                </span>
+                              ) : (
+                                <span
+                                  key={`b-${m.key}`}
+                                  className="inline-flex items-center whitespace-nowrap rounded-full bg-amber-100 px-2 py-0.5 text-[10px] font-bold text-amber-900"
+                                >
+                                  Alt-Unit Link (No Ratio)
+                                </span>
+                              )
+                            )}
+                          </div>
                         </td>
                         <td className="py-1.5 px-2 text-right font-mono text-[10px]">
                           <div className="font-bold text-slate-900">

@@ -47,6 +47,7 @@ export interface AdaptiveUnitRatioResult {
     recentWindow5: number;
   };
   confidencePct: number; // 0..99
+  outliersExcluded?: number;
   reason: string;
 }
 
@@ -96,9 +97,55 @@ function safeMape(errors: number[]): number {
   return errors.reduce((s, e) => s + e, 0) / errors.length;
 }
 
+function quantile(sorted: number[], p: number): number {
+  if (sorted.length === 0) return 0;
+  const idx = (sorted.length - 1) * p;
+  const lo = Math.floor(idx);
+  const hi = Math.ceil(idx);
+  if (lo === hi) return sorted[lo];
+  return sorted[lo] + (sorted[hi] - sorted[lo]) * (idx - lo);
+}
+
+/**
+ * Filters isolated data-entry typos (e.g. 1700 KG on 1 PCS bearing) using IQR bounds
+ * while preserving genuine packaging/weight regime shifts (consecutive recent shifts).
+ */
+function filterIsolatedOutliers(obs: UnitRatioObservation[]): {
+  cleaned: UnitRatioObservation[];
+  excluded: number;
+} {
+  if (obs.length < 5) return { cleaned: obs, excluded: 0 };
+  const ratios = obs.map((o) => o.altQty / o.primaryQty);
+  const sorted = [...ratios].sort((a, b) => a - b);
+  const q1 = quantile(sorted, 0.25);
+  const med = quantile(sorted, 0.5);
+  const q3 = quantile(sorted, 0.75);
+  if (med <= 0) return { cleaned: obs, excluded: 0 };
+  const iqr = Math.max(0, q3 - q1);
+  // Wide safe fence: catches 10x+ swapped-unit/decimal typos while keeping normal batch variance
+  const loFence = Math.max(med / 6, q1 - 2.5 * iqr);
+  const hiFence = Math.min(med * 6, q3 + 2.5 * iqr);
+
+  // Protect genuine recent regime shift: if last 3 bills are all above hiFence or all below loFence together, keep them!
+  const tail3 = ratios.slice(-3);
+  const allTailHigh = tail3.every((r) => r > hiFence);
+  const allTailLow = tail3.every((r) => r < loFence);
+  if (allTailHigh || allTailLow) return { cleaned: obs, excluded: 0 };
+
+  const cleaned = obs.filter((_, idx) => {
+    const r = ratios[idx];
+    return r >= loFence && r <= hiFence;
+  });
+  // Safety: never discard >40% of history
+  if (cleaned.length < Math.ceil(obs.length * 0.6)) {
+    return { cleaned: obs, excluded: 0 };
+  }
+  return { cleaned, excluded: obs.length - cleaned.length };
+}
+
 /**
  * Selects the optimal conversion estimator (Cumulative Weighted vs EWMA Moving vs Recent-5 Moving Avg)
- * using rolling out-of-sample backtesting and drift detection.
+ * using robust IQR outlier filtering, rolling out-of-sample backtesting, and drift detection.
  */
 export function selectAdaptiveUnitRatioModel(
   rawObservations: UnitRatioObservation[],
@@ -107,7 +154,7 @@ export function selectAdaptiveUnitRatioModel(
   const decay = opts?.decay ?? 0.65;
   const windowSize = opts?.windowSize ?? 5;
 
-  const obs = rawObservations
+  const validObs = rawObservations
     .filter(
       (o) =>
         Number.isFinite(o.primaryQty) &&
@@ -116,6 +163,8 @@ export function selectAdaptiveUnitRatioModel(
         o.altQty > 0
     )
     .sort((a, b) => (a.date || "").localeCompare(b.date || ""));
+
+  const { cleaned: obs, excluded: outliersExcluded } = filterIsolatedOutliers(validObs);
 
   const n = obs.length;
   if (n === 0) {
@@ -260,12 +309,14 @@ export function selectAdaptiveUnitRatioModel(
   const errorPenalty = Math.min(48, bestMape * 0.9);
   const confidencePct = Math.max(40, Math.min(98, Math.round(78 + sampleBonus - errorPenalty)));
 
+  const outlierNote =
+    outliersExcluded > 0 ? ` (${outliersExcluded} extreme outlier bill${outliersExcluded > 1 ? "s" : ""} filtered)` : "";
   const reason =
     recommendedModel === "CUMULATIVE_WEIGHTED"
-      ? `Stable ratio across ${n} bills (CV ${round1(cvPct)}%, error ${round1(bestMape)}%) — Cumulative Weighted Avg selected.`
+      ? `Stable ratio across ${n} bills (CV ${round1(cvPct)}%, error ${round1(bestMape)}%)${outlierNote} — Cumulative Weighted Avg selected.`
       : recommendedModel === "EWMA_MOVING"
-        ? `${significantDrift ? `Recent drift (${driftPct > 0 ? "+" : ""}${round1(driftPct)}%) detected` : "Recent bills predict better"} — EWMA Moving Avg wins backtest (${round1(bestMape)}% vs ${round1(mapeCum)}% weighted).`
-        : `${significantDrift ? `Packaging/weight shift (${driftPct > 0 ? "+" : ""}${round1(driftPct)}%)` : "Window shift"} — Last-${Math.min(windowSize, n)} Moving Avg wins backtest (${round1(bestMape)}% vs ${round1(mapeCum)}% weighted).`;
+        ? `${significantDrift ? `Recent drift (${driftPct > 0 ? "+" : ""}${round1(driftPct)}%) detected` : "Recent bills predict better"}${outlierNote} — EWMA Moving Avg wins backtest (${round1(bestMape)}% vs ${round1(mapeCum)}% weighted).`
+        : `${significantDrift ? `Packaging/weight shift (${driftPct > 0 ? "+" : ""}${round1(driftPct)}%)` : "Window shift"}${outlierNote} — Last-${Math.min(windowSize, n)} Moving Avg wins backtest (${round1(bestMape)}% vs ${round1(mapeCum)}% weighted).`;
 
   return {
     recommendedModel,
@@ -285,6 +336,7 @@ export function selectAdaptiveUnitRatioModel(
       recentWindow5: round1(mapeWin),
     },
     confidencePct,
+    outliersExcluded,
     reason,
   };
 }
