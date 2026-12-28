@@ -18,6 +18,8 @@ import {
   convertQtyToBaseUnit,
   getStandardUnitConversionFactor,
 } from "@/lib/unit-conversion";
+import { selectAdaptiveUnitRatioModel, type UnitRatioObservation } from "@/lib/unit-ratio-ml";
+import { detectSemanticItemMergeClusters } from "@/lib/item-merge-ml";
 import { requireSessionUser } from "@/lib/auth/server";
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -276,12 +278,25 @@ export async function GET(request: Request) {
     last_inward_date: "",
     alt_qty_on_hand: 0,
     alt_unit_code_live: "",
+    avg_alt_per_base: 0,
+    avg_alt_sample_count: 0,
+    avg_alt_model: "" as string,
+    avg_alt_model_label: "" as string,
+    avg_alt_confidence: 0,
+    avg_alt_drift_pct: 0,
+    avg_alt_cv_pct: 0,
+    avg_alt_mape_pct: 0,
+    avg_alt_reason: "" as string,
+    avg_alt_weighted: 0,
+    avg_alt_ewma: 0,
+    avg_alt_recent5: 0,
+    avg_alt_latest: 0,
   }));
 
   if (enrichedItems.length > 0) {
     const itemIds = enrichedItems.map((it) => it.id);
     try {
-      const [lineSettled, movSettled, altSettled] = await Promise.allSettled([
+      const [lineSettled, movSettled, altSettled, obsSettled] = await Promise.allSettled([
         db.execute(sql`
           SELECT
             vil.item_id::text AS item_id,
@@ -348,13 +363,44 @@ export async function GET(request: Request) {
                 WHEN im.movement_type IN ('OUTWARD', 'TRANSFER_OUT') THEN -im.alt_qty::numeric
                 ELSE 0
               END
-            )::float8 AS net_alt_qty
+            )::float8 AS net_alt_qty,
+            COALESCE(
+              SUM(CASE WHEN im.qty::numeric > 0 AND im.alt_qty::numeric > 0 THEN im.alt_qty::numeric ELSE 0 END)
+              / NULLIF(SUM(CASE WHEN im.qty::numeric > 0 AND im.alt_qty::numeric > 0 THEN im.qty::numeric ELSE 0 END), 0),
+              0
+            )::float8 AS avg_alt_per_base,
+            COUNT(*) FILTER (WHERE im.qty::numeric > 0 AND im.alt_qty::numeric > 0)::int AS avg_alt_sample_count
           FROM inventory_movements im
           WHERE im.tenant_id = ${tenantId}::uuid
             AND im.item_id IN (${sql.join(itemIds.map((id) => sql`${id}::uuid`), sql`, `)})
             AND im.alt_qty::numeric > 0
             AND TRIM(im.alt_unit_code) <> ''
           GROUP BY im.item_id, UPPER(TRIM(im.alt_unit_code))
+        `),
+        db.execute(sql`
+          SELECT item_id, alt_unit_code, movement_date, movement_type, qty, alt_qty
+          FROM (
+            SELECT
+              im.item_id::text AS item_id,
+              UPPER(TRIM(im.alt_unit_code)) AS alt_unit_code,
+              im.movement_date,
+              im.movement_type,
+              im.qty::float8 AS qty,
+              im.alt_qty::float8 AS alt_qty,
+              ROW_NUMBER() OVER (
+                PARTITION BY im.item_id, UPPER(TRIM(im.alt_unit_code))
+                ORDER BY im.movement_date DESC, im.created_at DESC
+              ) AS rn
+            FROM inventory_movements im
+            WHERE im.tenant_id = ${tenantId}::uuid
+              AND im.item_id IN (${sql.join(itemIds.map((id) => sql`${id}::uuid`), sql`, `)})
+              AND im.qty::numeric > 0
+              AND im.alt_qty::numeric > 0
+              AND TRIM(im.alt_unit_code) <> ''
+              AND im.movement_type IN ('INWARD', 'OUTWARD')
+          ) ranked
+          WHERE rn <= 40
+          ORDER BY movement_date ASC
         `),
       ]);
 
@@ -391,7 +437,7 @@ export async function GET(request: Request) {
         console.error("[inventory enrich] movCost failed:", movSettled.reason);
       }
 
-      const altMap = new Map<string, { alt_qty_on_hand: number; alt_unit_code_live: string }>();
+      const altMap = new Map<string, { alt_qty_on_hand: number; alt_unit_code_live: string; avg_alt_per_base: number; avg_alt_sample_count: number }>();
       if (altSettled.status === "fulfilled") {
         for (const row of altSettled.value.rows as Array<Record<string, unknown>>) {
           const key = String(row.item_id || "");
@@ -399,11 +445,33 @@ export async function GET(request: Request) {
             altMap.set(key, {
               alt_qty_on_hand: Number(row.net_alt_qty || 0),
               alt_unit_code_live: String(row.alt_unit_code || ""),
+              avg_alt_per_base: Number(row.avg_alt_per_base || 0),
+              avg_alt_sample_count: Number(row.avg_alt_sample_count || 0),
             });
           }
         }
       } else {
         console.error("[inventory enrich] altBal failed:", altSettled.reason);
+      }
+
+      const mlObsMap = new Map<string, UnitRatioObservation[]>();
+      if (obsSettled.status === "fulfilled") {
+        for (const row of obsSettled.value.rows as Array<Record<string, unknown>>) {
+          const itemKey = String(row.item_id || "");
+          const altUnit = String(row.alt_unit_code || "");
+          const alPrimary = altMap.get(itemKey);
+          if (!itemKey || (alPrimary && alPrimary.alt_unit_code_live !== altUnit)) continue;
+          const list = mlObsMap.get(itemKey) ?? [];
+          list.push({
+            date: String(row.movement_date || ""),
+            primaryQty: Number(row.qty || 0),
+            altQty: Number(row.alt_qty || 0),
+            direction: String(row.movement_type || "") === "INWARD" ? "IN" : "OUT",
+          });
+          mlObsMap.set(itemKey, list);
+        }
+      } else {
+        console.error("[inventory enrich] mlObs failed:", obsSettled.reason);
       }
 
       for (const it of enrichedItems) {
@@ -424,6 +492,26 @@ export async function GET(request: Request) {
         if (al) {
           it.alt_qty_on_hand = Number(al.alt_qty_on_hand.toFixed(4));
           it.alt_unit_code_live = al.alt_unit_code_live;
+          const obs = mlObsMap.get(it.id);
+          if (obs && obs.length > 0) {
+            const ml = selectAdaptiveUnitRatioModel(obs);
+            it.avg_alt_per_base = ml.recommendedRatio > 0 ? ml.recommendedRatio : Number(al.avg_alt_per_base.toFixed(6));
+            it.avg_alt_sample_count = Math.max(ml.sampleCount, al.avg_alt_sample_count);
+            it.avg_alt_model = ml.recommendedModel;
+            it.avg_alt_model_label = ml.recommendedLabel;
+            it.avg_alt_confidence = ml.confidencePct;
+            it.avg_alt_drift_pct = ml.driftPct;
+            it.avg_alt_cv_pct = ml.cvPct;
+            it.avg_alt_mape_pct = ml.backtestMapePct;
+            it.avg_alt_reason = ml.reason;
+            it.avg_alt_weighted = ml.cumulativeWeightedRatio;
+            it.avg_alt_ewma = ml.ewmaRatio;
+            it.avg_alt_recent5 = ml.recent5Ratio;
+            it.avg_alt_latest = ml.latestRatio;
+          } else {
+            it.avg_alt_per_base = Number(al.avg_alt_per_base.toFixed(6));
+            it.avg_alt_sample_count = al.avg_alt_sample_count;
+          }
         }
       }
     } catch (enrichErr) {
@@ -446,6 +534,103 @@ export async function POST(request: Request) {
   await ensureErpSchemaReady();
 
   const body = await request.json().catch(() => null);
+
+  if (body?.action === "preview_semantic_duplicates") {
+    const prevSchema = z.object({
+      action: z.literal("preview_semantic_duplicates"),
+      tenantId: z.string().uuid(),
+      entityId: z.string().uuid().optional(),
+      minConfidence: z.number().min(60).max(99).optional().default(82),
+    });
+    const pParsed = prevSchema.safeParse(body);
+    if (!pParsed.success) {
+      return NextResponse.json({ error: pParsed.error.flatten() }, { status: 400 });
+    }
+    const pd = pParsed.data;
+    const access = await ensureTenantAccess(pd.tenantId, user.id, user.email);
+    if (!access) {
+      return NextResponse.json({ error: "Forbidden" }, { status: 403 });
+    }
+    if (access.permissions.entityId && (!pd.entityId || pd.entityId !== access.permissions.entityId)) {
+      return NextResponse.json({ error: "Forbidden for this branch/entity." }, { status: 403 });
+    }
+
+    const rows = await db
+      .select({
+        id: inventoryItems.id,
+        name: inventoryItems.name,
+        tally_original_name: inventoryItems.tally_original_name,
+        unit: inventoryItems.unit,
+        extra_units: inventoryItems.extra_units,
+        hsn_code: inventoryItems.hsn_code,
+        gst_rate: inventoryItems.gst_rate,
+        qty_on_hand: inventoryItems.qty_on_hand,
+        avg_cost: inventoryItems.avg_cost,
+        conversion_numerator: inventoryItems.conversion_numerator,
+        conversion_denominator: inventoryItems.conversion_denominator,
+      })
+      .from(inventoryItems)
+      .where(
+        pd.entityId
+          ? and(eq(inventoryItems.tenant_id, pd.tenantId), eq(inventoryItems.entity_id, pd.entityId))
+          : eq(inventoryItems.tenant_id, pd.tenantId)
+      );
+
+    // Count real posted voucher lines per item so canonical selection picks the actively used SKU
+    const vCountRes = await db.execute(
+      pd.entityId
+        ? sql`SELECT item_id::text AS item_id, COUNT(*)::int AS cnt FROM voucher_inventory_lines WHERE tenant_id = ${pd.tenantId}::uuid AND entity_id = ${pd.entityId}::uuid AND item_id IS NOT NULL GROUP BY item_id`
+        : sql`SELECT item_id::text AS item_id, COUNT(*)::int AS cnt FROM voucher_inventory_lines WHERE tenant_id = ${pd.tenantId}::uuid AND item_id IS NOT NULL GROUP BY item_id`
+    );
+    const vCountMap = new Map<string, number>();
+    for (const r of (vCountRes.rows || []) as Array<{ item_id?: string; cnt?: number }>) {
+      if (r.item_id) vCountMap.set(r.item_id, Number(r.cnt || 0));
+    }
+
+    const candidates = rows.map((it) => {
+      let extras: string[] = [];
+      try {
+        const parsed = JSON.parse(it.extra_units || "[]");
+        if (Array.isArray(parsed)) extras = parsed.map((u) => String(u || ""));
+      } catch {
+        extras = [];
+      }
+      return {
+        key: it.id,
+        name: it.name,
+        rawName: it.tally_original_name || it.name,
+        unit: it.unit || "NOS",
+        extraUnits: extras,
+        hsnCode: it.hsn_code || "",
+        gstRate: Number(it.gst_rate || 0),
+        qty: Number(it.qty_on_hand || 0),
+        avgCost: Number(it.avg_cost || 0),
+        conversionNumerator: Number(it.conversion_numerator || 1),
+        conversionDenominator: Number(it.conversion_denominator || 1),
+        source: "DB" as const,
+        voucherCount: vCountMap.get(it.id) ?? 0,
+      };
+    });
+
+    const analysis = detectSemanticItemMergeClusters(candidates, {
+      minConfidence: pd.minConfidence,
+      maxClusters: 200,
+      maxBlockedPairs: 60,
+    });
+
+    return NextResponse.json({
+      ok: true,
+      readOnlyPreview: true,
+      analysis,
+      semanticMergeStats: {
+        totalItemsScanned: analysis.totalItemsScanned,
+        clustersFound: analysis.clusters.length,
+        autoEligibleClusters: analysis.clusters.filter((c) => c.autoMergeEligible).length,
+        duplicateItemsMergeable: analysis.duplicateItemsMergeable,
+        blockedConflictCount: analysis.blockedConflictCount,
+      },
+    });
+  }
 
   if (body?.action === "merge_underscore_items" || body?.action === "clean_underscore_names") {
     const mergeSchema = z.object({

@@ -36,6 +36,9 @@ const UNIT_ALIASES: Record<string, string> = {
   GR: "GROSS",
   GGR: "GREAT_GROSS",
   GREATGROSS: "GREAT_GROSS",
+  THD: "THD",
+  THOUSAND: "THD",
+  THOUSANDS: "THD",
   SCORE: "SCORE",
   REAM: "REAM",
   REAMS: "REAM",
@@ -69,8 +72,14 @@ const UNIT_ALIASES: Record<string, string> = {
   LT: "LTR",
   LTR: "LTR",
   LTRS: "LTR",
+  LITER: "LTR",
+  LITERS: "LTR",
   LITRE: "LTR",
   LITRES: "LTR",
+  KL: "KLR",
+  KLR: "KLR",
+  KILOLITER: "KLR",
+  KILOLITRE: "KLR",
   FLOZ: "FLOZ",
   GAL: "GAL",
   GALLON: "GAL",
@@ -80,40 +89,56 @@ const UNIT_ALIASES: Record<string, string> = {
   CBM: "CBM",
   M3: "CBM",
   CUM: "CBM",
+  MILLILITER: "ML",
+  MILLILITERS: "ML",
   MILLILITRE: "ML",
+  MLT: "ML",
   ML: "ML",
   M: "MTR",
   MTR: "MTR",
   MTRS: "MTR",
   METER: "MTR",
   METERS: "MTR",
+  METRE: "MTR",
+  METRES: "MTR",
   KM: "KM",
+  KME: "KM",
   KMS: "KM",
   KILOMETER: "KM",
-  KILOMETERS: "KM",
+  KILOMETRE: "KM",
   YD: "YD",
   YDS: "YD",
   YARD: "YD",
   YARDS: "YD",
   CENTIMETER: "CM",
+  CENTIMETERS: "CM",
+  CMS: "CM",
   CM: "CM",
   MILLIMETER: "MM",
+  MILLIMETERS: "MM",
   MM: "MM",
   IN: "INCH",
   INCH: "INCH",
   INCHES: "INCH",
   FT: "FT",
+  RFT: "FT",
+  RUNFT: "FT",
   FOOT: "FT",
   FEET: "FT",
   SQMM: "SQMM",
   SQCM: "SQCM",
   SQIN: "SQIN",
+  SQF: "SQFT",
   SQFT: "SQFT",
+  SQFTS: "SQFT",
   SFT: "SQFT",
+  SQY: "SQYD",
   SQYD: "SQYD",
+  SQYDS: "SQYD",
   GAZ: "SQYD",
   SQM: "SQM",
   SQMTR: "SQM",
+  SQMTRS: "SQM",
   ACRE: "ACRE",
   ACRES: "ACRE",
   BOX: "BOX",
@@ -141,6 +166,7 @@ const STANDARD_UNIT_FAMILIES: Record<string, UnitFamilyDef> = {
   SCORE: { family: "COUNT", toBaseFactor: 20, canonical: "SCORE" },
   GROSS: { family: "COUNT", toBaseFactor: 144, canonical: "GROSS" },
   REAM: { family: "COUNT", toBaseFactor: 500, canonical: "REAM" },
+  THD: { family: "COUNT", toBaseFactor: 1000, canonical: "THD" },
   GREAT_GROSS: { family: "COUNT", toBaseFactor: 1728, canonical: "GREAT_GROSS" },
   // Weight family (base = 1 GMS)
   MG: { family: "WEIGHT", toBaseFactor: 0.001, canonical: "MG" },
@@ -156,6 +182,7 @@ const STANDARD_UNIT_FAMILIES: Record<string, UnitFamilyDef> = {
   LTR: { family: "VOLUME", toBaseFactor: 1000, canonical: "LTR" },
   GAL: { family: "VOLUME", toBaseFactor: 3785.411784, canonical: "GAL" },
   CFT: { family: "VOLUME", toBaseFactor: 28_316.846592, canonical: "CFT" },
+  KLR: { family: "VOLUME", toBaseFactor: 1_000_000, canonical: "KLR" },
   CBM: { family: "VOLUME", toBaseFactor: 1_000_000, canonical: "CBM" },
   // Length family (base = 1 MM) — metric + imperial scientific conversion
   MM: { family: "LENGTH", toBaseFactor: 1, canonical: "MM" },
@@ -225,7 +252,7 @@ export function getStandardUnitConversionFactor(fromUnit: string, toUnit: string
   const fDef = STANDARD_UNIT_FAMILIES[fromNorm];
   const tDef = STANDARD_UNIT_FAMILIES[toNorm];
   if (!fDef || !tDef || fDef.family !== tDef.family) return null;
-  return Number((fDef.toBaseFactor / tDef.toBaseFactor).toFixed(8));
+  return Number((fDef.toBaseFactor / tDef.toBaseFactor).toPrecision(12));
 }
 
 export function getSuggestedRelatedUnits(baseUnit: string): Array<{ unit: string; label: string; factorFromBase: number }> {
@@ -244,6 +271,127 @@ export function getSuggestedRelatedUnits(baseUnit: string): Array<{ unit: string
     });
   }
   return results;
+}
+
+/** Returns the physical/trade measurement family name for a unit symbol (COUNT, WEIGHT, VOLUME, LENGTH, AREA). */
+export function getUnitFamilyName(unit: string): UnitFamilyDef["family"] | null {
+  const norm = normalizeUnitSymbol(unit);
+  return STANDARD_UNIT_FAMILIES[norm]?.family ?? null;
+}
+
+/** Returns a concise human-readable reference cheat-sheet for a unit's universal conversion family. */
+export function getFamilyReferenceCheatSheet(unit: string): string {
+  const fam = getUnitFamilyName(unit);
+  if (fam === "COUNT") {
+    return "1 PAIR = 2 PCS • 1 DOZ = 12 PCS • 1 GROSS = 12 DOZ (144 PCS) • 1 REAM = 500 • 1 THD = 1,000 • 1 GREAT GROSS = 12 GROSS (1,728 PCS)";
+  }
+  if (fam === "WEIGHT") {
+    return "1 GMS = 1,000 MG • 1 OZ = 28.35 GMS • 1 LB = 453.59 GMS • 1 KG = 1,000 GMS • 1 QUINTAL = 100 KGS • 1 MT = 1,000 KGS";
+  }
+  if (fam === "LENGTH") {
+    return "1 CM = 10 MM • 1 INCH = 2.54 CM • 1 FT = 12 INCH (30.48 CM) • 1 YD = 3 FT (91.44 CM) • 1 MTR = 100 CM • 1 KM = 1,000 MTR";
+  }
+  if (fam === "VOLUME") {
+    return "1 LTR = 1,000 ML • 1 FLOZ = 29.57 ML • 1 GAL = 3.785 LTR • 1 CFT = 28.32 LTR • 1 KLR / CBM = 1,000 LTR";
+  }
+  if (fam === "AREA") {
+    return "1 SQCM = 100 SQMM • 1 SQIN = 645.16 SQMM • 1 SQFT = 144 SQIN • 1 SQYD = 9 SQFT • 1 SQM = 10.764 SQFT • 1 ACRE = 43,560 SQFT";
+  }
+  return "";
+}
+
+/**
+ * Returns ALL universal units compatible with `baseUnit` (plus any explicit cross-family alt units),
+ * sorted from smallest to largest so users can seamlessly switch DOZ <-> PCS <-> GROSS, CM <-> INCH <-> MTR, etc.
+ */
+export function getCompatibleUnitFamilyOptions(
+  baseUnit: string,
+  configuredExtraUnits: string[] = []
+): Array<{ unit: string; factorToBase: number; label: string; isBase: boolean; isFamily: boolean }> {
+  const baseNorm = normalizeUnitSymbol(baseUnit) || baseUnit.trim().toUpperCase();
+  if (!baseNorm) return [];
+  const baseDef = STANDARD_UNIT_FAMILIES[baseNorm];
+  const options: Array<{ unit: string; factorToBase: number; label: string; isBase: boolean; isFamily: boolean; sortKey: number }> = [];
+  const seen = new Set<string>();
+
+  if (baseDef) {
+    for (const [sym, def] of Object.entries(STANDARD_UNIT_FAMILIES)) {
+      if (def.family !== baseDef.family) continue;
+      if (sym === "NOS" && baseDef.canonical !== "NOS") continue;
+      if (seen.has(sym)) continue;
+      seen.add(sym);
+      const isBase = sym === baseDef.canonical || sym === baseNorm;
+      const factorToBase = Number((def.toBaseFactor / baseDef.toBaseFactor).toFixed(8));
+      const basePerSym = factorToBase >= 1
+        ? `1 ${sym} = ${Number(factorToBase.toFixed(4))} ${baseDef.canonical}`
+        : `1 ${baseDef.canonical} = ${Number((1 / factorToBase).toFixed(4))} ${sym}`;
+      options.push({
+        unit: sym,
+        factorToBase,
+        label: isBase ? `${sym} (Base)` : `${sym} (${basePerSym})`,
+        isBase,
+        isFamily: true,
+        sortKey: def.toBaseFactor,
+      });
+    }
+    options.sort((a, b) => a.sortKey - b.sortKey);
+  } else {
+    seen.add(baseNorm);
+    options.push({
+      unit: baseNorm,
+      factorToBase: 1,
+      label: `${baseNorm} (Base)`,
+      isBase: true,
+      isFamily: false,
+      sortKey: 0,
+    });
+  }
+
+  for (const rawExt of configuredExtraUnits) {
+    const clean = String(rawExt ?? "").replace(/[\u0000-\u001F\u007F]+/g, "").trim();
+    if (!clean || /not applicable/i.test(clean)) continue;
+    const normExt = normalizeUnitSymbol(clean);
+    if (!normExt || seen.has(normExt)) continue;
+    seen.add(normExt);
+    const stdFactor = getStandardUnitConversionFactor(normExt, baseNorm);
+    options.push({
+      unit: normExt,
+      factorToBase: stdFactor ?? 1,
+      label: stdFactor !== null ? `${normExt} (Auto)` : `${normExt} (Alt Unit)`,
+      isBase: false,
+      isFamily: stdFactor !== null,
+      sortKey: 1e15,
+    });
+  }
+
+  return options.map(({ unit, factorToBase, label, isBase, isFamily }) => ({
+    unit,
+    factorToBase,
+    label,
+    isBase,
+    isFamily,
+  }));
+}
+
+/**
+ * Converts both Qty and Unit Rate between two compatible universal units while preserving total line value.
+ * Example: 12 DOZ @ Rs.120/DOZ -> PCS => 144 PCS @ Rs.10/PCS (Rs.1,440.00 unchanged).
+ */
+export function convertQtyAndRateBetweenUnits(
+  qty: number,
+  rate: number,
+  fromUnit: string,
+  toUnit: string
+): { qty: number; rate: number; factor: number; converted: boolean } {
+  const factor = getStandardUnitConversionFactor(fromUnit, toUnit);
+  const safeQty = Number.isFinite(qty) ? qty : 0;
+  const safeRate = Number.isFinite(rate) ? rate : 0;
+  if (factor === null || factor <= 0 || Math.abs(factor - 1) < 1e-12) {
+    return { qty: safeQty, rate: safeRate, factor: 1, converted: false };
+  }
+  const nextQty = Number((safeQty * factor).toFixed(4));
+  const nextRate = safeRate > 0 ? Number((safeRate / factor).toFixed(6)) : 0;
+  return { qty: nextQty, rate: nextRate, factor: Number(factor.toFixed(8)), converted: true };
 }
 
 export function areUnitsCompatible(

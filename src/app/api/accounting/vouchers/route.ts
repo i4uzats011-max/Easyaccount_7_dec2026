@@ -29,8 +29,10 @@ import {
 } from "@/lib/document-learning-ml";
 import {
   areUnitsCompatible,
+  normalizeUnitSymbol,
   resolveDualUnitDeduction,
 } from "@/lib/unit-conversion";
+import { selectAdaptiveUnitRatioModel } from "@/lib/unit-ratio-ml";
 import { requireSessionUser } from "@/lib/auth/server";
 import { computePackingSummary, type PackingListData } from "@/lib/packing-list";
 import { saveUnstructuredArchive } from "@/lib/unstructured-store";
@@ -1434,10 +1436,33 @@ export async function POST(request: Request) {
                 alt_unit_code: voucherInventoryLines.alt_unit_code,
               })
               .from(voucherInventoryLines)
+              .innerJoin(vouchers, eq(vouchers.id, voucherInventoryLines.voucher_id))
               .where(
                 and(
                   eq(voucherInventoryLines.tenant_id, d.tenantId),
-                  inArray(voucherInventoryLines.item_id, histItemIds)
+                  inArray(voucherInventoryLines.item_id, histItemIds),
+                  eq(vouchers.status, "POSTED")
+                )
+              )
+              .limit(2500)
+          : [];
+      const mlDateLines =
+        histItemIds.length > 0
+          ? await tx
+              .select({
+                item_id: inventoryMovements.item_id,
+                movement_date: inventoryMovements.movement_date,
+                movement_type: inventoryMovements.movement_type,
+                qty: inventoryMovements.qty,
+                alt_qty: inventoryMovements.alt_qty,
+                alt_unit_code: inventoryMovements.alt_unit_code,
+              })
+              .from(inventoryMovements)
+              .where(
+                and(
+                  eq(inventoryMovements.tenant_id, d.tenantId),
+                  inArray(inventoryMovements.item_id, histItemIds),
+                  sql`${inventoryMovements.qty}::numeric > 0 AND ${inventoryMovements.alt_qty}::numeric > 0 AND TRIM(${inventoryMovements.alt_unit_code}) <> ''`
                 )
               )
               .limit(2500)
@@ -1483,10 +1508,41 @@ export async function POST(request: Request) {
               altSource: "NONE" as const,
             };
 
+        // Adaptive ML backtest fallback: if user left altQty blank on an IN (Purchase) or OUT (Sales) bill,
+        // apply the winning ML estimator (Cumulative Weighted vs EWMA Moving vs Last-5 Moving Avg)
+        // so primary and alternate stock stay accurately synchronized!
+        if (linkedMeta && (!line.altQty || line.altQty <= 0) && dual.resolvedAltUnit) {
+          const itemObs = mlDateLines
+            .filter(
+              (m) =>
+                m.item_id === effectiveItemId &&
+                normalizeUnitSymbol(m.alt_unit_code) === normalizeUnitSymbol(dual.resolvedAltUnit)
+            )
+            .map((m) => ({
+              date: m.movement_date,
+              primaryQty: Number(m.qty || 0),
+              altQty: Number(m.alt_qty || 0),
+              direction: m.movement_type === "INWARD" ? "IN" : "OUT",
+            }));
+          if (itemObs.length >= 2 && normalizeUnitSymbol(line.unitCode) === normalizeUnitSymbol(linkedMeta.unit)) {
+            const mlRes = selectAdaptiveUnitRatioModel(itemObs);
+            if (mlRes.recommendedRatio > 0) {
+              dual.resolvedAltQty = Number((line.qty * mlRes.recommendedRatio).toFixed(4));
+              dual.altSource = "HISTORICAL_AVG";
+            }
+          }
+        }
+
         if (resolvedStatus === "POSTED" && effectiveItemId) {
           const cur = runningStock.get(effectiveItemId) ?? { qty: 0, avg: 0 };
           const effQty = dual.baseQty;
-          const effUnitCost = dual.factorUsed > 0 ? line.rate / dual.factorUsed : line.rate;
+          // Use exact taxableAmount / effQty when available so rateUnitCode != unitCode (e.g. DOZ billed per PCS) never skews avg_cost
+          const effUnitCost =
+            effQty > 0 && line.taxableAmount > 0
+              ? Number((line.taxableAmount / effQty).toFixed(4))
+              : dual.factorUsed > 0
+                ? line.rate / dual.factorUsed
+                : line.rate;
           let nextQty = cur.qty;
           let nextAvg = cur.avg;
           if (dir === "IN") {

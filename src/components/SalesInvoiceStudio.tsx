@@ -146,8 +146,12 @@ import {
 import { evaluateRealTimeEntryAutomation } from "@/lib/predictive-ledger";
 import {
   computeHistoricalAvgAltRatio,
+  convertQtyAndRateBetweenUnits,
+  getCompatibleUnitFamilyOptions,
+  getFamilyReferenceCheatSheet,
   getStandardUnitConversionFactor,
   getSuggestedRelatedUnits,
+  getUnitFamilyName,
   normalizeUnitSymbol,
   resolveProportionateAltQty,
 } from "@/lib/unit-conversion";
@@ -768,6 +772,19 @@ interface InventoryItemLiveMetrics {
   last_inward_date?: string;
   alt_qty_on_hand?: number;
   alt_unit_code_live?: string;
+  avg_alt_per_base?: number;
+  avg_alt_sample_count?: number;
+  avg_alt_model?: string;
+  avg_alt_model_label?: string;
+  avg_alt_confidence?: number;
+  avg_alt_drift_pct?: number;
+  avg_alt_cv_pct?: number;
+  avg_alt_mape_pct?: number;
+  avg_alt_reason?: string;
+  avg_alt_weighted?: number;
+  avg_alt_ewma?: number;
+  avg_alt_recent5?: number;
+  avg_alt_latest?: number;
 }
 
 export function SalesInvoiceStudio({
@@ -1602,6 +1619,19 @@ export function SalesInvoiceStudio({
     field: "inrRate" | "fxTotal" | "inrTotal";
     val: string;
   } | null>(null);
+  const [allocItemHist, setAllocItemHist] = useState<Array<{
+    voucherNo: string;
+    voucherType: string;
+    postingDate: string;
+    partyName: string;
+    qty: string;
+    unitCode: string;
+    altQty: string;
+    altUnitCode: string;
+    rate: string;
+    rateUnitCode: string;
+    taxableAmount: string;
+  }>>([]);
   const [itemHistoryModalName, setItemHistoryModalName] = useState<string | null>(null);
   const [liveItemHist, setLiveItemHist] = useState<{
     entries: Array<{
@@ -1779,6 +1809,74 @@ export function SalesInvoiceStudio({
       cancelled = true;
     };
   }, [itemHistoryModalName, tenantId]);
+
+  // Dedicated Step 1 modal live enrichment: whenever Step 1 opens for ANY item (including BRAKE PUMP
+  // under Master Consolidated), always fetch real Postgres metrics (avg/last price, avg/last cost,
+  // DB-wide weighted average alt-unit ratio) AND party purchase/sale history!
+  useEffect(() => {
+    if (!allocRowId || !tenantId) {
+      queueMicrotask(() => setAllocItemHist([]));
+      return;
+    }
+    const target = rows.find((r) => r.id === allocRowId);
+    const name = (target?.description || "").trim();
+    if (!name) return;
+    const matched = inventoryItems.find((it) => it.name.trim().toLowerCase() === name.toLowerCase());
+    let cancelled = false;
+    const entParam =
+      selectedEntityId && selectedEntityId !== "ALL"
+        ? `&entityId=${encodeURIComponent(selectedEntityId)}`
+        : "";
+    if (matched?.id) {
+      fetch(`/api/accounting/inventory?tenantId=${encodeURIComponent(tenantId)}${entParam}&limit=20&ids=${encodeURIComponent(matched.id)}`)
+        .then((r) => (r.ok ? r.json() : null))
+        .then((json) => {
+          if (cancelled || !Array.isArray(json?.items)) return;
+          const patch: Record<string, InventoryItemLiveMetrics> = {};
+          for (const raw of json.items as Array<InventoryItem & InventoryItemLiveMetrics>) {
+            patch[raw.id] = {
+              avg_sale_rate: Number(raw.avg_sale_rate || 0),
+              last_sale_rate: Number(raw.last_sale_rate || 0),
+              avg_purchase_rate: Number(raw.avg_purchase_rate || 0),
+              last_purchase_price: Number(raw.last_purchase_price || 0),
+              last_purchase_date: String(raw.last_purchase_date || ""),
+              last_purchase_cost: Number(raw.last_purchase_cost || 0),
+              last_inward_date: String(raw.last_inward_date || ""),
+              alt_qty_on_hand: Number(raw.alt_qty_on_hand || 0),
+              alt_unit_code_live: String(raw.alt_unit_code_live || ""),
+              avg_alt_per_base: Number(raw.avg_alt_per_base || 0),
+              avg_alt_sample_count: Number(raw.avg_alt_sample_count || 0),
+              avg_alt_model: String(raw.avg_alt_model || ""),
+              avg_alt_model_label: String(raw.avg_alt_model_label || ""),
+              avg_alt_confidence: Number(raw.avg_alt_confidence || 0),
+              avg_alt_drift_pct: Number(raw.avg_alt_drift_pct || 0),
+              avg_alt_cv_pct: Number(raw.avg_alt_cv_pct || 0),
+              avg_alt_mape_pct: Number(raw.avg_alt_mape_pct || 0),
+              avg_alt_reason: String(raw.avg_alt_reason || ""),
+              avg_alt_weighted: Number(raw.avg_alt_weighted || 0),
+              avg_alt_ewma: Number(raw.avg_alt_ewma || 0),
+              avg_alt_recent5: Number(raw.avg_alt_recent5 || 0),
+              avg_alt_latest: Number(raw.avg_alt_latest || 0),
+            };
+          }
+          setItemMetricsById((prev) => ({ ...prev, ...patch }));
+        })
+        .catch(() => {});
+    }
+    fetch(
+      `/api/accounting/vouchers?tenantId=${encodeURIComponent(tenantId)}&historyKind=ITEM&historyName=${encodeURIComponent(name)}`
+    )
+      .then((r) => (r.ok ? r.json() : null))
+      .then((json) => {
+        if (cancelled || !Array.isArray(json?.entries)) return;
+        setAllocItemHist(json.entries);
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [allocRowId, tenantId, selectedEntityId]);
 
   useEffect(() => {
     if (!entityHistoryModal || !tenantId) {
@@ -2228,6 +2326,19 @@ export function SalesInvoiceStudio({
             last_inward_date: String(raw.last_inward_date || ""),
             alt_qty_on_hand: Number(raw.alt_qty_on_hand || 0),
             alt_unit_code_live: String(raw.alt_unit_code_live || ""),
+            avg_alt_per_base: Number(raw.avg_alt_per_base || 0),
+            avg_alt_sample_count: Number(raw.avg_alt_sample_count || 0),
+            avg_alt_model: String(raw.avg_alt_model || ""),
+            avg_alt_model_label: String(raw.avg_alt_model_label || ""),
+            avg_alt_confidence: Number(raw.avg_alt_confidence || 0),
+            avg_alt_drift_pct: Number(raw.avg_alt_drift_pct || 0),
+            avg_alt_cv_pct: Number(raw.avg_alt_cv_pct || 0),
+            avg_alt_mape_pct: Number(raw.avg_alt_mape_pct || 0),
+            avg_alt_reason: String(raw.avg_alt_reason || ""),
+            avg_alt_weighted: Number(raw.avg_alt_weighted || 0),
+            avg_alt_ewma: Number(raw.avg_alt_ewma || 0),
+            avg_alt_recent5: Number(raw.avg_alt_recent5 || 0),
+            avg_alt_latest: Number(raw.avg_alt_latest || 0),
           };
         }
         setItemMetricsById((prev) => ({ ...prev, ...patch }));
@@ -2284,6 +2395,19 @@ export function SalesInvoiceStudio({
                 last_inward_date: String(raw.last_inward_date || ""),
                 alt_qty_on_hand: Number(raw.alt_qty_on_hand || 0),
                 alt_unit_code_live: String(raw.alt_unit_code_live || ""),
+                avg_alt_per_base: Number(raw.avg_alt_per_base || 0),
+                avg_alt_sample_count: Number(raw.avg_alt_sample_count || 0),
+                avg_alt_model: String(raw.avg_alt_model || ""),
+                avg_alt_model_label: String(raw.avg_alt_model_label || ""),
+                avg_alt_confidence: Number(raw.avg_alt_confidence || 0),
+                avg_alt_drift_pct: Number(raw.avg_alt_drift_pct || 0),
+                avg_alt_cv_pct: Number(raw.avg_alt_cv_pct || 0),
+                avg_alt_mape_pct: Number(raw.avg_alt_mape_pct || 0),
+                avg_alt_reason: String(raw.avg_alt_reason || ""),
+                avg_alt_weighted: Number(raw.avg_alt_weighted || 0),
+                avg_alt_ewma: Number(raw.avg_alt_ewma || 0),
+                avg_alt_recent5: Number(raw.avg_alt_recent5 || 0),
+                avg_alt_latest: Number(raw.avg_alt_latest || 0),
               };
             }
             return next;
@@ -2429,13 +2553,29 @@ export function SalesInvoiceStudio({
       return { altQty: currentAltQty, altUnit: targetAltUnit, altSourceLabel: "Manual Override" };
     }
     const hist = computeHistoricalAvgAltRatio(itemName, primaryUnit, targetAltUnit, allInventoryLines);
+    const matchedItemForAvg = inventoryItems.find(
+      (it) => it.name.trim().toLowerCase() === itemName.trim().toLowerCase()
+    );
+    const liveAvgMeta = matchedItemForAvg ? itemMetricsById[matchedItemForAvg.id] : undefined;
+    const itemBaseNorm = normalizeUnitSymbol(matchedItemForAvg?.unit || primaryUnit);
+    const pNormNow = normalizeUnitSymbol(primaryUnit);
+    const tNormNow = normalizeUnitSymbol(targetAltUnit);
+    const liveAltNorm = normalizeUnitSymbol(liveAvgMeta?.alt_unit_code_live || "");
+    const dbAvgMatches =
+      Boolean(liveAvgMeta && Number(liveAvgMeta.avg_alt_per_base || 0) > 0 && Number(liveAvgMeta.avg_alt_sample_count || 0) > 0) &&
+      pNormNow === itemBaseNorm &&
+      liveAltNorm === tNormNow;
+    const dbAvgFactor = dbAvgMatches ? Number(liveAvgMeta!.avg_alt_per_base) : null;
     const specRatio = nonBaseSpec?.hasRelation ? Number(nonBaseSpec.ratio) || 1 : 1;
+    // Prefer DB-wide weighted average (all historical bills: sum(alt_qty) / sum(qty)) over local workspace slice!
+    const effectiveHistAvg = dbAvgFactor ?? hist?.avgAltPerPrimary ?? null;
+    const effectiveSamples = dbAvgMatches ? Number(liveAvgMeta!.avg_alt_sample_count || 1) : (hist?.sampleCount ?? 1);
     const resolved = resolveProportionateAltQty({
       primaryQty,
       primaryUnit,
       targetAltUnit,
       configuredRatio: specRatio,
-      historicalAvgAltPerPrimary: hist?.avgAltPerPrimary ?? null,
+      historicalAvgAltPerPrimary: effectiveHistAvg,
     });
     const label =
       resolved.source === "STANDARD_TRADE"
@@ -2443,7 +2583,7 @@ export function SalesInvoiceStudio({
         : resolved.source === "CONFIGURED_RATIO"
           ? "Configured Ratio"
           : resolved.source === "HISTORICAL_AVG"
-            ? `Weighted Avg (${hist?.sampleCount ?? 1} bills)`
+            ? `Weighted Avg (${effectiveSamples} bill${effectiveSamples === 1 ? "" : "s"})`
             : "";
     return {
       altQty: resolved.altQty > 0 ? String(resolved.altQty) : currentAltQty || "",
@@ -5081,11 +5221,11 @@ export function SalesInvoiceStudio({
                 gstRate: r.gstPct || 0,
                 qty: r.qtyNum,
                 billedQty: r.qtyNum,
-                unitCode: (matchedItem?.unit || r.unit || "PCS").toUpperCase(),
+                unitCode: (r.unit || matchedItem?.unit || "PCS").toUpperCase(),
                 altQty: r.altQtyNum || 0,
                 altUnitCode: (r.altUnit || "").toUpperCase(),
                 rate: r.rateNum,
-                rateUnitCode: (r.rateUnitCode || matchedItem?.unit || r.unit || "PCS").toUpperCase(),
+                rateUnitCode: (r.rateUnitCode || r.unit || matchedItem?.unit || "PCS").toUpperCase(),
                 discountPct: Number(r.discountPct || 0),
                 taxableAmount: Number((r.txValue * fx).toFixed(2)),
                 assessableValue:
@@ -7962,22 +8102,40 @@ export function SalesInvoiceStudio({
     const voucherMap = new Map(allVouchers.map((v) => [v.id, v]));
     const sales: typeof empty.sales = [];
     const purchases: typeof empty.purchases = [];
-    for (const line of allJournalLines) {
-      const desc = `${line.item_description || ""} ${line.description || ""}`.toLowerCase();
-      if (!desc.includes(itemName)) continue;
-      const v = voucherMap.get(line.voucher_id);
-      if (!v) continue;
-      const amt = Math.max(Number(line.credit) || 0, Number(line.debit) || 0);
-      if (amt <= 0) continue;
+    for (const h of allocItemHist) {
+      const vt = String(h.voucherType || "").toUpperCase();
+      if (vt !== "SALES" && vt !== "PURCHASE" && vt !== "CREDIT_NOTE" && vt !== "DEBIT_NOTE") continue;
+      const qtyNum = Number(h.qty || 0);
+      const txNum = Math.abs(Number(h.taxableAmount || 0));
+      const rNum = Number(h.rate || 0) > 0 ? Number(h.rate || 0) : qtyNum > 0 ? txNum / qtyNum : 0;
+      if (rNum <= 0) continue;
       const entry = {
-        voucherNo: v.voucher_number,
-        date: v.posting_date,
-        partyName: v.party_name || "Cash / Walk-in",
-        rate: amt,
+        voucherNo: h.voucherNo,
+        date: h.postingDate,
+        partyName: h.partyName || "Cash / Walk-in",
+        rate: Number(rNum.toFixed(2)),
       };
-      if (v.voucher_type === "SALES" && Number(line.credit) > 0) sales.push(entry);
-      if ((v.voucher_type === "PURCHASE" || v.voucher_type === "EXPENSE") && Number(line.debit) > 0) {
-        purchases.push(entry);
+      if (vt === "SALES") sales.push(entry);
+      if (vt === "PURCHASE") purchases.push(entry);
+    }
+    if (sales.length === 0 && purchases.length === 0) {
+      for (const line of allJournalLines) {
+        const desc = `${line.item_description || ""} ${line.description || ""}`.toLowerCase();
+        if (!desc.includes(itemName)) continue;
+        const v = voucherMap.get(line.voucher_id);
+        if (!v) continue;
+        const amt = Math.max(Number(line.credit) || 0, Number(line.debit) || 0);
+        if (amt <= 0) continue;
+        const entry = {
+          voucherNo: v.voucher_number,
+          date: v.posting_date,
+          partyName: v.party_name || "Cash / Walk-in",
+          rate: amt,
+        };
+        if (v.voucher_type === "SALES" && Number(line.credit) > 0) sales.push(entry);
+        if ((v.voucher_type === "PURCHASE" || v.voucher_type === "EXPENSE") && Number(line.debit) > 0) {
+          purchases.push(entry);
+        }
       }
     }
     const sortByDateDesc = (a: { date: string }, b: { date: string }) => b.date.localeCompare(a.date);
@@ -8002,7 +8160,7 @@ export function SalesInvoiceStudio({
       minCost: minOf(purchases),
       avgCost: avgOf(purchases),
     };
-  }, [allocRow?.description, allVouchers, allJournalLines]);
+  }, [allocRow?.description, allocItemHist, allVouchers, allJournalLines]);
 
   const itemLastRateMap = useMemo(() => {
     const map = new Map<string, { lastSale: number; lastPurch: number }>();
@@ -8158,6 +8316,19 @@ export function SalesInvoiceStudio({
               last_inward_date: String(raw.last_inward_date || ""),
               alt_qty_on_hand: Number(raw.alt_qty_on_hand || 0),
               alt_unit_code_live: String(raw.alt_unit_code_live || ""),
+              avg_alt_per_base: Number(raw.avg_alt_per_base || 0),
+              avg_alt_sample_count: Number(raw.avg_alt_sample_count || 0),
+              avg_alt_model: String(raw.avg_alt_model || ""),
+              avg_alt_model_label: String(raw.avg_alt_model_label || ""),
+              avg_alt_confidence: Number(raw.avg_alt_confidence || 0),
+              avg_alt_drift_pct: Number(raw.avg_alt_drift_pct || 0),
+              avg_alt_cv_pct: Number(raw.avg_alt_cv_pct || 0),
+              avg_alt_mape_pct: Number(raw.avg_alt_mape_pct || 0),
+              avg_alt_reason: String(raw.avg_alt_reason || ""),
+              avg_alt_weighted: Number(raw.avg_alt_weighted || 0),
+              avg_alt_ewma: Number(raw.avg_alt_ewma || 0),
+              avg_alt_recent5: Number(raw.avg_alt_recent5 || 0),
+              avg_alt_latest: Number(raw.avg_alt_latest || 0),
             };
           }
           setItemMetricsById((prev) => ({ ...prev, ...patch }));
@@ -13954,8 +14125,10 @@ export function SalesInvoiceStudio({
                     <tr className="bg-slate-50/60 text-slate-500 border-b border-slate-200">
                       <th className="py-2 px-2 text-left">Godown / Location</th>
                       <th className="py-2 px-2 text-right w-24">Qty</th>
-                      <th className="py-2 px-2 text-center w-20">per</th>
-                      <th className="py-2 px-2 text-right w-28">Rate ({activeCurrency.symbol})</th>
+                      <th className="py-2 px-2 text-center w-36">Unit (Universal Switch)</th>
+                      <th className="py-2 px-2 text-right w-28">
+                        Rate ({activeCurrency.symbol} / {allocRow.rateUnitCode || allocRow.unit})
+                      </th>
                       <th className="py-2 px-2 text-right w-28">Amount ({activeCurrency.symbol})</th>
                       <th className="py-2 px-1 w-8"></th>
                     </tr>
@@ -14004,39 +14177,99 @@ export function SalesInvoiceStudio({
                             />
                           </td>
                           <td className="p-1.5">
-                            {allocRow.unitLocked ||
-                            inventoryItems.some(
-                              (it) =>
-                                it.name.trim().toLowerCase() ===
-                                allocRow.description.trim().toLowerCase()
-                            ) ? (
-                              <div
-                                className="w-full rounded border border-slate-200 bg-slate-100 px-2 py-1.5 text-center font-mono font-bold text-slate-700"
-                                title="Unit of Measurement is permanently locked on this item"
-                              >
-                                🔒 {gd.unit}
-                              </div>
-                            ) : (
-                              <select
-                                value={gd.unit}
-                                onChange={(e) =>
-                                  syncRowGodowns(
-                                    allocRow.id,
-                                    allocRow.godowns.map((x) =>
-                                      x.id === gd.id ? { ...x, unit: e.target.value } : x
-                                    )
-                                  )
+                            {(() => {
+                              const matchedAllocIt = inventoryItems.find(
+                                (it) => it.name.trim().toLowerCase() === allocRow.description.trim().toLowerCase()
+                              );
+                              const itemBaseUnit = (matchedAllocIt?.unit || gd.unit || "PCS").trim().toUpperCase();
+                              const itemExtras = (() => {
+                                try {
+                                  const raw = JSON.parse(matchedAllocIt?.extra_units || "[]");
+                                  return Array.isArray(raw) ? raw.map((x) => String(x || "")) : [];
+                                } catch {
+                                  return [] as string[];
                                 }
-                                className="w-full rounded border border-slate-300 px-1.5 py-1.5"
-                              >
-                                <option value="pcs">pcs</option>
-                                <option value="NOS">NOS</option>
-                                <option value="KGS">KGS</option>
-                                <option value="BOX">BOX</option>
-                                <option value="MTR">MTR</option>
-                                <option value="LTR">LTR</option>
-                              </select>
-                            )}
+                              })();
+                              const famOpts = getCompatibleUnitFamilyOptions(itemBaseUnit, itemExtras);
+                              const curUnitUpper = (gd.unit || itemBaseUnit).trim().toUpperCase();
+                              if (matchedAllocIt && famOpts.length > 1) {
+                                const hasCur = famOpts.some((o) => normalizeUnitSymbol(o.unit) === normalizeUnitSymbol(curUnitUpper));
+                                return (
+                                  <select
+                                    value={hasCur ? famOpts.find((o) => normalizeUnitSymbol(o.unit) === normalizeUnitSymbol(curUnitUpper))!.unit : curUnitUpper}
+                                    onChange={(e) => {
+                                      const nextUnit = e.target.value;
+                                      const conv = convertQtyAndRateBetweenUnits(
+                                        Number(gd.qty) || 0,
+                                        Number(gd.rate) || 0,
+                                        curUnitUpper,
+                                        nextUnit
+                                      );
+                                      const nextGodowns = allocRow.godowns.map((x) =>
+                                        x.id === gd.id
+                                          ? {
+                                              ...x,
+                                              unit: nextUnit,
+                                              qty: conv.converted && conv.qty > 0 ? String(conv.qty) : x.qty,
+                                              rate: conv.converted && conv.rate > 0 ? String(conv.rate) : x.rate,
+                                            }
+                                          : x
+                                      );
+                                      syncRowGodowns(allocRow.id, nextGodowns);
+                                      updateRow(allocRow.id, {
+                                        unit: nextUnit,
+                                        rateUnitCode: nextUnit,
+                                        ...(conv.converted && conv.qty > 0 ? { qty: String(conv.qty) } : {}),
+                                        ...(conv.converted && conv.rate > 0 ? { rate: String(conv.rate) } : {}),
+                                        altManualOverride: false,
+                                      });
+                                    }}
+                                    title={`Universal Unit Family (${getUnitFamilyName(itemBaseUnit) || "COMPATIBLE"}) — switches safely & updates stock in ${itemBaseUnit}`}
+                                    className="w-full rounded border border-indigo-300 bg-indigo-50/70 px-1.5 py-1.5 font-mono text-[11px] font-bold text-indigo-950 focus:border-[#4c3cce] focus:outline-none"
+                                  >
+                                    {famOpts.map((opt) => (
+                                      <option key={opt.unit} value={opt.unit}>
+                                        {opt.label}
+                                      </option>
+                                    ))}
+                                  </select>
+                                );
+                              }
+                              return allocRow.unitLocked || matchedAllocIt ? (
+                                <div
+                                  className="w-full rounded border border-slate-200 bg-slate-100 px-2 py-1.5 text-center font-mono font-bold text-slate-700"
+                                  title="Custom unit (no universal family match) — locked on this item"
+                                >
+                                  🔒 {gd.unit}
+                                </div>
+                              ) : (
+                                <select
+                                  value={gd.unit}
+                                  onChange={(e) =>
+                                    syncRowGodowns(
+                                      allocRow.id,
+                                      allocRow.godowns.map((x) =>
+                                        x.id === gd.id ? { ...x, unit: e.target.value } : x
+                                      )
+                                    )
+                                  }
+                                  className="w-full rounded border border-slate-300 px-1.5 py-1.5"
+                                >
+                                  <option value="pcs">pcs</option>
+                                  <option value="NOS">NOS</option>
+                                  <option value="DOZ">DOZ</option>
+                                  <option value="GROSS">GROSS</option>
+                                  <option value="KGS">KGS</option>
+                                  <option value="GMS">GMS</option>
+                                  <option value="BOX">BOX</option>
+                                  <option value="MTR">MTR</option>
+                                  <option value="CM">CM</option>
+                                  <option value="INCH">INCH</option>
+                                  <option value="FT">FT</option>
+                                  <option value="LTR">LTR</option>
+                                </select>
+                              );
+                            })()}
                           </td>
                           <td className="p-1.5">
                             <input
@@ -14090,6 +14323,53 @@ export function SalesInvoiceStudio({
                     })}
                   </tbody>
                 </table>
+                {/* Live Universal Unit Stock Impact & Family Reference Bar */}
+                {(() => {
+                  const matchedStockIt = inventoryItems.find(
+                    (it) => it.name.trim().toLowerCase() === allocRow.description.trim().toLowerCase()
+                  );
+                  const baseUnit = (matchedStockIt?.unit || allocRow.unit || "PCS").trim().toUpperCase();
+                  const curUnit = (allocRow.unit || baseUnit).trim().toUpperCase();
+                  const famName = getUnitFamilyName(baseUnit);
+                  const cheat = getFamilyReferenceCheatSheet(baseUnit);
+                  const stdToBase = getStandardUnitConversionFactor(curUnit, baseUnit);
+                  const baseDelta = stdToBase !== null ? Number((allocRow.qtyNum * stdToBase).toFixed(4)) : allocRow.qtyNum;
+                  const onHand = Number(matchedStockIt?.qty_on_hand || 0);
+                  const signedDelta = isSales ? -baseDelta : baseDelta;
+                  const projected = Number((onHand + signedDelta).toFixed(4));
+                  if (!famName && !matchedStockIt) return null;
+                  return (
+                    <div className="bg-indigo-50/70 border-t border-indigo-200 px-3 py-1.5 text-[10.5px] space-y-0.5">
+                      {matchedStockIt && (
+                        <div className="flex flex-wrap items-center justify-between gap-2 font-mono">
+                          <span className="text-slate-700">
+                            Stock Impact ({isSales ? "OUT / Sale" : "IN / Purchase"}):{" "}
+                            <strong className={isSales ? "text-rose-700" : "text-emerald-700"}>
+                              {signedDelta >= 0 ? "+" : ""}
+                              {signedDelta.toLocaleString("en-IN", { maximumFractionDigits: 4 })} {baseUnit}
+                            </strong>
+                            {normalizeUnitSymbol(curUnit) !== normalizeUnitSymbol(baseUnit) && stdToBase !== null && (
+                              <span className="text-indigo-800 ml-1">
+                                (from {allocRow.qtyNum} {curUnit})
+                              </span>
+                            )}
+                          </span>
+                          <span className="text-slate-700">
+                            On Hand: <strong>{onHand.toLocaleString("en-IN", { maximumFractionDigits: 4 })}</strong> → After Bill:{" "}
+                            <strong className={projected < 0 ? "text-rose-700" : "text-emerald-800"}>
+                              {projected.toLocaleString("en-IN", { maximumFractionDigits: 4 })} {baseUnit}
+                            </strong>
+                          </span>
+                        </div>
+                      )}
+                      {cheat && (
+                        <div className="text-[9.5px] text-indigo-900 font-medium">
+                          <strong>{famName} Universal Conversion:</strong> {cheat}
+                        </div>
+                      )}
+                    </div>
+                  );
+                })()}
               </div>
 
               {/* Dynamic Alternate Units (Up to 3) + Rate-Per-Unit Basis + Historical Moving Average Proportion */}
@@ -14145,6 +14425,16 @@ export function SalesInvoiceStudio({
                           spec.unit,
                           allInventoryLines
                         );
+                        const matchedForSpec = inventoryItems.find(
+                          (it) => it.name.trim().toLowerCase() === allocRow.description.trim().toLowerCase()
+                        );
+                        const liveForSpec = matchedForSpec ? itemMetricsById[matchedForSpec.id] : undefined;
+                        const dbAvgReady =
+                          Boolean(liveForSpec && Number(liveForSpec.avg_alt_per_base || 0) > 0 && Number(liveForSpec.avg_alt_sample_count || 0) > 0) &&
+                          normalizeUnitSymbol(allocRow.unit) === normalizeUnitSymbol(matchedForSpec?.unit || allocRow.unit) &&
+                          normalizeUnitSymbol(liveForSpec?.alt_unit_code_live || "") === normalizeUnitSymbol(spec.unit);
+                        const shownAvg = dbAvgReady ? Number(liveForSpec!.avg_alt_per_base) : histAvg?.avgAltPerPrimary ?? 0;
+                        const shownSamples = dbAvgReady ? Number(liveForSpec!.avg_alt_sample_count || 1) : histAvg?.sampleCount ?? 0;
                         const autoRes = computeAutoAltForQty({
                           itemName: allocRow.description,
                           primaryQty: allocRow.qtyNum,
@@ -14162,7 +14452,12 @@ export function SalesInvoiceStudio({
                           <div key={`${spec.unit}_${idx}`} className="bg-white rounded border border-slate-200 p-2 space-y-1">
                             <div className="flex items-center justify-between text-[10px]">
                               <span className="font-bold text-slate-700">
-                                {spec.unit} {histAvg ? `(Avg 1=${histAvg.avgAltPerPrimary.toFixed(4)})` : spec.hasRelation ? `(1=${spec.ratio})` : "(Flexible)"}
+                                {spec.unit}{" "}
+                                {shownAvg > 0
+                                  ? `(Avg 1=${shownAvg.toFixed(4)} • ${shownSamples}b)`
+                                  : spec.hasRelation
+                                    ? `(1=${spec.ratio})`
+                                    : "(Flexible)"}
                               </span>
                               <button
                                 type="button"
@@ -14186,7 +14481,7 @@ export function SalesInvoiceStudio({
                                   });
                                 }}
                                 className="text-[9px] font-semibold text-[#4c3cce] hover:underline"
-                                title="Auto-fill using Standard/Average ratio"
+                                title="Auto-fill using ML adaptive average ratio"
                               >
                                 Auto
                               </button>
@@ -14211,6 +14506,67 @@ export function SalesInvoiceStudio({
                               placeholder={`Enter ${spec.unit} (or override)`}
                               className="w-full rounded border border-slate-300 px-2 py-1 font-mono font-semibold text-slate-900"
                             />
+                            {dbAvgReady && liveForSpec && Number(liveForSpec.avg_alt_sample_count || 0) >= 1 && (
+                              <div className="pt-1 border-t border-slate-100 space-y-1">
+                                <div className="flex flex-wrap items-center gap-1 text-[9px]">
+                                  <span
+                                    className={`rounded px-1.5 py-0.5 font-bold ${
+                                      liveForSpec.avg_alt_model === "CUMULATIVE_WEIGHTED"
+                                        ? "bg-emerald-100 text-emerald-900"
+                                        : "bg-amber-100 text-amber-950"
+                                    }`}
+                                  >
+                                    ML: {liveForSpec.avg_alt_model_label || "Adaptive Avg"}
+                                    {liveForSpec.avg_alt_confidence ? ` • ${liveForSpec.avg_alt_confidence}%` : ""}
+                                  </span>
+                                  {Math.abs(Number(liveForSpec.avg_alt_drift_pct || 0)) >= 10 && (
+                                    <span className="font-mono font-bold text-amber-800">
+                                      Drift {Number(liveForSpec.avg_alt_drift_pct || 0) > 0 ? "+" : ""}
+                                      {liveForSpec.avg_alt_drift_pct}%
+                                    </span>
+                                  )}
+                                </div>
+                                {liveForSpec.avg_alt_reason && (
+                                  <div className="text-[8.5px] text-slate-500 leading-tight">
+                                    {liveForSpec.avg_alt_reason}
+                                  </div>
+                                )}
+                                <div className="flex flex-wrap gap-1 text-[8.5px] font-mono">
+                                  {[
+                                    { label: "Wt", ratio: Number(liveForSpec.avg_alt_weighted || 0) },
+                                    { label: "EWMA", ratio: Number(liveForSpec.avg_alt_ewma || 0) },
+                                    { label: "L5", ratio: Number(liveForSpec.avg_alt_recent5 || 0) },
+                                  ]
+                                    .filter((c) => c.ratio > 0)
+                                    .map((chip) => {
+                                      const est = Number((allocRow.qtyNum * chip.ratio).toFixed(4));
+                                      return (
+                                        <button
+                                          key={chip.label}
+                                          type="button"
+                                          onClick={() => {
+                                            const strEst = String(est);
+                                            updateRow(allocRow.id, {
+                                              altUnit: spec.unit,
+                                              altQty: strEst,
+                                              altManualOverride: true,
+                                              altSourceLabel: `ML ${chip.label} (${chip.ratio.toFixed(4)})`,
+                                              extraUnitValues: {
+                                                ...allocRow.extraUnitValues,
+                                                [spec.unit]: strEst,
+                                              },
+                                            });
+                                          }}
+                                          className="rounded border border-indigo-200 bg-indigo-50 px-1 py-0.5 text-indigo-900 hover:bg-indigo-100"
+                                          title={`Apply ${chip.label} ratio (${chip.ratio.toFixed(4)} ${spec.unit}/${allocRow.unit}) → ${est} ${spec.unit}`}
+                                        >
+                                          {chip.label}: {est}
+                                        </button>
+                                      );
+                                    })}
+                                </div>
+                              </div>
+                            )}
                           </div>
                         );
                       })}
@@ -14397,9 +14753,10 @@ export function SalesInvoiceStudio({
                         <div className="font-mono font-bold text-[#4c3cce]">
                           {avgSaleDisp > 0 ? `₹${formatInr(avgSaleDisp)}` : "—"} / {avgCostDisp > 0 ? `₹${formatInr(avgCostDisp)}` : "—"}
                         </div>
-                        {liveM?.altQtyText && (
-                          <div className="text-[9.5px] font-mono font-semibold text-slate-500 truncate">
-                            Stock: {liveM.primaryQty} {liveM.primaryUnit} • {liveM.altQtyText}
+                        {liveM && (
+                          <div className="text-[9.5px] font-mono font-semibold text-slate-500 leading-snug mt-0.5">
+                            Stock: {liveM.primaryQty.toLocaleString("en-IN", { maximumFractionDigits: 2 })} {liveM.primaryUnit}
+                            {liveM.altQtyText ? ` • ${liveM.altQtyText}` : ""}
                           </div>
                         )}
                       </div>
@@ -14446,7 +14803,12 @@ export function SalesInvoiceStudio({
                   Tip: Press <strong>Enter</strong> on Rate to advance, or <strong>Esc</strong> to return.
                 </span>
                 <span className="font-mono font-bold text-slate-900">
-                  Total: {allocRow.qtyNum} {allocRow.unit} = {activeCurrency.symbol}
+                  Total: {allocRow.qtyNum} {allocRow.unit}
+                  {allocRow.pricedPerAlt && allocRow.altQtyNum > 0
+                    ? ` (${allocRow.altQtyNum.toLocaleString("en-IN", { maximumFractionDigits: 4 })} ${allocRow.altUnit} @ /${allocRow.rateUnitCode || allocRow.altUnit})`
+                    : ` @ /${allocRow.rateUnitCode || allocRow.unit}`}
+                  {" = "}
+                  {activeCurrency.symbol}
                   {formatInr(allocRow.txValue)}
                 </span>
               </div>
@@ -19370,13 +19732,59 @@ export function SalesInvoiceStudio({
                           />
                         </div>
                         <div>
-                          <label className="block text-[10px] font-bold text-slate-500 mb-0.5">Primary Unit</label>
-                          <input
-                            value={draft.unit}
-                            onChange={(e) => patchDraft({ unit: e.target.value })}
-                            placeholder="PCS / KGS"
-                            className="w-full rounded-lg border border-slate-300 px-2.5 py-1.5 font-mono uppercase"
-                          />
+                          <label className="block text-[10px] font-bold text-slate-500 mb-0.5">Entry Unit (Universal)</label>
+                          {(() => {
+                            const mBase = (matchedMaster?.unit || draft.unit || "PCS").trim().toUpperCase();
+                            const mExtras = (() => {
+                              try {
+                                const raw = JSON.parse(matchedMaster?.extra_units || "[]");
+                                return Array.isArray(raw) ? raw.map((x) => String(x || "")) : [];
+                              } catch {
+                                return [] as string[];
+                              }
+                            })();
+                            const opts = matchedMaster ? getCompatibleUnitFamilyOptions(mBase, mExtras) : [];
+                            if (matchedMaster && opts.length > 1) {
+                              const curNorm = normalizeUnitSymbol(draft.unit || mBase);
+                              const matchedOpt = opts.find((o) => normalizeUnitSymbol(o.unit) === curNorm)?.unit || mBase;
+                              return (
+                                <select
+                                  value={matchedOpt}
+                                  onChange={(e) => {
+                                    const nextU = e.target.value;
+                                    const conv = convertQtyAndRateBetweenUnits(
+                                      Number(draft.qty) || 0,
+                                      Number(draft.rate) || 0,
+                                      draft.unit || mBase,
+                                      nextU
+                                    );
+                                    patchDraft({
+                                      unit: nextU,
+                                      rateUnitCode: nextU,
+                                      ...(conv.converted && conv.qty > 0 ? { qty: String(conv.qty) } : {}),
+                                      ...(conv.converted && conv.rate > 0 ? { rate: String(conv.rate) } : {}),
+                                      altManualOverride: false,
+                                    });
+                                  }}
+                                  className="w-full rounded-lg border border-indigo-300 bg-indigo-50/70 px-2 py-1.5 font-mono text-[11px] font-bold text-indigo-950"
+                                >
+                                  {opts.map((o) => (
+                                    <option key={o.unit} value={o.unit}>
+                                      {o.label}
+                                    </option>
+                                  ))}
+                                </select>
+                              );
+                            }
+                            return (
+                              <input
+                                value={draft.unit}
+                                onChange={(e) => patchDraft({ unit: e.target.value })}
+                                placeholder="PCS / KGS"
+                                className="w-full rounded-lg border border-slate-300 px-2.5 py-1.5 font-mono uppercase"
+                              />
+                            );
+                          })()}
                         </div>
                         <div>
                           <label className="block text-[10px] font-bold text-slate-500 mb-0.5">Rate ({activeCurrency.symbol})</label>

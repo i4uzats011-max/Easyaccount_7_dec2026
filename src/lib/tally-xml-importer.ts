@@ -27,12 +27,21 @@ import {
   areUnitsCompatible,
   canonicalizeUnderscoreItemName,
   convertQtyToBaseUnit,
+  normalizeUnitSymbol,
   stripSpecialCharsClean,
 } from "@/lib/unit-conversion";
 import {
   canonicalStockMergeKey,
   normalizeStockItemCanonicalName,
 } from "@/lib/item-spelling-normalizer";
+import {
+  detectSemanticItemMergeClusters,
+  evaluateUnitBridge,
+  type BlockedMergePair,
+  type MergeCandidateItem,
+  type SemanticMergeAnalysisResult,
+  type SemanticMergeCluster,
+} from "@/lib/item-merge-ml";
 
 function safeFixed4(val: number): string {
   const n = Number.isFinite(val) ? Math.max(-9e16, Math.min(9e16, val)) : 0;
@@ -86,6 +95,17 @@ export interface TallyParsedSummary {
   forexVouchersCount: number;
   importBoeVouchersCount: number;
   dateRange: { minDate: string; maxDate: string };
+  semanticMergeEnabled?: boolean;
+  semanticMergedItemsCount?: number;
+  semanticMergeClusters?: SemanticMergeCluster[];
+  blockedUnitMismatchPairs?: BlockedMergePair[];
+  semanticMergeStats?: {
+    totalItemsScanned: number;
+    clustersFound: number;
+    autoEligibleClusters: number;
+    duplicateItemsMergeable: number;
+    blockedConflictCount: number;
+  };
 }
 
 interface ParsedAccountGroup {
@@ -131,6 +151,8 @@ interface ParsedStockItem {
   openingRate: number;
   isUnitLocked: boolean;
   guid: string;
+  mergedAliases?: string[];
+  mergedIntoDbId?: string;
 }
 
 interface ParsedLedger {
@@ -736,6 +758,9 @@ export async function parseTallyXmlModel(
     createdBy?: string;
     replaceExisting?: boolean;
     autoSynthesizeMissingMasters?: boolean;
+    mergeSimilarItems?: boolean;
+    minMergeConfidence?: number;
+    approvedMergeMap?: Record<string, string>;
     onProgress?: (update: {
       phase: "PHASE_1_MASTERS" | "PHASE_2_TRANSACTIONS" | "FINALIZING";
       progressPct: number;
@@ -796,6 +821,248 @@ export async function parseTallyXmlModel(
   // Id lookups populated once masters flush when !dryRun
   const ledgerIdByName = new Map<string, string>();
   const itemIdByName = new Map<string, string>();
+  const itemBaseUnitById = new Map<string, string>();
+  const preResolvedDbAliasIds = new Map<string, string>();
+  let semanticAnalysis: SemanticMergeAnalysisResult | null = null;
+  let semanticMergedItemsCount = 0;
+  let semanticMergeComputed = false;
+
+  async function runSemanticItemConsolidationIfNeeded() {
+    if (semanticMergeComputed) return;
+    semanticMergeComputed = true;
+
+    const xmlCandidates: MergeCandidateItem[] = Array.from(stockItemsMap.entries()).map(([key, it]) => ({
+      key,
+      name: it.name,
+      rawName: it.rawName || it.name,
+      unit: it.unit || "NOS",
+      additionalUnit: it.additionalUnit || "",
+      extraUnits: it.extraUnits || [],
+      hsnCode: it.hsnCode || "",
+      gstRate: it.gstRate || 0,
+      qty: it.openingQty || 0,
+      avgCost: it.openingRate || 0,
+      conversionNumerator: it.conversionNumerator,
+      conversionDenominator: it.conversionDenominator,
+      source: "XML",
+    }));
+
+    // When merging into an existing company on live import, include existing DB master items as preferred canonical targets!
+    const dbItemRowMap = new Map<
+      string,
+      {
+        id: string;
+        name: string;
+        unit: string;
+        extra_units: string;
+        hsn_code: string;
+        gst_rate: string;
+        qty_on_hand: string;
+        avg_cost: string;
+        conversion_numerator: string;
+        conversion_denominator: string;
+        description: string | null;
+      }
+    >();
+    const dbCandidates: MergeCandidateItem[] = [];
+    if (!opts.dryRun && opts.mergeSimilarItems && opts.tenantId && opts.entityId && !opts.replaceExisting) {
+      const existingDb = await withTransientDbRetry("loadDbItemsForSemanticMerge", () =>
+        db
+          .select({
+            id: inventoryItems.id,
+            name: inventoryItems.name,
+            unit: inventoryItems.unit,
+            extra_units: inventoryItems.extra_units,
+            hsn_code: inventoryItems.hsn_code,
+            gst_rate: inventoryItems.gst_rate,
+            qty_on_hand: inventoryItems.qty_on_hand,
+            avg_cost: inventoryItems.avg_cost,
+            conversion_numerator: inventoryItems.conversion_numerator,
+            conversion_denominator: inventoryItems.conversion_denominator,
+            description: inventoryItems.description,
+          })
+          .from(inventoryItems)
+          .where(and(eq(inventoryItems.tenant_id, opts.tenantId!), eq(inventoryItems.entity_id, opts.entityId!)))
+      );
+      for (const row of existingDb) {
+        let extras: string[] = [];
+        try {
+          const parsed = JSON.parse(row.extra_units || "[]");
+          if (Array.isArray(parsed)) extras = parsed.map((u) => String(u || ""));
+        } catch {
+          extras = [];
+        }
+        const dbKey = `DB::${row.id}`;
+        dbItemRowMap.set(dbKey, row);
+        dbCandidates.push({
+          key: dbKey,
+          name: row.name,
+          rawName: row.name,
+          unit: row.unit || "NOS",
+          extraUnits: extras,
+          hsnCode: row.hsn_code || "",
+          gstRate: Number(row.gst_rate || 0),
+          qty: Number(row.qty_on_hand || 0),
+          avgCost: Number(row.avg_cost || 0),
+          conversionNumerator: Number(row.conversion_numerator || 1),
+          conversionDenominator: Number(row.conversion_denominator || 1),
+          source: "DB",
+        });
+      }
+    }
+
+    const combinedCandidates = [...dbCandidates, ...xmlCandidates];
+    if (combinedCandidates.length < 2) return;
+
+    semanticAnalysis = detectSemanticItemMergeClusters(combinedCandidates, {
+      minConfidence: opts.minMergeConfidence ?? 82,
+      maxClusters: 250,
+      maxBlockedPairs: 60,
+    });
+
+    if (opts.dryRun || !opts.mergeSimilarItems) return;
+
+    // Explicit opt-in merge map: if user supplied approvedMergeMap from Dry-Run review, honor it strictly;
+    // otherwise auto-apply ONLY mathematically exact eligible merges (`conversionFactorToCanonical !== null`).
+    const approvedMap =
+      opts.approvedMergeMap && Object.keys(opts.approvedMergeMap).length > 0
+        ? opts.approvedMergeMap
+        : semanticAnalysis.mergeKeyMap;
+
+    const itemByKey = new Map(combinedCandidates.map((c) => [c.key, c]));
+    const dbAliasUpdates = new Map<string, { extraUnits: Set<string>; aliases: Set<string>; addQty: number; addVal: number }>();
+
+    for (const [absorbedKey, targetKey] of Object.entries(approvedMap)) {
+      if (!absorbedKey || !targetKey || absorbedKey === targetKey) continue;
+      if (absorbedKey.startsWith("DB::")) continue; // Never absorb/delete existing DB rows during XML import
+      const absorbed = stockItemsMap.get(absorbedKey);
+      if (!absorbed) continue;
+
+      const absCand = itemByKey.get(absorbedKey) ?? {
+        key: absorbedKey,
+        name: absorbed.name,
+        rawName: absorbed.rawName || absorbed.name,
+        unit: absorbed.unit || "NOS",
+        additionalUnit: absorbed.additionalUnit,
+        extraUnits: absorbed.extraUnits,
+        qty: absorbed.openingQty,
+        avgCost: absorbed.openingRate,
+        conversionNumerator: absorbed.conversionNumerator,
+        conversionDenominator: absorbed.conversionDenominator,
+      };
+      const tgtCand =
+        itemByKey.get(targetKey) ??
+        (stockItemsMap.has(targetKey)
+          ? {
+              key: targetKey,
+              name: stockItemsMap.get(targetKey)!.name,
+              unit: stockItemsMap.get(targetKey)!.unit,
+              additionalUnit: stockItemsMap.get(targetKey)!.additionalUnit,
+              extraUnits: stockItemsMap.get(targetKey)!.extraUnits,
+              conversionNumerator: stockItemsMap.get(targetKey)!.conversionNumerator,
+              conversionDenominator: stockItemsMap.get(targetKey)!.conversionDenominator,
+            }
+          : null);
+      if (!tgtCand) continue;
+
+      // Final hard safety check right before consolidating accounting stock!
+      const bridge = evaluateUnitBridge(tgtCand, absCand);
+      if (!bridge.compatible || bridge.conversionFactorToCanonical === null || bridge.conversionFactorToCanonical <= 0) {
+        continue;
+      }
+
+      const convOpeningQty = absorbed.openingQty * bridge.conversionFactorToCanonical;
+      const convOpeningVal = absorbed.openingQty * absorbed.openingRate;
+      const aliasLabel = (absorbed.rawName || absorbed.name).trim();
+
+      if (targetKey.startsWith("DB::")) {
+        const dbRow = dbItemRowMap.get(targetKey);
+        if (!dbRow) continue;
+        preResolvedDbAliasIds.set(absorbedKey, dbRow.id);
+        preResolvedDbAliasIds.set(aliasLabel.toLowerCase(), dbRow.id);
+        stockAliasMap.set(aliasLabel.toLowerCase(), targetKey);
+        // Update alias map entries that pointed at absorbedKey -> targetKey
+        for (const [ak, av] of stockAliasMap.entries()) {
+          if (av === absorbedKey) {
+            stockAliasMap.set(ak, targetKey);
+            preResolvedDbAliasIds.set(ak, dbRow.id);
+          }
+        }
+        let upd = dbAliasUpdates.get(dbRow.id);
+        if (!upd) {
+          upd = { extraUnits: new Set<string>(), aliases: new Set<string>(), addQty: 0, addVal: 0 };
+          dbAliasUpdates.set(dbRow.id, upd);
+        }
+        if (absorbed.unit && absorbed.unit !== dbRow.unit) upd.extraUnits.add(absorbed.unit);
+        for (const eu of absorbed.extraUnits || []) {
+          if (eu && eu !== dbRow.unit) upd.extraUnits.add(eu);
+        }
+        if (aliasLabel && aliasLabel.toUpperCase() !== dbRow.name.toUpperCase()) upd.aliases.add(aliasLabel);
+        upd.addQty += convOpeningQty;
+        upd.addVal += convOpeningVal;
+        stockItemsMap.delete(absorbedKey);
+        semanticMergedItemsCount++;
+      } else {
+        const target = stockItemsMap.get(targetKey);
+        if (!target) continue;
+        const totQty = target.openingQty + convOpeningQty;
+        const totVal = target.openingQty * target.openingRate + convOpeningVal;
+        target.openingQty = Number(totQty.toFixed(4));
+        target.openingRate = totQty > 0 ? Number((totVal / totQty).toFixed(4)) : target.openingRate;
+        const mergedExtras = new Set([
+          ...target.extraUnits,
+          ...(absorbed.extraUnits || []),
+          ...(absorbed.unit && absorbed.unit !== target.unit ? [absorbed.unit] : []),
+        ]);
+        target.extraUnits = Array.from(mergedExtras).filter((u) => u && u !== target.unit);
+        if (!target.hsnCode && absorbed.hsnCode) target.hsnCode = absorbed.hsnCode;
+        if (!(target.gstRate > 0) && absorbed.gstRate > 0) target.gstRate = absorbed.gstRate;
+        target.mergedAliases = Array.from(
+          new Set([...(target.mergedAliases || []), ...(absorbed.mergedAliases || []), aliasLabel].filter((x) => x && x.toUpperCase() !== target.name.toUpperCase()))
+        );
+        stockAliasMap.set(aliasLabel.toLowerCase(), targetKey);
+        for (const [ak, av] of stockAliasMap.entries()) {
+          if (av === absorbedKey) stockAliasMap.set(ak, targetKey);
+        }
+        stockItemsMap.delete(absorbedKey);
+        semanticMergedItemsCount++;
+      }
+    }
+
+    // Persist non-destructive alias & extra_units enrichments onto matched existing DB rows
+    for (const [dbId, upd] of dbAliasUpdates.entries()) {
+      const dbRow = dbItemRowMap.get(`DB::${dbId}`);
+      if (!dbRow) continue;
+      let prevExtras: string[] = [];
+      try {
+        const parsed = JSON.parse(dbRow.extra_units || "[]");
+        if (Array.isArray(parsed)) prevExtras = parsed.map((u) => String(u || ""));
+      } catch {
+        prevExtras = [];
+      }
+      const nextExtras = Array.from(new Set([...prevExtras, ...upd.extraUnits])).filter((u) => u && u !== dbRow.unit);
+      const aliasNote = Array.from(upd.aliases).join(", ");
+      const prevDesc = (dbRow.description || "").trim();
+      const nextDesc = aliasNote
+        ? prevDesc.includes(aliasNote)
+          ? prevDesc
+          : [prevDesc, `Merged XML aliases: ${aliasNote}`].filter(Boolean).join(" | ")
+        : prevDesc;
+      const nextQty = Number(dbRow.qty_on_hand || 0) + upd.addQty;
+      const nextVal = Number(dbRow.qty_on_hand || 0) * Number(dbRow.avg_cost || 0) + upd.addVal;
+      const nextAvg = upd.addQty > 0 && nextQty > 0 ? nextVal / nextQty : Number(dbRow.avg_cost || 0);
+      await withTransientDbRetry("enrichMatchedDbItem", () =>
+        db
+          .update(inventoryItems)
+          .set({
+            extra_units: JSON.stringify(nextExtras),
+            description: nextDesc,
+            ...(upd.addQty > 0 ? { qty_on_hand: safeFixed4(nextQty), avg_cost: safeFixed4(nextAvg) } : {}),
+          })
+          .where(eq(inventoryItems.id, dbId))
+      );
+    }
+  }
 
   async function flushMastersIfNeeded() {
     if (opts.dryRun || mastersFlushedToDb) return;
@@ -803,6 +1070,7 @@ export async function parseTallyXmlModel(
       throw new Error("tenantId and entityId are required when dryRun=false");
     }
     await ensureErpSchemaReady();
+    await runSemanticItemConsolidationIfNeeded();
 
     const tId = opts.tenantId;
     const eId = opts.entityId;
@@ -1087,6 +1355,7 @@ export async function parseTallyXmlModel(
           if (!itemIdByName.has(origLow)) itemIdByName.set(origLow, it.id);
         }
         itemQtyTrack.set(it.id, Number(it.qty_on_hand || 0));
+        itemBaseUnitById.set(it.id, (it.unit || "NOS").trim().toUpperCase());
       }
 
       const exVouchers = await tx
@@ -1145,6 +1414,10 @@ export async function parseTallyXmlModel(
           is_unit_locked: it.isUnitLocked,
           qty_on_hand: safeFixed4(it.openingQty),
           avg_cost: safeFixed4(it.openingRate),
+          description:
+            it.mergedAliases && it.mergedAliases.length > 0
+              ? `Merged XML aliases: ${it.mergedAliases.join(", ")}`
+              : "",
           tally_guid: it.guid,
         });
       }
@@ -1173,10 +1446,19 @@ export async function parseTallyXmlModel(
             itemIdByName.set(row.name.trim().toLowerCase(), row.id);
           }
           itemQtyTrack.set(row.id, Number(row.qty_on_hand || 0));
+          itemBaseUnitById.set(row.id, uSym);
         }
       }
-      // Mirror all raw XML spelling/underscore aliases to their merged canonical item ID
+      // Mirror all raw XML spelling/underscore aliases & DB semantic-merge targets to their canonical item ID
+      for (const [ak, dbId] of preResolvedDbAliasIds.entries()) {
+        itemIdByName.set(ak, dbId);
+      }
       for (const [aliasRaw, canonTarget] of stockAliasMap.entries()) {
+        if (canonTarget.startsWith("DB::")) {
+          const dbId = canonTarget.slice(4);
+          if (dbId) itemIdByName.set(aliasRaw, dbId);
+          continue;
+        }
         const cid = itemIdByName.get(canonTarget);
         if (cid && !itemIdByName.has(aliasRaw)) itemIdByName.set(aliasRaw, cid);
       }
@@ -1554,24 +1836,32 @@ export async function parseTallyXmlModel(
 
           if (pv.status === "POSTED" && iId) {
             lockedItemIds.add(iId);
+            const targetBaseUnit = itemBaseUnitById.get(iId) || masterItem?.unit || il.unitCode || "NOS";
+            const entryUnit = il.unitCode || targetBaseUnit;
             const conv = convertQtyToBaseUnit({
               qty: il.qty,
-              fromUnit: il.unitCode || masterItem?.unit || "NOS",
-              baseUnit: masterItem?.unit || il.unitCode || "NOS",
+              fromUnit: entryUnit,
+              baseUnit: targetBaseUnit,
               configuredRatio:
                 masterItem && masterItem.conversionNumerator !== masterItem.conversionDenominator && masterItem.conversionDenominator > 0
                   ? masterItem.conversionNumerator / masterItem.conversionDenominator
                   : null,
             });
-            const effQty = conv.baseQty;
+            const isUnsafeUnitMismatch =
+              conv.mode === "IDENTITY" && normalizeUnitSymbol(entryUnit) !== normalizeUnitSymbol(targetBaseUnit);
             const curQty = localQtys.has(iId) ? localQtys.get(iId)! : (itemQtyTrack.get(iId) ?? 0);
-            const nextQty =
-              il.entryDirection === "PHYS"
-                ? effQty
-                : il.entryDirection === "IN"
-                  ? curQty + effQty
-                  : curQty - effQty;
-            localQtys.set(iId, nextQty);
+            if (!isUnsafeUnitMismatch) {
+              const effQty = conv.baseQty;
+              const nextQty =
+                il.entryDirection === "PHYS"
+                  ? effQty
+                  : il.entryDirection === "IN"
+                    ? curQty + effQty
+                    : curQty - effQty;
+              localQtys.set(iId, nextQty);
+            } else {
+              unitViolationsCount++;
+            }
 
             allMovRows.push({
               tenant_id: tId,
@@ -2231,6 +2521,7 @@ export async function parseTallyXmlModel(
 
   if (opts.dryRun) {
     await streamXmlTags(trackedTags, false);
+    await runSemanticItemConsolidationIfNeeded();
   } else {
     // Pass 1: Collect & flush ALL masters cleanly before any voucher maps ledger/item IDs
     if (opts.onProgress) {
@@ -2339,6 +2630,7 @@ export async function parseTallyXmlModel(
   }
 
   const resolvedCompanyPan = extractPanFromGstin(companyGstin);
+  const finalSemanticAnalysis = semanticAnalysis as SemanticMergeAnalysisResult | null;
   return {
     filePath,
     dryRun: opts.dryRun,
@@ -2370,5 +2662,24 @@ export async function parseTallyXmlModel(
     forexVouchersCount,
     importBoeVouchersCount,
     dateRange: { minDate, maxDate },
+    semanticMergeEnabled: Boolean(opts.mergeSimilarItems),
+    semanticMergedItemsCount,
+    semanticMergeClusters: finalSemanticAnalysis?.clusters ?? [],
+    blockedUnitMismatchPairs: finalSemanticAnalysis?.blockedPairs ?? [],
+    semanticMergeStats: finalSemanticAnalysis
+      ? {
+          totalItemsScanned: finalSemanticAnalysis.totalItemsScanned,
+          clustersFound: finalSemanticAnalysis.clusters.length,
+          autoEligibleClusters: finalSemanticAnalysis.clusters.filter((c) => c.autoMergeEligible).length,
+          duplicateItemsMergeable: finalSemanticAnalysis.duplicateItemsMergeable,
+          blockedConflictCount: finalSemanticAnalysis.blockedConflictCount,
+        }
+      : {
+          totalItemsScanned: stockItemsMap.size,
+          clustersFound: 0,
+          autoEligibleClusters: 0,
+          duplicateItemsMergeable: 0,
+          blockedConflictCount: 0,
+        },
   };
 }

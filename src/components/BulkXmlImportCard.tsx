@@ -1,8 +1,9 @@
 "use client";
 
 import { useCallback, useEffect, useState } from "react";
-import { CheckCircle2, CloudUpload, Database, FolderOpen, Loader2, RefreshCw, Server, XCircle } from "lucide-react";
+import { AlertTriangle, CheckCircle2, CloudUpload, Database, FolderOpen, Loader2, RefreshCw, Server, Sparkles, XCircle } from "lucide-react";
 import type { Entity } from "@/db/schema";
+import type { BlockedMergePair, SemanticMergeCluster } from "@/lib/item-merge-ml";
 import type { EntityRoleType } from "./CorporateHierarchyPanel";
 
 export interface XmlImportJobRow {
@@ -99,10 +100,23 @@ export function BulkXmlImportCard({
   const [nameOverride, setNameOverride] = useState<string>("");
   const [mergeGodowns, setMergeGodowns] = useState(true);
   const [syncProfile, setSyncProfile] = useState(true);
+  const [mergeSimilarItems, setMergeSimilarItems] = useState(false);
   const [runInBackground, setRunInBackground] = useState(true);
   const [busy, setBusy] = useState(false);
   const [summary, setSummary] = useState<Record<string, unknown> | null>(null);
   const [jobs, setJobs] = useState<XmlImportJobRow[]>([]);
+  const [mergeClusters, setMergeClusters] = useState<SemanticMergeCluster[]>([]);
+  const [blockedPairs, setBlockedPairs] = useState<BlockedMergePair[]>([]);
+  const [mergeStats, setMergeStats] = useState<{
+    totalItemsScanned: number;
+    clustersFound: number;
+    autoEligibleClusters: number;
+    duplicateItemsMergeable: number;
+    blockedConflictCount: number;
+    source: "XML_DRY_RUN" | "DB_PREVIEW";
+  } | null>(null);
+  const [selectedClusterIds, setSelectedClusterIds] = useState<Record<string, boolean>>({});
+  const [showBlockedPairs, setShowBlockedPairs] = useState(false);
 
   const loadJobsAndServerFiles = useCallback(async () => {
     try {
@@ -188,6 +202,21 @@ export function BulkXmlImportCard({
       fd.set("mode", mode);
       fd.set("mergeGodownsToOne", String(mergeGodowns));
       fd.set("syncProfileFromXml", String(syncProfile));
+      fd.set("mergeSimilarItems", String(mergeSimilarItems));
+      if (mergeSimilarItems && mergeStats?.source === "XML_DRY_RUN" && mergeClusters.length > 0) {
+        const approvedMap: Record<string, string> = {};
+        for (const cl of mergeClusters) {
+          if (!selectedClusterIds[cl.clusterId] || !cl.autoMergeEligible) continue;
+          for (const m of cl.members) {
+            if (m.unitBridge.conversionFactorToCanonical !== null && m.unitBridge.conversionFactorToCanonical > 0) {
+              approvedMap[m.key] = cl.canonicalKey;
+            }
+          }
+        }
+        if (Object.keys(approvedMap).length > 0) {
+          fd.set("approvedMergeJson", JSON.stringify(approvedMap));
+        }
+      }
       fd.set("runInBackground", String(mode === "import" && runInBackground));
 
       if (sourceMode === "upload" && xmlFile) {
@@ -213,10 +242,41 @@ export function BulkXmlImportCard({
 
       setSummary((json.summary as Record<string, unknown>) ?? json);
       const sum = (json.summary as Record<string, unknown>) || {};
+      if (Array.isArray(sum.semanticMergeClusters)) {
+        const cls = sum.semanticMergeClusters as SemanticMergeCluster[];
+        setMergeClusters(cls);
+        const defaultSel: Record<string, boolean> = {};
+        for (const c of cls) defaultSel[c.clusterId] = Boolean(c.autoMergeEligible);
+        setSelectedClusterIds(defaultSel);
+      }
+      if (Array.isArray(sum.blockedUnitMismatchPairs)) {
+        setBlockedPairs(sum.blockedUnitMismatchPairs as BlockedMergePair[]);
+      }
+      if (sum.semanticMergeStats && typeof sum.semanticMergeStats === "object") {
+        const st = sum.semanticMergeStats as {
+          totalItemsScanned?: number;
+          clustersFound?: number;
+          autoEligibleClusters?: number;
+          duplicateItemsMergeable?: number;
+          blockedConflictCount?: number;
+        };
+        setMergeStats({
+          totalItemsScanned: Number(st.totalItemsScanned ?? 0),
+          clustersFound: Number(st.clustersFound ?? 0),
+          autoEligibleClusters: Number(st.autoEligibleClusters ?? 0),
+          duplicateItemsMergeable: Number(st.duplicateItemsMergeable ?? 0),
+          blockedConflictCount: Number(st.blockedConflictCount ?? 0),
+          source: "XML_DRY_RUN",
+        });
+      }
       const created = json.createdEntity as { id?: string; name?: string; entity_role?: string } | null;
       if (mode === "dry_run") {
+        const mlMsg =
+          sum.semanticMergeStats && typeof sum.semanticMergeStats === "object"
+            ? ` • ${String((sum.semanticMergeStats as Record<string, unknown>).clustersFound ?? 0)} duplicate groups found`
+            : "";
         onNotify(
-          `XML Dry-Run Verified: ${String(sum.companyName ?? "Company")} • ${String(sum.vouchersTotalCount ?? 0)} vouchers • ${String(sum.imbalancedVouchersCount ?? 0)} imbalanced ✓`
+          `XML Dry-Run Verified: ${String(sum.companyName ?? "Company")} • ${String(sum.vouchersTotalCount ?? 0)} vouchers • ${String(sum.imbalancedVouchersCount ?? 0)} imbalanced${mlMsg} ✓`
         );
       } else {
         onNotify(
@@ -417,6 +477,18 @@ export function BulkXmlImportCard({
           />
           Copy to Server &amp; Run in Background (Phase 1 Masters → Phase 2 Vouchers)
         </label>
+        <label className="sm:col-span-4 inline-flex flex-wrap items-center gap-2 rounded-lg border border-fuchsia-300 bg-fuchsia-50/60 px-3 py-2 font-semibold text-fuchsia-950 cursor-pointer">
+          <input
+            type="checkbox"
+            checked={mergeSimilarItems}
+            onChange={(e) => setMergeSimilarItems(e.target.checked)}
+          />
+          <Sparkles className="w-3.5 h-3.5 text-fuchsia-700" />
+          <span>Merge duplicate / similar stock items &amp; summarize stock (ML)</span>
+          <span className="text-[11px] font-normal text-fuchsia-800">
+            — Matches spelling/special-char/word-order duplicates ONLY when base units or alternate units match mathematically (exact family or shared alt ratio). Never mixes incompatible units (e.g. DOZ vs KGS without shared alt unit).
+          </span>
+        </label>
       </div>
 
       <div className="flex flex-wrap gap-2 text-xs">
@@ -553,7 +625,226 @@ export function BulkXmlImportCard({
         >
           Clean Special Chars (Keep Verbatim Tally Name)
         </button>
+        <button
+          type="button"
+          disabled={busy}
+          onClick={async () => {
+            setBusy(true);
+            onError(null);
+            try {
+              const res = await fetch("/api/accounting/inventory", {
+                method: "POST",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify({
+                  action: "preview_semantic_duplicates",
+                  tenantId,
+                  ...(exportEntityId ? { entityId: exportEntityId } : {}),
+                  minConfidence: 82,
+                }),
+              });
+              const { ok, json } = await safeParseJsonResponse(res);
+              if (!ok) throw new Error(String(json.error || "Duplicate scan failed"));
+              const analysis = (json.analysis || {}) as {
+                clusters?: SemanticMergeCluster[];
+                blockedPairs?: BlockedMergePair[];
+              };
+              const st = (json.semanticMergeStats || {}) as {
+                totalItemsScanned?: number;
+                clustersFound?: number;
+                autoEligibleClusters?: number;
+                duplicateItemsMergeable?: number;
+                blockedConflictCount?: number;
+              };
+              const cls = Array.isArray(analysis.clusters) ? analysis.clusters : [];
+              const blk = Array.isArray(analysis.blockedPairs) ? analysis.blockedPairs : [];
+              setMergeClusters(cls);
+              setBlockedPairs(blk);
+              const defaultSel: Record<string, boolean> = {};
+              for (const c of cls) defaultSel[c.clusterId] = Boolean(c.autoMergeEligible);
+              setSelectedClusterIds(defaultSel);
+              setMergeStats({
+                totalItemsScanned: Number(st.totalItemsScanned ?? 0),
+                clustersFound: Number(st.clustersFound ?? 0),
+                autoEligibleClusters: Number(st.autoEligibleClusters ?? 0),
+                duplicateItemsMergeable: Number(st.duplicateItemsMergeable ?? 0),
+                blockedConflictCount: Number(st.blockedConflictCount ?? 0),
+                source: "DB_PREVIEW",
+              });
+              onNotify(
+                `Read-Only ML Stock Audit: Scanned ${Number(st.totalItemsScanned ?? 0).toLocaleString("en-IN")} items • ${cls.length} duplicate group(s) • ${blk.length} blocked unit/spec conflict(s) (no data modified).`
+              );
+            } catch (err) {
+              onError(err instanceof Error ? err.message : "ML scan error");
+            } finally {
+              setBusy(false);
+            }
+          }}
+          className="inline-flex items-center gap-1.5 rounded-lg border border-fuchsia-600 bg-fuchsia-50 px-3.5 py-2 font-semibold text-fuchsia-900 hover:bg-fuchsia-100 disabled:opacity-50"
+        >
+          <Sparkles className="w-3.5 h-3.5" />
+          Scan Existing Stock Duplicates (ML Preview)
+        </button>
       </div>
+
+      {/* ML Semantic Duplicate & Unit/Alt-Unit Bridge Review Panel */}
+      {mergeStats && (
+        <div className="rounded-xl border border-fuchsia-200 bg-fuchsia-50/40 p-3.5 space-y-2.5 text-xs">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2 font-bold text-fuchsia-950">
+              <Sparkles className="w-4 h-4 text-fuchsia-700" />
+              ML Semantic Item Merge Preview
+              <span className="rounded-full bg-white border border-fuchsia-200 px-2 py-0.5 text-[10px] font-semibold text-fuchsia-800">
+                {mergeStats.source === "DB_PREVIEW" ? "Read-Only DB Audit (No Changes Made)" : "XML Dry-Run Review"}
+              </span>
+            </div>
+            <div className="flex flex-wrap items-center gap-1.5 text-[10px] font-bold">
+              <span className="rounded-full bg-slate-200 text-slate-800 px-2 py-0.5">
+                Scanned: {mergeStats.totalItemsScanned.toLocaleString("en-IN")}
+              </span>
+              <span className="rounded-full bg-emerald-100 text-emerald-900 px-2 py-0.5">
+                Exact-Unit Mergeable: {mergeStats.autoEligibleClusters}
+              </span>
+              <span className="rounded-full bg-indigo-100 text-indigo-900 px-2 py-0.5">
+                Duplicate SKUs: {mergeStats.duplicateItemsMergeable}
+              </span>
+              <span className="rounded-full bg-amber-100 text-amber-900 px-2 py-0.5">
+                Blocked Conflicts: {mergeStats.blockedConflictCount}
+              </span>
+            </div>
+          </div>
+
+          {mergeClusters.length === 0 ? (
+            <p className="text-[11px] text-slate-600">
+              No high-confidence semantic duplicates with compatible units/alt-units found above 82% confidence.
+            </p>
+          ) : (
+            <div className="overflow-x-auto max-h-72 overflow-y-auto rounded-lg border border-fuchsia-200 bg-white">
+              <table className="w-full text-[11px] text-left">
+                <thead className="sticky top-0 bg-fuchsia-100/90 text-fuchsia-950 z-10">
+                  <tr>
+                    <th className="py-1.5 px-2 w-8">Use</th>
+                    <th className="py-1.5 px-2">Canonical Item</th>
+                    <th className="py-1.5 px-2">Matched Duplicate(s)</th>
+                    <th className="py-1.5 px-2">Unit / Alt-Unit Check</th>
+                    <th className="py-1.5 px-2 text-right">Stock Summary</th>
+                    <th className="py-1.5 px-2 text-right">Conf</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {mergeClusters.slice(0, 60).map((cl) => {
+                    const checked = Boolean(selectedClusterIds[cl.clusterId]);
+                    return (
+                      <tr key={cl.clusterId} className="border-t border-fuchsia-100 hover:bg-fuchsia-50/40 align-top">
+                        <td className="py-1.5 px-2">
+                          <input
+                            type="checkbox"
+                            disabled={!cl.autoMergeEligible || mergeStats.source === "DB_PREVIEW"}
+                            checked={cl.autoMergeEligible ? checked : false}
+                            onChange={(e) =>
+                              setSelectedClusterIds((prev) => ({
+                                ...prev,
+                                [cl.clusterId]: e.target.checked,
+                              }))
+                            }
+                            title={
+                              cl.autoMergeEligible
+                                ? "Include in XML import consolidation"
+                                : "Needs fixed conversion ratio between units before summarizing stock"
+                            }
+                          />
+                        </td>
+                        <td className="py-1.5 px-2">
+                          <div className="font-bold text-slate-900">{cl.canonicalName}</div>
+                          <div className="text-[10px] text-slate-500">
+                            {cl.canonicalUnit}
+                            {cl.combinedExtraUnits.length > 0 ? ` + alt ${cl.combinedExtraUnits.join("/")}` : ""}
+                            {cl.canonicalHsn ? ` • HSN ${cl.canonicalHsn}` : ""}
+                          </div>
+                        </td>
+                        <td className="py-1.5 px-2">
+                          {cl.members.map((m) => (
+                            <div key={m.key} className="text-slate-700">
+                              <span className="font-semibold">{m.name}</span>{" "}
+                              <span className="text-[10px] text-slate-500">
+                                ({m.unit}
+                                {m.extraUnits.length > 0 ? `/${m.extraUnits.join(",")}` : ""})
+                              </span>
+                            </div>
+                          ))}
+                          <div className="text-[10px] text-slate-500 mt-0.5">{cl.reason}</div>
+                        </td>
+                        <td className="py-1.5 px-2">
+                          {cl.autoMergeEligible ? (
+                            <span className="inline-flex items-center rounded-full bg-emerald-100 px-2 py-0.5 text-[10px] font-bold text-emerald-900">
+                              ✓ {cl.members[0]?.unitBridge.label || cl.canonicalUnit}
+                            </span>
+                          ) : (
+                            <span className="inline-flex items-center rounded-full bg-amber-100 px-2 py-0.5 text-[10px] font-bold text-amber-900">
+                              Alt-Unit Link (No Ratio)
+                            </span>
+                          )}
+                        </td>
+                        <td className="py-1.5 px-2 text-right font-mono text-[10px]">
+                          <div className="font-bold text-slate-900">
+                            {cl.qtySummaryMode === "EXACT_CONVERTED"
+                              ? `${cl.combinedQty.toLocaleString("en-IN")} ${cl.canonicalUnit}`
+                              : `Dual-Unit`}
+                          </div>
+                          {cl.combinedAvgCost > 0 && (
+                            <div className="text-slate-500">Avg ₹{cl.combinedAvgCost.toFixed(2)}</div>
+                          )}
+                        </td>
+                        <td className="py-1.5 px-2 text-right font-bold text-fuchsia-900">{cl.confidence}%</td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+          )}
+
+          {blockedPairs.length > 0 && (
+            <div className="space-y-1.5">
+              <button
+                type="button"
+                onClick={() => setShowBlockedPairs((v) => !v)}
+                className="inline-flex items-center gap-1.5 text-[11px] font-bold text-amber-900 hover:underline"
+              >
+                <AlertTriangle className="w-3.5 h-3.5 text-amber-600" />
+                {showBlockedPairs ? "Hide" : "Show"} {blockedPairs.length} Blocked Pair(s) — Kept Separate for Stock Accuracy
+              </button>
+              {showBlockedPairs && (
+                <div className="overflow-x-auto max-h-48 overflow-y-auto rounded-lg border border-amber-200 bg-white">
+                  <table className="w-full text-[10px] text-left">
+                    <thead className="bg-amber-100 text-amber-950">
+                      <tr>
+                        <th className="py-1 px-2">Item A</th>
+                        <th className="py-1 px-2">Item B</th>
+                        <th className="py-1 px-2">Guard</th>
+                        <th className="py-1 px-2">Why NOT Merged</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {blockedPairs.slice(0, 40).map((bp, i) => (
+                        <tr key={`${bp.itemAKey}-${bp.itemBKey}-${i}`} className="border-t border-amber-100">
+                          <td className="py-1 px-2 font-semibold">
+                            {bp.itemAName} <span className="text-slate-500">({bp.itemAUnit}{bp.itemAAltUnits.length ? `/${bp.itemAAltUnits.join(",")}` : ""})</span>
+                          </td>
+                          <td className="py-1 px-2 font-semibold">
+                            {bp.itemBName} <span className="text-slate-500">({bp.itemBUnit}{bp.itemBAltUnits.length ? `/${bp.itemBAltUnits.join(",")}` : ""})</span>
+                          </td>
+                          <td className="py-1 px-2 font-bold text-amber-900">{bp.blockCode.replace(/_/g, " ")}</td>
+                          <td className="py-1 px-2 text-slate-600">{bp.reason}</td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              )}
+            </div>
+          )}
+        </div>
+      )}
 
       {/* Live Background Queue Table */}
       <div className="rounded-xl border border-slate-200 bg-slate-50/70 p-3 space-y-2">

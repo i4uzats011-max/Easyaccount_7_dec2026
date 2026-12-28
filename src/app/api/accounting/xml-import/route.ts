@@ -96,6 +96,8 @@ async function executeXmlImportPipeline(params: {
   companyCodeOverride: string;
   mergeGodownsToOne: boolean;
   syncProfileFromXml: boolean;
+  mergeSimilarItems?: boolean;
+  approvedMergeMap?: Record<string, string>;
   createdBy: string;
   jobId?: string;
 }) {
@@ -111,6 +113,8 @@ async function executeXmlImportPipeline(params: {
     companyCodeOverride,
     mergeGodownsToOne,
     syncProfileFromXml,
+    mergeSimilarItems = false,
+    approvedMergeMap,
     createdBy,
     jobId,
   } = params;
@@ -271,6 +275,8 @@ async function executeXmlImportPipeline(params: {
     tenantId,
     entityId: effectiveEntityId,
     createdBy,
+    mergeSimilarItems,
+    approvedMergeMap,
     onProgress: async (p) => {
       const now = Date.now();
       if (p.phase === "PHASE_2_TRANSACTIONS" && now - lastUpdateMs < 900) return;
@@ -453,6 +459,10 @@ async function executeXmlImportPipeline(params: {
     vouchers_processed: summary.vouchersTotalCount,
     imbalanced_count: summary.imbalancedVouchersCount,
     summary_json: JSON.stringify(summary),
+    summary_jsonb: {
+      ...summary,
+      options: { mergeSimilarItems },
+    },
     completed_at: new Date(),
   });
 
@@ -499,6 +509,16 @@ function kickXmlImportQueue() {
         if (!nextJob) break;
 
         try {
+          const jobOpts =
+            nextJob.summary_jsonb && typeof nextJob.summary_jsonb === "object"
+              ? ((nextJob.summary_jsonb as Record<string, unknown>).options as Record<string, unknown> | undefined)
+              : undefined;
+          const mergeSimilarItems = Boolean(jobOpts?.mergeSimilarItems);
+          const approvedMergeMap =
+            jobOpts?.approvedMergeMap && typeof jobOpts.approvedMergeMap === "object" && !Array.isArray(jobOpts.approvedMergeMap)
+              ? (jobOpts.approvedMergeMap as Record<string, string>)
+              : undefined;
+
           await executeXmlImportPipeline({
             filePath: nextJob.file_path,
             originalFileName: nextJob.source_file_name,
@@ -511,6 +531,8 @@ function kickXmlImportQueue() {
             companyCodeOverride: nextJob.company_code_override,
             mergeGodownsToOne: nextJob.merge_godowns_to_one,
             syncProfileFromXml: nextJob.sync_profile_from_xml,
+            mergeSimilarItems,
+            approvedMergeMap,
             createdBy: nextJob.created_by || "bulk-xml-ui",
             jobId: nextJob.id,
           });
@@ -606,6 +628,23 @@ export async function POST(request: Request) {
   const mode = String(form.get("mode") ?? "dry_run") === "import" ? "import" : "dry_run";
   const mergeGodownsToOne = String(form.get("mergeGodownsToOne") ?? "true") !== "false";
   const syncProfileFromXml = String(form.get("syncProfileFromXml") ?? "true") !== "false";
+  const mergeSimilarItems = String(form.get("mergeSimilarItems") ?? "false") === "true";
+  const approvedMergeRaw = String(form.get("approvedMergeJson") ?? "").trim();
+  let approvedMergeMap: Record<string, string> | undefined;
+  if (approvedMergeRaw) {
+    try {
+      const parsedMap = JSON.parse(approvedMergeRaw) as unknown;
+      if (parsedMap && typeof parsedMap === "object" && !Array.isArray(parsedMap)) {
+        const cleanMap: Record<string, string> = {};
+        for (const [k, v] of Object.entries(parsedMap as Record<string, unknown>)) {
+          if (typeof k === "string" && typeof v === "string" && k && v) cleanMap[k] = v;
+        }
+        if (Object.keys(cleanMap).length > 0) approvedMergeMap = cleanMap;
+      }
+    } catch {
+      return NextResponse.json({ error: "Invalid approvedMergeJson payload." }, { status: 400 });
+    }
+  }
   const runInBackground = String(form.get("runInBackground") ?? "false") === "true";
   const serverXmlFileRaw = String(form.get("serverXmlFile") ?? "").trim();
   const uploadedFile = form.get("file");
@@ -712,6 +751,8 @@ export async function POST(request: Request) {
         tenantId,
         entityId: rawEntityId === "__AUTO_CREATE__" ? "00000000-0000-0000-0000-000000000000" : rawEntityId,
         createdBy: user.email || "bulk-xml-ui",
+        mergeSimilarItems,
+        approvedMergeMap,
       });
       if (deleteFileAfter) await fs.unlink(workingPath).catch(() => {});
       return NextResponse.json({
@@ -769,6 +810,12 @@ export async function POST(request: Request) {
           delete_file_after: deleteFileAfter,
           merge_godowns_to_one: mergeGodownsToOne,
           sync_profile_from_xml: syncProfileFromXml,
+          summary_jsonb: {
+            options: {
+              mergeSimilarItems,
+              ...(approvedMergeMap ? { approvedMergeMap } : {}),
+            },
+          },
           status: "QUEUED",
           phase: "QUEUED",
           progress_pct: 2,
@@ -803,6 +850,8 @@ export async function POST(request: Request) {
       companyCodeOverride,
       mergeGodownsToOne,
       syncProfileFromXml,
+      mergeSimilarItems,
+      approvedMergeMap,
       createdBy: user.email || "bulk-xml-ui",
     });
     if (deleteFileAfter) await fs.unlink(workingPath).catch(() => {});
