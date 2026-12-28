@@ -406,7 +406,13 @@ export function PublicInvoiceViewer({ nanoId }: { nanoId: string }) {
     roundOff: data.invoice.roundOffAmount,
     grandTotal: data.invoice.totalAmount,
     ewayBillNo: data.invoice.ewayBillNo,
+    ewayValidUntil: data.invoice.ewayValidUntil,
+    vehicleNo: data.invoice.vehicleNo,
     irnNo: data.invoice.irnNo,
+    irnAckNo: data.invoice.irnAckNo,
+    irnAckDate: data.invoice.irnAckDate,
+    partyName: data.invoice.partyName,
+    partyGstin: data.invoice.partyGstin,
     items: data.invoice.items,
   });
 
@@ -482,6 +488,65 @@ export function PublicInvoiceViewer({ nanoId }: { nanoId: string }) {
           {pdfError && (
             <div className="mx-4 mt-3 rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 text-xs text-rose-800">
               {pdfError}
+            </div>
+          )}
+
+          {/* e-Invoice IRN & E-Way Bill Compliance Details */}
+          {(data.invoice.irnNo || data.invoice.ewayBillNo) && (
+            <div className="px-5 pt-4 grid grid-cols-1 md:grid-cols-2 gap-3 text-xs">
+              {data.invoice.irnNo && (
+                <div className="rounded-xl border border-emerald-200 bg-emerald-50/70 p-3 space-y-1">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="font-bold text-emerald-950 uppercase text-[10px] tracking-wider">
+                      e-Invoice IRN (Verified)
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => void copy("irn", data.invoice.irnNo)}
+                      className="text-[10.5px] font-bold text-emerald-800 inline-flex items-center gap-1 hover:underline"
+                    >
+                      {copiedKey === "irn" ? <Check className="h-3 w-3" /> : <Copy className="h-3 w-3" />}
+                      {copiedKey === "irn" ? "Copied" : "Copy IRN"}
+                    </button>
+                  </div>
+                  <div className="font-mono text-[10.5px] font-semibold text-emerald-900 break-all">
+                    {data.invoice.irnNo}
+                  </div>
+                  {(data.invoice.irnAckNo || data.invoice.irnAckDate) && (
+                    <div className="text-[10.5px] font-mono text-emerald-800">
+                      {data.invoice.irnAckNo ? `Ack: ${data.invoice.irnAckNo}` : ""}
+                      {data.invoice.irnAckNo && data.invoice.irnAckDate ? " • " : ""}
+                      {data.invoice.irnAckDate ? `Date: ${data.invoice.irnAckDate}` : ""}
+                    </div>
+                  )}
+                </div>
+              )}
+              {data.invoice.ewayBillNo && (
+                <div className="rounded-xl border border-amber-200 bg-amber-50/70 p-3 space-y-1">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="font-bold text-amber-950 uppercase text-[10px] tracking-wider flex items-center gap-1">
+                      <Truck className="h-3.5 w-3.5" /> E-Way Bill Details
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => void copy("ewb", data.invoice.ewayBillNo)}
+                      className="text-[10.5px] font-bold text-amber-900 inline-flex items-center gap-1 hover:underline"
+                    >
+                      {copiedKey === "ewb" ? <Check className="h-3 w-3" /> : <Copy className="h-3 w-3" />}
+                      {copiedKey === "ewb" ? "Copied" : "Copy EWB"}
+                    </button>
+                  </div>
+                  <div className="font-mono text-xs font-extrabold text-amber-950">
+                    {data.invoice.ewayBillNo}
+                  </div>
+                  <div className="text-[10.5px] font-mono text-amber-900 flex flex-wrap gap-x-2">
+                    {data.invoice.ewayValidUntil && <span>Valid: {data.invoice.ewayValidUntil}</span>}
+                    {data.invoice.vehicleNo && <span>Veh: {data.invoice.vehicleNo}</span>}
+                    {data.invoice.transporterName && <span>{data.invoice.transporterName}</span>}
+                    {data.invoice.distanceKm > 0 && <span>{data.invoice.distanceKm} km</span>}
+                  </div>
+                </div>
+              )}
             </div>
           )}
 
@@ -568,7 +633,7 @@ export function PublicInvoiceViewer({ nanoId }: { nanoId: string }) {
               <tbody className="divide-y divide-slate-100 font-mono">
                 {data.invoice.items.map((it, idx) => (
                   <tr key={idx}>
-                    <td className="p-2 font-sans font-semibold text-slate-900">{it.name}</td>
+                    <td className="p-2 font-sans font-semibold text-slate-900 whitespace-pre-wrap break-words">{it.name}</td>
                     <td className="p-2 text-center">{it.hsnCode || "-"}</td>
                     <td className="p-2 text-right">{it.qty} {it.unit}</td>
                     <td className="p-2 text-right">{currSym(data.invoice.currencyCode)}{fmt(it.rate)}</td>
@@ -578,6 +643,46 @@ export function PublicInvoiceViewer({ nanoId }: { nanoId: string }) {
                 ))}
               </tbody>
             </table>
+            <div className="mt-3 ml-auto max-w-xs rounded-xl border border-slate-200 bg-slate-50 p-3 text-xs font-mono space-y-1">
+              <div className="flex justify-between text-slate-600">
+                <span>Taxable Value</span>
+                <span>{currSym(data.invoice.currencyCode)}{fmt(data.invoice.taxableAmount)}</span>
+              </div>
+              {data.invoice.igstAmount > 0 && (
+                <div className="flex justify-between text-slate-600">
+                  <span>IGST</span>
+                  <span>{currSym(data.invoice.currencyCode)}{fmt(data.invoice.igstAmount)}</span>
+                </div>
+              )}
+              {(data.invoice.cgstAmount > 0 || data.invoice.sgstAmount > 0) && (
+                <>
+                  <div className="flex justify-between text-slate-600">
+                    <span>CGST</span>
+                    <span>{currSym(data.invoice.currencyCode)}{fmt(data.invoice.cgstAmount)}</span>
+                  </div>
+                  <div className="flex justify-between text-slate-600">
+                    <span>SGST</span>
+                    <span>{currSym(data.invoice.currencyCode)}{fmt(data.invoice.sgstAmount)}</span>
+                  </div>
+                </>
+              )}
+              {data.invoice.cessAmount > 0 && (
+                <div className="flex justify-between text-slate-600">
+                  <span>Cess</span>
+                  <span>{currSym(data.invoice.currencyCode)}{fmt(data.invoice.cessAmount)}</span>
+                </div>
+              )}
+              {Math.abs(data.invoice.roundOffAmount) > 0.001 && (
+                <div className="flex justify-between text-slate-500">
+                  <span>Round Off</span>
+                  <span>{data.invoice.roundOffAmount >= 0 ? "+" : ""}{fmt(data.invoice.roundOffAmount)}</span>
+                </div>
+              )}
+              <div className="flex justify-between pt-1 border-t border-slate-300 font-extrabold text-slate-900 text-sm">
+                <span>Grand Total</span>
+                <span>{currSym(data.invoice.currencyCode)}{fmt(data.invoice.totalAmount)}</span>
+              </div>
+            </div>
             <div className="text-[10px] text-slate-400 font-mono text-center pt-3">
               Public Smart Invoice ID (ULID): {data.nanoId}
             </div>

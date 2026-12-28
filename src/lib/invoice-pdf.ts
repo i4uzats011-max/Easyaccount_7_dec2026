@@ -608,7 +608,13 @@ async function resolveAllQrItems(data: PdfInvoiceData): Promise<{
     roundOff: data.roundOff,
     grandTotal: data.grandTotal,
     ewayBillNo: data.ewayBillNo,
+    ewayValidUntil: data.ewayValidUntil,
+    vehicleNo: data.vehicleNo,
     irnNo: data.irnNo,
+    irnAckNo: data.irnAckNo,
+    irnAckDate: data.irnAckDate,
+    partyName: data.partyName,
+    partyGstin: data.partyGstin,
     items: data.items,
   });
 
@@ -650,7 +656,13 @@ async function resolveAllQrItems(data: PdfInvoiceData): Promise<{
           roundOff: data.roundOff,
           grandTotal: data.grandTotal,
           ewayBillNo: data.ewayBillNo,
+          ewayValidUntil: data.ewayValidUntil,
+          vehicleNo: data.vehicleNo,
           irnNo: data.irnNo,
+          irnAckNo: data.irnAckNo,
+          irnAckDate: data.irnAckDate,
+          partyName: data.partyName,
+          partyGstin: data.partyGstin,
           items: data.items,
         });
 

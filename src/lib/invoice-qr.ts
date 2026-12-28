@@ -76,7 +76,13 @@ export interface UniversalCompanyQrInput {
   roundOff?: number;
   grandTotal?: number;
   ewayBillNo?: string;
+  ewayValidUntil?: string;
+  vehicleNo?: string;
   irnNo?: string;
+  irnAckNo?: string;
+  irnAckDate?: string;
+  partyName?: string;
+  partyGstin?: string;
   items?: Array<{
     name: string;
     hsnCode?: string;
@@ -124,7 +130,13 @@ export interface ParsedUniversalQrInvoice {
     roundOff: number;
     grandTotal: number;
     ewayBillNo: string;
+    ewayValidUntil: string;
+    vehicleNo: string;
     irnNo: string;
+    irnAckNo: string;
+    irnAckDate: string;
+    partyName: string;
+    partyGstin: string;
     totalItemCount: number;
     truncated: boolean;
   };
@@ -306,8 +318,14 @@ export function buildUniversalCompanyInvoiceQrPayload(input: UniversalCompanyQrI
     gt: round2(input.grandTotal),
     cnt: allItems.length,
   };
+  if (input.partyName) invMeta.pn = cleanStr(input.partyName, 48);
+  if (input.partyGstin) invMeta.pg = cleanStr(input.partyGstin, 20).toUpperCase();
   if (input.ewayBillNo) invMeta.ewb = cleanStr(input.ewayBillNo, 20);
+  if (input.ewayValidUntil) invMeta.ewv = cleanStr(input.ewayValidUntil, 24);
+  if (input.vehicleNo) invMeta.veh = cleanStr(input.vehicleNo, 16).toUpperCase();
   if (input.irnNo) invMeta.irn = cleanStr(input.irnNo, 68);
+  if (input.irnAckNo) invMeta.ack = cleanStr(input.irnAckNo, 28);
+  if (input.irnAckDate) invMeta.adt = cleanStr(input.irnAckDate, 24);
   if (shareId) invMeta.nid = shareId;
 
   // Keep payload comfortably within reliable QR Version <= 32 byte limits (~1,800 bytes)
@@ -436,7 +454,13 @@ export function parseUniversalInvoiceQrPayload(raw: string): ParsedUniversalQrIn
       roundOff: num(inv.ro),
       grandTotal: num(inv.gt),
       ewayBillNo: str(inv.ewb),
+      ewayValidUntil: str(inv.ewv),
+      vehicleNo: str(inv.veh).toUpperCase(),
       irnNo: str(inv.irn),
+      irnAckNo: str(inv.ack),
+      irnAckDate: str(inv.adt),
+      partyName: str(inv.pn),
+      partyGstin: str(inv.pg).toUpperCase(),
       totalItemCount: num(inv.cnt) || items.length,
       truncated: Boolean(inv.tr),
     },

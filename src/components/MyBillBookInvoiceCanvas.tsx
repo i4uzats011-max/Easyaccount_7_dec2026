@@ -653,8 +653,22 @@ export function MyBillBookInvoiceCanvas({
                       {pdfData.upiId && <div>UPI: {pdfData.upiId}</div>}
                     </div>
                   ) : (
-                    <div className="text-[10px] text-rose-600 font-semibold">Click here to add Bank Name, A/C No., IFSC &amp; UPI (Rule 46)</div>
+                    <div className="text-[10px] text-rose-600 font-semibold">Click here to add Bank Name, A/C No., IFSC &amp; UPI ID for direct payment</div>
                   )}
+                  <div className="mt-1.5 flex flex-wrap gap-1 text-[9px] font-bold">
+                    {pdfData.showQrCompanyInfo !== false && (
+                      <span className="rounded bg-indigo-50 border border-indigo-200 px-1.5 py-0.5 text-[#4c3cce]">Bill+Bank QR</span>
+                    )}
+                    {pdfData.showQrPayment !== false && pdfData.upiId && (
+                      <span className="rounded bg-emerald-50 border border-emerald-200 px-1.5 py-0.5 text-emerald-800">UPI QR</span>
+                    )}
+                    {pdfData.showQrEinvoice !== false && irnNo && (
+                      <span className="rounded bg-emerald-100 border border-emerald-300 px-1.5 py-0.5 text-emerald-900">IRN QR</span>
+                    )}
+                    {pdfData.showQrEway !== false && ewayBillNo && (
+                      <span className="rounded bg-amber-50 border border-amber-300 px-1.5 py-0.5 text-amber-900">EWB QR</span>
+                    )}
+                  </div>
                 </div>
                 <div>
                   <div className="text-[9.5px] font-bold uppercase text-slate-500 mb-0.5">Description / Notes &amp; Terms</div>

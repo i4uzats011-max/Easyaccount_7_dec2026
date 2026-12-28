@@ -17,6 +17,7 @@ import {
   FileDown,
   FileSpreadsheet,
   History,
+  Landmark,
   Lock,
   MapPin,
   PenTool,
@@ -985,6 +986,18 @@ export function SalesInvoiceStudio({
   const [fmtShowSignature, setFmtShowSignature] = useState<boolean>(
     () => features.invoiceFormatConfig?.showSignature !== false
   );
+  const [fmtShowQrCompanyInfo, setFmtShowQrCompanyInfo] = useState<boolean>(
+    () => features.invoiceFormatConfig?.showQrCompanyInfo !== false
+  );
+  const [fmtShowQrPayment, setFmtShowQrPayment] = useState<boolean>(
+    () => features.invoiceFormatConfig?.showQrPayment !== false
+  );
+  const [fmtShowQrEinvoice, setFmtShowQrEinvoice] = useState<boolean>(
+    () => features.invoiceFormatConfig?.showQrEinvoice !== false
+  );
+  const [fmtShowQrEway, setFmtShowQrEway] = useState<boolean>(
+    () => features.invoiceFormatConfig?.showQrEway !== false
+  );
   const [fmtHeaderSubTitle, setFmtHeaderSubTitle] = useState<string>(
     () => features.invoiceFormatConfig?.headerSubTitle || ""
   );
@@ -1027,6 +1040,17 @@ export function SalesInvoiceStudio({
       setFmtShowHsnSummary(features.invoiceFormatConfig?.showHsnSummary !== false);
       setFmtShowBankDetails(features.invoiceFormatConfig?.showBankDetails !== false);
       setFmtShowSignature(features.invoiceFormatConfig?.showSignature !== false);
+      setFmtShowQrCompanyInfo(features.invoiceFormatConfig?.showQrCompanyInfo !== false);
+      setFmtShowQrPayment(features.invoiceFormatConfig?.showQrPayment !== false);
+      setFmtShowQrEinvoice(features.invoiceFormatConfig?.showQrEinvoice !== false);
+      setFmtShowQrEway(features.invoiceFormatConfig?.showQrEway !== false);
+      setInlineBankHolder(features.invoiceFormatConfig?.bankHolderName || currentEntity?.name || "");
+      setInlineBankName(features.invoiceFormatConfig?.bankName || "");
+      setInlineBankAcc(features.invoiceFormatConfig?.bankAccountNo || "");
+      setInlineBankIfsc(features.invoiceFormatConfig?.bankIfsc || "");
+      setInlineBankBranch(features.invoiceFormatConfig?.bankBranch || "");
+      setInlineUpiId(features.invoiceFormatConfig?.upiId || "");
+      setInlineSellerAddress(currentEntity?.address || "");
       setFmtHeaderSubTitle(features.invoiceFormatConfig?.headerSubTitle || "");
       if (features.invoiceFormatConfig?.footerDeclaration) {
         setFmtFooterDeclaration(features.invoiceFormatConfig.footerDeclaration);
@@ -1903,6 +1927,7 @@ export function SalesInvoiceStudio({
   const [inlineBankAcc, setInlineBankAcc] = useState("");
   const [inlineBankIfsc, setInlineBankIfsc] = useState("");
   const [inlineBankBranch, setInlineBankBranch] = useState("");
+  const [inlineUpiId, setInlineUpiId] = useState("");
   const [inlineSellerAddress, setInlineSellerAddress] = useState("");
   const [cargoWeightKg, setCargoWeightKg] = useState("");
   const [cargoCbm, setCargoCbm] = useState("");
@@ -6116,11 +6141,11 @@ export function SalesInvoiceStudio({
       irnSignedQr: savedInvoice?.irn_signed_qr || (alteringVoucher as { irn_signed_qr?: string } | null)?.irn_signed_qr || undefined,
       publicShareId: savedInvoice?.public_share_id || (alteringVoucher as { public_share_id?: string } | null)?.public_share_id || undefined,
       publicShareBaseUrl: publicBase || undefined,
-      bankHolderName: cfg.bankHolderName || currentEntity?.name || undefined,
-      bankName: cfg.bankName || undefined,
-      bankAccountNo: cfg.bankAccountNo || undefined,
-      bankIfsc: cfg.bankIfsc || undefined,
-      bankBranch: cfg.bankBranch || undefined,
+      bankHolderName: inlineBankHolder.trim() || cfg.bankHolderName || currentEntity?.name || undefined,
+      bankName: inlineBankName.trim() || cfg.bankName || undefined,
+      bankAccountNo: inlineBankAcc.trim() || cfg.bankAccountNo || undefined,
+      bankIfsc: inlineBankIfsc.trim().toUpperCase() || cfg.bankIfsc || undefined,
+      bankBranch: inlineBankBranch.trim() || cfg.bankBranch || undefined,
       terms: termsText,
       logoDataUrl: features.logoDataUrl || cfg.logoDataUrl || undefined,
       showLogo: cfg.showLogo !== false,
@@ -6146,16 +6171,16 @@ export function SalesInvoiceStudio({
       watermarkOpacity: cfg.watermarkOpacity,
       watermarkUseLogo: cfg.watermarkUseLogo,
       borderStyle: cfg.borderStyle || undefined,
-      showQrEinvoice: cfg.showQrEinvoice,
-      showQrEway: cfg.showQrEway,
-      showQrPayment: cfg.showQrPayment,
-      showQrCompanyInfo: cfg.showQrCompanyInfo,
+      showQrEinvoice: fmtShowQrEinvoice,
+      showQrEway: fmtShowQrEway,
+      showQrPayment: fmtShowQrPayment,
+      showQrCompanyInfo: fmtShowQrCompanyInfo,
       qrPosEinvoice: cfg.qrPosEinvoice,
       qrPosEway: cfg.qrPosEway,
       qrPosPayment: cfg.qrPosPayment,
       qrPosCompanyInfo: cfg.qrPosCompanyInfo,
       qrSizeMm: cfg.qrSizeMm,
-      upiId: cfg.upiId || undefined,
+      upiId: inlineUpiId.trim() || cfg.upiId || undefined,
       upiPayeeName: cfg.upiPayeeName || undefined,
       upiLockInvoiceAmount: cfg.upiLockInvoiceAmount,
       upiNotePrefix: cfg.upiNotePrefix || undefined,
@@ -6817,7 +6842,13 @@ export function SalesInvoiceStudio({
               roundOff: Number(json.invoice.roundOffAmount || 0),
               grandTotal: Number(json.invoice.totalAmount || 0),
               ewayBillNo: json.invoice.ewayBillNo || "",
+              ewayValidUntil: json.invoice.ewayValidUntil || "",
+              vehicleNo: json.invoice.vehicleNo || "",
               irnNo: json.invoice.irnNo || "",
+              irnAckNo: json.invoice.irnAckNo || "",
+              irnAckDate: json.invoice.irnAckDate || "",
+              partyName: json.invoice.partyName || "",
+              partyGstin: json.invoice.partyGstin || "",
               totalItemCount: json.invoice.items?.length ?? 0,
               truncated: false,
             },
@@ -9805,6 +9836,7 @@ export function SalesInvoiceStudio({
               setInlineBankAcc(cfgNow.bankAccountNo || "");
               setInlineBankIfsc(cfgNow.bankIfsc || "");
               setInlineBankBranch(cfgNow.bankBranch || "");
+              setInlineUpiId(cfgNow.upiId || "");
               setInlineSellerAddress(currentEntity?.address || "");
               setCanvasModal("FOOTER");
             }}
@@ -12257,6 +12289,74 @@ export function SalesInvoiceStudio({
                 >
                   <Cloud className="h-3.5 w-3.5" /> Attach Bill (Drive / OneDrive / VPS Server)
                 </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    const cfgNow = features.invoiceFormatConfig ?? {};
+                    setInlineBankHolder(cfgNow.bankHolderName || currentEntity?.name || "");
+                    setInlineBankName(cfgNow.bankName || "");
+                    setInlineBankAcc(cfgNow.bankAccountNo || "");
+                    setInlineBankIfsc(cfgNow.bankIfsc || "");
+                    setInlineBankBranch(cfgNow.bankBranch || "");
+                    setInlineUpiId(cfgNow.upiId || "");
+                    setInlineSellerAddress(currentEntity?.address || "");
+                    setShowFormatSigModal(true);
+                  }}
+                  className={`inline-flex items-center gap-1 rounded border px-2 py-0.5 text-[11px] font-bold transition ${
+                    (inlineBankAcc || features.invoiceFormatConfig?.bankAccountNo)
+                      ? "border-emerald-300 bg-emerald-50 text-emerald-900 hover:bg-emerald-100"
+                      : "border-indigo-300 bg-indigo-50 text-[#4c3cce] hover:bg-indigo-100"
+                  }`}
+                  title="Configure Bank Details, UPI ID & Smart QR Codes printed at bottom of invoice"
+                >
+                  <Landmark className="h-3 w-3" />
+                  {(inlineBankAcc || features.invoiceFormatConfig?.bankAccountNo)
+                    ? `Bank: ${(inlineBankName || features.invoiceFormatConfig?.bankName || "Saved").slice(0, 14)} ••${(inlineBankAcc || features.invoiceFormatConfig?.bankAccountNo || "").slice(-4)}`
+                    : "+ Add Bank Details & UPI QR"}
+                </button>
+              </div>
+
+              {/* Compact Bottom Bank & Payment QR Strip (Direct Payment & QR Visibility) */}
+              <div className="rounded-lg border border-slate-200 bg-slate-50/80 px-3 py-2 flex flex-wrap items-center justify-between gap-2 text-[10.5px]">
+                <div className="flex flex-wrap items-center gap-x-2.5 gap-y-0.5 min-w-0">
+                  <span className="font-bold uppercase text-slate-500 text-[9.5px] inline-flex items-center gap-1">
+                    <Landmark className="h-3 w-3 text-emerald-600" /> Bank &amp; QR:
+                  </span>
+                  {(inlineBankAcc || features.invoiceFormatConfig?.bankAccountNo) ? (
+                    <span className="font-mono text-slate-800 truncate">
+                      {inlineBankName || features.invoiceFormatConfig?.bankName || "Bank"} • A/C{" "}
+                      <strong>{inlineBankAcc || features.invoiceFormatConfig?.bankAccountNo}</strong>
+                      {(inlineBankIfsc || features.invoiceFormatConfig?.bankIfsc)
+                        ? ` • ${inlineBankIfsc || features.invoiceFormatConfig?.bankIfsc}`
+                        : ""}
+                      {(inlineUpiId || features.invoiceFormatConfig?.upiId)
+                        ? ` • UPI: ${inlineUpiId || features.invoiceFormatConfig?.upiId}`
+                        : ""}
+                    </span>
+                  ) : (
+                    <span className="text-rose-700 font-semibold">
+                      Not added — add Bank A/C, IFSC &amp; UPI ID so buyers can pay directly &amp; scan QR.
+                    </span>
+                  )}
+                </div>
+                <div className="flex flex-wrap items-center gap-1 shrink-0">
+                  {fmtShowQrCompanyInfo && (
+                    <span className="rounded bg-indigo-50 border border-indigo-200 px-1.5 py-0.5 text-[9px] font-bold text-[#4c3cce]">Bill+Bank QR</span>
+                  )}
+                  {fmtShowQrPayment && (inlineUpiId || features.invoiceFormatConfig?.upiId) && (
+                    <span className="rounded bg-emerald-50 border border-emerald-200 px-1.5 py-0.5 text-[9px] font-bold text-emerald-800">UPI QR</span>
+                  )}
+                  {fmtShowQrEinvoice && (savedInvoice?.irn_no || (alteringVoucher as { irn_no?: string } | null)?.irn_no) && (
+                    <span className="rounded bg-emerald-100 border border-emerald-300 px-1.5 py-0.5 text-[9px] font-bold text-emerald-900">IRN QR</span>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => setShowFormatSigModal(true)}
+                    className="rounded border border-slate-300 bg-white px-2 py-0.5 text-[9.5px] font-bold text-[#4c3cce] hover:bg-indigo-50"
+                  >
+                    {(inlineBankAcc || features.invoiceFormatConfig?.bankAccountNo) ? "Edit" : "Add Now"}
+                  </button>
+                </div>
               </div>
 
               {showTermsBox && (
@@ -16558,6 +16658,72 @@ export function SalesInvoiceStudio({
                   </label>
                 </div>
 
+                {/* Direct Bank Details, UPI ID & Smart QR Controls inside Format & Layout Modal */}
+                <div className="rounded-xl border border-emerald-200 bg-emerald-50/40 p-3 space-y-2">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="font-bold text-emerald-950 text-[11px] uppercase tracking-wider">
+                      Bank Details &amp; Direct UPI Payment (Printed at Bottom + in QR)
+                    </div>
+                    <span className="text-[10px] font-medium text-emerald-800">Saved permanently per company</span>
+                  </div>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                    <input
+                      value={inlineBankHolder}
+                      onChange={(e) => setInlineBankHolder(e.target.value)}
+                      placeholder="Account Holder Name"
+                      className="rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs"
+                    />
+                    <input
+                      value={inlineBankName}
+                      onChange={(e) => setInlineBankName(e.target.value)}
+                      placeholder="Bank Name (e.g. HDFC Bank)"
+                      className="rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs"
+                    />
+                    <input
+                      value={inlineBankAcc}
+                      onChange={(e) => setInlineBankAcc(e.target.value)}
+                      placeholder="Account Number"
+                      className="rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs font-mono"
+                    />
+                    <input
+                      value={inlineBankIfsc}
+                      onChange={(e) => setInlineBankIfsc(e.target.value.toUpperCase())}
+                      placeholder="IFSC Code (e.g. HDFC0000042)"
+                      className="rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs font-mono uppercase"
+                    />
+                    <input
+                      value={inlineBankBranch}
+                      onChange={(e) => setInlineBankBranch(e.target.value)}
+                      placeholder="Branch Name (Optional)"
+                      className="rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs"
+                    />
+                    <input
+                      value={inlineUpiId}
+                      onChange={(e) => setInlineUpiId(e.target.value.trim())}
+                      placeholder="UPI ID for Payment QR (e.g. name@okaxis)"
+                      className="rounded-lg border border-emerald-300 bg-white px-2.5 py-1.5 text-xs font-mono"
+                    />
+                  </div>
+                  <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 pt-1 text-[10.5px]">
+                    <label className="flex items-center gap-1.5 rounded border border-slate-200 bg-white px-2 py-1.5 cursor-pointer">
+                      <input type="checkbox" checked={fmtShowQrCompanyInfo} onChange={(e) => setFmtShowQrCompanyInfo(e.target.checked)} />
+                      <span className="font-semibold text-slate-700">Bill+Bank QR</span>
+                    </label>
+                    <label className="flex items-center gap-1.5 rounded border border-slate-200 bg-white px-2 py-1.5 cursor-pointer">
+                      <input type="checkbox" checked={fmtShowQrPayment} onChange={(e) => setFmtShowQrPayment(e.target.checked)} />
+                      <span className="font-semibold text-slate-700">UPI Pay QR</span>
+                    </label>
+                    <label className="flex items-center gap-1.5 rounded border border-slate-200 bg-white px-2 py-1.5 cursor-pointer">
+                      <input type="checkbox" checked={fmtShowQrEinvoice} onChange={(e) => setFmtShowQrEinvoice(e.target.checked)} />
+                      <span className="font-semibold text-slate-700">IRN QR</span>
+                    </label>
+                    <label className="flex items-center gap-1.5 rounded border border-slate-200 bg-white px-2 py-1.5 cursor-pointer">
+                      <input type="checkbox" checked={fmtShowQrEway} onChange={(e) => setFmtShowQrEway(e.target.checked)} />
+                      <span className="font-semibold text-slate-700">E-Way QR</span>
+                    </label>
+                  </div>
+                </div>
+
                 <div>
                   <label className="block font-semibold text-slate-700 mb-1">Footer Declaration / Jurisdiction Note</label>
                   <textarea
@@ -16611,6 +16777,16 @@ export function SalesInvoiceStudio({
                               showHsnSummary: fmtShowHsnSummary,
                               showBankDetails: fmtShowBankDetails,
                               showSignature: fmtShowSignature,
+                              showQrCompanyInfo: fmtShowQrCompanyInfo,
+                              showQrPayment: fmtShowQrPayment,
+                              showQrEinvoice: fmtShowQrEinvoice,
+                              showQrEway: fmtShowQrEway,
+                              bankHolderName: inlineBankHolder.trim(),
+                              bankName: inlineBankName.trim(),
+                              bankAccountNo: inlineBankAcc.trim(),
+                              bankIfsc: inlineBankIfsc.trim().toUpperCase(),
+                              bankBranch: inlineBankBranch.trim(),
+                              upiId: inlineUpiId.trim(),
                               headerSubTitle: fmtHeaderSubTitle.trim(),
                               footerDeclaration: fmtFooterDeclaration.trim(),
                             },
@@ -19640,8 +19816,28 @@ export function SalesInvoiceStudio({
                         value={inlineBankBranch}
                         onChange={(e) => setInlineBankBranch(e.target.value)}
                         placeholder="Branch Name (Optional)"
-                        className="sm:col-span-2 rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs"
+                        className="rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs"
                       />
+                      <input
+                        value={inlineUpiId}
+                        onChange={(e) => setInlineUpiId(e.target.value.trim())}
+                        placeholder="UPI ID for Payment QR (e.g. biz@okicici)"
+                        className="rounded-lg border border-emerald-300 bg-white px-2.5 py-1.5 text-xs font-mono"
+                      />
+                    </div>
+                    <div className="flex flex-wrap gap-3 pt-1 text-[10.5px] font-semibold text-slate-700">
+                      <label className="inline-flex items-center gap-1 cursor-pointer">
+                        <input type="checkbox" checked={fmtShowBankDetails} onChange={(e) => setFmtShowBankDetails(e.target.checked)} />
+                        Show Bank Details
+                      </label>
+                      <label className="inline-flex items-center gap-1 cursor-pointer">
+                        <input type="checkbox" checked={fmtShowQrCompanyInfo} onChange={(e) => setFmtShowQrCompanyInfo(e.target.checked)} />
+                        Bill+Bank+IRN QR
+                      </label>
+                      <label className="inline-flex items-center gap-1 cursor-pointer">
+                        <input type="checkbox" checked={fmtShowQrPayment} onChange={(e) => setFmtShowQrPayment(e.target.checked)} />
+                        UPI Payment QR
+                      </label>
                     </div>
                   </div>
                   <div>
@@ -19763,7 +19959,11 @@ export function SalesInvoiceStudio({
                         inlineBankHolder !== (prevDesign.bankHolderName || currentEntity.name || "") ||
                         inlineBankAcc !== (prevDesign.bankAccountNo || "") ||
                         inlineBankIfsc !== (prevDesign.bankIfsc || "") ||
-                        inlineBankBranch !== (prevDesign.bankBranch || "");
+                        inlineBankBranch !== (prevDesign.bankBranch || "") ||
+                        inlineUpiId !== (prevDesign.upiId || "") ||
+                        fmtShowBankDetails !== (prevDesign.showBankDetails !== false) ||
+                        fmtShowQrCompanyInfo !== (prevDesign.showQrCompanyInfo !== false) ||
+                        fmtShowQrPayment !== (prevDesign.showQrPayment !== false);
                       const addrChanged = inlineSellerAddress.trim() !== (currentEntity.address || "").trim();
                       if (bankChanged || addrChanged) {
                         try {
@@ -19784,6 +19984,10 @@ export function SalesInvoiceStudio({
                                         bankAccountNo: inlineBankAcc.trim(),
                                         bankIfsc: inlineBankIfsc.trim().toUpperCase(),
                                         bankBranch: inlineBankBranch.trim(),
+                                        upiId: inlineUpiId.trim(),
+                                        showBankDetails: fmtShowBankDetails,
+                                        showQrCompanyInfo: fmtShowQrCompanyInfo,
+                                        showQrPayment: fmtShowQrPayment,
                                       },
                                     },
                                   }
