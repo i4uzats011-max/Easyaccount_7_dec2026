@@ -627,9 +627,12 @@ export async function POST(request: Request) {
   const constitution = d.legalConstitution ?? "PROPRIETORSHIP";
   const mandatoryLog = requiresMandatoryEditLog(constitution);
 
+  const cleanPostGstin = (d.gstin || "").trim().toUpperCase();
+  const effectiveIsGstPost =
+    Boolean(d.isGstRegistered) || /^[0-9]{2}[A-Z]{5}[0-9]{4}[A-Z][1-9A-Z]Z[0-9A-Z]$/.test(cleanPostGstin);
   const resolvedPan = resolvePanFromInputs(
     d.panNumber,
-    d.isGstRegistered ? d.gstin : ""
+    effectiveIsGstPost ? cleanPostGstin : ""
   );
   if (d.parentEntityId) {
     const [validParent] = await db
@@ -655,9 +658,9 @@ export async function POST(request: Request) {
       branch_name: d.branchName,
       address: d.address,
       pincode: d.pincode.replace(/\D/g, "").slice(0, 6),
-      is_gst_registered: d.isGstRegistered,
-      gstin: d.isGstRegistered ? d.gstin.toUpperCase() : "",
-      state_code: d.isGstRegistered && d.gstin.trim().length >= 2 ? d.gstin.trim().toUpperCase().slice(0, 2) : d.stateCode,
+      is_gst_registered: effectiveIsGstPost,
+      gstin: effectiveIsGstPost ? cleanPostGstin : "",
+      state_code: effectiveIsGstPost && cleanPostGstin.length >= 2 ? cleanPostGstin.slice(0, 2) : d.stateCode,
       eway_username: d.ewayUsername,
       tan_number: d.tanNumber.toUpperCase(),
       books_beginning_from: d.booksBeginningFrom,
@@ -667,7 +670,7 @@ export async function POST(request: Request) {
         ...DEFAULT_ENTITY_FEATURE_FLAGS,
         legalConstitution: constitution,
         editLog: mandatoryLog ? true : (selF?.editLog ?? true),
-        gst: d.isGstRegistered,
+        gst: effectiveIsGstPost,
         tds: resolvedTds,
         tcs: resolvedTcs,
         inventory: selF?.inventory ?? true,
@@ -686,7 +689,7 @@ export async function POST(request: Request) {
     .returning();
 
   await seedEntityDefaults(d.tenantId, entity.id, d.companyCode.toUpperCase(), {
-    isGstRegistered: d.isGstRegistered,
+    isGstRegistered: effectiveIsGstPost,
     enableTds: resolvedTds,
     enableTcs: resolvedTcs,
   });
@@ -819,8 +822,15 @@ export async function PATCH(request: Request) {
     ].slice(0, 50);
   }
 
+  const cleanPatchGstin = d.gstin !== undefined ? d.gstin.trim().toUpperCase() : undefined;
+  const patchHasValidGstin = Boolean(
+    cleanPatchGstin && /^[0-9]{2}[A-Z]{5}[0-9]{4}[A-Z][1-9A-Z]Z[0-9A-Z]$/.test(cleanPatchGstin)
+  );
   const nextIsGst =
-    d.isGstRegistered !== undefined ? d.isGstRegistered : nextFlags.gst;
+    d.isGstRegistered !== undefined ? (d.isGstRegistered || patchHasValidGstin) : (nextFlags.gst || patchHasValidGstin);
+  if (patchHasValidGstin && !nextFlags.gst) {
+    nextFlags.gst = true;
+  }
 
   const updateSet: Partial<typeof entities.$inferInsert> = {
     is_gst_registered: nextIsGst,

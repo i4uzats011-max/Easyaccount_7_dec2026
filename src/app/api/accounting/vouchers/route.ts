@@ -1136,8 +1136,39 @@ export async function POST(request: Request) {
         const rawName = (line.itemName || "").trim();
         if (!rawName) continue;
         const cleanUnit = (line.unitCode || "PCS").trim().toUpperCase().slice(0, 16) || "PCS";
+        const cleanAltUnitRaw = (line.altUnitCode || "").trim().toUpperCase().slice(0, 16);
+        const altQtyNum = Number(line.altQty || 0);
+        const cleanAltUnit =
+          cleanAltUnitRaw && cleanAltUnitRaw !== cleanUnit && altQtyNum > 0 ? cleanAltUnitRaw : "";
         const cleanHsn = (line.hsnCode || "").replace(/[^0-9A-Za-z]/g, "").slice(0, 12);
         const gstNum = Math.max(0, Math.min(40, Number(line.gstRate || 0)));
+
+        const ensureUnitMasterId = async (symbol: string): Promise<string | null> => {
+          const [existingU] = await tx
+            .select({ id: unitMasters.id })
+            .from(unitMasters)
+            .where(
+              and(
+                eq(unitMasters.tenant_id, d.tenantId),
+                eq(unitMasters.entity_id, d.entityId),
+                sql`upper(trim(${unitMasters.symbol})) = ${symbol}`
+              )
+            )
+            .limit(1);
+          if (existingU?.id) return existingU.id;
+          const [createdU] = await tx
+            .insert(unitMasters)
+            .values({
+              tenant_id: d.tenantId,
+              entity_id: d.entityId,
+              symbol,
+              formal_name: symbol,
+              uqc_code: `${symbol}-${symbol}`,
+              decimal_places: ["KGS", "KG", "LTR", "MTR", "MT", "GMS", "SQF", "SQM"].includes(symbol) ? 3 : 2,
+            })
+            .returning({ id: unitMasters.id });
+          return createdU?.id ?? null;
+        };
 
         const [matched] = await tx
           .select()
@@ -1154,44 +1185,45 @@ export async function POST(request: Request) {
         if (matched) {
           resolvedLineItemIds[i] = matched.id;
           linkedItemsMap.set(matched.id, matched);
+          const itemPatch: Partial<typeof inventoryItems.$inferInsert> = {};
           if ((!matched.hsn_code || matched.hsn_code === "8471") && cleanHsn && cleanHsn.length >= 4) {
-            await tx
+            itemPatch.hsn_code = cleanHsn;
+            itemPatch.gst_rate = gstNum > 0 ? gstNum.toFixed(2) : matched.gst_rate;
+          }
+          if (cleanAltUnit) {
+            let curExtras: string[] = [];
+            try {
+              const parsedEx = JSON.parse(matched.extra_units || "[]");
+              if (Array.isArray(parsedEx)) curExtras = parsedEx.map((x) => String(x).trim().toUpperCase()).filter(Boolean);
+            } catch {
+              curExtras = [];
+            }
+            const nextExtras = curExtras.includes(cleanAltUnit) ? curExtras : [...curExtras, cleanAltUnit];
+            const altUnitId = await ensureUnitMasterId(cleanAltUnit);
+            if (!curExtras.includes(cleanAltUnit)) itemPatch.extra_units = JSON.stringify(nextExtras);
+            if (!matched.additional_unit_id && altUnitId) itemPatch.additional_unit_id = altUnitId;
+            if (
+              Number(matched.conversion_numerator || 1) === 1 &&
+              Number(matched.conversion_denominator || 1) === 1 &&
+              Number(line.qty || 0) > 0
+            ) {
+              itemPatch.conversion_numerator = altQtyNum.toFixed(4);
+              itemPatch.conversion_denominator = Math.max(0.0001, Number(line.qty)).toFixed(4);
+            }
+          }
+          if (Object.keys(itemPatch).length > 0) {
+            const [updatedItem] = await tx
               .update(inventoryItems)
-              .set({
-                hsn_code: cleanHsn,
-                gst_rate: gstNum > 0 ? gstNum.toFixed(2) : matched.gst_rate,
-              })
-              .where(eq(inventoryItems.id, matched.id));
+              .set(itemPatch)
+              .where(eq(inventoryItems.id, matched.id))
+              .returning();
+            if (updatedItem) linkedItemsMap.set(matched.id, updatedItem);
           }
           continue;
         }
 
-        const [existingUnit] = await tx
-          .select({ id: unitMasters.id })
-          .from(unitMasters)
-          .where(
-            and(
-              eq(unitMasters.tenant_id, d.tenantId),
-              eq(unitMasters.entity_id, d.entityId),
-              sql`upper(trim(${unitMasters.symbol})) = ${cleanUnit}`
-            )
-          )
-          .limit(1);
-        let unitId = existingUnit?.id ?? null;
-        if (!unitId) {
-          const [createdUnit] = await tx
-            .insert(unitMasters)
-            .values({
-              tenant_id: d.tenantId,
-              entity_id: d.entityId,
-              symbol: cleanUnit,
-              formal_name: cleanUnit,
-              uqc_code: `${cleanUnit}-${cleanUnit}`,
-              decimal_places: ["KGS", "KG", "LTR", "MTR", "MT", "GMS", "SQF", "SQM"].includes(cleanUnit) ? 3 : 2,
-            })
-            .returning({ id: unitMasters.id });
-          unitId = createdUnit?.id ?? null;
-        }
+        const unitId = await ensureUnitMasterId(cleanUnit);
+        const altUnitId = cleanAltUnit ? await ensureUnitMasterId(cleanAltUnit) : null;
 
         const skuSlug = rawName.replace(/[^A-Za-z0-9]/g, "").slice(0, 6).toUpperCase() || "ITM";
         const autoSku = `AUTO-${skuSlug}-${Date.now().toString(36).slice(-4).toUpperCase()}${i}`;
@@ -1202,6 +1234,10 @@ export async function POST(request: Request) {
             tenant_id: d.tenantId,
             entity_id: d.entityId,
             unit_id: unitId,
+            additional_unit_id: altUnitId,
+            extra_units: cleanAltUnit ? JSON.stringify([cleanAltUnit]) : "[]",
+            conversion_numerator: cleanAltUnit ? altQtyNum.toFixed(4) : "1.0000",
+            conversion_denominator: cleanAltUnit ? Math.max(0.0001, Number(line.qty || 1)).toFixed(4) : "1.0000",
             sku: autoSku,
             name: rawName,
             hsn_code: effHsn,

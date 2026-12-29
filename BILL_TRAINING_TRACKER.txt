@@ -1,7 +1,7 @@
 ====================================================================
 MYACCOUNT ERP — MASTER 8-TASK EXECUTION TRACKER
 (Local Project Tracker — No Client Secrets / No GSTINs / No Bills)
-Updated: 2026-12-29 07:03 IST
+Updated: 2026-12-29 07:25 IST
 ====================================================================
 
 STATUS LEGEND: [DONE] | [DONE-PART] | [IN_PROGRESS] | [TODO]
@@ -23,7 +23,11 @@ TASK 1 — DOCUMENT RECOGNITION, ENTRY WORKFLOW & PORTABLE ML TRAINING
                   - Embedded-paren HSN "(HSN ...)" + 3-digit HSN + RUN unit + Freight-on-Sales %
                     + separate-PDF merge dedup guard + Detailed Entry default + preserve bill no.
                     across Sales->Purchase switch + auto-remove saved bills from Batch Queue
-                    + Company/Type/Date shown in Save toast.
+                    + Company/Type/Date shown in Save toast + inline attachment preview + GST alert.
+                  - Dual-unit (PCS + KGS) parser & auto alternate-unit creation (extra_units +
+                    conversion ratio) + Actual (normal) vs Estimated (yellow Est) highlight in Entry
+                    Studio + GSTIN silent-wipe bug fixed in bootstrap/entities APIs.
+                  - [TODO] Persist _altEstimated badge in Stock Summary UI.
 [DONE]        1B. Verified Accuracy (ZERO hardcoding):
                   - 247-doc v2: FAIL 147 -> 26 (-82.3%), 7/8 categories 100% PASS.
                   - Targeted 70-doc v3: trainOk=96.72%, holdoutOk=100%, gap=-3.28%, FAIL=2.

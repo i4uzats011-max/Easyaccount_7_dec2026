@@ -1044,6 +1044,8 @@ export async function POST(request: Request) {
           hsnCode: it.hsnCode || "",
           qty: it.qty,
           unit: it.unit || "PCS",
+          altQty: it.altQty || 0,
+          altUnit: it.altUnit || "",
           rateForex: it.rate,
           amountForex: it.taxableAmount ?? it.qty * it.rate,
           txnAmountInr: it.taxableAmount ?? it.qty * it.rate,

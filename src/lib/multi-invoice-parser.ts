@@ -18,6 +18,8 @@ export interface ParsedInvoiceItem {
   hsnCode: string;
   qty: number;
   unit: string;
+  altQty?: number;
+  altUnit?: string;
   rate: number;
   gstRate: number;
   taxableAmount?: number;
@@ -1512,14 +1514,23 @@ function extractLineItemsFromText(text: string, isOcr = false): ParsedInvoiceIte
       }
     }
 
-    // Pattern 2e: Steel/Pipe/Industrial invoice with Size + PCS + QTY + UNIT + Price + Amount ("1 . STEEL TUBE SECTION  73066100  72X72  92.00  3,050.00  Kgs.  70.00  2,13,500.00")
+    // Pattern 2e: Steel/Pipe/Industrial invoice with Size + PCS/AltQty + QTY + UNIT + Price + Amount
+    // e.g. "1. STEEL TUBE SECTION  73066100  150X150  15.00  1,020.00  Kgs.  71.00  72,420.00"
     const mSteel = line.match(
-      /^\d{1,3}\s*[.)]\s*([A-Za-z][A-Za-z0-9\s\-/&,.()]{2,60}?)\s+(\d{4,8})\s+([A-Za-z0-9xX*./-]{2,20})\s+([\d,.]+)\s+([\d,.]+)\s*(PCS|NOS|KGS|KG|MT|MTS|MTR|TON|QTL|BOX|SET|BUNDLE|BDL)\.?\s+(?:₹|Rs\.?\s*)?([\d,.]+)\s+(?:₹|Rs\.?\s*)?([\d,.]+)$/i
+      /^\d{1,3}\s*[.)]\s*([A-Za-z][A-Za-z0-9\s\-/&,.()]{2,60}?)\s+(\d{4,8})\s+([A-Za-z0-9xX*./-]{2,20})\s+([\d,.]+)\s+([\d,.]+)\s*(PCS|NOS?|KGS|KG|MT|MTS|MTR|TON|QTL|BOX|SET|BUNDLE|BDL)\.?\s+(?:₹|Rs\.?\s*)?([\d,.]+)\s+(?:₹|Rs\.?\s*)?([\d,.]+)$/i
     );
     if (mSteel) {
       const desc = `${mSteel[1].trim()} ${mSteel[3].trim()}`.trim();
       if (!isHeaderOrTotalLine(desc)) {
+        const altQtyCand = numFn(mSteel[4]) || 0;
         const qty = numFn(mSteel[5]) || 1;
+        const primaryUnit = mSteel[6].toUpperCase().replace(/^KG$/, "KGS").replace(/^NO$/, "NOS");
+        const hdrAltMatch = text.match(/\b(PCS|NOS|PCE?|BOX|CTN|BDL|BUNDLE|SET|COIL|SHEET|BAR|LENGTH|LEN)\s+QTY\.?\s+UNIT\b/i);
+        const steelAltUnit = (hdrAltMatch?.[1] || "PCS")
+          .toUpperCase()
+          .replace(/^PCE?$/, "PCS")
+          .replace(/^NO$/, "NOS")
+          .replace(/^LEN$/, "LENGTH");
         const rate = numFn(mSteel[7]);
         const taxable = numFn(mSteel[8]) || round2(qty * rate);
         if (rate > 0 || taxable > 0) {
@@ -1527,7 +1538,10 @@ function extractLineItemsFromText(text: string, isOcr = false): ParsedInvoiceIte
             description: desc,
             hsnCode: mSteel[2],
             qty,
-            unit: mSteel[6].toUpperCase().replace(/^KG$/, "KGS"),
+            unit: primaryUnit,
+            ...(altQtyCand > 0 && steelAltUnit !== primaryUnit
+              ? { altQty: altQtyCand, altUnit: steelAltUnit }
+              : {}),
             rate,
             gstRate: 18,
             taxableAmount: round2(taxable),

@@ -177,7 +177,7 @@ export async function POST(request: Request) {
   const constitution = data.legalConstitution ?? "PROPRIETORSHIP";
   const isCompanyOrLlp = ["LLP", "PRIVATE_LIMITED", "PUBLIC_LIMITED", "OPC"].includes(constitution);
 
-  const { createdTenant, primaryEntity } = await db.transaction(async (tx) => {
+  const { createdTenant, primaryEntity, effectiveIsGstRegistered } = await db.transaction(async (tx) => {
     const [t] = await tx
       .insert(tenants)
       .values({
@@ -223,6 +223,11 @@ export async function POST(request: Request) {
       });
     }
 
+    const cleanBootstrapGstin = (data.gstin || "").trim().toUpperCase();
+    const effectiveIsGstRegistered =
+      Boolean(data.isGstRegistered) || /^[0-9]{2}[A-Z]{5}[0-9]{4}[A-Z][1-9A-Z]Z[0-9A-Z]$/.test(cleanBootstrapGstin);
+    const effectiveGstin = effectiveIsGstRegistered ? cleanBootstrapGstin : "";
+
     const [ent] = await tx
       .insert(entities)
       .values({
@@ -232,9 +237,9 @@ export async function POST(request: Request) {
         branch_name: data.initialBranchName ?? "Mumbai HQ",
         address: data.address,
         pincode: data.pincode.replace(/\D/g, "").slice(0, 6),
-        is_gst_registered: data.isGstRegistered,
-        gstin: data.isGstRegistered ? data.gstin.toUpperCase() : "",
-        state_code: data.isGstRegistered && data.gstin.trim().length >= 2 ? data.gstin.trim().toUpperCase().slice(0, 2) : data.stateCode || "27",
+        is_gst_registered: effectiveIsGstRegistered,
+        gstin: effectiveGstin,
+        state_code: effectiveIsGstRegistered && effectiveGstin.length >= 2 ? effectiveGstin.slice(0, 2) : data.stateCode || "27",
         books_beginning_from: data.booksBeginningFrom,
         financial_year_start: data.financialYearStart,
         financial_year_end: data.financialYearEnd,
@@ -242,7 +247,7 @@ export async function POST(request: Request) {
           ...DEFAULT_ENTITY_FEATURE_FLAGS,
           legalConstitution: constitution,
           editLog: isCompanyOrLlp ? true : (selF?.editLog ?? true),
-          gst: data.isGstRegistered,
+          gst: effectiveIsGstRegistered,
           tds: resolvedTds,
           tcs: resolvedTcs,
           inventory: selF?.inventory ?? true,
@@ -260,11 +265,11 @@ export async function POST(request: Request) {
       })
       .returning();
 
-    return { createdTenant: t, primaryEntity: ent };
+    return { createdTenant: t, primaryEntity: ent, effectiveIsGstRegistered };
   });
 
   await seedEntityDefaults(createdTenant.id, primaryEntity.id, "IN01", {
-    isGstRegistered: data.isGstRegistered,
+    isGstRegistered: effectiveIsGstRegistered,
     enableTds: resolvedTds,
     enableTcs: resolvedTcs,
   });

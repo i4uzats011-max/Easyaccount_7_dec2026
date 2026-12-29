@@ -6906,6 +6906,10 @@ export function SalesInvoiceStudio({
         const gstVal = typeof it.gstRate === "number" && it.gstRate >= 0 ? it.gstRate : Number(invMatch?.gst_rate ?? 18);
         const finalHsn = hsnClean || extractCleanHsCode(invMatch?.hsn_code || "");
         const finalUnit = invMatch?.unit || (it.unit || "pcs");
+        const parsedAltQty = Number(it.altQty || 0);
+        const parsedAltUnit = (it.altUnit || "").trim().toUpperCase();
+        const hasDistinctAltUnit =
+          parsedAltQty > 0 && Boolean(parsedAltUnit) && parsedAltUnit !== finalUnit.trim().toUpperCase();
         return {
           ...base,
           description: invMatch?.name || desc || "Imported Line Item",
@@ -6913,6 +6917,11 @@ export function SalesInvoiceStudio({
           hsnDescription: finalHsn ? lookupHsnByCode(finalHsn)?.description || "" : "",
           qty: String(qtyVal),
           unit: finalUnit,
+          rateUnitCode: finalUnit,
+          altQty: hasDistinctAltUnit ? String(parsedAltQty) : "",
+          altUnit: hasDistinctAltUnit ? parsedAltUnit : "",
+          altManualOverride: hasDistinctAltUnit,
+          altSourceLabel: hasDistinctAltUnit ? "Actual on Bill" : "",
           unitLocked: Boolean(invMatch?.unit),
           rate: rateVal > 0 ? String(rateVal) : "",
           gstRate: String(gstVal),
@@ -13073,10 +13082,26 @@ export function SalesInvoiceStudio({
                                     }}
                                     aria-label={`Alternate Qty (${altUnitDisplay})`}
                                     placeholder={autoAltVal || "Avg"}
-                                    className="w-12 rounded border border-indigo-200 bg-indigo-50/50 px-1 py-0.5 text-right font-mono text-[10px] font-bold text-indigo-800 focus:border-[#4c3cce] focus:outline-none"
+                                    title={
+                                      (r.altQty === "" && Boolean(autoAltVal)) || /auto|avg|ml\b|est|hist|conv|ratio/i.test(r.altSourceLabel || "")
+                                        ? `Estimated (${r.altSourceLabel || "Historical Avg"}) — verify actual ${altUnitDisplay} if printed on bill`
+                                        : `Actual (${r.altSourceLabel || "On Bill"})`
+                                    }
+                                    className={`w-12 rounded border px-1 py-0.5 text-right font-mono text-[10px] font-bold focus:outline-none ${
+                                      (r.altQty === "" && Boolean(autoAltVal)) || /auto|avg|ml\b|est|hist|conv|ratio/i.test(r.altSourceLabel || "")
+                                        ? "border-amber-400 bg-amber-100 text-amber-950 focus:border-amber-600"
+                                        : "border-slate-300 bg-white text-slate-900 focus:border-[#4c3cce]"
+                                    }`}
                                   />
-                                  <span className="text-[10px] font-bold text-indigo-700 uppercase">
+                                  <span
+                                    className={`text-[10px] font-bold uppercase ${
+                                      (r.altQty === "" && Boolean(autoAltVal)) || /auto|avg|ml\b|est|hist|conv|ratio/i.test(r.altSourceLabel || "")
+                                        ? "text-amber-800"
+                                        : "text-slate-700"
+                                    }`}
+                                  >
                                     {altUnitDisplay}
+                                    {((r.altQty === "" && Boolean(autoAltVal)) || /auto|avg|ml\b|est|hist|conv|ratio/i.test(r.altSourceLabel || "")) ? " (Est)" : ""}
                                   </span>
                                 </div>
                               )}
