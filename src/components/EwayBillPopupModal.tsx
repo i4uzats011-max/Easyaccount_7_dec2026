@@ -298,7 +298,7 @@ export function EwayBillPopupModal(props: EwayBillPopupModalProps) {
       return;
     }
     let cancelled = false;
-    fetch(`/api/gst/lookup?gstin=${encodeURIComponent(transIdTrim)}&mode=local&tenantId=${encodeURIComponent(props.tenantId)}`)
+    fetch(`/api/gst/lookup?gstin=${encodeURIComponent(transIdTrim)}&mode=local`)
       .then((r) => r.json().catch(() => null))
       .then((json) => {
         if (cancelled || !json) return;
@@ -320,7 +320,7 @@ export function EwayBillPopupModal(props: EwayBillPopupModalProps) {
       cancelled = true;
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [props.open, transIdTrim, transIdValid, props.tenantId]);
+  }, [props.open, transIdTrim, transIdValid]);
   const isPartAOnlySelected = partAOnlyMode || props.transMode === "";
   const effectivePartAOnly = Boolean(
     isPartAOnlySelected ||
