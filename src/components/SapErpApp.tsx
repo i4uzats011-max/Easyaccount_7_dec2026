@@ -440,6 +440,82 @@ export function SapErpApp({ initialData, initialSealedVouchers }: Props) {
   const [showSubCoRecoModal, setShowSubCoRecoModal] = useState(false);
   const [busy, setBusy] = useState(false);
 
+  const openEntryFromContext = useCallback((opts: {
+    voucherType: string;
+    entityId?: string;
+    entityCode?: string;
+    ledgerId?: string;
+    ledgerName?: string;
+    narration?: string;
+    postingDate?: string;
+  }) => {
+    const vt = (opts.voucherType || "SALES").toUpperCase();
+    if (
+      vt === "PAYMENT" ||
+      vt === "RECEIPT" ||
+      vt === "CONTRA" ||
+      vt === "BANK" ||
+      vt === "CASH_PAYMENT" ||
+      vt === "CASH_RECEIPT"
+    ) {
+      const isCash = vt === "CASH_PAYMENT" || vt === "CASH_RECEIPT";
+      setBankEntryPreset({
+        entryMode:
+          vt === "RECEIPT" || vt === "CASH_RECEIPT"
+            ? "RECEIPT"
+            : vt === "CONTRA"
+              ? "CONTRA"
+              : "PAYMENT",
+        entityId: opts.entityId,
+        counterpartyAccountId: opts.ledgerId,
+        narration: opts.narration,
+        defaultPaymentMode: isCash ? "Cash" : undefined,
+      });
+      setShowQuickBankModal(true);
+      return;
+    }
+    setAlteringVoucher(null);
+    if (opts.entityId) setVoucherEntityId(opts.entityId);
+    if (opts.postingDate && /^\d{4}-\d{2}-\d{2}$/.test(opts.postingDate)) {
+      setPostingDate(opts.postingDate);
+    }
+    if (opts.ledgerId) {
+      if (vt === "SALES" || vt === "CREDIT_NOTE") setDebitAccountId(opts.ledgerId);
+      else if (vt === "PURCHASE" || vt === "DEBIT_NOTE") setCreditAccountId(opts.ledgerId);
+      else setDebitAccountId(opts.ledgerId);
+    }
+    if (opts.ledgerName) setPartyName(opts.ledgerName);
+    if (opts.narration) setNarration(opts.narration);
+    if (vt === "SALES" || vt === "PURCHASE" || vt === "JOURNAL" || vt === "CREDIT_NOTE" || vt === "DEBIT_NOTE") {
+      setVoucherType(vt);
+    }
+    setActiveTab("vouchers");
+  }, []);
+
+  // Global listener so ANY drill-down modal (GST, IT, Payroll, Executive, BS/P&L, Registers) can add/enter any voucher
+  useEffect(() => {
+    const handler = (ev: Event) => {
+      const detail = (ev as CustomEvent<{
+        voucherType?: string;
+        entityId?: string;
+        ledgerId?: string;
+        ledgerName?: string;
+        postingDate?: string;
+      }>).detail;
+      if (detail?.voucherType) {
+        openEntryFromContext({
+          voucherType: detail.voucherType,
+          entityId: detail.entityId,
+          ledgerId: detail.ledgerId,
+          ledgerName: detail.ledgerName,
+          postingDate: detail.postingDate,
+        });
+      }
+    };
+    window.addEventListener("erp:open-new-entry", handler);
+    return () => window.removeEventListener("erp:open-new-entry", handler);
+  }, [openEntryFromContext]);
+
   // Auto-dismiss entry-saved confirmation toast after 9s (user can also dismiss anytime)
   useEffect(() => {
     if (!statusBanner) return;
@@ -5780,46 +5856,7 @@ export function SapErpApp({ initialData, initialSealedVouchers }: Props) {
                     setStatusBanner(msg);
                     void reloadWorkspace();
                   }}
-                  onMakeEntryFromLedger={(opts) => {
-                    const vt = opts.voucherType.toUpperCase();
-                    if (
-                      vt === "PAYMENT" ||
-                      vt === "RECEIPT" ||
-                      vt === "CONTRA" ||
-                      vt === "BANK" ||
-                      vt === "CASH_PAYMENT" ||
-                      vt === "CASH_RECEIPT"
-                    ) {
-                      const isCash = vt === "CASH_PAYMENT" || vt === "CASH_RECEIPT";
-                      setBankEntryPreset({
-                        entryMode:
-                          vt === "RECEIPT" || vt === "CASH_RECEIPT"
-                            ? "RECEIPT"
-                            : vt === "CONTRA"
-                              ? "CONTRA"
-                              : "PAYMENT",
-                        entityId: opts.entityId,
-                        counterpartyAccountId: opts.ledgerId,
-                        narration: opts.narration,
-                        defaultPaymentMode: isCash ? "Cash" : undefined,
-                      });
-                      setShowQuickBankModal(true);
-                      return;
-                    }
-                    setAlteringVoucher(null);
-                    if (opts.entityId) setVoucherEntityId(opts.entityId);
-                    if (opts.ledgerId) {
-                      if (vt === "SALES" || vt === "CREDIT_NOTE") setDebitAccountId(opts.ledgerId);
-                      else if (vt === "PURCHASE" || vt === "DEBIT_NOTE") setCreditAccountId(opts.ledgerId);
-                      else setDebitAccountId(opts.ledgerId);
-                    }
-                    if (opts.ledgerName) setPartyName(opts.ledgerName);
-                    if (opts.narration) setNarration(opts.narration);
-                    if (vt === "SALES" || vt === "PURCHASE" || vt === "JOURNAL" || vt === "CREDIT_NOTE" || vt === "DEBIT_NOTE") {
-                      setVoucherType(vt);
-                    }
-                    setActiveTab("vouchers");
-                  }}
+                  onMakeEntryFromLedger={openEntryFromContext}
                   onOpenInStudio={(vid) => {
                     const hit = (data.workspace?.vouchers ?? []).find((v) => v.id === vid);
                     if (hit) {

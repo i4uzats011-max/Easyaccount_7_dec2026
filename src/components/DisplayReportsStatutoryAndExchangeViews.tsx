@@ -4,6 +4,7 @@ import { useEffect, useState } from "react";
 import { CheckCircle2, Download, ExternalLink, RefreshCw, ShieldCheck, Upload, X } from "lucide-react";
 import { fmtInr } from "./DisplayReportsAccountingViews";
 import type { DrilldownTarget } from "./UniversalReportDrilldownModal";
+import { cancelOrDeleteVoucher, type VoucherRowAction } from "@/lib/voucher-actions";
 
 function downloadJson(name: string, payload: unknown) {
   const blob = new Blob([JSON.stringify(payload, null, 2)], { type: "application/json" });
@@ -34,6 +35,22 @@ export function StatutoryReportsRenderer({
   onRefresh: () => void;
   onStatus: (msg: string) => void;
 }) {
+  const [statBusyId, setStatBusyId] = useState<string | null>(null);
+  async function handleStatVoucherAction(action: VoucherRowAction, voucherId: string, voucherNo?: string) {
+    if (!tenantId || !voucherId || statBusyId) return;
+    setStatBusyId(voucherId);
+    try {
+      const res = await cancelOrDeleteVoucher({ tenantId, voucherId, voucherNumber: voucherNo, action });
+      if (res.ok) {
+        onStatus(res.message);
+        onRefresh();
+      } else if (!res.aborted) {
+        onStatus(`Error: ${res.error}`);
+      }
+    } finally {
+      setStatBusyId(null);
+    }
+  }
   const [g1Tab, setG1Tab] = useState<"tables" | "hsn" | "vouchers" | "uncertain">("tables");
   const [g1SectionFilter, setG1SectionFilter] = useState<string>("ALL");
   const [utilTab, setUtilTab] = useState<"rates" | "uqc" | "validate">("validate");
@@ -475,9 +492,25 @@ export function StatutoryReportsRenderer({
                           <button
                             type="button"
                             onClick={() => onOpenVoucher(String(v.id), "alter")}
-                            className="rounded border border-amber-300 bg-amber-50 px-1.5 py-0.5 text-[10px] font-bold text-amber-950 hover:bg-amber-100"
+                            className="rounded border border-amber-300 bg-amber-50 px-1.5 py-0.5 text-[10px] font-bold text-amber-950 hover:bg-amber-100 mr-1"
                           >
                             Alter
+                          </button>
+                          <button
+                            type="button"
+                            disabled={statBusyId === String(v.id)}
+                            onClick={() => void handleStatVoucherAction("cancel", String(v.id), String(v.voucherNumber || ""))}
+                            className="rounded border border-orange-300 bg-orange-50 px-1.5 py-0.5 text-[10px] font-bold text-orange-900 hover:bg-orange-100 mr-1 disabled:opacity-40"
+                          >
+                            Cancel
+                          </button>
+                          <button
+                            type="button"
+                            disabled={statBusyId === String(v.id)}
+                            onClick={() => void handleStatVoucherAction("delete", String(v.id), String(v.voucherNumber || ""))}
+                            className="rounded border border-rose-300 bg-rose-50 px-1.5 py-0.5 text-[10px] font-bold text-rose-800 hover:bg-rose-100 disabled:opacity-40"
+                          >
+                            Del
                           </button>
                         </td>
                       </tr>
@@ -699,14 +732,21 @@ export function StatutoryReportsRenderer({
         </div>
         <div className="overflow-x-auto rounded-xl border border-slate-200">
           <table className="w-full text-[11px]">
-            <thead className="bg-slate-100 border-b"><tr><th className="py-1.5 px-2 text-left">Date / Vch</th><th className="py-1.5 px-2 text-left">Party / GSTIN</th><th className="py-1.5 px-2 text-right">Amount</th><th className="py-1.5 px-2 text-right">Issue</th></tr></thead>
+            <thead className="bg-slate-100 border-b"><tr><th className="py-1.5 px-2 text-left">Date / Vch</th><th className="py-1.5 px-2 text-left">Party / GSTIN</th><th className="py-1.5 px-2 text-right">Amount</th><th className="py-1.5 px-2 text-right">Issue</th><th className="py-1.5 px-2 text-right">Actions</th></tr></thead>
             <tbody className="divide-y divide-slate-100 font-mono">
               {[...missing.map((m) => ({ ...m, issue: "Missing EWB Info" })), ...noPartB.map((m) => ({ ...m, issue: "Part B Pending" }))].map((r: Record<string, unknown>, i) => (
-                <tr key={`${String(r.id || i)}_${i}`} onClick={() => onOpenVoucher(String(r.id))} className="hover:bg-indigo-50/40 cursor-pointer">
+                <tr key={`${String(r.id || i)}_${i}`} onClick={() => onOpenVoucher(String(r.id), "alter")} className="hover:bg-indigo-50/40 cursor-pointer">
                   <td className="py-1.5 px-2">{String(r.postingDate)} • {String(r.voucherNumber)}</td>
                   <td className="py-1.5 px-2 font-sans">{String(r.partyName)} <span className="font-mono text-[10px]">{String(r.gstin)}</span></td>
                   <td className="py-1.5 px-2 text-right">₹{fmtInr(Number(r.totalAmount))}</td>
                   <td className="py-1.5 px-2 text-right text-amber-800 font-sans font-bold">{String(r.issue)}</td>
+                  <td className="py-1.5 px-2 text-right whitespace-nowrap font-sans" onClick={(e) => e.stopPropagation()}>
+                    <div className="inline-flex items-center gap-1">
+                      <button type="button" onClick={() => onOpenVoucher(String(r.id), "alter")} className="rounded border border-amber-300 bg-amber-50 px-1.5 py-0.5 text-[10px] font-bold text-amber-950">Alter</button>
+                      <button type="button" disabled={statBusyId === String(r.id)} onClick={() => void handleStatVoucherAction("cancel", String(r.id), String(r.voucherNumber || ""))} className="rounded border border-orange-300 bg-orange-50 px-1.5 py-0.5 text-[10px] font-bold text-orange-900 disabled:opacity-40">Cancel</button>
+                      <button type="button" disabled={statBusyId === String(r.id)} onClick={() => void handleStatVoucherAction("delete", String(r.id), String(r.voucherNumber || ""))} className="rounded border border-rose-300 bg-rose-50 px-1.5 py-0.5 text-[10px] font-bold text-rose-800 disabled:opacity-40">Del</button>
+                    </div>
+                  </td>
                 </tr>
               ))}
             </tbody>

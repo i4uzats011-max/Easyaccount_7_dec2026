@@ -4,6 +4,7 @@ import { useState } from "react";
 import { AlertTriangle, CheckCircle2, ShieldAlert } from "lucide-react";
 import { fmtInr, MonthlyBarChart } from "./DisplayReportsAccountingViews";
 import { DualAnomalyMonitorPanel } from "./DualAnomalyMonitorPanel";
+import { cancelOrDeleteVoucher, type VoucherRowAction } from "@/lib/voucher-actions";
 
 export function InventoryAndAuditReportsRenderer({
   subReport,
@@ -21,13 +22,30 @@ export function InventoryAndAuditReportsRenderer({
   tenantId: string;
   hideValue: boolean;
   onSelectStockItem: (id: string, name: string) => void;
-  onOpenVoucher: (voucherId: string) => void;
+  onOpenVoucher: (voucherId: string, mode?: "view" | "alter") => void;
   onRefresh: () => void;
   onStatus: (msg: string) => void;
   onDrillDown?: (opts: { title: string; mode: "ACCOUNT" | "GROUP" | "VOUCHER_TYPE" | "ALL"; accountName?: string; accountId?: string; groupName?: string; voucherType?: string }) => void;
 }) {
   const [selectedProcedure, setSelectedProcedure] = useState("coa_verification");
   const [auditNoteInput, setAuditNoteInput] = useState("");
+  const [rowBusyId, setRowBusyId] = useState<string | null>(null);
+
+  async function handleVoucherRowAction(action: VoucherRowAction, voucherId: string, voucherNo?: string) {
+    if (!tenantId || !voucherId || rowBusyId) return;
+    setRowBusyId(voucherId);
+    try {
+      const res = await cancelOrDeleteVoucher({ tenantId, voucherId, voucherNumber: voucherNo, action });
+      if (res.ok) {
+        onStatus(res.message);
+        onRefresh();
+      } else if (!res.aborted) {
+        onStatus(`Error: ${res.error}`);
+      }
+    } finally {
+      setRowBusyId(null);
+    }
+  }
   const [excTab, setExcTab] = useState<"optional" | "cancelled" | "postDated" | "negativeLedgers" | "negativeStock" | "overdueReceivables" | "overduePayables">("negativeStock");
   const [selectedStockMonth, setSelectedStockMonth] = useState<string | null>(null);
   const [activeStockItemName, setActiveStockItemName] = useState<string | null>(null);
@@ -410,6 +428,7 @@ export function InventoryAndAuditReportsRenderer({
                       <th className="py-1.5 px-2 text-right">Out Qty / Val</th>
                       <th className="py-1.5 px-2 text-right">Closing Qty</th>
                       <th className="py-1.5 px-2 text-right">Closing Val</th>
+                      <th className="py-1.5 px-2 text-right">Actions</th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-slate-100">
@@ -417,8 +436,8 @@ export function InventoryAndAuditReportsRenderer({
                       <tr
                         key={i}
                         tabIndex={0}
-                        onClick={() => onOpenVoucher(String(v.voucherId))}
-                        onKeyDown={(e) => { if (e.key === "Enter") onOpenVoucher(String(v.voucherId)); }}
+                        onClick={() => onOpenVoucher(String(v.voucherId), "alter")}
+                        onKeyDown={(e) => { if (e.key === "Enter") onOpenVoucher(String(v.voucherId), "alter"); }}
                         className="hover:bg-indigo-50/70 focus:bg-indigo-50 focus:outline-none cursor-pointer"
                       >
                         <td className="py-1 px-2 whitespace-nowrap">{String(v.date)}</td>
@@ -433,6 +452,13 @@ export function InventoryAndAuditReportsRenderer({
                         </td>
                         <td className={`py-1 px-2 text-right font-bold ${Number(v.closeQty) < 0 ? "text-rose-700" : ""}`}>{String(v.closeQty)}</td>
                         <td className="py-1 px-2 text-right">₹{fmtInr(Number(v.closeVal))}</td>
+                        <td className="py-1 px-2 text-right whitespace-nowrap font-sans" onClick={(e) => e.stopPropagation()}>
+                          <div className="inline-flex items-center gap-1">
+                            <button type="button" onClick={() => onOpenVoucher(String(v.voucherId), "alter")} className="rounded border border-indigo-300 bg-indigo-50 px-1.5 py-0.5 text-[10px] font-bold text-[#4c3cce]">Alter</button>
+                            <button type="button" disabled={rowBusyId === String(v.voucherId)} onClick={() => void handleVoucherRowAction("cancel", String(v.voucherId), String(v.voucherNo || ""))} className="rounded border border-amber-300 bg-amber-50 px-1.5 py-0.5 text-[10px] font-bold text-amber-900 disabled:opacity-40">Cancel</button>
+                            <button type="button" disabled={rowBusyId === String(v.voucherId)} onClick={() => void handleVoucherRowAction("delete", String(v.voucherId), String(v.voucherNo || ""))} className="rounded border border-rose-300 bg-rose-50 px-1.5 py-0.5 text-[10px] font-bold text-rose-800 disabled:opacity-40">Del</button>
+                          </div>
+                        </td>
                       </tr>
                     ))}
                   </tbody>
@@ -869,9 +895,12 @@ export function InventoryAndAuditReportsRenderer({
                   {v.isManuallySampled ? <span className="ml-1 rounded bg-indigo-100 text-[#4c3cce] px-1 text-[9px] font-bold">SAMPLED</span> : null}
                 </td>
                 <td className="py-1.5 px-2 text-right whitespace-nowrap space-x-1">
+                  <button type="button" onClick={() => onOpenVoucher(String(v.id), "alter")} className="rounded border border-indigo-300 bg-indigo-50 text-[#4c3cce] px-1.5 py-0.5 font-semibold">Alter</button>
                   <button type="button" onClick={() => void mutateAudit([String(v.id)], "VERIFIED")} className="rounded bg-emerald-600 text-white px-2 py-0.5 font-semibold">Verify</button>
                   <button type="button" onClick={() => void mutateAudit([String(v.id)], "INTERNAL_OBS_PENDING")} className="rounded bg-amber-500 text-white px-2 py-0.5 font-semibold">Obs</button>
                   <button type="button" onClick={() => void mutateAudit([String(v.id)], undefined, !v.isManuallySampled)} className="rounded border border-indigo-300 text-[#4c3cce] px-2 py-0.5 font-semibold">{v.isManuallySampled ? "Unsample" : "Sample"}</button>
+                  <button type="button" disabled={rowBusyId === String(v.id)} onClick={() => void handleVoucherRowAction("cancel", String(v.id), String(v.voucherNumber || ""))} className="rounded border border-orange-300 bg-orange-50 text-orange-900 px-1.5 py-0.5 font-semibold disabled:opacity-40">Cancel</button>
+                  <button type="button" disabled={rowBusyId === String(v.id)} onClick={() => void handleVoucherRowAction("delete", String(v.id), String(v.voucherNumber || ""))} className="rounded border border-rose-300 bg-rose-50 text-rose-800 px-1.5 py-0.5 font-semibold disabled:opacity-40">Del</button>
                 </td>
               </tr>
             ))}

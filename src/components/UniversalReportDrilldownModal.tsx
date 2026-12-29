@@ -5,6 +5,7 @@ import { csvSafeCell } from "@/lib/csv-safe";
 import { ArrowLeft, ChevronRight, Download, ExternalLink, Layers, RefreshCw, X } from "lucide-react";
 import { downloadLedgerStatementPdf, downloadTabularReportPdf } from "@/lib/ledger-pdf";
 import { cancelOrDeleteVoucher, type VoucherRowAction } from "@/lib/voucher-actions";
+import { VoucherAlterationModal } from "./VoucherAlterationModal";
 
 export interface DrilldownTarget {
   sourceReport: string;
@@ -81,18 +82,28 @@ function fmtDrCr(n: number) {
   return `₹${fmt(n)} ${n >= 0 ? "Dr" : "Cr"}`;
 }
 
+export interface DrilldownNewEntryOpts {
+  voucherType: string;
+  entityId?: string;
+  ledgerId?: string;
+  ledgerName?: string;
+  postingDate?: string;
+}
+
 export function UniversalReportDrilldownModal({
   tenantId,
   target,
   onClose,
   onOpenVoucherId,
   onVoucherMutated,
+  onAddEntry,
 }: {
   tenantId: string;
   target: DrilldownTarget | null;
   onClose: () => void;
   onOpenVoucherId?: (voucherId: string) => void;
   onVoucherMutated?: (msg: string) => void;
+  onAddEntry?: (opts: DrilldownNewEntryOpts) => void;
 }) {
   const [stack, setStack] = useState<Array<{ target: DrilldownTarget; month?: string; monthLabel?: string }>>([]);
   const [forwardStack, setForwardStack] = useState<Array<{ target: DrilldownTarget; month?: string; monthLabel?: string }>>([]);
@@ -103,6 +114,19 @@ export function UniversalReportDrilldownModal({
   const [expandedVoucherId, setExpandedVoucherId] = useState<string | null>(null);
   const [busyVoucherId, setBusyVoucherId] = useState<string | null>(null);
   const [actionMsg, setActionMsg] = useState<{ kind: "ok" | "err"; text: string } | null>(null);
+  const [inlineAlterVoucherId, setInlineAlterVoucherId] = useState<string | null>(null);
+
+  const openVoucherForAlter = useCallback(
+    (voucherId: string) => {
+      if (onOpenVoucherId) {
+        onOpenVoucherId(voucherId);
+        onClose();
+      } else {
+        setInlineAlterVoucherId(voucherId);
+      }
+    },
+    [onOpenVoucherId, onClose]
+  );
 
   const [monthSummary, setMonthSummary] = useState<{
     isInventoryFlow?: boolean;
@@ -148,6 +172,30 @@ export function UniversalReportDrilldownModal({
 
   const [todayIst] = useState(() => new Date(Date.now() + 330 * 60_000));
   const currentFrame = stack[stack.length - 1] ?? null;
+
+  const triggerAddEntry = useCallback(
+    (voucherType: string) => {
+      if (!voucherType || !currentFrame) return;
+      const singleEntityId =
+        currentFrame.target.entityIds && currentFrame.target.entityIds.length === 1
+          ? currentFrame.target.entityIds[0]
+          : undefined;
+      const opts: DrilldownNewEntryOpts = {
+        voucherType,
+        entityId: singleEntityId,
+        ledgerId: currentFrame.target.accountId,
+        ledgerName: currentFrame.target.accountName || (currentFrame.target.mode === "ACCOUNT" ? currentFrame.target.title : undefined),
+        postingDate: currentFrame.month ? `${currentFrame.month}-01` : undefined,
+      };
+      onClose();
+      if (onAddEntry) {
+        onAddEntry(opts);
+      } else if (typeof window !== "undefined") {
+        window.dispatchEvent(new CustomEvent("erp:open-new-entry", { detail: opts }));
+      }
+    },
+    [currentFrame, onAddEntry, onClose]
+  );
 
   const shiftMonthKey = (ym: string, delta: number): string => {
     const [yy, mm] = ym.split("-").map(Number);
@@ -344,9 +392,8 @@ export function UniversalReportDrilldownModal({
         e.preventDefault();
         if (monthVouchers) {
           const v = monthVouchers.vouchers[selectedIdx];
-          if (v && onOpenVoucherId) {
-            onOpenVoucherId(v.voucherId);
-            onClose();
+          if (v) {
+            openVoucherForAlter(v.voucherId);
           }
         } else if (activeTab === "months" && monthSummary?.monthlyRows[selectedIdx]) {
           drillIntoMonth(monthSummary.monthlyRows[selectedIdx]);
@@ -357,7 +404,7 @@ export function UniversalReportDrilldownModal({
     };
     window.addEventListener("keydown", onKey, { capture: true });
     return () => window.removeEventListener("keydown", onKey, { capture: true });
-  }, [currentFrame, goBack, goForward, monthVouchers, monthSummary, activeTab, selectedIdx, drillIntoMonth, drillIntoLedger, onOpenVoucherId, onClose]);
+  }, [currentFrame, goBack, goForward, monthVouchers, monthSummary, activeTab, selectedIdx, drillIntoMonth, drillIntoLedger, openVoucherForAlter]);
 
   if (!target || !currentFrame) return null;
 
@@ -488,6 +535,29 @@ export function UniversalReportDrilldownModal({
             </div>
           </div>
           <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+            <select
+              defaultValue=""
+              onChange={(e) => {
+                const vt = e.target.value;
+                e.target.value = "";
+                if (vt) triggerAddEntry(vt);
+              }}
+              aria-label="Add or enter voucher from drilldown"
+              className="rounded-lg bg-emerald-500 hover:bg-emerald-400 px-2.5 py-1.5 text-[11px] font-bold text-slate-950 cursor-pointer"
+              title="Create / Enter any voucher type directly from this drill-down"
+            >
+              <option value="">+ Add Entry ▾</option>
+              <option value="SALES">Sales Invoice</option>
+              <option value="PURCHASE">Purchase Bill</option>
+              <option value="PAYMENT">Payment (Bank)</option>
+              <option value="RECEIPT">Receipt (Bank)</option>
+              <option value="CASH_PAYMENT">Cash Payment</option>
+              <option value="CASH_RECEIPT">Cash Receipt</option>
+              <option value="CONTRA">Contra (Transfer)</option>
+              <option value="JOURNAL">Journal Entry</option>
+              <option value="CREDIT_NOTE">Credit Note</option>
+              <option value="DEBIT_NOTE">Debit Note</option>
+            </select>
             <button type="button" onClick={goBack} className="inline-flex items-center gap-1 rounded-lg bg-white/10 hover:bg-white/20 px-2.5 py-1.5 font-semibold" title="Back (Alt+Left / Esc)">
               <ArrowLeft className="h-3.5 w-3.5" /> {stack.length > 1 ? "Back" : "Return to Report"}
             </button>
@@ -971,15 +1041,11 @@ export function UniversalReportDrilldownModal({
                               <div className="inline-flex flex-wrap items-center justify-end gap-1" onClick={(e) => e.stopPropagation()}>
                                 <button
                                   type="button"
-                                  onClick={() => {
-                                    if (onOpenVoucherId) {
-                                      onOpenVoucherId(v.voucherId);
-                                      onClose();
-                                    }
-                                  }}
+                                  onClick={() => openVoucherForAlter(v.voucherId)}
                                   className="inline-flex items-center gap-1 rounded-md bg-[#4c3cce] text-white px-2 py-1 text-[10px] font-bold hover:bg-[#3f31b8] whitespace-nowrap"
+                                  title="Alter / edit voucher"
                                 >
-                                  Open <ExternalLink className="h-3 w-3" />
+                                  Alter <ExternalLink className="h-3 w-3" />
                                 </button>
                                 {v.status !== "CANCELLED" && (
                                   <button
@@ -1065,10 +1131,23 @@ export function UniversalReportDrilldownModal({
         </div>
 
         <div className="bg-slate-50 border-t border-slate-200 px-4 py-1.5 text-[10px] text-slate-500 flex items-center justify-between shrink-0">
-          <span>Keyboard: <strong>↑ / ↓</strong> Navigate • <strong>Enter</strong> Drill Down / Open Voucher • <strong>Esc</strong> Back</span>
+          <span>Keyboard: <strong>↑ / ↓</strong> Navigate • <strong>Enter</strong> Drill Down / Alter Voucher • <strong>Esc</strong> Back</span>
           <span>Live PostgreSQL Double-Entry Source</span>
         </div>
       </div>
+      {inlineAlterVoucherId && (
+        <VoucherAlterationModal
+          tenantId={tenantId}
+          voucherId={inlineAlterVoucherId}
+          initialMode="alter"
+          onClose={() => setInlineAlterVoucherId(null)}
+          onMutated={(msg) => {
+            setActionMsg({ kind: "ok", text: msg });
+            onVoucherMutated?.(msg);
+            void fetchFrame();
+          }}
+        />
+      )}
     </div>
   );
 }
