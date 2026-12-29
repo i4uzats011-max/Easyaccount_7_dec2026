@@ -7,6 +7,7 @@ import {
   ChevronDown,
   ChevronUp,
   Cpu,
+  Download,
   ExternalLink,
   GraduationCap,
   Loader2,
@@ -18,6 +19,7 @@ import {
   ThumbsUp,
   X,
 } from "lucide-react";
+import { downloadLedgerStatementPdf, downloadTabularReportPdf } from "@/lib/ledger-pdf";
 
 interface GatewayModelOption {
   id: string;
@@ -42,11 +44,48 @@ interface ChatbotDataTable {
 
 interface ChatbotSuggestedAction {
   label: string;
-  actionType: "TAB" | "PAN_MODAL" | "ASK_FOLLOWUP";
+  actionType: "TAB" | "PAN_MODAL" | "ASK_FOLLOWUP" | "OPEN_URL";
   targetTab?: string;
+  targetUrl?: string;
   panSearch?: string;
   followupPrompt?: string;
 }
+
+type ChatbotPdfDownload =
+  | {
+      id: string;
+      label: string;
+      kind: "LEDGER_STATEMENT";
+      companyName: string;
+      gstin?: string | null;
+      ledgerName: string;
+      periodLabel: string;
+      openingBalance: number;
+      closingBalance: number;
+      fileName?: string;
+      rows: Array<{
+        date: string;
+        voucherNo: string;
+        voucherType: string;
+        particulars: string;
+        debit: number;
+        credit: number;
+        narration?: string;
+      }>;
+    }
+  | {
+      id: string;
+      label: string;
+      kind: "TABULAR_REPORT";
+      companyName: string;
+      gstin?: string | null;
+      reportTitle: string;
+      periodLabel: string;
+      headers: string[];
+      rows: Array<Array<string | number>>;
+      landscape?: boolean;
+      fileName?: string;
+    };
 
 interface PretrainedModelBinding {
   modelKey: string;
@@ -79,6 +118,7 @@ interface ChatMessage {
   cards?: ChatbotMetricCard[];
   tables?: ChatbotDataTable[];
   suggestedActions?: ChatbotSuggestedAction[];
+  pdfDownloads?: ChatbotPdfDownload[];
   mlBindings?: PretrainedModelBinding[];
   engineUsed?: string;
   latencyMs?: number;
@@ -201,8 +241,8 @@ export function SmartErpChatbot({
       id: "welcome-1",
       role: "assistant",
       content:
-        `Welcome to **${tenantName} ERP Assistant** — connected live to PostgreSQL for **Group Balances**, **Double-Entry Integrity**, **Document Anomaly Queue**, and **GST / TDS / Income Tax Compliance**.\n` +
-        `Ask in English, Hindi, or Hinglish. All figures are grounded directly in live database records.`,
+        `Welcome to **${tenantName} ERP Assistant & Help Desk** — connected live to PostgreSQL for **Ledger PDFs**, **TDS Reports**, **Group Balances**, **Double-Entry Integrity**, and **GST / TDS (194Q, 194C, 194J, 194I, 194T) / Income Tax (43B(h), 40A(3)) / Customs / AS-Ind AS / Audit Help**.\n` +
+        `Ask in English, Hindi, or Hinglish — e.g. \`"194Q kya hai aur 80 lakh par calculation?"\`, \`"TDS report PDF de do"\`, or \`"HDFC Bank ledger PDF"\`.`,
       timestamp: new Date().toISOString(),
     },
   ]);
@@ -292,6 +332,7 @@ export function SmartErpChatbot({
           cards: Array.isArray(json.cards) ? json.cards : [],
           tables: Array.isArray(json.tables) ? json.tables : [],
           suggestedActions: Array.isArray(json.suggestedActions) ? json.suggestedActions : [],
+          pdfDownloads: Array.isArray(json.pdfDownloads) ? json.pdfDownloads : [],
           mlBindings: Array.isArray(json.mlBindings) ? json.mlBindings : [],
           engineUsed: String(json.engineUsed || ""),
           latencyMs: typeof json.latencyMs === "number" ? json.latencyMs : undefined,
@@ -658,8 +699,24 @@ export function SmartErpChatbot({
                     key={tIdx}
                     className="rounded-xl border border-slate-200 overflow-hidden bg-slate-50"
                   >
-                    <div className="bg-slate-100 px-3 py-1.5 text-[11px] font-bold text-slate-800 border-b border-slate-200">
-                      {tbl.title}
+                    <div className="bg-slate-100 px-3 py-1.5 text-[11px] font-bold text-slate-800 border-b border-slate-200 flex items-center justify-between gap-2">
+                      <span className="truncate">{tbl.title}</span>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          downloadTabularReportPdf({
+                            companyName: tenantName,
+                            reportTitle: tbl.title,
+                            periodLabel: entityLabel,
+                            headers: tbl.columns,
+                            rows: tbl.rows,
+                          })
+                        }
+                        className="shrink-0 inline-flex items-center gap-1 rounded border border-emerald-300 bg-emerald-50 hover:bg-emerald-100 px-2 py-0.5 text-[10px] font-bold text-emerald-800"
+                        title="Download this table as A4 PDF"
+                      >
+                        <Download className="h-2.5 w-2.5" /> PDF
+                      </button>
                     </div>
                     <div className="overflow-x-auto max-h-64">
                       <table className="w-full text-left text-[11px]">
@@ -695,6 +752,47 @@ export function SmartErpChatbot({
                   </div>
                 ))}
 
+              {/* Direct One-Click A4 PDF Downloads (Ledger Statements, TDS Reports & Section Guides) */}
+              {msg.pdfDownloads && msg.pdfDownloads.length > 0 && (
+                <div className="flex flex-wrap gap-1.5 pt-1">
+                  {msg.pdfDownloads.map((pd) => (
+                    <button
+                      key={pd.id}
+                      type="button"
+                      onClick={() => {
+                        if (pd.kind === "LEDGER_STATEMENT") {
+                          downloadLedgerStatementPdf({
+                            companyName: pd.companyName,
+                            gstin: pd.gstin,
+                            ledgerName: pd.ledgerName,
+                            periodLabel: pd.periodLabel,
+                            openingBalance: pd.openingBalance,
+                            closingBalance: pd.closingBalance,
+                            rows: pd.rows,
+                            fileName: pd.fileName,
+                          });
+                        } else {
+                          downloadTabularReportPdf({
+                            companyName: pd.companyName,
+                            gstin: pd.gstin,
+                            reportTitle: pd.reportTitle,
+                            periodLabel: pd.periodLabel,
+                            headers: pd.headers,
+                            rows: pd.rows,
+                            landscape: pd.landscape,
+                            fileName: pd.fileName,
+                          });
+                        }
+                      }}
+                      className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 px-3 py-1.5 text-[11px] font-bold text-white shadow-sm"
+                    >
+                      <Download className="h-3.5 w-3.5" />
+                      {pd.label}
+                    </button>
+                  ))}
+                </div>
+              )}
+
               {/* Suggested Actions */}
               {msg.suggestedActions && msg.suggestedActions.length > 0 && (
                 <div className="flex flex-wrap gap-1.5 pt-1">
@@ -706,6 +804,8 @@ export function SmartErpChatbot({
                         if (act.actionType === "TAB" && act.targetTab && onNavigateTab) {
                           onNavigateTab(act.targetTab);
                           if (mode === "floating") setIsFloatingOpen(false);
+                        } else if (act.actionType === "OPEN_URL" && act.targetUrl) {
+                          window.open(act.targetUrl, "_blank", "noopener,noreferrer");
                         } else if (act.actionType === "ASK_FOLLOWUP" && act.followupPrompt) {
                           void sendPrompt(act.followupPrompt);
                         }
@@ -713,7 +813,9 @@ export function SmartErpChatbot({
                       className="inline-flex items-center gap-1 rounded-lg border border-indigo-200 bg-indigo-50 hover:bg-indigo-100 px-2.5 py-1 text-[11px] font-semibold text-[#4c3cce]"
                     >
                       {act.label}
-                      {act.actionType === "TAB" && <ExternalLink className="h-3 w-3" />}
+                      {(act.actionType === "TAB" || act.actionType === "OPEN_URL") && (
+                        <ExternalLink className="h-3 w-3" />
+                      )}
                     </button>
                   ))}
                 </div>
@@ -808,7 +910,7 @@ export function SmartErpChatbot({
               void sendPrompt(input);
             }
           }}
-          placeholder="Ask in English, Hindi, or Hinglish — e.g. 'Is Debit = Credit balanced?' or 'Show Group balances'..."
+          placeholder="Ask in English/Hindi/Hinglish — e.g. '194Q on 80 lakh', 'TDS report PDF', 'HDFC Bank ledger PDF'..."
           className="flex-1 resize-none rounded-xl border border-slate-300 px-3 py-2 text-xs text-slate-900 focus:outline-none focus:border-[#4c3cce]"
         />
         <button

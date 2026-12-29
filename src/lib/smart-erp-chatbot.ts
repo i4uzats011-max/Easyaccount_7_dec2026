@@ -41,6 +41,14 @@ import {
   trainBusinessChatbotModel,
   type BusinessChatbotKnowledgeState,
 } from "@/lib/chatbot-trainer";
+import {
+  ACCOUNTING_HELP_KB,
+  computeLiveTdsCalculation,
+  matchAccountingHelpTopics,
+  matchErpNavigationLinks,
+} from "@/lib/accounting-help-kb";
+import { STATUTORY_KNOWLEDGE_BASE } from "@/lib/statutory-knowledge-base";
+import { runTdsBehaviorAiAnalysis } from "@/lib/tds-behavior-ai";
 
 export type ChatbotIntent =
   | "BUSINESS_KPI_SNAPSHOT"
@@ -73,6 +81,9 @@ export type ChatbotIntent =
   | "VOUCHER_SEARCH"
   | "INVENTORY_HSN_ML"
   | "STATUTORY_COMPLIANCE_ML"
+  | "SECTION_LAW_HELP"
+  | "TDS_REPORT"
+  | "LEDGER_STATEMENT_PDF"
   | "ML_MODELS_STATUS"
   | "GENERAL_ERP_QUERY";
 
@@ -92,11 +103,48 @@ export interface ChatbotDataTable {
 
 export interface ChatbotSuggestedAction {
   label: string;
-  actionType: "TAB" | "PAN_MODAL" | "ASK_FOLLOWUP";
+  actionType: "TAB" | "PAN_MODAL" | "ASK_FOLLOWUP" | "OPEN_URL";
   targetTab?: string;
+  targetUrl?: string;
   panSearch?: string;
   followupPrompt?: string;
 }
+
+export type ChatbotPdfDownload =
+  | {
+      id: string;
+      label: string;
+      kind: "LEDGER_STATEMENT";
+      companyName: string;
+      gstin?: string | null;
+      ledgerName: string;
+      periodLabel: string;
+      openingBalance: number;
+      closingBalance: number;
+      fileName?: string;
+      rows: Array<{
+        date: string;
+        voucherNo: string;
+        voucherType: string;
+        particulars: string;
+        debit: number;
+        credit: number;
+        narration?: string;
+      }>;
+    }
+  | {
+      id: string;
+      label: string;
+      kind: "TABULAR_REPORT";
+      companyName: string;
+      gstin?: string | null;
+      reportTitle: string;
+      periodLabel: string;
+      headers: string[];
+      rows: Array<Array<string | number>>;
+      landscape?: boolean;
+      fileName?: string;
+    };
 
 export interface PretrainedModelBinding {
   modelKey: string;
@@ -124,11 +172,13 @@ export interface SmartChatbotReply {
   cards: ChatbotMetricCard[];
   tables: ChatbotDataTable[];
   suggestedActions: ChatbotSuggestedAction[];
+  pdfDownloads?: ChatbotPdfDownload[];
   mlBindings: PretrainedModelBinding[];
   learnedCorpusStats: {
     totalModels: number;
     maxSamplesTrained: number;
     avgAccuracyScore: string;
+    helpTopicsCount?: number;
     learnedVoucherMix?: Record<string, number>;
     gstSharePct?: number;
     tdsSharePct?: number;
@@ -395,12 +445,40 @@ function classifyChatbotIntents(prompt: string): ChatbotIntent[] {
     intents.push("ML_MODELS_STATUS");
   }
   if (
-    !isPredictQuery &&
     /180|sec 16|rule 37|itc|tds|194|tcs|206c|40a\(3\)|43b|269st|msme|audit|ऑडिट|statutory|compliance|ind as|eway|e-way|penalty|रूल/i.test(
       prompt
     )
   ) {
-    intents.push("STATUTORY_COMPLIANCE_ML");
+    if (!isPredictQuery) intents.push("STATUTORY_COMPLIANCE_ML");
+  }
+
+  // Dedicated Section / Law / Accounting Help Q&A intent (194Q, 194C, 43B(h), GST 2.0, Golden Rules, How-To)
+  const helpHits = matchAccountingHelpTopics(prompt, 1);
+  if (
+    helpHits.length > 0 &&
+    /(kya\s*hai|what\s*is|explain|samjhao|kaise|how\s*(?:to|does|is)|formula|calculation|calc|calculate|limit|threshold|rate|due\s*date|penalty|interest|logic|rule|doubt|help|guide|section|sec\b|194[a-z]?|206c|206aa|201\(1a\)|234e|43b|40a\(3\)|40\(a\)|269st|269ss|269t|16\(2\)|17\(5\)|rule\s*37|rule\s*138|golden\s*rule|double\s*entry|brs|cogs|as[-\s]*11|ita\s*2025|gst\s*2\.0)/i.test(
+      prompt
+    )
+  ) {
+    intents.push("SECTION_LAW_HELP");
+  }
+
+  // Dedicated Live TDS Report + PDF intent
+  if (
+    /\btds\b/i.test(prompt) &&
+    /(report|summary|working|statement|list|payable|challan|deduct|pdf|download|sheet|return|26q|24q|27q|27eq|de\s*do|chahiye|dikhao|batao|kitna|status|alert|shortfall|missed|vendor|link)/i.test(
+      prompt
+    )
+  ) {
+    intents.push("TDS_REPORT");
+  }
+
+  // Dedicated Ledger Statement PDF / Download intent (party or GL ledger!)
+  if (
+    /(ledger|लेजर|लेज़र|statement|स्टेटमेंट|hisab|हिसाब|account\s*statement)/i.test(prompt) &&
+    /(pdf|download|export|link|de\s*do|chahiye|bhejo|dikhao|print|nikaal|nikal|generate|share)/i.test(prompt)
+  ) {
+    intents.push("LEDGER_STATEMENT_PDF");
   }
 
   if (intents.length === 0) {
@@ -523,28 +601,28 @@ export async function getChatbotBootstrapMetadata(tenantId: string, entityId?: s
         },
     starterPrompts: [
       {
+        label: "TDS Report & PDF",
+        prompt: "Show our live TDS compliance report, section-wise breakdown, shortfalls, and give me the PDF download link.",
+      },
+      {
+        label: "194Q & 194C Calc",
+        prompt: "194Q kya hai aur 80 lakh purchase par calculation kaise hoti hai? Also explain 194C.",
+      },
+      {
+        label: "Ledger PDF",
+        prompt: "Show HDFC Bank or cash ledger statement and give me a downloadable PDF link.",
+      },
+      {
         label: "Business KPIs",
         prompt: "Give me a complete business summary: revenue, expenses, net profit, margin, cash & bank, receivables, payables, and stock value.",
-      },
-      {
-        label: "Top Customers & Vendors",
-        prompt: "Show our top customers and top vendors by total transaction value.",
-      },
-      {
-        label: "Monthly Trend",
-        prompt: "Show our month-wise sales, purchases, expenses, and cashflow trend.",
-      },
-      {
-        label: "Low Stock Alert",
-        prompt: "Show stock valuation summary, top SKUs, and items below reorder level.",
       },
       {
         label: "Dr = Cr Check",
         prompt: "Are Debit and Credit balanced across all companies and vouchers? Show any Opening Difference.",
       },
       {
-        label: "GST Notices & Refunds",
-        prompt: "Check open GST notices, pending refunds, and PMT-06 challans in GST Portal Hub.",
+        label: "GST & 43B(h) Help",
+        prompt: "Explain GST 180-day Rule 37, Sec 17(5) blocked credit, and MSME Sec 43B(h) 45-day rule.",
       },
       {
         label: "180-Day ITC Risk",
@@ -596,8 +674,19 @@ export async function runSmartErpChatbotQuery(input: {
   const cards: ChatbotMetricCard[] = [];
   const tables: ChatbotDataTable[] = [];
   const suggestedActions: ChatbotSuggestedAction[] = [];
+  const pdfDownloads: ChatbotPdfDownload[] = [];
   const bindingsMap = new Map<string, PretrainedModelBinding>();
   const answerSections: string[] = [];
+
+  const isPureHelpQuery =
+    intents.includes("SECTION_LAW_HELP") &&
+    !intents.includes("TDS_REPORT") &&
+    !intents.includes("LEDGER_STATEMENT_PDF") &&
+    !intents.includes("BUSINESS_KPI_SNAPSHOT") &&
+    !intents.includes("TOP_PARTIES") &&
+    !intents.includes("DR_CR_EQUALITY") &&
+    !intents.includes("MONTHLY_TREND") &&
+    !intents.includes("STOCK_AND_LOW_STOCK");
   const contextForLlm: string[] = [
     `Tenant: ${tenantName} | Scope: ${entityName}`,
     `Total Vouchers: ${meta.stats.totalVouchers} (Posted: ${meta.stats.postedVouchers}), Stock Items: ${meta.stats.stockItems}, Parties: ${meta.stats.partyProfiles}`,
@@ -638,6 +727,281 @@ export async function runSmartErpChatbotQuery(input: {
           ? `**Verified Business Memory (${learnedHit.feedbackType === "CORRECTION" ? "User-Taught" : "Reinforced"}):**\n${learnedHit.preferredAnswer}`
           : `**Verified Business Memory (${learnedHit.feedbackType === "CORRECTION" ? "User-Taught" : "Reinforced"}):**\n${learnedHit.preferredAnswer}`
       );
+    }
+  }
+
+  // -0.5. Accounting, TDS, GST, Income-tax Act 2025 & ERP Help Knowledge Base (+ Live Section Calculation!)
+  if (intents.includes("SECTION_LAW_HELP")) {
+    bindModel("erp_knowledge_verifier", "Answers statutory sections (194Q/194C/194J/43B(h)/GST 2.0/AS/Ind AS) with worked calculations");
+    const matchedTopics = matchAccountingHelpTopics(input.prompt, 3);
+    const statutoryHits = STATUTORY_KNOWLEDGE_BASE.filter((entry) => {
+      const hay = `${entry.code} ${entry.title} ${entry.summary}`.toLowerCase();
+      return searchTerms.some((t) => t.length >= 3 && hay.includes(t));
+    }).slice(0, 2);
+
+    for (const topic of matchedTopics) {
+      const liveCalc = computeLiveTdsCalculation(topic, input.prompt);
+      const lines: string[] = [
+        `**${topic.code} — ${topic.title}**${topic.ita2025Map ? ` (\`${topic.ita2025Map}\`)` : ""}`,
+        isHindi ? topic.summaryHi : topic.summaryEn,
+      ];
+      if (topic.rateSummary) lines.push(`• **Rate:** ${topic.rateSummary}`);
+      if (topic.thresholdSummary) lines.push(`• **Threshold:** ${topic.thresholdSummary}`);
+      lines.push(`• **Formula:** \`${topic.calculationFormula}\``);
+      lines.push(`• **Example:** ${topic.workedExample}`);
+      if (liveCalc) {
+        lines.push(`• **${isHindi ? liveCalc.explanationHi : liveCalc.explanationEn}**`);
+        cards.push({
+          label: `${topic.code} Live TDS Calc`,
+          value: formatInr(liveCalc.tdsAmountInr),
+          sublabel: `Base ${formatInr(liveCalc.taxableBaseInr)} @ ${liveCalc.appliedRatePct}%${liveCalc.hasPan ? "" : " (No PAN)"}`,
+          tone: liveCalc.tdsAmountInr > 0 ? "amber" : "emerald",
+        });
+      }
+      if (topic.journalEntry) lines.push(`• **Journal Entry:** \`${topic.journalEntry}\``);
+      if (topic.dueDateAndPenalty) lines.push(`• **Due Date / Penalty:** ${topic.dueDateAndPenalty}`);
+      if (topic.keyRulesAndExemptions.length > 0) {
+        lines.push(`• **Key Rules & Exemptions:**\n${topic.keyRulesAndExemptions.map((r) => `  - ${r}`).join("\n")}`);
+      }
+      answerSections.push(lines.join("\n"));
+      contextForLlm.push(`${topic.code}: ${topic.summaryEn} Formula: ${topic.calculationFormula}`);
+      if (topic.suggestedTab && topic.suggestedTabLabel) {
+        suggestedActions.push({
+          label: topic.suggestedTabLabel,
+          actionType: "TAB",
+          targetTab: topic.suggestedTab,
+        });
+      }
+      if (topic.suggestedUrl && topic.suggestedUrlLabel) {
+        suggestedActions.push({
+          label: topic.suggestedUrlLabel,
+          actionType: "OPEN_URL",
+          targetUrl: topic.suggestedUrl,
+        });
+      }
+    }
+
+    if (matchedTopics.length > 0) {
+      pdfDownloads.push({
+        id: `kb-pdf-${Date.now()}`,
+        label: `Download ${matchedTopics[0].code} Quick Guide PDF`,
+        kind: "TABULAR_REPORT",
+        companyName: tenantName,
+        reportTitle: `${matchedTopics[0].code} — Statutory Reference Guide`,
+        periodLabel: "AY 2026-27 / Tax Year 2026-27 (ITA 2025)",
+        headers: ["Section / Code", "Rate", "Threshold", "Calculation Formula"],
+        rows: matchedTopics.map((t) => [
+          `${t.code}${t.ita2025Map ? ` (${t.ita2025Map})` : ""}`,
+          t.rateSummary || "See summary",
+          t.thresholdSummary || "N/A",
+          t.calculationFormula,
+        ]),
+        landscape: true,
+        fileName: `EasyAccount_${matchedTopics[0].id}_Guide.pdf`,
+      });
+    }
+
+    if (statutoryHits.length > 0 && matchedTopics.length === 0) {
+      answerSections.push(
+        statutoryHits
+          .map((s) => `**${s.code} — ${s.title}** (${s.effectiveNote})\n${s.summary}\n${s.keyRequirements.map((r) => `• ${r}`).join("\n")}`)
+          .join("\n\n")
+      );
+    }
+  }
+
+  // -0.4. Live TDS Compliance Report + Downloadable A4 PDF
+  if (intents.includes("TDS_REPORT")) {
+    bindModel("tds_ml", "Computes live FY TDS payable, challan gap, section-wise breakdown & Sec 40(a)(ia) risk");
+    const tds = await runTdsBehaviorAiAnalysis({
+      tenantId: input.tenantId,
+      entityId: scopedEntityId,
+    });
+    cards.push(
+      { label: "TDS Compliance Score", value: `${tds.complianceScore}%`, sublabel: tds.riskBand, tone: tds.complianceScore >= 85 ? "emerald" : "amber" },
+      { label: "TDS Payable (Ledger)", value: formatInr(tds.summary.totalTdsLedgerPayable), sublabel: `Challans ${formatInr(tds.summary.totalChallansDeposited)}`, tone: "indigo" },
+      { label: "Est. Missed TDS", value: formatInr(tds.summary.estimatedMissedTds), sublabel: `40(a)(ia) Risk ${formatInr(tds.summary.sec40aiaExposure)}`, tone: tds.summary.estimatedMissedTds > 0 ? "rose" : "emerald" },
+      { label: "Flagged Vendors", value: String(tds.alerts.length), sublabel: `No-PAN: ${tds.summary.missingPanVendors}`, tone: tds.alerts.length > 0 ? "amber" : "emerald" }
+    );
+    answerSections.push(
+      isHindi
+        ? `**लाइव TDS कम्प्लायंस रिपोर्ट (${tds.fyLabel} • ${entityName}):**\n• **जांचे गए वाउचर्स:** ${tds.vouchersAnalyzed.toLocaleString("en-IN")} | **TDS लेज़र देय:** ${formatInr(tds.summary.totalTdsLedgerPayable)} | **जमा चालान:** ${formatInr(tds.summary.totalChallansDeposited)} | **अंतर (Undeposited):** ${formatInr(tds.summary.undepositedTdsGap)}\n• **अनुमानित छूटा हुआ TDS:** ${formatInr(tds.summary.estimatedMissedTds)} | **Sec 40(a)(ia) 30% Disallowance रिस्क:** ${formatInr(tds.summary.sec40aiaExposure)} | **Sec 201(1A) मासिक ब्याज रिस्क:** ${formatInr(tds.summary.monthlyInterestRisk201_1A)}\n• नीचे **Download TDS Report PDF** बटन पर क्लिक करके पूरी A4 रिपोर्ट डाउनलोड करें।`
+        : `**Live TDS Compliance Report (${tds.fyLabel} • ${entityName}):**\n• **Vouchers Analyzed:** ${tds.vouchersAnalyzed.toLocaleString("en-IN")} | **TDS Ledger Payable:** ${formatInr(tds.summary.totalTdsLedgerPayable)} | **Challans Deposited:** ${formatInr(tds.summary.totalChallansDeposited)} | **Undeposited Gap:** ${formatInr(tds.summary.undepositedTdsGap)}\n• **Estimated Missed TDS:** ${formatInr(tds.summary.estimatedMissedTds)} | **Sec 40(a)(ia) 30% Risk:** ${formatInr(tds.summary.sec40aiaExposure)} | **Monthly Sec 201(1A) Interest Risk:** ${formatInr(tds.summary.monthlyInterestRisk201_1A)}`
+    );
+    if (tds.sectionBreakdown.length > 0) {
+      tables.push({
+        title: `TDS Section-Wise Breakdown (${tds.fyLabel})`,
+        columns: ["Section", "Nature", "Vendors", "Spend", "Expected TDS", "Deducted", "Shortfall"],
+        rows: tds.sectionBreakdown.map((s) => [
+          s.section,
+          s.label,
+          s.flaggedVendors,
+          formatInr(s.spendTotal),
+          formatInr(s.expectedTds),
+          formatInr(s.deductedTds),
+          formatInr(s.shortfallTds),
+        ]),
+      });
+    }
+    if (tds.alerts.length > 0) {
+      tables.push({
+        title: `Top Flagged TDS Vendor Alerts (${tds.alerts.length} total)`,
+        columns: ["Vendor", "PAN", "Sec", "FY Spend", "Expected TDS", "Shortfall", "Severity"],
+        rows: tds.alerts.slice(0, 15).map((a) => [
+          a.vendorName,
+          a.pan || "MISSING (20%)",
+          a.inferredSection,
+          formatInr(a.fySpend),
+          formatInr(a.expectedTds),
+          formatInr(a.shortfallTds),
+          a.severity,
+        ]),
+      });
+    }
+    pdfDownloads.push({
+      id: `tds-pdf-${Date.now()}`,
+      label: `Download TDS Report PDF (${tds.fyLabel})`,
+      kind: "TABULAR_REPORT",
+      companyName: tenantName,
+      gstin: activeEntity?.gstin || null,
+      reportTitle: `TDS Compliance & Section Shortfall Report`,
+      periodLabel: `${tds.periodFrom} to ${tds.periodTo}`,
+      headers: ["Vendor", "Entity", "PAN", "Section", "FY Spend (Rs.)", "Expected TDS", "Deducted", "Shortfall", "40(a)(ia) 30%", "Severity"],
+      rows:
+        tds.alerts.length > 0
+          ? tds.alerts.map((a) => [
+              a.vendorName,
+              a.entityName,
+              a.pan || "MISSING",
+              a.inferredSection,
+              a.fySpend.toFixed(2),
+              a.expectedTds.toFixed(2),
+              a.priorTdsDeducted.toFixed(2),
+              a.shortfallTds.toFixed(2),
+              a.disallowance30Pct.toFixed(2),
+              a.severity,
+            ])
+          : [["No shortfall alerts found", entityName, "—", "ALL", "0.00", "0.00", "0.00", "0.00", "0.00", "OK"]],
+      landscape: true,
+      fileName: `TDS_Report_${tds.fyLabel.replace(/\s+/g, "_")}.pdf`,
+    });
+    suggestedActions.push(
+      { label: "Open TDS Working & FVU Utility", actionType: "OPEN_URL", targetUrl: "/utilities/tds-working" },
+      { label: "Open Income Tax, 3CD & TDS Tab", actionType: "TAB", targetTab: "statutory" }
+    );
+  }
+
+  // -0.3. Live Ledger Statement PDF Generator (Matches ANY GL Account OR PAN Consolidated Party!)
+  if (intents.includes("LEDGER_STATEMENT_PDF")) {
+    const ledgerTerms = searchTerms.filter(
+      (t) =>
+        ![
+          "pdf", "download", "export", "link", "print", "nikaal", "nikal", "generate", "share",
+          "statement", "hisab", "account", "bhejo", "dijiye", "mujhe", "uska", "iska", "kiska",
+          "proper", "tarike", "se", "format", "mein", "chahiye",
+        ].includes(t)
+    );
+    const glRes = await db.execute(sql`
+      SELECT coa.id, coa.name, coa.gl_code, e.name AS entity_name, e.gstin,
+        CASE WHEN UPPER(COALESCE(coa.opening_balance_type,'DR'))='CR'
+          THEN -ABS(COALESCE(coa.opening_balance::numeric, 0))
+          ELSE ABS(COALESCE(coa.opening_balance::numeric, 0)) END::float8 AS opening_signed
+      FROM chart_of_accounts coa
+      JOIN entities e ON e.id = coa.entity_id
+      WHERE coa.tenant_id = ${input.tenantId}::uuid
+        ${scopedEntityId ? sql`AND coa.entity_id = ${scopedEntityId}::uuid` : sql``}
+    `);
+    const allAccts = (glRes.rows ?? []) as Array<Record<string, unknown>>;
+    const scoredGl = ledgerTerms.length > 0
+      ? allAccts
+          .map((a) => {
+            const nm = String(a.name || "").toLowerCase();
+            const code = String(a.gl_code || "").toLowerCase();
+            const exactHits = ledgerTerms.reduce((s, t) => s + (nm.includes(t) || code === t ? 3 : 0), 0);
+            return { a, score: exactHits };
+          })
+          .filter((x) => x.score > 0)
+          .sort((a, b) => b.score - a.score)
+      : [];
+
+    if (scoredGl.length > 0) {
+      const targetAcc = scoredGl[0].a;
+      const accId = String(targetAcc.id);
+      const accName = String(targetAcc.name);
+      const opening = Number(targetAcc.opening_signed || 0);
+      const txRes = await db.execute(sql`
+        SELECT v.posting_date, v.voucher_number, v.voucher_type, v.party_name, v.narration,
+          jl.debit::float8 AS debit, jl.credit::float8 AS credit
+        FROM journal_lines jl
+        JOIN vouchers v ON v.id = jl.voucher_id
+        WHERE jl.tenant_id = ${input.tenantId}::uuid
+          AND jl.account_id = ${accId}::uuid
+          AND v.status = 'POSTED'
+        ORDER BY v.posting_date ASC, v.created_at ASC
+        LIMIT 1500
+      `);
+      const txRows = (txRes.rows ?? []) as Array<Record<string, unknown>>;
+      let run = opening;
+      const mappedPdfRows = txRows.map((r) => {
+        const dr = Number(r.debit || 0);
+        const cr = Number(r.credit || 0);
+        run += dr - cr;
+        return {
+          date: String(r.posting_date || ""),
+          voucherNo: String(r.voucher_number || ""),
+          voucherType: String(r.voucher_type || ""),
+          particulars: String(r.party_name || accName),
+          debit: dr,
+          credit: cr,
+          narration: String(r.narration || "").slice(0, 80),
+        };
+      });
+      const periodLbl = mappedPdfRows.length > 0
+        ? `${mappedPdfRows[0].date} to ${mappedPdfRows[mappedPdfRows.length - 1].date}`
+        : "All Posted Entries";
+      answerSections.push(
+        isHindi
+          ? `**लेज़र स्टेटमेंट PDF तैयार — ${accName}** (${String(targetAcc.entity_name)}):\n• कुल **${mappedPdfRows.length}** पोस्टेड एंट्रीज़ | ओपनिंग: **${formatInr(opening)}** | क्लोज़िंग: **${formatInr(run)} (${run >= 0 ? "Dr" : "Cr"})**\n• नीचे हरे **Download Ledger PDF (A4)** बटन पर क्लिक करके प्रॉपर A4 स्टेटमेंट डाउनलोड करें।`
+          : `**Ledger Statement PDF Ready — ${accName}** (${String(targetAcc.entity_name)}):\n• **${mappedPdfRows.length}** posted entries | Opening: **${formatInr(opening)}** | Closing: **${formatInr(run)} (${run >= 0 ? "Dr" : "Cr"})**`
+      );
+      if (mappedPdfRows.length > 0) {
+        tables.push({
+          title: `${accName} — Ledger Preview (Latest ${Math.min(12, mappedPdfRows.length)} of ${mappedPdfRows.length})`,
+          columns: ["Date", "Voucher No", "Type", "Particulars", "Debit", "Credit"],
+          rows: mappedPdfRows.slice(-12).map((r) => [
+            r.date,
+            r.voucherNo,
+            r.voucherType,
+            r.particulars,
+            formatInr(r.debit),
+            formatInr(r.credit),
+          ]),
+        });
+      }
+      pdfDownloads.push({
+        id: `gl-pdf-${accId}`,
+        label: `Download "${accName}" Ledger PDF (A4)`,
+        kind: "LEDGER_STATEMENT",
+        companyName: String(targetAcc.entity_name || tenantName),
+        gstin: targetAcc.gstin ? String(targetAcc.gstin) : null,
+        ledgerName: accName,
+        periodLabel: periodLbl,
+        openingBalance: opening,
+        closingBalance: run,
+        rows: mappedPdfRows,
+      });
+      suggestedActions.push({
+        label: "Open Party Ledger & Master Books",
+        actionType: "TAB",
+        targetTab: "master_ledger",
+      });
+    } else {
+      answerSections.push(
+        isHindi
+          ? `कृपया लेज़र या पार्टी का सही नाम लिखें (जैसे: \`"HDFC Bank ledger PDF do"\` या \`"Precise Solutions ka ledger statement PDF chahiye"\`)। नीचे आप सीधे **Master Books** खोलकर किसी भी लेज़र की A4 PDF निकाल सकते हैं।`
+          : `Please specify the ledger or party name (e.g. \`"HDFC Bank ledger PDF"\` or \`"Precise Solutions ledger statement PDF"\`). You can also open **Party Ledger & Master Books** directly below.`
+      );
+      suggestedActions.push({ label: "Open Party Ledger & Master Books", actionType: "TAB", targetTab: "master_ledger" });
     }
   }
 
@@ -1123,7 +1487,7 @@ export async function runSmartErpChatbotQuery(input: {
   }
 
   // 1. PAN Cross-Subsidiary Party Consolidation & Financial Deal Decision
-  if (intents.includes("PAN_PARTY_CONSOLIDATION") || intents.includes("GENERAL_ERP_QUERY")) {
+  if ((intents.includes("PAN_PARTY_CONSOLIDATION") || intents.includes("GENERAL_ERP_QUERY")) && !isPureHelpQuery) {
     bindModel(
       "accounting_pattern_learner",
       "Matches multi-subsidiary counterparty ledgers, balances & Dr/Cr polarity"
@@ -1247,6 +1611,26 @@ export async function runSmartErpChatbotQuery(input: {
               formatInr(e.runningBalance),
             ]),
         });
+        pdfDownloads.push({
+          id: `pan-pdf-${topRow.groupKey}`,
+          label: `Download ${topRow.canonicalName} Combined Ledger PDF (A4)`,
+          kind: "LEDGER_STATEMENT",
+          companyName: tenantName,
+          gstin: topRow.gstins[0] || null,
+          ledgerName: `${topRow.canonicalName}${topRow.pan ? ` (PAN: ${topRow.pan})` : ""}`,
+          periodLabel: `${topStatement.entries[0]?.postingDate || "Start"} to ${topStatement.entries[topStatement.entries.length - 1]?.postingDate || "End"}`,
+          openingBalance: Number(topStatement.openingBalance || 0),
+          closingBalance: Number(topStatement.closingBalance || 0),
+          rows: topStatement.entries.slice(-1500).map((e) => ({
+            date: e.postingDate,
+            voucherNo: e.voucherNumber,
+            voucherType: `${e.companyCode}-${e.voucherType}`,
+            particulars: topRow.canonicalName,
+            debit: Number(e.debit || 0),
+            credit: Number(e.credit || 0),
+            narration: (e.narration || "").slice(0, 80),
+          })),
+        });
       } else {
         const headline = isHindi
           ? `PAN-आधारित कंसोलिडेशन में **${panSummary.multiSubsidiaryPartiesCount} मल्टी-सब्सिडरी पार्टियां** मिली हैं (${candidateRows.length} मैच दिखाया जा रहा है)।`
@@ -1287,9 +1671,10 @@ export async function runSmartErpChatbotQuery(input: {
 
   // 2. Subsidiary Overview & Plant/Machinery Structure
   if (
-    intents.includes("SUBSIDIARY_OVERVIEW") ||
-    intents.includes("MACHINERY_AND_TRADING") ||
-    intents.includes("GENERAL_ERP_QUERY")
+    !isPureHelpQuery &&
+    (intents.includes("SUBSIDIARY_OVERVIEW") ||
+      intents.includes("MACHINERY_AND_TRADING") ||
+      intents.includes("GENERAL_ERP_QUERY"))
   ) {
     const subRowsRes = await db.execute(sql`
       SELECT
@@ -1667,7 +2052,7 @@ export async function runSmartErpChatbotQuery(input: {
       });
     }
 
-    if (intents.includes("STATUTORY_COMPLIANCE_ML")) {
+    if (intents.includes("STATUTORY_COMPLIANCE_ML") && !isPureHelpQuery) {
       const [statSumRes, top180Res] = await Promise.all([
         db.execute(sql`
           SELECT
@@ -1876,6 +2261,24 @@ export async function runSmartErpChatbotQuery(input: {
       : `Connected to live **${tenantName}** (${entityName}) ERP data and **${meta.mlRegistry.totalModels} pre-trained ML models**. Ask about PAN consolidated parties, any subsidiary breakdown, vouchers, 180-day ITC alerts, or HSN/TDS predictions.`;
   }
 
+  // Auto-attach relevant ERP tab / utility / guide links for any user prompt
+  const navLinks = matchErpNavigationLinks(input.prompt, 3);
+  const existingActionKeys = new Set(
+    suggestedActions.map((a) => a.targetUrl || a.targetTab || a.label)
+  );
+  for (const nav of navLinks) {
+    const k = nav.targetUrl || nav.targetTab || nav.label;
+    if (!existingActionKeys.has(k)) {
+      existingActionKeys.add(k);
+      suggestedActions.push({
+        label: nav.label,
+        actionType: nav.actionType,
+        targetTab: nav.targetTab,
+        targetUrl: nav.targetUrl,
+      });
+    }
+  }
+
   return {
     ok: true,
     tenantId: input.tenantId,
@@ -1888,11 +2291,13 @@ export async function runSmartErpChatbotQuery(input: {
     cards,
     tables,
     suggestedActions,
+    pdfDownloads,
     mlBindings: Array.from(bindingsMap.values()),
     learnedCorpusStats: {
       totalModels: meta.mlRegistry.totalModels,
       maxSamplesTrained: meta.mlRegistry.maxSamplesTrained,
       avgAccuracyScore: meta.mlRegistry.avgAccuracyScore,
+      helpTopicsCount: ACCOUNTING_HELP_KB.length + STATUTORY_KNOWLEDGE_BASE.length,
       learnedVoucherMix: meta.mlRegistry.learnedVoucherMix,
       gstSharePct: meta.mlRegistry.gstSharePct,
       tdsSharePct: meta.mlRegistry.tdsSharePct,
