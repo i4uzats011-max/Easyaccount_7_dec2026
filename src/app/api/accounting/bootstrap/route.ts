@@ -140,14 +140,17 @@ export async function GET(request: Request) {
     toDate: toDate || null,
   });
 
-  return NextResponse.json({
-    user: { id: user.id, email: user.email, name: user.name },
-    tenants: tenantList,
-    activeTenant,
-    access,
-    workspace,
-    financials,
-  });
+  return NextResponse.json(
+    {
+      user: { id: user.id, email: user.email, name: user.name },
+      tenants: tenantList,
+      activeTenant,
+      access,
+      workspace,
+      financials,
+    },
+    { headers: { "Cache-Control": "no-store" } }
+  );
 }
 
 export async function POST(request: Request) {

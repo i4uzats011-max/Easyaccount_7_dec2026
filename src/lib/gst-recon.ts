@@ -78,6 +78,7 @@ export interface GstReconItemRow {
   portalTotal: number;
   varianceTax: number;
   reason: string;
+  actionHint?: string;
   imsAction: string;
 }
 
@@ -402,6 +403,7 @@ export function buildGstReconReport(input: {
     let pTaxable = 0, pTax = 0, pIgst = 0, pCgst = 0, pSgst = 0, pTot = 0;
     let portalPeriod = v.gst_portal_period || "";
     let reason = uncertainReason;
+    let actionHint = "";
 
     if (matchedPortal) {
       matchedPortalIds.add(matchedPortal.id);
@@ -416,18 +418,27 @@ export function buildGstReconReport(input: {
 
       const diffTaxable = Math.abs(Math.abs(txval) - Math.abs(pTaxable));
       const diffTax = Math.abs(Math.abs(bTax) - Math.abs(pTax));
+      const diffIgst = Math.abs(Math.abs(bIgst) - Math.abs(pIgst));
+      const diffCgst = Math.abs(Math.abs(bCgst) - Math.abs(pCgst));
+      const diffSgst = Math.abs(Math.abs(bSgst) - Math.abs(pSgst));
+      const headSwap =
+        (Math.abs(bIgst) > 1 && Math.abs(pCgst + pSgst) > 1 && Math.abs(pIgst) <= 1) ||
+        (Math.abs(bCgst + bSgst) > 1 && Math.abs(pIgst) > 1 && Math.abs(pCgst + pSgst) <= 1);
       const signedDispTaxDiff = (Math.abs(bTax) - Math.abs(pTax)).toFixed(2);
       const signedDispTaxableDiff = (Math.abs(txval) - Math.abs(pTaxable)).toFixed(2);
 
       if (uncertainReason) {
         bucket = "UNCERTAIN";
+        actionHint = "Click Fix to update BOE No., GSTIN, or Place of Supply (or mark Excluded).";
       } else if (hasMasterConflict) {
         bucket = "MASTER_CONFLICT";
         reason = `Voucher GSTIN (${g}) mismatches Party Master (${masterGstin})`;
+        actionHint = "Update Party Master GSTIN or correct GSTIN on this voucher.";
       } else if (portalPeriod && postingPeriod && portalPeriod !== postingPeriod) {
         bucket = "PERIOD_MISMATCH";
-        reason = `Books period ${postingPeriod} vs Portal ${portalPeriod}`;
-      } else if (diffTaxable <= 1 && diffTax <= 1) {
+        reason = `Books period ${postingPeriod} vs Portal period ${portalPeriod}`;
+        actionHint = `Shift Effective Date to ${portalPeriod} (or reconcile/claim ITC in the portal return month).`;
+      } else if (diffTaxable <= 1 && diffTax <= 1 && !headSwap) {
         bucket = "RECONCILED";
         reason = isImportRow
           ? "Exact Match (Import Taxable + GST = Invoice)"
@@ -436,16 +447,40 @@ export function buildGstReconReport(input: {
             : "Exact Match";
       } else {
         bucket = "MISMATCHED";
-        reason = `Tax diff ₹${signedDispTaxDiff} | Taxable diff ₹${signedDispTaxableDiff}`;
+        const headParts: string[] = [];
+        if (headSwap) headParts.push("IGST vs CGST+SGST head mismatch (check Place of Supply)");
+        if (diffIgst > 1) headParts.push(`IGST diff ₹${(Math.abs(bIgst) - Math.abs(pIgst)).toFixed(2)}`);
+        if (diffCgst > 1) headParts.push(`CGST diff ₹${(Math.abs(bCgst) - Math.abs(pCgst)).toFixed(2)}`);
+        if (diffSgst > 1) headParts.push(`SGST diff ₹${(Math.abs(bSgst) - Math.abs(pSgst)).toFixed(2)}`);
+        reason = `Tax diff ₹${signedDispTaxDiff} | Taxable diff ₹${signedDispTaxableDiff}${headParts.length ? ` (${headParts.join(", ")})` : ""}`;
+        actionHint = headSwap
+          ? "Correct Place of Supply (intra vs inter-state) on voucher or ask supplier to amend."
+          : Math.abs(diffTax) <= 10 && Math.abs(diffTaxable) <= 10
+            ? "Minor rounding/discount variance — verify invoice or adjust rounding on voucher."
+            : "Check invoice value/credit note in books vs portal; ask supplier to amend in GSTR-1A or Reject in IMS.";
       }
     } else if (uncertainReason) {
       bucket = "UNCERTAIN";
+      actionHint = "Click Fix to enter missing BOE No., valid GSTIN, or Place of Supply (or mark Excluded).";
     } else if (hasMasterConflict) {
       bucket = "MASTER_CONFLICT";
       reason = `Voucher GSTIN (${g}) mismatches Party Master (${masterGstin})`;
+      actionHint = "Align GSTIN between Party Master and voucher so portal matching succeeds.";
     } else {
       bucket = "BOOKS_ONLY";
-      reason = scopedPortal.length === 0 ? "Awaiting Portal Sync" : "Not found in uploaded Portal data";
+      if (scopedPortal.length === 0) {
+        reason = "Awaiting Portal Sync (no portal data loaded for this period)";
+        actionHint = "Run 'Import API' or 'Import JSON' for this period (for GSTR-2B, start from Aug 2020).";
+      } else if (!g && !v.is_import) {
+        reason = "Missing Party GSTIN — cannot match against B2B portal records";
+        actionHint = "Add supplier/customer GSTIN on voucher if B2B, or confirm it is Unregistered/B2CS.";
+      } else if (v.is_import) {
+        reason = `Import BOE ${v.bill_of_entry_no || "—"} not found in Portal IMPG records`;
+        actionHint = "Verify BOE No./Date & Port Code, and check ICEGATE/GSTR-2B IMPG tab.";
+      } else {
+        reason = "Not found on GST Portal (supplier has not filed or invoice no. differs)";
+        actionHint = "Verify supplier invoice no./FY format & GSTIN, or ask supplier to file/amend in GSTR-1.";
+      }
     }
 
     if (bucket === "RECONCILED") triage.reconciled += 1;
@@ -486,6 +521,7 @@ export function buildGstReconReport(input: {
       portalTotal: pTot,
       varianceTax: Number((bTax - pTax).toFixed(2)),
       reason,
+      actionHint,
       imsAction: matchedPortal?.ims_action || "PENDING",
     });
   }
@@ -547,6 +583,10 @@ export function buildGstReconReport(input: {
         portalTotal: pTot,
         varianceTax: Number((-pTax).toFixed(2)),
         reason: "Present on GST Portal, missing in Accounting Books",
+        actionHint:
+          secCode === "IMPG" || secCode === "IMPGSEZ"
+            ? "Verify BOE No. on Import Purchase entry or record the missing BOE voucher."
+            : "Click 'Book' to create voucher, check if booked under another invoice no./date, or Reject in IMS if invalid.",
         imsAction: p.ims_action || "PENDING",
       });
     }

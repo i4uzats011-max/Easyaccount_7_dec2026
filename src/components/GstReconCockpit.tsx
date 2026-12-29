@@ -46,8 +46,14 @@ function suggestGstSyncFix(note: string, period: string): string {
   if (s.includes("no b2b/cdnr/impg invoice rows")) {
     return "Zero invoice rows returned for this period (NIL return, not filed, or session GSTIN mismatch).";
   }
+  if (s.includes("expiry duration") || s.includes("api access is not available") || s.includes("auth4033")) {
+    return "On gst.gov.in → View Profile → Manage API Access → Enable API Request = Yes → set Session Duration to 30 days (NOT 6 hours!), Confirm, then click Connect OTP again.";
+  }
+  if (s.includes("before 082020") || s.includes("august 2020")) {
+    return "GSTR-2B launched in August 2020 (082020) — periods before 082020 do not exist on GSTN. Use GSTR-2A for 072017–072020.";
+  }
   if (s.includes("otp") || s.includes("session") || s.includes("unauthoriz")) {
-    return "Reconnect 6-hour GST Portal OTP via 'Connect OTP'.";
+    return "Reconnect GST Portal OTP via 'Connect OTP' (ensure gst.gov.in API Access Duration is set to 30 days).";
   }
   return "Review reason or upload official Portal JSON via 'Import JSON'.";
 }
@@ -310,10 +316,31 @@ export function GstReconCockpit({
   const [rowBusyId, setRowBusyId] = useState<string | null>(null);
   const [syncingVchStatuses, setSyncingVchStatuses] = useState(false);
 
-  const plannedPeriods = useMemo(
-    () => expandMmYyyyRange(exchangeFromPeriod, exchangeToPeriod, 48),
-    [exchangeFromPeriod, exchangeToPeriod]
-  );
+  const plannedRangeMeta = useMemo(() => {
+    const raw = expandMmYyyyRange(exchangeFromPeriod, exchangeToPeriod, 120);
+    const nowIst = new Date(Date.now() + 5.5 * 3600 * 1000);
+    const maxIdx = nowIst.getUTCFullYear() * 12 + nowIst.getUTCMonth(); // current IST month inclusive
+    const minIdx = exchangeCycle === "GSTR2B" ? 2020 * 12 + 7 : 2017 * 12 + 6; // Aug 2020 for GSTR-2B, Jul 2017 for GST
+    const valid: string[] = [];
+    let skippedPreLaunch = 0;
+    let skippedFuture = 0;
+    for (const p of raw) {
+      const mm = Number(p.slice(0, 2));
+      const yy = Number(p.slice(2, 6));
+      const idx = yy * 12 + (mm - 1);
+      if (idx < minIdx) {
+        skippedPreLaunch += 1;
+        continue;
+      }
+      if (idx > maxIdx) {
+        skippedFuture += 1;
+        continue;
+      }
+      valid.push(p);
+    }
+    return { valid, skippedPreLaunch, skippedFuture };
+  }, [exchangeFromPeriod, exchangeToPeriod, exchangeCycle]);
+  const plannedPeriods = plannedRangeMeta.valid;
 
   async function runGspSyncForPeriods(
     periodsToSync: string[],
@@ -374,6 +401,13 @@ export function GstReconCockpit({
           if (stopSyncRef.current) {
             haltedReason = "Stopped by user.";
             break;
+          }
+          if (item.act === "gstr2b_fetch") {
+            const pMm = Number(p.slice(0, 2));
+            const pYy = Number(p.slice(2, 6));
+            if (pYy * 12 + (pMm - 1) < 2020 * 12 + 7) {
+              continue; // Skip pre-August 2020 cleanly (GSTR-2B did not exist before 082020)
+            }
           }
           step += 1;
           setBulkProgressPct(Math.round((step / totalSteps) * 90));
@@ -848,7 +882,7 @@ export function GstReconCockpit({
         "Party Name", "Party GSTIN", "POS", "BOE No", "Port Code",
         "Books Taxable", "Books IGST", "Books CGST", "Books SGST", "Books Tax",
         "Portal Taxable", "Portal IGST", "Portal CGST", "Portal SGST", "Portal Tax",
-        "Variance Tax", "Reason",
+        "Variance Tax", "Reason", "Recommended Action",
       ].map(csvSafeCell).join(","),
       ...rows.map((r) =>
         [
@@ -858,7 +892,7 @@ export function GstReconCockpit({
           r.boeNo, r.portCode,
           r.booksTaxable.toFixed(2), r.booksIgst.toFixed(2), r.booksCgst.toFixed(2), r.booksSgst.toFixed(2), r.booksTax.toFixed(2),
           r.portalTaxable.toFixed(2), r.portalIgst.toFixed(2), r.portalCgst.toFixed(2), r.portalSgst.toFixed(2), r.portalTax.toFixed(2),
-          r.varianceTax.toFixed(2), r.reason,
+          r.varianceTax.toFixed(2), r.reason, r.actionHint || "",
         ].map(csvSafeCell).join(",")
       ),
     ];
@@ -1197,7 +1231,7 @@ export function GstReconCockpit({
                 <ArrowRightLeft className="h-4 w-4 text-[#4c3cce]" /> Unified GST Exchange Workspace — {entityName} ({gstin || "GSTIN Pending"})
               </h4>
               <p className="text-slate-600">
-                Download single or multi-period returns (up to 36 months) via GSP API and auto-save into Books vs Portal cache.
+                Download single or multi-period returns (up to 120 months — auto-skips pre-Aug 2020 for GSTR-2B) via GSP API and auto-save into Books vs Portal cache.
               </p>
             </div>
             <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
@@ -1241,10 +1275,10 @@ export function GstReconCockpit({
             <div className="rounded-xl border border-sky-200 bg-sky-50/70 p-3 space-y-1.5 text-[11px] text-slate-800">
               <div className="font-bold text-sky-950">How to Set Up &amp; Use Multi-Period GST API Import (4-Step Path):</div>
               <ol className="list-decimal pl-5 space-y-1">
-                <li><strong>Enable API Access on GST Portal:</strong> Go to <code className="font-mono bg-white px-1 rounded">gst.gov.in</code> → <strong>My Profile → Manage API Access → Enable API Request = Yes (6 Hours)</strong>.</li>
+                <li><strong>Enable API Access on GST Portal (IMPORTANT: Choose 30 Days!):</strong> Go to <code className="font-mono bg-white px-1 rounded">services.gst.gov.in</code> → <strong>View Profile → Manage API Access → Enable API Request = Yes → Duration = <span className="text-rose-700 font-bold">30 days</span></strong> (do <u>not</u> pick 6 hours — choosing 6 hours triggers GSTN error <em>&ldquo;user expiry Duration is less than or equal to auth token expiry duration&rdquo;</em>!).</li>
                 <li><strong>Save Username Permanently:</strong> Click <strong>Connect OTP</strong> above, enter your <code className="font-mono">gst.gov.in</code> username, and click <strong>Save</strong> (or <strong>Send OTP</strong> — it auto-saves permanently to PostgreSQL for <strong>{entityName}</strong>).</li>
                 <li><strong>Optional Own GSP / NIC Key:</strong> Click <strong>API Key Profile</strong> to store encrypted NIC / GSP API User ID, Password &amp; Key (server-level <code className="font-mono">gstinapi.in</code> key is already configured).</li>
-                <li><strong>Authenticate &amp; Sync Multi-Period:</strong> Verify 6-digit OTP (valid 6 hrs), choose <strong>From Period → To Period</strong> (e.g. <code className="font-mono">042026 → 032027</code>) &amp; <strong>Return Scope</strong>, then click <strong>Import via API (Multi-Period)</strong>. If working without live OTP, upload official portal JSON via <strong>Import {returnType} JSON</strong>.</li>
+                <li><strong>Authenticate &amp; Sync Multi-Period:</strong> Verify 6-digit OTP (with <strong>30 days</strong> enabled on <code className="font-mono">gst.gov.in</code> so your API session stays valid for 30 days!), choose <strong>From Period → To Period</strong> &amp; <strong>Return Scope</strong>, then click <strong>Import API</strong>. Note: <strong>GSTR-2B starts Aug 2020 (082020)</strong>; use <strong>GSTR-2A</strong> for Jul 2017–Jul 2020.</li>
               </ol>
             </div>
           )}
@@ -1257,6 +1291,8 @@ export function GstReconCockpit({
               { label: "Last 3M", f: istPeriodDefaults.last3StartIso, t: istPeriodDefaults.currentMonthEndIso },
               { label: `FY ${istPeriodDefaults.fyStartY}-${String((istPeriodDefaults.fyStartY + 1) % 100).padStart(2, "0")}`, f: istPeriodDefaults.currentFyStartIso, t: istPeriodDefaults.currentFyEndIso },
               { label: `FY ${istPeriodDefaults.fyStartY - 1}-${String(istPeriodDefaults.fyStartY % 100).padStart(2, "0")}`, f: istPeriodDefaults.prevFyStartIso, t: istPeriodDefaults.prevFyEndIso },
+              { label: "All GSTR-2B (08/2020 → Now)", f: "2020-08-01", t: istPeriodDefaults.currentMonthEndIso },
+              { label: "All GST (07/2017 → Now)", f: "2017-07-01", t: istPeriodDefaults.currentMonthEndIso },
             ].map((pr) => (
               <button
                 key={pr.label}
@@ -1394,6 +1430,22 @@ export function GstReconCockpit({
             </button>
             </div>
           </div>
+
+          {(plannedRangeMeta.skippedPreLaunch > 0 || plannedRangeMeta.skippedFuture > 0) && (
+            <div className="rounded-lg border border-amber-200 bg-amber-50/80 px-3 py-1.5 text-[11px] text-amber-950">
+              Auto-clamped valid range: <strong>{plannedPeriods.length} month(s)</strong> will be fetched
+              {plannedRangeMeta.skippedPreLaunch > 0 && (
+                <span>
+                  {" "}• skipped <strong>{plannedRangeMeta.skippedPreLaunch}</strong> pre-launch month(s)
+                  {exchangeCycle === "GSTR2B" ? " before Aug 2020 (GSTR-2B launched 08/2020; use GSTR-2A for 07/2017–07/2020)" : " before Jul 2017 (GST rollout)"}
+                </span>
+              )}
+              {plannedRangeMeta.skippedFuture > 0 && (
+                <span> • skipped <strong>{plannedRangeMeta.skippedFuture}</strong> future month(s)</span>
+              )}
+              .
+            </div>
+          )}
 
           {bulkProgressText && (
             <div className="rounded-lg border border-indigo-200 bg-indigo-50 px-3 py-2 text-[11px] font-semibold text-indigo-900 flex items-center gap-2">
@@ -2240,7 +2292,14 @@ export function GstReconCockpit({
                               <div className="font-semibold text-slate-900">{row.partyName || "—"}</div>
                               <div className="font-mono text-[10px] text-slate-500">{row.partyGstin || "—"}</div>
                               {row.reason && row.bucket !== "RECONCILED" && (
-                                <div className="text-[10px] text-amber-800">{row.reason}</div>
+                                <div className="mt-0.5 space-y-0.5">
+                                  <div className="text-[10px] font-semibold text-amber-900">{row.reason}</div>
+                                  {row.actionHint && (
+                                    <div className="text-[9.5px] text-indigo-800 bg-indigo-50/80 border border-indigo-200 rounded px-1.5 py-0.5 inline-block leading-tight">
+                                      Action: {row.actionHint}
+                                    </div>
+                                  )}
+                                </div>
                               )}
                             </td>
                             <td className="px-2 py-1.5 font-mono text-[10px]">

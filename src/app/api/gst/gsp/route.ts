@@ -792,8 +792,14 @@ export async function POST(request: Request) {
 
     case "gst_connect_request_otp": {
       const gstUsername = String(
-        body.gstUsername ?? body.gstinUsername ?? (savedGstPortalUsername || savedEwayUser || "")
+        body.gstUsername ?? body.gstinUsername ?? (savedGstPortalUsername || "")
       ).trim();
+      if (!gstUsername) {
+        return NextResponse.json(
+          { error: "Enter your services.gst.gov.in login username first (note: this is different from your E-Way Bill _API_ username)." },
+          { status: 400 }
+        );
+      }
       // Permanently save GST Portal Username per entity so user never has to re-type it
       if (loadedAuthorizedEntity && loadedEntityId && gstUsername && gstUsername !== savedGstPortalUsername) {
         const mergedFlags = { ...loadedEntityFlags, gstPortalUsername: gstUsername };
@@ -817,6 +823,24 @@ export async function POST(request: Request) {
           effectiveApiKey
         );
       }
+      if (!res.ok) {
+        const rawText = JSON.stringify(res.data || "");
+        if (/expiry\s*duration|api\s*access\s*is\s*not\s*available|auth4033/i.test(rawText)) {
+          return NextResponse.json(
+            {
+              action: body.action,
+              gstin: effectiveGstin,
+              savedGstPortalUsername: gstUsername,
+              testMode,
+              error:
+                "GST Portal API Access duration error: On services.gst.gov.in → View Profile → Manage API Access → set Enable API Request = YES and Session Duration = 30 days (NOT 6 hours — 6h is <= token expiry duration), click Confirm, then click Connect OTP again.",
+              gspResponse: res.data,
+              status: res.status,
+            },
+            { status: res.status }
+          );
+        }
+      }
       return NextResponse.json(
         { action: body.action, gstin: effectiveGstin, savedGstPortalUsername: gstUsername, testMode, gspResponse: res.data, status: res.status },
         { status: res.ok || testMode ? 200 : res.status }
@@ -832,6 +856,20 @@ export async function POST(request: Request) {
         { otp, test_mode: testMode },
         effectiveApiKey
       );
+      if (!res.ok && /expiry\s*duration|api\s*access\s*is\s*not\s*available|auth4033/i.test(JSON.stringify(res.data || ""))) {
+        return NextResponse.json(
+          {
+            action: body.action,
+            gstin: effectiveGstin,
+            testMode,
+            error:
+              "GST Portal API Access duration error: On services.gst.gov.in → View Profile → Manage API Access → set Enable API Request = YES and Session Duration = 30 days (NOT 6 hours), click Confirm, then reconnect OTP.",
+            gspResponse: res.data,
+            status: res.status,
+          },
+          { status: res.status }
+        );
+      }
       return NextResponse.json(
         { action: body.action, gstin: effectiveGstin, testMode, gspResponse: res.data, status: res.status },
         { status: res.ok || testMode ? 200 : res.status }

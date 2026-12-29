@@ -1066,6 +1066,47 @@ export function SapErpApp({ initialData, initialSealedVouchers }: Props) {
     return () => clearTimeout(timer);
   }, [data.activeTenant?.id]);
 
+  // Real-time cross-user Master & Voucher sync (works on local VPS PostgreSQL + Cloud!)
+  const liveSigRef = useRef<{ tenantId: string; sig: string }>({ tenantId: "", sig: "" });
+  useEffect(() => {
+    const tid = data.activeTenant?.id;
+    if (!tid) return;
+    let active = true;
+    const checkLive = async () => {
+      if (!active || document.visibilityState !== "visible") return;
+      try {
+        const r = await fetch(`/api/accounting/live?tenantId=${encodeURIComponent(tid)}`, { cache: "no-store" });
+        if (!r.ok || !active) return;
+        const j = (await r.json().catch(() => null)) as { ok?: boolean; sig?: string } | null;
+        const nextSig = j?.sig || "";
+        if (!nextSig) return;
+        if (liveSigRef.current.tenantId !== tid || !liveSigRef.current.sig) {
+          liveSigRef.current = { tenantId: tid, sig: nextSig };
+          return;
+        }
+        if (liveSigRef.current.sig !== nextSig) {
+          liveSigRef.current = { tenantId: tid, sig: nextSig };
+          await reloadWorkspace(tid);
+        }
+      } catch {
+        // Ignore transient offline hiccup
+      }
+    };
+    void checkLive();
+    const interval = setInterval(() => void checkLive(), 10000);
+    const onFocusOrVis = () => {
+      if (document.visibilityState === "visible") void checkLive();
+    };
+    window.addEventListener("focus", onFocusOrVis);
+    document.addEventListener("visibilitychange", onFocusOrVis);
+    return () => {
+      active = false;
+      clearInterval(interval);
+      window.removeEventListener("focus", onFocusOrVis);
+      document.removeEventListener("visibilitychange", onFocusOrVis);
+    };
+  }, [data.activeTenant?.id, reloadWorkspace]);
+
   // Dashboard Metrics
   const kpi = useMemo(() => {
     const vouchers = data.workspace?.vouchers ?? [];

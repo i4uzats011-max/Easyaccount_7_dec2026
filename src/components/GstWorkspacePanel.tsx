@@ -312,7 +312,7 @@ export function GstWorkspacePanel({
 
   // gstinapi.in Official OTP Session & NIC Credential Modal
   const [showOtpModal, setShowOtpModal] = useState(false);
-  const [gstPortalUsername, setGstPortalUsername] = useState(currentEntity?.eway_username ?? "");
+  const [gstPortalUsername, setGstPortalUsername] = useState("");
   const [savedUsernameNotice, setSavedUsernameNotice] = useState<string | null>(null);
   const [gstOtpInput, setGstOtpInput] = useState("");
   const [otpRequested, setOtpRequested] = useState(false);
@@ -410,7 +410,7 @@ export function GstWorkspacePanel({
   useEffect(() => {
     const t = setTimeout(() => {
       const f = parseEntityFeatures(currentEntity?.feature_flags, currentEntity?.is_gst_registered);
-      setGstPortalUsername(f.gstPortalUsername || currentEntity?.eway_username || "");
+      setGstPortalUsername(f.gstPortalUsername || "");
       setNicUsername(currentEntity?.eway_username ?? "");
       setFromPincode(normalizePincode(currentEntity?.pincode) || "");
       setApiFeedback(null);
@@ -983,7 +983,7 @@ export function GstWorkspacePanel({
         setPortalSessionActive(true);
         setShowOtpModal(false);
         setGstOtpInput("");
-        onStatus("GST Portal OTP Verified! Connected for 6 hours ✓");
+        onStatus("GST Portal OTP Verified! Connected (set 30 days on gst.gov.in API Access for uninterrupted multi-period sync) ✓");
       } else if (action === "gstr2a_fetch" || action === "gstr2a_fetch_all") {
         setPortalGstr2aJson(JSON.stringify(json.gspResponse ?? json, null, 2));
         onStatus(`Fetched GSTR-2A from Portal (${retPeriod}) ✓`);
@@ -1389,7 +1389,7 @@ export function GstWorkspacePanel({
             <button
               type="button"
               onClick={() => {
-                setGstPortalUsername(entityFeatures.gstPortalUsername || currentEntity?.eway_username || "");
+                setGstPortalUsername(entityFeatures.gstPortalUsername || "");
                 setShowOtpModal(true);
               }}
               className={`inline-flex items-center gap-1 rounded-lg border px-3 py-1.5 font-semibold ${
@@ -1474,13 +1474,14 @@ export function GstWorkspacePanel({
                   Connect GST Portal via OTP (gstinapi.in)
                 </h3>
                 <p className="text-slate-500 mt-0.5">
-                  Per gstinapi.in official docs, live GSTR-2A / 2B fetch &amp; GSTR-1/3B filing uses a 6-hour GST Portal OTP session (Server API Key already active).
+                  Enable <strong>30 days</strong> API Access on <code className="font-mono">services.gst.gov.in</code> first so your GST Portal OTP connection stays valid without throwing an expiry-duration error (Server API Key already active).
                 </p>
               </div>
               <button type="button" onClick={() => setShowOtpModal(false)} className="text-slate-400 font-bold">✕</button>
             </div>
             <div className="rounded-lg border border-indigo-200 bg-indigo-50 p-3 text-[11px] text-slate-700 space-y-1">
-              <div>1. On <span className="font-mono font-semibold">gst.gov.in</span> &gt; My Profile &gt; Enable API Access = <strong className="text-[#4c3cce]">Yes (6 Hours)</strong>.</div>
+              <div>1. On <span className="font-mono font-semibold">services.gst.gov.in</span> &gt; View Profile &gt; Manage API Access &gt; Enable API Request = <strong className="text-[#4c3cce]">Yes</strong> &gt; Duration = <strong className="text-rose-700">30 days</strong> (<u>NOT</u> 6 hours!).</div>
+              <div className="text-[10px] text-amber-900">Choosing 6 hours causes GSTN error: <em>&ldquo;user expiry Duration is less than or equal to auth token expiry duration&rdquo;</em>.</div>
               <div>2. Company GSTIN: <span className="font-mono font-bold">{currentEntity?.gstin || "Not Set"}</span></div>
             </div>
             <div className="space-y-3">
@@ -2281,14 +2282,14 @@ export function GstWorkspacePanel({
               onCallGsp={callGsp}
               onOpenOtp={() => {
                 setSavedUsernameNotice(null);
-                setGstPortalUsername(entityFeatures.gstPortalUsername || currentEntity.eway_username || "");
+                setGstPortalUsername(entityFeatures.gstPortalUsername || "");
                 setShowOtpModal(true);
               }}
               onOpenApiSetup={() => {
                 setNicUsername(currentEntity.eway_username ?? "");
                 setShowNicModal(true);
               }}
-              savedGstPortalUsername={entityFeatures.gstPortalUsername || currentEntity.eway_username || ""}
+              savedGstPortalUsername={entityFeatures.gstPortalUsername || ""}
               testMode={testMode}
               initialReturnType={
                 reconTab === "gstr1_recon"
