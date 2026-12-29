@@ -107,7 +107,11 @@ TASK 3 — INCOME TAX COMPLIANCES, TDS, 3CB/3CD & ITR FILING
                   via HMAC HttpOnly cookie + timingSafeEqual, zero hardcoded secret in Git) on
                   Sign-Up, Email Sign-In, and Google OAuth.
                   + CPU-safe Donut & DocVQA extractor worker (scripts/donut_docvqa_extract.py)
-                  with 4-thread cap and 6 GiB MemAvailable safety guard.
+                  with 4-thread cap, 6 GiB MemAvailable guard & cached DocVQA encoder_outputs.
+                  Benchmarked on KVM-8 (4 threads, float32): cord-v2 2.11 GB RSS / 16.42s infer;
+                  docvqa 4.36 GB RSS / 160.93s uncached (now encoder-cached).
+                  + Step 0 onboarding service pre-selector (ITR Only / GST Only / GST+ITR+TDS /
+                  CA Suite / Full ERP + chips) saved directly in POST /api/accounting/bootstrap.
                   (Official ITD e-filing utility upload schema check remains manual.)
 
 ====================================================================

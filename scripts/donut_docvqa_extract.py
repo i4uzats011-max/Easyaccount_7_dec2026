@@ -147,12 +147,14 @@ def main() -> int:
     else:
         questions = args.question if args.question else DEFAULT_QUESTIONS
         answers = {}
-        for q in questions:
-            prompt = f"<s_docvqa><s_question>{q}</s_question><s_answer>"
-            decoder_input_ids = processor.tokenizer(prompt, add_special_tokens=False, return_tensors="pt").input_ids
-            with torch.inference_mode():
+        with torch.inference_mode():
+            # Cache Swin vision encoder output once across all DocVQA questions (~3-4x faster on CPU)
+            encoder_outputs = model.get_encoder()(pixel_values, return_dict=True)
+            for q in questions:
+                prompt = f"<s_docvqa><s_question>{q}</s_question><s_answer>"
+                decoder_input_ids = processor.tokenizer(prompt, add_special_tokens=False, return_tensors="pt").input_ids
                 outputs = model.generate(
-                    pixel_values,
+                    encoder_outputs=encoder_outputs,
                     decoder_input_ids=decoder_input_ids,
                     max_length=min(model.decoder.config.max_position_embeddings, args.max_tokens),
                     pad_token_id=processor.tokenizer.pad_token_id,
@@ -161,10 +163,10 @@ def main() -> int:
                     bad_words_ids=[[processor.tokenizer.unk_token_id]],
                     return_dict_in_generate=True,
                 )
-            seq = processor.batch_decode(outputs.sequences)[0]
-            seq = seq.replace(processor.tokenizer.eos_token, "").replace(processor.tokenizer.pad_token, "")
-            seq = re.sub(r"<.*?>", "", seq, count=1).strip()
-            answers[q] = processor.token2json(seq)
+                seq = processor.batch_decode(outputs.sequences)[0]
+                seq = seq.replace(processor.tokenizer.eos_token, "").replace(processor.tokenizer.pad_token, "")
+                seq = re.sub(r"<.*?>", "", seq, count=1).strip()
+                answers[q] = processor.token2json(seq)
         result = {"answers": answers}
 
     infer_s = round(time.perf_counter() - t1, 2)

@@ -415,6 +415,8 @@ export function SapErpApp({ initialData, initialSealedVouchers }: Props) {
   const [firstPincode, setFirstPincode] = useState("");
   const [firstBranchGst, setFirstBranchGst] = useState(false);
   const [firstGstin, setFirstGstin] = useState("");
+  const [firstWorkspaceMode, setFirstWorkspaceMode] = useState<DashboardMode>("FULL_ERP");
+  const [firstServices, setFirstServices] = useState<ComplianceServiceKey[]>(DEFAULT_COMPLIANCE_PROFILE.services);
   const [firstConstitution, setFirstConstitution] = useState<LegalConstitutionType>("PROPRIETORSHIP");
   const [firstFeatures, setFirstFeatures] = useState({
     inventory: true,
@@ -1070,10 +1072,13 @@ export function SapErpApp({ initialData, initialSealedVouchers }: Props) {
           supportCoAdminConsent: authorizeSupportCoAdmin,
           supportCoAdminEmail: authorizeSupportCoAdmin ? supportCoAdminEmail.trim().toLowerCase() : "",
           supportCoAdminRole,
+          workspaceMode: firstWorkspaceMode,
+          enabledServices: firstServices,
         }),
       });
       const json = await res.json().catch(() => ({}));
       if (!res.ok) throw new Error(json.error ?? "Failed to create business");
+      setComplianceProfile({ mode: firstWorkspaceMode, services: firstServices, updatedAt: new Date().toISOString() });
       setOrgName("");
       setOrgLegalName("");
       setFirstAddress("");
@@ -2045,6 +2050,82 @@ export function SapErpApp({ initialData, initialSealedVouchers }: Props) {
               </div>
             )}
             <form onSubmit={handleCreateTenant} className="mt-5 grid grid-cols-1 gap-4 sm:grid-cols-2 text-xs text-slate-900">
+              {/* Step 0: Pre-select Exact Workspace Mode & Services (e.g. ITR Only, GST+ITR, CA Suite, Full ERP) */}
+              <div className="sm:col-span-2 rounded-xl border border-slate-200 bg-slate-50/90 p-3.5 space-y-2.5">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <label className="font-bold text-slate-900 text-xs">
+                    Step 0: Choose Services for This Profile (Change anytime later)
+                  </label>
+                  <span className="rounded-full bg-indigo-50 border border-indigo-200 px-2 py-0.5 text-[10px] font-bold text-[#4c3cce]">
+                    {firstWorkspaceMode === "COMPLIANCE_SUITE" ? "Compliance Suite Only" : "Full ERP"} • {firstServices.length}/9
+                  </span>
+                </div>
+                <div className="flex flex-wrap gap-1.5 text-[11px]">
+                  {(
+                    [
+                      ["ITR Only", "COMPLIANCE_SUITE", ["itr"]],
+                      ["GST Only", "COMPLIANCE_SUITE", ["gst"]],
+                      ["GST + ITR + TDS", "COMPLIANCE_SUITE", ["gst", "itr", "tds"]],
+                      ["CA Suite (All Tax/MCA)", "COMPLIANCE_SUITE", ["gst", "itr", "tds", "audit", "roc", "cma", "sft", "xbrl"]],
+                      ["Full ERP + Compliance", "FULL_ERP", DEFAULT_COMPLIANCE_PROFILE.services],
+                    ] as Array<[string, DashboardMode, ComplianceServiceKey[]]>
+                  ).map(([lbl, m, svcs]) => {
+                    const active =
+                      firstWorkspaceMode === m &&
+                      firstServices.length === svcs.length &&
+                      svcs.every((k) => firstServices.includes(k));
+                    return (
+                      <button
+                        key={lbl}
+                        type="button"
+                        onClick={() => {
+                          setFirstWorkspaceMode(m);
+                          setFirstServices([...svcs]);
+                          setFirstFeatures((p) => ({
+                            ...p,
+                            inventory: svcs.includes("erp"),
+                            tds: svcs.includes("tds"),
+                            financialAccountingAdvanced: svcs.includes("audit") || svcs.includes("cma"),
+                          }));
+                        }}
+                        className={`rounded-lg border px-2.5 py-1 font-semibold transition ${
+                          active
+                            ? "bg-[#4c3cce] text-white border-[#4c3cce] shadow-sm"
+                            : "bg-white text-slate-700 border-slate-300 hover:border-[#4c3cce]"
+                        }`}
+                      >
+                        {lbl}
+                      </button>
+                    );
+                  })}
+                </div>
+                <div className="flex flex-wrap gap-1.5">
+                  {COMPLIANCE_SERVICE_CATALOG.map((svc) => {
+                    const on = firstServices.includes(svc.key);
+                    return (
+                      <button
+                        key={svc.key}
+                        type="button"
+                        onClick={() => {
+                          const next = on ? firstServices.filter((k) => k !== svc.key) : [...firstServices, svc.key];
+                          if (next.length === 0) return;
+                          setFirstServices(next);
+                          setFirstWorkspaceMode(next.includes("erp") ? "FULL_ERP" : "COMPLIANCE_SUITE");
+                        }}
+                        title={svc.description}
+                        className={`rounded-full border px-2.5 py-0.5 text-[11px] font-semibold transition ${
+                          on
+                            ? "border-emerald-300 bg-emerald-50 text-emerald-800"
+                            : "border-slate-200 bg-white text-slate-400 line-through"
+                        }`}
+                      >
+                        {svc.shortLabel}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+
               {/* Step 1: Always Ask GST Registration Status First */}
               <div className="sm:col-span-2 rounded-xl border border-indigo-200 bg-indigo-50/60 p-3.5 space-y-2.5">
                 <div className="flex flex-wrap items-center justify-between gap-2">

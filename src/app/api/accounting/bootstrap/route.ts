@@ -1,6 +1,6 @@
 import { NextResponse, connection } from "next/server";
 import { z } from "zod";
-import { db, entities, tenantMembers, tenants } from "@/db";
+import { db, entities, mlModelRegistry, tenantMembers, tenants } from "@/db";
 import {
   ensureTenantAccess,
   getBootstrapBundle,
@@ -9,6 +9,7 @@ import {
 } from "@/lib/accounting";
 import { requireSessionUser } from "@/lib/auth/server";
 import { DEFAULT_ENTITY_FEATURE_FLAGS, DEFAULT_PRIMARY_CURRENCY } from "@/lib/features";
+import { DEFAULT_COMPLIANCE_PROFILE } from "@/lib/compliance-suite";
 
 const currencySchema = z.object({
   code: z.string().min(2).max(8),
@@ -89,6 +90,11 @@ const createTenantSchema = z.object({
   supportCoAdminConsent: z.boolean().optional().default(false),
   supportCoAdminEmail: z.string().email().optional().or(z.literal("")),
   supportCoAdminRole: z.enum(["MASTER_ADMIN", "AUDITOR"]).optional().default("MASTER_ADMIN"),
+  workspaceMode: z.enum(["FULL_ERP", "COMPLIANCE_SUITE"]).optional().default("FULL_ERP"),
+  enabledServices: z
+    .array(z.enum(["erp", "gst", "itr", "tds", "audit", "roc", "cma", "sft", "xbrl"]))
+    .min(1)
+    .optional(),
 });
 
 export async function GET(request: Request) {
@@ -266,6 +272,31 @@ export async function POST(request: Request) {
       .returning();
 
     return { createdTenant: t, primaryEntity: ent, effectiveIsGstRegistered };
+  });
+
+  // Persist initial service-profile selection (e.g. ITR Only, GST+ITR, CA Suite, Full ERP)
+  const initialServices =
+    data.enabledServices && data.enabledServices.length > 0
+      ? Array.from(new Set(data.enabledServices))
+      : DEFAULT_COMPLIANCE_PROFILE.services;
+  const initialStore = {
+    profile: {
+      mode: data.workspaceMode,
+      services: initialServices,
+      updatedAt: new Date().toISOString(),
+    },
+    rocFilings: [],
+    cmaSnapshots: [],
+    transfers: [],
+    tasks: [],
+  };
+  await db.insert(mlModelRegistry).values({
+    model_key: `compliance_suite_store:${createdTenant.id}`,
+    parameters_json: JSON.stringify(initialStore),
+    parameters_jsonb: initialStore as unknown as Record<string, unknown>,
+    samples_trained: 0,
+    last_tuned_at: new Date(),
+    tuning_window: "COMPLIANCE_SUITE_JSONB",
   });
 
   await seedEntityDefaults(createdTenant.id, primaryEntity.id, "IN01", {
