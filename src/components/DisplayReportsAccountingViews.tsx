@@ -4,6 +4,7 @@ import { useState } from "react";
 import { BarChart3, ChevronDown, ChevronRight, Download, Search, SlidersHorizontal } from "lucide-react";
 import { fuzzyScoreText } from "@/lib/fuzzy-ledger-search";
 import { buildSafeCsv } from "@/lib/csv-safe";
+import { cancelOrDeleteVoucher, type VoucherRowAction } from "@/lib/voucher-actions";
 
 export function fmtInr(n: number | undefined | null): string {
   const v = Number(n || 0);
@@ -210,6 +211,8 @@ export function AccountingReportsRenderer({
   onChangeOutstandingsMode,
   activeVoucherType,
   searchQuery = "",
+  tenantId,
+  onVoucherMutated,
 }: {
   subReport: string;
   data: Record<string, unknown>;
@@ -231,7 +234,23 @@ export function AccountingReportsRenderer({
   onChangeOutstandingsMode: (m: "RECEIVABLE" | "PAYABLE" | "DEBTORS_GROUP" | "CREDITORS_GROUP" | "LEDGER") => void;
   activeVoucherType: string;
   searchQuery?: string;
+  tenantId?: string;
+  onVoucherMutated?: (msg: string) => void;
 }) {
+  const [rowBusyId, setRowBusyId] = useState<string | null>(null);
+  const [rowActionErr, setRowActionErr] = useState<string | null>(null);
+  const handleRowAction = async (action: VoucherRowAction, voucherId: string, voucherNo?: string) => {
+    if (!tenantId || !voucherId || rowBusyId) return;
+    setRowBusyId(voucherId);
+    setRowActionErr(null);
+    try {
+      const res = await cancelOrDeleteVoucher({ tenantId, voucherId, voucherNumber: voucherNo, action });
+      if (res.ok) onVoucherMutated?.(res.message);
+      else if (!res.aborted) setRowActionErr(res.error);
+    } finally {
+      setRowBusyId(null);
+    }
+  };
   const [selectedMonthFlow, setSelectedMonthFlow] = useState<number | null>(null);
   const [selectedStatAccountKey, setSelectedStatAccountKey] = useState<string | null>(null);
   const [expandedVchIds, setExpandedVchIds] = useState<Set<string>>(new Set());
@@ -1137,6 +1156,12 @@ export function AccountingReportsRenderer({
         {columnarEnabled && (
           <ColumnarRegisterAlterationBar config={columnarConfig} onChange={onSetColumnarConfig} onClose={onCloseColumnar} />
         )}
+        {rowActionErr && (
+          <div className="rounded-lg border border-rose-200 bg-rose-50 px-3 py-1.5 text-[11px] text-rose-800 flex items-center justify-between">
+            <span>{rowActionErr}</span>
+            <button type="button" onClick={() => setRowActionErr(null)} className="font-bold">×</button>
+          </div>
+        )}
         <div className="overflow-x-auto rounded-xl border border-slate-200">
           <table className="w-full text-[11px]">
             <thead className="bg-slate-100 border-b border-slate-200 text-slate-700 whitespace-nowrap">
@@ -1250,6 +1275,28 @@ export function AccountingReportsRenderer({
                           >
                             Alter
                           </button>
+                          {tenantId && r.status !== "CANCELLED" && (
+                            <button
+                              type="button"
+                              disabled={rowBusyId === id}
+                              onClick={() => void handleRowAction("cancel", id, String(r.voucherNumber || ""))}
+                              title="Cancel voucher (sets CANCELLED, keeps serial for GSTR-1 Table 13)"
+                              className="rounded border border-orange-300 bg-orange-50 px-1.5 py-0.5 text-[10px] font-semibold text-orange-900 hover:bg-orange-100 disabled:opacity-40"
+                            >
+                              Cancel
+                            </button>
+                          )}
+                          {tenantId && (
+                            <button
+                              type="button"
+                              disabled={rowBusyId === id}
+                              onClick={() => void handleRowAction("delete", id, String(r.voucherNumber || ""))}
+                              title="Permanently delete voucher (requires Delete permission)"
+                              className="rounded border border-rose-300 bg-rose-50 px-1.5 py-0.5 text-[10px] font-semibold text-rose-800 hover:bg-rose-100 disabled:opacity-40"
+                            >
+                              Del
+                            </button>
+                          )}
                         </div>
                       </td>
                     </tr>
@@ -1513,6 +1560,12 @@ export function AccountingReportsRenderer({
               <strong>₹{fmtInr(selLedger.closingBalance)} {selLedger.closingBalance >= 0 ? "Dr" : "Cr"}</strong>
             </span>
           </div>
+          {rowActionErr && (
+            <div className="px-3 py-1.5 bg-rose-50 border-b border-rose-200 text-[11px] text-rose-800 flex items-center justify-between">
+              <span>{rowActionErr}</span>
+              <button type="button" onClick={() => setRowActionErr(null)} className="font-bold">×</button>
+            </div>
+          )}
           <table className="w-full text-xs">
             <thead className="bg-slate-50 border-b border-slate-200">
               <tr>
@@ -1523,11 +1576,14 @@ export function AccountingReportsRenderer({
                 <th className="py-1.5 px-3 text-right">Debit</th>
                 <th className="py-1.5 px-3 text-right">Credit</th>
                 <th className="py-1.5 px-3 text-right">Running Bal</th>
+                {tenantId && <th className="py-1.5 px-2 text-right">Actions</th>}
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-100 font-mono">
-              {selVchs.map((sv, i) => (
-                <tr key={i} onClick={() => onOpenVoucher(String(sv.voucherId))} className="hover:bg-indigo-50/40 cursor-pointer">
+              {selVchs.map((sv, i) => {
+                const svId = String(sv.voucherId);
+                return (
+                <tr key={i} onClick={() => onOpenVoucher(svId)} className="hover:bg-indigo-50/40 cursor-pointer">
                   <td className="py-1.5 px-3">{String(sv.postingDate)}</td>
                   <td className="py-1.5 px-3 font-sans font-semibold">{String(sv.particulars)}</td>
                   <td className="py-1.5 px-3">{String(sv.voucherType)}</td>
@@ -1535,8 +1591,33 @@ export function AccountingReportsRenderer({
                   <td className="py-1.5 px-3 text-right">{Number(sv.debit) > 0 ? fmtInr(Number(sv.debit)) : "—"}</td>
                   <td className="py-1.5 px-3 text-right">{Number(sv.credit) > 0 ? fmtInr(Number(sv.credit)) : "—"}</td>
                   <td className="py-1.5 px-3 text-right font-bold">{fmtInr(Number(sv.runningBalance))} {Number(sv.runningBalance) >= 0 ? "Dr" : "Cr"}</td>
+                  {tenantId && (
+                    <td className="py-1.5 px-2 text-right whitespace-nowrap font-sans" onClick={(e) => e.stopPropagation()}>
+                      <div className="inline-flex items-center gap-1">
+                        {sv.status !== "CANCELLED" && (
+                          <button
+                            type="button"
+                            disabled={rowBusyId === svId}
+                            onClick={() => void handleRowAction("cancel", svId, String(sv.voucherNumber || ""))}
+                            className="rounded border border-orange-300 bg-orange-50 px-1.5 py-0.5 text-[10px] font-semibold text-orange-900 hover:bg-orange-100 disabled:opacity-40"
+                          >
+                            Cancel
+                          </button>
+                        )}
+                        <button
+                          type="button"
+                          disabled={rowBusyId === svId}
+                          onClick={() => void handleRowAction("delete", svId, String(sv.voucherNumber || ""))}
+                          className="rounded border border-rose-300 bg-rose-50 px-1.5 py-0.5 text-[10px] font-semibold text-rose-800 hover:bg-rose-100 disabled:opacity-40"
+                        >
+                          Del
+                        </button>
+                      </div>
+                    </td>
+                  )}
                 </tr>
-              ))}
+                );
+              })}
             </tbody>
           </table>
         </div>

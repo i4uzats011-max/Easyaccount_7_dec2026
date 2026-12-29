@@ -4,6 +4,7 @@ import { useCallback, useEffect, useState } from "react";
 import { csvSafeCell } from "@/lib/csv-safe";
 import { ArrowLeft, ChevronRight, Download, ExternalLink, Layers, RefreshCw, X } from "lucide-react";
 import { downloadLedgerStatementPdf, downloadTabularReportPdf } from "@/lib/ledger-pdf";
+import { cancelOrDeleteVoucher, type VoucherRowAction } from "@/lib/voucher-actions";
 
 export interface DrilldownTarget {
   sourceReport: string;
@@ -85,11 +86,13 @@ export function UniversalReportDrilldownModal({
   target,
   onClose,
   onOpenVoucherId,
+  onVoucherMutated,
 }: {
   tenantId: string;
   target: DrilldownTarget | null;
   onClose: () => void;
   onOpenVoucherId?: (voucherId: string) => void;
+  onVoucherMutated?: (msg: string) => void;
 }) {
   const [stack, setStack] = useState<Array<{ target: DrilldownTarget; month?: string; monthLabel?: string }>>([]);
   const [forwardStack, setForwardStack] = useState<Array<{ target: DrilldownTarget; month?: string; monthLabel?: string }>>([]);
@@ -98,6 +101,8 @@ export function UniversalReportDrilldownModal({
   const [error, setError] = useState<string | null>(null);
   const [selectedIdx, setSelectedIdx] = useState(0);
   const [expandedVoucherId, setExpandedVoucherId] = useState<string | null>(null);
+  const [busyVoucherId, setBusyVoucherId] = useState<string | null>(null);
+  const [actionMsg, setActionMsg] = useState<{ kind: "ok" | "err"; text: string } | null>(null);
 
   const [monthSummary, setMonthSummary] = useState<{
     isInventoryFlow?: boolean;
@@ -872,6 +877,18 @@ export function UniversalReportDrilldownModal({
                   Click / Enter on any voucher to open source voucher in Studio (Alt: click &quot;Show Effect&quot; for full Dr/Cr legs)
                 </div>
               </div>
+              {actionMsg && (
+                <div
+                  className={`rounded-lg border px-3 py-1.5 text-[11px] flex items-center justify-between ${
+                    actionMsg.kind === "err"
+                      ? "bg-rose-50 border-rose-200 text-rose-800"
+                      : "bg-emerald-50 border-emerald-200 text-emerald-800"
+                  }`}
+                >
+                  <span>{actionMsg.text}</span>
+                  <button type="button" onClick={() => setActionMsg(null)} className="font-bold">×</button>
+                </div>
+              )}
               <div className="border border-slate-200 rounded-xl overflow-x-auto">
                 <table className="w-full text-xs">
                   <thead className="bg-slate-100 text-slate-700 border-b border-slate-200">
@@ -950,19 +967,81 @@ export function UniversalReportDrilldownModal({
                             </td>
                             <td className="px-2.5 py-2 text-right font-mono align-top text-sky-900">{v.debit > 0 ? `₹${fmt(v.debit)}` : "—"}</td>
                             <td className="px-2.5 py-2 text-right font-mono align-top text-emerald-900">{v.credit > 0 ? `₹${fmt(v.credit)}` : "—"}</td>
-                            <td className="px-2.5 py-2 text-right align-top">
-                              <button
-                                type="button"
-                                onClick={() => {
-                                  if (onOpenVoucherId) {
-                                    onOpenVoucherId(v.voucherId);
-                                    onClose();
-                                  }
-                                }}
-                                className="inline-flex items-center gap-1 rounded-md bg-[#4c3cce] text-white px-2.5 py-1 text-[10px] font-bold hover:bg-[#3f31b8] whitespace-nowrap"
-                              >
-                                Open Voucher <ExternalLink className="h-3 w-3" />
-                              </button>
+                            <td className="px-2.5 py-2 text-right align-top whitespace-nowrap">
+                              <div className="inline-flex flex-wrap items-center justify-end gap-1" onClick={(e) => e.stopPropagation()}>
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    if (onOpenVoucherId) {
+                                      onOpenVoucherId(v.voucherId);
+                                      onClose();
+                                    }
+                                  }}
+                                  className="inline-flex items-center gap-1 rounded-md bg-[#4c3cce] text-white px-2 py-1 text-[10px] font-bold hover:bg-[#3f31b8] whitespace-nowrap"
+                                >
+                                  Open <ExternalLink className="h-3 w-3" />
+                                </button>
+                                {v.status !== "CANCELLED" && (
+                                  <button
+                                    type="button"
+                                    disabled={busyVoucherId === v.voucherId}
+                                    onClick={async () => {
+                                      setBusyVoucherId(v.voucherId);
+                                      setActionMsg(null);
+                                      try {
+                                        const res = await cancelOrDeleteVoucher({
+                                          tenantId,
+                                          voucherId: v.voucherId,
+                                          voucherNumber: v.voucherNumber,
+                                          action: "cancel" as VoucherRowAction,
+                                        });
+                                        if (res.ok) {
+                                          setActionMsg({ kind: "ok", text: res.message });
+                                          onVoucherMutated?.(res.message);
+                                          await fetchFrame();
+                                        } else if (!res.aborted) {
+                                          setActionMsg({ kind: "err", text: res.error });
+                                        }
+                                      } finally {
+                                        setBusyVoucherId(null);
+                                      }
+                                    }}
+                                    title="Cancel voucher (sets CANCELLED, keeps serial for GSTR-1 Table 13)"
+                                    className="rounded-md border border-amber-300 bg-amber-50 hover:bg-amber-100 px-1.5 py-1 text-[10px] font-bold text-amber-900 disabled:opacity-40"
+                                  >
+                                    Cancel
+                                  </button>
+                                )}
+                                <button
+                                  type="button"
+                                  disabled={busyVoucherId === v.voucherId}
+                                  onClick={async () => {
+                                    setBusyVoucherId(v.voucherId);
+                                    setActionMsg(null);
+                                    try {
+                                      const res = await cancelOrDeleteVoucher({
+                                        tenantId,
+                                        voucherId: v.voucherId,
+                                        voucherNumber: v.voucherNumber,
+                                        action: "delete" as VoucherRowAction,
+                                      });
+                                      if (res.ok) {
+                                        setActionMsg({ kind: "ok", text: res.message });
+                                        onVoucherMutated?.(res.message);
+                                        await fetchFrame();
+                                      } else if (!res.aborted) {
+                                        setActionMsg({ kind: "err", text: res.error });
+                                      }
+                                    } finally {
+                                      setBusyVoucherId(null);
+                                    }
+                                  }}
+                                  title="Permanently delete voucher (requires Delete permission)"
+                                  className="rounded-md border border-rose-300 bg-rose-50 hover:bg-rose-100 px-1.5 py-1 text-[10px] font-bold text-rose-800 disabled:opacity-40"
+                                >
+                                  Del
+                                </button>
+                              </div>
                             </td>
                           </tr>
                         );

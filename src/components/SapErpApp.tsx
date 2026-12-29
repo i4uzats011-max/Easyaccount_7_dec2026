@@ -5770,6 +5770,10 @@ export function SapErpApp({ initialData, initialSealedVouchers }: Props) {
                   }}
                   onNavigateTab={(t) => setActiveTab(t)}
                   onOpenSubCoReco={() => setShowSubCoRecoModal(true)}
+                  onVoucherChanged={(msg) => {
+                    setStatusBanner(msg);
+                    void reloadWorkspace();
+                  }}
                   onMakeEntryFromLedger={(opts) => {
                     const vt = opts.voucherType.toUpperCase();
                     if (vt === "PAYMENT" || vt === "RECEIPT" || vt === "CONTRA" || vt === "BANK") {

@@ -21,6 +21,7 @@ import {
   X,
 } from "lucide-react";
 import { UniversalReportDrilldownModal, type DrilldownTarget } from "./UniversalReportDrilldownModal";
+import { cancelOrDeleteVoucher, type VoucherRowAction } from "@/lib/voucher-actions";
 import type { Entity, GlAccount, InventoryItem, InventoryMovement, Voucher } from "@/db/schema";
 import {
   AUDITING_STANDARDS_SA_CATALOG,
@@ -138,6 +139,32 @@ export function FinancialsAndRegistersPanel({
   const [bsShowTxns, setBsShowTxns] = useState(true);
   const [bsShowClosing, setBsShowClosing] = useState(true);
   const [bsActionErr, setBsActionErr] = useState<string | null>(null);
+  const [regActionMsg, setRegActionMsg] = useState<{ kind: "ok" | "err"; text: string } | null>(null);
+  const [regBusyId, setRegBusyId] = useState<string | null>(null);
+
+  const handleRegisterVoucherAction = async (
+    action: VoucherRowAction,
+    voucherId: string,
+    voucherNumber?: string,
+    closeDrill?: boolean
+  ) => {
+    if (!tenantId || !voucherId || regBusyId) return;
+    setRegBusyId(voucherId);
+    setRegActionMsg(null);
+    try {
+      const res = await cancelOrDeleteVoucher({ tenantId, voucherId, voucherNumber, action });
+      if (res.ok) {
+        setRegActionMsg({ kind: "ok", text: res.message });
+        if (closeDrill) setDrillVoucher(null);
+        setRegRefreshSeq((s) => s + 1);
+        if (onCreatedVoucher) onCreatedVoucher();
+      } else if (!res.aborted) {
+        setRegActionMsg({ kind: "err", text: res.error });
+      }
+    } finally {
+      setRegBusyId(null);
+    }
+  };
   const [selectedCostItemId, setSelectedCostItemId] = useState<string | null>(null);
   const [internalRegTab, setInternalRegTab] = useState<RegisterSubTab>("all");
   const regTab = activeRegTab ?? internalRegTab;
@@ -2255,6 +2282,19 @@ export function FinancialsAndRegistersPanel({
             </form>
           )}
 
+          {regActionMsg && (
+            <div
+              className={`rounded-lg border px-3 py-1.5 text-xs flex items-center justify-between ${
+                regActionMsg.kind === "err"
+                  ? "bg-rose-50 border-rose-200 text-rose-800"
+                  : "bg-emerald-50 border-emerald-200 text-emerald-800"
+              }`}
+            >
+              <span>{regActionMsg.text}</span>
+              <button type="button" onClick={() => setRegActionMsg(null)} className="font-bold">×</button>
+            </div>
+          )}
+
           <div className="bg-white border border-slate-200 rounded-xl shadow-sm overflow-x-auto">
             {regTab === "stock" ? (
               <table className="w-full text-xs text-left">
@@ -2379,6 +2419,28 @@ export function FinancialsAndRegistersPanel({
                                 className="rounded border border-amber-300 bg-amber-50 px-1.5 py-0.5 text-[10px] font-semibold text-amber-900 hover:bg-amber-100"
                               >
                                 Alter
+                              </button>
+                            )}
+                            {tenantId && v.status !== "CANCELLED" && (
+                              <button
+                                type="button"
+                                disabled={regBusyId === v.id}
+                                onClick={() => void handleRegisterVoucherAction("cancel", v.id, v.voucher_number)}
+                                title="Cancel voucher (sets CANCELLED, keeps serial for GSTR-1 Table 13)"
+                                className="rounded border border-orange-300 bg-orange-50 px-1.5 py-0.5 text-[10px] font-semibold text-orange-900 hover:bg-orange-100 disabled:opacity-40"
+                              >
+                                Cancel
+                              </button>
+                            )}
+                            {tenantId && (
+                              <button
+                                type="button"
+                                disabled={regBusyId === v.id}
+                                onClick={() => void handleRegisterVoucherAction("delete", v.id, v.voucher_number)}
+                                title="Permanently delete voucher (requires Delete permission)"
+                                className="rounded border border-rose-300 bg-rose-50 px-1.5 py-0.5 text-[10px] font-semibold text-rose-800 hover:bg-rose-100 disabled:opacity-40"
+                              >
+                                Del
                               </button>
                             )}
                           </div>
@@ -2557,7 +2619,27 @@ export function FinancialsAndRegistersPanel({
                   <strong className="text-slate-800">{drillVoucher.voucher.status}</strong>
                 </p>
               </div>
-              <div className="flex items-center gap-2">
+              <div className="flex flex-wrap items-center gap-2">
+                {tenantId && drillVoucher.voucher.status !== "CANCELLED" && (
+                  <button
+                    type="button"
+                    disabled={regBusyId === drillVoucher.voucher.id}
+                    onClick={() => void handleRegisterVoucherAction("cancel", drillVoucher.voucher.id, drillVoucher.voucher.voucher_number, true)}
+                    className="rounded-lg border border-orange-300 bg-orange-50 px-2.5 py-1.5 font-semibold text-orange-900 hover:bg-orange-100 disabled:opacity-40"
+                  >
+                    Cancel Entry
+                  </button>
+                )}
+                {tenantId && (
+                  <button
+                    type="button"
+                    disabled={regBusyId === drillVoucher.voucher.id}
+                    onClick={() => void handleRegisterVoucherAction("delete", drillVoucher.voucher.id, drillVoucher.voucher.voucher_number, true)}
+                    className="rounded-lg border border-rose-300 bg-rose-50 px-2.5 py-1.5 font-semibold text-rose-800 hover:bg-rose-100 disabled:opacity-40"
+                  >
+                    Delete Entry
+                  </button>
+                )}
                 {onEditVoucher && (
                   <button
                     type="button"
@@ -2663,6 +2745,11 @@ export function FinancialsAndRegistersPanel({
         onOpenVoucherId={(vid) => {
           if (onOpenVoucherId) onOpenVoucherId(vid);
           else void openVoucherDrilldown(vid);
+        }}
+        onVoucherMutated={(msg) => {
+          setRegActionMsg({ kind: "ok", text: msg });
+          setRegRefreshSeq((s) => s + 1);
+          if (onCreatedVoucher) onCreatedVoucher();
         }}
       />
     </div>

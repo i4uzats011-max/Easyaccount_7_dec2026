@@ -20,6 +20,7 @@ import {
   X,
 } from "lucide-react";
 import { downloadLedgerStatementPdf } from "@/lib/ledger-pdf";
+import { cancelOrDeleteVoucher, type VoucherRowAction } from "@/lib/voucher-actions";
 
 export type QuickReportMode =
   | "reports_home"
@@ -222,6 +223,7 @@ export function QuickReportsHome({
   onOpenStockQuery,
   onMakeEntryFromLedger,
   onOpenSubCoReco,
+  onVoucherChanged,
 }: {
   mode: QuickReportMode;
   tenantId: string;
@@ -235,6 +237,7 @@ export function QuickReportsHome({
   onOpenStockQuery: (itemId: string, itemName: string) => void;
   onMakeEntryFromLedger?: (opts: { voucherType: string; entityId?: string; entityCode?: string; ledgerId?: string; ledgerName?: string; narration?: string }) => void;
   onOpenSubCoReco?: () => void;
+  onVoucherChanged?: (msg: string) => void;
 }) {
   const entityParam = entityScopeIds.length > 0 ? entityScopeIds.join(",") : "";
 
@@ -243,6 +246,31 @@ export function QuickReportsHome({
   const [loadMs, setLoadMs] = useState<number | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [refreshTick, setRefreshTick] = useState(0);
+  const [vchBusyId, setVchBusyId] = useState<string | null>(null);
+  const [vchModalMsg, setVchModalMsg] = useState<{ kind: "ok" | "err"; text: string } | null>(null);
+
+  const handleRowVoucherAction = useCallback(
+    async (action: VoucherRowAction, voucherId: string, voucherNumber?: string) => {
+      if (!tenantId || !voucherId || vchBusyId) return;
+      setVchBusyId(voucherId);
+      setVchModalMsg(null);
+      setError(null);
+      try {
+        const res = await cancelOrDeleteVoucher({ tenantId, voucherId, voucherNumber, action });
+        if (res.ok) {
+          setVchModalMsg({ kind: "ok", text: res.message });
+          setRefreshTick((n) => n + 1);
+          onVoucherChanged?.(res.message);
+        } else if (!res.aborted) {
+          setVchModalMsg({ kind: "err", text: res.error });
+          setError(res.error);
+        }
+      } finally {
+        setVchBusyId(null);
+      }
+    },
+    [tenantId, vchBusyId, onVoucherChanged]
+  );
 
   // All Ledgers state
   const [ledSearch, setLedSearch] = useState("");
@@ -670,7 +698,7 @@ export function QuickReportsHome({
       clearTimeout(timer);
       ctrl.abort();
     };
-  }, [histTarget, histTab, debHistSearch, histPage, histPageSize, tenantId, buildQs]);
+  }, [histTarget, histTab, debHistSearch, histPage, histPageSize, tenantId, buildQs, refreshTick]);
 
   // Lazy-fetch Master Audit Log for Alt+H Master Audit tab
   useEffect(() => {
@@ -2349,6 +2377,18 @@ export function QuickReportsHome({
               ) : stmtData ? (
                 <>
                   {renderPager(stmtPage, stmtData.totalCount, setStmtPage, stmtPageSize, setStmtPageSize)}
+                  {vchModalMsg && (
+                    <div
+                      className={`rounded-lg border px-3 py-1.5 text-[11px] flex items-center justify-between ${
+                        vchModalMsg.kind === "err"
+                          ? "bg-rose-50 border-rose-200 text-rose-800"
+                          : "bg-emerald-50 border-emerald-200 text-emerald-800"
+                      }`}
+                    >
+                      <span>{vchModalMsg.text}</span>
+                      <button type="button" onClick={() => setVchModalMsg(null)} className="font-bold">×</button>
+                    </div>
+                  )}
                   <div className="overflow-x-auto rounded-xl border border-slate-200">
                     <table className="w-full text-[11px]">
                       <thead className="bg-slate-100 border-b border-slate-200 text-slate-700 sticky top-0">
@@ -2361,6 +2401,7 @@ export function QuickReportsHome({
                           <th className="py-2 px-2 text-right font-mono">Debit</th>
                           <th className="py-2 px-2 text-right font-mono">Credit</th>
                           {stmtShowRunning && <th className="py-2 px-2.5 text-right font-mono">Balance</th>}
+                          <th className="py-2 px-2 text-right font-mono whitespace-nowrap">Actions</th>
                         </tr>
                       </thead>
                       <tbody className="divide-y divide-slate-100">
@@ -2380,11 +2421,12 @@ export function QuickReportsHome({
                               {fmtInr(stmtData.summary.openingNet)} {stmtData.summary.openingNet >= 0 ? "Dr" : "Cr"}
                             </td>
                           )}
+                          <td />
                         </tr>
 
                         {stmtData.rows.length === 0 ? (
                           <tr>
-                            <td colSpan={(stmtShowRunning ? 7 : 6) + (stmtData.isCombined ? 1 : 0)} className="py-8 text-center text-slate-400 space-y-2">
+                            <td colSpan={(stmtShowRunning ? 8 : 7) + (stmtData.isCombined ? 1 : 0)} className="py-8 text-center text-slate-400 space-y-2">
                               <div>No posted entries match {stmtFrom} → {stmtTo}{stmtVType !== "ALL" ? ` (${stmtVType})` : ""}.</div>
                               {stmtData.availableRange && (
                                 <button
@@ -2466,6 +2508,28 @@ export function QuickReportsHome({
                                   {fmtInr(ln.runningBalance)} {ln.runningBalance >= 0 ? "Dr" : "Cr"}
                                 </td>
                               )}
+                              <td className="py-1.5 px-2 text-right whitespace-nowrap" onClick={(e) => e.stopPropagation()}>
+                                <div className="inline-flex items-center gap-1">
+                                  <button
+                                    type="button"
+                                    disabled={vchBusyId === ln.voucherId}
+                                    onClick={() => void handleRowVoucherAction("cancel", ln.voucherId, ln.voucherNumber)}
+                                    title="Cancel voucher (sets CANCELLED, keeps serial for GSTR-1 Table 13)"
+                                    className="rounded border border-amber-300 bg-amber-50 hover:bg-amber-100 px-1.5 py-0.5 text-[10px] font-bold text-amber-900 disabled:opacity-40"
+                                  >
+                                    Cancel
+                                  </button>
+                                  <button
+                                    type="button"
+                                    disabled={vchBusyId === ln.voucherId}
+                                    onClick={() => void handleRowVoucherAction("delete", ln.voucherId, ln.voucherNumber)}
+                                    title="Permanently delete voucher (requires Delete permission)"
+                                    className="rounded border border-rose-300 bg-rose-50 hover:bg-rose-100 px-1.5 py-0.5 text-[10px] font-bold text-rose-800 disabled:opacity-40"
+                                  >
+                                    Del
+                                  </button>
+                                </div>
+                              </td>
                             </tr>
                           ))
                         )}
@@ -2646,6 +2710,18 @@ export function QuickReportsHome({
               ) : histTab === "voucher" ? (
                 <>
                   {renderPager(histPage, histData?.voucherTotalCount || 0, setHistPage, histPageSize, setHistPageSize)}
+                  {vchModalMsg && (
+                    <div
+                      className={`rounded-lg border px-3 py-1.5 text-[11px] flex items-center justify-between ${
+                        vchModalMsg.kind === "err"
+                          ? "bg-rose-50 border-rose-200 text-rose-800"
+                          : "bg-emerald-50 border-emerald-200 text-emerald-800"
+                      }`}
+                    >
+                      <span>{vchModalMsg.text}</span>
+                      <button type="button" onClick={() => setVchModalMsg(null)} className="font-bold">×</button>
+                    </div>
+                  )}
                   <div className="overflow-x-auto rounded-xl border border-slate-200">
                     <table className="w-full text-[11px]">
                       <thead className="bg-slate-100 border-b border-slate-200 text-slate-700">
@@ -2658,13 +2734,14 @@ export function QuickReportsHome({
                           <th className="py-2 px-2 text-right font-mono">Debit</th>
                           <th className="py-2 px-2 text-right font-mono">Credit</th>
                           <th className="py-2 px-2 text-left">Narration</th>
+                          <th className="py-2 px-2 text-right font-mono whitespace-nowrap">Actions</th>
                         </tr>
                       </thead>
                       <tbody className="divide-y divide-slate-100">
                         {histLoading && !histData ? (
-                          <tr><td colSpan={8} className="py-8 text-center text-slate-500"><Loader2 className="h-4 w-4 animate-spin inline mr-1.5" />Loading voucher-wise history...</td></tr>
+                          <tr><td colSpan={9} className="py-8 text-center text-slate-500"><Loader2 className="h-4 w-4 animate-spin inline mr-1.5" />Loading voucher-wise history...</td></tr>
                         ) : (histData?.vouchers?.length || 0) === 0 ? (
-                          <tr><td colSpan={8} className="py-8 text-center text-slate-400">No vouchers matched.</td></tr>
+                          <tr><td colSpan={9} className="py-8 text-center text-slate-400">No vouchers matched.</td></tr>
                         ) : (
                           histData!.vouchers.map((v) => (
                             <tr key={v.voucherId} onClick={() => onOpenVoucher(v.voucherId, "alter")} className="hover:bg-indigo-50/70 cursor-pointer">
@@ -2694,6 +2771,30 @@ export function QuickReportsHome({
                                 )}
                               </td>
                               <td className="py-1.5 px-2 text-slate-500 max-w-[220px] truncate">{v.narration}</td>
+                              <td className="py-1.5 px-2 text-right whitespace-nowrap" onClick={(e) => e.stopPropagation()}>
+                                <div className="inline-flex items-center gap-1">
+                                  {v.status !== "CANCELLED" && (
+                                    <button
+                                      type="button"
+                                      disabled={vchBusyId === v.voucherId}
+                                      onClick={() => void handleRowVoucherAction("cancel", v.voucherId, v.voucherNumber)}
+                                      title="Cancel voucher (sets CANCELLED, keeps serial for GSTR-1 Table 13)"
+                                      className="rounded border border-amber-300 bg-amber-50 hover:bg-amber-100 px-1.5 py-0.5 text-[10px] font-bold text-amber-900 disabled:opacity-40"
+                                    >
+                                      Cancel
+                                    </button>
+                                  )}
+                                  <button
+                                    type="button"
+                                    disabled={vchBusyId === v.voucherId}
+                                    onClick={() => void handleRowVoucherAction("delete", v.voucherId, v.voucherNumber)}
+                                    title="Permanently delete voucher (requires Delete permission)"
+                                    className="rounded border border-rose-300 bg-rose-50 hover:bg-rose-100 px-1.5 py-0.5 text-[10px] font-bold text-rose-800 disabled:opacity-40"
+                                  >
+                                    Del
+                                  </button>
+                                </div>
+                              </td>
                             </tr>
                           ))
                         )}

@@ -130,6 +130,7 @@ export function DisplayMoreReportsPanel({
   onOpenInStudio,
   onMakeEntryFromLedger,
   onOpenSubCoReco,
+  onVoucherChanged,
 }: {
   tenantId: string;
   entities: Entity[];
@@ -143,6 +144,7 @@ export function DisplayMoreReportsPanel({
   onOpenInStudio?: (voucherId: string) => void;
   onMakeEntryFromLedger?: (opts: { voucherType: string; entityId?: string; entityCode?: string; ledgerId?: string; ledgerName?: string; narration?: string }) => void;
   onOpenSubCoReco?: () => void;
+  onVoucherChanged?: (msg: string) => void;
 }) {
   const [activeId, setActiveId] = useState<string>(initialReportId || "reports_home");
   const [drillTarget, setDrillTarget] = useState<DrilldownTarget | null>(null);
@@ -178,6 +180,17 @@ export function DisplayMoreReportsPanel({
   const [entityScopeIds, setEntityScopeIds] = useState<string[]>(
     selectedEntityId && selectedEntityId !== "ALL" ? [selectedEntityId] : []
   );
+  // Mirror main-page selected company automatically instead of defaulting to All Consolidated
+  useEffect(() => {
+    const next = selectedEntityId && selectedEntityId !== "ALL" ? [selectedEntityId] : [];
+    const t = setTimeout(() => {
+      setEntityScopeIds((prev) => {
+        if (prev.length === next.length && prev.every((id, i) => id === next[i])) return prev;
+        return next;
+      });
+    }, 0);
+    return () => clearTimeout(t);
+  }, [selectedEntityId]);
   const [ledgerWise, setLedgerWise] = useState(false);
   const [showMonthly, setShowMonthly] = useState(false);
   const [columnarEnabled, setColumnarEnabled] = useState(false);
@@ -483,7 +496,15 @@ export function DisplayMoreReportsPanel({
           <div>
             <h2 className="text-sm font-bold leading-tight">{activeEntry.label}</h2>
             <div className="text-[10px] text-slate-300 font-mono">
-              {activeEntry.subGroup} • Period: {fromDate} → {toDate} • Scope: {entityScopeIds.length === 0 ? `All ${entities.length} Company(ies)` : `${entityScopeIds.length} Selected`}
+              {activeEntry.subGroup} • Period: {fromDate} → {toDate} • Scope:{" "}
+              {entityScopeIds.length === 0
+                ? `All ${entities.length} Company(ies)`
+                : entityScopeIds.length === 1
+                  ? (() => {
+                      const match = entities.find((e) => e.id === entityScopeIds[0]);
+                      return match ? `[${match.company_code}] ${match.name}` : "1 Selected";
+                    })()
+                  : `${entityScopeIds.length} Selected`}
             </div>
           </div>
         </div>
@@ -862,6 +883,11 @@ export function DisplayMoreReportsPanel({
               }}
               onMakeEntryFromLedger={onMakeEntryFromLedger}
               onOpenSubCoReco={onOpenSubCoReco}
+              onVoucherChanged={(msg) => {
+                setStatusMsg(msg);
+                setRefreshTick((n) => n + 1);
+                onVoucherChanged?.(msg);
+              }}
             />
           ) : (
           <>
@@ -1165,6 +1191,12 @@ export function DisplayMoreReportsPanel({
               outstandingsMode={outstandingsMode}
               onChangeOutstandingsMode={setOutstandingsMode}
               activeVoucherType={effectiveVoucherType}
+              tenantId={tenantId}
+              onVoucherMutated={(msg) => {
+                setStatusMsg(msg);
+                setRefreshTick((n) => n + 1);
+                onVoucherChanged?.(msg);
+              }}
             />
           )}
 
@@ -1286,6 +1318,11 @@ export function DisplayMoreReportsPanel({
           setOpenVoucherMode("alter");
           setOpenVoucherId(vid);
         }}
+        onVoucherMutated={(msg) => {
+          setStatusMsg(msg);
+          setRefreshTick((n) => n + 1);
+          onVoucherChanged?.(msg);
+        }}
       />
 
       {openVoucherId && (
@@ -1298,6 +1335,7 @@ export function DisplayMoreReportsPanel({
           onMutated={(msg) => {
             setStatusMsg(msg);
             setRefreshTick((n) => n + 1);
+            onVoucherChanged?.(msg);
           }}
         />
       )}
