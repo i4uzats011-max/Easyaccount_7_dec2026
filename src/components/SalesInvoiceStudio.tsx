@@ -78,7 +78,10 @@ import {
 } from "@/lib/invoice-pdf";
 import { downloadEwayBillPdf } from "@/lib/eway-pdf";
 import { buildNicBoeEwayBillJson, ICD_PORT_DIRECTORY, validateNicBoeEwayJson } from "@/lib/eway-boe-json";
-import { buildUniversalNicEwayBillJson } from "@/lib/eway-bill-catalog";
+import {
+  buildUniversalNicEwayBillJson,
+  resolveEwayDocDefaults,
+} from "@/lib/eway-bill-catalog";
 import { downloadNicEwayJsonBlob, stripBoeDescPrefix } from "@/lib/eway-period-json";
 import { InvoiceLivePreview } from "./InvoiceLivePreview";
 import { MyBillBookInvoiceCanvas } from "./MyBillBookInvoiceCanvas";
@@ -948,6 +951,17 @@ export function SalesInvoiceStudio({
   const [boeNumber, setBoeNumber] = useState("");
   const [boeDate, setBoeDate] = useState("");
   const [boePortCode, setBoePortCode] = useState("");
+  const [boePortAddress, setBoePortAddress] = useState("");
+  const [boeBlNo, setBoeBlNo] = useState("");
+  const [boeBlDate, setBoeBlDate] = useState("");
+  const [boeCountryOfOrigin, setBoeCountryOfOrigin] = useState("China");
+  const [boeType, setBoeType] = useState<"H" | "W" | "X">("H");
+  const [boeIgmNo, setBoeIgmNo] = useState("");
+  const [boeOocNo, setBoeOocNo] = useState("");
+  const [boeOocDate, setBoeOocDate] = useState("");
+  const [boeChaName, setBoeChaName] = useState("");
+  const [boeAdCode, setBoeAdCode] = useState("");
+  const [boePortOfLoading, setBoePortOfLoading] = useState("");
   const [importArchiveId, setImportArchiveId] = useState<string | null>(null);
   const [lastImportVectorMeta, setLastImportVectorMeta] = useState<{ model: string; dims: number } | null>(null);
   const [boeCbicRate, setBoeCbicRate] = useState("85.50");
@@ -1479,6 +1493,15 @@ export function SalesInvoiceStudio({
       setApplyAs2BoeLoading(false);
       setBoeNumber("");
       setBoeDate("");
+      setBoePortAddress("");
+      setBoeBlNo("");
+      setBoeBlDate("");
+      setBoeIgmNo("");
+      setBoeOocNo("");
+      setBoeOocDate("");
+      setBoeChaName("");
+      setBoeAdCode("");
+      setBoePortOfLoading("");
       setBoeBcdInr("");
       setBoeSwsInr("");
       setBoeCaidcInr("");
@@ -3230,6 +3253,13 @@ export function SalesInvoiceStudio({
     setBoeNumber(alteringVoucher.bill_of_entry_no || "");
     setBoeDate(alteringVoucher.bill_of_entry_date || "");
     setBoePortCode(alteringVoucher.port_code || "");
+    const altPortMeta = ICD_PORT_DIRECTORY[(alteringVoucher.port_code || "").trim().toUpperCase()];
+    setBoePortAddress(altPortMeta?.addr1 || "");
+    setBoeBlNo(alteringVoucher.bill_of_lading_no || "");
+    setBoeBlDate(alteringVoucher.bill_of_lading_date || "");
+    if (alteringVoucher.country_of_residence && alteringVoucher.country_of_residence !== "India") {
+      setBoeCountryOfOrigin(alteringVoucher.country_of_residence);
+    }
     if (alteringVoucher.voucher_type === "PURCHASE" && (alteringVoucher.is_import || alteringVoucher.bill_of_entry_no || alterIsForeign)) {
       setSelectedSeriesId("pur_import");
     } else if (alteringVoucher.voucher_type === "SALES" && alterIsExp) {
@@ -4395,6 +4425,15 @@ export function SalesInvoiceStudio({
       setApplyAs2BoeLoading(false);
       setBoeNumber("");
       setBoeDate("");
+      setBoePortAddress("");
+      setBoeBlNo("");
+      setBoeBlDate("");
+      setBoeIgmNo("");
+      setBoeOocNo("");
+      setBoeOocDate("");
+      setBoeChaName("");
+      setBoeAdCode("");
+      setBoePortOfLoading("");
       setBoeBcdInr("");
       setBoeSwsInr("");
       setBoeCaidcInr("");
@@ -5798,15 +5837,42 @@ export function SalesInvoiceStudio({
           isImport: Boolean(voucherType === "PURCHASE" && (isImportExportContext || activeSeries.id === "pur_import" || Boolean(boeNumber.trim()))),
           billOfEntryNo: voucherType === "PURCHASE" && (isImportExportContext || activeSeries.id === "pur_import" || Boolean(boeNumber.trim())) ? boeNumber.trim() : "",
           billOfEntryDate: voucherType === "PURCHASE" && (isImportExportContext || activeSeries.id === "pur_import" || Boolean(boeNumber.trim())) ? (boeDate.trim() || postingDate) : "",
-          portCode: isImportExportContext ? boePortCode.trim().toUpperCase() : "",
-          billOfLadingNo: isSales && isImportExportContext ? shippingBillNo.trim() : "",
+          portCode: isImportExportContext || activeSeries.id === "pur_import" || Boolean(boeNumber.trim()) ? boePortCode.trim().toUpperCase() : "",
+          billOfLadingNo: isSales && isImportExportContext ? shippingBillNo.trim() : boeBlNo.trim(),
+          billOfLadingDate: !isSales ? boeBlDate.trim() : "",
           importArchiveId: importArchiveId || undefined,
+          customsMeta:
+            !isSales && (isImportExportContext || activeSeries.id === "pur_import" || Boolean(boeNumber.trim()))
+              ? {
+                  portAddress: boePortAddress.trim() || ICD_PORT_DIRECTORY[boePortCode.trim().toUpperCase()]?.addr1 || "",
+                  portOfLoading: boePortOfLoading.trim(),
+                  challanNo: boeChallanNo.trim(),
+                  boeType,
+                  igmNo: boeIgmNo.trim(),
+                  oocNo: boeOocNo.trim(),
+                  oocDate: boeOocDate.trim(),
+                  chaName: boeChaName.trim(),
+                  adCode: boeAdCode.trim().toUpperCase(),
+                  countryOfOrigin: boeCountryOfOrigin.trim() || "China",
+                  bcdInr: computed.bcdAmt || 0,
+                  swsInr: computed.swsAmt || 0,
+                  caidcInr: computed.caidcAmt || 0,
+                  fineInr: computed.fineAmt || 0,
+                  igstInr: computed.boeIgstItcAmt || 0,
+                  cbicRate: Number(boeCbicRate) || computed.fxRate || 1,
+                }
+              : undefined,
           autoCreateMasters: true,
           serviceFromDate: serviceFromDate ? serviceFromDate : undefined,
           serviceToDate: serviceToDate ? serviceToDate : undefined,
           packingList:
             packingList.enabled && packingList.entries.length > 0 ? packingList : undefined,
-          countryOfResidence: isSales && (activeSeries.id === "export_sez" || isImportExportContext) ? "Overseas" : "India",
+          countryOfResidence:
+            isSales && (activeSeries.id === "export_sez" || isImportExportContext)
+              ? "Overseas"
+              : !isSales && (isImportExportContext || activeSeries.id === "pur_import" || Boolean(boeNumber.trim()))
+                ? boeCountryOfOrigin.trim() || "China"
+                : "India",
           gstRegistrationType:
             isSales && (activeSeries.id === "export_sez" || isImportExportContext)
               ? exportTaxMode === "WITH_IGST"
@@ -5823,7 +5889,7 @@ export function SalesInvoiceStudio({
                 ? exportTaxMode === "WITH_IGST"
                   ? "EXPWP"
                   : "EXPWOP"
-                : voucherType === "PURCHASE" && isImportExportContext
+                : voucherType === "PURCHASE" && (isImportExportContext || activeSeries.id === "pur_import" || Boolean(boeNumber.trim()))
                   ? "IMPG"
                   : isServiceJvPost && isGstActive && partyGstin
                     ? "B2B"
@@ -6320,6 +6386,11 @@ export function SalesInvoiceStudio({
       setBoeNumber(d.boeOrShippingBillNo || "");
       setBoeDate(d.boeOrShippingBillDate || "");
       setBoePortCode(d.portCode || "");
+      const impPMeta = ICD_PORT_DIRECTORY[(d.portCode || "").trim().toUpperCase()];
+      setBoePortAddress(d.portHeaderAddress || impPMeta?.addr1 || "");
+      setBoeBlNo(d.blNo || "");
+      if (d.countryOfOrigin) setBoeCountryOfOrigin(d.countryOfOrigin);
+      if (d.portOfDischarge && !boePortOfLoading) setBoePortOfLoading(d.portOfDischarge);
       setBoeFreightInsInr(String((d.freightInr || 0) + (d.insuranceInr || 0)));
       const useSeparateTally = containerDutyMode === "TALLY_XML_SEPARATE";
       const lineBcdSum = Number(d.lines.reduce((s, l) => s + Number(l.bcdAmountInr || 0), 0).toFixed(2));
@@ -8716,7 +8787,15 @@ export function SalesInvoiceStudio({
     }
   }
 
-  async function handleGenerateEwayBill(opts?: { testMode?: boolean; credsSavedJustNow?: boolean; partAOnly?: boolean }) {
+  async function handleGenerateEwayBill(opts?: {
+    testMode?: boolean;
+    credsSavedJustNow?: boolean;
+    partAOnly?: boolean;
+    supplyType?: "O" | "I";
+    subSupplyType?: string;
+    subSupplyDesc?: string;
+    docType?: "INV" | "BIL" | "BOE" | "CHL" | "CNT" | "OTH";
+  }) {
     if (!currentEntity) {
       const msg = "Select a company before generating an E-Way Bill.";
       setEwbError(msg);
@@ -8792,15 +8871,18 @@ export function SalesInvoiceStudio({
         (isSales ? billToState : entityStateCode);
       const salesHeadName = resolvedMainAccObj?.name || "";
       const ewbSubHint = `${alteringVoucher?.voucher_type || ""} ${savedInvoice?.voucher_sub_type || ""} ${alteringVoucher?.voucher_sub_type || ""} ${activeSeries?.name || ""} ${activeSeries?.docType || ""}`;
-      const ewbDocType = isImpBoe
-        ? "BOE"
-        : computed.isBillOfSupply
-          ? "BIL"
-          : /credit[_\s]*note/i.test(ewbSubHint)
-            ? "CNT"
-            : /challan/i.test(ewbSubHint)
-              ? "CHL"
-              : "INV";
+      const ewbDefaults = resolveEwayDocDefaults({
+        voucherType: alteringVoucher?.voucher_type || voucherType,
+        isSales,
+        isImportBoe: isImpBoe,
+        isExport: isSales && isImportExportContext,
+        isBillOfSupply: computed.isBillOfSupply,
+        isChallan: /challan/i.test(ewbSubHint),
+      });
+      const ewbSupplyType = opts?.supplyType ?? ewbDefaults.supplyType;
+      const ewbSubSupplyType = opts?.subSupplyType ?? ewbDefaults.subSupplyType;
+      const ewbSubSupplyDesc = opts?.subSupplyDesc ?? ewbDefaults.subSupplyDesc;
+      const ewbDocType = opts?.docType ?? ewbDefaults.docType;
 
       const impItemList = validRows.map((r) => {
         const erpItemName = r.description.trim();
@@ -8864,8 +8946,9 @@ export function SalesInvoiceStudio({
           gstin: (currentEntity.gstin || consigneeGstin || "").trim().toUpperCase(),
           testMode: isTest,
           partAOnly: isPartAOnlySubmit,
-          supplyType: isSales ? "O" : "I",
-          subSupplyType: isImpBoe ? "2" : isSales && isImportExportContext ? "3" : "1",
+          supplyType: ewbSupplyType,
+          subSupplyType: ewbSubSupplyType,
+          ...(ewbSubSupplyDesc ? { subSupplyDesc: ewbSubSupplyDesc } : {}),
           docType: ewbDocType,
           docNo: invNo,
           docDate,
@@ -13426,21 +13509,92 @@ export function SalesInvoiceStudio({
                 )}
               </div>
 
-              {/* Clean Compact Import Bill of Entry (BOE) Reference — Duty Calculator Only Shown When Explicitly Toggled */}
-              {isImportExportContext && !isSales && (
-                <div className="col-span-2 sm:col-span-3 rounded-lg border border-slate-200 bg-slate-50/80 p-2.5 space-y-2 text-[11px]">
+              {/* Complete Import Bill of Entry (BOE) Record for Accounting, E-Way Bill & GSTR-2A / 2B (IMPG) / IMS Reconciliation */}
+              {isImportExportContext && !isSales && (() => {
+                const impReady = Boolean(boeNumber.trim() && (boeDate.trim() || postingDate) && boePortCode.trim() && computed.assessableValueInr > 0 && computed.boeIgstItcAmt >= 0);
+                const missingFields = [
+                  !boeNumber.trim() ? "BOE No." : "",
+                  !(boeDate.trim() || postingDate) ? "BOE Date" : "",
+                  !boePortCode.trim() ? "Port Code" : "",
+                  computed.assessableValueInr <= 0 ? "Assessable Value" : "",
+                ].filter(Boolean);
+                return (
+                <div className="col-span-2 sm:col-span-3 rounded-lg border border-indigo-200 bg-indigo-50/40 p-2.5 space-y-2 text-[11px]">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <span className="text-[10px] font-extrabold uppercase tracking-wider text-indigo-950">
+                      Import Purchase (BOE) — Accounting, E-Way Bill &amp; GST Recon Record
+                    </span>
+                    <span className={`rounded-full px-2 py-0.5 text-[9.5px] font-bold border ${impReady ? "bg-emerald-100 text-emerald-900 border-emerald-300" : "bg-amber-100 text-amber-900 border-amber-300"}`}>
+                      {impReady ? "GSTR-2A / 2B / IMS: IMPG Ready ✓" : `Missing for Recon: ${missingFields.join(", ")}`}
+                    </span>
+                  </div>
                   <div className="grid grid-cols-1 sm:grid-cols-4 gap-2">
                     <div>
-                      <label className="block text-[10px] text-slate-600 font-semibold">Bill of Entry (BOE) No.</label>
-                      <input value={boeNumber} onChange={(e) => setBoeNumber(e.target.value)} placeholder="e.g. 1234567" className="w-full rounded border border-slate-300 bg-white px-2 py-1 font-mono" />
+                      <label className="block text-[10px] text-slate-600 font-semibold">Bill of Entry (BOE) No. *</label>
+                      <input value={boeNumber} onChange={(e) => setBoeNumber(e.target.value)} placeholder="e.g. 6029872" className="w-full rounded border border-slate-300 bg-white px-2 py-1 font-mono font-bold" />
                     </div>
                     <div>
-                      <label className="block text-[10px] text-slate-600 font-semibold">BOE Date (E-Way Doc Date)</label>
-                      <input type="date" value={boeDate} onChange={(e) => setBoeDate(e.target.value)} className="w-full rounded border border-slate-300 bg-white px-2 py-1 font-mono" />
+                      <label className="block text-[10px] text-slate-600 font-semibold">BOE Date (E-Way Doc Date) *</label>
+                      <input type="date" value={boeDate} onChange={(e) => setBoeDate(e.target.value)} className="w-full rounded border border-slate-300 bg-white px-2 py-1 font-mono font-bold" />
                     </div>
                     <div>
-                      <label className="block text-[10px] text-slate-600 font-semibold">Port Code</label>
-                      <input value={boePortCode} onChange={(e) => setBoePortCode(e.target.value.toUpperCase())} placeholder="INNSA1" className="w-full rounded border border-slate-300 bg-white px-2 py-1 font-mono uppercase" />
+                      <label className="block text-[10px] text-slate-600 font-semibold">Port Code / ID *</label>
+                      <input
+                        value={boePortCode}
+                        onChange={(e) => {
+                          const code = e.target.value.toUpperCase();
+                          setBoePortCode(code);
+                          const pm = ICD_PORT_DIRECTORY[code.trim()];
+                          if (pm) {
+                            setBoePortAddress(pm.addr1);
+                            setFromPincode(String(pm.pincode));
+                            setDispatchFromPincode(String(pm.pincode));
+                            setDispatchFromState(getGstStateName(String(pm.stateCode).padStart(2, "0")) || pm.place);
+                          }
+                        }}
+                        placeholder="INDEL4 / INCML6"
+                        className="w-full rounded border border-slate-300 bg-white px-2 py-1 font-mono font-bold uppercase"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-[10px] text-slate-600 font-semibold">BOE Type</label>
+                      <select value={boeType} onChange={(e) => setBoeType(e.target.value as "H" | "W" | "X")} className="w-full rounded border border-slate-300 bg-white px-2 py-1 font-semibold">
+                        <option value="H">H — Home Consumption</option>
+                        <option value="W">W — Warehouse (In-Bond)</option>
+                        <option value="X">X — Ex-Bond Clearance</option>
+                      </select>
+                    </div>
+                  </div>
+                  <div className="grid grid-cols-1 sm:grid-cols-4 gap-2">
+                    <div className="sm:col-span-2">
+                      <label className="block text-[10px] text-slate-600 font-semibold">Port Address (Auto-filled from Port Code)</label>
+                      <input value={boePortAddress} onChange={(e) => setBoePortAddress(e.target.value)} placeholder="PORT : IGI AIRPORT AIR CARGO COMPLEX, NEW DELHI" className="w-full rounded border border-slate-300 bg-white px-2 py-1" />
+                    </div>
+                    <div>
+                      <label className="block text-[10px] text-slate-600 font-semibold">Country of Origin</label>
+                      <input value={boeCountryOfOrigin} onChange={(e) => setBoeCountryOfOrigin(e.target.value)} placeholder="China" className="w-full rounded border border-slate-300 bg-white px-2 py-1" />
+                    </div>
+                    <div>
+                      <label className="block text-[10px] text-slate-600 font-semibold">TR-6 Duty Challan No.</label>
+                      <input value={boeChallanNo} onChange={(e) => setBoeChallanNo(e.target.value)} placeholder="2065084134" className="w-full rounded border border-slate-300 bg-white px-2 py-1 font-mono" />
+                    </div>
+                  </div>
+                  <div className="grid grid-cols-2 sm:grid-cols-5 gap-2">
+                    <div>
+                      <label className="block text-[10px] text-slate-600 font-semibold">MAWB / HAWB / BL No.</label>
+                      <input value={boeBlNo} onChange={(e) => setBoeBlNo(e.target.value.toUpperCase())} placeholder="92163763420" className="w-full rounded border border-slate-300 bg-white px-2 py-1 font-mono" />
+                    </div>
+                    <div>
+                      <label className="block text-[10px] text-slate-600 font-semibold">BL / AWB Date</label>
+                      <input type="date" value={boeBlDate} onChange={(e) => setBoeBlDate(e.target.value)} className="w-full rounded border border-slate-300 bg-white px-2 py-1 font-mono" />
+                    </div>
+                    <div>
+                      <label className="block text-[10px] text-slate-600 font-semibold">IGM / OOC No.</label>
+                      <input value={boeIgmNo} onChange={(e) => setBoeIgmNo(e.target.value)} placeholder="IGM / OOC #" className="w-full rounded border border-slate-300 bg-white px-2 py-1 font-mono" />
+                    </div>
+                    <div>
+                      <label className="block text-[10px] text-slate-600 font-semibold">CHA / Broker &amp; AD Code</label>
+                      <input value={boeChaName} onChange={(e) => setBoeChaName(e.target.value)} placeholder="SD LOGISTICS" className="w-full rounded border border-slate-300 bg-white px-2 py-1" />
                     </div>
                     <div className="flex items-end">
                       <button
@@ -13448,7 +13602,7 @@ export function SalesInvoiceStudio({
                         onClick={() => setShowBoeCalculator((v) => !v)}
                         className="w-full rounded border border-indigo-200 bg-white px-2 py-1 text-[10px] font-semibold text-[#4c3cce] hover:bg-indigo-50"
                       >
-                        {showBoeCalculator ? "Hide Duty Auto-Calc ▾" : "Optional: BCD / SWS / IGST Calc ▸"}
+                        {showBoeCalculator ? "Hide Duty Auto-Calc ▾" : "Optional: BCD / SWS / IGST ▸"}
                       </button>
                     </div>
                   </div>
@@ -13536,7 +13690,8 @@ export function SalesInvoiceStudio({
                     </div>
                   )}
                 </div>
-              )}
+                );
+              })()}
 
               {isImportExportContext && isSales && (
                 <div className="col-span-2 sm:col-span-3 rounded-lg border border-emerald-300 bg-emerald-50/70 p-2.5 grid grid-cols-1 sm:grid-cols-2 gap-2 items-center text-[11px]">
@@ -21793,14 +21948,56 @@ export function SalesInvoiceStudio({
         irnNo={savedInvoice?.irn_no || (alteringVoucher as { irn_no?: string } | null)?.irn_no || ""}
         irnAckNo={savedInvoice?.irn_ack_no || (alteringVoucher as { irn_ack_no?: string } | null)?.irn_ack_no || ""}
         irnAckDate={savedInvoice?.irn_ack_date || (alteringVoucher as { irn_ack_date?: string } | null)?.irn_ack_date || ""}
+        entityId={currentEntity?.id}
+        voucherType={alteringVoucher?.voucher_type || voucherType}
         isImportBoe={!isSales && (isImportExportContext || activeSeries.id === "pur_import" || Boolean(boeNumber.trim()))}
         boeDocNo={boeNumber || alteringVoucher?.bill_of_entry_no || savedInvoice?.bill_of_entry_no || ""}
         onChangeBoeDocNo={setBoeNumber}
         boeDate={boeDate || alteringVoucher?.bill_of_entry_date || savedInvoice?.bill_of_entry_date || postingDate}
         onChangeBoeDate={setBoeDate}
         boePortCode={boePortCode.trim().toUpperCase()}
+        onChangeBoePortCode={(code) => {
+          setBoePortCode(code);
+          const pm = ICD_PORT_DIRECTORY[code.trim().toUpperCase()];
+          if (pm) {
+            setBoePortAddress(pm.addr1);
+            setFromPincode(String(pm.pincode));
+            setDispatchFromPincode(String(pm.pincode));
+          }
+        }}
+        boePortAddress={boePortAddress}
+        onChangeBoePortAddress={setBoePortAddress}
+        boeChallanNo={boeChallanNo}
+        boeBlNo={boeBlNo}
         boeFineInr={computed.fineAmt}
         boeTotalIgstInr={computed.boeIgstItcAmt}
+        onEwbMetaUpdated={(patch) => {
+          if (patch.ewayBillNo !== undefined) setScannedEwayBillNo(patch.ewayBillNo);
+          setSavedInvoice((prev) =>
+            prev
+              ? {
+                  ...prev,
+                  ...(patch.ewayBillNo !== undefined ? { eway_bill_no: patch.ewayBillNo } : {}),
+                  ...(patch.ewayDate ? { eway_date: patch.ewayDate } : {}),
+                  ...(patch.ewayValidUntil ? { eway_valid_until: patch.ewayValidUntil } : {}),
+                }
+              : prev
+          );
+          const tId = savedInvoice?.id ?? alteringVoucher?.id;
+          if (tId) {
+            void fetch("/api/accounting/vouchers", {
+              method: "PATCH",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({
+                voucherId: tId,
+                tenantId,
+                ...(patch.ewayBillNo !== undefined ? { ewayBillNo: patch.ewayBillNo } : {}),
+                ...(patch.ewayDate ? { ewayDate: patch.ewayDate } : {}),
+                ...(patch.ewayValidUntil ? { ewayValidUntil: patch.ewayValidUntil } : {}),
+              }),
+            });
+          }
+        }}
         items={computed.rowDetails.map((r) => ({
           name: r.description || "Supply",
           desc: stripBoeDescPrefix(r.extraDescription) || r.description || "Supply",

@@ -56,6 +56,68 @@ export const EWAY_VEHICLE_TYPES = [
   { code: "O" as const, label: "Over Dimensional Cargo (ODC)" },
 ];
 
+export const EWAY_CANCEL_REASONS = [
+  { code: "1", label: "1 — Duplicate" },
+  { code: "2", label: "2 — Order Cancelled" },
+  { code: "3", label: "3 — Data Entry Mistake" },
+  { code: "4", label: "4 — Others" },
+] as const;
+
+export const EWAY_EXTEND_REASONS = [
+  { code: 1, label: "1 — Natural Calamity" },
+  { code: 2, label: "2 — Law and Order Situation" },
+  { code: 4, label: "4 — Transshipment" },
+  { code: 5, label: "5 — Accident" },
+  { code: 99, label: "99 — Others" },
+] as const;
+
+export const EWAY_TRANSIT_TYPES = [
+  { code: "R" as const, label: "R — Road" },
+  { code: "W" as const, label: "W — Warehouse" },
+  { code: "O" as const, label: "O — Others" },
+];
+
+/**
+ * Resolves NIC-valid supplyType / subSupplyType / docType defaults for Tax Invoice,
+ * Import BOE, Export, Credit Note (CNT / Sales Return), and Debit Note (OTH + Sub 8).
+ * Note: Official NIC E-Way Bill API rejects docType="DBN" — Debit Notes MUST use
+ * docType="OTH" + subSupplyType="8" + subSupplyDesc="Debit Note / Return" (or CHL/INV).
+ */
+export function resolveEwayDocDefaults(input: {
+  voucherType?: string;
+  isSales: boolean;
+  isImportBoe?: boolean;
+  isExport?: boolean;
+  isBillOfSupply?: boolean;
+  isChallan?: boolean;
+}): {
+  supplyType: "O" | "I";
+  subSupplyType: string;
+  subSupplyDesc: string;
+  docType: "INV" | "BIL" | "BOE" | "CHL" | "CNT" | "OTH";
+} {
+  const vt = String(input.voucherType || "").toUpperCase();
+  if (input.isImportBoe) {
+    return { supplyType: "I", subSupplyType: "2", subSupplyDesc: "", docType: "BOE" };
+  }
+  if (vt === "CREDIT_NOTE") {
+    return { supplyType: "I", subSupplyType: "7", subSupplyDesc: "", docType: "CNT" };
+  }
+  if (vt === "DEBIT_NOTE") {
+    return { supplyType: "O", subSupplyType: "8", subSupplyDesc: "Debit Note / Return", docType: "OTH" };
+  }
+  if (input.isExport && input.isSales) {
+    return { supplyType: "O", subSupplyType: "3", subSupplyDesc: "", docType: "INV" };
+  }
+  if (input.isBillOfSupply) {
+    return { supplyType: input.isSales ? "O" : "I", subSupplyType: "1", subSupplyDesc: "", docType: "BIL" };
+  }
+  if (input.isChallan) {
+    return { supplyType: input.isSales ? "O" : "I", subSupplyType: "4", subSupplyDesc: "", docType: "CHL" };
+  }
+  return { supplyType: input.isSales ? "O" : "I", subSupplyType: "1", subSupplyDesc: "", docType: "INV" };
+}
+
 export interface GenericEwayBuildInput {
   userGstin: string;
   supplyType: "O" | "I";

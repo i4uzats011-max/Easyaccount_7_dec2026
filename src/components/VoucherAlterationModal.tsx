@@ -1570,6 +1570,118 @@ export function VoucherAlterationModal({
               </a>
             )}
             {ewayBillNo && (
+              <>
+              <button
+                type="button"
+                onClick={async () => {
+                  const vHdr = data?.voucher;
+                  if (!vHdr) return;
+                  try {
+                    const res = await fetch("/api/gst/gsp", {
+                      method: "POST",
+                      headers: { "Content-Type": "application/json" },
+                      body: JSON.stringify({
+                        action: "ewaybill_pdf",
+                        entityId: vHdr.entity_id,
+                        ewaybillNo: ewayBillNo.replace(/\s+/g, ""),
+                        printType: "detailed",
+                        testMode: false,
+                      }),
+                    });
+                    const j = await res.json().catch(() => ({}));
+                    if (!res.ok || !j.pdfBase64) throw new Error(String(j.error || "Official NIC PDF unavailable"));
+                    const bin = atob(String(j.pdfBase64));
+                    const bytes = new Uint8Array(bin.length);
+                    for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+                    const blob = new Blob([bytes], { type: "application/pdf" });
+                    const url = URL.createObjectURL(blob);
+                    const a = document.createElement("a");
+                    a.href = url;
+                    a.download = `Official_EWB_${ewayBillNo.replace(/\s+/g, "")}.pdf`;
+                    document.body.appendChild(a);
+                    a.click();
+                    a.remove();
+                    setTimeout(() => URL.revokeObjectURL(url), 1500);
+                  } catch (err) {
+                    setError(err instanceof Error ? err.message : "Failed to fetch official NIC E-Way PDF");
+                  }
+                }}
+                className="inline-flex items-center gap-1 rounded-lg border border-indigo-300 bg-indigo-50 hover:bg-indigo-100 px-3 py-1.5 font-semibold text-indigo-900"
+              >
+                <Download className="h-3.5 w-3.5" /> Official NIC PDF
+              </button>
+              <button
+                type="button"
+                onClick={async () => {
+                  const vHdr = data?.voucher;
+                  if (!vHdr) return;
+                  const remStr = window.prompt(`Extend E-Way Bill ${ewayBillNo}\nEnter remaining distance (km):`, String(vHdr.distance_km || 100));
+                  if (!remStr) return;
+                  const reason = window.prompt("Extension reason remark (e.g. Transit delay):", "Transit delay extension");
+                  if (!reason) return;
+                  try {
+                    const res = await fetch("/api/gst/gsp", {
+                      method: "POST",
+                      headers: { "Content-Type": "application/json" },
+                      body: JSON.stringify({
+                        action: "ewaybill_extend",
+                        entityId: vHdr.entity_id,
+                        ewaybillNo: ewayBillNo.replace(/\s+/g, ""),
+                        fromPlace: vHdr.place_of_supply || "Delhi",
+                        fromPincode: vHdr.from_pincode || vHdr.to_pincode || "",
+                        remainingDistance: Number(remStr) || 100,
+                        consignmentStatus: vehicleNo.trim() ? "M" : "T",
+                        vehicleNo: vehicleNo.trim().toUpperCase(),
+                        transitType: "R",
+                        extensionReasonCode: 4,
+                        extensionRemark: reason,
+                        testMode: false,
+                      }),
+                    });
+                    const j = await res.json().catch(() => ({}));
+                    if (!res.ok) throw new Error(String(j.error || "Extension failed"));
+                    if (j.ewayValidUntil) setEwayValidUntil(String(j.ewayValidUntil));
+                    setError(null);
+                  } catch (err) {
+                    setError(err instanceof Error ? err.message : "E-Way Bill extension failed");
+                  }
+                }}
+                className="inline-flex items-center gap-1 rounded-lg border border-sky-300 bg-sky-50 hover:bg-sky-100 px-3 py-1.5 font-semibold text-sky-900"
+              >
+                <RefreshCw className="h-3.5 w-3.5" /> Extend EWB
+              </button>
+              <button
+                type="button"
+                onClick={async () => {
+                  const vHdr = data?.voucher;
+                  if (!vHdr) return;
+                  if (!window.confirm(`Cancel E-Way Bill ${ewayBillNo} on NIC portal? Allowed only within 24h and is irreversible.`)) return;
+                  const remark = window.prompt("Cancel reason remark:", "Data entry mistake") || "Data entry mistake";
+                  try {
+                    const res = await fetch("/api/gst/gsp", {
+                      method: "POST",
+                      headers: { "Content-Type": "application/json" },
+                      body: JSON.stringify({
+                        action: "ewaybill_cancel",
+                        entityId: vHdr.entity_id,
+                        ewaybillNo: ewayBillNo.replace(/\s+/g, ""),
+                        cancelReasonCode: "3",
+                        cancelRemark: remark,
+                        testMode: false,
+                      }),
+                    });
+                    const j = await res.json().catch(() => ({}));
+                    if (!res.ok) throw new Error(String(j.error || "Cancellation failed"));
+                    setEwayBillNo("");
+                    setError(null);
+                  } catch (err) {
+                    setError(err instanceof Error ? err.message : "E-Way Bill cancellation failed");
+                  }
+                }}
+                className="inline-flex items-center gap-1 rounded-lg border border-rose-300 bg-rose-50 hover:bg-rose-100 px-3 py-1.5 font-semibold text-rose-800"
+              >
+                <XCircle className="h-3.5 w-3.5" /> Cancel EWB
+              </button>
               <button
                 type="button"
                 onClick={() => {
@@ -1638,6 +1750,7 @@ export function VoucherAlterationModal({
               >
                 <Download className="h-3.5 w-3.5" /> E-Way PDF
               </button>
+              </>
             )}
             {publicShareId && (
               <a

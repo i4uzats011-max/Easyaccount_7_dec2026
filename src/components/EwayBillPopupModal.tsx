@@ -12,7 +12,13 @@ import {
   X,
 } from "lucide-react";
 import { evaluateVehicleCapacityAndInsurance } from "@/lib/domain-knowledge-model";
-import { buildUniversalNicEwayBillJson } from "@/lib/eway-bill-catalog";
+import {
+  EWAY_CANCEL_REASONS,
+  EWAY_EXTEND_REASONS,
+  EWAY_SUB_SUPPLY_TYPES,
+  EWAY_TRANSIT_TYPES,
+  buildUniversalNicEwayBillJson,
+} from "@/lib/eway-bill-catalog";
 import { buildNicBoeEwayBillJson, ICD_PORT_DIRECTORY } from "@/lib/eway-boe-json";
 import { downloadNicEwayJsonBlob } from "@/lib/eway-period-json";
 import {
@@ -98,7 +104,15 @@ export interface EwayBillPopupModalProps {
   // Actions
   onVerifyGstin: (target: "dispatch" | "ship" | "transporter", gstin: string) => Promise<void>;
   onSavePartAB: () => void;
-  onGenerateEway: (opts?: { testMode?: boolean; credsSavedJustNow?: boolean; partAOnly?: boolean }) => void;
+  onGenerateEway: (opts?: {
+    testMode?: boolean;
+    credsSavedJustNow?: boolean;
+    partAOnly?: boolean;
+    supplyType?: "O" | "I";
+    subSupplyType?: string;
+    subSupplyDesc?: string;
+    docType?: "INV" | "BIL" | "BOE" | "CHL" | "CNT" | "OTH";
+  }) => void;
   onGenerateEinvoice?: (opts?: { testMode?: boolean; credsSavedJustNow?: boolean; partAOnly?: boolean }) => void;
   irnNo?: string;
   irnAckNo?: string;
@@ -118,15 +132,29 @@ export interface EwayBillPopupModalProps {
   onDownloadNicPdf: () => void;
   onDownloadDetailedPdf: () => void;
   onClose: () => void;
-  // Import BOE E-Way JSON Overrides
+  // Import BOE E-Way JSON Overrides & Live Portal Actions (Official PDF / Details / Extend / Cancel)
+  entityId?: string;
+  voucherType?: string;
   isImportBoe?: boolean;
   boeDocNo?: string;
   onChangeBoeDocNo?: (v: string) => void;
   boeDate?: string;
   onChangeBoeDate?: (v: string) => void;
   boePortCode?: string;
+  onChangeBoePortCode?: (v: string) => void;
+  boePortAddress?: string;
+  onChangeBoePortAddress?: (v: string) => void;
+  boeChallanNo?: string;
+  boeBlNo?: string;
   boeFineInr?: number;
   boeTotalIgstInr?: number;
+  onEwbMetaUpdated?: (patch: {
+    ewayBillNo?: string;
+    ewayDate?: string;
+    ewayValidUntil?: string;
+    cancelled?: boolean;
+    cancelDate?: string;
+  }) => void;
   // Saved API Credentials (auto-reused across future E-Way Bills & E-Invoices)
   savedEwayUsername?: string;
   hasSavedEwayPassword?: boolean;
@@ -154,6 +182,30 @@ export function EwayBillPopupModal(props: EwayBillPopupModalProps) {
   const [credMsg, setCredMsg] = useState<string | null>(null);
   const [useSandboxMode, setUseSandboxMode] = useState(false);
   const [partAOnlyMode, setPartAOnlyMode] = useState(false);
+  const [activeEwbTab, setActiveEwbTab] = useState<"generate" | "official" | "extend" | "cancel">("generate");
+  const [docPresetOverride, setDocPresetOverride] = useState<"AUTO" | "INV" | "BOE" | "CNT" | "DBN" | "CHL" | "BIL" | "OTH">("AUTO");
+  const [supplyOverride, setSupplyOverride] = useState<"AUTO" | "O" | "I">("AUTO");
+  const [subSupplyOverride, setSubSupplyOverride] = useState<string>("");
+  const [subSupplyDescOverride, setSubSupplyDescOverride] = useState<string>("");
+  // Live NIC Actions state (Official PDF / Details / Extend / Cancel)
+  const [portalBusy, setPortalBusy] = useState(false);
+  const [portalMsg, setPortalMsg] = useState<string | null>(null);
+  const [portalErr, setPortalErr] = useState<string | null>(null);
+  const [liveDetails, setLiveDetails] = useState<Record<string, unknown> | null>(null);
+  // Extend Validity fields
+  const [extRemDist, setExtRemDist] = useState("");
+  const [extFromPlace, setExtFromPlace] = useState("");
+  const [extFromPin, setExtFromPin] = useState("");
+  const [extStatus, setExtStatus] = useState<"M" | "T">("M");
+  const [extTransitType, setExtTransitType] = useState<"R" | "W" | "O">("R");
+  const [extAddressLine1, setExtAddressLine1] = useState("");
+  const [extReasonCode, setExtReasonCode] = useState<number>(4);
+  const [extRemark, setExtRemark] = useState("");
+  const [extVehicleNo, setExtVehicleNo] = useState("");
+  // Cancel fields
+  const [cancelReasonCode, setCancelReasonCode] = useState<string>("3");
+  const [cancelRemark, setCancelRemark] = useState("");
+  const [cancelConfirmChecked, setCancelConfirmChecked] = useState(false);
   const [savedLocally, setSavedLocally] = useState<{ user: string; hasPass: boolean; hasKey: boolean } | null>(null);
   const [pendingAction, setPendingAction] = useState<"EWAY" | "IRN">("EWAY");
 
@@ -264,21 +316,206 @@ export function EwayBillPopupModal(props: EwayBillPopupModalProps) {
   const effFromPinForCheck = props.fromPincode || (impPortMeta ? String(impPortMeta.pincode) : "");
   const fromStateNum = indianPincodeToState(effFromPinForCheck)?.stateCode ?? impPortMeta?.stateCode ?? 0;
   const toStateNum = indianPincodeToState(props.toPincode)?.stateCode ?? 0;
+  // Resolve effective Supply / Sub-Supply / Doc Type (auto-supports BOE, Credit Note CNT, Debit Note OTH+8!)
+  const vtUpper = String(props.voucherType || "").toUpperCase();
+  const autoDocPreset: "INV" | "BOE" | "CNT" | "DBN" | "CHL" | "BIL" | "OTH" = props.isImportBoe
+    ? "BOE"
+    : vtUpper === "CREDIT_NOTE"
+      ? "CNT"
+      : vtUpper === "DEBIT_NOTE"
+        ? "DBN"
+        : "INV";
+  const activePreset = docPresetOverride === "AUTO" ? autoDocPreset : docPresetOverride;
+  const effDocType: "INV" | "BIL" | "BOE" | "CHL" | "CNT" | "OTH" =
+    activePreset === "DBN" ? "OTH" : activePreset;
+  const effSupplyType: "O" | "I" =
+    supplyOverride !== "AUTO"
+      ? supplyOverride
+      : activePreset === "BOE"
+        ? "I"
+        : activePreset === "CNT"
+          ? "I"
+          : activePreset === "DBN"
+            ? "O"
+            : props.isSales
+              ? "O"
+              : "I";
+  const effSubSupplyType: string =
+    subSupplyOverride ||
+    (activePreset === "BOE"
+      ? "2"
+      : activePreset === "CNT"
+        ? "7"
+        : activePreset === "DBN"
+          ? "8"
+          : "1");
+  const effSubSupplyDesc: string =
+    subSupplyDescOverride ||
+    (activePreset === "DBN" ? "Debit Note / Return" : effSubSupplyType === "8" ? "Others" : "");
+  const effectiveIsImportBoe = Boolean(props.isImportBoe || activePreset === "BOE");
+
+  async function callPortalAction(action: string, extra: Record<string, unknown>) {
+    setPortalBusy(true);
+    setPortalErr(null);
+    setPortalMsg(null);
+    try {
+      const res = await fetch("/api/gst/gsp", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          action,
+          entityId: props.entityId,
+          gstin: (props.isSales ? props.dispatchFromGstin : props.shipToGstin).trim().toUpperCase(),
+          testMode: useSandboxMode,
+          ...extra,
+        }),
+      });
+      const json = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        if (json.needsCredentials) setShowCredsPanel(true);
+        throw new Error(String(json.error || `Portal request failed (HTTP ${res.status})`));
+      }
+      return json as Record<string, unknown>;
+    } catch (err) {
+      setPortalErr(err instanceof Error ? err.message : "Portal request failed");
+      return null;
+    } finally {
+      setPortalBusy(false);
+    }
+  }
+
+  async function handleDownloadOfficialNicPdf(printType: "regular" | "detailed") {
+    const cleanEwb = props.ewayBillNo.replace(/\s+/g, "").trim();
+    if (!/^\d{12}$/.test(cleanEwb) && !useSandboxMode) {
+      setPortalErr("Enter a valid 12-digit E-Way Bill No. first (or enable Sandbox Test).");
+      return;
+    }
+    const json = await callPortalAction("ewaybill_pdf", {
+      ewaybillNo: cleanEwb || "351000000123",
+      printType,
+    });
+    if (!json) return;
+    const b64 = String(json.pdfBase64 || "").trim();
+    if (!b64) {
+      setPortalErr("Portal did not return PDF bytes. Verify credentials & E-Way Bill No.");
+      return;
+    }
+    try {
+      const bin = atob(b64);
+      const bytes = new Uint8Array(bin.length);
+      for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+      const blob = new Blob([bytes], { type: String(json.contentType || "application/pdf") });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = `Official_EWB_${cleanEwb || "TEST"}_${printType}.pdf`;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 1500);
+      setPortalMsg(`Downloaded Official NIC E-Way Bill PDF (${printType}) ✓`);
+    } catch {
+      setPortalErr("Could not decode PDF bytes from portal response.");
+    }
+  }
+
+  async function handleFetchLiveDetails(mode: "details" | "lookup") {
+    const cleanEwb = props.ewayBillNo.replace(/\s+/g, "").trim();
+    const json =
+      mode === "details"
+        ? await callPortalAction("ewaybill_details", { ewaybillNo: cleanEwb || (useSandboxMode ? "351000000123" : "") })
+        : await callPortalAction("ewaybill_lookup", {
+            docType: effDocType,
+            docNo: sanitizeNicDocNo(effectiveIsImportBoe ? props.boeDocNo || "" : props.invoiceNumber),
+            docDate: toDmyDateIst(effectiveIsImportBoe ? props.boeDate || props.invoiceDate : props.invoiceDate),
+          });
+    if (!json) return;
+    const raw = (json.gspResponse && typeof json.gspResponse === "object"
+      ? (json.gspResponse as Record<string, unknown>).data || json.gspResponse
+      : json) as Record<string, unknown>;
+    setLiveDetails(raw);
+    const foundNo = String(json.ewayBillNo || raw.ewaybill_no || raw.ewbNo || "").trim();
+    const foundDt = String(json.ewayDate || raw.ewaybill_date || raw.ewbDate || "").trim();
+    const foundValid = String(json.ewayValidUntil || raw.valid_upto || raw.validUpto || "").trim();
+    if (foundNo) {
+      props.onChangeEwayBillNo(foundNo);
+      props.onEwbMetaUpdated?.({
+        ewayBillNo: foundNo,
+        ...(foundDt ? { ewayDate: foundDt } : {}),
+        ...(foundValid ? { ewayValidUntil: foundValid } : {}),
+      });
+    }
+    setPortalMsg(foundNo ? `Fetched live NIC record for EWB ${foundNo}${foundValid ? ` • Valid upto ${foundValid}` : ""} ✓` : "Fetched portal response ✓");
+  }
+
+  async function handleExtendValidity() {
+    const cleanEwb = props.ewayBillNo.replace(/\s+/g, "").trim();
+    const fromPin = normalizePincode(extFromPin || props.fromPincode || props.toPincode);
+    const fromPlace = (extFromPlace || props.pinDistanceMeta?.fromPlace || props.dispatchFromState || "").trim();
+    const fromSt = indianPincodeToState(fromPin)?.stateCode ?? fromStateNum;
+    const veh = sanitizeNicVehicleNo(extVehicleNo || props.vehicleNo);
+    const json = await callPortalAction("ewaybill_extend", {
+      ewaybillNo: cleanEwb || (useSandboxMode ? "351000000123" : ""),
+      fromPlace,
+      fromPincode: fromPin,
+      fromState: fromSt,
+      remainingDistance: Number(extRemDist || props.distanceKm || 0),
+      consignmentStatus: extStatus,
+      vehicleNo: extStatus === "M" ? veh : "",
+      transitType: extStatus === "T" ? extTransitType : undefined,
+      addressLine1: extAddressLine1.trim() || undefined,
+      transMode: props.transMode || "1",
+      transDocNo: props.lrNo.trim() || undefined,
+      extensionReasonCode: extReasonCode,
+      extensionRemark: extRemark.trim() || "Transit delay extension",
+    });
+    if (!json) return;
+    const newValid = String(json.ewayValidUntil || "").trim();
+    props.onEwbMetaUpdated?.({
+      ewayBillNo: cleanEwb || String(json.ewayBillNo || ""),
+      ...(newValid ? { ewayValidUntil: newValid } : {}),
+    });
+    setPortalMsg(`E-Way Bill ${cleanEwb} validity extended${newValid ? ` — New Valid Upto: ${newValid}` : ""} ✓`);
+  }
+
+  async function handleCancelEwb() {
+    const cleanEwb = props.ewayBillNo.replace(/\s+/g, "").trim();
+    if (!cancelConfirmChecked) {
+      setPortalErr("Tick the confirmation checkbox first — cancellation is irreversible.");
+      return;
+    }
+    const json = await callPortalAction("ewaybill_cancel", {
+      ewaybillNo: cleanEwb || (useSandboxMode ? "351000000123" : ""),
+      cancelReasonCode,
+      cancelRemark: cancelRemark.trim() || "Cancelled by taxpayer",
+    });
+    if (!json) return;
+    const cdt = String(json.cancelDate || "").trim();
+    props.onEwbMetaUpdated?.({
+      ewayBillNo: "",
+      cancelled: true,
+      ...(cdt ? { cancelDate: cdt } : {}),
+    });
+    setCancelConfirmChecked(false);
+    setPortalMsg(`E-Way Bill ${cleanEwb} CANCELLED on NIC${cdt ? ` (${cdt})` : ""} ✓`);
+  }
+
   const preflightItems =
     props.items && props.items.length > 0
       ? props.items.map((it) => ({ hsnCode: it.hsnCode, taxableAmount: it.taxableAmount, productName: it.name }))
       : [{ hsnCode: "0000", taxableAmount: props.taxableTotal, productName: "Invoice Items" }];
   const preflight = validateEwayPreflight({
-    supplyType: props.isSales ? "O" : "I",
-    subSupplyType: props.isImportBoe ? "2" : "1",
-    docType: props.isImportBoe ? "BOE" : "INV",
-    docNo: props.isImportBoe ? props.boeDocNo || "" : props.invoiceNumber,
-    docDate: toDmyDateIst(props.isImportBoe ? props.boeDate || props.invoiceDate : props.invoiceDate),
-    fromGstin: props.isImportBoe ? "URP" : props.dispatchFromGstin.trim().toUpperCase(),
+    supplyType: effSupplyType,
+    subSupplyType: effSubSupplyType,
+    subSupplyDesc: effSubSupplyDesc,
+    docType: effDocType,
+    docNo: effectiveIsImportBoe ? props.boeDocNo || "" : props.invoiceNumber,
+    docDate: toDmyDateIst(effectiveIsImportBoe ? props.boeDate || props.invoiceDate : props.invoiceDate),
+    fromGstin: effectiveIsImportBoe ? "URP" : props.dispatchFromGstin.trim().toUpperCase(),
     fromAddr1: props.dispatchFromAddress || impPortMeta?.addr1 || "",
     fromPlace: props.pinDistanceMeta?.fromPlace || impPortMeta?.place || props.dispatchFromState || props.dispatchFromAddress,
     fromPincode: effFromPinForCheck,
-    fromStateCode: props.isImportBoe ? 99 : fromStateNum,
+    fromStateCode: effectiveIsImportBoe ? 99 : fromStateNum,
     toGstin: props.shipToGstin.trim().toUpperCase(),
     toAddr1: props.shipToAddress,
     toPlace: props.pinDistanceMeta?.toPlace || props.shipToState || props.shipToAddress,
@@ -411,9 +648,10 @@ export function EwayBillPopupModal(props: EwayBillPopupModalProps) {
     }
     return buildUniversalNicEwayBillJson({
       userGstin: (props.isSales ? props.dispatchFromGstin : props.shipToGstin).trim().toUpperCase() || "URP",
-      supplyType: props.isSales ? "O" : "I",
-      subSupplyType: 1,
-      docType: "INV",
+      supplyType: effSupplyType,
+      subSupplyType: Number(effSubSupplyType) || 1,
+      subSupplyDesc: effSubSupplyDesc || undefined,
+      docType: effDocType,
       docNo: sanitizeNicDocNo(props.invoiceNumber) || props.invoiceNumber,
       docDateIso: props.invoiceDate,
       transType: 1,
@@ -699,38 +937,405 @@ export function EwayBillPopupModal(props: EwayBillPopupModalProps) {
             </div>
           )}
 
-          {props.isImportBoe && (
-            <div className="rounded-xl border border-indigo-200 bg-indigo-50/70 p-3 flex flex-wrap items-end gap-3">
-              <div className="text-[10.5px] font-extrabold uppercase tracking-wider text-indigo-950 w-full sm:w-auto sm:self-center">
-                Document Details (docType: BOE)
+          {/* 4-Tab Action Bar: Generate | Official Original PDF & Details | Extend | Cancel */}
+          <div className="flex flex-wrap gap-1.5 border-b border-slate-200 pb-2">
+            {(
+              [
+                { id: "generate", label: "1. Generate / Part-A & B" },
+                { id: "official", label: "2. Original NIC PDF & Details" },
+                { id: "extend", label: "3. Extend Validity (8h)" },
+                { id: "cancel", label: "4. Cancel EWB (<24h)" },
+              ] as const
+            ).map((t) => (
+              <button
+                key={t.id}
+                type="button"
+                onClick={() => {
+                  setActiveEwbTab(t.id);
+                  setPortalErr(null);
+                  setPortalMsg(null);
+                }}
+                className={`rounded-lg px-3 py-1.5 text-[11px] font-bold border transition ${
+                  activeEwbTab === t.id
+                    ? t.id === "cancel"
+                      ? "bg-rose-600 text-white border-rose-700"
+                      : "bg-[#4c3cce] text-white border-[#3f31b8]"
+                    : "bg-slate-50 text-slate-700 border-slate-200 hover:bg-slate-100"
+                }`}
+              >
+                {t.label}
+              </button>
+            ))}
+          </div>
+
+          {portalMsg && (
+            <div className="rounded-xl border border-emerald-300 bg-emerald-50 px-3.5 py-2 text-[11px] font-bold text-emerald-900">
+              {portalMsg}
+            </div>
+          )}
+          {portalErr && (
+            <div role="alert" className="rounded-xl border border-rose-300 bg-rose-50 px-3.5 py-2 text-[11px] font-bold text-rose-900">
+              {portalErr}
+            </div>
+          )}
+
+          {activeEwbTab === "official" && (
+            <div className="rounded-xl border border-indigo-200 bg-indigo-50/40 p-4 space-y-3">
+              <div className="text-[11px] font-extrabold uppercase tracking-wider text-indigo-950">
+                Fetch Official Original E-Way Bill PDF &amp; Live Portal Record (NIC / GSP)
               </div>
-              <label className="space-y-0.5 flex-1 min-w-[160px]">
-                <span className="block text-[10px] font-bold text-indigo-900">
-                  Document No. = BOE No. *
-                </span>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                <button
+                  type="button"
+                  disabled={portalBusy}
+                  onClick={() => void handleDownloadOfficialNicPdf("regular")}
+                  className="inline-flex items-center justify-center gap-1.5 rounded-lg bg-[#4c3cce] px-4 py-2.5 text-xs font-bold text-white hover:bg-[#3f31b8] disabled:opacity-50"
+                >
+                  <FileDown className="h-4 w-4" />
+                  {portalBusy ? "Fetching..." : "Download Official NIC PDF (Regular)"}
+                </button>
+                <button
+                  type="button"
+                  disabled={portalBusy}
+                  onClick={() => void handleDownloadOfficialNicPdf("detailed")}
+                  className="inline-flex items-center justify-center gap-1.5 rounded-lg bg-emerald-600 px-4 py-2.5 text-xs font-bold text-white hover:bg-emerald-500 disabled:opacity-50"
+                >
+                  <FileDown className="h-4 w-4" />
+                  {portalBusy ? "Fetching..." : "Download Official NIC PDF (Detailed)"}
+                </button>
+                <button
+                  type="button"
+                  disabled={portalBusy}
+                  onClick={() => void handleFetchLiveDetails("details")}
+                  className="inline-flex items-center justify-center gap-1.5 rounded-lg border border-indigo-300 bg-white px-4 py-2 text-xs font-bold text-indigo-900 hover:bg-indigo-50 disabled:opacity-50"
+                >
+                  <RefreshCw className={`h-3.5 w-3.5 ${portalBusy ? "animate-spin" : ""}`} />
+                  Fetch Live Details by EWB No.
+                </button>
+                <button
+                  type="button"
+                  disabled={portalBusy}
+                  onClick={() => void handleFetchLiveDetails("lookup")}
+                  className="inline-flex items-center justify-center gap-1.5 rounded-lg border border-amber-300 bg-amber-50 px-4 py-2 text-xs font-bold text-amber-950 hover:bg-amber-100 disabled:opacity-50"
+                >
+                  <ShieldCheck className="h-3.5 w-3.5" />
+                  Lookup EWB by Doc ({effDocType} #{effectiveIsImportBoe ? props.boeDocNo || "—" : props.invoiceNumber})
+                </button>
+              </div>
+              {liveDetails && (
+                <pre className="max-h-56 overflow-auto rounded-lg border border-slate-300 bg-slate-950 p-3 text-[10px] font-mono text-emerald-200">
+                  {JSON.stringify(liveDetails, null, 2)}
+                </pre>
+              )}
+              <div className="text-[10.5px] text-slate-600">
+                Calls official <code>POST /v1/ewaybill/pdf</code> (`format: &quot;base64&quot;`) &amp; <code>/v1/ewaybill/details</code> so you get the genuine government printout directly from NIC (with QR, validity &amp; status).
+              </div>
+            </div>
+          )}
+
+          {activeEwbTab === "extend" && (
+            <div className="rounded-xl border border-sky-200 bg-sky-50/50 p-4 space-y-3">
+              <div className="text-[11px] font-extrabold uppercase tracking-wider text-sky-950">
+                Extend E-Way Bill Validity (Window: 8 Hours Before to 8 Hours After Expiry)
+              </div>
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+                <label className="space-y-0.5">
+                  <span className="block text-[10px] font-bold text-slate-700">Remaining Distance (km) *</span>
+                  <input
+                    type="number"
+                    min={1}
+                    max={4000}
+                    value={extRemDist}
+                    onChange={(e) => setExtRemDist(e.target.value)}
+                    placeholder={props.distanceKm || "e.g. 120"}
+                    className="w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 font-mono text-xs"
+                  />
+                </label>
+                <label className="space-y-0.5">
+                  <span className="block text-[10px] font-bold text-slate-700">Current From Place *</span>
+                  <input
+                    value={extFromPlace}
+                    onChange={(e) => setExtFromPlace(e.target.value)}
+                    placeholder={props.pinDistanceMeta?.fromPlace || "e.g. New Delhi"}
+                    className="w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs"
+                  />
+                </label>
+                <label className="space-y-0.5">
+                  <span className="block text-[10px] font-bold text-slate-700">Current From PIN (6-digit) *</span>
+                  <input
+                    maxLength={6}
+                    value={extFromPin}
+                    onChange={(e) => setExtFromPin(normalizePincode(e.target.value))}
+                    placeholder={props.fromPincode || "e.g. 110037"}
+                    className="w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 font-mono text-xs font-bold"
+                  />
+                </label>
+                <label className="space-y-0.5">
+                  <span className="block text-[10px] font-bold text-slate-700">Consignment Status *</span>
+                  <select
+                    value={extStatus}
+                    onChange={(e) => setExtStatus(e.target.value as "M" | "T")}
+                    className="w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs font-semibold"
+                  >
+                    <option value="M">M — In Movement (Vehicle Moving)</option>
+                    <option value="T">T — In Transit (Warehouse / Parked)</option>
+                  </select>
+                </label>
+                {extStatus === "M" ? (
+                  <label className="space-y-0.5">
+                    <span className="block text-[10px] font-bold text-slate-700">Vehicle No. *</span>
+                    <input
+                      value={extVehicleNo}
+                      onChange={(e) => setExtVehicleNo(e.target.value.toUpperCase())}
+                      placeholder={props.vehicleNo || "e.g. DL01AB1234"}
+                      className="w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 font-mono text-xs uppercase"
+                    />
+                  </label>
+                ) : (
+                  <label className="space-y-0.5">
+                    <span className="block text-[10px] font-bold text-slate-700">Transit Type *</span>
+                    <select
+                      value={extTransitType}
+                      onChange={(e) => setExtTransitType(e.target.value as "R" | "W" | "O")}
+                      className="w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs font-semibold"
+                    >
+                      {EWAY_TRANSIT_TYPES.map((tt) => (
+                        <option key={tt.code} value={tt.code}>{tt.label}</option>
+                      ))}
+                    </select>
+                  </label>
+                )}
+                <label className="space-y-0.5">
+                  <span className="block text-[10px] font-bold text-slate-700">Extension Reason Code *</span>
+                  <select
+                    value={extReasonCode}
+                    onChange={(e) => setExtReasonCode(Number(e.target.value))}
+                    className="w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs font-semibold"
+                  >
+                    {EWAY_EXTEND_REASONS.map((r) => (
+                      <option key={r.code} value={r.code}>{r.label}</option>
+                    ))}
+                  </select>
+                </label>
+                <label className="space-y-0.5 sm:col-span-2">
+                  <span className="block text-[10px] font-bold text-slate-700">Extension Remark *</span>
+                  <input
+                    value={extRemark}
+                    onChange={(e) => setExtRemark(e.target.value)}
+                    placeholder="e.g. Heavy highway traffic / vehicle breakdown"
+                    className="w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs"
+                  />
+                </label>
+                {extStatus === "T" && (
+                  <label className="space-y-0.5">
+                    <span className="block text-[10px] font-bold text-slate-700">Current Warehouse / Location</span>
+                    <input
+                      value={extAddressLine1}
+                      onChange={(e) => setExtAddressLine1(e.target.value)}
+                      placeholder="Transit address line 1"
+                      className="w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs"
+                    />
+                  </label>
+                )}
+              </div>
+              <button
+                type="button"
+                disabled={portalBusy}
+                onClick={() => void handleExtendValidity()}
+                className="rounded-lg bg-sky-700 px-4 py-2 text-xs font-bold text-white hover:bg-sky-600 disabled:opacity-50"
+              >
+                {portalBusy ? "Extending..." : "Extend E-Way Bill Validity"}
+              </button>
+            </div>
+          )}
+
+          {activeEwbTab === "cancel" && (
+            <div className="rounded-xl border-2 border-rose-300 bg-rose-50/70 p-4 space-y-3">
+              <div className="text-[11px] font-extrabold uppercase tracking-wider text-rose-900">
+                Cancel E-Way Bill (Irreversible — Strictly Within 24 Hours of Generation)
+              </div>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                <label className="space-y-0.5">
+                  <span className="block text-[10px] font-bold text-rose-900">Cancel Reason Code *</span>
+                  <select
+                    value={cancelReasonCode}
+                    onChange={(e) => setCancelReasonCode(e.target.value)}
+                    className="w-full rounded-lg border border-rose-300 bg-white px-2.5 py-1.5 text-xs font-semibold"
+                  >
+                    {EWAY_CANCEL_REASONS.map((r) => (
+                      <option key={r.code} value={r.code}>{r.label}</option>
+                    ))}
+                  </select>
+                </label>
+                <label className="space-y-0.5">
+                  <span className="block text-[10px] font-bold text-rose-900">Cancellation Remark *</span>
+                  <input
+                    value={cancelRemark}
+                    onChange={(e) => setCancelRemark(e.target.value)}
+                    placeholder="e.g. Wrong Doc No. / Duplicate generated"
+                    className="w-full rounded-lg border border-rose-300 bg-white px-2.5 py-1.5 text-xs"
+                  />
+                </label>
+              </div>
+              <label className="inline-flex items-center gap-2 text-[11px] font-bold text-rose-950 cursor-pointer">
                 <input
-                  value={props.boeDocNo || ""}
-                  onChange={(e) => props.onChangeBoeDocNo?.(e.target.value)}
-                  readOnly={!props.onChangeBoeDocNo}
-                  placeholder="Enter Bill of Entry No."
-                  className="w-full rounded-lg border border-indigo-300 bg-white px-2.5 py-1.5 font-mono text-xs font-bold text-slate-900"
+                  type="checkbox"
+                  checked={cancelConfirmChecked}
+                  onChange={(e) => setCancelConfirmChecked(e.target.checked)}
+                  className="accent-rose-600"
                 />
+                I confirm cancellation of E-Way Bill {props.ewayBillNo || "—"} on the NIC portal (cannot be undone).
               </label>
-              <label className="space-y-0.5 flex-1 min-w-[150px]">
-                <span className="block text-[10px] font-bold text-indigo-900">
-                  Document Date = BOE Date *
+              <div>
+                <button
+                  type="button"
+                  disabled={portalBusy || !cancelConfirmChecked}
+                  onClick={() => void handleCancelEwb()}
+                  className="rounded-lg bg-rose-600 px-4 py-2 text-xs font-bold text-white hover:bg-rose-700 disabled:opacity-50"
+                >
+                  {portalBusy ? "Cancelling..." : "Confirm & Cancel E-Way Bill"}
+                </button>
+              </div>
+            </div>
+          )}
+
+          {activeEwbTab === "generate" && (
+            <>
+              {/* Document / Supply / Sub-Supply Preset Bar (Supports INV, BOE, Credit Note CNT, Debit Note OTH+8, CHL, BIL) */}
+              <div className="rounded-xl border border-slate-200 bg-slate-50 p-3 space-y-2">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span className="text-[10.5px] font-extrabold uppercase tracking-wider text-slate-700">
+                    Document &amp; Supply Type (Invoice / BOE / Credit Note / Debit Note)
+                  </span>
+                  <div className="flex flex-wrap gap-1">
+                    {(
+                      [
+                        { id: "INV", label: "Tax Invoice (INV)" },
+                        { id: "BOE", label: "Import BOE" },
+                        { id: "CNT", label: "Credit Note (CNT)" },
+                        { id: "DBN", label: "Debit Note (OTH+8)" },
+                        { id: "CHL", label: "Challan (CHL)" },
+                        { id: "BIL", label: "Bill of Supply" },
+                      ] as const
+                    ).map((p) => (
+                      <button
+                        key={p.id}
+                        type="button"
+                        onClick={() => {
+                          setDocPresetOverride(p.id);
+                          setSupplyOverride("AUTO");
+                          setSubSupplyOverride("");
+                          setSubSupplyDescOverride(p.id === "DBN" ? "Debit Note / Return" : "");
+                        }}
+                        className={`rounded-md px-2 py-0.5 text-[10px] font-bold border ${
+                          activePreset === p.id
+                            ? "bg-[#4c3cce] text-white border-[#3f31b8]"
+                            : "bg-white text-slate-700 border-slate-300 hover:bg-slate-100"
+                        }`}
+                      >
+                        {p.label}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                  <select
+                    value={effSupplyType}
+                    onChange={(e) => setSupplyOverride(e.target.value as "O" | "I")}
+                    className="rounded-lg border border-slate-300 bg-white px-2 py-1 text-[11px] font-semibold"
+                  >
+                    <option value="O">O — Outward</option>
+                    <option value="I">I — Inward</option>
+                  </select>
+                  <select
+                    value={effSubSupplyType}
+                    onChange={(e) => setSubSupplyOverride(e.target.value)}
+                    className="rounded-lg border border-slate-300 bg-white px-2 py-1 text-[11px] font-semibold"
+                  >
+                    {EWAY_SUB_SUPPLY_TYPES.map((st) => (
+                      <option key={st.id} value={String(st.id)}>
+                        {st.id} — {st.label}
+                      </option>
+                    ))}
+                  </select>
+                  {effSubSupplyType === "8" ? (
+                    <input
+                      value={effSubSupplyDesc}
+                      onChange={(e) => setSubSupplyDescOverride(e.target.value)}
+                      placeholder="Sub-Supply Reason (min 3 chars)"
+                      className="rounded-lg border border-amber-300 bg-amber-50 px-2 py-1 text-[11px] font-semibold"
+                    />
+                  ) : (
+                    <div className="flex items-center text-[10.5px] font-mono text-slate-600 px-1">
+                      NIC: {effSupplyType} / Sub {effSubSupplyType} / Doc {effDocType}
+                    </div>
+                  )}
+                </div>
+                {activePreset === "DBN" && (
+                  <div className="text-[10px] font-semibold text-indigo-800">
+                    NIC E-Way Bill API rejects <code>docType=&quot;DBN&quot;</code>; Debit Note / Purchase Return is mapped automatically to NIC-valid <code>docType=&quot;OTH&quot;</code> + <code>subSupplyType=&quot;8&quot;</code> (&quot;Debit Note / Return&quot;).
+                  </div>
+                )}
+              </div>
+
+          {effectiveIsImportBoe && (
+            <div className="rounded-xl border border-indigo-200 bg-indigo-50/70 p-3 space-y-2">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="text-[10.5px] font-extrabold uppercase tracking-wider text-indigo-950">
+                  Import BOE Document &amp; Port Details (docType: BOE • GSTR-2A / 2B / IMS: IMPG)
+                </div>
+                <span className="rounded-full bg-emerald-100 border border-emerald-300 px-2 py-0.5 text-[9.5px] font-bold text-emerald-900">
+                  IMPG Recon Ready
                 </span>
-                <input
-                  type="date"
-                  value={props.boeDate && /^\d{4}-\d{2}-\d{2}$/.test(props.boeDate) ? props.boeDate : ""}
-                  onChange={(e) => props.onChangeBoeDate?.(e.target.value)}
-                  readOnly={!props.onChangeBoeDate}
-                  className="w-full rounded-lg border border-indigo-300 bg-white px-2.5 py-1.5 font-mono text-xs font-bold text-slate-900"
-                />
-              </label>
-              <div className="text-[10px] font-semibold text-indigo-800 pb-1">
+              </div>
+              <div className="grid grid-cols-1 sm:grid-cols-4 gap-2">
+                <label className="space-y-0.5">
+                  <span className="block text-[10px] font-bold text-indigo-900">Document No. = BOE No. *</span>
+                  <input
+                    value={props.boeDocNo || ""}
+                    onChange={(e) => props.onChangeBoeDocNo?.(e.target.value)}
+                    readOnly={!props.onChangeBoeDocNo}
+                    placeholder="Enter Bill of Entry No."
+                    className="w-full rounded-lg border border-indigo-300 bg-white px-2.5 py-1.5 font-mono text-xs font-bold text-slate-900"
+                  />
+                </label>
+                <label className="space-y-0.5">
+                  <span className="block text-[10px] font-bold text-indigo-900">Document Date = BOE Date *</span>
+                  <input
+                    type="date"
+                    value={props.boeDate && /^\d{4}-\d{2}-\d{2}$/.test(props.boeDate) ? props.boeDate : ""}
+                    onChange={(e) => props.onChangeBoeDate?.(e.target.value)}
+                    readOnly={!props.onChangeBoeDate}
+                    className="w-full rounded-lg border border-indigo-300 bg-white px-2.5 py-1.5 font-mono text-xs font-bold text-slate-900"
+                  />
+                </label>
+                <label className="space-y-0.5">
+                  <span className="block text-[10px] font-bold text-indigo-900">Port Code / ID</span>
+                  <input
+                    value={props.boePortCode || ""}
+                    onChange={(e) => props.onChangeBoePortCode?.(e.target.value.toUpperCase())}
+                    readOnly={!props.onChangeBoePortCode}
+                    placeholder="e.g. INDEL4 / INCML6"
+                    className="w-full rounded-lg border border-indigo-300 bg-white px-2.5 py-1.5 font-mono text-xs font-bold uppercase text-slate-900"
+                  />
+                </label>
+                <label className="space-y-0.5">
+                  <span className="block text-[10px] font-bold text-indigo-900">Port Address</span>
+                  <input
+                    value={props.boePortAddress || impPortMeta?.addr1 || ""}
+                    onChange={(e) => props.onChangeBoePortAddress?.(e.target.value)}
+                    readOnly={!props.onChangeBoePortAddress}
+                    placeholder="Customs Port / ICD Address"
+                    className="w-full rounded-lg border border-indigo-300 bg-white px-2.5 py-1.5 text-xs text-slate-900"
+                  />
+                </label>
+              </div>
+              <div className="text-[10px] font-semibold text-indigo-800">
                 Sent to NIC as: <strong>BOE #{props.boeDocNo || "—"}</strong> dt{" "}
                 <strong>{toDmyDateIst(props.boeDate || props.invoiceDate)}</strong>
+                {props.boePortCode ? ` • Port ${props.boePortCode}` : ""}
+                {props.boeChallanNo ? ` • Challan ${props.boeChallanNo}` : ""}
+                {props.boeBlNo ? ` • BL/AWB ${props.boeBlNo}` : ""}
               </div>
             </div>
           )}
@@ -1140,6 +1745,8 @@ export function EwayBillPopupModal(props: EwayBillPopupModalProps) {
               </div>
             )}
           </div>
+          </>
+          )}
         </div>
 
         {/* Footer Actions */}
@@ -1232,7 +1839,14 @@ export function EwayBillPopupModal(props: EwayBillPopupModalProps) {
                   setCredMsg("Save your E-Way API User ID, Password (and optional API Key) once — we will store them encrypted & reuse them permanently.");
                   return;
                 }
-                props.onGenerateEway({ testMode: useSandboxMode, partAOnly: effectivePartAOnly });
+                props.onGenerateEway({
+                  testMode: useSandboxMode,
+                  partAOnly: effectivePartAOnly,
+                  supplyType: effSupplyType,
+                  subSupplyType: effSubSupplyType,
+                  subSupplyDesc: effSubSupplyDesc || undefined,
+                  docType: effDocType,
+                });
               }}
               className="inline-flex items-center gap-1.5 rounded-lg bg-amber-500 px-4 py-1.5 text-xs font-extrabold text-slate-950 hover:bg-amber-400 disabled:opacity-50"
             >

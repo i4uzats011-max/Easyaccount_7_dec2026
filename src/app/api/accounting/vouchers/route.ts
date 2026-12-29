@@ -176,6 +176,26 @@ const createVoucherSchema = z.object({
   countryOfResidence: z.string().max(64).optional().default("India"),
   assessableValue: z.number().min(0).optional().default(0),
   importArchiveId: z.string().uuid().nullable().optional(),
+  customsMeta: z
+    .object({
+      portAddress: z.string().max(300).optional().default(""),
+      portOfLoading: z.string().max(120).optional().default(""),
+      challanNo: z.string().max(64).optional().default(""),
+      boeType: z.string().max(12).optional().default("H"),
+      igmNo: z.string().max(40).optional().default(""),
+      oocNo: z.string().max(40).optional().default(""),
+      oocDate: z.string().max(20).optional().default(""),
+      chaName: z.string().max(120).optional().default(""),
+      adCode: z.string().max(40).optional().default(""),
+      countryOfOrigin: z.string().max(64).optional().default(""),
+      bcdInr: z.number().min(0).optional().default(0),
+      swsInr: z.number().min(0).optional().default(0),
+      caidcInr: z.number().min(0).optional().default(0),
+      fineInr: z.number().min(0).optional().default(0),
+      igstInr: z.number().min(0).optional().default(0),
+      cbicRate: z.number().min(0).optional().default(0),
+    })
+    .optional(),
   autoCreateMasters: z.boolean().optional().default(true),
   serviceFromDate: z
     .string()
@@ -333,7 +353,7 @@ export async function GET(request: Request) {
       return NextResponse.json({ error: "RBAC: user restricted to another branch" }, { status: 403 });
     }
 
-    const [jLinesRaw, iLines, bills, banks, attachRows, accRows] = await Promise.all([
+    const [jLinesRaw, iLines, bills, banks, attachRows, accRows, archiveRows] = await Promise.all([
       db.select().from(journalLines).where(eq(journalLines.voucher_id, voucher.id)),
       db.select().from(voucherInventoryLines).where(eq(voucherInventoryLines.voucher_id, voucher.id)),
       db.select().from(billAllocations).where(eq(billAllocations.voucher_id, voucher.id)),
@@ -352,12 +372,28 @@ export async function GET(request: Request) {
         .select({ id: chartOfAccounts.id, name: chartOfAccounts.name })
         .from(chartOfAccounts)
         .where(and(eq(chartOfAccounts.tenant_id, tenantId), eq(chartOfAccounts.entity_id, voucher.entity_id))),
+      db
+        .select({
+          id: importDocumentArchives.id,
+          payload_jsonb: importDocumentArchives.payload_jsonb,
+          extra_unstructured_jsonb: importDocumentArchives.extra_unstructured_jsonb,
+        })
+        .from(importDocumentArchives)
+        .where(and(eq(importDocumentArchives.tenant_id, tenantId), eq(importDocumentArchives.voucher_id, voucher.id)))
+        .limit(1),
     ]);
     const accNameMap = new Map(accRows.map((a) => [a.id, a.name]));
     const jLines = jLinesRaw.map((jl) => ({
       ...jl,
       account_name: accNameMap.get(jl.account_id) || jl.description || "",
     }));
+    const arch = archiveRows[0];
+    const customsMeta =
+      arch?.extra_unstructured_jsonb?.customsMeta ||
+      (arch?.payload_jsonb && typeof arch.payload_jsonb === "object"
+        ? (arch.payload_jsonb as Record<string, unknown>).customsMeta
+        : undefined) ||
+      null;
 
     return NextResponse.json({
       voucher,
@@ -366,6 +402,7 @@ export async function GET(request: Request) {
       billAllocations: bills,
       bankAllocations: banks,
       attachments: attachRows,
+      customsMeta,
     });
   }
 
@@ -2020,6 +2057,74 @@ export async function POST(request: Request) {
     };
   });
 
+  // Persist standalone Import BOE Customs metadata for Accounting + GSTR-2A / 2B (IMPG) / IMS reconciliation
+  if (d.customsMeta && (d.isImport || Boolean(d.billOfEntryNo))) {
+    try {
+      if (d.importArchiveId) {
+        const [existingArch] = await db
+          .select({ id: importDocumentArchives.id, extra_unstructured_jsonb: importDocumentArchives.extra_unstructured_jsonb })
+          .from(importDocumentArchives)
+          .where(and(eq(importDocumentArchives.id, d.importArchiveId), eq(importDocumentArchives.tenant_id, d.tenantId)))
+          .limit(1);
+        if (existingArch) {
+          await db
+            .update(importDocumentArchives)
+            .set({
+              extra_unstructured_jsonb: {
+                ...(existingArch.extra_unstructured_jsonb || {}),
+                customsMeta: d.customsMeta,
+              },
+            })
+            .where(eq(importDocumentArchives.id, existingArch.id));
+        }
+      } else {
+        await saveUnstructuredArchive({
+          tenantId: d.tenantId,
+          entityId: d.entityId,
+          voucherId: result.voucher.id,
+          docKind: "BOE",
+          docNumber: d.billOfEntryNo.trim() || result.voucher.voucher_number,
+          docDate: d.billOfEntryDate.trim() || d.postingDate,
+          boeNo: d.billOfEntryNo.trim(),
+          boeDate: d.billOfEntryDate.trim() || d.postingDate,
+          invoiceNo: d.supplierInvoiceNo.trim() || result.voucher.voucher_number,
+          invoiceDate: d.supplierInvoiceDate.trim() || d.postingDate,
+          partyName: d.partyName,
+          currencyCode: d.currencyCode,
+          fileNames: [],
+          archiveDoc: {
+            schemaVersion: "2.0-jsonb-vector",
+            referenceOnly: true,
+            docKind: "BOE",
+            savedAt: new Date().toISOString(),
+            source: "STUDIO_VOUCHER_SAVE",
+            customsMeta: d.customsMeta,
+            boe: {
+              boeNo: d.billOfEntryNo.trim(),
+              boeDate: d.billOfEntryDate.trim() || d.postingDate,
+              portCode: d.portCode.trim().toUpperCase(),
+              portAddress: d.customsMeta.portAddress || "",
+              challanNo: d.customsMeta.challanNo || "",
+              blNo: d.billOfLadingNo.trim(),
+              blDate: d.billOfLadingDate.trim(),
+              countryOfOrigin: d.customsMeta.countryOfOrigin || d.countryOfResidence,
+              assessableValueInr: d.assessableValue,
+              bcdInr: d.customsMeta.bcdInr || 0,
+              swsInr: d.customsMeta.swsInr || 0,
+              caidcInr: d.customsMeta.caidcInr || 0,
+              fineInr: d.customsMeta.fineInr || 0,
+              igstInr: d.customsMeta.igstInr || d.igstAmount,
+            },
+          } as never,
+          extraUnstructured: { customsMeta: d.customsMeta },
+          createdBy: user.email ?? user.id,
+        });
+      }
+    } catch {
+      // Never block ACID voucher save on optional archive write
+    }
+  }
+
   // Persist standalone nested Packing List in PostgreSQL JSONB+pgvector archive when enabled without an uploaded PDF
   if (!d.importArchiveId && d.packingList?.enabled && d.packingList.entries.length > 0) {
     const pkSummary = computePackingSummary(d.packingList as PackingListData);
@@ -2193,6 +2298,7 @@ export async function PATCH(request: Request) {
     gstReconStatus?: string;
     gstUncertainReason?: string;
     gstPortalPeriod?: string;
+    customsMeta?: Record<string, unknown>;
     lines?: Array<{
       accountId: string;
       costCenterId?: string | null;
@@ -2233,6 +2339,10 @@ export async function PATCH(request: Request) {
       currency_code: vouchers.currency_code,
       exchange_rate: vouchers.exchange_rate,
       voucher_number: vouchers.voucher_number,
+      bill_of_entry_no: vouchers.bill_of_entry_no,
+      bill_of_entry_date: vouchers.bill_of_entry_date,
+      supplier_invoice_no: vouchers.supplier_invoice_no,
+      supplier_invoice_date: vouchers.supplier_invoice_date,
     })
     .from(vouchers)
     .where(and(eq(vouchers.id, body.voucherId), eq(vouchers.tenant_id, body.tenantId)))
@@ -2486,6 +2596,54 @@ export async function PATCH(request: Request) {
   if (typeof body.gstReconStatus === "string") updates.gst_recon_status = body.gstReconStatus.trim();
   if (typeof body.gstUncertainReason === "string") updates.gst_uncertain_reason = body.gstUncertainReason.trim();
   if (typeof body.gstPortalPeriod === "string") updates.gst_portal_period = body.gstPortalPeriod.trim();
+  if (body.customsMeta && typeof body.customsMeta === "object") {
+    try {
+      const [existingArch] = await db
+        .select({ id: importDocumentArchives.id, extra_unstructured_jsonb: importDocumentArchives.extra_unstructured_jsonb })
+        .from(importDocumentArchives)
+        .where(and(eq(importDocumentArchives.tenant_id, body.tenantId), eq(importDocumentArchives.voucher_id, body.voucherId)))
+        .limit(1);
+      if (existingArch) {
+        await db
+          .update(importDocumentArchives)
+          .set({
+            extra_unstructured_jsonb: {
+              ...(existingArch.extra_unstructured_jsonb || {}),
+              customsMeta: body.customsMeta,
+            },
+          })
+          .where(eq(importDocumentArchives.id, existingArch.id));
+      } else {
+        await saveUnstructuredArchive({
+          tenantId: body.tenantId,
+          entityId: existingV.entity_id,
+          voucherId: body.voucherId,
+          docKind: "BOE",
+          docNumber: (typeof body.billOfEntryNo === "string" && body.billOfEntryNo.trim()) || existingV.bill_of_entry_no || existingV.voucher_number,
+          docDate: (typeof body.billOfEntryDate === "string" && body.billOfEntryDate.trim()) || existingV.bill_of_entry_date || existingV.posting_date,
+          boeNo: (typeof body.billOfEntryNo === "string" && body.billOfEntryNo.trim()) || existingV.bill_of_entry_no || "",
+          boeDate: (typeof body.billOfEntryDate === "string" && body.billOfEntryDate.trim()) || existingV.bill_of_entry_date || existingV.posting_date,
+          invoiceNo: existingV.supplier_invoice_no || existingV.voucher_number,
+          invoiceDate: existingV.supplier_invoice_date || existingV.posting_date,
+          partyName: existingV.party_name || "",
+          currencyCode: existingV.currency_code || "INR",
+          fileNames: [],
+          archiveDoc: {
+            schemaVersion: "2.0-jsonb-vector",
+            referenceOnly: true,
+            docKind: "BOE",
+            savedAt: new Date().toISOString(),
+            source: "STUDIO_VOUCHER_PATCH",
+            customsMeta: body.customsMeta,
+          } as never,
+          extraUnstructured: { customsMeta: body.customsMeta },
+          createdBy: user.email ?? user.id,
+        });
+      }
+    } catch {
+      // Non-blocking archive enrichment
+    }
+  }
 
   if (Array.isArray(body.lines) && body.lines.length > 0 && body.lines.length < 2) {
     return NextResponse.json(
@@ -3345,6 +3503,10 @@ export async function DELETE(request: Request) {
       posting_date: vouchers.posting_date,
       status: vouchers.status,
       voucher_number: vouchers.voucher_number,
+      bill_of_entry_no: vouchers.bill_of_entry_no,
+      bill_of_entry_date: vouchers.bill_of_entry_date,
+      supplier_invoice_no: vouchers.supplier_invoice_no,
+      supplier_invoice_date: vouchers.supplier_invoice_date,
     })
     .from(vouchers)
     .where(and(eq(vouchers.id, voucherId), eq(vouchers.tenant_id, tenantId)))

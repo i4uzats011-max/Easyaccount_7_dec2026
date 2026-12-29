@@ -469,11 +469,15 @@ export async function POST(request: Request) {
     }
 
     case "ewaybill_cancel": {
-      const ewaybillNo = String(body.ewaybillNo ?? body.ewbNo ?? "").trim();
+      const ewaybillNo = String(body.ewaybillNo ?? body.ewbNo ?? "").replace(/\s+/g, "").trim();
+      const cancelReasonCode = ["1", "2", "3", "4"].includes(String(body.cancelReasonCode ?? "3"))
+        ? String(body.cancelReasonCode ?? "3")
+        : "3";
+      const cancelRemark = String(body.cancelRemark ?? "").trim() || "Cancelled by taxpayer";
       if (!testMode && (!effectiveUser || !effectivePass)) {
         return NextResponse.json({ error: "Save NIC API credentials first.", needsCredentials: true }, { status: 400 });
       }
-      if (!testMode && !ewaybillNo) {
+      if (!testMode && !/^\d{12}$/.test(ewaybillNo)) {
         return NextResponse.json({ error: "Valid 12-digit E-Way Bill number is required." }, { status: 400 });
       }
       const res = await callGstinApi(
@@ -484,23 +488,28 @@ export async function POST(request: Request) {
           gstin_username: effectiveUser,
           password: effectivePass,
           ewaybill_no: ewaybillNo,
-          cancel_reason_code: String(body.cancelReasonCode ?? "1"),
-          cancel_remark: String(body.cancelRemark ?? "Cancelled by user"),
+          cancel_reason_code: cancelReasonCode,
+          cancel_remark: cancelRemark,
           test_mode: testMode,
         },
         effectiveApiKey
       );
+      const rec = (res.data && typeof res.data === "object" ? res.data : {}) as Record<string, unknown>;
+      const logicalFail = rec.success === false;
       const errInfo = parseNicGspError(res.data, res.status);
+      const okFinal = res.ok && !logicalFail;
       return NextResponse.json(
         {
           action: body.action,
           usedSavedCredentials,
+          ewayBillNo: String(rec.ewaybill_no ?? rec.ewayBillNo ?? ewaybillNo).trim(),
+          cancelDate: String(rec.cancel_date ?? rec.cancelDate ?? "").trim() || undefined,
           gspResponse: res.data,
-          status: res.status,
-          needsCredentials: !res.ok && errInfo.needsCredentials,
-          error: !res.ok ? errInfo.message : undefined,
+          status: okFinal ? 200 : res.status >= 400 ? res.status : 400,
+          needsCredentials: !okFinal && errInfo.needsCredentials,
+          error: !okFinal ? errInfo.message || "E-Way Bill cancellation failed" : undefined,
         },
-        { status: res.ok || testMode ? 200 : res.status }
+        { status: okFinal || testMode ? 200 : res.status >= 400 ? res.status : 400 }
       );
     }
 
@@ -524,6 +533,9 @@ export async function POST(request: Request) {
     case "ewaybill_details":
     case "ewaybill_lookup": {
       const ep = body.action === "ewaybill_lookup" ? "/v1/ewaybill/lookup" : "/v1/ewaybill/details";
+      if (!testMode && (!effectiveUser || !effectivePass)) {
+        return NextResponse.json({ error: "Save NIC API credentials first.", needsCredentials: true }, { status: 400 });
+      }
       const reqBody =
         body.action === "ewaybill_lookup"
           ? {
@@ -532,20 +544,36 @@ export async function POST(request: Request) {
               password: effectivePass,
               doc_type: String(body.docType ?? "INV"),
               doc_no: String(body.docNo ?? ""),
-              doc_date: String(body.docDate ?? ""),
+              doc_date: toDmyDateIst(String(body.docDate ?? todayDmyIst())),
               test_mode: testMode,
             }
           : {
               gstin: effectiveGstin,
               gstin_username: effectiveUser,
               password: effectivePass,
-              ewaybill_no: String(body.ewaybillNo ?? ""),
+              ewaybill_no: String(body.ewaybillNo ?? "").replace(/\s+/g, "").trim(),
               test_mode: testMode,
             };
       const res = await callGstinApi(ep, "POST", reqBody, effectiveApiKey);
+      const rec = (res.data && typeof res.data === "object" ? res.data : {}) as Record<string, unknown>;
+      const logicalFail = rec.success === false;
+      const errInfo = parseNicGspError(res.data, res.status);
+      const extracted = extractEwbFromResponse(res.data);
+      const okFinal = res.ok && !logicalFail;
       return NextResponse.json(
-        { action: body.action, usedSavedCredentials, gspResponse: res.data, status: res.status },
-        { status: res.ok || testMode ? 200 : res.status }
+        {
+          action: body.action,
+          usedSavedCredentials,
+          ewayBillNo: extracted.ewayBillNo || undefined,
+          ewayDate: extracted.ewayDate || undefined,
+          ewayValidUntil: extracted.ewayValidUntil || undefined,
+          ewayQrPayload: extracted.ewayQrPayload || undefined,
+          needsCredentials: !okFinal && errInfo.needsCredentials,
+          error: !okFinal ? errInfo.message || "Failed to fetch E-Way Bill details" : undefined,
+          gspResponse: res.data,
+          status: okFinal ? 200 : res.status >= 400 ? res.status : 400,
+        },
+        { status: okFinal || testMode ? 200 : res.status >= 400 ? res.status : 400 }
       );
     }
 
@@ -1091,56 +1119,78 @@ export async function POST(request: Request) {
     }
 
     case "ewaybill_extend": {
-      const ewaybillNo = String(body.ewaybillNo ?? body.ewbNo ?? "").trim();
-      const vehicleNo = sanitizeNicVehicleNo(String(body.vehicleNo ?? (testMode ? "MH01GC1234" : "")));
+      const ewaybillNo = String(body.ewaybillNo ?? body.ewbNo ?? "").replace(/\s+/g, "").trim();
+      const consignmentStatus = body.consignmentStatus === "T" ? "T" : "M";
+      const vehicleNo = sanitizeNicVehicleNo(String(body.vehicleNo ?? (testMode && consignmentStatus === "M" ? "MH01GC1234" : "")));
       const fromPlace = String(body.fromPlace ?? (testMode ? "Mumbai" : savedEntityBranch || "")).trim();
+      const rawFromPin = normalizePincode((body.fromPincode as string | number | undefined) ?? savedEntityPincode);
+      const fromPinInt = isValidIndianPincode(rawFromPin) ? Number(rawFromPin) : testMode ? 400001 : 0;
       const fromState = resolveNicStateCode({
         explicitCode: body.fromState as number | string | undefined,
         gstin: effectiveGstin,
-        pincode: savedEntityPincode,
+        pincode: rawFromPin,
       }) || (testMode ? 27 : 0);
+      const reasonCodeRaw = Number(body.extensionReasonCode ?? body.extnReasonCode ?? 4);
+      const extensionReasonCode = [1, 2, 4, 5, 99].includes(reasonCodeRaw) ? reasonCodeRaw : 99;
+      const extensionRemark = String(body.extensionRemark ?? body.extnRemarks ?? "").trim() || "Transit delay extension";
+      const transitType = ["R", "W", "O"].includes(String(body.transitType || "").toUpperCase())
+        ? String(body.transitType).toUpperCase()
+        : "R";
+
       if (!testMode && (!effectiveUser || !effectivePass)) {
         return NextResponse.json({ error: "Save NIC API credentials first.", needsCredentials: true }, { status: 400 });
       }
-      if (!testMode && (!ewaybillNo || !fromPlace || fromState <= 0)) {
+      if (!testMode && (!/^\d{12}$/.test(ewaybillNo) || !fromPlace || fromState <= 0 || fromPinInt <= 0)) {
         return NextResponse.json(
-          { error: "E-Way Bill No., current From Place, and From State are required to extend validity." },
+          { error: "12-digit E-Way Bill No., current From Place, 6-digit From PIN, and From State are required to extend validity." },
           { status: 400 }
         );
       }
-      const res = await callGstinApi(
-        "/v1/ewaybill/extend-validity",
-        "POST",
-        {
-          gstin: effectiveGstin,
-          gstin_username: effectiveUser,
-          password: effectivePass,
-          ewaybill_no: ewaybillNo,
-          vehicle_no: vehicleNo,
-          from_place: fromPlace,
-          from_state: fromState,
-          remaining_distance: Math.max(0, Math.min(4000, Number(body.remainingDistance ?? (testMode ? 180 : 0)))),
-          trans_doc_no: String(body.transDocNo ?? (testMode ? "LR-EXT-01" : "")).trim(),
-          trans_doc_date: toDmyDateIst(String(body.transDocDate ?? todayDmyIst())),
-          trans_mode: String(body.transMode ?? "1"),
-          extn_rsn_code: Number(body.extnReasonCode ?? 4),
-          extn_remarks: String(body.extnRemarks ?? "Highway transit delay extension"),
-          consignment_status: String(body.consignmentStatus ?? "M"),
-          test_mode: testMode,
-        },
-        effectiveApiKey
-      );
+      if (!testMode && consignmentStatus === "M" && !vehicleNo) {
+        return NextResponse.json(
+          { error: "Vehicle No. is required when consignment status is In Movement (M). Switch to In Transit (T) if parked at warehouse." },
+          { status: 400 }
+        );
+      }
+      const reqPayload: Record<string, unknown> = {
+        gstin: effectiveGstin,
+        gstin_username: effectiveUser,
+        password: effectivePass,
+        ewaybill_no: ewaybillNo,
+        from_place: fromPlace,
+        from_state: fromState,
+        from_pincode: fromPinInt,
+        remaining_distance: Math.max(0, Math.min(4000, Math.round(Number(body.remainingDistance ?? (testMode ? 180 : 0))))),
+        trans_mode: String(body.transMode ?? "1"),
+        extension_reason_code: extensionReasonCode,
+        extension_remark: extensionRemark,
+        consignment_status: consignmentStatus,
+        ...(consignmentStatus === "M" && vehicleNo ? { vehicle_no: vehicleNo } : {}),
+        ...(consignmentStatus === "T" ? { transit_type: transitType } : {}),
+        ...(body.addressLine1 ? { address_line1: String(body.addressLine1).trim().slice(0, 120) } : {}),
+        ...(body.addressLine2 ? { address_line2: String(body.addressLine2).trim().slice(0, 120) } : {}),
+        ...(body.transDocNo ? { trans_doc_no: String(body.transDocNo).trim() } : {}),
+        ...(body.transDocNo && body.transDocDate ? { trans_doc_date: toDmyDateIst(String(body.transDocDate)) } : {}),
+        test_mode: testMode,
+      };
+      const res = await callGstinApi("/v1/ewaybill/extend-validity", "POST", reqPayload, effectiveApiKey);
+      const rec = (res.data && typeof res.data === "object" ? res.data : {}) as Record<string, unknown>;
+      const logicalFail = rec.success === false;
       const errInfo = parseNicGspError(res.data, res.status);
+      const extracted = extractEwbFromResponse(res.data);
+      const okFinal = res.ok && !logicalFail;
       return NextResponse.json(
         {
           action: body.action,
           usedSavedCredentials,
+          ewayBillNo: extracted.ewayBillNo || ewaybillNo,
+          ewayValidUntil: extracted.ewayValidUntil || String(rec.valid_upto ?? rec.validUpto ?? "").trim() || undefined,
           gspResponse: res.data,
-          status: res.status,
-          needsCredentials: !res.ok && errInfo.needsCredentials,
-          error: !res.ok ? errInfo.message : undefined,
+          status: okFinal ? 200 : res.status >= 400 ? res.status : 400,
+          needsCredentials: !okFinal && errInfo.needsCredentials,
+          error: !okFinal ? errInfo.message || "E-Way Bill validity extension failed" : undefined,
         },
-        { status: res.ok || testMode ? 200 : res.status }
+        { status: okFinal || testMode ? 200 : res.status >= 400 ? res.status : 400 }
       );
     }
 
@@ -1633,7 +1683,52 @@ export async function POST(request: Request) {
       );
     }
 
-    case "ewaybill_pdf":
+    case "ewaybill_pdf": {
+      const ewaybillNo = String(body.ewaybillNo ?? body.ewbNo ?? "").replace(/\s+/g, "").trim();
+      const printType = body.printType === "regular" ? "regular" : "detailed";
+      if (!testMode && (!effectiveUser || !effectivePass)) {
+        return NextResponse.json({ error: "Save NIC API credentials first.", needsCredentials: true }, { status: 400 });
+      }
+      if (!testMode && !/^\d{12}$/.test(ewaybillNo)) {
+        return NextResponse.json({ error: "Valid 12-digit E-Way Bill number is required to download the official NIC PDF." }, { status: 400 });
+      }
+      const res = await callGstinApi(
+        "/v1/ewaybill/pdf",
+        "POST",
+        {
+          gstin: effectiveGstin,
+          gstin_username: effectiveUser,
+          password: effectivePass,
+          ewaybill_no: ewaybillNo,
+          print_type: printType,
+          format: "base64",
+          test_mode: testMode,
+        },
+        effectiveApiKey
+      );
+      const rec = (res.data && typeof res.data === "object" ? res.data : {}) as Record<string, unknown>;
+      const logicalFail = rec.success === false;
+      const errInfo = parseNicGspError(res.data, res.status);
+      const pdfBase64 = String(
+        rec.pdf_base64 ?? rec.pdfBase64 ?? rec.pdf ?? (rec.data && typeof rec.data === "object" ? (rec.data as Record<string, unknown>).pdf_base64 : "") ?? ""
+      ).trim();
+      const okFinal = res.ok && !logicalFail && Boolean(pdfBase64);
+      return NextResponse.json(
+        {
+          action: body.action,
+          usedSavedCredentials,
+          ewayBillNo: String(rec.ewaybill_no ?? ewaybillNo).trim(),
+          printType,
+          contentType: String(rec.content_type ?? "application/pdf"),
+          pdfBase64: pdfBase64 || undefined,
+          needsCredentials: !okFinal && errInfo.needsCredentials,
+          error: !okFinal ? errInfo.message || "Official NIC E-Way Bill PDF unavailable from GSP portal." : undefined,
+          status: okFinal ? 200 : res.status >= 400 ? res.status : 400,
+        },
+        { status: okFinal || testMode ? 200 : res.status >= 400 ? res.status : 400 }
+      );
+    }
+
     case "ewaybill_reject":
     case "ewaybill_close":
     case "ewaybill_update_transporter":
@@ -1641,7 +1736,6 @@ export async function POST(request: Request) {
     case "ewaybill_other_party_list":
     case "ewaybill_transporter_list": {
       const mapEp: Record<string, string> = {
-        ewaybill_pdf: "/v1/ewaybill/pdf",
         ewaybill_reject: "/v1/ewaybill/reject",
         ewaybill_close: "/v1/ewaybill/close",
         ewaybill_update_transporter: "/v1/ewaybill/update-transporter",
