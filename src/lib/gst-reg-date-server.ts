@@ -1,6 +1,6 @@
 import "server-only";
 import { eq } from "drizzle-orm";
-import { db, entities, mlRegistry } from "@/db";
+import { db, entities, mlModelRegistry } from "@/db";
 import { lookupGstin } from "@/lib/gst";
 import { parseGstDateToIso } from "@/lib/gst-reg-date";
 import { mutateMlRegistryJsonLocked } from "@/lib/ml-registry-upsert";
@@ -12,12 +12,12 @@ const NEGATIVE_TTL_MS = 10 * 60 * 1000;
 async function readRegDateFromGlobalCache(gstin: string): Promise<string | null> {
   try {
     const [row] = await db
-      .select({ state_json: mlRegistry.state_json })
-      .from(mlRegistry)
-      .where(eq(mlRegistry.model_key, "global_gstin_directory_jsonb"))
+      .select({ parameters_json: mlModelRegistry.parameters_json })
+      .from(mlModelRegistry)
+      .where(eq(mlModelRegistry.model_key, "global_gstin_directory_jsonb"))
       .limit(1);
-    if (!row?.state_json) return null;
-    const parsed = JSON.parse(row.state_json) as Record<string, { regDate?: string }>;
+    if (!row?.parameters_json) return null;
+    const parsed = JSON.parse(row.parameters_json) as Record<string, { regDate?: string }>;
     return parseGstDateToIso(parsed?.[gstin]?.regDate);
   } catch {
     return null;
